@@ -306,7 +306,8 @@ when a call gives `output` and `project` when it gives `create`, as are
   `size` 64 to 4096 (768 by default, 1568 at most inline), `format`
   `jpeg` or `png`, `seek` `exact` or `keyframe`, `output`,
   `assume_equirect`. A camera's two-lens file (an Insta360 `.insv`
-  whose calibration reads, as probe's `camera_file` says) is stitched
+  whose calibration reads, as probe's `lenses` and `calibration` fields
+  say) is stitched
   on the GPU (M3.7): `view`, `sphere`, `cube` and `sheet` draw the
   stitch, one view a tile, its `decode` lens 0's; `raw` shows each
   lens's track as coded, and `assume_equirect` reads the file as one
