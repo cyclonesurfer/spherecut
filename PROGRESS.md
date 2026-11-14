@@ -29,13 +29,13 @@ decisions and their reasons in `DECISIONS.md`.
 
 Here Tier 1 runs fully. `SPHERECUT_TIER2=1 cargo test --workspace
 --no-fail-fast -- --ignored` runs the 65 Tier 2 tests (`cargo xtask
-hw-test --list` lists them, as of 2026-11-14). There were 58 at 0b3ab9b;
-M3.5 added `samples_calibrations_build_rigs` and
+hw-test --list` lists them, as of 2026-11-14). There were 58 at
+0b3ab9b; M3.5 added `samples_calibrations_build_rigs` and
 `samples_frame_clip8_renders` and M3.9 added `project_create_x5`, which
-made 61 at acd9d6f, and M3.7 added `rung2_on_radv`, `bench_stitch_pass`,
-`zero_copy_pair_frame_matches_the_copy` and
-`shared_vulkan_pair_frame_matches_the_copy`. `goldens_on_host_llvmpipe` passes, since
-lavapipe is this machine's llvmpipe, and so does
+made 61 at acd9d6f, and M3.7 added `rung2_on_radv`,
+`bench_stitch_pass`, `zero_copy_pair_frame_matches_the_copy` and
+`shared_vulkan_pair_frame_matches_the_copy`. `goldens_on_host_llvmpipe`
+passes, since lavapipe is this machine's llvmpipe, and so does
 `bench_render_lens_x5_like_pair`, a CPU benchmark with no gate (M3.6
 gives it one). The others skip: those that need VA-API with "no DRM
 render node at /dev/dri/renderD128", the Vulkan Video ones with "no GPU
@@ -72,7 +72,7 @@ its two jobs' times go in a table here.
 | Machine | Hardware | Software | State |
 |---|---|---|---|
 | huginn | Ryzen AI Max+ 395, Radeon 8060S (Strix Halo, RDNA 3.5), 128 GB | Fedora 44, kernel 7.0.9, Mesa 26.2.5 (RADV, radeonsi from `mesa-va-drivers-freeworld`), FFmpeg 8.1.3 (RPM Fusion), rustc 1.99.0 (Fedora RPM) | `hw-test` at 4cd8a0f, 2026-10-23: 8 passed, 1 skipped. VA-API decodes H.264, HEVC Main and Main 10 and every X5 sample bit for bit like software, and encodes H.264, HEVC and AV1. Vulkan Video decodes AV1 but not H.264 or HEVC ("Device does not support decoding hevc!"). Earlier run at a9128cf: PR #1 |
-| odin | RX 7600 (Navi 33, RDNA 3, discrete; the only GPU) | Fedora 44, kernel 7.2.9, Mesa 26.2.5 (RADV and radeonsi from RPM Fusion's `mesa-vulkan-drivers-freeworld` and `mesa-va-drivers-freeworld`), FFmpeg 8.1.3 (RPM Fusion), rustc 1.99.0 | The last full `hw-test` ran at 1a7a64e, 2026-11-14 (PR #40, without Tier 1): Tier 2 62 passed, 2 failed (two goldens checks, `goldens_on_gpu_match_reference` and `rung2_on_radv`, which M3.7's unit (e) changed in the tests) and 1 skipped (no clip 12), of 65. The latest run is the rerun of those checks at aef3e69 on the same day (PR #41, `--only` 3 tests, twice): 3 passed both times. The full run before it was at 6675318 on `proto/vaapi-drain`, 2026-11-12 (PR #38, without Tier 1): 59 passed, 0 failed and 1 skipped, of 60. The last run with Tier 1 was at 0b3ab9b, 2026-11-11 (PR #35): Tier 1 1617 passed, 0 failed; Tier 2 56 passed, 1 failed (`gui_decode_behind`'s run 1, since fixed by D79) and 1 skipped, of 58. Before those, the full run at 0663e05, 2026-10-31 (PR #19): Tier 2 44 passed, 2 failed (`gui_smoke` under an export, fixed by M2.10, and `zero_copy_matches_copy_path`), 1 skipped (no clip 12); Tier 1 1183 passed. M3.8's run at 04d15be, 2026-11-11 (PR #34, `--only` 13 tests): 13 passed; Tier 1 1575 of 1577, two races in older tests. Before those, at be38fa4, 2026-10-24 (PR #5): 21 passed, 2 failed, both goldens (above). At 67fa1fd (PR #4): 15 passed, 4 failed, all four this side's and fixed after it (the HEVC flush in both GPU seek tests, D29; the download pool's fault limit and fault-counter check, amendment 12). Exact seeks on the GPU take about 0.2 s on 8K30 X5 footage and under 55 ms at p95 on the LRV. Earlier run at 44df411 (PR #3): 12 passed. VA-API and Vulkan Video decode H.264, HEVC Main and Main 10 and every X5 sample bit for bit like software. Only Vulkan Video decodes every X5 mode faster than real time (`docs/perf.md`) |
+| odin | RX 7600 (Navi 33, RDNA 3, discrete; the only GPU) | Fedora 44, kernel 7.2.9, Mesa 26.2.5 (RADV and radeonsi from RPM Fusion's `mesa-vulkan-drivers-freeworld` and `mesa-va-drivers-freeworld`), FFmpeg 8.1.3 (RPM Fusion), rustc 1.99.0 | The last full `hw-test` ran at 1a7a64e, 2026-11-14 (PR #40, without Tier 1): Tier 2 62 passed, 2 failed (two goldens checks, `goldens_on_gpu_match_reference` and `rung2_on_radv`, which M3.7's unit (e) changed in the tests) and 1 skipped (no clip 12), of 65. The latest run is the 3-test rerun at aef3e69 on the same day (PR #41, `--only` the two failed checks and `goldens_on_host_llvmpipe`, twice): 3 passed each time. The full run before 1a7a64e was at 6675318 on `proto/vaapi-drain`, 2026-11-12 (PR #38, without Tier 1): 59 passed, 0 failed and 1 skipped, of 60. The last run with Tier 1 was at 0b3ab9b, 2026-11-11 (PR #35): Tier 1 1617 passed, 0 failed; Tier 2 56 passed, 1 failed (`gui_decode_behind`'s run 1, since fixed by D79) and 1 skipped, of 58. Before those, the full run at 0663e05, 2026-10-31 (PR #19): Tier 2 44 passed, 2 failed (`gui_smoke` under an export, fixed by M2.10, and `zero_copy_matches_copy_path`), 1 skipped (no clip 12); Tier 1 1183 passed. M3.8's run at 04d15be, 2026-11-11 (PR #34, `--only` 13 tests): 13 passed; Tier 1 1575 of 1577, two races in older tests. Before those, at be38fa4, 2026-10-24 (PR #5): 21 passed, 2 failed, both goldens (above). At 67fa1fd (PR #4): 15 passed, 4 failed, all four this side's and fixed after it (the HEVC flush in both GPU seek tests, D29; the download pool's fault limit and fault-counter check, amendment 12). Exact seeks on the GPU take about 0.2 s on 8K30 X5 footage and under 55 ms at p95 on the LRV. Earlier run at 44df411 (PR #3): 12 passed. VA-API and Vulkan Video decode H.264, HEVC Main and Main 10 and every X5 sample bit for bit like software. Only Vulkan Video decodes every X5 mode faster than real time (`docs/perf.md`) |
 | Framework 13 Pro | Intel Xe3 | Arch (Omarchy), Hyprland | Arrives late 2026 |
 
 Access: none direct from the cloud workspace. odin's runs go over
@@ -7006,27 +7006,27 @@ each slice's merge sweeps the list.
    in `/mnt/project-files/spherecut/restart/` (`wf-m336-units.txt`,
    `wf/m336-body.js` and `common-m336-left.txt`), with its launch
    preconditions and open items in `briefs-36-37-open.md` there (as of
-   2026-11-14). Then comes M3.10, stitched in the app, which
-   needs M3.7 and M3.8, both in: it calls `camera_source` in the window's
-   making job and shows plan 11.4's warning and advice, and M3.11 lifts
+   2026-11-14). Then comes M3.10, stitched in the app, which needs M3.7
+   and M3.8, both in: it calls `camera_source` in the window's making
+   job and shows plan 11.4's warning and advice, and M3.11 lifts
    `not_yet`. Plan amendments 5 to 10 record what M3.4, M3.8, the
    review-fix slice, M3.5, M3.9 and M3.7 settled for the slices after
    them. odin's rerun of M3.7's goldens rows at aef3e69 passed (PR #41,
-   M3.7's note). Pat's questions where M3.7 changes them: the card on 19.6's M3.7
-   row (about 10.0 to 10.5 s against 7 s; the card recommends 10 s, and
-   the plan keeps 7 s with the overrun named until Pat answers); the LOD
-   margin, which M3.7 measured (a crescent of up to 0.206°, 2.2 px at
-   LOD 0, only where a tune passes the coverage rule by less than the two
-   lenses' margins: whether `validate` adds it or the mask stops taking
-   it off); frame's `--stream` hint for a pair (N9); and the drain's
-   keyframe seek cost (PR #39: 14 to 30 % slower drained at the median
-   and 13 to 18 % at p95, past D79's 15 % line), with the card of
-   2026-11-13, `download` staying the working
-   default. Pat's takes 14 to 17 and the plan's questions 3 and 4 are
-   open, and nothing waits on them. Filing D77's drafted Mesa report is
-   Pat's call. Pat answered whether to cap the lock's all-trailing
-   catch-up on 2026-11-11: no cap for now (amendments 6 and 7; odin
-   showed no slide), so M3.10 no longer waits on it.
+   M3.7's note). Pat's questions where M3.7 changes them: the card on
+   19.6's M3.7 row (about 10.0 to 10.5 s against 7 s; the card
+   recommends 10 s, and the plan keeps 7 s with the overrun named until
+   Pat answers); the LOD margin, which M3.7 measured (a crescent of up
+   to 0.206°, 2.2 px at LOD 0, only where a tune passes the coverage
+   rule by less than the two lenses' margins: whether `validate` adds it
+   or the mask stops taking it off); frame's `--stream` hint for a pair
+   (N9); and the drain's keyframe seek cost (PR #39: 14 to 30 % slower
+   drained at the median and 13 to 18 % at p95, past D79's 15 % line),
+   with the card of 2026-11-13, `download` staying the working default.
+   Pat's takes 14 to 17 and the plan's questions 3 and 4 are open, and
+   nothing waits on them. Filing D77's drafted Mesa report is Pat's
+   call. Pat answered whether to cap the lock's all-trailing catch-up on
+   2026-11-11: no cap for now (amendments 6 and 7; odin showed no
+   slide), so M3.10 no longer waits on it.
 3. **A1's open box** (`PLAN.md:524`): Pat's runs of the recipes with two
    agents, one using each kind of session where possible (Claude Code,
    and Codex or Gemini CLI), A2's fourth recipe among them, recorded here
