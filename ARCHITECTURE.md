@@ -101,10 +101,10 @@ Crates are created when they get real content, not as empty shells. The
 planned ones above don't exist yet. Every crate root forbids `unsafe`
 code except media's and the `spherecut` binary's, which deny it and allow
 it only in named FFI modules (media's `ffi` and `hwprobe`; the binary's
-`interrupt`, frame's SIGINT handler, from slice 4, and its `exit`, whose
-`_exit` ends `spherecut mcp` when a call is stuck, from A1.1, D44),
-and render's, which allows it in `dmabuf` and `vkshare` alone (slice
-5b's zero copy, DECISIONS D28).
+`interrupt`, the SIGINT handler that frame, render and call install,
+from slice 4, and its `exit`, whose `_exit` ends `spherecut mcp` when a
+call is stuck, from A1.1, D44), and render's, which allows it in
+`dmabuf` and `vkshare` alone (slice 5b's zero copy, DECISIONS D28).
 
 ## Media crate (as built in M0, with M1's confinement of FFmpeg and `MediaBackend`)
 

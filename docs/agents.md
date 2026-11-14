@@ -306,23 +306,23 @@ when a call gives `output` and `project` when it gives `create`, as are
   `size` 64 to 4096 (768 by default, 1568 at most inline), `format`
   `jpeg` or `png`, `seek` `exact` or `keyframe`, `output`,
   `assume_equirect`. A camera's two-lens file (an Insta360 `.insv`
-  whose calibration reads, as probe's `lenses` and `calibration` fields
-  say) is stitched
-  on the GPU (M3.7): `view`, `sphere`, `cube` and `sheet` draw the
-  stitch, one view a tile, its `decode` lens 0's; `raw` shows each
-  lens's track as coded, and `assume_equirect` reads the file as one
-  equirect (its first lens). One with no calibration is shown as its
-  lenses, raw, in every mode, with the `no_calibration` warning: a tile
-  for each lens at each time, so 12 `times` or `count` at most.
-  `seek` `keyframe` lands lens 0 on its keyframe and decodes lens 1
-  exactly to that time, so the two always show one time. With `project`
-  in place of `file`, the tiles are the project's render: its frames at
-  the times, which are the render's (0 is its first frame, `"12f"` its
-  frame 12), rendered as the export renders them (`frame --project`), in
-  `mode` `view` or `sheet` (12 over the render by default). Each tile
-  gives `time`, the render's, and `source`, the media's. `view`,
-  `views`, `seek` and `assume_equirect` are refused there: a view of the
-  source is a look at the project's media file.
+  whose calibration reads, as probe's `lenses` and `geometry` fields
+  say when both are present) is stitched on the GPU (M3.7): `view`,
+  `sphere`, `cube` and `sheet` draw the stitch, one view a tile, its
+  `decode` lens 0's; `raw` shows each lens's track as coded, and
+  `assume_equirect` reads the file as one equirect (its first lens).
+  One with no calibration is shown as its lenses, raw, in every mode,
+  with the `no_calibration` warning: a tile for each lens at each time,
+  so 12 `times` or `count` at most. `seek` `keyframe` lands lens 0 on
+  its keyframe and decodes lens 1 exactly to that time, so the two
+  always show one time. With `project` in place of `file`, the tiles
+  are the project's render: its frames at the times, which are the
+  render's (0 is its first frame, `"12f"` its frame 12), rendered as
+  the export renders them (`frame --project`), in `mode` `view` or
+  `sheet` (12 over the render by default). Each tile gives `time`, the
+  render's, and `source`, the media's. `view`, `views`, `seek` and
+  `assume_equirect` are refused there: a view of the source is a look
+  at the project's media file.
 - **`analyze`**: a measure over time in `buckets` (50 by default, up to
   200), between `from` and `to`. `kind`: `timing` (packets only: frame
   durations, `vfr`, duplicate timestamps, gaps and frames missing,
