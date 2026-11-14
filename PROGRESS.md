@@ -6980,53 +6980,59 @@ each slice's merge sweeps the list.
 ## Next
 
 1. **huginn's hardware rows.** Pat pastes
-   `/mnt/project-files/spherecut/hw-run-8.md` (sent 2026-11-01) into
+   `/mnt/project-files/spherecut/hw-run-8.md` (sent 2026-11-01, revised
+   on 2026-11-13 for D79 and on 2026-11-14 for M3.7 and M3.8) into
    Claude Code on huginn (the full `cargo xtask hw-test --samples
-   <samples>` under `gnome-session-inhibit`, then the GUI part at 125 %),
-   which replaces hw-run-6.md and hw-run-7.md. It gives M1's H1 and H2,
-   M2's 4K30 export row and toolkit check, M3.1's K2 and K4, and, from the
-   same hw-test, M3.8's P-LOCK rows there (4.3), D77's slots on a second
-   GFX11-class part and `gui_decode_behind`'s rows. Its numbers decide
-   whether VA-API's import becomes the default there (D25). On huginn
-   the default path is VA-API copied, which has never run in a window,
-   and `gui_decode_behind`'s run 1 may be inconclusive there if VA-API
-   keeps up. On odin that run passes with the VA-API drain, the default
-   since the stall slice (D79); on huginn the drain is unmeasured, so
-   its run takes the gate probe with the drain off and on beside
-   `gui_decode_behind` and the headless rows (Known issues).
-2. **M3**: M3.0 to M3.5, M3.7, M3.8, M3.9, the review-fix slice and
-   the VA-API stall slice are in. M3.7 is done and merged. Work is
-   **parked** by Pat's order of 2026-11-14 ("when m3.7 is done and pushed
-   its time to stop for a little while"), and nothing launches until Pat
-   says so. On restart, M3.6 (the fit) comes first, after its brief,
-   written on 2026-11-11 against M3.5's plan, is read again against the
-   new main (it carries schema 2's `tz` form and `window_offset`, and now
-   M3.7's F025 bands and amendment 10's handed-on items, the table
-   refusal's wording among them). The brief is outside the repository,
-   in `/mnt/project-files/spherecut/restart/` (`wf-m336-units.txt`,
-   `wf/m336-body.js` and `common-m336-left.txt`), with its launch
-   preconditions and open items in `briefs-36-37-open.md` there (as of
-   2026-11-14). Then comes M3.10, stitched in the app, which needs M3.7
-   and M3.8, both in: it calls `camera_source` in the window's making
-   job and shows plan 11.4's warning and advice, and M3.11 lifts
-   `not_yet`. Plan amendments 5 to 10 record what M3.4, M3.8, the
-   review-fix slice, M3.5, M3.9 and M3.7 settled for the slices after
-   them. odin's rerun of M3.7's goldens rows at aef3e69 passed (PR #41,
-   M3.7's note). Pat's questions where M3.7 changes them: the card on
-   19.6's M3.7 row (about 10.0 to 10.5 s against 7 s; the card
-   recommends 10 s, and the plan keeps 7 s with the overrun named until
-   Pat answers); the LOD margin, which M3.7 measured (a crescent of up
-   to 0.206°, 2.2 px at LOD 0, only where a tune passes the coverage
-   rule by less than the two lenses' margins: whether `validate` adds it
-   or the mask stops taking it off); frame's `--stream` hint for a pair
-   (N9); and the drain's keyframe seek cost (PR #39: 14 to 30 % slower
-   drained at the median and 13 to 18 % at p95, past D79's 15 % line),
-   with the card of 2026-11-13, `download` staying the working default.
-   Pat's takes 14 to 17 and the plan's questions 3 and 4 are open, and
-   nothing waits on them. Filing D77's drafted Mesa report is Pat's
-   call. Pat answered whether to cap the lock's all-trailing catch-up on
-   2026-11-11: no cap for now (amendments 6 and 7; odin showed no
-   slide), so M3.10 no longer waits on it.
+   <samples>` under `gnome-session-inhibit`, then the GUI part at
+   125 %), which replaces hw-run-6.md and hw-run-7.md. It gives M1's H1
+   and H2, M2's 4K30 export row and toolkit check, M3.1's K2 and K4,
+   and, from the same hw-test, M3.8's P-LOCK rows there (4.3), D77's
+   slots on a second GFX11-class part, M3.7's first rows on an
+   integrated GPU (the stitch's goldens, rung 2, the zero-copy pair
+   stills and P-SHADE) and `gui_decode_behind`'s rows. Its numbers
+   decide whether VA-API's import becomes the default there (D25). On
+   huginn the default path is VA-API copied, which has never run in a
+   window, and `gui_decode_behind`'s run 1 may be inconclusive there if
+   VA-API keeps up. On odin that run passes with the VA-API drain, the
+   default since the stall slice (D79); on huginn the drain is
+   unmeasured, so its run takes the gate probe with the drain off and on
+   beside `gui_decode_behind` and the headless rows (Known issues).
+2. **M3**: M3.0 to M3.5, M3.7, M3.8, M3.9, the review-fix slice and the
+   VA-API stall slice are in. M3.7 is done and merged. Work is
+   **parked** by Pat's order of 2026-11-14 ("when m3.7 is done and
+   pushed its time to stop for a little while"), and nothing launches
+   until Pat says so. On restart, M3.6 (the fit) comes first, after its
+   brief, written on 2026-11-11 against M3.5's plan, is read again
+   against the new main. The re-read must add what the brief doesn't yet
+   carry: schema 2's `tz` form and `window_offset`, M3.7's F025 bands
+   and amendment 10's handed-on items, the table refusal's wording among
+   them, and a disk plan for the space there is. The brief is outside
+   the repository, in `/mnt/project-files/spherecut/restart/`
+   (`wf-m336-units.txt`, `wf/m336-body.js` and `common-m336-left.txt`),
+   with its launch preconditions and open items in
+   `briefs-36-37-open.md` and the sixteen changes a check against
+   7e96763 found in `m36-restart-deltas.md` there (as of 2026-11-14).
+   Then comes M3.10, stitched in the app, which needs M3.7 and M3.8,
+   both in: it calls `camera_source` in the window's making job and
+   shows plan 11.4's warning and advice, and M3.11 lifts `not_yet`. Plan
+   amendments 5 to 10 record what M3.4, M3.8, the review-fix slice,
+   M3.5, M3.9 and M3.7 settled for the slices after them. odin's rerun
+   of M3.7's goldens rows at aef3e69 passed (PR #41, M3.7's note). Pat's
+   questions where M3.7 changes them: the card on 19.6's M3.7 row (about
+   10.0 to 10.5 s against 7 s; the card recommends 10 s, and the plan
+   keeps 7 s with the overrun named until Pat answers); the LOD margin,
+   which M3.7 measured (a crescent of up to 0.206°, 2.2 px at LOD 0,
+   only where a tune passes the coverage rule by less than the two
+   lenses' margins: whether `validate` adds it or the mask stops taking
+   it off); frame's `--stream` hint for a pair (N9); and the drain's
+   keyframe seek cost (PR #39: 14 to 30 % slower drained at the median
+   and 13 to 18 % at p95, past D79's 15 % line), with the card of
+   2026-11-13, `download` staying the working default. Pat's takes 14 to
+   17 and the plan's questions 3 and 4 are open, and nothing waits on
+   them. Filing D77's drafted Mesa report is Pat's call. Pat answered
+   whether to cap the lock's all-trailing catch-up on 2026-11-11: no cap
+   for now (amendments 6 and 7; odin showed no slide), so M3.10 no
+   longer waits on it.
 3. **A1's open box** (`PLAN.md:524`): Pat's runs of the recipes with two
    agents, one using each kind of session where possible (Claude Code,
    and Codex or Gemini CLI), A2's fourth recipe among them, recorded here
