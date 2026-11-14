@@ -101,9 +101,10 @@ Crates are created when they get real content, not as empty shells. The
 planned ones above don't exist yet. Every crate root forbids `unsafe`
 code except media's and the `spherecut` binary's, which deny it and allow
 it only in named FFI modules (media's `ffi` and `hwprobe`; the binary's
-`interrupt`, frame's SIGINT handler, from slice 4),
-and render's, which allows it in `dmabuf` and `vkshare` alone (slice
-5b's zero copy, DECISIONS D28).
+`interrupt`, the SIGINT handler that frame, render and call install,
+from slice 4, and its `exit`, whose `_exit` ends `spherecut mcp` when a
+call is stuck, from A1.1, D44), and render's, which allows it in
+`dmabuf` and `vkshare` alone (slice 5b's zero copy, DECISIONS D28).
 
 ## Media crate (as built in M0, with M1's confinement of FFmpeg and `MediaBackend`)
 
@@ -419,19 +420,22 @@ The other modules are safe Rust:
   `crates/media/fixtures/`, whose README gives the commands that
   regenerate them byte for byte.
 
-`MediaError` has twelve variants: `Io`, `NotAFile`,
+`MediaError` has fourteen variants: `Io`, `NotAFile`,
 `UnsupportedContainer { path, format, description }` (FFmpeg would read
 the file with a demuxer outside `DEMUXERS`; the message names it and the
 containers Spherecut opens), `Open`, `NestedOpenRefused { path, url }`
 (FFmpeg tried to open something else while opening the file, which
-`io_open` refused), `Decode`, `PictureTooLarge` (over `MAX_PIXELS`),
+`io_open` refused), `Decode`, `NoDecoder { path, codec }` (this FFmpeg
+build has no decoder for the stream's codec), `PictureTooLarge` (over `MAX_PIXELS`),
 `HwUnsupported { path, kind, refusal: HwRefusal }` (the device can't decode
 this stream; software may), `HwFailed { path, kind, reason }` (decoding
 or downloading a frame on the device failed; software may still decode
 it) and `Hardware { kind, reason: HwError }` (the device can't be
 opened), `UnsupportedFormat { path, pix_fmt }` (frames
-in a pixel format swscale can't convert) and `NotYet { what }` (a part of
-the backend a later M1 slice brings). `code()` gives each a stable snake_case code for
+in a pixel format swscale can't convert), `NotYet { what }` (a part of
+the backend not built yet, which no shipped path returns as of
+2026-11-14) and `NoStream { path, kind }` (the file has no stream of the
+kind asked for, such as audio). `code()` gives each a stable snake_case code for
 the JSON contract, and `MediaError::CODES` lists them (D27). `VideoDecoder::open` returns `HwUnsupported`
 (`NotOffered`) when no decoder for the codec can use the device, and
 `next_frame` returns it when the device turns the stream down. A software
@@ -549,7 +553,8 @@ output file, SIGINT and its JSON:
    (`persist_replace` with `--overwrite`);
 10. one line on stdout, or the `--json` document with the `FrameResult`.
 
-**SIGINT.** `cli::interrupt` is the binary's one FFI module (D28): it
+**SIGINT.** `cli::interrupt` is one of the binary's two FFI modules
+(D28; the other is `cli::exit`, D44): it
 asks for SIGINT's current action, and unless that is `SIG_IGN` (kept,
 as for a script's background job) installs a handler with
 `SA_RESETHAND | SA_RESTART` that only stores `true` in an atomic. The main thread, polling it, calls
@@ -1149,7 +1154,10 @@ without waiting.
   drag does nothing there. The file opens on its best stream; when the
   Info pane's probe finds two or more video streams of one size (cover
   art aside), the app opens it again with all of them, and a notice says
-  stitching arrives in M3.
+  stitching arrives in M3. Since M3.8 two such streams, as a camera's
+  two lenses are, open as one locked pair (`Player::open_locked`, D67),
+  shown only as pairs of frames at one clip time; three or more still
+  open side by side with `open_streams`.
 * **The smoke run** (`spherecut --smoke <clip> --smoke-out <json>`,
   hidden, slice 8, D37 and D40) drives the app from its own passes
   (`smoke::SmokeDriver`): it opens the clip with the default settings
@@ -1528,10 +1536,14 @@ without waiting.
 
 `crates/render/tests/goldens.rs` holds the renderer to pictures known to
 be right (DECISIONS D32). One test, `goldens`, runs each row of the M1
-plan's table (section 6) on lavapipe, from synth's in-memory planes:
+plan's table (section 6) and the M2 plan's four rows (its sections 7.2
+and 7.4, equirect output and motion blur) on lavapipe, from synth's
+in-memory planes:
 
-* six views of synth's grid are **stored** as PNGs in
-  `crates/render/tests/goldens/`, and must come out pixel for pixel the
+* ten views of synth's grid are **stored** as PNGs in
+  `crates/render/tests/goldens/` (the M1 plan's six, and since M2.3
+  `equirect_identity`, `equirect_yaw90`, `equirect_roll30` and
+  `blur_pan`), and must come out pixel for pixel the
   same at the Mesa build they were blessed on, and on another within
   PSNR 48 dB and SSIM 0.995, with at most 4 pixels more than 4 LSB off
   and none more than 8, which catches the local faults the averages

@@ -281,8 +281,14 @@ Current benchmarks:
   the CPU only): what synth's lens renderer takes for one frame of the
   X5-like rig, both lenses at 768² with 2 × 2 samples a pixel (`ss` 2),
   on up to 16 threads, which a note gives: `render_lens: X5-like, 2 ×
-  768², ss 2`, in seconds. M3 plan 7.1 guessed about 2 s on 4 threads;
-  no report has run it yet.
+  768², ss 2`, in seconds. M3 plan 7.1 guessed about 2 s on 4 threads.
+  odin has run it three times on 16 threads (as of 2026-11-14): at
+  [0b3ab9b](../hw-reports/odin-0b3ab9b4d0.md) in 0.32 s, 0.29 to 0.34 s
+  over 3 runs, a spread its report flags as unstable (PR #35); at
+  [6675318](../hw-reports/stall-tier2-2026-11-12/full.md) in 0.26 s,
+  0.26 to 0.27 s (PR #38); and at
+  [1a7a64e](../hw-reports/m37-1a7a64e/odin-1a7a64e.md) in 0.25 s, 0.24
+  to 0.25 s (PR #40).
 - **`bench_stitch_pass`** (M3.7, M3 plan 4.3's P-SHADE,
   `crates/render/tests/upload.rs`): the projection pass's GPU time with
   the X5's 8K pair, two 8-bit NV12 lenses of 3840² stitched by synth's

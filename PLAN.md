@@ -172,7 +172,10 @@ new features to agents, which adds a little work to each.
       run at 04d15be, after D77's workaround, passed. At 0b3ab9b it passed
       in the first full-suite run since D77
       (`hw-reports/odin-0b3ab9b4d0.md:133`) and 30 of 30 times alone
-      (`hw-reports/odin-0b3ab9b-zc/`). huginn's run is still to come.
+      (`hw-reports/odin-0b3ab9b-zc/`). It passed again in the full-suite
+      runs at 6675318 (`hw-reports/stall-tier2-2026-11-12/full.md:133`,
+      PR #38) and 1a7a64e (`hw-reports/m37-1a7a64e/odin-1a7a64e.md:139`,
+      PR #40). huginn's run is still to come.
 
 ## M2 Clip reframer
 

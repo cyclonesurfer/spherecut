@@ -11838,6 +11838,21 @@ no longer waits on the question (plan amendment 7). A mode that shows
 the slide (M3.10's stitched `gui_smoke`, a slower part) goes back to Pat
 with its numbers; a cap is a playback change.
 
+*Updated 2026-11-14 (the parking pass):* odin has run the Tier 2h rows
+above, and they passed in PR #34 at 04d15be (073715b,
+`hw-reports/odin-04d15be-m38b.md`, 2026-11-11).
+`samples_lens_pairs_frame_locked` passed: 100 exact seeks landed both
+lenses together, real-time play of clip 9's master and of the 2×3840²
+perf pair showed 599 pairs each with none apart, and the perf pair's
+600 pairs of corner codes were unpaired 0 by tag and 0 by code
+(`hw-reports/m38b/lens-pairs.log`). `zero_copy_pair_matches_copy`
+passed five runs of five (D77). `gui_smoke`'s X5 raw view presented
+100 % with 0 dropped. P-LOCK passed in every mode with 0 unpaired and 0
+resyncs, the 4K120 row at 100.09 % presented against 100.35 % unlocked,
+which is the rerun the 4K120 bullet above waits on (plan amendment 6).
+odin's run at 1a7a64e (PR #40, 2026-11-14) passed the three tests
+again. The words "pending odin" above are kept as history.
+
 ## D68. Schema 2: each media's source, with the calibration, geometry, tune and gains its render reads
 
 *2026-11-13, M3.9. From `docs/design/m3-plan.md` section 11, its D68
