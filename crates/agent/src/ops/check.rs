@@ -1860,7 +1860,7 @@ mod tests {
             panic!("{fixture:?}")
         };
         // On the firmware the X5's row was measured on, where the table's
-        // evidence is "placeholder until the fit".
+        // evidence is the row's own, as M3.6's fit left it.
         let with = |status: Status, evidence: &str| {
             let mut d = d.clone();
             d.camera.firmware = Some("v1.1.22_build1".into());
@@ -1869,7 +1869,8 @@ mod tests {
             Source::DualFisheye(d)
         };
         let id = MediaId(16);
-        let table = "placeholder until the fit";
+        let table = "best of 2 classes on clips 8 and 10, not decisive; provisional until takes \
+                     14 and 15 (docs/research/m3/fit-clip8.md)";
 
         // Provisional, and the table has nothing other.
         let a = geometry_advice(id, &with(Status::Provisional, table)).unwrap();

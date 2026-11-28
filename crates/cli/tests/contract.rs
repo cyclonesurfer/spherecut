@@ -36,6 +36,11 @@ mod insv;
 
 use document::document;
 
+/// The evidence of the X5's row in the table of cameras, as M3.6's fit
+/// left it.
+const X5_EVIDENCE: &str = "best of 2 classes on clips 8 and 10, not decisive; provisional until \
+                           takes 14 and 15 (docs/research/m3/fit-clip8.md)";
+
 /// Every code the JSON can carry, as `docs/cli-json.md` lists them.
 /// Renaming one is a new schema version (D27), so a rename must fail here.
 const CODES: &[&str] = &[
@@ -1931,12 +1936,12 @@ fn probe_pins_the_camera_shapes() {
     let lenses = serde_json::json!({
         "tracks": [0, 1],
         "binding": "reversed",
-        "evidence": "placeholder until the fit",
+        "evidence": X5_EVIDENCE,
         "screen_side": null,
     });
     let geometry = serde_json::json!({
         "status": "provisional",
-        "evidence": "placeholder until the fit",
+        "evidence": X5_EVIDENCE,
         "notice": null,
     });
     assert_eq!(m["lenses"], lenses);
@@ -2428,15 +2433,15 @@ fn probe_reports_binding_and_geometry() {
     let pinned = |r: &Value, evidence: &str, notice: Option<&str>| {
         r["lenses"] == lenses(evidence) && r["geometry"] == geometry(evidence, notice)
     };
-    let placeholder = "placeholder until the fit";
+    let row = X5_EVIDENCE;
     let other_firmware =
-        "placeholder until the fit; measured on firmware v1.1.22_build1, not this file's";
-    let no_row = "placeholder until the fit; the X5's row, as no row is for this file's model";
+        format!("{X5_EVIDENCE}; measured on firmware v1.1.22_build1, not this file's");
+    let no_row = format!("{X5_EVIDENCE}; the X5's row, as no row is for this file's model");
     let assumed = Some("geometry assumed from the X5");
     for (k, evidence, notice) in [
-        (0, placeholder, None),
-        (1, other_firmware, None),
-        (2, no_row, assumed),
+        (0, row, None),
+        (1, other_firmware.as_str(), None),
+        (2, no_row.as_str(), assumed),
     ] {
         let r = report(k);
         assert!(pinned(r, evidence, notice), "{evidence}: {r}");
@@ -2445,7 +2450,7 @@ fn probe_reports_binding_and_geometry() {
     // The notice is the model's with no row, not the firmware's.
     must_fail(
         "the X5's report, with the notice",
-        pinned(report(0), placeholder, assumed),
+        pinned(report(0), row, assumed),
     );
     assert_eq!(report(1)["camera"]["firmware"], "v9.9.9");
     assert_eq!(report(2)["camera"]["model"], "Insta360 X9");
@@ -2481,7 +2486,7 @@ fn probe_reports_binding_and_geometry() {
     assert_eq!(p["geometry"], Value::Null, "{p}");
     must_fail(
         "the pinned lenses and geometry, of the master's tracks without its trailer",
-        pinned(p, placeholder, None),
+        pinned(p, row, None),
     );
 
     // The text: the binding beside the tracks, and the geometry.
@@ -2491,11 +2496,11 @@ fn probe_reports_binding_and_geometry() {
         text(&out.stdout)
     };
     let wants = [
-        "\n  lenses     streams #0 and #1, binding reversed (placeholder until the fit)\n",
-        "\n  geometry   provisional: placeholder until the fit\n",
+        format!("\n  lenses     streams #0 and #1, binding reversed ({X5_EVIDENCE})\n"),
+        format!("\n  geometry   provisional: {X5_EVIDENCE}\n"),
     ];
     let t = probe_text(&master.path);
-    for want in wants {
+    for want in &wants {
         assert!(t.contains(want), "no {want:?} in:\n{t}");
     }
     assert!(!t.contains("isn't read yet"), "{t}");
@@ -2610,7 +2615,7 @@ fn frame_pins_the_stitch_object() {
         stitch["geometry"],
         serde_json::json!({
             "status": "provisional",
-            "evidence": "placeholder until the fit",
+            "evidence": X5_EVIDENCE,
             "notice": null,
         })
     );

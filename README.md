@@ -11,7 +11,8 @@ It runs offline: no accounts, no telemetry, no network access.
 
 **Status: early.** M3, stitching a camera's raw files, is under way:
 M3.0 to M3.5 and M3.7 to M3.9 are in: an Insta360 X5's file stitches, on
-the GPU, with a placeholder geometry until M3.6 fits it. M0
+the GPU, with the geometry M3.6's fit on two of Pat's clips left it,
+which is provisional until two more takes settle it. M0
 (foundations) is done. M1 (the viewer) is done, its last hardware rows
 waiting on huginn's run. M2 (reframing and export) has all its code in
 (M2.1 to M2.10); the project format (Pat's call), and huginn's 4K30
@@ -377,8 +378,9 @@ spherecut frame VID_20261022_165829_00_008.insv -o out.png --lens 1 --size 1024x
   yet; each says so in a warning.
 - **A camera's two lenses** (an Insta360 `.insv` master) are stitched
   on the GPU with the file's calibration and the geometry Spherecut's
-  table of cameras gives the model, which for the X5 is a placeholder
-  until M3.6 fits it, so seams may show; `--reference` stitches them on
+  table of cameras gives the model, which for the X5 is the best
+  candidate of M3.6's fit on two clips and not yet a settled one, so
+  seams may show; `--reference` stitches them on
   the CPU instead. Both lenses decode as any file's stream does
   (`--decoder` and `--zero-copy`, below): `--decoder` works under
   `--reference` too, and `--zero-copy`, which keeps both lenses on the

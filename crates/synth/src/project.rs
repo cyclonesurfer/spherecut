@@ -4,9 +4,11 @@
 //!
 //! The project is `media::project::project_media` of the file with
 //! `camera_source`'s source, through `Project::untitled`; then a
-//! `set_source` that takes the binding rung 3 planted (block b on track
-//! b, `x5_like_planted`'s, where the X5's row has block b on track 1 − b),
-//! as a user who has checked it would; then one `set_stitch` with a tune
+//! `set_source` that takes the geometry rung 3 planted
+//! ([`planted_geometry`]: `x5_like_planted`'s conventions, block b on
+//! track b and the composition the file was drawn under, where the X5's
+//! row has block b on track 1 − b and the composition M3.6's fit left
+//! it), as a user who has fitted it would; then one `set_stitch` with a tune
 //! that differs from the default wherever a render can show it: q =
 //! 1/1.5 m⁻¹, lens B yawed 0.3° and a 3° feather, with Fixed gains of 0.9
 //! on lens B, or in the twin a hand-written Auto track. The numbers are
@@ -23,14 +25,44 @@ use spherecut_core::project::{
 use spherecut_media::backend::{FfmpegBackend, MediaBackend, VideoRequest};
 use spherecut_media::probe::probe;
 use spherecut_media::project::{camera_source, project_media};
-use spherecut_sphere::rig::{Binding, Geometry, Status, Tune};
+use spherecut_sphere::fisheye::V6Reading;
+use spherecut_sphere::rig::{
+    Binding, CanvasMap, EulerConv, Extrinsics, Generation, Geometry, QuarterTurn, Status,
+    TranslationConv, Tune, TurnAxis,
+};
 
 use crate::insv::{InsvFiles, InsvSpec, write_insv};
 use crate::lens::X5_LIKE_SIDE;
 use crate::media::SynthError;
 
 /// The label of the fixture's `set_source`.
-pub const PLANTED_BINDING: &str = "Planted binding";
+pub const PLANTED_GEOMETRY: &str = "Planted geometry";
+/// The evidence of the geometry it sets.
+pub const PLANTED_EVIDENCE: &str = "the conventions synth planted in the file";
+
+/// The geometry [`InsvSpec::rung3`]'s file was drawn under, as sphere's
+/// values, reading the blocks of `generation`:
+/// [`crate::lens::x5_like_planted`]'s conventions written out value by
+/// value, with the status `User` and [`PLANTED_EVIDENCE`]. It takes
+/// nothing from the table of cameras, whose X5 row is M3.6's fit of
+/// Pat's X5 and not what a synthetic file is drawn under. The boundary
+/// crate's `geometry` is the conversion's one copy, which this crate
+/// can't call (the boundary depends on it): synth's `tests/project.rs`
+/// holds this to it.
+pub fn planted_geometry(generation: Generation) -> Geometry {
+    Geometry {
+        binding: Binding::Direct,
+        canvas: CanvasMap::C,
+        extrinsics: Extrinsics::Stored(EulerConv::PLACEHOLDER),
+        turn: TurnAxis::Y,
+        tz: TranslationConv::AsStored,
+        upright: QuarterTurn::Zero,
+        generation,
+        v6: V6Reading::RADIAL_ONLY,
+        status: Status::User,
+        evidence: PLANTED_EVIDENCE.to_owned(),
+    }
+}
 /// The label of its `set_stitch`.
 pub const STITCH: &str = "Stitch";
 
@@ -44,7 +76,7 @@ pub struct StitchFixture {
     pub spec: InsvSpec,
     /// The project with Fixed gains.
     pub fixed: Project,
-    /// Its two steps, [`PLANTED_BINDING`] and [`STITCH`].
+    /// Its two steps, [`PLANTED_GEOMETRY`] and [`STITCH`].
     pub fixed_history: History,
     /// The Auto twin: the same tune, with [`StitchFixture::auto_gains`].
     pub auto: Project,
@@ -83,9 +115,10 @@ pub fn fixture_tune() -> Tune {
 /// fixture of it: probed, track 0's stream opened for its timing, the
 /// media `project_media` makes with `camera_source`'s source, an
 /// untitled project of it at [`INITIAL_VIEW`], and in each of the two
-/// projects a `set_source` labelled [`PLANTED_BINDING`] (the source with
-/// its geometry's binding made Direct and its status User, and nothing
-/// else changed) and a `set_stitch` labelled [`STITCH`] (the tune, and
+/// projects a `set_source` labelled [`PLANTED_GEOMETRY`] (the source
+/// with [`planted_geometry`] for its geometry, read by the generation
+/// the file's field 136 names, and nothing else changed) and a
+/// `set_stitch` labelled [`STITCH`] (the tune, and
 /// the Fixed or the Auto gains), each by the user. An error when the
 /// file can't be written or read back as a camera file, or when an edit
 /// is refused.
@@ -122,13 +155,10 @@ pub fn stitch_fixture(dir: &Path) -> Result<StitchFixture, SynthError> {
     let base = Project::untitled(media, INITIAL_VIEW).map_err(|e| read(e.to_string()))?;
     let id = base.the_clip().media;
 
-    // Only the binding and the status: the evidence stays the table's.
+    // The geometry alone, whole: what the file was drawn under, read by
+    // the generation its field 136 names.
     let planted = DualFisheye {
-        geometry: Geometry {
-            binding: Binding::Direct,
-            status: Status::User,
-            ..camera.geometry
-        },
+        geometry: planted_geometry(camera.geometry.generation),
         ..camera
     };
     let tune = fixture_tune();
@@ -155,7 +185,7 @@ pub fn stitch_fixture(dir: &Path) -> Result<StitchFixture, SynthError> {
         let refused = |e: spherecut_core::project::EditError| read(e.to_string());
         h.record(
             &mut p,
-            PLANTED_BINDING,
+            PLANTED_GEOMETRY,
             Origin::User,
             &[Edit::SetSource {
                 media: id,

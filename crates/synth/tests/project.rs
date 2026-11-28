@@ -34,9 +34,16 @@ use spherecut_media::project::{
 };
 use spherecut_sphere::rig::{Binding, Generation, Geometry, Rig, Status, Tune};
 use spherecut_synth::insv::{InsvFault, InsvSpec, Records, Value, append_trailer};
-use spherecut_synth::project::{PLANTED_BINDING, STITCH, StitchFixture, stitch_fixture};
+use spherecut_synth::project::{
+    PLANTED_EVIDENCE, PLANTED_GEOMETRY, STITCH, StitchFixture, planted_geometry, stitch_fixture,
+};
 use spherecut_synth::rung;
 use spherecut_testkit::control::{at_least, at_most, must_fail};
+
+/// The evidence of the X5's row in the table of cameras, as M3.6's fit
+/// left it.
+const X5_EVIDENCE: &str = "best of 2 classes on clips 8 and 10, not decisive; provisional until \
+                           takes 14 and 15 (docs/research/m3/fit-clip8.md)";
 
 /// When the suite's first test began.
 static BEGAN: OnceLock<Instant> = OnceLock::new();
@@ -376,7 +383,7 @@ fn a_camera_file_makes_a_dual_fisheye_media() {
     assert_eq!(d.geometry, table);
     assert_eq!(
         (d.geometry.status, d.geometry.evidence.as_str()),
-        (Status::Provisional, "placeholder until the fit")
+        (Status::Provisional, X5_EVIDENCE)
     );
 
     // The snapshot: the strings as stored, their hash as probe printed
@@ -528,7 +535,7 @@ fn a_newer_table_entry_supersedes_a_guess() {
         superseded_by_table(&other),
         Some(Superseded {
             status: Status::Provisional,
-            evidence: "placeholder until the fit".into(),
+            evidence: X5_EVIDENCE.into(),
         })
     );
     let mut elsewhere = d.clone();
@@ -569,16 +576,20 @@ fn seam_shift(from: &Rig, to: &Rig) -> f64 {
 
 /// 11.5's export and viewer fixture is `project_media` of the rung-3 file
 /// with `camera_source`'s source, then a `set_source` that changes only
-/// the geometry's binding (to rung 3's planted Direct) and its status (to
-/// User), and one `set_stitch` that changes only the tune and the gains.
-/// Its rig is `Rig::build` of the numbers it hands out apart from the
-/// project, under synth's calibration and planted conventions through the
+/// the geometry, to the one rung 3 planted (`planted_geometry`: the
+/// boundary's geometry of synth's planted conventions, with the status
+/// User and its own evidence, and nothing of the table's row), and one
+/// `set_stitch` that changes only the tune and the gains. Its rig is
+/// `Rig::build` of the numbers it hands out apart from the project,
+/// under synth's calibration and planted conventions through the
 /// boundary, as rung 3 builds rung 1's: exactly, since synth prints the
 /// calibration's numbers as stored and camera reads them back to the same
 /// doubles. Lens B's texel on the seam moves 1 to 5 px from where the
 /// default tune puts it. Controls: at `Tune::default()` it moves 0;
-/// without the `set_source` (the X5 row's binding, Reversed) the
-/// project's rig isn't the boundary's.
+/// without the `set_source` (the X5's row, which isn't what the file
+/// planted) the project's rig isn't the boundary's; and the row read
+/// with the planted binding, as the fixture took it before M3.6's fit
+/// moved the row, isn't the planted geometry.
 #[test]
 fn the_stitch_fixture_is_a_set_source_and_a_set_stitch() {
     let _time = timed("the_stitch_fixture_is_a_set_source_and_a_set_stitch");
@@ -628,25 +639,42 @@ fn the_stitch_fixture_is_a_set_source_and_a_set_stitch() {
     let base = Project::untitled(entry, INITIAL_VIEW).unwrap();
     let id = base.the_clip().media;
     let made = base.media_by_id(id).unwrap();
+    // The planted geometry: the boundary's of synth's conventions, value
+    // for value, under the fixture's status and evidence.
+    let truth = rung::camera();
+    let boundary = Geometry {
+        status: Status::User,
+        evidence: PLANTED_EVIDENCE.into(),
+        ..spherecut_boundary::geometry(&truth.planted, truth.cal.generation())
+    };
+    assert_eq!(camera.geometry.generation, boundary.generation);
+    assert_eq!(planted_geometry(boundary.generation), boundary);
+    // The control: the table's row read with the planted binding.
+    let rebound = Geometry {
+        binding: Binding::Direct,
+        status: Status::User,
+        evidence: PLANTED_EVIDENCE.into(),
+        ..camera.geometry.clone()
+    };
+    must_fail(
+        "the X5's row with the planted binding, as the planted geometry",
+        rebound == boundary,
+    );
     let planted = DualFisheye {
-        geometry: Geometry {
-            binding: Binding::Direct,
-            status: Status::User,
-            ..camera.geometry.clone()
-        },
+        geometry: boundary,
         ..camera.clone()
     };
 
     // Each project: that media, then the set_source, which changes only
-    // the binding and the status, and the set_stitch, which changes only
-    // the tune and the gains. Undoing both gives the first project back.
+    // the geometry, and the set_stitch, which changes only the tune and
+    // the gains. Undoing both gives the first project back.
     for (p, h, gains) in [
         (&f.fixed, &f.fixed_history, &f.fixed_gains),
         (&f.auto, &f.auto_history, &f.auto_gains),
     ] {
         assert_eq!(input.fingerprint, made.fingerprint);
         let labels: Vec<&str> = h.steps().iter().map(|s| s.label.as_str()).collect();
-        assert_eq!(labels, [PLANTED_BINDING, STITCH]);
+        assert_eq!(labels, [PLANTED_GEOMETRY, STITCH]);
         assert_eq!(
             h.steps()[0].edits,
             [Edit::SetSource {
@@ -684,7 +712,6 @@ fn the_stitch_fixture_is_a_set_source_and_a_set_stitch() {
     // The rig: synth's calibration and planted conventions, those rung 3's
     // file was written from, through the boundary, under the numbers
     // handed out.
-    let truth = rung::camera();
     assert_eq!((&f.spec.calib, &f.spec.rig), (&truth.planted, &truth.truth));
     assert_eq!(
         f.spec.records,

@@ -1434,7 +1434,10 @@ fn render_warns_of_a_superseded_geometry() {
     };
     must_fail("the project as made", warned(&p));
 
-    rewrite_evidence(&p, "placeholder until the fit", "an older guess");
+    // The evidence of the X5's row, as M3.6's fit left it.
+    let table = "best of 2 classes on clips 8 and 10, not decisive; provisional until takes 14 and \
+                 15 (docs/research/m3/fit-clip8.md)";
+    rewrite_evidence(&p, table, "an older guess");
     let m = warned(&p).unwrap();
     // The warning names the file and the table's evidence `theirs` as a
     // different guess, never a newer one, and not the project's `ours`.
@@ -1445,12 +1448,12 @@ fn render_warns_of_a_superseded_geometry() {
             && !m.contains("newer")
             && !m.contains(ours)
     };
-    assert!(names("placeholder until the fit", "an older guess"), "{m}");
+    assert!(names(table, "an older guess"), "{m}");
     assert!(!out.exists());
     eprintln!("{m}\nin {:.3} s", began.elapsed().as_secs_f64());
     must_fail(
         "the project's evidence held as the table's",
-        names("an older guess", "placeholder until the fit"),
+        names("an older guess", table),
     );
 }
 

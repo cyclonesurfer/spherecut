@@ -70,8 +70,10 @@ pub struct CameraFile {
     /// Why the built-in table doesn't stitch the camera's files, when
     /// the calibration is one a stitch reads and the table says so
     /// ([`Known::refusal`]): what `doctor --file` says is missing,
-    /// in the words frame's refusal of the pair gives. Not in the JSON,
-    /// which says nothing of it yet; no entry refuses until M3.6's fit.
+    /// in the words frame's refusal of the pair gives, and what the
+    /// agent's tools build their own refusal on (`not_stitchable`). Not
+    /// in the JSON. No camera's entry refuses: M3.6's fit left the X5
+    /// stitchable.
     #[serde(skip)]
     pub table_refusal: Option<String>,
 }
@@ -85,8 +87,9 @@ pub struct Lenses {
     /// entry says: `direct` (block b, track b) or `reversed` (block b,
     /// track 1 − b; the X5's). None without a calibration a stitch reads.
     pub binding: Option<&'static str>,
-    /// How the entry knows: its geometry's evidence ("placeholder until
-    /// the fit" on the X5 until M3.6). None with `binding`.
+    /// How the entry knows: its geometry's evidence (on the X5 "best of
+    /// 2 classes on clips 8 and 10, not decisive; provisional until
+    /// takes 14 and 15", with the fit's note). None with `binding`.
     pub evidence: Option<String>,
     /// The stream, by FFmpeg's index, of the lens on the screen's side,
     /// once a take settles it (M3.12); None until then.

@@ -65,10 +65,13 @@ impl Drop for Timed {
 }
 
 /// A project of a camera file whose stored geometry is an older guess,
-/// superseded by a fake newer table entry that differs where a render
-/// shows it, loads unchanged and renders through its `rig()` the same
-/// bytes as through `Rig::build` from the old numbers written out by hand.
-/// Control: the render under the newer entry's geometry differs.
+/// the placeholder the X5's row held before M3.6's fit, loads unchanged
+/// and renders through its `rig()` the same bytes as through
+/// `Rig::build` from the old numbers written out by hand, though this
+/// build's table has moved on and a fake newer entry differs where a
+/// render shows it; both supersede it, and neither changes it.
+/// Controls: the renders under the newer entry's geometry and under
+/// this build's row differ from the old numbers'.
 #[test]
 fn an_old_project_renders_the_same_bytes() {
     let _time = timed("an_old_project_renders_the_same_bytes");
@@ -88,9 +91,25 @@ fn an_old_project_renders_the_same_bytes() {
     let master = write_insv(&spec, &dir).unwrap().master;
     eprintln!("wrote cam.insv in {:.3} s", began.elapsed().as_secs_f64());
 
-    // Its project as `project create` makes it, made when the table's
-    // guess was an older one: the X5 row's conventions (block b on track
-    // 1 − b), provisional, under evidence of their own.
+    // The old numbers, written out by hand: the X5's row as it stood
+    // before M3.6's fit, the placeholder, provisional, under the evidence
+    // it then had.
+    let by_hand = Geometry {
+        binding: Binding::Reversed,
+        canvas: CanvasMap::C,
+        extrinsics: Extrinsics::Stored(EulerConv::PLACEHOLDER),
+        turn: TurnAxis::Y,
+        tz: TranslationConv::AsStored,
+        upright: QuarterTurn::Zero,
+        generation: Generation::V3,
+        v6: V6Reading::RADIAL_ONLY,
+        status: Status::Provisional,
+        evidence: "placeholder until the fit".into(),
+    };
+
+    // Its project as `project create` made it then: camera_source's
+    // source of the file, with the geometry that build's table gave in
+    // the place of this build's, which the fit has moved off it.
     let report = probe(&master).unwrap();
     let request = VideoRequest {
         stream: report.camera_file.lenses.as_ref().map(|l| l.tracks[0]),
@@ -103,8 +122,13 @@ fn an_old_project_renders_the_same_bytes() {
         .clone();
     let src = spherecut_media::Source::path(&master);
     let mut media = project_media(src, &master, &info).unwrap();
-    let mut old = camera_source(src, &report).unwrap().unwrap();
-    old.geometry.evidence = "an older guess".into();
+    let todays = camera_source(src, &report).unwrap().unwrap();
+    assert_eq!(todays.geometry.generation, by_hand.generation);
+    assert_ne!(todays.geometry.extrinsics, by_hand.extrinsics);
+    let old = DualFisheye {
+        geometry: by_hand.clone(),
+        ..todays.clone()
+    };
     media.source = Source::DualFisheye(Box::new(old.clone()));
     let made = Project::untitled(media, INITIAL_VIEW).unwrap();
     let path = dir.join("old.spherecut");
@@ -131,23 +155,18 @@ fn an_old_project_renders_the_same_bytes() {
             evidence: newer.evidence.clone(),
         })
     );
-    // This build's table, whose X5 evidence is another, supersedes it too.
-    assert!(superseded_by_table(stored).is_some());
+    // This build's table, whose X5 row is the fit's, supersedes it too,
+    // under its own evidence.
+    assert_eq!(
+        superseded_by_table(stored),
+        Some(Superseded {
+            status: Status::Provisional,
+            evidence: todays.geometry.evidence.clone(),
+        })
+    );
 
-    // The old numbers, written out by hand, and x5_like's calibration
-    // through the boundary: never the project's reader.
-    let by_hand = Geometry {
-        binding: Binding::Reversed,
-        canvas: CanvasMap::C,
-        extrinsics: Extrinsics::Stored(EulerConv::PLACEHOLDER),
-        turn: TurnAxis::Y,
-        tz: TranslationConv::AsStored,
-        upright: QuarterTurn::Zero,
-        generation: Generation::V3,
-        v6: V6Reading::RADIAL_ONLY,
-        status: Status::Provisional,
-        evidence: "an older guess".into(),
-    };
+    // The old numbers and x5_like's calibration through the boundary:
+    // never the project's reader.
     let sides = [SIDE; 2];
     let calibration = spherecut_boundary::calibration(&x5_like());
     let reference = Rig::build(&calibration, &by_hand, &Tune::default(), 0, sides).unwrap();
@@ -182,6 +201,10 @@ fn an_old_project_renders_the_same_bytes() {
     let other = render(&taken.rig(sides).unwrap());
     eprintln!("under the newer table's geometry {other:016x}");
     must_fail("the newer table's geometry", other == written);
+    // And so does this build's row, which the project never took.
+    let row = render(&todays.rig(sides).unwrap());
+    eprintln!("under this build's row {row:016x}");
+    must_fail("this build's row", row == written);
 }
 
 /// An image's bytes, hashed: every value's, in order.

@@ -29,6 +29,11 @@ use spherecut_testkit::control::must_fail;
 use spherecut_testkit::samples::{self, Role};
 use spherecut_testkit::tier2;
 
+/// The evidence of the X5's row in the table of cameras, as M3.6's fit
+/// left it.
+const X5_EVIDENCE: &str = "best of 2 classes on clips 8 and 10, not decisive; provisional until \
+                           takes 14 and 15 (docs/research/m3/fit-clip8.md)";
+
 /// `spherecut probe --json` of `files`: its exit code and document.
 fn probe(files: &[&Path]) -> (Option<i32>, Value) {
     let out = Command::new(env!("CARGO_BIN_EXE_spherecut"))
@@ -134,7 +139,7 @@ fn samples_probe_names_the_camera() {
             json!({
                 "tracks": [0, 1],
                 "binding": "reversed",
-                "evidence": "placeholder until the fit",
+                "evidence": X5_EVIDENCE,
                 "screen_side": null,
             })
         );
@@ -143,7 +148,7 @@ fn samples_probe_names_the_camera() {
         // which holds the master's strings, has it too.
         let geometry = json!({
             "status": "provisional",
-            "evidence": "placeholder until the fit",
+            "evidence": X5_EVIDENCE,
             "notice": null,
         });
         assert_eq!(m["geometry"], geometry);
@@ -225,10 +230,7 @@ fn samples_probe_names_the_camera() {
         );
         assert_eq!(s["companion"]["verified"], true, "{name}");
         assert_eq!(s["calibration"]["in_use"], "v6", "{name}");
-        assert_eq!(
-            s["geometry"]["evidence"], "placeholder until the fit",
-            "{name}"
-        );
+        assert_eq!(s["geometry"]["evidence"], X5_EVIDENCE, "{name}");
         assert_eq!(s["lenses"]["binding"], binding_of(name), "{name}");
     }
     // A master's summary's size, which the agent's summary doc gives.
