@@ -812,7 +812,7 @@ impl Run<'_> {
         if geos.is_empty() {
             (geos, rigs) = (vec![input.base.clone()], vec![base]);
         }
-        let plan = gross::Plan::new(rigs);
+        let plan = gross::plan(rigs);
         let on: Vec<usize> = rest
             .frames
             .iter()
