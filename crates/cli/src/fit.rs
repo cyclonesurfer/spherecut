@@ -364,6 +364,10 @@ pub fn run_on(
         },
         tripod_height_m: args.tripod_height,
         clear_to_10m: None,
+        // Take 14's verdict settles Q4, and no flag tells a run that it
+        // has: until M3.12 reads that take, the translation stays as
+        // stored (8.6's tz row).
+        scale_settled: false,
     };
     let entry = fit::verdict(&report, second.as_ref(), &rules);
     print(out, &report, &entry).map_err(printed)?;
