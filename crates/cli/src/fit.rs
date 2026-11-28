@@ -82,7 +82,8 @@ pub struct Args {
     #[arg(long, value_name = "JSON")]
     pub second: Option<PathBuf>,
     /// Print the row of the table of cameras that follows, as Rust
-    /// source.
+    /// source. Refused for a file that names no model, or one the table
+    /// has no row for.
     #[arg(long)]
     pub known_row: bool,
     /// The tripod's height in metres, from the take's note (open).
