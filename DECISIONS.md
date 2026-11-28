@@ -1572,9 +1572,9 @@ rest, with the versions in `Cargo.lock`:
 | libc 0.2.191 | cli, media | `sigaction(2)` for `spherecut frame`'s SIGINT handler, in `cli::interrupt`, one of the binary's two FFI modules (D28): the handler only stores to an atomic. `_exit(2)` in `cli::exit`, the other, for `spherecut mcp` when a call is stuck (D44). In media's `ffi`, `mmap`, `madvise` and `munmap` for the download pool's buffers on huge pages (D30). It was already in the tree through ffmpeg-sys-next, ffmpeg-next, wgpu-hal and parking_lot_core, so it adds no crate |
 | pollster 1.0.1 | render | Blocks on wgpu's few futures (enumerating adapters, the device, error scopes) in headless code, without an async runtime |
 | rustix 1.1.6 (std, fs, stdio) | agent, cli, core | `openat2` below a root, a directory read through its descriptor (A1's roots, D43), and `spherecut mcp`'s stdout guard: the protocol's copy of fd 1 (`fcntl_dupfd_cloexec`) and fd 1 pointed at stderr (`dup2_stdout`); in core (M2.4), the temporary-file sweep's `O_NOFOLLOW` and `O_NONBLOCK` and `statvfs` for an export's free space (D16), all without `unsafe`. Pinned with `=` to the version already in the tree through tempfile and the Wayland crates, so it adds no crate; 1.1.6 since 2026-11-11 (from 1.1.5), for RUSTSEC-2026-0486 in rustix's xattr functions, which nothing here calls |
-| serde 1.0.229 (derive) | core, sphere, media, cli, agent | Serializable time types, `Projection`, the probe and doctor reports, the CLI's JSON envelope (D27), and the agent's requests |
+| serde 1.0.229 (derive) | core, sphere, media, render, cli, agent | Serializable time types, `Projection`, the probe and doctor reports, the CLI's JSON envelope (D27), and the agent's requests |
 | serde_json 1.0.154 (float_roundtrip) | cli, agent, core; render (dev) | `--json` output, through the `contract` module (D27), the MCP server's messages, schemas and results (D43, D44), and the project file (D47), whose floats `float_roundtrip` reads back bit for bit. core's tests round-trip `ColorInfo` through JSON as the CLI will write it, and render's goldens read and write their manifest (D32). xtask reads cargo's JSON with a small field reader instead |
-| thiserror 2.0.21 | core, media, synth, render, playback, audio, agent, camera | Typed library errors without hand-written `Display` impls |
+| thiserror 2.0.21 | core, media, synth, render, playback, audio, agent, camera, cli | Typed library errors without hand-written `Display` impls |
 | tracing 0.1.44 | core, media, cli, render, playback, audio, agent | Structured logging, and the target for FFmpeg's log (D12). core logs only what `fs::TempFile` can't clean up (M1 slice 4) |
 | tracing-core 0.1.36 | media | The `Subscriber` items (`span::Current`, `callsite::rebuild_interest_cache`) that the thread-local FFmpeg log capture of doctor and probe needs. It was already in the tree through `tracing` |
 | tracing-subscriber 0.3.23 (env-filter) | cli | EnvFilter gives `SPHERECUT_LOG` its syntax, and the fmt layer writes to stderr. env-filter brings in `matchers` and `regex-automata` |
@@ -1660,6 +1660,14 @@ no manifest. `fs_project_holds_no_rig_global` reads the projection's
 module through the dev-dependency on naga that the uniform test above
 already has, and render's tests reach synth's rung 1 and the boundary
 crate as M3.4 and M3.5 left them.
+
+*Updated 2026-11-28 (M3.6):* the fit adds no crate. render joins
+serde's users: a fit's `FitReport` and the table `Entry` that 8.6's
+rules make of it are written as JSON by `rig-fit --json` and read back
+by its `--second`, with serde_json, which cli had. cli joins
+thiserror's: `rig-fit`'s library half, `cli::fit`, is a library module
+with a typed error, `FitCliError`, where the rest of cli reports
+through anyhow at the program's edge.
 
 ## D23. Agent integration: an MCP server and the JSON CLI
 
@@ -2650,6 +2658,18 @@ the shader, `rig::pack` and the pair's draws in render, the rig's maths
 in sphere, and a pair's open and render for `frame` and `look` in
 agent's `still`. M3.7 adds no crate and no `unsafe`: a pair's imports
 and copies go through the FFI modules that one stream's use.
+
+*Updated 2026-11-28 (M3.6's unit (c)):* cli now depends on camera.
+`rig-fit`'s library half, `cli::fit` (M3 plan 8.9), takes a file's
+calibration and the table's geometry for it through agent's
+`pair_stitching`, which is camera's `insta360::stitching`, and reads
+three things of camera's own: record 2, the camera's thumbnail, which
+the fit's outside check registers against our stitch; record 1's
+field 2, the model as the file names it; and the table's `Known`, from
+which `--known-row` prints the row the table would hold. The fit
+itself went where D61 put it, in render (`seam::fit`); cli decodes,
+calls it and writes what it found. The `fit` feature gates the
+`rig-fit` binary alone, and adds no dependency.
 
 ## D29. MediaBackend and frame-exact seek
 
