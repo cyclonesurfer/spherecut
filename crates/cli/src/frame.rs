@@ -318,7 +318,10 @@ pub struct GeometryEdits {
 
 impl GeometryEdits {
     /// `entry`, or `file=`'s geometry in its place, with each key given
-    /// changed, its status `user` and its evidence saying so.
+    /// changed, its status `user` and its evidence saying so: the flag
+    /// as given, and the evidence of the geometry the keys went over,
+    /// which is the file's own where there is a file, since the entry's
+    /// is then of a geometry nothing was rendered under.
     fn apply(&self, entry: &Geometry) -> Geometry {
         let mut g = match &self.file {
             Some(file) => Geometry::clone(file),
@@ -343,10 +346,16 @@ impl GeometryEdits {
             g.generation = v;
         }
         g.status = Status::User;
-        g.evidence = format!(
-            "--geometry {} over the table's entry ({})",
-            self.given, entry.evidence
-        );
+        g.evidence = match &self.file {
+            Some(file) => format!(
+                "--geometry {}: the file's geometry ({}) in place of the table's entry",
+                self.given, file.evidence
+            ),
+            None => format!(
+                "--geometry {} over the table's entry ({})",
+                self.given, entry.evidence
+            ),
+        };
         g
     }
 }

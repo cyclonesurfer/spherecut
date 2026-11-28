@@ -1242,11 +1242,10 @@ fn frame_insv_takes_geometry_and_distance() {
     for ran in [direct, reversed] {
         let r = ran.ok();
         assert_eq!(r["stitch"]["geometry"]["status"], "user", "{r}");
+        // Keys alone go over the table's entry, and say so.
+        let evidence = r["stitch"]["geometry"]["evidence"].as_str().unwrap();
         assert!(
-            r["stitch"]["geometry"]["evidence"]
-                .as_str()
-                .unwrap()
-                .contains("--geometry"),
+            evidence.contains("--geometry binding=") && evidence.contains("over the table's entry"),
             "{r}"
         );
     }
@@ -1261,13 +1260,16 @@ fn frame_insv_takes_geometry_and_distance() {
 /// Euler convention, a fitted canvas scale): as a geometry's own JSON,
 /// or as `rig-fit --json` writes it, where it is the entry's. The other
 /// keys go over the file's, the status is `user`, and the picture is
-/// the library's under that geometry, byte for byte. A file that can't
-/// be read, isn't JSON or holds no geometry is a usage error that says
-/// which, as is `file` given twice.
+/// the library's under that geometry, byte for byte. The evidence names
+/// the flag and the file's geometry's own evidence, in the table's
+/// entry's place: the entry's evidence is of a geometry the picture
+/// wasn't made under. A file that can't be read, isn't JSON or holds no
+/// geometry is a usage error that says which, as is `file` given twice.
 ///
 /// The controls: the table's own geometry's picture against the
-/// file's, the key over the file against the file alone, and each bad
-/// file's words against the next one's message.
+/// file's, the key over the file against the file alone, the evidence
+/// of keys over the table's entry read as a file's, and each bad file's
+/// words against the next one's message.
 #[test]
 fn frame_insv_takes_a_geometry_file() {
     let _t = timed("frame_insv_takes_a_geometry_file");
@@ -1292,8 +1294,10 @@ fn frame_insv_takes_a_geometry_file() {
             ..conv
         }),
         canvas: CanvasMap::Fitted { scale: 1.01 },
+        evidence: "a fit made for frame_insv_takes_a_geometry_file".into(),
         ..entry.clone()
     };
+    assert!(!entry.evidence.contains(&fitted.evidence) && !entry.evidence.is_empty());
     let other = match entry.binding {
         Binding::Direct => Binding::Reversed,
         Binding::Reversed => Binding::Direct,
@@ -1380,16 +1384,37 @@ fn frame_insv_takes_a_geometry_file() {
             bad_runs.join().unwrap(),
         )
     });
+    // The evidence of a geometry taken from a file: the flag, the
+    // file's own evidence, and nothing of the entry's, which the
+    // picture wasn't made under.
+    let files_evidence = |evidence: &str, value: &str| -> Result<(), String> {
+        let named = evidence.contains(&format!("--geometry {value}"))
+            && evidence.contains(&fitted.evidence)
+            && evidence.contains("in place of the table's entry");
+        match named && !evidence.contains(&entry.evidence) {
+            true => Ok(()),
+            false => Err(format!("not the file's evidence: {evidence}")),
+        }
+    };
     for ((name, value), (ran, _)) in good.iter().zip(&good_runs) {
         let r = ran.ok();
         let geometry = &r["stitch"]["geometry"];
         assert_eq!(geometry["status"], "user", "{name}: {r}");
         let evidence = geometry["evidence"].as_str().unwrap();
-        assert!(
-            evidence.contains(&format!("--geometry {value}")) && evidence.contains(&entry.evidence),
-            "{name}: {evidence}"
-        );
+        files_evidence(evidence, value).unwrap_or_else(|e| panic!("{name}: {e}"));
     }
+    // The control: what keys over the table's entry are given.
+    let (_, value) = &good[0];
+    must_fail(
+        "the evidence of keys over the table's entry, a file's",
+        files_evidence(
+            &format!(
+                "--geometry {value} over the table's entry ({})",
+                entry.evidence
+            ),
+            value,
+        ),
+    );
     let picture = |k: usize| load(&good_runs[k].1);
     same_picture(&picture(0), &want).unwrap();
     same_picture(&picture(1), &want).unwrap();
