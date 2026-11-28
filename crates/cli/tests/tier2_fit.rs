@@ -9,8 +9,7 @@
 //!
 //! Each prints what 19.4 records of it before it asserts anything, and
 //! `rig_fit_clip8_10_provisional` leaves its reports in the target
-//! directory's `tmp/tier2_fit`, where a note reads them. The image
-//! circle's test is a stub until M3.6's unit (d) builds it.
+//! directory's `tmp/tier2_fit`, where a note reads them.
 //!
 //! `the_provisional_checks_read_made_reports` is the Tier 1 half of
 //! `rig_fit_clip8_10_provisional`: the checks that test holds a report,
@@ -23,13 +22,16 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use clap::Parser as _;
-use glam::{DQuat, DVec3};
+use glam::{DQuat, DVec2, DVec3};
 use serde_json::Value;
 use spherecut_agent::still;
 use spherecut_camera::insta360::known::Known;
+use spherecut_camera::insta360::limits::MAX_METADATA;
+use spherecut_camera::insta360::{Window, parse_metadata, read_record, read_trailer};
 use spherecut_cli::fit::{self, Args, FitCliError, LensOffset, OffsetPlan, RunOutput, Written};
+use spherecut_core::video::{SampleBytes, VideoPlanes};
 use spherecut_media::Source;
-use spherecut_render::reference::LensPair;
+use spherecut_render::reference::{ImageF64, LensPair};
 use spherecut_render::seam::fit::fine::SIGMA_FLOOR_PX;
 use spherecut_render::seam::fit::judge::GROSS_NCC;
 use spherecut_render::seam::fit::{
@@ -39,10 +41,10 @@ use spherecut_render::seam::fit::{
 use spherecut_render::seam::predict::SceneDepth;
 use spherecut_sphere::fisheye::V6Reading;
 use spherecut_sphere::rig::{
-    Binding, CanvasMap, EulerConv, Extrinsics, Generation, Geometry, QuarterTurn, Rig, Status,
-    TranslationConv, TurnAxis,
+    Binding, Calibration, CanvasMap, EulerConv, Extrinsics, Generation, Geometry, LensCalib,
+    QuarterTurn, Rig, Status, TranslationConv, TurnAxis,
 };
-use spherecut_testkit::control::{at_least, must_fail};
+use spherecut_testkit::control::{Comparison, at_least, at_most, must_fail};
 use spherecut_testkit::{samples, tier2};
 
 /// The folder the reports are left in.
@@ -1147,12 +1149,299 @@ fn samples_thumbnail_orientation() {
     assert!(off.angle_deg > 45.0, "{off:?}");
 }
 
-/// The image circle's centre, fitted to the black corner arcs of frame
-/// 0 of each lens, against the principal points of the canvas maps
-/// (U13; unit (d)).
+/// A decoded picture's luma plane as a picture: each 8-bit code over
+/// 255, in all three channels, as `outside::circle` reads one.
+fn luma_frame(picture: &dyn VideoPlanes) -> ImageF64 {
+    let (plane, desc) = (
+        picture.plane(0).expect("a frame decoded to memory"),
+        picture.layout().planes[0],
+    );
+    assert_eq!(desc.bytes, SampleBytes::One, "the X5's video is 8-bit");
+    let row_bytes = desc.row_bytes(plane.width);
+    let mut data = Vec::with_capacity(3 * (plane.width * plane.height) as usize);
+    for y in 0..plane.height {
+        let row = plane.row(y, row_bytes).unwrap();
+        data.extend(
+            row.iter()
+                .step_by(usize::from(desc.components))
+                .flat_map(|code| [f64::from(*code) / 255.0; 3]),
+        );
+    }
+    ImageF64 {
+        width: plane.width,
+        height: plane.height,
+        data,
+    }
+}
+
+/// Field 27's window of `clip` (record 1's metadata), whose offset
+/// reading D reads.
+fn window(clip: &Path) -> Window {
+    let mut file = std::fs::File::open(clip).unwrap();
+    let len = file.metadata().unwrap().len();
+    let trailer = read_trailer(&mut file, len).unwrap().expect("a trailer");
+    let bytes = read_record(&mut file, &trailer, 1, MAX_METADATA)
+        .unwrap()
+        .expect("record 1");
+    parse_metadata(&bytes).unwrap().window.expect("field 27")
+}
+
+/// Where each reading of 4.4 puts a block's stored centre on a track
+/// `side` pixels square: A, B and C through sphere's canvas maps, and D,
+/// field 27 read literally, (c_local − offset) · side / dst
+/// (`docs/formats/insta360.md` 4.4).
+fn principal_points(
+    cal: &Calibration,
+    offset: [u32; 2],
+    block: &LensCalib,
+    side: u32,
+) -> ([DVec2; 3], DVec2) {
+    let local = DVec2::new(block.cx, block.cy);
+    let three = [CanvasMap::A, CanvasMap::B, CanvasMap::C]
+        .map(|map| map.to_slot(local, cal.src, cal.dst, side));
+    let offset = DVec2::new(f64::from(offset[0]), f64::from(offset[1]));
+    let d = (local - offset) * (f64::from(side) / f64::from(cal.dst));
+    (three, d)
+}
+
+/// How far `centre` lies from `point` along the line from `point` to
+/// `other`, in pixels: 0 at `point`, and the points' distance at
+/// `other`. Readings that differ move a centre along that line alone,
+/// and a lens that sits off the middle of its barrel moves its circle
+/// any way.
+fn along(centre: DVec2, point: DVec2, other: DVec2) -> f64 {
+    (centre - point).dot((other - point).normalize())
+}
+
+/// U13's rule: a fitted centre is held to a reading's `point`, against
+/// the `other` reading's, where it lies within half the two points'
+/// distance of `point` along their line, with 3 of its standard errors
+/// to spare.
+fn held(centre: DVec2, se: f64, point: DVec2, other: DVec2) -> Comparison<f64> {
+    at_most(
+        along(centre, point, other).abs(),
+        (other - point).length() / 2.0 - 3.0 * se,
+    )
+}
+
+/// What U13's rule makes of one lens's centre.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reads {
+    /// Held to the point A, B and C share.
+    Three,
+    /// Held to D's.
+    D,
+    /// To neither: nearer the midline than 3 standard errors, or beyond
+    /// either point by more than half their distance.
+    Neither,
+}
+
+/// [`held`] of `centre` to C's point and to D's.
+fn reads(centre: DVec2, se: f64, three: DVec2, d: DVec2) -> Reads {
+    if held(centre, se, three, d).passes() == Some(true) {
+        Reads::Three
+    } else if held(centre, se, d, three).passes() == Some(true) {
+        Reads::D
+    } else {
+        Reads::Neither
+    }
+}
+
+/// Whether a circle's standard error can tell two readings' points
+/// apart, `apart_px` from each other along their line: 3 of it each
+/// side, without which [`held`] holds a centre to neither.
+fn tells_apart(se: f64, apart_px: f64) -> Comparison<f64> {
+    at_most(6.0 * se, apart_px)
+}
+
+/// The image circle's centre on both lenses, against where readings A
+/// to D put the stored principal points (plan 3.2's U13; 4.4 of the
+/// format notes): frame 0 of clip 8 and of clip 10, both tracks,
+/// decoded in software; each track's circle fitted to the black arcs in
+/// its corners (`outside::circle`); and beside each centre the points
+/// of the block bound to its track under A, B, C and D, for V3 and for
+/// V6, under the table's binding and under the other. It prints the
+/// table before it asserts.
+///
+/// The rule, written before the test first ran on the clips: a centre
+/// is held to a reading's point, against the other reading's, where it
+/// lies within half the two points' distance of it along their line
+/// with 3 standard errors to spare ([`held`]). A, B and C agree within
+/// 0.25 px, so the rule tells D from the three and not the three apart.
+/// Each lens reads as the three, as D or as neither ([`reads`]), under
+/// the table's binding and the generation field 136 names. Reading D
+/// follows (the review's F041) only where both lenses read as D.
+///
+/// The floor on the standard error ([`tells_apart`]) was changed after
+/// the first run: it read the points' distance on one axis, 23.1 px,
+/// which clip 10's track 1 missed at 6 × 4.02 px, and reads their
+/// distance along their line since, 32.7 px, which is what the rule
+/// measures on. The rule and what each lens reads as didn't change.
+///
+/// What it holds: each track shows arcs in three corners at least, and
+/// its standard error tells the three's point from D's, 32.7 to 32.9
+/// px apart along their line; A, B and C agree within 0.25 px, and D
+/// lies 23.0 to 23.5 px from them on each axis; no clip has both lenses
+/// reading as D; and what each lens reads as is what
+/// `docs/formats/insta360.md` 4.4 records ([`CLIP_READS`]), so that the
+/// note and the footage can't part unseen.
+///
+/// Controls: each lens that reads as a reading, held to that reading's
+/// point moved 23 px along both axes; and a standard error of 6 px,
+/// telling the readings apart.
+///
+/// Found on 2026-11-28, under the reversed binding and V6: track 0's
+/// centre lies 10.3 to 11.5 px from the three's point and 42.5 to 43.7
+/// px from D's, and track 1's 18.7 to 20.7 px and 33.2 to 36.3 px, with
+/// standard errors of 0.3 to 1.1 px and 3.1 to 4.0 px; along the
+/// readings' line they sit −10.8 to −9.6 px and +3.0 to +5.0 px from
+/// the three's point. Both lenses read as the three on both clips,
+/// track 1 with 1.4 to 2.2 px to spare. The circle isn't centred on the
+/// stored point under any reading: track 1's lies 18 to 21 px across
+/// the line, which no reading moves it along.
 #[test]
 #[ignore = "tier2: Pat's X5 samples (Tier 2c: SPHERECUT_SAMPLES and the CPU only)"]
 fn samples_image_circle_centre() {
     tier2::require_samples_cpu();
-    todo!()
+    let began = Instant::now();
+    let mut found = Vec::new();
+    for (name, role) in [("clip 8", "tripod_seam"), ("clip 10", "slow_turns")] {
+        let clip = samples::role(role);
+        let frames = fit::decode(&clip, &[0], None).unwrap();
+        let input = fit::input(&clip, Vec::new(), None).unwrap();
+        let offset = window(&clip).offset;
+        let cal = input.calibration;
+        println!(
+            "{name}: frame 0; the canvas {} and field 27's window {} at {offset:?}; the table \
+             binds {:?} and field 136 names {:?}",
+            cal.src, cal.dst, input.base.binding, input.base.generation
+        );
+        let mut clip_reads = [Reads::Neither; 2];
+        for (track, lens_reads) in clip_reads.iter_mut().enumerate() {
+            let picture = luma_frame(frames[0].lenses[track].as_ref());
+            let side = picture.width;
+            let circle = outside::circle(&picture);
+            drop(picture);
+            let centre = DVec2::from_array(circle.centre_px);
+            println!(
+                "{name} track {track}: centre ({:.2}, {:.2}) ± {:.2} px, ({:+.2}, {:+.2}) from \
+                 the frame's middle; radius {:.2} px; rms {:.2} px; points kept by corner {:?}",
+                centre.x,
+                centre.y,
+                circle.se_px,
+                centre.x - f64::from(side) / 2.0,
+                centre.y - f64::from(side) / 2.0,
+                circle.radius_px,
+                circle.rms_px,
+                circle.points
+            );
+            assert!(
+                circle.points.iter().filter(|n| **n >= 8).count() >= 3,
+                "{name} track {track} shows too few arcs: {circle:?}"
+            );
+            for (generation, blocks) in [(Generation::V3, cal.v3), (Generation::V6, cal.v6)] {
+                let Some(blocks) = blocks else { continue };
+                for binding in [input.base.binding, other_binding(input.base.binding)] {
+                    let block = match binding {
+                        Binding::Direct => track,
+                        Binding::Reversed => 1 - track,
+                    };
+                    let (three, d) = principal_points(&cal, offset, &blocks[block], side);
+                    let [a, b, c] = three;
+                    let off = |point: DVec2| (centre - point).length();
+                    let read = reads(centre, circle.se_px, c, d);
+                    println!(
+                        "{name} track {track}, {generation:?}, {binding:?} (block {block}): A \
+                         ({:.2}, {:.2}) {:.2} px off; B ({:.2}, {:.2}) {:.2}; C ({:.2}, {:.2}) \
+                         {:.2}; D ({:.2}, {:.2}) {:.2}; along the line from C to D ({:.2} px \
+                         long) {:+.2} px, and {:+.2} px across it: {read:?}",
+                        a.x,
+                        a.y,
+                        off(a),
+                        b.x,
+                        b.y,
+                        off(b),
+                        c.x,
+                        c.y,
+                        off(c),
+                        d.x,
+                        d.y,
+                        off(d),
+                        (d - c).length(),
+                        along(centre, c, d),
+                        (centre - c).perp_dot((d - c).normalize()),
+                    );
+                    // The readings as 4.4 has them: the three together,
+                    // and D 23 px off on each axis.
+                    assert!((a - c).length() <= 0.25 && (b - c).length() <= 0.25);
+                    let shift = d - c;
+                    assert!(
+                        (23.0..=23.5).contains(&shift.x) && (23.0..=23.5).contains(&shift.y),
+                        "{shift:?}"
+                    );
+                    if binding != input.base.binding || generation != input.base.generation {
+                        continue;
+                    }
+                    // The table's binding and the file's generation: the
+                    // lens's reading, and its control.
+                    assert!(
+                        tells_apart(circle.se_px, shift.length()).passes() == Some(true),
+                        "{name} track {track}: a standard error of {} px can't tell points \
+                         {} px apart",
+                        circle.se_px,
+                        shift.length()
+                    );
+                    *lens_reads = read;
+                    let chosen = match read {
+                        Reads::Three => Some((c, d)),
+                        Reads::D => Some((d, c)),
+                        Reads::Neither => None,
+                    };
+                    if let Some((point, other)) = chosen {
+                        let moved = DVec2::splat(23.0);
+                        must_fail(
+                            "the reading the lens reads as, held to a point 23 px off",
+                            held(centre, circle.se_px, point + moved, other + moved),
+                        );
+                    }
+                }
+            }
+        }
+        found.push((name, clip_reads));
+    }
+    println!(
+        "what each lens reads as, track 0 then track 1: {found:?}; {:.1} s",
+        began.elapsed().as_secs_f64()
+    );
+    must_fail(
+        "a standard error of 6 px, telling the readings apart",
+        tells_apart(6.0, 32.7),
+    );
+    for (name, clip_reads) in &found {
+        assert_ne!(
+            *clip_reads,
+            [Reads::D; 2],
+            "{name}: both lenses read as D, and map D follows (F041)"
+        );
+    }
+    let recorded: Vec<(&str, [Reads; 2])> = CLIP_READS.to_vec();
+    assert_eq!(
+        found, recorded,
+        "4.4 of the format notes records another reading"
+    );
+}
+
+/// What `samples_image_circle_centre` found each lens to read as, track
+/// 0 then track 1, as `docs/formats/insta360.md` 4.4 records it.
+const CLIP_READS: [(&str, [Reads; 2]); 2] = [
+    ("clip 8", [Reads::Three; 2]),
+    ("clip 10", [Reads::Three; 2]),
+];
+
+/// The binding that isn't `binding`.
+fn other_binding(binding: Binding) -> Binding {
+    match binding {
+        Binding::Direct => Binding::Reversed,
+        Binding::Reversed => Binding::Direct,
+    }
 }
