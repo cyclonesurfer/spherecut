@@ -165,6 +165,12 @@ pub struct FitTest {
     /// Stands in for condition 1's parallax allowance, in degrees, in
     /// [`fit`] and in [`rejudge`]: the allowance's controls.
     pub allowance_deg: Option<f64>,
+    /// What lies past the search costs nothing: a row whose bin a step
+    /// carries past it drops out of stage F's cost, where it counts as
+    /// a residual as long as the search, and stage J ranks an answer on
+    /// however few bins its fit reads, where one that reads under half
+    /// has no residual.
+    pub past_free: bool,
 }
 
 /// How a fit runs.
@@ -324,6 +330,12 @@ pub enum FitError {
 /// where it isn't stage G's; stage J's fit with the centres held, the
 /// equivalence classes, and each convention's other values on the same
 /// strips; then the questions.
+///
+/// A fit reads a bin only where its candidate's shift lies inside the
+/// strips' search. What lies past it counts against a candidate: in
+/// stage F's cost a row whose bin can't be read is a residual as long
+/// as the search, and an answer of stage J whose fit reads fewer than
+/// half the bins the strips inform has no residual and ranks last.
 ///
 /// Stages F and J run again with every candidate under a V3 or V6
 /// reading, or a reading of the translation, that stage J tells from the
@@ -1850,22 +1862,36 @@ impl Run<'_> {
         for &id in &free_j {
             ended[id] = judged.at[id];
         }
+        // An answer whose fit reads fewer than half the bins the strips
+        // inform lies past their search and has no residual: what it
+        // leaves on the few it reads is no measure of it, and it ranks
+        // last.
+        let reach = fit.bins();
+        let read = |mut solved: Solved| {
+            if !test.past_free && solved.stats.bins * 2 < reach {
+                solved.stats = solved.stats.unread();
+            }
+            solved
+        };
         let other = |geo: Geometry| -> Option<Solved> {
             let rig = self.build(&geo).ok()?;
             Some(if rig == group.rig {
-                judged.clone()
+                read(judged.clone())
             } else {
                 let scene = shape.scene(down_in(&rig));
+                let again = |start: &Point, turn: Option<DQuat>| {
+                    read(again(fit, &rig, scene, &free_j, start, turn, meter))
+                };
                 if geo.binding != rep.binding {
-                    return Some(again(fit, &rig, scene, &free_j, &zero, None, meter));
+                    return Some(again(&zero, None));
                 }
                 let turn = Some(own_turn(&group.rig, &rig));
-                let from_end = again(fit, &rig, scene, &free_j, &ended, turn, meter);
+                let from_end = again(&ended, turn);
                 let tilted = (ended[RX].hypot(ended[RY])).hypot(ended[RZ]) > REUNWRAP_DEG;
                 if !tilted {
                     return Some(from_end);
                 }
-                let from_zero = again(fit, &rig, scene, &free_j, &zero, turn, meter);
+                let from_zero = again(&zero, turn);
                 let px = |solved: &Solved| judge::or_last(solved.stats.median_px);
                 if px(&from_zero) < px(&from_end) {
                     from_zero
@@ -3506,6 +3532,7 @@ mod tests {
             unwrap_every_step: false,
             settle: None,
             allowance_deg: None,
+            past_free: false,
         };
         assert_eq!(FitTest::default(), OFF);
         for kind in [Kind::Open, Kind::Wall, Kind::Turn, Kind::Cover] {
@@ -3561,6 +3588,13 @@ mod tests {
                     "allowance_deg",
                     FitTest {
                         allowance_deg: Some(0.0),
+                        ..OFF
+                    },
+                ),
+                (
+                    "past_free",
+                    FitTest {
+                        past_free: true,
                         ..OFF
                     },
                 ),

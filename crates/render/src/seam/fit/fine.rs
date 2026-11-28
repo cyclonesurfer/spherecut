@@ -361,13 +361,17 @@ struct Residuals {
     q: [f64; SECTORS],
     /// Whether each sector's q lies inside its bounds, and so is free.
     free: [bool; SECTORS],
+    /// What the rows the field can't be read at count in the cost, and
+    /// the degrees of freedom they would inform ([`Fit::past`]).
+    past: [f64; 2],
 }
 
 /// The normal equations at one point, the free sectors' q profiled out.
 struct System {
     a: Vec<f64>,
     g: Vec<f64>,
-    /// The Huber cost over the degrees of freedom the rows inform.
+    /// The Huber cost over the degrees of freedom the rows inform, the
+    /// rows past the search among them ([`Fit::past`]).
     cost: f64,
 }
 
@@ -426,6 +430,18 @@ pub(super) struct Stats {
 }
 
 impl Stats {
+    /// These with no residual: what a fit past the search leaves.
+    pub(super) fn unread(self) -> Stats {
+        let none = |of: Vec<f64>| vec![f64::NAN; of.len()];
+        Stats {
+            median_px: f64::NAN,
+            along_px: f64::NAN,
+            set_px: none(self.set_px),
+            set_along_px: none(self.set_along_px),
+            ..self
+        }
+    }
+
     /// The larger of the spread of the residual over the sets and its
     /// standard error, and never under the floor: the rule's σ, in px
     /// at 3840².
@@ -745,6 +761,47 @@ impl<'a> Fit<'a> {
                 .is_none_or(|d| d[0].is_finite() && d[1].is_finite())
     }
 
+    /// How many bins the fit's rows are of: those its strips inform.
+    pub(super) fn bins(&self) -> usize {
+        let mut held = vec![false; self.data.phi_deg.len()];
+        for row in &self.data.rows {
+            if let Some(held) = held.get_mut(row.bin) {
+                *held = true;
+            }
+        }
+        held.iter().filter(|held| **held).count()
+    }
+
+    /// The Huber loss of a residual `length` px long, over its square: 1
+    /// inside the corner.
+    fn loss(&self, length: f64) -> f64 {
+        if self.opts.test.no_huber || length <= HUBER_PX {
+            1.0
+        } else {
+            (2.0 * HUBER_PX * length - HUBER_PX * HUBER_PX) / (length * length)
+        }
+    }
+
+    /// What a row of weight `w` counts in the cost at a field its bin
+    /// can't be read at ([`Fit::live`]), and the degrees of freedom it
+    /// would inform: the loss of a residual as long as the search each
+    /// way the row informs. Such a row has no residual, and left out of
+    /// the cost it would make the cost fall with every bin a step
+    /// carries past the search: on a candidate that nothing fits, the
+    /// steps then end on the few bins they can fit exactly (beside a
+    /// wall, where the tilts and each sector's q are free, on one bin of
+    /// sixty at 10⁻¹⁵ px), and the candidate ranks first for it.
+    fn past(&self, w: &M2) -> [f64; 2] {
+        let search = self.model.spec.search_deg;
+        let (values, e) = eigen(w);
+        let (r, nu) = if is_line(values) {
+            ([search * e[0], search * e[1]], 1.0)
+        } else {
+            ([search * (e[0] - e[1]), search * (e[1] + e[0])], 2.0)
+        };
+        [self.loss(px(r)) * quad(w, r, r), nu]
+    }
+
     /// The Huber weight of a residual: 1 inside the corner, and the
     /// corner over the residual's length past it.
     fn huber(&self, w: &M2, r: [f64; 2]) -> f64 {
@@ -761,12 +818,23 @@ impl<'a> Fit<'a> {
     /// slope, with q profiled in closed form under the Huber weights.
     fn residuals(&self, field: &[BinShift], set: Option<usize>) -> Residuals {
         let live: Vec<bool> = (0..field.len()).map(|b| self.live(field, b)).collect();
+        let reads = |row: &&Row| live.get(row.bin).copied().unwrap_or(false);
+        let of_set = |row: &&Row| set.is_none_or(|s| self.data.sets[row.frame] == s);
+        let mut past = [0.0; 2];
+        if !self.opts.test.past_free {
+            for row in self.data.rows.iter().filter(of_set) {
+                if !reads(&row) {
+                    let [charge, nu] = self.past(&row.weight);
+                    past = [past[0] + charge, past[1] + nu];
+                }
+            }
+        }
         let mut left: Vec<Left> = self
             .data
             .rows
             .iter()
-            .filter(|row| live.get(row.bin).copied().unwrap_or(false))
-            .filter(|row| set.is_none_or(|s| self.data.sets[row.frame] == s))
+            .filter(reads)
+            .filter(of_set)
             .map(|row| {
                 let f = &field[row.bin];
                 let r = [row.shift[0] - f.across_deg, row.shift[1] - f.along_deg];
@@ -786,7 +854,12 @@ impl<'a> Fit<'a> {
             for l in &mut left {
                 l.huber = self.huber(&l.weight, l.r);
             }
-            return Residuals { left, q, free };
+            return Residuals {
+                left,
+                q,
+                free,
+                past,
+            };
         }
         // The q that makes each sector's rows least, under the Huber
         // weights of the residuals it leaves: a few passes settle them.
@@ -814,7 +887,12 @@ impl<'a> Fit<'a> {
             let (s, d) = (sector(l.bin), self.slope[l.bin]);
             l.r = [l.r[0] - q[s] * d[0], l.r[1] - q[s] * d[1]];
         }
-        Residuals { left, q, free }
+        Residuals {
+            left,
+            q,
+            free,
+            past,
+        }
     }
 
     /// The normal equations of `left` in the free numbers, with each
@@ -822,20 +900,13 @@ impl<'a> Fit<'a> {
     fn system(&self, residuals: &Residuals) -> System {
         let n = self.free.len();
         let (mut a, mut g) = (vec![0.0; n * n], vec![0.0; n]);
-        let (mut cost, mut rows_nu) = (0.0, 0.0);
+        let [mut cost, mut rows_nu] = residuals.past;
         // Each sector's Σ DᵀWD, Σ JᵀWD and Σ DᵀWr.
         let mut within = vec![(0.0, vec![0.0; n], 0.0); SECTORS];
         for l in &residuals.left {
             let w = &l.weight;
             let square = quad(w, l.r, l.r);
-            let length = px(informed(w, l.r));
-            // The loss over the square: 1 inside the corner.
-            let loss = if self.opts.test.no_huber || length <= HUBER_PX {
-                1.0
-            } else {
-                (2.0 * HUBER_PX * length - HUBER_PX * HUBER_PX) / (length * length)
-            };
-            cost += loss * square;
+            cost += self.loss(px(informed(w, l.r))) * square;
             rows_nu += if is_line(eigen(w).0) { 1.0 } else { 2.0 };
             for i in 0..n {
                 let ji = self.columns[i][l.bin];
