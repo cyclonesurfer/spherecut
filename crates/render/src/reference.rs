@@ -641,6 +641,36 @@ impl LensPair {
         })
     }
 
+    /// Track `track`'s first plane at the level of its mip chain whose
+    /// longer side is nearest `side`: its width, its height and each
+    /// texel's first component in rows, as the texture holds it (a YUV
+    /// picture's luma code over its range, a GBR one's green). Stage G
+    /// of the fit scores its candidates on these (8.4): two of them are
+    /// small enough to keep once the pair is dropped. A track the pair
+    /// hasn't gives a plane of no texels.
+    pub(crate) fn small_plane(&self, track: usize, side: u32) -> (usize, usize, Vec<f32>) {
+        let levels = self
+            .sources
+            .get(track)
+            .and_then(|source| source.planes.first())
+            .map_or(&[][..], |plane| &plane.levels[..]);
+        // The nearest by ratio: 384 of a 768 chain, 480 of a 3840 one.
+        let off = |level: &&Level| {
+            (f64::from(level.w.max(level.h)) / f64::from(side))
+                .ln()
+                .abs()
+        };
+        let Some(level) = levels.iter().min_by(|a, b| off(a).total_cmp(&off(b))) else {
+            return (0, 0, Vec::new());
+        };
+        let texels = level
+            .data
+            .chunks_exact(level.comps.max(1))
+            .map(|texel| texel[0] as f32)
+            .collect();
+        (level.w as usize, level.h as usize, texels)
+    }
+
     /// Block `b` of `rig`'s linear light at unit gain where `f` samples
     /// its track's picture: trilinear taps (level 0 alone when `level0`),
     /// the matrix and the EOTF, with no rounding. `rig` is one that

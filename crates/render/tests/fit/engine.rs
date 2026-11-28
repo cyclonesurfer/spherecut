@@ -16,28 +16,31 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
 use glam::{DQuat, DVec2, DVec3};
+use spherecut_core::video::VideoPlanes;
 use spherecut_render::reference::LensPair;
+use spherecut_render::seam::fit::gross::{Lumas, Plan};
 use spherecut_render::seam::fit::{
-    self, Answer, Candidates, Depths, FitError, FitInput, FitOptions, FitReport, Footage, Horizon,
-    Kind, Knobs, Level, Measured, Param, ParamId, Question, QuestionId, Reading, Turn, Upright,
-    UprightRow,
+    self, Answer, Candidates, Depths, FitError, FitInput, FitOptions, FitReport, Footage,
+    FramePair, Horizon, Kind, Knobs, Level, Measured, Param, ParamId, Question, QuestionId,
+    Reading, Turn, Upright, UprightRow,
 };
 use spherecut_render::seam::predict::{SceneDepth, predict, shows, shows_at};
 use spherecut_render::seam::shifts::Method;
 use spherecut_render::seam::{BinShift, StripSpec, bin_shifts, strips_of};
 use spherecut_sphere::rig::{
-    Angle, EulerConv, Extrinsics, Geometry, QuarterTurn, Rig, RigError, RigLens, Status,
+    Angle, Binding, EulerConv, Extrinsics, Geometry, QuarterTurn, Rig, RigError, RigLens, Status,
     TranslationConv, TurnAxis,
 };
 use spherecut_synth::Pattern;
 use spherecut_synth::lens::{
-    CalibTruth, Planted, TruthBinding, compose, x5_like_planted, x5_like_v6,
+    CalibTruth, Generation as TruthGeneration, Planted, TruthBinding, compose, x5_like_planted,
+    x5_like_v6,
 };
 use spherecut_synth::rung::{FRONT_TRACK, LensFrame, SIDES, far, pair_through};
 use spherecut_testkit::control::{Comparison, at_least, at_most, must_fail};
 
 use super::common::predict::predict_bins;
-use super::common::rig::{calibration, geometry};
+use super::common::rig::{calibration, geometry, pats};
 use super::common::rung1::{NEAR_M, rig_as, turned, with_lens, x5};
 use super::timed;
 
@@ -80,6 +83,13 @@ impl Rendered {
 fn lines() -> &'static Rendered {
     static PAIR: OnceLock<Rendered> = OnceLock::new();
     PAIR.get_or_init(|| Rendered::of(Pattern::SeamLines))
+}
+
+/// The camera's pair of `Grid`: stage G's scene, whose colours and discs
+/// tell a quarter turn from none, as `SeamLines`' checker can't.
+fn grid() -> &'static Rendered {
+    static PAIR: OnceLock<Rendered> = OnceLock::new();
+    PAIR.get_or_init(|| Rendered::of(Pattern::Grid))
 }
 
 /// The worst difference between two fields over the bins both hold, in
@@ -540,9 +550,9 @@ impl Footage for Clip {
         Ok((None, self.bins(k, rig)))
     }
 
-    /// Every candidate stitches alike: stage G is `fit`'s on real
-    /// frames, in its own tests.
-    fn scores(&self, _: usize, plan: &fit::gross::Plan) -> Result<Vec<f64>, FitError> {
+    /// Every candidate stitches alike: stage G reads pictures, in its
+    /// own test.
+    fn scores(&self, _: usize, plan: &Plan) -> Result<Vec<f64>, FitError> {
         Ok(vec![0.9; plan.rigs.len()])
     }
 
@@ -676,22 +686,249 @@ fn off_calibration(rig: &Rig, turn_deg: DVec3, scale: f64, centre_px: DVec2) -> 
     }
 }
 
-/// `fit::candidates` keeps the candidates that put block 0's lens
-/// within 5° of −Z, the same under either binding and front track:
-/// 2304 of the 4608 at Pat's angles.
+/// Stage G's space and its filter under Pat's angles: of the 4608
+/// candidates, `fit::candidates` keeps the 2304 that put block 0's lens
+/// within 5° of −Z before the upright turn, under V3's angles and under
+/// V6's, and the same ones whichever binding the base holds. The rig
+/// agrees, under either front track: built for every seventh candidate
+/// of the space, a kept one's block 0 looks within 5° of the way its
+/// track faces, and a dropped one's doesn't.
+///
+/// Control: the space unfiltered, which doesn't hold 2304.
 #[test]
-#[ignore = "M3.6 unit (a)"]
 fn stage_g_filters_block_0s_lens_to_minus_z() {
     let _time = timed("stage_g_filters_block_0s_lens_to_minus_z");
-    todo!()
+    let mut built = 0;
+    let mut counts = Vec::new();
+    for generation in [TruthGeneration::V3, TruthGeneration::V6] {
+        let cal = calibration(&pats(generation));
+        let base = geometry(&x5_like_planted(), generation);
+        let space = fit::gross::space(&base);
+        assert_eq!(space.len(), fit::gross::SPACE);
+        let kept = fit::candidates(&cal, &base);
+        assert_eq!(kept.len(), 2304, "{generation:?}");
+        let other = Geometry {
+            binding: Binding::Reversed,
+            ..base.clone()
+        };
+        assert_ne!(other, base);
+        assert_eq!(fit::candidates(&cal, &other), kept);
+        // The kept ones are the space's, in its order.
+        let mut next = 0;
+        for (i, geo) in space.iter().enumerate() {
+            let is_kept = kept.get(next) == Some(geo);
+            next += usize::from(is_kept);
+            if i % 7 != 0 {
+                continue;
+            }
+            for front_track in [0, 1] {
+                let rig = Rig::build(&cal, geo, &far(), front_track, SIDES).unwrap();
+                let axis = rig.lenses[0].lens_from_rig.inverse() * DVec3::Z;
+                let faces = if rig.lenses[0].track == usize::from(front_track) {
+                    DVec3::NEG_Z
+                } else {
+                    DVec3::Z
+                };
+                let off = axis.angle_between(faces).to_degrees();
+                assert_eq!(off <= 5.0, is_kept, "{geo:?} under {front_track}: {off}°");
+                built += 1;
+            }
+        }
+        assert_eq!(next, kept.len());
+        counts.push(kept.len());
+    }
+    let unfiltered = fit::gross::space(&own()).len();
+    must_fail("the space unfiltered holding 2304", unfiltered == 2304);
+    let own_kept = fit::candidates(&calibration(&camera().0), &own()).len();
+    eprintln!(
+        "stage G's space: {unfiltered} candidates, of which {counts:?} are kept at Pat's V3 and \
+         V6 angles and {own_kept} at the X5-like camera's; {built} rigs built against the \
+         filter"
+    );
 }
 
-/// Stage G ranks the planted class first, and its twins with it.
+/// How many candidates the stage-G test draws from the space, and how
+/// many of them at least lie more than 10° from the planted rotation.
+const DRAWN: usize = 20;
+const DRAWN_FAR: usize = 10;
+
+/// Stage G ranks the planted class first on a rendered pair: the camera
+/// seeing `Grid`, one frame, with the candidates given. They are the
+/// planted geometry, three of the space within 2° of its rotation under
+/// its binding (its twins, to 480² luma), the planted geometry under
+/// the other binding, and 20 more drawn from `fit::candidates` by a
+/// seeded shuffle, 10 or more of them over 10° away. The best scores a
+/// band NCC of 0.6 or more and is of the planted class; the planted
+/// geometry itself survives, above its binding swapped; and every
+/// candidate more than 10° away scores at most half the best, which is
+/// 8.6's halving test, so the gross question settles. The driver is
+/// `fit` itself on the pair's frames, the one test that reads pictures
+/// from end to end: the frame is at rest, and stages F and J on its own
+/// strips keep the planted geometry and its binding.
+///
+/// Control: lens 1's picture from another scene (`SeamLines`), on which
+/// no candidate reaches 0.6.
 #[test]
-#[ignore = "M3.6 unit (a)"]
 fn stage_g_ranks_the_planted_class_first() {
     let _time = timed("stage_g_ranks_the_planted_class_first");
-    todo!()
+    let scene = grid();
+    let planted = own();
+    let at = relative(&scene.rig);
+    let off = |geo: &Geometry| apart_deg(relative(&rig_of(geo)), at);
+    let in_class = |geo: &Geometry| geo.binding == planted.binding && off(geo) <= 2.0;
+    let swapped = Geometry {
+        binding: Binding::Reversed,
+        ..planted.clone()
+    };
+    assert_ne!(swapped, planted);
+
+    // The draw: a seeded shuffle of the space's kept candidates.
+    let all = fit::candidates(&calibration(&camera().0), &planted);
+    assert!(all.contains(&planted));
+    let mut order: Vec<usize> = (0..all.len()).collect();
+    let mut noise = Noise(36);
+    for i in (1..order.len()).rev() {
+        order.swap(i, (noise.uniform() * (i + 1) as f64) as usize);
+    }
+    let (mut twins, mut far, mut rest) = (Vec::new(), Vec::new(), Vec::new());
+    for geo in order.into_iter().map(|i| &all[i]) {
+        if far.len() >= DRAWN_FAR && far.len() + rest.len() >= DRAWN && twins.len() >= 3 {
+            break;
+        }
+        if *geo == planted || *geo == swapped {
+            continue;
+        }
+        let apart = off(geo);
+        if in_class(geo) && twins.len() < 3 {
+            twins.push(geo.clone());
+        } else if apart > 10.0 && far.len() + rest.len() < DRAWN {
+            far.push(geo.clone());
+        } else if !in_class(geo) && far.len() < DRAWN_FAR && rest.len() < DRAWN - DRAWN_FAR {
+            rest.push(geo.clone());
+        }
+    }
+    assert_eq!((twins.len(), far.len() + rest.len()), (3, DRAWN));
+    assert!(far.len() >= DRAWN_FAR);
+    let given: Vec<Geometry> = [planted.clone()]
+        .into_iter()
+        .chain(twins)
+        .chain([swapped.clone()])
+        .chain(far.iter().cloned())
+        .chain(rest)
+        .collect();
+
+    // Stage G itself: what it works out before a picture, then the
+    // scores on the pair's small pictures.
+    let began = Instant::now();
+    let plan = Plan::new(given.iter().map(rig_of).collect());
+    let plan_s = began.elapsed().as_secs_f64();
+    let began = Instant::now();
+    let scores = plan.scores(&Lumas::of(&scene.pair()));
+    let scores_s = began.elapsed().as_secs_f64();
+    let best = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    assert!(best >= 0.6, "{scores:?}");
+    let first = scores.iter().position(|score| *score == best).unwrap();
+    assert!(in_class(&given[first]), "{:?}: {scores:?}", given[first]);
+    assert!(
+        scores[0] >= 0.8 * best && scores[0] > scores[4],
+        "{scores:?}"
+    );
+    let worst_far = given
+        .iter()
+        .zip(&scores)
+        .filter(|(geo, _)| off(geo) > 10.0)
+        .map(|(_, score)| *score)
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(worst_far <= 0.5 * best, "{worst_far} of {best}: {scores:?}");
+
+    // The same through the driver, whose ranking keeps the survivors,
+    // the best of the rest and the best of those over 10° away.
+    let boxed = |track: usize| -> Box<dyn VideoPlanes> { Box::new(scene.frames[track].clone()) };
+    let input = FitInput {
+        frames: vec![FramePair {
+            index: 7,
+            lenses: [boxed(0), boxed(1)],
+            next: Some(boxed(scene.rig.lenses[0].track)),
+        }],
+        ..input(planted.clone(), given.clone())
+    };
+    let opts = FitOptions {
+        ground: false,
+        sets: 1,
+        gross_frames: 1,
+        ..options(Kind::Open)
+    };
+    let report = fit::fit(&input, &opts).unwrap();
+    let gross = report.gross.as_ref().unwrap();
+    assert_eq!(
+        (gross.space, gross.dropped, gross.scored),
+        (given.len(), 0, given.len())
+    );
+    assert_eq!(gross.frames, [7]);
+    assert_eq!(gross.best_ncc, best);
+    assert!(in_class(&gross.ranking[0].geometry), "{gross:?}");
+    assert!(
+        gross.survivors >= 1 && gross.survivors < given.len(),
+        "{gross:?}"
+    );
+    let place = |geo: &Geometry| gross.ranking.iter().position(|r| r.geometry == *geo);
+    assert!(place(&planted).is_some_and(|at| at < gross.survivors));
+    assert!(place(&swapped).is_none_or(|at| at > place(&planted).unwrap()));
+    let far_ranked: Vec<f64> = gross
+        .ranking
+        .iter()
+        .filter(|r| off(&r.geometry) > 10.0)
+        .map(|r| r.ncc)
+        .collect();
+    assert_eq!(far_ranked, [worst_far], "{gross:?}");
+    assert!(asked(&report, QuestionId::Gross).settled);
+    // The rest of the fit ran on the frame's own strips: at rest
+    // against its next frame, which is itself, the planted geometry
+    // first of the classes, its binding told from the other, and the
+    // planted rotation left where it is.
+    let row = &report.frames[0];
+    assert!(
+        row.at_rest && row.turn_deg < 1e-6 && row.set == Some(0),
+        "{row:?}"
+    );
+    assert_eq!(report.classes[0].members[0], planted);
+    let q2b = asked(&report, QuestionId::Q2b);
+    assert_eq!(q2b.best, Some(Answer::Binding(planted.binding)));
+    assert!(q2b.settled, "{q2b:?}");
+    let turned = [ParamId::RotationX, ParamId::RotationY, ParamId::RotationZ]
+        .map(|id| sigmas_off(&report, id, 0.0))
+        .into_iter()
+        .fold(0.0, f64::max);
+    assert!(turned <= 3.0, "{:?}", report.fine);
+
+    // Control: lens 1's picture of another scene.
+    let mixed = LensPair::new([&scene.frames[0], &lines().frames[1]]).unwrap();
+    let other = plan.scores(&Lumas::of(&mixed));
+    let other_best = other.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    must_fail(
+        "a pair whose lens 1 saw another scene scoring 0.6",
+        at_least(other_best, 0.6),
+    );
+    eprintln!(
+        "stage G on {} candidates, {} of them over 10° from the planted rotation: the best \
+         {best:.3} (the planted {:.3}, its binding swapped {:.3}), the best over 10° away \
+         {worst_far:.3}, {} survive; lens 1 of another scene {other_best:.3} at the best; where \
+         the samples fall {:.0} ms, the scores on one frame {:.0} ms; the fit of the frame, \
+         whose rotation comes back {turned:.2} σ from the planted one at the worst, {} unwraps \
+         in {:.0} ms and {} predicts in {:.0} ms, {:.0} ms in all",
+        given.len(),
+        far.len(),
+        scores[0],
+        scores[4],
+        gross.survivors,
+        plan_s * 1e3,
+        scores_s * 1e3,
+        report.cost.unwraps,
+        report.cost.unwrap_s * 1e3,
+        report.cost.predicts,
+        report.cost.predict_s * 1e3,
+        report.cost.wall_s * 1e3
+    );
 }
 
 /// A geometry's rig on the camera's calibration, as a fit builds it.
