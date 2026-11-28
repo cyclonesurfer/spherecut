@@ -10500,10 +10500,16 @@ What:
   doctor `--file`'s, which is then not stitchable.
 - **A user's values.** `spherecut frame <insv> --reference --geometry
   binding=…,canvas=…` (and turn, tz, upright and generation) applies its
-  values over the table's entry with the status `user` and evidence that
-  names what was given beside the entry's own; frame's JSON reports it
-  as `stitch.geometry`. The Euler and V6 spaces and fitted values have
-  no key: choosing among them is the fit's (M3.6's `rig-fit`).
+  values over the table's entry with the status `user` and the evidence
+  "--geometry <given> over the table's entry (<the entry's evidence>)";
+  frame's JSON reports it as `stitch.geometry`. The Euler and V6 spaces
+  and fitted values have no key of their own: choosing among them is
+  the fit's (M3.6's `rig-fit`). `file=PATH` (M3.6) takes a whole
+  geometry, as `rig-fit --json` writes it or as a `Geometry`'s own
+  JSON, in the entry's place, with the other keys over it and the
+  evidence "--geometry <given>: the file's geometry (<its evidence>) in
+  place of the table's entry", since the entry's is then of a geometry
+  nothing was rendered under.
 - **The weights where no feather weighs.** 6.2's weight for a lens, 1 −
   smoothstep(90° − h, 90° + h, θ) inside its mask, is 0 past 90° + h,
   and the other lens can weigh nothing there either: where parallax or
@@ -10554,8 +10560,9 @@ Considered and not done: a direction field on `EulerConv` (every value
 twice); values named after readers in the wild (it would favour one,
 and some come from a vendor's internals); geometry as code for each
 camera (a firmware update or a later body would need a release, not a
-row); `--geometry` keys for the Euler and V6 spaces before the fit has
-ranked them (a user would choose among 1152 values by eye).
+row); `--geometry` keys for the Euler and V6 spaces (a user would
+choose among 1152 values by eye; M3.6's `file=` takes the one a fit
+chose, whole).
 
 Revisit if: a camera composes its angles outside the Euler space (it
 lands as `Extrinsics::Fitted`, 8.7); clips 8 and 10 fail the gross
