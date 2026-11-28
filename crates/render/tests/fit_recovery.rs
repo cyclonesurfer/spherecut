@@ -4,8 +4,9 @@
 //!
 //! Budget (M3 plan 4.1 rule 5, 19.6): 15 s, which the test prints its
 //! time against, with what each clip and each fit took of it. In the dev
-//! profile it takes some 50 s, all but 5 s of it the five fits' strips:
-//! over its budget, as the slice note says, with no check cut to fit.
+//! profile it takes some 85 s, 54 s of it the five fits' strips and 30 s
+//! their predicted fields: over its budget, as the slice note says, with
+//! no check cut to fit.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -56,6 +57,14 @@ impl Drop for Timed {
 const OPEN_SEED: u64 = 1;
 const NEAR_SEED: u64 = 2;
 const NOISE: u64 = 40;
+
+/// How far the yaw case moves lens 1's stored yaw, in degrees. 8.5 asks
+/// for a truth no candidate predicts within 0.3°. Half a degree either
+/// way doesn't give one on this calibration: the space's conventions
+/// read its stored angles (0.3, −0.2, 90.5) and (−0.25, 0.35, 89.3) some
+/// 0.15° from a truth so moved. At −1° the nearest of the space is
+/// 0.47° off, and of the 30 given 0.99°.
+const YAW_DEG: f64 = -1.0;
 
 /// The test's own directory, removed with what it holds when dropped.
 struct TempDir(PathBuf);
@@ -175,19 +184,25 @@ fn unsettled(report: &FitReport) -> FitReport {
 }
 
 /// What a report's frames say of the noise floors: the fewest informed
-/// bins a frame has, and the largest standard error of a term, in
-/// degrees.
+/// bins a frame has and the largest standard error of a term, in
+/// degrees, and then each frame at rest's own, as `index: informed bins,
+/// the largest SE of its terms`.
 fn floors(report: &FitReport) -> String {
     let informed = report.frames.iter().map(|row| row.informed_bins).min();
-    let se = report
+    let largest = |row: &fit::FrameRow| row.term_se_deg.into_iter().fold(0.0, f64::max);
+    let se = report.frames.iter().map(largest).fold(0.0, f64::max);
+    let at_rest: Vec<String> = report
         .frames
         .iter()
-        .flat_map(|row| row.term_se_deg)
-        .fold(0.0, f64::max);
+        .filter(|row| row.at_rest)
+        .map(|row| format!("{}: {}, {:.4}°", row.index, row.informed_bins, largest(row)))
+        .collect();
     format!(
-        "{} frames at rest, {} informed bins at the least, a term's SE {se:.4}° at the most",
-        report.frames.iter().filter(|row| row.at_rest).count(),
-        informed.unwrap_or(0)
+        "{} frames at rest, {} informed bins at the least, a term's SE {se:.4}° at the most \
+         (each frame at rest: {})",
+        at_rest.len(),
+        informed.unwrap_or(0),
+        at_rest.join("; ")
     )
 }
 
@@ -225,23 +240,27 @@ fn cost(name: &str, report: &FitReport, wall_s: f64) -> String {
 ///   relative roll, the binding and the reading win, and the sectors'
 ///   median q is within 10 % of 1/1.5 m; the tilt-only neighbour stays
 ///   in the planted class, whose fine class stays open, and the roll
-///   neighbour is separated. Control: the separation asked of the
-///   tilt-only neighbour.
+///   neighbour is separated. Controls: the separation asked of the
+///   tilt-only neighbour, and the report rejudged so that no rule of
+///   the residuals settles, on which each of its verdicts must fail.
 /// - **f × 1.012:** the open clip under a stored calibration whose
 ///   focals make map A exact: Q4 picks A. Control: no rule settling.
-/// - **Lens 1 yawed 0.5°:** the open clip under a stored yaw moved half
-///   a degree, with no candidate of the whole space predicting within
-///   0.1° of the truth, twice stage J's tolerance: `Extrinsics::Fitted`,
-///   `Status::Fitted`, and the fitted rotation the truth's, 0.5° from
-///   the planted prediction.
+/// - **Lens 1 yawed 1°:** the open clip under a stored yaw moved by
+///   [`YAW_DEG`], with no candidate predicting within 0.3° of the truth,
+///   of those the fit is given or of the whole space:
+///   `Extrinsics::Fitted`, `Status::Fitted`, and the fitted rotation the
+///   truth's, 1° from the planted prediction.
 ///   Controls: a settled class there, and every rule made to settle,
 ///   under which the entry is still the fitted one.
+///
+/// Every fit is given the same 30 candidates of its clip.
 ///
 /// Stage G's plan is shared between the open clip's fit and its
 /// ground-off control (the review's F020): the second takes the first's
 /// plan, and its survivors, NCCs and ranking are those of stage G worked
-/// alone. Control: the same against the f × 1.012 fit's stage G, whose
-/// calibration is another.
+/// alone. Control: the same against the f × 1.012 fit's stage G, on the
+/// same candidates and frames, whose stored calibration alone is
+/// another.
 #[test]
 fn fit_recovers_planted_geometry() {
     let _time = timed("fit_recovers_planted_geometry");
@@ -427,10 +446,6 @@ fn fit_recovers_planted_geometry() {
         stage_g.survivors
     ));
 
-    // The hard neighbours alone, for the two fits under another stored
-    // calibration.
-    let hard: Vec<Geometry> = given[..given.len() - 24].to_vec();
-
     // f × 1.012: the stored focals under which map A is the truth's.
     let mut short = truth.cal;
     let a_over_c = f64::from(short.dst) / f64::from(short.canvas[1]);
@@ -438,7 +453,7 @@ fn fit_recovers_planted_geometry() {
         block.fx *= a_over_c;
         block.fy *= a_over_c;
     }
-    let (scaled, scaled_s) = fitted(&short, &clip, &hard, &opts);
+    let (scaled, scaled_s) = fitted(&short, &clip, &given, &opts);
     lines.push(cost("f × 1.012", &scaled, scaled_s));
     assert_eq!(canvas(&scaled, CanvasMap::A), Ok(()));
     let found = scaled.refinement.unwrap().scale;
@@ -452,16 +467,23 @@ fn fit_recovers_planted_geometry() {
         says(&entry(&never, false), QuestionId::Q4, Outcome::Settled),
     );
     assert_eq!(entry(&never, false).geometry.canvas, CanvasMap::C);
-    // F020's control: another calibration's stage G is another.
+    // F020's control: another calibration's stage G is another. The
+    // candidates and the frames are the shared fits', so the stored
+    // calibration is all that tells the two apart.
+    let (ours, theirs) = (scaled.gross.as_ref().unwrap(), stage_g);
+    assert_eq!(
+        (ours.space, ours.dropped, ours.scored),
+        (theirs.space, theirs.dropped, theirs.scored)
+    );
     must_fail(
         "the f × 1.012 fit's stage G taken for the shared one",
         alone(&scaled, &open),
     );
     assert_eq!(gross::shared(), Some((2, 1)));
 
-    // Lens 1 yawed 0.5°: the stored yaw moved, the truth where it was.
+    // Lens 1 yawed 1°: the stored yaw moved, the truth where it was.
     let mut yawed = truth.cal;
-    yawed.blocks[1].ypr_deg[0] += 0.5;
+    yawed.blocks[1].ypr_deg[0] += YAW_DEG;
     let moved = planted::calibration_of(&yawed);
     let at = planted::relative(&planted::rig_of(&cal, want));
     let apart = |rig: &spherecut_sphere::rig::Rig| {
@@ -471,14 +493,23 @@ fn fit_recovers_planted_geometry() {
             .min((-q).to_scaled_axis().length())
             .to_degrees()
     };
-    let nearest = fit::candidates(&moved, want)
-        .iter()
-        .filter(|geo| geo.binding == want.binding)
-        .map(|geo| apart(&planted::rig_of(&moved, geo)))
-        .fold(f64::INFINITY, f64::min);
-    assert!(nearest > 0.1, "a candidate predicts within {nearest}°");
-    let (turned, turned_s) = fitted(&yawed, &clip, &hard, &opts);
-    lines.push(cost("lens 1 yawed 0.5°", &turned, turned_s));
+    let nearest_of = |geos: &[Geometry]| {
+        geos.iter()
+            .filter(|geo| geo.binding == want.binding)
+            .map(|geo| apart(&planted::rig_of(&moved, geo)))
+            .fold(f64::INFINITY, f64::min)
+    };
+    // 8.5's "no candidate within 0.3°": of the candidates the fit is
+    // given, and of the whole space.
+    let nearest_given = nearest_of(&given);
+    assert!(
+        nearest_given > 0.3,
+        "a candidate the fit is given predicts within {nearest_given}°"
+    );
+    let nearest = nearest_of(&fit::candidates(&moved, want));
+    assert!(nearest > 0.3, "a candidate predicts within {nearest}°");
+    let (turned, turned_s) = fitted(&yawed, &clip, &given, &opts);
+    lines.push(cost("lens 1 yawed", &turned, turned_s));
     let taken = entry(&turned, false);
     let Extrinsics::Fitted { relative, .. } = taken.geometry.extrinsics else {
         panic!("{:?}: {:?}", taken.geometry.extrinsics, turned.judge);
@@ -486,10 +517,10 @@ fn fit_recovers_planted_geometry() {
     assert_eq!(taken.geometry.status, Status::Fitted);
     assert_eq!(says(&taken, QuestionId::Q6, Outcome::Redirect), Ok(()));
     must_fail(
-        "a settled class with lens 1 yawed 0.5°",
+        "a settled class with lens 1 yawed 1°",
         says(&taken, QuestionId::Q6, Outcome::Settled),
     );
-    // The fitted rotation is the truth's, half a degree from what the
+    // The fitted rotation is the truth's, a degree from what the
     // planted convention reads of the moved angles.
     let off_truth = {
         let q = relative.normalize() * at.inverse();
@@ -500,7 +531,7 @@ fn fit_recovers_planted_geometry() {
     };
     let predicted = apart(&planted::rig_of(&moved, want));
     assert!(off_truth <= 0.05, "{off_truth}° from the truth");
-    assert!((predicted - 0.5).abs() <= 0.01, "{predicted}°");
+    assert!((predicted - YAW_DEG.abs()).abs() <= 0.01, "{predicted}°");
     let always = fit::rejudge(
         &turned,
         &FitTest {
@@ -512,9 +543,11 @@ fn fit_recovers_planted_geometry() {
     assert_eq!(forced.geometry.status, Status::Fitted);
     assert_eq!(says(&forced, QuestionId::Q6, Outcome::Redirect), Ok(()));
     lines.push(format!(
-        "lens 1 yawed 0.5°: the nearest candidate of the space {nearest:.3}° from the truth, \
-         the fitted rotation {off_truth:.4}° from it and {predicted:.3}° from the planted \
-         prediction; the refinement {:?}",
+        "lens 1 yawed {YAW_DEG}°: the nearest of the {} candidates given {nearest_given:.3}° from \
+         the truth and the nearest of the space {nearest:.3}°, the fitted rotation \
+         {off_truth:.4}° from it and {predicted:.3}° from the planted prediction; the \
+         refinement {:?}",
+        given.len(),
         turned.refinement.map(|r| r.rotation_deg)
     ));
     drop(clip);
@@ -571,6 +604,21 @@ fn fit_recovers_planted_geometry() {
     assert_eq!(says(&taken, QuestionId::Q6, Outcome::Redirect), Ok(()));
     assert!(in_best_class(&wall, &taken.geometry));
     assert_eq!(taken.geometry.status, Status::Provisional);
+    // Control: the rules of the residuals never settling, the gross rule
+    // as the fit found it.
+    let never = unsettled(&wall);
+    let untaken = entry(&never, true);
+    assert_eq!(says(&untaken, QuestionId::Gross, Outcome::Settled), Ok(()));
+    for id in [QuestionId::Q2b, QuestionId::Q5] {
+        must_fail(
+            &format!("{id:?} settled at 1.5 m with no rule settling"),
+            says(&untaken, id, Outcome::Settled),
+        );
+    }
+    must_fail(
+        "the gross class and the relative roll at 1.5 m with no rule settling",
+        says(&untaken, QuestionId::Q6, Outcome::Redirect),
+    );
     lines.push(format!(
         "R = 1.5 m: the sectors' median q {median:.3} m⁻¹; the tilt-only neighbour \
          {:.3}° off and the roll neighbour {:.3}°",
