@@ -1390,6 +1390,21 @@ fn clips_8_and_10_give_the_provisional_entry() {
     let text = &fired(&entry, Id::Q6).unwrap().text;
     assert!(text.contains("the simplest of 3 members"), "{text}");
     assert!(text.contains("the fine class open until take 14"), "{text}");
+    // The simplest member the two scenes agree on: a second scene whose
+    // best class holds the twin alone leaves the twin, and the class
+    // still settles.
+    let mut narrow = turns.clone();
+    narrow.classes[0]
+        .members
+        .retain(|member| member.extrinsics == twin().extrinsics);
+    assert_eq!(narrow.classes[0].members.len(), 1);
+    let agreed = verdict(&wall, Some(&narrow), &stand_in());
+    assert_eq!(says(&agreed, Id::Q6, Outcome::Redirect), Ok(()));
+    assert_eq!(agreed.geometry.extrinsics, twin().extrinsics);
+    must_fail(
+        "the class's simplest member where the second scene holds its twin alone",
+        agreed.geometry.extrinsics == found().extrinsics,
+    );
     assert_eq!(says(&entry, Id::V3V6, Outcome::Redirect), Ok(()));
     assert_eq!(says(&entry, Id::Tz, Outcome::Redirect), Ok(()));
     assert_eq!(says(&entry, Id::Upright, Outcome::Settled), Ok(()));

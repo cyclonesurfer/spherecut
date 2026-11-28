@@ -4,9 +4,12 @@
 //! redirect value or stays open, and says so. There is always an entry.
 //!
 //! The entry starts from the fit's own outcome: the simplest member of
-//! the class stage J names, with the readings the classes were judged
-//! under, or the fitted extrinsics where no candidate predicts the
-//! rotation. A rule that settles sets its answer; one that redirects
+//! the class stage J names that the second scene's best class holds too
+//! (a wall's gross class is wider than an open take's fine one), or the
+//! class's simplest where the two share none, with the readings the
+//! classes were judged under; or the fitted extrinsics where no
+//! candidate predicts the rotation. A rule that settles sets its answer;
+//! one that redirects
 //! sets its row's redirect value; one that stays open leaves the
 //! outcome's value, as "best of N, not decisive".
 //!
@@ -807,8 +810,8 @@ pub fn verdict(primary: &FitReport, second: Option<&FitReport>, rules: &Rules) -
         said.open(QuestionId::Gross, text);
     }
 
-    // The fit's own outcome: the simplest member of the class stage J
-    // names, or the fitted extrinsics under the best class's readings.
+    // The fit's own outcome: a member of the class stage J names, or
+    // the fitted extrinsics under the best class's readings.
     let take = |geo: &mut Geometry, from: &Geometry| {
         geo.binding = from.binding;
         geo.extrinsics = from.extrinsics;
@@ -823,7 +826,34 @@ pub fn verdict(primary: &FitReport, second: Option<&FitReport>, rules: &Rules) -
         .as_ref()
         .and_then(|judged| judged.class)
         .and_then(|class| first.classes.get(class));
-    let member = named.and_then(simplest).cloned();
+    // Condition 4 on a class: the second scene's best class shares a
+    // member with this one's. A wall's class is a gross one, wider than
+    // an open take's fine one, so the entry takes the simplest member
+    // the two scenes agree on, and the class's simplest where they
+    // agree on none.
+    let theirs =
+        other.and_then(
+            |other| match other.question(QuestionId::Q6).and_then(|q| q.best) {
+                Some(Answer::Class(class)) => other.classes.get(class),
+                _ => None,
+            },
+        );
+    let agreed = |member: &&Geometry| {
+        theirs.is_some_and(|class| {
+            class.members.iter().any(|other| {
+                (other.binding, other.extrinsics, other.turn)
+                    == (member.binding, member.extrinsics, member.turn)
+            })
+        })
+    };
+    let member = named
+        .and_then(|class| {
+            let shared = class.members.iter().filter(agreed);
+            shared
+                .min_by_key(|member| simplicity(member))
+                .or_else(|| simplest(class))
+        })
+        .cloned();
     let mut taken = None;
     if let Some(member) = &member {
         take(&mut geo, member);
