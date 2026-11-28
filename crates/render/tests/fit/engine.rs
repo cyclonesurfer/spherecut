@@ -1838,7 +1838,14 @@ fn stage_j_classes_twins_and_falls_back_to_fitted() {
 
     let report = judged();
     assert_eq!(report.classes.len(), 2, "{:?}", report.classes);
-    assert_eq!(report.classes[0].members, [planted.clone(), twin.clone()]);
+    // The up-and-down rule was read on the planted rig. The twin's is
+    // that rig a half turn about Z, so the quarter turn that holds the
+    // nadir below it is its own.
+    let upright_twin = Geometry {
+        upright: QuarterTurn::Half,
+        ..twin.clone()
+    };
+    assert_eq!(report.classes[0].members, [planted.clone(), upright_twin]);
     let judge = report.judge.as_ref().unwrap();
     assert_eq!(judge.class, Some(0));
     assert_eq!(judge.extrinsics, planted.extrinsics);

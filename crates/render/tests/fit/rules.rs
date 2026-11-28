@@ -175,6 +175,11 @@ fn fitted(kind: Kind, members: Vec<Geometry>) -> FitReport {
         wins: 5,
     };
     report.classes = vec![class(members, 0.1), class(vec![elsewhere()], 1.2)];
+    // Each member with the quarter turn the fit gives it: the rule's
+    // here, none of them a twin held another way up.
+    for member in report.classes.iter_mut().flat_map(|c| &mut c.members) {
+        member.upright = QuarterTurn::Plus90;
+    }
     let row = |reading: Reading, px: f64| ReadingRow {
         reading,
         residual_px: px,
@@ -1279,6 +1284,20 @@ fn each_rule_settles_or_redirects_as_8_6_says() {
             .unwrap()
             .text
             .contains("by the horizon rule alone")
+    );
+    // The rule's turn is that of the candidate it was read on: where
+    // the class's members are twins held another way up, the entry's
+    // turn is its own member's.
+    let mut twins = seen(None, plus);
+    for member in &mut twins.classes[0].members {
+        member.upright = QuarterTurn::Half;
+    }
+    let entry = of_take(&twins, &rules());
+    assert_eq!(says(&entry, Id::Upright, Settled), Ok(()));
+    assert_eq!(entry.geometry.upright, QuarterTurn::Half);
+    must_fail(
+        "the rule's own turn on a member held another way up",
+        entry.geometry.upright == QuarterTurn::Plus90,
     );
 
     // The translation's row, on the wall with the scale fixed: the

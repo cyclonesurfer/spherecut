@@ -119,16 +119,23 @@ pub struct Depths {
 pub enum Level {
     /// From the stitched horizon ([`outside::horizon`]): footage.
     Horizon,
-    /// As given: a synthetic rig, level by construction.
+    /// As given, from the axes of the base geometry's rig
+    /// ([`FitInput::base`]): a synthetic rig, level by construction.
+    /// Stage G's best candidate may hold the camera another way up (a
+    /// twin does), so its rig's axes are none a caller can give a level
+    /// in.
     Given(DQuat),
 }
 
 /// Where the quarter turn that puts the picture upright comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Upright {
-    /// 8.6's up-and-down rule ([`outside::upright`]).
+    /// 8.6's up-and-down rule ([`outside::upright`]), read on stage G's
+    /// best candidate. A twin holds the camera another way up, so each
+    /// other candidate takes the quarter turn that holds the nadir where
+    /// that one's does, and a class's members say their own.
     Rule,
-    /// As given.
+    /// As given, of every candidate.
     Given(QuarterTurn),
 }
 
@@ -835,8 +842,8 @@ impl Run<'_> {
         let mut under = Under::of(&input.base);
         let first = rest.frames[0];
         let lead = under.put(&survivors[0]);
-        let turn = match opts.upright {
-            Upright::Given(turn) => turn,
+        let (turn, ruled) = match opts.upright {
+            Upright::Given(turn) => (turn, false),
             Upright::Rule => {
                 let rig_of = |turn| {
                     self.build(&Geometry {
@@ -847,18 +854,30 @@ impl Run<'_> {
                 let row = self.footage.upright(first, &rig_of)?;
                 let choice = row.choice;
                 report.upright = Some(row);
-                choice.unwrap_or(lead.upright)
+                (choice.unwrap_or(lead.upright), choice.is_some())
             }
         };
-        let mut groups = self.groups(&survivors, &under, turn)?;
-        let level = match opts.level {
-            Level::Given(level) => level,
-            Level::Horizon => self.footage.horizon(first, &groups[0].rig)?.level,
+        // A level that is given is the base geometry's rig's, the one
+        // rig a caller can know before the fit; the horizon's is that
+        // of the candidate the quarter turn was read on, under that
+        // turn, whose stitch it is found on.
+        let led = self.build(&Geometry {
+            upright: turn,
+            ..lead
+        })?;
+        let (level, of) = match opts.level {
+            Level::Given(level) => (level, &base),
+            Level::Horizon => (self.footage.horizon(first, &led)?.level, &led),
         };
         // The nadir is one direction of the camera, kept in the frame
         // of the lens of track 0: each group's rig holds it where its
         // own lens of that track puts it, under whatever reading.
-        let down = track_0(&groups[0].rig).lens_from_rig * (level.inverse() * DVec3::NEG_Y);
+        let down = track_0(of).lens_from_rig * (level.inverse() * DVec3::NEG_Y);
+        // The rule's turn is that of the candidate it was read on. A
+        // twin holds the camera another way up, so each candidate takes
+        // the quarter turn that holds the nadir below its own rig.
+        let nadir = ruled.then_some(down);
+        let mut groups = self.groups(&survivors, &under, turn, nadir)?;
         let place = |groups: &mut [Group]| {
             for group in groups {
                 group.down = track_0(&group.rig).lens_from_rig.inverse() * down;
@@ -884,7 +903,7 @@ impl Run<'_> {
                 Next::Under(to, best) => {
                     let kept = to.put(&groups[best].members[0]);
                     under = to;
-                    groups = self.groups(&survivors, &under, turn)?;
+                    groups = self.groups(&survivors, &under, turn, nadir)?;
                     place(&mut groups);
                     let holds = |group: &Group| group.members.contains(&kept);
                     lead = groups.iter().position(holds).unwrap_or(0);
@@ -898,28 +917,53 @@ impl Run<'_> {
         Ok(())
     }
 
+    /// The quarter turn under which `geo`'s rig holds `down`, the nadir
+    /// in the frame of the lens of track 0, nearest its own −Y.
+    fn upright_of(&self, geo: &Geometry, down: DVec3) -> Result<QuarterTurn, RigError> {
+        let mut best = (f64::NEG_INFINITY, geo.upright);
+        for turn in QuarterTurn::all() {
+            let rig = self.build(&Geometry {
+                upright: turn,
+                ..geo.clone()
+            })?;
+            let below = (track_0(&rig).lens_from_rig.inverse() * down).dot(DVec3::NEG_Y);
+            if below > best.0 {
+                best = (below, turn);
+            }
+        }
+        Ok(best.1)
+    }
+
     /// Stage G's `survivors`, best first, as groups under the readings
-    /// `under`, each member with the quarter turn `turn`: a survivor
-    /// joins the first group of its binding whose predicted relative
-    /// rotation lies within the class's floor of its own, and a group's
-    /// rig is its simplest member's. A survivor that builds no rig
-    /// under the readings is left out, and the first one's refusal is
-    /// the error where none builds.
+    /// `under`, each member with the quarter turn that puts the picture
+    /// upright: the one that holds `nadir` below its own rig
+    /// ([`Run::upright_of`]), or `turn` where no nadir is given. A
+    /// survivor joins the first group of its binding whose predicted
+    /// relative rotation lies within the class's floor of its own, and a
+    /// group's rig is its simplest member's. A survivor that builds no
+    /// rig under the readings is left out, and the first one's refusal
+    /// is the error where none builds.
     fn groups(
         &self,
         survivors: &[Geometry],
         under: &Under,
         turn: QuarterTurn,
+        nadir: Option<DVec3>,
     ) -> Result<Vec<Group>, RigError> {
         let mut grouped: Vec<(DQuat, Vec<Geometry>)> = Vec::new();
         let mut refused = None;
         for survivor in survivors {
-            let geo = Geometry {
-                upright: turn,
-                ..under.put(survivor)
+            let put = under.put(survivor);
+            let upright = match nadir {
+                Some(down) => self.upright_of(&put, down),
+                None => Ok(turn),
             };
-            let relative = match self.build(&geo) {
-                Ok(rig) => judge::relative(&rig),
+            let built = upright.and_then(|upright| {
+                let geo = Geometry { upright, ..put };
+                Ok((self.build(&geo)?, geo))
+            });
+            let (relative, geo) = match built {
+                Ok((rig, geo)) => (judge::relative(&rig), geo),
                 Err(refusal) => {
                     refused.get_or_insert(refusal);
                     continue;

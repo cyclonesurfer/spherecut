@@ -218,6 +218,9 @@ struct Ruling<'a> {
     usable: Option<bool>,
     /// The member of the class stage J names that the entry takes.
     member: Option<Geometry>,
+    /// The quarter turn of the member the entry's geometry was taken
+    /// from, which the fit gave it; `None` where it took none.
+    taken: Option<QuarterTurn>,
     geo: Geometry,
     said: Said,
 }
@@ -681,16 +684,21 @@ impl Ruling<'_> {
         }
     }
 
-    /// Up and down: the one quarter turn the horizon rule passes, where
-    /// record 2 registers within 1° of identity under it, or wasn't
-    /// registered at all; 0 and open where none or several pass, or the
-    /// two checks disagree.
+    /// Up and down: where the horizon rule passes one quarter turn, and
+    /// record 2 registers within 1° of identity under it or wasn't
+    /// registered at all, the quarter turn of the member the entry took
+    /// (the rule's own where it took none); 0 and open where none or
+    /// several pass, or the two checks disagree.
     fn upright(&mut self) {
         let Some(row) = &self.first.upright else {
             return;
         };
         let asked = self.first.question(QuestionId::Upright);
         let choice = row.choice.filter(|_| asked.is_none_or(|q| q.settled));
+        // The rule's turn is that of the candidate it was read on; the
+        // entry's is its own member's, which the fit carried there by
+        // the nadir.
+        let choice = choice.map(|turn| self.taken.unwrap_or(turn));
         match (choice, row.registration) {
             (Some(turn), Some(seen)) if seen.angle_deg <= 1.0 => {
                 self.geo.upright = turn;
@@ -816,8 +824,10 @@ pub fn verdict(primary: &FitReport, second: Option<&FitReport>, rules: &Rules) -
         .and_then(|judged| judged.class)
         .and_then(|class| first.classes.get(class));
     let member = named.and_then(simplest).cloned();
+    let mut taken = None;
     if let Some(member) = &member {
         take(&mut geo, member);
+        taken = Some(member.upright);
     } else if let Some(judged) = &first.judge {
         // The rotation was fitted from the best class's rig.
         if let Some(best) = first
@@ -826,6 +836,7 @@ pub fn verdict(primary: &FitReport, second: Option<&FitReport>, rules: &Rules) -
             .and_then(|class| class.members.first())
         {
             take(&mut geo, best);
+            taken = Some(best.upright);
         }
         geo.extrinsics = judged.extrinsics;
     }
@@ -836,6 +847,7 @@ pub fn verdict(primary: &FitReport, second: Option<&FitReport>, rules: &Rules) -
         rules,
         usable: None,
         member,
+        taken,
         geo,
         said,
     };
