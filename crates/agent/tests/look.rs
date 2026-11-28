@@ -18,6 +18,7 @@ use spherecut_agent::rpc::{CallCx, Image, Tools};
 use spherecut_agent::still::{self, Options, PairOptions, Still};
 use spherecut_agent::tools::Spherecut;
 use spherecut_agent::{Roots, ToolError};
+use spherecut_camera::insta360::known;
 use spherecut_core::TimeSpec;
 use spherecut_core::cancel::StopSource;
 use spherecut_media::Source;
@@ -26,7 +27,7 @@ use spherecut_render::compare::sample_diff;
 use spherecut_render::{AdapterChoice, Depth, Filter, OutKind, Pixels, ViewParams};
 use spherecut_sphere::orient::Ypr;
 use spherecut_sphere::perspective::{Lens, Projection as LensProjection};
-use spherecut_synth::insv::{InsvFault, InsvSpec, write_insv};
+use spherecut_synth::insv::{Field, InsvFault, InsvSpec, write_insv};
 use spherecut_synth::lens::{compose, x5_like, x5_like_planted};
 use spherecut_synth::media::{self, Codec, Spec};
 use spherecut_synth::{AXIS_MARKERS, RgbImage, decode_frame_code};
@@ -694,6 +695,107 @@ fn look_shows_an_uncalibrated_insv_as_lenses() {
     eprintln!(
         "look_shows_an_uncalibrated_insv_as_lenses: {:.3} s",
         began.elapsed().as_secs_f64()
+    );
+}
+
+/// Two 128² lenses, 2 frames, whose calibration reads, under the field
+/// 2 of the row the table refuses to stitch (`known::REFUSED_FIELD_2`):
+/// a file of a camera Spherecut doesn't stitch, written once a binary
+/// beside the others.
+fn refused_file() -> &'static Path {
+    static FILE: OnceLock<PathBuf> = OnceLock::new();
+    FILE.get_or_init(|| {
+        let mut spec = InsvSpec {
+            frames: 2,
+            rig: compose(&x5_like(), &x5_like_planted(), 0, [128; 2]),
+            ..InsvSpec::small()
+        };
+        let named = spec.records.metadata.iter_mut().find(|f| f.number == 2);
+        *named.unwrap() = Field::string(2, known::REFUSED_FIELD_2);
+        write_insv(&spec, &insv().dir.join("refused"))
+            .unwrap()
+            .master
+    })
+}
+
+/// That `r` shows a file as its two lenses, raw, because the table
+/// refuses to stitch its camera: a tile for each of its two video
+/// streams, mode raw, and one `not_stitchable` warning that gives the
+/// table's refusal `why` and says "shown as its lenses"; and no
+/// `no_calibration` warning, since the file has one.
+fn shown_as_refused(r: &Value, why: &str) -> Result<(), String> {
+    let streams: Vec<&Value> = r["tiles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|t| &t["stream"])
+        .collect();
+    let coded = |code: &str| -> Vec<&str> {
+        r["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|w| w["code"] == code)
+            .filter_map(|w| w["message"].as_str())
+            .collect()
+    };
+    let said = coded("not_stitchable");
+    let warned = matches!(&said[..], [m] if m.contains(why) && m.contains("shown as its lenses"));
+    if streams == [&json!(0), &json!(1)]
+        && r["mode"] == "raw"
+        && warned
+        && coded("no_calibration").is_empty()
+    {
+        Ok(())
+    } else {
+        Err(format!("streams {streams:?}, said {said:?}: {r}"))
+    }
+}
+
+/// `look` at an `.insv` of a camera the table refuses to stitch, in
+/// mode view, shows its two lenses' tracks side by side as mode raw
+/// shows them, with the `not_stitchable` warning in the table's words
+/// (`Known::refusal`), and never the `no_calibration` one: its
+/// calibration reads (M3 plan amendment 10's "Handed on"). Controls:
+/// the file with no calibration, which is shown as its lenses for
+/// another reason and says so, and `InsvSpec::small()`'s file, which is
+/// stitched.
+#[test]
+fn look_shows_a_refused_cameras_insv_as_lenses() {
+    let began = Instant::now();
+    let tools = insv().tools();
+    let why = known::lookup(known::REFUSED_FIELD_2, "")
+        .refusal()
+        .expect("the row refuses");
+    let at = |file: &Path, extra: Value| {
+        let mut args = json!({"file": file, "format": "png", "size": 256, "times": ["1f"]});
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        look(&tools, args).unwrap()
+    };
+    let (r, images) = at(refused_file(), json!({}));
+    shown_as_refused(&r, &why).unwrap();
+    let (raw, raw_images) = at(refused_file(), json!({"mode": "raw"}));
+    assert_eq!(r["tiles"], raw["tiles"], "{r}\n{raw}");
+    assert!(png(&images) == png(&raw_images), "not raw's picture");
+    // Asked for raw, nothing was refused and nothing is warned of.
+    must_fail("mode raw, warned", shown_as_refused(&raw, &why));
+    let (uncalibrated, _) = at(&insv().uncalibrated, json!({}));
+    shown_as_lenses(&uncalibrated).unwrap();
+    must_fail(
+        "the file with no calibration",
+        shown_as_refused(&uncalibrated, &why),
+    );
+    must_fail(
+        "the refused camera's file, as one with no calibration",
+        shown_as_lenses(&r),
+    );
+    must_fail("small()'s file", shown_as_refused(&small_at_x().2, &why));
+    eprintln!(
+        "look_shows_a_refused_cameras_insv_as_lenses: {:.3} s; {}",
+        began.elapsed().as_secs_f64(),
+        r["warnings"]
     );
 }
 

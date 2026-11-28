@@ -313,7 +313,9 @@ when a call gives `output` and `project` when it gives `create`, as are
   `assume_equirect` reads the file as one equirect (its first lens).
   One with no calibration is shown as its lenses, raw, in every mode,
   with the `no_calibration` warning: a tile for each lens at each time,
-  so 12 `times` or `count` at most. `seek` `keyframe` lands lens 0 on
+  so 12 `times` or `count` at most. So is one whose camera the table of
+  cameras refuses to stitch, with the `not_stitchable` warning, which
+  gives the table's reason. `seek` `keyframe` lands lens 0 on
   its keyframe and decodes lens 1 exactly to that time, so the two
   always show one time. With `project` in place of `file`, the tiles
   are the project's render: its frames at the times, which are the
@@ -534,7 +536,11 @@ calibration its trailer holds; a file with none a stitch reads, or one
 whose source at the default tune `validate` refuses (its frame too
 narrow for the default feather, a lens's ξ at −1 or below), stays an
 equirect, shown as its lenses, with `not_equirect` and
-`no_calibration` warnings. Three ops change a source: `set_source`,
+`no_calibration` warnings. A file whose calibration reads but whose
+camera the table of cameras refuses to stitch stays an equirect too,
+with `not_equirect` and `not_stitchable`, each in the table's words for
+why, and `check` says the same of it: never that it has no calibration,
+nor that `frame` and `look` stitch it. Three ops change a source: `set_source`,
 `set_stitch` (the tune, the gains or both) and `set_caps` (the nadir
 and zenith caps). `set_source` takes `{"kind": "equirect"}`; the
 camera form `{"kind": "camera", "binding": "direct"}`, which the
@@ -680,11 +686,13 @@ and says what it left out or doubts. The tools' own codes:
 | `report_cut` | `probe` | Reports marked `report_cut` were shortened to fit the result (lists, tags and strings cut, ending in `…`; a null report didn't fit at all); probe fewer files for more |
 | `streams_left_out` | `look` | `raw` shows the first 4 of the file's video streams (`RAW_STREAMS`) |
 | `no_calibration` | `look` | A camera's two-lens file whose calibration doesn't read, in any mode but `raw` and without `assume_equirect`: "no calibration: shown as its lenses", each lens's track as coded, as `raw` shows them (the result's `mode` is `raw`) |
+| `not_stitchable` | `look` | A camera's two-lens file whose calibration reads but whose camera Spherecut's table of cameras refuses to stitch, in any mode but `raw` and without `assume_equirect`: the table's words for why, and "shown as its lenses", each lens's track as coded, as `raw` shows them (the result's `mode` is `raw`). Never `no_calibration`: the file has one |
 | `damaged` | `analyze` | The stream or its audio can't be read past the time the message gives; what comes after isn't measured |
 | `untimed_packets` | `analyze` | `timing`: packets without a timestamp, which aren't counted |
 | `result_cut` | `check` | Passed rules' messages, then advice, left out to fit 2 KiB (`CHECK_BYTES`) |
 | `not_equirect` | `project`, `edit` | `create` or `add_media` with a video that isn't tagged as a stitched equirect: the project renders it as one all the same |
 | `no_calibration` | `project`, `edit` | `create` or `add_media` with a camera's two-lens file that holds no calibration a stitch reads, or one camera can't read or whose source at the default tune `validate` refuses (its words after, in parentheses, the whole message within `FIELD_BYTES`): the media stays an equirect, shown as its lenses |
+| `not_stitchable` | `project`, `edit` | `create` or `add_media` with a camera's two-lens file whose calibration reads but whose camera the table of cameras refuses to stitch (the table's words for why): the media stays an equirect, shown as its lenses |
 | `history_not_saved` | `edit`, `undo` | The project was saved but its history wasn't: `undo` can't take the step back |
 | `not_flushed` | `project`, `edit`, `undo` | The project was saved, but its folder couldn't be flushed to disk after: the change stands, so don't make it again, though a crash before the disk catches up could lose it |
 | `outside_trim` | `edit` | Keys or markers the edits left outside the clip's trim, which no render shows |

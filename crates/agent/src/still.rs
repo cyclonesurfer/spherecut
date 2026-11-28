@@ -299,12 +299,39 @@ pub const INSTA360_PAIR: &str = "an Insta360 camera's pair of lenses (dual fishe
 pub const INSTA360_NO_CALIBRATION: &str =
     "an Insta360 camera's pair of lenses (dual fisheye) with no calibration: shown as its lenses";
 
+/// What `not_equirect`, check and look say an Insta360 file is, after
+/// "{file} is ", when its calibration reads but the built-in table
+/// refuses to stitch its camera's files ([`pair_refused`]): the table's
+/// own words for why (`Known::refusal`), and that it is shown as its
+/// lenses. Never [`INSTA360_NO_CALIBRATION`]'s, since it has one, nor
+/// [`INSTA360_PAIR`]'s, since nothing stitches it (M3 plan amendment
+/// 10's "Handed on").
+pub fn insta360_refused(why: &str) -> String {
+    format!(
+        "an Insta360 camera's pair of lenses (dual fisheye) that isn't stitched ({why}): shown \
+         as its lenses"
+    )
+}
+
 /// Whether `report` names a camera's pair of lenses whose calibration
-/// reads: probe found its two lens tracks, and a calibration string a
-/// stitch takes, for which the built-in table gives a geometry. Such a
-/// file is never called unstitched: frame and look stitch it.
+/// reads and which a stitch takes: probe found its two lens tracks, and
+/// a calibration string a stitch takes, for which the built-in table
+/// gives a geometry and doesn't refuse the camera ([`pair_refused`]).
+/// Such a file is never called unstitched: frame and look stitch it.
 pub fn pair_reads(report: &ProbeReport) -> bool {
-    report.camera_file.lenses.is_some() && report.camera_file.geometry.is_some()
+    let file = &report.camera_file;
+    file.lenses.is_some() && file.geometry.is_some() && file.table_refusal.is_none()
+}
+
+/// Why the built-in table refuses to stitch the camera's pair of lenses
+/// that `report` names, in the table's words (`Known::refusal`), when
+/// its calibration reads and the table says so; `None` for a pair it
+/// stitches, for one with no calibration a stitch reads, and for a file
+/// that is no pair.
+pub fn pair_refused(report: &ProbeReport) -> Option<&str> {
+    let file = &report.camera_file;
+    file.lenses.as_ref()?;
+    file.table_refusal.as_deref()
 }
 
 /// Whether the file is a stitched equirect: tagged so (Spherical Video
@@ -367,7 +394,10 @@ fn check_equirect(report: &ProbeReport, stream: &StreamInfo) -> Result<(), Failu
         Some(Layout::Insta360DualFisheye) if pair_reads(report) => {
             Err(refuse(INSTA360_PAIR.into()))
         }
-        Some(Layout::Insta360DualFisheye) => Err(refuse(INSTA360_NO_CALIBRATION.into())),
+        Some(Layout::Insta360DualFisheye) => Err(refuse(match pair_refused(report) {
+            Some(why) => insta360_refused(why),
+            None => INSTA360_NO_CALIBRATION.into(),
+        })),
         Some(Layout::DjiDualFisheye) => Err(refuse(
             "DJI dual fisheye, one stream per lens: stitching arrives in M3".into(),
         )),

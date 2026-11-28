@@ -594,6 +594,43 @@ fn known_unlisted_firmware_and_model_are_provisional() {
     );
 }
 
+/// The table's one refusing row is of no camera: a file whose field 2
+/// is `known::REFUSED_FIELD_2`, which no body writes, gets the X5's
+/// conventions with `stitchable` false and `Known::refusal`'s words,
+/// so that what each tool says of a refused camera's file has a file to
+/// be tested through (M3 plan amendment 10's "Handed on"). The X5's own
+/// row, and a model with no row, which gets the X5's, are stitchable
+/// and refuse nothing.
+///
+/// Controls: the X5's row and the unlisted model's, held to the refusal.
+#[test]
+fn known_refuses_the_test_row_alone() {
+    let _time = timed("known_refuses_the_test_row_alone");
+    let refused = known::lookup(known::REFUSED_FIELD_2, X5_FIRMWARE);
+    assert!(!refused.stitchable);
+    assert_eq!(
+        refused.refusal().as_deref(),
+        Some("Spherecut's table of cameras says the refused test body's files aren't stitchable")
+    );
+    assert_eq!(refused.notice, None);
+    // Its conventions are the X5's, so its files' calibrations read.
+    let x5 = x5_row();
+    assert_eq!(
+        Geometry {
+            evidence: x5.geometry.evidence.clone(),
+            ..refused.geometry.clone()
+        },
+        x5.geometry
+    );
+    assert!(!x5.geometry.evidence.contains("of no camera"));
+    assert!(refused.geometry.evidence.contains("of no camera"));
+    for model in [X5, "Insta360 X9", ""] {
+        let k = known::lookup(model, X5_FIRMWARE);
+        assert!(k.stitchable, "{model}");
+        must_fail(&format!("{model:?}, refused"), k.refusal().ok_or(()));
+    }
+}
+
 /// The metadata of a trailer synth lays out for `records`, with `fault`
 /// planted, read back by camera's reader and parser.
 fn metadata_of(records: &Records, fault: Option<InsvFault>) -> Metadata {

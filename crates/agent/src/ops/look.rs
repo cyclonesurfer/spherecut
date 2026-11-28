@@ -484,6 +484,10 @@ const STITCH_MIN_WIDTH: u32 = 160;
 /// look's own warnings, whose words are Spherecut's alone.
 const STREAMS_LEFT_OUT: &str = "streams_left_out";
 const NO_CALIBRATION: &str = "no_calibration";
+/// The warning of a camera's pair whose camera the built-in table
+/// refuses to stitch: shown as its lenses, as one with no calibration
+/// is, in the refusal's words.
+const NOT_STITCHABLE: &str = "not_stitchable";
 
 fn bad(arg: impl Into<String>, message: impl Into<String>) -> ToolError {
     ToolError::new(codes::BAD_ARGUMENT, message).at(arg)
@@ -1014,7 +1018,7 @@ pub(crate) fn warnings_json(warnings: &[Warning]) -> Vec<Value> {
 
 fn warning(w: &Warning) -> (&'static str, String) {
     if contract::codes::warnings::ALL.contains(&w.code)
-        || [STREAMS_LEFT_OUT, NO_CALIBRATION].contains(&w.code)
+        || [STREAMS_LEFT_OUT, NO_CALIBRATION, NOT_STITCHABLE].contains(&w.code)
     {
         return (w.code, w.message.clone());
     }
@@ -1164,10 +1168,16 @@ pub fn run(req: Request, cx: &Ctx) -> Result<(Value, Vec<rpc::Image>), ToolError
             .is_some_and(|c| c.layout == CameraLayout::Insta360DualFisheye);
     let stitched = pair && still::pair_reads(&report);
     let mode = if pair && !stitched {
-        warnings.push(Warning::new(
-            NO_CALIBRATION,
-            format!("the file is {}", still::INSTA360_NO_CALIBRATION),
-        ));
+        warnings.push(match still::pair_refused(&report) {
+            Some(why) => Warning::new(
+                NOT_STITCHABLE,
+                format!("the file is {}", still::insta360_refused(why)),
+            ),
+            None => Warning::new(
+                NO_CALIBRATION,
+                format!("the file is {}", still::INSTA360_NO_CALIBRATION),
+            ),
+        });
         Mode::Raw
     } else {
         req.mode

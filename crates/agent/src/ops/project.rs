@@ -229,7 +229,12 @@ pub(crate) fn probe_media(
             d.tracks[0], media.video.stream
         )));
     }
+    let refused = still::pair_refused(&probed.report);
     let uncalibrated = match camera {
+        // A camera the table refuses to stitch is no pair a project is
+        // made of, though its calibration reads: it stays an equirect,
+        // shown as its lenses, in the refusal's words.
+        Ok(Some(_)) if refused.is_some() => refused.map(not_stitchable),
         Ok(Some(d)) => {
             media.source = Source::DualFisheye(Box::new(d));
             return Ok(media);
@@ -241,6 +246,8 @@ pub(crate) fn probe_media(
     // A camera's pair the project takes no source of, though its
     // calibration may read, is no pair it makes a project of.
     let doubt = still::equirect_doubt(&probed).map(|why| match &uncalibrated {
+        // The refusal's words are the doubt's own.
+        Some(_) if refused.is_some() => why,
         Some(_) => format!(
             "{} is {}",
             probed.report.path.display(),
@@ -283,6 +290,16 @@ fn no_calibration(why: Option<&str>) -> Warning {
         Some(why) => text::field(&format!("no calibration: shown as its lenses ({why})")),
     };
     Warning::new("no_calibration", message)
+}
+
+/// The warning for a camera's file whose calibration reads but whose
+/// camera the built-in table refuses to stitch, in the table's words
+/// for why: the media stays an equirect, shown as its lenses.
+fn not_stitchable(why: &str) -> Warning {
+    Warning::new(
+        "not_stitchable",
+        text::field(&format!("{why}: shown as its lenses")),
+    )
 }
 
 /// The warning of a save that put the project in place but couldn't

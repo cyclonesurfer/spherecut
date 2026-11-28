@@ -875,8 +875,20 @@ fn youtube_360(f: &File, rules: &mut Vec<Rule>, tips: &mut Vec<Advice>) {
 /// An Insta360 pair whose calibration reads ([`still::pair_reads`]) is
 /// never called unstitched: frame and look stitch it, and a project of
 /// it renders from M3.11. One whose calibration doesn't read is shown as
-/// its lenses, in project create's words.
+/// its lenses, in project create's words; so is one whose camera the
+/// table refuses to stitch ([`still::pair_refused`]), in the refusal's.
 fn no_sphere(f: &File) -> Rule {
+    const AS_LENSES: &str = "frame --lens 0|1 and look show each lens as coded; the camera \
+                             maker's app makes a tagged equirect of it";
+    if f.layout() == Layout::Insta360DualFisheye
+        && let Some(why) = still::pair_refused(f.r)
+    {
+        let message = format!(
+            "it is an Insta360 camera's pair of lenses that isn't stitched ({why}): shown as \
+             its lenses, with no spherical metadata"
+        );
+        return Rule::fail("spherical_metadata", message, AS_LENSES);
+    }
     let (message, fix) = match f.layout() {
         Layout::Insta360DualFisheye if still::pair_reads(f.r) => (
             "it is an Insta360 camera's pair of lenses, with no spherical metadata: frame and \
@@ -887,8 +899,7 @@ fn no_sphere(f: &File) -> Rule {
         Layout::Insta360DualFisheye => (
             "it is an Insta360 camera's pair of lenses with no calibration: shown as its \
              lenses, with no spherical metadata",
-            "frame --lens 0|1 and look show each lens as coded; the camera maker's app makes \
-             a tagged equirect of it",
+            AS_LENSES,
         ),
         Layout::DjiDualFisheye | Layout::GoProEac | Layout::LowResCompanion => (
             "it is the camera's own unstitched recording, with no spherical metadata",

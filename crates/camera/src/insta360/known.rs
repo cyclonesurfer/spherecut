@@ -117,8 +117,26 @@ const X5: Row = Row {
     stitchable: true,
 };
 
+/// Field 2 of [`REFUSED`]'s files, which no camera writes: what a
+/// test's file names to be refused.
+#[doc(hidden)]
+pub const REFUSED_FIELD_2: &str = "Spherecut refused test body";
+
+/// A body that doesn't exist, whose files the table refuses to stitch:
+/// the X5's row with `stitchable: false` under a field 2 that no camera
+/// writes. No real row refuses, and what each tool says of a refused
+/// camera's file is tested through a file (M3 plan amendment 10's
+/// "Handed on"), which this row is the seam for.
+const REFUSED: Row = Row {
+    model: "refused test body",
+    field_2: REFUSED_FIELD_2,
+    evidence: "a row for tests, of no camera",
+    stitchable: false,
+    ..X5
+};
+
 /// The table, one row a body.
-const ROWS: &[Row] = &[X5];
+const ROWS: &[Row] = &[X5, REFUSED];
 
 /// The notice a model with no row of its own gets.
 const ASSUMED: &str = "geometry assumed from the X5";
