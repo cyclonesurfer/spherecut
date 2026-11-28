@@ -36,9 +36,9 @@ use spherecut_render::reference::{LensPair, RigOptions, render_rig_of};
 use spherecut_render::seam::fit::offset::{seam_rms, seam_square};
 use spherecut_render::seam::fit::rest::AT_REST_DEG;
 use spherecut_render::seam::fit::{
-    self as engine, Candidates, Class, Entry, Fine, Fired, FitReport, FramePair, FrameRow, Gain,
-    Gross, Horizon, Judge, Kind, Outcome, Param, ParamId, QuestionId, Ranked, Reading, ReadingRow,
-    Refinement, Registration, UprightRow, UprightTurn,
+    self as engine, Candidates, CanvasDepth, Class, Entry, Fine, Fired, FitReport, FramePair,
+    FrameRow, Gain, Gross, Horizon, Judge, Kind, Outcome, Param, ParamId, QuestionId, Ranked,
+    Reading, ReadingRow, Refinement, Registration, UprightRow, UprightTurn,
 };
 use spherecut_render::seam::predict::SceneDepth;
 use spherecut_render::seam::shifts::TERMS;
@@ -892,7 +892,17 @@ fn report_and_entry(base: &Geometry) -> Written {
         ],
         covariance: vec![1.0e-5, 0.0, 0.0, 3.0e-6],
         depth: SceneDepth::Sectors(vec![0.667; 24]),
-        depths_by_canvas: Vec::new(),
+        depths_by_canvas: [
+            (CanvasMap::A, [0.2, f64::NAN, 0.667, 0.3]),
+            (CanvasMap::B, [0.2, -0.3, f64::NAN, -0.1]),
+            (CanvasMap::C, [1.41, f64::NAN, 1.88, 1.5]),
+        ]
+        .into_iter()
+        .map(|(canvas, q)| CanvasDepth {
+            canvas,
+            depth: SceneDepth::Sectors(q.to_vec()),
+        })
+        .collect(),
         sector_across_deg: vec![f64::NAN; 24],
         median_residual_px: 0.412,
         undetermined: vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
@@ -1122,6 +1132,12 @@ fn rig_fit_writes_its_report_and_the_known_row() {
         "class 0: 0.412 px",
         "\"rotation_x\": 0.012300 ± σ 0.004200",
         "\"rotation_z\": -0.045600 ± σ 0.001700",
+        "under canvas map A: q 0.200 to 0.667 m⁻¹, median 0.300, in 3 sectors: physical",
+        "under canvas map B: q -0.300 to 0.200 m⁻¹, median -0.100, in 3 sectors: the scale is \
+         suspect, sector 1 lies behind infinity at -0.300 m⁻¹",
+        "under canvas map C: q 1.410 to 1.880 m⁻¹, median 1.500, in 3 sectors: the scale is \
+         suspect, the farthest sector, 0, is at 1.410 m⁻¹, above 1 m⁻¹",
+        "    [1.410, NaN, 1.880, 1.500]",
         "undetermined directions: [[1.000, 0.000, 0.000], [0.000, 1.000, 0.000]]",
         "stage J: class Some(0) within 0.0500°",
         "\"gross\": none at NaN px",
@@ -1145,6 +1161,22 @@ fn rig_fit_writes_its_report_and_the_known_row() {
         prints(&bare, "undetermined directions"),
     );
     prints(&bare, "rules fired: 0").unwrap();
+    // The sectors' q by canvas map and the scale's flag (F017) are
+    // printed where the fit has them: a room read at the camera's map,
+    // and not at one whose scale is off.
+    let mut one_map = written.clone();
+    if let Some(fine) = &mut one_map.report.fine {
+        fine.depths_by_canvas.truncate(1);
+    }
+    prints(&one_map, "under canvas map A").unwrap();
+    must_fail(
+        "a physical row printed as a suspect scale",
+        prints(&one_map, "the scale is suspect"),
+    );
+    must_fail(
+        "a row printed for a map the report doesn't hold",
+        prints(&one_map, "under canvas map C"),
+    );
     // A record 2 that couldn't be registered is printed as that, and
     // reads back from the file as the registration that agrees with
     // nothing, never as a file without a record 2.

@@ -960,3 +960,48 @@ pub fn verdict(primary: &FitReport, second: Option<&FitReport>, rules: &Rules) -
         fired: said.fired,
     }
 }
+
+/// The q, in m⁻¹, above which the farthest sector makes a scale
+/// suspect: about 1, so that nothing the seam sees would be as far as a
+/// metre off (amendment 7's F017).
+pub const SUSPECT_FAR_Q_PER_M: f64 = 1.0;
+
+/// Why the sectors' q make a scale suspect ([`suspect_scale`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Suspect {
+    /// The farthest sector's q is above [`SUSPECT_FAR_Q_PER_M`]: the
+    /// sector, and its q in m⁻¹.
+    NothingFar { sector: usize, q_per_m: f64 },
+    /// A sector's q is below 0, which no depth gives: the sector with
+    /// the least, and its q in m⁻¹.
+    Behind { sector: usize, q_per_m: f64 },
+}
+
+/// Whether the sectors' q under one canvas map make its scale suspect
+/// (amendment 7's F017): a q below 0, or a farthest sector whose q is
+/// above [`SUSPECT_FAR_Q_PER_M`]. `None` where neither holds, which
+/// says the q are physical and not that the scale is the camera's.
+///
+/// `sectors_q` is one row of [`super::Fine::depths_by_canvas`], a q in
+/// m⁻¹ for each 15° sector and NaN for a sector with no bin, which is
+/// left out. The two canvas maps that differ in scale move every q by
+/// about 1.2 m⁻¹ on the X5, so a room with something 3 m off reads as
+/// nothing past 0.7 m under one wrong map and as behind infinity under
+/// the other. The rows hold the rotation where the entry has it: a
+/// tilt the entry is wrong by, which a wall can't show, adds a cos φ to
+/// the q, and the rule reads that as depth.
+pub fn suspect_scale(sectors_q: &[f64]) -> Option<Suspect> {
+    let (sector, q_per_m) = sectors_q
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|(_, q)| !q.is_nan())
+        .min_by(|a, b| a.1.total_cmp(&b.1))?;
+    if q_per_m < 0.0 {
+        Some(Suspect::Behind { sector, q_per_m })
+    } else if q_per_m > SUSPECT_FAR_Q_PER_M {
+        Some(Suspect::NothingFar { sector, q_per_m })
+    } else {
+        None
+    }
+}

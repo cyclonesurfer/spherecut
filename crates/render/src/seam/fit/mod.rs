@@ -67,7 +67,9 @@ pub use gross::candidates;
 pub use judge::{allowance, rejudge};
 pub use outside::{Circle, Cover, Horizon, Registration, UprightRow, UprightTurn};
 pub use rest::{Turn, turn};
-pub use verdict::{Entry, Fired, Outcome, Rules, verdict};
+pub use verdict::{
+    Entry, Fired, Outcome, Rules, SUSPECT_FAR_Q_PER_M, Suspect, suspect_scale, verdict,
+};
 
 /// The version a [`FitReport`] is written with, and the [`Entry`] the
 /// rules make of it, and the only one this build reads: a report is a
@@ -2098,8 +2100,20 @@ impl Run<'_> {
         } else {
             SceneDepth::Far
         };
+        // The sectors' q under each canvas map, with the rotation held
+        // where the entry will have it: the class's own tilts, and what
+        // stage J measured about an axis the clip determines. With the
+        // tilts free a row is read in whatever gauge its fit ended in,
+        // since a tilt trades against a cos φ of the q's (8.4), and
+        // stage F's free centres leave it a tilt wherever the scale is
+        // off; rows in two gauges can't be ranked (the review's F017).
         let mut depths_by_canvas: Vec<CanvasDepth> = Vec::new();
         if shape.sectors {
+            let free_d: Vec<usize> = scale.into_iter().collect();
+            let mut start = zero;
+            for &axis in &determined {
+                start[axis] = judged.at[axis];
+            }
             let mut seen: Vec<Rig> = Vec::new();
             for canvas in CanvasMap::all() {
                 let geo = Geometry {
@@ -2112,12 +2126,13 @@ impl Run<'_> {
                     continue;
                 }
                 seen.push(rig);
-                if let Some(solved) = other(geo) {
-                    depths_by_canvas.push(CanvasDepth {
-                        canvas,
-                        depth: SceneDepth::Sectors(solved.q.to_vec()),
-                    });
-                }
+                let scene = shape.scene(down_in(&rig));
+                let turn = Some(own_turn(&group.rig, &rig));
+                let solved = again(fit, &rig, scene, &free_d, &start, turn, meter);
+                depths_by_canvas.push(CanvasDepth {
+                    canvas,
+                    depth: SceneDepth::Sectors(solved.q.to_vec()),
+                });
             }
         }
         let axis = |id: usize| {
@@ -2532,8 +2547,10 @@ pub struct Param {
 }
 
 /// The depth the sectors take under one canvas map, with the stored
-/// translation read as stored: what ranks A against C on a clip whose
-/// depths are stated (the review's F017).
+/// translation read as stored and the rotation held where the entry
+/// has it (the class's own tilts, which the q's would otherwise trade
+/// against): what ranks A against C on a clip whose depths are stated
+/// (the review's F017, [`suspect_scale`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CanvasDepth {
@@ -2559,7 +2576,8 @@ pub struct Fine {
     /// [`Kind::Turn`].
     pub depth: SceneDepth,
     /// Where q is free in each sector, the sectors' q under each canvas
-    /// map that the calibration tells apart; empty otherwise.
+    /// map that the calibration tells apart, the rotation held; empty
+    /// otherwise.
     pub depths_by_canvas: Vec<CanvasDepth>,
     /// What the fit leaves across the seam in each 15° sector, in
     /// degrees ([`SECTORS`] of them; NaN for a sector with no bin).

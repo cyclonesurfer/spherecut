@@ -13,7 +13,7 @@ use proptest::prelude::*;
 use spherecut_render::seam::fit::{
     self, Answer, Class, Cover, Entry, Fine, FitReport, FitTest, Gross, Horizon, Judge, Kind,
     Outcome, Param, ParamId, Question, QuestionId, Ranked, Reading, ReadingRow, Registration,
-    Rules, UprightRow, UprightTurn, verdict,
+    Rules, Suspect, UprightRow, UprightTurn, verdict,
 };
 use spherecut_render::seam::predict::SceneDepth;
 use spherecut_sphere::fisheye::V6Reading;
@@ -1548,12 +1548,118 @@ fn a_failed_gross_rule_keeps_the_placeholder_unstitchable() {
     assert_eq!(entry.geometry.status, Status::Provisional);
 }
 
+/// The sectors' q of a report under one canvas map, in m⁻¹.
+fn sectors_q(report: &FitReport, canvas: CanvasMap) -> Vec<f64> {
+    let fine = report.fine.as_ref().unwrap();
+    let under = fine
+        .depths_by_canvas
+        .iter()
+        .find(|depth| depth.canvas == canvas)
+        .unwrap();
+    let SceneDepth::Sectors(q) = &under.depth else {
+        panic!("a q for each sector");
+    };
+    q.clone()
+}
+
 /// A wall 1.5 m off under scale A, fitted at C, is flagged as a suspect
 /// scale by the sectors' q; the same truth at C isn't (the review's
 /// F017).
+///
+/// Clip 8's scene as Pat's note states it, a wall 1.5 m off and the rest
+/// 3 to 5 m off, seen by the X5-like camera whose canvas map is A and
+/// fitted under C with the translation as stored. Under C the farthest
+/// sector's q is above [`fit::SUSPECT_FAR_Q_PER_M`], so nothing in the
+/// room is as far as a metre and the flag names that sector; the same
+/// report's q under A, the truth's map, is the scene's, 0.2 to 0.67 m⁻¹,
+/// and isn't flagged. A and C move the median q by about 1.2 m⁻¹
+/// (amendment 7).
+///
+/// Control: the same scene seen by a camera whose map is C. Its q under
+/// C isn't flagged; its q under A lies behind infinity, which the flag's
+/// other half names. And the flag on rows written by hand: a sector with
+/// no bin is left out, the threshold isn't itself suspect, and a q below
+/// 0 is named before a floor that is too near.
 #[test]
-#[ignore = "M3.6 unit (d)"]
 fn a_wall_fitted_at_the_wrong_scale_is_flagged() {
     let _time = timed("a_wall_fitted_at_the_wrong_scale_is_flagged");
-    todo!()
+    let far_q = |q: &[f64]| q.iter().copied().fold(f64::INFINITY, f64::min);
+    let at_a = super::engine::fitted_at_c_beside_clip_8s_wall(CanvasMap::A);
+    let (under_c, under_a) = (
+        sectors_q(&at_a, CanvasMap::C),
+        sectors_q(&at_a, CanvasMap::A),
+    );
+    let flagged = fit::suspect_scale(&under_c);
+    let Some(Suspect::NothingFar { sector, q_per_m }) = flagged else {
+        panic!("{flagged:?} {under_c:?}");
+    };
+    assert_eq!(q_per_m, far_q(&under_c));
+    assert_eq!(under_c[sector], q_per_m);
+    assert!(q_per_m > fit::SUSPECT_FAR_Q_PER_M, "{q_per_m}");
+    assert_eq!(fit::suspect_scale(&under_a), None, "{under_a:?}");
+    // The truth's map gives the scene back: 1/5 to 1/1.5 m⁻¹, and the
+    // two maps lie about 1.2 m⁻¹ apart.
+    let in_the_room = |q: &[f64]| q.iter().all(|q| q.is_nan() || (0.15..0.75).contains(q));
+    assert!(under_a.iter().filter(|q| !q.is_nan()).count() >= 12);
+    assert!(in_the_room(&under_a), "{under_a:?}");
+    let moved = fit::judge::median_q(&under_c) - fit::judge::median_q(&under_a);
+    assert!((1.0..1.45).contains(&moved), "{moved}");
+
+    // Control: the same scene, seen by a camera whose map is C.
+    let at_c = super::engine::fitted_at_c_beside_clip_8s_wall(CanvasMap::C);
+    let (own_c, own_a) = (
+        sectors_q(&at_c, CanvasMap::C),
+        sectors_q(&at_c, CanvasMap::A),
+    );
+    must_fail(
+        "a truth at C flagged under C",
+        fit::suspect_scale(&own_c).is_some(),
+    );
+    assert!(in_the_room(&own_c), "{own_c:?}");
+    let behind = fit::suspect_scale(&own_a);
+    let Some(Suspect::Behind { sector, q_per_m }) = behind else {
+        panic!("{behind:?} {own_a:?}");
+    };
+    assert_eq!(q_per_m, far_q(&own_a));
+    assert_eq!(own_a[sector], q_per_m);
+    assert!(q_per_m < 0.0);
+
+    // The flag on rows written by hand.
+    let at = fit::SUSPECT_FAR_Q_PER_M;
+    assert_eq!(fit::suspect_scale(&[]), None);
+    assert_eq!(fit::suspect_scale(&[f64::NAN, f64::NAN]), None);
+    assert_eq!(fit::suspect_scale(&[1.4, at, 2.0]), None);
+    assert_eq!(fit::suspect_scale(&[0.0, 0.67, f64::NAN]), None);
+    assert_eq!(
+        fit::suspect_scale(&[1.4, f64::NAN, at + 0.01, 2.0]),
+        Some(Suspect::NothingFar {
+            sector: 2,
+            q_per_m: at + 0.01
+        })
+    );
+    assert_eq!(
+        fit::suspect_scale(&[1.4, -0.01, 2.0, -0.3]),
+        Some(Suspect::Behind {
+            sector: 3,
+            q_per_m: -0.3
+        })
+    );
+    must_fail(
+        "a room whose farthest sector is 5 m off flagged",
+        fit::suspect_scale(&[0.67, 0.2, 0.33]).is_some(),
+    );
+    eprintln!(
+        "F017: a camera at map A fitted at C beside clip 8's scene takes q {:.2} to {:.2} m⁻¹ \
+         under C (flagged: {flagged:?}) and {:.2} to {:.2} under A; the maps move the median q \
+         by {moved:.2} m⁻¹. A camera at map C takes {:.2} to {:.2} under C and {:.2} to {:.2} \
+         under A ({behind:?})",
+        far_q(&under_c),
+        under_c.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        far_q(&under_a),
+        under_a.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        far_q(&own_c),
+        own_c.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        far_q(&own_a),
+        own_a.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+    );
 }

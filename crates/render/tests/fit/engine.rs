@@ -29,8 +29,8 @@ use spherecut_render::seam::shifts::{Method, patch};
 use spherecut_render::seam::{BinShift, Strip, StripSpec, Strips, bin_shifts, strips_of};
 use spherecut_sphere::fisheye::{PairOrder, Tangential, V6Reading};
 use spherecut_sphere::rig::{
-    Angle, Binding, EulerConv, Extrinsics, Geometry, QuarterTurn, Rig, RigError, RigLens, Status,
-    TranslationConv, TurnAxis,
+    Angle, Binding, CanvasMap, EulerConv, Extrinsics, Geometry, QuarterTurn, Rig, RigError,
+    RigLens, Status, TranslationConv, TurnAxis,
 };
 use spherecut_synth::Pattern;
 use spherecut_synth::lens::{
@@ -1002,6 +1002,41 @@ fn rolled(geo: &Geometry, roll_deg: f64) -> Geometry {
         },
         ..geo.clone()
     }
+}
+
+/// The scene Pat's note states for clip 8, in the rig's axes: a wall
+/// 1.5 m off along +X, and the rest of the room 3 to 5 m off.
+fn clip_8s_scene() -> SceneQ {
+    Box::new(|d| {
+        let wall = d.normalize().x.max(0.0) / 1.5;
+        let swing = 0.5 + 0.5 * (9.0 * d.y.atan2(d.x)).sin();
+        wall.max(1.0 / 5.0 + (1.0 / 3.0 - 1.0 / 5.0) * swing)
+    })
+}
+
+/// A fit beside [`clip_8s_scene`] of a camera whose canvas map is
+/// `canvas`, under the camera's own geometry with canvas map C as the
+/// only candidate: what M3.6's run on clip 8 does, where the truth's
+/// scale is the question (the review's F017). Five frames with noise at
+/// σ's floor, the translation as stored.
+pub(super) fn fitted_at_c_beside_clip_8s_wall(canvas: CanvasMap) -> FitReport {
+    assert_eq!(own().canvas, CanvasMap::C);
+    let truth = rig_of(&Geometry { canvas, ..own() });
+    let clip = Clip {
+        q_of: clip_8s_scene(),
+        ..Clip::of(truth, 5)
+    };
+    let knobs = Knobs {
+        seek: false,
+        ..quick()
+    };
+    fit::fit_on(
+        &input(own(), vec![own()]),
+        &clip,
+        &options(Kind::Wall),
+        &knobs,
+    )
+    .unwrap()
 }
 
 /// A report's sectors' median q, in m⁻¹.
@@ -2093,11 +2128,7 @@ fn condition_1_takes_the_clips_parallax_allowance() {
     let rig = &lines().rig;
     let input = input(own(), vec![own(), rolled(&own(), 0.3)]);
     let clip = Clip {
-        q_of: Box::new(|d| {
-            let wall = d.normalize().x.max(0.0) / 1.5;
-            let swing = 0.5 + 0.5 * (9.0 * d.y.atan2(d.x)).sin();
-            wall.max(1.0 / 5.0 + (1.0 / 3.0 - 1.0 / 5.0) * swing)
-        }),
+        q_of: clip_8s_scene(),
         ..Clip::of(*rig, 5)
     };
     let opts = FitOptions {

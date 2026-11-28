@@ -45,9 +45,10 @@ use spherecut_render::reference::{ImageF64, LensPair, RigOptions, render_rig_of}
 use spherecut_render::seam::fit::offset::{self, OffsetTurn, Slope, Sweep};
 use spherecut_render::seam::fit::outside::{self, Cover, Registration};
 use spherecut_render::seam::fit::{
-    self, Candidates, Depths, Entry, FitError, FitInput, FitOptions, FitReport, FramePair, Kind,
-    Level, Rules, Turn, Upright,
+    self, Candidates, CanvasDepth, Depths, Entry, FitError, FitInput, FitOptions, FitReport,
+    FramePair, Kind, Level, Rules, Suspect, Turn, Upright,
 };
+use spherecut_render::seam::predict::SceneDepth;
 use spherecut_render::seam::{Strip, StripSpec, strips_of};
 use spherecut_sphere::DQuat;
 use spherecut_sphere::fisheye::V6Reading;
@@ -637,8 +638,46 @@ fn json<T: Serialize>(value: &T) -> String {
     serde_json::to_string(value).unwrap_or_else(|e| format!("(not JSON: {e})"))
 }
 
+/// One canvas map's row of the sectors' q, and whether they make the
+/// map's scale suspect (the review's F017, [`fit::suspect_scale`]).
+fn print_sectors(out: &mut dyn Write, under: &CanvasDepth) -> std::io::Result<()> {
+    let SceneDepth::Sectors(q) = &under.depth else {
+        return Ok(());
+    };
+    let mut held: Vec<f64> = q.iter().copied().filter(|q| !q.is_nan()).collect();
+    held.sort_by(f64::total_cmp);
+    let (Some(least), Some(greatest)) = (held.first(), held.last()) else {
+        return writeln!(
+            out,
+            "  under canvas map {:?}: no sector holds a q",
+            under.canvas
+        );
+    };
+    let verdict = match fit::suspect_scale(q) {
+        None => "physical".to_owned(),
+        Some(Suspect::Behind { sector, q_per_m }) => format!(
+            "the scale is suspect, sector {sector} lies behind infinity at {q_per_m:.3} m⁻¹"
+        ),
+        Some(Suspect::NothingFar { sector, q_per_m }) => format!(
+            "the scale is suspect, the farthest sector, {sector}, is at {q_per_m:.3} m⁻¹, above \
+             {} m⁻¹",
+            fit::SUSPECT_FAR_Q_PER_M
+        ),
+    };
+    writeln!(
+        out,
+        "  under canvas map {:?}: q {least:.3} to {greatest:.3} m⁻¹, median {:.3}, in {} \
+         sectors: {verdict}",
+        under.canvas,
+        held[held.len() / 2],
+        held.len()
+    )?;
+    writeln!(out, "    {q:.3?}")
+}
+
 /// What a run prints of its report and entry (8.9): stage G's ranking,
-/// the classes, each parameter with its σ, the directions the clip
+/// the classes, each parameter with its σ, the sectors' q under each
+/// canvas map with the scale's flag, the directions the clip
 /// leaves undetermined, stage J, the questions, the refinement, the
 /// gain, up and down, the cover, the cost, and the entry with every
 /// rule that fired.
@@ -711,6 +750,9 @@ pub fn print(out: &mut dyn Write, report: &FitReport, entry: &Entry) -> std::io:
             )?;
         }
         writeln!(out, "  depth: {}", json(&fine.depth))?;
+        for under in &fine.depths_by_canvas {
+            print_sectors(out, under)?;
+        }
         if fine.undetermined.is_empty() {
             writeln!(out, "undetermined directions: none")?;
         } else {
