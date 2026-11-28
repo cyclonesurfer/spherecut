@@ -222,6 +222,18 @@ fn simplest(class: &Class) -> Option<&Geometry> {
     class.members.iter().min_by_key(|member| simplicity(member))
 }
 
+/// What an entry takes of a class's member: its binding, extrinsics,
+/// turn axis, translation, generation and V6 reading. The canvas map is
+/// Q4's and the quarter turn the up-and-down rule's.
+fn take(geo: &mut Geometry, from: &Geometry) {
+    geo.binding = from.binding;
+    geo.extrinsics = from.extrinsics;
+    geo.turn = from.turn;
+    geo.tz = from.tz;
+    geo.generation = from.generation;
+    geo.v6 = from.v6;
+}
+
 /// The rules at work on one pair of reports.
 struct Ruling<'a> {
     /// The clip the rules read, and the second scene.
@@ -230,13 +242,69 @@ struct Ruling<'a> {
     rules: &'a Rules,
     /// Whether the take is usable; `None` where the clip isn't asked.
     usable: Option<bool>,
-    /// The member of the class stage J names that the entry takes.
+    /// The member the entry takes: of the class stage J names, or of
+    /// the best class of the binding Q2b's rule keeps
+    /// ([`Ruling::rebound`]).
     member: Option<Geometry>,
+    /// The class it was taken from.
+    from: Option<&'a Class>,
     /// The quarter turn of the member the entry's geometry was taken
     /// from, which the fit gave it; `None` where it took none.
     taken: Option<QuarterTurn>,
     geo: Geometry,
     said: Said,
+}
+
+impl<'a> Ruling<'a> {
+    /// The entry's member under the binding Q2b's rule gave it. A class
+    /// is of one binding, and the rule may keep the other one than that
+    /// of the class stage J names: `Reversed`, where the seam can't tell
+    /// the two apart. The member is then taken again, from the best
+    /// class of the binding kept, the one of the least residual: its
+    /// simplest member that the second scene's best class of that
+    /// binding holds too, or its simplest where they share none.
+    ///
+    /// Without this the entry was the named class's member bound the
+    /// other way round, a geometry no class chose, and two scenes that
+    /// named classes of different bindings could agree on no member:
+    /// on clips 8 and 10 (M3.6) clip 8 named its direct class, clip 10
+    /// its reversed one, and the entry was the simplest of clip 8's 576,
+    /// which clip 10 ranks last. Where no class is of the binding kept,
+    /// the member stands, and its quarter turn is [`Ruling::carried`]'s.
+    fn rebound(&mut self) {
+        let kept = self.geo.binding;
+        if self.member.as_ref().is_none_or(|m| m.binding == kept) {
+            return;
+        }
+        let best = |report: &'a FitReport| -> Option<&'a Class> {
+            let residual = |class: &Class| judge::or_last(class.residual_px);
+            report
+                .classes
+                .iter()
+                .filter(|class| class.members.iter().any(|m| m.binding == kept))
+                .min_by(|a, b| residual(a).total_cmp(&residual(b)))
+        };
+        let Some(class) = best(self.first) else {
+            return;
+        };
+        let theirs = self.other.and_then(best);
+        let of = |geo: &Geometry| (geo.binding, geo.extrinsics, geo.turn);
+        let agreed = |member: &&Geometry| {
+            theirs.is_some_and(|class| class.members.iter().any(|m| of(m) == of(member)))
+        };
+        let bound = || class.members.iter().filter(|m| m.binding == kept);
+        let member = bound()
+            .filter(agreed)
+            .min_by_key(|member| simplicity(member))
+            .or_else(|| bound().min_by_key(|member| simplicity(member)));
+        let Some(member) = member.cloned() else {
+            return;
+        };
+        take(&mut self.geo, &member);
+        self.taken = Some(member.upright);
+        self.member = Some(member);
+        self.from = Some(class);
+    }
 }
 
 impl Ruling<'_> {
@@ -382,7 +450,19 @@ impl Ruling<'_> {
             return;
         };
         let named = judged.class.and_then(|class| self.first.classes.get(class));
-        let members = named.map_or(0, |class| class.members.len());
+        let members = self.from.map_or(0, |class| class.members.len());
+        // Taken from another class than the one stage J names.
+        let moved = match (named, self.from) {
+            (Some(named), Some(from)) => !std::ptr::eq(named, from),
+            _ => false,
+        };
+        let at = match moved {
+            true => format!(
+                "the member is the best {:?} class's, the binding kept; {at}",
+                member.binding
+            ),
+            false => at,
+        };
         let open: &[[f64; 3]] = self
             .first
             .fine
@@ -864,14 +944,6 @@ pub fn verdict(primary: &FitReport, second: Option<&FitReport>, rules: &Rules) -
 
     // The fit's own outcome: a member of the class stage J names, or
     // the fitted extrinsics under the best class's readings.
-    let take = |geo: &mut Geometry, from: &Geometry| {
-        geo.binding = from.binding;
-        geo.extrinsics = from.extrinsics;
-        geo.turn = from.turn;
-        geo.tz = from.tz;
-        geo.generation = from.generation;
-        geo.v6 = from.v6;
-    };
     let mut geo = primary.base.clone();
     let named = first
         .judge
@@ -928,6 +1000,7 @@ pub fn verdict(primary: &FitReport, second: Option<&FitReport>, rules: &Rules) -
         other,
         rules,
         usable: None,
+        from: member.as_ref().and(named),
         member,
         taken,
         geo,
@@ -936,6 +1009,7 @@ pub fn verdict(primary: &FitReport, second: Option<&FitReport>, rules: &Rules) -
     ruling.usable();
     ruling.screen_side();
     ruling.binding();
+    ruling.rebound();
     ruling.scale();
     ruling.generation();
     ruling.reading();

@@ -666,7 +666,9 @@ impl Rng {
 /// every clip that asked the gross rule fails it, and then the base as
 /// given with the gross rule alone; and otherwise the fit's own
 /// extrinsics, whether or not a question stays open: those of a member
-/// of the class stage J names, or stage J's own where it names none.
+/// of the class stage J names, or stage J's own where it names none;
+/// or, where Q2b's rule keeps another binding than that class's, those
+/// of a member of that binding in the best class that has one.
 /// A settled status comes with no open rule and never from stand-ins.
 fn holds(
     entry: &Entry,
@@ -721,8 +723,25 @@ fn holds(
         let named = judge.class.and_then(|class| first.classes.get(class));
         let got = entry.geometry.extrinsics;
         let same = |a: &Extrinsics, b: &Extrinsics| format!("{a:?}") == format!("{b:?}");
+        // The best class with a member of the entry's binding: the one
+        // a member is taken from again when Q2b's rule keeps a binding
+        // the named class isn't of.
+        let kept = entry.geometry.binding;
+        let residual = |class: &Class| match class.residual_px.is_nan() {
+            true => f64::INFINITY,
+            false => class.residual_px,
+        };
+        let rebound = first
+            .classes
+            .iter()
+            .filter(|class| class.members.iter().any(|m| m.binding == kept))
+            .min_by(|a, b| residual(a).total_cmp(&residual(b)));
+        let of_kept = |m: &Geometry| m.binding == kept && same(&m.extrinsics, &got);
         let fits = match named.filter(|class| !class.members.is_empty()) {
-            Some(class) => class.members.iter().any(|m| same(&m.extrinsics, &got)),
+            Some(class) => {
+                class.members.iter().any(|m| same(&m.extrinsics, &got))
+                    || rebound.is_some_and(|class| class.members.iter().any(of_kept))
+            }
             None => same(&judge.extrinsics, &got),
         };
         if !fits {
@@ -1620,6 +1639,80 @@ fn a_failed_gross_rule_keeps_the_placeholder_unstitchable() {
     must_fail("the gross rule failing on clip 10 only", kept(&entry));
     assert_eq!(entry.geometry.extrinsics, found().extrinsics);
     assert_eq!(entry.geometry.status, Status::Provisional);
+}
+/// The entry's member is of the binding Q2b's rule keeps. Classes are
+/// of one binding each, and where the seam can't tell the bindings
+/// apart Reversed is kept, whichever class stage J names: the member is
+/// then the simplest that the best Reversed classes of the two scenes
+/// both hold, as M3.6's run on clips 8 and 10 needed, where clip 8 named
+/// its direct class and clip 10 its reversed one. Here the first scene
+/// names a direct class of three members and holds the same three bound
+/// the other way round at a residual a hundredth of a pixel worse, and
+/// the second scene's best class is reversed and holds one of them, not
+/// the simplest: the entry is that one, at the quarter turn the first
+/// scene's fit gave it.
+///
+/// Control: a second scene with no reversed class, on which the entry
+/// is the simplest reversed member of the first.
+#[test]
+fn the_member_is_of_the_binding_kept() {
+    let _time = timed("the_member_is_of_the_binding_kept");
+    use QuestionId as Id;
+    let reversed = |upright: QuarterTurn, member: Geometry| Geometry {
+        binding: Binding::Reversed,
+        upright,
+        ..member
+    };
+    let mut first = clip_8();
+    assert!(
+        first.classes[0]
+            .members
+            .iter()
+            .all(|m| m.binding == Binding::Direct)
+    );
+    *q(&mut first, Id::Q2b) = ranked(
+        Id::Q2b,
+        [Binding::Direct, Binding::Reversed].map(Answer::Binding),
+        [0.1, 0.11],
+    );
+    let mut other_way = first.classes[0].clone();
+    other_way.members = vec![
+        reversed(QuarterTurn::Minus90, found()),
+        reversed(QuarterTurn::Half, tilted()),
+        reversed(QuarterTurn::Minus90, twin()),
+    ];
+    other_way.residual_px = 0.11;
+    // Listed last, after a class that fits worse.
+    first.classes.push(other_way);
+    let first = judged(first);
+
+    let mut second = clip_10();
+    second.classes[0].members = vec![reversed(QuarterTurn::Zero, tilted())];
+    let second = judged(second);
+    let entry = verdict(&first, Some(&second), &stand_in());
+    let text = &fired(&entry, Id::Q2b).unwrap().text;
+    assert!(text.contains("Reversed is kept"), "{text}");
+    assert_eq!(entry.geometry.binding, Binding::Reversed);
+    let agreed =
+        (entry.geometry.extrinsics, entry.geometry.turn) == (tilted().extrinsics, tilted().turn);
+    assert!(agreed, "{:?}", entry.geometry);
+    assert_eq!(entry.geometry.upright, QuarterTurn::Half);
+    let text = &fired(&entry, Id::Q6).unwrap().text;
+    assert!(
+        text.contains("the member is the best Reversed class's"),
+        "{text}"
+    );
+
+    // Control: a second scene whose classes are all direct.
+    let direct = judged(clip_10());
+    let entry = verdict(&first, Some(&direct), &stand_in());
+    assert_eq!(entry.geometry.binding, Binding::Reversed);
+    must_fail(
+        "a member the scenes agree on, from a second scene with no class of the binding kept",
+        entry.geometry.extrinsics == tilted().extrinsics,
+    );
+    assert_eq!(entry.geometry.extrinsics, found().extrinsics);
+    assert_eq!(entry.geometry.upright, QuarterTurn::Minus90);
 }
 
 /// The sectors' q of a report under one canvas map, in m⁻¹.
