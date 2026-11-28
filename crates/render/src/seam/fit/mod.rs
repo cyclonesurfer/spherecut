@@ -1679,6 +1679,7 @@ pub struct Question {
     /// Of how many sets.
     pub sets: usize,
     /// Whether conditions 1, 2 and 3 of the decisiveness rule hold.
+    /// Condition 3 needs two sets at least: one set repeats nothing.
     pub conditions: [bool; 3],
     /// The parallax allowance condition 1 took, in degrees across the
     /// seam ([`allowance`], or the test's own).
@@ -1811,6 +1812,8 @@ pub struct Param {
     /// division by the weighted residuals' mean square: the residuals'
     /// about each bin's own mean over its frames, so that it measures
     /// the noise and not what the model leaves in every frame alike.
+    /// NaN where no bin has a second frame: one frame's residuals can't
+    /// be told from the misfit.
     #[serde(with = "nan")]
     pub se: f64,
     /// Its standard deviation over the sets.
@@ -1839,8 +1842,9 @@ pub struct Fine {
     pub params: Vec<Param>,
     /// Their covariance, row by row in `params`' order: the inverse of
     /// JᵀWJ after the profiling, times the weighted residuals' mean
-    /// square ([`Param::se`]). A height freed as a check, the last of
-    /// `params` where the tripod's is given, has no row here.
+    /// square ([`Param::se`]), and NaN where that is. A height freed as
+    /// a check, the last of `params` where the tripod's is given, has
+    /// no row here.
     #[serde(with = "nan")]
     pub covariance: Vec<f64>,
     /// The depth the fit took or found: the ground with its height on

@@ -369,9 +369,6 @@ struct System {
     g: Vec<f64>,
     /// The Huber cost over the degrees of freedom the rows inform.
     cost: f64,
-    /// Σ rᵀ W r under the Huber weights, and ν.
-    chi2: f64,
-    nu: f64,
 }
 
 /// What a fit found.
@@ -381,16 +378,17 @@ pub(super) struct Solved {
     /// Each sector's q, in m⁻¹; NaN without one.
     pub q: [f64; SECTORS],
     /// The free numbers' covariance, row by row: the inverse of JᵀWJ
-    /// after the profiling, times the noise's scale ([`Fit::scatter`]).
+    /// after the profiling, times the noise's scale ([`Fit::scatter`]);
+    /// NaN where no bin has a second frame.
     pub covariance: Vec<f64>,
-    /// Each free number's standard error, its standard deviation over
-    /// the sets, and σ's floor in its own unit.
+    /// Each free number's standard error (NaN with the covariance), its
+    /// standard deviation over the sets, and σ's floor in its own unit.
     pub se: Vec<f64>,
     pub spread: Vec<f64>,
     pub floor: Vec<f64>,
     pub stats: Stats,
-    /// The largest change of a bin's predicted shift from the unwrap's
-    /// own field, in degrees.
+    /// The largest change of a bin's predicted shift from the field the
+    /// Jacobian was taken at, the unwrap's own, in degrees.
     pub moved_deg: f64,
 }
 
@@ -417,7 +415,7 @@ pub(super) struct Stats {
     pub set_px: Vec<f64>,
     pub set_along_px: Vec<f64>,
     /// The median over the bins of the standard error of the bin's mean
-    /// residual, in px at 3840².
+    /// residual, in px at 3840²; NaN where no bin has a second frame.
     pub se_px: f64,
     /// Each sector's mean residual across the seam, in degrees.
     pub sector_across_deg: Vec<f64>,
@@ -758,7 +756,7 @@ impl<'a> Fit<'a> {
     fn system(&self, residuals: &Residuals) -> System {
         let n = self.free.len();
         let (mut a, mut g) = (vec![0.0; n * n], vec![0.0; n]);
-        let (mut cost, mut chi2, mut nu) = (0.0, 0.0, -(n as f64));
+        let (mut cost, mut rows_nu) = (0.0, 0.0);
         // Each sector's Σ DᵀWD, Σ JᵀWD and Σ DᵀWr.
         let mut within = vec![(0.0, vec![0.0; n], 0.0); SECTORS];
         for l in &residuals.left {
@@ -772,8 +770,7 @@ impl<'a> Fit<'a> {
                 (2.0 * HUBER_PX * length - HUBER_PX * HUBER_PX) / (length * length)
             };
             cost += loss * square;
-            chi2 += l.huber * square;
-            nu += if is_line(eigen(w).0) { 1.0 } else { 2.0 };
+            rows_nu += if is_line(eigen(w).0) { 1.0 } else { 2.0 };
             for i in 0..n {
                 let ji = self.columns[i][l.bin];
                 g[i] += l.huber * quad(w, ji, l.r);
@@ -790,10 +787,8 @@ impl<'a> Fit<'a> {
                 }
             }
         }
-        let rows_nu = nu + n as f64;
         for (s, (dd, jd, dr)) in within.iter().enumerate() {
             if residuals.free[s] && *dd > 0.0 {
-                nu -= 1.0;
                 for i in 0..n {
                     g[i] -= jd[i] * dr / dd;
                     for j in 0..n {
@@ -810,8 +805,6 @@ impl<'a> Fit<'a> {
             } else {
                 f64::INFINITY
             },
-            chi2,
-            nu,
         }
     }
 
@@ -904,7 +897,7 @@ impl<'a> Fit<'a> {
                 }
             }
         }
-        let scatter = self.scatter(&residuals, &system);
+        let scatter = self.scatter(&residuals);
         let covariance: Vec<f64> = match inverse(&system.a, n) {
             Some(inverse) => inverse.iter().map(|x| x * scatter).collect(),
             None => vec![f64::NAN; n * n],
@@ -954,9 +947,12 @@ impl<'a> Fit<'a> {
     /// frame alike (a depth it doesn't hold, a lens it has wrong) is no
     /// part of it: σ measures the noise, and the rule's allowance and
     /// the residual floor are for the rest. Where no bin has a second
-    /// frame it is the residuals' own mean square over the fit's
-    /// degrees of freedom.
-    fn scatter(&self, residuals: &Residuals, system: &System) -> f64 {
+    /// frame the noise isn't measured, and the scale is NaN: one
+    /// frame's residuals about the fit can't be told from what the
+    /// model leaves, and a scale taken from them would let a class that
+    /// fits badly pass condition 1 for fitting badly. The standard
+    /// errors are then NaN and σ is its floor.
+    fn scatter(&self, residuals: &Residuals) -> f64 {
         let bins = self.data.phi_deg.len();
         // Each bin's Σ s, Σ s r and Σ W, as `stats` sums them.
         let mut sums = vec![(0.0, [0.0; 2], [[0.0; 2]; 2]); bins];
@@ -986,13 +982,7 @@ impl<'a> Fit<'a> {
                 nu -= directions(w);
             }
         }
-        if nu > 0.0 {
-            square / nu
-        } else if system.nu > 0.0 {
-            system.chi2 / system.nu
-        } else {
-            f64::NAN
-        }
+        if nu > 0.0 { square / nu } else { f64::NAN }
     }
 
     /// What `residuals` leave, bin by bin: each bin's mean residual over

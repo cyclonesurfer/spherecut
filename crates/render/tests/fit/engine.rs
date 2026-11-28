@@ -27,6 +27,7 @@ use spherecut_render::seam::fit::{
 use spherecut_render::seam::predict::{SceneDepth, predict, shows, shows_at};
 use spherecut_render::seam::shifts::{Method, patch};
 use spherecut_render::seam::{BinShift, Strip, StripSpec, Strips, bin_shifts, strips_of};
+use spherecut_sphere::fisheye::{PairOrder, Tangential, V6Reading};
 use spherecut_sphere::rig::{
     Angle, Binding, EulerConv, Extrinsics, Geometry, QuarterTurn, Rig, RigError, RigLens, Status,
     TranslationConv, TurnAxis,
@@ -465,6 +466,9 @@ struct Clip {
     /// such a bin invalid.
     alias_deg: Option<[f64; 2]>,
     spoil: Spoil,
+    /// What the up-and-down rule finds on the clip, for a fit that asks
+    /// it; `None` for a test that gives the quarter turn.
+    upright: Option<UprightRow>,
     /// Each rig's field, predicted once: the scene stands still.
     fields: Mutex<Vec<(Rig, Vec<BinShift>)>>,
     predicts: AtomicU64,
@@ -482,6 +486,7 @@ impl Clip {
             seed: 14,
             alias_deg: None,
             spoil: Box::new(|_, _| {}),
+            upright: None,
             fields: Mutex::new(Vec::new()),
             predicts: AtomicU64::new(0),
         }
@@ -583,7 +588,10 @@ impl Footage for Clip {
         _: usize,
         _: &dyn Fn(QuarterTurn) -> Result<Rig, RigError>,
     ) -> Result<UprightRow, FitError> {
-        unreachable!("the tests give the quarter turn")
+        Ok(self
+            .upright
+            .clone()
+            .expect("the test gives the quarter turn, or the rule's row"))
     }
 
     fn horizon(&self, _: usize, _: &Rig) -> Result<Horizon, FitError> {
@@ -777,7 +785,9 @@ const DRAWN_FAR: usize = 10;
 /// 8.6's halving test, so the gross question settles. The driver is
 /// `fit` itself on the pair's frames, the one test that reads pictures
 /// from end to end: the frame is at rest, and stages F and J on its own
-/// strips keep the planted geometry and its binding.
+/// strips keep the planted geometry and rank its binding first, past
+/// condition 2's margin from the other; one frame, which is one set,
+/// settles no question the decisiveness rule judges.
 ///
 /// Control: lens 1's picture from another scene (`SeamLines`), on which
 /// no candidate reaches 0.6.
@@ -907,7 +917,9 @@ fn stage_g_ranks_the_planted_class_first() {
     assert_eq!(report.classes[0].members[0], planted);
     let q2b = asked(&report, QuestionId::Q2b);
     assert_eq!(q2b.best, Some(Answer::Binding(planted.binding)));
-    assert!(q2b.settled, "{q2b:?}");
+    // One frame is one set, which settles nothing.
+    assert_eq!(q2b.conditions, [true, true, false], "{q2b:?}");
+    assert!(!q2b.settled, "{q2b:?}");
     let turned = [ParamId::RotationX, ParamId::RotationY, ParamId::RotationZ]
         .map(|id| sigmas_off(&report, id, 0.0))
         .into_iter()
@@ -1461,9 +1473,107 @@ fn sigma_is_the_larger_and_never_under_the_floor() {
     );
 }
 
+/// One frame settles nothing, and can't take what the model leaves for
+/// noise: no bin has a second frame to scatter about, so the noise
+/// isn't measured, σ is its floor, and one set is no win repeated.
+///
+/// The clip is one frame of a camera whose V6 numbers are read another
+/// way than the one candidate reads them, in the open and far off, with
+/// the readings not tried. The class's residual, several px, fails
+/// condition 1 at σ's floor, condition 3 fails on the one set, no
+/// question the rule judges settles, and the parameters' standard
+/// errors aren't numbers.
+///
+/// Controls: the same residual judged at a σ of its own size, which is
+/// what one frame's mean square would give, passing condition 1; and
+/// five sets' wins in place of the one, passing condition 3.
+#[test]
+fn one_frame_settles_nothing() {
+    let _time = timed("one_frame_settles_nothing");
+    let truth = Geometry {
+        v6: another_reading(PairOrder::D6D5),
+        ..own()
+    };
+    let clip = Clip::of(rig_of(&truth), 1);
+    let opts = FitOptions {
+        ground: false,
+        sets: 1,
+        gross_frames: 1,
+        ..options(Kind::Open)
+    };
+    let report = fit::fit_on(&input(own(), vec![own()]), &clip, &opts, &quick()).unwrap();
+    let q6 = asked(&report, QuestionId::Q6);
+    assert_eq!((q6.wins, q6.sets), (1, 1), "{q6:?}");
+    // The misfit is past what the open's allowance covers.
+    let limit = 3.0 * 0.05 + 19.0 * q6.allowance_deg;
+    assert!(q6.best_px > limit + 1.0, "{q6:?} against {limit}");
+    assert_eq!(q6.sigma_px, 0.05, "{q6:?}");
+    assert_eq!(q6.conditions, [false, true, false], "{q6:?}");
+    for q in report.questions.iter().filter(|q| q.sets > 0) {
+        assert!(!q.settled && !q.conditions[2], "{q:?}");
+    }
+    let fine = report.fine.as_ref().unwrap();
+    for found in &fine.params {
+        assert!(found.se.is_nan() && found.sigma > 0.0, "{found:?}");
+    }
+    assert!(fine.covariance.iter().all(|c| c.is_nan()));
+    // The class's tolerance is the floor's, whatever the fit leaves.
+    assert_eq!(report.judge.as_ref().unwrap().tolerance_deg, 0.05);
+
+    // Controls, on the same numbers judged again.
+    let rejudged = |change: &dyn Fn(&mut Question)| {
+        let mut changed = report.clone();
+        for q in &mut changed.questions {
+            if q.id == QuestionId::Q6 {
+                change(q);
+            }
+        }
+        asked(
+            &fit::rejudge(&changed, &fit::FitTest::default()),
+            QuestionId::Q6,
+        )
+    };
+    let inflated = rejudged(&|q| q.sigma_px = q.best_px);
+    must_fail(
+        "condition 1 failing at a σ the misfit has made its own size",
+        !inflated.conditions[0],
+    );
+    let five = rejudged(&|q| (q.wins, q.sets) = (5, 5));
+    must_fail(
+        "condition 3 failing on five sets' wins",
+        !five.conditions[2],
+    );
+    eprintln!(
+        "one frame: the class leaves {:.2} px at σ = {} px on {} of {} sets, conditions {:?}; \
+         {}",
+        q6.best_px,
+        q6.sigma_px,
+        q6.wins,
+        q6.sets,
+        q6.conditions,
+        cost(&report, &clip)
+    );
+}
+
+/// A V6 reading that isn't the camera's own: d5 and d6 as a tangential
+/// pair, in `pair`'s order.
+fn another_reading(pair: PairOrder) -> V6Reading {
+    let reading = V6Reading {
+        tangential: Some(Tangential {
+            pair,
+            extension: false,
+        }),
+        prism: None,
+    };
+    assert_ne!(reading, own().v6);
+    reading
+}
+
 /// A fit of the camera read roll first, in the open and far off, whose
 /// candidates are that reading, its twin and a neighbour 0.3° off in
-/// roll, with every V6 reading tried: the report three tests read.
+/// roll, with every V6 reading tried and the up-and-down rule asked,
+/// which finds the rig upright as it is built: the report three tests
+/// read.
 fn judged() -> &'static FitReport {
     static REPORT: OnceLock<FitReport> = OnceLock::new();
     REPORT.get_or_init(|| {
@@ -1472,9 +1582,17 @@ fn judged() -> &'static FitReport {
         let input = input(planted.clone(), vec![planted.clone(), neighbour, twin]);
         let opts = FitOptions {
             ground: false,
+            upright: Upright::Rule,
             ..options(Kind::Open)
         };
-        let clip = Clip::of(rig_of(&planted), 5);
+        let clip = Clip {
+            upright: Some(UprightRow {
+                choice: Some(QuarterTurn::Zero),
+                turns: Vec::new(),
+                registration: None,
+            }),
+            ..Clip::of(rig_of(&planted), 5)
+        };
         let report = fit::fit_on(&input, &clip, &opts, &Knobs::default()).unwrap();
         eprintln!("the judged fit: {}", cost(&report, &clip));
         report
@@ -1575,10 +1693,13 @@ fn stage_j_classes_twins_and_falls_back_to_fitted() {
 /// best winning on 3 sets of 5, the one condition fails and the
 /// question is open. A rule that always settles settles every question,
 /// and one that never does settles none. The judged fit tried every V6
-/// reading, and asks Q5 of the 21.
+/// reading, and asks Q5 of the 21. A question with a rule of its own,
+/// the up-and-down rule's among them, though it names an answer, keeps
+/// what its rule found when it is judged again.
 ///
-/// Control: the rule without condition 2 leaving a close runner-up's
-/// question open.
+/// Controls: the rule without condition 2 leaving a close runner-up's
+/// question open; and Q6 keeping its own allowance when it is judged
+/// again under another.
 #[test]
 fn the_decisiveness_rule_needs_each_condition() {
     let _time = timed("the_decisiveness_rule_needs_each_condition");
@@ -1649,6 +1770,30 @@ fn the_decisiveness_rule_needs_each_condition() {
     assert!(report.questions.iter().any(|q| !q.settled));
     assert!(under(true).questions.iter().all(|q| q.settled));
     assert!(under(false).questions.iter().all(|q| !q.settled));
+
+    // The up-and-down rule's question has an answer and a rule of its
+    // own: judged again it keeps what its rule found, and takes no
+    // allowance, which a question the decisiveness rule judges does.
+    let upright = asked(report, QuestionId::Upright);
+    assert_eq!(upright.best, Some(Answer::Upright(QuarterTurn::Zero)));
+    assert!(upright.settled && upright.sets == 0, "{upright:?}");
+    let allowed = fit::rejudge(
+        report,
+        &fit::FitTest {
+            allowance_deg: Some(0.5),
+            ..plain
+        },
+    );
+    let keeps = |id: QuestionId| {
+        let (was, is) = (asked(report, id), asked(&allowed, id));
+        is.settled == was.settled && is.allowance_deg.to_bits() == was.allowance_deg.to_bits()
+    };
+    assert!(keeps(QuestionId::Upright), "{allowed:?}");
+    assert!(keeps(QuestionId::Gross), "{allowed:?}");
+    must_fail(
+        "a question the rule judges keeping its own allowance under the test's",
+        keeps(QuestionId::Q6),
+    );
 
     // Every V6 reading was tried.
     let judge = report.judge.as_ref().unwrap();

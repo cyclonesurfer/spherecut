@@ -150,11 +150,20 @@ pub(super) fn offset_deg(rig: &Rig, other: DQuat) -> DVec3 {
     -(rig.lenses[1].lens_from_rig.inverse() * turn)
 }
 
+/// Condition 2's margin (8.4): the residual, in px at 3840², that an
+/// answer is told from the best at. The larger of twice the best, the
+/// best plus 5σ and the best plus 0.3 px.
+fn margin(best_px: f64, sigma_px: f64) -> f64 {
+    (2.0 * best_px)
+        .max(best_px + 5.0 * sigma_px)
+        .max(best_px + 0.3)
+}
+
 /// The decisiveness rule's conditions 1 to 3 (8.4), on residuals in px
 /// at 3840²: the best is at most 3σ plus the allowance; the runner-up
-/// is at least the larger of twice the best, the best plus 5σ and the
-/// best plus 0.3 px, or there is no other; and the best wins on at
-/// least 4 of 5 sets.
+/// is at least [`margin`], or there is no other; and the best wins on
+/// at least 4 of 5 sets, of two sets or more: one set alone repeats
+/// nothing, so a clip dealt into one settles no question.
 pub(super) fn conditions(
     best_px: f64,
     runner_up_px: Option<f64>,
@@ -163,13 +172,10 @@ pub(super) fn conditions(
     sets: usize,
     allowance_deg: f64,
 ) -> [bool; 3] {
-    let margin = (2.0 * best_px)
-        .max(best_px + 5.0 * sigma_px)
-        .max(best_px + 0.3);
     [
         best_px <= 3.0 * sigma_px + allowance_deg * PX_PER_DEG[0],
-        best_px.is_finite() && runner_up_px.is_none_or(|px| px >= margin),
-        wins * 5 >= sets * 4 && sets > 0,
+        best_px.is_finite() && runner_up_px.is_none_or(|px| px >= margin(best_px, sigma_px)),
+        wins * 5 >= sets * 4 && sets >= 2,
     ]
 }
 
@@ -311,6 +317,24 @@ pub(super) fn halving(gross: &Gross) -> bool {
     })
 }
 
+/// Whether a question has a rule of its own, which reads no residual
+/// ([`ruled`]): the usable take, the gross rule, the screen's side, the
+/// scale's bounds, the residual floor and up and down. The others are
+/// the decisiveness rule's.
+fn rules_itself(id: QuestionId) -> bool {
+    match id {
+        QuestionId::Usable
+        | QuestionId::Gross
+        | QuestionId::Q2a
+        | QuestionId::Q4
+        | QuestionId::Floor
+        | QuestionId::Upright => true,
+        QuestionId::Q2b | QuestionId::Q5 | QuestionId::Q6 | QuestionId::V3V6 | QuestionId::Tz => {
+            false
+        }
+    }
+}
+
 /// The decisiveness rule's conditions 1 to 3 applied again to a
 /// finished report's own numbers, with `test`'s `settle` and
 /// `allowance_deg`: each question's `conditions`, `allowance_deg` and
@@ -318,14 +342,15 @@ pub(super) fn halving(gross: &Gross) -> bool {
 /// stage runs and nothing is unwrapped, so the settle and allowance
 /// controls cost nothing.
 ///
-/// A question the rule judges is one with a best answer; Q6 keeps its
-/// halving test, from the report's own ranking. A question with a rule
-/// of its own keeps what its rule found, but under `settle`.
+/// Q6 keeps its halving test, from the report's own ranking. A
+/// question with a rule of its own ([`rules_itself`]), whether or not
+/// it names an answer, keeps what its rule found, but under `settle`,
+/// and takes no allowance.
 #[doc(hidden)]
 pub fn rejudge(report: &FitReport, test: &FitTest) -> FitReport {
     let mut out = report.clone();
     for q in &mut out.questions {
-        if q.best.is_none() {
+        if rules_itself(q.id) {
             q.settled = test.settle.unwrap_or(q.settled);
             continue;
         }
