@@ -271,10 +271,15 @@ Under the row itself the Tier 2c gate `samples_thumbnail_orientation` measures 1
 (−13.07°, −0.88°, −6.23°) at an NCC of 0.807, and 84.88° under a quarter turn more. So the two
 call the same way up, which is the gate's control, and they don't agree within its 1°: **the
 gate fails**, in 6.9 s (peak 1658 MiB), and it is left failing. Thirteen of the degrees are a
-tilt about X. In the stills below the far horizon sits about 10° above the picture's equator:
-the camera is tipped on its stand, nothing in our stitch levels it, and the camera's own
-thumbnail may well be levelled. That isn't checked here, since nothing reads the file's
-accelerometer yet, and until it is the 1° can't be met by any geometry.
+tilt about X, and the camera stands tipped. The file's own accelerometer rests at (−0.972,
+−0.218, −0.110) g for the whole clip: gravity lies 14.13° from its nearest axis, 12.6° and 6.3°
+off it in the other two. (Record 3, read for this note by a scratch script from the layout in
+`docs/formats/insta360.md` 3.4; nothing in the repository reads it yet.) The registration's
+13.07° and 6.23° are those two angles to half a degree. So record 2 is the camera's stitch
+levelled by gravity, and ours isn't levelled. No geometry meets the gate's 1° until a stitch
+is levelled from the accelerometer; what is left after the tilt is about a degree, 0.9° of it
+a heading the accelerometer doesn't give. In the stills below the far horizon sits about 10°
+above the picture's equator, as it would.
 
 ## The run from the row (the Tier 2c gate)
 

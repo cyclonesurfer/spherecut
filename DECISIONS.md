@@ -10647,8 +10647,11 @@ the part of a frame it regresses is zero within its error on both
 written, and the rule isn't met (`fit-clip9.md`). `samples_thumbnail_orientation` asks that
 the camera's own thumbnail register within 1° of our stitch. It
 registers 14.5° off, 13° of it a tilt, and 84.9° off under a quarter
-turn more: the same way up, on a camera that stands tipped, with a
-thumbnail that may be levelled, which nothing here checks. A still of
+turn more: the same way up. The camera stands tipped 14.1° by its own
+accelerometer, and the registration's two tilts (13.1° and 6.2°) are
+the accelerometer's (12.6° and 6.3°) to half a degree: the thumbnail is
+levelled by gravity and our stitch isn't, so no geometry meets the 1°
+until a stitch is levelled. A still of
 clip 8 under the row is the right way up, and where the seam crosses
 the wall's boards the row joins lines that the placeholder's stitch
 breaks in two. The clip has no text on its wall, so 8.8's reading of
