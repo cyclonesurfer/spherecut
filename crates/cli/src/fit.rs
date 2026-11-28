@@ -1460,6 +1460,13 @@ pub struct OffsetPlan {
     /// baseline over the difference, 0.9° between 2 m and infinitely
     /// far, which the sweep reads as it would a part of a frame's turn.
     pub q_per_m: f64,
+    /// The geometry the strips are unwrapped under; `None` for the
+    /// table's entry for the file's camera. The sweep trusts it: a
+    /// rotation between the lenses that the geometry gets wrong, about
+    /// the axis the camera turns about, is read as a part of a frame's
+    /// turn too. A file drawn under other conventions than the table's
+    /// row gives its own here.
+    pub geometry: Option<Geometry>,
 }
 
 impl OffsetPlan {
@@ -1474,6 +1481,7 @@ impl OffsetPlan {
             spec: StripSpec::TIER1,
             scan: None,
             q_per_m: Tune::default().q_per_m,
+            geometry: None,
         }
     }
 }
@@ -1543,7 +1551,10 @@ impl Clip {
                 "a window and a stride are a frame at least".into(),
             ));
         }
-        let base = self.stitching.known.geometry.clone();
+        let base = match &plan.geometry {
+            Some(given) => given.clone(),
+            None => self.stitching.known.geometry.clone(),
+        };
         let block0 = usize::from(block0_track(&base));
         let mut lenses = [self.track(0)?, self.track(1)?];
         let sides = [0, 1].map(|t| lenses[t].info().size.0);

@@ -156,11 +156,28 @@ const TURNING_FRAMES: u32 = 9;
 /// Its lenses' side, in pixels.
 const TURNING_SIDE: u32 = 256;
 
+/// The conventions the turning file is drawn under: synth's
+/// `x5_like_planted` bound the other way round, block 0 on track 1 as
+/// the X5's row binds its blocks.
+fn turning_planted() -> spherecut_synth::lens::Planted {
+    spherecut_synth::lens::Planted {
+        binding: TruthBinding::Reversed,
+        ..x5_like_planted()
+    }
+}
+
+/// The turning file's own geometry, value by value from what it
+/// planted through the boundary: what stitches it, and what a check
+/// that trusts a geometry is given for it. The table's row for its
+/// camera was this before M3.6's fit and is another composition since.
+fn turning_geometry() -> Geometry {
+    spherecut_boundary::geometry(&turning_planted(), x5_like().generation())
+}
+
 /// `InsvSpec::small()`'s camera at [`TURNING_SIDE`]², turning
 /// [`TURN_DEG`] a frame about the lenses' axis, which moves the scene
-/// along the seam; [`TURNING_FRAMES`] frames, composed under the
-/// binding the table gives the X5, so that the file's own geometry
-/// stitches it.
+/// along the seam; [`TURNING_FRAMES`] frames, composed under
+/// [`turning_planted`].
 ///
 /// It sees `Grid`, not the small file's `SeamLines`, whose 1° checker
 /// is finer than lenses of 256² show (1.3 px/°): strips of it at 2 px/°
@@ -169,10 +186,7 @@ fn turning_file() -> &'static Path {
     static FILE: OnceLock<PathBuf> = OnceLock::new();
     FILE.get_or_init(|| {
         let small = InsvSpec::small();
-        let planted = spherecut_synth::lens::Planted {
-            binding: TruthBinding::Reversed,
-            ..x5_like_planted()
-        };
+        let planted = turning_planted();
         let mut rig = compose(&x5_like(), &planted, 0, [TURNING_SIDE; 2]);
         let still = Motion::still();
         rig.motion = Motion {
@@ -566,7 +580,11 @@ fn rig_fit_decodes_the_frames_it_names() {
 
     // The lens offset's rows on the turning file: two windows of two
     // frames, each frame measured, with lens 1 shifted by −2 to 3. The
-    // scene is infinitely far, and the strips are unwrapped there.
+    // scene is infinitely far, and the strips are unwrapped there,
+    // under the geometry the file was drawn under: the sweep trusts its
+    // geometry, and the table's row isn't this file's.
+    let planted = turning_geometry();
+    assert_eq!(planted.binding, input.base.binding);
     let plan = OffsetPlan {
         window: 2,
         stride: 1,
@@ -574,6 +592,7 @@ fn rig_fit_decodes_the_frames_it_names() {
         spec,
         scan: None,
         q_per_m: 0.0,
+        geometry: Some(planted.clone()),
     };
     let began = Instant::now();
     let found = fit::lens_offset(turning_file(), &plan).unwrap();
@@ -596,8 +615,9 @@ fn rig_fit_decodes_the_frames_it_names() {
         began.elapsed().as_secs_f64()
     );
     assert_eq!(found.turns.len(), TURNING_FRAMES as usize - 1);
-    // Its lens 0 and lens 1 are calibration blocks, and the X5's row
-    // binds them reversed: the lens 1 it shifts is track 0.
+    // Its lens 0 and lens 1 are calibration blocks, and the file's
+    // geometry binds them reversed, as the X5's row does: the lens 1 it
+    // shifts is track 0.
     assert_eq!(
         found.block_tracks,
         [rig.lenses[0].track, rig.lenses[1].track]
@@ -614,11 +634,38 @@ fn rig_fit_decodes_the_frames_it_names() {
     must_fail("lens 1 read a frame late", found.late.zero_wins());
     assert!(found.late.margin[1] < 0.0, "{:?}", found.late);
     assert_eq!(found.frames.len(), 4);
+    // The control on the geometry: a composition that isn't the file's
+    // (yaw about Z, pitch about Y and roll about X negated, written out
+    // here) puts the lenses' relative roll off by a part of a degree
+    // about the axis this camera turns about, and the sweep reads that
+    // as a part of a frame: k = 0 doesn't win.
+    let other = Geometry {
+        extrinsics: Extrinsics::Stored(EulerConv {
+            axes: [Axis::Z, Axis::Y, Axis::X],
+            order: [Angle::Yaw, Angle::Pitch, Angle::Roll],
+            signs: [Sign::Plus, Sign::Plus, Sign::Minus],
+            roll_offset: QuarterTurn::Minus90,
+        }),
+        ..planted.clone()
+    };
+    let off = OffsetPlan {
+        geometry: Some(other),
+        ..plan.clone()
+    };
+    let off = fit::lens_offset(turning_file(), &off).unwrap();
+    eprintln!(
+        "under a composition that isn't the file's: margins {:.5?} ± {:.5?}",
+        off.sweep.margin, off.sweep.se
+    );
+    must_fail(
+        "k = 0 under a composition that isn't the file's",
+        off.sweep.zero_wins(),
+    );
     // A row's k = 0 is the rms of the frames' own strips, unwrapped at
     // the plan's distance.
     let far = Rig::build(
         &input.calibration,
-        &input.base,
+        &planted,
         &Tune {
             q_per_m: plan.q_per_m,
             ..input.tune
@@ -643,9 +690,17 @@ fn rig_fit_decodes_the_frames_it_names() {
     );
     // The control on the distance: at the default tune's 2 m the lenses
     // sit 0.9° apart on this scene, and the rms is another.
+    let at_2_m = Rig::build(
+        &input.calibration,
+        &planted,
+        &input.tune,
+        input.front_track,
+        input.sides,
+    )
+    .unwrap();
     must_fail(
         "the row's rms, the frames' at 2 m",
-        at_most((own_under(&rig) - own).abs(), 1e-6),
+        at_most((own_under(&at_2_m) - own).abs(), 1e-6),
     );
 
     // --turns through a run: the turns `fit::turns` reads, a line a
