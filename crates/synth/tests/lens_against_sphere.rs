@@ -24,7 +24,7 @@ use std::time::Instant;
 use glam::{DQuat, DVec2, DVec3};
 use spherecut_boundary::{calibration, euler_conv, geometry, lens_model, pats, v6_reading};
 use spherecut_sphere::fisheye::{self, Canonical, KbLens, LensModel, Unified, V6Reading};
-use spherecut_sphere::rig::{EulerConv, Geometry, Rig, Tune, TzSign};
+use spherecut_sphere::rig::{EulerConv, Geometry, Rig, TranslationConv, Tune};
 use spherecut_synth::lens::{
     self as truth, CalibTruth, KbBase, Planted, RigTruth, TruthBinding, TruthCanvas, TruthEuler,
     TruthModel, TruthTurn, TruthTz, TruthV6,
@@ -206,7 +206,7 @@ fn compare(
 
 /// Every value of the small enums (6.3), with the X5's placeholder Euler
 /// convention for the caller to replace: the binding, canvas maps A, B
-/// and C, the turn axis, the tz sign, the upright turn, the generation
+/// and C, the turn axis, the translation's reading, the upright turn, the generation
 /// with V6's 21 readings (V3 reads none), and the front track. 2 · 3 · 2
 /// · 2 · 4 · 22 · 2 = 4224 values.
 fn smalls() -> Vec<(Planted, truth::Generation, u8)> {
@@ -259,7 +259,8 @@ const SIDES: [u32; 2] = [768, 832];
 /// focals and centres, a random map among them `Fitted` at a random
 /// scale, random sides and a random convention. Each block's lens is
 /// paired with the truth's for its track. Controls: the wrong V6 reading,
-/// lenses paired by block under `Reversed`, and the tz sign crossed.
+/// lenses paired by block under `Reversed`, the translation's reading
+/// crossed, and the negated t, which neither reading is.
 #[test]
 fn rig_build_agrees_with_synth_compose() {
     let _t = timed("rig_build_agrees_with_synth_compose");
@@ -345,7 +346,7 @@ fn rig_build_agrees_with_synth_compose() {
                 truth::QuarterTurn::Minus90,
                 truth::QuarterTurn::Half,
             ]),
-            tz: rng.pick(&[TruthTz::AsStored, TruthTz::Negated]),
+            tz: rng.pick(&[TruthTz::AsStored, TruthTz::CameraCentre]),
             v6: TruthV6::all().nth(rng.index(21)).unwrap(),
         };
         let front = rng.pick(&[0, 1]);
@@ -434,15 +435,60 @@ fn rig_build_agrees_with_synth_compose() {
         &cals[1],
         &planted,
         &Geometry {
-            tz: TzSign::Negated,
+            tz: TranslationConv::CameraCentre,
             ..geometry(&planted, v6)
         },
         0,
         SIDES,
         &dirs,
     );
-    let off = must_fail("the tz sign crossed", at_most(crossed.centre, SAME_CENTRE));
-    eprintln!("the tz sign crossed: the centres {:.2} mm apart", off * 1e3);
+    let off = must_fail(
+        "the translation's reading crossed",
+        at_most(crossed.centre, SAME_CENTRE),
+    );
+    eprintln!(
+        "the translation's reading crossed: the centres {:.4} mm apart",
+        off * 1e3
+    );
+
+    // The negated t, which F021 keeps as a control alone: synth's
+    // (`RigTruth::negated_t`) is sphere's rig with both centres negated,
+    // and neither reading's rig.
+    let negated = truth::compose(&cals[1], &planted, 0, SIDES).negated_t();
+    for tz in TranslationConv::all() {
+        let geo = Geometry {
+            tz,
+            ..geometry(&planted, v6)
+        };
+        let rig = Rig::build(&calibration(&cals[1]), &geo, &Tune::default(), 0, SIDES).unwrap();
+        let off = must_fail(
+            &format!("the negated t taken for {tz:?}"),
+            at_most(
+                gaps(&rig, &negated, &dirs, |b| rig.lenses[b].track).centre,
+                SAME_CENTRE,
+            ),
+        );
+        eprintln!(
+            "the negated t against {tz:?}: the centres {:.2} mm apart",
+            off * 1e3
+        );
+    }
+    let mut rig = Rig::build(
+        &calibration(&cals[1]),
+        &geometry(&planted, v6),
+        &Tune::default(),
+        0,
+        SIDES,
+    )
+    .unwrap();
+    for lens in &mut rig.lenses {
+        lens.centre_m = -lens.centre_m;
+    }
+    let g = gaps(&rig, &negated, &dirs, |b| rig.lenses[b].track);
+    assert!(
+        g.turn <= SAME_TURN && g.centre <= SAME_CENTRE && g.model <= SAME_PIXEL,
+        "{g:?}"
+    );
 }
 
 /// What rung 0 found on one truth model: the farthest sphere's forward

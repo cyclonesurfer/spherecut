@@ -28,14 +28,14 @@ use spherecut_sphere::rig::{Rig, RigLens};
 use spherecut_synth::Pattern;
 use spherecut_synth::lens::{
     CalibTruth, Generation, IMAGE_CIRCLE_DEG, Motion, PairOrder, Planted, Prism, PrismAt,
-    PrismOrder, RigTruth, Sign, Tangential, TruthBinding, TruthCanvas, TruthEuler, TruthTz,
-    TruthV6, Turn, compose, seen, x5_like_v6,
+    PrismOrder, RigTruth, Sign, Tangential, TruthBinding, TruthCanvas, TruthEuler, TruthV6, Turn,
+    compose, seen, x5_like_v6,
 };
 use spherecut_synth::rung::{FRONT_TRACK, LensFrame, SIDES, far, pair_through, track_through};
 
 use super::budget::{NAMES, terms, worse};
 use super::predict::predict_bins;
-use super::rig::pats;
+use super::rig::{negated_t, pats};
 use super::rung1::{
     Pair, both, grid, kb, lines, near, near_lines, ready, rig_as, tuned, turned, with_lens, x5,
 };
@@ -386,13 +386,9 @@ impl Plant {
             )),
             Plant::Near => near(x5.near_rig),
             Plant::NearAtInfinity => near(x5.rig),
-            Plant::TzFlipped => {
-                let planted = Planted {
-                    tz: TruthTz::Negated,
-                    ..x5.planted
-                };
-                near(rig_as(&x5.cal, &planted, &self::near()))
-            }
+            // The negated t, which no reading of the translation names
+            // (F021): the model's centres flipped.
+            Plant::TzFlipped => near(negated_t(rig_as(&x5.cal, &x5.planted, &self::near()))),
             Plant::LatePan => lens_1(late_in_a_pan(), late(DVec3::Y)),
             Plant::LateRoll => lens_1(late_in_a_roll(), late(DVec3::Z)),
             Plant::Gains => lens_1(gained_lens(), gained()),

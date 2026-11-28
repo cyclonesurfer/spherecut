@@ -252,29 +252,30 @@ impl TruthTurn {
     }
 }
 
-/// The sign of the stored translation in 6.2's c_1 = rig_from_lens_0 ·
-/// (sign(tz) · t_1), lens 1's centre: a sign on the whole vector.
+/// How the stored translation t_1 gives lens 1's centre (6.2, U5): a
+/// translation convention of two readings, in place of the sign M3.3
+/// planted (the project review's F021). Both leave lens 1 behind lens 0.
 ///
-/// M3.3 settled that `Negated` flips all of t_1, not only its z. What is
-/// open is which way the stored vector points along the baseline, from
-/// lens 0 to lens 1 or back, and that negates the whole vector; flipping
-/// z alone would be a reflection, which no change between right-handed
-/// frames gives either. With c_0 = 0, flipping all of c_1 flips both
-/// lenses' c_b − o, so `Negated` at q is exactly `AsStored` at −q, as
-/// 8.6's tz rule reads it (under the wrong sign the wall fits q < 0).
+/// The stored vector with its sign flipped, all three components, is no
+/// reading: it puts lens 1 in front of lens 0, which no back-to-back
+/// camera is. With c_0 = 0, flipping all of c_1 flips both lenses' c_b −
+/// o, so it is exactly the stored reading at −q, as 8.6's rule reads it
+/// (the wall fits q < 0). A must_fail control still plants it, through
+/// [`RigTruth::negated_t`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TruthTz {
     /// As stored: t_1 is lens 1's centre in lens 0's frame, behind lens 0
     /// on its axis, the physical layout.
     AsStored,
-    /// −t_1, all three components: the stored vector read from lens 1 to
-    /// lens 0.
-    Negated,
+    /// As a camera's extrinsic translation: a point x_0 in lens 0's frame
+    /// is R x_0 + t_1 in lens 1's, R the rotation from lens 0's frame to
+    /// lens 1's, so lens 1's centre is −Rᵀ t_1 in lens 0's frame.
+    CameraCentre,
 }
 
 impl TruthTz {
     pub fn all() -> impl Iterator<Item = TruthTz> {
-        [TruthTz::AsStored, TruthTz::Negated].into_iter()
+        [TruthTz::AsStored, TruthTz::CameraCentre].into_iter()
     }
 }
 
@@ -1012,6 +1013,22 @@ pub struct RigTruth {
     pub readout_s: f64,
 }
 
+impl RigTruth {
+    /// This camera with the stored translation's sign flipped: both
+    /// lenses' centres negated, so that lens 1 sits in front of lens 0.
+    /// No [`TruthTz`] reading gives it, since no back-to-back camera is
+    /// built so; it is what [`compose`] makes of a calibration whose t_1
+    /// is negated, exactly, and it is for must_fail controls alone (the
+    /// project review's F021): the truth a fit must not take for a
+    /// camera's, which shows a near wall at q < 0.
+    pub fn negated_t(mut self) -> RigTruth {
+        for lens in &mut self.lenses {
+            lens.centre_m = -lens.centre_m;
+        }
+        self
+    }
+}
+
 /// How the rig turns through a still scene over a clip: at rest, but for
 /// turns at constant rates (8.5's pans between rests).
 #[derive(Debug, Clone, PartialEq)]
@@ -1076,7 +1093,8 @@ pub struct Turn {
 /// never through `sphere::rig` (4.1 rule 2): each lens's model in its
 /// slot's pixels under the planted canvas map, its `to_rig` from the
 /// stored angles under the planted Euler convention and roll offset, T_b,
-/// S and U, and its centre from c_1 under the planted tz sign. The
+/// S and U, and its centre from c_1 under the planted reading of the
+/// translation. The
 /// binding puts block b's lens on its track, and when `front_track` is
 /// block 1's track both lenses turn 180° about +Y. `sides` are the
 /// tracks' sides, by track. The rest is a test's to set: the result's
@@ -1089,9 +1107,11 @@ pub struct Turn {
 /// (Y the turn for the front track, U the planted quarter turn about −Z),
 /// then T_b (none for block 0, the planted 180° turn for block 1), then F
 /// = diag(1, −1, −1), a half turn about x, and last E_b. `to_rig` is its
-/// inverse. Lens 1's centre is c_1 = to_rig_0 · (±t_1), the sign the
-/// planted tz's, lens 0's is c_0 = 0, and each `centre_m` is c_b less
-/// their midpoint.
+/// inverse. Lens 1's centre is c_1 = to_rig_0 · c, with c the stored t_1
+/// under [`TruthTz::AsStored`] and −Rᵀ t_1 under
+/// [`TruthTz::CameraCentre`], R = to_rig_1⁻¹ · to_rig_0 being the rotation
+/// from lens 0's frame to lens 1's; lens 0's is c_0 = 0, and each
+/// `centre_m` is c_b less their midpoint.
 ///
 /// # Panics
 ///
@@ -1122,11 +1142,17 @@ pub fn compose(cal: &CalibTruth, planted: &Planted, front_track: u8, sides: [u32
         let e = euler_rotation(&planted.euler, cal.blocks[b].ypr_deg);
         (e * f * t[b] * s).inverse()
     });
-    let sign = match planted.tz {
-        TruthTz::AsStored => 1.0,
-        TruthTz::Negated => -1.0,
+    let t1 = DVec3::from(cal.blocks[1].t_m);
+    // Lens 1's centre in lens 0's frame.
+    let c = match planted.tz {
+        TruthTz::AsStored => t1,
+        TruthTz::CameraCentre => {
+            // Lens 0's frame to the rig's, then the rig's to lens 1's.
+            let r = to_rig[1].inverse() * to_rig[0];
+            r.inverse() * -t1
+        }
     };
-    let c1 = to_rig[0] * (DVec3::from(cal.blocks[1].t_m) * sign);
+    let c1 = to_rig[0] * c;
     let centres = [-c1 / 2.0, c1 / 2.0];
     let mut by_block: [LensTruth; 2] = std::array::from_fn(|b| {
         let side = sides[track(b)];
@@ -3068,23 +3094,41 @@ pub(crate) mod tests {
         must_fail("C's focal as A's", at_most((c[2] - a[2]).abs(), 0.05));
     }
 
-    /// c_1 for Pat's V6 t_1 = (0.637, 0.001, −31.525) mm under both tz
-    /// signs: `Negated` flips all three components.
+    /// c_1 for Pat's V6 t_1 = (0.637, 0.001, −31.525) mm under each
+    /// reading of the translation, and with its sign flipped, the control
+    /// F021 keeps ([`RigTruth::negated_t`]), which flips all three
+    /// components.
     #[test]
-    fn compose_places_lens_1_under_both_tz_signs() {
+    fn compose_places_lens_1_under_each_translation_reading() {
         // With block 0's angles (0, 0, 90) under the placeholder, E_0 is
         // the identity, so rig_from_lens_0 = (E_0 · F · T_0 · S)⁻¹ = F
         // with the binding direct, front track 0 and no upright turn, and
+        // as stored
         //   c_1 = F t_1 = (0.637, −0.001, 31.525) mm,
         // lens 1 31.5 mm behind lens 0, which looks along −Z. The centres
         // are c_b − o with o = c_1/2: lens 0 at −c_1/2 = (−0.3185, 0.0005,
-        // −15.7625) mm and lens 1 at c_1/2. Negated takes −t_1, so both
-        // flip.
-        let rig = |tz: TruthTz, upright: QuarterTurn| {
+        // −15.7625) mm and lens 1 at c_1/2.
+        //
+        // As a camera centre, c_1 = F · (−Rᵀ t_1) with R = lens_from_rig_1
+        // · rig_from_lens_0 = F T_1 F⁻¹, E_1 being the identity too. T_1
+        // about Y is diag(−1, 1, −1), which F = diag(1, −1, −1) commutes
+        // with, so R = diag(−1, 1, −1), −Rᵀ t_1 = (0.637, −0.001, −31.525)
+        // and
+        //   c_1 = (0.637, 0.001, 31.525) mm:
+        // the stored reading's with ty flipped. About X, T_1 = R =
+        // diag(1, −1, −1), −Rᵀ t_1 = (−0.637, 0.001, −31.525) and
+        //   c_1 = (−0.637, −0.001, 31.525) mm:
+        // the stored reading's with tx flipped. Lens 1 stays behind lens 0
+        // under both.
+        //
+        // The negated t takes −t_1 as stored, so both centres flip, and
+        // lens 1 sits in front of lens 0.
+        let rig = |tz: TruthTz, turn: TruthTurn, upright: QuarterTurn| {
             compose(
                 &square_v6(),
                 &Planted {
                     tz,
+                    turn,
                     upright,
                     ..planted(TruthEuler::PLACEHOLDER)
                 },
@@ -3094,14 +3138,39 @@ pub(crate) mod tests {
         };
         let mm = |v: DVec3| v * 1000.0;
         let close = |got: DVec3, want: [f64; 3]| (mm(got) - DVec3::from(want)).length() < 1e-9;
-        let stored = rig(TruthTz::AsStored, QuarterTurn::Zero);
+        let stored = rig(TruthTz::AsStored, TruthTurn::Y, QuarterTurn::Zero);
         assert!(near(stored.lenses[0].to_rig * DVec3::Z, [0.0, 0.0, -1.0]));
         assert!(close(
             stored.lenses[0].centre_m,
             [-0.3185, 0.0005, -15.7625]
         ));
         assert!(close(stored.lenses[1].centre_m, [0.3185, -0.0005, 15.7625]));
-        let negated = rig(TruthTz::Negated, QuarterTurn::Zero);
+        // As stored, the turn axis moves nothing of c_1.
+        let stored_x = rig(TruthTz::AsStored, TruthTurn::X, QuarterTurn::Zero);
+        for t in 0..2 {
+            assert_eq!(stored_x.lenses[t].centre_m, stored.lenses[t].centre_m);
+        }
+        let centre = rig(TruthTz::CameraCentre, TruthTurn::Y, QuarterTurn::Zero);
+        assert!(close(
+            centre.lenses[0].centre_m,
+            [-0.3185, -0.0005, -15.7625]
+        ));
+        assert!(close(centre.lenses[1].centre_m, [0.3185, 0.0005, 15.7625]));
+        let centre_x = rig(TruthTz::CameraCentre, TruthTurn::X, QuarterTurn::Zero);
+        assert!(close(
+            centre_x.lenses[0].centre_m,
+            [0.3185, 0.0005, -15.7625]
+        ));
+        assert!(close(
+            centre_x.lenses[1].centre_m,
+            [-0.3185, -0.0005, 15.7625]
+        ));
+        // The rotations are the stored reading's: only the centres move.
+        for t in 0..2 {
+            assert_eq!(centre.lenses[t].to_rig, stored.lenses[t].to_rig);
+            assert_eq!(centre_x.lenses[t].to_rig, stored_x.lenses[t].to_rig);
+        }
+        let negated = stored.clone().negated_t();
         assert!(close(
             negated.lenses[0].centre_m,
             [0.3185, -0.0005, 15.7625]
@@ -3110,38 +3179,80 @@ pub(crate) mod tests {
             negated.lenses[1].centre_m,
             [-0.3185, 0.0005, -15.7625]
         ));
-        // Exactly: Negated flips both lenses' c_b − o, so at q it is
-        // AsStored at −q (8.6's tz rule).
+        // Exactly: the negated t flips both lenses' c_b − o, so at q it
+        // is the stored reading at −q (8.6's rule), and it is what
+        // compose gives for the calibration with t_1 negated, with
+        // everything else of the truth as it was.
         for t in 0..2 {
             assert_eq!(negated.lenses[t].centre_m, -stored.lenses[t].centre_m);
         }
+        let mut flipped = square_v6();
+        flipped.blocks[1].t_m = flipped.blocks[1].t_m.map(|v| -v);
+        assert_eq!(
+            compose(&flipped, &planted(TruthEuler::PLACEHOLDER), 0, [768; 2]),
+            negated
+        );
         // With the upright turn +90°, rig_from_lens_0 = U⁻¹ · F, and U⁻¹
-        // is +90° about +Z, taking (a, b, c) to (−b, a, c): c_1 = (0.001,
-        // 0.637, 31.525) mm, and lens 1's centre half of it.
-        let upright = rig(TruthTz::AsStored, QuarterTurn::Plus90);
+        // is +90° about +Z, taking (a, b, c) to (−b, a, c): as stored c_1
+        // = (0.001, 0.637, 31.525) mm, and lens 1's centre half of it; as
+        // a camera centre about Y, (−0.001, 0.637, 31.525) mm.
+        let upright = rig(TruthTz::AsStored, TruthTurn::Y, QuarterTurn::Plus90);
         assert!(close(upright.lenses[1].centre_m, [0.0005, 0.3185, 15.7625]));
-        let upright = rig(TruthTz::Negated, QuarterTurn::Plus90);
         assert!(close(
-            upright.lenses[1].centre_m,
+            upright.negated_t().lenses[1].centre_m,
             [-0.0005, -0.3185, -15.7625]
         ));
+        let upright = rig(TruthTz::CameraCentre, TruthTurn::Y, QuarterTurn::Plus90);
+        assert!(close(
+            upright.lenses[1].centre_m,
+            [-0.0005, 0.3185, 15.7625]
+        ));
         // On Pat's own angles c_1 is turned by E_0, under 0.5°, and keeps
-        // t_1's length, √(0.637² + 0.001² + 31.525²) = 31.5314350 mm.
-        let pats = compose(&pats_v6(), &planted(TruthEuler::PLACEHOLDER), 0, [768; 2]);
-        let c1 = pats.lenses[1].centre_m - pats.lenses[0].centre_m;
-        assert!((mm(c1).length() - 31.5314350).abs() < 1e-6);
-        assert!(angle(c1, DVec3::new(0.637, -0.001, 31.525)) < 0.5f64.to_radians());
+        // t_1's length, √(0.637² + 0.001² + 31.525²) = 31.5314350 mm,
+        // under either reading: R is a rotation.
+        for tz in TruthTz::all() {
+            let conv = Planted {
+                tz,
+                ..planted(TruthEuler::PLACEHOLDER)
+            };
+            let pats = compose(&pats_v6(), &conv, 0, [768; 2]);
+            let c1 = pats.lenses[1].centre_m - pats.lenses[0].centre_m;
+            assert!((mm(c1).length() - 31.5314350).abs() < 1e-6, "{tz:?}");
+            assert!(
+                angle(c1, DVec3::new(0.637, -0.001, 31.525)) < 0.5f64.to_radians(),
+                "{tz:?}"
+            );
+        }
         // Control: flipping tz alone, a reflection, puts lens 1 elsewhere.
         let mut z_only = square_v6();
         z_only.blocks[1].t_m[2] = -z_only.blocks[1].t_m[2];
         let z_only = compose(&z_only, &planted(TruthEuler::PLACEHOLDER), 0, [768; 2]);
         must_fail(
-            "tz flipped alone as Negated",
+            "tz flipped alone as the negated t",
             near(
                 z_only.lenses[1].centre_m,
                 negated.lenses[1].centre_m.to_array(),
             ),
         );
+        // Controls: the stored reading's centre taken for the camera
+        // centre's, about X where they differ by tx, and the negated t
+        // taken for either reading's.
+        must_fail(
+            "the stored reading's centre as the camera centre's",
+            close(
+                stored_x.lenses[1].centre_m,
+                (centre_x.lenses[1].centre_m * 1000.0).to_array(),
+            ),
+        );
+        for reading in [&stored, &centre] {
+            must_fail(
+                "the negated t as a reading's centre",
+                close(
+                    negated.lenses[1].centre_m,
+                    (reading.lenses[1].centre_m * 1000.0).to_array(),
+                ),
+            );
+        }
     }
 
     /// The binding puts each block on its track, a front track that is

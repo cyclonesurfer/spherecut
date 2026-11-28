@@ -416,7 +416,7 @@ mod tests {
     use spherecut_sphere::fisheye::V6Reading;
     use spherecut_sphere::rig::{
         Binding, CalibTerms, CanvasMap, EulerConv, Extrinsics, Generation, LensTune, QuarterTurn,
-        Status, TurnAxis, TzSign,
+        Status, TranslationConv, TurnAxis,
     };
     use spherecut_testkit::control::must_fail;
 
@@ -522,7 +522,7 @@ mod tests {
                 canvas: CanvasMap::C,
                 extrinsics: Extrinsics::Stored(EulerConv::PLACEHOLDER),
                 turn: TurnAxis::Y,
-                tz: TzSign::AsStored,
+                tz: TranslationConv::AsStored,
                 upright: QuarterTurn::Zero,
                 generation: Generation::V6,
                 v6: V6Reading::RADIAL_ONLY,

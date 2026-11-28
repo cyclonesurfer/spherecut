@@ -71,7 +71,7 @@ use spherecut_render::{AdapterChoice, Depth, Filter, Gpu, Image, ViewParams};
 use spherecut_sphere::orient::Ypr;
 use spherecut_sphere::perspective::{Lens, Projection};
 use spherecut_sphere::rig::{
-    Binding, CanvasMap, Generation, Geometry, QuarterTurn, Status, Tune, TurnAxis, TzSign,
+    Binding, CanvasMap, Generation, Geometry, QuarterTurn, Status, TranslationConv, Tune, TurnAxis,
 };
 
 use crate::{emit, interrupt, print_json, render, to_stderr};
@@ -198,7 +198,7 @@ pub struct FrameArgs {
     pub seam: Option<SeamArg>,
     /// A camera's pair's geometry, key by key over the built-in table's
     /// entry for the camera: binding=direct|reversed, canvas=a|b|c,
-    /// turn=y|x, tz=as-stored|negated, upright=zero|plus90|minus90|half,
+    /// turn=y|x, tz=as-stored|camera-centre, upright=zero|plus90|minus90|half,
     /// generation=v3|v6. Its status is then user.
     #[arg(
         long,
@@ -304,7 +304,7 @@ pub struct GeometryEdits {
     binding: Option<Binding>,
     canvas: Option<CanvasMap>,
     turn: Option<TurnAxis>,
-    tz: Option<TzSign>,
+    tz: Option<TranslationConv>,
     upright: Option<QuarterTurn>,
     generation: Option<Generation>,
 }
@@ -514,8 +514,8 @@ fn geometry_edits(s: &str) -> Result<GeometryEdits, String> {
                     key,
                     value,
                     &[
-                        ("as-stored", TzSign::AsStored),
-                        ("negated", TzSign::Negated),
+                        ("as-stored", TranslationConv::AsStored),
+                        ("camera-centre", TranslationConv::CameraCentre),
                     ],
                 )?;
                 once(&mut e.tz, key, v)?;

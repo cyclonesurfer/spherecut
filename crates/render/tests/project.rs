@@ -23,7 +23,7 @@ use spherecut_render::reference::{ImageF64, LensPair, RigOptions, render_rig_of}
 use spherecut_sphere::fisheye::V6Reading;
 use spherecut_sphere::rig::{
     Binding, CanvasMap, EulerConv, Extrinsics, Generation, Geometry, QuarterTurn, Rig, Status,
-    Tune, TurnAxis, TzSign,
+    TranslationConv, Tune, TurnAxis,
 };
 use spherecut_synth::insv::{InsvSpec, Records, write_insv};
 use spherecut_synth::lens::{compose, x5_like, x5_like_planted};
@@ -141,7 +141,7 @@ fn an_old_project_renders_the_same_bytes() {
         canvas: CanvasMap::C,
         extrinsics: Extrinsics::Stored(EulerConv::PLACEHOLDER),
         turn: TurnAxis::Y,
-        tz: TzSign::AsStored,
+        tz: TranslationConv::AsStored,
         upright: QuarterTurn::Zero,
         generation: Generation::V3,
         v6: V6Reading::RADIAL_ONLY,

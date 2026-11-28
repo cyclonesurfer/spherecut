@@ -4,7 +4,7 @@
 //! ```json
 //! {
 //!   "format": "spherecut.project",
-//!   "schema": 2,
+//!   "schema": 3,
 //!   "saved_by": "spherecut 0.1.0",
 //!   "project": { "revision": 41, "next_id": 97, "media": [...], ... }
 //! }
@@ -42,9 +42,13 @@ use crate::time::Rational;
 /// The `format` every project file names. A rename of the product after
 /// files are out would have to read the old name too.
 pub const FORMAT: &str = concat!(crate::brand::slug!(), ".project");
-/// The schema this build writes, and the newest it reads: 2 since M3,
-/// whose media have a source (M3 plan 11, D68).
-pub const SCHEMA: u64 = 2;
+/// The schema this build writes, and the newest it reads. Schema 2 is
+/// M3.9's, whose media have a source (M3 plan 11, D68); schema 3 is
+/// M3.6's, whose dual-fisheye geometry reads lens 1's centre from the
+/// stored translation by a convention of two readings (`"tz"`:
+/// `"as_stored"` or `"camera_centre"`) where schema 2 had a sign
+/// (`"as_stored"` or `"negated"`; the project review's F021).
+pub const SCHEMA: u64 = 3;
 /// A project file's extension.
 pub const EXTENSION: &str = APP_SLUG;
 /// The largest project file read: 10,000 keys on each track are a few MB.
@@ -207,20 +211,25 @@ pub fn from_json(text: &str, folder: &Path) -> Result<Project, FileError> {
         Some(Value::Number(n)) => n.as_u64(),
         _ => None,
     };
-    match schema {
+    let schema = match schema {
         Some(s) if s > SCHEMA => return Err(FileError::NewerSchema { found: s }),
         // Schema 1's media have no source or caps, which read as equirect
-        // and no caps (M3 plan 11.2), so it needs no migration of its own;
-        // a later schema's migrations go here.
-        Some(1 | SCHEMA) => {}
+        // and no caps (M3 plan 11.2), so it needs no migration of its own.
+        // Schema 2's differ from schema 3's in one word alone, which
+        // `check_translations` reads (F021): what it passes, schema 3's
+        // types read as they stand. A later schema's migrations go here.
+        Some(s @ (1 | 2 | SCHEMA)) => s,
         _ => {
             return Err(FileError::NotProject(
                 "its \"schema\" is not a schema number".into(),
             ));
         }
-    }
+    };
     if let Some(project) = top.get("project") {
-        check_sources(project, schema == Some(SCHEMA))?;
+        check_sources(project, schema)?;
+        if schema == 2 {
+            check_translations(project)?;
+        }
         check_times(project, "/project")?;
     }
     // Parsed again from the text, so an error says its line and column.
@@ -292,25 +301,32 @@ pub fn load(path: &Path) -> Result<Project, FileError> {
     from_json(&text, folder)
 }
 
+/// How a refusal names a media of a project file read as a value: by its
+/// id and its path as written, or by the path alone where it has no id.
+fn media_name(m: &serde_json::Map<String, Value>) -> String {
+    let path = m.get("path").and_then(Value::as_str).unwrap_or("");
+    match m.get("id").and_then(Value::as_u64) {
+        Some(id) => format!("media {id} ({path:?})"),
+        None => format!("the media at {path:?}"),
+    }
+}
+
 /// Each media's `source` and `caps` as its schema writes them (M3 plan
-/// 11.2): every media of a schema 2 file has both, and not null, so a
-/// damaged file never reads as equirect or as no caps by default (the
-/// M3.9 review's N1), as a schema 1 media does; and no media of a schema
-/// 1 file has either, so a file marked schema 1 that holds schema 2's
-/// keys isn't read by schema 2's rules (N3). Read on the value, so that
-/// the typed read after it keeps its line and column; what isn't a list
-/// of objects is left to that read to refuse.
-fn check_sources(project: &Value, schema_2: bool) -> Result<(), FileError> {
+/// 11.2): every media of a file of schema 2 or later has both, and not
+/// null, so a damaged file never reads as equirect or as no caps by
+/// default (the M3.9 review's N1), as a schema 1 media does; and no media
+/// of a schema 1 file has either, so a file marked schema 1 that holds a
+/// later schema's keys isn't read by that schema's rules (N3). Read on
+/// the value, so that the typed read after it keeps its line and column;
+/// what isn't a list of objects is left to that read to refuse.
+fn check_sources(project: &Value, schema: u64) -> Result<(), FileError> {
     let Some(Value::Array(media)) = project.get("media") else {
         return Ok(());
     };
+    let with_sources = schema >= 2;
     for m in media {
         let Value::Object(m) = m else { continue };
-        let path = m.get("path").and_then(Value::as_str).unwrap_or("");
-        let which = match m.get("id").and_then(Value::as_u64) {
-            Some(id) => format!("media {id} ({path:?})"),
-            None => format!("the media at {path:?}"),
-        };
+        let which = media_name(m);
         let refuse =
             |message: String| Err(FileError::Invalid(Problem::new(Code::Invalid, message)));
         for (key, none) in [
@@ -321,19 +337,66 @@ fn check_sources(project: &Value, schema_2: bool) -> Result<(), FileError> {
             ("caps", "{\"nadir\": null, \"zenith\": null} for none"),
         ] {
             let absent = matches!(m.get(key), None | Some(Value::Null));
-            if schema_2 && absent {
+            if with_sources && absent {
                 return refuse(format!(
-                    "{which} has no \"{key}\": a schema 2 file writes it for every media, so \
-                     this one was cut short or edited; give it its {key} ({none})"
+                    "{which} has no \"{key}\": a schema {schema} file writes it for every \
+                     media, so this one was cut short or edited; give it its {key} ({none})"
                 ));
             }
-            if !schema_2 && m.contains_key(key) {
+            if !with_sources && m.contains_key(key) {
                 return refuse(format!(
                     "{which} has a \"{key}\", which a schema 1 file never wrote: the file was \
-                     edited or its \"schema\" mislabelled; mark it schema 2 if it is one"
+                     edited or its \"schema\" mislabelled; mark it schema {SCHEMA} if it is one"
                 ));
             }
         }
+    }
+    Ok(())
+}
+
+/// Schema 2's migration (the project review's F021): a dual-fisheye
+/// source's geometry wrote the stored translation's sign under `"tz"`,
+/// `"as_stored"` or `"negated"`, where schema 3 writes a translation
+/// convention, `"as_stored"` or `"camera_centre"`
+/// (`spherecut_sphere::rig::TranslationConv`). `"as_stored"` means in
+/// both that the stored t_1 is lens 1's centre in lens 0's frame, so it
+/// is read as it stands and the typed read needs no change of the text.
+/// `"negated"`, the stored vector with its sign flipped, is no reading of
+/// schema 3: it puts lens 1 in front of lens 0, no table row ever wrote
+/// it, and reading it as either convention would render the pair
+/// otherwise than it was saved, so such a media is refused by its id and
+/// path, saying what to do. And `"camera_centre"` in a file marked schema
+/// 2 is refused as edited or mislabelled, as a later schema's keys in a
+/// schema 1 file are. Any other value is left to the typed read. Read on
+/// the value, as [`check_sources`] is.
+fn check_translations(project: &Value) -> Result<(), FileError> {
+    let Some(Value::Array(media)) = project.get("media") else {
+        return Ok(());
+    };
+    for m in media {
+        let Value::Object(m) = m else { continue };
+        let tz = m
+            .get("source")
+            .and_then(|s| s.get("geometry"))
+            .and_then(|g| g.get("tz"))
+            .and_then(Value::as_str);
+        let message = match tz {
+            Some("negated") => format!(
+                "{}'s geometry has \"tz\": \"negated\", the stored translation with its sign \
+                 flipped, which puts lens 1 in front of lens 0 and which schema {SCHEMA} no \
+                 longer reads: set it to \"as_stored\", the camera's own layout, and check the \
+                 seam, or make the media's source again from its file",
+                media_name(m)
+            ),
+            Some("camera_centre") => format!(
+                "{}'s geometry has \"tz\": \"camera_centre\", which a schema 2 file never \
+                 wrote: the file was edited or its \"schema\" mislabelled; mark it schema \
+                 {SCHEMA} if it is one",
+                media_name(m)
+            ),
+            _ => continue,
+        };
+        return Err(FileError::Invalid(Problem::new(Code::Invalid, message)));
     }
     Ok(())
 }

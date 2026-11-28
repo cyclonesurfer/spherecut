@@ -1036,7 +1036,7 @@ fn frame_insv_takes_geometry_and_distance() {
         ],
         &[
             "--geometry",
-            "binding=reversed,canvas=b,turn=x,tz=negated,upright=plus90,generation=v6",
+            "binding=reversed,canvas=b,turn=x,tz=camera-centre,upright=plus90,generation=v6",
             "--stitch-distance",
             "2m",
         ],
@@ -1051,7 +1051,7 @@ fn frame_insv_takes_geometry_and_distance() {
     // Each bad one, and the words its message must hold: Spherecut's,
     // naming the key or value, which clap's message, quoting the value
     // whole, doesn't hold unless they are there.
-    let bad: [(&[&str], &[&str]); 8] = [
+    let bad: [(&[&str], &[&str]); 9] = [
         (
             &["--geometry", "binding=sideways"],
             &["binding=sideways: binding is one of direct, reversed"],
@@ -1066,6 +1066,11 @@ fn frame_insv_takes_geometry_and_distance() {
             &["canvas=d: canvas is one of a, b, c"],
         ),
         (&["--geometry", "turn=y,turn=x"], &["turn is given twice"]),
+        // The negated t is no reading of the translation (F021).
+        (
+            &["--geometry", "tz=negated"],
+            &["tz=negated: tz is one of as-stored, camera-centre"],
+        ),
         (
             &["--stitch-distance", "2"],
             &["expected metres such as 2m, or inf, not 2"],

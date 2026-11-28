@@ -38,7 +38,7 @@ use spherecut_core::FrameRate;
 use spherecut_sphere::fisheye::V6Reading;
 use spherecut_sphere::rig::{
     self, Binding, CalibTerms, Calibration, CanvasMap, EulerConv, Extrinsics, Geometry,
-    QuarterTurn, Rig, RigError, Status, Tune, TurnAxis, TzSign,
+    QuarterTurn, Rig, RigError, Status, TranslationConv, Tune, TurnAxis,
 };
 use spherecut_synth::insv::{self, Field, InsvFault, Records};
 use spherecut_synth::lens::{self as truth, CalibTruth};
@@ -241,7 +241,7 @@ fn x5_row() -> Known {
             canvas: CanvasMap::C,
             extrinsics: Extrinsics::Stored(EulerConv::PLACEHOLDER),
             turn: TurnAxis::Y,
-            tz: TzSign::AsStored,
+            tz: TranslationConv::AsStored,
             upright: QuarterTurn::Zero,
             generation: rig::Generation::V6,
             v6: V6Reading::RADIAL_ONLY,

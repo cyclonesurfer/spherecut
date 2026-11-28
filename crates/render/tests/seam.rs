@@ -35,7 +35,7 @@ use spherecut_render::seam::{
 use spherecut_sphere::rig::{Rig, RigLens, Tune};
 use spherecut_synth::lens::{
     Axis, CalibTruth, Generation, Motion, PairOrder, Planted, Prism, PrismAt, PrismOrder, RigTruth,
-    Sign, Tangential, TruthBinding, TruthCanvas, TruthEuler, TruthTurn, TruthTz, TruthV6, Turn,
+    Sign, Tangential, TruthBinding, TruthCanvas, TruthEuler, TruthTurn, TruthV6, Turn,
     X5_LIKE_SIDE, compose, x5_like, x5_like_planted, x5_like_v6,
 };
 use spherecut_synth::{Pattern, render_view_ideal};
@@ -48,7 +48,7 @@ use common::budget::{
     terms, worse,
 };
 use common::predict::{LATTICE, predict_bins, predict_through};
-use common::rig::{pats, sphere_rig};
+use common::rig::{negated_t, pats, sphere_rig};
 
 /// The seam's own tests' share of M3.4's budget, in seconds (19.6).
 const BUDGET_S: f64 = 1.5;
@@ -2559,11 +2559,10 @@ fn predicted_fields_match_the_error_budget() {
     };
     let fitted = predict(&scene_at(1.5), &rig_of(&cal, &planted, &near));
     assert!(sizes(&fitted).most < 1e-6, "{:?}", signature(&fitted));
-    let flipped = Planted {
-        tz: TruthTz::Negated,
-        ..planted
-    };
-    let s = signature(&predict(&scene_at(1.5), &rig_of(&cal, &flipped, &near)));
+    // The negated t, which no reading of the translation names (F021):
+    // the model's centres flipped.
+    let flipped = negated_t(rig_of(&cal, &planted, &near));
+    let s = signature(&predict(&scene_at(1.5), &flipped));
     budget.hold("tz flipped at 1.5 m, a0", s.a0.abs() * ACROSS_PX, 9.2);
     budget.terms("tz flipped at 1.5 m", &s, &[A0, D1]);
     // The flipped sign takes the whole baseline the other way: twice the

@@ -1839,9 +1839,9 @@ mod tests {
     fn provisional_geometry_is_advice() {
         use spherecut_testkit::control::must_fail;
 
-        // Unit (a)'s schema 2 fixture: its media 16 is an X5's two lenses.
+        // Core's schema 3 fixture: its media 16 is an X5's two lenses.
         let doc: Value =
-            serde_json::from_str(include_str!("../../../core/tests/data/schema2.spherecut"))
+            serde_json::from_str(include_str!("../../../core/tests/data/schema3.spherecut"))
                 .unwrap();
         let fixture: Source =
             serde_json::from_value(doc["project"]["media"][1]["source"].clone()).unwrap();

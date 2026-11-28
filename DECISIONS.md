@@ -5209,6 +5209,12 @@ checked by hand in `crates/sphere/tests/rig.rs`: where the tune sits
 half turns about X and Y under either turn axis
 (`rig_fitted_extrinsics_compose_by_hand`).
 
+*Updated 2026-11-28 (M3.6's first commit, F021):* the sign(tz) above is
+now a reading of the stored translation (`TranslationConv`, D68's note
+of this date): as stored, c_1 = lens_from_rig_0⁻¹ · t_1 as above, or
+the camera centre, c_1 = −lens_from_rig_1⁻¹ · t_1, which turns with
+lens 1's rotation, its tune included. No value negates t_1.
+
 ## D34. The playback engine
 
 *2026-10-28, M1 slice 5. The M1 plan's D32 (section 8), adjusted to
@@ -8290,6 +8296,19 @@ the M3.7 review's R2), refuse to start while it or
 `SPHERECUT_UPDATE_GOLDENS` is on, naming it, and compat's Tier 1 tests
 run with both removed.
 
+*Updated 2026-11-28 (M3.6's first commit, F021):* schema 3. `SCHEMA`
+is 3 and the schema check takes 1, 2 and 3. Schema 2 differs from
+schema 3 in one word of a dual-fisheye source's geometry (D68's note
+of this date), so its migration is a check on the `Value` beside
+`check_sources` (`check_translations`), and what passes it the typed
+read takes as it stands, with its line and column. `schema3.spherecut`
+is the current schema's fixture, the one `SPHERECUT_BLESS_PROJECT=1`
+rewrites; `schema2.spherecut` is frozen as `schema1.spherecut` is, and
+`a_schema_2_file_migrates_to_schema_3` holds that it loads as the
+project it was saved from and saves as the schema 3 fixture. A media
+without `source` or `caps` is refused in a schema 2 file and a schema
+3 file alike.
+
 ## D48. The project model and `Edit`
 
 *2026-10-31, M2.1. From `docs/design/m2-plan.md` sections 3 and 4 and
@@ -8393,6 +8412,11 @@ applied, undone, redone, refused and read back in
 (`tests/project_props.rs`) applies and undoes random tunes, sources
 and caps through them and saves and loads the result, at 100,000
 cases before a merge. `validate` holds D68's rules.
+
+*Updated 2026-11-28 (M3.6's first commit, F021):* the geometry's `tz`
+is a `TranslationConv`, written `"as_stored"` or `"camera_centre"`,
+and `TzSign` is gone: schema 3, with schema 2's migration (D68's note
+of this date). `window_offset` is as it was.
 
 ## D49. Rendering for export: the output frame, equirect output, the YUV pass and motion blur
 
@@ -10540,6 +10564,12 @@ pixels, 909 f16 steps, in the ring's step case; infinitely far they
 agree exactly, which is held too). `fs_rig` copies the rule as built
 (D66).
 
+*Updated 2026-11-28 (M3.6's first commit, F021):* where this entry says
+the sign of tz, `Geometry` now holds the translation's reading, as
+stored or the camera centre −Rᵀt, and `--geometry` takes
+`tz=as-stored|camera-centre` (D68's note of this date). The X5's row
+is as stored, as before.
+
 ## D65. The seam signature and the attribution matrix: the instrument measures what the geometry predicts
 
 *2026-11-10, M3 slice M3.4. The M3 plan, `docs/design/m3-plan.md`
@@ -12067,6 +12097,59 @@ Revisit if: M3.6 moves the tune's frame or replaces `TzSign` (D48's
 note), either of them schema 3; Pat chooses another format for D47;
 the coverage rule refuses a tune that renders whole and that Pat
 needs, or passes one that leaves a hole wider than a texel.
+
+*Updated 2026-11-28 (M3.6's first commit, F021):* schema 3, the
+translation's reading. `Geometry`'s `tz` was a sign on the stored
+translation, as stored or negated. The review's F021 asked what the
+second value should be before M3.6's fit ranks them, since a stored
+[R | t] has two standard meanings and a flipped sign is neither: t_1
+is lens 1's centre in lens 0's frame (as stored), or the extrinsic
+translation of x_1 = R · x_0 + t_1, whose centre is −Rᵀ t_1 with R
+taking lens 0's frame to lens 1's (camera centre). The type is now
+`sphere::rig::TranslationConv`, `AsStored` or `CameraCentre`, under
+the same key, `"tz"`: `"as_stored"` or `"camera_centre"`. `Rig::build`
+gives c_1 = rig_from_lens_0 · t_1 as before under the first, and
+c_1 = −rig_from_lens_1 · t_1 under the second, which is
+rig_from_lens_0 · (−Rᵀ t_1) with R = lens_from_rig_1 · rig_from_lens_0,
+so it turns with lens 1's rotation, tune included, where the first
+turns with lens 0's. At stored angles of (0°, 0°, 90°), untuned, the
+first is (tx, −ty, −tz) in the rig's axes and the second (tx, ty, −tz)
+under a turn about Y and (−tx, −ty, −tz) under one about X
+(`rig_camera_centre_is_minus_r_transpose_t`): either way lens 1 stays
+behind lens 0, and on the X5 the two lie a fraction of a millimetre
+apart, where the negated t moved each centre about 32 mm. Fitted
+extrinsics read their measured translation as
+stored, as before, and the tune's frame under stored extrinsics is as
+composed before (M3.6's choice 18 is a later commit's). `synth::lens`
+composes both readings with its own code (`TruthTz`), and
+`lens_against_sphere.rs` holds the two against each other.
+
+The negated t, lens 1 in front of lens 0, is no value of the type. It
+stays as a must_fail control alone: it is exactly the as-stored rig
+with both lenses' centres negated, which at a stitch distance q sees
+what the rig sees at −q
+(`rig_tz_negated_is_as_stored_at_negative_q`), and controls reach it
+through `spherecut_boundary::negated_t` on a model rig and
+`RigTruth::negated_t` on synth's truth, so the instrument's "tz
+flipped" plant and its numbers are as they were. The CLI's
+`--geometry` takes `tz=as-stored|camera-centre` and refuses
+`tz=negated`.
+
+Schema 2's migration: `"as_stored"` means the same in both schemas
+and reads as it stands, so `schema2.spherecut` loads as the project it
+was saved from. A schema 2 file whose `"tz"` is `"negated"` is refused
+(`invalid`, naming the media's id and path and the key): no reading of
+schema 3 renders what that file rendered, no table row ever wrote it,
+and taking it for either reading would move the seam silently. The
+message says to set it to `"as_stored"` and check the seam, or to make
+the source again from its file. `"camera_centre"` in a file marked
+schema 2 is refused as edited or mislabelled, as a later schema's keys
+in a schema 1 file are, and `"negated"` in a schema 3 file is
+`malformed`, no variant of the type. Considered: reading `"negated"`
+as the camera centre, which is a different place for lens 1 (about
+32 mm off on the X5) under a word that never meant it; and keeping a
+third variant for it, which would leave in the fit's space of
+candidates a layout that is no reading of a stored [R | t].
 
 ## D77. A slot's 8-bit planes can't be rendered to: RADV's DCC and odin's wrong luma blocks
 

@@ -737,7 +737,8 @@ The pair's flags, each a usage error with `--project`, `--equirect` or
 
 - `--geometry key=value,...` changes the table's entry for the file
   (never the table's row alone) key by key: `binding=direct|reversed`,
-  `canvas=a|b|c`, `turn=y|x`, `tz=as-stored|negated`,
+  `canvas=a|b|c`, `turn=y|x`, `tz=as-stored|camera-centre` (how the
+  stored translation gives lens 1's centre: as it stands, or as −Rᵀt),
   `upright=zero|plus90|minus90|half` and `generation=v3|v6`. Each key
   at most once; a key or value Spherecut doesn't know is a usage error
   naming it. `stitch.geometry.status` is then `user`, and its

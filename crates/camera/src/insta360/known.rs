@@ -10,8 +10,8 @@
 
 use spherecut_sphere::fisheye::V6Reading;
 use spherecut_sphere::rig::{
-    Binding, CanvasMap, EulerConv, Extrinsics, Generation, Geometry, QuarterTurn, Status, TurnAxis,
-    TzSign,
+    Binding, CanvasMap, EulerConv, Extrinsics, Generation, Geometry, QuarterTurn, Status,
+    TranslationConv, TurnAxis,
 };
 
 /// What the table knows of a camera, as [`lookup`] gives it for one
@@ -78,7 +78,7 @@ struct Row {
     canvas: CanvasMap,
     extrinsics: Extrinsics,
     turn: TurnAxis,
-    tz: TzSign,
+    tz: TranslationConv,
     upright: QuarterTurn,
     /// The generation a bare [`lookup`] gives. [`super::stitching`]
     /// always replaces it with the one field 136 names, and refuses a
@@ -95,9 +95,9 @@ struct Row {
 /// The X5, as plan 3.2's Meanwhile column has it until M3.6's fit:
 /// block 0 on track 1 (U2: block 0 is the canvas's left, the LRV's left
 /// half is track 1, record 22 agrees), canvas map C (U3), the placeholder
-/// `EulerConv` (U4), tz as stored (U5), V6 read radial only (U6), V6 (U7:
-/// field 136 = 4), upright. 3.2 gives no turn axis: Y, as synth's
-/// `x5_like_planted` takes it.
+/// `EulerConv` (U4), the translation as stored (U5), V6 read radial only
+/// (U6), V6 (U7: field 136 = 4), upright. 3.2 gives no turn axis: Y, as
+/// synth's `x5_like_planted` takes it.
 const X5: Row = Row {
     model: "X5",
     field_2: "Insta360 X5",
@@ -106,7 +106,7 @@ const X5: Row = Row {
     canvas: CanvasMap::C,
     extrinsics: Extrinsics::Stored(EulerConv::PLACEHOLDER),
     turn: TurnAxis::Y,
-    tz: TzSign::AsStored,
+    tz: TranslationConv::AsStored,
     upright: QuarterTurn::Zero,
     generation: Generation::V6,
     v6: V6Reading::RADIAL_ONLY,

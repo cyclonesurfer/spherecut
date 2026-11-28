@@ -7,8 +7,9 @@
 //! Pat's truths and the boundary live in `spherecut-boundary` (the project
 //! review's F137), which this module re-exports: [`pats`], parsed from
 //! `testkit::pats`, the boundary ([`calibration`], [`geometry`],
-//! [`quarter_turn`], [`euler_conv`], [`v6_reading`] and [`lens_model`])
-//! and [`sphere_rig`], `Rig::build` through it. They were a copy of those
+//! [`quarter_turn`], [`euler_conv`], [`v6_reading`] and [`lens_model`]),
+//! [`sphere_rig`], `Rig::build` through it, and [`negated_t`], the stored
+//! translation's sign flipped in a model's rig, for controls (F021). They were a copy of those
 //! in synth's `tests/lens_against_sphere.rs`, which holds `Rig::build` to
 //! synth's `compose` through the same crate now. [`rig_of_truth`] and
 //! [`lens_frame`] are render's own.
@@ -26,7 +27,8 @@ use spherecut_synth::yuv::YuvPlanes;
 // dead_code allowance has it.
 #[allow(unused_imports)]
 pub use spherecut_boundary::{
-    calibration, euler_conv, geometry, lens_model, pats, quarter_turn, sphere_rig, v6_reading,
+    calibration, euler_conv, geometry, lens_model, negated_t, pats, quarter_turn, sphere_rig,
+    v6_reading,
 };
 
 use super::{Frame, Kind, color};
