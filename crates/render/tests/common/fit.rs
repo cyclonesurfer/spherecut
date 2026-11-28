@@ -9,6 +9,11 @@
 //! calibration and a base geometry. The two share no code (4.1 rule 2).
 //! `fit::candidates` is asked for a truth's neighbours and for random
 //! candidates, never for a truth.
+//!
+//! The review's F026 is here too: a camera that is its own mirror image
+//! ([`self_mirror`]), its clip with no file and each picture flipped
+//! ([`Clip::uncoded`]), and the tests' handedness check
+//! ([`handedness`]).
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -16,32 +21,36 @@ use std::sync::{Arc, Mutex};
 use glam::{DQuat, DVec3};
 use spherecut_core::video::{ColorInfo, PixelLayout, PlaneData, VideoPlanes};
 use spherecut_core::{FrameRate, StopToken};
-use spherecut_media::backend::{FfmpegBackend, MediaBackend, NextFrame, VideoFrame, VideoRequest};
+use spherecut_media::backend::{FfmpegBackend, MediaBackend, NextFrame, VideoRequest};
 use spherecut_media::mp4;
-use spherecut_render::reference::LensPair;
+use spherecut_render::ViewParams;
+use spherecut_render::compare::equirect_coslat;
+use spherecut_render::reference::{LensPair, RigOptions, render_rig_of};
 use spherecut_render::seam::fit::gross::{Lumas, Plan};
 use spherecut_render::seam::fit::{
     self, Candidates, FitError, FitInput, FitOptions, Footage, Horizon, Kind, Level, Measured,
     Turn, Upright, UprightRow, UprightTurn,
 };
-use spherecut_render::seam::{StripSpec, strips_of};
+use spherecut_render::seam::{Signature, StripSpec, bin_shifts, signature, strips_of};
 use spherecut_sphere::rig::{Binding, Calibration, Geometry, QuarterTurn, Rig, RigError};
-use spherecut_synth::Pattern;
 use spherecut_synth::insv::{InsvSpec, Quality, Records, write_insv};
 use spherecut_synth::lens::{
-    CalibTruth, PairOrder, Planted, Prism, PrismAt, PrismOrder, QuarterTurn as TruthQuarter,
-    RigTruth, Tangential, TruthBinding, TruthCanvas, TruthEuler, TruthTurn, TruthTz, TruthV6,
-    compose, x5_like_planted, x5_like_v6,
+    CalibTruth, Coding, PairOrder, Planted, Prism, PrismAt, PrismOrder,
+    QuarterTurn as TruthQuarter, RenderCache, RigTruth, Tangential, TruthBinding, TruthCanvas,
+    TruthEuler, TruthTurn, TruthTz, TruthV6, compose, lens_planes, x5_like_planted, x5_like_v6,
 };
 use spherecut_synth::rung::{FRONT_TRACK, SIDES, far};
+use spherecut_synth::{Pattern, RgbImage, render_view_ideal};
 
-use super::rig::{calibration, geometry};
+use super::attribution::TERM_DEG;
+use super::rig::{calibration, geometry, lens_frame};
 
 /// The two of the 21 V6 readings under which `x5_like_v6`'s frame
 /// doesn't cut the image circle on every side (synth's `V6_UNCUT`): the
 /// pair read as (d6, d5), without and with its extension, and the prism
 /// at d9 by axis. A truth read through either shows a sliver of black at
-/// the bottom of track 0, so no seeded truth takes them.
+/// the bottom of the track that shows block 0 (track 0 bound directly,
+/// track 1 reversed), so no seeded truth takes them.
 pub const UNCUT: [TruthV6; 2] = [uncut(false), uncut(true)];
 
 const fn uncut(extension: bool) -> TruthV6 {
@@ -210,9 +219,10 @@ pub fn base() -> Geometry {
     geometry(&x5_like_planted(), x5_like_v6().generation())
 }
 
-/// A decoded frame, shared between the fits that read it.
+/// A frame, decoded from a file or made of synth's planes with none,
+/// shared between the fits that read it.
 #[derive(Debug, Clone)]
-pub struct Shared(pub Arc<VideoFrame>);
+pub struct Shared(pub Arc<dyn VideoPlanes>);
 
 impl VideoPlanes for Shared {
     fn layout(&self) -> &PixelLayout {
@@ -235,7 +245,8 @@ impl VideoPlanes for Shared {
 /// A frame's bins under one rig, as [`Footage::rest`] gives them.
 type Rested = (Option<Turn>, Vec<Measured>);
 
-/// A truth's coded clip, decoded: each track's frames.
+/// A truth's clip: each track's frames, decoded from its coded file
+/// ([`Clip::write`]) or as synth renders them ([`Clip::uncoded`]).
 pub struct Clip {
     pub tracks: [Vec<Shared>; 2],
     /// Seconds to render and code the file, and to decode it.
@@ -310,6 +321,39 @@ impl Clip {
             tracks,
             write_s,
             decode_s: began.elapsed().as_secs_f64(),
+            down: truth.rig.lenses[0].to_rig.inverse() * DVec3::NEG_Y,
+            rested: Mutex::new(Vec::new()),
+            measured: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// `truth`'s clip with no file: each track's picture as synth
+    /// renders it at frame 0 (ss 2, no noise, no corner code), coded to
+    /// the X5's planes and made a frame by `lens_frame`, [`FRAMES`] + 1
+    /// times over. The truth's rig is at rest from frame 0 on and its
+    /// scene still, so one picture a lens is the clip. Track t's picture
+    /// is flipped along its x, left for right, where `flipped[t]`,
+    /// before it is coded, so that its chroma is sited as any picture's
+    /// is.
+    pub fn uncoded(truth: &Truth, flipped: [bool; 2]) -> Clip {
+        let began = std::time::Instant::now();
+        let tracks = [0, 1].map(|track| {
+            let rendered = RenderCache::shared().render(truth.pattern, &truth.rig, track, 0, 2);
+            let mut picture = RgbImage::clone(&rendered);
+            if flipped[track] {
+                for row in picture.pixels.chunks_mut(picture.width as usize) {
+                    row.reverse();
+                }
+            }
+            let side = truth.rig.lenses[track].side;
+            let planes = lens_planes(&picture, Coding::X5);
+            let frame: Arc<dyn VideoPlanes> = Arc::new(lens_frame(&planes, side));
+            vec![Shared(frame); FRAMES as usize + 1]
+        });
+        Clip {
+            tracks,
+            write_s: began.elapsed().as_secs_f64(),
+            decode_s: 0.0,
             down: truth.rig.lenses[0].to_rig.inverse() * DVec3::NEG_Y,
             rested: Mutex::new(Vec::new()),
             measured: Mutex::new(Vec::new()),
@@ -613,5 +657,151 @@ pub fn options(kind: Kind) -> FitOptions {
         gross_frames: 2,
         tripod_height_m: (kind == Kind::Open).then_some(TRIPOD_M),
         ..FitOptions::new(kind)
+    }
+}
+
+/// The review's F026: a camera that is its own mirror image, seeing
+/// `SeamLines` infinitely far. It is `x5_like_v6` with both blocks'
+/// stored angles (0, 0, 90), each centre on its square's centre and tx
+/// and ty 0, planted under the placeholder's conventions and read radial
+/// only, so that each lens's model is even in its x and the placeholder
+/// puts lens 0's +x along the rig's +X and lens 1's along −X
+/// ([`mirror_axis`]). Flipping both lenses' pictures along x is then one
+/// reflection of the scene in X, which leaves the rig, the ground below
+/// it and the seam where they were: the seam reads such a pair as it
+/// reads any scene, and only the picture is the wrong way round.
+pub fn self_mirror() -> Truth {
+    let mut cal = x5_like_v6();
+    let square = f64::from(cal.canvas[1]);
+    for (b, block) in cal.blocks.iter_mut().enumerate() {
+        block.ypr_deg = [0.0, 0.0, 90.0];
+        (block.cx, block.cy) = ((b as f64 + 0.5) * square, 0.5 * square);
+        (block.t_m[0], block.t_m[1]) = (0.0, 0.0);
+    }
+    Truth::with(cal, x5_like_planted())
+}
+
+/// The direction a flip of both of `truth`'s pictures along x reflects
+/// the scene in: lens 0's +x in the rig's frame. An error where lens 1's
+/// x doesn't lie against it, or either lens's y or axis has a part along
+/// it, since the two flips are then no one reflection.
+pub fn mirror_axis(truth: &Truth) -> Result<DVec3, String> {
+    let [one, other] = [0, 1].map(|lens| truth.rig.lenses[lens].to_rig);
+    let across = one * DVec3::X;
+    let stray = [
+        (other * DVec3::X + across).length(),
+        (one * DVec3::Y).dot(across).abs(),
+        (one * DVec3::Z).dot(across).abs(),
+        (other * DVec3::Y).dot(across).abs(),
+        (other * DVec3::Z).dot(across).abs(),
+    ];
+    let worst = stray.into_iter().fold(0.0, f64::max);
+    if worst <= 1e-9 {
+        Ok(across)
+    } else {
+        Err(format!(
+            "the lenses' x axes aren't one line of the rig: off by {worst:e}"
+        ))
+    }
+}
+
+/// The signature of a pair's seam under `rig`, on Tier 1's strips.
+pub fn seam_signature(pair: &LensPair, rig: &Rig) -> Result<Signature, String> {
+    let spec = StripSpec::TIER1;
+    let strips = strips_of(pair, rig, &spec).map_err(|e| e.to_string())?;
+    Ok(signature(&bin_shifts(&strips, &spec)))
+}
+
+/// [`seam_signature`] where every term is within 4.2's bound on a seam
+/// with nothing planted (`attribution::TERM_DEG`); the term that isn't,
+/// otherwise.
+pub fn nothing_planted(pair: &LensPair, rig: &Rig) -> Result<Signature, String> {
+    let found = seam_signature(pair, rig)?;
+    let terms = [
+        found.a0, found.a1, found.b1, found.a2, found.b2, found.c0, found.c1, found.d1,
+    ];
+    // NaN, a term the bins leave undetermined, is within no bound.
+    let past = |term: &f64| term.is_nan() || term.abs() > TERM_DEG;
+    match terms.iter().position(past) {
+        None => Ok(found),
+        Some(at) => Err(format!(
+            "term {at} is {:.4}°, past {TERM_DEG}° ({} informed bins)",
+            terms[at], found.informed_bins
+        )),
+    }
+}
+
+/// How a stitched picture reads against a pattern and against the
+/// pattern's mirror image: its rms difference from each over the sphere,
+/// in display values.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Handed {
+    pub as_drawn: f64,
+    pub mirrored: f64,
+}
+
+impl Handed {
+    /// Whether the picture is the right way round: nearer the pattern
+    /// than the pattern's mirror image.
+    pub fn right_way_round(&self) -> Result<(), String> {
+        if self.as_drawn < self.mirrored {
+            Ok(())
+        } else {
+            Err(format!(
+                "the picture is {:.4} rms from the pattern and {:.4} from its mirror image",
+                self.as_drawn, self.mirrored
+            ))
+        }
+    }
+}
+
+/// The tests' handedness check (8.8, F026): `pair` stitched under `rig`
+/// to a 512 × 256 equirect by `render_rig_of`, read against synth's own
+/// `pattern` at frame 0 and against the pattern reflected in `across`,
+/// each pixel of either the mean of 2 × 2 samples of `synth::color`,
+/// pixels weighed by the solid angle each covers. A rig that holds the
+/// scene's axes is assumed, as a truth at rest composed at the origin
+/// has.
+///
+/// `pattern` mustn't be its own mirror image. `Grid` isn't in X: its
+/// axis discs are green to the right and yellow to the left, and its
+/// ground colour runs with x. `SeamLines` isn't quite, and less
+/// plainly: reflected in X each of its lines falls on another of the
+/// same colour, and what tells the two apart is its luminance ramp
+/// alone, 0.2 at +X to 0.65 at −X.
+pub fn handedness(pair: &LensPair, rig: &Rig, pattern: Pattern, across: DVec3) -> Handed {
+    const SIZE: (u32, u32) = (512, 256);
+    let view = ViewParams::equirect(DQuat::IDENTITY);
+    let options = RigOptions::default();
+    let got = render_rig_of(pair, rig, [[1.0; 3]; 2], &view, SIZE, &options).unwrap();
+    let across = across.normalize();
+    let weights = equirect_coslat(SIZE.0 as usize, SIZE.1 as usize);
+    let total: f64 = weights.iter().sum();
+    let off = |mirrored: bool| {
+        let seen = |x: f64, y: f64| {
+            let d = view.dir(SIZE, x, y);
+            Some(if mirrored {
+                d - 2.0 * d.dot(across) * across
+            } else {
+                d
+            })
+        };
+        let want = render_view_ideal(pattern, seen, SIZE, 2);
+        let squares = want
+            .pixels
+            .iter()
+            .zip(got.data.chunks_exact(3))
+            .zip(&weights);
+        let sum: f64 = squares
+            .map(|((want, got), w)| {
+                let square: f64 = want.iter().zip(got).map(|(a, b)| (a - b).powi(2)).sum();
+                w * square / 3.0
+            })
+            .sum();
+        (sum / total).sqrt()
+    };
+    Handed {
+        as_drawn: off(false),
+        mirrored: off(true),
     }
 }
