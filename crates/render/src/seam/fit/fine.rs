@@ -518,7 +518,8 @@ pub(super) struct Fit<'a> {
     opts: &'a FitOptions,
     /// The free numbers, by their places in a [`Point`].
     pub free: Vec<usize>,
-    /// The field the Jacobian was taken at: the unwrap's own.
+    /// The field the Jacobian was taken at: the unwrap's own, for the
+    /// candidate the strips were unwrapped under.
     origin: Vec<BinShift>,
     /// This candidate's field at a point already predicted, which a
     /// solve from that point starts on.
@@ -550,10 +551,10 @@ fn slope_of(stepped: &[BinShift], origin: &[BinShift], step: f64) -> Vec<[f64; 2
 }
 
 impl<'a> Fit<'a> {
-    /// A fit with its Jacobian taken at `at`, where the candidate is the
-    /// unwrap's rig: one predict for the field there, one for each free
-    /// number and, with sectors, one for the depth's slope, side by
-    /// side.
+    /// A fit with its Jacobian taken at `at`, which for the candidate
+    /// the strips were unwrapped under is the unwrap's rig: one predict
+    /// for the field there, one for each free number and, with sectors,
+    /// one for the depth's slope, side by side.
     pub(super) fn new(
         model: Model<'a>,
         data: &'a Data,
@@ -606,11 +607,45 @@ impl<'a> Fit<'a> {
     }
 
     /// A fit of another candidate, `truth` in `scene`, to the same
+    /// unwrap, with a Jacobian of its own taken at `at`: as many
+    /// predicts as [`Fit::new`] takes. It is what a candidate that
+    /// [`Fit::solve`] fits needs wherever its rig isn't this fit's with
+    /// other numbers ([`Fit::with`]).
+    pub(super) fn own<'b>(
+        &'b self,
+        truth: &'b Rig,
+        scene: Scene,
+        at: &Point,
+        meter: &Meter,
+    ) -> Fit<'b> {
+        let model = Model {
+            truth,
+            scene,
+            ..self.model
+        };
+        Fit::new(model, self.data, self.opts, &self.free, at, meter)
+    }
+
+    /// A fit of another candidate, `truth` in `scene`, to the same
     /// unwrap, with the numbers `free` of this fit's free, on this fit's
     /// Jacobian: the candidates are within the search of each other,
     /// and each step still predicts the candidate's own field. With
     /// sectors, a candidate whose lenses' centres aren't this fit's has
     /// a depth's slope of its own, taken at `at`: two predicts.
+    ///
+    /// The columns are this fit's candidate's: the change of the field
+    /// for a turn of its block 1 about its rig's axes, and for a move
+    /// of its block 1's centre. A candidate whose rig's axes lie a
+    /// quarter or a half turn about Z from them (a twin's), or whose
+    /// block 1 is the other track (the other binding's), has the
+    /// tilts' and the centre's columns the other way round or about.
+    /// The columns still span what its own would, so
+    /// [`Fit::solve_linear`], which steps by them alone, leaves it the
+    /// residual its own would and ranks it; its numbers there are in
+    /// this fit's axes, and nothing reads them. [`Fit::solve`], whose
+    /// steps predict the candidate's own field, would step uphill: it
+    /// is for this fit's own candidate with other numbers free, and
+    /// any other takes [`Fit::own`].
     pub(super) fn with<'b>(
         &'b self,
         truth: &'b Rig,

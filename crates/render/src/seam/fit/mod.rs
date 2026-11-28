@@ -14,6 +14,15 @@
 //! always returns a camera's table entry, and the checks from outside
 //! the seam ([`outside`], [`offset`]) fill their parts of it.
 //!
+//! Stages F and J are a pass, and a fit may take several. The first
+//! leads with stage G's best group, under the base geometry's V3 or V6
+//! reading and its reading of the translation. A group that shows
+//! itself the best without leading is asked to lead, so that it is
+//! fitted on its own strips; and where stage J tells another reading
+//! from the one a pass ran under, by the margin of the decisiveness
+//! rule's condition 2, the pass runs again with every candidate under
+//! that reading. The report is the last pass's.
+//!
 //! Nothing here applies what it finds: a refinement is a suggestion, and
 //! an entry is a row for the table of cameras that a person reads first.
 
@@ -235,7 +244,10 @@ pub struct FramePair {
 pub enum Candidates {
     /// Stage G's whole space ([`candidates`]).
     All,
-    /// These alone.
+    /// These alone. Stage G scores each as it is given; stages F and J
+    /// read its binding, turn axis, extrinsics and canvas map, and take
+    /// the generation, the V6 reading and the translation's reading
+    /// from [`FitInput::base`], as they do for the whole space.
     Given(Vec<Geometry>),
 }
 
@@ -383,6 +395,20 @@ pub struct Knobs {
     /// it keeps to the geometry's own: a test that asks nothing of Q5
     /// saves the 20 predicts.
     pub readings: bool,
+    /// How many times a group other than the leading one may be asked
+    /// to lead, its strips unwrapped under its own rig: once. At 0, a
+    /// best group that doesn't lead is fitted on the leader's strips
+    /// with a Jacobian of its own, as it is once the changes are spent.
+    pub releads: usize,
+    /// A best group that doesn't lead is fitted on the leader's strips
+    /// and on the leader's Jacobian, as if its rig's axes and its block
+    /// 1 were the leader's: the control of fitting it on its own.
+    pub lead_jacobian: bool,
+    /// How many times the stages may run again under a V3 or V6
+    /// reading, or a reading of the translation, that stage J tells
+    /// from the one they ran under. At 0 they keep to the base's: the
+    /// control of judging the classes under the reading that fits.
+    pub switches: usize,
 }
 
 impl Default for Knobs {
@@ -391,6 +417,9 @@ impl Default for Knobs {
             class_floor_deg: 0.05,
             negate_t: false,
             readings: true,
+            releads: 1,
+            lead_jacobian: false,
+            switches: 3,
         }
     }
 }
@@ -799,24 +828,13 @@ impl Run<'_> {
         let relatives: Vec<DQuat> = plan.rigs.iter().map(judge::relative).collect();
         let on = on.iter().map(|&k| self.footage.index(k)).collect();
         let ranking = gross::rank(&geos, &relatives, &scores, on, space, dropped);
-
-        // The survivors, grouped by binding and predicted rotation.
-        let mut grouped: Vec<(DQuat, Vec<Geometry>)> = Vec::new();
-        for &c in &ranking.survivors {
-            let place = grouped.iter().position(|(relative, members)| {
-                members[0].binding == geos[c].binding
-                    && judge::apart_deg(relatives[c], *relative) <= self.knobs.class_floor_deg
-            });
-            match place {
-                Some(place) => grouped[place].1.push(geos[c].clone()),
-                None => grouped.push((relatives[c], vec![geos[c].clone()])),
-            }
-        }
+        let survivors: Vec<Geometry> = ranking.survivors.iter().map(|&c| geos[c].clone()).collect();
         report.gross = Some(ranking.gross);
 
         // Which way is up, and where the nadir lies, on stage G's best.
+        let mut under = Under::of(&input.base);
         let first = rest.frames[0];
-        let lead = &grouped[0].1[0];
+        let lead = under.put(&survivors[0]);
         let turn = match opts.upright {
             Upright::Given(turn) => turn,
             Upright::Rule => {
@@ -832,41 +850,160 @@ impl Run<'_> {
                 choice.unwrap_or(lead.upright)
             }
         };
-        let mut groups = Vec::new();
-        for (_, mut members) in grouped {
-            members.sort_by_key(simplicity);
-            for member in &mut members {
-                member.upright = turn;
-            }
-            let rig = self.build(&members[0])?;
-            groups.push(Group {
-                members,
-                rig,
-                down: DVec3::NEG_Y,
-            });
-        }
+        let mut groups = self.groups(&survivors, &under, turn)?;
         let level = match opts.level {
             Level::Given(level) => level,
             Level::Horizon => self.footage.horizon(first, &groups[0].rig)?.level,
         };
-        // The nadir is one direction of the camera: each group's rig
-        // holds it where its lens of track 0 puts it.
+        // The nadir is one direction of the camera, kept in the frame
+        // of the lens of track 0: each group's rig holds it where its
+        // own lens of that track puts it, under whatever reading.
         let down = track_0(&groups[0].rig).lens_from_rig * (level.inverse() * DVec3::NEG_Y);
-        for group in &mut groups {
-            group.down = track_0(&group.rig).lens_from_rig.inverse() * down;
-        }
+        let place = |groups: &mut [Group]| {
+            for group in groups {
+                group.down = track_0(&group.rig).lens_from_rig.inverse() * down;
+            }
+        };
+        place(&mut groups);
 
-        // Stages F and J, from stage G's best group, and once more from
-        // another whose own strips show it to be the best.
+        // Stages F and J, from stage G's best group; again from another
+        // that shows itself the best, on its own strips; and again with
+        // every candidate under a reading stage J tells from theirs.
         let mut lead = 0;
-        for again in [true, false] {
-            match self.fine(report, &rest, &groups, lead, again)? {
-                Some(other) => lead = other,
-                None => break,
+        let mut may = May {
+            releads: self.knobs.releads,
+            switches: self.knobs.switches,
+        };
+        loop {
+            match self.fine(report, &rest, &groups, lead, may)? {
+                Next::Done => break,
+                Next::Lead(other) => {
+                    lead = other;
+                    may.releads = may.releads.saturating_sub(1);
+                }
+                Next::Under(to, best) => {
+                    let kept = to.put(&groups[best].members[0]);
+                    under = to;
+                    groups = self.groups(&survivors, &under, turn)?;
+                    place(&mut groups);
+                    let holds = |group: &Group| group.members.contains(&kept);
+                    lead = groups.iter().position(holds).unwrap_or(0);
+                    may = May {
+                        releads: self.knobs.releads,
+                        switches: may.switches.saturating_sub(1),
+                    };
+                }
             }
         }
         Ok(())
     }
+
+    /// Stage G's `survivors`, best first, as groups under the readings
+    /// `under`, each member with the quarter turn `turn`: a survivor
+    /// joins the first group of its binding whose predicted relative
+    /// rotation lies within the class's floor of its own, and a group's
+    /// rig is its simplest member's. A survivor that builds no rig
+    /// under the readings is left out, and the first one's refusal is
+    /// the error where none builds.
+    fn groups(
+        &self,
+        survivors: &[Geometry],
+        under: &Under,
+        turn: QuarterTurn,
+    ) -> Result<Vec<Group>, RigError> {
+        let mut grouped: Vec<(DQuat, Vec<Geometry>)> = Vec::new();
+        let mut refused = None;
+        for survivor in survivors {
+            let geo = Geometry {
+                upright: turn,
+                ..under.put(survivor)
+            };
+            let relative = match self.build(&geo) {
+                Ok(rig) => judge::relative(&rig),
+                Err(refusal) => {
+                    refused.get_or_insert(refusal);
+                    continue;
+                }
+            };
+            let place = grouped.iter().position(|(at, members)| {
+                members[0].binding == geo.binding
+                    && judge::apart_deg(relative, *at) <= self.knobs.class_floor_deg
+            });
+            match place {
+                // Given twice, or apart only in what `under` holds.
+                Some(place) if grouped[place].1.contains(&geo) => {}
+                Some(place) => grouped[place].1.push(geo),
+                None => grouped.push((relative, vec![geo])),
+            }
+        }
+        if let (true, Some(refusal)) = (grouped.is_empty(), refused) {
+            return Err(refusal);
+        }
+        grouped
+            .into_iter()
+            .map(|(_, mut members)| {
+                members.sort_by_key(simplicity);
+                let rig = self.build(&members[0])?;
+                Ok(Group {
+                    members,
+                    rig,
+                    down: DVec3::NEG_Y,
+                })
+            })
+            .collect()
+    }
+}
+
+/// The readings stage J asks after with the class fixed, which every
+/// candidate of a pass is built under: the base's to begin with, and
+/// after that the ones stage J tells from them ([`judge::told`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Under {
+    v6: V6Reading,
+    generation: Generation,
+    tz: TranslationConv,
+}
+
+impl Under {
+    fn of(geo: &Geometry) -> Under {
+        Under {
+            v6: geo.v6,
+            generation: geo.generation,
+            tz: geo.tz,
+        }
+    }
+
+    /// `geo` read under these.
+    fn put(&self, geo: &Geometry) -> Geometry {
+        Geometry {
+            v6: self.v6,
+            generation: self.generation,
+            tz: self.tz,
+            ..geo.clone()
+        }
+    }
+}
+
+/// What a pass of stages F and J may still ask of the driver.
+#[derive(Debug, Clone, Copy)]
+struct May {
+    /// How many more times another group may be asked to lead.
+    releads: usize,
+    /// How many more times the readings may change.
+    switches: usize,
+}
+
+/// What a pass of stages F and J asks of the driver.
+enum Next {
+    /// Nothing: the report is written.
+    Done,
+    /// The pass again with this group leading, its strips unwrapped
+    /// under its own rig.
+    Lead(usize),
+    /// The pass again with every candidate under these readings, which
+    /// stage J tells from the pass's own, and the group that holds this
+    /// pass's best group's first member leading.
+    Under(Under, usize),
 }
 
 /// What a clip's kind frees in stage F, and what it takes its scene
@@ -925,8 +1062,7 @@ struct Fitted<'a> {
     rest: &'a Rest,
     groups: &'a [Group],
     lead: usize,
-    /// Whether another group may be asked to lead.
-    again: bool,
+    may: May,
     shape: &'a Shape,
     full: &'a Fit<'a>,
     frames: &'a [Vec<Measured>],
@@ -946,18 +1082,17 @@ impl Run<'_> {
         })
     }
 
-    /// Stage F on `groups[lead]`'s strips and what follows from it.
-    /// `Some` is another group whose own strips show it to be the best,
-    /// which only they could: its prediction lies past the search of
-    /// this group's.
+    /// Stage F on `groups[lead]`'s strips and what follows from it,
+    /// into `report`, or what the pass asks of the driver instead, as
+    /// far as `may` lets it.
     fn fine(
         &self,
         report: &mut FitReport,
         rest: &Rest,
         groups: &[Group],
         lead: usize,
-        again: bool,
-    ) -> Result<Option<usize>, FitError> {
+        may: May,
+    ) -> Result<Next, FitError> {
         let opts = self.opts;
         let slot = self.slot_per_canvas();
         let shape = Shape::of(opts);
@@ -998,7 +1133,7 @@ impl Run<'_> {
                 rest,
                 groups,
                 lead,
-                again,
+                may,
                 shape: &shape,
                 full: &full,
                 frames: &frames,
@@ -1011,13 +1146,20 @@ impl Run<'_> {
     /// Each group's residual with its predicted rotation held, stage F
     /// from the group with the least, stage J's fit, the classes, each
     /// convention's other values and the questions, into `report`.
-    fn judge(&self, report: &mut FitReport, on: Fitted<'_>) -> Result<Option<usize>, FitError> {
+    ///
+    /// A best group that doesn't lead is asked to lead, so that its
+    /// strips are unwrapped under its own rig. Where it may not be, it
+    /// is fitted on the leader's strips with a Jacobian of its own
+    /// ([`Fit::own`]): the leader's is the change of a field for a turn
+    /// of the leader's block 1 about the leader's axes, which another
+    /// group's rig needn't share.
+    fn judge(&self, report: &mut FitReport, on: Fitted<'_>) -> Result<Next, FitError> {
         let (input, opts, meter) = (self.input, self.opts, self.meter);
         let Fitted {
             rest,
             groups,
             lead,
-            again,
+            may,
             shape,
             full,
             frames,
@@ -1080,25 +1222,40 @@ impl Run<'_> {
         };
         let mut helds = held(&axes)?;
         let mut best = least(&helds, true);
-        if helds[best].1 {
-            if again {
-                return Ok(Some(best));
+        if best != lead {
+            // A group past the search has its residual from its own
+            // strips, and can't be fitted on these.
+            let far = helds[best].1;
+            if may.releads > 0 && (far || !self.knobs.lead_jacobian) {
+                return Ok(Next::Lead(best));
             }
-            best = least(&helds, false);
+            if far {
+                best = least(&helds, false);
+            }
         }
 
-        // Stage F, from the best group.
+        // Stage F, from the best group: the leader's fit, or one with a
+        // Jacobian of its own on the leader's strips.
         let group = &groups[best];
         let binding = group.members[0].binding;
         let down_in = |rig: &Rig| {
             track_0(rig).lens_from_rig.inverse() * (track_0(&group.rig).lens_from_rig * group.down)
         };
         let scene = shape.scene(group.down);
-        let fine = if best == lead {
-            first
+        let own;
+        let (fit, fine): (&Fit<'_>, Solved) = if best == lead {
+            (full, first)
         } else {
-            full.with(&group.rig, scene, &shape.free, &zero, meter)
-                .solve(&zero, MAX_STEPS, meter)
+            let fit = if self.knobs.lead_jacobian {
+                full
+            } else {
+                own = full.own(&group.rig, scene, &zero, meter);
+                &own
+            };
+            let fine = fit
+                .with(&group.rig, scene, &shape.free, &zero, meter)
+                .solve(&zero, MAX_STEPS, meter);
+            (fit, fine)
         };
 
         // The directions the clip leaves undetermined: both tilts where
@@ -1132,7 +1289,7 @@ impl Run<'_> {
 
         // Stage J: the centres held, the rotation free.
         let free_j: Vec<usize> = [RX, RY, RZ].into_iter().chain(scale).collect();
-        let judged = full
+        let judged = fit
             .with(&group.rig, scene, &free_j, &zero, meter)
             .solve(&zero, MAX_STEPS, meter);
         let tolerance = determined
@@ -1226,7 +1383,7 @@ impl Run<'_> {
             Some(if rig == group.rig {
                 judged.clone()
             } else {
-                full.with(&rig, shape.scene(down_in(&rig)), &free_j, &zero, meter)
+                fit.with(&rig, shape.scene(down_in(&rig)), &free_j, &zero, meter)
                     .solve_linear(&zero, meter)
             })
         };
@@ -1276,13 +1433,15 @@ impl Run<'_> {
             .enumerate()
             .map(|(i, class)| ranked(Answer::Class(i), &helds[class[0]].0))
             .collect();
+        // What Q6's own row asks beside the rule is read off the whole
+        // report, below.
         let class_sigma_px = helds[classes[0][0]].0.stats.sigma_px();
         questions.extend(judge::question(
             QuestionId::Q6,
             &in_class,
             class_sigma_px,
             allowance,
-            gross.is_some_and(judge::halving),
+            true,
             test,
         ));
 
@@ -1408,7 +1567,7 @@ impl Run<'_> {
         let mut checked_m = None;
         if shape.all.len() > shape.free.len() {
             // The height freed as a check.
-            let check = full
+            let check = fit
                 .with(&group.rig, scene, &shape.all, &fine.at, meter)
                 .solve(&fine.at, MAX_STEPS, meter);
             let last = shape.all.len() - 1;
@@ -1530,7 +1689,22 @@ impl Run<'_> {
             tolerance_deg: tolerance,
         });
         report.gain = Some(gain(frames, &rest.sets, rest.n_sets));
-        Ok(None)
+
+        // The classes, the refinement and the questions are those of
+        // the readings the candidates were built under. Where stage J
+        // tells another from them, the stages run again under it; where
+        // they may not, the class isn't settled.
+        if may.switches > 0
+            && let Some((v6, generation, tz)) = judge::told(report)
+        {
+            let to = Under { v6, generation, tz };
+            return Ok(Next::Under(to, best));
+        }
+        let stands = judge::class_stands(report);
+        if let Some(q6) = report.questions.iter_mut().find(|q| q.id == QuestionId::Q6) {
+            q6.settled = q6.settled && (stands || test.settle == Some(true));
+        }
+        Ok(Next::Done)
     }
 }
 
@@ -1687,7 +1861,10 @@ pub struct Question {
     pub allowance_deg: f64,
     /// Whether the question is settled on this scene: conditions 1 to 3
     /// for a question the decisiveness rule judges, its own rule for the
-    /// others.
+    /// others. Q6 asks more: that stage G's ranking halves, that its
+    /// best class is the one stage J names ([`Judge::class`]), and that
+    /// stage J tells no reading from the one the classes were judged
+    /// under.
     pub settled: bool,
 }
 
@@ -1766,7 +1943,9 @@ pub struct Ranked {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Class {
-    /// Its members, the simplest first.
+    /// Its members, the simplest first. Each carries the generation,
+    /// the V6 reading and the translation's reading the classes were
+    /// judged under: the base's, or the ones stage J told from them.
     pub members: Vec<Geometry>,
     /// The relative rotation its first member predicts, as
     /// [`Ranked::relative_deg`].
@@ -1898,7 +2077,8 @@ pub struct ReadingRow {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Judge {
-    /// V3, where the calibration holds it, and each V6 reading.
+    /// V3, where the calibration holds it, and each V6 reading: the
+    /// one the classes were judged under first.
     pub readings: Vec<ReadingRow>,
     /// The class whose members predict stage F's rotation, by its place
     /// in [`FitReport::classes`]; `None` where no candidate does.

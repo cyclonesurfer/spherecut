@@ -1142,6 +1142,132 @@ fn stage_f_recovers_rotation_scale_and_centre() {
     );
 }
 
+/// The most of its σ a fitted relative rotation lies from `planted`,
+/// about the rig's three axes.
+fn rotation_off(report: &FitReport, planted: DVec3) -> f64 {
+    [
+        (ParamId::RotationX, planted.x),
+        (ParamId::RotationY, planted.y),
+        (ParamId::RotationZ, planted.z),
+    ]
+    .iter()
+    .map(|(id, planted)| sigmas_off(report, *id, *planted))
+    .fold(0.0, f64::max)
+}
+
+/// Stages F and J fit the best group from its own rig, whichever group
+/// stage G put first: a group's rig has its own axes and its own block
+/// 1, so the change of a field for a tilt of the leader's block 1 isn't
+/// the change for a tilt of another group's.
+///
+/// Behind a leader of the other binding: the planted geometry and its
+/// binding swapped, the truth the swapped one's rig with lens 1 turned
+/// 0.1°, 0.05° and 0.02° about its axes. And behind a leader whose rig
+/// axes lie a half turn about Z from the best group's: the camera read
+/// roll first with the roll offset a half turn on, behind a neighbour
+/// 0.3° off in roll that is given as measured extrinsics, the truth the
+/// first one's rig with lens 1 turned the same way. Each time the best
+/// group leads in the end, its strips unwrapped under its own rig, the
+/// planted turn comes back within 3σ, the binding question names the
+/// truth's, and the translation's readings, which a scene infinitely
+/// far can't tell apart, stay open. The same holds with no change of
+/// leader (`Knobs::releads` at 0), where the best group is fitted on
+/// the leader's strips with a Jacobian of its own.
+///
+/// Control: the best group fitted on the leader's Jacobian
+/// (`Knobs::lead_jacobian`) with the readings kept. Its steps go
+/// uphill, it stays where it began, and beside it the translation's
+/// other reading, fitted, passes condition 2.
+#[test]
+fn the_best_group_is_fitted_from_its_own_rig_whoever_leads() {
+    let _time = timed("the_best_group_is_fitted_from_its_own_rig_whoever_leads");
+    const TURN_DEG: DVec3 = DVec3::new(0.1, 0.05, 0.02);
+    let opts = FitOptions {
+        ground: false,
+        ..options(Kind::Open)
+    };
+    let fitted = |input: &FitInput, truth: &Rig, knobs: &Knobs| {
+        let clip = Clip::of(*truth, 5);
+        let report = fit::fit_on(input, &clip, &opts, knobs).unwrap();
+        let line = cost(&report, &clip);
+        (report, line)
+    };
+    let open_tz = |report: &FitReport| {
+        let tz = asked(report, QuestionId::Tz);
+        assert!(!tz.settled && !tz.conditions[1], "{tz:?}");
+        assert!(tz.best_px <= 3.0 * tz.sigma_px, "{tz:?}");
+    };
+
+    // Behind a leader of the other binding.
+    let planted = own();
+    let swapped = Geometry {
+        binding: Binding::Reversed,
+        ..planted.clone()
+    };
+    assert_ne!(swapped, planted);
+    let truth = off_calibration(&rig_of(&swapped), TURN_DEG, 1.0, DVec2::ZERO);
+    let behind = input(planted.clone(), vec![planted.clone(), swapped.clone()]);
+    let (report, _) = fitted(&behind, &truth, &quick());
+    let bound = at_most(rotation_off(&report, TURN_DEG), 3.0);
+    assert!(bound.passes() == Some(true), "{bound}: {:?}", report.fine);
+    assert_eq!(report.classes[0].members[0], swapped);
+    let q2b = asked(&report, QuestionId::Q2b);
+    assert_eq!(q2b.best, Some(Answer::Binding(Binding::Reversed)));
+    assert!(q2b.best_px <= 3.0 * q2b.sigma_px, "{q2b:?}");
+    open_tz(&report);
+
+    // Behind a leader whose rig's axes are turned from the best
+    // group's.
+    let [_, turned_twin] = twins();
+    let leader = rolled(&twins()[0], 0.3);
+    let frames_apart = apart_deg(
+        rig_of(&turned_twin).lenses[0].lens_from_rig,
+        rig_of(&leader).lenses[0].lens_from_rig,
+    );
+    assert!(frames_apart > 170.0, "{frames_apart}");
+    let truth = off_calibration(&rig_of(&turned_twin), TURN_DEG, 1.0, DVec2::ZERO);
+    let behind = input(twins()[0].clone(), vec![leader, turned_twin.clone()]);
+    let (led, led_cost) = fitted(&behind, &truth, &quick());
+    let turned = at_most(rotation_off(&led, TURN_DEG), 3.0);
+    assert!(turned.passes() == Some(true), "{turned}: {:?}", led.fine);
+    assert_eq!(led.classes[0].members[0], turned_twin);
+    open_tz(&led);
+    // With no change of leader, on the leader's strips.
+    let stay = Knobs {
+        releads: 0,
+        ..quick()
+    };
+    let (stayed, _) = fitted(&behind, &truth, &stay);
+    let unled = at_most(rotation_off(&stayed, TURN_DEG), 3.0);
+    assert!(unled.passes() == Some(true), "{unled}: {:?}", stayed.fine);
+    assert!(stayed.cost.unwraps < led.cost.unwraps);
+    open_tz(&stayed);
+
+    // Control: the leader's Jacobian for the best group, with the
+    // readings kept: the translation's reading that such a fit tells
+    // from the base's, wrongly, would start the stages again with the
+    // best group leading.
+    let shared = Knobs {
+        lead_jacobian: true,
+        switches: 0,
+        ..quick()
+    };
+    let (wrong, _) = fitted(&behind, &truth, &shared);
+    let off = must_fail(
+        "the best group fitted on the leader's Jacobian",
+        at_most(rotation_off(&wrong, TURN_DEG), 3.0),
+    );
+    let wrong_tz = asked(&wrong, QuestionId::Tz);
+    assert!(wrong_tz.conditions[1], "{wrong_tz:?}");
+    eprintln!(
+        "a best group that doesn't lead: behind the other binding the planted turn comes back \
+         {bound} σ off at the worst, and behind a leader whose axes lie {frames_apart:.1}° from \
+         its own {turned} σ off ({} unwraps), {unled} σ off with no change of leader ({} \
+         unwraps); on the leader's Jacobian {off:.0} σ off; {led_cost}",
+        led.cost.unwraps, stayed.cost.unwraps
+    );
+}
+
 /// Bins at an alias past the search, and bins of another scene (valid,
 /// with information, at an NCC near 0), don't move the fit: the
 /// prediction's own validity, the NCC gate and the Huber loss hold them
@@ -1569,6 +1695,91 @@ fn another_reading(pair: PairOrder) -> V6Reading {
     reading
 }
 
+/// The stages run under the V3 or V6 reading that stage J tells from
+/// the base's, so that the class, the outcome and the refinement are
+/// those of the reading the report ranks first: the camera's V6 numbers
+/// read with d5 and d6 as a tangential pair, fitted from a base that
+/// reads d0 to d4 alone, in the open and far off. Q5 ranks the planted
+/// reading first and settles on it, the report's first reading row is
+/// it, the class is the planted geometry's with nothing to refine
+/// within 3σ, and Q6 settles.
+///
+/// Control: the stages kept to the base's reading (`Knobs::switches` at
+/// 0), where stage J names a class. There the fit takes the reading's
+/// error for a tilt and a centre, names no class, and leaves Q6 open
+/// beside a Q5 that names the other reading.
+#[test]
+fn the_classes_are_judged_under_the_reading_stage_j_tells() {
+    let _time = timed("the_classes_are_judged_under_the_reading_stage_j_tells");
+    let base = own();
+    let planted = Geometry {
+        v6: another_reading(PairOrder::D5D6),
+        ..base.clone()
+    };
+    let input = input(base.clone(), vec![base.clone()]);
+    let clip = Clip::of(rig_of(&planted), 5);
+    let opts = FitOptions {
+        ground: false,
+        ..options(Kind::Open)
+    };
+    let named = |report: &FitReport| report.judge.as_ref().unwrap().class.is_some();
+    let first_reading = |report: &FitReport| report.judge.as_ref().unwrap().readings[0].reading;
+    let q5_best = |report: &FitReport| asked(report, QuestionId::Q5).best;
+
+    let report = fit::fit_on(&input, &clip, &opts, &Knobs::default()).unwrap();
+    assert_eq!(q5_best(&report), Some(Answer::Reading(planted.v6)));
+    assert!(asked(&report, QuestionId::Q5).settled);
+    assert_eq!(first_reading(&report), Reading::V6(planted.v6));
+    assert!(named(&report), "{:?}", report.judge);
+    assert_eq!(report.classes[0].members, std::slice::from_ref(&planted));
+    assert_eq!(fit::judge::outcome(&report), Some(planted.clone()));
+    let refined = [
+        (ParamId::RotationX, 0.0),
+        (ParamId::RotationY, 0.0),
+        (ParamId::RotationZ, 0.0),
+        (ParamId::Scale, 1.0),
+        (ParamId::CentreX, 0.0),
+        (ParamId::CentreY, 0.0),
+    ]
+    .iter()
+    .map(|(id, planted)| sigmas_off(&report, *id, *planted))
+    .fold(0.0, f64::max);
+    let held = at_most(refined, 3.0);
+    assert!(held.passes() == Some(true), "{held}: {:?}", report.fine);
+    let q6 = asked(&report, QuestionId::Q6);
+    assert!(q6.settled, "{q6:?}");
+
+    // Control: the base's reading kept.
+    let kept = Knobs {
+        switches: 0,
+        ..Knobs::default()
+    };
+    let stale = fit::fit_on(&input, &clip, &opts, &kept).unwrap();
+    must_fail(
+        "a class named under a reading stage J tells another from",
+        named(&stale),
+    );
+    assert_eq!(first_reading(&stale), Reading::V6(base.v6));
+    assert_eq!(q5_best(&stale), Some(Answer::Reading(planted.v6)));
+    assert!(!asked(&stale, QuestionId::Q6).settled);
+    let taken = [ParamId::RotationX, ParamId::RotationY, ParamId::CentreX]
+        .map(|id| param(&stale, id).value);
+    eprintln!(
+        "the reading stage J tells: planted with d5 and d6 as a tangential pair under a base of \
+         d0 to d4 alone, Q5 leaves {:.3} px against {:.3} px and the class {:.3} px, the \
+         refinement {refined:.2} σ from none; kept to the base's reading the class leaves {:.2} px \
+         and the fit takes tilts of {:.3}° and {:.3}° and {:.2} px of centre; {}",
+        asked(&report, QuestionId::Q5).best_px,
+        asked(&report, QuestionId::Q5).runner_up_px,
+        q6.best_px,
+        asked(&stale, QuestionId::Q6).best_px,
+        taken[0],
+        taken[1],
+        taken[2],
+        cost(&report, &clip)
+    );
+}
+
 /// A fit of the camera read roll first, in the open and far off, whose
 /// candidates are that reading, its twin and a neighbour 0.3° off in
 /// roll, with every V6 reading tried and the up-and-down rule asked,
@@ -1605,10 +1816,15 @@ fn judged() -> &'static FitReport {
 /// about Z, are one class of two members, the fit's class, and Q6
 /// settles on it against the neighbour 0.3° off in roll; with lens 1
 /// 0.5° from every prediction the fit names no class, its outcome is
-/// the measured rotation with `Status::Fitted`, and Q6 stays open.
+/// the measured rotation with `Status::Fitted`, and Q6 stays open. So
+/// it does with lens 1 tilted 0.12° from the planted reading, where the
+/// planted class's residual passes the rule's three conditions and
+/// stage J still names no class: Q6 settles on the class stage J names,
+/// or on none.
 ///
-/// Control: a tolerance of 1° in place of 0.05°, under which the 0.5°
-/// rotation is taken into a class.
+/// Controls: a tolerance of 1° in place of 0.05°, under which the 0.5°
+/// rotation is taken into a class; and the rule's conditions alone on
+/// the 0.12° tilt, which would settle Q6.
 #[test]
 fn stage_j_classes_twins_and_falls_back_to_fitted() {
     let _time = timed("stage_j_classes_twins_and_falls_back_to_fitted");
@@ -1663,6 +1879,26 @@ fn stage_j_classes_twins_and_falls_back_to_fitted() {
     assert_eq!(outcome.status, Status::Fitted);
     assert!(matches!(outcome.extrinsics, Extrinsics::Fitted { .. }));
     assert!(!asked(&fitted, QuestionId::Q6).settled);
+
+    // Lens 1 tilted 0.12° from the planted reading: past the class's
+    // tolerance, and inside what condition 1 allows a take in the open.
+    // The rule's three conditions hold for the planted class, stage J
+    // names none, and Q6 stays open.
+    let tilted = Clip::of(lens_1_turned(&rig, DVec3::X, 0.12), 5);
+    let between = fit::fit_on(&input, &tilted, &opts, &quick()).unwrap();
+    assert!(in_no_class(&between), "{:?}", between.judge);
+    assert_eq!(
+        fit::judge::outcome(&between).unwrap().status,
+        Status::Fitted
+    );
+    let open = asked(&between, QuestionId::Q6);
+    assert_eq!(open.best, Some(Answer::Class(0)), "{open:?}");
+    assert!(!open.settled, "{open:?}");
+    // Control: the rule's conditions alone, which hold.
+    must_fail(
+        "the rule's three conditions alone leaving Q6 open where stage J names no class",
+        !open.conditions.iter().all(|held| *held),
+    );
 
     // Control: a tolerance of 1°.
     let loose = Knobs {
@@ -1947,7 +2183,9 @@ fn condition_1_takes_the_clips_parallax_allowance() {
 /// noise at σ's floor. Planted as the camera centre, that reading is
 /// first, the stored one's residual is above it by more than condition
 /// 2's margin, and the question settles; the sectors' median q under it
-/// is within 10 % of 1/1.5. Planted as stored, as stored is first.
+/// is within 10 % of 1/1.5; and the stages have run again under it, so
+/// the report's outcome is the planted geometry. Planted as stored, as
+/// stored is first.
 ///
 /// Controls: the same truth infinitely far, with the two told apart by
 /// condition 2; and the stored translation negated, taken for a
@@ -1983,6 +2221,11 @@ fn stage_j_ranks_the_translation_readings() {
     assert!(tz.conditions[1] && tz.settled, "{tz:?}");
     let median = median_q(&report);
     assert!((median * NEAR_M - 1.0).abs() <= 0.1, "{median}");
+    // The stages ran again under the reading stage J told from the
+    // base's: the class is the planted geometry's, camera centre and
+    // all.
+    assert_eq!(report.judge.as_ref().unwrap().class, Some(0));
+    assert_eq!(fit::judge::outcome(&report), Some(centre.clone()));
 
     let stored_clip = near(&stored);
     let report_stored = fit::fit_on(&input, &stored_clip, &opts, &quick()).unwrap();

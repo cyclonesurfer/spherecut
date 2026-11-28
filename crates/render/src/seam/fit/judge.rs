@@ -4,11 +4,15 @@
 //! 8.6's questions asked of them under the decisiveness rule.
 
 use glam::{DQuat, DVec2, DVec3};
-use spherecut_sphere::rig::{Calibration, CanvasMap, Extrinsics, Geometry, Rig, Status};
+use spherecut_sphere::fisheye::V6Reading;
+use spherecut_sphere::rig::{
+    Calibration, CanvasMap, Extrinsics, Generation, Geometry, Rig, Status, TranslationConv,
+};
 
 use super::fine::{Meter, median};
 use super::{
-    Answer, Depths, FitReport, FitTest, Gross, Kind, PX_PER_DEG, Question, QuestionId, SECTORS,
+    Answer, Depths, FitReport, FitTest, Gross, Kind, PX_PER_DEG, Question, QuestionId, Reading,
+    SECTORS,
 };
 use crate::seam::StripSpec;
 use crate::seam::predict::{predict, sector_of, shows_at};
@@ -335,6 +339,85 @@ fn rules_itself(id: QuestionId) -> bool {
     }
 }
 
+/// The readings a report's classes were judged under: those of its
+/// first class's first member, which every member shares. `None` for a
+/// report without classes.
+fn judged_under(report: &FitReport) -> Option<&Geometry> {
+    report.classes.first()?.members.first()
+}
+
+/// The V6 reading, the generation and the translation's reading that
+/// stage J tells from the ones `report`'s classes were judged under:
+/// for each of Q5, V3 against V6 and the translation's question, the
+/// answer it ranks first where that isn't the classes' own and the
+/// classes' own lies at condition 2's [`margin`] from it or past it.
+/// An answer that merely ranks first among answers the clip can't tell
+/// apart is no reason to judge the classes again.
+///
+/// `None` where the classes stand under their own readings. Under V3
+/// no V6 reading is read, and Q5 tells none.
+pub(super) fn told(report: &FitReport) -> Option<(V6Reading, Generation, TranslationConv)> {
+    let own = judged_under(report)?;
+    let sectors = matches!(report.kind, Kind::Wall | Kind::Turn);
+    // The residual of the classes' own answer, as the question read it.
+    let own_px = |q: &Question, answer: Answer| {
+        if q.runner_up == Some(answer) {
+            return q.runner_up_px;
+        }
+        let rows = report.judge.as_ref().map(|judge| &judge.readings[..]);
+        let row = rows.unwrap_or_default().iter().find(|row| match answer {
+            Answer::Reading(v6) => row.reading == Reading::V6(v6),
+            _ => false,
+        });
+        row.map_or(f64::NAN, |row| {
+            if sectors {
+                row.along_px
+            } else {
+                row.residual_px
+            }
+        })
+    };
+    let tells = |id: QuestionId, answer: Answer| {
+        let q = report.question(id)?;
+        let best = q.best.filter(|best| *best != answer)?;
+        (or_last(own_px(q, answer)) >= margin(q.best_px, q.sigma_px)).then_some(best)
+    };
+    let mut to = (own.v6, own.generation, own.tz);
+    if own.generation == Generation::V6
+        && let Some(Answer::Reading(v6)) = tells(QuestionId::Q5, Answer::Reading(own.v6))
+    {
+        to.0 = v6;
+    }
+    if let Some(Answer::Generation(generation)) =
+        tells(QuestionId::V3V6, Answer::Generation(own.generation))
+    {
+        to.1 = generation;
+    }
+    if let Some(Answer::Tz(tz)) = tells(QuestionId::Tz, Answer::Tz(own.tz)) {
+        to.2 = tz;
+    }
+    (to != (own.v6, own.generation, own.tz)).then_some(to)
+}
+
+/// What Q6's own row asks beside the decisiveness rule (8.6), on a
+/// report's parts: stage G's [`halving`] test; that stage J names the
+/// class Q6 ranks first, since a rotation no candidate predicts is
+/// `Extrinsics::Fitted` and never a settled class (8.4); and that the
+/// classes were judged under the readings stage J ranks first, or ones
+/// it can't tell from them ([`told`]).
+pub(super) fn class_stands(report: &FitReport) -> bool {
+    let named = report
+        .judge
+        .as_ref()
+        .and_then(|judge| judge.class)
+        .map(Answer::Class);
+    let first = report.question(QuestionId::Q6).and_then(|q| q.best);
+    report.gross.as_ref().is_some_and(halving)
+        && named.is_some()
+        && named == first
+        && told(report).is_none()
+}
+
 /// The decisiveness rule's conditions 1 to 3 applied again to a
 /// finished report's own numbers, with `test`'s `settle` and
 /// `allowance_deg`: each question's `conditions`, `allowance_deg` and
@@ -342,13 +425,14 @@ fn rules_itself(id: QuestionId) -> bool {
 /// stage runs and nothing is unwrapped, so the settle and allowance
 /// controls cost nothing.
 ///
-/// Q6 keeps its halving test, from the report's own ranking. A
-/// question with a rule of its own ([`rules_itself`]), whether or not
-/// it names an answer, keeps what its rule found, but under `settle`,
-/// and takes no allowance.
+/// Q6 keeps what its own row asks beside the rule ([`class_stands`]),
+/// from the report's own parts. A question with a rule of its own
+/// ([`rules_itself`]), whether or not it names an answer, keeps what
+/// its rule found, but under `settle`, and takes no allowance.
 #[doc(hidden)]
 pub fn rejudge(report: &FitReport, test: &FitTest) -> FitReport {
     let mut out = report.clone();
+    let class_stands = class_stands(report);
     for q in &mut out.questions {
         if rules_itself(q.id) {
             q.settled = test.settle.unwrap_or(q.settled);
@@ -363,7 +447,7 @@ pub fn rejudge(report: &FitReport, test: &FitTest) -> FitReport {
             q.sets,
             q.allowance_deg,
         );
-        let also = q.id != QuestionId::Q6 || report.gross.as_ref().is_some_and(halving);
+        let also = q.id != QuestionId::Q6 || class_stands;
         q.settled = settled(q.conditions, test) && (also || test.settle == Some(true));
     }
     out
