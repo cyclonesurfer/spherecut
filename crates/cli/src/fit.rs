@@ -28,7 +28,7 @@ use clap::Parser as _;
 use serde::{Deserialize, Serialize};
 use spherecut_agent::contract::Warning;
 use spherecut_agent::still::{self, Decoder, Options, PairOptions, Probed, Still, StillPair, Stop};
-use spherecut_camera::insta360::known::Known;
+use spherecut_camera::insta360::known::{self, Known};
 use spherecut_camera::insta360::limits::MAX_METADATA;
 use spherecut_camera::insta360::{
     Nv12Image, Stitching, parse_metadata, read_record, read_trailer, thumbnail,
@@ -268,11 +268,22 @@ fn asked(args: &Args) -> Result<Option<FitOptions>, FitCliError> {
 /// track of calibration block 0; fits ([`fit::fit`]) with the level
 /// from the horizon and the quarter turn from the rule; fills the
 /// report's `cover` on `--kind cover` and its registration of the
-/// camera's thumbnail (record 2) where the file has one; and gives the
-/// report to 8.6's rules ([`fit::verdict()`]) with `--second`'s report.
+/// camera's thumbnail (record 2) where the file has one, a thumbnail
+/// that can't be registered counting as one that agrees with nothing
+/// ([`Registration::NONE`]) and warned of, never ending the run; and
+/// gives the report to 8.6's rules ([`fit::verdict()`]) with
+/// `--second`'s report.
 /// Clips of kind wall and turn are stand-ins for takes 14 and 15, so
 /// what they settle is provisional; the entry's evidence names the
 /// report written (`--json`).
+///
+/// `--known-row` prints [`known_row`] of the entry, under the model the
+/// file names in field 2 of its metadata (record 1). It is refused,
+/// before any frame is read, on a file that names no model and on one
+/// whose model the table has no row of its own for: such a file is
+/// fitted on the X5's row, and a row printed from that would carry the
+/// X5's name, its firmware and its LRV's halves with another camera's
+/// field 2.
 pub fn run(args: &Args, out: &mut dyn Write) -> Result<RunOutput, FitCliError> {
     run_on(args, out, &TURN_SPEC)
 }
@@ -310,6 +321,11 @@ pub fn run_on(
         clip.print_warnings(out).map_err(printed)?;
         return Ok(RunOutput::Turns(turns));
     };
+    if args.known_row {
+        // Before the fit, which takes minutes: its row couldn't be
+        // printed.
+        clip.own_row()?;
+    }
     let second = match &args.second {
         Some(path) => Some(read_json(path)?.report),
         None => None,
@@ -334,9 +350,10 @@ pub fn run_on(
         .as_ref()
         .and_then(|gross| gross.ranking.first())
         .map(|ranked| ranked.geometry.clone());
+    let mut unregistered = None;
     if let (Some(row), Some(mut geometry)) = (report.upright.as_mut(), best) {
         geometry.upright = row.choice.unwrap_or(geometry.upright);
-        row.registration = clip.registration(&geometry)?;
+        (row.registration, unregistered) = clip.registered(&geometry);
     }
     let rules = Rules {
         provisional: matches!(opts.kind, Kind::Wall | Kind::Turn),
@@ -349,6 +366,14 @@ pub fn run_on(
     };
     let entry = fit::verdict(&report, second.as_ref(), &rules);
     print(out, &report, &entry).map_err(printed)?;
+    if let Some(why) = &unregistered {
+        writeln!(
+            out,
+            "warning: the camera's thumbnail (record 2) couldn't be registered, which counts as \
+             no agreement: {why}"
+        )
+        .map_err(printed)?;
+    }
     clip.print_warnings(out).map_err(printed)?;
     let written = Written { report, entry };
     if let Some(path) = &args.json {
@@ -511,9 +536,24 @@ pub fn registration(insv: &Path, geometry: &Geometry) -> Result<Option<Registrat
     Clip::open(insv)?.registration(geometry)
 }
 
+/// [`registration`] as a run takes it, which has its fit in hand by
+/// then and doesn't lose it to a check from outside: a record 2 that
+/// can't be read as a thumbnail, or a frame 0 that can't be stitched
+/// against it, is [`Registration::NONE`], which agrees with nothing,
+/// beside the reason. `None` stays what a file without a record 2
+/// gives, and only that: 8.6's rules settle up and down on the horizon
+/// alone where they find `None`.
+#[doc(hidden)]
+pub fn registered(
+    insv: &Path,
+    geometry: &Geometry,
+) -> Result<(Option<Registration>, Option<String>), FitCliError> {
+    Ok(Clip::open(insv)?.registered(geometry))
+}
+
 /// Field 2 of `insv`'s metadata (record 1): the model as the file
 /// names it, which `--known-row`'s row holds. Empty where the file
-/// names none.
+/// names none, and `--known-row` is then refused.
 #[doc(hidden)]
 pub fn field_2(insv: &Path) -> Result<String, FitCliError> {
     Ok(Clip::open(insv)?.field_2)
@@ -737,6 +777,10 @@ pub fn print(out: &mut dyn Write, report: &FitReport, entry: &Entry) -> std::io:
             )?;
         }
         match &upright.registration {
+            Some(found) if found.angle_deg.is_nan() => writeln!(
+                out,
+                "  the camera's thumbnail: not registered, which is no agreement"
+            )?,
             Some(found) => writeln!(
                 out,
                 "  the camera's thumbnail: {:.3}° from our stitch ({:.3?}°), NCC {:.3}: {}",
@@ -934,6 +978,28 @@ impl Clip {
 
     fn failed(&self, e: still::Failure) -> FitCliError {
         self.refused(e.message)
+    }
+
+    /// Refuses `--known-row` on a file whose row can't be written: one
+    /// that names no model, or one whose model the table has no row of
+    /// its own for.
+    fn own_row(&self) -> Result<(), FitCliError> {
+        if self.field_2.is_empty() {
+            return Err(self.refused(
+                "--known-row writes the row of the camera a file names in field 2 of its \
+                 metadata (record 1), and this file names no model",
+            ));
+        }
+        if !has_row(&self.field_2) {
+            return Err(self.refused(format!(
+                "--known-row rewrites a row the table of cameras has, and it has none for \
+                 `{}`, this file's model: the file is fitted on the {}'s row, whose name, \
+                 firmware and LRV halves aren't this camera's. Add a row for the model to \
+                 crates/camera/src/insta360/known.rs first, then fit again",
+                self.field_2, self.stitching.known.model
+            )));
+        }
+        Ok(())
     }
 
     /// The warnings the decoders gave, each once.
@@ -1207,6 +1273,15 @@ impl Clip {
         Ok(outside::cover(&lumas))
     }
 
+    /// [`Clip::registration`] for a run: its failure as a registration
+    /// that agrees with nothing, and the reason.
+    fn registered(&mut self, geometry: &Geometry) -> (Option<Registration>, Option<String>) {
+        match self.registration(geometry) {
+            Ok(found) => (found, None),
+            Err(e) => (Some(Registration::NONE), Some(e.to_string())),
+        }
+    }
+
     fn registration(&mut self, geometry: &Geometry) -> Result<Option<Registration>, FitCliError> {
         let Some(bytes) = record(&self.path, 2, MAX_THUMBNAIL)? else {
             return Ok(None);
@@ -1230,6 +1305,14 @@ impl Clip {
         .map_err(FitError::from)?;
         Ok(Some(outside::register(&ours, &theirs)))
     }
+}
+
+/// Whether camera's table has a row of its own for the model `field_2`
+/// names. A model with no row gets another's, worded as such
+/// (`known::lookup`), and so does the empty name, which no camera has:
+/// a model the table answers as it answers that one has no row.
+fn has_row(field_2: &str) -> bool {
+    known::lookup(field_2, "") != known::lookup("", "")
 }
 
 /// Record `id` of `insv`'s trailer, up to `max` bytes of it; `None`
@@ -1328,9 +1411,18 @@ impl OffsetPlan {
 }
 
 /// What the lens offset's check found, and what it cost.
+///
+/// Its lens 0 and lens 1 are the calibration's blocks 0 and 1, as
+/// [`offset`] numbers them, and not the file's tracks: `block_tracks`
+/// says which track each reads.
 #[doc(hidden)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct LensOffset {
+    /// The track each calibration block reads under the table's
+    /// geometry for the file, block 0's first: `[1, 0]` under a
+    /// reversed binding, where the lens 1 that the sweep shifts and the
+    /// slope calls late is track 0.
+    pub block_tracks: [usize; 2],
     /// Lens 0's turn at each frame scanned.
     pub turns: Vec<(u32, Turn)>,
     /// The windows read.
@@ -1355,8 +1447,10 @@ pub struct LensOffset {
     pub unwrapped: usize,
 }
 
-/// The lens offset of `insv` from its pixels (4.3): lens 0's turn at
-/// every `stride`th frame; the windows in which it turns
+/// The lens offset of `insv` from its pixels (4.3), lens 0 and lens 1
+/// being calibration blocks 0 and 1 ([`LensOffset::block_tracks`] names
+/// their tracks): lens 0's turn at every `stride`th frame; the windows
+/// in which it turns
 /// ([`offset::windows`]); each window's seam rms with lens 1 shifted by
 /// k = −2 to 3 frames, from each frame's strips unwrapped once; the
 /// sweep over k = −2 to 2 and, as its control, over the same rows read
@@ -1386,6 +1480,7 @@ impl Clip {
         let mut lenses = [self.track(0)?, self.track(1)?];
         let sides = [0, 1].map(|t| lenses[t].info().size.0);
         let (rig, twin) = self.rig_and_twin(&base, sides[block0])?;
+        let block_tracks = [rig.lenses[0].track, rig.lenses[1].track];
         let count = lenses[block0]
             .info()
             .frame_count
@@ -1478,6 +1573,7 @@ impl Clip {
             sweep: offset::sweep(&at(0)),
             late: offset::sweep(&at(1)),
             slope: offset::regress_turns(&frames),
+            block_tracks,
             turns,
             windows,
             rows,

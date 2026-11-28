@@ -36,11 +36,12 @@ use spherecut_render::reference::{LensPair, RigOptions, render_rig_of};
 use spherecut_render::seam::fit::offset::{seam_rms, seam_square};
 use spherecut_render::seam::fit::rest::AT_REST_DEG;
 use spherecut_render::seam::fit::{
-    self as engine, Candidates, Class, Entry, Fine, Fired, FitReport, FramePair, Gain, Gross,
-    Horizon, Judge, Kind, Outcome, Param, ParamId, QuestionId, Ranked, Reading, ReadingRow,
+    self as engine, Candidates, Class, Entry, Fine, Fired, FitReport, FramePair, FrameRow, Gain,
+    Gross, Horizon, Judge, Kind, Outcome, Param, ParamId, QuestionId, Ranked, Reading, ReadingRow,
     Refinement, Registration, UprightRow, UprightTurn,
 };
 use spherecut_render::seam::predict::SceneDepth;
+use spherecut_render::seam::shifts::TERMS;
 use spherecut_render::seam::{StripSpec, strips_of};
 use spherecut_sphere::fisheye::{PairOrder, Prism, PrismAt, PrismOrder, Tangential, V6Reading};
 use spherecut_sphere::rig::{
@@ -49,7 +50,7 @@ use spherecut_sphere::rig::{
 };
 use spherecut_synth::Pattern;
 use spherecut_synth::code::{CornerCode, Luma, Samples, read_corner_code};
-use spherecut_synth::insv::{InsvSpec, Records, Thumbnail, append_trailer, write_insv};
+use spherecut_synth::insv::{Field, InsvSpec, Records, Thumbnail, append_trailer, write_insv};
 use spherecut_synth::lens::{Motion, TruthBinding, Turn, compose, x5_like, x5_like_planted};
 use spherecut_testkit::control::{at_most, must_fail};
 use spherecut_testkit::fnv64;
@@ -595,6 +596,18 @@ fn rig_fit_decodes_the_frames_it_names() {
         began.elapsed().as_secs_f64()
     );
     assert_eq!(found.turns.len(), TURNING_FRAMES as usize - 1);
+    // Its lens 0 and lens 1 are calibration blocks, and the X5's row
+    // binds them reversed: the lens 1 it shifts is track 0.
+    assert_eq!(
+        found.block_tracks,
+        [rig.lenses[0].track, rig.lenses[1].track]
+    );
+    let tracks_named = |tracks: [usize; 2]| match tracks == found.block_tracks {
+        true => Ok(()),
+        false => Err(format!("block 0 reads track {}", found.block_tracks[0])),
+    };
+    tracks_named([1, 0]).unwrap();
+    must_fail("lens 1 named as track 1", tracks_named([0, 1]));
     assert_eq!(found.windows, [2..4, 4..6]);
     assert_eq!(found.unwrapped, 2 * 7);
     assert!(found.sweep.zero_wins(), "{:?}", found.sweep);
@@ -812,6 +825,32 @@ fn report_and_entry(base: &Geometry) -> Written {
         wall_m: 1.5,
         clutter_m: Some([3.0, 5.0]),
     });
+    report.frames = vec![
+        FrameRow {
+            index: 0,
+            turn_deg: 0.004,
+            turn_se_deg: 0.002,
+            at_rest: true,
+            set: Some(0),
+            valid_bins: 41,
+            informed_bins: 12,
+            median_ncc: 0.93,
+            term_se_deg: [0.01; TERMS],
+        },
+        // A frame with no valid bin and no next: no turn, no NCC to
+        // take a median of, and no term determined.
+        FrameRow {
+            index: 30,
+            turn_deg: f64::NAN,
+            turn_se_deg: f64::NAN,
+            at_rest: false,
+            set: None,
+            valid_bins: 0,
+            informed_bins: 0,
+            median_ncc: f64::NAN,
+            term_se_deg: [f64::NAN; TERMS],
+        },
+    ];
     report.gross = Some(Gross {
         space: 4608,
         dropped: 2304,
@@ -988,6 +1027,37 @@ fn rig_fit_writes_its_report_and_the_known_row() {
     let back = fit::read_json(&path).unwrap();
     assert_eq!(serde_json::to_value(&back).unwrap(), value);
     assert_eq!(back.entry, written.entry);
+    // The frame with no valid bin among them: its NaN terms are written
+    // as null and read back as NaN, beside a frame that reads back as
+    // it was.
+    let empty = &value["report"]["frames"][1];
+    assert_eq!(empty["valid_bins"], json!(0));
+    assert_eq!(empty["median_ncc"], Value::Null);
+    assert_eq!(empty["term_se_deg"], Value::Array(vec![Value::Null; TERMS]));
+    assert_eq!(back.report.frames.len(), 2);
+    assert_eq!(back.report.frames[0], written.report.frames[0]);
+    let read = &back.report.frames[1];
+    assert_eq!((read.index, read.valid_bins, read.set), (30, 0, None));
+    assert!(
+        read.median_ncc.is_nan()
+            && read.turn_deg.is_nan()
+            && read.term_se_deg.iter().all(|se| se.is_nan()),
+        "{read:?}"
+    );
+    // A number the report holds plainly isn't one that may be NaN: its
+    // null doesn't read back, which is what the guarded fields are
+    // guarded against.
+    let mut unguarded = written.clone();
+    unguarded.report.cost.wall_s = f64::NAN;
+    let nan_path = folder("json").join("nan.json");
+    fit::write_json(&nan_path, &unguarded).unwrap();
+    let nan_value: Value = serde_json::from_slice(&std::fs::read(&nan_path).unwrap()).unwrap();
+    assert_eq!(nan_value["report"]["cost"]["wall_s"], Value::Null);
+    let unread = must_fail(
+        "a plain number written as NaN, read back",
+        fit::read_json(&nan_path),
+    );
+    assert!(matches!(unread, FitCliError::Json { .. }), "{unread:?}");
     // A file of another shape or another version isn't read.
     let rewrite = |change: &dyn Fn(&mut Value)| {
         let mut changed = value.clone();
@@ -997,6 +1067,26 @@ fn rig_fit_writes_its_report_and_the_known_row() {
         fit::read_json(&path)
     };
     rewrite(&|_| {}).unwrap();
+    for (name, change) in [
+        (
+            "a report with an unknown field, read back",
+            (&|v: &mut Value| v["report"]["seams"] = json!(2)) as &dyn Fn(&mut Value),
+        ),
+        (
+            "a frame's row with an unknown field, read back",
+            &|v: &mut Value| v["report"]["frames"][1]["seams"] = json!(2),
+        ),
+        (
+            "an entry with an unknown field, read back",
+            &|v: &mut Value| v["entry"]["seams"] = json!(2),
+        ),
+    ] {
+        let unknown = must_fail(name, rewrite(change));
+        assert!(
+            unknown.to_string().contains("unknown field `seams`"),
+            "{name}: {unknown}"
+        );
+    }
     let no_entry = must_fail(
         "a report alone, read as --json's file",
         rewrite(&|v| *v = v["report"].clone()),
@@ -1024,7 +1114,7 @@ fn rig_fit_writes_its_report_and_the_known_row() {
         }
     };
     for needle in [
-        "\"wall\" on 0 frames",
+        "\"wall\" on 2 frames, 1 at rest",
         "stated depths: {\"wall_m\":1.5,\"clutter_m\":[3.0,5.0]}",
         "stage G: 4608 candidates, 2304 dropped, 2304 scored on frames [0, 150]; best NCC 0.9321",
         "  1. NCC 0.9321",
@@ -1055,6 +1145,24 @@ fn rig_fit_writes_its_report_and_the_known_row() {
         prints(&bare, "undetermined directions"),
     );
     prints(&bare, "rules fired: 0").unwrap();
+    // A record 2 that couldn't be registered is printed as that, and
+    // reads back from the file as the registration that agrees with
+    // nothing, never as a file without a record 2.
+    let mut unregistered = written.clone();
+    unregistered.report.upright.as_mut().unwrap().registration = Some(Registration::NONE);
+    prints(&unregistered, "the camera's thumbnail: not registered").unwrap();
+    must_fail(
+        "a thumbnail that registered, printed as not registered",
+        prints(&written, "not registered"),
+    );
+    let unregistered_path = folder("json").join("unregistered.json");
+    fit::write_json(&unregistered_path, &unregistered).unwrap();
+    let read = fit::read_json(&unregistered_path).unwrap();
+    let read = read.report.upright.unwrap().registration;
+    assert!(
+        matches!(read, Some(found) if found.angle_deg.is_nan() && !found.agrees()),
+        "{read:?}"
+    );
 
     // --known-row: the table's own entry comes back as the table's own
     // row, token for token, with the file's field 2.
@@ -1077,11 +1185,11 @@ fn rig_fit_writes_its_report_and_the_known_row() {
     );
     is_the_tables(&own).unwrap();
     must_fail(
-        "the row of an entry that isn't stitchable, the table's own",
+        "the row of an entry stitchable where the table's isn't, the table's own",
         is_the_tables(&fit::known_row(
             &field_2,
             &known,
-            &entry_of(&known.geometry, false),
+            &entry_of(&known.geometry, !known.stitchable),
         )),
     );
     must_fail(
@@ -1089,7 +1197,7 @@ fn rig_fit_writes_its_report_and_the_known_row() {
         is_the_tables(&fit::known_row(
             "Insta360 X9",
             &known,
-            &entry_of(&known.geometry, true),
+            &entry_of(&known.geometry, known.stitchable),
         )),
     );
     // Any other entry's row names every field, with the entry's values.
@@ -1152,10 +1260,72 @@ fn rig_fit_writes_its_report_and_the_known_row() {
                 Sign::Plus], roll_offset: QuarterTurn::Plus90 }),";
     assert!(stored.lines().any(|l| l == conv), "{stored}");
 
+    // A run prints the row only of a camera the table has a row of its
+    // own for, under the model the file names in field 2 of record 1. A
+    // file that names none, or one the table doesn't list, was fitted on
+    // the X5's row, whose name and firmware aren't its camera's: its
+    // run is refused, and before a frame is read, which frame 30 of
+    // these 30-frame files would fail.
+    let renamed = |into: &str, model: Option<&str>| {
+        let mut records = InsvSpec::small().records;
+        match model {
+            Some(model) => {
+                let named = records.metadata.iter_mut().find(|f| f.number == 2);
+                *named.unwrap() = Field::string(2, model);
+            }
+            None => records.metadata.retain(|f| f.number != 2),
+        }
+        let path = folder(into).join("VID_20250101_120000_00_004.insv");
+        append_trailer(&small().1, &path, &records, None).unwrap();
+        path
+    };
+    let nameless = renamed("nameless", None);
+    let unlisted = renamed("unlisted", Some("Insta360 X9"));
+    assert_eq!(fit::field_2(&nameless).unwrap(), "");
+    assert_eq!(fit::field_2(&unlisted).unwrap(), "Insta360 X9");
+    let row_refused = |file: &Path, says: &str| {
+        let file = file.to_str().unwrap();
+        let line = [file, "--frames", "30", "--kind", "wall", "--known-row"];
+        match run(&line).0 {
+            Err(FitCliError::File { message, .. })
+                if message.contains("--known-row") && message.contains(says) =>
+            {
+                Ok(())
+            }
+            other => Err(format!("{other:?}")),
+        }
+    };
+    row_refused(&nameless, "names no model").unwrap();
+    row_refused(&unlisted, "`Insta360 X9`").unwrap();
+    // The controls: the X5's own file gets as far as its frames, and so
+    // does a file of no listed model that isn't asked for a row.
+    let frames_read = must_fail(
+        "the X5's own file, its row refused",
+        row_refused(small_file(), ""),
+    );
+    assert!(frames_read.contains("frame 30"), "{frames_read}");
+    let unlisted_line = [
+        unlisted.to_str().unwrap(),
+        "--frames",
+        "30",
+        "--kind",
+        "wall",
+    ];
+    let (no_row_asked, _) = run(&unlisted_line);
+    assert!(
+        matches!(&no_row_asked, Err(FitCliError::File { message, .. })
+            if message.contains("frame 30") && !message.contains("--known-row")),
+        "{no_row_asked:?}"
+    );
+
     // The thumbnail: the small file has none; one made of our own
     // stitch of frame 0, shifted a column (0.5625° about the vertical),
     // registers there, which is within the degree that agrees.
     assert_eq!(fit::registration(small_file(), &input.base).unwrap(), None);
+    assert_eq!(
+        fit::registered(small_file(), &input.base).unwrap(),
+        (None, None)
+    );
     let frames = fit::decode(small_file(), &[0], None).unwrap();
     let both = [frames[0].lenses[0].as_ref(), frames[0].lenses[1].as_ref()];
     let ours = render_rig_of(
@@ -1172,7 +1342,10 @@ fn rig_fit_writes_its_report_and_the_known_row() {
         records.thumbnail = Some(thumbnail_of(&ours, columns));
         let path = folder("thumbnail").join("VID_20250101_120000_00_002.insv");
         append_trailer(&small().1, &path, &records, None).unwrap();
-        fit::registration(&path, &input.base).unwrap().unwrap()
+        // As a run registers it.
+        let (found, why) = fit::registered(&path, &input.base).unwrap();
+        assert_eq!(why, None);
+        found.unwrap()
     };
     let began = Instant::now();
     let near = with_thumbnail(1);
@@ -1192,6 +1365,39 @@ fn rig_fit_writes_its_report_and_the_known_row() {
         at_most(near.angle_deg, 0.2),
     );
     assert!(by >= 0.3, "{by}");
+    // A record 2 that is no thumbnail (its planes aren't its header's
+    // size): read strictly it is refused, and a run, which has its fit
+    // in hand by then, records it as the registration that agrees with
+    // nothing and says why, never as a file with no record 2.
+    let mut records = InsvSpec::small().records;
+    records.thumbnail = Some(Thumbnail {
+        width: 640,
+        height: 320,
+        y: vec![128; 100],
+        uv: Vec::new(),
+    });
+    let damaged = folder("damaged-thumbnail").join("VID_20250101_120000_00_005.insv");
+    append_trailer(&small().1, &damaged, &records, None).unwrap();
+    let strict = fit::registration(&damaged, &input.base);
+    assert!(
+        matches!(&strict, Err(FitCliError::File { message, .. }) if message.contains("record 2")),
+        "{strict:?}"
+    );
+    let unregistered = |found: &(Option<Registration>, Option<String>)| match found {
+        (Some(registration), Some(why))
+            if registration.angle_deg.is_nan()
+                && !registration.agrees()
+                && why.contains("record 2") =>
+        {
+            Ok(())
+        }
+        other => Err(format!("{other:?}")),
+    };
+    unregistered(&fit::registered(&damaged, &input.base).unwrap()).unwrap();
+    must_fail(
+        "a thumbnail a column off, recorded as not registered",
+        unregistered(&(Some(near), None)),
+    );
 
     // The cover's lumas: each track's mean code over the largest, over
     // the frames in 0 to 2 s, and none at 3 to 10 s in a second's clip.
