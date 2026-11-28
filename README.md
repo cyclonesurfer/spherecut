@@ -385,7 +385,9 @@ spherecut frame VID_20261022_165829_00_008.insv -o out.png --lens 1 --size 1024x
   GPU, can't be given with `--reference` (exit 2).
   `--geometry binding=reversed,canvas=b,...` changes the table's
   geometry key by key (binding, canvas, turn, tz, upright,
-  generation), `--stitch-distance 1.5m` (or `inf`; 2 m by default) sets
+  generation; `file=fit.json` takes a whole geometry from a file, as
+  `rig-fit --json` writes it), `--stitch-distance 1.5m` (or `inf`; 2 m
+  by default) sets
   where the lenses meet, and `--seam weights|difference` shows where
   each lens counts and how far they disagree. `--lens 0|1` shows one
   lens's picture as it was coded, on the GPU too, with no calibration
@@ -662,6 +664,8 @@ cargo xtask gen-media    # synthetic test clips into test-media/ (--quick skips 
 cargo xtask hw-test      # Tier 2 run on real hardware; report in hw-reports/
 cargo xtask hw-test --list   # the Tier 2 tests it would run
 cargo xtask compat PREFIX... [--test PREFIX] [--clean]   # clippy and a link against other FFmpeg builds, Tier 1 against one
+cargo xtask props [--base REV | --crates A,B] [--list]   # the property tests of the touched crates and their dependents at 100,000 cases
+cargo xtask fit-matrix [--dev] [--only NAME]   # the fit's planted-truth matrix (release; --dev for the dev profile), its report printed and written
 ```
 
 `cargo xtask compat` takes FFmpeg install prefixes, such as those
