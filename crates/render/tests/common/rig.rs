@@ -9,10 +9,10 @@
 //! `testkit::pats`, the boundary ([`calibration`], [`geometry`],
 //! [`quarter_turn`], [`euler_conv`], [`v6_reading`] and [`lens_model`]),
 //! [`sphere_rig`], `Rig::build` through it, and [`negated_t`], the stored
-//! translation's sign flipped in a model's rig, for controls (F021). They were a copy of those
-//! in synth's `tests/lens_against_sphere.rs`, which holds `Rig::build` to
-//! synth's `compose` through the same crate now. [`rig_of_truth`] and
-//! [`lens_frame`] are render's own.
+//! translation's sign flipped in a model's rig, for controls (F021). They
+//! were a copy of those in synth's `tests/lens_against_sphere.rs`, which
+//! holds `Rig::build` to synth's `compose` through the same crate now.
+//! [`rig_of_truth`] and [`lens_frame`] are render's own.
 //!
 //! `Tune::default()`'s stitch distance is q = 0.5 m⁻¹ (2 m). A test whose
 //! scene is infinitely far sets `q_per_m` to 0, or its lenses sit about

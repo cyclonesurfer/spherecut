@@ -11,7 +11,8 @@
 //!
 //! ```text
 //! cargo run -p spherecut-cli --features fit --bin rig-fit --release -- \
-//!   <insv> --frames 0:300:30 --kind wall --wall 1.5 --clutter 3:5 --json out.json
+//!   <insv> --frames 0:300:30 --kind wall --wall 1.5 --clutter 3:5 \
+//!   --json out.json
 //! ```
 
 use std::io::Write;

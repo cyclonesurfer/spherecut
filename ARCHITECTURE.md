@@ -7,7 +7,7 @@ This describes the design as built, plus the planned parts marked
 
 ```
 level  crate     what it holds                                 depends on
-  6    cli       the `spherecut` binary                        agent app core export media playback render sphere
+  6    cli       the `spherecut` binary                        agent app camera core export media playback render sphere
   5    app       the GUI: viewer and reframer (eframe)         audio core export media playback render sphere
   5    agent     the MCP server, its tools, the JSON contract  camera core export media render sphere
   4    playback  Player: decode workers, cache, slots, lock    audio core media render
@@ -40,19 +40,19 @@ boundary as dev-dependencies only, so nothing that ships links them.
 
 core depends on sphere (since M2.1, D48), whose projections and
 quaternions the project model holds; sphere depends on no other crate
-of ours. Since M3.9 the project file (schema 2, D68; schema 3 since M3.6) holds sphere's rig
-types too: a camera's media keeps its calibration raw and parsed with
-its hash, its geometry with status and evidence, its tune and its gains
-(`core::project::source`), so that a render reads only the project and
-needs no trailer reader, and `DualFisheye::rig` builds the `Rig` from
-them. media builds that source from a file
-(`media::project::camera_source`, through camera's `stitching`), never
-core, which reads no file; agents' `project create` takes it now and
-the app's open flow in M3.10. Until M3.11 renders a project stitched,
-every project renderer outside the window (`spherecut render`, `frame
---project`, and agents' `look`, `compare`, `check` and `render`)
-refuses a project whose clip's media is a camera's pair with `not_yet`,
-and the window's export refuses such a file by its streams.
+of ours. Since M3.9 the project file (schema 2, D68; schema 3 since
+M3.6) holds sphere's rig types too: a camera's media keeps its
+calibration raw and parsed with its hash, its geometry with status and
+evidence, its tune and its gains (`core::project::source`), so that a
+render reads only the project and needs no trailer reader, and
+`DualFisheye::rig` builds the `Rig` from them. media builds that source
+from a file (`media::project::camera_source`, through camera's
+`stitching`), never core, which reads no file; agents' `project create`
+takes it now and the app's open flow in M3.10. Until M3.11 renders a
+project stitched, every project renderer outside the window (`spherecut
+render`, `frame --project`, and agents' `look`, `compare`, `check` and
+`render`) refuses a project whose clip's media is a camera's pair with
+`not_yet`, and the window's export refuses such a file by its streams.
 
 camera (M3.2, D61) reads cameras' raw files from their bytes, with no
 FFmpeg, and depends on core and, since M3.5, on sphere, whose
@@ -69,7 +69,10 @@ into `render`'s documents (D51), and A2's `render` and `job` drive the
 same job handle. It depends on camera too (since M3.2): its probe
 groups a recording's files by camera's naming rule (`ops::clips`,
 through `insta360::companions`), and `doctor --file` reads which
-generation a lens's calibration is (`doctor_file`).
+generation a lens's calibration is (`doctor_file`). cli depends on
+camera as well (since M3.6): `cli::fit`, the module behind the
+developer tool `rig-fit`, takes a file's calibration and its camera's
+table entry from it.
 
 render depends on core and sphere only, not on media: frames reach it
 through `core::video::VideoPlanes`, so the library has no FFmpeg

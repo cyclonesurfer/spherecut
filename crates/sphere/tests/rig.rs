@@ -267,8 +267,8 @@ struct Small {
 }
 
 /// Every value of the small enums: 2 bindings, 3 canvas maps, 2 turn
-/// axes, 2 translation readings, 4 quarter turns, V3 or V6 under each of its 21
-/// readings, and 2 front tracks, 4224 in all.
+/// axes, 2 translation readings, 4 quarter turns, V3 or V6 under each of
+/// its 21 readings, and 2 front tracks, 4224 in all.
 fn smalls() -> &'static [Small] {
     static ALL: OnceLock<Vec<Small>> = OnceLock::new();
     ALL.get_or_init(|| {

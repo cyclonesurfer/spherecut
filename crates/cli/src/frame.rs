@@ -198,8 +198,9 @@ pub struct FrameArgs {
     pub seam: Option<SeamArg>,
     /// A camera's pair's geometry, key by key over the built-in table's
     /// entry for the camera: binding=direct|reversed, canvas=a|b|c,
-    /// turn=y|x, tz=as-stored|camera-centre, upright=zero|plus90|minus90|half,
-    /// generation=v3|v6. Its status is then user.
+    /// turn=y|x, tz=as-stored|camera-centre,
+    /// upright=zero|plus90|minus90|half, generation=v3|v6. Its status is
+    /// then user.
     #[arg(
         long,
         value_name = "K=V,...",

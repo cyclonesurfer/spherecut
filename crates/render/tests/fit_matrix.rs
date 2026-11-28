@@ -9,6 +9,12 @@ mod common;
 
 /// Every geometry and truth of the matrix comes to its expected
 /// verdict; the report is printed and written.
+///
+/// `cargo xtask hw-test` lists and runs every ignored test of the
+/// workspace, whatever its reason (`xtask/src/hw_test.rs`'s
+/// `list_tier2`), and this is the first that isn't a Tier 2 test: the
+/// units that write it give it a gate of its own, as a Tier 2 test has
+/// its `require_*`, or teach hw-test to leave it out.
 #[test]
 #[ignore = "fit-matrix: run by cargo xtask fit-matrix"]
 fn fit_matrix() {

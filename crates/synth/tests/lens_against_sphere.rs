@@ -206,9 +206,9 @@ fn compare(
 
 /// Every value of the small enums (6.3), with the X5's placeholder Euler
 /// convention for the caller to replace: the binding, canvas maps A, B
-/// and C, the turn axis, the translation's reading, the upright turn, the generation
-/// with V6's 21 readings (V3 reads none), and the front track. 2 · 3 · 2
-/// · 2 · 4 · 22 · 2 = 4224 values.
+/// and C, the turn axis, the translation's reading, the upright turn,
+/// the generation with V6's 21 readings (V3 reads none), and the front
+/// track. 2 · 3 · 2 · 2 · 4 · 22 · 2 = 4224 values.
 fn smalls() -> Vec<(Planted, truth::Generation, u8)> {
     let readings: Vec<(truth::Generation, TruthV6)> =
         std::iter::once((truth::Generation::V3, TruthV6::RADIAL_ONLY))
