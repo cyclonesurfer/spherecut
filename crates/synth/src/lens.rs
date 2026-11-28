@@ -4646,6 +4646,7 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "tier2: benchmark, the CPU only"]
     fn bench_render_lens_x5_like_pair() {
+        spherecut_testkit::tier2::require_hw_run();
         let rig = compose(
             &x5_like(),
             &planted(TruthEuler::PLACEHOLDER),
