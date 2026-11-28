@@ -21,7 +21,14 @@
 //! fitted on its own strips; and where stage J tells another reading
 //! from the one a pass ran under, by the margin of the decisiveness
 //! rule's condition 2, the pass runs again with every candidate under
-//! that reading. The report is the last pass's.
+//! that reading. Each of those steps leans on the other being right: a
+//! pass ranks the classes under the readings it runs under, and the
+//! readings on the class it ranks first. So passes that end on a class
+//! whose residual fails condition 1 are followed, once, by a search over
+//! the classes and the readings together, and the stages run again from
+//! what it finds; that pass's report is kept where its best class fits
+//! better by condition 2's margin, or passes condition 1 and fits better
+//! at all, and the earlier one's otherwise.
 //!
 //! Nothing here applies what it finds: a refinement is a suggestion, and
 //! an entry is a row for the table of cameras that a person reads first.
@@ -47,7 +54,7 @@ use spherecut_sphere::rig::{
 
 use self::fine::{
     CX, CY, Data, Fit, INV_H, MAX_STEPS, Meter, Model, Point, REUNWRAP_DEG, RX, RY, RZ, SCALE,
-    Scene, Solved, moved,
+    SIGMA_FLOOR_PX, Scene, Solved, moved,
 };
 use super::predict::SceneDepth;
 use super::shifts::{Method, Patch, TERMS, bin_shifts_by, patch, signature};
@@ -318,6 +325,24 @@ pub enum FitError {
 /// equivalence classes, and each convention's other values on the same
 /// strips; then the questions.
 ///
+/// Stages F and J run again with every candidate under a V3 or V6
+/// reading, or a reading of the translation, that stage J tells from the
+/// one they ran under by condition 2's margin, at most three times.
+/// Where they end on a best class whose residual fails condition 1, a
+/// search follows, once: stage F on stage G's best group of each
+/// binding, and the groups of that binding nearest the rotation it
+/// finds (in the open the six nearest; where q is free in each sector
+/// every group of the two nearest rolls, whatever its tilt), each read
+/// where it stands, its centres and its rotation held, under every V6
+/// reading, under V3 where the calibration holds it, and beside a wall
+/// under each reading of the translation. The stages then run again
+/// from the class and the readings that leave the least, and their
+/// report is the fit's where its best class's residual lies under the
+/// earlier one's by condition 2's margin, or passes condition 1 and lies
+/// under it at all; otherwise the earlier report stands. A search that
+/// ends on the class and the readings the stages ended on runs nothing
+/// again.
+///
 /// One `LensPair` is alive at a time: a frame's pair is made, read and
 /// dropped before the next.
 pub fn fit(input: &FitInput, opts: &FitOptions) -> Result<FitReport, FitError> {
@@ -414,8 +439,13 @@ pub struct Knobs {
     /// How many times the stages may run again under a V3 or V6
     /// reading, or a reading of the translation, that stage J tells
     /// from the one they ran under. At 0 they keep to the base's: the
-    /// control of judging the classes under the reading that fits.
+    /// control of judging the classes under the reading that fits. At
+    /// 0 the search is off as well.
     pub switches: usize,
+    /// Whether passes that end on a class that fails condition 1 are
+    /// followed by the search over the classes and the readings
+    /// together. Off, the report is those passes': the search's control.
+    pub seek: bool,
 }
 
 impl Default for Knobs {
@@ -427,6 +457,7 @@ impl Default for Knobs {
             releads: 1,
             lead_jacobian: false,
             switches: 3,
+            seek: true,
         }
     }
 }
@@ -893,46 +924,74 @@ impl Run<'_> {
             releads: self.knobs.releads,
             switches: self.knobs.switches,
         };
-        // A translation misread can keep a wall clip's planted class
-        // from leading (the review's F021): under it the class misfits
-        // along the seam, a wrong class ranks first, and stage J asks
-        // the translation's question of that one. So a pass whose best
-        // class fails condition 1 is run once more under the other
-        // reading, and kept where its best class fits better.
-        let mut first_pass: Option<FitReport> = None;
-        let mut reread = false;
+        // A pass ranks the classes under the readings it runs under,
+        // and the readings on the class that ranks first. Where both
+        // are wrong to begin with, neither ranking need lead to the
+        // other: under a V6 reading 15 px off, or a translation misread
+        // (the review's F021), the planted class misfits by more than a
+        // wrong one, and stage J asks its readings of that one. So
+        // passes that end on a class that fails condition 1 are followed
+        // once by a search that leans on neither ([`Run::seek`]), and
+        // its passes are kept where their best class fits better by
+        // condition 2's margin, or passes condition 1 and fits better
+        // at all.
+        let mut before: Option<FitReport> = None;
+        let mut sought = false;
+        let fresh = May {
+            releads: self.knobs.releads,
+            switches: self.knobs.switches,
+        };
         loop {
-            match self.fine(report, &rest, &groups, lead, may)? {
+            let next = self.fine(report, &rest, &groups, lead, may)?;
+            match next {
                 Next::Done => {
                     let best = |report: &FitReport| {
                         let q = report.question(QuestionId::Q6);
-                        q.map_or((false, f64::INFINITY), |q| {
-                            (q.conditions[0], judge::or_last(q.best_px))
+                        q.map_or((false, f64::INFINITY, SIGMA_FLOOR_PX), |q| {
+                            (q.conditions[0], judge::or_last(q.best_px), q.sigma_px)
                         })
                     };
-                    let sectors = matches!(opts.kind, Kind::Wall | Kind::Turn);
-                    if sectors && !reread && self.knobs.switches > 0 && !best(report).0 {
-                        reread = true;
-                        first_pass = Some(report.clone());
-                        under.tz = match under.tz {
-                            TranslationConv::AsStored => TranslationConv::CameraCentre,
-                            TranslationConv::CameraCentre => TranslationConv::AsStored,
-                        };
-                        groups = self.groups(&survivors, &under, turn, nadir)?;
-                        place(&mut groups);
-                        lead = 0;
-                        may = May {
-                            releads: self.knobs.releads,
-                            switches: self.knobs.switches,
-                        };
-                        continue;
+                    if let Some(first) = before.take() {
+                        let (fits, found, sigma) = best(report);
+                        let was = best(&first).1;
+                        let wins = was >= judge::margin(found, sigma) || (fits && found < was);
+                        if !wins {
+                            *report = first;
+                        }
+                        break;
                     }
-                    if let Some(first) = first_pass.take()
-                        && best(&first).1 <= best(report).1
+                    let may_seek = self.knobs.seek && self.knobs.switches > 0;
+                    if sought || !may_seek || best(report).0 {
+                        break;
+                    }
+                    sought = true;
+                    let Some(found) = self.seek(&rest, &groups, &under)? else {
+                        break;
+                    };
+                    // The search ends where the passes did: nothing to
+                    // run again.
+                    let ended = match report.question(QuestionId::Q6).and_then(|q| q.best) {
+                        Some(Answer::Class(class)) => report.classes.get(class),
+                        _ => None,
+                    };
+                    let same = |member: &Geometry| {
+                        let of = |geo: &Geometry| (geo.binding, geo.extrinsics, geo.turn);
+                        of(member) == of(&found.member)
+                    };
+                    if found.to == under
+                        && ended.is_some_and(|class| class.members.iter().any(same))
                     {
-                        *report = first;
+                        break;
                     }
-                    break;
+                    before = Some(report.clone());
+                    under = found.to;
+                    groups = self.groups(&survivors, &under, turn, nadir)?;
+                    place(&mut groups);
+                    lead = groups
+                        .iter()
+                        .position(|group| group.members.iter().any(same))
+                        .unwrap_or(0);
+                    may = fresh;
                 }
                 Next::Lead(other) => {
                     lead = other;
@@ -1066,6 +1125,88 @@ impl Under {
     }
 }
 
+/// How many classes [`Run::seek`] tries with each reading, of each
+/// binding, in the open: those nearest the rotation stage F finds.
+const SEEK_CLASSES: usize = 6;
+
+/// How many rolls [`Run::seek`] tries the groups of, of each binding,
+/// on a clip with sectors: those nearest the roll stage F finds.
+const SEEK_ROLLS: usize = 2;
+
+/// The most groups [`Run::seek`] tries of each binding: two rolls of
+/// the whole space hold about 40.
+const SEEK_GROUPS: usize = 64;
+
+/// What [`Run::seek`] found: a group's first member under the readings
+/// it fits best with, and its residual there, in px at 3840².
+#[derive(Debug, Clone)]
+struct Sought {
+    px: f64,
+    to: Under,
+    member: Geometry,
+}
+
+/// How many times [`again`] predicts a candidate's field anew.
+const AGAIN: usize = 2;
+
+/// What takes a turn of `led`'s block 1 about `led`'s axes to the same
+/// turn of `rig`'s block 1 about `rig`'s own: both are one turn in the
+/// frame of the lens, which the two rigs' axes may hold differently (a
+/// twin's lie a quarter or a half turn about Z from its twin's).
+fn own_turn(led: &Rig, rig: &Rig) -> DQuat {
+    rig.lenses[1].lens_from_rig.inverse() * led.lenses[1].lens_from_rig
+}
+
+/// `rig`'s fit from `start` on `fit`'s Jacobian ([`Fit::with`] and
+/// [`Fit::solve_linear`]), with its field predicted again where the
+/// steps ended, as long as they turned its block 1 more than
+/// [`REUNWRAP_DEG`] and at most [`AGAIN`] times. Steps on a Jacobian
+/// hold to the first order, and a clip that leaves the tilts open may
+/// take a candidate a degree along them, where the field they give is
+/// half a pixel from the candidate's own: enough to rank a reading that
+/// fits under one that doesn't.
+///
+/// `turn` is [`own_turn`] from `fit`'s candidate to `rig`, in which the
+/// steps, which are the Jacobian's, are read as turns of `rig`'s own
+/// block 1; `None` for a candidate whose block 1 is the other lens,
+/// which keeps to one predict.
+fn again(
+    fit: &Fit<'_>,
+    rig: &Rig,
+    scene: Scene,
+    free: &[usize],
+    start: &Point,
+    turn: Option<DQuat>,
+    meter: &Meter,
+) -> Solved {
+    let mut from = *start;
+    let mut solved = fit
+        .with_own_slope(rig, scene, free, &from, meter)
+        .solve_linear(&from, meter);
+    let Some(turn) = turn else {
+        return solved;
+    };
+    for _ in 0..AGAIN {
+        let stepped = DVec3::new(
+            solved.at[RX] - from[RX],
+            solved.at[RY] - from[RY],
+            solved.at[RZ] - from[RZ],
+        );
+        // A step that is NaN has nowhere to predict again.
+        if stepped.length().is_nan() || stepped.length() <= REUNWRAP_DEG {
+            break;
+        }
+        let own = turn * stepped;
+        let mut next = solved.at;
+        (next[RX], next[RY], next[RZ]) = (from[RX] + own.x, from[RY] + own.y, from[RZ] + own.z);
+        from = next;
+        solved = fit
+            .with_own_slope(rig, scene, free, &from, meter)
+            .solve_linear(&from, meter);
+    }
+    solved
+}
+
 /// What a pass of stages F and J may still ask of the driver.
 #[derive(Debug, Clone, Copy)]
 struct May {
@@ -1175,6 +1316,22 @@ impl Run<'_> {
         lead: usize,
         may: May,
     ) -> Result<Next, FitError> {
+        self.led(rest, groups, lead, may, &mut |fitted| {
+            self.judge(report, fitted)
+        })
+    }
+
+    /// Stage F on `groups[lead]`'s strips, unwrapped again where the
+    /// fit moved past [`fine::REUNWRAP_DEG`], and what `then` makes of
+    /// it.
+    fn led<T>(
+        &self,
+        rest: &Rest,
+        groups: &[Group],
+        lead: usize,
+        may: May,
+        then: &mut dyn FnMut(Fitted<'_>) -> Result<T, FitError>,
+    ) -> Result<T, FitError> {
         let opts = self.opts;
         let slot = self.slot_per_canvas();
         let shape = Shape::of(opts);
@@ -1221,8 +1378,223 @@ impl Run<'_> {
                 frames: &frames,
                 first,
             };
-            return self.judge(report, fitted);
+            return then(fitted);
         }
+    }
+
+    /// The class and the readings by a search that needs neither to
+    /// begin with, for passes that ended on a class that doesn't fit.
+    ///
+    /// Stage F frees both centres, which take up most of what a wrong
+    /// V6 reading or a misread translation leaves, so the roll it finds
+    /// is nearly the camera's whatever the readings; and a lead of
+    /// either binding finds one, the centres taking up the other lens.
+    /// So for each binding, stage F runs on stage G's best group of it,
+    /// and the classes whose predicted rotations lie nearest the one it
+    /// finds are each tried, centres held, under every reading
+    /// ([`Run::sought`]). What is returned is the group and the readings
+    /// with the least residual of all; `None` where no candidate could
+    /// be tried.
+    fn seek(
+        &self,
+        rest: &Rest,
+        groups: &[Group],
+        under: &Under,
+    ) -> Result<Option<Sought>, FitError> {
+        let none = May {
+            releads: 0,
+            switches: 0,
+        };
+        let mut found: Option<Sought> = None;
+        for binding in Binding::all() {
+            let Some(lead) = groups.iter().position(|g| g.members[0].binding == binding) else {
+                continue;
+            };
+            let one = self.led(rest, groups, lead, none, &mut |fitted| {
+                Ok(self.sought(fitted, under))
+            })?;
+            if let Some(one) = one
+                && found.as_ref().is_none_or(|best| one.px < best.px)
+            {
+                found = Some(one);
+            }
+        }
+        Ok(found)
+    }
+
+    /// [`Run::seek`]'s part on one lead's strips: the groups of the
+    /// lead's binding nearest stage F's rotation, each tried under each
+    /// V6 reading, V3 where the calibration holds it, and on a clip with
+    /// sectors each reading of the translation.
+    ///
+    /// In the open the rotation is determined, and the nearest
+    /// [`SEEK_CLASSES`] groups are tried. Where q is free in each sector
+    /// the roll alone is, and every group of the nearest [`SEEK_ROLLS`]
+    /// rolls is tried, whatever its tilt, up to [`SEEK_GROUPS`]: beside a
+    /// wall two groups a tilt apart are not one candidate with its
+    /// tilts open, since each holds the lenses' centres another way
+    /// about its lens 0 (half a degree is half a pixel along the seam at
+    /// 1.5 m).
+    ///
+    /// A candidate is read where it stands: its centres and the whole
+    /// of its predicted rotation held, by one predict of its own field
+    /// on the lead's strips, with each sector's q profiled and in the
+    /// open the scale stepped. Nothing of the rotation is free, the
+    /// tilts beside a wall included: the lead's strips may lie degrees
+    /// and tens of pixels of centre from the camera, where a step on
+    /// its Jacobian is a tenth of a pixel out for a tenth of a degree,
+    /// and the candidate that is the camera's needs none. What its
+    /// field leaves is then its own residual, and the stages that
+    /// follow fit whatever is found on strips of its own.
+    fn sought(&self, on: Fitted<'_>, under: &Under) -> Option<Sought> {
+        let Fitted {
+            groups,
+            lead,
+            shape,
+            full,
+            first,
+            ..
+        } = on;
+        let meter = self.meter;
+        let led = &groups[lead];
+        let binding = led.members[0].binding;
+        let floor = self.knobs.class_floor_deg;
+        let offsets: Vec<DVec3> = groups
+            .iter()
+            .map(|g| judge::offset_deg(&led.rig, judge::relative(&g.rig)))
+            .collect();
+        let fitted = DVec3::new(first.at[RX], first.at[RY], first.at[RZ]);
+        let determined: &[usize] = if shape.sectors { &[RZ] } else { &[RX, RY, RZ] };
+        let apart = |a: DVec3, b: DVec3| {
+            let square = |axis: &usize| (a[*axis] - b[*axis]).powi(2);
+            determined.iter().map(square).sum::<f64>().sqrt()
+        };
+        let mut order: Vec<usize> = (0..groups.len())
+            .filter(|g| groups[*g].members[0].binding == binding)
+            .collect();
+        order.sort_by(|a, b| apart(offsets[*a], fitted).total_cmp(&apart(offsets[*b], fitted)));
+        // The groups of the nearest determined rotations: `heads` holds
+        // the first group of each.
+        let rotations = if shape.sectors {
+            SEEK_ROLLS
+        } else {
+            SEEK_CLASSES
+        };
+        let (mut heads, mut tried): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
+        for g in order {
+            if tried.len() == SEEK_GROUPS {
+                break;
+            }
+            if heads.iter().all(|h| apart(offsets[g], offsets[*h]) > floor) {
+                if heads.len() == rotations {
+                    break;
+                }
+                heads.push(g);
+            }
+            tried.push(g);
+        }
+
+        let cal = &self.input.calibration;
+        let mut readings: Vec<(Generation, V6Reading)> = Vec::new();
+        if self.knobs.readings {
+            if cal.v3.is_some() {
+                readings.push((Generation::V3, under.v6));
+            }
+            if cal.v6.is_some() {
+                readings.extend(V6Reading::all().map(|v6| (Generation::V6, v6)));
+            }
+        }
+        if !readings.contains(&(under.generation, under.v6)) {
+            readings.push((under.generation, under.v6));
+        }
+        let translations: Vec<TranslationConv> = if shape.sectors {
+            TranslationConv::all().collect()
+        } else {
+            vec![under.tz]
+        };
+        let free: Vec<usize> = shape.open.then_some(SCALE).into_iter().collect();
+        let mut zero: Point = [0.0; 7];
+        zero[INV_H] = first.at[INV_H];
+
+        // Each group under each translation, with its rig under each
+        // reading: the rigs are built here, and only the predicts run
+        // side by side.
+        struct Job {
+            scene: Scene,
+            readings: Vec<(Under, Rig)>,
+            member: Geometry,
+        }
+        let mut jobs: Vec<Job> = Vec::new();
+        for &g in &tried {
+            let group = &groups[g];
+            for &tz in &translations {
+                let member = Geometry {
+                    tz,
+                    ..group.members[0].clone()
+                };
+                let readings: Vec<(Under, Rig)> = readings
+                    .iter()
+                    .filter_map(|&(generation, v6)| {
+                        let geo = Geometry {
+                            generation,
+                            v6,
+                            ..member.clone()
+                        };
+                        let to = Under { v6, generation, tz };
+                        Some((to, self.build(&geo).ok()?))
+                    })
+                    .collect();
+                if readings.is_empty() {
+                    continue;
+                }
+                jobs.push(Job {
+                    scene: shape.scene(group.down),
+                    readings,
+                    member,
+                });
+            }
+        }
+        let reach = first.stats.bins;
+        let (free, zero) = (&free, &zero);
+        let tried = |job: &Job| -> Option<(f64, Under)> {
+            let mut least: Option<(f64, Under)> = None;
+            for (to, rig) in &job.readings {
+                let solved = full
+                    .with_own_slope(rig, job.scene, free, zero, meter)
+                    .solve_linear(zero, meter);
+                let px = solved.stats.median_px;
+                if solved.stats.bins * 2 >= reach
+                    && px.is_finite()
+                    && least.as_ref().is_none_or(|(best, _)| px < *best)
+                {
+                    least = Some((px, *to));
+                }
+            }
+            least
+        };
+        // As many at once as the machine has threads for.
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        let mut found: Vec<Option<(f64, Under)>> = Vec::with_capacity(jobs.len());
+        for some in jobs.chunks(threads.max(1)) {
+            found.extend(std::thread::scope(|s| {
+                let spawned: Vec<_> = some.iter().map(|job| s.spawn(move || tried(job))).collect();
+                spawned
+                    .into_iter()
+                    .map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+                    .collect::<Vec<_>>()
+            }));
+        }
+        jobs.iter()
+            .zip(found)
+            .filter_map(|(job, found)| {
+                let (px, to) = found?;
+                Some(Sought {
+                    px,
+                    to,
+                    member: to.put(&job.member),
+                })
+            })
+            .min_by(|a, b| a.px.total_cmp(&b.px))
     }
 
     /// Each group's residual with its predicted rotation held, stage F
@@ -1369,11 +1741,16 @@ impl Run<'_> {
             .filter(|axis| !undetermined.contains(axis))
             .collect();
 
-        // Stage J: the centres held, the rotation free.
+        // Stage J: the centres held, the rotation free, from the
+        // rotation and the scale stage F found.
         let free_j: Vec<usize> = [RX, RY, RZ].into_iter().chain(scale).collect();
+        let mut from = zero;
+        for &id in &free_j {
+            from[id] = fine.at[id];
+        }
         let judged = fit
-            .with(&group.rig, scene, &free_j, &zero, meter)
-            .solve(&zero, MAX_STEPS, meter);
+            .with(&group.rig, scene, &free_j, &from, meter)
+            .solve(&from, MAX_STEPS, meter);
         let tolerance = determined
             .iter()
             .map(|&axis| 3.0 * judged.sigma(axis))
@@ -1458,15 +1835,43 @@ impl Run<'_> {
         };
 
         // Each convention's other values, the best group's own among
-        // them, by stage J's fit on the same strips.
+        // them, by stage J's fit on the same strips. Another reading of
+        // the best group's own rig starts where stage J's fit of the
+        // group ended, as the group's own does, and from the group's
+        // prediction as well where the two lie apart, and keeps the fit
+        // that leaves less: on a clip that leaves the tilts open the
+        // group's own fit may end a degree or two from its prediction,
+        // the loss has more than one minimum that far apart, and the
+        // reading that is the camera's fits at one of the two. The
+        // other binding's block 1 is the other track's lens, which that
+        // turn isn't one of, so it starts from its own prediction.
         let rep = &group.members[0];
+        let mut ended = zero;
+        for &id in &free_j {
+            ended[id] = judged.at[id];
+        }
         let other = |geo: Geometry| -> Option<Solved> {
             let rig = self.build(&geo).ok()?;
             Some(if rig == group.rig {
                 judged.clone()
             } else {
-                fit.with(&rig, shape.scene(down_in(&rig)), &free_j, &zero, meter)
-                    .solve_linear(&zero, meter)
+                let scene = shape.scene(down_in(&rig));
+                if geo.binding != rep.binding {
+                    return Some(again(fit, &rig, scene, &free_j, &zero, None, meter));
+                }
+                let turn = Some(own_turn(&group.rig, &rig));
+                let from_end = again(fit, &rig, scene, &free_j, &ended, turn, meter);
+                let tilted = (ended[RX].hypot(ended[RY])).hypot(ended[RZ]) > REUNWRAP_DEG;
+                if !tilted {
+                    return Some(from_end);
+                }
+                let from_zero = again(fit, &rig, scene, &free_j, &zero, turn, meter);
+                let px = |solved: &Solved| judge::or_last(solved.stats.median_px);
+                if px(&from_zero) < px(&from_end) {
+                    from_zero
+                } else {
+                    from_end
+                }
             })
         };
         let ranked = |answer: Answer, solved: &Solved| judge::Ranked {

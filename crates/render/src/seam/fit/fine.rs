@@ -654,6 +654,37 @@ impl<'a> Fit<'a> {
         at: &Point,
         meter: &Meter,
     ) -> Fit<'b> {
+        self.with_by(truth, scene, free, at, false, meter)
+    }
+
+    /// [`Fit::with`], with the depth's slope taken at `at` whatever the
+    /// candidate's centres: two predicts where the scene has sectors.
+    /// This fit's slope is its own candidate's where its Jacobian was
+    /// taken. A candidate read degrees of tilt from there, or under
+    /// another reading of the lens, looks along other directions at the
+    /// seam, and its parallax for a q is a few hundredths of this
+    /// fit's away: at 1.5 m, where the parallax is 1.2°, the borrowed
+    /// slope leaves the camera's own geometry most of a pixel.
+    pub(super) fn with_own_slope<'b>(
+        &'b self,
+        truth: &'b Rig,
+        scene: Scene,
+        free: &[usize],
+        at: &Point,
+        meter: &Meter,
+    ) -> Fit<'b> {
+        self.with_by(truth, scene, free, at, true, meter)
+    }
+
+    fn with_by<'b>(
+        &'b self,
+        truth: &'b Rig,
+        scene: Scene,
+        free: &[usize],
+        at: &Point,
+        own_slope: bool,
+        meter: &Meter,
+    ) -> Fit<'b> {
         let model = Model {
             truth,
             scene,
@@ -675,7 +706,7 @@ impl<'a> Fit<'a> {
         let mut known = self.known.clone().filter(|_| same_candidate);
         let slope = if scene != Scene::Sectors {
             Vec::new()
-        } else if same_centres && !self.slope.is_empty() {
+        } else if same_centres && !self.slope.is_empty() && !own_slope {
             self.slope.clone()
         } else {
             let far = model.field(at, meter);

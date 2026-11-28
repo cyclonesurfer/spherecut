@@ -157,7 +157,7 @@ pub(super) fn offset_deg(rig: &Rig, other: DQuat) -> DVec3 {
 /// Condition 2's margin (8.4): the residual, in px at 3840², that an
 /// answer is told from the best at. The larger of twice the best, the
 /// best plus 5σ and the best plus 0.3 px.
-fn margin(best_px: f64, sigma_px: f64) -> f64 {
+pub(super) fn margin(best_px: f64, sigma_px: f64) -> f64 {
     (2.0 * best_px)
         .max(best_px + 5.0 * sigma_px)
         .max(best_px + 0.3)
