@@ -4925,12 +4925,128 @@ pub(crate) mod tests {
         }
     }
 
-    /// No pixel inside the circle at θ_max − 0.1° is refused by the
-    /// inverse, for any model, over a whole picture (the review's
-    /// F139).
+    /// `model` in a slot `k` times the side: its focal lengths and its
+    /// centre times `k`, and the rest as it is.
+    fn resized(model: &TruthModel, k: f64) -> TruthModel {
+        let mut out = *model;
+        match &mut out {
+            TruthModel::Mei { fx, fy, cx, cy, .. }
+            | TruthModel::MeiV6 { fx, fy, cx, cy, .. }
+            | TruthModel::Kb { fx, fy, cx, cy, .. } => {
+                for v in [fx, fy, cx, cy] {
+                    *v *= k;
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether `p` lies inside the closed polygon `poly`, by the
+    /// even-odd rule: how many of its edges a ray from `p` along +x
+    /// crosses.
+    fn inside_polygon(poly: &[DVec2], p: DVec2) -> bool {
+        let mut inside = false;
+        for (i, &b) in poly.iter().enumerate() {
+            let a = poly[(i + poly.len() - 1) % poly.len()];
+            if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x) {
+                inside = !inside;
+            }
+        }
+        inside
+    }
+
+    /// The side of the pictures [`refused_inside`] counts over.
+    const F139_SIDE: u32 = 192;
+    /// How far inside a model's reach its circle is drawn, in degrees.
+    const F139_INSIDE_DEG: f64 = 0.1;
+
+    /// Over every pixel of a `side`² picture of `model`: how many
+    /// pixels' centres lie inside the circle at `reach_deg` less
+    /// [`F139_INSIDE_DEG`], and for how many of those `invert`, given
+    /// the centre and the cap `reach_deg` in radians, finds no
+    /// direction. The circle is the polygon the model's forward alone
+    /// draws there, every half degree of azimuth, so the count takes
+    /// nothing from the inverse it checks.
+    fn refused_inside(
+        model: &TruthModel,
+        side: u32,
+        reach_deg: f64,
+        invert: impl Fn(DVec2, f64) -> Option<DVec3>,
+    ) -> (usize, usize) {
+        let circle: Vec<DVec2> = (0..720)
+            .map(|k| {
+                model
+                    .forward(lens_dir(reach_deg - F139_INSIDE_DEG, 0.5 * f64::from(k)))
+                    .unwrap()
+            })
+            .collect();
+        let cap = reach_deg.to_radians();
+        let (mut inside, mut refused) = (0, 0);
+        for j in 0..side {
+            for i in 0..side {
+                let centre = pixel_centre(i, j);
+                if inside_polygon(&circle, centre) {
+                    inside += 1;
+                    refused += usize::from(invert(centre, cap).is_none());
+                }
+            }
+        }
+        (inside, refused)
+    }
+
+    /// Synth's inverse refuses no pixel inside a model's image circle
+    /// (the project review's F139): for every model of [`every_model`],
+    /// each scaled from its 768² slot to a whole picture of 192² (its
+    /// focal lengths and centre times ¼), no pixel whose centre lies
+    /// inside the circle at θ_max − 0.1° is one `invert` finds no
+    /// direction for at the cap θ_max, the reach `every_model` pairs with
+    /// the model. `render_lens_is_black_past_theta_max` and `miswired`
+    /// take `invert` as their own oracle, and rung 0 holds the pixels
+    /// drawn to the slot's share only within `RUNG0_DRAWN`, so a hole of
+    /// a few per cent inside the circle would pass them all and render
+    /// as black specks.
+    ///
+    /// Control: an inverse that refuses a ring half a degree wide, 60°
+    /// off the axis, counted the same way on Pat's V3 lens.
     #[test]
-    #[ignore = "M3.6 unit (b)"]
     fn no_model_refuses_a_pixel_inside_its_circle() {
-        todo!()
+        let began = std::time::Instant::now();
+        let k = f64::from(F139_SIDE) / f64::from(X5_LIKE_SIDE);
+        let models = every_model();
+        let (mut pixels, mut least) = (0, usize::MAX);
+        for (model, reach) in &models {
+            let small = resized(model, k);
+            let (inside, refused) =
+                refused_inside(&small, F139_SIDE, *reach, |px, cap| small.invert(px, cap));
+            assert_eq!(
+                refused, 0,
+                "{model:?}: {refused} of the {inside} pixels inside its circle at {reach}° refused"
+            );
+            // A model whose circle held no pixel would be held to nothing.
+            assert!(inside > 0, "{model:?}: no pixel inside its circle");
+            pixels += inside;
+            least = least.min(inside);
+        }
+        // Control: a ring of θ refused, on Pat's V3 lens.
+        let (model, reach) = &models[0];
+        let small = resized(model, k);
+        let ring = 60f64.to_radians()..60.5f64.to_radians();
+        let (inside, refused) = refused_inside(&small, F139_SIDE, *reach, |px, cap| {
+            small
+                .invert(px, cap)
+                .filter(|d| !ring.contains(&off_axis(*d)))
+        });
+        let holes = must_fail("an inverse that refuses a ring half a degree wide", {
+            at_most(refused, 0)
+        });
+        // The ring is about 0.4 px wide and 350 px round at 192².
+        assert!((50..400).contains(&holes), "{holes} of {inside}");
+        eprintln!(
+            "no_model_refuses_a_pixel_inside_its_circle: {} models at {F139_SIDE}², {pixels} \
+             pixels inside their circles ({least} on the model with the fewest), none refused; \
+             the ring refused {holes} of {inside} on Pat's V3; {:.3} s",
+            models.len(),
+            began.elapsed().as_secs_f64()
+        );
     }
 }
