@@ -464,6 +464,15 @@ pub fn turns(
     Clip::open(insv)?.turns(frames, spec, &mut |_, _| Ok(()))
 }
 
+/// How many frames `insv`'s track 0 has, where its index lists them
+/// all, as an MP4's does.
+#[doc(hidden)]
+pub fn frame_count(insv: &Path) -> Result<Option<u32>, FitCliError> {
+    let mut clip = Clip::open(insv)?;
+    let count = clip.track(0)?.info().frame_count;
+    Ok(count.map(|c| u32::try_from(c).unwrap_or(u32::MAX)))
+}
+
 /// What a fit reads of `insv`: its calibration and the table's entry
 /// for its camera, as `spherecut-camera` gives them, the default tune,
 /// track 0 in front, the candidates (`given`'s, or the whole space) and
