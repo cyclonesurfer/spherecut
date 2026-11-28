@@ -16,6 +16,7 @@ use std::time::Instant;
 
 use glam::{DVec2, DVec3};
 use spherecut_render::reference::LensPair;
+use spherecut_render::seam::fit;
 use spherecut_render::seam::predict::{SceneDepth, predict, shows};
 use spherecut_render::seam::{BinShift, StripSpec, bin_shifts, strips_of};
 use spherecut_sphere::rig::{Rig, RigLens};
@@ -287,13 +288,80 @@ fn candidate_moved(rig: &Rig) -> Rig {
     }
 }
 
+/// Seeded noise: splitmix64's stream, as uniform numbers in [0, 1) and
+/// as standard normal ones (Box–Muller).
+struct Noise(u64);
+
+impl Noise {
+    fn uniform(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    fn normal(&mut self) -> f64 {
+        let (u, v) = (self.uniform().max(f64::MIN_POSITIVE), self.uniform());
+        (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos()
+    }
+}
+
 /// `fit::turn` on lens 0's strip against itself a frame later finds the
-/// frames at rest of a rig that turns between rests, at 0.02°.
+/// frames at rest of a rig that turns between rests, at 0.02°: a turn
+/// of 0.05° a frame, about an axis that is none of the rig's, is
+/// measured within 0.005°, and a frame whose next differs by noise
+/// alone is at rest.
+///
+/// A lens turned in the rig shows the picture a camera turned the other
+/// way would, so one rendered frame unwrapped under lens 0 turned
+/// stands for the frame after it.
+///
+/// Control: a turn of 0.03° a frame called at rest.
 #[test]
-#[ignore = "M3.6 unit (a)"]
 fn lens_0s_own_strip_finds_the_frames_at_rest() {
     let _time = timed("lens_0s_own_strip_finds_the_frames_at_rest");
-    todo!()
+    const WITHIN_DEG: f64 = 0.005;
+    let scene = lines();
+    let pair = scene.pair();
+    let rig = &scene.rig;
+    let about = DVec3::new(0.6, -0.5, 0.62);
+    let strip_at = |deg: f64| {
+        let turned = with_lens(rig, 0, turned(&rig.lenses[0], about.normalize(), deg));
+        let [lens_0, _] = strips_of(&pair, &turned, &SPEC).unwrap().lenses;
+        lens_0
+    };
+    let prev = strip_at(0.0);
+    let measured = |deg: f64| fit::turn(&prev, &strip_at(deg), &SPEC);
+
+    let turning = measured(0.05);
+    let held = at_most((turning.deg - 0.05).abs(), WITHIN_DEG);
+    assert!(held.passes() == Some(true), "0.05° a frame: {held}");
+    assert!(turning.se_deg < WITHIN_DEG, "{turning:?}");
+    assert!(!turning.at_rest());
+
+    // At rest: the same frame again under noise of 1 % of full scale.
+    let mut noise = Noise(36);
+    let mut next = prev.clone();
+    for rgb in &mut next.rgb {
+        for c in rgb {
+            *c += 0.01 * noise.normal();
+        }
+    }
+    let still = fit::turn(&prev, &next, &SPEC);
+    assert!(still.at_rest(), "{still:?}");
+
+    // Control: a slower turn, still past the line, called at rest.
+    let slow = measured(0.03);
+    let off = must_fail(
+        "a turn of 0.03° a frame called at rest",
+        at_most(slow.deg, fit::rest::AT_REST_DEG),
+    );
+    eprintln!(
+        "the frames at rest: 0.05° measured {:.4}° ± {:.4}°, the same frame under noise \
+         {:.4}° ± {:.4}°, 0.03° measured {off:.4}°",
+        turning.deg, turning.se_deg, still.deg, still.se_deg
+    );
 }
 
 /// `fit::candidates` keeps the candidates that put block 0's lens
