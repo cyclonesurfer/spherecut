@@ -25,8 +25,8 @@ use spherecut_render::seam::fit::{
     Reading, Turn, Upright, UprightRow,
 };
 use spherecut_render::seam::predict::{SceneDepth, predict, shows, shows_at};
-use spherecut_render::seam::shifts::Method;
-use spherecut_render::seam::{BinShift, StripSpec, bin_shifts, strips_of};
+use spherecut_render::seam::shifts::{Method, patch};
+use spherecut_render::seam::{BinShift, Strip, StripSpec, Strips, bin_shifts, strips_of};
 use spherecut_sphere::rig::{
     Angle, Binding, EulerConv, Extrinsics, Geometry, QuarterTurn, Rig, RigError, RigLens, Status,
     TranslationConv, TurnAxis,
@@ -294,15 +294,28 @@ fn stepping_on_predicted_fields_matches_a_fresh_unwrap() {
     );
     let safe_held = at_most(safe, SAFE_WITHIN_PX);
     assert!(safe_held.passes() == Some(true), "{safe_held}");
+    // What a predict of a field that isn't zero takes, at each tier.
+    let moved = candidate_moved(r0, 0.1);
+    let [tier1_s, tier2_s] = [SPEC, StripSpec::TIER2].map(|spec| {
+        let began = Instant::now();
+        let field = predict(r0, &spec, |b, px| {
+            shows(&moved, &SceneDepth::Far, r0.lenses[b].track, px)
+        });
+        assert!(field.iter().all(|bin| bin.valid));
+        began.elapsed().as_secs_f64()
+    });
     eprintln!(
         "stepping against a fresh unwrap: {whole:.4} strip px at the worst over {informed} \
          bins ({:.3} px at 3840² across) for a field of up to {largest:.3}°, and {safe:.4} \
          ({:.3} px) for one of up to {safe_largest:.3}°; unchanged {off:.3} px; an unwrap \
-         with its bins {:.1} ms, a predict {:.1} ms",
+         with its bins {:.1} ms, a predict of no field {:.1} ms, of a field {:.1} ms at Tier 1 \
+         and {:.1} ms at Tier 2",
         whole / sy * 19.0,
         safe / sy * 19.0,
         unwrap_s * 1e3,
-        predict_s * 1e3
+        predict_s * 1e3,
+        tier1_s * 1e3,
+        tier2_s * 1e3
     );
 }
 
@@ -997,7 +1010,9 @@ fn asked(report: &FitReport, id: QuestionId) -> Question {
 /// and block 1's centre off by most of a canvas pixel, on a take in the
 /// open with nothing near and the ground left out of the scene and the
 /// model. The same holds with a tenth of the bins a degree off in every
-/// frame, as bins locked a period of their texture away are.
+/// frame, as bins locked a period of their texture away are. Stepping
+/// on predicted fields ends within a tenth of a σ of where a fit that
+/// unwraps again at every step does (`FitTest::unwrap_every_step`).
 ///
 /// Control: those bins under the plain square, with no Huber loss.
 #[test]
@@ -1050,6 +1065,25 @@ fn stage_f_recovers_rotation_scale_and_centre() {
     // The fit moved past a step's reach of its first strips and
     // unwrapped again: twice the frames at rest, and each frame's own.
     assert_eq!(report.cost.unwraps, 15, "{:?}", report.cost);
+    // Unwrapping again at every step, the fit ends where stepping on
+    // the predicted fields of two unwraps left it.
+    let every_step = FitOptions {
+        test: fit::FitTest {
+            unwrap_every_step: true,
+            ..fit::FitTest::default()
+        },
+        ..opts
+    };
+    let unwrapped = fit::fit_on(&input, &clip, &every_step, &quick()).unwrap();
+    let stepped_off = planted_at
+        .iter()
+        .map(|(id, _)| {
+            let stepped = param(&report, *id);
+            (param(&unwrapped, *id).value - stepped.value).abs() / stepped.sigma
+        })
+        .fold(0.0, f64::max);
+    assert!(stepped_off <= 0.1, "{stepped_off}: {:?}", unwrapped.fine);
+    assert!(unwrapped.cost.unwraps > report.cost.unwraps);
 
     // A tenth of the bins a degree off across the seam, in every frame.
     let aliased = Clip {
@@ -1082,8 +1116,11 @@ fn stage_f_recovers_rotation_scale_and_centre() {
     );
     eprintln!(
         "stage F on planted bins: the worst parameter {held} σ off, {held_aliased} with a tenth \
-         of the bins aliased and {off:.1} σ with no Huber loss; σ of the tilts {:.4}° and \
+         of the bins aliased and {off:.1} σ with no Huber loss; unwrapping at every step ({} \
+         unwraps for {}) moves it {stepped_off:.3} σ at the most; σ of the tilts {:.4}° and \
          {:.4}°, of the roll {:.4}°, of the scale {:.2e}, of the centre {:.3} px; {}",
+        unwrapped.cost.unwraps,
+        report.cost.unwraps,
         param(&report, ParamId::RotationX).sigma,
         param(&report, ParamId::RotationY).sigma,
         param(&report, ParamId::RotationZ).sigma,
@@ -1862,10 +1899,145 @@ fn stage_j_ranks_the_translation_readings() {
     );
 }
 
-/// The log gain a bin reports holds at its minimum of 16 samples.
+/// Two strips for the gain's test: lens 0's dark all over, a texture
+/// about 0.004 that the shift is found on and the log ratio leaves out
+/// (under `shifts`' 0.01), but for one block of `block` samples, across
+/// by along, in the middle of each bin's patch, lifted by `lift` so
+/// that after the bins' smoothing the block's samples alone come to
+/// 0.01 or more: its corners are at 0.011 and the samples beside it at
+/// 0.009. Lens 1's is lens 0's at `gain`, and every sample of either
+/// has noise of `noise` of itself, drawn from `seed`.
+fn gain_strips(block: (u32, u32), lift: f64, gain: f64, noise: f64, seed: u64) -> Strips {
+    const DARK: f64 = 0.004;
+    let (width, height) = SPEC.size();
+    let mut draw = Noise(seed);
+    let mut lens_0 = vec![[0.0; 3]; (width * height) as usize];
+    for texel in &mut lens_0 {
+        *texel = [DARK * (0.7 + 0.6 * draw.uniform()); 3];
+    }
+    for bin in 0..72 {
+        let patch = patch(&SPEC, bin);
+        let left = (patch.columns.start + patch.columns.end - block.1) / 2;
+        let top = (patch.rows.start + patch.rows.end - block.0) / 2;
+        assert!(left >= patch.columns.start && top >= patch.rows.start);
+        for j in top..top + block.0 {
+            for i in left..left + block.1 {
+                for value in &mut lens_0[(j * width + i) as usize] {
+                    *value += lift;
+                }
+            }
+        }
+    }
+    let mut noisy = |scale: f64| Strip {
+        width,
+        height,
+        rgb: lens_0
+            .iter()
+            .map(|texel| texel.map(|value| scale * value * (1.0 + noise * draw.normal())))
+            .collect(),
+        valid: vec![true; lens_0.len()],
+    };
+    Strips {
+        lenses: [noisy(1.0), noisy(gain)],
+    }
+}
+
+/// The log gain a bin reports holds at its minimum of 16 samples
+/// (`shifts`' `MIN_GAIN_SAMPLES`, which nothing had measured): on
+/// strips whose bins each hold 16 samples bright enough for the log
+/// ratio, a gain of 3 % planted on lens 1 under noise of 2 % a sample
+/// is read, over the 72 bins and the three channels, within the error
+/// a median of 16 samples has, 1.2533 · √2 · 2 % / √16, and so are 32
+/// and 64 samples within theirs; with 15 samples no bin reports a gain.
+/// The report's gain is the median over a clip's bins, channel by
+/// channel: of bins planted at 3 %, 2 % and 5 % it reads those.
+///
+/// Control: no gain planted, read as 3 %.
 #[test]
-#[ignore = "M3.6 unit (a)"]
 fn the_log_gain_holds_at_its_sample_minimum() {
     let _time = timed("the_log_gain_holds_at_its_sample_minimum");
-    todo!()
+    const GAIN: f64 = 1.03;
+    const NOISE: f64 = 0.02;
+    // The rms error of the bins' log gains about `planted`, and how
+    // many bins report one on every channel.
+    let read = |block: (u32, u32), lift: f64, gain: f64, noise: f64, planted: f64| {
+        let strips = gain_strips(block, lift, gain, noise, 61);
+        let bins = bin_shifts(&strips, &SPEC);
+        let gains: Vec<f64> = bins
+            .iter()
+            .filter(|bin| bin.valid)
+            .flat_map(|bin| bin.log_gain)
+            .collect();
+        let reported: Vec<f64> = gains.iter().copied().filter(|g| g.is_finite()).collect();
+        let rms = (reported.iter().map(|g| (g - planted).powi(2)).sum::<f64>()
+            / reported.len() as f64)
+            .sqrt();
+        (rms, reported.len(), gains.len())
+    };
+    let stated = |samples: f64| 1.2533 * 2f64.sqrt() * NOISE / samples.sqrt();
+    let planted = GAIN.ln();
+
+    // One sample short of the minimum: no bin reports a gain.
+    let (_, reported, valid) = read((3, 5), 0.0158, GAIN, 0.0, planted);
+    assert_eq!((reported, valid), (0, 3 * 72));
+    // At the minimum and above it.
+    let mut errors = Vec::new();
+    for (block, lift) in [((4, 4), 0.0165), ((4, 8), 0.0157), ((8, 8), 0.0157)] {
+        let samples = f64::from(block.0 * block.1);
+        if samples == 16.0 {
+            // Without noise every bin reads the gain itself.
+            let (exact, reported, _) = read(block, lift, GAIN, 0.0, planted);
+            assert_eq!(reported, 3 * 72);
+            assert!(exact < 1e-4, "{exact}");
+        }
+        let (rms, reported, _) = read(block, lift, GAIN, NOISE, planted);
+        assert_eq!(reported, 3 * 72, "{block:?}");
+        let held = at_most(rms, stated(samples));
+        assert!(held.passes() == Some(true), "{block:?}: {held}");
+        errors.push((samples, rms));
+    }
+    // Control: no gain planted.
+    let (off, _, _) = read((4, 4), 0.0165, 1.0, NOISE, planted);
+    must_fail("no gain, read as 3 %", at_most(off, stated(16.0)));
+
+    // The report's gain: each channel's median over the clip's bins.
+    let by_channel = [1.03f64, 1.02, 1.05].map(f64::ln);
+    let clip = Clip {
+        spoil: Box::new(move |k, bins| {
+            let mut draw = Noise(100 + k as u64);
+            for m in bins {
+                m.bin.log_gain = by_channel.map(|gain| gain + 0.004 * draw.normal());
+            }
+        }),
+        ..Clip::of(lines().rig, 5)
+    };
+    let opts = FitOptions {
+        ground: false,
+        ..options(Kind::Open)
+    };
+    let report = fit::fit_on(&input(own(), vec![own()]), &clip, &opts, &quick()).unwrap();
+    let gain = report.gain.unwrap();
+    for (channel, planted) in by_channel.into_iter().enumerate() {
+        let (found, spread) = (gain.log_ratio[channel], gain.spread[channel]);
+        assert!(
+            (found - planted).abs() <= 3.0 * spread.max(2e-4),
+            "{gain:?}"
+        );
+        assert!(spread > 0.0 && spread < 0.004, "{gain:?}");
+    }
+    eprintln!(
+        "the log gain of a bin, 3 % planted under 2 % of noise a sample: off by {} (rms over \
+         216 readings; a median of n samples has 1.2533·√2·2 %/√n = {:.5}, {:.5} and {:.5}); \
+         no gain planted is {off:.4} off; the report's gains {:?} with spreads {:?}",
+        errors
+            .iter()
+            .map(|(n, rms)| format!("{rms:.5} at {n} samples"))
+            .collect::<Vec<_>>()
+            .join(", "),
+        stated(16.0),
+        stated(32.0),
+        stated(64.0),
+        gain.log_ratio,
+        gain.spread
+    );
 }
