@@ -11,10 +11,19 @@
 //!
 //! The report is JSON: `{"version": 1, "profile", "only", "rows": [..]}`
 //! with a row per truth: `truth`, `expected`, `got`, `pass`, `ncc` (stage
-//! G's best), `sigma_px` (Q6's), `informed_bins` (the least a frame at
-//! rest has), `never_settling` and `always_settling` (what the expected
-//! verdict comes to on the report rejudged under each rule, with no new
-//! fit: `"holds"`, or why it fails), and the times in seconds: `write_s`
+//! G's best) with `stage_g_best_binding` (the binding of the candidate
+//! that has it, which the first pass leads with), `sigma_px` (Q6's),
+//! `informed_bins` (the least a frame at rest has), `judged_under` (the
+//! generation, the V6 reading and the translation's reading the last
+//! pass's classes were judged under), `q6` and `tz` (each question's
+//! best answer, its residual and the runner-up's in px, and its
+//! conditions), `planted_class` (where the truth has a planted geometry
+//! in the space: the rank and the residual of the class that holds it),
+//! `never_settling` and `always_settling` (what the expected verdict
+//! comes to on the report rejudged under each rule, with no new fit:
+//! `"holds"`, or why it fails; under the first the gross rule and the
+//! usable take stay as the fit found them, so that a row fails by its
+//! own rule), and the times in seconds: `write_s`
 //! and `decode_s` (the clip's file), `wall_s` (the fit), `rest_s` (the
 //! frames at rest, before stage G), `stage_g_s` with `stage_g_shared`
 //! (whether the fit took a plan another had built), `stage_fj_s` (stages
@@ -34,8 +43,10 @@ use common::fit::{self as planted, Clip, Truth};
 use glam::{DQuat, DVec2, DVec3};
 use serde_json::{Value, json};
 use spherecut_render::reference::LensPair;
+use spherecut_render::seam::Signature;
 use spherecut_render::seam::fit::gross::Lumas;
 use spherecut_render::seam::fit::gross::{self, Plan};
+use spherecut_render::seam::fit::offset::{self, OffsetRow};
 use spherecut_render::seam::fit::{
     self, Answer, Candidates, Entry, FitError, FitOptions, FitReport, FitTest, Footage, Horizon,
     Kind, Knobs, Measured, Outcome, QuestionId, Rules, Turn, UprightRow,
@@ -44,12 +55,13 @@ use spherecut_render::seam::fit::{Depths, FitInput};
 use spherecut_render::seam::predict::SceneDepth;
 use spherecut_sphere::fisheye::V6Reading;
 use spherecut_sphere::rig::{
-    Binding, CanvasMap, Extrinsics, Geometry, QuarterTurn, Rig, RigError, Status, TranslationConv,
+    Angle, Axis, Binding, CanvasMap, EulerConv, Extrinsics, Geometry, QuarterTurn, Rig, RigError,
+    Sign, Status, TranslationConv, TurnAxis,
 };
 use spherecut_synth::Pattern;
 use spherecut_synth::lens::{
-    BlockTruth, CalibTruth, IMAGE_CIRCLE_DEG, KbBase, Planted, StoredDist, TruthModel, TruthTurn,
-    TruthTz, TruthV6, Turn as Pan, x5_like_v6,
+    BlockTruth, CalibTruth, IMAGE_CIRCLE_DEG, KbBase, Planted, StoredDist, TruthBinding,
+    TruthModel, TruthTurn, TruthTz, TruthV6, Turn as Pan, x5_like_v6,
 };
 use spherecut_testkit::control::must_fail;
 use spherecut_testkit::tier2;
@@ -64,7 +76,7 @@ const GEOMETRIES: [u64; 6] = [1, 2, 3, 4, 5, 6];
 
 /// The truths beside the geometries, by the names
 /// `SPHERECUT_FIT_MATRIX_ONLY` takes.
-const TRUTHS: [&str; 10] = [
+const TRUTHS: [&str; 11] = [
     "rotation-0.3",
     "scale-1.006",
     "radial-only",
@@ -73,15 +85,23 @@ const TRUTHS: [&str; 10] = [
     "rolling-shutter",
     "f019-wall-clutter",
     "f021-camera-centre",
+    "f026-mirrored",
     "sliver",
     "gross-control",
 ];
 
 /// What a push runs (4.1 rule 6): one geometry in its three cases,
-/// which a rule that never settles must fail; F019's truth; and the
-/// cheapest truth a rule that always settles must fail. About 3 minutes
-/// in the dev profile (115 s, 43 s and 22 s as measured).
-const PUSH: [&str; 3] = ["geometry-1", "f019-wall-clutter", "binding-common"];
+/// which a rule that never settles must fail, with the check of what
+/// lies past the search; F019's truth; the cheapest truth a rule that
+/// always settles must fail; and F026's. Over two minutes in the dev
+/// profile: 132 s as measured in one run on four threads (81 s, 30 s,
+/// 20 s and 11 s each run alone).
+const PUSH: [&str; 4] = [
+    "geometry-1",
+    "f019-wall-clutter",
+    "binding-common",
+    "f026-mirrored",
+];
 
 /// The noise seed of a truth's first file; each file after takes the
 /// next.
@@ -355,6 +375,24 @@ fn settling(settle: bool) -> FitTest {
     }
 }
 
+/// `report` with no rule of the residuals settling: rejudged under a
+/// rule that never settles, with the gross rule and the usable take as
+/// the fit found them, as `fit_recovery`'s control has it. The verdict
+/// then still reads the clip, and a row's expected verdict fails by the
+/// row's own rule or holds: left unsettled as well, those two gates fail
+/// every row alike, whatever its rule.
+fn unsettled(report: &FitReport) -> FitReport {
+    let mut never = fit::rejudge(report, &settling(false));
+    for q in &mut never.questions {
+        if matches!(q.id, QuestionId::Gross | QuestionId::Usable)
+            && let Some(found) = report.question(q.id)
+        {
+            *q = found.clone();
+        }
+    }
+    never
+}
+
 /// A row of the report, and the controls its truth owes.
 struct Row {
     truth: String,
@@ -367,6 +405,9 @@ struct Row {
     /// Which of the two must fail on this truth.
     fails: [bool; 2],
     fit: Fit,
+    /// The planted geometry as the space holds it, where the truth has
+    /// one.
+    planted: Option<Geometry>,
 }
 
 impl Row {
@@ -383,10 +424,19 @@ impl Row {
             truth,
             expected,
             got: check(&FitReport::clone),
-            never: check(&|report| fit::rejudge(report, &settling(false))),
+            never: check(&unsettled),
             always: check(&|report| fit::rejudge(report, &settling(true))),
             fails,
             fit,
+            planted: None,
+        }
+    }
+
+    /// The row of a truth planted as `geo`.
+    fn planted(self, geo: &Geometry) -> Row {
+        Row {
+            planted: Some(geo.clone()),
+            ..self
         }
     }
 
@@ -403,16 +453,49 @@ impl Row {
             .filter(|row| row.at_rest)
             .map(|row| row.informed_bins)
             .min();
+        // What the last pass's classes were judged under: every member
+        // carries it.
+        let under = report
+            .classes
+            .first()
+            .and_then(|class| class.members.first());
+        let asked = |id: QuestionId| {
+            report.question(id).map(|q| {
+                json!({
+                    "best": q.best.map(|best| format!("{best:?}")),
+                    "best_px": q.best_px,
+                    "runner_up_px": q.runner_up_px,
+                    "conditions": q.conditions,
+                    "settled": q.settled,
+                })
+            })
+        };
+        let planted_class = self.planted.as_ref().and_then(|geo| {
+            let holds = |class: &fit::Class| class.members.iter().any(|m| same(m, geo));
+            let rank = report.classes.iter().position(holds)?;
+            Some(json!({"rank": rank, "residual_px": report.classes[rank].residual_px}))
+        });
+        let gross = report.gross.as_ref();
+        let led = gross.and_then(|gross| gross.ranking.first());
         json!({
             "truth": self.truth,
             "expected": self.expected,
             "got": said(&self.got),
             "pass": self.got.is_ok(),
-            "ncc": report.gross.as_ref().map(|gross| gross.best_ncc),
-            "survivors": report.gross.as_ref().map(|gross| gross.survivors),
+            "ncc": gross.map(|gross| gross.best_ncc),
+            "stage_g_best_binding": led.map(|led| format!("{:?}", led.geometry.binding)),
+            "survivors": gross.map(|gross| gross.survivors),
             "classes": report.classes.len(),
             "sigma_px": report.question(QuestionId::Q6).map(|q| q.sigma_px),
             "informed_bins": informed,
+            "judged_under": under.map(|geo| json!({
+                "generation": format!("{:?}", geo.generation),
+                "v6": format!("{:?}", geo.v6),
+                "tz": format!("{:?}", geo.tz),
+            })),
+            "q6": asked(QuestionId::Q6),
+            "tz": asked(QuestionId::Tz),
+            "planted_class": planted_class,
             "never_settling": said(&self.never),
             "always_settling": said(&self.always),
             "write_s": self.fit.file_s[0],
@@ -469,6 +552,9 @@ impl Matrix {
         let [a, b, wall] =
             [0, 1, 2].map(|at| fit_of(&far_a.cal, &clips[at], Candidates::All, &fits[at], &knobs));
         let geo = space(&far_a);
+        if seed == 1 {
+            self.past_the_search(&near, &clips[2], &geo);
+        }
         let wants = [&far_a, &far_b, &near].map(|truth| Want {
             geo: geo.clone(),
             truth,
@@ -503,7 +589,81 @@ impl Matrix {
                 .near(&judged(&rw), &judged(&ra))
             }),
         ];
-        self.rows.extend(rows);
+        self.rows.extend(rows.map(|row| row.planted(&geo)));
+    }
+
+    /// What lies past the search ranks nothing: the fault that failed
+    /// geometry 1's wall once stage J read each answer from where the
+    /// group's own fit ended. `clip`, the wall's, is fitted to one group
+    /// that isn't the camera's, from the placeholder and kept to its
+    /// readings. Under d0 to d4 alone the group's fit with its centres
+    /// held leaves 12 px and ends 3° from its unwrap, and from there a
+    /// reading that isn't the camera's carries all but a few bins past
+    /// the strips' search and fits those exactly: it ranked first at
+    /// 0.0001 px along the seam, the passes switched to it, and under it
+    /// stage F's own steps ended on one bin of sixty. Q5 ranks the
+    /// planted reading first.
+    ///
+    /// Control: the fit as it was (`FitTest::past_free`), under which
+    /// another reading ranks first.
+    fn past_the_search(&mut self, truth: &Truth, clip: &Clip, planted: &Geometry) {
+        let stray = Geometry {
+            binding: Binding::Reversed,
+            extrinsics: Extrinsics::Stored(EulerConv {
+                axes: [Axis::X, Axis::Z, Axis::Y],
+                order: [Angle::Yaw, Angle::Pitch, Angle::Roll],
+                signs: [Sign::Plus, Sign::Plus, Sign::Minus],
+                roll_offset: QuarterTurn::Minus90,
+            }),
+            turn: TurnAxis::Y,
+            ..planted::base()
+        };
+        assert!(!same(&stray, planted), "the stray group is the camera's");
+        let alone = Knobs {
+            switches: 0,
+            seek: false,
+            ..Knobs::default()
+        };
+        let reading = planted::calibration_reading(truth);
+        let mut table = Vec::new();
+        let mut ranked = |past_free: bool| {
+            let opts = FitOptions {
+                test: FitTest {
+                    past_free,
+                    ..FitTest::default()
+                },
+                ..planted::options(Kind::Wall)
+            };
+            let given = Candidates::Given(vec![stray.clone()]);
+            let fit = fit_of(&truth.cal, clip, given, &opts, &alone);
+            let q5 = fit.report.question(QuestionId::Q5).cloned();
+            let q5 = q5.ok_or("Q5 wasn't asked")?;
+            let q6 = fit.report.question(QuestionId::Q6);
+            table.push(json!({
+                "past_free": past_free,
+                "class_px": q6.map(|q| q.best_px),
+                "q5_best": q5.best.map(|best| format!("{best:?}")),
+                "q5_best_along_px": q5.best_px,
+                "q5_runner_up_along_px": q5.runner_up_px,
+                "wall_s": fit.wall_s,
+            }));
+            held(q5.best == Some(Answer::Reading(reading)), || {
+                format!(
+                    "Q5 ranks {:?} first at {:.4} px along the seam, {:.4} px the next",
+                    q5.best, q5.best_px, q5.runner_up_px
+                )
+            })
+        };
+        let (check, control) = (ranked(false), ranked(true));
+        self.checks.push((
+            "past the search: the planted reading ranks first on a group that isn't the camera's",
+            check,
+        ));
+        self.controls.push((
+            "past the search: the planted reading first with what lies past the search free",
+            control,
+        ));
+        self.tables.push(("past-the-search", json!(table)));
     }
 
     /// A scale of 1.006 at R = ∞: geometry 1's first heading under
@@ -520,12 +680,17 @@ impl Matrix {
         let opts = planted::options(Kind::Open);
         let fit = fit_of(&stored, &clip, Candidates::All, &opts, &Knobs::default());
         let report = fit.report.clone();
+        let entry = fit::verdict(&report, Some(&report), &rules(false));
+        self.controls.push((
+            "scale-1.006: Q4 settled on a listed canvas map",
+            says(&entry, QuestionId::Q4, Outcome::Settled),
+        ));
         const WANT: &str = "Q4 redirects to a fitted canvas map of scale 1.006, and the entry \
                             is Fitted";
         let row = Row::of(
             "scale-1.006".to_owned(),
             WANT,
-            [true, false],
+            REDIRECT_FAILS,
             fit,
             |judged| {
                 let report = judged(&report);
@@ -590,12 +755,28 @@ impl Matrix {
             "rotation-0.3",
             json!({"nearest_prediction_deg": off, "candidates_of_the_binding": predicted.len()}),
         ));
+        // Its control: the rotation the planted candidate predicts, 0.3°
+        // from the lens as turned, isn't the one the fit gives.
+        let entry = fit::verdict(&report, Some(&report), &rules(false));
+        let unturned = match entry.geometry.extrinsics {
+            Extrinsics::Fitted { relative, .. } => {
+                let miss = apart_deg(relative.normalize(), at);
+                held(miss <= 0.05, || {
+                    format!("the fitted rotation is {miss}° from the planted prediction")
+                })
+            }
+            other => Err(format!("the extrinsics are {other:?}")),
+        };
+        self.controls.push((
+            "rotation-0.3: the fitted rotation within 0.05° of the planted prediction",
+            unturned,
+        ));
         const WANT: &str = "no candidate predicts the rotation: Extrinsics::Fitted within \
                             0.05° of the truth's, the entry Fitted";
         let row = Row::of(
             "rotation-0.3".to_owned(),
             WANT,
-            [true, false],
+            REDIRECT_FAILS,
             fit,
             |judged| {
                 held(off >= 0.2, || format!("a candidate predicts within {off}°"))?;
@@ -634,11 +815,16 @@ impl Matrix {
         let truth = Truth::with(cal, planted::planted(GEOMETRIES[0])).open();
         let (_clip, fit) = self.whole(&truth, &planted::options(Kind::Open));
         let report = fit.report.clone();
+        let entry = fit::verdict(&report, Some(&report), &rules(false));
+        self.controls.push((
+            "radial-only: Q5 settled on a reading",
+            says(&entry, QuestionId::Q5, Outcome::Settled),
+        ));
         const WANT: &str = "Q5 redirects to radial only: d5 to d12 not measurable at the seam";
         let row = Row::of(
             "radial-only".to_owned(),
             WANT,
-            [true, false],
+            REDIRECT_FAILS,
             fit,
             |judged| {
                 let report = judged(&report);
@@ -685,7 +871,7 @@ impl Matrix {
         let row = Row::of(
             "binding-common".to_owned(),
             WANT,
-            [true, true],
+            [false, true],
             fit,
             |judged| {
                 let report = judged(&report);
@@ -760,22 +946,41 @@ impl Matrix {
     }
 
     /// Lens 1 half a frame late with a 21 ms readout, the rig panning
-    /// 10°/s between two rests: geometry 1 over the ground, at rest
-    /// through frames 0 to 4.2 and from 5.2 on, a third of a degree
-    /// apart. On the frames the fit finds at rest the verdict is the
-    /// planted one. The moving frames' half, the half frame within 0.1
-    /// frame by `fit::offset::regress`, isn't built here.
+    /// between two rests: geometry 1 over the ground, at rest through
+    /// frame 2.2, turning about +Y at 10°/s to frame 3.6 and at 20°/s to
+    /// frame 5, and at rest from there, 0.93° on. A track's rows are
+    /// read down it over the readout, 0.63 of a frame (U16), track 1's
+    /// half a frame after track 0's, and a frame's turn is track 0's to
+    /// its next frame: frames 1 to 4 turn 0.04°, 0.33°, 0.57° and 0.46°,
+    /// and the other six are at rest.
+    ///
+    /// On the frames the fit finds at rest the verdict is the planted
+    /// one, and the fit deals no moving frame to a set, so nothing it
+    /// settles reads one (control: the same asked of the frames at
+    /// rest).
+    ///
+    /// Of the moving frames 8.5 asks the half frame within 0.1 frame. A
+    /// lens late by Δt under a turn ω shows a rigid relative rotation
+    /// ωΔt, so the slope of the seam's rigid terms on the turn is Δt in
+    /// frames. The rows are each frame's turn and the a1, b1 and c0 of
+    /// its seam under the planted rig, written to the table; the slope
+    /// is the test's own least squares of each term on the turn, the
+    /// three slopes' length ([`plain_slope`]), and must be half a frame
+    /// within 0.1. Control: the frames at rest alone, which turn through
+    /// nothing. `fit::offset::regress`, unit (c)'s, is held to the same
+    /// on the same rows once it is built ([`REGRESS_BUILT`]).
     fn rolling(&mut self) {
         let mut truth = Truth::of(planted::planted(GEOMETRIES[0])).open();
-        truth.rig.late_frames = [0.0, 0.5];
+        truth.rig.late_frames = [0.0, LATE_FRAMES];
         truth.rig.readout_s = 0.021;
         let fps = truth.rig.motion.fps;
-        truth.rig.motion.turns = vec![Pan {
-            start_s: 4.2 / fps,
-            end_s: 5.2 / fps,
+        let pan = |from: f64, to: f64, deg_per_s: f64| Pan {
+            start_s: from / fps,
+            end_s: to / fps,
             axis: DVec3::Y,
-            deg_per_s: 10.0,
-        }];
+            deg_per_s,
+        };
+        truth.rig.motion.turns = vec![pan(2.2, 3.6, 10.0), pan(3.6, 5.0, 20.0)];
         let (clip, fit) = self.whole(&truth, &planted::options(Kind::Open));
         let report = fit.report.clone();
         let at_rest: Vec<u32> = report
@@ -785,29 +990,99 @@ impl Matrix {
             .map(|row| row.index)
             .collect();
         let turns: Vec<f64> = report.frames.iter().map(|row| row.turn_deg).collect();
-        self.tables.push((
-            "rolling-shutter",
-            json!({"at_rest": at_rest, "turn_deg": turns}),
+        // The regression's rows: each frame's turn, and its seam's rigid
+        // terms under the planted rig.
+        let rig = planted::rig_of(&truth.calibration(), &truth.geometry());
+        let rows: Vec<(bool, OffsetRow)> = report
+            .frames
+            .iter()
+            .enumerate()
+            .filter_map(|(k, row)| {
+                let seam = planted::seam_signature(&planted::pair(&clip, k), &rig).ok()?;
+                let at = OffsetRow {
+                    turn_deg: row.turn_deg,
+                    a1: seam.a1,
+                    b1: seam.b1,
+                    c0: seam.c0,
+                };
+                Some((row.at_rest, at))
+            })
+            .collect();
+        let of = |rest_only: bool| -> Vec<OffsetRow> {
+            let kept = rows.iter().filter(|(rest, _)| *rest || !rest_only);
+            kept.map(|(_, row)| *row).collect()
+        };
+        let half = |frames: f64| {
+            held((frames.abs() - LATE_FRAMES).abs() <= 0.1, || {
+                format!("the slope is {frames} frames")
+            })
+        };
+        let plain = plain_slope(&of(false));
+        let mut moving = plain.clone().and_then(half);
+        self.controls.push((
+            "rolling-shutter: half a frame read from the frames at rest alone",
+            plain_slope(&of(true)).and_then(half),
         ));
+        let dealt = |moving: bool| {
+            let of = report.frames.iter().filter(|row| row.at_rest != moving);
+            of.filter(|row| row.set.is_some()).count()
+        };
+        moving = moving.and(held(dealt(true) == 0, || {
+            format!("{} moving frames are in a set", dealt(true))
+        }));
+        self.controls.push((
+            "rolling-shutter: no frame at rest dealt to a set",
+            held(dealt(false) == 0, || {
+                format!("{} frames at rest are in a set", dealt(false))
+            }),
+        ));
+        let mut table = json!({
+            "at_rest": at_rest,
+            "turn_deg": turns,
+            "moving_frames_in_a_set": dealt(true),
+            "plain_slope_frames": plain.clone().ok(),
+            "regression_rows": rows
+                .iter()
+                .map(|(rest, row)| json!({
+                    "at_rest": rest,
+                    "turn_deg": row.turn_deg,
+                    "a1": row.a1,
+                    "b1": row.b1,
+                    "c0": row.c0,
+                }))
+                .collect::<Vec<Value>>(),
+        });
+        if REGRESS_BUILT {
+            let slope = offset::regress(&of(false));
+            table["regress_frames"] = json!([slope.frames, slope.se_frames]);
+            moving = moving.and(half(slope.frames));
+            self.controls.push((
+                "rolling-shutter: half a frame by regress from the frames at rest alone",
+                half(offset::regress(&of(true)).frames),
+            ));
+        }
+        self.tables.push(("rolling-shutter", table));
         let want = Want {
             geo: space(&truth),
             truth: &truth,
             clip: &clip,
         };
-        const WANT: &str = "on the frames at rest, every rule settles on the planted geometry";
+        const WANT: &str = "on the frames at rest, every rule settles on the planted geometry; \
+                            the moving frames are in no set and give half a frame within 0.1";
         let row = Row::of(
             "rolling-shutter".to_owned(),
             WANT,
             [true, false],
             fit,
             |judged| {
-                held(!at_rest.contains(&4) && at_rest.len() >= 5, || {
+                held(at_rest == [0, 5, 6, 7, 8, 9], || {
                     format!("the frames at rest are {at_rest:?}")
                 })?;
+                moving.clone()?;
                 want.far(&judged(&report), &judged(&report))
             },
         );
-        self.rows.push(row);
+        self.rows.push(row.planted(&space(&truth)));
     }
 
     /// The review's F019: a wall 1.5 m off with clutter at 3 to 5 m, as
@@ -1026,15 +1301,208 @@ impl Matrix {
         self.rows.push(row);
     }
 
-    /// `x5_like_v6` leaves track 0's circle uncut under two of the 21
+    /// The review's F026: a truth mirrored on both lenses, which the
+    /// seam can't tell from the camera and a handedness check can.
+    ///
+    /// The camera is `common::fit::self_mirror`'s, its own mirror image
+    /// in X, and the mirrored truth is its pair with each lens's picture
+    /// flipped left for right: the same camera seeing the scene
+    /// reflected in X. No file is coded (`Clip::uncoded`), since the
+    /// truth measures handedness and not noise, and each is fitted over
+    /// the ground as itself (`Candidates::Given`, the planted geometry
+    /// alone, which is the base).
+    ///
+    /// - That the two flips are one reflection: on the scene infinitely
+    ///   far, the seam's terms under the true rig are within 4.2's
+    ///   0.03° of zero for the pair as rendered and for the pair
+    ///   flipped. Control: one lens flipped alone.
+    /// - The row: the gross rule passes on both, each rule comes out the
+    ///   same and the two entries hold one geometry, of the planted
+    ///   composition, stage G's best NCC is the same within
+    ///   [`MIRROR_NCC`] and the median residual within Q6's σ. (The
+    ///   entries' binding is Reversed where the planted one is Direct:
+    ///   this camera's blocks are all but equal, so Q2b finds its
+    ///   bindings indistinguishable and keeps Reversed, on both.)
+    /// - The handedness check (`common::fit::handedness`), on frame 0 of
+    ///   the same camera seeing `Grid`, stitched under each fit's entry:
+    ///   the unmirrored truth reads the right way round. Control: the
+    ///   mirrored one. `SeamLines`' own two readings are in the table.
+    fn mirrored(&mut self) {
+        let far = planted::self_mirror();
+        let truth = far.clone().open();
+        let across = match planted::mirror_axis(&truth) {
+            Ok(across) => across,
+            Err(why) => {
+                self.checks
+                    .push(("f026-mirrored: one reflection", Err(why)));
+                return;
+            }
+        };
+        let (cal, geo) = (truth.calibration(), truth.geometry());
+        let rig = planted::rig_of(&cal, &geo);
+        let seam = |flipped: [bool; 2]| {
+            let clip = Clip::uncoded(&far, flipped);
+            planted::nothing_planted(&planted::pair(&clip, 0), &rig)
+        };
+        let seams = [[false; 2], [true; 2], [true, false]].map(seam);
+        let terms = |seam: &Result<Signature, String>| match seam {
+            Ok(s) => json!({
+                "terms_deg": [s.a0, s.a1, s.b1, s.a2, s.b2, s.c0, s.c1, s.d1],
+                "informed_bins": s.informed_bins,
+                "median_ncc": s.median_ncc,
+            }),
+            Err(why) => json!(why),
+        };
+        let [plain, both, one] = &seams;
+        let nothing = |seam: &Result<Signature, String>| seam.clone().map(|_| ());
+        self.checks.push((
+            "f026-mirrored: nothing planted in the seam of the pair as rendered",
+            nothing(plain),
+        ));
+        self.checks.push((
+            "f026-mirrored: nothing planted in the seam of the pair flipped",
+            nothing(both),
+        ));
+        self.controls.push((
+            "F026: nothing planted in the seam with one lens flipped alone",
+            nothing(one),
+        ));
+
+        // The two fits, and each one's entry.
+        let opts = planted::options(Kind::Open);
+        let clips = [false, true].map(|flip| Clip::uncoded(&truth, [flip; 2]));
+        let given = || Candidates::Given(vec![geo.clone()]);
+        let [fit, mirrored] =
+            [0, 1].map(|at| fit_of(&truth.cal, &clips[at], given(), &opts, &Knobs::default()));
+        let entry = |report: &FitReport| fit::verdict(report, Some(report), &rules(false));
+        let reports = [fit.report.clone(), mirrored.report.clone()];
+
+        // The handedness check, under each fit's entry.
+        let grid = Truth {
+            pattern: Pattern::Grid,
+            ..truth.clone()
+        };
+        let grids = [false, true].map(|flip| Clip::uncoded(&grid, [flip; 2]));
+        let handed = |at: usize, clips: &[Clip; 2], pattern: Pattern| {
+            let rig = planted::rig_of(&cal, &entry(&reports[at]).geometry);
+            planted::handedness(&planted::pair(&clips[at], 0), &rig, pattern, across)
+        };
+        let on_grid = [0, 1].map(|at| handed(at, &grids, Pattern::Grid));
+        let on_lines = [0, 1].map(|at| handed(at, &clips, Pattern::SeamLines));
+        self.checks.push((
+            "f026-mirrored: the unmirrored truth reads the right way round",
+            on_grid[0].right_way_round(),
+        ));
+        self.controls.push((
+            "F026: the mirrored truth reads the right way round",
+            on_grid[1].right_way_round(),
+        ));
+        let rms = |handed: &planted::Handed| json!([handed.as_drawn, handed.mirrored]);
+        let numbers = |report: &FitReport| {
+            let fine = report.fine.as_ref();
+            json!({
+                "ncc": report.gross.as_ref().map(|gross| gross.best_ncc),
+                "median_residual_px": fine.map(|fine| fine.median_residual_px),
+                "sigma_px": report.question(QuestionId::Q6).map(|q| q.sigma_px),
+                "status": format!("{:?}", entry(report).geometry.status),
+            })
+        };
+        self.tables.push((
+            "f026-mirrored",
+            json!({
+                "reflected_in": across.to_array(),
+                "seam_as_rendered": terms(plain),
+                "seam_both_flipped": terms(both),
+                "seam_one_flipped": terms(one),
+                "unmirrored": numbers(&reports[0]),
+                "mirrored": numbers(&reports[1]),
+                "rms_from_grid_and_its_mirror_image": {
+                    "unmirrored": rms(&on_grid[0]),
+                    "mirrored": rms(&on_grid[1]),
+                },
+                "rms_from_seamlines_and_its_mirror_image": {
+                    "unmirrored": rms(&on_lines[0]),
+                    "mirrored": rms(&on_lines[1]),
+                },
+            }),
+        ));
+
+        const WANT: &str = "the gross rule passes on the mirrored truth as on the unmirrored, \
+                            each rule comes out the same and the entries hold one geometry, \
+                            the best NCC and the median residual the same within their bounds";
+        let row = Row::of(
+            "f026-mirrored".to_owned(),
+            WANT,
+            [false, false],
+            mirrored,
+            |judged| {
+                let [plain, mirrored] = [0, 1].map(|at| judged(&reports[at]));
+                let [a, b] = [&plain, &mirrored].map(entry);
+                for said in [&a, &b] {
+                    says(said, QuestionId::Gross, Outcome::Settled)?;
+                }
+                let rules = |entry: &Entry| -> Vec<(QuestionId, Outcome)> {
+                    let fired = entry.fired.iter();
+                    fired.map(|fired| (fired.question, fired.outcome)).collect()
+                };
+                held(rules(&a) == rules(&b), || {
+                    format!("the rules differ: {:?} and {:?}", rules(&a), rules(&b))
+                })?;
+                // The evidence cites each fit's own numbers.
+                let conventions = |entry: &Entry| Geometry {
+                    evidence: String::new(),
+                    ..entry.geometry.clone()
+                };
+                held(conventions(&a) == conventions(&b), || {
+                    format!("the entries differ: {:?} and {:?}", a.geometry, b.geometry)
+                })?;
+                // The binding aside: this camera's blocks are all but
+                // equal, so Q2b can't tell its bindings apart and keeps
+                // Reversed on both truths, as 8.6's row has it.
+                let composed = |of: &Geometry| (of.extrinsics, of.turn);
+                held(composed(&a.geometry) == composed(&geo), || {
+                    format!("the entry isn't the planted composition: {:?}", a.geometry)
+                })?;
+                let ncc = |report: &FitReport| {
+                    let gross = report.gross.as_ref();
+                    gross.map_or(f64::NAN, |gross| gross.best_ncc)
+                };
+                let apart = (ncc(&plain) - ncc(&mirrored)).abs();
+                held(apart <= MIRROR_NCC, || {
+                    format!("the best NCCs are {apart} apart")
+                })?;
+                let px = |report: &FitReport| {
+                    let fine = report.fine.as_ref();
+                    fine.map_or(f64::NAN, |fine| fine.median_residual_px)
+                };
+                let sigma = |report: &FitReport| {
+                    let q = report.question(QuestionId::Q6);
+                    q.map_or(f64::NAN, |q| q.sigma_px)
+                };
+                let (apart, sigma) = ((px(&plain) - px(&mirrored)).abs(), sigma(&plain));
+                held(apart <= sigma, || {
+                    format!("the median residuals are {apart} px apart, σ {sigma} px")
+                })
+            },
+        );
+        self.rows.push(row.planted(&geo));
+    }
+
+    /// `x5_like_v6` leaves block 0's circle uncut under two of the 21
     /// V6 readings (`common::fit::UNCUT`): a sliver of black at the
-    /// middle of its bottom edge. Geometry 1's conventions over the
-    /// ground under each reading, fitted as itself (`Candidates::Given`,
-    /// the base the planted geometry, no other reading tried): each
-    /// reading's valid and informed bins, median NCC and median
-    /// residual. The two uncut ones are no worse than the other 19, and
-    /// the strips, which end 101° off a lens's axis, never reach past
-    /// the circle's 106°, where the sliver lies.
+    /// middle of the bottom edge of the track that shows block 0, which
+    /// is track 1 here, geometry 1 binding the blocks reversed. Geometry
+    /// 1's conventions over the ground under each reading, fitted as
+    /// itself (`Candidates::Given`, the base the planted geometry, no
+    /// other reading tried): each reading's valid and informed bins,
+    /// median NCC and median residual, and how far off its axis each
+    /// track's lens sees the middle of its bottom edge. The two uncut
+    /// ones are no worse than the other 19, and the strips, which end
+    /// 101° off a lens's axis, never reach past the circle's 106°, where
+    /// the sliver lies. That the sliver is where the table says is held
+    /// too: block 0's track sees that point past the circle's end, or
+    /// not at all, under the two uncut readings and inside it under the
+    /// other 19, the last being the first's control.
     fn sliver(&mut self) {
         let knobs = Knobs {
             readings: false,
@@ -1045,6 +1513,7 @@ impl Matrix {
         let reach = 90.0 + opts.spec.half_band_deg + opts.spec.search_deg;
         let mut table = Vec::new();
         let mut seen: Vec<(bool, [f64; 4])> = Vec::new();
+        let mut slivers: Vec<(bool, bool, Option<f64>)> = Vec::new();
         for v6 in TruthV6::all() {
             let conventions = Planted {
                 v6,
@@ -1068,15 +1537,24 @@ impl Matrix {
                 .fine
                 .as_ref()
                 .map_or(f64::NAN, |fine| fine.median_residual_px);
-            // How far off its axis track 0's lens sees the middle of
-            // its bottom edge, where the model has an image there.
-            let lens = &truth.rig.lenses[0];
-            let side = f64::from(lens.side);
-            let edge = lens
-                .model
-                .inverse(DVec2::new(side / 2.0, side - 0.5))
-                .map(|d| d.angle_between(DVec3::Z).to_degrees());
+            // How far off its axis each track's lens sees the middle of
+            // its bottom edge, the edge itself and not its last pixel's
+            // centre, where the model has an image there. The
+            // rig's lenses are by track, and a reversed binding puts
+            // block 0, whose circle the two readings leave uncut, on
+            // track 1.
+            let edge = [0, 1].map(|track| {
+                let lens = &truth.rig.lenses[track];
+                let side = f64::from(lens.side);
+                lens.model
+                    .inverse(DVec2::new(side / 2.0, side))
+                    .map(|d| d.angle_between(DVec3::Z).to_degrees())
+            });
+            let block_0 = usize::from(truth.planted.binding == TruthBinding::Reversed);
             let uncut = planted::UNCUT.contains(&v6);
+            // The sliver: the circle ends before the edge's middle.
+            let shows = edge[block_0].is_none_or(|deg| deg > IMAGE_CIRCLE_DEG);
+            slivers.push((uncut, shows, edge[block_0]));
             seen.push((uncut, [valid as f64, informed as f64, ncc, px]));
             table.push(json!({
                 "reading": format!("{v6:?}"),
@@ -1085,7 +1563,8 @@ impl Matrix {
                 "informed_bins": informed,
                 "median_ncc": ncc,
                 "median_residual_px": px,
-                "bottom_edge_deg": edge,
+                "block_0_track": block_0,
+                "bottom_edge_deg_by_track": edge,
             }));
         }
         let cut = |at: usize, worst: fn(f64, f64) -> f64, from: f64| {
@@ -1111,6 +1590,20 @@ impl Matrix {
             json!({"strips_reach_deg": reach, "circle_deg": IMAGE_CIRCLE_DEG, "readings": table}),
         ));
         self.checks.push(("sliver", check));
+        // Where the sliver is: on block 0's track under the uncut
+        // readings, and under no other.
+        let shown = |uncut: bool| -> Result<(), String> {
+            match slivers.iter().find(|(is, shows, _)| *is == uncut && !shows) {
+                None => Ok(()),
+                Some((_, _, edge)) => Err(format!(
+                    "block 0's track sees the middle of its bottom edge {edge:?}° off its axis"
+                )),
+            }
+        };
+        self.checks
+            .push(("sliver: the uncut readings leave one", shown(true)));
+        self.controls
+            .push(("sliver: the other 19 readings leave one", shown(false)));
     }
 
     /// Whether a gross control, lens 1 from another scene, drops stage
@@ -1199,9 +1692,67 @@ const GROSS_NCC: f64 = 0.6;
 /// showed.
 const KB_FAILS: [bool; 2] = [false, false];
 
+/// Which settle controls a truth whose expected verdict is a redirect
+/// must fail: neither. A redirect is what its rule says where the
+/// residuals settle nothing, so with no rule of them settling it stands,
+/// and it reads conditions a rule that always settles doesn't touch.
+/// Each such truth has a control of its own among the matrix's
+/// (`Matrix::controls`): the settled answer its row redirects from.
+const REDIRECT_FAILS: [bool; 2] = [false, false];
+
 /// Whether the planted class of F019's truth fails condition 1 with no
 /// allowance, as its run showed: the control is held where it does.
 const F019_NEEDS_ITS_ALLOWANCE: bool = true;
+
+/// How far apart stage G's best NCC may lie on F026's two truths. They
+/// see two scenes, one the other's mirror image, so the two scores are
+/// of different textures and no σ of the fit's bounds them: a hundredth,
+/// as the sliver's table holds its readings' median NCCs, where the gross
+/// rule's 0.6 lies a third below either.
+const MIRROR_NCC: f64 = 0.01;
+
+/// How late the rolling-shutter truth's lens 1 runs, in frames.
+const LATE_FRAMES: f64 = 0.5;
+
+/// Whether `fit::offset::regress` is built. It is unit (c)'s and a
+/// `todo!()` on this unit's branch, where the rolling-shutter truth
+/// reads the half frame by its own least squares alone; unit (d) sets
+/// this at the merge, and the truth then holds `regress` to the same on
+/// the same rows ([`Matrix::rolling`]). The sign of a late lens's slope
+/// is `regress`'s to say, so the check holds its size.
+const REGRESS_BUILT: bool = false;
+
+/// How late a lens runs by a plain least squares of the seam's rigid
+/// terms on the turn: each of a1, b1 and c0 fitted as a line in the
+/// turn, and the three slopes' length, in frames. An error where the
+/// rows' turns spread less than 0.02°, the turn under which a frame is
+/// at rest: such rows have no slope to read.
+fn plain_slope(rows: &[OffsetRow]) -> Result<f64, String> {
+    let n = rows.len() as f64;
+    let mean = |of: &dyn Fn(&OffsetRow) -> f64| rows.iter().map(of).sum::<f64>() / n;
+    let turn = mean(&|row| row.turn_deg);
+    let spread = rows
+        .iter()
+        .map(|row| (row.turn_deg - turn).powi(2))
+        .sum::<f64>();
+    let rms = (spread / n).sqrt();
+    if rows.is_empty() || rms.is_nan() || rms < 0.02 {
+        return Err(format!("the rows' turns spread {rms}°"));
+    }
+    let slope = |of: &dyn Fn(&OffsetRow) -> f64| {
+        let at = mean(of);
+        let with = rows
+            .iter()
+            .map(|row| (row.turn_deg - turn) * (of(row) - at));
+        with.sum::<f64>() / spread
+    };
+    let slopes = [
+        slope(&|row| row.a1),
+        slope(&|row| row.b1),
+        slope(&|row| row.c0),
+    ];
+    Ok(slopes.iter().map(|s| s * s).sum::<f64>().sqrt())
+}
 
 /// Every geometry and truth of the matrix comes to its expected
 /// verdict; the report is printed and written.
@@ -1209,10 +1760,15 @@ const F019_NEEDS_ITS_ALLOWANCE: bool = true;
 /// - **`geometry-1` to `geometry-6`**: a seeded planted geometry of the
 ///   X5-like rig over the whole space (`Candidates::All`), from the
 ///   placeholder: R = ∞ over a ground 1.5 m below in two headings (the
-///   scene turned 90° about +Y), each the other's second scene, so that
-///   condition 4 is exercised, and R = 1.5 m with the first heading as
-///   its second scene. The three share stage G's plan. Control: a rule
-///   that never settles, on which each case's verdict must fail.
+///   second a half turn about +Y, not 8.5's quarter: `SeamLines` has
+///   its checker on the scene's z = 0 circle, which a quarter turn takes
+///   off the rig's seam, as `Truth::turned` says), each the other's
+///   second scene, so that condition 4 is exercised, and R = 1.5 m with
+///   the first heading as its second scene. The three share stage G's
+///   plan. Control: a rule that never settles, on which each case's
+///   verdict must fail. Geometry 1's wall is also fitted to one group
+///   that isn't the camera's, where a reading that carries its bins
+///   past the search ranked first ([`Matrix::past_the_search`]).
 /// - **`rotation-0.3`**: block 1's lens turned 0.3° from every
 ///   prediction: `Extrinsics::Fitted`, within 0.05° of the truth's.
 /// - **`scale-1.006`**: geometry 1's first heading under stored focals
@@ -1224,23 +1780,27 @@ const F019_NEEDS_ITS_ALLOWANCE: bool = true;
 /// - **`kb-as-mei`**: an equisolid Kannala–Brandt lens with vignetting,
 ///   fitted as Mei: no class settles, or the residual floor redirects.
 /// - **`rolling-shutter`**: lens 1 half a frame late, a 21 ms readout
-///   and a pan of 10°/s between two rests: the planted verdict on the
-///   frames at rest. The moving frames' half, the half frame within 0.1
-///   frame by `fit::offset::regress`, isn't built.
-/// - **`f019-wall-clutter`**, **`f021-camera-centre`**: the review's
-///   F019 and F021 ([`Matrix::wall_and_clutter`],
-///   [`Matrix::camera_centre`]), each with its controls.
-/// - **`sliver`**: the 21 V6 readings, the two that leave track 0's
+///   and a pan at 10°/s and 20°/s between two rests: the planted
+///   verdict on the frames at rest, and from the moving frames half a
+///   frame within 0.1, by the test's own least squares and by
+///   `fit::offset::regress` once it is built ([`Matrix::rolling`],
+///   [`REGRESS_BUILT`]).
+/// - **`f019-wall-clutter`**, **`f021-camera-centre`**,
+///   **`f026-mirrored`**: the review's F019, F021 and F026
+///   ([`Matrix::wall_and_clutter`], [`Matrix::camera_centre`],
+///   [`Matrix::mirrored`]), each with its controls.
+/// - **`sliver`**: the 21 V6 readings, the two that leave block 0's
 ///   circle uncut beside the other 19 ([`Matrix::sliver`]).
 /// - **`gross-control`**: lens 1 from another scene, on `Grid` and on
 ///   `SeamLines` ([`Matrix::gross_control`]).
 ///
-/// Every truth but the last two runs over the whole space, and each
-/// row's verdict is judged again on its reports rejudged under a rule
-/// that never settles and one that always does, with no new fit: the
-/// geometries, among others, must fail the first, and `binding-common`
-/// the second. The review's F026, a truth mirrored on both lenses with
-/// a handedness check, isn't built.
+/// Every truth but `f026-mirrored` and the last two runs over the whole
+/// space, and each row's verdict is judged again on its reports
+/// rejudged under a rule that never settles (the gross rule and the
+/// usable take as the fit found them) and one that always does, with no
+/// new fit: the geometries, among others, must fail the first by their
+/// own rules, and `binding-common` the second. A truth whose expected
+/// verdict is a redirect fails neither, and has a control of its own.
 ///
 /// On a push, `push` runs [`PUSH`].
 ///
@@ -1295,6 +1855,7 @@ fn fit_matrix() {
             (None, "rolling-shutter") => matrix.rolling(),
             (None, "f019-wall-clutter") => matrix.wall_and_clutter(),
             (None, "f021-camera-centre") => matrix.camera_centre(),
+            (None, "f026-mirrored") => matrix.mirrored(),
             (None, "sliver") => matrix.sliver(),
             (None, "gross-control") => matrix.gross_control(),
             (None, other) => panic!("{ONLY} names no truth: {other}"),
