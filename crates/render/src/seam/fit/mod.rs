@@ -1639,7 +1639,19 @@ impl Run<'_> {
                         .map(|(h, found)| found / h),
                 )
             });
-            questions.push(judge::ruled(QuestionId::Q4, q4, test));
+            // Q4 names the canvas map its scale reads as, for `verdict`.
+            let named = scale_at.map(|at| {
+                judge::scale_names(
+                    cal,
+                    rep.canvas,
+                    input.sides[0],
+                    (1.0 + fine.at[SCALE], fine.sigma(at)),
+                )
+            });
+            questions.push(Question {
+                best: named.map(Answer::Canvas),
+                ..judge::ruled(QuestionId::Q4, q4, test)
+            });
             questions.push(judge::ruled(
                 QuestionId::Floor,
                 stats.median_px <= judge::FLOOR_PX,
@@ -1823,9 +1835,12 @@ pub enum Answer {
 /// 4, a second scene, is [`verdict()`]'s.
 ///
 /// The rules that read no residual (the usable take, the gross rule, the
-/// screen's side, the scale's two bounds and the residual floor) take
-/// their numbers from the report's other parts; such a question has no
-/// answers, NaN residuals, and `settled` for whether its rule held.
+/// screen's side, the scale's two bounds, the residual floor and up and
+/// down) take their numbers from the report's other parts; such a
+/// question has NaN residuals, and `settled` for whether its rule held.
+/// Of them the scale and up and down name an answer: the canvas map the
+/// fitted scale reads as (`CanvasMap::Fitted` where it reads as none),
+/// and the quarter turn the horizon rule chose.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Question {

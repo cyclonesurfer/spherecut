@@ -274,36 +274,70 @@ pub(super) fn ruled(id: QuestionId, held: bool, test: &FitTest) -> Question {
     }
 }
 
-/// 8.6's Q4 on stage F's scale: `scale`, with its σ, is within
-/// max(0.25 %, 3σ) of one canvas map's reading and at least 5σ from
-/// every other; its correlation with each tilt is under 0.9 in size;
-/// and the fitted tripod height, over Pat's, is within 10 % of it. The
-/// readings are each listed map's focal over that of `canvas`, the map
-/// the fit ran under: 1, and 5376/5312 or its inverse, on the X5.
-pub(super) fn scale_rule(
+/// The canvas map stage F's scale names (8.6's Q4), which the question
+/// carries as its answer so that [`super::verdict()`] needs no
+/// calibration: the listed map whose reading `scale` lies within
+/// max(0.25 %, 3σ) of, where that is one reading and every other lies
+/// 5σ off or more, and otherwise `CanvasMap::Fitted` with the scale
+/// over C's focal. The readings are each listed map's focal over that
+/// of `canvas`, the map the fit ran under: 1, and 5376/5312 or its
+/// inverse, on the X5. A reading of 1 names `canvas` itself where it is
+/// a listed map; another names the first listed map that has it, A
+/// before B, which share a focal.
+pub(super) fn scale_names(
     cal: &Calibration,
     canvas: CanvasMap,
     side: u32,
     (scale, sigma): (f64, f64),
+) -> CanvasMap {
+    let own = canvas.focal_scale(cal.src, cal.dst, side);
+    let mut readings: Vec<(CanvasMap, f64)> = Vec::new();
+    for map in CanvasMap::all() {
+        let reading = map.focal_scale(cal.src, cal.dst, side) / own;
+        if !readings
+            .iter()
+            .any(|(_, known)| (known - reading).abs() < 1e-9)
+        {
+            let listed = !matches!(canvas, CanvasMap::Fitted { .. });
+            let named = if listed && (reading - 1.0).abs() < 1e-9 {
+                canvas
+            } else {
+                map
+            };
+            readings.push((named, reading));
+        }
+    }
+    let near = |reading: f64| (scale - reading).abs() <= (3.0 * sigma).max(0.0025);
+    let clear = readings
+        .iter()
+        .filter(|(_, reading)| !near(*reading))
+        .all(|(_, reading)| (scale - reading).abs() >= 5.0 * sigma);
+    let mut named = readings.iter().filter(|(_, reading)| near(*reading));
+    match (named.next(), named.next()) {
+        (Some((map, _)), None) if clear => *map,
+        _ => CanvasMap::Fitted {
+            scale: scale * own / CanvasMap::C.focal_scale(cal.src, cal.dst, side),
+        },
+    }
+}
+
+/// 8.6's Q4 on stage F's scale: `scale`, with its σ, is within
+/// max(0.25 %, 3σ) of one canvas map's reading and at least 5σ from
+/// every other ([`scale_names`] names a listed map); its correlation
+/// with each tilt is under 0.9 in size; and the fitted tripod height,
+/// over Pat's, is within 10 % of it.
+pub(super) fn scale_rule(
+    cal: &Calibration,
+    canvas: CanvasMap,
+    side: u32,
+    scale: (f64, f64),
     tilt_correlation: [f64; 2],
     height_over_stated: Option<f64>,
 ) -> bool {
-    let own = canvas.focal_scale(cal.src, cal.dst, side);
-    let mut readings: Vec<f64> = Vec::new();
-    for map in CanvasMap::all() {
-        let reading = map.focal_scale(cal.src, cal.dst, side) / own;
-        if !readings.iter().any(|known| (known - reading).abs() < 1e-9) {
-            readings.push(reading);
-        }
-    }
-    let near = |reading: &f64| (scale - reading).abs() <= (3.0 * sigma).max(0.0025);
-    let one = readings.iter().filter(|reading| near(reading)).count() == 1;
-    let clear = readings
-        .iter()
-        .filter(|reading| !near(reading))
-        .all(|reading| (scale - reading).abs() >= 5.0 * sigma);
-    one && clear
-        && tilt_correlation.iter().all(|c| c.abs() < 0.9)
+    !matches!(
+        scale_names(cal, canvas, side, scale),
+        CanvasMap::Fitted { .. }
+    ) && tilt_correlation.iter().all(|c| c.abs() < 0.9)
         && height_over_stated.is_some_and(|ratio| (ratio - 1.0).abs() <= 0.1)
 }
 
