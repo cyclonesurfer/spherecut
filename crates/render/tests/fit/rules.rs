@@ -4,9 +4,9 @@
 use super::timed;
 
 /// Whatever the reports hold, NaN and empty parts included, `verdict`
-/// returns an entry and never panics. A property: its unit writes it
-/// in `proptest!`, where a stub's `todo!()` leaves the macro's own code
-/// unreachable.
+/// returns an entry, at `fit::VERSION`, and never panics. A property:
+/// its unit writes it in `proptest!`, where a stub's `todo!()` leaves
+/// the macro's own code unreachable.
 #[test]
 #[ignore = "M3.6 unit (b)"]
 fn verdict_always_returns_an_entry() {

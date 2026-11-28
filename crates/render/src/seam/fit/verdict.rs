@@ -52,10 +52,14 @@ pub struct Fired {
 /// A camera's table entry as the rules leave it.
 ///
 /// Its JSON is in a report's form: every key required, unknown keys
-/// refused.
+/// refused, and an entry of another [`super::VERSION`] refused.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
+    /// [`super::VERSION`]: the version of the reports it was made from
+    /// and of the rules that made it.
+    #[serde(deserialize_with = "version")]
+    pub version: u32,
     /// The conventions, with their status and evidence.
     pub geometry: Geometry,
     /// Whether the app stitches the camera's files: false only where
@@ -66,10 +70,16 @@ pub struct Entry {
     pub fired: Vec<Fired>,
 }
 
+/// Reads an entry's version, and refuses any but [`super::VERSION`].
+fn version<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    super::version_of(d, "entry")
+}
+
 /// 8.6's rules on `primary`'s report, with `second` as the second scene
 /// that condition 4 of the decisiveness rule asks for: each question the
 /// reports speak to is settled, redirected or left open as its row says,
-/// and the entry takes what follows, from `primary`'s base geometry.
+/// and the entry takes what follows, from `primary`'s base geometry, at
+/// this build's [`super::VERSION`].
 ///
 /// It always returns an entry (8.6's "M3.6 always writes an entry"): it
 /// never fails and never panics, whatever the reports hold, NaN

@@ -45,9 +45,10 @@ pub use outside::{Circle, Cover, Horizon, Registration, UprightRow, UprightTurn}
 pub use rest::{Turn, turn};
 pub use verdict::{Entry, Fired, Outcome, Rules, verdict};
 
-/// The version a [`FitReport`] is written with, and the only one this
-/// build reads: a report is a note's evidence, and one of another shape
-/// is refused rather than read by this shape's rules.
+/// The version a [`FitReport`] is written with, and the [`Entry`] the
+/// rules make of it, and the only one this build reads: a report is a
+/// note's evidence, and one of another shape is refused rather than
+/// read by this shape's rules.
 pub const VERSION: u32 = 1;
 
 /// 8.6's scale for a residual: pixels a degree at 3840² a lens, across
@@ -747,12 +748,18 @@ impl FitReport {
 
 /// Reads a report's version, and refuses any but [`VERSION`].
 fn version<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    version_of(d, "report")
+}
+
+/// Reads the version of `what`, a report or an entry, and refuses any
+/// but [`VERSION`], saying both.
+fn version_of<'de, D: serde::Deserializer<'de>>(d: D, what: &str) -> Result<u32, D::Error> {
     let found = u32::deserialize(d)?;
     if found == VERSION {
         Ok(found)
     } else {
         Err(serde::de::Error::custom(format!(
-            "a fit report of version {found}, and this build reads version {VERSION}: run \
+            "a fit {what} of version {found}, and this build reads version {VERSION}: run \
              rig-fit again"
         )))
     }
@@ -1070,7 +1077,8 @@ mod tests {
             serde_json::from_value::<FitReport>(v),
         );
         assert!(
-            e.to_string().contains("version 2") && e.to_string().contains("reads version 1"),
+            e.to_string().contains("report of version 2")
+                && e.to_string().contains("reads version 1"),
             "{e}"
         );
 
@@ -1245,6 +1253,65 @@ mod tests {
             },
             &["clutter_m", "wall_m"],
         );
+        held(
+            &FrameRow {
+                index: 30,
+                turn_deg: 0.01,
+                turn_se_deg: f64::NAN,
+                at_rest: true,
+                set: Some(2),
+                valid_bins: 180,
+                informed_bins: 150,
+                median_ncc: 0.9,
+                term_se_deg: [0.002; TERMS],
+            },
+            &[
+                "at_rest",
+                "index",
+                "informed_bins",
+                "median_ncc",
+                "set",
+                "term_se_deg",
+                "turn_deg",
+                "turn_se_deg",
+                "valid_bins",
+            ],
+        );
+        held(
+            &Question {
+                id: QuestionId::Q4,
+                best: Some(Answer::Canvas(CanvasMap::C)),
+                runner_up: Some(Answer::Canvas(CanvasMap::A)),
+                best_px: 0.4,
+                runner_up_px: 1.9,
+                sigma_px: 0.05,
+                wins: 5,
+                sets: 5,
+                conditions: [true; 3],
+                allowance_deg: f64::NAN,
+                settled: true,
+            },
+            &[
+                "allowance_deg",
+                "best",
+                "best_px",
+                "conditions",
+                "id",
+                "runner_up",
+                "runner_up_px",
+                "sets",
+                "settled",
+                "sigma_px",
+                "wins",
+            ],
+        );
+        held(
+            &CanvasDepth {
+                canvas: CanvasMap::C,
+                depth: SceneDepth::Uniform(0.67),
+            },
+            &["canvas", "depth"],
+        );
         let ranked = Ranked {
             geometry: base(),
             ncc: 0.8,
@@ -1380,14 +1447,35 @@ mod tests {
             json!({"question": "v3_v6", "outcome": "redirect",
                    "text": "V6, the one field 136 marks in use"})
         );
-        held(
-            &Entry {
-                geometry: base(),
-                stitchable: false,
-                fired: vec![fired],
-            },
-            &["fired", "geometry", "stitchable"],
+        let entry = Entry {
+            version: VERSION,
+            geometry: base(),
+            stitchable: false,
+            fired: vec![fired],
+        };
+        held(&entry, &["fired", "geometry", "stitchable", "version"]);
+        // An entry carries the version of the report it was made from,
+        // and is refused as a report is: with another version, or none.
+        let value = serde_json::to_value(&entry).unwrap();
+        assert_eq!(value["version"], json!(1));
+        let mut v = value.clone();
+        v["version"] = json!(2);
+        let e = must_fail(
+            "an entry of version 2 read as this build's",
+            serde_json::from_value::<Entry>(v),
         );
+        assert!(
+            e.to_string().contains("entry of version 2")
+                && e.to_string().contains("reads version 1"),
+            "{e}"
+        );
+        let mut v = value.clone();
+        v.as_object_mut().unwrap().remove("version");
+        let e = must_fail(
+            "an entry without its version read as an entry",
+            serde_json::from_value::<Entry>(v),
+        );
+        assert!(e.to_string().contains("missing field `version`"), "{e}");
         // Each answer's word.
         for (answer, written) in [
             (Answer::Class(2), json!({"class": 2})),
@@ -1426,8 +1514,20 @@ mod tests {
 
     /// The options a clip starts from are as their doc says, and no
     /// test switch is on.
+    ///
+    /// Controls: a test with any one switch on taken for every switch
+    /// off, and options that carry it taken for a clip's.
     #[test]
     fn the_options_start_with_every_test_switch_off() {
+        /// Every switch off, each by its name.
+        const OFF: FitTest = FitTest {
+            no_huber: false,
+            flat_weights: false,
+            unwrap_every_step: false,
+            settle: None,
+            allowance_deg: None,
+        };
+        assert_eq!(FitTest::default(), OFF);
         for kind in [Kind::Open, Kind::Wall, Kind::Turn, Kind::Cover] {
             let opts = FitOptions::new(kind);
             assert_eq!(opts.kind, kind);
@@ -1437,16 +1537,65 @@ mod tests {
             assert_eq!(opts.method, Method::PLAN);
             assert_eq!(opts.level, Level::Horizon);
             assert_eq!(opts.upright, Upright::Rule);
-            assert_eq!(
-                opts.test,
-                FitTest {
-                    no_huber: false,
-                    flat_weights: false,
-                    unwrap_every_step: false,
-                    settle: None,
-                    allowance_deg: None,
-                }
-            );
+            assert_eq!(opts.test, OFF);
+            // Control: each switch on, alone, isn't every switch off,
+            // and the options that carry it aren't the ones a clip
+            // starts from.
+            for (name, on) in [
+                (
+                    "no_huber",
+                    FitTest {
+                        no_huber: true,
+                        ..OFF
+                    },
+                ),
+                (
+                    "flat_weights",
+                    FitTest {
+                        flat_weights: true,
+                        ..OFF
+                    },
+                ),
+                (
+                    "unwrap_every_step",
+                    FitTest {
+                        unwrap_every_step: true,
+                        ..OFF
+                    },
+                ),
+                (
+                    "settle, to settle every question",
+                    FitTest {
+                        settle: Some(true),
+                        ..OFF
+                    },
+                ),
+                (
+                    "settle, to settle none",
+                    FitTest {
+                        settle: Some(false),
+                        ..OFF
+                    },
+                ),
+                (
+                    "allowance_deg",
+                    FitTest {
+                        allowance_deg: Some(0.0),
+                        ..OFF
+                    },
+                ),
+            ] {
+                must_fail(
+                    &format!("a test with {name} on taken for every switch off"),
+                    on == OFF,
+                );
+                must_fail(
+                    &format!(
+                        "options with {name} on taken for the ones a {kind:?} clip starts from"
+                    ),
+                    FitOptions { test: on, ..opts } == FitOptions::new(kind),
+                );
+            }
         }
         assert_eq!(QuestionId::ALL.len(), 11);
         let words: Vec<String> = QuestionId::ALL
