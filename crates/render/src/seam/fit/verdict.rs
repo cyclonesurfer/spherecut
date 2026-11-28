@@ -700,11 +700,47 @@ impl Ruling<'_> {
         }
     }
 
-    /// Up and down: where the horizon rule passes one quarter turn, and
-    /// record 2 registers within 1° of identity under it or wasn't
-    /// registered at all, the quarter turn of the member the entry took
-    /// (the rule's own where it took none); 0 and open where none or
-    /// several pass, or the two checks disagree.
+    /// The quarter turn the fit gave the geometry the entry holds: its
+    /// member's, or, where Q2b's rule bound the entry the other way
+    /// round, that of the member of that binding with the same
+    /// extrinsics and turn axis, in whichever class it is. A quarter
+    /// turn is a rig's, and the two bindings' rigs needn't hold the
+    /// camera the same way up (a planted camera's lay a half turn
+    /// apart in M3.6's run from a file), so the member's own could show
+    /// the picture upside down. Where the report holds no such member
+    /// the member's own stands.
+    fn carried(&self) -> Option<QuarterTurn> {
+        let Some(member) = self.member.as_ref() else {
+            return self.taken;
+        };
+        if member.binding == self.geo.binding {
+            return self.taken;
+        }
+        let of = |geo: &Geometry| (geo.binding, geo.extrinsics, geo.turn);
+        let bound = (self.geo.binding, member.extrinsics, member.turn);
+        let classes = self.first.classes.iter();
+        classes
+            .flat_map(|class| &class.members)
+            .find(|other| of(other) == bound)
+            .map(|other| other.upright)
+            .or(self.taken)
+    }
+
+    /// Up and down: the quarter turn the fit carried to the geometry
+    /// the entry holds ([`Ruling::carried`]), or the base's own where
+    /// it took no member. That turn is settled where the horizon rule
+    /// passes one quarter turn, and record 2 registers within 1° of
+    /// identity under it or wasn't registered at all. It is open where
+    /// the two checks disagree, the horizon rule's being kept, and
+    /// where none or several quarter turns pass: the fit then carried
+    /// the base's nadir ([`super::Upright::Rule`]), so the turn is the
+    /// one that keeps the base's up and down.
+    ///
+    /// The plan's row keeps `upright` at 0 where the rule picks none.
+    /// That is no turn taken from the rule, on the base's own rig. A
+    /// twin's rig holds the camera a quarter or half turn round (6.2),
+    /// and the entry takes a class's simplest member, whichever twin
+    /// that is: at 0 clip 8's entry lay on its side (M3.6's run).
     fn upright(&mut self) {
         let Some(row) = &self.first.upright else {
             return;
@@ -714,7 +750,8 @@ impl Ruling<'_> {
         // The rule's turn is that of the candidate it was read on; the
         // entry's is its own member's, which the fit carried there by
         // the nadir.
-        let choice = choice.map(|turn| self.taken.unwrap_or(turn));
+        let carried = self.carried();
+        let choice = choice.map(|turn| carried.unwrap_or(turn));
         match (choice, row.registration) {
             (Some(turn), Some(seen)) if seen.angle_deg <= 1.0 => {
                 self.geo.upright = turn;
@@ -725,10 +762,10 @@ impl Ruling<'_> {
                 self.said.settled(QuestionId::Upright, text);
             }
             (Some(turn), Some(seen)) => {
-                self.geo.upright = QuarterTurn::Zero;
+                self.geo.upright = turn;
                 let text = format!(
-                    "open at 0, the two checks disagreeing (the horizon rule picks {turn:?} \
-                     and record 2 registers {:.2}° from identity under it)",
+                    "open at the horizon rule's {turn:?}, the two checks disagreeing (record 2 \
+                     registers {:.2}° from identity under it)",
                     seen.angle_deg
                 );
                 self.said.redirected(QuestionId::Upright, text);
@@ -739,7 +776,8 @@ impl Ruling<'_> {
                 self.said.settled(QuestionId::Upright, text);
             }
             (None, _) => {
-                self.geo.upright = QuarterTurn::Zero;
+                let turn = carried.unwrap_or(self.geo.upright);
+                self.geo.upright = turn;
                 let passing = row
                     .turns
                     .iter()
@@ -748,7 +786,8 @@ impl Ruling<'_> {
                     })
                     .count();
                 let text = format!(
-                    "open at 0 ({passing} of {} quarter turns pass the horizon rule)",
+                    "open at {turn:?}, which keeps the base's up and down ({passing} of {} \
+                     quarter turns pass the horizon rule)",
                     row.turns.len()
                 );
                 self.said.redirected(QuestionId::Upright, text);

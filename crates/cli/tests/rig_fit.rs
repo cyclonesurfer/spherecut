@@ -1196,6 +1196,46 @@ fn rig_fit_writes_its_report_and_the_known_row() {
         "{read:?}"
     );
 
+    // The thumbnail is registered under stage G's best candidate at the
+    // quarter turn the fit gave it, which the class that holds it says:
+    // the candidate's own turn is the one its convention was listed
+    // with, whatever way up its rig holds the camera.
+    let mut turned = written.report.clone();
+    turned.upright.as_mut().unwrap().choice = None;
+    let best = turned.gross.as_ref().unwrap().ranking[0].geometry.clone();
+    assert_eq!(turned.classes[0].members[0], best);
+    let carried = match best.upright {
+        QuarterTurn::Plus90 => QuarterTurn::Minus90,
+        _ => QuarterTurn::Plus90,
+    };
+    turned.classes[0].members[0].upright = carried;
+    let under = fit::registered_under(&turned).unwrap();
+    assert_eq!(under.upright, carried);
+    assert_eq!(
+        (under.binding, under.extrinsics, under.turn),
+        (best.binding, best.extrinsics, best.turn)
+    );
+    // Control: a report whose classes don't hold that candidate, where
+    // it is at the rule's turn, and at its own where the rule picked
+    // none.
+    let mut unheld = turned.clone();
+    unheld.classes.clear();
+    must_fail(
+        "a candidate no class holds, at a turn the fit gave it",
+        fit::registered_under(&unheld).unwrap().upright == carried,
+    );
+    assert_eq!(
+        fit::registered_under(&unheld).unwrap().upright,
+        best.upright
+    );
+    unheld.upright.as_mut().unwrap().choice = Some(QuarterTurn::Half);
+    assert_eq!(
+        fit::registered_under(&unheld).unwrap().upright,
+        QuarterTurn::Half
+    );
+    unheld.gross = None;
+    assert_eq!(fit::registered_under(&unheld), None);
+
     // --known-row: the table's own entry comes back as the table's own
     // row, token for token, with the file's field 2.
     let field_2 = fit::field_2(small_file()).unwrap();

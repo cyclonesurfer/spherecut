@@ -143,6 +143,15 @@ pub enum Upright {
     /// best candidate. A twin holds the camera another way up, so each
     /// other candidate takes the quarter turn that holds the nadir where
     /// that one's does, and a class's members say their own.
+    ///
+    /// Where the rule picks no quarter turn (a room, a porch: no
+    /// horizon), the base's up and down is kept: the nadir is the one
+    /// the base geometry's rig holds, levelled by the horizon of its
+    /// own stitch where that shows one, and each candidate takes the
+    /// quarter turn that holds it below its own rig. A member is then
+    /// the way up the base is, whichever twin it is, where the same
+    /// quarter turn on every candidate would lay a twin's picture on
+    /// its side.
     Rule,
     /// As given, of every candidate.
     Given(QuarterTurn),
@@ -905,13 +914,18 @@ impl Run<'_> {
         // A level that is given is the base geometry's rig's, the one
         // rig a caller can know before the fit; the horizon's is that
         // of the candidate the quarter turn was read on, under that
-        // turn, whose stitch it is found on.
+        // turn, whose stitch it is found on. A rule that picked no turn
+        // read no candidate the right way up, and the horizon is then
+        // the base's own stitch's: its level where it shows one, and
+        // the base's own down where it shows none.
         let led = self.build(&Geometry {
             upright: turn,
             ..lead
         })?;
+        let rule = opts.upright == Upright::Rule;
         let (level, of) = match opts.level {
             Level::Given(level) => (level, &base),
+            Level::Horizon if rule && !ruled => (self.footage.horizon(first, &base)?.level, &base),
             Level::Horizon => (self.footage.horizon(first, &led)?.level, &led),
         };
         // The nadir is one direction of the camera, kept in the frame
@@ -920,8 +934,10 @@ impl Run<'_> {
         let down = track_0(of).lens_from_rig * (level.inverse() * DVec3::NEG_Y);
         // The rule's turn is that of the candidate it was read on. A
         // twin holds the camera another way up, so each candidate takes
-        // the quarter turn that holds the nadir below its own rig.
-        let nadir = ruled.then_some(down);
+        // the quarter turn that holds the nadir below its own rig: the
+        // nadir the rule found, or the base's where it picked no turn,
+        // so that every member is the way up the base is.
+        let nadir = rule.then_some(down);
         let mut groups = self.groups(&survivors, &under, turn, nadir)?;
         let place = |groups: &mut [Group]| {
             for group in groups {

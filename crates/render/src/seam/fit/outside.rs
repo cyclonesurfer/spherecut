@@ -427,7 +427,9 @@ pub struct UprightRow {
     /// Each quarter turn's horizon, in `QuarterTurn::all`'s order.
     pub turns: Vec<UprightTurn>,
     /// The camera's own thumbnail (record 2) against frame 0's stitch
-    /// under the chosen turn; `None` where the file has no record 2,
+    /// under stage G's best candidate at the quarter turn the fit gave
+    /// it: the chosen one, or the one that keeps the base's up and down
+    /// where none was chosen. `None` where the file has no record 2,
     /// and until `rig-fit` fills it. A record 2 that couldn't be
     /// registered is [`Registration::NONE`], never `None`.
     #[serde(deserialize_with = "Option::deserialize")]

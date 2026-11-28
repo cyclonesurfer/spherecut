@@ -1279,21 +1279,46 @@ fn each_rule_settles_or_redirects_as_8_6_says() {
         Id::Upright,
         Redirect,
     );
-    assert_eq!(entry.geometry.upright, QuarterTurn::Zero);
+    // Open, at the horizon rule's turn: 0 would be no turn on whichever
+    // twin the entry took, which is no way up at all.
+    assert_eq!(entry.geometry.upright, QuarterTurn::Plus90);
+    let text = &fired(&entry, Id::Upright).unwrap().text;
     assert!(
-        fired(&entry, Id::Upright)
-            .unwrap()
-            .text
-            .contains("disagreeing")
+        text.starts_with("open at the horizon rule's Plus90, the two checks disagreeing"),
+        "{text}"
     );
+    // No quarter turn passing: the member's own, which the fit carried
+    // there by the base's nadir, a half turn here.
+    let mut none = seen(Some(0.3), None);
+    for member in none.classes.iter_mut().flat_map(|c| &mut c.members) {
+        member.upright = QuarterTurn::Half;
+    }
     let entry = crossed(
         "no quarter turn passing",
-        &seen(Some(0.3), None),
+        &none,
         &rules(),
         Id::Upright,
         Redirect,
     );
-    assert_eq!(entry.geometry.upright, QuarterTurn::Zero);
+    assert_eq!(entry.geometry.upright, QuarterTurn::Half);
+    let text = &fired(&entry, Id::Upright).unwrap().text;
+    assert!(
+        text.starts_with("open at Half, which keeps the base's up and down"),
+        "{text}"
+    );
+    must_fail(
+        "no turn at all on a member the fit turned a half turn",
+        entry.geometry.upright == QuarterTurn::Zero,
+    );
+    // And the base's own where the entry took no member: a fit that got
+    // no further than stage G.
+    let mut gross_only = none.clone();
+    (gross_only.judge, gross_only.fine) = (None, None);
+    gross_only.classes.clear();
+    gross_only.base.upright = QuarterTurn::Minus90;
+    let entry = of_take(&gross_only, &rules());
+    assert_eq!(says(&entry, Id::Upright, Redirect), Ok(()));
+    assert_eq!(entry.geometry.upright, QuarterTurn::Minus90);
     let entry = of_take(&seen(None, plus), &rules());
     assert_eq!(says(&entry, Id::Upright, Settled), Ok(()));
     assert_eq!(entry.geometry.upright, QuarterTurn::Plus90);
@@ -1317,6 +1342,55 @@ fn each_rule_settles_or_redirects_as_8_6_says() {
         "the rule's own turn on a member held another way up",
         entry.geometry.upright == QuarterTurn::Plus90,
     );
+    // A quarter turn is a rig's, and the entry's rig is of the binding
+    // Q2b's rule keeps. Where the two bindings can't be told apart
+    // Reversed is kept, whichever class stage J named, and the entry's
+    // turn is that of the Reversed member with its extrinsics.
+    let reversed = |upright: QuarterTurn, member: Geometry| Geometry {
+        binding: Binding::Reversed,
+        upright,
+        ..member
+    };
+    let bound = |with_reversed: bool, choice: Option<QuarterTurn>| {
+        let mut take = seen(None, choice);
+        *q(&mut take, Id::Q2b) = ranked(
+            Id::Q2b,
+            [Binding::Direct, Binding::Reversed].map(Answer::Binding),
+            [0.1, 0.11],
+        );
+        if with_reversed {
+            let mut class = take.classes[0].clone();
+            class.members = vec![
+                reversed(QuarterTurn::Half, twin()),
+                reversed(QuarterTurn::Minus90, found()),
+            ];
+            class.residual_px = 0.11;
+            take.classes.push(class);
+        }
+        take
+    };
+    for (choice, outcome) in [(plus, Settled), (None, Redirect)] {
+        let entry = of_take(&bound(true, choice), &rules());
+        assert!(
+            fired(&entry, Id::Q2b)
+                .unwrap()
+                .text
+                .contains("Reversed is kept")
+        );
+        assert_eq!(entry.geometry.binding, Binding::Reversed);
+        assert_eq!(entry.geometry.extrinsics, found().extrinsics);
+        assert_eq!(says(&entry, Id::Upright, outcome), Ok(()));
+        assert_eq!(entry.geometry.upright, QuarterTurn::Minus90, "{choice:?}");
+        // Control: a report with no member of the binding kept, where
+        // the Direct member's own turn stands.
+        let entry = of_take(&bound(false, choice), &rules());
+        assert_eq!(entry.geometry.binding, Binding::Reversed);
+        must_fail(
+            "the Reversed member's turn from a report that holds none",
+            entry.geometry.upright == QuarterTurn::Minus90,
+        );
+        assert_eq!(entry.geometry.upright, QuarterTurn::Plus90);
+    }
 
     // The translation's row, on the wall with the scale fixed: the
     // camera-centre reading, ranked first with the wall at 0.67 m⁻¹.

@@ -270,7 +270,8 @@ fn asked(args: &Args) -> Result<Option<FitOptions>, FitCliError> {
 /// track of calibration block 0; fits ([`fit::fit`]) with the level
 /// from the horizon and the quarter turn from the rule; fills the
 /// report's `cover` on `--kind cover` and its registration of the
-/// camera's thumbnail (record 2) where the file has one, a thumbnail
+/// camera's thumbnail (record 2) where the file has one, against stage
+/// G's best candidate at the quarter turn the fit gave it, a thumbnail
 /// that can't be registered counting as one that agrees with nothing
 /// ([`Registration::NONE`]) and warned of, never ending the run; and
 /// gives the report to 8.6's rules ([`fit::verdict()`]) with
@@ -352,14 +353,9 @@ pub fn run_on(
     let input = clip.input(pairs, given);
     let mut report = fit::fit(&input, &opts)?;
     report.cover = cover;
-    let best = report
-        .gross
-        .as_ref()
-        .and_then(|gross| gross.ranking.first())
-        .map(|ranked| ranked.geometry.clone());
     let mut unregistered = None;
-    if let (Some(row), Some(mut geometry)) = (report.upright.as_mut(), best) {
-        geometry.upright = row.choice.unwrap_or(geometry.upright);
+    let under = registered_under(&report);
+    if let (Some(row), Some(geometry)) = (report.upright.as_mut(), under) {
         (row.registration, unregistered) = clip.registered(&geometry);
     }
     let rules = Rules {
@@ -398,6 +394,26 @@ pub fn run_on(
     Ok(RunOutput::Fit {
         report: Box::new(written.report),
         entry: Box::new(written.entry),
+    })
+}
+
+/// The geometry a run registers the camera's thumbnail under: stage G's
+/// best candidate at the quarter turn the fit gave it, which the class
+/// that holds it says. That is the up-and-down rule's turn, or, where
+/// the rule picked none, the one that keeps the base's up and down
+/// (`fit::Upright::Rule`): a candidate's own turn is whatever its
+/// convention was listed with, and a twin's stitch at it lies a quarter
+/// or a half turn round. Where no class holds the candidate, it is at
+/// the rule's turn, or its own. `None` for a report with no stage G.
+pub fn registered_under(report: &FitReport) -> Option<Geometry> {
+    let best = &report.gross.as_ref()?.ranking.first()?.geometry;
+    let of = |geo: &Geometry| (geo.binding, geo.extrinsics, geo.turn);
+    let mut members = report.classes.iter().flat_map(|class| &class.members);
+    let carried = members.find(|m| of(m) == of(best)).map(|m| m.upright);
+    let chosen = report.upright.as_ref().and_then(|row| row.choice);
+    Some(Geometry {
+        upright: carried.or(chosen).unwrap_or(best.upright),
+        ..best.clone()
     })
 }
 

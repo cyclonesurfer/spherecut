@@ -21,8 +21,8 @@ use spherecut_render::reference::LensPair;
 use spherecut_render::seam::fit::gross::{Lumas, Plan};
 use spherecut_render::seam::fit::{
     self, Answer, Candidates, Depths, FitError, FitInput, FitOptions, FitReport, Footage,
-    FramePair, Horizon, Kind, Knobs, Level, Measured, Param, ParamId, Question, QuestionId,
-    Reading, Turn, Upright, UprightRow,
+    FramePair, Horizon, Kind, Knobs, Level, Measured, Outcome, Param, ParamId, Question,
+    QuestionId, Reading, Rules, Turn, Upright, UprightRow,
 };
 use spherecut_render::seam::predict::{SceneDepth, predict, shows, shows_at};
 use spherecut_render::seam::shifts::{Method, patch};
@@ -470,6 +470,12 @@ struct Clip {
     /// What the up-and-down rule finds on the clip, for a fit that asks
     /// it; `None` for a test that gives the quarter turn.
     upright: Option<UprightRow>,
+    /// What the horizon of a stitch shows, whichever rig stitched it,
+    /// for a fit that takes its level from it; `None` for a test that
+    /// gives the level.
+    horizon: Option<Horizon>,
+    /// The rigs whose stitch's horizon the fit asked for.
+    levelled: Mutex<Vec<Rig>>,
     /// Each rig's field, predicted once: the scene stands still.
     fields: Mutex<Vec<(Rig, Vec<BinShift>)>>,
     predicts: AtomicU64,
@@ -488,6 +494,8 @@ impl Clip {
             alias_deg: None,
             spoil: Box::new(|_, _| {}),
             upright: None,
+            horizon: None,
+            levelled: Mutex::new(Vec::new()),
             fields: Mutex::new(Vec::new()),
             predicts: AtomicU64::new(0),
         }
@@ -595,8 +603,12 @@ impl Footage for Clip {
             .expect("the test gives the quarter turn, or the rule's row"))
     }
 
-    fn horizon(&self, _: usize, _: &Rig) -> Result<Horizon, FitError> {
-        unreachable!("the tests give the level")
+    fn horizon(&self, _: usize, rig: &Rig) -> Result<Horizon, FitError> {
+        let mut levelled = self.levelled.lock().unwrap_or_else(PoisonError::into_inner);
+        levelled.push(*rig);
+        Ok(self
+            .horizon
+            .expect("the test gives the level, or the horizon"))
     }
 }
 
@@ -1963,6 +1975,162 @@ fn stage_j_classes_twins_and_falls_back_to_fitted() {
         taken.judge.as_ref().unwrap().class,
         cost(&fitted, &clip)
     );
+}
+
+/// How far `geo`'s rig holds `down`, a direction in the frame of the
+/// lens of track 0, from its own −Y, in degrees.
+fn nadir_off_deg(geo: &Geometry, down: DVec3) -> f64 {
+    let rig = rig_of(geo);
+    let lens = rig.lenses.iter().find(|lens| lens.track == 0).unwrap();
+    let held = lens.lens_from_rig.inverse() * down;
+    held.angle_between(DVec3::NEG_Y).to_degrees()
+}
+
+/// Where the up-and-down rule picks no quarter turn, the base's up and
+/// down is kept (M3.6's run on clips 8 and 10, whose porch and room
+/// show no horizon): every member of a class takes the quarter turn
+/// that holds the base's nadir below its own rig, and the entry, which
+/// takes the class's simplest member, shows the picture the way up the
+/// base does. The base here is the camera read roll first; its
+/// candidates are its twin a quarter turn about Z off with no roll
+/// offset, which is the simplest of the three, as the member clip 8's
+/// entry took was, its twin a half turn off, and itself.
+///
+/// So it is with the level given and with the level from the horizon,
+/// which is then read on the base's own stitch, never on that of stage
+/// G's best candidate, the quarter twin here: a stitch that shows no
+/// horizon leaves the base's own down standing, and one that shows the
+/// base's rig 3° off level moves the nadir by that.
+///
+/// Control: that entry at no quarter turn, which is what the rule's
+/// redirect wrote before: the picture a quarter turn round.
+#[test]
+fn a_rule_that_picks_no_turn_keeps_the_bases_up_and_down() {
+    let _time = timed("a_rule_that_picks_no_turn_keeps_the_bases_up_and_down");
+    let [planted, half] = twins();
+    let Extrinsics::Stored(conv) = planted.extrinsics else {
+        panic!("{:?}", planted.extrinsics);
+    };
+    let quarter = Geometry {
+        extrinsics: Extrinsics::Stored(EulerConv {
+            roll_offset: QuarterTurn::Zero,
+            ..conv
+        }),
+        turn: match planted.turn {
+            TurnAxis::X => TurnAxis::Y,
+            TurnAxis::Y => TurnAxis::X,
+        },
+        ..planted.clone()
+    };
+    // A twin: one relative rotation, and a common quarter turn about Z.
+    let (rig, quarter_rig) = (rig_of(&planted), rig_of(&quarter));
+    assert!(apart_deg(relative(&rig), relative(&quarter_rig)) < 1e-5);
+    let common = quarter_rig.lenses[0].lens_from_rig.inverse() * rig.lenses[0].lens_from_rig;
+    let (axis, angle) = common.to_axis_angle();
+    assert!((angle.to_degrees() - 90.0).abs() < 1e-5, "{angle}");
+    assert!(axis.z.abs() > 1.0 - 1e-9, "{axis}");
+
+    let input = input(
+        planted.clone(),
+        vec![quarter.clone(), half.clone(), planted.clone()],
+    );
+    let rules = Rules {
+        provisional: false,
+        evidence: "a planted camera".to_owned(),
+        tripod_height_m: None,
+        clear_to_10m: None,
+        scale_settled: false,
+    };
+    let track_0 = rig.lenses.iter().find(|lens| lens.track == 0).unwrap();
+    let of = |geo: &Geometry| (geo.extrinsics, geo.turn);
+    let none = Horizon {
+        tilt_deg: f64::NAN,
+        upper_over_lower: 0.9,
+        level: DQuat::IDENTITY,
+    };
+    let tilted = Horizon {
+        tilt_deg: 3.0,
+        upper_over_lower: 1.4,
+        level: DQuat::from_rotation_x(3f64.to_radians()),
+    };
+    for (name, level, horizon) in [
+        ("the level given", Level::Given(DQuat::IDENTITY), None),
+        ("no horizon", Level::Horizon, Some(none)),
+        ("a horizon 3° off", Level::Horizon, Some(tilted)),
+    ] {
+        let opts = FitOptions {
+            ground: false,
+            level,
+            upright: Upright::Rule,
+            ..options(Kind::Open)
+        };
+        let clip = Clip {
+            upright: Some(UprightRow {
+                choice: None,
+                turns: Vec::new(),
+                registration: None,
+            }),
+            horizon,
+            ..Clip::of(rig, 5)
+        };
+        let report = fit::fit_on(&input, &clip, &opts, &quick()).unwrap();
+        // The horizon is the base's stitch's.
+        let levelled = clip.levelled.lock().unwrap().clone();
+        assert_eq!(
+            levelled,
+            vec![rig; usize::from(horizon.is_some())],
+            "{name}"
+        );
+        // The base's nadir, in the frame of the lens of track 0.
+        let level = horizon.map_or(DQuat::IDENTITY, |horizon| horizon.level);
+        let down = track_0.lens_from_rig * (level.inverse() * DVec3::NEG_Y);
+        // What a quarter turn can't take up of the level stays.
+        let slack = level.to_axis_angle().1.to_degrees() + 1e-3;
+        let members = &report.classes[0].members;
+        assert_eq!(
+            members.iter().map(of).collect::<Vec<_>>(),
+            [&quarter, &half, &planted].map(of),
+            "{name}: {members:?}"
+        );
+        for member in members {
+            let held = at_most(nadir_off_deg(member, down), slack);
+            assert!(held.passes() == Some(true), "{name}: {held}: {member:?}");
+        }
+        // The base's own member stays as the base is.
+        assert_eq!(members[2].upright, planted.upright, "{name}");
+
+        let entry = fit::verdict(&report, None, &rules);
+        assert_eq!(of(&entry.geometry), of(&quarter), "{name}: {entry:?}");
+        let off = nadir_off_deg(&entry.geometry, down);
+        let held = at_most(off, slack);
+        assert!(held.passes() == Some(true), "{name}: {held}: {entry:?}");
+        let said = entry
+            .fired
+            .iter()
+            .find(|fired| fired.question == QuestionId::Upright)
+            .unwrap();
+        assert_eq!(said.outcome, Outcome::Redirect, "{name}: {said:?}");
+        assert!(said.text.contains("the base's up and down"), "{said:?}");
+
+        // Control: the same entry at no quarter turn.
+        let flat = Geometry {
+            upright: QuarterTurn::Zero,
+            ..entry.geometry.clone()
+        };
+        let flat_off = nadir_off_deg(&flat, down);
+        must_fail(
+            "an entry at no quarter turn on a twin a quarter turn from the base",
+            at_most(flat_off, slack),
+        );
+        assert!((flat_off - 90.0).abs() < slack, "{name}: {flat_off}");
+        eprintln!(
+            "up and down with no turn picked, {name}: the entry takes {:?} on the twin a \
+             quarter turn off and holds the base's nadir {off:.5}° from its own −Y, where at \
+             no quarter turn it lies {flat_off:.3}° off; {}",
+            entry.geometry.upright,
+            cost(&report, &clip)
+        );
+    }
 }
 
 /// A question settles only when conditions 1, 2 and 3 all hold: each
