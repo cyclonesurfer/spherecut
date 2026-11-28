@@ -25,19 +25,27 @@ pub mod outside;
 pub mod rest;
 pub mod verdict;
 
-use glam::DQuat;
+use std::time::Instant;
+
+use glam::{DQuat, DVec2, DVec3};
 use serde::{Deserialize, Serialize};
 use spherecut_core::video::VideoPlanes;
 use spherecut_sphere::fisheye::V6Reading;
 use spherecut_sphere::rig::{
-    Binding, Calibration, CanvasMap, Extrinsics, Generation, Geometry, QuarterTurn, RigError,
-    TranslationConv, Tune,
+    Binding, Calibration, CanvasMap, EulerConv, Extrinsics, Generation, Geometry, QuarterTurn, Rig,
+    RigError, RigLens, Sign, TranslationConv, Tune, TurnAxis,
 };
 
-use super::StripSpec;
+use self::fine::{
+    CX, CY, Data, Fit, INV_H, MAX_STEPS, Meter, Model, Point, REUNWRAP_DEG, RX, RY, RZ, SCALE,
+    Scene, Solved, moved,
+};
 use super::predict::SceneDepth;
-use super::shifts::{Method, TERMS};
-use crate::RenderError;
+use super::shifts::{Method, Patch, TERMS, bin_shifts_by, patch, signature};
+use super::strips::strips_of;
+use super::{BinShift, Strip, StripSpec, Strips};
+use crate::reference::{LensPair, RigOptions, render_rig_of};
+use crate::{RenderError, ViewParams};
 
 pub use gross::candidates;
 pub use judge::{allowance, rejudge};
@@ -278,9 +286,1292 @@ pub enum FitError {
 ///
 /// A report says what the clip shows; it changes nothing, and
 /// [`verdict()`] makes a table entry of it.
-#[expect(unused_variables, reason = "M3.6 unit (a) writes the body")]
+///
+/// The order is: every frame's turn and signature under the base
+/// geometry, and the frames at rest dealt into the sets; stage G on
+/// `gross_frames` of them, its survivors grouped by the relative
+/// rotation each predicts; the up-and-down rule and the level on stage
+/// G's best group; stage F on that group's strips, unwrapped again
+/// where the fit moved past [`fine::REUNWRAP_DEG`]; each group's
+/// residual with its predicted rotation held, on predicted fields of
+/// the same strips, and stage F again from the group with the least
+/// where it isn't stage G's; stage J's fit with the centres held, the
+/// equivalence classes, and each convention's other values on the same
+/// strips; then the questions.
+///
+/// One `LensPair` is alive at a time: a frame's pair is made, read and
+/// dropped before the next.
 pub fn fit(input: &FitInput, opts: &FitOptions) -> Result<FitReport, FitError> {
-    todo!()
+    fit_on(input, &Clip(&input.frames), opts, &Knobs::default())
+}
+
+/// One bin as the fit reads it: its shift, and what of its patch the
+/// fit gates and weighs by.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Measured {
+    pub bin: BinShift,
+    /// Each lens's mean luma over the bin's patch, in linear light, by
+    /// block: what `FitOptions::dark_floor` reads. NaN where it isn't
+    /// known, which no floor leaves out.
+    pub mean: [f64; 2],
+    /// The share of the patch's columns that hold its texture, the
+    /// lesser of the two lenses': what [`fine::part_sky`] reads. NaN
+    /// where it isn't known, which keeps the bin's whole weight.
+    pub textured: f64,
+}
+
+impl Measured {
+    /// A bin of whose patch nothing is known.
+    pub fn of(bin: BinShift) -> Measured {
+        Measured {
+            bin,
+            mean: [f64::NAN; 2],
+            textured: f64::NAN,
+        }
+    }
+}
+
+/// A clip as the fit reads it, frame `k` of [`Footage::frames`]: what
+/// [`fit`] does with decoded frames, and what the fit's own tests plant
+/// as predicted bins. Each call makes ready what it needs of one frame
+/// and drops it.
+#[doc(hidden)]
+pub trait Footage {
+    fn frames(&self) -> usize;
+    /// Frame `k`'s index in the clip.
+    fn index(&self, k: usize) -> u32;
+    /// How far `rig`'s block 0 turned by the next frame, `None` for a
+    /// frame without its next, and the frame's bins under `rig`.
+    fn rest(
+        &self,
+        k: usize,
+        rig: &Rig,
+        opts: &FitOptions,
+    ) -> Result<(Option<Turn>, Vec<Measured>), FitError>;
+    /// Stage G's score of each of `plan`'s rigs on the frame.
+    fn scores(&self, k: usize, plan: &gross::Plan) -> Result<Vec<f64>, FitError>;
+    /// The frame's bins under each of `rigs`.
+    fn measure(
+        &self,
+        k: usize,
+        rigs: &[Rig],
+        opts: &FitOptions,
+    ) -> Result<Vec<Vec<Measured>>, FitError>;
+    /// 8.6's up-and-down rule on the frame ([`outside::upright`]).
+    fn upright(
+        &self,
+        k: usize,
+        rig_of: &dyn Fn(QuarterTurn) -> Result<Rig, RigError>,
+    ) -> Result<UprightRow, FitError>;
+    /// The horizon of the frame stitched under `rig`
+    /// ([`outside::horizon`]).
+    fn horizon(&self, k: usize, rig: &Rig) -> Result<Horizon, FitError>;
+}
+
+/// What the fit's own tests change of a run beside [`FitTest`].
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Knobs {
+    /// The least tolerance a prediction is held to, in degrees: stage
+    /// J's 0.05°.
+    pub class_floor_deg: f64,
+    /// Every rig is built with both lenses' centres negated: the stored
+    /// translation with its sign flipped, which is no reading (F021).
+    pub negate_t: bool,
+    /// Whether stage J tries every V6 reading, and V3 beside V6. Off,
+    /// it keeps to the geometry's own: a test that asks nothing of Q5
+    /// saves the 20 predicts.
+    pub readings: bool,
+}
+
+impl Default for Knobs {
+    fn default() -> Knobs {
+        Knobs {
+            class_floor_deg: 0.05,
+            negate_t: false,
+            readings: true,
+        }
+    }
+}
+
+/// A clip's decoded frames as [`Footage`].
+struct Clip<'a>(&'a [FramePair]);
+
+impl Clip<'_> {
+    fn pair(&self, k: usize) -> Result<LensPair, FitError> {
+        let frame = &self.0[k];
+        Ok(LensPair::new([
+            frame.lenses[0].as_ref(),
+            frame.lenses[1].as_ref(),
+        ])?)
+    }
+}
+
+impl Footage for Clip<'_> {
+    fn frames(&self) -> usize {
+        self.0.len()
+    }
+
+    fn index(&self, k: usize) -> u32 {
+        self.0[k].index
+    }
+
+    fn rest(
+        &self,
+        k: usize,
+        rig: &Rig,
+        opts: &FitOptions,
+    ) -> Result<(Option<Turn>, Vec<Measured>), FitError> {
+        let strips = strips_of(&self.pair(k)?, rig, &opts.spec)?;
+        let bins = measured(&strips, &opts.spec, &opts.method);
+        let frame = &self.0[k];
+        let Some(next) = &frame.next else {
+            return Ok((None, bins));
+        };
+        // The next frame of block 0's track, beside this frame's other
+        // track: block 0's strip of it is all that is read.
+        let mut lenses = [frame.lenses[0].as_ref(), frame.lenses[1].as_ref()];
+        if let Some(lens) = lenses.get_mut(rig.lenses[0].track) {
+            *lens = next.as_ref();
+        }
+        let after = strips_of(&LensPair::new(lenses)?, rig, &opts.spec)?;
+        let turn = turn(&strips.lenses[0], &after.lenses[0], &opts.spec);
+        Ok((Some(turn), bins))
+    }
+
+    fn scores(&self, k: usize, plan: &gross::Plan) -> Result<Vec<f64>, FitError> {
+        // The small pictures are copied out and the pair dropped before
+        // any candidate is scored.
+        let lumas = gross::Lumas::of(&self.pair(k)?);
+        Ok(plan.scores(&lumas))
+    }
+
+    fn measure(
+        &self,
+        k: usize,
+        rigs: &[Rig],
+        opts: &FitOptions,
+    ) -> Result<Vec<Vec<Measured>>, FitError> {
+        let pair = self.pair(k)?;
+        rigs.iter()
+            .map(|rig| {
+                let strips = strips_of(&pair, rig, &opts.spec)?;
+                Ok(measured(&strips, &opts.spec, &opts.method))
+            })
+            .collect()
+    }
+
+    fn upright(
+        &self,
+        k: usize,
+        rig_of: &dyn Fn(QuarterTurn) -> Result<Rig, RigError>,
+    ) -> Result<UprightRow, FitError> {
+        outside::upright(&self.pair(k)?, rig_of)
+    }
+
+    fn horizon(&self, k: usize, rig: &Rig) -> Result<Horizon, FitError> {
+        let stitched = render_rig_of(
+            &self.pair(k)?,
+            rig,
+            [[1.0; 3]; 2],
+            &ViewParams::equirect(DQuat::IDENTITY),
+            HORIZON_SIZE,
+            &RigOptions::default(),
+        )?;
+        Ok(outside::horizon(&stitched))
+    }
+}
+
+/// The size of the equirect the level's horizon is found on.
+const HORIZON_SIZE: (u32, u32) = (512, 256);
+
+/// A pair of strips' bins by `method`, each with its patch's mean luma
+/// in each lens and the share of its columns that hold texture.
+#[doc(hidden)]
+pub fn measured(strips: &Strips, spec: &StripSpec, method: &Method) -> Vec<Measured> {
+    bin_shifts_by(strips, spec, method)
+        .into_iter()
+        .enumerate()
+        .map(|(bin, shift)| {
+            let patch = patch(spec, bin);
+            let [(mean_0, share_0), (mean_1, share_1)] =
+                [0, 1].map(|b| patch_marks(&strips.lenses[b], &patch));
+            Measured {
+                bin: shift,
+                mean: [mean_0, mean_1],
+                textured: share_0.min(share_1),
+            }
+        })
+        .collect()
+}
+
+/// A patch's mean luma over the samples its lens covers, and the share
+/// of its columns that hold its texture: each column's energy is the
+/// sum down its rows of the luma's squared central differences, both
+/// ways; the energies are smoothed over a sixteenth of the patch's
+/// width either way, so that the gaps between a texture's own edges
+/// don't count as sky; and a column holds texture where its smoothed
+/// energy is at least a quarter of the patch's greatest. NaN for a
+/// patch with no sample, and the share NaN for one with no texture.
+fn patch_marks(strip: &Strip, patch: &Patch) -> (f64, f64) {
+    let (width, height) = (strip.width as usize, strip.height as usize);
+    if width == 0 || strip.rgb.len() != width * height || strip.valid.len() != width * height {
+        return (f64::NAN, f64::NAN);
+    }
+    let luma = |x: usize, y: usize| {
+        let i = y * width + x % width;
+        let [r, g, b] = strip.rgb[i];
+        strip.valid[i].then_some(0.2126 * r + 0.7152 * g + 0.0722 * b)
+    };
+    let rows = (patch.rows.start as usize)..(patch.rows.end as usize).min(height);
+    let (mut sum, mut samples) = (0.0, 0usize);
+    let energy: Vec<f64> = patch
+        .columns
+        .clone()
+        .map(|x| {
+            let x = x as usize;
+            let mut energy = 0.0;
+            for y in rows.clone() {
+                if let Some(here) = luma(x, y) {
+                    sum += here;
+                    samples += 1;
+                }
+                if let (Some(left), Some(right)) = (luma(x + width - 1, y), luma(x + 1, y)) {
+                    energy += (right - left).powi(2);
+                }
+                if y > 0
+                    && y + 1 < height
+                    && let (Some(up), Some(down)) = (luma(x, y - 1), luma(x, y + 1))
+                {
+                    energy += (down - up).powi(2);
+                }
+            }
+            energy
+        })
+        .collect();
+    let mean = if samples > 0 {
+        sum / samples as f64
+    } else {
+        f64::NAN
+    };
+    let reach = (energy.len() / 16).max(1);
+    let smoothed: Vec<f64> = (0..energy.len())
+        .map(|c| {
+            let window = &energy[c.saturating_sub(reach)..(c + reach + 1).min(energy.len())];
+            window.iter().sum::<f64>() / window.len() as f64
+        })
+        .collect();
+    let greatest = smoothed.iter().copied().fold(0.0, f64::max);
+    let share = if greatest > 0.0 {
+        smoothed.iter().filter(|e| **e >= 0.25 * greatest).count() as f64 / smoothed.len() as f64
+    } else {
+        f64::NAN
+    };
+    (mean, share)
+}
+
+/// [`fit`] on any [`Footage`], under a test's [`Knobs`]: `input`'s
+/// frames aren't read.
+#[doc(hidden)]
+pub fn fit_on(
+    input: &FitInput,
+    footage: &dyn Footage,
+    opts: &FitOptions,
+    knobs: &Knobs,
+) -> Result<FitReport, FitError> {
+    let began = Instant::now();
+    let mut report = FitReport::new(opts.kind, input.base.clone());
+    report.tripod_height_m = opts.tripod_height_m;
+    report.depths = opts.depths;
+    if opts.kind == Kind::Cover {
+        return Ok(report);
+    }
+    if footage.frames() == 0 {
+        return Err(FitError::NoFrames);
+    }
+    let meter = Meter::default();
+    let run = Run {
+        input,
+        footage,
+        opts,
+        knobs,
+        meter: &meter,
+    };
+    run.fit(&mut report)?;
+    report.cost = meter.cost(began.elapsed().as_secs_f64());
+    Ok(report)
+}
+
+/// A group of stage G's survivors that predict one relative rotation
+/// under one binding: twins, and candidates the stored angles don't
+/// tell apart.
+struct Group {
+    /// Its members, the simplest first, with the quarter turn that puts
+    /// the picture upright.
+    members: Vec<Geometry>,
+    /// The first member's rig.
+    rig: Rig,
+    /// The nadir in the rig's axes.
+    down: DVec3,
+}
+
+/// What a fit's stages share.
+struct Run<'a> {
+    input: &'a FitInput,
+    footage: &'a dyn Footage,
+    opts: &'a FitOptions,
+    knobs: &'a Knobs,
+    meter: &'a Meter,
+}
+
+/// The frames at rest, by their places among the footage's frames, and
+/// the set each was dealt to.
+struct Rest {
+    frames: Vec<usize>,
+    sets: Vec<usize>,
+    n_sets: usize,
+}
+
+/// A geometry's place among those of one class, the simplest first:
+/// the fewest minus signs, then the placeholder's axes and order, the
+/// least roll offset and turn axis Y.
+fn simplicity(geo: &Geometry) -> (usize, bool, bool, u32, bool) {
+    match geo.extrinsics {
+        Extrinsics::Stored(conv) => (
+            conv.signs.iter().filter(|s| **s == Sign::Minus).count(),
+            conv.axes != EulerConv::PLACEHOLDER.axes,
+            conv.order != EulerConv::PLACEHOLDER.order,
+            conv.roll_offset.degrees().abs() as u32,
+            geo.turn != TurnAxis::Y,
+        ),
+        Extrinsics::Fitted { .. } => (usize::MAX, true, true, u32::MAX, true),
+    }
+}
+
+/// The lens of `rig` that reads track 0, which every candidate has:
+/// what carries a direction from one candidate's rig to another's.
+fn track_0(rig: &Rig) -> &RigLens {
+    let b = usize::from(rig.lenses[0].track != 0);
+    &rig.lenses[b]
+}
+
+impl Run<'_> {
+    /// A geometry's rig on the input's calibration.
+    fn build(&self, geo: &Geometry) -> Result<Rig, RigError> {
+        let input = self.input;
+        let rig = Rig::build(
+            &input.calibration,
+            geo,
+            &input.tune,
+            input.front_track,
+            input.sides,
+        )?;
+        Ok(if self.knobs.negate_t {
+            let mut lenses = rig.lenses;
+            for lens in &mut lenses {
+                lens.centre_m = -lens.centre_m;
+            }
+            Rig { lenses, ..rig }
+        } else {
+            rig
+        })
+    }
+
+    /// Slot pixels a canvas pixel, under the base's canvas map.
+    fn slot_per_canvas(&self) -> f64 {
+        let cal = &self.input.calibration;
+        let side = self.input.sides[0];
+        let at = |x: f64| {
+            self.input
+                .base
+                .canvas
+                .to_slot(DVec2::new(x, 0.0), cal.src, cal.dst, side)
+                .x
+        };
+        at(1.0) - at(0.0)
+    }
+
+    /// The frames at rest under `rig`, each frame's bins measured.
+    fn measure(&self, rest: &Rest, rig: &Rig) -> Result<Vec<Vec<Measured>>, FitError> {
+        rest.frames
+            .iter()
+            .map(|&k| {
+                let began = Instant::now();
+                let mut bins = self
+                    .footage
+                    .measure(k, std::slice::from_ref(rig), self.opts)?;
+                self.meter.unwrapped(1, began);
+                Ok(bins.pop().unwrap_or_default())
+            })
+            .collect()
+    }
+
+    fn fit(&self, report: &mut FitReport) -> Result<(), FitError> {
+        let (input, opts) = (self.input, self.opts);
+        let base = self.build(&input.base)?;
+
+        // Every frame's turn and signature under the base geometry.
+        let mut at_rest = Vec::new();
+        for k in 0..self.footage.frames() {
+            let began = Instant::now();
+            let (turn, bins) = self.footage.rest(k, &base, opts)?;
+            self.meter.unwrapped(1 + usize::from(turn.is_some()), began);
+            let shifts: Vec<BinShift> = bins.iter().map(|m| m.bin).collect();
+            let found = signature(&shifts);
+            let rests = turn.is_none_or(|turn| turn.at_rest());
+            if rests {
+                at_rest.push(k);
+            }
+            report.frames.push(FrameRow {
+                index: self.footage.index(k),
+                turn_deg: turn.map_or(f64::NAN, |turn| turn.deg),
+                turn_se_deg: turn.map_or(f64::NAN, |turn| turn.se_deg),
+                at_rest: rests,
+                set: None,
+                valid_bins: found.valid_bins,
+                informed_bins: found.informed_bins,
+                median_ncc: found.median_ncc,
+                term_se_deg: found.term_se_deg,
+            });
+        }
+        let n_sets = opts.sets.max(1);
+        if at_rest.len() < n_sets {
+            return Err(FitError::TooFewAtRest {
+                found: at_rest.len(),
+                needed: n_sets,
+            });
+        }
+        let rest = Rest {
+            sets: (0..at_rest.len()).map(|i| i % n_sets).collect(),
+            frames: at_rest,
+            n_sets,
+        };
+        for (k, set) in rest.frames.iter().zip(&rest.sets) {
+            report.frames[*k].set = Some(*set);
+        }
+
+        // Stage G, on frames of different sets.
+        let (geos, space) = match &input.candidates {
+            Candidates::All => (candidates(&input.calibration, &input.base), gross::SPACE),
+            Candidates::Given(geos) => (geos.clone(), geos.len()),
+        };
+        let dropped = space.saturating_sub(geos.len());
+        // 480² can't see V3 against V6, nor a reading: every candidate
+        // is scored under one.
+        let scored_as = |geo: &Geometry| {
+            if input.calibration.v6.is_some() {
+                Geometry {
+                    generation: Generation::V6,
+                    v6: V6Reading::RADIAL_ONLY,
+                    ..geo.clone()
+                }
+            } else {
+                Geometry {
+                    generation: Generation::V3,
+                    ..geo.clone()
+                }
+            }
+        };
+        let (mut geos, mut rigs): (Vec<Geometry>, Vec<Rig>) = geos
+            .into_iter()
+            .filter_map(|geo| {
+                let rig = self.build(&scored_as(&geo)).ok()?;
+                Some((geo, rig))
+            })
+            .unzip();
+        if geos.is_empty() {
+            (geos, rigs) = (vec![input.base.clone()], vec![base]);
+        }
+        let plan = gross::Plan::new(rigs);
+        let on: Vec<usize> = rest
+            .frames
+            .iter()
+            .copied()
+            .take(opts.gross_frames.max(1))
+            .collect();
+        let mut scores = vec![0.0; geos.len()];
+        for &k in &on {
+            for (sum, score) in scores.iter_mut().zip(self.footage.scores(k, &plan)?) {
+                *sum += score / on.len() as f64;
+            }
+        }
+        let relatives: Vec<DQuat> = plan.rigs.iter().map(judge::relative).collect();
+        let on = on.iter().map(|&k| self.footage.index(k)).collect();
+        let ranking = gross::rank(&geos, &relatives, &scores, on, space, dropped);
+
+        // The survivors, grouped by binding and predicted rotation.
+        let mut grouped: Vec<(DQuat, Vec<Geometry>)> = Vec::new();
+        for &c in &ranking.survivors {
+            let place = grouped.iter().position(|(relative, members)| {
+                members[0].binding == geos[c].binding
+                    && judge::apart_deg(relatives[c], *relative) <= self.knobs.class_floor_deg
+            });
+            match place {
+                Some(place) => grouped[place].1.push(geos[c].clone()),
+                None => grouped.push((relatives[c], vec![geos[c].clone()])),
+            }
+        }
+        report.gross = Some(ranking.gross);
+
+        // Which way is up, and where the nadir lies, on stage G's best.
+        let first = rest.frames[0];
+        let lead = &grouped[0].1[0];
+        let turn = match opts.upright {
+            Upright::Given(turn) => turn,
+            Upright::Rule => {
+                let rig_of = |turn| {
+                    self.build(&Geometry {
+                        upright: turn,
+                        ..lead.clone()
+                    })
+                };
+                let row = self.footage.upright(first, &rig_of)?;
+                let choice = row.choice;
+                report.upright = Some(row);
+                choice.unwrap_or(lead.upright)
+            }
+        };
+        let mut groups = Vec::new();
+        for (_, mut members) in grouped {
+            members.sort_by_key(simplicity);
+            for member in &mut members {
+                member.upright = turn;
+            }
+            let rig = self.build(&members[0])?;
+            groups.push(Group {
+                members,
+                rig,
+                down: DVec3::NEG_Y,
+            });
+        }
+        let level = match opts.level {
+            Level::Given(level) => level,
+            Level::Horizon => self.footage.horizon(first, &groups[0].rig)?.level,
+        };
+        // The nadir is one direction of the camera: each group's rig
+        // holds it where its lens of track 0 puts it.
+        let down = track_0(&groups[0].rig).lens_from_rig * (level.inverse() * DVec3::NEG_Y);
+        for group in &mut groups {
+            group.down = track_0(&group.rig).lens_from_rig.inverse() * down;
+        }
+
+        // Stages F and J, from stage G's best group, and once more from
+        // another whose own strips show it to be the best.
+        let mut lead = 0;
+        for again in [true, false] {
+            match self.fine(report, &rest, &groups, lead, again)? {
+                Some(other) => lead = other,
+                None => break,
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What a clip's kind frees in stage F, and what it takes its scene
+/// to be.
+struct Shape {
+    /// A q for each sector: [`Kind::Wall`] and [`Kind::Turn`].
+    sectors: bool,
+    open: bool,
+    /// The ground is modelled.
+    ground: bool,
+    /// Stage F's free numbers, and those with the ground's height, which
+    /// is freed as a check where the tripod's is given.
+    free: Vec<usize>,
+    all: Vec<usize>,
+}
+
+impl Shape {
+    fn of(opts: &FitOptions) -> Shape {
+        let open = opts.kind == Kind::Open;
+        let ground = open && opts.ground;
+        let mut free = vec![RX, RY, RZ];
+        if open {
+            free.push(SCALE);
+        }
+        free.extend([CX, CY]);
+        if ground && opts.tripod_height_m.is_none() {
+            free.push(INV_H);
+        }
+        let mut all = free.clone();
+        if ground && !all.contains(&INV_H) {
+            all.push(INV_H);
+        }
+        Shape {
+            sectors: matches!(opts.kind, Kind::Wall | Kind::Turn),
+            open,
+            ground,
+            free,
+            all,
+        }
+    }
+
+    /// The scene of a candidate whose rig holds the nadir at `down`.
+    fn scene(&self, down: DVec3) -> Scene {
+        if self.sectors {
+            Scene::Sectors
+        } else if self.ground {
+            Scene::Ground { down }
+        } else {
+            Scene::Far
+        }
+    }
+}
+
+/// Stage F's fit of the leading group, with the strips it read.
+struct Fitted<'a> {
+    rest: &'a Rest,
+    groups: &'a [Group],
+    lead: usize,
+    /// Whether another group may be asked to lead.
+    again: bool,
+    shape: &'a Shape,
+    full: &'a Fit<'a>,
+    frames: &'a [Vec<Measured>],
+    first: Solved,
+}
+
+/// The 1/h a ground of no stated height starts from, in m⁻¹.
+const START_INV_H: f64 = 0.5;
+
+impl Run<'_> {
+    /// The bins of `frames` more than 30° from `down`.
+    fn off_nadir(frames: &[Vec<Measured>], down: DVec3) -> Vec<bool> {
+        frames.first().map_or_else(Vec::new, |bins| {
+            bins.iter()
+                .map(|m| judge::off_nadir(m.bin.phi_deg, down))
+                .collect()
+        })
+    }
+
+    /// Stage F on `groups[lead]`'s strips and what follows from it.
+    /// `Some` is another group whose own strips show it to be the best,
+    /// which only they could: its prediction lies past the search of
+    /// this group's.
+    fn fine(
+        &self,
+        report: &mut FitReport,
+        rest: &Rest,
+        groups: &[Group],
+        lead: usize,
+        again: bool,
+    ) -> Result<Option<usize>, FitError> {
+        let opts = self.opts;
+        let slot = self.slot_per_canvas();
+        let shape = Shape::of(opts);
+        let group = &groups[lead];
+        // Unwrapping again at every step is the control of stepping on
+        // predicted fields.
+        let (radius, steps, rounds) = if opts.test.unwrap_every_step {
+            (1e-4, 1, 8)
+        } else {
+            (REUNWRAP_DEG, MAX_STEPS, 2)
+        };
+        let mut start: Point = [0.0; 7];
+        start[INV_H] = opts.tripod_height_m.map_or(START_INV_H, |h| 1.0 / h);
+        let mut under = group.rig;
+        let mut round = 0;
+        loop {
+            let frames = self.measure(rest, &under)?;
+            let keep = Run::off_nadir(&frames, group.down);
+            let data = Data::new(&frames, &rest.sets, rest.n_sets, &keep, opts);
+            let model = Model {
+                under: &under,
+                truth: &group.rig,
+                spec: &opts.spec,
+                scene: shape.scene(group.down),
+                slot_per_canvas: slot,
+            };
+            let full = Fit::new(model, &data, opts, &shape.all, &start, self.meter);
+            let first = full
+                .with(&group.rig, model.scene, &shape.free, &start, self.meter)
+                .solve(&start, steps, self.meter);
+            if first.moved_deg > radius && round < rounds {
+                round += 1;
+                start = first.at;
+                under = moved(&group.rig, &start, slot);
+                continue;
+            }
+            let fitted = Fitted {
+                rest,
+                groups,
+                lead,
+                again,
+                shape: &shape,
+                full: &full,
+                frames: &frames,
+                first,
+            };
+            return self.judge(report, fitted);
+        }
+    }
+
+    /// Each group's residual with its predicted rotation held, stage F
+    /// from the group with the least, stage J's fit, the classes, each
+    /// convention's other values and the questions, into `report`.
+    fn judge(&self, report: &mut FitReport, on: Fitted<'_>) -> Result<Option<usize>, FitError> {
+        let (input, opts, meter) = (self.input, self.opts, self.meter);
+        let Fitted {
+            rest,
+            groups,
+            lead,
+            again,
+            shape,
+            full,
+            frames,
+            first,
+        } = on;
+        let slot = self.slot_per_canvas();
+        let test = &opts.test;
+        let mut zero: Point = [0.0; 7];
+        zero[INV_H] = first.at[INV_H];
+        let scale = shape.open.then_some(SCALE);
+
+        // Each group's residual with its predicted rotation held and
+        // `axes` of it free, on predicted fields of the leading group's
+        // strips; on its own strips where its prediction lies past
+        // their search, which the flag says.
+        let held = |axes: &[usize]| -> Result<Vec<(Solved, bool)>, FitError> {
+            let free: Vec<usize> = axes.iter().copied().chain(scale).collect();
+            let near: Vec<Solved> = groups
+                .iter()
+                .map(|g| {
+                    full.with(&g.rig, shape.scene(g.down), &free, &zero, meter)
+                        .solve_linear(&zero, meter)
+                })
+                .collect();
+            let reach = near[lead].stats.bins;
+            near.into_iter()
+                .zip(groups)
+                .map(|(solved, g)| {
+                    if solved.stats.bins * 2 >= reach {
+                        return Ok((solved, false));
+                    }
+                    let frames = self.measure(rest, &g.rig)?;
+                    let keep = Run::off_nadir(&frames, g.down);
+                    let data = Data::new(&frames, &rest.sets, rest.n_sets, &keep, opts);
+                    let model = Model {
+                        under: &g.rig,
+                        truth: &g.rig,
+                        spec: &opts.spec,
+                        scene: shape.scene(g.down),
+                        slot_per_canvas: slot,
+                    };
+                    let own = Fit::new(model, &data, opts, &free, &zero, meter);
+                    Ok((own.solve(&zero, MAX_STEPS, meter), true))
+                })
+                .collect()
+        };
+        let least = |helds: &[(Solved, bool)], far: bool| {
+            (0..helds.len())
+                .filter(|g| far || !helds[*g].1)
+                .min_by(|a, b| {
+                    let px = |g: &usize| judge::or_last(helds[*g].0.stats.median_px);
+                    px(a).total_cmp(&px(b))
+                })
+                .unwrap_or(lead)
+        };
+        let mut axes: Vec<usize> = if shape.sectors {
+            vec![RX, RY]
+        } else {
+            Vec::new()
+        };
+        let mut helds = held(&axes)?;
+        let mut best = least(&helds, true);
+        if helds[best].1 {
+            if again {
+                return Ok(Some(best));
+            }
+            best = least(&helds, false);
+        }
+
+        // Stage F, from the best group.
+        let group = &groups[best];
+        let binding = group.members[0].binding;
+        let down_in = |rig: &Rig| {
+            track_0(rig).lens_from_rig.inverse() * (track_0(&group.rig).lens_from_rig * group.down)
+        };
+        let scene = shape.scene(group.down);
+        let fine = if best == lead {
+            first
+        } else {
+            full.with(&group.rig, scene, &shape.free, &zero, meter)
+                .solve(&zero, MAX_STEPS, meter)
+        };
+
+        // The directions the clip leaves undetermined: both tilts where
+        // q is free in each sector, and any whose σ exceeds the spacing
+        // of the groups' predictions along it.
+        let offsets: Vec<DVec3> = groups
+            .iter()
+            .map(|g| judge::offset_deg(&group.rig, judge::relative(&g.rig)))
+            .collect();
+        let spacing = |axis: usize| {
+            offsets
+                .iter()
+                .zip(groups)
+                .filter(|(_, g)| g.members[0].binding == binding)
+                .map(|(offset, _)| offset[axis].abs())
+                .filter(|apart| *apart > self.knobs.class_floor_deg)
+                .fold(f64::INFINITY, f64::min)
+        };
+        let undetermined: Vec<usize> = [RX, RY, RZ]
+            .into_iter()
+            .filter(|&axis| (shape.sectors && axis != RZ) || fine.sigma(axis) > spacing(axis))
+            .collect();
+        if undetermined != axes {
+            axes.clone_from(&undetermined);
+            helds = held(&axes)?;
+        }
+        let determined: Vec<usize> = [RX, RY, RZ]
+            .into_iter()
+            .filter(|axis| !undetermined.contains(axis))
+            .collect();
+
+        // Stage J: the centres held, the rotation free.
+        let free_j: Vec<usize> = [RX, RY, RZ].into_iter().chain(scale).collect();
+        let judged = full
+            .with(&group.rig, scene, &free_j, &zero, meter)
+            .solve(&zero, MAX_STEPS, meter);
+        let tolerance = determined
+            .iter()
+            .map(|&axis| 3.0 * judged.sigma(axis))
+            .fold(self.knobs.class_floor_deg, f64::max);
+        let fitted = DVec3::new(judged.at[RX], judged.at[RY], judged.at[RZ]);
+        let close = |a: DVec3, b: DVec3| {
+            (a - b).length() <= judge::GROSS_APART_DEG
+                && determined
+                    .iter()
+                    .all(|&axis| (a[axis] - b[axis]).abs() <= tolerance)
+        };
+
+        // The equivalence classes, the least residual first.
+        let px = |g: usize| judge::or_last(helds[g].0.stats.median_px);
+        let mut order: Vec<usize> = (0..groups.len()).collect();
+        order.sort_by(|a, b| px(*a).total_cmp(&px(*b)));
+        let mut classes: Vec<Vec<usize>> = Vec::new();
+        for g in order {
+            let place = classes.iter().position(|class| {
+                groups[class[0]].members[0].binding == groups[g].members[0].binding
+                    && close(offsets[g], offsets[class[0]])
+            });
+            match place {
+                Some(place) => classes[place].push(g),
+                None => classes.push(vec![g]),
+            }
+        }
+        let set_px = |g: usize| &helds[g].0.stats.set_px;
+        report.classes = classes
+            .iter()
+            .map(|class| {
+                let head = class[0];
+                let mut members: Vec<(&Geometry, usize)> = class
+                    .iter()
+                    .flat_map(|&g| groups[g].members.iter().map(move |m| (m, g)))
+                    .collect();
+                members.sort_by_key(|(member, _)| simplicity(member));
+                let wins = (0..rest.n_sets)
+                    .filter(|&s| {
+                        let mine = set_px(head)[s];
+                        let beaten = |theirs: f64| theirs.is_nan() || theirs > mine;
+                        mine.is_finite()
+                            && classes
+                                .iter()
+                                .all(|other| other[0] == head || beaten(set_px(other[0])[s]))
+                    })
+                    .count();
+                Class {
+                    relative_deg: judge::axis_angle_deg(judge::relative(&groups[members[0].1].rig))
+                        .to_array(),
+                    members: members
+                        .iter()
+                        .map(|(member, _)| (*member).clone())
+                        .collect(),
+                    residual_px: helds[head].0.stats.median_px,
+                    set_residuals_px: set_px(head).clone(),
+                    wins,
+                }
+            })
+            .collect();
+        let class = classes.iter().position(|class| {
+            class
+                .iter()
+                .any(|&g| groups[g].members[0].binding == binding && close(offsets[g], fitted))
+        });
+        let extrinsics = match class {
+            Some(class) => report.classes[class].members[0].extrinsics,
+            None => {
+                // The measured rotation, with the class's own tilt where
+                // the clip determines none.
+                let mut at: Point = [0.0; 7];
+                for &axis in &determined {
+                    at[axis] = judged.at[axis];
+                }
+                let rig = moved(&group.rig, &at, slot);
+                let [lens_0, lens_1] = &rig.lenses;
+                Extrinsics::Fitted {
+                    relative: judge::relative(&rig),
+                    translation_m: lens_0.lens_from_rig * (lens_1.centre_m - lens_0.centre_m),
+                }
+            }
+        };
+
+        // Each convention's other values, the best group's own among
+        // them, by stage J's fit on the same strips.
+        let rep = &group.members[0];
+        let other = |geo: Geometry| -> Option<Solved> {
+            let rig = self.build(&geo).ok()?;
+            Some(if rig == group.rig {
+                judged.clone()
+            } else {
+                full.with(&rig, shape.scene(down_in(&rig)), &free_j, &zero, meter)
+                    .solve_linear(&zero, meter)
+            })
+        };
+        let ranked = |answer: Answer, solved: &Solved| judge::Ranked {
+            answer,
+            px: solved.stats.median_px,
+            set_px: solved.stats.set_px.clone(),
+        };
+        let allowance = test.allowance_deg.unwrap_or_else(|| {
+            judge::allowance_by(
+                opts.kind,
+                opts.depths.as_ref(),
+                &group.rig,
+                &opts.spec,
+                meter,
+            )
+        });
+        let sigma_px = judged.stats.sigma_px();
+        let mut questions: Vec<Question> = Vec::new();
+        let gross = report.gross.as_ref();
+        questions.push(judge::ruled(
+            QuestionId::Gross,
+            gross.is_some_and(|gross| gross.best_ncc >= judge::GROSS_NCC),
+            test,
+        ));
+
+        let bindings: Vec<judge::Ranked> = Binding::all()
+            .filter_map(|binding| {
+                let solved = other(Geometry {
+                    binding,
+                    ..rep.clone()
+                })?;
+                Some(ranked(Answer::Binding(binding), &solved))
+            })
+            .collect();
+        questions.extend(judge::question(
+            QuestionId::Q2b,
+            &bindings,
+            sigma_px,
+            allowance,
+            true,
+            test,
+        ));
+
+        let in_class: Vec<judge::Ranked> = classes
+            .iter()
+            .enumerate()
+            .map(|(i, class)| ranked(Answer::Class(i), &helds[class[0]].0))
+            .collect();
+        let class_sigma_px = helds[classes[0][0]].0.stats.sigma_px();
+        questions.extend(judge::question(
+            QuestionId::Q6,
+            &in_class,
+            class_sigma_px,
+            allowance,
+            gross.is_some_and(judge::halving),
+            test,
+        ));
+
+        // V3, and each V6 reading: all 21 unless a test asks for the
+        // geometry's own alone.
+        let cal = &input.calibration;
+        let mut rows: Vec<(Reading, Solved)> = Vec::new();
+        if cal.v3.is_some()
+            && (cal.v6.is_none() || self.knobs.readings || rep.generation == Generation::V3)
+        {
+            let v3 = other(Geometry {
+                generation: Generation::V3,
+                ..rep.clone()
+            });
+            rows.extend(v3.map(|solved| (Reading::V3, solved)));
+        }
+        if cal.v6.is_some() {
+            for v6 in V6Reading::all() {
+                let own = rep.generation == Generation::V6 && rep.v6 == v6;
+                if own || self.knobs.readings {
+                    let solved = other(Geometry {
+                        generation: Generation::V6,
+                        v6,
+                        ..rep.clone()
+                    });
+                    rows.extend(solved.map(|solved| (Reading::V6(v6), solved)));
+                }
+            }
+        }
+        let own_reading = match rep.generation {
+            Generation::V3 => Reading::V3,
+            Generation::V6 => Reading::V6(rep.v6),
+        };
+        if self.knobs.readings {
+            // Q5 reads the along-seam part where the tilts are open.
+            let readings: Vec<judge::Ranked> = rows
+                .iter()
+                .filter_map(|(reading, solved)| match reading {
+                    Reading::V6(v6) if shape.sectors => Some(judge::Ranked {
+                        answer: Answer::Reading(*v6),
+                        px: solved.stats.along_px,
+                        set_px: solved.stats.set_along_px.clone(),
+                    }),
+                    Reading::V6(v6) => Some(ranked(Answer::Reading(*v6), solved)),
+                    Reading::V3 => None,
+                })
+                .collect();
+            if readings.len() > 1 {
+                questions.extend(judge::question(
+                    QuestionId::Q5,
+                    &readings,
+                    sigma_px,
+                    allowance,
+                    true,
+                    test,
+                ));
+            }
+        }
+        if cal.v3.is_some() && cal.v6.is_some() {
+            let generations: Vec<judge::Ranked> = Generation::all()
+                .filter_map(|generation| {
+                    let solved = other(Geometry {
+                        generation,
+                        ..rep.clone()
+                    })?;
+                    Some(ranked(Answer::Generation(generation), &solved))
+                })
+                .collect();
+            questions.extend(judge::question(
+                QuestionId::V3V6,
+                &generations,
+                sigma_px,
+                allowance,
+                true,
+                test,
+            ));
+        }
+
+        // The translation's two readings, and the sectors' q under the
+        // one that fits best.
+        let mut depth_q = fine.q;
+        if matches!(rep.extrinsics, Extrinsics::Stored(_)) {
+            let readings: Vec<(TranslationConv, Solved)> = TranslationConv::all()
+                .filter_map(|tz| Some((tz, other(Geometry { tz, ..rep.clone() })?)))
+                .collect();
+            let answers: Vec<judge::Ranked> = readings
+                .iter()
+                .map(|(tz, solved)| ranked(Answer::Tz(*tz), solved))
+                .collect();
+            let asked = judge::question(QuestionId::Tz, &answers, sigma_px, allowance, true, test);
+            if let Some(Answer::Tz(best)) = asked.as_ref().and_then(|q| q.best)
+                && best != rep.tz
+                && let Some((_, solved)) = readings.iter().find(|(tz, _)| *tz == best)
+            {
+                depth_q = solved.q;
+            }
+            questions.extend(asked);
+        }
+
+        // Stage F's part of the report.
+        let param = |id: usize, solved: &Solved, i: usize| {
+            let (value, to) = match id {
+                SCALE => (1.0 + solved.at[SCALE], 1.0),
+                // h is 1/x, and its errors x's over x².
+                INV_H => (1.0 / solved.at[INV_H], solved.at[INV_H].powi(-2)),
+                _ => (solved.at[id], 1.0),
+            };
+            Param {
+                id: PARAMS[id],
+                value,
+                se: solved.se[i] * to,
+                spread: solved.spread[i] * to,
+                sigma: solved.sigma(i) * to,
+            }
+        };
+        let mut params: Vec<Param> = shape
+            .free
+            .iter()
+            .enumerate()
+            .map(|(i, &id)| param(id, &fine, i))
+            .collect();
+        // The height the check found, where it ran.
+        let mut checked_m = None;
+        if shape.all.len() > shape.free.len() {
+            // The height freed as a check.
+            let check = full
+                .with(&group.rig, scene, &shape.all, &fine.at, meter)
+                .solve(&fine.at, MAX_STEPS, meter);
+            let last = shape.all.len() - 1;
+            let height = param(INV_H, &check, last);
+            checked_m = Some(height.value);
+            params.push(height);
+        }
+        let depth = if shape.sectors {
+            SceneDepth::Sectors(depth_q.to_vec())
+        } else if shape.ground {
+            SceneDepth::Ground {
+                h_m: 1.0 / fine.at[INV_H],
+                down: group.down,
+            }
+        } else {
+            SceneDepth::Far
+        };
+        let mut depths_by_canvas: Vec<CanvasDepth> = Vec::new();
+        if shape.sectors {
+            let mut seen: Vec<Rig> = Vec::new();
+            for canvas in CanvasMap::all() {
+                let geo = Geometry {
+                    canvas,
+                    tz: TranslationConv::AsStored,
+                    ..rep.clone()
+                };
+                let Ok(rig) = self.build(&geo) else { continue };
+                if seen.contains(&rig) {
+                    continue;
+                }
+                seen.push(rig);
+                if let Some(solved) = other(geo) {
+                    depths_by_canvas.push(CanvasDepth {
+                        canvas,
+                        depth: SceneDepth::Sectors(solved.q.to_vec()),
+                    });
+                }
+            }
+        }
+        let axis = |id: usize| {
+            let mut unit = [0.0; 3];
+            unit[id] = 1.0;
+            unit
+        };
+
+        if shape.open {
+            let stats = &fine.stats;
+            let usable = stats.side_bins.iter().all(|bins| *bins >= USABLE_BINS)
+                && stats
+                    .sector_across_deg
+                    .iter()
+                    .all(|across| across.is_nan() || across.abs() <= judge::OPEN_ALLOWANCE_DEG);
+            questions.push(judge::ruled(QuestionId::Usable, usable, test));
+            let scale_at = shape.free.iter().position(|id| *id == SCALE);
+            let q4 = scale_at.is_some_and(|at| {
+                judge::scale_rule(
+                    cal,
+                    rep.canvas,
+                    input.sides[0],
+                    (1.0 + fine.at[SCALE], fine.sigma(at)),
+                    [RX, RY].map(|tilt| {
+                        let n = shape.free.len();
+                        fine.covariance[at * n + tilt]
+                            / (fine.covariance[at * n + at] * fine.covariance[tilt * n + tilt])
+                                .sqrt()
+                    }),
+                    opts.tripod_height_m
+                        .zip(checked_m)
+                        .map(|(h, found)| found / h),
+                )
+            });
+            questions.push(judge::ruled(QuestionId::Q4, q4, test));
+            questions.push(judge::ruled(
+                QuestionId::Floor,
+                stats.median_px <= judge::FLOOR_PX,
+                test,
+            ));
+        }
+        if let Some(row) = &report.upright {
+            questions.push(Question {
+                best: row.choice.map(Answer::Upright),
+                ..judge::ruled(QuestionId::Upright, row.choice.is_some(), test)
+            });
+        }
+        let place = |id: QuestionId| QuestionId::ALL.iter().position(|other| *other == id);
+        questions.sort_by_key(|q| place(q.id));
+        report.questions = questions;
+
+        report.refinement = Some(Refinement {
+            rotation_deg: [fine.at[RX], fine.at[RY], fine.at[RZ]],
+            scale: 1.0 + fine.at[SCALE],
+            centre_px: [fine.at[CX], fine.at[CY]],
+        });
+        report.fine = Some(Fine {
+            params,
+            covariance: fine.covariance.clone(),
+            depth,
+            depths_by_canvas,
+            sector_across_deg: fine.stats.sector_across_deg.clone(),
+            median_residual_px: fine.stats.median_px,
+            undetermined: undetermined.iter().map(|id| axis(*id)).collect(),
+        });
+        let own = rows.iter().position(|(reading, _)| *reading == own_reading);
+        if let Some(own) = own {
+            rows.swap(0, own);
+        }
+        report.judge = Some(Judge {
+            readings: rows
+                .iter()
+                .map(|(reading, solved)| ReadingRow {
+                    reading: *reading,
+                    residual_px: solved.stats.median_px,
+                    along_px: solved.stats.along_px,
+                    set_residuals_px: solved.stats.set_px.clone(),
+                })
+                .collect(),
+            class,
+            extrinsics,
+            tolerance_deg: tolerance,
+        });
+        report.gain = Some(gain(frames, &rest.sets, rest.n_sets));
+        Ok(None)
+    }
+}
+
+/// How many of the 18 bins within 45° of a side 8.6's usable take
+/// asks for.
+const USABLE_BINS: usize = 12;
+
+/// A fit's numbers as a report names them, by their places in a
+/// [`Point`].
+const PARAMS: [ParamId; 7] = [
+    ParamId::RotationX,
+    ParamId::RotationY,
+    ParamId::RotationZ,
+    ParamId::Scale,
+    ParamId::CentreX,
+    ParamId::CentreY,
+    ParamId::Height,
+];
+
+/// The gain between the lenses over the frames at rest: for each
+/// channel, the median of the log gains of the bins with information,
+/// and its standard deviation over the sets' own medians.
+fn gain(frames: &[Vec<Measured>], sets: &[usize], n_sets: usize) -> Gain {
+    let of = |channel: usize, set: Option<usize>| {
+        fine::median(
+            frames
+                .iter()
+                .zip(sets)
+                .filter(|(_, s)| set.is_none_or(|set| **s == set))
+                .flat_map(|(bins, _)| bins.iter())
+                .filter(|m| m.bin.informed())
+                .map(|m| m.bin.log_gain[channel]),
+        )
+    };
+    Gain {
+        log_ratio: [0, 1, 2].map(|channel| of(channel, None)),
+        spread: [0, 1, 2].map(|channel| {
+            let by_set: Vec<f64> = (0..n_sets).map(|set| of(channel, Some(set))).collect();
+            fine::deviation(&by_set)
+        }),
+    }
 }
 
 /// One of 8.6's questions.
@@ -517,7 +1808,9 @@ pub struct Param {
     #[serde(with = "nan")]
     pub value: f64,
     /// Its standard error from the information matrix, after the
-    /// division by the weighted residuals' mean square.
+    /// division by the weighted residuals' mean square: the residuals'
+    /// about each bin's own mean over its frames, so that it measures
+    /// the noise and not what the model leaves in every frame alike.
     #[serde(with = "nan")]
     pub se: f64,
     /// Its standard deviation over the sets.
@@ -546,7 +1839,8 @@ pub struct Fine {
     pub params: Vec<Param>,
     /// Their covariance, row by row in `params`' order: the inverse of
     /// JᵀWJ after the profiling, times the weighted residuals' mean
-    /// square.
+    /// square ([`Param::se`]). A height freed as a check, the last of
+    /// `params` where the tripod's is given, has no row here.
     #[serde(with = "nan")]
     pub covariance: Vec<f64>,
     /// The depth the fit took or found: the ground with its height on

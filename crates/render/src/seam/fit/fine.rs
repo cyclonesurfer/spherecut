@@ -6,4 +6,1073 @@
 //! information matrix, each parameter's standard error and the spread
 //! over the disjoint frame sets.
 //!
-//! Unit (a) of M3.6 writes it; `super::fit` is its only caller.
+//! A fit steps on predicted fields: the strips are unwrapped once under
+//! a rig, and what a candidate a step away would have measured under
+//! that rig is [`predict`]'s. The model is the field a candidate shows
+//! under the unwrap's rig, its Jacobian is taken once by one predict a
+//! free number, and each step costs one predict more. Stage J's fits
+//! ([`super::judge`]) are the same solve with fewer numbers free.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
+
+use glam::{DQuat, DVec2, DVec3};
+use spherecut_sphere::fisheye::LensModel;
+use spherecut_sphere::rig::{Rig, RigLens};
+
+use super::{Cost, FitOptions, Measured, PX_PER_DEG, SECTORS};
+use crate::seam::predict::{SceneDepth, predict, sector_of, shows};
+use crate::seam::{BinShift, StripSpec};
+
+/// How far a step may move a bin's predicted shift from the field its
+/// strips were unwrapped under, in degrees, before the strips are
+/// unwrapped again. A measured field less a predicted step is a fresh
+/// unwrap's within 0.042 px at 3840² at 0.083°, under σ's floor, and
+/// within 0.25 px at 0.83° (`tests/fit/engine.rs`).
+pub const REUNWRAP_DEG: f64 = 0.1;
+
+/// The Huber loss's corner, in px at 3840².
+pub const HUBER_PX: f64 = 0.5;
+
+/// σ's floor, in px at 3840²: 0.0026° across the seam and 0.0017° along.
+pub const SIGMA_FLOOR_PX: f64 = 0.05;
+
+/// The bounds of a sector's q, in m⁻¹.
+pub const Q_BOUNDS: [f64; 2] = [-1.0, 3.0];
+
+/// The share of a patch's columns that hold its texture, under which a
+/// bin is taken as part sky and its weight cut ([`part_sky`]).
+pub const TEXTURED_SHARE: f64 = 0.5;
+
+/// A step whose largest change of a bin's shift is under this, in
+/// degrees, ends the fit: 0.0004 px at 3840².
+const SETTLED_DEG: f64 = 2e-5;
+
+/// The most steps a fit takes from one unwrap.
+pub(super) const MAX_STEPS: u32 = 12;
+
+/// The q the depth's slope is taken at, in m⁻¹.
+const Q_STEP: f64 = 0.2;
+
+/// A lesser eigenvalue at most this share of the greater is no
+/// information that way (`shifts`' own line).
+const NO_INFORMATION: f64 = 1e-10;
+
+/// What a fit counts and times: the fields predicted and the strips
+/// unwrapped.
+#[derive(Debug, Default)]
+pub(super) struct Meter {
+    predicts: AtomicU64,
+    predict_ns: AtomicU64,
+    unwraps: AtomicU64,
+    unwrap_ns: AtomicU64,
+}
+
+impl Meter {
+    fn timed<T>(count: &AtomicU64, ns: &AtomicU64, n: u64, work: impl FnOnce() -> T) -> T {
+        let began = Instant::now();
+        let out = work();
+        count.fetch_add(n, Ordering::Relaxed);
+        ns.fetch_add(
+            u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+        out
+    }
+
+    /// One predicted field. Fields predicted side by side add their own
+    /// times, so the seconds are the predicts' and not the wall's.
+    pub(super) fn predict<T>(&self, work: impl FnOnce() -> T) -> T {
+        Meter::timed(&self.predicts, &self.predict_ns, 1, work)
+    }
+
+    /// `n` strips unwrapped and binned since `began`, the pair made
+    /// ready for them included.
+    pub(super) fn unwrapped(&self, n: usize, began: Instant) {
+        self.unwraps.fetch_add(n as u64, Ordering::Relaxed);
+        self.unwrap_ns.fetch_add(
+            u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+    }
+
+    pub(super) fn cost(&self, wall_s: f64) -> Cost {
+        let s = |ns: &AtomicU64| ns.load(Ordering::Relaxed) as f64 * 1e-9;
+        Cost {
+            wall_s,
+            unwraps: self.unwraps.load(Ordering::Relaxed),
+            unwrap_s: s(&self.unwrap_ns),
+            predicts: self.predicts.load(Ordering::Relaxed),
+            predict_s: s(&self.predict_ns),
+        }
+    }
+}
+
+/// A fit's numbers, each its place in a [`Point`]: the relative
+/// rotation about the rig's X, Y and Z in degrees, the focal scale less
+/// 1, lens 1's centre in canvas pixels, and 1/h of the ground in m⁻¹.
+pub(super) const RX: usize = 0;
+pub(super) const RY: usize = 1;
+pub(super) const RZ: usize = 2;
+pub(super) const SCALE: usize = 3;
+pub(super) const CX: usize = 4;
+pub(super) const CY: usize = 5;
+pub(super) const INV_H: usize = 6;
+
+/// Where a candidate stands from its own geometry.
+pub(super) type Point = [f64; 7];
+
+/// The forward difference each number's column of the Jacobian is
+/// taken by: about 0.02° of a bin's shift each.
+const STEP: Point = [0.02, 0.02, 0.02, 2e-4, 0.5, 0.5, 0.02];
+
+/// `rig` as the candidate `at` a point from it: block 1 turned by the
+/// rotation about the rig's axes, both lenses' focals scaled, and block
+/// 1's centre moved by the canvas pixels, `slot_per_canvas` slot pixels
+/// each. A lens that isn't Mei's keeps its focal and centre.
+pub(super) fn moved(rig: &Rig, at: &Point, slot_per_canvas: f64) -> Rig {
+    let turn =
+        DQuat::from_scaled_axis(DVec3::new(at[RX], at[RY], at[RZ]) * std::f64::consts::PI / 180.0);
+    let shift = [DVec2::ZERO, DVec2::new(at[CX], at[CY]) * slot_per_canvas];
+    let lenses: [RigLens; 2] = std::array::from_fn(|b| {
+        let lens = &rig.lenses[b];
+        let lens_from_rig = if b == 1 {
+            (lens.lens_from_rig * turn.inverse()).normalize()
+        } else {
+            lens.lens_from_rig
+        };
+        match lens.model {
+            LensModel::Mei(mut mei) if at[SCALE] != 0.0 || shift[b] != DVec2::ZERO => {
+                mei.fx *= 1.0 + at[SCALE];
+                mei.fy *= 1.0 + at[SCALE];
+                mei.cx += shift[b].x;
+                mei.cy += shift[b].y;
+                RigLens::new(
+                    lens.track,
+                    LensModel::Mei(mei),
+                    lens_from_rig,
+                    lens.centre_m,
+                    lens.theta_max,
+                    lens.side,
+                )
+            }
+            _ => RigLens {
+                lens_from_rig,
+                ..*lens
+            },
+        }
+    });
+    Rig { lenses, ..*rig }
+}
+
+/// What a clip's scene is taken to be.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Scene {
+    /// Everything at q = 0.
+    Far,
+    /// The ground, a plane 1/[`INV_H`] along `down` in the rig's axes,
+    /// under a far field.
+    Ground { down: DVec3 },
+    /// A q for each 15° sector, profiled out at every step.
+    Sectors,
+}
+
+/// What a candidate predicts of strips unwrapped under one rig.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Model<'a> {
+    /// The rig the strips were unwrapped under.
+    pub under: &'a Rig,
+    /// The candidate's rig at no move.
+    pub truth: &'a Rig,
+    pub spec: &'a StripSpec,
+    pub scene: Scene,
+    pub slot_per_canvas: f64,
+}
+
+impl Model<'_> {
+    /// The field the candidate at `at` shows under the unwrap's rig, its
+    /// scene at `depth`: one predict.
+    fn field_at(&self, at: &Point, depth: &SceneDepth, meter: &Meter) -> Vec<BinShift> {
+        let truth = moved(self.truth, at, self.slot_per_canvas);
+        meter.predict(|| {
+            predict(self.under, self.spec, |b, px| {
+                shows(&truth, depth, self.under.lenses[b].track, px)
+            })
+        })
+    }
+
+    /// The field at the model's own scene, the sectors' q apart.
+    pub(super) fn field(&self, at: &Point, meter: &Meter) -> Vec<BinShift> {
+        let depth = match self.scene {
+            Scene::Far | Scene::Sectors => SceneDepth::Far,
+            Scene::Ground { down } => SceneDepth::Ground {
+                h_m: 1.0 / at[INV_H],
+                down,
+            },
+        };
+        self.field_at(at, &depth, meter)
+    }
+}
+
+/// A 2 × 2 symmetric matrix, rows and columns across then along.
+type M2 = [[f64; 2]; 2];
+
+fn quad(w: &M2, a: [f64; 2], b: [f64; 2]) -> f64 {
+    a[0] * (w[0][0] * b[0] + w[0][1] * b[1]) + a[1] * (w[1][0] * b[0] + w[1][1] * b[1])
+}
+
+/// A symmetric matrix's eigenvalues, the greater first, and the greater
+/// one's unit eigenvector.
+fn eigen(w: &M2) -> ([f64; 2], [f64; 2]) {
+    let (sum, diff) = (w[0][0] + w[1][1], w[0][0] - w[1][1]);
+    let spread = diff.hypot(2.0 * w[0][1]);
+    let angle = 0.5 * (2.0 * w[0][1]).atan2(diff);
+    (
+        [0.5 * (sum + spread), 0.5 * (sum - spread)],
+        [angle.cos(), angle.sin()],
+    )
+}
+
+/// Whether a weight informs one direction alone: a line's.
+fn is_line(values: [f64; 2]) -> bool {
+    values[1] <= NO_INFORMATION * values[0]
+}
+
+/// `r` as far as `w` informs it: whole where it informs both ways, and
+/// its part across the line where it informs one.
+fn informed(w: &M2, r: [f64; 2]) -> [f64; 2] {
+    let (values, e) = eigen(w);
+    if is_line(values) {
+        let along = r[0] * e[0] + r[1] * e[1];
+        [along * e[0], along * e[1]]
+    } else {
+        r
+    }
+}
+
+/// A shift's length in px at 3840².
+pub(super) fn px(r: [f64; 2]) -> f64 {
+    (r[0] * PX_PER_DEG[0]).hypot(r[1] * PX_PER_DEG[1])
+}
+
+/// What a bin part sky keeps of its weight: 1 where texture holds at
+/// least [`TEXTURED_SHARE`] of its columns, and the square of the share
+/// over that below it. Such a bin's information overstates its shift
+/// (`BinShift::info`): with texture over a fifth of its columns it
+/// measures up to three times worse, and this leaves it 0.16 of its
+/// weight.
+pub fn part_sky(textured: f64) -> f64 {
+    if textured.is_finite() {
+        (textured / TEXTURED_SHARE).clamp(0.0, 1.0).powi(2)
+    } else {
+        1.0
+    }
+}
+
+/// One frame's bin as a fit takes it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Row {
+    /// The frame, by its place among the frames at rest.
+    pub frame: usize,
+    pub bin: usize,
+    /// The measured shift, in degrees.
+    shift: [f64; 2],
+    /// Its weight: the information over the mismatch.
+    weight: M2,
+}
+
+/// The measured bins a class is fitted to.
+#[derive(Debug, Clone)]
+pub(super) struct Data {
+    pub rows: Vec<Row>,
+    /// Each frame's set.
+    pub sets: Vec<usize>,
+    pub n_sets: usize,
+    /// Each bin's φ, in degrees.
+    pub phi_deg: Vec<f64>,
+}
+
+impl Data {
+    /// The rows of `frames`' bins that a fit reads: those with
+    /// information, less the bins `keep` leaves out (the nadir's), those
+    /// under the NCC gate and those under the dark floor. A row's weight
+    /// is its information over its mismatch, 2 (1 − NCC) floored, times
+    /// [`part_sky`]; under `flat_weights` it is its information alone.
+    pub(super) fn new(
+        frames: &[Vec<Measured>],
+        sets: &[usize],
+        n_sets: usize,
+        keep: &[bool],
+        opts: &FitOptions,
+    ) -> Data {
+        let mut rows = Vec::new();
+        for (frame, bins) in frames.iter().enumerate() {
+            for (bin, m) in bins.iter().enumerate() {
+                let b = &m.bin;
+                let gated = opts.ncc_gate.is_some_and(|gate| b.ncc < gate);
+                let dark = opts
+                    .dark_floor
+                    .is_some_and(|floor| m.mean.iter().any(|mean| *mean < floor));
+                if !b.informed() || !keep.get(bin).copied().unwrap_or(false) || gated || dark {
+                    continue;
+                }
+                let scale = if opts.test.flat_weights {
+                    1.0
+                } else {
+                    part_sky(m.textured) / (2.0 * (1.0 - b.ncc)).max(opts.mismatch_floor)
+                };
+                let cross = 0.5 * (b.info[0][1] + b.info[1][0]) * scale;
+                rows.push(Row {
+                    frame,
+                    bin,
+                    shift: [b.across_deg, b.along_deg],
+                    weight: [[b.info[0][0] * scale, cross], [cross, b.info[1][1] * scale]],
+                });
+            }
+        }
+        let phi_deg = frames
+            .first()
+            .map(|bins| bins.iter().map(|m| m.bin.phi_deg).collect())
+            .unwrap_or_default();
+        Data {
+            rows,
+            sets: sets.to_vec(),
+            n_sets,
+            phi_deg,
+        }
+    }
+}
+
+/// A row's residual at one point of a fit.
+struct Left {
+    frame: usize,
+    bin: usize,
+    r: [f64; 2],
+    weight: M2,
+    /// The Huber loss's weight: 1 inside the corner.
+    huber: f64,
+}
+
+/// The rows' residuals at one field, with each sector's profiled q.
+struct Residuals {
+    left: Vec<Left>,
+    /// Each sector's q; NaN for a sector with no row, and where the
+    /// scene has no sectors.
+    q: [f64; SECTORS],
+    /// Whether each sector's q lies inside its bounds, and so is free.
+    free: [bool; SECTORS],
+}
+
+/// The normal equations at one point, the free sectors' q profiled out.
+struct System {
+    a: Vec<f64>,
+    g: Vec<f64>,
+    /// The Huber cost over the degrees of freedom the rows inform.
+    cost: f64,
+    /// Σ rᵀ W r under the Huber weights, and ν.
+    chi2: f64,
+    nu: f64,
+}
+
+/// What a fit found.
+#[derive(Debug, Clone)]
+pub(super) struct Solved {
+    pub at: Point,
+    /// Each sector's q, in m⁻¹; NaN without one.
+    pub q: [f64; SECTORS],
+    /// The free numbers' covariance, row by row: the inverse of JᵀWJ
+    /// after the profiling, times the noise's scale ([`Fit::scatter`]).
+    pub covariance: Vec<f64>,
+    /// Each free number's standard error, its standard deviation over
+    /// the sets, and σ's floor in its own unit.
+    pub se: Vec<f64>,
+    pub spread: Vec<f64>,
+    pub floor: Vec<f64>,
+    pub stats: Stats,
+    /// The largest change of a bin's predicted shift from the unwrap's
+    /// own field, in degrees.
+    pub moved_deg: f64,
+}
+
+impl Solved {
+    /// σ of free number `i`: the larger of its standard error and its
+    /// spread, and never under the floor.
+    pub(super) fn sigma(&self, i: usize) -> f64 {
+        let or_0 = |x: f64| if x.is_finite() { x } else { 0.0 };
+        or_0(self.se[i])
+            .max(or_0(self.spread[i]))
+            .max(self.floor[i])
+    }
+}
+
+/// What a fit leaves.
+#[derive(Debug, Clone)]
+pub(super) struct Stats {
+    /// The median over the bins of the length of the bin's mean
+    /// residual over its frames, in px at 3840², and of its along-seam
+    /// part alone.
+    pub median_px: f64,
+    pub along_px: f64,
+    /// The same medians on each set's frames.
+    pub set_px: Vec<f64>,
+    pub set_along_px: Vec<f64>,
+    /// The median over the bins of the standard error of the bin's mean
+    /// residual, in px at 3840².
+    pub se_px: f64,
+    /// Each sector's mean residual across the seam, in degrees.
+    pub sector_across_deg: Vec<f64>,
+    /// How many bins the fit read, and how many of them within 45° of
+    /// φ = 0° and of φ = 180°.
+    pub bins: usize,
+    pub side_bins: [usize; 2],
+}
+
+impl Stats {
+    /// The larger of the spread of the residual over the sets and its
+    /// standard error, and never under the floor: the rule's σ, in px
+    /// at 3840².
+    pub(super) fn sigma_px(&self) -> f64 {
+        let or_0 = |x: f64| if x.is_finite() { x } else { 0.0 };
+        or_0(deviation(&self.set_px))
+            .max(or_0(self.se_px))
+            .max(SIGMA_FLOOR_PX)
+    }
+}
+
+/// The sample standard deviation of the finite numbers of `values`; NaN
+/// with fewer than two.
+pub(super) fn deviation(values: &[f64]) -> f64 {
+    let finite: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
+    if finite.len() < 2 {
+        return f64::NAN;
+    }
+    let n = finite.len() as f64;
+    let mean = finite.iter().sum::<f64>() / n;
+    (finite.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1.0)).sqrt()
+}
+
+/// The median of the finite numbers of `values`; NaN with none.
+pub(super) fn median(values: impl IntoIterator<Item = f64>) -> f64 {
+    let mut finite: Vec<f64> = values.into_iter().filter(|v| v.is_finite()).collect();
+    finite.sort_by(f64::total_cmp);
+    match finite.len() {
+        0 => f64::NAN,
+        n if n % 2 == 1 => finite[n / 2],
+        n => 0.5 * (finite[n / 2 - 1] + finite[n / 2]),
+    }
+}
+
+/// `a x = b` for a symmetric `a` of `n` rows, by Gauss–Jordan with
+/// partial pivoting on the system scaled to a unit diagonal; `None`
+/// where a pivot is no information beside the diagonal.
+fn solve(a: &[f64], b: &[f64], n: usize) -> Option<Vec<f64>> {
+    let scale: Vec<f64> = (0..n).map(|i| a[i * n + i].abs().sqrt()).collect();
+    if scale.iter().any(|s| !(*s > 0.0 && s.is_finite())) {
+        return None;
+    }
+    let mut m: Vec<Vec<f64>> = (0..n)
+        .map(|i| {
+            let mut row: Vec<f64> = (0..n)
+                .map(|j| a[i * n + j] / (scale[i] * scale[j]))
+                .collect();
+            row.push(b[i] / scale[i]);
+            row
+        })
+        .collect();
+    for col in 0..n {
+        let pivot = (col..n).max_by(|i, j| m[*i][col].abs().total_cmp(&m[*j][col].abs()))?;
+        // A pivot that isn't a number is no pivot.
+        if m[pivot][col].is_nan() || m[pivot][col].abs() <= 1e-12 {
+            return None;
+        }
+        m.swap(col, pivot);
+        let lead = m[col].clone();
+        for (i, row) in m.iter_mut().enumerate() {
+            if i != col {
+                let factor = row[col] / lead[col];
+                for (x, l) in row.iter_mut().zip(&lead) {
+                    *x -= factor * l;
+                }
+            }
+        }
+    }
+    Some((0..n).map(|i| m[i][n] / m[i][i] / scale[i]).collect())
+}
+
+/// The inverse of a symmetric `a` of `n` rows, row by row; `None` where
+/// [`solve`] finds none.
+fn inverse(a: &[f64], n: usize) -> Option<Vec<f64>> {
+    let mut out = vec![0.0; n * n];
+    for col in 0..n {
+        let unit: Vec<f64> = (0..n).map(|i| f64::from(u8::from(i == col))).collect();
+        for (row, x) in solve(a, &unit, n)?.into_iter().enumerate() {
+            out[row * n + col] = x;
+        }
+    }
+    Some(out)
+}
+
+/// A fit of one candidate to one unwrap: the model, the rows, the free
+/// numbers and the Jacobian of the model's field in them.
+pub(super) struct Fit<'a> {
+    pub model: Model<'a>,
+    data: &'a Data,
+    opts: &'a FitOptions,
+    /// The free numbers, by their places in a [`Point`].
+    pub free: Vec<usize>,
+    /// The field the Jacobian was taken at: the unwrap's own.
+    origin: Vec<BinShift>,
+    /// This candidate's field at a point already predicted, which a
+    /// solve from that point starts on.
+    known: Option<(Point, Vec<BinShift>)>,
+    /// Each free number's column: the change of each bin's shift for
+    /// one unit of it. NaN where a predict held no shift.
+    columns: Vec<Vec<[f64; 2]>>,
+    /// Each bin's shift for one m⁻¹ of q, where the scene has sectors.
+    slope: Vec<[f64; 2]>,
+}
+
+/// The difference of two fields over `step`, bin by bin; NaN where
+/// either holds no shift.
+fn slope_of(stepped: &[BinShift], origin: &[BinShift], step: f64) -> Vec<[f64; 2]> {
+    stepped
+        .iter()
+        .zip(origin)
+        .map(|(s, o)| {
+            if s.valid && o.valid {
+                [
+                    (s.across_deg - o.across_deg) / step,
+                    (s.along_deg - o.along_deg) / step,
+                ]
+            } else {
+                [f64::NAN; 2]
+            }
+        })
+        .collect()
+}
+
+impl<'a> Fit<'a> {
+    /// A fit with its Jacobian taken at `at`, where the candidate is the
+    /// unwrap's rig: one predict for the field there, one for each free
+    /// number and, with sectors, one for the depth's slope, side by
+    /// side.
+    pub(super) fn new(
+        model: Model<'a>,
+        data: &'a Data,
+        opts: &'a FitOptions,
+        free: &[usize],
+        at: &Point,
+        meter: &Meter,
+    ) -> Fit<'a> {
+        let origin = model.field(at, meter);
+        let (stepped, near) = std::thread::scope(|s| {
+            let columns: Vec<_> = free
+                .iter()
+                .map(|&j| {
+                    s.spawn(move || {
+                        let mut to = *at;
+                        to[j] += STEP[j];
+                        model.field(&to, meter)
+                    })
+                })
+                .collect();
+            let near = (model.scene == Scene::Sectors)
+                .then(|| s.spawn(|| model.field_at(at, &SceneDepth::Uniform(Q_STEP), meter)));
+            let join = |h: std::thread::ScopedJoinHandle<'_, Vec<BinShift>>| {
+                h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
+            };
+            (
+                columns.into_iter().map(join).collect::<Vec<_>>(),
+                near.map(join),
+            )
+        });
+        let columns = free
+            .iter()
+            .zip(&stepped)
+            .map(|(&j, field)| slope_of(field, &origin, STEP[j]))
+            .collect();
+        let slope = match near {
+            Some(near) => slope_of(&near, &origin, Q_STEP),
+            None => Vec::new(),
+        };
+        Fit {
+            model,
+            data,
+            opts,
+            free: free.to_vec(),
+            known: Some((*at, origin.clone())),
+            origin,
+            columns,
+            slope,
+        }
+    }
+
+    /// A fit of another candidate, `truth` in `scene`, to the same
+    /// unwrap, with the numbers `free` of this fit's free, on this fit's
+    /// Jacobian: the candidates are within the search of each other,
+    /// and each step still predicts the candidate's own field. With
+    /// sectors, a candidate whose lenses' centres aren't this fit's has
+    /// a depth's slope of its own, taken at `at`: two predicts.
+    pub(super) fn with<'b>(
+        &'b self,
+        truth: &'b Rig,
+        scene: Scene,
+        free: &[usize],
+        at: &Point,
+        meter: &Meter,
+    ) -> Fit<'b> {
+        let model = Model {
+            truth,
+            scene,
+            ..self.model
+        };
+        let free: Vec<usize> = free
+            .iter()
+            .copied()
+            .filter(|j| self.free.contains(j))
+            .collect();
+        let columns = free
+            .iter()
+            .filter_map(|j| self.free.iter().position(|mine| mine == j))
+            .map(|i| self.columns[i].clone())
+            .collect();
+        let same_candidate = *truth == *self.model.truth && scene == self.model.scene;
+        let same_centres = [0, 1].map(|b| truth.lenses[b].centre_m)
+            == [0, 1].map(|b| self.model.truth.lenses[b].centre_m);
+        let mut known = self.known.clone().filter(|_| same_candidate);
+        let slope = if scene != Scene::Sectors {
+            Vec::new()
+        } else if same_centres && !self.slope.is_empty() {
+            self.slope.clone()
+        } else {
+            let far = model.field(at, meter);
+            let near = model.field_at(at, &SceneDepth::Uniform(Q_STEP), meter);
+            let slope = slope_of(&near, &far, Q_STEP);
+            known = Some((*at, far));
+            slope
+        };
+        Fit {
+            model,
+            data: self.data,
+            opts: self.opts,
+            free,
+            origin: self.origin.clone(),
+            known,
+            columns,
+            slope,
+        }
+    }
+
+    /// Whether bin `b` can be read at `field`: the model holds a shift
+    /// there inside the search, and the Jacobian a slope.
+    fn live(&self, field: &[BinShift], b: usize) -> bool {
+        let f = &field[b];
+        let search = self.model.spec.search_deg;
+        f.valid
+            && f.across_deg.abs() <= search
+            && f.along_deg.abs() <= search
+            && self
+                .columns
+                .iter()
+                .all(|c| c[b][0].is_finite() && c[b][1].is_finite())
+            && self
+                .slope
+                .get(b)
+                .is_none_or(|d| d[0].is_finite() && d[1].is_finite())
+    }
+
+    /// The Huber weight of a residual: 1 inside the corner, and the
+    /// corner over the residual's length past it.
+    fn huber(&self, w: &M2, r: [f64; 2]) -> f64 {
+        let length = px(informed(w, r));
+        if self.opts.test.no_huber || length <= HUBER_PX {
+            1.0
+        } else {
+            HUBER_PX / length
+        }
+    }
+
+    /// The rows' residuals at `field`, on `set`'s frames or on all:
+    /// measured less predicted, less each sector's q times the depth's
+    /// slope, with q profiled in closed form under the Huber weights.
+    fn residuals(&self, field: &[BinShift], set: Option<usize>) -> Residuals {
+        let live: Vec<bool> = (0..field.len()).map(|b| self.live(field, b)).collect();
+        let mut left: Vec<Left> = self
+            .data
+            .rows
+            .iter()
+            .filter(|row| live.get(row.bin).copied().unwrap_or(false))
+            .filter(|row| set.is_none_or(|s| self.data.sets[row.frame] == s))
+            .map(|row| {
+                let f = &field[row.bin];
+                let r = [row.shift[0] - f.across_deg, row.shift[1] - f.along_deg];
+                Left {
+                    frame: row.frame,
+                    bin: row.bin,
+                    r,
+                    weight: row.weight,
+                    huber: 1.0,
+                }
+            })
+            .collect();
+        let mut q = [f64::NAN; SECTORS];
+        let mut free = [false; SECTORS];
+        let sector = |bin: usize| sector_of(self.data.phi_deg[bin]);
+        if self.slope.is_empty() {
+            for l in &mut left {
+                l.huber = self.huber(&l.weight, l.r);
+            }
+            return Residuals { left, q, free };
+        }
+        // The q that makes each sector's rows least, under the Huber
+        // weights of the residuals it leaves: a few passes settle them.
+        for _ in 0..4 {
+            let (mut num, mut den) = ([0.0; SECTORS], [0.0; SECTORS]);
+            for l in &left {
+                let (s, d) = (sector(l.bin), self.slope[l.bin]);
+                num[s] += l.huber * quad(&l.weight, d, l.r);
+                den[s] += l.huber * quad(&l.weight, d, d);
+            }
+            for s in 0..SECTORS {
+                if den[s] > 0.0 {
+                    let best = num[s] / den[s];
+                    q[s] = best.clamp(Q_BOUNDS[0], Q_BOUNDS[1]);
+                    free[s] = best > Q_BOUNDS[0] && best < Q_BOUNDS[1];
+                }
+            }
+            for l in &mut left {
+                let (s, d) = (sector(l.bin), self.slope[l.bin]);
+                let r = [l.r[0] - q[s] * d[0], l.r[1] - q[s] * d[1]];
+                l.huber = self.huber(&l.weight, r);
+            }
+        }
+        for l in &mut left {
+            let (s, d) = (sector(l.bin), self.slope[l.bin]);
+            l.r = [l.r[0] - q[s] * d[0], l.r[1] - q[s] * d[1]];
+        }
+        Residuals { left, q, free }
+    }
+
+    /// The normal equations of `left` in the free numbers, with each
+    /// free sector's q taken out by its Schur complement.
+    fn system(&self, residuals: &Residuals) -> System {
+        let n = self.free.len();
+        let (mut a, mut g) = (vec![0.0; n * n], vec![0.0; n]);
+        let (mut cost, mut chi2, mut nu) = (0.0, 0.0, -(n as f64));
+        // Each sector's Σ DᵀWD, Σ JᵀWD and Σ DᵀWr.
+        let mut within = vec![(0.0, vec![0.0; n], 0.0); SECTORS];
+        for l in &residuals.left {
+            let w = &l.weight;
+            let square = quad(w, l.r, l.r);
+            let length = px(informed(w, l.r));
+            // The loss over the square: 1 inside the corner.
+            let loss = if self.opts.test.no_huber || length <= HUBER_PX {
+                1.0
+            } else {
+                (2.0 * HUBER_PX * length - HUBER_PX * HUBER_PX) / (length * length)
+            };
+            cost += loss * square;
+            chi2 += l.huber * square;
+            nu += if is_line(eigen(w).0) { 1.0 } else { 2.0 };
+            for i in 0..n {
+                let ji = self.columns[i][l.bin];
+                g[i] += l.huber * quad(w, ji, l.r);
+                for j in 0..n {
+                    a[i * n + j] += l.huber * quad(w, ji, self.columns[j][l.bin]);
+                }
+            }
+            if let Some(d) = self.slope.get(l.bin) {
+                let s = sector_of(self.data.phi_deg[l.bin]);
+                within[s].0 += l.huber * quad(w, *d, *d);
+                within[s].2 += l.huber * quad(w, *d, l.r);
+                for i in 0..n {
+                    within[s].1[i] += l.huber * quad(w, self.columns[i][l.bin], *d);
+                }
+            }
+        }
+        let rows_nu = nu + n as f64;
+        for (s, (dd, jd, dr)) in within.iter().enumerate() {
+            if residuals.free[s] && *dd > 0.0 {
+                nu -= 1.0;
+                for i in 0..n {
+                    g[i] -= jd[i] * dr / dd;
+                    for j in 0..n {
+                        a[i * n + j] -= jd[i] * jd[j] / dd;
+                    }
+                }
+            }
+        }
+        System {
+            a,
+            g,
+            cost: if rows_nu > 0.0 {
+                cost / rows_nu
+            } else {
+                f64::INFINITY
+            },
+            chi2,
+            nu,
+        }
+    }
+
+    /// The largest change of a bin's shift that `delta` of the free
+    /// numbers makes, by the Jacobian, in degrees.
+    fn reach(&self, delta: &[f64]) -> f64 {
+        (0..self.origin.len())
+            .map(|b| {
+                let change = |axis: usize| -> f64 {
+                    self.columns
+                        .iter()
+                        .zip(delta)
+                        .map(|(c, d)| c[b][axis] * d)
+                        .sum()
+                };
+                change(0).hypot(change(1))
+            })
+            .filter(|c| c.is_finite())
+            .fold(0.0, f64::max)
+    }
+
+    /// `field` after `delta` of the free numbers, by the Jacobian.
+    fn stepped(&self, field: &[BinShift], delta: &[f64]) -> Vec<BinShift> {
+        let mut out = field.to_vec();
+        for (b, bin) in out.iter_mut().enumerate() {
+            for (column, d) in self.columns.iter().zip(delta) {
+                bin.across_deg += column[b][0] * d;
+                bin.along_deg += column[b][1] * d;
+            }
+            bin.valid = bin.valid && bin.across_deg.is_finite() && bin.along_deg.is_finite();
+        }
+        out
+    }
+
+    /// The fit from `start`, by Levenberg–Marquardt on the Huber cost
+    /// with the Jacobian held: each step costs one predict, of the
+    /// field at the point it tries, and at most `max_steps` are tried.
+    pub(super) fn solve(&self, start: &Point, max_steps: u32, meter: &Meter) -> Solved {
+        self.solve_by(start, max_steps, false, meter)
+    }
+
+    /// [`Fit::solve`] with each step's field taken from the Jacobian
+    /// instead of predicted: one predict in all, for a candidate that
+    /// moves little or that only has to be ranked.
+    pub(super) fn solve_linear(&self, start: &Point, meter: &Meter) -> Solved {
+        self.solve_by(start, MAX_STEPS, true, meter)
+    }
+
+    fn solve_by(&self, start: &Point, max_steps: u32, linear: bool, meter: &Meter) -> Solved {
+        let n = self.free.len();
+        let mut at = *start;
+        let mut field = match &self.known {
+            Some((point, field)) if point == start => field.clone(),
+            _ => self.model.field(&at, meter),
+        };
+        let mut residuals = self.residuals(&field, None);
+        let mut system = self.system(&residuals);
+        let (mut lambda, mut steps) = (1e-3, 0);
+        while n > 0 && steps < max_steps {
+            let mut damped = system.a.clone();
+            for i in 0..n {
+                damped[i * n + i] *= 1.0 + lambda;
+            }
+            let Some(delta) = solve(&damped, &system.g, n) else {
+                break;
+            };
+            let reach = self.reach(&delta);
+            if reach.is_nan() || reach < SETTLED_DEG {
+                break;
+            }
+            let mut to = at;
+            for (j, d) in self.free.iter().zip(&delta) {
+                to[*j] += d;
+            }
+            let tried = if linear {
+                self.stepped(&field, &delta)
+            } else {
+                self.model.field(&to, meter)
+            };
+            let tried_residuals = self.residuals(&tried, None);
+            let tried_system = self.system(&tried_residuals);
+            steps += 1;
+            if tried_system.cost < system.cost {
+                (at, field, residuals, system) = (to, tried, tried_residuals, tried_system);
+                lambda = (lambda / 5.0).max(1e-9);
+            } else {
+                lambda *= 10.0;
+                if lambda > 1e6 || reach < 10.0 * SETTLED_DEG {
+                    break;
+                }
+            }
+        }
+        let scatter = self.scatter(&residuals, &system);
+        let covariance: Vec<f64> = match inverse(&system.a, n) {
+            Some(inverse) => inverse.iter().map(|x| x * scatter).collect(),
+            None => vec![f64::NAN; n * n],
+        };
+        // Each set's own fit, as one step from the whole fit's point.
+        let per_set: Vec<Option<Vec<f64>>> = (0..self.data.n_sets)
+            .map(|set| {
+                let system = self.system(&self.residuals(&field, Some(set)));
+                solve(&system.a, &system.g, n)
+            })
+            .collect();
+        let spread = (0..n)
+            .map(|i| {
+                let values: Vec<f64> = per_set.iter().flatten().map(|delta| delta[i]).collect();
+                deviation(&values)
+            })
+            .collect();
+        let floor = self
+            .columns
+            .iter()
+            .map(|column| {
+                let steepest = column.iter().map(|c| px(*c)).filter(|c| c.is_finite());
+                SIGMA_FLOOR_PX / steepest.fold(f64::MIN_POSITIVE, f64::max)
+            })
+            .collect();
+        let moved_deg = field
+            .iter()
+            .zip(&self.origin)
+            .filter(|(f, o)| f.valid && o.valid)
+            .map(|(f, o)| (f.across_deg - o.across_deg).hypot(f.along_deg - o.along_deg))
+            .fold(0.0, f64::max);
+        Solved {
+            at,
+            q: residuals.q,
+            se: (0..n).map(|i| covariance[i * n + i].sqrt()).collect(),
+            covariance,
+            spread,
+            floor,
+            stats: self.stats(&residuals, scatter),
+            moved_deg,
+        }
+    }
+
+    /// The noise's scale: the weighted mean square of the rows'
+    /// residuals about each bin's own mean over its frames, over the
+    /// degrees of freedom that leaves. What the model leaves in every
+    /// frame alike (a depth it doesn't hold, a lens it has wrong) is no
+    /// part of it: σ measures the noise, and the rule's allowance and
+    /// the residual floor are for the rest. Where no bin has a second
+    /// frame it is the residuals' own mean square over the fit's
+    /// degrees of freedom.
+    fn scatter(&self, residuals: &Residuals, system: &System) -> f64 {
+        let bins = self.data.phi_deg.len();
+        // Each bin's Σ s, Σ s r and Σ W, as `stats` sums them.
+        let mut sums = vec![(0.0, [0.0; 2], [[0.0; 2]; 2]); bins];
+        for l in &residuals.left {
+            let s = l.huber * (l.weight[0][0] + l.weight[1][1]);
+            let r = informed(&l.weight, l.r);
+            let sum = &mut sums[l.bin];
+            sum.0 += s;
+            sum.1 = [sum.1[0] + s * r[0], sum.1[1] + s * r[1]];
+            for (row, add) in sum.2.iter_mut().zip(&l.weight) {
+                *row = [row[0] + l.huber * add[0], row[1] + l.huber * add[1]];
+            }
+        }
+        let directions = |w: &M2| if is_line(eigen(w).0) { 1.0 } else { 2.0 };
+        let (mut square, mut nu) = (0.0, 0.0);
+        for l in &residuals.left {
+            let (s, mean, _) = sums[l.bin];
+            if s > 0.0 {
+                let r = informed(&l.weight, l.r);
+                let off = [r[0] - mean[0] / s, r[1] - mean[1] / s];
+                square += l.huber * quad(&l.weight, off, off);
+                nu += directions(&l.weight);
+            }
+        }
+        for (s, _, w) in &sums {
+            if *s > 0.0 {
+                nu -= directions(w);
+            }
+        }
+        if nu > 0.0 {
+            square / nu
+        } else if system.nu > 0.0 {
+            system.chi2 / system.nu
+        } else {
+            f64::NAN
+        }
+    }
+
+    /// What `residuals` leave, bin by bin: each bin's mean residual over
+    /// its frames, weighted by each frame's information and as far as
+    /// it informs it.
+    fn stats(&self, residuals: &Residuals, scatter: f64) -> Stats {
+        let bins = self.data.phi_deg.len();
+        // A bin's sums: Σ s, Σ s r and Σ W, for s a row's Huber weight
+        // times its weight's trace.
+        #[derive(Clone, Copy, Default)]
+        struct Sum {
+            s: f64,
+            r: [f64; 2],
+            w: M2,
+        }
+        impl Sum {
+            fn mean(&self) -> Option<[f64; 2]> {
+                (self.s > 0.0).then(|| [self.r[0] / self.s, self.r[1] / self.s])
+            }
+        }
+        let mut whole = vec![Sum::default(); bins];
+        let mut by_set = vec![vec![Sum::default(); bins]; self.data.n_sets];
+        for l in &residuals.left {
+            let s = l.huber * (l.weight[0][0] + l.weight[1][1]);
+            let r = informed(&l.weight, l.r);
+            let set = self.data.sets[l.frame];
+            for sum in [&mut whole[l.bin], &mut by_set[set][l.bin]] {
+                sum.s += s;
+                sum.r = [sum.r[0] + s * r[0], sum.r[1] + s * r[1]];
+                for (row, add) in sum.w.iter_mut().zip(&l.weight) {
+                    *row = [row[0] + l.huber * add[0], row[1] + l.huber * add[1]];
+                }
+            }
+        }
+        let means: Vec<Option<[f64; 2]>> = whole.iter().map(Sum::mean).collect();
+        // The standard error of a bin's mean, as far as its frames
+        // inform it: the pseudo-inverse of Σ W times the scatter.
+        let se_px = median(whole.iter().filter(|sum| sum.s > 0.0).map(|sum| {
+            let (values, e) = eigen(&sum.w);
+            let across = [e[0], e[1]];
+            let along = [-e[1], e[0]];
+            let mut variance = px(across).powi(2) / values[0];
+            if !is_line(values) {
+                variance += px(along).powi(2) / values[1];
+            }
+            (variance * scatter).sqrt()
+        }));
+        let mut sectors = vec![(0.0, 0.0); SECTORS];
+        let mut side_bins = [0; 2];
+        for (b, sum) in whole.iter().enumerate() {
+            let Some(mean) = sum.mean() else { continue };
+            let phi = self.data.phi_deg[b];
+            let s = sector_of(phi);
+            sectors[s] = (sectors[s].0 + sum.s * mean[0], sectors[s].1 + sum.s);
+            for (side, centre) in [0.0, 180.0].into_iter().enumerate() {
+                let off = (phi - centre + 180.0).rem_euclid(360.0) - 180.0;
+                side_bins[side] += usize::from(off.abs() <= 45.0);
+            }
+        }
+        Stats {
+            median_px: median(means.iter().flatten().map(|m| px(*m))),
+            along_px: median(means.iter().flatten().map(|m| (m[1] * PX_PER_DEG[1]).abs())),
+            set_px: by_set
+                .iter()
+                .map(|set| median(set.iter().filter_map(Sum::mean).map(px)))
+                .collect(),
+            set_along_px: by_set
+                .iter()
+                .map(|set| {
+                    let along = |m: [f64; 2]| (m[1] * PX_PER_DEG[1]).abs();
+                    median(set.iter().filter_map(Sum::mean).map(along))
+                })
+                .collect(),
+            se_px,
+            sector_across_deg: sectors
+                .iter()
+                .map(|(sum, s)| if *s > 0.0 { sum / s } else { f64::NAN })
+                .collect(),
+            bins: means.iter().flatten().count(),
+            side_bins,
+        }
+    }
+}

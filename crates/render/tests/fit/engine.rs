@@ -11,21 +11,33 @@
 //! 3840² is its degrees times `fit::PX_PER_DEG` (19.0 across, 30.0
 //! along), and a strip pixel of Tier 1 is 1/3.81°.
 
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
-use glam::{DVec2, DVec3};
+use glam::{DQuat, DVec2, DVec3};
 use spherecut_render::reference::LensPair;
-use spherecut_render::seam::fit;
-use spherecut_render::seam::predict::{SceneDepth, predict, shows};
+use spherecut_render::seam::fit::{
+    self, Answer, Candidates, Depths, FitError, FitInput, FitOptions, FitReport, Footage, Horizon,
+    Kind, Knobs, Level, Measured, Param, ParamId, Question, QuestionId, Reading, Turn, Upright,
+    UprightRow,
+};
+use spherecut_render::seam::predict::{SceneDepth, predict, shows, shows_at};
+use spherecut_render::seam::shifts::Method;
 use spherecut_render::seam::{BinShift, StripSpec, bin_shifts, strips_of};
-use spherecut_sphere::rig::{Rig, RigLens};
+use spherecut_sphere::rig::{
+    Angle, EulerConv, Extrinsics, Geometry, QuarterTurn, Rig, RigError, RigLens, Status,
+    TranslationConv, TurnAxis,
+};
 use spherecut_synth::Pattern;
-use spherecut_synth::lens::{Planted, TruthBinding, compose, x5_like_planted, x5_like_v6};
+use spherecut_synth::lens::{
+    CalibTruth, Planted, TruthBinding, compose, x5_like_planted, x5_like_v6,
+};
 use spherecut_synth::rung::{FRONT_TRACK, LensFrame, SIDES, far, pair_through};
-use spherecut_testkit::control::{Comparison, at_most, must_fail};
+use spherecut_testkit::control::{Comparison, at_least, at_most, must_fail};
 
 use super::common::predict::predict_bins;
+use super::common::rig::{calibration, geometry};
 use super::common::rung1::{NEAR_M, rig_as, turned, with_lens, x5};
 use super::timed;
 
@@ -196,70 +208,98 @@ fn predict_matches_the_tests_prediction() {
 /// a pair measures under a rig R0, less the field `predict` gives for a
 /// candidate R0 + δ against R0 (0.2° of rotation, 0.3 % of scale and a
 /// pixel of centre), are the bins a fresh `strips_of` measures under
-/// R0 + δ, within 0.05 strip px on the bins with information.
+/// R0 + δ, within 0.05 strip px on the bins with information. A tenth
+/// of that step, which moves no bin further than the fit lets a step
+/// move before it unwraps again (`fine::REUNWRAP_DEG`), is within 0.01
+/// strip px: 0.05 px at 3840², σ's floor.
 ///
 /// Control: the bins under R0 as they are, against the fresh unwrap.
 #[test]
 fn stepping_on_predicted_fields_matches_a_fresh_unwrap() {
     let _time = timed("stepping_on_predicted_fields_matches_a_fresh_unwrap");
     const WITHIN_PX: f64 = 0.05;
+    const SAFE_WITHIN_PX: f64 = 0.01;
     let scene = lines();
     let pair = scene.pair();
     let r0 = &scene.rig;
-    let moved = candidate_moved(r0);
     let measure = |rig: &Rig| bin_shifts(&strips_of(&pair, rig, &SPEC).unwrap(), &SPEC);
     let began = Instant::now();
     let under_r0 = measure(r0);
     let unwrap_s = began.elapsed().as_secs_f64();
-    let fresh = measure(&moved);
-    let began = Instant::now();
-    let field = predict(r0, &SPEC, |b, px| {
-        shows(&moved, &SceneDepth::Far, r0.lenses[b].track, px)
-    });
-    let predict_s = began.elapsed().as_secs_f64();
     let [sx, sy] = strip_px_per_deg();
-    // The worst difference over the bins both unwraps inform.
-    let apart = |stepped: &dyn Fn(usize) -> [f64; 2]| {
-        let mut worst = 0.0_f64;
-        let mut informed = 0;
+    // The worst difference from a fresh unwrap under the rig a share of
+    // the step away, over the bins both unwraps inform: of the bins
+    // under R0 less the predicted field, and of those bins as they are.
+    // With them, the largest shift the field holds, in degrees.
+    let stepped = |share: f64| {
+        let moved = candidate_moved(r0, share);
+        let fresh = measure(&moved);
+        let field = predict(r0, &SPEC, |b, px| {
+            shows(&moved, &SceneDepth::Far, r0.lenses[b].track, px)
+        });
+        let (mut worst, mut unchanged, mut largest, mut informed) = (0.0_f64, 0.0_f64, 0.0_f64, 0);
         for (k, (a, b)) in under_r0.iter().zip(&fresh).enumerate() {
             if a.informed() && b.informed() && field[k].valid {
-                let [across, along] = stepped(k);
-                worst = worst.max(((across - b.across_deg) * sy).hypot((along - b.along_deg) * sx));
+                let apart = |across: f64, along: f64| {
+                    ((across - b.across_deg) * sy).hypot((along - b.along_deg) * sx)
+                };
+                worst = worst.max(apart(
+                    a.across_deg - field[k].across_deg,
+                    a.along_deg - field[k].along_deg,
+                ));
+                unchanged = unchanged.max(apart(a.across_deg, a.along_deg));
+                largest = largest.max(field[k].across_deg.abs().max(field[k].along_deg.abs()));
                 informed += 1;
             }
         }
-        (worst, informed)
+        (worst, unchanged, largest, informed)
     };
-    let (stepped, informed) = apart(&|k| {
-        [
-            under_r0[k].across_deg - field[k].across_deg,
-            under_r0[k].along_deg - field[k].along_deg,
-        ]
+    let began = Instant::now();
+    let field = predict(r0, &SPEC, |b, px| {
+        shows(r0, &SceneDepth::Far, r0.lenses[b].track, px)
     });
+    let predict_s = began.elapsed().as_secs_f64();
+    assert!(
+        field
+            .iter()
+            .all(|b| b.valid && b.across_deg.hypot(b.along_deg) < 1e-9)
+    );
+
+    let (whole, unchanged, largest, informed) = stepped(1.0);
     assert!(informed >= 60, "{informed} bins with information");
-    let held = at_most(stepped, WITHIN_PX);
+    let held = at_most(whole, WITHIN_PX);
     assert!(held.passes() == Some(true), "{held}");
     // Control: the field left out.
-    let (unchanged, _) = apart(&|k| [under_r0[k].across_deg, under_r0[k].along_deg]);
     let off = must_fail(
         "the bins under R0 taken for those under R0 + δ",
         at_most(unchanged, WITHIN_PX),
     );
     assert!(off > 0.5, "{off}");
+    // A step inside the fit's own radius.
+    let (safe, _, safe_largest, _) = stepped(0.1);
+    assert!(safe_largest <= fit::fine::REUNWRAP_DEG, "{safe_largest}");
+    assert!(
+        fit::fine::REUNWRAP_DEG < 1.5 * safe_largest,
+        "{safe_largest}"
+    );
+    let safe_held = at_most(safe, SAFE_WITHIN_PX);
+    assert!(safe_held.passes() == Some(true), "{safe_held}");
     eprintln!(
-        "stepping against a fresh unwrap: {stepped:.4} strip px at the worst over {informed} \
-         bins ({:.3} px at 3840² across); unchanged {off:.3} px; an unwrap with its bins \
-         {:.1} ms, a predict {:.1} ms",
-        stepped / sy * 19.0,
+        "stepping against a fresh unwrap: {whole:.4} strip px at the worst over {informed} \
+         bins ({:.3} px at 3840² across) for a field of up to {largest:.3}°, and {safe:.4} \
+         ({:.3} px) for one of up to {safe_largest:.3}°; unchanged {off:.3} px; an unwrap \
+         with its bins {:.1} ms, a predict {:.1} ms",
+        whole / sy * 19.0,
+        safe / sy * 19.0,
         unwrap_s * 1e3,
         predict_s * 1e3
     );
 }
 
-/// `rig` as a candidate a step away: block 1 turned 0.2°, both focals
-/// 0.3 % longer and block 1's centre a pixel off.
-fn candidate_moved(rig: &Rig) -> Rig {
+/// `rig` as a candidate `share` of a step away: block 1 turned 0.2°,
+/// both focals 0.3 % longer and block 1's centre a pixel off, each times
+/// `share`.
+fn candidate_moved(rig: &Rig, share: f64) -> Rig {
     use spherecut_sphere::fisheye::LensModel;
     let scaled = |lens: &RigLens, scale: f64, shift: DVec2| {
         let LensModel::Mei(mut mei) = lens.model else {
@@ -278,11 +318,12 @@ fn candidate_moved(rig: &Rig) -> Rig {
             lens.side,
         )
     };
-    let turned = lens_1_turned(rig, DVec3::new(0.5, -0.4, 0.75), 0.2);
+    let turned = lens_1_turned(rig, DVec3::new(0.5, -0.4, 0.75), 0.2 * share);
+    let scale = 1.0 + 0.003 * share;
     Rig {
         lenses: [
-            scaled(&turned.lenses[0], 1.003, DVec2::ZERO),
-            scaled(&turned.lenses[1], 1.003, DVec2::new(0.8, -0.6)),
+            scaled(&turned.lenses[0], scale, DVec2::ZERO),
+            scaled(&turned.lenses[1], scale, DVec2::new(0.8, -0.6) * share),
         ],
         ..turned
     }
@@ -364,6 +405,277 @@ fn lens_0s_own_strip_finds_the_frames_at_rest() {
     );
 }
 
+/// The bins of the `SeamLines` pair under its own rig, with what the
+/// fit reads of their patches: the information, the NCC and the gains
+/// that planted bins take.
+fn template() -> &'static [Measured] {
+    static BINS: OnceLock<Vec<Measured>> = OnceLock::new();
+    BINS.get_or_init(|| {
+        let scene = lines();
+        let strips = strips_of(&scene.pair(), &scene.rig, &SPEC).unwrap();
+        fit::measured(&strips, &SPEC, &Method::PLAN)
+    })
+}
+
+/// The scene a planted clip shows: the q, in m⁻¹, along a direction of
+/// the truth's rig.
+type SceneQ = Box<dyn Fn(DVec3) -> f64 + Sync>;
+
+/// What a test does to frame k's planted bins.
+type Spoil = Box<dyn Fn(usize, &mut [Measured]) + Sync>;
+
+/// A clip planted as predicted bins: what a camera whose rig is `truth`
+/// would measure of a scene at `q_of`, under whatever rig the fit asks
+/// for, with seeded noise. A bin's information, NCC, gains and patch
+/// are the rendered pair's own ([`template`]), and its noise is
+/// `noise_deg` where its information is the pair's median, more where
+/// it has less. `spoil` changes frame k's bins after that.
+struct Clip {
+    truth: Rig,
+    q_of: SceneQ,
+    frames: usize,
+    noise_deg: f64,
+    seed: u64,
+    /// The shift, across and along in degrees, that a bin whose true
+    /// shift lies past the search measures in its place, valid and at a
+    /// high NCC: a match a period of the texture away. `None` leaves
+    /// such a bin invalid.
+    alias_deg: Option<[f64; 2]>,
+    spoil: Spoil,
+    /// Each rig's field, predicted once: the scene stands still.
+    fields: Mutex<Vec<(Rig, Vec<BinShift>)>>,
+    predicts: AtomicU64,
+}
+
+impl Clip {
+    /// `frames` frames of a scene infinitely far, noise at σ's floor a
+    /// frame's bin (0.0026°, 0.05 px at 3840² across).
+    fn of(truth: Rig, frames: usize) -> Clip {
+        Clip {
+            truth,
+            q_of: Box::new(|_| 0.0),
+            frames,
+            noise_deg: 0.05 / 19.0,
+            seed: 14,
+            alias_deg: None,
+            spoil: Box::new(|_, _| {}),
+            fields: Mutex::new(Vec::new()),
+            predicts: AtomicU64::new(0),
+        }
+    }
+
+    fn predicts(&self) -> u64 {
+        self.predicts.load(Ordering::Relaxed)
+    }
+
+    fn field(&self, rig: &Rig) -> Vec<BinShift> {
+        let mut fields = self.fields.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, field)) = fields.iter().find(|(known, _)| known == rig) {
+            return field.clone();
+        }
+        let field = predict(rig, &SPEC, |b, px| {
+            shows_at(&self.truth, rig.lenses[b].track, px, &self.q_of)
+        });
+        self.predicts.fetch_add(1, Ordering::Relaxed);
+        fields.push((*rig, field.clone()));
+        field
+    }
+
+    fn bins(&self, k: usize, rig: &Rig) -> Vec<Measured> {
+        let template = template();
+        let typical = {
+            let mut across: Vec<f64> = template.iter().map(|m| m.bin.info[0][0]).collect();
+            across.sort_by(f64::total_cmp);
+            across[across.len() / 2]
+        };
+        let mut noise = Noise(self.seed.wrapping_mul(1_000_003).wrapping_add(k as u64));
+        let mut bins: Vec<Measured> = self
+            .field(rig)
+            .iter()
+            .zip(template)
+            .map(|(predicted, like)| {
+                // Drawn for every bin, so that a bin's noise is the
+                // same whatever rig it is measured under.
+                let drawn = [noise.normal(), noise.normal()];
+                let scale = |axis: usize| {
+                    let info = like.bin.info[axis][axis].max(1e-3 * typical);
+                    self.noise_deg * (typical / info).sqrt()
+                };
+                let shift = match self.alias_deg {
+                    Some(alias) if !predicted.valid => alias,
+                    _ => [predicted.across_deg, predicted.along_deg],
+                };
+                Measured {
+                    bin: BinShift {
+                        across_deg: shift[0] + drawn[0] * scale(0),
+                        along_deg: shift[1] + drawn[1] * scale(1),
+                        valid: shift[0].is_finite() && like.bin.valid,
+                        phi_deg: predicted.phi_deg,
+                        ..like.bin
+                    },
+                    ..*like
+                }
+            })
+            .collect();
+        (self.spoil)(k, &mut bins);
+        bins
+    }
+}
+
+impl Footage for Clip {
+    fn frames(&self) -> usize {
+        self.frames
+    }
+
+    fn index(&self, k: usize) -> u32 {
+        30 * k as u32
+    }
+
+    fn rest(
+        &self,
+        k: usize,
+        rig: &Rig,
+        _: &FitOptions,
+    ) -> Result<(Option<Turn>, Vec<Measured>), FitError> {
+        Ok((None, self.bins(k, rig)))
+    }
+
+    /// Every candidate stitches alike: stage G is `fit`'s on real
+    /// frames, in its own tests.
+    fn scores(&self, _: usize, plan: &fit::gross::Plan) -> Result<Vec<f64>, FitError> {
+        Ok(vec![0.9; plan.rigs.len()])
+    }
+
+    fn measure(
+        &self,
+        k: usize,
+        rigs: &[Rig],
+        _: &FitOptions,
+    ) -> Result<Vec<Vec<Measured>>, FitError> {
+        Ok(rigs.iter().map(|rig| self.bins(k, rig)).collect())
+    }
+
+    fn upright(
+        &self,
+        _: usize,
+        _: &dyn Fn(QuarterTurn) -> Result<Rig, RigError>,
+    ) -> Result<UprightRow, FitError> {
+        unreachable!("the tests give the quarter turn")
+    }
+
+    fn horizon(&self, _: usize, _: &Rig) -> Result<Horizon, FitError> {
+        unreachable!("the tests give the level")
+    }
+}
+
+/// The X5-like camera as a V6 calibration under rung 1's planted
+/// conventions: the pair's own.
+fn camera() -> (CalibTruth, Planted) {
+    (x5_like_v6(), x5_like_planted())
+}
+
+/// The camera's geometry as the pair was rendered: rung 1's planted
+/// conventions.
+fn own() -> Geometry {
+    let (cal, planted) = camera();
+    geometry(&planted, cal.generation())
+}
+
+/// What a fit of the camera reads, from a base geometry and its
+/// candidates: the frames are a [`Clip`]'s.
+fn input(base: Geometry, candidates: Vec<Geometry>) -> FitInput {
+    FitInput {
+        calibration: calibration(&camera().0),
+        base,
+        tune: far(),
+        front_track: FRONT_TRACK,
+        sides: SIDES,
+        candidates: Candidates::Given(candidates),
+        frames: Vec::new(),
+    }
+}
+
+/// The tests' options for a clip of `kind`: Tier 1's strips, the rig
+/// level and upright as it is built.
+fn options(kind: Kind) -> FitOptions {
+    FitOptions {
+        spec: SPEC,
+        level: Level::Given(DQuat::IDENTITY),
+        upright: Upright::Given(QuarterTurn::Zero),
+        ..FitOptions::new(kind)
+    }
+}
+
+/// The knobs of a test that asks nothing of the V6 readings.
+fn quick() -> Knobs {
+    Knobs {
+        readings: false,
+        ..Knobs::default()
+    }
+}
+
+/// A report's parameter.
+fn param(report: &FitReport, id: ParamId) -> Param {
+    let fine = report.fine.as_ref().unwrap();
+    *fine.params.iter().find(|p| p.id == id).unwrap()
+}
+
+/// How many of its σ a fitted parameter lies from `planted`.
+fn sigmas_off(report: &FitReport, id: ParamId, planted: f64) -> f64 {
+    let found = param(report, id);
+    (found.value - planted).abs() / found.sigma
+}
+
+/// One line of what a fit cost: its own predicts and time, and the
+/// clip's.
+fn cost(report: &FitReport, clip: &Clip) -> String {
+    let cost = &report.cost;
+    format!(
+        "{} predicts in {:.0} ms and {} bins' fields of the clip's in {:.0} ms, {:.0} ms in all",
+        cost.predicts,
+        cost.predict_s * 1e3,
+        cost.unwraps,
+        cost.unwrap_s * 1e3,
+        cost.wall_s * 1e3
+    ) + &format!(" ({} planted fields)", clip.predicts())
+}
+
+/// The camera's rig with block 1 turned by `turn_deg` about the rig's
+/// axes, both focals times `scale` and block 1's centre `centre_px`
+/// canvas pixels off: a truth a step from the calibration's own.
+fn off_calibration(rig: &Rig, turn_deg: DVec3, scale: f64, centre_px: DVec2) -> Rig {
+    use spherecut_sphere::fisheye::LensModel;
+    let cal = calibration(&camera().0);
+    let slot_per_canvas = f64::from(SIDES[0]) / f64::from(cal.src);
+    let turned = if turn_deg == DVec3::ZERO {
+        *rig
+    } else {
+        lens_1_turned(rig, turn_deg, turn_deg.length())
+    };
+    let lens = |b: usize, shift: DVec2| {
+        let lens = &turned.lenses[b];
+        let LensModel::Mei(mut mei) = lens.model else {
+            panic!("a Mei lens");
+        };
+        mei.fx *= scale;
+        mei.fy *= scale;
+        mei.cx += shift.x * slot_per_canvas;
+        mei.cy += shift.y * slot_per_canvas;
+        RigLens::new(
+            lens.track,
+            LensModel::Mei(mei),
+            lens.lens_from_rig,
+            lens.centre_m,
+            lens.theta_max,
+            lens.side,
+        )
+    };
+    Rig {
+        lenses: [lens(0, DVec2::ZERO), lens(1, centre_px)],
+        ..turned
+    }
+}
+
 /// `fit::candidates` keeps the candidates that put block 0's lens
 /// within 5° of −Z, the same under either binding and front track:
 /// 2304 of the 4608 at Pat's angles.
@@ -382,90 +694,935 @@ fn stage_g_ranks_the_planted_class_first() {
     todo!()
 }
 
+/// A geometry's rig on the camera's calibration, as a fit builds it.
+fn rig_of(geo: &Geometry) -> Rig {
+    Rig::build(&calibration(&camera().0), geo, &far(), FRONT_TRACK, SIDES).unwrap()
+}
+
+/// The rotation that takes a rig's lens 0 frame to its lens 1 frame, by
+/// block.
+fn relative(rig: &Rig) -> DQuat {
+    rig.lenses[1].lens_from_rig * rig.lenses[0].lens_from_rig.inverse()
+}
+
+/// How far two rotations lie apart, in degrees.
+fn apart_deg(a: DQuat, b: DQuat) -> f64 {
+    a.angle_between(b).to_degrees()
+}
+
+/// The camera read with its roll applied first, and its twin: the same
+/// with the roll offset a half turn on, which turns both lenses about
+/// the rig's Z and leaves the seam as it was (6.2).
+fn twins() -> [Geometry; 2] {
+    let conv = EulerConv {
+        order: [Angle::Roll, Angle::Yaw, Angle::Pitch],
+        ..EulerConv::PLACEHOLDER
+    };
+    [conv.roll_offset, QuarterTurn::Plus90].map(|roll_offset| Geometry {
+        extrinsics: Extrinsics::Stored(EulerConv {
+            roll_offset,
+            ..conv
+        }),
+        ..own()
+    })
+}
+
+/// A candidate no convention gives: `geo` with lens 1 rolled `roll_deg`
+/// about its own axis, as measured extrinsics.
+fn rolled(geo: &Geometry, roll_deg: f64) -> Geometry {
+    let rig = rig_of(geo);
+    let [lens_0, lens_1] = &rig.lenses;
+    Geometry {
+        extrinsics: Extrinsics::Fitted {
+            relative: DQuat::from_rotation_z(roll_deg.to_radians()) * relative(&rig),
+            translation_m: lens_0.lens_from_rig * (lens_1.centre_m - lens_0.centre_m),
+        },
+        ..geo.clone()
+    }
+}
+
+/// A report's sectors' median q, in m⁻¹.
+fn median_q(report: &FitReport) -> f64 {
+    let SceneDepth::Sectors(q) = &report.fine.as_ref().unwrap().depth else {
+        panic!("a q for each sector");
+    };
+    fit::judge::median_q(q)
+}
+
+/// A report's question.
+fn asked(report: &FitReport, id: QuestionId) -> Question {
+    report.question(id).unwrap().clone()
+}
+
 /// Stage F gives back a planted relative rotation, scale and relative
-/// centre, each within its σ.
+/// centre, each within 3 of its σ, and no σ is under its floor: a truth
+/// with block 1 turned about all three axes, the focals 0.2 % longer
+/// and block 1's centre off by most of a canvas pixel, on a take in the
+/// open with nothing near and the ground left out of the scene and the
+/// model. The same holds with a tenth of the bins a degree off in every
+/// frame, as bins locked a period of their texture away are.
+///
+/// Control: those bins under the plain square, with no Huber loss.
 #[test]
-#[ignore = "M3.6 unit (a)"]
 fn stage_f_recovers_rotation_scale_and_centre() {
     let _time = timed("stage_f_recovers_rotation_scale_and_centre");
-    todo!()
+    const TURN_DEG: DVec3 = DVec3::new(0.08, -0.06, 0.1);
+    const SCALE: f64 = 1.002;
+    const CENTRE_PX: DVec2 = DVec2::new(0.9, -0.6);
+    let input = input(own(), vec![own()]);
+    let truth = off_calibration(&lines().rig, TURN_DEG, SCALE, CENTRE_PX);
+    let opts = FitOptions {
+        ground: false,
+        ..options(Kind::Open)
+    };
+    let planted_at = [
+        (ParamId::RotationX, TURN_DEG.x),
+        (ParamId::RotationY, TURN_DEG.y),
+        (ParamId::RotationZ, TURN_DEG.z),
+        (ParamId::Scale, SCALE),
+        (ParamId::CentreX, CENTRE_PX.x),
+        (ParamId::CentreY, CENTRE_PX.y),
+    ];
+    // The most of its σ any parameter lies from what was planted.
+    let worst = |report: &FitReport| {
+        planted_at
+            .iter()
+            .map(|(id, planted)| sigmas_off(report, *id, *planted))
+            .fold(0.0, f64::max)
+    };
+
+    let clip = Clip::of(truth, 5);
+    let report = fit::fit_on(&input, &clip, &opts, &quick()).unwrap();
+    let held = at_most(worst(&report), 3.0);
+    assert!(held.passes() == Some(true), "{held}: {:?}", report.fine);
+    // σ's floor: 0.05 px at 3840², 0.0026° of tilt and 0.0017° of roll.
+    for (id, floor) in [
+        (ParamId::RotationX, 0.05 / 19.0),
+        (ParamId::RotationY, 0.05 / 19.0),
+        (ParamId::RotationZ, 0.05 / 30.0),
+    ] {
+        let found = param(&report, id);
+        assert!(found.sigma >= 0.999 * floor, "{found:?}");
+        assert!(
+            found.sigma >= found.se && found.sigma >= found.spread,
+            "{found:?}"
+        );
+    }
+    let refinement = report.refinement.unwrap();
+    assert!((refinement.scale - param(&report, ParamId::Scale).value).abs() < 1e-12);
+    // The fit moved past a step's reach of its first strips and
+    // unwrapped again: twice the frames at rest, and each frame's own.
+    assert_eq!(report.cost.unwraps, 15, "{:?}", report.cost);
+
+    // A tenth of the bins a degree off across the seam, in every frame.
+    let aliased = Clip {
+        spoil: Box::new(|_, bins| {
+            for m in bins.iter_mut().skip(3).step_by(10) {
+                m.bin.across_deg += 1.0;
+            }
+        }),
+        ..Clip::of(truth, 5)
+    };
+    let with_huber = fit::fit_on(&input, &aliased, &opts, &quick()).unwrap();
+    let held_aliased = at_most(worst(&with_huber), 3.0);
+    assert!(
+        held_aliased.passes() == Some(true),
+        "{held_aliased}: {:?}",
+        with_huber.fine
+    );
+    // Control: the same bins under the plain square.
+    let plain = FitOptions {
+        test: fit::FitTest {
+            no_huber: true,
+            ..fit::FitTest::default()
+        },
+        ..opts
+    };
+    let without = fit::fit_on(&input, &aliased, &plain, &quick()).unwrap();
+    let off = must_fail(
+        "the aliased bins fitted with no Huber loss",
+        at_most(worst(&without), 3.0),
+    );
+    eprintln!(
+        "stage F on planted bins: the worst parameter {held} σ off, {held_aliased} with a tenth \
+         of the bins aliased and {off:.1} σ with no Huber loss; σ of the tilts {:.4}° and \
+         {:.4}°, of the roll {:.4}°, of the scale {:.2e}, of the centre {:.3} px; {}",
+        param(&report, ParamId::RotationX).sigma,
+        param(&report, ParamId::RotationY).sigma,
+        param(&report, ParamId::RotationZ).sigma,
+        param(&report, ParamId::Scale).sigma,
+        param(&report, ParamId::CentreX).sigma,
+        cost(&report, &clip)
+    );
 }
 
 /// Bins at an alias past the search, and bins of another scene (valid,
 /// with information, at an NCC near 0), don't move the fit: the
 /// prediction's own validity, the NCC gate and the Huber loss hold them
 /// out (D65).
+///
+/// The truth's lens 1 is tilted 3.2° from the candidate's, so the bins
+/// about the tilt's two ends hold shifts past the 3° search under the
+/// candidate's rig, and measure 0.2° there at a high NCC, a period of
+/// the texture away. And one frame of six shows another scene in lens
+/// 1: 59 of its bins valid, with the pair's information, at an NCC
+/// near 0 and shifts anywhere in the search. Stage F still gives the
+/// planted rotation, scale and centre within 3σ, and the tilt's
+/// standard error stays under σ's floor.
+///
+/// Control: every bin weighed by its information alone, with the gate
+/// off. The Huber loss alone then still holds the values, within 3σ
+/// and the tilt within the floor of where it was; what fails is the
+/// standard error, which the other scene's bins carry past the floor.
 #[test]
-#[ignore = "M3.6 unit (a)"]
 fn bins_at_an_alias_or_of_another_scene_dont_move_the_fit() {
     let _time = timed("bins_at_an_alias_or_of_another_scene_dont_move_the_fit");
-    todo!()
+    const TURN_DEG: DVec3 = DVec3::new(3.2, 0.05, -0.04);
+    const CENTRE_PX: DVec2 = DVec2::new(0.5, -0.3);
+    const OTHER_SCENE: usize = 5;
+    // σ's floor for a tilt: 0.05 px at 3840².
+    const FLOOR_DEG: f64 = 0.05 / 19.0;
+    let input = input(own(), vec![own()]);
+    let truth = off_calibration(&lines().rig, TURN_DEG, 1.001, CENTRE_PX);
+    let opts = FitOptions {
+        ground: false,
+        ..options(Kind::Open)
+    };
+    let clip = Clip {
+        alias_deg: Some([0.2, 0.0]),
+        spoil: Box::new(|k, bins| {
+            if k == OTHER_SCENE {
+                let mut noise = Noise(59);
+                for m in bins.iter_mut().take(59) {
+                    m.bin.across_deg = 6.0 * noise.uniform() - 3.0;
+                    m.bin.along_deg = 6.0 * noise.uniform() - 3.0;
+                    m.bin.ncc = 0.1 * noise.uniform() - 0.03;
+                    m.bin.valid = true;
+                }
+            }
+        }),
+        ..Clip::of(truth, 6)
+    };
+    // Under the candidate's own rig the alias is there to be read.
+    let first = clip.bins(0, &lines().rig);
+    let aliased = first
+        .iter()
+        .filter(|m| m.bin.valid && (m.bin.across_deg - 0.2).abs() < 0.05)
+        .count();
+    assert!((8..24).contains(&aliased), "{aliased} bins at the alias");
+    let worst = |report: &FitReport| {
+        [
+            (ParamId::RotationX, TURN_DEG.x),
+            (ParamId::RotationY, TURN_DEG.y),
+            (ParamId::RotationZ, TURN_DEG.z),
+            (ParamId::Scale, 1.001),
+            (ParamId::CentreX, CENTRE_PX.x),
+            (ParamId::CentreY, CENTRE_PX.y),
+        ]
+        .iter()
+        .map(|(id, planted)| sigmas_off(report, *id, *planted))
+        .fold(0.0, f64::max)
+    };
+    let report = fit::fit_on(&input, &clip, &opts, &quick()).unwrap();
+    let held = at_most(worst(&report), 3.0);
+    assert!(held.passes() == Some(true), "{held}: {:?}", report.fine);
+    // Nor do they move its σ: the tilt's standard error stays under the
+    // floor.
+    let tilt = |report: &FitReport| param(report, ParamId::RotationX);
+    let se = at_most(tilt(&report).se, FLOOR_DEG);
+    assert!(se.passes() == Some(true), "{se}");
+    // No candidate predicts a lens 3.2° off: the outcome is the fit's.
+    let judge = report.judge.as_ref().unwrap();
+    assert_eq!(judge.class, None);
+
+    // Control: the other scene's bins weighed as the rest.
+    let flat = FitOptions {
+        ncc_gate: None,
+        test: fit::FitTest {
+            flat_weights: true,
+            ..fit::FitTest::default()
+        },
+        ..opts
+    };
+    let ungated = fit::fit_on(&input, &clip, &flat, &quick()).unwrap();
+    // The Huber loss alone holds the values; what the gate holds is σ.
+    let values = at_most(worst(&ungated), 3.0);
+    assert!(values.passes() == Some(true), "{values}");
+    let moved = (tilt(&ungated).value - tilt(&report).value).abs();
+    assert!(moved < FLOOR_DEG, "{moved}");
+    let off = must_fail(
+        "another scene's bins weighed by their information alone, the gate off",
+        at_most(tilt(&ungated).se, FLOOR_DEG),
+    );
+    eprintln!(
+        "aliases and another scene: {aliased} bins at the alias under the candidate's rig and \
+         59 of another scene in one frame of 6 leave the worst parameter {held} σ off and the \
+         tilt's standard error {se}°; ungated and weighed flat the tilt moves {moved:.5}° and \
+         its standard error is {off:.4}°; {}",
+        cost(&report, &clip)
+    );
 }
 
 /// With the ground modelled, a plane under the tripod leaves the terms
-/// alone; with the model off (`FitOptions::ground`), b1 carries the
-/// ground's bias.
+/// alone: a scene infinitely far over a ground 1.5 m below a level rig
+/// leaves the tilt about X, the signature's b1, within 3σ of none, and
+/// the height freed as a check comes back within 10 % of the tripod's.
+/// 8.6's Q4 holds on it: the scale is C's and its correlation with the
+/// tilts is small.
+///
+/// Control: the ground left out of the model (`FitOptions::ground`),
+/// where the tilt carries its bias, about 0.6°.
 #[test]
-#[ignore = "M3.6 unit (a)"]
 fn the_ground_model_takes_the_grounds_bias() {
     let _time = timed("the_ground_model_takes_the_grounds_bias");
-    todo!()
+    const HEIGHT_M: f64 = 1.5;
+    let input = input(own(), vec![own()]);
+    let ground = SceneDepth::Ground {
+        h_m: HEIGHT_M,
+        down: DVec3::NEG_Y,
+    };
+    let clip = Clip {
+        q_of: Box::new(move |d| ground.q(d)),
+        ..Clip::of(lines().rig, 5)
+    };
+    let opts = FitOptions {
+        tripod_height_m: Some(HEIGHT_M),
+        ..options(Kind::Open)
+    };
+    let report = fit::fit_on(&input, &clip, &opts, &quick()).unwrap();
+    let b1 = at_most(sigmas_off(&report, ParamId::RotationX, 0.0), 3.0);
+    assert!(b1.passes() == Some(true), "{b1}: {:?}", report.fine);
+    let height = param(&report, ParamId::Height);
+    assert!((height.value / HEIGHT_M - 1.0).abs() <= 0.1, "{height:?}");
+    let fine = report.fine.as_ref().unwrap();
+    assert!(matches!(fine.depth, SceneDepth::Ground { h_m, .. } if h_m == HEIGHT_M));
+    // 6 parameters with the height held, and the height as the 7th.
+    assert_eq!(fine.params.len(), 7);
+    assert_eq!(fine.covariance.len(), 36);
+    assert!(fine.undetermined.is_empty(), "{:?}", fine.undetermined);
+    for id in [QuestionId::Q4, QuestionId::Usable, QuestionId::Floor] {
+        assert!(asked(&report, id).settled, "{id:?}");
+    }
+
+    // Control: the same clip with the ground left out of the model.
+    let unmodelled = FitOptions {
+        ground: false,
+        ..opts
+    };
+    let without = fit::fit_on(&input, &clip, &unmodelled, &quick()).unwrap();
+    let off = must_fail(
+        "the ground left out of the model",
+        at_most(sigmas_off(&without, ParamId::RotationX, 0.0), 3.0),
+    );
+    let carried = param(&without, ParamId::RotationX).value;
+    assert!((0.3..0.9).contains(&carried.abs()), "{carried}");
+    // No height was checked there, so Q4 stays open.
+    assert!(!asked(&without, QuestionId::Q4).settled);
+    eprintln!(
+        "the ground model: the tilt {:.4}° ± {:.4}° ({b1} σ) and the height {:.3} m ± {:.3} m \
+         with the ground modelled, the tilt {carried:.3}° ({off:.0} σ) with it left out, where \
+         Q4 is open; {}",
+        param(&report, ParamId::RotationX).value,
+        param(&report, ParamId::RotationX).sigma,
+        height.value,
+        height.sigma,
+        cost(&report, &clip)
+    );
 }
 
 /// Where q is free in each sector, both tilts are reported undetermined
-/// whatever σ says, and a fitted outcome keeps the best class's tilt.
+/// whatever σ says, and a fitted outcome keeps the best class's tilt: a
+/// scene 1.5 m off all round, a truth whose lens 1 is tilted 0.1° and
+/// rolled 0.3° from the candidate's, on a clip beside a wall. The 20
+/// sectors off the nadir take a q whose median is within 10 % of 1/1.5,
+/// the roll comes back within 3σ, and the outcome, which no candidate
+/// predicts, is the candidate's rotation with the roll alone.
+///
+/// Control: q held at 0, on a take in the open of the same truth far
+/// off, where the tilts are determined and come back within 3σ.
 #[test]
-#[ignore = "M3.6 unit (a)"]
 fn sector_q_leaves_both_tilts_undetermined() {
     let _time = timed("sector_q_leaves_both_tilts_undetermined");
-    todo!()
+    const TURN_DEG: DVec3 = DVec3::new(0.1, 0.0, 0.3);
+    const TILTS: [[f64; 3]; 2] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    let input = input(own(), vec![own()]);
+    let rig = &lines().rig;
+    let truth = off_calibration(rig, TURN_DEG, 1.0, DVec2::ZERO);
+    let clip = Clip {
+        q_of: Box::new(|_| 1.0 / NEAR_M),
+        ..Clip::of(truth, 5)
+    };
+    let report = fit::fit_on(&input, &clip, &options(Kind::Wall), &quick()).unwrap();
+    let fine = report.fine.as_ref().unwrap();
+    let both = |report: &FitReport| report.fine.as_ref().unwrap().undetermined == TILTS;
+    assert!(both(&report), "{:?}", fine.undetermined);
+    let SceneDepth::Sectors(q) = &fine.depth else {
+        panic!("a q for each sector");
+    };
+    assert_eq!(q.iter().filter(|q| q.is_finite()).count(), 20, "{q:?}");
+    let median = median_q(&report);
+    assert!((median * NEAR_M - 1.0).abs() <= 0.1, "{median}");
+    // The scale is held and the centres free: a 5 × 5 solve.
+    assert_eq!(fine.params.len(), 5);
+    let roll = at_most(sigmas_off(&report, ParamId::RotationZ, TURN_DEG.z), 3.0);
+    assert!(roll.passes() == Some(true), "{roll}");
+    // The outcome is the fit's own, and keeps the candidate's tilt.
+    let judge = report.judge.as_ref().unwrap();
+    assert_eq!(judge.class, None);
+    let Extrinsics::Fitted {
+        relative: found, ..
+    } = judge.extrinsics
+    else {
+        panic!("{:?}", judge.extrinsics);
+    };
+    let turned = apart_deg(found, relative(rig));
+    assert!((turned - TURN_DEG.z).abs() < 0.008, "{turned}");
+    assert!(apart_deg(relative(&truth), relative(rig)) > TURN_DEG.z + 0.015);
+    assert_eq!(fit::judge::outcome(&report).unwrap().status, Status::Fitted);
+
+    // Control: the same truth far off, in the open, with q held at 0.
+    let far_clip = Clip::of(truth, 5);
+    let open = FitOptions {
+        ground: false,
+        ..options(Kind::Open)
+    };
+    let held = fit::fit_on(&input, &far_clip, &open, &quick()).unwrap();
+    must_fail("both tilts undetermined with q held at 0", both(&held));
+    let tilt = at_most(sigmas_off(&held, ParamId::RotationX, TURN_DEG.x), 3.0);
+    assert!(tilt.passes() == Some(true), "{tilt}");
+    eprintln!(
+        "sector q: the median q {median:.3} m⁻¹ (1/1.5 = 0.667), the tilt fitted at {:.3}° of \
+         the planted {}° and reported undetermined, the roll {roll} σ off, the outcome {turned:.4}° \
+         from the candidate's; with q held at 0 the tilt is {tilt} σ off; {}",
+        param(&report, ParamId::RotationX).value,
+        TURN_DEG.x,
+        cost(&report, &clip)
+    );
 }
 
 /// σ is the larger of the spread over the sets and stage F's standard
-/// error, and never under 0.05 px at 3840².
+/// error, and never under 0.05 px at 3840²: bins with no noise give the
+/// floor, 0.0026° for a tilt and 0.0017° for the roll; and frames whose
+/// sets are rolled apart, 0.02° from one set to the next, give the
+/// roll's σ as their spread, 0.032°.
+///
+/// Control: σ taken from the information alone, the standard error,
+/// covering that spread.
 #[test]
-#[ignore = "M3.6 unit (a)"]
 fn sigma_is_the_larger_and_never_under_the_floor() {
     let _time = timed("sigma_is_the_larger_and_never_under_the_floor");
-    todo!()
+    const STEP_DEG: f64 = 0.02;
+    let input = input(own(), vec![own()]);
+    let rig = lines().rig;
+    let opts = FitOptions {
+        ground: false,
+        ..options(Kind::Open)
+    };
+    let clean = Clip {
+        noise_deg: 0.0,
+        ..Clip::of(rig, 5)
+    };
+    let report = fit::fit_on(&input, &clean, &opts, &quick()).unwrap();
+    for (id, floor) in [
+        (ParamId::RotationX, 0.05 / 19.0),
+        (ParamId::RotationY, 0.05 / 19.0),
+        (ParamId::RotationZ, 0.05 / 30.0),
+    ] {
+        let found = param(&report, id);
+        assert!((found.sigma / floor - 1.0).abs() < 2e-3, "{found:?}");
+        // Nothing, or not a number where one set is all there is.
+        let nothing = |x: f64| x.is_nan() || x <= 1e-6;
+        assert!(nothing(found.se) && nothing(found.spread), "{found:?}");
+    }
+    // The rule's σ has the same floor, in px.
+    assert_eq!(asked(&report, QuestionId::Q6).sigma_px, 0.05);
+
+    // Two frames a set, each set rolled a step on from the last.
+    let apart = Clip {
+        spoil: Box::new(|k, bins| {
+            for m in bins.iter_mut() {
+                m.bin.along_deg += STEP_DEG * ((k % 5) as f64 - 2.0);
+            }
+        }),
+        ..Clip::of(rig, 10)
+    };
+    let spread_out = fit::fit_on(&input, &apart, &opts, &quick()).unwrap();
+    let roll = param(&spread_out, ParamId::RotationZ);
+    // The sample deviation of −2, −1, 0, 1 and 2 steps.
+    let planted = STEP_DEG * 2.5_f64.sqrt();
+    assert!((roll.spread / planted - 1.0).abs() < 0.1, "{roll:?}");
+    assert_eq!(roll.sigma, roll.spread);
+    // Control: the standard error alone.
+    let off = must_fail(
+        "σ taken from the information alone",
+        at_least(roll.se, roll.spread),
+    );
+    eprintln!(
+        "σ: the floor {:.5}° for a tilt and {:.5}° for the roll on bins with no noise; sets \
+         rolled {STEP_DEG}° apart give the roll a spread of {:.4}° (planted {planted:.4}°) and \
+         a standard error of {off:.4}°; {}",
+        param(&report, ParamId::RotationX).sigma,
+        param(&report, ParamId::RotationZ).sigma,
+        roll.spread,
+        cost(&spread_out, &apart)
+    );
+}
+
+/// A fit of the camera read roll first, in the open and far off, whose
+/// candidates are that reading, its twin and a neighbour 0.3° off in
+/// roll, with every V6 reading tried: the report three tests read.
+fn judged() -> &'static FitReport {
+    static REPORT: OnceLock<FitReport> = OnceLock::new();
+    REPORT.get_or_init(|| {
+        let [planted, twin] = twins();
+        let neighbour = rolled(&planted, 0.3);
+        let input = input(planted.clone(), vec![planted.clone(), neighbour, twin]);
+        let opts = FitOptions {
+            ground: false,
+            ..options(Kind::Open)
+        };
+        let clip = Clip::of(rig_of(&planted), 5);
+        let report = fit::fit_on(&input, &clip, &opts, &Knobs::default()).unwrap();
+        eprintln!("the judged fit: {}", cost(&report, &clip));
+        report
+    })
 }
 
 /// Stage J puts twins in one class, and a rotation no candidate
-/// predicts comes out as `Extrinsics::Fitted`, never a settled class.
+/// predicts comes out as `Extrinsics::Fitted`, never a settled class:
+/// the planted reading and its twin, whose rigs differ by a half turn
+/// about Z, are one class of two members, the fit's class, and Q6
+/// settles on it against the neighbour 0.3° off in roll; with lens 1
+/// 0.5° from every prediction the fit names no class, its outcome is
+/// the measured rotation with `Status::Fitted`, and Q6 stays open.
+///
+/// Control: a tolerance of 1° in place of 0.05°, under which the 0.5°
+/// rotation is taken into a class.
 #[test]
-#[ignore = "M3.6 unit (a)"]
 fn stage_j_classes_twins_and_falls_back_to_fitted() {
     let _time = timed("stage_j_classes_twins_and_falls_back_to_fitted");
-    todo!()
+    let [planted, twin] = twins();
+    let (rig, twin_rig) = (rig_of(&planted), rig_of(&twin));
+    // Twins: one relative rotation, and a common half turn about Z.
+    assert!(apart_deg(relative(&rig), relative(&twin_rig)) < 1e-5);
+    let common = twin_rig.lenses[0].lens_from_rig.inverse() * rig.lenses[0].lens_from_rig;
+    assert!(apart_deg(common, DQuat::from_rotation_z(std::f64::consts::PI)) < 1e-5);
+    assert_ne!(rig, twin_rig);
+
+    let report = judged();
+    assert_eq!(report.classes.len(), 2, "{:?}", report.classes);
+    assert_eq!(report.classes[0].members, [planted.clone(), twin.clone()]);
+    let judge = report.judge.as_ref().unwrap();
+    assert_eq!(judge.class, Some(0));
+    assert_eq!(judge.extrinsics, planted.extrinsics);
+    assert_eq!(judge.tolerance_deg, 0.05);
+    assert_eq!(fit::judge::outcome(report), Some(planted.clone()));
+    let q6 = asked(report, QuestionId::Q6);
+    assert_eq!(
+        (q6.best, q6.runner_up),
+        (Some(Answer::Class(0)), Some(Answer::Class(1)))
+    );
+    assert!(q6.settled, "{q6:?}");
+    // The neighbour's residual is its roll: 0.3° at 30 px a degree.
+    assert!((q6.runner_up_px / 9.0 - 1.0).abs() < 0.1, "{q6:?}");
+
+    // Lens 1 turned 0.5° from the planted reading, 0.4° from the
+    // neighbour.
+    let neighbour = rolled(&planted, 0.3);
+    let input = input(planted.clone(), vec![planted.clone(), neighbour, twin]);
+    let opts = FitOptions {
+        ground: false,
+        ..options(Kind::Open)
+    };
+    let turn = DVec3::splat(0.5 / 3f64.sqrt());
+    let truth = lens_1_turned(&rig, turn, 0.5);
+    let clip = Clip::of(truth, 5);
+    let fitted = fit::fit_on(&input, &clip, &opts, &quick()).unwrap();
+    let in_no_class = |report: &FitReport| report.judge.as_ref().unwrap().class.is_none();
+    assert!(in_no_class(&fitted), "{:?}", fitted.judge);
+    let Extrinsics::Fitted {
+        relative: found, ..
+    } = fitted.judge.as_ref().unwrap().extrinsics
+    else {
+        panic!("{:?}", fitted.judge);
+    };
+    let apart = apart_deg(found, relative(&truth));
+    assert!(apart < 0.01, "{apart}");
+    let outcome = fit::judge::outcome(&fitted).unwrap();
+    assert_eq!(outcome.status, Status::Fitted);
+    assert!(matches!(outcome.extrinsics, Extrinsics::Fitted { .. }));
+    assert!(!asked(&fitted, QuestionId::Q6).settled);
+
+    // Control: a tolerance of 1°.
+    let loose = Knobs {
+        class_floor_deg: 1.0,
+        ..quick()
+    };
+    let taken = fit::fit_on(&input, &clip, &opts, &loose).unwrap();
+    must_fail(
+        "a rotation 0.5° from every prediction in no class, at a tolerance of 1°",
+        in_no_class(&taken),
+    );
+    eprintln!(
+        "stage J: twins in one class of {} members at {:.3} px, the roll neighbour at {:.2} px; \
+         a lens 0.5° off comes out fitted, {apart:.4}° from the truth, and is taken into class \
+         {:?} at a tolerance of 1°; {}",
+        report.classes[0].members.len(),
+        q6.best_px,
+        q6.runner_up_px,
+        taken.judge.as_ref().unwrap().class,
+        cost(&fitted, &clip)
+    );
 }
 
 /// A question settles only when conditions 1, 2 and 3 all hold: each
-/// one failed alone leaves it open (`fit::rejudge`).
+/// one failed alone leaves it open (`fit::rejudge`). On the judged
+/// fit's Q6 all three hold and it is settled; with the best residual
+/// past 3σ plus the allowance, the runner-up within the margin, or the
+/// best winning on 3 sets of 5, the one condition fails and the
+/// question is open. A rule that always settles settles every question,
+/// and one that never does settles none. The judged fit tried every V6
+/// reading, and asks Q5 of the 21.
+///
+/// Control: the rule without condition 2 leaving a close runner-up's
+/// question open.
 #[test]
-#[ignore = "M3.6 unit (a)"]
 fn the_decisiveness_rule_needs_each_condition() {
     let _time = timed("the_decisiveness_rule_needs_each_condition");
-    todo!()
+    let report = judged();
+    let plain = fit::FitTest::default();
+    let q6 = asked(report, QuestionId::Q6);
+    assert_eq!(q6.conditions, [true; 3], "{q6:?}");
+    assert!(q6.settled);
+    assert_eq!((q6.wins, q6.sets), (5, 5));
+    // The same numbers judged again give the same answer.
+    let written = |report: &FitReport| serde_json::to_string(report).unwrap();
+    assert_eq!(written(&fit::rejudge(report, &plain)), written(report));
+    // Q6 with its numbers changed, judged again.
+    let rejudged = |change: &dyn Fn(&mut Question)| {
+        let mut changed = report.clone();
+        for q in &mut changed.questions {
+            if q.id == QuestionId::Q6 {
+                change(q);
+            }
+        }
+        asked(&fit::rejudge(&changed, &plain), QuestionId::Q6)
+    };
+    let limit = 3.0 * q6.sigma_px + 19.0 * q6.allowance_deg;
+    let past = rejudged(&|q| {
+        q.best_px = limit + 0.01;
+        q.runner_up_px = 100.0;
+    });
+    assert_eq!(
+        (past.conditions, past.settled),
+        ([false, true, true], false)
+    );
+    let close = rejudged(&|q| q.runner_up_px = q.best_px + 0.29);
+    assert_eq!(
+        (close.conditions, close.settled),
+        ([true, false, true], false)
+    );
+    let split = rejudged(&|q| q.wins = 3);
+    assert_eq!(
+        (split.conditions, split.settled),
+        ([true, true, false], false)
+    );
+    // Each of the margin's three parts binds: twice the best, the best
+    // plus 5σ, and the best plus 0.3 px.
+    let doubled = rejudged(&|q| {
+        q.best_px = limit;
+        q.runner_up_px = 1.99 * limit;
+    });
+    assert!(
+        !doubled.conditions[1] && doubled.conditions[0],
+        "{doubled:?}"
+    );
+    let by_sigma = rejudged(&|q| {
+        q.sigma_px = 0.2;
+        q.runner_up_px = q.best_px + 0.99;
+    });
+    assert!(!by_sigma.conditions[1], "{by_sigma:?}");
+
+    // A rule that always settles, and one that never does.
+    let under = |settle: bool| {
+        fit::rejudge(
+            report,
+            &fit::FitTest {
+                settle: Some(settle),
+                ..plain
+            },
+        )
+    };
+    assert!(report.questions.iter().any(|q| !q.settled));
+    assert!(under(true).questions.iter().all(|q| q.settled));
+    assert!(under(false).questions.iter().all(|q| !q.settled));
+
+    // Every V6 reading was tried.
+    let judge = report.judge.as_ref().unwrap();
+    assert_eq!(judge.readings.len(), 21);
+    assert_eq!(judge.readings[0].reading, Reading::V6(twins()[0].v6));
+    let q5 = asked(report, QuestionId::Q5);
+    assert_eq!(q5.best, Some(Answer::Reading(twins()[0].v6)), "{q5:?}");
+
+    // Control: conditions 1 and 3 alone.
+    let without_2 = |q: &Question| q.conditions[0] && q.conditions[2];
+    must_fail(
+        "the rule without condition 2 leaves a close runner-up's question open",
+        !without_2(&close),
+    );
+    eprintln!(
+        "the decisiveness rule: Q6's best {:.3} px against {:.2} px at σ = {} px on {} of {} \
+         sets; Q5's best reading {:.3} px against {:.3} px, {}; no fit of its own",
+        q6.best_px,
+        q6.runner_up_px,
+        q6.sigma_px,
+        q6.wins,
+        q6.sets,
+        q5.best_px,
+        q5.runner_up_px,
+        if q5.settled { "settled" } else { "open" }
+    );
 }
 
 /// Condition 1 takes the clip's parallax allowance (`fit::allowance`):
-/// 0.18° in the open, what one q a sector leaves at a wall's and its
-/// clutter's stated depths, and 0 with none stated (the review's F019).
+/// 0.18° in the open, the most one q a sector leaves at a wall's and
+/// its clutter's stated depths, and 0 with none stated (the review's
+/// F019). At clip 8's depths it is half of what lies between 3 m and
+/// 5 m on the side away from the wall, within 5 %.
+///
+/// The clip is beside a plane wall 1.5 m off the seam's +X side, with
+/// what else stands in view between 3 m and 5 m off, a depth that
+/// swings between the two nine times round the seam, and noise at σ's
+/// floor; its stated depths are clip 8's. The planted class's residual
+/// is past 3σ, which alone would refuse it, and within 3σ plus the
+/// allowance, so condition 1 holds; the class 0.3° off in roll is past
+/// both. The report keeps the depths, and each question the rule
+/// judges the allowance it took.
+///
+/// Controls: an allowance of 0 with the planted class's condition 1
+/// holding; and one of 1° with the roll class's failing.
 #[test]
-#[ignore = "M3.6 unit (a)"]
 fn condition_1_takes_the_clips_parallax_allowance() {
     let _time = timed("condition_1_takes_the_clips_parallax_allowance");
-    todo!()
+    const DEPTHS: Depths = Depths {
+        wall_m: 1.5,
+        clutter_m: Some([3.0, 5.0]),
+    };
+    let rig = &lines().rig;
+    let input = input(own(), vec![own(), rolled(&own(), 0.3)]);
+    let clip = Clip {
+        q_of: Box::new(|d| {
+            let wall = d.normalize().x.max(0.0) / 1.5;
+            let swing = 0.5 + 0.5 * (9.0 * d.y.atan2(d.x)).sin();
+            wall.max(1.0 / 5.0 + (1.0 / 3.0 - 1.0 / 5.0) * swing)
+        }),
+        ..Clip::of(*rig, 5)
+    };
+    let opts = FitOptions {
+        depths: Some(DEPTHS),
+        ..options(Kind::Wall)
+    };
+    let began = Instant::now();
+    let allowance = fit::allowance(Kind::Wall, Some(&DEPTHS), rig, &SPEC);
+    let allowance_s = began.elapsed().as_secs_f64();
+    assert_eq!(fit::allowance(Kind::Open, Some(&DEPTHS), rig, &SPEC), 0.18);
+    assert_eq!(fit::allowance(Kind::Open, None, rig, &SPEC), 0.18);
+    assert_eq!(fit::allowance(Kind::Wall, None, rig, &SPEC), 0.0);
+    assert_eq!(fit::allowance(Kind::Turn, None, rig, &SPEC), 0.0);
+    assert_eq!(fit::allowance(Kind::Cover, Some(&DEPTHS), rig, &SPEC), 0.0);
+    assert_eq!(
+        fit::allowance(Kind::Turn, Some(&DEPTHS), rig, &SPEC),
+        allowance
+    );
+    // Half the spread between the clutter's two ends, at φ = 182.5°.
+    let across = |m: f64| {
+        let depth = SceneDepth::Uniform(1.0 / m);
+        predict(rig, &SPEC, |b, px| {
+            shows(rig, &depth, rig.lenses[b].track, px)
+        })[36]
+            .across_deg
+    };
+    let half = 0.5 * (across(3.0) - across(5.0));
+    assert!((allowance / half - 1.0).abs() < 0.05, "{allowance} {half}");
+
+    let report = fit::fit_on(&input, &clip, &opts, &quick()).unwrap();
+    assert_eq!(report.depths, Some(DEPTHS));
+    for q in report.questions.iter().filter(|q| q.best.is_some()) {
+        assert_eq!(q.allowance_deg, allowance, "{q:?}");
+    }
+    let q6 = asked(&report, QuestionId::Q6);
+    assert_eq!(report.classes[0].members[0], own());
+    let (planted_px, roll_px) = (q6.best_px, q6.runner_up_px);
+    let three_sigma = 3.0 * q6.sigma_px;
+    assert!(planted_px > three_sigma, "{q6:?}");
+    assert!(planted_px <= three_sigma + 19.0 * allowance, "{q6:?}");
+    assert!(q6.conditions[0] && q6.settled, "{q6:?}");
+    assert!(roll_px > three_sigma + 19.0 * allowance, "{q6:?}");
+
+    // The rule on the roll class's own numbers: it fails condition 1.
+    let as_roll = {
+        let mut changed = report.clone();
+        for q in &mut changed.questions {
+            if q.id == QuestionId::Q6 {
+                q.best_px = roll_px;
+                q.runner_up_px = 100.0;
+            }
+        }
+        changed
+    };
+    let with = |report: &FitReport, allowance_deg: Option<f64>| {
+        let test = fit::FitTest {
+            allowance_deg,
+            ..fit::FitTest::default()
+        };
+        asked(&fit::rejudge(report, &test), QuestionId::Q6)
+    };
+    assert!(!with(&as_roll, None).conditions[0]);
+    // Controls: no allowance, and one of a degree.
+    must_fail(
+        "the planted class's condition 1 with an allowance of 0",
+        with(&report, Some(0.0)).conditions[0],
+    );
+    must_fail(
+        "the roll class failing condition 1 under an allowance of 1°",
+        !with(&as_roll, Some(1.0)).conditions[0],
+    );
+    eprintln!(
+        "the allowance at clip 8's depths (a wall at 1.5 m, the rest at 3 to 5 m): \
+         {allowance:.4}° ({:.2} px), found in {:.0} ms; the planted class leaves {:.4}° \
+         ({planted_px:.2} px) against 3σ = {three_sigma:.2} px, the class 0.3° off in roll \
+         {:.3}° ({roll_px:.2} px); {}",
+        19.0 * allowance,
+        allowance_s * 1e3,
+        planted_px / 19.0,
+        roll_px / 19.0,
+        cost(&report, &clip)
+    );
 }
 
 /// Stage J ranks the translation's two readings, as stored and the
 /// camera centre, on a truth whose stored translation tells them apart
 /// (the review's F021); the negated t is the control.
+///
+/// The camera with block 1's turn about X, whose stored tx of 4.46 mm
+/// the camera centre flips, 1.5 m from everything, beside a wall, with
+/// noise at σ's floor. Planted as the camera centre, that reading is
+/// first, the stored one's residual is above it by more than condition
+/// 2's margin, and the question settles; the sectors' median q under it
+/// is within 10 % of 1/1.5. Planted as stored, as stored is first.
+///
+/// Controls: the same truth infinitely far, with the two told apart by
+/// condition 2; and the stored translation negated, taken for a
+/// reading: it fits as well as the stored one, with the sectors' median
+/// q in 8.6's range of 0.4 to 1.0 m⁻¹.
 #[test]
-#[ignore = "M3.6 unit (a)"]
 fn stage_j_ranks_the_translation_readings() {
     let _time = timed("stage_j_ranks_the_translation_readings");
-    todo!()
+    let stored = Geometry {
+        turn: TurnAxis::X,
+        ..own()
+    };
+    let centre = Geometry {
+        tz: TranslationConv::CameraCentre,
+        ..stored.clone()
+    };
+    let input = input(stored.clone(), vec![stored.clone()]);
+    let near = |truth: &Geometry| Clip {
+        q_of: Box::new(|_| 1.0 / NEAR_M),
+        ..Clip::of(rig_of(truth), 5)
+    };
+    let opts = options(Kind::Wall);
+    let ranked = |q: &Question| (q.best, q.runner_up);
+    let (as_stored, camera_centre) = (
+        Some(Answer::Tz(TranslationConv::AsStored)),
+        Some(Answer::Tz(TranslationConv::CameraCentre)),
+    );
+
+    let clip = near(&centre);
+    let report = fit::fit_on(&input, &clip, &opts, &quick()).unwrap();
+    let tz = asked(&report, QuestionId::Tz);
+    assert_eq!(ranked(&tz), (camera_centre, as_stored), "{tz:?}");
+    assert!(tz.conditions[1] && tz.settled, "{tz:?}");
+    let median = median_q(&report);
+    assert!((median * NEAR_M - 1.0).abs() <= 0.1, "{median}");
+
+    let stored_clip = near(&stored);
+    let report_stored = fit::fit_on(&input, &stored_clip, &opts, &quick()).unwrap();
+    let tz_stored = asked(&report_stored, QuestionId::Tz);
+    assert_eq!(
+        ranked(&tz_stored),
+        (as_stored, camera_centre),
+        "{tz_stored:?}"
+    );
+    assert!(tz_stored.settled, "{tz_stored:?}");
+    let median_stored = median_q(&report_stored);
+    assert!(
+        (median_stored * NEAR_M - 1.0).abs() <= 0.1,
+        "{median_stored}"
+    );
+
+    // What tells them apart: the field one reading's rig shows of the
+    // other's pictures at 1.5 m, which lies along the seam.
+    let (model, truth) = (rig_of(&stored), rig_of(&centre));
+    let depth = SceneDepth::Uniform(1.0 / NEAR_M);
+    let shown = |truth: &Rig| {
+        predict(&model, &SPEC, |b, px| {
+            shows(truth, &depth, model.lenses[b].track, px)
+        })
+    };
+    let (theirs, ours) = (shown(&truth), shown(&model));
+    let differs = theirs
+        .iter()
+        .zip(&ours)
+        .map(|(a, b)| (a.along_deg - b.along_deg).abs())
+        .fold(0.0, f64::max);
+    assert!(differs > 0.05, "{differs}");
+
+    // Control: infinitely far, the two readings predict one field.
+    let far_clip = Clip::of(rig_of(&centre), 5);
+    let far_report = fit::fit_on(&input, &far_clip, &opts, &quick()).unwrap();
+    let far_tz = asked(&far_report, QuestionId::Tz);
+    must_fail(
+        "the translation's readings told apart infinitely far",
+        far_tz.conditions[1],
+    );
+    // Control: −t for a reading. It fits as the stored one does, at −q.
+    let negated = Knobs {
+        negate_t: true,
+        ..quick()
+    };
+    let report_negated = fit::fit_on(&input, &stored_clip, &opts, &negated).unwrap();
+    let tz_negated = asked(&report_negated, QuestionId::Tz);
+    assert!(
+        tz_negated.best_px <= 3.0 * tz_negated.sigma_px,
+        "{tz_negated:?}"
+    );
+    let median_negated = median_q(&report_negated);
+    must_fail(
+        "the negated translation's median q in 0.4 to 1.0 m⁻¹",
+        (0.4..=1.0).contains(&median_negated),
+    );
+    assert!(
+        (median_negated * NEAR_M + 1.0).abs() <= 0.1,
+        "{median_negated}"
+    );
+    eprintln!(
+        "the translation's readings at 1.5 m: planted as the camera centre, it leaves {:.3} px \
+         and as stored {:.3} px (σ {} px; they differ by up to {differs:.4}° along the seam, \
+         {:.2} px), median q {median:.3} m⁻¹; planted as stored, {:.3} px against {:.3} px, \
+         median q {median_stored:.3}; infinitely far {:.3} px against {:.3} px; −t leaves \
+         {:.3} px at a median q of {median_negated:.3}; {}",
+        tz.best_px,
+        tz.runner_up_px,
+        tz.sigma_px,
+        30.0 * differs,
+        tz_stored.best_px,
+        tz_stored.runner_up_px,
+        far_tz.best_px,
+        far_tz.runner_up_px,
+        tz_negated.best_px,
+        cost(&report, &clip)
+    );
 }
 
 /// The log gain a bin reports holds at its minimum of 16 samples.

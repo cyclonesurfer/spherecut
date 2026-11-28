@@ -3,29 +3,312 @@
 //! equivalence classes by the relative rotation each predicts, and
 //! 8.6's questions asked of them under the decisiveness rule.
 
-use spherecut_sphere::rig::Rig;
+use glam::{DQuat, DVec2, DVec3};
+use spherecut_sphere::rig::{Calibration, CanvasMap, Extrinsics, Geometry, Rig, Status};
 
-use super::{Depths, FitReport, FitTest, Kind};
+use super::fine::{Meter, median};
+use super::{
+    Answer, Depths, FitReport, FitTest, Gross, Kind, PX_PER_DEG, Question, QuestionId, SECTORS,
+};
 use crate::seam::StripSpec;
+use crate::seam::predict::{predict, sector_of, shows_at};
 
 /// 8.4's parallax allowance on a take in the open, in degrees across
 /// the seam: what something 10 m off leaves.
 pub const OPEN_ALLOWANCE_DEG: f64 = 0.18;
 
+/// 8.6's gross rule: the least stage-G NCC a camera that stitches at all
+/// reaches.
+pub const GROSS_NCC: f64 = 0.6;
+
+/// 8.6's residual floor, in px at 3840².
+pub const FLOOR_PX: f64 = 1.5;
+
+/// How far apart two predicted relative rotations may lie, in degrees,
+/// and still be told apart by stage J: past it they are stage G's
+/// (8.6's Q6).
+pub const GROSS_APART_DEG: f64 = 10.0;
+
+/// The q, in m⁻¹, of a clip's stated depths along the rig direction
+/// `d`: a plane wall `wall_m` off to the seam's +X side, and before it
+/// and round the rest of the seam whatever else stands in view, at the
+/// `nearest` end of its stated range or at the farthest. The nearer of
+/// the two is what a direction shows.
+fn stated_q(depths: &Depths, nearest: bool, d: DVec3) -> f64 {
+    let wall = d.normalize().x.max(0.0) / depths.wall_m;
+    let clutter = depths
+        .clutter_m
+        .map_or(0.0, |[near, far]| 1.0 / if nearest { near } else { far });
+    wall.max(clutter)
+}
+
 /// Condition 1's parallax allowance for a clip, in degrees across the
-/// seam: what the scene's depth leaves in the residual that no candidate
-/// could take up, so that the best class isn't refused for it (the
-/// review's F019).
+/// seam: what the scene's depth may leave in the best class's residual
+/// that no candidate could take up, so that the class isn't refused for
+/// it (the review's F019).
 ///
 /// On [`Kind::Open`] it is [`OPEN_ALLOWANCE_DEG`]. On [`Kind::Wall`] and
-/// [`Kind::Turn`] it is the residual that one q for each 15° sector
-/// leaves at the clip's stated `depths`, through `rig`'s baseline at
+/// [`Kind::Turn`] it is the most that one q for each 15° sector can
+/// leave at the clip's stated `depths`, through `rig`'s baseline at
 /// `spec`'s bins: a wall whose q varies inside a sector, and whatever
-/// else stands at another depth in the same sector. With no depths
-/// stated it is 0, as it is on [`Kind::Cover`].
-#[expect(unused_variables, reason = "M3.6 unit (a) writes the body")]
+/// else stands in the same sector anywhere in its stated range. With no
+/// depths stated it is 0, as it is on [`Kind::Cover`].
+///
+/// `rig`'s field is predicted twice, with what else stands in view at
+/// the nearest and at the farthest of its range. In each sector the
+/// shifts its bins may show lie between those two fields' values, and
+/// whatever one q puts at the sector's middle, half of its bins lie
+/// within half that spread of it: half the greatest distance between
+/// any two of the sector's shifts, in px at 3840². The allowance is the
+/// median of that over the bins more than 30° from φ = 270°, given at
+/// 19 px a degree.
 pub fn allowance(kind: Kind, depths: Option<&Depths>, rig: &Rig, spec: &StripSpec) -> f64 {
-    todo!()
+    allowance_by(kind, depths, rig, spec, &Meter::default())
+}
+
+/// [`allowance`], its predicts counted by `meter`.
+pub(super) fn allowance_by(
+    kind: Kind,
+    depths: Option<&Depths>,
+    rig: &Rig,
+    spec: &StripSpec,
+    meter: &Meter,
+) -> f64 {
+    let depths = match (kind, depths) {
+        (Kind::Open, _) => return OPEN_ALLOWANCE_DEG,
+        (Kind::Wall | Kind::Turn, Some(depths)) => depths,
+        (Kind::Wall | Kind::Turn, None) | (Kind::Cover, _) => return 0.0,
+    };
+    let ends = [true, false].map(|nearest| {
+        meter.predict(|| {
+            predict(rig, spec, |b, px| {
+                shows_at(rig, rig.lenses[b].track, px, |d| {
+                    stated_q(depths, nearest, d)
+                })
+            })
+        })
+    });
+    // Each sector's shifts, in px at 3840².
+    let mut shifts: Vec<Vec<DVec2>> = vec![Vec::new(); SECTORS];
+    for bin in ends.iter().flatten().filter(|bin| bin.valid) {
+        shifts[sector_of(bin.phi_deg)].push(DVec2::new(
+            bin.across_deg * PX_PER_DEG[0],
+            bin.along_deg * PX_PER_DEG[1],
+        ));
+    }
+    let spread = |sector: usize| {
+        let of = &shifts[sector];
+        of.iter()
+            .flat_map(|a| of.iter().map(move |b| a.distance(*b)))
+            .fold(0.0, f64::max)
+    };
+    let [nearest, _] = &ends;
+    median(
+        nearest
+            .iter()
+            .filter(|bin| bin.valid && off_nadir(bin.phi_deg, DVec3::NEG_Y))
+            .map(|bin| 0.5 * spread(sector_of(bin.phi_deg))),
+    ) / PX_PER_DEG[0]
+}
+
+/// Whether the seam's point at `phi_deg` lies more than 30° from
+/// `down`, the nadir in the rig's axes: the tripod's bins are left out
+/// on every take.
+pub(super) fn off_nadir(phi_deg: f64, down: DVec3) -> bool {
+    let (sin, cos) = phi_deg.to_radians().sin_cos();
+    DVec3::new(cos, sin, 0.0).dot(down.normalize_or_zero()) < 30f64.to_radians().cos()
+}
+
+/// The relative rotation a rig holds, by block: what takes lens 0's
+/// frame to lens 1's.
+pub(super) fn relative(rig: &Rig) -> DQuat {
+    (rig.lenses[1].lens_from_rig * rig.lenses[0].lens_from_rig.inverse()).normalize()
+}
+
+/// A rotation as its axis times its angle in degrees, the angle at most
+/// 180°.
+pub(super) fn axis_angle_deg(q: DQuat) -> DVec3 {
+    let q = if q.w < 0.0 { -q } else { q };
+    q.to_scaled_axis() * (180.0 / std::f64::consts::PI)
+}
+
+/// The rotation an axis times an angle in degrees is.
+fn from_axis_angle_deg(v: [f64; 3]) -> DQuat {
+    DQuat::from_scaled_axis(DVec3::from(v) * (std::f64::consts::PI / 180.0))
+}
+
+/// How far two rotations lie apart, in degrees.
+pub(super) fn apart_deg(a: DQuat, b: DQuat) -> f64 {
+    axis_angle_deg(a * b.inverse()).length()
+}
+
+/// The relative rotation `other` as a turn of `rig`'s block 1 about the
+/// rig's axes, in degrees: where `fine::moved` would put `rig` to make
+/// its relative rotation `other`.
+pub(super) fn offset_deg(rig: &Rig, other: DQuat) -> DVec3 {
+    let turn = axis_angle_deg(other * relative(rig).inverse());
+    -(rig.lenses[1].lens_from_rig.inverse() * turn)
+}
+
+/// The decisiveness rule's conditions 1 to 3 (8.4), on residuals in px
+/// at 3840²: the best is at most 3σ plus the allowance; the runner-up
+/// is at least the larger of twice the best, the best plus 5σ and the
+/// best plus 0.3 px, or there is no other; and the best wins on at
+/// least 4 of 5 sets.
+pub(super) fn conditions(
+    best_px: f64,
+    runner_up_px: Option<f64>,
+    sigma_px: f64,
+    wins: usize,
+    sets: usize,
+    allowance_deg: f64,
+) -> [bool; 3] {
+    let margin = (2.0 * best_px)
+        .max(best_px + 5.0 * sigma_px)
+        .max(best_px + 0.3);
+    [
+        best_px <= 3.0 * sigma_px + allowance_deg * PX_PER_DEG[0],
+        best_px.is_finite() && runner_up_px.is_none_or(|px| px >= margin),
+        wins * 5 >= sets * 4 && sets > 0,
+    ]
+}
+
+/// Whether a question is settled on its conditions, under `test`.
+fn settled(conditions: [bool; 3], test: &FitTest) -> bool {
+    test.settle
+        .unwrap_or_else(|| conditions.iter().all(|held| *held))
+}
+
+/// One answer to a question, as stage J found it.
+#[derive(Debug, Clone)]
+pub(super) struct Ranked {
+    pub answer: Answer,
+    /// Its residual, in px at 3840²; NaN where its prediction lies past
+    /// the search.
+    pub px: f64,
+    pub set_px: Vec<f64>,
+}
+
+/// Infinity for a residual that isn't a number: an answer whose
+/// prediction lies past the search ranks last.
+pub(super) fn or_last(px: f64) -> f64 {
+    if px.is_nan() { f64::INFINITY } else { px }
+}
+
+/// A question the decisiveness rule judges: its answers ranked by
+/// residual, and the rule's conditions on the two best. `also` is what
+/// the question's own row asks beside the rule (Q6's halving test).
+pub(super) fn question(
+    id: QuestionId,
+    answers: &[Ranked],
+    sigma_px: f64,
+    allowance_deg: f64,
+    also: bool,
+    test: &FitTest,
+) -> Option<Question> {
+    let mut order: Vec<&Ranked> = answers.iter().collect();
+    order.sort_by(|a, b| or_last(a.px).total_cmp(&or_last(b.px)));
+    let best = order.first()?;
+    let runner_up = order.get(1);
+    let sets = best.set_px.len();
+    // The sets on which the best has the least residual of them all.
+    let wins = (0..sets)
+        .filter(|&s| {
+            best.set_px[s].is_finite()
+                && order[1..].iter().all(|other| {
+                    // A set an answer has no residual on isn't its win.
+                    other
+                        .set_px
+                        .get(s)
+                        .is_none_or(|px| px.is_nan() || *px > best.set_px[s])
+                })
+        })
+        .count();
+    let held = conditions(
+        best.px,
+        runner_up.map(|r| or_last(r.px)),
+        sigma_px,
+        wins,
+        sets,
+        allowance_deg,
+    );
+    Some(Question {
+        id,
+        best: Some(best.answer),
+        runner_up: runner_up.map(|r| r.answer),
+        best_px: best.px,
+        runner_up_px: runner_up.map_or(f64::NAN, |r| r.px),
+        sigma_px,
+        wins,
+        sets,
+        conditions: held,
+        allowance_deg,
+        settled: settled(held, test) && (also || test.settle == Some(true)),
+    })
+}
+
+/// A question with a rule of its own, which reads no residual.
+pub(super) fn ruled(id: QuestionId, held: bool, test: &FitTest) -> Question {
+    Question {
+        id,
+        best: None,
+        runner_up: None,
+        best_px: f64::NAN,
+        runner_up_px: f64::NAN,
+        sigma_px: f64::NAN,
+        wins: 0,
+        sets: 0,
+        conditions: [false; 3],
+        allowance_deg: f64::NAN,
+        settled: test.settle.unwrap_or(held),
+    }
+}
+
+/// 8.6's Q4 on stage F's scale: `scale`, with its σ, is within
+/// max(0.25 %, 3σ) of one canvas map's reading and at least 5σ from
+/// every other; its correlation with each tilt is under 0.9 in size;
+/// and the fitted tripod height, over Pat's, is within 10 % of it. The
+/// readings are each listed map's focal over that of `canvas`, the map
+/// the fit ran under: 1, and 5376/5312 or its inverse, on the X5.
+pub(super) fn scale_rule(
+    cal: &Calibration,
+    canvas: CanvasMap,
+    side: u32,
+    (scale, sigma): (f64, f64),
+    tilt_correlation: [f64; 2],
+    height_over_stated: Option<f64>,
+) -> bool {
+    let own = canvas.focal_scale(cal.src, cal.dst, side);
+    let mut readings: Vec<f64> = Vec::new();
+    for map in CanvasMap::all() {
+        let reading = map.focal_scale(cal.src, cal.dst, side) / own;
+        if !readings.iter().any(|known| (known - reading).abs() < 1e-9) {
+            readings.push(reading);
+        }
+    }
+    let near = |reading: &f64| (scale - reading).abs() <= (3.0 * sigma).max(0.0025);
+    let one = readings.iter().filter(|reading| near(reading)).count() == 1;
+    let clear = readings
+        .iter()
+        .filter(|reading| !near(reading))
+        .all(|reading| (scale - reading).abs() >= 5.0 * sigma);
+    one && clear
+        && tilt_correlation.iter().all(|c| c.abs() < 0.9)
+        && height_over_stated.is_some_and(|ratio| (ratio - 1.0).abs() <= 0.1)
+}
+
+/// Q6's halving test (8.6) on stage G's ranking: every candidate whose
+/// predicted relative rotation lies more than 10° from the best's
+/// scores at most half the best NCC.
+pub(super) fn halving(gross: &Gross) -> bool {
+    let Some(best) = gross.ranking.first() else {
+        return false;
+    };
+    let at = from_axis_angle_deg(best.relative_deg);
+    gross.ranking.iter().all(|ranked| {
+        apart_deg(from_axis_angle_deg(ranked.relative_deg), at) <= GROSS_APART_DEG
+            || ranked.ncc <= 0.5 * best.ncc
+    })
 }
 
 /// The decisiveness rule's conditions 1 to 3 applied again to a
@@ -34,8 +317,55 @@ pub fn allowance(kind: Kind, depths: Option<&Depths>, rig: &Rig, spec: &StripSpe
 /// `settled` as [`super::fit`] would have left them under that test. No
 /// stage runs and nothing is unwrapped, so the settle and allowance
 /// controls cost nothing.
+///
+/// A question the rule judges is one with a best answer; Q6 keeps its
+/// halving test, from the report's own ranking. A question with a rule
+/// of its own keeps what its rule found, but under `settle`.
 #[doc(hidden)]
-#[expect(unused_variables, reason = "M3.6 unit (a) writes the body")]
 pub fn rejudge(report: &FitReport, test: &FitTest) -> FitReport {
-    todo!()
+    let mut out = report.clone();
+    for q in &mut out.questions {
+        if q.best.is_none() {
+            q.settled = test.settle.unwrap_or(q.settled);
+            continue;
+        }
+        q.allowance_deg = test.allowance_deg.unwrap_or(q.allowance_deg);
+        q.conditions = conditions(
+            q.best_px,
+            q.runner_up.map(|_| or_last(q.runner_up_px)),
+            q.sigma_px,
+            q.wins,
+            q.sets,
+            q.allowance_deg,
+        );
+        let also = q.id != QuestionId::Q6 || report.gross.as_ref().is_some_and(halving);
+        q.settled = settled(q.conditions, test) && (also || test.settle == Some(true));
+    }
+    out
+}
+
+/// The geometry stage J's outcome names: the simplest member of the
+/// class that predicts the fitted rotation, or, where no candidate
+/// does, the report's base with the fitted extrinsics and
+/// [`Status::Fitted`]. `None` for a report without stage J.
+#[doc(hidden)]
+pub fn outcome(report: &FitReport) -> Option<Geometry> {
+    let judge = report.judge.as_ref()?;
+    match judge.class.and_then(|class| report.classes.get(class)) {
+        Some(class) => class.members.first().cloned(),
+        None => Some(Geometry {
+            extrinsics: judge.extrinsics,
+            status: match judge.extrinsics {
+                Extrinsics::Fitted { .. } => Status::Fitted,
+                Extrinsics::Stored(_) => report.base.status,
+            },
+            ..report.base.clone()
+        }),
+    }
+}
+
+/// The median of a sectors' q that hold one.
+#[doc(hidden)]
+pub fn median_q(q: &[f64]) -> f64 {
+    median(q.iter().copied())
 }
