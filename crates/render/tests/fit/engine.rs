@@ -40,6 +40,7 @@ use spherecut_synth::lens::{
 use spherecut_synth::rung::{FRONT_TRACK, LensFrame, SIDES, far, pair_through};
 use spherecut_testkit::control::{Comparison, at_least, at_most, must_fail};
 
+use super::common::fit as seeds;
 use super::common::predict::predict_bins;
 use super::common::rig::{calibration, geometry, pats};
 use super::common::rung1::{NEAR_M, rig_as, turned, with_lens, x5};
@@ -1838,7 +1839,14 @@ fn stage_j_classes_twins_and_falls_back_to_fitted() {
 
     let report = judged();
     assert_eq!(report.classes.len(), 2, "{:?}", report.classes);
-    assert_eq!(report.classes[0].members, [planted.clone(), twin.clone()]);
+    // The up-and-down rule was read on the planted rig. The twin's is
+    // that rig a half turn about Z, so the quarter turn that holds the
+    // nadir below it is its own.
+    let upright_twin = Geometry {
+        upright: QuarterTurn::Half,
+        ..twin.clone()
+    };
+    assert_eq!(report.classes[0].members, [planted.clone(), upright_twin]);
     let judge = report.judge.as_ref().unwrap();
     assert_eq!(judge.class, Some(0));
     assert_eq!(judge.extrinsics, planted.extrinsics);
@@ -2303,6 +2311,292 @@ fn stage_j_ranks_the_translation_readings() {
         far_tz.runner_up_px,
         tz_negated.best_px,
         cost(&report, &clip)
+    );
+}
+
+/// A seeded truth of `common/fit.rs` as the engine's tests plant it: the
+/// camera's rig under the planted conventions with the translation read
+/// as `tz`, and the candidates a recovery names beside it (the planted
+/// geometry under the base's readings, its binding swapped, two twins,
+/// its tilt-only neighbour and its relative-roll neighbour).
+fn seeded(seed: u64, tz: TranslationConv) -> (Geometry, Vec<Geometry>) {
+    let truth = seeds::Truth::of(seeds::planted(seed));
+    let (given, _) = seeds::candidates(&truth, seed);
+    let hard = given.len() - 24;
+    let planted = Geometry {
+        tz,
+        ..truth.geometry()
+    };
+    (planted, given[..hard].to_vec())
+}
+
+/// A clip of `truth` 1.5 m from everything, with noise at σ's floor.
+fn beside_a_wall(truth: &Geometry) -> Clip {
+    Clip {
+        q_of: Box::new(|_| 1.0 / NEAR_M),
+        ..Clip::of(rig_of(truth), 5)
+    }
+}
+
+/// Whether a report's first class holds `planted`'s binding, extrinsics
+/// and turn axis, and its residual passes condition 1: the class is the
+/// camera's and fits.
+fn fits(report: &FitReport, planted: &Geometry) -> bool {
+    let of = |geo: &Geometry| (geo.binding, geo.extrinsics, geo.turn);
+    let holds = report
+        .classes
+        .first()
+        .is_some_and(|class| class.members.iter().any(|m| of(m) == of(planted)));
+    holds && asked(report, QuestionId::Q6).conditions[0]
+}
+
+/// A camera that turns about X is recovered beside a wall from the
+/// placeholder, which holds neither its class nor its readings (M3.6's
+/// review: the matrix's two geometries that turn about X failed at
+/// 1.5 m, and nothing in Tier 1 fitted one there). Seed 5's planted
+/// geometry, bound in reverse with the prism at d7 by axis, among its
+/// named candidates, from a base bound directly that reads d0 to d4
+/// alone: the first class is the planted one and its residual passes
+/// condition 1, stage J names it, and Q2b, Q5 and the translation's
+/// question each rank the planted answer first and settle.
+///
+/// Control: the stages kept to the base's readings (`Knobs::switches`
+/// at 0), under which the planted class doesn't fit.
+#[test]
+fn a_wall_turned_about_x_is_recovered_from_the_placeholder() {
+    let _time = timed("a_wall_turned_about_x_is_recovered_from_the_placeholder");
+    let (planted, candidates) = seeded(5, TranslationConv::AsStored);
+    assert_eq!(
+        (planted.binding, planted.turn),
+        (Binding::Reversed, TurnAxis::X)
+    );
+    let base = seeds::base();
+    assert_ne!((base.binding, base.v6), (planted.binding, planted.v6));
+    let input = input(base, candidates);
+    let clip = beside_a_wall(&planted);
+    let opts = options(Kind::Wall);
+
+    let report = fit::fit_on(&input, &clip, &opts, &Knobs::default()).unwrap();
+    assert!(fits(&report, &planted), "{:?}", report.questions);
+    assert_eq!(report.judge.as_ref().unwrap().class, Some(0));
+    let (q2b, q5, tz) = (
+        asked(&report, QuestionId::Q2b),
+        asked(&report, QuestionId::Q5),
+        asked(&report, QuestionId::Tz),
+    );
+    assert_eq!(q2b.best, Some(Answer::Binding(planted.binding)), "{q2b:?}");
+    assert_eq!(q5.best, Some(Answer::Reading(planted.v6)), "{q5:?}");
+    assert_eq!(tz.best, Some(Answer::Tz(planted.tz)), "{tz:?}");
+    assert!(
+        q2b.settled && q5.settled && tz.settled,
+        "{q2b:?} {q5:?} {tz:?}"
+    );
+
+    // Control: the base's readings kept.
+    let kept = Knobs {
+        switches: 0,
+        ..Knobs::default()
+    };
+    let stale = fit::fit_on(&input, &clip, &opts, &kept).unwrap();
+    must_fail(
+        "the planted class fitting under the base's readings",
+        fits(&stale, &planted),
+    );
+    let q6 = asked(&report, QuestionId::Q6);
+    eprintln!(
+        "a wall turned about X: the planted class leaves {:.3} px (σ {:.3} px) against {:.3} px, \
+         the binding {:.3} px against {:.2} px, the reading {:.3} px against {:.3} px along the \
+         seam and the translation {:.3} px against {:.2} px; kept to the base's readings the \
+         first class leaves {:.2} px; {}",
+        q6.best_px,
+        q6.sigma_px,
+        q6.runner_up_px,
+        q2b.best_px,
+        q2b.runner_up_px,
+        q5.best_px,
+        q5.runner_up_px,
+        tz.best_px,
+        tz.runner_up_px,
+        asked(&stale, QuestionId::Q6).best_px,
+        cost(&report, &clip)
+    );
+}
+
+/// Passes that end on a class that doesn't fit are followed by a search
+/// over the classes and the readings together, and its pass is kept
+/// where it fits and the earlier ones' where it doesn't (M3.6's review:
+/// the reread it replaces had no test and no margin).
+///
+/// Seed 11's planted geometry with its translation read as the camera
+/// centre, beside a wall, among its named candidates, from the
+/// placeholder. It turns about Y, where the translation's two readings
+/// lie 0.3 px apart at 1.5 m. The passes alone end on the planted class
+/// under readings it misses condition 1 by, 0.8 px against 0.15 px, and
+/// tell no others from them. The search reads every candidate under
+/// every reading where it stands, finds the planted class under the
+/// planted readings, and the stages run again from there: the first
+/// class is the planted one and passes condition 1, and Q5 and the
+/// translation's question rank the planted answers first.
+///
+/// A wall no candidate predicts keeps its earlier passes: the camera
+/// with block 1 turning about X, lens 1 rolled 0.3° from its one
+/// candidate. The search runs, which the predicts show, and the report
+/// is the one the passes alone give.
+///
+/// Controls: the passes alone (`Knobs::seek` off) on the first clip,
+/// where the planted class doesn't fit; and the first clip's report
+/// taken for the one its passes alone give, as the second clip's is.
+#[test]
+fn a_search_follows_passes_that_end_on_a_class_that_doesnt_fit() {
+    let _time = timed("a_search_follows_passes_that_end_on_a_class_that_doesnt_fit");
+    let (planted, candidates) = seeded(11, TranslationConv::CameraCentre);
+    assert_eq!(planted.turn, TurnAxis::Y);
+    let input_11 = input(seeds::base(), candidates);
+    let clip = beside_a_wall(&planted);
+    let opts = options(Kind::Wall);
+    let alone = |knobs: Knobs| Knobs {
+        seek: false,
+        ..knobs
+    };
+    // What a report says, its cost apart: as text, since a number that
+    // isn't one is never equal to itself.
+    let said = |report: &FitReport| {
+        format!(
+            "{:?} {:?} {:?}",
+            report.questions, report.classes, report.judge
+        )
+    };
+
+    let report = fit::fit_on(&input_11, &clip, &opts, &Knobs::default()).unwrap();
+    assert!(fits(&report, &planted), "{:?}", report.questions);
+    let (q5, tz) = (
+        asked(&report, QuestionId::Q5),
+        asked(&report, QuestionId::Tz),
+    );
+    assert_eq!(q5.best, Some(Answer::Reading(planted.v6)), "{q5:?}");
+    assert_eq!(tz.best, Some(Answer::Tz(planted.tz)), "{tz:?}");
+    // Control: the passes alone.
+    let passes = fit::fit_on(&input_11, &clip, &opts, &alone(Knobs::default())).unwrap();
+    must_fail(
+        "the planted class fitting by the passes alone",
+        fits(&passes, &planted),
+    );
+    assert!(report.cost.predicts > passes.cost.predicts);
+
+    // A wall no candidate predicts.
+    let stored = Geometry {
+        turn: TurnAxis::X,
+        ..own()
+    };
+    let input_x = input(stored.clone(), vec![stored.clone()]);
+    let off = Clip {
+        q_of: Box::new(|_| 1.0 / NEAR_M),
+        ..Clip::of(rig_of(&rolled(&stored, 0.3)), 5)
+    };
+    let sought = fit::fit_on(&input_x, &off, &opts, &quick()).unwrap();
+    let unsought = fit::fit_on(&input_x, &off, &opts, &alone(quick())).unwrap();
+    assert!(!asked(&sought, QuestionId::Q6).conditions[0]);
+    assert!(sought.cost.predicts > unsought.cost.predicts);
+    assert_eq!(said(&sought), said(&unsought));
+    must_fail(
+        "the search's pass dropped where it fits",
+        said(&report) == said(&passes),
+    );
+    eprintln!(
+        "the search: planted as the camera centre under a turn about Y, the planted class \
+         leaves {:.3} px after it and {:.3} px by the passes alone (3σ {:.3} px), and the \
+         translation's readings {:.3} px and {:.3} px, in {} predicts against {}; a wall 0.3° \
+         from its candidate keeps the passes' {:.2} px, in {} predicts against {}; {}",
+        asked(&report, QuestionId::Q6).best_px,
+        asked(&passes, QuestionId::Q6).best_px,
+        3.0 * asked(&passes, QuestionId::Q6).sigma_px,
+        tz.best_px,
+        tz.runner_up_px,
+        report.cost.predicts,
+        passes.cost.predicts,
+        asked(&sought, QuestionId::Q6).best_px,
+        sought.cost.predicts,
+        unsought.cost.predicts,
+        cost(&report, &clip)
+    );
+}
+
+/// A level that is given is read in the base geometry's axes, whichever
+/// candidate's rig the fit runs under (M3.6's review: `Level::Given` had
+/// no test of its own). A twin holds the camera a half turn about Z from
+/// its twin, and a class's rig is its simplest member's, so one of the
+/// two bases here gives its level in axes that aren't the fit's. The
+/// ground model's clip, a far scene over a ground 1.5 m below the rig
+/// read roll first, is fitted with both twins as candidates from each
+/// twin as the base: from the planted reading with the level as the rig
+/// is built, and from its twin with the level a half turn about Z on,
+/// which is where the twin's axes hold the same nadir. Both leave the
+/// tilt about X within 3σ of none and give the height back within 10 %.
+///
+/// Control: the twin as the base with the level as the planted reading's
+/// rig is built, which puts the ground overhead.
+#[test]
+fn a_given_level_is_read_in_the_bases_axes() {
+    let _time = timed("a_given_level_is_read_in_the_bases_axes");
+    const HEIGHT_M: f64 = 1.5;
+    let [planted, twin] = twins();
+    let ground = SceneDepth::Ground {
+        h_m: HEIGHT_M,
+        down: DVec3::NEG_Y,
+    };
+    let clip = Clip {
+        q_of: Box::new(move |d| ground.q(d)),
+        ..Clip::of(rig_of(&planted), 5)
+    };
+    // The twins' rigs hold the nadir a half turn about Z apart.
+    let nadir_in = |geo: &Geometry| {
+        let (own, theirs) = (rig_of(geo), rig_of(&planted));
+        own.lenses[0].lens_from_rig.inverse() * (theirs.lenses[0].lens_from_rig * DVec3::NEG_Y)
+    };
+    assert!(
+        nadir_in(&twin).distance(DVec3::Y) < 1e-9,
+        "{}",
+        nadir_in(&twin)
+    );
+    let half_turn = DQuat::from_rotation_z(std::f64::consts::PI);
+    let fitted = |base: &Geometry, level: DQuat| {
+        let input = input(base.clone(), vec![planted.clone(), twin.clone()]);
+        let opts = FitOptions {
+            tripod_height_m: Some(HEIGHT_M),
+            level: Level::Given(level),
+            ..options(Kind::Open)
+        };
+        fit::fit_on(&input, &clip, &opts, &quick()).unwrap()
+    };
+    let level = |report: &FitReport| {
+        let tilt = at_most(sigmas_off(report, ParamId::RotationX, 0.0), 3.0);
+        let height = param(report, ParamId::Height).value;
+        (
+            tilt.passes() == Some(true) && (height / HEIGHT_M - 1.0).abs() <= 0.1,
+            height,
+        )
+    };
+    let own_base = fitted(&planted, DQuat::IDENTITY);
+    let twin_base = fitted(&twin, half_turn);
+    assert!(level(&own_base).0, "{:?}", own_base.fine);
+    assert!(level(&twin_base).0, "{:?}", twin_base.fine);
+    // The two fits ran under one rig, the class's simplest member's.
+    assert_eq!(own_base.classes[0].members, twin_base.classes[0].members);
+
+    // Control: the level in axes that aren't the base's.
+    let overhead = fitted(&twin, DQuat::IDENTITY);
+    must_fail(
+        "a level read in another candidate's axes than the base's",
+        level(&overhead).0,
+    );
+    eprintln!(
+        "a given level: the height comes back {:.3} m from the planted reading as the base and \
+         {:.3} m from its twin with the level a half turn on, of {HEIGHT_M} m; with the twin's \
+         level as the planted reading's it comes back {:.3} m; {}",
+        level(&own_base).1,
+        level(&twin_base).1,
+        level(&overhead).1,
+        cost(&own_base, &clip)
     );
 }
 

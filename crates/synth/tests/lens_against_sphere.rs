@@ -515,11 +515,23 @@ impl Rung0 {
         at_least(self.reach, cap - RUNG0_SHORT)
     }
 
-    /// Whether the pixels drawn for each point are within
-    /// [`RUNG0_DRAWN`] of what `share`, the slot's share within the cap,
-    /// predicts: one over it.
+    /// Whether the pixels drawn for each point are what `share`, the
+    /// slot's share within the cap, predicts, one over it, within
+    /// [`RUNG0_DRAWN`] standard deviations of the draw itself
+    /// ([`Rung0::drawn_scatter`]).
     fn drew_as_predicted(&self, share: f64) -> Comparison<f64> {
-        at_most((self.per_point() * share - 1.0).abs(), RUNG0_DRAWN)
+        at_most(
+            (self.per_point() * share - 1.0).abs(),
+            RUNG0_DRAWN * self.drawn_scatter(share),
+        )
+    }
+
+    /// The standard deviation of the pixels drawn for each point, as a
+    /// fraction of what `share` predicts: finding n points, each pixel
+    /// one with probability p, takes n/p draws with a standard deviation
+    /// of √(n (1 − p))/p, so √((1 − p)/n) of them.
+    fn drawn_scatter(&self, share: f64) -> f64 {
+        ((1.0 - share).max(0.0) / self.points as f64).sqrt()
     }
 }
 
@@ -530,11 +542,18 @@ impl Rung0 {
 /// orthographic KB lens, and more on other seeds.
 const RUNG0_SHORT: f64 = DEG;
 /// How far the pixels drawn for each point may be from what the slot's
-/// share within the cap predicts, as a fraction. Drawn for 10k points
-/// they come within 2.5% of it on the lens at ξ = 0, which finds a point
-/// in one pixel of five, the hardest, and within 1% on the others; for
-/// 200k points within 0.3% on all.
-const RUNG0_DRAWN: f64 = 0.05;
+/// share within the cap predicts, in standard deviations of the draw
+/// itself ([`Rung0::drawn_scatter`]): for 10k points, 0.41% at the
+/// X5-like lenses' share of 0.83 and 0.90% on the lens at ξ = 0, which
+/// finds a point in one pixel of five, so that the bound is 1.6% to 1.7%
+/// on those and 3.6% on that one. It was 5% on every model until synth's
+/// own `no_model_refuses_a_pixel_inside_its_circle` counted the pixels
+/// inside each circle that the inverse refuses, none (the project
+/// review's F139): what is left here is the draws' own scatter, of which
+/// the 21 models measure up to 2.8 (2.5%, at ξ = 0) and up to 2.1 on the
+/// others (0.9%). A ring of θ two degrees wide, 2.6% of an X5-like
+/// lens's points, passed at 5% and fails here (the test's control).
+const RUNG0_DRAWN: f64 = 4.0;
 
 /// Rung 0 on one model (4.2): `n` seeded pixels of its slot, of side
 /// `side`, at which synth's inverse, `invert`, finds a direction no
@@ -772,10 +791,12 @@ fn rung0_models() -> Vec<(String, TruthModel, u32)> {
 /// beside the forward, sphere's own inverse of each pixel lands within
 /// 1e-7 rad of synth's. The points reach within a degree of that cap, and
 /// the pixels drawn for them are what the slot's share within the cap
-/// predicts, so synth's inverse refuses no part of the image. Controls:
-/// the wrong V6 reading, which both checks see; equidistant applied to
-/// Mei data; a KB lens's terms dropped at the boundary; and an inverse
-/// that refuses past 95°, which both the reach and the draws see.
+/// predicts, within 4 of the draws' own standard deviations
+/// (`RUNG0_DRAWN`), so synth's inverse refuses no part of the image.
+/// Controls: the wrong V6 reading, which both checks see; equidistant
+/// applied to Mei data; a KB lens's terms dropped at the boundary; an
+/// inverse that refuses past 95°, which both the reach and the draws
+/// see; and one that refuses a ring from 88° to 90°, which the draws see.
 #[test]
 fn rung0_sphere_forward_of_synth_inverse_is_the_identity() {
     let _t = timed("rung0_sphere_forward_of_synth_inverse_is_the_identity");
@@ -796,13 +817,15 @@ fn rung0_sphere_forward_of_synth_inverse_is_the_identity() {
         );
         eprintln!(
             "rung 0, {name}: within {:.2e} px and {:.2e} rad, out to {:.2}° of its {:.2}°, \
-             {:.3} pixels drawn a point against the {:.3} its share of the slot predicts",
+             {:.3} pixels drawn a point against the {:.3} its share of the slot predicts \
+             ({:+.1} of the draws' standard deviations)",
             found.px,
             found.rad,
             found.reach / DEG,
             cap / DEG,
             found.per_point(),
-            1.0 / share
+            1.0 / share,
+            (found.per_point() * share - 1.0) / found.drawn_scatter(share)
         );
         assert!(
             found.px <= RUNG0_PX && found.rad <= RUNG0_RAD,
@@ -900,6 +923,36 @@ fn rung0_sphere_forward_of_synth_inverse_is_the_identity() {
         "an inverse that refuses past 95°: out to {:.2}°, {:.0}% more pixels drawn a point",
         reach / DEG,
         off * 100.0
+    );
+
+    // An inverse that refuses a ring of θ, 88° to 90°, on 10k points:
+    // under the 5% the draws were held to before F139, and past what
+    // their own scatter allows.
+    let ringed = |p: DVec2| {
+        truth
+            .inverse(p)
+            .filter(|&d| !(88.0 * DEG..90.0 * DEG).contains(&off_axis(d)))
+    };
+    let holed = rung0(
+        &ringed,
+        &lens_model(truth),
+        *side,
+        mei_cap,
+        RUNG0_POINTS,
+        0x0005_eed0,
+    );
+    let share = share_within(truth, *side, mei_cap);
+    let off = must_fail(
+        "an inverse that refuses a ring two degrees wide, its draws",
+        holed.drew_as_predicted(share),
+    );
+    assert!(off < 0.05, "{off}: the ring would have failed at 5% too");
+    eprintln!(
+        "an inverse that refuses 88° to 90°: {:.1}% more pixels drawn a point, {:.1} of the \
+         draws' standard deviations ({:.2}%)",
+        off * 100.0,
+        off / holed.drawn_scatter(share),
+        holed.drawn_scatter(share) * 100.0
     );
 
     let (name, truth, side) = models

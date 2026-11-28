@@ -2,11 +2,33 @@
 //! table entry becomes after one or two clips' reports. A rule that is
 //! decisive settles its convention; one that isn't takes its row's
 //! redirect value or stays open, and says so. There is always an entry.
+//!
+//! The entry starts from the fit's own outcome: the simplest member of
+//! the class stage J names that the second scene's best class holds too
+//! (a wall's gross class is wider than an open take's fine one), or the
+//! class's simplest where the two share none, with the readings the
+//! classes were judged under; or the fitted extrinsics where no
+//! candidate predicts the rotation. A rule that settles sets its answer;
+//! one that redirects
+//! sets its row's redirect value; one that stays open leaves the
+//! outcome's value, as "best of N, not decisive".
+//!
+//! A question the decisiveness rule judges is settled when its own clip
+//! holds conditions 1 to 3 ([`super::Question::settled`]) and the second
+//! scene holds condition 4: it asks the same question, settles it, and
+//! names the same answer. With no second scene nothing is settled.
 
 use serde::{Deserialize, Serialize};
-use spherecut_sphere::rig::Geometry;
+use spherecut_sphere::fisheye::V6Reading;
+use spherecut_sphere::rig::{
+    Binding, CanvasMap, Extrinsics, Generation, Geometry, QuarterTurn, Status, TranslationConv,
+};
 
-use super::{FitReport, QuestionId};
+use super::judge::{self, FLOOR_PX, GROSS_NCC};
+use super::{
+    Answer, Class, FitReport, Kind, ParamId, Question, QuestionId, Reading, VERSION, simplicity,
+};
+use crate::seam::predict::SceneDepth;
 
 /// What the rules are told beside the reports.
 #[derive(Debug, Clone, PartialEq)]
@@ -23,6 +45,14 @@ pub struct Rules {
     /// Whether Pat's note says nothing stood nearer than 10 m (the
     /// usable take's rule); `None` where the note doesn't say.
     pub clear_to_10m: Option<bool>,
+    /// Whether Q4 is settled for this camera, so that the scale the wall
+    /// is read at is fixed: the tz row comes after Q4, and before it the
+    /// translation stays `AsStored`. Neither report of a wall and a turn
+    /// asks Q4, and a wall beside the open take has no second scene for
+    /// its own question, so the rules are told: `true` once take 14's
+    /// verdict has settled Q4 and the entry these reports were fitted
+    /// under holds its canvas map.
+    pub scale_settled: bool,
 }
 
 /// How one rule came out.
@@ -34,8 +64,8 @@ pub enum Outcome {
     /// Its "redirect when" held, and the entry takes the row's redirect
     /// value.
     Redirect,
-    /// Neither: the entry keeps what it had, and the question stays
-    /// open with its numbers.
+    /// Neither: the entry keeps the fit's own outcome, the best of its
+    /// candidates, and the question stays open with its numbers.
     Open,
 }
 
@@ -75,16 +105,858 @@ fn version<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
     super::version_of(d, "entry")
 }
 
+/// What the rules have said, and whether any of it keeps the entry
+/// from `Status::Settled`.
+#[derive(Default)]
+struct Said {
+    fired: Vec<Fired>,
+    held_back: bool,
+}
+
+impl Said {
+    fn say(&mut self, question: QuestionId, outcome: Outcome, text: String) {
+        self.fired.push(Fired {
+            question,
+            outcome,
+            text,
+        });
+    }
+
+    fn settled(&mut self, question: QuestionId, text: String) {
+        self.say(question, Outcome::Settled, text);
+    }
+
+    /// A redirect that is its row's last word: `Reversed` where the
+    /// bindings can't be told apart, V6, and `RadialOnly` where d5 to
+    /// d12 can't be measured.
+    fn ruled(&mut self, question: QuestionId, text: String) {
+        self.say(question, Outcome::Redirect, text);
+    }
+
+    /// A redirect that leaves its question to another take or to an own
+    /// calibration.
+    fn redirected(&mut self, question: QuestionId, text: String) {
+        self.say(question, Outcome::Redirect, text);
+        self.held_back = true;
+    }
+
+    fn open(&mut self, question: QuestionId, text: String) {
+        self.say(question, Outcome::Open, text);
+        self.held_back = true;
+    }
+}
+
+/// A question's name in an entry's evidence.
+fn label(id: QuestionId) -> &'static str {
+    match id {
+        QuestionId::Usable => "usable take",
+        QuestionId::Gross => "gross",
+        QuestionId::Q2a => "Q2a",
+        QuestionId::Q2b => "Q2b",
+        QuestionId::Q4 => "Q4",
+        QuestionId::Q5 => "Q5",
+        QuestionId::Q6 => "Q6",
+        QuestionId::V3V6 => "V3 or V6",
+        QuestionId::Tz => "tz",
+        QuestionId::Floor => "floor",
+        QuestionId::Upright => "up and down",
+    }
+}
+
+/// The decisiveness rule's numbers of a question, for a rule's text.
+fn numbers(q: &Question) -> String {
+    format!(
+        "best {:.2} px, runner-up {:.2} px, σ {:.3} px, {} of {} sets",
+        q.best_px, q.runner_up_px, q.sigma_px, q.wins, q.sets
+    )
+}
+
+/// Whether `q` is settled: on its own clip (conditions 1 to 3, or its
+/// own rule), on a take that isn't unusable, and on `other`, the second
+/// scene, which condition 4 asks to put the same question, settle it
+/// and name the same answer, by `same`. The error says what is missing.
+fn decisive(
+    q: &Question,
+    usable: Option<bool>,
+    other: Option<&FitReport>,
+    same: impl Fn(&FitReport, &Question) -> bool,
+) -> Result<(), String> {
+    if usable == Some(false) {
+        return Err("the take isn't usable".to_owned());
+    }
+    if !q.settled {
+        let failed: Vec<String> = (1..=3)
+            .zip(q.conditions)
+            .filter(|(_, held)| !held)
+            .map(|(n, _)| n.to_string())
+            .collect();
+        // A question with a rule of its own holds none of conditions 1
+        // to 3, which are no part of what it failed.
+        let own = judge::rules_itself(q.id);
+        return Err(if own || failed.is_empty() || q.best.is_none() {
+            "its own rule doesn't hold".to_owned()
+        } else {
+            format!("it fails condition {}", failed.join(" and "))
+        });
+    }
+    let Some(other) = other else {
+        return Err("there is no second scene for condition 4".to_owned());
+    };
+    let Some(theirs) = other.question(q.id) else {
+        return Err("the second scene doesn't ask it, so condition 4 fails".to_owned());
+    };
+    if !theirs.settled {
+        return Err("the second scene doesn't settle it, so condition 4 fails".to_owned());
+    }
+    if !same(other, theirs) {
+        return Err("the second scene names another answer, so condition 4 fails".to_owned());
+    }
+    Ok(())
+}
+
+/// A class's simplest member: the first of its members by
+/// [`simplicity`], the fewest minus signs, then the placeholder's axes
+/// and order, the least roll offset and turn axis Y, and among equals
+/// the first as the report lists them.
+fn simplest(class: &Class) -> Option<&Geometry> {
+    class.members.iter().min_by_key(|member| simplicity(member))
+}
+
+/// The rules at work on one pair of reports.
+struct Ruling<'a> {
+    /// The clip the rules read, and the second scene.
+    first: &'a FitReport,
+    other: Option<&'a FitReport>,
+    rules: &'a Rules,
+    /// Whether the take is usable; `None` where the clip isn't asked.
+    usable: Option<bool>,
+    /// The member of the class stage J names that the entry takes.
+    member: Option<Geometry>,
+    /// The quarter turn of the member the entry's geometry was taken
+    /// from, which the fit gave it; `None` where it took none.
+    taken: Option<QuarterTurn>,
+    geo: Geometry,
+    said: Said,
+}
+
+impl Ruling<'_> {
+    /// The usable take's row: the fit's own part of it, the horizon
+    /// where it was measured, a second heading that is usable too, and
+    /// what Pat's note must say.
+    fn usable(&mut self) {
+        let Some(q) = self.first.question(QuestionId::Usable) else {
+            return;
+        };
+        let mut missing: Vec<String> = Vec::new();
+        if !q.settled {
+            missing.push(
+                "12 valid bins of 18 at each side with no sector over 0.18° across".to_owned(),
+            );
+        }
+        if let Some(row) = &self.first.upright {
+            let tilt = row
+                .turns
+                .iter()
+                .map(|turn| turn.horizon.tilt_deg.abs())
+                .fold(f64::NAN, f64::min);
+            // NaN, no horizon at all, is not within 5°.
+            if tilt.is_nan() || tilt > 5.0 {
+                missing.push(format!(
+                    "a horizon within 5° of level, where it is {tilt:.1}°"
+                ));
+            }
+        }
+        let second_heading = self.other.is_some_and(|other| {
+            other
+                .question(QuestionId::Usable)
+                .is_some_and(|theirs| theirs.settled)
+        });
+        if !second_heading {
+            missing.push("a usable second heading".to_owned());
+        }
+        if !self.rules.tripod_height_m.is_some_and(|h| h > 0.0) {
+            missing.push("the tripod's height in Pat's note".to_owned());
+        }
+        if self.rules.clear_to_10m != Some(true) {
+            missing.push("Pat's word that nothing stood nearer than 10 m".to_owned());
+        }
+        let usable = missing.is_empty();
+        if usable {
+            let text = "the take is usable".to_owned();
+            self.said.settled(QuestionId::Usable, text);
+        } else {
+            let text = format!("a re-take is asked for, missing {}", missing.join("; "));
+            self.said.redirected(QuestionId::Usable, text);
+        }
+        self.usable = Some(usable);
+    }
+
+    /// Q2a from take 15's lumas: the screen's side is the track covered
+    /// early while the other wasn't.
+    fn screen_side(&mut self) {
+        let cover = self
+            .first
+            .cover
+            .or(self.other.and_then(|other| other.cover));
+        let Some(cover) = cover else {
+            return;
+        };
+        let covered = |t: usize| cover.early[t] < 0.3 * cover.late[t];
+        let lit = |t: usize| cover.early[t] >= 0.8 * cover.late[t];
+        let at = format!(
+            "early over late {:.2} on track 0 and {:.2} on track 1",
+            cover.early[0] / cover.late[0],
+            cover.early[1] / cover.late[1]
+        );
+        match [0, 1].into_iter().find(|&t| covered(t) && lit(1 - t)) {
+            Some(t) => {
+                let text = format!("track {t} is the screen's side ({at})");
+                self.said.settled(QuestionId::Q2a, text);
+            }
+            None => {
+                let text =
+                    format!("neither track or both were covered, so Pat redoes take 15 ({at})");
+                self.said.ruled(QuestionId::Q2a, text);
+            }
+        }
+    }
+
+    /// Q2b: the binding the rule settles; `Reversed` where the two can't
+    /// be told apart; the fit's own otherwise.
+    fn binding(&mut self) {
+        let Some(q) = self.first.question(QuestionId::Q2b) else {
+            return;
+        };
+        let Some(Answer::Binding(best)) = q.best else {
+            return;
+        };
+        let at = numbers(q);
+        if self.member.is_none() {
+            let text = format!(
+                "the binding is the fit's own under its fitted extrinsics, {:?} ({at})",
+                self.geo.binding
+            );
+            self.said.open(QuestionId::Q2b, text);
+            return;
+        }
+        match decisive(q, self.usable, self.other, |_, theirs| {
+            theirs.best == q.best
+        }) {
+            Ok(()) => {
+                self.geo.binding = best;
+                self.said
+                    .settled(QuestionId::Q2b, format!("{best:?} ({at})"));
+            }
+            Err(_) if !q.conditions[1] => {
+                self.geo.binding = Binding::Reversed;
+                let text = format!("indistinguishable at the seam, so Reversed is kept ({at})");
+                self.said.ruled(QuestionId::Q2b, text);
+            }
+            Err(why) => {
+                let text = format!(
+                    "best of 2, not decisive, and the fit's own {:?} is kept ({best:?} ranks \
+                     first; {why}; {at})",
+                    self.geo.binding
+                );
+                self.said.open(QuestionId::Q2b, text);
+            }
+        }
+    }
+
+    /// Q6: the class the rule settles, whole or as a gross class with
+    /// its fine class open; the fitted extrinsics where no candidate
+    /// predicts the rotation; the best class otherwise.
+    fn class(&mut self) {
+        let Some(judged) = &self.first.judge else {
+            return;
+        };
+        let q = self.first.question(QuestionId::Q6);
+        let at = q.map_or_else(|| "not asked".to_owned(), numbers);
+        let Some(member) = &self.member else {
+            let text = format!(
+                "no candidate predicts the fitted rotation within {:.3}°, so the extrinsics \
+                 are the fit's own ({at})",
+                judged.tolerance_deg
+            );
+            self.said.redirected(QuestionId::Q6, text);
+            return;
+        };
+        let named = judged.class.and_then(|class| self.first.classes.get(class));
+        let members = named.map_or(0, |class| class.members.len());
+        let open: &[[f64; 3]] = self
+            .first
+            .fine
+            .as_ref()
+            .map_or(&[], |fine| &fine.undetermined);
+        // The second scene's best class holds the member taken.
+        let same = |theirs: &FitReport, asked: &Question| {
+            let class = match asked.best {
+                Some(Answer::Class(class)) => theirs.classes.get(class),
+                _ => None,
+            };
+            class.is_some_and(|class| {
+                class.members.iter().any(|other| {
+                    (other.binding, other.extrinsics, other.turn)
+                        == (member.binding, member.extrinsics, member.turn)
+                })
+            })
+        };
+        match q.map(|q| decisive(q, self.usable, self.other, same)) {
+            Some(Ok(())) if open.is_empty() && !self.rules.provisional => {
+                let text = format!("the simplest of the settled class's {members} members ({at})");
+                self.said.settled(QuestionId::Q6, text);
+            }
+            Some(Ok(())) => {
+                let until = if self.rules.provisional {
+                    " until take 14"
+                } else {
+                    ""
+                };
+                let text = format!(
+                    "the gross class and the relative roll, with the simplest of {members} \
+                     members and the fine class open{until} ({at}; open directions {open:?})"
+                );
+                self.said.redirected(QuestionId::Q6, text);
+            }
+            Some(Err(why)) => {
+                let text = format!(
+                    "best of {} classes, not decisive, with the simplest of its {members} \
+                     members ({why}; {at})",
+                    self.first.classes.len()
+                );
+                self.said.open(QuestionId::Q6, text);
+            }
+            None => {
+                let text = "the class stage J names, of which no question was asked".to_owned();
+                self.said.open(QuestionId::Q6, text);
+            }
+        }
+    }
+
+    /// Q4: the canvas map the fitted scale reads as, where the rule
+    /// holds; the fitted scale where it reads as none; the base's map
+    /// otherwise, and always on stand-in clips.
+    fn scale(&mut self) {
+        let Some(q) = self.first.question(QuestionId::Q4) else {
+            return;
+        };
+        let param = |id: ParamId| {
+            let fine = self.first.fine.as_ref()?;
+            fine.params.iter().find(|param| param.id == id)
+        };
+        let at = param(ParamId::Scale).map_or_else(
+            || "no scale fitted".to_owned(),
+            |scale| format!("scale {:.5} with σ {:.5}", scale.value, scale.sigma),
+        );
+        let stays = self.geo.canvas;
+        if self.rules.provisional {
+            let text = format!("stays {stays:?}, which clips 8 to 10 can't settle ({at})");
+            self.said.open(QuestionId::Q4, text);
+            return;
+        }
+        if self.usable == Some(false) {
+            let text = format!("stays {stays:?}, the take not being usable ({at})");
+            self.said.open(QuestionId::Q4, text);
+            return;
+        }
+        match q.best {
+            Some(Answer::Canvas(CanvasMap::Fitted { scale }))
+                if scale.is_finite() && scale > 0.0 =>
+            {
+                self.geo.canvas = CanvasMap::Fitted { scale };
+                let text = format!(
+                    "between or beyond the readings, so the canvas map is the fitted scale \
+                     {scale:.5} over C ({at})"
+                );
+                self.said.redirected(QuestionId::Q4, text);
+            }
+            Some(Answer::Canvas(map)) if !matches!(map, CanvasMap::Fitted { .. }) => {
+                let height = param(ParamId::Height).map(|height| height.value);
+                let height_held = self
+                    .rules
+                    .tripod_height_m
+                    .zip(height)
+                    .is_some_and(|(stated, found)| (found / stated - 1.0).abs() <= 0.1);
+                let held = decisive(q, self.usable, self.other, |_, theirs| {
+                    theirs.best == q.best
+                })
+                .and_then(|()| {
+                    if height_held {
+                        Ok(())
+                    } else {
+                        Err("the fitted height isn't within 10 % of Pat's".to_owned())
+                    }
+                });
+                match held {
+                    Ok(()) => {
+                        self.geo.canvas = map;
+                        self.said.settled(QuestionId::Q4, format!("{map:?} ({at})"));
+                    }
+                    Err(why) => {
+                        let text = format!(
+                            "stays {stays:?}, not decisive, the scale reading as {map:?} \
+                             ({why}; {at})"
+                        );
+                        self.said.open(QuestionId::Q4, text);
+                    }
+                }
+            }
+            _ => {
+                let text = format!("stays {stays:?}, the report naming no canvas map ({at})");
+                self.said.open(QuestionId::Q4, text);
+            }
+        }
+    }
+
+    /// V3 or V6: the one the rule settles on take 14, and V6 otherwise.
+    fn generation(&mut self) {
+        let Some(q) = self.first.question(QuestionId::V3V6) else {
+            return;
+        };
+        let Some(Answer::Generation(best)) = q.best else {
+            return;
+        };
+        let at = numbers(q);
+        let held = if self.rules.provisional {
+            Err("the question is take 14's".to_owned())
+        } else {
+            decisive(q, self.usable, self.other, |_, theirs| {
+                theirs.best == q.best
+            })
+        };
+        match held {
+            Ok(()) => {
+                self.geo.generation = best;
+                self.said
+                    .settled(QuestionId::V3V6, format!("{best:?} ({at})"));
+            }
+            Err(why) => {
+                self.geo.generation = Generation::V6;
+                let text = format!("V6, the one field 136 = 4 marks in use ({why}; {at})");
+                self.said.ruled(QuestionId::V3V6, text);
+            }
+        }
+    }
+
+    /// Q5, under V6: the reading the rule settles; the best one with
+    /// the residual floor's branch where none fits; `RadialOnly` where
+    /// no reading is told from the best; the readings the classes were
+    /// judged under otherwise.
+    fn reading(&mut self) {
+        if self.geo.generation != Generation::V6 {
+            return;
+        }
+        let Some(q) = self.first.question(QuestionId::Q5) else {
+            return;
+        };
+        let Some(Answer::Reading(best)) = q.best else {
+            return;
+        };
+        // Q5 reads the along-seam part where the tilts are open.
+        let along = matches!(self.first.kind, Kind::Wall | Kind::Turn);
+        let rows = self.first.judge.as_ref().map_or(&[][..], |j| &j.readings);
+        let rows: Vec<(V6Reading, f64)> = rows
+            .iter()
+            .filter_map(|row| match row.reading {
+                Reading::V6(v6) => {
+                    let px = if along { row.along_px } else { row.residual_px };
+                    Some((v6, judge::or_last(px)))
+                }
+                Reading::V3 => None,
+            })
+            .collect();
+        let n = rows.len();
+        let worst = rows
+            .iter()
+            .map(|row| row.1)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let radial = rows.iter().find(|row| row.0 == V6Reading::RADIAL_ONLY);
+        // Whether any reading is told from the best: condition 2, with
+        // the worst as the runner-up.
+        let told = n > 1 && judge::conditions(q.best_px, Some(worst), q.sigma_px, 0, 0, 0.0)[1];
+        let at = numbers(q);
+        if q.best_px > FLOOR_PX {
+            self.geo.v6 = best;
+            let text = format!(
+                "no listed reading fits, residual {:.2} px, so the best of {n} is kept and \
+                 the residual floor's branch follows ({best:?}; {at})",
+                q.best_px
+            );
+            self.said.redirected(QuestionId::Q5, text);
+        } else if !told {
+            self.geo.v6 = V6Reading::RADIAL_ONLY;
+            let text = format!(
+                "d5 to d12 not measurable at the seam on this unit, so RadialOnly is kept \
+                 (the worst of {n} readings {worst:.2} px; {at})"
+            );
+            self.said.ruled(QuestionId::Q5, text);
+        } else {
+            let gain = radial.map_or(f64::NAN, |radial| radial.1 - q.best_px);
+            let held = decisive(q, self.usable, self.other, |_, theirs| {
+                theirs.best == q.best
+            })
+            .and_then(|()| {
+                // A decisive RadialOnly has nothing to lower.
+                if best == V6Reading::RADIAL_ONLY || gain >= 0.3 {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "it lowers RadialOnly's residual by {gain:.2} px, not 0.3"
+                    ))
+                }
+            });
+            match held {
+                Ok(()) => {
+                    self.geo.v6 = best;
+                    let text = format!("{best:?} ({gain:.2} px under RadialOnly; {at})");
+                    self.said.settled(QuestionId::Q5, text);
+                }
+                Err(why) => {
+                    let text = format!(
+                        "best of {n}, not decisive, and the reading the classes were judged \
+                         under is kept ({best:?} ranks first; {why}; {at})"
+                    );
+                    self.said.open(QuestionId::Q5, text);
+                }
+            }
+        }
+    }
+
+    /// The tz row, restated for the translation's two readings (the
+    /// review's F021), on a clip whose sectors hold a q. Before Q4 is
+    /// settled ([`Rules::scale_settled`]; stand-in clips never have it)
+    /// it is `AsStored`, the physical prior, whatever the ranking. With
+    /// the scale fixed, the reading the rule ranks first is settled
+    /// where the sectors' median q under it lies in [0.4, 1.0] m⁻¹;
+    /// with the q in range and the ranking not decisive it is
+    /// `AsStored`; with the q out of range the translation is to be
+    /// fitted, and `AsStored` stays until then.
+    fn translation(&mut self) {
+        if self.member.is_none() || !matches!(self.first.kind, Kind::Wall | Kind::Turn) {
+            return;
+        }
+        let Some(q) = self.first.question(QuestionId::Tz) else {
+            return;
+        };
+        let Some(Answer::Tz(best)) = q.best else {
+            return;
+        };
+        let median = match self.first.fine.as_ref().map(|fine| &fine.depth) {
+            Some(SceneDepth::Sectors(q)) => judge::median_q(q),
+            _ => f64::NAN,
+        };
+        let at = format!(
+            "{best:?} ranks first with the sectors' median q {median:.2} m⁻¹; {}",
+            numbers(q)
+        );
+        let in_range = (0.4..=1.0).contains(&median);
+        if self.rules.provisional || !self.rules.scale_settled {
+            self.geo.tz = TranslationConv::AsStored;
+            let text = format!("AsStored, the physical prior, before Q4 is settled ({at})");
+            self.said.redirected(QuestionId::Tz, text);
+            return;
+        }
+        match decisive(q, self.usable, self.other, |_, theirs| {
+            theirs.best == q.best
+        }) {
+            _ if !in_range => {
+                self.geo.tz = TranslationConv::AsStored;
+                let text = format!(
+                    "neither reading puts the wall between 0.4 and 1.0 m⁻¹, so the \
+                     translation is to be fitted and AsStored stays until then ({at})"
+                );
+                self.said.redirected(QuestionId::Tz, text);
+            }
+            Ok(()) => {
+                self.geo.tz = best;
+                self.said
+                    .settled(QuestionId::Tz, format!("{best:?} ({at})"));
+            }
+            Err(why) => {
+                self.geo.tz = TranslationConv::AsStored;
+                let text = format!("AsStored, not decisive ({why}; {at})");
+                self.said.ruled(QuestionId::Tz, text);
+            }
+        }
+    }
+
+    /// The residual floor: held, or an own calibration, of which
+    /// nothing is applied here (8.7).
+    fn floor(&mut self) {
+        let Some(q) = self.first.question(QuestionId::Floor) else {
+            return;
+        };
+        let fine = self.first.fine.as_ref();
+        let px = fine.map_or(f64::NAN, |fine| fine.median_residual_px);
+        if q.settled {
+            let text = format!("held ({px:.2} px, at most {FLOOR_PX})");
+            self.said.settled(QuestionId::Floor, text);
+        } else {
+            let text = format!(
+                "an own calibration that also frees each lens's scale and ξ, of which \
+                 nothing is applied here ({px:.2} px, above {FLOOR_PX})"
+            );
+            self.said.redirected(QuestionId::Floor, text);
+        }
+    }
+
+    /// Up and down: where the horizon rule passes one quarter turn, and
+    /// record 2 registers within 1° of identity under it or wasn't
+    /// registered at all, the quarter turn of the member the entry took
+    /// (the rule's own where it took none); 0 and open where none or
+    /// several pass, or the two checks disagree.
+    fn upright(&mut self) {
+        let Some(row) = &self.first.upright else {
+            return;
+        };
+        let asked = self.first.question(QuestionId::Upright);
+        let choice = row.choice.filter(|_| asked.is_none_or(|q| q.settled));
+        // The rule's turn is that of the candidate it was read on; the
+        // entry's is its own member's, which the fit carried there by
+        // the nadir.
+        let choice = choice.map(|turn| self.taken.unwrap_or(turn));
+        match (choice, row.registration) {
+            (Some(turn), Some(seen)) if seen.angle_deg <= 1.0 => {
+                self.geo.upright = turn;
+                let text = format!(
+                    "{turn:?}, by the horizon rule and record 2 ({:.2}° from identity)",
+                    seen.angle_deg
+                );
+                self.said.settled(QuestionId::Upright, text);
+            }
+            (Some(turn), Some(seen)) => {
+                self.geo.upright = QuarterTurn::Zero;
+                let text = format!(
+                    "open at 0, the two checks disagreeing (the horizon rule picks {turn:?} \
+                     and record 2 registers {:.2}° from identity under it)",
+                    seen.angle_deg
+                );
+                self.said.redirected(QuestionId::Upright, text);
+            }
+            (Some(turn), None) => {
+                self.geo.upright = turn;
+                let text = format!("{turn:?}, by the horizon rule alone (no record 2 registered)");
+                self.said.settled(QuestionId::Upright, text);
+            }
+            (None, _) => {
+                self.geo.upright = QuarterTurn::Zero;
+                let passing = row
+                    .turns
+                    .iter()
+                    .filter(|turn| {
+                        turn.horizon.tilt_deg.abs() <= 5.0 && turn.horizon.upper_over_lower > 1.0
+                    })
+                    .count();
+                let text = format!(
+                    "open at 0 ({passing} of {} quarter turns pass the horizon rule)",
+                    row.turns.len()
+                );
+                self.said.redirected(QuestionId::Upright, text);
+            }
+        }
+    }
+}
+
 /// 8.6's rules on `primary`'s report, with `second` as the second scene
 /// that condition 4 of the decisiveness rule asks for: each question the
 /// reports speak to is settled, redirected or left open as its row says,
 /// and the entry takes what follows, from `primary`'s base geometry, at
 /// this build's [`super::VERSION`].
 ///
+/// The gross rule fails where every clip that ran stage G fails it: the
+/// entry is then `primary`'s base as given, not stitchable. Where
+/// `primary` alone fails it, the rules read `second` with `primary` as
+/// its second scene.
+///
+/// The entry's status is `Fitted` where it holds a fitted canvas map or
+/// fitted extrinsics, `Settled` where the rules aren't provisional, Q6
+/// is settled and no rule stays open or redirects to another take, and
+/// `Provisional` otherwise; with no stage J it is the base's. Its
+/// evidence names each rule that spoke and ends with the rules' own.
+///
 /// It always returns an entry (8.6's "M3.6 always writes an entry"): it
 /// never fails and never panics, whatever the reports hold, NaN
 /// included, and whether or not they are of one camera.
-#[expect(unused_variables, reason = "M3.6 unit (b) writes the body")]
 pub fn verdict(primary: &FitReport, second: Option<&FitReport>, rules: &Rules) -> Entry {
-    todo!()
+    let mut said = Said::default();
+
+    // The gross rule, on every clip that ran stage G.
+    let passes = |report: &FitReport| {
+        let q = report.question(QuestionId::Gross)?;
+        let ncc = report.gross.as_ref().map_or(f64::NAN, |g| g.best_ncc);
+        Some((q.settled, ncc))
+    };
+    let spoke: Vec<(bool, f64)> = std::iter::once(primary)
+        .chain(second)
+        .filter_map(passes)
+        .collect();
+    let nccs: Vec<String> = spoke.iter().map(|(_, ncc)| format!("{ncc:.2}")).collect();
+    let nccs = nccs.join(" and ");
+    if !spoke.is_empty() && spoke.iter().all(|(pass, _)| !pass) {
+        let text = format!(
+            "the base geometry stays as given and isn't stitched, and the design note on \
+             the lens frame starts (the best stage-G NCC {nccs}, under {GROSS_NCC})"
+        );
+        said.redirected(QuestionId::Gross, text);
+        return Entry {
+            version: VERSION,
+            geometry: primary.base.clone(),
+            stitchable: false,
+            fired: said.fired,
+        };
+    }
+    let swapped = passes(primary).is_some_and(|(pass, _)| !pass);
+    let (first, other) = match second {
+        Some(second) if swapped => (second, Some(primary)),
+        _ => (primary, second),
+    };
+    if spoke.iter().all(|(pass, _)| *pass) {
+        if !spoke.is_empty() {
+            let text = format!("held (the best stage-G NCC {nccs}, at least {GROSS_NCC})");
+            said.settled(QuestionId::Gross, text);
+        }
+    } else {
+        let text = format!(
+            "held on one clip of two, which the rules read (the best stage-G NCC {nccs}, \
+             against {GROSS_NCC})"
+        );
+        said.open(QuestionId::Gross, text);
+    }
+
+    // The fit's own outcome: a member of the class stage J names, or
+    // the fitted extrinsics under the best class's readings.
+    let take = |geo: &mut Geometry, from: &Geometry| {
+        geo.binding = from.binding;
+        geo.extrinsics = from.extrinsics;
+        geo.turn = from.turn;
+        geo.tz = from.tz;
+        geo.generation = from.generation;
+        geo.v6 = from.v6;
+    };
+    let mut geo = primary.base.clone();
+    let named = first
+        .judge
+        .as_ref()
+        .and_then(|judged| judged.class)
+        .and_then(|class| first.classes.get(class));
+    // Condition 4 on a class: the second scene's best class shares a
+    // member with this one's. A wall's class is a gross one, wider than
+    // an open take's fine one, so the entry takes the simplest member
+    // the two scenes agree on, and the class's simplest where they
+    // agree on none.
+    let theirs =
+        other.and_then(
+            |other| match other.question(QuestionId::Q6).and_then(|q| q.best) {
+                Some(Answer::Class(class)) => other.classes.get(class),
+                _ => None,
+            },
+        );
+    let agreed = |member: &&Geometry| {
+        theirs.is_some_and(|class| {
+            class.members.iter().any(|other| {
+                (other.binding, other.extrinsics, other.turn)
+                    == (member.binding, member.extrinsics, member.turn)
+            })
+        })
+    };
+    let member = named
+        .and_then(|class| {
+            let shared = class.members.iter().filter(agreed);
+            shared
+                .min_by_key(|member| simplicity(member))
+                .or_else(|| simplest(class))
+        })
+        .cloned();
+    let mut taken = None;
+    if let Some(member) = &member {
+        take(&mut geo, member);
+        taken = Some(member.upright);
+    } else if let Some(judged) = &first.judge {
+        // The rotation was fitted from the best class's rig.
+        if let Some(best) = first
+            .classes
+            .first()
+            .and_then(|class| class.members.first())
+        {
+            take(&mut geo, best);
+            taken = Some(best.upright);
+        }
+        geo.extrinsics = judged.extrinsics;
+    }
+
+    let mut ruling = Ruling {
+        first,
+        other,
+        rules,
+        usable: None,
+        member,
+        taken,
+        geo,
+        said,
+    };
+    ruling.usable();
+    ruling.screen_side();
+    ruling.binding();
+    ruling.scale();
+    ruling.generation();
+    ruling.reading();
+    ruling.class();
+    ruling.translation();
+    ruling.floor();
+    ruling.upright();
+    let Ruling {
+        mut geo, mut said, ..
+    } = ruling;
+
+    let place = |id: QuestionId| QuestionId::ALL.iter().position(|other| *other == id);
+    said.fired.sort_by_key(|fired| place(fired.question));
+    if said.fired.is_empty() {
+        // No rule spoke: the base as given.
+        return Entry {
+            version: VERSION,
+            geometry: geo,
+            stitchable: true,
+            fired: said.fired,
+        };
+    }
+    let fitted = matches!(geo.canvas, CanvasMap::Fitted { .. })
+        || matches!(geo.extrinsics, Extrinsics::Fitted { .. });
+    let class_settled = said
+        .fired
+        .iter()
+        .any(|fired| fired.question == QuestionId::Q6 && fired.outcome == Outcome::Settled);
+    geo.status = if fitted {
+        Status::Fitted
+    } else if first.judge.is_none() {
+        geo.status
+    } else if !rules.provisional && class_settled && !said.held_back {
+        Status::Settled
+    } else {
+        Status::Provisional
+    };
+    // Each rule's answer, without its numbers.
+    let answers: Vec<String> = said
+        .fired
+        .iter()
+        .map(|fired| {
+            let answer = fired.text.split(" (").next().unwrap_or_default();
+            format!("{} {answer}", label(fired.question))
+        })
+        .collect();
+    let provisional = if rules.provisional {
+        ", provisional on stand-in clips"
+    } else {
+        ""
+    };
+    geo.evidence = format!(
+        "8.6's rules{provisional}: {}. {}",
+        answers.join("; "),
+        rules.evidence
+    );
+    Entry {
+        version: VERSION,
+        geometry: geo,
+        stitchable: true,
+        fired: said.fired,
+    }
 }

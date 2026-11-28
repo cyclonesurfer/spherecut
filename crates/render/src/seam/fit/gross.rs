@@ -3,6 +3,7 @@
 //! and those within 0.8 of the best kept for stage F.
 
 use std::num::NonZero;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
 use glam::{DQuat, DVec2, DVec3};
@@ -199,6 +200,61 @@ impl Plan {
             (ab - a * b) / (var_a * var_b).sqrt() * n / falls.len() as f64
         })
     }
+}
+
+/// The plan fits share, once [`share`] has turned sharing on, and how
+/// often it was built and reused since.
+#[derive(Default)]
+struct Slot {
+    plan: Option<Arc<Plan>>,
+    built: u64,
+    reused: u64,
+}
+
+/// `None` until [`share`] turns sharing on: a fit then plans for
+/// itself, as `rig-fit` and the app do.
+static SHARED: Mutex<Option<Slot>> = Mutex::new(None);
+
+/// Turns stage G's shared plan on or off for the process (the review's
+/// F020). While it is on, a fit whose candidates' rigs are the last
+/// plan's takes that plan instead of working its own out: the rigs are
+/// the key, and they are what a fit's calibration, base geometry, tune,
+/// front track, sides and candidates come to, so fits of one geometry
+/// on several clips share a plan and a fit of another calibration never
+/// does. The strips' spec is no part of it: stage G reads the pictures
+/// and no strip. One plan is held, about 185 MB for the whole space,
+/// until another replaces it or sharing is turned off. The fit matrix
+/// and the recovery turn it on; nothing else does.
+#[doc(hidden)]
+pub fn share(on: bool) {
+    let mut slot = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+    *slot = on.then(Slot::default);
+}
+
+/// How many plans were built and how many fits took a shared one since
+/// [`share`] turned sharing on; `None` while it is off.
+#[doc(hidden)]
+pub fn shared() -> Option<(u64, u64)> {
+    let slot = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+    slot.as_ref().map(|slot| (slot.built, slot.reused))
+}
+
+/// Stage G's plan for a fit's candidates: the shared one where sharing
+/// is on and its rigs are these, and one worked out here otherwise.
+pub(super) fn plan(rigs: Vec<Rig>) -> Arc<Plan> {
+    let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(slot) = shared.as_mut() else {
+        drop(shared);
+        return Arc::new(Plan::new(rigs));
+    };
+    if let Some(plan) = slot.plan.as_ref().filter(|plan| plan.rigs == rigs) {
+        slot.reused += 1;
+        return Arc::clone(plan);
+    }
+    let plan = Arc::new(Plan::new(rigs));
+    slot.plan = Some(Arc::clone(&plan));
+    slot.built += 1;
+    plan
 }
 
 /// One frame's two small luma pictures, by track, copied out of its
