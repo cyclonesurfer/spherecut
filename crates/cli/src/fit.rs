@@ -290,17 +290,22 @@ pub fn run(args: &Args, out: &mut dyn Write) -> Result<RunOutput, FitCliError> {
     run_on(args, out, &TURN_SPEC)
 }
 
-/// [`run`] with `--turns` measuring on `turn_spec`'s strips: a test's
-/// files are small, and a turn on Tier 2's strips costs as much on them
-/// as on footage (half a second here).
+/// [`run`] on `spec`'s strips, which `--turns` measures on and a fit
+/// reads: a test's files are small, and a strip of Tier 2's costs as
+/// much on them as on footage (half a second here) and is finer than
+/// their lenses' pictures, which shows a fit nothing.
 #[doc(hidden)]
 pub fn run_on(
     args: &Args,
     out: &mut dyn Write,
-    turn_spec: &StripSpec,
+    spec: &StripSpec,
 ) -> Result<RunOutput, FitCliError> {
+    let turn_spec = spec;
     let frames = frames(&args.frames).map_err(FitCliError::Usage)?;
-    let opts = asked(args)?;
+    let opts = asked(args)?.map(|opts| FitOptions {
+        spec: *spec,
+        ..opts
+    });
     let printed = |source| FitCliError::Io {
         path: PathBuf::from("the output"),
         source,
