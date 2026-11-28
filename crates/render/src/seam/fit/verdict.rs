@@ -9,7 +9,7 @@
 //! class's simplest where the two share none, with the readings the
 //! classes were judged under; or the fitted extrinsics where no
 //! candidate predicts the rotation. Where the base geometry is itself
-//! one of those members, it is the one taken ([`pick`]): a fit that
+//! one of those members, it is the one taken (`pick`): a fit that
 //! starts from a member of the class it names keeps it. A rule that
 //! settles sets its answer;
 //! one that redirects
