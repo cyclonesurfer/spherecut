@@ -439,9 +439,10 @@ fn tripod_height(role: &str) -> Vec<String> {
 ///   leaves undetermined ([`stated`]).
 /// - Camera's row for the X5 is the verdict's entry of clip 8 with clip
 ///   10, or the placeholder with `stitchable` false where the gross
-///   rule failed on both ([`row_follows`]). Until M3.6's unit (d) pastes
-///   the row this run prints, the table holds the placeholder as
-///   stitchable and this fails, as it should.
+///   rule failed on both ([`row_follows`]). The row is what this run
+///   printed on 2026-11-28 (`docs/research/m3/fit-clip8.md`), and the
+///   fit starts from it, so a run that prints another fails here until
+///   a person writes that one in the table.
 /// - Each `--json` file holds what its run returned.
 ///
 /// Controls: the placeholder row, not stitchable, against a passing

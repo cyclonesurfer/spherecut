@@ -967,8 +967,9 @@ impl Matrix {
     /// is the test's own least squares of each term on the turn, the
     /// three slopes' length ([`plain_slope`]), and must be half a frame
     /// within 0.1. Control: the frames at rest alone, which turn through
-    /// nothing. `fit::offset::regress`, unit (c)'s, is held to the same
-    /// on the same rows once it is built ([`REGRESS_BUILT`]).
+    /// nothing. `fit::offset::regress` is held to the same on the same
+    /// rows, with the same control. The sign of a late lens's slope is
+    /// `regress`'s to say, so both checks hold its size.
     fn rolling(&mut self) {
         let mut truth = Truth::of(planted::planted(GEOMETRIES[0])).open();
         truth.rig.late_frames = [0.0, LATE_FRAMES];
@@ -1052,15 +1053,13 @@ impl Matrix {
                 }))
                 .collect::<Vec<Value>>(),
         });
-        if REGRESS_BUILT {
-            let slope = offset::regress(&of(false));
-            table["regress_frames"] = json!([slope.frames, slope.se_frames]);
-            moving = moving.and(half(slope.frames));
-            self.controls.push((
-                "rolling-shutter: half a frame by regress from the frames at rest alone",
-                half(offset::regress(&of(true)).frames),
-            ));
-        }
+        let slope = offset::regress(&of(false));
+        table["regress_frames"] = json!([slope.frames, slope.se_frames]);
+        moving = moving.and(half(slope.frames));
+        self.controls.push((
+            "rolling-shutter: half a frame by regress from the frames at rest alone",
+            half(offset::regress(&of(true)).frames),
+        ));
         self.tables.push(("rolling-shutter", table));
         let want = Want {
             geo: space(&truth),
@@ -1714,14 +1713,6 @@ const MIRROR_NCC: f64 = 0.01;
 /// How late the rolling-shutter truth's lens 1 runs, in frames.
 const LATE_FRAMES: f64 = 0.5;
 
-/// Whether `fit::offset::regress` is built. It is unit (c)'s and a
-/// `todo!()` on this unit's branch, where the rolling-shutter truth
-/// reads the half frame by its own least squares alone; unit (d) sets
-/// this at the merge, and the truth then holds `regress` to the same on
-/// the same rows ([`Matrix::rolling`]). The sign of a late lens's slope
-/// is `regress`'s to say, so the check holds its size.
-const REGRESS_BUILT: bool = false;
-
 /// How late a lens runs by a plain least squares of the seam's rigid
 /// terms on the turn: each of a1, b1 and c0 fitted as a line in the
 /// turn, and the three slopes' length, in frames. An error where the
@@ -1783,8 +1774,7 @@ fn plain_slope(rows: &[OffsetRow]) -> Result<f64, String> {
 ///   and a pan at 10°/s and 20°/s between two rests: the planted
 ///   verdict on the frames at rest, and from the moving frames half a
 ///   frame within 0.1, by the test's own least squares and by
-///   `fit::offset::regress` once it is built ([`Matrix::rolling`],
-///   [`REGRESS_BUILT`]).
+///   `fit::offset::regress` ([`Matrix::rolling`]).
 /// - **`f019-wall-clutter`**, **`f021-camera-centre`**,
 ///   **`f026-mirrored`**: the review's F019, F021 and F026
 ///   ([`Matrix::wall_and_clutter`], [`Matrix::camera_centre`],
