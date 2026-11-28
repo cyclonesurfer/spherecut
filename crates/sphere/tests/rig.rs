@@ -87,6 +87,21 @@ fn cases() -> u32 {
         .unwrap_or(256)
 }
 
+/// The config [`run_cases`] runs a property under: `n` cases, for a
+/// test in the source file `source`, with proptest's own failure
+/// persistence. A failing case is then written to the regressions file
+/// beside `source` (`tests/rig.proptest-regressions` for this file) and
+/// run again first by every later run, as the `proptest!` macro's
+/// properties do: a runner made by hand names no source file, and
+/// proptest writes nothing without one (the review's F067).
+fn config(n: u32, source: &'static str) -> ProptestConfig {
+    ProptestConfig {
+        cases: n,
+        source_file: Some(source),
+        ..ProptestConfig::default()
+    }
+}
+
 /// Runs a property `n` times through proptest's runner, for the
 /// properties that run a fraction of `PROPTEST_CASES`: the `proptest!`
 /// macro would set its count back to the variable's.
@@ -94,12 +109,8 @@ fn run_cases<S: Strategy>(n: u32, strategy: S, test: impl Fn(S::Value) -> Result
 where
     S::Value: std::fmt::Debug,
 {
-    let config = ProptestConfig {
-        cases: n,
-        failure_persistence: None,
-        ..ProptestConfig::default()
-    };
-    if let Err(e) = proptest::test_runner::TestRunner::new(config).run(&strategy, test) {
+    if let Err(e) = proptest::test_runner::TestRunner::new(config(n, file!())).run(&strategy, test)
+    {
         panic!("{e}");
     }
 }
@@ -4283,10 +4294,57 @@ fn the_placeholder_writes_the_plans_json() {
     }
 }
 
+/// A planted property that fails on its first case, whatever it is
+/// given, and shrinks to 17: run under `config`, as a test of the
+/// source file `source`, and whether the regressions file beside
+/// `source` then holds the case.
+fn kept(config: ProptestConfig, source: &std::path::Path) -> Result<(), String> {
+    let file = source.with_extension("proptest-regressions");
+    let ran = proptest::test_runner::TestRunner::new(config).run(&(17u32..1000), |n| {
+        Err(TestCaseError::fail(format!("planted: {n} fails")))
+    });
+    if ran.is_ok() {
+        return Err("the planted property passed".into());
+    }
+    let text = std::fs::read_to_string(&file)
+        .map_err(|e| format!("no regressions file at {}: {e}", file.display()))?;
+    let held = text
+        .lines()
+        .any(|line| line.starts_with("cc ") && line.ends_with("# shrinks to 17"));
+    if held {
+        Ok(())
+    } else {
+        Err(format!("{} doesn't hold the case: {text}", file.display()))
+    }
+}
+
 /// A property's failing case is written to a regressions file beside
-/// the test, and run again first (the review's F067).
+/// the test's source, which proptest runs again first (the review's
+/// F067): [`run_cases`]' config, with a source file under a temporary
+/// folder in place of this one, leaves the planted property's case
+/// there. The control: the config the suite ran under before, with no
+/// failure persistence, which leaves no file.
 #[test]
-#[ignore = "M3.6 unit (c)"]
 fn a_failing_case_is_kept_in_a_regressions_file() {
-    todo!()
+    let _time = timed("a_failing_case_is_kept_in_a_regressions_file");
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("rig-regressions-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = |name: &str| -> (std::path::PathBuf, &'static str) {
+        let path = dir.join(name);
+        let leaked: &'static str = Box::leak(path.to_str().unwrap().to_owned().into_boxed_str());
+        (path, leaked)
+    };
+    let (path, name) = source("kept.rs");
+    let found = kept(config(4, name), &path);
+    let (path, name) = source("unkept.rs");
+    let old = ProptestConfig {
+        failure_persistence: None,
+        ..config(4, name)
+    };
+    let unkept = kept(old, &path);
+    std::fs::remove_dir_all(&dir).unwrap();
+    found.unwrap();
+    let why = must_fail("the config without failure persistence", unkept);
+    assert!(why.contains("no regressions file"), "{why}");
 }
