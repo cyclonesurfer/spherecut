@@ -45,6 +45,14 @@ pub struct Rules {
     /// Whether Pat's note says nothing stood nearer than 10 m (the
     /// usable take's rule); `None` where the note doesn't say.
     pub clear_to_10m: Option<bool>,
+    /// Whether Q4 is settled for this camera, so that the scale the wall
+    /// is read at is fixed: the tz row comes after Q4, and before it the
+    /// translation stays `AsStored`. Neither report of a wall and a turn
+    /// asks Q4, and a wall beside the open take has no second scene for
+    /// its own question, so the rules are told: `true` once take 14's
+    /// verdict has settled Q4 and the entry these reports were fitted
+    /// under holds its canvas map.
+    pub scale_settled: bool,
 }
 
 /// How one rule came out.
@@ -182,7 +190,10 @@ fn decisive(
             .filter(|(_, held)| !held)
             .map(|(n, _)| n.to_string())
             .collect();
-        return Err(if failed.is_empty() || q.best.is_none() {
+        // A question with a rule of its own holds none of conditions 1
+        // to 3, which are no part of what it failed.
+        let own = judge::rules_itself(q.id);
+        return Err(if own || failed.is_empty() || q.best.is_none() {
             "its own rule doesn't hold".to_owned()
         } else {
             format!("it fails condition {}", failed.join(" and "))
@@ -612,12 +623,14 @@ impl Ruling<'_> {
     }
 
     /// The tz row, restated for the translation's two readings (the
-    /// review's F021), on a clip whose sectors hold a q: with the scale
-    /// fixed, which stand-in clips never have, the reading the rule
-    /// ranks first is settled where the sectors' median q under it lies
-    /// in [0.4, 1.0] m⁻¹; with the q in range and the ranking not
-    /// decisive it is `AsStored`; with the q out of range the
-    /// translation is to be fitted, and `AsStored` stays until then.
+    /// review's F021), on a clip whose sectors hold a q. Before Q4 is
+    /// settled ([`Rules::scale_settled`]; stand-in clips never have it)
+    /// it is `AsStored`, the physical prior, whatever the ranking. With
+    /// the scale fixed, the reading the rule ranks first is settled
+    /// where the sectors' median q under it lies in [0.4, 1.0] m⁻¹;
+    /// with the q in range and the ranking not decisive it is
+    /// `AsStored`; with the q out of range the translation is to be
+    /// fitted, and `AsStored` stays until then.
     fn translation(&mut self) {
         if self.member.is_none() || !matches!(self.first.kind, Kind::Wall | Kind::Turn) {
             return;
@@ -637,7 +650,7 @@ impl Ruling<'_> {
             numbers(q)
         );
         let in_range = (0.4..=1.0).contains(&median);
-        if self.rules.provisional {
+        if self.rules.provisional || !self.rules.scale_settled {
             self.geo.tz = TranslationConv::AsStored;
             let text = format!("AsStored, the physical prior, before Q4 is settled ({at})");
             self.said.redirected(QuestionId::Tz, text);

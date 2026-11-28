@@ -329,6 +329,7 @@ fn rules() -> Rules {
         evidence: "docs/formats/insta360.md, the fit report of take 14".to_owned(),
         tripod_height_m: Some(1.5),
         clear_to_10m: Some(true),
+        scale_settled: true,
     }
 }
 
@@ -339,6 +340,7 @@ fn stand_in() -> Rules {
         evidence: "docs/formats/insta360.md, the fit reports of clips 8 and 10".to_owned(),
         tripod_height_m: None,
         clear_to_10m: None,
+        scale_settled: false,
     }
 }
 
@@ -654,6 +656,7 @@ impl Rng {
             evidence: "docs/formats/insta360.md".to_owned(),
             tripod_height_m: self.option(Rng::float),
             clear_to_10m: self.option(Rng::coin),
+            scale_settled: self.coin(),
         }
     }
 }
@@ -1047,6 +1050,17 @@ fn each_rule_settles_or_redirects_as_8_6_says() {
         Open,
     );
     assert_eq!(entry.geometry.canvas, CanvasMap::C);
+    // Q4 has a rule of its own and holds none of conditions 1 to 3: what
+    // it failed is that rule, and is worded so.
+    let own_rule = |entry: &Entry, id: Id| {
+        let text = &fired(entry, id).unwrap().text;
+        if text.contains("its own rule doesn't hold") && !text.contains("fails condition") {
+            Ok(())
+        } else {
+            Err(text.clone())
+        }
+    };
+    assert_eq!(own_rule(&entry, Id::Q4), Ok(()));
     let tall = Rules {
         tripod_height_m: Some(1.9),
         ..rules()
@@ -1108,6 +1122,10 @@ fn each_rule_settles_or_redirects_as_8_6_says() {
             .text
             .starts_with("best of 2 classes, not decisive")
     );
+    // The wording's control: Q6 is the decisiveness rule's, and what it
+    // failed is condition 2.
+    let why = must_fail("Q6 worded as a rule of its own", own_rule(&entry, Id::Q6));
+    assert!(why.contains("it fails condition 2"), "{why}");
     // The simplest member is by its signs and the rest, not by its
     // place: with the twin alone the entry is the twin.
     let mut only_twin = take_14();
@@ -1357,15 +1375,22 @@ fn each_rule_settles_or_redirects_as_8_6_says() {
             .text
             .starts_with("AsStored, not decisive")
     );
-    // Before Q4 is settled, which stand-in clips never have it.
-    let entry = crossed(
-        "the wall before Q4 is settled",
-        &wall([0.1, 0.9], 0.67),
-        &stand_in(),
-        Id::Tz,
-        Redirect,
-    );
-    assert_eq!(entry.geometry.tz, TranslationConv::AsStored);
+    // Before Q4 is settled the row is AsStored, whatever the wall ranks
+    // first: on the takes themselves, where nothing else stands in the
+    // rule's way, and on stand-in clips, which never have it.
+    let before_q4 = Rules {
+        scale_settled: false,
+        ..rules()
+    };
+    for (name, rules) in [
+        ("the wall before Q4 is settled", before_q4),
+        ("a stand-in's wall", stand_in()),
+    ] {
+        let entry = crossed(name, &wall([0.1, 0.9], 0.67), &rules, Id::Tz, Redirect);
+        assert_eq!(entry.geometry.tz, TranslationConv::AsStored);
+        let text = &fired(&entry, Id::Tz).unwrap().text;
+        assert!(text.contains("before Q4 is settled"), "{name}: {text}");
+    }
 }
 
 /// Reports as clips 8 and 10 give them make the provisional entry: the

@@ -359,7 +359,7 @@ pub(super) fn halving(gross: &Gross) -> bool {
 /// ([`ruled`]): the usable take, the gross rule, the screen's side, the
 /// scale's bounds, the residual floor and up and down. The others are
 /// the decisiveness rule's.
-fn rules_itself(id: QuestionId) -> bool {
+pub(super) fn rules_itself(id: QuestionId) -> bool {
     match id {
         QuestionId::Usable
         | QuestionId::Gross

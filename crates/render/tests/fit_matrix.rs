@@ -217,6 +217,9 @@ fn rules(provisional: bool) -> Rules {
         evidence: "tests/fit_matrix.rs".to_owned(),
         tripod_height_m: Some(planted::TRIPOD_M),
         clear_to_10m: Some(true),
+        // The planted scale is the one the fit holds: Q4 is settled
+        // wherever the clips aren't stand-ins.
+        scale_settled: !provisional,
     }
 }
 
