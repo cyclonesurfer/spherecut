@@ -8,10 +8,12 @@
 //! a property holds reran it at 256. The command plans its run in three
 //! steps, and `--list` prints the plan and runs nothing.
 //!
-//! **The touched crates** come from `git diff --name-only` against
-//! `--base` (by default the merge base of `HEAD` and `main`), with the
-//! working tree's untracked files: a path in a workspace crate's folder
-//! (`crates/<folder>/` or `xtask/`) touches that crate. Outside every
+//! **The touched crates** come from `git diff --name-only --no-renames`
+//! against `--base` (by default the merge base of `HEAD` and `main`),
+//! with the working tree's untracked files: a path in a workspace
+//! crate's folder (`crates/<folder>/` or `xtask/`) touches that crate,
+//! and a file moved from one crate to another is a path in each, so it
+//! touches both. Outside every
 //! crate, the root `Cargo.toml`, `Cargo.lock`, a `rust-toolchain` file
 //! and `.cargo/` touch every crate, since each changes what every crate
 //! is built from; any other path (a doc, a script, a lint's
@@ -445,9 +447,14 @@ fn judged(cargo_ok: bool, output: &str) -> Result<Ran, String> {
 
 /// A git command's stdout, in the workspace's root.
 fn git(args: &[&str]) -> Result<String> {
+    git_in(&workspace_root(), args)
+}
+
+/// A git command's stdout, in `dir`.
+fn git_in(dir: &Path, args: &[&str]) -> Result<String> {
     let out = Command::new("git")
         .args(args)
-        .current_dir(workspace_root())
+        .current_dir(dir)
         .output()
         .with_context(|| format!("could not run `git {}`", args.join(" ")))?;
     if !out.status.success() {
@@ -460,11 +467,26 @@ fn git(args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// `git diff`'s arguments for the paths a tree changes against `base`.
+///
+/// `--no-renames`: git pairs a file removed with one added that is like
+/// it, by default, and `--name-only` then lists the new path alone, so
+/// a file moved out of a crate would leave that crate untouched and its
+/// properties at 256 cases. Unpaired, the move is a path in each crate.
+fn diff_args(base: &str) -> [&str; 5] {
+    ["diff", "--name-only", "--no-renames", base, "--"]
+}
+
 /// The paths the working tree changes against `base`, untracked files
 /// among them.
 fn changed_against(base: &str) -> Result<Vec<String>> {
-    let tracked = git(&["diff", "--name-only", base, "--"])?;
-    let untracked = git(&["ls-files", "--others", "--exclude-standard"])?;
+    changed_in(&workspace_root(), base)
+}
+
+/// [`changed_against`], for the repository at `dir`.
+fn changed_in(dir: &Path, base: &str) -> Result<Vec<String>> {
+    let tracked = git_in(dir, &diff_args(base))?;
+    let untracked = git_in(dir, &["ls-files", "--others", "--exclude-standard"])?;
     let paths: BTreeSet<String> = tracked
         .lines()
         .chain(untracked.lines())
@@ -540,6 +562,7 @@ pub fn run(a: Args) -> Result<()> {
         let ran = cargo_teed(
             &target.cargo_args(),
             &[("PROPTEST_CASES", OsStr::new(CASES))],
+            &[],
             false,
         );
         total += ran.elapsed;
@@ -1021,6 +1044,83 @@ error: test failed, to rerun pass `-p spherecut-render --test seam`
             refuses_an_empty_run(by_status),
         );
         assert!(why.contains("no test in the target"), "{why}");
+    }
+
+    /// A folder of this test run's own, emptied.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "spherecut-xtask-props-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A file a commit moved from one crate to another is changed in
+    /// both: the diff is read with `--no-renames`, so the crate the file
+    /// left is touched as the crate it went to is. Held on a repository
+    /// made here, of two commits.
+    ///
+    /// The control: the same diff with rename detection on (`-M`, git's
+    /// default), which lists the new path alone and leaves the first
+    /// crate, and every property that held the moved code, out.
+    #[test]
+    fn props_reads_a_moved_file_as_both_its_paths() {
+        let dir = scratch("moved");
+        // The repository is made under no configuration but its own.
+        let made = |args: &[&str]| {
+            let out = Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=props",
+                    "-c",
+                    "user.email=props@example.invalid",
+                ])
+                .args(args)
+                .current_dir(&dir)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        let (from, to) = ("crates/sphere/src/moved.rs", "crates/render/src/moved.rs");
+        for folder in ["crates/sphere/src", "crates/render/src"] {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        let text: String = (0..40)
+            .map(|n| format!("pub const C{n}: u32 = {n};\n"))
+            .collect();
+        std::fs::write(dir.join(from), text).unwrap();
+        std::fs::write(dir.join("crates/render/src/lib.rs"), "mod moved;\n").unwrap();
+        made(&["init", "-q"]);
+        made(&["add", "."]);
+        made(&["commit", "-q", "-m", "base"]);
+        made(&["mv", from, to]);
+        made(&["commit", "-q", "-m", "moved"]);
+
+        let changed = changed_in(&dir, "HEAD~1").unwrap();
+        assert_eq!(changed, [to, from]);
+        let names_both = |listed: &str| -> Result<(), String> {
+            let listed: Vec<&str> = listed.lines().collect();
+            match listed.contains(&from) && listed.contains(&to) {
+                true => Ok(()),
+                false => Err(format!("the diff lists {listed:?}")),
+            }
+        };
+        names_both(&git_in(&dir, &diff_args("HEAD~1")).unwrap()).unwrap();
+        let following = git_in(&dir, &["diff", "--name-only", "-M", "HEAD~1", "--"]).unwrap();
+        let why = must_fail(
+            "a diff that follows renames, naming both paths",
+            names_both(&following),
+        );
+        assert!(why.contains(to) && !why.contains(from), "{why}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Each target runs alone, by its own cargo arguments.

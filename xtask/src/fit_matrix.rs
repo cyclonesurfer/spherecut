@@ -21,7 +21,10 @@
 //! after the run prints the file as the test wrote it, whatever its rows
 //! hold, and then its path. `--only` goes to the test unread, as
 //! `SPHERECUT_FIT_MATRIX_ONLY`: a truth, a geometry or the push subset's
-//! name, which the test tells apart.
+//! name, which the test tells apart. The flag alone narrows a run:
+//! without it the variable is taken out of cargo's environment, so a
+//! value left in the caller's shell can't run part of the matrix under
+//! the whole one's name, and the command says which value it dropped.
 //!
 //! The command exits non-zero when the test fails, is skipped, is
 //! ignored or filtered out, when its target is missing, or when it
@@ -80,6 +83,61 @@ fn cargo_args(dev: bool) -> Vec<&'static str> {
     args
 }
 
+/// The run's own variables in cargo's environment: the ones it sets,
+/// and the ones it takes out whatever the caller's shell holds.
+struct MatrixEnv {
+    set: Vec<(&'static str, OsString)>,
+    unset: Vec<&'static str>,
+}
+
+impl MatrixEnv {
+    /// The variables set, as [`cargo_teed`] takes them.
+    fn given(&self) -> Vec<(&str, &OsStr)> {
+        self.set.iter().map(|(k, v)| (*k, v.as_os_str())).collect()
+    }
+
+    /// The variables set, as the run prints them before its command.
+    fn echo(&self) -> String {
+        let set: Vec<String> = self
+            .set
+            .iter()
+            .map(|(k, v)| format!("{k}={}", Path::new(v).display()))
+            .collect();
+        set.join(" ")
+    }
+}
+
+/// The variables of a run that writes its report to `report`: [`OUT`],
+/// and [`ONLY`] as `--only` gave it. Without `--only` the variable is
+/// taken out, so that the test reads the flag and never the caller's
+/// shell: a value left there would narrow a run that claims the whole
+/// matrix, which is what a push waits on (4.1 rule 6).
+fn matrix_env(report: &Path, only: Option<&str>) -> MatrixEnv {
+    let mut env = MatrixEnv {
+        set: vec![(OUT, report.as_os_str().to_owned())],
+        unset: Vec::new(),
+    };
+    match only {
+        Some(only) => env.set.push((ONLY, only.into())),
+        None => env.unset.push(ONLY),
+    }
+    env
+}
+
+/// What the run says of the caller's own [`ONLY`], `inherited`, where it
+/// drops one: there is no `--only`, and the variable holds a value.
+fn dropped_only(only: Option<&str>, inherited: Option<&OsStr>) -> Option<String> {
+    let inherited = inherited.filter(|value| !value.is_empty())?;
+    if only.is_some() {
+        return None;
+    }
+    let value = Path::new(inherited).display();
+    Some(format!(
+        "{ONLY}={value} in the environment is not passed on, and the whole matrix runs: --only \
+         {value} runs that part alone"
+    ))
+}
+
 /// What a command printed, and how it ended.
 pub(crate) struct Teed {
     /// Whether it exited with status 0.
@@ -89,22 +147,39 @@ pub(crate) struct Teed {
     pub(crate) elapsed: Duration,
 }
 
-/// Runs `cargo` with `args` in the workspace root, its stdout and stderr
-/// on one pipe, as `hw-test` reads a run, with [`PLAIN_OUTPUT`] over the
-/// caller's terminal settings. With `echo`, what it prints goes to
-/// stderr as it comes, since a run takes minutes.
-pub(crate) fn cargo_teed(args: &[&str], env: &[(&str, &OsStr)], echo: bool) -> Teed {
+/// `cargo` with `args` in the workspace root, with [`PLAIN_OUTPUT`] over
+/// the caller's terminal settings, `env` set and each of `unset` taken
+/// out of the environment it inherits.
+fn cargo_command(args: &[&str], env: &[(&str, &OsStr)], unset: &[&str]) -> Command {
+    let mut cargo = Command::new("cargo");
+    cargo
+        .args(args)
+        .envs(PLAIN_OUTPUT.iter().map(|&(k, v)| (k, OsStr::new(v))))
+        .envs(env.iter().copied())
+        .current_dir(workspace_root())
+        .stdin(Stdio::null());
+    for name in unset {
+        cargo.env_remove(name);
+    }
+    cargo
+}
+
+/// Runs `cargo` with `args` in the workspace root ([`cargo_command`]),
+/// its stdout and stderr on one pipe, as `hw-test` reads a run. With
+/// `echo`, what it prints goes to stderr as it comes, since a run takes
+/// minutes.
+pub(crate) fn cargo_teed(
+    args: &[&str],
+    env: &[(&str, &OsStr)],
+    unset: &[&str],
+    echo: bool,
+) -> Teed {
     let start = Instant::now();
     let run = || -> std::io::Result<(bool, Vec<u8>)> {
         let (mut reader, writer) = std::io::pipe()?;
         // The Command is a temporary, so its copies of the write end
         // close once the child has started and the read ends at EOF.
-        let mut child = Command::new("cargo")
-            .args(args)
-            .envs(PLAIN_OUTPUT.iter().map(|&(k, v)| (k, OsStr::new(v))))
-            .envs(env.iter().copied())
-            .current_dir(workspace_root())
-            .stdin(Stdio::null())
+        let mut child = cargo_command(args, env, unset)
             .stdout(writer.try_clone()?)
             .stderr(writer)
             .spawn()?;
@@ -216,14 +291,13 @@ pub fn run(a: Args) -> Result<()> {
         None => default_report(&hw_test::target_dir(&root)),
     };
     clear(&report)?;
-    let mut env: Vec<(&str, OsString)> = vec![(OUT, report.clone().into_os_string())];
-    if let Some(only) = &a.only {
-        env.push((ONLY, only.into()));
+    let env = matrix_env(&report, a.only.as_deref());
+    if let Some(dropped) = dropped_only(a.only.as_deref(), std::env::var_os(ONLY).as_deref()) {
+        eprintln!("==> {dropped}");
     }
-    let env: Vec<(&str, &OsStr)> = env.iter().map(|(k, v)| (*k, v.as_os_str())).collect();
     let args = cargo_args(a.dev);
-    eprintln!("==> {OUT}={} cargo {}", report.display(), args.join(" "));
-    let ran = cargo_teed(&args, &env, true);
+    eprintln!("==> {} cargo {}", env.echo(), args.join(" "));
+    let ran = cargo_teed(&args, &env.given(), &env.unset, true);
     let written = std::fs::read_to_string(&report).ok();
     if let Some(text) = &written {
         eprintln!("==> the matrix's report");
@@ -435,6 +509,75 @@ mod tests {
         assert_eq!(
             default_report(Path::new("/t")),
             Path::new("/t/fit-matrix/report.json")
+        );
+    }
+
+    /// What a run's cargo is told of [`ONLY`]: `Some` of the value it is
+    /// set to, `None` where it is taken out of the environment, and an
+    /// error where the command says nothing of it, so that cargo and the
+    /// test inherit whatever the caller's shell holds.
+    fn told_of_only(cargo: &Command) -> Result<Option<String>, String> {
+        cargo
+            .get_envs()
+            .find(|(name, _)| *name == OsStr::new(ONLY))
+            .map(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()))
+            .ok_or_else(|| format!("the command leaves the caller's {ONLY} as it is"))
+    }
+
+    /// `--only` alone narrows the matrix: its value reaches the test as
+    /// `SPHERECUT_FIT_MATRIX_ONLY`, and without it the variable is taken
+    /// out of cargo's environment, so a value left in the caller's shell
+    /// can't run part of the matrix under the whole one's name. The run
+    /// says so when it drops one.
+    ///
+    /// The control: the command as it was built before, with the
+    /// report's path alone, which says nothing of the variable and so
+    /// inherits it.
+    #[test]
+    fn fit_matrix_narrows_by_its_flag_alone() {
+        let report = Path::new("/t/fit-matrix/report.json");
+        let command = |only: Option<&str>| {
+            let env = matrix_env(report, only);
+            cargo_command(&cargo_args(true), &env.given(), &env.unset)
+        };
+        assert_eq!(told_of_only(&command(None)), Ok(None));
+        assert_eq!(
+            told_of_only(&command(Some("push"))),
+            Ok(Some("push".to_owned()))
+        );
+        for only in [None, Some("push")] {
+            let cargo = command(only);
+            let out = cargo
+                .get_envs()
+                .find(|(name, _)| *name == OsStr::new(OUT))
+                .and_then(|(_, value)| value);
+            assert_eq!(out, Some(report.as_os_str()), "{only:?}");
+        }
+        let before = cargo_command(&cargo_args(true), &[(OUT, report.as_os_str())], &[]);
+        let why = must_fail(
+            "a run given the report's path alone, told of the variable",
+            told_of_only(&before),
+        );
+        assert!(why.contains(ONLY), "{why}");
+
+        // What the run says of a value it drops, and when.
+        let dropped = dropped_only(None, Some(OsStr::new("q5"))).unwrap();
+        assert!(
+            dropped.contains("SPHERECUT_FIT_MATRIX_ONLY=q5") && dropped.contains("--only q5"),
+            "{dropped}"
+        );
+        assert_eq!(dropped_only(None, None), None);
+        assert_eq!(dropped_only(None, Some(OsStr::new(""))), None);
+        // With the flag the flag's value runs, and nothing is dropped
+        // that the run would have to speak of.
+        assert_eq!(dropped_only(Some("push"), Some(OsStr::new("q5"))), None);
+        assert_eq!(
+            matrix_env(report, None).echo(),
+            format!("{OUT}=/t/fit-matrix/report.json")
+        );
+        assert_eq!(
+            matrix_env(report, Some("push")).echo(),
+            format!("{OUT}=/t/fit-matrix/report.json {ONLY}=push")
         );
     }
 }
