@@ -7,6 +7,14 @@
 //! earlier, turned k frames' turn less. Both checks read frames in which
 //! the camera turns, which a fit never does (8.4's frames at rest), and
 //! neither reads the gyro.
+//!
+//! Lens 0 and lens 1 are the calibration's blocks 0 and 1 throughout, as
+//! the seam instrument numbers a pair's strips ([`Strips::lenses`]), and
+//! not the file's tracks: which track a block reads is the rig's binding
+//! (`Rig::lenses[b].track`), and under a reversed one lens 1 is track 0.
+//! So a result here says which block runs late, and whoever prints one
+//! names the block's track beside it, as `cli::fit`'s `LensOffset` holds
+//! it (`block_tracks`).
 
 use std::ops::Range;
 
@@ -24,9 +32,10 @@ pub const TURNING_DEG: f64 = 0.1;
 /// A margin is real at this many of its standard errors.
 pub const SWEEP_SIGMAS: f64 = 5.0;
 
-/// A sweep of the tracks' offset in whole frames: for each k from −2 to
+/// A sweep of the lenses' offset in whole frames: for each k from −2 to
 /// 2, how well lens 0's frame n matches lens 1's frame n + k at the
-/// seam, against how well it matches lens 1's frame n.
+/// seam, against how well it matches lens 1's frame n. The lenses are
+/// calibration blocks 0 and 1, whichever tracks they read.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Sweep {
     /// Each k's margin, k = −2 first: the mean over the windows of the
@@ -207,7 +216,8 @@ pub struct OffsetRow {
 
 /// One frame's row with the turn's own three terms: the camera's turn to
 /// the next frame and the seam's rigid part, each as a1, b1 and c0 in
-/// degrees ([`rigid`]).
+/// degrees ([`rigid`]). Lens 0 and lens 1 are calibration blocks 0 and
+/// 1, not tracks.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OffsetTurn {
     /// Lens 0's strip of the frame against its strip of the next.
@@ -216,7 +226,8 @@ pub struct OffsetTurn {
     pub seam: [f64; 3],
 }
 
-/// How late lens 1 runs, in frames.
+/// How late lens 1 runs, in frames: calibration block 1, which is the
+/// track the rig's binding gives it and not always track 1.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Slope {
     /// The part of a frame: the slope of the rigid terms on the turn.
@@ -302,7 +313,8 @@ pub fn regress(rows: &[OffsetRow]) -> Slope {
 /// terms: the seam's rigid part is the rig's static misfit less Δt times
 /// the turn (lens 1 late by Δt shows the camera Δt of a turn back), so
 /// one slope is fitted to all three terms at once, each with its own
-/// constant, and Δt is its negative. Positive is lens 1 late.
+/// constant, and Δt is its negative. Positive is lens 1 late: the track
+/// calibration block 1 reads, whichever that is.
 ///
 /// Rows with a term that isn't finite are left out. Both numbers are NaN
 /// where the turns don't vary over the rows or fewer than two rows are
