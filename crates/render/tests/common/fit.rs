@@ -138,7 +138,12 @@ pub struct Truth {
 impl Truth {
     /// `x5_like_v6` under `planted`, seeing `SeamLines` infinitely far.
     pub fn of(planted: Planted) -> Truth {
-        let cal = x5_like_v6();
+        Truth::with(x5_like_v6(), planted)
+    }
+
+    /// The camera that stores `cal`, under `planted`, seeing `SeamLines`
+    /// infinitely far.
+    pub fn with(cal: CalibTruth, planted: Planted) -> Truth {
         Truth {
             rig: compose(&cal, &planted, FRONT_TRACK, SIDES),
             cal,
@@ -158,6 +163,23 @@ impl Truth {
     pub fn near(mut self) -> Truth {
         self.rig.scene_radius_m = Some(WALL_M);
         self.rig.ground_m = None;
+        self
+    }
+
+    /// The second heading (take 14's): the scene turned about +Y, by a
+    /// turn of the rig that ended before frame 0, so that every frame is
+    /// at rest and the ground stays below. The turn is a half one:
+    /// `SeamLines` has its checker within 15° of the scene's own z = 0
+    /// circle, which a quarter turn about +Y takes off the rig's seam
+    /// but for two crossings (14 informed bins of 72, measured), and a
+    /// half turn keeps on it, with each lens seeing what the other saw.
+    pub fn turned(mut self) -> Truth {
+        self.rig.motion.turns = vec![spherecut_synth::lens::Turn {
+            start_s: -2.0,
+            end_s: -1.0,
+            axis: DVec3::Y,
+            deg_per_s: 180.0,
+        }];
         self
     }
 
@@ -304,6 +326,14 @@ impl Clip {
         self.rested.lock().unwrap().len() + self.measured.lock().unwrap().len()
     }
 
+    /// How far `rig` holds the camera's nadir from its own −Y, in
+    /// degrees: under 5° for a rig that puts the picture upright.
+    pub fn nadir_off_deg(&self, rig: &Rig) -> f64 {
+        let lens = rig.lenses.iter().find(|lens| lens.track == 0).unwrap();
+        let down = lens.lens_from_rig.inverse() * self.down;
+        down.angle_between(DVec3::NEG_Y).to_degrees()
+    }
+
     /// The horizon a level camera's stitch under `rig` would show, from
     /// the truth: how far the nadir lies from the rig's Y axis, whether
     /// it is below, and the rotation that puts it at −Y.
@@ -425,6 +455,12 @@ pub fn calibration_of(stored: &CalibTruth) -> Calibration {
 /// Frame `k` of a clip as a pair.
 pub fn pair(clip: &Clip, k: usize) -> LensPair {
     clip.pair(k).unwrap()
+}
+
+/// Frame `k` with lens 0 from `own` and lens 1 from `other`: a gross
+/// control's pair.
+pub fn pair_of(own: &Clip, other: &Clip, k: usize) -> LensPair {
+    LensPair::new([&own.tracks[0][k], &other.tracks[1][k]]).unwrap()
 }
 
 /// A candidate's rig as stage G scores it: read as V6, radial only,
