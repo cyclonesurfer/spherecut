@@ -169,10 +169,14 @@ pub struct Horizon {
     /// hemisphere's: above 1 with the sky up. NaN for a black picture.
     #[serde(with = "nan")]
     pub upper_over_lower: f64,
-    /// The rotation that puts the horizon on the equator with its
-    /// brighter side up, from the rig's axes to level, which
-    /// `Level::Horizon` reads; the identity where the picture shows no
-    /// horizon.
+    /// The rotation from the rig's axes to level, which `Level::Horizon`
+    /// reads: the one that puts the horizon on the equator with its
+    /// brighter side up, a turn of [`LEVEL_DEG`] at most. It is taken
+    /// only from a horizon that is [`Horizon::upright`]. Any other
+    /// gives the identity, as a picture with no horizon does, and the
+    /// rig's own down stands: indoors the great circle of the most
+    /// contrast is a wall's or a window's, and a level from it would
+    /// put the nadir where the tripod isn't.
     pub level: DQuat,
 }
 
@@ -324,6 +328,10 @@ fn climb(
 /// above its horizon is found within about a quarter of a degree, a
 /// third of a pixel, with something standing on the horizon to one side
 /// and a sun in the sky.
+///
+/// The circle is found wherever it lies, and its tilt says so; the
+/// level is given only where the rule would pass the picture
+/// ([`Horizon::level`]).
 pub fn horizon(equirect: &ImageF64) -> Horizon {
     let none = |upper_over_lower: f64| Horizon {
         tilt_deg: f64::NAN,
@@ -379,10 +387,21 @@ pub fn horizon(equirect: &ImageF64) -> Horizon {
     if found.is_nan() || found < MIN_CONTRAST {
         return none(upper_over_lower);
     }
-    Horizon {
+    let found = Horizon {
         tilt_deg: up.y.abs().clamp(0.0, 1.0).acos().to_degrees(),
         upper_over_lower,
-        level: DQuat::from_rotation_arc(up, DVec3::Y),
+        level: DQuat::IDENTITY,
+    };
+    // A horizon the rule passes has its brighter side's pole within 5°
+    // of +Y, unless its two sides and the picture's two halves disagree
+    // on which is brighter, and then nothing says which way is up.
+    if found.upright() && up.y > 0.0 {
+        Horizon {
+            level: DQuat::from_rotation_arc(up, DVec3::Y),
+            ..found
+        }
+    } else {
+        found
     }
 }
 
@@ -409,7 +428,8 @@ pub struct UprightRow {
     pub turns: Vec<UprightTurn>,
     /// The camera's own thumbnail (record 2) against frame 0's stitch
     /// under the chosen turn; `None` where the file has no record 2,
-    /// and until `rig-fit` fills it.
+    /// and until `rig-fit` fills it. A record 2 that couldn't be
+    /// registered is [`Registration::NONE`], never `None`.
     #[serde(deserialize_with = "Option::deserialize")]
     pub registration: Option<Registration>,
 }
@@ -480,6 +500,16 @@ pub struct Registration {
 }
 
 impl Registration {
+    /// No registration: every number NaN, which agrees with nothing.
+    /// It is what [`register`] gives of a picture that is empty or
+    /// flat, and what `rig-fit` records of a thumbnail it can't read or
+    /// can't stitch a frame against.
+    pub const NONE: Registration = Registration {
+        rotation_deg: [f64::NAN; 3],
+        angle_deg: f64::NAN,
+        ncc: f64::NAN,
+    };
+
     /// Whether theirs registers within [`AGREES_DEG`] of identity: the
     /// two stitches call the same way up and forward.
     pub fn agrees(&self) -> bool {
@@ -543,11 +573,7 @@ const REGISTER_SAMPLES: usize = 12_000;
 /// is NaN where a picture is empty or flat.
 pub fn register(ours: &ImageF64, theirs: &ImageF64) -> Registration {
     let (ours, theirs) = (Luma::of(ours), Luma::of(theirs));
-    let none = Registration {
-        rotation_deg: [f64::NAN; 3],
-        angle_deg: f64::NAN,
-        ncc: f64::NAN,
-    };
+    let none = Registration::NONE;
     if ours.values.is_empty() || theirs.values.is_empty() {
         return none;
     }

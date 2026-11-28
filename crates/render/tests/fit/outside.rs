@@ -80,6 +80,19 @@ fn rule_on(planted: QuarterTurn, extra: f64) -> outside::UprightRow {
     .unwrap()
 }
 
+/// Whether `found` gives a level of its own: a rotation other than the
+/// identity, and one of at most the rule's 5°.
+fn takes_a_level(found: &outside::Horizon) -> Result<(), String> {
+    let turn = found.level.angle_between(DQuat::IDENTITY).to_degrees();
+    if found.level == DQuat::IDENTITY {
+        Err(format!("no level is taken: {found:?}"))
+    } else if turn > LEVEL_DEG + 0.5 {
+        Err(format!("a level {turn}° from the rig's own: {found:?}"))
+    } else {
+        Ok(())
+    }
+}
+
 /// Whether the rule picks `planted` of a scene turned `extra` degrees.
 fn picks(planted: QuarterTurn, extra: f64) -> Result<(), String> {
     match rule_on(planted, extra).choice {
@@ -91,8 +104,10 @@ fn picks(planted: QuarterTurn, extra: f64) -> Result<(), String> {
 /// Of a stitch's four quarter turns, the horizon rule picks the one
 /// with the horizon level and the sky up, and none where none passes or
 /// two do. The horizon it finds is the planted one within half a
-/// degree, with the level that undoes its tilt. The control: the same
-/// pictures turned a quarter, of which the rule picks another turn.
+/// degree, with the level that undoes its tilt where the rule passes it
+/// and none where it doesn't. The controls: the same pictures turned a
+/// quarter, of which the rule picks another turn; and a horizon 12° off
+/// level and a room's bright wall, neither of which gives a level.
 #[test]
 fn the_horizon_rule_picks_one_quarter_turn() {
     let _time = timed("the_horizon_rule_picks_one_quarter_turn");
@@ -105,6 +120,13 @@ fn the_horizon_rule_picks_one_quarter_turn() {
         for found in &row.turns {
             let h = found.horizon;
             assert_eq!(found.turn == planted, h.upright(), "{found:?}");
+            // Only the turn that passes gives a level: a horizon on its
+            // side, or with the sky below, levels nothing.
+            assert_eq!(
+                found.turn == planted,
+                takes_a_level(&h).is_ok(),
+                "{found:?}"
+            );
             // The turns that fail show the horizon on its side or the
             // sky below, and the rule reads each for what it is.
             let (tilt, sky_up) = match (found.turn.degrees() - planted.degrees()).rem_euclid(360.0)
@@ -124,9 +146,11 @@ fn the_horizon_rule_picks_one_quarter_turn() {
     );
     picks(QuarterTurn::Plus90, 0.0).unwrap();
 
-    // A tilted horizon is found where it lies, and its level puts the
-    // sky's pole back on +Y: on a picture as wide as the rule's own,
-    // whichever way the tilt leans against the block and the sun.
+    // A tilted horizon is found where it lies, on a picture as wide as
+    // the rule's own, whichever way the tilt leans against the block and
+    // the sun. One the rule passes gives the level that puts the sky's
+    // pole back on +Y; one past the rule's 5° gives none, and the rig's
+    // own down stands.
     let skew = DVec3::new(0.6, 0.0, -0.8);
     for (tilt_deg, axis) in [
         (3.0f64, DVec3::X),
@@ -140,11 +164,35 @@ fn the_horizon_rule_picks_one_quarter_turn() {
             (found.tilt_deg - tilt_deg).abs() <= 0.5,
             "{tilt_deg}: {found:?}"
         );
-        let up = found.level * (tilt * DVec3::Y);
-        let off = up.angle_between(DVec3::Y).to_degrees();
-        assert!(off <= 0.5, "{off}° off: {found:?}");
         assert_eq!(found.upright(), tilt_deg <= LEVEL_DEG, "{found:?}");
+        let levelled = || {
+            let up = found.level * (tilt * DVec3::Y);
+            at_most(up.angle_between(DVec3::Y).to_degrees(), 0.5)
+        };
+        if found.upright() {
+            takes_a_level(&found).unwrap();
+            let off = levelled();
+            assert_eq!(off.passes(), Some(true), "{tilt_deg}: {off}, {found:?}");
+        } else {
+            let why = must_fail(
+                "a horizon 12° off level, a level taken",
+                takes_a_level(&found),
+            );
+            assert!(why.contains("no level"), "{why}");
+            let by = must_fail("a horizon 12° off level, levelled", levelled());
+            assert!(by >= 11.0, "{by}");
+        }
     }
+    // A room has no horizon, and the great circle its luma steps across
+    // is a wall's or a window's: found for what it is, on its side, and
+    // no level is taken from it, where one would put the nadir 80° from
+    // the tripod.
+    let room = horizon(&equirect(256, |d| if d.x > 0.2 { 0.8 } else { 0.3 }));
+    assert!(room.tilt_deg >= 80.0 && !room.upright(), "{room:?}");
+    let why = must_fail("a room's bright wall, a level taken", takes_a_level(&room));
+    assert!(why.contains("no level"), "{why}");
+    let down = room.level.inverse() * DVec3::NEG_Y;
+    assert_eq!(down, DVec3::NEG_Y, "{room:?}");
     // None passes with the camera 12° off level under every turn, and
     // two pass where two turns show the same upright picture.
     let tilted = outside::upright_of(|turn| {
