@@ -44,9 +44,12 @@ use spherecut_media::backend::SeekMode;
 use spherecut_media::{Source, mp4};
 use spherecut_render::compare::{View, psnr, sample_diff};
 use spherecut_render::reference::{self, RigOptions};
+use spherecut_render::seam::fit::{Entry, FitReport, Kind, VERSION};
 use spherecut_render::{Depth, Image, Pixels, ViewParams};
 use spherecut_sphere::orient::Ypr;
-use spherecut_sphere::rig::{Binding, Geometry, Tune};
+use spherecut_sphere::rig::{
+    Binding, CanvasMap, EulerConv, Extrinsics, Geometry, QuarterTurn, Tune,
+};
 use spherecut_synth::Pattern;
 use spherecut_synth::code::{CornerCode, Luma, Samples, read_corner_code};
 use spherecut_synth::insv::{Field, InsvFault, InsvSpec, write_insv};
@@ -1248,6 +1251,168 @@ fn frame_insv_takes_geometry_and_distance() {
         "binding=direct against binding=reversed",
         same_picture(&load(direct_out), &load(reversed_out)),
     );
+}
+
+/// `--geometry file=PATH` takes a whole geometry from a JSON file in
+/// the table's entry's place, the fields no key reaches with it (the
+/// Euler convention, a fitted canvas scale): as a geometry's own JSON,
+/// or as `rig-fit --json` writes it, where it is the entry's. The other
+/// keys go over the file's, the status is `user`, and the picture is
+/// the library's under that geometry, byte for byte. A file that can't
+/// be read, isn't JSON or holds no geometry is a usage error that says
+/// which, as is `file` given twice.
+///
+/// The controls: the table's own geometry's picture against the
+/// file's, the key over the file against the file alone, and each bad
+/// file's words against the next one's message.
+#[test]
+fn frame_insv_takes_a_geometry_file() {
+    let _t = timed("frame_insv_takes_a_geometry_file");
+    let file = pair_file();
+    let dir = outputs("geometry-file");
+    let entry = still::pair_stitching(Source::path(file))
+        .unwrap()
+        .known
+        .geometry;
+    // A geometry no key gives: the entry's Euler convention with
+    // another quarter turn of roll, and a canvas scale of its own.
+    let Extrinsics::Stored(conv) = entry.extrinsics else {
+        panic!("the table's entry stores its convention: {entry:?}");
+    };
+    let roll_offset = match conv.roll_offset {
+        QuarterTurn::Zero => QuarterTurn::Half,
+        _ => QuarterTurn::Zero,
+    };
+    let fitted = Geometry {
+        extrinsics: Extrinsics::Stored(EulerConv {
+            roll_offset,
+            ..conv
+        }),
+        canvas: CanvasMap::Fitted { scale: 1.01 },
+        ..entry.clone()
+    };
+    let other = match entry.binding {
+        Binding::Direct => Binding::Reversed,
+        Binding::Reversed => Binding::Direct,
+    };
+    let other_word = match other {
+        Binding::Direct => "direct",
+        Binding::Reversed => "reversed",
+    };
+    let write = |name: &str, bytes: Vec<u8>| {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let alone = write("alone.json", serde_json::to_vec(&fitted).unwrap());
+    // As rig-fit --json writes it: the entry's geometry is the one read,
+    // not the report's base.
+    let written = spherecut_cli::fit::Written {
+        report: FitReport::new(Kind::Wall, entry.clone()),
+        entry: Entry {
+            version: VERSION,
+            geometry: fitted.clone(),
+            stitchable: true,
+            fired: Vec::new(),
+        },
+    };
+    let rig_fit = write("rig-fit.json", serde_json::to_vec_pretty(&written).unwrap());
+    let not_json = write("not-json.json", b"binding=direct".to_vec());
+    let no_geometry = write("no-geometry.json", br#"{"binding":"direct"}"#.to_vec());
+    let missing_json = dir.join("missing.json");
+    let missing_json = missing_json.to_str().unwrap();
+
+    let stitched = ["--reference", "--projection", "equirect", "--size", "64x32"];
+    let good: [(&str, String); 3] = [
+        ("alone", format!("file={alone}")),
+        ("rig-fit", format!("file={rig_fit}")),
+        ("with-a-key", format!("file={alone},binding={other_word}")),
+    ];
+    let twice = format!("file={alone},file={rig_fit}");
+    let bad: [(String, &[&str]); 4] = [
+        (format!("file={missing_json}"), &["the file can't be read"]),
+        (format!("file={not_json}"), &["the file isn't JSON"]),
+        (
+            format!("file={no_geometry}"),
+            &["the file holds no geometry"],
+        ),
+        (twice, &["file is given twice"]),
+    ];
+    let pair_of = |geometry: &Geometry| PairOptions {
+        geometry: Some(geometry.clone()),
+        tune: Tune::default(),
+        rig: RigOptions::default(),
+    };
+    let size = (64, 32);
+    let (want, want_with_key, tables, good_runs, bad_runs) = std::thread::scope(|s| {
+        let want = s.spawn(|| library(file, &pair_of(&fitted), 0, turn(0.0, 0.0, 0.0), size));
+        let tables = s.spawn(|| library(file, &pair_of(&entry), 0, turn(0.0, 0.0, 0.0), size));
+        let want_with_key = s.spawn(|| {
+            let geometry = Geometry {
+                binding: other,
+                ..fitted.clone()
+            };
+            library(file, &pair_of(&geometry), 0, turn(0.0, 0.0, 0.0), size)
+        });
+        let bad_runs = s.spawn(|| {
+            each(&bad, |(value, _)| {
+                frame(
+                    &dir.join("missing.insv"),
+                    &dir.join("never.png"),
+                    &["--geometry", value],
+                )
+            })
+        });
+        let good_runs = each(&good, |(name, value)| {
+            let png = dir.join(format!("{name}.png"));
+            let mut args = stitched.to_vec();
+            args.extend_from_slice(&["--geometry", value]);
+            (frame(file, &png, &args), png)
+        });
+        (
+            want.join().unwrap(),
+            want_with_key.join().unwrap(),
+            tables.join().unwrap(),
+            good_runs,
+            bad_runs.join().unwrap(),
+        )
+    });
+    for ((name, value), (ran, _)) in good.iter().zip(&good_runs) {
+        let r = ran.ok();
+        let geometry = &r["stitch"]["geometry"];
+        assert_eq!(geometry["status"], "user", "{name}: {r}");
+        let evidence = geometry["evidence"].as_str().unwrap();
+        assert!(
+            evidence.contains(&format!("--geometry {value}")) && evidence.contains(&entry.evidence),
+            "{name}: {evidence}"
+        );
+    }
+    let picture = |k: usize| load(&good_runs[k].1);
+    same_picture(&picture(0), &want).unwrap();
+    same_picture(&picture(1), &want).unwrap();
+    same_picture(&picture(2), &want_with_key).unwrap();
+    must_fail(
+        "the table's geometry's picture, the file's",
+        same_picture(&tables, &want),
+    );
+    must_fail(
+        "a key over the file's geometry, the file's alone",
+        same_picture(&picture(2), &want),
+    );
+    for (k, ((value, names), ran)) in bad.iter().zip(&bad_runs).enumerate() {
+        assert_eq!(ran.status, Some(2), "{value}: {}", ran.doc);
+        assert_eq!(ran.code(), "usage", "{value}: {}", ran.doc);
+        // Words the command line holds would be in clap's echo of it.
+        for name in *names {
+            assert!(!value.contains(name), "{value}: {name:?}");
+        }
+        names_in(ran.message(), names).unwrap_or_else(|e| panic!("{value}: {e}"));
+        let next = &bad_runs[(k + 1) % bad.len()];
+        must_fail(
+            &format!("{value}'s words in the next bad file's message"),
+            names_in(next.message(), names),
+        );
+    }
 }
 
 /// Whether a run failed for want of the decoder asked for, as on a

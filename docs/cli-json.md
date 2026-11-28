@@ -741,10 +741,18 @@ The pair's flags, each a usage error with `--project`, `--equirect` or
   stored translation gives lens 1's centre: as it stands, or as −Rᵀt),
   `upright=zero|plus90|minus90|half` and `generation=v3|v6`. Each key
   at most once; a key or value Spherecut doesn't know is a usage error
-  naming it. `stitch.geometry.status` is then `user`, and its
-  `evidence` names the flag and the entry's own evidence. A geometry
-  the calibration can't build a rig under (`generation=v6` on a file
-  with only V3) is `not_equirect`.
+  naming it. `file=<path>` takes the whole geometry from a JSON file in
+  the entry's place, and the other keys then change the file's: the
+  file is a geometry's own JSON, or what `rig-fit --json` writes, whose
+  `entry.geometry` is the one taken. It is the only way to the Euler
+  convention, the V6 reading, a fitted canvas scale and fitted
+  extrinsics, which have no key: the fit chooses among them. A file
+  that can't be read, is larger than 16 MiB, isn't JSON or holds no
+  geometry is a usage error that says which; its path can hold no
+  comma. `stitch.geometry.status` is then `user`, and its `evidence`
+  names the flag and the entry's own evidence. A geometry the
+  calibration can't build a rig under (`generation=v6` on a file with
+  only V3) is `not_equirect`.
 - `--stitch-distance <n>m|inf`: where the lenses are stitched to meet,
   0.3 m or more, or infinitely far (q = 1/D, 0 for `inf`); 2 m by
   default.

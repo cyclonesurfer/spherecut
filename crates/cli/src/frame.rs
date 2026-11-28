@@ -40,7 +40,8 @@
 //!    has appeared there meanwhile (D16), or over it with `--overwrite`;
 //! 10. the report: one line on stdout, or the `--json` document.
 
-use std::io::Write;
+use std::fs::File;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
@@ -199,8 +200,10 @@ pub struct FrameArgs {
     /// A camera's pair's geometry, key by key over the built-in table's
     /// entry for the camera: binding=direct|reversed, canvas=a|b|c,
     /// turn=y|x, tz=as-stored|camera-centre,
-    /// upright=zero|plus90|minus90|half, generation=v3|v6. Its status is
-    /// then user.
+    /// upright=zero|plus90|minus90|half, generation=v3|v6. file=PATH
+    /// takes the whole geometry from a JSON file in the entry's place,
+    /// as rig-fit --json writes it, with the other keys over it. Its
+    /// status is then user.
     #[arg(
         long,
         value_name = "K=V,...",
@@ -302,6 +305,9 @@ impl Distance {
 pub struct GeometryEdits {
     /// The flag's value, as given, for the evidence.
     given: String,
+    /// `file=`'s geometry, which the other keys change in the entry's
+    /// place.
+    file: Option<Box<Geometry>>,
     binding: Option<Binding>,
     canvas: Option<CanvasMap>,
     turn: Option<TurnAxis>,
@@ -311,10 +317,13 @@ pub struct GeometryEdits {
 }
 
 impl GeometryEdits {
-    /// `entry` with each key given changed, its status `user` and its
-    /// evidence saying so.
+    /// `entry`, or `file=`'s geometry in its place, with each key given
+    /// changed, its status `user` and its evidence saying so.
     fn apply(&self, entry: &Geometry) -> Geometry {
-        let mut g = entry.clone();
+        let mut g = match &self.file {
+            Some(file) => Geometry::clone(file),
+            None => entry.clone(),
+        };
         if let Some(v) = self.binding {
             g.binding = v;
         }
@@ -454,9 +463,48 @@ fn distance(s: &str) -> Result<Distance, String> {
     }
 }
 
+/// The most of `--geometry file=`'s file that is read: no geometry, and
+/// no report of `rig-fit`'s, is as large.
+const MAX_GEOMETRY_FILE: u64 = 16 << 20;
+
+/// `--geometry file=`'s geometry: the file's JSON as a [`Geometry`], or
+/// the `entry.geometry` of what `rig-fit --json` writes. The Euler
+/// convention, the V6 reading and fitted extrinsics have no key of
+/// their own (D64): the fit chooses among them, and this takes what it
+/// wrote.
+fn geometry_file(path: &str) -> Result<Geometry, String> {
+    let read = || -> std::io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        File::open(path)?
+            .take(MAX_GEOMETRY_FILE + 1)
+            .read_to_end(&mut bytes)?;
+        Ok(bytes)
+    };
+    let bytes = read().map_err(|e| format!("file={path}: the file can't be read: {e}"))?;
+    if bytes.len() as u64 > MAX_GEOMETRY_FILE {
+        return Err(format!(
+            "file={path}: the file is larger than 16 MiB, which no geometry is"
+        ));
+    }
+    let value: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("file={path}: the file isn't JSON: {e}"))?;
+    let geometry = match value.get("entry").and_then(|entry| entry.get("geometry")) {
+        Some(geometry) => geometry.clone(),
+        None => value,
+    };
+    serde_json::from_value(geometry).map_err(|e| {
+        format!(
+            "file={path}: the file holds no geometry, neither as its whole JSON nor as rig-fit \
+             --json's entry: {e}"
+        )
+    })
+}
+
 /// `--geometry`'s value: `key=value` pairs, comma-separated, each key
 /// once. A key or value Spherecut doesn't know is named in the error,
-/// with the ones it does.
+/// with the ones it does. `file=`'s file is read here, so one that
+/// can't be read, or holds no geometry, is a usage error too; its path
+/// can hold no comma.
 fn geometry_edits(s: &str) -> Result<GeometryEdits, String> {
     fn pick<T: Copy>(key: &str, value: &str, values: &[(&str, T)]) -> Result<T, String> {
         values
@@ -474,7 +522,7 @@ fn geometry_edits(s: &str) -> Result<GeometryEdits, String> {
         }
         Ok(())
     }
-    const KEYS: &str = "binding, canvas, turn, tz, upright and generation";
+    const KEYS: &str = "binding, canvas, turn, tz, upright, generation and file";
     let mut e = GeometryEdits {
         given: s.to_string(),
         ..GeometryEdits::default()
@@ -541,6 +589,10 @@ fn geometry_edits(s: &str) -> Result<GeometryEdits, String> {
                     &[("v3", Generation::V3), ("v6", Generation::V6)],
                 )?;
                 once(&mut e.generation, key, v)?;
+            }
+            "file" => {
+                let v = Box::new(geometry_file(value)?);
+                once(&mut e.file, key, v)?;
             }
             other => {
                 return Err(format!("no key {other}: the keys are {KEYS}"));
