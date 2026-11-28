@@ -20,7 +20,10 @@
 //! Budget (4.1 rule 5, 19.6): 1.9 s, the binary's measured time on the
 //! cloud host with the GPU's runs (1.74 to 1.84 s; 1.56 to 1.59 s before
 //! M3.7 added them), within the 2.5 s M3.7 allows it. Each test prints
-//! its time and the suite's.
+//! its time and the suite's. M3.6's `--geometry file=` test puts the
+//! binary over it: 2.00 to 2.13 s with the test and 1.89 to 1.91 s
+//! without, on the same host on 2026-11-28. The budget stands as it was
+//! until the plan gives the test its time or moves it.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
