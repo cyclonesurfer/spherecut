@@ -458,14 +458,27 @@ fn library(file: &Path, pair: &PairOptions, n: u64, view: ViewParams, size: (u32
         .unwrap()
 }
 
-/// The file's own geometry, the entry `pair_stitching` gives it, read
-/// with `binding`.
-fn bound(file: &Path, binding: Binding) -> Geometry {
-    let entry = still::pair_stitching(Source::path(file)).unwrap();
-    Geometry {
-        binding,
-        ..entry.known.geometry
-    }
+/// The geometry `InsvSpec::small()` was drawn under, value by value
+/// from the conventions synth planted through the boundary, and never
+/// the table's row read with another binding: M3.6's fit moved the X5's
+/// row off the composition synth plants. It reads V3's blocks, the
+/// generation the file's field 136 names.
+fn planted() -> Geometry {
+    spherecut_boundary::geometry(
+        &InsvSpec::small().calib,
+        spherecut_synth::lens::Generation::V3,
+    )
+}
+
+/// `--geometry`'s value that gives a run [`planted`]: `file=` of its
+/// JSON, written once a binary.
+fn planted_arg() -> &'static str {
+    static ARG: OnceLock<String> = OnceLock::new();
+    ARG.get_or_init(|| {
+        let path = outputs("planted").join("planted.json");
+        std::fs::write(&path, serde_json::to_vec(&planted()).unwrap()).unwrap();
+        format!("file={}", path.to_str().unwrap())
+    })
 }
 
 /// Whether a picture's corner code, read off its luma (BT.709's
@@ -545,32 +558,35 @@ fn black_about_the_axes(img: &Image) -> Result<(), String> {
 // The runs the GPU's are held to.
 
 /// The stitched equirect's flags: `small()`'s frame 5, the whole sphere
-/// at 512 × 256, under binding=direct, infinitely far.
-const STITCHED: [&str; 10] = [
-    "--projection",
-    "equirect",
-    "--size",
-    "512x256",
-    "--geometry",
-    "binding=direct",
-    "--stitch-distance",
-    "inf",
-    "--frame",
-    "5",
-];
+/// at 512 × 256, under `geometry` (`--geometry`'s value), infinitely
+/// far.
+fn stitched(geometry: &str) -> [&str; 10] {
+    [
+        "--projection",
+        "equirect",
+        "--size",
+        "512x256",
+        "--geometry",
+        geometry,
+        "--stitch-distance",
+        "inf",
+        "--frame",
+        "5",
+    ]
+}
 
 /// `--lens 0`'s flags: `small()`'s track 0 at frame 5, as coded.
 const LENS0: [&str; 6] = ["--lens", "0", "--size", "384x384", "--frame", "5"];
 
-/// `frame --reference` of `small()` with [`STITCHED`]'s flags, run once a
-/// binary: `frame_insv_reference_matches_the_library` holds it to the
+/// `frame --reference` of `small()` with [`stitched`]'s flags under the
+/// geometry the file planted ([`planted_arg`]), run once a binary: `frame_insv_reference_matches_the_library` holds it to the
 /// library, and `frame_insv_stitches_on_the_gpu` the GPU's to it.
 fn reference_equirect() -> &'static (Ran, PathBuf) {
     static RAN: OnceLock<(Ran, PathBuf)> = OnceLock::new();
     RAN.get_or_init(|| {
         let out = outputs("reference").join("asked.png");
         let mut args = vec!["--reference"];
-        args.extend_from_slice(&STITCHED);
+        args.extend_from_slice(&stitched(planted_arg()));
         (frame(small_file(), &out, &args), out)
     })
 }
@@ -613,12 +629,12 @@ fn frame_insv_reference_matches_the_library() {
     let runs: [(&str, &[&str]); 3] = [
         ("asked", &[]),
         ("without --geometry", &["--stitch-distance", "inf"]),
-        ("at the default distance", &["--geometry", "binding=direct"]),
+        ("at the default distance", &["--geometry", planted_arg()]),
     ];
     let (want, asked, ran) = std::thread::scope(|s| {
         let want = s.spawn(|| {
             let pair = PairOptions {
-                geometry: Some(bound(file, Binding::Direct)),
+                geometry: Some(planted()),
                 tune: Tune {
                     q_per_m: 0.0,
                     ..Tune::default()
@@ -656,9 +672,9 @@ fn frame_insv_reference_matches_the_library() {
     assert_eq!(pts[0], &r["frame"]["pts"], "{r}");
     assert_eq!(r["frame"]["time"]["frame"], 5, "{r}");
     same_picture(&load(out), &want).unwrap();
-    // The controls: the file's own geometry (the X5 row's Reversed), and
-    // the default distance, 2 m, with no --stitch-distance, each a
-    // picture of its own.
+    // The controls: the table's entry for the file's camera (the X5's
+    // row, which isn't what the file planted), and the default distance,
+    // 2 m, with no --stitch-distance, each a picture of its own.
     for (k, (name, _)) in runs.iter().enumerate().skip(1) {
         let (ran, out) = &ran[k - 1];
         let r = ran.ok();
@@ -698,7 +714,7 @@ fn refused_for_its_calibration(ran: &Ran, out: &Path) -> Result<(), String> {
 }
 
 /// Without `--reference`, `frame <insv>` stitches on the GPU (lavapipe):
-/// `small()`'s frame 5 under binding=direct, infinitely far, within D32's
+/// `small()`'s frame 5 under the geometry it planted, infinitely far, within D32's
 /// CPU rule of `--reference`'s picture of it (`reference_equirect`), with
 /// renderer `gpu`, the adapter, and both lenses at the reference's pts;
 /// `--lens 0` within the rule of `--reference --lens 0`'s; and `--seam
@@ -707,20 +723,18 @@ fn refused_for_its_calibration(ran: &Ran, out: &Path) -> Result<(), String> {
 /// `--lens 0|1` shows each lens, before the GPU is opened (so on an
 /// adapter no host has, which gave `adapter_not_found` until the M3.7
 /// review), and `--equirect` renders the first stream as M1 did. The
-/// controls: binding=reversed's picture is outside the rule, the
+/// controls: the planted geometry read with binding=reversed gives a
+/// picture outside the rule, the
 /// stitch's own picture isn't a weights picture, and M3.5's refusal
 /// ("the GPU's stitch arrives in M3.7") isn't the refusal.
 #[test]
 fn frame_insv_stitches_on_the_gpu() {
     let _t = timed("frame_insv_stitches_on_the_gpu");
     let dir = outputs("gpu");
-    let reversed: Vec<&str> = STITCHED
-        .iter()
-        .map(|a| match *a {
-            "binding=direct" => "binding=reversed",
-            a => a,
-        })
-        .collect();
+    let planted = stitched(planted_arg());
+    // The key goes over the file's geometry.
+    let reversed = format!("{},binding=reversed", planted_arg());
+    let reversed = stitched(&reversed);
     let weights = [
         "--projection",
         "equirect",
@@ -730,7 +744,7 @@ fn frame_insv_stitches_on_the_gpu() {
         "weights",
     ];
     let small: [(&str, &[&str]); 4] = [
-        ("stitched", &STITCHED),
+        ("stitched", &planted),
         ("reversed", &reversed),
         ("lens0", &LENS0),
         ("weights", &weights),
@@ -799,7 +813,7 @@ fn frame_insv_stitches_on_the_gpu() {
     // The control: binding=reversed, on the GPU.
     assert_eq!(reversed.ok()["renderer"], "gpu");
     must_fail(
-        "binding=reversed against binding=direct's reference",
+        "binding=reversed against the planted geometry's reference",
         within_cpu_rule(&load(reversed_out), &cpu),
     );
     // --lens 0, flat on the GPU.

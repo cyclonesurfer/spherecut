@@ -593,9 +593,21 @@ fn shared_vulkan_pair_frame_matches_the_copy() {
     );
 }
 
-/// The geometry the pair runs stitch `InsvSpec::small()` under: its own,
-/// binding=direct, infinitely far.
-const PAIR_GEOMETRY: [&str; 4] = ["--geometry", "binding=direct", "--stitch-distance", "inf"];
+/// `--geometry`'s value for the geometry the pair runs stitch
+/// `InsvSpec::small()` under, the one it planted: `file=` of its JSON,
+/// written into `dir`. It is synth's planted conventions through the
+/// boundary, value by value, and never the table's row read with
+/// another binding: M3.6's fit moved the X5's row off the composition
+/// synth plants. The runs stitch infinitely far.
+fn pair_geometry(dir: &Path) -> String {
+    let planted = spherecut_boundary::geometry(
+        &InsvSpec::small().calib,
+        spherecut_synth::lens::Generation::V3,
+    );
+    let path = dir.join("planted.json");
+    std::fs::write(&path, serde_json::to_vec(&planted).unwrap()).unwrap();
+    format!("file={}", path.to_str().unwrap())
+}
 
 /// The pair's frame the runs show: past the first, so that the decoder's
 /// references matter.
@@ -616,14 +628,14 @@ fn pair_refused(r: &Ran) -> Option<String> {
 
 /// `InsvSpec::small()`'s frame [`PAIR_FRAME`] through every view, with
 /// `zero_copy`'s flags and with `--decoder software`, under
-/// [`PAIR_GEOMETRY`]: 0 LSB apart, the first's JSON saying it was decoded
+/// [`pair_geometry`]: 0 LSB apart, the first's JSON saying it was decoded
 /// on `decoder` and took `transfer`, the second's that it was decoded in
 /// software, each run's wall time printed. Then both slots after the same
 /// stitch in this process under `opts` ([`pair_slots`]), each held to its
 /// lens's frame decoded in software, a slot that differs labelled against
 /// odin's GFX11 R8 signature, that verdict given before the slot check's
-/// controls ([`judge_pair`]). The control: the zero-copy run under
-/// binding=reversed isn't the software truth.
+/// controls ([`judge_pair`]). The control: the zero-copy run under the
+/// planted geometry read with binding=reversed isn't the software truth.
 fn pair_zero_copy_against_software(
     node: Option<&Path>,
     opts: &Options,
@@ -641,6 +653,8 @@ fn pair_zero_copy_against_software(
         began.elapsed().as_secs_f64()
     );
     let at = PAIR_FRAME.to_string();
+    let planted = pair_geometry(&dir);
+    let planted = ["--geometry", planted.as_str(), "--stitch-distance", "inf"];
     let run = |out: &Path, view: &[&str], geometry: &[&str], extra: &[&str]| {
         let mut args: Vec<&str> = view.to_vec();
         args.extend(&common);
@@ -655,7 +669,7 @@ fn pair_zero_copy_against_software(
     for (i, view) in VIEWS.iter().enumerate() {
         let got = dir.join(format!("zero-copy-{i}.png"));
         let want = dir.join(format!("software-{i}.png"));
-        let (z, z_s) = run(&got, view, &PAIR_GEOMETRY, zero_copy);
+        let (z, z_s) = run(&got, view, &planted, zero_copy);
         if let Some(why) = pair_refused(&z) {
             tier2::skip(format!("InsvSpec::small() under {zero_copy:?}: {why}"));
         }
@@ -667,7 +681,7 @@ fn pair_zero_copy_against_software(
             "{r}"
         );
         assert_eq!(r["renderer"], "gpu", "{r}");
-        let (s, s_s) = run(&want, view, &PAIR_GEOMETRY, &["--decoder", "software"]);
+        let (s, s_s) = run(&want, view, &planted, &["--decoder", "software"]);
         assert_eq!(s.status, Some(0), "software: {} {}", s.doc, s.stderr);
         let truth = &s.doc["result"];
         assert_eq!(truth["decode"]["path"], "software", "{truth}");
@@ -703,7 +717,9 @@ fn pair_zero_copy_against_software(
     judge_pair(&lsb, slots);
     // The control: binding=reversed, under zero copy, isn't the truth.
     let reversed = dir.join("reversed.png");
-    let geometry = ["--geometry", "binding=reversed", "--stitch-distance", "inf"];
+    // The key goes over the file's geometry.
+    let geometry = format!("{},binding=reversed", planted[1]);
+    let geometry = ["--geometry", geometry.as_str(), "--stitch-distance", "inf"];
     let (r, _) = run(&reversed, VIEWS[0], &geometry, zero_copy);
     assert_eq!(r.status, Some(0), "{} {}", r.doc, r.stderr);
     let apart = must_fail(

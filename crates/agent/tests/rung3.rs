@@ -317,17 +317,21 @@ fn same_picture(got: &Image, want: &Image) -> Result<(), String> {
     }
 }
 
-/// The geometry `rung3()` planted: the entry stitching gives the file
-/// (its generation field 136's, V3), read by the binding
-/// `x5_like_planted` has, Direct, where the X5's row has Reversed.
+/// The geometry `rung3()` planted, value by value from synth's
+/// `x5_like_planted` through the boundary, never from the table's row,
+/// which M3.6's fit moved off it: Direct where the X5's row has
+/// Reversed, and the composition the file was drawn under where the row
+/// has the fit's. The entry stitching gives the file reads the
+/// generation field 136 names, V3, as the planted one does.
 fn planted_geometry(path: &Path) -> Geometry {
     let entry = still::pair_stitching(Source::path(path)).unwrap();
     assert_eq!(entry.known.geometry.generation, Generation::V3);
     assert_eq!(entry.known.geometry.binding, Binding::Reversed);
-    Geometry {
-        binding: Binding::Direct,
-        ..entry.known.geometry
-    }
+    let camera = rung::camera();
+    let planted = spherecut_boundary::geometry(&camera.planted, camera.cal.generation());
+    assert_eq!(planted.generation, Generation::V3);
+    assert_eq!(planted.binding, Binding::Direct);
+    planted
 }
 
 /// The decoded planes of each of rung 3's 8 frames, on both tracks, hash
