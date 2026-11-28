@@ -1242,10 +1242,12 @@ fn bins_at_an_alias_or_of_another_scene_dont_move_the_fit() {
 /// leaves the tilt about X, the signature's b1, within 3σ of none, and
 /// the height freed as a check comes back within 10 % of the tripod's.
 /// 8.6's Q4 holds on it: the scale is C's and its correlation with the
-/// tilts is small.
+/// tilts is small. With the tripod's height stated as 1.2 m the freed
+/// height is still the ground's 1.5 m, and Q4 stays open.
 ///
-/// Control: the ground left out of the model (`FitOptions::ground`),
-/// where the tilt carries its bias, about 0.6°.
+/// Controls: the ground left out of the model (`FitOptions::ground`),
+/// where the tilt carries its bias, about 0.6°; and the misstated
+/// height itself, which the freed one doesn't come back within 10 % of.
 #[test]
 fn the_ground_model_takes_the_grounds_bias() {
     let _time = timed("the_ground_model_takes_the_grounds_bias");
@@ -1278,6 +1280,22 @@ fn the_ground_model_takes_the_grounds_bias() {
         assert!(asked(&report, id).settled, "{id:?}");
     }
 
+    // The tripod's height stated as 1.2 m: the height freed as a check
+    // still comes back as the ground's own, 20 % from the stated one,
+    // and Q4 stays open.
+    let misstated = FitOptions {
+        tripod_height_m: Some(1.2),
+        ..opts
+    };
+    let checked = fit::fit_on(&input, &clip, &misstated, &quick()).unwrap();
+    let found = param(&checked, ParamId::Height);
+    assert!((found.value / HEIGHT_M - 1.0).abs() <= 0.1, "{found:?}");
+    assert!(!asked(&checked, QuestionId::Q4).settled);
+    must_fail(
+        "the freed height coming back as the 1.2 m it was stated at",
+        (found.value / 1.2 - 1.0).abs() <= 0.1,
+    );
+
     // Control: the same clip with the ground left out of the model.
     let unmodelled = FitOptions {
         ground: false,
@@ -1295,11 +1313,12 @@ fn the_ground_model_takes_the_grounds_bias() {
     eprintln!(
         "the ground model: the tilt {:.4}° ± {:.4}° ({b1} σ) and the height {:.3} m ± {:.3} m \
          with the ground modelled, the tilt {carried:.3}° ({off:.0} σ) with it left out, where \
-         Q4 is open; {}",
+         Q4 is open; stated as 1.2 m, the height comes back {:.3} m; {}",
         param(&report, ParamId::RotationX).value,
         param(&report, ParamId::RotationX).sigma,
         height.value,
         height.sigma,
+        found.value,
         cost(&report, &clip)
     );
 }
