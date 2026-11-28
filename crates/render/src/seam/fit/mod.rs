@@ -893,9 +893,47 @@ impl Run<'_> {
             releads: self.knobs.releads,
             switches: self.knobs.switches,
         };
+        // A translation misread can keep a wall clip's planted class
+        // from leading (the review's F021): under it the class misfits
+        // along the seam, a wrong class ranks first, and stage J asks
+        // the translation's question of that one. So a pass whose best
+        // class fails condition 1 is run once more under the other
+        // reading, and kept where its best class fits better.
+        let mut first_pass: Option<FitReport> = None;
+        let mut reread = false;
         loop {
             match self.fine(report, &rest, &groups, lead, may)? {
-                Next::Done => break,
+                Next::Done => {
+                    let best = |report: &FitReport| {
+                        let q = report.question(QuestionId::Q6);
+                        q.map_or((false, f64::INFINITY), |q| {
+                            (q.conditions[0], judge::or_last(q.best_px))
+                        })
+                    };
+                    let sectors = matches!(opts.kind, Kind::Wall | Kind::Turn);
+                    if sectors && !reread && self.knobs.switches > 0 && !best(report).0 {
+                        reread = true;
+                        first_pass = Some(report.clone());
+                        under.tz = match under.tz {
+                            TranslationConv::AsStored => TranslationConv::CameraCentre,
+                            TranslationConv::CameraCentre => TranslationConv::AsStored,
+                        };
+                        groups = self.groups(&survivors, &under, turn, nadir)?;
+                        place(&mut groups);
+                        lead = 0;
+                        may = May {
+                            releads: self.knobs.releads,
+                            switches: self.knobs.switches,
+                        };
+                        continue;
+                    }
+                    if let Some(first) = first_pass.take()
+                        && best(&first).1 <= best(report).1
+                    {
+                        *report = first;
+                    }
+                    break;
+                }
                 Next::Lead(other) => {
                     lead = other;
                     may.releads = may.releads.saturating_sub(1);
