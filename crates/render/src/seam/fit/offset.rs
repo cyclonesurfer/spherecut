@@ -129,8 +129,7 @@ pub fn windows(turns: &[(u32, Turn)], frames: u32, most: usize) -> Vec<Range<u32
 /// The strips are lens 0's of one frame and lens 1's of the frame the
 /// sweep pairs it with, under one rig and spec. Strips of different
 /// sizes share no sample.
-pub fn seam_square(strips: &Strips) -> (f64, usize) {
-    let [lens0, lens1] = &strips.lenses;
+pub fn seam_square(lens0: &Strip, lens1: &Strip) -> (f64, usize) {
     if (lens0.width, lens0.height) != (lens1.width, lens1.height) {
         return (0.0, 0);
     }
