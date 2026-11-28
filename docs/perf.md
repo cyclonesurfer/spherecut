@@ -1606,3 +1606,24 @@ s and `look` 6.02 s, and cli's `frame_insv` 1.72 to 1.74 s. M3 plan 19.6
 gives M3.7 7 s; by each test's own cost, or its binary's growth where
 the test shares one, the slice's new Tier 1 adds about 10.0 s, and about
 10.5 s with its five harness tests (D66; plan amendment 10).
+
+M3.6's fit there, for scale too (2026-11-28, debug builds, the CPU
+alone): `rig-fit` on ten frames of 2 × 3840² took 134 s on clip 8 and
+197 s on clip 10, decode included, at a peak of 1.95 GB resident; the
+fit was 90 s and 117 s of that, nearly all of it the strips' unwraps
+(62 in 78 s, 80 in 106 s). `rig-fit --turns` took 472 s for 323 frames
+of clip 10 (every third) and 303 s for 127 of clip 9 (every 15th, each
+with its seek), at a peak under 1 GB. The Tier 2c tests, one at a time:
+`rig_fit_clip8_10_provisional` 729 s (peak 2.43 GB; its two scans 145 s
+and 285 s, its fits 145 s and 123 s), `samples_lens_offset_is_zero`
+942 s (1.46 GB; 557 s on clip 9 and 385 s on clip 10),
+`samples_thumbnail_orientation` 6.9 s (1.66 GB) and
+`samples_image_circle_centre` 8.0 s (1.03 GB). Tier 1: render's `fit`
+binary 11.2 to 11.9 s for its 35 tests, against the 3 s it prints as
+its budget; `fit_recovery` 85 to 91 s against 15 s; cli's `rig_fit`
+3.3 s against 3 s, and `rig_fit_e2e` 34 to 36 s under its own 45 s.
+`cargo xtask fit-matrix --dev` took 1246 s and 1150 s for its 28 rows
+on two runs (peak 2.1 to 2.2 GB; stages F and J 919 s and 857 s of it,
+stage G 28 s and 24 s over ten plans built and 42 reused), and
+`--only push` 150 s for six rows (0.7 GB). A still of clip 8 at
+2048 × 1024 took 5.2 to 7.2 s, on lavapipe or on the CPU reference.
