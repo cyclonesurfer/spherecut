@@ -509,11 +509,133 @@ fn the_offset_regression_reads_a_planted_half_frame() {
     );
 }
 
+/// A number of mean 0 and variance 1 from four of `rng`'s: near enough
+/// the normal for a frame's noise, and cheap.
+fn noise(rng: &mut Rng) -> f64 {
+    let sum: f64 = (0..4).map(|_| unit(rng)).sum();
+    (sum - 2.0) * 3f64.sqrt()
+}
+
+/// One track's frame as a camera writes it, `side` pixels square: a
+/// scene inside the lens's image circle, about `centre` with `radius`
+/// (in the frame's pixels, from its top left corner), and black outside
+/// it. The frame cuts the circle on all four sides, so that it shows
+/// only as an arc in each corner. Its edge falls off over six pixels,
+/// one sector of it, 16° of the top left arc, lies in the dark, and
+/// every pixel has noise of 2 % of full scale, the black corners too,
+/// where it clips at 0.
+fn track_frame(side: u32, centre: [f64; 2], radius: f64, rng: &mut Rng) -> ImageF64 {
+    let wave = |period: f64, turn: fn(f64) -> f64| -> Vec<f64> {
+        (0..side)
+            .map(|i| turn((f64::from(i) + 0.5) / period))
+            .collect()
+    };
+    let (sin_x, cos_y) = (wave(37.0, f64::sin), wave(29.0, f64::cos));
+    let (fine_x, fine_y) = (wave(7.0, f64::sin), wave(11.0, f64::cos));
+    let (inner, outer) = ((radius - 3.0).powi(2), (radius + 3.0).powi(2));
+    let mut data = Vec::with_capacity(3 * (side * side) as usize);
+    for j in 0..side as usize {
+        for i in 0..side as usize {
+            let (dx, dy) = (i as f64 + 0.5 - centre[0], j as f64 + 0.5 - centre[1]);
+            // A scene of uneven brightness, unlit between 200° and 216°
+            // about the centre.
+            let unlit = dx < 0.0 && dy < 0.0 && (0.364..0.727).contains(&(dy / dx));
+            let scene = if unlit {
+                0.02
+            } else {
+                0.45 + 0.2 * sin_x[i] * cos_y[j] + 0.1 * fine_x[i] * fine_y[j]
+            };
+            let d2 = dx * dx + dy * dy;
+            let edge = if d2 <= inner {
+                1.0
+            } else if d2 >= outer {
+                0.0
+            } else {
+                (radius + 3.0 - d2.sqrt()) / 6.0
+            };
+            let value = (scene * edge + 0.02 * noise(rng)).clamp(0.0, 1.0);
+            data.extend([value; 3]);
+        }
+    }
+    ImageF64 {
+        width: side,
+        height: side,
+        data,
+    }
+}
+
+/// How far `found`'s centre lies from `centre`, in pixels.
+fn off_centre(found: &outside::Circle, centre: [f64; 2]) -> f64 {
+    (found.centre_px[0] - centre[0]).hypot(found.centre_px[1] - centre[1])
+}
+
 /// `outside::circle` finds a planted image circle's centre from the
-/// black arcs in a frame's corners (3.2's U13).
+/// black arcs in a frame's corners (3.2's U13): on frames 768 pixels
+/// square whose circle is cut by all four sides, with a soft edge, a
+/// sector in the dark and noise, the centre comes back within 3 of its
+/// standard errors of the planted one, on each of eight seeded frames,
+/// with the radius within a pixel; and the standard error is small
+/// enough to tell reading D's centre from the others', 23 px apart at
+/// 3840², 4.6 px here, at 3 standard errors each side.
+///
+/// Controls: a frame whose circle is planted 23 px off (4.6 px here),
+/// held to the first centre; a standard error of 1 px, held to the same
+/// 4.6 px; and a frame whose circle is wider than its diagonal, so that
+/// no corner is black, in which the fit must find no circle.
 #[test]
-#[ignore = "M3.6 unit (d)"]
 fn the_circle_fit_finds_a_planted_centre() {
     let _time = timed("the_circle_fit_finds_a_planted_centre");
-    todo!()
+    const SIDE: u32 = 768;
+    // 23 px at 3840², in this frame's pixels.
+    let apart = 23.0 * f64::from(SIDE) / 3840.0;
+    let tells_apart = |se: f64| at_most(6.0 * se, apart);
+    let mut rng = Rng(0x5eed_c1c1e);
+    let mut worst = (0.0f64, 0.0f64);
+    for _ in 0..8 {
+        let centre = [
+            384.0 + 12.0 * (unit(&mut rng) - 0.5),
+            384.0 + 12.0 * (unit(&mut rng) - 0.5),
+        ];
+        let radius = 396.0 + 8.0 * unit(&mut rng);
+        let frame = track_frame(SIDE, centre, radius, &mut rng);
+        let found = outside::circle(&frame);
+        let off = off_centre(&found, centre);
+        assert!(
+            at_most(off, 3.0 * found.se_px).passes() == Some(true),
+            "{found:?} against {centre:?}, {off} px off"
+        );
+        assert!(tells_apart(found.se_px).passes() == Some(true), "{found:?}");
+        assert!(
+            (found.radius_px - radius).abs() <= 1.0,
+            "{found:?} against {radius}"
+        );
+        assert!(found.points.iter().all(|n| *n >= 8), "{found:?}");
+        worst = (worst.0.max(off), worst.1.max(found.se_px));
+
+        // The control: the same frame with its circle 23 px off, held
+        // to this centre.
+        let moved = [centre[0] + apart, centre[1]];
+        let other = outside::circle(&track_frame(SIDE, moved, radius, &mut rng));
+        must_fail(
+            "a circle planted 23 px off, held to the first centre",
+            at_most(off_centre(&other, centre), 3.0 * other.se_px),
+        );
+        assert!(off_centre(&other, moved) <= 3.0 * other.se_px, "{other:?}");
+    }
+    eprintln!(
+        "the circle fit, 768² with 2 % noise: at most {:.3} px off the planted centre, with a \
+         standard error of at most {:.3} px, against {apart:.1} px between the readings",
+        worst.0, worst.1
+    );
+    must_fail(
+        "a standard error of 1 px, telling 4.6 px apart",
+        tells_apart(1.0),
+    );
+
+    // No black corner, no circle.
+    let whole = outside::circle(&track_frame(SIDE, [384.0, 384.0], 600.0, &mut rng));
+    assert!(
+        whole.centre_px[0].is_nan() && whole.se_px.is_nan() && whole.points == [0; 4],
+        "{whole:?}"
+    );
 }

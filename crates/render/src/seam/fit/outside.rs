@@ -682,19 +682,382 @@ pub fn cover(luma: &[(f64, [f64; 2])]) -> Cover {
 /// A lens's image circle, as fitted to a frame (3.2's U13).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Circle {
-    /// The centre, in the track's pixels.
+    /// The centre, in the track's pixels: from the frame's top left
+    /// corner, x to the right and y down, with pixel (i, j) covering
+    /// [i, i + 1) × [j, j + 1), as `CanvasMap::to_slot` counts a slot's.
     pub centre_px: [f64; 2],
-    /// The radius, in pixels.
+    /// The radius, in pixels, of the edge at half its height.
     pub radius_px: f64,
-    /// The centre's standard error, in pixels.
+    /// The centre's standard error, in pixels, both axes together: the
+    /// larger of what the least squares give from the points' residuals
+    /// and what leaving one corner's arc out at a time gives. The first
+    /// takes each point's error for its own; the second sees an error a
+    /// whole arc shares, such as an edge that is softer on one side.
     pub se_px: f64,
+    /// The root mean square of the kept points' distances from the
+    /// circle, in pixels.
+    pub rms_px: f64,
+    /// How many points of the circle's edge the fit kept in each corner
+    /// of the frame: top left, top right, bottom left, bottom right.
+    pub points: [usize; 4],
+}
+
+impl Circle {
+    /// No circle: every number NaN and no point kept. It is what
+    /// [`circle`] gives of a frame without black corners.
+    pub const NONE: Circle = Circle {
+        centre_px: [f64::NAN; 2],
+        radius_px: f64::NAN,
+        se_px: f64::NAN,
+        rms_px: f64::NAN,
+        points: [0; 4],
+    };
+}
+
+/// The side of the block of pixels in each corner that says how black
+/// the frame is outside the circle.
+const CORNER_BLOCK: usize = 16;
+
+/// A corner is black where its block's mean luma is under this share of
+/// the whole frame's.
+const DARK_SHARE: f64 = 0.1;
+
+/// The least by which a sample must stand above the black to count as
+/// lit, and how many of the black's standard deviations it must.
+const LIT: f64 = 0.02;
+const LIT_SIGMAS: f64 = 5.0;
+
+/// How far, in pixels, the light must last inwards from a ray's first
+/// lit sample for that to be the image's edge and not a speck.
+const LIT_RUN_PX: f64 = 6.0;
+
+/// Where a ray reads the level of the image inside its edge: over this
+/// span of pixels inwards from its first lit sample.
+const INSIDE_PX: [f64; 2] = [6.0, 20.0];
+
+/// The least step from the black to the level inside for a ray to give
+/// a point: where the scene is dark at the edge there is no edge to
+/// find.
+const MIN_STEP: f64 = 0.06;
+
+/// How far apart a ray's samples are, in pixels.
+const RAY_STEP_PX: f64 = 0.5;
+
+/// How far apart along the circle the rays lie, in pixels, between the
+/// fewest and the most rays a fit casts.
+const RAY_APART_PX: f64 = 8.0;
+const RAYS: [usize; 2] = [360, 1440];
+
+/// The fewest points an arc must keep to count as one, and the fewest
+/// arcs a circle is fitted to.
+const MIN_ARC: usize = 8;
+const MIN_ARCS: usize = 3;
+
+/// A point of the image circle's edge, and the corner its arc lies in.
+#[derive(Debug, Clone, Copy)]
+struct EdgePoint {
+    at: DVec2,
+    corner: usize,
+}
+
+impl Luma {
+    /// The luma at a point of the picture in its pixels, a pixel's
+    /// centre at its index plus a half, between the four pixels about
+    /// it and clamped at the picture's edges.
+    fn at_px(&self, at: DVec2) -> f64 {
+        let x = (at.x - 0.5).clamp(0.0, self.width as f64 - 1.0);
+        let y = (at.y - 0.5).clamp(0.0, self.height as f64 - 1.0);
+        let (x0, y0) = (
+            (x.floor() as usize).min(self.width.saturating_sub(2)),
+            (y.floor() as usize).min(self.height.saturating_sub(2)),
+        );
+        let (fx, fy) = (x - x0 as f64, y - y0 as f64);
+        let (x1, y1) = ((x0 + 1).min(self.width - 1), (y0 + 1).min(self.height - 1));
+        let value = |x: usize, y: usize| self.values[y * self.width + x];
+        let top = value(x0, y0) * (1.0 - fx) + value(x1, y0) * fx;
+        let bottom = value(x0, y1) * (1.0 - fx) + value(x1, y1) * fx;
+        top * (1.0 - fy) + bottom * fy
+    }
+
+    /// The mean and the standard deviation of the corners' blocks that
+    /// are black beside the frame, pooled; `None` where no corner is.
+    fn black(&self) -> Option<(f64, f64)> {
+        let block = CORNER_BLOCK.min(self.width).min(self.height);
+        let whole = self.values.iter().sum::<f64>() / self.values.len().max(1) as f64;
+        let (mut n, mut sum, mut squares) = (0.0, 0.0, 0.0);
+        for (right, bottom) in [(false, false), (true, false), (false, true), (true, true)] {
+            let x0 = if right { self.width - block } else { 0 };
+            let y0 = if bottom { self.height - block } else { 0 };
+            let values = (0..block * block)
+                .map(|i| self.values[(y0 + i / block) * self.width + x0 + i % block]);
+            let mean = values.clone().sum::<f64>() / (block * block) as f64;
+            // NaN, a frame of no numbers at all, is no black corner.
+            if mean > DARK_SHARE * whole || mean.is_nan() {
+                continue;
+            }
+            for value in values {
+                n += 1.0;
+                sum += value;
+                squares += value * value;
+            }
+        }
+        if n == 0.0 {
+            return None;
+        }
+        let mean = sum / n;
+        Some((mean, (squares / n - mean * mean).max(0.0).sqrt()))
+    }
+
+    /// The points where rays from `centre` cross the image circle's
+    /// edge, one a ray that ends in the black: where the luma, read
+    /// inwards from the frame's edge, crosses half the step from
+    /// `black` to the image's level just inside.
+    fn edge_points(&self, centre: DVec2, rays: usize, black: (f64, f64)) -> Vec<EdgePoint> {
+        let (width, height) = (self.width as f64, self.height as f64);
+        let lit = black.0 + LIT.max(LIT_SIGMAS * black.1);
+        let run = (LIT_RUN_PX / RAY_STEP_PX).ceil() as usize;
+        let inside = INSIDE_PX.map(|px| (px / RAY_STEP_PX).round() as usize);
+        let mut points = Vec::new();
+        let mut values: Vec<f64> = Vec::new();
+        for ray in 0..rays {
+            let azimuth = 2.0 * PI * (ray as f64 + 0.5) / rays as f64;
+            let dir = DVec2::new(azimuth.cos(), azimuth.sin());
+            // How far the ray runs to the last pixels' centres.
+            let reach = |from: f64, by: f64, side: f64| match by {
+                by if by > 0.0 => (side - 0.5 - from) / by,
+                by if by < 0.0 => (0.5 - from) / by,
+                _ => f64::INFINITY,
+            };
+            let far = reach(centre.x, dir.x, width).min(reach(centre.y, dir.y, height));
+            if !far.is_finite() || far <= 0.0 {
+                continue;
+            }
+            // The samples, from the frame's edge inwards.
+            let count = (0.7 * far / RAY_STEP_PX) as usize;
+            let radius = |i: usize| far - i as f64 * RAY_STEP_PX;
+            let sample = |i: usize| self.at_px(centre + dir * radius(i));
+            values.clear();
+            // A ray that ends in the image has no edge to give.
+            values.extend((0..run.min(count)).map(sample));
+            if values.len() < run || values.iter().any(|v| *v > lit || v.is_nan()) {
+                continue;
+            }
+            // The first sample from which the light lasts.
+            let mut first = None;
+            let mut lasted = 0;
+            for i in run..count {
+                values.push(sample(i));
+                lasted = if values[i] > lit { lasted + 1 } else { 0 };
+                if lasted == run {
+                    first = Some(i + 1 - run);
+                    break;
+                }
+            }
+            let Some(first) = first else { continue };
+            if first + inside[1] > count {
+                continue;
+            }
+            for i in values.len()..first + inside[1] {
+                values.push(sample(i));
+            }
+            let mut within = values[first + inside[0]..first + inside[1]].to_vec();
+            within.sort_by(f64::total_cmp);
+            let level = within[within.len() / 2];
+            let half = black.0 + 0.5 * (level - black.0);
+            if level - black.0 < MIN_STEP || half <= lit || level.is_nan() {
+                continue;
+            }
+            // The crossing lies inwards of the last sample under the
+            // half: the one before the first lit one, or further in.
+            let Some(under) = (first - 1..first + inside[1] - 1).find(|i| values[i + 1] >= half)
+            else {
+                continue;
+            };
+            let (low, high) = (values[under], values[under + 1]);
+            let part = if high > low {
+                (half - low) / (high - low)
+            } else {
+                0.0
+            };
+            let at = centre + dir * (radius(under) - part.clamp(0.0, 1.0) * RAY_STEP_PX);
+            let corner = usize::from(at.x >= width / 2.0) + 2 * usize::from(at.y >= height / 2.0);
+            points.push(EdgePoint { at, corner });
+        }
+        points
+    }
+}
+
+/// A circle fitted to points: its centre, its radius, which points it
+/// kept, and the centre's standard error from their residuals.
+struct FittedCircle {
+    centre: DVec2,
+    radius: f64,
+    kept: Vec<bool>,
+    se: f64,
+    rms: f64,
+}
+
+/// The circle through `points` by least squares on their distances from
+/// it, from `start`: Gauss–Newton steps, each on the points within
+/// three robust standard deviations of the last circle (a quarter of a
+/// pixel at least), so that a point found on something else than the
+/// edge is left out. `None` where the points don't determine one.
+fn fit_circle(points: &[DVec2], start: DVec2) -> Option<FittedCircle> {
+    if points.len() < 3 {
+        return None;
+    }
+    let median = |mut values: Vec<f64>| {
+        values.sort_by(f64::total_cmp);
+        values[values.len() / 2]
+    };
+    let mut centre = start;
+    let mut radius = median(points.iter().map(|p| (*p - centre).length()).collect());
+    let mut kept = vec![true; points.len()];
+    let mut normal = DMat3::ZERO;
+    for _ in 0..30 {
+        let left: Vec<f64> = points
+            .iter()
+            .map(|p| (*p - centre).length() - radius)
+            .collect();
+        let middle = median(left.clone());
+        let spread = 1.4826 * median(left.iter().map(|r| (r - middle).abs()).collect());
+        let reach = (3.0 * spread).max(0.25);
+        for (keep, r) in kept.iter_mut().zip(&left) {
+            *keep = (r - middle).abs() <= reach;
+        }
+        if kept.iter().filter(|keep| **keep).count() < 3 {
+            return None;
+        }
+        // Each point's residual falls as the centre moves towards it
+        // and as the radius grows.
+        normal = DMat3::ZERO;
+        let mut right = DVec3::ZERO;
+        for i in (0..points.len()).filter(|i| kept[*i]) {
+            let towards = (points[i] - centre).normalize_or_zero();
+            let row = DVec3::new(-towards.x, -towards.y, -1.0);
+            normal += DMat3::from_cols(row * row.x, row * row.y, row * row.z);
+            right -= row * left[i];
+        }
+        if normal.determinant().abs() <= 1e-9 || normal.is_nan() {
+            return None;
+        }
+        let step = normal.inverse() * right;
+        centre += DVec2::new(step.x, step.y);
+        radius += step.z;
+        if step.abs().max_element() < 1e-9 {
+            break;
+        }
+    }
+    let squares: f64 = (0..points.len())
+        .filter(|i| kept[*i])
+        .map(|i| ((points[i] - centre).length() - radius).powi(2))
+        .sum();
+    let n = kept.iter().filter(|keep| **keep).count();
+    if n <= 3 {
+        return None;
+    }
+    let covariance = normal.inverse() * (squares / (n - 3) as f64);
+    Some(FittedCircle {
+        centre,
+        radius,
+        kept,
+        se: (covariance.x_axis.x + covariance.y_axis.y).max(0.0).sqrt(),
+        rms: (squares / n as f64).sqrt(),
+    })
 }
 
 /// The image circle of one track's frame, fitted to the black arcs in
 /// its corners, to hold a canvas map's principal point against (U13).
 ///
-/// Unit (d) shapes the arguments and writes the body.
-#[expect(unused_variables, reason = "M3.6 unit (d) writes the body")]
+/// `lens` is the track's picture, read through BT.709's weights as it
+/// is (a luma plane's codes in all three channels read as themselves).
+/// The frame must cut the circle so that it shows as an arc against a
+/// black corner; a corner counts as black where a block of its pixels
+/// is under a tenth of the frame's mean. Rays go out from the frame's
+/// middle, about 8 px apart along the circle; each that ends in the
+/// black is read inwards to the first light that lasts 6 px, and gives
+/// the point where the luma crosses half the step from the black to
+/// the image's level 6 to 20 px further in. A ray whose image is dark
+/// at its edge gives none. A circle is fitted to the points by least
+/// squares on their distances from it, leaving out those more than
+/// three robust standard deviations off, and the rays are cast twice
+/// more from the centre found, so that each crosses the edge squarely.
+///
+/// It is the edge of the light that is fitted, where the lens's own
+/// barrel cuts it off: its centre is the principal point only as far
+/// as the lens sits centred in its barrel, which the fit doesn't know.
+///
+/// Every number is NaN, [`Circle::NONE`], where the frame has no black
+/// corner, or fewer than three corners keep eight points of an arc.
 pub fn circle(lens: &ImageF64) -> Circle {
-    todo!()
+    let luma = Luma::of(lens);
+    if luma.width < 2 * CORNER_BLOCK || luma.height < 2 * CORNER_BLOCK {
+        return Circle::NONE;
+    }
+    let Some(black) = luma.black() else {
+        return Circle::NONE;
+    };
+    let (width, height) = (luma.width as f64, luma.height as f64);
+    let rays = ((PI * width.hypot(height) / RAY_APART_PX) as usize).clamp(RAYS[0], RAYS[1]);
+    let mut centre = DVec2::new(width / 2.0, height / 2.0);
+    let mut found = None;
+    for _ in 0..3 {
+        let points = luma.edge_points(centre, rays, black);
+        let at: Vec<DVec2> = points.iter().map(|p| p.at).collect();
+        let Some(fitted) = fit_circle(&at, centre) else {
+            return Circle::NONE;
+        };
+        centre = fitted.centre;
+        found = Some((points, fitted));
+    }
+    let Some((points, fitted)) = found else {
+        return Circle::NONE;
+    };
+    let mut kept = [0usize; 4];
+    for (point, _) in points.iter().zip(&fitted.kept).filter(|(_, keep)| **keep) {
+        kept[point.corner] += 1;
+    }
+    let arcs: Vec<usize> = (0..4).filter(|corner| kept[*corner] >= MIN_ARC).collect();
+    if arcs.len() < MIN_ARCS {
+        return Circle::NONE;
+    }
+    // The centre with each arc left out in turn: what an error that a
+    // whole arc shares does to it.
+    let without: Vec<DVec2> = arcs
+        .iter()
+        .filter_map(|left_out| {
+            let rest: Vec<DVec2> = points
+                .iter()
+                .zip(&fitted.kept)
+                .filter(|(point, keep)| **keep && point.corner != *left_out)
+                .map(|(point, _)| point.at)
+                .collect();
+            fit_circle(&rest, fitted.centre).map(|fitted| fitted.centre)
+        })
+        .collect();
+    let m = without.len() as f64;
+    let mean = without.iter().copied().sum::<DVec2>() / m;
+    let jackknife = if without.len() == arcs.len() {
+        ((m - 1.0) / m
+            * without
+                .iter()
+                .map(|c| (*c - mean).length_squared())
+                .sum::<f64>())
+        .sqrt()
+    } else {
+        f64::NAN
+    };
+    Circle {
+        centre_px: fitted.centre.to_array(),
+        radius_px: fitted.radius,
+        // NaN where an arc left out leaves no circle: such a fit hangs
+        // on that arc, and has no error to give.
+        se_px: if jackknife.is_nan() {
+            f64::NAN
+        } else {
+            fitted.se.max(jackknife)
+        },
+        rms_px: fitted.rms,
+        points: kept,
+    }
 }
