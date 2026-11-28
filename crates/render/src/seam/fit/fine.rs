@@ -1076,3 +1076,110 @@ impl<'a> Fit<'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use spherecut_testkit::control::must_fail;
+
+    use super::*;
+    use crate::seam::fit::{FitTest, Kind};
+
+    /// A bin with information 4 both ways, measured at `ncc`, texture
+    /// over `textured` of its columns and a mean luma of `mean`.
+    fn bin(ncc: f64, textured: f64, mean: f64) -> Measured {
+        Measured {
+            bin: BinShift {
+                phi_deg: 2.5,
+                across_deg: 0.0,
+                along_deg: 0.0,
+                info: [[4.0, 0.0], [0.0, 4.0]],
+                ncc,
+                contrast: [0.1; 2],
+                log_gain: [0.0; 3],
+                valid: true,
+            },
+            mean: [mean; 2],
+            textured,
+        }
+    }
+
+    /// Each kept row's weight across the seam, by bin.
+    fn weights(bins: &[Measured], opts: &FitOptions) -> Vec<(usize, f64)> {
+        let keep = vec![true; bins.len()];
+        Data::new(&[bins.to_vec()], &[0], 1, &keep, opts)
+            .rows
+            .iter()
+            .map(|row| (row.bin, row.weight[0][0]))
+            .collect()
+    }
+
+    /// A bin weighs its information over its mismatch, 2 (1 − NCC)
+    /// floored at 0.01, times what a part-sky bin keeps; a bin under
+    /// the NCC gate of 0.5 is left out.
+    ///
+    /// Controls: flat weights, under which a bin a quarter textured
+    /// weighs as a whole one; and the gate off, which keeps the bin.
+    #[test]
+    fn a_bin_weighs_its_information_over_its_mismatch_and_its_sky() {
+        let opts = FitOptions::new(Kind::Open);
+        let bins = [
+            bin(0.999, 1.0, 0.5),
+            bin(0.9, 1.0, 0.5),
+            bin(0.999, 0.25, 0.5),
+            bin(0.4, 1.0, 0.5),
+        ];
+        let found = weights(&bins, &opts);
+        let near = |a: f64, b: f64| (a / b - 1.0).abs() < 1e-9;
+        let [whole, mismatched, part] = found[..] else {
+            panic!("three bins kept: {found:?}");
+        };
+        // 4 / 0.01, 4 / 0.2, and a quarter of the first.
+        assert!(whole == (0, 400.0) && near(mismatched.1, 20.0), "{found:?}");
+        assert!(part.0 == 2 && near(part.1, 100.0), "{found:?}");
+        for (textured, kept) in [(0.5, 1.0), (0.25, 0.25), (0.1, 0.04), (f64::NAN, 1.0)] {
+            assert!((part_sky(textured) - kept).abs() < 1e-12, "{textured}");
+        }
+
+        let flat = FitOptions {
+            test: FitTest {
+                flat_weights: true,
+                ..FitTest::default()
+            },
+            ..opts
+        };
+        let flat = weights(&bins, &flat);
+        must_fail(
+            "a part-sky bin weighing less than a whole one, under flat weights",
+            flat[2].1 < flat[0].1,
+        );
+        let ungated = FitOptions {
+            ncc_gate: None,
+            ..opts
+        };
+        must_fail(
+            "a bin at an NCC of 0.4 left out with no gate",
+            weights(&bins, &ungated).len() == 3,
+        );
+    }
+
+    /// A bin either of whose patches is darker than the dark floor is
+    /// left out.
+    ///
+    /// Control: no floor, which is the default.
+    #[test]
+    fn a_bin_under_the_dark_floor_is_left_out() {
+        let bins = [bin(0.999, 1.0, 0.5), bin(0.999, 1.0, 0.01)];
+        let floored = FitOptions {
+            dark_floor: Some(0.02),
+            ..FitOptions::new(Kind::Open)
+        };
+        assert_eq!(weights(&bins, &floored).len(), 1);
+        let mut one_dark = bins[0];
+        one_dark.mean = [0.5, 0.01];
+        assert!(weights(&[one_dark], &floored).is_empty());
+        must_fail(
+            "a dark bin left out with no floor",
+            weights(&bins, &FitOptions::new(Kind::Open)).len() == 1,
+        );
+    }
+}
