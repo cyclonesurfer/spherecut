@@ -2452,16 +2452,58 @@ pub(crate) mod tests {
         a.cross(b).length().atan2(a.dot(b))
     }
 
-    /// The worst of `inverse(forward(d))` against d, in radians, and of
-    /// `forward(inverse(px))` against px, in pixels, for `invert` as the
-    /// inverse, over a grid of directions up to `reach` degrees off the
-    /// axis. Infinite when the inverse finds nothing.
+    /// What [`round_trip`] found of an inverse: its worst misses over the
+    /// points it inverted, and the points it refused, counted apart. An
+    /// inverse that finds nothing has missed nothing, so a control that
+    /// must miss is held to both (the project review's F143).
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct RoundTrip {
+        /// The worst of `inverse(forward(d))` against d, in radians, over
+        /// the points inverted; 0 with none.
+        rad: f64,
+        /// The worst of `forward(inverse(px))` against px, in pixels,
+        /// over the same points.
+        px: f64,
+        /// How many points the inverse found nothing for.
+        refused: usize,
+        /// How many it inverted.
+        inverted: usize,
+    }
+
+    impl RoundTrip {
+        /// Whether a control's inverse failed for the reason the control
+        /// names, a miss: it refused no point, and `miss`, its worst, is
+        /// a number above `least`. Otherwise, what it did instead.
+        fn missed(&self, miss: f64, least: f64) -> Result<(), String> {
+            if self.refused > 0 || self.inverted == 0 {
+                return Err(format!(
+                    "{} of {} points refused: a refusal is no miss",
+                    self.refused,
+                    self.refused + self.inverted
+                ));
+            }
+            if !(miss.is_finite() && miss > least) {
+                return Err(format!("a miss of {miss:e}, for more than {least:e}"));
+            }
+            Ok(())
+        }
+    }
+
+    /// `invert` as `model`'s inverse, over a grid of directions up to
+    /// `reach` degrees off the axis: the worst of `inverse(forward(d))`
+    /// against d and of `forward(inverse(px))` against px over the points
+    /// it inverts, and how many it refuses.
     fn round_trip(
         model: &TruthModel,
         reach: f64,
         invert: impl Fn(DVec2) -> Option<DVec3>,
-    ) -> (f64, f64) {
-        let (mut rad, mut px) = (0.0f64, 0.0f64);
+    ) -> RoundTrip {
+        let mut trip = RoundTrip {
+            rad: 0.0,
+            px: 0.0,
+            refused: 0,
+            inverted: 0,
+        };
         let thetas = [0.0, 0.5, 10.0, 30.0, 60.0, 75.0, 90.0, 100.0, reach];
         for theta in thetas.into_iter().filter(|&t| t <= reach) {
             for phi in [0.0, 37.0, 90.0, 151.0, 200.0, 290.0] {
@@ -2469,14 +2511,15 @@ pub(crate) mod tests {
                 let at = model.forward(d).unwrap();
                 match invert(at) {
                     Some(back) => {
-                        rad = rad.max(angle(back, d));
-                        px = px.max((model.forward(back).unwrap() - at).length());
+                        trip.inverted += 1;
+                        trip.rad = trip.rad.max(angle(back, d));
+                        trip.px = trip.px.max((model.forward(back).unwrap() - at).length());
                     }
-                    None => return (f64::INFINITY, f64::INFINITY),
+                    None => trip.refused += 1,
                 }
             }
         }
-        (rad, px)
+        trip
     }
 
     /// Synth's inverse inverts its forward on every truth model, each V6
@@ -2484,9 +2527,10 @@ pub(crate) mod tests {
     #[test]
     fn truth_inverse_inverts_forward() {
         for (model, reach) in every_model() {
-            let (rad, px) = round_trip(&model, reach, |p| model.inverse(p));
-            assert!(rad <= 1e-12, "{model:?}: {rad:e} rad");
-            assert!(px <= 1e-9, "{model:?}: {px:e} px");
+            let trip = round_trip(&model, reach, |p| model.inverse(p));
+            assert_eq!(trip.refused, 0, "{model:?}: {trip:?}");
+            assert!(trip.rad <= 1e-12, "{model:?}: {:e} rad", trip.rad);
+            assert!(trip.px <= 1e-9, "{model:?}: {:e} px", trip.px);
         }
         // Past the X5-like lens's fold at 120° there is no direction: the
         // slot's corner lies 543 px from the centre, beyond the 412 px
@@ -2512,21 +2556,47 @@ pub(crate) mod tests {
             }
         }
         // Controls: the undistorted guess alone, and another V6 reading's
-        // inverse, miss by far more.
-        let (_, guess_px) = round_trip(&model, 106.0, |p| {
+        // inverse, miss by far more, and refuse nothing: each fails
+        // because its inverse lands elsewhere, not because it finds
+        // nothing (F143). The guess is held to 90°: further out the
+        // distorted point lies past the lift's fold, ρ > 1/√3 at ξ = 2,
+        // where the guess has no direction, so out to 106° it refuses,
+        // which is what satisfied this control before.
+        let guess = |p: DVec2| {
             let (f, c) = model.intrinsics();
             model.lift(model.start((p - c) / f)?)
-        });
-        assert!(must_fail("no Newton", at_most(guess_px, 1e-9)) > 1.0);
+        };
+        let guessed = round_trip(&model, 90.0, guess);
+        let guess_px = must_fail("no Newton", at_most(guessed.px, 1e-9));
+        assert_eq!(guessed.missed(guess_px, 1.0), Ok(()), "{guessed:?}");
+        let guessed_out = round_trip(&model, 106.0, guess);
+        assert!(guessed_out.refused > 0, "{guessed_out:?}");
         let sourced = pats_v6_at_768(TruthV6::EVERY_TERM);
-        let (rad, _) = round_trip(&sourced, 106.0, |p| model.inverse(p));
-        assert!(must_fail("another reading's inverse", at_most(rad, 1e-12)) > 1e-4);
+        let another = round_trip(&sourced, 106.0, |p| model.inverse(p));
+        let rad = must_fail("another reading's inverse", at_most(another.rad, 1e-12));
+        assert_eq!(another.missed(rad, 1e-4), Ok(()), "{another:?}");
+        // The change's own control: an inverse that refuses everything,
+        // through the two checks above, is taken for a miss by neither.
+        let nothing = round_trip(&model, 90.0, |_| None);
+        assert_eq!((nothing.inverted, nothing.rad, nothing.px), (0, 0.0, 0.0));
+        let why = must_fail(
+            "an inverse that refuses everything, taken for no Newton's miss",
+            nothing.missed(f64::INFINITY, 1.0),
+        );
+        assert!(why.contains("48 of 48 points refused"), "{why}");
+        let nothing = round_trip(&sourced, 106.0, |_| None);
+        let why = must_fail(
+            "an inverse that refuses everything, taken for another reading's miss",
+            nothing.missed(f64::INFINITY, 1e-4),
+        );
+        assert!(why.contains("54 of 54 points refused"), "{why}");
         // The KB lens's terms dropped, and a scaled ξ inverted at ξ = 2.
         let plain = kb_at_768(KbBase::Equisolid);
-        let (rad, _) = round_trip(&kb_with_terms_at_768(KbBase::Equisolid), 106.0, |p| {
+        let dropped = round_trip(&kb_with_terms_at_768(KbBase::Equisolid), 106.0, |p| {
             plain.inverse(p)
         });
-        assert!(must_fail("the KB lens's terms dropped", at_most(rad, 1e-12)) > 1e-3);
+        let rad = must_fail("the KB lens's terms dropped", at_most(dropped.rad, 1e-12));
+        assert_eq!(dropped.missed(rad, 1e-3), Ok(()), "{dropped:?}");
         let TruthModel::MeiV6 {
             fx,
             fy,
@@ -2548,8 +2618,18 @@ pub(crate) mod tests {
             d,
             reading,
         };
-        let (rad, _) = round_trip(&at(0.5), 103.0, |p| at(2.0).inverse(p));
-        assert!(must_fail("ξ = 0.5 inverted at ξ = 2", at_most(rad, 1e-12)) > 1e-2);
+        // Held to 30°: from 60° on, the lens at ξ = 0.5 puts its points
+        // past the fold of the one at ξ = 2, which refuses them.
+        let other_xi = round_trip(&at(0.5), 30.0, |p| at(2.0).inverse(p));
+        let rad = must_fail("ξ = 0.5 inverted at ξ = 2", at_most(other_xi.rad, 1e-12));
+        assert_eq!(other_xi.missed(rad, 1e-2), Ok(()), "{other_xi:?}");
+        let other_xi_out = round_trip(&at(0.5), 103.0, |p| at(2.0).inverse(p));
+        assert!(other_xi_out.refused > 0, "{other_xi_out:?}");
+        eprintln!(
+            "round_trip's controls: no Newton to 90° {guessed:?}, and to 106° {guessed_out:?}; \
+             another reading's inverse {another:?}; the KB lens's terms dropped {dropped:?}; \
+             ξ = 0.5 inverted at ξ = 2 to 30° {other_xi:?}, and to 103° {other_xi_out:?}"
+        );
     }
 
     /// Synth's forward on values worked out by hand: the centre on the
@@ -4592,8 +4672,11 @@ pub(crate) mod tests {
             let err = (reach(&lens.model) - reach(&mei.model)).abs();
             assert!(err <= 1e-9, "{err} px");
             assert_eq!(cut(lens, IMAGE_CIRCLE_DEG), Ok(()));
-            let (rad, px) = round_trip(&lens.model, 106.0, |at| lens.model.inverse(at));
-            assert!(rad <= 1e-12 && px <= 1e-9, "{rad} rad, {px} px");
+            let trip = round_trip(&lens.model, 106.0, |at| lens.model.inverse(at));
+            assert!(
+                trip.refused == 0 && trip.rad <= 1e-12 && trip.px <= 1e-9,
+                "{trip:?}"
+            );
             // Control: Mei's own focal length for the KB lens's.
             let naive = TruthModel::Kb {
                 base,
