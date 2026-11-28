@@ -4840,4 +4840,13 @@ pub(crate) mod tests {
             assert!(names.contains(&c.name), "{}: {names:?}", c.name);
         }
     }
+
+    /// No pixel inside the circle at θ_max − 0.1° is refused by the
+    /// inverse, for any model, over a whole picture (the review's
+    /// F139).
+    #[test]
+    #[ignore = "M3.6 unit (b)"]
+    fn no_model_refuses_a_pixel_inside_its_circle() {
+        todo!()
+    }
 }

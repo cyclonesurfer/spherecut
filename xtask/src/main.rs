@@ -13,11 +13,13 @@ use spherecut_testkit::bless;
 mod check;
 mod compat;
 mod controls;
+mod fit_matrix;
 mod gen_media;
 mod gui_report;
 mod hw_test;
 mod machine;
 mod perf_clips;
+mod props;
 
 #[derive(Parser)]
 #[command(about = "Spherecut developer tasks")]
@@ -54,18 +56,26 @@ enum Cmd {
     /// ffmpeg-sys-next binds in the prefix, before the build and after it,
     /// and the build searched for libraries only inside the prefix.
     Compat(compat::Args),
+    /// The fit's planted-truth matrix (M3 plan 8.5): prints its report
+    /// and writes it.
+    FitMatrix(fit_matrix::Args),
     /// Write the synthetic test-media set to test-media/.
     GenMedia(gen_media::Args),
     /// Tier 2 run on real hardware; writes `hw-reports/<host>-<commit>.md`.
     HwTest(hw_test::Args),
+    /// The property tests of the touched crates and their reverse
+    /// dependencies at 100,000 cases (M3 plan 4.1 rule 6).
+    Props(props::Args),
 }
 
 fn main() -> Result<()> {
     match Cli::parse().cmd {
         Cmd::Check(a) => check::run(a),
         Cmd::Compat(a) => compat::run(a),
+        Cmd::FitMatrix(a) => fit_matrix::run(a),
         Cmd::GenMedia(a) => gen_media::run(a),
         Cmd::HwTest(a) => hw_test::run(a),
+        Cmd::Props(a) => props::run(a),
     }
 }
 

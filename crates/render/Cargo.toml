@@ -13,6 +13,8 @@ bytemuck.workspace = true
 glam.workspace = true
 image.workspace = true
 pollster.workspace = true
+# The fit's report and its table entry (M3 plan 8.4, 8.9).
+serde.workspace = true
 spherecut-core.workspace = true
 spherecut-sphere.workspace = true
 thiserror.workspace = true

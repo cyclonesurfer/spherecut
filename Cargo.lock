@@ -3161,6 +3161,7 @@ dependencies = [
  "spherecut-agent",
  "spherecut-app",
  "spherecut-boundary",
+ "spherecut-camera",
  "spherecut-core",
  "spherecut-export",
  "spherecut-media",
@@ -3169,6 +3170,7 @@ dependencies = [
  "spherecut-sphere",
  "spherecut-synth",
  "spherecut-testkit",
+ "thiserror 2.0.21",
  "tracing",
  "tracing-subscriber",
 ]
@@ -3252,6 +3254,7 @@ dependencies = [
  "naga",
  "pollster",
  "proptest",
+ "serde",
  "serde_json",
  "spherecut-boundary",
  "spherecut-core",

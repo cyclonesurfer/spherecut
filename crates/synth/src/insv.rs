@@ -913,6 +913,13 @@ pub struct InsvSpec {
     /// The supersampling each lens's picture is rendered at, per axis
     /// ([`crate::lens::render_lens`]).
     pub ss: u32,
+    /// Camera-like noise on each lens's picture, or none: lens k's is
+    /// seeded with this seed plus 2k, as a perf pair's lenses are
+    /// (`media.rs`), and added to the lens's planes after rendering and
+    /// before coding, new each frame. 8.5's files set it (M3 plan 8.4,
+    /// 8.5). `None` leaves the planes, and so the file's bytes, as a
+    /// spec without it had them.
+    pub noise: Option<u64>,
 }
 
 /// What [`write_insv`] wrote.
@@ -974,6 +981,11 @@ pub struct InsvFiles {
 /// whose corner code blocks would reach the image circle
 /// ([`crate::code::check_clear`]).
 pub fn write_insv(spec: &InsvSpec, dir: &Path) -> Result<InsvFiles, SynthError> {
+    if spec.noise.is_some() {
+        // M3.6 unit (b): the noise on each lens's planes
+        // ([`InsvSpec::planes`]), and what the LRV's halves do with it.
+        todo!()
+    }
     let plans = track_plans(spec)?;
     let lrv = match &spec.lrv {
         Some(l) => Some(lrv_plan(spec, l)?),
@@ -1523,6 +1535,7 @@ fn x5_like_spec(name: &str, side: u32, frames: u32) -> InsvSpec {
         lrv: None,
         keyint: None,
         ss: 2,
+        noise: None,
     }
 }
 
@@ -1558,7 +1571,14 @@ impl InsvSpec {
         }
         let cache = RenderCache::shared();
         let picture = render_lens_coded_in(cache, self.pattern, &self.rig, track, frame, self.ss)?;
-        Ok(lens_planes(&picture, Coding::X5))
+        let planes = lens_planes(&picture, Coding::X5);
+        if self.noise.is_some() {
+            // M3.6 unit (b): `media.rs`'s `add_noise` on these planes,
+            // seeded with the spec's seed plus twice the track, for this
+            // frame.
+            todo!()
+        }
+        Ok(planes)
     }
 }
 

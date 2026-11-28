@@ -114,6 +114,7 @@ fn truth_spec(take: u32, cal: &CalibTruth, side: u32, frames: u32, rate: FrameRa
         lrv: None,
         keyint: None,
         ss: 1,
+        noise: None,
     }
 }
 
@@ -1015,4 +1016,13 @@ fn write_insv_prints_pats_strings_unchanged() {
             print(&scaled, &planted).as_bytes() == both[0],
         );
     }
+}
+
+/// A spec with `noise` writes a file whose lenses carry camera-like
+/// noise, each lens its own and each frame anew, and whose planes are
+/// `InsvSpec::planes`'; with `None` the file's bytes are as they were.
+#[test]
+#[ignore = "M3.6 unit (b)"]
+fn write_insv_adds_camera_like_noise() {
+    todo!()
 }

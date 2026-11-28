@@ -1937,3 +1937,12 @@ fn pats_copies_match_testkit_pats() {
     );
     assert!(e.starts_with("V3 block 0's p2 is"), "{e}");
 }
+
+/// Pat's V3 and V6 put r(100°) within about 0.1 % of the radius V1
+/// stores, and agree with each other within 1.1 px from 60° to 100°
+/// (the review's F138).
+#[test]
+#[ignore = "M3.6 unit (b)"]
+fn pats_v3_and_v6_hold_v1s_radius() {
+    todo!()
+}

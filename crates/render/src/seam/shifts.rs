@@ -1593,7 +1593,11 @@ struct Used {
 
 /// What each term adds to across (the first row) and to along (the
 /// second) at `phi_deg`.
-fn basis(phi_deg: f64) -> [[f64; TERMS]; 2] {
+///
+/// The eight terms' rows at φ, across then along, in [`Signature`]'s
+/// order (a0, a1, b1, a2, b2, c0, c1, d1): a field of bins is the rows
+/// times the terms, which the fit (`seam::fit`) builds its own on.
+pub fn basis(phi_deg: f64) -> [[f64; TERMS]; 2] {
     let (sin, cos) = phi_deg.to_radians().sin_cos();
     let (sin2, cos2) = (2.0 * phi_deg).to_radians().sin_cos();
     [

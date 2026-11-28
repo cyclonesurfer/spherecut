@@ -8,6 +8,7 @@
 
 pub mod attribution;
 pub mod budget;
+pub mod fit;
 pub mod predict;
 pub mod rig;
 pub mod rung1;

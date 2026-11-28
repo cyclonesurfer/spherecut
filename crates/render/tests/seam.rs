@@ -2929,3 +2929,11 @@ fn predicted_fields_match_the_error_budget() {
         budget.missed
     );
 }
+
+/// A property's failing case is written to a regressions file beside
+/// the test, and run again first (the review's F067).
+#[test]
+#[ignore = "M3.6 unit (c)"]
+fn a_failing_case_is_kept_in_a_regressions_file() {
+    todo!()
+}

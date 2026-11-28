@@ -587,3 +587,12 @@ fn errors_name_their_argument() {
     assert_eq!(e.code, codes::BAD_ARGUMENT);
     assert_eq!(e.argument.as_deref(), Some("target"));
 }
+
+/// A file of a camera the table refuses to stitch isn't called
+/// stitchable by check, nor pointed to frame and look for a stitch (M3
+/// plan amendment 10's Handed on).
+#[test]
+#[ignore = "M3.6 unit (d)"]
+fn a_refused_camera_isnt_called_stitchable() {
+    todo!()
+}
