@@ -8,7 +8,10 @@
 //! (a wall's gross class is wider than an open take's fine one), or the
 //! class's simplest where the two share none, with the readings the
 //! classes were judged under; or the fitted extrinsics where no
-//! candidate predicts the rotation. A rule that settles sets its answer;
+//! candidate predicts the rotation. Where the base geometry is itself
+//! one of those members, it is the one taken ([`pick`]): a fit that
+//! starts from a member of the class it names keeps it. A rule that
+//! settles sets its answer;
 //! one that redirects
 //! sets its row's redirect value; one that stays open leaves the
 //! outcome's value, as "best of N, not decisive".
@@ -22,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use spherecut_sphere::fisheye::V6Reading;
 use spherecut_sphere::rig::{
     Binding, CanvasMap, Extrinsics, Generation, Geometry, QuarterTurn, Status, TranslationConv,
+    TurnAxis,
 };
 
 use super::judge::{self, FLOOR_PX, GROSS_NCC};
@@ -214,12 +218,25 @@ fn decisive(
     Ok(())
 }
 
-/// A class's simplest member: the first of its members by
-/// [`simplicity`], the fewest minus signs, then the placeholder's axes
-/// and order, the least roll offset and turn axis Y, and among equals
-/// the first as the report lists them.
-fn simplest(class: &Class) -> Option<&Geometry> {
-    class.members.iter().min_by_key(|member| simplicity(member))
+/// A member's binding, extrinsics and turn axis: what tells one member
+/// of a class from another.
+fn conventions(geo: &Geometry) -> (Binding, Extrinsics, TurnAxis) {
+    (geo.binding, geo.extrinsics, geo.turn)
+}
+
+/// The member an entry takes of `members`: `base`'s own where it is one
+/// of them, and otherwise the simplest, the first by [`simplicity`]
+/// (the fewest minus signs, then the placeholder's axes and order, the
+/// least roll offset and turn axis Y, and among equals the first as the
+/// report lists them).
+///
+/// A class's members are what the fit can't tell apart, so nothing it
+/// found moves the base off itself, and a fit that starts from the row
+/// it wrote steps to that row again. Without this the entry wandered:
+/// on clips 8 and 10 (M3.6) the fit started from its own entry named a
+/// simpler member of the same two classes, and from that one a third.
+fn pick<'g>(members: impl Iterator<Item = &'g Geometry>, base: &Geometry) -> Option<&'g Geometry> {
+    members.min_by_key(|member| (conventions(member) != conventions(base), simplicity(member)))
 }
 
 /// What an entry takes of a class's member: its binding, extrinsics,
@@ -239,6 +256,9 @@ struct Ruling<'a> {
     /// The clip the rules read, and the second scene.
     first: &'a FitReport,
     other: Option<&'a FitReport>,
+    /// The base geometry the entry started from, which [`pick`] keeps
+    /// where it is a member.
+    base: &'a Geometry,
     rules: &'a Rules,
     /// Whether the take is usable; `None` where the clip isn't asked.
     usable: Option<bool>,
@@ -260,9 +280,10 @@ impl<'a> Ruling<'a> {
     /// is of one binding, and the rule may keep the other one than that
     /// of the class stage J names: `Reversed`, where the seam can't tell
     /// the two apart. The member is then taken again, from the best
-    /// class of the binding kept, the one of the least residual: its
-    /// simplest member that the second scene's best class of that
-    /// binding holds too, or its simplest where they share none.
+    /// class of the binding kept, the one of the least residual: of its
+    /// members that the second scene's best class of that binding holds
+    /// too, or of its own where they share none, the one [`pick`]
+    /// takes, the base's own or the simplest.
     ///
     /// Without this the entry was the named class's member bound the
     /// other way round, a geometry no class chose, and two scenes that
@@ -288,15 +309,12 @@ impl<'a> Ruling<'a> {
             return;
         };
         let theirs = self.other.and_then(best);
-        let of = |geo: &Geometry| (geo.binding, geo.extrinsics, geo.turn);
+        let of = conventions;
         let agreed = |member: &&Geometry| {
             theirs.is_some_and(|class| class.members.iter().any(|m| of(m) == of(member)))
         };
         let bound = || class.members.iter().filter(|m| m.binding == kept);
-        let member = bound()
-            .filter(agreed)
-            .min_by_key(|member| simplicity(member))
-            .or_else(|| bound().min_by_key(|member| simplicity(member)));
+        let member = pick(bound().filter(agreed), self.base).or_else(|| pick(bound(), self.base));
         let Some(member) = member.cloned() else {
             return;
         };
@@ -451,6 +469,11 @@ impl Ruling<'_> {
         };
         let named = judged.class.and_then(|class| self.first.classes.get(class));
         let members = self.from.map_or(0, |class| class.members.len());
+        // Which member it is: the base's own, kept, or the simplest.
+        let which = match conventions(member) == conventions(self.base) {
+            true => "the base's own",
+            false => "the simplest",
+        };
         // Taken from another class than the one stage J names.
         let moved = match (named, self.from) {
             (Some(named), Some(from)) => !std::ptr::eq(named, from),
@@ -483,7 +506,7 @@ impl Ruling<'_> {
         };
         match q.map(|q| decisive(q, self.usable, self.other, same)) {
             Some(Ok(())) if open.is_empty() && !self.rules.provisional => {
-                let text = format!("the simplest of the settled class's {members} members ({at})");
+                let text = format!("{which} of the settled class's {members} members ({at})");
                 self.said.settled(QuestionId::Q6, text);
             }
             Some(Ok(())) => {
@@ -493,14 +516,14 @@ impl Ruling<'_> {
                     ""
                 };
                 let text = format!(
-                    "the gross class and the relative roll, with the simplest of {members} \
+                    "the gross class and the relative roll, with {which} of {members} \
                      members and the fine class open{until} ({at}; open directions {open:?})"
                 );
                 self.said.redirected(QuestionId::Q6, text);
             }
             Some(Err(why)) => {
                 let text = format!(
-                    "best of {} classes, not decisive, with the simplest of its {members} \
+                    "best of {} classes, not decisive, with {which} of its {members} \
                      members ({why}; {at})",
                     self.first.classes.len()
                 );
@@ -952,9 +975,9 @@ pub fn verdict(primary: &FitReport, second: Option<&FitReport>, rules: &Rules) -
         .and_then(|class| first.classes.get(class));
     // Condition 4 on a class: the second scene's best class shares a
     // member with this one's. A wall's class is a gross one, wider than
-    // an open take's fine one, so the entry takes the simplest member
-    // the two scenes agree on, and the class's simplest where they
-    // agree on none.
+    // an open take's fine one, so the entry takes its member from those
+    // the two scenes agree on, and from the class's own where they
+    // agree on none: the base's own, or the simplest (`pick`).
     let theirs =
         other.and_then(
             |other| match other.question(QuestionId::Q6).and_then(|q| q.best) {
@@ -973,9 +996,7 @@ pub fn verdict(primary: &FitReport, second: Option<&FitReport>, rules: &Rules) -
     let member = named
         .and_then(|class| {
             let shared = class.members.iter().filter(agreed);
-            shared
-                .min_by_key(|member| simplicity(member))
-                .or_else(|| simplest(class))
+            pick(shared, &primary.base).or_else(|| pick(class.members.iter(), &primary.base))
         })
         .cloned();
     let mut taken = None;
@@ -998,6 +1019,7 @@ pub fn verdict(primary: &FitReport, second: Option<&FitReport>, rules: &Rules) -
     let mut ruling = Ruling {
         first,
         other,
+        base: &primary.base,
         rules,
         usable: None,
         from: member.as_ref().and(named),

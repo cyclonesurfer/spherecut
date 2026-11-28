@@ -1715,6 +1715,118 @@ fn the_member_is_of_the_binding_kept() {
     assert_eq!(entry.geometry.upright, QuarterTurn::Minus90);
 }
 
+/// A fit that starts from a member keeps it. Where the base geometry
+/// is itself one of the members the entry may take (those the two
+/// scenes' classes both hold, or the class's own where they share
+/// none), the entry takes the base's and not the simplest: a class's
+/// members are what the fit can't tell apart, so nothing it found moves
+/// the base off itself, and a fit started from the row it wrote steps to
+/// that row again. M3.6's gate on clips 8 and 10 needed it: started from
+/// its own entry the fit named a simpler member of the same classes,
+/// and from that one a third.
+///
+/// The class here holds [`tilted`], [`twin`] and [`found`] on both
+/// scenes, and `found` is the simplest. From a base that is `twin` the
+/// entry is `twin`, and its rule says so. It is the same where the
+/// member is taken again under the binding kept: the first scene names
+/// a direct class and holds the three bound the other way round, the
+/// second scene's best reversed class holds `tilted` and `twin`, and
+/// from `twin` reversed the entry is that, at the quarter turn the fit
+/// gave it.
+///
+/// Controls: from the placeholder, which no class holds, the entry is
+/// the simplest the scenes agree on; and from a base the first scene's
+/// class holds and the second's doesn't, it is the simplest they agree
+/// on too, not the base.
+#[test]
+fn a_fit_that_starts_from_a_member_keeps_it() {
+    let _time = timed("a_fit_that_starts_from_a_member_keeps_it");
+    use QuestionId as Id;
+    let of = |geo: &Geometry| (geo.binding, geo.extrinsics, geo.turn);
+    let from = |base: Geometry, mut report: FitReport| {
+        report.base = base;
+        judged(report)
+    };
+
+    // The class stage J names holds the base.
+    let (wall, turns) = (from(twin(), clip_8()), from(twin(), clip_10()));
+    let entry = verdict(&wall, Some(&turns), &stand_in());
+    assert_eq!(of(&entry.geometry), of(&twin()), "{:?}", entry.geometry);
+    let text = &fired(&entry, Id::Q6).unwrap().text;
+    assert!(text.contains("the base's own of 3 members"), "{text}");
+    // Control: the placeholder, which the class doesn't hold.
+    let placed = verdict(&judged(clip_8()), Some(&judged(clip_10())), &stand_in());
+    must_fail(
+        "a base no class holds, kept as the entry's member",
+        of(&placed.geometry) == of(&base()),
+    );
+    assert_eq!(of(&placed.geometry), of(&found()));
+    let text = &fired(&placed, Id::Q6).unwrap().text;
+    assert!(text.contains("the simplest of 3 members"), "{text}");
+    // Control: a base the second scene's best class doesn't hold.
+    let mut narrow = clip_10();
+    narrow.classes[0]
+        .members
+        .retain(|member| member.extrinsics != twin().extrinsics);
+    assert_eq!(narrow.classes[0].members.len(), 2);
+    let moved = verdict(&wall, Some(&from(twin(), narrow)), &stand_in());
+    must_fail(
+        "a base the second scene's class doesn't hold, kept as the entry's member",
+        of(&moved.geometry) == of(&twin()),
+    );
+    assert_eq!(of(&moved.geometry), of(&found()));
+
+    // The member taken again under the binding kept.
+    let reversed = |upright: QuarterTurn, member: Geometry| Geometry {
+        binding: Binding::Reversed,
+        upright,
+        ..member
+    };
+    let other_way = |base: Geometry| {
+        let mut first = clip_8();
+        *q(&mut first, Id::Q2b) = ranked(
+            Id::Q2b,
+            [Binding::Direct, Binding::Reversed].map(Answer::Binding),
+            [0.1, 0.11],
+        );
+        let mut class = first.classes[0].clone();
+        class.members = vec![
+            reversed(QuarterTurn::Minus90, found()),
+            reversed(QuarterTurn::Half, tilted()),
+            reversed(QuarterTurn::Minus90, twin()),
+        ];
+        class.residual_px = 0.11;
+        first.classes.push(class);
+        let mut second = clip_10();
+        second.classes[0].members = vec![
+            reversed(QuarterTurn::Zero, tilted()),
+            reversed(QuarterTurn::Zero, twin()),
+        ];
+        verdict(
+            &from(base.clone(), first),
+            Some(&from(base, second)),
+            &stand_in(),
+        )
+    };
+    let started = reversed(QuarterTurn::Zero, twin());
+    let entry = other_way(started.clone());
+    assert_eq!(of(&entry.geometry), of(&started), "{:?}", entry.geometry);
+    assert_eq!(entry.geometry.upright, QuarterTurn::Minus90);
+    let text = &fired(&entry, Id::Q6).unwrap().text;
+    assert!(text.contains("the base's own"), "{text}");
+    // Control: from the placeholder the two agree on the simpler one.
+    let placed = other_way(base());
+    must_fail(
+        "the twin, taken from a base that isn't it",
+        of(&placed.geometry) == of(&started),
+    );
+    assert_eq!(
+        of(&placed.geometry),
+        of(&reversed(QuarterTurn::Zero, tilted()))
+    );
+    assert_eq!(placed.geometry.upright, QuarterTurn::Half);
+}
+
 /// The sectors' q of a report under one canvas map, in m⁻¹.
 fn sectors_q(report: &FitReport, canvas: CanvasMap) -> Vec<f64> {
     let fine = report.fine.as_ref().unwrap();

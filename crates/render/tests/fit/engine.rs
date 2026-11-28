@@ -1989,12 +1989,15 @@ fn nadir_off_deg(geo: &Geometry, down: DVec3) -> f64 {
 /// Where the up-and-down rule picks no quarter turn, the base's up and
 /// down is kept (M3.6's run on clips 8 and 10, whose porch and room
 /// show no horizon): every member of a class takes the quarter turn
-/// that holds the base's nadir below its own rig, and the entry, which
-/// takes the class's simplest member, shows the picture the way up the
-/// base does. The base here is the camera read roll first; its
-/// candidates are its twin a quarter turn about Z off with no roll
-/// offset, which is the simplest of the three, as the member clip 8's
-/// entry took was, its twin a half turn off, and itself.
+/// that holds the base's nadir below its own rig, and the entry shows
+/// the picture the way up the base does, whichever member it takes. The
+/// base here is the camera read roll first; its candidates are its twin
+/// a quarter turn about Z off with no roll offset, which is the
+/// simplest of the three, as the member clip 8's entry took was, its
+/// twin a half turn off, and itself. The entry keeps the base's own
+/// member (`a_fit_that_starts_from_a_member_keeps_it`); from a class
+/// that holds the twins alone it takes the simplest, the quarter twin,
+/// which is the case the turn matters for.
 ///
 /// So it is with the level given and with the level from the horizon,
 /// which is then read on the base's own stitch, never on that of stage
@@ -2099,7 +2102,17 @@ fn a_rule_that_picks_no_turn_keeps_the_bases_up_and_down() {
         // The base's own member stays as the base is.
         assert_eq!(members[2].upright, planted.upright, "{name}");
 
-        let entry = fit::verdict(&report, None, &rules);
+        // The base is a member, and the entry keeps it as it is.
+        let own = fit::verdict(&report, None, &rules);
+        assert_eq!(of(&own.geometry), of(&planted), "{name}: {own:?}");
+        assert_eq!(own.geometry.upright, planted.upright, "{name}");
+        // Of the twins alone the entry takes the simplest, a quarter
+        // turn about Z from the base.
+        let mut twins_alone = report.clone();
+        twins_alone.classes[0]
+            .members
+            .retain(|member| of(member) != of(&planted));
+        let entry = fit::verdict(&twins_alone, None, &rules);
         assert_eq!(of(&entry.geometry), of(&quarter), "{name}: {entry:?}");
         let off = nadir_off_deg(&entry.geometry, down);
         let held = at_most(off, slack);
