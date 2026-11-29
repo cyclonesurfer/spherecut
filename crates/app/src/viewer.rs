@@ -25,6 +25,7 @@ use spherecut_render::{
     ViewParams,
 };
 use spherecut_sphere::pixel;
+use spherecut_sphere::rig::Rig;
 
 /// What a projection drew (M3 plan 13.2): the slots and the frames in
 /// them, by track, through a view, a filter and a debug mode, with the
@@ -146,6 +147,34 @@ pub fn raw_place(
         [int(x0 + (cw - tw) / 2), int((h - th) / 2)],
         (int(tw), int(th)),
     )
+}
+
+/// The steps round a lens's axis that [`lens_circles`] takes: a degree
+/// each, so that on a slot of 3840² a chord strays under a tenth of a
+/// pixel from its circle.
+const CIRCLE_STEPS: usize = 360;
+
+/// Calibration block `block`'s two circles in the raw view (M3 plan
+/// 13.2), in the pixels of its slot: the directions 90° and θ_max off
+/// the +z axis of the lens's own frame, round that axis a degree a step,
+/// through the lens's own model. They are the lens's own angles, which
+/// θ_max is, and not where the rig's parallax-corrected ray
+/// (`Rig::texel`) puts a rig direction 90° off its axis, which at the
+/// default q lies about 0.46° further out. A direction the model has no
+/// image for is left out. The column that shows block `block` is its
+/// track's, `rig.lenses[block].track`.
+pub fn lens_circles(rig: &Rig, block: usize) -> [Vec<DVec2>; 2] {
+    let lens = &rig.lenses[block];
+    [std::f64::consts::FRAC_PI_2, lens.theta_max].map(|theta| {
+        let (s, c) = theta.sin_cos();
+        (0..CIRCLE_STEPS)
+            .filter_map(|i| {
+                let phi = std::f64::consts::TAU * i as f64 / CIRCLE_STEPS as f64;
+                let (sp, cp) = phi.sin_cos();
+                lens.model.project(glam::DVec3::new(s * cp, s * sp, c))
+            })
+            .collect()
+    })
 }
 
 /// What the callbacks share, kept in egui-wgpu's `callback_resources`:
@@ -727,9 +756,85 @@ mod tests {
         assert!(o[0] + s.0 <= 7 && o[1] + s.1 <= 3, "{o:?} {s:?}");
     }
 
+    /// Whether every point of `circles`, block `b`'s lens's circles in
+    /// its slot's pixels, put back through that lens (`Rig::unproject`),
+    /// lies at its circle's angle off the lens's axis in the rig's frame,
+    /// 90° for the first and θ_max for the second, within 0.05°, and the
+    /// middle of the line between each two in a row within a pixel of its
+    /// circle, so that the painted line follows it.
+    fn on_the_lens(rig: &Rig, b: usize, circles: &[Vec<DVec2>; 2]) -> Result<(), String> {
+        let lens = &rig.lenses[b];
+        let axis = lens.lens_from_rig.inverse() * glam::DVec3::Z;
+        let off = |p: DVec2| {
+            rig.unproject(b, p)
+                .map(|d| d.angle_between(axis))
+                .ok_or_else(|| format!("block {b}'s lens has no direction at {p}"))
+        };
+        let want = [std::f64::consts::FRAC_PI_2, lens.theta_max];
+        for (c, points) in circles.iter().enumerate() {
+            if points.len() < 3 {
+                return Err(format!(
+                    "circle {c} of block {b} has {} points",
+                    points.len()
+                ));
+            }
+            for p in points {
+                let at = off(*p)?;
+                if (at - want[c]).abs().to_degrees() > 0.05 {
+                    return Err(format!(
+                        "{p} of block {b}'s circle {c} lies {:.4}° off its axis, not {:.4}°",
+                        at.to_degrees(),
+                        want[c].to_degrees()
+                    ));
+                }
+            }
+            // A chord's middle, measured across the circle in pixels: its
+            // angle's miss over the angle a pixel outward spans there.
+            let centre = points.iter().sum::<DVec2>() / points.len() as f64;
+            let ring = points.iter().zip(points.iter().cycle().skip(1));
+            for (a, z) in ring {
+                let mid = (*a + *z) / 2.0;
+                let out = (mid - centre).normalize_or_zero();
+                let pixel = (off(mid + out)? - off(mid)?).abs();
+                let miss = (off(mid)? - want[c]).abs() / pixel;
+                if miss.is_nan() || miss > 1.0 {
+                    return Err(format!(
+                        "the line from {a} to {z} of circle {c} strays {miss:.2} px from it"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The raw view's circles (M3 plan 13.2) on a rig of synth's X5-like
+    /// truth, built through the boundary as rung 3 builds one: every
+    /// point of each lens's two circles lies 90° or θ_max off that lens's
+    /// own axis, by its own model, within 0.05°. They are the lens's own
+    /// angles, not `Rig::texel`'s parallax-corrected ray's. Control: block
+    /// 1's circles given to block 0's check.
     #[test]
-    #[ignore = "M3.10 unit (b)"]
     fn the_raw_lens_circles_lie_at_90_degrees_and_theta_max() {
-        todo!()
+        use spherecut_synth::rung;
+        use spherecut_testkit::control::must_fail;
+
+        let truth = rung::camera();
+        let rig = spherecut_boundary::sphere_rig(
+            &truth.cal,
+            &truth.planted,
+            &spherecut_sphere::rig::Tune::default(),
+            rung::FRONT_TRACK,
+            rung::SIDES,
+        )
+        .unwrap();
+        for b in 0..2 {
+            on_the_lens(&rig, b, &lens_circles(&rig, b)).unwrap();
+        }
+
+        // Control.
+        must_fail(
+            "block 1's circles as block 0's",
+            on_the_lens(&rig, 0, &lens_circles(&rig, 1)),
+        );
     }
 }
