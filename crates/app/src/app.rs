@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use egui_tiles::{Container, Tile, TileId, Tiles, Tree};
 use spherecut_core::Time;
 use spherecut_core::clock::Clock;
-use spherecut_core::project::Orientation;
+use spherecut_core::project::{Orientation, Source};
 use spherecut_media::backend::{MediaBackend, SeekMode, VideoStreamInfo};
 use spherecut_media::doctor::{DoctorReport, Issue, Severity};
 use spherecut_playback::{
@@ -21,8 +21,11 @@ use spherecut_playback::{
 use spherecut_render::{Filter, Framing, Gpu, ViewParams};
 use spherecut_sphere::grab::{GrabFit, GrabStart};
 
+use crate::doc::Doc;
 use crate::jobs::{Job, Poll};
-use crate::notices::{Notice, NoticeKind, Notices};
+use crate::notices::{
+    LENSES_EQUIRECT, LENSES_NO_CAMERA, LENSES_OTHER_TRACKS, Notice, NoticeKind, Notices,
+};
 use crate::overlay::OverlayState;
 use crate::panes::{FilesPane, InfoPane};
 use crate::reframe::{Look, NOT_KEYED, Reframe};
@@ -257,8 +260,14 @@ pub struct AppState {
     /// View ▸ Raw lenses (M3 plan 13.2).
     pub raw_lenses: bool,
     /// The Info pane's report of the open file, with its path: set when
-    /// the probe of the file the player holds ends.
+    /// the probe of the file the player holds ends, and dropped with the
+    /// file's streams when another file opens or the file closes.
     pub probed: Option<(PathBuf, Arc<spherecut_media::probe::ProbeReport>)>,
+    /// The file and the tracks, in its source's order, that
+    /// [`AppState::open_pair`] opened as a locked pair: the probe's
+    /// reopen of those very lenses is skipped. Set after its
+    /// `forget_file`, cleared by the next, so it never outlives its open.
+    paired: Option<(PathBuf, [usize; 2])>,
     /// The tests' switches.
     #[doc(hidden)]
     pub controls: Controls,
@@ -409,6 +418,7 @@ impl SpherecutApp {
             export: crate::export::ExportUi::default(),
             raw_lenses: false,
             probed: None,
+            paired: None,
             controls: Controls::default(),
         };
         if let Some(path) = open.into_iter().next() {
@@ -586,10 +596,31 @@ impl AppState {
         self.reframe.span_reset();
     }
 
-    /// The last file's notices and streams forgotten. The machine's
-    /// notices stay, dismissed or not: the doctor's, the adapter's, a
-    /// failed GPU, a missing audio device, a slot the GPU dropped; and
-    /// the project's.
+    /// A media's camera pair at `path` opened at once as a frame-locked
+    /// pair (M3 plan 13.1, D67), its `tracks` in its source's order, never
+    /// with an offset; the last file's notices forgotten, as
+    /// [`AppState::open_media`] forgets them. The probe still answers a
+    /// little later, and the reopen of its lenses is skipped while they
+    /// are these tracks in this order ([`AppState::paired`]).
+    pub(crate) fn open_pair(&mut self, path: PathBuf, tracks: [usize; 2]) {
+        if self.player.is_none() {
+            return;
+        }
+        self.forget_file();
+        self.paired = Some((path.clone(), tracks));
+        self.info.open(&path);
+        self.view.reset();
+        if let Some(player) = &self.player {
+            player.open_locked(path, tracks, LockSpec::default());
+        }
+        self.reframe.span_reset();
+    }
+
+    /// The last file's notices, streams, report and pair forgotten. The
+    /// machine's notices stay, dismissed or not: the doctor's, the
+    /// adapter's, a failed GPU, a missing audio device, a slot the GPU
+    /// dropped; and the project's. Every notice of a camera's file goes
+    /// with it.
     pub(crate) fn forget_file(&mut self) {
         // The last file's events, sent since this frame's tick, go with
         // its notices rather than onto the next file's. Once the player
@@ -615,6 +646,8 @@ impl AppState {
             )
         });
         self.streams.clear();
+        self.probed = None;
+        self.paired = None;
     }
 
     /// The player's events into notices, the doctor's result into
@@ -653,9 +686,14 @@ impl AppState {
         if let Some((path, lenses, report)) = self.info.take_lenses()
             && self.snapshot.path.as_ref() == Some(&path)
         {
-            self.probed = Some((path.clone(), report));
-            if lenses.len() >= 2 {
-                self.open_lenses(path, lenses);
+            self.probed = Some((path.clone(), report.clone()));
+            // Opened already, by `open_pair`, as these very lenses.
+            let paired = self
+                .paired
+                .as_ref()
+                .is_some_and(|(p, tracks)| *p == path && lenses[..] == tracks[..]);
+            if lenses.len() >= 2 && !paired {
+                self.open_lenses(path, lenses, &report);
             }
         }
     }
@@ -668,10 +706,20 @@ impl AppState {
     /// lens's stream unlocked. It goes on where it was, playing or not,
     /// and its notices stay. A project file whose video it is stays open, the
     /// lenses in its raw view (m3-plan 13.1); an untitled project made of
-    /// the file is let go, since a raw view makes none. Once M3.10
-    /// stitches a locked pair with a calibration, which isn't a raw view,
-    /// that untitled project has to be kept too.
-    fn open_lenses(&mut self, path: PathBuf, lenses: Vec<usize>) {
+    /// the file's one stream is let go, and when `report`, the probe's,
+    /// names a camera's lenses a project is made again of the pair
+    /// (`Reframe::make_again`), which the making job stitches or answers
+    /// with why not. The Lenses notice goes up at once only where the
+    /// lenses are what the window will go on showing: a file whose report
+    /// names no camera's lenses, and a project's file whose media isn't
+    /// these lenses' camera source; a camera's pair on its way to being
+    /// stitched gets it, with the notice that says why, only if it isn't.
+    fn open_lenses(
+        &mut self,
+        path: PathBuf,
+        lenses: Vec<usize>,
+        report: &spherecut_media::probe::ProbeReport,
+    ) {
         let (at, play) = (self.snapshot.clock, self.snapshot.want_play);
         tracing::info!(?lenses, "opening the lenses of {}", path.display());
         let ours = self
@@ -679,27 +727,39 @@ impl AppState {
             .doc
             .as_ref()
             .is_some_and(|d| d.path.is_some() && d.media().is_some_and(|m| m.path == path));
-        if ours {
+        let camera = report.camera_file.lenses.is_some();
+        let why = if ours {
             // As a seek would: a change of the view under way is kept.
             self.end_look();
+            let doc = self.reframe.doc.as_ref();
+            match doc.and_then(Doc::media).map(|m| &m.source) {
+                Some(Source::DualFisheye(d))
+                    if d.tracks
+                        .iter()
+                        .map(|t| *t as usize)
+                        .eq(lenses.iter().copied()) =>
+                {
+                    None
+                }
+                Some(Source::DualFisheye(_)) => Some(LENSES_OTHER_TRACKS),
+                _ => Some(LENSES_EQUIRECT),
+            }
         } else {
-            // A camera's raw file has no view to key until M3 stitches it.
+            // The one stream's project has no view of the pair to key.
             self.reframe.let_go();
-        }
+            if camera {
+                self.reframe.make_again(path.clone());
+                None
+            } else {
+                Some(LENSES_NO_CAMERA)
+            }
+        };
         let Some(player) = &self.player else {
             return;
         };
-        self.notices.push(
-            Notice::new(
-                NoticeKind::Lenses,
-                Severity::Info,
-                format!(
-                    "A camera's raw file: its {} lenses side by side",
-                    lenses.len()
-                ),
-            )
-            .impact("stitching arrives in M3"),
-        );
+        if let Some(why) = why {
+            self.notices.push(Notice::lenses(lenses.len(), why));
+        }
         self.streams.clear();
         match lenses[..] {
             [l0, l1] => player.open_locked(path, [l0, l1], LockSpec::default()),
@@ -726,7 +786,25 @@ impl AppState {
     /// a file without a calibration, a camera the table doesn't stitch
     /// (5.3) and Raw lenses.
     pub fn stitched(&self) -> bool {
-        todo!("M3.10 unit (a)")
+        let Some(doc) = &self.reframe.doc else {
+            return false;
+        };
+        let (Some(media), Some(_), Some(_)) = (doc.media(), doc.camera(), &doc.rig) else {
+            return false;
+        };
+        // The probe has answered for this file, the one the player holds,
+        // and the table stitches its camera.
+        let probed = self.probed.as_ref().is_some_and(|(path, report)| {
+            *path == media.path
+                && self.snapshot.path.as_ref() == Some(path)
+                && report.camera_file.table_refusal.is_none()
+        });
+        let locked = self
+            .snapshot
+            .lock
+            .as_ref()
+            .is_some_and(|l| l.status == spherecut_playback::LockStatus::Locked);
+        probed && locked && !self.raw_lenses
     }
 
     /// Whether the viewer shows the raw view (section 7.8): each stream's

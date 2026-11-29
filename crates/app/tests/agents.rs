@@ -40,6 +40,7 @@ use spherecut_media::backend::FfmpegBackend;
 use spherecut_media::encode::MuxedAs;
 use spherecut_synth::Pattern;
 use spherecut_synth::media::{self, Codec, Spec};
+use spherecut_testkit::control::must_fail;
 
 type H = Harness<'static, SpherecutApp>;
 
@@ -403,25 +404,80 @@ fn until_lenses(h: &mut H, rs: &egui_wgpu::RenderState) {
     });
 }
 
-/// An agent's project of a camera's raw file stays open (m3-plan 13.1):
-/// the window opens it on the clip's one stream, the probe finds the
-/// file's two lenses, and they open side by side in the project's raw
-/// view, with the project, its history, its lock and its notices kept.
-/// It is a project like any other there but for the view, which the raw
-/// view has none of: a zoom makes no edit, the export waits for the
-/// stitch (m3-plan 13.2), a marker is an edit, and it saves.
+/// An agent's project of a camera's file stays open (m3-plan 13.1), a
+/// project like any other. First the plan's case: a copy of
+/// `insv_small()`, whose media the agent's `project create` makes a dual
+/// fisheye, with the agent's trim: the window opens the project, its pair
+/// locked and stitched through a rig, with no Lenses notice; its path,
+/// name, trim, undo step and lock are kept, so an agent's edit waits for
+/// it; the export waits for the stitched export (m3-plan 13.2); a marker
+/// is an edit, and it saves. Then, in the same window, an agent's project
+/// of a camera's raw file that names no camera: the window opens it on
+/// the clip's one stream, the probe finds the file's two lenses, and they
+/// open side by side in the project's raw view, with the project, its
+/// history, its lock and its notices kept; a zoom there makes no edit, the
+/// export waits, a marker is an edit, and it saves. Control: that raw
+/// file's project isn't stitched.
 #[test]
 fn an_agent_made_insv_project_stays_open() {
+    let camera = Folder::of("agents-insv-camera", |dir| {
+        let small = common::insv_small();
+        let to = dir.join(small.file_name().unwrap());
+        std::fs::copy(small, &to).unwrap();
+        to
+    });
+    camera.trim("20f").unwrap();
     let f = Folder::lenses("agents-insv");
     f.trim("20f").unwrap();
     // The file is written again since the agent added it, so the project
     // opens with a notice of its own.
     write_lenses(&f.dir, "lenses.insv", true);
     let other = write_lenses(&f.dir, "other.insv", false);
+    // The agent's trim, frame 20 at the project's rate.
+    let twenty = |d: &Doc| d.rate().frame_to_time(20).unwrap();
     let gpu = common::gpu();
-    let (rs, mut h) = start(&gpu, &f.project, |_| {});
+
+    // The camera's project, stitched.
+    let (rs, mut h) = start(&gpu, &camera.project, |_| {});
+    common::until_stitched(&mut h);
+    let s = &h.state().state;
+    let d = doc(&h);
+    assert_eq!(d.path.as_deref(), Some(camera.project.as_path()));
+    assert_eq!(d.name(), "trip.spherecut");
+    assert_eq!(
+        s.snapshot.path.as_deref(),
+        d.media().map(|m| m.path.as_path())
+    );
+    assert_eq!(d.clip().source.end, twenty(d), "the agent's trim");
+    assert_eq!(d.undo_label().as_deref(), Some("Set trim (spherecut call)"));
+    assert!(d.rig.is_some(), "no rig");
+    assert_eq!(notice(&h, NoticeKind::Lenses), None);
+    let e = camera.trim("10f").unwrap_err();
+    assert_eq!(e.code, codes::PROJECT_LOCKED, "{e:?}");
+    // The export would render one lens as an equirect: Start starts none.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::E);
+    step(&mut h);
+    assert!(h.state().state.export.open);
+    h.get_by_label("Stitched export arrives with M3.11");
+    h.get_by_label("Start").click();
+    step(&mut h);
+    assert!(!h.state().state.export.running(), "a lens exported as 360");
+    h.get_by_label("Close").click();
+    step(&mut h);
+    // A marker is an edit, and the project saves with it.
+    h.key_press(Key::M);
+    step(&mut h);
+    assert_eq!(doc(&h).undo_label().as_deref(), Some("Add marker"));
+    save(&mut h);
+    assert!(!doc(&h).dirty(), "{:?}", notice(&h, NoticeKind::Project));
+    close(&mut h);
+    assert_eq!(camera.on_disk().the_clip().markers.len(), 1);
+
+    // The raw file's project, in the same window.
+    h.state_mut().state.open(f.project.clone());
     until(&mut h, "both lenses open", |a| {
-        a.state.snapshot.streams.len() == 2
+        a.state.snapshot.path.as_deref() == Some(f.clip.as_path())
+            && a.state.snapshot.streams.len() == 2
     });
     assert!(
         h.state().state.reframe.doc.is_some(),
@@ -438,13 +494,13 @@ fn an_agent_made_insv_project_stays_open() {
         s.snapshot.path.as_deref(),
         d.media().map(|m| m.path.as_path())
     );
-    let twenty = spherecut_core::FrameRate::FPS_30.frame_to_time(20).unwrap();
-    assert_eq!(d.clip().source.end, twenty, "the agent's trim");
+    assert_eq!(d.clip().source.end, twenty(d), "the agent's trim");
     assert_eq!(d.undo_label().as_deref(), Some("Set trim (spherecut call)"));
     let changed = notice(&h, NoticeKind::MediaChanged).expect("the project's notice");
     assert!(changed.contains("changed since it was added"), "{changed}");
     let lenses = notice(&h, NoticeKind::Lenses).expect("the lenses' notice");
     assert!(lenses.contains("2 lenses side by side"), "{lenses}");
+    must_fail("a raw file's project is stitched", s.stitched());
     // The window holds the project still: an agent's edit waits for it.
     let e = f.trim("10f").unwrap_err();
     assert_eq!(e.code, codes::PROJECT_LOCKED, "{e:?}");
@@ -497,9 +553,10 @@ fn an_agent_made_insv_project_stays_open() {
 }
 
 /// The control: the same file opened alone opens as its two lenses with
-/// no project (a raw view has no view to key until M3 stitches it), even
-/// when the probe lands after the untitled project was made, which goes.
-/// A fix that never let go of the open project fails here.
+/// no project (a raw view has no view to key, and the file names no
+/// camera to stitch), even when the probe lands after the untitled
+/// project was made, which goes; it isn't stitched. A fix that never let
+/// go of the open project fails here.
 #[test]
 fn an_insv_opened_alone_opens_its_lenses_without_a_project() {
     let f = Folder::lenses("agents-insv-alone");
@@ -522,6 +579,7 @@ fn an_insv_opened_alone_opens_its_lenses_without_a_project() {
     assert!(!s.reframe.pending(), "and none is being made");
     assert!(s.raw_view());
     assert_eq!(s.columns(), 2);
+    assert!(!s.stitched());
     assert!(notice(&h, NoticeKind::Lenses).is_some());
     finish(h);
 }

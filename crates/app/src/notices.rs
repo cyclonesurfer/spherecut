@@ -62,6 +62,21 @@ pub enum NoticeKind {
     Rig,
 }
 
+/// Why the Lenses notice's lenses aren't stitched: a file whose report
+/// names no camera's lenses.
+pub const LENSES_NO_CAMERA: &str = "the file names no camera whose lenses Spherecut stitches";
+/// A project whose media is a picture of its own, not a camera's source.
+pub const LENSES_EQUIRECT: &str = "the project treats the file as one picture, not a camera's";
+/// A project whose camera source names other streams than these.
+pub const LENSES_OTHER_TRACKS: &str = "they aren't the streams the project's camera source names";
+/// A camera's file with no calibration a stitch reads, or one refused.
+pub const LENSES_NO_CALIBRATION: &str =
+    "without a calibration a stitch takes, they aren't stitched";
+/// A camera the built-in table doesn't stitch.
+pub const LENSES_UNSTITCHABLE: &str = "the table of cameras doesn't stitch this camera's files";
+/// A rig the builder refused.
+pub const LENSES_RIG: &str = "the rig they would be stitched through can't be built";
+
 /// What a notice's button asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoticeAction {
@@ -145,17 +160,39 @@ impl Notice {
 
     /// A camera's file shown as its lenses for want of a calibration a
     /// stitch reads (`why` `None`), or one `media::project::camera_source`
-    /// refused, `why` in its words (M3 plan 13.5's "no calibration").
-    #[expect(unused_variables, reason = "M3.10 unit (a) writes the body")]
+    /// refused, `why` in its words (M3 plan 13.5's "no calibration"): what
+    /// an agent's `project create` says of such a file, with the words
+    /// after it, which are `validate`'s field names and numbers, never the
+    /// file's text.
     pub fn no_calibration(why: Option<&str>) -> Notice {
-        todo!("M3.10 unit (a)")
+        let n = Notice::new(
+            NoticeKind::NoCalibration,
+            Severity::Warning,
+            "No calibration: shown as its lenses",
+        );
+        match why {
+            Some(why) => n.impact(why),
+            None => n,
+        }
     }
 
     /// A camera the built-in table doesn't stitch (M3 plan 5.3), shown as
-    /// its lenses, in the table's own `words`.
-    #[expect(unused_variables, reason = "M3.10 unit (a) writes the body")]
+    /// its lenses, in the table's own `words`, whole, with none of its
+    /// own about the camera.
     pub fn unstitchable(words: &str) -> Notice {
-        todo!("M3.10 unit (a)")
+        Notice::new(NoticeKind::Unstitchable, Severity::Warning, words)
+            .impact("shown as its lenses")
+    }
+
+    /// A camera's raw file shown as its `count` lenses side by side, flat,
+    /// and `why`, in a few words: one of the `LENSES_` words below.
+    pub fn lenses(count: usize, why: &str) -> Notice {
+        Notice::new(
+            NoticeKind::Lenses,
+            Severity::Info,
+            format!("A camera's raw file: its {count} lenses side by side"),
+        )
+        .impact(why)
     }
 
     /// 13.5's "geometry provisional", once a media, with the geometry's

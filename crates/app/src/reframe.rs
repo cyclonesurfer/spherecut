@@ -22,10 +22,11 @@ use spherecut_core::project::folder::{
     By, FolderError, Holder, Identity, Kept, ProjectFolder, ProjectLock,
 };
 use spherecut_core::project::{
-    Edit, InitialView, KeyId, Media, Orientation, Output, Project, ViewAnim,
+    Edit, InitialView, KeyId, Media, Orientation, Output, Project, Source, ViewAnim,
 };
 use spherecut_media::backend::SeekMode;
 use spherecut_media::doctor::Severity;
+use spherecut_media::spherical::Projection;
 use spherecut_playback::{PlaySpan, PlayState};
 use spherecut_render::Framing;
 use spherecut_sphere::perspective::MIN_HFOV_DEG;
@@ -135,10 +136,12 @@ type Loaded = Result<Opened, String>;
 /// An untitled project being made of the video just opened.
 #[derive(Debug)]
 enum Making {
-    /// Waiting for its first stream to open.
+    /// Waiting for its first stream to open: a camera's first lens's,
+    /// once the probe has named the camera's lenses.
     Opening(PathBuf),
-    /// Its file's size and first MiB being read.
-    Fingerprint(Job<Result<Media, String>>),
+    /// Its file's size and first MiB being read, and a camera's trailer
+    /// ([`crate::source::make`]).
+    Fingerprint(Job<Result<crate::source::Made, String>>),
     /// Read, waiting for a drag or a projection switch to end: the
     /// project starts with the view on screen.
     Ready(Media),
@@ -252,6 +255,14 @@ impl Reframe {
         self.curves = crate::curves::Curves::default();
         self.overview = crate::overview::Overview::default();
         self.stitch = crate::stitch::StitchPane::default();
+    }
+
+    /// An untitled project made again of the file at `path`, as an open
+    /// makes one, once its lenses have opened in place of its one stream:
+    /// a camera's pair, which the making job stitches or answers with why
+    /// not (M3 plan 13.1 and 11.5).
+    pub(crate) fn make_again(&mut self, path: PathBuf) {
+        self.making = Some(Making::Opening(path));
     }
 
     fn keep_jobs(&mut self) {
@@ -589,8 +600,49 @@ impl AppState {
     pub(crate) fn reframe_tick(&mut self) {
         self.poll_making();
         self.poll_loading();
+        self.rig_tick();
         self.poll_saving();
         self.sync_span();
+    }
+
+    /// The project's rig built or built again from its camera source, at
+    /// the sides of the pair's two streams by track once both have opened
+    /// (M3 plan 13.2). A refusal raises the Rig notice, in the builder's
+    /// words, and the Lenses notice, once; both go when a rig is next
+    /// built, or with the file.
+    fn rig_tick(&mut self) {
+        let sides = self.pair_sides();
+        let default_tune = self.controls.default_tune;
+        let Some(doc) = &mut self.reframe.doc else {
+            return;
+        };
+        match doc.sync_rig(sides, default_tune) {
+            Ok(()) => {
+                if doc.rig.is_some() && self.notices.get(&NoticeKind::Rig).is_some() {
+                    self.notices
+                        .retain(|k| !matches!(k, NoticeKind::Rig | NoticeKind::Lenses));
+                }
+            }
+            Err(e) => {
+                self.notices.push(Notice::rig(&e.to_string()));
+                self.notices
+                    .push(Notice::lenses(2, crate::notices::LENSES_RIG));
+            }
+        }
+    }
+
+    /// The sides of the project's camera pair, by track, from the opened
+    /// streams' infos, once both are in.
+    fn pair_sides(&self) -> Option<[u32; 2]> {
+        let d = self.reframe.doc.as_ref()?.camera()?;
+        let side = |track: u32| {
+            self.streams
+                .iter()
+                .flatten()
+                .find(|i| i.index == track as usize)
+                .map(|i| i.size.0)
+        };
+        Some([side(d.tracks[0])?, side(d.tracks[1])?])
     }
 
     fn poll_making(&mut self) {
@@ -604,27 +656,49 @@ impl AppState {
                 if self.snapshot.state == PlayState::Failed {
                     return;
                 }
-                let Some(info) = self.stream0().cloned() else {
+                let report = self
+                    .probed
+                    .as_ref()
+                    .filter(|(p, _)| *p == path)
+                    .map(|(_, r)| r.clone());
+                let info = match report.as_ref().and_then(|r| r.camera_file.lenses.as_ref()) {
+                    // A camera's pair: its first lens's stream, as the
+                    // reopen of its lenses opened it, and never another
+                    // stream left from the first open, whose index the
+                    // media's video stream would take.
+                    Some(lenses) => self
+                        .streams
+                        .iter()
+                        .flatten()
+                        .find(|i| i.index == lenses.tracks[0])
+                        .cloned(),
+                    None => {
+                        // Pictures shown flat side by side, or a source in
+                        // another projection, have no view to key.
+                        let flat = self.streams.iter().flatten().any(|i| {
+                            !matches!(
+                                i.mapping.projection,
+                                None | Some(Projection::Equirect { .. })
+                            )
+                        });
+                        if self.columns() > 1 || flat {
+                            return;
+                        }
+                        self.stream0().cloned()
+                    }
+                };
+                let Some(info) = info else {
                     self.reframe.making = Some(Making::Opening(path));
                     return;
                 };
-                // A raw view's pictures (lenses, a flat source) have no
-                // view to key until M3 stitches them.
-                if self.raw_view() {
-                    return;
-                }
                 let job = Job::spawn("untitled project", move || {
-                    spherecut_media::project::project_media(
-                        spherecut_media::Source::path(&path),
-                        &path,
-                        &info,
-                    )
+                    crate::source::make(&path, &info, report.as_deref())
                 });
                 self.reframe.making = Some(Making::Fingerprint(job));
             }
             Some(Making::Fingerprint(job)) => match job.poll() {
                 Poll::Pending => self.reframe.making = Some(Making::Fingerprint(job)),
-                Poll::Done(Ok(media)) => self.reframe.making = Some(Making::Ready(media)),
+                Poll::Done(Ok(made)) => self.made(made),
                 Poll::Done(Err(why)) => self.no_project(why),
                 Poll::Lost => tracing::error!("making the untitled project ended without one"),
             },
@@ -639,6 +713,29 @@ impl AppState {
                 }
             }
         }
+    }
+
+    /// The making job's answer: a stitched camera's media and any other
+    /// file's go on to be the untitled project; a camera's file that isn't
+    /// stitched makes none, as no view of lenses does (D54), and says why,
+    /// with the Lenses notice beside it.
+    fn made(&mut self, made: crate::source::Made) {
+        use crate::notices as n;
+        use crate::source::CameraSource as C;
+        let (why, lenses) = match &made.camera {
+            C::Stitched(_) | C::NotACamera => {
+                self.reframe.making = Some(Making::Ready(made.media));
+                return;
+            }
+            C::NoCalibration => (Notice::no_calibration(None), n::LENSES_NO_CALIBRATION),
+            C::Refused(words) => (
+                Notice::no_calibration(Some(words)),
+                n::LENSES_NO_CALIBRATION,
+            ),
+            C::Unstitchable(words) => (Notice::unstitchable(words), n::LENSES_UNSTITCHABLE),
+        };
+        self.notices.push(why);
+        self.notices.push(Notice::lenses(2, lenses));
     }
 
     fn no_project(&mut self, why: String) {
@@ -761,7 +858,13 @@ impl AppState {
             );
             return;
         }
-        self.open_media(m.path.clone(), vec![Some(m.video.stream as usize)]);
+        match &m.source {
+            // Both lenses at once, locked, in the source's order.
+            Source::DualFisheye(d) => {
+                self.open_pair(m.path.clone(), d.tracks.map(|t| t as usize));
+            }
+            _ => self.open_media(m.path.clone(), vec![Some(m.video.stream as usize)]),
+        }
         if let Some(MediaStatus::Changed(why)) = status {
             self.notices.push(
                 Notice::new(

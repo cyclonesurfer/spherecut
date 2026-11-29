@@ -4,7 +4,8 @@
 //! panic. Each of 60 steps returns within 250 ms, a bound set by
 //! lavapipe's rendering that a hang or a wait on the decoder would pass;
 //! the viewer says it is decoding meanwhile; released, the first frame
-//! shows within 30 steps.
+//! shows within 30 steps. A camera's file opens, its trailer read and its
+//! project made, under the same bound, until its pair shows stitched.
 //!
 //! In its own test binary, so that the other kittests' rendering doesn't
 //! share its steps' time.
@@ -13,15 +14,19 @@
 
 mod common;
 
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use spherecut_app::SpherecutApp;
 use spherecut_core::blocking::{OnBlock, mark_ui_thread_with, unmark_ui_thread};
+use spherecut_media::Source;
 use spherecut_media::backend::FfmpegBackend;
 use spherecut_playback::PlayState;
 use spherecut_synth::fake::GatedBackend;
+use spherecut_testkit::control::must_fail;
 
 /// The most a step may take.
 const STEP: Duration = Duration::from_millis(250);
@@ -90,10 +95,68 @@ fn the_app_never_waits_on_a_backend_that_never_answers() {
     unmark_ui_thread();
 }
 
+/// A camera's file opens with no read on the UI thread (M3 plan 13.5):
+/// `insv_small()` opened in a window on FFmpeg's backend, its trailer
+/// read and its project made on jobs, stepped until it shows stitched,
+/// each step within the bound, the thread marked so that a read through
+/// `may_block` panics. Control: `camera_source` on the marked thread,
+/// given the file's report, panics rather than return.
 #[test]
-#[ignore = "M3.10 unit (a)"]
 fn a_camera_file_opens_with_no_read_on_the_ui_thread() {
-    todo!()
+    let small = common::insv_small();
+    let report = spherecut_media::probe::probe(small).unwrap();
+    let source = spherecut_media::project::camera_source(Source::path(small), &report)
+        .unwrap()
+        .expect("a source");
+    let gpu = common::gpu();
+    let rs = common::render_state(&gpu);
+    let parts = common::parts(&gpu, Arc::new(FfmpegBackend::new()));
+
+    mark_ui_thread_with(OnBlock::Panic);
+    assert!(std::panic::catch_unwind(|| spherecut_core::may_block("a test's wait")).is_err());
+    let returned = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        spherecut_media::project::camera_source(Source::path(small), &report)
+    }))
+    .is_ok();
+    must_fail("camera_source on the UI thread: it returned", returned);
+    // Opened once the harness is built, whose build runs passes of its
+    // own, so that every pass of the open is timed here.
+    let mut h = common::harness(SpherecutApp::new(parts), &rs, [960.0, 600.0], 1.0);
+    h.state_mut().state.open(small.to_path_buf());
+    let (steps, slowest) = until_stitched_within(&mut h);
+    eprintln!("a camera's file: stitched at step {steps}, the slowest step took {slowest:?}");
+    let doc = h.state().state.reframe.doc.as_ref().expect("a project");
+    assert_eq!(
+        doc.camera(),
+        Some(&source),
+        "the project's source is camera_source's"
+    );
+
+    // eframe drops the app on the UI thread, still marked.
+    drop(h);
+    unmark_ui_thread();
+}
+
+/// Step until the app shows its pair stitched, each step within
+/// [`STEP`], giving the steps taken and the slowest.
+fn until_stitched_within(h: &mut Harness<'_, SpherecutApp>) -> (usize, Duration) {
+    let began = Instant::now();
+    let mut slowest = Duration::ZERO;
+    let mut steps = 0;
+    while !h.state().state.stitched() {
+        steps += 1;
+        let start = Instant::now();
+        h.step();
+        let took = start.elapsed();
+        slowest = slowest.max(took);
+        assert!(took < STEP, "step {steps} took {took:?}");
+        assert!(
+            began.elapsed() < Duration::from_secs(20),
+            "not stitched within 20 s"
+        );
+        common::pace(FRAME);
+    }
+    (steps, slowest)
 }
 
 #[test]
