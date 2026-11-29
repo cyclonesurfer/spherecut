@@ -2228,6 +2228,24 @@ fn two_streams_keyframe_seek_back_on_three_slots_with_the_cache_full() {
 /// it landed on must stay until it is in a slot, though it is the
 /// farthest behind the playhead.
 #[test]
+#[ignore = "M3.10 unit (a)"]
+fn a_seek_while_playing_on_three_slots_and_two_streams_doesnt_wait_its_limit() {
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.10 unit (a)"]
+fn a_file_whose_streams_all_failed_never_plays() {
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.10 unit (a)"]
+fn decode_times_are_kept_a_stream() {
+    todo!()
+}
+
+#[test]
 fn a_keyframe_seek_back_with_the_cache_full_lands_on_its_keyframe() {
     let frame = 64 * 32 * 3 / 2;
     let clock = Arc::new(ManualClock::new(RATE.frame_duration()));

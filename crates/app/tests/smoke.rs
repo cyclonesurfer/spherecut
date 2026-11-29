@@ -597,6 +597,12 @@ fn the_smoke_run_plays_a_cameras_lenses_together() {
     eprintln!("unlocked: {} unpaired", r["frames"]["unpaired"]);
 }
 
+#[test]
+#[ignore = "M3.10 unit (d)"]
+fn the_smoke_run_plays_a_camera_file_stitched_and_as_raw_lenses() {
+    todo!()
+}
+
 /// The watchdog's exit, as a test sees it: the status, on a channel.
 fn exit_hook() -> (
     spherecut_app::smoke::ExitHook,

@@ -944,4 +944,10 @@ mod tests {
         // A second's readings, and the one before.
         assert!(o.seen.len() <= 62, "{}", o.seen.len());
     }
+
+    #[test]
+    #[ignore = "M3.10 unit (b)"]
+    fn the_overlay_gives_decode_ms_a_lens_for_a_pair() {
+        todo!()
+    }
 }

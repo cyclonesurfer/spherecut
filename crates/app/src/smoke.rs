@@ -2473,4 +2473,10 @@ mod tests {
         let none = Percentiles::of(&[], 0);
         assert_eq!((none.p50, none.max), (None, None));
     }
+
+    #[test]
+    #[ignore = "M3.10 unit (d)"]
+    fn the_smoke_yaw_turns_the_view() {
+        todo!()
+    }
 }

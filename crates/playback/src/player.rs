@@ -464,6 +464,19 @@ const MAX_LATENCY: Duration = Duration::from_millis(50);
 /// (odin's loop points at H1, D34).
 pub const PREROLL_FRAMES: usize = 2;
 
+/// The frames after a landing's own that its preroll waits to have in
+/// Ready slots, from the slots free for each stream: what is left of
+/// `active` live slots for each of `streams` streams once each holds the
+/// frame it shows, and at most [`PREROLL_FRAMES`] (the project review's
+/// F044: with two streams on three slots, each preroll waited the full
+/// limit for frames no slot was free to hold). The preroll's check of
+/// the video and the upload thread's quota both read it.
+#[expect(dead_code, reason = "M3.10 unit (a) uses it")]
+#[expect(unused_variables, reason = "M3.10 unit (a) writes the body")]
+pub(crate) fn preroll_need(active: usize, streams: usize) -> usize {
+    todo!("M3.10 unit (a)")
+}
+
 /// UI frame intervals kept for their median.
 const INTERVALS: usize = 32;
 
@@ -717,6 +730,7 @@ impl Player {
             live: AtomicU64::new(0),
             slot_faults: AtomicU64::new(0),
             old_idle: AtomicBool::new(false),
+            old_preroll: AtomicBool::new(false),
             target: AtomicU64::new(0),
             playing: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
@@ -2060,6 +2074,15 @@ impl Player {
         self.shared.old_idle.store(on, Ordering::Release);
     }
 
+    /// A test's hook, the switch of the project review's F044's control:
+    /// with `on`, a landing's preroll and the upload thread's quota keep
+    /// the rule from before the frames a preroll waits for came from the
+    /// slots free for each stream. Never waits.
+    #[doc(hidden)]
+    pub fn old_preroll_rule(&self, on: bool) {
+        self.shared.old_preroll.store(on, Ordering::Release);
+    }
+
     /// The GPU slots, for the viewer's paint callbacks and the tests.
     pub fn slots(&self) -> &Arc<SlotRing> {
         &self.shared.slots
@@ -2161,6 +2184,12 @@ mod tests {
     fn a_player_is_send() {
         fn send<T: Send>() {}
         send::<Player>();
+    }
+
+    #[test]
+    #[ignore = "M3.10 unit (a)"]
+    fn the_preroll_need_is_what_the_free_slots_hold() {
+        todo!()
     }
 
     #[test]

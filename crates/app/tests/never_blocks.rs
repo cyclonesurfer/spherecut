@@ -89,3 +89,15 @@ fn the_app_never_waits_on_a_backend_that_never_answers() {
     drop(h);
     unmark_ui_thread();
 }
+
+#[test]
+#[ignore = "M3.10 unit (a)"]
+fn a_camera_file_opens_with_no_read_on_the_ui_thread() {
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.10 unit (d)"]
+fn the_app_never_waits_with_the_stitch_pane_open_and_a_pair_locked() {
+    todo!()
+}

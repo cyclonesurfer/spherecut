@@ -18,25 +18,62 @@ use egui::epaint::ViewportInPixels;
 use egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor};
 use glam::DVec2;
 use spherecut_playback::{Counter, PerfStats, SlotFrame, Stage};
+use spherecut_render::readback::Texels;
+use spherecut_render::rig::RigUniform;
 use spherecut_render::{
-    DebugMode, Encoder, Filter, Gpu, GpuFrame, GpuTimers, LinearTarget, Projector, ViewParams,
+    DebugMode, Encoder, Filter, Gpu, GpuFrame, GpuTimers, LinearTarget, Projector, RenderError,
+    ViewParams,
 };
 use spherecut_sphere::pixel;
 
-/// What a projection drew: the slot and the frame in it, through a view
-/// and filter. A draw with the key of the last one, at the same size,
-/// only encodes (section 7.3), so a 30 fps video on a 144 Hz display
-/// projects 30 times a second. `prepare` compares keys itself, so a UI
-/// pass that is never painted (egui discards some) can't lose a redraw;
-/// and a projection counts as drawn only once `paint` ran after it, since
-/// egui-wgpu records `prepare`'s commands before it acquires the
-/// window's surface, and drops them when that fails.
+/// What a projection drew (M3 plan 13.2): the slots and the frames in
+/// them, by track, through a view, a filter and a debug mode, with the
+/// revision of the rig a camera's pair is stitched by, so that a change
+/// of the tune redraws. A source of one stream repeats its slot and its
+/// frame in both places, with [`DebugMode::Off`] and a revision of 0
+/// ([`DrawKey::one`]). A draw with the key of the last one, at the same
+/// size, only encodes (section 7.3), so a 30 fps video on a 144 Hz
+/// display projects 30 times a second. `prepare` compares keys itself,
+/// so a UI pass that is never painted (egui discards some) can't lose a
+/// redraw; and a projection counts as drawn only once `paint` ran after
+/// it, since egui-wgpu records `prepare`'s commands before it acquires
+/// the window's surface, and drops them when that fails.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DrawKey {
-    pub slot: usize,
-    pub frame: SlotFrame,
+    pub slots: [usize; 2],
+    pub frames: [SlotFrame; 2],
     pub view: ViewParams,
     pub filter: Filter,
+    pub debug: DebugMode,
+    pub rig_rev: u64,
+}
+
+impl DrawKey {
+    /// The key of one stream's frame, held in slot `slot`, through `view`
+    /// and `filter`: its slot and its frame in both places,
+    /// [`DebugMode::Off`] and a rig revision of 0.
+    pub fn one(slot: usize, frame: SlotFrame, view: ViewParams, filter: Filter) -> DrawKey {
+        DrawKey {
+            slots: [slot; 2],
+            frames: [frame; 2],
+            view,
+            filter,
+            debug: DebugMode::Off,
+            rig_rev: 0,
+        }
+    }
+}
+
+/// What the viewer projects: one stream's frame, or a camera's two lenses
+/// by track, as [`SourceRef::Rig`](spherecut_render::SourceRef::Rig) takes
+/// them, with the rig packed for the shader for those slots' own sizes.
+#[derive(Debug, Clone)]
+pub enum ViewerSource {
+    One(Arc<GpuFrame>),
+    Pair {
+        lenses: [Arc<GpuFrame>; 2],
+        rig: Box<RigUniform>,
+    },
 }
 
 /// What a raw view's column drew: the slot and the frame in it, with a
@@ -175,6 +212,14 @@ impl ViewerResources {
         }
     }
 
+    /// The overview's thumbnail as its target holds it, read back with
+    /// the resources' own device, for tests: `None` before one was drawn.
+    /// The read waits for the GPU, so the viewer's draw never makes it.
+    #[doc(hidden)]
+    pub fn read_overview(&self) -> Option<Result<Texels, RenderError>> {
+        todo!("M3.10 unit (b)")
+    }
+
     /// What the overview's thumbnail holds and its size, once painted.
     pub fn overview_last(&self) -> Option<(RawKey, (u32, u32))> {
         let t = self.overview.as_ref()?;
@@ -216,10 +261,10 @@ impl ViewerResources {
 pub struct ViewerCallback {
     /// The viewer's rect in points, as `ui()` laid it out.
     pub rect: egui::Rect,
-    /// The slot to show and what to draw it with. Holding the slot's
-    /// frame keeps the slot from being reused until egui has submitted
-    /// this frame and dropped the callback.
-    pub shown: Option<(Arc<GpuFrame>, DrawKey)>,
+    /// What to show and the key to draw it with. Holding each frame
+    /// keeps its slot from being reused until egui has submitted this
+    /// frame and dropped the callback.
+    pub shown: Option<(ViewerSource, DrawKey)>,
     /// The raw view's pictures, in `columns` columns; when there are
     /// any, `shown` isn't drawn.
     pub raw: Vec<RawDraw>,
@@ -352,7 +397,7 @@ impl CallbackTrait for ViewerCallback {
                 }
             },
         }
-        let Some((frame, key)) = &self.shown else {
+        let Some((source, key)) = &self.shown else {
             r.last = None;
             return Vec::new();
         };
@@ -368,15 +413,18 @@ impl CallbackTrait for ViewerCallback {
         };
         // Both filters' pipelines were built with the resources. The
         // device's health is the upload thread's to check (D36).
-        r.projector.record_unchecked(
-            enc,
-            frame,
-            &key.view,
-            target,
-            key.filter,
-            DebugMode::Off,
-            r.timers.as_mut(),
-        );
+        match source {
+            ViewerSource::One(frame) => r.projector.record_unchecked(
+                enc,
+                frame,
+                &key.view,
+                target,
+                key.filter,
+                DebugMode::Off,
+                r.timers.as_mut(),
+            ),
+            ViewerSource::Pair { .. } => todo!("M3.10 unit (b)"),
+        }
         r.last = Some(key.clone());
         r.painted.store(false, Ordering::Relaxed);
         r.projected += 1;
@@ -675,5 +723,11 @@ mod tests {
         assert_eq!(raw_place((0, 0), 0, 5, (0, 0)), ([0, 0], (1, 1)));
         let (o, s) = raw_place((7, 3), 3, 2, (1000, 1));
         assert!(o[0] + s.0 <= 7 && o[1] + s.1 <= 3, "{o:?} {s:?}");
+    }
+
+    #[test]
+    #[ignore = "M3.10 unit (b)"]
+    fn the_raw_lens_circles_lie_at_90_degrees_and_theta_max() {
+        todo!()
     }
 }

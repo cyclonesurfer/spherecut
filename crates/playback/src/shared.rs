@@ -422,6 +422,12 @@ pub(crate) struct Shared {
     ///
     /// [`Player::old_idle_rule`]: crate::Player::old_idle_rule
     pub(crate) old_idle: AtomicBool,
+    /// A test's hook ([`Player::old_preroll_rule`]): a landing's preroll
+    /// and the upload thread's quota keep the rule from before they came
+    /// from the slots free for each stream.
+    ///
+    /// [`Player::old_preroll_rule`]: crate::Player::old_preroll_rule
+    pub(crate) old_preroll: AtomicBool,
     /// The request the presenter waits for (0 for none), and whether
     /// playback is wanted: the upload thread's guide to what to upload.
     pub(crate) target: AtomicU64,

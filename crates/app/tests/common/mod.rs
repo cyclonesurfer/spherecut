@@ -17,6 +17,7 @@ use spherecut_media::backend::{FfmpegBackend, MediaBackend};
 use spherecut_media::doctor::{self, DoctorReport, Issue, Severity};
 use spherecut_playback::{CacheBudget, PlayerConfig};
 use spherecut_render::{AdapterChoice, Gpu};
+use spherecut_synth::insv::InsvFault;
 use spherecut_synth::media::{self, Codec, Spec};
 
 /// lavapipe.
@@ -70,6 +71,42 @@ pub fn grid_clip() -> &'static Path {
         )
         .unwrap()
     })
+}
+
+/// Synth's `InsvSpec::small()` file: a camera's master of two 384²
+/// lenses and 30 frames, with the repo's own calibration in its trailer
+/// under the X5's names, written once a binary as [`grid_clip`] is.
+pub fn insv_small() -> &'static Path {
+    todo!("M3.10 unit (a)")
+}
+
+/// [`insv_small`]'s file with synth's `fault` planted.
+#[expect(unused_variables, reason = "M3.10 unit (a) writes the body")]
+pub fn insv_fault(fault: InsvFault) -> PathBuf {
+    todo!("M3.10 unit (a)")
+}
+
+/// A camera file whose source `media::project::camera_source` refuses at
+/// the default tune: [`insv_small`]'s with both blocks' focal lengths
+/// times 1.07, so that each lens's θ_frame falls under the 95° the
+/// default 5° feather needs, as agent's tests make M3.9's.
+pub fn insv_refused() -> PathBuf {
+    todo!("M3.10 unit (a)")
+}
+
+/// [`insv_small`]'s file under the field 2 of the built-in table's
+/// refusing row of no camera (camera's `known::REFUSED_FIELD_2`), so that
+/// its probe report's `camera_file.table_refusal` holds the table's
+/// words.
+pub fn insv_unstitchable() -> PathBuf {
+    todo!("M3.10 unit (a)")
+}
+
+/// Step until the app shows the open file's pair stitched
+/// (`AppState::stitched`), or fail.
+#[expect(unused_variables, reason = "M3.10 unit (a) writes the body")]
+pub fn until_stitched(h: &mut Harness<'_, SpherecutApp>) {
+    todo!("M3.10 unit (a)")
 }
 
 /// A doctor report with `issues` and nothing else.

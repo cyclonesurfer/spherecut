@@ -590,4 +590,10 @@ mod tests {
         );
         assert!(matches!(remade.made, Made::Now(_)), "{remade:?}");
     }
+
+    #[test]
+    #[ignore = "M3.10 unit (c)"]
+    fn a_pairs_insv_twin_is_made_once_and_opens_as_a_camera_file() {
+        todo!()
+    }
 }

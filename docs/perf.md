@@ -181,6 +181,9 @@ Current benchmarks:
     only, where the X5 codes TSA_N on every other picture. It plays
     whichever of the samples and the pairs are there, and a stall fails
     it.
+  - `bench_playback_x5_stitched`: M3 plan 19.4's stitched playback
+    benchmark, the X5's pair played through the rig. Not yet built: it
+    is M3.10 unit (c)'s.
   - `bench_x5_8k30_zero_copy_vs_copy` (slice 5b, D25): each X5 mode
     on VA-API with the copy, VA-API with zero copy (frames imported as
     DMA-BUFs) and Vulkan Video with the copy, recorded with the

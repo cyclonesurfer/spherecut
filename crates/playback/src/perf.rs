@@ -343,6 +343,22 @@ impl PerfStats {
         StageSummary::of(recorded, samples)
     }
 
+    /// Video stream `stream`'s decode times, summed up as
+    /// [`summary`](Self::summary) sums a stage's, where [`Stage::Decode`]
+    /// keeps every stream's together: M3 plan 13.2's "decode ms per
+    /// lens".
+    #[expect(unused_variables, reason = "M3.10 unit (a) writes the body")]
+    pub fn decode_of(&self, stream: usize) -> StageSummary {
+        todo!("M3.10 unit (a)")
+    }
+
+    /// Record `ms` for one decode of video stream `stream`, as
+    /// [`record`](Self::record) records a stage's. A NaN isn't recorded.
+    #[expect(unused_variables, reason = "M3.10 unit (a) writes the body")]
+    pub fn record_decode(&self, stream: usize, ms: f32) {
+        todo!("M3.10 unit (a)")
+    }
+
     /// Count a frame whose VA-API drains found `waited` surfaces not yet
     /// ready ([`DrainWaits`]).
     pub fn record_drain_waits(&self, waited: u64) {

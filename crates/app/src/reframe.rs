@@ -181,6 +181,8 @@ pub struct Reframe {
     pub inspector: crate::inspector::Inspector,
     pub curves: crate::curves::Curves,
     pub overview: crate::overview::Overview,
+    /// The Stitch pane's own state (M3 plan 13.3).
+    pub stitch: crate::stitch::StitchPane,
     /// The viewer shows a 360 output as it exports, the whole sphere
     /// turned to its front (amendment 2 item 37).
     pub equirect_preview: bool,
@@ -249,6 +251,7 @@ impl Reframe {
         self.inspector = crate::inspector::Inspector::default();
         self.curves = crate::curves::Curves::default();
         self.overview = crate::overview::Overview::default();
+        self.stitch = crate::stitch::StitchPane::default();
     }
 
     fn keep_jobs(&mut self) {

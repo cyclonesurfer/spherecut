@@ -656,6 +656,12 @@ fn the_audio_threads_end_with_their_open_and_the_players_join() {
 }
 
 #[test]
+#[ignore = "M3.10 unit (a)"]
+fn close_ends_the_audio_threads() {
+    todo!()
+}
+
+#[test]
 fn a_file_without_audio_plays_on_the_players_clock() {
     let player = null_player(SyntheticBackend::new(SyntheticClip {
         frames: 30,

@@ -307,4 +307,10 @@ mod tests {
         let lines = polylines(r, pts.into_iter());
         assert_eq!(lines.len(), 2);
     }
+
+    #[test]
+    #[ignore = "M3.10 unit (b)"]
+    fn the_overviews_band_and_axes_are_the_rigs() {
+        todo!()
+    }
 }

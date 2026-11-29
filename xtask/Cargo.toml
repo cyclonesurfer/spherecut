@@ -16,5 +16,10 @@ spherecut-synth.workspace = true
 # How the GUI smoke run finds the desktop session, for the report.
 spherecut-testkit.workspace = true
 
+[dev-dependencies]
+# A perf pair's .insv twin, probed and made a camera's source (M3 plan
+# 7.2's perf clips as .insv files).
+spherecut-media.workspace = true
+
 [lints]
 workspace = true

@@ -30,7 +30,7 @@ use crate::settings::{self, Settings};
 use crate::smoke::SmokeDriver;
 use crate::transport::{self, Scrub};
 use crate::view::{Preset, ViewState, ZOOM_PER_POINT, ZOOM_STEP};
-use crate::viewer::{self, DrawKey, RawDraw, RawKey, ViewerCallback};
+use crate::viewer::{self, DrawKey, RawDraw, RawKey, ViewerCallback, ViewerSource};
 
 /// The panes the tiles hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -43,19 +43,23 @@ pub enum Pane {
     Inspector,
     Curves,
     Sphere,
+    /// M3's (M3 plan section 13.3).
+    Stitch,
 }
 
 impl Pane {
     /// The side panes, in their tabs' order: [`Pane::UPPER`] of them in
-    /// the upper tabs, the rest under them, so that neither row of tabs
-    /// is wider than the side of a 960-point window.
-    pub const SIDE: [Pane; 6] = [
+    /// the upper tabs, the rest under them. The upper row is M2's, laid
+    /// out to fit the side of a 960-point window; the lower row's three,
+    /// Curves, Sphere and Stitch, are unmeasured there.
+    pub const SIDE: [Pane; 7] = [
         Pane::Info,
         Pane::Inspector,
         Pane::Doctor,
         Pane::Files,
         Pane::Curves,
         Pane::Sphere,
+        Pane::Stitch,
     ];
     pub const UPPER: usize = 4;
 
@@ -68,13 +72,11 @@ impl Pane {
             Pane::Inspector => "Inspector",
             Pane::Curves => "Curves",
             Pane::Sphere => "Sphere",
+            Pane::Stitch => "Stitch",
         }
     }
 }
 
-/// The layout of section 7.2 with M2's tabs: the viewer, and beside it
-/// the Info, Inspector, Curves, Sphere, Doctor and Files tabs, split
-/// 3 : 1.
 /// Whether a drag that stopped this frame was let go with Escape, which
 /// egui ends a drag on: it restores the start rather than keeping the
 /// move (M2 plan section 4.3).
@@ -82,6 +84,9 @@ pub(crate) fn escaped(ui: &egui::Ui) -> bool {
     ui.input(|i| i.key_pressed(egui::Key::Escape))
 }
 
+/// The layout of section 7.2 with M2's and M3's tabs: the viewer, and
+/// beside it the Info, Inspector, Curves, Sphere, Stitch, Doctor and
+/// Files tabs, split 3 : 1.
 pub fn default_tree() -> Tree<Pane> {
     let mut tiles = Tiles::default();
     let viewer = tiles.insert_pane(Pane::Viewer);
@@ -101,28 +106,39 @@ pub fn default_tree() -> Tree<Pane> {
 }
 
 /// A saved layout with every pane: one from before a pane was added gets
-/// it as a tab beside Info's (or the first tabs), else beside the root.
+/// it as a tab. A pane of the lower row (at [`Pane::UPPER`] or later in
+/// [`Pane::SIDE`]) joins the tabs that hold the first other pane of that
+/// row, in `SIDE`'s order, that the layout holds in tabs: Curves' tabs,
+/// else Sphere's, for the Stitch pane. Any other pane, and a lower-row
+/// pane where no tabs hold another of its row, joins the tabs that hold
+/// Info, else the first tabs, else the root.
 pub fn with_every_pane(mut tree: Tree<Pane>) -> Tree<Pane> {
+    let lower = &Pane::SIDE[Pane::UPPER..];
     for pane in std::iter::once(Pane::Viewer).chain(Pane::SIDE) {
         if tree.tiles.find_pane(&pane).is_some() {
             continue;
         }
         let id = tree.tiles.insert_pane(pane);
-        let tabs = tree
-            .tiles
-            .find_pane(&Pane::Info)
-            .and_then(|info| tree.tiles.parent_of(info))
-            .filter(|p| {
-                matches!(
-                    tree.tiles.get(*p),
-                    Some(Tile::Container(Container::Tabs(_)))
-                )
-            })
-            .or_else(|| {
-                tree.tiles.iter().find_map(|(id, t)| {
-                    matches!(t, Tile::Container(Container::Tabs(_))).then_some(*id)
+        let tabs_of = |p: &Pane| {
+            tree.tiles
+                .find_pane(p)
+                .and_then(|tile| tree.tiles.parent_of(tile))
+                .filter(|p| {
+                    matches!(
+                        tree.tiles.get(*p),
+                        Some(Tile::Container(Container::Tabs(_)))
+                    )
                 })
-            });
+        };
+        let row = lower
+            .contains(&pane)
+            .then(|| lower.iter().filter(|p| **p != pane).find_map(tabs_of))
+            .flatten();
+        let tabs = row.or_else(|| tabs_of(&Pane::Info)).or_else(|| {
+            tree.tiles
+                .iter()
+                .find_map(|(id, t)| matches!(t, Tile::Container(Container::Tabs(_))).then_some(*id))
+        });
         match tabs.or(tree.root) {
             Some(parent) => {
                 if let Some(Tile::Container(c)) = tree.tiles.get_mut(parent) {
@@ -238,6 +254,26 @@ pub struct AppState {
     pub overview_frame: Option<(Arc<spherecut_render::GpuFrame>, RawKey)>,
     /// The export window and the export running (section 10.6).
     pub export: crate::export::ExportUi,
+    /// View ▸ Raw lenses (M3 plan 13.2).
+    pub raw_lenses: bool,
+    /// The Info pane's report of the open file, with its path: set when
+    /// the probe of the file the player holds ends.
+    pub probed: Option<(PathBuf, Arc<spherecut_media::probe::ProbeReport>)>,
+    /// The tests' switches.
+    #[doc(hidden)]
+    pub controls: Controls,
+}
+
+/// The tests' switches, in the manner of the player's `old_idle_rule`:
+/// the app never sets them.
+#[doc(hidden)]
+#[derive(Debug, Default)]
+pub struct Controls {
+    /// The rig is built with `Tune::default()` in place of the source's
+    /// tune (`Doc::sync_rig`'s `default_tune`): rung 5's control, which
+    /// holds the viewer to the still renderer on 11.5's fixture with the
+    /// tune dropped and must fail (M3 plan 22.1's M3.10 row).
+    pub default_tune: bool,
 }
 
 /// The app.
@@ -371,6 +407,9 @@ impl SpherecutApp {
             reframe: Reframe::default(),
             overview_frame: None,
             export: crate::export::ExportUi::default(),
+            raw_lenses: false,
+            probed: None,
+            controls: Controls::default(),
         };
         if let Some(path) = open.into_iter().next() {
             state.open(path);
@@ -437,7 +476,10 @@ impl SpherecutApp {
         }
         egui::Panel::top("menu").show(ui, |ui| self.state.menu_ui(ui));
         if !self.state.notices.shown().is_empty() {
-            egui::Panel::top("notices").show(ui, |ui| self.state.notices.ui(ui));
+            egui::Panel::top("notices").show(ui, |ui| {
+                // No notice draws a button yet: there is nothing to act on.
+                let _ = self.state.notices.ui(ui);
+            });
         }
         self.state.keys(ui);
         // A text field's focus holds the keys, not a scrub's settle.
@@ -608,11 +650,13 @@ impl AppState {
             self.event(e);
         }
         self.reframe_tick();
-        if let Some((path, lenses)) = self.info.take_lenses()
-            && lenses.len() >= 2
+        if let Some((path, lenses, report)) = self.info.take_lenses()
             && self.snapshot.path.as_ref() == Some(&path)
         {
-            self.open_lenses(path, lenses);
+            self.probed = Some((path.clone(), report));
+            if lenses.len() >= 2 {
+                self.open_lenses(path, lenses);
+            }
         }
     }
 
@@ -673,6 +717,16 @@ impl AppState {
     /// The viewer's columns: one a video stream.
     pub fn columns(&self) -> usize {
         self.snapshot.streams.len().max(self.streams.len()).max(1)
+    }
+
+    /// Whether the open file's pair is shown stitched, through the
+    /// project's rig, and not as its lenses (M3 plan 13.2): a locked pair
+    /// with a calibration the built-in table stitches and a rig built,
+    /// with View ▸ Raw lenses off. The raw view stays for a refused lock,
+    /// a file without a calibration, a camera the table doesn't stitch
+    /// (5.3) and Raw lenses.
+    pub fn stitched(&self) -> bool {
+        todo!("M3.10 unit (a)")
     }
 
     /// Whether the viewer shows the raw view (section 7.8): each stream's
@@ -1267,13 +1321,8 @@ impl AppState {
         let filter = self.view.filter;
         let shown = frames.first().map(|s| {
             (
-                s.gpu.clone(),
-                DrawKey {
-                    slot: s.slot,
-                    frame: s.frame,
-                    view,
-                    filter,
-                },
+                ViewerSource::One(s.gpu.clone()),
+                DrawKey::one(s.slot, s.frame, view, filter),
             )
         });
         self.shown = shown.as_ref().map(|(_, k)| k.clone());
@@ -1472,6 +1521,7 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
             Pane::Inspector => crate::inspector::inspector_ui(self.state, ui),
             Pane::Curves => crate::curves::curves_ui(self.state, ui),
             Pane::Sphere => crate::overview::overview_ui(self.state, ui),
+            Pane::Stitch => crate::stitch::stitch_ui(self.state, ui),
             Pane::Files => {
                 if let Some(path) = self.state.files.ui(ui) {
                     self.state.settings.last_dir = self.state.files.dir().map(PathBuf::from);
@@ -1491,5 +1541,188 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
             all_panes_must_have_tabs: false,
             ..Default::default()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use spherecut_testkit::control::must_fail;
+
+    use super::*;
+
+    /// The tree a538778's `default_tree` built, before the Stitch pane:
+    /// the viewer, and beside it the tabs of Info, Inspector, Doctor and
+    /// Files over the tabs of Curves and Sphere.
+    fn six_panes() -> Tree<Pane> {
+        let mut tiles = Tiles::default();
+        let viewer = tiles.insert_pane(Pane::Viewer);
+        let mut tabs = |panes: &[Pane]| {
+            let panes = panes.iter().map(|p| tiles.insert_pane(*p)).collect();
+            tiles.insert_tab_tile(panes)
+        };
+        let upper = tabs(&[Pane::Info, Pane::Inspector, Pane::Doctor, Pane::Files]);
+        let lower = tabs(&[Pane::Curves, Pane::Sphere]);
+        let side = tiles.insert_vertical_tile(vec![upper, lower]);
+        let root = tiles.insert_horizontal_tile(vec![viewer, side]);
+        Tree::new(egui::Id::unique("six panes"), root, tiles)
+    }
+
+    /// a538778's rule, kept for the controls: a pane the saved tree lacks
+    /// joins the tabs that hold Info, else the first tabs, else the root.
+    fn old_with_every_pane(mut tree: Tree<Pane>) -> Tree<Pane> {
+        for pane in std::iter::once(Pane::Viewer).chain(Pane::SIDE) {
+            if tree.tiles.find_pane(&pane).is_some() {
+                continue;
+            }
+            let id = tree.tiles.insert_pane(pane);
+            let tabs = tree
+                .tiles
+                .find_pane(&Pane::Info)
+                .and_then(|info| tree.tiles.parent_of(info))
+                .filter(|p| {
+                    matches!(
+                        tree.tiles.get(*p),
+                        Some(Tile::Container(Container::Tabs(_)))
+                    )
+                })
+                .or_else(|| {
+                    tree.tiles.iter().find_map(|(id, t)| {
+                        matches!(t, Tile::Container(Container::Tabs(_))).then_some(*id)
+                    })
+                });
+            match tabs.or(tree.root) {
+                Some(parent) => {
+                    if let Some(Tile::Container(c)) = tree.tiles.get_mut(parent) {
+                        c.add_child(id);
+                    }
+                }
+                None => tree.root = Some(id),
+            }
+        }
+        tree
+    }
+
+    /// How many tiles show `pane`.
+    fn count(tree: &Tree<Pane>, pane: Pane) -> usize {
+        tree.tiles
+            .iter()
+            .filter(|(_, t)| matches!(t, Tile::Pane(p) if *p == pane))
+            .count()
+    }
+
+    /// The container that holds `pane`'s tile, and that tile's place in
+    /// it.
+    fn place(tree: &Tree<Pane>, pane: Pane) -> Option<(TileId, usize)> {
+        let tile = tree.tiles.find_pane(&pane)?;
+        let parent = tree.tiles.parent_of(tile)?;
+        let Some(Tile::Container(Container::Tabs(t))) = tree.tiles.get(parent) else {
+            return Some((parent, usize::MAX));
+        };
+        Some((parent, t.children.iter().position(|c| *c == tile)?))
+    }
+
+    /// Check (i): on the six-pane tree, the Stitch pane is there once, in
+    /// the tabs that hold Curves, after Sphere.
+    fn joins_curves(with: fn(Tree<Pane>) -> Tree<Pane>) -> Result<(), String> {
+        let tree = with(six_panes());
+        let n = count(&tree, Pane::Stitch);
+        let stitch = place(&tree, Pane::Stitch);
+        let curves = place(&tree, Pane::Curves);
+        let sphere = place(&tree, Pane::Sphere);
+        let info = place(&tree, Pane::Info);
+        match (stitch, curves, sphere) {
+            (Some(st), Some(c), Some(sp)) if n == 1 && st.0 == c.0 && st.1 > sp.1 => Ok(()),
+            _ => Err(format!(
+                "{n} Stitch panes, at {stitch:?}; Curves at {curves:?}, Sphere at {sphere:?}, \
+                 Info at {info:?}"
+            )),
+        }
+    }
+
+    /// Check (iv): on a tree split by hand, Curves and Sphere each alone
+    /// in tabs of their own under the upper tabs, the Stitch pane joins
+    /// Curves', SIDE's order deciding, and not Sphere's.
+    fn joins_the_first_of_its_row(with: fn(Tree<Pane>) -> Tree<Pane>) -> Result<(), String> {
+        let mut tiles = Tiles::default();
+        let viewer = tiles.insert_pane(Pane::Viewer);
+        let mut tabs = |panes: &[Pane]| {
+            let panes = panes.iter().map(|p| tiles.insert_pane(*p)).collect();
+            tiles.insert_tab_tile(panes)
+        };
+        let upper = tabs(&[Pane::Info, Pane::Inspector, Pane::Doctor, Pane::Files]);
+        let curves = tabs(&[Pane::Curves]);
+        let sphere = tabs(&[Pane::Sphere]);
+        let side = tiles.insert_vertical_tile(vec![upper, curves, sphere]);
+        let root = tiles.insert_horizontal_tile(vec![viewer, side]);
+        let tree = with(Tree::new(egui::Id::unique("split"), root, tiles));
+        let at = place(&tree, Pane::Stitch).map(|(p, _)| p);
+        match (count(&tree, Pane::Stitch), at) {
+            (1, Some(p)) if p == curves => Ok(()),
+            (n, _) => Err(format!(
+                "{n} Stitch panes, in {at:?}; Curves' tabs are {curves:?}, Sphere's {sphere:?}, \
+                 the upper tabs {upper:?}"
+            )),
+        }
+    }
+
+    /// A layout saved before the Stitch pane gains it in the lower row,
+    /// in the tabs of the first other pane of that row the layout holds,
+    /// in SIDE's order: on M2's six-pane tree (i) and on one split by hand
+    /// (iv). A tree that has every pane comes back as it was (ii), and one
+    /// with no tabs holding a pane of the lower row gets each pane it
+    /// lacks in Info's tabs (iii), as it did before. Controls: a538778's
+    /// rule, every pane beside Info, fails (i) and (iv).
+    #[test]
+    fn an_old_layout_gains_the_stitch_pane_in_the_lower_row() {
+        joins_curves(with_every_pane).unwrap();
+
+        let before = default_tree();
+        let every = std::iter::once(Pane::Viewer).chain(Pane::SIDE);
+        let parents = |t: &Tree<Pane>| {
+            every
+                .clone()
+                .map(|p| {
+                    (
+                        count(t, p),
+                        t.tiles.find_pane(&p).and_then(|id| t.tiles.parent_of(id)),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let want = parents(&before);
+        assert!(want.iter().all(|(n, p)| *n == 1 && p.is_some()), "{want:?}");
+        let after = with_every_pane(before);
+        assert_eq!(
+            parents(&after),
+            want,
+            "(ii): a tree with every pane changed"
+        );
+
+        let mut tiles = Tiles::default();
+        let viewer = tiles.insert_pane(Pane::Viewer);
+        let panes = [Pane::Info, Pane::Doctor, Pane::Files].map(|p| tiles.insert_pane(p));
+        let info = tiles.insert_tab_tile(panes.to_vec());
+        let root = tiles.insert_horizontal_tile(vec![viewer, info]);
+        let tree = with_every_pane(Tree::new(egui::Id::unique("no lower"), root, tiles));
+        for pane in [Pane::Inspector, Pane::Curves, Pane::Sphere, Pane::Stitch] {
+            assert_eq!(
+                (count(&tree, pane), place(&tree, pane).map(|(p, _)| p)),
+                (1, Some(info)),
+                "(iii): {pane:?} isn't in Info's tabs once"
+            );
+        }
+
+        joins_the_first_of_its_row(with_every_pane).unwrap();
+
+        // Controls.
+        let why = must_fail(
+            "a538778's rule on the six-pane tree",
+            joins_curves(old_with_every_pane),
+        );
+        assert!(why.starts_with("1 Stitch panes"), "{why}");
+        must_fail(
+            "a538778's rule on a tree split by hand",
+            joins_the_first_of_its_row(old_with_every_pane),
+        );
     }
 }

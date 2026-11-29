@@ -557,6 +557,13 @@ fn a_newer_table_entry_supersedes_a_guess() {
     );
 }
 
+#[test]
+#[ignore = "M3.10 unit (a)"]
+fn the_tables_geometry_is_what_a_set_source_taking_it_holds() {
+    let _time = timed("the_tables_geometry_is_what_a_set_source_taking_it_holds");
+    todo!()
+}
+
 /// The most lens B's texel moves from rig `from` to rig `to`, in slot
 /// pixels, over 720 directions on the seam: the great circle 90° from
 /// lens A's axis in `from`.

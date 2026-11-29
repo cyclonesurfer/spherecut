@@ -41,6 +41,34 @@ pub enum NoticeKind {
     Edit,
     /// An export ended, failed or was cancelled.
     Export,
+    /// A frame-locked pair's lock refused (the player's `LockRefused`).
+    LockRefused,
+    /// A lens of a locked pair that ends short (the player's
+    /// `LensShort`).
+    LensShort,
+    /// A camera's file with no calibration a stitch reads.
+    NoCalibration,
+    /// A camera the built-in table doesn't stitch (M3 plan 5.3).
+    Unstitchable,
+    /// A media's lens geometry is provisional (M3 plan 13.5).
+    GeometryProvisional,
+    /// The built-in table has since replaced a media's provisional
+    /// geometry (M3 plan 11.4).
+    GeometrySuperseded,
+    /// The "Stitch it" offer, for a camera's media made before M3 as
+    /// equirect (M3 plan 13.5).
+    StitchIt,
+    /// A rig the builder or the packer refused.
+    Rig,
+}
+
+/// What a notice's button asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeAction {
+    /// "Stitch it": the media made a camera's stitched pair.
+    StitchIt,
+    /// The built-in table's geometry taken (M3 plan 11.4).
+    UseTableGeometry,
 }
 
 /// One banner.
@@ -53,6 +81,8 @@ pub struct Notice {
     /// Commands or a sentence, one a line; empty when nothing fixes it.
     pub fix: String,
     pub dismissed: bool,
+    /// What the notice's button asks for, if it has one.
+    pub action: Option<NoticeAction>,
 }
 
 impl Notice {
@@ -64,6 +94,7 @@ impl Notice {
             impact: String::new(),
             fix: String::new(),
             dismissed: false,
+            action: None,
         }
     }
 
@@ -74,6 +105,12 @@ impl Notice {
 
     pub fn fix(mut self, fix: impl Into<String>) -> Notice {
         self.fix = fix.into();
+        self
+    }
+
+    /// The same notice with a button that asks for `a`.
+    pub fn action(mut self, a: NoticeAction) -> Notice {
+        self.action = Some(a);
         self
     }
 
@@ -104,6 +141,68 @@ impl Notice {
             "The GPU is short of memory",
         )
         .impact(format!("{message}; playback goes on with {live} GPU slots"))
+    }
+
+    /// A camera's file shown as its lenses for want of a calibration a
+    /// stitch reads (`why` `None`), or one `media::project::camera_source`
+    /// refused, `why` in its words.
+    #[expect(unused_variables, reason = "M3.10 unit (a) writes the body")]
+    pub fn no_calibration(why: Option<&str>) -> Notice {
+        todo!("M3.10 unit (a)")
+    }
+
+    /// A camera the built-in table doesn't stitch (M3 plan 5.3), shown as
+    /// its lenses, in the table's own `words`.
+    #[expect(unused_variables, reason = "M3.10 unit (a) writes the body")]
+    pub fn unstitchable(words: &str) -> Notice {
+        todo!("M3.10 unit (a)")
+    }
+
+    /// 13.5's "geometry provisional", once a media, with the geometry's
+    /// `evidence` as the source holds it.
+    #[expect(unused_variables, reason = "M3.10 unit (a) writes the body")]
+    pub fn geometry_provisional(evidence: &str) -> Notice {
+        todo!("M3.10 unit (a)")
+    }
+
+    /// 11.4's notice: the built-in table has since replaced the stored
+    /// provisional geometry, as `s` says, with a button that takes it
+    /// ([`NoticeAction::UseTableGeometry`]). A settled entry has since
+    /// been measured; a provisional one is a different guess, never a
+    /// newer or a measured one (M3 plan amendment 9).
+    #[expect(unused_variables, reason = "M3.10 unit (a) writes the body")]
+    pub fn superseded(s: &spherecut_media::project::Superseded) -> Notice {
+        todo!("M3.10 unit (a)")
+    }
+
+    /// "Stitch it", with its button ([`NoticeAction::StitchIt`]), for a
+    /// camera's media made before M3 as equirect (M3 plan 13.5).
+    pub fn stitch_it() -> Notice {
+        todo!("M3.10 unit (a)")
+    }
+
+    /// A rig the builder or the packer refused, `why` in its words: the
+    /// pair is shown as its lenses.
+    #[expect(unused_variables, reason = "M3.10 unit (a) writes the body")]
+    pub fn rig(why: &str) -> Notice {
+        todo!("M3.10 unit (a)")
+    }
+
+    /// A pair's lock refused, by the player's `LockRefused` `field`
+    /// (`playback::lock::field`'s names, the slot floor's "slots" and a
+    /// failed member's "open" among them), each in words of its own: its
+    /// streams show unlocked, as raw lenses (M3 plan amendment 6).
+    #[expect(unused_variables, reason = "M3.10 unit (b) writes the body")]
+    pub fn lock_refused(field: &str) -> Notice {
+        todo!("M3.10 unit (b)")
+    }
+
+    /// A locked pair's `lens` has `frames` fewer frames than the other,
+    /// so the pair ends at its last: said once, and only when both
+    /// lenses' frame counts are known (M3 plan amendment 6).
+    #[expect(unused_variables, reason = "M3.10 unit (b) writes the body")]
+    pub fn lens_short(lens: &str, frames: u64) -> Notice {
+        todo!("M3.10 unit (b)")
     }
 
     /// A doctor's issue as a banner.
@@ -181,8 +280,10 @@ impl Notices {
     }
 
     /// Draw the banners up. A copy puts the notice's text on the
-    /// clipboard (eframe's `clipboard` feature).
-    pub fn ui(&mut self, ui: &mut egui::Ui) {
+    /// clipboard (eframe's `clipboard` feature). It gives back what the
+    /// button of a notice's action asks for, once clicked: always `None`,
+    /// since no such button is drawn.
+    pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<NoticeAction> {
         let mut dismiss = Vec::new();
         for n in self.shown() {
             let (fill, label) = match n.severity {
@@ -226,6 +327,7 @@ impl Notices {
         for k in dismiss {
             self.dismiss(&k);
         }
+        None
     }
 }
 
@@ -270,6 +372,18 @@ mod tests {
             n.copy_text(),
             "what\nimpact: slow\nfix:\n  sudo dnf install a\n  sudo dnf install b\n"
         );
+    }
+
+    #[test]
+    #[ignore = "M3.10 unit (a)"]
+    fn a_superseded_notice_never_calls_a_guess_measured() {
+        todo!()
+    }
+
+    #[test]
+    #[ignore = "M3.10 unit (b)"]
+    fn each_lock_field_has_words_of_its_own() {
+        todo!()
     }
 
     #[test]

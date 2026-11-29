@@ -23,6 +23,8 @@ pub mod reframe;
 pub mod run;
 pub mod settings;
 pub mod smoke;
+pub mod source;
+pub mod stitch;
 pub mod timeline;
 pub mod transport;
 pub mod view;

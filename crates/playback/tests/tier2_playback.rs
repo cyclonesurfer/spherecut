@@ -2612,6 +2612,12 @@ fn bench_playback_x5_raw() {
 }
 
 #[test]
+#[ignore = "tier2: the stitched X5 playback benchmark; M3.10 unit (c)"]
+fn bench_playback_x5_stitched() {
+    todo!()
+}
+
+#[test]
 #[ignore = "tier2: benchmark, needs a stitched equirect sample and a GPU that decodes it"]
 fn bench_playback_stitched_samples() {
     let (dir, probed) = samples();
@@ -4314,6 +4320,12 @@ fn the_bench_harness_plays_a_locked_pair() {
             ..a
         }),
     );
+}
+
+#[test]
+#[ignore = "M3.10 unit (c)"]
+fn the_bench_harness_plays_a_stitched_pair() {
+    todo!()
 }
 
 /// A file a locked check plays: its name, its path, and the rate its

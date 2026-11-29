@@ -50,6 +50,9 @@ pub enum Field {
     Spin(KeyId),
     /// One of a 360 output's front's yaw, pitch and roll.
     Front(usize),
+    /// One of the Stitch pane's numbers (M3 plan 13.3), on a form of the
+    /// pane's own.
+    Stitch(crate::stitch::StitchField),
 }
 
 /// A number being changed, and its value so far.
@@ -70,26 +73,30 @@ pub struct Inspector {
     morph_to: Option<Projection>,
 }
 
-enum Action {
+pub(crate) enum Action {
     Edit(&'static str, Vec<Edit>),
     Editing(Option<Editing>),
     Preview(Option<spherecut_core::project::ViewAnim>),
     Front(Option<Orientation>),
+    /// A tune being changed in the Stitch pane, for the doc's
+    /// `tune_preview`, as `Preview` is a view's.
+    #[expect(dead_code, reason = "M3.10 unit (c) uses it")]
+    Tune(Option<spherecut_sphere::rig::Tune>),
     Rename(Option<(TargetId, String)>),
     MorphTo(Projection),
     Seek(Time),
 }
 
 /// A field's value as an undo step: its label and edits.
-type Commit = dyn Fn(&Doc, f64) -> (&'static str, Vec<Edit>);
+pub(crate) type Commit = dyn Fn(&Doc, f64) -> (&'static str, Vec<Edit>);
 
 /// What the fields draw and do, gathered while the project is borrowed.
-struct Form<'a> {
-    doc: &'a Doc,
-    editing: Option<Editing>,
+pub(crate) struct Form<'a> {
+    pub(crate) doc: &'a Doc,
+    pub(crate) editing: Option<Editing>,
     /// The field being changed was drawn this frame.
-    drawn: bool,
-    actions: Vec<Action>,
+    pub(crate) drawn: bool,
+    pub(crate) actions: Vec<Action>,
 }
 
 impl Form<'_> {
@@ -100,7 +107,7 @@ impl Form<'_> {
         clippy::too_many_arguments,
         reason = "one field, its range and what it does"
     )]
-    fn number(
+    pub(crate) fn number(
         &mut self,
         ui: &mut egui::Ui,
         label: &str,
@@ -154,7 +161,7 @@ impl Form<'_> {
         }
     }
 
-    fn commit(&mut self, e: Editing, commit: &Commit) {
+    pub(crate) fn commit(&mut self, e: Editing, commit: &Commit) {
         let (label, edits) = commit(self.doc, e.value);
         self.actions.push(Action::Editing(None));
         self.actions.push(Action::Preview(None));
@@ -906,6 +913,11 @@ fn apply(s: &mut AppState, actions: Vec<Action>) {
             Action::Front(f) => {
                 if let Some(doc) = &mut s.reframe.doc {
                     doc.front_preview = f;
+                }
+            }
+            Action::Tune(t) => {
+                if let Some(doc) = &mut s.reframe.doc {
+                    doc.tune_preview = t;
                 }
             }
             Action::Rename(r) => s.reframe.inspector.rename = r,
