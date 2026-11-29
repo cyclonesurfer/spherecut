@@ -255,6 +255,68 @@ pub(super) fn px(r: [f64; 2]) -> f64 {
     (r[0] * PX_PER_DEG[0]).hypot(r[1] * PX_PER_DEG[1])
 }
 
+/// A bin's sums over its frames' rows, as [`Fit::stats`] and
+/// [`Fit::scatter`] take them: Σ s, Σ s r and Σ s² v, for s a row's
+/// Huber weight times its weight's trace, r its residual as far as its
+/// weight informs it ([`informed`]) and v that residual's variance in
+/// px² at 3840² for a noise's scale of 1; and whether any row informs
+/// both ways.
+///
+/// Each row's variance is its own, along the directions its weight
+/// informs: a line's has no part along it, since a line's residual
+/// has none. The summed weight of a bin's lines would hold one: a
+/// line's direction turns by hundredths of a degree from frame to
+/// frame, the sum then misses [`is_line`]'s test, and the inverse of
+/// what the turning leaves along the lines (a millionth of what lies
+/// across) put hundreds of pixels on a bin's error that its residual
+/// can't hold (`a_bin_of_lines_has_the_error_its_lines_give`).
+#[derive(Debug, Clone, Copy, Default)]
+struct BinSum {
+    s: f64,
+    r: [f64; 2],
+    s2v: f64,
+    both_ways: bool,
+}
+
+impl BinSum {
+    /// One row's residual `r`, of weight `w` and Huber weight `huber`.
+    /// A row of no weight adds nothing.
+    fn add(&mut self, huber: f64, w: &M2, r: [f64; 2]) {
+        let s = huber * (w[0][0] + w[1][1]);
+        if s.is_nan() || s <= 0.0 {
+            return;
+        }
+        let r = informed(w, r);
+        let (values, e) = eigen(w);
+        let line = is_line(values);
+        let mut v = px(e).powi(2) / (huber * values[0]);
+        if !line {
+            v += px([-e[1], e[0]]).powi(2) / (huber * values[1]);
+        }
+        self.s += s;
+        self.r = [self.r[0] + s * r[0], self.r[1] + s * r[1]];
+        self.s2v += s * s * v;
+        self.both_ways |= !line;
+    }
+
+    /// The bin's mean residual over its frames; `None` with no weight.
+    fn mean(&self) -> Option<[f64; 2]> {
+        (self.s > 0.0).then(|| [self.r[0] / self.s, self.r[1] / self.s])
+    }
+
+    /// The degrees of freedom the bin's mean takes up: one where each
+    /// row is a line, and two where any informs both ways.
+    fn directions(&self) -> f64 {
+        if self.both_ways { 2.0 } else { 1.0 }
+    }
+
+    /// The standard error of the bin's mean, in px at 3840², for the
+    /// noise's scale `scatter`: √(scatter Σ s² v) / Σ s.
+    fn se_px(&self, scatter: f64) -> f64 {
+        (scatter * self.s2v).sqrt() / self.s
+    }
+}
+
 /// What a bin part sky keeps of its weight: 1 where texture holds at
 /// least [`TEXTURED_SHARE`] of its columns, and the square of the share
 /// over that below it. Such a bin's information overstates its shift
@@ -1090,33 +1152,26 @@ impl<'a> Fit<'a> {
     /// fits badly pass condition 1 for fitting badly. The standard
     /// errors are then NaN and σ is its floor.
     fn scatter(&self, residuals: &Residuals) -> f64 {
-        let bins = self.data.phi_deg.len();
-        // Each bin's Σ s, Σ s r and Σ W, as `stats` sums them.
-        let mut sums = vec![(0.0, [0.0; 2], [[0.0; 2]; 2]); bins];
+        let mut sums = vec![BinSum::default(); self.data.phi_deg.len()];
         for l in &residuals.left {
-            let s = l.huber * (l.weight[0][0] + l.weight[1][1]);
-            let r = informed(&l.weight, l.r);
-            let sum = &mut sums[l.bin];
-            sum.0 += s;
-            sum.1 = [sum.1[0] + s * r[0], sum.1[1] + s * r[1]];
-            for (row, add) in sum.2.iter_mut().zip(&l.weight) {
-                *row = [row[0] + l.huber * add[0], row[1] + l.huber * add[1]];
-            }
+            sums[l.bin].add(l.huber, &l.weight, l.r);
         }
-        let directions = |w: &M2| if is_line(eigen(w).0) { 1.0 } else { 2.0 };
         let (mut square, mut nu) = (0.0, 0.0);
         for l in &residuals.left {
-            let (s, mean, _) = sums[l.bin];
-            if s > 0.0 {
+            if let Some(mean) = sums[l.bin].mean() {
                 let r = informed(&l.weight, l.r);
-                let off = [r[0] - mean[0] / s, r[1] - mean[1] / s];
+                let off = [r[0] - mean[0], r[1] - mean[1]];
                 square += l.huber * quad(&l.weight, off, off);
-                nu += directions(&l.weight);
+                nu += if is_line(eigen(&l.weight).0) {
+                    1.0
+                } else {
+                    2.0
+                };
             }
         }
-        for (s, _, w) in &sums {
-            if *s > 0.0 {
-                nu -= directions(w);
+        for sum in &sums {
+            if sum.s > 0.0 {
+                nu -= sum.directions();
             }
         }
         if nu > 0.0 { square / nu } else { f64::NAN }
@@ -1127,46 +1182,20 @@ impl<'a> Fit<'a> {
     /// it informs it.
     fn stats(&self, residuals: &Residuals, scatter: f64) -> Stats {
         let bins = self.data.phi_deg.len();
-        // A bin's sums: Σ s, Σ s r and Σ W, for s a row's Huber weight
-        // times its weight's trace.
-        #[derive(Clone, Copy, Default)]
-        struct Sum {
-            s: f64,
-            r: [f64; 2],
-            w: M2,
-        }
-        impl Sum {
-            fn mean(&self) -> Option<[f64; 2]> {
-                (self.s > 0.0).then(|| [self.r[0] / self.s, self.r[1] / self.s])
-            }
-        }
-        let mut whole = vec![Sum::default(); bins];
-        let mut by_set = vec![vec![Sum::default(); bins]; self.data.n_sets];
+        let mut whole = vec![BinSum::default(); bins];
+        let mut by_set = vec![vec![BinSum::default(); bins]; self.data.n_sets];
         for l in &residuals.left {
-            let s = l.huber * (l.weight[0][0] + l.weight[1][1]);
-            let r = informed(&l.weight, l.r);
             let set = self.data.sets[l.frame];
-            for sum in [&mut whole[l.bin], &mut by_set[set][l.bin]] {
-                sum.s += s;
-                sum.r = [sum.r[0] + s * r[0], sum.r[1] + s * r[1]];
-                for (row, add) in sum.w.iter_mut().zip(&l.weight) {
-                    *row = [row[0] + l.huber * add[0], row[1] + l.huber * add[1]];
-                }
-            }
+            whole[l.bin].add(l.huber, &l.weight, l.r);
+            by_set[set][l.bin].add(l.huber, &l.weight, l.r);
         }
-        let means: Vec<Option<[f64; 2]>> = whole.iter().map(Sum::mean).collect();
-        // The standard error of a bin's mean, as far as its frames
-        // inform it: the pseudo-inverse of Σ W times the scatter.
-        let se_px = median(whole.iter().filter(|sum| sum.s > 0.0).map(|sum| {
-            let (values, e) = eigen(&sum.w);
-            let across = [e[0], e[1]];
-            let along = [-e[1], e[0]];
-            let mut variance = px(across).powi(2) / values[0];
-            if !is_line(values) {
-                variance += px(along).powi(2) / values[1];
-            }
-            (variance * scatter).sqrt()
-        }));
+        let means: Vec<Option<[f64; 2]>> = whole.iter().map(BinSum::mean).collect();
+        let se_px = median(
+            whole
+                .iter()
+                .filter(|sum| sum.s > 0.0)
+                .map(|sum| sum.se_px(scatter)),
+        );
         let mut sectors = vec![(0.0, 0.0); SECTORS];
         let mut side_bins = [0; 2];
         for (b, sum) in whole.iter().enumerate() {
@@ -1184,13 +1213,13 @@ impl<'a> Fit<'a> {
             along_px: median(means.iter().flatten().map(|m| (m[1] * PX_PER_DEG[1]).abs())),
             set_px: by_set
                 .iter()
-                .map(|set| median(set.iter().filter_map(Sum::mean).map(px)))
+                .map(|set| median(set.iter().filter_map(BinSum::mean).map(px)))
                 .collect(),
             set_along_px: by_set
                 .iter()
                 .map(|set| {
                     let along = |m: [f64; 2]| (m[1] * PX_PER_DEG[1]).abs();
-                    median(set.iter().filter_map(Sum::mean).map(along))
+                    median(set.iter().filter_map(BinSum::mean).map(along))
                 })
                 .collect(),
             se_px,
@@ -1238,6 +1267,77 @@ mod tests {
             .iter()
             .map(|row| (row.bin, row.weight[0][0]))
             .collect()
+    }
+
+    /// Ten rows of one bin, each a line across the seam of information
+    /// 400, the next's direction 0.05° on: one bin's frames, whose
+    /// lines turn a little as the strips do. Each row is its weight and
+    /// its residual.
+    fn ten_lines() -> Vec<(M2, [f64; 2])> {
+        (0..10)
+            .map(|k| {
+                let angle = (0.05 * f64::from(k)).to_radians();
+                let e = [angle.cos(), angle.sin()];
+                let w = [
+                    [400.0 * e[0] * e[0], 400.0 * e[0] * e[1]],
+                    [400.0 * e[0] * e[1], 400.0 * e[1] * e[1]],
+                ];
+                let off = 0.003 * if k % 2 == 0 { 1.0 } else { -1.0 };
+                (w, [off * e[0], off * e[1] + 0.5])
+            })
+            .collect()
+    }
+
+    /// A bin's standard error as the summed weight's pseudo-inverse
+    /// gives it, the form before M3.6's fix round: a line beside its
+    /// summed weight is informed both ways, and its along term is the
+    /// inverse of what its lines' turning leaves along.
+    fn summed_se_px(rows: &[(M2, [f64; 2])], scatter: f64) -> (f64, f64) {
+        let mut w = [[0.0; 2]; 2];
+        for (add, _) in rows {
+            for (row, add) in w.iter_mut().zip(add) {
+                *row = [row[0] + add[0], row[1] + add[1]];
+            }
+        }
+        let (values, e) = eigen(&w);
+        let mut variance = px([e[0], e[1]]).powi(2) / values[0];
+        if !is_line(values) {
+            variance += px([-e[1], e[0]]).powi(2) / values[1];
+        }
+        let directions = if is_line(values) { 1.0 } else { 2.0 };
+        ((variance * scatter).sqrt(), directions)
+    }
+
+    /// A bin whose every row is a line has the standard error its lines
+    /// give across them, and its mean takes one degree of freedom: ten
+    /// lines 0.05° apart keep it within twice the across term's alone.
+    ///
+    /// Control: the summed weight's pseudo-inverse, the form before,
+    /// whose along term is past it by hundreds of times.
+    #[test]
+    fn a_bin_of_lines_has_the_error_its_lines_give() {
+        let rows = ten_lines();
+        let scatter: f64 = 1.0;
+        let mut sum = BinSum::default();
+        for (w, r) in &rows {
+            sum.add(1.0, w, *r);
+        }
+        // Across alone: ten lines of 400 each, read 19 px a degree.
+        let across = PX_PER_DEG[0] * (scatter / (10.0 * 400.0)).sqrt();
+        let holds =
+            |se: f64, directions: f64| se.is_finite() && se <= 2.0 * across && directions == 1.0;
+        let (se, directions) = (sum.se_px(scatter), sum.directions());
+        println!("se {se:.4} px, across alone {across:.4} px, {directions} direction(s)");
+        assert!(
+            holds(se, directions),
+            "se {se} px against {across} px across, {directions} direction(s)"
+        );
+        let (before, before_directions) = summed_se_px(&rows, scatter);
+        println!("the summed weight's form: se {before:.4} px, {before_directions} direction(s)");
+        must_fail(
+            "the summed weight's form within twice the across term",
+            holds(before, before_directions),
+        );
     }
 
     /// A bin weighs its information over its mismatch, 2 (1 − NCC)

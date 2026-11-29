@@ -2403,8 +2403,10 @@ pub struct Question {
     #[serde(with = "nan")]
     pub runner_up_px: f64,
     /// The noise floor σ the rule used, in px at 3840²: the larger of the
-    /// spread over the sets and stage F's standard error, and never
-    /// under 0.05 px.
+    /// spread over the sets of the median bin's residual and the median
+    /// over the bins of the standard error of a bin's mean residual, as
+    /// far as its rows inform it, of stage J's judged fit (Q6's: of its
+    /// best class's head), and never under 0.05 px.
     #[serde(with = "nan")]
     pub sigma_px: f64,
     /// On how many of the sets the best answer wins.
