@@ -9,11 +9,22 @@
 //! x265 keeps a pair whose stamp holds all the rest, and says so. A clip
 //! is written in `.partial/` and moved into place only once whole, so an
 //! interrupted run leaves nothing to reuse.
+//!
+//! From M3.10 each pair has a twin beside it, `<name>.insv` (M3 plan
+//! 7.2's perf clips as `.insv` files): the pair's bytes with synth's
+//! trailer of its X5-like camera after them, which the stitched
+//! benchmark opens as a camera's file. The twin is a copy, never the
+//! pair appended to in place: the pair's `.mp4` and its stamp are never
+//! opened for writing, so the rows that read the pairs by their `.mp4`
+//! names read the same bytes as before, and the twin is written whole or
+//! not at all ([`ensure_twin`]).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use spherecut_synth::code;
+use spherecut_synth::insv::{Records, append_trailer};
+use spherecut_synth::lens::{x5_like, x5_like_planted};
 use spherecut_synth::media::{self, PairSpec, Spec, TrackCoding, X265Version};
 
 /// How a clip came to be there.
@@ -216,16 +227,129 @@ pub(crate) fn ensure_specs(dir: &Path, specs: &[Spec]) -> Vec<Clip> {
     ensure_sources(dir, &sources, &Err("not asked".into()))
 }
 
-/// [`ensure`] for `sources`.
+/// [`ensure`] for `sources`: each source's clip, and after each pair's its
+/// `.insv` twin's ([`ensure_twin`]).
 pub(crate) fn ensure_sources(
     dir: &Path,
     sources: &[Source],
     x265: &Result<X265Version, String>,
 ) -> Vec<Clip> {
-    sources
-        .iter()
-        .map(|source| ensure_one(dir, source, x265))
-        .collect()
+    let mut clips = Vec::with_capacity(sources.len());
+    for source in sources {
+        let clip = ensure_one(dir, source, x265);
+        let twin = match source {
+            Source::Pair(pair) => Some(ensure_twin(dir, pair, &clip)),
+            Source::One(_) => None,
+        };
+        clips.push(clip);
+        clips.extend(twin);
+    }
+    clips
+}
+
+/// A pair's `.insv` twin's file name, which the stitched benchmark asks
+/// for: the pair's name with `.insv` in place of `.mp4`.
+pub(crate) fn twin_file_name(pair: &PairSpec) -> String {
+    format!("{}.insv", pair.name)
+}
+
+/// The trailer's records of a pair's twin: [`Records::x5_like`] of
+/// synth's X5-like camera, [`x5_like`] under [`x5_like_planted`], as
+/// synth's own `.insv` files have them, for the pair's own frame count
+/// and rate, its lens 0's. They name synth's serial and the X5 on its
+/// firmware, so that the twin opens under the X5's row of the table.
+fn twin_records(pair: &PairSpec) -> Records {
+    let lens = &pair.lenses[0];
+    Records::x5_like(
+        std::slice::from_ref(&x5_like()),
+        &x5_like_planted(),
+        lens.frames,
+        lens.rate,
+    )
+}
+
+/// A twin's stamp: its pair's stamp file as it stands, the pair's size,
+/// and what its records hold, as the FNV-1a hash of their `Debug` (a 1
+/// kHz IMU over the clip makes that megabytes, too long to keep whole),
+/// with what they were made from in words.
+fn twin_stamp(pair_stamp: &str, pair_bytes: u64, pair: &PairSpec, records: &Records) -> String {
+    let lens = &pair.lenses[0];
+    format!(
+        "{pair_stamp}pair: {pair_bytes} bytes\n\
+         twin: synth's trailer of Records::x5_like of lens::x5_like() under \
+         lens::x5_like_planted(), {} frames at {:?}\n\
+         records: fnv64 {:016x} of their Debug\n",
+        lens.frames,
+        lens.rate,
+        spherecut_testkit::fnv64(format!("{records:?}").as_bytes())
+    )
+}
+
+/// The `.insv` twin of `pair`, whose clip `made` is (M3 plan 7.2): kept
+/// when its stamp ([`twin_stamp`]) reads as this run's would and the pair
+/// wasn't made again; otherwise made again, the pair's bytes copied and
+/// synth's trailer of [`twin_records`] appended by [`append_trailer`],
+/// which writes it whole or not at all, and then its stamp written. The
+/// pair is read, never written. A pair that wasn't made has no twin, and
+/// the twin's failure says so. A pair kept unchecked (this run's x265
+/// unread) gives its twin the same words, since the twin's tracks are
+/// its bytes.
+fn ensure_twin(dir: &Path, pair: &PairSpec, made: &Clip) -> Clip {
+    let path = dir.join(twin_file_name(pair));
+    let stamp_file = stamp_path(&path);
+    let clip = |made_now| Clip {
+        name: twin_file_name(pair),
+        bytes: std::fs::metadata(&path).map_or(0, |m| m.len()),
+        path: path.clone(),
+        made: made_now,
+        seconds: made.seconds,
+        lenses: Vec::new(),
+        unchecked: made.unchecked.clone(),
+    };
+    if let Made::Failed(why) = &made.made {
+        let _ = std::fs::remove_file(&stamp_file);
+        let _ = std::fs::remove_file(&path);
+        return clip(Made::Failed(format!(
+            "its pair {} wasn't made, so it has no twin: {why}",
+            pair.file_name()
+        )));
+    }
+    let pair_stamp = match std::fs::read_to_string(stamp_path(&made.path)) {
+        Ok(s) => s,
+        Err(e) => {
+            return clip(Made::Failed(format!(
+                "its pair's stamp {} can't be read: {e}",
+                stamp_path(&made.path).display()
+            )));
+        }
+    };
+    let records = twin_records(pair);
+    let want = twin_stamp(&pair_stamp, made.bytes, pair, &records);
+    let found = path
+        .is_file()
+        .then(|| std::fs::read_to_string(&stamp_file).ok())
+        .flatten();
+    if made.made == Made::Cached && found.as_ref() == Some(&want) {
+        return clip(Made::Cached);
+    }
+    eprintln!(
+        "==> making perf clip {} from {} (once: it is kept in {})",
+        twin_file_name(pair),
+        pair.file_name(),
+        dir.display()
+    );
+    let start = Instant::now();
+    let _ = std::fs::remove_file(&stamp_file);
+    let written = append_trailer(&made.path, &path, &records, None)
+        .map_err(|e| format!("appending synth's trailer to {}: {e}", pair.file_name()))
+        .and_then(|_| {
+            std::fs::write(&stamp_file, &want)
+                .map_err(|e| format!("writing {}: {e}", stamp_file.display()))
+        });
+    match written {
+        Ok(()) => clip(Made::Now(start.elapsed())),
+        Err(why) => clip(Made::Failed(why)),
+    }
 }
 
 fn ensure_one(dir: &Path, source: &Source, x265: &Result<X265Version, String>) -> Clip {
@@ -591,9 +715,156 @@ mod tests {
         assert!(matches!(remade.made, Made::Now(_)), "{remade:?}");
     }
 
+    /// Whether a clip was kept as made.
+    fn kept(c: &Clip) -> bool {
+        c.made == Made::Cached
+    }
+
+    /// Whether the file at `path` still holds `before`, compared whole.
+    fn unchanged(path: &Path, before: &[u8]) -> bool {
+        std::fs::read(path).is_ok_and(|now| now == before)
+    }
+
+    /// A pair's twin is the pair's bytes with synth's trailer after them,
+    /// made once and kept, made again with its pair and never by writing
+    /// the pair (M3 plan 7.2; amendment 4's in-place form read as a copy),
+    /// and it opens as a camera's file under the X5's row of the table:
+    /// probe finds both lenses, `camera_source` gives a source, and the
+    /// source's rig builds at the perf pairs' sides, 2880 and 3840, which
+    /// `camera_source`'s own check, at the calibration's square, never
+    /// reads. Controls: a twin whose stamp holds its pair's stamp changed
+    /// by a byte, given to the "kept" check; a copy of the pair appended
+    /// to in place, given to the "the .mp4 is unchanged" check; and the
+    /// bare pair, which has no trailer, given to the "gives a source"
+    /// check.
     #[test]
-    #[ignore = "M3.10 unit (c)"]
     fn a_pairs_insv_twin_is_made_once_and_opens_as_a_camera_file() {
-        todo!()
+        let d =
+            Dir(std::env::temp_dir()
+                .join(format!("spherecut-xtask-perf-twin-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&d.0);
+        let pair = pair_of("pair");
+        let Source::Pair(spec) = &pair else {
+            unreachable!()
+        };
+        let ensure = |x265: &Result<X265Version, String>| {
+            ensure_sources(&d.0, std::slice::from_ref(&pair), x265)
+        };
+        // The source `camera_source` makes of the file at `path` from its
+        // probe, or why there is none.
+        let camera_source_of = |path: &Path| -> Result<_, String> {
+            let report = spherecut_media::probe::probe(path).map_err(|e| e.to_string())?;
+            spherecut_media::project::camera_source(spherecut_media::Source::path(path), &report)?
+                .ok_or_else(|| format!("{}: no source of a camera's lenses", path.display()))
+        };
+        let mp4 = d.0.join("pair.mp4");
+        let mp4_stamp = stamp_path(&mp4);
+        let twin_path = d.0.join("pair.insv");
+        let twin_stamp_file = stamp_path(&twin_path);
+
+        // The first run makes the pair and then its twin, a clip of its
+        // own after the pair's.
+        let x35 = coder(199, "3.5+1-f0c1022b6");
+        let first = ensure(&x35);
+        assert_eq!(first.len(), 2, "{first:?}");
+        assert!(matches!(first[0].made, Made::Now(_)), "{first:?}");
+        let twin = &first[1];
+        assert!(matches!(twin.made, Made::Now(_)), "{first:?}");
+        assert_eq!(twin.name, "pair.insv");
+        assert_eq!(twin.name, twin_file_name(spec));
+        assert_eq!(twin.path, twin_path);
+        assert!(
+            twin.lenses.is_empty() && twin.unchecked.is_none(),
+            "{twin:?}"
+        );
+        assert!((twin.seconds - first[0].seconds).abs() < 1e-12, "{first:?}");
+        let pair_bytes = std::fs::read(&mp4).unwrap();
+        let twin_bytes = std::fs::read(&twin_path).unwrap();
+        assert_eq!(twin.bytes, twin_bytes.len() as u64);
+        assert!(twin_bytes.len() > pair_bytes.len());
+        assert!(
+            twin_bytes.starts_with(&pair_bytes),
+            "the twin begins with the pair's bytes"
+        );
+        let pair_stamp = std::fs::read_to_string(&mp4_stamp).unwrap();
+        let twin_stamp = std::fs::read_to_string(&twin_stamp_file).unwrap();
+        assert!(twin_stamp.starts_with(&pair_stamp), "{twin_stamp}");
+        assert!(!d.0.join(".partial").exists());
+
+        // A second run keeps both, and writes neither the pair nor its
+        // stamp.
+        let again = ensure(&x35);
+        assert!(again.iter().all(kept), "{again:?}");
+        assert!(unchanged(&mp4, &pair_bytes));
+        assert!(unchanged(&mp4_stamp, pair_stamp.as_bytes()));
+        assert!(unchanged(&twin_path, &twin_bytes));
+
+        // A run whose x265 isn't read keeps the pair, so its twin, and
+        // gives the twin the pair's words.
+        let unread = ensure(&Err("no libx265".into()));
+        assert!(unread.iter().all(kept), "{unread:?}");
+        assert!(unread[0].unchecked.is_some(), "{unread:?}");
+        assert_eq!(unread[1].unchecked, unread[0].unchecked);
+
+        // A twin without its stamp (an interrupted run's) is made again
+        // from the pair, which isn't written.
+        std::fs::remove_file(&twin_stamp_file).unwrap();
+        let remade = ensure(&x35);
+        assert!(kept(&remade[0]), "{remade:?}");
+        assert!(matches!(remade[1].made, Made::Now(_)), "{remade:?}");
+        assert!(unchanged(&mp4, &pair_bytes));
+        assert!(unchanged(&mp4_stamp, pair_stamp.as_bytes()));
+        assert!(unchanged(&twin_path, &twin_bytes));
+        assert!(unchanged(&twin_stamp_file, twin_stamp.as_bytes()));
+
+        // Another x265 makes the pair again, and so its twin. The tiny
+        // pair is coded on one thread, to the same bytes.
+        let x41 = coder(215, "4.1");
+        let other = ensure(&x41);
+        assert!(matches!(other[0].made, Made::Now(_)), "{other:?}");
+        assert!(matches!(other[1].made, Made::Now(_)), "{other:?}");
+        assert!(unchanged(&mp4, &pair_bytes));
+        let pair_stamp = std::fs::read_to_string(&mp4_stamp).unwrap();
+        let twin_stamp = std::fs::read_to_string(&twin_stamp_file).unwrap();
+        assert!(twin_stamp.starts_with(&pair_stamp), "{twin_stamp}");
+        assert!(ensure(&x41).iter().all(kept));
+
+        // The twin opens as a camera's file: both lenses, a source, and
+        // its rig at the perf pairs' sides.
+        let report = spherecut_media::probe::probe(&twin_path).unwrap();
+        let lenses = report
+            .camera_file
+            .lenses
+            .as_ref()
+            .expect("the twin's lenses");
+        assert_eq!(lenses.tracks, [0, 1]);
+        let source = camera_source_of(&twin_path).unwrap();
+        assert_eq!(source.tracks, [0, 1]);
+        for side in [2880, 3840] {
+            if let Err(e) = source.rig([side; 2]) {
+                panic!("the twin's rig at {side}²: {e}");
+            }
+        }
+
+        // Controls.
+        let stale = twin_stamp.replacen("x265: ", "x265:  ", 1);
+        assert_ne!(stale, twin_stamp);
+        std::fs::write(&twin_stamp_file, stale).unwrap();
+        let after_stale = ensure(&x41);
+        must_fail(
+            "a twin whose stamp holds another pair's stamp taken as kept",
+            kept(&after_stale[1]),
+        );
+        let copy = d.0.join("copy.mp4");
+        std::fs::copy(&mp4, &copy).unwrap();
+        append_trailer(&copy, &copy, &twin_records(spec), None).unwrap();
+        must_fail(
+            "a pair appended to in place taken as unchanged",
+            unchanged(&copy, &pair_bytes),
+        );
+        must_fail(
+            "the bare pair taken as a camera's file",
+            camera_source_of(&mp4),
+        );
     }
 }

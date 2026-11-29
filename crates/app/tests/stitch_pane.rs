@@ -7,8 +7,36 @@
 
 mod common;
 
-use std::sync::OnceLock;
-use std::time::Instant;
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use egui::accesskit::Toggled;
+use egui::{Key, Rect, Role};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{By, NodeT, Queryable};
+use spherecut_app::doc::Doc;
+use spherecut_app::inspector::{Editing, Field};
+use spherecut_app::notices::NoticeKind;
+use spherecut_app::source::{SWAP_LENSES, table_geometry_edit};
+use spherecut_app::stitch::{
+    ADVANCED, BANDS, CANVAS, DISTANCE, DISTANCE_METRES, DISTANCE_STEP, EQUIRECT, EULER_AXES,
+    EULER_ORDER, EULER_SIGNS, EVIDENCE, EXTRINSICS, LENS_STEPS, NO_FILE, PANE, ROLL_OFFSET,
+    SEAM_VIEWS, SEAM_WIDTH, SEAM_WIDTH_STEP, STATUS, SeamView, StitchField, TURN, UPRIGHT,
+    UPRIGHT_STEP, USE_MEASURED, USE_TABLES, V6, band_deg, convention_lines, convention_word,
+    lens_heading,
+};
+use spherecut_app::{AppState, SpherecutApp};
+use spherecut_core::blocking::{OnBlock, mark_ui_thread_with, unmark_ui_thread};
+use spherecut_core::project::{DualFisheye, Edit, MediaId, Source, bounds};
+use spherecut_media::backend::FfmpegBackend;
+use spherecut_media::camera::status_word;
+use spherecut_media::project::{superseded_by_table, table_geometry};
+use spherecut_sphere::rig::{
+    Binding, CanvasMap, Extrinsics, Generation, Geometry, QuarterTurn, Status, Tune, TurnAxis,
+};
+use spherecut_synth::insv::InsvFault;
+use spherecut_testkit::control::must_fail;
 
 /// The binary's budget, in seconds: with tests/stitch.rs's, M3.10's share
 /// of M3 plan 19.6's "app kittests ≤ 10 s" row, on paper and unmeasured.
@@ -46,39 +74,1021 @@ impl Drop for Timed {
     }
 }
 
+type H = Harness<'static, SpherecutApp>;
+
+/// The longest a condition is waited on.
+const WAIT: Duration = Duration::from_secs(20);
+
+/// A window at 960 × 600 points on FfmpegBackend with `open` opened
+/// through the app's parts, as the command line opens it, on a thread now
+/// marked as the UI's. Every file a test opens is written before.
+fn window(gpu: &spherecut_render::Gpu, open: Option<&Path>) -> (egui_wgpu::RenderState, H) {
+    let rs = common::render_state(gpu);
+    let mut parts = common::parts(gpu, Arc::new(FfmpegBackend::new()));
+    parts.open = open.map(Path::to_path_buf).into_iter().collect();
+    mark_ui_thread_with(OnBlock::Panic);
+    let h = common::harness(SpherecutApp::new(parts), &rs, [960.0, 600.0], 1.0);
+    (rs, h)
+}
+
+/// The harness dropped on the marked thread, as eframe drops the app,
+/// and the mark taken off.
+fn finish(h: H) {
+    drop(h);
+    unmark_ui_thread();
+}
+
+/// Step until `done` holds of the window, its widgets among it, or fail
+/// after [`WAIT`] saying `what`.
+fn until(h: &mut H, what: &str, mut done: impl FnMut(&H) -> bool) {
+    let start = Instant::now();
+    loop {
+        h.step();
+        if done(h) {
+            return;
+        }
+        assert!(start.elapsed() < WAIT, "{what}: not within {WAIT:?}");
+        common::pace(Duration::from_millis(5));
+    }
+}
+
+fn state(h: &H) -> &AppState {
+    &h.state().state
+}
+
+fn doc(h: &H) -> &Doc {
+    state(h).reframe.doc.as_ref().expect("a project")
+}
+
+/// The open project's camera source, as it is stored.
+fn camera(h: &H) -> DualFisheye {
+    doc(h).camera().expect("a camera's source").clone()
+}
+
+fn media(h: &H) -> MediaId {
+    doc(h).media().unwrap().id
+}
+
+/// The history's steps done.
+fn done(h: &H) -> usize {
+    state(h)
+        .reframe
+        .doc
+        .as_ref()
+        .map_or(0, |d| d.history.cursor())
+}
+
+fn rig_rev(h: &H) -> u64 {
+    doc(h).rig_rev()
+}
+
+/// Bring a side pane's tab forward by clicking it, and wait until it is:
+/// egui_tiles words a tab forward as a button toggled on.
+fn tab(h: &mut H, title: &str) {
+    h.get_by_role_and_label(Role::Button, title).click();
+    until(h, &format!("the {title} tab forward"), |h| {
+        h.query_by_role_and_label(Role::Button, title)
+            .is_some_and(|b| b.accesskit_node().toggled() == Some(Toggled::True))
+    });
+}
+
+/// Whether the history has one step more than `before`'s, labelled
+/// `label`.
+fn one_step(h: &H, before: usize, label: &str) -> Result<(), String> {
+    let doc = doc(h);
+    let now = doc.history.cursor();
+    if now != before + 1 {
+        return Err(format!("{now} steps after {before}"));
+    }
+    match doc.undo_label() {
+        Some(l) if l == label => Ok(()),
+        other => Err(format!("the last step is {other:?}, not {label:?}")),
+    }
+}
+
+/// `edits` recorded as the test's own step, and waited on.
+fn store(h: &mut H, edits: &[Edit]) {
+    let before = done(h);
+    assert!(h.state_mut().state.edit("The test's own source", edits));
+    until(h, "the test's own source stored", |h| done(h) == before + 1);
+}
+
+/// A `set_source` of the open media's `source`.
+fn set_source(h: &H, source: DualFisheye) -> Vec<Edit> {
+    vec![Edit::SetSource {
+        media: media(h),
+        source: Source::DualFisheye(Box::new(source)),
+    }]
+}
+
+/// Undo, and wait until the source is `back`.
+fn undo_to(h: &mut H, back: &DualFisheye) {
+    h.state_mut().state.undo();
+    until(h, "the undo", |h| &camera(h) == back);
+}
+
+/// Whether a control's rect `r` lies in `within`, to the half point egui
+/// rounds a widget's rect by and not a region's.
+fn lies_in(r: Rect, within: Rect) -> bool {
+    within.expand(0.5).contains_rect(r)
+}
+
+/// The Stitch pane's region.
+fn pane(h: &H) -> egui_kittest::Node<'_> {
+    h.get_by_label(PANE)
+}
+
+/// Scroll the pane to its control `label` of `role` and wait until the
+/// control is inside the pane, where a pointer can reach it.
+fn into_view(h: &mut H, role: Role, label: &str) {
+    h.get_by_role_and_label(role, label).scroll_to_me();
+    let start = Instant::now();
+    loop {
+        h.step();
+        let (r, within) = (h.get_by_role_and_label(role, label).rect(), pane(h).rect());
+        if lies_in(r, within) {
+            return;
+        }
+        assert!(
+            start.elapsed() < WAIT,
+            "{label} at {r:?}, not in the pane's {within:?} within {WAIT:?}"
+        );
+        common::pace(Duration::from_millis(5));
+    }
+}
+
+/// The pane's control `label` of `role`, scrolled to and clicked.
+fn click(h: &mut H, role: Role, label: &str) {
+    into_view(h, role, label);
+    h.get_by_role_and_label(role, label).click();
+}
+
+/// Whether the pane shows the stored geometry's status, as
+/// `status_word` words it, and its evidence.
+fn shows_geometry(h: &H, g: &Geometry) -> Result<(), String> {
+    let p = pane(h);
+    for line in [
+        format!("{STATUS}: {}", status_word(g.status)),
+        format!("{EVIDENCE}: {}", g.evidence),
+    ] {
+        if p.query_by_label(&line).is_none() {
+            return Err(format!("the pane doesn't show {line:?}"));
+        }
+    }
+    Ok(())
+}
+
+/// The table's geometry's button's words, which say "measured" only of
+/// a settled entry; none where the table doesn't supersede `source`.
+fn table_button(source: &DualFisheye) -> Option<&'static str> {
+    superseded_by_table(source).map(|s| match s.status {
+        Status::Settled => USE_MEASURED,
+        _ => USE_TABLES,
+    })
+}
+
+/// Whether the pane holds the table's geometry's button, in either of
+/// its wordings.
+fn button_is_there(h: &H) -> Result<(), String> {
+    let p = pane(h);
+    [USE_MEASURED, USE_TABLES]
+        .into_iter()
+        .find(|w| p.query_by_role_and_label(Role::Button, w).is_some())
+        .map(|_| ())
+        .ok_or_else(|| "no button takes the table's geometry".into())
+}
+
+/// Whether `after` is `before` with only the geometry field that
+/// `put_back` copies from its second geometry into its first changed,
+/// besides the status, which is the user's, and the evidence, which says
+/// so.
+fn only_geometry_field(
+    before: &DualFisheye,
+    after: &DualFisheye,
+    put_back: impl Fn(&mut Geometry, &Geometry),
+) -> Result<(), String> {
+    let worded = |mut g: Geometry| {
+        g.status = before.geometry.status;
+        g.evidence = before.geometry.evidence.clone();
+        g
+    };
+    let mut back = worded(after.geometry.clone());
+    put_back(&mut back, &before.geometry);
+    if back == worded(after.geometry.clone()) {
+        return Err("the field didn't change".into());
+    }
+    if after.geometry.status != Status::User || after.geometry.evidence == before.geometry.evidence
+    {
+        return Err(format!(
+            "the status is {:?} and the evidence {:?}",
+            after.geometry.status, after.geometry.evidence
+        ));
+    }
+    let rest = DualFisheye {
+        geometry: before.geometry.clone(),
+        ..after.clone()
+    };
+    if back != before.geometry || rest != *before {
+        return Err(format!("more changed: {after:#?}, from {before:#?}"));
+    }
+    Ok(())
+}
+
+/// Click Advanced's switch `label` and its choice `word`, and wait for
+/// the step it makes.
+fn switch(h: &mut H, label: &str, word: &str) {
+    let before = done(h);
+    click(h, Role::ComboBox, label);
+    until(h, &format!("{label}'s choices"), |h| {
+        h.query_by_role_and_label(Role::Button, word).is_some()
+    });
+    h.get_by_role_and_label(Role::Button, word).click();
+    until(h, &format!("{label} set to {word}"), |h| {
+        done(h) == before + 1
+    });
+}
+
+/// The pane's geometry is the stored source's, and each button and
+/// switch is one undo step (13.3; 13.5's "Swap lenses"), on synth's small
+/// file under the table's row: the status, as `status_word` words it,
+/// and the evidence shown are the stored ones, for the file's own source
+/// and for one the test stores with an evidence of its own; Swap lenses
+/// flips the binding alone, its status the user's and its evidence
+/// saying so, in one step under its label, the rig rebuilt once and the
+/// undo giving the very source back; the table's geometry's button is
+/// there exactly when the table supersedes the stored geometry, and takes
+/// the table's in one step under `table_geometry_edit`'s label; Advanced
+/// opens on a switch showing each convention as `convention_lines`
+/// prints it, the upright's changes that field alone in one step; and a
+/// fitted canvas map shows its scale with no switch. Controls: the first
+/// source's words against the second's; the button looked for on a
+/// source the table doesn't supersede; the upright's check given a turn
+/// axis switched in its place.
 #[test]
-#[ignore = "M3.10 unit (c)"]
 fn the_panes_geometry_is_the_sources_and_each_button_is_one_step() {
     let _t = timed("the_panes_geometry_is_the_sources_and_each_button_is_one_step");
-    todo!()
+    let gpu = common::gpu();
+    let path = common::insv_small();
+    let (_rs, mut h) = window(&gpu, Some(path));
+    common::until_stitched(&mut h);
+    tab(&mut h, "Stitch");
+
+    // The file's own source, under the table's row.
+    let own = camera(&h);
+    until(&mut h, "the stored geometry shown", |h| {
+        shows_geometry(h, &own.geometry).is_ok()
+    });
+    assert_eq!(
+        superseded_by_table(&own),
+        None,
+        "the table's row is the file's own"
+    );
+    must_fail(
+        "the button on a source the table doesn't supersede",
+        button_is_there(&h),
+    );
+
+    // Swap lenses: one step, the binding flipped and nothing else but
+    // the status and the evidence.
+    let (before, rev) = (done(&h), rig_rev(&h));
+    click(&mut h, Role::Button, SWAP_LENSES);
+    until(&mut h, "Swap lenses", |h| done(h) == before + 1);
+    one_step(&h, before, SWAP_LENSES).unwrap();
+    let swapped = camera(&h);
+    let flipped = match own.geometry.binding {
+        Binding::Direct => Binding::Reversed,
+        Binding::Reversed => Binding::Direct,
+    };
+    assert_eq!(swapped.geometry.binding, flipped);
+    only_geometry_field(&own, &swapped, |g, was| g.binding = was.binding).unwrap();
+    until(&mut h, "the rig rebuilt", |h| rig_rev(h) > rev);
+    assert_eq!(rig_rev(&h), rev + 1, "one rebuild");
+    undo_to(&mut h, &own);
+    assert_eq!(done(&h), before);
+
+    // A geometry of the test's own, provisional: the table supersedes it.
+    let guess = DualFisheye {
+        geometry: Geometry {
+            status: Status::Provisional,
+            evidence: "the test's own guess, which no table holds".into(),
+            ..own.geometry.clone()
+        },
+        ..own.clone()
+    };
+    let edits = set_source(&h, guess.clone());
+    store(&mut h, &edits);
+    until(&mut h, "the guess shown", |h| {
+        shows_geometry(h, &guess.geometry).is_ok()
+    });
+    must_fail(
+        "the first source's words on the second",
+        shows_geometry(&h, &own.geometry),
+    );
+    let words = table_button(&guess).expect("the table supersedes the guess");
+    button_is_there(&h).unwrap();
+    let (label, _) = table_geometry_edit(media(&h), &guess).unwrap();
+    let before = done(&h);
+    click(&mut h, Role::Button, words);
+    until(&mut h, "the table's geometry", |h| done(h) == before + 1);
+    one_step(&h, before, label).unwrap();
+    assert_eq!(camera(&h).geometry, table_geometry(&guess));
+    assert_eq!(
+        DualFisheye {
+            geometry: guess.geometry.clone(),
+            ..camera(&h)
+        },
+        guess,
+        "only the geometry"
+    );
+    undo_to(&mut h, &guess);
+    h.state_mut().state.undo();
+    until(&mut h, "the file's own source back", |h| camera(h) == own);
+
+    // Advanced, closed at first, then open on what the geometry holds.
+    assert!(!state(&h).reframe.stitch.advanced);
+    assert!(
+        h.query_by_role_and_label(Role::ComboBox, UPRIGHT).is_none(),
+        "Advanced is open"
+    );
+    click(&mut h, Role::DisclosureTriangle, ADVANCED);
+    until(&mut h, "Advanced open", |h| {
+        h.query_by_role_and_label(Role::ComboBox, UPRIGHT).is_some()
+    });
+    let g = &own.geometry;
+    for (name, word) in convention_lines(g) {
+        match name {
+            EXTRINSICS => {
+                let Extrinsics::Stored(conv) = g.extrinsics else {
+                    panic!("the table's row has stored extrinsics");
+                };
+                let mut parts = vec![
+                    (EULER_AXES, convention_word(&conv.axes)),
+                    (EULER_ORDER, convention_word(&conv.order)),
+                    (ROLL_OFFSET, convention_word(&conv.roll_offset)),
+                ];
+                for (label, sign) in EULER_SIGNS.into_iter().zip(conv.signs) {
+                    parts.push((label, convention_word(&sign)));
+                }
+                for (label, part) in parts {
+                    assert!(word.contains(&part), "{word} holds {part}");
+                    let shown = h.get_by_role_and_label(Role::ComboBox, label).value();
+                    assert_eq!(shown.as_deref(), Some(part.as_str()), "{label}");
+                }
+            }
+            V6 if g.generation != Generation::V6 => {
+                assert!(h.query_by_role_and_label(Role::ComboBox, V6).is_none());
+            }
+            _ => {
+                let shown = h.get_by_role_and_label(Role::ComboBox, name).value();
+                assert_eq!(shown.as_deref(), Some(word.as_str()), "{name}");
+            }
+        }
+    }
+
+    // The upright, switched: one step, that field alone.
+    let other = QuarterTurn::all().find(|&u| u != g.upright).unwrap();
+    let before = done(&h);
+    switch(&mut h, UPRIGHT, &convention_word(&other));
+    one_step(&h, before, UPRIGHT_STEP).unwrap();
+    let turned = camera(&h);
+    assert_eq!(turned.geometry.upright, other);
+    only_geometry_field(&own, &turned, |g, was| g.upright = was.upright).unwrap();
+    undo_to(&mut h, &own);
+    let axis = TurnAxis::all().find(|&t| t != g.turn).unwrap();
+    switch(&mut h, TURN, &convention_word(&axis));
+    must_fail(
+        "the turn axis switched in the upright's place",
+        only_geometry_field(&own, &camera(&h), |g, was| g.upright = was.upright),
+    );
+    undo_to(&mut h, &own);
+
+    // A fitted canvas map: its scale shown, and no switch.
+    let fitted = DualFisheye {
+        geometry: Geometry {
+            canvas: CanvasMap::Fitted { scale: 1.0125 },
+            ..own.geometry.clone()
+        },
+        ..own.clone()
+    };
+    let edits = set_source(&h, fitted.clone());
+    store(&mut h, &edits);
+    let word = convention_word(&fitted.geometry.canvas);
+    until(&mut h, "the fitted canvas map shown", |h| {
+        pane(h).query_by_label(&word).is_some()
+    });
+    assert!(word.contains("1.0125"), "{word}");
+    assert!(h.query_by_role_and_label(Role::ComboBox, CANVAS).is_none());
+    finish(h);
 }
 
+/// What the test expects of `tune` with the pane's number `f` set to `v`
+/// in the unit the pane shows (13.3; item 5's conversion): the angles
+/// and the centre as given, the radius a percentage of the scale, the
+/// field of view twice θ_max.
+fn expected(mut tune: Tune, f: StitchField, v: f64) -> Tune {
+    match f {
+        StitchField::Yaw(b) => tune.lenses[b].ypr_deg[0] = v,
+        StitchField::Pitch(b) => tune.lenses[b].ypr_deg[1] = v,
+        StitchField::Roll(b) => tune.lenses[b].ypr_deg[2] = v,
+        StitchField::CentreX(b) => tune.lenses[b].centre_px[0] = v,
+        StitchField::CentreY(b) => tune.lenses[b].centre_px[1] = v,
+        StitchField::Radius(b) => tune.lenses[b].radius_scale = v / 100.0,
+        StitchField::Fov(b) => tune.lenses[b].theta_max_deg = v / 2.0,
+        StitchField::SeamWidth => tune.feather_deg = v / 2.0,
+        StitchField::Distance => tune.q_per_m = v,
+    }
+    tune
+}
+
+/// Whether `after` is `before` with the pane's number `f` alone set to
+/// `v`.
+fn only_that_field(before: &Tune, after: &Tune, f: StitchField, v: f64) -> Result<(), String> {
+    let want = expected(*before, f, v);
+    if *after == want {
+        Ok(())
+    } else {
+        Err(format!("{after:?}, where {want:?}"))
+    }
+}
+
+/// The range a number's control should have: `validate`'s bounds in the
+/// unit shown.
+fn bound(f: StitchField) -> (f64, f64) {
+    match f {
+        StitchField::Yaw(_) | StitchField::Pitch(_) | StitchField::Roll(_) => {
+            (-bounds::YPR_DEG, bounds::YPR_DEG)
+        }
+        StitchField::CentreX(_) | StitchField::CentreY(_) => {
+            (-bounds::CENTRE_PX, bounds::CENTRE_PX)
+        }
+        StitchField::Radius(_) => (100.0 * bounds::RADIUS.0, 100.0 * bounds::RADIUS.1),
+        StitchField::Fov(_) => (2.0 * bounds::THETA_MAX_DEG.0, 2.0 * bounds::THETA_MAX_DEG.1),
+        StitchField::SeamWidth => (2.0 * bounds::FEATHER_DEG.0, 2.0 * bounds::FEATHER_DEG.1),
+        StitchField::Distance => bounds::Q_PER_M,
+    }
+}
+
+/// Set the number labelled `label` to `v` through AccessKit.
+fn set(h: &mut H, label: &str, v: f64) {
+    h.get_by_role_and_label(Role::SpinButton, label)
+        .set_value_accesskit(v);
+}
+
+/// Whether the seam width `width` was refused: no step since `before`,
+/// no tune preview left, and the pane showing the words of the `Problem`
+/// the same `set_stitch` gets from a clone of the project.
+fn refused(h: &H, before: usize, width: f64) -> Result<(), String> {
+    if done(h) != before {
+        return Err(format!("{} steps after {before}", done(h)));
+    }
+    if doc(h).tune_preview.is_some() {
+        return Err("a tune preview is left".into());
+    }
+    let tune = Tune {
+        feather_deg: width / 2.0,
+        ..camera(h).tune
+    };
+    let edits = [Edit::SetStitch {
+        media: media(h),
+        tune: Some(tune),
+        gains: None,
+        profile: None,
+    }];
+    let words = match doc(h).project.clone().apply(&edits) {
+        Ok(_) => return Err(format!("a clone takes a seam width of {width}°")),
+        Err(e) => e.problem.message,
+    };
+    match pane(h).query_by_label(&words) {
+        Some(_) => Ok(()),
+        None => Err(format!("the pane doesn't show {words:?}")),
+    }
+}
+
+/// Each lens's number is the Inspector's number() on the pane's own
+/// form, one undo step that changes only its lens (13.5: "a yaw edit
+/// changes only its lens, in one undo step, and bumps rig_rev"), on
+/// synth's small file with the Inspector's tab forward in the upper row
+/// and the Stitch pane's in the lower: each of the seven numbers of each
+/// lens, set through AccessKit, is one step under its label, that field
+/// of that block alone changed by the pane's conversion, with no profile
+/// and the rig rebuilt once, and the undo gives the very tune back; a
+/// change under way, the field holding the focus, previews the tune
+/// through the rig with the project and its history unchanged and the
+/// Inspector's form never given it, and is one step when let go; each
+/// control's range is `validate`'s bounds, and a value past one comes
+/// back clamped; a seam width of 24°, past twice min(θ_max, θ_frame) −
+/// 90° at the default θ_max of 100°, changes nothing and shows the words
+/// a clone's refusal gives. Controls: lens B's edit given to lens A's
+/// check; a Stitch field planted in the Inspector's form, let go of
+/// there after one pass; a seam width of 8°, which `validate` takes,
+/// given to the refusal's check.
 #[test]
-#[ignore = "M3.10 unit (c)"]
 fn a_lens_number_edits_only_its_lens_in_one_undo_step() {
     let _t = timed("a_lens_number_edits_only_its_lens_in_one_undo_step");
-    todo!()
+    let gpu = common::gpu();
+    let path = common::insv_small();
+    let (_rs, mut h) = window(&gpu, Some(path));
+    common::until_stitched(&mut h);
+    tab(&mut h, "Inspector");
+    tab(&mut h, "Stitch");
+    let rig = doc(&h).rig.as_ref().unwrap().0;
+    for b in 0..2 {
+        let heading = lens_heading(b, rig.lenses[b].track);
+        assert!(pane(&h).query_by_label(&heading).is_some(), "{heading}");
+    }
+
+    // Each number, one step of its own lens alone.
+    let own = camera(&h);
+    let changes: [f64; 7] = [1.5, -1.25, 2.0, 3.5, -2.5, 102.0, 198.0];
+    for b in 0..2 {
+        for (f, v) in StitchField::of_lens(b).into_iter().zip(changes) {
+            let (before, rev) = (done(&h), rig_rev(&h));
+            set(&mut h, f.label(), v);
+            until(&mut h, f.label(), |h| done(h) == before + 1);
+            one_step(&h, before, f.step()).unwrap();
+            let after = camera(&h);
+            only_that_field(&own.tune, &after.tune, f, v).unwrap();
+            if b == 1 && f == StitchField::Yaw(1) {
+                must_fail(
+                    "lens B's yaw given to lens A's check",
+                    only_that_field(&own.tune, &after.tune, StitchField::Yaw(0), v),
+                );
+            }
+            assert_eq!(after.profile, None);
+            until(&mut h, "the rig rebuilt", |h| rig_rev(h) > rev);
+            assert_eq!(rig_rev(&h), rev + 1, "one rebuild for {}", f.label());
+            undo_to(&mut h, &own);
+            assert_eq!(camera(&h).tune, own.tune, "the very tune back");
+        }
+    }
+
+    // A change under way, holding the focus: previewed, unrecorded.
+    let yaw = StitchField::Yaw(0);
+    let (before, rev, revision) = (done(&h), rig_rev(&h), doc(&h).project.revision());
+    h.get_by_role_and_label(Role::SpinButton, yaw.label())
+        .focus();
+    until(&mut h, "the yaw focused", |h| {
+        h.get_by_role_and_label(Role::SpinButton, yaw.label())
+            .is_focused()
+    });
+    set(&mut h, yaw.label(), 2.5);
+    let mut inspector_given = false;
+    until(&mut h, "the yaw previewed", |h| {
+        let s = state(h);
+        inspector_given |= s.reframe.inspector.editing.is_some();
+        s.reframe.stitch.editing.is_some() && doc(h).tune_preview.is_some() && rig_rev(h) > rev
+    });
+    // A pass more: the change is still under way, not let go.
+    h.step();
+    inspector_given |= state(&h).reframe.inspector.editing.is_some();
+    assert!(
+        !inspector_given,
+        "the Inspector's form was given the change"
+    );
+    let preview = doc(&h).tune_preview.unwrap();
+    only_that_field(&own.tune, &preview, yaw, 2.5).unwrap();
+    assert!(state(&h).reframe.stitch.editing.is_some());
+    assert_eq!((done(&h), doc(&h).project.revision()), (before, revision));
+    assert_eq!(camera(&h), own, "the project unchanged");
+    let (built, _) = doc(&h).rig.unwrap();
+    let mut sides = [0; 2];
+    for lens in built.lenses {
+        sides[lens.track] = lens.side;
+    }
+    let previewed = DualFisheye {
+        tune: preview,
+        ..own.clone()
+    };
+    assert_eq!(
+        built,
+        previewed.rig(sides).unwrap(),
+        "the rig is the preview's"
+    );
+    h.key_press(Key::Enter);
+    until(&mut h, "the yaw let go", |h| done(h) == before + 1);
+    one_step(&h, before, yaw.step()).unwrap();
+    only_that_field(&own.tune, &camera(&h).tune, yaw, 2.5).unwrap();
+    assert_eq!(doc(&h).tune_preview, None);
+    undo_to(&mut h, &own);
+
+    // The let-go the pane's own state avoids: the Inspector's form lets
+    // go of a field it didn't draw.
+    h.state_mut().state.reframe.inspector.editing = Some(Editing {
+        field: Field::Stitch(yaw),
+        value: 1.0,
+    });
+    h.step();
+    must_fail(
+        "a Stitch number kept on the Inspector's form",
+        state(&h).reframe.inspector.editing.is_some(),
+    );
+
+    // The ranges are validate's, and a value past one comes back clamped.
+    let mut numbers = vec![StitchField::SeamWidth];
+    numbers.extend(StitchField::of_lens(0));
+    numbers.extend(StitchField::of_lens(1));
+    for f in numbers {
+        let node = h.get_by_role_and_label(Role::SpinButton, f.label());
+        let a = node.accesskit_node();
+        assert_eq!(
+            (a.min_numeric_value(), a.max_numeric_value()),
+            (Some(bound(f).0), Some(bound(f).1)),
+            "{}",
+            f.label()
+        );
+    }
+    for (f, past, want) in [
+        (yaw, 100.0, bounds::YPR_DEG),
+        (StitchField::Radius(0), 0.0, 100.0 * bounds::RADIUS.0),
+    ] {
+        let before = done(&h);
+        set(&mut h, f.label(), past);
+        until(&mut h, f.label(), |h| done(h) == before + 1);
+        only_that_field(&own.tune, &camera(&h).tune, f, want).unwrap();
+        undo_to(&mut h, &own);
+    }
+
+    // A seam width validate refuses inside the range: nothing changes.
+    let width = 24.0;
+    let before = done(&h);
+    set(&mut h, SEAM_WIDTH, width);
+    until(&mut h, "the refusal shown", |h| {
+        refused(h, before, width).is_ok() && state(h).reframe.stitch.editing.is_none()
+    });
+    assert!(state(&h).notices.get(&NoticeKind::Edit).is_some());
+    let taken = 8.0;
+    set(&mut h, SEAM_WIDTH, taken);
+    until(&mut h, "a seam width taken", |h| done(h) == before + 1);
+    one_step(&h, before, SEAM_WIDTH_STEP).unwrap();
+    must_fail("a seam width validate takes", refused(&h, before, taken));
+    finish(h);
 }
 
+/// The number a label "<prefix>: <number>°" shows.
+fn shown_number(h: &H, prefix: &str) -> Option<f64> {
+    let node = pane(h).query_by_label_contains(prefix)?;
+    // AccessKit keeps a label's text as its value.
+    let label = node.accesskit_node().value()?;
+    label
+        .strip_prefix(prefix)?
+        .trim_start_matches(':')
+        .trim()
+        .trim_end_matches('°')
+        .parse()
+        .ok()
+}
+
+/// Whether each lens's band shown is `band(b)`, within the label's own
+/// rounding to 0.01°.
+fn bands_shown(h: &H, band: impl Fn(usize) -> f64) -> Result<(), String> {
+    for (b, prefix) in BANDS.into_iter().enumerate() {
+        let shown = shown_number(h, prefix).ok_or_else(|| format!("no {prefix:?}"))?;
+        let want = band(b);
+        if (shown - want).abs() > 0.005 + 1e-9 {
+            return Err(format!("{prefix}: {shown}°, where {want:.4}°"));
+        }
+    }
+    Ok(())
+}
+
+/// Type `text` into the number labelled `label` and let it go with
+/// Enter, as a person types a distance.
+fn type_into(h: &mut H, label: &str, text: &str) {
+    h.get_by_role_and_label(Role::SpinButton, label).focus();
+    until(h, &format!("{label} focused"), |h| {
+        h.get_by_role_and_label(Role::SpinButton, label)
+            .is_focused()
+    });
+    h.get_by_role_and_label(Role::SpinButton, label)
+        .type_text(text);
+    until(h, &format!("{text} in {label}"), |h| {
+        h.get_by_role_and_label(Role::SpinButton, label)
+            .value()
+            .is_some_and(|v| v == text)
+    });
+    h.key_press(Key::Enter);
+}
+
+/// The q stored.
+fn q(h: &H) -> f64 {
+    camera(h).tune.q_per_m
+}
+
+/// Whether `q` is the slider's middle, 1.67 m⁻¹, within one point of the
+/// slider's width.
+fn at_the_middle(q: f64, width: f32) -> Result<(), String> {
+    let (lo, hi) = bounds::Q_PER_M;
+    let middle = 0.5 * (lo + hi);
+    let point = (hi - lo) / f64::from(width);
+    if (q - middle).abs() <= point {
+        Ok(())
+    } else {
+        Err(format!("{q} m⁻¹ at the middle, not {middle}"))
+    }
+}
+
+/// The seam's width, distance and view are the rig's (13.3; F025), on
+/// synth's small file: the seam width shown is twice the feather; at θ_max
+/// 95° on both lenses and q = 3.34 m⁻¹, where `feather_at` is under the
+/// feather, each lens's band shown is `band_deg` of the doc's rig within
+/// its label's rounding; the distance's slider at its middle gives q =
+/// 1.67 m⁻¹ and at its low end ∞ and q = 0, metres typed become 1/m, and a
+/// distance under the bound comes back as 1/3.34 m⁻¹, each one step; each
+/// seam view, chosen, sets the pane's view and leaves the project, its
+/// revision and its history as they were, and letting go of the project
+/// resets it. Controls: twice the feather given to the bands' check; the
+/// q a slider linear in metres from 1/3.34 m to 10 m would give at its
+/// middle; the seam view's check across a real edit.
 #[test]
-#[ignore = "M3.10 unit (c)"]
 fn the_seam_width_distance_and_seam_view_are_the_rigs() {
     let _t = timed("the_seam_width_distance_and_seam_view_are_the_rigs");
-    todo!()
+    let gpu = common::gpu();
+    let path = common::insv_small();
+    let (_rs, mut h) = window(&gpu, Some(path));
+    common::until_stitched(&mut h);
+    tab(&mut h, "Stitch");
+    let own = camera(&h);
+    let width = h
+        .get_by_role_and_label(Role::SpinButton, SEAM_WIDTH)
+        .accesskit_node()
+        .numeric_value();
+    assert_eq!(width, Some(2.0 * own.tune.feather_deg));
+
+    // F025's tune: θ_max 95° on both lenses at the closest distance.
+    let mut tune = Tune {
+        q_per_m: bounds::Q_PER_M.1,
+        ..own.tune
+    };
+    for lens in &mut tune.lenses {
+        lens.theta_max_deg = 95.0;
+    }
+    let rev = rig_rev(&h);
+    let edits = [Edit::SetStitch {
+        media: media(&h),
+        tune: Some(tune),
+        gains: None,
+        profile: None,
+    }];
+    store(&mut h, &edits);
+    until(&mut h, "the bands shown", |h| {
+        rig_rev(h) > rev && shown_number(h, BANDS[1]).is_some()
+    });
+    let rig = doc(&h).rig.unwrap().0;
+    let deg = |r: f64| r.to_degrees();
+    eprintln!(
+        "the small file's rig at θ_max 95° and q = 3.34 m⁻¹, h = {}°: feather_at {:.4}° and {:.4}°, \
+         band_deg {:.4}°",
+        tune.feather_deg,
+        deg(rig.feather_at(0, 0.0)),
+        deg(rig.feather_at(1, 0.0)),
+        band_deg(&rig, 0),
+    );
+    assert!(rig.feather_at(0, 0.0) < rig.feather);
+    bands_shown(&h, |b| band_deg(&rig, b)).unwrap();
+    must_fail(
+        "twice the feather shown as the band",
+        bands_shown(&h, |_| 2.0 * tune.feather_deg),
+    );
+    h.state_mut().state.undo();
+    until(&mut h, "the file's own tune back", |h| camera(h) == own);
+
+    // The distance's slider is linear in q.
+    let before = done(&h);
+    into_view(&mut h, Role::Slider, DISTANCE);
+    let slider = h.get_by_role_and_label(Role::Slider, DISTANCE);
+    let slider_width = slider.rect().width();
+    slider.click();
+    until(&mut h, "the slider's middle", |h| done(h) == before + 1);
+    one_step(&h, before, DISTANCE_STEP).unwrap();
+    at_the_middle(q(&h), slider_width).unwrap();
+    let linear_in_metres = 1.0 / (0.5 * (1.0 / bounds::Q_PER_M.1 + 10.0));
+    must_fail(
+        "a slider linear in metres",
+        at_the_middle(linear_in_metres, slider_width),
+    );
+    let before = done(&h);
+    h.get_by_role_and_label(Role::Slider, DISTANCE)
+        .set_value_accesskit(bounds::Q_PER_M.0);
+    until(&mut h, "the slider's low end", |h| done(h) == before + 1);
+    assert_eq!(q(&h), 0.0);
+    until(&mut h, "∞ shown", |h| {
+        h.get_by_role_and_label(Role::SpinButton, DISTANCE_METRES)
+            .value()
+            .is_some_and(|v| v.contains('∞'))
+    });
+    for (typed, want) in [("4", 0.25), ("0.1", bounds::Q_PER_M.1), ("∞", 0.0)] {
+        let before = done(&h);
+        // From ∞, ∞ typed again changes nothing: start it elsewhere.
+        if typed == "∞" {
+            type_into(&mut h, DISTANCE_METRES, "2");
+            until(&mut h, "2 m typed", |h| done(h) == before + 1);
+            type_into(&mut h, DISTANCE_METRES, typed);
+            until(&mut h, "∞ typed", |h| done(h) == before + 2);
+        } else {
+            type_into(&mut h, DISTANCE_METRES, typed);
+            until(&mut h, &format!("{typed} m typed"), |h| {
+                done(h) == before + 1
+            });
+        }
+        one_step(&h, done(&h) - 1, DISTANCE_STEP).unwrap();
+        assert!(
+            (q(&h) - want).abs() <= 1e-12,
+            "{typed} m gave {} m⁻¹",
+            q(&h)
+        );
+    }
+
+    // The seam views are a view's, not the project's.
+    let unchanged = |h: &H, was: (u64, usize)| {
+        let now = (doc(h).project.revision(), done(h));
+        if now == was {
+            Ok(())
+        } else {
+            Err(format!("the project at {now:?}, from {was:?}"))
+        }
+    };
+    let was = (doc(&h).project.revision(), done(&h));
+    for (view, label) in SEAM_VIEWS.into_iter().rev() {
+        click(&mut h, Role::RadioButton, label);
+        until(&mut h, label, |h| state(h).reframe.stitch.seam == view);
+        unchanged(&h, was).unwrap();
+    }
+    click(&mut h, Role::RadioButton, SEAM_VIEWS[1].1);
+    until(&mut h, "the weights view", |h| {
+        state(h).reframe.stitch.seam == SeamView::Weights
+    });
+    let before = done(&h);
+    set(&mut h, SEAM_WIDTH, 8.0);
+    until(&mut h, "a real edit", |h| done(h) == before + 1);
+    must_fail("the view's check across a real edit", unchanged(&h, was));
+    assert_eq!(state(&h).reframe.stitch.seam, SeamView::Weights);
+    let s = &mut h.state_mut().state;
+    s.close_project();
+    if s.reframe.confirm.is_some() {
+        s.answer_confirm(false);
+    }
+    until(&mut h, "the project let go", |h| {
+        state(h).reframe.doc.is_none()
+    });
+    assert_eq!(state(&h).reframe.stitch.seam, SeamView::Off);
+    finish(h);
 }
 
+/// Whether the pane holds no number: no SpinButton, slider or switch.
+fn no_number(h: &H) -> Result<(), String> {
+    let p = pane(h);
+    for role in [Role::SpinButton, Role::Slider, Role::ComboBox] {
+        let n = p.query_all_by_role(role).count();
+        if n > 0 {
+            return Err(format!("{n} {role:?} in the pane"));
+        }
+    }
+    Ok(())
+}
+
+/// Whether the pane is the one line `line`, holding no number.
+fn one_line(h: &H, line: &str) -> Result<(), String> {
+    no_number(h)?;
+    let p = pane(h);
+    // AccessKit keeps a label's text as its value.
+    let labels: Vec<String> = p
+        .query_all_by_role(Role::Label)
+        .filter_map(|n| n.accesskit_node().value())
+        .collect();
+    if labels != [line] {
+        return Err(format!("the pane holds {labels:?}, not {line:?}"));
+    }
+    Ok(())
+}
+
+/// The pane says why when there's no pair to stitch, one line each and no
+/// number (13.3), in one window over several files: with no file; with
+/// the grid clip, an equirect; and with synth's small file planted with no
+/// calibration, shown as its lenses with no project, in the window's own
+/// notice's words. With synth's small file the numbers are there, and
+/// with View ▸ Raw lenses set as with it clear an edit is one step.
+/// Control: the "no number" check on synth's small file.
 #[test]
-#[ignore = "M3.10 unit (c)"]
 fn the_pane_says_so_when_theres_no_pair_to_stitch() {
     let _t = timed("the_pane_says_so_when_theres_no_pair_to_stitch");
-    todo!()
+    let gpu = common::gpu();
+    let grid = common::grid_clip();
+    let uncalibrated = common::insv_fault(InsvFault::NoCalibration);
+    let small = common::insv_small();
+    let (_rs, mut h) = window(&gpu, None);
+    tab(&mut h, "Stitch");
+    until(&mut h, "no file", |h| one_line(h, NO_FILE).is_ok());
+
+    let open = |h: &mut H, path: &Path| {
+        let s = &mut h.state_mut().state;
+        s.open(path.to_path_buf());
+        if s.reframe.confirm.is_some() {
+            s.answer_confirm(false);
+        }
+    };
+    open(&mut h, grid);
+    common::until_project(&mut h);
+    until(&mut h, "an equirect", |h| one_line(h, EQUIRECT).is_ok());
+
+    open(&mut h, &uncalibrated);
+    until(&mut h, "a camera's file with no calibration", |h| {
+        let s = state(h);
+        s.reframe.doc.is_none()
+            && s.snapshot.path.as_deref() == Some(uncalibrated.as_path())
+            && s.notices.get(&NoticeKind::NoCalibration).is_some()
+    });
+    let notice = state(&h).notices.get(&NoticeKind::NoCalibration).unwrap();
+    let line = if notice.impact.is_empty() {
+        notice.what.clone()
+    } else {
+        format!("{} ({})", notice.what, notice.impact)
+    };
+    until(&mut h, "the notice's words", |h| one_line(h, &line).is_ok());
+
+    open(&mut h, small);
+    common::until_stitched(&mut h);
+    until(&mut h, "the numbers", |h| {
+        pane(h)
+            .query_by_role_and_label(Role::SpinButton, SEAM_WIDTH)
+            .is_some()
+    });
+    must_fail("the no-number check on a stitched pair", no_number(&h));
+    for raw in [true, false] {
+        h.state_mut().state.raw_lenses = raw;
+        let own = camera(&h);
+        let before = done(&h);
+        set(&mut h, StitchField::Yaw(0).label(), 1.5);
+        until(&mut h, "an edit", |h| done(h) == before + 1);
+        one_step(&h, before, LENS_STEPS[0][0]).unwrap();
+        undo_to(&mut h, &own);
+    }
+    finish(h);
 }
 
+/// Whether every rect of `rects` lies inside `within`.
+fn inside(rects: &[(String, Rect)], within: Rect) -> Result<(), String> {
+    let out: Vec<_> = rects.iter().filter(|(_, r)| !lies_in(*r, within)).collect();
+    if out.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("outside {within:?}: {out:?}"))
+    }
+}
+
+/// The pane fits the lower row of a 960 × 600 point window (the Known
+/// issue of the window at that size), on synth's small file with the
+/// Stitch tab forward and Advanced open: every control of the pane,
+/// scrolled to, has its rect inside the pane's and the window's, none cut
+/// at the pane's right edge, and the lower row's three tabs' titles are
+/// all on screen. Control: the same rects judged against a 480 × 300
+/// window.
 #[test]
-#[ignore = "M3.10 unit (c)"]
 fn the_pane_fits_a_960_by_600_window() {
     let _t = timed("the_pane_fits_a_960_by_600_window");
-    todo!()
+    let gpu = common::gpu();
+    let path = common::insv_small();
+    let (_rs, mut h) = window(&gpu, Some(path));
+    common::until_stitched(&mut h);
+    tab(&mut h, "Stitch");
+    h.state_mut().state.reframe.stitch.advanced = true;
+    until(&mut h, "Advanced open", |h| {
+        h.query_by_role_and_label(Role::ComboBox, UPRIGHT).is_some()
+    });
+    let roles = [
+        Role::SpinButton,
+        Role::Slider,
+        Role::ComboBox,
+        Role::Button,
+        Role::RadioButton,
+        Role::DisclosureTriangle,
+    ];
+    let controls: Vec<(Role, String)> = pane(&h)
+        .query_all(By::new().predicate(move |n| roles.contains(&n.role())))
+        .filter_map(|n| Some((n.accesskit_node().role(), n.accesskit_node().label()?)))
+        .collect();
+    eprintln!("{} controls: {controls:?}", controls.len());
+    assert!(controls.len() >= 30, "{controls:?}");
+    let window = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 600.0));
+    let mut rects = Vec::new();
+    for (role, label) in &controls {
+        // Fails, with both rects, where the control never lies inside.
+        into_view(&mut h, *role, label);
+        rects.push((label.clone(), h.get_by_role_and_label(*role, label).rect()));
+    }
+    inside(&rects, window).unwrap();
+    let tabs: Vec<(String, Rect)> = ["Curves", "Sphere", "Stitch"]
+        .into_iter()
+        .map(|t| {
+            (
+                t.to_owned(),
+                h.get_by_role_and_label(Role::Button, t).rect(),
+            )
+        })
+        .collect();
+    inside(&tabs, window).unwrap();
+    let small = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 300.0));
+    must_fail("a 480 × 300 window", inside(&rects, small));
+    finish(h);
 }
 
 #[test]
