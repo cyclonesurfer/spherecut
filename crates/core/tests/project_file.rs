@@ -440,8 +440,10 @@ fn the_checked_in_schema_3_file_loads_and_saves_the_same() {
 /// that holds schema 3's `"camera_centre"` is refused as edited, and a
 /// schema 3 file's `"negated"` as malformed.
 ///
-/// Controls: `schema2.spherecut`'s own text isn't what a save writes
-/// now, and the negated file doesn't load as the as-stored reading.
+/// Controls: `schema1.spherecut`, which loads, doesn't save as the
+/// schema 3 fixture ([`saves_as`]); and the file marked schema 2 that
+/// holds `"camera_centre"`, refused too and naming the same media, isn't
+/// refused as the negated t is ([`refused_as_negated`]).
 #[test]
 fn a_schema_2_file_migrates_to_schema_3() {
     let two = std::fs::read_to_string(data_dir().join("schema2.spherecut")).unwrap();
@@ -468,35 +470,21 @@ fn a_schema_2_file_migrates_to_schema_3() {
 
     let three = std::fs::read_to_string(data_dir().join("schema3.spherecut")).unwrap();
     let saved = file::to_json(&loaded, &data_dir()).unwrap();
-    assert_eq!(
-        without_saved_by(&saved),
-        without_saved_by(&three),
-        "a schema 2 file saves as the schema 3 fixture"
-    );
     assert!(saved.starts_with("{\n  \"format\": \"spherecut.project\",\n  \"schema\": 3,\n"));
+    saves_as(&two, &three).unwrap();
+    let one = std::fs::read_to_string(data_dir().join("schema1.spherecut")).unwrap();
     must_fail(
-        "schema2.spherecut's own text taken for what a save writes now",
-        without_saved_by(&two) == without_saved_by(&saved),
+        "schema1.spherecut, saved as the schema 3 fixture",
+        saves_as(&one, &three),
     );
 
     // The negated t: refused, naming the media.
     let negated = two.replacen("\"tz\": \"as_stored\"", "\"tz\": \"negated\"", 1);
     assert_ne!(negated, two);
-    match file::from_json(&negated, &data_dir()) {
-        Err(FileError::Invalid(p)) => {
-            assert_eq!(p.code, Code::Invalid);
-            for part in ["media 16", "../clips/VID_2.insv", "\"tz\"", "\"negated\""] {
-                assert!(p.message.contains(part), "{part}: {}", p.message);
-            }
-        }
-        other => panic!("{other:?}"),
-    }
-    must_fail(
-        "a schema 2 file whose tz is negated read as the as-stored reading",
-        file::from_json(&negated, &data_dir()).is_ok_and(|p| p == with_camera()),
-    );
+    refused_as_negated(&negated).unwrap();
 
-    // Schema 3's word in a file marked schema 2: edited or mislabelled.
+    // Schema 3's word in a file marked schema 2: edited or mislabelled,
+    // and refused in words of its own.
     let centre = two.replacen("\"tz\": \"as_stored\"", "\"tz\": \"camera_centre\"", 1);
     match file::from_json(&centre, &data_dir()) {
         Err(FileError::Invalid(p)) => {
@@ -506,6 +494,10 @@ fn a_schema_2_file_migrates_to_schema_3() {
         }
         other => panic!("{other:?}"),
     }
+    must_fail(
+        "the schema 2 file holding schema 3's camera_centre, refused as the negated t",
+        refused_as_negated(&centre),
+    );
     // Marked schema 3, each word is its own: the camera-centre reading
     // loads, and the negated t is no value of the type.
     let centre_3 = three.replacen("\"tz\": \"as_stored\"", "\"tz\": \"camera_centre\"", 1);
@@ -516,6 +508,37 @@ fn a_schema_2_file_migrates_to_schema_3() {
     let e = file::from_json(&negated_3, &data_dir()).unwrap_err();
     assert!(matches!(e, FileError::Malformed(_)), "{e}");
     assert!(e.to_string().contains("unknown variant `negated`"), "{e}");
+}
+
+/// Whether `text` loads and saves as `fixture`'s text, but for the
+/// version that saved it.
+fn saves_as(text: &str, fixture: &str) -> Result<(), String> {
+    let loaded = file::from_json(text, &data_dir()).map_err(|e| e.to_string())?;
+    let saved = file::to_json(&loaded, &data_dir()).map_err(|e| e.to_string())?;
+    match without_saved_by(&saved) == without_saved_by(fixture) {
+        true => Ok(()),
+        false => Err(format!("it saves as {saved}")),
+    }
+}
+
+/// Whether `text` is refused as a schema 2 file whose `"tz"` is
+/// `"negated"`: invalid, naming media 16 by its id and path, the field
+/// and its word.
+fn refused_as_negated(text: &str) -> Result<(), String> {
+    match file::from_json(text, &data_dir()) {
+        Err(FileError::Invalid(p)) => {
+            if p.code != Code::Invalid {
+                return Err(format!("{:?}: {}", p.code, p.message));
+            }
+            let parts = ["media 16", "../clips/VID_2.insv", "\"tz\"", "\"negated\""];
+            match parts.iter().find(|part| !p.message.contains(**part)) {
+                Some(part) => Err(format!("the refusal doesn't name {part}: {}", p.message)),
+                None => Ok(()),
+            }
+        }
+        Err(other) => Err(format!("refused otherwise: {other}")),
+        Ok(_) => Err("it loads".into()),
+    }
 }
 
 /// The schema 3 fixture's text and value: the current schema's file.
