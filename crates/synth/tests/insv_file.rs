@@ -1024,9 +1024,11 @@ fn write_insv_prints_pats_strings_unchanged() {
 ///
 /// The noise is `media.rs`'s: every sample moved by one of ±1 to ±4,
 /// each about as often, and never by 0. Two frames of a still scene
-/// differ by it, and lens 1's is not lens 0's. The controls: without
-/// `noise` the two frames' planes are equal away from the corner codes,
-/// and the noisy file's frames don't hash as the quiet planes.
+/// differ by it, and lens 1's is not lens 0's. The controls: a lens's
+/// noise against itself drawn again from the same seed, which agrees on
+/// every sample and not on an eighth; without `noise` the two frames'
+/// planes are equal away from the corner codes; and the noisy file's
+/// frames don't hash as the quiet planes.
 #[test]
 fn write_insv_adds_camera_like_noise() {
     let _t = timed("write_insv_adds_camera_like_noise");
@@ -1103,19 +1105,33 @@ fn write_insv_adds_camera_like_noise() {
         }
     }
     // New each frame, and each lens its own: two fields of 8 levels
-    // agree on an eighth of their samples, not on all of them.
+    // drawn apart agree on an eighth of their samples, not on all of
+    // them.
     let [l0f0, l0f1, l1f0, l1f1] = &fields[..] else {
         panic!("{} fields", fields.len());
     };
-    let pairs = [
-        ("lens 0's frames", same(l0f0, l0f1)),
-        ("lens 1's frames", same(l1f0, l1f1)),
-        ("frame 0's lenses", same(l0f0, l1f0)),
-        ("frame 1's lenses", same(l0f1, l1f1)),
-    ];
-    for (what, share) in pairs {
-        assert!((share * 8.0 - 1.0).abs() < 0.1, "{what}: {share} the same");
-        must_fail(&format!("{what} carrying one noise"), share > 0.5);
+    let drawn_apart = |what: &str, a: &[i32], b: &[i32]| {
+        let share = same(a, b);
+        if (share * 8.0 - 1.0).abs() < 0.1 {
+            Ok(())
+        } else {
+            Err(format!("{what}: {share} the same"))
+        }
+    };
+    // Control: lens 0's frame 0 against its noise drawn again from the
+    // same seed, one noise carried.
+    let again = less(&of(&noisy, 0, 0), &of(&quiet, 0, 0));
+    must_fail(
+        "lens 0's frame 0 against its own noise drawn again",
+        drawn_apart("lens 0's frame 0 twice", l0f0, &again),
+    );
+    for (what, a, b) in [
+        ("lens 0's frames", l0f0, l0f1),
+        ("lens 1's frames", l1f0, l1f1),
+        ("frame 0's lenses", l0f0, l1f0),
+        ("frame 1's lenses", l0f1, l1f1),
+    ] {
+        drawn_apart(what, a, b).unwrap();
     }
 
     // The file's planes are `planes`', and two frames of the still scene
