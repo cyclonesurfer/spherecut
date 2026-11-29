@@ -18,7 +18,7 @@ use spherecut_playback::{
     AudioOutputFactory, HwPromise, HwSupport, LockSpec, PlayState, Player, PlayerConfig,
     PlayerEvent, PlayerParts, PlayerSnapshot, Presented, Repaint,
 };
-use spherecut_render::{Filter, Framing, Gpu, ViewParams};
+use spherecut_render::{DebugMode, Filter, Framing, Gpu, SlotGeom, ViewParams};
 use spherecut_sphere::grab::{GrabFit, GrabStart};
 
 use crate::doc::Doc;
@@ -252,13 +252,17 @@ pub struct AppState {
     pub overlay: OverlayState,
     /// The open project (M2 plan section 10).
     pub reframe: Reframe,
-    /// The first stream's frame on screen this pass, for the sphere
-    /// overview's thumbnail: held, as the viewer's is, until egui has
-    /// submitted the pass.
-    pub overview_frame: Option<(Arc<spherecut_render::GpuFrame>, RawKey)>,
+    /// The sphere overview's picture this pass, with the key it draws by:
+    /// the first stream's frame on screen, or a stitched pair's two
+    /// lenses with the rig packed for them, which the viewer's projection
+    /// takes too (M3 plan 13.2). Held, as the viewer's frames are, until
+    /// egui has submitted the pass.
+    pub overview_frame: Option<(ViewerSource, DrawKey)>,
     /// The export window and the export running (section 10.6).
     pub export: crate::export::ExportUi,
-    /// View ▸ Raw lenses (M3 plan 13.2).
+    /// View ▸ Raw lenses (M3 plan 13.2): the open pair shown as its
+    /// lenses. A view setting for the session, from file to file, never
+    /// saved.
     pub raw_lenses: bool,
     /// The Info pane's report of the open file, with its path: set when
     /// the probe of the file the player holds ends, and dropped with the
@@ -504,18 +508,9 @@ impl SpherecutApp {
             self.tree
                 .make_active(|_, tile| matches!(tile, Tile::Pane(Pane::Files)));
         }
+        // The pass's picture, packed once for the viewer and the overview.
         let filter = self.state.view.filter;
-        self.state.overview_frame = self.state.presented.as_ref().and_then(|p| {
-            let f = p.frames.first()?;
-            Some((
-                f.gpu.clone(),
-                RawKey {
-                    slot: f.slot,
-                    frame: f.frame,
-                    filter,
-                },
-            ))
-        });
+        self.state.overview_frame = self.state.pass_picture(filter);
         egui::CentralPanel::default().show(ui, |ui| {
             let mut behavior = Behavior {
                 state: &mut self.state,
@@ -817,10 +812,17 @@ impl AppState {
     }
 
     /// Whether the viewer shows the raw view (section 7.8): each stream's
-    /// picture flat, for a source that isn't equirect or a camera's raw
-    /// file's lenses, until M3 stitches them.
+    /// picture flat, for a source that isn't equirect or a camera's
+    /// lenses that aren't shown stitched (M3 plan 13.2): a refused or a
+    /// pending lock, a file without a calibration, a camera the table
+    /// doesn't stitch, a rig the packer refused (the pass that packs lets
+    /// the doc's rig go) and View ▸ Raw lenses. A pair shown stitched
+    /// ([`AppState::stitched`]) is no raw view.
     pub fn raw_view(&self) -> bool {
         use spherecut_media::spherical::Projection;
+        if self.stitched() {
+            return false;
+        }
         self.columns() > 1
             || self.streams.iter().flatten().any(|i| {
                 !matches!(
@@ -828,6 +830,64 @@ impl AppState {
                     None | Some(Projection::Equirect { .. })
                 )
             })
+    }
+
+    /// This pass's picture, with the key it is drawn by, for the overview
+    /// and, through its own view, for the viewer (M3 plan 13.2): the
+    /// first stream's frame on screen, or for a pair shown stitched its
+    /// two lenses, by track, where the pass holds both at one clip time,
+    /// with the doc's rig packed for those very frames' slots under the
+    /// source's gains at that time. Packed once a pass, so the viewer and
+    /// the overview draw one uniform and a refusal has one home. A
+    /// stitched pass without both lenses at one time (a lock that unlocked
+    /// since the snapshot, a lens without a frame) has no picture: the
+    /// viewer shows its placeholder, never one lens or two times as one
+    /// picture (D67). The packer's refusal raises one Rig notice in its
+    /// words and lets the doc's rig go, so the file shows as its lenses
+    /// until the rig is replaced: `Doc::sync_rig` builds again only when
+    /// the source, the tune used or the lenses' sides change.
+    fn pass_picture(&mut self, filter: Filter) -> Option<(ViewerSource, DrawKey)> {
+        let view = viewer::overview_view();
+        let stitched = self.stitched();
+        let frames = &self.presented.as_ref()?.frames;
+        if !stitched {
+            let f = frames.first()?;
+            return Some((
+                ViewerSource::One(f.gpu.clone()),
+                DrawKey::one(f.slot, f.frame, view, filter),
+            ));
+        }
+        let lens = |k: usize| frames.iter().find(|f| f.stream == k);
+        let (a, b) = (lens(0)?, lens(1)?);
+        if a.frame.time != b.frame.time {
+            return None;
+        }
+        let doc = self.reframe.doc.as_mut()?;
+        let gains = doc.camera()?.gains.at(a.frame.time);
+        let (rig, rig_rev) = doc.rig.as_ref()?;
+        let slots = [SlotGeom::of(&a.gpu), SlotGeom::of(&b.gpu)];
+        match spherecut_render::rig::pack(rig, slots, gains) {
+            Ok(uniform) => Some((
+                ViewerSource::Pair {
+                    lenses: [a.gpu.clone(), b.gpu.clone()],
+                    rig: Box::new(uniform),
+                },
+                DrawKey {
+                    slots: [a.slot, b.slot],
+                    frames: [a.frame, b.frame],
+                    view,
+                    filter,
+                    debug: DebugMode::Off,
+                    rig_rev: *rig_rev,
+                },
+            )),
+            Err(e) => {
+                tracing::warn!(error = %e, "the rig can't be packed: the pair shows as its lenses");
+                self.notices.push(Notice::rig(&e.to_string()));
+                doc.rig = None;
+                None
+            }
+        }
     }
 
     fn event(&mut self, e: PlayerEvent) {
@@ -1069,6 +1129,11 @@ impl AppState {
                     self.settings.anisotropic = aniso;
                 }
                 ui.checkbox(&mut self.settings.overlay, "Overlay (F3)");
+                // A view of the open pair's lenses, the session's own: no
+                // edit, no notice, and no settings key (M3 plan 13.2).
+                if self.snapshot.lock.is_some() {
+                    ui.checkbox(&mut self.raw_lenses, "Raw lenses");
+                }
                 let sphere = self.reframe.doc.as_ref().is_some_and(|d| {
                     matches!(
                         d.project.the_sequence().output,
@@ -1410,7 +1475,9 @@ impl AppState {
         }
 
         // What to draw: the first stream's frame on screen, projected, or
-        // in the raw view every stream's, flat.
+        // a stitched pair's two lenses at one time, as the pass packed
+        // them for the overview, through this view and the seam view's
+        // mode, or in the raw view every stream's, flat.
         let presented = self.presented.take();
         let frames = presented.as_ref().map_or(&[][..], |p| &p.frames[..]);
         let mut view = ViewParams::new(self.view.q, self.view.lens);
@@ -1421,12 +1488,28 @@ impl AppState {
             view = ViewParams::equirect(front.quat());
         }
         let filter = self.view.filter;
-        let shown = frames.first().map(|s| {
-            (
-                ViewerSource::One(s.gpu.clone()),
-                DrawKey::one(s.slot, s.frame, view, filter),
-            )
-        });
+        let shown = if self.stitched() {
+            let debug = self.reframe.stitch.seam.debug();
+            self.overview_frame
+                .as_ref()
+                .filter(|(source, _)| matches!(source, ViewerSource::Pair { .. }))
+                .map(|(source, key)| {
+                    let key = DrawKey {
+                        view,
+                        filter,
+                        debug,
+                        ..key.clone()
+                    };
+                    (source.clone(), key)
+                })
+        } else {
+            frames.first().map(|s| {
+                (
+                    ViewerSource::One(s.gpu.clone()),
+                    DrawKey::one(s.slot, s.frame, view, filter),
+                )
+            })
+        };
         self.shown = shown.as_ref().map(|(_, k)| k.clone());
         let raw = if raw {
             frames
@@ -1457,8 +1540,67 @@ impl AppState {
                 perf,
             },
         ));
+        if !flat {
+            self.lens_circles_ui(ui, &vp, frames);
+        }
         drop(presented);
         self.picture_notes(ui, &response, rect, framing.filter(|_| flat));
+    }
+
+    /// In the raw view of a pair whose doc has a rig, each lens's 90° and
+    /// θ_max circles over its column's picture (M3 plan 13.2), from
+    /// `viewer::lens_circles` in its slot's pixels to where `raw_place`
+    /// puts that picture in the viewer's `vp`. The column that shows block
+    /// b is its track's; a column without a frame this pass has none.
+    fn lens_circles_ui(
+        &self,
+        ui: &egui::Ui,
+        vp: &egui::epaint::ViewportInPixels,
+        frames: &[spherecut_playback::ShownFrame],
+    ) {
+        let Some((rig, _)) = self.reframe.doc.as_ref().and_then(|d| d.rig.as_ref()) else {
+            return;
+        };
+        let ppp = ui.ctx().pixels_per_point();
+        let size = viewer::physical(vp);
+        let columns = self.columns();
+        let colours = [
+            egui::Color32::from_rgb(255, 210, 60),
+            egui::Color32::from_rgb(80, 220, 255),
+        ];
+        for (b, lens) in rig.lenses.iter().enumerate() {
+            let Some(frame) = frames.iter().find(|f| f.stream == lens.track) else {
+                continue;
+            };
+            let slot = frame.gpu.shape().size;
+            let (origin, extent) = viewer::raw_place(size, columns, lens.track, slot);
+            let scale = egui::vec2(
+                extent.0 as f32 / slot.0.max(1) as f32,
+                extent.1 as f32 / slot.1.max(1) as f32,
+            );
+            let at = egui::pos2(
+                vp.left_px as f32 + origin[0] as f32,
+                vp.top_px as f32 + origin[1] as f32,
+            );
+            let picture = egui::Rect::from_min_size(
+                at / ppp,
+                egui::vec2(extent.0 as f32, extent.1 as f32) / ppp,
+            );
+            let painter = ui.painter_at(picture);
+            for (circle, colour) in viewer::lens_circles(rig, b).into_iter().zip(colours) {
+                let points = circle
+                    .iter()
+                    .map(|p| {
+                        let px = at + egui::vec2(p.x as f32 * scale.x, p.y as f32 * scale.y);
+                        egui::pos2(px.x / ppp, px.y / ppp)
+                    })
+                    .collect();
+                painter.add(egui::Shape::closed_line(
+                    points,
+                    egui::Stroke::new(1.0, colour),
+                ));
+            }
+        }
     }
 
     /// Drag to look around, and zoom with the wheel or a pinch, the

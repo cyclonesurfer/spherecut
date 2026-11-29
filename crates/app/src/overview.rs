@@ -5,7 +5,11 @@
 //! centre's path over the trim, each orientation key's centre, the
 //! look-at targets, and a 360 output's front. A click turns the view to
 //! look there, level: for a flat output as a change of the view
-//! (section 10.2), for a 360 output its front.
+//! (section 10.2), for a 360 output its front. A camera's pair shown
+//! stitched (M3 plan 13.2) has the pair stitched as its thumbnail, never
+//! under [`STITCHED_MIN_PX`] wide, with the band where both lenses weigh
+//! shaded and each lens's axis ringed over it, from the rig
+//! ([`rig_marks`]); a file shown as its lenses has no picture.
 
 use glam::{DQuat, DVec2, DVec3};
 use spherecut_core::project::{Orientation, Output};
@@ -28,7 +32,17 @@ const EDGE_POINTS: usize = 32;
 pub struct Overview {
     /// The thumbnail's rect at the last draw, in points.
     pub rect: Option<egui::Rect>,
+    /// [`rig_marks`] of the doc's rig, by its revision: made again only
+    /// when the rig changes.
+    marks: Option<(u64, RigMarks)>,
 }
+
+/// A stitched pair's thumbnail is never narrower than this, in physical
+/// pixels (M3 plan amendment 5): an equirect coarser than about 2.5° a
+/// pixel has a gap at the seam that no lens covers, and the target is
+/// drawn 1:1, with no pass to scale it down. A pane narrower than that
+/// clips it.
+pub const STITCHED_MIN_PX: u32 = 160;
 
 /// Where direction `d` is on a thumbnail in `rect`.
 pub fn to_thumb(rect: egui::Rect, d: DVec3) -> egui::Pos2 {
@@ -164,6 +178,96 @@ fn crossing(f: impl Fn(f64) -> f64) -> f64 {
     0.5 * (lo + hi)
 }
 
+/// Steps across the band, from one lens's edge to the other's, that the
+/// shading's mesh takes at each of [`rig_marks`]'s azimuths.
+const BAND_ACROSS: usize = 8;
+
+/// The band's shading on a thumbnail in `rect`: a mesh of `marks.band`'s
+/// arcs, each cell drawn where it falls and again a thumbnail's width
+/// over where it crosses the seam behind. A cell that still spans more
+/// than a quarter of the width straddles a pole, in the thumbnail's top
+/// or bottom row, and is left out.
+fn band_mesh(rect: egui::Rect, marks: &RigMarks, colour: egui::Color32) -> egui::Mesh {
+    let mut mesh = egui::Mesh::default();
+    let n = marks.band.len();
+    let w = rect.width();
+    let across = |[a, z]: [DVec3; 2], j: usize| {
+        let f = j as f64 / BAND_ACROSS as f64;
+        DQuat::IDENTITY.slerp(DQuat::from_rotation_arc(a, z), f) * a
+    };
+    for i in 0..n {
+        let (here, next) = (marks.band[i], marks.band[(i + 1) % n]);
+        for j in 0..BAND_ACROSS {
+            let mut quad = [
+                across(here, j),
+                across(here, j + 1),
+                across(next, j + 1),
+                across(next, j),
+            ]
+            .map(|d| to_thumb(rect, d));
+            let x0 = quad[0].x;
+            for p in &mut quad[1..] {
+                if p.x - x0 > w / 2.0 {
+                    p.x -= w;
+                } else if x0 - p.x > w / 2.0 {
+                    p.x += w;
+                }
+            }
+            let (lo, hi) = quad
+                .iter()
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| {
+                    (lo.min(p.x), hi.max(p.x))
+                });
+            if hi - lo > w / 4.0 {
+                continue;
+            }
+            let mut add = |dx: f32| {
+                let base = mesh.vertices.len() as u32;
+                for p in quad {
+                    mesh.colored_vertex(p + egui::vec2(dx, 0.0), colour);
+                }
+                mesh.add_triangle(base, base + 1, base + 2);
+                mesh.add_triangle(base, base + 2, base + 3);
+            };
+            add(0.0);
+            if lo < rect.left() {
+                add(w);
+            }
+            if hi > rect.right() {
+                add(-w);
+            }
+        }
+    }
+    mesh
+}
+
+/// A stitched pair's band and lens axes over its thumbnail in `rect`
+/// (M3 plan 13.2), from the doc's rig through [`rig_marks`], kept by the
+/// rig's revision: the band shaded, each axis ringed.
+fn rig_marks_ui(s: &mut AppState, painter: &egui::Painter, rect: egui::Rect) {
+    let Some((rig, rev)) = s.reframe.doc.as_ref().and_then(|d| d.rig.as_ref()) else {
+        return;
+    };
+    let cache = &mut s.reframe.overview.marks;
+    if cache.as_ref().is_none_or(|(r, _)| r != rev) {
+        *cache = Some((*rev, rig_marks(rig)));
+    }
+    let Some((_, marks)) = cache.as_ref() else {
+        return;
+    };
+    let tint = egui::Color32::from_rgba_unmultiplied(60, 160, 255, 90);
+    painter.add(egui::Shape::mesh(band_mesh(rect, marks, tint)));
+    let colours = [
+        egui::Color32::from_rgb(255, 210, 60),
+        egui::Color32::from_rgb(80, 220, 255),
+    ];
+    for (axis, colour) in marks.axes.iter().zip(colours) {
+        let p = to_thumb(rect, *axis);
+        painter.circle_stroke(p, 4.0, egui::Stroke::new(1.5, colour));
+        painter.circle_filled(p, 1.5, colour);
+    }
+}
+
 /// `points` on the thumbnail as polylines, broken where they cross the
 /// seam behind.
 fn polylines(rect: egui::Rect, points: impl Iterator<Item = DVec3>) -> Vec<Vec<egui::Pos2>> {
@@ -186,9 +290,15 @@ fn polylines(rect: egui::Rect, points: impl Iterator<Item = DVec3>) -> Vec<Vec<e
 /// The Sphere pane.
 pub fn overview_ui(s: &mut AppState, ui: &mut egui::Ui) {
     let avail = ui.available_rect_before_wrap();
-    let w = avail.width().min(avail.height() * 2.0).max(1.0);
+    let ppp = ui.ctx().pixels_per_point();
+    let stitched = s.stitched();
+    let mut w = avail.width().min(avail.height() * 2.0).max(1.0);
+    if stitched {
+        // `pixel_rect` takes up to three pixels off the width.
+        w = w.max((STITCHED_MIN_PX + 3) as f32 / ppp);
+    }
     let rect = egui::Rect::from_min_size(avail.min, egui::vec2(w, w / 2.0));
-    let rect = crate::viewer::pixel_rect(rect, ui.ctx().pixels_per_point());
+    let rect = crate::viewer::pixel_rect(rect, ppp);
     let response = ui.allocate_rect(rect, egui::Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "The sphere"));
     s.reframe.overview.rect = Some(rect);
@@ -208,6 +318,8 @@ pub fn overview_ui(s: &mut AppState, ui: &mut egui::Ui) {
             egui::FontId::proportional(13.0),
             egui::Color32::GRAY,
         );
+    } else if stitched {
+        rig_marks_ui(s, &painter, rect);
     }
     let t = s.frame_time();
     let Some(doc) = s.reframe.doc.as_ref() else {
