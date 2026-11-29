@@ -708,8 +708,9 @@ fn advanced_ui(
              the measured rotation and translation stand in for them",
         );
     }
+    // The binding's step is Swap lenses's, whose refusal shows once, under
+    // the buttons above.
     let steps = [
-        SWAP_LENSES,
         CANVAS_STEP,
         EULER_AXES_STEP,
         EULER_ORDER_STEP,
@@ -1075,26 +1076,42 @@ fn record(s: &mut AppState, label: &'static str, edits: &[Edit]) {
 }
 
 /// The width in degrees of the band where both lenses weigh, about block
-/// `b`'s lens, as [`Rig::weights`] gives it at the rig's own q: what the
-/// pane shows as the seam's width beside that lens (the project review's
-/// F025; M3 plan amendments 7 and 10). It is read from the weights, never
-/// written as 2h, since [`Rig::feather_at`] shrinks h where the band would
-/// pass the mask.
+/// `b`'s lens, at the rig's own q and LOD 0: what the pane shows as the
+/// seam's width beside that lens (the project review's F025; M3 plan
+/// amendments 7 and 10), never 2h by formula, since [`Rig::feather_at`]
+/// shrinks h where the band would pass the mask.
 ///
-/// Each lens's weight falls to 0 at its band's centre ([`Rig::band_centre`])
-/// plus its own half width, `feather_at(k, 0)`, and the weights are
-/// normalised, so across the seam both lenses weigh over the sum of the
-/// two lenses' reaches past their centres. A lens's reach is its half
-/// width, but no further than its mask lets it weigh: `feather_at`'s own
-/// room, min(θ_max, θ_frame) less the margin in angle less the band's
-/// centre, which its 0.5° floor can pass, a lens whose mask ends short of
-/// its band's centre reaching less than nothing. So the width is h_0 + h_1
-/// wherever the mask cuts neither band, 2h where `feather_at` shrinks
-/// neither, never under 0, and the same number about either lens; `b` is
-/// 0 or 1.
+/// Under [`Rig::weights`] each lens's weight falls to 0 at its band's
+/// centre ([`Rig::band_centre`]) plus its own half width, `feather_at(k,
+/// 0)`, and the weights are normalised, so across the seam both lenses
+/// weigh over the sum of the two lenses' reaches past their centres: h_0 +
+/// h_1, the same about either lens, and 2h where `feather_at` shrinks
+/// neither. That is the whole of it unless `feather_at`'s 0.5° floor
+/// passes a lens's room, where its mask ends short of its feather: a tune
+/// `validate` takes, since its feather's bound, min(θ_max, θ_frame) − 90°,
+/// holds neither δ_b nor the margin (at q = 3.34 m⁻¹, a θ_max of 93° on
+/// lens A with a 3° feather is one, on synth's X5-like rig as on 11.5's
+/// fixture, where its room is −0.61°).
+/// There [`Rig::covers`] ends that lens's weight before its feather does,
+/// so the lens reaches only its room, less than nothing where its mask
+/// ends short of its band's centre. Sphere has no method that gives that
+/// room, so this is a copy of `feather_at`'s own term (sphere's
+/// `rig.rs`, `feather_at`), read from the rig's public fields:
+/// min(θ_max, θ_frame) less the margin over
+/// [`band_texels_per_radian`](spherecut_sphere::rig::RigLens::band_texels_per_radian)
+/// less the band's centre. `covers` cuts at θ_max less the margin over
+/// [`texels_per_radian`](spherecut_sphere::rig::RigLens::texels_per_radian), and
+/// at the slot's footprint, so the copy is where the weights end only
+/// where θ_max binds on a slope that falls towards θ_max, as on synth's
+/// X5-like lenses, whose two slopes are the same number; where the slope
+/// rises or the frame binds, the clipped width can fall short of the
+/// weights'. A method of sphere's beside `feather_at` that gives a lens's
+/// reach past its band's centre would take this copy's place, and is
+/// sphere's to add. The width is never under 0; `b` is 0 or 1.
 pub fn band_deg(rig: &Rig, b: usize) -> f64 {
     let reach = |k: usize| {
         let lens = &rig.lenses[k];
+        // Rig::feather_at's room, copied: sphere gives no method for it.
         let room = lens.theta_max.min(lens.theta_frame)
             - rig.margin_texels / lens.band_texels_per_radian
             - rig.band_centre(k);
@@ -1320,14 +1337,16 @@ mod tests {
     /// the X5-like rig: at q = 3.34 m⁻¹ and h = 5°; at θ_max 95° on both
     /// lenses, where `feather_at` is under the feather; at θ_max 95° and
     /// 100°, where the two lenses' `feather_at` part, about either lens;
-    /// and at θ_max 91° and 110° with h = 1°, where lens A's mask ends
-    /// short of its band's centre and the feather's 0.5° floor would claim
-    /// a band the weights don't give. The mean over the seam's azimuths
-    /// is held, not each azimuth: a tilt between the axes moves one band
-    /// against the other around the seam. Controls: 2 × the feather on
-    /// the second tune (a pane showing 2h); 2 × `feather_at` of the lens
-    /// whose `feather_at` is the smaller on the third; the sum of the two
-    /// `feather_at` on the fourth.
+    /// and at θ_max 91° and 110° with h = 1° and at θ_max 93° and 100°
+    /// with h = 3°, where lens A's mask ends short of its band's centre and
+    /// the feather's 0.5° floor would claim a band the weights don't give,
+    /// each a feather within `validate`'s bound, min(θ_max, θ_frame) − 90°,
+    /// which `band_deg`'s copy of `feather_at`'s room is held by here. The
+    /// mean over the seam's azimuths is held, not each azimuth: a tilt
+    /// between the axes moves one band against the other around the seam.
+    /// Controls: 2 × the feather on the second tune (a pane showing 2h); 2
+    /// × `feather_at` of the lens whose `feather_at` is the smaller on the
+    /// third; the sum of the two `feather_at` on the last two.
     #[test]
     fn the_band_shown_is_the_width_the_weights_give() {
         let at = |q: f64, h: f64, theta: [f64; 2]| {
@@ -1397,21 +1416,31 @@ mod tests {
             within_the_sweep(&parted, 0, own_a.min(own_b)),
         );
 
-        let floor = x5_rig(&at(3.34, 1.0, [91.0, 110.0]));
-        let summed = (floor.feather_at(0, 0.0) + floor.feather_at(1, 0.0)) / DEG;
-        eprintln!(
-            "θ_max 91° and 110° at 3.34 m⁻¹, h = 1°: feather_at {:.4}° and {:.4}°, band_deg {:.4}°",
-            floor.feather_at(0, 0.0) / DEG,
-            floor.feather_at(1, 0.0) / DEG,
-            band_deg(&floor, 0),
-        );
-        for b in 0..2 {
-            within_the_sweep(&floor, b, band_deg(&floor, b)).unwrap();
+        for (h, theta) in [(1.0, [91.0, 110.0]), (3.0, [93.0, 100.0])] {
+            let floor = x5_rig(&at(3.34, h, theta));
+            let summed = (floor.feather_at(0, 0.0) + floor.feather_at(1, 0.0)) / DEG;
+            eprintln!(
+                "θ_max {}° and {}° at 3.34 m⁻¹, h = {h}°: feather_at {:.4}° and {:.4}°, \
+                 band_deg {:.4}°, swept {:.4}°, the two summed {summed:.4}°",
+                theta[0],
+                theta[1],
+                floor.feather_at(0, 0.0) / DEG,
+                floor.feather_at(1, 0.0) / DEG,
+                band_deg(&floor, 0),
+                mean(&swept(&floor, 0)),
+            );
+            assert!(
+                h <= theta[0] - 90.0 && floor.feather_at(0, 0.0) > 0.5 * DEG - 1e-12,
+                "lens A's feather isn't at the floor under validate's bound"
+            );
+            for b in 0..2 {
+                within_the_sweep(&floor, b, band_deg(&floor, b)).unwrap();
+            }
+            must_fail(
+                "the two feather_at summed",
+                within_the_sweep(&floor, 0, summed),
+            );
         }
-        must_fail(
-            "the two feather_at summed",
-            within_the_sweep(&floor, 0, summed),
-        );
     }
 
     /// The lines [`convention_lines`] should print of `g`, each formatted

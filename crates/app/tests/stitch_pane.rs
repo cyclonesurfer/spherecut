@@ -1017,16 +1017,13 @@ fn the_pane_says_so_when_theres_no_pair_to_stitch() {
         h.state_mut().state.raw_lenses = raw;
         let own = camera(&h);
         let before = done(&h);
-        set(&mut h, LENS_STEPS_LABEL_A_YAW, 1.5);
+        set(&mut h, StitchField::Yaw(0).label(), 1.5);
         until(&mut h, "an edit", |h| done(h) == before + 1);
         one_step(&h, before, LENS_STEPS[0][0]).unwrap();
         undo_to(&mut h, &own);
     }
     finish(h);
 }
-
-/// Lens A's yaw's label.
-const LENS_STEPS_LABEL_A_YAW: &str = "Lens A yaw";
 
 /// Whether every rect of `rects` lies inside `within`.
 fn inside(rects: &[(String, Rect)], within: Rect) -> Result<(), String> {
