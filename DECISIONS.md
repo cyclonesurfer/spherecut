@@ -10620,14 +10620,17 @@ prints the row; `cargo xtask fit-matrix` holds it to planted truths
 writes the row.
 
 **What the clips showed.** These are the first run's numbers, from the
-placeholder, on which the row was written. The gross rule held on clip
+placeholder, on which the row was written, as its rerun at `0510bea`
+after the fix round gives them. The gross rule held on clip
 8 (stage G's best band NCC 0.652) and on clip 10 (0.718), so the row is
 stitchable.
 Clip 9, handheld, has 2 frames at rest of the 127 scanned, and its fit
 is refused in the fit's own words, which is what its note records.
-Nothing else is decisive: σ, the spread over the five sets, is 31.6 px
-on clip 8 and 4.9 px on clip 10, and no runner-up to any question lies
-the 5 σ past the best that condition 2's margin asks. Clip 8 determines no rotation at all (each tilt and the roll
+Nothing else is decisive: σ, the larger of the five sets' spread, the
+bins' standard error and 0.05 px, is 0.318 px on clip 8 (0.155 px for
+Q6) and 2.0 px on clip 10 (1.996 px; 2.289 px for Q6), and no
+runner-up to any question lies the 5 σ past the best that condition
+2's margin asks. Clip 8 determines no rotation at all (each tilt and the roll
 trade against its sectors' free depth on the few bins it has), so its
 576 survivors of each binding are one class, fitting to 0.109 px bound
 directly and 0.146 px reversed. Clip 10 measures the relative roll
@@ -10648,21 +10651,27 @@ placeholder's strips gave 9 to 10 at 0.87 to 0.93.
 
 **The other Tier 2c checks on the row.** The image circle's passes
 (U13): both lenses read as A, B and C on clip 8, and on clip 10 track
-0 does and track 1's standard error can't tell the readings apart. Two
-fail and are left failing, each for what it measures.
-`samples_lens_offset_is_zero` asks that an offset of zero between the
-lenses' frames win by 5 σ. On clip 9 zero is lowest in all four
+0 does and track 1's standard error can't tell the readings apart. The
+two others pass under the rules the fix round settled for them (the
+note of 2026-11-29 below), each for what it measures.
+`samples_lens_offset_is_zero` fails where an offset other than zero
+between the lenses' frames beats zero by 5 σ, or where fewer than two
+windows qualify. On clip 9 zero is lowest in all four
 windows, by 1.9 to 2.8 σ; on clip 10 the sweep tells nothing apart; and
 the part of a frame it regresses is zero within its error on both
 (−0.07 ± 0.07 and 0.15 ± 0.15). No offset was found and none is
-written, and the rule isn't met (`fit-clip9.md`). `samples_thumbnail_orientation` asks that
-the camera's own thumbnail register within 1° of our stitch. It
-registers 14.5° off, 13° of it a tilt, and 84.9° off under a quarter
-turn more: the same way up. The camera stands tipped 14.1° by its own
+written; nothing is decided at 5 σ either, so P-TRK's pixel half stays
+open (`fit-clip9.md`). `samples_thumbnail_orientation` holds the
+rotation between the camera's own thumbnail and our stitch to a tilt
+about a horizontal axis: its twist about the vertical under 1°, the
+tilt printed and not judged. It registers 14.5° off, a twist of −0.88°
+and a tilt of 14.48°, where our stitch turned a quarter turn about the
+vertical (+89.1°) or with its lenses swapped (+179.2°) fails the 1°.
+The camera stands tipped 14.1° by its own
 accelerometer, and the registration's two tilts (13.1° and 6.2°) are
 the accelerometer's (12.6° and 6.3°) to half a degree: the thumbnail is
-levelled by gravity and our stitch isn't, so no geometry meets the 1°
-until a stitch is levelled. A still of
+levelled by gravity and our stitch isn't, which is why the tilt is not
+judged. A still of
 clip 8 under the row is the right way up, and where the seam crosses
 the wall's boards the row joins lines that the placeholder's stitch
 breaks in two. The clip has no text on its wall, so 8.8's reading of
@@ -10690,8 +10699,11 @@ handedness (the review's F026) waits for a clip that has
   placeholder's, of which 1.07° and 0.34° are tilts no clip measured.
 - the translation as stored (U5): the physical prior. The camera-centre
   reading ranks first on both clips, never by the margin.
-- V6 (U7: field 136 = 4), read radial only (U6): d5 to d12 aren't
-  measurable at the seam on these clips.
+- V6 (U7: field 136 = 4), read radial only (U6): the reading the
+  classes were judged under, kept where Q5 is open. The readings'
+  predicted fields lie 1.4 px to 30.9 px from the best's, so d5 to d12
+  are not "not measurable" in 8.6's sense; the residuals tell none from
+  the best by the margin on these clips, and U6's reading is take 14's.
 - upright 0: indoors and under a porch the horizon rule passed no
   quarter turn, so the placeholder's up and down is kept.
 - provisional, with the evidence `rig-fit --known-row` prints from the
@@ -10733,8 +10745,11 @@ test.
   class's members are what the fit can't tell apart, so nothing it
   found moves the base off itself. The cost is to the gate: it now
   holds that the row is among the members both clips' best reversed
-  classes hold, which on its own frames the placeholder is too, and no
-  longer that one row alone follows from the clips.
+  classes hold, and no longer that one row alone follows from the
+  clips. The placeholder would pass as well: on the gate's frames clip
+  10's best reversed class holds it, and a fit of clip 8 started from
+  it has seven frames at rest and one reversed class of 576, which
+  holds it too.
 
 **What follows from a row that moved.** A project made under the
 placeholder keeps it: its geometry is stored (D68), and
@@ -10795,6 +10810,49 @@ for word, as it holds the conventions. The evidence is longer than the
 summary was, about 470 characters, and every place that shows the
 table's evidence shows it whole: probe's `lenses` and `geometry`,
 frame's `stitch`, and `provisional_geometry`.
+
+*Updated 2026-11-29 (M3.6's fix round, R1, R3, R14 and the gates):*
+three of the verdict's rules now say and do what 8.6 asks, and two
+gates have the rules they keep.
+
+- R1. A `Fitted` entry, where no candidate predicts the rotation
+  measured, is read under the group it was measured on: that group's
+  binding, and under the up-and-down rule the quarter turn that holds
+  the nadir below the rig the fitted extrinsics build, which keeps no
+  stored angles (`Judge::fitted_under`). It took the first class's
+  member's binding and upright, chosen for a rig with stored angles,
+  which on clip 8's leading member put the nadir 89° from −Y.
+- R3. Q5's "d5 to d12 not measurable" is 8.6's rule: it fires only
+  where every V6 reading's predicted field lies within σ's floor,
+  0.05 px, of the best's (`ReadingRow::apart_px`). It fired where the
+  residuals missed the margin, which on take-14-like data settled
+  RadialOnly 5.8 σ worse than the best. Where the fields differ and no
+  reading wins by the margin Q5 is open, "best of 21, not decisive, and
+  the reading the classes were judged under is kept", and the entry
+  stays provisional. On clips 8 and 10 it is open, the fields 1.4 px
+  to 30.9 px apart; the row's reading is radial only, as before.
+- R14. Q6's text names the members the pick was among: "the simplest
+  of the 108 of its 576 members the second scene's class holds too"
+  where the second scene narrows them, "of its 108 members" where it
+  doesn't. It said "of its 576 members" of a member that isn't the
+  class's simplest.
+- The gates. `samples_lens_offset_is_zero` fails where some k other
+  than 0 beats k = 0 by 5 σ, an offset found, which it names with its
+  margin, and where fewer than two windows qualify, which measure
+  nothing; otherwise it prints "not decided at 5 σ" with each window's
+  margins and passes. `samples_thumbnail_orientation` holds the
+  registration's twist about the vertical under 1° and prints its tilt
+  unjudged. Both pass on clips 8, 9 and 10 (`fit-clip8.md`,
+  `fit-clip9.md`).
+
+Rerun at `0510bea`, the fit from the placeholder writes the row's
+conventions, `upright` Zero among them, and the gate's run from the row
+prints the row as committed, its evidence too; nothing in the row
+moved. The evidence's Q6 phrase moves with clip 10's frames where no
+convention does: from the row with the first run's ten frames of clip
+10 as the second scene it reads "with the base's own of the 24 of its
+108 members the second scene's class holds too". The row holds the
+gate's. `FitReport` and the verdict's `Entry` are version 2 (R3).
 
 ## D65. The seam signature and the attribution matrix: the instrument measures what the geometry predicts
 
@@ -11414,9 +11472,9 @@ has what it found on Pat's clips and the row it wrote.
   the strips are unwrapped once under the leading candidate's rig, the
   Jacobian is n + 1 predicts held fixed, a step costs one predict, at
   most 12 steps, and where the fit has moved a bin's predicted shift by
-  more than 0.1° (`REUNWRAP_DEG`, at which a predicted step is a fresh
-  unwrap's within 0.042 px) the strips are unwrapped again under the
-  moved rig, at most twice. A bin weighs its information over
+  more than 0.1° (`REUNWRAP_DEG`; a predicted step is a fresh unwrap's
+  within 0.042 px at 0.083° and within 0.25 px at 0.83°) the strips are
+  unwrapped again under the moved rig, at most twice. A bin weighs its information over
   max(2(1 − NCC), 0.01), cut where it is part sky, and is left out
   under an NCC of 0.5, within 30° of the nadir and under the dark floor
   where one is set (none by default). A bin a candidate carries past
@@ -11424,14 +11482,29 @@ has what it found on Pat's clips and the row it wrote.
 - **σ** is the noise alone, with no χ² rescaling: a parameter's is the
   larger of its standard error, from each bin's scatter about its own
   mean over the frames, and its spread over five disjoint sets of the
-  frames at rest, dealt in turn; a question's is the larger of its
-  residual's spread over the sets and 0.05 px at 3840². Where no bin
-  has a second frame the standard errors are NaN, null in JSON, and a
-  fit dealt into one set settles nothing the rule judges.
+  frames at rest, dealt in turn; a question's, of stage J's judged fit
+  (for Q6, the best class's), is the largest of its residual's spread
+  over the sets, the median over the bins of the standard error of the
+  bin's mean residual (`se_px`), and 0.05 px at 3840², 8.4's "the
+  larger of". A row's variance is its own along the directions its
+  weight informs, so a bin of lines holds no error along them, and a
+  bin whose every row is a line takes one degree of freedom from the
+  scatter, two otherwise (the fix round's R2: the summed weight of
+  lines that turn by hundredths of a degree put about 107 px along the
+  seam on clip 8's error). Where no bin has a second frame the standard
+  errors are NaN, null in JSON, and a fit dealt into one set settles
+  nothing the rule judges.
 - **Stage J** (`fit::judge`) holds the stored centres and sorts the
-  survivors into classes: the candidates of one binding whose
-  predicted relative rotations agree within the class floor in the
-  directions stage F determines. A direction is undetermined where its
+  survivors into classes: the candidates of one binding whose predicted
+  relative rotations lie within 10° of each other (`GROSS_APART_DEG`)
+  and agree, in each direction stage F determines, within max(0.05°,
+  3σ) of stage J's centres-held fit along it, recorded as
+  `Judge::tolerances_deg` (NaN about an undetermined direction, which a
+  class isn't held to) and the loosest as `Judge::tolerance_deg`: 0.375°
+  about Z on clip 10's first run and on clip 8's gate run, 0.590° on
+  clip 10's gate run, and 0.05° where no direction is determined, as on
+  clip 8's first. Survivors of one binding within 0.05° of each other
+  are first merged into groups. A direction is undetermined where its
   σ exceeds the spacing of the classes' predictions along it, and both
   tilts are wherever q is free in each sector. It fits each class, the
   21 V6 readings, V3 against V6, both readings of the translation and
@@ -11448,9 +11521,9 @@ has what it found on Pat's clips and the row it wrote.
   which `verdict` reads. The allowance (the review's F019,
   `judge::allowance`) is 0.18° in the open; 0 for a cover, and for a
   wall or a turn with no stated depths; and with depths, the median
-  over the sectors of half the greatest distance between the bins'
-  shifts under the clutter at its nearest and at its farthest, over 19
-  px a degree: 0.1203° at clip 8's 1.5 m and 3 to 5 m. Each judged
+  over the bins more than 30° from the nadir of half the greatest
+  distance between the bin's shifts under the clutter at its nearest
+  and at its farthest, over 19 px a degree: 0.1203° at clip 8's 1.5 m and 3 to 5 m. Each judged
   question records its allowance, and the report the depths.
 - **The translation** (the review's F021): `Geometry.tz` is a
   `TranslationConv`, the stored t or the camera centre −Rᵀt. Stage J
@@ -11463,8 +11536,8 @@ has what it found on Pat's clips and the row it wrote.
   Option<Suspect>` calls a map's scale suspect where a q is below 0 or
   the farthest sector's above `SUSPECT_FAR_Q_PER_M`, 1 m⁻¹. It ranks
   nothing and moves nothing in the entry: Q4 is take 14's.
-- **The report and the verdict.** `FitReport` (version 1, 16 keys, each
-  required, NaN as null) is data and JSON, and `fit::verdict(reports,
+- **The report and the verdict.** `FitReport` (version 2 since the fix
+  round's R3, 16 keys, each required, NaN as null) is data and JSON, and `fit::verdict(reports,
   &Rules) -> Entry` (version, geometry, stitchable, fired) is 8.6's
   rules as one function, which always returns an entry. `rig-fit`
   (cli's binary behind the `fit` feature) runs a fit on a file and
@@ -11480,9 +11553,9 @@ has what it found on Pat's clips and the row it wrote.
   the search, F019's wall, `binding-common` and F026's mirrored pair.
   The matrix builds stage G's plan once a calibration and shares it
   across the truths that read it (the review's F020: 10 plans built and
-  42 reused). In the dev profile on the cloud's four cores the whole
-  matrix's 28 rows took 1150 to 1246 s and the push subset 132 to 150
-  s. 4.1 rule 6 runs the whole matrix on a slice that touches
+  43 reused). In the dev profile on the cloud's four cores the whole
+  matrix's 28 rows took 1124 to 1246 s (1124 s at `0510bea`, after the
+  fix round) and the push subset 130 to 150 s. 4.1 rule 6 runs the whole matrix on a slice that touches
   `render::seam`, `sphere::rig` or `synth::lens`, after its last change
   there, and the push subset on each push after; `cargo xtask props`
   (the review's F060) runs beside it the property tests of the crates a
@@ -11498,8 +11571,10 @@ Pat's clips 8 and 10 showed of it (`docs/research/m3/fit-clip8.md`,
   keeps the Huber loss as well, its corner at 0.5 px at 3840²
   (`fine::HUBER_PX`). On footage the gate has work to do: on clip 10
   the frames with 52 to 56 valid bins of 72 have a median NCC of 0.48 to
-  0.67, so the gate leaves out about half of them, and the frames with
-  27 to 31 valid bins a median of 0.92 to 0.99.
+  0.67: only frame 450's (0.48) is under the gate, which leaves out more
+  than half of its valid bins, and on the other five up to half match
+  no better than 0.52 to 0.67. The frames with 27 to 31 valid bins have
+  a median of 0.92 to 0.99.
 - *That a bin's information is what its shift is worth.* A bin weighs
   its information over its mismatch, 2 (1 − NCC), floored at 0.01, cut
   where its texture covers part of its columns (`fine::part_sky`), and
@@ -11519,29 +11594,48 @@ Pat's clips 8 and 10 showed of it (`docs/research/m3/fit-clip8.md`,
   spacing of the classes' predictions along it. Stage J sorts the
   candidates by the determined directions alone, and the decisiveness
   rule's three conditions read σ. Clip 8 is the case the bullet
-  describes: on the first run 9 to 12 informed bins a frame, in arcs of
-  five sectors on one side and three on the other, every term finite,
-  the terms' standard errors 0.2° to 9°, and all three rotations
-  undetermined (σ 2.3°, 50° and 10.7°). Under the row its frames at
+  describes: on the first run 9 to 12 informed bins a frame (9 to 10 at
+  rest), in arcs of five sectors on one side and three on the other,
+  every term finite, the eight terms' standard errors 0.09° to 13° on
+  the frames at rest (a0's 1.8° to 8.8°, c0's 0.21° to 1.07°, the two
+  `fit-clip8.md` tabulates), and all three rotations undetermined (σ
+  2.3°, 50° and 10.7°). Under the row its frames at
   rest give 14 to 16, and the roll is measured to 0.19° with the tilts
   open:
   the bins a clip has depend on the geometry its strips are unwrapped
   under. The report gives `informed_bins` and `term_se_deg` for each
   frame, for a reader.
-- *That `term_se_deg` is the whole error.* It isn't on footage, by a
-  wide margin: σ from the spread over the sets is 31.6 px on clip 8 and
-  4.9 px on clip 10 on the first run, 107.7 px and 12.1 px on the
-  gate's (20 to 300 times the standard errors on clip 8),
-  and that σ is the one the decisiveness rule uses, so nothing was
-  decisive on either clip but the gross rule.
+- *That `term_se_deg` is the whole error.* It isn't on footage: a
+  parameter's spread over the sets is 20 to 300 times its standard
+  error on clip 8's first run (`fit-clip8.md`), and σ takes the larger.
+  A question's σ is the largest of the sets' spread, the bins' standard
+  error and 0.05 px, and on these clips either of the first two can
+  set it: on the first run 0.318 px on clip 8, the radial-only fit's
+  spread, with Q6's 0.155 px the bins' standard error (class 0's spread
+  0.083 px), and 2.0 px on clip 10 (1.996 px; 2.289 px for Q6), the
+  spread in both; on the gate's run 0.409 px on clip 8 (0.337 px for
+  Q6), the bins' standard error in both (spreads 0.288 px and
+  0.026 px), and 2.3 px on clip 10 (2.275 px; 1.629 px for Q6), the
+  spread in both. No runner-up lies the 5 σ past the best that the
+  margin asks, so nothing was decisive on either clip but the gross
+  rule. Before the fix round (R2) σ took the along-seam error of bins
+  of lines, which their residuals can't hold: 107.7 px on clip 8's
+  gate run.
 - *That the floors suit footage.* They were left as they are: the NCC
   gate at 0.5, the information floor as the instrument has it, the
   mismatch floor at 0.01, no dark floor. What footage shows against
-  them: the planted file of `rig_fit_reports_a_planted_insv` gives 72
-  valid and 72 informed bins a frame at a median NCC of 0.95 and term
-  errors of 0.0008° to 0.0012°; clips 8 and 10 give 23 to 59 valid and
-  3 to 17 informed over the runs, with term errors ten to ten thousand
-  times larger. Whether so few bins pass because a porch and a room hold
+  them: the planted file of `rig_fit_reports_a_planted_insv` gives 70
+  to 71 valid bins a frame, as many informed, at a median NCC of 0.95,
+  and term errors of 0.028° to 0.046° (c0's 0.028° to 0.032°), as the
+  review measured it at `2657325`; that is taken under the table's row,
+  which binds and reads otherwise than the file was planted, so it is
+  no noise floor. Clips 8 and 10 give 23 to 59 valid and 3 to 17
+  informed over the runs their notes give, with term errors from about a third of the
+  planted file's (c0 on clip 10's frames 930 and 942, 0.011° and
+  0.012°) to 280 to 460 times them at rest on clip 8's first run (b1 on
+  frame 240, 12.9°), 870 to 1400 times at rest on the gate's run of
+  clip 10 (a0 on frame 120, 39.8°), and 10,000 to 16,000 times on clip
+  8's turning frame 30 (a1, 452°). Whether so few bins pass because a porch and a room hold
   little texture at the seam, or because the information floor is too
   high for coded footage, two stand-in clips can't say, and no floor
   was moved to find out: take 14, outdoors with texture all round, is
@@ -11562,11 +11656,42 @@ Pat's clips 8 and 10 showed of it (`docs/research/m3/fit-clip8.md`,
 
 `rig-fit` keeps the decoded planes of every frame it was given, each
 with its next frame on one track, and the fit makes a `LensPair` of one
-frame at a time: ten frames of 3840² peak at 1.95 GB resident on clips
-8 and 10, under the 4.7 GB the paragraph above reckoned for ten pairs
-held ready at once. A fit of ten frames takes 134 s on clip 8 and 197 s
-on clip 10 in the dev profile on the cloud's four cores, decode
-included (`docs/perf.md`).
+frame at a time: ten frames of 3840² peak at 2037 to 2055 MiB resident
+on clips 8 and 10 (about 2.1 GB), under the 4.7 GB the paragraph above
+reckoned for ten pairs held ready at once. A fit of ten frames takes
+126 s on clip 8 and 181 s on clip 10 from the placeholder, and 130.5 s
+and 176.5 s from the row, in the dev profile on the cloud's four cores,
+decode included, at `0510bea` (`docs/perf.md`).
+
+*Updated 2026-11-29 (M3.6's fix round, R2, R4, R5 and R24):* four of
+the fit's numbers now are what 8.4 names them.
+
+- R2, σ. A bin's standard error took the inverse of its rows' summed
+  weight. A row of a line has none along the line, but a bin's lines
+  turn by hundredths of a degree from frame to frame, their sum then
+  missed `is_line`'s test, and the inverse of what the turning leaves
+  along them put hundreds of pixels on the bin's error: σ was 107.7 px
+  on clip 8's gate run (107.7 px along, 0.44 px across) against a
+  spread over the sets of 0.03 to 0.29 px, so condition 2 could never
+  pass on footage and condition 1 never fail. Each row's variance is
+  now its own along the directions its weight informs, and σ is the
+  largest of the sets' spread, the bins' standard error and 0.05 px
+  (above, and `a_bin_of_lines_has_the_error_its_lines_give`). No
+  verdict on clips 8 and 10 moved.
+- R4, the gain. It was ln of block 1's lens over block 0's under the
+  binding of the group stage J ranked best, which the report doesn't
+  record, so its sign followed the ranking: on clip 10 R was −0.0121
+  under a reversed group and +0.0147 under a direct one. It is now ln
+  of track 1's lens over track 0's, whichever binding the strips were
+  unwrapped under, and the two read +0.0121 and +0.0147.
+- R5, stage J's tolerance, is per direction (above). It was one
+  number, the loosest over the determined directions, both for forming
+  classes and for whether the fit is predicted: latent on clips 8 and
+  10, where the roll alone is determined, and on a take that
+  determines more it would hold every direction to the loosest.
+- R24, the ground. Stage J held the leader's height while it judged
+  tilts that trade against it; every judging fit now frees the height
+  where stage F freed it.
 
 ## D66. Stitching in the projection pass: an entry point per source kind, the rig in its own bind group, no intermediate equirect
 
