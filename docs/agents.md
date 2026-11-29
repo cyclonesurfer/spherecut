@@ -752,7 +752,7 @@ test; a test checks that each is listed here.
 | `ERROR_CHARS` | 500 | an error's JSON |
 | `CHECK_BYTES` | 2 KiB | a `check` result; passed rules' messages, then advice, give way |
 | `SPEED_TIME` | 5 s | doctor's `speed` decodes for at most this |
-| `MAX_TILES` | 24 | tiles in one `look`: times × views, × 6 for cube, × streams for raw (a camera's pair with no calibration: × its 2 lenses, in every mode) |
+| `MAX_TILES` | 24 | tiles in one `look`: times × views, × 6 for cube, × streams for raw (a camera's pair with no calibration, or one the table of cameras refuses to stitch: × its 2 lenses, in every mode) |
 | `IMAGE_DEFAULT_EDGE` | 768 px | `look`'s long edge by default |
 | `IMAGE_MAX_EDGE` | 1568 px | the longest edge inline |
 | `IMAGE_LIMIT_EDGE` | 4096 px | the longest edge at all, to a file |

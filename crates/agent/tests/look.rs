@@ -856,6 +856,64 @@ fn an_uncalibrated_insvs_lenses_count_as_its_tiles() {
     );
 }
 
+/// That `got` is [`refused_as_lenses`] at `arg` because the table
+/// refuses to stitch the file's camera: its message gives the table's
+/// refusal `why`, and never says the file has no calibration, since it
+/// has one.
+fn refused_as_refused_lenses(
+    got: Result<(Value, Vec<Image>), ToolError>,
+    arg: &str,
+    why: &str,
+) -> Result<(), String> {
+    let message = got.as_ref().err().map(|e| e.message.clone());
+    refused_as_lenses(got, arg)?;
+    match message {
+        Some(m) if m.contains(why) && !m.contains("no calibration") => Ok(()),
+        m => Err(format!("{m:?}")),
+    }
+}
+
+/// A look at an `.insv` of a camera the table refuses to stitch counts
+/// the tiles its lenses draw, two a time, as one with no calibration
+/// does: a sheet of 13 times, or 13 spread by `count`, is refused as 26
+/// tiles in the table's words for why (`Known::refusal`), never "with no
+/// calibration", since its calibration reads (the M3.6 review's R15; M3
+/// plan amendment 10's "Handed on"). Control: the file with no
+/// calibration, whose 13 times are refused as its lenses in its own
+/// words.
+#[test]
+fn a_refused_cameras_lenses_count_as_its_tiles() {
+    let began = Instant::now();
+    let tools = insv().tools();
+    let why = known::lookup(known::REFUSED_FIELD_2, "")
+        .refusal()
+        .expect("the row refuses");
+    let times = |n: usize| -> Vec<&str> { ["0f", "1f"].into_iter().cycle().take(n).collect() };
+    let sheet = |file: &Path, extra: Value| {
+        let mut args = json!({"file": file, "mode": "sheet", "size": 1568});
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        look(&tools, args)
+    };
+    let refused = sheet(refused_file(), json!({"times": times(13)}));
+    let said = refused.as_ref().err().map(|e| e.message.clone());
+    refused_as_refused_lenses(refused, "times", &why).unwrap();
+    refused_as_refused_lenses(sheet(refused_file(), json!({"count": 13})), "count", &why).unwrap();
+    must_fail(
+        "the file with no calibration",
+        refused_as_refused_lenses(
+            sheet(&insv().uncalibrated, json!({"times": times(13)})),
+            "times",
+            &why,
+        ),
+    );
+    eprintln!(
+        "a_refused_cameras_lenses_count_as_its_tiles: {:.3} s; {said:?}",
+        began.elapsed().as_secs_f64()
+    );
+}
+
 #[test]
 fn a_sheet_spreads_its_times_over_the_clip() {
     let dir = TempDir::new("sheet");

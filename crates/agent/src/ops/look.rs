@@ -691,15 +691,22 @@ fn too_many(n: usize, arg: &str) -> ToolError {
     ))
 }
 
-/// More tiles than an image holds because a camera's pair whose
-/// calibration doesn't read is shown as its `lenses`, raw, in the mode
-/// asked for, which the plan counted as a tile a time.
-fn lenses_too_many(n: usize, lenses: usize, arg: &str) -> ToolError {
+/// More tiles than an image holds because a camera's pair that isn't
+/// stitched is shown as its `lenses`, raw, in the mode asked for, which
+/// the plan counted as a tile a time: one whose calibration doesn't
+/// read, or one the table refuses to stitch, `refused` in the table's
+/// words for why (`still::pair_refused`), which never says the file has
+/// no calibration (M3 plan amendment 10's "Handed on").
+fn lenses_too_many(n: usize, lenses: usize, arg: &str, refused: Option<&str>) -> ToolError {
+    let why = match refused {
+        Some(why) => format!("the file isn't stitched ({why}), so it is"),
+        None => "with no calibration the file is".to_owned(),
+    };
     ToolError::new(
         codes::OUT_OF_RANGE,
         format!(
-            "{n} tiles, past the {MAX_TILES} an image holds: with no calibration the file is \
-             shown as its {lenses} lenses, {lenses} tiles a time"
+            "{n} tiles, past the {MAX_TILES} an image holds: {why} shown as its {lenses} lenses, \
+             {lenses} tiles a time"
         ),
     )
     .at(arg)
@@ -1219,14 +1226,20 @@ pub fn run(req: Request, cx: &Ctx) -> Result<(Value, Vec<rpc::Image>), ToolError
             _ => vec![probed.stream.clone()],
         };
         // The tiles the mode draws, a time each stream's, counted before
-        // the stills open: a pair with no calibration draws its lenses
+        // the stills open: a pair that isn't stitched, with no
+        // calibration or of a camera the table refuses, draws its lenses
         // for each time, more than the plan counted for its mode.
         let tiles = plan.times.len() * streams.len();
         if tiles > MAX_TILES {
             return Err(if mode == req.mode {
                 too_many(tiles, plan.tiles_arg)
             } else {
-                lenses_too_many(tiles, streams.len(), plan.tiles_arg)
+                lenses_too_many(
+                    tiles,
+                    streams.len(),
+                    plan.tiles_arg,
+                    still::pair_refused(&probed.report),
+                )
             });
         }
         let mut stills = Vec::with_capacity(streams.len());
