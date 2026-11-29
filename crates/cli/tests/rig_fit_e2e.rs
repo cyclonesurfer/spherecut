@@ -3,10 +3,12 @@
 //! one run of `spherecut_cli::fit::run`.
 //!
 //! Budget (M3 plan 4.1 rule 5): 45 s, from 34.6 s measured in the dev
-//! profile on a 4-core cloud machine (2026-11-28): 2.3 s to write the
-//! file, 12.8 s for the run and 19.4 s for its control, whose search
-//! goes further before it gives up. The test prints its time against
-//! it. 19.6 has no row for it.
+//! profile on a 4-core cloud machine (2026-11-28), when the control was
+//! the same file run without its planted geometry. With the control a
+//! second file of its own (2026-11-29) the test took 26.8 s: 2.1 s and
+//! 2.0 s to write the two files, 12.1 s for the run and 10.6 s for the
+//! control's. The test prints its time against it. 19.6 has no row for
+//! it.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -193,6 +195,34 @@ fn names(ran: &Ran, planted: &Geometry) -> Result<(), String> {
     Ok(())
 }
 
+/// The file `rig_fit_reports_a_planted_insv` fits, of the X5-like
+/// camera under `planted`, written as `name` in `dir` with the noise of
+/// `seed`.
+fn planted_file(dir: &Path, name: &str, planted: Planted, seed: u64) -> PathBuf {
+    let cal = x5_like_v6();
+    let (frames, rate) = (FRAMES + 1, FrameRate::FPS_29_97);
+    let mut rig = compose(&cal, &planted, 0, [SIDE; 2]);
+    rig.scene_radius_m = Some(1.5);
+    let spec = InsvSpec {
+        name: name.into(),
+        rig,
+        frames,
+        quality: Quality::CameraLike { crf: 23 },
+        records: Records::x5_like(&[cal], &planted, frames, rate),
+        calib: planted,
+        keyint: Some(2),
+        noise: Some(seed),
+        ..InsvSpec::small()
+    };
+    std::fs::create_dir_all(dir).unwrap();
+    write_insv(&spec, dir).unwrap().master
+}
+
+/// The noise seed of the control's file: [`SEED`] and its lenses' and
+/// LRV's seeds (the seed, + 2 and + 4) apart from the first file's, which
+/// a seed one off would share where synth's noise sets the low bit.
+const CONTROL_SEED: u64 = SEED + 8;
+
 /// A file of a planted geometry, given to `rig-fit` with the planted
 /// one among its candidates, comes back with that geometry's class
 /// first and an entry that names it.
@@ -200,40 +230,32 @@ fn names(ran: &Ran, planted: &Geometry) -> Result<(), String> {
 /// The file is `InsvSpec::small()`'s at rung 1's size, 2 × 768², of
 /// the X5-like camera as a V6 calibration under [`planted`], 1.5 m from
 /// everything: 11 frames at rest with camera-like noise at CRF 23, an
-/// IDR every 2 frames. The table's row for its model is the run's base, and the
-/// planted geometry differs from it in its binding and its reading. The
-/// run is `rig-fit`'s own on Tier 1's strips ([`fit::run_on`]): it
-/// decodes the file, fits 10 frames as a wall's, with the level from the horizon rule and the
-/// quarter turn from the up-and-down rule, applies 8.6's rules and
-/// writes its report. Its candidates are four: the planted geometry,
-/// the same bound the other way, the base, and the planted with its
-/// roll offset a quarter turn on. The first class holds the planted
+/// IDR every 2 frames. The table's row for its model is the run's base,
+/// and the planted geometry differs from it in its binding, its reading
+/// and so its rotation, which the binding composes. The run is
+/// `rig-fit`'s own on Tier 1's strips ([`fit::run_on`]): it decodes the
+/// file, fits 10 frames as a wall's, with the level from the horizon
+/// rule and the quarter turn from the up-and-down rule, applies 8.6's
+/// rules and writes its report. Its candidates are four, each scored:
+/// the planted geometry's three neighbours, the same bound the other
+/// way, the base and the planted with its roll offset a quarter turn
+/// on, and the planted geometry last. The first class holds the planted
 /// geometry, and the entry takes its binding and its reading, which
 /// stage J ranks among all 21 whatever the candidates read.
 ///
-/// Control: the same run without the planted geometry among its
-/// candidates, none of which then holds its binding with its rotation.
+/// Control: a second file, planted as the first bound the other way
+/// (the first run's own neighbour, `swapped`), given the same four
+/// candidates with the first file's planted geometry first. Its run
+/// must name its own planted geometry, and the check that the first
+/// run passed, naming the first file's, must fail on it: the fit ranks
+/// the files' pictures, not the order of its candidates.
 #[test]
 fn rig_fit_reports_a_planted_insv() {
     let _time = timed("rig_fit_reports_a_planted_insv");
     let dir = tmp();
     let (cal, planted) = (x5_like_v6(), planted());
     let began = Instant::now();
-    let (frames, rate) = (FRAMES + 1, FrameRate::FPS_29_97);
-    let mut rig = compose(&cal, &planted, 0, [SIDE; 2]);
-    rig.scene_radius_m = Some(1.5);
-    let spec = InsvSpec {
-        name: "VID_20250101_120000_00_036.insv".into(),
-        rig,
-        frames,
-        quality: Quality::CameraLike { crf: 23 },
-        records: Records::x5_like(&[cal], &planted, frames, rate),
-        calib: planted,
-        keyint: Some(2),
-        noise: Some(SEED),
-        ..InsvSpec::small()
-    };
-    let insv = write_insv(&spec, &dir).unwrap().master;
+    let insv = planted_file(&dir, "VID_20250101_120000_00_036.insv", planted, SEED);
     let write_s = began.elapsed().as_secs_f64();
 
     let base = fit::input(&insv, Vec::new(), None).unwrap().base;
@@ -259,23 +281,57 @@ fn rig_fit_reports_a_planted_insv() {
         }),
         ..truth.clone()
     };
-    let others = [swapped, base.clone(), rolled];
-    let mut given = vec![truth.clone()];
-    given.extend(others.iter().cloned());
+    let given = vec![swapped.clone(), base.clone(), rolled.clone(), truth.clone()];
 
     let with = run(&insv, &dir, "with", &given);
     eprintln!("{}", with.printed);
+    scored_all(&with, given.len()).unwrap();
     names(&with, &truth).unwrap();
 
-    // Control: the planted geometry left out.
-    let without = run(&insv, &dir, "without", &others);
+    // Control: the file planted as `swapped`, with the first file's
+    // planted geometry first among the same four.
+    let control_began = Instant::now();
+    let reversed = Planted {
+        binding: TruthBinding::Reversed,
+        ..planted
+    };
+    assert_eq!(
+        boundary::geometry(&reversed, cal.generation()),
+        swapped,
+        "the control's file is planted as the first's neighbour"
+    );
+    let other = planted_file(
+        &dir.join("control"),
+        "VID_20250101_120000_00_037.insv",
+        reversed,
+        CONTROL_SEED,
+    );
+    let control_write_s = control_began.elapsed().as_secs_f64();
+    let given = vec![truth.clone(), swapped.clone(), base.clone(), rolled];
+    let control = run(&other, &dir, "control", &given);
+    eprintln!("{}", control.printed);
+    scored_all(&control, given.len()).unwrap();
+    names(&control, &swapped).unwrap();
     must_fail(
-        "a run without the planted geometry among its candidates, naming it",
-        names(&without, &truth),
+        "the file planted as the first's neighbour, named as the first file's planted geometry",
+        names(&control, &truth),
     );
     eprintln!(
-        "the file written in {write_s:.2} s; the run with the planted geometry {:.2} s (the fit \
-         {:.2} s), the run without {:.2} s (the fit {:.2} s)",
-        with.seconds, with.report.cost.wall_s, without.seconds, without.report.cost.wall_s
+        "the file written in {write_s:.2} s, the control's in {control_write_s:.2} s; the run \
+         {:.2} s (the fit {:.2} s), the control's {:.2} s (the fit {:.2} s)",
+        with.seconds, with.report.cost.wall_s, control.seconds, control.report.cost.wall_s
     );
+}
+
+/// Whether a run's stage G scored each of its `given` candidates, and
+/// those alone.
+fn scored_all(ran: &Ran, given: usize) -> Result<(), String> {
+    let gross = ran.report.gross.as_ref().ok_or("no stage G")?;
+    match (gross.space, gross.dropped, gross.scored) == (given, 0, given) {
+        true => Ok(()),
+        false => Err(format!(
+            "stage G's space {}, {} dropped and {} scored, of {given} given",
+            gross.space, gross.dropped, gross.scored
+        )),
+    }
 }
