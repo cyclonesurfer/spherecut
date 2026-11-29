@@ -4984,6 +4984,18 @@ lavapipe on LLVM 20.1.2 and Mesa 25.2.8), at 0510bea unless named:
   feature, not a tool.
 - FFmpeg: every run above was against the box's 6.1.1; 8.1.3 and 9.0.2
   are compat's.
+- The gates before the merge (2026-11-29, alone on the box):
+  `cargo xtask fit-matrix --dev` whole at 2daa4dc passed in 1258 s (28
+  rows, 9 checks held, 14 controls failed as required); `cargo xtask
+  props` at 2daa4dc passed its 20 targets at 100,000 cases in 2041.6 s;
+  `cargo xtask check` in a fresh target dir stopped at 2daa4dc on
+  playback's `never_blocks` (Known issues: flaky on this box at main
+  too) and passed at 152595d, 1879 tests passed, 0 failed, 70 ignored;
+  `cargo xtask compat` at 152595d passed both builds, FFmpeg 9.0.2
+  (clippy, link) and 8.1.3 (clippy, link and Tier 1, 1879 passed).
+  odin's Tier 2 run (`/mnt/project-files/spherecut/rc-m36-brief.md`, at
+  2daa4dc) waits for Pat's go, and its report merges as a pull request
+  of its own.
 
 ## Agent integration (track A): how it got here
 
