@@ -28,17 +28,18 @@ use spherecut_app::source::{self, STITCH_IT, TREAT_AS_EQUIRECT, table_geometry_e
 use spherecut_app::stitch::{SeamView, StitchField};
 use spherecut_app::viewer::{self, DrawKey, RawShown, ViewerResources};
 use spherecut_app::{AppState, Pane, SpherecutApp, overview};
+use spherecut_boundary::sphere_rig;
 use spherecut_core::blocking::{OnBlock, mark_ui_thread_with, unmark_ui_thread};
 use spherecut_core::project::{
-    DualFisheye, Edit, Gains, INITIAL_VIEW, Media, Project, Source, file,
+    AnyValue, DualFisheye, Edit, Gains, INITIAL_VIEW, Media, Orient, Project, Source, file,
 };
 use spherecut_core::video::VideoPlanes;
 use spherecut_core::{Rational, StopToken, Time};
 use spherecut_export::ExportError;
 use spherecut_media::MediaError;
 use spherecut_media::backend::{
-    AudioDecode, AudioRequest, FfmpegBackend, MediaBackend, NextFrame, VideoDecode, VideoFrame,
-    VideoRequest, VideoStreamInfo,
+    AudioDecode, AudioRequest, FfmpegBackend, MediaBackend, NextFrame, SeekMode, VideoDecode,
+    VideoFrame, VideoRequest, VideoStreamInfo,
 };
 use spherecut_media::doctor::Severity;
 use spherecut_media::probe::{ProbeError, ProbeReport, probe};
@@ -48,14 +49,19 @@ use spherecut_media::project::{
 use spherecut_playback::perf::Stage;
 use spherecut_playback::{LockStatus, PlayState, PlayerEvent};
 use spherecut_render::readback::Texels;
+use spherecut_render::reference::sphere_dir;
 use spherecut_render::still::srgb_oetf;
 use spherecut_render::{
-    DebugMode, Depth, Filter, Image, LensFrame, Pixels, PlaneSource, SlotGeom, SourceFrames,
-    StillOptions, StillRenderer, ViewParams, render_still,
+    AdapterChoice, DebugMode, Depth, Filter, Image, LensFrame, Pixels, PlaneSource, RenderError,
+    SlotGeom, SourceFrames, StillOptions, StillRenderer, ViewParams, compare, render_still,
 };
 use spherecut_sphere::rig::{Binding, Geometry, Rig, Status, Tune};
 use spherecut_synth::insv::InsvFault;
+use spherecut_synth::lens::Planted;
+use spherecut_synth::project::{StitchFixture, stitch_fixture};
+use spherecut_synth::rung;
 use spherecut_testkit::control::must_fail;
+use spherecut_testkit::tier2;
 
 /// The binary's budget, in seconds: with tests/stitch_pane.rs's, M3.10's
 /// share of M3 plan 19.6's "app kittests ≤ 10 s" row, on paper and
@@ -2818,22 +2824,583 @@ fn the_lock_notices_fit_a_960_by_600_window() {
     finish(h);
 }
 
+// Unit (d)'s: rung 5 on 11.5's fixture (M3 plan 4.2's ladder, 11.5,
+// amendment 9), the Auto gains frame by frame, and rung 5's part of
+// rung 7 on the hardware adapter.
+
+/// 11.5's fixture, rung 3's file and its two projects, written once a
+/// binary into a folder of its own off the window's thread, each project
+/// saved beside the file; and the file's lens tracks as its own probe
+/// names them.
+struct Fixture {
+    f: StitchFixture,
+    fixed: PathBuf,
+    auto: PathBuf,
+    tracks: [usize; 2],
+}
+
+fn fixture() -> &'static Fixture {
+    static FIXTURE: OnceLock<Fixture> = OnceLock::new();
+    FIXTURE.get_or_init(|| {
+        elsewhere(|| {
+            let began = Instant::now();
+            let dir = common::tmp().join("stitch-fixture");
+            std::fs::create_dir_all(&dir).unwrap();
+            let f = stitch_fixture(&dir).unwrap();
+            let (fixed, auto) = (dir.join("fixed.spherecut"), dir.join("auto.spherecut"));
+            file::save(&f.fixed, &fixed).unwrap();
+            file::save(&f.auto, &auto).unwrap();
+            let report = probe(&f.files.master).unwrap();
+            let tracks = report.camera_file.lenses.expect("the file's lenses").tracks;
+            eprintln!(
+                "wrote the stitch fixture in {:.3} s",
+                began.elapsed().as_secs_f64()
+            );
+            Fixture {
+                f,
+                fixed,
+                auto,
+                tracks,
+            }
+        })
+    })
+}
+
+/// The test's own rig of the fixture under `tune` (11.5: "The test
+/// builds the reference's Rig from these numbers through Rig::build,
+/// never from the project"): synth's calibration and planted conventions
+/// through the boundary, as synth's tests/project.rs builds its own.
+fn truth_rig(f: &StitchFixture, planted: &Planted, tune: &Tune) -> Rig {
+    sphere_rig(&rung::camera().cal, planted, tune, f.front_track, f.sides).unwrap()
+}
+
+/// The first orientation key's view turned `deg` in yaw, one undo step
+/// through `AppState::edit`, as the Inspector's view fields edit it, and
+/// waited on: the window's own path for a view.
+fn turn(h: &mut H, deg: f64) {
+    let (key, o) = {
+        let doc = h.state().state.reframe.doc.as_ref().unwrap();
+        let first = doc.clip().view.orientation.keys.first().expect("a key");
+        let Orient::View(o) = first.value else {
+            panic!("the first key is an aim");
+        };
+        (first.id, o)
+    };
+    let turned = spherecut_app::doc::with_angle(o, 0, o.ypr().yaw.to_degrees() + deg).unwrap();
+    let edit = Edit::SetKey {
+        key,
+        at: None,
+        value: Some(AnyValue::Orientation(Orient::View(turned))),
+        ease: None,
+        spin: None,
+    };
+    let before = done(&h.state().state);
+    assert!(h.state_mut().state.edit("The test's turn", &[edit]));
+    until(h, "the view turned", |s| done(s) == before + 1);
+}
+
+/// A picture of 8-bit RGB, row by row: the viewer's rect of the window,
+/// or a still.
+#[derive(Clone, PartialEq)]
+struct Pic {
+    size: (u32, u32),
+    rgb: Vec<u8>,
+}
+
+impl std::fmt::Debug for Pic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "a {}x{} picture", self.size.0, self.size.1)
+    }
+}
+
+impl Pic {
+    fn of_still(still: &Image) -> Pic {
+        let Pixels::Rgb8(v) = &still.pixels else {
+            panic!("an 8-bit still")
+        };
+        Pic {
+            size: (still.width, still.height),
+            rgb: v.clone(),
+        }
+    }
+
+    fn view(&self) -> compare::View<'_, u8> {
+        compare::View::new(self.size.0 as usize, self.size.1 as usize, 3, &self.rgb)
+    }
+
+    /// Kept for Pat as a PNG at `name` under the binary's directory.
+    fn keep(&self, name: &str) {
+        let to = common::tmp().join("stills");
+        std::fs::create_dir_all(&to).unwrap();
+        image::RgbImage::from_raw(self.size.0, self.size.1, self.rgb.clone())
+            .unwrap()
+            .save(to.join(name))
+            .unwrap();
+        eprintln!("kept {}", to.join(name).display());
+    }
+}
+
+/// The window rendered and its viewer's rect cut out, as `prepare` rounds
+/// it (tests/viewer.rs's cut).
+fn viewer_pic(h: &mut H) -> Pic {
+    let image = h.render().unwrap();
+    let vp = viewport(h, image.width(), image.height());
+    let (x0, y0) = (vp.left_px as u32, vp.top_px as u32);
+    let size = (vp.width_px as u32, vp.height_px as u32);
+    let mut rgb = Vec::with_capacity((size.0 * size.1 * 3) as usize);
+    for y in 0..size.1 {
+        for x in 0..size.0 {
+            rgb.extend(px(&image, x0 + x, y0 + y));
+        }
+    }
+    Pic { size, rgb }
+}
+
+/// How a picture misses another, channel by channel in 8-bit steps.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Misses {
+    /// Pixels with any channel off at all.
+    differ: usize,
+    /// Pixels with a channel more than 1 LSB off.
+    past_1: usize,
+    /// The largest miss, in LSB, and the first pixel that has it.
+    largest: u8,
+    at: (u32, u32),
+}
+
+fn misses(got: &Pic, want: &Pic) -> Misses {
+    assert_eq!(got.size, want.size, "{got:?} against {want:?}");
+    let mut m = Misses {
+        differ: 0,
+        past_1: 0,
+        largest: 0,
+        at: (0, 0),
+    };
+    for (i, (a, b)) in got.rgb.chunks(3).zip(want.rgb.chunks(3)).enumerate() {
+        let d = (0..3).map(|c| a[c].abs_diff(b[c])).max().unwrap();
+        m.differ += usize::from(d > 0);
+        m.past_1 += usize::from(d > 1);
+        if d > m.largest {
+            m.largest = d;
+            m.at = (i as u32 % got.size.0, i as u32 / got.size.0);
+        }
+    }
+    m
+}
+
+/// Rung 5's bar: every channel of every pixel within 1 LSB.
+fn rung5_bar(m: &Misses) -> Result<(), String> {
+    if m.past_1 == 0 {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} pixels more than 1 LSB off, the largest {} LSB at {:?}",
+            m.past_1, m.largest, m.at
+        ))
+    }
+}
+
+/// What rung 5 holds of the window: its last painted key, the viewer's
+/// rect as drawn, and the still renderer's picture of what the key shows.
+struct Rung5 {
+    key: DrawKey,
+    shown: Pic,
+    want: Pic,
+}
+
+impl Rung5 {
+    fn misses(&self) -> Misses {
+        misses(&self.shown, &self.want)
+    }
+}
+
+/// The still renderer's picture on `gpu` of the fixture's file at `key`:
+/// the test's own from end to end (M3 plan 4.1 rule 2, 11.5). The two
+/// lenses' frames at the key's pts decoded by the test in software from
+/// the file, by track; `gains` at the key's clip time by `Gains::at`, by
+/// calibration block; `rig`; and `render_blurred` of the pair through the
+/// key's own view and filter at `size`, in `debug` at Depth::Eight,
+/// "what the viewer shows". Nothing of it is read from the project, from
+/// `Doc::rig` or from the app.
+fn rung5_still(
+    gpu: &spherecut_render::Gpu,
+    fx: &Fixture,
+    key: &DrawKey,
+    size: (u32, u32),
+    rig: &Rig,
+    gains: &Gains,
+    debug: DebugMode,
+) -> Pic {
+    let path = fx.f.files.master.as_path();
+    let tracks = fx.tracks;
+    let pts = pts_of(key);
+    let frames = elsewhere(|| {
+        [0, 1].map(|k| {
+            let request = VideoRequest {
+                stream: Some(tracks[k]),
+                ..VideoRequest::default()
+            };
+            let mut d = FfmpegBackend::new().open_video(path, &request).unwrap();
+            let stop = StopToken::never();
+            loop {
+                match d.next_frame(&stop).unwrap() {
+                    NextFrame::Frame(f) if f.pts == pts[k] => return f,
+                    NextFrame::Frame(_) => {}
+                    _ => panic!("track {k} ended before pts {}", pts[k]),
+                }
+            }
+        })
+    });
+    let opts = StillOptions {
+        filter: key.filter,
+        debug,
+        depth: Depth::Eight,
+        ..StillOptions::default()
+    };
+    let still = stitched(
+        gpu,
+        [&frames[0], &frames[1]],
+        rig,
+        gains.at(key.frames[0].time),
+        &key.view,
+        size,
+        opts,
+    );
+    Pic::of_still(&still)
+}
+
+/// Rung 5's comparison, on `gpu`, the Gpu the window `h` is made on: the
+/// window rendered, its viewer's rect cut out, and [`rung5_still`] of its
+/// last painted key at the rect's size in pixels.
+fn rung5(
+    gpu: &spherecut_render::Gpu,
+    h: &mut H,
+    rs: &egui_wgpu::RenderState,
+    fx: &Fixture,
+    rig: &Rig,
+    gains: &Gains,
+    debug: DebugMode,
+) -> Rung5 {
+    let key = common::last_drawn(rs).expect("a painted key");
+    let shown = viewer_pic(h);
+    let want = rung5_still(gpu, fx, &key, shown.size, rig, gains, debug);
+    Rung5 { key, shown, want }
+}
+
+/// The pixels of a picture through `view` at `size` where both lenses
+/// weigh, by `Rig::weights` on `rig` at LOD 0, where the margin is least,
+/// each pixel's direction through its centre.
+fn blended(rig: &Rig, view: &ViewParams, size: (u32, u32)) -> usize {
+    let mut n = 0;
+    for y in 0..size.1 {
+        for x in 0..size.0 {
+            let d = sphere_dir(view, size, f64::from(x) + 0.5, f64::from(y) + 0.5);
+            let w = rig.weights(d, [0.0; 2]);
+            n += usize::from(w[0] > 0.0 && w[1] > 0.0);
+        }
+    }
+    n
+}
+
+/// D32's other-driver rule, as amended (DECISIONS.md, D32): PSNR at
+/// least 48 dB, SSIM at least 0.995, at most 4 pixels with a channel
+/// more than 4 LSB off and none more than 8 LSB off.
+#[derive(Debug, Clone, Copy)]
+struct OtherDriver {
+    psnr: f64,
+    ssim: f64,
+    past_4: usize,
+    largest_lsb: f64,
+}
+
+impl std::fmt::Display for OtherDriver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "PSNR {:.2} dB, SSIM {:.5}, {} pixels more than 4 LSB off, the largest {:.0} LSB",
+            self.psnr, self.ssim, self.past_4, self.largest_lsb
+        )
+    }
+}
+
+/// `got` against `want` by [`OtherDriver`]'s rule, through
+/// spherecut_render::compare's psnr, ssim and diff_stats: its numbers,
+/// with the rule's verdict.
+fn by_the_other_driver_rule(got: &Pic, want: &Pic) -> (OtherDriver, Result<(), String>) {
+    let psnr = compare::psnr(got.view(), want.view()).unwrap();
+    let ssim = compare::ssim(got.view(), want.view()).unwrap();
+    let past = compare::diff_stats(got.view(), want.view(), 4.0 / 255.0).unwrap();
+    let d = OtherDriver {
+        psnr,
+        ssim,
+        past_4: past.count_over,
+        largest_lsb: past.max * 255.0,
+    };
+    let fails: Vec<String> = [
+        (psnr < 48.0).then(|| format!("PSNR {psnr:.2} dB under 48")),
+        (ssim < 0.995).then(|| format!("SSIM {ssim:.5} under 0.995")),
+        (d.past_4 > 4).then(|| format!("{} pixels more than 4 LSB off", d.past_4)),
+        (d.largest_lsb > 8.0 + 1e-9)
+            .then(|| format!("{:.0} LSB off at {:?}", d.largest_lsb, past.worst)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let verdict = if fails.is_empty() {
+        Ok(())
+    } else {
+        Err(fails.join("; "))
+    };
+    (d, verdict)
+}
+
+/// Step until a key with a rig newer than `rev` is painted and the
+/// picture has settled.
+fn until_newer_rig(h: &mut H, rs: &egui_wgpu::RenderState, rev: u64) {
+    common::step_until(h, WAIT, "a key of a newer rig painted", |_| {
+        common::last_drawn(rs).is_some_and(|k| k.rig_rev > rev)
+    });
+    common::until_shown(h, rs);
+}
+
+/// Rung 5 (M3 plan 4.2's ladder; 11.5; amendment 9; 13.5): the viewer
+/// matches the still renderer on 11.5's fixture. One window on the
+/// fixture's fixed project, saved beside its file and opened (never the
+/// bare file, which opens under the table's row), stitched and paused on
+/// the frame it opens on, the first (pts 0, clip time 0), with the first
+/// key's view turned 90° in yaw so that it looks onto the seam: with the
+/// front lens at the centre of the default view the seam lies 90° to
+/// either side, and a view of one lens alone would pass with any tune of
+/// the other. Every channel of every pixel of the viewer's rect is
+/// within 1 LSB of the test's own reference ([`rung5_still`]: its own
+/// decode, `f.fixed_gains` by `Gains::at`, the rig of synth's truth
+/// through `sphere_rig` under `f.tune`), and the rect has pixels where
+/// both lenses weigh. The window's picture passes D32's other-driver
+/// rule against the reference too (item 10's Tier 1 control).
+///
+/// Control, the plan's ("its Tune::default() control"): the same window
+/// with `controls.default_tune` set, which has `Doc::sync_rig` build the
+/// rig with `Tune::default()` and drops nothing else, painted under a
+/// newer rig, misses by more than 1 LSB, and fails the other-driver rule;
+/// the switch set back, the first picture returns byte for byte.
 #[test]
-#[ignore = "M3.10 unit (d)"]
 fn the_viewer_matches_the_still_renderer_on_the_stitch_fixture() {
     let _t = timed("the_viewer_matches_the_still_renderer_on_the_stitch_fixture");
-    todo!()
+    let fx = fixture();
+    let f = &fx.f;
+    let rig = truth_rig(f, &f.spec.calib, &f.tune);
+    let gpu = common::gpu();
+    let (rs, mut h) = window(&gpu, &fx.fixed);
+    common::until_stitched(&mut h);
+    turn(&mut h, 90.0);
+    common::until_shown(&mut h, &rs);
+    let s = &h.state().state;
+    assert_eq!(s.snapshot.state, PlayState::Paused);
+    let r = rung5(&gpu, &mut h, &rs, fx, &rig, &f.fixed_gains, DebugMode::Off);
+    one_clip_time(&r.key).unwrap();
+    drawn_in(&r.key, DebugMode::Off).unwrap();
+    assert_eq!(r.key.frames[0].time, Time::ZERO, "the first frame");
+    let both = blended(&rig, &r.key.view, r.shown.size);
+    let m = r.misses();
+    eprintln!(
+        "rung 5 at {:?}, the view turned 90° in yaw: {both} pixels blend; {} differ at all, \
+         {} past 1 LSB, the largest {} LSB at {:?}",
+        r.shown.size, m.differ, m.past_1, m.largest, m.at
+    );
+    assert!(both > 0, "no pixel blends");
+    rung5_bar(&m).unwrap();
+    let (d, verdict) = by_the_other_driver_rule(&r.shown, &r.want);
+    eprintln!("the tuned picture by the other-driver rule: {d}");
+    verdict.unwrap();
+    r.shown.keep("rung5.png");
+
+    // The control: the rig built with Tune::default().
+    let rev = r.key.rig_rev;
+    h.state_mut().state.controls.default_tune = true;
+    until_newer_rig(&mut h, &rs, rev);
+    let c = rung5(&gpu, &mut h, &rs, fx, &rig, &f.fixed_gains, DebugMode::Off);
+    assert_eq!((c.key.view, c.key.frames), (r.key.view, r.key.frames));
+    let cm = c.misses();
+    eprintln!(
+        "the Tune::default() control: {} differ at all, {} past 1 LSB, the largest {} LSB at {:?}",
+        cm.differ, cm.past_1, cm.largest, cm.at
+    );
+    must_fail(
+        "the viewer's rig built with Tune::default()",
+        rung5_bar(&cm),
+    );
+    let (d, verdict) = by_the_other_driver_rule(&c.shown, &r.want);
+    eprintln!("the Tune::default() picture by the other-driver rule: {d}");
+    must_fail(
+        "the Tune::default() picture by the other-driver rule",
+        verdict,
+    );
+    c.shown.keep("rung5-default-tune.png");
+
+    // The switch set back: the first picture again.
+    h.state_mut().state.controls.default_tune = false;
+    until_newer_rig(&mut h, &rs, c.key.rig_rev);
+    assert_eq!(viewer_pic(&mut h), r.shown, "the first picture back");
+    finish(h);
 }
 
+/// The viewer follows the Auto gains frame by frame (11.5's twin: a
+/// point a frame, the log ratio ramping from 0 on the first frame to 0.2
+/// on the last): one window on the fixture's Auto project, saved and
+/// opened as rung 5's is, its view turned 90° onto the seam, paused on
+/// the first frame and then on the last, landed on by a seek to its time
+/// (frame 7 at the file's rate): each time the viewer's rect is within
+/// 1 LSB of rung 5's reference with `f.auto_gains` taken at that frame's
+/// time, and the two pictures differ. Control: the first frame's gains
+/// given to the last frame's reference must miss; a viewer that packed
+/// the gains once at the open would pass without it.
 #[test]
-#[ignore = "M3.10 unit (d)"]
 fn the_viewer_follows_the_auto_gains_frame_by_frame() {
     let _t = timed("the_viewer_follows_the_auto_gains_frame_by_frame");
-    todo!()
+    let fx = fixture();
+    let f = &fx.f;
+    let rig = truth_rig(f, &f.spec.calib, &f.tune);
+    let gpu = common::gpu();
+    let (rs, mut h) = window(&gpu, &fx.auto);
+    common::until_stitched(&mut h);
+    turn(&mut h, 90.0);
+    common::until_shown(&mut h, &rs);
+    let first = rung5(&gpu, &mut h, &rs, fx, &rig, &f.auto_gains, DebugMode::Off);
+    assert_eq!(first.key.frames[0].time, Time::ZERO);
+    let m = first.misses();
+    eprintln!(
+        "the first frame: {} pixels blend; {} past 1 LSB, the largest {} LSB",
+        blended(&rig, &first.key.view, first.shown.size),
+        m.past_1,
+        m.largest
+    );
+    rung5_bar(&m).unwrap();
+
+    let last_frame = u64::from(f.spec.frames) - 1;
+    let at = h
+        .state()
+        .state
+        .reframe
+        .doc
+        .as_ref()
+        .unwrap()
+        .rate()
+        .frame_to_time(last_frame as i64)
+        .unwrap();
+    h.state_mut().state.seek(at, SeekMode::Exact);
+    common::step_until(&mut h, WAIT, "the last frame painted", |_| {
+        common::last_drawn(&rs).is_some_and(|k| k.frames[0].time == at)
+    });
+    common::until_shown(&mut h, &rs);
+    let last = rung5(&gpu, &mut h, &rs, fx, &rig, &f.auto_gains, DebugMode::Off);
+    one_clip_time(&last.key).unwrap();
+    let m = last.misses();
+    eprintln!(
+        "the last frame, at {at:?}: gains {:?} against the first's {:?}; {} past 1 LSB, the \
+         largest {} LSB",
+        f.auto_gains.at(at),
+        f.auto_gains.at(Time::ZERO),
+        m.past_1,
+        m.largest
+    );
+    rung5_bar(&m).unwrap();
+    assert_ne!(last.shown, first.shown, "the two frames' pictures");
+    // The control: the first frame's gains on the last frame.
+    let held = Gains::Fixed {
+        rgb: f.auto_gains.at(Time::ZERO),
+    };
+    let stale = rung5_still(
+        &gpu,
+        fx,
+        &last.key,
+        last.shown.size,
+        &rig,
+        &held,
+        DebugMode::Off,
+    );
+    let cm = misses(&last.shown, &stale);
+    eprintln!(
+        "the first frame's gains on the last frame: {} past 1 LSB, the largest {} LSB at {:?}",
+        cm.past_1, cm.largest, cm.at
+    );
+    must_fail("the first frame's gains on the last frame", rung5_bar(&cm));
+    finish(h);
 }
 
+/// The GPU the test renders on: `SPHERECUT_ADAPTER`'s, else the best
+/// there is (export's tests/tier2_export.rs's hardware_gpu): a skip with
+/// its reason on a CPU adapter or none, a panic when a device that is
+/// there won't open. common::gpu() is always lavapipe.
+fn hardware_gpu() -> spherecut_render::Gpu {
+    let choice = AdapterChoice::from_env().unwrap_or(AdapterChoice::Auto);
+    match spherecut_render::Gpu::headless(&choice) {
+        Ok(gpu) if gpu.caps.is_cpu => {
+            tier2::skip(format!("{choice} is a CPU adapter, {}", gpu.caps.info.name))
+        }
+        Ok(gpu) => gpu,
+        Err(e @ (RenderError::NoAdapter { .. } | RenderError::AdapterNotFound { .. })) => {
+            tier2::skip(format!("no GPU ({choice}): {e}"))
+        }
+        Err(e) => panic!("{choice} won't open a device: {e}"),
+    }
+}
+
+/// Rung 7's rung 5 (M3 plan 4.2's ladder: "rungs 2, 4 and 5 on RADV,
+/// VA-API and zero copy", held by D32's other-driver rule), Tier 2h. Rung
+/// 5's window on the hardware adapter ([`hardware_gpu`]), the decode
+/// still in software, compared by rung 5's own function: the window's
+/// picture against the still renderer's on the same adapter within 1
+/// LSB, and against the still renderer's picture of the same frame and
+/// view drawn on lavapipe by D32's other-driver rule
+/// ([`by_the_other_driver_rule`]), both sets of numbers printed. Control:
+/// `controls.default_tune`'s picture fails both. VA-API and zero copy
+/// are held for the slots by zero_copy_pair_matches_copy and for the app
+/// by gui_smoke's stitched run.
 #[test]
-#[ignore = "tier2: rung 5 on the hardware adapter; M3.10 unit (d)"]
+#[ignore = "tier2: rung 5 on the hardware adapter"]
 fn rung5_on_the_hardware_adapter() {
-    todo!()
+    tier2::require_hw_run();
+    let gpu = hardware_gpu();
+    let _t = timed("rung5_on_the_hardware_adapter");
+    eprintln!("on {}", gpu.caps.info.name);
+    let fx = fixture();
+    let f = &fx.f;
+    let rig = truth_rig(f, &f.spec.calib, &f.tune);
+    let lavapipe = common::gpu();
+    let (rs, mut h) = window(&gpu, &fx.fixed);
+    common::until_stitched(&mut h);
+    turn(&mut h, 90.0);
+    common::until_shown(&mut h, &rs);
+    let held = |h: &mut H, what: &str| {
+        let r = rung5(&gpu, h, &rs, fx, &rig, &f.fixed_gains, DebugMode::Off);
+        let on_lavapipe = rung5_still(
+            &lavapipe,
+            fx,
+            &r.key,
+            r.shown.size,
+            &rig,
+            &f.fixed_gains,
+            DebugMode::Off,
+        );
+        let m = r.misses();
+        let (d, verdict) = by_the_other_driver_rule(&r.shown, &on_lavapipe);
+        eprintln!(
+            "{what}: against this adapter's still {} past 1 LSB, the largest {} LSB at {:?}; \
+             against lavapipe's {d}",
+            m.past_1, m.largest, m.at
+        );
+        (r.key.rig_rev, rung5_bar(&m), verdict)
+    };
+    let (rev, bar, rule) = held(&mut h, "the fixture's tune");
+    bar.unwrap();
+    rule.unwrap();
+    h.state_mut().state.controls.default_tune = true;
+    until_newer_rig(&mut h, &rs, rev);
+    let (_, bar, rule) = held(&mut h, "Tune::default()");
+    must_fail("Tune::default() against this adapter's still", bar);
+    must_fail(
+        "Tune::default() against lavapipe's by the other-driver rule",
+        rule,
+    );
+    finish(h);
 }
