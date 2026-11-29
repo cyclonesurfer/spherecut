@@ -1780,9 +1780,12 @@ impl Run<'_> {
             .collect();
 
         // Stage J: the centres held, the rotation free, from the
-        // rotation and the scale stage F found.
+        // rotation and the scale stage F found, and at the height it
+        // found for the best group, which is the leader's only where the
+        // best group leads.
         let free_j: Vec<usize> = [RX, RY, RZ].into_iter().chain(scale).collect();
         let mut from = zero;
+        from[INV_H] = fine.at[INV_H];
         for &id in &free_j {
             from[id] = fine.at[id];
         }
@@ -1916,6 +1919,7 @@ impl Run<'_> {
         // turn isn't one of, so it starts from its own prediction.
         let rep = &group.members[0];
         let mut ended = zero;
+        ended[INV_H] = judged.at[INV_H];
         for &id in &free_j {
             ended[id] = judged.at[id];
         }

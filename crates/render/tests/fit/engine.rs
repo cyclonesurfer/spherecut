@@ -1327,6 +1327,69 @@ fn the_best_group_is_fitted_from_its_own_rig_whoever_leads() {
     );
 }
 
+/// Stage J judges the best group at the height stage F found for it,
+/// not at the leader's: on a tripod over the ground with no height
+/// given, the planted geometry behind a leader of the other binding,
+/// with no change of leader (`Knobs::releads` at 0), and the truth the
+/// planted rig with lens 1 turned 0.1°, 0.05° and 0.02° about its axes,
+/// stage J names no class, since no candidate predicts that turn
+/// within 0.05°, and the best group's residual is that of the fit led
+/// by the best group itself, within 0.05 px.
+///
+/// Control: the truth at the planted prediction, which stage J names.
+#[test]
+fn stage_j_judges_at_the_best_groups_own_height() {
+    let _time = timed("stage_j_judges_at_the_best_groups_own_height");
+    const TURN_DEG: DVec3 = DVec3::new(0.1, 0.05, 0.02);
+    let planted = own();
+    let swapped = Geometry {
+        binding: Binding::Reversed,
+        ..planted.clone()
+    };
+    let behind = input(planted.clone(), vec![swapped, planted.clone()]);
+    let opts = options(Kind::Open);
+    assert!(opts.ground && opts.tripod_height_m.is_none());
+    let fitted = |turn_deg: DVec3, releads: usize| {
+        let truth = off_calibration(&rig_of(&planted), turn_deg, 1.0, DVec2::ZERO);
+        let clip = Clip {
+            q_of: Box::new(|d| d.normalize().dot(DVec3::NEG_Y).max(0.0) / 1.5),
+            ..Clip::of(truth, 5)
+        };
+        let knobs = Knobs { releads, ..quick() };
+        fit::fit_on(&behind, &clip, &opts, &knobs).unwrap()
+    };
+    let in_no_class = |report: &FitReport| report.judge.as_ref().unwrap().class.is_none();
+    let judged_px = |report: &FitReport| asked(report, QuestionId::Q2b).best_px;
+
+    let stayed = fitted(TURN_DEG, 0);
+    assert_eq!(stayed.classes[0].members[0], planted);
+    let led = fitted(TURN_DEG, 1);
+    assert!(stayed.cost.unwraps < led.cost.unwraps);
+    let (px, own_px) = (judged_px(&stayed), judged_px(&led));
+    assert!(
+        in_no_class(&stayed),
+        "a class named, the best group's residual {px:.4} px against {own_px:.4} px led by \
+         itself: {:?}",
+        stayed.judge
+    );
+    let held = at_most((px - own_px).abs(), 0.05);
+    assert!(held.passes() == Some(true), "{held}");
+
+    // Control: the truth at the prediction.
+    let predicted = fitted(DVec3::ZERO, 0);
+    must_fail(
+        "the planted prediction in no class",
+        in_no_class(&predicted),
+    );
+    eprintln!(
+        "stage J at the best group's own height: behind the other binding with no change of \
+         leader the best group leaves {px:.4} px, {own_px:.4} px when it leads, at a height of \
+         {:.4} m; the fit {:.0} ms",
+        param(&stayed, ParamId::Height).value,
+        stayed.cost.wall_s * 1e3
+    );
+}
+
 /// Bins at an alias past the search, and bins of another scene (valid,
 /// with information, at an NCC near 0), don't move the fit: the
 /// prediction's own validity, the NCC gate and the Huber loss hold them
