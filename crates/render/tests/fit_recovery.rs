@@ -53,10 +53,16 @@ impl Drop for Timed {
     }
 }
 
-/// The seeds of the two planted geometries, and of their files' noise.
+/// The seeds of the two planted geometries, and of their files' noise:
+/// the open clip's [`NOISE`], and the near clip's [`NOISE_STEP`] on. A
+/// file's lenses take its seed and the seed + 2, and its LRV the seed +
+/// 4 (synth's `InsvSpec::noise`), and seeds that differ in their lowest
+/// bit alone give the same noise (`add_noise` sets it), so the near
+/// clip's seed one on shared the open clip's noise.
 const OPEN_SEED: u64 = 1;
 const NEAR_SEED: u64 = 2;
 const NOISE: u64 = 40;
+const NOISE_STEP: u64 = 8;
 
 /// How far the yaw case moves lens 1's stored yaw, in degrees. 8.5 asks
 /// for a truth no candidate predicts within 0.3°. Half a degree either
@@ -115,6 +121,21 @@ fn says(entry: &Entry, id: QuestionId, outcome: Outcome) -> Result<(), String> {
         Some(fired) => Err(format!("{id:?} is {:?}: {}", fired.outcome, fired.text)),
         None => Err(format!("{id:?} didn't speak")),
     }
+}
+
+/// The yawed case's entry: the rotation fitted (`Extrinsics::Fitted`),
+/// the entry `Status::Fitted`, and Q6 redirected to it.
+fn fitted_rotation(entry: &Entry) -> Result<(), String> {
+    if !matches!(entry.geometry.extrinsics, Extrinsics::Fitted { .. }) {
+        return Err(format!(
+            "the extrinsics are {:?}",
+            entry.geometry.extrinsics
+        ));
+    }
+    if entry.geometry.status != Status::Fitted {
+        return Err(format!("the entry is {:?}", entry.geometry.status));
+    }
+    says(entry, QuestionId::Q6, Outcome::Redirect)
 }
 
 /// Whether two geometries are one candidate: one binding, composition
@@ -248,10 +269,12 @@ fn cost(name: &str, report: &FitReport, wall_s: f64) -> String {
 /// - **Lens 1 yawed 1°:** the open clip under a stored yaw moved by
 ///   [`YAW_DEG`], with no candidate predicting within 0.3° of the truth,
 ///   of those the fit is given or of the whole space:
-///   `Extrinsics::Fitted`, `Status::Fitted`, and the fitted rotation the
-///   truth's, 1° from the planted prediction.
-///   Controls: a settled class there, and every rule made to settle,
-///   under which the entry is still the fitted one.
+///   `Extrinsics::Fitted`, `Status::Fitted` and Q6 redirected to it
+///   ([`fitted_rotation`]), and the fitted rotation the truth's, 1° from
+///   the planted prediction; with every rule made to settle the entry is
+///   still the fitted one. Control: the same check on the open clip's
+///   own fit, under the stored yaw it was drawn under, where Q6 settles
+///   on the planted class.
 ///
 /// Every fit is given the same 30 candidates of its clip.
 ///
@@ -511,14 +534,13 @@ fn fit_recovers_planted_geometry() {
     let (turned, turned_s) = fitted(&yawed, &clip, &given, &opts);
     lines.push(cost("lens 1 yawed", &turned, turned_s));
     let taken = entry(&turned, false);
+    assert_eq!(fitted_rotation(&taken), Ok(()), "{:?}", turned.judge);
     let Extrinsics::Fitted { relative, .. } = taken.geometry.extrinsics else {
         panic!("{:?}: {:?}", taken.geometry.extrinsics, turned.judge);
     };
-    assert_eq!(taken.geometry.status, Status::Fitted);
-    assert_eq!(says(&taken, QuestionId::Q6, Outcome::Redirect), Ok(()));
     must_fail(
-        "a settled class with lens 1 yawed 1°",
-        says(&taken, QuestionId::Q6, Outcome::Settled),
+        "the yawed case's check on the open clip's own fit, its yaw as drawn",
+        fitted_rotation(&entry(&open, false)),
     );
     // The fitted rotation is the truth's, a degree from what the
     // planted convention reads of the moved angles.
@@ -540,8 +562,7 @@ fn fit_recovers_planted_geometry() {
         },
     );
     let forced = entry(&always, false);
-    assert_eq!(forced.geometry.status, Status::Fitted);
-    assert_eq!(says(&forced, QuestionId::Q6, Outcome::Redirect), Ok(()));
+    assert_eq!(fitted_rotation(&forced), Ok(()));
     lines.push(format!(
         "lens 1 yawed {YAW_DEG}°: the nearest of the {} candidates given {nearest_given:.3}° from \
          the truth and the nearest of the space {nearest:.3}°, the fitted rotation \
@@ -554,7 +575,7 @@ fn fit_recovers_planted_geometry() {
 
     // R = 1.5 m, q free in each sector.
     let truth = Truth::of(planted::planted(NEAR_SEED)).near();
-    let clip = Clip::write(&truth, &dir.0, 2, NOISE + 1);
+    let clip = Clip::write(&truth, &dir.0, 2, NOISE + NOISE_STEP);
     let (given, near) = planted::candidates(&truth, NEAR_SEED);
     let Neighbours { tilted, rolled, .. } = &near;
     let want = &given[0];
