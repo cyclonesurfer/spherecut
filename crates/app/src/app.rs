@@ -534,6 +534,8 @@ impl SpherecutApp {
             };
             self.tree.ui(&mut behavior, ui);
         });
+        // The Stitch pane's change under way, its tab behind another.
+        crate::stitch::let_go_unless_drawn(&mut self.state);
         settings::window(&mut self.state, ui.ctx());
         crate::reframe::windows(&mut self.state, ui.ctx());
         crate::export::window(&mut self.state, ui.ctx());

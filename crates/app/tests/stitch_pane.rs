@@ -7,15 +7,16 @@
 
 mod common;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use egui::accesskit::Toggled;
+use egui::epaint::ViewportInPixels;
 use egui::{Key, Rect, Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{By, NodeT, Queryable};
-use spherecut_app::doc::Doc;
+use spherecut_app::doc::{Doc, with_angle};
 use spherecut_app::inspector::{Editing, Field};
 use spherecut_app::notices::NoticeKind;
 use spherecut_app::source::{SWAP_LENSES, table_geometry_edit};
@@ -28,7 +29,7 @@ use spherecut_app::stitch::{
 };
 use spherecut_app::{AppState, SpherecutApp};
 use spherecut_core::blocking::{OnBlock, mark_ui_thread_with, unmark_ui_thread};
-use spherecut_core::project::{DualFisheye, Edit, MediaId, Source, bounds};
+use spherecut_core::project::{AnyValue, DualFisheye, Edit, MediaId, Orient, Source, bounds, file};
 use spherecut_media::backend::FfmpegBackend;
 use spherecut_media::camera::status_word;
 use spherecut_media::project::{superseded_by_table, table_geometry};
@@ -36,6 +37,7 @@ use spherecut_sphere::rig::{
     Binding, CanvasMap, Extrinsics, Generation, Geometry, QuarterTurn, Status, Tune, TurnAxis,
 };
 use spherecut_synth::insv::InsvFault;
+use spherecut_synth::project::{StitchFixture, stitch_fixture};
 use spherecut_testkit::control::must_fail;
 
 /// The binary's budget, in seconds: with tests/stitch.rs's, M3.10's share
@@ -1091,9 +1093,194 @@ fn the_pane_fits_a_960_by_600_window() {
     finish(h);
 }
 
+/// `f` run off the window's thread, as another program would: a save
+/// waits through `may_block`, which panics on the marked thread.
+fn elsewhere<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|s| s.spawn(f).join().unwrap())
+}
+
+/// 11.5's fixture, rung 3's file and its projects, written once a binary
+/// into a folder of its own, with its fixed project saved beside the
+/// file, off the window's thread; the time it took printed.
+fn fixture() -> &'static (StitchFixture, PathBuf) {
+    static FIXTURE: OnceLock<(StitchFixture, PathBuf)> = OnceLock::new();
+    FIXTURE.get_or_init(|| {
+        elsewhere(|| {
+            let began = Instant::now();
+            let dir = common::tmp().join("stitch-fixture");
+            std::fs::create_dir_all(&dir).unwrap();
+            let f = stitch_fixture(&dir).unwrap();
+            let project = dir.join("fixed.spherecut");
+            file::save(&f.fixed, &project).unwrap();
+            eprintln!(
+                "wrote the stitch fixture in {:.3} s",
+                began.elapsed().as_secs_f64()
+            );
+            (f, project)
+        })
+    })
+}
+
+/// The first orientation key's view turned `deg` in yaw, one undo step
+/// through `AppState::edit`, as the Inspector's view fields edit it, and
+/// waited on.
+fn turn(h: &mut H, deg: f64) {
+    let (key, o) = {
+        let first = doc(h).clip().view.orientation.keys.first().expect("a key");
+        let Orient::View(o) = first.value else {
+            panic!("the first key is an aim");
+        };
+        (first.id, o)
+    };
+    let turned = with_angle(o, 0, o.ypr().yaw.to_degrees() + deg).unwrap();
+    let edit = Edit::SetKey {
+        key,
+        at: None,
+        value: Some(AnyValue::Orientation(Orient::View(turned))),
+        ease: None,
+        spin: None,
+    };
+    let before = done(h);
+    assert!(h.state_mut().state.edit("The test's turn", &[edit]));
+    until(h, "the view turned", |h| done(h) == before + 1);
+}
+
+/// The viewer's rect of the window's image, cut out as tests/viewer.rs
+/// cuts it: its size in pixels and its pixels, RGB, row by row.
+#[derive(Clone, PartialEq)]
+struct Picture {
+    size: (u32, u32),
+    rgb: Vec<[u8; 3]>,
+}
+
+impl std::fmt::Debug for Picture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "a {}x{} picture", self.size.0, self.size.1)
+    }
+}
+
+/// The window rendered and its viewer's rect cut out, as `prepare` rounds
+/// it.
+fn picture(h: &mut H) -> Picture {
+    let image = h.render().unwrap();
+    let rect = state(h).viewer_rect.expect("the viewer was laid out");
+    let vp = ViewportInPixels::from_points(
+        &rect,
+        h.ctx.pixels_per_point(),
+        [image.width(), image.height()],
+    );
+    let (x0, y0) = (vp.left_px as u32, vp.top_px as u32);
+    let size = (vp.width_px as u32, vp.height_px as u32);
+    let mut rgb = Vec::with_capacity((size.0 * size.1) as usize);
+    for y in 0..size.1 {
+        for x in 0..size.0 {
+            let p = image.get_pixel(x0 + x, y0 + y).0;
+            rgb.push([p[0], p[1], p[2]]);
+        }
+    }
+    Picture { size, rgb }
+}
+
+/// Whether `now` is `was` byte for byte.
+fn same_picture(now: &Picture, was: &Picture) -> Result<(), String> {
+    if now.size != was.size {
+        return Err(format!("{now:?}, where {was:?}"));
+    }
+    let off = now.rgb.iter().zip(&was.rgb).filter(|(a, b)| a != b).count();
+    if off == 0 {
+        Ok(())
+    } else {
+        Err(format!("{off} pixels differ"))
+    }
+}
+
+/// Whether a change of the pane's that was under way, at `before` steps,
+/// was let go: no change under way or preview left, no step since, and
+/// the rig built from the stored tune.
+fn let_go(h: &H, before: usize) -> Result<(), String> {
+    let s = state(h);
+    if let Some(e) = s.reframe.stitch.editing {
+        return Err(format!("a change under way: {e:?}"));
+    }
+    if let Some(t) = doc(h).tune_preview {
+        return Err(format!("a tune preview left: {t:?}"));
+    }
+    if done(h) != before {
+        return Err(format!("{} steps after {before}", done(h)));
+    }
+    let (rig, _) = doc(h).rig.ok_or("no rig")?;
+    let mut sides = [0; 2];
+    for lens in rig.lenses {
+        sides[lens.track] = lens.side;
+    }
+    if rig != camera(h).rig(sides).unwrap() {
+        return Err("the rig isn't the stored tune's".into());
+    }
+    Ok(())
+}
+
+/// Hold the pane's number `f` under way, by its focus, at `v`, and wait
+/// until its preview is painted.
+fn hold(h: &mut H, rs: &egui_wgpu::RenderState, f: StitchField, v: f64) {
+    let rev = rig_rev(h);
+    h.get_by_role_and_label(Role::SpinButton, f.label()).focus();
+    until(h, &format!("{} focused", f.label()), |h| {
+        h.get_by_role_and_label(Role::SpinButton, f.label())
+            .is_focused()
+    });
+    set(h, f.label(), v);
+    until(h, &format!("{} previewed", f.label()), |h| {
+        doc(h).tune_preview.is_some()
+            && common::last_drawn(rs).is_some_and(|k| k.rig_rev > rev && k.rig_rev == rig_rev(h))
+    });
+}
+
+/// The pane's edits reach the picture (13.5: "a yaw edit changes only its
+/// lens, in one undo step, and bumps rig_rev; Swap lenses and each seam
+/// view"), in one window on 11.5's fixed project with the Stitch tab
+/// forward, paused on the first frame (pts 0, the frame the project opens
+/// on) and the view turned 90° in yaw, onto the seam.
+///
+/// A change of the pane's held under way when another lower tab is
+/// brought forward is let go: no step, no preview, the rig the stored
+/// tune's and the picture the one before byte for byte, and the pane
+/// drawn again records nothing (item 1's fault, for app.rs). Control: the
+/// let-go check while the change is held.
 #[test]
-#[ignore = "M3.10 unit (d)"]
 fn the_panes_edits_reach_the_picture() {
     let _t = timed("the_panes_edits_reach_the_picture");
-    todo!()
+    let (_f, project) = fixture();
+    let gpu = common::gpu();
+    let (rs, mut h) = window(&gpu, Some(project));
+    common::until_stitched(&mut h);
+    tab(&mut h, "Stitch");
+    turn(&mut h, 90.0);
+    common::until_shown(&mut h, &rs);
+    let first = picture(&mut h);
+
+    // A change under way, its tab hidden. A pointer's click on another
+    // tab takes the focus first, which lets go of the change as a step
+    // (a_lens_number_edits_only_its_lens_in_one_undo_step); an assistive
+    // technology's click leaves the focus where it was.
+    let before = done(&h);
+    hold(&mut h, &rs, StitchField::Yaw(1), 1.5);
+    must_fail("the let-go check while held", let_go(&h, before));
+    h.get_by_role_and_label(Role::Button, "Curves")
+        .click_accesskit();
+    until(&mut h, "the Curves tab forward", |h| {
+        h.query_by_role_and_label(Role::Button, "Curves")
+            .is_some_and(|b| b.accesskit_node().toggled() == Some(Toggled::True))
+    });
+    for _ in 0..3 {
+        h.step();
+    }
+    let_go(&h, before).unwrap();
+    common::until_shown(&mut h, &rs);
+    same_picture(&picture(&mut h), &first).unwrap();
+    tab(&mut h, "Stitch");
+    for _ in 0..5 {
+        h.step();
+    }
+    let_go(&h, before).unwrap();
+    finish(h);
 }

@@ -57,6 +57,9 @@ pub struct StitchPane {
     refusal: Option<Refusal>,
     /// The change under way's check on a clone of the project.
     drag: Option<Drag>,
+    /// The pane was drawn this pass: [`let_go_unless_drawn`] reads it
+    /// once the tiles are drawn, and clears it.
+    drawn: bool,
 }
 
 /// A value `validate` refused, and where.
@@ -382,6 +385,7 @@ pub fn lens_heading(b: usize, track: usize) -> String {
 /// lenses' numbers and the seam; otherwise one line that says why there
 /// is nothing to stitch ([`no_pair_line`]).
 pub fn stitch_ui(s: &mut AppState, ui: &mut egui::Ui) {
+    s.reframe.stitch.drawn = true;
     let editing = s.reframe.stitch.editing;
     let refusal = s.reframe.stitch.refusal.clone();
     let mut seam = s.reframe.stitch.seam;
@@ -443,6 +447,21 @@ pub fn stitch_ui(s: &mut AppState, ui: &mut egui::Ui) {
     s.reframe.stitch.seam = seam;
     s.reframe.stitch.advanced = advanced;
     apply(s, actions);
+}
+
+/// A change of the pane's under way let go, the project unchanged, when
+/// the pane wasn't drawn this pass: its tab is behind another, as when an
+/// assistive technology's click brings another tab forward and leaves
+/// the focus on the number, so that [`stitch_ui`] isn't called and its
+/// own let-go of a number that went away can't run. Without this the
+/// tune previewed would stay on screen with no step behind it, and the
+/// tab drawn again would record it as one. The app calls it once the
+/// tiles are drawn, every pass; it clears the pass's mark.
+pub(crate) fn let_go_unless_drawn(s: &mut AppState) {
+    let drawn = std::mem::take(&mut s.reframe.stitch.drawn);
+    if !drawn && s.reframe.stitch.editing.is_some() {
+        apply(s, vec![Action::Editing(None), Action::Tune(None)]);
+    }
 }
 
 /// Why the pane has nothing to stitch, the one line it then shows, or
