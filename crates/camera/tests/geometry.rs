@@ -241,8 +241,8 @@ const EVIDENCE: &str = "8.6's rules, provisional on stand-in clips: gross held; 
 
 /// The X5's row as M3.6's fit on clips 8 and 10 left it (5.3, 8.6;
 /// `docs/research/m3/fit-clip8.md`): plan 3.2's Meanwhile column with
-/// the composition the two clips' best classes hold, written out here
-/// value by value.
+/// the composition the two clips' best reversed classes hold, written
+/// out here value by value.
 fn x5_row() -> Known {
     Known {
         model: "X5".to_owned(),

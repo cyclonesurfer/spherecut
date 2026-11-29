@@ -95,7 +95,8 @@ const TRUTHS: [&str; 11] = [
 /// lies past the search; F019's truth; the cheapest truth a rule that
 /// always settles must fail; and F026's. Over two minutes in the dev
 /// profile: 132 s as measured in one run on four threads (81 s, 30 s,
-/// 20 s and 11 s each run alone).
+/// 20 s and 11 s each run alone), and 130 s at `0510bea`, after M3.6's
+/// fix round.
 const PUSH: [&str; 4] = [
     "geometry-1",
     "f019-wall-clutter",

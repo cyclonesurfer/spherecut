@@ -536,7 +536,9 @@ fn taken(line: &[String]) -> Result<(), String> {
 /// 2026-11-28 (debug, CPU): 729 s, peak 2431 MiB; see `docs/perf.md`.
 /// Run whole again on 2026-11-29, its lines with `--kind` first and
 /// the same flags: 697 s by the test's clock (the scans 148.9 s and
-/// 273.4 s, the runs 128.6, 15.0 and 114.4 s), peak 2710 MiB.
+/// 273.4 s, the runs 128.6, 15.0 and 114.4 s), peak 2710 MiB. At
+/// `0510bea`, after the fix round, alone on the box: 724.2 s (the scans
+/// 141.9 s and 276.1 s, the runs 145.9, 16.3 and 128.1 s), peak 2540 MiB.
 #[test]
 #[ignore = "tier2: Pat's X5 samples (Tier 2c: SPHERECUT_SAMPLES and the CPU only)"]
 fn rig_fit_clip8_10_provisional() {
@@ -1368,7 +1370,9 @@ fn planted_late() -> (LensOffset, f64) {
 /// MiB (`docs/research/m3/fit-clip9.md`); and on 2026-11-29 under this
 /// rule: 844 s (the control 1.1 s, clip 9 496 s, clip 10 347 s), peak
 /// 1510 MiB, and with its two windows asked: 773 s (clip 9 452 s, clip
-/// 10 320 s), peak 1507 MiB. Neither clip is decided at 5 σ: clip 9's
+/// 10 320 s), peak 1507 MiB; at `0510bea`, after the fix round, alone
+/// on the box: 852.0 s (the control 1.3 s, clip 9 497.1 s, clip 10
+/// 353.6 s), peak 1511 MiB. Neither clip is decided at 5 σ: clip 9's
 /// four windows put its margins 1.9 to 2.8 σ above 0, clip 10's six
 /// −1.5 to 1.8 σ about it, and the planted late lens is found at k = −1
 /// by 48 σ.
@@ -1544,7 +1548,7 @@ const REGISTER_SIZE: (u32, u32) = (1280, 640);
 /// thumbnail doesn't tell the binding. Under the next upright, Plus90,
 /// it reads +11.65° and a tilt of 84.23°: a twist the camera's own tip
 /// makes of a turn about the front lens's axis, which a level camera
-/// would show as a tilt alone. 10.5 s, peak 1705 MiB.
+/// would show as a tilt alone. 10.2 to 10.5 s, peak 1705 to 1706 MiB.
 #[test]
 #[ignore = "tier2: Pat's X5 samples (Tier 2c: SPHERECUT_SAMPLES and the CPU only)"]
 fn samples_thumbnail_orientation() {

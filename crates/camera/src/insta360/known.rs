@@ -112,8 +112,10 @@ struct Row {
 ///   eight, not decisively. Started from this row the fit keeps it,
 ///   which the Tier 2c gate `rig_fit_clip8_10_provisional` holds;
 /// - the translation as stored (U5), the physical prior before Q4;
-/// - V6 (U7: field 136 = 4), read radial only (U6), d5 to d12 not being
-///   measurable at the seam on these clips;
+/// - V6 (U7: field 136 = 4), read radial only (U6): the reading the
+///   classes were judged under, kept where Q5 is open, since the
+///   readings' predicted fields differ and the seam's residuals don't
+///   tell them apart by the margin on these clips;
 /// - no upright turn: indoors the horizon rule passed no quarter turn,
 ///   so the placeholder's up and down is kept, which this member's rig
 ///   holds as it is.
