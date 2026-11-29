@@ -2171,7 +2171,7 @@ fn stage_j_holds_each_direction_to_its_own_tolerance() {
     // degree: the field of the truth turned 0.1°, less its own.
     let shown = |camera: &Rig| {
         predict(&truth, &SPEC, |b, px| {
-            shows_at(camera, truth.lenses[b].track, px, &|_| 0.0)
+            shows_at(camera, truth.lenses[b].track, px, |_| 0.0)
         })
     };
     let still = shown(&truth);
