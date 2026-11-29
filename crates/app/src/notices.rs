@@ -274,18 +274,52 @@ impl Notice {
     /// A pair's lock refused, by the player's `LockRefused` `field`
     /// (`playback::lock::field`'s names, the slot floor's "slots" and a
     /// failed member's "open" among them), each in words of its own: its
-    /// streams show unlocked, as raw lenses (M3 plan amendment 6).
-    #[expect(unused_variables, reason = "M3.10 unit (b) writes the body")]
+    /// streams show unlocked, as raw lenses (M3 plan amendment 6). A
+    /// warning, never an error: the file plays. "slots" gives the advice
+    /// the GPU's memory notice gives ([`Notice::slot_dropped`]), in the
+    /// same words, since the player keeps its dead slots for the session.
+    /// A name the player doesn't give gets general words.
     pub fn lock_refused(field: &str) -> Notice {
-        todo!("M3.10 unit (b)")
+        use spherecut_playback::lock::field as f;
+        let why = match field {
+            f::TIMING => {
+                "a lens's track has no timing tables to compare, as in any file but an MP4 or a MOV"
+            }
+            f::TIME_BASE => "the lenses' tracks count time in different units",
+            f::START => "the lenses' first frames aren't at the same time",
+            f::RATE => "the lenses' frame rates differ, or one of them varies",
+            f::SIZE => "the lenses' pictures differ in size",
+            f::STTS => "the lenses' frames are timed differently",
+            f::STSS => "the lenses' keyframes fall on different frames",
+            f::OPEN => "a lens couldn't be opened, or failed before its first frame",
+            f::SLOTS => {
+                "the GPU's memory ran short of the frames a pair needs, and every later pair \
+                 this session opens the same way: close programs using the GPU and restart \
+                 Spherecut"
+            }
+            _ => "the player found the two lenses unlike each other",
+        };
+        Notice::new(
+            NoticeKind::LockRefused,
+            Severity::Warning,
+            "The lenses can't be played as pairs",
+        )
+        .impact(format!("{why}; shown as its lenses"))
     }
 
     /// A locked pair's `lens` has `frames` fewer frames than the other,
     /// so the pair ends at its last: said once, and only when both
-    /// lenses' frame counts are known (M3 plan amendment 6).
-    #[expect(unused_variables, reason = "M3.10 unit (b) writes the body")]
+    /// lenses' frame counts are known (M3 plan amendment 6). `lens` is
+    /// "Track 1" while the window has no rig to name its calibration
+    /// block, and "Lens B, track 1" once it has. A note: the pair plays.
     pub fn lens_short(lens: &str, frames: u64) -> Notice {
-        todo!("M3.10 unit (b)")
+        let s = if frames == 1 { "" } else { "s" };
+        Notice::new(
+            NoticeKind::LensShort,
+            Severity::Info,
+            format!("{lens} has {frames} fewer frame{s} than the other lens"),
+        )
+        .impact("the pair ends at its last frame")
     }
 
     /// A doctor's issue as a banner.
@@ -578,10 +612,58 @@ mod tests {
         );
     }
 
+    /// Whether each of `table`'s names has words, its notice's whole
+    /// text, that no other name of the table has.
+    fn words_of_their_own(table: &[(&str, String)]) -> Result<(), String> {
+        for (i, (name, text)) in table.iter().enumerate() {
+            if let Some((other, _)) = table[i + 1..].iter().find(|(_, t)| t == text) {
+                return Err(format!("{name:?} and {other:?} are both {text:?}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// A refused lock's notice (M3 plan section 9 and amendment 6) has
+    /// words of its own for each of `playback::lock::field`'s nine names,
+    /// its whole text unlike any other's, each saying that the file shows
+    /// as its lenses, none of them an error; "slots" names the GPU's
+    /// memory and the session; a tenth name gets the general words, unlike
+    /// the nine, and no panic. Control: the same check on a table in which
+    /// one name is given another's words.
     #[test]
-    #[ignore = "M3.10 unit (b)"]
     fn each_lock_field_has_words_of_its_own() {
-        todo!()
+        use spherecut_playback::lock::field;
+        use spherecut_testkit::control::must_fail;
+
+        let tenth = "a name the player doesn't give";
+        let mut table: Vec<(&str, String)> = field::ALL
+            .iter()
+            .chain([&tenth])
+            .map(|f| (*f, Notice::lock_refused(f).copy_text()))
+            .collect();
+        words_of_their_own(&table).unwrap();
+        for f in field::ALL.iter().chain([&tenth]) {
+            let n = Notice::lock_refused(f);
+            assert_eq!(n.kind, NoticeKind::LockRefused, "{f}");
+            assert_ne!(n.severity, Severity::Error, "{f}");
+            assert!(n.copy_text().contains("shown as its lenses"), "{f}: {n:?}");
+        }
+        let slots = Notice::lock_refused(field::SLOTS).copy_text();
+        for words in ["GPU's memory", "session"] {
+            assert!(slots.contains(words), "{slots:?} doesn't say {words:?}");
+        }
+        assert_eq!(
+            Notice::lock_refused("another name of no field's"),
+            Notice::lock_refused(tenth),
+            "the general words name no field"
+        );
+
+        // Control.
+        table[2].1 = table[5].1.clone();
+        must_fail(
+            "a table with one name given another's words",
+            words_of_their_own(&table),
+        );
     }
 
     #[test]
