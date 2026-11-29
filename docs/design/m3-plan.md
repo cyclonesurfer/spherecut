@@ -1593,7 +1593,8 @@ symbol); an amendment's are at its own date.*
     this item holds. The slice was built on the types its units share, in four units (the check
     passed at 8737519), reviewed afresh at 2657325 (R1 to R47 stood, 3 major, 20 minor and 24 nits,
     and eight findings were refuted), fixed in a round of five groups (engine, tests, surface,
-    reruns and docs), and polished in a round of its own (P1 to P3 and its review's two findings).
+    reruns and docs), and polished in a round of its own (P1 to P3 and its review's four findings,
+    two of them fixed in code).
     The orchestrator settled five points within the plan (below); Pat may overrule any of them.
     - **The orchestrator's five settlements (4.3, 8.5, 8.6, 8.8, 8.9, 19.4's 2c row; 2026-11-29).**
       (1) `samples_lens_offset_is_zero` passes where no k ≠ 0 beats k = 0 by 5 σ over two or more
@@ -1618,8 +1619,8 @@ symbol); an amendment's are at its own date.*
       residual. Stage G scores 4608 candidates (2304 after 8.4's filter) by one band NCC over 10,080
       directions times the covered share, about 2 s plus 0.4 s a frame in the dev profile, far under
       8.4's "about a minute in release". Why: a full stage F for each class and each of the 21
-      readings is a different design, and a fit of ten frames already takes 117 to 181 s on clips 8
-      and 10.
+      readings is a different design, and a rig-fit run on ten frames already takes 117 to 181 s on
+      clips 8 and 10 (the fit itself 79 to 104 s).
     - **σ (8.4's noise floor).** As written: the larger of the sets' spread and the standard error,
       never under 0.05 px at 3840² (`Stats::sigma_px`). The standard error is the median, over the
       bins, of the standard error of each bin's weighted mean residual, each row's variance taken
@@ -1828,12 +1829,14 @@ symbol); an amendment's are at its own date.*
       binary 11.81 to 12.24 s for 44 tests against its printed 3 s; cli's `rig_fit` 2.82 to 3.22 s
       against 3 s; `rig_fit_e2e` 25.69 to 28.5 s, under its own 45 s, and tier2_fit's two Tier 1
       tests 0.000 s and 0.001 s, under 0.5 s each, with no row; `frame_insv` 1.83 to 2.17 s against
-      1.9 s. The slice's new binaries come to about 124 s, near M3's whole 137.5 s. No check was cut
-      and no fixture shrunk. Pat's card of 2026-11-29 on the row is open; the orchestrator
-      recommends running `fit_recovery` and `rig_fit_e2e` before merges and in `fit-matrix`, not in
-      every check, and every test's gating stays as built until Pat answers. For M3.7's row Pat
-      chose on 2026-11-28 to keep 7 s and look at it again when M3 is done, so M3's budgets still
-      sum to 137.5 s.
+      1.9 s. The slice's four new binaries come to about 121 to 125 s by those ranges
+      (`fit_recovery` at 81.1 s), and to 129.45 s in the check at 8737519 (`fit_recovery` 81.04 s,
+      `rig_fit_e2e` 33.58 s, `fit` 11.78 s and `rig_fit` 3.05 s, the review's sum, which Pat's
+      card's "about 130 s" rounds), near M3's whole 137.5 s. No check was cut and no fixture shrunk.
+      Pat's card of 2026-11-29 on the row is open; the orchestrator recommends running
+      `fit_recovery` and `rig_fit_e2e` before merges and in `fit-matrix`, not in every check, and
+      every test's gating stays as built until Pat answers. For M3.7's row Pat chose on 2026-11-28
+      to keep 7 s and look at it again when M3 is done, so M3's budgets still sum to 137.5 s.
     - **Open.** The row's wait for takes 14 and 15 (M3.12): the fine class (the tilts), Q4's A
       against C, the V6 reading (Q5), the binding (Q2b kept Reversed where the seam can't tell), tz
       (AsStored before Q4) and the upright (open at Zero); on these stand-in clips every judged
@@ -1855,8 +1858,10 @@ symbol); an amendment's are at its own date.*
       at 0.227 s in the fit binary).
     - **Changed in place.** The header's paragraph on section 0 (the items run 1 to 11); 4.1's rule
       6 (`cargo xtask props`, and the whole `fit-matrix --dev` after a slice's last change there,
-      `--only push` before each push after); 19.6's M3.6 and M3.7 lines; and 22.1's M3.6 row (a
-      pointer). Each but the header's count is marked [amendment 11].
+      `--only push` before each push after); 4.3's pixel half of P-TRK and 19.4's 2c row (the
+      offset gate as settled, and the thumbnail's twist); 8.5's matrix (its time in the dev profile,
+      and the half turn); 8.8's thumbnail (the twist held, the tilt printed); 19.6's M3.6 and M3.7
+      lines; and 22.1's M3.6 row (a pointer). Each but the header's count is marked [amendment 11].
 
 ## 1. Summary
 
@@ -2198,9 +2203,12 @@ seam rms with lens 1 shifted by k ∈ [−2, 2] frames is lowest at k = 0 by 5σ
 more than 0.1° a frame (measured as in 8.4), of each window's seam rms at the shifted k less its rms
 at k = 0, and σ is that mean's standard error: a window's own difference cancels what lies behind
 the seam, and at rest a whole-frame shift changes nothing; otherwise the lock gains an offset,
-as R1. A whole-frame sweep cannot see a sub-frame offset, so the test also regresses the per-frame
-a1, b1 and c0 on lens 0's own turn between frames (8.4): the slope is the offset in frames,
-recorded with its standard error.
+as R1 [amendment 11: the test passes where no k ≠ 0 beats k = 0 by 5σ over two or more windows,
+recording "not decided at 5 σ", as on clips 9 and 10, and fails where one does or where fewer
+than two windows qualify; an offset found later waits for a design note on a per-lens origin
+shift, never the lock's offset]. A whole-frame sweep cannot see a sub-frame offset, so the test
+also regresses the per-frame a1, b1 and c0 on lens 0's own turn between frames (8.4): the slope is
+the offset in frames, recorded with its standard error.
 
 **P-DEC.** Two-track perf clips (2×3840² at 29.97, 2×2880² at 29.97 and 59.94; MP4, coded like
 the X5, 7.2) and `bench_export_pair_decode`: two `HwOutput::Download` decoders as the
@@ -2939,9 +2947,10 @@ is a `must_fail` control on the rule, so a rule that always settles, or never do
 
 It covers conditions 1 to 3, the `Extrinsics::Fitted` branch and Q4's settled branch, in about
 15 s (19.6); condition 4 and the other redirect branches are `fit-matrix`'s. `cargo xtask
-fit-matrix` (release, about 15 minutes on 4 cores [G]) runs the 6 seeded geometries over the whole
-space, each at R = ∞ in two headings (the scene turned 90° about +Y, as take 14's second heading)
-and at R = 1.5 m, so condition 4 is exercised, and these truths with their expected verdicts: a
+fit-matrix` (release, about 15 minutes on 4 cores [G]) [amendment 11: `--dev`, 1124 s, about 19
+minutes] runs the 6 seeded geometries over the whole space, each at R = ∞ in two headings (the
+scene turned 90° about +Y, as take 14's second heading) [amendment 11: a half turn about +Y] and
+at R = 1.5 m, so condition 4 is exercised, and these truths with their expected verdicts: a
 relative rotation 0.3° from every prediction gives `Extrinsics::Fitted`; a scale of 1.006 at R = ∞
 gives `CanvasMap::Fitted`; d5 to d12 = 0 gives Q5's "not measurable"; a binding swap planted where
 it is a common rotation (the blocks equal but for their rolls, the roll about the lens axis) gives
@@ -2997,9 +3006,12 @@ Studio export is never fitted to.
 - **Record 2's thumbnail** is the camera's own 1280×640 stitched equirect (insta360.md:58-61,
   [reported] for the X5; M3.2's reader decodes it and checks its layout). A rotation fit between
   our stitch at frame 0 and it says which way the camera calls up and forward, and catches the turn
-  axis and gross Euler errors at about 0.2° [G]. It is pixels the camera wrote into Pat's file, not
-  vendor code, but it is the vendor's stitch, so its use is Pat's call (question 2); it checks and
-  is never fitted to, and the horizon-and-sky rule (8.6) settles up and down without it.
+  axis and gross Euler errors at about 0.2° [G] [amendment 11: it runs at frame 0 of clip 8, which
+  stands still, holds the twist about the vertical within 1° and prints the tilt unjudged, since
+  the camera levels its stitch by gravity; it doesn't hold up and down]. It is pixels the camera
+  wrote into Pat's file, not vendor code, but it is the vendor's stitch, so its use is Pat's call
+  (question 2); it checks and is never fitted to, and the horizon-and-sky rule (8.6) settles up
+  and down without it.
 - **Take 15:** the track whose mean luma falls is the screen-side lens. That settles the physical
   side for the default facing and the pane's names, not the binding, which the fit settles.
 - **Handedness:** every lens frame has det +1 by construction, and the round trip's frame codes
@@ -3903,7 +3915,7 @@ estimator (16); the LRV frame map and `Columns` (15).
 | `samples_x5_tracks_equal` | P-TRK's verdict per field | 2c, cloud | M3.0 |
 | `bench_export_pair_decode`; `bench_playback_x5_raw` on the two-track perf clips | K1 and K3 on odin; K2 and K4 on huginn, recorded when its answer comes | 2h, odin and huginn | M3.1 |
 | `samples_insv_trailer_parses`, `samples_calib_print_is_identity` | the 14 files as in 5.5 | 2c, cloud | M3.2 |
-| `rig_fit_clip8_10_provisional`, `samples_thumbnail_orientation` (if Pat agrees), `samples_lens_offset_is_zero` | recorded with σ (8.4) and the directions stage F leaves undetermined; k = 0 by 5σ, with 4.3's σ | 2c, cloud | M3.6 |
+| `rig_fit_clip8_10_provisional`, `samples_thumbnail_orientation` (if Pat agrees), `samples_lens_offset_is_zero` | recorded with σ (8.4) and the directions stage F leaves undetermined; k = 0 by 5σ, with 4.3's σ [amendment 11: no k ≠ 0 beats k = 0 by 5σ over two or more windows, recorded "not decided at 5 σ"; the thumbnail's twist about the vertical within 1°, its tilt printed] | 2c, cloud | M3.6 |
 | goldens on RADV; P-SHADE | D32; ≤ 0.8 and 2.0 ms | 2h, odin | M3.7 |
 | `samples_lens_pairs_frame_locked`; `bench_playback_x5_raw` locked; `zero_copy_pair_matches_copy`; `gui_smoke` raw | 0 unpaired by tag, and by corner code on every frame of the perf clip; P-LOCK as amendment 6 scores it (8K25 on path B by the pacing rule less its end clause), with each run's slot count and `MemAvailable` beside its rows; `zero_copy_pair_matches_copy` byte for byte against a software decode on every slot, path and variant, three plain runs in a row, and one `RADV_DEBUG=img` run with no DCC on the slots' 8-bit planes (D77); `gui_smoke`'s X5 raw view locked with 0 unpaired and 0 resyncs, its drops counted as pairs | 2h, odin | M3.8 |
 | `project_create_x5` | a schema 2 source with the trailer's hash | 2c, cloud | M3.9 |
@@ -3932,7 +3944,7 @@ Each new suite prints its time against its budget: camera ≤ 1 s, its 100k run 
 sphere's properties and rung 0 ≤ 30 s in release [amendment 4: in a debug build, sphere and synth at
 opt-level 3] (M3.3); metrics, seam self-tests, the
 attribution matrix and rung 1 ≤ 15 s (M3.4, measured: about 13.6 s on four free cores in the debug build, the instrument binary 10.4 to 10.6 s of an 11 s share with none to spare: amendment 5); rung 3 and `frame --reference` ≤ 3 s [amendment 8: 4.5 s, measured 3.60 to 3.67 s] (M3.5, its own render of rung 1's pair included: amendment 5); the fit's
-recovery ≤ 15 s (M3.6: at about 70 ms for one candidate's strips and signature on one 768² frame, the 15 s holds at most about 200 such evaluations, and stage F as 8.4 writes it takes 220 a class at every step, so M3.6 steps on predicted fields or states its budget, amendment 5; 2 pair renders, 20 encoded frames, stage G on about 40 candidates and stage F on the survivors over 5 frame sets [G]; the 6-geometry and out-of-family runs are `fit-matrix`'s, 8.5) [amendment 11: measured 81.1 s (81.0 to 91.5 s), render's `fit` binary 11.81 to 12.24 s against its own 3 s, and the slice's new binaries about 124 s in all; the row kept at 15 s while Pat's card of 2026-11-29 is open]; the goldens binary + ≤ 7 s (M3.7, its own renders of rung 1's pairs included: amendment 5) [amendment 10: measured about 10.0 s, about 10.5 s with its harness tests; the row kept at 7 s while Pat's card is open] [amendment 11: Pat chose on 2026-11-28 to keep 7 s and look at it again when M3 is done]; the lock ≤ 10 s (M3.8, measured: its 32 tests 5.3 to 5.9 s alone and 6.7 to 7.4 s beside four busy loops, 5.5 s alone after D77's compute mips, none measured under load since: amendment 6); schema, edits
+recovery ≤ 15 s (M3.6: at about 70 ms for one candidate's strips and signature on one 768² frame, the 15 s holds at most about 200 such evaluations, and stage F as 8.4 writes it takes 220 a class at every step, so M3.6 steps on predicted fields or states its budget, amendment 5; 2 pair renders, 20 encoded frames, stage G on about 40 candidates and stage F on the survivors over 5 frame sets [G]; the 6-geometry and out-of-family runs are `fit-matrix`'s, 8.5) [amendment 11: measured 81.1 s (81.0 to 91.5 s), render's `fit` binary 11.81 to 12.24 s against its own 3 s, and the slice's four new binaries about 121 to 125 s in all, 129.45 s in the check at 8737519; the row kept at 15 s while Pat's card of 2026-11-29 is open]; the goldens binary + ≤ 7 s (M3.7, its own renders of rung 1's pairs included: amendment 5) [amendment 10: measured about 10.0 s, about 10.5 s with its harness tests; the row kept at 7 s while Pat's card is open] [amendment 11: Pat chose on 2026-11-28 to keep 7 s and look at it again when M3 is done]; the lock ≤ 10 s (M3.8, measured: its 32 tests 5.3 to 5.9 s alone and 6.7 to 7.4 s beside four busy loops, 5.5 s alone after D77's compute mips, none measured under load since: amendment 6); schema, edits
 and agents ≤ 3 s [amendment 9: 5 s, measured 4.7 to 4.9 s; 5.45 to 5.75 s after its fix round, and 6 s from Pat's choice of 2026-11-13] (M3.9); app kittests ≤ 10 s (M3.10, M3.13); export parity and controls ≤ 15 s
 (M3.11); LRV ≤ 5 s; exposure and profiles ≤ 3 s each; GoPro's synthetic EAC rungs ≤ 10 s (M3.18) and the caps' rows and parity ≤ 3 s (M3.20) [G]. M3 adds at most about 135 s [amendment 9: about 137 s; about 138 s with the M3.9 row at 6 s] to `cargo xtask
 check`; each slice note records the growth.
