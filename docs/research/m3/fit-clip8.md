@@ -464,4 +464,7 @@ corner at 3840²:
 | 0 | (1918.02, 1909.64) | 1.11 | 1980.80 | 11.5 | 43.7 |
 | 1 | (1954.10, 1911.61) | 3.08 | 1996.38 | 18.7 | 33.2 |
 
-Both tracks read as A, B and C, not as D (`docs/formats/insta360.md` 4.4).
+Both tracks read as A, B and C, not as D, each with 2.2 px to spare, and both standard errors
+tell the points apart on each axis (6 of them are 6.7 and 18.5 px, against the 23.1 px they lie
+apart). This clip carries the check: on clip 10 track 1's can't (`docs/formats/insta360.md`
+4.4).

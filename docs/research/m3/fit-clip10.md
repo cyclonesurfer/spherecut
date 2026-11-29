@@ -55,7 +55,9 @@ The stretches at rest, each after a turn but the first:
 
 So the clip has stretches at rest after its turns, the longest 1.8 s (444 to 498, between the
 yaw and the pitch). The fit's ten frames are two a set from five of them: 3; 114 and 129; 171;
-354; 450, 468 and 486; 930 and 942.
+354; 450, 468 and 486; 930 and 942. Frame 3 is from the opening stretch, which no turn precedes:
+the brief asked for frames at rest after a turn, and the run took this one from before the first
+turn as well, so nine of the ten follow a turn.
 
 The longest stretch's ends were scanned again at every frame (`rig-fit ... --turns --frames
 438:505:1`, 67 frames in 120.7 s, peak 984 MiB, 2026-11-29): frames 442 to 500 are at rest, 59
@@ -260,8 +262,10 @@ own rig (the fix this run brought, `fit-clip8.md`).
 
 The camera's thumbnail (record 2) registers 62.43° from our stitch of frame 0 under stage G's
 best candidate, by a rotation of (−10.15°, −60.59°, −11.10°) at an NCC of 0.850: mostly a turn
-about the vertical. That candidate isn't the entry, and frame 0 of this clip is the start of
-the turn, so the number says little; the gate's own registration, under the table's row, is in
+about the vertical. That candidate isn't the entry, frame 0 lies in the clip's opening stretch
+at rest, just before its first turn, and nothing here says at which moment of a clip that turns
+the camera takes its thumbnail, so the number says little; the gate's own registration, under
+the table's row, is in
 `fit-clip8.md`. Record 2 is never fitted to.
 
 ## The gain (P-GAIN)
@@ -280,5 +284,8 @@ corner at 3840²:
 | 0 | (1918.97, 1910.40) | 0.28 | 1977.96 | 10.3 | 42.5 |
 | 1 | (1954.46, 1908.39) | 4.02 | 1999.75 | 20.7 | 36.3 |
 
-Both tracks read as A, B and C, not as D (`docs/formats/insta360.md` 4.4 has the rule and what
-the check can't tell).
+Track 0 reads as A, B and C, not as D, with 5.9 px to spare. Track 1 isn't told: its standard
+error, 4.02 px, can't tell the points apart on an axis (6 of it is 24.1 px, against the 23.1 px
+they lie apart), so the rule isn't read for it, though alone it would hold the centre to A, B
+and C with 1.4 px to spare. Clip 8 has both tracks told and carries the check
+(`docs/formats/insta360.md` 4.4 has the rule, the floor and what the check can't tell).

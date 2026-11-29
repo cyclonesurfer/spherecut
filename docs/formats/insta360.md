@@ -800,12 +800,18 @@ The points are those of the block the table binds to the track (reversed: track 
 (1937.89, 1920.86), and D at (1951.61, 1937.60) and (1961.24, 1944.01), 32.7 to 32.9 px away
 along the diagonal. The rule, written before the clips were read: a centre is held to a
 reading's point where it lies within half that distance of it along the line through the two
-points, with 3 standard errors to spare. Both lenses read as A, B and C on both clips: track 0
-with 2.2 and 5.9 px to spare, its centre on the far side of C's point from D's, and track 1
-with 2.2 and 1.4 px. Under V3's points track 1 reads as neither, and under the direct binding
-neither lens reads as either. No lens reads as D, so D
-doesn't follow (the review's F041): no canvas map D is added, and `window_offset` stays stored
-and unread.
+points, with 3 standard errors to spare, and only where its standard error tells the points
+apart on each axis, 6 of it within the 23.1 px they lie apart on the nearer one. On clip 8 both
+lenses read as A, B and C: track 0 with 2.2 px to spare, its centre on the far side of C's
+point from D's, and track 1 with 2.2 px. On clip 10 track 0 reads as A, B and C, with 5.9 px to
+spare; track 1's standard error, 4.02 px, can't tell the points apart (6 of it is 24.1 px), so
+clip 10's track 1 isn't told, though the rule alone would hold it to A, B and C with 1.4 px to
+spare. Clip 8 carries the check. (The floor was changed once after the first run, to the points'
+distance along their line, 32.7 px, under which clip 10's track 1 read as A, B and C; the
+review of 2026-11-29 had the floor written before the run put back.) Under V3's points track 1
+reads as neither, and under the direct binding neither lens reads as either. No lens reads as
+D, so D doesn't follow (the review's F041): no canvas map D is added, and `window_offset` stays
+stored and unread.
 
 The check is softer than "far above any lens decentring" promised. The circle isn't centred
 on the stored principal point under any reading: it lies 10 to 21 px from A, B and C's point,
@@ -1093,7 +1099,7 @@ The clip numbers refer to `docs/SAMPLES.md`.
 | Q1 | Which Insta360 camera(s) the user owns, firmware versions, and whether those match the table in §2.2 | NOTES.txt |
 | Q2 | **Track ↔ lens binding** on one-file cameras (field 131 = 4, 80 = 1 → track 0 = screen-side lens?). The X5's LRV half order is answered by the bytes (left = track 1, Pat's X5 samples). *Suggestion: add "cover the screen-side lens with a hand for 2 s at the start" to clip 8.* M3.6 (2026-11-28): the seam on clips 8 and 10 doesn't tell which calibration block reads which track (0.15 px against 0.46 px at a σ of 32 px on clip 8), so block b on track 1 − b is kept; take 15 answers it | 8, 1; take 15 |
 | Q3 | **X4**: canvas 16000×6000 against the square tracks, field 27 values, V6 presence, `is_raw_gyro`, field 65, index alignment, hvcC, bit depth in each codec | 1, 3, 4, 5 |
-| Q4 | Canvas → video focal scaling: reading A/B (`dst`) or C (`src`), 1.2% on the X5, and any per-unit radial scale; and whether the centre is read as D, field 27's offset taken literally (§4.4, about 23 px at 3840²). M3.6 (2026-11-28): D is left out by the image circle's corner arcs on clips 8 and 10 (§4.4). A against C stays open: clip 8's sectors don't rank the two. Fitted from the placeholder, each map fails the check on the sectors' depths in its own way (A and B put nothing past 0.76 m, C puts a sector behind infinity); fitted from the row none fails it, and A and B put the farthest sector at 2.5 m where C puts it at 1.15 m, against a stated 3 to 5 m (`docs/research/m3/fit-clip8.md`). Clip 10's depths are physical under all three. The table keeps C | 8 (with straight lines across the seams), take 14, 12 (Studio export) |
+| Q4 | Canvas → video focal scaling: reading A/B (`dst`) or C (`src`), 1.2% on the X5, and any per-unit radial scale; and whether the centre is read as D, field 27's offset taken literally (§4.4, about 23 px at 3840²). M3.6 (2026-11-28): D is left out by the image circle's corner arcs on both lenses of clip 8 and on clip 10's track 0, whose standard errors tell the readings apart (clip 10's track 1's can't; §4.4). A against C stays open: clip 8's sectors don't rank the two. Fitted from the placeholder, each map fails the check on the sectors' depths in its own way (A and B put nothing past 0.76 m, C puts a sector behind infinity); fitted from the row none fails it, and A and B put the farthest sector at 2.5 m where C puts it at 1.15 m, against a stated 3 to 5 m (`docs/research/m3/fit-clip8.md`). Clip 10's depths are physical under all three. The table keeps C | 8 (with straight lines across the seams), take 14, 12 (Studio export) |
 | Q5 | Meaning and order of the V6 coefficients (the readings of §4.3: k1..k5 p1..p4 s1..s4, orbis's, or video-types' `RadtanPro`, which is Studio-derived [RE] and not used). M3.6 (2026-11-28): not measurable at the seam on clips 8 and 10. Of Spherecut's own 21 readings, d6 and d5 as a tangential pair with d9 first and the prism terms interleaved fits best on both (0.07 px on clip 8, 0.27 to 0.34 px on clip 10, against 0.46 and 1.90 px read radial only), never by the rule's margin, so d5 to d12 stay unread (`docs/research/m3/fit-clip8.md`) | take 14; 8, 12 |
 | Q6 | Euler composition and sign conventions for `yaw pitch roll`, and the reading of `tx ty tz`. M3.6 (2026-11-28), provisional: clip 8 tells no composition apart (its depth is free in each sector and takes up any rotation), and clip 10 measures the relative roll alone, to 0.010°. The table's row is the simplest composition both clips' best classes hold: yaw about Z, pitch about Y, roll about X negated, in that order, with a −90° roll offset and block 1 turned 180° about Y, under which the lenses' relative rotation is (−0.30°, −179.90°, −1.00°). Neither clip's classes are stable: fitted again from the row, clip 8 measures its own relative roll to 0.19° and has eight classes, and clip 10 on ten other frames at rest ranks a direct class first. The fit started from the row keeps the row, which the Tier 2c gate `rig_fit_clip8_10_provisional` holds; it would keep the placeholder too on the gate's frames, so the row rests on the first run. The two tilts are unmeasured, and the translation is read as stored (lens 1's centre in lens 0's frame), the camera-centre reading ranking first on both clips without the margin (`docs/research/m3/fit-clip8.md`, `fit-clip10.md`) | take 14; 8, 10, 12 |
 | Q7 | IMU axis map per model, including the X4 (only telemetry-parser's `yzX` so far) and the ONE RS (assumed) | 10, then 9 |

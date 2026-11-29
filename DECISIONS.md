@@ -10645,7 +10645,9 @@ to 16 informed bins at a median NCC of 0.94 to 0.96, where the
 placeholder's strips gave 9 to 10 at 0.87 to 0.93.
 
 **The other Tier 2c checks on the row.** The image circle's passes
-(U13). Two fail and are left failing, each for what it measures.
+(U13): both lenses read as A, B and C on clip 8, and on clip 10 track
+0 does and track 1's standard error can't tell the readings apart. Two
+fail and are left failing, each for what it measures.
 `samples_lens_offset_is_zero` asks that an offset of zero between the
 lenses' frames win by 5 σ. On clip 9 zero is lowest in all four
 windows, by 1.9 to 2.8 σ; on clip 10 the sweep tells nothing apart; and

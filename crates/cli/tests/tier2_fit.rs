@@ -1235,6 +1235,9 @@ enum Reads {
     /// To neither: nearer the midline than 3 standard errors, or beyond
     /// either point by more than half their distance.
     Neither,
+    /// Not told: its standard error can't tell the two points apart
+    /// ([`tells_apart`]), so the rule isn't read.
+    Untold,
 }
 
 /// [`held`] of `centre` to C's point and to D's.
@@ -1249,8 +1252,8 @@ fn reads(centre: DVec2, se: f64, three: DVec2, d: DVec2) -> Reads {
 }
 
 /// Whether a circle's standard error can tell two readings' points
-/// apart, `apart_px` from each other along their line: 3 of it each
-/// side, without which [`held`] holds a centre to neither.
+/// apart, `apart_px` from each other on the axis they are nearest on:
+/// 3 of it each side.
 fn tells_apart(se: f64, apart_px: f64) -> Comparison<f64> {
     at_most(6.0 * se, apart_px)
 }
@@ -1270,20 +1273,24 @@ fn tells_apart(se: f64, apart_px: f64) -> Comparison<f64> {
 /// with 3 standard errors to spare ([`held`]). A, B and C agree within
 /// 0.25 px, so the rule tells D from the three and not the three apart.
 /// Each lens reads as the three, as D or as neither ([`reads`]), under
-/// the table's binding and the generation field 136 names. Reading D
-/// follows (the review's F041) only where both lenses read as D.
+/// the table's binding and the generation field 136 names, where its
+/// standard error can tell the points apart on each axis, 6 of it
+/// within the 23.1 px they lie apart on the nearer one ([`tells_apart`]);
+/// a lens whose can't isn't told. Reading D follows (the review's F041)
+/// only where both lenses read as D, and U13 stays open unless some
+/// clip has both lenses told.
 ///
-/// The floor on the standard error ([`tells_apart`]) was changed after
-/// the first run: it read the points' distance on one axis, 23.1 px,
-/// which clip 10's track 1 missed at 6 × 4.02 px, and reads their
-/// distance along their line since, 32.7 px, which is what the rule
-/// measures on. The rule and what each lens reads as didn't change.
+/// The floor on the standard error is the one written before the first
+/// run. After that run it was changed once, to the points' distance
+/// along their line, 32.7 px, which clip 10's track 1 met at 6 × 4.02
+/// px where it misses 23.1 px; the review of 2026-11-29 had it put back,
+/// since a floor isn't loosened after a run. So clip 10's track 1 isn't
+/// told, and clip 8 carries U13.
 ///
-/// What it holds: each track shows arcs in three corners at least, and
-/// its standard error tells the three's point from D's, 32.7 to 32.9
-/// px apart along their line; A, B and C agree within 0.25 px, and D
-/// lies 23.0 to 23.5 px from them on each axis; no clip has both lenses
-/// reading as D; and what each lens reads as is what
+/// What it holds: each track shows arcs in three corners at least; A,
+/// B and C agree within 0.25 px, and D lies 23.0 to 23.5 px from them
+/// on each axis; some clip has both lenses told; no clip has both
+/// lenses reading as D; and what each lens reads as is what
 /// `docs/formats/insta360.md` 4.4 records ([`CLIP_READS`]), so that the
 /// note and the footage can't part unseen.
 ///
@@ -1296,10 +1303,12 @@ fn tells_apart(se: f64, apart_px: f64) -> Comparison<f64> {
 /// px from D's, and track 1's 18.7 to 20.7 px and 33.2 to 36.3 px, with
 /// standard errors of 0.3 to 1.1 px and 3.1 to 4.0 px; along the
 /// readings' line they sit −10.8 to −9.6 px and +3.0 to +5.0 px from
-/// the three's point. Both lenses read as the three on both clips,
-/// track 1 with 1.4 to 2.2 px to spare. The circle isn't centred on the
-/// stored point under any reading: track 1's lies 18 to 21 px across
-/// the line, which no reading moves it along.
+/// the three's point. Both lenses read as the three on clip 8, track 1
+/// with 2.2 px to spare, and track 0 on clip 10; clip 10's track 1, at
+/// 4.02 px, isn't told (by the rule alone it would read as the three
+/// with 1.4 px to spare). The circle isn't centred on the stored point
+/// under any reading: track 1's lies 18 to 21 px across the line, which
+/// no reading moves it along.
 #[test]
 #[ignore = "tier2: Pat's X5 samples (Tier 2c: SPHERECUT_SAMPLES and the CPU only)"]
 fn samples_image_circle_centre() {
@@ -1384,19 +1393,25 @@ fn samples_image_circle_centre() {
                         continue;
                     }
                     // The table's binding and the file's generation: the
-                    // lens's reading, and its control.
-                    assert!(
-                        tells_apart(circle.se_px, shift.length()).passes() == Some(true),
-                        "{name} track {track}: a standard error of {} px can't tell points \
-                         {} px apart",
-                        circle.se_px,
-                        shift.length()
-                    );
+                    // lens's reading where its standard error tells the
+                    // points apart, and its control.
+                    let apart = shift.min_element();
+                    if tells_apart(circle.se_px, apart).passes() != Some(true) {
+                        println!(
+                            "{name} track {track}: a standard error of {:.2} px (6 of it \
+                             {:.2} px) can't tell points {apart:.2} px apart on an axis: not \
+                             told, where the rule alone reads {read:?}",
+                            circle.se_px,
+                            6.0 * circle.se_px
+                        );
+                        *lens_reads = Reads::Untold;
+                        continue;
+                    }
                     *lens_reads = read;
                     let chosen = match read {
                         Reads::Three => Some((c, d)),
                         Reads::D => Some((d, c)),
-                        Reads::Neither => None,
+                        Reads::Neither | Reads::Untold => None,
                     };
                     if let Some((point, other)) = chosen {
                         let moved = DVec2::splat(23.0);
@@ -1416,7 +1431,13 @@ fn samples_image_circle_centre() {
     );
     must_fail(
         "a standard error of 6 px, telling the readings apart",
-        tells_apart(6.0, 32.7),
+        tells_apart(6.0, 23.1),
+    );
+    assert!(
+        found
+            .iter()
+            .any(|(_, clip_reads)| !clip_reads.contains(&Reads::Untold)),
+        "no clip has both lenses told, and U13 stays open: {found:?}"
     );
     for (name, clip_reads) in &found {
         assert_ne!(
@@ -1436,7 +1457,7 @@ fn samples_image_circle_centre() {
 /// 0 then track 1, as `docs/formats/insta360.md` 4.4 records it.
 const CLIP_READS: [(&str, [Reads; 2]); 2] = [
     ("clip 8", [Reads::Three; 2]),
-    ("clip 10", [Reads::Three; 2]),
+    ("clip 10", [Reads::Three, Reads::Untold]),
 ];
 
 /// The binding that isn't `binding`.
