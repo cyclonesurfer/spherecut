@@ -1390,6 +1390,72 @@ fn stage_j_judges_at_the_best_groups_own_height() {
     );
 }
 
+/// The classes are ranked with the ground's height free in each held
+/// fit where stage F frees it, as each sector's q is: on a tripod over
+/// the ground with no height given, the planted geometry behind a leader
+/// of the other binding, with no change of leader, and the truth at the
+/// planted prediction, the planted class ranks first with the residual
+/// it has when it leads, within 0.05 px.
+///
+/// Control: the held fits at the height of the fit each starts from
+/// (`Knobs::held_height`), the leader's, as they were before.
+#[test]
+fn the_classes_are_ranked_at_each_groups_own_height() {
+    let _time = timed("the_classes_are_ranked_at_each_groups_own_height");
+    let planted = own();
+    let swapped = Geometry {
+        binding: Binding::Reversed,
+        ..planted.clone()
+    };
+    let behind = input(planted.clone(), vec![swapped, planted.clone()]);
+    let opts = options(Kind::Open);
+    assert!(opts.ground && opts.tripod_height_m.is_none());
+    let truth = rig_of(&planted);
+    let fitted = |knobs: &Knobs| {
+        let clip = Clip {
+            q_of: Box::new(|d| d.normalize().dot(DVec3::NEG_Y).max(0.0) / 1.5),
+            ..Clip::of(truth, 5)
+        };
+        fit::fit_on(&behind, &clip, &opts, knobs).unwrap()
+    };
+    let class_px = |report: &FitReport| {
+        let first = &report.classes[0];
+        assert_eq!(first.members[0], planted, "{:?}", report.classes);
+        first.residual_px
+    };
+    let stayed = fitted(&Knobs {
+        releads: 0,
+        ..quick()
+    });
+    let led = fitted(&quick());
+    assert!(stayed.cost.unwraps < led.cost.unwraps);
+    let (px, own_px) = (class_px(&stayed), class_px(&led));
+    let ranked = at_most((px - own_px).abs(), 0.05);
+    assert!(
+        ranked.passes() == Some(true),
+        "{ranked}: the planted class {px:.4} px behind the other binding, {own_px:.4} px when \
+         it leads"
+    );
+
+    // Control: the held fits at the leader's height.
+    let held = fitted(&Knobs {
+        releads: 0,
+        held_height: true,
+        ..quick()
+    });
+    let held_px = class_px(&held);
+    must_fail(
+        "the planted class held at the leader's height",
+        at_most((held_px - own_px).abs(), 0.05),
+    );
+    eprintln!(
+        "the classes at each group's own height: behind the other binding with no change of \
+         leader the planted class leaves {px:.4} px, {own_px:.4} px when it leads, and {held_px:.4} \
+         px at the leader's height; the fit {:.0} ms",
+        stayed.cost.wall_s * 1e3
+    );
+}
+
 /// Bins at an alias past the search, and bins of another scene (valid,
 /// with information, at an NCC near 0), don't move the fit: the
 /// prediction's own validity, the NCC gate and the Huber loss hold them

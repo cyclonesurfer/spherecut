@@ -476,6 +476,10 @@ pub struct Knobs {
     /// their tolerances, as one: the control of holding each to its
     /// own.
     pub one_tolerance: bool,
+    /// The fits after stage F's hold the ground's height where stage F
+    /// frees it, at the height each starts from, the leader's or the
+    /// best group's: the control of freeing it in each.
+    pub held_height: bool,
 }
 
 impl Default for Knobs {
@@ -489,6 +493,7 @@ impl Default for Knobs {
             switches: 3,
             seek: true,
             one_tolerance: false,
+            held_height: false,
         }
     }
 }
@@ -1306,6 +1311,18 @@ impl Shape {
         }
     }
 
+    /// The ground's height where stage F frees it, no tripod's being
+    /// given: every fit that judges a candidate frees it as well, as
+    /// each sector's q is profiled out in each (8.4's stage J frees "the
+    /// scale and q as above"). A height held at another group's fit
+    /// would judge a candidate over a ground its own rig doesn't put
+    /// there: the planted class, held at the height a leader of the
+    /// other binding found, leaves 0.34 px where it leaves 0.04 px when
+    /// it leads.
+    fn height(&self, knobs: &Knobs) -> Option<usize> {
+        (self.free.contains(&INV_H) && !knobs.held_height).then_some(INV_H)
+    }
+
     /// The scene of a candidate whose rig holds the nadir at `down`.
     fn scene(&self, down: DVec3) -> Scene {
         if self.sectors {
@@ -1550,7 +1567,12 @@ impl Run<'_> {
         } else {
             vec![under.tz]
         };
-        let free: Vec<usize> = shape.open.then_some(SCALE).into_iter().collect();
+        let free: Vec<usize> = shape
+            .open
+            .then_some(SCALE)
+            .into_iter()
+            .chain(shape.height(self.knobs))
+            .collect();
         let mut zero: Point = [0.0; 7];
         zero[INV_H] = first.at[INV_H];
 
@@ -1662,13 +1684,15 @@ impl Run<'_> {
         let mut zero: Point = [0.0; 7];
         zero[INV_H] = first.at[INV_H];
         let scale = shape.open.then_some(SCALE);
+        let height = shape.height(self.knobs);
 
         // Each group's residual with its predicted rotation held and
-        // `axes` of it free, on predicted fields of the leading group's
+        // `axes` of it free, with the scale and the ground's height where
+        // stage F frees them, on predicted fields of the leading group's
         // strips; on its own strips where its prediction lies past
         // their search, which the flag says.
         let held = |axes: &[usize]| -> Result<Vec<(Solved, bool)>, FitError> {
-            let free: Vec<usize> = axes.iter().copied().chain(scale).collect();
+            let free: Vec<usize> = axes.iter().copied().chain(scale).chain(height).collect();
             let near: Vec<Solved> = groups
                 .iter()
                 .map(|g| {
@@ -1780,10 +1804,15 @@ impl Run<'_> {
             .collect();
 
         // Stage J: the centres held, the rotation free, from the
-        // rotation and the scale stage F found, and at the height it
+        // rotation and the scale stage F found, and from the height it
         // found for the best group, which is the leader's only where the
-        // best group leads.
-        let free_j: Vec<usize> = [RX, RY, RZ].into_iter().chain(scale).collect();
+        // best group leads; the height free where stage F frees it, as
+        // in every fit that judges a candidate here.
+        let free_j: Vec<usize> = [RX, RY, RZ]
+            .into_iter()
+            .chain(scale)
+            .chain(height)
+            .collect();
         let mut from = zero;
         from[INV_H] = fine.at[INV_H];
         for &id in &free_j {
