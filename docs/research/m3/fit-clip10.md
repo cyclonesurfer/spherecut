@@ -5,7 +5,10 @@ Clip 10 is `VID_20261022_170412_00_010.insv`: 968 frames of 2 × 3840² at 29.97
 turned by hand on the tripod, indoors (`docs/SAMPLES.md` clip 10, `docs/formats/insta360.md`
 "Pat's X5 samples"). It stands in for take 14's second heading, so everything below is
 provisional (M3 plan 8.6). The numbers are `rig-fit`'s own report; the entry the table took is
-clip 8's, with this report as its second scene (`fit-clip8.md`).
+clip 8's, with this report as its second scene (`fit-clip8.md`). The fit was run again on
+2026-11-29 at `0510bea`, after M3.6's fix round, from the same base on the same frames, alone on
+the box: its numbers below are that run's, and the scans' are the first run's, which weren't
+repeated.
 
 ## The commands
 
@@ -17,23 +20,25 @@ rig-fit VID_20261022_170412_00_010.insv --frames 3,114,129,171,354,450,468,486,9
 
 The base geometry of the run is the table's row as it stood before the fit, the placeholder:
 reversed, canvas map C, `EulerConv::PLACEHOLDER` (yaw about Y, pitch about X, roll about Z, in
-that order, roll offset −90°), turn axis Y, the translation as stored, V6 read radial only.
+that order, roll offset −90°), turn axis Y, the translation as stored, V6 read radial only. (The
+rerun was built with the table's row set back to the placeholder for that one build.)
 
 | Run | Wall | User CPU | Peak memory |
 |---|---|---|---|
-| `--turns`, 323 frames | 471.6 s | 917.9 s | 992 MiB |
-| the fit, 10 frames | 197.1 s | 266.3 s | 1948 MiB |
+| `--turns`, 323 frames (2026-11-28) | 471.6 s | 917.9 s | 992 MiB |
+| the fit, 10 frames (2026-11-29) | 181.4 s | 246.8 s | 2037 MiB |
 
-The fit itself took 117.4 s of its run: 80 unwraps of the strips in 106.2 s and 919 predicted
-fields in 6.1 s. The rest is decode. (An earlier scan of every 15th frame, 65 frames, took
-163.2 s.)
+The fit itself took 104.2 s of its run: 80 unwraps of the strips in 93.4 s and 940 predicted
+fields in 6.9 s. The rest is decode. (The first run of the fit took 197.1 s, 266.3 s of user CPU
+and 1948 MiB. An earlier scan of every 15th frame, 65 frames, took 163.2 s.)
 
 ## Stretches at rest (the review's F029)
 
 Of the 323 frames scanned, 53 are at rest (lens 0 turns under 0.02° to its next frame, with a
 standard error under 0.02°), 251 turn and 19 measured no turn at all (the strip of the next
 frame matched nowhere: frames 150, 201 to 216, 291, 294, 303 to 309, 378 to 393 and 654, the
-fastest part of each turn). Four more gave a turn with no standard error (153, 300, 738, 870).
+fastest part of each turn). Four of the 251 (153, 300, 738, 870) gave a turn with no standard
+error.
 The largest turns measured are 6.57° a frame at frame 375, 5.98° at 336, 4.98° at 663, 4.40° at
 591 and 4.11° at 156.
 
@@ -54,14 +59,14 @@ The stretches at rest, each after a turn but the first:
 | 963 to 966 | 32.13 to 32.23 | 2 | 0.004° to 0.013° |
 
 So the clip has stretches at rest after its turns, the longest 1.8 s (444 to 498, between the
-yaw and the pitch). The fit's ten frames are two a set from five of them: 3; 114 and 129; 171;
-354; 450, 468 and 486; 930 and 942. Frame 3 is from the opening stretch, which no turn precedes:
+yaw and the pitch). The fit's ten frames, two to each of its five sets, come from seven of them:
+3; 114; 129; 171; 354; 450, 468 and 486; 930 and 942. Frame 3 is from the opening stretch, which no turn precedes:
 the brief asked for frames at rest after a turn, and the run took this one from before the first
 turn as well, so nine of the ten follow a turn.
 
 The longest stretch's ends were scanned again at every frame (`rig-fit ... --turns --frames
 438:505:1`, 67 frames in 120.7 s, peak 984 MiB, 2026-11-29): frames 442 to 500 are at rest, 59
-frames from 14.75 s to 16.68 s, 1.97 s; the turns to the next frame are 0.003° to 0.019°.
+frames from 14.75 s to 16.68 s, 1.97 s; the turns to the next frame are 0.002° to 0.019°.
 Frames 438 and 439 are at rest too, and 440 and 441 turn 0.035° and 0.048°, a nudge between the
 two; from 501 the standard error passes 0.02° (0.0090° ± 0.0275°), and 503 turns 0.42°.
 
@@ -85,15 +90,21 @@ signature's terms:
 | 942 | 0.0025° | 4 | 30 | 17 | 0.99 | 0.10° | 0.012° |
 
 Against the synthetic floors (D65's "that the floors suit footage"): the planted file of
-`rig_fit_reports_a_planted_insv` (2 × 768², coded at CRF 23) gives 72 valid and 72 informed bins
-a frame at a median NCC of 0.95, and term standard errors of 0.0008° to 0.0012°. This room gives
-10 to 17 informed bins of 72, and term errors ten to three thousand times larger; frame 354 has
-56 valid bins, 10 informed, and no term determined at all. A finite term here is not a measured
-one: only frames 930 and 942 have every term under 0.1°. The frames with 27 to 31 valid bins
-(114, 129, 930, 942) are the ones with the highest NCC: there the camera is pitched or rolled
-and half the ring looks at something that doesn't match, which the NCC gate and validity drop,
-and what stays matches well. The frames with 52 to 56 valid bins have a median NCC of 0.48 to
-0.67, at or under the gate of 0.5: most of their valid bins matched poorly. The run sets no dark
+`rig_fit_reports_a_planted_insv` (2 × 768², coded at CRF 23) gives 70 to 71 valid bins a frame,
+as many informed, at a median NCC of 0.95, and term standard errors of 0.028° to 0.046° (c0's
+0.028° to 0.032°), as the review measured it at `2657325` (synth's file and the signature are
+the same at `0510bea`). That is taken under the table's row, which binds and reads otherwise than
+the file was planted, so it is no noise floor. This room gives 10 to 17 informed bins of 72, and
+term errors from about a third of the planted file's (c0 on frames 930 and 942, 0.011° and
+0.012°) to 80 to 140 times them (b1 on frame 129, 3.79°); frame 354 has 56 valid bins, 10
+informed, and no term determined at all. A finite term here is not a measured one: only frames
+930 and 942 have every term under 0.1°. The frames with 27 to 31 valid bins (114, 129, 930, 942)
+are the ones with the highest NCC: there the camera is pitched or rolled and half the ring looks
+at something that doesn't match, which the NCC gate and validity drop, and what stays matches
+well. The frames with 52 to 56 valid bins have a median NCC of 0.48 to 0.67, against 0.92 to 0.99
+for the other four: only frame 450's (0.48) is under the gate of 0.5, so on it more than half the
+valid bins are gated out of stage F, and on the other five up to half of them match no better
+than 0.52 to 0.67. The run sets no dark
 floor (`FitOptions::dark_floor` is `None`), and the report counts no bin as part sky or dark;
 indoors there is no sky, and what a part-wall, part-window bin does is not told apart from the
 rest. No setting was changed for footage.
@@ -140,8 +151,9 @@ The classes, by residual at 3840² (the five sets' residuals in brackets):
 | 7 | 4.846 px | 20.56, 21.90, 22.51, 3.09, 3.10 | 0 | 192 | as class 6 | reversed, otherwise as class 6's; it holds the placeholder |
 
 The four relative rotations differ in the signs of the small angles: the stored roll's 0.99°
-about Z and the 0.30° about X. The classes are judged within 0.375° (stage J's tolerance on
-this clip, from σ). The sets differ by a factor of six: sets 3 and 4 (frames 171 and 930, 354
+about Z and the 0.30° about X. The classes are judged within 0.375° about Z, the one direction
+the clip determines (stage J's tolerance there, max(0.05°, 3σ) of its fit along Z; a class isn't
+held about X and Y, which the clip leaves undetermined). The sets differ by a factor of six: sets 3 and 4 (frames 171 and 930, 354
 and 942) fit to 0.75 px and sets 0 to 2 to 5 px.
 
 The V6 readings, with the class fixed (residual, and its part along the seam):
@@ -168,7 +180,9 @@ row is held against a note; under C the farthest sector is at 0.87 m⁻¹ (1.2 m
 
 ## The questions
 
-σ is 4.91 px (5.35 px for Q6): the spread over the sets, far above the floor of 0.05 px.
+σ is 1.996 px (2.289 px for Q6), of stage J's judged fit (for Q6, the best class's): the larger
+of the spread over the sets, the median over the bins of each bin's mean's standard error, and
+the floor of 0.05 px. Here the spread sets both.
 Condition 1's parallax allowance is 0 on this clip: no depth is stated for it, so nothing is
 allowed for.
 
@@ -182,7 +196,7 @@ allowed for.
 | tz | camera centre, 1.25 px | as stored, 1.90 px | 3 of 5 | holds, fails, fails | open |
 | Up and down | none | | | its own rule | open |
 
-Every judged question fails condition 2, the margin: with σ near 5 px no runner-up lies the
+Every judged question fails condition 2, the margin: with σ near 2 px no runner-up lies the
 5 σ past the best that the margin asks. Nothing is decisive on this clip but the gross rule.
 
 ## The rules that fired
@@ -191,8 +205,10 @@ Seven, as the report on its own (no second scene) has them:
 
 - Gross, settled: held (the best stage-G NCC 0.72, at least 0.6).
 - Q2b, redirected: indistinguishable at the seam, so Reversed is kept.
-- Q5, redirected: d5 to d12 not measurable at the seam on this unit, so RadialOnly is kept (the
-  worst of 21 readings 2.74 px).
+- Q5, open: best of 21, not decisive, and the reading the classes were judged under is kept
+  (RadialOnly; the best fails condition 2, at 0.27 px against the runner-up's 0.38 px, 4 of 5
+  sets). The other V6 readings' predicted fields lie 4.6 px to 30.9 px from the best's, so they
+  aren't 8.6's "not measurable", which asks that they all lie within 0.05 px of it.
 - Q6, open: best of 8 classes, not decisive, with the simplest of its 108 members (it fails
   condition 2). The fine class is open: both tilts are undetermined.
 - V3 or V6, redirected: V6, the one field 136 = 4 marks in use (the question is take 14's).
@@ -210,7 +226,8 @@ determine. `fit-clip8.md` says how the entry was taken.
 ## The gate's run, on other frames
 
 The Tier 2c gate `rig_fit_clip8_10_provisional` fits this clip again, from the table's row and
-on frames of its own: it scans every 15th frame (65 turns, 145 s), finds 12 at rest (0, 120,
+on frames of its own (its run of 2026-11-29 at `0510bea`): it scans every 15th frame (65 turns,
+141.9 s), finds 12 at rest (0, 120,
 135, 165, 360, 435, 450, 465, 480, 495, 930 and 945) and fits ten spread over them. Four of
 the ten lie in one stretch, 450 to 495.
 
@@ -219,13 +236,14 @@ rig-fit VID_20261022_170412_00_010.insv --frames 0,120,135,165,360,450,465,480,4
     --kind turn --json fit-clip10.json
 ```
 
-It took 144.9 s. All ten are at rest. Under the row they give 30 to 59 valid bins and 3 to 17
+It took 145.9 s, the fit 100.8 s of it. All ten are at rest. Under the row they give 30 to 59 valid bins and 3 to 17
 informed, at a median NCC of 0.39 to 0.98 (frame 135 the 3 and the 0.39). Stage G's best band
 NCC is 0.7536 on frames 0 and 120. Stage F's median residual is 0.178 px; it puts the relative
 roll at −0.531° ± 0.160° and leaves both tilts undetermined. The first run's 0.476° ± 0.010°
 was fitted from a reversed class and this from a direct one, so the two aren't one number, but
-the σ is sixteen times wider here. σ for the questions is 12.05 px (11.26 px for Q6), against
-4.91 px on the first run's frames.
+the σ is sixteen times wider here. Stage J's tolerance about Z is 0.590°. σ for the questions
+is 2.275 px (1.629 px for Q6), the sets' spread in both, against 1.996 px on the first run's
+frames.
 
 | Class | Residual | Sets | Wins | Binding | Members | Holds |
 |---|---|---|---|---|---|---|
@@ -249,8 +267,10 @@ ranking: on these frames the best class is a direct one, and the best reversed c
 one that holds the placeholder with the row, where the first run's frames ranked the row's
 class first of eight and the placeholder's last. Ten frames at rest of this clip don't fix its
 classes; which ten decides. The first run's ten came from a scan five times finer and fit with
-a σ of 4.9 px against 12 px here, which is why the row is theirs. `fit-clip8.md` has what the
-gate held and what it took to hold.
+a σ of 2.0 px against 2.3 px here: not much narrower, and neither run tells the classes apart.
+The row's conventions were taken with the first run's report as clip 8's second scene, and clip
+8's fit with this run's as its second scene writes the same ones; `fit-clip8.md` has how, and
+what the gate held and what it took to hold.
 
 ## Up and down, and record 2
 
@@ -270,9 +290,11 @@ the table's row, is in
 
 ## The gain (P-GAIN)
 
-ln of lens 1 over lens 0 in the band, for R, G and B: −0.0121, 0.0029, 0.0000, with a spread
-over the sets of 0.0026, 0.0076, 0.0026. The lenses agree to about 1 %: within a spread of each
-other but for R.
+ln of track 1's lens over track 0's in the band, for R, G and B: +0.0121, −0.0029, −0.0000,
+with a spread over the sets of 0.0026, 0.0076, 0.0026. (Before the fix round the report gave
+it between the blocks of the leading group's binding, unrecorded, and printed −0.0121, 0.0029,
+0.0000 here.) The lenses agree to about 1 %: within a spread of each other but for R. The
+gate's run gives +0.0147, +0.0071, +0.0077 (spread 0.0040, 0.0096, 0.0080).
 
 ## The image circle (U13)
 
