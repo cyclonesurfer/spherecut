@@ -122,8 +122,9 @@ pub struct CalibSnapshot {
     pub window: [u32; 2],
     /// Field 27's offset of the window in its square ([0, 0] on the X5;
     /// [0, 0] without a field 27), kept from the start since plan
-    /// amendment 7 allows it. Nothing reads it until M3.6 rules on plan
-    /// 3.2's U13: [`CalibSnapshot::calibration`] leaves it out, as camera's
+    /// amendment 7 allows it. Nothing reads it: M3.6's image circle left
+    /// reading D out on clips 8 and 10 (plan 3.2's U13, D64), so
+    /// [`CalibSnapshot::calibration`] leaves it out, as camera's
     /// `to_calibration` does.
     pub window_offset: [u32; 2],
     pub raw: RawStrings,
