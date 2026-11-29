@@ -11659,7 +11659,7 @@ Pat's clips 8 and 10 showed of it (`docs/research/m3/fit-clip8.md`,
 `rig-fit` keeps the decoded planes of every frame it was given, each
 with its next frame on one track, and the fit makes a `LensPair` of one
 frame at a time: ten frames of 3840² peak at 2037 to 2055 MiB resident
-on clips 8 and 10 (about 2.1 GB), under the 4.7 GB the paragraph above
+on clips 8 and 10 (2.14 to 2.15 GB), under the 4.7 GB the paragraph above
 reckoned for ten pairs held ready at once. A fit of ten frames takes
 126 s on clip 8 and 181 s on clip 10 from the placeholder, and 130.5 s
 and 176.5 s from the row, in the dev profile on the cloud's four cores,
