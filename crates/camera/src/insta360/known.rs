@@ -163,7 +163,8 @@ const REFUSED: Row = Row {
     ..X5
 };
 
-/// The table, one row a body.
+/// The table: one row a body, and [`REFUSED`], the tests' row of no
+/// camera.
 const ROWS: &[Row] = &[X5, REFUSED];
 
 /// The notice a model with no row of its own gets.

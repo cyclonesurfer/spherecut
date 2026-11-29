@@ -579,8 +579,9 @@ fn stitched(geometry: &str) -> [&str; 10] {
 const LENS0: [&str; 6] = ["--lens", "0", "--size", "384x384", "--frame", "5"];
 
 /// `frame --reference` of `small()` with [`stitched`]'s flags under the
-/// geometry the file planted ([`planted_arg`]), run once a binary: `frame_insv_reference_matches_the_library` holds it to the
-/// library, and `frame_insv_stitches_on_the_gpu` the GPU's to it.
+/// geometry the file planted ([`planted_arg`]), run once a binary:
+/// `frame_insv_reference_matches_the_library` holds it to the library,
+/// and `frame_insv_stitches_on_the_gpu` the GPU's to it.
 fn reference_equirect() -> &'static (Ran, PathBuf) {
     static RAN: OnceLock<(Ran, PathBuf)> = OnceLock::new();
     RAN.get_or_init(|| {
