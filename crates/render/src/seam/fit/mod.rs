@@ -236,9 +236,12 @@ impl FitOptions {
     ///
     /// The gate and the two floors start at an NCC of 0.5 (8.2's line
     /// under which a stitch has failed grossly), a mismatch of 0.01 and
-    /// no dark floor. They are M3.6's to set where the estimator first
-    /// meets coded noise and footage (the plan's amendment 5), and a
-    /// caller that depends on one names it.
+    /// no dark floor. M3.6, where the estimator first met coded noise
+    /// and footage (the plan's amendment 5), left them as they are: two
+    /// stand-in clips can't tell a scene with little texture at the seam
+    /// from a floor too high for coded footage, and take 14 is the first
+    /// clip that can (D65's note of 2026-11-28). A caller that depends on
+    /// one names it.
     pub fn new(kind: Kind) -> FitOptions {
         FitOptions {
             kind,

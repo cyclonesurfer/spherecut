@@ -42,9 +42,10 @@ pub struct Known {
     /// The track of the lens on the screen's side, once a take settles it
     /// (take 15, M3.12); `None` until then.
     pub screen_side_track: Option<u8>,
-    /// Whether the app stitches the model's files. False when M3.6's
+    /// Whether the app stitches the model's files. False when a model's
     /// clips fail 8.6's gross rule, and the app then shows such files as
-    /// lenses (13.2).
+    /// lenses (13.2); the X5's clips 8 and 10 held it in M3.6, and no
+    /// camera's row refuses.
     pub stitchable: bool,
     /// What a user is told about the entry, such as "geometry assumed
     /// from the X5" for a model with no entry of its own; `None` when
