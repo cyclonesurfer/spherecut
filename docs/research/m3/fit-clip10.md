@@ -57,6 +57,12 @@ So the clip has stretches at rest after its turns, the longest 1.8 s (444 to 498
 yaw and the pitch). The fit's ten frames are two a set from five of them: 3; 114 and 129; 171;
 354; 450, 468 and 486; 930 and 942.
 
+The longest stretch's ends were scanned again at every frame (`rig-fit ... --turns --frames
+438:505:1`, 67 frames in 120.7 s, peak 984 MiB, 2026-11-29): frames 442 to 500 are at rest, 59
+frames from 14.75 s to 16.68 s, 1.97 s; the turns to the next frame are 0.003° to 0.019°.
+Frames 438 and 439 are at rest too, and 440 and 441 turn 0.035° and 0.048°, a nudge between the
+two; from 501 the standard error passes 0.02° (0.0090° ± 0.0275°), and 503 turns 0.42°.
+
 ## The frames
 
 Every one of the ten is at rest. Valid bins of the ring's 72, the bins whose information
