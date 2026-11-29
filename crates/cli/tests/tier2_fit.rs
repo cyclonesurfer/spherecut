@@ -1531,9 +1531,9 @@ const REGISTER_SIZE: (u32, u32) = (1280, 640);
 /// 400 and 800 at an NCC of 0.956 and frame 0 at 0.805, and clip 10's
 /// lies 62° from its frame 0 where clip 8's lies 14.6° from every
 /// frame. So only a camera that stands still through its clip shows at
-/// frame 0 what its thumbnail shows. Clip 8 is indoors, with no horizon
-/// for the rule to pick by (a tilt of 62° to 88° under every turn), so
-/// the stitch is under the table's own turn.
+/// frame 0 what its thumbnail shows. Clip 8 stands under a porch roof,
+/// with no horizon for the rule to pick by (a tilt of 61° to 89° under
+/// every turn at 0510bea), so the stitch is under the table's own turn.
 ///
 /// Controls: our stitch turned a quarter turn about the vertical; and
 /// our stitch with the lenses swapped, each track's picture where the
