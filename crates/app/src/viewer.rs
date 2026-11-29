@@ -64,9 +64,10 @@ impl DrawKey {
     }
 }
 
-/// What the viewer projects: one stream's frame, or a camera's two lenses
-/// by track, as [`SourceRef::Rig`](spherecut_render::SourceRef::Rig) takes
-/// them, with the rig packed for the shader for those slots' own sizes.
+/// What the viewer projects (M3 plan 13.2): one stream's frame, or a
+/// camera's two lenses by track, as
+/// [`SourceRef::Rig`](spherecut_render::SourceRef::Rig) takes them, with
+/// the rig packed for the shader for those slots' own sizes.
 #[derive(Debug, Clone)]
 pub enum ViewerSource {
     One(Arc<GpuFrame>),
@@ -212,8 +213,9 @@ impl ViewerResources {
         }
     }
 
-    /// The overview's thumbnail as its target holds it, read back with
-    /// the resources' own device, for tests: `None` before one was drawn.
+    /// The overview's thumbnail as its target holds it (M3 plan 13.2's
+    /// overview), read back with the resources' own device, for tests:
+    /// `None` before one was drawn.
     /// The read waits for the GPU, so the viewer's draw never makes it.
     #[doc(hidden)]
     pub fn read_overview(&self) -> Option<Result<Texels, RenderError>> {

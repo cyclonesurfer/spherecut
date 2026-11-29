@@ -145,7 +145,7 @@ impl Notice {
 
     /// A camera's file shown as its lenses for want of a calibration a
     /// stitch reads (`why` `None`), or one `media::project::camera_source`
-    /// refused, `why` in its words.
+    /// refused, `why` in its words (M3 plan 13.5's "no calibration").
     #[expect(unused_variables, reason = "M3.10 unit (a) writes the body")]
     pub fn no_calibration(why: Option<&str>) -> Notice {
         todo!("M3.10 unit (a)")
@@ -181,8 +181,9 @@ impl Notice {
         todo!("M3.10 unit (a)")
     }
 
-    /// A rig the builder or the packer refused, `why` in its words: the
-    /// pair is shown as its lenses.
+    /// A rig the builder (`Rig::build`) or the packer (`render::rig::pack`,
+    /// M3 plan amendment 10) refused, `why` in its words: the pair is
+    /// shown as its lenses, in 13.2's raw view.
     #[expect(unused_variables, reason = "M3.10 unit (a) writes the body")]
     pub fn rig(why: &str) -> Notice {
         todo!("M3.10 unit (a)")

@@ -2223,10 +2223,6 @@ fn two_streams_keyframe_seek_back_on_three_slots_with_the_cache_full() {
     common::join(player);
 }
 
-/// A keyframe seek back lands on a keyframe the cache doesn't hold, and
-/// decoding on from it to the time asked for fills the cache: the frame
-/// it landed on must stay until it is in a slot, though it is the
-/// farthest behind the playhead.
 #[test]
 #[ignore = "M3.10 unit (a)"]
 fn a_seek_while_playing_on_three_slots_and_two_streams_doesnt_wait_its_limit() {
@@ -2245,6 +2241,10 @@ fn decode_times_are_kept_a_stream() {
     todo!()
 }
 
+/// A keyframe seek back lands on a keyframe the cache doesn't hold, and
+/// decoding on from it to the time asked for fills the cache: the frame
+/// it landed on must stay until it is in a slot, though it is the
+/// farthest behind the playhead.
 #[test]
 fn a_keyframe_seek_back_with_the_cache_full_lands_on_its_keyframe() {
     let frame = 64 * 32 * 3 / 2;

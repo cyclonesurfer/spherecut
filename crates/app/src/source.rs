@@ -49,7 +49,14 @@ pub struct Made {
 /// first stream opened as `info`, and then, for a `report` whose camera
 /// file names lenses, the camera half, [`camera_of`]. The media's source
 /// is the camera's dual fisheye when that is [`CameraSource::Stitched`],
-/// and equirect otherwise. It reads the file, its first MiB and its
+/// and equirect when it is [`CameraSource::NotACamera`],
+/// [`CameraSource::NoCalibration`] or [`CameraSource::Refused`], as
+/// amendment 9 keeps a camera file whose source `validate` refuses. What
+/// it is for [`CameraSource::Unstitchable`], a camera the built-in table
+/// doesn't stitch, isn't settled: amendment 9's Open list leaves the
+/// table's `stitchable: false` rows to M3.10 and M3.11, and amendment 11
+/// notes that agents' `project create` makes such a file a dual-fisheye
+/// source with no warning. It reads the file, its first MiB and its
 /// trailer, so it runs on a [`Job`](crate::jobs::Job), never on the UI
 /// thread, where the trailer's read panics through `may_block` in a debug
 /// build. An error, in words, when `project_media` makes no media.
@@ -88,8 +95,8 @@ pub const GEOMETRY_MEASURED: &str = "Lens geometry measured";
 /// call neither measured nor newer (amendment 9's "superseded").
 pub const GEOMETRY_OTHER: &str = "Lens geometry replaced";
 
-/// "Stitch it": one `set_source` making media `media`'s source the
-/// camera's dual fisheye `source`.
+/// "Stitch it" (M3 plan 13.5): one `set_source` making media `media`'s
+/// source the camera's dual fisheye `source`.
 #[expect(unused_variables, reason = "M3.10 unit (a) writes the body")]
 pub fn stitch_it(media: MediaId, source: DualFisheye) -> Vec<Edit> {
     todo!("M3.10 unit (a)")
@@ -119,7 +126,8 @@ pub fn table_geometry_edit(
 /// One `set_source` of media `media`'s `source` with `geometry` in place
 /// of its own, its status `Status::User` and its evidence naming `what`
 /// over the old evidence, as frame's `--geometry` words its own
-/// (`GeometryEdits::apply` in the CLI).
+/// (`GeometryEdits::apply` in the CLI): the Stitch pane's Geometry line's
+/// edit (M3 plan 13.3).
 #[expect(unused_variables, reason = "M3.10 unit (a) writes the body")]
 pub fn user_geometry(
     media: MediaId,

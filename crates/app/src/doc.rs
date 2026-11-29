@@ -152,9 +152,9 @@ pub struct Doc {
     /// [`Doc::sync_rig`] builds, and its revision, which the viewer's
     /// draw key holds (M3 plan 13.2). None from [`Doc::new`].
     pub rig: Option<(Rig, u64)>,
-    /// A tune being changed in the Stitch pane, shown until the change
-    /// ends, as [`Doc::preview`] is for a view: the project changes only
-    /// then. None from [`Doc::new`].
+    /// A tune being changed in the Stitch pane (M3 plan 13.3), shown
+    /// until the change ends, as [`Doc::preview`] is for a view: the
+    /// project changes only then. None from [`Doc::new`].
     pub tune_preview: Option<Tune>,
 }
 
@@ -233,19 +233,20 @@ impl Doc {
         }
     }
 
-    /// The rig's revision, 0 with no rig.
+    /// The rig's revision, 0 with no rig: the viewer's key holds it, so
+    /// that a tune change redraws (M3 plan 13.2).
     pub fn rig_rev(&self) -> u64 {
         self.rig.as_ref().map_or(0, |(_, rev)| *rev)
     }
 
-    /// Build or rebuild [`Doc::rig`] from the clip's media's source,
-    /// through `DualFisheye::rig`, for the pair's tracks, whose sides, by
-    /// track, are `sides`, from their stream infos (`None` while they
-    /// aren't known). The tune being changed, [`Doc::tune_preview`],
-    /// stands in for the stored one while there is one, and
-    /// `Tune::default()` does when `default_tune` is set (rung 5's
-    /// control, the app's `Controls`). The revision rises by one exactly
-    /// when what the rig is built from changed. A refusal is the
+    /// Build or rebuild [`Doc::rig`] from the clip's media's source (M3
+    /// plan 13.2), through `DualFisheye::rig`, for the pair's tracks,
+    /// whose sides, by track, are `sides`, from their stream infos (`None`
+    /// while they aren't known). The tune being changed,
+    /// [`Doc::tune_preview`], stands in for the stored one while there is
+    /// one, and `Tune::default()` does when `default_tune` is set (rung
+    /// 5's control, the app's `Controls`). The revision rises by one
+    /// exactly when what the rig is built from changed. A refusal is the
     /// builder's.
     #[expect(unused_variables, reason = "M3.10 unit (a) writes the body")]
     pub fn sync_rig(

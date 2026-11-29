@@ -353,7 +353,8 @@ impl PerfStats {
     }
 
     /// Record `ms` for one decode of video stream `stream`, as
-    /// [`record`](Self::record) records a stage's. A NaN isn't recorded.
+    /// [`record`](Self::record) records a stage's, for M3 plan 13.2's
+    /// "decode ms per lens". A NaN isn't recorded.
     #[expect(unused_variables, reason = "M3.10 unit (a) writes the body")]
     pub fn record_decode(&self, stream: usize, ms: f32) {
         todo!("M3.10 unit (a)")

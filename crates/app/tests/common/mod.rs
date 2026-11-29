@@ -75,12 +75,14 @@ pub fn grid_clip() -> &'static Path {
 
 /// Synth's `InsvSpec::small()` file: a camera's master of two 384²
 /// lenses and 30 frames, with the repo's own calibration in its trailer
-/// under the X5's names, written once a binary as [`grid_clip`] is.
+/// under the X5's names, written once a binary as [`grid_clip`] is: M3
+/// plan 13.5's synthetic `.insv`.
 pub fn insv_small() -> &'static Path {
     todo!("M3.10 unit (a)")
 }
 
-/// [`insv_small`]'s file with synth's `fault` planted.
+/// [`insv_small`]'s file with synth's `fault` planted, for M3 plan 13.5's
+/// notices of a camera's file that isn't stitched.
 #[expect(unused_variables, reason = "M3.10 unit (a) writes the body")]
 pub fn insv_fault(fault: InsvFault) -> PathBuf {
     todo!("M3.10 unit (a)")
@@ -89,7 +91,8 @@ pub fn insv_fault(fault: InsvFault) -> PathBuf {
 /// A camera file whose source `media::project::camera_source` refuses at
 /// the default tune: [`insv_small`]'s with both blocks' focal lengths
 /// times 1.07, so that each lens's θ_frame falls under the 95° the
-/// default 5° feather needs, as agent's tests make M3.9's.
+/// default 5° feather needs, as agent's tests make M3.9's (M3 plan
+/// amendment 9's "who builds a source").
 pub fn insv_refused() -> PathBuf {
     todo!("M3.10 unit (a)")
 }
@@ -97,13 +100,13 @@ pub fn insv_refused() -> PathBuf {
 /// [`insv_small`]'s file under the field 2 of the built-in table's
 /// refusing row of no camera (camera's `known::REFUSED_FIELD_2`), so that
 /// its probe report's `camera_file.table_refusal` holds the table's
-/// words.
+/// words (M3 plan 5.3; amendment 11's "a camera the table refuses").
 pub fn insv_unstitchable() -> PathBuf {
     todo!("M3.10 unit (a)")
 }
 
 /// Step until the app shows the open file's pair stitched
-/// (`AppState::stitched`), or fail.
+/// (`AppState::stitched`, M3 plan 13.2), or fail.
 #[expect(unused_variables, reason = "M3.10 unit (a) writes the body")]
 pub fn until_stitched(h: &mut Harness<'_, SpherecutApp>) {
     todo!("M3.10 unit (a)")

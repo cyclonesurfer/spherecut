@@ -9,7 +9,8 @@ use spherecut_sphere::rig::{Geometry, Rig};
 
 use crate::app::AppState;
 
-/// The Stitch pane's own state, which [`crate::reframe::Reframe`] holds.
+/// The Stitch pane's own state (M3 plan 13.3), which
+/// [`crate::reframe::Reframe`] holds.
 #[derive(Debug, Default)]
 pub struct StitchPane {
     /// The seam view the pane shows (13.3's "off, weights, difference").
@@ -97,8 +98,9 @@ pub fn q_of_metres(m: f64) -> f64 {
     todo!("M3.10 unit (c)")
 }
 
-/// The stitch distance in metres for `q` in m⁻¹, as the pane shows it:
-/// `None` for q = 0, an infinite distance, which the pane shows as ∞.
+/// The stitch distance in metres for `q` in m⁻¹, as the pane shows it
+/// (13.3's Seam line): `None` for q = 0, an infinite distance, which the
+/// pane shows as ∞.
 #[expect(unused_variables, reason = "M3.10 unit (c) writes the body")]
 pub fn metres_of_q(q: f64) -> Option<f64> {
     todo!("M3.10 unit (c)")
