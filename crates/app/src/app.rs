@@ -15,8 +15,8 @@ use spherecut_core::project::{Orientation, Source};
 use spherecut_media::backend::{MediaBackend, SeekMode, VideoStreamInfo};
 use spherecut_media::doctor::{DoctorReport, Issue, Severity};
 use spherecut_playback::{
-    AudioOutputFactory, HwPromise, HwSupport, LockSpec, PlayState, Player, PlayerConfig,
-    PlayerEvent, PlayerParts, PlayerSnapshot, Presented, Repaint,
+    AudioOutputFactory, HwPromise, HwSupport, LockSpec, LockStatus, PlayState, Player,
+    PlayerConfig, PlayerEvent, PlayerParts, PlayerSnapshot, Presented, Repaint,
 };
 use spherecut_render::{DebugMode, Filter, Framing, Gpu, SlotGeom, ViewParams};
 use spherecut_sphere::grab::{GrabFit, GrabStart};
@@ -508,9 +508,11 @@ impl SpherecutApp {
             self.tree
                 .make_active(|_, tile| matches!(tile, Tile::Pane(Pane::Files)));
         }
-        // The pass's picture, packed once for the viewer and the overview.
+        // The pass's picture, packed once for the viewer and the overview,
+        // and a short lens's notice worded for the rig there is now.
         let filter = self.state.view.filter;
         self.state.overview_frame = self.state.pass_picture(filter);
+        self.state.reword_lens_short();
         egui::CentralPanel::default().show(ui, |ui| {
             let mut behavior = Behavior {
                 state: &mut self.state,
@@ -890,7 +892,54 @@ impl AppState {
         }
     }
 
-    fn event(&mut self, e: PlayerEvent) {
+    /// The open pair's short lens and how many frames short it is, from
+    /// its two streams' frame counts, as the player's lock compares them:
+    /// `None` without two counts or when they agree.
+    fn short_lens(&self) -> Option<(usize, u64)> {
+        let count = |k: usize| self.streams.get(k)?.as_ref()?.frame_count;
+        let (a, b) = (count(0)?, count(1)?);
+        match a.cmp(&b) {
+            std::cmp::Ordering::Greater => Some((1, a - b)),
+            std::cmp::Ordering::Less => Some((0, b - a)),
+            std::cmp::Ordering::Equal => None,
+        }
+    }
+
+    /// A pair's lens by its stream, as the window names lenses: its
+    /// calibration block's letter with its track ("Lens B, track 0"), the
+    /// block the doc's rig gives that track, or its track alone while
+    /// there is no rig.
+    fn lens_name(&self, stream: usize) -> String {
+        let rig = self.reframe.doc.as_ref().and_then(|d| d.rig.as_ref());
+        match rig.and_then(|(r, _)| r.lenses.iter().position(|l| l.track == stream)) {
+            Some(block) => format!("Lens {}, track {stream}", ["A", "B"][block]),
+            None => format!("Track {stream}"),
+        }
+    }
+
+    /// A short lens's notice, while it is up, worded again when the lens's
+    /// name changed: once the doc's rig arrives, with its block's letter,
+    /// and once more if a later rig gives its track to the other block
+    /// (Swap lenses). From the open streams' frame counts; `push` keeps a
+    /// dismissal. Run every pass.
+    fn reword_lens_short(&mut self) {
+        let Some(n) = self.notices.get(&NoticeKind::LensShort) else {
+            return;
+        };
+        let Some((stream, frames)) = self.short_lens() else {
+            return;
+        };
+        let words = Notice::lens_short(&self.lens_name(stream), frames);
+        if n.what != words.what {
+            self.notices.push(words);
+        }
+    }
+
+    /// A player's event into the window's notices and streams: what
+    /// [`SpherecutApp::logic`]'s tick does with each, and what a test
+    /// hands over as a player would send it.
+    #[doc(hidden)]
+    pub fn event(&mut self, e: PlayerEvent) {
         use NoticeKind as K;
         match e {
             PlayerEvent::Opened { stream, info } => {
@@ -988,15 +1037,38 @@ impl AppState {
                 ))
                 .fix("Set a larger cache: SPHERECUT_FRAME_CACHE_MIB=4096 spherecut"),
             ),
-            // The lock's notices are M3.10's (13.2): until then a refused
-            // lock shows the raw view as before, and a short lens ends the
-            // pair unannounced.
+            // An event carries no open's identity, and a worker past its
+            // check can send the last file's after the next open (D36):
+            // a refusal is the open file's while the snapshot taken with
+            // it shows the open refused on that field, or is the copy
+            // from before, which can't say; a stale copy is told of it, so
+            // that this pass shows the lenses.
+            PlayerEvent::LockRefused { field } => {
+                let lock = self.snapshot.lock.as_mut();
+                let ours = !self.snapshot.fresh
+                    || lock
+                        .as_ref()
+                        .is_some_and(|l| l.status == LockStatus::Refused { field });
+                if ours {
+                    if let Some(l) = lock {
+                        l.status = LockStatus::Refused { field };
+                    }
+                    self.notices.push(Notice::lock_refused(field));
+                }
+            }
+            // The open pair's while its streams' frame counts give that
+            // stream that many fewer; named by the rig there is, and worded
+            // again when one comes (`reword_lens_short`).
+            PlayerEvent::LensShort { stream, frames } => {
+                if self.short_lens() == Some((stream, frames)) {
+                    let words = Notice::lens_short(&self.lens_name(stream), frames);
+                    self.notices.push(words);
+                }
+            }
             PlayerEvent::AudioLate
             | PlayerEvent::Decoder { .. }
             | PlayerEvent::StreamEnded { .. }
-            | PlayerEvent::Ended
-            | PlayerEvent::LockRefused { .. }
-            | PlayerEvent::LensShort { .. } => {}
+            | PlayerEvent::Ended => {}
         }
     }
 

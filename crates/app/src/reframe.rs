@@ -313,6 +313,14 @@ impl Reframe {
         self.span = None;
     }
 
+    /// The span the player was last given since its last open, for the
+    /// tests: neither the player's snapshot nor a hook of its gives it
+    /// back.
+    #[doc(hidden)]
+    pub fn span(&self) -> Option<PlaySpan> {
+        self.span
+    }
+
     /// The open file forgotten, with its notices: the source's notices
     /// the user dismissed for it are shown again for the next file, and
     /// the source's notices are set again on the next pass.
@@ -1207,12 +1215,30 @@ impl AppState {
     }
 
     /// The player plays the trim, or the whole video without a project.
+    /// A locked pair's trim ends no later than the pair does, at the
+    /// earlier of its lenses' ends (M3 plan amendment 6): the project took
+    /// its clip from stream 0, and a lens a frame short ends the pair a
+    /// frame sooner. Each lens's end is its stream's duration, the clip
+    /// time its last frame's interval ends at.
     fn sync_span(&mut self) {
+        let locked = self
+            .snapshot
+            .lock
+            .is_some_and(|l| l.status == spherecut_playback::LockStatus::Locked);
+        let lens_end = |k: usize| self.streams.get(k)?.as_ref()?.duration;
+        let pair_end = match (lens_end(0), lens_end(1)) {
+            (Some(a), Some(b)) if locked => Some(a.min(b)),
+            _ => None,
+        };
         let want = self.reframe.doc.as_ref().map(|d| {
             let r = d.clip().source;
+            let end = match pair_end {
+                Some(e) if r.start < e && e < r.end => e,
+                _ => r.end,
+            };
             PlaySpan {
                 start: r.start,
-                end: r.end,
+                end,
                 looping: self.reframe.looping,
             }
         });
