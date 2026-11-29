@@ -4,8 +4,9 @@
 //! and the viewer shows them side by side and flat, each in its column
 //! where `raw_place` puts it, pixel for pixel the flat still of its frame,
 //! black around them. A drag there leaves the view alone, and a notice
-//! says why the pictures aren't stitched. The grid equirect opened after
-//! is projected again.
+//! says why the pictures aren't stitched, beside the lock's own notice
+//! when the pair can't be locked (M3 plan section 9). The grid equirect
+//! opened after is projected again, with neither notice.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -18,11 +19,12 @@ use std::time::Duration;
 use egui::epaint::ViewportInPixels;
 use egui_kittest::Harness;
 use spherecut_app::SpherecutApp;
-use spherecut_app::notices::NoticeKind;
+use spherecut_app::notices::{Notice, NoticeKind};
 use spherecut_app::viewer::{self, RawShown, ViewerResources};
 use spherecut_media::backend::FfmpegBackend;
 use spherecut_media::encode::MuxedAs;
 use spherecut_playback::LockStatus;
+use spherecut_playback::lock::field;
 use spherecut_render::{Pixels, StillOptions, ViewParams, render_still};
 use spherecut_synth::Pattern;
 use spherecut_synth::media::{self, Codec, Spec};
@@ -137,6 +139,25 @@ fn a_cameras_lenses_show_side_by_side_and_flat() {
         "{}",
         notice.what
     );
+    // A Matroska pair has no timing tables to compare: its lock is
+    // refused, and said so, beside the Lenses notice.
+    common::step_until(&mut h, Duration::from_secs(20), "the lock's notice", |a| {
+        a.state.notices.get(&NoticeKind::LockRefused).is_some()
+    });
+    let s = &h.state().state;
+    assert_eq!(
+        s.snapshot.lock.map(|l| l.status),
+        Some(LockStatus::Refused {
+            field: field::TIMING
+        })
+    );
+    assert_eq!(
+        s.notices
+            .get(&NoticeKind::LockRefused)
+            .map(Notice::copy_text),
+        Some(Notice::lock_refused(field::TIMING).copy_text())
+    );
+    assert!(s.notices.get(&NoticeKind::Lenses).is_some());
     common::step_until(
         &mut h,
         Duration::from_secs(20),
@@ -249,13 +270,15 @@ fn a_cameras_lenses_show_side_by_side_and_flat() {
     assert_eq!(h.state().state.view.q, q0);
     assert!(h.state().state.drag.is_none());
 
-    // The grid equirect: projected, the columns gone, the notice too.
+    // The grid equirect: projected, the columns gone, the notices too.
     h.state_mut().state.open(common::grid_clip().to_path_buf());
     common::until_shown(&mut h, &rs);
     let s = &h.state().state;
     assert_eq!(s.columns(), 1);
     assert!(!s.raw_view());
     assert!(s.notices.get(&NoticeKind::Lenses).is_none());
+    assert!(s.notices.get(&NoticeKind::LockRefused).is_none());
+    assert!(s.notices.get(&NoticeKind::LensShort).is_none());
     assert!(raw_last(&rs).is_empty());
 }
 
@@ -302,8 +325,10 @@ fn the_lenses_open_where_the_file_was() {
 
 /// A camera's raw MP4 opens its two lenses locked (m3-plan section 9):
 /// once both show, the snapshot's lock is `Locked` and both lenses show
-/// one frame time. Its control, the Matroska file, which has no tables
-/// to compare, is not.
+/// one frame time. It still shows as its lenses, now because it has no
+/// calibration: its report names no camera, so it has no rig to stitch
+/// by (M3 plan 13.2). Its control, the Matroska file, which has no
+/// tables to compare, is not locked.
 #[test]
 fn the_raw_view_locks_an_mp4_pair() {
     let gpu = common::gpu();
