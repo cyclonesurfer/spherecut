@@ -1544,8 +1544,14 @@ pub struct LensOffset {
     pub rows: Vec<[f64; 6]>,
     /// The sweep over k = −2 to 2.
     pub sweep: Sweep,
-    /// The control: the same rows with lens 1 read a frame late, so
-    /// that the true offset sits at k = −1.
+    /// The sweep over the same rows read a frame on, lens 1's frame
+    /// n + k + 1 against lens 0's frame n, so that a lens 1 on time
+    /// reads here as a frame early, at k = −1. Its margin there is the
+    /// sweep's at k = +1 negated, with the same standard error: an
+    /// identity of the sweep, printed beside it and held to nothing, and
+    /// no control. The offset rule's control is the Tier 2c gate's
+    /// synthetic pair with lens 1 planted a frame late (`planted_late`
+    /// in cli's `tests/tier2_fit.rs`).
     pub late: Sweep,
     /// Each measured frame's turn and seam, for the regression.
     pub frames: Vec<OffsetTurn>,
@@ -1565,8 +1571,9 @@ pub struct LensOffset {
 /// in which it turns
 /// ([`offset::windows`]); each window's seam rms with lens 1 shifted by
 /// k = −2 to 3 frames, from each frame's strips unwrapped once; the
-/// sweep over k = −2 to 2 and, as its control, over the same rows read
-/// a frame late ([`offset::sweep`]); and the regression of the seam's
+/// sweep over k = −2 to 2 ([`offset::sweep`]) and, beside it, the same
+/// over the rows read a frame on, an identity of the sweep and no
+/// control ([`LensOffset::late`]); and the regression of the seam's
 /// rigid terms on the turn over the windows' measured frames
 /// ([`offset::regress_turns`]).
 ///
