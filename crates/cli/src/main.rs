@@ -115,6 +115,21 @@ struct GuiCli {
     /// each decoded frame while the clip plays, as it must not (D40).
     #[arg(long, hide = true, requires = "smoke")]
     smoke_control_ui_waits: bool,
+    /// The smoke run with View ▸ Raw lenses on: a camera's pair shown as
+    /// its lenses, not stitched (M3.10).
+    #[arg(long, hide = true, requires = "smoke")]
+    smoke_raw_lenses: bool,
+    /// The smoke run's view turned this many degrees in yaw before it
+    /// plays, so that a camera's seam is in the picture (M3.10).
+    #[arg(
+        long,
+        hide = true,
+        value_name = "DEG",
+        requires = "smoke",
+        value_parser = smoke_yaw,
+        allow_negative_numbers = true
+    )]
+    smoke_yaw: Option<f64>,
     /// The toolkit check's timeline prototype (D26) in place of the
     /// viewer; with --proto-out, a script drives it, what each UI pass
     /// took goes there as JSON (spherecut.timeline-proto/1), and it
@@ -145,6 +160,14 @@ fn smoke_seconds(s: &str) -> Result<f64, String> {
     match s.parse::<f64>() {
         Ok(v) if v.is_finite() && v > 0.0 => Ok(v),
         _ => Err(format!("{s:?} isn't a number of seconds above 0")),
+    }
+}
+
+/// `--smoke-yaw`'s degrees, as `frame --yaw` takes them: a finite number.
+fn smoke_yaw(s: &str) -> Result<f64, String> {
+    match s.parse::<f64>() {
+        Ok(v) if v.is_finite() => Ok(v),
+        _ => Err(format!("{s:?} isn't a number of degrees")),
     }
 }
 
@@ -572,6 +595,8 @@ fn gui(args: GuiCli) -> Exit {
                 .smoke_decode_floor_ms
                 .map(|ms| std::time::Duration::from_millis(u64::from(ms))),
             control_ui_waits: args.smoke_control_ui_waits,
+            raw_lenses: args.smoke_raw_lenses,
+            yaw: args.smoke_yaw,
         }),
         proto: args
             .timeline_proto

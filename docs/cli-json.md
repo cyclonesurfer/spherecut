@@ -1044,7 +1044,10 @@ that can't be used, and `cancelled`.
 
 The GUI with a script: it opens `CLIP` in a window of 1280 × 800 points
 with the default settings and the overlay on (the stored settings and
-layout are neither read nor written), waits for its first frame, plays
+layout are neither read nor written), waits for its first frame (for a
+camera's file of two lenses, until the open has ended: the pair locked
+or refused, its project made, and the picture that will play painted,
+the pair stitched or its lenses with the notice that says why), plays
 it for `--smoke-seconds` (20 by default) or to its end, takes a
 screenshot to `--smoke-screenshot <PNG>` if given (at most 960 pixels
 wide, its aspect kept), writes one document to `JSON`, and closes. The
@@ -1085,6 +1088,20 @@ that the UI thread never waits (D34), on purpose and only here, and
 each wait counts in `blocked_on_ui_thread`, in any build. The
 document's `asked` says which of them the run had.
 
+Two more (M3.10) are for a camera's file. `--smoke-raw-lenses` turns
+View ▸ Raw lenses on from the run's first pass, so a pair the window
+would stitch is shown as its lenses side by side: the run waits for
+its lock as a stitched run does, and `stitched` is `false`. `--smoke-yaw
+<DEG>` (a number of degrees, negative turning left, as frame's `--yaw`)
+turns the view that many degrees in yaw before the run plays and before
+anything is timed: one edit of the project's first view key, which the
+run waits to see painted. With the lens at the centre of the default
+view, a camera's seam lies 90° to either side, where no default view
+shows it; `gui_smoke`'s stitched run asks for 90. A yaw the run can't
+apply (no project, or a first key that aims at a target) is a warning in
+the document's `warnings`, and the run goes on. `asked` says which of
+them the run had too.
+
 A window the compositor doesn't draw (a locked or blanked screen, a
 minimized window, another virtual terminal) has no UI passes, and the
 run's own limits are checked in them. A watchdog thread ends such a
@@ -1101,14 +1118,14 @@ and no `path` in its `error`. Its `result`:
 | Field | What |
 |---|---|
 | `version`, `clip`, `seconds`, `played_s`, `ended` | The build, the clip, the seconds asked for and played, and whether the clip ended first |
-| `asked` | What the run was asked to play with beside the clip (D40): `decoder` (`--smoke-decoder`'s value, or `null`), `decode_floor_ms` (`--smoke-decode-floor-ms`, or `null`) and `control_ui_waits` (whether `--smoke-control-ui-waits` was given) |
+| `asked` | What the run was asked to play with beside the clip (D40): `decoder` (`--smoke-decoder`'s value, or `null`), `decode_floor_ms` (`--smoke-decode-floor-ms`, or `null`) and `control_ui_waits` (whether `--smoke-control-ui-waits` was given); and for a camera's file (M3.10) `raw_lenses` (whether `--smoke-raw-lenses` was given) and `yaw` (`--smoke-yaw`'s degrees, or `null`) |
 | `vaapi_drain` | The VA-API drain asked for (`SPHERECUT_VAAPI_DRAIN` in the README): `off`, `download` or `picture`. Always there, `download` by default (the variable unset or empty). It names the mode even where no decoder drains, as on software and Vulkan decode; `drain` then shows nothing drained, and its `unavailable` counts VA-API decoders that couldn't |
 | `adapter` | `name`, `vendor`, `device`, `device_type`, `driver`, `driver_info` as wgpu has them, and `cpu` for lavapipe |
 | `surface_format`, `scale`, `native_scale`, `window`, `viewer`, `refresh_hz` | The window surface's format, pixels a point and the window's own scale, the window's and the viewer's size in pixels, and the monitor's refresh rate (`null` when winit doesn't know it) |
-| `raw_view`, `streams[]` | Whether the viewer showed the raw view; each video stream's `format` (as the overlay has it), `fps`, `decoder` (`software`, `vaapi` or `vulkan`), `fell_back_from` and `decode` (the Info pane's words) |
+| `stitched`, `raw_view`, `streams` | `stitched`: whether a camera's pair was shown stitched through its project's rig at every pass from the one the run began to play in to its last, so that a run whose lock was refused part way, or that fell back to the lenses, reads `false`. `raw_view`: whether the viewer showed the raw view at the run's end, each stream's picture flat. A stitched pair: `stitched` true, `raw_view` false; View ▸ Raw lenses (`--smoke-raw-lenses`), or a pair that couldn't be stitched (a notice says why): `stitched` false, `raw_view` true; a file of one equirect stream: both false. `streams`, one an open video stream: its `format` (as the overlay has it), `fps`, `decoder` (`software`, `vaapi` or `vulkan`), `fell_back_from`, `decode` (the Info pane's words) and `decode_ms`: that stream's own decode times in ms, as `recorded` (samples since the player started) and `p50`, `p95`, `p99` and `max` over the last 256 by the nearest rank, or `null` where it recorded none (the first two streams record them); `stages`' `decode` is every stream's together |
 | `lock` | A camera pair's frame lock at the run's end (M3 plan section 9): `status` (`pending`, `locked` or `refused`) and `field`, why a lock was refused (what the lenses disagreed on, such as `stts`; `timing` for a track without MP4 tables, as a Matroska file's; `open`; or `slots`, below the slot floor), else `null`. `null` for streams not opened as a pair |
 | `ui` | `frames` (UI passes) and `passes` (with those eframe ran hidden, without the UI), `expected` (`refresh_hz` × `played_s`, or the passes without a rate) and `presented` (frames over expected), the intervals' `p50`, `p95`, `p99` and `max` in ms, `hitches`, and `work`: each pass's own work as eframe counts it, without acquiring the surface, the submit and the present, as `samples`, `missed` (0), `p50`, `p95`, `p99` and `max` in ms |
-| `frames` | Over the run: `shown`, every stream's frames shown (a locked pair's twice a pair); `dropped`, the frames passed over between two shown while playing beyond the presents' cadence, and `skipped`, those up to it, which a display slower than the clip passes over by design (the cadence is one fewer than the clip's frames in the median present interval, rounded up: 1 for 120 fps at 60 Hz, 0 at or below the present rate), each counted once a pair for a locked pair and once a stream otherwise, so that a locked pair's share dropped is `dropped` over `shown` / 2 + `dropped`, of pairs; `decode_dropped`; `unpaired` (presents at which the streams showed frames of different clip times, by their time tags, locked or not) and `pair_resyncs` (times a locked pair sought both lenses to the lens behind because no time both held lay ahead; M3 plan section 9); and `expected` (the streams' rates summed × `played_s`) |
+| `frames` | Over the run: `shown`, every stream's frames shown (a locked pair's twice a pair); `dropped`, the frames passed over between two shown while playing beyond the presents' cadence, and `skipped`, those up to it, which a display slower than the clip passes over by design (the cadence is one fewer than the clip's frames in the median present interval, rounded up: 1 for 120 fps at 60 Hz, 0 at or below the present rate), each counted once a pair for a locked pair and once a stream otherwise, so that a locked pair's share dropped is `dropped` over `shown` / 2 + `dropped`, of pairs; `decode_dropped`; `unpaired` (presents at which the streams showed frames of different clip times, by their time tags, locked or not) and `pair_resyncs` (times a locked pair sought both lenses to the lens behind because no time both held lay ahead; M3 plan section 9; by the frame cache's own count as each pass reads it, so that one in the run's last 250 ms, before the player's counter has it, counts too); and `expected` (the streams' rates summed × `played_s`) |
 | `settled` | The same after the run's first second, while the cache fills, as the playback benches count them: `from_s` and `to_s` (how far in it begins and ends), `ui` (`frames`, `passes`, `expected`, `presented`, `p50`, `p95`, `p99`, `max`) and `frames` (`shown`, `dropped`, `skipped`, `decode_dropped`, `unpaired`, `pair_resyncs`, `expected`); `null` for a run that ended within its first second. `gui_smoke` judges these: the UI's share presented and its p99, the share dropped (of pairs for a locked pair; `skipped` isn't judged), and on the sync clip the A/V offset. On the X5 raw view it also judges the whole run's `lock` (`locked`), `unpaired` (0) and `pair_resyncs` (0) |
 | `late` | The first 64 UI passes after the run's first second that came more than one and a half refresh periods after the pass before (none without `refresh_hz`), each with `at_s` (seconds into the run), `interval_ms`, `work_ms` (the pass before's own work, or null) and `slowest`: per stage by its name (`decode`, `download`, `drain`, `upload_cpu`, `upload_gpu`, `render_gpu`), the slowest sample recorded in between, for those that recorded one |
 | `stages` | Per stage (`decode`, `download`, `convert`, `upload_cpu`, `upload_gpu`, `render_cpu`, `render_gpu`, `ui_frame`, `shown_interval`, `drain` (unless `SPHERECUT_VAAPI_DRAIN` is off, per frame a VA-API decoder hands out, how long it waited for its own pictures queued on the device since the frame before; samples only where a decoder drained, so none on software or Vulkan decode, on zero copy's exported frames unless `picture`, or with it off), and `pair_wait`: at each present while the clock runs and the pair is locked, how far the clock's time the present is for (its latency ahead, without the A/V offset) is past the end of the pair shown (its time plus its frame's duration), 0 while the pair's interval holds it; nothing is recorded while paused or for streams not locked): `samples`, `missed` (recorded but gone from the ring before the next pass read it), and `p50`, `p95`, `p99`, `max` in ms over the whole run, by the nearest rank |

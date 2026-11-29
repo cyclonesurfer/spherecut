@@ -86,7 +86,7 @@ use spherecut_media::probe::{ProbeError, ProbeReport};
 use spherecut_playback::{Counter, DrainWaits, LockStatus, PlayState, Player, Stage, VaapiDrain};
 use spherecut_render::{GateProbe, ProbeReport as GateProbeReport};
 
-use spherecut_core::project::{AnyKey, Ease, Edit, Key, KeyId, Orient};
+use spherecut_core::project::{AnyKey, AnyValue, Ease, Edit, Key, KeyId, Orient};
 use spherecut_core::time::{Rational, Time};
 
 use crate::app::AppState;
@@ -214,6 +214,13 @@ pub struct SmokeArgs {
     /// The control of a run with decode behind: the UI waits, at most
     /// [`CONTROL_WAIT`], for each decoded frame while the clip plays.
     pub control_ui_waits: bool,
+    /// View ▸ Raw lenses on from the run's first pass: a camera's pair
+    /// shown as its lenses, which isn't stitched then.
+    pub raw_lenses: bool,
+    /// The view turned this many degrees in yaw before the run plays
+    /// ([`yaw_edits`]), so that a camera's seam, 90° to either side of
+    /// the default view, is in the picture; none without it.
+    pub yaw: Option<f64>,
 }
 
 /// `--smoke-export`: where the export goes, and what the run sets first.
@@ -266,6 +273,39 @@ fn pan(doc: &crate::doc::Doc, end: Time) -> Vec<Edit> {
             }),
         },
     ]
+}
+
+/// `--smoke-yaw`'s edit: the first orientation key's view turned `yaw`
+/// degrees in yaw from where it looks, its pitch and roll kept, as
+/// [`pan`] turns its key at the span's end. No yaw, no edit. Why not,
+/// for a yaw the run can't apply: no project, or a first key that is an
+/// aim, which follows its target.
+fn yaw_edits(doc: Option<&crate::doc::Doc>, yaw: Option<f64>) -> Result<Vec<Edit>, String> {
+    let Some(deg) = yaw else {
+        return Ok(Vec::new());
+    };
+    let Some(doc) = doc else {
+        return Err("the run has no project whose view it could turn".into());
+    };
+    let Some(first) = doc.clip().view.orientation.keys.first() else {
+        return Err("the project's view has no key to turn".into());
+    };
+    let Orient::View(o) = first.value else {
+        return Err("the project's first view key is an aim, which follows its target".into());
+    };
+    let from = o.ypr().yaw.to_degrees();
+    let Some(turned) = crate::doc::with_angle(o, 0, from + deg) else {
+        return Err(format!(
+            "the first view key turned {deg}° in yaw isn't an orientation"
+        ));
+    };
+    Ok(vec![Edit::SetKey {
+        key: first.id,
+        at: None,
+        value: Some(AnyValue::Orientation(Orient::View(turned))),
+        ease: None,
+        spin: None,
+    }])
 }
 
 impl SmokeExport {
@@ -466,6 +506,11 @@ pub struct SmokeDriver {
     watchdog: Option<Watchdog>,
     /// The gate probe's period, with one ([`GATE_PROBE_ENV`]).
     gate_probe: Option<Duration>,
+    /// A UI pass has run: the first sets what the run asks of the window
+    /// (View ▸ Raw lenses).
+    began: bool,
+    /// What the run couldn't do as asked, for the document's warnings.
+    warnings: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -475,6 +520,8 @@ enum Phase {
         /// The Info pane's probe had ended by a pass before this one, so
         /// a camera's lenses have opened (`AppState::tick`).
         probed: bool,
+        /// Where `--smoke-yaw`'s turn of the view stands.
+        turn: Turn,
     },
     Playing(Box<Run>),
     Shooting {
@@ -491,12 +538,30 @@ enum Phase {
     },
 }
 
+/// Where `--smoke-yaw`'s turn of the view stands while the run waits
+/// to play.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    /// To be made once the picture that will play is painted.
+    Due,
+    /// Made: the run plays once a key with the turned view is painted.
+    Made,
+    /// Painted, warned of as not applied, or none asked for.
+    Done,
+}
+
 /// What the run gathers while it plays.
 #[derive(Debug)]
 struct Run {
     since: Instant,
     /// The counters when it started.
     start: [u64; Counter::ALL.len()],
+    /// The cache's own count of a locked pair's resyncs when it started,
+    /// as the snapshot read it ([`cache_resyncs`]).
+    start_resyncs: Option<u64>,
+    /// The pair was shown stitched ([`AppState::stitched`]) at every pass
+    /// since it started.
+    stitched: bool,
     /// Per stage, in [`Stage::ALL`]'s order: the samples recorded so far,
     /// those gathered since the start, and those missed.
     seen: [u64; Stage::ALL.len()],
@@ -562,21 +627,31 @@ struct Mark {
     work: usize,
     /// With the drain on, the drains' waits.
     drain: Option<DrainWaits>,
+    /// The cache's own count of a locked pair's resyncs, as the snapshot
+    /// read it ([`cache_resyncs`]).
+    resyncs: Option<u64>,
 }
 
 impl SmokeDriver {
     pub fn new(args: SmokeArgs, surface_format: String) -> SmokeDriver {
         SmokeDriver {
-            args,
             surface_format,
             refresh_hz: None,
             phase: Phase::Waiting {
                 since: Instant::now(),
                 probed: false,
+                turn: if args.yaw.is_some() {
+                    Turn::Due
+                } else {
+                    Turn::Done
+                },
             },
+            args,
             outcome: None,
             watchdog: None,
             gate_probe: gate_probe_from_env(|k| std::env::var(k).ok()),
+            began: false,
+            warnings: Vec::new(),
         }
     }
 
@@ -646,6 +721,7 @@ impl SmokeDriver {
         }
         if let Phase::Playing(run) = &mut self.phase {
             run.passes += 1;
+            run.stitched &= s.stitched();
             if let Some(p) = &s.player {
                 run.gather(p.perf());
             }
@@ -654,6 +730,9 @@ impl SmokeDriver {
 
     /// Each UI pass, after the UI: start, end, shoot, write, close.
     pub fn ui(&mut self, s: &mut AppState, ctx: &egui::Context) {
+        if !std::mem::replace(&mut self.began, true) && self.args.raw_lenses {
+            s.raw_lenses = true;
+        }
         self.step(s, ctx);
         if let Some(w) = &mut self.watchdog {
             w.beat(&self.phase);
@@ -663,7 +742,12 @@ impl SmokeDriver {
     fn step(&mut self, s: &mut AppState, ctx: &egui::Context) {
         let now = Instant::now();
         match &mut self.phase {
-            Phase::Waiting { since, probed } => {
+            Phase::Waiting {
+                since,
+                probed,
+                turn,
+            } => {
+                let late = now.saturating_duration_since(*since) > FIRST_FRAME;
                 if let Some((code, message)) = failed(s) {
                     self.fail(code, message);
                 } else if !*probed {
@@ -671,9 +755,43 @@ impl SmokeDriver {
                     // with its lenses after its snapshot: the next pass's
                     // is the reopened file's.
                     *probed = !s.info.pending();
-                } else if s.shown.is_some()
-                    && matches!(s.snapshot.state, PlayState::Paused | PlayState::Playing)
-                {
+                } else if let Some(why) = waiting_for(s, self.args.raw_lenses) {
+                    if late {
+                        self.fail(
+                            "timed_out",
+                            format!("{why} within {} s", FIRST_FRAME.as_secs()),
+                        );
+                    }
+                } else if *turn == Turn::Due {
+                    // The picture that will play is painted: the view
+                    // turned before anything is timed.
+                    let yaw = self.args.yaw.unwrap_or_default();
+                    *turn = match yaw_edits(s.reframe.doc.as_ref(), self.args.yaw) {
+                        Ok(edits) if edits.is_empty() => Turn::Done,
+                        Ok(edits) if s.edit("Turn the view", &edits) => Turn::Made,
+                        Ok(_) => {
+                            self.warnings.push(format!(
+                                "--smoke-yaw {yaw}: not applied: the project refused the edit"
+                            ));
+                            Turn::Done
+                        }
+                        Err(why) => {
+                            self.warnings
+                                .push(format!("--smoke-yaw {yaw}: not applied: {why}"));
+                            Turn::Done
+                        }
+                    };
+                } else if *turn == Turn::Made && !keyed_view_painted(s) {
+                    if late {
+                        self.fail(
+                            "timed_out",
+                            format!(
+                                "no picture with the view turned by --smoke-yaw within {} s",
+                                FIRST_FRAME.as_secs()
+                            ),
+                        );
+                    }
+                } else {
                     let Some(p) = &s.player else { return };
                     let perf = p.perf();
                     let vaapi_drain = p.config().vaapi_drain;
@@ -687,6 +805,8 @@ impl SmokeDriver {
                     let mut run = Run {
                         since: now,
                         start: Counter::ALL.map(|c| perf.count(c)),
+                        start_resyncs: cache_resyncs(s),
+                        stitched: s.stitched(),
                         seen: Stage::ALL.map(|st| perf.samples_after(st, 0).0),
                         samples: Default::default(),
                         missed: [0; Stage::ALL.len()],
@@ -711,18 +831,15 @@ impl SmokeDriver {
                     tracing::info!(
                         clip = %self.args.clip.display(),
                         seconds = self.args.seconds,
+                        stitched = run.stitched,
                         "the smoke run plays"
                     );
                     self.phase = Phase::Playing(Box::new(run));
-                } else if now.saturating_duration_since(*since) > FIRST_FRAME {
-                    self.fail(
-                        "timed_out",
-                        format!("no frame of the clip within {} s", FIRST_FRAME.as_secs()),
-                    );
                 }
             }
             Phase::Playing(run) => {
                 run.ui_frames += 1;
+                run.stitched &= s.stitched();
                 if let Some((code, message)) = failed(s) {
                     self.fail(code, message);
                     return;
@@ -734,7 +851,7 @@ impl SmokeDriver {
                     && let Some(p) = &s.player
                 {
                     run.gather(p.perf());
-                    run.settled = Some(run.mark(played, p.perf()));
+                    run.settled = Some(run.mark(played, p.perf(), cache_resyncs(s)));
                 }
                 let over = played >= self.args.seconds || s.snapshot.at_end;
                 if self.export_step(s, now, played, over) || !over {
@@ -842,9 +959,11 @@ impl SmokeDriver {
         probe: Option<ProbeRun>,
     ) {
         let args = self.args.clone();
+        let warnings = std::mem::take(&mut self.warnings);
         self.phase = Phase::Writing {
             job: Job::spawn("smoke-out", move || {
                 let mut doc = *doc;
+                doc.warnings.extend(warnings);
                 if let Some(p) = probe {
                     p.finish(&mut doc);
                 }
@@ -1055,7 +1174,7 @@ impl SmokeDriver {
                     return false;
                 };
                 run.gather(p.perf());
-                run.export_from = Some((run.mark(played, p.perf()), now));
+                run.export_from = Some((run.mark(played, p.perf(), cache_resyncs(s)), now));
                 true
             }
             Some(_) if run.export_to.is_some() => false,
@@ -1068,7 +1187,7 @@ impl SmokeDriver {
                         && let Some(p) = &s.player
                     {
                         run.gather(p.perf());
-                        run.stopped = Some(run.mark(played, p.perf()));
+                        run.stopped = Some(run.mark(played, p.perf(), cache_resyncs(s)));
                         p.pause();
                         tracing::info!(played, "the smoke run stops playing for its export");
                     }
@@ -1081,7 +1200,7 @@ impl SmokeDriver {
                     return false;
                 };
                 run.gather(p.perf());
-                run.export_to = Some(run.mark(played, p.perf()));
+                run.export_to = Some(run.mark(played, p.perf(), cache_resyncs(s)));
                 false
             }
         }
@@ -1089,8 +1208,14 @@ impl SmokeDriver {
 }
 
 impl Run {
-    /// Where things stand, `played_s` in.
-    fn mark(&self, played_s: f64, perf: &spherecut_playback::PerfStats) -> Mark {
+    /// Where things stand, `played_s` in, with the cache's count of a
+    /// locked pair's resyncs as the snapshot read it.
+    fn mark(
+        &self,
+        played_s: f64,
+        perf: &spherecut_playback::PerfStats,
+        resyncs: Option<u64>,
+    ) -> Mark {
         Mark {
             played_s,
             counters: Counter::ALL.map(|c| perf.count(c)),
@@ -1099,6 +1224,30 @@ impl Run {
             passes: self.passes,
             work: self.work.len(),
             drain: self.drain_from.is_some().then(|| perf.drain_waits()),
+            resyncs,
+        }
+    }
+
+    /// The clip's frames from the run's start to `end` (none without a
+    /// player's numbers), `expected` of them at the streams' rates.
+    fn frames_to(&self, end: Option<&Mark>, expected: Option<f64>) -> Frames {
+        let counted = |c: Counter| {
+            end.map_or(0, |m| {
+                m.counters[c as usize].saturating_sub(self.start[c as usize])
+            })
+        };
+        Frames {
+            shown: counted(Counter::FramesShown),
+            dropped: counted(Counter::Dropped),
+            skipped: counted(Counter::Skipped),
+            decode_dropped: counted(Counter::DecodeDropped),
+            unpaired: counted(Counter::UnpairedPresents),
+            pair_resyncs: resyncs_between(
+                counted(Counter::PairResyncs),
+                self.start_resyncs,
+                end.and_then(|m| m.resyncs),
+            ),
+            expected,
         }
     }
 
@@ -1151,7 +1300,7 @@ impl Run {
                 skipped: since(Counter::Skipped),
                 decode_dropped: since(Counter::DecodeDropped),
                 unpaired: since(Counter::UnpairedPresents),
-                pair_resyncs: since(Counter::PairResyncs),
+                pair_resyncs: resyncs_between(since(Counter::PairResyncs), a.resyncs, b.resyncs),
                 expected: rates.map(|f| f * secs),
             },
         }
@@ -1198,6 +1347,84 @@ impl Run {
     fn samples(&self, st: Stage) -> &[f32] {
         &self.samples[st as usize]
     }
+}
+
+/// The cache's own count of a locked pair's resyncs since the player's
+/// cache was made (`CacheStats::resyncs`), as this pass's snapshot read
+/// it; none before the snapshot has read the cache.
+fn cache_resyncs(s: &AppState) -> Option<u64> {
+    s.snapshot.cache.map(|c| c.resyncs)
+}
+
+/// A locked pair's resyncs from one moment to another: the difference of
+/// the cache's own count, which the snapshot reads each pass, where both
+/// moments read it; else `perf`'s, from the counter the upload thread
+/// copies the cache's count into every 250 ms, which a resync in the
+/// last of them hasn't reached yet. A count that went back is another
+/// cache's, so perf's too.
+fn resyncs_between(perf: u64, from: Option<u64>, to: Option<u64>) -> u64 {
+    match (from, to) {
+        (Some(a), Some(b)) if b >= a => b - a,
+        _ => perf,
+    }
+}
+
+/// What the run still waits for before it plays, in the words of its
+/// `timed_out` message; none once the picture painted is the one that
+/// will play. A frame shown, the player paused or playing; and for a
+/// file whose probe names two lenses, which the probe's pass reopened as
+/// a locked pair (`AppState::tick`), also nothing of the open pending
+/// (the making job, the project), the lock formed or refused, and the
+/// pair shown stitched, or its lenses for a reason the notices give (the
+/// Lenses notice, or the lock's refusal) or because the run asked for
+/// raw lenses.
+fn waiting_for(s: &AppState, raw_lenses: bool) -> Option<&'static str> {
+    use crate::notices::NoticeKind;
+
+    if s.shown.is_none() || !matches!(s.snapshot.state, PlayState::Paused | PlayState::Playing) {
+        return Some("no frame of the clip");
+    }
+    let pair = s
+        .probed
+        .as_ref()
+        .is_some_and(|(_, report)| crate::panes::lenses(report).len() == 2);
+    if !pair {
+        return None;
+    }
+    if s.reframe.pending() {
+        return Some("the camera's file still opening");
+    }
+    if s.snapshot
+        .lock
+        .is_none_or(|l| l.status == LockStatus::Pending)
+    {
+        return Some("the camera's lenses neither locked nor refused");
+    }
+    if s.stitched() {
+        // A pair's key: two streams' frames.
+        let pair = s
+            .shown
+            .as_ref()
+            .is_some_and(|k| k.frames[0].stream != k.frames[1].stream);
+        return (!pair).then_some("no stitched picture of the camera's pair");
+    }
+    let said = s
+        .notices
+        .all()
+        .iter()
+        .any(|n| matches!(n.kind, NoticeKind::Lenses | NoticeKind::LockRefused));
+    (!(s.raw_view() && (raw_lenses || said)))
+        .then_some("the camera's lenses shown with no notice saying why")
+}
+
+/// Whether the key painted has the view the project keys at the frame
+/// shown: after `--smoke-yaw`'s edit, the turned one.
+fn keyed_view_painted(s: &AppState) -> bool {
+    let (Some(doc), Some(key)) = (&s.reframe.doc, &s.shown) else {
+        return false;
+    };
+    let keyed = doc.view_at(s.frame_time()).orientation;
+    key.view.orientation.dot(keyed).abs() > 1.0 - 1e-9
 }
 
 /// Why the run can't go on: no stream decodes, or the GPU failed.
@@ -1281,6 +1508,15 @@ pub struct Report {
     pub window: [u32; 2],
     pub viewer: [u32; 2],
     pub refresh_hz: Option<f64>,
+    /// The camera's pair was shown stitched ([`AppState::stitched`]) at
+    /// every pass from the one the run began to play in to its last: a
+    /// run whose lock was refused part way, or that fell back to the
+    /// lenses, reads false, as a file of one stream does.
+    pub stitched: bool,
+    /// The viewer showed the raw view at the run's end
+    /// ([`AppState::raw_view`]): a camera's lenses side by side (View ▸
+    /// Raw lenses, or a pair that isn't stitched), or a picture that isn't
+    /// equirect. A pair shown stitched is no raw view.
     pub raw_view: bool,
     pub streams: Vec<StreamReport>,
     /// A camera pair's frame lock at the run's end (M3 plan section 9);
@@ -1320,8 +1556,8 @@ pub struct Report {
     pub export: Option<ExportReport>,
 }
 
-/// The flags a run with decode behind sets (D40): none of them for a
-/// plain run.
+/// The flags a run with decode behind sets (D40), and a camera's file's
+/// (M3.10): none of them for a plain run.
 #[derive(Debug, Serialize)]
 pub struct Asked {
     /// `--smoke-decoder`: `auto`, `software`, `vaapi` or `vulkan`.
@@ -1330,6 +1566,10 @@ pub struct Asked {
     pub decode_floor_ms: Option<f64>,
     /// `--smoke-control-ui-waits`.
     pub control_ui_waits: bool,
+    /// `--smoke-raw-lenses`.
+    pub raw_lenses: bool,
+    /// `--smoke-yaw`: the degrees asked for.
+    pub yaw: Option<f64>,
 }
 
 impl Asked {
@@ -1344,6 +1584,8 @@ impl Asked {
             }),
             decode_floor_ms: args.decode_floor.map(|f| f.as_secs_f64() * 1000.0),
             control_ui_waits: args.control_ui_waits,
+            raw_lenses: args.raw_lenses,
+            yaw: args.yaw,
         }
     }
 }
@@ -1452,6 +1694,35 @@ pub struct StreamReport {
     pub fell_back_from: Option<&'static str>,
     /// The decoder as the Info pane says it.
     pub decode: Option<String>,
+    /// This stream's own decode times; none where it recorded none.
+    /// `stages.decode` is every stream's together.
+    pub decode_ms: Option<DecodeMs>,
+}
+
+/// A stream's own decode times in ms (`PerfStats::decode_of`): the
+/// samples ever recorded, and over the last ones the player keeps (a
+/// ring's worth, [`spherecut_playback::perf::RING`]), by the nearest rank.
+#[derive(Debug, Serialize)]
+pub struct DecodeMs {
+    pub recorded: u64,
+    pub p50: Option<f32>,
+    pub p95: Option<f32>,
+    pub p99: Option<f32>,
+    pub max: Option<f32>,
+}
+
+impl DecodeMs {
+    /// `stream`'s, none where it recorded none.
+    fn of(perf: &spherecut_playback::PerfStats, stream: usize) -> Option<DecodeMs> {
+        let d = perf.decode_of(stream);
+        (d.recorded > 0).then_some(DecodeMs {
+            recorded: d.recorded,
+            p50: d.p50,
+            p95: d.p95,
+            p99: d.p99,
+            max: d.max,
+        })
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -1741,7 +2012,8 @@ impl SmokeDriver {
         let streams = snap
             .streams
             .iter()
-            .map(|st| {
+            .enumerate()
+            .map(|(i, st)| {
                 let named = st.decode.as_ref().map(decoder_name);
                 StreamReport {
                     format: st.info.as_ref().map(crate::overlay::stream_line),
@@ -1753,6 +2025,7 @@ impl SmokeDriver {
                     decoder: named.map(|n| n.0),
                     fell_back_from: named.and_then(|n| n.1),
                     decode: st.decode.as_ref().map(crate::panes::decode_path),
+                    decode_ms: s.player.as_ref().and_then(|p| DecodeMs::of(p.perf(), i)),
                 }
             })
             .collect::<Vec<_>>();
@@ -1766,10 +2039,10 @@ impl SmokeDriver {
             Some(p) => (Some(p.perf().clone()), p.audio_stats()),
             None => (None, None),
         };
-        let end = run
-            .stopped
-            .clone()
-            .or_else(|| perf.as_ref().map(|p| run.mark(played_s, p)));
+        let end = run.stopped.clone().or_else(|| {
+            perf.as_ref()
+                .map(|p| run.mark(played_s, p, cache_resyncs(s)))
+        });
         let counted = |c: Counter| {
             end.as_ref().map_or(0, |m| {
                 m.counters[c as usize].saturating_sub(run.start[c as usize])
@@ -1849,17 +2122,10 @@ impl SmokeDriver {
             window: [px(screen.x), px(screen.y)],
             viewer,
             refresh_hz,
+            stitched: run.stitched && s.stitched(),
             raw_view: s.raw_view(),
             lock: snap.lock.map(|l| LockReport::of(l.status)),
-            frames: Frames {
-                shown: counted(Counter::FramesShown),
-                dropped: counted(Counter::Dropped),
-                skipped: counted(Counter::Skipped),
-                decode_dropped: counted(Counter::DecodeDropped),
-                unpaired: counted(Counter::UnpairedPresents),
-                pair_resyncs: counted(Counter::PairResyncs),
-                expected: rates.map(|f| f * played_s),
-            },
+            frames: run.frames_to(end.as_ref(), rates.map(|f| f * played_s)),
             streams,
             settled,
             late: run.late.clone(),
@@ -2073,6 +2339,8 @@ mod tests {
         Run {
             since,
             start: [0; Counter::ALL.len()],
+            start_resyncs: None,
+            stitched: false,
             seen: [0; Stage::ALL.len()],
             samples: Default::default(),
             missed: [0; Stage::ALL.len()],
@@ -2110,6 +2378,7 @@ mod tests {
             passes: 0,
             work: 0,
             drain: None,
+            resyncs: None,
         });
         // On time at 60 Hz (17 ms): not listed, and the samples before it
         // go with it.
@@ -2236,6 +2505,8 @@ mod tests {
             decoder: None,
             decode_floor: Some(Duration::from_millis(50)),
             control_ui_waits: true,
+            raw_lenses: false,
+            yaw: None,
         };
         assert!(matches!(wait(control.clone()), Ok(true)));
         must_fail(
@@ -2445,7 +2716,7 @@ mod tests {
             p.record_drain_waits(w);
         }
         p.add(Counter::DrainErrors, 1);
-        let stopped = run.mark(1.0, &p);
+        let stopped = run.mark(1.0, &p, None);
         // While the export finishes.
         for _ in 0..6 {
             p.record_drain_waits(30);
@@ -2462,10 +2733,13 @@ mod tests {
                 ))
         };
         assert!(ran(&stopped), "{:?}", run.drain(&stopped));
-        must_fail("the waits at the report's time", ran(&run.mark(2.0, &p)));
+        must_fail(
+            "the waits at the report's time",
+            ran(&run.mark(2.0, &p, None)),
+        );
 
         let off = run_at(Instant::now());
-        let end = off.mark(1.0, &p);
+        let end = off.mark(1.0, &p, None);
         assert_eq!((end.drain, off.drain(&end)), (None, None));
     }
 
@@ -2481,9 +2755,148 @@ mod tests {
         assert_eq!((none.p50, none.max), (None, None));
     }
 
+    /// An untitled project of a 10 s equirect at 30 fps, as the window
+    /// makes one: its view keyed once, at the start.
+    fn doc() -> crate::doc::Doc {
+        use spherecut_core::FrameRate;
+        use spherecut_core::project::{Caps, Fingerprint, Media, MediaId, MediaVideo};
+
+        let media = Media {
+            id: MediaId::NEW,
+            path: "/clips/a.mp4".into(),
+            fingerprint: Fingerprint {
+                bytes: 1,
+                head: "0000000000000000".into(),
+            },
+            video: MediaVideo {
+                stream: 0,
+                width: 1024,
+                height: 512,
+                rate: FrameRate::FPS_30,
+                duration: Time::from_secs(10),
+            },
+            source: spherecut_core::project::Source::default(),
+            caps: Caps::default(),
+        };
+        crate::doc::Doc::untitled(media, crate::doc::INITIAL_VIEW).unwrap()
+    }
+
+    /// `--smoke-yaw`'s edits ([`yaw_edits`]): for 90°, the first
+    /// orientation key's yaw turned by 90° from where it looked, and
+    /// nothing else of the project changed (its pitch and roll, the
+    /// key's time and ease, the field of view and every other track equal
+    /// before and after); no yaw makes no edit; −90° turns the other way.
+    /// A yaw the run can't apply says why: no project, and a first key
+    /// that is an aim, which follows its target.
+    ///
+    /// Control: the edits for a yaw of 0 given to the "turned by 90°"
+    /// check.
     #[test]
-    #[ignore = "M3.10 unit (d)"]
     fn the_smoke_yaw_turns_the_view() {
-        todo!()
+        use spherecut_testkit::control::must_fail;
+
+        let before = doc();
+        let first = |d: &crate::doc::Doc| d.clip().view.orientation.keys[0].clone();
+        let Orient::View(was) = first(&before).value else {
+            panic!("the untitled project's first key is a view");
+        };
+        // The project after `edits`, recorded as the run records them.
+        let after = |edits: &[Edit]| {
+            let mut d = doc();
+            d.record("Turn the view", edits).unwrap();
+            d
+        };
+        // `d`'s first key turned `by` degrees in yaw from `before`'s, and
+        // the project otherwise `before`'s.
+        let turned = |d: &crate::doc::Doc, by: f64| {
+            let Orient::View(o) = first(d).value else {
+                return false;
+            };
+            let [y0, p0, r0] = was.ypr_deg();
+            let [y1, p1, r1] = o.ypr_deg();
+            let dy = (y1 - y0 - by).rem_euclid(360.0);
+            // The sequence with the first key's value put back.
+            let mut rest = d.project.sequences().to_vec();
+            rest[0].tracks[0].clips[0].view.orientation.keys[0].value = Orient::View(was);
+            dy.min(360.0 - dy) < 1e-9
+                && (p1 - p0).abs() < 1e-9
+                && (r1 - r0).abs() < 1e-9
+                && rest == before.project.sequences()
+                && d.project.media() == before.project.media()
+                && d.project.targets() == before.project.targets()
+        };
+        let ninety = yaw_edits(Some(&before), Some(90.0)).unwrap();
+        assert_eq!(ninety.len(), 1, "{ninety:?}");
+        assert!(turned(&after(&ninety), 90.0));
+        let back = yaw_edits(Some(&before), Some(-90.0)).unwrap();
+        assert!(turned(&after(&back), -90.0));
+        must_fail("−90° read as turned by 90°", turned(&after(&back), 90.0));
+        assert_eq!(yaw_edits(Some(&before), None), Ok(Vec::new()));
+        must_fail(
+            "a yaw of 0 read as turned by 90°",
+            turned(&after(&yaw_edits(Some(&before), Some(0.0)).unwrap()), 90.0),
+        );
+
+        // What it can't apply, it says.
+        let none = yaw_edits(None, Some(90.0)).unwrap_err();
+        assert!(none.contains("no project"), "{none}");
+        let mut aimed = doc();
+        let targets = aimed.add_target(Time::ZERO, crate::doc::aim_dir(was.quat()));
+        aimed.record("Add a target", &targets).unwrap();
+        let target = aimed.project.targets()[0].id;
+        let aim = aimed.aim(first(&aimed).id, Some(target));
+        aimed.record("Aim", &aim).unwrap();
+        let why = yaw_edits(Some(&aimed), Some(90.0)).unwrap_err();
+        assert!(why.contains("aim"), "{why}");
+        assert_eq!(yaw_edits(Some(&aimed), None), Ok(Vec::new()));
+    }
+
+    /// A locked pair's resyncs over the run and after its first second
+    /// are the cache's own count's (the snapshot reads it each pass),
+    /// from where the run began to play: one perf hasn't been given yet
+    /// (the upload thread copies the count every 250 ms) is in the
+    /// document. Where an end hasn't read the cache's count, perf's.
+    ///
+    /// Control: perf's number alone, the marks without the cache's
+    /// count, misses it.
+    #[test]
+    fn a_resync_perf_hasnt_copied_yet_is_in_the_document() {
+        use spherecut_playback::PerfStats;
+        use spherecut_testkit::control::must_fail;
+
+        let p = PerfStats::new();
+        // Two resyncs while the pair opened, copied to perf.
+        p.add(Counter::PairResyncs, 2);
+        let mut run = run_at(Instant::now());
+        run.start = Counter::ALL.map(|c| p.count(c));
+        run.start_resyncs = Some(2);
+        let settled = run.mark(1.0, &p, Some(2));
+        // One more in the run's last 250 ms: the cache counts it, perf
+        // not yet.
+        let end = run.mark(2.0, &p, Some(3));
+        let counted = |frames: &Frames| serde_json::to_value(frames).unwrap()["pair_resyncs"] == 1;
+        let whole = run.frames_to(Some(&end), None);
+        assert!(counted(&whole), "{whole:?}");
+        let after = run.between(&settled, &end, None, None);
+        assert!(counted(&after.frames), "{:?}", after.frames);
+
+        let perfs = |m: &Mark| Mark {
+            resyncs: None,
+            ..m.clone()
+        };
+        must_fail(
+            "perf's number alone over the run",
+            counted(&run.frames_to(Some(&perfs(&end)), None)),
+        );
+        must_fail(
+            "perf's number alone after the first second",
+            counted(
+                &run.between(&perfs(&settled), &perfs(&end), None, None)
+                    .frames,
+            ),
+        );
+        // A count that went back is another cache's: perf's then.
+        let other = run.mark(2.0, &p, Some(0));
+        assert_eq!(run.frames_to(Some(&other), None).pair_resyncs, 0);
     }
 }

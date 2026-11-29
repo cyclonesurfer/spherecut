@@ -17,11 +17,12 @@ use std::time::Duration;
 use egui_kittest::Harness;
 use spherecut_app::smoke::{SCHEMA, SCREENSHOT_WIDTH, SmokeArgs, SmokeDriver, SmokeExport};
 use spherecut_app::{Settings, SpherecutApp};
-use spherecut_core::project::Aspect;
+use spherecut_core::project::{AnyValue, Aspect, Edit, Orient, Orientation};
 use spherecut_export::Preset;
 use spherecut_media::backend::FfmpegBackend;
 use spherecut_media::encode::{MuxedAs, mux_video_streams_as};
 use spherecut_playback::{VaapiDrain, vaapi_drain_from_env};
+use spherecut_sphere::orient::Ypr;
 use spherecut_synth::media::{self, Codec, Spec};
 use spherecut_testkit::control::must_fail;
 
@@ -155,6 +156,8 @@ fn the_smoke_run_plays_measures_shoots_and_writes() {
         decoder: None,
         decode_floor: None,
         control_ui_waits: false,
+        raw_lenses: false,
+        yaw: None,
     };
     let app = smoke_app(&gpu, &rs, args.clone());
     // 1600 × 1000 pixels: the screenshot comes out 960 × 600.
@@ -172,10 +175,14 @@ fn the_smoke_run_plays_measures_shoots_and_writes() {
     let r = &doc["result"];
     assert_eq!(r["clip"], clip().display().to_string());
     assert_eq!(r["seconds"], 1.5);
-    // Nothing held decode back, nor made the UI wait for it (D40).
+    // Nothing held decode back, nor made the UI wait for it (D40), and
+    // nothing was asked of a camera's file (M3.10).
     assert_eq!(
         r["asked"],
-        serde_json::json!({"decoder": null, "decode_floor_ms": null, "control_ui_waits": false})
+        serde_json::json!({
+            "decoder": null, "decode_floor_ms": null, "control_ui_waits": false,
+            "raw_lenses": false, "yaw": null,
+        })
     );
     let played = r["played_s"].as_f64().unwrap();
     assert!((1.5..4.0).contains(&played), "played {played} s");
@@ -330,6 +337,8 @@ fn the_smoke_run_exports_while_it_plays_then_stops_and_waits_for_the_export() {
         decoder: None,
         decode_floor: None,
         control_ui_waits: false,
+        raw_lenses: false,
+        yaw: None,
     };
     let app = smoke_app(&gpu, &rs, args.clone());
     let mut h = common::harness(app, &rs, [960.0, 600.0], 1.0);
@@ -412,6 +421,8 @@ fn the_smoke_run_names_the_drain_and_reports_the_gate_probe() {
         decoder: None,
         decode_floor: None,
         control_ui_waits: false,
+        raw_lenses: false,
+        yaw: None,
     };
     let app = smoke_app_with(
         &gpu,
@@ -503,6 +514,8 @@ fn a_clip_that_cant_open_ends_the_run_with_its_code() {
         decoder: None,
         decode_floor: None,
         control_ui_waits: false,
+        raw_lenses: false,
+        yaw: None,
     };
     let mut h = common::harness(smoke_app(&gpu, &rs, args.clone()), &rs, [800.0, 600.0], 1.0);
     run_to_end(&mut h);
@@ -562,6 +575,8 @@ fn the_smoke_run_plays_a_cameras_lenses_together() {
             decoder: None,
             decode_floor: None,
             control_ui_waits: false,
+            raw_lenses: false,
+            yaw: None,
         };
         let rs = common::render_state(&gpu);
         let mut h = common::harness(smoke_app(&gpu, &rs, args.clone()), &rs, [800.0, 600.0], 1.0);
@@ -614,10 +629,175 @@ fn the_smoke_run_plays_a_cameras_lenses_together() {
     eprintln!("unlocked: {} unpaired", r["frames"]["unpaired"]);
 }
 
+/// What a run on [`common::insv_small`] left: its document, the key the
+/// viewer last painted, and the project's first view before the run's
+/// edit turned it, as that edit's undo has it (none without the edit).
+struct InsvRun {
+    doc: serde_json::Value,
+    key: Option<spherecut_app::viewer::DrawKey>,
+    unturned: Option<Orientation>,
+}
+
+/// The run `args` asks for on [`common::insv_small`], to its end in a
+/// window of 960 × 600 points.
+fn insv_run(gpu: &spherecut_render::Gpu, args: &SmokeArgs) -> InsvRun {
+    let rs = common::render_state(gpu);
+    let mut h = common::harness(smoke_app(gpu, &rs, args.clone()), &rs, [960.0, 600.0], 1.0);
+    run_to_end(&mut h);
+    assert_eq!(h.state().smoke.as_ref().unwrap().outcome(), Some(&Ok(())));
+    let doc = h.state().state.reframe.doc.as_ref().unwrap();
+    let turn: Vec<_> = doc
+        .history
+        .steps()
+        .iter()
+        .filter(|s| s.label == "Turn the view")
+        .collect();
+    assert!(turn.len() <= 1, "{turn:?}");
+    let unturned = turn.first().map(|s| match &s.inverse[..] {
+        [
+            Edit::SetKey {
+                value: Some(AnyValue::Orientation(Orient::View(o))),
+                ..
+            },
+        ] => *o,
+        other => panic!("the turn's undo is {other:?}"),
+    });
+    InsvRun {
+        doc: read_json(&args.out),
+        key: common::last_drawn(&rs),
+        unturned,
+    }
+}
+
+/// Whether `q`, a view's orientation, is `from` turned `deg` in yaw, its
+/// pitch and roll kept.
+fn turned_by(q: glam::DQuat, from: Orientation, deg: f64) -> bool {
+    let [y0, p0, r0] = from.ypr_deg();
+    let y = Ypr::from_quat(q);
+    let [y1, p1, r1] = [y.yaw, y.pitch, y.roll].map(f64::to_degrees);
+    let dy = (y1 - y0 - deg).rem_euclid(360.0);
+    dy.min(360.0 - dy) < 1e-6 && (p1 - p0).abs() < 1e-6 && (r1 - r0).abs() < 1e-6
+}
+
+/// A camera's raw file through the smoke run, twice, each run its own
+/// window (M3 plan 13.5's Tier 2h sentence, here on synth's small
+/// `.insv`: two lenses of 384², 30 frames at 30 fps, 1 s).
+///
+/// First with `--smoke-yaw 90`: the run waits for the open to end and
+/// the pair to show stitched, turns the view by one edit of the first
+/// key and plays once a key with the turned view is painted. The
+/// document says stitched and no raw view, the lenses locked, nothing
+/// unpaired or resynced, what was asked, each lens's own decode times,
+/// the screenshot, no warning, and every key named in the docs, a
+/// stream's too; the last key painted is the doc's first view turned 90°.
+/// Then with `--smoke-raw-lenses`: the same pair, still locked, shown as
+/// its lenses.
+///
+/// Controls: each document given to the other's checks; the unturned
+/// first view given to the yaw's check; and a key the docs don't name
+/// given to the docs' check.
 #[test]
-#[ignore = "M3.10 unit (d)"]
 fn the_smoke_run_plays_a_camera_file_stitched_and_as_raw_lenses() {
-    todo!()
+    let gpu = common::gpu();
+    let dir = common::tmp().join("smoke-insv");
+    std::fs::create_dir_all(&dir).unwrap();
+    let args = |name: &str, raw_lenses: bool, yaw: Option<f64>| SmokeArgs {
+        clip: common::insv_small().to_path_buf(),
+        // Of the clip's 1 s: the run's seconds end it, not the clip.
+        seconds: 0.6,
+        out: dir.join(format!("{name}.json")),
+        screenshot: Some(dir.join(format!("{name}.png"))),
+        export: None,
+        decoder: None,
+        decode_floor: None,
+        control_ui_waits: false,
+        raw_lenses,
+        yaw,
+    };
+    let stitched = |r: &serde_json::Value| r["stitched"] == true && r["raw_view"] == false;
+    let raw = |r: &serde_json::Value| r["stitched"] == false && r["raw_view"] == true;
+    let docs = smoke_docs();
+
+    // Stitched, the view turned onto the seam.
+    let yawed = args("smoke-stitched-yaw90", false, Some(90.0));
+    let InsvRun { doc, key, unturned } = insv_run(&gpu, &yawed);
+    eprintln!("{}", serde_json::to_string_pretty(&doc).unwrap());
+    assert_eq!(doc["ok"], true, "{doc}");
+    let r = &doc["result"];
+    eprintln!("stitched: played {} s, ended {}", r["played_s"], r["ended"]);
+    assert!(stitched(r), "{r}");
+    assert_eq!(
+        r["lock"],
+        serde_json::json!({"status": "locked", "field": null})
+    );
+    assert_eq!(r["frames"]["unpaired"], 0, "{}", r["frames"]);
+    assert_eq!(r["frames"]["pair_resyncs"], 0, "{}", r["frames"]);
+    assert_eq!(r["asked"]["yaw"], 90.0);
+    assert_eq!(r["asked"]["raw_lenses"], false);
+    let streams = r["streams"].as_array().unwrap();
+    assert_eq!(streams.len(), 2, "{streams:?}");
+    for st in streams {
+        let d = &st["decode_ms"];
+        assert!(d["recorded"].as_u64().is_some_and(|n| n > 0), "{d}");
+        assert!(d["p50"].as_f64().is_some() && d["max"].as_f64() >= d["p50"].as_f64());
+    }
+    assert!(yawed.screenshot.as_ref().unwrap().exists());
+    assert_eq!(r["screenshot_size"], serde_json::json!([960, 600]));
+    assert!(
+        doc["warnings"].as_array().unwrap().is_empty(),
+        "{}",
+        doc["warnings"]
+    );
+    for v in [r, &r["streams"][0]] {
+        let missing = undocumented(&docs, v);
+        assert!(
+            missing.is_empty(),
+            "docs/cli-json.md doesn't name {missing:?}"
+        );
+    }
+    let made_up = serde_json::json!({"seam_cost_ms": 1.0});
+    must_fail(
+        "a key the docs don't name",
+        undocumented(&docs, &made_up).is_empty(),
+    );
+    // The last key painted: a pair's, its view the doc's first view
+    // before the run's edit turned 90°, as that edit's undo has it.
+    let key = key.unwrap();
+    assert_ne!(key.frames[0].stream, key.frames[1].stream, "{key:?}");
+    let first = unturned.unwrap();
+    assert!(turned_by(key.view.orientation, first, 90.0), "{key:?}");
+    must_fail(
+        "the unturned first view read as turned",
+        turned_by(first.quat(), first, 90.0),
+    );
+
+    // As its lenses: the same pair, still locked.
+    let lensed = args("smoke-raw-lenses", true, None);
+    let InsvRun {
+        doc: lens_doc,
+        unturned,
+        ..
+    } = insv_run(&gpu, &lensed);
+    assert!(unturned.is_none(), "no yaw, no edit");
+    assert_eq!(lens_doc["ok"], true, "{lens_doc}");
+    let l = &lens_doc["result"];
+    eprintln!(
+        "raw lenses: played {} s, ended {}",
+        l["played_s"], l["ended"]
+    );
+    assert!(raw(l), "{l}");
+    assert_eq!(l["lock"]["status"], "locked", "{}", l["lock"]);
+    assert_eq!(l["asked"]["raw_lenses"], true);
+    assert!(l["asked"]["yaw"].is_null(), "{}", l["asked"]);
+    assert!(lensed.screenshot.as_ref().unwrap().exists());
+    assert_eq!(
+        l["screenshot"],
+        lensed.screenshot.as_ref().unwrap().display().to_string()
+    );
+
+    // Each document given to the other's checks.
+    must_fail("the raw lenses' run read as stitched", stitched(l));
+    must_fail("the stitched run read as raw lenses", raw(r));
 }
 
 /// The watchdog's exit, as a test sees it: the status, on a channel.
@@ -649,6 +829,8 @@ fn the_watchdog_ends_a_run_whose_window_has_no_pass() {
         decoder: None,
         decode_floor: None,
         control_ui_waits: false,
+        raw_lenses: false,
+        yaw: None,
     };
     let mut d = SmokeDriver::new(args.clone(), "Bgra8UnormSrgb".into());
     let (hook, exited) = exit_hook();
@@ -687,6 +869,8 @@ fn the_watchdog_tells_a_hidden_window_from_a_stuck_one() {
         decoder: None,
         decode_floor: None,
         control_ui_waits: false,
+        raw_lenses: false,
+        yaw: None,
     };
     let mut h = common::harness(smoke_app(&gpu, &rs, args.clone()), &rs, [800.0, 600.0], 1.0);
     // One UI pass, then logic alone.
@@ -738,6 +922,8 @@ fn the_watchdog_leaves_a_finished_runs_document() {
         decoder: None,
         decode_floor: None,
         control_ui_waits: false,
+        raw_lenses: false,
+        yaw: None,
     };
     let mut h = common::harness(smoke_app(&gpu, &rs, args.clone()), &rs, [800.0, 600.0], 1.0);
     let (hook, exited) = exit_hook();

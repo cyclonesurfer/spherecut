@@ -776,11 +776,14 @@ fn the_smoke_flags_need_their_output_and_a_display() {
         text(&out.stderr)
     );
     assert!(!json.exists());
-    // The decode-behind run's flags (D40) need --smoke too.
+    // The decode-behind run's flags (D40) need --smoke too, and so do
+    // a camera's file's (M3.10).
     for args in [
         &["--smoke-decoder", "vaapi"][..],
         &["--smoke-decode-floor-ms", "50"],
         &["--smoke-control-ui-waits"],
+        &["--smoke-raw-lenses"],
+        &["--smoke-yaw", "90"],
     ] {
         let out = run(args);
         assert_eq!(
@@ -812,6 +815,11 @@ fn the_smoke_flags_need_their_output_and_a_display() {
         &["--smoke-decoder", "vulkan"],
         &["--smoke-decode-floor-ms", "1"],
         &["--smoke-decode-floor-ms", "500"],
+        &["--smoke-raw-lenses"],
+        &["--smoke-yaw", "90"],
+        // A negative yaw is a number, not a flag.
+        &["--smoke-yaw", "-90"],
+        &["--smoke-yaw", "-90", "--smoke-raw-lenses"],
     ] {
         let out = with(extra);
         assert!(parses(&out), "{extra:?}: {}", text(&out.stderr));
@@ -825,6 +833,8 @@ fn the_smoke_flags_need_their_output_and_a_display() {
             ["--smoke-decode-floor-ms", "501"],
         ),
         ("a decoder named nonesuch", ["--smoke-decoder", "nonesuch"]),
+        ("a yaw that isn't a number", ["--smoke-yaw", "left"]),
+        ("a yaw that isn't finite", ["--smoke-yaw", "inf"]),
     ] {
         let out = with(&extra);
         must_fail(name, parses(&out));
@@ -841,6 +851,8 @@ fn the_smoke_flags_need_their_output_and_a_display() {
         "--smoke-decoder",
         "--smoke-decode-floor-ms",
         "--smoke-control-ui-waits",
+        "--smoke-raw-lenses",
+        "--smoke-yaw",
     ] {
         assert!(!help.contains(flag), "{flag}: {help}");
     }
