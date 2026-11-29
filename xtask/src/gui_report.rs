@@ -158,13 +158,7 @@ pub fn section_of(dir: &Path, report: &Path, test: &str, kind: Kind) -> String {
                 Some(format!("{} / {}", ms(&j["ui"]["p50"]), ms(&j["ui"]["p99"])))
             }),
             cell(&|r| r["refresh_hz"].as_f64().map(|hz| format!("{hz:.2} Hz"))),
-            cell(&|r| {
-                let j = judged(r);
-                Some(format!(
-                    "{} / {} / {}",
-                    j["frames"]["shown"], j["frames"]["dropped"], j["frames"]["decode_dropped"]
-                ))
-            }),
+            cell(&|r| shown_cell(r, &judged(r)["frames"])),
             cell(&|r| {
                 let ds: Vec<String> = r["streams"]
                     .as_array()?
@@ -200,6 +194,17 @@ pub fn section_of(dir: &Path, report: &Path, test: &str, kind: Kind) -> String {
         let label = run["label"].as_str().unwrap_or("?");
         let _ = writeln!(r, "### {n}. {label}\n");
         let _ = writeln!(r, "`{}`\n", run["clip"].as_str().unwrap_or("?"));
+        if kind == Kind::Smoke
+            && let Some(res) = doc.as_ref().map(|d| &d["result"]).filter(|v| !v.is_null())
+        {
+            let flags = list_of(&run["flags"]);
+            let with = if flags.is_empty() {
+                String::new()
+            } else {
+                format!("Run with `{}`. ", flags.join(" "))
+            };
+            let _ = writeln!(r, "{with}{}\n", stitched_line(res));
+        }
         if kind == Kind::Behind {
             let asked = list(&run["asked"]);
             let _ = writeln!(
@@ -495,6 +500,54 @@ fn list_of(v: &Value) -> Vec<String> {
 
 fn ms(v: &Value) -> String {
     v.as_f64().map_or_else(|| "-".into(), |v| format!("{v:.1}"))
+}
+
+/// The runs' table's "Shown / dropped / decode-dropped" cell of the
+/// result `r` from `frames` (the part the gates judge): a locked pair's
+/// frames shown counted once a pair, as its drops are and as
+/// `tier2_gui`'s gates count them, the cell saying "pairs"; other
+/// streams' once a stream. None without a count of frames shown.
+fn shown_cell(r: &Value, frames: &Value) -> Option<String> {
+    let lenses = r["streams"].as_array().map_or(1, Vec::len);
+    let (per, unit) = if lenses >= 2 && r["lock"]["status"] == "locked" {
+        (lenses as u64, " pairs")
+    } else {
+        (1, "")
+    };
+    Some(format!(
+        "{} / {} / {}{unit}",
+        frames["shown"].as_u64()? / per,
+        frames["dropped"],
+        frames["decode_dropped"]
+    ))
+}
+
+/// "Stitched: yes; each stream's own decode p50 9.2 / 9.5 ms; render_gpu
+/// p50 1.9 ms": whether the run played stitched at every pass (M3.10),
+/// with what odin's run reads the stitch pass's cost from, each lens's
+/// own decode beside the render; "-" for a key the document lacks.
+fn stitched_line(res: &Value) -> String {
+    let stitched = match res["stitched"].as_bool() {
+        Some(true) => "yes",
+        Some(false) => "no",
+        None => "-",
+    };
+    let lenses: Vec<String> = res["streams"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|st| st.get("decode_ms").is_some())
+        .map(|st| ms(&st["decode_ms"]["p50"]))
+        .collect();
+    format!(
+        "Stitched: {stitched}; each stream's own decode p50 {} ms; render_gpu p50 {} ms.",
+        if lenses.is_empty() {
+            "-".to_string()
+        } else {
+            lenses.join(" / ")
+        },
+        ms(&res["stages"]["render_gpu"]["p50"])
+    )
 }
 
 fn size(v: &Value) -> String {
@@ -858,6 +911,35 @@ mod tests {
             r#"{"schema":"spherecut.smoke/1","ok":false,"error":{"code":"timed_out","message":"no frame"},"warnings":[]}"#,
         )
         .unwrap();
+        // The X5's pair, locked: stitched with the view turned, and shown
+        // as its lenses. 285 pairs after the first second, 570 frames of
+        // the two lenses.
+        let pair = |stitched: bool, render: f64| {
+            serde_json::json!({
+                "schema": "spherecut.smoke/1", "ok": true, "warnings": [],
+                "result": {
+                    "adapter": {"name": "AMD Radeon RX 7600 (RADV NAVI33)", "driver": "radv", "driver_info": "Mesa 26.2.5"},
+                    "surface_format": "Bgra8UnormSrgb", "scale": 1.25, "native_scale": 1.25,
+                    "window": [1600, 1000], "viewer": [1167, 776], "refresh_hz": 60.0,
+                    "played_s": 20.0, "ended": false,
+                    "stitched": stitched, "raw_view": !stitched,
+                    "lock": {"status": "locked", "field": null},
+                    "ui": {"presented": 0.995, "p50": 16.7, "p99": 16.9, "frames": 1194, "passes": 1194},
+                    "frames": {"shown": 600, "dropped": 0, "decode_dropped": 0},
+                    "settled": {"from_s": 1.0,
+                                "ui": {"presented": 0.995, "p50": 16.7, "p99": 16.9},
+                                "frames": {"shown": 570, "dropped": 1, "decode_dropped": 0}},
+                    "streams": [
+                        {"decode": "VA-API", "decoder": "vaapi", "decode_ms": {"recorded": 300, "p50": 9.24, "p95": 12.0, "p99": 13.0, "max": 14.0}},
+                        {"decode": "VA-API", "decoder": "vaapi", "decode_ms": {"recorded": 300, "p50": 9.5, "p95": 12.5, "p99": 13.5, "max": 15.0}},
+                    ],
+                    "stages": {"render_gpu": {"samples": 600, "p50": render, "p95": 2.5}},
+                    "submit_gate": {"waits": 0, "longest_ms": 0.0},
+                }
+            })
+        };
+        std::fs::write(dir.join("gui-2.json"), pair(true, 1.9).to_string()).unwrap();
+        std::fs::write(dir.join("gui-3.json"), pair(false, 0.8).to_string()).unwrap();
         let summary = serde_json::json!({
             "session": "Wayland socket discovered",
             "env": ["WAYLAND_DISPLAY=wayland-0"],
@@ -869,8 +951,17 @@ mod tests {
                 {"n": 1, "label": "sync flash and beep", "clip": "/m/s.mp4",
                  "document": dir.join("gui-1.json"), "screenshot": null,
                  "failed": ["the run failed: no frame (timed_out)"]},
+                {"n": 2, "label": "X5 stitched VID_8.insv", "clip": "/s/VID_8.insv",
+                 "flags": ["--smoke-yaw", "90"],
+                 "document": dir.join("gui-2.json"), "screenshot": null, "failed": []},
+                {"n": 3, "label": "X5 raw view VID_8.insv", "clip": "/s/VID_8.insv",
+                 "flags": ["--smoke-raw-lenses"],
+                 "document": dir.join("gui-3.json"), "screenshot": null, "failed": []},
             ],
-            "not_run": [{"label": "X5 raw view", "why": "no samples directory"}],
+            "not_run": [
+                {"label": "X5 raw view", "why": "no samples directory"},
+                {"label": "X5 stitched", "why": "no take 8 under /s"},
+            ],
         });
         std::fs::write(dir.join(SUMMARY), summary.to_string()).unwrap();
         let report = s.0.join("hw-reports").join("odin-abc.md");
@@ -888,6 +979,10 @@ mod tests {
         assert!(md.contains(
             "| 1 | sync flash and beep | **FAILED**: the run failed: no frame (timed_out) | - |"
         ));
+        assert!(
+            md.contains("timed_out) | - | - / - | - | - | - |"),
+            "no counts, no cell"
+        );
         assert!(md.contains(
             "AMD Radeon RX 7600 (RADV NAVI33) (radv, Mesa 26.2.5); Bgra8UnormSrgb at 1.25"
         ));
@@ -920,6 +1015,38 @@ mod tests {
         );
         assert!(md.contains("No measurements: no frame."));
         assert!(md.contains("- X5 raw view: no samples directory"));
+        assert!(md.contains("- X5 stitched: no take 8 under /s"));
+        // A locked pair's frames counted in pairs, as its drops are, and
+        // the cell says so.
+        let stitched_row = "| 2 | X5 stitched VID_8.insv | pass | 100% | 16.7 / 16.9 | 60.00 Hz | \
+             285 / 1 / 0 pairs | VA-API, VA-API |";
+        assert!(md.contains(stitched_row), "{md}");
+        assert!(md.contains(
+            "| 3 | X5 raw view VID_8.insv | pass | 100% | 16.7 / 16.9 | 60.00 Hz | 285 / 1 / 0 pairs |"
+        ));
+        must_fail(
+            "the pair's frames shown counted once a lens",
+            md.contains(
+                "| 2 | X5 stitched VID_8.insv | pass | 100% | 16.7 / 16.9 | 60.00 Hz | \
+                 570 / 1 / 0",
+            ),
+        );
+        // One stream's cell stays in frames.
+        assert!(md.contains("| 570 / 0 / 0 | VA-API |"));
+        // Whether each run played stitched, each lens's own decode p50
+        // beside the stitch pass's render, and the flags it had; "-" for
+        // a document without the keys.
+        assert!(md.contains(
+            "Run with `--smoke-yaw 90`. Stitched: yes; each stream's own decode p50 9.2 / 9.5 \
+             ms; render_gpu p50 1.9 ms."
+        ));
+        assert!(md.contains(
+            "Run with `--smoke-raw-lenses`. Stitched: no; each stream's own decode p50 9.2 / \
+             9.5 ms; render_gpu p50 0.8 ms."
+        ));
+        assert!(
+            md.contains("Stitched: -; each stream's own decode p50 - ms; render_gpu p50 - ms.")
+        );
         // Locked from the start: nothing ran, and the report says why.
         std::fs::write(
             dir.join(SUMMARY),

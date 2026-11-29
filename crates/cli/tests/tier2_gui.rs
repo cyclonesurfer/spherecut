@@ -1,10 +1,13 @@
 //! Tier 2: the GUI on a real desktop (M1 plan section 12, item 5).
 //! `gui_smoke` runs the smoke run, `spherecut --smoke`, for 20 s on each
 //! clip there is: hw-test's noisy 8- and 10-bit 5.7K perf clips, a seam
-//! clip, the sync clip (`sync-flash-beep`), each stitched sample and the
-//! longest X5 raw file (its raw view), in the graphical session
-//! `require_graphical_session` finds. It skips without one, so here,
-//! with no desktop, it reports TIER2-SKIP and never a pass.
+//! clip, the sync clip (`sync-flash-beep`), each stitched sample, the
+//! longest X5 raw file shown as its lenses (`--smoke-raw-lenses`, its raw
+//! view) and, last, clip 8 (`tripod_seam`, 8K30) stitched with the view
+//! turned 90° onto the seam (`--smoke-yaw 90`: with the lens at the
+//! centre of the default view, no default view shows the seam), in the
+//! graphical session `require_graphical_session` finds. It skips without
+//! one, so here, with no desktop, it reports TIER2-SKIP and never a pass.
 //!
 //! A run fails when, after its first second (the document's `settled`,
 //! as the playback benches leave out the cache's filling):
@@ -23,9 +26,17 @@
 //! - on the sync clip, |A/V|'s p95 is 20 ms or more;
 //! - an HEVC stream decodes in software where doctor's check says VA-API
 //!   decodes its profile;
-//! - on the X5 raw view, the lenses didn't lock, or over the whole run a
-//!   present showed them at different frames (`unpaired`) or the pair
-//!   resynced (`pair_resyncs`), M3 plan section 9.
+//! - on the X5 raw view and the X5 stitched run, the lenses didn't
+//!   lock, or over the whole run a present showed them at different
+//!   frames (`unpaired`) or the pair resynced (`pair_resyncs`), M3 plan
+//!   section 9;
+//! - on the X5 stitched run (M3 plan 13.5's Tier 2h sentence), the pair
+//!   wasn't shown stitched at every pass (`stitched` false, or no
+//!   `stitched` in the document), fewer than 99% of the UI frames
+//!   expected were presented (said alone, as above, when the compositor
+//!   didn't draw the window), or the UI's p99 is over one refresh period,
+//!   in place of 90% and 1.5 periods. Its skips, late presents and
+//!   `pair_wait` are recorded, not judged.
 //!
 //! The first run also exports the clip's first 2 s while it plays
 //! (`--smoke-export`, M2 plan section 11); the second exports them as an
@@ -45,8 +56,9 @@
 //!
 //! Each run's document and screenshot go to `SPHERECUT_GUI_OUT`
 //! (hw-test's), and `gui-smoke.json` there lists the runs and their
-//! verdicts, which the report's GUI section shows. A clip that isn't
-//! there (no samples; perf clips `--quick` didn't make) is listed as not
+//! verdicts, each run with the smoke flags it had, which the report's
+//! GUI section shows. A clip that isn't there (no samples; perf clips
+//! `--quick` didn't make; clip 8's take, "X5 stitched") is listed as not
 //! run, with why. `the_gates_fail_what_they_say` is the gates' Tier 1
 //! check.
 //!
@@ -107,7 +119,7 @@ use spherecut_media::probe::{self, StreamKind};
 use spherecut_synth::Pattern;
 use spherecut_synth::media::{self, Codec, PERF_5K7_8BIT, PERF_5K7_10BIT, Spec};
 use spherecut_testkit::control::must_fail;
-use spherecut_testkit::tier2;
+use spherecut_testkit::{samples, tier2};
 
 /// How long each run plays.
 const SECONDS: f64 = 20.0;
@@ -121,6 +133,17 @@ const MIN_PRESENTED: f64 = 0.90;
 const MAX_DROPPED: f64 = 0.001;
 const MAX_UI_P99_PERIODS: f64 = 1.5;
 const MAX_AV_P95_MS: f64 = 20.0;
+
+/// The X5 stitched run's UI gates (M3 plan 13.5's Tier 2h sentence: "≥
+/// 99 % presented, UI p99 within refresh"), in place of the two above
+/// ([`judge_stitched`]).
+const MIN_STITCHED_PRESENTED: f64 = 0.99;
+const MAX_STITCHED_UI_P99_PERIODS: f64 = 1.0;
+
+/// How far the X5 stitched run turns the view (`--smoke-yaw`): with the
+/// lens at the centre of the default view, the seam lies 90° to either
+/// side, where no default view shows it.
+const STITCHED_YAW_DEG: f64 = 90.0;
 
 /// The summary hw-test reads.
 const SUMMARY: &str = "gui-smoke.json";
@@ -155,6 +178,41 @@ struct Clip {
     sync: bool,
     /// A camera's raw file, whose lenses must lock ([`judge_pair`]).
     pair: bool,
+    /// The X5 stitched run, which must play stitched with the UI on time
+    /// ([`judge_stitched`]).
+    stitched: bool,
+    /// The run with View ▸ Raw lenses on (`--smoke-raw-lenses`).
+    raw_lenses: bool,
+    /// The view turned this many degrees in yaw before it plays
+    /// (`--smoke-yaw`).
+    yaw: Option<f64>,
+}
+
+impl Clip {
+    /// A clip of one picture, as the perf, seam and sync clips are.
+    fn plain(label: impl Into<String>, path: PathBuf, sync: bool) -> Clip {
+        Clip {
+            label: label.into(),
+            path,
+            sync,
+            pair: false,
+            stitched: false,
+            raw_lenses: false,
+            yaw: None,
+        }
+    }
+
+    /// The smoke run's flags this clip's run takes beside [`smoke_cmd`]'s.
+    fn flags(&self) -> Vec<String> {
+        let mut f = Vec::new();
+        if self.raw_lenses {
+            f.push("--smoke-raw-lenses".to_string());
+        }
+        if let Some(yaw) = self.yaw {
+            f.extend(["--smoke-yaw".to_string(), yaw.to_string()]);
+        }
+        f
+    }
 }
 
 /// What each run's document is judged by, besides the clip.
@@ -190,11 +248,26 @@ fn per_lens(r: &Value) -> (f64, &'static str) {
 /// while the compositor draws nothing of the window, and a window drawn
 /// but slow has none.
 fn undrawn(judged: &Value) -> bool {
+    undrawn_under(judged, MIN_PRESENTED)
+}
+
+/// [`undrawn`]'s rule, with fewer than `min` of the UI frames expected
+/// presented as too few.
+fn undrawn_under(judged: &Value, min: f64) -> bool {
     let ui = &judged["ui"];
     let f = |v: &Value| v.as_f64().unwrap_or(0.0);
     let frames = f(&ui["frames"]);
-    f(&ui["presented"]) < MIN_PRESENTED
-        && f(&ui["passes"]) - frames >= (f(&ui["expected"]) - frames) / 2.0
+    f(&ui["presented"]) < min && f(&ui["passes"]) - frames >= (f(&ui["expected"]) - frames) / 2.0
+}
+
+/// What a run says when the compositor didn't draw its window, having
+/// presented `presented` of the UI frames expected.
+fn undrawn_words(presented: f64) -> String {
+    format!(
+        "{:.0}% of the UI frames expected were presented: the compositor didn't draw the window \
+         (a locked session, or one on another VT), so the rest doesn't count",
+        presented * 100.0
+    )
 }
 
 /// Why the UI in `judged` (the result `r`'s part the gates judge)
@@ -209,11 +282,7 @@ fn ui_gates(r: &Value, judged: &Value) -> Vec<String> {
     let presented = f(&ui["presented"]).unwrap_or(0.0);
     if presented < MIN_PRESENTED {
         if undrawn(judged) {
-            why.push(format!(
-                "{:.0}% of the UI frames expected were presented: the compositor didn't draw \
-                 the window (a locked session, or one on another VT), so the rest doesn't count",
-                presented * 100.0
-            ));
+            why.push(undrawn_words(presented));
             return why;
         }
         let hidden = f(&ui["passes"]).unwrap_or(0.0) - f(&ui["frames"]).unwrap_or(0.0);
@@ -328,6 +397,56 @@ fn judge_pair(doc: &Value) -> Vec<String> {
     why
 }
 
+/// Why the X5 stitched run in `doc` fails as a stitched run (M3 plan
+/// 13.5): the pair wasn't shown stitched at every pass, or the document
+/// has no `stitched` (a build from before it must not pass); fewer than
+/// 99% of the UI frames expected were presented, said alone as
+/// [`ui_gates`] says it when the compositor didn't draw the window; or
+/// the UI's p99 is over one refresh period. The UI's two are read as
+/// [`ui_gates`] reads them, from the part [`judged`] gives. Its lock,
+/// unpaired presents and resyncs are [`judge_pair`]'s, its pairs dropped
+/// [`judge`]'s. Empty when it passes.
+fn judge_stitched(doc: &Value) -> Vec<String> {
+    let r = &doc["result"];
+    let mut why = Vec::new();
+    match r["stitched"].as_bool() {
+        Some(true) => {}
+        Some(false) => why.push(
+            "the pair wasn't shown stitched at every pass of the run (`stitched` false): its \
+             lock refused part way, or it fell back to its lenses"
+                .into(),
+        ),
+        None => why.push(
+            "the document has no `stitched`: a build from before the stitched run can't pass it"
+                .into(),
+        ),
+    }
+    let f = |v: &Value| v.as_f64();
+    let judged = judged(r);
+    let ui = &judged["ui"];
+    let presented = f(&ui["presented"]).unwrap_or(0.0);
+    if presented < MIN_STITCHED_PRESENTED {
+        if undrawn_under(judged, MIN_STITCHED_PRESENTED) {
+            return vec![undrawn_words(presented)];
+        }
+        why.push(format!(
+            "{:.1}% of the UI frames expected were presented, under {:.0}%",
+            presented * 100.0,
+            MIN_STITCHED_PRESENTED * 100.0
+        ));
+    }
+    if let (Some(hz), Some(p99)) = (f(&r["refresh_hz"]), f(&ui["p99"])) {
+        let limit = MAX_STITCHED_UI_P99_PERIODS * 1000.0 / hz;
+        if p99 > limit {
+            why.push(format!(
+                "UI p99 {p99:.1} ms, over {MAX_STITCHED_UI_P99_PERIODS} × the {hz:.0} Hz period \
+                 ({limit:.1} ms)"
+            ));
+        }
+    }
+    why
+}
+
 /// The camera files under the samples directory, by layout: each
 /// stitched equirect, and the longest X5 raw file with two lenses.
 fn sample_clips(dir: &Path) -> (Vec<Clip>, Option<Clip>) {
@@ -361,12 +480,9 @@ fn sample_clips(dir: &Path) -> (Vec<Clip>, Option<Clip>) {
             .count();
         let name = p.strip_prefix(dir).unwrap_or(&p).display().to_string();
         match layout {
-            Some(Layout::EquirectTagged) => stitched.push(Clip {
-                label: format!("stitched sample {name}"),
-                path: p,
-                sync: false,
-                pair: false,
-            }),
+            Some(Layout::EquirectTagged) => {
+                stitched.push(Clip::plain(format!("stitched sample {name}"), p, false));
+            }
             Some(Layout::Insta360DualFisheye)
                 if videos == 2 && raw.as_ref().is_none_or(|(size, _)| r.file_size > *size) =>
             {
@@ -375,6 +491,8 @@ fn sample_clips(dir: &Path) -> (Vec<Clip>, Option<Clip>) {
             _ => {}
         }
     }
+    // Shown as its lenses, by View ▸ Raw lenses: the window stitches
+    // the X5's pair.
     let raw = raw.map(|(_, p)| Clip {
         label: format!(
             "X5 raw view {}",
@@ -383,6 +501,9 @@ fn sample_clips(dir: &Path) -> (Vec<Clip>, Option<Clip>) {
         path: p,
         sync: false,
         pair: true,
+        stitched: false,
+        raw_lenses: true,
+        yaw: None,
     });
     (stitched, raw)
 }
@@ -499,12 +620,7 @@ fn gui_smoke() {
         ("noisy 5.7K 10-bit", PERF_5K7_10BIT),
     ] {
         match tier2::perf_clip(&format!("{name}.mp4")) {
-            Ok(path) => clips.push(Clip {
-                label: label.into(),
-                path,
-                sync: false,
-                pair: false,
-            }),
+            Ok(path) => clips.push(Clip::plain(label, path, false)),
             Err(why) => not_run.push((label.into(), why)),
         }
     }
@@ -524,18 +640,12 @@ fn gui_smoke() {
         &made,
     )
     .unwrap();
-    clips.push(Clip {
-        label: "seam 3840×1920 HEVC".into(),
-        path: seam,
-        sync: false,
-        pair: false,
-    });
-    clips.push(Clip {
-        label: "sync flash and beep".into(),
-        path: media::write(&media::sync_flash_beep(), &made).unwrap(),
-        sync: true,
-        pair: false,
-    });
+    clips.push(Clip::plain("seam 3840×1920 HEVC", seam, false));
+    clips.push(Clip::plain(
+        "sync flash and beep",
+        media::write(&media::sync_flash_beep(), &made).unwrap(),
+        true,
+    ));
     match tier2::samples_dir() {
         Some(dir) => {
             let (stitched, raw) = sample_clips(&dir);
@@ -552,6 +662,23 @@ fn gui_smoke() {
                     "X5 raw view".into(),
                     format!("no X5 file with two lenses under {}", dir.display()),
                 )),
+            }
+            // Clip 8 stitched, the view turned onto the seam: after the
+            // clips there are, so that runs 0 to 2 keep their exports.
+            match samples::master_in(&dir, samples::entry("tripod_seam")) {
+                Ok(p) => clips.push(Clip {
+                    label: format!(
+                        "X5 stitched {}",
+                        p.strip_prefix(&dir).unwrap_or(&p).display()
+                    ),
+                    path: p,
+                    sync: false,
+                    pair: true,
+                    stitched: true,
+                    raw_lenses: false,
+                    yaw: Some(STITCHED_YAW_DEG),
+                }),
+                Err(why) => not_run.push(("X5 stitched".into(), why)),
             }
         }
         None => not_run.push(("camera samples".into(), "no samples directory".into())),
@@ -586,16 +713,16 @@ fn gui_smoke() {
                 "n": n,
                 "label": clip.label,
                 "clip": clip.path.display().to_string(),
+                "flags": clip.flags(),
                 "document": json.display().to_string(),
                 "screenshot": null,
                 "failed": [why],
             }));
             continue;
         }
-        let (status, stderr) = window(
-            &session,
-            smoke_cmd(&clip.path, &json, &png, export.as_ref()),
-        );
+        let mut cmd = smoke_cmd(&clip.path, &json, &png, export.as_ref());
+        cmd.args(clip.flags());
+        let (status, stderr) = window(&session, cmd);
         let doc = std::fs::read(&json)
             .ok()
             .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
@@ -607,6 +734,14 @@ fn gui_smoke() {
                 }
                 if clip.pair && d["ok"] == true {
                     why.extend(judge_pair(d));
+                }
+                if clip.stitched && d["ok"] == true {
+                    // Said once where every clip's gates said it too.
+                    for w in judge_stitched(d) {
+                        if !why.contains(&w) {
+                            why.push(w);
+                        }
+                    }
                 }
                 why
             }
@@ -631,6 +766,7 @@ fn gui_smoke() {
             "n": n,
             "label": clip.label,
             "clip": clip.path.display().to_string(),
+            "flags": clip.flags(),
             "document": json.display().to_string(),
             "screenshot": png.is_file().then(|| png.display().to_string()),
             "failed": why,
@@ -1563,6 +1699,115 @@ fn the_gates_fail_what_they_say() {
     unlocked["result"]["frames"] = json!({"shown": 1200, "dropped": 0});
     pair_fails(&unlocked, "no unpaired count");
     pair_fails(&unlocked, "no pair_resyncs count");
+
+    // The X5 stitched run (M3 plan 13.5): a good document passes all
+    // three, its UI at 99% presented and a p99 of exactly one period;
+    // then a document for each gate, made to fail it alone.
+    let stitched = || {
+        let mut d = pair.clone();
+        let r = &mut d["result"];
+        r["stitched"] = json!(true);
+        r["raw_view"] = json!(false);
+        r["ui"]["presented"] = json!(MIN_STITCHED_PRESENTED);
+        r["ui"]["p99"] = json!(1000.0 / 60.0);
+        r["frames"] =
+            json!({"shown": 1998, "dropped": 0, "skipped": 999, "unpaired": 0, "pair_resyncs": 0});
+        d
+    };
+    let all = |d: &Value| {
+        let mut why = judge(d, false, &gates);
+        why.extend(judge_pair(d));
+        why.extend(judge_stitched(d));
+        why
+    };
+    let good_stitched = stitched();
+    assert!(all(&good_stitched).is_empty(), "{:?}", all(&good_stitched));
+    let alone = |change: &dyn Fn(&mut Value), has: &str| {
+        let mut d = stitched();
+        change(&mut d["result"]);
+        let why = all(&d);
+        assert!(
+            why.len() == 1 && why[0].contains(has),
+            "{has:?} not alone in {why:?}"
+        );
+    };
+    alone(
+        &|r| r["stitched"] = json!(false),
+        "the pair wasn't shown stitched at every pass",
+    );
+    alone(
+        &|r| {
+            r.as_object_mut().unwrap().remove("stitched");
+        },
+        "the document has no `stitched`",
+    );
+    alone(
+        &|r| r["lock"] = json!({"status": "refused", "field": "stts"}),
+        "the lenses didn't lock: refused on stts",
+    );
+    alone(
+        &|r| r["frames"]["unpaired"] = json!(3),
+        "3 presents showed the lenses at different frames",
+    );
+    alone(
+        &|r| r["frames"]["pair_resyncs"] = json!(2),
+        "the pair resynced 2 times",
+    );
+    alone(
+        &|r| r["ui"]["presented"] = json!(0.989),
+        "98.9% of the UI frames expected were presented, under 99%",
+    );
+    alone(
+        &|r| r["ui"]["p99"] = json!(1.01 * 1000.0 / 60.0),
+        "UI p99 16.8 ms, over 1 × the 60 Hz period (16.7 ms)",
+    );
+    // 999 pairs shown: 1 dropped is 0.1%, at the bound; 2 is over it.
+    let mut at_bound = stitched();
+    at_bound["result"]["frames"]["dropped"] = json!(1);
+    assert!(all(&at_bound).is_empty(), "{:?}", all(&at_bound));
+    alone(
+        &|r| r["frames"]["dropped"] = json!(2),
+        "2 of 1001 pairs dropped",
+    );
+    // A good raw-lenses run fails the stitched gates on stitched alone.
+    let mut lenses = stitched();
+    lenses["result"]["stitched"] = json!(false);
+    lenses["result"]["raw_view"] = json!(true);
+    assert!(judge(&lenses, false, &gates).is_empty());
+    assert!(judge_pair(&lenses).is_empty());
+    let why = judge_stitched(&lenses);
+    assert!(why.len() == 1 && why[0].contains("stitched"), "{why:?}");
+    // The two sets differ: 95% presented and a p99 of 1.2 periods pass
+    // every clip's gates and fail the stitched run's.
+    let mut between = stitched();
+    between["result"]["ui"]["presented"] = json!(0.95);
+    between["result"]["ui"]["p99"] = json!(1.2 * 1000.0 / 60.0);
+    assert!(judge(&between, false, &gates).is_empty());
+    must_fail(
+        "95% presented and a p99 of 1.2 periods passing the stitched gates",
+        judge_stitched(&between).is_empty(),
+    );
+    assert_eq!(
+        judge_stitched(&between).len(),
+        2,
+        "{:?}",
+        judge_stitched(&between)
+    );
+    // A window the compositor didn't draw says that alone, as every
+    // clip's gates say it.
+    let mut hidden = stitched();
+    hidden["result"]["ui"] =
+        json!({"presented": 0.4, "p99": 90.0, "expected": 1200.0, "frames": 480, "passes": 1180});
+    let why = judge_stitched(&hidden);
+    assert!(
+        why.len() == 1 && why[0].contains("the compositor didn't draw"),
+        "{why:?}"
+    );
+    assert_eq!(
+        why,
+        judge(&hidden, false, &gates),
+        "the same words as judge's"
+    );
 }
 
 /// `gui_decode_behind`'s gates on documents made up to pass and to fail
