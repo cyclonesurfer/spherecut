@@ -1012,14 +1012,15 @@ pub fn verdict(primary: &FitReport, second: Option<&FitReport>, rules: &Rules) -
         take(&mut geo, member);
         taken = Some(member.upright);
     } else if let Some(judged) = &first.judge {
-        // The rotation was fitted from the best class's rig.
-        if let Some(best) = first
-            .classes
-            .first()
-            .and_then(|class| class.members.first())
-        {
-            take(&mut geo, best);
-            taken = Some(best.upright);
+        // The rotation was fitted from a group's rig, between that
+        // group's blocks, and read under the quarter turn that holds the
+        // nadir below the rig the fitted extrinsics build, which keeps
+        // none of a member's stored angles: the best class's first
+        // member may be of the other binding, and its quarter turn was
+        // given it for its own rig.
+        if let Some(under) = &judged.fitted_under {
+            take(&mut geo, under);
+            taken = Some(under.upright);
         }
         geo.extrinsics = judged.extrinsics;
     }

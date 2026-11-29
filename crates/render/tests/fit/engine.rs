@@ -2245,6 +2245,109 @@ fn a_rule_that_picks_no_turn_keeps_the_bases_up_and_down() {
     }
 }
 
+/// A fitted entry shows the picture the way up the base does, its
+/// relative rotation between the tracks the fit measured it between.
+/// The rig `Extrinsics::Fitted` builds keeps no stored angles (6.2), so
+/// the quarter turn a member was given for its own rig, angles and all,
+/// needn't hold the nadir below it: under the up-and-down rule, which
+/// picks no turn here, the entry's turn is the one that holds the base's
+/// nadir below the fitted rig, and its binding that of the group the
+/// rotation was measured on. The base is the camera read roll first;
+/// its candidates are its twin a quarter turn about Z off with no roll
+/// offset (the simplest), its twin a half turn off and itself, with lens
+/// 1 turned 0.5° from all three, so that stage J names no class.
+///
+/// Control: the entry at the quarter turn of the best class's first
+/// member, which the verdict wrote before: the picture a quarter turn
+/// round.
+#[test]
+fn a_fitted_entry_keeps_the_bases_up_and_down() {
+    let _time = timed("a_fitted_entry_keeps_the_bases_up_and_down");
+    let [planted, half] = twins();
+    let Extrinsics::Stored(conv) = planted.extrinsics else {
+        panic!("{:?}", planted.extrinsics);
+    };
+    let quarter = Geometry {
+        extrinsics: Extrinsics::Stored(EulerConv {
+            roll_offset: QuarterTurn::Zero,
+            ..conv
+        }),
+        turn: match planted.turn {
+            TurnAxis::X => TurnAxis::Y,
+            TurnAxis::Y => TurnAxis::X,
+        },
+        ..planted.clone()
+    };
+    let rig = rig_of(&planted);
+    let truth = lens_1_turned(&rig, DVec3::splat(0.5 / 3f64.sqrt()), 0.5);
+    let input = input(
+        planted.clone(),
+        vec![quarter.clone(), half.clone(), planted.clone()],
+    );
+    let opts = FitOptions {
+        ground: false,
+        upright: Upright::Rule,
+        ..options(Kind::Open)
+    };
+    let clip = Clip {
+        upright: Some(UprightRow {
+            choice: None,
+            turns: Vec::new(),
+            registration: None,
+        }),
+        ..Clip::of(truth, 5)
+    };
+    let report = fit::fit_on(&input, &clip, &opts, &quick()).unwrap();
+    let judge = report.judge.as_ref().unwrap();
+    assert_eq!(judge.class, None, "{judge:?}");
+    let rules = Rules {
+        provisional: false,
+        evidence: "a planted camera".to_owned(),
+        tripod_height_m: None,
+        clear_to_10m: None,
+        scale_settled: false,
+    };
+    let entry = fit::verdict(&report, None, &rules);
+    assert!(
+        matches!(entry.geometry.extrinsics, Extrinsics::Fitted { .. }),
+        "{entry:?}"
+    );
+    assert_eq!(entry.geometry.status, Status::Fitted);
+    // The base's nadir, in the frame of the lens of track 0, and the
+    // truth's rotation from track 0's lens to track 1's.
+    let by_track = |rig: &Rig| {
+        let lens = |track: usize| rig.lenses.iter().find(|lens| lens.track == track).unwrap();
+        lens(1).lens_from_rig * lens(0).lens_from_rig.inverse()
+    };
+    let track_0 = rig.lenses.iter().find(|lens| lens.track == 0).unwrap();
+    let down = track_0.lens_from_rig * DVec3::NEG_Y;
+    let off = nadir_off_deg(&entry.geometry, down);
+    let held = at_most(off, 1.0);
+    assert!(held.passes() == Some(true), "{held}: {entry:?}");
+    let apart = apart_deg(by_track(&rig_of(&entry.geometry)), by_track(&truth));
+    assert!(apart < 0.01, "{apart}° from the truth's, track by track");
+
+    // Control: the best class's first member's quarter turn.
+    let first = &report.classes[0].members[0];
+    let before = Geometry {
+        upright: first.upright,
+        ..entry.geometry.clone()
+    };
+    let before_off = nadir_off_deg(&before, down);
+    must_fail(
+        "a fitted entry at the quarter turn its class's first member was given",
+        at_most(before_off, 1.0),
+    );
+    eprintln!(
+        "a fitted entry: {:?} under the rule, the base's nadir {off:.3}° from its own −Y and \
+         the rotation {apart:.4}° from the truth's track by track; at the {:?} of the class's \
+         first member it lies {before_off:.2}° off; {}",
+        entry.geometry.upright,
+        first.upright,
+        cost(&report, &clip)
+    );
+}
+
 /// A question settles only when conditions 1, 2 and 3 all hold: each
 /// one failed alone leaves it open (`fit::rejudge`). On the judged
 /// fit's Q6 all three hold and it is settled; with the best residual

@@ -203,6 +203,7 @@ fn fitted(kind: Kind, members: Vec<Geometry>) -> FitReport {
         readings,
         class: Some(0),
         extrinsics: found().extrinsics,
+        fitted_under: None,
         tolerance_deg: 0.05,
     });
     report.upright = Some(UprightRow {
@@ -631,6 +632,7 @@ impl Rng {
             }),
             class: rng.option(|rng| rng.below(4)),
             extrinsics: rng.extrinsics(),
+            fitted_under: rng.option(Rng::geometry),
             tolerance_deg: rng.float(),
         });
         for id in QuestionId::ALL {
@@ -1106,8 +1108,31 @@ fn each_rule_settles_or_redirects_as_8_6_says() {
         relative: DQuat::from_rotation_y(3.15),
         translation_m: DVec3::new(0.0, 0.0, -0.03),
     };
+    // The rotation was measured on a reversed group, and under the
+    // up-and-down rule the rig the extrinsics build holds the nadir
+    // below it at no quarter turn, while the best class's first member
+    // is direct and was given a quarter turn for a rig with its stored
+    // angles.
+    let fitted_under = |binding: Binding, upright: QuarterTurn| Geometry {
+        binding,
+        extrinsics: measured,
+        upright,
+        status: Status::Fitted,
+        ..twin()
+    };
     let stage_j = outside.judge.as_mut().unwrap();
-    (stage_j.class, stage_j.extrinsics) = (None, measured);
+    (stage_j.class, stage_j.extrinsics, stage_j.fitted_under) = (
+        None,
+        measured,
+        Some(fitted_under(Binding::Reversed, QuarterTurn::Zero)),
+    );
+    assert_eq!(
+        (
+            outside.classes[0].members[0].binding,
+            outside.classes[0].members[0].upright
+        ),
+        (Binding::Direct, QuarterTurn::Plus90)
+    );
     let entry = crossed(
         "a rotation no candidate predicts",
         &outside,
@@ -1117,7 +1142,22 @@ fn each_rule_settles_or_redirects_as_8_6_says() {
     );
     assert_eq!(entry.geometry.extrinsics, measured);
     assert_eq!(entry.geometry.status, Status::Fitted);
-    assert_eq!(entry.geometry.binding, Binding::Direct);
+    let read_under = |entry: &Entry| (entry.geometry.binding, entry.geometry.upright);
+    assert_eq!(
+        read_under(&entry),
+        (Binding::Reversed, QuarterTurn::Zero),
+        "{entry:?}"
+    );
+    // Control: read under the best class's first member, as the entry
+    // was before.
+    let mut as_before = outside.clone();
+    as_before.judge.as_mut().unwrap().fitted_under =
+        Some(fitted_under(Binding::Direct, QuarterTurn::Plus90));
+    let before = of_take(&as_before, &rules());
+    must_fail(
+        "a fitted entry read under the best class's first member",
+        read_under(&before) == (Binding::Reversed, QuarterTurn::Zero),
+    );
     let mut tilts_open = take_14();
     tilts_open.fine.as_mut().unwrap().undetermined = vec![[1.0, 0.0, 0.0]];
     let entry = crossed(

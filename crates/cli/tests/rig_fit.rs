@@ -972,6 +972,7 @@ fn report_and_entry(base: &Geometry) -> Written {
         }],
         class: Some(0),
         extrinsics: base.extrinsics,
+        fitted_under: None,
         tolerance_deg: 0.05,
     });
     report.questions = vec![engine::Question {

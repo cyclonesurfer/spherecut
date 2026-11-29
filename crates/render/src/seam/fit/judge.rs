@@ -489,13 +489,16 @@ pub fn rejudge(report: &FitReport, test: &FitTest) -> FitReport {
 
 /// The geometry stage J's outcome names: the simplest member of the
 /// class that predicts the fitted rotation, or, where no candidate
-/// does, the report's base with the fitted extrinsics and
-/// [`Status::Fitted`]. `None` for a report without stage J.
+/// does, the geometry the fitted extrinsics are read under
+/// ([`super::Judge::fitted_under`]), and the report's base with them
+/// and [`Status::Fitted`] where it holds none. `None` for a report
+/// without stage J.
 #[doc(hidden)]
 pub fn outcome(report: &FitReport) -> Option<Geometry> {
     let judge = report.judge.as_ref()?;
     match judge.class.and_then(|class| report.classes.get(class)) {
         Some(class) => class.members.first().cloned(),
+        None if judge.fitted_under.is_some() => judge.fitted_under.clone(),
         None => Some(Geometry {
             extrinsics: judge.extrinsics,
             status: match judge.extrinsics {

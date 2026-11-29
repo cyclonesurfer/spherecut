@@ -49,7 +49,7 @@ use spherecut_core::video::VideoPlanes;
 use spherecut_sphere::fisheye::V6Reading;
 use spherecut_sphere::rig::{
     Binding, Calibration, CanvasMap, EulerConv, Extrinsics, Generation, Geometry, QuarterTurn, Rig,
-    RigError, RigLens, Sign, TranslationConv, Tune, TurnAxis,
+    RigError, RigLens, Sign, Status, TranslationConv, Tune, TurnAxis,
 };
 
 use self::fine::{
@@ -74,8 +74,9 @@ pub use verdict::{
 /// The version a [`FitReport`] is written with, and the [`Entry`] the
 /// rules make of it, and the only one this build reads: a report is a
 /// note's evidence, and one of another shape is refused rather than
-/// read by this shape's rules. Version 2, M3.6's fix round, adds each
-/// reading's distance from the best's field to stage J's part.
+/// read by this shape's rules. Version 2, M3.6's fix round, adds to
+/// stage J's part each reading's distance from the best's field and the
+/// geometry fitted extrinsics are read under.
 pub const VERSION: u32 = 2;
 
 /// 8.6's scale for a residual: pixels a degree at 3840² a lens, across
@@ -1847,8 +1848,8 @@ impl Run<'_> {
                 .iter()
                 .any(|&g| groups[g].members[0].binding == binding && close(offsets[g], fitted))
         });
-        let extrinsics = match class {
-            Some(class) => report.classes[class].members[0].extrinsics,
+        let (extrinsics, fitted_under) = match class {
+            Some(class) => (report.classes[class].members[0].extrinsics, None),
             None => {
                 // The measured rotation, with the class's own tilt where
                 // the clip determines none.
@@ -1858,10 +1859,27 @@ impl Run<'_> {
                 }
                 let rig = moved(&group.rig, &at, slot);
                 let [lens_0, lens_1] = &rig.lenses;
-                Extrinsics::Fitted {
+                let extrinsics = Extrinsics::Fitted {
                     relative: judge::relative(&rig),
                     translation_m: lens_0.lens_from_rig * (lens_1.centre_m - lens_0.centre_m),
-                }
+                };
+                // The rotation is between the blocks of the group it was
+                // measured on, so the entry is read under that group's
+                // binding; and the rig the extrinsics build keeps no
+                // stored angles, so the quarter turn that holds the
+                // nadir below it is its own, not its member's.
+                let geo = Geometry {
+                    extrinsics,
+                    status: Status::Fitted,
+                    ..group.members[0].clone()
+                };
+                let upright = match opts.upright {
+                    Upright::Rule => {
+                        self.upright_of(&geo, track_0(&group.rig).lens_from_rig * group.down)?
+                    }
+                    Upright::Given(_) => geo.upright,
+                };
+                (extrinsics, Some(Geometry { upright, ..geo }))
             }
         };
 
@@ -2244,6 +2262,7 @@ impl Run<'_> {
                 .collect(),
             class,
             extrinsics,
+            fitted_under,
             tolerance_deg: tolerance,
         });
         report.gain = Some(gain(frames, &rest.sets, rest.n_sets));
@@ -2736,6 +2755,15 @@ pub struct Judge {
     /// `Extrinsics::Fitted` with the measured rotation where no
     /// candidate predicts it.
     pub extrinsics: Extrinsics,
+    /// Where no candidate predicts the rotation, the geometry the fitted
+    /// extrinsics are read under: the simplest member of the group the
+    /// rotation was measured on, which gives the binding between whose
+    /// blocks it was measured, with the extrinsics, `Status::Fitted`,
+    /// and under the up-and-down rule the quarter turn that holds the
+    /// nadir below the rig they build, which keeps no stored angles;
+    /// `None` where a class is named.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub fitted_under: Option<Geometry>,
     /// How near a prediction had to lie, in degrees: max(0.05°, 3σ).
     #[serde(with = "nan")]
     pub tolerance_deg: f64,
@@ -3546,9 +3574,16 @@ mod tests {
                     relative: DQuat::from_rotation_y(std::f64::consts::PI),
                     translation_m: glam::DVec3::new(0.0, 0.0, 0.03),
                 },
+                fitted_under: None,
                 tolerance_deg: 0.05,
             },
-            &["class", "extrinsics", "readings", "tolerance_deg"],
+            &[
+                "class",
+                "extrinsics",
+                "fitted_under",
+                "readings",
+                "tolerance_deg",
+            ],
         );
         held(
             &Refinement {
