@@ -2369,6 +2369,13 @@ mod tests {
         );
         assert_eq!(p.over_8ms[0], [0.0, 12.0]);
         assert_eq!(p.over_8ms[3999], [0.999, 12.0]);
+        // A job just over 8 ms is listed, to a hundredth, as 8.0.
+        let edge = GateProbeReport {
+            period: Duration::from_millis(4),
+            samples: vec![job(200, 8.004)],
+            unfinished: 0,
+        };
+        assert_eq!(ProbeSummary::of(&edge, since, until).over_8ms, [[0.1, 8.0]]);
     }
 
     /// The drain's block counts the frames' waits over the run: the

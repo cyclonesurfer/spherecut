@@ -117,6 +117,14 @@ fn undocumented(docs: &str, v: &serde_json::Value) -> Vec<String> {
     missing
 }
 
+/// Whether `job`, a `[t_s, ms]` of the probe's `over_8ms`, was submitted
+/// within a run of `played` seconds and took over 8 ms, as the document
+/// rounds it: to a hundredth, so a job just over 8 ms reads 8.0.
+fn a_slow_job_of(job: &serde_json::Value, played: f64) -> bool {
+    let (t, l) = (job[0].as_f64().unwrap(), job[1].as_f64().unwrap());
+    (0.0..=played).contains(&t) && l >= 8.0
+}
+
 /// Step as a display would until the run has written its document.
 fn run_to_end(h: &mut Harness<'_, SpherecutApp>) {
     common::step_until(h, Duration::from_secs(60), "the smoke run's end", |a| {
@@ -442,9 +450,18 @@ fn the_smoke_run_names_the_drain_and_reports_the_gate_probe() {
     assert!(ms("p50") <= ms("p99") && ms("p99") <= ms("max"), "{p}");
     let over = p["over_8ms"].as_array().unwrap();
     for job in over {
-        let (t, l) = (job[0].as_f64().unwrap(), job[1].as_f64().unwrap());
-        assert!((0.0..=played).contains(&t) && l > 8.0, "{job}");
+        assert!(a_slow_job_of(job, played), "{job}");
     }
+    // A job of 8.004 ms is over 8 ms and listed to a hundredth as 8.0.
+    assert!(a_slow_job_of(&serde_json::json!([0.5, 8.0]), played));
+    must_fail(
+        "a job listed under 8 ms",
+        a_slow_job_of(&serde_json::json!([0.5, 7.99]), played),
+    );
+    must_fail(
+        "a job listed after the run",
+        a_slow_job_of(&serde_json::json!([played + 0.1, 9.0]), played),
+    );
     assert!(
         over.windows(2)
             .all(|w| w[0][0].as_f64() <= w[1][0].as_f64()),
