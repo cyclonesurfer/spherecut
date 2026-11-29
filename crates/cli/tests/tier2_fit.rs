@@ -14,7 +14,8 @@
 //! `the_provisional_checks_read_made_reports` is the Tier 1 half of
 //! `rig_fit_clip8_10_provisional`: the checks that test holds a report,
 //! an entry and the table's row to, on reports and entries made by
-//! hand, each with its control.
+//! hand, each with its control; and `the_offset_gate_needs_two_windows`
+//! holds `samples_lens_offset_is_zero`'s rule to sweeps made by hand.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -1018,9 +1019,50 @@ fn the_provisional_checks_read_made_reports() {
     );
 }
 
-/// What `the_provisional_checks_read_made_reports` may take: 19.6 has no
-/// row for it, and it runs in well under a hundredth of a second.
+/// What each of this file's Tier 1 tests may take: 19.6 has no row for
+/// them, and each runs in well under a hundredth of a second.
 const TIER1_BUDGET_S: f64 = 0.5;
+
+/// The lens offset's rule ([`decided`]) and its gate ([`no_offset`]) on
+/// sweeps of rows made by hand: three windows whose margins lie within
+/// their noise are not decided at 5 σ, and pass; the same windows lowest
+/// at k = −1 by far more than that find the offset, and fail.
+///
+/// Control: the first window alone, which has no standard error and
+/// measures nothing, must fail the gate as a clip whose scan finds fewer
+/// than two windows must, and not pass as not decided.
+#[test]
+fn the_offset_gate_needs_two_windows() {
+    let began = Instant::now();
+    // Each window's seam rms at k = −2 to 2, its margins over k = 0
+    // positive in one window and negative in another.
+    let rows = [
+        [1.010, 1.002, 1.000, 0.998, 1.012],
+        [0.995, 1.001, 1.000, 1.003, 0.990],
+        [1.004, 0.997, 1.000, 1.001, 1.006],
+    ];
+    let within = engine::offset::sweep(&rows);
+    assert_eq!(within.windows, 3);
+    assert_eq!(decided(&within), Offset::Undecided, "{within:?}");
+    no_offset(&within).unwrap();
+    let late = rows.map(|row| [row[0], row[1] - 0.5, row[2], row[3], row[4]]);
+    let late = engine::offset::sweep(&late);
+    assert!(
+        matches!(decided(&late), Offset::Found { k: -1, .. }),
+        "{late:?}"
+    );
+    assert!(no_offset(&late).is_err(), "{late:?}");
+    let one = engine::offset::sweep(&rows[..1]);
+    assert_eq!(one.windows, 1);
+    let why = must_fail("one window, read as no offset", no_offset(&one));
+    println!("one window: {why}");
+    let took = began.elapsed().as_secs_f64();
+    eprintln!("the_offset_gate_needs_two_windows: {took:.3} s (budget {TIER1_BUDGET_S} s)");
+    assert!(
+        took <= TIER1_BUDGET_S,
+        "{took:.3} s, over the budget of {TIER1_BUDGET_S} s"
+    );
+}
 
 /// A row of the table to change in a test: the X5's, as a bare lookup
 /// gives it.
@@ -1041,20 +1083,26 @@ enum Offset {
     /// Lens 1 runs `k` frames off: k matches better than k = 0 by that
     /// many of its standard errors, by the most of the k that do.
     Found { k: i64, margin: f64, se: f64 },
-    /// Neither: no k is told apart from 0 at 5 σ.
+    /// Neither, over at least two windows: no k is told apart from 0 at
+    /// 5 σ.
     Undecided,
+    /// Fewer than two windows qualified, which give no standard error:
+    /// the clip wasn't measured.
+    Unmeasured { windows: usize },
 }
 
-/// What `sweep` decides. With fewer than two windows there is no
-/// standard error, and nothing is found.
+/// What `sweep` decides.
 fn decided(sweep: &Sweep) -> Offset {
+    if sweep.windows < 2 {
+        return Offset::Unmeasured {
+            windows: sweep.windows,
+        };
+    }
     if sweep.zero_wins() {
         return Offset::Zero;
     }
     let beats = |i: usize| {
-        sweep.windows >= 2
-            && sweep.margin[i] < 0.0
-            && -sweep.margin[i] >= engine::offset::SWEEP_SIGMAS * sweep.se[i]
+        sweep.margin[i] < 0.0 && -sweep.margin[i] >= engine::offset::SWEEP_SIGMAS * sweep.se[i]
     };
     (0..5)
         .filter(|&i| i != 2 && beats(i))
@@ -1066,8 +1114,8 @@ fn decided(sweep: &Sweep) -> Offset {
         })
 }
 
-/// The gate's check: the sweep finds no offset, which names the k it
-/// finds and its margin where it does.
+/// The gate's check: the sweep read at least two windows and finds no
+/// offset, which names the k it finds and its margin where it does.
 fn no_offset(sweep: &Sweep) -> Result<(), String> {
     match decided(sweep) {
         Offset::Found { k, margin, se } => Err(format!(
@@ -1075,6 +1123,10 @@ fn no_offset(sweep: &Sweep) -> Result<(), String> {
              ({:.1} σ)",
             -margin,
             -margin / se
+        )),
+        Offset::Unmeasured { windows } => Err(format!(
+            "fewer than two windows qualify ({windows}), which give no standard error: the clip \
+             wasn't measured"
         )),
         Offset::Zero | Offset::Undecided => Ok(()),
     }
@@ -1119,7 +1171,7 @@ fn print_offset(role: &str, found: &LensOffset, took_s: f64) {
     let sigmas = engine::offset::SWEEP_SIGMAS;
     let said = match decided(sweep) {
         Offset::Zero => format!("k = 0 wins by {sigmas} σ"),
-        Offset::Found { .. } => no_offset(sweep).unwrap_err(),
+        Offset::Found { .. } | Offset::Unmeasured { .. } => no_offset(sweep).unwrap_err(),
         Offset::Undecided => format!("not decided at {sigmas} σ"),
     };
     println!("{role}: {} windows: {said}", sweep.windows);
@@ -1225,14 +1277,16 @@ fn planted_late() -> (LensOffset, f64) {
 /// margin of each k over k = 0 with its standard error over the
 /// windows ([`decided`]).
 ///
-/// The gate fails only where a k other than 0 beats k = 0 by 5 σ, an
-/// offset found, which it then names with its margin. Where k = 0 wins
-/// by 5 σ at every other k there is no offset; where no k is told apart
-/// from 0 at 5 σ, which is what the plan's rule (k = 0 lowest by 5 σ)
-/// leaves open, the run prints "not decided at 5 σ" with each window's
-/// margins and passes, as `samples_image_circle_centre` records a lens
-/// it can't tell (the orchestrator's settlement of 2026-11-29). P-TRK's
-/// pixel half then stays open, as the slice's note says.
+/// The gate fails where a k other than 0 beats k = 0 by 5 σ, an offset
+/// found, which it then names with its margin, and where fewer than two
+/// windows qualify, which measure nothing. Where k = 0 wins by 5 σ at
+/// every other k there is no offset; where no k is told apart from 0 at
+/// 5 σ over two windows or more, which is what the plan's rule (k = 0
+/// lowest by 5 σ) leaves open, the run prints "not decided at 5 σ" with
+/// each window's margins and passes, as `samples_image_circle_centre`
+/// records a lens it can't tell (the orchestrator's settlement of
+/// 2026-11-29). P-TRK's pixel half then stays open, as the slice's note
+/// says.
 ///
 /// A whole-frame sweep can't see a part of a frame, so the regression
 /// of the seam's rigid terms on lens 0's turn is printed beside it: its
@@ -1243,11 +1297,13 @@ fn planted_late() -> (LensOffset, f64) {
 /// file's tracks: under the X5's reversed binding lens 1 is track 0. The
 /// run prints which track each is, and names lens 1's beside the slope.
 ///
-/// Control, run first, before anything is read of the footage: a
+/// Controls, run first, before anything is read of the footage: a
 /// synthetic pair with lens 1 planted a frame late ([`planted_late`]),
-/// on which the rule must find the offset, at k = −1. The same rows of
-/// a clip read a frame on (`LensOffset::late`) are the sweep's own with
-/// k moved by one, and are printed, not held: they are no control.
+/// on which the rule must find the offset, at k = −1; and that pair's
+/// first window alone, which must fail the gate as unmeasured. The same
+/// rows of a clip read a frame on (`LensOffset::late`) are the sweep's
+/// own with k moved by one, and are printed, not held: they are no
+/// control.
 ///
 /// Cost, in the dev profile at 3840², by the rates of a run on clip 9's
 /// first 180 frames (four windows: 3 min 1 s, peak 1.46 GiB). The scan
@@ -1261,9 +1317,11 @@ fn planted_late() -> (LensOffset, f64) {
 /// (the dev profile, the CPU): 941.5 s by the test's clock, peak 1463
 /// MiB (`docs/research/m3/fit-clip9.md`); and on 2026-11-29 under this
 /// rule: 844 s (the control 1.1 s, clip 9 496 s, clip 10 347 s), peak
-/// 1510 MiB. Neither clip is decided at 5 σ: clip 9's margins lie 1.9
-/// to 2.8 σ above 0, clip 10's −1.5 to 1.8 σ about it, and the planted
-/// late lens is found at k = −1 by 48 σ.
+/// 1510 MiB, and with its two windows asked: 773 s (clip 9 452 s, clip
+/// 10 320 s), peak 1507 MiB. Neither clip is decided at 5 σ: clip 9's
+/// four windows put its margins 1.9 to 2.8 σ above 0, clip 10's six
+/// −1.5 to 1.8 σ about it, and the planted late lens is found at k = −1
+/// by 48 σ.
 #[test]
 #[ignore = "tier2: Pat's X5 samples (Tier 2c: SPHERECUT_SAMPLES and the CPU only)"]
 fn samples_lens_offset_is_zero() {
@@ -1279,6 +1337,15 @@ fn samples_lens_offset_is_zero() {
         matches!(decided(&late.sweep), Offset::Found { k: -1, .. }),
         "the planted offset is k = -1: {why}"
     );
+    let first: Vec<[f64; 5]> = late.rows[..1]
+        .iter()
+        .map(|row| std::array::from_fn(|i| row[i]))
+        .collect();
+    let why = must_fail(
+        "the planted pair's first window alone, read as no offset",
+        no_offset(&engine::offset::sweep(&first)),
+    );
+    println!("the planted pair's first window alone: {why}");
 
     let mut found = Vec::new();
     for role in ["handheld_flips", "slow_turns"] {
