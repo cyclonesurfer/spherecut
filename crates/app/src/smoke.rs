@@ -217,9 +217,10 @@ pub struct SmokeArgs {
     /// View ▸ Raw lenses on from the run's first pass: a camera's pair
     /// shown as its lenses, which isn't stitched then.
     pub raw_lenses: bool,
-    /// The view turned this many degrees in yaw before the run plays
-    /// ([`yaw_edits`]), so that a camera's seam, 90° to either side of
-    /// the default view, is in the picture; none without it.
+    /// The view turned this many degrees in yaw before the run plays (the
+    /// first orientation key's, as one "Turn the view" step), so that a
+    /// camera's seam, 90° to either side of the default view, is in the
+    /// picture; none without it.
     pub yaw: Option<f64>,
 }
 
