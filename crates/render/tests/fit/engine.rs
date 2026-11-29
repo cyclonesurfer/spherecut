@@ -2479,14 +2479,17 @@ fn a_rule_that_picks_no_turn_keeps_the_bases_up_and_down() {
 /// needn't hold the nadir below it: under the up-and-down rule, which
 /// picks no turn here, the entry's turn is the one that holds the base's
 /// nadir below the fitted rig, and its binding that of the group the
-/// rotation was measured on. The base is the camera read roll first;
-/// its candidates are its twin a quarter turn about Z off with no roll
-/// offset (the simplest), its twin a half turn off and itself, with lens
-/// 1 turned 0.5° from all three, so that stage J names no class.
+/// rotation was measured on. The candidates are the camera read roll
+/// first, its twin a quarter turn about Z off with no roll offset (the
+/// simplest) and its twin a half turn off, with lens 1 turned 0.5° from
+/// all three, so that stage J names no class. The base is the quarter
+/// turn's twin at the quarter turn that holds the camera's nadir below
+/// it, so that the base's own turn isn't the one the rule finds under
+/// the fitted rig.
 ///
-/// Control: the entry at the quarter turn of the best class's first
-/// member, which the verdict wrote before: the picture a quarter turn
-/// round.
+/// Controls: the entry at the quarter turn of the best class's first
+/// member, which the verdict wrote before, and at the base's own: each
+/// the picture a quarter turn round.
 #[test]
 fn a_fitted_entry_keeps_the_bases_up_and_down() {
     let _time = timed("a_fitted_entry_keeps_the_bases_up_and_down");
@@ -2507,8 +2510,24 @@ fn a_fitted_entry_keeps_the_bases_up_and_down() {
     };
     let rig = rig_of(&planted);
     let truth = lens_1_turned(&rig, DVec3::splat(0.5 / 3f64.sqrt()), 0.5);
+    // The base's nadir, in the frame of the lens of track 0.
+    let track_0 = rig.lenses.iter().find(|lens| lens.track == 0).unwrap();
+    let down = track_0.lens_from_rig * DVec3::NEG_Y;
+    let base = QuarterTurn::all()
+        .map(|upright| Geometry {
+            upright,
+            ..quarter.clone()
+        })
+        .min_by(|a, b| nadir_off_deg(a, down).total_cmp(&nadir_off_deg(b, down)))
+        .unwrap();
+    let base_off = nadir_off_deg(&base, down);
+    assert!(
+        base.upright != QuarterTurn::Zero && base_off < 1e-6,
+        "{:?}, {base_off}°",
+        base.upright
+    );
     let input = input(
-        planted.clone(),
+        base.clone(),
         vec![quarter.clone(), half.clone(), planted.clone()],
     );
     let opts = FitOptions {
@@ -2540,37 +2559,135 @@ fn a_fitted_entry_keeps_the_bases_up_and_down() {
         "{entry:?}"
     );
     assert_eq!(entry.geometry.status, Status::Fitted);
-    // The base's nadir, in the frame of the lens of track 0, and the
-    // truth's rotation from track 0's lens to track 1's.
+    // The truth's rotation from track 0's lens to track 1's.
     let by_track = |rig: &Rig| {
         let lens = |track: usize| rig.lenses.iter().find(|lens| lens.track == track).unwrap();
         lens(1).lens_from_rig * lens(0).lens_from_rig.inverse()
     };
-    let track_0 = rig.lenses.iter().find(|lens| lens.track == 0).unwrap();
-    let down = track_0.lens_from_rig * DVec3::NEG_Y;
     let off = nadir_off_deg(&entry.geometry, down);
     let held = at_most(off, 1.0);
     assert!(held.passes() == Some(true), "{held}: {entry:?}");
     let apart = apart_deg(by_track(&rig_of(&entry.geometry)), by_track(&truth));
     assert!(apart < 0.01, "{apart}° from the truth's, track by track");
 
-    // Control: the best class's first member's quarter turn.
-    let first = &report.classes[0].members[0];
-    let before = Geometry {
-        upright: first.upright,
-        ..entry.geometry.clone()
+    // Controls: the best class's first member's quarter turn, and the
+    // base's.
+    let at = |upright: QuarterTurn| {
+        nadir_off_deg(
+            &Geometry {
+                upright,
+                ..entry.geometry.clone()
+            },
+            down,
+        )
     };
-    let before_off = nadir_off_deg(&before, down);
+    let first = &report.classes[0].members[0];
+    let before_off = at(first.upright);
     must_fail(
         "a fitted entry at the quarter turn its class's first member was given",
         at_most(before_off, 1.0),
     );
+    let base_turn_off = at(base.upright);
+    must_fail(
+        "a fitted entry at the base's own quarter turn",
+        at_most(base_turn_off, 1.0),
+    );
     eprintln!(
         "a fitted entry: {:?} under the rule, the base's nadir {off:.3}° from its own −Y and \
          the rotation {apart:.4}° from the truth's track by track; at the {:?} of the class's \
-         first member it lies {before_off:.2}° off; {}",
+         first member it lies {before_off:.2}° off, and at the base's own {:?} \
+         {base_turn_off:.2}° off; {}",
         entry.geometry.upright,
         first.upright,
+        base.upright,
+        cost(&report, &clip)
+    );
+}
+
+/// A fitted entry is read under the binding of the group its rotation
+/// was measured on, not that of the class that ranks first. The group
+/// with the least residual can differ from the one stages F and J fit:
+/// a group whose prediction lies past the leader's search is ranked by
+/// its own strips, and where it may not lead (`Knobs::releads` at 0)
+/// the stages fit the best group the leader's strips can read. The
+/// leader is the camera's own geometry; the other candidate is the other
+/// binding with lens 1 rolled 5° on, past the 3° search, whose own
+/// strips match at no shift where the truth's lies past the search
+/// (`Clip::alias_deg`): a candidate with the noise's residual on them.
+/// The truth is the camera's rig with lens 1 turned 0.5°, so that stage
+/// J names no class. The entry's rotation from track 0's lens to track
+/// 1's is the truth's.
+///
+/// Control: the entry under the binding of the class that ranks first.
+#[test]
+fn a_fitted_entry_takes_the_binding_it_was_measured_under() {
+    let _time = timed("a_fitted_entry_takes_the_binding_it_was_measured_under");
+    let planted = own();
+    let other = Binding::all().find(|b| *b != planted.binding).unwrap();
+    let past = Geometry {
+        binding: other,
+        ..rolled(&planted, 5.0)
+    };
+    let rig = rig_of(&planted);
+    let truth = lens_1_turned(&rig, DVec3::splat(0.5 / 3f64.sqrt()), 0.5);
+    let input = input(planted.clone(), vec![planted.clone(), past]);
+    let opts = FitOptions {
+        ground: false,
+        ..options(Kind::Open)
+    };
+    let clip = Clip {
+        alias_deg: Some([0.0, 0.0]),
+        ..Clip::of(truth, 5)
+    };
+    let knobs = Knobs {
+        releads: 0,
+        ..quick()
+    };
+    let report = fit::fit_on(&input, &clip, &opts, &knobs).unwrap();
+    let judge = report.judge.as_ref().unwrap();
+    assert_eq!(judge.class, None, "{judge:?}");
+    let first = &report.classes[0];
+    assert_eq!(
+        first.members[0].binding, other,
+        "the class past the search ranks first: {:?}",
+        report.classes
+    );
+    let rules = Rules {
+        provisional: false,
+        evidence: "a planted camera".to_owned(),
+        tripod_height_m: None,
+        clear_to_10m: None,
+        scale_settled: false,
+    };
+    let entry = fit::verdict(&report, None, &rules);
+    assert!(
+        matches!(entry.geometry.extrinsics, Extrinsics::Fitted { .. }),
+        "{entry:?}"
+    );
+    assert_eq!(entry.geometry.binding, planted.binding, "{entry:?}");
+    let by_track = |rig: &Rig| {
+        let lens = |track: usize| rig.lenses.iter().find(|lens| lens.track == track).unwrap();
+        lens(1).lens_from_rig * lens(0).lens_from_rig.inverse()
+    };
+    let apart = apart_deg(by_track(&rig_of(&entry.geometry)), by_track(&truth));
+    let held = at_most(apart, 0.01);
+    assert!(held.passes() == Some(true), "{held}: {entry:?}");
+
+    // Control: the first class's binding.
+    let wrong = Geometry {
+        binding: first.members[0].binding,
+        ..entry.geometry.clone()
+    };
+    let wrong_apart = must_fail(
+        "a fitted entry under the binding of the class that ranks first",
+        at_most(apart_deg(by_track(&rig_of(&wrong)), by_track(&truth)), 0.01),
+    );
+    eprintln!(
+        "a fitted entry under its group's binding: the class past the search ranks first at \
+         {:.4} px, the fitted group's at {:.4} px; the entry {apart:.4}° from the truth's \
+         rotation track by track, and {wrong_apart:.3}° under the first class's binding; {}",
+        first.residual_px,
+        report.classes[1].residual_px,
         cost(&report, &clip)
     );
 }
