@@ -402,7 +402,8 @@ pub(crate) struct Shared {
     /// The generations of requests, and shutdown.
     pub(crate) stop: StopSource,
     /// The generations of opens: what an open worker waits on (the
-    /// audio's open) stops with a newer open, never with a seek.
+    /// audio's open) and the open's audio threads stop with a newer open
+    /// or a close, never with a seek.
     pub(crate) opens: StopSource,
     /// The latest open, bumped by the UI.
     pub(crate) epoch: AtomicU64,

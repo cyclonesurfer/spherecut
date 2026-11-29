@@ -276,10 +276,17 @@ impl Ring {
 #[derive(Debug)]
 pub struct PerfStats {
     rings: [Ring; Stage::ALL.len()],
+    /// Each of the first [`DECODE_STREAMS`] video streams' decode times
+    /// ([`PerfStats::decode_of`]).
+    decodes: [Ring; DECODE_STREAMS],
     counters: [AtomicU64; Counter::ALL.len()],
     /// [`DrainWaits::frames`], counted as they come.
     drain_waits: [AtomicU64; WAIT_BUCKETS],
 }
+
+/// The video streams whose decode times are kept apart, by their place
+/// in the open's list ([`PerfStats::decode_of`]): a camera's two lenses.
+pub const DECODE_STREAMS: usize = 2;
 
 impl Default for PerfStats {
     fn default() -> Self {
@@ -291,6 +298,7 @@ impl PerfStats {
     pub fn new() -> Self {
         PerfStats {
             rings: std::array::from_fn(|_| Ring::new()),
+            decodes: std::array::from_fn(|_| Ring::new()),
             counters: std::array::from_fn(|_| AtomicU64::new(0)),
             drain_waits: std::array::from_fn(|_| AtomicU64::new(0)),
         }
@@ -346,18 +354,34 @@ impl PerfStats {
     /// Video stream `stream`'s decode times, summed up as
     /// [`summary`](Self::summary) sums a stage's, where [`Stage::Decode`]
     /// keeps every stream's together: M3 plan 13.2's "decode ms per
-    /// lens".
-    #[expect(unused_variables, reason = "M3.10 unit (a) writes the body")]
+    /// lens". `stream` is the stream's place in the open's list, 0 and 1
+    /// for a pair, as [`PlayerEvent::Opened`](crate::PlayerEvent::Opened)
+    /// numbers it, and the times are in milliseconds, each a frame the
+    /// stream's worker handed out. The first [`DECODE_STREAMS`] have a
+    /// ring; a stream that recorded nothing, or lies past them, gives the
+    /// default summary. Like the stages' rings, these are never cleared:
+    /// an open's times follow the open before's.
     pub fn decode_of(&self, stream: usize) -> StageSummary {
-        todo!("M3.10 unit (a)")
+        match self.decodes.get(stream) {
+            Some(ring) => {
+                let (recorded, samples) = ring.samples();
+                StageSummary::of(recorded, samples)
+            }
+            None => StageSummary::default(),
+        }
     }
 
     /// Record `ms` for one decode of video stream `stream`, as
     /// [`record`](Self::record) records a stage's, for M3 plan 13.2's
-    /// "decode ms per lens". A NaN isn't recorded.
-    #[expect(unused_variables, reason = "M3.10 unit (a) writes the body")]
+    /// "decode ms per lens": the decode worker calls it beside its
+    /// [`Stage::Decode`] sample. A NaN isn't recorded, nor a stream past
+    /// the first [`DECODE_STREAMS`].
     pub fn record_decode(&self, stream: usize, ms: f32) {
-        todo!("M3.10 unit (a)")
+        if !ms.is_nan()
+            && let Some(ring) = self.decodes.get(stream)
+        {
+            ring.push(ms);
+        }
     }
 
     /// Count a frame whose VA-API drains found `waited` surfaces not yet

@@ -1062,6 +1062,7 @@ impl Worker {
             .saturating_sub(self.seen.frames_decoded);
         perf.add(Counter::FramesDecoded, decoded);
         perf.record(Stage::Decode, stats.last_decode_ms as f32);
+        perf.record_decode(self.stream, stats.last_decode_ms as f32);
         if stats.last_download_ms > 0.0 {
             perf.record(Stage::Download, stats.last_download_ms as f32);
         }

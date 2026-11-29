@@ -77,7 +77,7 @@ use crate::budget::{self, CacheBudget};
 use crate::cache::WAIT_SLICE;
 use crate::lock::LockStatus;
 use crate::perf::{self, Counter, MemoryStats, Stage};
-use crate::player::{PlayerError, PlayerEvent};
+use crate::player::{PlayerError, PlayerEvent, preroll_need};
 use crate::shared::{BudgetStatus, Landed, Place, Shared, frames_between, time_of};
 use crate::slots::{Claim, SlotFrame, SlotState};
 
@@ -93,6 +93,25 @@ const MEMORY_EVERY: Duration = Duration::from_secs(1);
 
 /// How long the thread waits at shutdown for the GPU to finish its work.
 const FINISH: Duration = Duration::from_secs(1);
+
+/// The frames a stream of `streams` on `active` live slots wants in
+/// slots, its frame at the playhead first: 1 while `waiting` (a stream's
+/// frame for the target, or with fewer than two slots a stream its frame
+/// at the playhead, isn't in a slot yet), else its share of the slots, at
+/// least 2. Outside the waiting case it is never fewer than the frame on
+/// screen and the [`preroll_need`] frames after it, which a landing's
+/// preroll waits for: `1 + preroll_need` is at most `active / streams`,
+/// so the share alone holds them and the bound changes no number, but
+/// written so, the preroll can't wait for a frame the quota never brings
+/// (the project review's F044).
+pub(crate) fn quota(active: usize, streams: usize, waiting: bool) -> usize {
+    if waiting {
+        return 1;
+    }
+    (active / streams.max(1))
+        .max(2)
+        .max(1 + preroll_need(active, streams))
+}
 
 /// What the UI tells the upload thread.
 #[derive(Debug)]
@@ -385,7 +404,12 @@ impl UploadThread {
                         .is_some_and(|f| !in_slot(i, f.time))
                 })
         };
-        let quota = if waiting { 1 } else { (active / n).max(2) };
+        let quota = if shared.old_preroll.load(Ordering::Acquire) {
+            // a538778's rule, the project review's F044's control.
+            if waiting { 1 } else { (active / n).max(2) }
+        } else {
+            quota(active, n, waiting)
+        };
         let wanted: Vec<Option<Vec<Arc<VideoFrame>>>> = streams
             .iter()
             .enumerate()

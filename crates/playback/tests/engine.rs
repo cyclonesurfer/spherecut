@@ -13,7 +13,10 @@
 //! streams seek, step and play on three slots, with the second's decoder
 //! behind, and seek with one failing while its next frame holds the
 //! third slot; a keyframe seek back with the cache full lands on its
-//! keyframe, on one stream and on two streams on three slots; a seek
+//! keyframe, on one stream and on two streams on three slots, where a
+//! seek while playing plays on without waiting out its preroll's limit;
+//! a file whose streams all failed never plays; each stream's decode
+//! times are kept apart; a seek
 //! back, as at a loop, leaves the frames held from before it out of the
 //! slots and starts the clock once the next two frames are Ready, or at
 //! once at the last frame; the clock run past the end stops on the last
@@ -604,8 +607,14 @@ fn a_step_past_the_window_ahead_lands() {
     player.pause();
     let _ = player.present(Instant::now());
     player.step(40);
-    // The worker is past the window before the presenter looks again.
-    std::thread::sleep(Duration::from_millis(150));
+    // The worker is past the window before the presenter looks again:
+    // the window from frame 5 ends at frame 15, and the cache holds a
+    // frame after it once the worker has decoded past it.
+    until(WAIT, || {
+        let held = player.cache().held();
+        held.iter().any(|(_, f)| f.time > at(15)).then_some(())
+    })
+    .expect("the step never decoded past the window");
     show(&player, 45);
     player.step(-35);
     show(&player, 10);
@@ -2223,22 +2232,208 @@ fn two_streams_keyframe_seek_back_on_three_slots_with_the_cache_full() {
     common::join(player);
 }
 
+/// How long the two streams of a playing `player` take, from a seek to
+/// frame 40, to play again with both at frame 40 or later, presenting
+/// with the wall clock's instants: given up once past `limit`, when it is
+/// how long was waited.
+fn plays_again_after_a_seek(player: &Player, limit: Duration) -> Duration {
+    player.seek(at(40), SeekMode::Exact);
+    let seek = Instant::now();
+    loop {
+        let now = Instant::now();
+        let shown = player.present(now).map(|p| pts(&p));
+        let s = player.snapshot();
+        if s.state == PlayState::Playing
+            && shown.is_some_and(|p| p.len() == 2 && p.iter().all(|&f| f >= 40))
+        {
+            return now - seek;
+        }
+        if now - seek > limit {
+            return now - seek;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// With two streams on three slots, the frames on screen leave one slot
+/// free, so a landing's preroll waits for no frame after its own: a seek
+/// while playing plays on from where it lands at once, not after
+/// `PREROLL_LIMIT` (the project review's F044). A play with no seek in
+/// flight starts the clock at once whatever the rule, so the seek is
+/// what sets the preroll. Control: a538778's rule
+/// (`Player::old_preroll_rule`) waits for a frame no slot is free to
+/// hold, given up at the same bound.
 #[test]
-#[ignore = "M3.10 unit (a)"]
 fn a_seek_while_playing_on_three_slots_and_two_streams_doesnt_wait_its_limit() {
-    todo!()
+    let bound = Duration::from_millis(500);
+    let playing = |player: &Player| {
+        player.play();
+        until(WAIT, || {
+            let _ = player.present(Instant::now());
+            (player.snapshot().state == PlayState::Playing).then_some(())
+        })
+        .expect("two streams on three slots never played");
+    };
+
+    let player = two_streams(3, Duration::ZERO, Duration::ZERO);
+    playing(&player);
+    let waited = plays_again_after_a_seek(&player, WAIT);
+    eprintln!("from the seek to playing: {waited:?}");
+    let held = spherecut_testkit::control::at_most(waited, bound);
+    assert_eq!(held.passes(), Some(true), "{held}");
+    common::join(player);
+
+    let old = two_streams(3, Duration::ZERO, Duration::ZERO);
+    old.old_preroll_rule(true);
+    playing(&old);
+    let waited = must_fail(
+        "a538778's preroll rule",
+        spherecut_testkit::control::at_most(plays_again_after_a_seek(&old, bound), bound),
+    );
+    eprintln!("a538778's rule: not playing after {waited:?}");
+    common::join(old);
 }
 
+/// Whether a player that was played on a failed file stays paused as
+/// its clock is set forward: `want_play` and `playing` false, and the
+/// clock where it was. What it shows otherwise.
+fn stays_unplayed(player: &Player, clock: &ManualClock) -> Result<(), String> {
+    let before = snapshot(player).clock;
+    for _ in 0..10 {
+        clock.step(1);
+        let _ = player.present(Instant::now());
+    }
+    let s = snapshot(player);
+    if s.want_play || s.playing || s.clock != before {
+        return Err(format!(
+            "want_play {}, playing {}, the clock from {before:?} to {:?}, {:?}",
+            s.want_play, s.playing, s.clock, s.state
+        ));
+    }
+    Ok(())
+}
+
+/// A file whose streams all failed never plays (the project review's
+/// F047): Play leaves `want_play`, the clock and `playing` as they were,
+/// so that the app neither holds its export back nor repaints at full
+/// rate for a file that shows nothing. Play runs on a thread marked as
+/// the UI's, where it may not wait. Control: a pair with one lens of the
+/// two failing plays, the other lens on alone.
 #[test]
-#[ignore = "M3.10 unit (a)"]
 fn a_file_whose_streams_all_failed_never_plays() {
-    todo!()
+    use common::per_stream::{Lens, PerStream};
+    use spherecut_core::blocking::{OnBlock, mark_ui_thread_with, unmark_ui_thread};
+
+    let played = |lenses: PerStream, failed: bool| {
+        let clock = Arc::new(ManualClock::new(RATE.frame_duration()));
+        let player = player(lenses, clock.clone(), config(64));
+        player.open_streams("pair.synthetic".into(), vec![Some(0), Some(1)]);
+        let want = if failed {
+            PlayState::Failed
+        } else {
+            PlayState::Paused
+        };
+        until(WAIT, || {
+            let _ = player.present(Instant::now());
+            (snapshot(&player).state == want).then_some(())
+        })
+        .unwrap_or_else(|| panic!("never {want:?}: {:?}", snapshot(&player)));
+        mark_ui_thread_with(OnBlock::Panic);
+        player.play();
+        unmark_ui_thread();
+        let out = stays_unplayed(&player, &clock);
+        common::join(player);
+        out
+    };
+    let failing = || Lens::default().open_fails();
+    played(PerStream::pair(failing(), failing()), true).unwrap();
+    let why = must_fail(
+        "a pair with one lens failing",
+        played(PerStream::pair(failing(), Lens::default()), false),
+    );
+    assert!(why.starts_with("want_play true"), "{why}");
 }
 
+/// Each stream's decode times are kept apart from the other's (M3 plan
+/// 13.2's "decode ms per lens"): lens 1 costs 30 ms a frame and lens 0
+/// nothing, and `decode_of` gives each its own, with its own count, and a
+/// stream past the open's nothing. `Lens::cost` is the clip's frame
+/// cost, inside the decoder's own `last_decode_ms`, which the worker
+/// records. Control: the shared ring, `Stage::Decode`, read for both.
 #[test]
-#[ignore = "M3.10 unit (a)"]
 fn decode_times_are_kept_a_stream() {
-    todo!()
+    use common::per_stream::{Lens, PerStream};
+    use spherecut_playback::StageSummary;
+
+    let slow = Duration::from_millis(30);
+    let lenses = PerStream::pair(Lens::default(), Lens::default().cost(slow));
+    let clock = Arc::new(ManualClock::new(RATE.frame_duration()));
+    let player = player(
+        lenses,
+        clock,
+        PlayerConfig {
+            gpu_slots: 4,
+            ..config(64)
+        },
+    );
+    player.open_streams("pair.synthetic".into(), vec![Some(0), Some(1)]);
+    lands(&player, &[0, 0]);
+    player.step(8);
+    lands(&player, &[8, 8]);
+    let perf = player.perf();
+    // Each stream's p50 and count against the frames its worker handed
+    // out, each of which records its decode once.
+    let check = |of: &dyn Fn(usize) -> StageSummary, handed: [u64; 2]| -> Result<(), String> {
+        let (fast, slowed) = (of(0), of(1));
+        let ms = slow.as_secs_f32() * 1000.0;
+        let p50 = |s: &StageSummary| s.p50.unwrap_or(f32::NAN);
+        if !(p50(&slowed) >= ms && p50(&fast) < p50(&slowed)) {
+            return Err(format!(
+                "p50s of {:?} and {:?} ms, lens 1 costing {ms} ms",
+                fast.p50, slowed.p50
+            ));
+        }
+        if [fast.recorded, slowed.recorded] != handed {
+            return Err(format!(
+                "{} and {} recorded, {handed:?} handed out",
+                fast.recorded, slowed.recorded
+            ));
+        }
+        Ok(())
+    };
+    let handed = || {
+        let s = snapshot(&player);
+        let n: Vec<(u64, u64)> = s
+            .streams
+            .iter()
+            .map(|s| (s.handed_out, s.decoded))
+            .collect();
+        (n.len() == 2 && n.iter().all(|&(_, d)| d >= 8)).then(|| [n[0].0, n[1].0])
+    };
+    // Settled once the window ahead is full and the workers idle.
+    let settled = until(WAIT, || {
+        let h = handed()?;
+        check(&|i| perf.decode_of(i), h).is_ok().then_some(h)
+    });
+    let Some(h) = settled else {
+        let h = handed().expect("each stream never decoded 8 frames");
+        panic!("{}", check(&|i| perf.decode_of(i), h).unwrap_err());
+    };
+    assert_eq!(
+        perf.decode_of(2),
+        StageSummary::default(),
+        "a stream past the open's"
+    );
+    eprintln!(
+        "handed out {h:?}; lens 0 {:?}, lens 1 {:?}",
+        perf.decode_of(0),
+        perf.decode_of(1)
+    );
+    must_fail(
+        "both streams read from the shared ring",
+        check(&|_| perf.summary(Stage::Decode), h),
+    );
+    common::join(player);
 }
 
 /// A keyframe seek back lands on a keyframe the cache doesn't hold, and

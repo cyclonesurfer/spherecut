@@ -470,11 +470,29 @@ pub const PREROLL_FRAMES: usize = 2;
 /// frame it shows, and at most [`PREROLL_FRAMES`] (the project review's
 /// F044: with two streams on three slots, each preroll waited the full
 /// limit for frames no slot was free to hold). The preroll's check of
-/// the video and the upload thread's quota both read it.
-#[expect(dead_code, reason = "M3.10 unit (a) uses it")]
-#[expect(unused_variables, reason = "M3.10 unit (a) writes the body")]
+/// the video and the upload thread's quota both read it. 0 for no
+/// streams.
 pub(crate) fn preroll_need(active: usize, streams: usize) -> usize {
-    todo!("M3.10 unit (a)")
+    if streams == 0 {
+        return 0;
+    }
+    (active.saturating_sub(streams) / streams).min(PREROLL_FRAMES)
+}
+
+/// Whether every stream of an open, each given as whether it opened and
+/// whether it has an error, has failed, as [`PlayState::Failed`] says:
+/// `None` for no streams, or while one is still opening.
+fn failed_of(streams: impl Iterator<Item = (bool, bool)>) -> Option<bool> {
+    let mut any = false;
+    let mut all = true;
+    for (opened, error) in streams {
+        any = true;
+        if !opened && !error {
+            return None;
+        }
+        all &= error;
+    }
+    any.then_some(all)
 }
 
 /// UI frame intervals kept for their median.
@@ -542,6 +560,10 @@ struct Ui {
     preroll: bool,
     preroll_since: Option<Instant>,
     want_play: bool,
+    /// A play was let through without knowing whether the open's streams
+    /// had all failed (the status lock was busy, or the open's workers
+    /// hadn't reported): the presenter takes it back if they had.
+    play_unchecked: bool,
     at_end: bool,
     /// The clock video plays on now: the player's, or the open file's
     /// audio's.
@@ -799,6 +821,7 @@ impl Player {
                 preroll: false,
                 preroll_since: None,
                 want_play: false,
+                play_unchecked: false,
                 at_end: false,
                 clock,
                 ahead: None,
@@ -921,8 +944,9 @@ impl Player {
         }
     }
 
-    /// Close the open file: its threads stopped, nothing shown, and the
-    /// player [`PlayState::Empty`] until the next open.
+    /// Close the open file: its threads stopped, its audio's among them,
+    /// nothing shown, and the player [`PlayState::Empty`] until the next
+    /// open. Never waits.
     pub fn close(&self) {
         let now = Instant::now();
         let Ok(mut ui) = self.ui.try_borrow_mut() else {
@@ -932,6 +956,11 @@ impl Player {
             return;
         }
         self.end_open(&mut ui, now);
+        // The open's audio ends with its token, as a newer open's would
+        // end it: `audio-decode` stops at its next chunk and stops its
+        // output's thread, and an open still on its worker opens none
+        // (the project review's F045). An atomic step: it never waits.
+        let _ = self.shared.opens.next();
         // No group without a pair, and the slots go back to the setting.
         ui.unpair = true;
         self.unpair(&mut ui);
@@ -973,8 +1002,9 @@ impl Player {
         for s in std::mem::take(&mut ui.shown).into_iter().flatten() {
             self.shared.slots.unshow(s.view.index, s.view.word);
         }
-        // The last file's audio goes quiet now; its threads end with the
-        // newer open's token.
+        // The last file's audio goes quiet now; its threads end when the
+        // open's token stops, which the open that follows this or a
+        // close does (`Shared::opens`).
         ui.clock.pause(now);
         ui.clock = self.base_clock.clone();
         ui.clock.pause(now);
@@ -982,6 +1012,7 @@ impl Player {
         ui.ahead = None;
         ui.audio = None;
         ui.want_play = false;
+        ui.play_unchecked = false;
         ui.at_end = false;
         ui.preroll = false;
         ui.view_epoch = 0;
@@ -1002,13 +1033,23 @@ impl Player {
     }
 
     /// [`play`](Self::play) at the instant `now`, as the presents are
-    /// given theirs: for a caller on scripted time (the A/V tests).
+    /// given theirs: for a caller on scripted time (the A/V tests). A file
+    /// whose streams all failed, as the snapshot's [`PlayState::Failed`]
+    /// says, isn't played, as no file isn't: nothing would end it (the
+    /// project review's F047). Never waits: when that isn't known yet,
+    /// the play goes ahead and the next present takes it back if it was
+    /// so.
     pub fn play_at(&self, now: Instant) {
         let Ok(mut ui) = self.ui.try_borrow_mut() else {
             return;
         };
         if ui.path.is_none() {
             return;
+        }
+        match self.all_failed(&ui) {
+            Some(true) => return,
+            Some(false) => ui.play_unchecked = false,
+            None => ui.play_unchecked = true,
         }
         ui.want_play = true;
         self.shared.playing.store(true, Ordering::Release);
@@ -1022,6 +1063,22 @@ impl Player {
         if ui.target.is_none() && !ui.preroll {
             ui.clock.play(now);
         }
+    }
+
+    /// Whether every stream of the open has failed, as far as is known
+    /// without waiting: from the status, if its lock is free and it is
+    /// this open's, else from the presenter's last read of it. `None`
+    /// while neither knows: the open's workers haven't reported, or a
+    /// stream is still opening.
+    fn all_failed(&self, ui: &Ui) -> Option<bool> {
+        if let Some(st) = self.shared.try_status()
+            && st.epoch == ui.epoch
+        {
+            return failed_of(st.streams.iter().map(|s| (s.opened, s.error.is_some())));
+        }
+        (ui.view_epoch == ui.epoch)
+            .then(|| failed_of(ui.view.iter().map(|v| (v.opened, v.error))))
+            .flatten()
     }
 
     pub fn pause(&self) {
@@ -1240,6 +1297,18 @@ impl Player {
         self.read_status(ui);
         if ui.view_epoch != ui.epoch || ui.path.is_none() {
             return None;
+        }
+        // A play let through before the streams were known to have all
+        // failed is taken back once they are (`play_at`).
+        if ui.play_unchecked {
+            match failed_of(ui.view.iter().map(|v| (v.opened, v.error))) {
+                Some(true) => {
+                    ui.play_unchecked = false;
+                    Self::pause_ui(shared, ui, now);
+                }
+                Some(false) => ui.play_unchecked = false,
+                None => {}
+            }
         }
         // Nothing of a locked pair shows until its lenses agree, or the
         // lock is refused and they show unlocked (M3 plan section 9).
@@ -1500,17 +1569,23 @@ impl Player {
     }
 
     /// Whether every stream has the frames after the one on screen that
-    /// a preroll waits for in Ready slots: [`PREROLL_FRAMES`], or one
-    /// fewer than its share of the slots holds, following on from it (as
-    /// the upload thread brings them), or as many as reach the stream's
-    /// end. A stream that failed, or shows nothing, waits for none.
+    /// a preroll waits for in Ready slots, [`preroll_need`]'s, following
+    /// on from it (as the upload thread brings them), or as many as reach
+    /// the stream's end. A stream that failed, or shows nothing, waits for
+    /// none.
     fn video_ready(&self, ui: &Ui) -> bool {
         let n = ui.shown.len();
         if n == 0 {
             return true;
         }
-        let share = (self.shared.slots.stats().active / n).max(2);
-        let need = PREROLL_FRAMES.min(share - 1);
+        let active = self.shared.slots.stats().active;
+        let need = if self.shared.old_preroll.load(Ordering::Acquire) {
+            // a538778's rule, the project review's F044's control.
+            let share = (active / n).max(2);
+            PREROLL_FRAMES.min(share - 1)
+        } else {
+            preroll_need(active, n)
+        };
         let views = self.shared.slots.views();
         ui.shown.iter().enumerate().all(|(i, shown)| {
             let Some(shown) = shown else {
@@ -2186,10 +2261,71 @@ mod tests {
         send::<Player>();
     }
 
+    /// The cases the preroll's rule is held to, as (live slots, streams).
+    const PREROLL_CASES: [(usize, usize); 9] = [
+        (2, 2),
+        (3, 2),
+        (4, 2),
+        (5, 2),
+        (6, 2),
+        (2, 1),
+        (3, 1),
+        (4, 1),
+        (6, 3),
+    ];
+
+    /// a538778's rule, before the project review's F044, kept for the
+    /// control: the stream's share of the slots, at least 2, less its
+    /// frame on screen, and at most [`PREROLL_FRAMES`].
+    fn old_need(active: usize, streams: usize) -> usize {
+        let share = (active / streams).max(2);
+        PREROLL_FRAMES.min(share - 1)
+    }
+
+    /// Whether `need` fits every case: at most [`PREROLL_FRAMES`], every
+    /// stream's frame on screen and the frames waited for after it in the
+    /// live slots, and the upload's quota outside its waiting case
+    /// bringing a stream that many or more, at a538778's number. The first
+    /// case that doesn't, in words.
+    fn fits(need: fn(usize, usize) -> usize) -> Result<(), String> {
+        for (active, streams) in PREROLL_CASES {
+            let n = need(active, streams);
+            let quota = crate::upload::quota(active, streams, false);
+            let old = (active / streams).max(2);
+            if n > PREROLL_FRAMES {
+                return Err(format!("({active}, {streams}): a need of {n}"));
+            }
+            if streams * (1 + n) > active {
+                return Err(format!(
+                    "({active}, {streams}): {streams} × (1 + {n}) frames on {active} slots"
+                ));
+            }
+            if quota < 1 + n || quota != old {
+                return Err(format!(
+                    "({active}, {streams}): a quota of {quota} for a need of {n}, where \
+                     a538778's was {old}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The frames a preroll waits for come from the slots free for each
+    /// stream (the project review's F044), and the upload's quota brings
+    /// them; the cases the review named give their own needs. Control:
+    /// a538778's rule asks for a frame at (2, 2) and (3, 2) that no slot
+    /// is free to hold.
     #[test]
-    #[ignore = "M3.10 unit (a)"]
     fn the_preroll_need_is_what_the_free_slots_hold() {
-        todo!()
+        fits(preroll_need).unwrap();
+        for ((active, streams), want) in [((3, 2), 0), ((4, 2), 1), ((6, 2), 2), ((4, 1), 2)] {
+            assert_eq!(preroll_need(active, streams), want, "({active}, {streams})");
+        }
+        assert_eq!(preroll_need(4, 0), 0, "no streams");
+        assert_eq!(crate::upload::quota(3, 2, true), 1, "the waiting case");
+
+        let why = spherecut_testkit::control::must_fail("a538778's rule", fits(old_need));
+        assert!(why.starts_with("(2, 2): 2 × (1 + 1)"), "{why}");
     }
 
     #[test]
