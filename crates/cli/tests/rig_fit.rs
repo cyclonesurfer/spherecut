@@ -1201,7 +1201,7 @@ fn rig_fit_writes_its_report_and_the_known_row() {
         "\"gross\": none at NaN px",
         "settled on this scene",
         "refinement (a suggestion): rotation [0.0123, 0.0000, -0.0456]°, scale 1.000210",
-        "gain, ln of lens 1 over lens 0 for R, G and B: [0.0310, 0.0290, 0.0350]",
+        "gain, ln of track 1's lens over track 0's for R, G and B: [0.0310, 0.0290, 0.0350]",
         "up and down: the rule chose Some(Zero)",
         "the camera's thumbnail: 0.245° from our stitch",
         "agrees",

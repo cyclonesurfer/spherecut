@@ -832,7 +832,7 @@ pub fn print(out: &mut dyn Write, report: &FitReport, entry: &Entry) -> std::io:
     if let Some(gain) = &report.gain {
         writeln!(
             out,
-            "gain, ln of lens 1 over lens 0 for R, G and B: {:.4?}, spread {:.4?}",
+            "gain, ln of track 1's lens over track 0's for R, G and B: {:.4?}, spread {:.4?}",
             gain.log_ratio, gain.spread
         )?;
     }

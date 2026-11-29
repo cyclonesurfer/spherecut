@@ -2265,7 +2265,7 @@ impl Run<'_> {
             fitted_under,
             tolerance_deg: tolerance,
         });
-        report.gain = Some(gain(frames, &rest.sets, rest.n_sets));
+        report.gain = Some(gain(frames, &rest.sets, rest.n_sets, full.model.under));
 
         // The classes, the refinement and the questions are those of
         // the readings the candidates were built under. Where stage J
@@ -2373,12 +2373,21 @@ const PARAMS: [ParamId; 7] = [
     ParamId::Height,
 ];
 
-/// The gain between the lenses over the frames at rest: for each
-/// channel, the median of the log gains of the bins with information,
-/// and its standard deviation over the sets' own medians.
-fn gain(frames: &[Vec<Measured>], sets: &[usize], n_sets: usize) -> Gain {
+/// The gain between the lenses over the frames at rest, measured under
+/// `under`: for each channel, the median of the log gains of the bins
+/// with information, and its standard deviation over the sets' own
+/// medians. A bin's log gain is its strips' block 1 over block 0, and
+/// it is taken as track 1's over track 0's: negated where `under`'s
+/// block 1 is the lens of track 0, so that the gain's sign doesn't turn
+/// with the binding of the group that leads.
+fn gain(frames: &[Vec<Measured>], sets: &[usize], n_sets: usize, under: &Rig) -> Gain {
+    let sign = if under.lenses[1].track == 0 {
+        -1.0
+    } else {
+        1.0
+    };
     let of = |channel: usize, set: Option<usize>| {
-        fine::median(
+        sign * fine::median(
             frames
                 .iter()
                 .zip(sets)
@@ -2787,7 +2796,8 @@ pub struct Refinement {
 }
 
 /// The gain between the lenses in the band (4.3's P-GAIN): for R, G and
-/// B, the natural log of lens 1's value over lens 0's.
+/// B, the natural log of the value of the lens of track 1 over that of
+/// the lens of track 0, whichever binding the fit led with.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Gain {

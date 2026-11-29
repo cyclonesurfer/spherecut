@@ -476,6 +476,12 @@ struct Clip {
     horizon: Option<Horizon>,
     /// The rigs whose stitch's horizon the fit asked for.
     levelled: Mutex<Vec<Rig>>,
+    /// A gain planted on the lens of track 1 over that of track 0, the
+    /// natural log of each of R, G and B, which a bin measured under a
+    /// rig reads by its blocks: as it is where the rig's block 1 is
+    /// track 1, and negated where it is track 0. `None` keeps the
+    /// rendered pair's own gains.
+    gain: Option<[f64; 3]>,
     /// Each rig's field, predicted once: the scene stands still.
     fields: Mutex<Vec<(Rig, Vec<BinShift>)>>,
     predicts: AtomicU64,
@@ -496,6 +502,7 @@ impl Clip {
             upright: None,
             horizon: None,
             levelled: Mutex::new(Vec::new()),
+            gain: None,
             fields: Mutex::new(Vec::new()),
             predicts: AtomicU64::new(0),
         }
@@ -526,6 +533,7 @@ impl Clip {
             across[across.len() / 2]
         };
         let mut noise = Noise(self.seed.wrapping_mul(1_000_003).wrapping_add(k as u64));
+        let by_block = if rig.lenses[1].track == 1 { 1.0 } else { -1.0 };
         let mut bins: Vec<Measured> = self
             .field(rig)
             .iter()
@@ -548,6 +556,9 @@ impl Clip {
                         along_deg: shift[1] + drawn[1] * scale(1),
                         valid: shift[0].is_finite() && like.bin.valid,
                         phi_deg: predicted.phi_deg,
+                        log_gain: self
+                            .gain
+                            .map_or(like.bin.log_gain, |gain| gain.map(|g| by_block * g)),
                         ..like.bin
                     },
                     ..*like
@@ -3055,6 +3066,51 @@ fn gain_strips(block: (u32, u32), lift: f64, gain: f64, noise: f64, seed: u64) -
     Strips {
         lenses: [noisy(1.0), noisy(gain)],
     }
+}
+
+/// The report's gain is the lens of track 1's over track 0's whichever
+/// binding leads: a gain of 3 %, 2 % and 5 % planted on track 1's lens
+/// reads so from a fit of the camera bound directly and from one bound
+/// the other way, whose strips' block 1 is track 0's lens and whose
+/// bins read the gain negated (P-GAIN, 4.3).
+///
+/// Control: the reversed fit's bins' own gain, block 1's over block
+/// 0's, which the report gave before.
+#[test]
+fn the_gain_is_track_1s_over_track_0s_whoever_leads() {
+    let _time = timed("the_gain_is_track_1s_over_track_0s_whoever_leads");
+    let planted = [1.03f64, 1.02, 1.05].map(f64::ln);
+    let opts = FitOptions {
+        ground: false,
+        ..options(Kind::Open)
+    };
+    let reads = |found: [f64; 3]| found.iter().zip(planted).all(|(f, p)| (f - p).abs() < 1e-9);
+    let mut by_block = [f64::NAN; 3];
+    for binding in [Binding::Direct, Binding::Reversed] {
+        let geo = Geometry { binding, ..own() };
+        let rig = rig_of(&geo);
+        let clip = Clip {
+            gain: Some(planted),
+            ..Clip::of(rig, 5)
+        };
+        let report = fit::fit_on(&input(geo.clone(), vec![geo]), &clip, &opts, &quick()).unwrap();
+        let found = report.gain.unwrap().log_ratio;
+        assert!(reads(found), "{binding:?}: {found:?} against {planted:?}");
+        if binding == Binding::Reversed {
+            assert_eq!(rig.lenses[1].track, 0);
+            // Every bin reads the one gain.
+            let bins = clip.bins(0, &rig);
+            by_block = bins.iter().find(|m| m.bin.valid).unwrap().bin.log_gain;
+        }
+    }
+    must_fail(
+        "the reversed fit's gain by its blocks read as track 1's over track 0's",
+        reads(by_block),
+    );
+    eprintln!(
+        "the gain whichever binding leads: {planted:.4?} planted on track 1's lens, read so \
+         bound either way; by the reversed rig's blocks {by_block:.4?}"
+    );
 }
 
 /// The log gain a bin reports holds at its minimum of 16 samples
