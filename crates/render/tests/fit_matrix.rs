@@ -795,8 +795,12 @@ impl Matrix {
     /// the ground with the lens of block 1 turned 0.3° about the axis,
     /// of 13, that takes it farthest from every candidate's prediction.
     ///
-    /// Control: the row's check on geometry 1 with no lens turned
-    /// ([`Matrix::plain`]), where Q6 settles on the planted class.
+    /// Control: the row's check of the fit on geometry 1 with no lens
+    /// turned ([`Matrix::plain`]), against that clip's own relative
+    /// rotation, which a candidate predicts. Beside it, a check that Q6
+    /// settles on that clip: a stage J that never names a class passes
+    /// the control, and a verdict that redirects Q6 on every fit, with
+    /// the member's stored extrinsics, fails the check.
     fn rotation(&mut self) {
         let mut truth = Truth::of(planted::planted(GEOMETRIES[0])).open();
         let (cal, geo) = (truth.calibration(), space(&truth));
@@ -831,8 +835,9 @@ impl Matrix {
             "rotation-0.3",
             json!({"nearest_prediction_deg": off, "candidates_of_the_binding": predicted.len()}),
         ));
-        let fitted_rotation = |report: &FitReport| {
-            held(off >= 0.2, || format!("a candidate predicts within {off}°"))?;
+        // The fit's half of the row's check, against the relative
+        // rotation of the clip's truth.
+        let fitted_rotation = |report: &FitReport, truth: DQuat| {
             let entry = fit::verdict(report, Some(report), &rules(false));
             says(&entry, QuestionId::Q6, Outcome::Redirect)?;
             let Extrinsics::Fitted { relative, .. } = entry.geometry.extrinsics else {
@@ -841,7 +846,7 @@ impl Matrix {
                     entry.geometry.extrinsics
                 ));
             };
-            let miss = apart_deg(relative.normalize(), moved);
+            let miss = apart_deg(relative.normalize(), truth);
             held(miss <= 0.05, || {
                 format!("the fitted rotation is {miss}° from the truth")
             })?;
@@ -850,9 +855,18 @@ impl Matrix {
             })
         };
         let plain = self.plain();
+        self.checks.push((
+            "rotation-0.3: Q6 settled on geometry 1 with no lens turned",
+            says(
+                &fit::verdict(&plain, Some(&plain), &rules(false)),
+                QuestionId::Q6,
+                Outcome::Settled,
+            ),
+        ));
         self.controls.push((
-            "rotation-0.3: the row's check on geometry 1 with no lens turned",
-            fitted_rotation(&plain),
+            "rotation-0.3: the row's check on geometry 1 with no lens turned, against its own \
+             relative rotation",
+            fitted_rotation(&plain, at),
         ));
         const WANT: &str = "no candidate predicts the rotation: Extrinsics::Fitted within \
                             0.05° of the truth's, the entry Fitted";
@@ -861,7 +875,10 @@ impl Matrix {
             WANT,
             REDIRECT_FAILS,
             fit,
-            |judged| fitted_rotation(&judged(&report)),
+            |judged| {
+                held(off >= 0.2, || format!("a candidate predicts within {off}°"))?;
+                fitted_rotation(&judged(&report), moved)
+            },
         );
         self.rows.push(row);
     }

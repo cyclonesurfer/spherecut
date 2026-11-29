@@ -315,8 +315,8 @@ fn at_ks(rows: &[[f64; 6]], on: usize) -> Vec<[f64; 5]> {
 /// out negative at some k.
 ///
 /// The rule's 5σ ([`offset::SWEEP_SIGMAS`]) is pinned on sweeps made by
-/// hand, every margin positive and each k's standard error a fifth of
-/// its margin over `s`: k = 0 wins at s = 5.01 and doesn't at s = 4.99.
+/// hand, every margin positive and `s` times its standard error: k = 0
+/// wins at s = 5.01 and doesn't at s = 4.99.
 #[test]
 fn the_offset_sweep_finds_the_planted_k() {
     let _time = timed("the_offset_sweep_finds_the_planted_k");
