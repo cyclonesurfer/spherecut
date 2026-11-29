@@ -672,8 +672,9 @@ impl Ruling<'_> {
         }
     }
 
-    /// Q5, under V6: the reading the rule settles; the best one with
-    /// the residual floor's branch where none fits; `RadialOnly` where
+    /// Q5, under V6: the reading the rule settles; the best one where
+    /// none fits, with the residual floor's branch where the floor's
+    /// rule redirects; `RadialOnly` where
     /// every reading's predicted field lies within σ's floor of the
     /// best's, so that d5 to d12 can't be read at the seam (8.6); the
     /// readings the classes were judged under otherwise. Residuals that
@@ -717,9 +718,19 @@ impl Ruling<'_> {
         let at = numbers(q);
         if q.best_px > FLOOR_PX {
             self.geo.v6 = best;
+            // The residual floor's branch is the floor's rule's, where
+            // it is asked and redirects.
+            let floor = self
+                .first
+                .question(QuestionId::Floor)
+                .is_some_and(|floor| !floor.settled);
+            let follows = match floor {
+                true => " and the residual floor's branch follows",
+                false => "",
+            };
             let text = format!(
-                "no listed reading fits, residual {:.2} px, so the best of {n} is kept and \
-                 the residual floor's branch follows ({best:?}; {at})",
+                "no listed reading fits, residual {:.2} px, so the best of {n} is \
+                 kept{follows} ({best:?}; {at})",
                 q.best_px
             );
             self.said.redirected(QuestionId::Q5, text);
@@ -771,7 +782,8 @@ impl Ruling<'_> {
     /// where the sectors' median q under it lies in [0.4, 1.0] m⁻¹;
     /// with the q in range and the ranking not decisive it is
     /// `AsStored`; with the q out of range the translation is to be
-    /// fitted, and `AsStored` stays until then.
+    /// fitted, and `AsStored` stays until then. The q is that of the
+    /// reading ranked first: the other's isn't in the report.
     fn translation(&mut self) {
         if self.member.is_none() || !matches!(self.first.kind, Kind::Wall | Kind::Turn) {
             return;
@@ -803,7 +815,7 @@ impl Ruling<'_> {
             _ if !in_range => {
                 self.geo.tz = TranslationConv::AsStored;
                 let text = format!(
-                    "neither reading puts the wall between 0.4 and 1.0 m⁻¹, so the \
+                    "the reading ranked first puts the wall outside 0.4 to 1.0 m⁻¹, so the \
                      translation is to be fitted and AsStored stays until then ({at})"
                 );
                 self.said.redirected(QuestionId::Tz, text);

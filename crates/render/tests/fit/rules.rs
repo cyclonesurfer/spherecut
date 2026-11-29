@@ -1239,6 +1239,21 @@ fn each_rule_settles_or_redirects_as_8_6_says() {
         "{text}"
     );
     assert_eq!(entry.geometry.v6, reading());
+    // The residual floor's branch is named where the floor's rule
+    // redirects, and not where it holds, as it does here.
+    let names_floor = |entry: &Entry| {
+        let text = &fired(entry, Id::Q5).unwrap().text;
+        text.contains("the residual floor's branch follows")
+    };
+    assert!(!names_floor(&entry), "{text}");
+    let mut misfit_rough = misfit.clone();
+    q(&mut misfit_rough, Id::Floor).settled = false;
+    let rough_entry = of_take(&misfit_rough, &rules());
+    assert_eq!(says(&rough_entry, Id::Floor, Redirect), Ok(()));
+    must_fail(
+        "a floor that redirects left unnamed",
+        !names_floor(&rough_entry),
+    );
     // 21 readings within 0.29 px, 5.8σ at σ's floor, whose fields lie
     // 12 px apart: the residuals don't tell them, and the seam could.
     let mut flat = take_14();
@@ -1525,15 +1540,22 @@ fn each_rule_settles_or_redirects_as_8_6_says() {
         Redirect,
     );
     assert_eq!(entry.geometry.tz, TranslationConv::AsStored);
-    assert!(fired(&entry, Id::Tz).unwrap().text.contains("to be fitted"));
+    // The q is the reading ranked first's alone, and the text says so.
+    let outside = |entry: &Entry| {
+        let text = &fired(entry, Id::Tz).unwrap().text;
+        text.starts_with("the reading ranked first puts the wall outside 0.4 to 1.0 m⁻¹")
+            && text.contains("to be fitted")
+    };
+    assert!(outside(&entry), "{:?}", fired(&entry, Id::Tz));
     for edge in [0.39, 1.01] {
-        crossed(
+        let entry = crossed(
             "a wall outside 0.4 to 1.0 m⁻¹",
             &wall([0.1, 0.9], edge),
             &rules(),
             Id::Tz,
             Redirect,
         );
+        assert!(outside(&entry), "{:?}", fired(&entry, Id::Tz));
     }
     let entry = crossed(
         "the two readings 0.29 px apart",
@@ -1542,6 +1564,9 @@ fn each_rule_settles_or_redirects_as_8_6_says() {
         Id::Tz,
         Redirect,
     );
+    // Control: a wall inside the range, which the text doesn't put
+    // outside it.
+    must_fail("a wall at 0.67 m⁻¹ put outside 0.4 to 1.0", outside(&entry));
     assert_eq!(entry.geometry.tz, TranslationConv::AsStored);
     assert!(
         fired(&entry, Id::Tz)
