@@ -7,7 +7,7 @@ questions last. M1's plan reserved D27 to D37 (`docs/design/m1-plan.md`,
 section 0), so each of those lands in its place with its slice, and D38
 came before some of them. M3's plan reserves D60 to D76 for M3's slices
 (`docs/design/m3-plan.md`, section 23), so a number there with no
-heading belongs to a slice not yet built (D69 to D76);
+heading belongs to a slice not yet built (D69 and D71 to D76);
 D77 came from M3.8, D78 from the review-fix slice and D79 from the
 VA-API stall slice. Superseded
 entries stay and say so.
@@ -82,6 +82,7 @@ Index:
 - D66. Stitching in the projection pass: an entry point per source kind, the rig in its own bind group, no intermediate equirect
 - D67. Frame-locked pairs: a camera's two lenses show only as pairs of one clip time
 - D68. Schema 2: each media's source, with the calibration, geometry, tune and gains its render reads
+- D70. The viewer and the Stitch pane: a camera's pair stitched by default, its lenses one toggle away, each change one undo step
 - D77. A slot's 8-bit planes can't be rendered to: RADV's DCC and odin's wrong luma blocks
 - D78. An independent check on GitHub's runner
 - D79. The VA-API copy path's stall: a shared VM's page-table gate, and draining VCN before each download
@@ -7476,6 +7477,41 @@ the card of 2026-11-13 asks Pat whether to accept the drain's cost in
 frames shown (D79), and `download` is the working default until Pat
 answers.
 
+*Updated 2026-11-29 by D70 (M3.10):* a camera's pair reaches the raw
+view now only through View ▸ Raw lenses or when it can't be stitched:
+a lock refused or still pending, no calibration a stitch reads, a
+camera the table doesn't stitch, a source `validate` refuses, a rig the
+builder or the packer refuses, or a project that treats the file as one
+picture, each with a notice that says why (D70). A locked pair with a
+calibration, a rig and Raw lenses off is stitched and is no raw view
+(`AppState::raw_view` is false when `AppState::stitched` holds). Under
+Raw lenses each lens has its 90° and θ_max circles drawn over it. A
+non-equirect source of one stream and three or more lenses are shown
+flat as before.
+
+- The smoke run gains two hidden flags, each only with `--smoke`:
+  `--smoke-raw-lenses` (View ▸ Raw lenses from the first pass) and
+  `--smoke-yaw DEG` (the first view key turned DEG in yaw from where it
+  looks, one "Turn the view" step, the run starting once that view is
+  painted; a run that can't turn it plays unturned with a warning). A
+  camera's file now waits, within the first frame's 60 s, until its
+  open has ended: the pair stitched, or its lenses with Raw lenses
+  asked or a notice that says why.
+- The document's result gains `stitched` (every pass from the one the
+  run began to play in to its last showed the pair stitched) and, for
+  each stream, `decode_ms` (its own decode times: `recorded`, `p50`,
+  `p95`, `p99`, `max`), and `asked` gains `raw_lenses` and `yaw`;
+  `pair_resyncs` is the cache's own count since the run began, where
+  the perf counter, copied from the cache every 250 ms, could miss a
+  resync of the last quarter second. The schema stays
+  `spherecut.smoke/1` (`docs/cli-json.md`).
+- `gui_smoke` plays the X5 raw view's run with `--smoke-raw-lenses`, and
+  clip 8 stitched with `--smoke-yaw 90` under the pair's gates and its
+  own (`stitched`, 99 % presented and a UI p99 within one refresh
+  period, D70). hw-test's GUI report counts a locked pair's frames shown
+  in pairs, saying so in the cell, and says of each run whether it was
+  stitched, with each lens's decode p50 beside `render_gpu`'s.
+
 ## D41. The submit gate
 
 *2026-10-30, M1 slice 9, from odin's GUI runs with zero copy the
@@ -9289,6 +9325,24 @@ Revisit if: M5's multi-clip timeline replaces the strip; a user finds
 the 400 ms rest too short or long; or M2.7's sphere overview needs the
 360 output keyed from the viewer.
 
+*Updated 2026-11-29 by D70 (M3.10):* "A video shown in the raw view
+(lenses, a flat source) gets no project until M3 stitches it" now holds
+for the lenses only where they aren't stitched. A camera's file whose
+calibration reads and whose source `validate` takes at the default tune
+makes an untitled project whose media is its dual fisheye source (the
+table's geometry, `Tune::default()`, gains off), made on the making job
+beside the fingerprint, so that the UI thread reads no trailer, and the
+viewer shows the pair stitched through that project's rig: the keyed
+view, the framing, the strip and every edit work on it as on an
+equirect's. A file without a calibration, one whose source is refused,
+and one of a camera the table doesn't stitch still get no project, shown
+as their lenses with a notice; so does a two-lens file that names no
+camera. View ▸ Raw lenses shows a stitched pair as its lenses with its
+project kept, as a view setting, no edit. An agent-made project of a
+camera's file stays open (M3.0, 13.1), stitched where its source is a
+dual fisheye, and as its lenses with "Stitch it" on offer where it is
+equirect.
+
 ## D55. The reframer's GUI, part 2: the curve editor, the sphere overview, the Inspector and targets, the export window and its pace
 
 *2026-10-31, M2 slice M2.7. Amendment 8 of the M2 plan lists where
@@ -9445,6 +9499,19 @@ while held (then a smaller unit of work than a frame, or the export on
 a second queue); a user wants the tabs in one row on a wide screen; M5's
 render queue takes the export out of the window; or a user wants the
 quit to ask about a running export.
+
+*Updated 2026-11-29 by D70 (M3.10):* the sphere overview of a camera's
+pair shown stitched is the pair stitched, through the same rig packed
+once a pass for the viewer, at `ViewParams::equirect` of the identity,
+so the thumbnail's directions are the rig's. It is never narrower than
+160 physical pixels (`overview::STITCHED_MIN_PX`, amendment 5: coarser
+than about 2.5° a pixel leaves a gap at the seam that no lens covers),
+drawn 1:1, a narrower pane clipping it. Over it egui's painter shades
+the band where both lenses weigh and rings each lens's axis, from the
+rig (`rig_marks`, made again when `rig_rev` changes), where the M3 plan
+(13.2) drew the weights' debug mode into the thumbnail. A file shown as
+its lenses still has no thumbnail. The Stitch tab joins Curves and
+Sphere in the lower row; a layout saved before it gets it beside them.
 
 ## D56. The app's export and the window: no wait through wgpu, a smaller unit, a device of its own, the viewer first
 
@@ -12455,6 +12522,26 @@ which is the rerun the 4K120 bullet above waits on (plan amendment 6).
 odin's run at 1a7a64e (PR #40, 2026-11-14) passed the three tests
 again. The words "pending odin" above are kept as history.
 
+*Updated 2026-11-29 by D70 (M3.10):* the app no longer passes
+`LockRefused` and `LensShort` over ("The app" above). `LockRefused` is
+a warning, "The lenses can't be played as pairs", with words of its own
+for each of `lock::field`'s names, the slot floor's `"slots"` giving the
+GPU memory notice's advice and a failed member's `"open"` its own, and
+"shown as its lenses"; `LensShort` is a note of which lens has how many
+fewer frames ("Track 1" until the window has a rig to name its block,
+"Lens B, track 1" after) and that the pair ends at its last. The player
+says each once, at the open, and the snapshot that came with it can be
+from before the open, so the app holds each event with the open it came
+in (the snapshot's `epoch`) and judges it by the first fresh snapshot:
+one from a file since closed is dropped, and one whose status or frame
+counts the snapshot doesn't bear out isn't said. An event carries no
+open's identity (D36), so a last file's late event can't be told from
+the next file's when both pairs refuse on one field, or both are short
+by the same lens and count: the notice is then true of the next file
+all the same. A locked pair
+is stitched through the project's rig (D70), and a refused one shows as
+its lenses with the notice.
+
 ## D68. Schema 2: each media's source, with the calibration, geometry, tune and gains its render reads
 
 *2026-11-13, M3.9. From `docs/design/m3-plan.md` section 11, its D68
@@ -12769,6 +12856,252 @@ history beside a schema 2 project is read by schema 3's types as it
 stands: one whose steps hold `"negated"` doesn't read, and the project
 opens with a fresh history and a notice, as a2-plan 3.3 has any history
 that doesn't read do.
+
+## D70. The viewer and the Stitch pane: a camera's pair stitched by default, its lenses one toggle away, each change one undo step
+
+*2026-11-29, M3.10. From `docs/design/m3-plan.md` sections 13.1 to
+13.3 and 13.5, its D70 (section 23) and amendments 5, 6, 9 and 10.
+Updates D40, D54, D55 and D67, whose notes of this date say what
+changed in each. The plan's row lists D70 under M3.0, M3.10 and M3.13:
+M3.0 built the dropped-project fix (below), and 13.4's Alt-drag, Measure
+seam and Estimate distance are M3.13's.*
+
+What, as `crates/app` has it:
+
+- **A camera's pair is stitched by default.** Its two lenses open as a
+  locked pair (D67), and the viewer shows them stitched through the
+  project's rig whenever `AppState::stitched` holds: the probe has
+  answered for the file the player holds, the built-in table stitches
+  its camera, the media's source is a dual fisheye with a rig built
+  (`Doc.rig`, which `Doc::sync_rig` builds again only when the source,
+  the tune in use or the lenses' sides change, counting each build in
+  `rig_rev`), the lock is `Locked`, and View ▸ Raw lenses is off. The
+  viewer's `DrawKey` is `{slots, frames, view, filter, debug, rig_rev}`,
+  both lenses by track (a stream of its own repeats its slot and frame,
+  `DrawKey::one`), so a tune change redraws. Each pass packs the rig
+  once for the very slots it shows (`render::rig::pack`, under the
+  source's gains at that clip time), and the viewer and the overview
+  draw that one uniform through `SourceRef::Rig`. A pass without both
+  lenses at one clip time paints the placeholder, never one lens or two
+  times as one picture. The packer's refusal raises one Rig notice in
+  its words and lets the doc's rig go, so the file shows as its lenses
+  until the rig is replaced.
+- **Raw lenses is one toggle away.** View ▸ Raw lenses, offered while
+  the player holds a pair, is a view setting of the session: it carries
+  from file to file, is never saved, has no settings key, and makes no
+  edit and no notice. It shows the pair as its lenses, the raw view of
+  D40, with each lens's 90° and θ_max circles drawn over it
+  (`viewer::lens_circles`, from the rig).
+- **Shown as lenses, with a notice that says why**, wherever the pair
+  isn't stitched: a camera the table doesn't stitch (`Unstitchable`, in
+  the table's own words whole: amendment 9's `stitchable: false`, 5.3),
+  a file without a calibration a stitch reads (`NoCalibration`), a
+  source `validate` refuses at the default tune (`NoCalibration`
+  carrying its words), a lock refused (below), a rig the builder or the
+  packer refuses (`Rig`), and a project that treats the file as one
+  picture. Each such file also has a `Lenses` notice whose impact is its
+  reason (the `LENSES_` words of `notices.rs`), taken down when the
+  reason lapses but for the rig's, which stays until a rig is built.
+- **What project a camera's file gets** (against D54, which gave a file
+  in the raw view no project until M3 stitched it). The making job
+  (`source::make`, beside the fingerprint, through media's
+  `camera_source`, so the trailer is never read on the UI thread) gives
+  a file whose calibration reads and whose source `validate` takes an
+  untitled project whose media is that dual fisheye: the table's
+  geometry with the generation the file names, `Tune::default()`, gains
+  off, front track 0, with the "geometry provisional" note under a
+  provisional row. A file without a calibration, one whose source is
+  refused, and one of a camera the table doesn't stitch get no project:
+  their notice and `Lenses`, shown as lenses. A two-lens file that names
+  no camera gets `Lenses` alone ("the file names no camera whose lenses
+  Spherecut stitches") and no project. A file of one stream makes its
+  untitled project as before.
+- **The dropped project** (13.1). Before M3.0 an agent-made `.insv`
+  project opened in the window was dropped: the project's video opened
+  on one stream, the probe found two lenses, and the raw view's reopen
+  let the doc go. M3.0 kept the doc and showed its raw view inside the
+  project (`an_agent_made_insv_project_stays_open`, which first failed on
+  main). Now such a project shows stitched where its media's source is a
+  dual fisheye (as agents' `project create` makes one of a calibrated
+  file since M3.9), its pair reopened locked on the project's own tracks
+  with no reopen of the probe's; where the source is equirect, its lenses
+  with the `StitchIt` notice ("The camera's lenses can be stitched") and
+  its button. A project whose tracks aren't the probe's lenses is kept,
+  the file reopened locked on the probe's lenses, with
+  `LENSES_OTHER_TRACKS`.
+- **One-click source edits**, each one `set_source` and one undo step
+  under its label (`source.rs`): **Stitch it** (`STITCH_IT`, the notice's
+  button) gives an equirect media of a camera's file the camera's
+  source, `camera_source`'s on a job, and changes nothing where the file
+  has no calibration, is refused or isn't stitched, saying so; **Treat
+  as equirect** (`TREAT_AS_EQUIRECT`, in the Edit menu for any media
+  whose source isn't equirect) makes it one picture, its lenses shown
+  with `LENSES_EQUIRECT`; and 11.4's table geometry, offered where the
+  table supersedes the stored provisional geometry (media's
+  `superseded_by_table`) by the `GeometrySuperseded` notice's **Use it**
+  and by the pane's button (**Use measured geometry** for a settled
+  entry, **Use the table's geometry** otherwise, never "measured" or
+  "newer" of a guess), recorded as "Lens geometry measured" or "Lens
+  geometry replaced by the table's". A refusal of `validate`'s is the
+  edit's "not done" notice in its words, the project unchanged.
+- **The stitched overview** (13.2, D55). A pair shown stitched has
+  itself stitched as the Sphere pane's thumbnail, through the same
+  packed rig, never narrower than `STITCHED_MIN_PX` (160) physical
+  pixels, a pane narrower than that clipping it; over it, the band where
+  both lenses weigh, shaded, and each lens's axis ringed, from the rig
+  (`overview::rig_marks`: each lens's edge on the parallax-corrected ray
+  at `band_centre + feather_at`, every 2° of azimuth round lens A's
+  axis), made again only when `rig_rev` changes. Two changes of means
+  from the plan's words: the band and the axes are painted by egui's
+  painter from the rig, where 13.2 drew `DebugMode::Weights` (debug 6) at
+  low alpha into the thumbnail; and amendment 5's 160 px is met by the
+  thumbnail's size, drawn 1:1, where the amendment rendered at 160 px or
+  more and scaled down. A file shown as its lenses has no thumbnail.
+- **The Stitch pane** (13.3, `stitch.rs`, the lower tab row's third
+  tab; a layout saved before it gets it beside Curves and Sphere). Its
+  geometry is read-only: the status and evidence as the source holds
+  them, **Swap lenses** (`set_source` with the binding flipped, status
+  `user`) and the table's button. The conventions (binding, canvas map,
+  the stored angles' Euler axes, order, signs and roll offset, turn
+  axis, translation, upright, generation and V6 reading) sit behind
+  **Advanced**, closed by default, each a choice of the type's own
+  values and one `set_source` with status `user` and evidence naming
+  the switch; a fitted canvas map or fitted extrinsics are shown as
+  read-only rows, and under fitted extrinsics the turn axis and the
+  translation, which they don't read, are shown disabled. **Lens A**
+  and **Lens B** are calibration blocks 0 and
+  1, the track in each heading ("Lens A, track 1" under a reversed
+  binding), never front and back: each lens's yaw, pitch and roll (°),
+  centre x and y (canvas px), radius (%) and FOV (twice its θ_max, °),
+  within core's bounds. **Seam**: its width (twice the feather, °), the
+  distance as a slider linear in q from 0 to 3.34 m⁻¹ and in metres
+  with ∞, each lens's band where the rig makes it other than the width
+  (`band_deg`, F025, amendment 10: "Band about lens A"), and the seam
+  view (none, the weights, the difference), which sets the viewer's
+  debug mode and is a view setting like Raw lenses. Each number is the
+  Inspector's `number()`: while held it previews on a clone through
+  core's `Gesture`, the rig built from the previewed tune (the picture
+  follows), a refused value keeping the last preview and showing
+  `validate`'s words by its control; on release it is one `set_stitch`
+  of the whole tune through `AppState::edit`. With no pair the pane
+  shows one line that says why. It reads no file, and the table's
+  geometry is the built-in table's.
+- **The lock's notices** (amendment 6; D67). The app now gives the
+  player's `LockRefused` and `LensShort` notices, where it passed them
+  over. `LockRefused` is "The lenses can't be played as pairs", with
+  words of its own for each of `playback::lock::field`'s names (the
+  slot floor's `slots` giving the GPU memory notice's advice, a failed
+  member's `open` its own) and "shown as its lenses". `LensShort` says
+  which lens has how many fewer frames ("Track 1" until a rig names the
+  block, "Lens B, track 1" after) and that the pair ends at its last.
+  Each event is held with the open it came in and judged by the first
+  fresh snapshot (`judge_lock_events`): one from a file since closed is
+  dropped, and one the status no longer bears out isn't said.
+- **D77 holds.** The viewer projects into its own `LinearTarget`, the
+  overview into its own texture, and the pane draws widgets alone:
+  nothing renders into a slot's plane.
+
+**The smoke run and `gui_smoke`** (D40's note). Two hidden flags, each
+only with `--smoke`: `--smoke-raw-lenses` turns View ▸ Raw lenses on
+from the run's first pass, and `--smoke-yaw DEG` turns the first
+orientation key's view by DEG of yaw once the file has opened, as one
+"Turn the view" step, the run starting once that view is painted; a
+run that can't turn it (no project, no key, a key that aims) plays
+unturned with a warning. A camera's file waits, within the first
+frame's 60 s, until its open has ended: the pair stitched, or shown as
+its lenses with Raw lenses asked or a notice that says why. The
+document's result gains `stitched` (true only when every pass from the
+one the run began to play in to its last showed the pair stitched),
+`streams[].decode_ms` (each stream's own decode times) and in `asked`
+`raw_lenses` and `yaw`; `pair_resyncs` is counted from the cache's own
+count at the run's start. `gui_smoke` plays the X5 raw view's run with
+`--smoke-raw-lenses` and adds clip 8 (`tripod_seam`) stitched with
+`--smoke-yaw 90`, under the raw view's pair gates (locked, 0 unpaired,
+0 resyncs, drops counted as pairs) and its own: `stitched` true, at
+least 99 % of the UI frames expected presented and a UI p99 of at most
+one refresh period after the first second (`judge_stitched`). The yaw
+is 90° because the default view looks down the lens at its centre, so
+the seam lies 90° to either side and no default view shows it.
+
+Tested (kittest on lavapipe, `crates/app/tests`; within 1 LSB means
+every channel of every pixel of the viewer's rect):
+
+- `stitch.rs`: a camera's file opens stitched or as its lenses and
+  says why, an unstitchable camera's file with the table's words, Stitch
+  it and Treat as equirect one undo step each, a superseded geometry
+  offered and taken only by an edit, a file whose streams all failed;
+  the viewer's pair on the small file within 1 LSB of `StillRenderer`,
+  a changed tune or gain redrawn and Raw lenses' circles, the overview
+  at 160 px or more, each lock refusal's words, a last file's events
+  kept off the next, a short lens said once, the slot floor's refusal
+  never drawing a pair apart, the notices in a 960 × 600 window. Rung 5
+  (`the_viewer_matches_the_still_renderer_on_the_stitch_fixture`): 11.5's
+  fixture's fixed project opened, paused on its first frame with the
+  first key's view turned 90° in yaw onto the seam, the viewer's
+  693 × 338 rect, 7,561 of whose pixels blend, is the test's own
+  `StillRenderer` reference of synth's truth within 1 LSB (0 past it, the
+  largest 0 LSB); its control, the rig built with `Tune::default()`
+  (`controls.default_tune`), misses (64,520 past 1 LSB, the largest 111
+  LSB), and fails D32's other-driver rule too (26.95 dB, SSIM 0.89072),
+  which the tuned picture passes, so that the rule's hardware run is
+  known to bite. The Auto gains' twin follows its gains frame by frame
+  (0 LSB on its first and last frames; the first frame's gains on the
+  last, 219,960 past 1 LSB). `rung5_on_the_hardware_adapter`, Tier 2h,
+  is rung 7's rung 5: the same window on the hardware adapter, against
+  that adapter's still within 1 LSB and against lavapipe's by the
+  other-driver rule, the control failing both.
+- `stitch_pane.rs`: the pane's geometry is the source's and each button
+  one step; a lens's number edits only its lens in one undo step and
+  bumps `rig_rev`; the seam width, distance and seam view are the rig's;
+  the pane's line with no pair; the pane in a 960 × 600 window; and its
+  edits reach the picture, on 11.5's fixture turned onto the seam (a
+  change held while another lower tab comes forward is let go, unkept;
+  lens B's yaw raised 1° is one step that changes the picture only where
+  lens B weighs, and its undo gives the first back byte for byte; Swap
+  lenses is the still renderer's picture of synth's truth under the
+  other binding within 1 LSB; each seam view is the still renderer's in
+  its debug mode), each check with its control.
+- `source.rs` (the builders, one edit each that undoes to the very
+  source, and the rig rebuilt only on a change), `never_blocks.rs` (a
+  camera file opened, and the pane held and Swap lenses taken with a
+  pair locked, with no step past 250 ms and no read on the marked UI
+  thread, its control the trailer read panicking there), `agents.rs`
+  (the dropped project, stitched), `raw.rs` and `smoke.rs` (the run
+  stitched at a yaw of 90 and as raw lenses); and `tier2_gui.rs`'s
+  `the_gates_fail_what_they_say`, a planted document for each stitched
+  gate.
+
+Why: a camera's file is what Pat opens, and its lenses side by side
+were the stand-in until M3 stitched them (D40, D54): with the X5's row
+stitchable, the default is the stitched picture, and the lenses are a
+check one toggle away, not a mode. Raw lenses changes no project, so it
+can't touch an export, an agent's view or a save, as the overlay can't.
+Showing a file as its lenses with a notice that says why, rather than a
+guess, keeps a refusal visible (5.3). The geometry's conventions are
+for take 14 to settle, not for the eye (the plan's D70 row: tuning by
+eye alone is guesswork), so they are read-only behind Advanced, and
+the numbers a person tunes are the lenses' and the seam's, each
+through the Inspector's preview and one step, so that a drag never
+leaves a half-made edit and what the tests measure is the number the
+pane shows. The stitched overview shows where the seam runs on the
+sphere without a second decode or pass.
+
+Considered: Raw lenses as a project setting or an edit, which would
+put a view's choice into a saved file and undo; giving a refused or
+uncalibrated camera's file a project anyway, as agents' `project
+create` does (amendment 11), which would leave the window a project
+of lenses it has nothing to reframe in; painting 13.2's weights debug
+mode into the thumbnail, a second draw a pass where the painter's mesh
+draws the rig's own band at LOD 0; the Stitch pane's numbers as a
+dialog applied at once, with no preview.
+
+Revisit if: M3.12's takes 14 and 15 settle the X5's row (the pane's
+lenses then gain front and back names); M3.13 adds Alt-drag, Measure
+seam and Estimate distance, and M3.15 and M3.16 the pane's Exposure and
+Profile lines; M3.11's stitched export replaces the export window's
+refusal ("Stitched export arrives with M3.11"); odin's `gui_smoke`
+stitched run misses 99 % presented or a UI p99 within one refresh
+period; or a user needs Raw lenses kept from one session to the next.
 
 ## D77. A slot's 8-bit planes can't be rendered to: RADV's DCC and odin's wrong luma blocks
 

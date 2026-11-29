@@ -25,10 +25,17 @@ today:
   under the pointer), zoomed about the pointer, shown rectilinear,
   fisheye or as a tiny planet, stepped frame by frame and scrubbed. It
   checks your codecs and GPU at startup and shows the fixes it finds.
-  F3 shows the performance overlay, File ▸ Settings keeps the cache,
-  decoder, filter, slots and A/V offset, and a camera's raw file with a
-  stream a lens shows its lenses flat, side by side, both always at the
-  same moment of the clip (M3.8, DECISIONS D67).
+  F3 shows the performance overlay, and File ▸ Settings keeps the cache,
+  decoder, filter, slots and A/V offset. An Insta360 X5's raw file plays
+  stitched, its two lenses always at the same moment of the clip (M3.8,
+  DECISIONS D67), with the geometry M3.6's fit left the camera, which is
+  provisional until two more takes settle it (M3.12), so seams may show
+  (M3.10, DECISIONS D70). View ▸ Raw lenses shows its lenses flat, side by
+  side, and the Stitch tab shows each lens's numbers, the seam's width
+  and distance and where the lenses blend, every change one undo step. A
+  camera file without a calibration, a camera the built-in table doesn't
+  stitch, or lenses that won't play as pairs show as lenses, with a
+  notice that says why.
 - Reframing and export (M2): opening a video makes a project of it. The
   viewer shows the output's frame, and moving the view on a key edits
   it; Alt+K keys the view, I and O set the trim, and the strip under
