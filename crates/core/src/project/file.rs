@@ -217,7 +217,8 @@ pub fn from_json(text: &str, folder: &Path) -> Result<Project, FileError> {
         // and no caps (M3 plan 11.2), so it needs no migration of its own.
         // Schema 2's differ from schema 3's in one word alone, which
         // `check_translations` reads (F021): what it passes, schema 3's
-        // types read as they stand. A later schema's migrations go here.
+        // types read as they stand, once the word it names is rewritten.
+        // A later schema's migrations go here.
         Some(s @ (1 | 2 | SCHEMA)) => s,
         _ => {
             return Err(FileError::NotProject(
@@ -225,15 +226,28 @@ pub fn from_json(text: &str, folder: &Path) -> Result<Project, FileError> {
             ));
         }
     };
+    let mut unread_tz = Vec::new();
     if let Some(project) = top.get("project") {
         check_sources(project, schema)?;
         if schema == 2 {
-            check_translations(project)?;
+            unread_tz = check_translations(project)?;
         }
         check_times(project, "/project")?;
     }
-    // Parsed again from the text, so an error says its line and column.
-    let envelope: EnvelopeIn = serde_json::from_str(text).map_err(FileError::Malformed)?;
+    let envelope: EnvelopeIn = if unread_tz.is_empty() {
+        // Parsed again from the text, so an error says its line and column.
+        serde_json::from_str(text).map_err(FileError::Malformed)?
+    } else {
+        // A schema 2 "tz" that fitted extrinsics never read, rewritten to
+        // the reading they are read by; an error after it has no line.
+        let mut value = value;
+        for i in unread_tz {
+            if let Some(tz) = value.pointer_mut(&format!("/project/media/{i}/source/geometry/tz")) {
+                *tz = "as_stored".into();
+            }
+        }
+        serde_json::from_value(value).map_err(FileError::Malformed)?
+    };
     let mut project = envelope.project;
     let folder = lexical(folder);
     for m in &mut project.media {
@@ -361,27 +375,44 @@ fn check_sources(project: &Value, schema: u64) -> Result<(), FileError> {
 /// (`spherecut_sphere::rig::TranslationConv`). `"as_stored"` means in
 /// both that the stored t_1 is lens 1's centre in lens 0's frame, so it
 /// is read as it stands and the typed read needs no change of the text.
-/// `"negated"`, the stored vector with its sign flipped, is no reading of
-/// schema 3: it puts lens 1 in front of lens 0, no table row ever wrote
-/// it, and reading it as either convention would render the pair
-/// otherwise than it was saved, so such a media is refused by its id and
-/// path, saying what to do. And `"camera_centre"` in a file marked schema
-/// 2 is refused as edited or mislabelled, as a later schema's keys in a
-/// schema 1 file are. Any other value is left to the typed read. Read on
-/// the value, as [`check_sources`] is.
-fn check_translations(project: &Value) -> Result<(), FileError> {
+/// Under stored extrinsics `"negated"`, the stored vector with its sign
+/// flipped, is no reading of schema 3: it puts lens 1 in front of lens 0,
+/// no table row ever wrote it, and reading it as either convention would
+/// render the pair otherwise than it was saved, so such a media is
+/// refused by its id and path, saying what to do. Under fitted
+/// extrinsics schema 2 never read `"tz"`, the measured translation being
+/// lens 1's centre as it stands, which is what schema 3's `"as_stored"`
+/// reads it as, so there `"negated"` rendered what `"as_stored"` renders:
+/// the indices of such media are returned, for the typed read to take
+/// with `"as_stored"` (the M3.6 review's R16). And `"camera_centre"` in a
+/// file marked schema 2 is refused as edited or mislabelled, as a later
+/// schema's keys in a schema 1 file are. Any other value, and
+/// `"negated"` beside extrinsics that are neither, is left to the typed
+/// read. Read on the value, as [`check_sources`] is.
+///
+/// An undo history beside a project of schema 2 is read by schema 3's
+/// types as it stands: one whose steps hold `"negated"` doesn't read, so
+/// the project opens with a fresh history and a notice, as any history
+/// that doesn't read does (a2-plan 3.3).
+fn check_translations(project: &Value) -> Result<Vec<usize>, FileError> {
     let Some(Value::Array(media)) = project.get("media") else {
-        return Ok(());
+        return Ok(Vec::new());
     };
-    for m in media {
+    let mut unread = Vec::new();
+    for (i, m) in media.iter().enumerate() {
         let Value::Object(m) = m else { continue };
-        let tz = m
-            .get("source")
-            .and_then(|s| s.get("geometry"))
-            .and_then(|g| g.get("tz"))
-            .and_then(Value::as_str);
+        let geometry = m.get("source").and_then(|s| s.get("geometry"));
+        let tz = geometry.and_then(|g| g.get("tz")).and_then(Value::as_str);
+        let extrinsics = geometry
+            .and_then(|g| g.get("extrinsics"))
+            .and_then(Value::as_object);
+        let under = |key: &str| extrinsics.is_some_and(|e| e.contains_key(key));
         let message = match tz {
-            Some("negated") => format!(
+            Some("negated") if under("fitted") => {
+                unread.push(i);
+                continue;
+            }
+            Some("negated") if under("stored") => format!(
                 "{}'s geometry has \"tz\": \"negated\", the stored translation with its sign \
                  flipped, which puts lens 1 in front of lens 0 and which schema {SCHEMA} no \
                  longer reads: set it to \"as_stored\", the camera's own layout, and check the \
@@ -398,7 +429,7 @@ fn check_translations(project: &Value) -> Result<(), FileError> {
         };
         return Err(FileError::Invalid(Problem::new(Code::Invalid, message)));
     }
-    Ok(())
+    Ok(unread)
 }
 
 /// Check every time in `v` (an object with `exact` and `seconds`): the

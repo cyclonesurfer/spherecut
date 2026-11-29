@@ -12520,10 +12520,12 @@ flipped" plant and its numbers are as they were. The CLI's
 
 Schema 2's migration: `"as_stored"` means the same in both schemas
 and reads as it stands, so `schema2.spherecut` loads as the project it
-was saved from. A schema 2 file whose `"tz"` is `"negated"` is refused
-(`invalid`, naming the media's id and path and the key): no reading of
-schema 3 renders what that file rendered, no table row ever wrote it,
-and taking it for either reading would move the seam silently. The
+was saved from. A schema 2 file whose `"tz"` is `"negated"` under
+stored extrinsics is refused (`invalid`, naming the media's id and path
+and the key): no reading of schema 3 renders what that file rendered,
+no table row ever wrote it, and taking it for either reading would move
+the seam silently (under fitted extrinsics, which never read it, see
+the note of 2026-11-29 below). The
 message says to set it to `"as_stored"` and check the seam, or to make
 the source again from its file. `"camera_centre"` in a file marked
 schema 2 is refused as edited or mislabelled, as a later schema's keys
@@ -12563,6 +12565,21 @@ binding. Revisit if M3.12 settles a row whose roll offset isn't −90°,
 or before a tool first saves a tune under a geometry that isn't the
 table's: the tune is then moved into the lens's own frame, with a new
 schema, before any such tune exists.
+
+*Updated 2026-11-29 (M3.6's fix round, R16):* schema 2's migration
+refused every `"tz": "negated"`, though fitted extrinsics never read
+`"tz"`: `Rig::build` read their measured translation as it stands,
+lens 1's centre in lens 0's frame, which is what schema 3's
+`"as_stored"` reads it as. Under fitted extrinsics `"negated"` therefore
+rendered what `"as_stored"` renders, and it now loads as `"as_stored"`
+and saves so, where the refusal's words ("puts lens 1 in front of lens
+0 ... check the seam") were false of it. Under stored extrinsics it is
+refused as before, and beside extrinsics that are neither it is left to
+the typed read (`a_schema_2_file_migrates_to_schema_3`). An undo
+history beside a schema 2 project is read by schema 3's types as it
+stands: one whose steps hold `"negated"` doesn't read, and the project
+opens with a fresh history and a notice, as a2-plan 3.3 has any history
+that doesn't read do.
 
 ## D77. A slot's 8-bit planes can't be rendered to: RADV's DCC and odin's wrong luma blocks
 

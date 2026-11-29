@@ -433,17 +433,25 @@ fn the_checked_in_schema_3_file_loads_and_saves_the_same() {
 /// sign. `schema2.spherecut`, byte for byte as M3.9 left it, loads with
 /// its `"tz": "as_stored"` as the as-stored reading, the one meaning the
 /// two schemas share, and saves as the schema 3 fixture's text. A schema
-/// 2 file whose `"tz"` is `"negated"` is refused by its media's id and
-/// path: no reading of schema 3 is the stored vector with its sign
-/// flipped, no table row ever wrote it, and reading it as either would
-/// render the pair otherwise than it was saved. A file marked schema 2
-/// that holds schema 3's `"camera_centre"` is refused as edited, and a
-/// schema 3 file's `"negated"` as malformed.
+/// 2 file whose `"tz"` is `"negated"` under stored extrinsics is refused
+/// by its media's id and path: no reading of schema 3 is the stored
+/// vector with its sign flipped, no table row ever wrote it, and reading
+/// it as either would render the pair otherwise than it was saved. Under
+/// fitted extrinsics schema 2 never read `"tz"`, the measured
+/// translation being lens 1's centre as it stands, so there `"negated"`
+/// loads as `"as_stored"`, which is what it rendered, and saves so (the
+/// M3.6 review's R16). A file marked schema 2 that holds schema 3's
+/// `"camera_centre"` is refused as edited, and a schema 3 file's
+/// `"negated"` as malformed.
 ///
 /// Controls: `schema1.spherecut`, which loads, doesn't save as the
-/// schema 3 fixture ([`saves_as`]); and the file marked schema 2 that
-/// holds `"camera_centre"`, refused too and naming the same media, isn't
-/// refused as the negated t is ([`refused_as_negated`]).
+/// schema 3 fixture ([`saves_as`]); the stored extrinsics' `"negated"`
+/// doesn't save as their `"as_stored"` does, nor a fitted file whose
+/// translation is flipped as the fitted file does, so the fitted case's
+/// check would catch a migration of every `"negated"` and one that read
+/// the sign onto the measured translation; and the file marked schema 2
+/// that holds `"camera_centre"`, refused too and naming the same media,
+/// isn't refused as the negated t is ([`refused_as_negated`]).
 #[test]
 fn a_schema_2_file_migrates_to_schema_3() {
     let two = std::fs::read_to_string(data_dir().join("schema2.spherecut")).unwrap();
@@ -482,6 +490,30 @@ fn a_schema_2_file_migrates_to_schema_3() {
     let negated = two.replacen("\"tz\": \"as_stored\"", "\"tz\": \"negated\"", 1);
     assert_ne!(negated, two);
     refused_as_negated(&negated).unwrap();
+    must_fail(
+        "the stored extrinsics' negated t, saved as their as-stored reading",
+        saves_as(&negated, &three),
+    );
+
+    // Under fitted extrinsics "tz" was never read: "negated" loads as
+    // "as_stored", and saves so.
+    let t = [0.0012, -0.0021, -0.0315];
+    let fitted_as_stored = fitted(&two, "as_stored", t);
+    let fitted_negated = fitted(&two, "negated", t);
+    assert_ne!(fitted_as_stored, fitted_negated);
+    let as_fitted = file::from_json(&fitted_as_stored, &data_dir()).unwrap();
+    assert_ne!(as_fitted, loaded, "the fitted file is a project of its own");
+    let fitted_saved = file::to_json(&as_fitted, &data_dir()).unwrap();
+    assert_eq!(fitted_saved.matches("\"tz\": \"as_stored\"").count(), 1);
+    assert_eq!(
+        file::from_json(&fitted_negated, &data_dir()).map_err(|e| e.to_string()),
+        Ok(as_fitted),
+    );
+    saves_as(&fitted_negated, &fitted_saved).unwrap();
+    must_fail(
+        "the fitted file with its translation flipped, saved as the fitted file",
+        saves_as(&fitted(&two, "as_stored", t.map(|x| -x)), &fitted_saved),
+    );
 
     // Schema 3's word in a file marked schema 2: edited or mislabelled,
     // and refused in words of its own.
@@ -508,6 +540,21 @@ fn a_schema_2_file_migrates_to_schema_3() {
     let e = file::from_json(&negated_3, &data_dir()).unwrap_err();
     assert!(matches!(e, FileError::Malformed(_)), "{e}");
     assert!(e.to_string().contains("unknown variant `negated`"), "{e}");
+}
+
+/// The schema 2 file `text` with its camera media's extrinsics fitted, a
+/// measured half turn about Y and lens 1's centre at `translation_m`,
+/// and its `"tz"` the word `tz`.
+fn fitted(text: &str, tz: &str, translation_m: [f64; 3]) -> String {
+    let mut v: serde_json::Value = serde_json::from_str(text).unwrap();
+    let geometry = &mut v["project"]["media"][1]["source"]["geometry"];
+    assert!(geometry["extrinsics"]["stored"].is_object(), "{geometry}");
+    geometry["extrinsics"] = serde_json::json!({"fitted": {
+        "relative": [0.0, 1.0, 0.0, 0.0],
+        "translation_m": translation_m,
+    }});
+    geometry["tz"] = tz.into();
+    serde_json::to_string_pretty(&v).unwrap()
 }
 
 /// Whether `text` loads and saves as `fixture`'s text, but for the
