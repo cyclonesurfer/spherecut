@@ -14,29 +14,44 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use egui::epaint::ViewportInPixels;
 use egui::{Key, Modifiers, Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use egui_tiles::Tile;
+use glam::{DQuat, DVec2, DVec3};
+use image::RgbaImage;
 use spherecut_app::doc::Doc;
 use spherecut_app::inspector::{Editing, Field};
-use spherecut_app::notices::{NoticeKind, USE_IT};
+use spherecut_app::notices::{Notice, NoticeKind, Notices, USE_IT};
 use spherecut_app::source::{self, STITCH_IT, TREAT_AS_EQUIRECT, table_geometry_edit};
-use spherecut_app::stitch::StitchField;
-use spherecut_app::{AppState, SpherecutApp};
+use spherecut_app::stitch::{SeamView, StitchField};
+use spherecut_app::viewer::{self, DrawKey, RawShown, ViewerResources};
+use spherecut_app::{AppState, Pane, SpherecutApp, overview};
 use spherecut_core::blocking::{OnBlock, mark_ui_thread_with, unmark_ui_thread};
-use spherecut_core::project::{DualFisheye, INITIAL_VIEW, Media, Project, Source, file};
+use spherecut_core::project::{
+    DualFisheye, Edit, Gains, INITIAL_VIEW, Media, Project, Source, file,
+};
+use spherecut_core::video::VideoPlanes;
+use spherecut_core::{Rational, StopToken, Time};
 use spherecut_export::ExportError;
 use spherecut_media::MediaError;
 use spherecut_media::backend::{
-    AudioDecode, AudioRequest, FfmpegBackend, MediaBackend, VideoDecode, VideoRequest,
-    VideoStreamInfo,
+    AudioDecode, AudioRequest, FfmpegBackend, MediaBackend, NextFrame, VideoDecode, VideoFrame,
+    VideoRequest, VideoStreamInfo,
 };
 use spherecut_media::doctor::Severity;
 use spherecut_media::probe::{ProbeError, ProbeReport, probe};
 use spherecut_media::project::{
     Superseded, camera_source, project_media, superseded_by_table, table_geometry,
 };
-use spherecut_playback::{LockStatus, PlayState};
+use spherecut_playback::{LockStatus, PlayState, PlayerEvent};
+use spherecut_render::readback::Texels;
+use spherecut_render::still::srgb_oetf;
+use spherecut_render::{
+    DebugMode, Depth, Filter, Image, LensFrame, Pixels, PlaneSource, SlotGeom, SourceFrames,
+    StillOptions, StillRenderer, ViewParams, render_still,
+};
 use spherecut_sphere::rig::{Binding, Geometry, Rig, Status, Tune};
 use spherecut_synth::insv::InsvFault;
 use spherecut_testkit::control::must_fail;
@@ -1182,60 +1197,1549 @@ fn a_file_whose_streams_all_failed_holds_nothing_back() {
     finish(h);
 }
 
+// Unit (b)'s: the stitched viewer and overview, Raw lenses, and the
+// lock's notices (M3 plan 13.2, section 9, amendment 6).
+
+/// The viewer's rect in the rendered image, as `prepare` rounds it
+/// (tests/viewer.rs's helper).
+fn viewport(h: &H, w: u32, ht: u32) -> ViewportInPixels {
+    let rect = h
+        .state()
+        .state
+        .viewer_rect
+        .expect("the viewer was laid out");
+    ViewportInPixels::from_points(&rect, h.ctx.pixels_per_point(), [w, ht])
+}
+
+/// What each raw view column shows (tests/raw.rs's helper).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test's read of the renderer lock, between frames"
+)]
+fn raw_last(rs: &egui_wgpu::RenderState) -> Vec<Option<RawShown>> {
+    let r = rs.renderer.read();
+    r.callback_resources
+        .get::<ViewerResources>()
+        .map_or_else(Vec::new, ViewerResources::raw_last)
+}
+
+/// Whether both raw view columns hold a picture.
+fn two_columns(rs: &egui_wgpu::RenderState) -> bool {
+    let last = raw_last(rs);
+    last.len() == 2 && last.iter().all(Option::is_some)
+}
+
+/// What the overview's thumbnail holds, once painted, and its size.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test's read of the renderer lock, between frames"
+)]
+fn overview_last(rs: &egui_wgpu::RenderState) -> Option<(DrawKey, (u32, u32))> {
+    let r = rs.renderer.read();
+    r.callback_resources
+        .get::<ViewerResources>()
+        .and_then(ViewerResources::overview_last)
+}
+
+/// The overview's target as drawn, read back off the window's thread
+/// (the read waits for the GPU).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test's read of the renderer lock, between frames"
+)]
+fn read_overview(rs: &egui_wgpu::RenderState) -> Option<Texels> {
+    elsewhere(|| {
+        let r = rs.renderer.read();
+        r.callback_resources
+            .get::<ViewerResources>()
+            .and_then(ViewerResources::read_overview)
+            .map(Result::unwrap)
+    })
+}
+
+/// `n` steps.
+fn steps(h: &mut H, n: usize) {
+    for _ in 0..n {
+        h.step();
+        common::pace(Duration::from_millis(2));
+    }
+}
+
+/// `path`'s two lenses' frames, by track, at `pts`, by track: each
+/// decoded by the test's own decoder from the file, read on to the frame
+/// of that pts, off the window's thread.
+fn lenses_at(path: &Path, source: &DualFisheye, pts: [i64; 2]) -> [Arc<VideoFrame>; 2] {
+    let tracks = source.tracks;
+    elsewhere(|| {
+        [0, 1].map(|k| {
+            let request = VideoRequest {
+                stream: Some(tracks[k] as usize),
+                ..VideoRequest::default()
+            };
+            let mut d = FfmpegBackend::new().open_video(path, &request).unwrap();
+            let stop = StopToken::never();
+            loop {
+                match d.next_frame(&stop).unwrap() {
+                    NextFrame::Frame(f) if f.pts == pts[k] => return f,
+                    NextFrame::Frame(_) => {}
+                    _ => panic!("track {k} ended before pts {}", pts[k]),
+                }
+            }
+        })
+    })
+}
+
+/// The still renderer's picture of the pair `lenses`, by track, stitched
+/// by `rig` under `gains`, through `view` at `size`, off the window's
+/// thread.
+fn stitched(
+    gpu: &spherecut_render::Gpu,
+    lenses: [&VideoFrame; 2],
+    rig: &Rig,
+    gains: [[f64; 3]; 2],
+    view: &ViewParams,
+    size: (u32, u32),
+    opts: StillOptions,
+) -> Image {
+    elsewhere(|| {
+        let frames = SourceFrames::Pair {
+            lenses: lenses.map(|frame| LensFrame {
+                frame,
+                from: PlaneSource::Bytes,
+            }),
+            rig,
+            gains,
+        };
+        StillRenderer::new(gpu)
+            .render_blurred(gpu, frames, std::slice::from_ref(view), size, &opts)
+            .unwrap()
+    })
+}
+
+/// `frame`'s flat picture at `size`, as the raw view draws it, off the
+/// window's thread.
+fn flat(
+    gpu: &spherecut_render::Gpu,
+    frame: &VideoFrame,
+    size: (u32, u32),
+    filter: Filter,
+) -> Image {
+    elsewhere(|| {
+        render_still(
+            gpu,
+            frame,
+            &ViewParams::equirect(DQuat::IDENTITY),
+            size,
+            StillOptions {
+                filter,
+                flat: true,
+                ..StillOptions::default()
+            },
+        )
+        .unwrap()
+    })
+}
+
+/// `image`'s pixel at `(x, y)`, RGB.
+fn px(image: &RgbaImage, x: u32, y: u32) -> [u8; 3] {
+    let p = image.get_pixel(x, y).0;
+    [p[0], p[1], p[2]]
+}
+
+/// An 8-bit still's pixel at `(x, y)`.
+fn still_px(still: &Image, x: u32, y: u32) -> [u8; 3] {
+    let Pixels::Rgb8(v) = &still.pixels else {
+        panic!("an 8-bit still")
+    };
+    let j = ((y * still.width + x) * 3) as usize;
+    [v[j], v[j + 1], v[j + 2]]
+}
+
+/// Whether two pixels are within 1 LSB in every channel.
+fn near(a: [u8; 3], b: [u8; 3]) -> bool {
+    (0..3).all(|c| a[c].abs_diff(b[c]) <= 1)
+}
+
+/// Whether the window's `image` at `vp` is within 1 LSB of `want`, an
+/// 8-bit still of the viewport's size, in every channel of every pixel.
+fn within_1_lsb(image: &RgbaImage, vp: &ViewportInPixels, want: &Image) -> Result<(), String> {
+    let (w, ht) = (want.width, want.height);
+    if (w, ht) != (vp.width_px as u32, vp.height_px as u32) {
+        return Err(format!(
+            "a {w}x{ht} still for a {}x{} viewer",
+            vp.width_px, vp.height_px
+        ));
+    }
+    let (x0, y0) = (vp.left_px as u32, vp.top_px as u32);
+    let mut off = 0usize;
+    let mut first = None;
+    for y in 0..ht {
+        for x in 0..w {
+            let (got, want) = (px(image, x0 + x, y0 + y), still_px(want, x, y));
+            if !near(got, want) {
+                off += 1;
+                first.get_or_insert((x, y, got, want));
+            }
+        }
+    }
+    match first {
+        None => Ok(()),
+        Some(f) => Err(format!(
+            "{off} of {w}x{ht} pixels more than 1 LSB off, the first {f:?}"
+        )),
+    }
+}
+
+/// `key`'s frames' pts, by track.
+fn pts_of(key: &DrawKey) -> [i64; 2] {
+    key.frames.map(|f| f.pts)
+}
+
+/// Whether `key` is a pair's, two slots of one clip time.
+fn one_clip_time(key: &DrawKey) -> Result<(), String> {
+    if key.slots[0] == key.slots[1] {
+        return Err(format!("one slot, {}, twice", key.slots[0]));
+    }
+    if key.frames[0].time != key.frames[1].time {
+        return Err(format!(
+            "two clip times, {:?} and {:?}",
+            key.frames[0].time, key.frames[1].time
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `key` is drawn in `mode`.
+fn drawn_in(key: &DrawKey, mode: DebugMode) -> Result<(), String> {
+    if key.debug == mode {
+        Ok(())
+    } else {
+        Err(format!("drawn in {:?}, not {mode:?}", key.debug))
+    }
+}
+
+/// Whether, from `before` to `after` (projected, encoded only), nothing
+/// was projected and `n` or more draws only encoded.
+fn only_encoded(before: (u64, u64), after: (u64, u64), n: u64) -> Result<(), String> {
+    if after.0 != before.0 {
+        return Err(format!("{} projections", after.0 - before.0));
+    }
+    if after.1 < before.1 + n {
+        return Err(format!("{} draws encoded only", after.1 - before.1));
+    }
+    Ok(())
+}
+
+/// Whether exactly one projection came from `before` to `after`.
+fn one_projection(before: u64, after: u64) -> Result<(), String> {
+    if after == before + 1 {
+        Ok(())
+    } else {
+        Err(format!("{} projections", after.saturating_sub(before)))
+    }
+}
+
+/// Whether `after`'s rig is newer than `before`'s.
+fn newer_rig(before: &DrawKey, after: &DrawKey) -> Result<(), String> {
+    if after.rig_rev > before.rig_rev {
+        Ok(())
+    } else {
+        Err(format!("rig {} after {}", after.rig_rev, before.rig_rev))
+    }
+}
+
+/// One `Edit::SetStitch` of the open project's media, through
+/// `AppState::edit`.
+fn set_stitch(h: &mut H, tune: Option<Tune>, gains: Option<Gains>) {
+    let s = &mut h.state_mut().state;
+    let media = s.reframe.doc.as_ref().unwrap().media().unwrap().id;
+    assert!(s.edit(
+        "Stitch",
+        &[Edit::SetStitch {
+            media,
+            tune,
+            gains,
+            profile: None,
+        }]
+    ));
+}
+
+/// The window's pixels inside the viewer that aren't black.
+fn lit(image: &RgbaImage, vp: &ViewportInPixels) -> usize {
+    let (x0, y0) = (vp.left_px as u32, vp.top_px as u32);
+    let mut n = 0;
+    for y in 0..vp.height_px as u32 {
+        for x in 0..vp.width_px as u32 {
+            if px(image, x0 + x, y0 + y) != [0, 0, 0] {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// Whether `notices` hold no Lenses notice.
+fn no_lenses_notice(notices: &Notices) -> Result<(), String> {
+    match notices.get(&NoticeKind::Lenses) {
+        None => Ok(()),
+        Some(n) => Err(format!("a Lenses notice: {:?}", n.copy_text())),
+    }
+}
+
+/// A copy of `s`'s notices with a Lenses notice of the test's own.
+fn with_a_lenses_notice(s: &AppState) -> Notices {
+    let mut copy = s.notices.clone();
+    copy.push(Notice::new(
+        NoticeKind::Lenses,
+        Severity::Info,
+        "The test's own Lenses notice",
+    ));
+    copy
+}
+
+/// The viewer's pair held to the still renderer (M3 plan 13.2; rung 5's
+/// pass, amendment 10). `insv_small()` stitched and paused: the painted
+/// key has two slots of one clip time, no debug mode and the doc's rig's
+/// revision, and the window's viewer is within 1 LSB, every channel of
+/// every pixel, of `StillRenderer::render_blurred` of the pair under the
+/// key's view at the viewport's size.
+///
+/// The reference is the test's own: the two frames decoded from the
+/// file by its own decoder at the key's pts, by track; the rig
+/// `DualFisheye::rig` of `camera_source`'s answer on its own probe at
+/// the lenses' sides; that source's gains at the frame's time. So it
+/// holds the pass, the slots, the packing, the gains and the encode, and
+/// not the rig's making: `DualFisheye::rig` is what `Doc::sync_rig`
+/// calls. It is not the truth's picture: the bare file opens under the
+/// table's row, whose binding and Euler convention aren't the ones synth
+/// planted, and rung 5 on 11.5's fixture (unit (d)'s) holds that.
+///
+/// Then, in the same window: further passes only encode (control: a
+/// set_stitch, which projects); a notice panel's arrival costs the
+/// projections the note counts; the seam view's Weights and Difference
+/// paint keys of modes 6 and 7, one projection each, and back at Off the
+/// picture is the first again (control: the field left at Off, given to
+/// the mode's check); last, a rig the packer refuses, planted in
+/// `Doc::rig` under a higher revision, shows the lenses with one Rig
+/// notice in the packer's words, the viewer not blank (control: the
+/// doc's own rig planted the same way, stitched with no notice). Control
+/// of the first check: the reference with its lenses swapped.
 #[test]
-#[ignore = "M3.10 unit (b)"]
 fn the_viewers_pair_is_the_still_renderers_within_1_lsb() {
     let _t = timed("the_viewers_pair_is_the_still_renderers_within_1_lsb");
-    todo!()
+    let small = common::insv_small();
+    let first = read(small);
+    let source = first.source.clone().unwrap().expect("a source");
+    let rig = source.rig(first.sides.unwrap()).unwrap();
+    let gpu = common::gpu();
+    let (rs, mut h) = window(&gpu, small);
+    common::until_stitched(&mut h);
+    common::until_shown(&mut h, &rs);
+
+    let s = &h.state().state;
+    assert!(!s.raw_view());
+    let key = common::last_drawn(&rs).expect("a painted key");
+    one_clip_time(&key).unwrap();
+    drawn_in(&key, DebugMode::Off).unwrap();
+    assert_eq!(key.rig_rev, s.reframe.doc.as_ref().unwrap().rig_rev());
+    let frames = lenses_at(small, &source, pts_of(&key));
+    let gains = source.gains.at(key.frames[0].time);
+    let image = h.render().unwrap();
+    let vp = viewport(&h, image.width(), image.height());
+    let size = (vp.width_px as u32, vp.height_px as u32);
+    let opts = StillOptions {
+        filter: key.filter,
+        ..StillOptions::default()
+    };
+    let want = stitched(
+        &gpu,
+        [&frames[0], &frames[1]],
+        &rig,
+        gains,
+        &key.view,
+        size,
+        opts,
+    );
+    within_1_lsb(&image, &vp, &want).unwrap();
+    let swapped = stitched(
+        &gpu,
+        [&frames[1], &frames[0]],
+        &rig,
+        gains,
+        &key.view,
+        size,
+        opts,
+    );
+    must_fail(
+        "the reference with its lenses swapped",
+        within_1_lsb(&image, &vp, &swapped),
+    );
+
+    // Further passes only encode; a set_stitch projects.
+    let before = common::draws(&rs);
+    steps(&mut h, 10);
+    only_encoded(before, common::draws(&rs), 10).unwrap();
+    let before = common::draws(&rs);
+    let feather = Tune {
+        feather_deg: 3.0,
+        ..source.tune
+    };
+    set_stitch(&mut h, Some(feather), None);
+    steps(&mut h, 10);
+    must_fail(
+        "the draws across a set_stitch",
+        only_encoded(before, common::draws(&rs), 10),
+    );
+    undo(&mut h);
+    common::until_shown(&mut h, &rs);
+
+    // A notice panel's arrival: the projections from the push until the
+    // passes only encode again.
+    let before = common::draws(&rs).0;
+    h.state_mut().state.notices.push(Notice::new(
+        NoticeKind::NoAudio,
+        Severity::Info,
+        "The test's own notice",
+    ));
+    common::until_shown(&mut h, &rs);
+    let cost = common::draws(&rs).0 - before;
+    eprintln!("a notice panel's arrival: {cost} projections of the pair");
+    assert_eq!(cost, NOTICE_PANEL_PROJECTIONS);
+    h.state_mut()
+        .state
+        .notices
+        .retain(|k| *k != NoticeKind::NoAudio);
+    common::until_shown(&mut h, &rs);
+
+    // The seam view's modes.
+    let off = common::last_drawn(&rs).unwrap();
+    must_fail("the field left at Off", drawn_in(&off, DebugMode::Weights));
+    let off_image = h.render().unwrap();
+    for (view, mode) in [
+        (SeamView::Weights, DebugMode::Weights),
+        (SeamView::Difference, DebugMode::SeamDiff),
+    ] {
+        let before = common::draws(&rs).0;
+        h.state_mut().state.reframe.stitch.seam = view;
+        common::until_shown(&mut h, &rs);
+        let key = common::last_drawn(&rs).unwrap();
+        drawn_in(&key, mode).unwrap();
+        one_projection(before, common::draws(&rs).0).unwrap();
+        let image = h.render().unwrap();
+        let vp = viewport(&h, image.width(), image.height());
+        must_fail(
+            "mode 6 or 7's picture as Off's",
+            within_1_lsb(&image, &vp, &want),
+        );
+        assert_ne!(image, off_image, "{mode:?}");
+    }
+    h.state_mut().state.reframe.stitch.seam = SeamView::Off;
+    common::until_shown(&mut h, &rs);
+    drawn_in(&common::last_drawn(&rs).unwrap(), DebugMode::Off).unwrap();
+    let image = h.render().unwrap();
+    within_1_lsb(&image, &viewport(&h, image.width(), image.height()), &want).unwrap();
+
+    // A rig the packer refuses: both blocks reading one track.
+    let (own, rev) = h.state().state.reframe.doc.as_ref().unwrap().rig.unwrap();
+    let mut bad = own;
+    bad.lenses[1].track = bad.lenses[0].track;
+    let slot = SlotGeom { luma: (384, 384) };
+    let words = spherecut_render::rig::pack(&bad, [slot; 2], gains)
+        .unwrap_err()
+        .to_string();
+    h.state_mut().state.reframe.doc.as_mut().unwrap().rig = Some((bad, rev + 100));
+    common::step_until(&mut h, WAIT, "the lenses shown", |a| {
+        a.state.raw_view() && two_columns(&rs)
+    });
+    steps(&mut h, 3);
+    let s = &h.state().state;
+    assert!(s.raw_view());
+    assert_eq!(count(s, &NoticeKind::Rig), 1);
+    carries(s, &NoticeKind::Rig, &words).unwrap();
+    let image = h.render().unwrap();
+    let vp = viewport(&h, image.width(), image.height());
+    assert!(lit(&image, &vp) > 0, "a blank viewer");
+
+    // Control: the doc's own rig, planted the same way.
+    h.state_mut().state.reframe.doc.as_mut().unwrap().rig = Some((own, rev + 200));
+    common::until_stitched(&mut h);
+    common::until_shown(&mut h, &rs);
+    let s = &h.state().state;
+    assert_eq!(count(s, &NoticeKind::Rig), 0);
+    assert!(s.stitched() && !s.raw_view());
+    finish(h);
 }
 
+/// What a notice panel's arrival costs a stitched pair, in projections,
+/// from the push until the passes only encode again, each a stitch pass:
+/// measured, not a bound. One, the one the new size needs; PROGRESS.md's
+/// note counts one more for a layout change, which the notice panel
+/// doesn't take.
+const NOTICE_PANEL_PROJECTIONS: u64 = 1;
+
+/// View ▸ Raw lenses clicked in the menu, as a user clicks it, and the
+/// pointer, which the window's image shows, moved off the picture to the
+/// menu bar's empty end.
+fn click_raw_lenses(h: &mut H) {
+    h.get_by_label("View").click();
+    h.step();
+    h.step();
+    h.get_by_label("Raw lenses").click();
+    h.step();
+    h.key_press(Key::Escape);
+    h.hover_at(egui::pos2(700.0, 10.0));
+    h.step();
+}
+
+/// Whether `s` shows the pair as its lenses, in two columns, with both
+/// drawn.
+fn as_lenses(s: &AppState, rs: &egui_wgpu::RenderState) -> Result<(), String> {
+    if !s.raw_view() {
+        return Err("not the raw view".into());
+    }
+    if s.columns() != 2 || !two_columns(rs) {
+        return Err(format!("{} columns, {:?} drawn", s.columns(), raw_last(rs)));
+    }
+    Ok(())
+}
+
+/// The circles' points for each raw column, in the window's pixels: the
+/// points `lens_circles` gives the lens that column shows, its track's
+/// block's, scaled from its slot's pixels to the column's picture.
+fn circle_points(rig: &Rig, shown: &[RawShown], slot: (u32, u32), swap: bool) -> [Vec<DVec2>; 2] {
+    [0, 1].map(|column| {
+        let block = (0..2)
+            .find(|b| rig.lenses[*b].track == column)
+            .expect("a block for each track");
+        let block = if swap { 1 - block } else { block };
+        let s = &shown[column];
+        let scale = DVec2::new(
+            f64::from(s.size.0) / f64::from(slot.0),
+            f64::from(s.size.1) / f64::from(slot.1),
+        );
+        viewer::lens_circles(rig, block)
+            .into_iter()
+            .flatten()
+            .map(|p| p * scale)
+            .collect()
+    })
+}
+
+/// Whether each raw column's picture in the window's `image` is its
+/// track's flat picture, `flats[column]`, but within 2 px of
+/// `points[column]` (column pixels), and differs from it at most of
+/// those points.
+fn circled(
+    image: &RgbaImage,
+    vp: &ViewportInPixels,
+    shown: &[RawShown],
+    flats: &[Image; 2],
+    points: &[Vec<DVec2>; 2],
+) -> Result<(), String> {
+    for column in 0..2 {
+        let s = &shown[column];
+        let (w, ht) = s.size;
+        let at = |x: u32, y: u32| {
+            px(
+                image,
+                vp.left_px as u32 + s.origin[0] + x,
+                vp.top_px as u32 + s.origin[1] + y,
+            )
+        };
+        // The pixels within 2 px of a point.
+        let mut near_points = vec![false; (w * ht) as usize];
+        for p in &points[column] {
+            for dy in -3i64..=3 {
+                for dx in -3i64..=3 {
+                    let (x, y) = (p.x.floor() as i64 + dx, p.y.floor() as i64 + dy);
+                    if x < 0 || y < 0 || x >= i64::from(w) || y >= i64::from(ht) {
+                        continue;
+                    }
+                    let centre = DVec2::new(x as f64 + 0.5, y as f64 + 0.5);
+                    if centre.distance(*p) <= 2.0 {
+                        near_points[(y as u32 * w + x as u32) as usize] = true;
+                    }
+                }
+            }
+        }
+        let mut off = 0usize;
+        let mut first = None;
+        for y in 0..ht {
+            for x in 0..w {
+                if near_points[(y * w + x) as usize] {
+                    continue;
+                }
+                let (got, want) = (at(x, y), still_px(&flats[column], x, y));
+                if got != want {
+                    off += 1;
+                    first.get_or_insert((x, y, got, want));
+                }
+            }
+        }
+        if let Some(f) = first {
+            return Err(format!(
+                "column {column}: {off} pixels clear of the circles differ, the first {f:?}"
+            ));
+        }
+        let inside: Vec<&DVec2> = points[column]
+            .iter()
+            .filter(|p| p.x >= 0.0 && p.y >= 0.0 && p.x < f64::from(w) && p.y < f64::from(ht))
+            .collect();
+        let differ = inside
+            .iter()
+            .filter(|p| {
+                let (x, y) = (p.x as u32, p.y as u32);
+                at(x, y) != still_px(&flats[column], x, y)
+            })
+            .count();
+        if inside.is_empty() || differ * 2 <= inside.len() {
+            return Err(format!(
+                "column {column}: {differ} of {} points differ from the flat picture",
+                inside.len()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A tune or a gain edited redraws (M3 plan 13.2): on `insv_small()`
+/// stitched and paused, one set_stitch with a tune gives exactly one
+/// more projection and a newer rig in the painted key, and the passes
+/// after only encode (control: no edit, given to both checks); one with
+/// gains alone, Fixed at 0.9 on the block the view looks into and 1 on
+/// the other (the view's field doesn't reach the seam), shows the still
+/// renderer's picture under those gains within 1 LSB, by the first
+/// test's reference (control: the reference at gains of 1).
+///
+/// Then View ▸ Raw lenses, clicked: the lenses in two columns, the
+/// project, its keys and the rig as they were, and no Lenses notice; each
+/// column is its track's flat picture but within 2 px of the points
+/// `viewer::lens_circles` gives its lens, and differs from it at most of
+/// them; a set_stitch made under Raw lenses moves them, the picture
+/// following the new rig's; clicked again, the pair is stitched.
+/// Controls: the other block's points given to the circles' check; the
+/// lenses' check made before the click; the "no Lenses notice" check
+/// given a copy of the notices with a Lenses notice pushed.
 #[test]
-#[ignore = "M3.10 unit (b)"]
 fn a_changed_tune_or_gain_redraws_and_raw_lenses_shows_the_circles() {
     let _t = timed("a_changed_tune_or_gain_redraws_and_raw_lenses_shows_the_circles");
-    todo!()
+    let small = common::insv_small();
+    let first = read(small);
+    let source = first.source.clone().unwrap().expect("a source");
+    let sides = first.sides.unwrap();
+    let gpu = common::gpu();
+    let (rs, mut h) = window(&gpu, small);
+    common::until_stitched(&mut h);
+    common::until_shown(&mut h, &rs);
+
+    // A tune.
+    let key0 = common::last_drawn(&rs).unwrap();
+    let p0 = common::draws(&rs).0;
+    let tune = Tune {
+        feather_deg: 3.0,
+        ..source.tune
+    };
+    set_stitch(&mut h, Some(tune), None);
+    common::until_shown(&mut h, &rs);
+    let key1 = common::last_drawn(&rs).unwrap();
+    one_projection(p0, common::draws(&rs).0).unwrap();
+    newer_rig(&key0, &key1).unwrap();
+    let before = common::draws(&rs);
+    steps(&mut h, 10);
+    only_encoded(before, common::draws(&rs), 10).unwrap();
+    let p1 = common::draws(&rs).0;
+    must_fail(
+        "no edit's projections",
+        one_projection(p1, common::draws(&rs).0),
+    );
+    must_fail(
+        "no edit's rig",
+        newer_rig(&key1, &common::last_drawn(&rs).unwrap()),
+    );
+
+    // Gains alone: 0.9 on the block the view looks into, 1 on the other.
+    let tuned = DualFisheye {
+        tune,
+        ..source.clone()
+    };
+    let rig = tuned.rig(sides).unwrap();
+    let ahead = key1.view.orientation * DVec3::NEG_Z;
+    let seen = usize::from(rig.weights(ahead, [0.0; 2])[0] < 0.5);
+    let mut rgb = [[1.0; 3]; 2];
+    rgb[seen] = [0.9; 3];
+    let fixed = Gains::Fixed { rgb };
+    set_stitch(&mut h, None, Some(fixed.clone()));
+    common::until_shown(&mut h, &rs);
+    let key = common::last_drawn(&rs).unwrap();
+    one_clip_time(&key).unwrap();
+    let frames = lenses_at(small, &source, pts_of(&key));
+    let image = h.render().unwrap();
+    let vp = viewport(&h, image.width(), image.height());
+    let size = (vp.width_px as u32, vp.height_px as u32);
+    let opts = StillOptions {
+        filter: key.filter,
+        ..StillOptions::default()
+    };
+    let lenses = [&*frames[0], &*frames[1]];
+    let want = stitched(
+        &gpu,
+        lenses,
+        &rig,
+        fixed.at(key.frames[0].time),
+        &key.view,
+        size,
+        opts,
+    );
+    within_1_lsb(&image, &vp, &want).unwrap();
+    let ones = stitched(&gpu, lenses, &rig, [[1.0; 3]; 2], &key.view, size, opts);
+    must_fail(
+        "the reference at gains of 1",
+        within_1_lsb(&image, &vp, &ones),
+    );
+
+    // View ▸ Raw lenses.
+    must_fail(
+        "the lenses' check before the click",
+        as_lenses(&h.state().state, &rs),
+    );
+    let doc = h.state().state.reframe.doc.as_ref().unwrap();
+    let (project, rig_before) = (doc.project.clone(), doc.rig);
+    click_raw_lenses(&mut h);
+    common::step_until(&mut h, WAIT, "the lenses drawn", |a| {
+        a.state.raw_view() && two_columns(&rs)
+    });
+    steps(&mut h, 3);
+    let s = &h.state().state;
+    as_lenses(s, &rs).unwrap();
+    assert!(s.raw_lenses);
+    let doc = s.reframe.doc.as_ref().unwrap();
+    assert!(doc.project == project, "the project changed");
+    assert_eq!(doc.rig, rig_before);
+    no_lenses_notice(&s.notices).unwrap();
+    must_fail(
+        "the notices with a Lenses notice pushed",
+        no_lenses_notice(&with_a_lenses_notice(s)),
+    );
+
+    // Each column's circles.
+    let circles_shown = |h: &mut H, rig: &Rig| {
+        let image = h.render().unwrap();
+        let vp = viewport(h, image.width(), image.height());
+        let shown: Vec<RawShown> = raw_last(&rs).into_iter().map(Option::unwrap).collect();
+        let frames = lenses_at(small, &source, [0, 1].map(|c| shown[c].key.frame.pts));
+        let flats = [0, 1].map(|c| flat(&gpu, &frames[c], shown[c].size, shown[c].key.filter));
+        let slot = VideoPlanes::size(&*frames[0]);
+        let mine = circle_points(rig, &shown, slot, false);
+        let others = circle_points(rig, &shown, slot, true);
+        (
+            circled(&image, &vp, &shown, &flats, &mine),
+            circled(&image, &vp, &shown, &flats, &others),
+        )
+    };
+    let rig_now = h.state().state.reframe.doc.as_ref().unwrap().rig.unwrap().0;
+    let (mine, others) = circles_shown(&mut h, &rig_now);
+    mine.unwrap();
+    must_fail("the other block's points", others);
+
+    // A set_stitch under Raw lenses moves them.
+    let mut moved = tune;
+    moved.lenses[0].centre_px = [24.0, 0.0];
+    set_stitch(&mut h, Some(moved), None);
+    steps(&mut h, 5);
+    let s = &h.state().state;
+    as_lenses(s, &rs).unwrap();
+    let rig_moved = s.reframe.doc.as_ref().unwrap().rig.unwrap().0;
+    assert_ne!(
+        viewer::lens_circles(&rig_moved, 0),
+        viewer::lens_circles(&rig_now, 0)
+    );
+    let (mine, _) = circles_shown(&mut h, &rig_moved);
+    mine.unwrap();
+    let (before_move, _) = circles_shown(&mut h, &rig_now);
+    must_fail("the circles from before the set_stitch", before_move);
+
+    // Clicked again: stitched.
+    click_raw_lenses(&mut h);
+    common::until_stitched(&mut h);
+    common::until_shown(&mut h, &rs);
+    let s = &h.state().state;
+    assert!(!s.raw_lenses && !s.raw_view());
+    finish(h);
 }
 
+/// The Sphere pane brought up in its tabs.
+fn show_sphere(h: &mut H) {
+    h.state_mut()
+        .tree
+        .make_active(|_, tile| matches!(tile, Tile::Pane(Pane::Sphere)));
+    steps(h, 2);
+}
+
+/// The side column made narrow by a drag of its edge, the tiles'
+/// divider between it and the viewer, `by` points to the right.
+fn narrow_the_side(h: &mut H, by: f32) {
+    let viewer = h.state().state.viewer_rect.expect("the viewer laid out");
+    // The divider lies in the gap past the viewer's pane, which
+    // `pixel_rect` keeps a pixel inside.
+    let from = egui::pos2(viewer.right() + 2.0, viewer.center().y);
+    h.drag_at(from);
+    h.step();
+    for k in 1..=8 {
+        h.hover_at(from + egui::vec2(by * k as f32 / 8.0, 0.0));
+        h.step();
+    }
+    h.drop_at(from + egui::vec2(by, 0.0));
+    steps(h, 3);
+}
+
+/// How many of a Weights still's pixels, at `Depth::Linear`, neither
+/// lens covers: both weights 0.
+fn uncovered(still: &Image) -> usize {
+    let Pixels::LinearF32(v) = &still.pixels else {
+        panic!("a linear still")
+    };
+    v.chunks_exact(3)
+        .filter(|w| w[0] == 0.0 && w[2] == 0.0)
+        .count()
+}
+
+/// Whether no pixel of a Weights still is uncovered.
+fn all_covered(still: &Image) -> Result<(), String> {
+    match uncovered(still) {
+        0 => Ok(()),
+        n => Err(format!(
+            "{n} of {}x{} pixels uncovered",
+            still.width, still.height
+        )),
+    }
+}
+
+/// Whether the overview's target is 160 px wide or more.
+fn wide_enough(t: &Texels) -> Result<(), String> {
+    if t.width >= 160 {
+        Ok(())
+    } else {
+        Err(format!("{}x{}", t.width, t.height))
+    }
+}
+
+/// Whether the overview's linear `target`, taken to 8-bit codes through
+/// the sRGB OETF, is within 1 LSB of the 8-bit `want`.
+fn codes_within_1_lsb(target: &Texels, want: &Image) -> Result<(), String> {
+    if (target.width, target.height) != (want.width, want.height) {
+        return Err(format!(
+            "a {}x{} target, a {}x{} still",
+            target.width, target.height, want.width, want.height
+        ));
+    }
+    let values = target.f16_values();
+    let code = |v: f32| (srgb_oetf(v.clamp(0.0, 1.0)) * 255.0).round() as u8;
+    let mut off = 0usize;
+    let mut first = None;
+    for y in 0..target.height {
+        for x in 0..target.width {
+            let i = ((y * target.width + x) * 4) as usize;
+            let got = [code(values[i]), code(values[i + 1]), code(values[i + 2])];
+            let want = still_px(want, x, y);
+            if !near(got, want) {
+                off += 1;
+                first.get_or_insert((x, y, got, want));
+            }
+        }
+    }
+    match first {
+        None => Ok(()),
+        Some(f) => Err(format!("{off} texels more than 1 LSB off, the first {f:?}")),
+    }
+}
+
+/// Whether the window's `image` differs from the thumbnail's own
+/// picture, `still` at the thumbnail's pixels from `origin`, at every
+/// one of `points` (the image's pixels).
+fn differs_at(
+    image: &RgbaImage,
+    still: &Image,
+    origin: [i64; 2],
+    points: &[[i64; 2]],
+) -> Result<(), String> {
+    if points.is_empty() {
+        return Err("no points".into());
+    }
+    for p in points {
+        let (x, y) = (p[0] - origin[0], p[1] - origin[1]);
+        let (got, want) = (
+            px(image, p[0] as u32, p[1] as u32),
+            still_px(still, x as u32, y as u32),
+        );
+        if near(got, want) {
+            return Err(format!("{p:?} is the picture's {want:?}"));
+        }
+    }
+    Ok(())
+}
+
+/// The stitched overview (M3 plan 13.2; amendment 5): on `insv_small()`
+/// stitched, with the Sphere pane made narrower than 160 physical pixels
+/// by a drag of the side column's edge, the overview's target is 160 px
+/// wide or more, clipped by the pane; its values, taken to 8-bit codes
+/// through the sRGB OETF, are within 1 LSB of the still renderer's
+/// equirect of the pair at that size; no pixel of that size is
+/// uncovered, counted on a Weights still at `Depth::Linear`; and the
+/// window's thumbnail differs from that picture inside the band
+/// `overview::rig_marks` gives, where it is shaded, and equals it clear
+/// of the band, the axes' marks, the footprint and the path. Controls:
+/// the same count at 128 px wide, which finds uncovered pixels; the grid
+/// clip opened in the same pane, whose thumbnail keeps the pane's width,
+/// under 160 px; points round a lens's own axis given to the band's
+/// check.
 #[test]
-#[ignore = "M3.10 unit (b)"]
 fn the_overview_draws_the_stitched_equirect_at_160_px_or_more() {
     let _t = timed("the_overview_draws_the_stitched_equirect_at_160_px_or_more");
-    todo!()
+    let small = common::insv_small();
+    let grid = common::grid_clip();
+    let first = read(small);
+    let source = first.source.clone().unwrap().expect("a source");
+    let rig = source.rig(first.sides.unwrap()).unwrap();
+    let gpu = common::gpu();
+    let (rs, mut h) = window(&gpu, small);
+    common::until_stitched(&mut h);
+    common::until_shown(&mut h, &rs);
+    show_sphere(&mut h);
+    let wide = h.state().state.reframe.overview.rect.expect("drawn");
+    narrow_the_side(&mut h, wide.width() - 130.0);
+    common::until_shown(&mut h, &rs);
+    common::step_until(&mut h, WAIT, "the overview drawn", |_| {
+        overview_last(&rs).is_some()
+    });
+    steps(&mut h, 2);
+    let ppp = h.ctx.pixels_per_point();
+    let rect = h.state().state.reframe.overview.rect.unwrap();
+    let tiles = &h.state().tree.tiles;
+    let pane = tiles.find_pane(&Pane::Sphere).and_then(|id| tiles.rect(id));
+    let pane = pane.expect("the Sphere pane laid out");
+    let image = h.render().unwrap();
+    assert!(
+        pane.width() * ppp < 160.0,
+        "the Sphere pane is {} px wide",
+        pane.width() * ppp
+    );
+
+    let target = read_overview(&rs).expect("the overview drawn");
+    wide_enough(&target).unwrap();
+    let (key, size) = overview_last(&rs).unwrap();
+    assert_eq!(size, (target.width, target.height));
+    eprintln!(
+        "the overview's target {}x{} in a pane {} px wide",
+        size.0,
+        size.1,
+        pane.width() * ppp
+    );
+    one_clip_time(&key).unwrap();
+    let frames = lenses_at(small, &source, pts_of(&key));
+    let lenses = [&*frames[0], &*frames[1]];
+    let gains = source.gains.at(key.frames[0].time);
+    let opts = StillOptions {
+        filter: key.filter,
+        ..StillOptions::default()
+    };
+    let view = ViewParams::equirect(DQuat::IDENTITY);
+    let want = stitched(&gpu, lenses, &rig, gains, &view, size, opts);
+    codes_within_1_lsb(&target, &want).unwrap();
+    let weights = StillOptions {
+        debug: DebugMode::Weights,
+        depth: Depth::Linear,
+        ..opts
+    };
+    all_covered(&stitched(&gpu, lenses, &rig, gains, &view, size, weights)).unwrap();
+    let small_still = stitched(&gpu, lenses, &rig, gains, &view, (128, 64), weights);
+    must_fail("a 128 px still's cover", all_covered(&small_still));
+    let at_160 = stitched(&gpu, lenses, &rig, gains, &view, (160, 80), weights);
+    for still in [&small_still, &at_160] {
+        let n = uncovered(still);
+        let all = (still.width * still.height) as f64;
+        eprintln!(
+            "uncovered at {}x{}: {n} pixels, {:.2} %",
+            still.width,
+            still.height,
+            100.0 * n as f64 / all
+        );
+    }
+
+    // The window's thumbnail: shaded in the band, the picture clear of
+    // it. Only the pane's part of it shows.
+    let origin = [
+        (rect.left() * ppp).round() as i64,
+        (rect.top() * ppp).round() as i64,
+    ];
+    let pane_right = (pane.right() * ppp).floor() as i64;
+    let visible = |p: [i64; 2]| {
+        p[0] >= origin[0] + 2
+            && p[1] >= origin[1] + 2
+            && p[0] < pane_right - 2
+            && p[0] < origin[0] + i64::from(size.0) - 2
+            && p[1] < origin[1] + i64::from(size.1) - 2
+    };
+    let on_image = |d: DVec3| {
+        let p = overview::to_thumb(rect, d);
+        [(p.x * ppp).floor() as i64, (p.y * ppp).floor() as i64]
+    };
+    let marks = overview::rig_marks(&rig);
+    let band: Vec<[i64; 2]> = marks
+        .band
+        .iter()
+        .map(|[a, z]| on_image(DQuat::from_rotation_arc(*a, *z).slerp(DQuat::IDENTITY, 0.5) * *a))
+        .filter(|p| visible(*p))
+        .collect();
+    assert!(band.len() > 10, "{} band points show", band.len());
+    differs_at(&image, &want, origin, &band).unwrap();
+    // Clear of the band (12° or more from either edge), of the axes'
+    // marks, of the footprint and the path.
+    let doc = h.state().state.reframe.doc.as_ref().unwrap();
+    let s = &h.state().state;
+    let drawn: Vec<[i64; 2]> =
+        overview::footprint(&ViewParams::new(s.view.q, s.view.lens), doc.output().size())
+            .into_iter()
+            .chain(overview::path(doc))
+            .chain(marks.axes)
+            .chain(std::iter::once(s.view.q * DVec3::NEG_Z))
+            .map(on_image)
+            .collect();
+    let mut clear = Vec::new();
+    for y in (origin[1] + 2..origin[1] + i64::from(size.1) - 2).step_by(3) {
+        for x in (origin[0] + 2..origin[0] + i64::from(size.0) - 2).step_by(3) {
+            let p = [x, y];
+            if !visible(p) {
+                continue;
+            }
+            let pos = egui::pos2((x as f32 + 0.5) / ppp, (y as f32 + 0.5) / ppp);
+            let d = overview::from_thumb(rect, pos);
+            let off_seam = (0..2).all(|b| {
+                let theta = rig.ray(b, d).angle_between(DVec3::Z);
+                (theta - rig.band_centre(b)).abs() > 12f64.to_radians()
+            });
+            let off_marks = drawn
+                .iter()
+                .all(|q| ((q[0] - x).pow(2) + (q[1] - y).pow(2)) > 12 * 12);
+            if off_seam && off_marks {
+                clear.push(p);
+            }
+        }
+    }
+    assert!(clear.len() > 50, "{} clear points", clear.len());
+    for p in &clear {
+        let (got, want) = (
+            px(&image, p[0] as u32, p[1] as u32),
+            still_px(&want, (p[0] - origin[0]) as u32, (p[1] - origin[1]) as u32),
+        );
+        assert!(
+            near(got, want),
+            "{p:?}: {got:?} where the picture is {want:?}"
+        );
+    }
+    let round_axis: Vec<[i64; 2]> = (0..36)
+        .map(|k| {
+            let axis = marks.axes[0];
+            let side = axis.any_orthonormal_vector();
+            let off = DQuat::from_axis_angle(side, 30f64.to_radians()) * axis;
+            DQuat::from_axis_angle(axis, f64::from(k) * 10f64.to_radians()) * off
+        })
+        .map(on_image)
+        .filter(|p| visible(*p))
+        .collect();
+    must_fail(
+        "points round a lens's own axis",
+        differs_at(&image, &want, origin, &round_axis),
+    );
+
+    // Control: the grid clip's thumbnail in the same pane.
+    open_next(&mut h, grid);
+    common::until_shown(&mut h, &rs);
+    common::step_until(&mut h, WAIT, "the grid's overview", |a| {
+        a.state.snapshot.path.as_deref() == Some(grid)
+            && overview_last(&rs).is_some_and(|(k, _)| k.rig_rev == 0)
+    });
+    steps(&mut h, 2);
+    let grid = read_overview(&rs).expect("the grid's overview");
+    must_fail("the grid clip's thumbnail", wide_enough(&grid));
+    finish(h);
 }
 
+/// The field the open's lock was refused on, from the snapshot.
+fn refused_on(s: &AppState) -> Option<&'static str> {
+    match s.snapshot.lock.as_ref()?.status {
+        LockStatus::Refused { field } => Some(field),
+        _ => None,
+    }
+}
+
+/// Step until `path` is open, its lock refused, its project made, its
+/// lock's notice up and both lenses drawn.
+fn until_refused(h: &mut H, rs: &egui_wgpu::RenderState, path: &Path) {
+    common::step_until(h, WAIT, &format!("{} refused", path.display()), |a| {
+        let s = &a.state;
+        s.snapshot.path.as_deref() == Some(path)
+            && refused_on(s).is_some()
+            && !s.reframe.pending()
+            && s.reframe.doc.is_some()
+            && s.notices.get(&NoticeKind::LockRefused).is_some()
+            && two_columns(rs)
+    });
+}
+
+/// Whether `s` shows `path`'s refused lock as it should: one lock notice
+/// in `Notice::lock_refused`'s words for `field`, the lenses in two
+/// columns, not stitched, the project kept, and no Lenses notice.
+fn refusal_shown(
+    s: &AppState,
+    rs: &egui_wgpu::RenderState,
+    path: &Path,
+    field: &str,
+) -> Result<(), String> {
+    if count(s, &NoticeKind::LockRefused) != 1 {
+        return Err(format!(
+            "{} lock notices",
+            count(s, &NoticeKind::LockRefused)
+        ));
+    }
+    let want = Notice::lock_refused(field).copy_text();
+    match notice(s, &NoticeKind::LockRefused) {
+        Some(t) if t == want => {}
+        other => return Err(format!("{other:?}, not {want:?}")),
+    }
+    as_lenses(s, rs)?;
+    if s.stitched() {
+        return Err("stitched".into());
+    }
+    match s.reframe.doc.as_ref().and_then(Doc::media) {
+        Some(m) if m.path == path => {}
+        _ => return Err("its project isn't kept".into()),
+    }
+    no_lenses_notice(&s.notices)
+}
+
+/// Each refused lock says why and shows the lenses (M3 plan section 9;
+/// amendment 6): `insv_fault`'s StartPtsDiffer, StssDiffer and
+/// RateDiffer files, in turn in one window, each one LockRefused notice
+/// in `Notice::lock_refused`'s words for the field the snapshot says it
+/// was refused on, three different fields; the lenses in two columns,
+/// not stitched, the project kept, and no Lenses notice, which neither
+/// unit (a)'s code raises for a camera's pair on its way to stitched
+/// nor this unit's for a refused lock. Controls: `insv_small()` opened in
+/// the same window, stitched with no lock notice, given to the check;
+/// the "no Lenses notice" check given a copy of the notices with a
+/// Lenses notice of the test's own pushed.
 #[test]
-#[ignore = "M3.10 unit (b)"]
 fn each_lock_refusal_says_why_and_shows_the_lenses() {
     let _t = timed("each_lock_refusal_says_why_and_shows_the_lenses");
-    todo!()
+    let files = [
+        InsvFault::StartPtsDiffer,
+        InsvFault::StssDiffer,
+        InsvFault::RateDiffer,
+    ]
+    .map(common::insv_fault);
+    let small = common::insv_small();
+    let gpu = common::gpu();
+    let (rs, mut h) = window(&gpu, &files[0]);
+    let mut fields = Vec::new();
+    for (i, path) in files.iter().enumerate() {
+        if i > 0 {
+            open_next(&mut h, path);
+        }
+        until_refused(&mut h, &rs, path);
+        steps(&mut h, 2);
+        let s = &h.state().state;
+        let field = refused_on(s).unwrap();
+        eprintln!("{}: refused on {field:?}", path.display());
+        refusal_shown(s, &rs, path, field).unwrap();
+        fields.push(field);
+    }
+    let mut distinct = fields.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert_eq!(distinct.len(), 3, "{fields:?}");
+    must_fail(
+        "the notices with a Lenses notice pushed",
+        no_lenses_notice(&with_a_lenses_notice(&h.state().state)),
+    );
+
+    // Control: insv_small() in the same window.
+    open_next(&mut h, small);
+    common::until_stitched(&mut h);
+    steps(&mut h, 2);
+    must_fail(
+        "insv_small()'s refusal",
+        refusal_shown(&h.state().state, &rs, small, fields[0]),
+    );
+    assert_eq!(count(&h.state().state, &NoticeKind::LockRefused), 0);
+    finish(h);
 }
 
+/// Whether `s` holds no lock notice, LockRefused or LensShort.
+fn no_lock_notice(s: &AppState) -> Result<(), String> {
+    for kind in [NoticeKind::LockRefused, NoticeKind::LensShort] {
+        if let Some(t) = notice(s, &kind) {
+            return Err(format!("{kind:?}: {t:?}"));
+        }
+    }
+    Ok(())
+}
+
+/// The open pair's short lens and by how many frames, from its streams'
+/// frame counts, as the player's `settle_lock` finds them.
+fn short_of(s: &AppState) -> Option<(usize, u64)> {
+    let count = |k: usize| s.streams.get(k)?.as_ref()?.frame_count;
+    let (a, b) = (count(0)?, count(1)?);
+    match a.cmp(&b) {
+        std::cmp::Ordering::Greater => Some((1, a - b)),
+        std::cmp::Ordering::Less => Some((0, b - a)),
+        std::cmp::Ordering::Equal => None,
+    }
+}
+
+/// A last file's lock events don't land on the next (the Known issue of
+/// D36's late events): an event carries no open's identity, so the app
+/// takes a LockRefused only while the snapshot taken with it shows the
+/// open refused on that field (or is the copy from before, which can't
+/// say), and a LensShort only while the open streams' frame counts give
+/// that stream that many fewer. In one window: `LensOneFrameShort`'s
+/// pair, then `StartPtsDiffer`'s, then the grid clip, with no lock
+/// notice on the grid; their events handed over again after the grid's
+/// open raise none. Controls: each event handed over while its own pair
+/// is open, its own notice taken down first, raises it again; and the
+/// gap the rule leaves, two pairs opened one after the other that refuse
+/// on one field (the second `StartPtsDiffer` open), where the first's
+/// event, handed over on the second's, raises a notice the rule can't
+/// tell from the second's own: it must fail the "no lock notice" check.
 #[test]
-#[ignore = "M3.10 unit (b)"]
 fn a_last_files_lock_events_dont_land_on_the_next_file() {
     let _t = timed("a_last_files_lock_events_dont_land_on_the_next_file");
-    todo!()
+    let short = common::insv_fault(InsvFault::LensOneFrameShort);
+    let start = common::insv_fault(InsvFault::StartPtsDiffer);
+    let grid = common::grid_clip();
+    let gpu = common::gpu();
+    let (rs, mut h) = window(&gpu, &short);
+
+    // The short lens's pair, and its event handed over again.
+    common::until_stitched(&mut h);
+    until(&mut h, "the short lens said", |s| {
+        s.notices.get(&NoticeKind::LensShort).is_some()
+    });
+    let (stream, frames) = short_of(&h.state().state).expect("a short lens");
+    let lens_short = PlayerEvent::LensShort { stream, frames };
+    h.state_mut()
+        .state
+        .notices
+        .retain(|k| *k != NoticeKind::LensShort);
+    h.state_mut().state.event(lens_short.clone());
+    must_fail("its own pair's LensShort", no_lock_notice(&h.state().state));
+
+    // The refused pair, and its event handed over again.
+    open_next(&mut h, &start);
+    until_refused(&mut h, &rs, &start);
+    let field = refused_on(&h.state().state).unwrap();
+    let refused = PlayerEvent::LockRefused { field };
+    h.state_mut()
+        .state
+        .notices
+        .retain(|k| *k != NoticeKind::LockRefused);
+    no_lock_notice(&h.state().state).unwrap();
+    h.state_mut().state.event(refused.clone());
+    must_fail(
+        "its own pair's LockRefused",
+        no_lock_notice(&h.state().state),
+    );
+
+    // The grid clip: no lock notice, nor from either event handed over.
+    open_next(&mut h, grid);
+    common::until_shown(&mut h, &rs);
+    no_lock_notice(&h.state().state).unwrap();
+    h.state_mut().state.event(refused.clone());
+    h.state_mut().state.event(lens_short);
+    steps(&mut h, 2);
+    no_lock_notice(&h.state().state).unwrap();
+
+    // The gap: a second pair refused on the same field.
+    open_next(&mut h, &start);
+    until_refused(&mut h, &rs, &start);
+    h.state_mut()
+        .state
+        .notices
+        .retain(|k| *k != NoticeKind::LockRefused);
+    no_lock_notice(&h.state().state).unwrap();
+    h.state_mut().state.event(refused);
+    must_fail(
+        "the first pair's LockRefused on a second pair refused on its field",
+        no_lock_notice(&h.state().state),
+    );
+    finish(h);
 }
 
+/// Whether `s` says the short lens once, as `name` with `frames`.
+fn said_once(s: &AppState, name: &str, frames: u64) -> Result<(), String> {
+    if count(s, &NoticeKind::LensShort) != 1 {
+        return Err(format!(
+            "{} LensShort notices",
+            count(s, &NoticeKind::LensShort)
+        ));
+    }
+    let t = notice(s, &NoticeKind::LensShort).unwrap_or_default();
+    let fewer = format!("{frames} fewer frame");
+    if t.contains(name) && t.contains(&fewer) {
+        Ok(())
+    } else {
+        Err(format!("{t:?} doesn't name {name:?} with {fewer:?}"))
+    }
+}
+
+/// A lens a frame short is said once (M3 plan section 9; amendment 6):
+/// `LensOneFrameShort`'s pair locks and is stitched; once a pass has run
+/// after, one LensShort notice names the lens by its block's letter, its
+/// track and the count, the letter the block's whose track is the short
+/// stream in a rig the test builds as the first test's reference does;
+/// a second LensShort handed over adds none. And the span the player was
+/// given ends at the pair's end, the short lens's last frame's end, not
+/// the clip's (P33). Controls: the notice's check and the span's on
+/// `insv_small()` in the same window, whose span is the clip's own.
 #[test]
-#[ignore = "M3.10 unit (b)"]
 fn a_short_lens_is_said_once() {
     let _t = timed("a_short_lens_is_said_once");
-    todo!()
+    let short = common::insv_fault(InsvFault::LensOneFrameShort);
+    let small = common::insv_small();
+    let first = read(&short);
+    let source = first.source.clone().unwrap().expect("a source");
+    let rig = source.rig(first.sides.unwrap()).unwrap();
+    let infos = source.tracks.map(|t| stream_info(&short, t));
+    let counts = infos
+        .each_ref()
+        .map(|i| i.frame_count.expect("counted frames"));
+    let (stream, frames) = if counts[0] > counts[1] {
+        (1, counts[0] - counts[1])
+    } else {
+        (0, counts[1] - counts[0])
+    };
+    assert!(frames > 0, "{counts:?}");
+    let block = (0..2).find(|b| rig.lenses[*b].track == stream).unwrap();
+    let name = format!("Lens {}, track {stream}", ["A", "B"][block]);
+    let rate = infos[stream].frame_rate().expect("a constant rate");
+    let pair_end = Time(
+        rate.frame_duration()
+            .0
+            .checked_mul(Rational::new(counts[stream] as i64, 1).unwrap())
+            .unwrap(),
+    );
+    let gpu = common::gpu();
+    let (rs, mut h) = window(&gpu, &short);
+    common::until_stitched(&mut h);
+    steps(&mut h, 2);
+    let s = &h.state().state;
+    said_once(s, &name, frames).unwrap();
+    let span = s.reframe.span().expect("a span");
+    assert_eq!(
+        span.end,
+        pair_end,
+        "the clip ends at {:?}",
+        s.reframe.doc.as_ref().unwrap().clip().source.end
+    );
+    h.state_mut()
+        .state
+        .event(PlayerEvent::LensShort { stream, frames });
+    steps(&mut h, 2);
+    said_once(&h.state().state, &name, frames).unwrap();
+
+    // Control: insv_small().
+    open_next(&mut h, small);
+    common::until_stitched(&mut h);
+    common::until_shown(&mut h, &rs);
+    let s = &h.state().state;
+    must_fail("insv_small()'s notice", said_once(s, &name, frames));
+    let clip = s.reframe.doc.as_ref().unwrap().clip().source;
+    assert_eq!(s.reframe.span().map(|sp| sp.end), Some(clip.end));
+    finish(h);
 }
 
+/// Whether `key` is a pair's: two slots, or a rig's revision.
+fn a_pairs(key: &DrawKey) -> bool {
+    key.slots[0] != key.slots[1] || key.rig_rev != 0
+}
+
+/// Whether `s` says the slots' refusal: a LockRefused notice naming the
+/// GPU's memory and the session.
+fn says_slots(s: &AppState) -> Result<(), String> {
+    let Some(t) = notice(s, &NoticeKind::LockRefused) else {
+        return Err("no lock notice".into());
+    };
+    if t == Notice::lock_refused(spherecut_playback::lock::field::SLOTS).copy_text()
+        && t.contains("GPU's memory")
+        && t.contains("session")
+    {
+        Ok(())
+    } else {
+        Err(format!("{t:?} isn't the slots' words"))
+    }
+}
+
+/// A locked pair whose slots fall below the floor says so and never
+/// draws a pair apart (M3 plan section 9; amendment 6's "slots"):
+/// `insv_small()` stitched and playing, looping in to out, slot
+/// allocations failed through `Player::fail_slot_allocations` until the
+/// pair unlocks. At every step
+/// a painted key that is a pair's has two frames of one clip time; on
+/// the pass the refusal arrives and after it the lenses show; the
+/// notice names the GPU's memory and the session; SlotDropped's (or, with
+/// none spare, GpuFailed's) notice is up beside it; and the file opened
+/// again shows its lenses with the notice again at once. Controls: the
+/// run with no failure planted given to the notice's check; a key of two
+/// clip times, built by the test, given to the pair's check.
 #[test]
-#[ignore = "M3.10 unit (b)"]
 fn a_slots_refusal_says_so_and_never_draws_a_pair_apart() {
     let _t = timed("a_slots_refusal_says_so_and_never_draws_a_pair_apart");
-    todo!()
+    let small = common::insv_small();
+    let gpu = common::gpu();
+    let (rs, mut h) = window(&gpu, small);
+    common::until_stitched(&mut h);
+    common::until_shown(&mut h, &rs);
+    let pair = common::last_drawn(&rs).unwrap();
+    assert!(a_pairs(&pair));
+    // Looping in to out, so that frames go on landing in slots however
+    // long the run takes: the clip is a second long.
+    h.state_mut().state.reframe.looping = true;
+    h.state_mut().state.toggle_play();
+    until(&mut h, "playing", |s| s.snapshot.playing);
+    let mut pairs = 0;
+    for _ in 0..10 {
+        h.step();
+        if let Some(key) = common::last_drawn(&rs).filter(a_pairs) {
+            one_clip_time(&key).unwrap();
+            pairs += 1;
+        }
+        common::pace(Duration::from_millis(5));
+    }
+    must_fail(
+        "the run with no failure planted",
+        says_slots(&h.state().state),
+    );
+
+    h.state()
+        .state
+        .player
+        .as_ref()
+        .unwrap()
+        .fail_slot_allocations(3);
+    let start = Instant::now();
+    loop {
+        h.step();
+        if let Some(key) = common::last_drawn(&rs).filter(a_pairs) {
+            one_clip_time(&key).unwrap();
+            pairs += 1;
+        }
+        let s = &h.state().state;
+        if s.notices.get(&NoticeKind::LockRefused).is_some() {
+            assert!(s.raw_view(), "the refusal's pass shows no lenses");
+            break;
+        }
+        assert!(start.elapsed() < WAIT, "no refusal within {WAIT:?}");
+        common::pace(Duration::from_millis(5));
+    }
+    eprintln!("{pairs} pair draws checked, playing, before the refusal");
+    common::step_until(&mut h, WAIT, "the lenses drawn", |a| {
+        assert!(
+            a.state.raw_view(),
+            "a pass after the refusal shows no lenses"
+        );
+        two_columns(&rs)
+    });
+    let s = &h.state().state;
+    says_slots(s).unwrap();
+    assert!(
+        [NoticeKind::SlotDropped, NoticeKind::GpuFailed]
+            .iter()
+            .any(|k| s.notices.shown().iter().any(|n| n.kind == *k)),
+        "no slot's notice: {:?}",
+        texts(s)
+    );
+    assert!(!s.stitched());
+
+    // The same file again: refused at once.
+    open_next(&mut h, small);
+    common::step_until(&mut h, WAIT, "the reopened lenses drawn", |a| {
+        let s = &a.state;
+        refused_on(s) == Some(spherecut_playback::lock::field::SLOTS)
+            && s.notices.get(&NoticeKind::LockRefused).is_some()
+            && !s.reframe.pending()
+            && two_columns(&rs)
+    });
+    let s = &h.state().state;
+    says_slots(s).unwrap();
+    as_lenses(s, &rs).unwrap();
+
+    // Control: a key of two clip times.
+    let mut apart = pair.clone();
+    apart.frames[1].time = Time(
+        apart.frames[1]
+            .time
+            .0
+            .checked_add(Rational::new(1, 30).unwrap())
+            .unwrap(),
+    );
+    must_fail("a key of two clip times", one_clip_time(&apart));
+    finish(h);
 }
 
+/// Whether every rect lies inside a window of `size` points.
+fn inside(rects: &[egui::Rect], size: egui::Vec2) -> Result<(), String> {
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+    match rects.iter().find(|r| !window.contains_rect(**r)) {
+        None => Ok(()),
+        Some(r) => Err(format!("{r:?} outside {window:?}")),
+    }
+}
+
+/// The lock's notices fit a 960 by 600 window (the window GNOME gives at
+/// 125 %): with the "slots" refusal's, a short lens's and a dropped
+/// slot's notices up, beside the machine's own (on lavapipe, the CPU
+/// adapter's warning), each notice's Copy and Dismiss buttons lie inside
+/// the window and the viewer keeps 200 points of height. Control: the
+/// same rects judged against a 480 by 300 window.
 #[test]
-#[ignore = "M3.10 unit (b)"]
 fn the_lock_notices_fit_a_960_by_600_window() {
     let _t = timed("the_lock_notices_fit_a_960_by_600_window");
-    todo!()
+    let gpu = common::gpu();
+    let (rs, mut h) = window(&gpu, common::grid_clip());
+    common::until_shown(&mut h, &rs);
+    let notices = &mut h.state_mut().state.notices;
+    notices.push(Notice::lock_refused(spherecut_playback::lock::field::SLOTS));
+    notices.push(Notice::lens_short("Lens B, track 1", 1));
+    notices.push(Notice::slot_dropped(
+        "the GPU is out of memory for a frame of 3840x1920",
+        3,
+        2,
+    ));
+    steps(&mut h, 3);
+    let s = &h.state().state;
+    let shown = s.notices.shown().len();
+    for kind in [
+        NoticeKind::LockRefused,
+        NoticeKind::LensShort,
+        NoticeKind::SlotDropped,
+    ] {
+        assert!(s.notices.get(&kind).is_some(), "{kind:?}: {:?}", texts(s));
+    }
+    eprintln!("{shown} notices up: {:?}", texts(s));
+    let mut rects = Vec::new();
+    for label in ["Copy", "Dismiss"] {
+        let found: Vec<egui::Rect> = h.get_all_by_label(label).map(|n| n.rect()).collect();
+        assert_eq!(found.len(), shown, "{label}: {found:?}");
+        rects.extend(found);
+    }
+    inside(&rects, egui::vec2(960.0, 600.0)).unwrap();
+    let viewer = h.state().state.viewer_rect.unwrap();
+    eprintln!("the viewer {} points high", viewer.height());
+    assert!(viewer.height() >= 200.0, "a viewer {viewer:?}");
+    must_fail(
+        "the rects judged against 480 by 300",
+        inside(&rects, egui::vec2(480.0, 300.0)),
+    );
+    finish(h);
 }
 
 #[test]
