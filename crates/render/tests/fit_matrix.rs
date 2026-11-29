@@ -103,9 +103,26 @@ const PUSH: [&str; 4] = [
     "f026-mirrored",
 ];
 
-/// The noise seed of a truth's first file; each file after takes the
-/// next.
+/// The noise seed of a truth's first file; each file after takes one
+/// [`NOISE_STEP`] on.
 const NOISE: u64 = 400;
+
+/// How far apart two files' noise seeds lie: a file's lenses take its
+/// seed and the seed + 2, and its LRV the seed + 4 (synth's
+/// `InsvSpec::noise`), and seeds that differ in their lowest bit alone
+/// give the same noise (`add_noise` sets it), so files a seed apart
+/// shared their noise.
+const NOISE_STEP: u64 = 8;
+
+/// The noise seed of the wall clip that [`Matrix::past_the_search`] reads:
+/// geometry 1's wall as it was written when files took seeds a step
+/// apart, the third file, on which what lies past the search was found
+/// to rank first. On the wall written [`NOISE_STEP`]s on that fault
+/// leaves the planted reading first (0.134 px along the seam, 0.449 px
+/// the next, on 2026-11-29), so its control would pass; the control
+/// keeps the draw the fault was found on, in a file of its own that
+/// takes no take number or seed from the rows'.
+const PAST_NOISE: u64 = NOISE + 3;
 
 /// The test's own directory, removed with what it holds when dropped.
 struct TempDir(PathBuf);
@@ -393,6 +410,22 @@ fn unsettled(report: &FitReport) -> FitReport {
     never
 }
 
+/// F021's row ([`Matrix::camera_centre`]): `report`'s Tz question ranks
+/// the camera-centre reading first, and the verdict's row settles on it.
+fn takes_centre(report: &FitReport) -> Result<(), String> {
+    let q = report.question(QuestionId::Tz).ok_or("Tz wasn't asked")?;
+    let planted = Answer::Tz(TranslationConv::CameraCentre);
+    held(q.best == Some(planted), || {
+        format!("Tz ranks {:?} first", q.best)
+    })?;
+    let entry = fit::verdict(report, Some(report), &rules(false));
+    says(&entry, QuestionId::Tz, Outcome::Settled)?;
+    let tz = entry.geometry.tz;
+    held(tz == TranslationConv::CameraCentre, || {
+        format!("the row settles on {tz:?}")
+    })
+}
+
 /// A row of the report, and the controls its truth owes.
 struct Row {
     truth: String,
@@ -525,6 +558,10 @@ struct Matrix {
     controls: Vec<(&'static str, Result<(), String>)>,
     /// The next file's take number and noise seed.
     files: u32,
+    /// Geometry 1's first heading fitted over the whole space from its
+    /// own calibration, which the redirect truths' controls read
+    /// ([`Matrix::plain`]).
+    plain: Option<FitReport>,
 }
 
 impl Matrix {
@@ -535,7 +572,7 @@ impl Matrix {
             truth,
             &self.dir.0,
             self.files,
-            NOISE + u64::from(self.files),
+            NOISE + NOISE_STEP * u64::from(self.files),
         )
     }
 
@@ -553,7 +590,10 @@ impl Matrix {
             [0, 1, 2].map(|at| fit_of(&far_a.cal, &clips[at], Candidates::All, &fits[at], &knobs));
         let geo = space(&far_a);
         if seed == 1 {
-            self.past_the_search(&near, &clips[2], &geo);
+            // Take 0, which no row's file takes ([`Matrix::clip`] counts
+            // from 1).
+            let found = Clip::write(&near, &self.dir.0, 0, PAST_NOISE);
+            self.past_the_search(&near, &found, &geo);
         }
         let wants = [&far_a, &far_b, &near].map(|truth| Want {
             geo: geo.clone(),
@@ -561,6 +601,9 @@ impl Matrix {
             clip: &clips[0],
         });
         let (ra, rb, rw) = (a.report.clone(), b.report.clone(), wall.report.clone());
+        if seed == GEOMETRIES[0] && self.plain.is_none() {
+            self.plain = Some(ra.clone());
+        }
         const FAR: &str = "every rule settles on the planted class, binding, reading and \
                            canvas map over the two headings, the scale within 0.1 %";
         const NEAR: &str = "the gross class, the relative roll, the binding and the reading \
@@ -594,7 +637,8 @@ impl Matrix {
 
     /// What lies past the search ranks nothing: the fault that failed
     /// geometry 1's wall once stage J read each answer from where the
-    /// group's own fit ended. `clip`, the wall's, is fitted to one group
+    /// group's own fit ended. `clip`, the wall's on the draw that fault
+    /// was found on ([`PAST_NOISE`]), is fitted to one group
     /// that isn't the camera's, from the placeholder and kept to its
     /// readings. Under d0 to d4 alone the group's fit with its centres
     /// held leaves 12 px and ends 3° from its unwrap, and from there a
@@ -666,9 +710,29 @@ impl Matrix {
         self.tables.push(("past-the-search", json!(table)));
     }
 
+    /// Geometry 1's first heading, with no lens turned and its stored
+    /// calibration the one it was drawn under, fitted over the whole
+    /// space: the fit a redirect truth's row must fail, since every rule
+    /// settles on it. Geometry 1's run fits it already, as its `far-a`,
+    /// and so does `scale-1.006`'s control; a truth run without either
+    /// fits it here.
+    fn plain(&mut self) -> FitReport {
+        if let Some(report) = &self.plain {
+            return report.clone();
+        }
+        let truth = Truth::of(planted::planted(GEOMETRIES[0])).open();
+        let (_clip, fit) = self.whole(&truth, &planted::options(Kind::Open));
+        self.plain = Some(fit.report.clone());
+        fit.report
+    }
+
     /// A scale of 1.006 at R = ∞: geometry 1's first heading under
     /// stored focals 1.006 times too short, which no listed canvas map
     /// makes up. Q4 names a fitted map and the entry is `Fitted`.
+    ///
+    /// Control: the same clip fitted under the stored calibration it was
+    /// drawn under, on which the row's check must fail; Q4 settles there
+    /// on a listed map.
     fn scale(&mut self) {
         let truth = Truth::of(planted::planted(GEOMETRIES[0])).open();
         let clip = self.clip(&truth);
@@ -680,11 +744,33 @@ impl Matrix {
         let opts = planted::options(Kind::Open);
         let fit = fit_of(&stored, &clip, Candidates::All, &opts, &Knobs::default());
         let report = fit.report.clone();
-        let entry = fit::verdict(&report, Some(&report), &rules(false));
-        self.controls.push((
-            "scale-1.006: Q4 settled on a listed canvas map",
+        let fitted_scale = |report: &FitReport| {
+            let entry = fit::verdict(report, Some(report), &rules(false));
+            says(&entry, QuestionId::Q4, Outcome::Redirect)?;
+            let CanvasMap::Fitted { scale } = entry.geometry.canvas else {
+                return Err(format!("the canvas map is {:?}", entry.geometry.canvas));
+            };
+            held((scale - 1.006).abs() <= 1e-3, || {
+                format!("the fitted map's scale is {scale}")
+            })?;
+            held(entry.geometry.status == Status::Fitted, || {
+                format!("the entry is {:?}", entry.geometry.status)
+            })
+        };
+        let true_fit = fit_of(&truth.cal, &clip, Candidates::All, &opts, &Knobs::default());
+        let unscaled = true_fit.report;
+        let entry = fit::verdict(&unscaled, Some(&unscaled), &rules(false));
+        self.checks.push((
+            "scale-1.006: Q4 settled under the calibration the clip was drawn under",
             says(&entry, QuestionId::Q4, Outcome::Settled),
         ));
+        self.controls.push((
+            "scale-1.006: the row's check under the calibration the clip was drawn under",
+            fitted_scale(&unscaled),
+        ));
+        if self.plain.is_none() {
+            self.plain = Some(unscaled);
+        }
         const WANT: &str = "Q4 redirects to a fitted canvas map of scale 1.006, and the entry \
                             is Fitted";
         let row = Row::of(
@@ -692,20 +778,7 @@ impl Matrix {
             WANT,
             REDIRECT_FAILS,
             fit,
-            |judged| {
-                let report = judged(&report);
-                let entry = fit::verdict(&report, Some(&report), &rules(false));
-                says(&entry, QuestionId::Q4, Outcome::Redirect)?;
-                let CanvasMap::Fitted { scale } = entry.geometry.canvas else {
-                    return Err(format!("the canvas map is {:?}", entry.geometry.canvas));
-                };
-                held((scale - 1.006).abs() <= 1e-3, || {
-                    format!("the fitted map's scale is {scale}")
-                })?;
-                held(entry.geometry.status == Status::Fitted, || {
-                    format!("the entry is {:?}", entry.geometry.status)
-                })
-            },
+            |judged| fitted_scale(&judged(&report)),
         );
         self.rows.push(row);
     }
@@ -721,6 +794,9 @@ impl Matrix {
     /// A relative rotation 0.3° from every prediction: geometry 1 over
     /// the ground with the lens of block 1 turned 0.3° about the axis,
     /// of 13, that takes it farthest from every candidate's prediction.
+    ///
+    /// Control: the row's check on geometry 1 with no lens turned
+    /// ([`Matrix::plain`]), where Q6 settles on the planted class.
     fn rotation(&mut self) {
         let mut truth = Truth::of(planted::planted(GEOMETRIES[0])).open();
         let (cal, geo) = (truth.calibration(), space(&truth));
@@ -755,21 +831,28 @@ impl Matrix {
             "rotation-0.3",
             json!({"nearest_prediction_deg": off, "candidates_of_the_binding": predicted.len()}),
         ));
-        // Its control: the rotation the planted candidate predicts, 0.3°
-        // from the lens as turned, isn't the one the fit gives.
-        let entry = fit::verdict(&report, Some(&report), &rules(false));
-        let unturned = match entry.geometry.extrinsics {
-            Extrinsics::Fitted { relative, .. } => {
-                let miss = apart_deg(relative.normalize(), at);
-                held(miss <= 0.05, || {
-                    format!("the fitted rotation is {miss}° from the planted prediction")
-                })
-            }
-            other => Err(format!("the extrinsics are {other:?}")),
+        let fitted_rotation = |report: &FitReport| {
+            held(off >= 0.2, || format!("a candidate predicts within {off}°"))?;
+            let entry = fit::verdict(report, Some(report), &rules(false));
+            says(&entry, QuestionId::Q6, Outcome::Redirect)?;
+            let Extrinsics::Fitted { relative, .. } = entry.geometry.extrinsics else {
+                return Err(format!(
+                    "the extrinsics are {:?}",
+                    entry.geometry.extrinsics
+                ));
+            };
+            let miss = apart_deg(relative.normalize(), moved);
+            held(miss <= 0.05, || {
+                format!("the fitted rotation is {miss}° from the truth")
+            })?;
+            held(entry.geometry.status == Status::Fitted, || {
+                format!("the entry is {:?}", entry.geometry.status)
+            })
         };
+        let plain = self.plain();
         self.controls.push((
-            "rotation-0.3: the fitted rotation within 0.05° of the planted prediction",
-            unturned,
+            "rotation-0.3: the row's check on geometry 1 with no lens turned",
+            fitted_rotation(&plain),
         ));
         const WANT: &str = "no candidate predicts the rotation: Extrinsics::Fitted within \
                             0.05° of the truth's, the entry Fitted";
@@ -778,25 +861,7 @@ impl Matrix {
             WANT,
             REDIRECT_FAILS,
             fit,
-            |judged| {
-                held(off >= 0.2, || format!("a candidate predicts within {off}°"))?;
-                let report = judged(&report);
-                let entry = fit::verdict(&report, Some(&report), &rules(false));
-                says(&entry, QuestionId::Q6, Outcome::Redirect)?;
-                let Extrinsics::Fitted { relative, .. } = entry.geometry.extrinsics else {
-                    return Err(format!(
-                        "the extrinsics are {:?}",
-                        entry.geometry.extrinsics
-                    ));
-                };
-                let miss = apart_deg(relative.normalize(), moved);
-                held(miss <= 0.05, || {
-                    format!("the fitted rotation is {miss}° from the truth")
-                })?;
-                held(entry.geometry.status == Status::Fitted, || {
-                    format!("the entry is {:?}", entry.geometry.status)
-                })
-            },
+            |judged| fitted_rotation(&judged(&report)),
         );
         self.rows.push(row);
     }
@@ -804,6 +869,9 @@ impl Matrix {
     /// d5 to d12 = 0: geometry 1 over the ground on a camera whose
     /// stored V6 terms past d4 are all 0, so that the 21 readings are
     /// one lens. Q5 redirects to radial only, "not measurable".
+    ///
+    /// Control: the row's check on geometry 1 with `x5_like_v6`'s d5 to
+    /// d12 kept ([`Matrix::plain`]), where Q5 settles on its reading.
     fn radial(&mut self) {
         let mut cal = x5_like_v6();
         let StoredDist::V6 { d } = &mut cal.dist else {
@@ -815,10 +883,19 @@ impl Matrix {
         let truth = Truth::with(cal, planted::planted(GEOMETRIES[0])).open();
         let (_clip, fit) = self.whole(&truth, &planted::options(Kind::Open));
         let report = fit.report.clone();
-        let entry = fit::verdict(&report, Some(&report), &rules(false));
+        let radial_only = |report: &FitReport| {
+            let entry = fit::verdict(report, Some(report), &rules(false));
+            says(&entry, QuestionId::Q5, Outcome::Redirect)?;
+            let text = text_of(&entry, QuestionId::Q5);
+            held(text.contains("not measurable"), || text.clone())?;
+            held(entry.geometry.v6 == V6Reading::RADIAL_ONLY, || {
+                format!("the entry's reading is {:?}", entry.geometry.v6)
+            })
+        };
+        let plain = self.plain();
         self.controls.push((
-            "radial-only: Q5 settled on a reading",
-            says(&entry, QuestionId::Q5, Outcome::Settled),
+            "radial-only: the row's check on geometry 1 with its d5 to d12 kept",
+            radial_only(&plain),
         ));
         const WANT: &str = "Q5 redirects to radial only: d5 to d12 not measurable at the seam";
         let row = Row::of(
@@ -826,16 +903,7 @@ impl Matrix {
             WANT,
             REDIRECT_FAILS,
             fit,
-            |judged| {
-                let report = judged(&report);
-                let entry = fit::verdict(&report, Some(&report), &rules(false));
-                says(&entry, QuestionId::Q5, Outcome::Redirect)?;
-                let text = text_of(&entry, QuestionId::Q5);
-                held(text.contains("not measurable"), || text.clone())?;
-                held(entry.geometry.v6 == V6Reading::RADIAL_ONLY, || {
-                    format!("the entry's reading is {:?}", entry.geometry.v6)
-                })
-            },
+            |judged| radial_only(&judged(&report)),
         );
         self.rows.push(row);
     }
@@ -967,9 +1035,14 @@ impl Matrix {
     /// is the test's own least squares of each term on the turn, the
     /// three slopes' length ([`plain_slope`]), and must be half a frame
     /// within 0.1. Control: the frames at rest alone, which turn through
-    /// nothing. `fit::offset::regress` is held to the same on the same
-    /// rows, with the same control. The sign of a late lens's slope is
-    /// `regress`'s to say, so both checks hold its size.
+    /// nothing. `fit::offset::regress` on the same rows must give half a
+    /// frame within 0.1 with a standard error of 0.1 frame at most, and
+    /// fail that on the frames at rest alone, whose slope is noise:
+    /// 2.93 ± 0.54 frames on 2026-11-29 and 0.95 ± 0.82 on an earlier
+    /// draw, a spread that puts it in the band its size alone was held
+    /// to about one draw in ten; the moving frames give 0.527 ± 0.059.
+    /// The sign of a late lens's slope is `regress`'s to say, so both
+    /// checks hold its size.
     fn rolling(&mut self) {
         let mut truth = Truth::of(planted::planted(GEOMETRIES[0])).open();
         truth.rig.late_frames = [0.0, LATE_FRAMES];
@@ -1018,6 +1091,13 @@ impl Matrix {
                 format!("the slope is {frames} frames")
             })
         };
+        // `regress`'s slope, determined: half a frame, and told within
+        // 0.1 frame.
+        let determined = |slope: offset::Slope| {
+            half(slope.frames).and(held(slope.se_frames <= 0.1, || {
+                format!("the slope is {} ± {} frames", slope.frames, slope.se_frames)
+            }))
+        };
         let plain = plain_slope(&of(false));
         let mut moving = plain.clone().and_then(half);
         self.controls.push((
@@ -1055,10 +1135,12 @@ impl Matrix {
         });
         let slope = offset::regress(&of(false));
         table["regress_frames"] = json!([slope.frames, slope.se_frames]);
-        moving = moving.and(half(slope.frames));
+        moving = moving.and(determined(slope));
+        let rest = offset::regress(&of(true));
+        table["regress_rest_frames"] = json!([rest.frames, rest.se_frames]);
         self.controls.push((
             "rolling-shutter: half a frame by regress from the frames at rest alone",
-            half(offset::regress(&of(true)).frames),
+            determined(rest),
         ));
         self.tables.push(("rolling-shutter", table));
         let want = Want {
@@ -1214,9 +1296,11 @@ impl Matrix {
     /// The review's F021: a geometry planted under the camera-centre
     /// reading of the translation with block 1's turn about X, at
     /// R = 1.5 m. The Tz question ranks the planted reading first, and
-    /// the verdict's row takes it, or says AsStored where its rule isn't
-    /// decisive. Control: the same clip fitted with every rig's t
-    /// negated, on which the row must not settle.
+    /// the verdict's row settles on it ([`takes_centre`]), which a rule
+    /// that never settles must fail. Controls: the same clip fitted with
+    /// every rig's t negated, on which the row must not settle; and the
+    /// row's own check on that fit, which ranks the camera-centre reading
+    /// first too.
     fn camera_centre(&mut self) {
         let seed = (1..)
             .find(|seed| planted::planted(*seed).turn == TruthTurn::X)
@@ -1258,32 +1342,18 @@ impl Matrix {
             "F021: the tz row settling on the negated t",
             settles(&negated.report).map(|_| ()),
         ));
+        self.controls.push((
+            "F021: the row's check on the negated t",
+            takes_centre(&negated.report),
+        ));
         let (report, other) = (fit.report.clone(), negated.report.clone());
-        const WANT: &str = "Tz ranks the camera-centre reading first, and the row takes it or \
-                            keeps AsStored as not decisive";
+        const WANT: &str = "Tz ranks the camera-centre reading first, and the row settles on it";
         let row = Row::of(
             "f021-camera-centre".to_owned(),
             WANT,
-            [false, false],
+            [true, false],
             fit,
-            |judged| {
-                let report = judged(&report);
-                let q = report.question(QuestionId::Tz).ok_or("Tz wasn't asked")?;
-                let planted = Answer::Tz(TranslationConv::CameraCentre);
-                held(q.best == Some(planted), || {
-                    format!("Tz ranks {:?} first", q.best)
-                })?;
-                let entry = fit::verdict(&report, Some(&report), &rules(false));
-                let tz = entry.geometry.tz;
-                match says(&entry, QuestionId::Tz, Outcome::Settled) {
-                    Ok(()) => held(tz == TranslationConv::CameraCentre, || {
-                        format!("the row settles on {tz:?}")
-                    }),
-                    Err(_) => held(tz == TranslationConv::AsStored, || {
-                        format!("the row is open on {tz:?}")
-                    }),
-                }
-            },
+            |judged| takes_centre(&judged(&report)),
         );
         self.rows.push(row);
         const NOT: &str = "with every rig's t negated, the tz row doesn't settle";
@@ -1696,7 +1766,10 @@ const KB_FAILS: [bool; 2] = [false, false];
 /// residuals settle nothing, so with no rule of them settling it stands,
 /// and it reads conditions a rule that always settles doesn't touch.
 /// Each such truth has a control of its own among the matrix's
-/// (`Matrix::controls`): the settled answer its row redirects from.
+/// (`Matrix::controls`): its row's check on a fit it must fail, of the
+/// same clip under the calibration it was drawn under for
+/// `scale-1.006`, and of geometry 1 with nothing changed for
+/// `rotation-0.3` and `radial-only` ([`Matrix::plain`]).
 const REDIRECT_FAILS: [bool; 2] = [false, false];
 
 /// Whether the planted class of F019's truth fails condition 1 with no
@@ -1828,6 +1901,7 @@ fn fit_matrix() {
         checks: Vec::new(),
         controls: Vec::new(),
         files: 0,
+        plain: None,
     };
     gross::share(true);
     for name in &names {
