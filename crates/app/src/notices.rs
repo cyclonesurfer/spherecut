@@ -64,18 +64,22 @@ pub enum NoticeKind {
 
 /// Why the Lenses notice's lenses aren't stitched: a file whose report
 /// names no camera's lenses.
-pub const LENSES_NO_CAMERA: &str = "the file names no camera whose lenses Spherecut stitches";
+pub(crate) const LENSES_NO_CAMERA: &str =
+    "the file names no camera whose lenses Spherecut stitches";
 /// A project whose media is a picture of its own, not a camera's source.
-pub const LENSES_EQUIRECT: &str = "the project treats the file as one picture, not a camera's";
+pub(crate) const LENSES_EQUIRECT: &str =
+    "the project treats the file as one picture, not a camera's";
 /// A project whose camera source names other streams than these.
-pub const LENSES_OTHER_TRACKS: &str = "they aren't the streams the project's camera source names";
+pub(crate) const LENSES_OTHER_TRACKS: &str =
+    "they aren't the streams the project's camera source names";
 /// A camera's file with no calibration a stitch reads, or one refused.
-pub const LENSES_NO_CALIBRATION: &str =
+pub(crate) const LENSES_NO_CALIBRATION: &str =
     "without a calibration a stitch takes, they aren't stitched";
 /// A camera the built-in table doesn't stitch.
-pub const LENSES_UNSTITCHABLE: &str = "the table of cameras doesn't stitch this camera's files";
+pub(crate) const LENSES_UNSTITCHABLE: &str =
+    "the table of cameras doesn't stitch this camera's files";
 /// A rig the builder refused.
-pub const LENSES_RIG: &str = "the rig they would be stitched through can't be built";
+pub(crate) const LENSES_RIG: &str = "the rig they would be stitched through can't be built";
 
 /// The label of the button that takes the built-in table's geometry
 /// (M3 plan 11.4's "Use it?").
@@ -190,7 +194,7 @@ impl Notice {
 
     /// A camera's raw file shown as its `count` lenses side by side, flat,
     /// and `why`, in a few words: one of the `LENSES_` words below.
-    pub fn lenses(count: usize, why: &str) -> Notice {
+    pub(crate) fn lenses(count: usize, why: &str) -> Notice {
         Notice::new(
             NoticeKind::Lenses,
             Severity::Info,

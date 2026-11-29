@@ -765,7 +765,7 @@ impl AppState {
 
     /// A notice's button clicked (M3 plan 13.5): the edit the Edit menu
     /// or a pane makes, and nothing else.
-    pub fn notice_action(&mut self, action: NoticeAction) {
+    pub(crate) fn notice_action(&mut self, action: NoticeAction) {
         match action {
             NoticeAction::StitchIt => self.stitch_it(),
             NoticeAction::UseTableGeometry => self.use_table_geometry(),
@@ -776,7 +776,7 @@ impl AppState {
     /// open project's file, on a job, for an equirect media whose file
     /// the probe has answered for; one at a time. Its answer is taken on
     /// a later pass of the project's jobs.
-    pub fn stitch_it(&mut self) {
+    pub(crate) fn stitch_it(&mut self) {
         if self.reframe.stitching.is_some() {
             return;
         }
@@ -848,7 +848,7 @@ impl AppState {
     /// The built-in table's geometry taken (M3 plan 11.4): one step under
     /// `crate::source::table_geometry_edit`'s label; nothing when the
     /// table no longer supersedes the stored geometry.
-    pub fn use_table_geometry(&mut self) {
+    pub(crate) fn use_table_geometry(&mut self) {
         let Some(doc) = &self.reframe.doc else {
             return;
         };

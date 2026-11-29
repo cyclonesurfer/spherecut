@@ -153,7 +153,7 @@ fn set_source(media: MediaId, source: Source) -> Vec<Edit> {
 /// camera (11.4): `None` unless `media::project::superseded_by_table`
 /// finds the stored geometry superseded; else the step's label,
 /// [`GEOMETRY_MEASURED`] for a settled entry and [`GEOMETRY_OTHER`] for a
-/// provisional one ([`table_geometry_label`]), and one `set_source` of
+/// provisional one (`table_geometry_label`), and one `set_source` of
 /// media `media`'s `source` with `media::project::table_geometry`'s
 /// geometry in place of its own and every other field kept.
 pub fn table_geometry_edit(
@@ -175,7 +175,7 @@ pub fn table_geometry_edit(
 /// says: [`GEOMETRY_MEASURED`] for a settled entry and [`GEOMETRY_OTHER`]
 /// for any other, a provisional one being a different guess (M3 plan
 /// 11.4's label; amendment 9).
-pub fn table_geometry_label(s: &Superseded) -> &'static str {
+pub(crate) fn table_geometry_label(s: &Superseded) -> &'static str {
     match s.status {
         Status::Settled => GEOMETRY_MEASURED,
         Status::Provisional | Status::Fitted | Status::User => GEOMETRY_OTHER,
