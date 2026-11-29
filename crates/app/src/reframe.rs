@@ -9,6 +9,7 @@
 //! (a2-plan section 6): an agent's edits and the window's share one undo
 //! history, and neither writes over the other.
 
+use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -22,19 +23,24 @@ use spherecut_core::project::folder::{
     By, FolderError, Holder, Identity, Kept, ProjectFolder, ProjectLock,
 };
 use spherecut_core::project::{
-    Edit, InitialView, KeyId, Media, Orientation, Output, Project, Source, ViewAnim,
+    Edit, InitialView, KeyId, Media, MediaId, Orientation, Output, Project, Source, ViewAnim,
 };
 use spherecut_media::backend::SeekMode;
 use spherecut_media::doctor::Severity;
+use spherecut_media::project::superseded_by_table;
 use spherecut_media::spherical::Projection;
 use spherecut_playback::{PlaySpan, PlayState};
 use spherecut_render::Framing;
 use spherecut_sphere::perspective::MIN_HFOV_DEG;
+use spherecut_sphere::rig::Status;
 
 use crate::app::AppState;
 use crate::doc::{Doc, MAX_FOV_DEG, ViewValues};
 use crate::jobs::{Job, Poll, Threads};
-use crate::notices::{Notice, NoticeKind};
+use crate::notices::{
+    LENSES_EQUIRECT, LENSES_OTHER_TRACKS, LENSES_UNSTITCHABLE, Notice, NoticeAction, NoticeKind,
+};
+use crate::source::{CameraSource, STITCH_IT, TREAT_AS_EQUIRECT};
 
 /// How long a change of the view that isn't a drag (a scroll, a key, a
 /// projection switch) rests before it becomes key edits.
@@ -147,6 +153,20 @@ enum Making {
     Ready(Media),
 }
 
+/// "Stitch it"'s job (M3 plan 13.5): `crate::source::camera_of` of the
+/// open project's file, and what the click saw, so that its answer is
+/// taken only for the project and the media it was asked for, as they
+/// were.
+#[derive(Debug)]
+struct Stitching {
+    job: Job<CameraSource>,
+    /// The project's [`Reframe`] generation at the click.
+    generation: u64,
+    media: MediaId,
+    /// The media's source at the click.
+    source: Source,
+}
+
 /// The open project, and what the viewer and the file work make of it.
 #[derive(Debug, Default)]
 pub struct Reframe {
@@ -170,8 +190,19 @@ pub struct Reframe {
     /// The span the player was given since its last open.
     span: Option<PlaySpan>,
     making: Option<Making>,
+    /// "Stitch it"'s job, one at a time.
+    stitching: Option<Stitching>,
     loading: Option<(PathBuf, Job<Loaded>)>,
     saving: Option<Saving>,
+    /// The project and its revision the source's notices were last set
+    /// for ([`AppState::source_notices`]): `None` while there is no
+    /// project, and after a file is forgotten.
+    noticed: Option<(u64, u64)>,
+    /// The kinds of the source's notices the user dismissed for the open
+    /// file, kept while their notice is down so that one coming back
+    /// comes back dismissed: cleared when the file is forgotten
+    /// ([`Reframe::forget_dismissed`]).
+    dismissed_for_file: HashSet<NoticeKind>,
     pub save_as: Option<SaveAs>,
     /// A step waiting on "Save changes?".
     pub confirm: Option<Pending>,
@@ -269,6 +300,9 @@ impl Reframe {
         if let Some(Making::Fingerprint(job)) = self.making.take() {
             self.threads.keep(job);
         }
+        if let Some(s) = self.stitching.take() {
+            self.threads.keep(s.job);
+        }
         if let Some((_, job)) = self.loading.take() {
             self.threads.keep(job);
         }
@@ -277,6 +311,14 @@ impl Reframe {
     /// The player was opened afresh, which drops its span.
     pub(crate) fn span_reset(&mut self) {
         self.span = None;
+    }
+
+    /// The open file forgotten, with its notices: the source's notices
+    /// the user dismissed for it are shown again for the next file, and
+    /// the source's notices are set again on the next pass.
+    pub(crate) fn forget_dismissed(&mut self) {
+        self.dismissed_for_file.clear();
+        self.noticed = None;
     }
 }
 
@@ -600,9 +642,236 @@ impl AppState {
     pub(crate) fn reframe_tick(&mut self) {
         self.poll_making();
         self.poll_loading();
+        self.poll_stitching();
         self.rig_tick();
+        // The source's notices, set again when there is another project
+        // or its revision has changed (an edit, an undo, a redo).
+        let key = self
+            .reframe
+            .doc
+            .as_ref()
+            .map(|d| (self.reframe.generation, d.project.revision()));
+        if key != self.reframe.noticed {
+            self.reframe.noticed = key;
+            self.source_notices();
+        }
         self.poll_saving();
         self.sync_span();
+    }
+
+    /// The notices of the open project's source (M3 plan 13.5 and 11.4;
+    /// amendment 9), set from its media and the probe's report of its
+    /// file, each raised while it holds and taken down when it no longer
+    /// does: "Stitch it" for an equirect media of a camera's file the
+    /// table stitches; the table's geometry offered when it supersedes
+    /// the stored one, else a note of a provisional geometry; the table's
+    /// refusal of a camera's pair (5.3); and the Lenses notice, with why,
+    /// while the lenses are what the project shows of its file. A notice
+    /// the user dismissed stays dismissed while its file is open, through
+    /// its lapsing and holding again. Each changes nothing: only an edit
+    /// changes a project's source. Run when there is another project or
+    /// its revision has changed, and when the probe answers; nothing with
+    /// no project.
+    pub(crate) fn source_notices(&mut self) {
+        let Some(media) = self.reframe.doc.as_ref().and_then(Doc::media) else {
+            return;
+        };
+        let report = self
+            .probed
+            .as_ref()
+            .filter(|(p, _)| *p == media.path)
+            .map(|(_, r)| r.clone());
+        let lenses = report
+            .as_deref()
+            .map(crate::panes::lenses)
+            .unwrap_or_default();
+        let refusal = report
+            .as_ref()
+            .and_then(|r| r.camera_file.table_refusal.clone());
+        let mut up = Vec::new();
+        let why = match &media.source {
+            Source::DualFisheye(d) => {
+                match superseded_by_table(d) {
+                    Some(s) => up.push(Notice::superseded(&s)),
+                    None if d.geometry.status == Status::Provisional => {
+                        up.push(Notice::geometry_provisional(&d.geometry.evidence));
+                    }
+                    None => {}
+                }
+                if let Some(words) = &refusal {
+                    up.push(Notice::unstitchable(words));
+                    Some(LENSES_UNSTITCHABLE)
+                } else if !d
+                    .tracks
+                    .iter()
+                    .map(|t| *t as usize)
+                    .eq(lenses.iter().copied())
+                {
+                    Some(LENSES_OTHER_TRACKS)
+                } else {
+                    None
+                }
+            }
+            source => {
+                let stitches = report.as_ref().is_some_and(|r| {
+                    let c = &r.camera_file;
+                    c.lenses.is_some() && c.geometry.is_some() && c.table_refusal.is_none()
+                });
+                if *source == (Source::Equirect {}) && stitches {
+                    up.push(Notice::stitch_it());
+                }
+                Some(LENSES_EQUIRECT)
+            }
+        };
+        let mut kinds = vec![
+            NoticeKind::StitchIt,
+            NoticeKind::GeometrySuperseded,
+            NoticeKind::GeometryProvisional,
+            NoticeKind::Unstitchable,
+        ];
+        // The Lenses notice is the source's only for these reasons: a
+        // rig's refusal raises it too (`rig_tick`), and keeps it.
+        let ours = |l: &Notice| {
+            [LENSES_EQUIRECT, LENSES_OTHER_TRACKS, LENSES_UNSTITCHABLE].contains(&l.impact.as_str())
+        };
+        match why {
+            Some(why) if lenses.len() >= 2 => {
+                up.push(Notice::lenses(lenses.len(), why));
+                kinds.push(NoticeKind::Lenses);
+            }
+            _ if self.notices.get(&NoticeKind::Lenses).is_some_and(ours) => {
+                kinds.push(NoticeKind::Lenses);
+            }
+            _ => {}
+        }
+        for kind in kinds {
+            match up.iter().position(|u| u.kind == kind) {
+                Some(i) => {
+                    let mut notice = up.swap_remove(i);
+                    notice.dismissed |= self.reframe.dismissed_for_file.contains(&kind);
+                    self.notices.push(notice);
+                }
+                None => {
+                    if let Some(old) = self.notices.get(&kind) {
+                        if old.dismissed {
+                            self.reframe.dismissed_for_file.insert(kind.clone());
+                        }
+                        self.notices.retain(|k| *k != kind);
+                    }
+                }
+            }
+        }
+    }
+
+    /// A notice's button clicked (M3 plan 13.5): the edit the Edit menu
+    /// or a pane makes, and nothing else.
+    pub fn notice_action(&mut self, action: NoticeAction) {
+        match action {
+            NoticeAction::StitchIt => self.stitch_it(),
+            NoticeAction::UseTableGeometry => self.use_table_geometry(),
+        }
+    }
+
+    /// "Stitch it" (M3 plan 13.5): the camera's source read again of the
+    /// open project's file, on a job, for an equirect media whose file
+    /// the probe has answered for; one at a time. Its answer is taken on
+    /// a later pass of the project's jobs.
+    pub fn stitch_it(&mut self) {
+        if self.reframe.stitching.is_some() {
+            return;
+        }
+        let Some(media) = self.reframe.doc.as_ref().and_then(Doc::media) else {
+            return;
+        };
+        if media.source != (Source::Equirect {}) {
+            return;
+        }
+        let Some((path, report)) = self.probed.as_ref().filter(|(p, _)| *p == media.path) else {
+            return;
+        };
+        let (path, report) = (path.clone(), report.clone());
+        let job = Job::spawn("stitch it", move || {
+            crate::source::camera_of(&path, &report)
+        });
+        self.reframe.stitching = Some(Stitching {
+            job,
+            generation: self.reframe.generation,
+            media: media.id,
+            source: media.source.clone(),
+        });
+    }
+
+    /// "Stitch it"'s answer, taken only while the project and its media
+    /// are the ones the click saw: the camera's source recorded as one
+    /// step under [`STITCH_IT`], a refusal of `validate`'s being the
+    /// edit's own warning; or, for a camera's file that isn't stitched,
+    /// its notice, which says why, and nothing changed, the offer still
+    /// up.
+    fn poll_stitching(&mut self) {
+        let Some(s) = self.reframe.stitching.take() else {
+            return;
+        };
+        let camera = match s.job.poll() {
+            Poll::Pending => {
+                self.reframe.stitching = Some(s);
+                return;
+            }
+            Poll::Done(camera) => camera,
+            Poll::Lost => {
+                tracing::error!("Stitch it ended without an answer");
+                return;
+            }
+        };
+        let still = s.generation == self.reframe.generation
+            && self
+                .reframe
+                .doc
+                .as_ref()
+                .and_then(Doc::media)
+                .is_some_and(|m| m.id == s.media && m.source == s.source);
+        if !still {
+            return;
+        }
+        match camera {
+            CameraSource::Stitched(d) => {
+                self.edit(STITCH_IT, &crate::source::stitch_it(s.media, *d));
+            }
+            CameraSource::NoCalibration => self.notices.push(Notice::no_calibration(None)),
+            CameraSource::Refused(words) => {
+                self.notices.push(Notice::no_calibration(Some(&words)));
+            }
+            CameraSource::Unstitchable(words) => self.notices.push(Notice::unstitchable(&words)),
+            CameraSource::NotACamera => {}
+        }
+    }
+
+    /// The built-in table's geometry taken (M3 plan 11.4): one step under
+    /// `crate::source::table_geometry_edit`'s label; nothing when the
+    /// table no longer supersedes the stored geometry.
+    pub fn use_table_geometry(&mut self) {
+        let Some(doc) = &self.reframe.doc else {
+            return;
+        };
+        let (Some(media), Some(d)) = (doc.media(), doc.camera()) else {
+            return;
+        };
+        if let Some((label, edits)) = crate::source::table_geometry_edit(media.id, d) {
+            self.edit(label, &edits);
+        }
+    }
+
+    /// Edit ▸ Treat as equirect (M3 plan 18.2): the open project's media
+    /// made one picture, one step under [`TREAT_AS_EQUIRECT`], for a media
+    /// whose source isn't already; "Stitch it" is then the way back.
+    pub fn treat_as_equirect(&mut self) {
+        let Some(media) = self.reframe.doc.as_ref().and_then(Doc::media) else {
+            return;
+        };
+        if media.source == (Source::Equirect {}) {
+            return;
+        }
+        let edits = crate::source::treat_as_equirect(media.id);
+        self.edit(TREAT_AS_EQUIRECT, &edits);
     }
 
     /// The project's rig built or built again from its camera source, at
@@ -1112,8 +1381,10 @@ impl AppState {
         self.reframe.applied = None;
         self.reframe.seen = None;
         self.reframe.follow = None;
-        // A number or a curve being changed is let go, unkept.
+        // A number or a curve being changed is let go, unkept: the
+        // Inspector's and the Stitch pane's.
         self.reframe.inspector.editing = None;
+        self.reframe.stitch.editing = None;
         self.reframe.curves.cancel();
         if let Some(doc) = &mut self.reframe.doc {
             doc.end_preview();

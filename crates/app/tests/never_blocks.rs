@@ -18,9 +18,11 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use egui::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use spherecut_app::SpherecutApp;
+use spherecut_app::source::{STITCH_IT, TREAT_AS_EQUIRECT};
 use spherecut_core::blocking::{OnBlock, mark_ui_thread_with, unmark_ui_thread};
 use spherecut_media::Source;
 use spherecut_media::backend::FfmpegBackend;
@@ -99,8 +101,11 @@ fn the_app_never_waits_on_a_backend_that_never_answers() {
 /// `insv_small()` opened in a window on FFmpeg's backend, its trailer
 /// read and its project made on jobs, stepped until it shows stitched,
 /// each step within the bound, the thread marked so that a read through
-/// `may_block` panics. Control: `camera_source` on the marked thread,
-/// given the file's report, panics rather than return.
+/// `may_block` panics; then Edit ▸ Treat as equirect and the offer's
+/// "Stitch it", whose read of the trailer is a job too, stepped until it
+/// shows stitched again under the same bound. Control: `camera_source`
+/// on the marked thread, given the file's report, panics rather than
+/// return.
 #[test]
 fn a_camera_file_opens_with_no_read_on_the_ui_thread() {
     let small = common::insv_small();
@@ -130,6 +135,43 @@ fn a_camera_file_opens_with_no_read_on_the_ui_thread() {
         doc.camera(),
         Some(&source),
         "the project's source is camera_source's"
+    );
+
+    // Edit ▸ Treat as equirect, then the offer's button: "Stitch it"
+    // reads the trailer again, on its job.
+    let mut slowest = Duration::ZERO;
+    let mut timed_step = |h: &mut Harness<'_, SpherecutApp>, what: &str| {
+        let start = Instant::now();
+        h.step();
+        let took = start.elapsed();
+        slowest = slowest.max(took);
+        assert!(took < STEP, "{what}: a step took {took:?}");
+    };
+    h.get_by_label("Edit").click();
+    timed_step(&mut h, "Edit ▸");
+    timed_step(&mut h, "Edit ▸");
+    h.get_by_label(TREAT_AS_EQUIRECT).click();
+    let began = Instant::now();
+    while h.query_by_role_and_label(Role::Button, STITCH_IT).is_none() {
+        timed_step(&mut h, "Treat as equirect");
+        assert!(
+            began.elapsed() < Duration::from_secs(20),
+            "no offer to stitch it within 20 s"
+        );
+        common::pace(FRAME);
+    }
+    assert!(!h.state().state.stitched());
+    h.get_by_role_and_label(Role::Button, STITCH_IT).click();
+    let (again, slowest_again) = until_stitched_within(&mut h);
+    eprintln!(
+        "treated as equirect and stitched again at step {again}; the slowest step of the two \
+         took {:?}",
+        slowest.max(slowest_again)
+    );
+    assert_eq!(
+        h.state().state.reframe.doc.as_ref().unwrap().camera(),
+        Some(&source),
+        "Stitch it's source is camera_source's"
     );
 
     // eframe drops the app on the UI thread, still marked.

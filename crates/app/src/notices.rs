@@ -77,6 +77,10 @@ pub const LENSES_UNSTITCHABLE: &str = "the table of cameras doesn't stitch this 
 /// A rig the builder refused.
 pub const LENSES_RIG: &str = "the rig they would be stitched through can't be built";
 
+/// The label of the button that takes the built-in table's geometry
+/// (M3 plan 11.4's "Use it?").
+pub const USE_IT: &str = "Use it";
+
 /// What a notice's button asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoticeAction {
@@ -196,10 +200,15 @@ impl Notice {
     }
 
     /// 13.5's "geometry provisional", once a media, with the geometry's
-    /// `evidence` as the source holds it.
-    #[expect(unused_variables, reason = "M3.10 unit (a) writes the body")]
+    /// `evidence` as the source holds it: a note, since the pair stitches
+    /// through it all the same.
     pub fn geometry_provisional(evidence: &str) -> Notice {
-        todo!("M3.10 unit (a)")
+        Notice::new(
+            NoticeKind::GeometryProvisional,
+            Severity::Info,
+            "The lens geometry is provisional",
+        )
+        .impact(evidence)
     }
 
     /// 11.4's notice: the built-in table has since replaced the stored
@@ -207,15 +216,43 @@ impl Notice {
     /// ([`NoticeAction::UseTableGeometry`]). A settled entry has since
     /// been measured; a provisional one is a different guess, never a
     /// newer or a measured one (M3 plan amendment 9).
-    #[expect(unused_variables, reason = "M3.10 unit (a) writes the body")]
+    ///
+    /// A settled entry's is 11.4's sentence, with the table's evidence in
+    /// its brackets; a provisional one's says the table holds a different
+    /// guess, with its evidence, in words that call it neither measured
+    /// nor newer, since the table keeps no order of its guesses.
     pub fn superseded(s: &spherecut_media::project::Superseded) -> Notice {
-        todo!("M3.10 unit (a)")
+        use spherecut_sphere::rig::Status;
+        let what = match s.status {
+            Status::Settled => format!(
+                "This clip's lens geometry was a guess when it was added; it has since been \
+                 measured ({}). Use it?",
+                s.evidence
+            ),
+            Status::Provisional | Status::Fitted | Status::User => format!(
+                "This clip's lens geometry was a guess when it was added; the built-in table of \
+                 cameras holds a different guess ({}). Use it?",
+                s.evidence
+            ),
+        };
+        Notice::new(NoticeKind::GeometrySuperseded, Severity::Info, what)
+            .action(NoticeAction::UseTableGeometry)
     }
 
     /// "Stitch it", with its button ([`NoticeAction::StitchIt`]), for a
-    /// camera's media made before M3 as equirect (M3 plan 13.5).
+    /// camera's media made before M3 as equirect (M3 plan 13.5), or one
+    /// the user treated as equirect.
     pub fn stitch_it() -> Notice {
-        todo!("M3.10 unit (a)")
+        Notice::new(
+            NoticeKind::StitchIt,
+            Severity::Info,
+            "The camera's lenses can be stitched",
+        )
+        .impact(
+            "the project treats its file as one picture; Stitch it gives the media the camera's \
+             source, one undo step",
+        )
+        .action(NoticeAction::StitchIt)
     }
 
     /// A rig the builder (`Rig::build`) or the packer (`render::rig::pack`,
@@ -322,11 +359,14 @@ impl Notices {
     }
 
     /// Draw the banners up. A copy puts the notice's text on the
-    /// clipboard (eframe's `clipboard` feature). It gives back what the
-    /// button of a notice's action asks for, once clicked: always `None`,
-    /// since no such button is drawn.
+    /// clipboard (eframe's `clipboard` feature). A notice with an action
+    /// has one more button, beside Dismiss and Copy, labelled
+    /// [`crate::source::STITCH_IT`] or [`USE_IT`]; what the one clicked
+    /// asks for is given back, for the caller to act on once the banners
+    /// are drawn. A notice without one draws as it always has.
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<NoticeAction> {
         let mut dismiss = Vec::new();
+        let mut asked = None;
         for n in self.shown() {
             let (fill, label) = match n.severity {
                 Severity::Error => (ui.visuals().error_fg_color, "Error"),
@@ -357,6 +397,15 @@ impl Notices {
                             {
                                 ui.ctx().copy_text(n.copy_text());
                             }
+                            if let Some(a) = n.action {
+                                let label = match a {
+                                    NoticeAction::StitchIt => crate::source::STITCH_IT,
+                                    NoticeAction::UseTableGeometry => USE_IT,
+                                };
+                                if ui.small_button(label).clicked() {
+                                    asked = Some(a);
+                                }
+                            }
                         });
                     });
                     if !n.fix.is_empty() {
@@ -369,7 +418,7 @@ impl Notices {
         for k in dismiss {
             self.dismiss(&k);
         }
-        None
+        asked
     }
 }
 
@@ -416,10 +465,113 @@ mod tests {
         );
     }
 
+    /// Whether `text` says nothing of a measurement or of a newer guess,
+    /// and carries `evidence`: amendment 9's words for a provisional
+    /// entry.
+    fn a_different_guess(text: &str, evidence: &str) -> Result<(), String> {
+        let lower = text.to_lowercase();
+        if let Some(w) = ["measured", "newer"]
+            .into_iter()
+            .find(|w| lower.contains(w))
+        {
+            return Err(format!("{text:?} says {w:?}"));
+        }
+        if !text.contains(evidence) {
+            return Err(format!("{text:?} doesn't carry {evidence:?}"));
+        }
+        Ok(())
+    }
+
+    /// 11.4's notice says "measured" only of a settled entry (amendment
+    /// 9): of a provisional one it says the table holds a different
+    /// guess, with the table's evidence, and neither "measured" nor
+    /// "newer"; both are of their own kind, with the button that takes
+    /// the table's geometry. Each other constructor of the camera's
+    /// notices gives its own kind, and only "Stitch it" carries a
+    /// button. Control: the settled notice's text given to the
+    /// provisional check.
     #[test]
-    #[ignore = "M3.10 unit (a)"]
     fn a_superseded_notice_never_calls_a_guess_measured() {
-        todo!()
+        use spherecut_media::project::Superseded;
+        use spherecut_sphere::rig::Status;
+        use spherecut_testkit::control::must_fail;
+
+        let settled = Superseded {
+            status: Status::Settled,
+            evidence: "taken on calibrated takes of the test's own".into(),
+        };
+        let provisional = Superseded {
+            status: Status::Provisional,
+            evidence: "a guess of the test's own".into(),
+        };
+        let s = Notice::superseded(&settled);
+        assert_eq!(
+            s.what,
+            "This clip's lens geometry was a guess when it was added; it has since been measured \
+             (taken on calibrated takes of the test's own). Use it?"
+        );
+        let p = Notice::superseded(&provisional);
+        a_different_guess(&p.copy_text(), &provisional.evidence).unwrap();
+        for n in [&s, &p] {
+            assert_eq!(
+                (&n.kind, n.action),
+                (
+                    &NoticeKind::GeometrySuperseded,
+                    Some(NoticeAction::UseTableGeometry)
+                ),
+                "{n:?}"
+            );
+        }
+
+        let provisional_geometry = Notice::geometry_provisional("the stored evidence");
+        assert_eq!(provisional_geometry.severity, Severity::Info);
+        assert!(
+            provisional_geometry
+                .copy_text()
+                .contains("the stored evidence"),
+            "{provisional_geometry:?}"
+        );
+        let others = [
+            Notice::stitch_it(),
+            provisional_geometry,
+            Notice::no_calibration(None),
+            Notice::no_calibration(Some("a field of the test's own")),
+            Notice::unstitchable("the table's words"),
+            Notice::rig("a refusal of the test's own"),
+            Notice::lenses(2, LENSES_RIG),
+        ];
+        let kinds: Vec<NoticeKind> = others.iter().map(|n| n.kind.clone()).collect();
+        assert_eq!(
+            kinds,
+            [
+                NoticeKind::StitchIt,
+                NoticeKind::GeometryProvisional,
+                NoticeKind::NoCalibration,
+                NoticeKind::NoCalibration,
+                NoticeKind::Unstitchable,
+                NoticeKind::Rig,
+                NoticeKind::Lenses,
+            ]
+        );
+        let actions: Vec<Option<NoticeAction>> = others.iter().map(|n| n.action).collect();
+        assert_eq!(
+            actions,
+            [
+                Some(NoticeAction::StitchIt),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None
+            ]
+        );
+
+        // Control.
+        must_fail(
+            "the settled notice's words are a different guess's",
+            a_different_guess(&s.copy_text(), &settled.evidence),
+        );
     }
 
     #[test]

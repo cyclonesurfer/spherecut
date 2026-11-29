@@ -31,6 +31,7 @@ use crate::panes::{FilesPane, InfoPane};
 use crate::reframe::{Look, NOT_KEYED, Reframe};
 use crate::settings::{self, Settings};
 use crate::smoke::SmokeDriver;
+use crate::source::TREAT_AS_EQUIRECT;
 use crate::transport::{self, Scrub};
 use crate::view::{Preset, ViewState, ZOOM_PER_POINT, ZOOM_STEP};
 use crate::viewer::{self, DrawKey, RawDraw, RawKey, ViewerCallback, ViewerSource};
@@ -485,11 +486,16 @@ impl SpherecutApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         egui::Panel::top("menu").show(ui, |ui| self.state.menu_ui(ui));
+        let mut asked = None;
         if !self.state.notices.shown().is_empty() {
             egui::Panel::top("notices").show(ui, |ui| {
-                // No notice draws a button yet: there is nothing to act on.
-                let _ = self.state.notices.ui(ui);
+                asked = self.state.notices.ui(ui);
             });
+        }
+        // A notice's button, acted on once the banners are drawn: the
+        // edit the Edit menu or a pane would make.
+        if let Some(a) = asked {
+            self.state.notice_action(a);
         }
         self.state.keys(ui);
         // A text field's focus holds the keys, not a scrub's settle.
@@ -620,7 +626,8 @@ impl AppState {
     /// machine's notices stay, dismissed or not: the doctor's, the
     /// adapter's, a failed GPU, a missing audio device, a slot the GPU
     /// dropped; and the project's. Every notice of a camera's file goes
-    /// with it.
+    /// with it, and the source's notices the user dismissed for it
+    /// (`Reframe::forget_dismissed`) are shown again for the next.
     pub(crate) fn forget_file(&mut self) {
         // The last file's events, sent since this frame's tick, go with
         // its notices rather than onto the next file's. Once the player
@@ -648,6 +655,7 @@ impl AppState {
         self.streams.clear();
         self.probed = None;
         self.paired = None;
+        self.reframe.forget_dismissed();
     }
 
     /// The player's events into notices, the doctor's result into
@@ -695,6 +703,7 @@ impl AppState {
             if lenses.len() >= 2 && !paired {
                 self.open_lenses(path, lenses, &report);
             }
+            self.source_notices();
         }
     }
 
@@ -1146,6 +1155,21 @@ impl AppState {
                 run(self);
                 ui.close();
             }
+        }
+        // A camera's pair back to one picture, its lenses shown side by
+        // side (M3 plan 18.2), for any media whose source isn't one.
+        let camera = self
+            .reframe
+            .doc
+            .as_ref()
+            .and_then(Doc::media)
+            .is_some_and(|m| m.source != Source::Equirect {});
+        if ui
+            .add_enabled(camera, egui::Button::new(TREAT_AS_EQUIRECT))
+            .clicked()
+        {
+            self.treat_as_equirect();
+            ui.close();
         }
     }
 
