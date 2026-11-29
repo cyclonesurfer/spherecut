@@ -364,9 +364,11 @@ LRV's first frame is at its own movie's start, as its master's is. So the contai
 offset between the lenses, and P-TRK's R1 is not taken (`media::mp4::track_timing` and the
 Tier 2c test `samples_x5_tracks_equal`, M3.0, 2026-11-01). Whether the pictures agree is
 P-TRK's pixel half (`samples_lens_offset_is_zero`, M3.6). It ran on clips 9 and 10 on
-2026-11-28 and found no offset, without meeting its own rule, which asks that an offset of
-zero win by 5 σ: on clip 9 zero is lowest in every window, by 1.9 to 2.8 σ, clip 10 tells
-nothing apart, and the part of a frame it regresses is zero within its error on both
+2026-11-28 and again on 2026-11-29, and found no offset. Its rule, as M3.6's fix round settled
+it, fails where an offset other than zero beats zero by 5 σ, or where fewer than two windows
+qualify; on both clips nothing is decided at 5 σ, so it passes and the pixel half stays open:
+on clip 9 zero is lowest in every window, by 1.9 to 2.8 σ, clip 10 tells nothing apart, and the
+part of a frame it regresses is zero within its error on both
 (`docs/research/m3/fit-clip9.md`). Whether an LRV began with its
 master is M3.14's `lrv_matches_master`. The X5 can carry **two AAC streams** when an external mic is
 connected, and nothing in the container says which is which. [reported] `OR insta360-x5.md
@@ -820,8 +822,9 @@ px. Track 1's lies 18 to 21 px across the line from C to D, a direction no readi
 in. So the circle's centre is the barrel's, not the optical axis's, to within some 20 px on
 this camera, which is most of the 23 px by which D differs. It rules D out for track 0 and
 leans against it for track 1; it can't confirm a principal point to U15's 0.36 px, though one
-track's standard error reaches 0.28 px, since the two clips' centres differ by about 1 px and
-the circle sits 10 px or more from every stored centre.
+track's standard error reaches 0.28 px, since the two clips' centres differ by up to 3.2 px
+(in track 1's y; under 1 px otherwise) and the circle sits 10 px or more from every stored
+centre.
 
 The **X4's 8000×6000 per-lens area** breaks every square-canvas assumption. telemetry-parser
 scales `cx` by `1920/8000` and `cy` by `1920/6000` (i.e. non-uniformly) [code]. That only works
@@ -847,8 +850,9 @@ if the square video is a crop of a 4:3 sensor area. This is unverified (Q3).
   the seam alone and from none of the compositions above: its search covers 4608
   candidates (the 1152 compositions of three axes, their order, their signs and a
   quarter-turn roll offset, with the second lens turned about X or Y, under either
-  binding), and the table's row is the simplest one both clips' best classes hold on
-  the first run (§9, Q6); the fit started from the row keeps it. It is provisional, since
+  binding), and the table's row is the simplest one both clips' best reversed classes
+  hold on the first run (the best classes of the binding Q2b keeps; clip 8's best class is
+  a direct one; §9, Q6); the fit started from the row keeps it. It is provisional, since
   neither clip measures a tilt.
 - `tx ty tz` are in metres and real. telemetry-parser says zeroing them throws away a
   13-pixel parallax correction at infinity on an X5, and that the best stitching distance
@@ -1097,11 +1101,11 @@ The clip numbers refer to `docs/SAMPLES.md`.
 | # | Question | Clips that answer it |
 |---|---|---|
 | Q1 | Which Insta360 camera(s) the user owns, firmware versions, and whether those match the table in §2.2 | NOTES.txt |
-| Q2 | **Track ↔ lens binding** on one-file cameras (field 131 = 4, 80 = 1 → track 0 = screen-side lens?). The X5's LRV half order is answered by the bytes (left = track 1, Pat's X5 samples). *Suggestion: add "cover the screen-side lens with a hand for 2 s at the start" to clip 8.* M3.6 (2026-11-28): the seam on clips 8 and 10 doesn't tell which calibration block reads which track (0.15 px against 0.46 px at a σ of 32 px on clip 8), so block b on track 1 − b is kept; take 15 answers it | 8, 1; take 15 |
+| Q2 | **Track ↔ lens binding** on one-file cameras (field 131 = 4, 80 = 1 → track 0 = screen-side lens?). The X5's LRV half order is answered by the bytes (left = track 1, Pat's X5 samples). *Suggestion: add "cover the screen-side lens with a hand for 2 s at the start" to clip 8.* M3.6 (2026-11-28): the seam on clips 8 and 10 doesn't tell which calibration block reads which track (0.15 px against 0.46 px at a σ of 0.32 px on clip 8), so block b on track 1 − b is kept; take 15 answers it | 8, 1; take 15 |
 | Q3 | **X4**: canvas 16000×6000 against the square tracks, field 27 values, V6 presence, `is_raw_gyro`, field 65, index alignment, hvcC, bit depth in each codec | 1, 3, 4, 5 |
 | Q4 | Canvas → video focal scaling: reading A/B (`dst`) or C (`src`), 1.2% on the X5, and any per-unit radial scale; and whether the centre is read as D, field 27's offset taken literally (§4.4, about 23 px at 3840²). M3.6 (2026-11-28): D is left out by the image circle's corner arcs on both lenses of clip 8 and on clip 10's track 0, whose standard errors tell the readings apart (clip 10's track 1's can't; §4.4). A against C stays open: clip 8's sectors don't rank the two. Fitted from the placeholder, each map fails the check on the sectors' depths in its own way (A and B put nothing past 0.76 m, C puts a sector behind infinity); fitted from the row none fails it, and A and B put the farthest sector at 2.5 m where C puts it at 1.15 m, against a stated 3 to 5 m (`docs/research/m3/fit-clip8.md`). Clip 10's depths are physical under all three. The table keeps C | 8 (with straight lines across the seams), take 14, 12 (Studio export) |
-| Q5 | Meaning and order of the V6 coefficients (the readings of §4.3: k1..k5 p1..p4 s1..s4, orbis's, or video-types' `RadtanPro`, which is Studio-derived [RE] and not used). M3.6 (2026-11-28): not measurable at the seam on clips 8 and 10. Of Spherecut's own 21 readings, d6 and d5 as a tangential pair with d9 first and the prism terms interleaved fits best on both (0.07 px on clip 8, 0.27 to 0.34 px on clip 10, against 0.46 and 1.90 px read radial only), never by the rule's margin, so d5 to d12 stay unread (`docs/research/m3/fit-clip8.md`) | take 14; 8, 12 |
-| Q6 | Euler composition and sign conventions for `yaw pitch roll`, and the reading of `tx ty tz`. M3.6 (2026-11-28), provisional: clip 8 tells no composition apart (its depth is free in each sector and takes up any rotation), and clip 10 measures the relative roll alone, to 0.010°. The table's row is the simplest composition both clips' best classes hold: yaw about Z, pitch about Y, roll about X negated, in that order, with a −90° roll offset and block 1 turned 180° about Y, under which the lenses' relative rotation is (−0.30°, −179.90°, −1.00°). Neither clip's classes are stable: fitted again from the row, clip 8 measures its own relative roll to 0.19° and has eight classes, and clip 10 on ten other frames at rest ranks a direct class first. The fit started from the row keeps the row, which the Tier 2c gate `rig_fit_clip8_10_provisional` holds; it would keep the placeholder too on the gate's frames, so the row rests on the first run. The two tilts are unmeasured, and the translation is read as stored (lens 1's centre in lens 0's frame), the camera-centre reading ranking first on both clips without the margin (`docs/research/m3/fit-clip8.md`, `fit-clip10.md`) | take 14; 8, 10, 12 |
+| Q5 | Meaning and order of the V6 coefficients (the readings of §4.3: k1..k5 p1..p4 s1..s4, orbis's, or video-types' `RadtanPro`, which is Studio-derived [RE] and not used). M3.6 (2026-11-28, rerun 2026-11-29): open on clips 8 and 10. Of Spherecut's own 21 readings, d6 and d5 as a tangential pair with d9 first and the prism terms interleaved fits best on both (without the extension on clip 8, with it on clip 10's first run; 0.07 px on clip 8, 0.27 to 0.34 px on clip 10, against 0.46 and 1.90 px read radial only), never by the rule's margin. The readings' predicted fields lie 1.4 to 30.9 px from the best's, so d5 to d12 aren't unmeasurable at the seam, only not told apart by these clips' residuals: Q5 is "best of 21, not decisive", and the table keeps the radial-only reading the classes were judged under (`docs/research/m3/fit-clip8.md`) | take 14; 8, 12 |
+| Q6 | Euler composition and sign conventions for `yaw pitch roll`, and the reading of `tx ty tz`. M3.6 (2026-11-28), provisional: clip 8 tells no composition apart (its depth is free in each sector and takes up any rotation), and clip 10 measures the relative roll alone, to 0.010° (stage F's σ on its first run). The table's row is the simplest composition both clips' best reversed classes hold on the first run: yaw about Z, pitch about Y, roll about X negated, in that order, with a −90° roll offset and block 1 turned 180° about Y, under which the lenses' relative rotation is (−0.30°, −179.90°, −1.00°). Neither clip's classes are stable: fitted again from the row, clip 8 measures its own relative roll to 0.19° and has eight classes, and clip 10 on ten other frames at rest ranks a direct class first. The fit started from the row keeps the row, which the Tier 2c gate `rig_fit_clip8_10_provisional` holds; it would keep the placeholder too on the gate's frames, so the row rests on the first run. The two tilts are unmeasured, and the translation is read as stored (lens 1's centre in lens 0's frame), the camera-centre reading ranking first on both clips without the margin (`docs/research/m3/fit-clip8.md`, `fit-clip10.md`) | take 14; 8, 10, 12 |
 | Q7 | IMU axis map per model, including the X4 (only telemetry-parser's `yzX` so far) and the ONE RS (assumed) | 10, then 9 |
 | Q8 | Sync constant (Gyroflow 0.9 ms, orbis −7.3 ms plus a lens-1 delay of readout/3), drift in ppm, and field 28's sign | 10, 9 |
 | Q9 | Whether FlowState or in-camera stabilisation alters the recorded pixels or only metadata (field 42), and whether accessory modes rewrite `offset` against `original_offset` | 11 |
