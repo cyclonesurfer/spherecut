@@ -390,7 +390,10 @@ pub fn stream_notices(info: &VideoStreamInfo) -> Vec<Notice> {
         Some(Projection::Equirect { .. }) | None => {}
         Some(p) => v.push(
             Notice::new(K::NotEquirect, Severity::Warning, "Not an equirect source").impact(
-                format!("it is {p:?}, shown flat in the raw view; stitching arrives in M3"),
+                format!(
+                    "it is {p:?}, shown flat in the raw view: what Spherecut stitches is a \
+                     camera's two-lens file, with its calibration"
+                ),
             ),
         ),
     }
