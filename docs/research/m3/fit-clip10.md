@@ -174,8 +174,8 @@ allowed for.
 | tz | camera centre, 1.25 px | as stored, 1.90 px | 3 of 5 | holds, fails, fails | open |
 | Up and down | none | | | its own rule | open |
 
-Every judged question fails condition 2, the margin: with σ near 5 px no two answers are 3 σ
-apart. Nothing is decisive on this clip but the gross rule.
+Every judged question fails condition 2, the margin: with σ near 5 px no runner-up lies the
+5 σ past the best that the margin asks. Nothing is decisive on this clip but the gross rule.
 
 ## The rules that fired
 

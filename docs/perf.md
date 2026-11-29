@@ -1622,8 +1622,9 @@ and 285 s, its fits 145 s and 123 s), `samples_lens_offset_is_zero`
 binary 11.2 to 11.9 s for its 35 tests, against the 3 s it prints as
 its budget; `fit_recovery` 85 to 91 s against 15 s; cli's `rig_fit`
 3.3 s against 3 s, and `rig_fit_e2e` 34 to 36 s under its own 45 s.
-`cargo xtask fit-matrix --dev` took 1246 s and 1150 s for its 28 rows
-on two runs (peak 2.1 to 2.2 GB; stages F and J 919 s and 857 s of it,
-stage G 28 s and 24 s over ten plans built and 42 reused), and
-`--only push` 150 s for six rows (0.7 GB). A still of clip 8 at
+`cargo xtask fit-matrix --dev` took 1246 s, 1150 s and 1175 s for its
+28 rows on three runs (peak 2.1 to 2.2 GB; stages F and J 919 s, 857 s
+and 872 s of it, stage G 28 s, 24 s and 25 s over ten plans built and
+42 reused), `--only push` 150 s for six rows (0.7 GB) and `--only
+rolling-shutter` 28 s. A still of clip 8 at
 2048 × 1024 took 5.2 to 7.2 s, on lavapipe or on the CPU reference.

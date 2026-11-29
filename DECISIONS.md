@@ -10624,8 +10624,8 @@ stitchable.
 Clip 9, handheld, has 2 frames at rest of the 127 scanned, and its fit
 is refused in the fit's own words, which is what its note records.
 Nothing else is decisive: σ, the spread over the five sets, is 31.6 px
-on clip 8 and 4.9 px on clip 10, and no two answers to any question lie
-3 σ apart. Clip 8 determines no rotation at all (each tilt and the roll
+on clip 8 and 4.9 px on clip 10, and no runner-up to any question lies
+the 5 σ past the best that condition 2's margin asks. Clip 8 determines no rotation at all (each tilt and the roll
 trade against its sectors' free depth on the few bins it has), so its
 576 survivors of each binding are one class, fitting to 0.109 px bound
 directly and 0.146 px reversed. Clip 10 measures the relative roll
@@ -11363,6 +11363,105 @@ the feather passes ±5°, so that the band leaves its 48 columns (the test
 fails and says so); the ideal's sampling changes, which moves `Grid`'s
 floors by a dB or more; footage shows a floor of the estimator wrong
 either way; or M3.6's fit needs a term the eight don't hold.
+
+*Updated 2026-11-28 (M3.6, the fit as built):* the fit that reads the
+instrument is `render::seam::fit` (plan 8.4 to 8.6), with
+`render::seam::predict`, the tests' `predict.rs` lifted into product
+code fed from sphere; the tests keep their copy, through synth's
+`lens::seen`, as the independent prediction. D64's note of this date
+has what it found on Pat's clips and the row it wrote.
+
+- **Stage G** (`fit::gross`) scores 4608 candidates (both bindings,
+  both turn axes and the 1152 `EulerConv` values), of which the 2304
+  that put block 0's lens within 5° of −Z are scored, by the band's NCC
+  on the luma of each track's mip level nearest 480 px: 720 × 14
+  directions, every half degree round the seam and to 3.25° across it,
+  20,160 samples a frame, through `sphere::rig` directly. Those within
+  0.8 of the best survive, and the gross rule is the best at 0.6 or
+  more. Its plan of lookups holds 80 kB a candidate, about 185 MB for
+  2304.
+- **Stage F** (`fit::fine`) fits, on the frames at rest (`fit::rest`:
+  lens 0's own strip turns under 0.02° to the next frame, and so does
+  its standard error), the relative rotation, a common focal scale and
+  the relative centre, with the depth as the clip's kind has it (a
+  ground plane under a tripod, or each 15° sector's q profiled out in
+  closed form within −1 to 3 m⁻¹), by Levenberg–Marquardt with a Huber
+  loss whose corner is 0.5 px at 3840². It steps on predicted fields:
+  the strips are unwrapped once under the leading candidate's rig, the
+  Jacobian is n + 1 predicts held fixed, a step costs one predict, at
+  most 12 steps, and where the fit has moved a bin's predicted shift by
+  more than 0.1° (`REUNWRAP_DEG`, at which a predicted step is a fresh
+  unwrap's within 0.042 px) the strips are unwrapped again under the
+  moved rig, at most twice. A bin weighs its information over
+  max(2(1 − NCC), 0.01), cut where it is part sky, and is left out
+  under an NCC of 0.5, within 30° of the nadir and under the dark floor
+  where one is set (none by default). A bin a candidate carries past
+  the search counts as a residual as wide as the search.
+- **σ** is the noise alone, with no χ² rescaling: a parameter's is the
+  larger of its standard error, from each bin's scatter about its own
+  mean over the frames, and its spread over five disjoint sets of the
+  frames at rest, dealt in turn; a question's is the larger of its
+  residual's spread over the sets and 0.05 px at 3840². Where no bin
+  has a second frame the standard errors are NaN, null in JSON, and a
+  fit dealt into one set settles nothing the rule judges.
+- **Stage J** (`fit::judge`) holds the stored centres and sorts the
+  survivors into classes: the candidates of one binding whose
+  predicted relative rotations agree within the class floor in the
+  directions stage F determines. A direction is undetermined where its
+  σ exceeds the spacing of the classes' predictions along it, and both
+  tilts are wherever q is free in each sector. It fits each class, the
+  21 V6 readings, V3 against V6, both readings of the translation and
+  the canvas maps as linear solves on the leader's strips, and asks
+  8.6's questions. A class that ranks first without leading leads the
+  next pass on its own strips; a reading told by condition 2's margin
+  runs the pass again under it, at most three times; and passes whose
+  best class fails condition 1 are followed once by a search over the
+  classes and readings together.
+- **The decisiveness rule** (`judge::conditions`): (1) the best at most
+  3σ plus the parallax allowance; (2) the runner-up at least max(2 ×
+  best, best + 5σ, best + 0.3 px); (3) the best wins on at least 4 of
+  5 sets, of two or more; (4) the second scene settles the same answer,
+  which `verdict` reads. The allowance (the review's F019,
+  `judge::allowance`) is 0.18° in the open; 0 for a cover, and for a
+  wall or a turn with no stated depths; and with depths, the median
+  over the sectors of half the greatest distance between the bins'
+  shifts under the clutter at its nearest and at its farthest, over 19
+  px a degree: 0.1203° at clip 8's 1.5 m and 3 to 5 m. Each judged
+  question records its allowance, and the report the depths.
+- **The translation** (the review's F021): `Geometry.tz` is a
+  `TranslationConv`, the stored t or the camera centre −Rᵀt. Stage J
+  ranks the two as question Tz, and the verdict keeps `AsStored`, the
+  physical prior, until Q4 is settled (`Rules::scale_settled`, which
+  `rig-fit` passes false until M3.12 reads take 14).
+- **A against C** (the review's F017): stage J solves each canvas
+  map's sectors' q with the rotation held where the entry has it
+  (`Fine::depths_by_canvas`), and `fit::suspect_scale(&[f64]) ->
+  Option<Suspect>` calls a map's scale suspect where a q is below 0 or
+  the farthest sector's above `SUSPECT_FAR_Q_PER_M`, 1 m⁻¹. It ranks
+  nothing and moves nothing in the entry: Q4 is take 14's.
+- **The report and the verdict.** `FitReport` (version 1, 16 keys, each
+  required, NaN as null) is data and JSON, and `fit::verdict(reports,
+  &Rules) -> Entry` (version, geometry, stitchable, fired) is 8.6's
+  rules as one function, which always returns an entry. `rig-fit`
+  (cli's binary behind the `fit` feature) runs a fit on a file and
+  prints the report, the verdict and, with `--known-row`, the row for
+  the table; past 8.9's flags it takes `--frames` as a comma list,
+  `--second`, `--known-row`, `--tripod-height`, `--turns`, `--wall` and
+  `--clutter`, and the hidden `--given`.
+- **The matrix** (8.5): render's ignored `fit_matrix` test, which
+  `cargo xtask fit-matrix` runs, in release by default as 8.5 writes it
+  and in the dev profile with `--dev`, and `--only` narrows to a truth,
+  a geometry or `push`: geometry 1's three cases with the check past
+  the search, F019's wall, `binding-common` and F026's mirrored pair.
+  The matrix builds stage G's plan once a calibration and shares it
+  across the truths that read it (the review's F020: 10 plans built and
+  42 reused). In the dev profile on the cloud's four cores the whole
+  matrix's 28 rows took 1150 to 1246 s and the push subset 132 to 150
+  s. 4.1 rule 6 runs the whole matrix on a slice that touches
+  `render::seam`, `sphere::rig` or `synth::lens`, after its last change
+  there, and the push subset on each push after; `cargo xtask props`
+  (the review's F060) runs beside it the property tests of the crates a
+  diff touches, and of the crates that link them, at 100,000 cases.
 
 *Updated 2026-11-28 (M3.6, the fit's half):* what the fit does about
 each thing "For the fit" says it must not take on trust, and what

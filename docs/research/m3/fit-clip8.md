@@ -176,7 +176,8 @@ on clip 10 (with the extension there), which is worth a look on take 14 and noth
 ## The questions
 
 Each judged question against the decisiveness rule's three conditions: the best answer's
-residual under the allowance, a margin of 3 σ over the runner-up, and the sets it wins.
+residual at most 3 σ plus the allowance; the runner-up's at least the larger of twice the best,
+the best plus 5 σ and the best plus 0.3 px; and the best winning at least 4 of the 5 sets.
 
 | Question | Best | Runner-up | Sets won | Conditions 1, 2, 3 | |
 |---|---|---|---|---|---|
