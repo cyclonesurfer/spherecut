@@ -1818,7 +1818,8 @@ fn circled(
 /// A tune or a gain edited redraws (M3 plan 13.2): on `insv_small()`
 /// stitched and paused, one set_stitch with a tune gives exactly one
 /// more projection and a newer rig in the painted key, and the passes
-/// after only encode (control: no edit, given to both checks); one with
+/// after only encode (control: no edit, over the same wait, given to both
+/// checks); one with
 /// gains alone, Fixed at 0.9 on the block the view looks into and 1 on
 /// the other (the view's field doesn't reach the seam), shows the still
 /// renderer's picture under those gains within 1 LSB, by the first
@@ -1860,7 +1861,9 @@ fn a_changed_tune_or_gain_redraws_and_raw_lenses_shows_the_circles() {
     let before = common::draws(&rs);
     steps(&mut h, 10);
     only_encoded(before, common::draws(&rs), 10).unwrap();
+    // Control: the same wait with no edit made.
     let p1 = common::draws(&rs).0;
+    common::until_shown(&mut h, &rs);
     must_fail(
         "no edit's projections",
         one_projection(p1, common::draws(&rs).0),
@@ -2409,20 +2412,46 @@ fn short_of(s: &AppState) -> Option<(usize, u64)> {
     }
 }
 
+/// Step until a pass has read the player's status itself, not the copy
+/// from before (`PlayerSnapshot.fresh`): a lock event handed over then is
+/// judged at once.
+fn until_fresh(h: &mut H) {
+    until(h, "a fresh snapshot", |s| s.snapshot.fresh);
+}
+
+/// The notices of `kind` taken down.
+fn take_down(h: &mut H, kind: NoticeKind) {
+    h.state_mut().state.notices.retain(|k| *k != kind);
+}
+
+/// `e` handed over on the copy from before: the snapshot as a pass that
+/// found the player's status locked has it (`PlayerSnapshot.fresh`
+/// false), its lock and streams as the last read left them.
+fn hand_over_stale(h: &mut H, e: PlayerEvent) {
+    let s = &mut h.state_mut().state;
+    s.snapshot.fresh = false;
+    s.event(e);
+}
+
 /// A last file's lock events don't land on the next (the Known issue of
 /// D36's late events): an event carries no open's identity, so the app
-/// takes a LockRefused only while the snapshot taken with it shows the
-/// open refused on that field (or is the copy from before, which can't
-/// say), and a LensShort only while the open streams' frame counts give
-/// that stream that many fewer. In one window: `LensOneFrameShort`'s
-/// pair, then `StartPtsDiffer`'s, then the grid clip, with no lock
-/// notice on the grid; their events handed over again after the grid's
-/// open raise none. Controls: each event handed over while its own pair
-/// is open, its own notice taken down first, raises it again; and the
-/// gap the rule leaves, two pairs opened one after the other that refuse
-/// on one field (the second `StartPtsDiffer` open), where the first's
-/// event, handed over on the second's, raises a notice the rule can't
-/// tell from the second's own: it must fail the "no lock notice" check.
+/// judges a lock event by a fresh snapshot of the open it came under, at
+/// once or, when it came with the copy from before, on the first pass
+/// that reads the status itself: a LockRefused is taken while that
+/// snapshot shows the open refused on that field, a LensShort while its
+/// streams' frame counts give that stream that many fewer, and an event
+/// held across another open is dropped. In one window:
+/// `LensOneFrameShort`'s pair, then `StartPtsDiffer`'s, then the grid
+/// clip, with no lock notice on the grid; their events handed over again
+/// after the grid's open raise none, on a fresh snapshot and on the copy
+/// from before, which after the grid's open holds no lock. Controls: each
+/// event handed over while its own pair is open, its own notice taken
+/// down first, raises it again, the refusal on the copy from before too
+/// once a pass has read the status; and the gap the rule leaves, two
+/// pairs opened one after the other that refuse on one field (the second
+/// `StartPtsDiffer` open), where the first's event, handed over on the
+/// second's, raises a notice the rule can't tell from the second's own:
+/// it must fail the "no lock notice" check.
 #[test]
 fn a_last_files_lock_events_dont_land_on_the_next_file() {
     let _t = timed("a_last_files_lock_events_dont_land_on_the_next_file");
@@ -2439,45 +2468,55 @@ fn a_last_files_lock_events_dont_land_on_the_next_file() {
     });
     let (stream, frames) = short_of(&h.state().state).expect("a short lens");
     let lens_short = PlayerEvent::LensShort { stream, frames };
-    h.state_mut()
-        .state
-        .notices
-        .retain(|k| *k != NoticeKind::LensShort);
+    until_fresh(&mut h);
+    take_down(&mut h, NoticeKind::LensShort);
     h.state_mut().state.event(lens_short.clone());
     must_fail("its own pair's LensShort", no_lock_notice(&h.state().state));
 
-    // The refused pair, and its event handed over again.
+    // The refused pair, and its event handed over again, on a fresh
+    // snapshot and on the copy from before.
     open_next(&mut h, &start);
     until_refused(&mut h, &rs, &start);
     let field = refused_on(&h.state().state).unwrap();
     let refused = PlayerEvent::LockRefused { field };
-    h.state_mut()
-        .state
-        .notices
-        .retain(|k| *k != NoticeKind::LockRefused);
+    until_fresh(&mut h);
+    take_down(&mut h, NoticeKind::LockRefused);
     no_lock_notice(&h.state().state).unwrap();
     h.state_mut().state.event(refused.clone());
     must_fail(
         "its own pair's LockRefused",
         no_lock_notice(&h.state().state),
     );
+    take_down(&mut h, NoticeKind::LockRefused);
+    hand_over_stale(&mut h, refused.clone());
+    until_fresh(&mut h);
+    must_fail(
+        "its own pair's LockRefused on the copy from before",
+        no_lock_notice(&h.state().state),
+    );
 
-    // The grid clip: no lock notice, nor from either event handed over.
+    // The grid clip: no lock notice, nor from either event handed over,
+    // on a fresh snapshot or on the copy from before.
     open_next(&mut h, grid);
     common::until_shown(&mut h, &rs);
     no_lock_notice(&h.state().state).unwrap();
+    until_fresh(&mut h);
     h.state_mut().state.event(refused.clone());
-    h.state_mut().state.event(lens_short);
+    h.state_mut().state.event(lens_short.clone());
+    no_lock_notice(&h.state().state).unwrap();
     steps(&mut h, 2);
+    no_lock_notice(&h.state().state).unwrap();
+    hand_over_stale(&mut h, refused.clone());
+    hand_over_stale(&mut h, lens_short);
+    no_lock_notice(&h.state().state).unwrap();
+    until_fresh(&mut h);
     no_lock_notice(&h.state().state).unwrap();
 
     // The gap: a second pair refused on the same field.
     open_next(&mut h, &start);
     until_refused(&mut h, &rs, &start);
-    h.state_mut()
-        .state
-        .notices
-        .retain(|k| *k != NoticeKind::LockRefused);
+    until_fresh(&mut h);
+    take_down(&mut h, NoticeKind::LockRefused);
     no_lock_notice(&h.state().state).unwrap();
     h.state_mut().state.event(refused);
     must_fail(
@@ -2509,10 +2548,16 @@ fn said_once(s: &AppState, name: &str, frames: u64) -> Result<(), String> {
 /// after, one LensShort notice names the lens by its block's letter, its
 /// track and the count, the letter the block's whose track is the short
 /// stream in a rig the test builds as the first test's reference does;
-/// a second LensShort handed over adds none. And the span the player was
-/// given ends at the pair's end, the short lens's last frame's end, not
-/// the clip's (P33). Controls: the notice's check and the span's on
-/// `insv_small()` in the same window, whose span is the clip's own.
+/// a second LensShort handed over adds none; and one read before the
+/// other lens's `Opened` raises it all the same (the two workers' sends
+/// come in either order; the window's streams then lack stream 0's info,
+/// the snapshot taken after the events doesn't). And the span the player
+/// was given ends at the pair's end, the short lens's last frame's end,
+/// not the clip's (P33). Controls: the event read before `Opened` with
+/// stream 0's count gone from the snapshot too, as the rule at a9cbe1a
+/// saw that race (its one view of the counts, the window's streams,
+/// lacked it), which must raise none; the notice's check and the span's
+/// on `insv_small()` in the same window, whose span is the clip's own.
 #[test]
 fn a_short_lens_is_said_once() {
     let _t = timed("a_short_lens_is_said_once");
@@ -2558,6 +2603,24 @@ fn a_short_lens_is_said_once() {
         .event(PlayerEvent::LensShort { stream, frames });
     steps(&mut h, 2);
     said_once(&h.state().state, &name, frames).unwrap();
+
+    // Read before the other lens's `Opened`: the window's streams without
+    // stream 0's info, the notice down, the snapshot as the tick took it.
+    until_fresh(&mut h);
+    take_down(&mut h, NoticeKind::LensShort);
+    let s = &mut h.state_mut().state;
+    let opened = s.streams[0].take();
+    s.event(PlayerEvent::LensShort { stream, frames });
+    let early = said_once(s, &name, frames);
+    // Control: stream 0's count gone from the snapshot too.
+    s.notices.retain(|k| *k != NoticeKind::LensShort);
+    let counted = s.snapshot.streams[0].info.take();
+    s.event(PlayerEvent::LensShort { stream, frames });
+    let control = said_once(s, &name, frames);
+    s.snapshot.streams[0].info = counted;
+    s.streams[0] = opened;
+    early.unwrap();
+    must_fail("the counts without stream 0's", control);
 
     // Control: insv_small().
     open_next(&mut h, small);

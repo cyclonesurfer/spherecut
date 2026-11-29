@@ -264,6 +264,13 @@ pub struct AppState {
     /// lenses. A view setting for the session, from file to file, never
     /// saved.
     pub raw_lenses: bool,
+    /// The lock's events (LockRefused, LensShort) waiting for a fresh
+    /// snapshot to judge them, each with the open the window held when it
+    /// came (the snapshot's epoch): one that came with the copy from
+    /// before waits for the first pass that reads the status itself, and
+    /// one held across another open is dropped
+    /// (`AppState::judge_lock_events`).
+    lock_events: Vec<(u64, PlayerEvent)>,
     /// The Info pane's report of the open file, with its path: set when
     /// the probe of the file the player holds ends, and dropped with the
     /// file's streams when another file opens or the file closes.
@@ -422,6 +429,7 @@ impl SpherecutApp {
             overview_frame: None,
             export: crate::export::ExportUi::default(),
             raw_lenses: false,
+            lock_events: Vec::new(),
             probed: None,
             paired: None,
             controls: Controls::default(),
@@ -508,11 +516,17 @@ impl SpherecutApp {
             self.tree
                 .make_active(|_, tile| matches!(tile, Tile::Pane(Pane::Files)));
         }
-        // The pass's picture, packed once for the viewer and the overview,
-        // and a short lens's notice worded for the rig there is now.
+        // The lock's events that waited for a fresh snapshot, the pass's
+        // picture, packed once for the viewer and the overview, and a short
+        // lens's notice worded for the rig there is now. A notice raised
+        // here comes after the banners were drawn, so one more pass shows
+        // it, the window idle or not.
         let filter = self.state.view.filter;
-        self.state.overview_frame = self.state.pass_picture(filter);
-        self.state.reword_lens_short();
+        let judged = self.state.judge_lock_events();
+        self.state.overview_frame = self.state.pass_picture(&ctx, filter);
+        if judged | self.state.reword_lens_short() {
+            ctx.request_repaint();
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             let mut behavior = Behavior {
                 state: &mut self.state,
@@ -847,8 +861,14 @@ impl AppState {
     /// picture (D67). The packer's refusal raises one Rig notice in its
     /// words and lets the doc's rig go, so the file shows as its lenses
     /// until the rig is replaced: `Doc::sync_rig` builds again only when
-    /// the source, the tune used or the lenses' sides change.
-    fn pass_picture(&mut self, filter: Filter) -> Option<(ViewerSource, DrawKey)> {
+    /// the source, the tune used or the lenses' sides change. The notice
+    /// comes after the banners were drawn, so it asks `ctx` for one more
+    /// pass, which shows it.
+    fn pass_picture(
+        &mut self,
+        ctx: &egui::Context,
+        filter: Filter,
+    ) -> Option<(ViewerSource, DrawKey)> {
         let view = viewer::overview_view();
         let stitched = self.stitched();
         let frames = &self.presented.as_ref()?.frames;
@@ -887,16 +907,21 @@ impl AppState {
                 tracing::warn!(error = %e, "the rig can't be packed: the pair shows as its lenses");
                 self.notices.push(Notice::rig(&e.to_string()));
                 doc.rig = None;
+                ctx.request_repaint();
                 None
             }
         }
     }
 
     /// The open pair's short lens and how many frames short it is, from
-    /// its two streams' frame counts, as the player's lock compares them:
-    /// `None` without two counts or when they agree.
+    /// the snapshot's two streams' frame counts, the ones the player's
+    /// lock compared: `None` without two counts or when they agree. A
+    /// worker sets its stream's info before it says `Opened`, and the
+    /// lenses' workers say theirs in either order, so the snapshot holds
+    /// both counts once a LensShort was sent, where the window's own
+    /// streams can still lack the other lens's.
     fn short_lens(&self) -> Option<(usize, u64)> {
-        let count = |k: usize| self.streams.get(k)?.as_ref()?.frame_count;
+        let count = |k: usize| self.snapshot.streams.get(k)?.info.as_ref()?.frame_count;
         let (a, b) = (count(0)?, count(1)?);
         match a.cmp(&b) {
             std::cmp::Ordering::Greater => Some((1, a - b)),
@@ -920,19 +945,64 @@ impl AppState {
     /// A short lens's notice, while it is up, worded again when the lens's
     /// name changed: once the doc's rig arrives, with its block's letter,
     /// and once more if a later rig gives its track to the other block
-    /// (Swap lenses). From the open streams' frame counts; `push` keeps a
-    /// dismissal. Run every pass.
-    fn reword_lens_short(&mut self) {
+    /// (Swap lenses). From the snapshot's frame counts; `push` keeps a
+    /// dismissal. Run every pass; whether it worded the notice again.
+    fn reword_lens_short(&mut self) -> bool {
         let Some(n) = self.notices.get(&NoticeKind::LensShort) else {
-            return;
+            return false;
         };
         let Some((stream, frames)) = self.short_lens() else {
-            return;
+            return false;
         };
         let words = Notice::lens_short(&self.lens_name(stream), frames);
-        if n.what != words.what {
-            self.notices.push(words);
+        if n.what == words.what {
+            return false;
         }
+        self.notices.push(words);
+        true
+    }
+
+    /// The lock's events waiting in `lock_events`, judged by this pass's
+    /// snapshot if it read the player's status itself (D36: an event
+    /// carries no open's identity): a LockRefused is the open file's
+    /// while the snapshot shows its open refused on that field, and a
+    /// LensShort while the snapshot's frame counts give that stream that
+    /// many fewer. A worker settles the lock under the status's lock
+    /// before it sends, and the tick takes the snapshot after the events,
+    /// so a fresh snapshot of the open an event came under holds that
+    /// open's answer; a last file's event, sent after the next open,
+    /// finds the next file's lock, or none, and is dropped, as is one
+    /// held across an open. Two pairs opened one after the other that
+    /// refuse on one field can't be told apart. A copy from before keeps
+    /// them waiting. Whether a notice went up.
+    fn judge_lock_events(&mut self) -> bool {
+        if !self.snapshot.fresh || self.lock_events.is_empty() {
+            return false;
+        }
+        let mut said = false;
+        for (epoch, e) in std::mem::take(&mut self.lock_events) {
+            if epoch != self.snapshot.epoch {
+                continue;
+            }
+            let ours = match e {
+                PlayerEvent::LockRefused { field } => self
+                    .snapshot
+                    .lock
+                    .as_ref()
+                    .is_some_and(|l| l.status == LockStatus::Refused { field })
+                    .then(|| Notice::lock_refused(field)),
+                PlayerEvent::LensShort { stream, frames } => {
+                    let short = self.short_lens() == Some((stream, frames));
+                    short.then(|| Notice::lens_short(&self.lens_name(stream), frames))
+                }
+                _ => None,
+            };
+            if let Some(n) = ours {
+                self.notices.push(n);
+                said = true;
+            }
+        }
+        said
     }
 
     /// A player's event into the window's notices and streams: what
@@ -1039,31 +1109,11 @@ impl AppState {
             ),
             // An event carries no open's identity, and a worker past its
             // check can send the last file's after the next open (D36):
-            // a refusal is the open file's while the snapshot taken with
-            // it shows the open refused on that field, or is the copy
-            // from before, which can't say; a stale copy is told of it, so
-            // that this pass shows the lenses.
-            PlayerEvent::LockRefused { field } => {
-                let lock = self.snapshot.lock.as_mut();
-                let ours = !self.snapshot.fresh
-                    || lock
-                        .as_ref()
-                        .is_some_and(|l| l.status == LockStatus::Refused { field });
-                if ours {
-                    if let Some(l) = lock {
-                        l.status = LockStatus::Refused { field };
-                    }
-                    self.notices.push(Notice::lock_refused(field));
-                }
-            }
-            // The open pair's while its streams' frame counts give that
-            // stream that many fewer; named by the rig there is, and worded
-            // again when one comes (`reword_lens_short`).
-            PlayerEvent::LensShort { stream, frames } => {
-                if self.short_lens() == Some((stream, frames)) {
-                    let words = Notice::lens_short(&self.lens_name(stream), frames);
-                    self.notices.push(words);
-                }
+            // the lock's are judged by a fresh snapshot of the open they
+            // came under, this one's or a later pass's.
+            e @ (PlayerEvent::LockRefused { .. } | PlayerEvent::LensShort { .. }) => {
+                self.lock_events.push((self.snapshot.epoch, e));
+                self.judge_lock_events();
             }
             PlayerEvent::AudioLate
             | PlayerEvent::Decoder { .. }
