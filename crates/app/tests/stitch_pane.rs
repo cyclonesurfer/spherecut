@@ -27,17 +27,28 @@ use spherecut_app::stitch::{
     UPRIGHT_STEP, USE_MEASURED, USE_TABLES, V6, band_deg, convention_lines, convention_word,
     lens_heading,
 };
+use spherecut_app::viewer::DrawKey;
 use spherecut_app::{AppState, SpherecutApp};
+use spherecut_boundary::sphere_rig;
 use spherecut_core::blocking::{OnBlock, mark_ui_thread_with, unmark_ui_thread};
 use spherecut_core::project::{AnyValue, DualFisheye, Edit, MediaId, Orient, Source, bounds, file};
-use spherecut_media::backend::FfmpegBackend;
+use spherecut_core::{StopToken, Time};
+use spherecut_media::backend::{FfmpegBackend, MediaBackend, NextFrame, VideoRequest};
 use spherecut_media::camera::status_word;
+use spherecut_media::probe::probe;
 use spherecut_media::project::{superseded_by_table, table_geometry};
+use spherecut_render::reference::sphere_dir;
+use spherecut_render::{
+    DebugMode, Depth, LensFrame, Pixels, PlaneSource, SourceFrames, StillOptions, StillRenderer,
+    ViewParams,
+};
 use spherecut_sphere::rig::{
-    Binding, CanvasMap, Extrinsics, Generation, Geometry, QuarterTurn, Status, Tune, TurnAxis,
+    Binding, CanvasMap, Extrinsics, Generation, Geometry, QuarterTurn, Rig, Status, Tune, TurnAxis,
 };
 use spherecut_synth::insv::InsvFault;
+use spherecut_synth::lens::{Planted, TruthBinding};
 use spherecut_synth::project::{StitchFixture, stitch_fixture};
+use spherecut_synth::rung;
 use spherecut_testkit::control::must_fail;
 
 /// The binary's budget, in seconds: with tests/stitch.rs's, M3.10's share
@@ -1101,9 +1112,16 @@ fn elsewhere<T: Send>(f: impl FnOnce() -> T + Send) -> T {
 
 /// 11.5's fixture, rung 3's file and its projects, written once a binary
 /// into a folder of its own, with its fixed project saved beside the
-/// file, off the window's thread; the time it took printed.
-fn fixture() -> &'static (StitchFixture, PathBuf) {
-    static FIXTURE: OnceLock<(StitchFixture, PathBuf)> = OnceLock::new();
+/// file, off the window's thread, the time it took printed; and the
+/// file's lens tracks as its own probe names them.
+struct Fixture {
+    f: StitchFixture,
+    project: PathBuf,
+    tracks: [usize; 2],
+}
+
+fn fixture() -> &'static Fixture {
+    static FIXTURE: OnceLock<Fixture> = OnceLock::new();
     FIXTURE.get_or_init(|| {
         elsewhere(|| {
             let began = Instant::now();
@@ -1112,13 +1130,22 @@ fn fixture() -> &'static (StitchFixture, PathBuf) {
             let f = stitch_fixture(&dir).unwrap();
             let project = dir.join("fixed.spherecut");
             file::save(&f.fixed, &project).unwrap();
+            let report = probe(&f.files.master).unwrap();
+            let tracks = report.camera_file.lenses.expect("the file's lenses").tracks;
             eprintln!(
                 "wrote the stitch fixture in {:.3} s",
                 began.elapsed().as_secs_f64()
             );
-            (f, project)
+            Fixture { f, project, tracks }
         })
     })
+}
+
+/// The test's own rig of the fixture, `planted` under `tune` (11.5: from
+/// the numbers, never from the project): synth's calibration through the
+/// boundary, as synth's tests/project.rs builds its own.
+fn truth_rig(f: &StitchFixture, planted: &Planted, tune: &Tune) -> Rig {
+    sphere_rig(&rung::camera().cal, planted, tune, f.front_track, f.sides).unwrap()
 }
 
 /// The first orientation key's view turned `deg` in yaw, one undo step
@@ -1181,6 +1208,152 @@ fn picture(h: &mut H) -> Picture {
     Picture { size, rgb }
 }
 
+impl Picture {
+    fn at(&self, i: usize) -> [u8; 3] {
+        self.rgb[i]
+    }
+
+    /// Kept for Pat as a PNG at `name` under the binary's directory.
+    fn keep(&self, name: &str) {
+        let rgb: Vec<u8> = self.rgb.iter().flatten().copied().collect();
+        keep_png(
+            name,
+            image::RgbImage::from_raw(self.size.0, self.size.1, rgb).unwrap(),
+        );
+    }
+}
+
+/// `image` kept for Pat as a PNG at `name` under the binary's directory.
+fn keep_png<P: image::PixelWithColorType>(
+    name: &str,
+    image: image::ImageBuffer<P, Vec<P::Subpixel>>,
+) where
+    [P::Subpixel]: image::EncodableLayout,
+{
+    let to = common::tmp().join("stills");
+    std::fs::create_dir_all(&to).unwrap();
+    image.save(to.join(name)).unwrap();
+    eprintln!("kept {}", to.join(name).display());
+}
+
+/// The still renderer's picture of the fixture's file at `key`, the
+/// test's own from end to end as rung 5's (tests/stitch.rs): the two
+/// lenses' frames at the key's pts decoded by the test in software, by
+/// track; the fixed gains at the key's clip time; `rig`; the key's view
+/// and filter at `size`, in `debug`, at Depth::Eight; off the window's
+/// thread.
+fn still(
+    gpu: &spherecut_render::Gpu,
+    fx: &Fixture,
+    key: &DrawKey,
+    size: (u32, u32),
+    rig: &Rig,
+    debug: DebugMode,
+) -> Picture {
+    let path = fx.f.files.master.as_path();
+    let (tracks, pts) = (fx.tracks, key.frames.map(|f| f.pts));
+    let gains = fx.f.fixed_gains.at(key.frames[0].time);
+    let image = elsewhere(|| {
+        let frames = [0, 1].map(|k| {
+            let request = VideoRequest {
+                stream: Some(tracks[k]),
+                ..VideoRequest::default()
+            };
+            let mut d = FfmpegBackend::new().open_video(path, &request).unwrap();
+            let stop = StopToken::never();
+            loop {
+                match d.next_frame(&stop).unwrap() {
+                    NextFrame::Frame(f) if f.pts == pts[k] => return f,
+                    NextFrame::Frame(_) => {}
+                    _ => panic!("track {k} ended before pts {}", pts[k]),
+                }
+            }
+        });
+        let pair = SourceFrames::Pair {
+            lenses: [&*frames[0], &*frames[1]].map(|frame| LensFrame {
+                frame,
+                from: PlaneSource::Bytes,
+            }),
+            rig,
+            gains,
+        };
+        let opts = StillOptions {
+            filter: key.filter,
+            debug,
+            depth: Depth::Eight,
+            ..StillOptions::default()
+        };
+        StillRenderer::new(gpu)
+            .render_blurred(gpu, pair, std::slice::from_ref(&key.view), size, &opts)
+            .unwrap()
+    });
+    let Pixels::Rgb8(v) = &image.pixels else {
+        panic!("an 8-bit still");
+    };
+    Picture {
+        size: (image.width, image.height),
+        rgb: v.chunks(3).map(|p| [p[0], p[1], p[2]]).collect(),
+    }
+}
+
+/// Whether every channel of every pixel of `got` is within 1 LSB of
+/// `want`'s; how many pixels are past it and the largest miss.
+fn within_1_lsb(got: &Picture, want: &Picture) -> Result<(), String> {
+    if got.size != want.size {
+        return Err(format!("{got:?}, where {want:?}"));
+    }
+    let (mut past, mut largest) = (0, 0);
+    for (a, b) in got.rgb.iter().zip(&want.rgb) {
+        let d = (0..3).map(|c| a[c].abs_diff(b[c])).max().unwrap();
+        past += usize::from(d > 1);
+        largest = largest.max(d);
+    }
+    if past == 0 {
+        Ok(())
+    } else {
+        Err(format!(
+            "{past} pixels more than 1 LSB off, the largest {largest} LSB"
+        ))
+    }
+}
+
+/// The pixels of a picture through `view` at `size` where block `b`'s
+/// lens weighs nothing in each of `rigs`, by `Rig::weights` at LOD 0,
+/// each pixel's direction through its centre.
+fn weightless(rigs: &[&Rig], b: usize, view: &ViewParams, size: (u32, u32)) -> Vec<bool> {
+    let mut out = Vec::with_capacity((size.0 * size.1) as usize);
+    for y in 0..size.1 {
+        for x in 0..size.0 {
+            let d = sphere_dir(view, size, f64::from(x) + 0.5, f64::from(y) + 0.5);
+            out.push(rigs.iter().all(|r| r.weights(d, [0.0; 2])[b] == 0.0));
+        }
+    }
+    out
+}
+
+/// Whether `now` is `was` at every pixel `kept` holds, and differs from
+/// it at some other.
+fn moved_only_outside(now: &Picture, was: &Picture, kept: &[bool]) -> Result<(), String> {
+    let (mut inside, mut outside) = (0, 0);
+    for (i, &k) in kept.iter().enumerate() {
+        let differs = now.at(i) != was.at(i);
+        if k {
+            inside += usize::from(differs);
+        } else {
+            outside += usize::from(differs);
+        }
+    }
+    if inside > 0 {
+        return Err(format!(
+            "{inside} pixels differ where lens B weighs nothing"
+        ));
+    }
+    if outside == 0 {
+        return Err("no pixel differs where lens B weighs".into());
+    }
+    Ok(())
+}
+
 /// Whether `now` is `was` byte for byte.
 fn same_picture(now: &Picture, was: &Picture) -> Result<(), String> {
     if now.size != was.size {
@@ -1235,28 +1408,76 @@ fn hold(h: &mut H, rs: &egui_wgpu::RenderState, f: StitchField, v: f64) {
     });
 }
 
+/// One `set` of the pane's number `f` to `v`, recorded as one step on
+/// the next pass; waited on until a key of the new rig is painted, and
+/// the picture then.
+fn set_and_paint(h: &mut H, rs: &egui_wgpu::RenderState, f: StitchField, v: f64) -> Picture {
+    let (before, rev) = (done(h), rig_rev(h));
+    set(h, f.label(), v);
+    until(h, f.label(), |h| done(h) == before + 1);
+    one_step(h, before, f.step()).unwrap();
+    until(h, "the new rig painted", |h| {
+        rig_rev(h) > rev && common::last_drawn(rs).is_some_and(|k| k.rig_rev == rig_rev(h))
+    });
+    common::until_shown(h, rs);
+    picture(h)
+}
+
+/// Undo, and wait until the source is `back` and its picture painted.
+fn undo_and_paint(h: &mut H, rs: &egui_wgpu::RenderState, back: &DualFisheye) -> Picture {
+    let rev = rig_rev(h);
+    undo_to(h, back);
+    until(h, "the rig back painted", |h| {
+        rig_rev(h) > rev && common::last_drawn(rs).is_some_and(|k| k.rig_rev == rig_rev(h))
+    });
+    common::until_shown(h, rs);
+    picture(h)
+}
+
 /// The pane's edits reach the picture (13.5: "a yaw edit changes only its
 /// lens, in one undo step, and bumps rig_rev; Swap lenses and each seam
 /// view"), in one window on 11.5's fixed project with the Stitch tab
 /// forward, paused on the first frame (pts 0, the frame the project opens
-/// on) and the view turned 90° in yaw, onto the seam.
+/// on) and the view turned 90° in yaw, onto the seam. Each check has its
+/// control.
 ///
-/// A change of the pane's held under way when another lower tab is
-/// brought forward is let go: no step, no preview, the rig the stored
+/// First, a change of the pane's held under way when another lower tab
+/// is brought forward is let go: no step, no preview, the rig the stored
 /// tune's and the picture the one before byte for byte, and the pane
 /// drawn again records nothing (item 1's fault, for app.rs). Control: the
 /// let-go check while the change is held.
+///
+/// Lens B's yaw raised 1° in the pane: one step, a key of a newer rig
+/// painted, the picture the one before at every pixel where lens B weighs
+/// nothing in both of the test's own rigs (the fixture's tune, and it
+/// with lens B yawed 1° more, by `Rig::weights` at LOD 0) and another
+/// somewhere else; one undo gives the first picture back byte for byte.
+/// Control: lens A's yaw raised instead, given to the same check.
+///
+/// Swap lenses: the picture is the still renderer's, within 1 LSB, on the
+/// rig of synth's truth planted under the other `TruthBinding`. Control:
+/// the reference with the binding as it was. Undone before the next.
+///
+/// The seam view set to Weights and then to Difference by the pane's
+/// control: the painted key's debug is the mode's, and the picture the
+/// still renderer's in that mode at Depth::Eight, within 1 LSB; Off gives
+/// the first picture back byte for byte. Control: the Off picture given
+/// to each mode's reference.
 #[test]
 fn the_panes_edits_reach_the_picture() {
     let _t = timed("the_panes_edits_reach_the_picture");
-    let (_f, project) = fixture();
+    let fx = fixture();
+    let f = &fx.f;
     let gpu = common::gpu();
-    let (rs, mut h) = window(&gpu, Some(project));
+    let (rs, mut h) = window(&gpu, Some(&fx.project));
     common::until_stitched(&mut h);
     tab(&mut h, "Stitch");
     turn(&mut h, 90.0);
     common::until_shown(&mut h, &rs);
     let first = picture(&mut h);
+    let key = common::last_drawn(&rs).unwrap();
+    assert_eq!(key.frames[0].time, Time::ZERO, "the first frame");
+    let own = camera(&h);
 
     // A change under way, its tab hidden. A pointer's click on another
     // tab takes the focus first, which lets go of the change as a step
@@ -1282,5 +1503,105 @@ fn the_panes_edits_reach_the_picture() {
         h.step();
     }
     let_go(&h, before).unwrap();
+    into_view(&mut h, Role::SpinButton, StitchField::Yaw(1).label());
+    keep_png("stitch-pane.png", h.render().unwrap());
+
+    // Lens B's yaw raised 1°: only where lens B weighs does it show.
+    let raised = |b: usize| {
+        let mut t = f.tune;
+        t.lenses[b].ypr_deg[0] += 1.0;
+        t
+    };
+    let rig = truth_rig(f, &f.spec.calib, &f.tune);
+    let yawed = truth_rig(f, &f.spec.calib, &raised(1));
+    let kept = weightless(&[&rig, &yawed], 1, &key.view, first.size);
+    let n = kept.iter().filter(|&&k| k).count();
+    eprintln!(
+        "lens B weighs nothing at {n} of the {} pixels in both rigs, and something at {}",
+        kept.len(),
+        kept.len() - n
+    );
+    assert!(n > 0 && n < kept.len(), "an empty set");
+    let b_yaw = StitchField::Yaw(1);
+    let after = set_and_paint(&mut h, &rs, b_yaw, raised(1).lenses[1].ypr_deg[0]);
+    if let Err(e) = moved_only_outside(&after, &first, &kept) {
+        panic!("lens B's yaw raised 1°: {e}");
+    }
+    let back = undo_and_paint(&mut h, &rs, &own);
+    same_picture(&back, &first).unwrap();
+    let a_yaw = StitchField::Yaw(0);
+    let after_a = set_and_paint(&mut h, &rs, a_yaw, raised(0).lenses[0].ypr_deg[0]);
+    must_fail(
+        "lens A's yaw raised, given to lens B's check",
+        moved_only_outside(&after_a, &first, &kept),
+    );
+    undo_and_paint(&mut h, &rs, &own);
+
+    // Swap lenses: the rig of the truth planted under the other binding.
+    assert_eq!(f.spec.calib.binding, TruthBinding::Direct);
+    let reversed = Planted {
+        binding: TruthBinding::Reversed,
+        ..f.spec.calib
+    };
+    let (before, rev) = (done(&h), rig_rev(&h));
+    click(&mut h, Role::Button, SWAP_LENSES);
+    until(&mut h, "Swap lenses", |h| done(h) == before + 1);
+    one_step(&h, before, SWAP_LENSES).unwrap();
+    until(&mut h, "the swapped rig painted", |h| {
+        rig_rev(h) > rev && common::last_drawn(&rs).is_some_and(|k| k.rig_rev == rig_rev(h))
+    });
+    common::until_shown(&mut h, &rs);
+    let swapped = picture(&mut h);
+    let key = common::last_drawn(&rs).unwrap();
+    let want = still(
+        &gpu,
+        fx,
+        &key,
+        swapped.size,
+        &truth_rig(f, &reversed, &f.tune),
+        DebugMode::Off,
+    );
+    if let Err(e) = within_1_lsb(&swapped, &want) {
+        panic!("Swap lenses against the other binding's truth: {e}");
+    }
+    let unswapped = still(&gpu, fx, &key, swapped.size, &rig, DebugMode::Off);
+    must_fail(
+        "Swap lenses against the binding as it was",
+        within_1_lsb(&swapped, &unswapped),
+    );
+    let back = undo_and_paint(&mut h, &rs, &own);
+    same_picture(&back, &first).unwrap();
+
+    // The seam views, by the pane's control.
+    for ((view, label), name) in SEAM_VIEWS[1..]
+        .iter()
+        .zip(["seam-weights.png", "seam-difference.png"])
+    {
+        let mode = view.debug();
+        click(&mut h, Role::RadioButton, label);
+        until(&mut h, label, |h| {
+            state(h).reframe.stitch.seam == *view
+                && common::last_drawn(&rs).is_some_and(|k| k.debug == mode)
+        });
+        common::until_shown(&mut h, &rs);
+        let key = common::last_drawn(&rs).unwrap();
+        assert_eq!(key.debug, mode);
+        let shown = picture(&mut h);
+        let want = still(&gpu, fx, &key, shown.size, &rig, mode);
+        if let Err(e) = within_1_lsb(&shown, &want) {
+            panic!("{label} against the still renderer's {mode:?}: {e}");
+        }
+        must_fail(
+            &format!("the Off picture given to {mode:?}'s reference"),
+            within_1_lsb(&first, &want),
+        );
+        shown.keep(name);
+    }
+    click(&mut h, Role::RadioButton, SEAM_VIEWS[0].1);
+    until(&mut h, "no seam view", |_| {
+        common::last_drawn(&rs).is_some_and(|k| k.debug == DebugMode::Off)
+    });
+    common::until_shown(&mut h, &rs);
+    same_picture(&picture(&mut h), &first).unwrap();
     finish(h);
 }
