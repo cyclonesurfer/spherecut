@@ -367,7 +367,8 @@ P-TRK's pixel half (`samples_lens_offset_is_zero`, M3.6). It ran on clips 9 and 
 2026-11-28 and again on 2026-11-29, and found no offset. Its rule, as M3.6's fix round settled
 it, fails where an offset other than zero beats zero by 5 σ, or where fewer than two windows
 qualify; on both clips nothing is decided at 5 σ, so it passes and the pixel half stays open:
-on clip 9 zero is lowest in every window, by 1.9 to 2.8 σ, clip 10 tells nothing apart, and the
+on clip 9 zero is lowest in every window and the margins at the four k ≠ 0, over its four
+windows, lie 1.9 to 2.8 σ above it, clip 10 tells nothing apart, and the
 part of a frame it regresses is zero within its error on both
 (`docs/research/m3/fit-clip9.md`). Whether an LRV began with its
 master is M3.14's `lrv_matches_master`. The X5 can carry **two AAC streams** when an external mic is

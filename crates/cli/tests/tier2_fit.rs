@@ -1373,9 +1373,9 @@ fn planted_late() -> (LensOffset, f64) {
 /// 10 320 s), peak 1507 MiB; at `0510bea`, after the fix round, alone
 /// on the box: 852.0 s (the control 1.3 s, clip 9 497.1 s, clip 10
 /// 353.6 s), peak 1511 MiB. Neither clip is decided at 5 σ: clip 9's
-/// four windows put its margins 1.9 to 2.8 σ above 0, clip 10's six
-/// −1.5 to 1.8 σ about it, and the planted late lens is found at k = −1
-/// by 48 σ.
+/// margins at the four k ≠ 0, over its four windows, lie 1.9 to 2.8 σ
+/// above 0, clip 10's over its six −1.5 to 1.8 σ about it, and the
+/// planted late lens is found at k = −1 by 48 σ.
 #[test]
 #[ignore = "tier2: Pat's X5 samples (Tier 2c: SPHERECUT_SAMPLES and the CPU only)"]
 fn samples_lens_offset_is_zero() {

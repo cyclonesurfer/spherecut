@@ -10659,7 +10659,8 @@ note of 2026-11-29 below), each for what it measures.
 `samples_lens_offset_is_zero` fails where an offset other than zero
 between the lenses' frames beats zero by 5 σ, or where fewer than two
 windows qualify. On clip 9 zero is lowest in all four
-windows, by 1.9 to 2.8 σ; on clip 10 the sweep tells nothing apart; and
+windows, and its margins at the four k ≠ 0, over the four, lie 1.9 to
+2.8 σ above it; on clip 10 the sweep tells nothing apart; and
 the part of a frame it regresses is zero within its error on both
 (−0.07 ± 0.07 and 0.15 ± 0.15). No offset was found and none is
 written; nothing is decided at 5 σ either, so P-TRK's pixel half stays
@@ -11524,8 +11525,9 @@ has what it found on Pat's clips and the row it wrote.
   `judge::allowance`) is 0.18° in the open; 0 for a cover, and for a
   wall or a turn with no stated depths; and with depths, the median
   over the bins more than 30° from the nadir of half the greatest
-  distance between the bin's shifts under the clutter at its nearest
-  and at its farthest, over 19 px a degree: 0.1203° at clip 8's 1.5 m and 3 to 5 m. Each judged
+  distance between any two shifts of the bin's 15° sector, under the
+  clutter at its nearest and at its farthest, over 19 px a degree:
+  0.1203° at clip 8's 1.5 m and 3 to 5 m. Each judged
   question records its allowance, and the report the depths.
 - **The translation** (the review's F021): `Geometry.tz` is a
   `TranslationConv`, the stored t or the camera centre −Rᵀt. Stage J
