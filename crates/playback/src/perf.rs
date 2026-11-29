@@ -286,7 +286,7 @@ pub struct PerfStats {
 
 /// The video streams whose decode times are kept apart, by their place
 /// in the open's list ([`PerfStats::decode_of`]): a camera's two lenses.
-pub const DECODE_STREAMS: usize = 2;
+const DECODE_STREAMS: usize = 2;
 
 impl Default for PerfStats {
     fn default() -> Self {
@@ -357,10 +357,10 @@ impl PerfStats {
     /// lens". `stream` is the stream's place in the open's list, 0 and 1
     /// for a pair, as [`PlayerEvent::Opened`](crate::PlayerEvent::Opened)
     /// numbers it, and the times are in milliseconds, each a frame the
-    /// stream's worker handed out. The first [`DECODE_STREAMS`] have a
-    /// ring; a stream that recorded nothing, or lies past them, gives the
-    /// default summary. Like the stages' rings, these are never cleared:
-    /// an open's times follow the open before's.
+    /// stream's worker handed out. The first two, a camera's two lenses,
+    /// have a ring; a stream that recorded nothing, or lies past them,
+    /// gives the default summary. Like the stages' rings, these are never
+    /// cleared: an open's times follow the open before's.
     pub fn decode_of(&self, stream: usize) -> StageSummary {
         match self.decodes.get(stream) {
             Some(ring) => {
@@ -375,7 +375,7 @@ impl PerfStats {
     /// [`record`](Self::record) records a stage's, for M3 plan 13.2's
     /// "decode ms per lens": the decode worker calls it beside its
     /// [`Stage::Decode`] sample. A NaN isn't recorded, nor a stream past
-    /// the first [`DECODE_STREAMS`].
+    /// the first two.
     pub fn record_decode(&self, stream: usize, ms: f32) {
         if !ms.is_nan()
             && let Some(ring) = self.decodes.get(stream)

@@ -42,8 +42,7 @@ pub use decoder::{
 };
 pub use lock::{LockSnapshot, LockSpec, LockStatus, LockTest};
 pub use perf::{
-    Counter, DECODE_STREAMS, DrainWaits, MemoryStats, PerfSnapshot, PerfStats, Stage, StageSummary,
-    WAIT_BUCKETS,
+    Counter, DrainWaits, MemoryStats, PerfSnapshot, PerfStats, Stage, StageSummary, WAIT_BUCKETS,
 };
 pub use player::{
     PREROLL_FRAMES, PlaySpan, PlayState, Player, PlayerConfig, PlayerError, PlayerEvent,
