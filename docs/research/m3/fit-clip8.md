@@ -8,7 +8,10 @@ scene, so what it gives is provisional (M3 plan 8.6). This note holds the first 
 placeholder; the entry it wrote into the table of cameras
 (`crates/camera/src/insta360/known.rs`); what the entry doesn't settle; and the run from the
 row itself, which the Tier 2c gate makes and which the row now holds under. `fit-clip10.md` and
-`fit-clip9.md` are the other two clips.
+`fit-clip9.md` are the other two clips. The first run, and clip 10's that it reads, were made
+again on 2026-11-29 at `0510bea`, after M3.6's fix round, from the placeholder on the same
+frames, alone on the box, and the gates were run that day at the same commit: the numbers below
+are those runs'.
 
 ## The command
 
@@ -17,18 +20,21 @@ rig-fit VID_20261022_165829_00_008.insv --frames 0:300:30 --kind wall --wall 1.5
     --second fit-clip10.json --json fit-clip8.json --known-row
 ```
 
-It was run before `rig-fit` took `--note`, which `--known-row` now needs (below, "The run from
-the row"). The base geometry is the table's row as it stood before the fit, the placeholder: reversed,
-canvas map C, `EulerConv::PLACEHOLDER` (yaw about Y, pitch about X, roll about Z, in that order,
-roll offset −90°), turn axis Y, the translation as stored, V6 read radial only, upright 0.
+It was first run before `rig-fit` took `--note`, which `--known-row` now needs (below, "The run
+from the row"); the rerun adds `--note docs/research/m3/fit-clip8.md`. The base geometry is the
+table's row as it stood before the fit, the placeholder: reversed, canvas map C,
+`EulerConv::PLACEHOLDER` (yaw about Y, pitch about X, roll about Z, in that order, roll offset
+−90°), turn axis Y, the translation as stored, V6 read radial only, upright 0. (The rerun was
+built with the table's row set back to the placeholder for that one build.)
 
 | Run | Wall | User CPU | Peak memory |
 |---|---|---|---|
-| the fit, 10 frames | 134.0 s | 188.6 s | 1953 MiB |
+| the fit, 10 frames (2026-11-29) | 126.4 s | 177.9 s | 2049 MiB |
 
-The fit took 89.9 s of it: 62 unwraps of the strips in 78.2 s and 1175 predicted fields in
-6.9 s. It was run three times as the verdict changed (below), at 126.9 s, 133.2 s and 134.0 s;
-the report's numbers were the same each time, and only the entry moved.
+The fit took 85.3 s of it: 62 unwraps of the strips in 74.1 s and 1196 predicted fields in
+7.5 s. On 2026-11-28 it was run three times as the verdict changed (below), at 126.9 s, 133.2 s
+and 134.0 s (the last 188.6 s of user CPU and 1953 MiB, the fit 89.9 s of it); the report's
+numbers were the same each time, and only the entry moved.
 
 ## The entry
 
@@ -53,7 +59,9 @@ Its evidence isn't this run's. The run printed the verdict's sentence ending in 
 report" and the path its `--json` file was written to, a scratch path of the machine it ran on,
 and the row took a summary written by hand, "best of 2 classes on clips 8 and 10, not decisive;
 provisional until takes 14 and 15", with this note's path, until the review's R17. The row now
-holds what its run from the row prints, as printed (below).
+holds what its run from the row prints, as printed (below). The rerun from the placeholder
+prints the same but for Q6's, "best of 2 classes, not decisive, with the simplest of the 108 of
+its 576 members the second scene's class holds too".
 
 It is stitchable: the gross rule held on both clips (stage G's best band NCC 0.65 here and 0.72
 on clip 10, at least 0.6). Nothing else is decisive, so each value is its rule's redirect or
@@ -65,10 +73,11 @@ and roll about Z, each as stored. The order, the −90° roll offset, the turn a
 binding, the map, the translation and the reading are the placeholder's. Its predicted
 relative rotation is (−0.30°, −179.90°, −1.00°) where the placeholder's is (−0.99°, −179.56°,
 0.69°): 1.21° apart, of which 1.07° and 0.34° are tilts about X and Y, which neither clip
-measures, and 0.44° is relative roll about Z, which clip 10 measures to 0.010° and clip 8
-doesn't. So a stitch under the row differs from one under the placeholder by up to a degree
-at the seam, about 20 px at 3840² across it. Which is nearer the camera is not known: the
-row is the member the two clips' classes agree on, and take 14 measures the tilts.
+measures, and 0.44° is relative roll about Z, which clip 10 measures to 0.010° (stage F's σ on
+its first run's frames) and clip 8 doesn't. So a stitch under the row differs from one under
+the placeholder by about 1.2° at the seam, about 23 px at 3840² across it. Which is nearer the
+camera is not known: the row is the member the two clips' best reversed classes agree on, and
+take 14 measures the tilts.
 
 At stage G the entry scores 0.6096 on this clip (rank 755 of the 1153 listed; the placeholder
 0.6143, rank 554) and 0.7069 on clip 10 (rank 396; the placeholder 0.6943, rank 1137). It is a
@@ -79,12 +88,15 @@ The rules that fired, seven:
 
 - Gross, settled: held (the best stage-G NCC 0.65 and 0.72, at least 0.6).
 - Q2b, redirected: indistinguishable at the seam, so Reversed is kept (best 0.15 px, runner-up
-  0.46 px, σ 31.6 px, 5 of 5 sets).
-- Q5, redirected: d5 to d12 not measurable at the seam on this unit, so RadialOnly is kept (the
-  worst of 21 readings 0.93 px; best 0.07 px, runner-up 0.09 px, 0 of 5 sets).
-- Q6, open: best of 2 classes, not decisive, with the simplest of its 576 members (it fails
-  condition 2; the member is the best Reversed class's, the binding kept; best 0.11 px,
-  runner-up 0.15 px, σ 67.4 px, 5 of 5 sets).
+  0.46 px, σ 0.318 px, 5 of 5 sets).
+- Q5, open: best of 21, not decisive, and the reading the classes were judged under is kept
+  (RadialOnly; the best fails conditions 2 and 3, at 0.07 px against the runner-up's 0.09 px,
+  0 of 5 sets, σ 0.318 px). The other V6 readings' predicted fields lie 1.4 px to 29.8 px from
+  the best's, so they aren't 8.6's "not measurable", which asks that they all lie within
+  0.05 px of it.
+- Q6, open: best of 2 classes, not decisive, with the simplest of the 108 of its 576 members
+  the second scene's class holds too (it fails condition 2; the member is the best Reversed
+  class's, the binding kept; best 0.11 px, runner-up 0.15 px, σ 0.155 px, 5 of 5 sets).
 - V3 or V6, redirected: V6, the one field 136 = 4 marks in use (the question is take 14's; V6
   0.46 px, V3 0.61 px, 2 of 5 sets).
 - tz, redirected: AsStored, the physical prior, before Q4 is settled (CameraCentre ranks first
@@ -113,10 +125,12 @@ from 90 on are at rest, and the five sets hold them: 90 and 240, 120 and 270, 15
 | 270 | 0.001° | 1 | 28 | 9 | 0.88 | 5.9° | 0.69° |
 
 Against the synthetic floors (D65's "that the floors suit footage"): the planted file of
-`rig_fit_reports_a_planted_insv` gives 72 valid and 72 informed bins a frame at a median NCC of
-0.95, and term standard errors of 0.0008° to 0.0012°. Here 9 to 12 bins of 72 pass the
-information floor, 23 to 29 are valid on the frames at rest, and no term's standard error is
-under 0.09°: the terms are finite and not measured. The informed bins lie in 5 sectors on one
+`rig_fit_reports_a_planted_insv` gives 70 to 71 valid bins a frame, as many informed, at a median
+NCC of 0.95, and term standard errors of 0.028° to 0.046°, as the review measured it at
+`2657325`; that is taken under the table's row, which binds and reads otherwise than the file
+was planted, so it is no noise floor. Here 9 to 12 bins of 72 pass the information floor, 24 to
+29 are valid on the frames at rest, and no term's standard error is under 0.088° (0.093° on the
+frames at rest), about twice the planted file's worst: the terms are finite and not measured. The informed bins lie in 5 sectors on one
 side and 3 on the other (below), an arc on each side of the ring, which D65's table puts at
 tens of times one bin's noise for a0. The run sets no dark floor, and the report counts no bin
 as part sky or dark; the porch's open side shows sky in some bins, which nothing tells apart
@@ -160,12 +174,14 @@ predict: the placeholder at (−0.99°, −179.56°, 0.69°), the class's simple
 −179.90°, −0.30°) and the entry at (−0.30°, −179.90°, −1.00°) all fit to 0.146 px, their
 difference taken up by the sectors' depth. Clip 8 can't rank one composition of the stored
 angles against another, nor one binding against the other (0.109 px against 0.146 px at a σ
-of 67 px).
+of 0.155 px).
 
 Condition 1's parallax allowance is 0.1203° on this clip, from the stated 1.5 m and 3 to 5 m
-(the review's F019). σ is 31.6 px for the questions of one class and 67.4 px for Q6, from the
-spread over the sets, against the floor of 0.05 px. Every judged question passes condition 1
-and fails condition 2.
+(the review's F019). σ is 0.318 px for the questions of one class and 0.155 px for Q6, each of
+stage J's judged fit (for Q6, the best class's): the larger of the spread over the sets, the
+median over the bins of each bin's mean's standard error, and the floor of 0.05 px. The spread
+sets the first; the bins' standard error sets the second, where class 0's spread is 0.083 px.
+Every judged question passes condition 1 and fails condition 2.
 
 The V6 readings, with the class fixed (residual, and its part along the seam):
 
@@ -196,7 +212,8 @@ the best plus 5 σ and the best plus 0.3 px; and the best winning at least 4 of 
 | tz | camera centre, 0.375 px | as stored, 0.460 px | 5 of 5 | holds, fails, holds | open |
 | Up and down | none | | | its own rule | open |
 
-Q2b and Q6 lean opposite ways on the binding, each far inside σ. Q2b takes the leading class's
+Q2b and Q6 lean opposite ways on the binding, each by less than its σ (0.31 px at 0.318 px,
+0.04 px at 0.155 px). Q2b takes the leading class's
 member, which is bound directly, as stage J fits it with the centres held (0.460 px, the fit
 the readings and tz are judged from too), and fits the same member bound the other way again
 (0.146 px). Q6 ranks the classes as each fits with the undetermined directions held, and there
@@ -235,12 +252,12 @@ to 13: not physical either.
   reversed class, at 1.14 px, holds 108 members, and the entry is the simplest of those that
   this clip's reversed class holds too, the first as this clip lists them among equals. That
   is 8.6's "the simplest member the two scenes agree on". Clip 10's ranking isn't decisive (it
-  fails condition 2, σ 5.35 px, four sets of five), and its class is 108 members wide: its own
+  fails condition 2, σ 2.289 px, four sets of five), and its class is 108 members wide: its own
   first member, with the yaw negated in place of the roll, predicts (0.30°, −179.90°, 1.00°),
   1.32° from the entry, 1.27° of it tilt. Take 14 settles the class; until then the tilts are
   unmeasured and a stitch may show the seam off by a degree.
 - **The binding.** Reversed is kept because the seam doesn't tell the two apart (0.15 px
-  against 0.46 px at σ 31.6 px). Stage J's best class on this clip is the direct one. Take 15
+  against 0.46 px at σ 0.318 px). Stage J's best class on this clip is the direct one. Take 15
   settles it.
 - **The scale** (above), **the translation** (camera centre ranks first on both clips, never
   by the margin), **the V6 terms past d4**, and **V3 against V6** (clip 10 prefers V3, 0.41 px
@@ -272,21 +289,26 @@ So up and down is the placeholder's, kept and not measured: the entry's rig hold
 placeholder's nadir at no quarter turn.
 
 The camera's thumbnail (record 2) registers 14.92° from our stitch of frame 0 under stage G's
-best candidate, by a rotation of (−13.76°, −1.12°, −5.66°) at an NCC of 0.810: the two disagree
-by 8.6's 1°. Record 2 is never fitted to, and with the rule open the verdict doesn't read it.
+best candidate, by a rotation of (−13.76°, −1.12°, −5.66°) at an NCC of 0.810: the two disagree,
+by 14.9° against 8.6's 1°. Record 2 is never fitted to, and with the rule open the verdict
+doesn't read it.
 
 Under the row itself the Tier 2c gate `samples_thumbnail_orientation` measures 14.50°, by
-(−13.07°, −0.88°, −6.23°) at an NCC of 0.807, and 84.88° under a quarter turn more. So the two
-call the same way up, which is the gate's control, and they don't agree within its 1°: **the
-gate fails**, in 6.9 s (peak 1658 MiB), and it is left failing. Thirteen of the degrees are a
-tilt about X, and the camera stands tipped. The file's own accelerometer rests at (−0.972,
+(−13.07°, −0.88°, −6.23°) at an NCC of 0.807. As the orchestrator settled it on 2026-11-29, the
+gate holds that rotation to a tilt about a horizontal axis: its twist about the vertical must be
+under 1°, and the tilt is printed and not judged. The twist is −0.880° and the tilt 14.478°
+about (−0.899, 0, −0.437): **the gate passes**, in 10.2 s (peak 1706 MiB). Its controls, our
+stitch turned a quarter turn about the vertical (+89.12°) and with its lenses swapped
+(+179.22°), each fail the 1°. Under the next upright, Plus90, the registration is 84.88°, a
+twist of +11.65° and a tilt of 84.23°. Thirteen of the degrees are a tilt about X, and the
+camera stands tipped. The file's own accelerometer rests at (−0.972,
 −0.218, −0.110) g for the whole clip: gravity lies 14.13° from its nearest axis, 12.6° and 6.3°
 off it in the other two. (Record 3, read for this note by a scratch script from the layout in
 `docs/formats/insta360.md` 3.4; nothing in the repository reads it yet.) The registration's
 13.07° and 6.23° are those two angles to half a degree. So record 2 is the camera's stitch
-levelled by gravity, and ours isn't levelled. No geometry meets the gate's 1° until a stitch
-is levelled from the accelerometer; what is left after the tilt is about a degree, 0.9° of it
-a heading the accelerometer doesn't give. In the stills below the far horizon sits about 10°
+levelled by gravity, and ours isn't levelled, which is why the gate judges the twist alone:
+what is left after the tilt is about a degree, 0.9° of it a heading the accelerometer doesn't
+give, and that is the twist it holds under 1°. In the stills below the far horizon sits about 10°
 above the picture's equator, as it would.
 
 ## The run from the row (the Tier 2c gate)
@@ -325,9 +347,10 @@ So no row was the entry of its own run. The verdict now keeps the base's own mem
 base is one of the members it may take, and takes the simplest otherwise
 (`a_fit_that_starts_from_a_member_keeps_it`): a class's members are what the fit can't tell
 apart, so nothing it found moves the base off itself. With that the run from the row writes
-the row, and the gate passes (728.7 s by its own clock, 1180 s of user CPU, peak 2431 MiB:
-the two scans 145.0 s and 285.2 s, clip 10's fit 144.9 s, clip 9's refusal 14.8 s and this
-clip's fit 123.2 s).
+the row, and the gate passes (its run of 2026-11-29 at `0510bea`: 724.2 s by its own clock,
+1204.0 s of user CPU, peak 2540 MiB; the two scans 141.9 s and 276.1 s, clip 10's fit 145.9 s,
+clip 9's refusal 16.3 s and this clip's fit 128.1 s. Its first passing run, on 2026-11-28, took
+728.7 s and 2431 MiB).
 
 Since 2026-11-29 the gate's run of this clip names this note, `--note
 docs/research/m3/fit-clip8.md`, which `--known-row` needs and which the entry's evidence ends
@@ -344,7 +367,9 @@ and down open at Zero, which keeps the base's up and down. docs/research/m3/fit-
 (one line in the row). The gate holds the row's evidence to the entry's word for word, as it
 holds the conventions, so a run whose rules fire otherwise fails it until that row is pasted.
 Its counts (8 classes, 108 members) are this run's, from the row, not the first run's (2
-classes), and they move with the frames at rest where no convention need. A provisional entry
+classes), and they move with the frames at rest where no convention need: from the row with
+the first run's report of clip 10 as its second scene, the same conventions print Q6 as "with
+the base's own of the 24 of its 108 members the second scene's class holds too". A provisional entry
 whose evidence differs is "a different guess" to `check`'s `provisional_geometry` (media's
 `superseded`), so pasting new words alone flags every project made under the row, its geometry
 the same (the fix round's review of R17).
@@ -390,7 +415,8 @@ the first run), the same reading first, and 1152 survive. Stage F's median resid
 | centre, y | 9.8 px | 4.4 px |
 
 The two tilts are undetermined, as on any clip whose depth is free in each sector; the relative
-roll is measured, to 0.19°. The classes, within 0.375°:
+roll is measured, to 0.19°. The classes, within 0.375° about Z (stage J's max(0.05°, 3σ) there;
+none about the tilts):
 
 | Class | Residual | Wins | Binding | Members | Holds |
 |---|---|---|---|---|---|
@@ -403,8 +429,8 @@ roll is measured, to 0.19°. The classes, within 0.375°:
 | 6 | 0.553 px | 0 | reversed | 192 | |
 | 7 | 1.011 px | 0 | direct | 192 | |
 
-The questions, at a σ of 107.7 px (112.7 px for Q6), each passing condition 1 and failing
-condition 2:
+The questions, at a σ of 0.409 px (0.337 px for Q6), set in both by the bins' standard error
+(the sets' spread is 0.288 px and 0.026 px), each passing condition 1 and failing condition 2:
 
 | Question | Best | Runner-up | Sets won |
 |---|---|---|---|
@@ -435,8 +461,8 @@ for the wall and 0.2 to 0.33 m⁻¹ beyond it, A and B put the farthest sector a
 the entry's map, and it isn't a ranking: the flag reads the farthest sector alone and fires on
 none. Q4 stays take 14's.
 
-The thumbnail registers as in the first run (14.92°, the same candidate), and the gain is
-−0.019, −0.038 and −0.064 for R, G and B.
+The thumbnail registers as in the first run (14.92°, the same candidate), and the gain, ln of
+track 1's lens over track 0's, is −0.019, −0.038 and −0.064 for R, G and B.
 
 ## Stills under the row
 
@@ -476,9 +502,11 @@ frames' rows above: the row's strips match better than the placeholder's on this
 
 ## The gain (P-GAIN)
 
-In the first run, ln of lens 1 over lens 0 in the band, for R, G and B: −0.0120, −0.0365 and
-−0.0602, with a spread over the sets of 0.0032, 0.0017 and 0.0017. Lens 1 is 1 % to 6 % darker in the band, bluest
-most, well outside the spread; on clip 10 the three were within 1.2 %. One lens faces the open
+In the first run, ln of track 1's lens over track 0's in the band, for R, G and B: −0.0120,
+−0.0365 and −0.0602, with a spread over the sets of 0.0032, 0.0017 and 0.0017. (Before the fix
+round the report gave it between the blocks of the leading group's binding, unrecorded; on
+this run block 1 was track 1's, so the numbers are the same.) Track 1's lens is 1 % to 6 % darker
+in the band, bluest most, well outside the spread; on clip 10 the three were within 1.2 %. One lens faces the open
 side of the porch here, so this is the scene's light as much as the lenses'.
 
 ## The image circle (U13)
