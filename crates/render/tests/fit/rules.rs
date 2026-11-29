@@ -1587,7 +1587,8 @@ fn clips_8_and_10_give_the_provisional_entry() {
     // The gross class, with the fine class open until take 14.
     assert_eq!(says(&entry, Id::Q6, Outcome::Redirect), Ok(()));
     let text = &fired(&entry, Id::Q6).unwrap().text;
-    assert!(text.contains("the simplest of 3 members"), "{text}");
+    let of_its_3 = |text: &str| text.contains("the simplest of its 3 members");
+    assert!(of_its_3(text), "{text}");
     assert!(text.contains("the fine class open until take 14"), "{text}");
     // The simplest member the two scenes agree on: a second scene whose
     // best class holds the twin alone leaves the twin, and the class
@@ -1603,6 +1604,16 @@ fn clips_8_and_10_give_the_provisional_entry() {
     must_fail(
         "the class's simplest member where the second scene holds its twin alone",
         agreed.geometry.extrinsics == found().extrinsics,
+    );
+    // Its text says which members it was the simplest of.
+    let text = &fired(&agreed, Id::Q6).unwrap().text;
+    assert!(
+        text.contains("the simplest of the 1 of its 3 members the second scene's class holds too"),
+        "{text}"
+    );
+    must_fail(
+        "the simplest of the second scene's 1 called the simplest of all 3",
+        of_its_3(text),
     );
     assert_eq!(says(&entry, Id::V3V6, Outcome::Redirect), Ok(()));
     assert_eq!(says(&entry, Id::Tz, Outcome::Redirect), Ok(()));
@@ -1834,7 +1845,7 @@ fn a_fit_that_starts_from_a_member_keeps_it() {
     let entry = verdict(&wall, Some(&turns), &stand_in());
     assert_eq!(of(&entry.geometry), of(&twin()), "{:?}", entry.geometry);
     let text = &fired(&entry, Id::Q6).unwrap().text;
-    assert!(text.contains("the base's own of 3 members"), "{text}");
+    assert!(text.contains("the base's own of its 3 members"), "{text}");
     // Control: the placeholder, which the class doesn't hold.
     let placed = verdict(&judged(clip_8()), Some(&judged(clip_10())), &stand_in());
     must_fail(
@@ -1843,7 +1854,7 @@ fn a_fit_that_starts_from_a_member_keeps_it() {
     );
     assert_eq!(of(&placed.geometry), of(&found()));
     let text = &fired(&placed, Id::Q6).unwrap().text;
-    assert!(text.contains("the simplest of 3 members"), "{text}");
+    assert!(text.contains("the simplest of its 3 members"), "{text}");
     // Control: a base the second scene's best class doesn't hold.
     let mut narrow = clip_10();
     narrow.classes[0]

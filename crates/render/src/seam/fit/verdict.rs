@@ -269,6 +269,10 @@ struct Ruling<'a> {
     member: Option<Geometry>,
     /// The class it was taken from.
     from: Option<&'a Class>,
+    /// How many of that class's members the second scene's class holds
+    /// too, where the member was taken from among those; `None` where
+    /// it was taken from the whole class.
+    among: Option<usize>,
     /// The quarter turn of the member the entry's geometry was taken
     /// from, which the fit gave it; `None` where it took none.
     taken: Option<QuarterTurn>,
@@ -315,7 +319,11 @@ impl<'a> Ruling<'a> {
             theirs.is_some_and(|class| class.members.iter().any(|m| of(m) == of(member)))
         };
         let bound = || class.members.iter().filter(|m| m.binding == kept);
-        let member = pick(bound().filter(agreed), self.base).or_else(|| pick(bound(), self.base));
+        let shared = bound().filter(agreed).count();
+        let (member, among) = match pick(bound().filter(agreed), self.base) {
+            Some(member) => (Some(member), Some(shared)),
+            None => (pick(bound(), self.base), None),
+        };
         let Some(member) = member.cloned() else {
             return;
         };
@@ -323,6 +331,7 @@ impl<'a> Ruling<'a> {
         self.taken = Some(member.upright);
         self.member = Some(member);
         self.from = Some(class);
+        self.among = among;
     }
 }
 
@@ -481,10 +490,19 @@ impl Ruling<'_> {
         };
         let named = judged.class.and_then(|class| self.first.classes.get(class));
         let members = self.from.map_or(0, |class| class.members.len());
-        // Which member it is: the base's own, kept, or the simplest.
+        // Which member it is: the base's own, kept, or the simplest; and
+        // of which of the class's members, all or those the second
+        // scene's class holds too.
         let which = match conventions(member) == conventions(self.base) {
             true => "the base's own",
             false => "the simplest",
+        };
+        let of = |whose: &str| match self.among {
+            Some(n) if n < members => format!(
+                "{which} of the {n} of {whose} {members} members the second scene's class holds \
+                 too"
+            ),
+            _ => format!("{which} of {whose} {members} members"),
         };
         // Taken from another class than the one stage J names.
         let moved = match (named, self.from) {
@@ -518,7 +536,7 @@ impl Ruling<'_> {
         };
         match q.map(|q| decisive(q, self.usable, self.other, same)) {
             Some(Ok(())) if open.is_empty() && !self.rules.provisional => {
-                let text = format!("{which} of the settled class's {members} members ({at})");
+                let text = format!("{} ({at})", of("the settled class's"));
                 self.said.settled(QuestionId::Q6, text);
             }
             Some(Ok(())) => {
@@ -528,16 +546,17 @@ impl Ruling<'_> {
                     ""
                 };
                 let text = format!(
-                    "the gross class and the relative roll, with {which} of {members} \
-                     members and the fine class open{until} ({at}; open directions {open:?})"
+                    "the gross class and the relative roll, with {} and the fine class \
+                     open{until} ({at}; open directions {open:?})",
+                    of("its")
                 );
                 self.said.redirected(QuestionId::Q6, text);
             }
             Some(Err(why)) => {
                 let text = format!(
-                    "best of {} classes, not decisive, with {which} of its {members} \
-                     members ({why}; {at})",
-                    self.first.classes.len()
+                    "best of {} classes, not decisive, with {} ({why}; {at})",
+                    self.first.classes.len(),
+                    of("its")
                 );
                 self.said.open(QuestionId::Q6, text);
             }
@@ -1012,12 +1031,16 @@ pub fn verdict(primary: &FitReport, second: Option<&FitReport>, rules: &Rules) -
             })
         })
     };
-    let member = named
-        .and_then(|class| {
+    let (member, among) = match named {
+        Some(class) => {
             let shared = class.members.iter().filter(agreed);
-            pick(shared, &primary.base).or_else(|| pick(class.members.iter(), &primary.base))
-        })
-        .cloned();
+            match pick(shared.clone(), &primary.base) {
+                Some(member) => (Some(member.clone()), Some(shared.count())),
+                None => (pick(class.members.iter(), &primary.base).cloned(), None),
+            }
+        }
+        None => (None, None),
+    };
     let mut taken = None;
     if let Some(member) = &member {
         take(&mut geo, member);
@@ -1043,6 +1066,7 @@ pub fn verdict(primary: &FitReport, second: Option<&FitReport>, rules: &Rules) -
         rules,
         usable: None,
         from: member.as_ref().and(named),
+        among,
         member,
         taken,
         geo,
