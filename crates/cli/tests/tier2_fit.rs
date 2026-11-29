@@ -134,10 +134,10 @@ fn passes_gross(report: &FitReport) -> bool {
 }
 
 /// Whether `report` holds what 19.4 records of a wall's or a turning
-/// clip's fit: its questions in 8.6's order, each once, the gross rule,
-/// the binding and the Euler class among them; each one the
-/// decisiveness rule judges with a σ of the floor at least (0.05 px at
-/// 3840²), settled only where conditions 1 to 3 all hold, and open
+/// clip's fit: its questions in [`QuestionId::ALL`]'s order, each once,
+/// the gross rule, the binding and the Euler class among them; each one
+/// the decisiveness rule judges with a σ of the floor at least (0.05 px
+/// at 3840²), settled only where conditions 1 to 3 all hold, and open
 /// otherwise; the gross rule's answer the one its NCC gives; and the
 /// directions stage F leaves undetermined, both tilts among them where
 /// q is free in each sector (8.4), each a unit vector.
@@ -147,7 +147,7 @@ fn stated(report: &FitReport) -> Result<(), String> {
     if !places.windows(2).all(|pair| pair[0] < pair[1]) {
         let ids: Vec<QuestionId> = report.questions.iter().map(|q| q.id).collect();
         return Err(format!(
-            "the questions aren't in 8.6's order, each once: {ids:?}"
+            "the questions aren't in the fit's order, each once: {ids:?}"
         ));
     }
     for asked in [QuestionId::Gross, QuestionId::Q2b, QuestionId::Q6] {
@@ -879,7 +879,7 @@ fn the_provisional_checks_read_made_reports() {
     );
     assert!(why.contains("settled with conditions"), "{why}");
     let why = must_fail(
-        "the questions out of 8.6's order",
+        "the questions out of the fit's order",
         changed(&|r| r.questions.swap(1, 2)),
     );
     assert!(why.contains("order"), "{why}");

@@ -168,8 +168,11 @@ impl Said {
     }
 
     /// A redirect that is its row's last word: `Reversed` where the
-    /// bindings can't be told apart, V6, and `RadialOnly` where d5 to
-    /// d12 can't be measured.
+    /// bindings can't be told apart, V6 on the takes, `RadialOnly` where
+    /// d5 to d12 can't be measured, and the stored translation where its
+    /// two readings aren't told apart. It doesn't hold the entry back,
+    /// so its clause says what the row took: a settled entry's evidence
+    /// names no question open.
     fn ruled(&mut self, question: QuestionId, text: String, plain: Plain) {
         self.say(question, Outcome::Redirect, text, plain);
     }
@@ -335,7 +338,9 @@ fn turned(turn: QuarterTurn) -> String {
     }
 }
 
-/// The scenes the rules read, as `rig-fit`'s `--kind` names them.
+/// The scenes the rules read, as `rig-fit`'s `--kind` names them. Two
+/// reports in the open are one take's two headings, as the usable
+/// take's rule reads the second (take 14 turns about 90° between them).
 fn scenes(first: Kind, other: Option<Kind>) -> String {
     let one = |kind: Kind| match kind {
         Kind::Open => "a take in the open",
@@ -344,7 +349,7 @@ fn scenes(first: Kind, other: Option<Kind>) -> String {
         Kind::Cover => "a covered lens",
     };
     let two = |kind: Kind| match kind {
-        Kind::Open => "two takes in the open",
+        Kind::Open => "a take in the open at two headings",
         Kind::Wall => "two walls",
         Kind::Turn => "two turns",
         Kind::Cover => "two covered lenses",
@@ -367,10 +372,11 @@ fn listed(names: &[&str]) -> String {
 
 /// The entry's evidence, for people, which the table of cameras holds and
 /// `probe`, `frame`, `doctor` and `check` show: the scenes the rules read,
-/// each rule's clause in 8.6's order, the questions left open, the
-/// status and the run's note. It reads nothing but those, so a ruling
-/// that differs from another only in the counts its rules' texts give
-/// (how many classes, members or readings) says the same words.
+/// each rule's clause in [`QuestionId::ALL`]'s order, the questions left
+/// open, the status and the run's note. It reads nothing but those, so
+/// a ruling that differs from another only in the counts its rules'
+/// texts give (how many classes, members or readings) says the same
+/// words.
 fn for_people(
     first: Kind,
     other: Option<Kind>,
@@ -395,9 +401,11 @@ fn for_people(
         .filter(|(_, plain)| *plain == Plain::Open)
         .map(|(id, _)| named(*id))
         .collect();
-    match open.len() {
-        0 => {}
-        1 => parts.push(format!("{} is open", open[0])),
+    match open.as_slice() {
+        [] => {}
+        // The lens angles are plural, alone or not.
+        [one] if *one == named(QuestionId::Q6) => parts.push(format!("{one} are open")),
+        [one] => parts.push(format!("{one} is open")),
         _ => parts.push(format!("{} are open", listed(&open))),
     }
     let until = if rules.provisional {
@@ -939,7 +947,9 @@ impl Ruling<'_> {
         }
     }
 
-    /// V3 or V6: the one the rule settles on take 14, and V6 otherwise.
+    /// V3 or V6: the one the rule settles on take 14, and V6 otherwise,
+    /// which on the takes is the row's last word and on stand-in clips
+    /// leaves the question to take 14.
     fn generation(&mut self) {
         let Some(q) = self.first.question(QuestionId::V3V6) else {
             return;
@@ -948,14 +958,16 @@ impl Ruling<'_> {
             return;
         };
         let at = numbers(q);
-        let held = if self.rules.provisional {
-            Err("the question is take 14's".to_owned())
-        } else {
-            decisive(q, self.usable, self.other, |_, theirs| {
-                theirs.best == q.best
-            })
-        };
-        match held {
+        if self.rules.provisional {
+            self.geo.generation = Generation::V6;
+            let why = "the question is take 14's";
+            let text = format!("V6, the one field 136 = 4 marks in use ({why}; {at})");
+            self.said.redirected(QuestionId::V3V6, text, Plain::Open);
+            return;
+        }
+        match decisive(q, self.usable, self.other, |_, theirs| {
+            theirs.best == q.best
+        }) {
             Ok(()) => {
                 self.geo.generation = best;
                 let clause = match best {
@@ -968,7 +980,9 @@ impl Ruling<'_> {
             Err(why) => {
                 self.geo.generation = Generation::V6;
                 let text = format!("V6, the one field 136 = 4 marks in use ({why}; {at})");
-                self.said.ruled(QuestionId::V3V6, text, Plain::Open);
+                // 8.6's words for it, with the file in place of its field.
+                let plain = Plain::Clause("V3 or V6 is V6, the one the file marks in use".into());
+                self.said.ruled(QuestionId::V3V6, text, plain);
             }
         }
     }
@@ -1138,7 +1152,10 @@ impl Ruling<'_> {
             Err(why) => {
                 self.geo.tz = TranslationConv::AsStored;
                 let text = format!("AsStored, not decisive ({why}; {at})");
-                self.said.ruled(QuestionId::Tz, text, Plain::Open);
+                let plain = Plain::Clause(
+                    "the translation is read as stored, its two readings not told apart".into(),
+                );
+                self.said.ruled(QuestionId::Tz, text, plain);
             }
         }
     }
@@ -1281,13 +1298,15 @@ impl Ruling<'_> {
 /// Its evidence is for people, which the table of cameras holds and
 /// every tool that shows the table shows: the scenes the rules read, by
 /// `rig-fit`'s kinds and as stand-ins where they are, each rule's
-/// clause in 8.6's order (what it settled on, or what it found where it
-/// didn't settle, in the plan's words such as "indistinguishable at the
-/// seam"), the questions left open, the status and the rules' own
-/// evidence, the run's note. It has no number but the takes' and no
-/// count, so it is the same for two rulings whose rules fire alike and
-/// differ only in how many classes, members or readings they found or
-/// in whether the member is the base's own. The entry's
+/// clause in [`QuestionId::ALL`]'s order (what it settled on, or what it
+/// found where it didn't settle, in the plan's words such as
+/// "indistinguishable at the seam"; a redirect that is its row's last
+/// word says what the row took), the questions left open, the status
+/// and the rules' own evidence, the run's note. It has no number but
+/// the takes' and no count, so it is the same for two rulings whose
+/// rules fire alike and differ only in how many classes, members or
+/// readings they found or in whether the member is the base's own. A
+/// settled entry's evidence names no question open. The entry's
 /// [`Entry::ruling`] keeps the rules' full text, with the counts.
 ///
 /// It always returns an entry (8.6's "M3.6 always writes an entry"): it

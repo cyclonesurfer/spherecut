@@ -10867,12 +10867,18 @@ where no convention does; and it spelt values as the code does
 frame's stitch, doctor `--file`, look and `provisional_geometry`. The
 entry's geometry now holds the sentence, which the row takes as
 `rig-fit --known-row` prints it: the scenes as `rig-fit`'s kinds name
-them and as stand-ins where they are, each rule's clause in 8.6's
-order (what it settled on, or what it found, in the plan's words where
-it has them, such as "indistinguishable at the seam"), the questions
-left open, the status and the note's path. It reads nothing else, so
-it has no count, and the run from the placeholder and the gate's run
-from the row print the same words. On clips 8 and 10 it is "On
+them and as stand-ins where they are (two reports in the open are one
+take at two headings); each rule's clause, what it settled on or what
+it found, in the plan's words where it has them, such as
+"indistinguishable at the seam", in the order the fit lists its
+questions, which is 8.6's table's but for Q5 before Q6; the questions
+left open; the status; and the note's path. A redirect that is its
+row's last word on the takes says what the row took ("V3 or V6 is V6,
+the one the file marks in use"; "the translation is read as stored,
+its two readings not told apart"), so a settled entry's evidence names
+no question open. It reads nothing else, so it has no count, and the
+run from the placeholder and the gate's run from the row print the
+same words. On clips 8 and 10 it is "On
 stand-in clips, a wall and a turn: the lenses stitch; the lens order is
 indistinguishable at the seam; the V6 reading, the lens angles, V3 or
 V6, the translation and up and down are open. Provisional until takes

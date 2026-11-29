@@ -2494,7 +2494,8 @@ pub enum QuestionId {
 }
 
 impl QuestionId {
-    /// Every question, in 8.6's order.
+    /// Every question, in the order of 8.6's table but for Q5, which
+    /// comes before Q6 here.
     pub const ALL: [QuestionId; 11] = [
         QuestionId::Usable,
         QuestionId::Gross,

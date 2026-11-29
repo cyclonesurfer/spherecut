@@ -253,8 +253,8 @@ fn fitted(kind: Kind, members: Vec<Geometry>) -> FitReport {
     report
 }
 
-/// `report` with its questions in 8.6's order and the decisiveness
-/// rule's conditions worked from its numbers.
+/// `report` with its questions in [`QuestionId::ALL`]'s order and the
+/// decisiveness rule's conditions worked from its numbers.
 fn judged(mut report: FitReport) -> FitReport {
     let place = |id: QuestionId| QuestionId::ALL.iter().position(|other| *other == id);
     report.questions.sort_by_key(|q| place(q.id));
@@ -670,14 +670,15 @@ impl Rng {
 }
 
 /// What every entry holds, whatever its reports: this build's version;
-/// each rule at most once, in 8.6's order; unstitchable exactly where
-/// every clip that asked the gross rule fails it, and then the base as
-/// given with the gross rule alone; and otherwise the fit's own
-/// extrinsics, whether or not a question stays open: those of a member
-/// of the class stage J names, or stage J's own where it names none;
-/// or, where Q2b's rule keeps another binding than that class's, those
-/// of a member of that binding in the best class that has one.
-/// A settled status comes with no open rule and never from stand-ins.
+/// each rule at most once, in [`QuestionId::ALL`]'s order; unstitchable
+/// exactly where every clip that asked the gross rule fails it, and then
+/// the base as given with the gross rule alone; and otherwise the fit's
+/// own extrinsics, whether or not a question stays open: those of a
+/// member of the class stage J names, or stage J's own where it names
+/// none; or, where Q2b's rule keeps another binding than that class's,
+/// those of a member of that binding in the best class that has one.
+/// A settled status comes with no open rule, never from stand-ins, and
+/// with an evidence that names no question open ([`none_open`]).
 fn holds(
     entry: &Entry,
     primary: &FitReport,
@@ -759,11 +760,13 @@ fn holds(
         }
     }
     let open = entry.fired.iter().any(|f| f.outcome == Outcome::Open);
-    if entry.geometry.status == Status::Settled
-        && primary.base.status != Status::Settled
-        && (open || rules.provisional)
-    {
-        return Err("settled with a rule open, or from stand-ins".to_owned());
+    if entry.geometry.status == Status::Settled && primary.base.status != Status::Settled {
+        if open || rules.provisional {
+            return Err("settled with a rule open, or from stand-ins".to_owned());
+        }
+        if let Err(open) = none_open(&entry.geometry.evidence) {
+            return Err(format!("settled, with an evidence that says {open:?}"));
+        }
     }
     Ok(())
 }
@@ -2073,6 +2076,105 @@ fn the_evidence_is_the_ruling_without_its_counts() {
     println!("take 14: {}", settled.geometry.evidence);
     assert_ne!(settled.geometry.evidence, open.geometry.evidence);
     for_people(&settled.geometry.evidence).unwrap();
+}
+
+/// Whether `evidence` names no question as open, or the clauses that
+/// do: the list of those left open ("… are open") and a clause that
+/// says one is ("the fine class, which is open until take 14").
+fn none_open(evidence: &str) -> Result<(), String> {
+    let open: Vec<&str> = evidence
+        .split([';', ':'])
+        .filter(|clause| clause.contains(" is open") || clause.contains(" are open"))
+        .collect();
+    match open.is_empty() {
+        true => Ok(()),
+        false => Err(open.join(";")),
+    }
+}
+
+/// A settled entry's evidence leaves no question open. Where a rule's
+/// redirect is its row's last word on the takes themselves, V6 where V3
+/// or V6 isn't decisive and the stored translation where the wall's two
+/// readings aren't told apart, the sentence says what the row took, as
+/// it does for a rule that settles. Take 14 is one take at two
+/// headings, and the lens angles, alone among the open questions, are
+/// open.
+///
+/// Controls: the same reports under rules that leave the question to
+/// another take or to Q4, the stand-ins' for V3 or V6 and those before
+/// Q4 is settled for the translation, whose sentences name it open and
+/// on which the same check must fail.
+#[test]
+fn a_settled_entry_leaves_no_question_open() {
+    let _time = timed("a_settled_entry_leaves_no_question_open");
+    use QuestionId as Id;
+    // V3 lower by 0.29 px on take 14.
+    let mut v3 = take_14();
+    *q(&mut v3, Id::V3V6) = ranked(
+        Id::V3V6,
+        [Generation::V3, Generation::V6].map(Answer::Generation),
+        [0.1, 0.39],
+    );
+    // The wall's two readings 0.29 px apart, the wall at 0.67 m⁻¹ and
+    // every direction determined, so that Q6 settles.
+    let mut wall = clip_8();
+    wall.fine.as_mut().unwrap().undetermined.clear();
+    *q(&mut wall, Id::Tz) = ranked(
+        Id::Tz,
+        [TranslationConv::CameraCentre, TranslationConv::AsStored].map(Answer::Tz),
+        [0.1, 0.39],
+    );
+    for member in &mut wall.classes[0].members {
+        member.tz = TranslationConv::CameraCentre;
+    }
+    let before_q4 = Rules {
+        scale_settled: false,
+        ..rules()
+    };
+    let cases = [
+        (
+            "V3 lower by 0.29 px",
+            &v3,
+            Id::V3V6,
+            "V3 or V6 is V6, the one the file marks in use",
+            stand_in(),
+            "V3 or V6",
+        ),
+        (
+            "the wall's two readings 0.29 px apart",
+            &wall,
+            Id::Tz,
+            "the translation is read as stored, its two readings not told apart",
+            before_q4,
+            "the translation",
+        ),
+    ];
+    for (name, report, id, took, elsewhere, open) in cases {
+        let entry = of_take(report, &rules());
+        let evidence = &entry.geometry.evidence;
+        println!("{name}: {evidence}");
+        assert_eq!(says(&entry, id, Outcome::Redirect), Ok(()), "{name}");
+        assert_eq!(entry.geometry.status, Status::Settled, "{name}: {evidence}");
+        assert_eq!(none_open(evidence), Ok(()), "{name}");
+        assert!(evidence.contains(took), "{name}: {evidence}");
+        for_people(evidence).unwrap();
+        // The same check where the question is another take's or Q4's.
+        let held = of_take(report, &elsewhere);
+        let why = must_fail(name, none_open(&held.geometry.evidence));
+        assert!(why.contains(open), "{name}: {why}");
+    }
+    let evidence = &of_take(&v3, &rules()).geometry.evidence;
+    assert!(
+        evidence.starts_with("On a take in the open at two headings: "),
+        "{evidence}"
+    );
+    let mut close = take_14();
+    q(&mut close, Id::Q6).runner_up_px = 0.3;
+    let evidence = &of_take(&close, &rules()).geometry.evidence;
+    assert!(
+        evidence.contains("; the lens angles are open."),
+        "{evidence}"
+    );
 }
 
 /// The sectors' q of a report under one canvas map, in m⁻¹.
