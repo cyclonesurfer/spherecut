@@ -184,9 +184,13 @@ impl Notice {
     /// A rig the builder (`Rig::build`) or the packer (`render::rig::pack`,
     /// M3 plan amendment 10) refused, `why` in its words: the pair is
     /// shown as its lenses, in 13.2's raw view.
-    #[expect(unused_variables, reason = "M3.10 unit (a) writes the body")]
     pub fn rig(why: &str) -> Notice {
-        todo!("M3.10 unit (a)")
+        Notice::new(
+            NoticeKind::Rig,
+            Severity::Warning,
+            "The camera's lenses can't be stitched",
+        )
+        .impact(format!("{why}: shown as its lenses"))
     }
 
     /// A pair's lock refused, by the player's `LockRefused` `field`

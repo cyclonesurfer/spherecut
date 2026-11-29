@@ -30,7 +30,8 @@ use spherecut_core::project::{
 use spherecut_media::backend::{FfmpegBackend, MediaBackend, VideoRequest};
 use spherecut_media::probe::{ProbeReport, probe};
 use spherecut_media::project::{
-    Superseded, camera_source, project_media, superseded, superseded_by_table, trailer_source,
+    Superseded, camera_source, project_media, superseded, superseded_by_table, table_geometry,
+    trailer_source,
 };
 use spherecut_sphere::rig::{Binding, Generation, Geometry, Rig, Status, Tune};
 use spherecut_synth::insv::{InsvFault, InsvSpec, Records, Value, append_trailer};
@@ -557,11 +558,59 @@ fn a_newer_table_entry_supersedes_a_guess() {
     );
 }
 
+/// `table_geometry` is the table's entry for the source's camera, by
+/// its model and firmware, with the stored generation (11.4): for the
+/// source `camera_source` makes of rung 3's file and for it stored
+/// provisional on other evidence. A source given that geometry is no
+/// longer superseded and passes `DualFisheye::check`. Control: the entry
+/// with the table's own generation, V6, given to the equality check on
+/// the file's source, whose stored generation is V3 (synth's file holds
+/// V3 blocks alone).
 #[test]
-#[ignore = "M3.10 unit (a)"]
 fn the_tables_geometry_is_what_a_set_source_taking_it_holds() {
     let _time = timed("the_tables_geometry_is_what_a_set_source_taking_it_holds");
-    todo!()
+    let of = source_of(rung3_file());
+    let d = of.0.clone().unwrap().unwrap();
+    let media = created(rung3_file(), &of);
+    let entry_of = |s: &DualFisheye| {
+        known::lookup(
+            s.camera.model.as_deref().unwrap(),
+            s.camera.firmware.as_deref().unwrap(),
+        )
+        .geometry
+    };
+    let guess = DualFisheye {
+        geometry: Geometry {
+            evidence: "a guess before the table's row".into(),
+            ..d.geometry.clone()
+        },
+        ..d.clone()
+    };
+    assert!(superseded_by_table(&guess).is_some());
+    for (name, s) in [("camera_source's", &d), ("the guess", &guess)] {
+        let due = Geometry {
+            generation: s.geometry.generation,
+            ..entry_of(s)
+        };
+        same(&table_geometry(s), &due).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let taken = DualFisheye {
+            geometry: table_geometry(s),
+            ..s.clone()
+        };
+        assert_eq!(superseded_by_table(&taken), None, "{name}");
+        taken
+            .check(&media)
+            .unwrap_or_else(|p| panic!("{name}: {}", p.message));
+    }
+
+    // Control.
+    let entry = entry_of(&d);
+    assert_eq!(entry.generation, Generation::V6, "the X5's row reads V6");
+    assert_eq!(d.geometry.generation, Generation::V3, "the file holds V3");
+    must_fail(
+        "the entry with the table's generation is what a set_source takes",
+        same(&table_geometry(&d), &entry),
+    );
 }
 
 /// The most lens B's texel moves from rig `from` to rig `to`, in slot
