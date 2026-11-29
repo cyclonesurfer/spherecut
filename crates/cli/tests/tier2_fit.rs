@@ -18,6 +18,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::f64::consts::{FRAC_PI_2, PI};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -27,13 +28,18 @@ use serde_json::Value;
 use spherecut_agent::still;
 use spherecut_camera::insta360::known::Known;
 use spherecut_camera::insta360::limits::MAX_METADATA;
-use spherecut_camera::insta360::{Window, parse_metadata, read_record, read_trailer};
+use spherecut_camera::insta360::{Window, parse_metadata, read_record, read_trailer, thumbnail};
 use spherecut_cli::fit::{self, Args, FitCliError, LensOffset, OffsetPlan, RunOutput, Written};
+use spherecut_core::FrameRate;
 use spherecut_core::video::{SampleBytes, VideoPlanes};
 use spherecut_media::Source;
-use spherecut_render::reference::{ImageF64, LensPair};
+use spherecut_render::ViewParams;
+use spherecut_render::reference::{ImageF64, LensPair, RigOptions, render_rig_of};
+use spherecut_render::seam::StripSpec;
 use spherecut_render::seam::fit::fine::SIGMA_FLOOR_PX;
 use spherecut_render::seam::fit::judge::GROSS_NCC;
+use spherecut_render::seam::fit::offset::Sweep;
+use spherecut_render::seam::fit::outside::Registration;
 use spherecut_render::seam::fit::{
     self as engine, Depths, Entry, Fine, FitError, FitInput, FitReport, FramePair, Gross, Kind,
     Question, QuestionId, VERSION, gross, outside,
@@ -43,6 +49,11 @@ use spherecut_sphere::fisheye::V6Reading;
 use spherecut_sphere::rig::{
     Binding, Calibration, CanvasMap, EulerConv, Extrinsics, Generation, Geometry, LensCalib,
     QuarterTurn, Rig, Status, TranslationConv, TurnAxis,
+};
+use spherecut_synth::Pattern;
+use spherecut_synth::insv::{InsvSpec, Records, write_insv};
+use spherecut_synth::lens::{
+    Motion, Planted, TruthBinding, Turn as Pan, compose, x5_like, x5_like_planted,
 };
 use spherecut_testkit::control::{Comparison, at_least, at_most, must_fail};
 use spherecut_testkit::{samples, tier2};
@@ -409,12 +420,42 @@ const FRAMES: usize = 10;
 const CLIP8_WALL_M: &str = "1.5";
 const CLIP8_CLUTTER_M: &str = "3:5";
 
-/// `--tripod-height` for the take that plays `role`, where
-/// samples-roles.toml gives its height; clips 8 to 10 have none.
-fn tripod_height(role: &str) -> Vec<String> {
-    match samples::entry(role).tripod_height_m {
-        Some(height) => vec!["--tripod-height".into(), height.to_string()],
-        None => Vec::new(),
+/// `--tripod-height` for the take that plays `role`, fitted as `kind`,
+/// where samples-roles.toml gives its height; clips 8 to 10 have none.
+fn tripod_height(role: &str, kind: Kind) -> Vec<String> {
+    height_flag(kind, samples::entry(role).tripod_height_m)
+}
+
+/// `--tripod-height height_m` on a fit of `kind`: given on `--kind open`
+/// alone, the one kind whose ground model reads it, since rig-fit
+/// refuses it on any other.
+fn height_flag(kind: Kind, height_m: Option<f64>) -> Vec<String> {
+    match (kind, height_m) {
+        (Kind::Open, Some(height)) => vec!["--tripod-height".into(), height.to_string()],
+        _ => Vec::new(),
+    }
+}
+
+/// `--kind`'s word for `kind`.
+fn kind_word(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Open => "open",
+        Kind::Wall => "wall",
+        Kind::Turn => "turn",
+        Kind::Cover => "cover",
+    }
+}
+
+/// Whether rig-fit takes `line` after a file that isn't there: refused
+/// as usage it is not, whatever the missing file then gives.
+fn taken(line: &[String]) -> Result<(), String> {
+    let whole = std::iter::once("rig-fit")
+        .chain(std::iter::once("/nonexistent/clip.insv"))
+        .chain(line.iter().map(String::as_str));
+    let args = Args::try_parse_from(whole).map_err(|e| format!("{line:?}: {e}"))?;
+    match fit::run(&args, &mut Vec::new()) {
+        Err(FitCliError::Usage(why)) => Err(format!("{line:?} is refused as usage: {why}")),
+        _ => Ok(()),
     }
 }
 
@@ -459,9 +500,11 @@ fn tripod_height(role: &str) -> Vec<String> {
 /// each with its seek, 186 to 231 s for clip 10 and 371 s for clip 9;
 /// stage G's two plans over the 2304 candidates, two frames decoded
 /// and three scorings, 14 s; a fit's frames decode at 4.4 s each with
-/// their next and its strips unwrap at 1.5 s a pair. Nobody has timed
-/// a fit over the whole space here, which the verdict of M3.6's unit
-/// (b) is needed for.
+/// their next and its strips unwrap at 1.5 s a pair. Run whole on
+/// 2026-11-28 (debug, CPU): 729 s, peak 2431 MiB; see `docs/perf.md`.
+/// Run whole again on 2026-11-29, its lines with `--kind` first and
+/// the same flags: 697 s by the test's clock (the scans 148.9 s and
+/// 273.4 s, the runs 128.6, 15.0 and 114.4 s), peak 2710 MiB.
 #[test]
 #[ignore = "tier2: Pat's X5 samples (Tier 2c: SPHERECUT_SAMPLES and the CPU only)"]
 fn rig_fit_clip8_10_provisional() {
@@ -469,10 +512,11 @@ fn rig_fit_clip8_10_provisional() {
     let began = Instant::now();
     let roles = ["tripod_seam", "handheld_flips", "slow_turns"];
     let [clip8, clip9, clip10] = roles.map(samples::role);
-    let line_of = |clip: &Path, role: &str, flags: &[&str]| -> Vec<String> {
+    let line_of = |clip: &Path, role: &str, kind: Kind, flags: &[&str]| -> Vec<String> {
         let mut line = vec![clip.to_str().unwrap().to_owned()];
+        line.extend(["--kind", kind_word(kind)].map(str::to_owned));
         line.extend(flags.iter().map(|flag| (*flag).to_owned()));
-        line.extend(tripod_height(role));
+        line.extend(tripod_height(role, kind));
         line
     };
     let run_of = |line: &[String]| {
@@ -525,11 +569,10 @@ fn rig_fit_clip8_10_provisional() {
     let second = fitted_line(&run_of(&line_of(
         &clip10,
         "slow_turns",
+        Kind::Turn,
         &[
             "--frames",
             &listed(&spread(&rest10, FRAMES)),
-            "--kind",
-            "turn",
             "--json",
             &json10,
         ],
@@ -544,24 +587,17 @@ fn rig_fit_clip8_10_provisional() {
     let third = run_of(&line_of(
         &clip9,
         "handheld_flips",
-        &[
-            "--frames",
-            &listed(&given9),
-            "--kind",
-            "turn",
-            "--json",
-            &json9,
-        ],
+        Kind::Turn,
+        &["--frames", &listed(&given9), "--json", &json9],
     ));
     let json8 = json("fit-clip8.json");
     let first = fitted_line(&run_of(&line_of(
         &clip8,
         "tripod_seam",
+        Kind::Wall,
         &[
             "--frames",
             "0:300:30",
-            "--kind",
-            "wall",
             "--wall",
             CLIP8_WALL_M,
             "--clutter",
@@ -776,8 +812,16 @@ fn made_report(best_ncc: f64) -> FitReport {
 /// rotation 0.2° off; a stitchable row where the gross rule failed on
 /// both; and a fitted row there, not stitchable, in the placeholder's
 /// place.
+///
+/// The runs' lines give `--tripod-height` on `--kind open` alone
+/// ([`height_flag`]), so that rig-fit takes each kind's line with a
+/// stated height ([`taken`]). Control: a wall's line with the height,
+/// as the flag given whatever the kind would make it.
+///
+/// It prints its time against [`TIER1_BUDGET_S`].
 #[test]
 fn the_provisional_checks_read_made_reports() {
+    let began = Instant::now();
     let report = made_report(0.83);
     stated(&report).unwrap();
     assert!(passes_gross(&report));
@@ -952,7 +996,31 @@ fn the_provisional_checks_read_made_reports() {
         row_follows(&row_of(&fitted, false), &entry_of(&fitted, false), neither),
     );
     assert!(why.contains("isn't the placeholder"), "{why}");
+
+    // The runs' lines, with a stated height: rig-fit takes each kind's.
+    for kind in [Kind::Open, Kind::Wall, Kind::Turn] {
+        let mut line: Vec<String> = ["--frames", "0", "--kind", kind_word(kind)]
+            .map(str::to_owned)
+            .to_vec();
+        line.extend(height_flag(kind, Some(1.2)));
+        taken(&line).unwrap();
+    }
+    assert_eq!(height_flag(Kind::Open, Some(1.2)).len(), 2);
+    must_fail(
+        "a wall's line with the stated height, refused by rig-fit",
+        taken(&["--frames", "0", "--kind", "wall", "--tripod-height", "1.2"].map(str::to_owned)),
+    );
+    let took = began.elapsed().as_secs_f64();
+    eprintln!("the_provisional_checks_read_made_reports: {took:.3} s (budget {TIER1_BUDGET_S} s)");
+    assert!(
+        took <= TIER1_BUDGET_S,
+        "{took:.3} s, over the budget of {TIER1_BUDGET_S} s"
+    );
 }
+
+/// What `the_provisional_checks_read_made_reports` may take: 19.6 has no
+/// row for it, and it runs in well under a hundredth of a second.
+const TIER1_BUDGET_S: f64 = 0.5;
 
 /// A row of the table to change in a test: the X5's, as a bare lookup
 /// gives it.
@@ -960,10 +1028,63 @@ fn still_row() -> Known {
     spherecut_camera::insta360::known::lookup("Insta360 X5", "v1.1.22_build1")
 }
 
+/// What a sweep says of the lenses' offset in whole frames (4.3's P-TRK
+/// on pixels), by the rule the orchestrator settled on 2026-11-29: an
+/// offset is found only where a k other than 0 matches better than
+/// k = 0 by [`engine::offset::SWEEP_SIGMAS`] of its margin's standard
+/// error.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Offset {
+    /// k = 0 wins: every other k's margin is positive by that many of
+    /// its standard errors.
+    Zero,
+    /// Lens 1 runs `k` frames off: k matches better than k = 0 by that
+    /// many of its standard errors, by the most of the k that do.
+    Found { k: i64, margin: f64, se: f64 },
+    /// Neither: no k is told apart from 0 at 5 σ.
+    Undecided,
+}
+
+/// What `sweep` decides. With fewer than two windows there is no
+/// standard error, and nothing is found.
+fn decided(sweep: &Sweep) -> Offset {
+    if sweep.zero_wins() {
+        return Offset::Zero;
+    }
+    let beats = |i: usize| {
+        sweep.windows >= 2
+            && sweep.margin[i] < 0.0
+            && -sweep.margin[i] >= engine::offset::SWEEP_SIGMAS * sweep.se[i]
+    };
+    (0..5)
+        .filter(|&i| i != 2 && beats(i))
+        .min_by(|a, b| sweep.margin[*a].total_cmp(&sweep.margin[*b]))
+        .map_or(Offset::Undecided, |i| Offset::Found {
+            k: i as i64 - 2,
+            margin: sweep.margin[i],
+            se: sweep.se[i],
+        })
+}
+
+/// The gate's check: the sweep finds no offset, which names the k it
+/// finds and its margin where it does.
+fn no_offset(sweep: &Sweep) -> Result<(), String> {
+    match decided(sweep) {
+        Offset::Found { k, margin, se } => Err(format!(
+            "lens 1 runs {k:+} frames off: k = {k:+} matches better than k = 0 by {:.6} ± {se:.6} \
+             ({:.1} σ)",
+            -margin,
+            -margin / se
+        )),
+        Offset::Zero | Offset::Undecided => Ok(()),
+    }
+}
+
 /// One clip's sweep and regression, printed: which track each lens of
-/// the check is (its lenses are calibration blocks), each k's margin
-/// with its σ, the same rows read a frame late, the slope with its
-/// standard error, and what the check cost.
+/// the check is (its lenses are calibration blocks), each window's
+/// margins, each k's margin with its σ and what the rule decides of
+/// them, the same rows a frame on, the slope with its standard error,
+/// and what the check cost.
 fn print_offset(role: &str, found: &LensOffset, took_s: f64) {
     let [track_of_0, track_of_1] = found.block_tracks;
     println!(
@@ -981,25 +1102,33 @@ fn print_offset(role: &str, found: &LensOffset, took_s: f64) {
         took_s
     );
     for (window, row) in found.windows.iter().zip(&found.rows) {
-        println!("{role}: frames {window:?}: the seam's rms at k = -2 to 3: {row:.6?}");
-    }
-    for (name, sweep) in [
-        ("the sweep", &found.sweep),
-        ("read a frame late", &found.late),
-    ] {
-        for (i, k) in (-2..=2).enumerate() {
-            let sigmas = sweep.margin[i] / sweep.se[i];
-            println!(
-                "{role}: {name}: k = {k:+}: margin {:.6} ± {:.6} ({sigmas:.1} σ)",
-                sweep.margin[i], sweep.se[i]
-            );
-        }
+        let margins: [f64; 5] = std::array::from_fn(|i| row[i] - row[2]);
         println!(
-            "{role}: {name}: {} windows, k = 0 wins by 5 σ: {}",
-            sweep.windows,
-            sweep.zero_wins()
+            "{role}: frames {window:?}: the seam's rms at k = -2 to 3: {row:.6?}; the margins at \
+             k = -2 to 2: {margins:.6?}"
         );
     }
+    let sweep = &found.sweep;
+    for (i, k) in (-2..=2).enumerate() {
+        let sigmas = sweep.margin[i] / sweep.se[i];
+        println!(
+            "{role}: k = {k:+}: margin {:.6} ± {:.6} ({sigmas:.1} σ)",
+            sweep.margin[i], sweep.se[i]
+        );
+    }
+    let sigmas = engine::offset::SWEEP_SIGMAS;
+    let said = match decided(sweep) {
+        Offset::Zero => format!("k = 0 wins by {sigmas} σ"),
+        Offset::Found { .. } => no_offset(sweep).unwrap_err(),
+        Offset::Undecided => format!("not decided at {sigmas} σ"),
+    };
+    println!("{role}: {} windows: {said}", sweep.windows);
+    // The rows a frame on are the sweep's own, k moved by one: its
+    // k = −1 is the sweep's k = +1 negated, and it tells nothing more.
+    println!(
+        "{role}: the same rows a frame on: margins {:.6?} ± {:.6?}",
+        found.late.margin, found.late.se
+    );
     println!(
         "{role}: the regression over {} frames: lens 1 (calibration block 1, track \
          {track_of_1}) late by {:.4} ± {:.4} of a frame",
@@ -1009,11 +1138,101 @@ fn print_offset(role: &str, found: &LensOffset, took_s: f64) {
     );
 }
 
-/// Clips 9 and 10's lenses run no frame apart (4.3's P-TRK, on pixels):
-/// over up to six one-second windows of each clip in which lens 0 turns
-/// by more than 0.1° a frame, the seam's rms with lens 1 shifted by k
-/// frames is lowest at k = 0, by 5 σ of the margin's standard error
-/// over the windows, for every k from −2 to 2.
+/// How far the synthetic camera of [`planted_late`] turns in a frame, in
+/// degrees, how many frames its file has and its lenses' side, as cli's
+/// `rig_fit` writes its turning file.
+const LATE_TURN_DEG: f64 = 0.3;
+const LATE_FILE_FRAMES: u32 = 9;
+const LATE_SIDE: u32 = 256;
+
+/// The lens offset of a synthetic pair whose lens 1 runs a frame late,
+/// and the seconds it took with its file: `InsvSpec::small()`'s camera
+/// at 256², seeing `Grid` infinitely far and turning 0.3° a frame about
+/// its lenses' axis for 9 frames, composed as synth's `x5_like_planted`
+/// bound reversed, as the X5's row binds its blocks, with calibration
+/// block 1's lens (track 0) exposing a frame late in synth's sense
+/// (`RigTruth::late_frames`: it sees the rig as it is a frame later).
+/// Its frame n − 1 then shows what lens 0's frame n does, and the offset
+/// is k = −1, which the sweep's own words (`offset`'s module) call lens
+/// 1 a frame early: the two crates say late of opposite things.
+///
+/// The sweep reads two windows of two frames, each frame measured, on
+/// strips at 2 px/°, unwrapped infinitely far under the geometry the
+/// file was drawn under, which it trusts.
+fn planted_late() -> (LensOffset, f64) {
+    let began = Instant::now();
+    let dir = out_dir().join("late-lens");
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    let small = InsvSpec::small();
+    let planted = Planted {
+        binding: TruthBinding::Reversed,
+        ..x5_like_planted()
+    };
+    let geometry = spherecut_boundary::geometry(&planted, x5_like().generation());
+    let mut rig = compose(&x5_like(), &planted, 0, [LATE_SIDE; 2]);
+    let still = Motion::still();
+    rig.motion = Motion {
+        fps: still.fps,
+        turns: vec![Pan {
+            start_s: 0.0,
+            end_s: 10.0,
+            axis: DVec3::Z,
+            deg_per_s: LATE_TURN_DEG * still.fps,
+        }],
+    };
+    let block_1 = match geometry.binding {
+        Binding::Direct => 1,
+        Binding::Reversed => 0,
+    };
+    rig.late_frames[block_1] = 1.0;
+    let spec = InsvSpec {
+        name: "VID_20250101_120000_00_003.insv".into(),
+        rig,
+        pattern: Pattern::Grid,
+        frames: LATE_FILE_FRAMES,
+        records: Records::x5_like(
+            &[x5_like()],
+            &planted,
+            LATE_FILE_FRAMES,
+            FrameRate::FPS_29_97,
+        ),
+        calib: planted,
+        ..small
+    };
+    let file = write_insv(&spec, &dir).unwrap().master;
+    let plan = OffsetPlan {
+        window: 2,
+        stride: 1,
+        most: 6,
+        spec: StripSpec {
+            px_per_deg: 2.0,
+            ..StripSpec::TIER1
+        },
+        scan: None,
+        q_per_m: 0.0,
+        geometry: Some(geometry),
+    };
+    let found = fit::lens_offset(&file, &plan).unwrap();
+    assert_eq!(found.block_tracks[1], block_1, "block 1's track");
+    (found, began.elapsed().as_secs_f64())
+}
+
+/// Clips 9 and 10's lenses run no frame apart (4.3's P-TRK, on pixels),
+/// as far as the clips tell: over up to six one-second windows of each
+/// clip in which lens 0 turns by more than 0.1° a frame, the seam's rms
+/// with lens 1 shifted by k frames, for every k from −2 to 2, and the
+/// margin of each k over k = 0 with its standard error over the
+/// windows ([`decided`]).
+///
+/// The gate fails only where a k other than 0 beats k = 0 by 5 σ, an
+/// offset found, which it then names with its margin. Where k = 0 wins
+/// by 5 σ at every other k there is no offset; where no k is told apart
+/// from 0 at 5 σ, which is what the plan's rule (k = 0 lowest by 5 σ)
+/// leaves open, the run prints "not decided at 5 σ" with each window's
+/// margins and passes, as `samples_image_circle_centre` records a lens
+/// it can't tell (the orchestrator's settlement of 2026-11-29). P-TRK's
+/// pixel half then stays open, as the slice's note says.
 ///
 /// A whole-frame sweep can't see a part of a frame, so the regression
 /// of the seam's rigid terms on lens 0's turn is printed beside it: its
@@ -1024,8 +1243,11 @@ fn print_offset(role: &str, found: &LensOffset, took_s: f64) {
 /// file's tracks: under the X5's reversed binding lens 1 is track 0. The
 /// run prints which track each is, and names lens 1's beside the slope.
 ///
-/// Control: the same rows with lens 1 read a frame late, where k = −1
-/// is the true offset and k = 0 must not win.
+/// Control, run first, before anything is read of the footage: a
+/// synthetic pair with lens 1 planted a frame late ([`planted_late`]),
+/// on which the rule must find the offset, at k = −1. The same rows of
+/// a clip read a frame on (`LensOffset::late`) are the sweep's own with
+/// k moved by one, and are printed, not held: they are no control.
 ///
 /// Cost, in the dev profile at 3840², by the rates of a run on clip 9's
 /// first 180 frames (four windows: 3 min 1 s, peak 1.46 GiB). The scan
@@ -1033,15 +1255,31 @@ fn print_offset(role: &str, found: &LensOffset, took_s: f64) {
 /// a turn. A window decodes and unwraps its 35 pairs of frames once,
 /// 0.91 s a pair and 32 s a window: its 30 frames with the 2 before and
 /// the 3 after that the shifts reach. Every k reads those strips again
-/// and decodes nothing, so a k more costs one more pair a window, 0.9 s,
-/// and k = 3 is there for the control alone. Clip 9's 1904 frames are
-/// 635 turns and six windows, about 12.5 minutes; clip 10's 968 are 323
-/// turns and six windows, about 8 minutes: 20 minutes for the test, by
-/// those rates. Nobody has run it whole here.
+/// and decodes nothing, so a k more costs one more pair a window, 0.9 s.
+/// Clip 9's 1904 frames are 635 turns and four windows that qualify,
+/// clip 10's 968 are 323 turns and six windows. Run whole on 2026-11-28
+/// (the dev profile, the CPU): 941.5 s by the test's clock, peak 1463
+/// MiB (`docs/research/m3/fit-clip9.md`); and on 2026-11-29 under this
+/// rule: 844 s (the control 1.1 s, clip 9 496 s, clip 10 347 s), peak
+/// 1510 MiB. Neither clip is decided at 5 σ: clip 9's margins lie 1.9
+/// to 2.8 σ above 0, clip 10's −1.5 to 1.8 σ about it, and the planted
+/// late lens is found at k = −1 by 48 σ.
 #[test]
 #[ignore = "tier2: Pat's X5 samples (Tier 2c: SPHERECUT_SAMPLES and the CPU only)"]
 fn samples_lens_offset_is_zero() {
     tier2::require_samples_cpu();
+    // The control first: the rule finds a lens planted a frame late.
+    let (late, took_s) = planted_late();
+    print_offset("a synthetic pair, lens 1 a frame late", &late, took_s);
+    let why = must_fail(
+        "lens 1 planted a frame late, read as no offset",
+        no_offset(&late.sweep),
+    );
+    assert!(
+        matches!(decided(&late.sweep), Offset::Found { k: -1, .. }),
+        "the planted offset is k = -1: {why}"
+    );
+
     let mut found = Vec::new();
     for role in ["handheld_flips", "slow_turns"] {
         let began = Instant::now();
@@ -1049,29 +1287,22 @@ fn samples_lens_offset_is_zero() {
         print_offset(role, &offset, began.elapsed().as_secs_f64());
         found.push((role, offset));
     }
+    let decisions: Vec<(&str, Offset)> = found
+        .iter()
+        .map(|(role, offset)| (*role, decided(&offset.sweep)))
+        .collect();
+    println!("what the sweep decides on each clip: {decisions:?}");
     for (role, offset) in &found {
-        assert!(offset.sweep.zero_wins(), "{role}: {:?}", offset.sweep);
-        must_fail(
-            "lens 1 read a frame late, with k = 0 the winner",
-            if offset.late.zero_wins() {
-                Ok(())
-            } else {
-                Err("k = 0 doesn't win")
-            },
-        );
-        assert!(offset.late.margin[1] < 0.0, "{role}: {:?}", offset.late);
+        no_offset(&offset.sweep).unwrap_or_else(|e| panic!("{role}: {e}"));
     }
 }
 
-/// The table's geometry for `clip`, its frame 0 made ready, and what
-/// builds a rig of the two on a geometry.
-fn frame_0(clip: &Path) -> (Geometry, LensPair, impl Fn(&Geometry) -> Rig) {
-    let frames = fit::decode(clip, &[0], None).unwrap();
-    let pair = {
-        let lenses = &frames[0].lenses;
-        LensPair::new([lenses[0].as_ref(), lenses[1].as_ref()]).unwrap()
-    };
-    let input = fit::input(clip, frames, None).unwrap();
+/// The table's geometry for `clip`, its frame 0 decoded and made
+/// ready, and what builds a rig of the file on a geometry.
+fn frame_0(clip: &Path) -> (Geometry, FramePair, LensPair, impl Fn(&Geometry) -> Rig) {
+    let frame = fit::decode(clip, &[0], None).unwrap().remove(0);
+    let pair = LensPair::new([frame.lenses[0].as_ref(), frame.lenses[1].as_ref()]).unwrap();
+    let input = fit::input(clip, Vec::new(), None).unwrap();
     let base = input.base.clone();
     let rig = move |geometry: &Geometry| {
         Rig::build(
@@ -1083,15 +1314,96 @@ fn frame_0(clip: &Path) -> (Geometry, LensPair, impl Fn(&Geometry) -> Rig) {
         )
         .unwrap()
     };
-    (base, pair, rig)
+    (base, frame, pair, rig)
 }
 
-/// The camera's own thumbnail (record 2) registers within a degree of
-/// frame 0's stitch on clip 8 (8.8): the stitch is the table's geometry
-/// for the file, under the quarter turn 8.6's up-and-down rule picks
-/// where it picks one, which must then be the table's own. The
-/// thumbnail says which way the camera calls up and forward; nothing is
-/// fitted to it.
+/// A registration's rotation split about our stitch's vertical, +Y: its
+/// twist about +Y, in degrees, and the tilt left, a rotation about a
+/// horizontal axis, so that the rotation is the tilt after the twist.
+/// Both are NaN where the registration is.
+fn about_the_vertical(registration: &Registration) -> (f64, DQuat) {
+    let q = DQuat::from_scaled_axis(DVec3::from(registration.rotation_deg) * (PI / 180.0));
+    // The short way round, so that the twist is at most 180° either way.
+    let q = if q.w < 0.0 { -q } else { q };
+    let twist = 2.0 * q.y.atan2(q.w);
+    (
+        twist.to_degrees(),
+        q * DQuat::from_rotation_y(twist).inverse(),
+    )
+}
+
+/// The thumbnail's check (8.8), as the orchestrator settled it on
+/// 2026-11-29: record 2 is levelled by gravity and our stitch isn't, so
+/// the rotation that carries ours onto it is a tilt about a horizontal
+/// axis, whatever the tilt: its twist about the vertical, which a
+/// stitch a quarter turn off about it would carry, is within
+/// [`outside::AGREES_DEG`]. The tilt itself isn't judged.
+fn level_only(registration: &Registration) -> Comparison<f64> {
+    at_most(
+        about_the_vertical(registration).0.abs(),
+        outside::AGREES_DEG,
+    )
+}
+
+/// A registration and its parts, for the run's print.
+fn split_line(registration: &Registration) -> String {
+    let (twist, tilt) = about_the_vertical(registration);
+    let (axis, angle) = tilt.to_axis_angle();
+    format!(
+        "{registration:?}: {twist:+.3}° about the vertical, and a tilt of {:.3}° about ({:.3}, \
+         {:.3}, {:.3})",
+        angle.to_degrees(),
+        axis.x,
+        axis.y,
+        axis.z
+    )
+}
+
+/// The camera's thumbnail (record 2) as `rig-fit` registers it: its
+/// luma, each code over 255 in all three channels.
+fn thumbnail_of(clip: &Path) -> ImageF64 {
+    let mut file = std::fs::File::open(clip).unwrap();
+    let len = file.metadata().unwrap().len();
+    let trailer = read_trailer(&mut file, len).unwrap().expect("a trailer");
+    let bytes = read_record(&mut file, &trailer, 2, 16 << 20)
+        .unwrap()
+        .expect("record 2");
+    let picture = thumbnail(&bytes).unwrap();
+    ImageF64 {
+        width: picture.width,
+        height: picture.height,
+        data: picture
+            .y
+            .iter()
+            .flat_map(|y| [f64::from(*y) / 255.0; 3])
+            .collect(),
+    }
+}
+
+/// The size `rig-fit` stitches frame 0 at to register the thumbnail.
+const REGISTER_SIZE: (u32, u32) = (1280, 640);
+
+/// The camera's own thumbnail (record 2) against frame 0's stitch on
+/// clip 8 (8.8): the stitch is the table's geometry for the file, under
+/// the quarter turn 8.6's up-and-down rule picks where it picks one,
+/// which must then be the table's own. The thumbnail says which way the
+/// camera calls forward; nothing is fitted to it.
+///
+/// Record 2 is levelled by gravity and our stitch isn't (the
+/// accelerometer reads 14.1° of tip on clip 8), so the rotation between
+/// them is held to a tilt about a horizontal axis within a degree: its
+/// twist about the vertical under 1° ([`level_only`]), which a stitch a
+/// quarter turn off about the vertical, or with its lenses swapped,
+/// fails. The tilt is printed and not judged, so the check doesn't read
+/// up and down: a quarter turn of the upright is one about the front
+/// lens's axis, which is horizontal, and the check reads it as a tilt.
+/// That is held by the rule's turn being the table's alone, and the
+/// registration under the next quarter turn is printed beside it.
+///
+/// The stitch is `rig-fit`'s own registration (`fit::registration`);
+/// the test draws it again from its own decode of frame 0, which must
+/// register the same, turned a quarter turn about the vertical, and
+/// with the lenses swapped.
 ///
 /// Clip 8 is the clip that can be held to it. The thumbnail isn't frame
 /// 0's picture: under the placeholder geometry clip 8's matches frames
@@ -1102,15 +1414,27 @@ fn frame_0(clip: &Path) -> (Geometry, LensPair, impl Fn(&Geometry) -> Rig) {
 /// for the rule to pick by (a tilt of 62° to 88° under every turn), so
 /// the stitch is under the table's own turn.
 ///
-/// Control: under another quarter turn the thumbnail lies a quarter
-/// turn or more away, and doesn't agree.
+/// Controls: our stitch turned a quarter turn about the vertical; and
+/// our stitch with the lenses swapped, each track's picture where the
+/// other's goes. The calibration's blocks bound the other way round,
+/// which moves each picture's lens model and not the picture, are
+/// printed and held to nothing.
+///
+/// Found on 2026-11-29: −0.880° about the vertical and a tilt of 14.48°
+/// about (−0.899, 0, −0.437), at an NCC of 0.807; the quarter turn about
+/// the vertical +89.12°, and the lenses swapped +179.22°. The blocks
+/// bound the other way read −0.779° and a tilt of 15.65°, so the
+/// thumbnail doesn't tell the binding. Under the next upright, Plus90,
+/// it reads +11.65° and a tilt of 84.23°: a twist the camera's own tip
+/// makes of a turn about the front lens's axis, which a level camera
+/// would show as a tilt alone. 10.5 s, peak 1705 MiB.
 #[test]
 #[ignore = "tier2: Pat's X5 samples (Tier 2c: SPHERECUT_SAMPLES and the CPU only)"]
 fn samples_thumbnail_orientation() {
     tier2::require_samples_cpu();
     let began = Instant::now();
     let clip = samples::role("tripod_seam");
-    let (base, pair, rig_of) = frame_0(&clip);
+    let (base, frame, pair, rig_of) = frame_0(&clip);
     let turned = |upright: QuarterTurn| Geometry {
         upright,
         ..base.clone()
@@ -1124,30 +1448,81 @@ fn samples_thumbnail_orientation() {
         rule.choice, base.upright
     );
     let chosen = rule.choice.unwrap_or(base.upright);
-    let registration = fit::registration(&clip, &turned(chosen)).unwrap();
-    println!("the thumbnail against our stitch of frame 0 under {chosen:?}: {registration:?}");
+    let registration = fit::registration(&clip, &turned(chosen))
+        .unwrap()
+        .expect("the clip has a thumbnail");
+    println!(
+        "the thumbnail against our stitch of frame 0 under {chosen:?}: {}",
+        split_line(&registration)
+    );
+    // The same stitch drawn here, turned a quarter turn about the
+    // vertical, and with each track's picture where the other's goes.
+    let theirs = thumbnail_of(&clip);
+    let ours = |pair: &LensPair, view: DQuat| {
+        let stitched = render_rig_of(
+            pair,
+            &rig_of(&turned(chosen)),
+            [[1.0; 3]; 2],
+            &ViewParams::equirect(view),
+            REGISTER_SIZE,
+            &RigOptions::default(),
+        )
+        .unwrap();
+        outside::register(&stitched, &theirs)
+    };
+    let here = ours(&pair, DQuat::IDENTITY);
+    let yawed = ours(&pair, DQuat::from_rotation_y(FRAC_PI_2));
+    drop(pair);
+    let swapped = {
+        let lenses = &frame.lenses;
+        let pair = LensPair::new([lenses[1].as_ref(), lenses[0].as_ref()]).unwrap();
+        ours(&pair, DQuat::IDENTITY)
+    };
+    drop(frame);
+    println!(
+        "drawn here: {}; turned a quarter turn about the vertical: {}; with the lenses swapped: \
+         {}",
+        split_line(&here),
+        split_line(&yawed),
+        split_line(&swapped)
+    );
+    // The calibration's blocks the other way round, which moves a
+    // picture's lens model and not the picture: printed, and held to
+    // nothing.
+    let rebound = Geometry {
+        binding: other_binding(base.binding),
+        ..turned(chosen)
+    };
+    let rebound = fit::registration(&clip, &rebound)
+        .unwrap()
+        .expect("the clip has a thumbnail");
+    println!(
+        "with the blocks bound the other way: {}",
+        split_line(&rebound)
+    );
     let all: Vec<QuarterTurn> = QuarterTurn::all().collect();
     let at = all.iter().position(|turn| *turn == chosen).unwrap();
     let next = all[(at + 1) % all.len()];
     let off = fit::registration(&clip, &turned(next)).unwrap();
     println!(
-        "under {next:?}: {off:?}; {:.1} s",
+        "under the upright {next:?}: {}; {:.1} s",
+        off.as_ref()
+            .map_or_else(|| "no thumbnail".to_owned(), split_line),
         began.elapsed().as_secs_f64()
     );
 
     assert_eq!(chosen, base.upright, "the rule's turn and the table's");
-    let registration = registration.expect("the clip has a thumbnail");
-    assert!(registration.agrees(), "{registration:?}");
-    let off = off.expect("the clip has a thumbnail");
+    assert_eq!(here, registration, "the stitch drawn here and rig-fit's");
+    let level = level_only(&registration);
+    assert!(level.passes() == Some(true), "{level}: {registration:?}");
     must_fail(
-        "the thumbnail under another quarter turn, agreeing",
-        if off.agrees() {
-            Ok(())
-        } else {
-            Err("it lies away")
-        },
+        "our stitch turned a quarter turn about the vertical, a tilt alone",
+        level_only(&yawed),
     );
-    assert!(off.angle_deg > 45.0, "{off:?}");
+    must_fail(
+        "our stitch with the lenses swapped, a tilt alone",
+        level_only(&swapped),
+    );
 }
 
 /// A decoded picture's luma plane as a picture: each 8-bit code over
@@ -1295,8 +1670,10 @@ fn tells_apart(se: f64, apart_px: f64) -> Comparison<f64> {
 /// note and the footage can't part unseen.
 ///
 /// Controls: each lens that reads as a reading, held to that reading's
-/// point moved 23 px along both axes; and a standard error of 6 px,
-/// telling the readings apart.
+/// point moved 23 px along both axes; and the largest standard error
+/// measured on the clips' lenses, under the table's binding and
+/// generation, telling the readings apart (clip 10's track 1, at 4.02
+/// px, where 6 of it is 24.1 px).
 ///
 /// Found on 2026-11-28, under the reversed binding and V6: track 0's
 /// centre lies 10.3 to 11.5 px from the three's point and 42.5 to 43.7
@@ -1315,6 +1692,9 @@ fn samples_image_circle_centre() {
     tier2::require_samples_cpu();
     let began = Instant::now();
     let mut found = Vec::new();
+    // Each lens's standard error and the points' distance on the nearer
+    // axis, under the table's binding and the file's generation.
+    let mut measured: Vec<(&str, usize, f64, f64)> = Vec::new();
     for (name, role) in [("clip 8", "tripod_seam"), ("clip 10", "slow_turns")] {
         let clip = samples::role(role);
         let frames = fit::decode(&clip, &[0], None).unwrap();
@@ -1396,6 +1776,7 @@ fn samples_image_circle_centre() {
                     // lens's reading where its standard error tells the
                     // points apart, and its control.
                     let apart = shift.min_element();
+                    measured.push((name, track, circle.se_px, apart));
                     if tells_apart(circle.se_px, apart).passes() != Some(true) {
                         println!(
                             "{name} track {track}: a standard error of {:.2} px (6 of it \
@@ -1429,9 +1810,17 @@ fn samples_image_circle_centre() {
         "what each lens reads as, track 0 then track 1: {found:?}; {:.1} s",
         began.elapsed().as_secs_f64()
     );
+    let (worst_name, worst_track, worst_se, worst_apart) = measured
+        .iter()
+        .copied()
+        .max_by(|a, b| a.2.total_cmp(&b.2))
+        .expect("a lens measured under the table's reading");
     must_fail(
-        "a standard error of 6 px, telling the readings apart",
-        tells_apart(6.0, 23.1),
+        &format!(
+            "{worst_name} track {worst_track}'s standard error of {worst_se:.2} px, the largest \
+             measured, telling points {worst_apart:.2} px apart"
+        ),
+        tells_apart(worst_se, worst_apart),
     );
     assert!(
         found
