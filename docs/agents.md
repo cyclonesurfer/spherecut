@@ -537,10 +537,12 @@ whose source at the default tune `validate` refuses (its frame too
 narrow for the default feather, a lens's ξ at −1 or below), stays an
 equirect, shown as its lenses, with `not_equirect` and
 `no_calibration` warnings. A file whose calibration reads but whose
-camera the table of cameras refuses to stitch stays an equirect too,
-with `not_equirect` and `not_stitchable`, each in the table's words for
-why, and `check` says the same of it: never that it has no calibration,
-nor that `frame` and `look` stitch it. Three ops change a source: `set_source`,
+camera the table of cameras refuses to stitch is made a `dual_fisheye`
+source all the same, and says nothing of the refusal (what a project
+holds of such a camera is M3.10's and M3.11's); `check` and `look` of
+the file itself give the table's words for why it isn't stitched, and
+never that it has no calibration, nor that `frame` and `look` stitch
+it. Three ops change a source: `set_source`,
 `set_stitch` (the tune, the gains or both) and `set_caps` (the nadir
 and zenith caps). `set_source` takes `{"kind": "equirect"}`; the
 camera form `{"kind": "camera", "binding": "direct"}`, which the
@@ -692,7 +694,6 @@ and says what it left out or doubts. The tools' own codes:
 | `result_cut` | `check` | Passed rules' messages, then advice, left out to fit 2 KiB (`CHECK_BYTES`) |
 | `not_equirect` | `project`, `edit` | `create` or `add_media` with a video that isn't tagged as a stitched equirect: the project renders it as one all the same |
 | `no_calibration` | `project`, `edit` | `create` or `add_media` with a camera's two-lens file that holds no calibration a stitch reads, or one camera can't read or whose source at the default tune `validate` refuses (its words after, in parentheses, the whole message within `FIELD_BYTES`): the media stays an equirect, shown as its lenses |
-| `not_stitchable` | `project`, `edit` | `create` or `add_media` with a camera's two-lens file whose calibration reads but whose camera the table of cameras refuses to stitch (the table's words for why): the media stays an equirect, shown as its lenses |
 | `history_not_saved` | `edit`, `undo` | The project was saved but its history wasn't: `undo` can't take the step back |
 | `not_flushed` | `project`, `edit`, `undo` | The project was saved, but its folder couldn't be flushed to disk after: the change stands, so don't make it again, though a crash before the disk catches up could lose it |
 | `outside_trim` | `edit` | Keys or markers the edits left outside the clip's trim, which no render shows |

@@ -10741,11 +10741,15 @@ file is drawn under what synth plants, which is no longer the row read
 with `binding=direct`: tests give it the planted geometry explicitly,
 through the boundary's `geometry`, `frame --geometry file=` or synth's
 `project::planted_geometry`. And a camera the table refuses to stitch
-has words of its own in the agent's tools (`not_stitchable`, plan
-amendment 10's "Handed on"): `still::pair_reads` is false for it,
-`check` and `project create` say why in `Known::refusal`'s words and
-that it is shown as its lenses, and `look` shows the lenses with the
-warning. No camera's row refuses; a row of no camera
+has words of its own in the agent's tools (plan amendment 10's
+"Handed on"): `still::pair_reads` is false for it,
+`check` and `still::equirect_doubt` say why in `Known::refusal`'s
+words and that it is shown as its lenses, and `look` shows the lenses
+with a `not_stitchable` warning in them. `project create` still makes
+it the `dual_fisheye` source media's `camera_source` gives, and a
+check of that project is `not_yet`, whose next is look or frame: what
+a project holds of a refused camera is M3.10's and M3.11's (plan
+amendment 9). No camera's row refuses; a row of no camera
 (`known::REFUSED_FIELD_2`) is the tests' seam.
 
 Considered and not done: clip 10's own first member, with the yaw
