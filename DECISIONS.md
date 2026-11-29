@@ -8438,7 +8438,9 @@ cases before a merge. `validate` holds D68's rules.
 *Updated 2026-11-28 (M3.6's first commit, F021):* the geometry's `tz`
 is a `TranslationConv`, written `"as_stored"` or `"camera_centre"`,
 and `TzSign` is gone: schema 3, with schema 2's migration (D68's note
-of this date). `window_offset` is as it was.
+of this date). `window_offset` is as it was, stored and unread: the
+image circle left reading D out on footage (U13, D64), so nothing in
+M3.6 needs it and the snapshot keeps no new form.
 
 ## D49. Rendering for export: the output frame, equirect output, the YUV pass and motion blur
 
