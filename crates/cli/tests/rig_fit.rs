@@ -599,7 +599,7 @@ fn rig_fit_decodes_the_frames_it_names() {
     eprintln!("the turning file's turns at 2 px/°: {turning:?}");
     eprintln!(
         "the lens offset on the turning file: windows {:?}, rows {:.5?}, margins {:.5?} ± \
-         {:.5?}, a frame late {:.5?} ± {:.5?}, slope {:?}; the scan {:.3} s for {} turns, {} \
+         {:.5?}, the same rows a frame on {:.5?} ± {:.5?}, slope {:?}; the scan {:.3} s for {} turns, {} \
          pairs' strips {:.3} s, {:.3} s in all",
         found.windows,
         found.rows,
@@ -631,8 +631,17 @@ fn rig_fit_decodes_the_frames_it_names() {
     assert_eq!(found.windows, [2..4, 4..6]);
     assert_eq!(found.unwrapped, 2 * 7);
     assert!(found.sweep.zero_wins(), "{:?}", found.sweep);
-    must_fail("lens 1 read a frame late", found.late.zero_wins());
-    assert!(found.late.margin[1] < 0.0, "{:?}", found.late);
+    // The rows read a frame on (`late`) are the sweep's own with k moved
+    // by one, so their k = −1 is the sweep's k = +1 negated: an identity,
+    // which tells nothing the sweep doesn't, and no control. The control
+    // is the composition below.
+    assert_eq!(found.late.windows, found.sweep.windows);
+    assert_eq!(
+        found.late.margin[1], -found.sweep.margin[3],
+        "{:?}",
+        found.late
+    );
+    assert_eq!(found.late.se[1], found.sweep.se[3]);
     assert_eq!(found.frames.len(), 4);
     // The control on the geometry: a composition that isn't the file's
     // (yaw about Z, pitch about Y and roll about X negated, written out
@@ -799,9 +808,41 @@ fn other_geometry(base: &Geometry) -> Geometry {
     }
 }
 
+/// Whether `space` is the whole space stage G scores on `input`'s file
+/// (`Candidates::All`): as many candidates as half of `gross::SPACE`
+/// (stage G keeps the half that puts block 0's lens within 5° of −Z;
+/// this counts them and doesn't read their lenses), each keeping the
+/// base's generation, V6 reading and upright, and each building a rig
+/// on the file's calibration.
+fn whole_space(input: &engine::FitInput, space: &[Geometry]) -> Result<(), String> {
+    if space.len() != engine::gross::SPACE / 2 {
+        return Err(format!("{} candidates", space.len()));
+    }
+    let base = &input.base;
+    let kept = |geo: &Geometry| {
+        (geo.generation, geo.v6, geo.upright) == (base.generation, base.v6, base.upright)
+    };
+    if let Some(geo) = space.iter().find(|geo| !kept(geo)) {
+        return Err(format!("a candidate off the base: {geo:?}"));
+    }
+    for geo in space {
+        Rig::build(
+            &input.calibration,
+            geo,
+            &input.tune,
+            input.front_track,
+            input.sides,
+        )
+        .map_err(|e| format!("{geo:?} builds no rig: {e}"))?;
+    }
+    Ok(())
+}
+
 /// `fit::input` takes the calibration and the table's entry from the
 /// file through `spherecut-camera`, and the candidates from the whole
-/// space or from `--given`.
+/// space or from `--given`. The whole space is stage G's from that
+/// entry ([`whole_space`]); control: the table's bare row's, under V6,
+/// on a file that holds V3 alone.
 #[test]
 fn rig_fit_builds_candidates_through_camera() {
     let _time = timed("rig_fit_builds_candidates_through_camera");
@@ -843,6 +884,23 @@ fn rig_fit_builds_candidates_through_camera() {
     base_rig(&input);
     let built = Rig::build(&input.calibration, &row, &input.tune, 0, input.sides);
     must_fail("the table's bare row on a V3 file, a rig built", built);
+
+    // The whole space, which stage G scores from that base: the
+    // candidates camera's base gives, each under the file's own
+    // generation.
+    let began = Instant::now();
+    let space = engine::gross::candidates(&input.calibration, &input.base);
+    whole_space(&input, &space).unwrap();
+    eprintln!(
+        "the whole space from camera's base: {} of {} candidates, held in {:.3} s",
+        space.len(),
+        engine::gross::SPACE,
+        began.elapsed().as_secs_f64()
+    );
+    must_fail(
+        "the table's bare row's space on a V3 file, the space stage G scores",
+        whole_space(&input, &engine::gross::candidates(&input.calibration, &row)),
+    );
 
     // The candidates given, in their order, and the sides the frames'.
     let given = vec![other_geometry(&input.base), input.base.clone()];
