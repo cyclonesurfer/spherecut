@@ -20,7 +20,7 @@ use spherecut_sphere::fisheye::V6Reading;
 use spherecut_sphere::perspective::{LensShape, Morph, Projection};
 use spherecut_sphere::rig::{
     Binding, CalibTerms, CanvasMap, EulerConv, Extrinsics, Generation, Geometry, LensCalib,
-    LensTune, QuarterTurn, Rig, RigLens, Status, Tune, TurnAxis, TzSign,
+    LensTune, QuarterTurn, Rig, RigLens, Status, TranslationConv, Tune, TurnAxis,
 };
 use spherecut_testkit::control::{at_least, must_fail};
 
@@ -617,7 +617,7 @@ fn base_source(generation: Generation) -> DualFisheye {
             canvas: CanvasMap::C,
             extrinsics: Extrinsics::Stored(EulerConv::PLACEHOLDER),
             turn: TurnAxis::Y,
-            tz: TzSign::AsStored,
+            tz: TranslationConv::AsStored,
             upright: QuarterTurn::Zero,
             generation,
             v6: V6Reading::RADIAL_ONLY,

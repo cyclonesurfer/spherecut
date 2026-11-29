@@ -3,8 +3,8 @@
 //! held short of each lens's frame, the coverage rule, and the Auto
 //! gains read along their track.
 //!
-//! The rules are read on the schema 2 fixture's camera media
-//! (`tests/data/schema2.spherecut`), alone in the untitled project it
+//! The rules are read on the schema 3 fixture's camera media
+//! (`tests/data/schema3.spherecut`), alone in the untitled project it
 //! opens, as `validate` sees it after an edit.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -53,12 +53,12 @@ impl Drop for Timed {
     }
 }
 
-/// The schema 2 fixture's camera media, read once from the file.
+/// The schema 3 fixture's camera media, read once from the file.
 fn camera() -> Media {
     static CAMERA: OnceLock<Media> = OnceLock::new();
     CAMERA
         .get_or_init(|| {
-            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/schema2.spherecut");
+            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/schema3.spherecut");
             let project = file::load(&path).unwrap();
             project
                 .media()

@@ -45,7 +45,7 @@ use crate::lens::{
     CalibTruth, Coding, Generation, Planted, RenderCache, RigTruth, X5_LIKE_SIDE, check_clear_at,
     compose, lens_planes, render_lens_coded_in, x5_like, x5_like_planted,
 };
-use crate::media::SynthError;
+use crate::media::{SynthError, add_noise};
 use crate::yuv::YuvPlanes;
 use crate::{Pattern, RgbImage};
 
@@ -913,6 +913,21 @@ pub struct InsvSpec {
     /// The supersampling each lens's picture is rendered at, per axis
     /// ([`crate::lens::render_lens`]).
     pub ss: u32,
+    /// Camera-like noise on each lens's picture, or none: lens k's is
+    /// seeded with this seed plus 2k, as a perf pair's lenses are
+    /// (`media.rs`), and added to the lens's planes after rendering and
+    /// before coding, new each frame. 8.5's files set it (M3 plan 8.4,
+    /// 8.5). `None` leaves the planes, and so the file's bytes, as a
+    /// spec without it had them.
+    ///
+    /// The noise is `media.rs`'s (`NOISE_FORMAT`): each sample of each
+    /// plane moves by one of ±1 to ±4 code values, each as likely, and
+    /// never by 0, clamped to 0 and 255; the corner codes, whose blocks
+    /// are read by their mean, take it with the rest. An LRV, which is
+    /// the two lenses' pictures scaled and packed, takes noise of its
+    /// own on its packed planes, seeded with this seed plus 4, new each
+    /// of its frames.
+    pub noise: Option<u64>,
 }
 
 /// What [`write_insv`] wrote.
@@ -1362,6 +1377,11 @@ fn lrv_name(master: &str) -> Option<String> {
     Some(format!("LRV_{stamp}_01_{take}.lrv"))
 }
 
+/// What an LRV's noise is seeded with past its spec's seed
+/// ([`InsvSpec::noise`]): two past lens 1's, since seeds that differ only
+/// in their lowest bit give the same noise.
+const LRV_NOISE: u64 = 4;
+
 /// Writes `spec`'s LRV, as `plan` lays it out, to `path` as an MP4 of its
 /// own.
 fn write_lrv(spec: &InsvSpec, plan: &LrvPlan, path: &Path) -> Result<(), SynthError> {
@@ -1397,7 +1417,11 @@ fn write_lrv(spec: &InsvSpec, plan: &LrvPlan, path: &Path) -> Result<(), SynthEr
         }
         // Track 1 on the left, track 0 on the right.
         let packed = side_by_side(&halves[1], &halves[0]);
-        w.push_video_at(&lens_planes(&packed, Coding::X5), i64::from(j) * ticks)?;
+        let mut planes = lens_planes(&packed, Coding::X5);
+        if let Some(seed) = spec.noise {
+            add_noise(&mut planes, Coding::X5.bits, seed + LRV_NOISE, frame);
+        }
+        w.push_video_at(&planes, i64::from(j) * ticks)?;
         push_silence(&mut w, plan.rate, j)?;
     }
     w.finish()?;
@@ -1523,6 +1547,7 @@ fn x5_like_spec(name: &str, side: u32, frames: u32) -> InsvSpec {
         lrv: None,
         keyint: None,
         ss: 2,
+        noise: None,
     }
 }
 
@@ -1544,11 +1569,13 @@ impl InsvSpec {
 
     /// The planes [`write_insv`] codes for track `track`'s frame `frame`,
     /// its corner code and all, as the X5 codes them
-    /// ([`crate::lens::Coding::X5`]): what a lossless file's decoded frame
-    /// must hash equal to. The picture is rendered through
-    /// [`RenderCache::shared`], so that a test that writes a file and
-    /// then hashes its planes renders each picture once; a rig at rest
-    /// seeing a still scene is one picture a lens, whatever the frame. An
+    /// ([`crate::lens::Coding::X5`]), with the spec's noise for the track
+    /// and the frame when it has one ([`InsvSpec::noise`]): what a
+    /// lossless file's decoded frame must hash equal to. The picture is
+    /// rendered through [`RenderCache::shared`], so that a test that
+    /// writes a file and then hashes its planes renders each picture
+    /// once; a rig at rest seeing a still scene is one picture a lens,
+    /// whatever the frame, and its noise is added to a copy. An
     /// error for a track past the rig's two, and for a truth whose image
     /// circle reaches the corner code's blocks
     /// ([`crate::lens::render_lens_coded`]).
@@ -1558,7 +1585,13 @@ impl InsvSpec {
         }
         let cache = RenderCache::shared();
         let picture = render_lens_coded_in(cache, self.pattern, &self.rig, track, frame, self.ss)?;
-        Ok(lens_planes(&picture, Coding::X5))
+        let mut planes = lens_planes(&picture, Coding::X5);
+        if let Some(seed) = self.noise {
+            // Seeds that differ only in their lowest bit give the same
+            // noise, so lens k's is two further on.
+            add_noise(&mut planes, Coding::X5.bits, seed + 2 * track as u64, frame);
+        }
+        Ok(planes)
     }
 }
 

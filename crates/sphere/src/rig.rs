@@ -24,14 +24,17 @@
 //! and roll, composed by [`Geometry::extrinsics`]. The lenses sit at
 //!
 //! ```text
-//! c_0 = 0,  c_1 = rig_from_lens_0 · (sign(tz) · t_1),  o = (c_0 + c_1)/2
+//! c_0 = 0,  c_1 = rig_from_lens_0 · c,  o = (c_0 + c_1)/2
 //! ```
 //!
-//! and a scene point 1/q from the origin o along the rig direction d is
+//! where c is lens 1's centre in lens 0's frame as [`Geometry::tz`] reads
+//! the stored translation t_1 ([`TranslationConv`]): t_1 itself, or
+//! −Rᵀ t_1 with R the rotation from lens 0's frame to lens 1's. A scene
+//! point 1/q from the origin o along the rig direction d is
 //! seen by lens b along lens_from_rig_b · normalize(d − q (c_b − o)).
 //! Under [`Extrinsics::Fitted`] the two formulas read differently: both
 //! E_b are the identity, T_1 is F⁻¹ · relative · F, so that
-//! [`Geometry::turn`] isn't read, and sign(tz) · t_1 is the measured
+//! [`Geometry::turn`] isn't read, and c is the measured
 //! `translation_m` as it stands, so that [`Geometry::tz`] isn't read
 //! either (see [`Rig::build`]).
 //!
@@ -68,7 +71,9 @@ pub struct Geometry {
     pub canvas: CanvasMap,
     pub extrinsics: Extrinsics,
     pub turn: TurnAxis,
-    pub tz: TzSign,
+    /// How the stored translation t_1 gives lens 1's centre (U5). The
+    /// key keeps 8.6's name for the question, `tz`.
+    pub tz: TranslationConv,
     /// The quarter turn U about −Z applied to both lenses, which the seam
     /// can't see; 8.6's up-and-down rule sets it for whichever of a
     /// class's twins the class reports.
@@ -186,15 +191,16 @@ impl CanvasMap {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Extrinsics {
     /// Each block's stored angles, composed by an [`EulerConv`] into its
-    /// E_b, and its stored translation under [`Geometry::tz`].
+    /// E_b, and its stored translation as [`Geometry::tz`] reads it.
     Stored(EulerConv),
     /// A measured relative rotation and translation, for a camera whose
     /// composition lies outside the space (8.4): E_0 is the identity, the
     /// gauge the seam can't see; `relative` turns lens 0's frame into lens
     /// 1's, the back-to-back turn included, so that with both lenses'
     /// angles untuned lens_from_rig_1 = relative · lens_from_rig_0; and
-    /// `translation_m` is lens 1's centre in lens 0's frame, the vector
-    /// 6.2 writes as sign(tz) · t_1, so [`Geometry::tz`] doesn't apply.
+    /// `translation_m` is lens 1's centre in lens 0's frame, what a
+    /// [`TranslationConv`] makes of a stored t_1, so [`Geometry::tz`]
+    /// doesn't apply.
     /// `relative` carries the turn, so [`Geometry::turn`] doesn't apply
     /// either: block 1's view frame is lens 0's carried by it (see
     /// [`Rig::build`]). It need not be of unit length, but may not be 0.
@@ -229,39 +235,53 @@ impl TurnAxis {
     }
 }
 
-/// The sign 6.2's c_1 = rig_from_lens_0 · (sign(tz) · t_1) gives the
-/// stored translation t_1 (U5): a sign, so it scales the whole vector.
+/// How the stored translation t_1 of block 1 gives lens 1's centre (U5;
+/// the project review's F021): a translation convention of two readings,
+/// both of which leave lens 1 behind lens 0, as a back-to-back camera is
+/// built. Under [`Extrinsics::Stored`], with R the rotation that takes
+/// lens 0's frame to lens 1's (lens_from_rig_1 · rig_from_lens_0, each
+/// lens's tune included),
 ///
-/// `Negated` flips all of t_1, not only its z. What a camera can leave
-/// open is which way the stored vector points along the baseline, from
-/// lens 0 to lens 1 or back, and that negates the whole vector. Flipping
-/// z alone would be the reflection diag(1, 1, −1), which neither that nor
-/// any change between the right-handed frames used here (D33; det F =
-/// +1) gives. And since c_0 = 0, flipping all of c_1 flips c_b − o for
-/// both lenses, so `Negated` at q is exactly `AsStored` at −q: what 8.6's
-/// tz rule reads, since under the wrong sign the wall fits q < 0.
+/// ```text
+/// AsStored:      c_1 = rig_from_lens_0 · t_1
+/// CameraCentre:  c_1 = rig_from_lens_0 · (−Rᵀ t_1) = −rig_from_lens_1 · t_1
+/// ```
+///
+/// The two differ in what of t_1 lies across the baseline and by the
+/// lenses' small angles: where the stored angles leave both E_b the
+/// identity, the camera centre flips the reading's ty under turn axis Y
+/// and its tx under turn axis X, which moves c_1 by twice that
+/// component (1.3 mm on Pat's V6 and 8.9 mm on Pat's V3 under X), and a
+/// near wall shows that along the seam.
+///
+/// The stored vector with its sign flipped, −t_1, is no reading here. It
+/// puts lens 1 in front of lens 0, and at a stitch distance q it is
+/// exactly `AsStored` at −q, since c_0 = 0 and flipping c_1 flips c_b − o
+/// for both lenses: a wall that fits q < 0 (8.6's rule). It is kept as a
+/// must_fail control alone, which reaches it by building the rig at −q
+/// or by negating both lenses' [`RigLens::centre_m`] of a built rig; no
+/// geometry names it.
+///
+/// A project file holds this from schema 3 on, under the key `tz`:
+/// schema 2's `"as_stored"` reads as [`TranslationConv::AsStored`], and
+/// its `"negated"` is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum TzSign {
+pub enum TranslationConv {
     /// t_1 is lens 1's centre in lens 0's frame: with tz = −31.5 mm it
-    /// sits behind lens 0 on lens 0's axis, the physical layout.
+    /// sits behind lens 0 on lens 0's axis, the physical layout. The
+    /// centre turns with lens 0, its tune included.
     AsStored,
-    /// −t_1, all three components: the stored vector read from lens 1 to
-    /// lens 0.
-    Negated,
+    /// t_1 is the translation of lens 1's extrinsics, x_1 = R x_0 + t_1
+    /// for a point x_0 in lens 0's frame, as a camera matrix [R | t]
+    /// holds it, so lens 1's centre is −Rᵀ t_1 in lens 0's frame. The
+    /// centre turns with lens 1, its tune included.
+    CameraCentre,
 }
 
-impl TzSign {
-    pub fn all() -> impl Iterator<Item = TzSign> {
-        [TzSign::AsStored, TzSign::Negated].into_iter()
-    }
-
-    /// The sign on t_1.
-    fn sign(self) -> f64 {
-        match self {
-            TzSign::AsStored => 1.0,
-            TzSign::Negated => -1.0,
-        }
+impl TranslationConv {
+    pub fn all() -> impl Iterator<Item = TranslationConv> {
+        [TranslationConv::AsStored, TranslationConv::CameraCentre].into_iter()
     }
 }
 
@@ -471,19 +491,18 @@ pub struct EulerConv {
 }
 
 impl EulerConv {
-    /// The X5's placeholder until M3.6's fit (5.3), "the identity with
-    /// the −90° roll offset": the value whose every field reads the angles
-    /// as they are named. The signs are all plus and the order is yaw,
+    /// The X5's placeholder, its row before M3.6's fit (5.3), "the identity
+    /// with the −90° roll offset": the value whose every field reads the
+    /// angles as they are named. The signs are all plus and the order is yaw,
     /// pitch, roll, first applied first; the axes are D33's meanings of the
     /// names carried into the lens frame by F: yaw about the up-down axis
-    /// (y), pitch about the right axis (x), roll about the view axis (z),
-    /// the optical axis, about which the X5's sensors sit a quarter turn
-    /// (3.1). So E_b = R_z(roll − 90°) · R_x(pitch) · R_y(yaw), and 11.1's
-    /// worked JSON (`"axes": ["y", "x", "z"]`, `"order": ["yaw", "pitch",
-    /// "roll"]`, `"signs": [1, 1, 1]`, `"roll_offset": -90`) is this value.
-    /// The offset cancels the stored quarter turn, so on Pat's V3 and V6
-    /// angles each block's E_b is within 1° of the identity and lens 0
-    /// looks along −Z.
+    /// (y), pitch about the right axis (x), roll about the view axis (z), the
+    /// optical axis, about which the X5's sensors sit a quarter turn (3.1).
+    /// So E_b = R_z(roll − 90°) · R_x(pitch) · R_y(yaw), and 11.1's worked
+    /// JSON (`"axes": ["y", "x", "z"]`, `"order": ["yaw", "pitch", "roll"]`,
+    /// `"signs": [1, 1, 1]`, `"roll_offset": -90`) is this value. The offset
+    /// cancels the stored quarter turn, so on Pat's V3 and V6 angles each
+    /// block's E_b is within 1° of the identity and lens 0 looks along −Z.
     pub const PLACEHOLDER: EulerConv = EulerConv {
         axes: [Axis::Y, Axis::X, Axis::Z],
         order: [Angle::Yaw, Angle::Pitch, Angle::Roll],
@@ -903,7 +922,10 @@ impl Rig {
     /// rotation turns it over, which a half turn about a fixed axis would
     /// not: with the relative turning about X and T_1 about Y, a yaw would
     /// swing lens 1 to its left. The centre c_1 turns with lens 0, its tune
-    /// included, as the stored t_1 is in lens 0's frame. Each model is
+    /// included, where the translation is lens 1's centre in lens 0's frame
+    /// ([`TranslationConv::AsStored`], and the fitted `translation_m`), and
+    /// with lens 1, its tune included, under
+    /// [`TranslationConv::CameraCentre`]. Each model is
     /// `Unified` in its track's pixels: the canvas map's focal times the
     /// tune's radius scale, its centre at the block's c_local plus the
     /// tune's shift in canvas pixels, and ξ plus the tune's `xi_delta`.
@@ -935,9 +957,9 @@ impl Rig {
             DQuat::IDENTITY
         };
         let s = geo.upright.about_neg_z() * y;
-        // E_b · F, each block's view frame T_b · S, and t_1 as c_1's
-        // formula takes it.
-        let (ef, view, t_1) = match geo.extrinsics {
+        // E_b · F, each block's view frame T_b · S, and the translation
+        // with how c_1's formula reads it.
+        let (ef, view, t_1, tz) = match geo.extrinsics {
             Extrinsics::Stored(conv) => {
                 if !all_differ(conv.axes) {
                     return Err(RigError::NotPermutation("the Euler convention's axes"));
@@ -948,7 +970,8 @@ impl Rig {
                 (
                     [0, 1].map(|b| conv.rotation(blocks[b].ypr_deg) * F),
                     [s, geo.turn.half_turn() * s],
-                    DVec3::from(blocks[1].t_m) * geo.tz.sign(),
+                    DVec3::from(blocks[1].t_m),
+                    geo.tz,
                 )
             }
             Extrinsics::Fitted {
@@ -971,7 +994,12 @@ impl Rig {
                     .try_normalize()
                     .map(DQuat::from_vec4)
                     .ok_or(RigError::NotRotation("the fitted relative rotation"))?;
-                ([F, F], [s, F.inverse() * relative * F * s], translation_m)
+                (
+                    [F, F],
+                    [s, F.inverse() * relative * F * s],
+                    translation_m,
+                    TranslationConv::AsStored,
+                )
             }
         };
         let lens_from_rig: [DQuat; 2] = std::array::from_fn(|b| {
@@ -979,7 +1007,12 @@ impl Rig {
             let q_tune = Ypr::from_degrees(yaw, pitch, roll).to_quat();
             (ef[b] * q_tune.conjugate() * view[b]).normalize()
         });
-        let c1 = lens_from_rig[0].inverse() * t_1;
+        let c1 = match tz {
+            TranslationConv::AsStored => lens_from_rig[0].inverse() * t_1,
+            // rig_from_lens_0 · (−Rᵀ t_1) with R = lens_from_rig_1 ·
+            // rig_from_lens_0.
+            TranslationConv::CameraCentre => -(lens_from_rig[1].inverse() * t_1),
+        };
         let centres = [-c1 / 2.0, c1 / 2.0];
         let lenses: [RigLens; 2] = std::array::from_fn(|b| {
             let side = sides[track(b)];

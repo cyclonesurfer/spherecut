@@ -38,8 +38,8 @@ use spherecut_sphere::fisheye::{
 };
 use spherecut_sphere::rig::{
     Angle, Axis, Binding, CalibTerms, Calibration, CanvasMap, EulerConv, Extrinsics, Generation,
-    Geometry, LensCalib, LensTune, QuarterTurn, Rig, RigError, RigLens, Sign, Status, Tune,
-    TurnAxis, TzSign, theta_frame,
+    Geometry, LensCalib, LensTune, QuarterTurn, Rig, RigError, RigLens, Sign, Status,
+    TranslationConv, Tune, TurnAxis, theta_frame,
 };
 use spherecut_sphere::{angle_between, rotation_angle};
 use spherecut_testkit::control::{above, at_least, at_most, must_fail};
@@ -87,6 +87,21 @@ fn cases() -> u32 {
         .unwrap_or(256)
 }
 
+/// The config [`run_cases`] runs a property under: `n` cases, for a
+/// test in the source file `source`, with proptest's own failure
+/// persistence. A failing case is then written to the regressions file
+/// beside `source` (`tests/rig.proptest-regressions` for this file) and
+/// run again first by every later run, as the `proptest!` macro's
+/// properties do: a runner made by hand names no source file, and
+/// proptest writes nothing without one (the review's F067).
+fn config(n: u32, source: &'static str) -> ProptestConfig {
+    ProptestConfig {
+        cases: n,
+        source_file: Some(source),
+        ..ProptestConfig::default()
+    }
+}
+
 /// Runs a property `n` times through proptest's runner, for the
 /// properties that run a fraction of `PROPTEST_CASES`: the `proptest!`
 /// macro would set its count back to the variable's.
@@ -94,12 +109,8 @@ fn run_cases<S: Strategy>(n: u32, strategy: S, test: impl Fn(S::Value) -> Result
 where
     S::Value: std::fmt::Debug,
 {
-    let config = ProptestConfig {
-        cases: n,
-        failure_persistence: None,
-        ..ProptestConfig::default()
-    };
-    if let Err(e) = proptest::test_runner::TestRunner::new(config).run(&strategy, test) {
+    if let Err(e) = proptest::test_runner::TestRunner::new(config(n, file!())).run(&strategy, test)
+    {
         panic!("{e}");
     }
 }
@@ -258,7 +269,7 @@ struct Small {
     binding: Binding,
     canvas: CanvasMap,
     turn: TurnAxis,
-    tz: TzSign,
+    tz: TranslationConv,
     upright: QuarterTurn,
     generation: Generation,
     /// V6's reading; V3 reads none, and is listed once.
@@ -267,8 +278,8 @@ struct Small {
 }
 
 /// Every value of the small enums: 2 bindings, 3 canvas maps, 2 turn
-/// axes, 2 tz signs, 4 quarter turns, V3 or V6 under each of its 21
-/// readings, and 2 front tracks, 4224 in all.
+/// axes, 2 translation readings, 4 quarter turns, V3 or V6 under each of
+/// its 21 readings, and 2 front tracks, 4224 in all.
 fn smalls() -> &'static [Small] {
     static ALL: OnceLock<Vec<Small>> = OnceLock::new();
     ALL.get_or_init(|| {
@@ -279,7 +290,7 @@ fn smalls() -> &'static [Small] {
         for binding in Binding::all() {
             for canvas in CanvasMap::all() {
                 for turn in TurnAxis::all() {
-                    for tz in TzSign::all() {
+                    for tz in TranslationConv::all() {
                         for upright in QuarterTurn::all() {
                             for &(generation, v6) in &models {
                                 for front_track in 0..2 {
@@ -340,7 +351,7 @@ fn placeholder(canvas: CanvasMap, generation: Generation, v6: V6Reading) -> Geom
         binding: Binding::Direct,
         canvas,
         turn: TurnAxis::Y,
-        tz: TzSign::AsStored,
+        tz: TranslationConv::AsStored,
         upright: QuarterTurn::Zero,
         generation,
         v6,
@@ -1204,8 +1215,8 @@ fn changed(small: Small, ext: Extrinsics, field: usize, pick: usize) -> (Small, 
         }
         3 => {
             s.tz = match small.tz {
-                TzSign::AsStored => TzSign::Negated,
-                TzSign::Negated => TzSign::AsStored,
+                TranslationConv::AsStored => TranslationConv::CameraCentre,
+                TranslationConv::CameraCentre => TranslationConv::AsStored,
             }
         }
         4 => {
@@ -1490,7 +1501,7 @@ fn rig_values_of_every_field_differ_in_texel() {
         }
     }
     fields_differ_cases();
-    // Control: at q = 0 the tz sign moves nothing.
+    // Control: at q = 0 the translation's reading moves nothing.
     let small = smalls()[0];
     let gap = field_gap(
         &cal,
@@ -1668,28 +1679,59 @@ fn ray_gap(a: &Rig, b: &Rig) -> f64 {
     gap
 }
 
-/// `TzSign::Negated` flips all of t_1, so a rig built with it at q is
-/// the `AsStored` rig at −q, ray for ray.
+/// A built rig with the stored t_1's sign flipped: both lenses' centres
+/// negated, as a control reaches the negated t now that no value of
+/// [`TranslationConv`] names it (the project review's F021).
+fn negated_t(mut rig: Rig) -> Rig {
+    for lens in &mut rig.lenses {
+        lens.centre_m = -lens.centre_m;
+    }
+    rig
+}
+
+/// `cal` with block 1's stored t_1 negated, all three components, in
+/// each generation.
+fn with_t_negated(cal: &Calibration) -> Calibration {
+    let set = |blocks: Option<[LensCalib; 2]>| {
+        blocks.map(|mut b| {
+            b[1].t_m = b[1].t_m.map(|v| -v);
+            b
+        })
+    };
+    Calibration {
+        v3: set(cal.v3),
+        v6: set(cal.v6),
+        ..*cal
+    }
+}
+
+/// The stored t_1 with its sign flipped is no reading of
+/// [`TranslationConv`] (F021): it puts lens 1 in front of lens 0, which
+/// no back-to-back camera is, and is kept as a must_fail control alone.
+/// A control reaches it on a built rig by negating both lenses' centres,
+/// which is exactly the rig of the calibration with t_1 negated, under
+/// either reading, and that rig at q is the stored one at −q, ray for
+/// ray: so a tune at −q, which `Rig::build` takes, reaches it too, and
+/// 8.6's rule reads a wall that fits q < 0 as this control.
+///
+/// Controls: z alone flipped in the stored t_1, the reflection a sign on
+/// the vector isn't; and neither reading taken for the negated t.
 #[test]
 fn rig_tz_negated_is_as_stored_at_negative_q() {
     let _time = timed("rig_tz_negated_is_as_stored_at_negative_q");
     let cal = pats();
+    let flipped = with_t_negated(&cal);
     let mut rng = Rng(0x7a5f_1e55);
     for (k, &small) in smalls().iter().enumerate() {
-        if small.tz != TzSign::AsStored {
-            continue;
-        }
         let q = rng.range(0.1, 3.34);
-        let negated = Small {
-            tz: TzSign::Negated,
-            ..small
-        };
-        let a = build(&cal, negated, conv_for(k), &tune_at(q), [768; 2]);
-        let b = build(&cal, small, conv_for(k), &tune_at(-q), [768; 2]);
-        assert!(ray_gap(&a, &b) <= 1e-15, "{small:?} at {q}");
+        let negated = negated_t(build(&cal, small, conv_for(k), &tune_at(q), [768; 2]));
+        let from_cal = build(&flipped, small, conv_for(k), &tune_at(q), [768; 2]);
+        assert_eq!(negated, from_cal, "{small:?} at {q}");
+        let at_minus_q = build(&cal, small, conv_for(k), &tune_at(-q), [768; 2]);
+        assert!(ray_gap(&negated, &at_minus_q) <= 1e-15, "{small:?} at {q}");
     }
     // Control: z alone flipped in the stored t_1, the reflection 6.2's
-    // sign isn't.
+    // sign wasn't.
     let small = smalls()[0];
     let mut z_only = cal;
     if let Some(blocks) = z_only.v3.as_mut() {
@@ -1710,6 +1752,15 @@ fn rig_tz_negated_is_as_stored_at_negative_q() {
         [768; 2],
     );
     must_fail("a z-only flip of t_1", at_most(ray_gap(&a, &b), 1e-15));
+    // Control: each reading as it stands taken for the negated t.
+    for tz in TranslationConv::all() {
+        let small = Small { tz, ..small };
+        let rig = build(&cal, small, EulerConv::PLACEHOLDER, &tune_at(2.0), [768; 2]);
+        must_fail(
+            &format!("{tz:?} taken for the negated t"),
+            at_most(ray_gap(&rig, &negated_t(rig)), 1e-15),
+        );
+    }
 }
 
 /// A front track that is block 1's turns both lenses 180° about +Y, and
@@ -1881,9 +1932,10 @@ fn frame_from(axis: DVec3, right: DVec3) -> DMat3 {
 /// Pat's V6 t_1 (block 1's stored translation), in metres.
 const PATS_T1: [f64; 3] = [0.000637, 0.000001, -0.031525];
 
-/// The centre c_1 turns with lens 0, its tune included, and with nothing
-/// of lens 1's (6.2: c_1 = rig_from_lens_0 · (sign(tz) · t_1), the stored
-/// t_1 being in lens 0's frame), written by hand at stored angles of (0°,
+/// As stored, the centre c_1 turns with lens 0, its tune included, and
+/// with nothing of lens 1's (6.2: c_1 = rig_from_lens_0 · t_1, the stored
+/// t_1 being lens 1's centre in lens 0's frame), written by hand at stored
+/// angles of (0°,
 /// 0°, 90°), where the placeholder's E is the identity: lens 0's tuned
 /// right, down and axis carry t_1's three components, and each lens sits
 /// half of c_1 from the origin.
@@ -1893,11 +1945,10 @@ fn rig_centre_turns_with_lens_0s_tune() {
     let cal = with_angles(&pats(), [[0.0, 0.0, 90.0]; 2]);
     let t = DVec3::from(PATS_T1);
     let geo = placeholder(CanvasMap::C, Generation::V6, EVERY_TERM);
-    let centres = |ypr: [[f64; 3]; 2], tz: TzSign| {
+    let centres = |ypr: [[f64; 3]; 2]| {
         let mut tune = Tune::default();
         tune.lenses[0].ypr_deg = ypr[0];
         tune.lenses[1].ypr_deg = ypr[1];
-        let geo = Geometry { tz, ..geo.clone() };
         let rig = Rig::build(&cal, &geo, &tune, 0, [768; 2]).unwrap();
         [rig.lenses[0].centre_m, rig.lenses[1].centre_m]
     };
@@ -1918,8 +1969,7 @@ fn rig_centre_turns_with_lens_0s_tune() {
         let c1 = by_hand(axis, right);
         // Lens 0 tuned, with lens 1 tuned too or not.
         for lens_1 in [[0.0; 3], [-7.0, 4.0, 12.0]] {
-            worst = worst.max(gap(centres([ypr, lens_1], TzSign::AsStored), c1));
-            worst = worst.max(gap(centres([ypr, lens_1], TzSign::Negated), -c1));
+            worst = worst.max(gap(centres([ypr, lens_1]), c1));
         }
     }
     eprintln!("the centres lie within {worst:e} m of c_1 worked by hand");
@@ -1930,14 +1980,150 @@ fn rig_centre_turns_with_lens_0s_tune() {
     // Control: c_1 by lens 0's untuned rotation, with lens 0 yawed.
     must_fail(
         "c_1 by lens 0's untuned rotation",
-        at_most(
-            gap(
-                centres([[10.0, 0.0, 0.0], [0.0; 3]], TzSign::AsStored),
-                untuned,
-            ),
-            1e-15,
-        ),
+        at_most(gap(centres([[10.0, 0.0, 0.0], [0.0; 3]]), untuned), 1e-15),
     );
+    // Control: the negated t, lens 1 in front of lens 0, taken for it.
+    must_fail(
+        "the negated t taken for c_1 as stored",
+        at_most(gap(centres([[0.0; 3]; 2]), -untuned), 1e-15),
+    );
+}
+
+/// Under [`TranslationConv::CameraCentre`] the stored t_1 is the
+/// translation of lens 1's extrinsics, x_1 = R x_0 + t_1 with R taking
+/// lens 0's frame to lens 1's, so lens 1's centre is −Rᵀ t_1 in lens 0's
+/// frame (F021): in the rig frame c_1 = −rig_from_lens_1 · t_1, which
+/// turns with lens 1, its tune included, and with nothing of lens 0's.
+/// Written by hand at stored angles of (0°, 0°, 90°), where the
+/// placeholder's E is the identity, under each turn axis: lens 1 looks
+/// along +Z with its right at −X and its top at +Y (turn Y), or its
+/// right at +X and its top at −Y (turn X), and its tuned right, down and
+/// axis carry −t_1's three components. Untuned, c_1 is (tx, ty, −tz)
+/// under turn Y and (−tx, −ty, −tz) under turn X, where the stored
+/// reading gives (tx, −ty, −tz) under both: lens 1 stays 31.5 mm behind
+/// lens 0, and the turn about Y flips the reading's ty, the one about X
+/// its tx. And the built rig's own rotations give the same c_1 by the
+/// definition, rig_from_lens_0 · (−Rᵀ t_1), on every value of the small
+/// enums at Pat's angles with both lenses tuned.
+///
+/// Controls: c_1 by lens 1's untuned rotation, with lens 1 yawed; the
+/// stored reading's c_1 taken for it; and the negated t taken for it.
+#[test]
+fn rig_camera_centre_is_minus_r_transpose_t() {
+    let _time = timed("rig_camera_centre_is_minus_r_transpose_t");
+    let cal = with_angles(&pats(), [[0.0, 0.0, 90.0]; 2]);
+    let t = DVec3::from(PATS_T1);
+    let centres = |turn: TurnAxis, tz: TranslationConv, ypr: [[f64; 3]; 2]| {
+        let mut tune = Tune::default();
+        tune.lenses[0].ypr_deg = ypr[0];
+        tune.lenses[1].ypr_deg = ypr[1];
+        let geo = Geometry {
+            turn,
+            tz,
+            ..placeholder(CanvasMap::C, Generation::V6, EVERY_TERM)
+        };
+        let rig = Rig::build(&cal, &geo, &tune, 0, [768; 2]).unwrap();
+        [rig.lenses[0].centre_m, rig.lenses[1].centre_m]
+    };
+    // c_1 from lens 1's frame by hand, and how far a rig's centres lie
+    // from ±c_1/2.
+    let by_hand = |axis: DVec3, right: DVec3| {
+        let m = frame_from(axis, right);
+        -(t.x * m.x_axis + t.y * m.y_axis + t.z * m.z_axis)
+    };
+    let gap = |got: [DVec3; 2], c1: DVec3| {
+        (got[0] + c1 / 2.0)
+            .length()
+            .max((got[1] - c1 / 2.0).length())
+    };
+    let centre = TranslationConv::CameraCentre;
+    // Lens 1 untuned under each turn axis: its axis, right and top, and
+    // c_1 written out.
+    let lens_1 = [
+        (
+            TurnAxis::Y,
+            [DVec3::Z, DVec3::NEG_X, DVec3::Y],
+            DVec3::new(t.x, t.y, -t.z),
+        ),
+        (
+            TurnAxis::X,
+            [DVec3::Z, DVec3::X, DVec3::NEG_Y],
+            DVec3::new(-t.x, -t.y, -t.z),
+        ),
+    ];
+    let stored = DVec3::new(t.x, -t.y, -t.z);
+    let mut worst = 0.0f64;
+    for (turn, [axis, right, top], untuned) in lens_1 {
+        assert!((by_hand(axis, right) - untuned).length() <= 1e-18);
+        for (ypr, axis, right) in tuned_by_hand(axis, right, top) {
+            let c1 = by_hand(axis, right);
+            // Lens 1 tuned, with lens 0 tuned too or not.
+            for lens_0 in [[0.0; 3], [-7.0, 4.0, 12.0]] {
+                worst = worst.max(gap(centres(turn, centre, [lens_0, ypr]), c1));
+            }
+        }
+        // Control: c_1 by lens 1's untuned rotation, with lens 1 yawed.
+        must_fail(
+            "c_1 by lens 1's untuned rotation",
+            at_most(
+                gap(centres(turn, centre, [[0.0; 3], [10.0, 0.0, 0.0]]), untuned),
+                1e-15,
+            ),
+        );
+        // Controls: the stored reading's c_1, and the negated t, taken
+        // for the camera centre: they differ in ty or tx, and in all of
+        // it.
+        let got = centres(turn, centre, [[0.0; 3]; 2]);
+        let off = must_fail(
+            "the stored reading's c_1 taken for the camera centre",
+            at_most(gap(got, stored), 1e-15),
+        );
+        let flips = match turn {
+            TurnAxis::Y => t.y,
+            TurnAxis::X => t.x,
+        };
+        assert!((off - flips.abs()).abs() <= 1e-15, "{turn:?}: {off:e} m");
+        must_fail(
+            "the negated t taken for the camera centre",
+            at_most(gap(got, -untuned), 1e-15),
+        );
+        let as_stored = gap(
+            centres(turn, TranslationConv::AsStored, [[0.0; 3]; 2]),
+            stored,
+        );
+        assert!(as_stored <= 1e-15, "{turn:?}: {as_stored:e} m");
+    }
+    eprintln!("the centres lie within {worst:e} m of −rig_from_lens_1 · t_1 worked by hand");
+    assert!(worst <= 1e-15, "{worst:e} m");
+
+    // By the definition, from the built rig's own rotations: R takes lens
+    // 0's frame to lens 1's, and c_1 = rig_from_lens_0 · (−Rᵀ t_1).
+    let cal = pats();
+    let mut tune = tune_at(1.0);
+    tune.lenses[0].ypr_deg = [1.5, -0.7, 0.4];
+    tune.lenses[1].ypr_deg = [-0.9, 0.3, -1.1];
+    let mut worst = 0.0f64;
+    for (k, &small) in smalls().iter().enumerate() {
+        let rig = build(&cal, small, conv_for(k), &tune, [768; 2]);
+        let blocks = match small.generation {
+            Generation::V3 => cal.v3,
+            Generation::V6 => cal.v6,
+        }
+        .unwrap();
+        let t_1 = DVec3::from(blocks[1].t_m);
+        let [l0, l1] = [0, 1].map(|b| DMat3::from_quat(rig.lenses[b].lens_from_rig));
+        let r = l1 * l0.transpose();
+        let c1 = match small.tz {
+            TranslationConv::AsStored => l0.transpose() * t_1,
+            TranslationConv::CameraCentre => l0.transpose() * -(r.transpose() * t_1),
+        };
+        let got = rig.lenses[1].centre_m - rig.lenses[0].centre_m;
+        worst = worst.max((got - c1).length());
+        // Either reading keeps the baseline's length.
+        assert!((got.length() - t_1.length()).abs() <= 1e-15, "{small:?}");
+    }
+    eprintln!("c_1 lies within {worst:e} m of its definition on every small value");
+    assert!(worst <= 1e-15, "{worst:e} m");
 }
 
 /// Under `Extrinsics::Fitted` the measured relative rotation sets block
@@ -2048,9 +2234,9 @@ fn rig_fitted_extrinsics_compose_by_hand() {
     );
     assert!(worst <= 1e-12, "{worst:e}");
     assert!(centres <= 1e-15, "{centres:e} m");
-    // The tz sign isn't read either: the measured translation is already
-    // sign(tz) · t_1.
-    let lenses_at = |extrinsics: Extrinsics, tz: TzSign| {
+    // The translation's reading isn't read either: the measured
+    // translation is already lens 1's centre in lens 0's frame.
+    let lenses_at = |extrinsics: Extrinsics, tz: TranslationConv| {
         let geo = Geometry {
             extrinsics,
             tz,
@@ -2065,14 +2251,15 @@ fn rig_fitted_extrinsics_compose_by_hand() {
         translation_m: t,
     };
     assert_eq!(
-        lenses_at(fitted, TzSign::AsStored),
-        lenses_at(fitted, TzSign::Negated)
+        lenses_at(fitted, TranslationConv::AsStored),
+        lenses_at(fitted, TranslationConv::CameraCentre)
     );
-    // Control: under stored extrinsics the sign moves the centres.
+    // Control: under stored extrinsics the reading moves the centres.
     let stored = Extrinsics::Stored(EulerConv::PLACEHOLDER);
     must_fail(
-        "the tz sign under stored extrinsics",
-        lenses_at(stored, TzSign::AsStored) == lenses_at(stored, TzSign::Negated),
+        "the translation's reading under stored extrinsics",
+        lenses_at(stored, TranslationConv::AsStored)
+            == lenses_at(stored, TranslationConv::CameraCentre),
     );
     // Control: block 1's view frame from the turn axis, as relative · F ·
     // T_1⁻¹ · Q_tuneᵀ · T_1 · S. With the relative a half turn about x and
@@ -3953,15 +4140,17 @@ fn pats_copies_match_testkit_pats() {
 /// The geometry and the tune as a project file writes them (plan 11.1,
 /// M3.9): the placeholder extrinsics are 11.1's worked JSON word for
 /// word, the small enums snake_case words, a quarter turn and a sign
-/// whole numbers, the tz sign as `TzSign` stands (F021: "as_stored", until
-/// M3.6's translation convention takes its place), and every field reads
+/// whole numbers, the translation's reading under the key `tz`
+/// ("as_stored" or "camera_centre": M3.6's translation convention, F021,
+/// which a project file writes from schema 3 on), and every field reads
 /// back as it was written, the fitted forms and a V6 reading with both
 /// parts included. V6's prism names its first term `first`, not `at`,
 /// which the agents' wire form reads as a time.
 ///
 /// Controls: a sign of 2 and a roll offset of 45 are refused, as is a
-/// key the type doesn't have, and a V6 reading with its prism or its
-/// tangential pair left out rather than written null.
+/// key the type doesn't have, a V6 reading with its prism or its
+/// tangential pair left out rather than written null, and schema 2's
+/// "negated", which no reading is.
 #[test]
 fn the_placeholder_writes_the_plans_json() {
     use serde_json::json;
@@ -3990,13 +4179,14 @@ fn the_placeholder_writes_the_plans_json() {
         serde_json::from_value::<Extrinsics>(extra),
     );
 
-    // The X5's row (5.3) as written, word for word.
+    // The placeholder, the X5's row before M3.6's fit (5.3), as written,
+    // word for word.
     let x5 = Geometry {
         binding: Binding::Reversed,
         canvas: CanvasMap::C,
         extrinsics: placeholder,
         turn: TurnAxis::Y,
-        tz: TzSign::AsStored,
+        tz: TranslationConv::AsStored,
         upright: QuarterTurn::Zero,
         generation: Generation::V6,
         v6: V6Reading::RADIAL_ONLY,
@@ -4020,6 +4210,12 @@ fn the_placeholder_writes_the_plans_json() {
             serde_json::from_value::<Geometry>(left_out),
         );
     }
+    let mut negated = written.clone();
+    negated["tz"] = json!("negated");
+    must_fail(
+        "the negated t as a translation's reading",
+        serde_json::from_value::<Geometry>(negated),
+    );
     assert_eq!(serde_json::from_value::<Geometry>(written).unwrap(), x5);
 
     // The other forms read back as written.
@@ -4031,7 +4227,7 @@ fn the_placeholder_writes_the_plans_json() {
             translation_m: DVec3::new(-0.0045, 0.0006, -0.0315),
         },
         turn: TurnAxis::X,
-        tz: TzSign::Negated,
+        tz: TranslationConv::CameraCentre,
         upright: QuarterTurn::Minus90,
         generation: Generation::V6,
         v6: V6Reading {
@@ -4048,7 +4244,7 @@ fn the_placeholder_writes_the_plans_json() {
         evidence: "a fit of the test's own".into(),
     };
     let v = serde_json::to_value(&fitted).unwrap();
-    assert_eq!(v["tz"], "negated");
+    assert_eq!(v["tz"], "camera_centre");
     assert_eq!(v["upright"], -90);
     assert_eq!(v["canvas"], json!({"fitted": {"scale": 1.0125}}));
     assert_eq!(
@@ -4097,4 +4293,59 @@ fn the_placeholder_writes_the_plans_json() {
         let v = serde_json::to_value(b).unwrap();
         assert_eq!(serde_json::from_value::<LensCalib>(v).unwrap(), b);
     }
+}
+
+/// A planted property that fails on its first case, whatever it is
+/// given, and shrinks to 17: run under `config`, as a test of the
+/// source file `source`, and whether the regressions file beside
+/// `source` then holds the case.
+fn kept(config: ProptestConfig, source: &std::path::Path) -> Result<(), String> {
+    let file = source.with_extension("proptest-regressions");
+    let ran = proptest::test_runner::TestRunner::new(config).run(&(17u32..1000), |n| {
+        Err(TestCaseError::fail(format!("planted: {n} fails")))
+    });
+    if ran.is_ok() {
+        return Err("the planted property passed".into());
+    }
+    let text = std::fs::read_to_string(&file)
+        .map_err(|e| format!("no regressions file at {}: {e}", file.display()))?;
+    let held = text
+        .lines()
+        .any(|line| line.starts_with("cc ") && line.ends_with("# shrinks to 17"));
+    if held {
+        Ok(())
+    } else {
+        Err(format!("{} doesn't hold the case: {text}", file.display()))
+    }
+}
+
+/// A property's failing case is written to a regressions file beside
+/// the test's source, which proptest runs again first (the review's
+/// F067): [`run_cases`]' config, with a source file under a temporary
+/// folder in place of this one, leaves the planted property's case
+/// there. The control: the config the suite ran under before, with no
+/// failure persistence, which leaves no file.
+#[test]
+fn a_failing_case_is_kept_in_a_regressions_file() {
+    let _time = timed("a_failing_case_is_kept_in_a_regressions_file");
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("rig-regressions-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = |name: &str| -> (std::path::PathBuf, &'static str) {
+        let path = dir.join(name);
+        let leaked: &'static str = Box::leak(path.to_str().unwrap().to_owned().into_boxed_str());
+        (path, leaked)
+    };
+    let (path, name) = source("kept.rs");
+    let found = kept(config(4, name), &path);
+    let (path, name) = source("unkept.rs");
+    let old = ProptestConfig {
+        failure_persistence: None,
+        ..config(4, name)
+    };
+    let unkept = kept(old, &path);
+    std::fs::remove_dir_all(&dir).unwrap();
+    found.unwrap();
+    let why = must_fail("the config without failure persistence", unkept);
+    assert!(why.contains("no regressions file"), "{why}");
 }

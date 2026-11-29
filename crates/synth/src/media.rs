@@ -571,8 +571,9 @@ pub fn frame_planes(spec: &Spec, code: Option<usize>, i: u32) -> Result<YuvPlane
 pub const NOISE_FORMAT: u32 = 1;
 
 /// Add [`Spec::noise`]'s noise for frame `frame` to `planes`, of `bits`
-/// bits, clamped to the samples' range.
-fn add_noise(planes: &mut YuvPlanes, bits: u32, seed: u64, frame: u32) {
+/// bits, clamped to the samples' range. `synth::insv`'s files take the
+/// same noise ([`crate::insv::InsvSpec::noise`]).
+pub(crate) fn add_noise(planes: &mut YuvPlanes, bits: u32, seed: u64, frame: u32) {
     // xorshift64*, from a state that is never 0.
     let mut state = (seed ^ u64::from(frame).wrapping_mul(0x9e37_79b9_7f4a_7c15)) | 1;
     let mut next = move || {

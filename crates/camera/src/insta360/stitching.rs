@@ -25,8 +25,9 @@ pub struct Stitching {
 /// ξ and focal lengths, the centre, the angles, the translation, 0 where
 /// a block stores none, and the terms in the string's order), but block
 /// 1's cx, which is made local to its own square (cx − src). Field 27's
-/// offset isn't read: plan 3.2's U13 leaves it out until M3.6 rules on
-/// it.
+/// offset isn't read: M3.6's image circle left reading D out on clips 8
+/// and 10 (plan 3.2's U13, `docs/formats/insta360.md` 4.4), so nothing
+/// needs it.
 ///
 /// Plan 5.2's `to_calibration(&Calib)` can't fill a `Calibration`, which
 /// holds src, field 27's dst and both generations, so it takes all

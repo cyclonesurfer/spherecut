@@ -1606,3 +1606,37 @@ s and `look` 6.02 s, and cli's `frame_insv` 1.72 to 1.74 s. M3 plan 19.6
 gives M3.7 7 s; by each test's own cost, or its binary's growth where
 the test shares one, the slice's new Tier 1 adds about 10.0 s, and about
 10.5 s with its five harness tests (D66; plan amendment 10).
+
+M3.6's fit there, for scale too (debug builds, the CPU alone, one run
+at a time; at `0510bea`, after the slice's fix round, on 2026-11-29
+unless said): `rig-fit` on ten frames of 2 × 3840² took 126.4 s on clip
+8 and 181.4 s on clip 10 from the placeholder, decode included, at
+peaks of 2049 MiB and 2037 MiB resident (130.5 s and 176.5 s from the
+row, at 2050 MiB and 2055 MiB); the fit was 85.3 s and 104.2 s of that,
+nearly all of it the strips' unwraps (62 in 74.1 s, 80 in 93.4 s). On
+2026-11-28 the two took 134 s and 197 s, at 1953 MiB and 1948 MiB.
+`rig-fit --turns` took 472 s for 323 frames of clip 10 (every third)
+and 303 s for 127 of clip 9 (every 15th, each with its seek), at a peak
+under 1 GiB (984 to 992 MiB; 2026-11-28). The Tier 2c tests:
+`rig_fit_clip8_10_provisional` 724 s (peak 2540 MiB; its two scans
+141.9 s and 276.1 s, its fits 145.9 s and 128.1 s and clip 9's refusal
+16.3 s; 729 s at 2431 MiB on 2026-11-28), `samples_lens_offset_is_zero`
+852 s (1511 MiB; 497 s on clip 9, 354 s on clip 10 and 1.3 s for its
+control; 941.5 s at 1463 MiB on 2026-11-28),
+`samples_thumbnail_orientation` 10.2 s (1706 MiB) and
+`samples_image_circle_centre` 7.8 s (1029 MiB). Tier 1, each binary
+alone at `0510bea`: render's `fit` binary 12.15 s for its 42 tests,
+against the 3 s it prints as its budget (11.1 to 11.8 s for 35 tests
+before the fix round); `fit_recovery` 81.1 s against 15 s (81.0 to
+91.5 s over the slice's runs); cli's `rig_fit` 2.98 to 3.20 s against
+3 s, and `rig_fit_e2e` 27.5 to 28.5 s under its own 45 s (31 to 35 s
+before its control became a second planted file).
+`cargo xtask fit-matrix --dev` took 1124 s for its 28 rows at `0510bea`
+(1112.4 s by the test; peak 2298 MiB; stages F and J 805.7 s of it and
+stage G 23.2 s, over ten plans built and 43 reused), against 1246 s,
+1150 s and 1175 s on three runs before the fix round (2061 to 2203
+MiB); `--only push` took 130 s for six rows (819 MiB; 132 to 150 s
+before), and `--only rolling-shutter` 28 s on 2026-11-28 (the row took
+13.7 s in the whole matrix at `0510bea`). A still of clip 8 at 2048 × 1024 took
+5.2 to 7.2 s, on lavapipe or on the CPU reference, and 5.2 to 6.0 s
+when it was redrawn at `0510bea`, byte for byte the same.

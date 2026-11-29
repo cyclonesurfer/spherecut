@@ -145,12 +145,13 @@ pub struct Media {
     /// first lens track.
     pub video: MediaVideo,
     /// What the pixels are (M3 plan 11.1). A schema 1 media has none,
-    /// which reads as equirect; schema 2 always writes it.
+    /// which reads as equirect; schema 2 and later always write it.
     #[serde(default)]
     pub source: Source,
     /// The caps over the poles (M3.20). A schema 1 media has none, which
-    /// reads as no caps; schema 2 always writes them, and a schema 2
-    /// media without them is refused, as one without `source` is.
+    /// reads as no caps; schema 2 and later always write them, and a
+    /// media of theirs without them is refused, as one without `source`
+    /// is.
     #[serde(default)]
     pub caps: Caps,
 }

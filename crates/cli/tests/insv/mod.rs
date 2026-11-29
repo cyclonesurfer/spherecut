@@ -75,6 +75,7 @@ fn spec(name: &str, frames: u32, records: &Records, fault: Option<InsvFault>) ->
         lrv: None,
         keyint: None,
         ss: 1,
+        noise: None,
     }
 }
 

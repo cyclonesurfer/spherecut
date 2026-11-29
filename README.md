@@ -10,8 +10,9 @@ with FFmpeg: in software, or on the GPU through Vulkan Video or VA-API.
 It runs offline: no accounts, no telemetry, no network access.
 
 **Status: early.** M3, stitching a camera's raw files, is under way:
-M3.0 to M3.5 and M3.7 to M3.9 are in: an Insta360 X5's file stitches, on
-the GPU, with a placeholder geometry until M3.6 fits it. M0
+M3.0 to M3.9 are in: an Insta360 X5's file stitches, on the GPU, with
+the geometry M3.6's fit on two of Pat's clips left it, which is
+provisional until two more takes settle it (M3.12). M0
 (foundations) is done. M1 (the viewer) is done, its last hardware rows
 waiting on huginn's run. M2 (reframing and export) has all its code in
 (M2.1 to M2.10); the project format (Pat's call), and huginn's 4K30
@@ -377,15 +378,18 @@ spherecut frame VID_20261022_165829_00_008.insv -o out.png --lens 1 --size 1024x
   yet; each says so in a warning.
 - **A camera's two lenses** (an Insta360 `.insv` master) are stitched
   on the GPU with the file's calibration and the geometry Spherecut's
-  table of cameras gives the model, which for the X5 is a placeholder
-  until M3.6 fits it, so seams may show; `--reference` stitches them on
+  table of cameras gives the model, which for the X5 is the best
+  candidate of M3.6's fit on two clips and not yet a settled one, so
+  seams may show; `--reference` stitches them on
   the CPU instead. Both lenses decode as any file's stream does
   (`--decoder` and `--zero-copy`, below): `--decoder` works under
   `--reference` too, and `--zero-copy`, which keeps both lenses on the
   GPU, can't be given with `--reference` (exit 2).
   `--geometry binding=reversed,canvas=b,...` changes the table's
   geometry key by key (binding, canvas, turn, tz, upright,
-  generation), `--stitch-distance 1.5m` (or `inf`; 2 m by default) sets
+  generation; `file=fit.json` takes a whole geometry from a file, as
+  `rig-fit --json` writes it), `--stitch-distance 1.5m` (or `inf`; 2 m
+  by default) sets
   where the lenses meet, and `--seam weights|difference` shows where
   each lens counts and how far they disagree. `--lens 0|1` shows one
   lens's picture as it was coded, on the GPU too, with no calibration
@@ -632,11 +636,11 @@ For development and the tests:
   (Development).
 - `SPHERECUT_UPDATE_GOLDENS=1` blesses the golden images (DECISIONS
   D32). `SPHERECUT_BLESS_PROJECT=1` rewrites the checked-in project
-  file `crates/core/tests/data/schema2.spherecut`, the current
+  file `crates/core/tests/data/schema3.spherecut`, the current
   schema's fixture, whose test fails when a save no longer writes it.
-  It never rewrites `schema1.spherecut`, which loads unchanged forever:
-  a new schema gets a migration and a fixture of its own (DECISIONS
-  D47).
+  It never rewrites `schema1.spherecut` or `schema2.spherecut`, which
+  load unchanged forever: a new schema gets a migration and a fixture
+  of its own (DECISIONS D47).
 - `SPHERECUT_TIER2`, `SPHERECUT_SAMPLES`, `SPHERECUT_PERF_MEDIA` and
   `SPHERECUT_GUI_OUT`: what `cargo xtask hw-test` hands the Tier 2
   tests (run them, the samples folder, the perf clips' folder, where
@@ -662,6 +666,8 @@ cargo xtask gen-media    # synthetic test clips into test-media/ (--quick skips 
 cargo xtask hw-test      # Tier 2 run on real hardware; report in hw-reports/
 cargo xtask hw-test --list   # the Tier 2 tests it would run
 cargo xtask compat PREFIX... [--test PREFIX] [--clean]   # clippy and a link against other FFmpeg builds, Tier 1 against one
+cargo xtask props [--base REV | --crates A,B] [--list]   # the property tests of the touched crates and their dependents at 100,000 cases
+cargo xtask fit-matrix [--dev] [--only NAME]   # the fit's planted-truth matrix (release; --dev for the dev profile), its report printed and written
 ```
 
 `cargo xtask compat` takes FFmpeg install prefixes, such as those

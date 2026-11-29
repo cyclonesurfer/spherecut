@@ -182,16 +182,16 @@ pub struct TruthEuler {
 }
 
 impl TruthEuler {
-    /// The X5's placeholder until M3.6's fit (5.3, 7.1), "the identity
-    /// with the −90° roll offset", as M3.3 settled it: the value whose
-    /// every field reads the angles as they are named. All signs are plus;
-    /// the order is yaw, pitch, roll, first applied first; and the axes are
-    /// those D33 gives the names, carried into the lens frame by F: yaw
-    /// about the up-down axis y, pitch about the right axis x, roll about
-    /// the optical axis z, about which the X5's sensors sit a quarter turn
-    /// (3.1). So E_b = R_z(roll − 90°) · R_x(pitch) · R_y(yaw), the value
-    /// of 11.1's worked JSON, and on Pat's angles each block's E_b is
-    /// within 1° of the identity.
+    /// The X5's placeholder, its row before M3.6's fit (5.3, 7.1), "the
+    /// identity with the −90° roll offset", as M3.3 settled it: the value
+    /// whose every field reads the angles as they are named. All signs are
+    /// plus; the order is yaw, pitch, roll, first applied first; and the axes
+    /// are those D33 gives the names, carried into the lens frame by F: yaw
+    /// about the up-down axis y, pitch about the right axis x, roll about the
+    /// optical axis z, about which the X5's sensors sit a quarter turn (3.1).
+    /// So E_b = R_z(roll − 90°) · R_x(pitch) · R_y(yaw), the value of 11.1's
+    /// worked JSON, and on Pat's angles each block's E_b is within 1° of the
+    /// identity.
     pub const PLACEHOLDER: TruthEuler = TruthEuler {
         axes: [Axis::Y, Axis::X, Axis::Z],
         order: [Angle::Yaw, Angle::Pitch, Angle::Roll],
@@ -252,29 +252,30 @@ impl TruthTurn {
     }
 }
 
-/// The sign of the stored translation in 6.2's c_1 = rig_from_lens_0 ·
-/// (sign(tz) · t_1), lens 1's centre: a sign on the whole vector.
+/// How the stored translation t_1 gives lens 1's centre (6.2, U5): a
+/// translation convention of two readings, in place of the sign M3.3
+/// planted (the project review's F021). Both leave lens 1 behind lens 0.
 ///
-/// M3.3 settled that `Negated` flips all of t_1, not only its z. What is
-/// open is which way the stored vector points along the baseline, from
-/// lens 0 to lens 1 or back, and that negates the whole vector; flipping
-/// z alone would be a reflection, which no change between right-handed
-/// frames gives either. With c_0 = 0, flipping all of c_1 flips both
-/// lenses' c_b − o, so `Negated` at q is exactly `AsStored` at −q, as
-/// 8.6's tz rule reads it (under the wrong sign the wall fits q < 0).
+/// The stored vector with its sign flipped, all three components, is no
+/// reading: it puts lens 1 in front of lens 0, which no back-to-back
+/// camera is. With c_0 = 0, flipping all of c_1 flips both lenses' c_b −
+/// o, so it is exactly the stored reading at −q, as 8.6's rule reads it
+/// (the wall fits q < 0). A must_fail control still plants it, through
+/// [`RigTruth::negated_t`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TruthTz {
     /// As stored: t_1 is lens 1's centre in lens 0's frame, behind lens 0
     /// on its axis, the physical layout.
     AsStored,
-    /// −t_1, all three components: the stored vector read from lens 1 to
-    /// lens 0.
-    Negated,
+    /// As a camera's extrinsic translation: a point x_0 in lens 0's frame
+    /// is R x_0 + t_1 in lens 1's, R the rotation from lens 0's frame to
+    /// lens 1's, so lens 1's centre is −Rᵀ t_1 in lens 0's frame.
+    CameraCentre,
 }
 
 impl TruthTz {
     pub fn all() -> impl Iterator<Item = TruthTz> {
-        [TruthTz::AsStored, TruthTz::Negated].into_iter()
+        [TruthTz::AsStored, TruthTz::CameraCentre].into_iter()
     }
 }
 
@@ -1012,6 +1013,22 @@ pub struct RigTruth {
     pub readout_s: f64,
 }
 
+impl RigTruth {
+    /// This camera with the stored translation's sign flipped: both
+    /// lenses' centres negated, so that lens 1 sits in front of lens 0.
+    /// No [`TruthTz`] reading gives it, since no back-to-back camera is
+    /// built so; it is what [`compose`] makes of a calibration whose t_1
+    /// is negated, exactly, and it is for must_fail controls alone (the
+    /// project review's F021): the truth a fit must not take for a
+    /// camera's, which shows a near wall at q < 0.
+    pub fn negated_t(mut self) -> RigTruth {
+        for lens in &mut self.lenses {
+            lens.centre_m = -lens.centre_m;
+        }
+        self
+    }
+}
+
 /// How the rig turns through a still scene over a clip: at rest, but for
 /// turns at constant rates (8.5's pans between rests).
 #[derive(Debug, Clone, PartialEq)]
@@ -1076,7 +1093,8 @@ pub struct Turn {
 /// never through `sphere::rig` (4.1 rule 2): each lens's model in its
 /// slot's pixels under the planted canvas map, its `to_rig` from the
 /// stored angles under the planted Euler convention and roll offset, T_b,
-/// S and U, and its centre from c_1 under the planted tz sign. The
+/// S and U, and its centre from c_1 under the planted reading of the
+/// translation. The
 /// binding puts block b's lens on its track, and when `front_track` is
 /// block 1's track both lenses turn 180° about +Y. `sides` are the
 /// tracks' sides, by track. The rest is a test's to set: the result's
@@ -1089,9 +1107,11 @@ pub struct Turn {
 /// (Y the turn for the front track, U the planted quarter turn about −Z),
 /// then T_b (none for block 0, the planted 180° turn for block 1), then F
 /// = diag(1, −1, −1), a half turn about x, and last E_b. `to_rig` is its
-/// inverse. Lens 1's centre is c_1 = to_rig_0 · (±t_1), the sign the
-/// planted tz's, lens 0's is c_0 = 0, and each `centre_m` is c_b less
-/// their midpoint.
+/// inverse. Lens 1's centre is c_1 = to_rig_0 · c, with c the stored t_1
+/// under [`TruthTz::AsStored`] and −Rᵀ t_1 under
+/// [`TruthTz::CameraCentre`], R = to_rig_1⁻¹ · to_rig_0 being the rotation
+/// from lens 0's frame to lens 1's; lens 0's is c_0 = 0, and each
+/// `centre_m` is c_b less their midpoint.
 ///
 /// # Panics
 ///
@@ -1122,11 +1142,17 @@ pub fn compose(cal: &CalibTruth, planted: &Planted, front_track: u8, sides: [u32
         let e = euler_rotation(&planted.euler, cal.blocks[b].ypr_deg);
         (e * f * t[b] * s).inverse()
     });
-    let sign = match planted.tz {
-        TruthTz::AsStored => 1.0,
-        TruthTz::Negated => -1.0,
+    let t1 = DVec3::from(cal.blocks[1].t_m);
+    // Lens 1's centre in lens 0's frame.
+    let c = match planted.tz {
+        TruthTz::AsStored => t1,
+        TruthTz::CameraCentre => {
+            // Lens 0's frame to the rig's, then the rig's to lens 1's.
+            let r = to_rig[1].inverse() * to_rig[0];
+            r.inverse() * -t1
+        }
     };
-    let c1 = to_rig[0] * (DVec3::from(cal.blocks[1].t_m) * sign);
+    let c1 = to_rig[0] * c;
     let centres = [-c1 / 2.0, c1 / 2.0];
     let mut by_block: [LensTruth; 2] = std::array::from_fn(|b| {
         let side = sides[track(b)];
@@ -2426,16 +2452,58 @@ pub(crate) mod tests {
         a.cross(b).length().atan2(a.dot(b))
     }
 
-    /// The worst of `inverse(forward(d))` against d, in radians, and of
-    /// `forward(inverse(px))` against px, in pixels, for `invert` as the
-    /// inverse, over a grid of directions up to `reach` degrees off the
-    /// axis. Infinite when the inverse finds nothing.
+    /// What [`round_trip`] found of an inverse: its worst misses over the
+    /// points it inverted, and the points it refused, counted apart. An
+    /// inverse that finds nothing has missed nothing, so a control that
+    /// must miss is held to both (the project review's F143).
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct RoundTrip {
+        /// The worst of `inverse(forward(d))` against d, in radians, over
+        /// the points inverted; 0 with none.
+        rad: f64,
+        /// The worst of `forward(inverse(px))` against px, in pixels,
+        /// over the same points.
+        px: f64,
+        /// How many points the inverse found nothing for.
+        refused: usize,
+        /// How many it inverted.
+        inverted: usize,
+    }
+
+    impl RoundTrip {
+        /// Whether a control's inverse failed for the reason the control
+        /// names, a miss: it refused no point, and `miss`, its worst, is
+        /// a number above `least`. Otherwise, what it did instead.
+        fn missed(&self, miss: f64, least: f64) -> Result<(), String> {
+            if self.refused > 0 || self.inverted == 0 {
+                return Err(format!(
+                    "{} of {} points refused: a refusal is no miss",
+                    self.refused,
+                    self.refused + self.inverted
+                ));
+            }
+            if !(miss.is_finite() && miss > least) {
+                return Err(format!("a miss of {miss:e}, for more than {least:e}"));
+            }
+            Ok(())
+        }
+    }
+
+    /// `invert` as `model`'s inverse, over a grid of directions up to
+    /// `reach` degrees off the axis: the worst of `inverse(forward(d))`
+    /// against d and of `forward(inverse(px))` against px over the points
+    /// it inverts, and how many it refuses.
     fn round_trip(
         model: &TruthModel,
         reach: f64,
         invert: impl Fn(DVec2) -> Option<DVec3>,
-    ) -> (f64, f64) {
-        let (mut rad, mut px) = (0.0f64, 0.0f64);
+    ) -> RoundTrip {
+        let mut trip = RoundTrip {
+            rad: 0.0,
+            px: 0.0,
+            refused: 0,
+            inverted: 0,
+        };
         let thetas = [0.0, 0.5, 10.0, 30.0, 60.0, 75.0, 90.0, 100.0, reach];
         for theta in thetas.into_iter().filter(|&t| t <= reach) {
             for phi in [0.0, 37.0, 90.0, 151.0, 200.0, 290.0] {
@@ -2443,14 +2511,15 @@ pub(crate) mod tests {
                 let at = model.forward(d).unwrap();
                 match invert(at) {
                     Some(back) => {
-                        rad = rad.max(angle(back, d));
-                        px = px.max((model.forward(back).unwrap() - at).length());
+                        trip.inverted += 1;
+                        trip.rad = trip.rad.max(angle(back, d));
+                        trip.px = trip.px.max((model.forward(back).unwrap() - at).length());
                     }
-                    None => return (f64::INFINITY, f64::INFINITY),
+                    None => trip.refused += 1,
                 }
             }
         }
-        (rad, px)
+        trip
     }
 
     /// Synth's inverse inverts its forward on every truth model, each V6
@@ -2458,9 +2527,10 @@ pub(crate) mod tests {
     #[test]
     fn truth_inverse_inverts_forward() {
         for (model, reach) in every_model() {
-            let (rad, px) = round_trip(&model, reach, |p| model.inverse(p));
-            assert!(rad <= 1e-12, "{model:?}: {rad:e} rad");
-            assert!(px <= 1e-9, "{model:?}: {px:e} px");
+            let trip = round_trip(&model, reach, |p| model.inverse(p));
+            assert_eq!(trip.refused, 0, "{model:?}: {trip:?}");
+            assert!(trip.rad <= 1e-12, "{model:?}: {:e} rad", trip.rad);
+            assert!(trip.px <= 1e-9, "{model:?}: {:e} px", trip.px);
         }
         // Past the X5-like lens's fold at 120° there is no direction: the
         // slot's corner lies 543 px from the centre, beyond the 412 px
@@ -2486,21 +2556,47 @@ pub(crate) mod tests {
             }
         }
         // Controls: the undistorted guess alone, and another V6 reading's
-        // inverse, miss by far more.
-        let (_, guess_px) = round_trip(&model, 106.0, |p| {
+        // inverse, miss by far more, and refuse nothing: each fails
+        // because its inverse lands elsewhere, not because it finds
+        // nothing (F143). The guess is held to 90°: further out the
+        // distorted point lies past the lift's fold, ρ > 1/√3 at ξ = 2,
+        // where the guess has no direction, so out to 106° it refuses,
+        // which is what satisfied this control before.
+        let guess = |p: DVec2| {
             let (f, c) = model.intrinsics();
             model.lift(model.start((p - c) / f)?)
-        });
-        assert!(must_fail("no Newton", at_most(guess_px, 1e-9)) > 1.0);
+        };
+        let guessed = round_trip(&model, 90.0, guess);
+        let guess_px = must_fail("no Newton", at_most(guessed.px, 1e-9));
+        assert_eq!(guessed.missed(guess_px, 1.0), Ok(()), "{guessed:?}");
+        let guessed_out = round_trip(&model, 106.0, guess);
+        assert!(guessed_out.refused > 0, "{guessed_out:?}");
         let sourced = pats_v6_at_768(TruthV6::EVERY_TERM);
-        let (rad, _) = round_trip(&sourced, 106.0, |p| model.inverse(p));
-        assert!(must_fail("another reading's inverse", at_most(rad, 1e-12)) > 1e-4);
+        let another = round_trip(&sourced, 106.0, |p| model.inverse(p));
+        let rad = must_fail("another reading's inverse", at_most(another.rad, 1e-12));
+        assert_eq!(another.missed(rad, 1e-4), Ok(()), "{another:?}");
+        // The change's own control: an inverse that refuses everything,
+        // through the two checks above, is taken for a miss by neither.
+        let nothing = round_trip(&model, 90.0, |_| None);
+        assert_eq!((nothing.inverted, nothing.rad, nothing.px), (0, 0.0, 0.0));
+        let why = must_fail(
+            "an inverse that refuses everything, taken for no Newton's miss",
+            nothing.missed(f64::INFINITY, 1.0),
+        );
+        assert!(why.contains("48 of 48 points refused"), "{why}");
+        let nothing = round_trip(&sourced, 106.0, |_| None);
+        let why = must_fail(
+            "an inverse that refuses everything, taken for another reading's miss",
+            nothing.missed(f64::INFINITY, 1e-4),
+        );
+        assert!(why.contains("54 of 54 points refused"), "{why}");
         // The KB lens's terms dropped, and a scaled ξ inverted at ξ = 2.
         let plain = kb_at_768(KbBase::Equisolid);
-        let (rad, _) = round_trip(&kb_with_terms_at_768(KbBase::Equisolid), 106.0, |p| {
+        let dropped = round_trip(&kb_with_terms_at_768(KbBase::Equisolid), 106.0, |p| {
             plain.inverse(p)
         });
-        assert!(must_fail("the KB lens's terms dropped", at_most(rad, 1e-12)) > 1e-3);
+        let rad = must_fail("the KB lens's terms dropped", at_most(dropped.rad, 1e-12));
+        assert_eq!(dropped.missed(rad, 1e-3), Ok(()), "{dropped:?}");
         let TruthModel::MeiV6 {
             fx,
             fy,
@@ -2522,8 +2618,18 @@ pub(crate) mod tests {
             d,
             reading,
         };
-        let (rad, _) = round_trip(&at(0.5), 103.0, |p| at(2.0).inverse(p));
-        assert!(must_fail("ξ = 0.5 inverted at ξ = 2", at_most(rad, 1e-12)) > 1e-2);
+        // Held to 30°: from 60° on, the lens at ξ = 0.5 puts its points
+        // past the fold of the one at ξ = 2, which refuses them.
+        let other_xi = round_trip(&at(0.5), 30.0, |p| at(2.0).inverse(p));
+        let rad = must_fail("ξ = 0.5 inverted at ξ = 2", at_most(other_xi.rad, 1e-12));
+        assert_eq!(other_xi.missed(rad, 1e-2), Ok(()), "{other_xi:?}");
+        let other_xi_out = round_trip(&at(0.5), 103.0, |p| at(2.0).inverse(p));
+        assert!(other_xi_out.refused > 0, "{other_xi_out:?}");
+        eprintln!(
+            "round_trip's controls: no Newton to 90° {guessed:?}, and to 106° {guessed_out:?}; \
+             another reading's inverse {another:?}; the KB lens's terms dropped {dropped:?}; \
+             ξ = 0.5 inverted at ξ = 2 to 30° {other_xi:?}, and to 103° {other_xi_out:?}"
+        );
     }
 
     /// Synth's forward on values worked out by hand: the centre on the
@@ -3068,23 +3174,41 @@ pub(crate) mod tests {
         must_fail("C's focal as A's", at_most((c[2] - a[2]).abs(), 0.05));
     }
 
-    /// c_1 for Pat's V6 t_1 = (0.637, 0.001, −31.525) mm under both tz
-    /// signs: `Negated` flips all three components.
+    /// c_1 for Pat's V6 t_1 = (0.637, 0.001, −31.525) mm under each
+    /// reading of the translation, and with its sign flipped, the control
+    /// F021 keeps ([`RigTruth::negated_t`]), which flips all three
+    /// components.
     #[test]
-    fn compose_places_lens_1_under_both_tz_signs() {
+    fn compose_places_lens_1_under_each_translation_reading() {
         // With block 0's angles (0, 0, 90) under the placeholder, E_0 is
         // the identity, so rig_from_lens_0 = (E_0 · F · T_0 · S)⁻¹ = F
         // with the binding direct, front track 0 and no upright turn, and
+        // as stored
         //   c_1 = F t_1 = (0.637, −0.001, 31.525) mm,
         // lens 1 31.5 mm behind lens 0, which looks along −Z. The centres
         // are c_b − o with o = c_1/2: lens 0 at −c_1/2 = (−0.3185, 0.0005,
-        // −15.7625) mm and lens 1 at c_1/2. Negated takes −t_1, so both
-        // flip.
-        let rig = |tz: TruthTz, upright: QuarterTurn| {
+        // −15.7625) mm and lens 1 at c_1/2.
+        //
+        // As a camera centre, c_1 = F · (−Rᵀ t_1) with R = lens_from_rig_1
+        // · rig_from_lens_0 = F T_1 F⁻¹, E_1 being the identity too. T_1
+        // about Y is diag(−1, 1, −1), which F = diag(1, −1, −1) commutes
+        // with, so R = diag(−1, 1, −1), −Rᵀ t_1 = (0.637, −0.001, −31.525)
+        // and
+        //   c_1 = (0.637, 0.001, 31.525) mm:
+        // the stored reading's with ty flipped. About X, T_1 = R =
+        // diag(1, −1, −1), −Rᵀ t_1 = (−0.637, 0.001, −31.525) and
+        //   c_1 = (−0.637, −0.001, 31.525) mm:
+        // the stored reading's with tx flipped. Lens 1 stays behind lens 0
+        // under both.
+        //
+        // The negated t takes −t_1 as stored, so both centres flip, and
+        // lens 1 sits in front of lens 0.
+        let rig = |tz: TruthTz, turn: TruthTurn, upright: QuarterTurn| {
             compose(
                 &square_v6(),
                 &Planted {
                     tz,
+                    turn,
                     upright,
                     ..planted(TruthEuler::PLACEHOLDER)
                 },
@@ -3094,14 +3218,39 @@ pub(crate) mod tests {
         };
         let mm = |v: DVec3| v * 1000.0;
         let close = |got: DVec3, want: [f64; 3]| (mm(got) - DVec3::from(want)).length() < 1e-9;
-        let stored = rig(TruthTz::AsStored, QuarterTurn::Zero);
+        let stored = rig(TruthTz::AsStored, TruthTurn::Y, QuarterTurn::Zero);
         assert!(near(stored.lenses[0].to_rig * DVec3::Z, [0.0, 0.0, -1.0]));
         assert!(close(
             stored.lenses[0].centre_m,
             [-0.3185, 0.0005, -15.7625]
         ));
         assert!(close(stored.lenses[1].centre_m, [0.3185, -0.0005, 15.7625]));
-        let negated = rig(TruthTz::Negated, QuarterTurn::Zero);
+        // As stored, the turn axis moves nothing of c_1.
+        let stored_x = rig(TruthTz::AsStored, TruthTurn::X, QuarterTurn::Zero);
+        for t in 0..2 {
+            assert_eq!(stored_x.lenses[t].centre_m, stored.lenses[t].centre_m);
+        }
+        let centre = rig(TruthTz::CameraCentre, TruthTurn::Y, QuarterTurn::Zero);
+        assert!(close(
+            centre.lenses[0].centre_m,
+            [-0.3185, -0.0005, -15.7625]
+        ));
+        assert!(close(centre.lenses[1].centre_m, [0.3185, 0.0005, 15.7625]));
+        let centre_x = rig(TruthTz::CameraCentre, TruthTurn::X, QuarterTurn::Zero);
+        assert!(close(
+            centre_x.lenses[0].centre_m,
+            [0.3185, 0.0005, -15.7625]
+        ));
+        assert!(close(
+            centre_x.lenses[1].centre_m,
+            [-0.3185, -0.0005, 15.7625]
+        ));
+        // The rotations are the stored reading's: only the centres move.
+        for t in 0..2 {
+            assert_eq!(centre.lenses[t].to_rig, stored.lenses[t].to_rig);
+            assert_eq!(centre_x.lenses[t].to_rig, stored_x.lenses[t].to_rig);
+        }
+        let negated = stored.clone().negated_t();
         assert!(close(
             negated.lenses[0].centre_m,
             [0.3185, -0.0005, 15.7625]
@@ -3110,38 +3259,80 @@ pub(crate) mod tests {
             negated.lenses[1].centre_m,
             [-0.3185, 0.0005, -15.7625]
         ));
-        // Exactly: Negated flips both lenses' c_b − o, so at q it is
-        // AsStored at −q (8.6's tz rule).
+        // Exactly: the negated t flips both lenses' c_b − o, so at q it
+        // is the stored reading at −q (8.6's rule), and it is what
+        // compose gives for the calibration with t_1 negated, with
+        // everything else of the truth as it was.
         for t in 0..2 {
             assert_eq!(negated.lenses[t].centre_m, -stored.lenses[t].centre_m);
         }
+        let mut flipped = square_v6();
+        flipped.blocks[1].t_m = flipped.blocks[1].t_m.map(|v| -v);
+        assert_eq!(
+            compose(&flipped, &planted(TruthEuler::PLACEHOLDER), 0, [768; 2]),
+            negated
+        );
         // With the upright turn +90°, rig_from_lens_0 = U⁻¹ · F, and U⁻¹
-        // is +90° about +Z, taking (a, b, c) to (−b, a, c): c_1 = (0.001,
-        // 0.637, 31.525) mm, and lens 1's centre half of it.
-        let upright = rig(TruthTz::AsStored, QuarterTurn::Plus90);
+        // is +90° about +Z, taking (a, b, c) to (−b, a, c): as stored c_1
+        // = (0.001, 0.637, 31.525) mm, and lens 1's centre half of it; as
+        // a camera centre about Y, (−0.001, 0.637, 31.525) mm.
+        let upright = rig(TruthTz::AsStored, TruthTurn::Y, QuarterTurn::Plus90);
         assert!(close(upright.lenses[1].centre_m, [0.0005, 0.3185, 15.7625]));
-        let upright = rig(TruthTz::Negated, QuarterTurn::Plus90);
         assert!(close(
-            upright.lenses[1].centre_m,
+            upright.negated_t().lenses[1].centre_m,
             [-0.0005, -0.3185, -15.7625]
         ));
+        let upright = rig(TruthTz::CameraCentre, TruthTurn::Y, QuarterTurn::Plus90);
+        assert!(close(
+            upright.lenses[1].centre_m,
+            [-0.0005, 0.3185, 15.7625]
+        ));
         // On Pat's own angles c_1 is turned by E_0, under 0.5°, and keeps
-        // t_1's length, √(0.637² + 0.001² + 31.525²) = 31.5314350 mm.
-        let pats = compose(&pats_v6(), &planted(TruthEuler::PLACEHOLDER), 0, [768; 2]);
-        let c1 = pats.lenses[1].centre_m - pats.lenses[0].centre_m;
-        assert!((mm(c1).length() - 31.5314350).abs() < 1e-6);
-        assert!(angle(c1, DVec3::new(0.637, -0.001, 31.525)) < 0.5f64.to_radians());
+        // t_1's length, √(0.637² + 0.001² + 31.525²) = 31.5314350 mm,
+        // under either reading: R is a rotation.
+        for tz in TruthTz::all() {
+            let conv = Planted {
+                tz,
+                ..planted(TruthEuler::PLACEHOLDER)
+            };
+            let pats = compose(&pats_v6(), &conv, 0, [768; 2]);
+            let c1 = pats.lenses[1].centre_m - pats.lenses[0].centre_m;
+            assert!((mm(c1).length() - 31.5314350).abs() < 1e-6, "{tz:?}");
+            assert!(
+                angle(c1, DVec3::new(0.637, -0.001, 31.525)) < 0.5f64.to_radians(),
+                "{tz:?}"
+            );
+        }
         // Control: flipping tz alone, a reflection, puts lens 1 elsewhere.
         let mut z_only = square_v6();
         z_only.blocks[1].t_m[2] = -z_only.blocks[1].t_m[2];
         let z_only = compose(&z_only, &planted(TruthEuler::PLACEHOLDER), 0, [768; 2]);
         must_fail(
-            "tz flipped alone as Negated",
+            "tz flipped alone as the negated t",
             near(
                 z_only.lenses[1].centre_m,
                 negated.lenses[1].centre_m.to_array(),
             ),
         );
+        // Controls: the stored reading's centre taken for the camera
+        // centre's, about X where they differ by tx, and the negated t
+        // taken for either reading's.
+        must_fail(
+            "the stored reading's centre as the camera centre's",
+            close(
+                stored_x.lenses[1].centre_m,
+                (centre_x.lenses[1].centre_m * 1000.0).to_array(),
+            ),
+        );
+        for reading in [&stored, &centre] {
+            must_fail(
+                "the negated t as a reading's centre",
+                close(
+                    negated.lenses[1].centre_m,
+                    (reading.lenses[1].centre_m * 1000.0).to_array(),
+                ),
+            );
+        }
     }
 
     /// The binding puts each block on its track, a front track that is
@@ -4481,8 +4672,11 @@ pub(crate) mod tests {
             let err = (reach(&lens.model) - reach(&mei.model)).abs();
             assert!(err <= 1e-9, "{err} px");
             assert_eq!(cut(lens, IMAGE_CIRCLE_DEG), Ok(()));
-            let (rad, px) = round_trip(&lens.model, 106.0, |at| lens.model.inverse(at));
-            assert!(rad <= 1e-12 && px <= 1e-9, "{rad} rad, {px} px");
+            let trip = round_trip(&lens.model, 106.0, |at| lens.model.inverse(at));
+            assert!(
+                trip.refused == 0 && trip.rad <= 1e-12 && trip.px <= 1e-9,
+                "{trip:?}"
+            );
             // Control: Mei's own focal length for the KB lens's.
             let naive = TruthModel::Kb {
                 base,
@@ -4535,6 +4729,7 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "tier2: benchmark, the CPU only"]
     fn bench_render_lens_x5_like_pair() {
+        spherecut_testkit::tier2::require_hw_run();
         let rig = compose(
             &x5_like(),
             &planted(TruthEuler::PLACEHOLDER),
@@ -4728,5 +4923,130 @@ pub(crate) mod tests {
             );
             assert!(names.contains(&c.name), "{}: {names:?}", c.name);
         }
+    }
+
+    /// `model` in a slot `k` times the side: its focal lengths and its
+    /// centre times `k`, and the rest as it is.
+    fn resized(model: &TruthModel, k: f64) -> TruthModel {
+        let mut out = *model;
+        match &mut out {
+            TruthModel::Mei { fx, fy, cx, cy, .. }
+            | TruthModel::MeiV6 { fx, fy, cx, cy, .. }
+            | TruthModel::Kb { fx, fy, cx, cy, .. } => {
+                for v in [fx, fy, cx, cy] {
+                    *v *= k;
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether `p` lies inside the closed polygon `poly`, by the
+    /// even-odd rule: how many of its edges a ray from `p` along +x
+    /// crosses.
+    fn inside_polygon(poly: &[DVec2], p: DVec2) -> bool {
+        let mut inside = false;
+        for (i, &b) in poly.iter().enumerate() {
+            let a = poly[(i + poly.len() - 1) % poly.len()];
+            if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x) {
+                inside = !inside;
+            }
+        }
+        inside
+    }
+
+    /// The side of the pictures [`refused_inside`] counts over.
+    const F139_SIDE: u32 = 192;
+    /// How far inside a model's reach its circle is drawn, in degrees.
+    const F139_INSIDE_DEG: f64 = 0.1;
+
+    /// Over every pixel of a `side`² picture of `model`: how many
+    /// pixels' centres lie inside the circle at `reach_deg` less
+    /// [`F139_INSIDE_DEG`], and for how many of those `invert`, given
+    /// the centre and the cap `reach_deg` in radians, finds no
+    /// direction. The circle is the polygon the model's forward alone
+    /// draws there, every half degree of azimuth, so the count takes
+    /// nothing from the inverse it checks.
+    fn refused_inside(
+        model: &TruthModel,
+        side: u32,
+        reach_deg: f64,
+        invert: impl Fn(DVec2, f64) -> Option<DVec3>,
+    ) -> (usize, usize) {
+        let circle: Vec<DVec2> = (0..720)
+            .map(|k| {
+                model
+                    .forward(lens_dir(reach_deg - F139_INSIDE_DEG, 0.5 * f64::from(k)))
+                    .unwrap()
+            })
+            .collect();
+        let cap = reach_deg.to_radians();
+        let (mut inside, mut refused) = (0, 0);
+        for j in 0..side {
+            for i in 0..side {
+                let centre = pixel_centre(i, j);
+                if inside_polygon(&circle, centre) {
+                    inside += 1;
+                    refused += usize::from(invert(centre, cap).is_none());
+                }
+            }
+        }
+        (inside, refused)
+    }
+
+    /// Synth's inverse refuses no pixel inside a model's image circle
+    /// (the project review's F139): for every model of [`every_model`],
+    /// each scaled from its 768² slot to a whole picture of 192² (its
+    /// focal lengths and centre times ¼), no pixel whose centre lies
+    /// inside the circle at θ_max − 0.1° is one `invert` finds no
+    /// direction for at the cap θ_max, the reach `every_model` pairs with
+    /// the model. `render_lens_is_black_past_theta_max` and `miswired`
+    /// take `invert` as their own oracle, and rung 0 holds the pixels
+    /// drawn to the slot's share only within `RUNG0_DRAWN`, so a hole of
+    /// a few per cent inside the circle would pass them all and render
+    /// as black specks.
+    ///
+    /// Control: an inverse that refuses a ring half a degree wide, 60°
+    /// off the axis, counted the same way on Pat's V3 lens.
+    #[test]
+    fn no_model_refuses_a_pixel_inside_its_circle() {
+        let began = std::time::Instant::now();
+        let k = f64::from(F139_SIDE) / f64::from(X5_LIKE_SIDE);
+        let models = every_model();
+        let (mut pixels, mut least) = (0, usize::MAX);
+        for (model, reach) in &models {
+            let small = resized(model, k);
+            let (inside, refused) =
+                refused_inside(&small, F139_SIDE, *reach, |px, cap| small.invert(px, cap));
+            assert_eq!(
+                refused, 0,
+                "{model:?}: {refused} of the {inside} pixels inside its circle at {reach}° refused"
+            );
+            // A model whose circle held no pixel would be held to nothing.
+            assert!(inside > 0, "{model:?}: no pixel inside its circle");
+            pixels += inside;
+            least = least.min(inside);
+        }
+        // Control: a ring of θ refused, on Pat's V3 lens.
+        let (model, reach) = &models[0];
+        let small = resized(model, k);
+        let ring = 60f64.to_radians()..60.5f64.to_radians();
+        let (inside, refused) = refused_inside(&small, F139_SIDE, *reach, |px, cap| {
+            small
+                .invert(px, cap)
+                .filter(|d| !ring.contains(&off_axis(*d)))
+        });
+        let holes = must_fail("an inverse that refuses a ring half a degree wide", {
+            at_most(refused, 0)
+        });
+        // The ring is about 0.4 px wide and 350 px round at 192².
+        assert!((50..400).contains(&holes), "{holes} of {inside}");
+        eprintln!(
+            "no_model_refuses_a_pixel_inside_its_circle: {} models at {F139_SIDE}², {pixels} \
+             pixels inside their circles ({least} on the model with the fewest), none refused; \
+             the ring refused {holes} of {inside} on Pat's V3; {:.3} s",
+            models.len(),
+            began.elapsed().as_secs_f64()
+        );
     }
 }

@@ -10,9 +10,10 @@
 //! How sure the file's geometry is comes from the built-in geometry
 //! table's entry for its camera (`camera::insta360::known`, plan 5.3):
 //! probe's `geometry` when the file has a calibration a stitch reads,
-//! else the entry for the model and firmware the file names. Until
-//! M3.6's fit every entry is provisional, and the summary says so:
-//! "Insta360 X5 v1.1.22, geometry provisional".
+//! else the entry for the model and firmware the file names. Every
+//! camera's is provisional, the X5's until takes 14 and 15 (M3.12),
+//! and the summary says so: "Insta360 X5 v1.1.22, geometry
+//! provisional".
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -51,7 +52,8 @@ pub struct FileCheck {
     /// for a file with no video stream.
     pub lenses: Vec<LensCheck>,
     /// How sure its lenses' geometry is: the status of the built-in
-    /// table's entry for its camera, `provisional` until M3.6's fit.
+    /// table's entry for its camera, `provisional` on the X5 until takes
+    /// 14 and 15 (M3.12).
     pub geometry: &'static str,
     /// What keeps it from being stitched, in words; empty when nothing
     /// does.
@@ -435,8 +437,10 @@ mod tests {
 
     /// A camera the table says isn't stitchable is missing from doctor
     /// `--file`'s list, so the file isn't stitchable, in the words
-    /// frame's refusal of the pair gives (`Known::refusal`); no entry
-    /// says so until M3.6's fit, so the entry is made by hand.
+    /// frame's refusal of the pair gives (`Known::refusal`); no camera's
+    /// entry says so (the table's one refusing row is of no camera, under
+    /// `known::REFUSED_FIELD_2`, for tests through a file), so the entry
+    /// is made by hand.
     ///
     /// Control: the X5's own entry, which the table stitches, leaves
     /// nothing missing, so a line pushed whatever the table says fails.

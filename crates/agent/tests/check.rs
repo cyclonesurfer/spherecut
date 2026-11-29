@@ -17,10 +17,11 @@ use spherecut_agent::rpc::{CallCx, Tools};
 use spherecut_agent::still;
 use spherecut_agent::tools::Spherecut;
 use spherecut_agent::{Roots, ToolError};
+use spherecut_camera::insta360::known;
 use spherecut_core::cancel::StopSource;
 use spherecut_media::inject::{self, EntryEdit, TrackKind};
 use spherecut_media::spherical::{Projection, StereoMode, write};
-use spherecut_synth::insv::{InsvFault, InsvSpec, write_insv};
+use spherecut_synth::insv::{Field, InsvFault, InsvSpec, write_insv};
 use spherecut_synth::media::{self, Audio, Codec, Spec};
 use spherecut_testkit::control::must_fail;
 
@@ -586,4 +587,149 @@ fn errors_name_their_argument() {
     let e = call(&tools, json!({"file": "a.mp4", "target": "tiktok"})).unwrap_err();
     assert_eq!(e.code, codes::BAD_ARGUMENT);
     assert_eq!(e.argument.as_deref(), Some("target"));
+}
+
+/// Whether `said` gives the table's refusal `why` with words of its
+/// own: it quotes the refusal, says the file is shown as its lenses, and
+/// says neither that frame and look stitch it nor that it has no
+/// calibration.
+fn says_refused(said: &str, why: &str) -> Result<(), String> {
+    if !said.contains(why) {
+        return Err(format!("no {why:?} in {said:?}"));
+    }
+    if !said.contains("shown as its lenses") {
+        return Err(format!("not shown as its lenses in {said:?}"));
+    }
+    for words in ["stitch it", "project create makes", "no calibration"] {
+        if said.contains(words) {
+            return Err(format!("{words:?} in {said:?}"));
+        }
+    }
+    Ok(())
+}
+
+/// A file of a camera the table refuses to stitch isn't called
+/// stitchable by check, nor pointed to frame and look for a stitch (M3
+/// plan amendment 10's Handed on).
+///
+/// `InsvSpec::small()`'s file under the field 2 of the table's refused
+/// row (`known::REFUSED_FIELD_2`), whose calibration reads. Its pair
+/// doesn't read as one a stitch takes (`still::pair_reads`); check's
+/// `spherical_metadata` rule and `still::equirect_doubt` each give the
+/// table's refusal (`Known::refusal`) and say that it is shown as its
+/// lenses, and neither says that frame and look stitch it nor "no
+/// calibration", which it has. `project create` of it, first, says
+/// neither either. What create makes of it is media's `camera_source`'s
+/// two-lens source, which M3.10 and M3.11 decide on, so it is printed
+/// and held to nothing, as is what check says of that project.
+///
+/// Controls: the same file under the X5's own field 2, which is pointed
+/// to frame and look; each of the refused file's three answers held to
+/// the stitchable file's check; and the create of a file with no
+/// calibration (`InsvFault::NoCalibration`), which says so.
+#[test]
+fn a_refused_camera_isnt_called_stitchable() {
+    let began = Instant::now();
+    let d = TempDir::new("refused");
+    let [refused, small, uncalibrated] = std::thread::scope(|s| {
+        [
+            ("refused", Some(known::REFUSED_FIELD_2), None),
+            ("small", None, None),
+            ("uncalibrated", None, Some(InsvFault::NoCalibration)),
+        ]
+        .map(|(name, model, fault)| {
+            let dir = d.0.join(name);
+            s.spawn(move || {
+                let mut spec = InsvSpec {
+                    frames: 2,
+                    fault,
+                    ..InsvSpec::small()
+                };
+                if let Some(model) = model {
+                    let named = spec.records.metadata.iter_mut().find(|f| f.number == 2);
+                    *named.unwrap() = Field::string(2, model);
+                }
+                write_insv(&spec, &dir).unwrap().master
+            })
+        })
+        .map(|h| h.join().unwrap())
+    });
+    let why = known::lookup(known::REFUSED_FIELD_2, "")
+        .refusal()
+        .expect("the row refuses");
+    must_fail(
+        "the X5's row, refusing",
+        known::lookup("Insta360 X5", "").refusal().ok_or(()),
+    );
+    let reads = |file: &Path| {
+        let stop = still::Stop::of(&StopSource::new());
+        let report = still::probe_report(spherecut_media::Source::path(file), &stop).unwrap();
+        assert!(report.camera_file.lenses.is_some() && report.camera_file.geometry.is_some());
+        match still::pair_reads(&report) {
+            true => Ok(()),
+            false => Err("the pair doesn't read as one a stitch takes"),
+        }
+    };
+    reads(&small).unwrap();
+    must_fail(
+        "a refused camera's pair, read as stitchable",
+        reads(&refused),
+    );
+
+    // project create, first: nothing it returns calls the file stitched
+    // by frame and look, or says it has no calibration.
+    let tools = Spherecut::new(Roots::new(std::slice::from_ref(&d.0), Some(&d.0)).unwrap());
+    let create = |name: &str, media: &Path| {
+        let cx = CallCx::standalone(Instant::now() + Duration::from_secs(50));
+        let args = json!({"file": d.0.join(name), "create": {"media": media}});
+        tools.call("project", args, &cx).unwrap().result
+    };
+    let quiet = |r: &Value| -> Result<(), String> {
+        let said = r.to_string();
+        for words in ["frame and look stitch it", "no calibration"] {
+            if said.contains(words) {
+                return Err(format!("{words:?} in {said}"));
+            }
+        }
+        Ok(())
+    };
+    let made = create("refused.spherecut", &refused);
+    quiet(&made).unwrap();
+    must_fail(
+        "a file with no calibration, made quietly",
+        quiet(&create("uncalibrated.spherecut", &uncalibrated)),
+    );
+    let r = create("small.spherecut", &small);
+    assert_eq!(r["media"][0]["source"]["kind"], "dual_fisheye", "{r}");
+    // What check says of the refused file's project (`not_yet` until
+    // M3.11, plan 14), printed beside what create made.
+    let cx = CallCx::standalone(Instant::now() + Duration::from_secs(50));
+    let project = json!({"project": d.0.join("refused.spherecut")});
+    let of_project = match tools.call("check", project, &cx) {
+        Ok(o) => o.result.to_string(),
+        Err(e) => format!("{}: {} ({:?})", e.code, e.message, e.next),
+    };
+
+    // check, and the doubt of a caller that takes the file as one stream.
+    let said = said_of(&tools, &refused);
+    assert_eq!(said.matches(&why).count(), 2, "{said}");
+    says_refused(&said, &why).unwrap();
+    no_m1_words(&said).unwrap();
+    must_fail(
+        "a refused camera's file, pointed to frame and look",
+        points_to_frame_and_look(&said),
+    );
+    let stitchable = said_of(&tools, &small);
+    points_to_frame_and_look(&stitchable).unwrap();
+    must_fail(
+        "the X5's own file, refused",
+        says_refused(&stitchable, &why),
+    );
+    eprintln!(
+        "a_refused_camera_isnt_called_stitchable: {:.3} s; check and the doubt say {said:?}; \
+         project create made {} with the warnings {}; check of that project: {of_project}",
+        began.elapsed().as_secs_f64(),
+        made["media"][0]["source"],
+        made["warnings"],
+    );
 }

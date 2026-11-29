@@ -41,7 +41,7 @@
 use spherecut_sphere::fisheye::{self, Canonical, KbLens, LensModel, Unified, V6Reading};
 use spherecut_sphere::rig::{
     self, Binding, CalibTerms, Calibration, CanvasMap, EulerConv, Extrinsics, Geometry, LensCalib,
-    Rig, RigError, Status, Tune, TurnAxis, TzSign,
+    Rig, RigError, Status, TranslationConv, Tune, TurnAxis,
 };
 use spherecut_synth::lens::{
     self as truth, BlockTruth, CalibTruth, KbBase, Planted, StoredDist, TruthBinding, TruthCanvas,
@@ -174,8 +174,8 @@ pub fn geometry(planted: &Planted, generation: truth::Generation) -> Geometry {
             TruthTurn::X => TurnAxis::X,
         },
         tz: match planted.tz {
-            TruthTz::AsStored => TzSign::AsStored,
-            TruthTz::Negated => TzSign::Negated,
+            TruthTz::AsStored => TranslationConv::AsStored,
+            TruthTz::CameraCentre => TranslationConv::CameraCentre,
         },
         upright: quarter_turn(planted.upright),
         generation: match generation {
@@ -308,6 +308,22 @@ pub fn lens_model(m: &TruthModel) -> LensModel {
             s,
         }),
     }
+}
+
+/// `rig` with the stored translation's sign flipped: both lenses' centres
+/// negated, lens 1 in front of lens 0. No value of sphere's
+/// `TranslationConv` or of synth's `TruthTz` names it since the project
+/// review's F021, which keeps it for must_fail controls alone; this is
+/// how a control plants it in a model's rig, and
+/// `spherecut_synth::lens::RigTruth::negated_t` how one plants it in a
+/// truth. It is exactly the rig `Rig::build` makes of the calibration
+/// with t_1 negated, and at a stitch distance q it sees what `rig` sees
+/// at −q.
+pub fn negated_t(mut rig: Rig) -> Rig {
+    for lens in &mut rig.lenses {
+        lens.centre_m = -lens.centre_m;
+    }
+    rig
 }
 
 /// sphere's rig of the camera synth composes from `cal` under `planted`:

@@ -1937,3 +1937,143 @@ fn pats_copies_match_testkit_pats() {
     );
     assert!(e.starts_with("V3 block 0's p2 is"), "{e}");
 }
+
+/// The image height of `lens` at θ, in its own pixels, along x and along
+/// y: each focal times the radial curve ([`radius`]).
+fn image_height(lens: &Unified, theta: f64) -> [f64; 2] {
+    [lens.fx, lens.fy].map(|f| f * radius(lens, theta))
+}
+
+/// How far `lens`'s image height at 100° lies from `v1_radius`, as a
+/// share of it, at the worse of its two axes.
+fn off_v1(lens: &Unified, v1_radius: f64) -> f64 {
+    image_height(lens, 100f64.to_radians())
+        .map(|height| (height / v1_radius - 1.0).abs())
+        .into_iter()
+        .fold(0.0, f64::max)
+}
+
+/// The most two lenses' image heights differ by from 60° to 100°, every
+/// tenth of a degree, along x and along y, in their own pixels.
+fn heights_apart(a: &Unified, b: &Unified) -> [f64; 2] {
+    let mut apart = [0.0f64; 2];
+    for step in 0..=400 {
+        let theta = (60.0 + 0.1 * f64::from(step)).to_radians();
+        let (at_a, at_b) = (image_height(a, theta), image_height(b, theta));
+        for axis in 0..2 {
+            apart[axis] = apart[axis].max((at_a[axis] - at_b[axis]).abs());
+        }
+    }
+    apart
+}
+
+/// The camera's own bytes on the reading sphere and synth share, Mei's
+/// projection with a radial polynomial in r² on the plane point and the
+/// focals in canvas pixels (the project review's F138). V1's radius is
+/// the image height at 100° (M3 plan 3.1), a number the camera wrote
+/// beside V3 and V6: each lens's is read from `testkit::pats::V1`
+/// (tokens 1 and 7), and Pat's V3 and V6 lenses put their image height
+/// at 100°, each focal times the radial curve, within 0.1 % of it along
+/// x and along y (lens 0 0.07 % to 0.08 % under it, lens 1 within
+/// 0.03 %). The lenses are the file's `pats_v3` and `pats_v6`, which
+/// `pats_copies_match_testkit_pats` holds to Pat's strings.
+///
+/// V3 and V6 also agree with each other from 60° to 100°, within 3.1's
+/// 1.1 px, which names no pixel. It is held in the pixels of a 3840²
+/// track under canvas map C (a canvas pixel times 3840/5376), where the
+/// four curves, each lens along x and along y, come within 0.69, 0.73,
+/// 0.85 and 0.69 px. In canvas pixels they come within 0.96, 1.02, 1.19
+/// and 0.97, so the figure doesn't hold there of lens 1 along x, which
+/// the last control shows.
+///
+/// Controls, each failing the 0.1 % on every lens: ξ = 1 in place of 2;
+/// the radial terms dropped; and the canvas scaled by 5312/5376, the
+/// focals read in the window's pixels. One of V6's radial terms dropped
+/// (d1) fails the 1.1 px on each lens.
+#[test]
+fn pats_v3_and_v6_hold_v1s_radius() {
+    let _t = timed("pats_v3_and_v6_hold_v1s_radius");
+    const WITHIN: f64 = 1e-3;
+    const APART_PX: f64 = 1.1;
+    // A canvas pixel in a 3840² track's, under map C.
+    const TRACK_PER_CANVAS: f64 = 3840.0 / 5376.0;
+    let v1 = tokens(pats::V1);
+    assert_eq!(v1.len(), 16);
+    let top = 100f64.to_radians();
+    for (block, v1_radius) in [(0, v1[1]), (1, v1[7])] {
+        let (v3, v6) = (pats_v3(block), pats_v6(block, V6Reading::RADIAL_ONLY));
+        for (name, lens) in [("V3", &v3), ("V6", &v6)] {
+            let [x, y] = image_height(lens, top);
+            eprintln!(
+                "{name} lens {block}: r(100°) {x:.3} along x ({:+.3} %) and {y:.3} along y \
+                 ({:+.3} %) against V1's {v1_radius}",
+                (x / v1_radius - 1.0) * 100.0,
+                (y / v1_radius - 1.0) * 100.0
+            );
+            let held = at_most(off_v1(lens, v1_radius), WITHIN);
+            assert_eq!(held.passes(), Some(true), "{name} lens {block}: {held}");
+
+            // Controls: each change of the reading misses V1's radius.
+            let xi_1 = Unified { xi: 1.0, ..*lens };
+            let off = must_fail(
+                &format!("{name} lens {block} at ξ = 1"),
+                at_most(off_v1(&xi_1, v1_radius), WITHIN),
+            );
+            assert!(off > 0.5, "{off}");
+            let bare = Unified {
+                dist: Canonical::NONE,
+                ..*lens
+            };
+            let off = must_fail(
+                &format!("{name} lens {block} with its radial terms dropped"),
+                at_most(off_v1(&bare, v1_radius), WITHIN),
+            );
+            assert!(off > 0.1, "{off}");
+            let window = Unified {
+                fx: lens.fx * 5312.0 / 5376.0,
+                fy: lens.fy * 5312.0 / 5376.0,
+                ..*lens
+            };
+            let off = must_fail(
+                &format!("{name} lens {block} with the canvas scaled by 5312/5376"),
+                at_most(off_v1(&window, v1_radius), WITHIN),
+            );
+            assert!(off > 0.011, "{off}");
+        }
+
+        // V3 against V6, from 60° to 100°.
+        let canvas = heights_apart(&v3, &v6);
+        let track = canvas.map(|px| px * TRACK_PER_CANVAS);
+        eprintln!(
+            "V3 against V6 on lens {block}, 60° to 100°: {:.3} and {:.3} canvas px along x and \
+             y, {:.3} and {:.3} px at 3840² under C",
+            canvas[0], canvas[1], track[0], track[1]
+        );
+        for (axis, apart) in track.into_iter().enumerate() {
+            let held = at_most(apart, APART_PX);
+            assert_eq!(held.passes(), Some(true), "lens {block}, axis {axis}");
+        }
+        let mut k = v6.dist.k;
+        k[1] = 0.0;
+        let without_d1 = Unified {
+            dist: Canonical { k, ..v6.dist },
+            ..v6
+        };
+        let off = must_fail(
+            &format!("V6 lens {block} with d1 dropped, against V3"),
+            at_most(
+                heights_apart(&v3, &without_d1)[0] * TRACK_PER_CANVAS,
+                APART_PX,
+            ),
+        );
+        assert!(off > 50.0, "{off}");
+        if block == 1 {
+            // The figure's pixel: in the canvas's, lens 1 along x is
+            // past it.
+            must_fail(
+                "V3 to V6 within 1.1 canvas px on lens 1 along x",
+                at_most(canvas[0], APART_PX),
+            );
+        }
+    }
+}

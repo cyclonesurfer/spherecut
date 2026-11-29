@@ -875,8 +875,20 @@ fn youtube_360(f: &File, rules: &mut Vec<Rule>, tips: &mut Vec<Advice>) {
 /// An Insta360 pair whose calibration reads ([`still::pair_reads`]) is
 /// never called unstitched: frame and look stitch it, and a project of
 /// it renders from M3.11. One whose calibration doesn't read is shown as
-/// its lenses, in project create's words.
+/// its lenses, in project create's words; so is one whose camera the
+/// table refuses to stitch ([`still::pair_refused`]), in the refusal's.
 fn no_sphere(f: &File) -> Rule {
+    const AS_LENSES: &str = "frame --lens 0|1 and look show each lens as coded; the camera \
+                             maker's app makes a tagged equirect of it";
+    if f.layout() == Layout::Insta360DualFisheye
+        && let Some(why) = still::pair_refused(f.r)
+    {
+        let message = format!(
+            "it is an Insta360 camera's pair of lenses that isn't stitched ({why}): shown as \
+             its lenses, with no spherical metadata"
+        );
+        return Rule::fail("spherical_metadata", message, AS_LENSES);
+    }
     let (message, fix) = match f.layout() {
         Layout::Insta360DualFisheye if still::pair_reads(f.r) => (
             "it is an Insta360 camera's pair of lenses, with no spherical metadata: frame and \
@@ -887,8 +899,7 @@ fn no_sphere(f: &File) -> Rule {
         Layout::Insta360DualFisheye => (
             "it is an Insta360 camera's pair of lenses with no calibration: shown as its \
              lenses, with no spherical metadata",
-            "frame --lens 0|1 and look show each lens as coded; the camera maker's app makes \
-             a tagged equirect of it",
+            AS_LENSES,
         ),
         Layout::DjiDualFisheye | Layout::GoProEac | Layout::LowResCompanion => (
             "it is the camera's own unstitched recording, with no spherical metadata",
@@ -1839,9 +1850,9 @@ mod tests {
     fn provisional_geometry_is_advice() {
         use spherecut_testkit::control::must_fail;
 
-        // Unit (a)'s schema 2 fixture: its media 16 is an X5's two lenses.
+        // Core's schema 3 fixture: its media 16 is an X5's two lenses.
         let doc: Value =
-            serde_json::from_str(include_str!("../../../core/tests/data/schema2.spherecut"))
+            serde_json::from_str(include_str!("../../../core/tests/data/schema3.spherecut"))
                 .unwrap();
         let fixture: Source =
             serde_json::from_value(doc["project"]["media"][1]["source"].clone()).unwrap();
@@ -1849,7 +1860,7 @@ mod tests {
             panic!("{fixture:?}")
         };
         // On the firmware the X5's row was measured on, where the table's
-        // evidence is "placeholder until the fit".
+        // evidence is the row's own, as M3.6's fit left it.
         let with = |status: Status, evidence: &str| {
             let mut d = d.clone();
             d.camera.firmware = Some("v1.1.22_build1".into());
@@ -1858,7 +1869,10 @@ mod tests {
             Source::DualFisheye(d)
         };
         let id = MediaId(16);
-        let table = "placeholder until the fit";
+        let table = "On stand-in clips, a wall and a turn: the lenses stitch; the lens order is \
+                     indistinguishable at the seam; the V6 reading, the lens angles, V3 or V6, \
+                     the translation and up and down are open. Provisional until takes 14 and 15. \
+                     docs/research/m3/fit-clip8.md";
 
         // Provisional, and the table has nothing other.
         let a = geometry_advice(id, &with(Status::Provisional, table)).unwrap();

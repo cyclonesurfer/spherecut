@@ -37,8 +37,8 @@ use spherecut_camera::{CameraError, Part};
 use spherecut_core::FrameRate;
 use spherecut_sphere::fisheye::V6Reading;
 use spherecut_sphere::rig::{
-    self, Binding, CalibTerms, Calibration, CanvasMap, EulerConv, Extrinsics, Geometry,
-    QuarterTurn, Rig, RigError, Status, Tune, TurnAxis, TzSign,
+    self, Angle, Axis, Binding, CalibTerms, Calibration, CanvasMap, EulerConv, Extrinsics,
+    Geometry, QuarterTurn, Rig, RigError, Sign, Status, TranslationConv, Tune, TurnAxis,
 };
 use spherecut_synth::insv::{self, Field, InsvFault, Records};
 use spherecut_synth::lens::{self as truth, CalibTruth};
@@ -230,8 +230,16 @@ fn to_1e12(_: Kind, v: f64) -> f64 {
     1e-12 * v.abs().max(1.0)
 }
 
-/// The X5's row as 5.3 and plan 3.2's Meanwhile column give it, turn
-/// axis Y as synth's `x5_like_planted` takes it.
+/// The evidence of the X5's row.
+const EVIDENCE: &str = "On stand-in clips, a wall and a turn: the lenses stitch; the lens order \
+                        is indistinguishable at the seam; the V6 reading, the lens angles, V3 or \
+                        V6, the translation and up and down are open. Provisional until takes 14 \
+                        and 15. docs/research/m3/fit-clip8.md";
+
+/// The X5's row as M3.6's fit on clips 8 and 10 left it (5.3, 8.6;
+/// `docs/research/m3/fit-clip8.md`): plan 3.2's Meanwhile column with
+/// the composition the two clips' best reversed classes hold, written
+/// out here value by value.
 fn x5_row() -> Known {
     Known {
         model: "X5".to_owned(),
@@ -239,14 +247,19 @@ fn x5_row() -> Known {
         geometry: Geometry {
             binding: Binding::Reversed,
             canvas: CanvasMap::C,
-            extrinsics: Extrinsics::Stored(EulerConv::PLACEHOLDER),
+            extrinsics: Extrinsics::Stored(EulerConv {
+                axes: [Axis::Z, Axis::Y, Axis::X],
+                order: [Angle::Yaw, Angle::Pitch, Angle::Roll],
+                signs: [Sign::Plus, Sign::Plus, Sign::Minus],
+                roll_offset: QuarterTurn::Minus90,
+            }),
             turn: TurnAxis::Y,
-            tz: TzSign::AsStored,
+            tz: TranslationConv::AsStored,
             upright: QuarterTurn::Zero,
             generation: rig::Generation::V6,
             v6: V6Reading::RADIAL_ONLY,
             status: Status::Provisional,
-            evidence: "placeholder until the fit".to_owned(),
+            evidence: EVIDENCE.to_owned(),
         },
         lrv_half_track: [1, 0],
         screen_side_track: None,
@@ -513,18 +526,21 @@ fn to_calibration_refuses_what_it_cant_hold() {
 }
 
 /// `known::lookup("Insta360 X5", "v1.1.22_build1")` is 5.3's row in
-/// every field, plan 3.2's Meanwhile: block 0 on track 1 (reversed),
-/// canvas map C, the placeholder `EulerConv` with "placeholder until the
-/// fit" for its evidence, block 1's turn about Y, tz as stored, upright,
-/// V6 read radial only, provisional; the LRV's left half track 1, no
-/// screen side yet, stitchable and no notice. `Rig::build` takes it with
-/// the boundary crate's calibration of x5_like_v6 at 768², and refuses
+/// every field, as M3.6's fit left it: block 0 on track 1 (reversed),
+/// canvas map C, yaw about Z, pitch about Y and roll about X negated,
+/// in that order, with the −90° roll offset, block 1's turn about Y, tz
+/// as stored, upright, V6 read radial only, provisional, with evidence
+/// that names the fit's note; the LRV's left half track 1, no screen
+/// side yet, stitchable and no notice. `Rig::build` takes it with the
+/// boundary crate's calibration of x5_like_v6 at 768², and refuses
 /// x5_like's V3 calibration under it: the row reads V6.
 ///
-/// Control: the row with block 0 on track 0 (direct) isn't the table's.
+/// Controls: the row with block 0 on track 0 (direct) isn't the
+/// table's, and neither is the row with the placeholder the fit
+/// replaced.
 #[test]
-fn known_x5_is_the_placeholder() {
-    let _time = timed("known_x5_is_the_placeholder");
+fn known_x5_is_the_fits_row() {
+    let _time = timed("known_x5_is_the_fits_row");
     let k = known::lookup(X5, X5_FIRMWARE);
     let want = x5_row();
     assert_eq!(k, want);
@@ -545,11 +561,22 @@ fn known_x5_is_the_placeholder() {
         ..want
     };
     must_fail("the X5 row with binding Direct", k == direct);
+    let placeholder = Known {
+        geometry: Geometry {
+            extrinsics: Extrinsics::Stored(EulerConv::PLACEHOLDER),
+            ..x5_row().geometry
+        },
+        ..x5_row()
+    };
+    must_fail("the X5 row with the placeholder", k == placeholder);
 }
 
 /// The evidence an entry for a firmware it wasn't measured on gives.
-const UNMEASURED: &str =
-    "placeholder until the fit; measured on firmware v1.1.22_build1, not this file's";
+const UNMEASURED: &str = "On stand-in clips, a wall and a turn: the lenses stitch; the lens order \
+                          is indistinguishable at the seam; the V6 reading, the lens angles, V3 \
+                          or V6, the translation and up and down are open. Provisional until \
+                          takes 14 and 15. docs/research/m3/fit-clip8.md; measured on firmware \
+                          v1.1.22_build1, not this file's";
 
 /// A firmware the X5's `measured_on` doesn't list ("v9.9.9") gets its
 /// row as provisional, with evidence that says so; a model with no row
@@ -574,12 +601,12 @@ fn known_unlisted_firmware_and_model_are_provisional() {
     let firmware = known::lookup(X5, "v9.9.9");
     assert_eq!(firmware, with(Status::Provisional, UNMEASURED, None));
     let model = known::lookup("Insta360 X9", X5_FIRMWARE);
-    let assumed = "placeholder until the fit; the X5's row, as no row is for this file's model";
+    let assumed = format!("{EVIDENCE}; the X5's row, as no row is for this file's model");
     assert_eq!(
         model,
         with(
             Status::Provisional,
-            assumed,
+            &assumed,
             Some("geometry assumed from the X5")
         )
     );
@@ -592,6 +619,43 @@ fn known_unlisted_firmware_and_model_are_provisional() {
         "the listed firmware's evidence, as an unmeasured one's",
         listed.geometry.evidence == UNMEASURED,
     );
+}
+
+/// The table's one refusing row is of no camera: a file whose field 2
+/// is `known::REFUSED_FIELD_2`, which no body writes, gets the X5's
+/// conventions with `stitchable` false and `Known::refusal`'s words,
+/// so that what each tool says of a refused camera's file has a file to
+/// be tested through (M3 plan amendment 10's "Handed on"). The X5's own
+/// row, and a model with no row, which gets the X5's, are stitchable
+/// and refuse nothing.
+///
+/// Controls: the X5's row and the unlisted model's, held to the refusal.
+#[test]
+fn known_refuses_the_test_row_alone() {
+    let _time = timed("known_refuses_the_test_row_alone");
+    let refused = known::lookup(known::REFUSED_FIELD_2, X5_FIRMWARE);
+    assert!(!refused.stitchable);
+    assert_eq!(
+        refused.refusal().as_deref(),
+        Some("Spherecut's table of cameras says the refused test body's files aren't stitchable")
+    );
+    assert_eq!(refused.notice, None);
+    // Its conventions are the X5's, so its files' calibrations read.
+    let x5 = x5_row();
+    assert_eq!(
+        Geometry {
+            evidence: x5.geometry.evidence.clone(),
+            ..refused.geometry.clone()
+        },
+        x5.geometry
+    );
+    assert!(!x5.geometry.evidence.contains("of no camera"));
+    assert!(refused.geometry.evidence.contains("of no camera"));
+    for model in [X5, "Insta360 X9", ""] {
+        let k = known::lookup(model, X5_FIRMWARE);
+        assert!(k.stitchable, "{model}");
+        must_fail(&format!("{model:?}, refused"), k.refusal().ok_or(()));
+    }
 }
 
 /// The metadata of a trailer synth lays out for `records`, with `fault`

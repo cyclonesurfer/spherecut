@@ -520,7 +520,7 @@ fn the_largest_results_fit() {
 /// report does (M3 plan 5.4): two 64² lens tracks of 2 frames
 /// (`write_pair`) with the X5-like trailer of Pat's V3 and V6
 /// (`Records::x5_like`), which the X5's entry in the geometry table
-/// binds as reversed, a placeholder until the fit.
+/// binds as reversed, with the evidence M3.6's fit left it.
 ///
 /// The control: the same tracks without the trailer, a plain MP4, have
 /// neither, so the pinned check fails on them.
@@ -556,15 +556,19 @@ fn probe_summary_carries_binding_and_geometry() {
     let r = probe(&t.tools(), json!({"files": [master, "tracks.mp4"]})).unwrap();
     assert_eq!(r["complete"], true, "{r}");
     let (m, p) = (&r["files"][0], &r["files"][1]);
+    let evidence = "On stand-in clips, a wall and a turn: the lenses stitch; the lens order is \
+                    indistinguishable at the seam; the V6 reading, the lens angles, V3 or V6, the \
+                    translation and up and down are open. Provisional until takes 14 and 15. \
+                    docs/research/m3/fit-clip8.md";
     let lenses = json!({
         "tracks": [0, 1],
         "binding": "reversed",
-        "evidence": "placeholder until the fit",
+        "evidence": evidence,
         "screen_side": null,
     });
     let geometry = json!({
         "status": "provisional",
-        "evidence": "placeholder until the fit",
+        "evidence": evidence,
         "notice": null,
     });
     // The pinned check: the summary's lenses and geometry are the X5's.

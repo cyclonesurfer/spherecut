@@ -1,9 +1,9 @@
 //! Whether a run blesses: one rule for every variable that turns a
 //! blessing on (the project review's F055). [`UPDATE_GOLDENS`] blesses the
 //! render goldens, the pipeline goldens and the instrument's floors;
-//! [`BLESS_PROJECT`] blesses core's schema 2 fixture. Unset, empty and "0"
-//! are off, and any other value is on; [`LOWER`] is on, and also lets a
-//! blessing lower a floor by more than its drop.
+//! [`BLESS_PROJECT`] blesses core's schema 3 fixture, the current schema's.
+//! Unset, empty and "0" are off, and any other value is on; [`LOWER`] is
+//! on, and also lets a blessing lower a floor by more than its drop.
 //!
 //! `cargo xtask check`, `cargo xtask hw-test` and `cargo xtask compat
 //! --test` refuse to start while either is on ([`on_in`]), since a run of
@@ -16,7 +16,8 @@ use std::ffi::{OsStr, OsString};
 /// floors.
 pub const UPDATE_GOLDENS: &str = "SPHERECUT_UPDATE_GOLDENS";
 
-/// Blesses core's schema 2 fixture, `schema2.spherecut`.
+/// Blesses core's schema 3 fixture, `schema3.spherecut`, the current
+/// schema's; `schema1.spherecut` and `schema2.spherecut` are frozen.
 pub const BLESS_PROJECT: &str = "SPHERECUT_BLESS_PROJECT";
 
 /// Every variable that turns a blessing on.

@@ -35,7 +35,7 @@ use spherecut_render::seam::{
 use spherecut_sphere::rig::{Rig, RigLens, Tune};
 use spherecut_synth::lens::{
     Axis, CalibTruth, Generation, Motion, PairOrder, Planted, Prism, PrismAt, PrismOrder, RigTruth,
-    Sign, Tangential, TruthBinding, TruthCanvas, TruthEuler, TruthTurn, TruthTz, TruthV6, Turn,
+    Sign, Tangential, TruthBinding, TruthCanvas, TruthEuler, TruthTurn, TruthV6, Turn,
     X5_LIKE_SIDE, compose, x5_like, x5_like_planted, x5_like_v6,
 };
 use spherecut_synth::{Pattern, render_view_ideal};
@@ -48,7 +48,7 @@ use common::budget::{
     terms, worse,
 };
 use common::predict::{LATTICE, predict_bins, predict_through};
-use common::rig::{pats, sphere_rig};
+use common::rig::{negated_t, pats, sphere_rig};
 
 /// The seam's own tests' share of M3.4's budget, in seconds (19.6).
 const BUDGET_S: f64 = 1.5;
@@ -2125,12 +2125,20 @@ fn cases() -> u32 {
         .unwrap_or(256)
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig {
+/// The config the properties below run under: [`cases`] cases, with
+/// proptest's own failure persistence. The `proptest!` macro names this
+/// source file in it, so a failing case is written to
+/// `tests/seam.proptest-regressions` and run again first by every later
+/// run (the review's F067).
+fn config() -> ProptestConfig {
+    ProptestConfig {
         cases: cases(),
-        failure_persistence: None,
         ..ProptestConfig::default()
-    })]
+    }
+}
+
+proptest! {
+    #![proptest_config(config())]
 
     /// Whatever the terms, each bin's information (a line's, or more) and
     /// whichever bins are valid, the fit gives the terms back. M3 plan
@@ -2559,11 +2567,10 @@ fn predicted_fields_match_the_error_budget() {
     };
     let fitted = predict(&scene_at(1.5), &rig_of(&cal, &planted, &near));
     assert!(sizes(&fitted).most < 1e-6, "{:?}", signature(&fitted));
-    let flipped = Planted {
-        tz: TruthTz::Negated,
-        ..planted
-    };
-    let s = signature(&predict(&scene_at(1.5), &rig_of(&cal, &flipped, &near)));
+    // The negated t, which no reading of the translation names (F021):
+    // the model's centres flipped.
+    let flipped = negated_t(rig_of(&cal, &planted, &near));
+    let s = signature(&predict(&scene_at(1.5), &flipped));
     budget.hold("tz flipped at 1.5 m, a0", s.a0.abs() * ACROSS_PX, 9.2);
     budget.terms("tz flipped at 1.5 m", &s, &[A0, D1]);
     // The flipped sign takes the whole baseline the other way: twice the
@@ -2929,4 +2936,64 @@ fn predicted_fields_match_the_error_budget() {
         "3.4's rows that the predictions miss: {:#?}",
         budget.missed
     );
+}
+
+/// A planted property that fails on its first case, whatever it is
+/// given, and shrinks to 17: run under `config`, as a test of the
+/// source file `source`, and whether the regressions file beside
+/// `source` then holds the case.
+fn kept(config: ProptestConfig, source: &std::path::Path) -> Result<(), String> {
+    let file = source.with_extension("proptest-regressions");
+    let ran = proptest::test_runner::TestRunner::new(config).run(&(17u32..1000), |n| {
+        Err(TestCaseError::fail(format!("planted: {n} fails")))
+    });
+    if ran.is_ok() {
+        return Err("the planted property passed".into());
+    }
+    let text = std::fs::read_to_string(&file)
+        .map_err(|e| format!("no regressions file at {}: {e}", file.display()))?;
+    let held = text
+        .lines()
+        .any(|line| line.starts_with("cc ") && line.ends_with("# shrinks to 17"));
+    if held {
+        Ok(())
+    } else {
+        Err(format!("{} doesn't hold the case: {text}", file.display()))
+    }
+}
+
+/// A property's failing case is written to a regressions file beside
+/// the test's source, which proptest runs again first (the review's
+/// F067): the properties' config, with a source file under a temporary
+/// folder where the `proptest!` macro names this one, leaves the
+/// planted property's case there. The control: the config the suite ran
+/// under before, with no failure persistence, which leaves no file.
+#[test]
+fn a_failing_case_is_kept_in_a_regressions_file() {
+    let _time = timed("a_failing_case_is_kept_in_a_regressions_file");
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("seam-regressions-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let under = |name: &str| -> (std::path::PathBuf, ProptestConfig) {
+        let path = dir.join(name);
+        let leaked: &'static str = Box::leak(path.to_str().unwrap().to_owned().into_boxed_str());
+        let config = ProptestConfig {
+            cases: 4,
+            source_file: Some(leaked),
+            ..config()
+        };
+        (path, config)
+    };
+    let (path, new) = under("kept.rs");
+    let found = kept(new, &path);
+    let (path, new) = under("unkept.rs");
+    let old = ProptestConfig {
+        failure_persistence: None,
+        ..new
+    };
+    let unkept = kept(old, &path);
+    std::fs::remove_dir_all(&dir).unwrap();
+    found.unwrap();
+    let why = must_fail("the config without failure persistence", unkept);
+    assert!(why.contains("no regressions file"), "{why}");
 }

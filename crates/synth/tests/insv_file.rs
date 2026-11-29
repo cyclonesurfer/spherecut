@@ -114,6 +114,7 @@ fn truth_spec(take: u32, cal: &CalibTruth, side: u32, frames: u32, rate: FrameRa
         lrv: None,
         keyint: None,
         ss: 1,
+        noise: None,
     }
 }
 
@@ -1015,4 +1016,201 @@ fn write_insv_prints_pats_strings_unchanged() {
             print(&scaled, &planted).as_bytes() == both[0],
         );
     }
+}
+
+/// A spec with `noise` writes a file whose lenses carry camera-like
+/// noise, each lens its own and each frame anew, and whose planes are
+/// `InsvSpec::planes`'; with `None` the file's bytes are as they were.
+///
+/// The noise is `media.rs`'s: every sample moved by one of ±1 to ±4,
+/// each about as often, and never by 0. Two frames of a still scene
+/// differ by it, and lens 1's is not lens 0's. The controls: a lens's
+/// noise against itself drawn again from the same seed, which agrees on
+/// every sample and not on an eighth; without `noise` the two frames'
+/// planes are equal away from the corner codes; and the noisy file's
+/// frames don't hash as the quiet planes.
+#[test]
+fn write_insv_adds_camera_like_noise() {
+    let _t = timed("write_insv_adds_camera_like_noise");
+    let dir = temp_dir("noise");
+    let small = InsvSpec::small();
+    let side = small.rig.lenses[0].side as usize;
+    let frames = 2;
+    let quiet = InsvSpec {
+        name: master_name(110),
+        frames,
+        records: Records::x5_like(&[x5_like()], &small.calib, frames, small.rate),
+        ..small
+    };
+    let noisy = InsvSpec {
+        name: master_name(111),
+        noise: Some(0x5eed),
+        ..quiet.clone()
+    };
+
+    // A plane's samples away from the corner codes: its middle half each
+    // way.
+    let middle = |plane: &[u8]| -> Vec<i32> {
+        let w = plane.len().isqrt();
+        assert_eq!(w * w, plane.len());
+        (w / 4..3 * w / 4)
+            .flat_map(|y| plane[y * w + w / 4..y * w + 3 * w / 4].iter())
+            .map(|&v| i32::from(v))
+            .collect()
+    };
+    // The three planes' middles, luma's then the chromas'.
+    let middles = |planes: &YuvPlanes| -> Vec<i32> {
+        let YuvPlanes::U8(p) = planes else {
+            panic!("not 8-bit");
+        };
+        assert_eq!(p[0].len(), side * side);
+        p.iter().flat_map(|plane| middle(plane)).collect()
+    };
+    let of = |s: &InsvSpec, k: usize, i: u32| middles(&s.planes(k, i).unwrap());
+    let less = |a: &[i32], b: &[i32]| -> Vec<i32> { a.iter().zip(b).map(|(x, y)| x - y).collect() };
+    // The share of two fields' samples that are equal.
+    let same = |a: &[i32], b: &[i32]| {
+        a.iter().zip(b).filter(|(x, y)| x == y).count() as f64 / a.len() as f64
+    };
+
+    // The noise each lens's each frame takes: its planes less the quiet
+    // ones.
+    let mut fields = Vec::new();
+    for k in 0..2 {
+        for i in 0..frames {
+            let (base, with) = (of(&quiet, k, i), of(&noisy, k, i));
+            let field = less(&with, &base);
+            // The stated levels: ±1 to ±4, each an eighth of the samples
+            // (within a tenth of that, of 55,296 samples), and 0 or less
+            // than drawn only where the sample was clamped.
+            let mut counts = [0usize; 9];
+            for ((&n, &b), &w) in field.iter().zip(&base).zip(&with) {
+                assert!((-4..=4).contains(&n), "lens {k} frame {i}: moved by {n}");
+                assert!(n != 0 || b == 0 || b == 255, "lens {k} frame {i}: unmoved");
+                if w != 0 && w != 255 {
+                    counts[(n + 4) as usize] += 1;
+                }
+            }
+            let unclamped: usize = counts.iter().sum();
+            assert!(unclamped * 10 > field.len() * 9, "{unclamped} unclamped");
+            assert_eq!(counts[4], 0);
+            for level in [-4, -3, -2, -1, 1, 2, 3, 4] {
+                let share = counts[(level + 4) as usize] as f64 / unclamped as f64;
+                assert!(
+                    (share * 8.0 - 1.0).abs() < 0.1,
+                    "lens {k} frame {i}: level {level} on {share} of the samples"
+                );
+            }
+            fields.push(field);
+        }
+    }
+    // New each frame, and each lens its own: two fields of 8 levels
+    // drawn apart agree on an eighth of their samples, not on all of
+    // them.
+    let [l0f0, l0f1, l1f0, l1f1] = &fields[..] else {
+        panic!("{} fields", fields.len());
+    };
+    let drawn_apart = |what: &str, a: &[i32], b: &[i32]| {
+        let share = same(a, b);
+        if (share * 8.0 - 1.0).abs() < 0.1 {
+            Ok(())
+        } else {
+            Err(format!("{what}: {share} the same"))
+        }
+    };
+    // Control: lens 0's frame 0 against its noise drawn again from the
+    // same seed, one noise carried.
+    let again = less(&of(&noisy, 0, 0), &of(&quiet, 0, 0));
+    must_fail(
+        "lens 0's frame 0 against its own noise drawn again",
+        drawn_apart("lens 0's frame 0 twice", l0f0, &again),
+    );
+    for (what, a, b) in [
+        ("lens 0's frames", l0f0, l0f1),
+        ("lens 1's frames", l1f0, l1f1),
+        ("frame 0's lenses", l0f0, l1f0),
+        ("frame 1's lenses", l0f1, l1f1),
+    ] {
+        drawn_apart(what, a, b).unwrap();
+    }
+
+    // The file's planes are `planes`', and two frames of the still scene
+    // differ by the noise: by no more than 8, and on seven samples in
+    // eight.
+    let files = write_insv(&noisy, &dir.0).unwrap();
+    for k in 0..2 {
+        let (_, got) = each_frame(&files.master, k, frame_hash);
+        let want: Vec<u64> = (0..frames)
+            .map(|i| planes_hash(&noisy.planes(k, i).unwrap()))
+            .collect();
+        assert_eq!(got, want, "track {k}");
+        // Control: the noisy file's frames against the quiet planes.
+        let bare: Vec<u64> = (0..frames)
+            .map(|i| planes_hash(&quiet.planes(k, i).unwrap()))
+            .collect();
+        must_fail(
+            &format!("track {k}'s noisy frames hashed as the quiet planes"),
+            got == bare,
+        );
+        let apart = less(&of(&noisy, k, 0), &of(&noisy, k, 1));
+        assert!(apart.iter().all(|d| d.abs() <= 8));
+        let moved = |apart: &[i32]| {
+            let share = apart.iter().filter(|&&d| d != 0).count() as f64 / apart.len() as f64;
+            (share * 8.0 / 7.0 - 1.0).abs() < 0.02
+        };
+        assert!(moved(&apart), "track {k}'s frames apart");
+        // Control: without noise the two frames are one picture.
+        let still = less(&of(&quiet, k, 0), &of(&quiet, k, 1));
+        must_fail(
+            &format!("track {k}'s quiet frames differing by the noise"),
+            moved(&still),
+        );
+        assert!(still.iter().all(|&d| d == 0), "track {k}: the scene moved");
+    }
+
+    // With `None` the file is as it was: its frames are the bare
+    // rendering's planes, which is what `planes` gave before it knew of
+    // noise, and they still read their corner codes under it.
+    let files = write_insv(&quiet, &dir.0).unwrap();
+    for k in 0..2 {
+        let (_, got) = each_frame(&files.master, k, frame_hash);
+        let want: Vec<u64> = (0..frames)
+            .map(|i| planes_hash(&quiet.planes(k, i).unwrap()))
+            .collect();
+        assert_eq!(got, want, "track {k}, quiet");
+        for i in 0..frames {
+            let YuvPlanes::U8(p) = noisy.planes(k, i).unwrap() else {
+                panic!("not 8-bit");
+            };
+            let luma = Luma {
+                samples: Samples::U8(&p[0]),
+                width: side as u32,
+                height: side as u32,
+                stride: side,
+                bits: 8,
+            };
+            assert_eq!(read_corner_code(&luma), Ok(CornerCode::of(k, i)));
+        }
+    }
+
+    // An LRV takes noise of its own on its packed planes, and its halves
+    // still read. Control: the quiet spec's LRV, whose frames the noisy
+    // one's are not.
+    let lrv_of = |take: u32, noise: Option<u64>| {
+        let mut s = spec(take, 128, frames, FrameRate::FPS_29_97);
+        s.noise = noise;
+        s.lrv = Some(LrvSpec {
+            side: 64,
+            quality: Quality::Lossless,
+        });
+        let lrv = write_insv(&s, &dir.0).unwrap().lrv.unwrap();
+        assert_eq!(lrv_halves(&lrv, 64, 1, false), Ok(frames));
+        each_frame(&lrv, 0, frame_hash).1
+    };
+    let (bare, grainy) = (lrv_of(112, None), lrv_of(113, Some(0x5eed)));
+    must_fail(
+        "the noisy spec's LRV hashed as the quiet one's",
+        grainy == bare,
+    );
+    assert!(grainy.iter().zip(&bare).all(|(g, b)| g != b));
 }

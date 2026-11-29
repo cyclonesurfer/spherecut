@@ -2,16 +2,18 @@
 //! conventions its files leave open, as sphere's [`Geometry`] with its
 //! status and evidence, and what else a file's own bytes don't say.
 //!
-//! Before M3.6 the X5's entry is plan 3.2's Meanwhile column, its
-//! extrinsics a placeholder: the identity [`EulerConv`] with the −90°
-//! roll offset, "placeholder until the fit". M3.6 replaces it with what
-//! its fit on clips 8 to 10 finds (8.6). A firmware update or a later
-//! body needs a row here, not code.
+//! The X5's entry is what M3.6's fit on clips 8 and 10 left of plan
+//! 3.2's Meanwhile column (8.6; `docs/research/m3/fit-clip8.md`): the
+//! gross rule held on both clips and no convention was decisive, so each
+//! value is its rule's redirect or the best candidate, provisional until
+//! takes 14 and 15 (M3.12). Before the fit its extrinsics were a
+//! placeholder, [`EulerConv::PLACEHOLDER`]. A firmware update or a
+//! later body needs a row here, not code.
 
 use spherecut_sphere::fisheye::V6Reading;
 use spherecut_sphere::rig::{
-    Binding, CanvasMap, EulerConv, Extrinsics, Generation, Geometry, QuarterTurn, Status, TurnAxis,
-    TzSign,
+    Angle, Axis, Binding, CanvasMap, EulerConv, Extrinsics, Generation, Geometry, QuarterTurn,
+    Sign, Status, TranslationConv, TurnAxis,
 };
 
 /// What the table knows of a camera, as [`lookup`] gives it for one
@@ -40,9 +42,10 @@ pub struct Known {
     /// The track of the lens on the screen's side, once a take settles it
     /// (take 15, M3.12); `None` until then.
     pub screen_side_track: Option<u8>,
-    /// Whether the app stitches the model's files. False when M3.6's
+    /// Whether the app stitches the model's files. False when a model's
     /// clips fail 8.6's gross rule, and the app then shows such files as
-    /// lenses (13.2).
+    /// lenses (13.2); the X5's clips 8 and 10 held it in M3.6, and no
+    /// camera's row refuses.
     pub stitchable: bool,
     /// What a user is told about the entry, such as "geometry assumed
     /// from the X5" for a model with no entry of its own; `None` when
@@ -78,7 +81,7 @@ struct Row {
     canvas: CanvasMap,
     extrinsics: Extrinsics,
     turn: TurnAxis,
-    tz: TzSign,
+    tz: TranslationConv,
     upright: QuarterTurn,
     /// The generation a bare [`lookup`] gives. [`super::stitching`]
     /// always replaces it with the one field 136 names, and refuses a
@@ -92,33 +95,109 @@ struct Row {
     stitchable: bool,
 }
 
-/// The X5, as plan 3.2's Meanwhile column has it until M3.6's fit:
-/// block 0 on track 1 (U2: block 0 is the canvas's left, the LRV's left
-/// half is track 1, record 22 agrees), canvas map C (U3), the placeholder
-/// `EulerConv` (U4), tz as stored (U5), V6 read radial only (U6), V6 (U7:
-/// field 136 = 4), upright. 3.2 gives no turn axis: Y, as synth's
-/// `x5_like_planted` takes it.
+/// The X5, as M3.6's fit on clips 8 and 10 left it (plan 8.6), written
+/// from `rig-fit --known-row` on clip 8 with clip 10 as its second
+/// scene (`docs/research/m3/fit-clip8.md`). The gross rule held on
+/// both, and nothing else was decisive:
+///
+/// - block 0 on track 1 (U2: block 0 is the canvas's left, the LRV's
+///   left half is track 1, record 22 agrees), kept, the seam not telling
+///   the bindings apart;
+/// - canvas map C (U3), which a wall and a turn can't settle;
+/// - the stored angles composed as the simplest member that the best
+///   reversed classes of the two clips both hold (U4): yaw about Z,
+///   pitch about Y and roll about X, in that order, the roll negated,
+///   with the −90° roll offset, and block 1's turn about Y. From the
+///   placeholder clip 8 tells no rotation apart, and clip 10 measures
+///   the relative roll and ranks this member's class first of its
+///   eight, not decisively. Started from this row the fit keeps it,
+///   which the Tier 2c gate `rig_fit_clip8_10_provisional` holds;
+/// - the translation as stored (U5), the physical prior before Q4;
+/// - V6 (U7: field 136 = 4), read radial only (U6): the reading the
+///   classes were judged under, kept where Q5 is open, since the
+///   readings' predicted fields differ and the seam's residuals don't
+///   tell them apart by the margin on these clips;
+/// - no upright turn: indoors the horizon rule passed no quarter turn,
+///   so the placeholder's up and down is kept, which this member's rig
+///   holds as it is.
+///
+/// The evidence is the verdict's sentence for people, as `rig-fit
+/// --known-row` prints it on clip 8 with clip 10's report as its second
+/// scene and `--note docs/research/m3/fit-clip8.md`, pasted as printed,
+/// which the Tier 2c gate holds word for word: the scenes, what each
+/// rule settled or found, the questions left open, the status and the
+/// note's path. It names no count, none of the code's spellings and no
+/// base geometry, and it reads nothing but which rules settled, found
+/// what or stayed open, so the run from the placeholder (two classes
+/// told apart on clip 8) and the gate's run from this row (eight)
+/// print the same words. `probe`, `frame`, `doctor --file` and `check`
+/// show it whole; the rules' full text, with the counts, is the
+/// entry's `ruling`, which `rig-fit` prints and the note quotes.
+///
+/// Media's `superseded` still compares a provisional entry's evidence
+/// with the one a project was made under, and with no count in it a
+/// different evidence now means a different reading of the rules (a rule
+/// that fired otherwise, other scenes or another note), not that the fit
+/// told apart more classes. The other way round it is blind: a
+/// change that moves a convention while every rule fires as before
+/// leaves the words as they are, and no project made under the row
+/// hears of it.
+///
+/// Until 2026-11-29 it was a summary written by hand, "best of 2 classes
+/// on clips 8 and 10, not decisive; provisional until takes 14 and 15",
+/// with the note's path, since `rig-fit` then cited its `--json` report
+/// by the path it was written to (the M3.6 review's R17); then, that
+/// day, the rules' full text, 467 characters with the counts and the
+/// code's spellings in them (the polish round's P1).
+///
+/// Before the fit the row was plan 3.2's Meanwhile column: the same
+/// binding, map, translation, reading and turn axis with
+/// [`EulerConv::PLACEHOLDER`], "placeholder until the fit".
 const X5: Row = Row {
     model: "X5",
     field_2: "Insta360 X5",
     measured_on: &["v1.1.22_build1"],
     binding: Binding::Reversed,
     canvas: CanvasMap::C,
-    extrinsics: Extrinsics::Stored(EulerConv::PLACEHOLDER),
+    extrinsics: Extrinsics::Stored(EulerConv {
+        axes: [Axis::Z, Axis::Y, Axis::X],
+        order: [Angle::Yaw, Angle::Pitch, Angle::Roll],
+        signs: [Sign::Plus, Sign::Plus, Sign::Minus],
+        roll_offset: QuarterTurn::Minus90,
+    }),
     turn: TurnAxis::Y,
-    tz: TzSign::AsStored,
+    tz: TranslationConv::AsStored,
     upright: QuarterTurn::Zero,
     generation: Generation::V6,
     v6: V6Reading::RADIAL_ONLY,
     status: Status::Provisional,
-    evidence: "placeholder until the fit",
+    evidence: "On stand-in clips, a wall and a turn: the lenses stitch; the lens order is indistinguishable at the seam; the V6 reading, the lens angles, V3 or V6, the translation and up and down are open. Provisional until takes 14 and 15. docs/research/m3/fit-clip8.md",
     lrv_half_track: [1, 0],
     screen_side_track: None,
     stitchable: true,
 };
 
-/// The table, one row a body.
-const ROWS: &[Row] = &[X5];
+/// Field 2 of [`REFUSED`]'s files, which no camera writes: what a
+/// test's file names to be refused.
+#[doc(hidden)]
+pub const REFUSED_FIELD_2: &str = "Spherecut refused test body";
+
+/// A body that doesn't exist, whose files the table refuses to stitch:
+/// the X5's row with `stitchable: false` under a field 2 that no camera
+/// writes. No real row refuses, and what each tool says of a refused
+/// camera's file is tested through a file (M3 plan amendment 10's
+/// "Handed on"), which this row is the seam for.
+const REFUSED: Row = Row {
+    model: "refused test body",
+    field_2: REFUSED_FIELD_2,
+    evidence: "a row for tests, of no camera",
+    stitchable: false,
+    ..X5
+};
+
+/// The table: one row a body, and [`REFUSED`], the tests' row of no
+/// camera.
+const ROWS: &[Row] = &[X5, REFUSED];
 
 /// The notice a model with no row of its own gets.
 const ASSUMED: &str = "geometry assumed from the X5";

@@ -52,7 +52,7 @@ use crate::workspace_root;
 
 /// What a skipped test's panic message starts with
 /// (`spherecut_testkit::tier2::SKIP_MARKER`).
-const SKIP_MARKER: &str = "TIER2-SKIP:";
+pub(crate) const SKIP_MARKER: &str = "TIER2-SKIP:";
 
 /// `--quick` leaves out tests whose names contain this: debug-build timings
 /// would only mislead.
@@ -65,7 +65,7 @@ const BENCH: &str = "bench_";
 /// has libtest print one character per test. `RUST_TEST_NOCAPTURE` would
 /// move a failing test's output out of its `---- <name> stdout ----`
 /// section.
-const PLAIN_OUTPUT: [(&str, &str); 5] = [
+pub(crate) const PLAIN_OUTPUT: [(&str, &str); 5] = [
     ("CARGO_TERM_VERBOSE", "false"),
     ("CARGO_TERM_QUIET", "false"),
     ("CARGO_TERM_COLOR", "never"),
@@ -424,7 +424,7 @@ fn gpu_vendor() -> Option<String> {
 
 /// How one Tier 2 test ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Outcome {
+pub(crate) enum Outcome {
     Passed,
     /// With the test's output.
     Failed(String),
@@ -439,7 +439,7 @@ enum Outcome {
 
 /// A test binary in `cargo test` output.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Binary {
+pub(crate) enum Binary {
     /// A test executable, as its `Running` line gives it (relative to the
     /// directory cargo runs in, if it is inside). The list and the run give
     /// an executable the same path, whichever other binaries ran.
@@ -450,7 +450,7 @@ enum Binary {
 
 /// Splits `cargo test` output into one part per test binary. Text before
 /// the first binary (compiler output) is dropped.
-fn split_by_binary(output: &str) -> Vec<(Binary, String)> {
+pub(crate) fn split_by_binary(output: &str) -> Vec<(Binary, String)> {
     let mut parts: Vec<(Binary, String)> = Vec::new();
     for line in output.lines() {
         // Cargo indents its status lines; test output that happens to say
@@ -599,10 +599,10 @@ enum Exit {
 
 /// One test binary's part of the run.
 #[derive(Debug, Default)]
-struct BinaryRun {
+pub(crate) struct BinaryRun {
     /// What the binary printed, then what cargo printed about it.
     output: String,
-    results: BTreeMap<String, Outcome>,
+    pub(crate) results: BTreeMap<String, Outcome>,
     /// libtest printed its `test result:` line.
     finished: bool,
     exit: Exit,
@@ -613,7 +613,7 @@ impl BinaryRun {
     /// libtest prints `test result:` and then exits 0, or 101 if a test
     /// failed or skipped; anything else means the binary died, which its
     /// test list alone can hide (all passed, or a skip that explains a 101).
-    fn problem(&self) -> Option<String> {
+    pub(crate) fn problem(&self) -> Option<String> {
         let failed = self
             .results
             .values()
@@ -640,7 +640,7 @@ impl BinaryRun {
 /// binary stopped (crashed, aborted, was killed) while it ran, and what
 /// follows in the output says how. Until libtest's summary, only the next
 /// test starting confirms an `ok`, since a library can print one too.
-fn parse_run(output: &str) -> BinaryRun {
+pub(crate) fn parse_run(output: &str) -> BinaryRun {
     let lines: Vec<&str> = output.lines().collect();
     // (name, status, line index), in the order they started.
     let mut started: Vec<(String, String, usize)> = Vec::new();

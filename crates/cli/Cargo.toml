@@ -14,6 +14,17 @@ path = "src/lib.rs"
 name = "spherecut"
 path = "src/main.rs"
 
+# The developer tool that fits a camera's geometry to its clips (M3 plan
+# 8.9). The feature gates the binary alone: `fit`, the module behind it,
+# is always built, so that its tests run in `cargo xtask check`.
+[[bin]]
+name = "rig-fit"
+path = "src/bin/rig-fit.rs"
+required-features = ["fit"]
+
+[features]
+fit = []
+
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
@@ -23,12 +34,14 @@ serde.workspace = true
 serde_json.workspace = true
 spherecut-agent.workspace = true
 spherecut-app.workspace = true
+spherecut-camera.workspace = true
 spherecut-core.workspace = true
 spherecut-export.workspace = true
 spherecut-media.workspace = true
 spherecut-playback.workspace = true
 spherecut-render.workspace = true
 spherecut-sphere.workspace = true
+thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 

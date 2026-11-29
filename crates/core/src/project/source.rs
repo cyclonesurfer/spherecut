@@ -122,8 +122,9 @@ pub struct CalibSnapshot {
     pub window: [u32; 2],
     /// Field 27's offset of the window in its square ([0, 0] on the X5;
     /// [0, 0] without a field 27), kept from the start since plan
-    /// amendment 7 allows it. Nothing reads it until M3.6 rules on plan
-    /// 3.2's U13: [`CalibSnapshot::calibration`] leaves it out, as camera's
+    /// amendment 7 allows it. Nothing reads it: M3.6's image circle left
+    /// reading D out on clips 8 and 10 (plan 3.2's U13, D64), so
+    /// [`CalibSnapshot::calibration`] leaves it out, as camera's
     /// `to_calibration` does.
     pub window_offset: [u32; 2],
     pub raw: RawStrings,
@@ -416,7 +417,7 @@ mod tests {
     use spherecut_sphere::fisheye::V6Reading;
     use spherecut_sphere::rig::{
         Binding, CalibTerms, CanvasMap, EulerConv, Extrinsics, Generation, LensTune, QuarterTurn,
-        Status, TurnAxis, TzSign,
+        Status, TranslationConv, TurnAxis,
     };
     use spherecut_testkit::control::must_fail;
 
@@ -522,7 +523,7 @@ mod tests {
                 canvas: CanvasMap::C,
                 extrinsics: Extrinsics::Stored(EulerConv::PLACEHOLDER),
                 turn: TurnAxis::Y,
-                tz: TzSign::AsStored,
+                tz: TranslationConv::AsStored,
                 upright: QuarterTurn::Zero,
                 generation: Generation::V6,
                 v6: V6Reading::RADIAL_ONLY,
