@@ -298,17 +298,25 @@ fn rms_rows(windows: usize, lowest: i32, rise: f64, rng: &mut Rng) -> Vec<[f64; 
         .collect()
 }
 
-/// A window's rows at k = −2 to 2, with lens 1 taken `late` frames late.
-fn at_ks(rows: &[[f64; 6]], late: usize) -> Vec<[f64; 5]> {
+/// A window's rows at k = −2 to 2, read `on` frames on: lens 1's frame
+/// n + k + `on` beside lens 0's frame n, which is lens 1 taken `on`
+/// frames early.
+fn at_ks(rows: &[[f64; 6]], on: usize) -> Vec<[f64; 5]> {
     rows.iter()
-        .map(|row| std::array::from_fn(|i| row[i + late]))
+        .map(|row| std::array::from_fn(|i| row[i + on]))
         .collect()
 }
 
 /// `offset::sweep` finds the whole frames a lens was planted late by:
 /// on rows lowest at k = 0 it is k = 0 by 5σ, each margin the rows' own
-/// rise. The controls: rows lowest at k = 1, and the same rows read
-/// with lens 1 a frame late, neither of which has k = 0 lowest.
+/// rise. The controls: rows lowest at k = 1, and the same rows read a
+/// frame on, as if lens 1 ran a frame early, neither of which has k = 0
+/// lowest; one window; and a rise within the noise, whose margins come
+/// out negative at some k.
+///
+/// The rule's 5σ ([`offset::SWEEP_SIGMAS`]) is pinned on sweeps made by
+/// hand, every margin positive and each k's standard error a fifth of
+/// its margin over `s`: k = 0 wins at s = 5.01 and doesn't at s = 4.99.
 #[test]
 fn the_offset_sweep_finds_the_planted_k() {
     let _time = timed("the_offset_sweep_finds_the_planted_k");
@@ -327,7 +335,7 @@ fn the_offset_sweep_finds_the_planted_k() {
             "k = {k}: {found:?}"
         );
         assert!(
-            k == 0 || found.margin[i] >= 5.0 * found.se[i],
+            k == 0 || found.margin[i] >= offset::SWEEP_SIGMAS * found.se[i],
             "k = {k}: {found:?}"
         );
     }
@@ -335,14 +343,25 @@ fn the_offset_sweep_finds_the_planted_k() {
     let at_one = sweep(&at_ks(&rms_rows(6, 1, 0.004, &mut rng), 0));
     must_fail("rows lowest at k = 1", at_one.zero_wins());
     assert!(at_one.margin[3] < 0.0, "{at_one:?}");
-    let late = sweep(&at_ks(&rows, 1));
-    must_fail("lens 1 read a frame late", late.zero_wins());
-    assert!(late.margin[1] < 0.0, "{late:?}");
+    let early = sweep(&at_ks(&rows, 1));
+    must_fail("the rows read a frame on", early.zero_wins());
+    assert!(early.margin[1] < 0.0, "{early:?}");
     // One window has no standard error, and nothing passes on it; a
-    // margin within the noise doesn't pass either.
+    // rise within the noise doesn't pass either, on a margin that comes
+    // out negative.
     must_fail("one window", sweep(&at_ks(&rows[..1], 0)).zero_wins());
     let faint = sweep(&at_ks(&rms_rows(6, 0, 0.00002, &mut rng), 0));
     must_fail("a rise within the noise", faint.zero_wins());
+    assert!(faint.margin.iter().any(|m| *m < 0.0), "{faint:?}");
+    // The rule's σ, on margins all positive: s of each one's standard
+    // errors.
+    let at = |s: f64| offset::Sweep {
+        margin: [0.02 * s, 0.01 * s, 0.0, 0.01 * s, 0.02 * s],
+        se: [0.02, 0.01, 0.0, 0.01, 0.02],
+        windows: 6,
+    };
+    assert!(at(5.01).zero_wins(), "{:?}", at(5.01));
+    must_fail("every margin 4.99 σ", at(4.99).zero_wins());
 
     // The windows: whole seconds in which every measured frame turns by
     // more than 0.1°, at most as many as asked, spread over the clip.
@@ -579,9 +598,12 @@ fn off_centre(found: &outside::Circle, centre: [f64; 2]) -> f64 {
 /// 3840², 4.6 px here, at 3 standard errors each side.
 ///
 /// Controls: a frame whose circle is planted 23 px off (4.6 px here),
-/// held to the first centre; a standard error of 1 px, held to the same
-/// 4.6 px; and a frame whose circle is wider than its diagonal, so that
-/// no corner is black, in which the fit must find no circle.
+/// held to the first centre; a frame whose circle, 54 px off its middle
+/// on each axis and 480 px in radius, covers its top left corner and
+/// shows arcs in the other three, whose standard error can't tell the
+/// same 4.6 px apart; and a frame
+/// whose circle is wider than its diagonal, so that no corner is black,
+/// in which the fit must find no circle.
 #[test]
 fn the_circle_fit_finds_a_planted_centre() {
     let _time = timed("the_circle_fit_finds_a_planted_centre");
@@ -627,9 +649,21 @@ fn the_circle_fit_finds_a_planted_centre() {
          standard error of at most {:.3} px, against {apart:.1} px between the readings",
         worst.0, worst.1
     );
-    must_fail(
-        "a standard error of 1 px, telling 4.6 px apart",
-        tells_apart(1.0),
+    // Three arcs: a circle off the frame's middle that covers its top
+    // left corner, fitted, and its standard error too large.
+    let three = outside::circle(&track_frame(SIDE, [330.0, 330.0], 480.0, &mut rng));
+    assert!(
+        three.points[0] == 0 && three.points[1..].iter().all(|n| *n >= 8),
+        "{three:?}"
+    );
+    let three_se = must_fail(
+        "a circle with arcs in three corners, telling 4.6 px apart",
+        tells_apart(three.se_px),
+    );
+    eprintln!(
+        "a circle with arcs in three corners: a standard error of {:.3} px, 6 of it {three_se:.2} \
+         px; points by corner {:?}",
+        three.se_px, three.points
     );
 
     // No black corner, no circle.

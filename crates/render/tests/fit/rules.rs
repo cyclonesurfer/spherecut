@@ -793,15 +793,8 @@ fn cases() -> u32 {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(cases()))]
 
-    /// Whatever the reports hold, NaN and empty parts included,
-    /// `verdict` returns an entry, at `fit::VERSION`, and never panics;
-    /// and the entry is the fit's own outcome wherever the gross rule
-    /// holds ([`holds`]). A failing seed is kept in
-    /// `proptest-regressions`. The control is [`timid`], a verdict that
-    /// keeps the placeholder on any open question, on take 14 with its
-    /// two best classes too close to tell apart.
-    #[test]
-    fn verdict_always_returns_an_entry(seed in any::<u64>(), two in any::<bool>()) {
+    /// [`verdict_always_returns_an_entry`]'s cases.
+    fn verdict_always_returns_an_entry_cases(seed in any::<u64>(), two in any::<bool>()) {
         let mut rng = Rng(seed | 1);
         let primary = rng.report();
         let second = two.then(|| rng.report());
@@ -814,6 +807,19 @@ proptest! {
         let held = holds(&entry, &primary, Some(&primary), &rules);
         prop_assert!(held.is_ok(), "{}", held.unwrap_err());
     }
+}
+
+/// Whatever the reports hold, NaN and empty parts included, `verdict`
+/// returns an entry, at `fit::VERSION`, and never panics; and the entry
+/// is the fit's own outcome wherever the gross rule holds ([`holds`]),
+/// over [`cases`] seeded pairs of reports. A failing seed is kept in
+/// `proptest-regressions`. The control is [`timid`], a verdict that
+/// keeps the placeholder on any open question, on take 14 with its two
+/// best classes too close to tell apart. Its time is the fit tests'.
+#[test]
+fn verdict_always_returns_an_entry() {
+    let _time = timed("verdict_always_returns_an_entry");
+    verdict_always_returns_an_entry_cases();
 }
 
 /// [`verdict_always_returns_an_entry`]'s control, and its check on the
@@ -1068,9 +1074,13 @@ fn each_rule_settles_or_redirects_as_8_6_says() {
     let entry = crossed("a scale of 1.006", &between, &rules(), Id::Q4, Redirect);
     assert_eq!(entry.geometry.canvas, CanvasMap::Fitted { scale: 1.006 });
     assert_eq!(entry.geometry.status, Status::Fitted);
+    // Q4 naming A and left open by its own rule. The verdict reads its
+    // `settled` alone; why the scale rule leaves it open, a scale
+    // correlated with a tilt or one within 5σ of another reading, is
+    // held by judge.rs's own tests of that rule.
     let correlated = named(CanvasMap::A, false);
     let entry = crossed(
-        "a scale correlated with a tilt",
+        "Q4 naming A, left open by its own rule",
         &correlated,
         &rules(),
         Id::Q4,

@@ -515,3 +515,60 @@ pub fn outcome(report: &FitReport) -> Option<Geometry> {
 pub fn median_q(q: &[f64]) -> f64 {
     median(q.iter().copied())
 }
+
+#[cfg(test)]
+mod tests {
+    use spherecut_sphere::rig::{Calibration, CanvasMap};
+    use spherecut_testkit::control::must_fail;
+
+    use super::{scale_names, scale_rule};
+
+    /// The X5's canvas and window, under which A and B read a focal
+    /// 5376/5312 of C's, 1.2 % apart.
+    const CAL: Calibration = Calibration {
+        src: 5376,
+        dst: 5312,
+        v3: None,
+        v6: None,
+    };
+    const SIDE: u32 = 3840;
+
+    /// Q4's rule (8.6) on stage F's scale, fitted under C: a scale of 1,
+    /// C's own reading, names C and holds with the height as stated and
+    /// each tilt's correlation with it under 0.9; and a scale of 1.004,
+    /// within 0.25 % of C's reading and 0.008 from A's, names C and holds
+    /// at a σ of 0.0015, where 0.008 is more than 5σ.
+    ///
+    /// Controls: that scale at a σ of 0.002, where it lies 4σ from A's
+    /// reading and names no map; and a scale of 1 correlated 0.95 with
+    /// the first tilt, and −0.9 with the second.
+    #[test]
+    fn q4_needs_its_clearance_and_no_tilt() {
+        let rule = |scale: (f64, f64), correlation: [f64; 2]| {
+            scale_rule(&CAL, CanvasMap::C, SIDE, scale, correlation, Some(1.0))
+        };
+        assert_eq!(
+            scale_names(&CAL, CanvasMap::C, SIDE, (1.0, 0.002)),
+            CanvasMap::C
+        );
+        assert!(rule((1.0, 0.002), [0.0; 2]));
+        assert!(rule((1.0, 0.002), [0.89, -0.89]));
+        assert_eq!(
+            scale_names(&CAL, CanvasMap::C, SIDE, (1.004, 0.0015)),
+            CanvasMap::C
+        );
+        assert!(rule((1.004, 0.0015), [0.0; 2]));
+        must_fail(
+            "a scale 4σ from A's reading, naming C",
+            rule((1.004, 0.002), [0.0; 2]),
+        );
+        must_fail(
+            "a scale correlated 0.95 with the first tilt",
+            rule((1.0, 0.002), [0.95, 0.0]),
+        );
+        must_fail(
+            "a scale correlated −0.9 with the second tilt",
+            rule((1.0, 0.002), [0.0, -0.9]),
+        );
+    }
+}

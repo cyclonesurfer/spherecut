@@ -94,6 +94,23 @@ fn grid() -> &'static Rendered {
     PAIR.get_or_init(|| Rendered::of(Pattern::Grid))
 }
 
+/// The worst difference between two fields' shifts over the bins both
+/// hold valid, in Tier 1's strip pixels, and how many bins those are,
+/// whichever bins either holds alone.
+fn shifts_apart_px(a: &[BinShift], b: &[BinShift]) -> (f64, usize) {
+    let [sx, sy] = strip_px_per_deg();
+    assert_eq!(a.len(), b.len());
+    a.iter().zip(b).filter(|(a, b)| a.valid && b.valid).fold(
+        (0.0, 0),
+        |(worst, n): (f64, usize), (a, b)| {
+            assert!((a.phi_deg - b.phi_deg).abs() < 1e-12);
+            let apart =
+                ((a.across_deg - b.across_deg) * sy).hypot((a.along_deg - b.along_deg) * sx);
+            (worst.max(apart), n + 1)
+        },
+    )
+}
+
 /// The worst difference between two fields over the bins both hold, in
 /// Tier 1's strip pixels, or infinity where one holds a bin the other
 /// doesn't: the same bins are valid, and each agrees.
@@ -126,7 +143,9 @@ fn lens_1_turned(rig: &Rig, about: DVec3, deg: f64) -> Rig {
 /// off, and where the model's binding is the other one from the truth's.
 ///
 /// Controls: the 1.5 m case fed at q = 0; and, on the other binding,
-/// `shows` fed the model's block index in place of its track.
+/// `shows` fed the model's block index in place of its track, which
+/// leaves other bins valid and, on the bins both fields hold, shifts
+/// them by more than ten times 0.01 px ([`shifts_apart_px`]).
 #[test]
 fn predict_matches_the_tests_prediction() {
     let _time = timed("predict_matches_the_tests_prediction");
@@ -207,10 +226,21 @@ fn predict_matches_the_tests_prediction() {
         "shows fed the model's block for its track",
         held(&by_block, &theirs),
     );
+    // And on the bins both hold, where the valid sets can't tell them
+    // apart: the shifts alone.
+    let (common_off, common) = shifts_apart_px(&by_block, &theirs);
+    let common_off = must_fail(
+        "shows fed the model's block for its track, on the bins both hold",
+        at_most(common_off, WITHIN_PX),
+    );
+    assert!(
+        common >= 10 && common_off >= 10.0 * WITHIN_PX,
+        "{common} bins in common, {common_off} px apart"
+    );
     eprintln!(
         "predict against the tests' prediction: R = ∞ {at_far}, R = 1.5 m {at_near}, the other \
-         binding {other} with {} bins valid; by block {off:.3} px off; {predicts} predicts, \
-         one at Tier 1 in {:.1} ms",
+         binding {other} with {} bins valid; by block {off:.3} px off, and {common_off:.3} px \
+         on the {common} bins both hold; {predicts} predicts, one at Tier 1 in {:.1} ms",
         valid(&mine),
         one_predict_s * 1e3
     );
@@ -1572,8 +1602,8 @@ fn bins_at_an_alias_or_of_another_scene_dont_move_the_fit() {
 /// height is still the ground's 1.5 m, and Q4 stays open.
 ///
 /// Controls: the ground left out of the model (`FitOptions::ground`),
-/// where the tilt carries its bias, about 0.6°; and the misstated
-/// height itself, which the freed one doesn't come back within 10 % of.
+/// where the tilt carries its bias, about 0.6°; and Q4 under the
+/// misstated height, which the check that it settles must fail on.
 #[test]
 fn the_ground_model_takes_the_grounds_bias() {
     let _time = timed("the_ground_model_takes_the_grounds_bias");
@@ -1616,10 +1646,9 @@ fn the_ground_model_takes_the_grounds_bias() {
     let checked = fit::fit_on(&input, &clip, &misstated, &quick()).unwrap();
     let found = param(&checked, ParamId::Height);
     assert!((found.value / HEIGHT_M - 1.0).abs() <= 0.1, "{found:?}");
-    assert!(!asked(&checked, QuestionId::Q4).settled);
     must_fail(
-        "the freed height coming back as the 1.2 m it was stated at",
-        (found.value / 1.2 - 1.0).abs() <= 0.1,
+        "Q4 settled with the tripod's height stated as 1.2 m",
+        asked(&checked, QuestionId::Q4).settled,
     );
 
     // Control: the same clip with the ground left out of the model.
@@ -2110,8 +2139,9 @@ fn judged() -> &'static FitReport {
 /// or on none.
 ///
 /// Controls: a tolerance of 1° in place of 0.05°, under which the 0.5°
-/// rotation is taken into a class; and the rule's conditions alone on
-/// the 0.12° tilt, which would settle Q6.
+/// rotation is taken into a class; and the 0.12° tilt's report with
+/// stage J naming the planted class, judged again (`fit::rejudge`), on
+/// whose numbers Q6 then settles.
 #[test]
 fn stage_j_classes_twins_and_falls_back_to_fitted() {
     let _time = timed("stage_j_classes_twins_and_falls_back_to_fitted");
@@ -2188,10 +2218,18 @@ fn stage_j_classes_twins_and_falls_back_to_fitted() {
     let open = asked(&between, QuestionId::Q6);
     assert_eq!(open.best, Some(Answer::Class(0)), "{open:?}");
     assert!(!open.settled, "{open:?}");
-    // Control: the rule's conditions alone, which hold.
+    assert_eq!(open.conditions, [true; 3], "{open:?}");
+    // Control: the same numbers with stage J naming the planted class,
+    // judged again, so that stage J's class alone holds Q6 open.
+    let mut named = between.clone();
+    named.judge.as_mut().unwrap().class = Some(0);
+    let named = asked(
+        &fit::rejudge(&named, &fit::FitTest::default()),
+        QuestionId::Q6,
+    );
     must_fail(
-        "the rule's three conditions alone leaving Q6 open where stage J names no class",
-        !open.conditions.iter().all(|held| *held),
+        "Q6 open on the 0.12° tilt's numbers with stage J naming the planted class",
+        !named.settled,
     );
 
     // Control: a tolerance of 1°.
@@ -2703,9 +2741,11 @@ fn a_fitted_entry_takes_the_binding_it_was_measured_under() {
 /// the up-and-down rule's among them, though it names an answer, keeps
 /// what its rule found when it is judged again.
 ///
-/// Controls: the rule without condition 2 leaving a close runner-up's
-/// question open; and Q6 keeping its own allowance when it is judged
-/// again under another.
+/// Controls: the question open with its runner-up 0.31 px behind, just
+/// past the margin's 0.3 px, where 0.29 px leaves it open: the margin is
+/// what holds the close runner-up's question open, and a margin moved
+/// either way fails one or the other; and Q6 keeping its own allowance
+/// when it is judged again under another.
 #[test]
 fn the_decisiveness_rule_needs_each_condition() {
     let _time = timed("the_decisiveness_rule_needs_each_condition");
@@ -2808,11 +2848,11 @@ fn the_decisiveness_rule_needs_each_condition() {
     let q5 = asked(report, QuestionId::Q5);
     assert_eq!(q5.best, Some(Answer::Reading(twins()[0].v6)), "{q5:?}");
 
-    // Control: conditions 1 and 3 alone.
-    let without_2 = |q: &Question| q.conditions[0] && q.conditions[2];
+    // Control: the runner-up just past the margin, which settles.
+    let past_margin = rejudged(&|q| q.runner_up_px = q.best_px + 0.31);
     must_fail(
-        "the rule without condition 2 leaves a close runner-up's question open",
-        !without_2(&close),
+        "the runner-up 0.31 px behind, past the margin, leaving the question open",
+        !past_margin.settled,
     );
     eprintln!(
         "the decisiveness rule: Q6's best {:.3} px against {:.2} px at σ = {} px on {} of {} \
