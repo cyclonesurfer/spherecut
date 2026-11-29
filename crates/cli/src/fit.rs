@@ -3,8 +3,10 @@
 //! software, builds the candidates through `spherecut-camera`, calls
 //! `render::seam::fit`, and prints the ranking, the classes, σ, the
 //! directions the clip leaves undetermined, the rules that fired and the
-//! refinement. `--json` writes the report, and `--known-row` prints the
-//! table's row that follows from it.
+//! refinement. `--json` writes the report, `--note` names the note under
+//! `docs/` that records the run, which the entry's evidence cites, and
+//! `--known-row` prints the table's row that follows from it, as the
+//! table takes it.
 //!
 //! The module is always built, so that its tests run with the rest; the
 //! `fit` feature gates the binary alone (`src/bin/rig-fit.rs`).
@@ -12,14 +14,14 @@
 //! ```text
 //! cargo run -p spherecut-cli --features fit --bin rig-fit --release -- \
 //!   <insv> --frames 0:300:30 --kind wall --wall 1.5 --clutter 3:5 \
-//!   --json out.json
+//!   --json out.json --note docs/research/m3/fit-clip8.md --known-row
 //! ```
 
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
@@ -56,6 +58,17 @@ use spherecut_sphere::rig::{
     Binding, CanvasMap, EulerConv, Extrinsics, Geometry, QuarterTurn, Rig, Tune,
 };
 
+/// Whether `note` names a file under `docs/` from the repository's
+/// root: relative, its first part `docs` and a name after it, with no
+/// `..`, so that a row that cites it names the same file wherever it is
+/// read.
+fn docs_path(note: &str) -> bool {
+    let mut parts = Path::new(note).components();
+    let first = parts.next() == Some(Component::Normal("docs".as_ref()));
+    let rest: Vec<Component> = parts.collect();
+    first && !rest.is_empty() && rest.iter().all(|c| matches!(c, Component::Normal(_)))
+}
+
 /// `rig-fit`'s arguments.
 #[derive(Debug, Clone, clap::Parser)]
 #[command(
@@ -82,10 +95,17 @@ pub struct Args {
     /// camera), for the decisiveness rule's fourth condition.
     #[arg(long, value_name = "JSON")]
     pub second: Option<PathBuf>,
+    /// The note under docs/ that records this run, as a path from the
+    /// repository's root, such as docs/research/m3/fit-clip8.md: what the
+    /// entry's evidence cites. Without it the evidence cites the --json
+    /// report.
+    #[arg(long, value_name = "DOCS PATH")]
+    pub note: Option<String>,
     /// Print the row of the table of cameras that follows, as Rust
-    /// source. Refused for a file that names no model, or one the table
-    /// has no row for.
-    #[arg(long)]
+    /// source, its evidence citing --note's path, which it needs, so that
+    /// the table takes the row as printed. Refused for a file that names
+    /// no model, or one the table has no row for.
+    #[arg(long, requires = "note")]
     pub known_row: bool,
     /// The tripod's height in metres, from the take's note (open).
     #[arg(long, value_name = "M")]
@@ -226,6 +246,7 @@ fn asked(args: &Args) -> Result<Option<FitOptions>, FitCliError> {
         let fits = args.kind.is_some()
             || args.json.is_some()
             || args.second.is_some()
+            || args.note.is_some()
             || args.known_row
             || args.tripod_height.is_some()
             || args.wall.is_some()
@@ -244,6 +265,13 @@ fn asked(args: &Args) -> Result<Option<FitOptions>, FitCliError> {
     };
     if !positive(args.tripod_height) || !positive(args.wall) {
         return usage("--tripod-height and --wall are distances in metres above 0");
+    }
+    if args.note.as_deref().is_some_and(|note| !docs_path(note)) {
+        return usage(
+            "--note is the path of the run's note from the repository's root, under docs/, \
+             such as docs/research/m3/fit-clip8.md: a row cites it, so never a path of this \
+             machine's",
+        );
     }
     if args.tripod_height.is_some() && kind != Kind::Open {
         return usage("--tripod-height is the ground model's, which only --kind open has");
@@ -277,11 +305,15 @@ fn asked(args: &Args) -> Result<Option<FitOptions>, FitCliError> {
 /// gives the report to 8.6's rules ([`fit::verdict()`]) with
 /// `--second`'s report.
 /// Clips of kind wall and turn are stand-ins for takes 14 and 15, so
-/// what they settle is provisional; the entry's evidence names the
-/// report written (`--json`).
+/// what they settle is provisional; the entry's evidence ends with the
+/// note `--note` names, the docs path the table's row cites ([`Rules`]'s
+/// `evidence`), or, without one, the report written (`--json`).
 ///
-/// `--known-row` prints [`known_row`] of the entry, under the model the
-/// file names in field 2 of its metadata (record 1). It is refused,
+/// `--known-row`, which needs `--note`, prints [`known_row`] of the
+/// entry, under the model the file names in field 2 of its metadata
+/// (record 1): the row the table takes as printed, its evidence the
+/// verdict's sentence and the note's path, with no path of the machine
+/// the run was made on in it (the M3.6 review's R17). It is refused,
 /// before any frame is read, on a file that names no model and on one
 /// whose model the table has no row of its own for: such a file is
 /// fitted on the X5's row, and a row printed from that would carry the
@@ -360,9 +392,10 @@ pub fn run_on(
     }
     let rules = Rules {
         provisional: matches!(opts.kind, Kind::Wall | Kind::Turn),
-        evidence: match &args.json {
-            Some(path) => format!("rig-fit's report {}", path.display()),
-            None => "rig-fit, with no report written".to_owned(),
+        evidence: match (&args.note, &args.json) {
+            (Some(note), _) => note.clone(),
+            (None, Some(path)) => format!("rig-fit's report {}", path.display()),
+            (None, None) => "rig-fit, with no report written".to_owned(),
         },
         tripod_height_m: args.tripod_height,
         clear_to_10m: None,

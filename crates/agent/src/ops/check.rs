@@ -1869,8 +1869,13 @@ mod tests {
             Source::DualFisheye(d)
         };
         let id = MediaId(16);
-        let table = "best of 2 classes on clips 8 and 10, not decisive; provisional until takes \
-                     14 and 15 (docs/research/m3/fit-clip8.md)";
+        let table = "8.6's rules, provisional on stand-in clips: gross held; Q2b indistinguishable \
+                     at the seam, so Reversed is kept; Q5 best of 21, not decisive, and the \
+                     reading the classes were judged under is kept; Q6 best of 8 classes, not \
+                     decisive, with the base's own of its 108 members; V3 or V6 V6, the one field \
+                     136 = 4 marks in use; tz AsStored, the physical prior, before Q4 is settled; \
+                     up and down open at Zero, which keeps the base's up and down. \
+                     docs/research/m3/fit-clip8.md";
 
         // Provisional, and the table has nothing other.
         let a = geometry_advice(id, &with(Status::Provisional, table)).unwrap();

@@ -2666,7 +2666,9 @@ calibration and the table's geometry for it through agent's
 three things of camera's own: record 2, the camera's thumbnail, which
 the fit's outside check registers against our stitch; record 1's
 field 2, the model as the file names it; and the table's `Known`, from
-which `--known-row` prints the row the table would hold. The fit
+which `--known-row` prints the row the table would hold, its evidence
+ending with the note `--note` names, which it needs, so that the table
+takes the row as printed (D64's note of 2026-11-29). The fit
 itself went where D61 put it, in render (`seam::fit`); cli decodes,
 calls it and writes what it found. The `fit` feature gates the
 `rig-fit` binary alone, and adds no dependency.
@@ -10692,8 +10694,8 @@ handedness (the review's F026) waits for a clip that has
   measurable at the seam on these clips.
 - upright 0: indoors and under a porch the horizon rule passed no
   quarter turn, so the placeholder's up and down is kept.
-- provisional, with the evidence "best of 2 classes on clips 8 and 10,
-  not decisive; provisional until takes 14 and 15" and the note's path.
+- provisional, with the evidence `rig-fit --known-row` prints from the
+  row (the note of 2026-11-29 below).
 
 **Three of 8.6's rules, as built.** Each was found on clips 8 and 10,
 by a row that would have been wrong or by the gate, and each has a
@@ -10773,6 +10775,26 @@ Revisit if: take 14 measures the tilts or ranks another class first;
 take 15 gives the other binding; a stitch under the row shows what one
 under the placeholder didn't; or a row must again be the one entry its
 clips give, which needs a fit whose base doesn't follow the table.
+
+*Updated 2026-11-29 (M3.6's fix round, R17):* the row's evidence was
+written by hand, "best of 2 classes on clips 8 and 10, not decisive;
+provisional until takes 14 and 15" with the note's path, where
+`rig-fit --known-row` printed the verdict's sentence and "rig-fit's
+report" with the path the `--json` report was written to, a path of
+the machine the run was made on. `rig-fit` now takes `--note`, the
+note's path from the repository's root under `docs/`, which the
+entry's evidence ends with in place of the report's, and
+`--known-row` needs it, so that the row it prints is the one the
+table takes. The row's evidence is what the Tier 2c gate's run from
+the row prints, with `--note docs/research/m3/fit-clip8.md`: 8.6's
+rules as they fired, without their numbers ("Q6 best of 8 classes,
+not decisive, with the base's own of its 108 members", the run from
+the row's), and the note's path, pasted as printed; the gate
+(`rig_fit_clip8_10_provisional`) holds the row's evidence to it word
+for word, as it holds the conventions. The evidence is longer than the
+summary was, about 470 characters, and every place that shows the
+table's evidence shows it whole: probe's `lenses` and `geometry`,
+frame's `stitch`, and `provisional_geometry`.
 
 ## D65. The seam signature and the attribution matrix: the instrument measures what the geometry predicts
 
@@ -11449,7 +11471,8 @@ has what it found on Pat's clips and the row it wrote.
   prints the report, the verdict and, with `--known-row`, the row for
   the table; past 8.9's flags it takes `--frames` as a comma list,
   `--second`, `--known-row`, `--tripod-height`, `--turns`, `--wall` and
-  `--clutter`, and the hidden `--given`.
+  `--clutter`, and the hidden `--given`, and since the fix round
+  `--note`, which `--known-row` needs (D64's note of 2026-11-29).
 - **The matrix** (8.5): render's ignored `fit_matrix` test, which
   `cargo xtask fit-matrix` runs, in release by default as 8.5 writes it
   and in the dev profile with `--dev`, and `--only` narrows to a truth,

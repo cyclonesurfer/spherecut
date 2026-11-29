@@ -17,7 +17,8 @@ rig-fit VID_20261022_165829_00_008.insv --frames 0:300:30 --kind wall --wall 1.5
     --second fit-clip10.json --json fit-clip8.json --known-row
 ```
 
-The base geometry is the table's row as it stood before the fit, the placeholder: reversed,
+It was run before `rig-fit` took `--note`, which `--known-row` now needs (below, "The run from
+the row"). The base geometry is the table's row as it stood before the fit, the placeholder: reversed,
 canvas map C, `EulerConv::PLACEHOLDER` (yaw about Y, pitch about X, roll about Z, in that order,
 roll offset −90°), turn axis Y, the translation as stored, V6 read radial only, upright 0.
 
@@ -47,6 +48,12 @@ generation: Generation::V6,
 v6: V6Reading::RADIAL_ONLY,
 status: Status::Provisional,
 ```
+
+Its evidence isn't this run's. The run printed the verdict's sentence ending in "rig-fit's
+report" and the path its `--json` file was written to, a scratch path of the machine it ran on,
+and the row took a summary written by hand, "best of 2 classes on clips 8 and 10, not decisive;
+provisional until takes 14 and 15", with this note's path, until the review's R17. The row now
+holds what its run from the row prints, as printed (below).
 
 It is stitchable: the gross rule held on both clips (stage G's best band NCC 0.65 here and 0.72
 on clip 10, at least 0.6). Nothing else is decisive, so each value is its rule's redirect or
@@ -321,6 +328,21 @@ apart, so nothing it found moves the base off itself. With that the run from the
 the row, and the gate passes (728.7 s by its own clock, 1180 s of user CPU, peak 2431 MiB:
 the two scans 145.0 s and 285.2 s, clip 10's fit 144.9 s, clip 9's refusal 14.8 s and this
 clip's fit 123.2 s).
+
+Since 2026-11-29 the gate's run of this clip names this note, `--note
+docs/research/m3/fit-clip8.md`, which `--known-row` needs and which the entry's evidence ends
+with, and the row's evidence is what that run prints, pasted as printed (the review's R17):
+
+```
+8.6's rules, provisional on stand-in clips: gross held; Q2b indistinguishable at the seam, so
+Reversed is kept; Q5 best of 21, not decisive, and the reading the classes were judged under is
+kept; Q6 best of 8 classes, not decisive, with the base's own of its 108 members; V3 or V6 V6,
+the one field 136 = 4 marks in use; tz AsStored, the physical prior, before Q4 is settled; up
+and down open at Zero, which keeps the base's up and down. docs/research/m3/fit-clip8.md
+```
+
+(one line in the row). The gate holds the row's evidence to the entry's word for word, as it
+holds the conventions, so a run whose rules fire otherwise fails it until that row is pasted.
 
 This leaves the gate holding less than it was written to hold. Any row that the best reversed
 classes of both clips hold is now the entry of its own run, and on the gate's frames clip 10's

@@ -318,7 +318,8 @@ fn refused_as_usage(line: &[&str]) -> Result<(), String> {
 /// The arguments parse as 8.9 gives them, `--frames` as a range or a
 /// list, `--wall` and `--clutter` as a clip's stated depths, and what
 /// doesn't make a run is refused, `--clutter` without `--wall` among
-/// it.
+/// it, `--known-row` without `--note`, and a `--note` that isn't a docs
+/// path from the repository's root.
 #[test]
 fn rig_fit_parses_its_arguments() {
     let _time = timed("rig_fit_parses_its_arguments");
@@ -336,6 +337,8 @@ fn rig_fit_parses_its_arguments() {
         "out.json",
         "--second",
         "other.json",
+        "--note",
+        "docs/research/m3/fit-clip8.md",
         "--known-row",
         "--given",
         "candidates.json",
@@ -347,6 +350,7 @@ fn rig_fit_parses_its_arguments() {
     assert_eq!((whole.wall, whole.clutter), (Some(1.5), Some([3.0, 5.0])));
     assert_eq!(whole.json.as_deref(), Some(Path::new("out.json")));
     assert_eq!(whole.second.as_deref(), Some(Path::new("other.json")));
+    assert_eq!(whole.note.as_deref(), Some("docs/research/m3/fit-clip8.md"));
     assert_eq!(whole.given.as_deref(), Some(Path::new("candidates.json")));
     assert!(whole.known_row && !whole.turns && whole.tripod_height.is_none());
     for (word, kind) in [
@@ -425,6 +429,18 @@ fn rig_fit_parses_its_arguments() {
     refuses(&["a.insv", "--frames", "0", "--kind", "floor"]).unwrap();
     refuses(&["a.insv", "--kind", "wall"]).unwrap();
     refuses(&["--frames", "0", "--kind", "wall"]).unwrap();
+    // --known-row prints a row to paste, whose evidence cites a docs
+    // path, never a report's (the M3.6 review's R17): it needs --note.
+    refuses(&with(&["--known-row"])).unwrap();
+    refuses(&with(&["--known-row", "--json", "out.json"])).unwrap();
+    must_fail(
+        "--known-row beside --note, refused",
+        refuses(&with(&[
+            "--known-row",
+            "--note",
+            "docs/research/m3/fit-clip8.md",
+        ])),
+    );
 
     // What a run refuses before it opens the file: no kind and no
     // --turns, --turns beside a fit's flags, a flag of another kind's,
@@ -438,11 +454,31 @@ fn rig_fit_parses_its_arguments() {
     refused_as_usage(&["--frames", "0", "--kind", "wall", "--wall=-1.5"]).unwrap();
     refused_as_usage(&["--frames", "0", "--kind", "open", "--tripod-height", "nan"]).unwrap();
     refused_as_usage(&["--frames", "0:300:0", "--kind", "wall"]).unwrap();
+    // --note is a docs path from the repository's root, which a row
+    // can cite: not a path of the machine the run was made on, nor one
+    // outside docs/, and it is a fit's flag.
+    let note = |note: &'static str| ["--frames", "0", "--kind", "wall", "--note", note];
+    for bad in [
+        "/tmp/fit-clip8.md",
+        "fit-clip8.md",
+        "research/m3/fit-clip8.md",
+        "docs",
+        "docs/../fit-clip8.md",
+        "./docs/research/m3/fit-clip8.md",
+        "",
+    ] {
+        refused_as_usage(&note(bad)).unwrap();
+    }
+    refused_as_usage(&["--frames", "0", "--turns", "--note", "docs/x.md"]).unwrap();
     // The control: a run whose arguments make one gets as far as the
-    // file, which isn't there.
+    // file, which isn't there, the note's among them.
     must_fail(
         "a wall's run with its depths, refused as no run",
         refused_as_usage(&["--frames", "0:300:30", "--kind", "wall", "--wall", "1.5"]),
+    );
+    must_fail(
+        "a wall's run with its note, refused as no run",
+        refused_as_usage(&note("docs/research/m3/fit-clip8.md")),
     );
     let (missing, _) = run(&["/nonexistent/clip.insv", "--frames", "0", "--turns"]);
     assert!(
@@ -1475,7 +1511,16 @@ fn rig_fit_writes_its_report_and_the_known_row() {
     assert_eq!(fit::field_2(&unlisted).unwrap(), "Insta360 X9");
     let row_refused = |file: &Path, says: &str| {
         let file = file.to_str().unwrap();
-        let line = [file, "--frames", "30", "--kind", "wall", "--known-row"];
+        let line = [
+            file,
+            "--frames",
+            "30",
+            "--kind",
+            "wall",
+            "--known-row",
+            "--note",
+            "docs/research/m3/fit-clip8.md",
+        ];
         match run(&line).0 {
             Err(FitCliError::File { message, .. })
                 if message.contains("--known-row") && message.contains(says) =>

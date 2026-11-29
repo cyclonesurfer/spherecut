@@ -131,22 +131,29 @@ fn planted() -> Planted {
     }
 }
 
-/// What a run of `rig-fit` gave.
+/// What a run of `rig-fit` gave, and the report it wrote.
 struct Ran {
     report: FitReport,
     entry: Entry,
     printed: String,
     seconds: f64,
+    json: PathBuf,
 }
 
+/// The docs path the first run names with `--note`, which its entry's
+/// evidence and the row it prints cite. No such note is written: the
+/// run cites the path as given, and the table's own row cites another.
+const NOTE: &str = "docs/research/m3/fit-planted.md";
+
 /// `rig-fit <insv> --frames 0:10:1 --kind wall --wall 1.5 --given
-/// <candidates> --json <report>`, in process.
-fn run(insv: &Path, dir: &Path, name: &str, given: &[Geometry]) -> Ran {
+/// <candidates> --json <report>`, in process, with `--note <note>
+/// --known-row` where a note is given.
+fn run(insv: &Path, dir: &Path, name: &str, given: &[Geometry], note: Option<&str>) -> Ran {
     let candidates = dir.join(format!("{name}-given.json"));
     std::fs::write(&candidates, serde_json::to_vec(given).unwrap()).unwrap();
     let json = dir.join(format!("{name}.json"));
     let frames = format!("0:{FRAMES}:1");
-    let line: Vec<&std::ffi::OsStr> = [
+    let mut line: Vec<&std::ffi::OsStr> = [
         "rig-fit".as_ref(),
         insv.as_os_str(),
         "--frames".as_ref(),
@@ -161,6 +168,11 @@ fn run(insv: &Path, dir: &Path, name: &str, given: &[Geometry]) -> Ran {
         json.as_os_str(),
     ]
     .to_vec();
+    if let Some(note) = note {
+        let asked: [&std::ffi::OsStr; 3] =
+            ["--note".as_ref(), note.as_ref(), "--known-row".as_ref()];
+        line.extend(asked);
+    }
     let args = Args::try_parse_from(line).unwrap();
     let mut out = Vec::new();
     let began = Instant::now();
@@ -177,6 +189,25 @@ fn run(insv: &Path, dir: &Path, name: &str, given: &[Geometry]) -> Ran {
         entry: *entry,
         printed: String::from_utf8(out).unwrap(),
         seconds,
+        json,
+    }
+}
+
+/// Whether a run's entry cites `note`, the docs path `--note` gave, and
+/// not the report it wrote, and the row it printed holds that evidence
+/// word for word: the row `--known-row` prints is the one the table
+/// takes, with no path of the machine it was run on in it (the M3.6
+/// review's R17).
+fn cites(ran: &Ran, note: &str) -> Result<(), String> {
+    let evidence = &ran.entry.geometry.evidence;
+    let report = ran.json.to_str().unwrap();
+    if !evidence.ends_with(note) || evidence.contains(report) {
+        return Err(format!("the entry's evidence is {evidence:?}"));
+    }
+    let line = format!("    evidence: {evidence:?},");
+    match ran.printed.lines().any(|l| l == line) {
+        true => Ok(()),
+        false => Err(format!("no row with {line:?} in:\n{}", ran.printed)),
     }
 }
 
@@ -241,14 +272,18 @@ const CONTROL_SEED: u64 = SEED + 8;
 /// way, the base and the planted with its roll offset a quarter turn
 /// on, and the planted geometry last. The first class holds the planted
 /// geometry, and the entry takes its binding and its reading, which
-/// stage J ranks among all 21 whatever the candidates read.
+/// stage J ranks among all 21 whatever the candidates read. The run
+/// names a note (`--note`, [`NOTE`]) and asks for the table's row
+/// (`--known-row`): the entry's evidence cites the note, not the report
+/// written, and the row printed holds that evidence ([`cites`]).
 ///
 /// Control: a second file, planted as the first bound the other way
 /// (the first run's own neighbour, `swapped`), given the same four
 /// candidates with the first file's planted geometry first. Its run
 /// must name its own planted geometry, and the check that the first
 /// run passed, naming the first file's, must fail on it: the fit ranks
-/// the files' pictures, not the order of its candidates.
+/// the files' pictures, not the order of its candidates. It names no
+/// note, and its evidence, citing its report, fails [`cites`].
 #[test]
 fn rig_fit_reports_a_planted_insv() {
     let _time = timed("rig_fit_reports_a_planted_insv");
@@ -283,10 +318,11 @@ fn rig_fit_reports_a_planted_insv() {
     };
     let given = vec![swapped.clone(), base.clone(), rolled.clone(), truth.clone()];
 
-    let with = run(&insv, &dir, "with", &given);
+    let with = run(&insv, &dir, "with", &given, Some(NOTE));
     eprintln!("{}", with.printed);
     scored_all(&with, given.len()).unwrap();
     names(&with, &truth).unwrap();
+    cites(&with, NOTE).unwrap();
 
     // Control: the file planted as `swapped`, with the first file's
     // planted geometry first among the same four.
@@ -308,13 +344,17 @@ fn rig_fit_reports_a_planted_insv() {
     );
     let control_write_s = control_began.elapsed().as_secs_f64();
     let given = vec![truth.clone(), swapped.clone(), base.clone(), rolled];
-    let control = run(&other, &dir, "control", &given);
+    let control = run(&other, &dir, "control", &given, None);
     eprintln!("{}", control.printed);
     scored_all(&control, given.len()).unwrap();
     names(&control, &swapped).unwrap();
     must_fail(
         "the file planted as the first's neighbour, named as the first file's planted geometry",
         names(&control, &truth),
+    );
+    must_fail(
+        "the control's run, which names no note, citing the first's",
+        cites(&control, NOTE),
     );
     eprintln!(
         "the file written in {write_s:.2} s, the control's in {control_write_s:.2} s; the run \

@@ -31,8 +31,13 @@ use spherecut_testkit::tier2;
 
 /// The evidence of the X5's row in the table of cameras, as M3.6's fit
 /// left it.
-const X5_EVIDENCE: &str = "best of 2 classes on clips 8 and 10, not decisive; provisional until \
-                           takes 14 and 15 (docs/research/m3/fit-clip8.md)";
+const X5_EVIDENCE: &str = "8.6's rules, provisional on stand-in clips: gross held; Q2b \
+                           indistinguishable at the seam, so Reversed is kept; Q5 best of 21, not \
+                           decisive, and the reading the classes were judged under is kept; Q6 \
+                           best of 8 classes, not decisive, with the base's own of its 108 \
+                           members; V3 or V6 V6, the one field 136 = 4 marks in use; tz AsStored, \
+                           the physical prior, before Q4 is settled; up and down open at Zero, \
+                           which keeps the base's up and down. docs/research/m3/fit-clip8.md";
 
 /// `spherecut probe --json` of `files`: its exit code and document.
 fn probe(files: &[&Path]) -> (Option<i32>, Value) {

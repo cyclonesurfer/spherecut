@@ -118,6 +118,16 @@ struct Row {
 ///   so the placeholder's up and down is kept, which this member's rig
 ///   holds as it is.
 ///
+/// The evidence is the verdict's own, as `rig-fit --known-row` prints
+/// it from the row on clip 8 with clip 10's report as its second scene
+/// and `--note docs/research/m3/fit-clip8.md`, the run the Tier 2c gate
+/// makes: 8.6's rules as they fired, without their numbers, and the
+/// note's path, pasted as printed, which the gate holds word for word.
+/// Until 2026-11-29 it was a summary written by hand, "best of 2 classes
+/// on clips 8 and 10, not decisive; provisional until takes 14 and 15",
+/// with the note's path, since `rig-fit` then cited its `--json` report
+/// by the path it was written to (the M3.6 review's R17).
+///
 /// Before the fit the row was plan 3.2's Meanwhile column: the same
 /// binding, map, translation, reading and turn axis with
 /// [`EulerConv::PLACEHOLDER`], "placeholder until the fit".
@@ -139,7 +149,7 @@ const X5: Row = Row {
     generation: Generation::V6,
     v6: V6Reading::RADIAL_ONLY,
     status: Status::Provisional,
-    evidence: "best of 2 classes on clips 8 and 10, not decisive; provisional until takes 14 and 15 (docs/research/m3/fit-clip8.md)",
+    evidence: "8.6's rules, provisional on stand-in clips: gross held; Q2b indistinguishable at the seam, so Reversed is kept; Q5 best of 21, not decisive, and the reading the classes were judged under is kept; Q6 best of 8 classes, not decisive, with the base's own of its 108 members; V3 or V6 V6, the one field 136 = 4 marks in use; tz AsStored, the physical prior, before Q4 is settled; up and down open at Zero, which keeps the base's up and down. docs/research/m3/fit-clip8.md",
     lrv_half_track: [1, 0],
     screen_side_track: None,
     stitchable: true,

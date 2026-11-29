@@ -42,7 +42,10 @@ pub struct Rules {
     /// written for (clips 8 to 10 before takes 14 and 15): what settles
     /// is then recorded as provisional evidence.
     pub provisional: bool,
-    /// What the entry's evidence cites: the report's docs path.
+    /// What the entry's evidence ends with, citing the run: the docs path
+    /// of the note that records it (`rig-fit --note`), which a row of the
+    /// table of cameras cites, or, where no note is named, the report
+    /// `rig-fit` wrote.
     pub evidence: String,
     /// The tripod's height from Pat's note, in metres, which the usable
     /// take's rule asks for and Q4 checks the fitted height against.

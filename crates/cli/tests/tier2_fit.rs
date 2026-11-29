@@ -215,13 +215,14 @@ const ROW_TRANSLATION_M: f64 = 1e-4;
 /// two readings apart by (8.6).
 const ROW_SCALE: f64 = 5e-4;
 
-/// Whether `row`'s geometry is `entry`'s in every convention and in
-/// its status: the same values, with a fitted rotation, translation or
-/// scale within what the fit calls one answer ([`ROW_ROTATION_DEG`],
-/// [`ROW_TRANSLATION_M`], [`ROW_SCALE`]), since a fit that starts from
-/// the row it wrote steps to it again, not onto its last digit. The
-/// evidence is words, which name the report each was written from, and
-/// isn't compared.
+/// Whether `row`'s geometry is `entry`'s in every convention, in its
+/// status and in its evidence: the same values, with a fitted rotation,
+/// translation or scale within what the fit calls one answer
+/// ([`ROW_ROTATION_DEG`], [`ROW_TRANSLATION_M`], [`ROW_SCALE`]), since a
+/// fit that starts from the row it wrote steps to it again, not onto its
+/// last digit. The evidence is the same words: `--known-row` prints the
+/// row with the evidence citing the run's note (`--note`), and the table
+/// takes that row as printed (the M3.6 review's R17).
 fn same_conventions(row: &Geometry, entry: &Geometry) -> Result<(), String> {
     let canvas = match (row.canvas, entry.canvas) {
         (CanvasMap::Fitted { scale: a }, CanvasMap::Fitted { scale: b }) => {
@@ -255,6 +256,7 @@ fn same_conventions(row: &Geometry, entry: &Geometry) -> Result<(), String> {
         ("generation", row.generation == entry.generation),
         ("v6", row.v6 == entry.v6),
         ("status", row.status == entry.status),
+        ("evidence", row.evidence == entry.evidence),
     ]
     .into_iter()
     .filter(|(_, same)| !same)
@@ -421,6 +423,31 @@ const FRAMES: usize = 10;
 const CLIP8_WALL_M: &str = "1.5";
 const CLIP8_CLUTTER_M: &str = "3:5";
 
+/// The note that records clip 8's run, from the repository's root,
+/// which its entry's evidence and so the table's row cite (`--note`).
+const CLIP8_NOTE: &str = "docs/research/m3/fit-clip8.md";
+
+/// Clip 8's flags past its file and `--kind wall`: the frames, the
+/// stated depths, clip 10's report `second` as its second scene, its
+/// own report `json`, its note, and `--known-row`.
+fn clip8_flags<'a>(second: &'a str, json: &'a str) -> [&'a str; 13] {
+    [
+        "--frames",
+        "0:300:30",
+        "--wall",
+        CLIP8_WALL_M,
+        "--clutter",
+        CLIP8_CLUTTER_M,
+        "--second",
+        second,
+        "--json",
+        json,
+        "--note",
+        CLIP8_NOTE,
+        "--known-row",
+    ]
+}
+
 /// `--tripod-height` for the take that plays `role`, fitted as `kind`,
 /// where samples-roles.toml gives its height; clips 8 to 10 have none.
 fn tripod_height(role: &str, kind: Kind) -> Vec<String> {
@@ -464,7 +491,8 @@ fn taken(line: &[String]) -> Result<(), String> {
 /// on clip 10 (turn) and on clip 9 (turn), each on up to ten of its
 /// frames at rest, which a scan of every 15th frame finds as `--turns`
 /// does; then on clip 8 (wall) with its stated depths, 1.5 m and 3 to
-/// 5 m, clip 10's report as its second scene, and `--known-row`. Each
+/// 5 m, clip 10's report as its second scene, its note
+/// ([`CLIP8_NOTE`]) and `--known-row`. Each
 /// run prints its ranking, classes, σ, the directions stage F leaves
 /// undetermined, the questions and the rules that fired, and clip 8's
 /// prints the table's row.
@@ -480,11 +508,14 @@ fn taken(line: &[String]) -> Result<(), String> {
 ///   question's σ at the floor or above, and the directions stage F
 ///   leaves undetermined ([`stated`]).
 /// - Camera's row for the X5 is the verdict's entry of clip 8 with clip
-///   10, or the placeholder with `stitchable` false where the gross
-///   rule failed on both ([`row_follows`]). The row is what this run
-///   printed on 2026-11-28 (`docs/research/m3/fit-clip8.md`), and the
-///   fit starts from it, so a run that prints another fails here until
-///   a person writes that one in the table.
+///   10, its evidence word for word, or the placeholder with
+///   `stitchable` false where the gross rule failed on both
+///   ([`row_follows`]). Its conventions are what the first run, from the
+///   placeholder, printed on 2026-11-28, and its evidence what this run,
+///   from the row, printed on 2026-11-29, citing the note
+///   (`docs/research/m3/fit-clip8.md`); the fit starts from the row, so
+///   a run that prints another fails here until a person pastes that
+///   one into the table.
 /// - Each `--json` file holds what its run returned.
 ///
 /// Controls: the placeholder row, not stitchable, against a passing
@@ -596,19 +627,7 @@ fn rig_fit_clip8_10_provisional() {
         &clip8,
         "tripod_seam",
         Kind::Wall,
-        &[
-            "--frames",
-            "0:300:30",
-            "--wall",
-            CLIP8_WALL_M,
-            "--clutter",
-            CLIP8_CLUTTER_M,
-            "--second",
-            &json10,
-            "--json",
-            &json8,
-            "--known-row",
-        ],
+        &clip8_flags(&json10, &json8),
     )));
     println!(
         "the scans and the runs took {:.1} s; the reports are in {}",
@@ -809,15 +828,17 @@ fn made_report(best_ncc: f64) -> FitReport {
 /// rotation within stage J's floor of it, and, where the gross rule
 /// failed on both clips, the placeholder with `stitchable` false.
 /// Controls: the placeholder row, not stitchable, against a passing
-/// gross rule; the entry's row with another binding, and with a fitted
-/// rotation 0.2° off; a stitchable row where the gross rule failed on
-/// both; and a fitted row there, not stitchable, in the placeholder's
-/// place.
+/// gross rule; the entry's row with another binding, with a fitted
+/// rotation 0.2° off, and with its evidence reworded; a stitchable row
+/// where the gross rule failed on both; and a fitted row there, not
+/// stitchable, in the placeholder's place.
 ///
 /// The runs' lines give `--tripod-height` on `--kind open` alone
 /// ([`height_flag`]), so that rig-fit takes each kind's line with a
-/// stated height ([`taken`]). Control: a wall's line with the height,
-/// as the flag given whatever the kind would make it.
+/// stated height ([`taken`]), and clip 8's line names its note, which
+/// `--known-row` needs ([`clip8_flags`]). Controls: a wall's line with
+/// the height, as the flag given whatever the kind would make it; and
+/// clip 8's line without its note.
 ///
 /// It prints its time against [`TIER1_BUDGET_S`].
 #[test]
@@ -898,7 +919,9 @@ fn the_provisional_checks_read_made_reports() {
             translation_m: DVec3::new(0.0001, -0.0002, -0.0315),
         },
         status: Status::Fitted,
-        evidence: "rig-fit's report fit-clip8.json".into(),
+        evidence: "8.6's rules, provisional on stand-in clips: gross held. \
+                   docs/research/m3/fit-clip8.md"
+            .into(),
         ..placeholder(Generation::V6)
     };
     let entry_of = |geometry: &Geometry, stitchable: bool| Entry {
@@ -916,18 +939,28 @@ fn the_provisional_checks_read_made_reports() {
     let entry = entry_of(&fitted, true);
     let both = [true, true];
     row_follows(&row_of(&fitted, true), &entry, both).unwrap();
-    // The row's own words for its evidence, and a fit's last digits.
+    // A fit's last digits, under the entry's own evidence.
     let pasted = Geometry {
         extrinsics: Extrinsics::Fitted {
             relative: DQuat::from_rotation_y(179.62f64.to_radians()),
             translation_m: DVec3::new(0.00012, -0.0002, -0.0315),
         },
         canvas: CanvasMap::Fitted { scale: 1.0122 },
-        evidence: "docs/research/m3/fit-clip8.md".into(),
         ..fitted.clone()
     };
     row_follows(&row_of(&pasted, true), &entry, both).unwrap();
     row_follows(&row_of(&pasted, true), &entry, [true, false]).unwrap();
+    // The row's evidence is the run's, word for word: one reworded after
+    // the run printed it (the M3.6 review's R17) isn't the entry's.
+    let reworded = Geometry {
+        evidence: "best of 2 classes, not decisive (docs/research/m3/fit-clip8.md)".into(),
+        ..pasted.clone()
+    };
+    let why = must_fail(
+        "the entry's row with its evidence reworded",
+        row_follows(&row_of(&reworded, true), &entry, both),
+    );
+    assert!(why.contains("differ in evidence:"), "{why}");
     let placeholder_row = row_of(&placeholder(Generation::V6), false);
     let why = must_fail(
         "the placeholder row, not stitchable, against a passing gross rule",
@@ -1010,6 +1043,23 @@ fn the_provisional_checks_read_made_reports() {
     must_fail(
         "a wall's line with the stated height, refused by rig-fit",
         taken(&["--frames", "0", "--kind", "wall", "--tripod-height", "1.2"].map(str::to_owned)),
+    );
+    // Clip 8's line, with its note, which --known-row needs.
+    let clip8: Vec<String> = ["--kind", "wall"]
+        .into_iter()
+        .chain(clip8_flags("fit-clip10.json", "fit-clip8.json"))
+        .map(str::to_owned)
+        .collect();
+    taken(&clip8).unwrap();
+    let unnoted: Vec<String> = clip8
+        .iter()
+        .filter(|flag| *flag != "--note" && *flag != CLIP8_NOTE)
+        .cloned()
+        .collect();
+    assert_eq!(unnoted.len(), clip8.len() - 2);
+    must_fail(
+        "clip 8's line without its note, taken by rig-fit",
+        taken(&unnoted),
     );
     let took = began.elapsed().as_secs_f64();
     eprintln!("the_provisional_checks_read_made_reports: {took:.3} s (budget {TIER1_BUDGET_S} s)");
