@@ -236,9 +236,36 @@ impl Ring {
     }
 
     fn push(&self, v: f32) {
-        let i = self.recorded.fetch_add(1, Ordering::AcqRel);
+        let i = self.claim();
+        self.store(i, v);
+    }
+
+    /// The next sample's number, counted as recorded.
+    fn claim(&self) -> u64 {
+        self.recorded.fetch_add(1, Ordering::AcqRel)
+    }
+
+    /// Sample `i`'s value `v` in its slot, unless a later sample's is
+    /// there already: two threads that claim a ring apart store in one
+    /// slot, and the older store, landing last, would otherwise put back
+    /// a number the reader takes for one not yet written. Numbers are
+    /// compared as the low 32 bits the slot keeps, by their wrapping
+    /// difference; [`EMPTY`]'s reads as older than any number until 2^31
+    /// samples have been recorded, by when every slot holds one.
+    fn store(&self, i: u64, v: f32) {
         let word = (u64::from(i as u32) << 32) | u64::from(v.to_bits());
-        self.samples[(i % RING as u64) as usize].store(word, Ordering::Release);
+        let slot = &self.samples[(i % RING as u64) as usize];
+        let mut held = slot.load(Ordering::Acquire);
+        loop {
+            let later = ((held >> 32) as u32).wrapping_sub(i as u32) as i32 > 0;
+            if later {
+                return;
+            }
+            match slot.compare_exchange_weak(held, word, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return,
+                Err(now) => held = now,
+            }
+        }
     }
 
     /// The samples kept, oldest first, each with its number, and the
@@ -701,6 +728,36 @@ mod tests {
         assert_eq!(seen, 6 + RING as u64 + 10);
         assert_eq!(got.len(), RING);
         assert_eq!(got.first(), Some(&10.0));
+    }
+
+    /// A sample whose store lands after one a ring later claimed and
+    /// stored in its slot (one thread claims, another claims RING more and
+    /// stores them, then the first stores) leaves the later one there: the
+    /// ring keeps its last RING samples whatever order the stores land
+    /// in, as counters_add_up_across_threads asks of four threads. The
+    /// first run of the merged branch failed that test once, with 255 of
+    /// 256 kept. Control: the late store forced in, as a plain store
+    /// leaves it, loses the later sample.
+    #[test]
+    fn a_late_store_never_replaces_a_later_sample() {
+        let ring = Ring::new();
+        let late = ring.claim();
+        for _ in 0..RING {
+            let i = ring.claim();
+            ring.store(i, 2.0);
+        }
+        ring.store(late, 1.0);
+        let (upto, kept) = ring.read();
+        let all_later = |kept: &[(u64, f32)]| {
+            kept.len() == RING && kept.iter().all(|&(i, v)| i >= 1 && v == 2.0)
+        };
+        assert_eq!(upto, RING as u64 + 1);
+        assert!(all_later(&kept), "{} kept: {kept:?}", kept.len());
+        assert_eq!(ring.samples().1.len(), RING);
+        // The control: the late sample's word written over the slot.
+        let word = (u64::from(late as u32) << 32) | u64::from(1.0f32.to_bits());
+        ring.samples[0].store(word, Ordering::Release);
+        must_fail("a late store forced in", all_later(&ring.read().1));
     }
 
     #[test]
