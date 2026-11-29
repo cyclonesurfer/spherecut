@@ -45,6 +45,7 @@ use spherecut_media::probe::{ProbeError, ProbeReport, probe};
 use spherecut_media::project::{
     Superseded, camera_source, project_media, superseded_by_table, table_geometry,
 };
+use spherecut_playback::perf::Stage;
 use spherecut_playback::{LockStatus, PlayState, PlayerEvent};
 use spherecut_render::readback::Texels;
 use spherecut_render::still::srgb_oetf;
@@ -1638,6 +1639,18 @@ fn the_viewers_pair_is_the_still_renderers_within_1_lsb() {
     drawn_in(&common::last_drawn(&rs).unwrap(), DebugMode::Off).unwrap();
     let image = h.render().unwrap();
     within_1_lsb(&image, &viewport(&h, image.width(), image.height()), &want).unwrap();
+    // The stitch pass's times so far, as the overlay reads them: every
+    // projection of this window until now was the pair's.
+    let perf = h.state().state.player.as_ref().unwrap().perf();
+    let (cpu, on_gpu) = (
+        perf.summary(Stage::RenderCpu),
+        perf.summary(Stage::RenderGpu),
+    );
+    eprintln!(
+        "the stitched projection at {size:?}: render_cpu p50 {:?} p95 {:?} ms of {}, \
+         render_gpu p50 {:?} p95 {:?} ms of {}",
+        cpu.p50, cpu.p95, cpu.recorded, on_gpu.p50, on_gpu.p95, on_gpu.recorded
+    );
 
     // A rig the packer refuses: both blocks reading one track.
     let (own, rev) = h.state().state.reframe.doc.as_ref().unwrap().rig.unwrap();
