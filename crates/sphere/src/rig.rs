@@ -491,19 +491,18 @@ pub struct EulerConv {
 }
 
 impl EulerConv {
-    /// The X5's placeholder until M3.6's fit (5.3), "the identity with
-    /// the −90° roll offset": the value whose every field reads the angles
-    /// as they are named. The signs are all plus and the order is yaw,
+    /// The X5's placeholder, its row before M3.6's fit (5.3), "the identity
+    /// with the −90° roll offset": the value whose every field reads the
+    /// angles as they are named. The signs are all plus and the order is yaw,
     /// pitch, roll, first applied first; the axes are D33's meanings of the
     /// names carried into the lens frame by F: yaw about the up-down axis
-    /// (y), pitch about the right axis (x), roll about the view axis (z),
-    /// the optical axis, about which the X5's sensors sit a quarter turn
-    /// (3.1). So E_b = R_z(roll − 90°) · R_x(pitch) · R_y(yaw), and 11.1's
-    /// worked JSON (`"axes": ["y", "x", "z"]`, `"order": ["yaw", "pitch",
-    /// "roll"]`, `"signs": [1, 1, 1]`, `"roll_offset": -90`) is this value.
-    /// The offset cancels the stored quarter turn, so on Pat's V3 and V6
-    /// angles each block's E_b is within 1° of the identity and lens 0
-    /// looks along −Z.
+    /// (y), pitch about the right axis (x), roll about the view axis (z), the
+    /// optical axis, about which the X5's sensors sit a quarter turn (3.1).
+    /// So E_b = R_z(roll − 90°) · R_x(pitch) · R_y(yaw), and 11.1's worked
+    /// JSON (`"axes": ["y", "x", "z"]`, `"order": ["yaw", "pitch", "roll"]`,
+    /// `"signs": [1, 1, 1]`, `"roll_offset": -90`) is this value. The offset
+    /// cancels the stored quarter turn, so on Pat's V3 and V6 angles each
+    /// block's E_b is within 1° of the identity and lens 0 looks along −Z.
     pub const PLACEHOLDER: EulerConv = EulerConv {
         axes: [Axis::Y, Axis::X, Axis::Z],
         order: [Angle::Yaw, Angle::Pitch, Angle::Roll],

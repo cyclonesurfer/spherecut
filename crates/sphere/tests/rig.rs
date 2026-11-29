@@ -4179,7 +4179,8 @@ fn the_placeholder_writes_the_plans_json() {
         serde_json::from_value::<Extrinsics>(extra),
     );
 
-    // The X5's row (5.3) as written, word for word.
+    // The placeholder, the X5's row before M3.6's fit (5.3), as written,
+    // word for word.
     let x5 = Geometry {
         binding: Binding::Reversed,
         canvas: CanvasMap::C,

@@ -182,16 +182,16 @@ pub struct TruthEuler {
 }
 
 impl TruthEuler {
-    /// The X5's placeholder until M3.6's fit (5.3, 7.1), "the identity
-    /// with the −90° roll offset", as M3.3 settled it: the value whose
-    /// every field reads the angles as they are named. All signs are plus;
-    /// the order is yaw, pitch, roll, first applied first; and the axes are
-    /// those D33 gives the names, carried into the lens frame by F: yaw
-    /// about the up-down axis y, pitch about the right axis x, roll about
-    /// the optical axis z, about which the X5's sensors sit a quarter turn
-    /// (3.1). So E_b = R_z(roll − 90°) · R_x(pitch) · R_y(yaw), the value
-    /// of 11.1's worked JSON, and on Pat's angles each block's E_b is
-    /// within 1° of the identity.
+    /// The X5's placeholder, its row before M3.6's fit (5.3, 7.1), "the
+    /// identity with the −90° roll offset", as M3.3 settled it: the value
+    /// whose every field reads the angles as they are named. All signs are
+    /// plus; the order is yaw, pitch, roll, first applied first; and the axes
+    /// are those D33 gives the names, carried into the lens frame by F: yaw
+    /// about the up-down axis y, pitch about the right axis x, roll about the
+    /// optical axis z, about which the X5's sensors sit a quarter turn (3.1).
+    /// So E_b = R_z(roll − 90°) · R_x(pitch) · R_y(yaw), the value of 11.1's
+    /// worked JSON, and on Pat's angles each block's E_b is within 1° of the
+    /// identity.
     pub const PLACEHOLDER: TruthEuler = TruthEuler {
         axes: [Axis::Y, Axis::X, Axis::Z],
         order: [Angle::Yaw, Angle::Pitch, Angle::Roll],

@@ -549,7 +549,9 @@ mod tests {
 
     /// A camera the table says isn't stitchable has its refusal kept for
     /// `doctor --file`, in the words [`Known::refusal`] gives frame's;
-    /// no entry says so until M3.6's fit, so the entry is made by hand.
+    /// no camera's entry says so (the table's one refusing row is of no
+    /// camera, under `known::REFUSED_FIELD_2`, for tests through a
+    /// file), so the entry is made by hand.
     ///
     /// Control: the X5's own entry, which the table stitches, keeps none.
     #[test]
