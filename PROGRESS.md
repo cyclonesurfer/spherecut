@@ -4591,6 +4591,386 @@ lavapipe), at aef3e69 unless named:
 - `the_list_fits`: no tool's description or schema changed, so
   `tools/list` stays 12,235 of its 12,288 bytes.
 
+### M3.6, the fit and the X5's row (2026-11-29)
+
+Branch `m3/fit`, from a538778 (main after the docs park of 2026-11-14)
+to 56eb335: 115 commits (2 of them merges), 90 files, 33,183 lines added
+and 740 removed, before this note's commit. The types the units share
+came first (fb33491 to a428ead), then unit (a) on the branch (5708611 to
+c8f01d1), then (b) and (c) side by side on branches of their own
+(`m3/fit-b` and `m3/fit-c`, merged at 9794a4a and 4a847e3), then (d) on
+the merge (1a05bdb to 2657325), each unit with a reviewer and a fixer;
+`cargo xtask check` passed at 8737519, and at 2657325 it was cut short
+by a playback flake (Known issues). A fresh review of the whole slice at
+2657325 found 47 standing findings, 3 major (R1 to R3), 20 minor and 24
+nits, and refuted eight. A fix round answered them in five groups, each
+with a reviewer: the engine (9c8bf52 to f341e35), the tests (a0fd213 to
+7360146), the surface (48f1a6c to 0510bea), the reruns (no commits) and
+the docs (cb3285a to 6f0a1da), 38 commits, 42 files, 3,497 lines added
+and 856 removed. A polish round (01999c2 to 36dcdca: 4 commits, 21
+files, 887 lines added and 250 removed) made the row's evidence a
+sentence for people and fixed its own review's findings, and a notes
+group wrote plan amendment 11 (7cba4ce), the Known issues, Status and
+Next (56eb335) and this note. The orchestrator settled five points
+within the plan: the two Tier 2c gates the units had left failing, the
+row's evidence, the V6 reading kept while Q5 is open, and the dev
+profile (amendment 11's first item); Pat may overrule any of them.
+Amendment 11 holds what the slice settled and where it departed from the
+plan; D64's and D65's notes and `docs/research/m3/fit-clip8.md`,
+`fit-clip9.md` and `fit-clip10.md` hold the detail. What Pat sees:
+`spherecut frame` and agents' `look` stitch an X5 file under the row
+M3.6's fit wrote from clips 8 and 10, provisional and stitchable, and
+probe, frame, `doctor --file` and `check` show its evidence: "On
+stand-in clips, a wall and a turn: the lenses stitch; the lens order is
+indistinguishable at the seam; the V6 reading, the lens angles, V3 or
+V6, the translation and up and down are open. Provisional until takes 14
+and 15. docs/research/m3/fit-clip8.md". Its seams sit closer than the
+placeholder's: under the row clip 8's frames at rest show 14 to 16
+informed bins at a median NCC of 0.94 to 0.96, against 9 to 10 at 0.87
+to 0.93 under the placeholder, and at +90° the siding's lines run across
+the seam unbroken where the placeholder broke them into two strokes. The
+row waits for takes 14 and 15 (M3.12).
+
+- **The types (fb33491 to a428ead).** F021: sphere's `TranslationConv {
+  AsStored, CameraCentre }` (key `tz`) replaces `TzSign`, so the project
+  file is schema 3, which reads schemas 1 to 3 (fixture
+  `schema3.spherecut`, blessed through `testkit::bless`;
+  `schema2.spherecut` frozen as M3.9 left it). A schema 2 "negated" is
+  refused, since R16 only under stored extrinsics, and the negated t is
+  kept only as a must_fail control (`spherecut_boundary::negated_t`,
+  synth's `RigTruth::negated_t`); on synth's truth the two readings put
+  lens 1 0.1733 mm apart and the negated t 31.53 mm away. Its tests
+  failed first at the base (no `schema3.spherecut`; `TranslationConv`
+  unresolved). The fit's shared types came with 39 unit-tagged stubs, 4
+  Tier 2c stubs and 1 fit-matrix stub: `FitReport` (16 keys, NaN written
+  as null) and `Entry`, which carries the report's version (dcc7f1c).
+  cli gained the `fit` feature, which only the `rig-fit` binary needs,
+  and the crate map its edge from cli to camera (D28's note).
+- **(a) The engine (5708611 to c8f01d1).** `render::seam::predict` is
+  product code, by track, fed from sphere; the tests keep their own
+  prediction. The frames at rest are read from lens 0's strip against
+  itself. Stage G scores 4608 candidates, 2304 after 8.4's filter, by
+  one band NCC over 10,080 directions times the covered share, about 2 s
+  plus 0.4 s a frame in the dev profile. Stages F and J are a
+  hand-written Levenberg–Marquardt with a Huber loss, and the
+  decisiveness rule. The log gain takes 16 samples (0.0069 rms under 2 %
+  noise a sample; with 15 it reports none), and `REUNWRAP_DEG` is 0.1°.
+  The bins' weights keep the NCC gate at 0.5, square a part-sky bin's
+  weight and set no dark floor (D65's note of 2026-11-28). Its review
+  added the best group fitted from its own rig, under the reading stage
+  J tells, with a rule for running again; one frame or one set settling
+  nothing (condition 3 needs two sets); and a ground test with the
+  tripod's height misstated (freed, it comes back 1.498 m of 1.5).
+- **(b) The verdict, the recovery and the matrix (merged at 9794a4a).**
+  8.6's rules are `fit::verdict`: the simplest member, the up-and-down
+  rule, and the tz row keyed on Q4 through `Rules.scale_settled`.
+  `fit_recovers_planted_geometry` (render's `tests/fit_recovery.rs`) is
+  the Tier 1 recovery. `cargo xtask fit-matrix` runs 28 rows: six
+  geometries, each at R = ∞ in two headings (the second a half turn
+  about +Y, not 8.5's 90°) and at 1.5 m, sharing stage G's plan within a
+  calibration (F020); F026's camera mirrored on both lenses, which a
+  handedness check catches and the seam doesn't (0.061 against 0.233 rms
+  on Grid); F019's wall at 1.5 m with clutter at 3 to 5 m; F021's camera
+  centre and negated t; the rolling shutter (0.528 frames by
+  regression); and the V6 sliver. What lies past the strips' search
+  counts against a candidate. `InsvSpec.noise` seeds camera-like noise
+  on each lens's planes, and `None`, as in `rung3()` and `small()`,
+  writes the bytes it wrote. The lens maths' findings: F138's
+  `pats_v3_and_v6_hold_v1s_radius` (sphere `tests/unified.rs`) holds
+  Pat's V3 and V6 at 100° within −0.080 % to +0.029 % of V1's radius,
+  and V3 to V6 within 1.1 px over 60° to 100° in the 3840² track under
+  map C (0.69 to 0.85 px; in canvas pixels lens 1 is 1.189 px apart, one
+  of its controls). F139's `no_model_refuses_a_pixel_inside_its_circle`
+  (synth `tests/lens_against_sphere.rs`) finds no refusal in 1,017,052
+  pixels over 35 models at 192², 0.1° inside each circle (control: a
+  half-degree ring refused on V3, 181 of 30,311), and rung 0's
+  `RUNG0_DRAWN` is 4 standard deviations of the draw's own scatter, 1.6
+  to 1.7 % on the X5-like lenses, where the flat 5 % passed an inverse
+  refusing 88° to 90°. F143: `round_trip` counts refusals apart from
+  misses (`RoundTrip::missed`), since at the base the "no Newton"
+  control passed on its own inverse's (inf, inf). F067's first half:
+  `bench_render_lens_x5_like_pair` calls `require_hw_run`, where it had
+  run and passed wherever `--ignored` asked.
+- **(c) rig-fit, the outside checks and xtask (merged at 4a847e3).**
+  `rig-fit` (8.9; its library half `cli::fit`) takes `--turns`,
+  `--second`, `--known-row`, `--wall`, `--clutter`, `--tripod-height`,
+  `--frames` as a list and the hidden `--given`. The horizon rule
+  abstains indoors: the tilt is 61.8° to 88.5° under every quarter turn
+  on clips 8 and 10. Also built: record 2's registration against our
+  stitch, the cover, 4.3's lens offset sweep, frame's `--geometry file=`
+  (a whole geometry with the file's own evidence, D64), `cargo xtask
+  props` (F060) and `cargo xtask fit-matrix` (`--only`, `--dev`), and
+  F067's second half, sphere's twins and edge-scan properties and
+  render's `tests/seam.rs` keeping proptest's failure files. Clip 9 has
+  2 frames at rest of 127 at every 15th frame and is refused
+  (`TooFewAtRest`).
+- **(d) The footage and the row (1a05bdb to 2657325).** U13
+  (`samples_image_circle_centre`): on clip 8 both lenses read as A, B
+  and C, each with 2.2 px to spare; on clip 10 track 0 does and track 1
+  (se 4.02 px) isn't told. So D is left out (F041, insta360.md 4.4), map
+  D isn't built, `window_offset` stays stored and unread, and U15 stays
+  accepted; the floor, changed once after the first run, was restored at
+  review (5615eb9). F017: the sectors' q by canvas map, with the
+  `suspect_scale` flag; clip 8 doesn't rank A against C, so Q4 stays C.
+  Three departures from 8.6 (amendment 11): `pick` keeps the base's own
+  member, `Ruling::rebound` takes the member from the binding Q2b keeps,
+  and where no quarter turn passes the up-and-down rule writes the turn
+  the fit carried. The X5's row (d673a26): binding Reversed, canvas C,
+  the stored angles composed as yaw about Z, pitch about Y and roll
+  about X negated with a −90° roll offset, turn Y, tz AsStored, upright
+  Zero (open), V6 RADIAL_ONLY, Provisional and stitchable; the tune's
+  frame stays as `sphere::rig` composes it (E_b 0.48° and 0.91° from the
+  identity), so no schema moves for it. The fit notes, with F029's
+  stretches at rest on clip 10 (the longest scanned again at every
+  frame, 442 to 500, 1.97 s; 8737519). P-GAIN's first numbers, ln of
+  track 1's lens over track 0's for R, G and B: −0.0120, −0.0365 and
+  −0.0602 on clip 8, track 1's 1 % to 6 % darker in the band, and within
+  1.2 % on clip 10. The stills (fit-clip8.md): clip 8's frame 29 at 2048
+  × 1024 on llvmpipe and on the CPU reference, 0.31 to 0.48 codes apart
+  on average and 4 at most. Amendment 10's hand-on (f878c02, c153348):
+  `still::pair_reads` is false for a camera the table refuses, and
+  check, look and `equirect_doubt` give the table's reason in words of
+  their own (look's warning `not_stitchable`), never `no_calibration`'s;
+  no camera's row refuses, so the tests' file names a row of no camera
+  (`known::REFUSED_FIELD_2`), and
+  `a_refused_camera_isnt_called_stitchable` runs project create and
+  check through it, each test failing before its code. What project
+  create makes of such a file was put back as it was (c153348), for
+  M3.10 and M3.11.
+
+**The fix round** (R1 to R47; each finding checked against the code
+first, and each code fix shown failing first where it could be):
+- **The engine (9c8bf52 to f341e35).** R1: a Fitted entry is read under
+  the group stage F fitted (`Judge::fitted_under`), its simplest member
+  with the fitted extrinsics and its upright from the fitted rig, not
+  under classes[0]'s binding and turn; f341e35's tests tell the fix from
+  both wrong readings. R2: a bin's standard error is its rows' own, each
+  row's variance taken along the directions its weight informs and a bin
+  of lines taking one degree of freedom
+  (`a_bin_of_lines_has_the_error_its_lines_give`), σ staying the larger
+  of the sets' spread, se_px and 0.05 px; on the reruns σ fell from 31.6
+  to 0.318 px on clip 8 and from 4.9 to 2.0 px on clip 10, and on the
+  gate's run from 107.7 to 0.409 px and from 12.05 to 2.275 px. R3: Q5's
+  "not measurable" applies only where every V6 reading's predicted field
+  lies within 0.05 px of the best's (`ReadingRow.apart_px`), and Q5 is
+  open otherwise. R4: the gain is ln(track 1/track 0), whatever binding
+  leads. R5: stage J holds each direction to its own max(0.05°, 3σ),
+  recorded as `tolerances_deg` and `tolerance_deg`. R14's code half: Q6
+  names "the n of its N members the second scene's class holds too".
+  R24: every fit that judges a candidate frees the ground's height
+  wherever stage F does (`Knobs::held_height` is its control), which
+  moves nothing on clips 8 and 10, since a wall and a turn model no
+  ground. R29: the tz and Q5 texts say only what their rules read.
+  `FitReport` and `Entry` went to version 2.
+- **The tests (a0fd213 to 7360146).** The fit binary's controls (R6 in
+  the review's weak form, R7 as a test module in judge.rs, R8, R25, R26
+  and R34); the matrix's redirect rows (R10 to R12, R28) with controls
+  that can fail: scale-1.006 fitted under its true calibration,
+  rotation-0.3 on `Matrix::plain` against plain's own truth with Q6
+  settled there (c10537b), and radial-only on plain; the file noise
+  seeds 8 apart, and past-the-search reading its own draw
+  (`PAST_NOISE`); fit_recovery's yaw control reading the unyawed fit
+  (R27, R28); rig_fit's frame-on rows held as an identity (R9, R31);
+  rig_fit_e2e's control a second planted file (R13); the schema 2
+  migration's controls running its own checks (R32); and R30, R33 and
+  R35 in tier2_fit. The two Tier 2c gates as the orchestrator settled
+  them (9cd6177, 7360146): `samples_lens_offset_is_zero` passes where no
+  k ≠ 0 beats k = 0 by 5 σ over two or more windows and prints "not
+  decided at 5 σ", and fails where one does or where fewer than two
+  windows qualify (`the_offset_gate_needs_two_windows`); its controls
+  are a synthetic pair with lens 1 planted a frame late, found at k = −1
+  by 48 σ, and that pair's first window alone, refused.
+  `samples_thumbnail_orientation` holds the twist about the vertical
+  within 1° and prints the tilt unjudged, reading no record 3; its
+  controls are our stitch a quarter turn about the vertical and the
+  lenses' pictures swapped.
+- **The surface (48f1a6c to 0510bea).** R15: look's too-many-tiles
+  refusal gives a refused camera's own words. R16: a schema 2 "negated"
+  under fitted extrinsics loads as "as_stored" (D68's note), and under
+  stored ones is still refused. R17: `rig-fit --known-row` needs `--note
+  <docs path>` and cites it in the evidence, which made the row the
+  rules' full text as the gate's run printed it (467 characters, from
+  116), until the polish round. R36 and R37: the docs that waited on the
+  fit say what it left.
+- **The reruns (no commits, at 0510bea).** The whole `cargo xtask
+  fit-matrix --dev` held 28 of 28 rows, 9 checks held and 14 controls
+  failed as required. All four Tier 2c gates passed, the offset gate
+  "not decided at 5 σ" on clips 9 and 10. Clip 8 with clip 10 as its
+  second scene, from the placeholder as unit (d)'s first run, wrote the
+  row's conventions again, upright Zero among them, so R1 and R2 moved
+  no convention. The stills redrew byte for byte the same.
+- **The docs (cb3285a to 6f0a1da).** R18 to R23 and R38 to R47, and the
+  doc halves of R2 to R5, R9 and R14: D64's and D65's notes, D48's on
+  `window_offset`, insta360.md, perf.md (in MiB, with dates and
+  commits), the three fit notes, the row's and the tests' docs,
+  `LensOffset::late`'s and the two comments on field 27's offset. σ is
+  "the larger of" everywhere, each run naming the term that sets it; the
+  gates read as settled, Q5 as open and the gain by track. The review's
+  R42 (1.3°) measured another gap, so fit-clip8.md keeps record 2's
+  14.9°. The group's review found a minor finding and four nits, all
+  fixed (1694da3, 6f0a1da).
+
+**The polish round** (01999c2 to 36dcdca):
+- P1 (01999c2): the X5 row's evidence is the verdict's sentence for
+  people (255 characters, from 467), built from the status, the scenes
+  (two reports in the open are one take at two headings), each rule's
+  clause in `QuestionId::ALL`'s order (8.6's table's but for Q5 before
+  Q6) and the questions left open, ending in the note's path, with no
+  count, none of the code's spellings and no "base". The rules' full
+  text, with the counts, is the entry's new `ruling`, which rig-fit
+  prints on its `entry:` line and the notes quote. `FitReport` and
+  `Entry` are version 3 (the entry's keys version, geometry, stitchable,
+  ruling and fired; the report's 16 as before), and a version 2 report
+  is refused. Unit (d)'s run from the placeholder and the gate's run
+  from the row print the same sentence, which settles the fix round's
+  question of whose counts the row should carry, and the row holds it as
+  printed. cli-json.md's probe `lenses.evidence` description and
+  examples follow.
+- Its review's fix (36dcdca): on the takes a redirect that is its row's
+  last word says what the row took, "V3 or V6 is V6, the one the file
+  marks in use" and "the translation is read as stored, its two readings
+  not told apart", so a settled entry's evidence names no question open
+  (`a_settled_entry_leaves_no_question_open`, and the verdict property's
+  check). It failed first at rules.rs:2158, where a settled take 14 with
+  V3 lower by 0.29 px said "V3 or V6 is open. Settled.". A lone open Q6
+  reads "the lens angles are open". The row's words and every rule's
+  text are unchanged.
+- P2 (363042f): `FitOptions::new`'s floors doc and `Known::stitchable`'s
+  doc say what M3.6 did. P3 (511a3e9): synth's noise test has a control
+  that can fail, the share check on the same noise drawn again (R26's
+  leftover), which with the check broken fails on its control where the
+  old test passed. P4, the probes' regression test (0 frames, 1 frame,
+  and 5 frames with every bin spoiled: a report and an entry each, no
+  panic), took 0.227 s in render's fit binary and 1.05 s alone, over its
+  0.1 s, and was left out.
+
+**Open, and known limits:**
+- The X5 row is provisional: its tilts (the fine class), Q4's A against
+  C, its V6 reading (Q5 open; the reading judged under kept until take
+  14, as settled), its binding (Q2b kept Reversed where the seam can't
+  tell), its tz (AsStored before Q4) and its upright (open at Zero) wait
+  for takes 14 and 15 (M3.12). On these stand-in clips every judged
+  question passes condition 1 and fails condition 2, and nothing but the
+  gross rule is decisive.
+- `superseded()` compares only a provisional entry's evidence, which no
+  longer moves with a count but doesn't move with a convention that
+  changes while every rule fires as before; whether it should compare
+  the conventions and the status is open (M3.12). Projects made under
+  the placeholder, or under the 467-character evidence of m3/fit builds
+  from R17 to P1, are told "a different guess" (Known issues).
+- The thumbnail gate doesn't hold the upright: a wrong quarter turn
+  about the front lens's horizontal axis reads as a tilt, which is only
+  printed (Plus90 gives +11.65° of twist, only through the camera's 14°
+  tip), and swapping the binding moves only the lens models (−0.78°).
+  Whether it should bound the tilt, near the accelerometer's 14.1° tip,
+  is open.
+- P-TRK's pixel half is open and no offset is written anywhere; one
+  found later waits for a design note on a per-lens origin shift, never
+  `LockSpec.offset`.
+- F026 on footage: no text is on clip 8's wall, so only the matrix's
+  `f026-mirrored` row holds handedness; Pat can settle it from memory
+  (Known issues).
+- Clip 9 is recorded as refused.
+- A camera the table refuses: `project create` still makes its file a
+  dual-fisheye source with no warning, since `camera_source` reads no
+  refusal (M3.10 and M3.11).
+- `QuestionId::ALL` puts Q5 before Q6 where 8.6's table puts Q6 first;
+  reordering it would change every report's question order and the row's
+  open list, and the gate and the run from the placeholder would be
+  needed again. The sentence's 255 characters are over the aim of about
+  200, which only dropping the open list would meet. Q2a's redirect
+  ("Pat redoes take 15") is a last word that doesn't hold a settled
+  entry back, since the screen side lives in the table's row, not the
+  `Geometry`.
+- From the units and the fix round: synth and offset.rs mean opposite
+  things by "late", and `LensOffset::late`, in which an on-time lens 1
+  reads a frame early, is a third; R9's code half in cli's `fit.rs`
+  (slope_late's pairing, the field's name) isn't done; R6's strong form
+  (`FitTest::no_margin`) wasn't built; R7's test module lives in
+  judge.rs; past-the-search's fault shows on one noise draw; F021's
+  older tz control restates its row's own check; the circle gate's
+  control needs a lens the decode can't tell (clip 10's track 1); R10's
+  fix can't be shown failing first; `--note` checks its path's shape
+  only; rig_fit_e2e's scene has no horizon, so the e2e doesn't check the
+  upright end to end; and R18's better fix, the planted file's signature
+  under its own geometry, isn't built, so D65's planted figures are
+  taken under the row and are no noise floor. Where P4's test should go
+  is open.
+- 7872fb9's message dates D48's M3.9 note 2026-11-29; the note is from
+  2026-11-13.
+- The whole `cargo xtask fit-matrix --dev` wasn't run after the polish
+  round's two changes to `fit::verdict` (rule 6), only `--only push`
+  (below); it is the orchestrator's, with the check and compat.
+- 19.6: the slice's Tier 1 is over its row, and Pat's card of 2026-11-29
+  is open (Known issues). No fixture was shrunk and no check cut.
+- The orchestrator's five settlements stand for Pat to overrule
+  (amendment 11). The eight refuted findings change nothing.
+
+**Measured**, on the cloud box (4 cores, the dev profile, FFmpeg 6.1.1,
+lavapipe on LLVM 20.1.2 and Mesa 25.2.8), at 0510bea unless named:
+- rig-fit on ten frames of 2 × 3840²: clip 8 from the placeholder 126.4
+  s wall, 177.9 s user and a peak of 2049 MiB, the fit 85.3 s (62
+  unwraps in 74.1 s, 1196 predicts in 7.5 s); clip 10 181.4 s, 246.8 s
+  user and 2037 MiB, the fit 104.2 s (80 unwraps in 93.4 s, 940 predicts
+  in 6.9 s); from the row 130.5 s (2050 MiB) and 176.5 s (2055 MiB). In
+  the polish round at 01999c2, from the placeholder: clip 10 169.7 s,
+  233.0 s user and 2017 MiB, the fit 97.1 s, its report the fix round's
+  number for number but its version and the entry's words; clip 8 117.4
+  s, 168.0 s user and 2063 MiB, the fit 79.4 s (62 unwraps in 68.7 s,
+  1196 predicts in 7.0 s). On 2026-11-28: 134 s and 197 s, at 1953 and
+  1948 MiB. `--turns` (2026-11-28): 472 s for 323 frames of clip 10 and
+  303 s for 127 of clip 9, at 984 to 992 MiB.
+- The Tier 2c gates: `rig_fit_clip8_10_provisional` 724.2 s, 1204.0 s
+  user and 2540 MiB (the scans 141.9 s and 276.1 s, the runs 145.9 s,
+  16.3 s and 128.1 s), and 705.3 s by its clock at 01999c2 (711.7 s
+  wall, 1143.8 s user, 2685 MiB; the scans 139.0 s and 262.5 s, the runs
+  141.3 s, 15.8 s and 130.6 s), from 728.7 s and 2431 MiB on 2026-11-28;
+  it wasn't run after 36dcdca, which leaves the stand-in paths that make
+  the row's words as they were, and tier2_fit.rs changed there only in a
+  doc comment and two messages. `samples_lens_offset_is_zero` 852.0 s
+  and 1511 MiB (clip 9 497.1 s, clip 10 353.6 s, the control 1.3 s),
+  from 941.5 s and 1463 MiB; `samples_thumbnail_orientation` 10.2 s and
+  1706 MiB; `samples_image_circle_centre` 7.8 s and 1029 MiB.
+- `cargo xtask fit-matrix --dev`: the whole matrix 1124 s (1112.4 s by
+  the test, 2291 s user, 2298 MiB), stages F and J 805.7 s and stage G
+  23.2 s, 10 plans built and 43 reused; three runs before the fix round
+  took 1246 s, 1150 s and 1175 s (2061 to 2203 MiB). `--only push`: 130
+  s and 819 MiB at 0510bea (132 to 150 s before), 142 s and 878 MiB at
+  01999c2, and 145 s after 36dcdca (281.1 s user), 6 of 6 rows holding
+  each time. rolling-shutter alone, with its regression, 28 s
+  (2026-11-28).
+- Tier 1, each binary alone: render's `fit` 44 tests in 11.81 s and
+  12.24 s after 36dcdca, against the 3 s it prints (42 in 12.15 s after
+  the fix round, 43 in 12.14 s at 01999c2, 35 in 11.1 to 11.8 s before);
+  `fit_recovery` 81.1 s against 15 s (81.0 to 91.5 s over the slice;
+  148.3 s user, 351 MiB); cli's `rig_fit` 2.98 to 3.20 s after the fix
+  round, and 2.82 s, 3.05 s and 2.84 s in the polish round (3.22 s on
+  its review's rerun), against 3 s; `rig_fit_e2e` 27.5 to 28.5 s after
+  the fix round and 25.69 s and 26.54 s in the polish round, under its
+  own 45 s (31 to 35 s before); tier2_fit's two Tier 1 tests 0.000 s and
+  0.001 s, against 0.5 s each; `frame_insv` 1.97 to 2.17 s at 8737519,
+  and 1.83 s in the polish round (1.87 s on its review's rerun), against
+  1.9 s. The new binaries come to about 124 s, against M3's whole 137.5
+  s in the plan. `a_settled_entry_leaves_no_question_open` takes 0.000 s
+  warm.
+- Property tests at 100,000 cases: `cargo xtask props` over all 20
+  targets (Cargo.lock counts as every crate) took 1974.9 s in unit (d),
+  `view_props` 842 s and `project_props` 474 s of it;
+  `verdict_always_returns_an_entry` 1.636 s in the fix round and 1.85 s
+  after 36dcdca (2.01 s real, 1.96 s user).
+- The stills at 2048 × 1024 took 5.2 to 6.0 s at 0510bea, byte for byte
+  as before.
+- `cargo xtask check` passed at 8737519 (real 15m43s). At 2657325 it was
+  cut short at playback's lock (Known issues). Neither the fix round nor
+  the polish round ran it, as their briefs said; the orchestrator runs
+  it and compat after this note.
+- No agent tool's description or schema changed (`docs/agents/schemas/`
+  and `tools.rs` are as at a538778), so `tools/list` stays 12,235 of its
+  12,288 bytes. rig-fit is a binary of its own behind cli's `fit`
+  feature, not a tool.
+- FFmpeg: every run above was against the box's 6.1.1; 8.1.3 and 9.0.2
+  are compat's.
+
 ## Agent integration (track A): how it got here
 
 Moved byte for byte from the Status table's track A row (F072).
