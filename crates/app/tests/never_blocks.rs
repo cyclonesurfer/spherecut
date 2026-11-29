@@ -5,7 +5,8 @@
 //! lavapipe's rendering that a hang or a wait on the decoder would pass;
 //! the viewer says it is decoding meanwhile; released, the first frame
 //! shows within 30 steps. A camera's file opens, its trailer read and its
-//! project made, under the same bound, until its pair shows stitched.
+//! project made, under the same bound, until its pair shows stitched; and
+//! with the Stitch pane open, gated and then locked, its edits too.
 //!
 //! In its own test binary, so that the other kittests' rendering doesn't
 //! share its steps' time.
@@ -18,11 +19,12 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use egui::Role;
+use egui::{Key, Modifiers, Role};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use spherecut_app::SpherecutApp;
-use spherecut_app::source::{STITCH_IT, TREAT_AS_EQUIRECT};
+use spherecut_app::source::{STITCH_IT, SWAP_LENSES, TREAT_AS_EQUIRECT};
+use spherecut_app::stitch::{PANE, StitchField};
 use spherecut_core::blocking::{OnBlock, mark_ui_thread_with, unmark_ui_thread};
 use spherecut_media::Source;
 use spherecut_media::backend::FfmpegBackend;
@@ -201,8 +203,162 @@ fn until_stitched_within(h: &mut Harness<'_, SpherecutApp>) -> (usize, Duration)
     (steps, slowest)
 }
 
+/// Each step timed against [`STEP`], the slowest kept.
+struct Clock {
+    slowest: Duration,
+    steps: usize,
+}
+
+impl Clock {
+    fn step(&mut self, h: &mut Harness<'_, SpherecutApp>, what: &str) {
+        self.steps += 1;
+        let start = Instant::now();
+        h.step();
+        let took = start.elapsed();
+        self.slowest = self.slowest.max(took);
+        assert!(took < STEP, "{what}: step {} took {took:?}", self.steps);
+        common::pace(FRAME);
+    }
+}
+
+/// The app never waits with the Stitch pane open and a pair locked (M3
+/// plan 13.5): `insv_small()` in the parts' open over a backend that holds
+/// every open and decode until released, the thread marked and the guard
+/// shown live before the harness is made, and the Stitch tab brought
+/// forward by its button. With the gate closed each step is within
+/// [`STEP`], nothing shows, and the pane holds no number, one line (the
+/// test prints it). Released, each step is timed until the pair shows
+/// stitched; then a number of the pane held under way by its focus and
+/// changed over several steps, and let go with Enter, one step; then
+/// Swap lenses and Ctrl+Z: every step within the bound, none panicking
+/// through `may_block`. Control, the plan's ("read_trailer called on the
+/// marked thread panics"): `camera_source` on the marked thread, given
+/// the file's report, which reaches the trailer's read through
+/// `may_block`, panics rather than return.
 #[test]
-#[ignore = "M3.10 unit (d)"]
 fn the_app_never_waits_with_the_stitch_pane_open_and_a_pair_locked() {
-    todo!()
+    let small = common::insv_small();
+    let report = spherecut_media::probe::probe(small).unwrap();
+    let gpu = common::gpu();
+    let rs = common::render_state(&gpu);
+    let backend = GatedBackend::new(FfmpegBackend::new());
+    let gate = backend.gate.clone();
+    let mut parts = common::parts(&gpu, Arc::new(backend));
+    parts.open = vec![small.to_path_buf()];
+
+    mark_ui_thread_with(OnBlock::Panic);
+    assert!(std::panic::catch_unwind(|| spherecut_core::may_block("a test's wait")).is_err());
+    let returned = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        spherecut_media::project::camera_source(Source::path(small), &report)
+    }))
+    .is_ok();
+    must_fail("camera_source on the UI thread: it returned", returned);
+    let mut h = common::harness(SpherecutApp::new(parts), &rs, [960.0, 600.0], 1.0);
+    let mut clock = Clock {
+        slowest: Duration::ZERO,
+        steps: 0,
+    };
+    h.get_by_role_and_label(Role::Button, "Stitch").click();
+    clock.step(&mut h, "the Stitch tab");
+    clock.step(&mut h, "the Stitch tab");
+
+    // The gate closed.
+    for _ in 0..30 {
+        clock.step(&mut h, "gated");
+        assert!(h.state().state.shown.is_none(), "a frame showed gated");
+    }
+    let pane = h.get_by_label(PANE);
+    let lines: Vec<String> = pane
+        .query_all_by_role(Role::Label)
+        .filter_map(|n| n.accesskit_node().value())
+        .collect();
+    for role in [Role::SpinButton, Role::Slider, Role::ComboBox] {
+        assert_eq!(pane.query_all_by_role(role).count(), 0, "{role:?} gated");
+    }
+    eprintln!(
+        "gated: the slowest of {} steps took {:?}; the pane shows {lines:?}",
+        clock.steps, clock.slowest
+    );
+    assert_eq!(lines.len(), 1, "{lines:?}");
+
+    // Released: until stitched.
+    gate.release();
+    let began = Instant::now();
+    while !h.state().state.stitched() {
+        clock.step(&mut h, "released");
+        assert!(
+            began.elapsed() < Duration::from_secs(20),
+            "not stitched within 20 s"
+        );
+    }
+    eprintln!(
+        "released: stitched at step {}, the slowest step so far {:?}",
+        clock.steps, clock.slowest
+    );
+
+    // A number held under way over several steps, then let go.
+    let yaw = StitchField::Yaw(0);
+    let before = h
+        .state()
+        .state
+        .reframe
+        .doc
+        .as_ref()
+        .unwrap()
+        .history
+        .cursor();
+    h.get_by_role_and_label(Role::SpinButton, yaw.label())
+        .focus();
+    while !h
+        .get_by_role_and_label(Role::SpinButton, yaw.label())
+        .is_focused()
+    {
+        clock.step(&mut h, "the yaw focused");
+    }
+    for v in [0.5, 1.0, 1.5, 2.0, 2.5] {
+        h.get_by_role_and_label(Role::SpinButton, yaw.label())
+            .set_value_accesskit(v);
+        for _ in 0..3 {
+            clock.step(&mut h, "the yaw held");
+        }
+        assert!(h.state().state.reframe.stitch.editing.is_some());
+    }
+    h.key_press(Key::Enter);
+    let done = |h: &Harness<'_, SpherecutApp>| {
+        h.state()
+            .state
+            .reframe
+            .doc
+            .as_ref()
+            .unwrap()
+            .history
+            .cursor()
+    };
+    while done(&h) != before + 1 {
+        clock.step(&mut h, "the yaw let go");
+        assert!(began.elapsed() < Duration::from_secs(40), "no step");
+    }
+
+    // Swap lenses, and its undo.
+    h.get_by_role_and_label(Role::Button, SWAP_LENSES).click();
+    while done(&h) != before + 2 {
+        clock.step(&mut h, "Swap lenses");
+        assert!(began.elapsed() < Duration::from_secs(40), "no swap");
+    }
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    while done(&h) != before + 1 {
+        clock.step(&mut h, "its undo");
+        assert!(began.elapsed() < Duration::from_secs(40), "no undo");
+    }
+    for _ in 0..5 {
+        clock.step(&mut h, "after");
+    }
+    eprintln!(
+        "the pane's edits: the slowest of {} steps took {:?}",
+        clock.steps, clock.slowest
+    );
+
+    // eframe drops the app on the UI thread, still marked.
+    drop(h);
+    unmark_ui_thread();
 }
