@@ -180,21 +180,24 @@ fn fitted(kind: Kind, members: Vec<Geometry>) -> FitReport {
     for member in report.classes.iter_mut().flat_map(|c| &mut c.members) {
         member.upright = QuarterTurn::Plus90;
     }
-    let row = |reading: Reading, px: f64| ReadingRow {
+    // Each V6 reading's field 12 px from the best's, as Pat's numbers
+    // move a seam pixel 12 to 32 px along the seam (8.2).
+    let row = |reading: Reading, px: f64, apart_px: f64| ReadingRow {
         reading,
         residual_px: px,
         along_px: px,
         set_residuals_px: vec![px; 5],
+        apart_px,
     };
-    let mut readings = vec![row(Reading::V6(reading()), 0.1)];
-    readings.push(row(Reading::V3, 0.9));
+    let mut readings = vec![row(Reading::V6(reading()), 0.1, 0.0)];
+    readings.push(row(Reading::V3, 0.9, f64::NAN));
     for v6 in V6Reading::all().filter(|v6| *v6 != reading()) {
         let px = if v6 == V6Reading::RADIAL_ONLY {
             0.8
         } else {
             0.7
         };
-        readings.push(row(Reading::V6(v6), px));
+        readings.push(row(Reading::V6(v6), px, 12.0));
     }
     report.judge = Some(Judge {
         readings,
@@ -624,6 +627,7 @@ impl Rng {
                 residual_px: rng.float(),
                 along_px: rng.float(),
                 set_residuals_px: rng.list(5, Rng::float),
+                apart_px: rng.float(),
             }),
             class: rng.option(|rng| rng.below(4)),
             extrinsics: rng.extrinsics(),
@@ -1166,8 +1170,10 @@ fn each_rule_settles_or_redirects_as_8_6_says() {
     );
 
     // Q5: a best reading over the residual floor fits nothing listed;
-    // readings none of which is told from the best aren't measurable;
-    // a runner-up inside the margin with others told is open.
+    // readings whose predicted fields lie within σ's floor of the
+    // best's aren't measurable; readings whose fields differ, with the
+    // residuals inside the margin, are open whether or not any is told
+    // from the best.
     let mut misfit = take_14();
     (
         q(&mut misfit, Id::Q5).best_px,
@@ -1186,24 +1192,52 @@ fn each_rule_settles_or_redirects_as_8_6_says() {
         "{text}"
     );
     assert_eq!(entry.geometry.v6, reading());
+    // 21 readings within 0.29 px, 5.8σ at σ's floor, whose fields lie
+    // 12 px apart: the residuals don't tell them, and the seam could.
     let mut flat = take_14();
     for row in &mut flat.judge.as_mut().unwrap().readings {
         row.residual_px = row.residual_px.min(0.39);
     }
     q(&mut flat, Id::Q5).runner_up_px = 0.39;
     let entry = crossed(
-        "21 readings within 0.29 px",
+        "21 readings within 0.29 px, their fields 12 px apart",
         &flat,
         &rules(),
         Id::Q5,
-        Redirect,
+        Open,
     );
+    let text = &fired(&entry, Id::Q5).unwrap().text;
+    assert!(text.starts_with("best of 21, not decisive"), "{text}");
+    assert_eq!(entry.geometry.v6, reading());
+    assert_eq!(entry.geometry.status, Status::Provisional);
+    // Control: the same residuals with every reading's field within
+    // σ's floor of the best's, where d5 to d12 aren't measurable.
+    let alike = |apart_px: f64| {
+        let mut alike = flat.clone();
+        for row in &mut alike.judge.as_mut().unwrap().readings {
+            if matches!(row.reading, Reading::V6(_)) && row.apart_px > 0.0 {
+                row.apart_px = apart_px;
+            }
+        }
+        alike
+    };
+    let entry = of_take(&alike(0.049), &rules());
+    must_fail(
+        "Q5 open with the readings' fields 0.049 px apart",
+        says(&entry, Id::Q5, Open),
+    );
+    assert_eq!(says(&entry, Id::Q5, Redirect), Ok(()));
     let text = &fired(&entry, Id::Q5).unwrap().text;
     assert!(
         text.starts_with("d5 to d12 not measurable at the seam on this unit"),
         "{text}"
     );
     assert_eq!(entry.geometry.v6, V6Reading::RADIAL_ONLY);
+    // Past the floor, or unknown, the fields may tell the readings.
+    for apart_px in [0.051, f64::NAN] {
+        let entry = of_take(&alike(apart_px), &rules());
+        assert_eq!(says(&entry, Id::Q5, Open), Ok(()), "{apart_px}");
+    }
     let mut two_lead = take_14();
     q(&mut two_lead, Id::Q5).runner_up_px = 0.39;
     let entry = crossed(

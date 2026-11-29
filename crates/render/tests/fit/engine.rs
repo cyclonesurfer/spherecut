@@ -34,8 +34,8 @@ use spherecut_sphere::rig::{
 };
 use spherecut_synth::Pattern;
 use spherecut_synth::lens::{
-    CalibTruth, Generation as TruthGeneration, Planted, TruthBinding, compose, x5_like_planted,
-    x5_like_v6,
+    CalibTruth, Generation as TruthGeneration, Planted, StoredDist, TruthBinding, compose,
+    x5_like_planted, x5_like_v6,
 };
 use spherecut_synth::rung::{FRONT_TRACK, LensFrame, SIDES, far, pair_through};
 use spherecut_testkit::control::{Comparison, at_least, at_most, must_fail};
@@ -1825,6 +1825,105 @@ fn the_classes_are_judged_under_the_reading_stage_j_tells() {
         taken[1],
         taken[2],
         cost(&report, &clip)
+    );
+}
+
+/// Q5 tells the V6 readings apart by their predicted fields at stage
+/// J's rotation, scale and q, and not by the residuals a clip leaves
+/// them: on the camera's V6 numbers, in the open and far off, the
+/// field of the reading Q5 ranks first lies 0 px from its own and each
+/// other reading's lies past σ's floor of it, and the verdict doesn't
+/// call d5 to d12 not measurable.
+///
+/// Control: the same camera with d5 to d12 at 0, where the 21 readings
+/// are one lens: every field lies within the floor of the best's, and
+/// the verdict calls them not measurable and keeps `RadialOnly`.
+#[test]
+fn q5_tells_the_readings_apart_by_their_fields() {
+    let _time = timed("q5_tells_the_readings_apart_by_their_fields");
+    let base = own();
+    let rules = Rules {
+        provisional: false,
+        evidence: "a planted camera".to_owned(),
+        tripod_height_m: None,
+        clear_to_10m: None,
+        scale_settled: false,
+    };
+    let fitted = |truth: &CalibTruth| {
+        let cal = calibration(truth);
+        let rig = Rig::build(&cal, &base, &far(), FRONT_TRACK, SIDES).unwrap();
+        let input = FitInput {
+            calibration: cal,
+            ..input(base.clone(), vec![base.clone()])
+        };
+        let opts = FitOptions {
+            ground: false,
+            ..options(Kind::Open)
+        };
+        let report = fit::fit_on(&input, &Clip::of(rig, 5), &opts, &Knobs::default()).unwrap();
+        let rows = &report.judge.as_ref().unwrap().readings;
+        let Some(Answer::Reading(best)) = asked(&report, QuestionId::Q5).best else {
+            panic!("Q5 names no reading: {:?}", asked(&report, QuestionId::Q5));
+        };
+        let apart = |of: &dyn Fn(Reading) -> bool| -> Vec<f64> {
+            rows.iter()
+                .filter(|row| of(row.reading))
+                .map(|row| row.apart_px)
+                .collect()
+        };
+        let own = apart(&|reading| reading == Reading::V6(best));
+        let others = apart(&|reading| matches!(reading, Reading::V6(v6) if v6 != best));
+        // A NaN is no distance, and tells nothing.
+        let nearest = if others.iter().any(|apart| apart.is_nan()) {
+            f64::NAN
+        } else {
+            others.iter().copied().fold(f64::INFINITY, f64::min)
+        };
+        let farthest = others.iter().copied().fold(0.0, f64::max);
+        let entry = fit::verdict(&report, Some(&report), &rules);
+        let q5 = entry
+            .fired
+            .iter()
+            .find(|fired| fired.question == QuestionId::Q5)
+            .unwrap()
+            .clone();
+        (
+            others.len() + own.len(),
+            own,
+            nearest,
+            farthest,
+            q5,
+            entry.geometry.v6,
+        )
+    };
+    let not_measurable = |q5: &fit::Fired| q5.text.starts_with("d5 to d12 not measurable");
+
+    let (n, own, nearest, farthest, q5, _) = fitted(&x5_like_v6());
+    assert_eq!(n, 21);
+    assert_eq!(own, [0.0], "the best's own field from itself");
+    let told = at_least(nearest, fit::fine::SIGMA_FLOOR_PX);
+    assert!(told.passes() == Some(true), "{told}");
+    assert!(!not_measurable(&q5), "{q5:?}");
+
+    // Control: d5 to d12 at 0.
+    let mut radial = x5_like_v6();
+    if let StoredDist::V6 { d } = &mut radial.dist {
+        for lens in d.iter_mut() {
+            lens[5..].fill(0.0);
+        }
+    }
+    let (_, _, _, alike, alike_q5, alike_v6) = fitted(&radial);
+    must_fail(
+        "the readings' fields past σ's floor with d5 to d12 at 0",
+        at_least(alike, fit::fine::SIGMA_FLOOR_PX),
+    );
+    assert!(not_measurable(&alike_q5), "{alike_q5:?}");
+    assert_eq!(alike_v6, V6Reading::RADIAL_ONLY);
+    eprintln!(
+        "Q5 by the fields: on the camera's V6 numbers the readings' fields lie {nearest:.2} to \
+         {farthest:.2} px from the best's, which Q5 calls {:?}; with d5 to d12 at 0 within \
+         {alike:.1e} px, {:?}",
+        q5.outcome, alike_q5.outcome
     );
 }
 

@@ -54,7 +54,7 @@ use spherecut_sphere::rig::{
 
 use self::fine::{
     CX, CY, Data, Fit, INV_H, MAX_STEPS, Meter, Model, Point, REUNWRAP_DEG, RX, RY, RZ, SCALE,
-    SIGMA_FLOOR_PX, Scene, Solved, moved,
+    SIGMA_FLOOR_PX, Scene, Solved, fields_apart_px, moved,
 };
 use super::predict::SceneDepth;
 use super::shifts::{Method, Patch, TERMS, bin_shifts_by, patch, signature};
@@ -74,8 +74,9 @@ pub use verdict::{
 /// The version a [`FitReport`] is written with, and the [`Entry`] the
 /// rules make of it, and the only one this build reads: a report is a
 /// note's evidence, and one of another shape is refused rather than
-/// read by this shape's rules.
-pub const VERSION: u32 = 1;
+/// read by this shape's rules. Version 2, M3.6's fix round, adds each
+/// reading's distance from the best's field to stage J's part.
+pub const VERSION: u32 = 2;
 
 /// 8.6's scale for a residual: pixels a degree at 3840² a lens, across
 /// the seam and along it. Every residual a report gives in px is its
@@ -2238,6 +2239,7 @@ impl Run<'_> {
                     residual_px: solved.stats.median_px,
                     along_px: solved.stats.along_px,
                     set_residuals_px: solved.stats.set_px.clone(),
+                    apart_px: f64::NAN,
                 })
                 .collect(),
             class,
@@ -2255,6 +2257,78 @@ impl Run<'_> {
         {
             let to = Under { v6, generation, tz };
             return Ok(Next::Under(to, best));
+        }
+
+        // How far each V6 reading's field lies from that of the reading
+        // Q5 ranks first, at stage J's rotation, scale and q: what tells
+        // the readings apart at the seam, whatever the residuals the
+        // footage leaves them.
+        let q5_best = report
+            .questions
+            .iter()
+            .find(|q| q.id == QuestionId::Q5)
+            .and_then(|q| q.best);
+        if let (Some(Answer::Reading(first)), Some(judge)) = (q5_best, report.judge.as_mut()) {
+            let rigs: Vec<Option<Rig>> = judge
+                .readings
+                .iter()
+                .map(|row| match row.reading {
+                    Reading::V6(v6) => self
+                        .build(&Geometry {
+                            generation: Generation::V6,
+                            v6,
+                            ..rep.clone()
+                        })
+                        .ok(),
+                    Reading::V3 => None,
+                })
+                .collect();
+            let fields: Vec<Option<Vec<BinShift>>> = std::thread::scope(|s| {
+                let handles: Vec<_> = rigs
+                    .iter()
+                    .map(|rig| {
+                        rig.as_ref().map(|rig| {
+                            s.spawn(|| {
+                                let turn = own_turn(&group.rig, rig);
+                                let own = turn * DVec3::new(ended[RX], ended[RY], ended[RZ]);
+                                let mut at = ended;
+                                (at[RX], at[RY], at[RZ]) = (own.x, own.y, own.z);
+                                let depth = if shape.sectors {
+                                    SceneDepth::Sectors(judged.q.to_vec())
+                                } else if shape.ground {
+                                    SceneDepth::Ground {
+                                        h_m: 1.0 / judged.at[INV_H],
+                                        down: down_in(rig),
+                                    }
+                                } else {
+                                    SceneDepth::Far
+                                };
+                                let model = Model {
+                                    truth: rig,
+                                    ..fit.model
+                                };
+                                model.field_at(&at, &depth, meter)
+                            })
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))))
+                    .collect()
+            });
+            let read = fit.read_bins();
+            let best = judge
+                .readings
+                .iter()
+                .position(|row| row.reading == Reading::V6(first));
+            if let Some(Some(best)) = best.map(|best| &fields[best]) {
+                for (row, field) in judge.readings.iter_mut().zip(&fields) {
+                    if let Some(field) = field {
+                        row.apart_px = fields_apart_px(field, best, &read, shape.sectors);
+                    }
+                }
+            }
         }
         let stands = judge::class_stands(report);
         if let Some(q6) = report.questions.iter_mut().find(|q| q.id == QuestionId::Q6) {
@@ -2635,6 +2709,16 @@ pub struct ReadingRow {
     /// The residual on each set.
     #[serde(with = "nan")]
     pub set_residuals_px: Vec<f64>,
+    /// How far this reading's predicted field lies from that of the
+    /// reading Q5 ranks first, both at stage J's rotation, scale and q
+    /// and under the same unwrap: the root mean square of the two
+    /// fields' difference over the bins the fit reads, in px at 3840²,
+    /// its along-seam part alone where Q5 reads that. 0 for the reading
+    /// Q5 ranks first, and NaN for V3 and where Q5 wasn't asked. Q5's
+    /// "not measurable" is for readings whose fields all lie within
+    /// σ's floor of it (8.6).
+    #[serde(with = "nan")]
+    pub apart_px: f64,
 }
 
 /// Stage J's part of a report.
@@ -3088,7 +3172,7 @@ mod tests {
                 "version"
             ]
         );
-        assert_eq!(value["version"], json!(1));
+        assert_eq!(value["version"], json!(2));
         assert_eq!(value["kind"], json!("wall"));
         assert_eq!(value["gross"], json!(null));
         assert_eq!(value["base"]["tz"], json!("as_stored"));
@@ -3111,16 +3195,17 @@ mod tests {
         v["extra"] = json!(1);
         let e = serde_json::from_value::<FitReport>(v).unwrap_err();
         assert!(e.to_string().contains("unknown field `extra`"), "{e}");
-        // Another version is refused, saying both.
+        // Another version is refused, saying both: the one before
+        // among them.
         let mut v = value.clone();
-        v["version"] = json!(2);
+        v["version"] = json!(1);
         let e = must_fail(
-            "a report of version 2 read as this build's",
+            "a report of version 1 read as this build's",
             serde_json::from_value::<FitReport>(v),
         );
         assert!(
-            e.to_string().contains("report of version 2")
-                && e.to_string().contains("reads version 1"),
+            e.to_string().contains("report of version 1")
+                && e.to_string().contains("reads version 2"),
             "{e}"
         );
 
@@ -3436,10 +3521,17 @@ mod tests {
             residual_px: 0.3,
             along_px: 0.2,
             set_residuals_px: vec![0.3; 5],
+            apart_px: 12.0,
         };
         held(
             &row,
-            &["along_px", "reading", "residual_px", "set_residuals_px"],
+            &[
+                "along_px",
+                "apart_px",
+                "reading",
+                "residual_px",
+                "set_residuals_px",
+            ],
         );
         assert_eq!(
             serde_json::to_value(row.reading).unwrap(),
@@ -3499,16 +3591,16 @@ mod tests {
         // An entry carries the version of the report it was made from,
         // and is refused as a report is: with another version, or none.
         let value = serde_json::to_value(&entry).unwrap();
-        assert_eq!(value["version"], json!(1));
+        assert_eq!(value["version"], json!(2));
         let mut v = value.clone();
-        v["version"] = json!(2);
+        v["version"] = json!(1);
         let e = must_fail(
-            "an entry of version 2 read as this build's",
+            "an entry of version 1 read as this build's",
             serde_json::from_value::<Entry>(v),
         );
         assert!(
-            e.to_string().contains("entry of version 2")
-                && e.to_string().contains("reads version 1"),
+            e.to_string().contains("entry of version 1")
+                && e.to_string().contains("reads version 2"),
             "{e}"
         );
         let mut v = value.clone();

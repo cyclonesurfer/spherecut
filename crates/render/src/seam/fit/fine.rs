@@ -192,7 +192,7 @@ pub(super) struct Model<'a> {
 impl Model<'_> {
     /// The field the candidate at `at` shows under the unwrap's rig, its
     /// scene at `depth`: one predict.
-    fn field_at(&self, at: &Point, depth: &SceneDepth, meter: &Meter) -> Vec<BinShift> {
+    pub(super) fn field_at(&self, at: &Point, depth: &SceneDepth, meter: &Meter) -> Vec<BinShift> {
         let truth = moved(self.truth, at, self.slot_per_canvas);
         meter.predict(|| {
             predict(self.under, self.spec, |b, px| {
@@ -515,6 +515,33 @@ impl Stats {
     }
 }
 
+/// How far two fields lie apart on the bins `read` holds: the root mean
+/// square of their difference, in px at 3840², over the bins where both
+/// hold a shift; its along-seam part alone with `along`. NaN where no
+/// bin holds both.
+pub(super) fn fields_apart_px(a: &[BinShift], b: &[BinShift], read: &[bool], along: bool) -> f64 {
+    let squares: Vec<f64> = a
+        .iter()
+        .zip(b)
+        .zip(read)
+        .filter(|((a, b), read)| **read && a.valid && b.valid)
+        .map(|((a, b), _)| {
+            let r = [a.across_deg - b.across_deg, a.along_deg - b.along_deg];
+            if along {
+                (r[1] * PX_PER_DEG[1]).powi(2)
+            } else {
+                px(r).powi(2)
+            }
+        })
+        .filter(|square| square.is_finite())
+        .collect();
+    if squares.is_empty() {
+        f64::NAN
+    } else {
+        (squares.iter().sum::<f64>() / squares.len() as f64).sqrt()
+    }
+}
+
 /// The sample standard deviation of the finite numbers of `values`; NaN
 /// with fewer than two.
 pub(super) fn deviation(values: &[f64]) -> f64 {
@@ -823,15 +850,21 @@ impl<'a> Fit<'a> {
                 .is_none_or(|d| d[0].is_finite() && d[1].is_finite())
     }
 
-    /// How many bins the fit's rows are of: those its strips inform.
-    pub(super) fn bins(&self) -> usize {
+    /// Whether each bin is one the fit's rows are of: one its strips
+    /// inform.
+    pub(super) fn read_bins(&self) -> Vec<bool> {
         let mut held = vec![false; self.data.phi_deg.len()];
         for row in &self.data.rows {
             if let Some(held) = held.get_mut(row.bin) {
                 *held = true;
             }
         }
-        held.iter().filter(|held| **held).count()
+        held
+    }
+
+    /// How many bins the fit's rows are of.
+    pub(super) fn bins(&self) -> usize {
+        self.read_bins().iter().filter(|held| **held).count()
     }
 
     /// The Huber loss of a residual `length` px long, over its square: 1

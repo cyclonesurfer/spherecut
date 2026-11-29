@@ -28,6 +28,7 @@ use spherecut_sphere::rig::{
     TurnAxis,
 };
 
+use super::fine::SIGMA_FLOOR_PX;
 use super::judge::{self, FLOOR_PX, GROSS_NCC};
 use super::{
     Answer, Class, FitReport, Kind, ParamId, Question, QuestionId, Reading, VERSION, simplicity,
@@ -643,8 +644,11 @@ impl Ruling<'_> {
 
     /// Q5, under V6: the reading the rule settles; the best one with
     /// the residual floor's branch where none fits; `RadialOnly` where
-    /// no reading is told from the best; the readings the classes were
-    /// judged under otherwise.
+    /// every reading's predicted field lies within σ's floor of the
+    /// best's, so that d5 to d12 can't be read at the seam (8.6); the
+    /// readings the classes were judged under otherwise. Residuals that
+    /// tell no reading from the best, from fields that differ, are the
+    /// footage's want, and leave Q5 open.
     fn reading(&mut self) {
         if self.geo.generation != Generation::V6 {
             return;
@@ -658,25 +662,28 @@ impl Ruling<'_> {
         // Q5 reads the along-seam part where the tilts are open.
         let along = matches!(self.first.kind, Kind::Wall | Kind::Turn);
         let rows = self.first.judge.as_ref().map_or(&[][..], |j| &j.readings);
-        let rows: Vec<(V6Reading, f64)> = rows
+        let rows: Vec<(V6Reading, f64, f64)> = rows
             .iter()
             .filter_map(|row| match row.reading {
                 Reading::V6(v6) => {
                     let px = if along { row.along_px } else { row.residual_px };
-                    Some((v6, judge::or_last(px)))
+                    Some((v6, judge::or_last(px), row.apart_px))
                 }
                 Reading::V3 => None,
             })
             .collect();
         let n = rows.len();
-        let worst = rows
-            .iter()
-            .map(|row| row.1)
-            .fold(f64::NEG_INFINITY, f64::max);
+        // How far the farthest reading's field lies from the best's; NaN
+        // where any reading's is unknown.
+        let apart = rows.iter().map(|row| row.2).fold(0.0, |far: f64, apart| {
+            if far.is_nan() || apart.is_nan() {
+                f64::NAN
+            } else {
+                far.max(apart)
+            }
+        });
         let radial = rows.iter().find(|row| row.0 == V6Reading::RADIAL_ONLY);
-        // Whether any reading is told from the best: condition 2, with
-        // the worst as the runner-up.
-        let told = n > 1 && judge::conditions(q.best_px, Some(worst), q.sigma_px, 0, 0, 0.0)[1];
+        let alike = n > 1 && apart < SIGMA_FLOOR_PX;
         let at = numbers(q);
         if q.best_px > FLOOR_PX {
             self.geo.v6 = best;
@@ -686,11 +693,12 @@ impl Ruling<'_> {
                 q.best_px
             );
             self.said.redirected(QuestionId::Q5, text);
-        } else if !told {
+        } else if alike {
             self.geo.v6 = V6Reading::RADIAL_ONLY;
             let text = format!(
                 "d5 to d12 not measurable at the seam on this unit, so RadialOnly is kept \
-                 (the worst of {n} readings {worst:.2} px; {at})"
+                 (the {n} readings' predicted fields lie within {apart:.3} px of the best's, \
+                 under σ's floor of {SIGMA_FLOOR_PX} px; {at})"
             );
             self.said.ruled(QuestionId::Q5, text);
         } else {

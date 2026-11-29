@@ -791,10 +791,11 @@ pub fn print(out: &mut dyn Write, report: &FitReport, entry: &Entry) -> std::io:
         for row in &judge.readings {
             writeln!(
                 out,
-                "  {}: {:.3} px, {:.3} px along",
+                "  {}: {:.3} px, {:.3} px along, its field {:.3} px from Q5's best's",
                 json(&row.reading),
                 row.residual_px,
-                row.along_px
+                row.along_px,
+                row.apart_px
             )?;
         }
     }
