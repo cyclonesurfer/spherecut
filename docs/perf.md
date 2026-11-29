@@ -182,8 +182,37 @@ Current benchmarks:
     whichever of the samples and the pairs are there, and a stall fails
     it.
   - `bench_playback_x5_stitched`: M3 plan 19.4's stitched playback
-    benchmark, the X5's pair played through the rig. Not yet built: it
-    is M3.10 unit (c)'s.
+    benchmark. It plays `pair-hevc8-2880-2997-noisy-20s.insv`, the
+    2×2880² perf pair at 29.97 with synth's X5-like trailer after it
+    (hw-test makes it beside the pair), opened as a camera's file: its
+    probe's camera source, the rig built at its tracks' sides, its two
+    tracks opened as a locked pair on `Auto`'s hardware as the app plays
+    it by default. Each new pair is stitched into a view of 1920×1080
+    and again of 3840×2160, the harness's 90° view turned 90° of yaw so
+    that the seam crosses it, and a present that holds one lens, or two
+    clip times, draws nothing new and is counted in a note. At each size
+    it is gated: `perf clip pair-hevc8-2880-2997-noisy-20s.insv,
+    stitched <w>×<h>, <decoder>: dropped after 1 s` is 0 over 60 s in
+    real time, and every full second of
+    `…: pairs drawn per second, unthrottled` is 1.2 × 29.97 = 35.96 or
+    more over up to 30 s, with no stall. That is how "0 dropped at ≥
+    1.2× unthrottled" is read: the unthrottled pass stitches every new
+    pair into the view in its loop, so its seconds count pairs decoded
+    and drawn, and the same pass with no draw is recorded beside it as
+    `perf clip pair-hevc8-2880-2997-noisy-20s.insv, <decoder>: decoded
+    per second, unthrottled`. The rest of each pass's rows are recorded
+    and not judged: decoded and shown per second, skipped, decode-dropped
+    and late presents after 1 s, the share of the presents that owed a
+    pair that put one up, the lenses' decodes, the slots (6 for a locked
+    pair), `pair_wait`, and a note of `MemAvailable` as each pass began.
+    A pair shown apart, the lock refused or undone, or a stall of any
+    pass fails it outright. Clip 1 (`clip1_8k30`, 8K30) and clip 3
+    (`clip3_5k7_60`, 5.7K60) of the samples are each stitched through
+    their own camera source and recorded at both sizes, 20 s each pass,
+    as `<role>, stitched <w>×<h>, <decoder>: …`; a take that isn't there,
+    or one that gives no source or rig, is left out with a note saying
+    why. Where `Auto` decodes the twin in software, its rows are recorded
+    in software and the bench skips.
   - `bench_x5_8k30_zero_copy_vs_copy` (slice 5b, D25): each X5 mode
     on VA-API with the copy, VA-API with zero copy (frames imported as
     DMA-BUFs) and Vulkan Video with the copy, recorded with the
