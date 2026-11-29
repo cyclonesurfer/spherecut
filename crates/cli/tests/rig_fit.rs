@@ -974,6 +974,7 @@ fn report_and_entry(base: &Geometry) -> Written {
         extrinsics: base.extrinsics,
         fitted_under: None,
         tolerance_deg: 0.05,
+        tolerances_deg: [f64::NAN, f64::NAN, 0.05],
     });
     report.questions = vec![engine::Question {
         id: QuestionId::Gross,
@@ -1196,7 +1197,8 @@ fn rig_fit_writes_its_report_and_the_known_row() {
          suspect, the farthest sector, 0, is at 1.410 m⁻¹, above 1 m⁻¹",
         "    [1.410, NaN, 1.880, 1.500]",
         "undetermined directions: [[1.000, 0.000, 0.000], [0.000, 1.000, 0.000]]",
-        "stage J: class Some(0) within 0.0500°",
+        "stage J: class Some(0) within 0.0500° at the loosest, [NaN, NaN, 0.0500]° about the \
+         rig's X, Y and Z",
         "0.200 px along, its field 0.000 px from Q5's best's",
         "\"gross\": none at NaN px",
         "settled on this scene",

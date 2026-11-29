@@ -75,8 +75,9 @@ pub use verdict::{
 /// rules make of it, and the only one this build reads: a report is a
 /// note's evidence, and one of another shape is refused rather than
 /// read by this shape's rules. Version 2, M3.6's fix round, adds to
-/// stage J's part each reading's distance from the best's field and the
-/// geometry fitted extrinsics are read under.
+/// stage J's part each reading's distance from the best's field, the
+/// geometry fitted extrinsics are read under and each direction's
+/// tolerance.
 pub const VERSION: u32 = 2;
 
 /// 8.6's scale for a residual: pixels a degree at 3840² a lens, across
@@ -471,6 +472,10 @@ pub struct Knobs {
     /// followed by the search over the classes and the readings
     /// together. Off, the report is those passes': the search's control.
     pub seek: bool,
+    /// Every direction stage J determines is held to the loosest of
+    /// their tolerances, as one: the control of holding each to its
+    /// own.
+    pub one_tolerance: bool,
 }
 
 impl Default for Knobs {
@@ -483,6 +488,7 @@ impl Default for Knobs {
             lead_jacobian: false,
             switches: 3,
             seek: true,
+            one_tolerance: false,
         }
     }
 }
@@ -1783,16 +1789,30 @@ impl Run<'_> {
         let judged = fit
             .with(&group.rig, scene, &free_j, &from, meter)
             .solve(&from, MAX_STEPS, meter);
+        // Each direction the clip determines is held to its own
+        // tolerance (8.4): 3σ of stage J's fit along it, and never under
+        // the class's floor.
+        let mut tolerances = [f64::NAN; 3];
+        for &axis in &determined {
+            tolerances[axis] = (3.0 * judged.sigma(axis)).max(self.knobs.class_floor_deg);
+        }
         let tolerance = determined
             .iter()
-            .map(|&axis| 3.0 * judged.sigma(axis))
+            .map(|&axis| tolerances[axis])
             .fold(self.knobs.class_floor_deg, f64::max);
+        let held_to = |axis: usize| {
+            if self.knobs.one_tolerance {
+                tolerance
+            } else {
+                tolerances[axis]
+            }
+        };
         let fitted = DVec3::new(judged.at[RX], judged.at[RY], judged.at[RZ]);
         let close = |a: DVec3, b: DVec3| {
             (a - b).length() <= judge::GROSS_APART_DEG
                 && determined
                     .iter()
-                    .all(|&axis| (a[axis] - b[axis]).abs() <= tolerance)
+                    .all(|&axis| (a[axis] - b[axis]).abs() <= held_to(axis))
         };
 
         // The equivalence classes, the least residual first.
@@ -2264,6 +2284,7 @@ impl Run<'_> {
             extrinsics,
             fitted_under,
             tolerance_deg: tolerance,
+            tolerances_deg: tolerances,
         });
         report.gain = Some(gain(frames, &rest.sets, rest.n_sets, full.model.under));
 
@@ -2773,9 +2794,16 @@ pub struct Judge {
     /// `None` where a class is named.
     #[serde(deserialize_with = "Option::deserialize")]
     pub fitted_under: Option<Geometry>,
-    /// How near a prediction had to lie, in degrees: max(0.05°, 3σ).
+    /// The loosest of [`Judge::tolerances_deg`], in degrees; the class's
+    /// floor of 0.05° where the clip determines no direction.
     #[serde(with = "nan")]
     pub tolerance_deg: f64,
+    /// How near a prediction had to lie about the rig's X, Y and Z, in
+    /// degrees, each direction the clip determines on its own: max(0.05°,
+    /// 3σ) of stage J's fit along it. NaN about a direction the clip
+    /// leaves undetermined, which a class isn't held to.
+    #[serde(with = "nan")]
+    pub tolerances_deg: [f64; 3],
 }
 
 /// What the calibration would need, with the convention fixed (8.4's
@@ -3586,6 +3614,7 @@ mod tests {
                 },
                 fitted_under: None,
                 tolerance_deg: 0.05,
+                tolerances_deg: [0.05, f64::NAN, 0.05],
             },
             &[
                 "class",
@@ -3593,6 +3622,7 @@ mod tests {
                 "fitted_under",
                 "readings",
                 "tolerance_deg",
+                "tolerances_deg",
             ],
         );
         held(

@@ -2087,6 +2087,93 @@ fn stage_j_classes_twins_and_falls_back_to_fitted() {
     );
 }
 
+/// Stage J holds each direction the clip determines to its own
+/// tolerance, 3σ of its fit along it and never under 0.05° (8.4): a
+/// take in the open whose tilt about X wanders 0.04° from set to set
+/// has a σ about X of 0.06° and one about Z at its floor, so that two
+/// candidates 0.16° apart in roll are two classes, and a lens 1 rolled
+/// halfway between them lies 0.08° from each, past the roll's
+/// tolerance, and comes out `Extrinsics::Fitted`.
+///
+/// Control: every direction held to the loosest tolerance, as one, as
+/// stage J did before: the two candidates are one class, and the fit
+/// is taken into it.
+#[test]
+fn stage_j_holds_each_direction_to_its_own_tolerance() {
+    let _time = timed("stage_j_holds_each_direction_to_its_own_tolerance");
+    let planted = twins()[0].clone();
+    let neighbour = rolled(&planted, 0.16);
+    let truth = rig_of(&rolled(&planted, 0.08));
+    // What a turn of lens 1 about the rig's X moves each bin by, a
+    // degree: the field of the truth turned 0.1°, less its own.
+    let shown = |camera: &Rig| {
+        predict(&truth, &SPEC, |b, px| {
+            shows_at(camera, truth.lenses[b].track, px, &|_| 0.0)
+        })
+    };
+    let still = shown(&truth);
+    let turned = shown(&lens_1_turned(&truth, DVec3::X, 0.1));
+    let column: Vec<[f64; 2]> = turned
+        .iter()
+        .zip(&still)
+        .map(|(t, s)| {
+            [
+                (t.across_deg - s.across_deg) / 0.1,
+                (t.along_deg - s.along_deg) / 0.1,
+            ]
+        })
+        .collect();
+    // Frame k is set k of 5, turned 0.04° (k − 2) about X.
+    let clip = Clip {
+        spoil: Box::new(move |k, bins| {
+            let tilt = 0.04 * (k as f64 - 2.0);
+            for (m, c) in bins.iter_mut().zip(&column) {
+                if c[0].is_finite() && c[1].is_finite() {
+                    m.bin.across_deg += tilt * c[0];
+                    m.bin.along_deg += tilt * c[1];
+                }
+            }
+        }),
+        ..Clip::of(truth, 5)
+    };
+    let input = input(planted.clone(), vec![planted.clone(), neighbour]);
+    let opts = FitOptions {
+        ground: false,
+        ..options(Kind::Open)
+    };
+    let in_no_class = |report: &FitReport| report.judge.as_ref().unwrap().class.is_none();
+
+    let report = fit::fit_on(&input, &clip, &opts, &quick()).unwrap();
+    let judge = report.judge.as_ref().unwrap();
+    let [about_x, _, about_z] = judge.tolerances_deg;
+    assert!(about_x > 0.16, "{:?}", judge.tolerances_deg);
+    assert_eq!(about_z, 0.05, "{:?}", judge.tolerances_deg);
+    assert_eq!(judge.tolerance_deg, about_x);
+    assert_eq!(report.classes.len(), 2, "{:?}", report.classes);
+    assert!(in_no_class(&report), "{judge:?}");
+    assert_eq!(fit::judge::outcome(&report).unwrap().status, Status::Fitted);
+
+    // Control: one tolerance, the loosest.
+    let one = Knobs {
+        one_tolerance: true,
+        ..quick()
+    };
+    let merged = fit::fit_on(&input, &clip, &opts, &one).unwrap();
+    must_fail(
+        "a lens 0.08° from two candidates in roll in no class, at one tolerance",
+        in_no_class(&merged),
+    );
+    assert_eq!(merged.classes.len(), 1, "{:?}", merged.classes);
+    eprintln!(
+        "each direction its own tolerance: {:.3?}° about X, Y and Z, the roll's neighbours two \
+         classes and the lens between them fitted; at one tolerance of {:.3}° one class, which \
+         takes it; {}",
+        judge.tolerances_deg,
+        merged.judge.as_ref().unwrap().tolerance_deg,
+        cost(&report, &clip)
+    );
+}
+
 /// How far `geo`'s rig holds `down`, a direction in the frame of the
 /// lens of track 0, from its own −Y, in degrees.
 fn nadir_off_deg(geo: &Geometry, down: DVec3) -> f64 {

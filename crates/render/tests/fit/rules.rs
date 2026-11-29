@@ -205,6 +205,7 @@ fn fitted(kind: Kind, members: Vec<Geometry>) -> FitReport {
         extrinsics: found().extrinsics,
         fitted_under: None,
         tolerance_deg: 0.05,
+        tolerances_deg: [0.05; 3],
     });
     report.upright = Some(UprightRow {
         choice: Some(QuarterTurn::Plus90),
@@ -634,6 +635,7 @@ impl Rng {
             extrinsics: rng.extrinsics(),
             fitted_under: rng.option(Rng::geometry),
             tolerance_deg: rng.float(),
+            tolerances_deg: rng.vec3(),
         });
         for id in QuestionId::ALL {
             for _ in 0..[0, 1, 1, 1, 2][self.below(5)] {
@@ -1142,6 +1144,11 @@ fn each_rule_settles_or_redirects_as_8_6_says() {
     );
     assert_eq!(entry.geometry.extrinsics, measured);
     assert_eq!(entry.geometry.status, Status::Fitted);
+    let text = &fired(&entry, Id::Q6).unwrap().text;
+    assert!(
+        text.contains("within 0.050° about X, 0.050° about Y and 0.050° about Z,"),
+        "{text}"
+    );
     let read_under = |entry: &Entry| (entry.geometry.binding, entry.geometry.upright);
     assert_eq!(
         read_under(&entry),

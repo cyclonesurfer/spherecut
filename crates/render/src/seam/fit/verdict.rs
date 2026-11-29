@@ -460,10 +460,21 @@ impl Ruling<'_> {
         let q = self.first.question(QuestionId::Q6);
         let at = q.map_or_else(|| "not asked".to_owned(), numbers);
         let Some(member) = &self.member else {
+            // Each direction the clip determines, at its own tolerance.
+            let within: Vec<String> = ["X", "Y", "Z"]
+                .iter()
+                .zip(judged.tolerances_deg)
+                .filter(|(_, tolerance)| tolerance.is_finite())
+                .map(|(axis, tolerance)| format!("{tolerance:.3}° about {axis}"))
+                .collect();
+            let within = match within.split_last() {
+                Some((last, [])) => last.clone(),
+                Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+                None => format!("{:.3}°", judged.tolerance_deg),
+            };
             let text = format!(
-                "no candidate predicts the fitted rotation within {:.3}°, so the extrinsics \
-                 are the fit's own ({at})",
-                judged.tolerance_deg
+                "no candidate predicts the fitted rotation within {within}, so the extrinsics \
+                 are the fit's own ({at})"
             );
             self.said.redirected(QuestionId::Q6, text);
             return;

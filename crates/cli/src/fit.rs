@@ -783,9 +783,11 @@ pub fn print(out: &mut dyn Write, report: &FitReport, entry: &Entry) -> std::io:
     if let Some(judge) = &report.judge {
         writeln!(
             out,
-            "stage J: class {:?} within {:.4}°; extrinsics {}",
+            "stage J: class {:?} within {:.4}° at the loosest, {:.4?}° about the rig's X, Y and \
+             Z; extrinsics {}",
             judge.class,
             judge.tolerance_deg,
+            judge.tolerances_deg,
             json(&judge.extrinsics)
         )?;
         for row in &judge.readings {
