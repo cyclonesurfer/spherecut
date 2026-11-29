@@ -5,10 +5,17 @@
 //! player's numbers (section 10), with the draws that projected and
 //! those that only encoded.
 //!
-//! A source that isn't equirect, or has more than one video stream (a
-//! camera's lenses, before M3 stitches them), is shown in the raw view
-//! instead: each stream's picture flat, in a column of its own, as large
-//! as its aspect fits, each in a target of its own size.
+//! A camera's locked pair with a rig is stitched (M3 plan 13.2): both
+//! lenses' slots, by track, projected through the rig's uniform, the
+//! viewer's own projection and the overview's 360 thumbnail alike. A
+//! source that isn't equirect, or has more than one video stream and
+//! isn't stitched, is shown in the raw view instead: each stream's
+//! picture flat, in a column of its own, as large as its aspect fits,
+//! each in a target of its own size.
+//!
+//! The textures drawn into are the viewer's target, the overview's, the
+//! raw view's columns' and egui's surface, which `paint` encodes into:
+//! the slots are only sampled (D77).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,15 +23,16 @@ use std::time::Instant;
 
 use egui::epaint::ViewportInPixels;
 use egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor};
-use glam::DVec2;
+use glam::{DQuat, DVec2};
 use spherecut_playback::{Counter, PerfStats, SlotFrame, Stage};
 use spherecut_render::readback::Texels;
 use spherecut_render::rig::RigUniform;
 use spherecut_render::{
     DebugMode, Encoder, Filter, Gpu, GpuFrame, GpuTimers, LinearTarget, Projector, RenderError,
-    ViewParams,
+    SourceRef, ViewParams,
 };
 use spherecut_sphere::pixel;
+use spherecut_sphere::rig::Rig;
 
 /// What a projection drew (M3 plan 13.2): the slots and the frames in
 /// them, by track, through a view, a filter and a debug mode, with the
@@ -65,8 +73,7 @@ impl DrawKey {
 }
 
 /// What the viewer projects (M3 plan 13.2): one stream's frame, or a
-/// camera's two lenses by track, as
-/// [`SourceRef::Rig`](spherecut_render::SourceRef::Rig) takes them, with
+/// camera's two lenses by track, as [`SourceRef::Rig`] takes them, with
 /// the rig packed for the shader for those slots' own sizes.
 #[derive(Debug, Clone)]
 pub enum ViewerSource {
@@ -75,6 +82,25 @@ pub enum ViewerSource {
         lenses: [Arc<GpuFrame>; 2],
         rig: Box<RigUniform>,
     },
+}
+
+impl ViewerSource {
+    /// The source as the projector takes it.
+    fn source_ref(&self) -> SourceRef<'_> {
+        match self {
+            ViewerSource::One(frame) => SourceRef::Equirect(frame),
+            ViewerSource::Pair { lenses, rig } => SourceRef::Rig {
+                lenses: [&lenses[0], &lenses[1]],
+                rig,
+            },
+        }
+    }
+}
+
+/// The view the overview draws a stitched pair through: the rig's frame
+/// as a 360 picture, front at its middle (M3 plan 13.2).
+pub fn overview_view() -> ViewParams {
+    ViewParams::equirect(DQuat::IDENTITY)
 }
 
 /// What a raw view's column drew: the slot and the frame in it, with a
@@ -120,6 +146,13 @@ struct RawTarget {
     last: Option<RawKey>,
 }
 
+/// The overview's target and what it holds: an equirect frame drawn flat,
+/// or a pair stitched, by the key the app gave it.
+struct OverviewTarget {
+    target: LinearTarget,
+    last: Option<DrawKey>,
+}
+
 /// Where column `column` of `columns` puts a `picture` in a viewer of
 /// `size` pixels: the columns split the width, and the picture is as
 /// large as its aspect fits in its column, centred. The origin, and the
@@ -148,6 +181,35 @@ pub fn raw_place(
     )
 }
 
+/// The steps round a lens's axis that [`lens_circles`] takes: half a
+/// degree each, so that on a slot of 3840² a chord strays under a
+/// fortieth of a pixel from its circle, and on the raw view's smaller
+/// pictures the line drawn through them stays close to its points.
+const CIRCLE_STEPS: usize = 720;
+
+/// Calibration block `block`'s two circles in the raw view (M3 plan
+/// 13.2), in the pixels of its slot: the directions 90° and θ_max off
+/// the +z axis of the lens's own frame, round that axis half a degree a
+/// step, through the lens's own model. They are the lens's own angles, which
+/// θ_max is, and not where the rig's parallax-corrected ray
+/// (`Rig::texel`) puts a rig direction 90° off its axis, which at the
+/// default q lies about 0.46° further out. A direction the model has no
+/// image for is left out. The column that shows block `block` is its
+/// track's, `rig.lenses[block].track`.
+pub fn lens_circles(rig: &Rig, block: usize) -> [Vec<DVec2>; 2] {
+    let lens = &rig.lenses[block];
+    [std::f64::consts::FRAC_PI_2, lens.theta_max].map(|theta| {
+        let (s, c) = theta.sin_cos();
+        (0..CIRCLE_STEPS)
+            .filter_map(|i| {
+                let phi = std::f64::consts::TAU * i as f64 / CIRCLE_STEPS as f64;
+                let (sp, cp) = phi.sin_cos();
+                lens.model.project(glam::DVec3::new(s * cp, s * sp, c))
+            })
+            .collect()
+    })
+}
+
 /// What the callbacks share, kept in egui-wgpu's `callback_resources`:
 /// inserted once, on the UI thread, before the first frame.
 pub struct ViewerResources {
@@ -163,7 +225,7 @@ pub struct ViewerResources {
     raw: Vec<Option<RawTarget>>,
     /// The sphere overview's thumbnail (M2 plan section 10.5), and
     /// whether a pass with its last draw was painted.
-    overview: Option<RawTarget>,
+    overview: Option<OverviewTarget>,
     overview_painted: AtomicBool,
     /// `paint` ran since `last` was recorded, so the projection was
     /// submitted with it. Set by `paint`, which has the resources only
@@ -190,12 +252,17 @@ impl std::fmt::Debug for ViewerResources {
 
 impl ViewerResources {
     /// Pipelines for egui's `target_format`, built now so the first frame
-    /// doesn't wait for them.
+    /// doesn't wait for them: for each filter, the equirect projection's,
+    /// the flat pass's, and a lens pair's in the seam views' three modes
+    /// (M3 plan 13.3: off, weights and difference).
     pub fn new(gpu: &Gpu, target_format: wgpu::TextureFormat) -> ViewerResources {
         let projector = Projector::new(gpu);
         for filter in [Filter::Anisotropic, Filter::Isotropic] {
             projector.prepare(filter, DebugMode::Off);
             projector.prepare_flat(filter);
+            for debug in [DebugMode::Off, DebugMode::Weights, DebugMode::SeamDiff] {
+                projector.prepare_rig(filter, debug);
+            }
         }
         ViewerResources {
             gpu: gpu.clone(),
@@ -217,13 +284,21 @@ impl ViewerResources {
     /// overview), read back with the resources' own device, for tests:
     /// `None` before one was drawn.
     /// The read waits for the GPU, so the viewer's draw never makes it.
+    /// It reads the extent drawn, the target's top left, which may be
+    /// smaller than its texture.
     #[doc(hidden)]
     pub fn read_overview(&self) -> Option<Result<Texels, RenderError>> {
-        todo!("M3.10 unit (b)")
+        let t = self.overview.as_ref().filter(|t| t.last.is_some())?;
+        Some(spherecut_render::readback::read_region(
+            &self.gpu,
+            t.target.texture(),
+            0,
+            t.target.extent(),
+        ))
     }
 
     /// What the overview's thumbnail holds and its size, once painted.
-    pub fn overview_last(&self) -> Option<(RawKey, (u32, u32))> {
+    pub fn overview_last(&self) -> Option<(DrawKey, (u32, u32))> {
         let t = self.overview.as_ref()?;
         let key = t.last.clone()?;
         self.overview_painted
@@ -415,18 +490,22 @@ impl CallbackTrait for ViewerCallback {
         };
         // Both filters' pipelines were built with the resources. The
         // device's health is the upload thread's to check (D36).
-        match source {
-            ViewerSource::One(frame) => r.projector.record_unchecked(
-                enc,
-                frame,
-                &key.view,
-                target,
-                key.filter,
-                DebugMode::Off,
-                r.timers.as_mut(),
-            ),
-            ViewerSource::Pair { .. } => todo!("M3.10 unit (b)"),
-        }
+        // A pair is drawn in the key's seam view, one stream in no debug
+        // mode: what the projector's check refuses draws nothing, and the
+        // app packs each pair's rig for the very slots it hands over.
+        let debug = match source {
+            ViewerSource::One(_) => DebugMode::Off,
+            ViewerSource::Pair { .. } => key.debug,
+        };
+        r.projector.record_unchecked(
+            enc,
+            source.source_ref(),
+            &key.view,
+            target,
+            key.filter,
+            debug,
+            r.timers.as_mut(),
+        );
         r.last = Some(key.clone());
         r.painted.store(false, Ordering::Relaxed);
         r.projected += 1;
@@ -562,12 +641,17 @@ impl ViewerCallback {
 }
 
 /// The sphere overview's thumbnail: the frame on screen drawn flat by the
-/// viewer's own projector (an equirect source is its own thumbnail), no
-/// second decode. It draws only when the frame or its size changes.
+/// viewer's own projector (an equirect source is its own thumbnail), or a
+/// stitched pair's two lenses projected as a 360 picture through
+/// [`overview_view`] in no debug mode, whatever the seam view (M3 plan
+/// 13.2), with the rig's uniform the viewer's draw takes; no second
+/// decode. It draws only when its key or its size changes: a pair's key
+/// holds both slots and frames, the filter and the rig's revision, so a
+/// tune or a gain change redraws it.
 pub struct OverviewCallback {
     pub rect: egui::Rect,
     /// Held as [`ViewerCallback::shown`]'s is.
-    pub shown: Option<(Arc<GpuFrame>, RawKey)>,
+    pub shown: Option<(ViewerSource, DrawKey)>,
 }
 
 impl std::fmt::Debug for OverviewCallback {
@@ -591,13 +675,17 @@ impl CallbackTrait for OverviewCallback {
         let Some(r) = res.get_mut::<ViewerResources>() else {
             return Vec::new();
         };
-        let Some((frame, key)) = &self.shown else {
+        let Some((source, key)) = &self.shown else {
             if let Some(t) = &mut r.overview {
                 t.last = None;
             }
             return Vec::new();
         };
-        let vp = ViewportInPixels::from_points(&self.rect, sd.pixels_per_point, sd.size_in_pixels);
+        // The thumbnail's own size, past the window's edge too: a
+        // stitched pair's is never under 160 px, and a pane narrower than
+        // that clips it.
+        let unclamped = [u32::MAX >> 1; 2];
+        let vp = ViewportInPixels::from_points(&self.rect, sd.pixels_per_point, unclamped);
         let size = physical(&vp);
         let t = match &mut r.overview {
             Some(t) if t.target.extent() == size => t,
@@ -611,11 +699,7 @@ impl CallbackTrait for OverviewCallback {
                 t
             }
             None => match LinearTarget::new_unchecked(&r.gpu, size) {
-                Ok(target) => r.overview.insert(RawTarget {
-                    target,
-                    origin: [0, 0],
-                    last: None,
-                }),
+                Ok(target) => r.overview.insert(OverviewTarget { target, last: None }),
                 Err(e) => {
                     tracing::warn!(error = %e, ?size, "the overview's target can't be made");
                     return Vec::new();
@@ -625,8 +709,21 @@ impl CallbackTrait for OverviewCallback {
         if t.last.as_ref() == Some(key) && r.overview_painted.load(Ordering::Relaxed) {
             return Vec::new();
         }
-        r.projector
-            .record_flat_unchecked(enc, frame, &t.target, key.filter, None);
+        match source {
+            ViewerSource::One(frame) => {
+                r.projector
+                    .record_flat_unchecked(enc, frame, &t.target, key.filter, None);
+            }
+            ViewerSource::Pair { .. } => r.projector.record_unchecked(
+                enc,
+                source.source_ref(),
+                &overview_view(),
+                &t.target,
+                key.filter,
+                DebugMode::Off,
+                None,
+            ),
+        }
         t.last = Some(key.clone());
         r.overview_painted.store(false, Ordering::Relaxed);
         Vec::new()
@@ -727,9 +824,85 @@ mod tests {
         assert!(o[0] + s.0 <= 7 && o[1] + s.1 <= 3, "{o:?} {s:?}");
     }
 
+    /// Whether every point of `circles`, block `b`'s lens's circles in
+    /// its slot's pixels, put back through that lens (`Rig::unproject`),
+    /// lies at its circle's angle off the lens's axis in the rig's frame,
+    /// 90° for the first and θ_max for the second, within 0.05°, and the
+    /// middle of the line between each two in a row within a pixel of its
+    /// circle, so that the painted line follows it.
+    fn on_the_lens(rig: &Rig, b: usize, circles: &[Vec<DVec2>; 2]) -> Result<(), String> {
+        let lens = &rig.lenses[b];
+        let axis = lens.lens_from_rig.inverse() * glam::DVec3::Z;
+        let off = |p: DVec2| {
+            rig.unproject(b, p)
+                .map(|d| d.angle_between(axis))
+                .ok_or_else(|| format!("block {b}'s lens has no direction at {p}"))
+        };
+        let want = [std::f64::consts::FRAC_PI_2, lens.theta_max];
+        for (c, points) in circles.iter().enumerate() {
+            if points.len() < 3 {
+                return Err(format!(
+                    "circle {c} of block {b} has {} points",
+                    points.len()
+                ));
+            }
+            for p in points {
+                let at = off(*p)?;
+                if (at - want[c]).abs().to_degrees() > 0.05 {
+                    return Err(format!(
+                        "{p} of block {b}'s circle {c} lies {:.4}° off its axis, not {:.4}°",
+                        at.to_degrees(),
+                        want[c].to_degrees()
+                    ));
+                }
+            }
+            // A chord's middle, measured across the circle in pixels: its
+            // angle's miss over the angle a pixel outward spans there.
+            let centre = points.iter().sum::<DVec2>() / points.len() as f64;
+            let ring = points.iter().zip(points.iter().cycle().skip(1));
+            for (a, z) in ring {
+                let mid = (*a + *z) / 2.0;
+                let out = (mid - centre).normalize_or_zero();
+                let pixel = (off(mid + out)? - off(mid)?).abs();
+                let miss = (off(mid)? - want[c]).abs() / pixel;
+                if miss.is_nan() || miss > 1.0 {
+                    return Err(format!(
+                        "the line from {a} to {z} of circle {c} strays {miss:.2} px from it"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The raw view's circles (M3 plan 13.2) on a rig of synth's X5-like
+    /// truth, built through the boundary as rung 3 builds one: every
+    /// point of each lens's two circles lies 90° or θ_max off that lens's
+    /// own axis, by its own model, within 0.05°. They are the lens's own
+    /// angles, not `Rig::texel`'s parallax-corrected ray's. Control: block
+    /// 1's circles given to block 0's check.
     #[test]
-    #[ignore = "M3.10 unit (b)"]
     fn the_raw_lens_circles_lie_at_90_degrees_and_theta_max() {
-        todo!()
+        use spherecut_synth::rung;
+        use spherecut_testkit::control::must_fail;
+
+        let truth = rung::camera();
+        let rig = spherecut_boundary::sphere_rig(
+            &truth.cal,
+            &truth.planted,
+            &spherecut_sphere::rig::Tune::default(),
+            rung::FRONT_TRACK,
+            rung::SIDES,
+        )
+        .unwrap();
+        for b in 0..2 {
+            on_the_lens(&rig, b, &lens_circles(&rig, b)).unwrap();
+        }
+
+        // Control.
+        must_fail(
+            "block 1's circles as block 0's",
+            on_the_lens(&rig, 0, &lens_circles(&rig, 1)),
+        );
     }
 }

@@ -5,12 +5,17 @@
 //! centre's path over the trim, each orientation key's centre, the
 //! look-at targets, and a 360 output's front. A click turns the view to
 //! look there, level: for a flat output as a change of the view
-//! (section 10.2), for a 360 output its front.
+//! (section 10.2), for a 360 output its front. A camera's pair shown
+//! stitched (M3 plan 13.2) has the pair stitched as its thumbnail, never
+//! under [`STITCHED_MIN_PX`] wide, with the band where both lenses weigh
+//! shaded and each lens's axis ringed over it, from the rig
+//! ([`rig_marks`]); a file shown as its lenses has no picture.
 
 use glam::{DQuat, DVec2, DVec3};
 use spherecut_core::project::{Orientation, Output};
 use spherecut_render::ViewParams;
 use spherecut_sphere::orient::Ypr;
+use spherecut_sphere::rig::Rig;
 use spherecut_sphere::{LonLat, equirect};
 
 use crate::app::AppState;
@@ -27,7 +32,17 @@ const EDGE_POINTS: usize = 32;
 pub struct Overview {
     /// The thumbnail's rect at the last draw, in points.
     pub rect: Option<egui::Rect>,
+    /// [`rig_marks`] of the doc's rig, by its revision: made again only
+    /// when the rig changes.
+    marks: Option<(u64, RigMarks)>,
 }
+
+/// A stitched pair's thumbnail is never narrower than this, in physical
+/// pixels (M3 plan amendment 5): an equirect coarser than about 2.5° a
+/// pixel has a gap at the seam that no lens covers, and the target is
+/// drawn 1:1, with no pass to scale it down. A pane narrower than that
+/// clips it.
+pub const STITCHED_MIN_PX: u32 = 160;
 
 /// Where direction `d` is on a thumbnail in `rect`.
 pub fn to_thumb(rect: egui::Rect, d: DVec3) -> egui::Pos2 {
@@ -91,6 +106,168 @@ pub fn path(doc: &Doc) -> Vec<DVec3> {
         .collect()
 }
 
+/// The azimuths round block 0's axis at which [`rig_marks`] finds the
+/// band's two edges: every 2°.
+const BAND_STEPS: usize = 180;
+
+/// What the Sphere pane paints over a stitched pair's thumbnail (M3 plan
+/// 13.2), as rig directions, which are the thumbnail's: the equirect is
+/// drawn at `ViewParams::equirect(DQuat::IDENTITY)`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RigMarks {
+    /// The band where both lenses weigh, by azimuth round block 0's axis:
+    /// on the great circle from that axis at each, block 1's edge and
+    /// then block 0's, with the band the arc between them.
+    pub band: Vec<[DVec3; 2]>,
+    /// Each lens's axis, by block.
+    pub axes: [DVec3; 2],
+}
+
+/// The band and the axes of `rig` that the overview paints (M3 plan 13.2;
+/// the project review's F025). Lens b weighs a rig direction while its
+/// θ on the parallax-corrected ray (`Rig::ray`) is under
+/// `band_centre(b) + feather_at(b, 0.0)`, so the band, where
+/// `Rig::weights` gives both lenses a weight above 0, lies between the
+/// two lenses' edges, each found where its θ crosses that angle. At LOD
+/// 0: the thumbnail samples coarser, where `feather_at` can narrow the
+/// band it draws, and what is marked is the rig's. An azimuth at which
+/// the edges meet or cross, as at a feather of 0, gives the one
+/// direction where block 0's edge is, both times.
+pub fn rig_marks(rig: &Rig) -> RigMarks {
+    let edge = [0, 1].map(|b| rig.band_centre(b) + rig.feather_at(b, 0.0));
+    marks_at(rig, edge)
+}
+
+/// [`rig_marks`] with each block's edge at `edge[b]` off its axis on
+/// the parallax-corrected ray.
+fn marks_at(rig: &Rig, edge: [f64; 2]) -> RigMarks {
+    let axes = [0, 1].map(|b| rig.lenses[b].lens_from_rig.inverse() * DVec3::Z);
+    let rig_from_lens0 = rig.lenses[0].lens_from_rig.inverse();
+    let band = (0..BAND_STEPS)
+        .map(|i| {
+            let phi = std::f64::consts::TAU * i as f64 / BAND_STEPS as f64;
+            let (sp, cp) = phi.sin_cos();
+            // The great circle from block 0's axis at azimuth φ, α off it.
+            let at = |alpha: f64| {
+                let (sa, ca) = f64::sin_cos(alpha);
+                rig_from_lens0 * DVec3::new(sa * cp, sa * sp, ca)
+            };
+            // θ_b less its edge along that circle: block 0's rises from its
+            // axis, block 1's falls towards block 0's.
+            let past =
+                |b: usize, alpha: f64| rig.ray(b, at(alpha)).angle_between(DVec3::Z) - edge[b];
+            let a0 = crossing(|alpha| past(0, alpha));
+            let a1 = crossing(|alpha| -past(1, alpha));
+            [at(a1.min(a0)), at(a0)]
+        })
+        .collect();
+    RigMarks { band, axes }
+}
+
+/// Where `f`, below 0 at 0 and above it at π, crosses 0, by halving.
+fn crossing(f: impl Fn(f64) -> f64) -> f64 {
+    let (mut lo, mut hi) = (0.0, std::f64::consts::PI);
+    for _ in 0..48 {
+        let mid = 0.5 * (lo + hi);
+        if f(mid) < 0.0 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
+/// Steps across the band, from one lens's edge to the other's, that the
+/// shading's mesh takes at each of [`rig_marks`]'s azimuths.
+const BAND_ACROSS: usize = 8;
+
+/// The band's shading on a thumbnail in `rect`: a mesh of `marks.band`'s
+/// arcs, each cell drawn where it falls and again a thumbnail's width
+/// over where it crosses the seam behind. A cell that still spans more
+/// than a quarter of the width straddles a pole, in the thumbnail's top
+/// or bottom row, and is left out.
+fn band_mesh(rect: egui::Rect, marks: &RigMarks, colour: egui::Color32) -> egui::Mesh {
+    let mut mesh = egui::Mesh::default();
+    let n = marks.band.len();
+    let w = rect.width();
+    let across = |[a, z]: [DVec3; 2], j: usize| {
+        let f = j as f64 / BAND_ACROSS as f64;
+        DQuat::IDENTITY.slerp(DQuat::from_rotation_arc(a, z), f) * a
+    };
+    for i in 0..n {
+        let (here, next) = (marks.band[i], marks.band[(i + 1) % n]);
+        for j in 0..BAND_ACROSS {
+            let mut quad = [
+                across(here, j),
+                across(here, j + 1),
+                across(next, j + 1),
+                across(next, j),
+            ]
+            .map(|d| to_thumb(rect, d));
+            let x0 = quad[0].x;
+            for p in &mut quad[1..] {
+                if p.x - x0 > w / 2.0 {
+                    p.x -= w;
+                } else if x0 - p.x > w / 2.0 {
+                    p.x += w;
+                }
+            }
+            let (lo, hi) = quad
+                .iter()
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| {
+                    (lo.min(p.x), hi.max(p.x))
+                });
+            if hi - lo > w / 4.0 {
+                continue;
+            }
+            let mut add = |dx: f32| {
+                let base = mesh.vertices.len() as u32;
+                for p in quad {
+                    mesh.colored_vertex(p + egui::vec2(dx, 0.0), colour);
+                }
+                mesh.add_triangle(base, base + 1, base + 2);
+                mesh.add_triangle(base, base + 2, base + 3);
+            };
+            add(0.0);
+            if lo < rect.left() {
+                add(w);
+            }
+            if hi > rect.right() {
+                add(-w);
+            }
+        }
+    }
+    mesh
+}
+
+/// A stitched pair's band and lens axes over its thumbnail in `rect`
+/// (M3 plan 13.2), from the doc's rig through [`rig_marks`], kept by the
+/// rig's revision: the band shaded, each axis ringed.
+fn rig_marks_ui(s: &mut AppState, painter: &egui::Painter, rect: egui::Rect) {
+    let Some((rig, rev)) = s.reframe.doc.as_ref().and_then(|d| d.rig.as_ref()) else {
+        return;
+    };
+    let cache = &mut s.reframe.overview.marks;
+    if cache.as_ref().is_none_or(|(r, _)| r != rev) {
+        *cache = Some((*rev, rig_marks(rig)));
+    }
+    let Some((_, marks)) = cache.as_ref() else {
+        return;
+    };
+    let tint = egui::Color32::from_rgba_unmultiplied(60, 160, 255, 90);
+    painter.add(egui::Shape::mesh(band_mesh(rect, marks, tint)));
+    let colours = [
+        egui::Color32::from_rgb(255, 210, 60),
+        egui::Color32::from_rgb(80, 220, 255),
+    ];
+    for (axis, colour) in marks.axes.iter().zip(colours) {
+        let p = to_thumb(rect, *axis);
+        painter.circle_stroke(p, 4.0, egui::Stroke::new(1.5, colour));
+        painter.circle_filled(p, 1.5, colour);
+    }
+}
+
 /// `points` on the thumbnail as polylines, broken where they cross the
 /// seam behind.
 fn polylines(rect: egui::Rect, points: impl Iterator<Item = DVec3>) -> Vec<Vec<egui::Pos2>> {
@@ -113,9 +290,15 @@ fn polylines(rect: egui::Rect, points: impl Iterator<Item = DVec3>) -> Vec<Vec<e
 /// The Sphere pane.
 pub fn overview_ui(s: &mut AppState, ui: &mut egui::Ui) {
     let avail = ui.available_rect_before_wrap();
-    let w = avail.width().min(avail.height() * 2.0).max(1.0);
+    let ppp = ui.ctx().pixels_per_point();
+    let stitched = s.stitched();
+    let mut w = avail.width().min(avail.height() * 2.0).max(1.0);
+    if stitched {
+        // `pixel_rect` takes up to three pixels off the width.
+        w = w.max((STITCHED_MIN_PX + 3) as f32 / ppp);
+    }
     let rect = egui::Rect::from_min_size(avail.min, egui::vec2(w, w / 2.0));
-    let rect = crate::viewer::pixel_rect(rect, ui.ctx().pixels_per_point());
+    let rect = crate::viewer::pixel_rect(rect, ppp);
     let response = ui.allocate_rect(rect, egui::Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "The sphere"));
     s.reframe.overview.rect = Some(rect);
@@ -135,6 +318,8 @@ pub fn overview_ui(s: &mut AppState, ui: &mut egui::Ui) {
             egui::FontId::proportional(13.0),
             egui::Color32::GRAY,
         );
+    } else if stitched {
+        rig_marks_ui(s, &painter, rect);
     }
     let t = s.frame_time();
     let Some(doc) = s.reframe.doc.as_ref() else {
@@ -308,9 +493,111 @@ mod tests {
         assert_eq!(lines.len(), 2);
     }
 
+    /// The arc from `a` to `z` at `f` of the way.
+    fn between(a: DVec3, z: DVec3, f: f64) -> DVec3 {
+        DQuat::IDENTITY.slerp(DQuat::from_rotation_arc(a, z), f) * a
+    }
+
+    /// `a` turned `angle` further from `z`, on the great circle through
+    /// both.
+    fn beyond(a: DVec3, z: DVec3, angle: f64) -> DVec3 {
+        DQuat::from_axis_angle(z.cross(a).normalize(), angle) * a
+    }
+
+    /// Whether every direction in `marks`'s band, along each pair's arc
+    /// and between each two pairs in a row, has both of
+    /// `Rig::weights(d, [0, 0])` above 0. A pair whose edges meet is no
+    /// band there.
+    fn inside(rig: &Rig, marks: &RigMarks) -> Result<(), String> {
+        let band = &marks.band;
+        if band.len() < 3 {
+            return Err(format!("the band has {} pairs", band.len()));
+        }
+        let next = band.iter().cycle().skip(1);
+        for (i, (p, n)) in band.iter().zip(next).enumerate() {
+            let mid = [between(p[0], n[0], 0.5), between(p[1], n[1], 0.5)];
+            for [a, z] in [*p, mid] {
+                if a.angle_between(z) < 1e-9 {
+                    continue;
+                }
+                for f in [0.02, 0.25, 0.5, 0.75, 0.98] {
+                    let d = between(a, z, f);
+                    let w = rig.weights(d, [0.0, 0.0]);
+                    if !(w[0] > 0.0 && w[1] > 0.0) {
+                        return Err(format!("{d} at {f} of pair {i}'s arc weighs {w:?}"));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether each direction 0.2° outside each of `marks`'s band's
+    /// edges, along its pair's arc, has one of the weights at 0.
+    fn outside(rig: &Rig, marks: &RigMarks) -> Result<(), String> {
+        for (i, [a, z]) in marks.band.iter().enumerate() {
+            for d in [
+                beyond(*a, *z, 0.2f64.to_radians()),
+                beyond(*z, *a, 0.2f64.to_radians()),
+            ] {
+                let w = rig.weights(d, [0.0, 0.0]);
+                if !(w[0] == 0.0 || w[1] == 0.0) {
+                    return Err(format!("{d}, 0.2° outside pair {i}, weighs {w:?}"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The overview's band and axes (M3 plan 13.2; the project review's
+    /// F025) on a rig of synth's X5-like truth built as rung 3 builds
+    /// one, at q = 3.34 m⁻¹ and `Tune::default()`'s 5° feather, where
+    /// each band's centre is 93.06° off its axis: every direction inside
+    /// the band has both weights above 0, every one 0.2° outside it has
+    /// one at 0, and the marks are the lenses' axes. Controls: the band as
+    /// 6.2's text had it before F025, each edge 90° + h on its ray, given
+    /// to the outside check; a cap about block 0's axis, where it alone
+    /// weighs, given to the inside check.
     #[test]
-    #[ignore = "M3.10 unit (b)"]
     fn the_overviews_band_and_axes_are_the_rigs() {
-        todo!()
+        use spherecut_sphere::rig::Tune;
+        use spherecut_synth::rung;
+        use spherecut_testkit::control::must_fail;
+
+        let truth = rung::camera();
+        let tune = Tune {
+            q_per_m: 3.34,
+            ..Tune::default()
+        };
+        assert_eq!(tune.feather_deg, 5.0);
+        let rig = spherecut_boundary::sphere_rig(
+            &truth.cal,
+            &truth.planted,
+            &tune,
+            rung::FRONT_TRACK,
+            rung::SIDES,
+        )
+        .unwrap();
+        assert!((rig.band_centre(0).to_degrees() - 93.06).abs() < 0.05);
+        let marks = rig_marks(&rig);
+        inside(&rig, &marks).unwrap();
+        outside(&rig, &marks).unwrap();
+        for b in 0..2 {
+            let axis = rig.lenses[b].lens_from_rig.inverse() * DVec3::Z;
+            assert!(marks.axes[b].angle_between(axis) < 1e-9, "{b}");
+        }
+
+        // Controls.
+        let pre_f025 = marks_at(&rig, [std::f64::consts::FRAC_PI_2 + rig.feather; 2]);
+        must_fail("the band before F025", outside(&rig, &pre_f025));
+        let cap = RigMarks {
+            band: marks
+                .band
+                .iter()
+                .map(|[_, z]| [marks.axes[0], between(marks.axes[0], *z, 0.8)])
+                .collect(),
+            axes: marks.axes,
+        };
+        must_fail("a cap about block 0's axis", inside(&rig, &cap));
     }
 }
