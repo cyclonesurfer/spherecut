@@ -556,12 +556,9 @@ fn probe_summary_carries_binding_and_geometry() {
     let r = probe(&t.tools(), json!({"files": [master, "tracks.mp4"]})).unwrap();
     assert_eq!(r["complete"], true, "{r}");
     let (m, p) = (&r["files"][0], &r["files"][1]);
-    let evidence = "8.6's rules, provisional on stand-in clips: gross held; Q2b indistinguishable \
-                    at the seam, so Reversed is kept; Q5 best of 21, not decisive, and the reading \
-                    the classes were judged under is kept; Q6 best of 8 classes, not decisive, \
-                    with the base's own of its 108 members; V3 or V6 V6, the one field 136 = 4 \
-                    marks in use; tz AsStored, the physical prior, before Q4 is settled; up and \
-                    down open at Zero, which keeps the base's up and down. \
+    let evidence = "On stand-in clips, a wall and a turn: the lenses stitch; the lens order is \
+                    indistinguishable at the seam; the V6 reading, the lens angles, V3 or V6, the \
+                    translation and up and down are open. Provisional until takes 14 and 15. \
                     docs/research/m3/fit-clip8.md";
     let lenses = json!({
         "tracks": [0, 1],

@@ -1335,6 +1335,7 @@ fn frame_insv_takes_a_geometry_file() {
             version: VERSION,
             geometry: fitted.clone(),
             stitchable: true,
+            ruling: String::new(),
             fired: Vec::new(),
         },
     };

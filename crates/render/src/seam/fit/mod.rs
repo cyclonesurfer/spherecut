@@ -77,8 +77,9 @@ pub use verdict::{
 /// read by this shape's rules. Version 2, M3.6's fix round, adds to
 /// stage J's part each reading's distance from the best's field, the
 /// geometry fitted extrinsics are read under and each direction's
-/// tolerance.
-pub const VERSION: u32 = 2;
+/// tolerance. Version 3, its polish round, gives the entry the rules'
+/// full text as [`Entry::ruling`], beside an evidence for people.
+pub const VERSION: u32 = 3;
 
 /// 8.6's scale for a residual: pixels a degree at 3840² a lens, across
 /// the seam and along it. Every residual a report gives in px is its
@@ -3271,7 +3272,7 @@ mod tests {
                 "version"
             ]
         );
-        assert_eq!(value["version"], json!(2));
+        assert_eq!(value["version"], json!(3));
         assert_eq!(value["kind"], json!("wall"));
         assert_eq!(value["gross"], json!(null));
         assert_eq!(value["base"]["tz"], json!("as_stored"));
@@ -3297,14 +3298,14 @@ mod tests {
         // Another version is refused, saying both: the one before
         // among them.
         let mut v = value.clone();
-        v["version"] = json!(1);
+        v["version"] = json!(2);
         let e = must_fail(
-            "a report of version 1 read as this build's",
+            "a report of version 2 read as this build's",
             serde_json::from_value::<FitReport>(v),
         );
         assert!(
-            e.to_string().contains("report of version 1")
-                && e.to_string().contains("reads version 2"),
+            e.to_string().contains("report of version 2")
+                && e.to_string().contains("reads version 3"),
             "{e}"
         );
 
@@ -3693,22 +3694,26 @@ mod tests {
             version: VERSION,
             geometry: base(),
             stitchable: false,
+            ruling: "8.6's rules: V3 or V6 V6. a note".into(),
             fired: vec![fired],
         };
-        held(&entry, &["fired", "geometry", "stitchable", "version"]);
+        held(
+            &entry,
+            &["fired", "geometry", "ruling", "stitchable", "version"],
+        );
         // An entry carries the version of the report it was made from,
         // and is refused as a report is: with another version, or none.
         let value = serde_json::to_value(&entry).unwrap();
-        assert_eq!(value["version"], json!(2));
+        assert_eq!(value["version"], json!(3));
         let mut v = value.clone();
-        v["version"] = json!(1);
+        v["version"] = json!(2);
         let e = must_fail(
-            "an entry of version 1 read as this build's",
+            "an entry of version 2 read as this build's",
             serde_json::from_value::<Entry>(v),
         );
         assert!(
-            e.to_string().contains("entry of version 1")
-                && e.to_string().contains("reads version 2"),
+            e.to_string().contains("entry of version 2")
+                && e.to_string().contains("reads version 3"),
             "{e}"
         );
         let mut v = value.clone();

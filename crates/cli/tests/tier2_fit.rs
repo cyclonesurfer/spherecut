@@ -921,7 +921,9 @@ fn the_provisional_checks_read_made_reports() {
             translation_m: DVec3::new(0.0001, -0.0002, -0.0315),
         },
         status: Status::Fitted,
-        evidence: "8.6's rules, provisional on stand-in clips: gross held. \
+        evidence: "On stand-in clips, a wall and a turn: the lenses stitch; the lens order is \
+                   direct, block 0 on track 0; the scale is the fit's own; the lens angles are \
+                   the fit's own. Partly the fit's own numbers until takes 14 and 15. \
                    docs/research/m3/fit-clip8.md"
             .into(),
         ..placeholder(Generation::V6)
@@ -930,6 +932,7 @@ fn the_provisional_checks_read_made_reports() {
         version: VERSION,
         geometry: geometry.clone(),
         stitchable,
+        ruling: String::new(),
         fired: Vec::new(),
     };
     let table = still_row();

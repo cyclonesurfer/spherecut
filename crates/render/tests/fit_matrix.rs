@@ -1535,7 +1535,8 @@ impl Matrix {
                 held(rules(&a) == rules(&b), || {
                     format!("the rules differ: {:?} and {:?}", rules(&a), rules(&b))
                 })?;
-                // The evidence cites each fit's own numbers.
+                // The evidence is left out: it is the rules held above
+                // in words, and the geometry held here.
                 let conventions = |entry: &Entry| Geometry {
                     evidence: String::new(),
                     ..entry.geometry.clone()

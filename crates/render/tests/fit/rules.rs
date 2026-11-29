@@ -1662,10 +1662,18 @@ fn clips_8_and_10_give_the_provisional_entry() {
     assert_eq!(entry.geometry, want);
     let evidence = &entry.geometry.evidence;
     assert!(
-        evidence.starts_with("8.6's rules, provisional on stand-in clips: "),
+        evidence.starts_with("On stand-in clips, a wall and a turn: "),
         "{evidence}"
     );
     assert!(evidence.ends_with(&stand_in().evidence), "{evidence}");
+    assert!(
+        entry
+            .ruling
+            .starts_with("8.6's rules, provisional on stand-in clips: "),
+        "{}",
+        entry.ruling
+    );
+    assert!(entry.ruling.ends_with(&stand_in().evidence));
 
     // The scale stays C: the check, and its control.
     let scale_stays = |entry: &Entry| {
@@ -1952,6 +1960,119 @@ fn a_fit_that_starts_from_a_member_keeps_it() {
         of(&reversed(QuarterTurn::Zero, tilted()))
     );
     assert_eq!(placed.geometry.upright, QuarterTurn::Half);
+}
+
+/// The rules' full text of an entry, with each rule's answer and the
+/// counts in it.
+fn ruling(entry: &Entry) -> &str {
+    &entry.ruling
+}
+
+/// Whether `text` is in words for people: none of the code's spellings
+/// of a value, no count of classes or members, and no "base", which a
+/// reader of the table can't see.
+fn for_people(text: &str) -> Result<(), String> {
+    let code = "base classes members 8.6 { AsStored CameraCentre Zero Plus90 Minus90 Half \
+                Reversed Direct RadialOnly V6Reading";
+    match code.split(' ').find(|word| text.contains(word)) {
+        Some(word) => Err(format!("{text:?} says {word:?}")),
+        None => Ok(()),
+    }
+}
+
+/// The entry's evidence is a sentence for people, which the table of
+/// cameras holds and `probe`, `frame`, `doctor` and `check` show: the
+/// scenes, what each rule settled or found, the questions left open,
+/// the status and the run's note, with no counts. Two rulings on clips 8
+/// and 10 that differ only in how many classes and members the fit told
+/// apart, and in whether the member is the base's own or the simplest,
+/// give the same words and the same geometry; a ruling whose Q6 is
+/// decisive gives other words, on the stand-ins and on take 14.
+///
+/// Controls: the same equality on the rules' full text, which names the
+/// counts and must differ; and the full text read as words for people.
+#[test]
+fn the_evidence_is_the_ruling_without_its_counts() {
+    let _time = timed("the_evidence_is_the_ruling_without_its_counts");
+    use QuestionId as Id;
+    // Q6 not decisive on clip 8: its runner-up inside the margin.
+    let near = |mut wall: FitReport| {
+        q(&mut wall, Id::Q6).runner_up_px = 0.3;
+        wall
+    };
+    let holds_twin = || {
+        let mut narrow = clip_10();
+        narrow.classes[0]
+            .members
+            .retain(|member| member.extrinsics == twin().extrinsics);
+        judged(narrow)
+    };
+    // From the placeholder, against a clip 10 whose class holds the twin
+    // alone: the simplest of the 1 of its 3 members, of 2 classes.
+    let placed = verdict(&judged(near(clip_8())), Some(&holds_twin()), &stand_in());
+    // From the twin, with a fourth member and two more classes: the
+    // base's own of the 3 of its 4 members, of 4 classes.
+    let mut more = near(clip_8());
+    more.base = twin();
+    more.classes[0].members.push(Geometry {
+        extrinsics: Extrinsics::Stored(EulerConv {
+            signs: [Sign::Minus, Sign::Plus, Sign::Minus],
+            roll_offset: QuarterTurn::Zero,
+            ..EulerConv::PLACEHOLDER
+        }),
+        upright: QuarterTurn::Plus90,
+        ..found()
+    });
+    let wider = more.classes[1].clone();
+    for residual_px in [1.3, 1.4] {
+        more.classes.push(Class {
+            residual_px,
+            ..wider.clone()
+        });
+    }
+    let based = verdict(&judged(more), Some(&judged(clip_10())), &stand_in());
+    for entry in [&placed, &based] {
+        assert_eq!(says(entry, Id::Q6, Outcome::Open), Ok(()));
+        assert_eq!(entry.geometry.extrinsics, twin().extrinsics);
+    }
+    let texts = [&placed, &based].map(|entry| fired(entry, Id::Q6).unwrap().text.clone());
+    assert!(
+        texts[0].contains("best of 2 classes")
+            && texts[0].contains("the simplest of the 1 of its 3 members")
+            && texts[1].contains("best of 4 classes")
+            && texts[1].contains("the base's own of the 3 of its 4 members"),
+        "{texts:?}"
+    );
+    let evidence = &placed.geometry.evidence;
+    println!("the evidence: {evidence}");
+    println!("the rules' full text: {}", ruling(&placed));
+    assert_eq!(placed.geometry, based.geometry);
+    assert!(evidence.ends_with(&stand_in().evidence), "{evidence}");
+    for_people(evidence).unwrap();
+    must_fail(
+        "the rules' full text, of 2 classes and of 4, alike",
+        ruling(&placed) == ruling(&based),
+    );
+    must_fail(
+        "the rules' full text read as words for people",
+        for_people(ruling(&placed)),
+    );
+
+    // Q6 decisive: the gross class, the fine class open until take 14.
+    let decisive = verdict(&judged(clip_8()), Some(&holds_twin()), &stand_in());
+    assert_eq!(says(&decisive, Id::Q6, Outcome::Redirect), Ok(()));
+    assert_eq!(decisive.geometry.extrinsics, twin().extrinsics);
+    println!("Q6 decisive: {}", decisive.geometry.evidence);
+    assert_ne!(decisive.geometry.evidence, *evidence);
+    for_people(&decisive.geometry.evidence).unwrap();
+    // On take 14, Q6 settled against Q6 not decisive.
+    let settled = of_take(&take_14(), &rules());
+    let open = of_take(&near(take_14()), &rules());
+    assert_eq!(says(&settled, Id::Q6, Outcome::Settled), Ok(()));
+    assert_eq!(says(&open, Id::Q6, Outcome::Open), Ok(()));
+    println!("take 14: {}", settled.geometry.evidence);
+    assert_ne!(settled.geometry.evidence, open.geometry.evidence);
+    for_people(&settled.geometry.evidence).unwrap();
 }
 
 /// The sectors' q of a report under one canvas map, in m⁻¹.

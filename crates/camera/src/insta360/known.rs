@@ -120,26 +120,34 @@ struct Row {
 ///   so the placeholder's up and down is kept, which this member's rig
 ///   holds as it is.
 ///
-/// The evidence is the verdict's own, as `rig-fit --known-row` prints
-/// it from the row on clip 8 with clip 10's report as its second scene
-/// and `--note docs/research/m3/fit-clip8.md`, the run the Tier 2c gate
-/// makes: 8.6's rules as they fired, without their numbers, and the
-/// note's path, pasted as printed, which the gate holds word for word.
-/// The base it names is this row, and its counts are that run's: from
-/// the row eight of clip 8's frames are at rest and eight classes are
-/// told apart, the best of them with 108 members, where the first run,
-/// from the placeholder, on which the row rests, found seven and two.
-/// Its words are the verdict's, enum names among them, and `probe`,
-/// `frame` and `doctor` show them whole. A change to the fit that moves
-/// a count and no convention fails the gate until the new words are
-/// pasted, and pasting them gives every project made under this row
-/// `provisional_geometry`, its geometry the same, since media's
-/// `superseded` reads a provisional entry whose evidence differs as a
-/// different guess (the fix round's review of R17).
+/// The evidence is the verdict's sentence for people, as `rig-fit
+/// --known-row` prints it on clip 8 with clip 10's report as its second
+/// scene and `--note docs/research/m3/fit-clip8.md`, pasted as printed,
+/// which the Tier 2c gate holds word for word: the scenes, what each
+/// rule settled or found, the questions left open, the status and the
+/// note's path. It names no count, none of the code's spellings and no
+/// base geometry, and it reads nothing but which rules settled, found
+/// what or stayed open, so the run from the placeholder (two classes
+/// told apart on clip 8) and the gate's run from this row (eight)
+/// print the same words. `probe`, `frame`, `doctor --file` and `check`
+/// show it whole; the rules' full text, with the counts, is the
+/// entry's `ruling`, which `rig-fit` prints and the note quotes.
+///
+/// Media's `superseded` still compares a provisional entry's evidence
+/// with the one a project was made under, and with no count in it a
+/// different evidence now means a different reading of the rules (a rule
+/// that fired otherwise, other scenes or another note), not that the fit
+/// told apart more classes. The other way round it is blind: a
+/// change that moves a convention while every rule fires as before
+/// leaves the words as they are, and no project made under the row
+/// hears of it.
+///
 /// Until 2026-11-29 it was a summary written by hand, "best of 2 classes
 /// on clips 8 and 10, not decisive; provisional until takes 14 and 15",
 /// with the note's path, since `rig-fit` then cited its `--json` report
-/// by the path it was written to (the M3.6 review's R17).
+/// by the path it was written to (the M3.6 review's R17); then, that
+/// day, the rules' full text, 467 characters with the counts and the
+/// code's spellings in them (the polish round's P1).
 ///
 /// Before the fit the row was plan 3.2's Meanwhile column: the same
 /// binding, map, translation, reading and turn axis with
@@ -162,7 +170,7 @@ const X5: Row = Row {
     generation: Generation::V6,
     v6: V6Reading::RADIAL_ONLY,
     status: Status::Provisional,
-    evidence: "8.6's rules, provisional on stand-in clips: gross held; Q2b indistinguishable at the seam, so Reversed is kept; Q5 best of 21, not decisive, and the reading the classes were judged under is kept; Q6 best of 8 classes, not decisive, with the base's own of its 108 members; V3 or V6 V6, the one field 136 = 4 marks in use; tz AsStored, the physical prior, before Q4 is settled; up and down open at Zero, which keeps the base's up and down. docs/research/m3/fit-clip8.md",
+    evidence: "On stand-in clips, a wall and a turn: the lenses stitch; the lens order is indistinguishable at the seam; the V6 reading, the lens angles, V3 or V6, the translation and up and down are open. Provisional until takes 14 and 15. docs/research/m3/fit-clip8.md",
     lrv_half_track: [1, 0],
     screen_side_track: None,
     stitchable: true,

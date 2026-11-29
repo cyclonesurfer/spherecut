@@ -10857,6 +10857,34 @@ convention does: from the row with the first run's ten frames of clip
 108 members the second scene's class holds too". The row holds the
 gate's. `FitReport` and the verdict's `Entry` are version 2 (R3).
 
+*Updated 2026-11-29 (M3.6's polish round, P1):* the row's evidence is
+a sentence for people, which the verdict builds beside the rules' full
+text. The full text named "the base", which is the row itself on the
+gate's run and which no reader of the table sees; it carried counts
+of classes and members that move with the frames a scene is fitted on
+where no convention does; and it spelt values as the code does
+("tz AsStored", "open at Zero"), all of it shown whole by probe,
+frame's stitch, doctor `--file`, look and `provisional_geometry`. The
+entry's geometry now holds the sentence, which the row takes as
+`rig-fit --known-row` prints it: the scenes as `rig-fit`'s kinds name
+them and as stand-ins where they are, each rule's clause in 8.6's
+order (what it settled on, or what it found, in the plan's words where
+it has them, such as "indistinguishable at the seam"), the questions
+left open, the status and the note's path. It reads nothing else, so
+it has no count, and the run from the placeholder and the gate's run
+from the row print the same words. On clips 8 and 10 it is "On
+stand-in clips, a wall and a turn: the lenses stitch; the lens order is
+indistinguishable at the seam; the V6 reading, the lens angles, V3 or
+V6, the translation and up and down are open. Provisional until takes
+14 and 15. docs/research/m3/fit-clip8.md", 255 characters. The rules'
+full text, with the counts, is the entry's new `ruling`, which
+`rig-fit` prints on its `entry:` line where it printed the evidence,
+and the notes quote; `FitReport` and `Entry` are version 3. Media's
+`superseded` still compares a provisional entry's evidence: a
+different evidence now means a different reading of the rules, not
+another count, and a change that moves a convention while every rule
+fires as before no longer shows in it.
+
 ## D65. The seam signature and the attribution matrix: the instrument measures what the geometry predicts
 
 *2026-11-10, M3 slice M3.4. The M3 plan, `docs/design/m3-plan.md`
@@ -11540,10 +11568,13 @@ has what it found on Pat's clips and the row it wrote.
   Option<Suspect>` calls a map's scale suspect where a q is below 0 or
   the farthest sector's above `SUSPECT_FAR_Q_PER_M`, 1 m⁻¹. It ranks
   nothing and moves nothing in the entry: Q4 is take 14's.
-- **The report and the verdict.** `FitReport` (version 2 since the fix
-  round's R3, 16 keys, each required, NaN as null) is data and JSON, and `fit::verdict(reports,
-  &Rules) -> Entry` (version, geometry, stitchable, fired) is 8.6's
-  rules as one function, which always returns an entry. `rig-fit`
+- **The report and the verdict.** `FitReport` (version 3 since the
+  polish round's P1 and version 2 since the fix round's R3, 16 keys,
+  each required, NaN as null) is data and JSON, and `fit::verdict(reports,
+  &Rules) -> Entry` (version, geometry, stitchable, ruling, fired) is
+  8.6's rules as one function, which always returns an entry: its
+  geometry's evidence is a sentence for people, with no counts, and
+  `ruling` the rules' full text (D64's note of 2026-11-29, P1). `rig-fit`
   (cli's binary behind the `fit` feature) runs a fit on a file and
   prints the report, the verdict and, with `--known-row`, the row for
   the table; past 8.9's flags it takes `--frames` as a comma list,

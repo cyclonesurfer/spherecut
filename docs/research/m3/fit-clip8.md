@@ -30,11 +30,16 @@ built with the table's row set back to the placeholder for that one build.)
 | Run | Wall | User CPU | Peak memory |
 |---|---|---|---|
 | the fit, 10 frames (2026-11-29) | 126.4 s | 177.9 s | 2049 MiB |
+| the same, the polish round (2026-11-29) | 117.4 s | 168.0 s | 2063 MiB |
 
 The fit took 85.3 s of it: 62 unwraps of the strips in 74.1 s and 1196 predicted fields in
 7.5 s. On 2026-11-28 it was run three times as the verdict changed (below), at 126.9 s, 133.2 s
 and 134.0 s (the last 188.6 s of user CPU and 1953 MiB, the fit 89.9 s of it); the report's
-numbers were the same each time, and only the entry moved.
+numbers were the same each time, and only the entry moved. M3.6's polish round ran it again
+from the placeholder, after clip 10's run (169.7 s), to print the row's evidence for people
+(below): the fit took 79.4 s of it, the same 62 unwraps in 68.7 s and 1196 predicted fields in
+7.0 s, and clip 10's report is the fix round's number for number but for its version and the
+entry's words.
 
 ## The entry
 
@@ -55,13 +60,24 @@ v6: V6Reading::RADIAL_ONLY,
 status: Status::Provisional,
 ```
 
-Its evidence isn't this run's. The run printed the verdict's sentence ending in "rig-fit's
-report" and the path its `--json` file was written to, a scratch path of the machine it ran on,
-and the row took a summary written by hand, "best of 2 classes on clips 8 and 10, not decisive;
-provisional until takes 14 and 15", with this note's path, until the review's R17. The row now
-holds what its run from the row prints, as printed (below). The rerun from the placeholder
-prints the same but for Q6's, "best of 2 classes, not decisive, with the simplest of the 108 of
-its 576 members the second scene's class holds too".
+Its evidence, since M3.6's polish round, is the verdict's sentence for people as the rerun
+from the placeholder prints it for the row, pasted as printed:
+
+```
+On stand-in clips, a wall and a turn: the lenses stitch; the lens order is indistinguishable at
+the seam; the V6 reading, the lens angles, V3 or V6, the translation and up and down are open.
+Provisional until takes 14 and 15. docs/research/m3/fit-clip8.md
+```
+
+(one line in the row). It names no count, so the run from the row prints the same words
+(below). Beside it the entry holds the rules' full text, its `ruling`, which `rig-fit` prints:
+from the placeholder as from the row (below) but for Q6's, "best of 2 classes, not decisive,
+with the simplest of the 108 of its 576 members the second scene's class holds too". Before,
+the first run printed the verdict's sentence ending in "rig-fit's report" and the path its
+`--json` file was written to, a scratch path of the machine it ran on, and the row took a
+summary written by hand, "best of 2 classes on clips 8 and 10, not decisive; provisional until
+takes 14 and 15", with this note's path; from the review's R17 to the polish round it held the
+rules' full text as the run from the row printed it.
 
 It is stitchable: the gross rule held on both clips (stage G's best band NCC 0.65 here and 0.72
 on clip 10, at least 0.6). Nothing else is decisive, so each value is its rule's redirect or
@@ -354,7 +370,12 @@ clip 9's refusal 16.3 s and this clip's fit 128.1 s. Its first passing run, on 2
 
 Since 2026-11-29 the gate's run of this clip names this note, `--note
 docs/research/m3/fit-clip8.md`, which `--known-row` needs and which the entry's evidence ends
-with, and the row's evidence is what that run prints, pasted as printed (the review's R17):
+with, and the row's evidence is what a run prints, pasted as printed (the review's R17). Since
+the polish round that is the verdict's sentence for people (above), and the gate's run from the
+row prints it word for word as the rerun from the placeholder does: the gate passed on it
+(705.3 s by its own clock, 1143.8 s of user CPU, peak 2685 MiB; the scans 139.0 s and 262.5 s,
+clip 10's fit 141.3 s, clip 9's refusal 15.8 s and this clip's fit 130.6 s). Beside it the run
+prints the rules' full text, the entry's `ruling`, which until then was the row's evidence:
 
 ```
 8.6's rules, provisional on stand-in clips: gross held; Q2b indistinguishable at the seam, so
@@ -364,15 +385,18 @@ the one field 136 = 4 marks in use; tz AsStored, the physical prior, before Q4 i
 and down open at Zero, which keeps the base's up and down. docs/research/m3/fit-clip8.md
 ```
 
-(one line in the row). The gate holds the row's evidence to the entry's word for word, as it
-holds the conventions, so a run whose rules fire otherwise fails it until that row is pasted.
-Its counts (8 classes, 108 members) are this run's, from the row, not the first run's (2
-classes), and they move with the frames at rest where no convention need: from the row with
-the first run's report of clip 10 as its second scene, the same conventions print Q6 as "with
-the base's own of the 24 of its 108 members the second scene's class holds too". A provisional entry
-whose evidence differs is "a different guess" to `check`'s `provisional_geometry` (media's
-`superseded`), so pasting new words alone flags every project made under the row, its geometry
-the same (the fix round's review of R17).
+The gate holds the row's evidence to the entry's word for word, as it holds the conventions,
+so a run whose rules fire otherwise fails it until that row is pasted. The full text's counts
+(8 classes, 108 members) are this run's, from the row, not the first run's (2 classes), and
+they move with the frames at rest where no convention need: from the row with the first run's
+report of clip 10 as its second scene, the same conventions print Q6 as "with the base's own of
+the 24 of its 108 members the second scene's class holds too". The sentence for people names
+none of them, so it moves only where a rule fires otherwise, the scenes differ or the note
+does. A provisional entry whose evidence differs is "a different guess" to `check`'s
+`provisional_geometry` (media's `superseded`), so the polish round's new words flag every
+project made under the row once, its geometry the same (the fix round's review of R17); after
+that a different evidence means a different reading of the rules, and a convention that moves
+while every rule fires as before leaves the words, and those projects, as they are.
 
 This leaves the gate holding less than it was written to hold. Any row that the best reversed
 classes of both clips hold is now the entry of its own run, and on the gate's frames clip 10's

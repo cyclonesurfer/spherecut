@@ -87,9 +87,10 @@ pub struct Lenses {
     /// entry says: `direct` (block b, track b) or `reversed` (block b,
     /// track 1 − b; the X5's). None without a calibration a stitch reads.
     pub binding: Option<&'static str>,
-    /// How the entry knows: its geometry's evidence (on the X5, 8.6's
-    /// rules as M3.6's fit on clips 8 and 10 fired them, and the fit's
-    /// note). None with `binding`.
+    /// How the entry knows: its geometry's evidence (on the X5, what 8.6's
+    /// rules made of M3.6's fit on clips 8 and 10, in a sentence for
+    /// people with no counts in it, ending in the fit's note). None with
+    /// `binding`.
     pub evidence: Option<String>,
     /// The stream, by FFmpeg's index, of the lens on the screen's side,
     /// once a take settles it (M3.12); None until then.

@@ -231,13 +231,10 @@ fn to_1e12(_: Kind, v: f64) -> f64 {
 }
 
 /// The evidence of the X5's row.
-const EVIDENCE: &str = "8.6's rules, provisional on stand-in clips: gross held; Q2b \
-                        indistinguishable at the seam, so Reversed is kept; Q5 best of 21, not \
-                        decisive, and the reading the classes were judged under is kept; Q6 best \
-                        of 8 classes, not decisive, with the base's own of its 108 members; V3 or \
-                        V6 V6, the one field 136 = 4 marks in use; tz AsStored, the physical \
-                        prior, before Q4 is settled; up and down open at Zero, which keeps the \
-                        base's up and down. docs/research/m3/fit-clip8.md";
+const EVIDENCE: &str = "On stand-in clips, a wall and a turn: the lenses stitch; the lens order \
+                        is indistinguishable at the seam; the V6 reading, the lens angles, V3 or \
+                        V6, the translation and up and down are open. Provisional until takes 14 \
+                        and 15. docs/research/m3/fit-clip8.md";
 
 /// The X5's row as M3.6's fit on clips 8 and 10 left it (5.3, 8.6;
 /// `docs/research/m3/fit-clip8.md`): plan 3.2's Meanwhile column with
@@ -575,13 +572,10 @@ fn known_x5_is_the_fits_row() {
 }
 
 /// The evidence an entry for a firmware it wasn't measured on gives.
-const UNMEASURED: &str = "8.6's rules, provisional on stand-in clips: gross held; Q2b \
-                          indistinguishable at the seam, so Reversed is kept; Q5 best of 21, not \
-                          decisive, and the reading the classes were judged under is kept; Q6 best \
-                          of 8 classes, not decisive, with the base's own of its 108 members; V3 \
-                          or V6 V6, the one field 136 = 4 marks in use; tz AsStored, the physical \
-                          prior, before Q4 is settled; up and down open at Zero, which keeps the \
-                          base's up and down. docs/research/m3/fit-clip8.md; measured on firmware \
+const UNMEASURED: &str = "On stand-in clips, a wall and a turn: the lenses stitch; the lens order \
+                          is indistinguishable at the seam; the V6 reading, the lens angles, V3 \
+                          or V6, the translation and up and down are open. Provisional until \
+                          takes 14 and 15. docs/research/m3/fit-clip8.md; measured on firmware \
                           v1.1.22_build1, not this file's";
 
 /// A firmware the X5's `measured_on` doesn't list ("v9.9.9") gets its

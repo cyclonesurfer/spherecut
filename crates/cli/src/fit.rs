@@ -733,8 +733,9 @@ fn print_sectors(out: &mut dyn Write, under: &CanvasDepth) -> std::io::Result<()
 /// the classes, each parameter with its σ, the sectors' q under each
 /// canvas map with the scale's flag, the directions the clip
 /// leaves undetermined, stage J, the questions, the refinement, the
-/// gain, up and down, the cover, the cost, and the entry with every
-/// rule that fired.
+/// gain, up and down, the cover, the cost, and the entry: its status
+/// beside the rules' full text ([`Entry::ruling`]), its geometry with
+/// the evidence for people the table takes, and every rule that fired.
 pub fn print(out: &mut dyn Write, report: &FitReport, entry: &Entry) -> std::io::Result<()> {
     let at_rest = report.frames.iter().filter(|f| f.at_rest).count();
     writeln!(
@@ -922,7 +923,7 @@ pub fn print(out: &mut dyn Write, report: &FitReport, entry: &Entry) -> std::io:
             "not stitchable"
         },
         json(&entry.geometry.status),
-        entry.geometry.evidence
+        entry.ruling
     )?;
     writeln!(out, "  {}", json(&entry.geometry))?;
     writeln!(out, "rules fired: {}", entry.fired.len())?;

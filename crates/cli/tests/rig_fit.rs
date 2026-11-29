@@ -1112,6 +1112,7 @@ fn report_and_entry(base: &Geometry) -> Written {
         version: engine::VERSION,
         geometry: other_geometry(base),
         stitchable: true,
+        ruling: "8.6's rules: gross held. docs/research/m3/fit-clip8.md".into(),
         fired: vec![Fired {
             question: QuestionId::Gross,
             outcome: Outcome::Settled,
@@ -1301,7 +1302,8 @@ fn rig_fit_writes_its_report_and_the_known_row() {
         "up and down: the rule chose Some(Zero)",
         "the camera's thumbnail: 0.245° from our stitch",
         "agrees",
-        "entry: stitchable, \"fitted\": best of 12",
+        "entry: stitchable, \"fitted\": 8.6's rules: gross held. docs/research/m3/fit-clip8.md",
+        "\"evidence\":\"best of 12, not \\\"decisive\\\" (docs/research/m3/fit-clip8.md)\"}",
         "rules fired: 1",
         "\"gross\" \"settled\": the best candidate's band NCC is 0.9321, above 0.5",
     ] {
@@ -1398,6 +1400,7 @@ fn rig_fit_writes_its_report_and_the_known_row() {
         version: engine::VERSION,
         geometry: geometry.clone(),
         stitchable,
+        ruling: String::new(),
         fired: Vec::new(),
     };
     let is_the_tables = |row: &str| match tokens(row) == tokens(&x5_row()) {
