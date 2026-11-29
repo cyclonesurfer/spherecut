@@ -7456,6 +7456,20 @@ each slice's merge sweeps the list.
   `a_locked_pair_paces_to_its_slowest_lens`'s of 2026-11-12 (above), and
   the look at the suite's margins that entry asks for covers it too. (as
   of 2026-11-29)
+- playback's `never_blocks` (`tests/never_blocks.rs`) is flaky on the
+  cloud box of 2026-11-28 (4 cores), at main as on M3.6's branch. M3.6's
+  `cargo xtask check` at 2daa4dc stopped on
+  `the_ui_never_waits_on_a_backend_that_never_answers` ("the 99th
+  percentile UI iteration took 2.024135ms", against 2 ms). Run alone,
+  the binary failed 3 times in 15 runs at 2daa4dc and 2 times in 16 at
+  main a538778, each time on one of two bounds:
+  `steps_never_wait_on_the_ui_thread`'s 99th percentile (2.59 ms at
+  2daa4dc, 2.90 ms at a538778, and once more at 2daa4dc) and the seek
+  storm's longest UI iteration (15.1 ms at 2daa4dc, 21.2 ms at
+  a538778). The p99 is about 0.2 ms on a quiet run. M3.6 didn't touch
+  playback. The bounds are D34's and stay; the next
+  look at the suites' margins (the lock entries above) takes this one
+  too. (as of 2026-11-29)
 
 ## Next
 
