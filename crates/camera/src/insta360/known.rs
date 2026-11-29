@@ -123,6 +123,17 @@ struct Row {
 /// and `--note docs/research/m3/fit-clip8.md`, the run the Tier 2c gate
 /// makes: 8.6's rules as they fired, without their numbers, and the
 /// note's path, pasted as printed, which the gate holds word for word.
+/// The base it names is this row, and its counts are that run's: from
+/// the row eight of clip 8's frames are at rest and eight classes are
+/// told apart, the best of them with 108 members, where the first run,
+/// from the placeholder, on which the row rests, found seven and two.
+/// Its words are the verdict's, enum names among them, and `probe`,
+/// `frame` and `doctor` show them whole. A change to the fit that moves
+/// a count and no convention fails the gate until the new words are
+/// pasted, and pasting them gives every project made under this row
+/// `provisional_geometry`, its geometry the same, since media's
+/// `superseded` reads a provisional entry whose evidence differs as a
+/// different guess (the fix round's review of R17).
 /// Until 2026-11-29 it was a summary written by hand, "best of 2 classes
 /// on clips 8 and 10, not decisive; provisional until takes 14 and 15",
 /// with the note's path, since `rig-fit` then cited its `--json` report

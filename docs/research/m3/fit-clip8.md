@@ -343,6 +343,11 @@ and down open at Zero, which keeps the base's up and down. docs/research/m3/fit-
 
 (one line in the row). The gate holds the row's evidence to the entry's word for word, as it
 holds the conventions, so a run whose rules fire otherwise fails it until that row is pasted.
+Its counts (8 classes, 108 members) are this run's, from the row, not the first run's (2
+classes), and they move with the frames at rest where no convention need. A provisional entry
+whose evidence differs is "a different guess" to `check`'s `provisional_geometry` (media's
+`superseded`), so pasting new words alone flags every project made under the row, its geometry
+the same (the fix round's review of R17).
 
 This leaves the gate holding less than it was written to hold. Any row that the best reversed
 classes of both clips hold is now the entry of its own run, and on the gate's frames clip 10's
