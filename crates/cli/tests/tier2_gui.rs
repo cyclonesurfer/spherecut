@@ -65,7 +65,15 @@
 //! GUI section shows. A clip that isn't there (no samples; perf clips
 //! `--quick` didn't make; clip 8's take, "X5 stitched") is listed as not
 //! run, with why. `the_gates_fail_what_they_say` is the gates' Tier 1
-//! check.
+//! check. A screenshot is the window as the run ends, with the overlay
+//! the smoke run always draws and any notices still up: the X5 stitched
+//! run's `gui-<n>.png`, the seam turned to the view's centre, has the
+//! top of the viewer under the overlay's lines and the banners, so for
+//! the seam's eye check (M3 plan 13.5) it is a record of the run, not a
+//! clean picture of the seam (the M3.10 review's R36). A hand run of
+//! the app on the clip, the view turned onto the seam and the overlay
+//! off (F3, or View ▸ Overlay), gives one; the smoke run turns the
+//! overlay on whatever the settings say.
 //!
 //! `gui_proto` runs the toolkit check's timeline prototype (M2 plan
 //! section 12 and amendment 3), `spherecut --timeline-proto`, for 20 s
