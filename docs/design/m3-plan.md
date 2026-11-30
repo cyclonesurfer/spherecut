@@ -10,7 +10,7 @@ This plan starts from the verification draft and takes in what the judges named 
 two, with every error they found fixed. Where the judges disagreed, the choice and its evidence
 are given where the choice is made; Appendix B lists them. Tags: **[F]** checked on the code or
 the bytes, **[G]** a guess or proposal, **[C]** computed for this plan from Pat's V3 and V6
-numbers (section 3.4). Section 0 holds the amendments, items 1 to 11. Items 1 and 2, the fresh review
+numbers (section 3.4). Section 0 holds the amendments, items 1 to 12. Items 1 and 2, the fresh review
 and the check of its fixes, are folded into the sections below; items 3 on override the sections
 they name, which keep their old text, marked [amendment N] where a reader would trip, except the
 places each item says it changed in place; an amendment wins where the two differ. File:line
@@ -1862,6 +1862,186 @@ symbol); an amendment's are at its own date.*
       offset gate as settled, and the thumbnail's twist); 8.5's matrix (its time in the dev profile,
       and the half turn); 8.8's thumbnail (the twist held, the tilt printed); 19.6's M3.6 and M3.7
       lines; and 22.1's M3.6 row (a pointer). Each but the header's count is marked [amendment 11].
+12. **What M3.10 settled (2026-11-30).** These override the sections they name, which are not
+    rewritten. D70 (drafted in M3.10), the slice's dated notes in DECISIONS (on D40, D54, D55 and
+    D67) and PROGRESS's M3.10 note hold the detail; where one of them says otherwise, this item
+    holds. The slice was built on the types its units share, in four units ((a) the open flow and
+    the source's edits, (b) the viewer, the overview and the lock's notices, (c) the Stitch pane,
+    the bench and the twins, (d) integration; the check passed at bf47c02 and again at 7685b6d),
+    reviewed afresh at 7685b6d (47 standing findings, which four merges made R1 to R42: 1 major, 21
+    minor and 20 nits, none refuted outright) and fixed in a round of four groups (the app, the
+    pane, playback and the runs, and the docs) ending at a695b04; the push rule's runs come after
+    it, before the merge.
+    - **What a camera's file opens as (13.1, 13.5, 5.3; D54; 22.1's row (a)).** The making job asks
+      `source::make`, through media's `camera_source` on the job, what a camera's file is: one whose
+      calibration reads and whose source `validate` takes gets an untitled project whose media is
+      that dual fisheye (the table's geometry with the generation the file names, `Tune::default()`,
+      gains off, front track 0), and opens locked and stitched. Departing from 22.1's row, which
+      shows "a `Known` entry with `stitchable: false`" as lenses with a notice and says nothing of a
+      project: a file without a calibration, one whose source is refused, one of a camera the table
+      doesn't stitch, a two-lens file that names no camera, and a camera's file whose first lens
+      can't be opened (R5: the making ends there, where it waited for that lens for good) get no
+      project, each shown as its lenses with its notice and `Lenses`. Why: a project of lenses gives
+      the window nothing to reframe (D70's Considered). An agent's project of a camera the table
+      doesn't stitch, which `project create` still makes a dual fisheye (amendment 11), is kept and
+      shown so. A project's camera source opens in its own order: the probe's lenses and the
+      source's tracks are compared as sets, and `stitched()` asks for the order, so a source naming
+      `[1, 0]` is stitched with each block on its own lens (R2).
+    - **The one-click edits and 11.4 (11.4, 13.3, 13.5, 18.2; amendment 9).** Stitch it reads the
+      camera's source again on a job. Treat as equirect is an Edit menu item for any media whose
+      source isn't equirect, and makes a camera's pair one picture and no more: the one-stream file
+      whose tag names another projection (docs/PROMPT.md's "tag a file as equirect") isn't served,
+      which is M3.19's by Pat's choice of 2026-11-28. 11.4's "on load and on add" is on a project's
+      open, at each change of its revision and when the probe answers, since the window adds no
+      media. Its words follow amendment 9: where the table's entry is settled, 11.4's sentence and
+      "Lens geometry measured"; where it is provisional, "the built-in table of cameras holds a
+      different guess (…). Use it?" and "Lens geometry replaced by the table's". The notice's button
+      is "Use it", and 13.3's **Use measured geometry** is that or **Use the table's geometry**.
+      13.5's "once per media" is a notice raised while its reason holds and, once dismissed, kept
+      dismissed while its file is open, through its lapsing and holding again.
+    - **The viewer (13.2).** `DrawKey` is as 13.2 writes it, both lenses by track, a stream of its
+      own repeating its slot and frame (`DrawKey::one`). `Doc.rig` isn't rebuilt by the source's
+      revision, which a preview doesn't move: `Doc::sync_rig` builds it again exactly when the
+      source (its gains among it), the tune in use (the pane's preview standing in for the stored
+      one), the lenses' sides or rung 5's default-tune switch change, and `rig_rev` counts the
+      builds. `stitched()` sits beside `raw_view()`: a locked pair, a calibration the table
+      stitches, a rig built, the pair open in the source's order, and Raw lenses off. Each pass
+      packs the rig once for the slots it shows (`pass_picture`), and the viewer and the overview
+      draw that one uniform; a pass without both lenses at one clip time paints the placeholder (R1,
+      whose control takes the guard out). The packer's refusal lets the doc's rig go and raises the
+      Rig and `Lenses` notices, as the builder's does (R6). Raw lenses' circles are each lens's own
+      angles, 90° and θ_max through its model, not where `Rig::texel`'s parallax-corrected ray puts
+      90°, about 0.46° further out at the default q. The overlay's per-lens decode is a locked
+      pair's alone, by the player's stream ("track 0 …"), any other open's streams given together
+      (R39). `ViewerResources::new` builds the six rig pipelines (both filters, under debug off, the
+      weights and the seam difference) with the window, about 205 ms on lavapipe where it took about
+      24 ms, and never on a pass. The export window's "Stitched export arrives with M3.11" is shown
+      by the open's streams (more than one column), so a pair shown stitched gets it too, with Start
+      off. 13.2's cites into the app predate M3.8 and M3.9; the code is found by name (`picture_ui`,
+      `raw_view`, `overview`).
+    - **The overview (13.2; amendment 5's 160 px; D55).** Two changes of means. The band and the
+      axes are painted by egui's painter from the rig (`overview::rig_marks`, made again only when
+      `rig_rev` changes), where 13.2 drew debug 6 at low alpha into the thumbnail; and amendment 5's
+      160 px is met by the thumbnail's own size, never under `STITCHED_MIN_PX` (160) physical
+      pixels, drawn 1:1 with a narrower pane clipping it, where the amendment rendered at 160 px or
+      more and scaled down. Why: the weights' mode is a second draw a pass, where the painter's mesh
+      draws the rig's own band; and on `insv_small()`'s rig a 128 × 64 thumbnail leaves 378 px
+      (4.61 %) uncovered, and 160 × 80 none. A file shown as its lenses has no thumbnail.
+    - **The Stitch pane (13.3; amendment 10's M3.10 hand-on).** It is 13.3 without its Exposure
+      (M3.15) and Profile (M3.16) lines and without Measure seam and Estimate distance (M3.13).
+      **Lens A** and **Lens B** are calibration blocks 0 and 1, the track in each heading ("Lens A,
+      track 1" under the X5 row's Reversed), never front and back until take 15 says which (M3.12).
+      Advanced holds eight conventions where 13.3 lists seven, the turn axis added, each a switch of
+      its type's own values and one `set_source` with status `user` and evidence naming the switch:
+      the binding (Swap lenses' edit), the canvas map, the stored angles' Euler class as six
+      switches (its axes, its order, the three signs and the roll offset, since `EulerConv` has 1152
+      values), the turn axis, the translation, the upright, the generation, and the V6 reading under
+      V6 alone (all 21 of `V6Reading::all()`). A fitted canvas map or fitted extrinsics are a
+      read-only line that wraps at the pane's visible width (R7), and under fitted extrinsics the
+      turn axis and the translation are disabled. `xi_delta` has no control, and every edit sends it
+      as stored. A lens's seven numbers and the seam's width and distance (a slider linear in q from
+      0 to 3.34 m⁻¹, and metres with ∞) preview on a clone only while held (`Form::settle`), a
+      refused value keeping the last preview with `validate`'s words (R13), and are one `set_stitch`
+      on release; a change held when the tab goes behind another is kept as one step (R33).
+      Amendment 10's "each lens's band as F025 built it" is shown as its least and greatest width
+      round the seam (`band_range`, arithmetic on the rig's fields: "Band about lens A: 9.43° to
+      10.57°"), since a tilt between the axes widens the band on one side of the seam and narrows it
+      on the other: at lens B yawed 8° with a 4° seam the weights' band runs from 0 to 11.45°, where
+      the one figure first shown read 4.00° (R3). `band_range` copies `feather_at`'s room term from
+      sphere, which a sphere method would replace.
+    - **The lock's notices (13.5, 9; amendment 6; D67).** The app now gives the player's
+      `LockRefused` (a warning) and `LensShort` (a note), which it passed over. `LockRefused` has
+      words of its own for each field: the slot floor's `"slots"` answered by the notice, with the
+      GPU memory notice's advice, and no fresh `Player`; a failed member's `"open"` its own;
+      "timing" naming each case the player refuses on it, a fragmented MP4 and tables that couldn't
+      be read among them (R32). `LensShort` names the track until the doc has a rig, then the
+      block's letter with its track ("Lens A, track 1"), reworded at once after Swap lenses (R31),
+      where section 9 says "lens B has N fewer frames"; it is said only while the pair is locked
+      (R30), and "once" is one banner drawn (R27). Each event is judged by the first fresh snapshot
+      of the open it came under (`judge_lock_events`), and one from a file since closed is dropped.
+      What is left of the late event: two pairs opened one after the other that refuse on one field,
+      or are short by the same lens and count, can't be told apart, since an event carries no open's
+      identity (D36); closing it needs the player to stamp its events with the open. A locked pair's
+      play span ends at the pair's end, its shorter lens's, where it was stream 0's.
+    - **The smoke run and `gui_smoke`'s stitched gate (13.5's Tier 2h; 19.4's row; 22.1's gates;
+      R4).** `--smoke-raw-lenses` and `--smoke-yaw DEG` are hidden and only with `--smoke`; the
+      document gains `stitched`, `streams[].decode_ms`, `asked.raw_lenses`, `asked.yaw` and the
+      settled part's `ui.work`. `gui_smoke` plays clip 8 stitched at `--smoke-yaw 90` (the default
+      view looks down a lens, the seam 90° to either side), and both X5 runs keep the raw view's
+      pair gates (locked, 0 unpaired, 0 resyncs, drops counted as pairs). "UI p99 within refresh" is
+      read as D53 reads the same words: after the first second each pass's own work at a p99 under
+      one refresh period, and the interval's p99 left at every clip's 1.5 periods, with `stitched`
+      true and at least 99 % of the expected UI frames presented. Why: under vsync the interval is
+      the period itself, and no 60 Hz UI p99 in the hw-reports is at or under one period (207 rows
+      over 41 reports, the lowest 17.0 ms), so the letter would fail every run on record. Pat may
+      read the words by their letter instead (D70's revisit). The stitched run's screenshot carries
+      the overlay and any notices (R36).
+    - **The stitched bench and its twins (19.4's row, 7.2; 22.1's row (d)).** Built in (c), not (d).
+      The perf pairs' `.insv` twins are each pair's bytes copied with synth's X5-like trailer
+      appended (193,262 B more at 2880² and 230,535 B at 3840² on the short pairs), not files synth
+      writes. 19.4's "0 dropped at ≥ 1.2× unthrottled" is read as two passes on a view turned 90°
+      onto the seam (which blends 1807 of 20,736 px at 192 × 108 on synth's small file):
+      unthrottled, every new locked pair stitched into the view with one stitch in flight at most,
+      the GPU finishing 1.2 × 29.97 (35.964) stitches or more in each full second; in real time, no
+      frame dropped after the first second, and every full second run. Both lenses decode on the
+      run's hardware path throughout both passes (R9), and the stitches the GPU finished are
+      counted, not the pairs put up (R10); skips, late presents, the share presented and decode
+      drops are recorded and not judged. 8K30 and 5.7K60 are recorded. Its Tier 1 twin,
+      `the_bench_harness_plays_a_stitched_pair`, holds its first pair within 1 LSB of
+      `StillRenderer`'s (control, the lenses swapped: 62,158 samples past 1 LSB, up to 151), and
+      needs two pairs drawn in its 1 s real-time pass (11 under a parallel run, 30 alone).
+    - **Rung 5 and its hardware twin (11.5; 13.5's tests; 22.1's gates).** Rung 5 is held on 11.5's
+      fixture with the first key's view turned 90° in yaw onto the seam, since the default view sees
+      one lens and blends no pixel: the viewer's 693 × 338 rect, 7,561 of whose pixels blend, is the
+      test's own `StillRenderer` reference of synth's truth within 1 LSB (0 past it); its
+      `Tune::default()` control misses (64,520 past 1 LSB, up to 111) and fails D32's other-driver
+      rule too (26.95 dB, SSIM 0.89072). The viewer's test on the small file holds only the lens the
+      default view sees (R12). Rung 7's rung 5, which the ladder names without a test, is
+      `rung5_on_the_hardware_adapter` (Tier 2h): the same window on the hardware adapter, held
+      within 1 LSB of that adapter's own still and to lavapipe's by D32's other-driver rule, its
+      control failing both; it waits for odin.
+    - **`never_blocks` (13.5).** A camera file opened, and the pane held and Swap lenses taken with
+      a pair locked, with no step past 250 ms and no camera read on the marked UI thread (control:
+      the trailer read there panics); the slowest step was 157.1 ms at bf47c02. Its M3.14, M3.15 and
+      M3.16 parts are theirs.
+    - **19.6's kittests row (the M3.10 line, changed in place).** "app kittests ≤ 10 s (M3.10,
+      M3.13)": at a35f384 `tests/stitch.rs` (18 tests, 1 ignored) took 15.39 to 16.24 s and
+      `tests/stitch_pane.rs` (6 tests) 10.62 to 11.04 s by their own clocks, 26.4 to 26.9 s
+      together, against the row's 10 s and the 7.0 s of it their `BUDGET_S` print (5.5 s and 1.5 s).
+      At 7685b6d they took 20.3 to 20.7 s, and the fix round's windows and steps (R1, R2, R5, R7,
+      R13 to R16, R27, R31, R33) added about 6 s. `tests/source.rs`, which opens no window, took
+      1.46 to 1.48 s against its own 2.0 s, beside the row. The heaviest windows are
+      `the_panes_edits_reach_the_picture` (9.85 to 10.30 s), `the_pane_fits_a_960_by_600_window`
+      (8.27 to 8.69 s) and `a_lens_number_edits_only_its_lens_in_one_undo_step` (7.95 to 8.47 s),
+      and every window's start builds the six rig pipelines, about 180 ms of it. The row stays at
+      10 s on paper, with the overrun named and measured, and is looked at again when M3 is done, as
+      Pat chose for M3.7's 7 s row on 2026-11-28; M3's budgets still sum to 137.5 s, and M3.13's
+      share of the row is gone. No check was cut and no fixture shrunk.
+    - **Handed on.** To M3.11: the export's refusal by streams and its "Stitched export arrives with
+      M3.11" wherever the open has more than one column (a camera's pair made one picture by Treat
+      as equirect among them), which the stitched export replaces; what a render makes of a camera
+      the table doesn't stitch; and the landing playback lacks after a locked member fails a seek or
+      a step before its end (amendment 6), on which no M3.10 check relies. To M3.12: the lenses'
+      front and back names. To M3.13: Alt-drag, Measure seam and Estimate distance, with no share of
+      the kittests row left. To M3.14: the fallback notice's proxy words and `never_blocks`'s LRV
+      part. To M3.15 and M3.16: the pane's Exposure and Profile lines. To M3.17: `gui_smoke`
+      stitched again, with an Auto analysis pending. To M3.18: a camera's EAC pair, shown as its
+      lenses in words of its own (`LENSES_EAC_PAIR`) until the window stitches one. To M3.19: the
+      one-stream "Treat as equirect". To playback: stamping the lock's events with their open (D67's
+      late event). To sphere: a method for `feather_at`'s room term, which `band_range` copies. In
+      the app: building the rig pipelines lazily, or at a pair's first lock.
+    - **Open.** The stitched gate's reading, for Pat (above); odin's stitched `gui_smoke` run with
+      its seam screenshots, the bench's gated and recorded rows and `rung5_on_the_hardware_adapter`;
+      the kittests row, at M3's end; D67's late event; `ViewerResources::new`'s 205 ms; the
+      overlay's per-lens decode named by the player's stream, so that under a `[1, 0]` source "track
+      0" is the file's track 1; View ▸ Raw lenses offered for a refused pair, where it changes
+      nothing seen; a refused rig's Rig notice left up after Treat as equirect, and a refused Stitch
+      it's `NoCalibration` until the file is forgotten; `xi_delta`'s missing control; a layout saved
+      with the Stitch tab, which an older build opens on the default layout; and the lock suite's
+      flakes and the smoke run's R20 flake (PROGRESS's Known issues).
+    - **Changed in place.** The header's paragraph on section 0 (the items run 1 to 12); 19.6's
+      M3.10 line (the overrun, the row kept at 10 s); and 22.1's M3.10 row (a pointer). Each but the
+      header's count is marked [amendment 12].
 
 ## 1. Summary
 
@@ -3945,7 +4125,7 @@ sphere's properties and rung 0 ≤ 30 s in release [amendment 4: in a debug buil
 opt-level 3] (M3.3); metrics, seam self-tests, the
 attribution matrix and rung 1 ≤ 15 s (M3.4, measured: about 13.6 s on four free cores in the debug build, the instrument binary 10.4 to 10.6 s of an 11 s share with none to spare: amendment 5); rung 3 and `frame --reference` ≤ 3 s [amendment 8: 4.5 s, measured 3.60 to 3.67 s] (M3.5, its own render of rung 1's pair included: amendment 5); the fit's
 recovery ≤ 15 s (M3.6: at about 70 ms for one candidate's strips and signature on one 768² frame, the 15 s holds at most about 200 such evaluations, and stage F as 8.4 writes it takes 220 a class at every step, so M3.6 steps on predicted fields or states its budget, amendment 5; 2 pair renders, 20 encoded frames, stage G on about 40 candidates and stage F on the survivors over 5 frame sets [G]; the 6-geometry and out-of-family runs are `fit-matrix`'s, 8.5) [amendment 11: measured 81.1 s (81.0 to 91.5 s), render's `fit` binary 11.81 to 12.24 s against its own 3 s, and the slice's four new binaries about 121 to 125 s in all, 129.45 s in the check at 8737519; the row kept at 15 s while Pat's card of 2026-11-29 is open]; the goldens binary + ≤ 7 s (M3.7, its own renders of rung 1's pairs included: amendment 5) [amendment 10: measured about 10.0 s, about 10.5 s with its harness tests; the row kept at 7 s while Pat's card is open] [amendment 11: Pat chose on 2026-11-28 to keep 7 s and look at it again when M3 is done]; the lock ≤ 10 s (M3.8, measured: its 32 tests 5.3 to 5.9 s alone and 6.7 to 7.4 s beside four busy loops, 5.5 s alone after D77's compute mips, none measured under load since: amendment 6); schema, edits
-and agents ≤ 3 s [amendment 9: 5 s, measured 4.7 to 4.9 s; 5.45 to 5.75 s after its fix round, and 6 s from Pat's choice of 2026-11-13] (M3.9); app kittests ≤ 10 s (M3.10, M3.13); export parity and controls ≤ 15 s
+and agents ≤ 3 s [amendment 9: 5 s, measured 4.7 to 4.9 s; 5.45 to 5.75 s after its fix round, and 6 s from Pat's choice of 2026-11-13] (M3.9); app kittests ≤ 10 s (M3.10, M3.13) [amendment 12: M3.10's two binaries measured 26.4 to 26.9 s at a35f384, 20.3 to 20.7 s at 7685b6d; the row kept at 10 s and looked at again when M3 is done, as for M3.7's]; export parity and controls ≤ 15 s
 (M3.11); LRV ≤ 5 s; exposure and profiles ≤ 3 s each; GoPro's synthetic EAC rungs ≤ 10 s (M3.18) and the caps' rows and parity ≤ 3 s (M3.20) [G]. M3 adds at most about 135 s [amendment 9: about 137 s; about 138 s with the M3.9 row at 6 s] to `cargo xtask
 check`; each slice note records the growth.
 
@@ -4018,7 +4198,7 @@ one reviewer each.
 | **M3.7** Stitch on the GPU (review: F025, F039, F055, F066, F120; the list budget; amendment 7) [amendment 10] | (a) `fs_rig` and its structs (10.3, as amendment 5 corrects it: the weights where no feather weighs, the mask's θ in angle, an output on the strips' grid); (b) the key, group 3, the rig uniform and each `LinearTarget`'s `rig_group` (`layouts::view_rig`), group 2's `layouts::sampler_caps` with `Projector`'s caps-off groups, `SourceRef`, `pack` with the frame's gains, and `StillRenderer`'s pair through `render_from` on all three upload paths (`SourceFrames`, `LensFrame`, `PlaneSource`) (10.1, 10.2, 10.4); (c) the `dfish_*` goldens, rung 2; (d) `frame` and `look` on the GPU through `agent::still`'s pair path (two `copy_out`s under path B, two imports under `--zero-copy`, the bytes otherwise, then `render_blurred`) [amendment 10: frame alone; look decodes by the bytes], and frame's hints (14); (e) RADV goldens and P-SHADE | M3.4; merges after M3.5 (rung 3's GPU half, `frame` and `look`) | the 24 old goldens byte-identical; each new row and control on lavapipe, three identical runs; the naga interface test; `a_pair_renders_alike_on_every_upload_path` byte-identical on lavapipe, with its swapped-buffers control differing; RADV goldens and P-SHADE's verdict on odin, and `zero_copy_pair_frame_matches_the_copy` under VA-API (DMA-BUF) and Vulkan (path B), against a software decode, strict, with the pair check's signature label; nothing renders into a slot's 8-bit planes (D77; amendment 6) | odin | none | a stitched still in about a second; agents' `look` at an `.insv` (shown to Pat under M3.6's geometry) |
 | **M3.8** Frame lock | section 9: (a) `MediaBackend::track_timing` (`FfmpegBackend` from P-TRK's MP4 tables, `None` otherwise), the open checks, `LockRefused` and `LensShort`; (b) `pick_pair`, `unpaired_presents` over every stream, `pair_wait`, `pair_resyncs`; (c) the group base in `FrameCache` (`set_group`, Tg as the members' playhead), the group `until`, group seeks and the end, the resync backstop; (d) slots and their floor of 2 per member, per-lens fallback; the `PerStream` test backend and the readback tests | M3.0 (`track_timing`); M3.1 (`mux_video_streams`' MP4 output, the corner codes, the two-track MP4 perf clips and the 2×64² test files) | `pick_pair`'s property at 100k; `a_locked_pair_never_shows_mismatched_frames` at 0 unpaired by tag and by content, its lock-off control above 0 on both; `a_locked_pair_paces_to_its_slowest_lens` meets the pacing rule in every case and its control fails; each planted fault refused by name, and the one-frame-short lens locked and ended at the shorter lens with one `LensShort`; the slot floor unlocks within `WAIT` and its no-floor control times out; the fallback test keeps lens 0 on hardware with one notice; old two-stream tests pass; on odin 0 unpaired by tag and by corner code, `zero_copy_pair_matches_copy` (9), and P-LOCK's verdict (8K25 on path B included) with the slot count | odin | 1, 2, 3, 4 (P-LOCK's 8K30, 8K25, 5.7K60 and 4K120) and 9 (real-time play), and M3.1's MP4 perf clips | the raw view never shows the lenses at different frames, and a lagging lens slows the pair instead of freezing it; `unpaired` and `pair_wait` in the overlay |
 | **M3.9** Schema 2 (review: F031 to F034, F036, F038's ξ bound, F049, F051, F063; F021's and U13's types in schema 2; the list budget; amendment 7) | section 11, once D47's Open card is checked (risk 15): (a) the model, migration and `validate`; (b) the three ops, their inverses, examples and core's per-op samples (`core/tests/project_edits.rs:1095`); the reference project's optional camera media 11 [amendment 9: 12], a synthetic `.insv` the agent test writes and probes; agent `edit()`'s server-side expansion of `set_source`'s camera form and `wired()`'s filter for it (11.3); 11.4's comparison in `check`, `render` and the summary; (c) `project_media`, 11.5's export and viewer fixture, agent `project create`, the `not_yet` refusals [amendment 9: until M3.11, in agents, `render` and `frame --project`] | M3.5 | both fixtures; the edit property at 100k; `validate` at each bound; the missing-`source` refusal; `project_create_x5` (Tier 2c) gives the trailer's hash; D57's example test with 24 ops, the three new ones applied to media 11 [amendment 9: 12] and undone exactly (`set_stitch`'s example setting both a tune and gains), `set_source`'s camera form read from the file (11.3); an old project renders the same bytes under a newer (fake) table entry | none | 8 | agents' projects of `.insv` files record camera, calibration and geometry; agents tag a file as equirect with `set_source` |
-| **M3.10** Stitched in the app (review: F025, F044, F045, F047, F068; amendment 7) | 13.2, 13.3 without profiles, 13.5, 11.4's notice: (a) open flow, `Doc.rig`, `DrawKey`, "Stitch it" and "Treat as equirect" (`set_source`, 18.2), and a `Known` entry with `stitchable: false` shown as lenses with a notice (5.3); (b) viewer, overview, Raw lenses, the lock's notices (`LensShort`, and `LockRefused` by its field, the slot-floor unlock's `"slots"` and a failed member's `"open"` among them, which the app now passes over: amendment 6); (c) the Stitch pane [amendment 10: it shows each lens's band as F025 built it]; (d) kittests and smoke, with the perf clips as `.insv` files (synth's trailer appended, 7.2) | M3.7, M3.8 (with P-LOCK's verdict as amendment 6 scores it, a Kill meaning 4.3's design note on the upload schedule first; Pat's answer on capping the all-trailing `until` [amendment 7: no cap for now, so no longer waited for]; and, if D77 doesn't hold on odin, Pat's call on zero copy's default on RADV/GFX11), M3.9, M3.1 (the 2×2880² perf clip `bench_playback_x5_stitched` gates on, 19.4); what Pat sees waits for M3.6 | rung 5 within 1 LSB on 11.5's fixture, its `Tune::default()` control missing; 13.5's kittests, among them "Treat as equirect" in one undo step and the `stitchable: false` notice; on odin `gui_smoke` on clip 8 at 8K30 ≥ 99 % presented with UI p99 within refresh, its stitched run under the raw view's pair gates (locked, 0 unpaired, 0 resyncs, drops counted as pairs: amendment 6), and `bench_playback_x5_stitched` (19.4); seam screenshots in the note, under M3.6's provisional entry (if M3.6 hasn't merged, the note says "placeholder geometry" and the screenshots wait for it) | odin | 1, 3, 8, and M3.1's 2×2880² perf clip | once M3.6 has merged, **clip 8 plays stitched** under its provisional geometry; per-lens numbers in the Stitch pane |
+| **M3.10** Stitched in the app (review: F025, F044, F045, F047, F068; amendment 7) [amendment 12] | 13.2, 13.3 without profiles, 13.5, 11.4's notice: (a) open flow, `Doc.rig`, `DrawKey`, "Stitch it" and "Treat as equirect" (`set_source`, 18.2), and a `Known` entry with `stitchable: false` shown as lenses with a notice (5.3); (b) viewer, overview, Raw lenses, the lock's notices (`LensShort`, and `LockRefused` by its field, the slot-floor unlock's `"slots"` and a failed member's `"open"` among them, which the app now passes over: amendment 6); (c) the Stitch pane [amendment 10: it shows each lens's band as F025 built it]; (d) kittests and smoke, with the perf clips as `.insv` files (synth's trailer appended, 7.2) | M3.7, M3.8 (with P-LOCK's verdict as amendment 6 scores it, a Kill meaning 4.3's design note on the upload schedule first; Pat's answer on capping the all-trailing `until` [amendment 7: no cap for now, so no longer waited for]; and, if D77 doesn't hold on odin, Pat's call on zero copy's default on RADV/GFX11), M3.9, M3.1 (the 2×2880² perf clip `bench_playback_x5_stitched` gates on, 19.4); what Pat sees waits for M3.6 | rung 5 within 1 LSB on 11.5's fixture, its `Tune::default()` control missing; 13.5's kittests, among them "Treat as equirect" in one undo step and the `stitchable: false` notice; on odin `gui_smoke` on clip 8 at 8K30 ≥ 99 % presented with UI p99 within refresh, its stitched run under the raw view's pair gates (locked, 0 unpaired, 0 resyncs, drops counted as pairs: amendment 6), and `bench_playback_x5_stitched` (19.4); seam screenshots in the note, under M3.6's provisional entry (if M3.6 hasn't merged, the note says "placeholder geometry" and the screenshots wait for it) | odin | 1, 3, 8, and M3.1's 2×2880² perf clip | once M3.6 has merged, **clip 8 plays stitched** under its provisional geometry; per-lens numbers in the Stitch pane |
 | **M3.11** Export from the pair (review: F046, F052, F053, F086, F094, F095; the list budget; amendment 7) | section 12: (a) decode, `Held`, the zip and `pairs_ahead` (D56's lead counted in pairs); (b) every project renderer takes the pair, `not_yet` gone; (c) parity, controls and benches; (d) the end-to-end note | M3.7, M3.9, M3.1's K1 verdict; merges after M3.10; its note (d) waits for M3.6 | rung 4 flat (on a side seam) and 360 on 11.5's fixture with its four controls (lens 1 late, both late, the tune dropped, gains off on the Auto twin); an export of an `InsvFault::LensOneFrameShort` file ends at the shorter lens with the viewer's warning ("lens B has N fewer frames"), on the frame the player ends on; the app's `the_export_yields_while_a_locked_pairs_lens_lags` with its per-slot control; on odin `stitched_export_matches_preview` at M2's VA-API floors (47.7 / 50.1 dB) with the frame-late and planted-gain controls, and `bench_export_4k30_from_insv` over the whole export from 5.7K30 (600 frames) and 8K30 (all of clip 8), where a miss goes to Pat as a decision card with stage times; huginn's rows read "pending huginn"; **the note to Pat**, under M3.6's provisional entry: commands, what to look at, the geometry's status, limits | odin; huginn when it answers | 1, 8 | once M3.6 has merged, **clip 8 exported stitched**, flat and 360, from the window, the CLI and agents |
 | **M3.11b** (only if K1 fails, or K4 or K2's export half when huginn answers) | the export decodes onto its own device through path B or A (4.3), each lens's planes reaching `render_yuv`'s `Pair` as `PlaneSource::Buffer` or `Imported` (10.4) | M3.11 | section 12's done-when with the decode stage under 25 ms a pair at 8K30 on odin; where K4 or K2's export half failed, huginn's path A row at ≥ 30 fps, reading "pending huginn" until its paste returns | odin; huginn in that case | 1, 8 | the 8K30 export at real time |
 | **M3.12** Geometry settled (review: F028; U14; amendment 7) | `rig-fit` on takes 14 and 15 under 8.6's rules (clip 12, once Pat exports it, compared where the fit leaves a question open, as Pat agreed on 2026-11-01); `known` settled or redirected (8.7); `screen_side_track`; seam rows gated; insta360.md updated | M3.6; takes 14 and 15. Nothing waits for it: until they come, PROGRESS lists it as waiting on them, the X5 entry keeps M3.6's provisional numbers and the `seam_quality_*` rows stay recorded | each row of 8.6 settled by its rule or written up as open with its numbers; `seam_quality_take14` and `_clip8` gated at the floor + 3σ, σ as 8.4 defines it; `samples_binding_take15`; D64 final; a short review of its own, since it may come after M3.21 | none | 14, 15 | the badge reads "measured"; lenses named front and back; one notice on older projects |
