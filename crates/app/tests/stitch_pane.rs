@@ -1497,7 +1497,7 @@ fn inside(rects: &[(String, Rect)], within: Rect) -> Result<(), String> {
 /// pane, lie between its left and right edges ([`across_in_view`]).
 /// Controls, each the same check on a layout that must fail: the fitted
 /// words as a row of Advanced's grid, as the pane drew them before R7
-/// (`StitchPane::fitted_in_grid`), at 232 points and at 32; in the
+/// (`AppState.controls.fitted_in_grid`), at 232 points and at 32; in the
 /// narrowed column, where a switch is wider than the pane (the M3.10
 /// review's R16), the upright's switch scrolled to, and the lower row's
 /// tabs, whose titles run past the window's edge; and at 32 points the
@@ -1545,7 +1545,7 @@ fn the_pane_fits_a_960_by_600_window() {
     });
     words_in_view(&mut h, &word).unwrap();
     words_in_view(&mut h, FITTED_UNREAD).unwrap();
-    h.state_mut().state.reframe.stitch.fitted_in_grid = true;
+    h.state_mut().state.controls.fitted_in_grid = true;
     until(&mut h, "the fitted extrinsics as a row of the grid", |h| {
         pane(h).query_by_label(&word).is_some()
     });
@@ -1553,7 +1553,7 @@ fn the_pane_fits_a_960_by_600_window() {
         "the fitted extrinsics as a row of the grid, as before R7",
         words_in_view(&mut h, &word),
     );
-    h.state_mut().state.reframe.stitch.fitted_in_grid = false;
+    h.state_mut().state.controls.fitted_in_grid = false;
     until(&mut h, "the fitted extrinsics wrapped again", |h| {
         pane(h).query_by_label(&word).is_none()
     });
@@ -1595,7 +1595,7 @@ fn the_pane_fits_a_960_by_600_window() {
     words_across(&mut h, FITTED_UNREAD).unwrap();
     let why = must_fail("words taller than the pane", words_in_view(&mut h, &word));
     eprintln!("narrowest: {why}");
-    h.state_mut().state.reframe.stitch.fitted_in_grid = true;
+    h.state_mut().state.controls.fitted_in_grid = true;
     until(&mut h, "the fitted extrinsics as a row of the grid", |h| {
         pane(h).query_by_label(&word).is_some()
     });

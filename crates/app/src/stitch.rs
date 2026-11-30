@@ -61,14 +61,6 @@ pub struct StitchPane {
     /// The pane was drawn this pass: [`let_go_unless_drawn`] reads it
     /// once the tiles are drawn, and clears it.
     drawn: bool,
-    /// The tests' switch, in the manner of the player's `old_idle_rule`: a
-    /// fitted canvas map or fitted extrinsics drawn as a row of Advanced's
-    /// grid, as before the M3.10 review's R7, where the grid lays its
-    /// words out on one line past the pane's edge. The control of the test
-    /// that holds them inside the pane; the app never sets it, and a
-    /// project let go resets it with the rest of the pane.
-    #[doc(hidden)]
-    pub fitted_in_grid: bool,
 }
 
 /// A value `validate` refused, and where.
@@ -412,7 +404,7 @@ pub fn stitch_ui(s: &mut AppState, ui: &mut egui::Ui) {
     let refusal = s.reframe.stitch.refusal.clone();
     let mut seam = s.reframe.stitch.seam;
     let mut advanced = s.reframe.stitch.advanced;
-    let in_grid = s.reframe.stitch.fitted_in_grid;
+    let in_grid = s.controls.fitted_in_grid;
     let mut actions = Vec::new();
     ui.scope_builder(egui::UiBuilder::new().accessibility_label(PANE), |ui| {
         // The region's rect on screen, which egui gives a widget's node
@@ -557,8 +549,8 @@ fn refusal_line(ui: &mut egui::Ui, refusal: Option<&Refusal>, steps: &[&str]) {
 }
 
 /// Geometry, read-only (13.3), with Swap lenses, the table's geometry
-/// where 11.4 applies, and Advanced; `in_grid` is
-/// [`StitchPane::fitted_in_grid`].
+/// where 11.4 applies, and Advanced; `in_grid` is the tests' switch
+/// [`Controls::fitted_in_grid`](crate::app::Controls::fitted_in_grid).
 fn geometry_section(
     ui: &mut egui::Ui,
     form: &mut Form<'_>,

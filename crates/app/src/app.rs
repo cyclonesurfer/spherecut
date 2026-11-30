@@ -314,6 +314,11 @@ pub struct Controls {
     /// them (D67): the control of the test that holds the guard, which
     /// hands the pass such a pair under a snapshot still locked.
     pub pair_of_two_times: bool,
+    /// The Stitch pane draws a fitted canvas map or fitted extrinsics as
+    /// a row of Advanced's grid, as before the M3.10 review's R7, where
+    /// the grid lays its words out on one line past the pane's edge: the
+    /// control of the test that holds them inside the pane.
+    pub fitted_in_grid: bool,
 }
 
 /// The app.
