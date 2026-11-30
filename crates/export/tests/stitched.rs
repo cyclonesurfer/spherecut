@@ -514,13 +514,14 @@ fn rung4_flat_on_a_side_seam_matches_the_reference_rig() {
 /// each required to miss its passing export's floor: on the twin's cell,
 /// lens 1 a frame late; on each of the three cells, the tune dropped.
 ///
-/// Left out of the suite's run while the twin's cell can't pass: its own
-/// export's worst frame, 44.12 dB and SSIM 0.97846, is under PLAN's 0.98,
-/// the lowest a floor may be, since the noise the twin's lens 1 needs to
-/// move costs libx265 more than that. Every cell and control is here, and
-/// `--ignored --exact` runs them.
+/// Left out of plain `cargo test` while the twin's cell can't pass: its
+/// own export's worst frame, 44.12 dB and SSIM 0.97846 here, is under
+/// PLAN's 0.98, the lowest a floor may be, since the noise the twin's
+/// lens 1 needs to move costs libx265 more than that. Every cell and
+/// control is here: `--ignored --exact` runs them, and so does hw-test,
+/// which runs every ignored test.
 #[test]
-#[ignore = "M3.11 unit (c): the twin's 360 export misses PLAN's SSIM floor (0.97846 < 0.98); open"]
+#[ignore = "open: the twin's 360 export in libx265 is under PLAN's SSIM floor (0.97846 < 0.98)"]
 fn rung4_360_matches_the_reference_rig() {
     let _time = timed("rung4_360_matches_the_reference_rig");
     let scratch = Scratch::new("rung4-360");
