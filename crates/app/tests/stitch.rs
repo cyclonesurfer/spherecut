@@ -3211,6 +3211,16 @@ fn a_pass_of_two_times(h: &mut H, control: bool) -> Result<(), String> {
         .map_or(Ok(()), one_clip_time)
 }
 
+/// Whether a pass painted no pair newer than `before`, the pair's key
+/// painted before it: none, or the same.
+fn no_new_pair(before: &Option<DrawKey>, painted: &Option<DrawKey>) -> Result<(), String> {
+    if painted.is_none() || painted == before {
+        Ok(())
+    } else {
+        Err(format!("a new pair painted: {painted:?} after {before:?}"))
+    }
+}
+
 /// A locked pair whose slots fall below the floor says so and never
 /// draws a pair apart (M3 plan section 9; amendment 6's "slots"):
 /// `insv_small()` stitched and paused, one pass handed the pair on
@@ -3227,7 +3237,8 @@ fn a_pass_of_two_times(h: &mut H, control: bool) -> Result<(), String> {
 /// times with the guard taken out (`Controls::pair_of_two_times`), which
 /// must give the viewer the pair apart; the run with no failure planted
 /// given to the notice's check; a key of two clip times, built by the
-/// test, given to the pair's check.
+/// test, given to the pair's check; the stitched pair's key, painted
+/// after none, given to the refusal's pass's check.
 #[test]
 fn a_slots_refusal_says_so_and_never_draws_a_pair_apart() {
     let _t = timed("a_slots_refusal_says_so_and_never_draws_a_pair_apart");
@@ -3282,16 +3293,17 @@ fn a_slots_refusal_says_so_and_never_draws_a_pair_apart() {
         }
         let s = &h.state().state;
         if s.notices.get(&NoticeKind::LockRefused).is_some() {
-            assert!(
-                painted.is_none() || painted == before,
-                "the refusal's pass painted a new pair: {painted:?} after {before:?}"
-            );
+            no_new_pair(&before, &painted).unwrap();
             break;
         }
         assert!(start.elapsed() < WAIT, "no refusal within {WAIT:?}");
         common::pace(Duration::from_millis(5));
     }
     eprintln!("{pairs} pair draws checked, playing, before the refusal");
+    must_fail(
+        "the stitched pair painted on a pass with none before it",
+        no_new_pair(&None, &Some(pair.clone())),
+    );
     common::step_until(&mut h, WAIT, "the lenses drawn", |a| {
         assert!(
             a.state.raw_view(),
