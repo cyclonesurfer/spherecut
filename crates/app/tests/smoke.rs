@@ -1188,6 +1188,10 @@ fn the_smoke_run_exports_a_camera_file_stitched() {
     let ran = began.elapsed().as_secs_f64();
     let e = &run.doc["result"]["export"];
     eprintln!("{}", serde_json::to_string_pretty(e).unwrap());
+    eprintln!(
+        "the stitched run: played {} s, ended {}",
+        run.doc["result"]["played_s"], run.doc["result"]["ended"]
+    );
     exported_stitched(&run.doc, &out, 30).unwrap();
     assert_eq!(run.doc["result"]["asked"]["yaw"], 90.0);
     assert_eq!(e["preset"], "flat-1x1-1080");
@@ -1272,6 +1276,10 @@ fn the_smoke_run_exports_a_camera_file_stitched() {
     eprintln!(
         "{}",
         serde_json::to_string_pretty(&refused_run.doc["result"]["export"]).unwrap()
+    );
+    eprintln!(
+        "the equirect project's run: played {} s, ended {}",
+        refused_run.doc["result"]["played_s"], refused_run.doc["result"]["ended"]
     );
     refused_in(&refused_run.doc, &words, &refused_out).unwrap();
 
