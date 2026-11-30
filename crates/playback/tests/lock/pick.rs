@@ -30,7 +30,7 @@ use spherecut_media::backend::{
 };
 use spherecut_media::mp4::TrackTiming;
 use spherecut_media::probe::{ProbeError, ProbeReport};
-use spherecut_playback::lock::{pick_pair, show_pair, show_pair_over};
+use spherecut_playback::lock::{pairs_ahead, pick_pair, show_pair, show_pair_over};
 use spherecut_playback::{
     CacheBudget, Counter, DecoderPreference, LockSpec, LockStatus, LockTest, PREROLL_FRAMES,
     PerfStats, Player, PlayerConfig, Presented, SlotFrame, SlotState, SlotView, Stage,
@@ -1065,9 +1065,117 @@ fn the_pacing_rule_names_the_part_a_run_fails() {
     assert_eq!(e, Unpaced::NoEnd);
 }
 
+/// `pairs_ahead` counts the clip times after the shown one at which both
+/// members hold a Ready slot of the open epoch, each at exactly that
+/// time: lens 0 two frames ahead with lens 1 none is no pair; both at one
+/// time is one, at two times two; a stale epoch, a Shown slot, a time at
+/// or before the shown one, another stream, and a member's second slot at
+/// a time count for nothing (D56's lead counted in pairs, M3 plan section
+/// 12).
+///
+/// Control: today's per-slot count of the same views, every Ready slot
+/// after the shown time whatever its stream (as `SlotStats::ready`
+/// counts), finds 2 where `pairs_ahead` finds none.
 #[test]
-#[ignore = "M3.11 unit (a)"]
 fn pairs_ahead_counts_the_clip_times_both_members_hold_ahead() {
     let _time = timed("pairs_ahead_counts_the_clip_times_both_members_hold_ahead");
-    todo!()
+    const EPOCH: u64 = 2;
+    let view = |index: usize, state: SlotState, stream: usize, epoch: u64, k: i64| SlotView {
+        index,
+        state,
+        word: index as u64,
+        frame: SlotFrame {
+            stream,
+            epoch,
+            time: at(k),
+            pts: k,
+            run: 0,
+            seq: k as u64,
+            duration: Some(RATE.frame_duration()),
+        },
+    };
+    let ready =
+        |index: usize, stream: usize, k: i64| view(index, SlotState::Ready, stream, EPOCH, k);
+    let shown = at(3);
+    // The pair on screen, at the shown time, and what else the slots hold.
+    let with = |more: &[SlotView]| -> Vec<SlotView> {
+        [
+            view(0, SlotState::Shown, 0, EPOCH, 3),
+            view(1, SlotState::Shown, 1, EPOCH, 3),
+        ]
+        .iter()
+        .chain(more)
+        .copied()
+        .collect()
+    };
+    let lone = with(&[ready(2, 0, 4), ready(3, 0, 5)]);
+    let cases: Vec<(&str, Vec<SlotView>, usize)> = vec![
+        ("lens 0 two ahead, lens 1 none", lone.clone(), 0),
+        (
+            "both at one time",
+            with(&[ready(2, 0, 4), ready(3, 1, 4), ready(4, 0, 5)]),
+            1,
+        ),
+        (
+            "both at two times",
+            with(&[
+                ready(2, 0, 4),
+                ready(3, 1, 4),
+                ready(4, 0, 5),
+                ready(5, 1, 5),
+            ]),
+            2,
+        ),
+        (
+            "lens 1's of a stale epoch",
+            with(&[ready(2, 0, 4), view(3, SlotState::Ready, 1, EPOCH - 1, 4)]),
+            0,
+        ),
+        (
+            "lens 1's Shown",
+            with(&[ready(2, 0, 4), view(3, SlotState::Shown, 1, EPOCH, 4)]),
+            0,
+        ),
+        (
+            "both at and before the shown time",
+            with(&[
+                ready(2, 0, 3),
+                ready(3, 1, 3),
+                ready(4, 0, 2),
+                ready(5, 1, 2),
+            ]),
+            0,
+        ),
+        (
+            "another stream's",
+            with(&[ready(2, 0, 4), ready(3, 2, 4)]),
+            0,
+        ),
+        (
+            "lens 0 twice at one time",
+            with(&[ready(2, 0, 4), ready(3, 0, 4), ready(4, 1, 4)]),
+            1,
+        ),
+    ];
+    let counts = |count: &dyn Fn(&[SlotView]) -> usize| {
+        cases.iter().all(|(name, views, want)| {
+            let got = count(views);
+            if got != *want {
+                eprintln!("{name}: {got}, not {want}");
+            }
+            got == *want
+        })
+    };
+    assert!(counts(&|views| pairs_ahead(views, [0, 1], EPOCH, shown)));
+    assert_eq!(pairs_ahead(&lone, [1, 0], EPOCH, shown), 0);
+
+    // Control: every Ready slot after the shown time, as a slot count.
+    let per_slot = |views: &[SlotView]| {
+        views
+            .iter()
+            .filter(|v| v.state == SlotState::Ready && v.frame.time > shown)
+            .count()
+    };
+    assert_eq!(per_slot(&lone), 2);
+    must_fail("today's per-slot count", counts(&per_slot));
 }

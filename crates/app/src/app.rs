@@ -323,7 +323,7 @@ pub struct Controls {
     /// a locked pair, as before M3.11: the control of
     /// `the_export_yields_while_a_locked_pairs_lens_lags`, under which the
     /// fast lens alone makes a lead and the export doesn't yield (M3 plan
-    /// section 12). Nothing reads it before M3.11 unit (a).
+    /// section 12). `AppState::viewer_lead` reads it.
     pub per_slot_lead: bool,
     /// The faults the window's exports carry, which `export_job` copies
     /// into each job: F046's kittest plants `old_order` and `hold_drop`

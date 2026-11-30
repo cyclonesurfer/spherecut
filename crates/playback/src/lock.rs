@@ -209,10 +209,28 @@ pub fn pick_pair(
 /// a Ready slot of open `epoch` at, each at exactly that time: the
 /// viewer's lead counted in pairs, which a locked pair's export yields to
 /// (M3 plan section 12; D56's lead counted in pairs). A pure sibling of
-/// [`pick_pair`], which reads the views alike.
-#[expect(unused_variables, reason = "M3.11 unit (a) writes the body")]
+/// [`pick_pair`], which reads the views alike. A Shown slot, a slot of
+/// another epoch or stream, and a time at or before `shown` count for
+/// nothing, and a member's two slots at one time count once.
 pub fn pairs_ahead(views: &[SlotView], members: [usize; 2], epoch: u64, shown: Time) -> usize {
-    todo!("M3.11 unit (a)")
+    let ready = |m: usize| {
+        views
+            .iter()
+            .filter(move |v| {
+                v.state == SlotState::Ready
+                    && v.frame.epoch == epoch
+                    && v.frame.stream == m
+                    && v.frame.time > shown
+            })
+            .map(|v| v.frame.time)
+    };
+    let mut times: Vec<Time> = ready(members[0]).collect();
+    times.sort_unstable();
+    times.dedup();
+    times
+        .into_iter()
+        .filter(|&t| ready(members[1]).any(|u| u == t))
+        .count()
 }
 
 /// Show both slots of `pair` or neither: each through `try_show`, and if

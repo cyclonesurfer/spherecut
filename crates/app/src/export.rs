@@ -26,7 +26,8 @@ use spherecut_core::project::{AudioChoice, Codec, Edit, EncoderChoice, Output, P
 use spherecut_core::time::Time;
 use spherecut_export::{Export, ExportError, ExportJob, Pace, Progress, Report};
 use spherecut_media::doctor::{DoctorReport, Severity};
-use spherecut_playback::{PlayerConfig, VaapiDrain};
+use spherecut_playback::lock::pairs_ahead;
+use spherecut_playback::{LockStatus, PlayerConfig, VaapiDrain};
 use spherecut_render::Gpu;
 
 use crate::app::{AppState, DoctorState};
@@ -221,10 +222,26 @@ impl AppState {
     /// Whether the viewer has frames in hand beyond the one it shows, so
     /// that the export's stages may start a frame's work while it plays
     /// (D56): [`LEAD_FRAMES`] ready in their slots, or as many as the
-    /// slots hold beside the shown frame and one a draw holds. Always
-    /// while it doesn't play.
+    /// slots hold beside the shown frame and one a draw holds. For a
+    /// locked pair they are counted in pairs, clip times after the pair
+    /// shown at which both lenses hold a ready frame, against each lens's
+    /// share of the slots (`pair_lead`; M3 plan section 12), so that one
+    /// lens running ahead while the other lags is no lead; with no
+    /// player or no pair shown yet, as for one stream. Always while it
+    /// doesn't play.
     pub(crate) fn viewer_lead(&self) -> bool {
-        lead(self.snapshot.want_play, &self.snapshot.slots)
+        let s = &self.snapshot;
+        let locked = s.lock.is_some_and(|l| l.status == LockStatus::Locked);
+        if locked
+            && !self.controls.per_slot_lead
+            && let Some(player) = &self.player
+            && let Some(Some(shown)) = s.shown.first()
+        {
+            // The slots' views never wait, so the UI thread may read them.
+            let views = player.slots().views();
+            return pair_lead(s.want_play, &views, s.epoch, shown.time, s.slots.active);
+        }
+        lead(s.want_play, &s.slots)
     }
 
     /// Whether the export is held to a frame a UI pass: the viewer
@@ -448,6 +465,23 @@ fn unstitched(path: &Path, lenses: usize) -> ExportError {
 /// [`AppState::viewer_lead`], from what the player says.
 fn lead(playing: bool, slots: &spherecut_playback::slots::SlotStats) -> bool {
     !playing || slots.ready >= LEAD_FRAMES.min(slots.active.saturating_sub(2)).max(1)
+}
+
+/// [`AppState::viewer_lead`] for a locked pair, from the player's slot
+/// `views` of open `epoch` and the time of the pair `shown`: the pairs
+/// both lenses hold ready after it ([`pairs_ahead`]) against each
+/// member's share of the `active` slots beside its shown frame and one a
+/// draw holds, [`LEAD_FRAMES`] or fewer, one pair at 6 slots and two at 8
+/// (M3 plan section 12). Always while it doesn't play.
+fn pair_lead(
+    playing: bool,
+    views: &[spherecut_playback::SlotView],
+    epoch: u64,
+    shown: Time,
+    active: usize,
+) -> bool {
+    let need = LEAD_FRAMES.min((active / 2).saturating_sub(2)).max(1);
+    !playing || pairs_ahead(views, [0, 1], epoch, shown) >= need
 }
 
 /// The device an export renders on: a second one on the window's adapter,
@@ -1136,10 +1170,77 @@ mod tests {
         assert_eq!(format_duration(Duration::from_secs(65)), "1:05");
     }
 
+    /// A locked pair's lead is counted in pairs ahead of the one shown,
+    /// against each member's share of the slots: at 6 slots, lens 0 two
+    /// frames ahead with lens 1 none is no lead and one pair is; at 8, one
+    /// pair isn't and two are; while the viewer doesn't play there is
+    /// always one (D56's lead counted in pairs, M3 plan section 12).
+    ///
+    /// Control: today's lead, on the `SlotStats` the same views make,
+    /// finds a lead in lens 0's two frames where `pair_lead` finds none.
     #[test]
-    #[ignore = "M3.11 unit (a)"]
     fn a_locked_pairs_lead_counts_pairs_not_slots() {
-        todo!()
+        use spherecut_core::time::FrameRate;
+        use spherecut_playback::slots::SlotStats;
+        use spherecut_playback::{SlotFrame, SlotState, SlotView};
+        use spherecut_testkit::control::must_fail;
+
+        const EPOCH: u64 = 1;
+        let at = |k: i64| FrameRate::FPS_30.frame_to_time(k).unwrap();
+        let view = |index: usize, state: SlotState, stream: usize, k: i64| SlotView {
+            index,
+            state,
+            word: index as u64,
+            frame: SlotFrame {
+                stream,
+                epoch: EPOCH,
+                time: at(k),
+                pts: k,
+                run: 0,
+                seq: k as u64,
+                duration: Some(FrameRate::FPS_30.frame_duration()),
+            },
+        };
+        // The pair shown at frame 3, and Ready frames `(stream, frame)`.
+        let views = |ahead: &[(usize, i64)]| -> Vec<SlotView> {
+            let shown = [
+                view(0, SlotState::Shown, 0, 3),
+                view(1, SlotState::Shown, 1, 3),
+            ];
+            let ready = ahead
+                .iter()
+                .enumerate()
+                .map(|(i, &(stream, k))| view(i + 2, SlotState::Ready, stream, k));
+            shown.into_iter().chain(ready).collect()
+        };
+        let shown = at(3);
+        let lone = views(&[(0, 4), (0, 5)]);
+        let one = views(&[(0, 4), (1, 4)]);
+        let two = views(&[(0, 4), (1, 4), (0, 5), (1, 5)]);
+        let pairs = |playing: bool, v: &[SlotView], active: usize| {
+            pair_lead(playing, v, EPOCH, shown, active)
+        };
+        assert!(pairs(true, &one, 6));
+        assert!(!pairs(true, &one, 8));
+        assert!(pairs(true, &two, 8));
+        assert!(pairs(false, &lone, 6));
+        assert!(pairs(false, &views(&[]), 8));
+
+        // Control: today's lead on the slots those views fill.
+        let stats = |v: &[SlotView], active: usize| SlotStats {
+            active,
+            ready: v.iter().filter(|v| v.state == SlotState::Ready).count(),
+            shown: v.iter().filter(|v| v.state == SlotState::Shown).count(),
+            ..SlotStats::default()
+        };
+        let no_lead_in_one_lens = |lead_of: &dyn Fn(&[SlotView], usize) -> bool| {
+            !lead_of(&lone, 6) && !lead_of(&views(&[(0, 4), (0, 5), (0, 6)]), 8)
+        };
+        assert!(no_lead_in_one_lens(&|v, active| pairs(true, v, active)));
+        must_fail(
+            "today's lead on the slots",
+            no_lead_in_one_lens(&|v, active| lead(true, &stats(v, active))),
+        );
     }
 
     /// The export's refusal of an equirect source on a camera's pair and
