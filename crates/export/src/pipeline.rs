@@ -465,7 +465,11 @@ pub(crate) fn run(
     if stop.is_shut_down() {
         return Err(ExportError::Cancelled);
     }
-    let want = expected(job, preset, &plan, audio_plan.as_ref());
+    // F052: the colour the encoder asked for, which the file must carry.
+    let want = Expected {
+        color: Some(setup.color),
+        ..expected(job, preset, &plan, audio_plan.as_ref())
+    };
     // A failed check drops `tmp`, which removes it.
     let checks = check::check(tmp.path(), &want, stop.shutdown_flag()).map_err(|e| {
         if stop.is_shut_down() {
@@ -3193,7 +3197,7 @@ mod tests {
 
     /// The checks a flat export with audio passes, in order: an equirect
     /// source's list, as `tests/mp4.rs`'s flat export gives it.
-    const FLAT_CHECKS: [&str; 11] = [
+    const FLAT_CHECKS: [&str; 12] = [
         "probe",
         "layout",
         "codec",
@@ -3201,6 +3205,7 @@ mod tests {
         "frames",
         "duration",
         "rate",
+        "color",
         "spherical",
         "audio",
         "ffmpeg_sphere",

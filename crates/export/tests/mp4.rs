@@ -265,6 +265,7 @@ fn a_360_export_has_the_moov_first_v1_and_v2_and_no_video_edit_list() {
             "frames",
             "duration",
             "rate",
+            "color",
             "st3d",
             "sv3d",
             "v1",
@@ -304,6 +305,7 @@ fn a_flat_export_has_the_moov_first_and_no_spherical_metadata() {
             "frames",
             "duration",
             "rate",
+            "color",
             "spherical",
             "audio",
             "ffmpeg_sphere",
@@ -343,7 +345,8 @@ fn a_flat_export_has_the_moov_first_and_no_spherical_metadata() {
             channels: 2,
             ambix: false,
         }),
-        color: None,
+        // What libx264's setup asks for, as the export's own check does.
+        color: Some(spherecut_media::encode::ColorTags::BT709_LIMITED.with_chroma_location(1)),
     };
     let flag = || Arc::new(AtomicBool::new(false));
     assert_eq!(check(&out, &want, flag()).unwrap(), report.checks);
@@ -406,8 +409,56 @@ fn a_flat_export_has_the_moov_first_and_no_spherical_metadata() {
     assert!(e.to_string().starts_with("check: ffmpeg_sphere: "), "{e}");
 }
 
+/// A libx265 export's checks hold its colour, right after its rate: the
+/// stream tagged as the encoder asked, BT.709 at limited range with
+/// chroma sited left (F052, M3 plan amendment 7).
+///
+/// Control: `check` of the same file with no colour asked for, given the
+/// "color is in the list" check, must fail.
 #[test]
-#[ignore = "M3.11 unit (a)"]
 fn a_software_hevc_exports_checks_hold_its_colour() {
-    todo!()
+    let src = source("mp4-hevc-colour", Audio::None);
+    let scratch = Scratch::new("mp4-hevc-colour");
+    let trim = Range {
+        start: secs(1, 4),
+        end: secs(3, 4),
+    };
+    let flat = Output::Flat {
+        aspect: Aspect::Wide,
+        short_side: 1080,
+    };
+    let p = project(&src, trim, flat, Codec::Hevc, 0.0);
+    let out = scratch.0.join("hevc.mp4");
+    let mut job = ExportJob::new(p, &out, gpu().clone());
+    job.draft = true;
+    let report = common::run(job).unwrap();
+    assert_eq!(report.encoder, "libx265");
+    let colour_after_rate = |checks: &[spherecut_export::Checked]| {
+        let names: Vec<_> = checks.iter().map(|c| c.name).collect();
+        let rate = names.iter().position(|&n| n == "rate");
+        rate.is_some_and(|r| names.get(r + 1) == Some(&"color"))
+    };
+    assert!(colour_after_rate(&report.checks), "{:?}", report.checks);
+    let found = &report
+        .checks
+        .iter()
+        .find(|c| c.name == "color")
+        .unwrap()
+        .found;
+    assert_eq!(
+        found,
+        "range tv, matrix bt709, primaries bt709, transfer bt709, chroma location left"
+    );
+    let want = Expected {
+        codec: Codec::Hevc,
+        size: report.size,
+        frames: report.frames,
+        duration: report.duration,
+        rate: report.rate,
+        sphere: false,
+        audio: None,
+        color: None,
+    };
+    let unasked = check(&out, &want, Arc::new(AtomicBool::new(false))).unwrap();
+    must_fail("no colour asked for", colour_after_rate(&unasked));
 }

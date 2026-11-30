@@ -374,6 +374,7 @@ fn a_render_is_a_start_line_progress_lines_and_its_result() {
             "frames",
             "duration",
             "rate",
+            "color",
             "spherical",
             "audio",
             "ffmpeg_sphere",

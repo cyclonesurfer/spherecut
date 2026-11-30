@@ -2,7 +2,7 @@
 //! section 9, amendment 2 item 53): read back through media's probe, the
 //! file is whole, its moov comes before its media data, and it has the
 //! frames, duration (within a frame), codec, size and rate asked for, the
-//! audio planned, and for a 360 export the spherical metadata as it was
+//! colour its encoder asked for (F052), the audio planned, and for a 360 export the spherical metadata as it was
 //! written: `st3d` and `sv3d`, the V1 `uuid`, and `SA3D` on ambiX audio.
 //! Probe reads an MP4's spherical boxes with our own box reader (D4), so
 //! the file is then read a second time by FFmpeg's own demuxer
@@ -19,7 +19,7 @@ use spherecut_core::project::Codec;
 use spherecut_core::time::{FrameRate, Time};
 use spherecut_media::Source;
 use spherecut_media::encode::ColorTags;
-use spherecut_media::probe::{self, DemuxerView, StreamInfo, StreamKind};
+use spherecut_media::probe::{self, ColorInfo, DemuxerView, StreamInfo, StreamKind};
 use spherecut_media::spherical::{Projection, SpatialAudio, SphericalV2, StereoMode};
 
 use crate::error::{ExportError, Stage};
@@ -28,7 +28,8 @@ use crate::error::{ExportError, Stage};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Checked {
     /// `probe`, `layout`, `codec`, `size`, `frames`, `duration`, `rate`,
-    /// `st3d`, `sv3d`, `v1` or `spherical` (none, for a flat export),
+    /// `color` (when a colour is asked for, as every export asks), `st3d`,
+    /// `sv3d`, `v1` or `spherical` (none, for a flat export),
     /// `audio`, `sa3d`, then what FFmpeg's own demuxer reads:
     /// `ffmpeg_sphere`, `ffmpeg_ambix` (for ambiX audio) and `ffmpeg_log`.
     pub name: &'static str,
@@ -49,7 +50,7 @@ pub struct Expected {
     /// What the encoder asked for, primaries, transfer, matrix, range and
     /// chroma location, which the finished file's video stream must carry
     /// (F052's fail-closed check, M3 plan amendment 7); `None` checks no
-    /// colour. Nothing reads it before M3.11 unit (a).
+    /// colour. Every export asks for its encoder setup's.
     pub color: Option<ColorTags>,
 }
 
@@ -104,6 +105,105 @@ impl Checks {
         self.0.push(Checked { name, found });
         Ok(())
     }
+}
+
+/// F052's colour check (M3 plan amendment 7): the five fields of the
+/// file's video stream, `found` as probe names them, against the codes
+/// its encoder asked for, `tags`, through [`color_names`]. It fails
+/// closed, naming the field, what was asked and what was found: on a
+/// field the probe doesn't report, one it reports otherwise, and a code
+/// the mapping has no name for. Passing, it gives what it found.
+fn check_color(found: Option<&ColorInfo>, tags: ColorTags) -> Result<String, ExportError> {
+    let got = |f: fn(&ColorInfo) -> &Option<String>| found.and_then(|c| f(c).as_deref());
+    let fields = [
+        ("range", tags.range, RANGE, got(|c| &c.range)),
+        ("matrix", tags.matrix, MATRIX, got(|c| &c.matrix)),
+        (
+            "primaries",
+            tags.primaries,
+            PRIMARIES,
+            got(|c| &c.primaries),
+        ),
+        ("transfer", tags.transfer, TRANSFER, got(|c| &c.transfer)),
+        (
+            "chroma location",
+            tags.chroma_location,
+            CHROMA_LOCATION,
+            got(|c| &c.chroma_location),
+        ),
+    ];
+    let mut words = Vec::with_capacity(fields.len());
+    for (field, code, names, found) in fields {
+        let Some(asked) = color_names(names, code) else {
+            return Err(failed(
+                "color",
+                format!(
+                    "the encoder asked for {field} code {code}, which this check has no name for"
+                ),
+            ));
+        };
+        let found = found.unwrap_or("not reported");
+        if found != asked {
+            return Err(failed(
+                "color",
+                format!("the file has {field} {found}, not {asked}"),
+            ));
+        }
+        words.push(format!("{field} {found}"));
+    }
+    Ok(words.join(", "))
+}
+
+/// FFmpeg's names for the codes of one of [`ColorTags`]' fields, as its
+/// `av_*_name` functions give them and probe reports them: media's names
+/// come from its private FFI, which the export can't reach, so the
+/// mapping is written here, for the codes an encoder setup asks for and
+/// the control's (BT.601's).
+type Names = &'static [(i32, &'static str)];
+
+/// `AVColorRange`.
+const RANGE: Names = &[(0, "unknown"), (1, "tv"), (2, "pc")];
+/// `AVColorSpace`.
+const MATRIX: Names = &[
+    (0, "gbr"),
+    (1, "bt709"),
+    (2, "unknown"),
+    (5, "bt470bg"),
+    (6, "smpte170m"),
+    (9, "bt2020nc"),
+];
+/// `AVColorPrimaries`.
+const PRIMARIES: Names = &[
+    (1, "bt709"),
+    (2, "unknown"),
+    (5, "bt470bg"),
+    (6, "smpte170m"),
+    (9, "bt2020"),
+];
+/// `AVColorTransferCharacteristic`.
+const TRANSFER: Names = &[
+    (1, "bt709"),
+    (2, "unknown"),
+    (6, "smpte170m"),
+    (13, "iec61966-2-1"),
+    (16, "smpte2084"),
+    (18, "arib-std-b67"),
+];
+/// `AVChromaLocation`.
+const CHROMA_LOCATION: Names = &[
+    (0, "unspecified"),
+    (1, "left"),
+    (2, "center"),
+    (3, "topleft"),
+    (4, "top"),
+    (5, "bottomleft"),
+    (6, "bottom"),
+];
+
+/// The name of `code` among `names`, or `None` for a code the mapping
+/// doesn't know.
+fn color_names(names: Names, code: i32) -> Option<&'static str> {
+    names.iter().find(|(c, _)| *c == code).map(|(_, n)| *n)
 }
 
 fn failed(name: &str, message: String) -> ExportError {
@@ -199,6 +299,13 @@ pub fn check(
             .map_or("no rate".into(), |r| format!("{r} fps")),
         || format!("{rate} fps"),
     )?;
+    if let Some(tags) = want.color {
+        let found = check_color(v.video.as_ref().map(|i| &i.color), tags)?;
+        c.0.push(Checked {
+            name: "color",
+            found,
+        });
+    }
 
     let sph = &v.spherical;
     if want.sphere {
@@ -484,7 +591,7 @@ mod tests {
     use spherecut_media::spherical::{Projection, SphericalV2, StereoMode};
     use spherecut_testkit::control::must_fail;
 
-    use super::{Expected, ExpectedAudio, check_demuxer_view};
+    use super::{Expected, ExpectedAudio, check_color, check_demuxer_view};
 
     /// What the export wants: 360 or flat, with first-order ambiX audio
     /// or stereo.
@@ -656,9 +763,67 @@ mod tests {
         }
     }
 
+    /// The colour check passes a small file's stream as its encoder
+    /// tagged it, the export's own tags, BT.709 at limited range with
+    /// chroma sited left, and says what it found; it fails closed on a
+    /// field the probe doesn't report and on a code it has no name for.
+    ///
+    /// Control: BT.601's tags, which the encoder didn't ask for, fail,
+    /// naming the field.
     #[test]
-    #[ignore = "M3.11 unit (a)"]
     fn the_colour_check_fails_closed_on_a_colour_the_encoder_didnt_ask_for() {
-        todo!()
+        use spherecut_media::encode::ColorTags;
+        use spherecut_synth::media::{self as synth, Spec};
+
+        let asked = ColorTags::BT709_LIMITED.with_chroma_location(1);
+        let dir =
+            std::env::temp_dir().join(format!("spherecut-export-colour-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let spec = Spec {
+            name: "colour".into(),
+            frames: 2,
+            color: asked,
+            ..Spec::default()
+        };
+        let path = synth::write(&spec, &dir).unwrap();
+        let report = spherecut_media::probe::probe(&path).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let v = report
+            .streams
+            .iter()
+            .find(|s| s.kind == StreamKind::Video)
+            .unwrap();
+        let found = v.video.as_ref().map(|i| &i.color);
+        assert_eq!(
+            check_color(found, asked).unwrap(),
+            "range tv, matrix bt709, primaries bt709, transfer bt709, chroma location left"
+        );
+        let bt601 = ColorTags {
+            range: 1,
+            matrix: 6,
+            transfer: 6,
+            primaries: 6,
+            chroma_location: 1,
+        };
+        let e = must_fail("BT.601's tags", check_color(found, bt601)).to_string();
+        assert!(
+            e.starts_with("check: color: ") && e.contains("matrix bt709, not smpte170m"),
+            "{e}"
+        );
+        // Fails closed: a field the probe doesn't report, a stream with no
+        // colour, a code the mapping has no name for.
+        let mut unreported = found.unwrap().clone();
+        unreported.chroma_location = None;
+        let e = check_color(Some(&unreported), asked)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("chroma location not reported, not left"), "{e}");
+        assert!(check_color(None, asked).is_err());
+        let unnamed = ColorTags {
+            matrix: 99,
+            ..asked
+        };
+        let e = check_color(found, unnamed).unwrap_err().to_string();
+        assert!(e.contains("matrix code 99"), "{e}");
     }
 }
