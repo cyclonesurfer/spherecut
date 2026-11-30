@@ -66,8 +66,9 @@ use spherecut_testkit::control::must_fail;
 use spherecut_testkit::tier2;
 
 /// The binary's budget, in seconds: with tests/stitch_pane.rs's, M3.10's
-/// share of M3 plan 19.6's "app kittests ≤ 10 s" row, on paper and
-/// unmeasured. It is printed against, never enforced.
+/// share of M3 plan 19.6's "app kittests ≤ 10 s" row, on paper; as
+/// measured the binary runs past it (PROGRESS.md's Known issues). It is
+/// printed against, never enforced.
 const BUDGET_S: f64 = 5.5;
 
 /// When the binary's first test began.
@@ -1305,7 +1306,7 @@ fn holds_nothing_back(s: &AppState) -> Result<(), String> {
     Ok(())
 }
 
-/// A file whose streams all failed to open never plays (the M3.7
+/// A file whose streams all failed to open never plays (the project
 /// review's F047), so it holds nothing back: Play asked for as a user
 /// asks for it, with Space, leaves the player not wanting to play and the
 /// export's pace not held to the UI's, and no project is made. Control:

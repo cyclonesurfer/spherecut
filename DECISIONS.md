@@ -7479,10 +7479,15 @@ answers.
 
 *Updated 2026-11-29 by D70 (M3.10):* a camera's pair reaches the raw
 view now only through View ▸ Raw lenses or when it can't be stitched:
-a lock refused or still pending, no calibration a stitch reads, a
-camera the table doesn't stitch, a source `validate` refuses, a rig the
-builder or the packer refuses, or a project that treats the file as one
-picture, each with a notice that says why (D70). A locked pair with a
+a lock refused, no calibration a stitch reads, a camera the table
+doesn't stitch, a source `validate` refuses, a rig the builder or the
+packer refuses, or a project that treats the file as one picture or
+whose source is a camera's EAC pair, each with a notice that says why
+(D70); lenses open in another order than the source names them are never
+stitched (D70's R2). While
+the lock is still pending nothing of the pair is drawn (the viewer says
+"Decoding…" until a first picture) and no notice is raised (M3 plan
+section 9). A locked pair with a
 calibration, a rig and Raw lenses off is stitched and is no raw view
 (`AppState::raw_view` is false when `AppState::stitched` holds). Under
 Raw lenses each lens has its 90° and θ_max circles drawn over it. A
@@ -9341,8 +9346,9 @@ as their lenses with a notice; so does a two-lens file that names no
 camera. View ▸ Raw lenses shows a stitched pair as its lenses with its
 project kept, as a view setting, no edit. An agent-made project of a
 camera's file stays open (M3.0, 13.1), stitched where its source is a
-dual fisheye, and as its lenses with "Stitch it" on offer where it is
-equirect.
+dual fisheye that can be stitched (otherwise its lenses with the notice
+that says why, as above), and as its lenses with "Stitch it" on offer
+where it is equirect.
 
 ## D55. The reframer's GUI, part 2: the curve editor, the sphere overview, the Inspector and targets, the export window and its pace
 
@@ -12530,7 +12536,10 @@ for each of `lock::field`'s names, the slot floor's `"slots"` giving the
 GPU memory notice's advice and a failed member's `"open"` its own, and
 "shown as its lenses"; `LensShort` is a note of which lens has how many
 fewer frames ("Track 1" until the window has a rig to name its block,
-"Lens B, track 1" after) and that the pair ends at its last. The player
+then the lens the rig binds to that track: "Lens A, track 1" under the
+X5 row's Reversed binding, "Lens B, track 1" after Swap lenses) and that
+the pair ends at its last, said only while the lock is `Locked` (D70's
+fix round, 2026-11-30, R31 and R30). The player
 says each once, at the open, and the snapshot that came with it can be
 from before the open, so the app holds each event with the open it came
 in (the snapshot's `epoch`) and judges it by the first fresh snapshot:
@@ -12860,8 +12869,10 @@ that doesn't read do.
 
 ## D70. The viewer and the Stitch pane: a camera's pair stitched by default, its lenses one toggle away, each change one undo step
 
-*2026-11-29, M3.10. From `docs/design/m3-plan.md` sections 13.1 to
-13.3 and 13.5, its D70 (section 23) and amendments 5, 6, 9 and 10.
+*2026-11-29, M3.10, with its fix round's changes of 2026-11-30 (the
+M3.10 review's R numbers, below). From `docs/design/m3-plan.md`
+sections 13.1 to 13.3 and 13.5, its D70 (section 23) and amendments 5,
+6, 9 and 10; the plan's amendment 12 records what M3.10 settled.
 Updates D40, D54, D55 and D67, whose notes of this date say what
 changed in each. The plan's row lists D70 under M3.0, M3.10 and M3.13:
 M3.0 built the dropped-project fix (below), and 13.4's Alt-drag, Measure
@@ -12876,17 +12887,28 @@ What, as `crates/app` has it:
   its camera, the media's source is a dual fisheye with a rig built
   (`Doc.rig`, which `Doc::sync_rig` builds again only when the source,
   the tune in use or the lenses' sides change, counting each build in
-  `rig_rev`), the lock is `Locked`, and View ▸ Raw lenses is off. The
-  viewer's `DrawKey` is `{slots, frames, view, filter, debug, rig_rev}`,
+  `rig_rev`), the pair is open in the source's order (each stream, by
+  its place in the open, the track the rig's blocks read at that place:
+  `Rig::build`'s tracks are places in the source's `tracks`, so lenses
+  open in another order show as lenses, never each through the other's
+  calibration; R2), the lock is `Locked`, and View ▸ Raw lenses is off.
+  The viewer's `DrawKey` is `{slots, frames, view, filter, debug, rig_rev}`,
   both lenses by track (a stream of its own repeats its slot and frame,
   `DrawKey::one`), so a tune change redraws. Each pass packs the rig
   once for the very slots it shows (`render::rig::pack`, under the
   source's gains at that clip time), and the viewer and the overview
   draw that one uniform through `SourceRef::Rig`. A pass without both
   lenses at one clip time paints the placeholder, never one lens or two
-  times as one picture. The packer's refusal raises one Rig notice in
-  its words and lets the doc's rig go, so the file shows as its lenses
-  until the rig is replaced.
+  times as one picture (`pass_picture`'s guard, held by a pass handed
+  a pair of two clip times under a snapshot still locked, with the
+  guard taken out by `controls.pair_of_two_times` as its control: R1).
+  The packer's refusal raises the Rig notice in its words and the
+  `Lenses` notice (`LENSES_RIG`), as the builder's refusal does, and
+  lets the doc's rig go, so the file shows as its lenses until the rig
+  is replaced (R6). The overlay's decode line gives a locked pair's
+  decode a lens ("track 0 6.0 ms p95 9.0   track 1 …", playback's
+  `PerfStats::decode_of` by the player's stream), where it gives any
+  other open's streams together (R39).
 - **Raw lenses is one toggle away.** View ▸ Raw lenses, offered while
   the player holds a pair, is a view setting of the session: it carries
   from file to file, is never saved, has no settings key, and makes no
@@ -12899,10 +12921,19 @@ What, as `crates/app` has it:
   a file without a calibration a stitch reads (`NoCalibration`), a
   source `validate` refuses at the default tune (`NoCalibration`
   carrying its words), a lock refused (below), a rig the builder or the
-  packer refuses (`Rig`), and a project that treats the file as one
-  picture. Each such file also has a `Lenses` notice whose impact is its
-  reason (the `LENSES_` words of `notices.rs`), taken down when the
-  reason lapses but for the rig's, which stays until a rig is built.
+  packer refuses (`Rig`), a project that treats the file as one
+  picture, and a project whose source is a camera's EAC pair, which the
+  window doesn't stitch (`LENSES_EAC_PAIR`, R26). Each such file but a
+  refused lock's also has a `Lenses` notice whose impact is its reason
+  (the `LENSES_` words of `notices.rs`), taken down when the reason
+  lapses but for the rig's (`LENSES_RIG`), which stays until a rig is
+  built. A refused lock's `LockRefused` notice itself says the file is
+  shown as its lenses, and raises no `Lenses` notice of its own (one
+  the open raised for another reason stays beside it, such as
+  `LENSES_NO_CAMERA` for a two-lens file that names no camera, as
+  `raw.rs`'s Matroska pair has). While the lock is still pending the raw view is chosen,
+  but nothing of the pair is drawn and no notice is raised (M3 plan
+  section 9; R6).
 - **What project a camera's file gets** (against D54, which gave a file
   in the raw view no project until M3 stitched it). The making job
   (`source::make`, beside the fingerprint, through media's
@@ -12915,8 +12946,14 @@ What, as `crates/app` has it:
   refused, and one of a camera the table doesn't stitch get no project:
   their notice and `Lenses`, shown as lenses. A two-lens file that names
   no camera gets `Lenses` alone ("the file names no camera whose lenses
-  Spherecut stitches") and no project. A file of one stream makes its
-  untitled project as before.
+  Spherecut stitches") and no project. A camera's file whose first lens
+  can't be opened gets no project either, since the media would be that
+  lens's: the making ends there, the failed open's notice and the lock's
+  refusal (`"open"`) saying why, where it waited for that lens for good
+  before (R5); a refusal alone, from the other lens or on another field,
+  never ends it, and a second lens that fails still makes the first
+  lens's project. A file of one stream makes its untitled project as
+  before.
 - **The dropped project** (13.1). Before M3.0 an agent-made `.insv`
   project opened in the window was dropped: the project's video opened
   on one stream, the probe found two lenses, and the raw view's reopen
@@ -12924,11 +12961,15 @@ What, as `crates/app` has it:
   project (`an_agent_made_insv_project_stays_open`, which first failed on
   main). Now such a project shows stitched where its media's source is a
   dual fisheye (as agents' `project create` makes one of a calibrated
-  file since M3.9), its pair reopened locked on the project's own tracks
-  with no reopen of the probe's; where the source is equirect, its lenses
-  with the `StitchIt` notice ("The camera's lenses can be stitched") and
-  its button. A project whose tracks aren't the probe's lenses is kept,
-  the file reopened locked on the probe's lenses, with
+  file since M3.9) that can be stitched, its pair reopened locked on the
+  project's own tracks, in the order its source names them, with no
+  reopen of the probe's (the probe's lenses and the source's tracks are
+  compared as sets: a source naming tracks `[1, 0]`, which `validate`
+  takes, opens as `[1, 0]` and is stitched with each block on its own
+  lens, R2); where the source is equirect, its lenses with the
+  `StitchIt` notice ("The camera's lenses can be stitched") and its
+  button. A project whose tracks are other streams than the probe's
+  lenses is kept, the file reopened locked on the probe's lenses, with
   `LENSES_OTHER_TRACKS`. A project of a camera the table doesn't
   stitch, which agents' `project create` still makes a dual fisheye
   (`camera_source` reads no refusal: plan amendment 11), is kept and
@@ -12965,16 +13006,21 @@ What, as `crates/app` has it:
   more and scaled down. A file shown as its lenses has no thumbnail.
 - **The Stitch pane** (13.3, `stitch.rs`, the lower tab row's third
   tab; a layout saved before it gets it beside Curves and Sphere). Its
-  geometry is read-only: the status and evidence as the source holds
-  them, **Swap lenses** (`set_source` with the binding flipped, status
-  `user`) and the table's button. The conventions (binding, canvas map,
-  the stored angles' Euler axes, order, signs and roll offset, turn
-  axis, translation, upright, generation and V6 reading) sit behind
-  **Advanced**, closed by default, each a choice of the type's own
-  values and one `set_source` with status `user` and evidence naming
-  the switch; a fitted canvas map or fitted extrinsics are shown as
-  read-only rows, and under fitted extrinsics the turn axis and the
-  translation, which they don't read, are shown disabled. **Lens A**
+  geometry's status and evidence are read-only, as the source holds
+  them (the word from `status_word` of the stored status, never typed
+  in: R14), with **Swap lenses** (`set_source` with the binding
+  flipped, status `user`) and the table's button. The conventions
+  (binding, canvas map, the stored angles' Euler axes, order, signs and
+  roll offset, turn axis, translation, upright, generation and V6
+  reading, the last only under V6) sit behind **Advanced**, closed by
+  default, as switches, each a choice of the type's own values and one
+  `set_source` with status `user` and evidence naming the switch; a
+  fitted canvas map or fitted extrinsics are shown read-only, as a line
+  under Advanced's grid that wraps at the pane's visible width, down to
+  egui_tiles' least tile of 32 points (in the grid it ran on one line
+  past the pane's edge: R7), and under fitted extrinsics the turn axis
+  and the translation, which they don't read, are shown disabled.
+  **Lens A**
   and **Lens B** are calibration blocks 0 and
   1, the track in each heading ("Lens A, track 1" under a reversed
   binding), never front and back: each lens's yaw, pitch and roll (°),
@@ -12982,27 +13028,46 @@ What, as `crates/app` has it:
   within core's bounds. **Seam**: its width (twice the feather, °), the
   distance as a slider linear in q from 0 to 3.34 m⁻¹ and in metres
   with ∞, each lens's band where the rig makes it other than the width
-  (`band_deg`, F025, amendment 10: "Band about lens A"), and the seam
-  view (none, the weights, the difference), which sets the viewer's
-  debug mode and is a view setting like Raw lenses. Each number is the
+  (F025, amendment 10), and the seam view (none, the weights, the
+  difference), which sets the viewer's debug mode and is a view setting
+  like Raw lenses. The band is its least and greatest width round the
+  seam (`band_range`, arithmetic on the rig's fields: "Band about lens
+  A: 9.43° to 10.57°", with "none at some azimuths (a hard switch)"
+  where the least is 0), since a tilt between the lenses' axes, the
+  X5's stored 0.57° or a yaw or pitch in the tune, widens the band on
+  one side of the seam and narrows it on the other: h_0 + h_1, the one
+  figure M3.10 first showed, holds only where the axes are opposite
+  (R3; at lens B yawed 8° with a 4° seam the weights' band runs from 0
+  to 11.45°, where that figure was 4.00°). Each number is the
   Inspector's `number()`: while held it previews on a clone through
   core's `Gesture`, the rig built from the previewed tune (the picture
   follows), a refused value keeping the last preview and showing
-  `validate`'s words by its control; on release it is one `set_stitch`
-  of the whole tune through `AppState::edit`. With no pair the pane
-  shows one line that says why. It reads no file, and the table's
-  geometry is the built-in table's.
+  `validate`'s words by its control (R13); on release it is one
+  `set_stitch` of the whole tune through `AppState::edit`. A change held
+  when the Stitch tab goes behind another is kept, as one step of that
+  field, by a pointer's click on the other tab or an assistive
+  technology's alike: a number that loses the focus is let go of
+  (`let_go_unless_drawn`, R33). With no pair the pane shows one line
+  that says why. It reads no file, and the table's geometry is the
+  built-in table's.
 - **The lock's notices** (amendment 6; D67). The app now gives the
   player's `LockRefused` and `LensShort` notices, where it passed them
   over. `LockRefused` is "The lenses can't be played as pairs", with
   words of its own for each of `playback::lock::field`'s names (the
   slot floor's `slots` giving the GPU memory notice's advice, a failed
-  member's `open` its own) and "shown as its lenses". `LensShort` says
-  which lens has how many fewer frames ("Track 1" until a rig names the
-  block, "Lens B, track 1" after) and that the pair ends at its last.
-  Each event is held with the open it came in and judged by the first
-  fresh snapshot (`judge_lock_events`): one from a file since closed is
-  dropped, and one the status no longer bears out isn't said.
+  member's `open` its own, "timing" each case the player refuses on it,
+  a fragmented MP4 and tables that couldn't be read among them: R32)
+  and "shown as its lenses". `LensShort` says which lens has how many
+  fewer frames ("Track 1" until a rig names the block, then the block's
+  letter with the track: "Lens A, track 1" for a short track 1 under
+  the X5 row's Reversed binding, "Lens B, track 1" after Swap lenses,
+  reworded at once: R31) and that the pair ends at its last. Each event
+  is held with the open it came in and judged by the first fresh
+  snapshot (`judge_lock_events`): one from a file since closed is
+  dropped, and one the status no longer bears out isn't said, a
+  `LensShort` of a pair no longer locked among them (R30). "Once" is
+  one banner drawn: a kind's notice replaces the last of its kind
+  (R27).
 - **D77 holds.** The viewer projects into its own `LinearTarget`, the
   overview into its own texture, and the pane draws widgets alone:
   nothing renders into a slot's plane.
@@ -13014,8 +13079,10 @@ orientation key's view by DEG of yaw once the file has opened, as one
 "Turn the view" step, the run starting once that view is painted; a
 run that can't turn it (no project, no key, a key that aims) plays
 unturned with a warning. A camera's file waits, within the first
-frame's 60 s, until its open has ended: the pair stitched, or shown as
-its lenses with Raw lenses asked or a notice that says why. The
+frame's 60 s, until nothing of its open is pending (the project, where
+the file gets one), the pair is locked or refused, and the picture that
+will play is painted: the pair stitched, or shown as its lenses with
+Raw lenses asked or a notice that says why (R35). The
 document's result gains `stitched` (true only when every pass from the
 one the run began to play in to its last showed the pair stitched),
 `streams[].decode_ms` (each stream's own decode times) and in `asked`
@@ -13040,12 +13107,26 @@ every channel of every pixel of the viewer's rect):
 - `stitch.rs`: a camera's file opens stitched or as its lenses and
   says why, an unstitchable camera's file with the table's words, Stitch
   it and Treat as equirect one undo step each, a superseded geometry
-  offered and taken only by an edit, a file whose streams all failed;
-  the viewer's pair on the small file within 1 LSB of `StillRenderer`,
-  a changed tune or gain redrawn and Raw lenses' circles, the overview
-  at 160 px or more, each lock refusal's words, a last file's events
-  kept off the next, a short lens said once, the slot floor's refusal
-  never drawing a pair apart, the notices in a 960 × 600 window. Rung 5
+  offered and taken only by an edit, a file whose streams all failed, a
+  pair named in the other order stitched in that order (R2: within 1 LSB
+  of the still renderer of the pair by the source's tracks; its control,
+  the file's order through the same rig, 197,530 of 693 × 286 px off),
+  a camera whose first lens can't be opened ending its making (R5: its
+  controls the second lens refused, and a refusal while the first lens
+  is held at a gate, which must still be making); the viewer's pair on
+  the small file within 1 LSB of `StillRenderer` for the lens the
+  default view sees (block 1 on track 0's slot under its gain: no pixel
+  of that view blends, so the other lens's slot and gain are held by
+  rung 5 and the Auto gains' test, which turn onto the seam, and by the
+  overview's equirect; R12), the packer's refusal raising both
+  notices, a changed tune or gain redrawn and Raw lenses' circles, the
+  overview at 160 px or more, each lock refusal's words, a last file's
+  events kept off the next, a short lens said once (one banner drawn,
+  R27) and lettered again after Swap lenses (R31), the slot floor's
+  refusal never drawing a pair apart (a paused pass handed the pair on
+  screen with lens 1 a frame later, under a snapshot still locked, paints
+  no pair of two times; its control, the guard taken out, does: R1),
+  the notices in a 960 × 600 window. Rung 5
   (`the_viewer_matches_the_still_renderer_on_the_stitch_fixture`): 11.5's
   fixture's fixed project opened, paused on its first frame with the
   first key's view turned 90° in yaw onto the seam, the viewer's
@@ -13062,11 +13143,23 @@ every channel of every pixel of the viewer's rect):
   that adapter's still within 1 LSB and against lavapipe's by the
   other-driver rule, the control failing both.
 - `stitch_pane.rs`: the pane's geometry is the source's and each button
-  one step; a lens's number edits only its lens in one undo step and
-  bumps `rig_rev`; the seam width, distance and seam view are the rig's;
-  the pane's line with no pair; the pane in a 960 × 600 window; and its
-  edits reach the picture, on 11.5's fixture turned onto the seam (a
-  change held while another lower tab comes forward is let go, unkept;
+  one step (the status line read after Swap lenses, R14; a switch that
+  changes a second field, or keeps the stored status, failing the
+  one-field check at its own arm, R15; fitted extrinsics shown with no
+  Euler switch and the turn axis and translation disabled, and a V6
+  file's reading switch listing all 21 of `V6Reading::all()`, R7); a
+  lens's number edits only its lens in one undo step and bumps
+  `rig_rev`, and a seam held at a width `validate` refuses keeps the
+  last preview and shows the refusal's words (R13); the seam width,
+  distance and seam view are the rig's, and each band's ends are the
+  least and greatest of a sweep of `Rig::weights` on tilted tunes as on
+  untilted ones (R3); the pane's line with no pair; the pane in a 960 ×
+  600 window, each control and the fitted words inside the pane once
+  scrolled to, its controls failing that check in a column narrowed by
+  the divider (R16, R7); and its edits reach the picture, on 11.5's
+  fixture turned onto the seam (a change held while another lower tab
+  comes forward, by a pointer's click or an AccessKit click, is kept as
+  one step, R33;
   lens B's yaw raised 1° is one step that changes the picture only where
   lens B weighs, and its undo gives the first back byte for byte; Swap
   lenses is the still renderer's picture of synth's truth under the
@@ -13078,9 +13171,12 @@ every channel of every pixel of the viewer's rect):
   pair locked, with no step past 250 ms and no read on the marked UI
   thread, its control the trailer read panicking there), `agents.rs`
   (the dropped project, stitched), `raw.rs` and `smoke.rs` (the run
-  stitched at a yaw of 90 and as raw lenses); and `tier2_gui.rs`'s
-  `the_gates_fail_what_they_say`, a planted document for each stitched
-  gate.
+  stitched at a yaw of 90 and as raw lenses; a run that leaves the
+  stitch part way, View ▸ Raw lenses on for three passes, reads
+  `stitched` false, R20; an MP4 pair at `--smoke-yaw 90` plays with its
+  one warning, R21); `source.rs`'s builders each saved and loaded back
+  equal (R28); and `tier2_gui.rs`'s `the_gates_fail_what_they_say`, a
+  planted document for each stitched gate.
 
 Why: a camera's file is what Pat opens, and its lenses side by side
 were the stand-in until M3 stitched them (D40, D54): with the X5's row
@@ -13090,8 +13186,10 @@ can't touch an export, an agent's view or a save, as the overlay can't.
 Showing a file as its lenses with a notice that says why, rather than a
 guess, keeps a refusal visible (5.3). The geometry's conventions are
 for take 14 to settle, not for the eye (the plan's D70 row: tuning by
-eye alone is guesswork), so they are read-only behind Advanced, and
-the numbers a person tunes are the lenses' and the seam's, each
+eye alone is guesswork), so they sit behind Advanced, closed by
+default, as switches (each one `set_source` with status `user`) rather
+than numbers to tune, and the numbers a person tunes are the lenses'
+and the seam's, each
 through the Inspector's preview and one step, so that a drag never
 leaves a half-made edit and what the tests measure is the number the
 pane shows. The stitched overview shows where the seam runs on the

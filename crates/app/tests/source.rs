@@ -30,8 +30,8 @@ use spherecut_synth::insv::InsvFault;
 use spherecut_testkit::control::must_fail;
 
 /// The binary's budget, in seconds, beside M3 plan 19.6's "app kittests
-/// ≤ 10 s" row rather than in it, since this binary opens no window:
-/// unmeasured. It is printed against, never enforced.
+/// ≤ 10 s" row rather than in it, since this binary opens no window. It
+/// is printed against, never enforced.
 const BUDGET_S: f64 = 2.0;
 
 /// When the binary's first test began.

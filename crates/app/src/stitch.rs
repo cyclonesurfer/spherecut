@@ -1,8 +1,9 @@
 //! The Stitch pane (M3 plan 13.3): a camera pair's geometry with its
 //! status and evidence, Swap lenses and the table's geometry when 11.4
-//! applies, the conventions behind Advanced, each lens's numbers, and the
-//! seam's width, distance and view. Each number is the Inspector's
-//! `number()` on a form of the pane's own, and each change one undo step.
+//! applies, the conventions as switches behind Advanced, each lens's
+//! numbers, and the seam's width, distance and view. Each number is the
+//! Inspector's `number()` on a form of the pane's own, and each edit one
+//! undo step; the seam view edits nothing.
 //!
 //! The pane edits the project's source as the project holds it, whatever
 //! the picture shows, raw lenses or a lock still pending among it. A

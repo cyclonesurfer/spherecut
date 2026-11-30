@@ -55,8 +55,9 @@ use spherecut_synth::rung;
 use spherecut_testkit::control::must_fail;
 
 /// The binary's budget, in seconds: with tests/stitch.rs's, M3.10's share
-/// of M3 plan 19.6's "app kittests ≤ 10 s" row, on paper and unmeasured.
-/// It is printed against, never enforced.
+/// of M3 plan 19.6's "app kittests ≤ 10 s" row, on paper; as measured the
+/// binary runs past it (PROGRESS.md's Known issues). It is printed
+/// against, never enforced.
 const BUDGET_S: f64 = 1.5;
 
 /// When the binary's first test began.

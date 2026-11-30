@@ -1,6 +1,8 @@
 //! The notice banners (M1 plan section 7.8): a stack under the menu bar,
 //! one per kind, each dismissible, with the commands that fix it and a
-//! button that copies them.
+//! button that copies them, and since M3.10 (D70) for some kinds a button
+//! that makes the fix as one edit (`StitchIt`'s "Stitch it",
+//! `GeometrySuperseded`'s "Use it").
 
 use spherecut_media::doctor::{Issue, Severity};
 
@@ -288,7 +290,8 @@ impl Notice {
         use spherecut_playback::lock::field as f;
         let why = match field {
             f::TIMING => {
-                "a lens's track has no timing tables to compare, as in any file but an MP4 or a MOV"
+                "a lens's track has no timing tables to compare, as in any file but an MP4 or a \
+                 MOV and in a fragmented MP4, or its tables couldn't be read"
             }
             f::TIME_BASE => "the lenses' tracks count time in different units",
             f::START => "the lenses' first frames aren't at the same time",
@@ -631,13 +634,32 @@ mod tests {
         Ok(())
     }
 
+    /// Whether `text`, a "timing" refusal's words, names each case the
+    /// player refuses on that field (its worker's `timing`): a file that
+    /// isn't an MP4 or a MOV, a fragmented MP4, and tables that couldn't
+    /// be read.
+    fn names_every_timing_case(text: &str) -> Result<(), String> {
+        let missing: Vec<&str> = ["MP4", "MOV", "fragmented", "couldn't be read"]
+            .into_iter()
+            .filter(|words| !text.contains(words))
+            .collect();
+        if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("{text:?} doesn't say {missing:?}"))
+        }
+    }
+
     /// A refused lock's notice (M3 plan section 9 and amendment 6) has
     /// words of its own for each of `playback::lock::field`'s nine names,
     /// its whole text unlike any other's, each saying that the file shows
     /// as its lenses, none of them an error; "slots" names the GPU's
-    /// memory and the session; a tenth name gets the general words, unlike
-    /// the nine, and no panic. Control: the same check on a table in which
-    /// one name is given another's words.
+    /// memory and the session; "timing" names each case the player refuses
+    /// on it, a fragmented MP4 and tables that couldn't be read among them
+    /// (the M3.10 review's R32); a tenth name gets the general words,
+    /// unlike the nine, and no panic. Controls: the same check on a table
+    /// in which one name is given another's words, and the timing check
+    /// on the words before R32, which name the container alone.
     #[test]
     fn each_lock_field_has_words_of_its_own() {
         use spherecut_playback::lock::field;
@@ -660,17 +682,24 @@ mod tests {
         for words in ["GPU's memory", "session"] {
             assert!(slots.contains(words), "{slots:?} doesn't say {words:?}");
         }
+        names_every_timing_case(&Notice::lock_refused(field::TIMING).copy_text()).unwrap();
         assert_eq!(
             Notice::lock_refused("another name of no field's"),
             Notice::lock_refused(tenth),
             "the general words name no field"
         );
 
-        // Control.
+        // Controls.
         table[2].1 = table[5].1.clone();
         must_fail(
             "a table with one name given another's words",
             words_of_their_own(&table),
+        );
+        must_fail(
+            "the timing words that name the container alone",
+            names_every_timing_case(
+                "a lens's track has no timing tables to compare, as in any file but an MP4 or a MOV",
+            ),
         );
     }
 

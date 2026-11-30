@@ -10,9 +10,10 @@ with FFmpeg: in software, or on the GPU through Vulkan Video or VA-API.
 It runs offline: no accounts, no telemetry, no network access.
 
 **Status: early.** M3, stitching a camera's raw files, is under way:
-M3.0 to M3.9 are in: an Insta360 X5's file stitches, on the GPU, with
-the geometry M3.6's fit on two of Pat's clips left it, which is
-provisional until two more takes settle it (M3.12). M0
+M3.0 to M3.10 are in: an Insta360 X5's file stitches, on the GPU and
+in the viewer, with a Stitch pane to tune it and the geometry M3.6's fit
+on two of Pat's clips left it, which is provisional until two more
+takes settle it (M3.12). M0
 (foundations) is done. M1 (the viewer) is done, its last hardware rows
 waiting on huginn's run. M2 (reframing and export) has all its code in
 (M2.1 to M2.10); the project format (Pat's call), and huginn's 4K30
@@ -31,8 +32,9 @@ today:
   DECISIONS D67), with the geometry M3.6's fit left the camera, which is
   provisional until two more takes settle it (M3.12), so seams may show
   (M3.10, DECISIONS D70). View ▸ Raw lenses shows its lenses flat, side by
-  side, and the Stitch tab shows each lens's numbers, the seam's width
-  and distance and where the lenses blend, every change one undo step. A
+  side, and the Stitch tab shows each lens's numbers and the seam's
+  width and distance, every change one undo step, and a seam view of
+  where the lenses blend, which edits nothing. A
   camera file without a calibration, a camera the built-in table doesn't
   stitch, or lenses that won't play as pairs show as lenses, with a
   notice that says why.
