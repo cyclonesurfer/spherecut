@@ -4446,20 +4446,21 @@ fn lag_run(h: &mut H, out: &Path, until_yielded: bool) -> LagRun {
 /// The export yields while a locked pair's lens lags (M3 plan section
 /// 12: "the export's yield and the stand-aside fire while lens 1 lags";
 /// 22.1's M3.11 row, "with its per-slot control"). One window on
-/// `insv_small()` whose player decodes through synth's `StreamHold` over
-/// FfmpegBackend, holding the stream of the lens at place 1 (its track,
-/// read from the file's probe) after one frame: the window's export
-/// decodes the same file freely, with its own backend. The pair opens
-/// stitched and locked, plays from the window's Space, and once lens 0
-/// holds two Ready slots after the frame it shows while lens 1 holds
-/// none, an export of the project starts from the window. Every export
-/// stage stands aside while the viewer plays until the UI hasn't passed
-/// for `pace::AT_MOST` (D56's M2.10e note), and only then reads the
-/// lead, so the test leaves [`LAG_GAP`] between passes, as a UI that
-/// stops passing does, at most [`LAG_PASSES`] of them: the export's
-/// yields and its frames stood aside both rise, with lens 1 still
-/// holding no slot ahead ([`yielded_while_held`]), since the viewer's
-/// lead is counted in pairs and lens 1's lag leaves none.
+/// `insv_long()`, the small file's spec at 3 s, whose player decodes
+/// through synth's `StreamHold` over FfmpegBackend, holding the stream
+/// of the lens at place 1 (its track, read from the file's probe) after
+/// one frame: the window's export decodes the same file freely, with its
+/// own backend. The pair opens stitched and locked, plays from the
+/// window's Space, and once lens 0 holds two Ready slots after the frame
+/// it shows while lens 1 holds none, an export of the project starts
+/// from the window. Every export stage stands aside while the viewer
+/// plays until the UI hasn't passed for `pace::AT_MOST` (D56's M2.10e
+/// note), and only then reads the lead, so the test leaves [`LAG_GAP`]
+/// between passes, as a UI that stops passing does, at most
+/// [`LAG_PASSES`] of them: the export's yields and its frames stood aside
+/// both rise, with lens 1 still holding no slot ahead
+/// ([`yielded_while_held`]), since the viewer's lead is counted in pairs
+/// and lens 1's lag leaves none.
 ///
 /// Control, the plan's ("its control applies today's per-slot count to
 /// the same slots and must fail, since it finds a lead"):
@@ -4473,8 +4474,10 @@ fn lag_run(h: &mut H, out: &Path, until_yielded: bool) -> LagRun {
 fn the_export_yields_while_a_locked_pairs_lens_lags() {
     let _t = timed("the_export_yields_while_a_locked_pairs_lens_lags");
     let _row = m311_row("the_export_yields_while_a_locked_pairs_lens_lags");
-    let small = common::insv_small();
-    let tracks = elsewhere(|| probe(small).unwrap())
+    // The small file's 1 s of play can end, on a busy machine, before
+    // the second export has stood aside once: the 3 s file's can't.
+    let long = common::insv_long();
+    let tracks = elsewhere(|| probe(long).unwrap())
         .camera_file
         .lenses
         .expect("the file's lenses")
@@ -4488,7 +4491,7 @@ fn the_export_yields_while_a_locked_pairs_lens_lags() {
         hold: hold.clone(),
     };
     let gpu = common::gpu();
-    let (_rs, mut h) = window_on(&gpu, small, Arc::new(backend));
+    let (_rs, mut h) = window_on(&gpu, long, Arc::new(backend));
     common::until_stitched(&mut h);
     h.key_press(Key::Space);
     let began = Instant::now();
@@ -4820,9 +4823,15 @@ fn rung4_from_the_window_matches_the_library_export() {
     let _row = m311_row("rung4_from_the_window_matches_the_library_export");
     let fx = fixture();
     let out = common::tmp().join("rung4-window");
-    elsewhere(|| std::fs::create_dir_all(&out).unwrap());
+    // A copy of the Fixed project, in a folder of its own: the file's lock
+    // would refuse another window of this binary that has `fx.fixed` open.
+    let fixed = out.join("fixed.spherecut");
+    elsewhere(|| {
+        std::fs::create_dir_all(&out).unwrap();
+        file::save(&fx.f.fixed, &fixed).unwrap();
+    });
     let gpu = common::gpu();
-    let (_rs, mut h) = window(&gpu, &fx.fixed);
+    let (_rs, mut h) = window(&gpu, &fixed);
     common::until_stitched(&mut h);
     turn(&mut h, 90.0);
 
