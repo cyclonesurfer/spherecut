@@ -1294,6 +1294,10 @@ impl Run {
                 p95: ui.p95,
                 p99: ui.p99,
                 max: ui.max,
+                work: Percentiles::of(
+                    &self.work[a.work.min(b.work)..b.work.min(self.work.len())],
+                    0,
+                ),
             },
             frames: Frames {
                 shown: since(Counter::FramesShown),
@@ -1769,16 +1773,22 @@ pub struct Settled {
     pub frames: Frames,
 }
 
+/// [`UiReport`]'s figures over the settled stretch alone.
 #[derive(Debug, Serialize)]
 pub struct SettledUi {
     pub frames: u64,
     pub passes: u64,
     pub expected: f64,
     pub presented: f64,
+    /// Between one pass and the next, in milliseconds.
     pub p50: Option<f32>,
     pub p95: Option<f32>,
     pub p99: Option<f32>,
     pub max: Option<f32>,
+    /// Each pass's own work in the stretch, as [`UiReport::work`]
+    /// counts it: what a gate holds under one refresh period, where under
+    /// vsync the interval is the period itself (D53).
+    pub work: Percentiles,
 }
 
 /// The playback counters over a stretch of the run (`PerfStats`'s, M3
@@ -2399,6 +2409,53 @@ mod tests {
         // Without a refresh rate there is no period to be late for.
         run.note_late(at(300), 1.3, None);
         assert_eq!(run.late.len(), 1);
+    }
+
+    /// A mark `played_s` into the run, with `work` of its passes' work
+    /// counted and nothing else.
+    fn mark_at(played_s: f64, work: usize) -> Mark {
+        Mark {
+            played_s,
+            counters: [0; Counter::ALL.len()],
+            ui_samples: 0,
+            ui_frames: 0,
+            passes: 0,
+            work,
+            drain: None,
+            resyncs: None,
+        }
+    }
+
+    /// Whether `ui`, a settled part's, holds the passes' work of 5, 6 and
+    /// 7 ms alone.
+    fn the_work_after_the_first_second(ui: &SettledUi) -> Result<(), String> {
+        let w = &ui.work;
+        if (w.samples, w.missed, w.p50, w.p99, w.max) == (3, 0, Some(6.0), Some(7.0), Some(7.0)) {
+            Ok(())
+        } else {
+            Err(format!("{w:?}"))
+        }
+    }
+
+    /// The settled part's work is the passes' own work between its two
+    /// marks (the M3.10 review's R4): the first second's 30 ms pass, as
+    /// the cache fills, is the whole run's and not the settled part's.
+    /// Control: the same part from the run's start.
+    #[test]
+    fn the_settled_part_holds_the_work_after_its_mark() {
+        use spherecut_testkit::control::must_fail;
+        let mut run = run_at(Instant::now());
+        run.work = vec![30.0, 5.0, 6.0, 7.0];
+        let end = mark_at(4.0, 4);
+        let settled = run.between(&mark_at(1.0, 1), &end, Some(60.0), None);
+        the_work_after_the_first_second(&settled.ui).unwrap();
+        let why = must_fail(
+            "the work from the run's start",
+            the_work_after_the_first_second(
+                &run.between(&mark_at(0.0, 0), &end, Some(60.0), None).ui,
+            ),
+        );
+        eprintln!("from the start: {why}");
     }
 
     #[test]

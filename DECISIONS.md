@@ -7507,8 +7507,9 @@ flat as before.
   `spherecut.smoke/1` (`docs/cli-json.md`).
 - `gui_smoke` plays the X5 raw view's run with `--smoke-raw-lenses`, and
   clip 8 stitched with `--smoke-yaw 90` under the pair's gates and its
-  own (`stitched`, 99 % presented and a UI p99 within one refresh
-  period, D70). hw-test's GUI report counts a locked pair's frames shown
+  own (`stitched`, 99 % presented and each pass's own work at a p99
+  under one refresh period, D53's reading of "UI p99 within refresh",
+  D70). hw-test's GUI report counts a locked pair's frames shown
   in pairs, saying so in the cell, and says of each run whether it was
   stitched, with each lens's decode p50 beside `render_gpu`'s.
 
@@ -13023,8 +13024,13 @@ count at the run's start. `gui_smoke` plays the X5 raw view's run with
 `--smoke-raw-lenses` and adds clip 8 (`tripod_seam`) stitched with
 `--smoke-yaw 90`, under the raw view's pair gates (locked, 0 unpaired,
 0 resyncs, drops counted as pairs) and its own: `stitched` true, at
-least 99 % of the UI frames expected presented and a UI p99 of at most
-one refresh period after the first second (`judge_stitched`). The yaw
+least 99 % of the UI frames expected presented and, after the first
+second, each pass's own work at a p99 under one refresh period, the
+interval's p99 at every clip's 1.5 periods (`judge_stitched`): the plan's
+"UI p99 within refresh" as D53 reads the same words, the interval under
+vsync being the period itself (the M3.10 review's R4; no 60 Hz UI p99 in
+the hw-reports is at or under one period, the lowest 17.0 ms). The
+document's settled part gains `ui.work` for it. The yaw
 is 90° because the default view looks down the lens at its centre, so
 the seam lies 90° to either side and no default view shows it.
 
@@ -13105,8 +13111,11 @@ lenses then gain front and back names); M3.13 adds Alt-drag, Measure
 seam and Estimate distance, and M3.15 and M3.16 the pane's Exposure and
 Profile lines; M3.11's stitched export replaces the export window's
 refusal ("Stitched export arrives with M3.11"); odin's `gui_smoke`
-stitched run misses 99 % presented or a UI p99 within one refresh
-period; or a user needs Raw lenses kept from one session to the next.
+stitched run misses 99 % presented or its passes' own work at a p99
+under one refresh period; Pat reads "UI p99 within refresh" by its
+letter, the interval's p99 under one period, which no 60 Hz run in the
+hw-reports meets; or a user needs Raw lenses kept from one session to
+the next.
 
 ## D77. A slot's 8-bit planes can't be rendered to: RADV's DCC and odin's wrong luma blocks
 

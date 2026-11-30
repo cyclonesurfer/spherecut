@@ -287,6 +287,30 @@ fn the_smoke_run_plays_measures_shoots_and_writes() {
         );
     }
     assert!(settled["ui"]["frames"].as_u64().unwrap() > 0, "{settled}");
+    // Each pass's own work after the first second too, which the stitched
+    // run's gate holds under a period (D53): some of the run's samples
+    // (kittest's passes give eframe no `cpu_usage`, so none here; the
+    // unit test slices made-up ones), named in the settled part's own row.
+    let (work, all_work) = (&settled["ui"]["work"], &ui["work"]);
+    assert!(
+        work["samples"].as_u64().unwrap() <= all_work["samples"].as_u64().unwrap(),
+        "{work} of {all_work}"
+    );
+    let row = |docs: &str| {
+        docs.lines()
+            .find(|l| l.starts_with("| `settled` |"))
+            .unwrap_or("")
+            .to_string()
+    };
+    let missing = undocumented(&row(&docs), settled);
+    assert!(
+        missing.is_empty(),
+        "docs/cli-json.md's settled row doesn't name {missing:?}"
+    );
+    must_fail(
+        "the settled row without `work`",
+        undocumented(&row(&docs).replace("`work`", "work"), settled).is_empty(),
+    );
     assert!(r["cache"]["bytes"].as_u64().unwrap() > 0);
     assert!(r["slots"]["active"].as_u64().unwrap() > 0);
     assert_eq!(r["blocked_on_ui_thread"], 0);

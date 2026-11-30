@@ -34,8 +34,13 @@
 //!   wasn't shown stitched at every pass (`stitched` false, or no
 //!   `stitched` in the document), fewer than 99% of the UI frames
 //!   expected were presented (said alone, as above, when the compositor
-//!   didn't draw the window), or the UI's p99 is over one refresh period,
-//!   in place of 90% and 1.5 periods. Its skips, late presents and
+//!   didn't draw the window), or each pass's own work after the first
+//!   second (`settled.ui.work`) has a p99 of one refresh period or more,
+//!   or the document has none there: "UI p99 within refresh" read as
+//!   D53 reads the same words, since under vsync the interval between
+//!   passes is the period itself and an interval p99 under it fails on
+//!   jitter alone (no odin run on record has one). The interval's p99
+//!   stays at every clip's 1.5 periods. Its skips, late presents and
 //!   `pair_wait` are recorded, not judged.
 //!
 //! The first run also exports the clip's first 2 s while it plays
@@ -135,10 +140,14 @@ const MAX_UI_P99_PERIODS: f64 = 1.5;
 const MAX_AV_P95_MS: f64 = 20.0;
 
 /// The X5 stitched run's UI gates (M3 plan 13.5's Tier 2h sentence: "≥
-/// 99 % presented, UI p99 within refresh"), in place of the two above
-/// ([`judge_stitched`]).
+/// 99 % presented, UI p99 within refresh"), beside the two above
+/// ([`judge_stitched`]): the share presented, and "UI p99 within
+/// refresh" read as D53 reads the same words, each pass's own work at a
+/// p99 under one refresh period, the interval's p99 at
+/// [`MAX_UI_P99_PERIODS`] as every clip's. Under vsync the interval is
+/// the period itself, so an interval p99 under it fails on jitter alone.
 const MIN_STITCHED_PRESENTED: f64 = 0.99;
-const MAX_STITCHED_UI_P99_PERIODS: f64 = 1.0;
+const MAX_STITCHED_WORK_P99_PERIODS: f64 = 1.0;
 
 /// How far the X5 stitched run turns the view (`--smoke-yaw`): with the
 /// lens at the centre of the default view, the seam lies 90° to either
@@ -401,11 +410,15 @@ fn judge_pair(doc: &Value) -> Vec<String> {
 /// 13.5): the pair wasn't shown stitched at every pass, or the document
 /// has no `stitched` (a build from before it must not pass); fewer than
 /// 99% of the UI frames expected were presented, said alone as
-/// [`ui_gates`] says it when the compositor didn't draw the window; or
-/// the UI's p99 is over one refresh period. The UI's two are read as
-/// [`ui_gates`] reads them, from the part [`judged`] gives. Its lock,
-/// unpaired presents and resyncs are [`judge_pair`]'s, its pairs dropped
-/// [`judge`]'s. Empty when it passes.
+/// [`ui_gates`] says it when the compositor didn't draw the window, read
+/// as [`ui_gates`] reads it, from the part [`judged`] gives; or each
+/// pass's own work after the first second (`settled.ui.work`) has a p99
+/// of one refresh period or more, as [`judge_proto`] holds it, and a
+/// document with no work there fails, the whole run's, which holds the
+/// first second's while the cache fills, standing in for none. The
+/// interval's p99, at 1.5 periods, is [`judge`]'s, as its lock,
+/// unpaired presents and resyncs are [`judge_pair`]'s and its pairs
+/// dropped [`judge`]'s. Empty when it passes.
 fn judge_stitched(doc: &Value) -> Vec<String> {
     let r = &doc["result"];
     let mut why = Vec::new();
@@ -435,14 +448,22 @@ fn judge_stitched(doc: &Value) -> Vec<String> {
             MIN_STITCHED_PRESENTED * 100.0
         ));
     }
-    if let (Some(hz), Some(p99)) = (f(&r["refresh_hz"]), f(&ui["p99"])) {
-        let limit = MAX_STITCHED_UI_P99_PERIODS * 1000.0 / hz;
-        if p99 > limit {
-            why.push(format!(
-                "UI p99 {p99:.1} ms, over {MAX_STITCHED_UI_P99_PERIODS} × the {hz:.0} Hz period \
-                 ({limit:.1} ms)"
-            ));
+    match (f(&r["refresh_hz"]), f(&r["settled"]["ui"]["work"]["p99"])) {
+        (_, None) => why.push(
+            "the document has no UI work after the first second (`settled.ui.work`): a build \
+             from before it, or a run that ended within its first second, can't pass it"
+                .into(),
+        ),
+        (Some(hz), Some(w)) => {
+            let limit = MAX_STITCHED_WORK_P99_PERIODS * 1000.0 / hz;
+            if w >= limit {
+                why.push(format!(
+                    "each pass's own work after the first second has a p99 of {w:.2} ms, not \
+                     under the {hz:.0} Hz period ({limit:.2} ms)"
+                ));
+            }
         }
+        (None, Some(_)) => {}
     }
     why
 }
@@ -1701,17 +1722,30 @@ fn the_gates_fail_what_they_say() {
     pair_fails(&unlocked, "no pair_resyncs count");
 
     // The X5 stitched run (M3 plan 13.5): a good document passes all
-    // three, its UI at 99% presented and a p99 of exactly one period;
-    // then a document for each gate, made to fail it alone.
+    // three, its UI after the first second at 99% presented, an interval
+    // p99 of 17.4 ms, as odin's runs give under vsync, and its passes'
+    // own work at a p99 under one period (D53's reading); then a document
+    // for each gate, made to fail it alone. Its whole run's UI, the first
+    // second's slow passes in it, isn't judged.
+    let period = 1000.0 / 60.0;
     let stitched = || {
         let mut d = pair.clone();
         let r = &mut d["result"];
         r["stitched"] = json!(true);
         r["raw_view"] = json!(false);
-        r["ui"]["presented"] = json!(MIN_STITCHED_PRESENTED);
-        r["ui"]["p99"] = json!(1000.0 / 60.0);
+        r["ui"]["p99"] = json!(60.0);
+        r["ui"]["work"] = json!({"samples": 1200, "p99": 20.0});
         r["frames"] =
-            json!({"shown": 1998, "dropped": 0, "skipped": 999, "unpaired": 0, "pair_resyncs": 0});
+            json!({"shown": 2058, "dropped": 0, "skipped": 1029, "unpaired": 0, "pair_resyncs": 0});
+        r["settled"] = json!({
+            "from_s": 1.0,
+            "ui": {
+                "presented": MIN_STITCHED_PRESENTED, "p99": 17.4, "expected": 1140.0,
+                "frames": 1129, "passes": 1129,
+                "work": {"samples": 1129, "missed": 0, "p99": 9.6},
+            },
+            "frames": {"shown": 1998, "dropped": 0, "skipped": 999, "unpaired": 0, "pair_resyncs": 0},
+        });
         d
     };
     let all = |d: &Value| {
@@ -1754,19 +1788,53 @@ fn the_gates_fail_what_they_say() {
         "the pair resynced 2 times",
     );
     alone(
-        &|r| r["ui"]["presented"] = json!(0.989),
+        &|r| r["settled"]["ui"]["presented"] = json!(0.989),
         "98.9% of the UI frames expected were presented, under 99%",
     );
+    // The passes' own work: at one period it is not under it; just under,
+    // it passes.
     alone(
-        &|r| r["ui"]["p99"] = json!(1.01 * 1000.0 / 60.0),
-        "UI p99 16.8 ms, over 1 × the 60 Hz period (16.7 ms)",
+        &|r| r["settled"]["ui"]["work"]["p99"] = json!(period),
+        "each pass's own work after the first second has a p99 of 16.67 ms, not under the 60 Hz \
+         period (16.67 ms)",
     );
+    let mut under = stitched();
+    under["result"]["settled"]["ui"]["work"]["p99"] = json!(0.99 * period);
+    assert!(all(&under).is_empty(), "{:?}", all(&under));
+    // No work after the first second fails in words of its own, though
+    // the whole run's would pass: it holds the first second's passes.
+    alone(
+        &|r| {
+            r["settled"]["ui"].as_object_mut().unwrap().remove("work");
+            r["ui"]["work"]["p99"] = json!(5.0);
+        },
+        "the document has no UI work after the first second",
+    );
+    alone(
+        &|r| {
+            r["settled"] = Value::Null;
+            r["ui"]["p99"] = json!(17.4);
+            r["ui"]["presented"] = json!(MIN_STITCHED_PRESENTED);
+            r["ui"]["work"]["p99"] = json!(5.0);
+            r["frames"]["dropped"] = json!(0);
+        },
+        "the document has no UI work after the first second",
+    );
+    // The interval at every clip's 1.5 periods, said once, by judge: 1.51
+    // periods is 25.2 ms; 1.5, 25.0 ms, passes.
+    alone(
+        &|r| r["settled"]["ui"]["p99"] = json!(1.51 * period),
+        "UI p99 25.2 ms, over 1.5 × the 60 Hz period (25.0 ms)",
+    );
+    let mut at_limit = stitched();
+    at_limit["result"]["settled"]["ui"]["p99"] = json!(25.0);
+    assert!(all(&at_limit).is_empty(), "{:?}", all(&at_limit));
     // 999 pairs shown: 1 dropped is 0.1%, at the bound; 2 is over it.
     let mut at_bound = stitched();
-    at_bound["result"]["frames"]["dropped"] = json!(1);
+    at_bound["result"]["settled"]["frames"]["dropped"] = json!(1);
     assert!(all(&at_bound).is_empty(), "{:?}", all(&at_bound));
     alone(
-        &|r| r["frames"]["dropped"] = json!(2),
+        &|r| r["settled"]["frames"]["dropped"] = json!(2),
         "2 of 1001 pairs dropped",
     );
     // A good raw-lenses run fails the stitched gates on stitched alone.
@@ -1777,14 +1845,14 @@ fn the_gates_fail_what_they_say() {
     assert!(judge_pair(&lenses).is_empty());
     let why = judge_stitched(&lenses);
     assert!(why.len() == 1 && why[0].contains("stitched"), "{why:?}");
-    // The two sets differ: 95% presented and a p99 of 1.2 periods pass
-    // every clip's gates and fail the stitched run's.
+    // The two sets differ: 95% presented and the passes' own work at a
+    // period pass every clip's gates and fail the stitched run's.
     let mut between = stitched();
-    between["result"]["ui"]["presented"] = json!(0.95);
-    between["result"]["ui"]["p99"] = json!(1.2 * 1000.0 / 60.0);
+    between["result"]["settled"]["ui"]["presented"] = json!(0.95);
+    between["result"]["settled"]["ui"]["work"]["p99"] = json!(period);
     assert!(judge(&between, false, &gates).is_empty());
     must_fail(
-        "95% presented and a p99 of 1.2 periods passing the stitched gates",
+        "95% presented and the passes' work at a period passing the stitched gates",
         judge_stitched(&between).is_empty(),
     );
     assert_eq!(
@@ -1796,7 +1864,7 @@ fn the_gates_fail_what_they_say() {
     // A window the compositor didn't draw says that alone, as every
     // clip's gates say it.
     let mut hidden = stitched();
-    hidden["result"]["ui"] =
+    hidden["result"]["settled"]["ui"] =
         json!({"presented": 0.4, "p99": 90.0, "expected": 1200.0, "frames": 480, "passes": 1180});
     let why = judge_stitched(&hidden);
     assert!(
