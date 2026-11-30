@@ -2284,13 +2284,20 @@ mod tests {
 
     /// Whether `need` fits every case: at most [`PREROLL_FRAMES`], every
     /// stream's frame on screen and the frames waited for after it in the
-    /// live slots, and the upload's quota outside its waiting case
-    /// bringing a stream that many or more, at a538778's number. The first
-    /// case that doesn't, in words.
-    fn fits(need: fn(usize, usize) -> usize) -> Result<(), String> {
+    /// live slots, and `quota` (the upload's, with its streams' live slots,
+    /// its streams and whether it waits) outside its waiting case bringing
+    /// a stream that many or more, at a538778's number. The last clause,
+    /// with the slots', implies the one before it (a quota at a538778's
+    /// ⌊active / streams⌋ holds the 1 + need frames that fit the slots),
+    /// which stands for the day a538778's number is let go. The first case
+    /// that doesn't, in words.
+    fn fits(
+        need: fn(usize, usize) -> usize,
+        quota: fn(usize, usize, bool) -> usize,
+    ) -> Result<(), String> {
         for (active, streams) in PREROLL_CASES {
             let n = need(active, streams);
-            let quota = crate::upload::quota(active, streams, false);
+            let quota = quota(active, streams, false);
             let old = (active / streams).max(2);
             if n > PREROLL_FRAMES {
                 return Err(format!("({active}, {streams}): a need of {n}"));
@@ -2300,7 +2307,13 @@ mod tests {
                     "({active}, {streams}): {streams} × (1 + {n}) frames on {active} slots"
                 ));
             }
-            if quota < 1 + n || quota != old {
+            if quota < 1 + n {
+                return Err(format!(
+                    "({active}, {streams}): a quota of {quota} brings fewer than the 1 + {n} \
+                     frames the preroll waits for"
+                ));
+            }
+            if quota != old {
                 return Err(format!(
                     "({active}, {streams}): a quota of {quota} for a need of {n}, where \
                      a538778's was {old}"
@@ -2312,20 +2325,45 @@ mod tests {
 
     /// The frames a preroll waits for come from the slots free for each
     /// stream (the project review's F044), and the upload's quota brings
-    /// them; the cases the review named give their own needs. Control:
+    /// them; the cases the review named give their own needs. Controls:
     /// a538778's rule asks for a frame at (2, 2) and (3, 2) that no slot
-    /// is free to hold.
+    /// is free to hold; the upload's waiting quota of 1 taken outside its
+    /// case is off a538778's number at (2, 2); and a quota one short at
+    /// (4, 2), at a538778's number elsewhere, brings fewer frames than the
+    /// preroll waits for there.
     #[test]
     fn the_preroll_need_is_what_the_free_slots_hold() {
-        fits(preroll_need).unwrap();
+        use crate::upload::quota;
+        use spherecut_testkit::control::must_fail;
+
+        fits(preroll_need, quota).unwrap();
         for ((active, streams), want) in [((3, 2), 0), ((4, 2), 1), ((6, 2), 2), ((4, 1), 2)] {
             assert_eq!(preroll_need(active, streams), want, "({active}, {streams})");
         }
         assert_eq!(preroll_need(4, 0), 0, "no streams");
-        assert_eq!(crate::upload::quota(3, 2, true), 1, "the waiting case");
+        assert_eq!(quota(3, 2, true), 1, "the waiting case");
 
-        let why = spherecut_testkit::control::must_fail("a538778's rule", fits(old_need));
+        let why = must_fail("a538778's rule", fits(old_need, quota));
         assert!(why.starts_with("(2, 2): 2 × (1 + 1)"), "{why}");
+        let why = must_fail(
+            "the waiting quota outside its case",
+            fits(preroll_need, |a, s, _| quota(a, s, true)),
+        );
+        assert!(
+            why.starts_with("(2, 2): a quota of 1 for a need of 0"),
+            "{why}"
+        );
+        let why = must_fail(
+            "a quota one short at (4, 2)",
+            fits(preroll_need, |a, s, w| match (a, s) {
+                (4, 2) => quota(a, s, w) - 1,
+                _ => quota(a, s, w),
+            }),
+        );
+        assert!(
+            why.starts_with("(4, 2): a quota of 1 brings fewer than the 1 + 1"),
+            "{why}"
+        );
     }
 
     #[test]

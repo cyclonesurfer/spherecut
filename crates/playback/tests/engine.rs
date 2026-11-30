@@ -15,7 +15,8 @@
 //! third slot; a keyframe seek back with the cache full lands on its
 //! keyframe, on one stream and on two streams on three slots, where a
 //! seek while playing plays on without waiting out its preroll's limit;
-//! a file whose streams all failed never plays; each stream's decode
+//! a file whose streams all failed never plays, and a play asked for
+//! while they were opening is taken back once they fail; each stream's decode
 //! times are kept apart; a seek
 //! back, as at a loop, leaves the frames held from before it out of the
 //! slots and starts the clock once the next two frames are Ready, or at
@@ -2350,6 +2351,79 @@ fn a_file_whose_streams_all_failed_never_plays() {
     let why = must_fail(
         "a pair with one lens failing",
         played(PerStream::pair(failing(), Lens::default()), false),
+    );
+    assert!(why.starts_with("want_play true"), "{why}");
+}
+
+/// A play asked for while the open's streams are still opening, before
+/// anything knows they will all fail, is let through and taken back once
+/// they have (the project review's F047, the presenter's half of it): the
+/// app plays a camera's lenses at once when it reopens a file as them
+/// while playing (`AppState::open_lenses`), before either lens has
+/// opened. Both lenses' opens wait at a gate; Play, on a thread marked as
+/// the UI's, leaves `want_play` set and the state `Opening`, so the run
+/// is past `play_at`'s own refusal, which only a known failure takes;
+/// then the gate opens, both opens fail, and the player stays paused as
+/// its clock is set forward. Control: lens 1 opening fine, the play
+/// stands and the pair plays on its one lens.
+#[test]
+fn a_play_before_the_open_fails_is_taken_back() {
+    use common::per_stream::{Lens, PerStream};
+    use spherecut_core::blocking::{OnBlock, mark_ui_thread_with, unmark_ui_thread};
+    use spherecut_synth::fake::Gate;
+
+    let run = |lens1: Lens| {
+        let gate = Gate::new();
+        let lenses = PerStream::pair(
+            Lens::default().open_fails().held_by(&gate),
+            lens1.held_by(&gate),
+        );
+        let clock = Arc::new(ManualClock::new(RATE.frame_duration()));
+        let player = player(lenses, clock.clone(), config(64));
+        player.open_streams("pair.synthetic".into(), vec![Some(0), Some(1)]);
+        for _ in 0..3 {
+            let _ = player.present(Instant::now());
+        }
+        mark_ui_thread_with(OnBlock::Panic);
+        player.play();
+        unmark_ui_thread();
+        let asked = snapshot(&player);
+        assert!(
+            asked.want_play && asked.state == PlayState::Opening,
+            "the play didn't reach the presenter's take-back: want_play {}, {:?}",
+            asked.want_play,
+            asked.state
+        );
+        gate.release();
+        // Until the open has settled: failed and the play taken back, or
+        // a lens open. A play left standing on a failed file never ends
+        // the wait, and says so.
+        let settled = until(WAIT, || {
+            let _ = player.present(Instant::now());
+            let s = snapshot(&player);
+            match s.state {
+                PlayState::Opening => None,
+                PlayState::Failed if s.want_play => None,
+                _ => Some(()),
+            }
+        });
+        let out = match settled {
+            Some(()) => stays_unplayed(&player, &clock),
+            None => {
+                let s = snapshot(&player);
+                Err(format!(
+                    "want_play {}, playing {}, {:?} after {WAIT:?}: the play was never taken back",
+                    s.want_play, s.playing, s.state
+                ))
+            }
+        };
+        common::join(player);
+        out
+    };
+    run(Lens::default().open_fails()).unwrap();
+    let why = must_fail(
+        "a pair with one lens left to open fine",
+        run(Lens::default()),
     );
     assert!(why.starts_with("want_play true"), "{why}");
 }
