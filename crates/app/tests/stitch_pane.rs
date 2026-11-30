@@ -1140,14 +1140,15 @@ fn shown_band(h: &H, prefix: &str) -> Option<(f64, f64, bool)> {
 
 /// Whether each lens's band shown is `band(b)`, its least and greatest
 /// width each within the label's own rounding to 0.01°, with
-/// `NO_BAND_SOMEWHERE` after them exactly where the least is 0.
+/// `NO_BAND_SOMEWHERE` after them exactly where the least is 0 to that
+/// 0.01°, under 0.005°, as `band_line` says it.
 fn bands_shown(h: &H, band: impl Fn(usize) -> (f64, f64)) -> Result<(), String> {
     for (b, prefix) in BANDS.into_iter().enumerate() {
         let (least, greatest, none) =
             shown_band(h, prefix).ok_or_else(|| format!("no {prefix:?}"))?;
         let (lo, hi) = band(b);
         let near = |shown: f64, want: f64| (shown - want).abs() <= 0.005 + 1e-9;
-        if !near(least, lo) || !near(greatest, hi) || none != (lo == 0.0) {
+        if !near(least, lo) || !near(greatest, hi) || none != (lo < 0.005) {
             return Err(format!(
                 "{prefix}: {least}° to {greatest}°, none somewhere {none}, where {lo:.4}° to \
                  {hi:.4}°"

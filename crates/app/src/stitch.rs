@@ -1193,10 +1193,20 @@ fn record(s: &mut AppState, label: &'static str, edits: &[Edit]) {
 /// opposite by about 0.57°, and a lens's yaw or pitch in the tune tilts
 /// its axis further (`Rig::build` folds the tune into the lens's
 /// rotation), so a tilt past h_0 + h_1 leaves azimuths where the lenses
-/// switch hard, with no band, as the least of 0 says. A centre off its
-/// axis, as the X5's 2.2 mm across the baseline puts each lens's, moves
-/// the edge round the seam by about 0.02° at 3.34 m⁻¹, which this leaves
-/// out.
+/// switch hard, with no band, as the least of 0 says.
+///
+/// A centre off its axis tips that cone. Lens k's centre lies p_k across
+/// its axis: 2.2 mm on synth's X5-like rig, and other than that where the
+/// tune's yaw or pitch turns an axis and not the centre (lens B's 1.6 mm
+/// and 5.6 mm with the lenses yawed 6.5° apart one way and the other). To
+/// first order in q p_k the edge is a circle of the same half angle about
+/// the axis tipped towards that part by β_k = q p_k cos E_k / (r_k + s_k
+/// cos E_k), r_k = |d − q c_k| at the edge, so away from it where E_k is
+/// past 90°, and the range is taken about the tipped axes. Left out, the
+/// tip puts the greatest end 0.10° to 0.12° short of the weights' at
+/// 3.34 m⁻¹ on lenses yawed 6.5° apart near the coverage rule's bound;
+/// what the first order leaves out was under 0.001° on every tune its
+/// test holds, against a sweep of the weights every 0.5° of azimuth.
 ///
 /// That is the whole of it unless `feather_at`'s 0.5° floor passes a
 /// lens's room, where its mask ends short of its feather: a tune
@@ -1222,21 +1232,44 @@ fn record(s: &mut AppState, label: &'static str, edits: &[Edit]) {
 /// sphere's to add. It is arithmetic on the rig's fields alone, with no
 /// sweep, so the pane finds it every pass; `b` is 0 or 1.
 pub fn band_range(rig: &Rig, b: usize) -> (f64, f64) {
-    // Block k's edge, as an angle off its axis among the rig's
-    // directions.
+    ends(rig, b, true)
+}
+
+/// [`band_range`], with each edge's circle tipped by its centre's part
+/// across its axis where `tip` holds, and drawn about the lens's own axis
+/// where it doesn't: the band as the M3.10 review's R3 first gave it, its
+/// test's control.
+fn ends(rig: &Rig, b: usize, tip: bool) -> (f64, f64) {
+    // Block k's edge among the rig's directions: the half angle of its
+    // circle, and the axis that circle is drawn about.
     let edge = |k: usize| {
         let lens = &rig.lenses[k];
+        let axis = lens.lens_from_rig.inverse() * DVec3::Z;
         // Rig::feather_at's room, copied: sphere gives no method for it.
         let room = lens.theta_max.min(lens.theta_frame)
             - rig.margin_texels / lens.band_texels_per_radian
             - rig.band_centre(k);
         let on_ray = rig.band_centre(k) + rig.feather_at(k, 0.0).min(room);
-        let s = rig.q * (lens.lens_from_rig * lens.centre_m).z;
-        on_ray - (s * on_ray.sin()).clamp(-1.0, 1.0).asin()
+        let along = lens.centre_m.dot(axis);
+        let s = rig.q * along;
+        let alpha = on_ray - (s * on_ray.sin()).clamp(-1.0, 1.0).asin();
+        // The centre's part across the axis tips the circle, by β to
+        // first order in q p: towards that part where cos E > 0, away
+        // where the edge lies past 90°.
+        let across = lens.centre_m - along * axis;
+        let p = across.length();
+        let reach = (1.0 - 2.0 * s * alpha.cos() + s * s).sqrt();
+        let beta = rig.q * p * on_ray.cos() / (reach + s * on_ray.cos());
+        let tipped = if tip && p > 0.0 && beta.is_finite() {
+            axis * beta.cos() + across / p * beta.sin()
+        } else {
+            axis
+        };
+        (alpha, tipped)
     };
-    let axis = |k: usize| rig.lenses[k].lens_from_rig.inverse() * DVec3::Z;
-    let tilt = axis(b).angle_between(-axis(1 - b));
-    let overlap = edge(b) + edge(1 - b) - std::f64::consts::PI;
+    let ((alpha_b, axis_b), (alpha_o, axis_o)) = (edge(b), edge(1 - b));
+    let tilt = axis_b.angle_between(-axis_o);
+    let overlap = alpha_b + alpha_o - std::f64::consts::PI;
     let deg = |w: f64| w.max(0.0).to_degrees();
     (deg(overlap - tilt), deg(overlap + tilt))
 }
@@ -1247,22 +1280,24 @@ pub fn band_range(rig: &Rig, b: usize) -> (f64, f64) {
 /// ("Band about lens A: 9.43° to 10.57°"), one figure where they meet,
 /// with [`NO_BAND_SOMEWHERE`] after them where the least is 0, and
 /// [`NO_BAND`] in their place where the greatest is. `None` where both
-/// ends are the width asked for, to the label's 0.01°.
+/// ends are the width asked for. Each "is" is to the label's 0.01°: an
+/// end under 0.005° is 0, as it prints.
 pub fn band_line(b: usize, range: (f64, f64), asked: f64) -> Option<String> {
+    const HALF_A_HUNDREDTH: f64 = 0.005;
     let (least, greatest) = range;
-    if (least - asked).abs() < 0.005 && (greatest - asked).abs() < 0.005 {
+    if (least - asked).abs() < HALF_A_HUNDREDTH && (greatest - asked).abs() < HALF_A_HUNDREDTH {
         return None;
     }
     let label = BANDS[b.min(1)];
-    if greatest < 0.005 {
+    if greatest < HALF_A_HUNDREDTH {
         return Some(format!("{label}: {NO_BAND}"));
     }
-    let widths = if greatest - least < 0.005 {
+    let widths = if greatest - least < HALF_A_HUNDREDTH {
         format!("{least:.2}°")
     } else {
         format!("{least:.2}° to {greatest:.2}°")
     };
-    Some(if least > 0.0 {
+    Some(if least >= HALF_A_HUNDREDTH {
         format!("{label}: {widths}")
     } else {
         format!("{label}: {widths}; {NO_BAND_SOMEWHERE}")
@@ -1359,7 +1394,10 @@ mod tests {
     use spherecut_synth::lens::{X5_LIKE_SIDE, x5_like, x5_like_planted};
     use spherecut_testkit::control::must_fail;
 
-    use super::{band_range, convention_lines, convention_word, metres_of_q, q_of_metres};
+    use super::{
+        BANDS, NO_BAND, NO_BAND_SOMEWHERE, band_line, band_range, convention_lines,
+        convention_word, ends, metres_of_q, q_of_metres,
+    };
 
     /// The distance's round trip over every q `validate` takes, through
     /// `to_metres` in place of [`metres_of_q`]: q back within 1e-12 for q
@@ -1535,14 +1573,22 @@ mod tests {
     /// (`Rig::build` folds a lens's tune into its rotation): by 3° at h =
     /// 5° and q = 0.5 m⁻¹, where the band runs from narrower to wider than
     /// 2h round the seam, and by 8° at h = 2° and q = 0.5 m⁻¹ and by 2° at
-    /// h = 0.25°, where at some azimuths it has no width at all. Each
-    /// tune's yaw and feather are within `validate`'s bounds, and the
-    /// window test stores the 8° one. Controls, each with the tilt's
-    /// spread about a width a rule gets wrong: 2 × the feather on the
-    /// second tune (a pane showing 2h); 2 × the smaller `feather_at` on the
-    /// third; the two `feather_at` summed on the floor's two; and on the
+    /// h = 0.25°, where at some azimuths it has no width at all; and at
+    /// 3.34 m⁻¹, where a tilt in the tune moves each lens's centre across
+    /// its axis and that tips its edge (the review of R3's fix), with the
+    /// lenses yawed 6.5° apart one way and the other, the second at h = 5°
+    /// and 9.5°, near the coverage rule's bound, and with lens A pitched
+    /// 8°. Each tune's yaw and feather are within `validate`'s bounds, the
+    /// last four by its feather's bound and coverage rule too, and the
+    /// window test stores the 8° one. Controls, each a band a rule gets
+    /// wrong, the first three as the tilt's spread about a width: 2 × the
+    /// feather on the second tune (a pane showing 2h); 2 × the smaller
+    /// `feather_at` on the third; the two `feather_at` summed on the
+    /// floor's two; on the
     /// tilted tunes, h_0 + h_1 as one figure at both ends, the band as the
-    /// pane gave it before R3.
+    /// pane gave it before R3; and on the two near the bound, each edge
+    /// about its lens's own axis, the band as R3's fix first gave it. And
+    /// the coverage rule's copy refuses the lenses yawed 6.8° apart.
     #[test]
     fn the_band_shown_is_the_width_the_weights_give() {
         let at = |q: f64, h: f64, theta: [f64; 2]| {
@@ -1658,6 +1704,176 @@ mod tests {
             must_fail(
                 "h_0 + h_1 at both ends, the band before R3",
                 within_the_sweep(&rig, 0, (one, one)),
+            );
+        }
+
+        let tilted_at = |h: f64, ypr: [[f64; 3]; 2]| {
+            let mut tune = at(3.34, h, [100.0; 2]);
+            for (lens, ypr) in tune.lenses.iter_mut().zip(ypr) {
+                lens.ypr_deg = ypr;
+            }
+            x5_rig(&tune)
+        };
+        let apart = [[-6.5, 0.0, 0.0], [6.5, 0.0, 0.0]];
+        for (what, h, ypr, near_the_bound) in [
+            (
+                "lens A yawed 6.5° and lens B −6.5°",
+                5.0,
+                [[6.5, 0.0, 0.0], [-6.5, 0.0, 0.0]],
+                false,
+            ),
+            ("lens A yawed −6.5° and lens B 6.5°", 5.0, apart, true),
+            ("lens A yawed −6.5° and lens B 6.5°", 9.5, apart, true),
+            ("lens A pitched 8°", 5.0, [[0.0, 8.0, 0.0], [0.0; 3]], false),
+        ] {
+            let rig = tilted_at(h, ypr);
+            print(&format!("{what} at 3.34 m⁻¹, h = {h}°"), &rig);
+            validate_takes(&rig).unwrap();
+            for b in 0..2 {
+                within_the_sweep(&rig, b, band_range(&rig, b)).unwrap();
+            }
+            if near_the_bound {
+                let (lo, hi) = ends(&rig, 0, false);
+                eprintln!("  about the lenses' own axes: {lo:.4}° to {hi:.4}°");
+                must_fail(
+                    "each edge about its lens's own axis, its centre's part across left out",
+                    within_the_sweep(&rig, 0, (lo, hi)),
+                );
+            }
+        }
+        must_fail(
+            "a tilt past the coverage rule's bound",
+            validate_takes(&tilted_at(5.0, [[-6.8, 0.0, 0.0], [6.8, 0.0, 0.0]])),
+        );
+    }
+
+    /// Whether `validate` takes the tune `rig` was built at, by the two
+    /// rules a tilt or a feather here could pass (core's `check_rig`,
+    /// copied, since it is private): the feather at most max(0, min(θ_max,
+    /// θ_frame) − 90°) on each lens, and the coverage rule, each lens's
+    /// mask holding a cap of min(θ_max, θ_frame) − asin(min(1, q |c_b|))
+    /// about its axis and the two caps summing to 360° less the angle
+    /// between the axes or more. θ_frame scales with the side, so the
+    /// rig's slots give `validate`'s caps.
+    fn validate_takes(rig: &Rig) -> Result<(), String> {
+        let held = |b: usize| {
+            let lens = &rig.lenses[b];
+            lens.theta_max.min(lens.theta_frame)
+        };
+        for b in 0..2 {
+            let bound = (held(b) - 90.0 * DEG).max(0.0);
+            if rig.feather > bound {
+                return Err(format!(
+                    "a feather of {:.3}° past lens {b}'s {:.3}°",
+                    rig.feather / DEG,
+                    bound / DEG
+                ));
+            }
+        }
+        let cap = [0, 1].map(|b| {
+            let parallax = (rig.q * rig.lenses[b].centre_m.length()).min(1.0).asin();
+            held(b) - parallax
+        });
+        let axis = |b: usize| rig.lenses[b].lens_from_rig.inverse() * DVec3::Z;
+        let need = 2.0 * std::f64::consts::PI - axis(0).angle_between(axis(1));
+        if cap[0] + cap[1] >= need {
+            Ok(())
+        } else {
+            Err(format!(
+                "caps of {:.3}° and {:.3}°, short of {:.3}°",
+                cap[0] / DEG,
+                cap[1] / DEG,
+                need / DEG
+            ))
+        }
+    }
+
+    /// Whether [`band_line`] gives `range` about lens `b`, at the width
+    /// `asked`, as `want`.
+    fn line_is(b: usize, range: (f64, f64), asked: f64, want: Option<&str>) -> Result<(), String> {
+        let got = band_line(b, range, asked);
+        if got.as_deref() == want {
+            Ok(())
+        } else {
+            Err(format!("{range:?} at {asked}°: {got:?}, where {want:?}"))
+        }
+    }
+
+    /// The band's line says each range as it prints, to the label's
+    /// 0.01°, at every arm of [`band_line`] (the M3.10 review of R3's
+    /// fix): no band at all, by 0 or by an end under 0.005°; one figure
+    /// where the ends meet; no line where both are the width asked; a
+    /// range; and a range whose least is 0, or under 0.005° and printed
+    /// 0.00°, with [`NO_BAND_SOMEWHERE`]. Each case's control is a range
+    /// just past its arm, given the same line: a greatest of 0.01°, ends
+    /// 0.01° apart, a greatest 0.01° past the width asked, ends 0.004°
+    /// apart, and a least of 0.01° or of 0.005°, which prints 0.01°.
+    #[test]
+    fn the_band_line_says_each_range_as_it_prints() {
+        let [a, b] = BANDS;
+        let none = format!("{a}: {NO_BAND}");
+        let one = format!("{b}: 3.00°");
+        let range = format!("{a}: 9.43° to 9.44°");
+        let somewhere = format!("{a}: 0.00° to 12.55°; {NO_BAND_SOMEWHERE}");
+        for (what, lens, range, asked, want, past) in [
+            ("no band", 0, (0.0, 0.0), 10.0, Some(&none), (0.0, 0.01)),
+            (
+                "no band to 0.01°",
+                0,
+                (0.0, 0.004),
+                10.0,
+                Some(&none),
+                (0.0, 0.01),
+            ),
+            ("one figure", 1, (3.0, 3.0), 10.0, Some(&one), (3.0, 3.01)),
+            (
+                "the width asked",
+                0,
+                (10.0, 10.0),
+                10.0,
+                None,
+                (10.0, 10.01),
+            ),
+            (
+                "the width asked to 0.01°",
+                0,
+                (9.996, 10.004),
+                10.0,
+                None,
+                (10.0, 10.01),
+            ),
+            (
+                "a range",
+                0,
+                (9.43, 9.44),
+                10.0,
+                Some(&range),
+                (9.43, 9.434),
+            ),
+            (
+                "none somewhere",
+                0,
+                (0.0, 12.55),
+                4.0,
+                Some(&somewhere),
+                (0.01, 12.55),
+            ),
+            (
+                "none somewhere to 0.01°",
+                0,
+                (0.003, 12.55),
+                4.0,
+                Some(&somewhere),
+                (0.005, 12.55),
+            ),
+        ] {
+            let want = want.map(String::as_str);
+            if let Err(e) = line_is(lens, range, asked, want) {
+                panic!("{what}: {e}");
+            }
+            must_fail(
+                &format!("{what}'s line given {past:?}"),
+                line_is(lens, past, asked, want),
             );
         }
     }
