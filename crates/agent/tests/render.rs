@@ -737,8 +737,8 @@ fn file_luma(path: &Path) -> Vec<Luma> {
 /// to the floor, both. A frame whose luma is the library's byte for byte
 /// is at an infinite PSNR and an SSIM of 1, which it is said to be
 /// without measuring. The two files must have as many frames, of one
-/// size and depth. Decoded on threads of their own. The worst frame's
-/// numbers, or what it misses.
+/// size and depth. Decoded, and each frame measured, on threads of their
+/// own. The worst frame's numbers, or what it misses.
 fn matches_library(
     what: &str,
     got: &Path,
@@ -758,7 +758,6 @@ fn matches_library(
             want.len()
         ));
     }
-    let mut worst = (f64::INFINITY, 1.0f64);
     for (n, (a, b)) in got.iter().zip(&want).enumerate() {
         if (a.width, a.height, a.bits) != (b.width, b.height, b.bits) {
             return Err(format!(
@@ -766,18 +765,29 @@ fn matches_library(
                 a.width, a.height, a.bits, b.width, b.height, b.bits
             ));
         }
-        if a.bytes == b.bytes {
+    }
+    // Each frame that differs is measured on a thread of its own, as many
+    // at once as the machine has cores.
+    let at_once = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let mut measured = Vec::with_capacity(got.len());
+    for (a, b) in got.chunks(at_once).zip(want.chunks(at_once)) {
+        measured.extend(std::thread::scope(|s| {
+            let each: Vec<_> = a
+                .iter()
+                .zip(b)
+                .map(|(a, b)| s.spawn(move || (a.bytes != b.bytes).then(|| luma_psnr_ssim(a, b))))
+                .collect();
+            each.into_iter()
+                .map(|t| t.join().unwrap())
+                .collect::<Vec<_>>()
+        }));
+    }
+    let mut worst = (f64::INFINITY, 1.0f64);
+    for (n, m) in measured.into_iter().enumerate() {
+        let Some(m) = m else {
             eprintln!("{what}: frame {n}: its luma the library's byte for byte");
             continue;
-        }
-        let (la, lb) = (a.unit(), b.unit());
-        let plane = |data| Plane {
-            width: a.width,
-            height: a.height,
-            data,
         };
-        let (pa, pb) = (plane(&la[..]), plane(&lb[..]));
-        let m = (psnr_plane(pa, pb).unwrap(), ssim_plane(pa, pb).unwrap());
         eprintln!(
             "{what}: frame {n}: luma PSNR {:.2} dB, SSIM {:.5} against the library's",
             m.0, m.1
@@ -803,6 +813,18 @@ fn matches_library(
             worst.0, floor.0, worst.1, floor.1
         )),
     }
+}
+
+/// Two frames' luma PSNR and SSIM, of one size and depth, in unit scale.
+fn luma_psnr_ssim(a: &Luma, b: &Luma) -> (f64, f64) {
+    let (la, lb) = (a.unit(), b.unit());
+    let plane = |data| Plane {
+        width: a.width,
+        height: a.height,
+        data,
+    };
+    let (pa, pb) = (plane(&la[..]), plane(&lb[..]));
+    (psnr_plane(pa, pb).unwrap(), ssim_plane(pa, pb).unwrap())
 }
 
 /// An agent's render of the project at `p` to `out`, through the tools
@@ -831,11 +853,12 @@ fn agents_render(tools: &Spherecut, p: &Path, out: &Path) -> Value {
 /// ([`matches_library`]). Export's tests/stitched.rs holds the library's
 /// export to the reference rig.
 ///
-/// Control: the flat render of the project with the media's tune set to
-/// `Tune::default()` in the saved project (`Edit::SetStitch`), given to
-/// the same check against the library's export of the tuned project,
-/// must miss. Rung 4's other controls are export's tests/stitched.rs's,
-/// on the library's export, and aren't repeated.
+/// Controls: the flat render and the 360 render of the project with the
+/// media's tune set to `Tune::default()` in the saved project
+/// (`Edit::SetStitch`), each given to the same check against the
+/// library's export of the tuned project, must miss. Rung 4's other
+/// controls are export's tests/stitched.rs's, on the library's export,
+/// and aren't repeated.
 #[test]
 fn rung4_from_an_agents_render_matches_the_library_export() {
     let began = Instant::now();
@@ -887,27 +910,29 @@ fn rung4_from_an_agents_render_matches_the_library_export() {
         libraries.push(library);
     }
 
-    // Control: the flat cell under Tune::default().
-    let (p, _) = rung4_project(
-        &f,
-        &dir.0,
-        "flat-default-tune.spherecut",
-        flat,
-        Codec::H264,
-        Some(Tune::default()),
-    );
-    let out = dir.path("flat-default-tune.mp4");
-    agents_render(&tools, &p, &out);
-    let why = must_fail(
-        "the agent's flat file under Tune::default() matches the library's",
-        matches_library(
-            "the agent's flat file under Tune::default()",
-            &out,
-            &libraries[0],
-            RUNG4_FLAT_X264,
-        ),
-    );
-    eprintln!("the Tune::default() control: {why}");
+    // Controls: each cell under Tune::default().
+    for ((name, output, codec, floor), library) in cells.into_iter().zip(&libraries) {
+        let (p, _) = rung4_project(
+            &f,
+            &dir.0,
+            &format!("{name}-default-tune.spherecut"),
+            output,
+            codec,
+            Some(Tune::default()),
+        );
+        let out = dir.path(&format!("{name}-default-tune.mp4"));
+        agents_render(&tools, &p, &out);
+        let why = must_fail(
+            &format!("the agent's {name} file under Tune::default() matches the library's"),
+            matches_library(
+                &format!("the agent's {name} file under Tune::default()"),
+                &out,
+                library,
+                floor,
+            ),
+        );
+        eprintln!("the {name} Tune::default() control: {why}");
+    }
     eprintln!(
         "rung4_from_an_agents_render_matches_the_library_export: {:.3} s against M3 plan 19.6's \
          \"export parity and controls ≤ 15 s (M3.11)\", of this test's {RUNG4_SHARE_S} s share",

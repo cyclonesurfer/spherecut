@@ -593,8 +593,8 @@ fn file_luma(path: &Path) -> Vec<Luma> {
 /// to the floor, both. A frame whose luma is the library's byte for byte
 /// is at an infinite PSNR and an SSIM of 1, which it is said to be
 /// without measuring. The two files must have as many frames, of one
-/// size and depth. Decoded on threads of their own. The worst frame's
-/// numbers, or what it misses.
+/// size and depth. Decoded, and each frame measured, on threads of their
+/// own. The worst frame's numbers, or what it misses.
 pub fn matches_library(
     what: &str,
     got: &Path,
@@ -614,7 +614,6 @@ pub fn matches_library(
             want.len()
         ));
     }
-    let mut worst = (f64::INFINITY, 1.0f64);
     for (n, (a, b)) in got.iter().zip(&want).enumerate() {
         if (a.width, a.height, a.bits) != (b.width, b.height, b.bits) {
             return Err(format!(
@@ -622,18 +621,29 @@ pub fn matches_library(
                 a.width, a.height, a.bits, b.width, b.height, b.bits
             ));
         }
-        if a.bytes == b.bytes {
+    }
+    // Each frame that differs is measured on a thread of its own, as many
+    // at once as the machine has cores.
+    let at_once = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let mut measured = Vec::with_capacity(got.len());
+    for (a, b) in got.chunks(at_once).zip(want.chunks(at_once)) {
+        measured.extend(std::thread::scope(|s| {
+            let each: Vec<_> = a
+                .iter()
+                .zip(b)
+                .map(|(a, b)| s.spawn(move || (a.bytes != b.bytes).then(|| luma_psnr_ssim(a, b))))
+                .collect();
+            each.into_iter()
+                .map(|t| t.join().unwrap())
+                .collect::<Vec<_>>()
+        }));
+    }
+    let mut worst = (f64::INFINITY, 1.0f64);
+    for (n, m) in measured.into_iter().enumerate() {
+        let Some(m) = m else {
             eprintln!("{what}: frame {n}: its luma the library's byte for byte");
             continue;
-        }
-        let (la, lb) = (a.unit(), b.unit());
-        let plane = |data| Plane {
-            width: a.width,
-            height: a.height,
-            data,
         };
-        let (pa, pb) = (plane(&la[..]), plane(&lb[..]));
-        let m = (psnr_plane(pa, pb).unwrap(), ssim_plane(pa, pb).unwrap());
         eprintln!(
             "{what}: frame {n}: luma PSNR {:.2} dB, SSIM {:.5} against the library's",
             m.0, m.1
@@ -659,4 +669,16 @@ pub fn matches_library(
             worst.0, floor.0, worst.1, floor.1
         )),
     }
+}
+
+/// Two frames' luma PSNR and SSIM, of one size and depth, in unit scale.
+fn luma_psnr_ssim(a: &Luma, b: &Luma) -> (f64, f64) {
+    let (la, lb) = (a.unit(), b.unit());
+    let plane = |data| Plane {
+        width: a.width,
+        height: a.height,
+        data,
+    };
+    let (pa, pb) = (plane(&la[..]), plane(&lb[..]));
+    (psnr_plane(pa, pb).unwrap(), ssim_plane(pa, pb).unwrap())
 }

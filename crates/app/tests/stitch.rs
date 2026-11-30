@@ -4807,12 +4807,13 @@ fn window_export(h: &mut H, out: &Path) -> Project {
 /// tests/stitched.rs holds the library's export to the reference rig, so
 /// that this rung reaches the reference through it.
 ///
-/// Control: the window's flat export with the media's tune set to
-/// `Tune::default()` (`Edit::SetStitch`, as the Stitch pane sets it),
-/// given to the same check against the library's export of the tuned
-/// project, must miss. Rung 4's other controls (the stitched export of
-/// a fault's, the old order's, and one lens's) are export's
-/// tests/stitched.rs's, on the library's export, and aren't repeated.
+/// Controls: the window's flat export and its 360 export with the
+/// media's tune set to `Tune::default()` (`Edit::SetStitch`, as the
+/// Stitch pane sets it), each given to the same check against the
+/// library's export of the tuned project, must miss. Rung 4's other
+/// controls (the stitched export of a fault's, the old order's, and one
+/// lens's) are export's tests/stitched.rs's, on the library's export,
+/// and aren't repeated.
 #[test]
 fn rung4_from_the_window_matches_the_library_export() {
     let _t = timed("rung4_from_the_window_matches_the_library_export");
@@ -4882,7 +4883,24 @@ fn rung4_from_the_window_matches_the_library_export() {
             )
         }),
     );
-    eprintln!("the Tune::default() control: {why}");
+    eprintln!("the flat Tune::default() control: {why}");
+
+    // Control: the 360 cell under Tune::default().
+    set_cell(&mut h, SPHERE_3840, Codec::Hevc);
+    let untuned = out.join("360-default-tune.mp4");
+    window_export(&mut h, &untuned);
+    let why = must_fail(
+        "the window's 360 export under Tune::default() matches the library's",
+        elsewhere(|| {
+            common::matches_library(
+                "the window's 360 export under Tune::default()",
+                &untuned,
+                &sphere_library,
+                common::RUNG4_360_X265,
+            )
+        }),
+    );
+    eprintln!("the 360 Tune::default() control: {why}");
     finish(h);
 }
 
