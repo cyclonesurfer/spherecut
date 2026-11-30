@@ -61,6 +61,14 @@ pub struct StitchPane {
     /// The pane was drawn this pass: [`let_go_unless_drawn`] reads it
     /// once the tiles are drawn, and clears it.
     drawn: bool,
+    /// The tests' switch, in the manner of the player's `old_idle_rule`: a
+    /// fitted canvas map or fitted extrinsics drawn as a row of Advanced's
+    /// grid, as before the M3.10 review's R7, where the grid lays its
+    /// words out on one line past the pane's edge. The control of the test
+    /// that holds them inside the pane; the app never sets it, and a
+    /// project let go resets it with the rest of the pane.
+    #[doc(hidden)]
+    pub fitted_in_grid: bool,
 }
 
 /// A value `validate` refused, and where.
@@ -312,6 +320,10 @@ pub const TZ_STEP: &str = "Set the translation";
 pub const UPRIGHT_STEP: &str = "Set the upright";
 pub const GENERATION_STEP: &str = "Set the generation";
 pub const V6_STEP: &str = "Set the V6 reading";
+/// Advanced's line under fitted extrinsics, whose turn axis's and
+/// translation's switches it shows disabled.
+pub const FITTED_UNREAD: &str = "Under fitted extrinsics the turn axis and the translation aren't \
+                                 read: the measured rotation and translation stand in for them";
 
 /// The lenses' letters, by calibration block.
 const LETTERS: [&str; 2] = ["A", "B"];
@@ -400,6 +412,7 @@ pub fn stitch_ui(s: &mut AppState, ui: &mut egui::Ui) {
     let refusal = s.reframe.stitch.refusal.clone();
     let mut seam = s.reframe.stitch.seam;
     let mut advanced = s.reframe.stitch.advanced;
+    let in_grid = s.reframe.stitch.fitted_in_grid;
     let mut actions = Vec::new();
     ui.scope_builder(egui::UiBuilder::new().accessibility_label(PANE), |ui| {
         // The region's rect on screen, which egui gives a widget's node
@@ -438,7 +451,15 @@ pub fn stitch_ui(s: &mut AppState, ui: &mut egui::Ui) {
                     actions: Vec::new(),
                 };
                 let refusal = refusal.as_ref();
-                geometry_section(ui, &mut form, media, source, refusal, &mut advanced);
+                geometry_section(
+                    ui,
+                    &mut form,
+                    media,
+                    source,
+                    refusal,
+                    &mut advanced,
+                    in_grid,
+                );
                 ui.separator();
                 for b in 0..2 {
                     lens_section(ui, &mut form, source, rig, b, refusal);
@@ -525,7 +546,8 @@ fn refusal_line(ui: &mut egui::Ui, refusal: Option<&Refusal>, steps: &[&str]) {
 }
 
 /// Geometry, read-only (13.3), with Swap lenses, the table's geometry
-/// where 11.4 applies, and Advanced.
+/// where 11.4 applies, and Advanced; `in_grid` is
+/// [`StitchPane::fitted_in_grid`].
 fn geometry_section(
     ui: &mut egui::Ui,
     form: &mut Form<'_>,
@@ -533,6 +555,7 @@ fn geometry_section(
     source: &DualFisheye,
     refusal: Option<&Refusal>,
     advanced: &mut bool,
+    in_grid: bool,
 ) {
     let g = &source.geometry;
     ui.strong("Geometry");
@@ -567,7 +590,9 @@ fn geometry_section(
     let section = egui::CollapsingHeader::new(ADVANCED)
         .id_salt("stitch-advanced")
         .open(Some(*advanced))
-        .show(ui, |ui| advanced_ui(ui, form, media, source, refusal));
+        .show(ui, |ui| {
+            advanced_ui(ui, form, media, source, refusal, in_grid)
+        });
     if section.header_response.clicked() {
         *advanced = !*advanced;
     }
@@ -601,12 +626,22 @@ fn switch<T: Copy + PartialEq + Serialize>(
     (picked != now).then_some(picked)
 }
 
-/// A convention shown as it is, in Advanced's grid, with no switch: a
-/// fitted canvas map or extrinsics, which the pane makes none of.
-fn read_only(ui: &mut egui::Ui, label: &str, word: String) {
-    ui.label(label);
-    ui.label(word);
-    ui.end_row();
+/// A convention shown as it is, with no switch: a fitted canvas map or
+/// extrinsics, which the pane makes none of. Its line, "Extrinsics:
+/// fitted (relative (…); translation_m (…))", goes to `below`, which
+/// Advanced draws under its grid as lines that wrap at the pane's width
+/// (the M3.10 review's R7): the grid lays a cell's words out on one line,
+/// and a fitted extrinsics' run past the pane's edge, 505 points of them
+/// in a pane 232 wide at 960 × 600. With `in_grid`, the tests' switch, it
+/// is a row of the grid, label and words, as it was before.
+fn read_only(ui: &mut egui::Ui, below: &mut Vec<String>, in_grid: bool, label: &str, word: String) {
+    if in_grid {
+        ui.label(label);
+        ui.label(word);
+        ui.end_row();
+    } else {
+        below.push(format!("{label}: {word}"));
+    }
 }
 
 /// The distinct values of `all`, in its order.
@@ -639,20 +674,22 @@ fn user_edit(
 /// [`Geometry`] holds, its choices the type's own list, each change one
 /// `set_source` through `source::user_geometry` under its step, the
 /// binding's [`SWAP_LENSES`]'s. A fitted canvas map or fitted extrinsics
-/// show as they are, with no switch; under fitted extrinsics the turn
-/// axis's and the translation's switches show the stored values,
-/// disabled, since the rig reads neither, and the V6 reading's shows only
-/// under V6, which alone reads it.
+/// show as they are, with no switch, under the grid ([`read_only`]);
+/// under fitted extrinsics the turn axis's and the translation's switches
+/// show the stored values, disabled, since the rig reads neither, and
+/// the V6 reading's shows only under V6, which alone reads it.
 fn advanced_ui(
     ui: &mut egui::Ui,
     form: &mut Form<'_>,
     media: MediaId,
     source: &DualFisheye,
     refusal: Option<&Refusal>,
+    in_grid: bool,
 ) {
     let g = &source.geometry;
     let fitted = matches!(g.extrinsics, Extrinsics::Fitted { .. });
     let actions = &mut form.actions;
+    let mut below = Vec::new();
     egui::Grid::new("stitch-advanced-grid")
         .num_columns(2)
         .show(ui, |ui| {
@@ -663,7 +700,9 @@ fn advanced_ui(
                 ));
             }
             match g.canvas {
-                CanvasMap::Fitted { .. } => read_only(ui, CANVAS, convention_word(&g.canvas)),
+                CanvasMap::Fitted { .. } => {
+                    read_only(ui, &mut below, in_grid, CANVAS, convention_word(&g.canvas));
+                }
                 canvas => {
                     if let Some(v) = switch(ui, CANVAS, canvas, true, || CanvasMap::all().collect())
                     {
@@ -678,7 +717,8 @@ fn advanced_ui(
             match g.extrinsics {
                 Extrinsics::Stored(conv) => euler_switches(ui, actions, media, source, conv),
                 Extrinsics::Fitted { .. } => {
-                    read_only(ui, EXTRINSICS, convention_word(&g.extrinsics));
+                    let word = convention_word(&g.extrinsics);
+                    read_only(ui, &mut below, in_grid, EXTRINSICS, word);
                 }
             }
             if let Some(v) = switch(ui, TURN, g.turn, !fitted, || TurnAxis::all().collect()) {
@@ -731,11 +771,11 @@ fn advanced_ui(
                 actions.push(user_edit(media, source, V6_STEP, V6, &v, geometry));
             }
         });
+    for line in below {
+        ui.add(egui::Label::new(line).wrap());
+    }
     if fitted {
-        ui.weak(
-            "Under fitted extrinsics the turn axis and the translation aren't read: \
-             the measured rotation and translation stand in for them",
-        );
+        ui.weak(FITTED_UNREAD);
     }
     // The binding's step is Swap lenses's, whose refusal shows once, under
     // the buttons above.

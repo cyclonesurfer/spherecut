@@ -21,7 +21,7 @@ use spherecut_render::{AdapterChoice, Gpu};
 use spherecut_synth::insv::{
     Field, InsvFault, InsvFiles, InsvSpec, Records, append_trailer, write_insv,
 };
-use spherecut_synth::lens::x5_like;
+use spherecut_synth::lens::{x5_like, x5_like_v6};
 use spherecut_synth::media::{self, Codec, Spec};
 
 /// lavapipe.
@@ -188,6 +188,28 @@ pub fn insv_refused() -> PathBuf {
             spec.rate,
         );
         retrailered("insv-refused", &records, None)
+    })
+    .clone()
+}
+
+/// [`insv_small`]'s file with synth's two X5-like calibrations in its
+/// trailer, V3's and V6's (`x5_like` and `x5_like_v6`), so that its
+/// field 136 names V6 in use and its source's geometry reads V6 under
+/// the table's reading of it, which the Stitch pane's V6 reading switch
+/// shows (M3 plan 13.3). The cut's tracks with `Records::x5_like` of
+/// both appended as its trailer, with no coding: the tracks' pictures
+/// are V3's, which no test of this file reads. Written once a binary.
+pub fn insv_v6() -> PathBuf {
+    static FILE: OnceLock<PathBuf> = OnceLock::new();
+    FILE.get_or_init(|| {
+        let spec = InsvSpec::small();
+        let records = Records::x5_like(
+            &[x5_like(), x5_like_v6()],
+            &spec.calib,
+            spec.frames,
+            spec.rate,
+        );
+        retrailered("insv-v6", &records, None)
     })
     .clone()
 }

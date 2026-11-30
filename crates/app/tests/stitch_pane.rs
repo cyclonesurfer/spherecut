@@ -16,16 +16,17 @@ use egui::epaint::ViewportInPixels;
 use egui::{Key, Rect, Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{By, NodeT, Queryable};
+use glam::{DQuat, DVec3};
 use spherecut_app::doc::{Doc, with_angle};
 use spherecut_app::inspector::{Editing, Field};
 use spherecut_app::notices::NoticeKind;
 use spherecut_app::source::{SWAP_LENSES, table_geometry_edit};
 use spherecut_app::stitch::{
     ADVANCED, BANDS, CANVAS, DISTANCE, DISTANCE_METRES, DISTANCE_STEP, EQUIRECT, EULER_AXES,
-    EULER_ORDER, EULER_SIGNS, EVIDENCE, EXTRINSICS, LENS_STEPS, NO_BAND, NO_BAND_SOMEWHERE,
-    NO_FILE, PANE, ROLL_OFFSET, SEAM_VIEWS, SEAM_WIDTH, SEAM_WIDTH_STEP, STATUS, SeamView,
-    StitchField, TURN, UPRIGHT, UPRIGHT_STEP, USE_MEASURED, USE_TABLES, V6, band_range,
-    convention_lines, convention_word, lens_heading,
+    EULER_ORDER, EULER_SIGNS, EVIDENCE, EXTRINSICS, FITTED_UNREAD, LENS_STEPS, NO_BAND,
+    NO_BAND_SOMEWHERE, NO_FILE, PANE, ROLL_OFFSET, SEAM_VIEWS, SEAM_WIDTH, SEAM_WIDTH_STEP, STATUS,
+    SeamView, StitchField, TURN, TZ, UPRIGHT, UPRIGHT_STEP, USE_MEASURED, USE_TABLES, V6, V6_STEP,
+    band_range, convention_lines, convention_word, lens_heading,
 };
 use spherecut_app::viewer::DrawKey;
 use spherecut_app::{AppState, SpherecutApp};
@@ -42,8 +43,10 @@ use spherecut_render::{
     DebugMode, Depth, LensFrame, Pixels, PlaneSource, SourceFrames, StillOptions, StillRenderer,
     ViewParams,
 };
+use spherecut_sphere::fisheye::V6Reading;
 use spherecut_sphere::rig::{
-    Binding, CanvasMap, Extrinsics, Generation, Geometry, QuarterTurn, Rig, Status, Tune, TurnAxis,
+    Binding, CanvasMap, Extrinsics, Generation, Geometry, QuarterTurn, Rig, Status,
+    TranslationConv, Tune, TurnAxis,
 };
 use spherecut_synth::insv::InsvFault;
 use spherecut_synth::lens::{Planted, TruthBinding};
@@ -211,22 +214,38 @@ fn pane(h: &H) -> egui_kittest::Node<'_> {
     h.get_by_label(PANE)
 }
 
-/// Scroll the pane to its control `label` of `role` and wait until the
-/// control is inside the pane, where a pointer can reach it.
-fn into_view(h: &mut H, role: Role, label: &str) {
+/// Scroll the pane to its control `label` of `role` and step until the
+/// control lies inside the pane, where a pointer can reach it, or the
+/// scroll has settled with it outside: its rect the same three passes
+/// running. An error with both rects then, and a failure where it is
+/// still moving after [`WAIT`].
+fn in_view(h: &mut H, role: Role, label: &str) -> Result<(), String> {
     h.get_by_role_and_label(role, label).scroll_to_me();
     let start = Instant::now();
+    let (mut last, mut still) = (None, 0);
     loop {
         h.step();
         let (r, within) = (h.get_by_role_and_label(role, label).rect(), pane(h).rect());
         if lies_in(r, within) {
-            return;
+            return Ok(());
         }
+        still = if last == Some(r) { still + 1 } else { 0 };
+        if still >= 3 {
+            return Err(format!("{label} at {r:?}, not in the pane's {within:?}"));
+        }
+        last = Some(r);
         assert!(
             start.elapsed() < WAIT,
-            "{label} at {r:?}, not in the pane's {within:?} within {WAIT:?}"
+            "{label} at {r:?} still moving after {WAIT:?}"
         );
         common::pace(Duration::from_millis(5));
+    }
+}
+
+/// [`in_view`], which must hold.
+fn into_view(h: &mut H, role: Role, label: &str) {
+    if let Err(e) = in_view(h, role, label) {
+        panic!("{e}");
     }
 }
 
@@ -321,6 +340,68 @@ fn switch(h: &mut H, label: &str, word: &str) {
     });
 }
 
+/// `own` with the extrinsics a fit gives in place of its stored ones,
+/// the lens B half turned about y and set back 31.5 mm along z, under a
+/// fit's status and an evidence of the test's own.
+fn fitted_extrinsics(own: &DualFisheye) -> DualFisheye {
+    DualFisheye {
+        geometry: Geometry {
+            extrinsics: Extrinsics::Fitted {
+                relative: DQuat::from_rotation_y(std::f64::consts::PI),
+                translation_m: DVec3::new(0.0, 0.0, -0.0315),
+            },
+            status: Status::Fitted,
+            evidence: "the test's own fit, which no table holds".into(),
+            ..own.geometry.clone()
+        },
+        ..own.clone()
+    }
+}
+
+/// Whether Advanced shows none of the stored extrinsics' Euler switches.
+fn no_euler(h: &H) -> Result<(), String> {
+    let p = pane(h);
+    let labels = [EULER_AXES, EULER_ORDER, ROLL_OFFSET]
+        .into_iter()
+        .chain(EULER_SIGNS);
+    let shown: Vec<&str> = labels
+        .filter(|l| p.query_by_role_and_label(Role::ComboBox, l).is_some())
+        .collect();
+    if shown.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("Euler switches shown: {shown:?}"))
+    }
+}
+
+/// Whether Advanced's switch `label` lists none of `choices`' words, as
+/// its open popup would.
+fn no_choices(h: &H, label: &str, choices: &[String]) -> Result<(), String> {
+    let listed: Vec<&String> = choices
+        .iter()
+        .filter(|w| h.query_by_role_and_label(Role::Button, w).is_some())
+        .collect();
+    if listed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{label}'s choices listed: {listed:?}"))
+    }
+}
+
+/// Whether Advanced holds the V6 reading's switch, showing `g`'s.
+fn v6_switch(h: &H, g: &Geometry) -> Result<(), String> {
+    let shown = pane(h)
+        .query_by_role_and_label(Role::ComboBox, V6)
+        .ok_or("no V6 reading switch")?
+        .value();
+    let want = convention_word(&g.v6);
+    if shown.as_deref() == Some(want.as_str()) {
+        Ok(())
+    } else {
+        Err(format!("the V6 reading shows {shown:?}, not {want:?}"))
+    }
+}
+
 /// The pane's geometry is the stored source's, and each button and
 /// switch is one undo step (13.3; 13.5's "Swap lenses"), on synth's small
 /// file under the table's row: the status, as `status_word` words it,
@@ -332,16 +413,28 @@ fn switch(h: &mut H, label: &str, word: &str) {
 /// there exactly when the table supersedes the stored geometry, and takes
 /// the table's in one step under `table_geometry_edit`'s label; Advanced
 /// opens on a switch showing each convention as `convention_lines`
-/// prints it, the upright's changes that field alone in one step; and a
-/// fitted canvas map shows its scale with no switch. Controls: the first
-/// source's words against the second's; the button looked for on a
-/// source the table doesn't supersede; the upright's check given a turn
-/// axis switched in its place.
+/// prints it, the upright's changes that field alone in one step; a
+/// fitted canvas map shows its scale with no switch; fitted extrinsics
+/// (the M3.10 review's R7), stored with a fit's status, show their words
+/// and no Euler switch, and the turn axis's and the translation's
+/// switches show the stored values, disabled, the rig reading neither,
+/// under the line that says so: clicked, neither lists a choice in as
+/// many passes as the upright's took and one more, or makes a step,
+/// while the upright beside them is one step of its field; and on
+/// synth's V6 file (`common::insv_v6`) the V6 reading's switch shows the
+/// stored reading, lists every reading `V6Reading::all()` gives, and a
+/// pick is one step of that field alone. Controls: the first source's
+/// words against the second's; the button looked for on a source the
+/// table doesn't supersede; the upright's check given a turn axis
+/// switched in its place; the Euler check on stored extrinsics; the
+/// upright's choices, listed, given to the disabled switches' check; the
+/// V6 switch looked for on the small file's V3.
 #[test]
 fn the_panes_geometry_is_the_sources_and_each_button_is_one_step() {
     let _t = timed("the_panes_geometry_is_the_sources_and_each_button_is_one_step");
     let gpu = common::gpu();
     let path = common::insv_small();
+    let v6_file = common::insv_v6();
     let (_rs, mut h) = window(&gpu, Some(path));
     common::until_stitched(&mut h);
     tab(&mut h, "Stitch");
@@ -486,11 +579,122 @@ fn the_panes_geometry_is_the_sources_and_each_button_is_one_step() {
     let edits = set_source(&h, fitted.clone());
     store(&mut h, &edits);
     let word = convention_word(&fitted.geometry.canvas);
+    let line = format!("{CANVAS}: {word}");
     until(&mut h, "the fitted canvas map shown", |h| {
-        pane(h).query_by_label(&word).is_some()
+        pane(h).query_by_label(&line).is_some()
     });
     assert!(word.contains("1.0125"), "{word}");
     assert!(h.query_by_role_and_label(Role::ComboBox, CANVAS).is_none());
+    undo_to(&mut h, &own);
+
+    // Fitted extrinsics (R7): no Euler switch, their words shown, and the
+    // turn axis and the translation shown as stored and disabled, the rig
+    // reading neither, with the line that says so.
+    must_fail("no Euler switch on stored extrinsics", no_euler(&h));
+    let fitted = fitted_extrinsics(&own);
+    let edits = set_source(&h, fitted.clone());
+    store(&mut h, &edits);
+    let line = format!(
+        "{EXTRINSICS}: {}",
+        convention_word(&fitted.geometry.extrinsics)
+    );
+    until(&mut h, "the fitted extrinsics shown", |h| {
+        pane(h).query_by_label(&line).is_some()
+    });
+    shows_geometry(&h, &fitted.geometry).unwrap();
+    no_euler(&h).unwrap();
+    assert!(pane(&h).query_by_label(FITTED_UNREAD).is_some());
+    let g = &fitted.geometry;
+    let turns: Vec<String> = TurnAxis::all().map(|t| convention_word(&t)).collect();
+    let tzs: Vec<String> = TranslationConv::all()
+        .map(|t| convention_word(&t))
+        .collect();
+    for (label, word) in [
+        (TURN, convention_word(&g.turn)),
+        (TZ, convention_word(&g.tz)),
+    ] {
+        let node = h.get_by_role_and_label(Role::ComboBox, label);
+        assert!(node.accesskit_node().is_disabled(), "{label} is enabled");
+        assert_eq!(node.value().as_deref(), Some(word.as_str()), "{label}");
+    }
+    // An enabled switch beside them, clicked: the passes its choices
+    // take to be listed, its control, and its pick one step of its field.
+    let uprights: Vec<String> = QuarterTurn::all().map(|u| convention_word(&u)).collect();
+    let before = done(&h);
+    click(&mut h, Role::ComboBox, UPRIGHT);
+    let mut passes = 0;
+    until(&mut h, "the upright's choices", |h| {
+        passes += 1;
+        no_choices(h, UPRIGHT, &uprights).is_err()
+    });
+    must_fail(
+        "an enabled switch's choices, clicked",
+        no_choices(&h, UPRIGHT, &uprights),
+    );
+    eprintln!("the upright's choices listed {passes} passes after its click");
+    let other = QuarterTurn::all().find(|&u| u != g.upright).unwrap();
+    h.get_by_role_and_label(Role::Button, &convention_word(&other))
+        .click();
+    until(&mut h, "the upright set", |h| done(h) == before + 1);
+    one_step(&h, before, UPRIGHT_STEP).unwrap();
+    only_geometry_field(&fitted, &camera(&h), |g, was| g.upright = was.upright).unwrap();
+    undo_to(&mut h, &fitted);
+    // The disabled two, clicked: no choice listed in as many passes and
+    // one more, and no step.
+    for (label, choices) in [(TURN, &turns), (TZ, &tzs)] {
+        h.get_by_role_and_label(Role::ComboBox, label).click();
+        for _ in 0..=passes {
+            h.step();
+        }
+        no_choices(&h, label, choices).unwrap();
+        assert_eq!(done(&h), before, "{label} clicked");
+    }
+    undo_to(&mut h, &own);
+
+    // A V6 file's reading switch (R7), which only V6 reads: none on the
+    // small file's V3, and on synth's V6 file the stored reading, every
+    // reading `V6Reading::all()` gives among its choices, and a pick one
+    // step of that field.
+    must_fail(
+        "the V6 reading switch on a V3 file",
+        v6_switch(&h, &own.geometry),
+    );
+    let s = &mut h.state_mut().state;
+    s.open(v6_file.clone());
+    if s.reframe.confirm.is_some() {
+        s.answer_confirm(false);
+    }
+    until(&mut h, "the V6 file's project", |h| {
+        state(h)
+            .reframe
+            .doc
+            .as_ref()
+            .and_then(|d| d.media())
+            .is_some_and(|m| m.path == v6_file)
+    });
+    common::until_stitched(&mut h);
+    h.state_mut().state.reframe.stitch.advanced = true;
+    let v6_own = camera(&h);
+    assert_eq!(v6_own.geometry.generation, Generation::V6);
+    until(&mut h, "the V6 reading's switch", |h| {
+        v6_switch(h, &v6_own.geometry).is_ok()
+    });
+    let readings: Vec<String> = V6Reading::all().map(|r| convention_word(&r)).collect();
+    click(&mut h, Role::ComboBox, V6);
+    until(&mut h, "every V6 reading listed", |h| {
+        readings
+            .iter()
+            .all(|w| h.query_by_role_and_label(Role::Button, w).is_some())
+    });
+    eprintln!("{} V6 readings listed", readings.len());
+    let other = V6Reading::all().find(|&r| r != v6_own.geometry.v6).unwrap();
+    let before = done(&h);
+    h.get_by_role_and_label(Role::Button, &convention_word(&other))
+        .click();
+    until(&mut h, "the V6 reading set", |h| done(h) == before + 1);
+    one_step(&h, before, V6_STEP).unwrap();
+    only_geometry_field(&v6_own, &camera(&h), |g, was| g.v6 = was.v6).unwrap();
+    assert_eq!(camera(&h).geometry.v6, other);
     finish(h);
 }
 
@@ -1114,8 +1318,11 @@ fn inside(rects: &[(String, Rect)], within: Rect) -> Result<(), String> {
 /// Stitch tab forward and Advanced open: every control of the pane,
 /// scrolled to, has its rect inside the pane's and the window's, none cut
 /// at the pane's right edge, and the lower row's three tabs' titles are
-/// all on screen. Control: the same rects judged against a 480 × 300
-/// window.
+/// all on screen; and fitted extrinsics' words, the pane's longest line,
+/// wrap inside it (the M3.10 review's R7). Controls: the same rects
+/// judged against a 480 × 300 window; the fitted words as a row of
+/// Advanced's grid, as the pane drew them before R7
+/// (`StitchPane::fitted_in_grid`).
 #[test]
 fn the_pane_fits_a_960_by_600_window() {
     let _t = timed("the_pane_fits_a_960_by_600_window");
@@ -1162,7 +1369,36 @@ fn the_pane_fits_a_960_by_600_window() {
     inside(&tabs, window).unwrap();
     let small = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 300.0));
     must_fail("a 480 × 300 window", inside(&rects, small));
+
+    // Fitted extrinsics' words (R7), the pane's longest, wrapped inside it.
+    let fitted = fitted_extrinsics(&camera(&h));
+    let edits = set_source(&h, fitted.clone());
+    store(&mut h, &edits);
+    let word = convention_word(&fitted.geometry.extrinsics);
+    until(&mut h, "the fitted extrinsics shown", |h| {
+        pane(h).query_by_label_contains(&word).is_some()
+    });
+    words_in_view(&mut h, &word).unwrap();
+    h.state_mut().state.reframe.stitch.fitted_in_grid = true;
+    until(&mut h, "the fitted extrinsics as a row of the grid", |h| {
+        pane(h).query_by_label(&word).is_some()
+    });
+    must_fail(
+        "the fitted extrinsics as a row of the grid, as before R7",
+        words_in_view(&mut h, &word),
+    );
+    h.state_mut().state.reframe.stitch.fitted_in_grid = false;
     finish(h);
+}
+
+/// Whether the pane's label that holds `words` lies inside the pane once
+/// scrolled to ([`in_view`]).
+fn words_in_view(h: &mut H, words: &str) -> Result<(), String> {
+    let label = pane(h)
+        .query_by_label_contains(words)
+        .and_then(|n| n.accesskit_node().value())
+        .ok_or_else(|| format!("no label holds {words:?}"))?;
+    in_view(h, Role::Label, &label)
 }
 
 /// `f` run off the window's thread, as another program would: a save
