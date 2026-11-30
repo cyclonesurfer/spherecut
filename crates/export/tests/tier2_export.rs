@@ -22,7 +22,12 @@
 //!   of the first `.lrv` proxy among the samples where there is one:
 //!   frames a second, each stage's time a frame, and the same in HEVC
 //!   and as a draft. The gate is the default's 30 fps (PLAN's real-time
-//!   criterion).
+//!   criterion). After them, F095's row (`export 4k30 h264_vaapi high,
+//!   vulkan video decode`): the default's project decoding its single
+//!   stream on Vulkan Video download, recorded and gating nothing, or
+//!   noted as not measured with the path it found; its path is asserted
+//!   after the gate's. Each row notes the machine's memory as each run
+//!   began and its change over the run (F094).
 //! - `bench_export_vaapi_levels`: section 8.3's table, each of Mesa's
 //!   quality levels in H.264 and HEVC (and AV1 where it works) at 4K
 //!   from the 5.7K clip: its speed, its worst luma PSNR against the
@@ -53,7 +58,7 @@ use spherecut_core::time::Time;
 use spherecut_export::encoder::quality_level::{
     BALANCED, HIGH_QUALITY, PRE_ENCODE, QUALITY, VALID, VBAQ,
 };
-use spherecut_export::{ExportJob, FramePlan, Report, StageTimes};
+use spherecut_export::{DecodeReport, Decoder, ExportJob, FramePlan, Report, StageTimes};
 use spherecut_media::backend::{NextFrame, SeekMode, SeekOutcome, VideoFrame};
 use spherecut_media::doctor::{self, CheckResult, Options};
 use spherecut_media::hw::{self, GpuIds};
@@ -450,12 +455,51 @@ fn memory_note(name: &str, runs: &[[MemoryRecord; 2]]) -> String {
     format!("{name}: memory over each run: {}", each.join("; "))
 }
 
-/// `project` exported on `gpu` through VA-API alone, once to warm up
-/// and [`bench::runs`] times: frames a second over the whole export, and
-/// each stage's time a frame, recorded as `name`'s, noted with the
-/// machine's memory as each run began and its change over the run (F094,
-/// [`memory_note`]), and the median fps.
-fn bench_export(gpu: &Gpu, name: &str, project: &Project, draft: bool, dir: &Path) -> f64 {
+/// [`DecodeReport::path`]'s word for Vulkan Video, the device FFmpeg
+/// decodes on before the export downloads the frames.
+const VULKAN_VIDEO: &str = "vulkan";
+
+/// F095's row (M3 plan amendment 7): the gate's project, its single
+/// stream decoded on Vulkan Video download.
+const F095_ROW: &str = "export 4k30 h264_vaapi high, vulkan video decode";
+
+/// Whether an export decoded on `want` ([`DecodeReport::path`]'s word:
+/// `vulkan`, `vaapi` or `software`) and never fell back; why not, naming
+/// the path it found and the fallback.
+fn decoded_on(report: &DecodeReport, want: &str) -> Result<(), String> {
+    let fell = report.fallback.as_ref().map(|f| {
+        format!(
+            ", having fallen back from {} ({}: {})",
+            f.from, f.code, f.reason
+        )
+    });
+    match (report.path == want, fell) {
+        (true, None) => Ok(()),
+        (_, fell) => Err(format!(
+            "decoded on {}{}, not on {want} with no fallback",
+            report.path,
+            fell.unwrap_or_default()
+        )),
+    }
+}
+
+/// `project` exported on `gpu` through VA-API alone, its source decoded
+/// as `decoder` says, once to warm up and [`bench::runs`] times: frames a
+/// second over the whole export, and each stage's time a frame, recorded
+/// as `name`'s, noted with the machine's memory as each run began and its
+/// change over the run (F094, [`memory_note`]), and the median fps. A run
+/// that fails or falls back to a software encoder, or under
+/// [`Decoder::Vulkan`] an export that didn't decode on Vulkan Video with
+/// no fallback ([`decoded_on`]), records nothing but
+/// [`bench::not_measured`] with why, and hands why back.
+fn bench_export(
+    gpu: &Gpu,
+    name: &str,
+    project: &Project,
+    draft: bool,
+    decoder: Decoder,
+    dir: &Path,
+) -> Result<f64, String> {
     let out = dir.join("bench.mp4");
     let mut fps = Vec::new();
     let mut stages: Vec<StageTimes> = Vec::new();
@@ -466,20 +510,26 @@ fn bench_export(gpu: &Gpu, name: &str, project: &Project, draft: bool, dir: &Pat
         with_encoder(&mut p, EncoderChoice::Vaapi);
         let job = ExportJob {
             draft,
+            decoder,
             overwrite: true,
             ..ExportJob::new(p, &out, gpu.clone())
         };
         let began = memory::read();
         let r = run(job);
         records.push([began, memory::read()]);
-        let r = match r {
-            Ok(r) => r,
-            Err(e) => {
-                bench::not_measured(name, &e);
-                panic!("{name}: {e}");
-            }
+        let why = match &r {
+            Err(e) => Some(e.to_string()),
+            Ok(r) => r
+                .fallback
+                .as_ref()
+                .map(|f| format!("the encoder fell back from {}: {}", f.from, f.reason)),
         };
-        assert_eq!(r.fallback, None, "{name}");
+        if let Some(why) = why {
+            std::fs::remove_file(&out).ok();
+            bench::not_measured(name, &why);
+            return Err(format!("{name}: {why}"));
+        }
+        let r = r.expect("an export that ended");
         if run_n > 0 {
             fps.push(r.frames as f64 / r.elapsed.as_secs_f64());
             stages.push(r.stages);
@@ -488,6 +538,12 @@ fn bench_export(gpu: &Gpu, name: &str, project: &Project, draft: bool, dir: &Pat
     }
     std::fs::remove_file(&out).ok();
     let r = last.unwrap();
+    if decoder == Decoder::Vulkan
+        && let Err(why) = decoded_on(&r.decode, VULKAN_VIDEO)
+    {
+        bench::not_measured(name, &why);
+        return Err(format!("{name}: {why}"));
+    }
     bench::note(format!(
         "{name}: {} frames at {}x{} through {}, decoded on {}{}",
         r.frames,
@@ -508,7 +564,7 @@ fn bench_export(gpu: &Gpu, name: &str, project: &Project, draft: bool, dir: &Pat
         let ms: Vec<f64> = stages.iter().map(|s| per_frame(parts(s)[i].1)).collect();
         bench::record_runs(&format!("{name}: {stage}"), &ms, "ms/frame");
     }
-    bench::percentile(&fps, 50.0).unwrap()
+    Ok(bench::percentile(&fps, 50.0).unwrap())
 }
 
 /// Each stage's time, named.
@@ -549,28 +605,35 @@ fn bench_export_4k30_vaapi() {
     let scratch = Scratch::new("tier2-bench-4k30");
     let ten = first(Time::from_secs(10));
     let h264 = project(&clip, ten, UHD, Codec::H264, 0.0);
+    let auto = Decoder::Auto;
     let fps = bench_export(
         &gpu,
         "export 4k30 h264_vaapi high",
         &h264,
         false,
+        auto,
         &scratch.0,
-    );
+    )
+    .unwrap();
     let hevc = project(&clip, ten, UHD, Codec::Hevc, 0.0);
     bench_export(
         &gpu,
         "export 4k30 hevc_vaapi high",
         &hevc,
         false,
+        auto,
         &scratch.0,
-    );
+    )
+    .unwrap();
     bench_export(
         &gpu,
         "export 4k30 h264_vaapi draft",
         &h264,
         true,
+        auto,
         &scratch.0,
-    );
+    )
+    .unwrap();
     match tier2::samples_dir().and_then(|d| first_lrv(&d)) {
         Some(lrv) => {
             let duration = open(&lrv).info().duration.unwrap();
@@ -582,18 +645,29 @@ fn bench_export_4k30_vaapi() {
                 "export 4k30 from lrv h264_vaapi high",
                 &p,
                 false,
+                auto,
                 &scratch.0,
-            );
+            )
+            .unwrap();
         }
         None => bench::not_measured(
             "export 4k30 from lrv h264_vaapi high",
             "no .lrv proxy among the samples",
         ),
     }
+    // F095's row (M3 plan amendment 7): the gate's project, its single
+    // stream decoded on Vulkan Video download, recorded after the four
+    // and gating nothing; where it didn't decode there, or failed, it is
+    // noted as not measured, with the path it found or its error. Its
+    // path is asserted after the gate's, so that neither hides the other.
+    let vulkan = bench_export(&gpu, F095_ROW, &h264, false, Decoder::Vulkan, &scratch.0);
     assert!(
         fps >= 30.0,
         "a 4K30 export of the 5.7K clip in H.264 at High runs at {fps:.1} fps, under real time"
     );
+    if let Err(why) = vulkan {
+        panic!("F095's row didn't decode on Vulkan Video with no fallback: {why}");
+    }
 }
 
 /// Frames `which` of `path`, decoded in software from the start.
