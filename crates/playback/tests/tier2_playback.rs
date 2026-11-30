@@ -4861,25 +4861,37 @@ fn the_bench_harness_plays_a_locked_pair() {
     );
     assert!(unread.contains("not read unthrottled, "), "{unread}");
     // The machine's memory over each pass (F094), as the note beside
-    // every run's rows gives it: each field read, for both passes.
-    let memory_read = |note: &str| -> Result<(), String> {
-        let passes = ["unthrottled: ", "real time: "];
+    // every run's rows gives it: both passes, each field given for each
+    // (as it began and, but for the huge pages' settings, its change).
+    let memory_shape = |note: &str| -> Result<(), String> {
+        let passes = ["unthrottled: began ", "real time: began "];
         let fields = [
-            "MemAvailable ",
-            "Cached ",
-            "compact_stall ",
-            "thp_fault_fallback ",
-            "THP enabled ",
-            "defrag ",
+            ("MemAvailable ", 4),
+            ("Cached ", 4),
+            ("compact_stall ", 4),
+            ("thp_fault_fallback ", 4),
+            ("THP enabled ", 2),
+            ("defrag ", 2),
         ];
-        if note.contains("not read") {
-            return Err(format!("a field not read: {note}"));
-        }
         if let Some(p) = passes.iter().find(|p| !note.contains(*p)) {
             return Err(format!("no {p:?} pass: {note}"));
         }
-        match fields.iter().find(|f| note.matches(*f).count() < 2) {
-            Some(f) => Err(format!("{f:?} not given for both passes: {note}")),
+        match fields.iter().find(|(f, n)| note.matches(*f).count() < *n) {
+            Some((f, _)) => Err(format!("{f:?} not given for both passes: {note}")),
+            None => Ok(()),
+        }
+    };
+    // Read here, the live passes' MemAvailable and Cached, which
+    // testkit's reader reads on any Linux; the compaction counters and
+    // the huge pages' files, which a kernel built without them lacks,
+    // are held on fixed records below.
+    let memory_read = |note: &str| -> Result<(), String> {
+        memory_shape(note)?;
+        match ["MemAvailable not read", "Cached not read"]
+            .iter()
+            .find(|f| note.contains(*f))
+        {
+            Some(f) => Err(format!("{f}: {note}")),
             None => Ok(()),
         }
     };
@@ -4888,7 +4900,53 @@ fn the_bench_harness_plays_a_locked_pair() {
     memory_read(&memory).unwrap();
     let unread = memory_note("pair64", &[&Pass::default(), &Pass::default()]);
     assert!(unread.contains("MemAvailable not read"), "{unread}");
+    memory_shape(&unread).unwrap();
     must_fail("a pass that read no memory", memory_read(&unread));
+    // Every field read, on records of fixed texts: none "not read".
+    let every_field_read = |note: &str| -> Result<(), String> {
+        memory_shape(note)?;
+        if note.contains("not read") {
+            return Err(format!("a field not read: {note}"));
+        }
+        Ok(())
+    };
+    let fixed = |available: u64, stalls: u64| {
+        MemoryRecord::parse(
+            &format!("MemAvailable: {available} kB\nCached: 4194304 kB\n"),
+            &format!("compact_stall {stalls}\nthp_fault_fallback 3\n"),
+            "always [madvise] never",
+            "always defer defer+madvise [madvise] never",
+        )
+    };
+    let with = |memory: [MemoryRecord; 2]| Pass {
+        memory,
+        ..Pass::default()
+    };
+    let (fu, fr) = (
+        with([fixed(8 << 20, 10), fixed(7 << 20, 12)]),
+        with([fixed(7 << 20, 12), fixed(6 << 20, 12)]),
+    );
+    let whole = memory_note("pair64", &[&fu, &fr]);
+    every_field_read(&whole).unwrap();
+    assert!(
+        whole.contains("THP enabled madvise, defrag madvise")
+            && whole.contains("compact_stall +2")
+            && whole.contains("MemAvailable -1024.0 MiB"),
+        "{whole}"
+    );
+    let no_huge_pages = with([
+        MemoryRecord {
+            thp_enabled: None,
+            ..fixed(8 << 20, 10)
+        },
+        fixed(7 << 20, 12),
+    ]);
+    let partial = memory_note("pair64", &[&no_huge_pages, &fr]);
+    memory_read(&partial).unwrap();
+    must_fail(
+        "a pass whose huge pages' setting wasn't read",
+        every_field_read(&partial),
+    );
     // Its presents scored as P-LOCK scores them: some owed a pair, and
     // its drops count once a pair.
     assert!(r.seconds.iter().any(|s| s.due > 0), "{:?}", r.seconds);
