@@ -1812,8 +1812,15 @@ fn with_a_lenses_notice(s: &AppState) -> Notices {
 /// file by its own decoder at the key's pts, by track; the rig
 /// `DualFisheye::rig` of `camera_source`'s answer on its own probe at
 /// the lenses' sides; that source's gains at the frame's time. So it
-/// holds the pass, the slots, the packing, the gains and the encode, and
-/// not the rig's making: `DualFisheye::rig` is what `Doc::sync_rig`
+/// holds the pass, the packing and the encode for the lens the default
+/// view sees, block 1 on track 0's slot under that block's gain. No
+/// pixel of this view blends (`Rig::weights` ahead is [0, 1], and the
+/// test says so: rung 5's check that some pixel blends fails here), so the
+/// other lens's slot and gain are held by
+/// `the_viewer_matches_the_still_renderer_on_the_stitch_fixture` and
+/// `the_viewer_follows_the_auto_gains_frame_by_frame`, which turn the
+/// view onto the seam, and by the overview test's equirect. It doesn't
+/// hold the rig's making: `DualFisheye::rig` is what `Doc::sync_rig`
 /// calls. It is not the truth's picture: the bare file opens under the
 /// table's row, whose binding and Euler convention aren't the ones synth
 /// planted, and rung 5 on 11.5's fixture (unit (d)'s) holds that.
@@ -1825,9 +1832,10 @@ fn with_a_lenses_notice(s: &AppState) -> Notices {
 /// picture is the first again (control: the field left at Off, given to
 /// the mode's check); last, a rig the packer refuses, planted in
 /// `Doc::rig` under a higher revision, shows the lenses with one Rig
-/// notice in the packer's words, the viewer not blank (control: the
-/// doc's own rig planted the same way, stitched with no notice). Control
-/// of the first check: the reference with its lenses swapped.
+/// notice in the packer's words and the Lenses notice saying the rig
+/// can't be built, the viewer not blank (control: the doc's own rig
+/// planted the same way, stitched with neither notice). Control of the
+/// first check: the reference with its lenses swapped.
 #[test]
 fn the_viewers_pair_is_the_still_renderers_within_1_lsb() {
     let _t = timed("the_viewers_pair_is_the_still_renderers_within_1_lsb");
@@ -1877,6 +1885,12 @@ fn the_viewers_pair_is_the_still_renderers_within_1_lsb() {
     must_fail(
         "the reference with its lenses swapped",
         within_1_lsb(&image, &vp, &swapped),
+    );
+    // The limit of the check: no pixel of the default view blends, so it
+    // sees one lens (R12).
+    must_fail(
+        "the default view blends",
+        some_blend(blended(&rig, &key.view, size)),
     );
 
     // Further passes only encode; a set_stitch projects.
@@ -1972,6 +1986,10 @@ fn the_viewers_pair_is_the_still_renderers_within_1_lsb() {
     assert!(s.raw_view());
     assert_eq!(count(s, &NoticeKind::Rig), 1);
     carries(s, &NoticeKind::Rig, &words).unwrap();
+    // The Lenses notice says why the lenses show, as the builder's
+    // refusal's does (R6).
+    assert_eq!(count(s, &NoticeKind::Lenses), 1);
+    carries(s, &NoticeKind::Lenses, "can't be built").unwrap();
     let image = h.render().unwrap();
     let vp = viewport(&h, image.width(), image.height());
     assert!(lit(&image, &vp) > 0, "a blank viewer");
@@ -1982,6 +2000,10 @@ fn the_viewers_pair_is_the_still_renderers_within_1_lsb() {
     common::until_shown(&mut h, &rs);
     let s = &h.state().state;
     assert_eq!(count(s, &NoticeKind::Rig), 0);
+    must_fail(
+        "the doc's own rig",
+        carries(s, &NoticeKind::Lenses, "can't be built"),
+    );
     assert!(s.stitched() && !s.raw_view());
     finish(h);
 }

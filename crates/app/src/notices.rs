@@ -83,7 +83,7 @@ pub(crate) const LENSES_NO_CALIBRATION: &str =
 /// A camera the built-in table doesn't stitch.
 pub(crate) const LENSES_UNSTITCHABLE: &str =
     "the table of cameras doesn't stitch this camera's files";
-/// A rig the builder refused.
+/// A rig the builder or the packer refused.
 pub(crate) const LENSES_RIG: &str = "the rig they would be stitched through can't be built";
 
 /// The label of the button that takes the built-in table's geometry

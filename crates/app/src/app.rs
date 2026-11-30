@@ -901,11 +901,12 @@ impl AppState {
     /// since the snapshot, a lens without a frame) has no picture: the
     /// viewer shows its placeholder, never one lens or two times as one
     /// picture (D67). The packer's refusal raises one Rig notice in its
-    /// words and lets the doc's rig go, so the file shows as its lenses
-    /// until the rig is replaced: `Doc::sync_rig` builds again only when
-    /// the source, the tune used or the lenses' sides change. The notice
-    /// comes after the banners were drawn, so it asks `ctx` for one more
-    /// pass, which shows it.
+    /// words and the Lenses notice, as the builder's does, and lets the
+    /// doc's rig go, so the file shows as its lenses until the rig is
+    /// replaced: `Doc::sync_rig` builds again only when the source, the
+    /// tune used or the lenses' sides change. The notices come after the
+    /// banners were drawn, so it asks `ctx` for one more pass, which shows
+    /// them.
     fn pass_picture(
         &mut self,
         ctx: &egui::Context,
@@ -947,7 +948,13 @@ impl AppState {
             )),
             Err(e) => {
                 tracing::warn!(error = %e, "the rig can't be packed: the pair shows as its lenses");
+                // As the builder's refusal does (`rig_tick`): the Rig
+                // notice in the packer's words, and the Lenses notice
+                // saying why the lenses show. Both go when a rig is next
+                // built, or with the file.
                 self.notices.push(Notice::rig(&e.to_string()));
+                self.notices
+                    .push(Notice::lenses(2, crate::notices::LENSES_RIG));
                 doc.rig = None;
                 ctx.request_repaint();
                 None
