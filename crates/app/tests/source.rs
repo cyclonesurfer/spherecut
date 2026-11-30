@@ -299,6 +299,10 @@ fn saved_and_loaded(doc: &Doc, name: &str) -> (Project, String) {
     doc.project.validate().unwrap();
     let path = tmp().join(format!("{name}.spherecut"));
     file::save(&doc.project, &path).unwrap();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test's own thread reads the file it saved; no UI thread here"
+    )]
     let text = std::fs::read_to_string(&path).unwrap();
     (file::load(&path).unwrap(), text)
 }
