@@ -742,56 +742,111 @@ impl VideoDecode for GatedVideo {
 }
 
 /// Lets a stream's frames through up to a count, then holds the next
-/// `next_frame` until released or stopped. Clones share it, and frames
-/// handed out by every decoder a [`StreamHold`] opens on its stream count
-/// together.
+/// `next_frame` or `seek` until released or stopped. Clones share it, and
+/// frames handed out by every decoder a [`StreamHold`] opens on its stream
+/// count together.
 #[derive(Debug, Clone)]
 pub struct Hold(
     /// The frames still let through before the hold, and whether it is
     /// released, beside the condition its waits wake on.
-    #[expect(dead_code, reason = "M3.11 unit (c) uses it")]
     Arc<(Mutex<(u64, bool)>, Condvar)>,
 );
 
+/// What [`Hold::take`] gave a call that hands out a frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// One of the frames let through, to give back if the call hands
+    /// none out.
+    Counted,
+    /// The hold is released: nothing is counted.
+    Released,
+}
+
 impl Hold {
     /// A hold that lets `frames` frames through, then holds.
-    #[expect(unused_variables, reason = "M3.11 unit (c) writes the body")]
     pub fn after(frames: u64) -> Hold {
-        todo!("M3.11 unit (c)")
+        Hold(Arc::new((Mutex::new((frames, false)), Condvar::new())))
     }
 
     /// Let everything held through, and everything after.
     pub fn release(&self) {
-        todo!("M3.11 unit (c)")
+        let (state, cv) = &*self.0;
+        state.lock().unwrap_or_else(PoisonError::into_inner).1 = true;
+        cv.notify_all();
+    }
+
+    /// A place for one frame: at once while frames are left or the hold
+    /// is released; otherwise once it is released, or `None` when
+    /// `stopped` says to stop, looking every 2 ms, as [`Gate`]'s wait
+    /// does. Every call, whether it waits or not, calls `may_block`
+    /// first, as [`Gate`]'s wait does, so that a held stream decoded on
+    /// a thread marked as the UI thread panics at its first frame.
+    fn take(&self, stopped: impl Fn() -> bool) -> Option<Place> {
+        spherecut_core::may_block("waiting for a held stream's next frame");
+        let (state, cv) = &*self.0;
+        let mut g = state.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            let (left, released) = &mut *g;
+            if *released {
+                return Some(Place::Released);
+            }
+            if *left > 0 {
+                *left -= 1;
+                return Some(Place::Counted);
+            }
+            if stopped() {
+                return None;
+            }
+            g = cv
+                .wait_timeout(g, Duration::from_millis(2))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+
+    /// `place`, taken for a call that handed out no frame, given back.
+    fn give_back(&self, place: Place) {
+        if place == Place::Counted {
+            let (state, cv) = &*self.0;
+            state.lock().unwrap_or_else(PoisonError::into_inner).0 += 1;
+            cv.notify_all();
+        }
     }
 }
 
-/// `inner`, with the decoder of `stream` behind `hold` and every other
-/// stream straight through: a decoder of `stream` hands out frames until
-/// the hold's count, then waits in `next_frame` for the hold's release or
-/// its stop token. Probing, audio and the timing tables pass straight
-/// through, as [`GatedBackend`]'s do, since a backend that wraps another
-/// passes `track_timing` on (it has no default body).
+/// `inner`, with the decoders of `stream` behind `hold` and every other
+/// request straight through: a decoder of `stream` hands out frames, from
+/// `next_frame` or `seek`, until the hold's count, which every decoder of
+/// `stream` it opens counts against together, then waits in the next one
+/// for the hold's release or its stop token, giving `Stopped` on the
+/// token. A call that ends the stream or fails counts nothing. Every
+/// `next_frame` and `seek` of `stream` calls `may_block` first, within
+/// the count and after the release as well, as a [`GatedBackend`]'s
+/// decoders' do. Opens aren't held, unlike [`GatedBackend`]'s, and a
+/// request for FFmpeg's best stream (`stream: None`) goes straight
+/// through whichever stream that is. Probing, audio and the timing
+/// tables pass straight through, as [`GatedBackend`]'s do, since a
+/// backend that wraps another passes `track_timing` on (it has no
+/// default body).
 #[derive(Debug, Clone)]
 pub struct StreamHold<B> {
-    /// The backend behind it. Nothing reads it before M3.11 unit (c).
+    /// The backend behind it.
     pub inner: B,
     /// The video stream whose decoders the hold holds, numbered as
-    /// `VideoRequest::stream` numbers it. Nothing reads it before
-    /// M3.11 unit (c).
+    /// `VideoRequest::stream` numbers it: the file's stream index, a
+    /// lens's track as probe's `Lenses::tracks` gives it.
     pub stream: usize,
-    /// The hold. Nothing reads it before M3.11 unit (c).
+    /// The hold.
     pub hold: Hold,
 }
 
-#[expect(unused_variables, reason = "M3.11 unit (c) writes the bodies")]
 impl<B: MediaBackend> MediaBackend for StreamHold<B> {
     fn name(&self) -> &'static str {
-        todo!("M3.11 unit (c)")
+        "stream-hold"
     }
 
     fn probe(&self, path: &Path) -> Result<ProbeReport, ProbeError> {
-        todo!("M3.11 unit (c)")
+        self.inner.probe(path)
     }
 
     fn open_video(
@@ -799,7 +854,14 @@ impl<B: MediaBackend> MediaBackend for StreamHold<B> {
         path: &Path,
         req: &VideoRequest,
     ) -> Result<Box<dyn VideoDecode>, MediaError> {
-        todo!("M3.11 unit (c)")
+        let inner = self.inner.open_video(path, req)?;
+        if req.stream != Some(self.stream) {
+            return Ok(inner);
+        }
+        Ok(Box::new(HeldVideo {
+            inner,
+            hold: self.hold.clone(),
+        }))
     }
 
     fn open_audio(
@@ -807,11 +869,67 @@ impl<B: MediaBackend> MediaBackend for StreamHold<B> {
         path: &Path,
         req: &AudioRequest,
     ) -> Result<Box<dyn AudioDecode>, MediaError> {
-        todo!("M3.11 unit (c)")
+        self.inner.open_audio(path, req)
     }
 
     fn track_timing(&self, path: &Path, stream: usize) -> Result<Option<TrackTiming>, MediaError> {
-        todo!("M3.11 unit (c)")
+        self.inner.track_timing(path, stream)
+    }
+}
+
+/// A decoder of a [`StreamHold`]'s stream.
+#[derive(Debug)]
+struct HeldVideo {
+    inner: Box<dyn VideoDecode>,
+    hold: Hold,
+}
+
+impl VideoDecode for HeldVideo {
+    fn info(&self) -> &VideoStreamInfo {
+        self.inner.info()
+    }
+
+    fn decode_path(&self) -> &DecodePath {
+        self.inner.decode_path()
+    }
+
+    fn seek(
+        &mut self,
+        at: Time,
+        mode: SeekMode,
+        stop: &StopToken,
+    ) -> Result<SeekOutcome, MediaError> {
+        let Some(place) = self.hold.take(|| stop.is_stopped()) else {
+            return Ok(SeekOutcome::Stopped);
+        };
+        let out = self.inner.seek(at, mode, stop);
+        if !matches!(out, Ok(SeekOutcome::Frame { .. })) {
+            self.hold.give_back(place);
+        }
+        out
+    }
+
+    fn next_frame(&mut self, stop: &StopToken) -> Result<NextFrame, MediaError> {
+        let Some(place) = self.hold.take(|| stop.is_stopped()) else {
+            return Ok(NextFrame::Stopped);
+        };
+        let out = self.inner.next_frame(stop);
+        if !matches!(out, Ok(NextFrame::Frame(_))) {
+            self.hold.give_back(place);
+        }
+        out
+    }
+
+    fn catch_up(&mut self, until: Option<Time>) {
+        self.inner.catch_up(until);
+    }
+
+    fn take_events(&mut self) -> Vec<DecoderEvent> {
+        self.inner.take_events()
+    }
+
+    fn stats(&self) -> DecodeStats {
+        self.inner.stats()
     }
 }
 

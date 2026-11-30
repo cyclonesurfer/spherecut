@@ -22,14 +22,58 @@
 //!   of the first `.lrv` proxy among the samples where there is one:
 //!   frames a second, each stage's time a frame, and the same in HEVC
 //!   and as a draft. The gate is the default's 30 fps (PLAN's real-time
-//!   criterion).
+//!   criterion). After them, F095's row (`export 4k30 h264_vaapi high,
+//!   vulkan video decode`): the default's project decoding its single
+//!   stream on Vulkan Video download, recorded and gating nothing, or
+//!   noted as not measured with the path it found; its path is asserted
+//!   after the gate's. Each row notes the machine's memory as each run
+//!   began and its change over the run (F094).
 //! - `bench_export_vaapi_levels`: section 8.3's table, each of Mesa's
 //!   quality levels in H.264 and HEVC (and AV1 where it works) at 4K
 //!   from the 5.7K clip: its speed, its worst luma PSNR against the
 //!   reference and its bitrate.
+//! - `bench_export_4k30_from_insv`: a camera's files made projects through
+//!   the camera path (`camera_project`: the X5 row's provisional
+//!   geometry, the default tune, gains off), flat 3840×2160 looking 90°
+//!   of yaw onto a side seam, in H.264 at High through VA-API, decoded
+//!   where doctor's decode checks pick (run once, its time a row of its
+//!   own, `export decode checks`): the whole 5.7K30 twin of the perf pair
+//!   and all of clip 8 (`tripod_seam`), each a warm-up and
+//!   `SPHERECUT_BENCH_RUNS` runs (`measure_insv`). Each row records fps
+//!   over the whole export, each stage's ms a frame, each run's peak RSS
+//!   growth (K3's bound for its path noted beside the 8K30 row's), the
+//!   decode path and the memory over each run (F094). Each row must
+//!   decode where the chooser picks from the checks, then run at 30 fps
+//!   or more; a missing clip 8 leaves its row not measured and the test
+//!   skipped, once the 5.7K30 row is recorded and judged.
+//! - `stitched_export_matches_preview`: every frame of clip 1
+//!   (`clip1_8k30`) made a project through the camera path, decoded
+//!   where doctor's checks pick, exported flat 3840×2160 on a side seam
+//!   and 360 at 3840×1920 through h264_vaapi and hevc_vaapi, against the
+//!   pair reference of the lenses decoded in software through a rig the
+//!   test builds from the file's calibration and the built-in table's
+//!   geometry (real footage has no truth, so the reference and the export
+//!   share the probe and the table), at M2's VA-API floors; each export's
+//!   worst and median are noted. Controls on the flat H.264 export, each
+//!   required to miss: lens 1 a frame late, both late, and gains of 1.25
+//!   and 0.8.
+//! - `rung4_on_the_hardware_adapter`: rung 4's four cells of 11.5's
+//!   fixture (tests/stitched.rs), exported on the hardware adapter,
+//!   decoded where doctor's checks pick, and on lavapipe in software, each
+//!   at its blessed floor (tests/common); each output through h264_vaapi
+//!   and hevc_vaapi at M2's floors; and the first pair's still on the
+//!   hardware adapter against lavapipe's by D32's other-driver rule. The
+//!   tune dropped must miss each cell's floor and the rule.
 //!
-//! Run with `cargo xtask hw-test`; plain `cargo test` lists them as
-//! ignored.
+//! One test runs at Tier 1, in plain `cargo test`:
+//!
+//! - `the_insv_bench_measures_a_small_pair`: the bench's twin on synth's
+//!   small camera file, 4 frames on lavapipe in software, a warm-up and
+//!   one run: the row's shape (`row_shape`) and the decode path's check
+//!   (`decoded_on`), each with its controls, not the speed.
+//!
+//! Run the Tier 2 tests with `cargo xtask hw-test`; plain `cargo test`
+//! lists them as ignored.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -40,30 +84,51 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{
-    Scratch, frames, grid, luma, measure, media_path, open, project, references_on, run, secs,
-    with_encoder, worst,
+    RUNG4_360_X264, RUNG4_360_X265, RUNG4_FLAT_X264, RUNG4_FLAT_X265, Scratch, frames, grid,
+    lens_frames, luma, measure, media_path, open, orient, pair_references, project, references_on,
+    run, secs, with_encoder, worst,
 };
 use serde_json::{Value, json};
 use spherecut_agent::Roots;
 use spherecut_agent::rpc::{CallCx, Tools};
 use spherecut_agent::tools::Spherecut;
 use spherecut_core::cancel::StopToken;
-use spherecut_core::project::{Aspect, Codec, EncoderChoice, Orientation, Output, Project, Range};
+use spherecut_core::project::{
+    AnyKeys, Aspect, AudioChoice, Codec, Ease, Edit, EncoderChoice, ExportSettings, Gains,
+    INITIAL_VIEW, Key, KeyId, Orientation, Output, Project, Quality, Range,
+};
 use spherecut_core::time::Time;
 use spherecut_export::encoder::quality_level::{
     BALANCED, HIGH_QUALITY, PRE_ENCODE, QUALITY, VALID, VBAQ,
 };
-use spherecut_export::{ExportJob, FramePlan, Report, StageTimes};
-use spherecut_media::backend::{NextFrame, SeekMode, SeekOutcome, VideoFrame};
-use spherecut_media::doctor::{self, CheckResult, Options};
+use spherecut_export::{
+    DecodeReport, Decoder, ExportFault, ExportJob, Fallback, FramePlan, Report, StageTimes,
+};
+use spherecut_media::backend::{
+    DecodeMode, FfmpegBackend, MediaBackend, NextFrame, SeekMode, SeekOutcome, VideoFrame,
+    VideoRequest,
+};
+use spherecut_media::doctor::{self, Check, CheckResult, Options};
 use spherecut_media::hw::{self, GpuIds};
 use spherecut_media::mp4;
+use spherecut_media::probe::{self, ProbeReport};
+use spherecut_media::project::{camera_source, project_media, table_geometry, trailer_source};
 use spherecut_media::spherical;
-use spherecut_render::compare::{Plane, psnr_plane};
-use spherecut_render::{AdapterChoice, Gpu, RenderError, YuvLayout};
+use spherecut_render::compare::{self, Plane, psnr_plane};
+use spherecut_render::output::frame_views_at;
+use spherecut_render::reference::sphere_dir;
+use spherecut_render::{
+    AdapterChoice, Filter, Gpu, Image, LensFrame, Pixels, Placement, PlaneSource, RenderError,
+    SourceFrames, StillOptions, StillRenderer, YuvLayout,
+};
 use spherecut_sphere::orient::Ypr;
+use spherecut_sphere::rig::{Rig, Tune};
+use spherecut_synth::insv::{InsvSpec, write_insv};
 use spherecut_synth::media::{self as synth, PERF_5K7_8BIT, PERF_8K_8BIT};
-use spherecut_testkit::{bench, tier2};
+use spherecut_synth::project::stitch_fixture;
+use spherecut_testkit::control::must_fail;
+use spherecut_testkit::memory::{self, CLEAR_REFS, MemoryRecord, peak_rss_growth_kib};
+use spherecut_testkit::{bench, samples, tier2};
 
 /// PLAN's least: the software encoders' floor here (theirs are Tier 1's),
 /// and a VA-API format's until odin measures it.
@@ -429,30 +494,110 @@ const UHD: Output = Output::Flat {
     short_side: 2160,
 };
 
-/// `project` exported on `gpu` through VA-API alone, once to warm up
-/// and [`bench::runs`] times: frames a second over the whole export, and
-/// each stage's time a frame, recorded as `name`'s, and the median fps.
-fn bench_export(gpu: &Gpu, name: &str, project: &Project, draft: bool, dir: &Path) -> f64 {
+/// The machine's memory over each of an export row's runs (F094), the
+/// warm-up first, as the note beside the row's numbers gives it: each
+/// run's record as it began, as [`MemoryRecord`] prints it, and its
+/// change over the run.
+fn memory_note(name: &str, runs: &[[MemoryRecord; 2]]) -> String {
+    let each: Vec<String> = runs
+        .iter()
+        .enumerate()
+        .map(|(i, [began, ended])| {
+            let run = if i == 0 {
+                "warm-up".to_owned()
+            } else {
+                format!("run {i}")
+            };
+            format!("{run}: began {began}; over it {}", ended.since(began))
+        })
+        .collect();
+    format!("{name}: memory over each run: {}", each.join("; "))
+}
+
+/// [`DecodeReport::path`]'s word for Vulkan Video, the device FFmpeg
+/// decodes on before the export downloads the frames.
+const VULKAN_VIDEO: &str = "vulkan";
+
+/// F095's row (M3 plan amendment 7): the gate's project, its single
+/// stream decoded on Vulkan Video download.
+const F095_ROW: &str = "export 4k30 h264_vaapi high, vulkan video decode";
+
+/// Whether an export decoded on `want` ([`DecodeReport::path`]'s word:
+/// `vulkan`, `vaapi` or `software`) and never fell back; why not, naming
+/// the path it found and the fallback.
+fn decoded_on(report: &DecodeReport, want: &str) -> Result<(), String> {
+    let fell = report.fallback.as_ref().map(|f| {
+        format!(
+            ", having fallen back from {} ({}: {})",
+            f.from, f.code, f.reason
+        )
+    });
+    match (report.path == want, fell) {
+        (true, None) => Ok(()),
+        (_, fell) => Err(format!(
+            "decoded on {}{}, not on {want} with no fallback",
+            report.path,
+            fell.unwrap_or_default()
+        )),
+    }
+}
+
+/// `project` exported on `gpu` through VA-API alone, its source decoded
+/// as `decoder` says, once to warm up and [`bench::runs`] times: frames a
+/// second over the whole export, and each stage's time a frame, recorded
+/// as `name`'s, noted with the machine's memory as each run began and its
+/// change over the run (F094, [`memory_note`]), and the median fps. A run
+/// that fails or falls back to a software encoder, or under
+/// [`Decoder::Vulkan`] a run that didn't decode on Vulkan Video with no
+/// fallback ([`decoded_on`]), records nothing but [`bench::not_measured`]
+/// with why, and hands why back: each run's report is looked at as it
+/// ends, the warm-up's first, so that a machine that can't decode the
+/// clip on Vulkan Video stops after one export.
+fn bench_export(
+    gpu: &Gpu,
+    name: &str,
+    project: &Project,
+    draft: bool,
+    decoder: Decoder,
+    dir: &Path,
+) -> Result<f64, String> {
     let out = dir.join("bench.mp4");
     let mut fps = Vec::new();
     let mut stages: Vec<StageTimes> = Vec::new();
+    let mut records = Vec::new();
     let mut last = None;
     for run_n in 0..=bench::runs() {
         let mut p = project.clone();
         with_encoder(&mut p, EncoderChoice::Vaapi);
         let job = ExportJob {
             draft,
+            decoder,
             overwrite: true,
             ..ExportJob::new(p, &out, gpu.clone())
         };
-        let r = match run(job) {
-            Ok(r) => r,
-            Err(e) => {
-                bench::not_measured(name, &e);
-                panic!("{name}: {e}");
-            }
+        let began = memory::read();
+        let r = run(job);
+        records.push([began, memory::read()]);
+        let why = match &r {
+            Err(e) => Some(e.to_string()),
+            Ok(r) => r
+                .fallback
+                .as_ref()
+                .map(|f| format!("the encoder fell back from {}: {}", f.from, f.reason)),
         };
-        assert_eq!(r.fallback, None, "{name}");
+        if let Some(why) = why {
+            std::fs::remove_file(&out).ok();
+            bench::not_measured(name, &why);
+            return Err(format!("{name}: {why}"));
+        }
+        let r = r.expect("an export that ended");
+        if decoder == Decoder::Vulkan
+            && let Err(why) = decoded_on(&r.decode, VULKAN_VIDEO)
+        {
+            std::fs::remove_file(&out).ok();
+            bench::not_measured(name, &why);
+            return Err(format!("{name}: {why}"));
+        }
         if run_n > 0 {
             fps.push(r.frames as f64 / r.elapsed.as_secs_f64());
             stages.push(r.stages);
@@ -473,6 +618,7 @@ fn bench_export(gpu: &Gpu, name: &str, project: &Project, draft: bool, dir: &Pat
             .as_ref()
             .map_or(String::new(), |f| format!(" (fell back: {})", f.reason)),
     ));
+    bench::note(memory_note(name, &records));
     bench::record_runs(name, &fps, "fps");
     let per_frame = |d: Duration| d.as_secs_f64() * 1e3 / r.frames as f64;
     for i in 0..parts(&r.stages).len() {
@@ -480,7 +626,7 @@ fn bench_export(gpu: &Gpu, name: &str, project: &Project, draft: bool, dir: &Pat
         let ms: Vec<f64> = stages.iter().map(|s| per_frame(parts(s)[i].1)).collect();
         bench::record_runs(&format!("{name}: {stage}"), &ms, "ms/frame");
     }
-    bench::percentile(&fps, 50.0).unwrap()
+    Ok(bench::percentile(&fps, 50.0).unwrap())
 }
 
 /// Each stage's time, named.
@@ -521,28 +667,35 @@ fn bench_export_4k30_vaapi() {
     let scratch = Scratch::new("tier2-bench-4k30");
     let ten = first(Time::from_secs(10));
     let h264 = project(&clip, ten, UHD, Codec::H264, 0.0);
+    let auto = Decoder::Auto;
     let fps = bench_export(
         &gpu,
         "export 4k30 h264_vaapi high",
         &h264,
         false,
+        auto,
         &scratch.0,
-    );
+    )
+    .unwrap();
     let hevc = project(&clip, ten, UHD, Codec::Hevc, 0.0);
     bench_export(
         &gpu,
         "export 4k30 hevc_vaapi high",
         &hevc,
         false,
+        auto,
         &scratch.0,
-    );
+    )
+    .unwrap();
     bench_export(
         &gpu,
         "export 4k30 h264_vaapi draft",
         &h264,
         true,
+        auto,
         &scratch.0,
-    );
+    )
+    .unwrap();
     match tier2::samples_dir().and_then(|d| first_lrv(&d)) {
         Some(lrv) => {
             let duration = open(&lrv).info().duration.unwrap();
@@ -554,18 +707,29 @@ fn bench_export_4k30_vaapi() {
                 "export 4k30 from lrv h264_vaapi high",
                 &p,
                 false,
+                auto,
                 &scratch.0,
-            );
+            )
+            .unwrap();
         }
         None => bench::not_measured(
             "export 4k30 from lrv h264_vaapi high",
             "no .lrv proxy among the samples",
         ),
     }
+    // F095's row (M3 plan amendment 7): the gate's project, its single
+    // stream decoded on Vulkan Video download, recorded after the four
+    // and gating nothing; where it didn't decode there, or failed, it is
+    // noted as not measured, with the path it found or its error. Its
+    // path is asserted after the gate's, so that neither hides the other.
+    let vulkan = bench_export(&gpu, F095_ROW, &h264, false, Decoder::Vulkan, &scratch.0);
     assert!(
         fps >= 30.0,
         "a 4K30 export of the 5.7K clip in H.264 at High runs at {fps:.1} fps, under real time"
     );
+    if let Err(why) = vulkan {
+        panic!("F095's row didn't decode on Vulkan Video with no fallback: {why}");
+    }
 }
 
 /// Frames `which` of `path`, decoded in software from the start.
@@ -692,26 +856,1252 @@ fn bench_export_vaapi_levels() {
     std::fs::remove_file(&out).ok();
 }
 
+/// Its word for VA-API.
+const VAAPI: &str = "vaapi";
+
+/// Its word for software.
+const SOFTWARE: &str = "software";
+
+/// Flat 1:1 at 1080, the smallest flat preset.
+const SQUARE: Output = Output::Flat {
+    aspect: Aspect::Square,
+    short_side: 1080,
+};
+
+/// The yaw a flat stitched export looks along: onto the side seam at +X,
+/// where the lens looking along −Z meets the one looking along +Z, as
+/// rung 4's flat cells look (tests/stitched.rs).
+const SEAM_YAW: f64 = 90.0;
+
+/// `project` exporting `output` in `codec` at High quality through
+/// `encoder`, with no audio or motion blur; a flat one turned onto the
+/// side seam through its clip's one orientation key, as rung 4's cells
+/// are.
+fn on_the_seam(project: &Project, output: Output, codec: Codec, encoder: EncoderChoice) -> Project {
+    let mut p = project.clone();
+    let (sequence, clip) = (p.the_sequence().id, p.the_clip().id);
+    let mut edits = vec![
+        Edit::SetOutput { sequence, output },
+        Edit::SetExport {
+            sequence,
+            export: ExportSettings {
+                codec,
+                quality: Quality::High,
+                encoder,
+                audio: AudioChoice::None,
+                motion_blur: false,
+            },
+        },
+    ];
+    if matches!(output, Output::Flat { .. }) {
+        edits.push(Edit::SetKeys {
+            clip,
+            keys: AnyKeys::Orientation(vec![Key {
+                id: KeyId::NEW,
+                at: Time::ZERO,
+                value: orient(SEAM_YAW, 0.0),
+                ease: Ease::LINEAR,
+                spin: 0,
+            }]),
+        });
+    }
+    p.apply(&edits).unwrap();
+    p
+}
+
+/// A camera's file made a project through the camera path, as the app
+/// opens one and synth's `stitch_fixture` makes its own: probed, track
+/// 0's stream opened for its timing, `project_media` of it with
+/// `camera_source`'s source in place of the media's (the built-in table's
+/// geometry for the camera, the X5 row's provisional one, with
+/// `Tune::default()` and gains off, as a new file has them), and the
+/// untitled project of that, its trim the whole clip, or its first
+/// `frames` frames. It exports as [`on_the_seam`] says.
+fn camera_project(
+    master: &Path,
+    output: Output,
+    codec: Codec,
+    encoder: EncoderChoice,
+    frames: Option<u64>,
+) -> Project {
+    let report = probe::probe(master).unwrap();
+    let lenses = report
+        .camera_file
+        .lenses
+        .as_ref()
+        .expect("a camera's pair of lenses");
+    let request = VideoRequest {
+        stream: Some(lenses.tracks[0]),
+        ..VideoRequest::default()
+    };
+    let info = FfmpegBackend::new()
+        .open_video(master, &request)
+        .unwrap()
+        .info()
+        .clone();
+    let src = spherecut_media::Source::path(master);
+    let mut media = project_media(src, master, &info).unwrap();
+    let camera = camera_source(src, &report)
+        .unwrap()
+        .expect("a calibration a stitch reads");
+    media.source = spherecut_core::project::Source::DualFisheye(Box::new(camera));
+    let mut p = Project::untitled(media, INITIAL_VIEW).unwrap();
+    if let Some(n) = frames {
+        let clip = p.the_clip();
+        let plan = FramePlan::new(clip.source, p.the_sequence().rate).unwrap();
+        let end = plan.source_time(n).unwrap();
+        let clip = clip.id;
+        p.apply(&[Edit::SetTrim {
+            clip,
+            start: Some(Time::ZERO),
+            end: Some(end),
+        }])
+        .unwrap();
+    }
+    on_the_seam(&p, output, codec, encoder)
+}
+
+/// `project`'s stored camera source's rig at its tracks' sides in the
+/// file, as the export builds it.
+fn stored_rig(project: &Project, report: &ProbeReport) -> Rig {
+    let spherecut_core::project::Source::DualFisheye(d) = &project.media()[0].source else {
+        panic!("not a camera's source");
+    };
+    d.rig(sides_of(report, d.tracks)).unwrap()
+}
+
+/// The sides of `report`'s video streams `tracks`, by track: each one's
+/// picture's width.
+fn sides_of(report: &ProbeReport, tracks: [u32; 2]) -> [u32; 2] {
+    tracks.map(|t| {
+        report
+            .streams
+            .iter()
+            .find(|s| s.index == t as usize)
+            .and_then(|s| s.video.as_ref())
+            .map(|v| v.width)
+            .expect("a lens track with a picture")
+    })
+}
+
+/// The pixels of `project`'s first output frame, every `step`th each
+/// way, that both lenses weigh by `Rig::weights` on `rig` at LOD 0, each
+/// through its centre, and the pixels looked at.
+fn blended(project: &Project, rig: &Rig, step: u32) -> (usize, usize) {
+    let sequence = project.the_sequence();
+    let clip = project.the_clip();
+    let size = sequence.output.size();
+    let plan = FramePlan::new(clip.source, sequence.rate).unwrap();
+    let views = frame_views_at(
+        &clip.view,
+        project.targets(),
+        &sequence.output,
+        size,
+        plan.source_time(0).unwrap().to_secs_f64(),
+        plan.rate().frame_duration().to_secs_f64(),
+        false,
+    );
+    let view = &views.views[0];
+    let (mut n, mut all) = (0, 0);
+    for y in (0..size.1).step_by(step as usize) {
+        for x in (0..size.0).step_by(step as usize) {
+            let d = sphere_dir(view, size, f64::from(x) + 0.5, f64::from(y) + 0.5);
+            let w = rig.weights(d, [0.0; 2]);
+            n += usize::from(w[0] > 0.0 && w[1] > 0.0);
+            all += 1;
+        }
+    }
+    (n, all)
+}
+
+/// K3's bound on a pair's peak RSS growth in MiB for the decode path
+/// named `path`: 2.2 × lens 0 by itself, as odin measured the pair
+/// decode at 0444568 (542 MiB on VA-API download, 497 on Vulkan Video
+/// download, 2706 in software); none for another path.
+fn k3_bound_mib(path: &str) -> Option<f64> {
+    match path {
+        VAAPI => Some(542.0),
+        VULKAN_VIDEO => Some(497.0),
+        SOFTWARE => Some(2706.0),
+        _ => None,
+    }
+}
+
+/// The stages a row times, by [`parts`]'s names.
+const STAGES: [&str; 5] = ["decode", "render", "readback", "encode", "finish"];
+
+/// One row of [`bench_export_4k30_from_insv`], as [`measure_insv`]
+/// measured it.
+#[derive(Debug, Clone)]
+struct InsvRow {
+    name: String,
+    /// The 8K30 row, beside whose growth K3's bound is noted.
+    eight_k: bool,
+    frames: u64,
+    size: (u32, u32),
+    encoder: &'static str,
+    /// Each measured run's frames a second over the whole export.
+    fps: Vec<f64>,
+    /// Each stage's ms a frame in each measured run, by [`STAGES`]'s
+    /// names.
+    stages: Vec<(&'static str, Vec<f64>)>,
+    /// Each measured run's peak RSS growth in MiB, or why it can't be
+    /// measured here.
+    rss_mib: Result<Vec<f64>, String>,
+    /// The machine's memory as each run began and as it ended, the
+    /// warm-up first (F094).
+    memory: Vec<[MemoryRecord; 2]>,
+    /// Where the last run decoded, and whether it fell back.
+    decode: DecodeReport,
+    /// Of the 8K30 row, K3's bound for the path it decoded on
+    /// ([`k3_bound_mib`]); none for the 5.7K30 row.
+    k3_bound_mib: Option<f64>,
+}
+
+impl InsvRow {
+    /// The row labelled the 8K30 row, with K3's bound for the path it
+    /// decoded on, or the 5.7K30 row, with none.
+    fn labelled(self, eight_k: bool) -> InsvRow {
+        InsvRow {
+            eight_k,
+            k3_bound_mib: if eight_k {
+                k3_bound_mib(self.decode.path)
+            } else {
+                None
+            },
+            ..self
+        }
+    }
+
+    /// The median run's frames a second.
+    fn median_fps(&self) -> f64 {
+        bench::percentile(&self.fps, 50.0).unwrap_or(0.0)
+    }
+
+    /// Every number of the row, for a gate's message: each run's fps,
+    /// each stage's ms a frame, the RSS growth and the decode path.
+    fn numbers(&self) -> String {
+        let stages: Vec<String> = self
+            .stages
+            .iter()
+            .map(|(s, ms)| format!("{s} {ms:.2?}"))
+            .collect();
+        let rss = match &self.rss_mib {
+            Ok(mib) => format!("{mib:.1?} MiB"),
+            Err(why) => format!("not measured ({why})"),
+        };
+        format!(
+            "{}: {} frames at {}x{} through {}, fps {:.2?} (median {:.2}), ms/frame {}, peak RSS \
+             growth {rss}{}, decoded on {}{}",
+            self.name,
+            self.frames,
+            self.size.0,
+            self.size.1,
+            self.encoder,
+            self.fps,
+            self.median_fps(),
+            stages.join(", "),
+            self.k3_bound_mib
+                .map_or(String::new(), |b| format!(" (K3's bound {b:.0} MiB)")),
+            self.decode.path,
+            self.decode
+                .fallback
+                .as_ref()
+                .map_or(String::new(), |f| format!(" (fell back: {})", f.reason)),
+        )
+    }
+
+    /// The row's lines in the bench's results, as [`bench_export`] writes
+    /// its own: "{name}" in fps, "{name}: {stage}" in ms/frame, "{name}:
+    /// peak rss growth" in MiB, and notes of its frames, size, encoder,
+    /// decode path and memory (F094), and beside the 8K30 row's growth,
+    /// K3's bound for the path it decoded on.
+    fn record(&self) {
+        let name = &self.name;
+        bench::record_runs(name, &self.fps, "fps");
+        for (stage, ms) in &self.stages {
+            bench::record_runs(&format!("{name}: {stage}"), ms, "ms/frame");
+        }
+        let rss = format!("{name}: peak rss growth");
+        match &self.rss_mib {
+            Ok(mib) => bench::record_runs(&rss, mib, "MiB"),
+            Err(why) => bench::not_measured(&rss, why),
+        }
+        bench::note(format!(
+            "{name}: {} frames at {}x{} through {}, decoded on {}{}",
+            self.frames,
+            self.size.0,
+            self.size.1,
+            self.encoder,
+            self.decode.path,
+            self.decode
+                .fallback
+                .as_ref()
+                .map_or(String::new(), |f| format!(" (fell back: {})", f.reason)),
+        ));
+        bench::note(memory_note(name, &self.memory));
+        if self.eight_k {
+            bench::note(match self.k3_bound_mib {
+                Some(b) => format!(
+                    "{name}: K3's bound for its peak rss growth decoding on {} is {b:.0} MiB \
+                     (2.2 x lens 0 alone, as odin measured the pair decode at 0444568); the \
+                     export's growth also holds the render's and the encoder's buffers",
+                    self.decode.path
+                ),
+                None => format!(
+                    "{name}: K3 gives no bound for decoding on {}",
+                    self.decode.path
+                ),
+            });
+        }
+    }
+}
+
+/// `project` exported on `gpu` through `encoder`, its pair decoded as
+/// `decoder` says from `checks` (doctor's decode checks, run once by the
+/// caller), once to warm up and `runs` times, as [`bench_export`] runs
+/// its rows: each run inside `peak_rss_growth_kib` and between two
+/// `memory::read`s. Its row is `name`'s, labelled the 8K30 row where
+/// `eight_k` says, and recorded ([`InsvRow::record`]); an export that
+/// fails records nothing but `bench::not_measured` with why, and hands
+/// why back. The output goes at its end.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the row's gpu, project, decoder, encoder, checks, name, runs and label"
+)]
+fn measure_insv(
+    gpu: &Gpu,
+    project: &Project,
+    decoder: Decoder,
+    encoder: EncoderChoice,
+    checks: Option<Arc<[Check]>>,
+    name: &str,
+    runs: usize,
+    eight_k: bool,
+) -> Result<InsvRow, String> {
+    let scratch = Scratch::new("insv-bench");
+    let out = scratch.0.join("bench.mp4");
+    let mut p = project.clone();
+    with_encoder(&mut p, encoder);
+    let mut fps = Vec::new();
+    let mut times: Vec<StageTimes> = Vec::new();
+    let mut rss_mib: Result<Vec<f64>, String> = Ok(Vec::new());
+    let mut memory = Vec::new();
+    let mut last = None;
+    for run_n in 0..=runs {
+        let job = ExportJob {
+            decoder,
+            decode_checks: checks.clone(),
+            overwrite: true,
+            ..ExportJob::new(p.clone(), &out, gpu.clone())
+        };
+        let began = memory::read();
+        let mut result = None;
+        let grew = peak_rss_growth_kib(Path::new(CLEAR_REFS), || result = Some(run(job)));
+        memory.push([began, memory::read()]);
+        let r = match result.expect("the export ran") {
+            Ok(r) => r,
+            Err(e) => {
+                bench::not_measured(name, &e);
+                return Err(format!("{name}: {e}"));
+            }
+        };
+        if run_n > 0 {
+            fps.push(r.frames as f64 / r.elapsed.as_secs_f64());
+            times.push(r.stages);
+            match (&mut rss_mib, grew) {
+                (Ok(mib), Some(kib)) => mib.push(kib as f64 / 1024.0),
+                (Ok(_), None) => {
+                    rss_mib = Err(format!("{CLEAR_REFS} can't reset the peak here"));
+                }
+                (Err(_), _) => {}
+            }
+        }
+        last = Some(r);
+    }
+    let r = last.expect("a run");
+    let per_frame = |d: Duration| d.as_secs_f64() * 1e3 / r.frames as f64;
+    let stages = (0..STAGES.len())
+        .map(|i| {
+            let ms = times.iter().map(|s| per_frame(parts(s)[i].1)).collect();
+            (parts(&r.stages)[i].0, ms)
+        })
+        .collect();
+    let row = InsvRow {
+        name: name.to_owned(),
+        eight_k: false,
+        frames: r.frames,
+        size: r.size,
+        encoder: r.encoder,
+        fps,
+        stages,
+        rss_mib,
+        memory,
+        decode: r.decode,
+        k3_bound_mib: None,
+    }
+    .labelled(eight_k);
+    row.record();
+    Ok(row)
+}
+
+/// Whether `row` has a row's shape: some runs, each at a finite fps
+/// above 0; the five stage times by their names, each run's finite and
+/// 0 or more; each run's RSS growth, finite and 0 or more, or why it
+/// couldn't be measured; the machine's memory as each run, the warm-up
+/// among them, began and ended, MemAvailable and Cached read (F094); a
+/// decode path by its word; and K3's bound for that path where it is
+/// labelled the 8K30 row, none where it isn't.
+fn row_shape(row: &InsvRow) -> Result<(), String> {
+    let runs = row.fps.len();
+    let mut wrong = Vec::new();
+    if runs == 0 || !row.fps.iter().all(|f| f.is_finite() && *f > 0.0) {
+        wrong.push(format!("fps {:?}", row.fps));
+    }
+    let names: Vec<&str> = row.stages.iter().map(|(s, _)| *s).collect();
+    if names != STAGES {
+        wrong.push(format!("stage times {names:?}, not {STAGES:?}"));
+    }
+    for (s, ms) in &row.stages {
+        if ms.len() != runs || !ms.iter().all(|m| m.is_finite() && *m >= 0.0) {
+            wrong.push(format!("{s} {ms:?} ms/frame over {runs} runs"));
+        }
+    }
+    match &row.rss_mib {
+        Ok(mib) if mib.len() == runs && mib.iter().all(|m| m.is_finite() && *m >= 0.0) => {}
+        Ok(mib) => wrong.push(format!("peak RSS growth {mib:?} MiB over {runs} runs")),
+        Err(why) if why.trim().is_empty() => {
+            wrong.push("no peak RSS growth, and no why".into());
+        }
+        Err(_) => {}
+    }
+    let read = |m: &MemoryRecord| m.mem_available_kib.is_some() && m.cached_kib.is_some();
+    let changes = row
+        .memory
+        .iter()
+        .all(|[a, b]| b.since(a).mem_available_kib.is_some());
+    if row.memory.len() != runs + 1 || !row.memory.iter().flatten().all(read) || !changes {
+        wrong.push(format!(
+            "{} memory records for {runs} runs and the warm-up: {:?}",
+            row.memory.len(),
+            row.memory
+        ));
+    }
+    if ![SOFTWARE, VAAPI, VULKAN_VIDEO].contains(&row.decode.path) {
+        wrong.push(format!("decoded on {:?}", row.decode.path));
+    }
+    match (row.eight_k, row.k3_bound_mib) {
+        (true, Some(b)) if Some(b) == k3_bound_mib(row.decode.path) => {}
+        (true, b) => wrong.push(format!(
+            "the 8K30 row's K3 bound is {b:?} decoding on {}",
+            row.decode.path
+        )),
+        (false, None) => {}
+        (false, Some(b)) => wrong.push(format!("the 5.7K30 row has a K3 bound, {b} MiB")),
+    }
+    if wrong.is_empty() {
+        Ok(())
+    } else {
+        Err(wrong.join("; "))
+    }
+}
+
+/// Tier 1's twin of [`bench_export_4k30_from_insv`] (design 3.3 item 9):
+/// synth's small camera file (`InsvSpec::small()`, 2 × 384², 30 frames)
+/// made a project by [`camera_project`], flat 1:1 at 1080 on the side
+/// seam, its first 4 frames, measured by [`measure_insv`] on lavapipe
+/// with `Decoder::Software` and the software encoder, one run after its
+/// warm-up: the twin holds the row's shape, not its speed. [`row_shape`]
+/// holds it labelled the 8K30 row, with K3's bound for software (2706
+/// MiB), and the 5.7K30 row, with none; [`decoded_on`] passes it on
+/// software and a Vulkan Video report with no fallback. Controls: the
+/// row with its stage times taken out, and the 8K30 label with no bound,
+/// each given to `row_shape`; `decoded_on` given VA-API's report and a
+/// Vulkan Video one with a fallback, for Vulkan Video. It prints its time
+/// against its 0.5 s share.
 #[test]
-#[ignore = "M3.11 unit (c)"]
 fn the_insv_bench_measures_a_small_pair() {
-    todo!()
+    let began = Instant::now();
+    let scratch = Scratch::new("insv-twin");
+    let written = Instant::now();
+    let files = write_insv(&InsvSpec::small(), &scratch.0).unwrap();
+    let written = written.elapsed().as_secs_f64();
+    let project = camera_project(
+        &files.master,
+        SQUARE,
+        Codec::H264,
+        EncoderChoice::Software,
+        Some(4),
+    );
+    let measured = Instant::now();
+    let row = measure_insv(
+        common::gpu(),
+        &project,
+        Decoder::Software,
+        EncoderChoice::Software,
+        None,
+        "export from insv, tier 1 twin",
+        1,
+        true,
+    )
+    .unwrap();
+    let measured = measured.elapsed().as_secs_f64();
+    eprintln!("{}", row.numbers());
+    row_shape(&row).unwrap();
+    assert_eq!(
+        (row.frames, row.size, row.encoder, row.k3_bound_mib),
+        (4, (1080, 1080), "libx264", Some(2706.0))
+    );
+    decoded_on(&row.decode, SOFTWARE).unwrap();
+    let five_k = row.clone().labelled(false);
+    row_shape(&five_k).unwrap();
+    assert_eq!(five_k.k3_bound_mib, None);
+    let vulkan = DecodeReport {
+        path: VULKAN_VIDEO,
+        fallback: None,
+    };
+    decoded_on(&vulkan, VULKAN_VIDEO).unwrap();
+
+    must_fail(
+        "a row with its stage times taken out",
+        row_shape(&InsvRow {
+            stages: Vec::new(),
+            ..row.clone()
+        }),
+    );
+    must_fail(
+        "the 8K30 row with no bound",
+        row_shape(&InsvRow {
+            k3_bound_mib: None,
+            ..row.clone()
+        }),
+    );
+    must_fail(
+        "VA-API's decode for Vulkan Video's",
+        decoded_on(
+            &DecodeReport {
+                path: VAAPI,
+                fallback: None,
+            },
+            VULKAN_VIDEO,
+        ),
+    );
+    must_fail(
+        "Vulkan Video's decode with a fallback",
+        decoded_on(
+            &DecodeReport {
+                fallback: Some(Fallback {
+                    from: VULKAN_VIDEO,
+                    code: "hw_failed",
+                    reason: "a fault planted in the report".into(),
+                }),
+                ..vulkan
+            },
+            VULKAN_VIDEO,
+        ),
+    );
+    drop(scratch);
+    eprintln!(
+        "the_insv_bench_measures_a_small_pair: {:.3} s, of its 0.5 s share (the small file \
+         written in {written:.3} s, the row measured in {measured:.3} s)",
+        began.elapsed().as_secs_f64()
+    );
 }
 
-#[test]
-#[ignore = "tier2: M3.11 unit (c): needs a GPU with VA-API encode, Vulkan Video, the X5 samples and hw-test's perf clips"]
-fn stitched_export_matches_preview() {
-    todo!()
+/// The decode path the export's chooser picks for a camera's pair whose
+/// lenses are in doctor's `format` from `checks` (K1's rule, M3 plan
+/// amendment 4, as `pipeline::pair_decode` reads it): Vulkan Video where
+/// they say Vulkan Video decodes it, else VA-API where they say VA-API
+/// does, else software.
+fn chosen_path(checks: &[Check], format: Option<&str>) -> &'static str {
+    let works = |path: &str| {
+        checks.iter().any(|c| {
+            Some(c.format.as_str()) == format && c.path == path && c.result == CheckResult::Works
+        })
+    };
+    if works(VULKAN_VIDEO) {
+        VULKAN_VIDEO
+    } else if works(VAAPI) {
+        VAAPI
+    } else {
+        SOFTWARE
+    }
 }
 
+/// Doctor's format of `master`'s lens track 0, as the export reads it
+/// for its choice.
+fn lens_format(master: &Path) -> Option<&'static str> {
+    let report = probe::probe(master).unwrap();
+    let track = report.camera_file.lenses.as_ref()?.tracks[0];
+    let s = report.streams.iter().find(|s| s.index == track)?;
+    let v = s.video.as_ref()?;
+    doctor::check_format(s.codec.as_deref()?, v.bit_depth, v.chroma_subsampling)
+}
+
+/// The 5.7K30 row: the whole of hw-test's 5.7K30 twin of the perf pair.
+const FIVE_K_ROW: &str = "export 4k30 from insv 5k7 h264_vaapi high";
+
+/// The 8K30 row: the whole of clip 8.
+const EIGHT_K_ROW: &str = "export 4k30 from insv 8k30 h264_vaapi high";
+
 #[test]
-#[ignore = "tier2: M3.11 unit (c): needs a GPU with VA-API encode, Vulkan Video, the X5 samples and hw-test's perf clips"]
+#[ignore = "tier2: needs a GPU with VA-API encode, Vulkan Video, the X5 samples and hw-test's perf clips"]
 fn bench_export_4k30_from_insv() {
-    todo!()
+    let gpu = hardware_gpu();
+    let five_k = tier2::require_perf_clip(&format!("{}.insv", synth::PERF_PAIR_2880_2997));
+    let clip8 = tier2::samples_dir()
+        .ok_or_else(|| "no samples folder".to_owned())
+        .and_then(|d| samples::master_in(&d, samples::entry("tripod_seam")));
+    bench::note(format!("export from insv on {}", gpu.caps.info.name));
+    let began = Instant::now();
+    let checks: Arc<[Check]> = doctor::decode_checks(&node_of(&gpu)).into();
+    bench::record(
+        "export decode checks",
+        began.elapsed().as_secs_f64() * 1e3,
+        "ms",
+    );
+    let mut rows = Vec::new();
+    let mut failed = Vec::new();
+    for (name, master, eight_k) in [
+        (FIVE_K_ROW, Ok(five_k), false),
+        (EIGHT_K_ROW, clip8.clone(), true),
+    ] {
+        let master = match master {
+            Ok(m) => m,
+            Err(why) => {
+                bench::not_measured(name, &why);
+                continue;
+            }
+        };
+        let project = camera_project(&master, UHD, Codec::H264, EncoderChoice::Vaapi, None);
+        let report = probe::probe(&master).unwrap();
+        let (n, all) = blended(&project, &stored_rig(&project, &report), 4);
+        bench::note(format!(
+            "{name}: {}, the camera's source as camera_source gives it, looking {SEAM_YAW}° of \
+             yaw onto a side seam; {:.1} % of the view blends by the rig's weights",
+            master.display(),
+            100.0 * n as f64 / all as f64
+        ));
+        match measure_insv(
+            &gpu,
+            &project,
+            Decoder::Auto,
+            EncoderChoice::Vaapi,
+            Some(checks.clone()),
+            name,
+            bench::runs(),
+            eight_k,
+        ) {
+            Ok(row) => rows.push((row, master)),
+            Err(why) => failed.push(why),
+        }
+    }
+    // Both rows recorded: each decoded where the chooser picks from the
+    // checks passed in, and never in software with a fallback.
+    for (row, master) in &rows {
+        let want = chosen_path(&checks, lens_format(master));
+        if let Err(why) = decoded_on(&row.decode, want) {
+            failed.push(format!(
+                "{}: {why}, where doctor's checks pick {want}",
+                row.name
+            ));
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+    let slow: Vec<String> = rows
+        .iter()
+        .filter(|(row, _)| row.median_fps() < 30.0)
+        .map(|(row, _)| row.numbers())
+        .collect();
+    assert!(
+        slow.is_empty(),
+        "a 4K30 export from a camera's file under real time (30 fps):\n{}",
+        slow.join("\n")
+    );
+    if let Err(why) = clip8 {
+        tier2::skip(format!(
+            "{EIGHT_K_ROW} not measured ({why}); {FIVE_K_ROW} recorded and judged"
+        ));
+    }
+}
+
+/// 360 at 3840 × 1920, the smallest 360 preset, inside the hardware
+/// encoders' 4096 (pipeline.rs's `H264_HARDWARE_WIDTH`).
+const SPHERE: Output = Output::Equirect {
+    width: 3840,
+    orientation: Orientation::IDENTITY,
+};
+
+/// Whether a worst frame keeps `floor`, PSNR and SSIM both; when not,
+/// which it misses.
+fn within((psnr, ssim): (f64, f64), (floor_psnr, floor_ssim): (f64, f64)) -> Result<(), String> {
+    match (psnr >= floor_psnr, ssim >= floor_ssim) {
+        (true, true) => Ok(()),
+        (false, true) => Err(format!("PSNR {psnr:.2} < {floor_psnr}")),
+        (true, false) => Err(format!("SSIM {ssim:.5} < {floor_ssim}")),
+        (false, false) => Err(format!(
+            "PSNR {psnr:.2} < {floor_psnr} and SSIM {ssim:.5} < {floor_ssim}"
+        )),
+    }
+}
+
+/// M2's Tier 2 floor for h264_vaapi's flat 8-bit export ([`cases`]):
+/// odin's on the synthetic grid less 3 dB and 0.003.
+const H264_VAAPI_FLOOR: (f64, f64) = (47.7, 0.994);
+
+/// hevc_vaapi's, as [`cases`] holds it.
+const HEVC_VAAPI_FLOOR: (f64, f64) = (50.1, 0.995);
+
+/// Frames of each lens of a camera's file decoded in software, from the
+/// start, by the stream each track names, as `common::lens_frames`
+/// decodes them, handed out a stretch at a time ([`LensReader::upto`]):
+/// every frame of an 8K pair, held at once, would take gigabytes.
+struct LensReader {
+    decs: [Box<dyn spherecut_media::backend::VideoDecode>; 2],
+    /// The last frame each lens handed out, shown at the next stretch's
+    /// start.
+    held: [Option<Arc<VideoFrame>>; 2],
+    /// A frame decoded past the last stretch's end.
+    ahead: [Option<Arc<VideoFrame>>; 2],
+}
+
+impl LensReader {
+    fn open(master: &Path) -> LensReader {
+        let report = probe::probe(master).unwrap();
+        let tracks = report
+            .camera_file
+            .lenses
+            .as_ref()
+            .expect("a camera's pair of lenses")
+            .tracks;
+        let decs = tracks.map(|stream| {
+            let req = VideoRequest {
+                stream: Some(stream),
+                decode: DecodeMode::Software,
+                ..VideoRequest::default()
+            };
+            FfmpegBackend::new().open_video(master, &req).unwrap()
+        });
+        LensReader {
+            decs,
+            held: [None, None],
+            ahead: [None, None],
+        }
+    }
+
+    /// Each lens's frames from the last stretch's end through `until`:
+    /// the one shown then, and every frame at or before `until`, so that
+    /// `common::held` finds the frame shown at any time of the stretch.
+    fn upto(&mut self, until: Time) -> [Vec<Arc<VideoFrame>>; 2] {
+        let stop = StopToken::never();
+        let mut out: [Vec<Arc<VideoFrame>>; 2] = [Vec::new(), Vec::new()];
+        for (k, frames) in out.iter_mut().enumerate() {
+            frames.extend(self.held[k].take());
+            loop {
+                let f = match self.ahead[k].take() {
+                    Some(f) => f,
+                    None => match self.decs[k].next_frame(&stop).unwrap() {
+                        NextFrame::Frame(f) => f,
+                        NextFrame::End | NextFrame::Stopped => break,
+                    },
+                };
+                if f.time > until {
+                    if frames.is_empty() {
+                        frames.push(f.clone());
+                    }
+                    self.ahead[k] = Some(f);
+                    break;
+                }
+                frames.push(f);
+            }
+            self.held[k] = frames.last().cloned();
+        }
+        out
+    }
+}
+
+/// The frames judged at once by [`judge_pair`].
+const STRETCH: usize = 8;
+
+/// Each frame of `out`, `project`'s export, against the pair reference
+/// of `master`'s lenses ([`pair_references`]) through `rig` with
+/// `gains`, rendered on `gpu` in `yuv`, a stretch of frames at a time:
+/// each one's luma PSNR and SSIM.
+fn judge_pair(
+    gpu: &Gpu,
+    project: &Project,
+    master: &Path,
+    out: &Path,
+    rig: &Rig,
+    gains: &Gains,
+    yuv: YuvLayout,
+) -> Vec<(f64, f64)> {
+    let plan = FramePlan::new(project.the_clip().source, project.the_sequence().rate).unwrap();
+    let size = project.the_sequence().output.size();
+    let mut lenses = LensReader::open(master);
+    let mut dec = open(out);
+    let stop = StopToken::never();
+    let SeekOutcome::Frame { frame, .. } = dec.seek(Time::ZERO, SeekMode::Exact, &stop).unwrap()
+    else {
+        panic!("seek stopped");
+    };
+    let mut next = Some(frame);
+    let mut m = Vec::new();
+    let mut n = 0u64;
+    while next.is_some() {
+        let mut got = Vec::new();
+        while got.len() < STRETCH {
+            let Some(f) = next.take() else {
+                break;
+            };
+            got.push(f);
+            if let NextFrame::Frame(f) = dec.next_frame(&stop).unwrap() {
+                next = Some(f);
+            }
+        }
+        for g in &got {
+            let (w, h, _) = luma(g.as_ref());
+            assert_eq!(
+                (w, h),
+                (size.0 as usize, size.1 as usize),
+                "{} decodes at another size than the output's",
+                out.display()
+            );
+        }
+        let which: Vec<u64> = (n..n + got.len() as u64).collect();
+        let until = plan.source_time(*which.last().unwrap()).unwrap();
+        let shown = lenses.upto(until);
+        let want = pair_references(gpu, project, &shown, rig, gains, yuv, &which);
+        m.extend(measure(
+            got.iter()
+                .map(|g| g.as_ref())
+                .zip(want.iter().map(Vec::as_slice)),
+        ));
+        n += got.len() as u64;
+    }
+    m
+}
+
+/// The median of `values`, by the nearest rank.
+fn median(values: &[f64]) -> f64 {
+    bench::percentile(values, 50.0).unwrap_or(f64::NAN)
+}
+
+/// The reference rig of a camera's file for [`stitched_export_matches_preview`],
+/// built by the test, never `DualFisheye::rig` of the project: the
+/// file's calibration as the test reads it again, `trailer_source`'s
+/// unchecked source and its snapshot's `calibration()`, as
+/// `DualFisheye::rig` passes it; the built-in table's geometry for that
+/// source (`table_geometry`); `Tune::default()`; front track 0; and the
+/// probe's sides. Real footage has no truth, so the reference and the
+/// export share the probe and the table.
+fn reference_rig(master: &Path, report: &ProbeReport) -> Rig {
+    let d = trailer_source(spherecut_media::Source::path(master), report)
+        .unwrap()
+        .expect("a calibration a stitch reads");
+    Rig::build(
+        &d.calibration.calibration(),
+        &table_geometry(&d),
+        &Tune::default(),
+        0,
+        sides_of(report, d.tracks),
+    )
+    .unwrap()
 }
 
 #[test]
-#[ignore = "tier2: M3.11 unit (c): needs a GPU (RADV) with VA-API"]
+#[ignore = "tier2: needs a GPU with VA-API encode, Vulkan Video, the X5 samples and hw-test's perf clips"]
+fn stitched_export_matches_preview() {
+    let gpu = hardware_gpu();
+    let clip1 = samples::role("clip1_8k30");
+    let adapter = gpu.caps.info.name.clone();
+    let report = probe::probe(&clip1).unwrap();
+    let checks: Arc<[Check]> = doctor::decode_checks(&node_of(&gpu)).into();
+    let rig = reference_rig(&clip1, &report);
+    let off = Gains::Off {};
+    let scratch = Scratch::new("tier2-stitched-preview");
+    // One export of clip 1 with `fault` in its job, its checks' names
+    // holding the colour check, and its frames against the reference.
+    let export = |project: &Project, what: &str, fault: ExportFault| -> (f64, f64) {
+        let out = scratch.0.join("clip1.mp4");
+        let job = ExportJob {
+            decoder: Decoder::Auto,
+            decode_checks: Some(checks.clone()),
+            overwrite: true,
+            fault,
+            ..ExportJob::new(project.clone(), &out, gpu.clone())
+        };
+        let began = Instant::now();
+        let r = run(job).unwrap_or_else(|e| panic!("clip 1 {what}: {e}"));
+        let took = began.elapsed().as_secs_f64();
+        let names: Vec<&str> = r.checks.iter().map(|c| c.name).collect();
+        assert!(names.contains(&"color"), "clip 1 {what}: checks {names:?}");
+        let yuv = if r.ten_bit {
+            YuvLayout::I010
+        } else {
+            YuvLayout::I420
+        };
+        let m = judge_pair(&gpu, project, &clip1, &out, &rig, &off, yuv);
+        std::fs::remove_file(&out).ok();
+        assert_eq!(m.len() as u64, r.frames, "clip 1 {what}: frames judged");
+        let (w, psnr, ssim) = (
+            worst(&m),
+            median(&m.iter().map(|x| x.0).collect::<Vec<_>>()),
+            median(&m.iter().map(|x| x.1).collect::<Vec<_>>()),
+        );
+        let line = format!(
+            "clip 1 {what} on {adapter}: {} frames at {}x{} through {} in {took:.1} s, decoded on \
+             {}{}; worst luma PSNR {:.2} dB and SSIM {:.5}, median {psnr:.2} dB and {ssim:.5}",
+            r.frames,
+            r.size.0,
+            r.size.1,
+            r.encoder,
+            r.decode.path,
+            r.decode
+                .fallback
+                .as_ref()
+                .map_or(String::new(), |f| format!(" (fell back: {})", f.reason)),
+            w.0,
+            w.1,
+        );
+        eprintln!("{line}");
+        bench::note(line);
+        w
+    };
+    let mut failed = Vec::new();
+    for (codec, encoder, floor) in [
+        (Codec::H264, "h264_vaapi", H264_VAAPI_FLOOR),
+        (Codec::Hevc, "hevc_vaapi", HEVC_VAAPI_FLOOR),
+    ] {
+        for (output, look) in [
+            (UHD, "flat 3840x2160 on a side seam"),
+            (SPHERE, "360 3840x1920"),
+        ] {
+            let what = format!("{look} {encoder}");
+            let project = camera_project(&clip1, output, codec, EncoderChoice::Vaapi, None);
+            let w = export(&project, &what, ExportFault::default());
+            match within(w, floor) {
+                Ok(()) => eprintln!(
+                    "clip 1 {what}: {:.2} dB and {:.5} above its floor {floor:?}",
+                    w.0 - floor.0,
+                    w.1 - floor.1
+                ),
+                Err(why) => failed.push(format!("clip 1 {what}: {why}, under {floor:?}")),
+            }
+        }
+    }
+    // Controls on the flat H.264 export, each required to miss its floor.
+    let flat = camera_project(&clip1, UHD, Codec::H264, EncoderChoice::Vaapi, None);
+    for (what, fault) in [
+        (
+            "lens 1 a frame late",
+            ExportFault {
+                late: [0, 1],
+                ..ExportFault::default()
+            },
+        ),
+        (
+            "both a frame late",
+            ExportFault {
+                late: [1, 1],
+                ..ExportFault::default()
+            },
+        ),
+        (
+            "gains 1.25 on lens A and 0.8 on lens B",
+            ExportFault {
+                gains: Some([[1.25; 3], [0.8; 3]]),
+                ..ExportFault::default()
+            },
+        ),
+    ] {
+        let what = format!("flat h264_vaapi, {what}");
+        let w = export(&flat, &what, fault);
+        let why = must_fail(
+            &format!("clip 1 {what} keeps its floor"),
+            within(w, H264_VAAPI_FLOOR),
+        );
+        eprintln!(
+            "clip 1 {what}: missed ({why}): {:.2} dB and {:.5} under its floor",
+            H264_VAAPI_FLOOR.0 - w.0,
+            H264_VAAPI_FLOOR.1 - w.1
+        );
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// D32's other-driver rule, as amended (DECISIONS.md, D32), as the app's
+/// rung 5 judges it (crates/app/tests/stitch.rs): PSNR at least 48 dB,
+/// SSIM at least 0.995, at most 4 pixels with a channel more than 4 LSB
+/// off and none more than 8 LSB off.
+#[derive(Debug, Clone, Copy)]
+struct OtherDriver {
+    psnr: f64,
+    ssim: f64,
+    past_4: usize,
+    largest_lsb: f64,
+}
+
+impl std::fmt::Display for OtherDriver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "PSNR {:.2} dB, SSIM {:.5}, {} pixels more than 4 LSB off, the largest {:.0} LSB",
+            self.psnr, self.ssim, self.past_4, self.largest_lsb
+        )
+    }
+}
+
+/// An 8-bit still's pixels, for spherecut_render::compare.
+fn rgb_view(still: &Image) -> compare::View<'_, u8> {
+    let Pixels::Rgb8(rgb) = &still.pixels else {
+        panic!("an 8-bit still")
+    };
+    compare::View::new(still.width as usize, still.height as usize, 3, rgb)
+}
+
+/// `got` against `want` by [`OtherDriver`]'s rule, through
+/// spherecut_render::compare's psnr, ssim and diff_stats: its numbers,
+/// with the rule's verdict.
+fn by_the_other_driver_rule(got: &Image, want: &Image) -> (OtherDriver, Result<(), String>) {
+    let (g, w) = (rgb_view(got), rgb_view(want));
+    let psnr = compare::psnr(g, w).unwrap();
+    let ssim = compare::ssim(g, w).unwrap();
+    let past = compare::diff_stats(g, w, 4.0 / 255.0).unwrap();
+    let d = OtherDriver {
+        psnr,
+        ssim,
+        past_4: past.count_over,
+        largest_lsb: past.max * 255.0,
+    };
+    let fails: Vec<String> = [
+        (psnr < 48.0).then(|| format!("PSNR {psnr:.2} dB under 48")),
+        (ssim < 0.995).then(|| format!("SSIM {ssim:.5} under 0.995")),
+        (d.past_4 > 4).then(|| format!("{} pixels more than 4 LSB off", d.past_4)),
+        (d.largest_lsb > 8.0 + 1e-9)
+            .then(|| format!("{:.0} LSB off at {:?}", d.largest_lsb, past.worst)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let verdict = if fails.is_empty() {
+        Ok(())
+    } else {
+        Err(fails.join("; "))
+    };
+    (d, verdict)
+}
+
+/// The still of `project`'s first frame on `gpu`: `render_blurred` of
+/// the pair of `lenses`' first frames stitched through `rig` with
+/// `gains` read at lens 0's time, through the frame's one view, 8-bit
+/// RGB, filtered as the export filters on that GPU.
+fn first_still(
+    gpu: &Gpu,
+    project: &Project,
+    lenses: &[Vec<Arc<VideoFrame>>; 2],
+    rig: &Rig,
+    gains: &Gains,
+) -> Image {
+    let sequence = project.the_sequence();
+    let clip = project.the_clip();
+    let size = sequence.output.size();
+    let plan = FramePlan::new(clip.source, sequence.rate).unwrap();
+    let views = frame_views_at(
+        &clip.view,
+        project.targets(),
+        &sequence.output,
+        size,
+        plan.source_time(0).unwrap().to_secs_f64(),
+        plan.rate().frame_duration().to_secs_f64(),
+        false,
+    );
+    let opts = StillOptions {
+        filter: if gpu.caps.anisotropy {
+            Filter::Anisotropic
+        } else {
+            Filter::Isotropic
+        },
+        placement: Placement::FULL,
+        ..StillOptions::default()
+    };
+    let first = [&lenses[0][0], &lenses[1][0]];
+    let pair = SourceFrames::Pair {
+        lenses: first.map(|f| LensFrame {
+            frame: f.as_ref(),
+            from: PlaneSource::Bytes,
+        }),
+        rig,
+        gains: gains.at(first[0].time),
+    };
+    StillRenderer::new(gpu)
+        .render_blurred(gpu, pair, &views.views[..1], views.size, &opts)
+        .unwrap()
+}
+
+/// Rung 4's references rendered so far, by the output and whether the
+/// export was in 10 bits, each frame's luma.
+type References = Vec<((Output, bool), Vec<Vec<f64>>)>;
+
+#[test]
+#[ignore = "tier2: needs a GPU (RADV) with VA-API"]
 fn rung4_on_the_hardware_adapter() {
-    todo!()
+    let hw = hardware_gpu();
+    let adapter = hw.caps.info.name.clone();
+    let lavapipe = common::gpu();
+    let scratch = Scratch::new("tier2-rung4");
+    let f = stitch_fixture(&scratch.0.join("fixture")).unwrap();
+    let lenses = lens_frames(&f.files.master);
+    let truth = spherecut_synth::rung::camera();
+    let rig_of = |tune: &Tune| {
+        spherecut_boundary::sphere_rig(&truth.cal, &f.spec.calib, tune, f.front_track, f.sides)
+            .unwrap()
+    };
+    let rig = rig_of(&f.tune);
+    let checks: Arc<[Check]> = doctor::decode_checks(&node_of(&hw)).into();
+    let all: Vec<u64> = (0..8).collect();
+    let mut references: References = Vec::new();
+    let mut failed = Vec::new();
+    // `project` exported on `gpu`, decoded as `decoder` says, with
+    // `fault`: its 8 frames' worst against rung 4's reference, rendered
+    // on lavapipe from the frames decoded in software.
+    let mut export = |gpu: &Gpu, decoder: Decoder, project: &Project, what: &str, fault| {
+        let out = scratch.0.join("rung4.mp4");
+        let job = ExportJob {
+            decoder,
+            decode_checks: Some(checks.clone()),
+            overwrite: true,
+            fault,
+            ..ExportJob::new(project.clone(), &out, gpu.clone())
+        };
+        let began = Instant::now();
+        let r = run(job).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let took = began.elapsed().as_secs_f64();
+        assert_eq!(r.frames, 8, "{what}");
+        let got = frames(&out);
+        std::fs::remove_file(&out).ok();
+        let output = project.the_sequence().output;
+        let key = (output, r.ten_bit);
+        let at = match references.iter().position(|(k, _)| *k == key) {
+            Some(i) => i,
+            None => {
+                let yuv = if r.ten_bit {
+                    YuvLayout::I010
+                } else {
+                    YuvLayout::I420
+                };
+                let want =
+                    pair_references(lavapipe, project, &lenses, &rig, &f.fixed_gains, yuv, &all);
+                references.push((key, want));
+                references.len() - 1
+            }
+        };
+        let m = measure(
+            got.iter()
+                .map(|g| g.as_ref())
+                .zip(references[at].1.iter().map(Vec::as_slice)),
+        );
+        let w = worst(&m);
+        eprintln!(
+            "{what} on {}: {} through {} in {took:.2} s, decoded on {}{}; worst luma PSNR {:.2} \
+             dB, SSIM {:.5}",
+            gpu.caps.info.name,
+            r.frames,
+            r.encoder,
+            r.decode.path,
+            r.decode
+                .fallback
+                .as_ref()
+                .map_or(String::new(), |f| format!(" (fell back: {})", f.reason)),
+            w.0,
+            w.1
+        );
+        w
+    };
+    let mut judged = |what: &str, w: (f64, f64), floor: (f64, f64)| match within(w, floor) {
+        Ok(()) => eprintln!(
+            "{what}: {:.2} dB and {:.5} above its floor {floor:?}",
+            w.0 - floor.0,
+            w.1 - floor.1
+        ),
+        Err(why) => failed.push(format!("{what} on {adapter}: {why}, under {floor:?}")),
+    };
+    // (i) rung 4's four cells of the fixture on the hardware adapter,
+    // decoded where doctor's checks pick, and on lavapipe in software,
+    // each at its blessed floor; the tune dropped on the hardware's must
+    // miss it.
+    let cells = [
+        ("flat libx264", SQUARE, Codec::H264, RUNG4_FLAT_X264),
+        ("flat libx265", SQUARE, Codec::Hevc, RUNG4_FLAT_X265),
+        ("360 libx264", SPHERE, Codec::H264, RUNG4_360_X264),
+        ("360 libx265", SPHERE, Codec::Hevc, RUNG4_360_X265),
+    ];
+    for (cell, output, codec, floor) in cells {
+        let project = on_the_seam(&f.fixed, output, codec, EncoderChoice::Software);
+        let w = export(&hw, Decoder::Auto, &project, cell, ExportFault::default());
+        judged(&format!("{cell} on the hardware adapter"), w, floor);
+        let w = export(
+            lavapipe,
+            Decoder::Software,
+            &project,
+            cell,
+            ExportFault::default(),
+        );
+        judged(&format!("{cell} on lavapipe"), w, floor);
+        let dropped = ExportFault {
+            default_tune: true,
+            ..ExportFault::default()
+        };
+        let w = export(&hw, Decoder::Auto, &project, cell, dropped);
+        let why = must_fail(
+            &format!("{cell} with the tune dropped on {adapter} keeps its floor"),
+            within(w, floor),
+        );
+        eprintln!(
+            "{cell} with the tune dropped on {adapter}: missed ({why}): {:.2} dB and {:.5} under \
+             its floor",
+            floor.0 - w.0,
+            floor.1 - w.1
+        );
+    }
+    // (iii) each output through h264_vaapi and hevc_vaapi, at M2's Tier
+    // 2 floors.
+    for (look, output) in [("flat", SQUARE), ("360", SPHERE)] {
+        for (encoder, codec, floor) in [
+            ("h264_vaapi", Codec::H264, H264_VAAPI_FLOOR),
+            ("hevc_vaapi", Codec::Hevc, HEVC_VAAPI_FLOOR),
+        ] {
+            let what = format!("{look} {encoder}");
+            let project = on_the_seam(&f.fixed, output, codec, EncoderChoice::Vaapi);
+            let w = export(&hw, Decoder::Auto, &project, &what, ExportFault::default());
+            judged(&what, w, floor);
+        }
+    }
+    // (ii) the hardware adapter's still of the first pair against
+    // lavapipe's, by D32's other-driver rule; the still of
+    // Tune::default()'s rig must fail it.
+    let flat = on_the_seam(&f.fixed, SQUARE, Codec::H264, EncoderChoice::Software);
+    let want = first_still(lavapipe, &flat, &lenses, &rig, &f.fixed_gains);
+    let got = first_still(&hw, &flat, &lenses, &rig, &f.fixed_gains);
+    let (d, verdict) = by_the_other_driver_rule(&got, &want);
+    eprintln!("the first pair's still on {adapter} against lavapipe's: {d}");
+    if let Err(why) = verdict {
+        failed.push(format!(
+            "the first pair's still on {adapter} against lavapipe's: {why}"
+        ));
+    }
+    let untuned = first_still(
+        &hw,
+        &flat,
+        &lenses,
+        &rig_of(&Tune::default()),
+        &f.fixed_gains,
+    );
+    let (d, verdict) = by_the_other_driver_rule(&untuned, &want);
+    let why = must_fail(
+        "the still with the tune dropped keeps the other-driver rule",
+        verdict,
+    );
+    eprintln!("the still with the tune dropped on {adapter}: {d}: missed ({why})");
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }

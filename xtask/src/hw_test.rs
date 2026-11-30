@@ -45,6 +45,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 
 use spherecut_synth::media::{self, TrackCoding, X265Version, hevc_nal_name};
+use spherecut_testkit::memory::{self as memory, MemoryRecord};
 
 use crate::machine::{self, Access, MIN_RUST};
 use crate::perf_clips::{self, Clip, Made};
@@ -1639,6 +1640,8 @@ pub fn run(a: Args) -> Result<()> {
 
     let mut build: Option<Captured> = None;
     let mut tier2: Option<Tier2> = None;
+    let mut memory_before: Option<MemoryRecord> = None;
+    let mut memory_after: Option<MemoryRecord> = None;
     let mut tier1: Option<Tier1> = None;
     let mut doctor: Option<Captured> = None;
     let mut clips: Vec<Clip> = Vec::new();
@@ -1665,7 +1668,9 @@ pub fn run(a: Args) -> Result<()> {
                 quick: a.quick,
                 only: a.only.clone(),
             };
+            memory_before = Some(memory::read());
             tier2 = Some(run_tier2(&sel, &samples, &bench_out, &gui_out, perf_media));
+            memory_after = Some(memory::read());
             let exe = target.join(profile).join("spherecut");
             doctor = Some(capture(&exe.to_string_lossy(), &["doctor"]));
             if !a.no_tier1 {
@@ -1984,6 +1989,11 @@ pub fn run(a: Args) -> Result<()> {
         }
     }
 
+    r.push_str(&memory_section(
+        memory_before.as_ref(),
+        memory_after.as_ref(),
+    ));
+
     let _ = writeln!(r, "## Benchmarks\n");
     let bench_text = bench_text_of(&tier2, &bench_out);
     let benches = parse_benches(&bench_text);
@@ -2154,6 +2164,31 @@ pub fn run(a: Args) -> Result<()> {
         bail!("{}; see {}", problems.join("; "), display_rel(&out, &root));
     }
     Ok(())
+}
+
+/// The report's "## Memory" (F094): the machine's memory as
+/// [`memory::read`] found it right before the Tier 2 tests and right after
+/// them, each as [`MemoryRecord`] prints it, and the change over them as
+/// [`memory::MemoryDeltas`] prints it, "not read" where a field is `None`.
+/// With neither record, Tier 2 didn't run.
+fn memory_section(before: Option<&MemoryRecord>, after: Option<&MemoryRecord>) -> String {
+    let mut r = String::from("## Memory\n\n");
+    if before.is_none() && after.is_none() {
+        r.push_str("Not read: there was no build.\n\n");
+        return r;
+    }
+    let unread = MemoryRecord::default();
+    let (b, a) = (before.unwrap_or(&unread), after.unwrap_or(&unread));
+    let _ = writeln!(
+        r,
+        "The machine's memory right before the Tier 2 tests and right after them \
+         (`spherecut_testkit::memory`), and the change over them:\n\n\
+         - Before: {b}\n\
+         - After: {a}\n\
+         - Change: {}\n",
+        a.since(b)
+    );
+    r
 }
 
 /// What the benchmarks wrote, once Tier 2 ran.
@@ -3691,9 +3726,112 @@ error: 1 target failed:
         );
     }
 
+    /// Whether `report` has a "## Memory" section before "## Benchmarks"
+    /// holding the machine's memory before and after the Tier 2 tests,
+    /// each field of each named, and the four changes over them.
+    fn memory_shape(report: &str) -> Result<(), String> {
+        let at = report
+            .find("\n## Memory\n")
+            .ok_or("no \"## Memory\" heading")?;
+        let benchmarks = report
+            .find("\n## Benchmarks\n")
+            .ok_or("no \"## Benchmarks\" heading")?;
+        if at > benchmarks {
+            return Err("\"## Memory\" comes after \"## Benchmarks\"".into());
+        }
+        let section = &report[at..benchmarks];
+        let line = |head: &str| {
+            section
+                .lines()
+                .find_map(|l| l.strip_prefix(head))
+                .ok_or(format!("no line starting {head:?}"))
+        };
+        let fields = [
+            "MemAvailable ",
+            "Cached ",
+            "compact_stall ",
+            "thp_fault_fallback ",
+            "THP enabled ",
+            "defrag ",
+        ];
+        for head in ["- Before: ", "- After: "] {
+            let l = line(head)?;
+            if let Some(f) = fields.iter().find(|f| !l.contains(*f)) {
+                return Err(format!("{head:?} names no {f:?}: {l}"));
+            }
+        }
+        let l = line("- Change: ")?;
+        if let Some(f) = fields[..4].iter().find(|f| !l.contains(*f)) {
+            return Err(format!("the change names no {f:?}: {l}"));
+        }
+        Ok(())
+    }
+
+    /// F094: memory_section of two records, placed as run places it,
+    /// after "## Tier 2 tests" and before "## Benchmarks", passes the
+    /// shape check with each field and change as read; records with no
+    /// field read give "not read" rows; no records say Tier 2 didn't run.
+    /// Control: the same report without the section, given to the shape
+    /// check. (No test holds run's call: hw-test runs nothing here.)
     #[test]
-    #[ignore = "M3.11 unit (c)"]
     fn the_report_records_memory_before_and_after_the_run() {
-        todo!()
+        use spherecut_testkit::control::must_fail;
+        let before = MemoryRecord {
+            mem_available_kib: Some(2_000_000),
+            cached_kib: Some(3_000_000),
+            compact_stall: Some(7),
+            thp_fault_fallback: Some(8),
+            thp_enabled: Some("madvise".into()),
+            thp_defrag: Some("madvise".into()),
+        };
+        let after = MemoryRecord {
+            mem_available_kib: Some(1_000_000),
+            cached_kib: Some(3_500_000),
+            compact_stall: Some(10),
+            ..before.clone()
+        };
+        let report = |memory: &str| {
+            format!(
+                "# Hardware report\n\n## Tier 2 tests\n\n| Test | Result |\n|---|---|\n\
+                 | `a` | pass |\n\n{memory}## Benchmarks\n\nNone recorded.\n"
+            )
+        };
+        let section = memory_section(Some(&before), Some(&after));
+        eprintln!("{section}");
+        let with = report(&section);
+        memory_shape(&with).unwrap();
+        for want in [
+            "- Before: MemAvailable 1953 MiB, Cached 2930 MiB, compact_stall 7, \
+             thp_fault_fallback 8, THP enabled madvise, defrag madvise\n",
+            "- After: MemAvailable 977 MiB, Cached 3418 MiB, compact_stall 10, \
+             thp_fault_fallback 8, THP enabled madvise, defrag madvise\n",
+            "- Change: MemAvailable -976.6 MiB, Cached +488.3 MiB, compact_stall +3, \
+             thp_fault_fallback +0\n",
+        ] {
+            assert!(section.contains(want), "{want:?} in\n{section}");
+        }
+
+        let unread = memory_section(Some(&MemoryRecord::default()), Some(&after));
+        memory_shape(&report(&unread)).unwrap();
+        assert!(
+            unread.contains(
+                "- Before: MemAvailable not read, Cached not read, compact_stall not read, \
+                 thp_fault_fallback not read, THP enabled not read, defrag not read\n"
+            ),
+            "{unread}"
+        );
+        assert!(
+            unread.contains(
+                "- Change: MemAvailable not read, Cached not read, compact_stall not read, \
+                 thp_fault_fallback not read\n"
+            ),
+            "{unread}"
+        );
+        assert_eq!(
+            memory_section(None, None),
+            "## Memory\n\nNot read: there was no build.\n\n"
+        );
+
+        must_fail("a report without the section", memory_shape(&report("")));
     }
 }
