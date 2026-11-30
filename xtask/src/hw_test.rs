@@ -3690,4 +3690,10 @@ error: 1 target failed:
             ]
         );
     }
+
+    #[test]
+    #[ignore = "M3.11 unit (c)"]
+    fn the_report_records_memory_before_and_after_the_run() {
+        todo!()
+    }
 }

@@ -733,3 +733,9 @@ fn a_refused_camera_isnt_called_stitchable() {
         made["warnings"],
     );
 }
+
+#[test]
+#[ignore = "M3.11 unit (b)"]
+fn check_of_a_provisional_pair_project_advises_provisional_geometry() {
+    todo!()
+}

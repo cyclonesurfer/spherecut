@@ -677,6 +677,18 @@ pub fn run_with(render_node: &Path, options: Options) -> DoctorReport {
     report
 }
 
+/// The decode half of [`run_with`]: each of doctor's samples decoded in
+/// software and on each device, VA-API on `render_node` and Vulkan, as
+/// `run_with` builds its [`DoctorReport::decode_checks`], without the
+/// package query, the encode checks or the issues. An export reads them
+/// to choose a camera's pair's decode path, Vulkan Video download where
+/// they say Vulkan Video decodes the stream's format, else VA-API
+/// download (M3 plan amendment 4). It blocks, as `run_with` does.
+#[expect(unused_variables, reason = "M3.11 unit (a) writes the body")]
+pub fn decode_checks(render_node: &Path) -> Vec<Check> {
+    todo!("M3.11 unit (a)")
+}
+
 fn open_device(
     kind: &str,
     device: Option<&str>,

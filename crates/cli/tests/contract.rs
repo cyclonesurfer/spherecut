@@ -74,6 +74,8 @@ const CODES: &[&str] = &[
     "invalid_input",
     "invalid_project",
     "io_error",
+    "lens_short",
+    "lenses_apart",
     "malformed_project",
     "media_changed",
     "media_offline",

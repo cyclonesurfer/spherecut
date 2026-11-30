@@ -1064,3 +1064,10 @@ fn the_pacing_rule_names_the_part_a_run_fails() {
     let e = must_fail("a run that never ends", pacing::pacing(&endless, RATE));
     assert_eq!(e, Unpaced::NoEnd);
 }
+
+#[test]
+#[ignore = "M3.11 unit (a)"]
+fn pairs_ahead_counts_the_clip_times_both_members_hold_ahead() {
+    let _time = timed("pairs_ahead_counts_the_clip_times_both_members_hold_ahead");
+    todo!()
+}

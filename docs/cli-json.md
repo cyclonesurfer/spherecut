@@ -317,6 +317,7 @@ and `decode_failed` as above:
 | `hw_unavailable`, `hw_unsupported`, `hw_failed` | 3 | `--encoder vaapi`: the device can't be opened, its encoder refused the job (or AV1 at a size VA-API would pad: not a multiple of 64 wide and 16 high), or it failed on a frame in its first second. With `auto` they are `fallback`'s code instead, and the export goes on in software, unless VA-API is the only encoder for the codec (as for H.264 with stock Fedora's ffmpeg-free, which has no libx264): then they fail the run with exit 3 as with `vaapi` |
 | `no_space` | 1 | The output's folder has less free space than two copies of the export at its preset's highest bitrate need (both are on the disk while the file is finished); the message gives both numbers, and `path` is the folder |
 | `decode_failed` | 1 | Opening the clip, or a frame of it, failed (or the decoder concealed damage in it); the message gives the frame's time |
+| `lenses_apart` | 1 | A camera's pair whose two lenses' frames weren't at one time where the export joins them; the message gives the pair's number and both times |
 | `render_failed` | 1 | The GPU's projection, YUV pass or readback failed for a frame |
 | `encode_failed` | 1 | The encoder failed, after its first second (before it, `auto` goes on in software) |
 | `mux_failed` | 1 | FFmpeg's MP4 muxer failed |
@@ -341,6 +342,7 @@ render's `warnings[].code`, which don't fail the run: `stereo_left_eye`,
 | `ambix_not_turned` | A 360 export turned from the source by its orientation: the ambiX sound field isn't turned with it |
 | `audio_ends_early` | The clip's audio ends before the export does: silence after, or a shorter copy |
 | `free_space_unknown` | The output's folder can't say how much room it has, so it wasn't checked |
+| `lens_short` | The clip's media is a camera's pair one of whose lenses has fewer frames than the other: the export ends at the shorter lens's last frame, and the message is the viewer's words for it |
 
 A hardware encoder or decode the export didn't take is not a warning:
 it is `fallback` and `decode.fallback` in the result, and the progress

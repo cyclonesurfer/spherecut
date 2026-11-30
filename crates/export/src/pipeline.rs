@@ -415,6 +415,7 @@ fn decode_mode(decoder: Decoder, node: &RenderNode) -> (DecodeMode, Option<Fallb
             },
             None,
         ),
+        Decoder::Vulkan => todo!("M3.11 unit (a)"),
     }
 }
 
@@ -676,6 +677,7 @@ pub(crate) fn expected(
             channels: a.channels(),
             ambix: a.ambix,
         }),
+        color: None,
     }
 }
 
@@ -1915,5 +1917,59 @@ mod tests {
                 ..VideoRequest::default()
             }),
         );
+    }
+
+    #[test]
+    #[ignore = "M3.11 unit (a)"]
+    fn a_pairs_lenses_are_zipped_at_one_time_or_the_export_fails_lenses_apart() {
+        todo!()
+    }
+
+    #[test]
+    #[ignore = "M3.11 unit (a)"]
+    fn a_pair_export_ends_where_its_shorter_lens_ends() {
+        todo!()
+    }
+
+    #[test]
+    #[ignore = "M3.11 unit (a)"]
+    fn the_pairs_end_is_its_lenses_ends_not_their_frame_counts() {
+        todo!()
+    }
+
+    #[test]
+    #[ignore = "M3.11 unit (a)"]
+    fn a_lens_that_cant_decode_on_fails_the_export_naming_it() {
+        todo!()
+    }
+
+    #[test]
+    #[ignore = "M3.11 unit (a)"]
+    fn a_damaged_or_concealed_frame_names_its_lens() {
+        todo!()
+    }
+
+    #[test]
+    #[ignore = "M3.11 unit (a)"]
+    fn a_pair_decodes_on_vulkan_video_where_doctor_says_it_decodes_the_format() {
+        todo!()
+    }
+
+    #[test]
+    #[ignore = "M3.11 unit (a)"]
+    fn a_pair_whose_timing_the_lock_refuses_is_refused_by_name() {
+        todo!()
+    }
+
+    #[test]
+    #[ignore = "M3.11 unit (a)"]
+    fn a_pair_exports_its_lenses_in_the_sources_track_order() {
+        todo!()
+    }
+
+    #[test]
+    #[ignore = "M3.11 unit (a)"]
+    fn auto_for_one_stream_keeps_d39_until_k1s_rule_is_switched_on() {
+        todo!()
     }
 }

@@ -2109,3 +2109,31 @@ fn a_dual_fisheye_project_is_refused_not_yet() {
         );
     }
 }
+
+#[test]
+#[ignore = "M3.11 unit (b)"]
+fn a_dual_fisheye_project_renders_stitched_in_every_agent_renderer() {
+    let _t = timed("a_dual_fisheye_project_renders_stitched_in_every_agent_renderer");
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.11 unit (b)"]
+fn an_eac_project_is_still_refused_not_yet_naming_m3_18() {
+    let _t = timed("an_eac_project_is_still_refused_not_yet_naming_m3_18");
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.11 unit (b)"]
+fn an_equirect_project_of_a_cameras_pair_is_refused_by_name() {
+    let _t = timed("an_equirect_project_of_a_cameras_pair_is_refused_by_name");
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.11 unit (b)"]
+fn a_refused_cameras_project_is_refused_in_the_tables_words() {
+    let _t = timed("a_refused_cameras_project_is_refused_in_the_tables_words");
+    todo!()
+}

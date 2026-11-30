@@ -4065,3 +4065,38 @@ fn rung5_on_the_hardware_adapter() {
     );
     finish(h);
 }
+
+#[test]
+#[ignore = "M3.11 unit (b)"]
+fn a_stitched_pairs_export_starts_and_is_checked() {
+    let _t = timed("a_stitched_pairs_export_starts_and_is_checked");
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.11 unit (b)"]
+fn a_refused_cameras_projects_export_is_refused_in_the_tables_words() {
+    let _t = timed("a_refused_cameras_projects_export_is_refused_in_the_tables_words");
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.11 unit (d)"]
+fn the_export_yields_while_a_locked_pairs_lens_lags() {
+    let _t = timed("the_export_yields_while_a_locked_pairs_lens_lags");
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.11 unit (d)"]
+fn a_lens_short_pairs_export_ends_on_the_players_last_pair_in_its_words() {
+    let _t = timed("a_lens_short_pairs_export_ends_on_the_players_last_pair_in_its_words");
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.11 unit (d)"]
+fn rung4_from_the_window_matches_the_library_export() {
+    let _t = timed("rung4_from_the_window_matches_the_library_export");
+    todo!()
+}

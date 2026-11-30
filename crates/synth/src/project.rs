@@ -223,3 +223,21 @@ pub fn stitch_fixture(dir: &Path) -> Result<StitchFixture, SynthError> {
         sides: [X5_LIKE_SIDE; 2],
     })
 }
+
+/// 11.5's fixture made of `spec`, another rung-3-sized spec, as
+/// [`stitch_fixture`] makes it of [`InsvSpec::rung3`]: written into
+/// `dir`, made a project and stitched by the same edits, with the same
+/// numbers beside it. An error as `stitch_fixture`'s.
+#[expect(unused_variables, reason = "M3.11 unit (c) writes the body")]
+pub fn stitch_fixture_of(spec: InsvSpec, dir: &Path) -> Result<StitchFixture, SynthError> {
+    todo!("M3.11 unit (c)")
+}
+
+/// Rung 3's spec ([`InsvSpec::rung3`]) whose lens pictures move from
+/// frame to frame in each lens, so that an export that shows a lens a
+/// frame late differs from the reference (the frame-late controls of
+/// rung 4, M3 plan section 12), where the still fixture's frames are all
+/// alike.
+pub fn moving_spec() -> InsvSpec {
+    todo!("M3.11 unit (c)")
+}

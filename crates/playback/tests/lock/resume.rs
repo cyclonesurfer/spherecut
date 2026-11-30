@@ -358,3 +358,10 @@ fn an_exact_seek_landing_both_lenses_late_lands_on_the_later() {
     let (clock, shown) = must_fail("landings kept", is(run(kept), &later));
     assert_eq!(clock, 52, "{shown:?}");
 }
+
+#[test]
+#[ignore = "M3.11 unit (a)"]
+fn a_member_failing_a_seek_short_of_its_end_lands_the_pair() {
+    let _time = timed("a_member_failing_a_seek_short_of_its_end_lands_the_pair");
+    todo!()
+}

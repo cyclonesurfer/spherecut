@@ -703,3 +703,10 @@ fn a_pair_that_cant_be_written_says_why() {
     assert!(e.to_string().contains("isn't square"), "{e}");
     assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0);
 }
+
+#[test]
+#[ignore = "M3.11 unit (c)"]
+fn a_held_stream_hands_out_no_frame_past_its_hold() {
+    let _time = timed("a_held_stream_hands_out_no_frame_past_its_hold");
+    todo!()
+}

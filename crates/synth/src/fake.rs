@@ -1,11 +1,14 @@
 //! Backends that stand in for `FfmpegBackend` in tests (M1 plan section
 //! 3.2): [`SyntheticBackend`] makes frames in memory, as slowly as a test
-//! asks, and [`GatedBackend`] holds another backend's opens and decodes
-//! until its [`Gate`] is released.
+//! asks, [`GatedBackend`] holds another backend's opens and decodes
+//! until its [`Gate`] is released, and [`StreamHold`] holds one stream's
+//! frames of another backend past a count, until its [`Hold`] is
+//! released, while every other stream goes straight through (M3 plan
+//! amendment 6's lens held back).
 //!
-//! Neither reads a file: the path a test opens is only a name. They let
-//! the playback engine's tests (a decoder that takes 50 ms a frame, one
-//! that never answers) run without FFmpeg or a clock that matters.
+//! None of them reads a file: the path a test opens is only a name. They
+//! let the playback engine's tests (a decoder that takes 50 ms a frame,
+//! one that never answers) run without FFmpeg or a clock that matters.
 //!
 //! The plan's third, `FaultBackend`, which has a device fail a chosen
 //! frame, needs media's `fault-injection` feature, which only this
@@ -735,6 +738,80 @@ impl VideoDecode for GatedVideo {
 
     fn stats(&self) -> DecodeStats {
         self.inner.stats()
+    }
+}
+
+/// Lets a stream's frames through up to a count, then holds the next
+/// `next_frame` until released or stopped. Clones share it, and frames
+/// handed out by every decoder a [`StreamHold`] opens on its stream count
+/// together.
+#[derive(Debug, Clone)]
+pub struct Hold(
+    /// The frames still let through before the hold, and whether it is
+    /// released, beside the condition its waits wake on.
+    #[expect(dead_code, reason = "M3.11 unit (c) uses it")]
+    Arc<(Mutex<(u64, bool)>, Condvar)>,
+);
+
+impl Hold {
+    /// A hold that lets `frames` frames through, then holds.
+    #[expect(unused_variables, reason = "M3.11 unit (c) writes the body")]
+    pub fn after(frames: u64) -> Hold {
+        todo!("M3.11 unit (c)")
+    }
+
+    /// Let everything held through, and everything after.
+    pub fn release(&self) {
+        todo!("M3.11 unit (c)")
+    }
+}
+
+/// `inner`, with the decoder of `stream` behind `hold` and every other
+/// stream straight through: a decoder of `stream` hands out frames until
+/// the hold's count, then waits in `next_frame` for the hold's release or
+/// its stop token. Probing, audio and the timing tables pass straight
+/// through, as [`GatedBackend`]'s do, since a backend that wraps another
+/// passes `track_timing` on (it has no default body).
+#[derive(Debug, Clone)]
+pub struct StreamHold<B> {
+    /// The backend behind it. Nothing reads it before M3.11 unit (c).
+    pub inner: B,
+    /// The video stream whose decoders the hold holds, numbered as
+    /// `VideoRequest::stream` numbers it. Nothing reads it before
+    /// M3.11 unit (c).
+    pub stream: usize,
+    /// The hold. Nothing reads it before M3.11 unit (c).
+    pub hold: Hold,
+}
+
+#[expect(unused_variables, reason = "M3.11 unit (c) writes the bodies")]
+impl<B: MediaBackend> MediaBackend for StreamHold<B> {
+    fn name(&self) -> &'static str {
+        todo!("M3.11 unit (c)")
+    }
+
+    fn probe(&self, path: &Path) -> Result<ProbeReport, ProbeError> {
+        todo!("M3.11 unit (c)")
+    }
+
+    fn open_video(
+        &self,
+        path: &Path,
+        req: &VideoRequest,
+    ) -> Result<Box<dyn VideoDecode>, MediaError> {
+        todo!("M3.11 unit (c)")
+    }
+
+    fn open_audio(
+        &self,
+        path: &Path,
+        req: &AudioRequest,
+    ) -> Result<Box<dyn AudioDecode>, MediaError> {
+        todo!("M3.11 unit (c)")
+    }
+
+    fn track_timing(&self, path: &Path, stream: usize) -> Result<Option<TrackTiming>, MediaError> {
+        todo!("M3.11 unit (c)")
     }
 }
 

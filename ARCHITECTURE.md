@@ -11,7 +11,7 @@ level  crate     what it holds                                 depends on
   5    app       the GUI: viewer and reframer (eframe)         audio core export media playback render sphere
   5    agent     the MCP server, its tools, the JSON contract  camera core export media render sphere
   4    playback  Player: decode workers, cache, slots, lock    audio core media render
-  4    export    an export: decode, render, encode, checks     core media render
+  4    export    an export: decode, render, encode, checks     core media render sphere
   3    media     FFmpeg, MediaBackend, probe, MP4, doctor      camera core sphere
   2    render    wgpu on Vulkan, WGSL, the CPU reference       core sphere
   2    camera    cameras' raw files, read from their bytes     core sphere

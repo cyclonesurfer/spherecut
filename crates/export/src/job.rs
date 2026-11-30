@@ -71,6 +71,17 @@ pub struct ExportJob {
     /// The app's pace (amendment 2 item 22): a frame a UI pass while the
     /// viewer plays or a drag runs. None runs free.
     pub pace: Option<Arc<Pace>>,
+    /// Doctor's decode checks of this machine, from which the export
+    /// chooses a camera's pair's decode path: Vulkan Video download where
+    /// they say Vulkan Video decodes the stream's format, else VA-API
+    /// download (M3 plan amendment 4). With `None` the export runs
+    /// `spherecut_media::doctor::decode_checks` itself. Nothing reads it
+    /// before M3.11 unit (a).
+    pub decode_checks: Option<Arc<[spherecut_media::doctor::Check]>>,
+    /// The faults a test plants, all off by default, in the manner of
+    /// playback's `LockSpec::test`. Nothing reads it before M3.11 unit (a).
+    #[doc(hidden)]
+    pub fault: ExportFault,
 }
 
 /// Where an export decodes its source.
@@ -82,6 +93,12 @@ pub enum Decoder {
     #[default]
     Auto,
     Software,
+    /// Vulkan Video download, for a single stream or a camera's pair,
+    /// going on in software if it can't, which the report says (D3): what
+    /// `Auto` chooses for a pair where doctor's checks say Vulkan Video
+    /// decodes the stream's format (M3 plan amendment 4), asked for
+    /// outright, as F095's single-stream row asks (amendment 7).
+    Vulkan,
 }
 
 /// A hardware path an export didn't take, or left: what it was, and why
@@ -107,6 +124,39 @@ pub struct DecodeReport {
     pub fallback: Option<Fallback>,
 }
 
+/// Faults a test plants in an export (M3 plan section 12's controls), all
+/// off by default.
+#[doc(hidden)]
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ExportFault {
+    /// Lens k, by its place in `DualFisheye.tracks`, shows the frame held
+    /// for pair n − `late[k]`, pair 0's before that, after the zip: lens 1
+    /// a frame late is `[0, 1]`, both `[1, 1]`. Nothing reads it before
+    /// M3.11 unit (a).
+    pub late: [u64; 2],
+    /// The rig is built with `Tune::default()` in place of the source's:
+    /// the tune dropped. Nothing reads it before M3.11 unit (a).
+    pub default_tune: bool,
+    /// These gains, by calibration block, in place of `Gains::at`'s: gains
+    /// off is `[[1.0; 3]; 2]`, section 12's planted fault `[[1.25; 3],
+    /// [0.8; 3]]`. Nothing reads it before M3.11 unit (a).
+    pub gains: Option<[[f64; 3]; 2]>,
+    /// Lens k fails at pair n, given as `(k, n)`, as a decoder that can't
+    /// go on (M3 plan amendment 6's lens). Nothing reads it before
+    /// M3.11 unit (a).
+    pub lens_fails: Option<(usize, u64)>,
+    /// F046's control, today's behaviour whole: the job's thread sends its
+    /// result before the job and its `Gpu` drop, and [`Export::wait`]
+    /// joins the thread as soon as it has the result, calling `may_block`
+    /// first. `Export` keeps the flag from [`Export::start`]. Nothing reads
+    /// it before M3.11 unit (c).
+    pub old_order: bool,
+    /// The job's drop is held this long, in either order, so that F046's
+    /// tests can see when the job and its device dropped against when the
+    /// result arrived. Nothing reads it before M3.11 unit (c).
+    pub hold_drop: Option<Duration>,
+}
+
 impl ExportJob {
     /// `project`'s sequence with its own export settings, to `output`,
     /// refusing a file there.
@@ -125,6 +175,8 @@ impl ExportJob {
             vaapi_level: None,
             gpu,
             pace: None,
+            decode_checks: None,
+            fault: ExportFault::default(),
         }
     }
 }
@@ -891,5 +943,17 @@ mod tests {
             ..first.clone()
         });
         assert_eq!(s.progress().decode_fallback, Some(first));
+    }
+
+    #[test]
+    #[ignore = "M3.11 unit (c)"]
+    fn the_job_drops_its_device_before_it_sends_its_result() {
+        todo!()
+    }
+
+    #[test]
+    #[ignore = "M3.11 unit (c)"]
+    fn wait_joins_only_a_finished_thread() {
+        todo!()
     }
 }

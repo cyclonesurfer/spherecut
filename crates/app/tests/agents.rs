@@ -698,3 +698,9 @@ fn an_equirect_project_s_export_gets_past_the_lens_check() {
     );
     finish(h);
 }
+
+#[test]
+#[ignore = "M3.11 unit (b)"]
+fn an_agent_made_insv_projects_export_is_stitched() {
+    todo!()
+}

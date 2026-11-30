@@ -117,6 +117,10 @@ pub mod codes {
     pub const MUX_FAILED: &str = "mux_failed";
     pub const METADATA_FAILED: &str = "metadata_failed";
     pub const CHECK_FAILED: &str = "check_failed";
+    /// A render of a camera's pair whose lenses' frames came apart in
+    /// time: the message gives the pair and both times (M3 plan section
+    /// 12).
+    pub const LENSES_APART: &str = "lenses_apart";
 
     /// Every code, for the docs and their test.
     pub const ALL: &[&str] = &[
@@ -168,6 +172,7 @@ pub mod codes {
         MUX_FAILED,
         METADATA_FAILED,
         CHECK_FAILED,
+        LENSES_APART,
     ];
 }
 

@@ -3202,6 +3202,7 @@ dependencies = [
  "proptest",
  "serde_json",
  "spherecut-agent",
+ "spherecut-boundary",
  "spherecut-core",
  "spherecut-media",
  "spherecut-render",

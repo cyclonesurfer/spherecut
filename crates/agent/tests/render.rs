@@ -474,3 +474,15 @@ fn spherecut_call_refuses_render_and_job() {
         assert!(e.next.unwrap().contains("spherecut render"));
     }
 }
+
+#[test]
+#[ignore = "M3.11 unit (b)"]
+fn a_render_reports_the_path_the_kernel_opened() {
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.11 unit (d)"]
+fn rung4_from_an_agents_render_matches_the_library_export() {
+    todo!()
+}

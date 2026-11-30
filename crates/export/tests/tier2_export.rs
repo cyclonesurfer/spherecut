@@ -691,3 +691,27 @@ fn bench_export_vaapi_levels() {
     }
     std::fs::remove_file(&out).ok();
 }
+
+#[test]
+#[ignore = "M3.11 unit (c)"]
+fn the_insv_bench_measures_a_small_pair() {
+    todo!()
+}
+
+#[test]
+#[ignore = "tier2: M3.11 unit (c): needs a GPU with VA-API encode, Vulkan Video, the X5 samples and hw-test's perf clips"]
+fn stitched_export_matches_preview() {
+    todo!()
+}
+
+#[test]
+#[ignore = "tier2: M3.11 unit (c): needs a GPU with VA-API encode, Vulkan Video, the X5 samples and hw-test's perf clips"]
+fn bench_export_4k30_from_insv() {
+    todo!()
+}
+
+#[test]
+#[ignore = "tier2: M3.11 unit (c): needs a GPU (RADV) with VA-API"]
+fn rung4_on_the_hardware_adapter() {
+    todo!()
+}

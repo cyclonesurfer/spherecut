@@ -320,6 +320,11 @@ Current benchmarks:
   after the path decoded here, or a device turning down a clip it
   decoded. It skips only when no K was decided, naming them. On odin it
   should take about 25 minutes, most of it software's gated rows.
+- **`bench_export_4k30_from_insv`** (M3.11, M3 plan 19.5's export row,
+  `crates/export/tests/tier2_export.rs`): the stitched export from a
+  camera's pair over the whole export, from 5.7K30 (600 frames) and
+  8K30 (all of clip 8). Not yet built: its paragraph is
+  M3.11 unit (c)'s.
 - **`bench_render_lens_x5_like_pair`** (M3.3, `crates/synth/src/lens.rs`,
   the CPU only): what synth's lens renderer takes for one frame of the
   X5-like rig, both lenses at 768² with 2 × 2 samples a pixel (`ss` 2),

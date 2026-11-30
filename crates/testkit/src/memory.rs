@@ -68,4 +68,10 @@ mod tests {
         let idle = peak_rss_growth_kib(Path::new(CLEAR_REFS), || {}).unwrap();
         must_fail("a closure that touches nothing", at_least(idle, 60 << 10));
     }
+
+    #[test]
+    #[ignore = "M3.11 unit (c)"]
+    fn meminfo_vmstat_and_thp_read_the_fields_hw_test_records() {
+        todo!()
+    }
 }

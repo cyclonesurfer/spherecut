@@ -1500,3 +1500,33 @@ fn a_project_in_a_linked_folder_renders_its_media() {
     assert!(!out.exists());
     eprintln!("in {:.3} s", began.elapsed().as_secs_f64());
 }
+
+#[test]
+#[ignore = "M3.11 unit (b)"]
+fn a_dual_fisheye_project_renders_stitched_in_render_and_frame() {
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.11 unit (b)"]
+fn frame_of_a_pair_project_stitches_with_the_projects_numbers() {
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.11 unit (b)"]
+fn an_equirect_project_of_a_cameras_pair_is_refused_by_name_in_render_and_frame() {
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.11 unit (b)"]
+fn a_refused_cameras_project_is_refused_in_the_tables_words_in_render_and_frame() {
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.11 unit (d)"]
+fn rung4_from_spherecut_render_matches_the_library_export() {
+    todo!()
+}

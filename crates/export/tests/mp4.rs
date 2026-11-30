@@ -124,6 +124,7 @@ fn a_360_export_has_the_moov_first_v1_and_v2_and_no_video_edit_list() {
             channels: 4,
             ambix: true,
         }),
+        color: None,
     };
     let flag = || Arc::new(AtomicBool::new(false));
     let read = |path: &Path| probe::demuxer_view(Source::path(path), None).unwrap();
@@ -342,6 +343,7 @@ fn a_flat_export_has_the_moov_first_and_no_spherical_metadata() {
             channels: 2,
             ambix: false,
         }),
+        color: None,
     };
     let flag = || Arc::new(AtomicBool::new(false));
     assert_eq!(check(&out, &want, flag()).unwrap(), report.checks);
@@ -402,4 +404,10 @@ fn a_flat_export_has_the_moov_first_and_no_spherical_metadata() {
         check_demuxer_view(&view, &sphere),
     );
     assert!(e.to_string().starts_with("check: ffmpeg_sphere: "), "{e}");
+}
+
+#[test]
+#[ignore = "M3.11 unit (a)"]
+fn a_software_hevc_exports_checks_hold_its_colour() {
+    todo!()
 }

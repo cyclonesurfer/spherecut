@@ -362,3 +362,9 @@ fn the_app_never_waits_with_the_stitch_pane_open_and_a_pair_locked() {
     drop(h);
     unmark_ui_thread();
 }
+
+#[test]
+#[ignore = "M3.11 unit (c)"]
+fn the_app_never_waits_across_an_exports_end() {
+    todo!()
+}

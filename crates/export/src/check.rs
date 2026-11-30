@@ -18,6 +18,7 @@ use std::sync::atomic::AtomicBool;
 use spherecut_core::project::Codec;
 use spherecut_core::time::{FrameRate, Time};
 use spherecut_media::Source;
+use spherecut_media::encode::ColorTags;
 use spherecut_media::probe::{self, DemuxerView, StreamInfo, StreamKind};
 use spherecut_media::spherical::{Projection, SpatialAudio, SphericalV2, StereoMode};
 
@@ -45,6 +46,11 @@ pub struct Expected {
     /// Equirect, with spherical metadata.
     pub sphere: bool,
     pub audio: Option<ExpectedAudio>,
+    /// What the encoder asked for, primaries, transfer, matrix, range and
+    /// chroma location, which the finished file's video stream must carry
+    /// (F052's fail-closed check, M3 plan amendment 7); `None` checks no
+    /// colour. Nothing reads it before M3.11 unit (a).
+    pub color: Option<ColorTags>,
 }
 
 #[derive(Debug, Clone)]
@@ -496,6 +502,7 @@ mod tests {
                 channels: if ambix { 4 } else { 2 },
                 ambix,
             }),
+            color: None,
         }
     }
 
@@ -647,5 +654,11 @@ mod tests {
                 "{what}: {message}"
             );
         }
+    }
+
+    #[test]
+    #[ignore = "M3.11 unit (a)"]
+    fn the_colour_check_fails_closed_on_a_colour_the_encoder_didnt_ask_for() {
+        todo!()
     }
 }

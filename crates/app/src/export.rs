@@ -407,6 +407,7 @@ impl AppState {
         job.overwrite = overwrite;
         job.pace = Some(self.export.pace.clone());
         job.vaapi_drain = self.export_drain();
+        job.fault = self.controls.export_fault.clone();
         job
     }
 
@@ -1133,5 +1134,23 @@ mod tests {
     fn durations_read_as_minutes_past_one() {
         assert_eq!(format_duration(Duration::from_millis(4200)), "4.2 s");
         assert_eq!(format_duration(Duration::from_secs(65)), "1:05");
+    }
+
+    #[test]
+    #[ignore = "M3.11 unit (a)"]
+    fn a_locked_pairs_lead_counts_pairs_not_slots() {
+        todo!()
+    }
+
+    #[test]
+    #[ignore = "M3.11 unit (a)"]
+    fn the_exports_pair_rule_agrees_with_the_windows_lens_rule() {
+        todo!()
+    }
+
+    #[test]
+    #[ignore = "M3.11 unit (b)"]
+    fn the_window_passes_the_doctors_decode_checks_to_its_exports() {
+        todo!()
     }
 }

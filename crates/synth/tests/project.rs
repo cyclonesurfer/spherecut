@@ -810,3 +810,10 @@ fn the_stitch_fixture_is_a_set_source_and_a_set_stitch() {
         same_rigs(&fisheye(&p).rig(f.sides).unwrap(), &rig),
     );
 }
+
+#[test]
+#[ignore = "M3.11 unit (c)"]
+fn the_moving_stitch_fixture_moves_in_each_lens() {
+    let _time = timed("the_moving_stitch_fixture_moves_in_each_lens");
+    todo!()
+}

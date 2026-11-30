@@ -1300,3 +1300,10 @@ fn the_coverage_rule_finds_the_holes() {
         !passes || holes(&rig) == 0,
     );
 }
+
+#[test]
+#[ignore = "M3.11 unit (a)"]
+fn an_auto_ratio_whose_gains_arent_finite_is_refused() {
+    let _time = timed("an_auto_ratio_whose_gains_arent_finite_is_refused");
+    todo!()
+}

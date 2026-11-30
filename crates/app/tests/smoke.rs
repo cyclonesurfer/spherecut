@@ -1056,3 +1056,9 @@ fn the_watchdog_leaves_a_finished_runs_document() {
     assert_eq!(exited.recv_timeout(stall * 3), Ok(1));
     assert_eq!(read_json(&args.out)["ok"], true);
 }
+
+#[test]
+#[ignore = "M3.11 unit (d)"]
+fn the_smoke_run_exports_a_camera_file_stitched() {
+    todo!()
+}

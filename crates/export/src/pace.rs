@@ -341,4 +341,10 @@ mod tests {
         let waited = t.join().unwrap();
         assert!(waited < AT_MOST, "{waited:?}");
     }
+
+    #[test]
+    #[ignore = "M3.11 unit (c)"]
+    fn a_pass_while_the_state_is_held_keeps_the_last_values() {
+        todo!()
+    }
 }
