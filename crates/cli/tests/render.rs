@@ -1886,8 +1886,322 @@ fn a_refused_cameras_project_is_refused_in_the_tables_words_in_render_and_frame(
     );
 }
 
+// ---------------------------------------------------------------------
+// Rung 4 end to end (M3 plan 4.2's rung 4; 22.1's M3.11 row)
+
+/// export's `RUNG4_FLAT_X264` (crates/export/tests/common/mod.rs): rung
+/// 4's floor for 11.5's fixture's Fixed project flat, 1080 × 1080 on a
+/// side seam, in libx264, luma PSNR then SSIM of the worst frame.
+const RUNG4_FLAT_X264: (f64, f64) = (45.0, 0.9937);
+
+/// export's `RUNG4_360_X265`: the Fixed project 360, 3840 × 1920, in
+/// libx265.
+const RUNG4_360_X265: (f64, f64) = (46.5, 0.994);
+
+/// The seconds of M3 plan 19.6's "export parity and controls ≤ 15 s
+/// (M3.11)" row this file's rung 4 test is given, of unit (d)'s: printed
+/// against, never enforced.
+const RUNG4_SHARE_S: f64 = 1.0;
+
+/// 11.5's fixture's Fixed project (`f.fixed`, the fixture written to
+/// `fixture`) exporting `output` in `codec` at High quality through the
+/// software encoder without audio, as export's rung 4 cells export it: a
+/// flat one with its first key turned 90° in yaw onto the side seam (the
+/// fixture's view sees one lens), and with the media's tune set to `tune`
+/// (`Edit::SetStitch`) when one is given. Saved at `dir/name`; the
+/// project as saved and loaded again.
+fn rung4_project(
+    fixture: &spherecut_synth::project::StitchFixture,
+    dir: &Path,
+    name: &str,
+    output: Output,
+    codec: Codec,
+    tune: Option<Tune>,
+) -> (PathBuf, Project) {
+    let mut p = fixture.fixed.clone();
+    let (sequence, media) = (p.the_sequence().id, p.the_clip().media);
+    let mut edits = vec![
+        Edit::SetOutput { sequence, output },
+        Edit::SetExport {
+            sequence,
+            export: ExportSettings {
+                codec,
+                quality: Quality::High,
+                encoder: EncoderChoice::Software,
+                audio: AudioChoice::None,
+                motion_blur: false,
+            },
+        },
+    ];
+    if matches!(output, Output::Flat { .. }) {
+        let first = p.the_clip().view.orientation.keys.first().unwrap().clone();
+        let Orient::View(o) = first.value else {
+            panic!("the first key is an aim");
+        };
+        let y = o.ypr();
+        let turned = Orientation::from_ypr(Ypr::new(
+            y.yaw + std::f64::consts::FRAC_PI_2,
+            y.pitch,
+            y.roll,
+        ))
+        .unwrap();
+        edits.push(Edit::SetKey {
+            key: first.id,
+            at: None,
+            value: Some(AnyValue::Orientation(Orient::View(turned))),
+            ease: None,
+            spin: None,
+        });
+    }
+    if let Some(tune) = tune {
+        edits.push(Edit::SetStitch {
+            media,
+            tune: Some(tune),
+            gains: None,
+            profile: None,
+        });
+    }
+    p.apply(&edits).unwrap();
+    let path = dir.join(name);
+    file::save(&p, &path).unwrap();
+    let loaded = file::load(&path).unwrap();
+    (path, loaded)
+}
+
+/// The library's export of `project` to `out`: `ExportJob::new` of it on
+/// lavapipe, decoded in software, run through `Export::start` and `wait`.
+fn library_export(project: &Project, out: &Path) -> spherecut_export::Report {
+    let gpu = Gpu::headless(&AdapterChoice::Cpu).unwrap();
+    let mut job = spherecut_export::ExportJob::new(project.clone(), out, gpu);
+    job.decoder = spherecut_export::Decoder::Software;
+    let mut e = spherecut_export::Export::start(job).unwrap();
+    let Some(ended) = e.wait(Duration::from_secs(600)) else {
+        panic!("the library's export didn't end in 600 s");
+    };
+    ended.unwrap()
+}
+
+/// One decoded frame's luma plane: its size, its bits a sample, and its
+/// samples' bytes row after row with no padding, two a sample (little
+/// endian) past 8 bits.
+struct Luma {
+    width: usize,
+    height: usize,
+    bits: u8,
+    bytes: Vec<u8>,
+}
+
+impl Luma {
+    /// The samples in unit scale.
+    fn unit(&self) -> Vec<f64> {
+        let max = f64::from((1u32 << self.bits) - 1);
+        match self.bits {
+            8 => self.bytes.iter().map(|&v| f64::from(v) / max).collect(),
+            _ => self
+                .bytes
+                .chunks_exact(2)
+                .map(|v| f64::from(u16::from_le_bytes([v[0], v[1]])) / max)
+                .collect(),
+        }
+    }
+}
+
+/// Every frame's luma of the 8-bit or 10-bit file at `path`, from its
+/// start, decoded by FfmpegBackend's own decoder in software.
+fn file_luma(path: &Path) -> Vec<Luma> {
+    let mut d = FfmpegBackend::new()
+        .open_video(path, &VideoRequest::default())
+        .unwrap();
+    let stop = StopToken::never();
+    let SeekOutcome::Frame { frame, .. } = d.seek(Time::ZERO, SeekMode::Exact, &stop).unwrap()
+    else {
+        panic!("the seek stopped");
+    };
+    let mut frames = vec![frame];
+    while let NextFrame::Frame(f) = d.next_frame(&stop).unwrap() {
+        frames.push(f);
+    }
+    frames
+        .iter()
+        .map(|f| {
+            let p = f.plane(0).unwrap();
+            let (width, height) = (p.width as usize, p.height as usize);
+            let bits = f.layout().bit_depth;
+            let row = width * if bits > 8 { 2 } else { 1 };
+            let mut bytes = Vec::with_capacity(row * height);
+            for y in 0..height {
+                bytes.extend_from_slice(&p.bytes[y * p.stride..][..row]);
+            }
+            Luma {
+                width,
+                height,
+                bits,
+                bytes,
+            }
+        })
+        .collect()
+}
+
+/// Whether the file at `got`, a surface's export, is the library's
+/// export at `want` within `floor` (rung 4's for the cell, PSNR then
+/// SSIM), as export's rung 4 measures a cell: each frame's luma PSNR and
+/// SSIM, every frame's printed under `what`, and the worst frame's held
+/// to the floor, both. A frame whose luma is the library's byte for byte
+/// is at an infinite PSNR and an SSIM of 1, which it is said to be
+/// without measuring. The two files must have as many frames, of one
+/// size and depth. Decoded on threads of their own. The worst frame's
+/// numbers, or what it misses.
+fn matches_library(
+    what: &str,
+    got: &Path,
+    want: &Path,
+    floor: (f64, f64),
+) -> Result<(f64, f64), String> {
+    let began = std::time::Instant::now();
+    let (got, want) = std::thread::scope(|s| {
+        let a = s.spawn(|| file_luma(got));
+        let b = s.spawn(|| file_luma(want));
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    if got.len() != want.len() {
+        return Err(format!(
+            "{} frames against the library's {}",
+            got.len(),
+            want.len()
+        ));
+    }
+    let mut worst = (f64::INFINITY, 1.0f64);
+    for (n, (a, b)) in got.iter().zip(&want).enumerate() {
+        if (a.width, a.height, a.bits) != (b.width, b.height, b.bits) {
+            return Err(format!(
+                "frame {n} is {}x{} at {} bits, the library's {}x{} at {}",
+                a.width, a.height, a.bits, b.width, b.height, b.bits
+            ));
+        }
+        if a.bytes == b.bytes {
+            eprintln!("{what}: frame {n}: its luma the library's byte for byte");
+            continue;
+        }
+        let (la, lb) = (a.unit(), b.unit());
+        let plane = |data| Plane {
+            width: a.width,
+            height: a.height,
+            data,
+        };
+        let (pa, pb) = (plane(&la[..]), plane(&lb[..]));
+        let m = (psnr_plane(pa, pb).unwrap(), ssim_plane(pa, pb).unwrap());
+        eprintln!(
+            "{what}: frame {n}: luma PSNR {:.2} dB, SSIM {:.5} against the library's",
+            m.0, m.1
+        );
+        worst = (worst.0.min(m.0), worst.1.min(m.1));
+    }
+    eprintln!(
+        "{what}: {} frames, the worst {:.2} dB, {:.5}; the floor {} dB, {}; decoded and measured \
+         in {:.3} s",
+        got.len(),
+        worst.0,
+        worst.1,
+        floor.0,
+        floor.1,
+        began.elapsed().as_secs_f64()
+    );
+    match (worst.0 >= floor.0, worst.1 >= floor.1) {
+        (true, true) => Ok(worst),
+        (false, true) => Err(format!("PSNR {:.2} < {}", worst.0, floor.0)),
+        (true, false) => Err(format!("SSIM {:.5} < {}", worst.1, floor.1)),
+        (false, false) => Err(format!(
+            "PSNR {:.2} < {} and SSIM {:.5} < {}",
+            worst.0, floor.0, worst.1, floor.1
+        )),
+    }
+}
+
+/// Rung 4 from `spherecut render` (M3 plan 4.2's rung 4, end to end):
+/// 11.5's fixture's Fixed project, saved as [`rung4_project`] makes it,
+/// rendered with `spherecut render --json` on lavapipe decoding in
+/// software, flat 1080 × 1080 on the side seam in libx264, then 360 at
+/// 3840 × 1920 in libx265: each render's file is within its cell's rung 4
+/// floor (`RUNG4_FLAT_X264`, `RUNG4_360_X265`) of the library's export of
+/// the same project, loaded from the file the render read
+/// ([`matches_library`]). Export's tests/stitched.rs holds the library's
+/// export to the reference rig.
+///
+/// Control: the flat render of the project with the media's tune set to
+/// `Tune::default()` in the saved project (`Edit::SetStitch`), given to
+/// the same check against the library's export of the tuned project,
+/// must miss. Rung 4's other controls are export's tests/stitched.rs's,
+/// on the library's export, and aren't repeated.
 #[test]
-#[ignore = "M3.11 unit (d)"]
 fn rung4_from_spherecut_render_matches_the_library_export() {
-    todo!()
+    let began = Instant::now();
+    let dir = TempDir::new("rung4");
+    let f = stitch_fixture(&dir.join("fixture")).unwrap();
+    let flat = Output::Flat {
+        aspect: Aspect::Square,
+        short_side: 1080,
+    };
+    let sphere = Output::Equirect {
+        width: 3840,
+        orientation: Orientation::IDENTITY,
+    };
+    let cells = [
+        ("flat", flat, Codec::H264, RUNG4_FLAT_X264),
+        ("360", sphere, Codec::Hevc, RUNG4_360_X265),
+    ];
+    let mut libraries = Vec::new();
+    for (name, output, codec, floor) in cells {
+        let (p, project) =
+            rung4_project(&f, &dir, &format!("{name}.spherecut"), output, codec, None);
+        let out = dir.join(format!("{name}.mp4"));
+        let since = Instant::now();
+        let ran = run(&p, &out, &["--json"]);
+        let result = ran.ok();
+        let rendered = since.elapsed().as_secs_f64();
+        let library = dir.join(format!("{name}-library.mp4"));
+        let since = Instant::now();
+        library_export(&project, &library);
+        eprintln!(
+            "the {name} cell: spherecut render {rendered:.3} s, {} frames; the library's export \
+             {:.3} s",
+            result["frames"],
+            since.elapsed().as_secs_f64()
+        );
+        let worst = matches_library(
+            &format!("spherecut render's {name} file"),
+            &out,
+            &library,
+            floor,
+        )
+        .unwrap();
+        eprintln!("spherecut render's {name} file: the worst frame {worst:?}");
+        libraries.push(library);
+    }
+
+    // Control: the flat cell under Tune::default().
+    let (p, _) = rung4_project(
+        &f,
+        &dir,
+        "flat-default-tune.spherecut",
+        flat,
+        Codec::H264,
+        Some(Tune::default()),
+    );
+    let out = dir.join("flat-default-tune.mp4");
+    run(&p, &out, &["--json"]).ok();
+    let why = must_fail(
+        "spherecut render's flat file under Tune::default() matches the library's",
+        matches_library(
+            "spherecut render's flat file under Tune::default()",
+            &out,
+            &libraries[0],
+            RUNG4_FLAT_X264,
+        ),
+    );
+    eprintln!("the Tune::default() control: {why}");
+    eprintln!(
+        "rung4_from_spherecut_render_matches_the_library_export: {:.3} s against M3 plan 19.6's \
+         \"export parity and controls ≤ 15 s (M3.11)\", of this test's {RUNG4_SHARE_S} s share",
+        began.elapsed().as_secs_f64()
+    );
 }
