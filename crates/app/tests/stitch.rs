@@ -31,17 +31,19 @@ use spherecut_app::{AppState, Pane, SpherecutApp, overview};
 use spherecut_boundary::sphere_rig;
 use spherecut_core::blocking::{OnBlock, mark_ui_thread_with, unmark_ui_thread};
 use spherecut_core::project::{
-    AnyValue, DualFisheye, EacLayout, EacPair, Edit, Gains, INITIAL_VIEW, Media, Orient, Project,
+    AnyValue, Aspect, AudioChoice, Codec, DualFisheye, EacLayout, EacPair, Edit, EncoderChoice,
+    ExportSettings, Gains, INITIAL_VIEW, Media, Orient, Orientation, Output, Project, Quality,
     Source, file,
 };
 use spherecut_core::video::VideoPlanes;
 use spherecut_core::{Rational, StopToken, Time};
 use spherecut_export::ExportError;
 use spherecut_export::source::{Refusal, refusal};
+use spherecut_export::warning::{self, Warning};
 use spherecut_media::MediaError;
 use spherecut_media::backend::{
-    AudioDecode, AudioRequest, FfmpegBackend, MediaBackend, NextFrame, SeekMode, VideoDecode,
-    VideoFrame, VideoRequest, VideoStreamInfo,
+    AudioDecode, AudioRequest, FfmpegBackend, MediaBackend, NextFrame, SeekMode, SeekOutcome,
+    VideoDecode, VideoFrame, VideoRequest, VideoStreamInfo,
 };
 use spherecut_media::doctor::{self, Severity};
 use spherecut_media::probe::{ProbeError, ProbeReport, probe};
@@ -58,7 +60,7 @@ use spherecut_render::{
     SlotGeom, SourceFrames, StillOptions, StillRenderer, ViewParams, compare, render_still,
 };
 use spherecut_sphere::rig::{Binding, Geometry, Rig, Status, Tune};
-use spherecut_synth::fake::GatedBackend;
+use spherecut_synth::fake::{GatedBackend, Hold, StreamHold};
 use spherecut_synth::insv::InsvFault;
 use spherecut_synth::lens::Planted;
 use spherecut_synth::project::{StitchFixture, stitch_fixture};
@@ -146,8 +148,19 @@ fn read(path: &Path) -> Read {
 /// A window on FfmpegBackend with `path` opened through the app's parts,
 /// as the command line opens it, on a thread now marked as the UI's.
 fn window(gpu: &spherecut_render::Gpu, path: &Path) -> (egui_wgpu::RenderState, H) {
+    window_on(gpu, path, Arc::new(FfmpegBackend::new()))
+}
+
+/// [`window`] with its player on `backend`: the window's export decodes
+/// with a backend of its own (`FfmpegBackend::on_node`), whatever the
+/// player's is.
+fn window_on(
+    gpu: &spherecut_render::Gpu,
+    path: &Path,
+    backend: Arc<dyn MediaBackend>,
+) -> (egui_wgpu::RenderState, H) {
     let rs = common::render_state(gpu);
-    let mut parts = common::parts(gpu, Arc::new(FfmpegBackend::new()));
+    let mut parts = common::parts(gpu, backend);
     parts.open = vec![path.to_path_buf()];
     mark_ui_thread_with(OnBlock::Panic);
     let h = common::harness(SpherecutApp::new(parts), &rs, [960.0, 600.0], 1.0);
@@ -4277,23 +4290,611 @@ fn a_refused_cameras_projects_export_is_refused_in_the_tables_words() {
     finish(h);
 }
 
+// The window's export of a camera's pair, end to end (M3 plan 12 and
+// 22.1's M3.11 row: unit (d)'s tests).
+
+/// Unit (d)'s share of M3 plan 19.6's "export parity and controls ≤ 15 s
+/// (M3.11)" row for its three window tests and the smoke run's stitched
+/// export together, in seconds: printed against, never enforced.
+const M311_WINDOW_SHARE_S: f64 = 2.0;
+
+/// An M3.11 window test's second clock, beside [`Timed`]'s: it prints
+/// as the test ends its time against M3.11's row and unit (d)'s share of
+/// it, so that the kittests row (which [`BUDGET_S`] is a share of) reads
+/// with or without M3.11's tests.
+struct M311Row {
+    name: &'static str,
+    began: Instant,
+}
+
+fn m311_row(name: &'static str) -> M311Row {
+    M311Row {
+        name,
+        began: Instant::now(),
+    }
+}
+
+impl Drop for M311Row {
+    fn drop(&mut self) {
+        eprintln!(
+            "{}: {:.3} s against M3 plan 19.6's \"export parity and controls ≤ 15 s (M3.11)\", \
+             of unit (d)'s {M311_WINDOW_SHARE_S} s for its window tests and the smoke test",
+            self.name,
+            self.began.elapsed().as_secs_f64()
+        );
+    }
+}
+
+/// The gap the lag test leaves between window passes: more than
+/// `pace::AT_MOST` (100 ms), as a UI that stops passing leaves, so that
+/// each of the export's stages leaves `stand_aside` and reads the lead
+/// of the pass before (D56's M2.10e note).
+const LAG_GAP: Duration = Duration::from_millis(150);
+
+/// The lag test's passes at most for each export: 3 s of gaps.
+const LAG_PASSES: usize = 20;
+
+/// The Ready slots of the open's epoch each lens of the locked pair holds
+/// after the frame it shows, by player stream (member 0, member 1), read
+/// through the player's slot views, which never wait; `None` until both
+/// show a frame.
+fn ahead(s: &AppState) -> Option<[usize; 2]> {
+    let views = s.player.as_ref()?.slots().views();
+    let epoch = s.snapshot.epoch;
+    let mut counts = [0; 2];
+    for (k, n) in counts.iter_mut().enumerate() {
+        let shown = (*s.snapshot.shown.get(k)?)?.time;
+        *n = views
+            .iter()
+            .filter(|v| {
+                v.state == spherecut_playback::SlotState::Ready
+                    && v.frame.epoch == epoch
+                    && v.frame.stream == k
+                    && v.frame.time > shown
+            })
+            .count();
+    }
+    Some(counts)
+}
+
+/// The export's pace counts: frames that yielded to the viewer's lead,
+/// and frames that stood aside while the viewer played.
+fn pace_counts(s: &AppState) -> (u64, u64) {
+    (s.export.pace.yields().0, s.export.pace.aside().0)
+}
+
+/// Whether an export yielded to the viewer while lens 1 was held: its
+/// yields and its frames stood aside both rose over the run (`yields` and
+/// `aside` are the rises), so that a stalled export, which neither
+/// yields nor stands aside, can't pass for one that yielded; and lens 1
+/// had no Ready slot after the frame it shows (`lens_1_ahead`), so the
+/// lag held throughout.
+fn yielded_while_held(yields: u64, aside: u64, lens_1_ahead: usize) -> Result<(), String> {
+    let mut why = Vec::new();
+    if yields == 0 {
+        why.push("no yield to the viewer".to_owned());
+    }
+    if aside == 0 {
+        why.push("no frame stood aside".to_owned());
+    }
+    if lens_1_ahead != 0 {
+        why.push(format!("lens 1 has {lens_1_ahead} slots ahead"));
+    }
+    if why.is_empty() {
+        Ok(())
+    } else {
+        Err(why.join("; "))
+    }
+}
+
+/// What one of the lag test's exports did: the passes its start took and
+/// the passes in all, the rises of its yields and its frames stood aside,
+/// the slots each lens held ahead at its last pass, and its progress.
+#[derive(Debug)]
+struct LagRun {
+    start_passes: Option<usize>,
+    passes: usize,
+    yields: u64,
+    aside: u64,
+    ahead: [usize; 2],
+    frames_done: Option<u64>,
+}
+
+/// An export of the open project to `out`, started from the window as
+/// [`start_export`] starts one but without its wait, then stepped with
+/// [`LAG_GAP`] between passes: until both its yields and its frames
+/// stood aside have risen over their counts before it started when
+/// `until_yielded`, or for all [`LAG_PASSES`] passes; its start's passes
+/// counted among them. The export is cancelled and its end stepped to
+/// after.
+fn lag_run(h: &mut H, out: &Path, until_yielded: bool) -> LagRun {
+    let before = pace_counts(&h.state().state);
+    let s = &mut h.state_mut().state;
+    s.export.last = None;
+    s.export.device_used = None;
+    s.export_span(out.to_path_buf(), None, true);
+    assert!(s.export.running());
+    let mut run = LagRun {
+        start_passes: None,
+        passes: 0,
+        yields: 0,
+        aside: 0,
+        ahead: [0; 2],
+        frames_done: None,
+    };
+    while run.passes < LAG_PASSES {
+        common::pace(LAG_GAP);
+        h.step();
+        run.passes += 1;
+        let s = &h.state().state;
+        if run.start_passes.is_none() && s.export.device_used.is_some() {
+            run.start_passes = Some(run.passes);
+        }
+        let now = pace_counts(s);
+        (run.yields, run.aside) = (now.0 - before.0, now.1 - before.1);
+        run.ahead = ahead(s).expect("both lenses show a frame");
+        run.frames_done = s.export.progress().map(|p| p.frames_done);
+        if until_yielded && run.yields > 0 && run.aside > 0 {
+            break;
+        }
+    }
+    h.state_mut().state.export.cancel();
+    until(h, "the export to end", |s| !s.export.running());
+    run
+}
+
+/// The export yields while a locked pair's lens lags (M3 plan section
+/// 12: "the export's yield and the stand-aside fire while lens 1 lags";
+/// 22.1's M3.11 row, "with its per-slot control"). One window on
+/// `insv_small()` whose player decodes through synth's `StreamHold` over
+/// FfmpegBackend, holding the stream of the lens at place 1 (its track,
+/// read from the file's probe) after one frame: the window's export
+/// decodes the same file freely, with its own backend. The pair opens
+/// stitched and locked, plays from the window's Space, and once lens 0
+/// holds two Ready slots after the frame it shows while lens 1 holds
+/// none, an export of the project starts from the window. Every export
+/// stage stands aside while the viewer plays until the UI hasn't passed
+/// for `pace::AT_MOST` (D56's M2.10e note), and only then reads the
+/// lead, so the test leaves [`LAG_GAP`] between passes, as a UI that
+/// stops passing does, at most [`LAG_PASSES`] of them: the export's
+/// yields and its frames stood aside both rise, with lens 1 still
+/// holding no slot ahead ([`yielded_while_held`]), since the viewer's
+/// lead is counted in pairs and lens 1's lag leaves none.
+///
+/// Control, the plan's ("its control applies today's per-slot count to
+/// the same slots and must fail, since it finds a lead"):
+/// `controls.per_slot_lead` on, the same schedule for all 20 passes,
+/// whose yields' rise given to the same check must fail, while its frames
+/// stood aside rise above 0, so that its 0 is the lead it found in lens
+/// 0's Ready slots and not an export that never ran. The control runs
+/// second, its counts taken from before it started; the hold is
+/// released only after both.
 #[test]
-#[ignore = "M3.11 unit (d)"]
 fn the_export_yields_while_a_locked_pairs_lens_lags() {
     let _t = timed("the_export_yields_while_a_locked_pairs_lens_lags");
-    todo!()
+    let _row = m311_row("the_export_yields_while_a_locked_pairs_lens_lags");
+    let small = common::insv_small();
+    let tracks = elsewhere(|| probe(small).unwrap())
+        .camera_file
+        .lenses
+        .expect("the file's lenses")
+        .tracks;
+    let out = common::tmp().join("lag-export");
+    elsewhere(|| std::fs::create_dir_all(&out).unwrap());
+    let hold = Hold::after(1);
+    let backend = StreamHold {
+        inner: FfmpegBackend::new(),
+        stream: tracks[1],
+        hold: hold.clone(),
+    };
+    let gpu = common::gpu();
+    let (_rs, mut h) = window_on(&gpu, small, Arc::new(backend));
+    common::until_stitched(&mut h);
+    h.key_press(Key::Space);
+    let began = Instant::now();
+    let mut last = None;
+    loop {
+        h.step();
+        let s = &h.state().state;
+        last = ahead(s).or(last);
+        if s.snapshot.want_play && last.is_some_and(|[a, b]| a >= 2 && b == 0) {
+            break;
+        }
+        assert!(
+            began.elapsed() < WAIT,
+            "no lag within {WAIT:?}: the lenses' slots ahead {last:?}, playing {}",
+            s.snapshot.want_play
+        );
+        common::pace(Duration::from_millis(5));
+    }
+    eprintln!(
+        "the lag: lens 0 holds {} Ready slots ahead, lens 1 {}, after {:.3} s of play",
+        last.unwrap()[0],
+        last.unwrap()[1],
+        began.elapsed().as_secs_f64()
+    );
+
+    let slept = Instant::now();
+    let lagged = lag_run(&mut h, &out.join("lagged.mp4"), true);
+    eprintln!("the export while lens 1 lags: {lagged:?}");
+    let control = {
+        h.state_mut().state.controls.per_slot_lead = true;
+        let r = lag_run(&mut h, &out.join("per-slot.mp4"), false);
+        h.state_mut().state.controls.per_slot_lead = false;
+        r
+    };
+    eprintln!("the per-slot control: {control:?}");
+    let passes = lagged.passes + control.passes;
+    eprintln!(
+        "{passes} passes, {:.3} s of gaps of the {:.3} s the two exports took",
+        (LAG_GAP * passes as u32).as_secs_f64(),
+        slept.elapsed().as_secs_f64()
+    );
+    yielded_while_held(lagged.yields, lagged.aside, lagged.ahead[1]).unwrap();
+    assert_eq!(control.ahead[1], 0, "lens 1 held under the control");
+    let why = must_fail(
+        "the per-slot lead's export yielded",
+        yielded_while_held(control.yields, control.aside, control.ahead[1]),
+    );
+    assert_eq!(why, "no yield to the viewer", "{control:?}");
+    assert!(
+        control.aside > 0,
+        "the control's export never ran: {control:?}"
+    );
+    hold.release();
+    finish(h);
 }
 
+/// The frames of the file at `path` and its last frame's time, decoded
+/// from its start by FfmpegBackend's own decoder, off the window's
+/// thread.
+fn file_frames(path: &Path) -> (u64, Time) {
+    elsewhere(|| {
+        let mut d = FfmpegBackend::new()
+            .open_video(path, &VideoRequest::default())
+            .unwrap();
+        let stop = StopToken::never();
+        let SeekOutcome::Frame { frame, .. } = d.seek(Time::ZERO, SeekMode::Exact, &stop).unwrap()
+        else {
+            panic!("the seek stopped");
+        };
+        let (mut n, mut last) = (1, frame.time);
+        while let NextFrame::Frame(f) = d.next_frame(&stop).unwrap() {
+            n += 1;
+            last = f.time;
+        }
+        (n, last)
+    })
+}
+
+/// Whether a file of `frames` frames whose last frame is at `last` ends
+/// on the player's last pair: the pair at `pair` of a clip starting at
+/// `start`, `frame` a frame's duration. It has as many frames as the
+/// player has pairs from the clip's start to that one, and its last
+/// frame is at that pair's time, the file's times starting at 0.
+fn ends_on_the_last_pair(
+    frames: u64,
+    last: Time,
+    pair: Time,
+    start: Time,
+    frame: Time,
+) -> Result<(), String> {
+    let since = pair.checked_sub(start).map_err(|e| e.to_string())?;
+    let pairs = since
+        .0
+        .checked_div(frame.0)
+        .map_err(|e| e.to_string())?
+        .to_f64()
+        .round() as u64
+        + 1;
+    let mut why = Vec::new();
+    if frames != pairs {
+        why.push(format!("{frames} frames, the player's pairs {pairs}"));
+    }
+    if last != since {
+        why.push(format!(
+            "its last frame at {:.6} s, the player's last pair at {:.6} s",
+            last.to_secs_f64(),
+            since.to_secs_f64()
+        ));
+    }
+    if why.is_empty() {
+        Ok(())
+    } else {
+        Err(why.join("; "))
+    }
+}
+
+/// Whether `warnings` hold exactly one warning of code `lens_short`
+/// (`spherecut_export::warning::codes::LENS_SHORT`) and its message is
+/// `what`, the window's LensShort notice's words, byte for byte.
+fn says_the_notices_words(warnings: &[Warning], what: &str) -> Result<(), String> {
+    let short: Vec<&Warning> = warnings
+        .iter()
+        .filter(|w| w.code == warning::codes::LENS_SHORT)
+        .collect();
+    match short[..] {
+        [w] if w.message == what => Ok(()),
+        [w] => Err(format!("it says {:?}, the notice {what:?}", w.message)),
+        _ => Err(format!(
+            "{} lens_short warnings in {warnings:?}",
+            short.len()
+        )),
+    }
+}
+
+/// A short lens's pair exports to the player's end in the viewer's words
+/// (M3 plan 22.1's M3.11 row: "an export of an InsvFault::LensOneFrameShort
+/// file ends at the shorter lens with the viewer's warning on the frame
+/// the player ends on"; amendment 6's end; amendment 12's words). One
+/// window on `LensOneFrameShort`'s pair: it opens stitched with its
+/// LensShort notice up, read as `a_short_lens_is_said_once` reads it (the
+/// short stream and its count from each lens's own decoder, its block in
+/// a rig of the file's own source). It plays from the window's Space to
+/// its end, which pauses it (`at_end`, no longer wanting play), on the
+/// last pair it shows, at the span's end the player was given less a
+/// frame. Then the whole clip exported from the window, with nothing
+/// standing aside, since the viewer no longer plays: its file, decoded
+/// here, has as many frames as the player has pairs to that last one and
+/// its last frame at that pair's time ([`ends_on_the_last_pair`]), the
+/// report says as many, and the report's one `lens_short` warning says
+/// the notice's words byte for byte ([`says_the_notices_words`]). No check
+/// here relies on a landing after a failed seek: this file's short lens
+/// ends where its container says.
+///
+/// Controls: an export of the clip trimmed one frame shorter, given to
+/// the frame check, must fail; section 9's words ("lens B has N fewer
+/// frames", N the file's count) in place of the warning's message, given
+/// to the words check, must fail.
 #[test]
-#[ignore = "M3.11 unit (d)"]
 fn a_lens_short_pairs_export_ends_on_the_players_last_pair_in_its_words() {
     let _t = timed("a_lens_short_pairs_export_ends_on_the_players_last_pair_in_its_words");
-    todo!()
+    let _row = m311_row("a_lens_short_pairs_export_ends_on_the_players_last_pair_in_its_words");
+    let short = common::insv_fault(InsvFault::LensOneFrameShort);
+    let first = read(&short);
+    let source = first.source.clone().unwrap().expect("a source");
+    let rig = source.rig(first.sides.unwrap()).unwrap();
+    let infos = source.tracks.map(|t| stream_info(&short, t));
+    let counts = infos
+        .each_ref()
+        .map(|i| i.frame_count.expect("counted frames"));
+    let (stream, fewer) = if counts[0] > counts[1] {
+        (1, counts[0] - counts[1])
+    } else {
+        (0, counts[1] - counts[0])
+    };
+    assert!(fewer > 0, "{counts:?}");
+    let block = (0..2).find(|b| rig.lenses[*b].track == stream).unwrap();
+    let name = format!("Lens {}, track {stream}", ["A", "B"][block]);
+    let out = common::tmp().join("lens-short-export");
+    elsewhere(|| std::fs::create_dir_all(&out).unwrap());
+    let gpu = common::gpu();
+    let (rs, mut h) = window(&gpu, &short);
+    common::until_stitched(&mut h);
+    until(&mut h, "the short lens said", |s| {
+        says_short(s, &name, fewer).is_ok()
+    });
+    let what = h
+        .state()
+        .state
+        .notices
+        .get(&NoticeKind::LensShort)
+        .unwrap()
+        .what
+        .clone();
+
+    // Played to its end.
+    h.key_press(Key::Space);
+    until(&mut h, "the play to start", |s| s.snapshot.want_play);
+    until(&mut h, "the pair's end", |s| {
+        s.snapshot.at_end && !s.snapshot.want_play
+    });
+    common::until_shown(&mut h, &rs);
+    let s = &h.state().state;
+    let span = s.reframe.span().expect("a span");
+    let doc = s.reframe.doc.as_ref().unwrap();
+    let (trim, frame) = (doc.clip().source, doc.rate().frame_duration());
+    let shown = s.snapshot.shown.clone();
+    let pair = shown[0].expect("a pair shown").time;
+    assert_eq!(shown[1].map(|f| f.time), Some(pair), "{shown:?}");
+    eprintln!(
+        "the player ended on the pair at {:.6} s; its span ends at {:.6} s, the clip's trim at \
+         {:.6} s",
+        pair.to_secs_f64(),
+        span.end.to_secs_f64(),
+        trim.end.to_secs_f64()
+    );
+    assert_eq!(pair.checked_add(frame).unwrap(), span.end);
+
+    // The whole clip exported from the window.
+    let whole = out.join("whole.mp4");
+    start_export(&mut h, &whole);
+    until(&mut h, "the export to end", |s| !s.export.running());
+    let report = match &h.state().state.export.last {
+        Some(Ok(r)) => r.clone(),
+        other => panic!("the export didn't finish: {other:?}"),
+    };
+    let (frames, last) = file_frames(&whole);
+    eprintln!(
+        "the export: {frames} frames in the file, its last at {:.6} s; the report's {} frames, its \
+         warnings {:?}; the notice's words {what:?}",
+        last.to_secs_f64(),
+        report.frames,
+        report.warnings
+    );
+    ends_on_the_last_pair(frames, last, pair, trim.start, frame).unwrap();
+    assert_eq!(report.frames, frames, "the report's frames");
+    says_the_notices_words(&report.warnings, &what).unwrap();
+
+    // Controls: a trim a frame shorter; section 9's words.
+    let shorter = out.join("shorter.mp4");
+    h.state_mut().state.export.device_used = None;
+    h.state_mut().state.export_span(
+        shorter.clone(),
+        Some((trim.start, span.end.checked_sub(frame).unwrap())),
+        true,
+    );
+    until(&mut h, "the shorter export to end", |s| !s.export.running());
+    assert!(
+        matches!(h.state().state.export.last, Some(Ok(_))),
+        "{:?}",
+        h.state().state.export.last
+    );
+    let (n, at) = file_frames(&shorter);
+    let why = must_fail(
+        "a trim a frame shorter ends on the last pair",
+        ends_on_the_last_pair(n, at, pair, trim.start, frame),
+    );
+    eprintln!("the shorter export: {why}");
+    let section_9 = [Warning::new(
+        warning::codes::LENS_SHORT,
+        format!("lens B has {fewer} fewer frames"),
+    )];
+    let why = must_fail(
+        "section 9's words are the notice's",
+        says_the_notices_words(&section_9, &what),
+    );
+    eprintln!("section 9's words: {why}");
+    finish(h);
 }
 
+/// The open project's sequence set to export `output` in `codec` at
+/// High quality through the software encoder, without audio, as
+/// export's rung 4 cells export: two undo steps through `AppState::edit`.
+fn set_cell(h: &mut H, output: Output, codec: Codec) {
+    common::set_output(h, output);
+    let s = &mut h.state_mut().state;
+    let sequence = s.reframe.doc.as_ref().unwrap().project.the_sequence().id;
+    let export = ExportSettings {
+        codec,
+        quality: Quality::High,
+        encoder: EncoderChoice::Software,
+        audio: AudioChoice::None,
+        motion_blur: false,
+    };
+    assert!(s.edit("Export", &[Edit::SetExport { sequence, export }]));
+    h.step();
+}
+
+/// An export of the open project to `out` from the window, waited on and
+/// checked as [`exported`] checks one; the project it exported.
+fn window_export(h: &mut H, out: &Path) -> Project {
+    let project = h
+        .state()
+        .state
+        .reframe
+        .doc
+        .as_ref()
+        .unwrap()
+        .project
+        .clone();
+    start_export(h, out);
+    until(h, "the export to end", |s| !s.export.running());
+    exported(&h.state().state, out).unwrap();
+    project
+}
+
+/// Rung 4 from the window (M3 plan 4.2's rung 4, end to end; 22.1's
+/// M3.11 row): 11.5's fixture's Fixed project, saved beside its file,
+/// opened in a window and turned 90° in yaw onto the side seam through
+/// its first key ([`turn`]), its sequence set to 1080 × 1080 flat in
+/// libx264 and exported from the window: its file within rung 4's floor
+/// for that cell (`RUNG4_FLAT_X264`) of the library's export of the
+/// window's own project (`ExportJob::new`, `Export::start` and `wait`,
+/// off the window's thread), every frame's luma PSNR and SSIM, the worst
+/// held ([`common::matches_library`]). Then 360 at 3840 × 1920 in
+/// libx265, held to `RUNG4_360_X265` the same way. Export's
+/// tests/stitched.rs holds the library's export to the reference rig, so
+/// that this rung reaches the reference through it.
+///
+/// Control: the window's flat export with the media's tune set to
+/// `Tune::default()` (`Edit::SetStitch`, as the Stitch pane sets it),
+/// given to the same check against the library's export of the tuned
+/// project, must miss. Rung 4's other controls (the stitched export of
+/// a fault's, the old order's, and one lens's) are export's
+/// tests/stitched.rs's, on the library's export, and aren't repeated.
 #[test]
-#[ignore = "M3.11 unit (d)"]
 fn rung4_from_the_window_matches_the_library_export() {
     let _t = timed("rung4_from_the_window_matches_the_library_export");
-    todo!()
+    let _row = m311_row("rung4_from_the_window_matches_the_library_export");
+    let fx = fixture();
+    let out = common::tmp().join("rung4-window");
+    elsewhere(|| std::fs::create_dir_all(&out).unwrap());
+    let gpu = common::gpu();
+    let (_rs, mut h) = window(&gpu, &fx.fixed);
+    common::until_stitched(&mut h);
+    turn(&mut h, 90.0);
+
+    // Flat, onto the side seam, in libx264.
+    set_cell(&mut h, FLAT_1080, Codec::H264);
+    let flat = out.join("flat.mp4");
+    let began = Instant::now();
+    let project = window_export(&mut h, &flat);
+    let took = began.elapsed().as_secs_f64();
+    let library = out.join("flat-library.mp4");
+    let began = Instant::now();
+    common::library_export(&project, &library);
+    eprintln!(
+        "the flat cell: the window's export {took:.3} s, the library's {:.3} s",
+        began.elapsed().as_secs_f64()
+    );
+    let worst = elsewhere(|| {
+        common::matches_library(
+            "the window's flat export",
+            &flat,
+            &library,
+            common::RUNG4_FLAT_X264,
+        )
+    })
+    .unwrap();
+    eprintln!("the window's flat export: the worst frame {worst:?}");
+
+    // 360, in libx265.
+    set_cell(&mut h, SPHERE_3840, Codec::Hevc);
+    let sphere = out.join("360.mp4");
+    let project = window_export(&mut h, &sphere);
+    let sphere_library = out.join("360-library.mp4");
+    common::library_export(&project, &sphere_library);
+    let worst = elsewhere(|| {
+        common::matches_library(
+            "the window's 360 export",
+            &sphere,
+            &sphere_library,
+            common::RUNG4_360_X265,
+        )
+    })
+    .unwrap();
+    eprintln!("the window's 360 export: the worst frame {worst:?}");
+
+    // Control: the flat cell under Tune::default().
+    set_cell(&mut h, FLAT_1080, Codec::H264);
+    set_stitch(&mut h, Some(Tune::default()), None);
+    let untuned = out.join("flat-default-tune.mp4");
+    window_export(&mut h, &untuned);
+    let why = must_fail(
+        "the window's flat export under Tune::default() matches the library's",
+        elsewhere(|| {
+            common::matches_library(
+                "the window's flat export under Tune::default()",
+                &untuned,
+                &library,
+                common::RUNG4_FLAT_X264,
+            )
+        }),
+    );
+    eprintln!("the Tune::default() control: {why}");
+    finish(h);
 }
+
+/// Rung 4's flat cell: 1:1 at 1080, the smallest flat preset.
+const FLAT_1080: Output = Output::Flat {
+    aspect: Aspect::Square,
+    short_side: 1080,
+};
+
+/// Rung 4's 360 cell: 3840 × 1920, the smallest 360 preset, centred
+/// where the project looks.
+const SPHERE_3840: Output = Output::Equirect {
+    width: 3840,
+    orientation: Orientation::IDENTITY,
+};
