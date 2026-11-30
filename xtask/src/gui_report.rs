@@ -503,23 +503,25 @@ fn ms(v: &Value) -> String {
 }
 
 /// The runs' table's "Shown / dropped / decode-dropped" cell of the
-/// result `r` from `frames` (the part the gates judge): a locked pair's
-/// frames shown counted once a pair, as its drops are and as
-/// `tier2_gui`'s gates count them, the cell saying "pairs"; other
-/// streams' once a stream. None without a count of frames shown.
+/// result `r` from `frames` (the part the gates judge), each number of a
+/// locked pair's in its own unit: its frames shown counted once a pair,
+/// as its drops are (the player counts a pair's drops once, by its first
+/// member) and as `tier2_gui`'s gates count them, and its decode drops
+/// in lens frames, since every lens's decode worker adds its own
+/// catch-up skips to the one count; other streams' all once a stream,
+/// with no unit. None without a count of frames shown.
 fn shown_cell(r: &Value, frames: &Value) -> Option<String> {
     let lenses = r["streams"].as_array().map_or(1, Vec::len);
-    let (per, unit) = if lenses >= 2 && r["lock"]["status"] == "locked" {
-        (lenses as u64, " pairs")
+    let shown = frames["shown"].as_u64()?;
+    let (dropped, decode_dropped) = (&frames["dropped"], &frames["decode_dropped"]);
+    Some(if lenses >= 2 && r["lock"]["status"] == "locked" {
+        format!(
+            "{} pairs / {dropped} pairs / {decode_dropped} lens frames",
+            shown / lenses as u64
+        )
     } else {
-        (1, "")
-    };
-    Some(format!(
-        "{} / {} / {}{unit}",
-        frames["shown"].as_u64()? / per,
-        frames["dropped"],
-        frames["decode_dropped"]
-    ))
+        format!("{shown} / {dropped} / {decode_dropped}")
+    })
 }
 
 /// "Stitched: yes; each stream's own decode p50 9.2 / 9.5 ms; render_gpu
@@ -928,7 +930,7 @@ mod tests {
                     "frames": {"shown": 600, "dropped": 0, "decode_dropped": 0},
                     "settled": {"from_s": 1.0,
                                 "ui": {"presented": 0.995, "p50": 16.7, "p99": 16.9},
-                                "frames": {"shown": 570, "dropped": 1, "decode_dropped": 0}},
+                                "frames": {"shown": 570, "dropped": 1, "decode_dropped": 6}},
                     "streams": [
                         {"decode": "VA-API", "decoder": "vaapi", "decode_ms": {"recorded": 300, "p50": 9.24, "p95": 12.0, "p99": 13.0, "max": 14.0}},
                         {"decode": "VA-API", "decoder": "vaapi", "decode_ms": {"recorded": 300, "p50": 9.5, "p95": 12.5, "p99": 13.5, "max": 15.0}},
@@ -1016,21 +1018,53 @@ mod tests {
         assert!(md.contains("No measurements: no frame."));
         assert!(md.contains("- X5 raw view: no samples directory"));
         assert!(md.contains("- X5 stitched: no take 8 under /s"));
-        // A locked pair's frames counted in pairs, as its drops are, and
-        // the cell says so.
+        // A locked pair's frames shown counted in pairs, as its drops are,
+        // and its decode drops, which sum both lenses' catch-up skips, in
+        // lens frames: each number in its own unit.
         let stitched_row = "| 2 | X5 stitched VID_8.insv | pass | 100% | 16.7 / 16.9 | 60.00 Hz | \
-             285 / 1 / 0 pairs | VA-API, VA-API |";
+             285 pairs / 1 pairs / 6 lens frames | VA-API, VA-API |";
         assert!(md.contains(stitched_row), "{md}");
         assert!(md.contains(
-            "| 3 | X5 raw view VID_8.insv | pass | 100% | 16.7 / 16.9 | 60.00 Hz | 285 / 1 / 0 pairs |"
+            "| 3 | X5 raw view VID_8.insv | pass | 100% | 16.7 / 16.9 | 60.00 Hz | 285 pairs / 1 \
+             pairs / 6 lens frames |"
         ));
+        let cell = |d: &Value| shown_cell(&d["result"], &d["result"]["settled"]["frames"]);
+        let in_pairs = |d: &Value| match cell(d) {
+            Some(c) if c == "285 pairs / 1 pairs / 6 lens frames" => Ok(()),
+            c => Err(format!("{c:?}")),
+        };
+        in_pairs(&pair(true, 1.9)).unwrap();
+        // Controls: the lenses' decode drops halved as a pair's would be;
+        // and two streams not locked, refused, with a null lock or none,
+        // which count in frames, as tier2_gui's gates count them.
+        let mut halved = pair(true, 1.9);
+        halved["result"]["settled"]["frames"]["decode_dropped"] = serde_json::json!(3);
         must_fail(
-            "the pair's frames shown counted once a lens",
-            md.contains(
-                "| 2 | X5 stitched VID_8.insv | pass | 100% | 16.7 / 16.9 | 60.00 Hz | \
-                 570 / 1 / 0",
-            ),
+            "the lenses' decode drops halved, as a pair's",
+            in_pairs(&halved),
         );
+        for (what, lock) in [
+            (
+                "refused",
+                Some(serde_json::json!({"status": "refused", "field": "stts"})),
+            ),
+            ("null", Some(Value::Null)),
+            ("not there", None),
+        ] {
+            let mut d = pair(true, 1.9);
+            match lock {
+                Some(l) => d["result"]["lock"] = l,
+                None => {
+                    d["result"].as_object_mut().unwrap().remove("lock");
+                }
+            }
+            assert_eq!(cell(&d).as_deref(), Some("570 / 1 / 6"), "a lock {what}");
+            let why = must_fail(
+                &format!("two streams whose lock is {what}, counted in pairs"),
+                in_pairs(&d),
+            );
+            eprintln!("a lock {what}: {why}");
+        }
         // One stream's cell stays in frames.
         assert!(md.contains("| 570 / 0 / 0 | VA-API |"));
         // Whether each run played stitched, each lens's own decode p50

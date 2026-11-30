@@ -113,7 +113,9 @@ pub enum Counter {
     /// 60 Hz). Counted as [`Counter::Dropped`] is, once a pair or once a
     /// stream.
     Skipped,
-    /// Frames catch-up skipped in the decoder.
+    /// Frames catch-up skipped in the decoder: each stream's decode
+    /// worker adds its own, so a locked pair's count is its lenses' summed,
+    /// not once a pair as [`Counter::Dropped`]'s is.
     DecodeDropped,
     /// UI frames over 1.5 times the median interval.
     Hitches,
