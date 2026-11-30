@@ -1866,10 +1866,12 @@ fn same_picture(now: &Picture, was: &Picture) -> Result<(), String> {
     }
 }
 
-/// Whether a change of the pane's that was under way, at `before` steps,
-/// was let go: no change under way or preview left, no step since, and
-/// the rig built from the stored tune.
-fn let_go(h: &H, before: usize) -> Result<(), String> {
+/// Whether the change of the pane's number `f` that was under way at
+/// `before` steps, on the stored tune `own`, was kept at `v` when its tab
+/// went behind another (the M3.10 review's R33): no change under way or
+/// preview left, one step of `f`'s since, the stored tune `own` with `f`
+/// at `v` and nothing else changed, and the rig built from it.
+fn kept(h: &H, before: usize, own: &Tune, f: StitchField, v: f64) -> Result<(), String> {
     let s = state(h);
     if let Some(e) = s.reframe.stitch.editing {
         return Err(format!("a change under way: {e:?}"));
@@ -1877,9 +1879,8 @@ fn let_go(h: &H, before: usize) -> Result<(), String> {
     if let Some(t) = doc(h).tune_preview {
         return Err(format!("a tune preview left: {t:?}"));
     }
-    if done(h) != before {
-        return Err(format!("{} steps after {before}", done(h)));
-    }
+    one_step(h, before, f.step())?;
+    only_that_field(own, &camera(h).tune, f, v)?;
     let (rig, _) = doc(h).rig.ok_or("no rig")?;
     let mut sides = [0; 2];
     for lens in rig.lenses {
@@ -1941,10 +1942,15 @@ fn undo_and_paint(h: &mut H, rs: &egui_wgpu::RenderState, back: &DualFisheye) ->
 /// control.
 ///
 /// First, a change of the pane's held under way when another lower tab
-/// is brought forward is let go: no step, no preview, the rig the stored
-/// tune's and the picture the one before byte for byte, and the pane
-/// drawn again records nothing (item 1's fault, for app.rs). Control: the
-/// let-go check while the change is held.
+/// is brought forward is kept, as letting go of its number would keep it
+/// (the M3.10 review's R33), whether a pointer's click brings the tab
+/// forward, taking the focus from the number in the pass the pane is last
+/// drawn, or an assistive technology's, which leaves the focus on it and
+/// the pane undrawn (item 1's fault, for app.rs): no change under way or
+/// preview left, one step of that number alone, the rig the stored
+/// tune's, and nothing more recorded when the pane is drawn again; one
+/// undo gives the first picture back byte for byte. Control: the same
+/// check while the change is held, before each click.
 ///
 /// Lens B's yaw raised 1° in the pane: one step, a key of a newer rig
 /// painted, the picture the one before at every pixel where lens B weighs
@@ -1978,31 +1984,43 @@ fn the_panes_edits_reach_the_picture() {
     assert_eq!(key.frames[0].time, Time::ZERO, "the first frame");
     let own = camera(&h);
 
-    // A change under way, its tab hidden. A pointer's click on another
-    // tab takes the focus first, which lets go of the change as a step
-    // (a_lens_number_edits_only_its_lens_in_one_undo_step); an assistive
-    // technology's click leaves the focus where it was.
-    let before = done(&h);
-    hold(&mut h, &rs, StitchField::Yaw(1), 1.5);
-    must_fail("the let-go check while held", let_go(&h, before));
-    h.get_by_role_and_label(Role::Button, "Curves")
-        .click_accesskit();
-    until(&mut h, "the Curves tab forward", |h| {
-        h.query_by_role_and_label(Role::Button, "Curves")
-            .is_some_and(|b| b.accesskit_node().toggled() == Some(Toggled::True))
-    });
-    for _ in 0..3 {
-        h.step();
+    // A change under way, its tab put behind another, kept (R33): by a
+    // pointer's click on the tab, which takes the focus from the number
+    // in the pass the pane is last drawn, and by an assistive
+    // technology's, which leaves the focus on it and the pane undrawn.
+    let held = StitchField::Yaw(1);
+    for (how, pointer) in [("a pointer's click", true), ("an AccessKit click", false)] {
+        let before = done(&h);
+        hold(&mut h, &rs, held, 1.5);
+        must_fail(
+            &format!("the kept check while held, before {how}"),
+            kept(&h, before, &own.tune, held, 1.5),
+        );
+        let curves = h.get_by_role_and_label(Role::Button, "Curves");
+        if pointer {
+            curves.click();
+        } else {
+            curves.click_accesskit();
+        }
+        until(&mut h, &format!("the Curves tab forward by {how}"), |h| {
+            h.query_by_role_and_label(Role::Button, "Curves")
+                .is_some_and(|b| b.accesskit_node().toggled() == Some(Toggled::True))
+        });
+        for _ in 0..3 {
+            h.step();
+        }
+        if let Err(e) = kept(&h, before, &own.tune, held, 1.5) {
+            panic!("the Curves tab brought forward by {how}: {e}");
+        }
+        tab(&mut h, "Stitch");
+        for _ in 0..5 {
+            h.step();
+        }
+        kept(&h, before, &own.tune, held, 1.5).unwrap();
+        let back = undo_and_paint(&mut h, &rs, &own);
+        same_picture(&back, &first).unwrap();
     }
-    let_go(&h, before).unwrap();
-    common::until_shown(&mut h, &rs);
-    same_picture(&picture(&mut h), &first).unwrap();
-    tab(&mut h, "Stitch");
-    for _ in 0..5 {
-        h.step();
-    }
-    let_go(&h, before).unwrap();
-    into_view(&mut h, Role::SpinButton, StitchField::Yaw(1).label());
+    into_view(&mut h, Role::SpinButton, held.label());
     keep_png("stitch-pane.png", h.render().unwrap());
 
     // Lens B's yaw raised 1°: only where lens B weighs does it show.

@@ -480,19 +480,30 @@ pub fn stitch_ui(s: &mut AppState, ui: &mut egui::Ui) {
     apply(s, actions);
 }
 
-/// A change of the pane's under way let go, the project unchanged, when
-/// the pane wasn't drawn this pass: its tab is behind another, as when an
-/// assistive technology's click brings another tab forward and leaves
-/// the focus on the number, so that [`stitch_ui`] isn't called and its
-/// own let-go of a number that went away can't run. Without this the
-/// tune previewed would stay on screen with no step behind it, and the
-/// tab drawn again would record it as one. The app calls it once the
-/// tiles are drawn, every pass; it clears the pass's mark.
+/// A change of the pane's under way kept, as one `set_stitch` step of its
+/// value, when the pane wasn't drawn this pass: its tab is behind another.
+/// The rule is one however the tab went behind (the M3.10 review's R33):
+/// a change whose number loses the focus is kept, as a number let go of
+/// is. A pointer's click on another tab takes the focus from the number
+/// in the pass the pane is last drawn, and [`Form::settle`] keeps the
+/// change there; an assistive technology's click brings the tab forward
+/// with the focus left on the number, so that [`stitch_ui`] isn't called
+/// and its settle can't run, and this keeps it instead. A value
+/// `validate` refuses is refused as its release would be, the project
+/// unchanged and the refusal's words shown by its control. Without this
+/// the tune previewed would stay on screen with no step behind it. The
+/// app calls it once the tiles are drawn, every pass; it clears the
+/// pass's mark.
 pub(crate) fn let_go_unless_drawn(s: &mut AppState) {
     let drawn = std::mem::take(&mut s.reframe.stitch.drawn);
-    if !drawn && s.reframe.stitch.editing.is_some() {
-        apply(s, vec![Action::Editing(None), Action::Tune(None)]);
+    let Some(e) = s.reframe.stitch.editing.filter(|_| !drawn) else {
+        return;
+    };
+    let mut actions = vec![Action::Editing(None), Action::Tune(None)];
+    if let (Field::Stitch(f), Some(doc)) = (e.field, s.reframe.doc.as_ref()) {
+        actions.push(Action::Edit(f.step(), set_stitch(doc, f, e.value)));
     }
+    apply(s, actions);
 }
 
 /// Why the pane has nothing to stitch, the one line it then shows, or
