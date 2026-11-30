@@ -562,7 +562,12 @@ fn a_clip_that_cant_open_ends_the_run_with_its_code() {
 /// different frames, nothing resyncs, and `pair_wait` is recorded at the
 /// presents. Its control, the same lenses in Matroska, which has no
 /// tables to compare: refused by name, and no `pair_wait`, which only a
-/// locked pair records.
+/// locked pair records. Then the MP4 pair with `--smoke-yaw 90`, which
+/// has no project whose view it could turn: the run plays on, and the
+/// document says why in its one warning (the M3.10 review's R21), where
+/// the run without a yaw, given to the same check, has none. The arms
+/// for a first view key that aims and for a project that refuses the
+/// turn stay untested.
 #[test]
 fn the_smoke_run_plays_a_cameras_lenses_together() {
     let gpu = common::gpu();
@@ -586,8 +591,8 @@ fn the_smoke_run_plays_a_cameras_lenses_together() {
     let a = lens("lens-a", spherecut_synth::Pattern::Grid);
     let b = lens("lens-b", spherecut_synth::Pattern::Seam);
     // The run's document, played for `seconds` of the pair muxed as
-    // `muxed`.
-    let run = |muxed: MuxedAs, name: &str, seconds: f64| {
+    // `muxed`, the view turned by `yaw`.
+    let run = |muxed: MuxedAs, name: &str, seconds: f64, yaw: Option<f64>| {
         let clip =
             mux_video_streams_as(&[a.as_path(), b.as_path()], &dir.join(name), muxed).unwrap();
         let args = SmokeArgs {
@@ -600,7 +605,7 @@ fn the_smoke_run_plays_a_cameras_lenses_together() {
             decode_floor: None,
             control_ui_waits: false,
             raw_lenses: false,
-            yaw: None,
+            yaw,
         };
         let rs = common::render_state(&gpu);
         let mut h = common::harness(smoke_app(&gpu, &rs, args.clone()), &rs, [800.0, 600.0], 1.0);
@@ -615,9 +620,10 @@ fn the_smoke_run_plays_a_cameras_lenses_together() {
             "{}",
             r["streams"]
         );
-        r.clone()
+        doc
     };
-    let r = run(MuxedAs::Mp4, "lenses.mp4", 10.0);
+    let plain = run(MuxedAs::Mp4, "lenses.mp4", 10.0, None);
+    let r = &plain["result"];
     assert_eq!(
         r["lock"],
         serde_json::json!({"status": "locked", "field": null})
@@ -640,7 +646,8 @@ fn the_smoke_run_plays_a_cameras_lenses_together() {
     assert!(waits["samples"].as_u64().unwrap() > 0, "{waits}");
 
     // Control: the Matroska pair opens unlocked.
-    let r = run(MuxedAs::Matroska, "lenses.mkv", 0.5);
+    let mkv = run(MuxedAs::Matroska, "lenses.mkv", 0.5, None);
+    let r = &mkv["result"];
     must_fail("the Matroska pair locked", r["lock"]["status"] == "locked");
     assert_eq!(
         r["lock"],
@@ -651,6 +658,31 @@ fn the_smoke_run_plays_a_cameras_lenses_together() {
         r["stages"]["pair_wait"]["samples"].as_u64().unwrap() > 0,
     );
     eprintln!("unlocked: {} unpaired", r["frames"]["unpaired"]);
+
+    // A yaw with no project to turn: played, and said.
+    let not_applied = |doc: &serde_json::Value| {
+        let r = &doc["result"];
+        let want = serde_json::json!([
+            "--smoke-yaw 90: not applied: the run has no project whose view it could turn"
+        ]);
+        if doc["ok"] == true
+            && r["played_s"].as_f64().is_some_and(|p| p > 0.0)
+            && r["asked"]["yaw"] == 90.0
+            && doc["warnings"] == want
+        {
+            Ok(())
+        } else {
+            Err(format!(
+                "ok {}, played {} s, asked {}, warnings {}",
+                doc["ok"], r["played_s"], r["asked"], doc["warnings"]
+            ))
+        }
+    };
+    let yawed = run(MuxedAs::Mp4, "lenses-yaw.mp4", 0.5, Some(90.0));
+    not_applied(&yawed).unwrap();
+    assert_eq!(yawed["result"]["lock"]["status"], "locked");
+    let why = must_fail("the run with no yaw asked", not_applied(&plain));
+    eprintln!("no yaw: {why}");
 }
 
 /// What a run on [`common::insv_small`] left: its document, the key the
@@ -715,11 +747,15 @@ fn turned_by(q: glam::DQuat, from: Orientation, deg: f64) -> bool {
 /// the screenshot, no warning, and every key named in the docs, a
 /// stream's too; the last key painted is the doc's first view turned 90°.
 /// Then with `--smoke-raw-lenses`: the same pair, still locked, shown as
-/// its lenses.
+/// its lenses. Then stitched, with View ▸ Raw lenses turned on part way
+/// through the play for a few passes and off again, so that it ends
+/// stitched: the document says not stitched (`stitched` holds only for a
+/// run stitched at every pass, the M3.10 review's R20), and no raw view
+/// at the end, the lenses locked throughout.
 ///
-/// Controls: each document given to the other's checks; the unturned
-/// first view given to the yaw's check; and a key the docs don't name
-/// given to the docs' check.
+/// Controls: each document given to the other's checks, the first's to
+/// the third's too; the unturned first view given to the yaw's check;
+/// and a key the docs don't name given to the docs' check.
 #[test]
 fn the_smoke_run_plays_a_camera_file_stitched_and_as_raw_lenses() {
     let gpu = common::gpu();
@@ -822,6 +858,51 @@ fn the_smoke_run_plays_a_camera_file_stitched_and_as_raw_lenses() {
     // Each document given to the other's checks.
     must_fail("the raw lenses' run read as stitched", stitched(l));
     must_fail("the stitched run read as raw lenses", raw(r));
+
+    // Stitched, the stitch lost part way for a few passes and back by the
+    // end.
+    let lost_part_way = |r: &serde_json::Value| {
+        if r["stitched"] == false && r["raw_view"] == false && r["lock"]["status"] == "locked" {
+            Ok(())
+        } else {
+            Err(format!(
+                "stitched {}, raw view {}, lock {}",
+                r["stitched"], r["raw_view"], r["lock"]
+            ))
+        }
+    };
+    let part_way = args("smoke-stitch-lost", false, None);
+    let rs = common::render_state(&gpu);
+    let mut h = common::harness(
+        smoke_app(&gpu, &rs, part_way.clone()),
+        &rs,
+        [960.0, 600.0],
+        1.0,
+    );
+    let wait = Duration::from_secs(60);
+    common::step_until(&mut h, wait, "the run playing stitched", |a| {
+        a.smoke.as_ref().unwrap().playing() && a.state.stitched()
+    });
+    h.state_mut().state.raw_lenses = true;
+    for _ in 0..3 {
+        h.step();
+    }
+    assert!(!h.state().state.stitched());
+    h.state_mut().state.raw_lenses = false;
+    common::step_until(&mut h, wait, "the pair stitched again", |a| {
+        a.state.stitched()
+    });
+    assert!(
+        h.state().smoke.as_ref().unwrap().playing(),
+        "the run's seconds were up before the stitch came back"
+    );
+    run_to_end(&mut h);
+    assert!(h.state().state.stitched(), "the run ended stitched");
+    let lost_doc = read_json(&part_way.out);
+    assert_eq!(lost_doc["ok"], true, "{lost_doc}");
+    lost_part_way(&lost_doc["result"]).unwrap();
+    let why = must_fail("the run stitched throughout", lost_part_way(r));
+    eprintln!("stitched throughout: {why}");
 }
 
 /// The watchdog's exit, as a test sees it: the status, on a channel.

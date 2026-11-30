@@ -705,6 +705,11 @@ impl SmokeDriver {
         }
     }
 
+    /// Whether the run is playing: begun, and its seconds not yet up.
+    pub fn playing(&self) -> bool {
+        matches!(self.phase, Phase::Playing(_))
+    }
+
     /// Whether the run has ended and its document is written.
     pub fn done(&self) -> bool {
         matches!(self.phase, Phase::Done { .. })
