@@ -63,6 +63,7 @@ use spherecut_render::compare::{Plane, psnr_plane};
 use spherecut_render::{AdapterChoice, Gpu, RenderError, YuvLayout};
 use spherecut_sphere::orient::Ypr;
 use spherecut_synth::media::{self as synth, PERF_5K7_8BIT, PERF_8K_8BIT};
+use spherecut_testkit::memory::{self, MemoryRecord};
 use spherecut_testkit::{bench, tier2};
 
 /// PLAN's least: the software encoders' floor here (theirs are Tier 1's),
@@ -429,13 +430,36 @@ const UHD: Output = Output::Flat {
     short_side: 2160,
 };
 
+/// The machine's memory over each of an export row's runs (F094), the
+/// warm-up first, as the note beside the row's numbers gives it: each
+/// run's record as it began, as [`MemoryRecord`] prints it, and its
+/// change over the run.
+fn memory_note(name: &str, runs: &[[MemoryRecord; 2]]) -> String {
+    let each: Vec<String> = runs
+        .iter()
+        .enumerate()
+        .map(|(i, [began, ended])| {
+            let run = if i == 0 {
+                "warm-up".to_owned()
+            } else {
+                format!("run {i}")
+            };
+            format!("{run}: began {began}; over it {}", ended.since(began))
+        })
+        .collect();
+    format!("{name}: memory over each run: {}", each.join("; "))
+}
+
 /// `project` exported on `gpu` through VA-API alone, once to warm up
 /// and [`bench::runs`] times: frames a second over the whole export, and
-/// each stage's time a frame, recorded as `name`'s, and the median fps.
+/// each stage's time a frame, recorded as `name`'s, noted with the
+/// machine's memory as each run began and its change over the run (F094,
+/// [`memory_note`]), and the median fps.
 fn bench_export(gpu: &Gpu, name: &str, project: &Project, draft: bool, dir: &Path) -> f64 {
     let out = dir.join("bench.mp4");
     let mut fps = Vec::new();
     let mut stages: Vec<StageTimes> = Vec::new();
+    let mut records = Vec::new();
     let mut last = None;
     for run_n in 0..=bench::runs() {
         let mut p = project.clone();
@@ -445,7 +469,10 @@ fn bench_export(gpu: &Gpu, name: &str, project: &Project, draft: bool, dir: &Pat
             overwrite: true,
             ..ExportJob::new(p, &out, gpu.clone())
         };
-        let r = match run(job) {
+        let began = memory::read();
+        let r = run(job);
+        records.push([began, memory::read()]);
+        let r = match r {
             Ok(r) => r,
             Err(e) => {
                 bench::not_measured(name, &e);
@@ -473,6 +500,7 @@ fn bench_export(gpu: &Gpu, name: &str, project: &Project, draft: bool, dir: &Pat
             .as_ref()
             .map_or(String::new(), |f| format!(" (fell back: {})", f.reason)),
     ));
+    bench::note(memory_note(name, &records));
     bench::record_runs(name, &fps, "fps");
     let per_frame = |d: Duration| d.as_secs_f64() * 1e3 / r.frames as f64;
     for i in 0..parts(&r.stages).len() {
