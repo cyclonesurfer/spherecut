@@ -186,6 +186,7 @@ use spherecut_synth::code::{self as corner, CornerCode, Luma, Samples};
 use spherecut_synth::insv::{InsvSpec, write_insv};
 use spherecut_synth::media::{self as synth_media, Codec, Spec};
 use spherecut_testkit::control::must_fail;
+use spherecut_testkit::memory::{self, MemoryRecord};
 use spherecut_testkit::samples::{self, Mode};
 use spherecut_testkit::{bench, tier2};
 
@@ -1014,6 +1015,10 @@ struct Pass {
     /// `MemAvailable` as the pass began, in bytes, where `/proc/meminfo`
     /// says.
     mem_available: Option<u64>,
+    /// The machine's memory as the pass began and as it ended (F094),
+    /// read beside `mem_available` and as the pass is kept; records of
+    /// nothing, "not read", where the pass read none.
+    memory: [MemoryRecord; 2],
     /// Every sample each stage recorded, by [`Stage::name`].
     stages: BTreeMap<&'static str, Vec<f32>>,
     /// Where each stream decoded at the end, and whether it fell back.
@@ -1680,6 +1685,7 @@ fn unthrottled_with(
         // two of the four, and no stream could show its next frame.
         drop(first);
         let mem_available = mem_available_now();
+        let memory_began = memory::read();
         player.play();
         let mut meter = Meter::new(player.perf().clone(), streams.len(), Instant::now());
         let mut timeline = Timeline::new(path, run, "unthrottled", player.perf(), meter.begun);
@@ -1729,6 +1735,7 @@ fn unthrottled_with(
         drop(ui);
         let mut pass = finish_pass(pass, &player, watch);
         pass.mem_available = mem_available;
+        pass.memory = [memory_began, memory::read()];
         if let Some(t) = timeline {
             t.write();
         }
@@ -1790,6 +1797,7 @@ fn realtime_with(
         let mut presents = Vec::new();
         let mut samples = Vec::new();
         let mem_available = mem_available_now();
+        let memory_began = memory::read();
         player.play();
         let start = Instant::now();
         let mut meter = Meter::new(perf.clone(), streams.len(), start);
@@ -1881,6 +1889,7 @@ fn realtime_with(
         pass.presents = presents;
         pass.samples = samples;
         pass.mem_available = mem_available;
+        pass.memory = [memory_began, memory::read()];
         if let Some(t) = timeline {
             t.write();
         }
@@ -2219,8 +2228,11 @@ fn record_passes(clip: &str, run: &Run, u: &Pass, r: &Pass) {
             because(why)
         ));
     }
+    // A two-stream run notes the memory over its passes in record_pair.
     if r.lens_decoded.len() == 2 {
         record_pair(&name, run, &[u, r]);
+    } else {
+        bench::note(memory_note(&name, &[u, r]));
     }
 }
 
@@ -2250,13 +2262,32 @@ fn mem_note(name: &str, passes: &[&Pass]) -> String {
     )
 }
 
+/// The note beside a run's rows of the machine's memory over each of
+/// its `passes` (F094), unthrottled then real time where both ran: as
+/// the pass began, as [`MemoryRecord`] prints it (`Cached` and the huge
+/// pages' settings among it), and its change over the pass, as
+/// [`memory::MemoryDeltas`] prints it, so that a pass that slowed under
+/// memory pressure says so.
+fn memory_note(name: &str, passes: &[&Pass]) -> String {
+    let each: Vec<String> = passes
+        .iter()
+        .zip(["unthrottled", "real time"])
+        .map(|(p, pass)| {
+            let [began, ended] = &p.memory;
+            format!("{pass}: began {began}; over it {}", ended.since(began))
+        })
+        .collect();
+    format!("{name}: memory over each pass: {}", each.join("; "))
+}
+
 /// A two-stream run's rows of P-LOCK's (M3 plan 4.3), locked or not,
 /// from its `passes`, unthrottled then real time where both ran: the
 /// unpaired presents over them all, each lens's decodes since the open,
-/// path B's pool and the slots in the last, and a note of `MemAvailable`
-/// as each pass began ([`mem_note`]); of a real-time pass, the share of
-/// the presents that owed a frame that put one up, the frames dropped and
-/// skipped a lens and `MemAvailable` as it began; of a locked run, its
+/// path B's pool and the slots in the last, a note of `MemAvailable` as
+/// each pass began ([`mem_note`]) and one of the machine's memory over
+/// each ([`memory_note`]); of a real-time pass, the share of the presents
+/// that owed a frame that put one up, the frames dropped and skipped a
+/// lens and `MemAvailable` as it began; of a locked run, its
 /// pair resyncs, the pairs it presented, `pair_wait` and its lock. Both
 /// runs record their slots, since the lock takes all of `MAX_SLOTS` and
 /// the unlocked player its default.
@@ -2265,6 +2296,7 @@ fn record_pair(name: &str, run: &Run, passes: &[&Pass]) {
         return;
     };
     bench::note(mem_note(name, passes));
+    bench::note(memory_note(name, passes));
     let over = |of: fn(&Pass) -> u64| passes.iter().map(|p| of(p)).sum::<u64>() as f64;
     let real_time = passes.len() > 1;
     let pass = if real_time {
@@ -4708,8 +4740,10 @@ fn apart(presents: &[[Option<Time>; 2]]) -> usize {
 /// a frame downloaded or refused, a copied one with a frame on the GPU)
 /// or skip it (a kept pass with none on the GPU); the note of
 /// `MemAvailable` beside P-LOCK's rows gives both passes', and says when
-/// a pass didn't read it; [`stood_still`] fails with a slot free before
-/// the reads or claimed during them; lens 0's slot read for both fails
+/// a pass didn't read it, and the note of the machine's memory over each
+/// pass names each field for both, and fails the check when a pass read
+/// none; [`stood_still`] fails with a slot free before the reads or
+/// claimed during them; lens 0's slot read for both fails
 /// the codes' check, lens 1 a frame late in one present fails the
 /// harness's count, and lens 1 where another seek left it fails the
 /// landing's.
@@ -4826,6 +4860,35 @@ fn the_bench_harness_plays_a_locked_pair() {
         unread.contains(" MiB unthrottled"),
     );
     assert!(unread.contains("not read unthrottled, "), "{unread}");
+    // The machine's memory over each pass (F094), as the note beside
+    // every run's rows gives it: each field read, for both passes.
+    let memory_read = |note: &str| -> Result<(), String> {
+        let passes = ["unthrottled: ", "real time: "];
+        let fields = [
+            "MemAvailable ",
+            "Cached ",
+            "compact_stall ",
+            "thp_fault_fallback ",
+            "THP enabled ",
+            "defrag ",
+        ];
+        if note.contains("not read") {
+            return Err(format!("a field not read: {note}"));
+        }
+        if let Some(p) = passes.iter().find(|p| !note.contains(*p)) {
+            return Err(format!("no {p:?} pass: {note}"));
+        }
+        match fields.iter().find(|f| note.matches(*f).count() < 2) {
+            Some(f) => Err(format!("{f:?} not given for both passes: {note}")),
+            None => Ok(()),
+        }
+    };
+    let memory = memory_note("pair64", &[&u, &r]);
+    eprintln!("{memory}");
+    memory_read(&memory).unwrap();
+    let unread = memory_note("pair64", &[&Pass::default(), &Pass::default()]);
+    assert!(unread.contains("MemAvailable not read"), "{unread}");
+    must_fail("a pass that read no memory", memory_read(&unread));
     // Its presents scored as P-LOCK scores them: some owed a pair, and
     // its drops count once a pair.
     assert!(r.seconds.iter().any(|s| s.due > 0), "{:?}", r.seconds);
