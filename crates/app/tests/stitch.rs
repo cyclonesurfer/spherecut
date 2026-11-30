@@ -334,33 +334,128 @@ fn shown_unstitchable(h: &H, words: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether `h` shows an agent's project of a camera the table doesn't
+/// stitch as what it is: the project at `project` kept, its media's
+/// source the agent's dual fisheye `want`, shown as its lenses and not
+/// stitched, one Unstitchable notice in the table's `words`, the Lenses
+/// notice `lenses` (the bare file's, whose reason is the table's), and
+/// nothing offered to stitch it.
+fn kept_unstitchable(
+    h: &H,
+    project: &Path,
+    want: &DualFisheye,
+    words: &str,
+    lenses: &str,
+) -> Result<(), String> {
+    let s = &h.state().state;
+    let doc = s.reframe.doc.as_ref().ok_or("no project")?;
+    if doc.path.as_deref() != Some(project) {
+        return Err(format!("the project open is {:?}", doc.path));
+    }
+    if doc.media().map(|m| &m.source) != Some(&Source::DualFisheye(Box::new(want.clone()))) {
+        return Err("the media's source isn't the agent's dual fisheye".into());
+    }
+    if s.stitched() {
+        return Err("stitched".into());
+    }
+    if !s.raw_view() {
+        return Err("not shown as its lenses".into());
+    }
+    if count(s, &NoticeKind::Unstitchable) != 1 {
+        return Err("not one Unstitchable notice".into());
+    }
+    carries(s, &NoticeKind::Unstitchable, words)?;
+    match notice(s, &NoticeKind::Lenses) {
+        Some(t) if t == lenses => {}
+        Some(t) => return Err(format!("the Lenses notice is {t:?}, not {lenses:?}")),
+        None => return Err("no Lenses notice".into()),
+    }
+    if s.notices.get(&NoticeKind::StitchIt).is_some() {
+        return Err("a StitchIt notice".into());
+    }
+    if h.query_by_label(STITCH_IT).is_some() {
+        return Err(format!("a button labelled {STITCH_IT:?}"));
+    }
+    Ok(())
+}
+
+/// Step until the project file `project` is open on its media at `path`
+/// in an open newer than `epoch`, both lenses open and nothing being
+/// made, with the notice of `kind` up: the last file's notices went
+/// with it, so this one is the project's own.
+fn until_project_with(h: &mut H, project: &Path, path: &Path, epoch: u64, kind: NoticeKind) {
+    common::step_until(h, WAIT, &format!("the project with {kind:?}"), |a| {
+        let s = &a.state;
+        s.snapshot.epoch > epoch
+            && s.snapshot.path.as_deref() == Some(path)
+            && s.snapshot.streams.len() == 2
+            && !s.reframe.pending()
+            && s.reframe.doc.as_ref().and_then(|d| d.path.as_deref()) == Some(project)
+            && s.notices.get(&kind).is_some()
+    });
+}
+
 /// A camera the built-in table doesn't stitch (M3 plan 5.3) opens as its
 /// two lenses, with no project, saying so in the table's own words, as
 /// its report has them, beside the Lenses notice, and offers nothing to
-/// stitch it. Control: `insv_small()`, opened after in the same window,
-/// is stitched, and the same check of it fails.
+/// stitch it. An agent's project of it, whose media `project create`
+/// makes a dual fisheye (`camera_source` reads no refusal: amendment 11),
+/// is kept and shown the same way, as its lenses with the table's words
+/// and the same Lenses notice. Controls: an agent's project of
+/// `insv_small()`, opened after in the same window, is stitched, and
+/// both checks of it fail.
 #[test]
 fn an_unstitchable_cameras_file_shows_its_lenses_with_the_tables_words() {
     let _t = timed("an_unstitchable_cameras_file_shows_its_lenses_with_the_tables_words");
     let unstitchable = common::insv_unstitchable();
-    let words = read(&unstitchable)
+    let small = common::insv_small();
+    let refused = read(&unstitchable);
+    let words = refused
         .report
         .camera_file
         .table_refusal
+        .clone()
         .expect("the table refuses it");
+    let theirs = refused.source.unwrap().expect("camera_source's source");
+    let ours = read(small).source.unwrap().expect("camera_source's source");
+    let (agents, _) = saved(
+        "stitch-unstitchable-agents",
+        camera_media(&unstitchable, &theirs),
+    );
+    let (small_agents, _) = saved("stitch-unstitchable-small", camera_media(small, &ours));
     let gpu = common::gpu();
     let (_rs, mut h) = window(&gpu, &unstitchable);
     until_lenses_with(&mut h, &unstitchable, NoticeKind::Unstitchable);
     h.step();
     shown_unstitchable(&h, &words).unwrap();
+    let lenses = notice(&h.state().state, &NoticeKind::Lenses).unwrap();
 
-    // Control.
-    h.state_mut().state.open(common::insv_small().to_path_buf());
+    // An agent's project of it: kept, and shown as its lenses.
+    let epoch = h.state().state.snapshot.epoch;
+    open_next(&mut h, &agents);
+    until_project_with(
+        &mut h,
+        &agents,
+        &unstitchable,
+        epoch,
+        NoticeKind::Unstitchable,
+    );
+    h.step();
+    eprintln!("the agent's project: {:#?}", texts(&h.state().state));
+    kept_unstitchable(&h, &agents, &theirs, &words, &lenses).unwrap();
+
+    // Controls.
+    open_next(&mut h, &small_agents);
     common::until_stitched(&mut h);
     must_fail(
-        "a stitched camera's file is shown as one the table refuses",
+        "a stitched camera's project is shown as one the table refuses",
         shown_unstitchable(&h, &words),
     );
+    let why = must_fail(
+        "a stitched camera's project is kept as one the table refuses",
+        kept_unstitchable(&h, &small_agents, &ours, &words, &lenses),
+    );
+    eprintln!("a stitched camera's project, kept as one the table refuses: {why}");
     finish(h);
 }
 
@@ -3102,6 +3197,16 @@ fn blended(rig: &Rig, view: &ViewParams, size: (u32, u32)) -> usize {
     n
 }
 
+/// Rung 5's view check, on [`blended`]'s count `n`: some pixel of the
+/// rect blends, so that a tune of either lens shows in it.
+fn some_blend(n: usize) -> Result<(), String> {
+    if n > 0 {
+        Ok(())
+    } else {
+        Err("no pixel of the rect blends".into())
+    }
+}
+
 /// D32's other-driver rule, as amended (DECISIONS.md, D32): PSNR at
 /// least 48 dB, SSIM at least 0.995, at most 4 pixels with a channel
 /// more than 4 LSB off and none more than 8 LSB off.
@@ -3178,6 +3283,9 @@ fn until_newer_rig(h: &mut H, rs: &egui_wgpu::RenderState, rev: u64) {
 /// both lenses weigh. The window's picture passes D32's other-driver
 /// rule against the reference too (item 10's Tier 1 control).
 ///
+/// The view's control: the view painted before the turn, which looks
+/// into the front lens, has no pixel where both weigh.
+///
 /// Control, the plan's ("its Tune::default() control"): the same window
 /// with `controls.default_tune` set, which has `Doc::sync_rig` build the
 /// rig with `Tune::default()` and drops nothing else, painted under a
@@ -3192,6 +3300,8 @@ fn the_viewer_matches_the_still_renderer_on_the_stitch_fixture() {
     let gpu = common::gpu();
     let (rs, mut h) = window(&gpu, &fx.fixed);
     common::until_stitched(&mut h);
+    common::until_shown(&mut h, &rs);
+    let unturned = common::last_drawn(&rs).expect("a painted key").view;
     turn(&mut h, 90.0);
     common::until_shown(&mut h, &rs);
     let s = &h.state().state;
@@ -3207,7 +3317,13 @@ fn the_viewer_matches_the_still_renderer_on_the_stitch_fixture() {
          {} past 1 LSB, the largest {} LSB at {:?}",
         r.shown.size, m.differ, m.past_1, m.largest, m.at
     );
-    assert!(both > 0, "no pixel blends");
+    some_blend(both).unwrap();
+    let before = blended(&rig, &unturned, r.shown.size);
+    eprintln!("the view before the turn: {before} pixels blend");
+    must_fail(
+        "the view before the turn, into the front lens",
+        some_blend(before),
+    );
     rung5_bar(&m).unwrap();
     let (d, verdict) = by_the_other_driver_rule(&r.shown, &r.want);
     eprintln!("the tuned picture by the other-driver rule: {d}");
@@ -3251,9 +3367,12 @@ fn the_viewer_matches_the_still_renderer_on_the_stitch_fixture() {
 /// the first frame and then on the last, landed on by a seek to its time
 /// (frame 7 at the file's rate): each time the viewer's rect is within
 /// 1 LSB of rung 5's reference with `f.auto_gains` taken at that frame's
-/// time, and the two pictures differ. Control: the first frame's gains
-/// given to the last frame's reference must miss; a viewer that packed
-/// the gains once at the open would pass without it.
+/// time, and the two pictures differ; each frame's rect has pixels where
+/// both lenses weigh, so that the two lenses' gains both show in it.
+/// Controls: the first frame's gains given to the last frame's reference
+/// must miss, since a viewer that packed the gains once at the open
+/// would pass without it; and the view painted before the turn, into
+/// the front lens, has no pixel where both weigh.
 #[test]
 fn the_viewer_follows_the_auto_gains_frame_by_frame() {
     let _t = timed("the_viewer_follows_the_auto_gains_frame_by_frame");
@@ -3263,16 +3382,24 @@ fn the_viewer_follows_the_auto_gains_frame_by_frame() {
     let gpu = common::gpu();
     let (rs, mut h) = window(&gpu, &fx.auto);
     common::until_stitched(&mut h);
+    common::until_shown(&mut h, &rs);
+    let unturned = common::last_drawn(&rs).expect("a painted key").view;
     turn(&mut h, 90.0);
     common::until_shown(&mut h, &rs);
     let first = rung5(&gpu, &mut h, &rs, fx, &rig, &f.auto_gains, DebugMode::Off);
     assert_eq!(first.key.frames[0].time, Time::ZERO);
+    let both = blended(&rig, &first.key.view, first.shown.size);
     let m = first.misses();
     eprintln!(
-        "the first frame: {} pixels blend; {} past 1 LSB, the largest {} LSB",
-        blended(&rig, &first.key.view, first.shown.size),
-        m.past_1,
-        m.largest
+        "the first frame: {both} pixels blend; {} past 1 LSB, the largest {} LSB",
+        m.past_1, m.largest
+    );
+    some_blend(both).unwrap();
+    let before = blended(&rig, &unturned, first.shown.size);
+    eprintln!("the view before the turn: {before} pixels blend");
+    must_fail(
+        "the view before the turn, into the front lens",
+        some_blend(before),
     );
     rung5_bar(&m).unwrap();
 
@@ -3294,15 +3421,17 @@ fn the_viewer_follows_the_auto_gains_frame_by_frame() {
     common::until_shown(&mut h, &rs);
     let last = rung5(&gpu, &mut h, &rs, fx, &rig, &f.auto_gains, DebugMode::Off);
     one_clip_time(&last.key).unwrap();
+    let both = blended(&rig, &last.key.view, last.shown.size);
     let m = last.misses();
     eprintln!(
-        "the last frame, at {at:?}: gains {:?} against the first's {:?}; {} past 1 LSB, the \
-         largest {} LSB",
+        "the last frame, at {at:?}: gains {:?} against the first's {:?}; {both} pixels \
+         blend; {} past 1 LSB, the largest {} LSB",
         f.auto_gains.at(at),
         f.auto_gains.at(Time::ZERO),
         m.past_1,
         m.largest
     );
+    some_blend(both).unwrap();
     rung5_bar(&m).unwrap();
     assert_ne!(last.shown, first.shown, "the two frames' pictures");
     // The control: the first frame's gains on the last frame.
@@ -3361,7 +3490,6 @@ fn hardware_gpu() -> spherecut_render::Gpu {
 fn rung5_on_the_hardware_adapter() {
     tier2::require_hw_run();
     let gpu = hardware_gpu();
-    let _t = timed("rung5_on_the_hardware_adapter");
     eprintln!("on {}", gpu.caps.info.name);
     let fx = fixture();
     let f = &fx.f;

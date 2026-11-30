@@ -443,17 +443,17 @@ fn no_pairs_key(key: Option<&DrawKey>) -> Result<(), String> {
 /// fisheye, with the agent's trim: the window opens the project, its pair
 /// locked and stitched through a rig, the viewer's painted key a pair's
 /// (two slots of one clip time, from two streams, under the rig), with no
-/// Lenses notice; its path,
-/// name, trim, undo step and lock are kept, so an agent's edit waits for
-/// it; the export waits for the stitched export (m3-plan 13.2); a marker
-/// is an edit, and it saves. Then, in the same window, an agent's project
-/// of a camera's raw file that names no camera: the window opens it on
-/// the clip's one stream, the probe finds the file's two lenses, and they
-/// open side by side in the project's raw view, no pair's key painted,
-/// with the project, its history, its lock and its notices kept; a zoom there makes no edit, the
-/// export waits, a marker is an edit, and it saves. Controls: that raw
-/// file's project isn't stitched; the raw view's key given to the pair's
-/// check, and the stitched pair's to the raw view's.
+/// Lenses notice; its path, name, trim, undo step and lock are kept, so
+/// an agent's edit waits for it; the export waits for the stitched export
+/// (m3-plan 13.2); a marker is an edit, and it saves. Then, in the same
+/// window, an agent's project of a camera's raw file that names no
+/// camera: the window opens it on the clip's one stream, the probe finds
+/// the file's two lenses, and they open side by side in the project's raw
+/// view, no pair's key painted, with the project, its history, its lock
+/// and its notices kept; a zoom there makes no edit, the export waits, a
+/// marker is an edit, and it saves. Controls: that raw file's project
+/// isn't stitched; the raw view's key given to the pair's check, and the
+/// stitched pair's to the raw view's.
 #[test]
 fn an_agent_made_insv_project_stays_open() {
     let camera = Folder::of("agents-insv-camera", |dir| {

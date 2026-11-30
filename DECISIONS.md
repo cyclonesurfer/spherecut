@@ -12928,7 +12928,12 @@ What, as `crates/app` has it:
   with the `StitchIt` notice ("The camera's lenses can be stitched") and
   its button. A project whose tracks aren't the probe's lenses is kept,
   the file reopened locked on the probe's lenses, with
-  `LENSES_OTHER_TRACKS`.
+  `LENSES_OTHER_TRACKS`. A project of a camera the table doesn't
+  stitch, which agents' `project create` still makes a dual fisheye
+  (`camera_source` reads no refusal: plan amendment 11), is kept and
+  shown as its lenses, with the `Unstitchable` notice in the table's
+  words and `LENSES_UNSTITCHABLE`, as the bare file is
+  (`an_unstitchable_cameras_file_shows_its_lenses_with_the_tables_words`).
 - **One-click source edits**, each one `set_source` and one undo step
   under its label (`source.rs`): **Stitch it** (`STITCH_IT`, the notice's
   button) gives an equirect media of a camera's file the camera's
