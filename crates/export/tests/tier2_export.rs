@@ -46,6 +46,24 @@
 //!   decode where the chooser picks from the checks, then run at 30 fps
 //!   or more; a missing clip 8 leaves its row not measured and the test
 //!   skipped, once the 5.7K30 row is recorded and judged.
+//! - `stitched_export_matches_preview`: every frame of clip 1
+//!   (`clip1_8k30`) made a project through the camera path, decoded
+//!   where doctor's checks pick, exported flat 3840×2160 on a side seam
+//!   and 360 at 3840×1920 through h264_vaapi and hevc_vaapi, against the
+//!   pair reference of the lenses decoded in software through a rig the
+//!   test builds from the file's calibration and the built-in table's
+//!   geometry (real footage has no truth, so the reference and the export
+//!   share the probe and the table), at M2's VA-API floors; each export's
+//!   worst and median are noted. Controls on the flat H.264 export, each
+//!   required to miss: lens 1 a frame late, both late, and gains of 1.25
+//!   and 0.8.
+//! - `rung4_on_the_hardware_adapter`: rung 4's four cells of 11.5's
+//!   fixture (tests/stitched.rs), exported on the hardware adapter,
+//!   decoded where doctor's checks pick, and on lavapipe in software, each
+//!   at its blessed floor (tests/common); each output through h264_vaapi
+//!   and hevc_vaapi at M2's floors; and the first pair's still on the
+//!   hardware adapter against lavapipe's by D32's other-driver rule. The
+//!   tune dropped must miss each cell's floor and the rule.
 //!
 //! One test runs at Tier 1, in plain `cargo test`:
 //!
@@ -66,8 +84,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{
-    Scratch, frames, grid, luma, measure, media_path, open, orient, project, references_on, run,
-    secs, with_encoder, worst,
+    RUNG4_360_X264, RUNG4_360_X265, RUNG4_FLAT_X264, RUNG4_FLAT_X265, Scratch, frames, grid,
+    lens_frames, luma, measure, media_path, open, orient, pair_references, project, references_on,
+    run, secs, with_encoder, worst,
 };
 use serde_json::{Value, json};
 use spherecut_agent::Roots;
@@ -75,31 +94,38 @@ use spherecut_agent::rpc::{CallCx, Tools};
 use spherecut_agent::tools::Spherecut;
 use spherecut_core::cancel::StopToken;
 use spherecut_core::project::{
-    AnyKeys, Aspect, AudioChoice, Codec, Ease, Edit, EncoderChoice, ExportSettings, INITIAL_VIEW,
-    Key, KeyId, Orientation, Output, Project, Quality, Range,
+    AnyKeys, Aspect, AudioChoice, Codec, Ease, Edit, EncoderChoice, ExportSettings, Gains,
+    INITIAL_VIEW, Key, KeyId, Orientation, Output, Project, Quality, Range,
 };
 use spherecut_core::time::Time;
 use spherecut_export::encoder::quality_level::{
     BALANCED, HIGH_QUALITY, PRE_ENCODE, QUALITY, VALID, VBAQ,
 };
-use spherecut_export::{DecodeReport, Decoder, ExportJob, Fallback, FramePlan, Report, StageTimes};
+use spherecut_export::{
+    DecodeReport, Decoder, ExportFault, ExportJob, Fallback, FramePlan, Report, StageTimes,
+};
 use spherecut_media::backend::{
-    FfmpegBackend, MediaBackend, NextFrame, SeekMode, SeekOutcome, VideoFrame, VideoRequest,
+    DecodeMode, FfmpegBackend, MediaBackend, NextFrame, SeekMode, SeekOutcome, VideoFrame,
+    VideoRequest,
 };
 use spherecut_media::doctor::{self, Check, CheckResult, Options};
 use spherecut_media::hw::{self, GpuIds};
 use spherecut_media::mp4;
 use spherecut_media::probe::{self, ProbeReport};
-use spherecut_media::project::{camera_source, project_media};
+use spherecut_media::project::{camera_source, project_media, table_geometry, trailer_source};
 use spherecut_media::spherical;
-use spherecut_render::compare::{Plane, psnr_plane};
+use spherecut_render::compare::{self, Plane, psnr_plane};
 use spherecut_render::output::frame_views_at;
 use spherecut_render::reference::sphere_dir;
-use spherecut_render::{AdapterChoice, Gpu, RenderError, YuvLayout};
+use spherecut_render::{
+    AdapterChoice, Filter, Gpu, Image, LensFrame, Pixels, Placement, PlaneSource, RenderError,
+    SourceFrames, StillOptions, StillRenderer, YuvLayout,
+};
 use spherecut_sphere::orient::Ypr;
-use spherecut_sphere::rig::Rig;
+use spherecut_sphere::rig::{Rig, Tune};
 use spherecut_synth::insv::{InsvSpec, write_insv};
 use spherecut_synth::media::{self as synth, PERF_5K7_8BIT, PERF_8K_8BIT};
+use spherecut_synth::project::stitch_fixture;
 use spherecut_testkit::control::must_fail;
 use spherecut_testkit::memory::{self, CLEAR_REFS, MemoryRecord, peak_rss_growth_kib};
 use spherecut_testkit::{bench, samples, tier2};
@@ -1496,14 +1522,583 @@ fn bench_export_4k30_from_insv() {
     }
 }
 
-#[test]
-#[ignore = "tier2: M3.11 unit (c): needs a GPU with VA-API encode, Vulkan Video, the X5 samples and hw-test's perf clips"]
-fn stitched_export_matches_preview() {
-    todo!()
+/// 360 at 3840 × 1920, the smallest 360 preset, inside the hardware
+/// encoders' 4096 (pipeline.rs's `H264_HARDWARE_WIDTH`).
+const SPHERE: Output = Output::Equirect {
+    width: 3840,
+    orientation: Orientation::IDENTITY,
+};
+
+/// Whether a worst frame keeps `floor`, PSNR and SSIM both; when not,
+/// which it misses.
+fn within((psnr, ssim): (f64, f64), (floor_psnr, floor_ssim): (f64, f64)) -> Result<(), String> {
+    match (psnr >= floor_psnr, ssim >= floor_ssim) {
+        (true, true) => Ok(()),
+        (false, true) => Err(format!("PSNR {psnr:.2} < {floor_psnr}")),
+        (true, false) => Err(format!("SSIM {ssim:.5} < {floor_ssim}")),
+        (false, false) => Err(format!(
+            "PSNR {psnr:.2} < {floor_psnr} and SSIM {ssim:.5} < {floor_ssim}"
+        )),
+    }
+}
+
+/// M2's Tier 2 floor for h264_vaapi's flat 8-bit export ([`cases`]):
+/// odin's on the synthetic grid less 3 dB and 0.003.
+const H264_VAAPI_FLOOR: (f64, f64) = (47.7, 0.994);
+
+/// hevc_vaapi's, as [`cases`] holds it.
+const HEVC_VAAPI_FLOOR: (f64, f64) = (50.1, 0.995);
+
+/// Frames of each lens of a camera's file decoded in software, from the
+/// start, by the stream each track names, as `common::lens_frames`
+/// decodes them, handed out a stretch at a time ([`LensReader::upto`]):
+/// every frame of an 8K pair, held at once, would take gigabytes.
+struct LensReader {
+    decs: [Box<dyn spherecut_media::backend::VideoDecode>; 2],
+    /// The last frame each lens handed out, shown at the next stretch's
+    /// start.
+    held: [Option<Arc<VideoFrame>>; 2],
+    /// A frame decoded past the last stretch's end.
+    ahead: [Option<Arc<VideoFrame>>; 2],
+}
+
+impl LensReader {
+    fn open(master: &Path) -> LensReader {
+        let report = probe::probe(master).unwrap();
+        let tracks = report
+            .camera_file
+            .lenses
+            .as_ref()
+            .expect("a camera's pair of lenses")
+            .tracks;
+        let decs = tracks.map(|stream| {
+            let req = VideoRequest {
+                stream: Some(stream),
+                decode: DecodeMode::Software,
+                ..VideoRequest::default()
+            };
+            FfmpegBackend::new().open_video(master, &req).unwrap()
+        });
+        LensReader {
+            decs,
+            held: [None, None],
+            ahead: [None, None],
+        }
+    }
+
+    /// Each lens's frames from the last stretch's end through `until`:
+    /// the one shown then, and every frame at or before `until`, so that
+    /// `common::held` finds the frame shown at any time of the stretch.
+    fn upto(&mut self, until: Time) -> [Vec<Arc<VideoFrame>>; 2] {
+        let stop = StopToken::never();
+        let mut out: [Vec<Arc<VideoFrame>>; 2] = [Vec::new(), Vec::new()];
+        for (k, frames) in out.iter_mut().enumerate() {
+            frames.extend(self.held[k].take());
+            loop {
+                let f = match self.ahead[k].take() {
+                    Some(f) => f,
+                    None => match self.decs[k].next_frame(&stop).unwrap() {
+                        NextFrame::Frame(f) => f,
+                        NextFrame::End | NextFrame::Stopped => break,
+                    },
+                };
+                if f.time > until {
+                    if frames.is_empty() {
+                        frames.push(f.clone());
+                    }
+                    self.ahead[k] = Some(f);
+                    break;
+                }
+                frames.push(f);
+            }
+            self.held[k] = frames.last().cloned();
+        }
+        out
+    }
+}
+
+/// The frames judged at once by [`judge_pair`].
+const STRETCH: usize = 8;
+
+/// Each frame of `out`, `project`'s export, against the pair reference
+/// of `master`'s lenses ([`pair_references`]) through `rig` with
+/// `gains`, rendered on `gpu` in `yuv`, a stretch of frames at a time:
+/// each one's luma PSNR and SSIM.
+fn judge_pair(
+    gpu: &Gpu,
+    project: &Project,
+    master: &Path,
+    out: &Path,
+    rig: &Rig,
+    gains: &Gains,
+    yuv: YuvLayout,
+) -> Vec<(f64, f64)> {
+    let plan = FramePlan::new(project.the_clip().source, project.the_sequence().rate).unwrap();
+    let size = project.the_sequence().output.size();
+    let mut lenses = LensReader::open(master);
+    let mut dec = open(out);
+    let stop = StopToken::never();
+    let SeekOutcome::Frame { frame, .. } = dec.seek(Time::ZERO, SeekMode::Exact, &stop).unwrap()
+    else {
+        panic!("seek stopped");
+    };
+    let mut next = Some(frame);
+    let mut m = Vec::new();
+    let mut n = 0u64;
+    while next.is_some() {
+        let mut got = Vec::new();
+        while got.len() < STRETCH {
+            let Some(f) = next.take() else {
+                break;
+            };
+            got.push(f);
+            if let NextFrame::Frame(f) = dec.next_frame(&stop).unwrap() {
+                next = Some(f);
+            }
+        }
+        for g in &got {
+            let (w, h, _) = luma(g.as_ref());
+            assert_eq!(
+                (w, h),
+                (size.0 as usize, size.1 as usize),
+                "{} decodes at another size than the output's",
+                out.display()
+            );
+        }
+        let which: Vec<u64> = (n..n + got.len() as u64).collect();
+        let until = plan.source_time(*which.last().unwrap()).unwrap();
+        let shown = lenses.upto(until);
+        let want = pair_references(gpu, project, &shown, rig, gains, yuv, &which);
+        m.extend(measure(
+            got.iter()
+                .map(|g| g.as_ref())
+                .zip(want.iter().map(Vec::as_slice)),
+        ));
+        n += got.len() as u64;
+    }
+    m
+}
+
+/// The median of `values`, by the nearest rank.
+fn median(values: &[f64]) -> f64 {
+    bench::percentile(values, 50.0).unwrap_or(f64::NAN)
+}
+
+/// The reference rig of a camera's file for [`stitched_export_matches_preview`],
+/// built by the test, never `DualFisheye::rig` of the project: the
+/// file's calibration as the test reads it again, `trailer_source`'s
+/// unchecked source and its snapshot's `calibration()`, as
+/// `DualFisheye::rig` passes it; the built-in table's geometry for that
+/// source (`table_geometry`); `Tune::default()`; front track 0; and the
+/// probe's sides. Real footage has no truth, so the reference and the
+/// export share the probe and the table.
+fn reference_rig(master: &Path, report: &ProbeReport) -> Rig {
+    let d = trailer_source(spherecut_media::Source::path(master), report)
+        .unwrap()
+        .expect("a calibration a stitch reads");
+    Rig::build(
+        &d.calibration.calibration(),
+        &table_geometry(&d),
+        &Tune::default(),
+        0,
+        sides_of(report, d.tracks),
+    )
+    .unwrap()
 }
 
 #[test]
-#[ignore = "tier2: M3.11 unit (c): needs a GPU (RADV) with VA-API"]
+#[ignore = "tier2: needs a GPU with VA-API encode, Vulkan Video, the X5 samples and hw-test's perf clips"]
+fn stitched_export_matches_preview() {
+    let gpu = hardware_gpu();
+    let clip1 = samples::role("clip1_8k30");
+    let adapter = gpu.caps.info.name.clone();
+    let report = probe::probe(&clip1).unwrap();
+    let checks: Arc<[Check]> = doctor::decode_checks(&node_of(&gpu)).into();
+    let rig = reference_rig(&clip1, &report);
+    let off = Gains::Off {};
+    let scratch = Scratch::new("tier2-stitched-preview");
+    // One export of clip 1 with `fault` in its job, its checks' names
+    // holding the colour check, and its frames against the reference.
+    let export = |project: &Project, what: &str, fault: ExportFault| -> (f64, f64) {
+        let out = scratch.0.join("clip1.mp4");
+        let job = ExportJob {
+            decoder: Decoder::Auto,
+            decode_checks: Some(checks.clone()),
+            overwrite: true,
+            fault,
+            ..ExportJob::new(project.clone(), &out, gpu.clone())
+        };
+        let began = Instant::now();
+        let r = run(job).unwrap_or_else(|e| panic!("clip 1 {what}: {e}"));
+        let took = began.elapsed().as_secs_f64();
+        let names: Vec<&str> = r.checks.iter().map(|c| c.name).collect();
+        assert!(names.contains(&"color"), "clip 1 {what}: checks {names:?}");
+        let yuv = if r.ten_bit {
+            YuvLayout::I010
+        } else {
+            YuvLayout::I420
+        };
+        let m = judge_pair(&gpu, project, &clip1, &out, &rig, &off, yuv);
+        std::fs::remove_file(&out).ok();
+        assert_eq!(m.len() as u64, r.frames, "clip 1 {what}: frames judged");
+        let (w, psnr, ssim) = (
+            worst(&m),
+            median(&m.iter().map(|x| x.0).collect::<Vec<_>>()),
+            median(&m.iter().map(|x| x.1).collect::<Vec<_>>()),
+        );
+        let line = format!(
+            "clip 1 {what} on {adapter}: {} frames at {}x{} through {} in {took:.1} s, decoded on \
+             {}{}; worst luma PSNR {:.2} dB and SSIM {:.5}, median {psnr:.2} dB and {ssim:.5}",
+            r.frames,
+            r.size.0,
+            r.size.1,
+            r.encoder,
+            r.decode.path,
+            r.decode
+                .fallback
+                .as_ref()
+                .map_or(String::new(), |f| format!(" (fell back: {})", f.reason)),
+            w.0,
+            w.1,
+        );
+        eprintln!("{line}");
+        bench::note(line);
+        w
+    };
+    let mut failed = Vec::new();
+    for (codec, encoder, floor) in [
+        (Codec::H264, "h264_vaapi", H264_VAAPI_FLOOR),
+        (Codec::Hevc, "hevc_vaapi", HEVC_VAAPI_FLOOR),
+    ] {
+        for (output, look) in [
+            (UHD, "flat 3840x2160 on a side seam"),
+            (SPHERE, "360 3840x1920"),
+        ] {
+            let what = format!("{look} {encoder}");
+            let project = camera_project(&clip1, output, codec, EncoderChoice::Vaapi, None);
+            let w = export(&project, &what, ExportFault::default());
+            match within(w, floor) {
+                Ok(()) => eprintln!(
+                    "clip 1 {what}: {:.2} dB and {:.5} above its floor {floor:?}",
+                    w.0 - floor.0,
+                    w.1 - floor.1
+                ),
+                Err(why) => failed.push(format!("clip 1 {what}: {why}, under {floor:?}")),
+            }
+        }
+    }
+    // Controls on the flat H.264 export, each required to miss its floor.
+    let flat = camera_project(&clip1, UHD, Codec::H264, EncoderChoice::Vaapi, None);
+    for (what, fault) in [
+        (
+            "lens 1 a frame late",
+            ExportFault {
+                late: [0, 1],
+                ..ExportFault::default()
+            },
+        ),
+        (
+            "both a frame late",
+            ExportFault {
+                late: [1, 1],
+                ..ExportFault::default()
+            },
+        ),
+        (
+            "gains 1.25 on lens A and 0.8 on lens B",
+            ExportFault {
+                gains: Some([[1.25; 3], [0.8; 3]]),
+                ..ExportFault::default()
+            },
+        ),
+    ] {
+        let what = format!("flat h264_vaapi, {what}");
+        let w = export(&flat, &what, fault);
+        let why = must_fail(
+            &format!("clip 1 {what} keeps its floor"),
+            within(w, H264_VAAPI_FLOOR),
+        );
+        eprintln!(
+            "clip 1 {what}: missed ({why}): {:.2} dB and {:.5} under its floor",
+            H264_VAAPI_FLOOR.0 - w.0,
+            H264_VAAPI_FLOOR.1 - w.1
+        );
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// D32's other-driver rule, as amended (DECISIONS.md, D32), as the app's
+/// rung 5 judges it (crates/app/tests/stitch.rs): PSNR at least 48 dB,
+/// SSIM at least 0.995, at most 4 pixels with a channel more than 4 LSB
+/// off and none more than 8 LSB off.
+#[derive(Debug, Clone, Copy)]
+struct OtherDriver {
+    psnr: f64,
+    ssim: f64,
+    past_4: usize,
+    largest_lsb: f64,
+}
+
+impl std::fmt::Display for OtherDriver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "PSNR {:.2} dB, SSIM {:.5}, {} pixels more than 4 LSB off, the largest {:.0} LSB",
+            self.psnr, self.ssim, self.past_4, self.largest_lsb
+        )
+    }
+}
+
+/// An 8-bit still's pixels, for spherecut_render::compare.
+fn rgb_view(still: &Image) -> compare::View<'_, u8> {
+    let Pixels::Rgb8(rgb) = &still.pixels else {
+        panic!("an 8-bit still")
+    };
+    compare::View::new(still.width as usize, still.height as usize, 3, rgb)
+}
+
+/// `got` against `want` by [`OtherDriver`]'s rule, through
+/// spherecut_render::compare's psnr, ssim and diff_stats: its numbers,
+/// with the rule's verdict.
+fn by_the_other_driver_rule(got: &Image, want: &Image) -> (OtherDriver, Result<(), String>) {
+    let (g, w) = (rgb_view(got), rgb_view(want));
+    let psnr = compare::psnr(g, w).unwrap();
+    let ssim = compare::ssim(g, w).unwrap();
+    let past = compare::diff_stats(g, w, 4.0 / 255.0).unwrap();
+    let d = OtherDriver {
+        psnr,
+        ssim,
+        past_4: past.count_over,
+        largest_lsb: past.max * 255.0,
+    };
+    let fails: Vec<String> = [
+        (psnr < 48.0).then(|| format!("PSNR {psnr:.2} dB under 48")),
+        (ssim < 0.995).then(|| format!("SSIM {ssim:.5} under 0.995")),
+        (d.past_4 > 4).then(|| format!("{} pixels more than 4 LSB off", d.past_4)),
+        (d.largest_lsb > 8.0 + 1e-9)
+            .then(|| format!("{:.0} LSB off at {:?}", d.largest_lsb, past.worst)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let verdict = if fails.is_empty() {
+        Ok(())
+    } else {
+        Err(fails.join("; "))
+    };
+    (d, verdict)
+}
+
+/// The still of `project`'s first frame on `gpu`: `render_blurred` of
+/// the pair of `lenses`' first frames stitched through `rig` with
+/// `gains` read at lens 0's time, through the frame's one view, 8-bit
+/// RGB, filtered as the export filters on that GPU.
+fn first_still(
+    gpu: &Gpu,
+    project: &Project,
+    lenses: &[Vec<Arc<VideoFrame>>; 2],
+    rig: &Rig,
+    gains: &Gains,
+) -> Image {
+    let sequence = project.the_sequence();
+    let clip = project.the_clip();
+    let size = sequence.output.size();
+    let plan = FramePlan::new(clip.source, sequence.rate).unwrap();
+    let views = frame_views_at(
+        &clip.view,
+        project.targets(),
+        &sequence.output,
+        size,
+        plan.source_time(0).unwrap().to_secs_f64(),
+        plan.rate().frame_duration().to_secs_f64(),
+        false,
+    );
+    let opts = StillOptions {
+        filter: if gpu.caps.anisotropy {
+            Filter::Anisotropic
+        } else {
+            Filter::Isotropic
+        },
+        placement: Placement::FULL,
+        ..StillOptions::default()
+    };
+    let first = [&lenses[0][0], &lenses[1][0]];
+    let pair = SourceFrames::Pair {
+        lenses: first.map(|f| LensFrame {
+            frame: f.as_ref(),
+            from: PlaneSource::Bytes,
+        }),
+        rig,
+        gains: gains.at(first[0].time),
+    };
+    StillRenderer::new(gpu)
+        .render_blurred(gpu, pair, &views.views[..1], views.size, &opts)
+        .unwrap()
+}
+
+/// Rung 4's references rendered so far, by the output and whether the
+/// export was in 10 bits, each frame's luma.
+type References = Vec<((Output, bool), Vec<Vec<f64>>)>;
+
+#[test]
+#[ignore = "tier2: needs a GPU (RADV) with VA-API"]
 fn rung4_on_the_hardware_adapter() {
-    todo!()
+    let hw = hardware_gpu();
+    let adapter = hw.caps.info.name.clone();
+    let lavapipe = common::gpu();
+    let scratch = Scratch::new("tier2-rung4");
+    let f = stitch_fixture(&scratch.0.join("fixture")).unwrap();
+    let lenses = lens_frames(&f.files.master);
+    let truth = spherecut_synth::rung::camera();
+    let rig_of = |tune: &Tune| {
+        spherecut_boundary::sphere_rig(&truth.cal, &f.spec.calib, tune, f.front_track, f.sides)
+            .unwrap()
+    };
+    let rig = rig_of(&f.tune);
+    let checks: Arc<[Check]> = doctor::decode_checks(&node_of(&hw)).into();
+    let all: Vec<u64> = (0..8).collect();
+    let mut references: References = Vec::new();
+    let mut failed = Vec::new();
+    // `project` exported on `gpu`, decoded as `decoder` says, with
+    // `fault`: its 8 frames' worst against rung 4's reference, rendered
+    // on lavapipe from the frames decoded in software.
+    let mut export = |gpu: &Gpu, decoder: Decoder, project: &Project, what: &str, fault| {
+        let out = scratch.0.join("rung4.mp4");
+        let job = ExportJob {
+            decoder,
+            decode_checks: Some(checks.clone()),
+            overwrite: true,
+            fault,
+            ..ExportJob::new(project.clone(), &out, gpu.clone())
+        };
+        let began = Instant::now();
+        let r = run(job).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let took = began.elapsed().as_secs_f64();
+        assert_eq!(r.frames, 8, "{what}");
+        let got = frames(&out);
+        std::fs::remove_file(&out).ok();
+        let output = project.the_sequence().output;
+        let key = (output, r.ten_bit);
+        let at = match references.iter().position(|(k, _)| *k == key) {
+            Some(i) => i,
+            None => {
+                let yuv = if r.ten_bit {
+                    YuvLayout::I010
+                } else {
+                    YuvLayout::I420
+                };
+                let want =
+                    pair_references(lavapipe, project, &lenses, &rig, &f.fixed_gains, yuv, &all);
+                references.push((key, want));
+                references.len() - 1
+            }
+        };
+        let m = measure(
+            got.iter()
+                .map(|g| g.as_ref())
+                .zip(references[at].1.iter().map(Vec::as_slice)),
+        );
+        let w = worst(&m);
+        eprintln!(
+            "{what} on {}: {} through {} in {took:.2} s, decoded on {}{}; worst luma PSNR {:.2} \
+             dB, SSIM {:.5}",
+            gpu.caps.info.name,
+            r.frames,
+            r.encoder,
+            r.decode.path,
+            r.decode
+                .fallback
+                .as_ref()
+                .map_or(String::new(), |f| format!(" (fell back: {})", f.reason)),
+            w.0,
+            w.1
+        );
+        w
+    };
+    let mut judged = |what: &str, w: (f64, f64), floor: (f64, f64)| match within(w, floor) {
+        Ok(()) => eprintln!(
+            "{what}: {:.2} dB and {:.5} above its floor {floor:?}",
+            w.0 - floor.0,
+            w.1 - floor.1
+        ),
+        Err(why) => failed.push(format!("{what} on {adapter}: {why}, under {floor:?}")),
+    };
+    // (i) rung 4's four cells of the fixture on the hardware adapter,
+    // decoded where doctor's checks pick, and on lavapipe in software,
+    // each at its blessed floor; the tune dropped on the hardware's must
+    // miss it.
+    let cells = [
+        ("flat libx264", SQUARE, Codec::H264, RUNG4_FLAT_X264),
+        ("flat libx265", SQUARE, Codec::Hevc, RUNG4_FLAT_X265),
+        ("360 libx264", SPHERE, Codec::H264, RUNG4_360_X264),
+        ("360 libx265", SPHERE, Codec::Hevc, RUNG4_360_X265),
+    ];
+    for (cell, output, codec, floor) in cells {
+        let project = on_the_seam(&f.fixed, output, codec, EncoderChoice::Software);
+        let w = export(&hw, Decoder::Auto, &project, cell, ExportFault::default());
+        judged(&format!("{cell} on the hardware adapter"), w, floor);
+        let w = export(
+            lavapipe,
+            Decoder::Software,
+            &project,
+            cell,
+            ExportFault::default(),
+        );
+        judged(&format!("{cell} on lavapipe"), w, floor);
+        let dropped = ExportFault {
+            default_tune: true,
+            ..ExportFault::default()
+        };
+        let w = export(&hw, Decoder::Auto, &project, cell, dropped);
+        let why = must_fail(
+            &format!("{cell} with the tune dropped on {adapter} keeps its floor"),
+            within(w, floor),
+        );
+        eprintln!(
+            "{cell} with the tune dropped on {adapter}: missed ({why}): {:.2} dB and {:.5} under \
+             its floor",
+            floor.0 - w.0,
+            floor.1 - w.1
+        );
+    }
+    // (iii) each output through h264_vaapi and hevc_vaapi, at M2's Tier
+    // 2 floors.
+    for (look, output) in [("flat", SQUARE), ("360", SPHERE)] {
+        for (encoder, codec, floor) in [
+            ("h264_vaapi", Codec::H264, H264_VAAPI_FLOOR),
+            ("hevc_vaapi", Codec::Hevc, HEVC_VAAPI_FLOOR),
+        ] {
+            let what = format!("{look} {encoder}");
+            let project = on_the_seam(&f.fixed, output, codec, EncoderChoice::Vaapi);
+            let w = export(&hw, Decoder::Auto, &project, &what, ExportFault::default());
+            judged(&what, w, floor);
+        }
+    }
+    // (ii) the hardware adapter's still of the first pair against
+    // lavapipe's, by D32's other-driver rule; the still of
+    // Tune::default()'s rig must fail it.
+    let flat = on_the_seam(&f.fixed, SQUARE, Codec::H264, EncoderChoice::Software);
+    let want = first_still(lavapipe, &flat, &lenses, &rig, &f.fixed_gains);
+    let got = first_still(&hw, &flat, &lenses, &rig, &f.fixed_gains);
+    let (d, verdict) = by_the_other_driver_rule(&got, &want);
+    eprintln!("the first pair's still on {adapter} against lavapipe's: {d}");
+    if let Err(why) = verdict {
+        failed.push(format!(
+            "the first pair's still on {adapter} against lavapipe's: {why}"
+        ));
+    }
+    let untuned = first_still(
+        &hw,
+        &flat,
+        &lenses,
+        &rig_of(&Tune::default()),
+        &f.fixed_gains,
+    );
+    let (d, verdict) = by_the_other_driver_rule(&untuned, &want);
+    let why = must_fail(
+        "the still with the tune dropped keeps the other-driver rule",
+        verdict,
+    );
+    eprintln!("the still with the tune dropped on {adapter}: {d}: missed ({why})");
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
