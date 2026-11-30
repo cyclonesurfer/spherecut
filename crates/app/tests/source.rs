@@ -293,6 +293,41 @@ fn no_longer(evidence: &str, first: &str, base: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// `doc`'s project, validated, saved as `name` in the test's directory
+/// and loaded again, with the saved file's text.
+fn saved_and_loaded(doc: &Doc, name: &str) -> (Project, String) {
+    doc.project.validate().unwrap();
+    let path = tmp().join(format!("{name}.spherecut"));
+    file::save(&doc.project, &path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    (file::load(&path).unwrap(), text)
+}
+
+/// Whether `back`, loaded from the file whose text is `text`, is the
+/// project `saved` as it was saved, in schema 3: the edit's source, its
+/// status and its evidence among it.
+fn same_project(saved: &Project, back: &Project, text: &str) -> Result<(), String> {
+    if !text.contains("\"schema\": 3") {
+        return Err("the file isn't of schema 3".into());
+    }
+    if back != saved {
+        let source = |p: &Project| p.media_by_id(p.the_clip().media).map(|m| m.source.clone());
+        return Err(format!(
+            "loaded {:?}, where {:?} was saved",
+            source(back),
+            source(saved)
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `doc`'s project saves and loads back as it is (the review's
+/// R28), under `name`.
+fn round_trips(doc: &Doc, name: &str) -> Result<(), String> {
+    let (back, text) = saved_and_loaded(doc, name);
+    same_project(&doc.project, &back, &text)
+}
+
 /// Whether the rig's revision is as it was.
 fn unchanged(before: u64, after: u64) -> Result<(), String> {
     if before == after {
@@ -532,10 +567,14 @@ fn the_made_media_holds_the_cameras_schema_3_source() {
 /// the table's geometry taken. A swap changes the binding, the status and
 /// the evidence and nothing else, and ten swaps in a row leave an
 /// evidence no longer than one swap's, over the evidence the source held.
-/// Controls: a swap recorded as two edits, given to the one-step check; a
-/// source with its status changed and not its binding, given to the
-/// swap's; an evidence wrapped ten times as frame's form would wrap it,
-/// given to the length check.
+/// After each edit, and after the ten swaps, the project validates, saves
+/// in schema 3 and loads back equal, so the user's status and the
+/// wrapped evidence survive a save (the review's R28). Controls: a swap
+/// recorded as two edits, given to the one-step check; a source with its
+/// status changed and not its binding, given to the swap's; an evidence
+/// wrapped ten times as frame's form would wrap it, given to the length
+/// check; the swap's project saved with its evidence changed in the
+/// file's text and loaded, given to the round trip's check.
 #[test]
 fn each_source_builder_is_one_edit_that_undoes_to_the_very_source() {
     let _t = timed("each_source_builder_is_one_edit_that_undoes_to_the_very_source");
@@ -552,6 +591,7 @@ fn each_source_builder_is_one_edit_that_undoes_to_the_very_source() {
     })
     .unwrap();
     assert_eq!(source_of(&doc), Source::DualFisheye(Box::new(want.clone())));
+    round_trips(&doc, "builder-stitch-it").unwrap();
 
     // "Treat as equirect".
     let (mut doc, id) = doc_of(camera());
@@ -562,6 +602,7 @@ fn each_source_builder_is_one_edit_that_undoes_to_the_very_source() {
     })
     .unwrap();
     assert_eq!(source_of(&doc), Source::Equirect {});
+    round_trips(&doc, "builder-treat-as-equirect").unwrap();
 
     // Swap lenses.
     let (mut doc, id) = doc_of(camera());
@@ -573,6 +614,8 @@ fn each_source_builder_is_one_edit_that_undoes_to_the_very_source() {
     })
     .unwrap();
     swapped(&before, &fisheye(&doc)).unwrap();
+    round_trips(&doc, "builder-swap-lenses").unwrap();
+    let swap_doc = doc;
 
     // A geometry the user changed in one convention.
     let (mut doc, id) = doc_of(camera());
@@ -587,6 +630,7 @@ fn each_source_builder_is_one_edit_that_undoes_to_the_very_source() {
     let edits = source::user_geometry(id, &before, geometry, what);
     one_step(&mut doc, what, |d| d.record(what, &edits).unwrap()).unwrap();
     changed_only(&before, &fisheye(&doc), |g| g.tz = before.geometry.tz, what).unwrap();
+    round_trips(&doc, "builder-user-geometry").unwrap();
 
     // The table's geometry, over a source stored provisional on other
     // evidence.
@@ -608,6 +652,7 @@ fn each_source_builder_is_one_edit_that_undoes_to_the_very_source() {
         d.record(label, &edits).unwrap()
     })
     .unwrap();
+    round_trips(&doc, "builder-table-geometry").unwrap();
 
     // Ten swaps in a row, and ten undos.
     let (mut doc, id) = doc_of(camera());
@@ -624,6 +669,7 @@ fn each_source_builder_is_one_edit_that_undoes_to_the_very_source() {
         &before.geometry.evidence,
     )
     .unwrap();
+    round_trips(&doc, "builder-ten-swaps").unwrap();
     for _ in 0..10 {
         doc.undo().unwrap();
     }
@@ -676,6 +722,22 @@ fn each_source_builder_is_one_edit_that_undoes_to_the_very_source() {
         "an evidence wrapped ten times is no longer than one swap's",
         no_longer(&wrapped, &first_swap, &before.geometry.evidence),
     );
+    // The round trip's control: the swap's project saved, its evidence
+    // changed in the file's text, and loaded.
+    let (_, text) = saved_and_loaded(&swap_doc, "builder-swap-lenses-changed");
+    let evidence = fisheye(&swap_doc).geometry.evidence;
+    let quoted = |s: &str| serde_json::to_string(s).unwrap();
+    let theirs = format!("{evidence} and the test's own words");
+    assert_eq!(text.matches(&quoted(&evidence)).count(), 1, "{text}");
+    let changed = text.replace(&quoted(&evidence), &quoted(&theirs));
+    let path = tmp().join("builder-swap-lenses-changed.spherecut");
+    std::fs::write(&path, &changed).unwrap();
+    let back = file::load(&path).unwrap();
+    let why = must_fail(
+        "a loaded project with its evidence changed is the saved one",
+        same_project(&swap_doc.project, &back, &changed),
+    );
+    assert!(why.starts_with("loaded"), "{why}");
 }
 
 /// The table's geometry edit (11.4) exists only when the built-in table
