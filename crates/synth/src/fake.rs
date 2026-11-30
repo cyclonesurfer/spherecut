@@ -778,7 +778,9 @@ impl Hold {
     /// A place for one frame: at once while frames are left or the hold
     /// is released; otherwise once it is released, or `None` when
     /// `stopped` says to stop, looking every 2 ms, as [`Gate`]'s wait
-    /// does.
+    /// does. Every call, whether it waits or not, calls `may_block`
+    /// first, as [`Gate`]'s wait does, so that a held stream decoded on
+    /// a thread marked as the UI thread panics at its first frame.
     fn take(&self, stopped: impl Fn() -> bool) -> Option<Place> {
         spherecut_core::may_block("waiting for a held stream's next frame");
         let (state, cv) = &*self.0;
@@ -817,12 +819,15 @@ impl Hold {
 /// `next_frame` or `seek`, until the hold's count, which every decoder of
 /// `stream` it opens counts against together, then waits in the next one
 /// for the hold's release or its stop token, giving `Stopped` on the
-/// token. A call that ends the stream or fails counts nothing. Opens
-/// aren't held, unlike [`GatedBackend`]'s, and a request for FFmpeg's
-/// best stream (`stream: None`) goes straight through whichever stream
-/// that is. Probing, audio and the timing tables pass straight through,
-/// as [`GatedBackend`]'s do, since a backend that wraps another passes
-/// `track_timing` on (it has no default body).
+/// token. A call that ends the stream or fails counts nothing. Every
+/// `next_frame` and `seek` of `stream` calls `may_block` first, within
+/// the count and after the release as well, as a [`GatedBackend`]'s
+/// decoders' do. Opens aren't held, unlike [`GatedBackend`]'s, and a
+/// request for FFmpeg's best stream (`stream: None`) goes straight
+/// through whichever stream that is. Probing, audio and the timing
+/// tables pass straight through, as [`GatedBackend`]'s do, since a
+/// backend that wraps another passes `track_timing` on (it has no
+/// default body).
 #[derive(Debug, Clone)]
 pub struct StreamHold<B> {
     /// The backend behind it.
