@@ -15,6 +15,16 @@
 //! 2 item 22). It renders on a
 //! GPU device of its own beside the window's (D56), so that nothing it
 //! submits or waits for shares a lock or a queue with the window's.
+//!
+//! The export follows the project's source, never the view (M3 plan 12,
+//! 13.2): a camera's pair the project holds as a dual fisheye exports
+//! stitched, under View ▸ Raw lenses too, with the startup doctor's
+//! decode checks once its report is in. What the export refuses of the
+//! media (`spherecut_export::source`: a camera's pair held as one
+//! picture, a camera the table of cameras won't stitch, a GoPro EAC
+//! pair) the window says in the export's words with Start off when the
+//! open file's report tells it, and the export's start refuses on its
+//! own probe of the file, whatever the viewer has opened of it.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -24,6 +34,7 @@ use std::time::Duration;
 
 use spherecut_core::project::{AudioChoice, Codec, Edit, EncoderChoice, Output, Project, Quality};
 use spherecut_core::time::Time;
+use spherecut_export::source::refusal;
 use spherecut_export::{Export, ExportError, ExportJob, Pace, Progress, Report};
 use spherecut_media::doctor::{DoctorReport, Severity};
 use spherecut_playback::lock::pairs_ahead;
@@ -376,9 +387,7 @@ impl AppState {
             return;
         }
         let window = self.gpu.clone();
-        let media = project
-            .media_by_id(project.the_clip().media)
-            .map(|m| m.path.clone());
+        let media = project.media_by_id(project.the_clip().media).cloned();
         let mut job = self.export_job(project.clone(), &output, overwrite);
         let device = self.export.device;
         let pace = self.export.pace.clone();
@@ -394,13 +403,24 @@ impl AppState {
                 if cancelled.load(Ordering::Relaxed) {
                     return (Err(ExportError::Cancelled), device);
                 }
-                if let Some(path) = &media {
-                    let lenses = lenses_in(path, cancelled.clone());
+                // What the export refuses of the media, by what its file
+                // holds, whatever the viewer has opened of it yet and
+                // whoever started the export (Start, the smoke run, a
+                // test), in the export's words of the media's path. A
+                // file that doesn't probe goes on to the export, which
+                // says why.
+                if let Some(m) = &media {
+                    let probed = spherecut_media::probe::probe_cancellable(
+                        spherecut_media::Source::path(&m.path),
+                        cancelled.clone(),
+                    );
                     if cancelled.load(Ordering::Relaxed) {
                         return (Err(ExportError::Cancelled), device);
                     }
-                    if lenses > 1 {
-                        return (Err(unstitched(path, lenses)), device);
+                    if let Ok(report) = probed
+                        && let Some(r) = refusal(m, &report)
+                    {
+                        return (Err(ExportError::Invalid(r.message(&m.path))), device);
                     }
                 }
                 let (gpu, used) = export_device(window, device);
@@ -418,12 +438,14 @@ impl AppState {
 
     /// The job that exports `project` to `output`, replacing a file there
     /// if `overwrite`: on the window's device until the job finds its own
-    /// (D56), at the window's pace, with the player's VA-API drain.
+    /// (D56), at the window's pace, with the player's VA-API drain and
+    /// the startup doctor's decode checks ([`doctor_decode_checks`]).
     fn export_job(&self, project: Project, output: &Path, overwrite: bool) -> ExportJob {
         let mut job = ExportJob::new(project, output, self.gpu.clone());
         job.overwrite = overwrite;
         job.pace = Some(self.export.pace.clone());
         job.vaapi_drain = self.export_drain();
+        job.decode_checks = doctor_decode_checks(&self.doctor);
         job.fault = self.controls.export_fault.clone();
         job
     }
@@ -440,26 +462,31 @@ impl AppState {
     }
 }
 
-/// How many lenses side by side the video at `path` holds, by the rule
-/// the viewer opens them by ([`crate::panes::lenses`]): 0 for a file of
-/// one picture, and for one the probe can't read, which the export then
-/// reports itself. It reads the file, so it runs on a job.
-fn lenses_in(path: &Path, cancel: Arc<AtomicBool>) -> usize {
-    spherecut_media::probe::probe_cancellable(spherecut_media::Source::path(path), cancel)
-        .map_or(0, |r| crate::panes::lenses(&r).len())
+/// The startup doctor's decode checks for an export (M3 plan amendment
+/// 4): the report's own once it is in, from which the export chooses a
+/// camera's pair's decode path; none while the doctor is pending or once
+/// it is lost, when the export runs `doctor::decode_checks` itself, once,
+/// where its choice needs them.
+fn doctor_decode_checks(doctor: &DoctorState) -> Option<Arc<[spherecut_media::doctor::Check]>> {
+    match doctor {
+        DoctorState::Done(report) => Some(Arc::from(report.decode_checks.as_slice())),
+        DoctorState::Pending(_) | DoctorState::Lost => None,
+    }
 }
 
-/// Why a camera's raw file isn't exported yet: its lenses side by side
-/// would export as one of them rendered as an equirect (m3-plan 13.2).
-/// Read from the file, whatever the viewer has opened of it yet and
-/// whoever started the export (Start, the smoke run, a test), so that
-/// it holds from before the probe opens the lenses.
-fn unstitched(path: &Path, lenses: usize) -> ExportError {
-    ExportError::Invalid(format!(
-        "{} is a camera's raw file, its {lenses} lenses side by side: stitched export arrives \
-         with M3.11",
-        path.display()
-    ))
+/// What the export refuses of the open project's media, in its words
+/// (`spherecut_export::source`), where the window knows it without a
+/// probe: from the open file's report that the Info pane holds
+/// ([`AppState::probed`]) while it is the media's. `refusal` reads the
+/// report alone and waits on nothing, so the UI thread may call it; a
+/// refusal the file's probe hasn't answered yet is the export's start's.
+fn known_refusal(s: &AppState) -> Option<String> {
+    let media = s.reframe.doc.as_ref()?.media()?;
+    let (path, report) = s.probed.as_ref()?;
+    if *path != media.path {
+        return None;
+    }
+    refusal(media, report).map(|r| r.message(&media.path))
 }
 
 /// [`AppState::viewer_lead`], from what the player says.
@@ -899,14 +926,13 @@ fn run_ui(s: &mut AppState, ui: &mut egui::Ui) {
     match &s.export.run {
         None => {
             let path = output_path(&dir, &s.export.name);
-            // A camera's raw file's lenses, side by side in the viewer:
-            // Start is off. The export's start refuses such a file by
-            // its own streams, whatever the viewer shows yet
-            // (`unstitched`).
-            let lenses = s.columns() > 1;
-            let ready = s.reframe.doc.is_some() && path.is_some() && !lenses;
-            if lenses {
-                ui.weak("Stitched export arrives with M3.11");
+            // What the export would refuse, in its words, with Start off;
+            // the export follows the source, never the view, so a
+            // stitched pair under Raw lenses starts.
+            let refused = known_refusal(s);
+            let ready = s.reframe.doc.is_some() && path.is_some() && refused.is_none();
+            if let Some(words) = refused {
+                ui.label(words);
             }
             ui.horizontal(|ui| {
                 if ui.add_enabled(ready, egui::Button::new("Start")).clicked()
@@ -1312,9 +1338,73 @@ mod tests {
         must_fail("a rule that doesn't compare sizes", agrees(&counts));
     }
 
+    /// The window's exports carry the startup doctor's decode checks once
+    /// its report is in (`DoctorState::Done`), from which an export
+    /// chooses a camera's pair's decode path by K1's rule (M3 plan
+    /// amendment 4): the report's own checks, in its order. While the
+    /// doctor is pending, and once it is lost, they carry none, and the
+    /// export runs doctor's checks itself.
+    ///
+    /// Control: the same check given `DoctorState::Lost`'s answer.
     #[test]
-    #[ignore = "M3.11 unit (b)"]
     fn the_window_passes_the_doctors_decode_checks_to_its_exports() {
-        todo!()
+        use std::collections::BTreeMap;
+
+        use spherecut_media::doctor::{self, Check, CheckResult};
+        use spherecut_testkit::control::must_fail;
+
+        let check = |format: &str, path: &str, result| Check {
+            format: format.into(),
+            path: path.into(),
+            codec: "hevc".into(),
+            result,
+            reason: None,
+            fault: None,
+            ffmpeg_log: Vec::new(),
+        };
+        // The test's own, of which no machine's doctor finds both.
+        let ours = vec![
+            check("HEVC Main", "vulkan", CheckResult::Works),
+            check("HEVC Main", "vaapi", CheckResult::Fails),
+        ];
+        let report = DoctorReport {
+            distro: doctor::Distro::Other,
+            ffmpeg_version: "6.1.1".into(),
+            libraries: BTreeMap::new(),
+            hw_device_types: Vec::new(),
+            decoders: Vec::new(),
+            encoders: Vec::new(),
+            gpu: doctor::Gpu {
+                render_node: "/dev/dri/renderD128".into(),
+                vendor: doctor::Vendor::Unknown,
+                vendor_id: None,
+            },
+            devices: Vec::new(),
+            vulkan_devices: Vec::new(),
+            zero_copy: false,
+            zero_copy_mode: spherecut_media::backend::ZeroCopy::Off,
+            decode_checks: ours.clone(),
+            encode_checks: Vec::new(),
+            export_encoders: Vec::new(),
+            issues: Vec::new(),
+        };
+        let key = |c: &Check| (c.format.clone(), c.path.clone(), c.result);
+        let gives_ours = |state: &DoctorState| -> Result<(), String> {
+            let given = doctor_decode_checks(state).ok_or("no checks")?;
+            let given: Vec<_> = given.iter().map(key).collect();
+            let want: Vec<_> = ours.iter().map(key).collect();
+            if given == want {
+                Ok(())
+            } else {
+                Err(format!("{given:?}, not {want:?}"))
+            }
+        };
+        gives_ours(&DoctorState::Done(Arc::new(report))).unwrap();
+        must_fail("DoctorState::Lost's answer", gives_ours(&DoctorState::Lost));
+        // Pending: none, so that the export runs doctor's checks itself.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let pending = DoctorState::Pending(Job::from_receiver(rx));
+        assert!(doctor_decode_checks(&pending).is_none());
+        drop(tx);
     }
 }
