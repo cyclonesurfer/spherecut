@@ -639,7 +639,7 @@ impl AppState {
     /// with an offset; the last file's notices forgotten, as
     /// [`AppState::open_media`] forgets them. The probe still answers a
     /// little later, and the reopen of its lenses is skipped while they
-    /// are these tracks in this order ([`AppState::paired`]).
+    /// are these tracks, in either order ([`AppState::paired`]).
     pub(crate) fn open_pair(&mut self, path: PathBuf, tracks: [usize; 2]) {
         if self.player.is_none() {
             return;
@@ -874,7 +874,8 @@ impl AppState {
     /// lenses that aren't shown stitched (M3 plan 13.2): a refused or a
     /// pending lock, a file without a calibration, a camera the table
     /// doesn't stitch, a rig the packer refused (the pass that packs lets
-    /// the doc's rig go) and View ▸ Raw lenses. A pair shown stitched
+    /// the doc's rig go), lenses open in another order than the source's
+    /// and View ▸ Raw lenses. A pair shown stitched
     /// ([`AppState::stitched`]) is no raw view.
     pub fn raw_view(&self) -> bool {
         use spherecut_media::spherical::Projection;
