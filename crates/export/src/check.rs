@@ -2,8 +2,9 @@
 //! section 9, amendment 2 item 53): read back through media's probe, the
 //! file is whole, its moov comes before its media data, and it has the
 //! frames, duration (within a frame), codec, size and rate asked for, the
-//! colour its encoder asked for (F052), the audio planned, and for a 360 export the spherical metadata as it was
-//! written: `st3d` and `sv3d`, the V1 `uuid`, and `SA3D` on ambiX audio.
+//! colour its encoder asked for (F052), the audio planned, and for a 360
+//! export the spherical metadata as it was written: `st3d` and `sv3d`,
+//! the V1 `uuid`, and `SA3D` on ambiX audio.
 //! Probe reads an MP4's spherical boxes with our own box reader (D4), so
 //! the file is then read a second time by FFmpeg's own demuxer
 //! ([`probe::demuxer_view`]), which is what a player built on FFmpeg sees:
