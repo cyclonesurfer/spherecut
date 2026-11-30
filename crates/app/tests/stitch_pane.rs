@@ -22,10 +22,10 @@ use spherecut_app::notices::NoticeKind;
 use spherecut_app::source::{SWAP_LENSES, table_geometry_edit};
 use spherecut_app::stitch::{
     ADVANCED, BANDS, CANVAS, DISTANCE, DISTANCE_METRES, DISTANCE_STEP, EQUIRECT, EULER_AXES,
-    EULER_ORDER, EULER_SIGNS, EVIDENCE, EXTRINSICS, LENS_STEPS, NO_FILE, PANE, ROLL_OFFSET,
-    SEAM_VIEWS, SEAM_WIDTH, SEAM_WIDTH_STEP, STATUS, SeamView, StitchField, TURN, UPRIGHT,
-    UPRIGHT_STEP, USE_MEASURED, USE_TABLES, V6, band_deg, convention_lines, convention_word,
-    lens_heading,
+    EULER_ORDER, EULER_SIGNS, EVIDENCE, EXTRINSICS, LENS_STEPS, NO_BAND, NO_BAND_SOMEWHERE,
+    NO_FILE, PANE, ROLL_OFFSET, SEAM_VIEWS, SEAM_WIDTH, SEAM_WIDTH_STEP, STATUS, SeamView,
+    StitchField, TURN, UPRIGHT, UPRIGHT_STEP, USE_MEASURED, USE_TABLES, V6, band_range,
+    convention_lines, convention_word, lens_heading,
 };
 use spherecut_app::viewer::DrawKey;
 use spherecut_app::{AppState, SpherecutApp};
@@ -737,28 +737,47 @@ fn a_lens_number_edits_only_its_lens_in_one_undo_step() {
     finish(h);
 }
 
-/// The number a label "<prefix>: <number>°" shows.
-fn shown_number(h: &H, prefix: &str) -> Option<f64> {
+/// What a band's label "<prefix>: <least>° to <greatest>°" shows, its
+/// one figure at both ends where it gives one, and whether
+/// `NO_BAND_SOMEWHERE` follows: `None` with no such label, and for
+/// `NO_BAND` in the widths' place, (0, 0) and true.
+fn shown_band(h: &H, prefix: &str) -> Option<(f64, f64, bool)> {
     let node = pane(h).query_by_label_contains(prefix)?;
     // AccessKit keeps a label's text as its value.
     let label = node.accesskit_node().value()?;
-    label
-        .strip_prefix(prefix)?
-        .trim_start_matches(':')
-        .trim()
-        .trim_end_matches('°')
-        .parse()
-        .ok()
+    let rest = label.strip_prefix(prefix)?.strip_prefix(": ")?;
+    if rest == NO_BAND {
+        return Some((0.0, 0.0, true));
+    }
+    let (widths, none) = match rest.split_once("; ") {
+        Some((widths, after)) => (widths, Some(after)),
+        None => (rest, None),
+    };
+    if none.is_some_and(|n| n != NO_BAND_SOMEWHERE) {
+        return None;
+    }
+    let number = |w: &str| w.trim().trim_end_matches('°').parse::<f64>().ok();
+    let (least, greatest) = match widths.split_once(" to ") {
+        Some((a, b)) => (number(a)?, number(b)?),
+        None => (number(widths)?, number(widths)?),
+    };
+    Some((least, greatest, none.is_some()))
 }
 
-/// Whether each lens's band shown is `band(b)`, within the label's own
-/// rounding to 0.01°.
-fn bands_shown(h: &H, band: impl Fn(usize) -> f64) -> Result<(), String> {
+/// Whether each lens's band shown is `band(b)`, its least and greatest
+/// width each within the label's own rounding to 0.01°, with
+/// `NO_BAND_SOMEWHERE` after them exactly where the least is 0.
+fn bands_shown(h: &H, band: impl Fn(usize) -> (f64, f64)) -> Result<(), String> {
     for (b, prefix) in BANDS.into_iter().enumerate() {
-        let shown = shown_number(h, prefix).ok_or_else(|| format!("no {prefix:?}"))?;
-        let want = band(b);
-        if (shown - want).abs() > 0.005 + 1e-9 {
-            return Err(format!("{prefix}: {shown}°, where {want:.4}°"));
+        let (least, greatest, none) =
+            shown_band(h, prefix).ok_or_else(|| format!("no {prefix:?}"))?;
+        let (lo, hi) = band(b);
+        let near = |shown: f64, want: f64| (shown - want).abs() <= 0.005 + 1e-9;
+        if !near(least, lo) || !near(greatest, hi) || none != (lo == 0.0) {
+            return Err(format!(
+                "{prefix}: {least}° to {greatest}°, none somewhere {none}, where {lo:.4}° to \
+                 {hi:.4}°"
+            ));
         }
     }
     Ok(())
@@ -803,15 +822,21 @@ fn at_the_middle(q: f64, width: f32) -> Result<(), String> {
 /// The seam's width, distance and view are the rig's (13.3; F025), on
 /// synth's small file: the seam width shown is twice the feather; at θ_max
 /// 95° on both lenses and q = 3.34 m⁻¹, where `feather_at` is under the
-/// feather, each lens's band shown is `band_deg` of the doc's rig within
-/// its label's rounding; the distance's slider at its middle gives q =
-/// 1.67 m⁻¹ and at its low end ∞ and q = 0, metres typed become 1/m, and a
-/// distance under the bound comes back as 1/3.34 m⁻¹, each one step; each
-/// seam view, chosen, sets the pane's view and leaves the project, its
-/// revision and its history as they were, and letting go of the project
-/// resets it. Controls: twice the feather given to the bands' check; the
-/// q a slider linear in metres from 1/3.34 m to 10 m would give at its
-/// middle; the seam view's check across a real edit.
+/// feather, and at lens B yawed 8° with a 4° seam at q = 0.5 m⁻¹, which
+/// `validate` takes and where the lenses' axes lean so far apart that at
+/// some azimuths no direction has both weighing (the M3.10 review's R3),
+/// each lens's band shown is `band_range` of the doc's rig, its least
+/// and greatest width, within its label's rounding, with
+/// `NO_BAND_SOMEWHERE` after it at the second; the distance's slider at
+/// its middle gives q = 1.67 m⁻¹ and at its low end ∞ and q = 0, metres
+/// typed become 1/m, and a distance under the bound comes back as 1/3.34
+/// m⁻¹, each one step; each seam view, chosen, sets the pane's view and
+/// leaves the project, its revision and its history as they were, and
+/// letting go of the project resets it. Controls: twice the feather given
+/// to the bands' check; h_0 + h_1 at both ends, the band as the pane
+/// showed it before R3, given to it on the yawed tune; the q a slider
+/// linear in metres from 1/3.34 m to 10 m would give at its middle; the
+/// seam view's check across a real edit.
 #[test]
 fn the_seam_width_distance_and_seam_view_are_the_rigs() {
     let _t = timed("the_seam_width_distance_and_seam_view_are_the_rigs");
@@ -844,23 +869,59 @@ fn the_seam_width_distance_and_seam_view_are_the_rigs() {
     }];
     store(&mut h, &edits);
     until(&mut h, "the bands shown", |h| {
-        rig_rev(h) > rev && shown_number(h, BANDS[1]).is_some()
+        rig_rev(h) > rev && shown_band(h, BANDS[1]).is_some()
     });
     let rig = doc(&h).rig.unwrap().0;
     let deg = |r: f64| r.to_degrees();
     eprintln!(
         "the small file's rig at θ_max 95° and q = 3.34 m⁻¹, h = {}°: feather_at {:.4}° and {:.4}°, \
-         band_deg {:.4}°",
+         band_range {:?}",
         tune.feather_deg,
         deg(rig.feather_at(0, 0.0)),
         deg(rig.feather_at(1, 0.0)),
-        band_deg(&rig, 0),
+        band_range(&rig, 0),
     );
     assert!(rig.feather_at(0, 0.0) < rig.feather);
-    bands_shown(&h, |b| band_deg(&rig, b)).unwrap();
+    bands_shown(&h, |b| band_range(&rig, b)).unwrap();
+    let twice = 2.0 * tune.feather_deg;
     must_fail(
         "twice the feather shown as the band",
-        bands_shown(&h, |_| 2.0 * tune.feather_deg),
+        bands_shown(&h, |_| (twice, twice)),
+    );
+    h.state_mut().state.undo();
+    until(&mut h, "the file's own tune back", |h| camera(h) == own);
+
+    // R3's tune: lens B yawed 8° with a 4° seam, which validate takes.
+    let mut yawed = Tune {
+        feather_deg: 2.0,
+        q_per_m: 0.5,
+        ..own.tune
+    };
+    yawed.lenses[1].ypr_deg[0] = 8.0;
+    let rev = rig_rev(&h);
+    let edits = [Edit::SetStitch {
+        media: media(&h),
+        tune: Some(yawed),
+        gains: None,
+        profile: None,
+    }];
+    store(&mut h, &edits);
+    until(&mut h, "the yawed tune's bands shown", |h| {
+        rig_rev(h) > rev && shown_band(h, BANDS[1]).is_some_and(|(_, _, none)| none)
+    });
+    let rig = doc(&h).rig.unwrap().0;
+    eprintln!(
+        "the small file's rig with lens B yawed 8°, h = 2° at q = 0.5 m⁻¹: feather_at {:.4}° and \
+         {:.4}°, band_range {:?}",
+        deg(rig.feather_at(0, 0.0)),
+        deg(rig.feather_at(1, 0.0)),
+        band_range(&rig, 0),
+    );
+    bands_shown(&h, |b| band_range(&rig, b)).unwrap();
+    let one = deg(rig.feather_at(0, 0.0) + rig.feather_at(1, 0.0));
+    must_fail(
+        "h_0 + h_1 at both ends, the band before R3",
+        bands_shown(&h, |_| (one, one)),
     );
     h.state_mut().state.undo();
     until(&mut h, "the file's own tune back", |h| camera(h) == own);
