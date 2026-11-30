@@ -7,8 +7,8 @@ questions last. M1's plan reserved D27 to D37 (`docs/design/m1-plan.md`,
 section 0), so each of those lands in its place with its slice, and D38
 came before some of them. M3's plan reserves D60 to D76 for M3's slices
 (`docs/design/m3-plan.md`, section 23), so a number there with no
-heading belongs to a slice not yet built (D69 and D71 to D76);
-D77 came from M3.8, D78 from the review-fix slice and D79 from the
+heading belongs to a slice not yet built (D71 to D76); D69 came from
+M3.11, D77 from M3.8, D78 from the review-fix slice and D79 from the
 VA-API stall slice. Superseded
 entries stay and say so.
 
@@ -82,6 +82,7 @@ Index:
 - D66. Stitching in the projection pass: an entry point per source kind, the rig in its own bind group, no intermediate equirect
 - D67. Frame-locked pairs: a camera's two lenses show only as pairs of one clip time
 - D68. Schema 2: each media's source, with the calibration, geometry, tune and gains its render reads
+- D69. Export from the pair
 - D70. The viewer and the Stitch pane: a camera's pair stitched by default, its lenses one toggle away, each change one undo step
 - D77. A slot's 8-bit planes can't be rendered to: RADV's DCC and odin's wrong luma blocks
 - D78. An independent check on GitHub's runner
@@ -9151,6 +9152,23 @@ shares (D56), looks like the limit rather than the copy through RAM:
 M3.11b measures its decode beside the encode before anything else is
 built on it. huginn's K4 (and K2's export half) are pending its paste.
 
+*Updated 2026-11-30 by D69 (M3.11):* the pair's decode and the export's
+end as built. A `dual_fisheye` source's two lens tracks decode through
+two download decoders stepped in turn on the one `export-decode`
+thread, on K1's path from doctor's decode checks
+(`pipeline::pair_decode`): Vulkan Video download where they say Vulkan
+Video decodes the lenses' format, else VA-API download where they say
+VA-API does and the render node is there, else software, each hardware
+path going on in software if it can't, and the report's `decode.path`
+can read `vulkan`. The zip fails the export `lenses_apart` when a
+pair's two frames aren't at one time, and the export ends where the
+player ends the pair, at the shorter lens's end (the earlier of the
+decoders' durations, never their frame counts), its trim and audio
+brought back to it, with a `lens_short` warning in the viewer's words
+where the counts differ. Every export's checks hold `color` (F052)
+after `rate`. The decode onto the export's own device is still
+M3.11b's; D69 has the rest.
+
 ## D53. The toolkit check: a timeline prototype behind a hidden flag, and its gates
 
 *2026-10-31, M2 slice M2.2b. Updates D26. M2's plan reserved D51 and
@@ -9728,6 +9746,24 @@ memory); wgpu-core stops holding the lock
 through `maintain`'s wait, or fixes the timed wait's race, which would
 let a plain wait back; wgpu gains a second queue.
 
+*Updated 2026-11-30 by D69 (M3.11):* for a locked pair the viewer's
+lead ("two frames ready in its slots beyond the one it shows", above)
+is counted in pairs: the clip times after the shown pair at which both
+lenses hold a Ready slot (`playback::lock::pairs_ahead`), against each
+lens's share of the slots (`pair_lead`), so that one lens running ahead
+while the other lags is no lead. It binds only where the lead is read
+at all: while the viewer plays, once the UI hasn't passed for
+`AT_MOST`, since `stand_aside` holds every stage before that, and the
+lead is always there while the viewer doesn't play. The app's
+`the_export_yields_while_a_locked_pairs_lens_lags` holds it, with
+`Controls.per_slot_lead`, the count in Ready slots of any stream, as
+its control. And "The export decodes on VA-API or in software (D52)"
+is no longer all of it: a camera's pair decodes on K1's path, Vulkan
+Video download where doctor says it decodes the lenses' format, else
+VA-API download, else software (D52's notes); none goes through the
+window's device, since each download brings the frames to RAM as
+VA-API's did.
+
 ## D57. Projects for agents: the folder handle, the lock, the history file, and the project tools
 
 *2026-10-31, A2 slices A2.1 (core), A2.2 (the tools) and A2.3 (the
@@ -9935,6 +9971,19 @@ it; and for a file that holds no calibration a stitch reads, keeping
 it equirect or probing the file. No tool gives a calibration whole, so
 only a client that can read the project file sends one.
 
+*Updated 2026-11-30 by D69 (M3.11):* `look`, `compare`, `check` and
+`render` render a project whose clip's media is a camera's
+`dual_fisheye` pair stitched by its stored source, as the window does;
+`check`'s `advice` holds `provisional_geometry` while the stored
+geometry is provisional, with the table's evidence when the table has
+superseded it. What they refuse is what the export refuses, in its
+words (`spherecut_export::source`) with the media named by id: an
+equirect source of a camera's pair and a camera the table won't stitch
+are `not_equirect` (the latter's `next` "look at the project's media
+file to see its lenses"), and a GoPro EAC pair stays `not_yet` until
+M3.18, its `next` the file's `raw` view. No tool's description or
+schema changed.
+
 ## D58. Render jobs: the job table, ids, the queue, cancel and the server's end, the output beneath the write root
 
 *2026-10-31, A2 slice A2.4. The A2 plan, `docs/design/a2-plan.md`
@@ -10056,6 +10105,16 @@ could wait; A3's attach gives the window the jobs to show (then the
 table moves to where both reach it); a machine with two GPUs makes two
 renders at once worth it; or an agent needs a job found again after the
 server restarts.
+
+*Updated 2026-11-30 by D69 (M3.11, F053):* the output's folder is named
+by the path the kernel opened, as `Roots::project_folder` names a
+project's: `Roots::output` reads the descriptor's path, so an output
+of `link/../x.mp4` with `link` pointing at `a/b` is reported, written
+and checked as `a/x.mp4`, in the render's answer, the job's `output`,
+its report and its check, where before they named the root's `x.mp4`
+and the check read a stale file there
+(`a_render_reports_the_path_the_kernel_opened`, its control the
+lexical path). Nothing that worked before is refused.
 
 ## D59. Compare, and projects in look and check: a sequence's frames one way, the render's times
 
@@ -10965,6 +11024,20 @@ and the notes quote; `FitReport` and `Entry` are version 3. Media's
 different evidence now means a different reading of the rules, not
 another count, and a change that moves a convention while every rule
 fires as before no longer shows in it.
+
+*Updated 2026-11-30 by D69 (M3.11):* what a project holds of a refused
+camera ("M3.10's and M3.11's", above) is settled. The project keeps the
+`dual_fisheye` source `project create` made, and every renderer refuses
+it in the table's words (`Known::refusal`, as the probe report's
+`camera_file.table_refusal` holds them), by one rule
+(`spherecut_export::source`, `Refusal::CameraRefused`): agents' `look`,
+`compare`, `check` and `render` with `not_equirect`, whose `next` is
+"look at the project's media file to see its lenses", `spherecut
+render` and `frame --project` with `not_equirect` too, and the window's
+export, which shows the words with Start off. No
+camera's row refuses yet, so `known::REFUSED_FIELD_2` is still the
+tests' seam (`a_refused_cameras_media_is_refused_in_the_tables_words`,
+`a_refused_cameras_projects_export_is_refused_in_the_tables_words`).
 
 ## D65. The seam signature and the attribution matrix: the instrument measures what the geometry predicts
 
@@ -12868,6 +12941,153 @@ stands: one whose steps hold `"negated"` doesn't read, and the project
 opens with a fresh history and a notice, as a2-plan 3.3 has any history
 that doesn't read do.
 
+*Updated 2026-11-30 by D69 (M3.11):* the project renderers outside the
+window render a camera's `dual_fisheye` pair stitched by its stored
+source, so "no call reaches that advice before M3.11" and "Until
+M3.11 ... refuses ... with `not_yet`" (above) are history: `spherecut
+render` and `frame --project` warn `provisional_geometry` where the
+table has superseded the stored geometry and render the pair as
+stored, and agents' `check` advises it whenever the stored geometry is
+provisional. Every renderer refuses by one rule and in one set of
+words (`spherecut_export::source`): an equirect source on a file of two
+or more lenses (a schema 1 project, a file with no calibration, Treat
+as equirect), which would show lens 0 alone, and a camera the table
+won't stitch are `not_equirect`, and a GoPro EAC pair is `not_yet`
+until M3.18, before the offline check, with advice that names no flag
+of `frame`'s. The window's export follows the source as the rest do and
+refuses no camera's file by its streams.
+
+## D69. Export from the pair
+
+*2026-11-30, M3.11. From `docs/design/m3-plan.md` section 12, its D69
+(section 23) and amendments 4, 6, 7, 9 and 12. Updates D52 and D56,
+whose notes of this date say what changed in each; the notes of this
+date under D57, D64, D68 and D70 say what a render makes of a camera's
+project now. The plan's row lists D69 under M3.1 and M3.11: M3.1's K1
+chose the pair's decode path (D52's update of 2026-11-01), and M3.11
+built the export on it.*
+
+What, as `crates/export/` and the surfaces that drive it have it:
+
+- **The pair's decode, on K1's path** (amendment 4): a clip whose
+  media is a `dual_fisheye` source decodes its two lens tracks through
+  two download decoders (`HwOutput::Download`), stepped in turn on the
+  one `export-decode` thread. Under `Decoder::Auto` the path is K1's
+  rule (`pipeline::pair_decode`): Vulkan Video download where doctor's
+  decode checks (`ExportJob.decode_checks`, the window's own, or run
+  once by the export when none are given) say Vulkan Video decodes the
+  lenses' format, else VA-API download where they say VA-API does and
+  the render node is there, else software with why; each hardware path
+  goes on in software if it can't, and the report's `decode` gives the
+  path (`vulkan` among them now) and what it fell back from. `Vulkan`
+  asks for Vulkan Video whatever the checks say, and `Software` never
+  tries. huginn's K4 decides huginn's path the same way, from its own
+  checks.
+- **A held pair whose times must match**: the decode stage zips the
+  lenses by clip time, each lens's frames held for the output frames
+  they cover, and two frames that should be one pair at two times fail
+  the export `lenses_apart`, with the pair's number and both times
+  (`a_pairs_lenses_are_zipped_at_one_time_or_the_export_fails_lenses_apart`).
+  A pair whose timing the frame lock would refuse (D67's open checks,
+  written again over the tracks' tables) is refused before any frame
+  (`cannot_export`), in words that say the window shows it unlocked.
+  Damage and concealed frames are said per lens, named by the lens's
+  label ("Lens A, track 1", `warning::lens_label`), and a lens that
+  can't decode on its path fails the export naming it.
+- **The end where the player ends the pair**: at the shorter lens's
+  end, the earlier of the two decoders' durations, never their frame
+  counts (`pair_end`, amendment 6); the trim's end and the audio are
+  brought back to it, and where the counts differ the result carries
+  `lens_short` in the viewer's words ("Lens A, track 1 has 1 fewer
+  frame than the other lens", `warning::lens_short_words`, which the
+  window's notice calls too: amendment 12). The window's export of
+  `InsvFault::LensOneFrameShort` ends on the frame the player ends on
+  (`a_lens_short_pairs_export_ends_on_the_players_last_pair_in_its_words`).
+- **Memory held to K3's bound**: the decoded channel counts pairs, two
+  in it (`DECODED_AHEAD`), so a pair holds about 10 lens frames, 221 MB
+  at 8K, before FFmpeg's own frames and the download pools; K3 holds the
+  pair's peak growth to 2.2 times one lens's (4.3), and where an export
+  grows past it the levers are, in order, the software fallback's frame
+  threads, the download pool's size, the channel's 2 → 1, then M3.11b's
+  decode onto the export's own device. None is applied: odin's 8K30 row
+  of `bench_export_4k30_from_insv` records the growth beside its bound
+  and says whether one is needed.
+- **D56's viewer-first pace, counted in pairs**: while the viewer
+  plays, M2.10e's `stand_aside` holds every stage until the UI hasn't
+  passed for `AT_MOST` (100 ms); only then is the viewer's lead read at
+  all (it is always there while the viewer doesn't play), and for a
+  locked pair it is `pairs_ahead`,
+  the clip times after the shown pair at which both lenses hold a
+  Ready slot, against each lens's share of the slots (`pair_lead`), so
+  that one lens running ahead while the other lags is no lead.
+  `the_export_yields_while_a_locked_pairs_lens_lags` holds lens 1 back
+  with lens 0 two slots ahead and sees the export yield;
+  `Controls.per_slot_lead`, the count of Ready slots of any stream as
+  before, is its control and finds a lead.
+- **The master only**: the export reads the camera's `.insv` it was
+  given, never its LRV (D71: never for export).
+- **Refusals by name, one set of words for every surface**
+  (`spherecut_export::source`): an equirect source on a file of two or
+  more lenses (a schema 1 project, a file with no calibration, Treat as
+  equirect), which would render lens 0 alone, and a camera the table
+  of cameras won't stitch, in the table's words, are `not_equirect`; a
+  GoPro EAC pair is `not_yet` until M3.18. The window's export,
+  `spherecut render`, `frame --project` and agents' `look`, `compare`,
+  `check` and `render` each call `source::refusal` and write none of
+  the words again.
+- **F052's colour check**, fail-closed, on every export: the file's
+  range, matrix, primaries, transfer and chroma location must be what
+  its encoder asked for, and one the file doesn't report fails the
+  check (`color`, after `rate`).
+- **Gated over the whole export**: `bench_export_4k30_from_insv`
+  exports the whole 5.7K30 twin of the perf pair and all of the X5's
+  clip 8 at 8K30 (966 frames), flat 3840×2160 in H.264 at High through
+  VA-API, each at 30 fps or more on the path doctor chose: pending
+  odin, and huginn's rows pending huginn. In Tier 1 rung 4 holds the
+  library's export of 11.5's fixture to the pair reference, and the
+  window's, `spherecut render`'s and an agent's exports to the
+  library's, flat on a side seam and 360, each with its
+  `Tune::default()` control;
+  `stitched_export_matches_preview` and `rung4_on_the_hardware_adapter`
+  are odin's.
+- **M3.11b is open** by K1's Redirect 2 (D52's update of 2026-11-01):
+  odin's 8K30 pair decoded at 33.2 fps a lens on Vulkan Video download
+  beside the encode, under K1's 36.
+
+What it leaves out, by slice: the decode onto the export's own device
+and its gate (M3.11b); proxies (M3.14); Auto's bounds and Auto's
+parity (M3.15); the EAC pair (M3.18).
+
+Why: parity with the viewer, and PROMPT.md:77's "always export from
+originals": the export stitches what the window shows, through the
+project's rig and gains, so the tests can hold all four surfaces to one
+reference. Decode is the measured bottleneck (K1), so the path is
+chosen from what doctor measured on the machine rather than by codec
+alone, and the two decoders share a thread because that won on both
+paths on odin. One lens can fill a per-slot lead alone, so the lead
+counts pairs; the export ends where the player ends so that what was
+seen is what was exported, in the same words. One module of refusals
+keeps the four surfaces from drifting apart, as they had (amendment 9
+had the window refuse by streams and the rest `not_yet`).
+
+Considered: a thread a lens, section 12's first form (K1 measured
+32.0 fps a lens on Vulkan Video download and 14.2 on VA-API's, against
+33.2 and 18.5 on one thread); the lead in Ready slots of any stream, as
+before, which the fast lens fills alone (kept as the lag test's
+control); refusing a pair with a short lens, which the fresh review
+replaced with ending at the shorter lens (amendment 1); decoding onto
+the export's own device at once, which K1's Redirect 2 leaves to M3.11b
+once its decode beside the encode is measured; and applying K3's
+levers before odin's row says one is needed.
+
+Revisit if: odin's `bench_export_4k30_from_insv` misses 30 fps on
+either row, or its 8K30 row grows past K3's bound (the levers, then
+M3.11b); M3.11b's decode onto the export's own device lands (the
+decode path and the memory both change); huginn's K4 or K2's export
+half fails (M3.11b for huginn); `stitched_export_matches_preview`
+misses M2's VA-API floors on clip 1; or M3.15's Auto parity or M3.18's
+EAC pair changes what the export reads of a source.
+
 ## D70. The viewer and the Stitch pane: a camera's pair stitched by default, its lenses one toggle away, each change one undo step
 
 *2026-11-29, M3.10, with its fix round's changes of 2026-11-30 (the
@@ -13215,6 +13435,16 @@ under one refresh period; Pat reads "UI p99 within refresh" by its
 letter, the interval's p99 under one period, which no 60 Hz run in the
 hw-reports meets; or a user needs Raw lenses kept from one session to
 the next.
+
+*Updated 2026-11-30 by D69 (M3.11):* "M3.11's stitched export replaces
+the export window's refusal" has come: the window's export of a
+camera's pair exports it stitched by the project's source, as
+`spherecut render` and agents' `render` do, and the refusal ("Stitched
+export arrives with M3.11") is gone; what it still refuses, it refuses
+in `spherecut_export::source`'s words (D69). The window passes doctor's
+decode checks to its exports, so a pair decodes on K1's path there
+too, and `the_smoke_run_exports_a_camera_file_stitched` exports
+`insv_small` flat at a yaw of 90 from the smoke run.
 
 ## D77. A slot's 8-bit planes can't be rendered to: RADV's DCC and odin's wrong luma blocks
 
