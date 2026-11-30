@@ -747,7 +747,8 @@ fn turned_by(q: glam::DQuat, from: Orientation, deg: f64) -> bool {
 /// the screenshot, no warning, and every key named in the docs, a
 /// stream's too; the last key painted is the doc's first view turned 90°.
 /// Then with `--smoke-raw-lenses`: the same pair, still locked, shown as
-/// its lenses. Then stitched, with View ▸ Raw lenses turned on part way
+/// its lenses. Then stitched, on the file's 3 s twin
+/// (`common::insv_long`), with View ▸ Raw lenses turned on part way
 /// through the play for a few passes and off again, so that it ends
 /// stitched: the document says not stitched (`stitched` holds only for a
 /// run stitched at every pass, the M3.10 review's R20), and no raw view
@@ -871,7 +872,15 @@ fn the_smoke_run_plays_a_camera_file_stitched_and_as_raw_lenses() {
             ))
         }
     };
-    let part_way = args("smoke-stitch-lost", false, None);
+    // On the 3 s twin, its seconds 2.5: the four passes from the play's
+    // start to the stitch's return take about 0.4 s on lavapipe, and up
+    // to the small file's 0.6 s when the binary's other tests share the
+    // machine.
+    let part_way = SmokeArgs {
+        clip: common::insv_long().to_path_buf(),
+        seconds: 2.5,
+        ..args("smoke-stitch-lost", false, None)
+    };
     let rs = common::render_state(&gpu);
     let mut h = common::harness(
         smoke_app(&gpu, &rs, part_way.clone()),

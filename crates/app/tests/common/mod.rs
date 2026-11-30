@@ -101,6 +101,31 @@ pub fn insv_small() -> &'static Path {
     &insv_files().master
 }
 
+/// [`insv_small`]'s spec at 90 frames, 3 s at 29.97 fps, its records of
+/// the same length: for a test whose window steps must fit inside a
+/// smoke run's seconds on a busy machine, which the small file's 1 s
+/// doesn't leave room for (a pass of the 960×600 window on lavapipe
+/// takes about 0.1 s). Written once a binary, into a folder of its own.
+pub fn insv_long() -> &'static Path {
+    static FILE: OnceLock<PathBuf> = OnceLock::new();
+    FILE.get_or_init(|| {
+        let small = InsvSpec::small();
+        let frames = 90;
+        let records = Records::x5_like(
+            std::slice::from_ref(&x5_like()),
+            &small.calib,
+            frames,
+            small.rate,
+        );
+        let spec = InsvSpec {
+            frames,
+            records,
+            ..small
+        };
+        write_insv(&spec, &tmp().join("insv-long")).unwrap().master
+    })
+}
+
 /// [`insv_small`]'s master cut before its trailer: its two lens tracks
 /// and its audio, a plain MP4, the very bytes synth's muxer wrote before
 /// it appended the trailer. Written once a binary; the files below with
