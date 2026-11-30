@@ -769,10 +769,11 @@ fn exported(h: &H, out: &Path) -> Result<(), String> {
 
 /// An agent's project of a camera's file exports stitched (m3-plan 12,
 /// 13.2): a copy of `insv_small()`, whose media the agent's `project
-/// create` makes a dual fisheye, with the agent's trim to its first three
-/// frames, opened and stitched in the window; its export, started as the
-/// smoke run starts its own, finishes with its checks passed and its file
-/// there. The doctor never answers in a test, so the export runs
+/// create` makes a dual fisheye, with the agent's trim to its first
+/// twenty frames (as [`an_agent_made_insv_project_stays_open`] trims its
+/// camera project), opened and stitched in the window; its export, started
+/// as the smoke run starts its own, finishes with its checks passed and
+/// its file there. The doctor never answers in a test, so the export runs
 /// doctor's decode checks itself. Control: the raw file's project of
 /// [`Folder::lenses`] (a file of two lenses naming no camera, which the
 /// agent's project holds as one picture) opened next in the same window,
@@ -786,7 +787,7 @@ fn an_agent_made_insv_projects_export_is_stitched() {
         std::fs::copy(small, &to).unwrap();
         to
     });
-    camera.trim("3f").unwrap();
+    camera.trim("20f").unwrap();
     let f = Folder::lenses("agents-insv-export-raw");
     let gpu = common::gpu();
     let (_rs, mut h) = start(&gpu, &camera.project, |_| {});
@@ -796,11 +797,15 @@ fn an_agent_made_insv_projects_export_is_stitched() {
     h.state_mut().state.export_span(out.clone(), None, true);
     assert!(h.state().state.export.running());
     until(&mut h, "the export to end", |a| !a.state.export.running());
-    eprintln!(
-        "the agent's camera project's export of 3 frames: {:.3} s from its start to its end",
-        began.elapsed().as_secs_f64()
-    );
+    let took = began.elapsed().as_secs_f64();
     exported(&h, &out).unwrap();
+    if let Some(Ok(r)) = &h.state().state.export.last {
+        eprintln!(
+            "the agent's camera project's export of {} frames: {took:.3} s from its start to \
+             its end",
+            r.frames
+        );
+    }
 
     // Control: the raw file's project, in the same window.
     h.state_mut().state.open(f.project.clone());

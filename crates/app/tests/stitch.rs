@@ -753,26 +753,12 @@ fn treat_enabled(h: &mut H) -> Result<(), String> {
 /// starts its own, with the last export's answers cleared, stepped
 /// until its start has answered.
 fn start_export(h: &mut H, out: &Path) {
-    start_export_of(h, out, None);
-}
-
-/// [`start_export`] of `span` of the clip, its trim for `None`.
-fn start_export_of(h: &mut H, out: &Path, span: Option<(Time, Time)>) {
     let s = &mut h.state_mut().state;
     s.export.last = None;
     s.export.device_used = None;
-    s.export_span(out.to_path_buf(), span, true);
+    s.export_span(out.to_path_buf(), None, true);
     assert!(s.export.running());
     until(h, "the export's start", |s| s.export.device_used.is_some());
-}
-
-/// The clip's first `n` frames at the sequence's rate, as `export_span`
-/// takes a span.
-fn first_frames(s: &AppState, n: i64) -> (Time, Time) {
-    let doc = s.reframe.doc.as_ref().unwrap();
-    let start = doc.clip().source.start;
-    let length = doc.rate().frame_to_time(n).unwrap();
-    (start, start.checked_add(length).unwrap())
 }
 
 /// The export's refusal of `media` (`spherecut_export::source`), in its
@@ -4158,10 +4144,11 @@ fn rung5_on_the_hardware_adapter() {
 /// the export window's Start is on with no refusal's words, and still on
 /// with View ▸ Raw lenses on, since the export follows the project's
 /// source, never the view (a label's words read as kittest reads them,
-/// its node's value). An export of its first three frames, started
-/// under Raw lenses as the smoke run starts its own, finishes: its
-/// report's checks passed, unit (a)'s colour check among them, its file
-/// is there, and the done notice lists its checks and its warnings. The
+/// its node's value). An export of the clip's trim (the file's 30
+/// frames), started under Raw lenses as the smoke run starts its own,
+/// finishes: its report's checks passed, unit (a)'s colour check among
+/// them, its file is there, and the done notice lists its checks and its
+/// warnings. The
 /// doctor never answers in a test (`DoctorRun::Never`), so the export
 /// runs doctor's decode checks itself; their time on this box is
 /// printed. Control, in the same window: Edit ▸ Treat as equirect, whose
@@ -4184,20 +4171,16 @@ fn a_stitched_pairs_export_starts_and_is_checked() {
     click_raw_lenses(&mut h);
     until(&mut h, "the raw view", AppState::raw_view);
     startable(&mut h).unwrap();
-    let span = first_frames(&h.state().state, 3);
     let stitched = out.join("stitched.mp4");
     let began = Instant::now();
-    start_export_of(&mut h, &stitched, Some(span));
+    start_export(&mut h, &stitched);
     until(&mut h, "the export to end", |s| !s.export.running());
     let took = began.elapsed().as_secs_f64();
     exported(&h.state().state, &stitched).unwrap();
-    let decode = h
-        .state()
-        .state
-        .export
-        .last
-        .as_ref()
-        .map(|r| r.as_ref().map(|r| r.decode.clone()));
+    let (frames, decode) = match &h.state().state.export.last {
+        Some(Ok(r)) => (r.frames, r.decode.clone()),
+        other => panic!("not finished: {other:?}"),
+    };
     // The export's own run of doctor's decode checks, while the doctor is
     // pending, timed here as the export runs it.
     let checks = elsewhere(|| {
@@ -4206,7 +4189,7 @@ fn a_stitched_pairs_export_starts_and_is_checked() {
         since.elapsed().as_secs_f64()
     });
     eprintln!(
-        "the stitched pair's export of 3 frames: {took:.3} s from Start to its end, decoded \
+        "the stitched pair's export of {frames} frames: {took:.3} s from Start to its end, decoded \
          {decode:?}; doctor's decode checks, which it ran itself, take {checks:.3} s here"
     );
 
@@ -4224,7 +4207,7 @@ fn a_stitched_pairs_export_starts_and_is_checked() {
     eprintln!("the treated pair's export window: {why}");
     start_waits(&mut h, &words);
     let treated = out.join("treated.mp4");
-    start_export_of(&mut h, &treated, Some(span));
+    start_export(&mut h, &treated);
     refused(&h.state().state, &treated, &words).unwrap();
     must_fail(
         "the treated pair's export finishes and is checked",
