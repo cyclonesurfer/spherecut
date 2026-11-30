@@ -61,8 +61,8 @@ use spherecut_render::{
 };
 use spherecut_sphere::rig::{Binding, Geometry, Rig, Status, Tune};
 use spherecut_synth::fake::{GatedBackend, Hold, StreamHold};
-use spherecut_synth::insv::InsvFault;
-use spherecut_synth::lens::Planted;
+use spherecut_synth::insv::{InsvFault, InsvSpec, Records, write_insv};
+use spherecut_synth::lens::{Planted, x5_like};
 use spherecut_synth::project::{StitchFixture, stitch_fixture};
 use spherecut_synth::rung;
 use spherecut_testkit::control::must_fail;
@@ -4334,6 +4334,45 @@ const LAG_GAP: Duration = Duration::from_millis(150);
 /// The lag test's passes at most for each export: 3 s of gaps.
 const LAG_PASSES: usize = 20;
 
+/// The frames of each lens of [`insv_lag`]'s file: 20 s at 29.97 fps.
+/// The viewer must play through both of the lag test's exports, which
+/// is the lagged run's passes and the control's [`LAG_PASSES`], each a
+/// [`LAG_GAP`] and a step, and the cancels between: about 4.2 s with
+/// the machine free and 7.3 s in the whole binary, so 3 s of play ends
+/// inside the control's passes (its viewer played through 14 of them),
+/// and 20 s leaves room for a machine more than twice as busy.
+const LAG_FRAMES: u32 = 600;
+
+/// [`common::insv_small`]'s spec at [`LAG_FRAMES`] frames, its records
+/// of the same length, as `common::insv_long` is made: the lag test's
+/// file, written once a binary into a folder of its own.
+fn insv_lag() -> &'static Path {
+    static FILE: OnceLock<PathBuf> = OnceLock::new();
+    FILE.get_or_init(|| {
+        let began = Instant::now();
+        let small = InsvSpec::small();
+        let records = Records::x5_like(
+            std::slice::from_ref(&x5_like()),
+            &small.calib,
+            LAG_FRAMES,
+            small.rate,
+        );
+        let spec = InsvSpec {
+            frames: LAG_FRAMES,
+            records,
+            ..small
+        };
+        let master = write_insv(&spec, &common::tmp().join("insv-lag"))
+            .unwrap()
+            .master;
+        eprintln!(
+            "wrote the lag test's file, {LAG_FRAMES} frames a lens, in {:.3} s",
+            began.elapsed().as_secs_f64()
+        );
+        master
+    })
+}
+
 /// The Ready slots of the open's epoch each lens of the locked pair holds
 /// after the frame it shows, by player stream (member 0, member 1), read
 /// through the player's slot views, which never wait; `None` until both
@@ -4388,16 +4427,55 @@ fn yielded_while_held(yields: u64, aside: u64, lens_1_ahead: usize) -> Result<()
 }
 
 /// What one of the lag test's exports did: the passes its start took and
-/// the passes in all, the rises of its yields and its frames stood aside,
-/// the slots each lens held ahead at its last pass, and its progress.
-#[derive(Debug)]
+/// the passes in all, the passes after which the viewer still played,
+/// the rises of its yields and its frames stood aside, the slots each
+/// lens held ahead at its last pass, its progress, and its progress at
+/// the last pass after which the viewer still played.
+#[derive(Debug, Default)]
 struct LagRun {
     start_passes: Option<usize>,
     passes: usize,
+    played: usize,
     yields: u64,
     aside: u64,
     ahead: [usize; 2],
     frames_done: Option<u64>,
+    frames_played: u64,
+}
+
+/// Whether the viewer played through every pass of `run`: playing and
+/// not at its end after each step, so that each pass told the export's
+/// pace that the viewer played and held the export to its lead. A viewer
+/// that reached its end stops playing, and from then on every lead rule
+/// gives the export its lead ("always while it doesn't play"), so a
+/// pass after it says nothing of the lead.
+fn played_throughout(run: &LagRun) -> Result<(), String> {
+    if run.played == run.passes {
+        Ok(())
+    } else {
+        Err(format!(
+            "the viewer played through {} of the {} passes",
+            run.played, run.passes
+        ))
+    }
+}
+
+/// Whether an export read the viewer's lead while the viewer played: it
+/// played through every pass ([`played_throughout`]), and frames reached
+/// the encoder by the last of them, each through every stage's yield to
+/// the viewer while the export was held. With no yield counted, each
+/// found the lead; an export whose frames came only once the viewer had
+/// stopped, or that ran no frame, can't pass for one that did.
+fn ran_on_the_lead(run: &LagRun) -> Result<(), String> {
+    let mut why: Vec<String> = played_throughout(run).err().into_iter().collect();
+    if run.frames_played == 0 {
+        why.push("no frame reached the encoder while the viewer played".to_owned());
+    }
+    if why.is_empty() {
+        Ok(())
+    } else {
+        Err(why.join("; "))
+    }
 }
 
 /// An export of the open project to `out`, started from the window as
@@ -4414,14 +4492,7 @@ fn lag_run(h: &mut H, out: &Path, until_yielded: bool) -> LagRun {
     s.export.device_used = None;
     s.export_span(out.to_path_buf(), None, true);
     assert!(s.export.running());
-    let mut run = LagRun {
-        start_passes: None,
-        passes: 0,
-        yields: 0,
-        aside: 0,
-        ahead: [0; 2],
-        frames_done: None,
-    };
+    let mut run = LagRun::default();
     while run.passes < LAG_PASSES {
         common::pace(LAG_GAP);
         h.step();
@@ -4434,6 +4505,10 @@ fn lag_run(h: &mut H, out: &Path, until_yielded: bool) -> LagRun {
         (run.yields, run.aside) = (now.0 - before.0, now.1 - before.1);
         run.ahead = ahead(s).expect("both lenses show a frame");
         run.frames_done = s.export.progress().map(|p| p.frames_done);
+        if s.snapshot.want_play && !s.snapshot.at_end {
+            run.played += 1;
+            run.frames_played = run.frames_done.unwrap_or(0);
+        }
         if until_yielded && run.yields > 0 && run.aside > 0 {
             break;
         }
@@ -4446,7 +4521,7 @@ fn lag_run(h: &mut H, out: &Path, until_yielded: bool) -> LagRun {
 /// The export yields while a locked pair's lens lags (M3 plan section
 /// 12: "the export's yield and the stand-aside fire while lens 1 lags";
 /// 22.1's M3.11 row, "with its per-slot control"). One window on
-/// `insv_long()`, the small file's spec at 3 s, whose player decodes
+/// [`insv_lag`], the small file's spec at 20 s, whose player decodes
 /// through synth's `StreamHold` over FfmpegBackend, holding the stream
 /// of the lens at place 1 (its track, read from the file's probe) after
 /// one frame: the window's export decodes the same file freely, with its
@@ -4460,23 +4535,31 @@ fn lag_run(h: &mut H, out: &Path, until_yielded: bool) -> LagRun {
 /// [`LAG_PASSES`] of them: the export's yields and its frames stood aside
 /// both rise, with lens 1 still holding no slot ahead
 /// ([`yielded_while_held`]), since the viewer's lead is counted in pairs
-/// and lens 1's lag leaves none.
+/// and lens 1's lag leaves none. The viewer plays through every pass of
+/// both exports ([`played_throughout`]): once it stops, every lead rule
+/// gives the export its lead, and a pass says nothing of the lag.
 ///
 /// Control, the plan's ("its control applies today's per-slot count to
 /// the same slots and must fail, since it finds a lead"):
 /// `controls.per_slot_lead` on, the same schedule for all 20 passes,
 /// whose yields' rise given to the same check must fail, while its frames
-/// stood aside rise above 0, so that its 0 is the lead it found in lens
-/// 0's Ready slots and not an export that never ran. The control runs
-/// second, its counts taken from before it started; the hold is
-/// released only after both.
+/// stood aside rise above 0 and frames reach its encoder while the
+/// viewer plays through all 20 ([`ran_on_the_lead`]), so that its 0 is
+/// the lead each stage found in lens 0's Ready slots while the viewer
+/// played, not an export that never ran or ran only once the viewer had
+/// stopped. The control runs second, after one pass under the per-slot
+/// count, its counts taken from before it started; the hold is released
+/// only after both. Each of the two
+/// checks of play is held by a control of its own on made-up runs: a
+/// run whose viewer stopped after 13 of its passes, whose frames came
+/// after, and one that played throughout and ran no frame.
 #[test]
 fn the_export_yields_while_a_locked_pairs_lens_lags() {
     let _t = timed("the_export_yields_while_a_locked_pairs_lens_lags");
     let _row = m311_row("the_export_yields_while_a_locked_pairs_lens_lags");
-    // The small file's 1 s of play can end, on a busy machine, before
-    // the second export has stood aside once: the 3 s file's can't.
-    let long = common::insv_long();
+    // The viewer plays through both exports' passes only on a file that
+    // outlasts them: see LAG_FRAMES.
+    let long = insv_lag();
     let tracks = elsewhere(|| probe(long).unwrap())
         .camera_file
         .lenses
@@ -4522,6 +4605,11 @@ fn the_export_yields_while_a_locked_pairs_lens_lags() {
     eprintln!("the export while lens 1 lags: {lagged:?}");
     let control = {
         h.state_mut().state.controls.per_slot_lead = true;
+        // One pass under the per-slot count before the control's export
+        // starts: the pace holds the last pass's lead, which until then
+        // is the pair count's of the lagged run's end, and an export
+        // that started on it could yield to it before its first pass.
+        h.step();
         let r = lag_run(&mut h, &out.join("per-slot.mp4"), false);
         h.state_mut().state.controls.per_slot_lead = false;
         r
@@ -4533,6 +4621,9 @@ fn the_export_yields_while_a_locked_pairs_lens_lags() {
         (LAG_GAP * passes as u32).as_secs_f64(),
         slept.elapsed().as_secs_f64()
     );
+    // Both runs' counts stand for a playing viewer's lead only if it
+    // played through every pass of each.
+    played_throughout(&lagged).unwrap_or_else(|e| panic!("the lagged run: {e}: {lagged:?}"));
     yielded_while_held(lagged.yields, lagged.aside, lagged.ahead[1]).unwrap();
     assert_eq!(control.ahead[1], 0, "lens 1 held under the control");
     let why = must_fail(
@@ -4542,10 +4633,46 @@ fn the_export_yields_while_a_locked_pairs_lens_lags() {
     assert_eq!(why, "no yield to the viewer", "{control:?}");
     assert!(
         control.aside > 0,
-        "the control's export never ran: {control:?}"
+        "the control's export never stood aside: {control:?}"
     );
+    ran_on_the_lead(&control).unwrap_or_else(|e| panic!("the per-slot control: {e}: {control:?}"));
     hold.release();
     finish(h);
+
+    // The two checks above on runs whose viewer stopped: one that stopped
+    // playing after 13 of its 20 passes, and the control's export whose
+    // frames all came after that, stood aside once at its start, as the 1
+    // s file's did on a busy machine; and one that played throughout and
+    // ran no frame.
+    let stopped = LagRun {
+        start_passes: Some(1),
+        passes: LAG_PASSES,
+        played: 13,
+        aside: 1,
+        ahead: [2, 0],
+        frames_done: Some(17),
+        ..LagRun::default()
+    };
+    let why = must_fail(
+        "a run whose viewer stopped played throughout",
+        played_throughout(&stopped),
+    );
+    eprintln!("a run whose viewer stopped: {why}");
+    let why = must_fail(
+        "a control whose frames came after the viewer stopped read the lead",
+        ran_on_the_lead(&stopped),
+    );
+    eprintln!("a control whose frames came after the viewer stopped: {why}");
+    let idle = LagRun {
+        played: LAG_PASSES,
+        frames_done: Some(0),
+        ..stopped
+    };
+    let why = must_fail(
+        "a control that ran no frame read the lead",
+        ran_on_the_lead(&idle),
+    );
+    eprintln!("a control that ran no frame: {why}");
 }
 
 /// The frames of the file at `path` and its last frame's time, decoded
