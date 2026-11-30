@@ -69,7 +69,12 @@ pub(crate) const LENSES_NO_CAMERA: &str =
 /// A project whose media is a picture of its own, not a camera's source.
 pub(crate) const LENSES_EQUIRECT: &str =
     "the project treats the file as one picture, not a camera's";
-/// A project whose camera source names other streams than these.
+/// A project whose media is a camera's two EAC tracks (the GoPro MAX),
+/// which the window doesn't stitch.
+pub(crate) const LENSES_EAC_PAIR: &str =
+    "the project's source is a camera's two EAC tracks, which the window doesn't stitch";
+/// A project whose camera source names other streams than these, in
+/// any order.
 pub(crate) const LENSES_OTHER_TRACKS: &str =
     "they aren't the streams the project's camera source names";
 /// A camera's file with no calibration a stitch reads, or one refused.

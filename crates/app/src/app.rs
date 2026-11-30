@@ -24,7 +24,8 @@ use spherecut_sphere::grab::{GrabFit, GrabStart};
 use crate::doc::Doc;
 use crate::jobs::{Job, Poll};
 use crate::notices::{
-    LENSES_EQUIRECT, LENSES_NO_CAMERA, LENSES_OTHER_TRACKS, Notice, NoticeKind, Notices,
+    LENSES_EAC_PAIR, LENSES_EQUIRECT, LENSES_NO_CAMERA, LENSES_OTHER_TRACKS, Notice, NoticeKind,
+    Notices,
 };
 use crate::overlay::OverlayState;
 use crate::panes::{FilesPane, InfoPane};
@@ -86,6 +87,19 @@ impl Pane {
 /// move (M2 plan section 4.3).
 pub(crate) fn escaped(ui: &egui::Ui) -> bool {
     ui.input(|i| i.key_pressed(egui::Key::Escape))
+}
+
+/// Whether `a` and `b` name the same streams, in any order: the probe's
+/// lenses in the file's order and a camera source's tracks, which name
+/// the same two whichever comes first (M3 plan 11.1; `validate` asks only
+/// that they differ and that the first is the media's video).
+pub(crate) fn same_streams(a: &[usize], b: &[usize]) -> bool {
+    let sorted = |s: &[usize]| {
+        let mut v = s.to_vec();
+        v.sort_unstable();
+        v
+    };
+    sorted(a) == sorted(b)
 }
 
 /// The layout of section 7.2 with M2's and M3's tabs: the viewer, and
@@ -713,11 +727,12 @@ impl AppState {
             && self.snapshot.path.as_ref() == Some(&path)
         {
             self.probed = Some((path.clone(), report.clone()));
-            // Opened already, by `open_pair`, as these very lenses.
+            // Opened already, by `open_pair`, as these very lenses, in the
+            // order its source names them, which may be either.
             let paired = self
                 .paired
                 .as_ref()
-                .is_some_and(|(p, tracks)| *p == path && lenses[..] == tracks[..]);
+                .is_some_and(|(p, tracks)| *p == path && same_streams(&lenses, tracks));
             if lenses.len() >= 2 && !paired {
                 self.open_lenses(path, lenses, &report);
             }
@@ -741,6 +756,9 @@ impl AppState {
     /// names no camera's lenses, and a project's file whose media isn't
     /// these lenses' camera source; a camera's pair on its way to being
     /// stitched gets it, with the notice that says why, only if it isn't.
+    /// A project's camera source that names these lenses opens them in
+    /// its own order, whichever it names first, as `open_pair` does: the
+    /// rig's blocks read its tracks by their place in it.
     fn open_lenses(
         &mut self,
         path: PathBuf,
@@ -755,21 +773,23 @@ impl AppState {
             .as_ref()
             .is_some_and(|d| d.path.is_some() && d.media().is_some_and(|m| m.path == path));
         let camera = report.camera_file.lenses.is_some();
+        let mut order = None;
         let why = if ours {
             // As a seek would: a change of the view under way is kept.
             self.end_look();
             let doc = self.reframe.doc.as_ref();
             match doc.and_then(Doc::media).map(|m| &m.source) {
-                Some(Source::DualFisheye(d))
-                    if d.tracks
-                        .iter()
-                        .map(|t| *t as usize)
-                        .eq(lenses.iter().copied()) =>
-                {
-                    None
+                Some(Source::DualFisheye(d)) => {
+                    let tracks = d.tracks.map(|t| t as usize);
+                    if same_streams(&lenses, &tracks) {
+                        order = Some(tracks);
+                        None
+                    } else {
+                        Some(LENSES_OTHER_TRACKS)
+                    }
                 }
-                Some(Source::DualFisheye(_)) => Some(LENSES_OTHER_TRACKS),
-                _ => Some(LENSES_EQUIRECT),
+                Some(Source::EacPair(_)) => Some(LENSES_EAC_PAIR),
+                Some(Source::Equirect {}) | None => Some(LENSES_EQUIRECT),
             }
         } else {
             // The one stream's project has no view of the pair to key.
@@ -788,9 +808,10 @@ impl AppState {
             self.notices.push(Notice::lenses(lenses.len(), why));
         }
         self.streams.clear();
-        match lenses[..] {
-            [l0, l1] => player.open_locked(path, [l0, l1], LockSpec::default()),
-            _ => player.open_streams(path, lenses.into_iter().map(Some).collect()),
+        match (order, &lenses[..]) {
+            (Some(pair), _) => player.open_locked(path, pair, LockSpec::default()),
+            (None, &[l0, l1]) => player.open_locked(path, [l0, l1], LockSpec::default()),
+            (None, _) => player.open_streams(path, lenses.into_iter().map(Some).collect()),
         }
         self.reframe.span_reset();
         if at > Time::ZERO {
@@ -811,14 +832,28 @@ impl AppState {
     /// with a calibration the built-in table stitches and a rig built,
     /// with View ▸ Raw lenses off. The raw view stays for a refused lock,
     /// a file without a calibration, a camera the table doesn't stitch
-    /// (5.3) and Raw lenses.
+    /// (5.3) and Raw lenses. The pair is open in the source's order: each
+    /// stream, by its place in the open, is the track the rig's blocks
+    /// read at that place (`Rig::build`'s tracks are places in the
+    /// source's `tracks`), so lenses open in another order, as no open of
+    /// the window's opens a camera source's, are shown as lenses rather
+    /// than each through the other's calibration.
     pub fn stitched(&self) -> bool {
         let Some(doc) = &self.reframe.doc else {
             return false;
         };
-        let (Some(media), Some(_), Some(_)) = (doc.media(), doc.camera(), &doc.rig) else {
+        let (Some(media), Some(camera), Some(_)) = (doc.media(), doc.camera(), &doc.rig) else {
             return false;
         };
+        let in_order = self
+            .snapshot
+            .streams
+            .iter()
+            .map(|s| s.asked)
+            .eq(camera.tracks.iter().map(|t| Some(*t as usize)));
+        if !in_order {
+            return false;
+        }
         // The probe has answered for this file, the one the player holds,
         // and the table stitches its camera.
         let probed = self.probed.as_ref().is_some_and(|(path, report)| {

@@ -31,7 +31,8 @@ use spherecut_app::{AppState, Pane, SpherecutApp, overview};
 use spherecut_boundary::sphere_rig;
 use spherecut_core::blocking::{OnBlock, mark_ui_thread_with, unmark_ui_thread};
 use spherecut_core::project::{
-    AnyValue, DualFisheye, Edit, Gains, INITIAL_VIEW, Media, Orient, Project, Source, file,
+    AnyValue, DualFisheye, EacLayout, EacPair, Edit, Gains, INITIAL_VIEW, Media, Orient, Project,
+    Source, file,
 };
 use spherecut_core::video::VideoPlanes;
 use spherecut_core::{Rational, StopToken, Time};
@@ -47,7 +48,7 @@ use spherecut_media::project::{
     Superseded, camera_source, project_media, superseded_by_table, table_geometry,
 };
 use spherecut_playback::perf::Stage;
-use spherecut_playback::{LockStatus, PlayState, PlayerEvent};
+use spherecut_playback::{LockSpec, LockStatus, PlayState, PlayerEvent};
 use spherecut_render::readback::Texels;
 use spherecut_render::reference::sphere_dir;
 use spherecut_render::still::srgb_oetf;
@@ -246,10 +247,13 @@ fn no_promise(texts: &[impl AsRef<str>]) -> Result<(), String> {
 /// calibration and a file whose calibration `camera_source` refuses, each
 /// as its two lenses with no project and none being made, the
 /// NoCalibration notice (the refusal's in its words) and the Lenses notice
-/// beside it. No notice promises a later version. Controls: the first
-/// file's project check on the second file; the second's no-project check
-/// and the third's words check on the first; the promise check on
-/// a538778's two strings.
+/// beside it. A project whose media is a camera's EAC pair (the review's
+/// R26), opened as its lenses, has a Lenses notice that says so, not the
+/// equirect source's words. No notice promises a later version.
+/// Controls: the first file's project check on the second file; the
+/// second's no-project check and the third's words check on the first;
+/// the EAC pair's words check on an equirect project of the same file;
+/// the promise check on a538778's two strings.
 #[test]
 fn a_camera_file_opens_stitched_or_as_its_lenses_and_says_why() {
     let _t = timed("a_camera_file_opens_stitched_or_as_its_lenses_and_says_why");
@@ -260,6 +264,21 @@ fn a_camera_file_opens_stitched_or_as_its_lenses_and_says_why() {
     let want = first.source.clone().unwrap().expect("a source");
     let sides = first.sides.unwrap();
     let words = read(&refused).source.unwrap_err();
+    let eac = Media {
+        source: Source::EacPair(Box::new(EacPair {
+            camera: want.camera.clone(),
+            tracks: want.tracks,
+            layout: EacLayout {
+                overlap: 64,
+                pre: 1152,
+                post: 1024,
+                size: [4096, 1344],
+            },
+        })),
+        ..plain_media(small, want.tracks[0])
+    };
+    let (eac_project, _) = saved("eac-pair", eac);
+    let (equirect_project, _) = saved("eac-pair-equirect", plain_media(small, want.tracks[0]));
     let gpu = common::gpu();
     let (_rs, mut h) = window(&gpu, small);
 
@@ -308,6 +327,29 @@ fn a_camera_file_opens_stitched_or_as_its_lenses_and_says_why() {
     carries(s, &NoticeKind::NoCalibration, &words).unwrap();
     carries(s, &NoticeKind::Lenses, "2 lenses side by side").unwrap();
     no_promise(&texts(s)).unwrap();
+
+    // A project of the file whose media is a camera's EAC pair, and the
+    // control, an equirect project of it.
+    let eac_words = |s: &AppState| {
+        carries(s, &NoticeKind::Lenses, "two EAC tracks")?;
+        match notice(s, &NoticeKind::Lenses) {
+            Some(t) if t.contains("one picture") => Err(format!("{t:?} calls it one picture")),
+            _ => Ok(()),
+        }
+    };
+    for (project, check) in [(&eac_project, true), (&equirect_project, false)] {
+        open_next(&mut h, project);
+        until_lenses_with(&mut h, small, NoticeKind::Lenses);
+        let s = &h.state().state;
+        assert!(!s.stitched());
+        assert_eq!(s.reframe.doc.as_ref().unwrap().path.as_ref(), Some(project));
+        no_promise(&texts(s)).unwrap();
+        if check {
+            eac_words(s).unwrap();
+        } else {
+            must_fail("an equirect project's Lenses notice", eac_words(s));
+        }
+    }
     finish(h);
 }
 
@@ -1781,6 +1823,126 @@ fn the_viewers_pair_is_the_still_renderers_within_1_lsb() {
     let s = &h.state().state;
     assert_eq!(count(s, &NoticeKind::Rig), 0);
     assert!(s.stitched() && !s.raw_view());
+    finish(h);
+}
+
+/// Whether `s`'s open is a locked pair of `tracks`, by place, shown
+/// stitched, with no Lenses notice.
+fn stitched_in(s: &AppState, tracks: [u32; 2]) -> Result<(), String> {
+    let asked: Vec<Option<usize>> = s.snapshot.streams.iter().map(|st| st.asked).collect();
+    let want = tracks.map(|t| Some(t as usize));
+    if asked[..] != want[..] {
+        return Err(format!("the lenses open as {asked:?}, not {want:?}"));
+    }
+    if !s.stitched() {
+        return Err("not stitched".into());
+    }
+    no_lenses_notice(&s.notices)
+}
+
+/// Whether `s` shows its pair as its lenses, not stitched.
+fn not_stitched(s: &AppState, rs: &egui_wgpu::RenderState) -> Result<(), String> {
+    if s.stitched() {
+        return Err("stitched".into());
+    }
+    as_lenses(s, rs)
+}
+
+/// A camera source that names its lenses in the other order (the
+/// review's R2): `insv_small()`'s source with its tracks [1, 0] and the
+/// media's video stream 1, which `validate` takes (the tracks differ and
+/// the first is the video's), saved as a project and opened. The pair
+/// opens in the source's order and stays so once the probe answers, is
+/// stitched with no Lenses notice, and the window's viewer is within 1
+/// LSB of the still renderer of the pair by the source's tracks through
+/// the source's rig, so that each calibration block samples the lens its
+/// track names. Then the same lenses opened by the player in the file's
+/// order, as no open of the window's opens them, show as lenses, not
+/// stitched: `AppState::stitched` holds the open's order to the
+/// source's. Controls: the order check given the file's order; the
+/// picture's check given the pair in the file's order through the same
+/// rig (each block on the other lens); the lenses' check on the pair
+/// stitched in the source's order.
+#[test]
+fn a_pair_named_in_the_other_order_is_stitched_in_that_order() {
+    let _t = timed("a_pair_named_in_the_other_order_is_stitched_in_that_order");
+    let small = common::insv_small();
+    let first = read(small);
+    let own = first.source.clone().unwrap().expect("a source");
+    let sides = first.sides.unwrap();
+    let other = DualFisheye {
+        tracks: [own.tracks[1], own.tracks[0]],
+        ..own.clone()
+    };
+    let rig = other.rig([sides[1], sides[0]]).unwrap();
+    let (project, loaded) = saved("other-order", camera_media(small, &other));
+    loaded.validate().unwrap();
+    let gpu = common::gpu();
+    let (rs, mut h) = window(&gpu, &project);
+    common::until_stitched(&mut h);
+    common::until_shown(&mut h, &rs);
+    steps(&mut h, 2);
+
+    let s = &h.state().state;
+    stitched_in(s, other.tracks).unwrap();
+    must_fail(
+        "the pair open in the source's order, judged by the file's",
+        stitched_in(s, own.tracks),
+    );
+    let key = common::last_drawn(&rs).expect("a painted key");
+    one_clip_time(&key).unwrap();
+    let gains = other.gains.at(key.frames[0].time);
+    let frames = lenses_at(small, &other, pts_of(&key));
+    let image = h.render().unwrap();
+    let vp = viewport(&h, image.width(), image.height());
+    let size = (vp.width_px as u32, vp.height_px as u32);
+    let opts = StillOptions {
+        filter: key.filter,
+        ..StillOptions::default()
+    };
+    let want = stitched(
+        &gpu,
+        [&frames[0], &frames[1]],
+        &rig,
+        gains,
+        &key.view,
+        size,
+        opts,
+    );
+    within_1_lsb(&image, &vp, &want).unwrap();
+    let in_file_order = lenses_at(small, &own, pts_of(&key));
+    let crossed = stitched(
+        &gpu,
+        [&in_file_order[0], &in_file_order[1]],
+        &rig,
+        gains,
+        &key.view,
+        size,
+        opts,
+    );
+    let why = must_fail(
+        "the pair in the file's order through the source's rig",
+        within_1_lsb(&image, &vp, &crossed),
+    );
+    eprintln!("the pair in the file's order through the source's rig: {why}");
+    let stitched_state = not_stitched(&h.state().state, &rs);
+
+    // The same lenses opened by the player in the file's order.
+    let path = media(&h.state().state).path.clone();
+    h.state().state.player.as_ref().unwrap().open_locked(
+        path,
+        own.tracks.map(|t| t as usize),
+        LockSpec::default(),
+    );
+    common::step_until(&mut h, WAIT, "the file's order open and drawn", |a| {
+        let s = &a.state;
+        let asked: Vec<Option<usize>> = s.snapshot.streams.iter().map(|st| st.asked).collect();
+        asked[..] == own.tracks.map(|t| Some(t as usize))[..]
+            && s.snapshot.lock.as_ref().map(|l| l.status) == Some(LockStatus::Locked)
+            && two_columns(&rs)
+    });
+    not_stitched(&h.state().state, &rs).unwrap();
+    must_fail("the pair stitched in the source's order", stitched_state);
     finish(h);
 }
 

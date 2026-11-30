@@ -38,7 +38,8 @@ use crate::app::AppState;
 use crate::doc::{Doc, MAX_FOV_DEG, ViewValues};
 use crate::jobs::{Job, Poll, Threads};
 use crate::notices::{
-    LENSES_EQUIRECT, LENSES_OTHER_TRACKS, LENSES_UNSTITCHABLE, Notice, NoticeAction, NoticeKind,
+    LENSES_EAC_PAIR, LENSES_EQUIRECT, LENSES_OTHER_TRACKS, LENSES_UNSTITCHABLE, Notice,
+    NoticeAction, NoticeKind,
 };
 use crate::source::{CameraSource, STITCH_IT, TREAT_AS_EQUIRECT};
 
@@ -709,27 +710,24 @@ impl AppState {
                 if let Some(words) = &refusal {
                     up.push(Notice::unstitchable(words));
                     Some(LENSES_UNSTITCHABLE)
-                } else if !d
-                    .tracks
-                    .iter()
-                    .map(|t| *t as usize)
-                    .eq(lenses.iter().copied())
-                {
+                } else if !crate::app::same_streams(&d.tracks.map(|t| t as usize), &lenses) {
+                    // In either order: the pair opens in the source's.
                     Some(LENSES_OTHER_TRACKS)
                 } else {
                     None
                 }
             }
-            source => {
+            Source::Equirect {} => {
                 let stitches = report.as_ref().is_some_and(|r| {
                     let c = &r.camera_file;
                     c.lenses.is_some() && c.geometry.is_some() && c.table_refusal.is_none()
                 });
-                if *source == (Source::Equirect {}) && stitches {
+                if stitches {
                     up.push(Notice::stitch_it());
                 }
                 Some(LENSES_EQUIRECT)
             }
+            Source::EacPair(_) => Some(LENSES_EAC_PAIR),
         };
         let mut kinds = vec![
             NoticeKind::StitchIt,
@@ -740,7 +738,13 @@ impl AppState {
         // The Lenses notice is the source's only for these reasons: a
         // rig's refusal raises it too (`rig_tick`), and keeps it.
         let ours = |l: &Notice| {
-            [LENSES_EQUIRECT, LENSES_OTHER_TRACKS, LENSES_UNSTITCHABLE].contains(&l.impact.as_str())
+            [
+                LENSES_EQUIRECT,
+                LENSES_EAC_PAIR,
+                LENSES_OTHER_TRACKS,
+                LENSES_UNSTITCHABLE,
+            ]
+            .contains(&l.impact.as_str())
         };
         match why {
             Some(why) if lenses.len() >= 2 => {
