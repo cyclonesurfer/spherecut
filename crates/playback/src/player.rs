@@ -1916,7 +1916,7 @@ impl Player {
     /// damage, a keyframe); else the time asked for. Of the first stream
     /// that landed, or for a locked pair the earliest of its members'
     /// (M3 plan section 9), so that a lens that landed short sets it,
-    /// a member that failed the request past its end
+    /// a member that failed the request
     /// ([`failed_landings`](Self::failed_landings)) on its last frame.
     fn landing_time(ui: &Ui, target: Target) -> Option<Time> {
         let failed = Self::failed_landings(ui, target);
@@ -1948,12 +1948,14 @@ impl Player {
         }
     }
 
-    /// A locked pair's members that failed `target` at or past the end
-    /// their failure set (the time asked for, or a time another member
-    /// landed on, lies at or past it), each taken as landed on its last
-    /// frame: the pair then lands where a lens that is short does, not
-    /// where the live member landed (M3 plan section 9). None under the
-    /// test switch `no_failed_landing`.
+    /// A locked pair's members that failed `target`, each taken as landed
+    /// on its last frame: the pair then lands where a lens that is short
+    /// does, not where the live member landed (M3 plan section 9), whether
+    /// the failure lies at or past the end it set (the time asked for, or
+    /// a time another member landed on, lies at or past it) or short of
+    /// it (amendment 6's open, which amendment 12 hands to M3.11). None
+    /// under the test switch `no_failed_landing`; under
+    /// `no_short_landing`, only those at or past their end.
     fn failed_landings(ui: &Ui, target: Target) -> Vec<Time> {
         let Some(members) = ui.locked().filter(|_| !ui.lock_test.no_failed_landing) else {
             return Vec::new();
@@ -1963,17 +1965,18 @@ impl Player {
             .filter_map(|v| v.landed.filter(|l| l.id == target.id))
             .map(|l| l.time)
             .fold(target.at, Time::max);
+        let short_too = !ui.lock_test.no_short_landing;
         views()
             .filter(|v| v.failed_request == Some(target.id))
             .filter_map(|v| v.last.zip(v.end))
-            .filter(|&(_, end)| end <= reach)
+            .filter(|&(_, end)| short_too || end <= reach)
             .map(|(last, _)| last)
             .collect()
     }
 
     /// For a locked pair whose members landed `target` on frames of
-    /// different times, a member that failed it past its end counted as
-    /// landed on its last frame ([`failed_landings`](Self::failed_landings)),
+    /// different times, a member that failed it counted as landed on its
+    /// last frame ([`failed_landings`](Self::failed_landings)),
     /// the time both seek to exactly first (M3 plan section 9): after a
     /// step, or an exact seek whose earlier landing lies before its time,
     /// the earlier, where a lens with fewer frames ran out or a member's

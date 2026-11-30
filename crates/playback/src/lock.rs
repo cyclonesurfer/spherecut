@@ -90,15 +90,15 @@ pub struct LockTest {
     /// pair that trails together never catches up (the catch-up
     /// control).
     pub old_until: bool,
-    /// A member that fails a seek or a step at or past its end isn't
-    /// taken as landed on its last frame: the clock lands where the live
-    /// member landed.
+    /// A member that fails a seek or a step, at or past its end or short
+    /// of it, isn't taken as landed on its last frame: the clock lands
+    /// where the live member landed.
     pub no_failed_landing: bool,
     /// A member that fails a seek or a step short of its end isn't
-    /// landed, and the pair from before stays up with the clock moved:
-    /// the control of the landing after such a failure (M3 plan amendment
-    /// 6, which amendment 12 hands to M3.11). Nothing reads it before
-    /// M3.11 unit (a).
+    /// landed, and the pair from before stays up with the clock moved, as
+    /// before M3.11: the control of the landing after such a failure (M3
+    /// plan amendment 6's open, which amendment 12 hands to M3.11). One
+    /// that fails at or past its end still lands.
     pub no_short_landing: bool,
     /// How long the upload thread waits before it publishes each frame of
     /// a locked pair, to make the pair late on purpose (the pacing
