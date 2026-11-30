@@ -34,13 +34,12 @@ impl fmt::Display for Warning {
 /// the pair ends at the shorter lens's last frame: "{lens} has {frames}
 /// fewer frame{s} than the other lens", with no "s" for one frame (M3
 /// plan amendment 12, over section 9's "lens B has N fewer frames").
-/// They are the viewer's: M3.11 unit (a) makes the window's
-/// `Notice::lens_short` call this, so that the export's
-/// [`codes::LENS_SHORT`] warning and the viewer's banner are one set of
-/// words. `lens` is [`lens_label`]'s.
-#[expect(unused_variables, reason = "M3.11 unit (a) writes the body")]
+/// They are the viewer's: the window's `Notice::lens_short` calls this,
+/// so that the export's [`codes::LENS_SHORT`] warning and the viewer's
+/// banner are one set of words. `lens` is [`lens_label`]'s.
 pub fn lens_short_words(lens: &str, frames: u64) -> String {
-    todo!("M3.11 unit (a)")
+    let s = if frames == 1 { "" } else { "s" };
+    format!("{lens} has {frames} fewer frame{s} than the other lens")
 }
 
 /// A camera's pair's lens as the window names it: its calibration
@@ -48,12 +47,17 @@ pub fn lens_short_words(lens: &str, frames: u64) -> String {
 /// `Some(0)` on track 1 and "Lens B, track 0" for `Some(1)` on track 0,
 /// or "Track 1", its track alone, with no block. `track` is the video
 /// stream the lens's frames come from, and the block is the one the
-/// source's rig gives that track (M3 plan amendment 12). M3.11 unit (a)
-/// makes the window's `lens_name` call this, so that the export's
-/// warning and the viewer's banner name a lens alike.
-#[expect(unused_variables, reason = "M3.11 unit (a) writes the body")]
+/// source's rig gives that track (M3 plan amendment 12). The window's
+/// `lens_name` calls this, so that the export's warning and the viewer's
+/// banner name a lens alike.
 pub fn lens_label(block: Option<usize>, track: usize) -> String {
-    todo!("M3.11 unit (a)")
+    match block {
+        Some(b) => {
+            let letter = if b == 0 { 'A' } else { 'B' };
+            format!("Lens {letter}, track {track}")
+        }
+        None => format!("Track {track}"),
+    }
 }
 
 /// The warnings' codes. Within a schema version a code keeps its name
@@ -107,9 +111,35 @@ pub mod codes {
 
 #[cfg(test)]
 mod tests {
+    use spherecut_testkit::control::must_fail;
+
+    use super::{lens_label, lens_short_words};
+
+    /// The words for a short lens are the window's notice's, for one
+    /// frame and for more, of a lens with a block and of one without: one
+    /// set of words, whichever surface says them (M3 plan amendment 12).
+    ///
+    /// Control: section 9's words, "lens B has N fewer frames", which the
+    /// viewer no longer says, given to the same check, must fail.
     #[test]
-    #[ignore = "M3.11 unit (a)"]
     fn the_lens_short_words_are_the_viewers() {
-        todo!()
+        let viewers = |words: &dyn Fn(Option<usize>, usize, u64) -> String| {
+            words(Some(0), 1, 1) == "Lens A, track 1 has 1 fewer frame than the other lens"
+                && words(Some(1), 0, 2) == "Lens B, track 0 has 2 fewer frames than the other lens"
+                && words(None, 0, 2) == "Track 0 has 2 fewer frames than the other lens"
+                && words(None, 1, 1) == "Track 1 has 1 fewer frame than the other lens"
+        };
+        assert!(viewers(&|block, track, frames| lens_short_words(
+            &lens_label(block, track),
+            frames
+        )));
+        assert_eq!(lens_label(Some(1), 1), "Lens B, track 1");
+        must_fail(
+            "section 9's words",
+            viewers(&|block, _, frames| {
+                let lens = ["A", "B"][block.unwrap_or(0)];
+                format!("lens {lens} has {frames} fewer frames")
+            }),
+        );
     }
 }

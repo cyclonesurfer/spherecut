@@ -684,9 +684,18 @@ pub fn run_with(render_node: &Path, options: Options) -> DoctorReport {
 /// to choose a camera's pair's decode path, Vulkan Video download where
 /// they say Vulkan Video decodes the stream's format, else VA-API
 /// download (M3 plan amendment 4). It blocks, as `run_with` does.
-#[expect(unused_variables, reason = "M3.11 unit (a) writes the body")]
 pub fn decode_checks(render_node: &Path) -> Vec<Check> {
-    todo!("M3.11 unit (a)")
+    spherecut_core::may_block("running the doctor's decode checks");
+    init();
+    let node = render_node.to_string_lossy().into_owned();
+    let hw_device_types = ffi::hw_device_types();
+    let (vaapi, vaapi_status) = open_device("vaapi", Some(&node), &hw_device_types);
+    let (vulkan, vulkan_status) = open_device("vulkan", None, &hw_device_types);
+    let paths = [
+        ("vaapi", vaapi.as_ref(), &vaapi_status),
+        ("vulkan", vulkan.as_ref(), &vulkan_status),
+    ];
+    SAMPLES.iter().flat_map(|s| decode(s, &paths)).collect()
 }
 
 fn open_device(

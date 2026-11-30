@@ -1142,10 +1142,73 @@ mod tests {
         todo!()
     }
 
+    /// The export's refusal of an equirect source on a camera's pair and
+    /// the window's lens rule (`panes::lenses`) agree, on a synth camera
+    /// file's report and on two made from it, one lens's size changed and
+    /// one lens dropped: the export, which can't depend on the app, writes
+    /// the rule again over the report.
+    ///
+    /// Control: a rule that counts video streams without comparing their
+    /// sizes disagrees on the changed report.
     #[test]
-    #[ignore = "M3.11 unit (a)"]
     fn the_exports_pair_rule_agrees_with_the_windows_lens_rule() {
-        todo!()
+        use spherecut_core::project::Source;
+        use spherecut_export::source::{Refusal, refusal};
+        use spherecut_media::backend::{FfmpegBackend, MediaBackend};
+        use spherecut_media::probe::{ProbeReport, StreamKind};
+        use spherecut_synth::insv::{InsvSpec, write_insv};
+        use spherecut_testkit::control::must_fail;
+
+        let dir =
+            std::env::temp_dir().join(format!("spherecut-app-export-rule-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let spec = InsvSpec {
+            frames: 2,
+            ..InsvSpec::small()
+        };
+        let path = write_insv(&spec, &dir).unwrap().master;
+        let report = FfmpegBackend::new().probe(&path).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let lens_streams = |r: &ProbeReport| -> Vec<usize> {
+            r.streams
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.kind == StreamKind::Video)
+                .map(|(i, _)| i)
+                .collect()
+        };
+        let mut changed = report.clone();
+        let second = lens_streams(&changed)[1];
+        changed.streams[second].video.as_mut().unwrap().width += 16;
+        let mut dropped = report.clone();
+        dropped.streams.remove(lens_streams(&dropped)[1]);
+        let reports = [&report, &changed, &dropped];
+        let mut media = project().media()[0].clone();
+        media.source = Source::Equirect {};
+        let agrees = |rule: &dyn Fn(&ProbeReport) -> Option<usize>| {
+            reports.iter().all(|r| {
+                let window = crate::panes::lenses(r).len();
+                rule(r) == (window >= 2).then_some(window)
+            })
+        };
+        let export = |r: &ProbeReport| match refusal(&media, r) {
+            Some(Refusal::EquirectOfPair { lenses }) => Some(lenses),
+            _ => None,
+        };
+        assert_eq!(export(&report), Some(2));
+        assert!(agrees(&export));
+        let counts = |r: &ProbeReport| {
+            let n = r
+                .streams
+                .iter()
+                .filter(|s| {
+                    s.kind == StreamKind::Video
+                        && !s.disposition.iter().any(|d| d == "attached_pic")
+                })
+                .count();
+            (n >= 2).then_some(n)
+        };
+        must_fail("a rule that doesn't compare sizes", agrees(&counts));
     }
 
     #[test]

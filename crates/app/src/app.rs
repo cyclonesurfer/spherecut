@@ -1001,10 +1001,8 @@ impl AppState {
     /// there is no rig.
     fn lens_name(&self, stream: usize) -> String {
         let rig = self.reframe.doc.as_ref().and_then(|d| d.rig.as_ref());
-        match rig.and_then(|(r, _)| r.lenses.iter().position(|l| l.track == stream)) {
-            Some(block) => format!("Lens {}, track {stream}", ["A", "B"][block]),
-            None => format!("Track {stream}"),
-        }
+        let block = rig.and_then(|(r, _)| r.lenses.iter().position(|l| l.track == stream));
+        spherecut_export::warning::lens_label(block, stream)
     }
 
     /// A short lens's notice, while it is up, worded again when the lens's

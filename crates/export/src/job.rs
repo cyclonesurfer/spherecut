@@ -75,11 +75,11 @@ pub struct ExportJob {
     /// chooses a camera's pair's decode path: Vulkan Video download where
     /// they say Vulkan Video decodes the stream's format, else VA-API
     /// download (M3 plan amendment 4). With `None` the export runs
-    /// `spherecut_media::doctor::decode_checks` itself. Nothing reads it
-    /// before M3.11 unit (a).
+    /// `spherecut_media::doctor::decode_checks` itself, once, when its
+    /// choice needs them.
     pub decode_checks: Option<Arc<[spherecut_media::doctor::Check]>>,
     /// The faults a test plants, all off by default, in the manner of
-    /// playback's `LockSpec::test`. Nothing reads it before M3.11 unit (a).
+    /// playback's `LockSpec::test`.
     #[doc(hidden)]
     pub fault: ExportFault,
 }
@@ -117,8 +117,9 @@ pub struct Fallback {
 /// Where an export's frames were decoded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecodeReport {
-    /// FFmpeg's name for the device (`vaapi`), or `software`: where the
-    /// last frame was decoded.
+    /// FFmpeg's name for the device (`vaapi` or `vulkan`), or
+    /// `software`: where the last frame was decoded, lens 0's for a
+    /// camera's pair.
     pub path: &'static str,
     /// The hardware decode that `auto` passed over or left for software.
     pub fallback: Option<Fallback>,
@@ -131,19 +132,18 @@ pub struct DecodeReport {
 pub struct ExportFault {
     /// Lens k, by its place in `DualFisheye.tracks`, shows the frame held
     /// for pair n − `late[k]`, pair 0's before that, after the zip: lens 1
-    /// a frame late is `[0, 1]`, both `[1, 1]`. Nothing reads it before
-    /// M3.11 unit (a).
+    /// a frame late is `[0, 1]`, both `[1, 1]`.
     pub late: [u64; 2],
     /// The rig is built with `Tune::default()` in place of the source's:
-    /// the tune dropped. Nothing reads it before M3.11 unit (a).
+    /// the tune dropped.
     pub default_tune: bool,
     /// These gains, by calibration block, in place of `Gains::at`'s: gains
     /// off is `[[1.0; 3]; 2]`, section 12's planted fault `[[1.25; 3],
-    /// [0.8; 3]]`. Nothing reads it before M3.11 unit (a).
+    /// [0.8; 3]]`.
     pub gains: Option<[[f64; 3]; 2]>,
     /// Lens k fails at pair n, given as `(k, n)`, as a decoder that can't
-    /// go on (M3 plan amendment 6's lens). Nothing reads it before
-    /// M3.11 unit (a).
+    /// go on (M3 plan amendment 6's lens): the export fails at that
+    /// pair, naming the lens.
     pub lens_fails: Option<(usize, u64)>,
     /// F046's control, today's behaviour whole: the job's thread sends its
     /// result before the job and its `Gpu` drop, and [`Export::wait`]
@@ -222,6 +222,9 @@ pub struct Report {
     /// The hardware encoder that the export passed over, or restarted
     /// without when it failed in its first second (section 8.3).
     pub fallback: Option<Fallback>,
+    /// Where the frames were decoded: for a camera's pair, lens 0's path
+    /// and the first fallback of either lens, its reason led by the
+    /// lens's label.
     pub decode: DecodeReport,
     /// The video is 10-bit.
     pub ten_bit: bool,
@@ -285,7 +288,9 @@ pub struct AudioReport {
 #[derive(Debug)]
 pub(crate) struct Shared {
     started: Instant,
-    total: u64,
+    /// The frames the export makes: the trim's, until a camera's pair
+    /// whose shorter lens ends first brings it back ([`Shared::set_total`]).
+    total: AtomicU64,
     /// The encoder now, and the hardware one it took over from.
     encoder: Mutex<(&'static str, Option<Fallback>)>,
     decode_fallback: Mutex<Option<Fallback>>,
@@ -308,7 +313,7 @@ impl Shared {
     pub(crate) fn new(total: u64, encoder: &'static str, fallback: Option<Fallback>) -> Shared {
         Shared {
             started: Instant::now(),
-            total,
+            total: AtomicU64::new(total),
             encoder: Mutex::new((encoder, fallback)),
             decode_fallback: Mutex::new(None),
             done: AtomicU64::new(0),
@@ -316,6 +321,12 @@ impl Shared {
             finished: AtomicU64::new(0),
             finishing_total: AtomicU64::new(0),
         }
+    }
+
+    /// The export makes `total` frames: a camera's pair's plan, brought
+    /// back to the earlier of its lenses' ends, once its decoders open.
+    pub(crate) fn set_total(&self, total: u64) {
+        self.total.store(total, Ordering::Release);
     }
 
     /// The last pass has written `done` bytes of `total`.
@@ -368,11 +379,13 @@ impl Shared {
                 _ => 0.0,
             }
         };
-        let eta = (fps > 0.0).then(|| Duration::from_secs_f64((self.total - done) as f64 / fps));
+        let total = self.total.load(Ordering::Acquire);
+        let eta =
+            (fps > 0.0).then(|| Duration::from_secs_f64(total.saturating_sub(done) as f64 / fps));
         let (encoder, fallback) = lock(&self.encoder).clone();
         Progress {
             frames_done: done,
-            frames_total: self.total,
+            frames_total: total,
             fps,
             elapsed: self.started.elapsed(),
             eta,
@@ -474,7 +487,10 @@ pub struct Planned {
     pub warnings: Vec<Warning>,
 }
 
-/// What `job`, as [`prepare`] found it, would make.
+/// What `job`, as [`prepare`] found it, would make. It opens no decoder
+/// (D59), so its frames are the trim's: a camera's pair whose one lens
+/// ends before the trim exports fewer frames than it says, ending where
+/// that lens ends (M3 plan amendment 6).
 pub fn planned(job: &ExportJob, prepared: &Prepared) -> Result<Planned, ExportError> {
     let sequence = job.project.the_sequence();
     let media = job

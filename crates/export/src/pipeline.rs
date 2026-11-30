@@ -8,6 +8,7 @@
 //! channel closed), and [`run`] reports the first stage that failed for
 //! a reason of its own.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,22 +19,29 @@ use std::time::{Duration, Instant};
 use spherecut_core::brand::APP_NAME;
 use spherecut_core::cancel::{StopSource, StopToken};
 use spherecut_core::fs::{SWEEP_AGE, follow_links, free_space, sweep_temp_files};
-use spherecut_core::project::{Codec, Output, Target, ViewAnim};
-use spherecut_core::time::Time;
+use spherecut_core::project::{
+    Codec, DualFisheye, Gains, Output, Range, Source as MediaSource, Target, ViewAnim,
+};
+use spherecut_core::time::{Rational, Time};
 use spherecut_media::backend::{
     self, DecodeMode, DecodePath, DecoderEvent, Exactness, FallbackReason, FfmpegBackend, HwKind,
     MediaBackend, NextFrame, SeekMode, SeekOutcome, VideoDecode, VideoFrame, VideoRequest,
     VideoStreamInfo,
 };
+use spherecut_media::doctor::{self, Check, CheckResult};
 use spherecut_media::encode::{EncodeError, Mp4Writer, MuxOptions, StridedPlanes, VideoSettings};
 use spherecut_media::hw::RenderNode;
 use spherecut_media::inject::{EntryEdit, Finish, InjectError, TrackKind};
+use spherecut_media::mp4::TrackTiming;
+use spherecut_media::probe::{ProbeReport, StreamKind};
 use spherecut_media::spherical::{StereoMode, write};
 use spherecut_media::{HwDevice, capture_ffmpeg_log};
 use spherecut_render::output::frame_views_at;
 use spherecut_render::{
-    Filter, Gpu, Placement, Stereo, StillOptions, StillRenderer, UploadPath, YuvImage, YuvLayout,
+    Filter, Gpu, LensFrame, Placement, PlaneSource, SourceFrames, Stereo, StillOptions,
+    StillRenderer, UploadPath, YuvImage, YuvLayout,
 };
+use spherecut_sphere::rig::{Rig, Tune};
 
 use crate::audio::{self, Feed};
 use crate::check::{self, Expected, ExpectedAudio};
@@ -46,10 +54,21 @@ use crate::job::{
 use crate::pace::Pace;
 use crate::plan::FramePlan;
 use crate::preset::Preset;
-use crate::warning::{Warning, codes};
+use crate::source;
+use crate::warning::{Warning, codes, lens_label, lens_short_words};
 
 /// Decoded frames waiting for the GPU: the decoder runs a frame or two
-/// ahead.
+/// ahead. For a camera's pair it counts pairs, two lens frames each (M3
+/// plan section 12): two pairs in the channel, beside each decoder's
+/// current and next frame and the pair being rendered, 10 lens frames,
+/// 221 MB at 8K before FFmpeg's own frames and the download pools. K3
+/// holds the pair's growth to 2.2 times one lens's (M3 plan 4.3, and
+/// odin's readings in amendment 4); where an export grows past it, its
+/// levers, in their order (4.3, risk 6), are the software fallback's
+/// frame threads a decoder (`VideoRequest::threads`), the download
+/// pool's size, this 2 → 1 for pairs (44 MB at 8K), then M3.11b's decode
+/// onto the export's own device. None is applied: odin's 8K30 row says
+/// whether one is needed.
 const DECODED_AHEAD: usize = 2;
 
 /// Rendered frames waiting for the encoder: with the one being rendered
@@ -59,10 +78,17 @@ const RENDERED_AHEAD: usize = 2;
 /// How often the encode stage looks at the stop while it waits.
 const POLL: Duration = Duration::from_millis(50);
 
-/// The source frame shown at output frame `n`.
+/// The source frames shown at output frame `n`.
 struct Held {
     n: u64,
-    frame: Arc<VideoFrame>,
+    frames: Frames,
+}
+
+/// What a [`Held`] holds: an equirect source's one frame, or a camera's
+/// pair's two at one clip time, by their place in the source's tracks.
+enum Frames {
+    One(Arc<VideoFrame>),
+    Pair([Arc<VideoFrame>; 2]),
 }
 
 /// Output frame `n`, in the encoder's planes.
@@ -94,6 +120,53 @@ struct Look {
     opts: StillOptions,
     yuv: YuvLayout,
     pace: Option<Arc<Pace>>,
+    /// A camera's pair's rig and gains; `None` for an equirect source.
+    pair: Option<PairLook>,
+}
+
+/// What the render stage needs of a camera's pair (M3 plan section 12):
+/// the rig built once, from the stored source (amendment 9's same-bytes
+/// rule), and its gains, read at each held pair's clip time.
+#[derive(Clone)]
+struct PairLook {
+    rig: Rig,
+    gains: Gains,
+    /// [`ExportFault::gains`](crate::ExportFault::gains): these in place of
+    /// the source's.
+    fault_gains: Option<[[f64; 3]; 2]>,
+    /// [`ExportFault::late`](crate::ExportFault::late): lens k shows pair
+    /// n − `late[k]`'s frame.
+    late: [u64; 2],
+}
+
+impl PairLook {
+    /// The frames shown for pair `n`, `pair`: lens k shows pair n −
+    /// `late[k]`'s, pair 0's before that, from `memory`, which keeps the
+    /// pairs as far back as the latest lens shows and nothing with no
+    /// lens late.
+    fn shown(
+        &self,
+        n: u64,
+        pair: &[Arc<VideoFrame>; 2],
+        memory: &mut VecDeque<(u64, [Arc<VideoFrame>; 2])>,
+    ) -> [Arc<VideoFrame>; 2] {
+        let most = self.late[0].max(self.late[1]);
+        if most == 0 {
+            return pair.clone();
+        }
+        memory.push_back((n, pair.clone()));
+        let oldest = n.saturating_sub(most);
+        while memory.front().is_some_and(|(m, _)| *m < oldest) {
+            memory.pop_front();
+        }
+        [0, 1].map(|k| {
+            let want = n.saturating_sub(self.late[k]);
+            memory
+                .iter()
+                .find(|(m, _)| *m == want)
+                .map_or_else(|| pair[k].clone(), |(_, p)| p[k].clone())
+        })
+    }
 }
 
 /// The whole export, on the job's thread: the decoder and the audio
@@ -126,38 +199,96 @@ pub(crate) fn run(
         Err(e) => tracing::debug!("no sweep of {}: {e}", folder.display()),
     }
 
-    // `frame --decoder auto`'s choice (amendment 2 item 25).
     let backend = FfmpegBackend::on_node(node.clone());
-    let (decode, decode_skipped) = decode_mode(job.decoder, node);
-    if let Some(f) = &decode_skipped {
-        shared.decode_fell_back(f.clone());
-    }
-    let req = video_request(job, media.video.stream, decode, stop);
-    let open = || {
-        backend.open_video(&media.path, &req).map_err(|e| {
-            if stop.is_shut_down() {
-                return ExportError::Cancelled;
-            }
-            ExportError::failed(
-                Stage::Decode,
-                None,
-                format!("opening {}: {e}", media.path.display()),
-            )
-        })
-    };
-    // While the app's viewer plays, none of the export starts: opening the
-    // decoder and its first frame take the video engine too, and the
-    // first frames' surfaces the GPU's memory (D56).
+    // While the app's viewer plays, none of the export starts: reading the
+    // file, opening the decoders and their first frames take the video
+    // engine too, and the first frames' surfaces the GPU's memory (D56).
     if let Some(p) = &job.pace {
         p.stand_aside(|| stop.is_shut_down());
     }
     if stop.is_shut_down() {
         return Err(ExportError::Cancelled);
     }
-    let first = open()?;
-    let info = first.info().clone();
-    let mut dec = Some(first);
-    let (placement, mut warnings) = placement(&info);
+    // The file once, before any decoder opens: what every surface refuses
+    // is refused here too, for a library's caller (`source::refusal`), and
+    // a pair's decode path is chosen from its first lens's format.
+    let report = backend.probe(&media.path).map_err(|e| {
+        if stop.is_shut_down() {
+            return ExportError::Cancelled;
+        }
+        ExportError::failed(
+            Stage::Decode,
+            None,
+            format!("reading {}: {e}", media.path.display()),
+        )
+    })?;
+    if let Some(r) = source::refusal(media, &report) {
+        return Err(ExportError::Invalid(r.message(&media.path)));
+    }
+    let pair = match &media.source {
+        MediaSource::DualFisheye(d) => Some(d.as_ref()),
+        _ => None,
+    };
+    // Lens k is the stream `tracks[k]` names, never stream k (amendment
+    // 12's R2); lens 0 is the media's video stream, whose timing the clip
+    // follows.
+    let streams: Vec<u32> = match pair {
+        Some(d) => d.tracks.to_vec(),
+        None => vec![media.video.stream],
+    };
+    // `frame --decoder auto`'s choice (amendment 2 item 25), or for a pair
+    // K1's (amendment 4).
+    let (decode, decode_skipped) = decode_choice(job, pair.is_some(), &report, streams[0], node);
+    if let Some(f) = &decode_skipped {
+        shared.decode_fell_back(f.clone());
+    }
+    let requests: Vec<VideoRequest> = streams
+        .iter()
+        .map(|&stream| video_request(job, stream, decode.clone(), stop))
+        .collect();
+    let open = |place: usize| {
+        backend
+            .open_video(&media.path, &requests[place])
+            .map_err(|e| {
+                if stop.is_shut_down() {
+                    return ExportError::Cancelled;
+                }
+                // Before the rig, a lens is named by its track alone, as
+                // the window names it while it has no rig.
+                let what = match pair {
+                    Some(_) => format!("{} of {}", lens_label(None, place), media.path.display()),
+                    None => media.path.display().to_string(),
+                };
+                ExportError::failed(Stage::Decode, None, format!("opening {what}: {e}"))
+            })
+    };
+    // Both of a pair's decoders, together: after an encoder fails in its
+    // first second, both open again.
+    let open_all = || (0..streams.len()).map(open).collect::<Result<Vec<_>, _>>();
+    let first = open_all()?;
+    let infos: Vec<VideoStreamInfo> = first.iter().map(|d| d.info().clone()).collect();
+    let info = infos[0].clone();
+    let mut decs = Some(first);
+    let lenses = match pair {
+        Some(d) => Some(PairSetup::of(job, &backend, &media.path, d, &infos)?),
+        None => None,
+    };
+    // The pair ends where the player ends it: at the earlier of its lenses'
+    // ends (amendment 6), and its audio with it.
+    let (plan, trim) = match &lenses {
+        Some(l) => clamped(plan, clip.source, l.end)?,
+        None => (plan, clip.source),
+    };
+    shared.set_total(plan.count());
+    let (placement, mut warnings) = match pair {
+        // Each lens is uploaded whole: a lens's picture has no placement on
+        // the sphere (`render_from`), so none of placement's warnings apply.
+        Some(_) => (Placement::FULL, Vec::new()),
+        None => placement(&info),
+    };
+    if let Some(l) = &lenses {
+        warnings.extend(l.short.clone());
+    }
     let ten_bit = info.layout.bit_depth > 8 && !job.eight_bit;
     let s = &job.settings;
     let size = if job.draft {
@@ -189,6 +320,12 @@ pub(crate) fn run(
         },
         yuv: YuvLayout::I420,
         pace: job.pace.clone(),
+        pair: lenses.as_ref().map(|l| PairLook {
+            rig: l.rig,
+            gains: l.gains.clone(),
+            fault_gains: job.fault.gains,
+            late: job.fault.late,
+        }),
     };
     let (audio_plan, audio_warnings) = audio::choose(&media.path, s.audio, &sequence.output)?;
     warnings.extend(audio_warnings);
@@ -216,9 +353,9 @@ pub(crate) fn run(
         // A new generation: the stop for this try's threads alone, while
         // a cancel stops them all.
         let token = stop.next();
-        let dec = match dec.take() {
+        let decs = match decs.take() {
             Some(d) => d,
-            None => open()?,
+            None => open_all()?,
         };
         let look = Look {
             yuv: setup.yuv,
@@ -230,8 +367,11 @@ pub(crate) fn run(
             node,
             size,
             plan,
+            trim,
             look,
-            dec,
+            decs,
+            labels: lenses.as_ref().map(|l| l.labels.clone()),
+            ends: infos.iter().map(|i| i.duration).collect(),
             source: &media.path,
             audio: audio_plan.as_ref().zip(origin),
             token,
@@ -415,7 +555,348 @@ fn decode_mode(decoder: Decoder, node: &RenderNode) -> (DecodeMode, Option<Fallb
             },
             None,
         ),
-        Decoder::Vulkan => todo!("M3.11 unit (a)"),
+        Decoder::Vulkan => (vulkan(), None),
+    }
+}
+
+/// Vulkan Video, its frames downloaded (`HwOutput::Download`, the
+/// request's default), going on in software if it can't.
+fn vulkan() -> DecodeMode {
+    DecodeMode::Hardware {
+        kind: HwKind::Vulkan,
+        device: None,
+        fallback: backend::Fallback::Software,
+    }
+}
+
+/// Whether `Decoder::Auto` decodes a single stream by K1's rule, as a
+/// camera's pair does ([`pair_decode`]): Vulkan Video download where
+/// doctor's checks say Vulkan Video decodes the stream's format. False:
+/// a single stream stays on VA-API, as D39 says ("auto never picks
+/// Vulkan Video"), until F095's row, Vulkan Video download against the
+/// VA-API gate row on the same clip in `bench_export_4k30_vaapi`, says
+/// it wins (M3 plan amendment 7). [`stream_decode`] takes it as its
+/// argument, so that a test holds both sides.
+const SINGLE_STREAM_FOLLOWS_K1: bool = false;
+
+/// Where the export decodes the media's `stream` (lens 0's, for a
+/// camera's pair), which `report` probed: [`pair_decode`]'s choice for
+/// a pair, [`stream_decode`]'s for a single stream. Doctor's decode
+/// checks are read only where the choice needs them: the job's, or, when
+/// it carries none (the CLI's and the agents' exports), run here once.
+fn decode_choice(
+    job: &ExportJob,
+    pair: bool,
+    report: &ProbeReport,
+    stream: u32,
+    node: &RenderNode,
+) -> (DecodeMode, Option<Fallback>) {
+    if job.decoder != Decoder::Auto || !(pair || SINGLE_STREAM_FOLLOWS_K1) {
+        return decode_mode(job.decoder, node);
+    }
+    let format = stream_format(report, stream);
+    let checks: Arc<[Check]> = match &job.decode_checks {
+        Some(c) => c.clone(),
+        None => {
+            let since = Instant::now();
+            let checks = doctor::decode_checks(&node.path);
+            tracing::info!(
+                "doctor's decode checks for the export's decode path took {:.3} s",
+                since.elapsed().as_secs_f64()
+            );
+            checks.into()
+        }
+    };
+    if pair {
+        pair_decode(job.decoder, format, &checks, node)
+    } else {
+        stream_decode(job.decoder, SINGLE_STREAM_FOLLOWS_K1, format, &checks, node)
+    }
+}
+
+/// Doctor's format of the probed video `stream` ([`doctor::check_format`]),
+/// or the stream in words when no check covers it.
+fn stream_format(report: &ProbeReport, stream: u32) -> Result<&'static str, String> {
+    let s = report
+        .streams
+        .iter()
+        .find(|s| s.index == stream as usize && s.kind == StreamKind::Video);
+    let Some(s) = s else {
+        return Err(format!(
+            "video stream {stream}, which the file doesn't hold"
+        ));
+    };
+    let codec = s.codec.as_deref().unwrap_or("no codec");
+    let (depth, chroma) = s
+        .video
+        .as_ref()
+        .map_or((None, None), |v| (v.bit_depth, v.chroma_subsampling));
+    doctor::check_format(codec, depth, chroma).ok_or_else(|| {
+        let depth = depth.map_or("an unknown depth".into(), |d| format!("{d} bits"));
+        format!("{codec} at {depth}")
+    })
+}
+
+/// A camera's pair's decode path by K1's rule (M3 plan amendment 4;
+/// D52's update), until M3.11b decodes onto the export's own device:
+/// under `Auto`, Vulkan Video download where doctor's `checks` say
+/// Vulkan Video decodes the lenses' `format`, else VA-API download where
+/// they say VA-API does and the render node is there, else software with
+/// why, in the words playback's decoder choice uses. Each hardware path
+/// goes on in software if it can't. `Vulkan` asks for Vulkan Video
+/// whatever the checks say, and `Software` decodes in software. Both
+/// lenses' decoders run on the one decode thread.
+fn pair_decode(
+    decoder: Decoder,
+    format: Result<&'static str, String>,
+    checks: &[Check],
+    node: &RenderNode,
+) -> (DecodeMode, Option<Fallback>) {
+    if decoder != Decoder::Auto {
+        return decode_mode(decoder, node);
+    }
+    let vulkan_name = HwKind::Vulkan.ffmpeg_name();
+    let name = match format {
+        Ok(name) => name,
+        Err(stream) => {
+            return (
+                DecodeMode::Software,
+                Some(Fallback {
+                    from: vulkan_name,
+                    code: "hw_unsupported",
+                    reason: format!("doctor checks no hardware decoding of {stream}"),
+                }),
+            );
+        }
+    };
+    let check = |kind: HwKind| {
+        checks
+            .iter()
+            .find(|c| c.format == name && c.path == kind.ffmpeg_name())
+    };
+    let works = |kind| check(kind).is_some_and(|c| c.result == CheckResult::Works);
+    if works(HwKind::Vulkan) {
+        return (vulkan(), None);
+    }
+    if works(HwKind::VaApi) {
+        return decode_mode(Decoder::Auto, node);
+    }
+    let why = |kind| {
+        check(kind)
+            .and_then(|c| c.reason.clone())
+            .unwrap_or_else(|| "not checked".into())
+    };
+    // Untested on both (no device), or no check at all: unavailable; a
+    // device that refused or failed the format: unsupported.
+    let tested = [HwKind::Vulkan, HwKind::VaApi]
+        .into_iter()
+        .any(|k| check(k).is_some_and(|c| c.result == CheckResult::Fails));
+    (
+        DecodeMode::Software,
+        Some(Fallback {
+            from: vulkan_name,
+            code: if tested {
+                "hw_unsupported"
+            } else {
+                "hw_unavailable"
+            },
+            reason: format!(
+                "{name} decodes on no device (Vulkan: {}; VA-API: {})",
+                why(HwKind::Vulkan),
+                why(HwKind::VaApi)
+            ),
+        }),
+    )
+}
+
+/// A single stream's decode path: `Auto` by K1's rule ([`pair_decode`])
+/// when `follows_k1`, which is [`SINGLE_STREAM_FOLLOWS_K1`], else by D39
+/// ([`decode_mode`]).
+fn stream_decode(
+    decoder: Decoder,
+    follows_k1: bool,
+    format: Result<&'static str, String>,
+    checks: &[Check],
+    node: &RenderNode,
+) -> (DecodeMode, Option<Fallback>) {
+    if follows_k1 {
+        pair_decode(decoder, format, checks, node)
+    } else {
+        decode_mode(decoder, node)
+    }
+}
+
+/// A fallback's reason as a pair's lens gives it: led by the lens's
+/// label, so that the one report a pair has (lens 0's path, the first
+/// fallback of either lens) says which lens left the hardware.
+fn lens_reason(label: &str, reason: &str) -> String {
+    format!("{label}: {reason}")
+}
+
+/// What `run` reads of a camera's pair before its frames, after both
+/// lenses' decoders opened (M3 plan section 12).
+struct PairSetup {
+    /// The rig, built once from the stored source.
+    rig: Rig,
+    gains: Gains,
+    /// Each lens's label, by its place in the source's tracks.
+    labels: [String; 2],
+    /// The pair's end, the earlier of its lenses' ([`pair_end`]).
+    end: Option<Time>,
+    /// The short lens's warning, in the viewer's words.
+    short: Option<Warning>,
+}
+
+impl PairSetup {
+    /// The pair `source` makes of `path`, whose lenses' decoders opened as
+    /// `infos` (by place): refused by the lock's field where the lock
+    /// would refuse it, or by name where the source makes no rig.
+    fn of(
+        job: &ExportJob,
+        backend: &dyn MediaBackend,
+        path: &Path,
+        source: &DualFisheye,
+        infos: &[VideoStreamInfo],
+    ) -> Result<PairSetup, ExportError> {
+        let [i0, i1] = infos else {
+            return Err(ExportError::Internal(format!(
+                "a pair of {} lenses",
+                infos.len()
+            )));
+        };
+        let timing = source
+            .tracks
+            .map(|t| backend.track_timing(path, t as usize).ok().flatten());
+        if let Some(field) = lock_refusal(&timing, [i0, i1]) {
+            return Err(ExportError::Invalid(format!(
+                "{}'s lenses don't lock ({field}): the window shows them unlocked, as its \
+                 lenses, and nothing stitches them",
+                path.display()
+            )));
+        }
+        let tune = if job.fault.default_tune {
+            Tune::default()
+        } else {
+            source.tune
+        };
+        let built = DualFisheye {
+            tune,
+            ..source.clone()
+        };
+        let rig = built.rig([i0.size.0, i1.size.0]).map_err(|e| {
+            ExportError::Invalid(format!("{}'s source makes no rig: {e}", path.display()))
+        })?;
+        let labels = [0, 1].map(|place| lens_label(block_of(&rig, place), place));
+        let short = lens_short([i0.frame_count, i1.frame_count]).map(|(place, frames)| {
+            Warning::new(codes::LENS_SHORT, lens_short_words(&labels[place], frames))
+        });
+        Ok(PairSetup {
+            rig,
+            gains: source.gains.clone(),
+            labels,
+            end: pair_end([i0, i1]),
+            short,
+        })
+    }
+}
+
+/// The calibration block whose lens `rig` reads from track `place`, as
+/// the window's `lens_name` finds it.
+fn block_of(rig: &Rig, place: usize) -> Option<usize> {
+    rig.lenses.iter().position(|l| l.track == place)
+}
+
+/// The names the export's refusal gives for the lock's fields, which are
+/// playback's (`spherecut_playback::lock::field`), in the order it
+/// compares them: the export can't depend on playback.
+mod lock_field {
+    pub const TIMING: &str = "timing";
+    pub const TIME_BASE: &str = "time_base";
+    pub const START: &str = "start";
+    pub const RATE: &str = "rate";
+    pub const SIZE: &str = "size";
+    pub const STTS: &str = "stts";
+    pub const STSS: &str = "stss";
+}
+
+/// The first field in which a camera's two lenses differ as the frame
+/// lock compares them, or `None` where it would lock them (M3 plan
+/// section 9): written again from playback's `LockGroup::differs` at
+/// `LockSpec`'s default offset, 0, the only one the window opens a pair
+/// with. `timing` is each track's tables (`None` for a track with none,
+/// or whose tables didn't read), `info` each lens's decoder's. The clip
+/// times the zip compares each start at their own lens's first frame,
+/// so it can't see a start that differs: this can.
+fn lock_refusal(
+    timing: &[Option<TrackTiming>; 2],
+    info: [&VideoStreamInfo; 2],
+) -> Option<&'static str> {
+    let [Some(t0), Some(t1)] = timing else {
+        return Some(lock_field::TIMING);
+    };
+    if t0.timescale != t1.timescale {
+        return Some(lock_field::TIME_BASE);
+    }
+    let start = |t: &TrackTiming| {
+        Rational::new(1, i64::from(t.timescale)).and_then(|tb| Time::from_pts(t.first_pts, tb))
+    };
+    let apart = start(t1).and_then(|s1| s1.checked_sub(start(t0)?));
+    if !apart.is_ok_and(|d| d == Time::ZERO) {
+        return Some(lock_field::START);
+    }
+    match (info[0].frame_rate(), info[1].frame_rate()) {
+        (Some(r0), Some(r1)) if r0 == r1 => {}
+        _ => return Some(lock_field::RATE),
+    }
+    if info[0].size != info[1].size {
+        return Some(lock_field::SIZE);
+    }
+    if t0.stts_mismatch(t1).is_some() {
+        return Some(lock_field::STTS);
+    }
+    if t0.stss_mismatch(t1).is_some() {
+        return Some(lock_field::STSS);
+    }
+    None
+}
+
+/// Where a camera's pair ends, as the player ends it (M3 plan amendment
+/// 6): at the earlier of its lenses' ends, each its decoder's
+/// `duration`, the container's until decoding reaches the last frame;
+/// never their frame counts, which serve only [`lens_short`]. `None`
+/// when no lens's end is known.
+fn pair_end(infos: [&VideoStreamInfo; 2]) -> Option<Time> {
+    infos.iter().filter_map(|i| i.duration).min()
+}
+
+/// The lens of a camera's pair with fewer frames, by its place, and how
+/// many fewer, from each lens's frame count: only when both counts are
+/// known (M3 plan amendment 6), and never when they agree.
+fn lens_short(counts: [Option<u64>; 2]) -> Option<(usize, u64)> {
+    match counts {
+        [Some(a), Some(b)] if a > b => Some((1, a - b)),
+        [Some(a), Some(b)] if b > a => Some((0, b - a)),
+        _ => None,
+    }
+}
+
+/// `plan` and `trim` with the trim's end brought back to a pair's `end`,
+/// where it ends before: the frames and the audio both end with the pair.
+fn clamped(
+    plan: FramePlan,
+    trim: Range,
+    end: Option<Time>,
+) -> Result<(FramePlan, Range), ExportError> {
+    #[cfg(test)]
+    if switch::keeps_the_trim() {
+        return Ok((plan, trim));
+    }
+    match end {
+        Some(end) if end < trim.end => {
+            let trim = Range { end, ..trim };
+            Ok((FramePlan::new(trim, plan.rate())?, trim))
+        }
+        _ => Ok((plan, trim)),
     }
 }
 
@@ -444,8 +925,17 @@ struct Once<'a> {
     node: &'a RenderNode,
     size: (u32, u32),
     plan: FramePlan,
+    /// The clip's trim, its end brought back to a camera's pair's end: the
+    /// audio's span.
+    trim: Range,
     look: Look,
-    dec: Box<dyn VideoDecode>,
+    /// The source's decoders: an equirect source's one, or a camera's
+    /// pair's two, by their place in its tracks.
+    decs: Vec<Box<dyn VideoDecode>>,
+    /// A camera's pair's lenses' labels, by place.
+    labels: Option<[String; 2]>,
+    /// Each decoder's container's end as it opened, by place.
+    ends: Vec<Option<Time>>,
     /// The clip's file.
     source: &'a Path,
     /// The audio's plan and the video's first frame, which it is cut to.
@@ -474,6 +964,15 @@ struct Busy {
     render: AtomicU64,
     readback: AtomicU64,
     encode: AtomicU64,
+    /// Every lens frame the decode stage got from a decoder, of which
+    /// those still alive anywhere are the frames the export holds: each
+    /// lens's current and next in the stage, the pairs in the channel,
+    /// the render stage's memory of late pairs and the pair it renders.
+    #[cfg(test)]
+    frames: std::sync::Mutex<Vec<std::sync::Weak<VideoFrame>>>,
+    /// The most of them alive at once.
+    #[cfg(test)]
+    alive: std::sync::atomic::AtomicUsize,
 }
 
 impl Busy {
@@ -488,6 +987,28 @@ impl Busy {
     fn add(stage: &AtomicU64, d: Duration) {
         let nanos = u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
         stage.fetch_add(nanos, Ordering::Relaxed);
+    }
+
+    /// `frame`, just decoded, counted among the frames the export holds
+    /// alive.
+    #[cfg(test)]
+    fn track(&self, frame: &Arc<VideoFrame>) {
+        let mut frames = self
+            .frames
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        frames.retain(|w| w.strong_count() > 0);
+        let new = Arc::downgrade(frame);
+        if !frames.iter().any(|w| w.ptr_eq(&new)) {
+            frames.push(new);
+        }
+        self.alive.fetch_max(frames.len(), Ordering::Relaxed);
+    }
+
+    /// The most lens frames alive at once so far.
+    #[cfg(test)]
+    fn peak(&self) -> usize {
+        self.alive.load(Ordering::Relaxed)
     }
 
     /// The times so far, with no finish.
@@ -524,14 +1045,26 @@ fn once(o: Once<'_>) -> Result<Attempt, Tried> {
         node,
         size,
         plan,
+        trim,
         look,
-        dec,
+        decs,
+        labels,
+        ends,
         source,
         audio,
         token,
         shared,
         stop,
     } = o;
+    let lenses: Vec<Lens> = decs
+        .into_iter()
+        .enumerate()
+        .map(|(k, dec)| Lens {
+            dec,
+            label: labels.as_ref().map(|l| l[k].clone()),
+            end: ends.get(k).copied().flatten(),
+        })
+        .collect();
     let device = match setup.kind {
         EncoderKind::Software => None,
         EncoderKind::Vaapi => {
@@ -554,14 +1087,7 @@ fn once(o: Once<'_>) -> Result<Attempt, Tried> {
     let mut feed = match audio {
         None => None,
         Some((a, origin)) => {
-            let opened = Feed::open(
-                source,
-                a,
-                job.project.the_clip().source,
-                origin,
-                stop.shutdown_flag(),
-                &token,
-            );
+            let opened = Feed::open(source, a, trim, origin, stop.shutdown_flag(), &token);
             match opened {
                 Err(_) if stop.is_shut_down() => return Err(Tried::Late(ExportError::Cancelled)),
                 f => Some(f.map_err(Tried::Late)?),
@@ -572,9 +1098,24 @@ fn once(o: Once<'_>) -> Result<Attempt, Tried> {
     let (yuv_tx, yuv_rx) = mpsc::sync_channel(RENDERED_AHEAD);
     let busy = Arc::new(Busy::default());
     let pace = look.pace.clone();
+    let lens_fails = job.fault.lens_fails;
+    #[cfg(test)]
+    let switches = switch::get();
     let decoding = spawn("export-decode", {
         let (token, busy, pace) = (token.clone(), busy.clone(), pace.clone());
-        move || decode(dec, plan, held_tx, token, &busy, pace.as_deref())
+        move || {
+            #[cfg(test)]
+            switch::set(switches);
+            decode(
+                lenses,
+                plan,
+                held_tx,
+                token,
+                &busy,
+                pace.as_deref(),
+                lens_fails,
+            )
+        }
     })
     .map_err(Tried::Late)?;
     let rendering = spawn("export-render", {
@@ -602,6 +1143,8 @@ fn once(o: Once<'_>) -> Result<Attempt, Tried> {
         (Ended::Failed(e), Seen::default())
     });
     let rendered = join(rendering, Stage::Render);
+    #[cfg(test)]
+    switch::alive_peak(busy.peak());
     if stop.is_shut_down() {
         return Err(Tried::Late(ExportError::Cancelled));
     }
@@ -841,8 +1384,12 @@ impl Default for Seen {
 const SOFTWARE: &str = "software";
 
 impl Seen {
-    fn saw(&mut self, frame: &VideoFrame) {
-        self.path = match &frame.decoded_on {
+    /// `frame`, which lens `lens` decoded: the path is lens 0's, a
+    /// camera's pair's or an equirect source's one stream's, and the
+    /// fallback the first of either lens, its reason led by the lens's
+    /// `label` where it has one ([`lens_reason`]).
+    fn saw(&mut self, frame: &VideoFrame, lens: usize, label: Option<&str>) {
+        let path = match &frame.decoded_on {
             DecodePath::Software { .. } => SOFTWARE,
             DecodePath::Hardware { kind } => kind.ffmpeg_name(),
             DecodePath::FellBack { from, reason } => {
@@ -853,39 +1400,100 @@ impl Seen {
                         FallbackReason::DeviceUnavailable(_) => "hw_unavailable",
                         FallbackReason::Failed { .. } => "hw_failed",
                     },
-                    reason: reason.to_string(),
+                    reason: match label {
+                        Some(l) => lens_reason(l, &reason.to_string()),
+                        None => reason.to_string(),
+                    },
                 });
                 SOFTWARE
             }
         };
+        if lens == 0 {
+            self.path = path;
+        }
     }
+}
+
+/// One stream the decode stage reads: an equirect source's one, or one
+/// lens of a camera's pair, by its place in the source's tracks.
+struct Lens {
+    dec: Box<dyn VideoDecode>,
+    /// The lens's label ([`lens_label`]); `None` for an equirect source,
+    /// whose words name no lens.
+    label: Option<String>,
+    /// Its container's end, as its decoder opened (its
+    /// `VideoStreamInfo::duration` then).
+    end: Option<Time>,
+}
+
+/// Where the decode stage is in one lens.
+struct Step {
+    /// The frame shown at the last output time.
+    cur: Arc<VideoFrame>,
+    /// The frame after it, read ahead to find where `cur` ends.
+    ahead: Option<Arc<VideoFrame>>,
+    /// The decoder gave its end.
+    ended: bool,
+    /// The lens failed and is held at `cur` ([`switch::holds_on_failure`]'s
+    /// control alone).
+    held: bool,
 }
 
 /// The decode stage, and where its frames were decoded.
 fn decode(
-    dec: Box<dyn VideoDecode>,
+    lenses: Vec<Lens>,
     plan: FramePlan,
     tx: SyncSender<Held>,
     token: StopToken,
     busy: &Busy,
     pace: Option<&Pace>,
+    lens_fails: Option<(usize, u64)>,
 ) -> (Ended, Seen) {
     let mut seen = Seen::default();
-    let ended = decode_frames(dec, plan, tx, token, &mut seen, busy, pace);
+    let ended = decode_frames(lenses, plan, tx, token, &mut seen, busy, pace, lens_fails);
     (ended, seen)
 }
 
-/// The source frame shown at each output frame's time, the last with a
-/// presentation time at or before it (frame hold), in order. A frame the
-/// decoder can't give fails the export with its time.
+/// The viewer's decodes go first on the video engine: before lens
+/// `lens`'s seek (`n` `None`) or a read for pair `n`, the stage stands
+/// aside while the viewer plays, and before a read it yields too.
+#[cfg_attr(
+    not(test),
+    expect(unused_variables, reason = "the tests' switches read the lens")
+)]
+fn pace_lens(pace: Option<&Pace>, token: &StopToken, lens: usize, n: Option<u64>) {
+    #[cfg(test)]
+    if switch::skips_pace(lens) {
+        return;
+    }
+    let Some(p) = pace else {
+        return;
+    };
+    p.stand_aside(|| token.is_stopped());
+    #[cfg(test)]
+    switch::paced(lens, n, switch::Call::StandAside);
+    if n.is_some() {
+        p.yield_to_viewer();
+        #[cfg(test)]
+        switch::paced(lens, n, switch::Call::Yield);
+    }
+}
+
+/// The source frames shown at each output frame's time, each lens's the
+/// last with a presentation time at or before it (frame hold), in
+/// order: one stream's, or a camera's pair's two at one clip time (the
+/// zip), stepped lens 0 then lens 1 on this one thread. A frame a lens's
+/// decoder can't give fails the export with its time, naming the lens.
+#[expect(clippy::too_many_arguments, reason = "the stage's own inputs")]
 fn decode_frames(
-    mut dec: Box<dyn VideoDecode>,
+    mut lenses: Vec<Lens>,
     plan: FramePlan,
     tx: SyncSender<Held>,
     token: StopToken,
     seen: &mut Seen,
     busy: &Busy,
     pace: Option<&Pace>,
+    lens_fails: Option<(usize, u64)>,
 ) -> Ended {
     let fail = |n: u64, message: String| {
         Ended::Failed(ExportError::failed(
@@ -894,38 +1502,71 @@ fn decode_frames(
             message,
         ))
     };
+    let labels: Vec<Option<String>> = lenses.iter().map(|l| l.label.clone()).collect();
+    // Today's words for one stream; led by the lens's label for a pair's.
+    let said = |k: usize, what: String| match &labels[k] {
+        Some(l) => format!("{l}: {what}"),
+        None => what,
+    };
+    // A lens's decoder that can't go on, at output time `t`.
+    let cant = |k: usize, t: Time, why: String| match &labels[k] {
+        Some(l) => format!(
+            "{l} can't decode the frame at {:.3} s: {why}",
+            t.to_secs_f64()
+        ),
+        None => why,
+    };
     // The plan checked that every frame's time fits.
     let Ok(start) = plan.source_time(0) else {
         return fail(0, "the trim's start doesn't fit".into());
     };
-    // An exact seek decodes from the keyframe before: the viewer's, too.
-    if let Some(p) = pace {
-        p.stand_aside(|| token.is_stopped());
+    let mut steps: Vec<Step> = Vec::with_capacity(lenses.len());
+    for (k, lens) in lenses.iter_mut().enumerate() {
+        // An exact seek decodes from the keyframe before: the viewer's, too.
+        pace_lens(pace, &token, k, None);
+        let sought = Busy::time(&busy.decode, || {
+            lens.dec.seek(start, SeekMode::Exact, &token)
+        });
+        let cur = match sought {
+            Ok(SeekOutcome::Stopped) => return Ended::Stopped,
+            Ok(SeekOutcome::Frame {
+                frame, exactness, ..
+            }) => match exactness {
+                Exactness::Exact | Exactness::BeforeFirst => frame,
+                Exactness::AfterLast => {
+                    return fail(
+                        0,
+                        said(k, "the trim starts after the clip's last frame".into()),
+                    );
+                }
+                Exactness::Truncated { .. } => {
+                    return fail(
+                        0,
+                        said(k, "the file is damaged before the trim's start".into()),
+                    );
+                }
+                Exactness::KeyframeOnly => {
+                    return fail(0, said(k, "an exact seek landed on a keyframe".into()));
+                }
+            },
+            Err(e) if token.is_stopped() => {
+                drop(e);
+                return Ended::Stopped;
+            }
+            Err(e) => return fail(0, cant(k, start, e.to_string())),
+        };
+        #[cfg(test)]
+        busy.track(&cur);
+        seen.saw(&cur, k, labels[k].as_deref());
+        steps.push(Step {
+            cur,
+            ahead: None,
+            ended: false,
+            held: false,
+        });
     }
-    let sought = Busy::time(&busy.decode, || dec.seek(start, SeekMode::Exact, &token));
-    let mut cur = match sought {
-        Ok(SeekOutcome::Stopped) => return Ended::Stopped,
-        Ok(SeekOutcome::Frame {
-            frame, exactness, ..
-        }) => match exactness {
-            Exactness::Exact | Exactness::BeforeFirst => frame,
-            Exactness::AfterLast => {
-                return fail(0, "the trim starts after the clip's last frame".into());
-            }
-            Exactness::Truncated { .. } => {
-                return fail(0, "the file is damaged before the trim's start".into());
-            }
-            Exactness::KeyframeOnly => return fail(0, "an exact seek landed on a keyframe".into()),
-        },
-        Err(e) if token.is_stopped() => {
-            drop(e);
-            return Ended::Stopped;
-        }
-        Err(e) => return fail(0, e.to_string()),
-    };
-    seen.saw(&cur);
-    let mut ahead: Option<Arc<VideoFrame>> = None;
-    let mut ended = false;
+    #[cfg(test)]
+    let holds = switch::holds_on_failure();
     for n in 0..plan.count() {
         if token.is_stopped() {
             return Ended::Stopped;
@@ -933,71 +1574,129 @@ fn decode_frames(
         let Ok(t) = plan.source_time(n) else {
             return fail(n, "the frame's time doesn't fit".into());
         };
-        loop {
-            let next = match ahead.take() {
-                Some(f) => f,
-                None if ended => break,
-                None => {
-                    // The viewer's decodes go first on the video engine.
-                    if let Some(p) = pace {
-                        p.stand_aside(|| token.is_stopped());
-                        p.yield_to_viewer();
-                    }
-                    match Busy::time(&busy.decode, || dec.next_frame(&token)) {
-                        Ok(NextFrame::Frame(f)) => {
-                            seen.saw(&f);
-                            f
+        for (k, (lens, step)) in lenses.iter_mut().zip(&mut steps).enumerate() {
+            if step.held {
+                continue;
+            }
+            // A decoder that can't go on: `ExportFault::lens_fails`'s.
+            let mut failed = (lens_fails == Some((k, n)))
+                .then(|| "an injected decoder failure (ExportFault::lens_fails)".to_owned());
+            while failed.is_none() {
+                let next = match step.ahead.take() {
+                    Some(f) => f,
+                    None if step.ended => break,
+                    None => {
+                        pace_lens(pace, &token, k, Some(n));
+                        match Busy::time(&busy.decode, || lens.dec.next_frame(&token)) {
+                            Ok(NextFrame::Frame(f)) => {
+                                #[cfg(test)]
+                                busy.track(&f);
+                                seen.saw(&f, k, labels[k].as_deref());
+                                f
+                            }
+                            // The look-ahead past the lens's last frame:
+                            // whether that frame lasts to `t` is the end
+                            // check's.
+                            Ok(NextFrame::End) => {
+                                step.ended = true;
+                                break;
+                            }
+                            Ok(NextFrame::Stopped) => return Ended::Stopped,
+                            Err(_) if token.is_stopped() => return Ended::Stopped,
+                            Err(e) => {
+                                failed = Some(e.to_string());
+                                break;
+                            }
                         }
-                        Ok(NextFrame::End) => {
-                            ended = true;
-                            break;
-                        }
-                        Ok(NextFrame::Stopped) => return Ended::Stopped,
-                        Err(_) if token.is_stopped() => return Ended::Stopped,
-                        Err(e) => return fail(n, e.to_string()),
                     }
+                };
+                if next.time <= t {
+                    step.cur = next;
+                } else {
+                    step.ahead = Some(next);
+                    break;
                 }
-            };
-            if next.time <= t {
-                cur = next;
-            } else {
-                ahead = Some(next);
-                break;
+            }
+            if let Some(why) = failed {
+                // The player's rule, a failed member held at its last
+                // frame, which the export never follows (amendment 6).
+                #[cfg(test)]
+                if holds {
+                    step.held = true;
+                    continue;
+                }
+                return fail(n, cant(k, t, why));
+            }
+            if let Some(why) = damage(lens.dec.take_events()) {
+                if token.is_stopped() {
+                    return Ended::Stopped;
+                }
+                return fail(n, said(k, why));
+            }
+            if step.cur.concealed {
+                return fail(
+                    n,
+                    said(
+                        k,
+                        "the source frame is damaged (the decoder concealed errors)".into(),
+                    ),
+                );
+            }
+            if step.ended
+                && let Some(d) = step.cur.duration
+                && let Ok(last) = step.cur.time.checked_add(d)
+                && last <= t
+            {
+                return fail(
+                    n,
+                    past_the_end(said(k, String::new()), last, lens.end, labels[k].is_some()),
+                );
             }
         }
-        if let Some(why) = damage(dec.take_events()) {
-            if token.is_stopped() {
-                return Ended::Stopped;
+        let frames = match steps.as_slice() {
+            [one] => Frames::One(one.cur.clone()),
+            [a, b] => {
+                let times = [a.cur.time, b.cur.time];
+                #[cfg(test)]
+                let zips = !(switch::skips_zip() || a.held || b.held);
+                #[cfg(not(test))]
+                let zips = true;
+                if zips && times[0] != times[1] {
+                    return Ended::Failed(ExportError::LensesApart { n, times });
+                }
+                Frames::Pair([a.cur.clone(), b.cur.clone()])
             }
-            return fail(n, why);
-        }
-        if cur.concealed {
-            return fail(
-                n,
-                "the source frame is damaged (the decoder concealed errors)".into(),
-            );
-        }
-        if ended
-            && let Some(d) = cur.duration
-            && cur.time.checked_add(d).is_ok_and(|end| end <= t)
-        {
-            return fail(
-                n,
-                format!(
-                    "the clip's last frame ends at {:.3} s, before this frame",
-                    cur.time.checked_add(d).map_or(0.0, Time::to_secs_f64)
-                ),
-            );
-        }
-        let held = Held {
-            n,
-            frame: cur.clone(),
+            other => {
+                return Ended::Failed(ExportError::Internal(format!(
+                    "a decode stage of {} streams",
+                    other.len()
+                )));
+            }
         };
-        if tx.send(held).is_err() {
+        if tx.send(Held { n, frames }).is_err() {
             return Ended::Downstream;
         }
     }
     Ended::Done
+}
+
+/// Why a lens has no frame at an output time past `last`, where its last
+/// decoded frame ends, led by `lead` (its label and a colon, or nothing):
+/// a pair's lens whose decoding ended before its container's `end` can't
+/// decode on (M3 plan amendment 6), which both times say; else the
+/// clip's last frame ends before this one.
+fn past_the_end(lead: String, last: Time, end: Option<Time>, pair: bool) -> String {
+    match end {
+        Some(end) if pair && last < end => format!(
+            "{lead}its decoding ended at {:.3} s, before its end at {:.3} s: it can't decode on",
+            last.to_secs_f64(),
+            end.to_secs_f64()
+        ),
+        _ => format!(
+            "{lead}the clip's last frame ends at {:.3} s, before this frame",
+            last.to_secs_f64()
+        ),
+    }
 }
 
 /// The first damage among a decoder's events, said.
@@ -1029,6 +1728,8 @@ fn render(
     };
     let frame_s = plan.rate().frame_duration().to_secs_f64();
     let mut pass = 0;
+    // A camera's pair's last pairs, for `ExportFault::late` alone.
+    let mut memory: VecDeque<(u64, [Arc<VideoFrame>; 2])> = VecDeque::new();
     for held in rx {
         if token.is_stopped() {
             return Ended::Stopped;
@@ -1052,14 +1753,44 @@ fn render(
             frame_s,
             look.blur,
         );
-        let image = match renderer.render_yuv(
-            &gpu,
-            held.frame.as_ref(),
-            &views.views,
-            views.size,
-            &look.opts,
-            look.yuv,
-        ) {
+        let rendered = match (&held.frames, &look.pair) {
+            (Frames::One(frame), _) => renderer.render_yuv(
+                &gpu,
+                frame.as_ref(),
+                &views.views,
+                views.size,
+                &look.opts,
+                look.yuv,
+            ),
+            (Frames::Pair(pair), Some(p)) => {
+                let shown = p.shown(held.n, pair, &mut memory);
+                // The held pair's clip time, as the viewer reads them at
+                // the shown frame's, never the output frame's.
+                let gains = p.fault_gains.unwrap_or_else(|| p.gains.at(pair[0].time));
+                let lenses = [0, 1].map(|k| LensFrame {
+                    frame: &*shown[k],
+                    from: PlaneSource::Bytes,
+                });
+                renderer.render_yuv(
+                    &gpu,
+                    SourceFrames::Pair {
+                        lenses,
+                        rig: &p.rig,
+                        gains,
+                    },
+                    &views.views,
+                    views.size,
+                    &look.opts,
+                    look.yuv,
+                )
+            }
+            (Frames::Pair(_), None) => {
+                return Ended::Failed(ExportError::Internal(
+                    "a pair of frames with no rig to render them".into(),
+                ));
+            }
+        };
+        let image = match rendered {
             Ok(i) => i,
             Err(e) => {
                 return Ended::Failed(ExportError::failed(
@@ -1330,6 +2061,100 @@ mod fault {
     }
 }
 
+/// The unit tests' switches on the decode stage and on `run`'s plan, the
+/// controls' test-only paths (none is set outside a test): each is this
+/// thread's, and [`once`] hands the job's thread's to its decode thread.
+#[cfg(test)]
+mod switch {
+    use std::cell::{Cell, RefCell};
+    use std::sync::{Arc, Mutex};
+
+    /// A pace call of the decode stage.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum Call {
+        StandAside,
+        Yield,
+    }
+
+    /// The decode stage's pace calls: by lens, the pair they came before
+    /// (`None` for the lens's seek), and which.
+    pub(super) type Paced = Arc<Mutex<Vec<(usize, Option<u64>, Call)>>>;
+
+    #[derive(Debug, Clone, Default)]
+    pub(super) struct Switches {
+        /// `run` keeps the trim's plan for a camera's pair, its end not
+        /// brought back to the pair's (`a_pair_export_ends_where_its_shorter_lens_ends`'s
+        /// control).
+        pub keeps_the_trim: bool,
+        /// A lens that can't decode on is held at its last frame and the
+        /// stage goes on, as the player ends a pair at a failed member's
+        /// last frame (`a_lens_that_cant_decode_on_fails_the_export_naming_it`'s
+        /// control): its zip and end checks are skipped.
+        pub holds_on_failure: bool,
+        /// The stage makes none of this lens's pace calls.
+        pub skips_pace: Option<usize>,
+        /// The zip without its time check.
+        pub skips_zip: bool,
+        /// Where the stage records its pace calls.
+        pub paced: Option<Paced>,
+    }
+
+    thread_local! {
+        static SWITCHES: RefCell<Switches> = RefCell::new(Switches::default());
+        static ALIVE: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn get() -> Switches {
+        SWITCHES.with(|s| s.borrow().clone())
+    }
+
+    pub(super) fn set(switches: Switches) {
+        SWITCHES.with(|s| *s.borrow_mut() = switches);
+    }
+
+    /// `f` with the switches `switches`, all off again after it.
+    pub(super) fn with<T>(switches: Switches, f: impl FnOnce() -> T) -> T {
+        set(switches);
+        let t = f();
+        set(Switches::default());
+        t
+    }
+
+    pub(super) fn keeps_the_trim() -> bool {
+        SWITCHES.with(|s| s.borrow().keeps_the_trim)
+    }
+
+    pub(super) fn holds_on_failure() -> bool {
+        SWITCHES.with(|s| s.borrow().holds_on_failure)
+    }
+
+    pub(super) fn skips_pace(lens: usize) -> bool {
+        SWITCHES.with(|s| s.borrow().skips_pace == Some(lens))
+    }
+
+    pub(super) fn skips_zip() -> bool {
+        SWITCHES.with(|s| s.borrow().skips_zip)
+    }
+
+    pub(super) fn paced(lens: usize, n: Option<u64>, call: Call) {
+        SWITCHES.with(|s| {
+            if let Some(p) = &s.borrow().paced {
+                p.lock().unwrap().push((lens, n, call));
+            }
+        });
+    }
+
+    /// The most lens frames the last try on this thread held alive at
+    /// once ([`Busy::track`](super::Busy)).
+    pub(super) fn alive_peak(peak: usize) {
+        ALIVE.with(|a| a.set(peak));
+    }
+
+    pub(super) fn alive() -> usize {
+        ALIVE.with(Cell::get)
+    }
+}
+
 /// A writer that couldn't start: no encoder, or no file. `log` is what
 /// FFmpeg said meanwhile, whose last line often says why an encoder
 /// turned the job down ("Hardware does not support encoding at size").
@@ -1361,6 +2186,125 @@ fn file_or(stage: Stage, at: Option<Time>, e: EncodeError) -> ExportError {
             ExportError::failed(Stage::File, at, e.to_string())
         }
         e => ExportError::failed(stage, at, e.to_string()),
+    }
+}
+
+/// The synth camera files the crate's unit tests share: each written once
+/// while a test holds it, and removed with its last holder, since a
+/// library's tests have no target dir of their own to leave it in.
+#[cfg(test)]
+pub(crate) mod fixtures {
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex, PoisonError, Weak};
+
+    use spherecut_core::project::{INITIAL_VIEW, Media, Project, Source};
+    use spherecut_media::backend::{DecodeMode, FfmpegBackend, MediaBackend, VideoRequest};
+    use spherecut_media::probe::ProbeReport;
+    use spherecut_media::project::{camera_source, project_media};
+    use spherecut_synth::insv::{InsvFault, InsvSpec, write_insv};
+
+    /// A synth camera file, its probe report, and its media as a project
+    /// takes it: the camera's dual-fisheye source, its video lens 0's
+    /// stream.
+    #[derive(Debug)]
+    pub(crate) struct Camera {
+        dir: PathBuf,
+        path: PathBuf,
+        report: ProbeReport,
+        media: Media,
+    }
+
+    impl Drop for Camera {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.dir).ok();
+        }
+    }
+
+    impl Camera {
+        pub(crate) fn path(&self) -> &Path {
+            &self.path
+        }
+
+        pub(crate) fn report(&self) -> &ProbeReport {
+            &self.report
+        }
+
+        pub(crate) fn media(&self) -> Media {
+            self.media.clone()
+        }
+
+        /// A new project of the media, its clip the file whole.
+        pub(crate) fn project(&self) -> Project {
+            Project::untitled(self.media(), INITIAL_VIEW).unwrap()
+        }
+    }
+
+    /// `spec` written into a directory of its own, and read as a project
+    /// reads a camera's file: probed, its source from `camera_source`,
+    /// its media from lens 0's decoder.
+    pub(crate) fn write(name: &str, spec: &InsvSpec) -> Camera {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "spherecut-export-{}-{name}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = write_insv(spec, &dir).unwrap().master;
+        let backend = FfmpegBackend::new();
+        let report = backend.probe(&path).unwrap();
+        let source = camera_source(spherecut_media::Source::path(&path), &report)
+            .unwrap()
+            .expect("synth's camera file has a calibration");
+        let request = VideoRequest {
+            stream: Some(source.tracks[0] as usize),
+            decode: DecodeMode::Software,
+            ..VideoRequest::default()
+        };
+        let dec = backend.open_video(&path, &request).unwrap();
+        let mut media =
+            project_media(spherecut_media::Source::path(&path), &path, dec.info()).unwrap();
+        media.source = Source::DualFisheye(Box::new(source));
+        Camera {
+            dir,
+            path,
+            report,
+            media,
+        }
+    }
+
+    /// The file in `slot` while a test holds it, else written by `make`.
+    fn shared(slot: &Mutex<Weak<Camera>>, make: impl FnOnce() -> Camera) -> Arc<Camera> {
+        let mut s = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(c) = s.upgrade() {
+            return c;
+        }
+        let c = Arc::new(make());
+        *s = Arc::downgrade(&c);
+        c
+    }
+
+    /// `InsvSpec::small()`: two lenses of 384², 30 frames at 29.97, with
+    /// lens 0's track's silent AAC.
+    pub(crate) fn small() -> Arc<Camera> {
+        static SMALL: Mutex<Weak<Camera>> = Mutex::new(Weak::new());
+        shared(&SMALL, || write("small", &InsvSpec::small()))
+    }
+
+    /// [`small`] with lens 1's track a frame short
+    /// (`InsvFault::LensOneFrameShort`): 30 frames and 29.
+    pub(crate) fn short() -> Arc<Camera> {
+        static SHORT: Mutex<Weak<Camera>> = Mutex::new(Weak::new());
+        shared(&SHORT, || {
+            write(
+                "short",
+                &InsvSpec {
+                    fault: Some(InsvFault::LensOneFrameShort),
+                    ..InsvSpec::small()
+                },
+            )
+        })
     }
 }
 
@@ -1432,16 +2376,28 @@ mod tests {
     fn held(path: &Path, trim: Range, rate: FrameRate) -> Result<Vec<(u64, Time)>, ExportError> {
         let plan = FramePlan::new(trim, rate).unwrap();
         let (tx, rx) = mpsc::sync_channel(plan.count() as usize);
+        let one = Lens {
+            dec: open(path),
+            label: None,
+            end: None,
+        };
         let (ended, seen) = decode(
-            open(path),
+            vec![one],
             plan,
             tx,
             StopToken::never(),
             &Busy::default(),
             None,
+            None,
         );
         assert_eq!(seen, Seen::default(), "decoded in software");
-        let got = rx.try_iter().map(|h| (h.n, h.frame.time)).collect();
+        let got = rx
+            .try_iter()
+            .map(|h| match h.frames {
+                Frames::One(f) => (h.n, f.time),
+                Frames::Pair(_) => panic!("one stream held a pair"),
+            })
+            .collect();
         match ended {
             Ended::Done => Ok(got),
             Ended::Failed(e) => Err(e),
@@ -1919,57 +2875,1033 @@ mod tests {
         );
     }
 
+    // A camera's pair (M3 plan section 12).
+
+    /// The device every pair test renders on.
+    fn gpu() -> Gpu {
+        static GPU: std::sync::OnceLock<Gpu> = std::sync::OnceLock::new();
+        GPU.get_or_init(|| Gpu::headless(&AdapterChoice::Cpu).unwrap())
+            .clone()
+    }
+
+    /// `n` frames at `rate`.
+    fn frames_of(rate: FrameRate, n: u64) -> Time {
+        let n = Rational::new(i64::try_from(n).unwrap(), 1).unwrap();
+        Time::seconds(rate.frame_duration().0.checked_mul(n).unwrap())
+    }
+
+    /// Stream `stream` of `path`, decoded in software.
+    fn open_stream(path: &Path, stream: u32) -> Box<dyn VideoDecode> {
+        let req = VideoRequest {
+            stream: Some(stream as usize),
+            decode: DecodeMode::Software,
+            ..VideoRequest::default()
+        };
+        FfmpegBackend::new().open_video(path, &req).unwrap()
+    }
+
+    fn pair_of(media: &Media) -> &DualFisheye {
+        match &media.source {
+            Source::DualFisheye(d) => d,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// `d`'s rig at its lenses' sides in `path`, as `run` builds it.
+    fn rig_of(path: &Path, d: &DualFisheye) -> Rig {
+        let sides = d.tracks.map(|t| open_stream(path, t).info().size.0);
+        d.rig(sides).unwrap()
+    }
+
+    /// What a test's own decoder plants on the frames of the one it wraps.
+    #[derive(Debug, Clone, Copy)]
+    enum Plant {
+        /// Each frame at or after `from` later by `by`.
+        Moved { from: Time, by: Time },
+        /// The frame at `at` concealed.
+        Concealed { at: Time },
+        /// A `Damaged` event once the frame at `at` is handed out.
+        Damaged { at: Time },
+    }
+
+    #[derive(Debug)]
+    struct Planted {
+        inner: Box<dyn VideoDecode>,
+        plant: Plant,
+        damaged: bool,
+        pending: bool,
+    }
+
+    /// `f`'s planes as a frame of its own at `time`, concealed or not,
+    /// decoded where `f` was or on `on`.
+    fn copy(
+        f: &VideoFrame,
+        time: Time,
+        concealed: bool,
+        on: Option<DecodePath>,
+    ) -> Arc<VideoFrame> {
+        use spherecut_core::video::VideoPlanes;
+        let layout = f.layout_arc().clone();
+        let (planes, strides): (Vec<Vec<u8>>, Vec<usize>) = (0..layout.planes.len())
+            .map(|i| {
+                let p = f.plane(i).unwrap();
+                (p.bytes.to_vec(), p.stride)
+            })
+            .unzip();
+        let size = VideoPlanes::size(f);
+        let color = *f.color();
+        let mut c = VideoFrame::owned(layout, size, planes, strides, color, (f.pts, time)).unwrap();
+        c.duration = f.duration;
+        c.key = f.key;
+        c.concealed = concealed;
+        c.decoded_on = on.unwrap_or_else(|| f.decoded_on.clone());
+        Arc::new(c)
+    }
+
+    impl Planted {
+        fn around(inner: Box<dyn VideoDecode>, plant: Plant) -> Box<dyn VideoDecode> {
+            Box::new(Planted {
+                inner,
+                plant,
+                damaged: false,
+                pending: false,
+            })
+        }
+
+        fn frame(&mut self, f: Arc<VideoFrame>) -> Arc<VideoFrame> {
+            match self.plant {
+                Plant::Moved { from, by } if f.time >= from => {
+                    copy(&f, f.time.checked_add(by).unwrap(), f.concealed, None)
+                }
+                Plant::Concealed { at } if f.time == at => copy(&f, f.time, true, None),
+                Plant::Damaged { at } if f.time == at && !self.damaged => {
+                    self.damaged = true;
+                    self.pending = true;
+                    f
+                }
+                _ => f,
+            }
+        }
+    }
+
+    impl VideoDecode for Planted {
+        fn info(&self) -> &VideoStreamInfo {
+            self.inner.info()
+        }
+
+        fn decode_path(&self) -> &DecodePath {
+            self.inner.decode_path()
+        }
+
+        fn seek(
+            &mut self,
+            at: Time,
+            mode: SeekMode,
+            stop: &StopToken,
+        ) -> Result<SeekOutcome, spherecut_media::MediaError> {
+            Ok(match self.inner.seek(at, mode, stop)? {
+                SeekOutcome::Frame {
+                    frame,
+                    exactness,
+                    cost,
+                } => SeekOutcome::Frame {
+                    frame: self.frame(frame),
+                    exactness,
+                    cost,
+                },
+                o => o,
+            })
+        }
+
+        fn next_frame(
+            &mut self,
+            stop: &StopToken,
+        ) -> Result<NextFrame, spherecut_media::MediaError> {
+            Ok(match self.inner.next_frame(stop)? {
+                NextFrame::Frame(f) => NextFrame::Frame(self.frame(f)),
+                o => o,
+            })
+        }
+
+        fn catch_up(&mut self, until: Option<Time>) {
+            self.inner.catch_up(until);
+        }
+
+        fn take_events(&mut self) -> Vec<DecoderEvent> {
+            let mut events = self.inner.take_events();
+            if std::mem::take(&mut self.pending) {
+                events.push(DecoderEvent::Damaged {
+                    reason: "a test's planted damage".into(),
+                    last_good_pts: None,
+                    cause: spherecut_media::backend::DamageCause::Corrupt,
+                });
+            }
+            events
+        }
+
+        fn stats(&self) -> spherecut_media::backend::DecodeStats {
+            self.inner.stats()
+        }
+    }
+
+    /// The decode stage's lenses for `cam`'s pair, as `once` makes them:
+    /// lens 1's decoder wrapped by `plant` where there is one.
+    fn pair_lenses(cam: &fixtures::Camera, plant: Option<Plant>) -> Vec<Lens> {
+        let media = cam.media();
+        let d = pair_of(&media);
+        let rig = rig_of(cam.path(), d);
+        (0..2)
+            .map(|k| {
+                let dec = open_stream(cam.path(), d.tracks[k]);
+                let end = dec.info().duration;
+                let dec = match plant {
+                    Some(p) if k == 1 => Planted::around(dec, p),
+                    _ => dec,
+                };
+                Lens {
+                    dec,
+                    label: Some(lens_label(block_of(&rig, k), k)),
+                    end,
+                }
+            })
+            .collect()
+    }
+
+    /// The plan of `project`'s clip at its rate.
+    fn plan_of(project: &Project) -> FramePlan {
+        FramePlan::new(project.the_clip().source, project.the_sequence().rate).unwrap()
+    }
+
+    /// The decode stage over `lenses` and `plan`, on this thread: how it
+    /// ended and what it sent.
+    fn stage(
+        lenses: Vec<Lens>,
+        plan: FramePlan,
+        pace: Option<&Pace>,
+    ) -> (Result<(), ExportError>, Vec<Held>) {
+        let (tx, rx) = mpsc::sync_channel(plan.count() as usize + 1);
+        let (ended, _) = decode(
+            lenses,
+            plan,
+            tx,
+            StopToken::never(),
+            &Busy::default(),
+            pace,
+            None,
+        );
+        let ended = match ended {
+            Ended::Done => Ok(()),
+            Ended::Failed(e) => Err(e),
+            Ended::Stopped | Ended::Downstream => panic!("the decode stage stopped"),
+        };
+        (ended, rx.try_iter().collect())
+    }
+
+    /// Every frame's time in `stream` of `path`, in order.
+    fn stream_times(path: &Path, stream: u32) -> Vec<Time> {
+        let mut dec = open_stream(path, stream);
+        let stop = StopToken::never();
+        let Ok(SeekOutcome::Frame { frame, .. }) = dec.seek(Time::ZERO, SeekMode::Exact, &stop)
+        else {
+            panic!("seeking to the start");
+        };
+        let mut out = vec![frame.time];
+        while let NextFrame::Frame(f) = dec.next_frame(&stop).unwrap() {
+            out.push(f.time);
+        }
+        out
+    }
+
+    /// A job exporting `project` whole as flat 1:1 1080 H.264 at Small
+    /// through libx264 at the draft's size, its audio `audio`, into
+    /// `dir`, choosing its decode on built checks of none, which choose
+    /// software with the reason: doctor's decode checks run in one test.
+    fn pair_job(mut project: Project, dir: &Path, audio: AudioChoice) -> ExportJob {
+        let sequence = project.the_sequence().id;
+        project
+            .apply(&[
+                Edit::SetOutput {
+                    sequence,
+                    output: Output::Flat {
+                        aspect: Aspect::Square,
+                        short_side: 1080,
+                    },
+                },
+                Edit::SetExport {
+                    sequence,
+                    export: ExportSettings {
+                        codec: Codec::H264,
+                        quality: Quality::Small,
+                        encoder: EncoderChoice::Software,
+                        audio,
+                        motion_blur: false,
+                    },
+                },
+            ])
+            .unwrap();
+        let mut job = ExportJob::new(project, dir.join("out.mp4"), gpu());
+        job.draft = true;
+        job.decode_checks = Some(Arc::from(Vec::<Check>::new()));
+        job
+    }
+
+    /// A check of doctor's: `format` on `path` with `result`.
+    fn built(format: &str, path: &str, result: CheckResult) -> Check {
+        Check {
+            format: format.into(),
+            path: path.into(),
+            codec: String::new(),
+            result,
+            reason: (result != CheckResult::Works).then(|| format!("{path} said no to {format}")),
+            fault: None,
+            ffmpeg_log: Vec::new(),
+        }
+    }
+
+    /// A render node whose path exists, a file in `dir`, so that the
+    /// chooser reaches its VA-API side.
+    fn node_in(dir: &Path) -> RenderNode {
+        let path = dir.join("renderD128");
+        std::fs::write(&path, b"").unwrap();
+        RenderNode {
+            path,
+            chosen: NodeChoice::Given,
+        }
+    }
+
+    fn is_vulkan(mode: &DecodeMode) -> bool {
+        matches!(
+            mode,
+            DecodeMode::Hardware {
+                kind: HwKind::Vulkan,
+                device: None,
+                fallback: backend::Fallback::Software,
+            }
+        )
+    }
+
+    fn is_vaapi(mode: &DecodeMode) -> bool {
+        matches!(
+            mode,
+            DecodeMode::Hardware {
+                kind: HwKind::VaApi,
+                device: None,
+                fallback: backend::Fallback::Software,
+            }
+        )
+    }
+
+    /// The checks a flat export with audio passes, in order: an equirect
+    /// source's list, as `tests/mp4.rs`'s flat export gives it.
+    const FLAT_CHECKS: [&str; 11] = [
+        "probe",
+        "layout",
+        "codec",
+        "size",
+        "frames",
+        "duration",
+        "rate",
+        "spherical",
+        "audio",
+        "ffmpeg_sphere",
+        "ffmpeg_log",
+    ];
+
+    /// Whether each lens stood aside before its seek, and stood aside then
+    /// yielded before its reads for each of `count` pairs.
+    fn paced_each(calls: &[(usize, Option<u64>, switch::Call)], count: u64) -> bool {
+        use switch::Call::{StandAside, Yield};
+        (0..2).all(|k| {
+            let mine: Vec<_> = calls
+                .iter()
+                .filter(|c| c.0 == k)
+                .map(|c| (c.1, c.2))
+                .collect();
+            mine.first() == Some(&(None, StandAside))
+                && (0..count).all(|n| {
+                    let at: Vec<_> = mine
+                        .iter()
+                        .filter(|c| c.0 == Some(n))
+                        .map(|c| c.1)
+                        .collect();
+                    at.starts_with(&[StandAside, Yield])
+                })
+        })
+    }
+
+    /// A pair whose lenses hold one clip time goes through the decode
+    /// stage pair by pair, both lenses standing aside before their seeks
+    /// and standing aside and yielding before their reads; lens 1 moved
+    /// by a frame from frame 3 fails the stage with `LensesApart` at pair
+    /// 3, the two frames' own times.
+    ///
+    /// Controls: the zip without its time check passes the moved pair on;
+    /// and the stage with lens 1's pace calls skipped fails the pace check.
     #[test]
-    #[ignore = "M3.11 unit (a)"]
     fn a_pairs_lenses_are_zipped_at_one_time_or_the_export_fails_lenses_apart() {
-        todo!()
+        use spherecut_testkit::control::must_fail;
+
+        let cam = fixtures::small();
+        let plan = plan_of(&cam.project());
+        let paced: switch::Paced = Arc::default();
+        let pace = Pace::default();
+        let switches = switch::Switches {
+            paced: Some(paced.clone()),
+            ..switch::Switches::default()
+        };
+        let (ended, sent) = switch::with(switches, || {
+            stage(pair_lenses(&cam, None), plan, Some(&pace))
+        });
+        ended.unwrap();
+        assert_eq!(sent.len() as u64, plan.count());
+        for h in &sent {
+            let Frames::Pair([a, b]) = &h.frames else {
+                panic!("pair {} held one frame", h.n);
+            };
+            assert_eq!(a.time, b.time, "pair {}", h.n);
+        }
+        let calls = paced.lock().unwrap().clone();
+        assert!(paced_each(&calls, plan.count()), "{calls:?}");
+
+        let source = stream_times(cam.path(), pair_of(&cam.media()).tracks[1]);
+        let moved = Plant::Moved {
+            from: source[3],
+            by: source[1],
+        };
+        let apart = |r: &Result<(), ExportError>| match r {
+            Err(e @ ExportError::LensesApart { n, times }) => {
+                *n == 3 && *times == [source[3], source[2]] && e.code() == "lenses_apart"
+            }
+            _ => false,
+        };
+        let (ended, _) = stage(pair_lenses(&cam, Some(moved)), plan, None);
+        assert!(apart(&ended), "{ended:?}");
+
+        let skipping = switch::Switches {
+            skips_zip: true,
+            ..switch::Switches::default()
+        };
+        let (unzipped, sent) = switch::with(skipping, || {
+            stage(pair_lenses(&cam, Some(moved)), plan, None)
+        });
+        assert_eq!(sent.len() as u64, plan.count(), "{unzipped:?}");
+        must_fail("the zip without its time check", apart(&unzipped));
+
+        let paced: switch::Paced = Arc::default();
+        let skipping = switch::Switches {
+            paced: Some(paced.clone()),
+            skips_pace: Some(1),
+            ..switch::Switches::default()
+        };
+        switch::with(skipping, || {
+            stage(pair_lenses(&cam, None), plan, Some(&pace))
+        })
+        .0
+        .unwrap();
+        let calls = paced.lock().unwrap().clone();
+        must_fail(
+            "lens 1's pace calls skipped",
+            paced_each(&calls, plan.count()),
+        );
     }
 
+    /// `InsvFault::LensOneFrameShort`'s pair, 30 frames and 29, exports 29
+    /// frames, every check passing, with the viewer's words for the short
+    /// lens and audio of 29 frames; and the same through two encoders, the
+    /// first failing at frame 3, both lenses carried or opened again
+    /// together. Its first export runs doctor's decode checks (the job
+    /// carries none), the one test of the suite that does.
+    ///
+    /// Controls: the trim's length at the rate, as `Feed::total` gave it
+    /// before the pair's end, fails the samples check; the trim's plan
+    /// kept fails at the end check; one encoder with the same fault
+    /// doesn't finish.
     #[test]
-    #[ignore = "M3.11 unit (a)"]
     fn a_pair_export_ends_where_its_shorter_lens_ends() {
-        todo!()
+        use spherecut_testkit::control::must_fail;
+
+        let cam = fixtures::short();
+        let dir = TempDir::new("pair-short");
+        let media = cam.media();
+        let d = pair_of(&media);
+        let mut job = pair_job(cam.project(), &dir.0, AudioChoice::Copy);
+        job.decoder = Decoder::Auto;
+        job.decode_checks = None;
+        let rate = job.project.the_sequence().rate;
+        let frames29 = FramePlan::new(
+            Range {
+                start: Time::ZERO,
+                end: stream_times(cam.path(), d.tracks[1])
+                    .last()
+                    .unwrap()
+                    .checked_add(rate.frame_duration())
+                    .unwrap(),
+            },
+            rate,
+        )
+        .unwrap();
+        assert_eq!(frames29.count(), 29);
+        let (r, progress) = export_through(&job, vec![EncoderKind::Software], None);
+        let r = r.unwrap();
+        eprintln!(
+            "lens frames alive at once, at the peak: {}; decode {:?}",
+            switch::alive(),
+            r.decode
+        );
+        // What the export's doctor run read, and its time on this box.
+        let since = Instant::now();
+        let checks = doctor::decode_checks(&job.output.with_file_name("no-render-node"));
+        eprintln!("decode_checks took {:.3} s", since.elapsed().as_secs_f64());
+        for c in &checks {
+            eprintln!(
+                "  {} on {}: {:?} {:?}",
+                c.format, c.path, c.result, c.reason
+            );
+        }
+        assert_eq!((r.frames, r.duration), (29, frames29.duration()));
+        assert_eq!(progress.frames_total, 29);
+        let names: Vec<_> = r.checks.iter().map(|c| c.name).collect();
+        assert_eq!(names, FLAT_CHECKS);
+        let found = |name| {
+            r.checks
+                .iter()
+                .find(|c| c.name == name)
+                .unwrap()
+                .found
+                .clone()
+        };
+        assert_eq!(found("frames"), "29 frames");
+        // The block the source's rig reads from track 1, under the
+        // stored binding, as the window's lens_name finds it.
+        let rig = rig_of(cam.path(), d);
+        let block = rig.lenses.iter().position(|l| l.track == 1).unwrap();
+        let short: Vec<_> = r
+            .warnings
+            .iter()
+            .filter(|w| w.code == codes::LENS_SHORT)
+            .collect();
+        assert_eq!(short.len(), 1, "{:?}", r.warnings);
+        assert_eq!(
+            short[0].message,
+            lens_short_words(&lens_label(Some(block), 1), 1)
+        );
+        eprintln!("{}", short[0].message);
+        let audio = r.audio.clone().unwrap();
+        let at_rate = |t: Time| t.to_secs_f64() * f64::from(audio.rate);
+        let samples_of = |want: f64| (audio.samples as f64 - want).abs() <= 1.0;
+        assert!(
+            samples_of(at_rate(frames29.duration())),
+            "{} samples",
+            audio.samples
+        );
+        let trim = job.project.the_clip().source;
+        must_fail(
+            "the trim's length at the rate",
+            samples_of(at_rate(trim.end.checked_sub(trim.start).unwrap())),
+        );
+
+        // The trim's plan kept: 30 frames, the last past lens 1's end.
+        std::fs::remove_file(&job.output).unwrap();
+        let keeping = switch::Switches {
+            keeps_the_trim: true,
+            ..switch::Switches::default()
+        };
+        let kept = switch::with(keeping, || {
+            export_through(&job, vec![EncoderKind::Software], None).0
+        });
+        let e = kept.unwrap_err();
+        assert_eq!(e.stage(), Some(Stage::Decode), "{e}");
+        assert!(
+            e.to_string().contains("the clip's last frame ends at"),
+            "{e}"
+        );
+        assert!(!job.output.exists());
+
+        // Two encoders, the first failing at frame 3: both lenses carried
+        // to the second try, the end with them.
+        job.decode_checks = Some(Arc::from(Vec::<Check>::new()));
+        let two = vec![EncoderKind::Software, EncoderKind::Software];
+        let finishes = |r: &Result<Report, ExportError>| {
+            r.as_ref().is_ok_and(|r| {
+                r.frames == 29
+                    && r.fallback.as_ref().is_some_and(|f| f.code == "hw_failed")
+                    && r.warnings
+                        .iter()
+                        .filter(|w| w.code == codes::LENS_SHORT)
+                        .count()
+                        == 1
+            })
+        };
+        let r = export_through(&job, two, Some(3)).0;
+        assert!(finishes(&r), "{r:?}");
+        std::fs::remove_file(&job.output).unwrap();
+        let one = export_through(&job, vec![EncoderKind::Software], Some(3)).0;
+        must_fail("one encoder with the same fault", finishes(&one));
     }
 
+    /// A pair's end is the earlier of its lenses' ends, never their frame
+    /// counts; LensShort's rule says the shorter lens and by how much only
+    /// when both counts are known.
+    ///
+    /// Controls: an end from the smaller frame count; a rule that reads an
+    /// unknown count as 0.
     #[test]
-    #[ignore = "M3.11 unit (a)"]
     fn the_pairs_end_is_its_lenses_ends_not_their_frame_counts() {
-        todo!()
+        use spherecut_testkit::control::must_fail;
+
+        let cam = fixtures::small();
+        let info = open_stream(cam.path(), 0).info().clone();
+        let rate = info.frame_rate().unwrap();
+        let lens = |frames: u64, count: u64| VideoStreamInfo {
+            duration: Some(frames_of(rate, frames)),
+            frame_count: Some(count),
+            ..info.clone()
+        };
+        // Lens 0 ends at 20 frames but counts 40; lens 1 ends at 25 and
+        // counts 10.
+        let (a, b) = (lens(20, 40), lens(25, 10));
+        let ends_at_20 = |end: Option<Time>| end == a.duration;
+        assert!(ends_at_20(pair_end([&a, &b])));
+        assert!(ends_at_20(pair_end([&b, &a])));
+        let by_count = |infos: [&VideoStreamInfo; 2]| {
+            infos
+                .iter()
+                .filter_map(|i| i.frame_count)
+                .min()
+                .map(|n| frames_of(rate, n))
+        };
+        must_fail(
+            "an end from the frame counts",
+            ends_at_20(by_count([&a, &b])),
+        );
+        // No end known: none.
+        let none = VideoStreamInfo {
+            duration: None,
+            ..a.clone()
+        };
+        assert_eq!(pair_end([&none, &none]), None);
+        assert_eq!(pair_end([&none, &b]), b.duration);
+
+        assert_eq!(lens_short([Some(30), Some(29)]), Some((1, 1)));
+        assert_eq!(lens_short([Some(28), Some(30)]), Some((0, 2)));
+        let only_when_known = |rule: &dyn Fn([Option<u64>; 2]) -> Option<(usize, u64)>| {
+            [
+                [Some(30), None],
+                [None, Some(29)],
+                [None, None],
+                [Some(30), Some(30)],
+            ]
+            .into_iter()
+            .all(|counts| rule(counts).is_none())
+        };
+        assert!(only_when_known(&lens_short));
+        must_fail(
+            "an unknown count read as 0",
+            only_when_known(&|[a, b]| lens_short([Some(a.unwrap_or(0)), Some(b.unwrap_or(0))])),
+        );
     }
 
+    /// A lens whose decoder can't go on at pair 10 fails the export there,
+    /// naming the lens by its track.
+    ///
+    /// Control: the player's rule, the failed lens held at its last frame
+    /// and the export run on, finishes.
     #[test]
-    #[ignore = "M3.11 unit (a)"]
     fn a_lens_that_cant_decode_on_fails_the_export_naming_it() {
-        todo!()
+        use spherecut_testkit::control::must_fail;
+
+        let cam = fixtures::small();
+        let dir = TempDir::new("pair-fails");
+        let mut job = pair_job(cam.project(), &dir.0, AudioChoice::None);
+        job.fault.lens_fails = Some((1, 10));
+        let at = plan_of(&job.project).sequence_time(10).ok();
+        let fails = |r: &Result<Report, ExportError>| match r {
+            Err(ExportError::Failed {
+                stage: Stage::Decode,
+                at: a,
+                message,
+            }) => *a == at && message.contains("track 1") && message.contains("can't decode"),
+            _ => false,
+        };
+        let r = export_through(&job, vec![EncoderKind::Software], None).0;
+        assert!(fails(&r), "{r:?}");
+        eprintln!("{}", r.unwrap_err());
+        assert!(!job.output.exists());
+        let holding = switch::Switches {
+            holds_on_failure: true,
+            ..switch::Switches::default()
+        };
+        let held_on = switch::with(holding, || {
+            export_through(&job, vec![EncoderKind::Software], None).0
+        });
+        assert!(held_on.is_ok(), "{held_on:?}");
+        must_fail("the player's rule", fails(&held_on));
     }
 
+    /// A damaged frame and a concealed one of lens 1 each fail the stage
+    /// in today's words, led by lens 1's label.
+    ///
+    /// Control: the same lens decoded as one stream, today's message,
+    /// which names no lens.
     #[test]
-    #[ignore = "M3.11 unit (a)"]
     fn a_damaged_or_concealed_frame_names_its_lens() {
-        todo!()
+        use spherecut_testkit::control::must_fail;
+
+        let cam = fixtures::small();
+        let media = cam.media();
+        let d = pair_of(&media);
+        let label = lens_label(block_of(&rig_of(cam.path(), d), 1), 1);
+        let plan = plan_of(&cam.project());
+        let at = stream_times(cam.path(), d.tracks[1])[5];
+        let names = |r: &Result<(), ExportError>, what: &str| match r {
+            Err(ExportError::Failed {
+                stage: Stage::Decode,
+                message,
+                ..
+            }) => message.starts_with(&format!("{label}: ")) && message.contains(what),
+            _ => false,
+        };
+        for (plant, what) in [
+            (Plant::Damaged { at }, "the file is damaged (damaged)"),
+            (
+                Plant::Concealed { at },
+                "the source frame is damaged (the decoder concealed errors)",
+            ),
+        ] {
+            let (ended, _) = stage(pair_lenses(&cam, Some(plant)), plan, None);
+            assert!(names(&ended, what), "{ended:?}");
+            eprintln!("{}", ended.unwrap_err());
+            let one = Lens {
+                dec: Planted::around(open_stream(cam.path(), d.tracks[1]), plant),
+                label: None,
+                end: None,
+            };
+            let (today, _) = stage(vec![one], plan, None);
+            assert!(today.is_err(), "{today:?}");
+            must_fail("one stream's message", names(&today, what));
+        }
     }
 
+    /// K1's chooser (amendment 4): Vulkan Video download where doctor's
+    /// checks say Vulkan Video decodes the lenses' format, else VA-API
+    /// download where VA-API does, else software saying why; `Vulkan`
+    /// forces Vulkan Video and `Software` software. A lens's fallback
+    /// reads with its label first.
+    ///
+    /// Controls: a chooser that ignores the checks (D39's `Auto`) picks
+    /// VA-API where Vulkan works; today's fallback reason names no lens.
     #[test]
-    #[ignore = "M3.11 unit (a)"]
     fn a_pair_decodes_on_vulkan_video_where_doctor_says_it_decodes_the_format() {
-        todo!()
+        use spherecut_testkit::control::must_fail;
+
+        let cam = fixtures::small();
+        let dir = TempDir::new("pair-chooser");
+        let node = node_in(&dir.0);
+        let media = cam.media();
+        let d = pair_of(&media);
+        let format = stream_format(cam.report(), d.tracks[0]).unwrap();
+        let checks = |vulkan, vaapi| {
+            vec![
+                built(format, "software", CheckResult::Works),
+                built(format, "vulkan", vulkan),
+                built(format, "vaapi", vaapi),
+            ]
+        };
+        let works = checks(CheckResult::Works, CheckResult::Works);
+        let vulkan_where_it_works =
+            |mode: &(DecodeMode, Option<Fallback>)| is_vulkan(&mode.0) && mode.1.is_none();
+        let chosen = pair_decode(Decoder::Auto, Ok(format), &works, &node);
+        assert!(vulkan_where_it_works(&chosen), "{chosen:?}");
+        let job = pair_job(cam.project(), &dir.0, AudioChoice::None);
+        let req = video_request(&job, d.tracks[1], chosen.0, &StopSource::new());
+        assert!(matches!(
+            req.output,
+            spherecut_media::backend::HwOutput::Download
+        ));
+        must_fail(
+            "a chooser that ignores the checks",
+            vulkan_where_it_works(&decode_mode(Decoder::Auto, &node)),
+        );
+
+        let vaapi = pair_decode(
+            Decoder::Auto,
+            Ok(format),
+            &checks(CheckResult::Fails, CheckResult::Works),
+            &node,
+        );
+        assert!(is_vaapi(&vaapi.0) && vaapi.1.is_none(), "{vaapi:?}");
+
+        let neither = pair_decode(
+            Decoder::Auto,
+            Ok(format),
+            &checks(CheckResult::Fails, CheckResult::NotTested),
+            &node,
+        );
+        let f = neither.1.clone().unwrap();
+        assert!(matches!(neither.0, DecodeMode::Software), "{neither:?}");
+        assert_eq!((f.from, f.code), ("vulkan", "hw_unsupported"));
+        assert!(f.reason.contains(format), "{}", f.reason);
+        eprintln!("{}", f.reason);
+        let unchecked = pair_decode(Decoder::Auto, Ok(format), &[], &node);
+        assert_eq!(unchecked.1.map(|f| f.code), Some("hw_unavailable"));
+        let unknown = pair_decode(Decoder::Auto, Err("vp9 at 8 bits".into()), &works, &node);
+        assert!(matches!(unknown.0, DecodeMode::Software));
+
+        let forced = pair_decode(Decoder::Vulkan, Ok(format), &[], &node);
+        assert!(is_vulkan(&forced.0) && forced.1.is_none(), "{forced:?}");
+        assert!(matches!(
+            pair_decode(Decoder::Software, Ok(format), &works, &node),
+            (DecodeMode::Software, None)
+        ));
+
+        // One report for the pair: a fallback of lens 1 leads with its
+        // label.
+        let label = lens_label(block_of(&rig_of(cam.path(), d), 1), 1);
+        let mut dec = open_stream(cam.path(), d.tracks[1]);
+        let Ok(SeekOutcome::Frame { frame, .. }) =
+            dec.seek(Time::ZERO, SeekMode::Exact, &StopToken::never())
+        else {
+            panic!("seeking lens 1");
+        };
+        let fell = copy(
+            &frame,
+            frame.time,
+            false,
+            Some(DecodePath::FellBack {
+                from: HwKind::Vulkan,
+                reason: backend::FallbackReason::DeviceUnavailable("no Vulkan Video queue".into()),
+            }),
+        );
+        let leads = |seen: &Seen| {
+            seen.fallback
+                .as_ref()
+                .is_some_and(|f| f.reason.starts_with(&format!("{label}: ")))
+        };
+        let mut seen = Seen::default();
+        seen.saw(&fell, 1, Some(&label));
+        assert!(leads(&seen), "{seen:?}");
+        // Lens 1 never sets the path: lens 0's is the report's.
+        assert_eq!(seen.path, SOFTWARE);
+        let mut today = Seen::default();
+        today.saw(&fell, 1, None);
+        must_fail("today's reason, which names no lens", leads(&today));
     }
 
+    /// A pair the frame lock would refuse is refused by the lock's field,
+    /// with nothing written: a start offset, keyframes that differ, rates
+    /// that differ.
+    ///
+    /// Control: the decode stage, which zips by clip time alone, passes
+    /// the start offset's pair.
     #[test]
-    #[ignore = "M3.11 unit (a)"]
     fn a_pair_whose_timing_the_lock_refuses_is_refused_by_name() {
-        todo!()
+        use spherecut_synth::insv::{InsvFault, InsvSpec};
+        use spherecut_testkit::control::must_fail;
+
+        let dir = TempDir::new("pair-lock");
+        let refused = |e: Option<&ExportError>, field: &str| match e {
+            Some(e @ ExportError::Invalid(message)) => {
+                e.code() == "cannot_export"
+                    && message.contains(&format!("lenses don't lock ({field})"))
+            }
+            _ => false,
+        };
+        for (fault, field) in [
+            (InsvFault::StartPtsDiffer, "start"),
+            (InsvFault::StssDiffer, "stss"),
+            (InsvFault::RateDiffer, "rate"),
+        ] {
+            let cam = fixtures::write(
+                field,
+                &InsvSpec {
+                    fault: Some(fault),
+                    ..InsvSpec::small()
+                },
+            );
+            let job = pair_job(cam.project(), &dir.0, AudioChoice::None);
+            let r = export_through(&job, vec![EncoderKind::Software], None).0;
+            assert!(refused(r.as_ref().err(), field), "{fault:?}: {r:?}");
+            assert!(!job.output.exists());
+            if fault == InsvFault::StartPtsDiffer {
+                eprintln!("{}", r.unwrap_err());
+                let (zipped, sent) = stage(pair_lenses(&cam, None), plan_of(&job.project), None);
+                assert_eq!(
+                    sent.len() as u64,
+                    plan_of(&job.project).count(),
+                    "{zipped:?}"
+                );
+                must_fail(
+                    "the zip by clip time alone",
+                    refused(zipped.as_ref().err(), field),
+                );
+            }
+        }
     }
 
+    /// A camera's pair named in the other order, tracks [1, 0], exports
+    /// its lenses by place: its first frame is the render of stream 1 as
+    /// lens 0 and stream 0 as lens 1 through the source's rig.
+    ///
+    /// Control: the pair taken by stream index, file order, through the
+    /// same rig, misses the floor.
     #[test]
-    #[ignore = "M3.11 unit (a)"]
     fn a_pair_exports_its_lenses_in_the_sources_track_order() {
-        todo!()
+        use spherecut_render::compare::{Plane, psnr_plane};
+        use spherecut_testkit::control::must_fail;
+
+        let cam = fixtures::small();
+        let dir = TempDir::new("pair-order");
+        let mut media = cam.media();
+        let mut d = pair_of(&media).clone();
+        d.tracks = [1, 0];
+        media.video.stream = 1;
+        media.source = Source::DualFisheye(Box::new(d.clone()));
+        let mut p = Project::untitled(media, spherecut_core::project::INITIAL_VIEW).unwrap();
+        let clip = p.the_clip().id;
+        let rate = p.the_sequence().rate;
+        p.apply(&[Edit::SetTrim {
+            clip,
+            start: Some(Time::ZERO),
+            end: Some(frames_of(rate, 3)),
+        }])
+        .unwrap();
+        let job = pair_job(p, &dir.0, AudioChoice::None);
+        let r = export_through(&job, vec![EncoderKind::Software], None)
+            .0
+            .unwrap();
+        assert_eq!(r.frames, 3);
+        let out = open(&job.output);
+        let mut out = out;
+        let Ok(SeekOutcome::Frame { frame: got, .. }) =
+            out.seek(Time::ZERO, SeekMode::Exact, &StopToken::never())
+        else {
+            panic!("the export's first frame");
+        };
+
+        let first = |stream: u32| {
+            let mut dec = open_stream(cam.path(), stream);
+            match dec.seek(Time::ZERO, SeekMode::Exact, &StopToken::never()) {
+                Ok(SeekOutcome::Frame { frame, .. }) => frame,
+                _ => panic!("stream {stream}'s first frame"),
+            }
+        };
+        let (s0, s1) = (first(0), first(1));
+        let rig = rig_of(cam.path(), &d);
+        let project = &job.project;
+        let sequence = project.the_sequence();
+        let views = frame_views_at(
+            &project.the_clip().view,
+            project.targets(),
+            &sequence.output,
+            r.size,
+            0.0,
+            rate.frame_duration().to_secs_f64(),
+            false,
+        );
+        let gpu = gpu();
+        let opts = StillOptions {
+            filter: filter(&gpu),
+            placement: Placement::FULL,
+            ..StillOptions::default()
+        };
+        let mut renderer = StillRenderer::new(&gpu);
+        let mut render = |lenses: [&VideoFrame; 2]| {
+            let image = renderer
+                .render_yuv(
+                    &gpu,
+                    SourceFrames::Pair {
+                        lenses: lenses.map(|f| LensFrame {
+                            frame: f,
+                            from: PlaneSource::Bytes,
+                        }),
+                        rig: &rig,
+                        gains: d.gains.at(Time::ZERO),
+                    },
+                    &views.views,
+                    views.size,
+                    &opts,
+                    YuvLayout::I420,
+                )
+                .unwrap();
+            let (w, h) = image.shape.size;
+            (0..h)
+                .flat_map(|y| (0..w).map(move |x| (x, y)))
+                .map(|(x, y)| f64::from(image.sample(0, x, y)) / 255.0)
+                .collect::<Vec<f64>>()
+        };
+        let luma = |f: &VideoFrame| {
+            use spherecut_core::video::VideoPlanes;
+            let p = f.plane(0).unwrap();
+            let (w, h) = (p.width as usize, p.height as usize);
+            let l: Vec<f64> = (0..h)
+                .flat_map(|y| (0..w).map(move |x| (x, y)))
+                .map(|(x, y)| f64::from(p.bytes[y * p.stride + x]) / 255.0)
+                .collect();
+            (w, h, l)
+        };
+        let (w, h, l) = luma(&got);
+        let psnr = |want: &[f64]| {
+            psnr_plane(
+                Plane {
+                    width: w,
+                    height: h,
+                    data: &l,
+                },
+                Plane {
+                    width: w,
+                    height: h,
+                    data: want,
+                },
+            )
+            .unwrap()
+        };
+        let by_place = psnr(&render([&s1, &s0]));
+        let by_index = psnr(&render([&s0, &s1]));
+        eprintln!("by place {by_place:.2} dB, by stream index {by_index:.2} dB");
+        let floor = ORDER_FLOOR_DB;
+        assert!(by_place >= floor, "{by_place:.2} dB");
+        must_fail("the pair by stream index", by_index >= floor);
     }
 
+    /// `a_pair_exports_its_lenses_in_the_sources_track_order`'s floor on
+    /// the luma's PSNR: libx264 at Small and the draft's size measured
+    /// 50.13 dB against the pair by place, and the pair by stream index
+    /// 13.39 dB, on lavapipe and FFmpeg 6.1.1.
+    const ORDER_FLOOR_DB: f64 = 40.0;
+
+    /// A single stream's `Auto` stays on VA-API (D39) while
+    /// `SINGLE_STREAM_FOLLOWS_K1` is off, even where doctor says Vulkan
+    /// Video decodes it; on, it takes the pair's chooser and Vulkan Video
+    /// download.
+    ///
+    /// Control: a chooser that ignores the switch.
     #[test]
-    #[ignore = "M3.11 unit (a)"]
     fn auto_for_one_stream_keeps_d39_until_k1s_rule_is_switched_on() {
-        todo!()
+        use spherecut_testkit::control::must_fail;
+
+        let dir = TempDir::new("one-stream-k1");
+        let node = node_in(&dir.0);
+        let format = "HEVC Main";
+        let works = [
+            built(format, "vulkan", CheckResult::Works),
+            built(format, "vaapi", CheckResult::Works),
+        ];
+        let off = |chooser: &dyn Fn(bool) -> (DecodeMode, Option<Fallback>)| {
+            let (mode, skipped) = chooser(false);
+            is_vaapi(&mode) && skipped.is_none()
+        };
+        let chooser =
+            |follows: bool| stream_decode(Decoder::Auto, follows, Ok(format), &works, &node);
+        assert!(off(&chooser));
+        let on = chooser(true);
+        assert!(is_vulkan(&on.0) && on.1.is_none(), "{on:?}");
+        // The switch as it stands: off until F095's row says Vulkan Video
+        // wins (H3), when the const alone flips.
+        let now = chooser(SINGLE_STREAM_FOLLOWS_K1);
+        assert_eq!(is_vulkan(&now.0), SINGLE_STREAM_FOLLOWS_K1, "{now:?}");
+        must_fail(
+            "a chooser that ignores the switch",
+            off(&|_| pair_decode(Decoder::Auto, Ok(format), &works, &node)),
+        );
     }
 }
