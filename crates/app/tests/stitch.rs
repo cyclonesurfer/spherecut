@@ -2755,18 +2755,66 @@ fn says_slots(s: &AppState) -> Result<(), String> {
     }
 }
 
+/// One pass given the pair on screen with lens 1's frame a frame later
+/// than lens 0's, under the snapshot as the last tick left it, locked:
+/// what a pass finds when the lock drops between the tick's snapshot and
+/// `logic`'s present (the snapshot keeps the old lock while the status
+/// is busy, where the present can already read it refused). `logic` is
+/// skipped (`AppState::logic_ran`), so the pass draws the frames handed
+/// to it. `control` sets `Controls::pair_of_two_times`, which takes
+/// `pass_picture`'s guard out. Whether the key the pass gave the viewer
+/// (`AppState::shown`) is no pair of two clip times: none, or a pair's of
+/// one time.
+fn a_pass_of_two_times(h: &mut H, control: bool) -> Result<(), String> {
+    let s = &mut h.state_mut().state;
+    s.controls.pair_of_two_times = control;
+    let mut p = s
+        .player
+        .as_ref()
+        .unwrap()
+        .present(Instant::now())
+        .expect("the pair on screen");
+    let lens = p
+        .frames
+        .iter_mut()
+        .find(|f| f.stream == 1)
+        .expect("lens 1's frame");
+    lens.frame.time = Time(
+        lens.frame
+            .time
+            .0
+            .checked_add(Rational::new(1, 30).unwrap())
+            .unwrap(),
+    );
+    s.presented = Some(p);
+    s.logic_ran = true;
+    h.step();
+    let s = &mut h.state_mut().state;
+    s.controls.pair_of_two_times = false;
+    assert!(s.stitched(), "the pass of two times isn't stitched");
+    s.shown
+        .as_ref()
+        .filter(|k| a_pairs(k))
+        .map_or(Ok(()), one_clip_time)
+}
+
 /// A locked pair whose slots fall below the floor says so and never
 /// draws a pair apart (M3 plan section 9; amendment 6's "slots"):
-/// `insv_small()` stitched and playing, looping in to out, slot
+/// `insv_small()` stitched and paused, one pass handed the pair on
+/// screen with its lenses a frame apart under the snapshot still locked
+/// (`a_pass_of_two_times`) gives the viewer no pair of two clip times
+/// (D67's guard in `pass_picture`); then playing, looping in to out, slot
 /// allocations failed through `Player::fail_slot_allocations` until the
-/// pair unlocks. At every step
-/// a painted key that is a pair's has two frames of one clip time; on
-/// the pass the refusal arrives and after it the lenses show; the
-/// notice names the GPU's memory and the session; SlotDropped's (or, with
-/// none spare, GpuFailed's) notice is up beside it; and the file opened
-/// again shows its lenses with the notice again at once. Controls: the
-/// run with no failure planted given to the notice's check; a key of two
-/// clip times, built by the test, given to the pair's check.
+/// pair unlocks. At every step a painted key that is a pair's has two
+/// frames of one clip time; the pass the refusal arrives in paints no
+/// new pair, and after it the lenses show; the notice names the GPU's
+/// memory and the session; SlotDropped's (or, with none spare,
+/// GpuFailed's) notice is up beside it; and the file opened again shows
+/// its lenses with the notice again at once. Controls: the pass of two
+/// times with the guard taken out (`Controls::pair_of_two_times`), which
+/// must give the viewer the pair apart; the run with no failure planted
+/// given to the notice's check; a key of two clip times, built by the
+/// test, given to the pair's check.
 #[test]
 fn a_slots_refusal_says_so_and_never_draws_a_pair_apart() {
     let _t = timed("a_slots_refusal_says_so_and_never_draws_a_pair_apart");
@@ -2777,6 +2825,14 @@ fn a_slots_refusal_says_so_and_never_draws_a_pair_apart() {
     common::until_shown(&mut h, &rs);
     let pair = common::last_drawn(&rs).unwrap();
     assert!(a_pairs(&pair));
+    // Paused: a pass given the pair a frame apart, the snapshot locked.
+    a_pass_of_two_times(&mut h, false).unwrap();
+    let why = must_fail(
+        "the pass of two times with the guard taken out",
+        a_pass_of_two_times(&mut h, true),
+    );
+    assert!(why.starts_with("two clip times"), "{why}");
+    common::until_shown(&mut h, &rs);
     // Looping in to out, so that frames go on landing in slots however
     // long the run takes: the clip is a second long.
     h.state_mut().state.reframe.looping = true;
@@ -2804,14 +2860,19 @@ fn a_slots_refusal_says_so_and_never_draws_a_pair_apart() {
         .fail_slot_allocations(3);
     let start = Instant::now();
     loop {
+        let before = common::last_drawn(&rs).filter(a_pairs);
         h.step();
-        if let Some(key) = common::last_drawn(&rs).filter(a_pairs) {
-            one_clip_time(&key).unwrap();
+        let painted = common::last_drawn(&rs).filter(a_pairs);
+        if let Some(key) = &painted {
+            one_clip_time(key).unwrap();
             pairs += 1;
         }
         let s = &h.state().state;
         if s.notices.get(&NoticeKind::LockRefused).is_some() {
-            assert!(s.raw_view(), "the refusal's pass shows no lenses");
+            assert!(
+                painted.is_none() || painted == before,
+                "the refusal's pass painted a new pair: {painted:?} after {before:?}"
+            );
             break;
         }
         assert!(start.elapsed() < WAIT, "no refusal within {WAIT:?}");

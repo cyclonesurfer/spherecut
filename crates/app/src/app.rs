@@ -295,6 +295,11 @@ pub struct Controls {
     /// holds the viewer to the still renderer on 11.5's fixture with the
     /// tune dropped and must fail (M3 plan 22.1's M3.10 row).
     pub default_tune: bool,
+    /// A stitched pass packs a pair whose lenses' frames are of two clip
+    /// times, as though `AppState::pass_picture` had no guard against
+    /// them (D67): the control of the test that holds the guard, which
+    /// hands the pass such a pair under a snapshot still locked.
+    pub pair_of_two_times: bool,
 }
 
 /// The app.
@@ -883,7 +888,7 @@ impl AppState {
         }
         let lens = |k: usize| frames.iter().find(|f| f.stream == k);
         let (a, b) = (lens(0)?, lens(1)?);
-        if a.frame.time != b.frame.time {
+        if a.frame.time != b.frame.time && !self.controls.pair_of_two_times {
             return None;
         }
         let doc = self.reframe.doc.as_mut()?;
