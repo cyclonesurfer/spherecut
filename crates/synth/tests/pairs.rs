@@ -17,15 +17,20 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
-use std::time::Instant;
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::time::{Duration, Instant};
 
-use spherecut_core::{FrameRate, StopToken};
-use spherecut_media::backend::{FfmpegBackend, MediaBackend, NextFrame, VideoRequest};
+use spherecut_core::blocking::{OnBlock, mark_ui_thread_with, unmark_ui_thread};
+use spherecut_core::{FrameRate, StopSource, StopToken};
+use spherecut_media::backend::{
+    FfmpegBackend, MediaBackend, NextFrame, VideoDecode, VideoFrame, VideoRequest,
+};
 use spherecut_media::encode::{Mp4Writer, PixelLayout, VideoSettings, YuvPlanes};
 use spherecut_media::mp4::{self, TrackTiming};
 use spherecut_synth::code::{CornerCode, Luma, read_corner_code};
+use spherecut_synth::fake::{Hold, StreamHold};
 use spherecut_synth::media::{
     self, Audio, Codec, LENS_COLOR, LensTrack, PairSpec, Spec, SynthError, X265Version,
     hevc_picture_types, hevc_user_data, track_bytes,
@@ -704,9 +709,255 @@ fn a_pair_that_cant_be_written_says_why() {
     assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0);
 }
 
+/// The frames a held stream hands out (M3 plan amendment 6: the lens the
+/// app's lag test holds back), on [`media::PAIR_64_MATCHED`] through a
+/// [`StreamHold`] over FFmpeg's backend holding stream 1 after 5 frames:
+/// stream 0 runs to its end, every frame's corner code in order; stream
+/// 1 gives 5, and its next `next_frame`, on a thread of the test's,
+/// hasn't returned 100 ms later, then returns `Stopped` on its stop
+/// token. On a fresh hold of 5, two decoders of stream 1 count together,
+/// 2 frames from one and 3 from the other, then both wait; `release` on a
+/// clone of the hold, while the first waits, lets both go on to their
+/// end, their codes in order. Probing and the timing tables pass through
+/// as FFmpeg's backend gives them, and a held `next_frame` on a thread
+/// marked as the UI thread panics through `may_block` rather than wait.
+/// Controls: a hold on stream 0, given to the check that stream 0 runs
+/// to its end; and the second decoder given a hold of its own, given to
+/// the check that the two count together.
 #[test]
-#[ignore = "M3.11 unit (c)"]
 fn a_held_stream_hands_out_no_frame_past_its_hold() {
     let _time = timed("a_held_stream_hands_out_no_frame_past_its_hold");
-    todo!()
+    let dir = temp_dir("held-stream");
+    let spec = &media::pairs_64()[0];
+    assert_eq!(spec.name, media::PAIR_64_MATCHED);
+    let path = media::write_pair(spec, &dir.0).unwrap();
+    let held = |stream, hold: &Hold| StreamHold {
+        inner: FfmpegBackend::default(),
+        stream,
+        hold: hold.clone(),
+    };
+    let codes = |k: usize, from: u32, to: u32| -> Vec<CornerCode> {
+        (from..to).map(|i| CornerCode::of(k, i)).collect()
+    };
+    let long = Duration::from_secs(5);
+
+    // Stream 0 runs to its end; stream 1 stops at the hold.
+    let backend = held(1, &Hold::after(HOLD));
+    runs_to_its_end(&backend, &path).unwrap();
+    let lens1 = Reader::open(&backend, &path, 1);
+    assert_eq!(
+        lens1.drain(WAIT),
+        (codes(1, 0, 5), Ended::HeldThenStopped),
+        "stream 1 at its hold"
+    );
+    must_fail(
+        "stream 0 held after 5 runs to its end",
+        runs_to_its_end(&held(0, &Hold::after(HOLD)), &path),
+    );
+
+    // Two decoders of stream 1 count together, until the hold's release,
+    // which a waiting decoder sees.
+    let hold = Hold::after(HOLD);
+    let backend = held(1, &hold);
+    let (first, second) = (
+        Reader::open(&backend, &path, 1),
+        Reader::open(&backend, &path, 1),
+    );
+    count_together(&first, &second).unwrap();
+    let releaser = {
+        let hold = hold.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(WAIT);
+            hold.release();
+        })
+    };
+    assert_eq!(
+        first.drain(long),
+        (codes(1, 2, 30), Ended::End),
+        "the first"
+    );
+    releaser.join().unwrap();
+    assert_eq!(
+        second.drain(long),
+        (codes(1, 3, 30), Ended::End),
+        "the second"
+    );
+    let own = |_| Reader::open(&held(1, &Hold::after(HOLD)), &path, 1);
+    must_fail(
+        "two decoders of stream 1 with a hold each count together",
+        count_together(&own(0), &own(1)),
+    );
+
+    // Probing and the timing tables pass through.
+    let ffmpeg = FfmpegBackend::default();
+    assert_eq!(
+        format!("{:?}", backend.probe(&path).unwrap()),
+        format!("{:?}", ffmpeg.probe(&path).unwrap())
+    );
+    for stream in 0..2 {
+        assert_eq!(
+            backend.track_timing(&path, stream).unwrap(),
+            ffmpeg.track_timing(&path, stream).unwrap(),
+            "stream {stream}'s tables"
+        );
+    }
+
+    // A held next_frame on the UI thread panics rather than wait.
+    let lens1 = Reader::open(&held(1, &Hold::after(0)), &path, 1);
+    let panicked = std::thread::spawn(move || {
+        mark_ui_thread_with(OnBlock::Panic);
+        let never = StopToken::never();
+        let mut dec = lens1.0.lock().unwrap();
+        let out = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            dec.next_frame(&never).map(|n| format!("{n:?}"))
+        }));
+        unmark_ui_thread();
+        out.map_err(|p| panic_words(&*p))
+    })
+    .join()
+    .unwrap();
+    match panicked {
+        Err(words) => assert!(words.contains("would block the UI thread"), "{words}"),
+        Ok(returned) => panic!("a held next_frame on the UI thread returned {returned:?}"),
+    }
+}
+
+/// The frames a held stream lets through in
+/// [`a_held_stream_hands_out_no_frame_past_its_hold`].
+const HOLD: u64 = 5;
+
+/// How long a decoder of the test's file may take to give its next
+/// frame before it is taken as held: a frame of 64² decodes in a few ms.
+const WAIT: Duration = Duration::from_millis(100);
+
+/// How [`Reader::drain`] ended.
+#[derive(Debug, PartialEq, Eq)]
+enum Ended {
+    /// At the stream's end.
+    End,
+    /// No frame came within the wait, and the decoder then gave
+    /// `Stopped` on its stop token.
+    HeldThenStopped,
+}
+
+/// A decoder of the test's, read here or on a thread of its own.
+struct Reader(Arc<Mutex<Box<dyn VideoDecode>>>);
+
+impl Reader {
+    /// Stream `stream` of `path`, opened through `backend`.
+    fn open(backend: &StreamHold<FfmpegBackend>, path: &Path, stream: usize) -> Reader {
+        let req = VideoRequest {
+            stream: Some(stream),
+            ..VideoRequest::default()
+        };
+        Reader(Arc::new(Mutex::new(
+            backend.open_video(path, &req).unwrap(),
+        )))
+    }
+
+    /// The next `n` frames' corner codes, each of which must come.
+    fn take(&self, n: usize) -> Vec<CornerCode> {
+        let never = StopToken::never();
+        let mut dec = self.0.lock().unwrap();
+        (0..n)
+            .map(|_| match dec.next_frame(&never).unwrap() {
+                NextFrame::Frame(f) => code_of(&f),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    }
+
+    /// Every frame the decoder gives, its corner codes in order, read on
+    /// a thread of the test's with a stop token of its own: until the
+    /// stream's end, or until no frame comes within `wait`, when the
+    /// token is stopped and the decoder must give `Stopped`.
+    fn drain(&self, wait: Duration) -> (Vec<CornerCode>, Ended) {
+        let source = StopSource::new();
+        let token = source.current();
+        let (tx, rx) = mpsc::channel();
+        let dec = self.0.clone();
+        let reader = std::thread::spawn(move || {
+            let mut dec = dec.lock().unwrap();
+            loop {
+                let next = dec.next_frame(&token).unwrap();
+                let last = !matches!(next, NextFrame::Frame(_));
+                tx.send(next).unwrap();
+                if last {
+                    return;
+                }
+            }
+        });
+        let mut codes = Vec::new();
+        let ended = loop {
+            match rx.recv_timeout(wait) {
+                Ok(NextFrame::Frame(f)) => codes.push(code_of(&f)),
+                Ok(NextFrame::End) => break Ended::End,
+                Ok(NextFrame::Stopped) => panic!("stopped before the test stopped it"),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    source.next();
+                    match rx.recv().unwrap() {
+                        NextFrame::Stopped => break Ended::HeldThenStopped,
+                        other => panic!("a held decoder gave {other:?} once stopped"),
+                    }
+                }
+                Err(e) => panic!("{e}"),
+            }
+        };
+        reader.join().unwrap();
+        (codes, ended)
+    }
+}
+
+/// A frame's corner code.
+fn code_of(f: &VideoFrame) -> CornerCode {
+    read_corner_code(&Luma::of_picture(f).unwrap()).unwrap()
+}
+
+/// Whether stream 0 of `path` through `backend` gives every one of its
+/// 30 frames, their codes in order, and then its end, each within
+/// [`WAIT`] of the one before.
+fn runs_to_its_end(backend: &StreamHold<FfmpegBackend>, path: &Path) -> Result<(), String> {
+    let (got, end) = Reader::open(backend, path, 0).drain(WAIT);
+    let want: Vec<CornerCode> = (0..30).map(|i| CornerCode::of(0, i)).collect();
+    if (&got, &end) == (&want, &Ended::End) {
+        Ok(())
+    } else {
+        Err(format!("{} frames, then {end:?}", got.len()))
+    }
+}
+
+/// Whether `first` and `second`, two decoders of the held stream 1
+/// behind holds of [`HOLD`], count together: 2 frames from the first,
+/// then 3 from the second, then neither gives one within [`WAIT`], the
+/// two waited on at once.
+fn count_together(first: &Reader, second: &Reader) -> Result<(), String> {
+    let lens1 = |n| -> Vec<CornerCode> { (0..n).map(|i| CornerCode::of(1, i)).collect() };
+    if first.take(2) != lens1(2) || second.take(3) != lens1(3) {
+        return Err("the first frames differ".into());
+    }
+    let drained = std::thread::scope(|s| {
+        let first = s.spawn(|| first.drain(WAIT));
+        let second = s.spawn(|| second.drain(WAIT));
+        [
+            ("first", first.join().unwrap()),
+            ("second", second.join().unwrap()),
+        ]
+    });
+    for (name, (more, end)) in drained {
+        if !more.is_empty() || end != Ended::HeldThenStopped {
+            return Err(format!(
+                "the {name} gave {} frames past the hold, then {end:?}",
+                more.len()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A panic's words.
+fn panic_words(p: &(dyn std::any::Any + Send)) -> String {
+    p.downcast_ref::<&str>()
+        .map(|s| (*s).to_owned())
+        .or_else(|| p.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a panic".into())
 }
