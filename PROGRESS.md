@@ -5225,7 +5225,12 @@ first, and each code fix shown failing first where it could be):
   (`the_smoke_run_plays_a_camera_file_stitched_and_as_raw_lenses`)
   failed 3 of 8 whole-binary runs at a695b04, with "the run's seconds
   were up before the stitch came back" (tests/smoke.rs:895), and passed
-  6 of 6 alone (Known issues).
+  6 of 6 alone. Settled at f3fde93: the four window passes from the
+  play's start to the stitch's return took about 0.4 s of the run's
+  0.6 s, past it with the binary's other tests beside it, so that run
+  now plays the small file's 3 s twin (`common::insv_long`) for 2.5 s;
+  5 of 5 whole-binary runs passed, and 3 of 3 with three cores kept
+  busy. No check changed.
 - `ViewerResources::new` builds the six rig pipelines once, in
   `run::install` before the first frame, about 205 ms on lavapipe where
   it took about 24 ms: never on a pass, but at every window's start, the
@@ -7877,14 +7882,6 @@ each slice's merge sweeps the list.
   it took about 24 ms. It is never on a pass, but it is at every
   window's start, the kittests' included; building them lazily, or at a
   pair's first lock, is open. (as of 2026-11-30)
-- The app's `tests/smoke.rs`
-  `the_smoke_run_plays_a_camera_file_stitched_and_as_raw_lenses`
-  (M3.10's fix round, R20) failed 3 of 8 runs of the whole binary at
-  a695b04 on the 4-core cloud box (each run 42.5 to 47.5 s, its 9 tests
-  side by side), with "the run's seconds were up before the stitch came
-  back" (smoke.rs:895): the run ended before the pair was stitched again
-  after Raw lenses went off. Alone it passed 6 of 6 (4.06 to 4.30 s). No
-  wait was widened. (as of 2026-11-30)
 - Edit ▸ Treat as equirect (M3.10) makes a camera's pair one picture and
   no more: it is enabled only for a media whose source isn't already
   equirect. Take a file of one video stream whose metadata names another
