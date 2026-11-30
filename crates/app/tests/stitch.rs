@@ -37,12 +37,13 @@ use spherecut_core::project::{
 use spherecut_core::video::VideoPlanes;
 use spherecut_core::{Rational, StopToken, Time};
 use spherecut_export::ExportError;
+use spherecut_export::source::{Refusal, refusal};
 use spherecut_media::MediaError;
 use spherecut_media::backend::{
     AudioDecode, AudioRequest, FfmpegBackend, MediaBackend, NextFrame, SeekMode, VideoDecode,
     VideoFrame, VideoRequest, VideoStreamInfo,
 };
-use spherecut_media::doctor::Severity;
+use spherecut_media::doctor::{self, Severity};
 use spherecut_media::probe::{ProbeError, ProbeReport, probe};
 use spherecut_media::project::{
     Superseded, camera_source, project_media, superseded_by_table, table_geometry,
@@ -760,16 +761,23 @@ fn start_export(h: &mut H, out: &Path) {
     until(h, "the export's start", |s| s.export.device_used.is_some());
 }
 
-/// Whether the export to `out` was refused, naming the file's lenses,
-/// with nothing written.
-fn refused(s: &AppState, out: &Path) -> Result<(), String> {
+/// The export's refusal of `media` (`spherecut_export::source`), in its
+/// words of the media's path, on the test's own probe of its file, read
+/// off the window's thread.
+fn refusal_of(media: &Media) -> Option<String> {
+    let report = elsewhere(|| probe(&media.path).unwrap());
+    refusal(media, &report).map(|r| r.message(&media.path))
+}
+
+/// Whether the export to `out` was refused in exactly `words`, with
+/// nothing written.
+fn refused(s: &AppState, out: &Path, words: &str) -> Result<(), String> {
     if s.export.running() {
         return Err("the export runs".into());
     }
     match &s.export.last {
-        Some(Err(ExportError::Invalid(why)))
-            if why.contains("is a camera's raw file, its 2 lenses side by side") => {}
-        other => return Err(format!("not refused naming the lenses: {other:?}")),
+        Some(Err(ExportError::Invalid(why))) if why == words => {}
+        other => return Err(format!("not refused in the words given: {other:?}")),
     }
     if out.exists() {
         return Err(format!("{} was written", out.display()));
@@ -777,18 +785,78 @@ fn refused(s: &AppState, out: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether the export window says the stitched export waits, and its
-/// Start starts none.
-fn start_waits(h: &mut H) {
+/// What the export window shows of the open project, opened and closed
+/// again: whether its Start is on, and the refusal's words it shows (each
+/// refusal names the media's file first, "{path} is ...").
+fn export_window(h: &mut H) -> (bool, Vec<String>) {
     h.key_press_modifiers(Modifiers::COMMAND, Key::E);
     h.step();
     assert!(h.state().state.export.open);
-    h.get_by_label("Stitched export arrives with M3.11");
-    h.get_by_label("Start").click();
+    let named = format!("{} is ", media(&h.state().state).path.display());
+    let on = !h.get_by_label("Start").accesskit_node().is_disabled();
+    let words = h
+        .query_all_by_label_contains(&named)
+        // A label's words are its node's value (AccessKit's
+        // `Role::Label`), as kittest reads them.
+        .filter_map(|n| n.accesskit_node().value())
+        .collect();
+    h.get_by_label("Close").click();
+    h.step();
+    (on, words)
+}
+
+/// Whether the export window, opened and closed again, has its Start on
+/// and shows no refusal's words.
+fn startable(h: &mut H) -> Result<(), String> {
+    match export_window(h) {
+        (true, said) if said.is_empty() => Ok(()),
+        (on, said) => Err(format!("Start on {on}, the words {said:?}")),
+    }
+}
+
+/// Whether the export window shows `words`, the refusal's, with Start
+/// off, and its Start starts none.
+fn start_waits(h: &mut H, words: &str) {
+    h.key_press_modifiers(Modifiers::COMMAND, Key::E);
+    h.step();
+    assert!(h.state().state.export.open);
+    h.get_by_label(words);
+    let start = h.get_by_label("Start");
+    assert!(start.accesskit_node().is_disabled(), "Start is on");
+    start.click();
     h.step();
     assert!(!h.state().state.export.running(), "a lens exported as 360");
     h.get_by_label("Close").click();
     h.step();
+}
+
+/// Whether the export to `out` finished and was checked: its report's
+/// checks passed, unit (a)'s colour check among them, its file there, and
+/// the done notice lists its checks and its warnings.
+fn exported(s: &AppState, out: &Path) -> Result<(), String> {
+    if s.export.running() {
+        return Err("the export runs".into());
+    }
+    let r = match &s.export.last {
+        Some(Ok(r)) => r,
+        other => return Err(format!("not finished: {other:?}")),
+    };
+    let names: Vec<&str> = r.checks.iter().map(|c| c.name).collect();
+    if !["probe", "frames", "color"]
+        .iter()
+        .all(|n| names.contains(n))
+    {
+        return Err(format!("checked {names:?}"));
+    }
+    if r.output != out || !out.exists() {
+        return Err(format!("{} isn't there", out.display()));
+    }
+    let said = notice(s, &NoticeKind::Export).ok_or("no export notice")?;
+    let checked = format!("Checked: {}", names.join(", "));
+    if !said.contains(&checked) || !r.warnings.iter().all(|w| said.contains(&w.message)) {
+        return Err(format!("the done notice is {said:?}"));
+    }
+    Ok(())
 }
 
 /// Whether the project's media is `want`'s source again, stitched, with
@@ -826,20 +894,25 @@ fn let_go(s: &AppState) -> Result<(), String> {
 /// opened alone and stitched, its stored geometry the row's provisional
 /// one, so one GeometryProvisional notice of Severity Info with the
 /// stored evidence, which an edit doesn't raise again once dismissed;
-/// the export window's Start starts none and an export started as the
-/// smoke run starts its own is refused, naming the lenses, with nothing
-/// written. Then Edit ▸ Treat as equirect, through the menu: the source
-/// is equirect, the pair isn't stitched, "Stitch it" is on offer, the
-/// history has one step more under its label, and the export is refused
-/// as before; one undo gives the very source back, stitched, with no
-/// offer, and the dismissed notice stays dismissed. A change of the
-/// Stitch pane under way is let go by `end_look`. Then a project of that
-/// source under `Status::User`, and the grid clip. Controls: the let-go
-/// check on the fields as planted; the provisional check on the user's
-/// project; the item's "enabled" check and the export's refusal check on
-/// the grid, whose export runs until it is cancelled; the undo's check
-/// before the undo; the not-shown check on a "Treat as equirect" and its
-/// undo made before the notice was dismissed.
+/// the export window's Start is on, with no refusal's words (the
+/// stitched pair's export is
+/// `a_stitched_pairs_export_starts_and_is_checked`'s). Then Edit ▸ Treat
+/// as equirect, through the menu: the source is equirect, the pair isn't
+/// stitched, "Stitch it" is on offer, the history has one step more
+/// under its label, and the export stays refused: the export window
+/// shows `Refusal::EquirectOfPair`'s words of the file, through
+/// `spherecut_export::source` on the test's own probe, with Start off,
+/// and an export started as the smoke run starts its own is refused in
+/// those words with nothing written; one undo gives the very source
+/// back, stitched, with no offer, and the dismissed notice stays
+/// dismissed. A change of the Stitch pane under way is let go by
+/// `end_look`. Then a project of that source under `Status::User`, and
+/// the grid clip. Controls: the let-go check on the fields as planted;
+/// the provisional check on the user's project; the item's "enabled"
+/// check and the export's refusal check on the grid, whose export runs
+/// until it is cancelled; the undo's check before the undo; the
+/// not-shown check on a "Treat as equirect" and its undo made before the
+/// notice was dismissed.
 #[test]
 fn treat_as_equirect_is_one_undo_step_and_the_export_stays_refused() {
     let _t = timed("treat_as_equirect_is_one_undo_step_and_the_export_stays_refused");
@@ -902,11 +975,8 @@ fn treat_as_equirect_is_one_undo_step_and_the_export_stays_refused() {
     );
     not_shown(&h.state().state, &NoticeKind::GeometryProvisional).unwrap();
 
-    // The export of the stitched pair waits for M3.11.
-    start_waits(&mut h);
-    let lens = out.join("stitched.mp4");
-    start_export(&mut h, &lens);
-    refused(&h.state().state, &lens).unwrap();
+    // The stitched pair's export window: Start is on, with no refusal.
+    startable(&mut h).unwrap();
 
     // Edit ▸ Treat as equirect.
     let before = done(&h.state().state);
@@ -921,10 +991,12 @@ fn treat_as_equirect_is_one_undo_step_and_the_export_stays_refused() {
     assert!(!s.stitched());
     shown(s, &NoticeKind::StitchIt).unwrap();
     one_step(s, before, TREAT_AS_EQUIRECT).unwrap();
-    start_waits(&mut h);
+    let words = refusal_of(media(s)).expect("the treated pair's refusal");
+    assert_eq!(words, Refusal::EquirectOfPair { lenses: 2 }.message(small));
+    start_waits(&mut h, &words);
     let flat = out.join("treated.mp4");
     start_export(&mut h, &flat);
-    refused(&h.state().state, &flat).unwrap();
+    refused(&h.state().state, &flat, &words).unwrap();
 
     // One undo.
     must_fail(
@@ -978,7 +1050,7 @@ fn treat_as_equirect_is_one_undo_step_and_the_export_stays_refused() {
     start_export(&mut h, &view);
     must_fail(
         "an equirect project's export is refused",
-        refused(&h.state().state, &view),
+        refused(&h.state().state, &view, &words),
     );
     h.state_mut().state.export.cancel();
     until(&mut h, "the export to end", |s| !s.export.running());
@@ -4066,18 +4138,143 @@ fn rung5_on_the_hardware_adapter() {
     finish(h);
 }
 
+// The window's export of a camera's pair (M3 plan 12, 13.2, 14).
+
+/// A stitched pair's export: `insv_small()` opened alone and stitched,
+/// the export window's Start is on with no refusal's words, and still on
+/// with View ▸ Raw lenses on, since the export follows the project's
+/// source, never the view (a label's words read as kittest reads them,
+/// its node's value). An export of the clip's trim (the file's 30
+/// frames), started under Raw lenses as the smoke run starts its own,
+/// finishes: its report's checks passed, unit (a)'s colour check among
+/// them, its file is there, and the done notice lists its checks and its
+/// warnings. The
+/// doctor never answers in a test (`DoctorRun::Never`), so the export
+/// runs doctor's decode checks itself; their time on this box is
+/// printed. Control, in the same window: Edit ▸ Treat as equirect, whose
+/// export is refused in `Refusal::EquirectOfPair`'s words (through
+/// `spherecut_export::source`, on the test's own probe) with nothing
+/// written, and Start off with those words, given the "finishes and is
+/// checked" check and the "Start on with no refusal" check.
 #[test]
-#[ignore = "M3.11 unit (b)"]
 fn a_stitched_pairs_export_starts_and_is_checked() {
     let _t = timed("a_stitched_pairs_export_starts_and_is_checked");
-    todo!()
+    let small = common::insv_small();
+    let out = common::tmp().join("stitched-export");
+    elsewhere(|| std::fs::create_dir_all(&out).unwrap());
+    let gpu = common::gpu();
+    let (_rs, mut h) = window(&gpu, small);
+    common::until_stitched(&mut h);
+    startable(&mut h).unwrap();
+
+    // View ▸ Raw lenses: the export follows the source.
+    click_raw_lenses(&mut h);
+    until(&mut h, "the raw view", AppState::raw_view);
+    startable(&mut h).unwrap();
+    let stitched = out.join("stitched.mp4");
+    let began = Instant::now();
+    start_export(&mut h, &stitched);
+    until(&mut h, "the export to end", |s| !s.export.running());
+    let took = began.elapsed().as_secs_f64();
+    exported(&h.state().state, &stitched).unwrap();
+    let (frames, decode) = match &h.state().state.export.last {
+        Some(Ok(r)) => (r.frames, r.decode.clone()),
+        other => panic!("not finished: {other:?}"),
+    };
+    // The export's own run of doctor's decode checks, while the doctor is
+    // pending, timed here as the export runs it.
+    let checks = elsewhere(|| {
+        let since = Instant::now();
+        doctor::decode_checks(Path::new(spherecut_media::hw::DEFAULT_RENDER_NODE));
+        since.elapsed().as_secs_f64()
+    });
+    eprintln!(
+        "the stitched pair's export of {frames} frames: {took:.3} s from Start to its end, decoded \
+         {decode:?}; doctor's decode checks, which it ran itself, take {checks:.3} s here"
+    );
+
+    // Control: Treat as equirect.
+    h.state_mut().state.treat_as_equirect();
+    until(&mut h, "the offer", |s| {
+        s.notices.get(&NoticeKind::StitchIt).is_some()
+    });
+    let words = refusal_of(media(&h.state().state)).expect("the treated pair's refusal");
+    assert_eq!(words, Refusal::EquirectOfPair { lenses: 2 }.message(small));
+    let why = must_fail(
+        "the treated pair's export window has Start on with no refusal",
+        startable(&mut h),
+    );
+    eprintln!("the treated pair's export window: {why}");
+    start_waits(&mut h, &words);
+    let treated = out.join("treated.mp4");
+    start_export(&mut h, &treated);
+    refused(&h.state().state, &treated, &words).unwrap();
+    must_fail(
+        "the treated pair's export finishes and is checked",
+        exported(&h.state().state, &treated),
+    );
+    finish(h);
 }
 
+/// A camera the table refuses (Q2): an agent's project of
+/// `insv_unstitchable()`, whose media is `camera_source`'s dual fisheye
+/// as `project create` makes it, opened and shown as its lenses with the
+/// Unstitchable notice. The export window shows the refusal's words with
+/// Start off, and an export started as the smoke run starts its own is
+/// refused in them, with nothing written: the words are
+/// `spherecut_export::source::refusal`'s `Refusal::message` of the
+/// media's path on the test's own probe of the file, and hold the words
+/// the report holds (`camera_file.table_refusal`), read, never typed.
+/// Control: an agent's project of `insv_small()` opened next in the same
+/// window, whose export starts (and is cancelled), given the refusal's
+/// check.
 #[test]
-#[ignore = "M3.11 unit (b)"]
 fn a_refused_cameras_projects_export_is_refused_in_the_tables_words() {
     let _t = timed("a_refused_cameras_projects_export_is_refused_in_the_tables_words");
-    todo!()
+    let unstitchable = common::insv_unstitchable();
+    let small = common::insv_small();
+    let theirs = read(&unstitchable);
+    let why = theirs
+        .report
+        .camera_file
+        .table_refusal
+        .clone()
+        .expect("the table refuses it");
+    let source = theirs.source.unwrap().expect("camera_source's source");
+    let ours = read(small).source.unwrap().expect("camera_source's source");
+    let m = camera_media(&unstitchable, &source);
+    let words = refusal(&m, &theirs.report)
+        .expect("a refusal")
+        .message(&m.path);
+    assert!(words.contains(&why), "{words}");
+    let (agents, _) = saved("export-unstitchable-agents", m);
+    let (small_agents, _) = saved("export-unstitchable-small", camera_media(small, &ours));
+    let out = common::tmp().join("export-unstitchable");
+    elsewhere(|| std::fs::create_dir_all(&out).unwrap());
+    let gpu = common::gpu();
+    let (_rs, mut h) = window(&gpu, &agents);
+    until_project_with(&mut h, &agents, &unstitchable, 0, NoticeKind::Unstitchable);
+    h.step();
+    let s = &h.state().state;
+    assert!(!s.stitched() && s.raw_view());
+    start_waits(&mut h, &words);
+    let refused_out = out.join("refused.mp4");
+    start_export(&mut h, &refused_out);
+    refused(&h.state().state, &refused_out, &words).unwrap();
+    eprintln!("{words}");
+
+    // Control: an X5's project, in the same window.
+    open_next(&mut h, &small_agents);
+    common::until_stitched(&mut h);
+    let started = out.join("small.mp4");
+    start_export(&mut h, &started);
+    must_fail(
+        "an X5's project's export is refused",
+        refused(&h.state().state, &started, &words),
+    );
+    h.state_mut().state.export.cancel();
+    until(&mut h, "the export to end", |s| !s.export.running());
+    finish(h);
 }
 
 #[test]

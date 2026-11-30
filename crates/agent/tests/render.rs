@@ -475,10 +475,82 @@ fn spherecut_call_refuses_render_and_job() {
     }
 }
 
+/// F053 (M3 plan amendment 7): a render names the file the kernel
+/// opened, never the path as the agent wrote it. In the write root, a
+/// folder `a/b`, a link `link -> a/b`, and a stale file at `x.mp4`, a
+/// copy of the clip: `link/../x.mp4` opens `a/x.mp4`, since the link
+/// resolves before its `..`. The render's answer, the job and its report
+/// name `a/x.mp4`; the file there is the render's (its draft size and 3
+/// frames, not the clip's 512×256 and 60); the job's check read it and
+/// passes, where the stale clip, 2:1 under a flat 16:9 target, would
+/// fail; and the stale `x.mp4` is as it was. Control: the same check of
+/// the lexical path, `x.mp4`, which must fail.
 #[test]
-#[ignore = "M3.11 unit (b)"]
 fn a_render_reports_the_path_the_kernel_opened() {
-    todo!()
+    let began = Instant::now();
+    let dir = TempDir::new("kernel");
+    let tools = dir.tools();
+    std::fs::create_dir_all(dir.path("a/b")).unwrap();
+    std::os::unix::fs::symlink("a/b", dir.path("link")).unwrap();
+    let stale = dir.path("x.mp4");
+    std::fs::copy(dir.path("clip.mp4"), &stale).unwrap();
+    let was = std::fs::read(&stale).unwrap();
+    let r = ok(
+        &tools,
+        "render",
+        json!({
+            "project": dir.project(),
+            "output": dir.path("link/../x.mp4"),
+            "draft": true,
+            "range": {"to": "3f"},
+        }),
+    );
+    let done = ok(&tools, "job", json!({"job": r["job"], "wait": 40}));
+    assert_eq!(done["state"], "done", "{done}");
+    eprintln!(
+        "render answered {}, the job {} and its report {}; the check's pass {}",
+        r["output"], done["output"], done["report"]["file"], done["check"]["pass"]
+    );
+    // The file the render wrote, as each answer names it, and its probe:
+    // the render's size and frames.
+    let wrote = |named: &Path| -> Result<(), String> {
+        let said = [
+            ("render's output", &r["output"]),
+            ("the job's output", &done["output"]),
+            ("the report's file", &done["report"]["file"]),
+        ];
+        for (what, v) in said {
+            if v.as_str().map(Path::new) != Some(named) {
+                return Err(format!("{what} is {v}, not {}", named.display()));
+            }
+        }
+        let report = spherecut_media::probe::probe(named).map_err(|e| e.to_string())?;
+        let video = report
+            .streams
+            .iter()
+            .find_map(|s| s.video.as_ref().map(|v| (s, v)))
+            .ok_or("no video stream")?;
+        let shape = (
+            json!([video.1.width, video.1.height]),
+            video.0.frames.unwrap_or(-1),
+        );
+        if shape != (r["size"].clone(), 3) {
+            return Err(format!(
+                "{} is {shape:?}, not the render's {} and 3 frames",
+                named.display(),
+                r["size"]
+            ));
+        }
+        Ok(())
+    };
+    wrote(&dir.path("a/x.mp4")).unwrap();
+    assert_eq!(done["check"]["pass"], true, "{}", done["check"]);
+    assert_eq!(std::fs::read(&stale).unwrap(), was, "the stale x.mp4");
+    spherecut_testkit::control::must_fail("the lexical path", wrote(&stale));
+    eprintln!(
+        "a_render_reports_the_path_the_kernel_opened: {:.3} s",
+        began.elapsed().as_secs_f64()
+    );
 }
 
 #[test]

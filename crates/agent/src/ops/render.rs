@@ -3,7 +3,9 @@
 //! nothing rendered yet; `job` ([`super::job`]) follows it.
 //!
 //! The checks, in order: the project (from any root) and its clip's
-//! media, there beneath the roots and the same file; the output's folder
+//! media, there beneath the roots and the same file, and not one the
+//! export refuses (`sequence::refuse`: an EAC pair, an equirect source of
+//! a camera's pair, a camera the table refuses); the output's folder
 //! beneath the write root, with nothing at the name and no render
 //! waiting to write it; the range within the trim; the preset, frames
 //! and encoder as [`spherecut_export::prepare`] finds them; and room on
@@ -48,11 +50,16 @@ pub struct Range {
 
 pub fn run(req: Request, cx: &Ctx, jobs: &Jobs) -> Result<Value, ToolError> {
     cx.call.check()?;
+    let loaded = sequence::load(cx, "project", &req.project)?;
+    // What the export refuses of the file, refused by name before any
+    // job: one probe more of every rendered file (M3 plan 14's Q2).
+    let report = super::check::media_report(&loaded, cx)?;
+    sequence::refuse("project", &loaded.media, &report)?;
     let sequence::Loaded {
         project,
         media,
         opened,
-    } = sequence::load(cx, "project", &req.project)?;
+    } = loaded;
     let clip = project.the_clip().clone();
     cx.call.check()?;
 

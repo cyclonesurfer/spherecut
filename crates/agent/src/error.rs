@@ -91,10 +91,10 @@ pub mod codes {
     /// A project's media file isn't the one the project was made with:
     /// its size or its first MiB differ.
     pub const MEDIA_CHANGED: &str = "media_changed";
-    /// A project whose clip's media is a camera's pair, two fisheye
-    /// lenses or two EAC tracks: stitched rendering of projects arrives
-    /// in M3.11, and until then look, compare, check and render refuse
-    /// it rather than read one lens as an equirect.
+    /// A project whose clip's media is a GoPro EAC pair: stitched
+    /// rendering of an EAC pair arrives in M3.18, and until then look,
+    /// compare, check and render refuse it rather than read one track as
+    /// an equirect.
     pub const NOT_YET: &str = "not_yet";
     /// The output's disk hasn't room for the render: both numbers are in
     /// the message.
