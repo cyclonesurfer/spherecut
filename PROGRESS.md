@@ -4997,6 +4997,317 @@ lavapipe on LLVM 20.1.2 and Mesa 25.2.8), at 0510bea unless named:
   2daa4dc) waits for Pat's go, and its report merges as a pull request
   of its own.
 
+### M3.10, the stitch in the app (2026-11-30)
+
+Branch `m3/app`, from 7b29a7a (main after M3.6's merge) to a695b04: 60
+commits (2 of them merges), 50 files, 17,054 lines added and 428
+removed, before this note's commit. The types the units share came first
+(53bf8fb, 7304ee8), then unit (a) on the branch (077e962 to b848a14),
+then (b) and (c) side by side on branches of their own (`m3/app-b` and
+`m3/app-c`, merged at ea86637 and 5640ad7), then (d) on the merge
+(93c4c71 to 7685b6d), each unit with a reviewer and a fixer; `cargo
+xtask check` passed at bf47c02 and again at 7685b6d. A fresh review of
+the slice at 7685b6d (36 commits, 50 files, 14,421 lines added and 392
+removed) found 47 standing findings, which four merges made 42: 1 major
+(R1), 21 minor and 20 nits; none was refuted outright, and parts of
+seven were. A fix round answered every one in four groups: the app
+(a72720b to 4e4eb16) and the pane (ef1b51d to 6c49a31), each with a
+reviewer whose findings it fixed (5b8dd8f and 4e4eb16; 32b5707 and
+6c49a31), playback and the runs (8e4fc47 to a35f384), and the docs
+(a695b04): 24 commits, 23 files, 3,251 lines added and 654 removed. The
+docs group then wrote this note, plan amendment 12 and the Known issues,
+Status and Next. D70, with its dated notes under D40, D54, D55 and D67,
+holds what the window does, and amendment 12 what the slice settled and
+where it departed from the plan. What Pat sees: a camera's file opened
+in the window plays stitched, Pat's clip 8 under the X5's row M3.6 wrote
+(provisional, which the "geometry provisional" note says), with View ▸
+Raw lenses one toggle away (the lenses flat, each with its 90° and θ_max
+circles), the Sphere pane's thumbnail stitched with the band shaded and
+the lenses' axes ringed, and the Stitch tab beside Curves and Sphere:
+the geometry's status and evidence, Swap lenses, Advanced's switches,
+each lens's seven numbers, the seam's width and distance, and the seam
+view; every edit is one undo step, and the seam view edits nothing. A
+file that can't be stitched shows as its lenses with a notice that says
+why. Clip 8 has played stitched in the window only on the cloud box,
+under xvfb-run on lavapipe (the review's run: exit 0, stitched at every
+pass for 20 s, failing the drop and resync gates there as software
+decode on lavapipe must); odin's `gui_smoke` run of it, with the seam
+screenshots for Pat's eye, is pending. The stills, of synth's fixtures
+and not of footage, are in
+`/tmp/claude-0/-home-user/b62a71ae-d387-500f-9015-3903b9d4ab4c/scratchpad/m3/m310-stills/`,
+not in the repo: `rung5.png` (rung 5's rect, the lines crossing the seam
+band unbroken) and `rung5-default-tune.png` (its control),
+`seam-weights.png` and `seam-difference.png` (the pane test's seam
+views), `stitch-pane.png` (the pane with the per-lens numbers), and
+`smoke-stitched-yaw90.png` and `smoke-raw-lenses.png` (the smoke test's
+two runs), all made in unit (d) before the fix round changed the pane
+(R3, R7); with them `clip8-yaw90.log`, unit (d)'s run of clip 8, which
+couldn't open a window on the box then (no libxkbcommon-x11).
+
+- **The types (53bf8fb, 7304ee8).** The Stitch tab, which a layout saved
+  before it gains beside Curves and Sphere (`with_every_pane`'s rule,
+  its test failing first on the base's); `DrawKey` by track, with
+  `DrawKey::one`; `Doc.rig` and `tune_preview`; AppState's `raw_lenses`,
+  `probed`, `controls` and `stitched()`; `source.rs`'s and `stitch.rs`'s
+  types; eight notice kinds and `NoticeAction`; the Inspector's form
+  opened to the pane; playback's `preroll_need` and `decode_of`; core's
+  `validate::bounds` made public; media's `table_geometry`; four
+  dev-dependency lines, none new to the tree (the app's tests gain
+  spherecut-boundary, proptest and spherecut-camera, xtask's
+  spherecut-media); and 51 test names, one real and 50 stubs. The
+  seventh tab cost the whole app suite about 2 s (real 2m20.1s to
+  2m21.9s).
+- **(a) The open flow and the source's edits (077e962 to b848a14).** The
+  four playback findings handed to the slice, each failing first on the
+  base: F044 (a seek's preroll waited 2.07 s; under `preroll_need`, with
+  the upload's quota at least 1 + `preroll_need`, it takes 22 to 48 ms),
+  F045 (close ends the open's audio, 2.3 to 4.5 ms after it, where the
+  threads ran past 10 s), F047 (a play refused for a file whose streams
+  all failed) and F068 (an until for a 150 ms sleep), with `decode_of`,
+  each stream's own decode times. The making job asks `source::make`,
+  through media's `camera_source`, what a camera's file is, and makes an
+  untitled project of a stitchable one (the table's geometry,
+  `Tune::default()`, gains off, front track 0), and none of one without
+  a calibration, refused, or of a camera the table doesn't stitch (D54).
+  A project's pair opens locked at once (`open_pair`), `Doc::sync_rig`
+  builds the rig, and `stitched()` decides. Stitch it (the `StitchIt`
+  notice's button, on a job), Edit ▸ Treat as equirect and 11.4's table
+  geometry (the `GeometrySuperseded` notice's Use it) are each one
+  `set_source` and one undo step, and a notice kind dismissed for a file
+  stays dismissed across an edit and its undo. Windows 2 and 3 were
+  first run after their code, since the brief had window 1 measured
+  first, and passed.
+- **(b) The viewer, the overview and the lock's notices (a94e11c to
+  001f0d9, merged at ea86637).** Each pass packs the doc's rig once for
+  the two lenses' frames of one clip time (`pass_picture`), and the
+  viewer and the overview draw that one uniform through
+  `SourceRef::Rig`; a pass without both lenses at one time paints the
+  placeholder. The overview is stitched at 160 px or more, with the band
+  shaded and the axes ringed by egui's painter from the rig
+  (`rig_marks`), in place of 13.2's debug 6 at low alpha; on
+  `insv_small()`'s rig a 128 × 64 thumbnail leaves 378 px (4.61 %)
+  uncovered, and 160 × 80 none. Raw lenses is a view setting of the
+  session, with each lens's 90° and θ_max circles. `LockRefused` is a
+  warning in words of its own for each field and `LensShort` a note
+  naming the lens, both judged by a fresh snapshot of the open they came
+  under (`judge_lock_events`, 001f0d9, whose two new checks failed
+  first), and a locked pair's play span ends at the pair's end, its
+  shorter lens's, where it was stream 0's. The overlay gives a locked
+  pair's decode by lens. `ViewerResources::new` builds the six rig
+  pipelines with the window: its 24 ms became about 205 ms on lavapipe.
+  The window tests were drafted before the code and first run after it;
+  a build with the base's behaviour put back failed 7 of the 8 (the
+  eighth's words had landed earlier, in a94e11c).
+- **(c) The Stitch pane, the bench and the twins (eafb32c to 323fa81,
+  merged at 5640ad7).** The pane is 13.3 without its Exposure and
+  Profile lines (M3.15's and M3.16's) and without Measure seam and
+  Estimate distance (M3.13's): the geometry's status and evidence, Swap
+  lenses and the table's button; behind Advanced a switch for each
+  convention the geometry holds, each from its type's own list; lens A
+  and lens B, calibration blocks 0 and 1 with the track in each heading,
+  each with yaw, pitch, roll, centre x and y, radius and FOV; and the
+  seam's width, its distance (a slider linear in q, and metres with ∞),
+  each lens's band and the seam view. A number previews on a clone of
+  the project only while it is held (`Form::settle`) and is one
+  `set_stitch` on release. `bench_playback_x5_stitched` stitches each
+  new locked pair at 1920 × 1080 and 3840 × 2160 on a view turned 90°
+  onto the seam, which blends 1807 of 20,736 pixels (8.7 %) at 192 × 108
+  on synth's small file; its Tier 1 twin,
+  `the_bench_harness_plays_a_stitched_pair`, holds its first pair within
+  1 LSB of `StillRenderer`'s (swapped, 62,158 samples past 1 LSB, up to
+  151). The perf pairs' `.insv` twins are each pair's bytes copied with
+  synth's X5-like trailer appended (193,262 B more at 2880² and 230,535
+  B at 3840² on short pairs). The unit's review fix (323fa81) kept the
+  band's cut at a lens's room, since `validate` takes tunes whose room
+  is under `feather_at`'s 0.5° floor.
+- **(d) Integration (93c4c71 to 7685b6d).** Both merges were clean. Four
+  faults found on the merged branch, each with a test that failed first:
+  playback's perf ring (a late store replacing a later sample), the
+  smoke run's 8 ms edge (a job between 8.0 and 8.005 ms printed as 8.0),
+  a Stitch pane change left under way while its tab was hidden, and a
+  twin's bitrate row in hw-test's table. Rung 5 on 11.5's fixture
+  (`the_viewer_matches_the_still_renderer_on_the_stitch_fixture`): the
+  viewer's 693 × 338 rect, the first key's view turned 90° onto the
+  seam, 7,561 of its pixels blending, is the test's own `StillRenderer`
+  reference of synth's truth within 1 LSB (0 past it, the largest 0);
+  its control, the rig built with `Tune::default()`, misses (64,520 past
+  1 LSB, the largest 111) and fails D32's other-driver rule too (26.95
+  dB, SSIM 0.89072). The Auto gains' twin is 0 LSB off on its first and
+  last frames, and the first frame's gains on the last put 219,960 px
+  past 1 LSB. Also built: the pane's edits as far as the picture;
+  `never_blocks` with the pane open and a pair locked; the smoke
+  document's `stitched`, `streams[].decode_ms`, `asked.raw_lenses` and
+  `asked.yaw`, with `--smoke-raw-lenses` and `--smoke-yaw`;
+  `pair_resyncs` from the cache's own count and `gui_report`'s pairs,
+  which close M3.8's two open items; `gui_smoke`'s "X5 stitched" run on
+  clip 8 at `--smoke-yaw 90`; and `rung5_on_the_hardware_adapter` (Tier
+  2h), rung 7's rung 5. The review's fixes (7685b6d): both rung 5
+  windows check that their view blends (7,561 px, against 0 before the
+  turn), and an agent's project of a camera the table doesn't stitch is
+  kept and shown as its lenses.
+
+**The fix round** (R1 to R42; each finding checked against the code
+first, and each code fix shown failing first where it could be):
+- **The app (a72720b to 4e4eb16).** R1, the major: the slots refusal's
+  "never drawn apart" check looked only at what a live run painted,
+  which never lands in the microseconds in which a pair of two clip
+  times reaches `pass_picture`; a paused pass is now handed the pair
+  with lens 1 a frame later, under a snapshot still locked, and must
+  give the viewer no pair of two times, and its control,
+  `Controls::pair_of_two_times`, takes the guard out (with the guard
+  planted out: "two clip times, 0/1s and 1/30s"). R2: a source naming
+  its tracks [1, 0] reopened in the file's order and was drawn with each
+  block on the other lens, under a notice saying it wasn't stitched; the
+  tracks are compared as sets, the reopen takes the source's order, and
+  `stitched()` asks for it (within 1 LSB of the still renderer by the
+  source's tracks; control, the file's order through the same rig,
+  197,530 of 693 × 286 px off). R5: a camera whose first lens can't be
+  opened waited for it for good, a pass every 50 ms, and now ends its
+  making, while a refusal alone never ends it (5b8dd8f's step, which a
+  wrong fix fails). R6's code half: the packer's refusal raises the
+  `Lenses` notice beside the Rig one. R12 narrows the viewer test's
+  claim to the lens the default view sees; R26 gives the EAC pair words
+  of its own; R27 counts "once" by the banners drawn; R28 saves and
+  loads back each one-click edit's project; R29 gives the refusal pass's
+  check a control; R30 says `LensShort` only of a locked pair; and R31
+  letters it again after Swap lenses.
+- **The pane (ef1b51d to 6c49a31).** R3: the band is its least and
+  greatest width round the seam (`band_range`, arithmetic on the rig's
+  fields): at lens B yawed 8° with a 4° seam the pane showed 4.00° where
+  the weights' band runs from 0 to 11.45°, and 32b5707 adds the centres'
+  tip (23.7052° against the sweep's 23.7051° at 3.34 m⁻¹ with the lenses
+  yawed 6.5° apart, from 23.6027°). R7: a fitted canvas map's or fitted
+  extrinsics' words, which ran 505 points into a 232-point pane, wrap
+  under Advanced's grid at the pane's visible width, down to egui_tiles'
+  least tile of 32 points, and the V6 switch and fitted extrinsics are
+  drawn in a window. R13 to R16: the pane's checks get controls that
+  reach their arms (a refused held value keeps the last preview; the
+  status line is read after Swap lenses; the upright's "more changed";
+  the fit test in a column narrowed by the divider). R33: a held change
+  is kept when the Stitch tab goes behind another, by a pointer's click
+  or an AccessKit click (the AccessKit half had dropped it: "1 steps
+  after 1").
+- **Playback and the runs (8e4fc47 to a35f384).** R8 tests F047's
+  take-back of a play let through while the streams opened; R17 splits
+  the quota's check, each half with a control; R9, R10 and R18: the
+  stitched bench fails a pass whose lenses leave the run's hardware
+  path, counts the stitches the GPU finished, one in flight, and gives
+  each check a control; R4: `judge_stitched` reads "UI p99 within
+  refresh" as D53 does, each pass's own work after the first second at a
+  p99 under one period and the interval's p99 left at every clip's 1.5
+  periods (no 60 Hz UI p99 in the hw-reports is at or under one period:
+  207 rows over 41 reports, the lowest 17.0 ms), and the smoke
+  document's settled part gains `ui.work`; R11 and R19: `gui_report`'s
+  pair cell gives each number its unit ("285 pairs / 1 pairs / 6 lens
+  frames"), with a refused lock's run as the control; R20 and R21: the
+  stitched-at-every-pass rule and the yaw warning get window tests; R36:
+  the X5 stitched run's screenshot carries the overlay and any notices;
+  R42: the requires-smoke check gets its control. The group ran the lock
+  suite 40 times at the base (1 failed,
+  `base::a_shrinking_budget_mid_play_resyncs_the_pair`) and 40 at
+  6c49a31 (none), and playback's `never_blocks` 16 times at 6c49a31
+  (none failed).
+- **The docs (a695b04).** The doc halves of R6, R22 to R25, R31, R34,
+  R35 and R37 to R41, in D70 and its notes, ARCHITECTURE, README,
+  `docs/agents.md`, `docs/cli-json.md` and the module docs, against the
+  code as the round left it; and R32's code, the timing refusal naming a
+  fragmented MP4 and tables that couldn't be read (its test failed
+  first: "doesn't say [\"fragmented\", \"couldn't be read\"]").
+
+**Open, and known limits:**
+
+- D67's late-event limit stands: an event carries no open's identity
+  (D36), so two pairs opened one after the other that refuse on one
+  field, or are short by the same lens and count, can't be told apart,
+  and the notice is then true of the next file all the same. Closing it
+  needs the player to stamp its events with the open, a playback change.
+- The smoke test's R20 run
+  (`the_smoke_run_plays_a_camera_file_stitched_and_as_raw_lenses`)
+  failed 3 of 8 whole-binary runs at a695b04, with "the run's seconds
+  were up before the stitch came back" (tests/smoke.rs:895), and passed
+  6 of 6 alone (Known issues).
+- `ViewerResources::new` builds the six rig pipelines once, in
+  `run::install` before the first frame, about 205 ms on lavapipe where
+  it took about 24 ms: never on a pass, but at every window's start, the
+  kittests' included. Building them lazily, or at a pair's first lock,
+  is open.
+- The kittests row runs over: 26.4 to 26.9 s against its 10 s (below;
+  amendment 12).
+- Pending odin: `gui_smoke`'s X5 stitched run and its seam screenshots,
+  `bench_playback_x5_stitched`'s gated rows and its recorded 8K30 and
+  5.7K60 rows, and `rung5_on_the_hardware_adapter`.
+- The lock suite's flakes (Known issues).
+- Edit ▸ Treat as equirect makes a camera's pair one picture and no
+  more; a one-stream file tagged with another projection isn't served
+  (M3.19, by Pat's choice of 2026-11-28).
+- Between the first open and the probe's answer a camera's file shows
+  one lens projected as an equirect, as M3.0 left it. A layout saved
+  with the Stitch tab and read by an older build opens on the default
+  layout.
+- From the units, still open: the overlay's per-lens decode line names
+  each lens by the player's stream, so under a [1, 0] source "track 0"
+  is the file's track 1; View ▸ Raw lenses is offered for a refused
+  pair, where it changes nothing seen; a refused rig's Rig notice stays
+  up after Treat as equirect, and a refused Stitch it's `NoCalibration`
+  until the file is forgotten; the pane has no control for `xi_delta`,
+  which every edit sends as stored; `band_range` copies `feather_at`'s
+  room term from sphere, which a sphere method would replace; and the
+  bench twin's `timed.drawn > 1` needs two pairs drawn in its 1 s
+  real-time pass (11 under a parallel run, 30 alone).
+- The review didn't reach: clippy and the 1.95 toolchain beyond the
+  builders' check, FFmpeg 8.1.3 and 9.0.2 and odin's RADV, the
+  provenance of the slice's fixtures, the stills as a set, and projects
+  written before M3.10 opened through the new flow.
+- The fix round ran no `cargo xtask check`, compat or props, as its
+  briefs said; the orchestrator runs them after this note.
+
+**Measured**, on the cloud box (4 cores, the dev profile, FFmpeg 6.1.1,
+lavapipe on LLVM 20.1.2 and Mesa 25.2.8), at a35f384 unless named:
+- 19.6's "app kittests ≤ 10 s (M3.10, M3.13)": `tests/stitch.rs` (18
+  tests, 1 ignored) took 15.39, 16.24 and 15.90 s by its clock (real
+  15.49 to 16.36 s, user 52.6 to 56.5 s, sys 3.9 to 4.2 s) against its
+  printed 5.5 s, and `tests/stitch_pane.rs` (6 tests) 11.04, 10.62 and
+  10.95 s (real 10.73 to 11.11 s, user 37.3 to 39.1 s) against 1.5 s:
+  26.4 to 26.9 s together, against the row's 10 s and M3.10's 7.0 s of
+  it on paper, leaving M3.13 none. At 7685b6d they took 20.3 to 20.7 s
+  (stitch.rs 12.50 to 13.30 s and stitch_pane.rs 7.69 to 8.14 s alone;
+  12.70 and 7.91 s in the check), and the review measured 20.6 to 21.6 s
+  under shared load; the fix round's windows and steps (R1, R2, R5, R7,
+  R13 to R16, R27, R31, R33) added about 6 s. The heaviest windows:
+  `the_panes_edits_reach_the_picture` 9.85 to 10.30 s,
+  `the_pane_fits_a_960_by_600_window` 8.27 to 8.69 s,
+  `a_lens_number_edits_only_its_lens_in_one_undo_step` 7.95 to 8.47 s
+  and `a_changed_tune_or_gain_redraws_and_raw_lenses_shows_the_circles`
+  5.74 to 5.98 s. `tests/source.rs` took 1.46 to 1.48 s against its 2.0
+  s, beside the row. No check was cut and no fixture shrunk.
+- Rung 5 as above, 0 LSB on lavapipe in every run of stitch.rs; its
+  hardware twin waits for odin. The stitched projection at 693 × 286 on
+  lavapipe (unit (b)): `render_cpu` p50 about 0.07 ms, `render_gpu` p50
+  10.7 to 11.8 ms and p95 33.6 to 35.4 ms.
+- The bench ran here only as its Tier 1 twin, since the box has no
+  hardware path: 2.41 s alone, 30 pairs drawn in the 1 s real-time pass
+  (11 under a parallel run; unit (c)). tier2_playback's Tier 1 at
+  a35f384: 11 passed, 12 ignored, in 8.71 s.
+- The app's `never_blocks`: the slowest step 157.1 ms against its 250
+  ms, at bf47c02 (unit (d)). The smoke binary, 9 tests, 42.5 to 47.5 s
+  at a695b04 (41.1 s at bf47c02); the R20 run alone 4.06 to 4.30 s real.
+- The lock suite at a695b04, 20 runs: one failed,
+  `pick::the_pacing_rule_fails_a_frozen_run` ("a steady run: FewPairs {
+  pairs: 8, handed_out: 11 }"), real 5.77 to 6.82 s; playback's
+  `never_blocks` passed 8 of 8 (real 7.07 to 7.12 s).
+- `cargo xtask check` passed at bf47c02 (real 21m47s; 1931 passed, 0
+  failed, 72 ignored on 155 result lines) and at 7685b6d (15m9s, the
+  same counts): 52 tests and 2 ignored more than the base's 1879/0/70 at
+  152595d. `cargo xtask props --base 7b29a7a` at bf47c02 passed 21
+  targets (M3.6's 20 and the app's lib) at 100,000 cases in 1900.5 s.
+  The Tier 2 count went from 70 to 72 (`bench_playback_x5_stitched`,
+  `rung5_on_the_hardware_adapter`).
+- At a695b04: the app's lib 84 tests in 2.38 s; xtask's docs test 6,
+  agent's docs test 6 and cli's contract 28 (15.42 s) passed; fmt, and
+  clippy and rustdoc with warnings denied on the app, are clean. No
+  agent tool's description or schema changed, so `tools/list` stays
+  12,235 of its 12,288 bytes, A1's tools 7,109 of 7,168.
+
 ## Agent integration (track A): how it got here
 
 Moved byte for byte from the Status table's track A row (F072).
