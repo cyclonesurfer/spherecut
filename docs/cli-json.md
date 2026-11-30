@@ -311,7 +311,8 @@ and `decode_failed` as above:
 | `malformed_project` | 1 | The project file doesn't read as one: a field of the wrong kind, or a time whose `seconds` and `exact` disagree; the message gives the JSON pointer |
 | `invalid_project` | 1 | The project breaks one of its rules, as loaded or with the flags' changes, or its sequence's size isn't a preset (`--preset` gives one) |
 | `media_offline` | 1 | The clip's media file isn't where the project says (relinking a moved file is M5's); `path` is where it was looked for |
-| `not_yet` | 1 | The clip's media is a camera's pair, two fisheye lenses (`dual_fisheye`) or two EAC tracks: stitched rendering of projects arrives in M3.11, and until then nothing is rendered, so no lens is ever shown alone as an equirect. `path` is the media file. For `dual_fisheye` the message says to frame the file itself, which `frame` stitches on the GPU from M3.7 (M3.9's message named `--reference`); an EAC pair has no stitched view yet, and neither message names a flag of `frame`'s (`--equirect` would show one track alone). Checked before `media_offline`, and `frame --project` refuses it so too, with the same `path` and message |
+| `not_yet` | 1 | The clip's media is a GoPro EAC pair (`eac_pair`): stitched rendering of a GoPro EAC pair arrives in M3.18, and until then nothing is rendered, so no track is ever shown alone as an equirect. `path` is the media file, and the message names no flag of `frame`'s (`--equirect` would show one track alone). Checked before `media_offline`, and `frame --project` refuses it so too, with the same `path` and message. A camera's two fisheye lenses (`dual_fisheye`) render stitched by the project's source since M3.11 |
+| `not_equirect` | 1 | The clip's file, probed, is one the export won't render as the project holds it, in the words the window and agents give too (`spherecut_export::source`): an `equirect` source on a file of two or more lenses (a schema 1 project, a file with no calibration, Treat as equirect), which would show only the first lens, the message saying that the window's Stitch it, or `set_source` to the camera's dual-fisheye source, makes it a stitched pair; or a `dual_fisheye` source of a camera Spherecut's table of cameras won't stitch, in the table's words. `path` is the media file. Checked after `media_offline`, and `frame --project` refuses it so too |
 | `cannot_export` | 1 | The project can't be exported as it is: an empty trim, a trim of more frames than an export holds, PCM ambiX copied into a 360 MP4 (YouTube takes it only in a MOV: ask for `--audio aac`) |
 | `no_encoder` | 3 | No encoder the run can use for the codec: `--encoder vaapi` without a render node or without the codec's VA-API encoder in this FFmpeg, or no software encoder for it |
 | `hw_unavailable`, `hw_unsupported`, `hw_failed` | 3 | `--encoder vaapi`: the device can't be opened, its encoder refused the job (or AV1 at a size VA-API would pad: not a multiple of 64 wide and 16 high), or it failed on a frame in its first second. With `auto` they are `fallback`'s code instead, and the export goes on in software, unless VA-API is the only encoder for the codec (as for H.264 with stock Fedora's ffmpeg-free, which has no libx264): then they fail the run with exit 3 as with `vaapi` |
@@ -335,14 +336,14 @@ render's `warnings[].code`, which don't fail the run: `stereo_left_eye`,
 | Code | Meaning |
 |---|---|
 | `media_changed` | The clip's media file is there but isn't the one the project added (its size or first MiB differs); it is exported anyway |
-| `provisional_geometry` | The clip's media is a camera's pair whose stored geometry is provisional, and Spherecut's table of cameras has it settled ("a settled one") or guesses on other evidence ("a different guess": the table keeps no order, so the project's guess may be the later one) (M3 plan 11.4): the message names the file and gives the table's evidence. The project keeps its own geometry until an edit changes it, so its renders don't change by themselves. Until M3.11 it comes beside `not_yet`, in the failure's `warnings`, and `frame --project` gives it so too |
+| `provisional_geometry` | The clip's media is a camera's pair whose stored geometry is provisional, and Spherecut's table of cameras has it settled ("a settled one") or guesses on other evidence ("a different guess": the table keeps no order, so the project's guess may be the later one) (M3 plan 11.4): the message names the file and gives the table's evidence. The project keeps its own geometry until an edit changes it, so its renders don't change by themselves: the pair renders as stored. `frame --project` gives it so too |
 | `h264_level_6` | H.264 wider than 4096 pixels needs level 6, which many players' hardware decoders can't play; HEVC or AV1 play more widely |
 | `no_audio` | The clip has no audio stream; the export has no audio track |
 | `audio_encoded` | `--audio copy`, and the audio is encoded again as AAC: its codec or timing can't be copied exactly, or the export is flat and the audio ambiX (encoded as stereo) |
 | `ambix_not_turned` | A 360 export turned from the source by its orientation: the ambiX sound field isn't turned with it |
 | `audio_ends_early` | The clip's audio ends before the export does: silence after, or a shorter copy |
 | `free_space_unknown` | The output's folder can't say how much room it has, so it wasn't checked |
-| `lens_short` | The clip's media is a camera's pair one of whose lenses has fewer frames than the other: the export ends at the shorter lens's last frame, and the message is the viewer's words for it |
+| `lens_short` | The clip's media is a camera's pair one of whose lenses has fewer frames than the other: the export ends at the shorter lens's last frame, where the player ends the pair, and the message is the viewer's words for it, the lens named as the window names it ("Lens A, track 1 has 1 fewer frame than the other lens") |
 
 A hardware encoder or decode the export didn't take is not a warning:
 it is `fallback` and `decode.fallback` in the result, and the progress
@@ -695,8 +696,11 @@ PNG. Whatever fails first is the run's `error`, and nothing is written.
 (the last that starts at or before it), and `--frame N` counting at the
 sequence's rate; at or past the sequence's end is `out_of_range`. The
 project and its clip load as `render` loads them, with the same codes
-(`not_yet` until M3.11 for a camera's pair, `media_offline`, and
-`media_changed` and `provisional_geometry` as warnings). The view, the
+(`not_yet` for a GoPro EAC pair until M3.18, `media_offline`,
+`not_equirect` where the export would refuse the file, and
+`media_changed` and `provisional_geometry` as warnings); a camera's
+two fisheye lenses render stitched by the project's source, as the
+export renders them. The view, the
 size and the filter are the project's: the views the export renders the
 frame through (several over the shutter with motion blur), the
 sequence's output size, and the export's filter, `aniso` where the GPU
@@ -967,7 +971,7 @@ before the last have `ok` true and no warnings.
 | `eta` | number, or null | Seconds left at `fps`; null until it can tell |
 | `encoder` | string | The encoder now |
 | `fallback` | object, or absent | The hardware encoder passed over, or left in its first second, with `code` `hw_unavailable`, `hw_unsupported` (it refused the job) or `hw_failed` (it failed on a frame) |
-| `decode_fallback` | object, or absent | The hardware decode passed over or left (`from` `vaapi`), with the same codes |
+| `decode_fallback` | object, or absent | The hardware decode passed over or left (`from` `vaapi`, or `vulkan` for a camera's pair, whose path starts at Vulkan Video), with the same codes |
 | `finishing` | object, or absent | The last pass, once it has started: `bytes_done` and `bytes_total` |
 
 `result`:
@@ -984,7 +988,7 @@ before the last have `ok` true and no warnings.
 | `codec` | string | `h264`, `hevc` or `av1` |
 | `encoder` | string | The encoder that wrote the video |
 | `fallback` | object, or absent | As progress's |
-| `decode` | object | `path` (`vaapi` or `software`: where the last frame was decoded) and, as progress's `decode_fallback`, `fallback` |
+| `decode` | object | `path` (`vaapi`, `vulkan` or `software`: where the last frame was decoded; a camera's pair decodes on Vulkan Video where doctor's checks say it decodes the lenses' format) and, as progress's `decode_fallback`, `fallback` |
 | `ten_bit` | bool | The video is 10-bit: a 10-bit source in HEVC or AV1, without `--eight-bit` |
 | `audio` | object, or null | The audio track: `stream` (the source's, by FFmpeg's index), `encoder` (`aac`, or `copy` for the source's packets as they are), `codec` (FFmpeg's name for the track's codec: `aac`, or the copied one's such as `pcm_s16le`), `rate`, `channels`, `ambix` (first-order ambiX with an `SA3D` box) and `samples` (a channel's); null for none |
 | `bytes` | integer | The file's size |
@@ -1065,9 +1069,12 @@ outputs, which `gui_smoke` clears before each run anyway.
 With `--smoke-export <MP4>` (M2.7, DECISIONS D55) the run also exports
 the clip's first 2 s, from the untitled project the app made of it, to
 `MP4` once the run has settled (its first second), through the export
-window's own path: the export renders while the clip plays on, held to
-one frame a UI pass. The run then waits for the export to end before
-writing its document, and cancels it 60 s past `--smoke-seconds`. An
+window's own path: a camera's file exports stitched through its
+project's rig (M3.11). The export stands aside while the clip plays
+(D56), and once `--smoke-seconds` have passed or the clip has ended the
+viewer stops and the run waits for the export to end before writing
+its document, cancelling it once 60 s plus `--smoke-seconds` have
+passed since it started. An
 export that fails or is cancelled doesn't fail the run: the document's
 `export` says so, and `gui_smoke` judges it. `--smoke-export-preset
 <NAME>` (a name as `render --preset` takes it, such as `360-7680`)

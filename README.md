@@ -435,8 +435,11 @@ spherecut frame VID_20261022_165829_00_008.insv -o out.png --lens 1 --size 1024x
   as `spherecut render` renders it before the encode: the keyed view,
   the output size and the motion blur are the project's, so the camera
   flags, `--size` and `--filter` don't go with it (DECISIONS D51). A
-  project of a camera's two lenses is refused (`not_yet`) until M3.11
-  renders projects stitched, as `spherecut render` refuses it.
+  project of a camera's two lenses renders stitched by the calibration
+  and geometry it stores, as `spherecut render` renders it: for an X5,
+  the geometry M3.6's fit on two of Pat's clips left, which is
+  provisional until two more takes settle it (M3.12). What `render`
+  refuses, `frame --project` refuses too.
 - **Ctrl+C** ends the run with exit 4 and no output. It stops a seek or
   a read at once; during probe, the GPU's set-up, the render or the
   PNG's encode it takes effect when that step ends, which at a large
@@ -503,17 +506,24 @@ parse, 3 when a GPU, an adapter or an encoder it needs is missing or
 fails, and 4 when interrupted.
 
 A project of a camera's two lenses (an `.insv` an agent's `project
-create` made, which stores the file's calibration and the lens geometry
-it was made with: DECISIONS D68) isn't exported yet: until M3.11
-stitches a project's export, `render` refuses it with exit 1 (`not_yet`)
-and writes nothing, rather than export one lens as an equirect; `frame`
-of the `.insv` itself shows it stitched, and an EAC pair has no stitched
-view yet. When the project's geometry was a provisional guess and
-Spherecut's table of cameras has it measured, or guesses differently
-(the table keeps no order, so the project's guess may be the later one),
-`render` warns (`provisional_geometry`), giving the table's evidence:
-the project keeps its own geometry, and renders the same, until it is
-changed.
+create` made, or one the window saved, which stores the file's
+calibration and the lens geometry it was made with: DECISIONS D68)
+exports stitched (D69): both lenses decoded together, on Vulkan Video
+where doctor says
+it decodes them, else VA-API, else in software, through the project's
+rig, the export ending at the shorter lens with a `lens_short` warning
+where one lens has fewer frames. For an X5 that geometry is the one
+M3.6's fit on two of Pat's clips left, which is provisional until two
+more takes settle it (M3.12). `render` refuses with exit 1 and writes
+nothing, rather than export one lens as an equirect, a camera's pair
+the project holds as an equirect, or a camera Spherecut's table won't
+stitch (`not_equirect`, saying why), and a GoPro EAC pair, which has no
+stitched view yet (`not_yet`). When the project's geometry was a
+provisional guess and Spherecut's table of cameras has it measured, or
+guesses differently (the table keeps no order, so the project's guess
+may be the later one), `render` warns (`provisional_geometry`), giving
+the table's evidence: the project keeps its own geometry, and renders
+the same, until it is changed.
 
 ### Agents
 

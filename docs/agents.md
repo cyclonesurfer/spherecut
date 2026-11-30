@@ -344,11 +344,12 @@ when a call gives `output` and `project` when it gives `create`, as are
   of the project would make (`checked` says so): the output's kind and
   size, codec, bit depth, colour, audio and its metadata, by the same
   rules and target, before any render. The `check` a finished `job`
-  gives is the proof. A project of a camera's pair is `not_yet` until
-  M3.11; from then its `advice` holds `provisional_geometry` while the
-  pair's geometry is provisional, with the evidence of Spherecut's
-  table of cameras when the table has it settled or guesses
-  differently ("a different guess": the table keeps no order).
+  gives is the proof. A project of a camera's two fisheye lenses is
+  checked as its render would be (since M3.11), and its `advice` holds
+  `provisional_geometry` while the pair's geometry is provisional, with
+  the evidence of Spherecut's table of cameras when the table has it
+  settled or guesses differently ("a different guess": the table keeps
+  no order); what `render` refuses, `check` refuses too (below).
 - **`doctor`**: this machine's FFmpeg, decoders, VA-API and Vulkan
   devices, and each problem with its fix (the exact Fedora commands come
   from `spherecut doctor` in a terminal). With `file`, the decode path
@@ -391,8 +392,9 @@ when a call gives `output` and `project` when it gives `create`, as are
   the write root, as `spherecut render` does, and answers within a
   second, before a frame is rendered, with `{job, output, frames,
   duration, size, draft, encoder, estimate_bytes, ahead}`. First it
-  checks the project's media (`not_yet` for a camera's pair until
-  M3.11, `media_missing`, `media_changed`), the output
+  checks the project's media (`not_yet` for a GoPro EAC pair until
+  M3.18, `media_missing`, `media_changed`, and `not_equirect` where the
+  export won't render the file as the project holds it), the output
   (`output_exists`, also for a file a render not yet finished writes),
   `range` (`{from, to}`, within the trim, in the clip's file time:
   `out_of_range`), the preset, frames and encoder (D51's
@@ -540,7 +542,9 @@ equirect, shown as its lenses, with `not_equirect` and
 camera the table of cameras refuses to stitch is made a `dual_fisheye`
 source all the same, and says nothing of the refusal (the window, since
 M3.10, shows such a project's media as its lenses with the table's
-words; what a render makes of it is M3.11's); `check` and `look` of
+words, and since M3.11 every render refuses it, `not_equirect` in the
+table's words, its `next` to look at the project's media file to see
+its lenses); `check` and `look` of
 the file itself give the table's words for why it isn't stitched, and
 never that it has no calibration, nor that `frame` and `look` stitch
 it. Three ops change a source: `set_source`,
@@ -558,12 +562,17 @@ client that can read it, whose `calibration`, `tracks` and `camera`
 (`calibration_mismatch`, at the part that differs, names what does)
 and whose `front_track`, `geometry`, `tune`, `gains` and `profile` are
 the client's to change. An agent never makes a calibration: the server
-reads it from the file, or checks the one sent against it. Until M3.11
-renders a project stitched, `look`, `compare`, `check` and `render`
-refuse a project whose clip's media is a camera's pair (`not_yet`),
-rather than show its first lens as an equirect: for two fisheye
-lenses `look` at the file itself, which stitches it, or `frame` it in
-a terminal; an EAC pair's file with `mode` `raw`.
+reads it from the file, or checks the one sent against it. Since
+M3.11 `look`, `compare`, `check` and `render` render a project whose
+clip's media is a camera's two fisheye lenses stitched by its stored
+source, as the window and `spherecut render` do, and refuse what the
+export refuses, in its words, the media named by id: an equirect
+source on a file of two or more lenses, which would show its first
+lens alone (`not_equirect`: the window's Stitch it, or `set_source` to
+the camera form, makes it a stitched pair); a camera the table of
+cameras won't stitch (`not_equirect`, in the table's words); and a
+GoPro EAC pair (`not_yet` until M3.18: `look` at its file with `mode`
+`raw`).
 
 **The window's actions that aren't edits**, and what an agent does
 instead:
@@ -612,7 +621,7 @@ the agent as fields do, as a backstop. The codes:
 | `unsupported_container` | Empty, or not MP4, MOV, Matroska or WebM |
 | `no_video` | No video stream where one is needed |
 | `no_audio` | No audio stream, for `analyze audio` |
-| `not_equirect` | A view of a file that isn't a tagged equirect; `next` says `raw` or `assume_equirect` |
+| `not_equirect` | A view of a file that isn't a tagged equirect; `next` says `raw` or `assume_equirect`. Or `look`, `compare`, `check` or `render` of a project whose clip's media the export won't render as the project holds it: an equirect source on a camera's pair of lenses, or a camera Spherecut's table of cameras won't stitch (in the table's words; `next` says to look at the project's media file) |
 | `damaged` | Cut short or corrupt where the call needed it |
 | `decode_failed` | A frame or stream that won't decode, or no decoder for it here |
 | `render_failed` | The GPU failed to render, or ran out of memory |
@@ -639,7 +648,7 @@ the agent as fields do, as a backstop. The codes:
 | `io_error` | Reading or writing a project or a render's file failed partway (the disk, a permission); nothing was saved (a save that put the file in place but couldn't flush its folder succeeds, with `not_flushed`) |
 | `media_missing` | A project's media file isn't there, or isn't beneath the roots |
 | `media_changed` | A project's media file isn't the one it was made with: its size or first MiB differ |
-| `not_yet` | `look`, `compare`, `check` or `render` of a project whose clip's media is a camera's pair (`dual_fisheye` or `eac_pair`): stitched rendering of projects arrives in M3.11; `next` says, for `dual_fisheye`, to `look` at the file itself or `frame` it in a terminal, both of which stitch it, and for an `eac_pair`, which has no stitched view yet, to `look` at the file with `mode` `raw` |
+| `not_yet` | `look`, `compare`, `check` or `render` of a project whose clip's media is a GoPro EAC pair (`eac_pair`): stitched rendering of a GoPro EAC pair arrives in M3.18; `next` says to `look` at the file with `mode` `raw`. A camera's two fisheye lenses (`dual_fisheye`) render stitched since M3.11 |
 | `no_space` | The output's disk hasn't room for the render, with both numbers |
 | `job_lost` | A job of another server (one that has ended, or another running); render again |
 | `cannot_export` | A render the project can't make: its output isn't a preset, or its trim has no frames |
@@ -695,7 +704,7 @@ and says what it left out or doubts. The tools' own codes:
 | `damaged` | `analyze` | The stream or its audio can't be read past the time the message gives; what comes after isn't measured |
 | `untimed_packets` | `analyze` | `timing`: packets without a timestamp, which aren't counted |
 | `result_cut` | `check` | Passed rules' messages, then advice, left out to fit 2 KiB (`CHECK_BYTES`) |
-| `not_equirect` | `project`, `edit` | `create` or `add_media` with a video that isn't tagged as a stitched equirect: the project renders it as one all the same |
+| `not_equirect` | `project`, `edit` | `create` or `add_media` with a video that isn't tagged as a stitched equirect: the project renders it as one all the same, unless the file holds a camera's two lenses, which renders refuse (`not_equirect`) until the media's source is the camera's |
 | `no_calibration` | `project`, `edit` | `create` or `add_media` with a camera's two-lens file that holds no calibration a stitch reads, or one camera can't read or whose source at the default tune `validate` refuses (its words after, in parentheses, the whole message within `FIELD_BYTES`): the media stays an equirect, shown as its lenses |
 | `history_not_saved` | `edit`, `undo` | The project was saved but its history wasn't: `undo` can't take the step back |
 | `not_flushed` | `project`, `edit`, `undo` | The project was saved, but its folder couldn't be flushed to disk after: the change stands, so don't make it again, though a crash before the disk catches up could lose it |
