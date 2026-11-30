@@ -14,7 +14,7 @@ reference, at the end.
 | 5.7K30 raw or stitched footage plays in real time with hardware decode on odin and huginn | `bench_playback_realtime_5k7_8bit` and `bench_playback_realtime_5k7_10bit` (the gate, M1 slice 5), `bench_playback_stitched_samples`, `bench_samples_realtime_decode`, `bench_decode_hevc_4k_and_5k7`; the GUI smoke run from M1 slice 8; and since M3.10 `bench_playback_x5_stitched` (M3 plan 19.4), gated on the synthetic 2×2880² `.insv` at 29.97 played locked and stitched into 1920×1080 and 3840×2160 (both lenses on `Auto`'s hardware throughout, 0 dropped after the first second of 60 s in real time, and the GPU finishing 1.2 × 29.97 stitches or more in every full second of the unthrottled pass, one in flight, with no stall), with clip 3's 5.7K60 stitched rows recorded: pending odin |
 | 8K30 plays in real time, at least on proxies | `bench_playback_x5_raw`'s `Vulkan (Auto, zero copy)` rows (the app's path on odin); its copy rows and `bench_playback_realtime_8k_8bit` (copy path only) are recorded; and the decode rows on 8K samples and their LRV proxies (`bench_samples_realtime_decode`); and since M3.10 `gui_smoke`'s stitched run of clip 8 at 8K30 (above) and `bench_playback_x5_stitched`'s recorded 8K30 rows of clip 1 stitched at both sizes: pending odin |
 | A random seek shows a frame in under ~150 ms on proxies | `bench_seek_latency` (M1 slice 2b), on the X5's LRV proxy among others |
-| Reframed 4K30 exports at or above real time with hardware encode on odin and huginn | `bench_export_4k30_vaapi` (the gate, M2.5: H.264 at High from the 5.7K clip at 30 fps or more; HEVC, the draft and the LRV's recorded) and `bench_export_vaapi_levels` (recorded); `gui_smoke`'s export while it plays (runs 0 to 2, D56) |
+| Reframed 4K30 exports at or above real time with hardware encode on odin and huginn | `bench_export_4k30_vaapi` (the gate, M2.5: H.264 at High from the 5.7K clip at 30 fps or more; HEVC, the draft and the LRV's recorded) and `bench_export_vaapi_levels` (recorded); `gui_smoke`'s export while it plays (runs 0 to 2, D56); and since M3.11 `bench_export_4k30_from_insv`, the stitched export from a camera's pair at 5.7K30 and at 8K30 (the whole 5.7K30 twin of the perf pair and all of the X5's clip 8, flat 3840×2160 in H.264 at High through VA-API), gated at 30 fps or more over the whole export on each, huginn's rows pending huginn: pending odin |
 | Frame caches are bounded, sized from available memory, configurable | the cache tests (M1, D34: `crates/playback/tests/cache.rs` and the unit tests in `crates/playback/src/budget.rs`) on any machine; on the hardware every playback benchmark plays under `Auto`'s budget, a quarter of `MemAvailable` within 512 MiB to 8 GiB, which `bench_playback_x5_raw` notes as each pass begins, and since M3.10 `bench_playback_x5_stitched` the same way, at each stitched pass (pending odin) |
 
 ## How the benchmarks work
@@ -254,9 +254,20 @@ Current benchmarks:
   busy time a frame in ms (`…: decode`, `render`, `readback`, `encode`,
   `finish`): decode, render and encode run at once on threads of their
   own, so the busiest sets the pace. A note per row gives its frames,
-  size, encoder and where it decoded. It **gates** on the first row
-  only, H.264 at High from the 5.7K clip at 30 fps or more (PLAN's
-  real-time export); the other three are recorded.
+  size, encoder and where it decoded, and another the machine's memory
+  as each run began, the warm-up first, and its change over the run
+  (F094: `MemAvailable`, `Cached`, `compact_stall`,
+  `thp_fault_fallback` and THP's `enabled` and `defrag` settings, as
+  `spherecut_testkit::memory` reads them). It **gates** on the first
+  row only, H.264 at High from the 5.7K clip at 30 fps or more (PLAN's
+  real-time export); the other three are recorded. After them comes
+  F095's row, `export 4k30 h264_vaapi high, vulkan video decode`: the
+  gate's project, its single stream decoded on Vulkan Video download
+  (`Decoder::Vulkan`), with the same stages and notes, recorded and
+  gating nothing. Where it didn't decode on Vulkan Video with no
+  fallback, or failed, it is noted as not measured, with the path it
+  found or its error, and the test asserts that path after the gate's
+  assert, so that F095's row never keeps the gate from being judged.
 - **`bench_export_vaapi_levels`** (M2.5, M2 plan section 8.3, same
   file): each of Mesa's quality levels for VA-API's encoders, as
   FFmpeg's `compression_level` sets them (`quality_level` in
@@ -322,9 +333,44 @@ Current benchmarks:
   should take about 25 minutes, most of it software's gated rows.
 - **`bench_export_4k30_from_insv`** (M3.11, M3 plan 19.5's export row,
   `crates/export/tests/tier2_export.rs`): the stitched export from a
-  camera's pair over the whole export, from 5.7K30 (600 frames) and
-  8K30 (all of clip 8). Not yet built: its paragraph is
-  M3.11 unit (c)'s.
+  camera's pair, timed over the whole export. It exports the whole
+  5.7K30 twin of the perf pair (`pair-hevc8-2880-2997-noisy-20s.insv`,
+  600 frames a lens) and all 966 frames of the X5's clip 8
+  (`tripod_seam`), each made a project through the camera path
+  (`camera_source`: the X5 row's provisional geometry, the default tune,
+  gains off), flat 16:9 at 3840×2160 looking 90° of yaw onto a side
+  seam, H.264 at High through `h264_vaapi`, its pair decoded where
+  doctor's decode checks pick (K1's rule), on the GPU the tests render
+  on, once to warm up and then `SPHERECUT_BENCH_RUNS` times. Doctor's
+  decode checks run once, before the rows, and their time is a row of
+  its own, `export decode checks` (ms). The rows are `export 4k30 from
+  insv 5k7 h264_vaapi high` and `export 4k30 from insv 8k30 h264_vaapi
+  high`: each is frames a second over the whole export, with each
+  stage's busy time a frame in ms (`…: decode`, `render`, `readback`,
+  `encode`, `finish`) and each run's peak RSS growth in MiB (`…: peak
+  rss growth`, the process's peak reset through
+  `/proc/self/clear_refs` as each run begins; noted as not measured
+  where the kernel won't reset it). Notes beside each row give its
+  frames, size, encoder and the decode path it took, with a fallback's
+  reason; the share of the view that blends by the rig's weights; the
+  machine's memory as each run began, the warm-up first, and its change
+  over the run (F094: `MemAvailable`, `Cached`, `compact_stall`,
+  `thp_fault_fallback` and THP's `enabled` and `defrag` settings, as
+  `spherecut_testkit::memory` reads them); and, beside the 8K30 row's
+  growth, K3's bound for the path it decoded on (2.2 × lens 0's growth
+  alone, as odin measured the pair decode). Each row must first have
+  decoded where the chooser picks from those checks, with no fallback;
+  then it **gates** at 30 fps or more, its median run over the whole
+  export (PLAN's real-time export). A miss goes to Pat as the
+  orchestrator's decision card, with the row's stage times (the
+  failure gives each run's fps, each stage's ms a frame, the growth and
+  the path). A missing clip 8 leaves the 8K30 row not measured, saying
+  why, and the test skipped once the 5.7K30 row is recorded and judged.
+  huginn's rows read "pending huginn" until huginn runs it (M3 plan
+  amendment 1). Its Tier 1 twin, `the_insv_bench_measures_a_small_pair`
+  in plain `cargo test`, measures synth's small camera file the same
+  way on lavapipe in software: the row's shape and the decode path's
+  check, not the speed.
 - **`bench_render_lens_x5_like_pair`** (M3.3, `crates/synth/src/lens.rs`,
   the CPU only): what synth's lens renderer takes for one frame of the
   X5-like rig, both lenses at 768² with 2 × 2 samples a pixel (`ss` 2),
