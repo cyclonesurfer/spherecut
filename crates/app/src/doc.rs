@@ -12,13 +12,14 @@ use std::sync::Arc;
 use glam::DQuat;
 use spherecut_core::project::folder::{Identity, ProjectLock};
 use spherecut_core::project::{
-    AimDir, AnyKey, AnyKeys, AnyValue, Clip, Ease, Edit, EditError, ExportSettings, History,
-    InitialView, Key, KeyId, KeyTrack, Marker, MarkerId, Media, Orient, Orientation, Origin,
-    Output, Problem, Project, Target, TargetId, View, ViewAnim, follow_spin,
+    AimDir, AnyKey, AnyKeys, AnyValue, Clip, DualFisheye, Ease, Edit, EditError, ExportSettings,
+    History, InitialView, Key, KeyId, KeyTrack, Marker, MarkerId, Media, Orient, Orientation,
+    Origin, Output, Problem, Project, Source, Target, TargetId, View, ViewAnim, follow_spin,
 };
 use spherecut_core::{FrameRate, Rational, Rounding, Time};
 use spherecut_sphere::orient::Ypr;
 use spherecut_sphere::perspective::{Lens, LensShape, MIN_HFOV_DEG};
+use spherecut_sphere::rig::{Rig, RigError, Tune};
 
 /// The widest field of view a key holds, in degrees (D50: the renderer
 /// caps each projection at its own).
@@ -147,6 +148,56 @@ pub struct Doc {
     pub preview: Option<ViewAnim>,
     /// A 360 output's front being changed, shown until the change ends.
     pub front_preview: Option<Orientation>,
+    /// The rig the viewer draws the clip's camera pair through, which
+    /// [`Doc::sync_rig`] builds, and its revision, which the viewer's
+    /// draw key holds (M3 plan 13.2). None from [`Doc::new`].
+    pub rig: Option<(Rig, u64)>,
+    /// A tune being changed in the Stitch pane (M3 plan 13.3), shown
+    /// until the change ends, as [`Doc::preview`] is for a view: the
+    /// project changes only then. None from [`Doc::new`]; any edit, undo
+    /// or redo drops it ([`Doc::end_preview`]).
+    pub tune_preview: Option<Tune>,
+    /// What [`Doc::sync_rig`] last looked at, the cheap first look: while
+    /// it is unchanged nothing the rig is built from can have changed.
+    rig_looked: Option<RigLook>,
+    /// What the last build took, whether it built a rig or was refused:
+    /// the same again builds nothing. None after a pass with no rig.
+    rig_took: Option<RigInputs>,
+    /// The last revision a rig was given, never given twice, across a
+    /// pass with no rig too, so that a draw key from before a gap never
+    /// equals one after it.
+    rig_given: u64,
+}
+
+/// `project`'s one clip's media's source when it is a camera's two
+/// fisheye lenses: [`Doc::camera`].
+fn camera_in(project: &Project) -> Option<&DualFisheye> {
+    match &project.media_by_id(project.the_clip().media)?.source {
+        Source::DualFisheye(d) => Some(d),
+        _ => None,
+    }
+}
+
+/// What [`Doc::sync_rig`] looks at first: the project's revision, which
+/// every edit, undo and redo raises (it is never lowered), the tune being
+/// changed, the sides and the switch to the default tune.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RigLook {
+    revision: u64,
+    tune_preview: Option<Tune>,
+    sides: Option<[u32; 2]>,
+    default_tune: bool,
+}
+
+/// What a rig is built from: the camera source, by its own `PartialEq`
+/// (its gains among it, so that a gains-only edit redraws a paused
+/// frame), the tune used in place of its own, the sides and the switch.
+#[derive(Debug, Clone, PartialEq)]
+struct RigInputs {
+    source: DualFisheye,
+    tune: Tune,
+    sides: [u32; 2],
+    default_tune: bool,
 }
 
 impl Doc {
@@ -163,6 +214,11 @@ impl Doc {
             selection: BTreeSet::new(),
             preview: None,
             front_preview: None,
+            rig: None,
+            tune_preview: None,
+            rig_looked: None,
+            rig_took: None,
+            rig_given: 0,
         }
     }
 
@@ -213,6 +269,96 @@ impl Doc {
         self.project.media_by_id(self.clip().media)
     }
 
+    /// The clip's media's source when it is a camera's two fisheye lenses
+    /// (M3 plan 11.1).
+    pub fn camera(&self) -> Option<&DualFisheye> {
+        camera_in(&self.project)
+    }
+
+    /// The rig's revision, 0 with no rig: the viewer's key holds it, so
+    /// that a tune change redraws (M3 plan 13.2).
+    pub fn rig_rev(&self) -> u64 {
+        self.rig.as_ref().map_or(0, |(_, rev)| *rev)
+    }
+
+    /// Build or rebuild [`Doc::rig`] from the clip's media's source (M3
+    /// plan 13.2), through `DualFisheye::rig`, for the pair's tracks,
+    /// whose sides, by track, are `sides`, from their stream infos (`None`
+    /// while they aren't known). The tune being changed,
+    /// [`Doc::tune_preview`], stands in for the stored one while there is
+    /// one, and `Tune::default()` does when `default_tune` is set (rung
+    /// 5's control, the app's `Controls`); the tune being changed wins
+    /// when both are. The revision rises by one exactly when what the rig
+    /// is built from changed: the source (its gains among it), the tune
+    /// used, the sides or the switch; a call with nothing changed builds
+    /// nothing. With no camera source or no sides there is no rig and
+    /// the call is `Ok`. A refusal is the builder's: it leaves no rig and
+    /// is returned once for the inputs that made it, not again each pass.
+    /// A revision is never given twice in one doc, also across a pass
+    /// with no rig.
+    pub fn sync_rig(
+        &mut self,
+        sides: Option<[u32; 2]>,
+        default_tune: bool,
+    ) -> Result<(), RigError> {
+        let look = RigLook {
+            revision: self.project.revision(),
+            tune_preview: self.tune_preview,
+            sides,
+            default_tune,
+        };
+        if self.rig_looked == Some(look) {
+            return Ok(());
+        }
+        self.rig_looked = Some(look);
+        // The project's field alone is borrowed, so the rig's fields can
+        // change beside it.
+        let (Some(source), Some(sides)) = (camera_in(&self.project), sides) else {
+            self.rig = None;
+            self.rig_took = None;
+            return Ok(());
+        };
+        let tune = match (self.tune_preview, default_tune) {
+            (Some(t), _) => t,
+            (None, true) => Tune::default(),
+            (None, false) => source.tune,
+        };
+        let took = self.rig_took.as_ref().is_some_and(|t| {
+            t.source == *source
+                && t.tune == tune
+                && t.sides == sides
+                && t.default_tune == default_tune
+        });
+        if took {
+            return Ok(());
+        }
+        // `DualFisheye::rig` with `tune` in place of the source's own.
+        let built = Rig::build(
+            &source.calibration.calibration(),
+            &source.geometry,
+            &tune,
+            source.front_track,
+            sides,
+        );
+        self.rig_took = Some(RigInputs {
+            source: source.clone(),
+            tune,
+            sides,
+            default_tune,
+        });
+        match built {
+            Ok(rig) => {
+                self.rig_given += 1;
+                self.rig = Some((rig, self.rig_given));
+                Ok(())
+            }
+            Err(e) => {
+                self.rig = None;
+                Err(e)
+            }
+        }
+    }
+
     /// The sequence's frame rate: what keys and trims snap to.
     pub fn rate(&self) -> FrameRate {
         self.project.the_sequence().rate
@@ -256,10 +402,12 @@ impl Doc {
         Ok(())
     }
 
-    /// The drag's previews dropped: the project's own view is shown.
+    /// The previews dropped, a drag's and a tune being changed: the
+    /// project's own view and tune are shown.
     pub fn end_preview(&mut self) {
         self.preview = None;
         self.front_preview = None;
+        self.tune_preview = None;
     }
 
     /// Undo, giving the step's label.

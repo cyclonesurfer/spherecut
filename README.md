@@ -10,9 +10,10 @@ with FFmpeg: in software, or on the GPU through Vulkan Video or VA-API.
 It runs offline: no accounts, no telemetry, no network access.
 
 **Status: early.** M3, stitching a camera's raw files, is under way:
-M3.0 to M3.9 are in: an Insta360 X5's file stitches, on the GPU, with
-the geometry M3.6's fit on two of Pat's clips left it, which is
-provisional until two more takes settle it (M3.12). M0
+M3.0 to M3.10 are in: an Insta360 X5's file stitches, on the GPU and
+in the viewer, with a Stitch pane to tune it and the geometry M3.6's fit
+on two of Pat's clips left it, which is provisional until two more
+takes settle it (M3.12). M0
 (foundations) is done. M1 (the viewer) is done, its last hardware rows
 waiting on huginn's run. M2 (reframing and export) has all its code in
 (M2.1 to M2.10); the project format (Pat's call), and huginn's 4K30
@@ -25,10 +26,18 @@ today:
   under the pointer), zoomed about the pointer, shown rectilinear,
   fisheye or as a tiny planet, stepped frame by frame and scrubbed. It
   checks your codecs and GPU at startup and shows the fixes it finds.
-  F3 shows the performance overlay, File ▸ Settings keeps the cache,
-  decoder, filter, slots and A/V offset, and a camera's raw file with a
-  stream a lens shows its lenses flat, side by side, both always at the
-  same moment of the clip (M3.8, DECISIONS D67).
+  F3 shows the performance overlay, and File ▸ Settings keeps the cache,
+  decoder, filter, slots and A/V offset. An Insta360 X5's raw file plays
+  stitched, its two lenses always at the same moment of the clip (M3.8,
+  DECISIONS D67), with the geometry M3.6's fit left the camera, which is
+  provisional until two more takes settle it (M3.12), so seams may show
+  (M3.10, DECISIONS D70). View ▸ Raw lenses shows its lenses flat, side by
+  side, and the Stitch tab shows each lens's numbers and the seam's
+  width and distance, every change one undo step, and a seam view of
+  where the lenses blend, which edits nothing. A
+  camera file without a calibration, a camera the built-in table doesn't
+  stitch, or lenses that won't play as pairs show as lenses, with a
+  notice that says why.
 - Reframing and export (M2): opening a video makes a project of it. The
   viewer shows the output's frame, and moving the view on a key edits
   it; Alt+K keys the view, I and O set the trim, and the strip under

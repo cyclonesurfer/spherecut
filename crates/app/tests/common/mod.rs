@@ -12,11 +12,16 @@ use egui_kittest::Harness;
 use egui_kittest::wgpu::WgpuTestRenderer;
 use spherecut_app::viewer::{DrawKey, ViewerResources};
 use spherecut_app::{AppParts, DoctorRun, Settings, SpherecutApp};
+use spherecut_camera::insta360::known;
 use spherecut_core::SystemClock;
 use spherecut_media::backend::{FfmpegBackend, MediaBackend};
 use spherecut_media::doctor::{self, DoctorReport, Issue, Severity};
 use spherecut_playback::{CacheBudget, PlayerConfig};
 use spherecut_render::{AdapterChoice, Gpu};
+use spherecut_synth::insv::{
+    Field, InsvFault, InsvFiles, InsvSpec, Records, append_trailer, write_insv,
+};
+use spherecut_synth::lens::{x5_like, x5_like_v6};
 use spherecut_synth::media::{self, Codec, Spec};
 
 /// lavapipe.
@@ -70,6 +75,213 @@ pub fn grid_clip() -> &'static Path {
         )
         .unwrap()
     })
+}
+
+/// [`insv_small`]'s files as synth wrote them, its trailer's layout
+/// among them, written once a binary into a folder of their own, the
+/// time the write took printed.
+fn insv_files() -> &'static InsvFiles {
+    static FILES: OnceLock<InsvFiles> = OnceLock::new();
+    FILES.get_or_init(|| {
+        let began = Instant::now();
+        let files = write_insv(&InsvSpec::small(), &tmp().join("insv-small")).unwrap();
+        eprintln!(
+            "wrote insv_small() in {:.3} s",
+            began.elapsed().as_secs_f64()
+        );
+        files
+    })
+}
+
+/// Synth's `InsvSpec::small()` file: a camera's master of two 384²
+/// lenses and 30 frames, with the repo's own calibration in its trailer
+/// under the X5's names, written once a binary as [`grid_clip`] is: M3
+/// plan 13.5's synthetic `.insv`.
+pub fn insv_small() -> &'static Path {
+    &insv_files().master
+}
+
+/// [`insv_small`]'s spec at 90 frames, 3 s at 29.97 fps, its records of
+/// the same length: for a test whose window steps must fit inside a
+/// smoke run's seconds on a busy machine, which the small file's 1 s
+/// doesn't leave room for (a pass of the 960×600 window on lavapipe
+/// takes about 0.1 s). Written once a binary, into a folder of its own.
+pub fn insv_long() -> &'static Path {
+    static FILE: OnceLock<PathBuf> = OnceLock::new();
+    FILE.get_or_init(|| {
+        let small = InsvSpec::small();
+        let frames = 90;
+        let records = Records::x5_like(
+            std::slice::from_ref(&x5_like()),
+            &small.calib,
+            frames,
+            small.rate,
+        );
+        let spec = InsvSpec {
+            frames,
+            records,
+            ..small
+        };
+        write_insv(&spec, &tmp().join("insv-long")).unwrap().master
+    })
+}
+
+/// [`insv_small`]'s master cut before its trailer: its two lens tracks
+/// and its audio, a plain MP4, the very bytes synth's muxer wrote before
+/// it appended the trailer. Written once a binary; the files below with
+/// a trailer of their own are it with that trailer appended, with no
+/// coding.
+fn insv_cut() -> &'static Path {
+    static CUT: OnceLock<PathBuf> = OnceLock::new();
+    CUT.get_or_init(|| {
+        let files = insv_files();
+        // The `inst` box starts 8 bytes, its header, before the trailer's
+        // payload.
+        let mp4 = files.layout.payload_start - 8;
+        let dir = tmp().join("insv-cut");
+        std::fs::create_dir_all(&dir).unwrap();
+        let to = dir.join("cut.mp4");
+        std::fs::copy(&files.master, &to).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&to)
+            .unwrap()
+            .set_len(mp4)
+            .unwrap();
+        to
+    })
+}
+
+/// [`insv_cut`] with `records` and `fault` appended as its trailer, as
+/// `folder`'s file under [`insv_small`]'s name.
+fn retrailered(folder: &str, records: &Records, fault: Option<InsvFault>) -> PathBuf {
+    let dir = tmp().join(folder);
+    std::fs::create_dir_all(&dir).unwrap();
+    let to = dir.join(&InsvSpec::small().name);
+    append_trailer(insv_cut(), &to, records, fault).unwrap();
+    to
+}
+
+/// [`insv_small`]'s file with synth's `fault` planted, for M3 plan 13.5's
+/// notices of a camera's file that isn't stitched, each written once a
+/// binary into a folder of its own named by the fault. A trailer's fault
+/// (`InsvFault::in_trailer`) is the cut's tracks with the trailer
+/// appended again with the fault in it, with no coding; an MP4's is
+/// synth's `write_insv` of the spec with the fault set.
+pub fn insv_fault(fault: InsvFault) -> PathBuf {
+    const FAULTS: usize = 10;
+    static FILES: [OnceLock<PathBuf>; FAULTS] = [const { OnceLock::new() }; FAULTS];
+    assert_eq!(InsvFault::all().count(), FAULTS, "a file for each fault");
+    let at = InsvFault::all()
+        .position(|f| f == fault)
+        .expect("one of synth's faults");
+    FILES[at]
+        .get_or_init(|| {
+            let folder = format!("insv-fault-{fault:?}");
+            if fault.in_trailer() {
+                retrailered(&folder, &InsvSpec::small().records, Some(fault))
+            } else {
+                let spec = InsvSpec {
+                    fault: Some(fault),
+                    ..InsvSpec::small()
+                };
+                write_insv(&spec, &tmp().join(folder)).unwrap().master
+            }
+        })
+        .clone()
+}
+
+/// A camera file whose source `media::project::camera_source` refuses at
+/// the default tune: [`insv_small`]'s with both blocks' focal lengths
+/// times 1.07, so that each lens's θ_frame falls under the 95° the
+/// default 5° feather needs, as agent's tests make M3.9's (M3 plan
+/// amendment 9's "who builds a source"). Its tracks are the cut's, its
+/// trailer `Records::x5_like` of that calibration, written once a binary.
+pub fn insv_refused() -> PathBuf {
+    static FILE: OnceLock<PathBuf> = OnceLock::new();
+    FILE.get_or_init(|| {
+        let spec = InsvSpec::small();
+        let mut long = x5_like();
+        for block in &mut long.blocks {
+            block.fx *= 1.07;
+            block.fy *= 1.07;
+        }
+        let records = Records::x5_like(
+            std::slice::from_ref(&long),
+            &spec.calib,
+            spec.frames,
+            spec.rate,
+        );
+        retrailered("insv-refused", &records, None)
+    })
+    .clone()
+}
+
+/// [`insv_small`]'s file with synth's two X5-like calibrations in its
+/// trailer, V3's and V6's (`x5_like` and `x5_like_v6`), so that its
+/// field 136 names V6 in use and its source's geometry reads V6 under
+/// the table's reading of it, which the Stitch pane's V6 reading switch
+/// shows (M3 plan 13.3). The cut's tracks with `Records::x5_like` of
+/// both appended as its trailer, with no coding: the tracks' pictures
+/// are V3's, which no test of this file reads. Written once a binary.
+pub fn insv_v6() -> PathBuf {
+    static FILE: OnceLock<PathBuf> = OnceLock::new();
+    FILE.get_or_init(|| {
+        let spec = InsvSpec::small();
+        let records = Records::x5_like(
+            &[x5_like(), x5_like_v6()],
+            &spec.calib,
+            spec.frames,
+            spec.rate,
+        );
+        retrailered("insv-v6", &records, None)
+    })
+    .clone()
+}
+
+/// [`insv_small`]'s file under the field 2 of the built-in table's
+/// refusing row of no camera (camera's `known::REFUSED_FIELD_2`), so that
+/// its probe report's `camera_file.table_refusal` holds the table's
+/// words (M3 plan 5.3; amendment 11's "a camera the table refuses").
+/// The cut's tracks with `InsvSpec::small()`'s records, field 2
+/// replaced, appended as its trailer: the bytes `write_insv` writes of
+/// that spec, with no coding. Written once a binary.
+pub fn insv_unstitchable() -> PathBuf {
+    static FILE: OnceLock<PathBuf> = OnceLock::new();
+    FILE.get_or_init(|| {
+        let mut records = InsvSpec::small().records;
+        let named = records
+            .metadata
+            .iter_mut()
+            .find(|f| f.number == 2)
+            .expect("field 2, the model");
+        *named = Field::string(2, known::REFUSED_FIELD_2);
+        retrailered("insv-unstitchable", &records, None)
+    })
+    .clone()
+}
+
+/// Step until the app shows the open file's pair stitched
+/// (`AppState::stitched`, M3 plan 13.2), or fail with the notices' texts
+/// and the snapshot's lock.
+pub fn until_stitched(h: &mut Harness<'_, SpherecutApp>) {
+    let limit = Duration::from_secs(20);
+    let start = Instant::now();
+    loop {
+        h.step();
+        let s = &h.state().state;
+        if s.stitched() {
+            return;
+        }
+        if start.elapsed() >= limit {
+            let notices: Vec<String> = s.notices.all().iter().map(|n| n.copy_text()).collect();
+            panic!(
+                "not stitched within {limit:?}: notices {notices:#?}; lock {:?}",
+                s.snapshot.lock
+            );
+        }
+        pace(Duration::from_millis(5));
+    }
 }
 
 /// A doctor report with `issues` and nothing else.

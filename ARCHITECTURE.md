@@ -96,7 +96,7 @@ samples reach it from playback's `audio-decode` thread.
 | `spherecut-playback` | The headless playback engine (D34), with no UI type: the `Player` the GUI's viewer and the playback benchmarks drive (commands that never wait, `present` once a UI frame, `snapshot`, `events`, shutdown), which the export doesn't: it runs threads of its own (D52); a decode worker per video stream, on a decoder chosen from doctor's checks (`decoder`), with seeks answered from the cache's runs and catch-up; the bounded frame cache (`FrameCache`: decoded frames linked by run, the window ahead of the playhead, eviction and back-pressure) and its budget (`budget`: from `/proc/meminfo` and cgroup v2 limits, or a size given); the GPU slots (`SlotRing`) the upload thread fills and the presenter shows from; the file's audio (`audio`: `DeviceAudio`, which opens the output and the `audio-decode` thread, and the preroll that waits for audio, D35); and the numbers the overlay, the smoke run and the benchmarks read (`PerfStats`); and the frame lock (`lock`, D67): a camera's two lenses, opened with `Player::open_locked`, shown only as pairs of frames at one clip time | M1 slices 5 and 6; M3.8: `lock` |
 | `spherecut-audio` | The audio output (D35): the default device through cpal (PulseAudio's protocol, else ALSA) on the `audio-out` thread, the null output where there is none, the fake device the A/V tests script; the lock-free chunk ring the decoder fills; the callback all three run; and `AudioClock`, the clock video follows. Later mixing, ambisonics and loudness | M1 slice 6; M6 |
 | `spherecut-export` | The export (D52): `Export` runs an `ExportJob`, a project's sequence, on three threads (decode, render through the YUV pass, encode and mux) into a locked temporary file, then one last pass (V2, `SA3D`, the V1 box, the moov first) and section 9's read-back checks before it is put in place; the presets and their bitrates, the software encoders (libx264, libx265, libsvtav1) under a VBV cap, the size estimate and free-space check, audio copied (AAC and PCM cut to the sample), AAC or none; the job handle (progress, cancel, wait, the `Report` with each stage's time) that cli, the app and A2 drive; the VA-API encoders (VBR under the same cap, Mesa's quality level) tried before software, with a restart in software when one fails in its first second, and the decode on VA-API going on in software; the pace an export from the app keeps while the UI is busy (`Pace`, one frame per UI pass) | M2.4; M2.5: VA-API, the order and fallback, the decode path, stage times; M2.7: `Pace` |
-| `spherecut-app` | The GUI (D33, D36): eframe on render's device; the tiles (the viewer beside two rows of tabs: Info, Inspector, Doctor and Files, then Curves and Sphere); the viewer's paint callback, one pixel per pixel; the drag, zoom and projection switch (`view`); transport and scrubbing; the doctor check on a worker and its banners; the player's notices (`notices`); the overlay (`overlay`), the settings and their window (`settings`), the raw view, the smoke run (`smoke`) and the toolkit check's timeline prototype (`proto`, D53); `run`, which the CLI calls with no command; the reframer (M2.6, D54): the open project and its undo history (`doc`), the file work as jobs (each project file opened under its lock with the history beside it, and never saved over a file changed on disk: A2.3, D57), the keyed view and look-around and the output frame (`reframe`), and the timeline strip (`timeline`); and (M2.7, D55) the curve editor (`curves`), the sphere overview (`overview`), the Inspector and look-at targets (`inspector`) and the export window with its job (`export`). `SpherecutApp::ui` takes an egui `Ui` and no eframe type, so kittest drives what eframe runs | M1 slices 7 and 8, M2.6, M2.7 |
+| `spherecut-app` | The GUI (D33, D36): eframe on render's device; the tiles (the viewer beside two rows of tabs: Info, Inspector, Doctor and Files, then Curves, Sphere and, since M3.10, Stitch); the viewer's paint callback, one pixel per pixel, which since M3.10 (D70) paints a camera's locked pair stitched through the project's rig (its `DrawKey` the two lenses' slots and frames by track, the view, the filter, the debug mode and the rig's revision; `Doc.rig`, built again by `Doc::sync_rig` only when the source, the tune in use or the lenses' sides change); the drag, zoom and projection switch (`view`); transport and scrubbing; the doctor check on a worker and its banners; the player's notices (`notices`); the overlay (`overlay`), the settings and their window (`settings`), the raw view, the smoke run (`smoke`) and the toolkit check's timeline prototype (`proto`, D53); `run`, which the CLI calls with no command; the reframer (M2.6, D54): the open project and its undo history (`doc`), the file work as jobs (each project file opened under its lock with the history beside it, and never saved over a file changed on disk: A2.3, D57), the keyed view and look-around and the output frame (`reframe`), and the timeline strip (`timeline`); and (M2.7, D55) the curve editor (`curves`), the sphere overview (`overview`), the Inspector and look-at targets (`inspector`) and the export window with its job (`export`); and since M3.10 (D70) the camera half of the open flow and the window's `set_source` edits ("Stitch it", "Treat as equirect", Swap lenses, the table's geometry: `source`), the Stitch pane (`stitch`: the geometry's status and evidence read-only, its conventions as switches behind Advanced, each lens's numbers, the seam's width, distance and view), the stitched overview with its band and the lenses' axes, the lock's notices, and the tests' switches (`AppState.controls`, which the app never sets). `SpherecutApp::ui` takes an egui `Ui` and no eframe type, so kittest drives what eframe runs | M1 slices 7 and 8, M2.6, M2.7; M3.10: the stitched viewer and overview, `source`, `stitch` |
 | `spherecut-agent` | Agent integration (D23, D43 to D46, D57 to D59): the MCP server (`rpc`) and its eleven tools with their hand-written schemas and the validator for them (`tools`, `schema`, `ops`): probe, look, analyze, check and doctor (A1), then project, edit, undo, render, job and compare (A2), of which `spherecut call` runs all but render and job (`CALL_REFUSES`); the roots (`roots`), every limit an agent is held to (`limits`), a tool's failure with its code (`error`) and text from media files made safe to hand on (`text`); the JSON contract of `--json` (`contract`, D27); frame's core that look renders through (`still`), and since M3.5 a camera's pair opened, sought and stitched (`Still::open_pair`, `StillPair`, by `pair_stitching`'s calibration and geometry): on the GPU since M3.7, each lens decoded as `Still::open` decodes one stream (two copy-outs under path B, two imports under zero copy, the bytes otherwise) and drawn through `StillRenderer`'s pair, or on the CPU reference with no GPU, which `frame` and, since M3.7, `look` stitch through (`look` decodes by the copy path alone: it has no zero copy), look's canvas and font (`image`, `font`), the instructions and the skill; A2's project ops (`ops::project`, `ops::edit`, `reference`), render jobs (`jobs`, `ops::render`, `ops::job`), and a project's frames for compare, look and check (`ops::sequence`, `ops::compare`); since M3.2, what `doctor --file` says of a camera's file (`doctor_file`) and a recording's files grouped by camera's naming rule (`ops::clips`); since M3.9, schema 2's sources: `project create` and `edit`'s `add_media` make a camera's file a `dual_fisheye` source (media's `camera_source`), `set_source`'s camera form takes the calibration from the file (`calibration_mismatch` when a source sent whole isn't the file's), `set_stitch` and `set_caps`, the summary's `source`, `warnings` on every tool's result (F049), media named by id in errors (F051), and `not_yet` for a project of a camera's pair in look, compare, check and render until M3.11; later the GUI attach bridge | A1, A2; M3.2: `doctor_file`; M3.5: `Still::open_pair`; M3.9: the camera form, `calibration_mismatch`, `warnings` on every result, `not_yet`; M3.7: the pair on the GPU, `look` at a camera's file |
 | `spherecut-cli` | The `spherecut` binary: the GUI with no command (slice 7), `probe`, `doctor`, `frame` (and `frame --project`, a sequence's frame as the export renders it; since M3.5 `--projection equirect`, and a camera's pair stitched with `--geometry` (since M3.6 a whole geometry from a file too, `file=`), `--stitch-distance` and `--seam`, on the GPU since M3.7 or on the CPU under `--reference`, or one lens raw with `--lens`), `render` (a project's export, one envelope a line, D51; a project of a camera's pair is refused `not_yet` until M3.11, as `frame --project` refuses it), `mcp`, `call` and `agents install-skill` (A1). Its library half re-exports `spherecut_agent::contract` as `contract`, and since M3.6 holds `rig-fit` (`fit`, M3 plan 8.9), the developer tool that fits a camera's geometry to its clips: the named frames decoded in software a pair at a time, the calibration and the table's geometry through camera's `stitching` (cli depends on camera for them, for record 2's thumbnail and for the table's row, D28), render's fit and 8.6's rules, and the report as JSON with the row the table would hold. The `fit` feature gates the `rig-fit` binary alone: the module is always built, so that its tests run in `cargo xtask check` | M0: `probe`, `doctor`; M1: the JSON contract; slice 4: `frame`; slice 7: the GUI; A1: `mcp`, `call`, `agents install-skill`; M2.5: `render`, `frame --project`; M3.5: frame on a camera's pair; M3.9: `not_yet` and `provisional_geometry` in `render` and `frame --project`; M3.7: frame's pair on the GPU; M3.6: `fit` and the `rig-fit` binary, `--geometry file=` |
 | `xtask` | `check`, `compat` (clippy and a link of the tests against other FFmpeg builds, and Tier 1 against one, D2), `gen-media`, `hw-test`; since M3.6 `fit-matrix` (the fit's planted-truth matrix, M3 plan 8.5: one run of render's `fit_matrix` test, in release or with `--dev` in the dev profile, which sets `SPHERECUT_FIT_MATRIX_OUT`, the file the test writes its report to and skips without, to the caller's own value or to `fit-matrix/report.json` in cargo's target directory, passes `--only` on unread as `SPHERECUT_FIT_MATRIX_ONLY` and without the flag takes that variable out of the run, so the caller's shell can't narrow it, prints the report with its path, and fails when the test fails, is skipped or doesn't run, or writes no report) and `props` (the property tests of the crates a diff touches, a moved file touching both its crates, and of every crate whose tests link one, by `cargo metadata`, each property target alone at `PROPTEST_CASES=100000`; the project review's F060). Both read cargo's and libtest's output as `hw-test` does | M0; `compat` from 2026-10-24; M3.6: `fit-matrix`, `props` |
@@ -1050,14 +1050,62 @@ without waiting.
   pixels and inset by one (`viewer::pixel_rect`). `Player::present`
   gives the slot to show, and the paint callback's `prepare` projects it
   into the viewer's own linear target, of the rect's pixel size, only
-  when its `DrawKey` (the slot, the frame in it, the view, the filter)
-  differs from the last one drawn, or the size changed; `paint` encodes
+  when its `DrawKey` (the slots and the frames in them, the view, the
+  filter, the debug mode and the rig's revision; one stream's frame
+  repeats its slot and frame, `DrawKey::one`) differs from the last one
+  drawn, or the size changed; `paint` encodes
   the target one pixel per pixel into egui's pass. A projection counts
   as drawn once `paint` ran after it: egui-wgpu drops what `prepare`
   recorded when the window's surface can't be acquired. `prepare`
   records without `Gpu::check`, so the UI thread never polls the
   device. A 30 fps clip on a
   144 Hz display projects 30 times a second.
+* **A camera's pair, stitched** (M3.10, D70). When
+  `AppState::stitched` holds (the probe has answered for the file the
+  player holds, the table stitches its camera, the project's media is a
+  dual fisheye with a rig built, the pair is open in the order its
+  source names its tracks, the lock is `Locked` and View ▸ Raw lenses is
+  off), each pass takes the pair's two lenses, by track, where
+  they are at one clip time, and packs the doc's rig once for those very
+  slots (`render::rig::pack`, under the source's gains at that time); the
+  viewer and the overview both project that through `SourceRef::Rig`.
+  The rig is `Doc.rig`, `(Rig, rig_rev)`, built again by
+  `Doc::sync_rig` (from `reframe_tick`, after the making, loading and
+  stitching jobs) only when the source, the tune in use (a Stitch pane's
+  preview, else the source's; `Tune::default()` under
+  `AppState.controls.default_tune`, rung 5's control) or the lenses'
+  sides change, and `rig_rev` in the `DrawKey` redraws on a tune change.
+  A pass without both lenses at one time shows the placeholder, never
+  one lens or two times as one picture (D67). A refusal of the builder or
+  the packer raises a Rig notice in its words and the `Lenses` notice
+  beside it, and lets the rig go, so the pair shows as its lenses until
+  it is replaced.
+* **The camera half of the open** (`source`, M3.10). The making job,
+  beside the fingerprint, asks `source::make`, through media's
+  `camera_source`, what the file is (`CameraSource`: not a camera,
+  stitched, no calibration, refused, or a camera the table doesn't
+  stitch), so the UI thread never reads a trailer: a stitched one makes
+  an untitled project whose media is its dual fisheye source; the others
+  make none and say why, and so does a camera's file whose first lens
+  can't be opened (the making ends with that open's notice). The window's source edits are `source`'s: "Stitch
+  it" (the `StitchIt` notice's button, for an equirect media of a
+  camera's file), "Treat as equirect" (Edit menu), Swap lenses and the
+  table's geometry when it supersedes the stored one (11.4), each one
+  `set_source` and one undo step through `AppState::edit`.
+* **The Stitch pane** (`stitch`, M3.10, D70), the lower row's third
+  tab: the source's geometry with its status and evidence, read-only,
+  Swap lenses and the table's button; the conventions as switches behind
+  Advanced, each one `set_source` (a fitted canvas map or fitted
+  extrinsics shown as a line that wraps under the grid); lens A and lens B (calibration blocks 0 and 1,
+  the track in each heading) with their yaw, pitch, roll, centre, radius
+  and FOV; the seam's width, its distance in q and in metres with ∞,
+  each lens's band where the rig makes it other than the width (its
+  least and greatest width round the seam, `band_range`), and the seam
+  view, which sets the viewer's debug mode and edits nothing. Each
+  number is the Inspector's `number()`: held, it previews on a clone of
+  the project through core's `Gesture`, the doc's `tune_preview` feeding
+  the rig; released, it is one `set_stitch` of the whole tune. With no
+  pair it says why in one line.
 * **Input.** A drag grabs the world direction under the pointer and
   keeps it there, level (Ctrl: free); scrolling and `zoom_delta` zoom
   about the pointer; double-click plays or pauses; the keys of the Help
@@ -1103,7 +1151,13 @@ without waiting.
   neighbours' spins (`follow_spin`). The sphere overview (`overview`)
   draws its thumbnail through a paint callback of its own
   (`OverviewCallback`) with the viewer's projector, flat, into a
-  texture redrawn only when the frame or its size changes. The export
+  texture redrawn only when the frame or its size changes. Since M3.10
+  (D70) a pair shown stitched is its own thumbnail, stitched through the
+  pass's packed rig at no less than `overview::STITCHED_MIN_PX` (160)
+  physical pixels wide, with the band where both lenses weigh shaded and
+  each lens's axis ringed by egui's painter from the rig
+  (`overview::rig_marks`, made again only when `rig_rev` changes); a
+  file shown as its lenses has no thumbnail. The export
   window (`export::window`) edits the sequence's output and export
   settings, checks audio copy on a job (`export-audio`), starts the
   export on a job (`export-start`) from a clone of the project, then
@@ -1129,8 +1183,9 @@ without waiting.
 * **The overlay** (F3 or View ▸ Overlay, slice 8, D40) is labels over
   the viewer's top-left corner, read once a UI frame from `PerfStats`,
   the snapshot and the audio output's stats, all without a lock that
-  waits: where the first stream decodes and on which GPU; decode and
-  download, and under them, once a VA-API decoder has drained a frame
+  waits: where the first stream decodes and on which GPU; decode (for
+  a locked pair each lens's by its stream, since M3.10) and download,
+  and under them, once a VA-API decoder has drained a frame
   or failed to, the drain's mode, time and surfaces waited for;
   upload's CPU and GPU time; the projection's CPU time and its GPU time
   from timestamps (`GpuTimers`, read back a frame late, "n/a" without
@@ -1151,21 +1206,40 @@ without waiting.
   or from an older version, loads with its values brought into range
   and the missing ones at their defaults.
 * **The raw view** (slice 8, D40) shows a source that isn't equirect,
-  or a camera's raw file with one video stream a lens, flat: a column
+  or a camera's lenses that aren't shown stitched, flat: a column
   per stream, each picture as large as its aspect fits and centred,
   black around it (render's flat pass, `Projector::record_flat_unchecked`,
   into a `LinearTarget` per column, painted under a scissor each). A
   drag does nothing there. The file opens on its best stream; when the
   Info pane's probe finds two or more video streams of one size (cover
-  art aside), the app opens it again with all of them, and a notice says
-  stitching arrives in M3. Since M3.8 two such streams, as a camera's
-  two lenses are, open as one locked pair (`Player::open_locked`, D67),
-  shown only as pairs of frames at one clip time; three or more still
-  open side by side with `open_streams`.
+  art aside), the app opens it again with all of them. Since M3.8 two
+  such streams, as a camera's two lenses are, open as one locked pair
+  (`Player::open_locked`, D67), shown only as pairs of frames at one
+  clip time; three or more still open side by side with
+  `open_streams`. Since M3.10 (D70) a locked pair with a calibration
+  the table stitches and a rig built is stitched, no raw view
+  (`AppState::raw_view` is false when `AppState::stitched` holds), and
+  the raw view stays for View ▸ Raw lenses (a view setting of the
+  session, never saved, which draws each lens's 90° and θ_max circles
+  over it, `viewer::lens_circles`) and for a pair that can't be
+  stitched, each with a notice that says why: a lock refused (the
+  player's `LockRefused`, by its field), no calibration a stitch reads,
+  a camera the table doesn't stitch (in the table's own words), a source
+  `validate` refuses, a rig the builder or the packer refuses, or a
+  project that treats the file as one picture or whose source is a
+  camera's EAC pair. Lenses open in another order than the source names
+  them are never stitched. While the lock is still pending the raw view is chosen, but nothing of
+  the pair is drawn and no notice is raised (M3 plan section 9). The lock's
+  events are held with the open they came in and judged by the first
+  fresh snapshot (`AppState::judge_lock_events`), so a last file's
+  never lands on the next.
 * **The smoke run** (`spherecut --smoke <clip> --smoke-out <json>`,
   hidden, slice 8, D37 and D40) drives the app from its own passes
   (`smoke::SmokeDriver`): it opens the clip with the default settings
-  and the overlay on, waits for its first frame, plays it for
+  and the overlay on, waits for its first frame (for a camera's file,
+  until nothing of its open is pending, the pair is locked or refused,
+  and the picture that will play is painted: the pair stitched, or its
+  lenses with Raw lenses asked or a notice that says why), plays it for
   `--smoke-seconds` or to its end, gathers every stage's samples as they
   come (`PerfStats::samples_after`), takes a screenshot
   (`ctx.request_screenshot`, downscaled to 960 pixels wide), writes
@@ -1187,7 +1261,16 @@ without waiting.
   frame (at most `CONTROL_WAIT`, 250 ms), breaking D34's rule on
   purpose and only under `--smoke`. The document's `asked` says which
   of them the run had; hw-test's Tier 2 `gui_decode_behind` runs them
-  (below, "Testing tiers"). The VA-API copy path's stall shows in the
+  (below, "Testing tiers"). Two more (M3.10, D70) play a camera's file:
+  `--smoke-raw-lenses` turns View ▸ Raw lenses on from the first pass,
+  and `--smoke-yaw DEG` turns the first view key DEG in yaw from where
+  it looks, one undo step, the run starting once that view is painted
+  (a run that can't turn it plays unturned, with a warning). The
+  document then says whether the pair was shown stitched at every pass
+  it played (`stitched`) and each stream's own decode times
+  (`streams[].decode_ms`); `gui_smoke` plays clip 8 stitched with
+  `--smoke-yaw 90`, so that the seam is in view, and the X5 raw view
+  with `--smoke-raw-lenses`. The VA-API copy path's stall shows in the
   document too: `vaapi_drain` names the drain the player ran with
   (`SPHERECUT_VAAPI_DRAIN`, `download` by default, "The VA-API drain"
   below), and unless it is off `drain` says what the drains waited for:

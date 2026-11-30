@@ -11,26 +11,31 @@ use std::time::{Duration, Instant};
 use egui_tiles::{Container, Tile, TileId, Tiles, Tree};
 use spherecut_core::Time;
 use spherecut_core::clock::Clock;
-use spherecut_core::project::Orientation;
+use spherecut_core::project::{Orientation, Source};
 use spherecut_media::backend::{MediaBackend, SeekMode, VideoStreamInfo};
 use spherecut_media::doctor::{DoctorReport, Issue, Severity};
 use spherecut_playback::{
-    AudioOutputFactory, HwPromise, HwSupport, LockSpec, PlayState, Player, PlayerConfig,
-    PlayerEvent, PlayerParts, PlayerSnapshot, Presented, Repaint,
+    AudioOutputFactory, HwPromise, HwSupport, LockSpec, LockStatus, PlayState, Player,
+    PlayerConfig, PlayerEvent, PlayerParts, PlayerSnapshot, Presented, Repaint,
 };
-use spherecut_render::{Filter, Framing, Gpu, ViewParams};
+use spherecut_render::{DebugMode, Filter, Framing, Gpu, SlotGeom, ViewParams};
 use spherecut_sphere::grab::{GrabFit, GrabStart};
 
+use crate::doc::Doc;
 use crate::jobs::{Job, Poll};
-use crate::notices::{Notice, NoticeKind, Notices};
+use crate::notices::{
+    LENSES_EAC_PAIR, LENSES_EQUIRECT, LENSES_NO_CAMERA, LENSES_OTHER_TRACKS, Notice, NoticeKind,
+    Notices,
+};
 use crate::overlay::OverlayState;
 use crate::panes::{FilesPane, InfoPane};
 use crate::reframe::{Look, NOT_KEYED, Reframe};
 use crate::settings::{self, Settings};
 use crate::smoke::SmokeDriver;
+use crate::source::TREAT_AS_EQUIRECT;
 use crate::transport::{self, Scrub};
 use crate::view::{Preset, ViewState, ZOOM_PER_POINT, ZOOM_STEP};
-use crate::viewer::{self, DrawKey, RawDraw, RawKey, ViewerCallback};
+use crate::viewer::{self, DrawKey, RawDraw, RawKey, ViewerCallback, ViewerSource};
 
 /// The panes the tiles hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -43,19 +48,23 @@ pub enum Pane {
     Inspector,
     Curves,
     Sphere,
+    /// M3's (M3 plan section 13.3).
+    Stitch,
 }
 
 impl Pane {
     /// The side panes, in their tabs' order: [`Pane::UPPER`] of them in
-    /// the upper tabs, the rest under them, so that neither row of tabs
-    /// is wider than the side of a 960-point window.
-    pub const SIDE: [Pane; 6] = [
+    /// the upper tabs, the rest under them. The upper row is M2's, laid
+    /// out to fit the side of a 960-point window; the lower row's three,
+    /// Curves, Sphere and Stitch, are unmeasured there.
+    pub const SIDE: [Pane; 7] = [
         Pane::Info,
         Pane::Inspector,
         Pane::Doctor,
         Pane::Files,
         Pane::Curves,
         Pane::Sphere,
+        Pane::Stitch,
     ];
     pub const UPPER: usize = 4;
 
@@ -68,13 +77,11 @@ impl Pane {
             Pane::Inspector => "Inspector",
             Pane::Curves => "Curves",
             Pane::Sphere => "Sphere",
+            Pane::Stitch => "Stitch",
         }
     }
 }
 
-/// The layout of section 7.2 with M2's tabs: the viewer, and beside it
-/// the Info, Inspector, Curves, Sphere, Doctor and Files tabs, split
-/// 3 : 1.
 /// Whether a drag that stopped this frame was let go with Escape, which
 /// egui ends a drag on: it restores the start rather than keeping the
 /// move (M2 plan section 4.3).
@@ -82,6 +89,22 @@ pub(crate) fn escaped(ui: &egui::Ui) -> bool {
     ui.input(|i| i.key_pressed(egui::Key::Escape))
 }
 
+/// Whether `a` and `b` name the same streams, in any order: the probe's
+/// lenses in the file's order and a camera source's tracks, which name
+/// the same two whichever comes first (M3 plan 11.1; `validate` asks only
+/// that they differ and that the first is the media's video).
+pub(crate) fn same_streams(a: &[usize], b: &[usize]) -> bool {
+    let sorted = |s: &[usize]| {
+        let mut v = s.to_vec();
+        v.sort_unstable();
+        v
+    };
+    sorted(a) == sorted(b)
+}
+
+/// The layout of section 7.2 with M2's and M3's tabs: the viewer, and
+/// beside it the Info, Inspector, Curves, Sphere, Stitch, Doctor and
+/// Files tabs, split 3 : 1.
 pub fn default_tree() -> Tree<Pane> {
     let mut tiles = Tiles::default();
     let viewer = tiles.insert_pane(Pane::Viewer);
@@ -101,28 +124,39 @@ pub fn default_tree() -> Tree<Pane> {
 }
 
 /// A saved layout with every pane: one from before a pane was added gets
-/// it as a tab beside Info's (or the first tabs), else beside the root.
+/// it as a tab. A pane of the lower row (at [`Pane::UPPER`] or later in
+/// [`Pane::SIDE`]) joins the tabs that hold the first other pane of that
+/// row, in `SIDE`'s order, that the layout holds in tabs: Curves' tabs,
+/// else Sphere's, for the Stitch pane. Any other pane, and a lower-row
+/// pane where no tabs hold another of its row, joins the tabs that hold
+/// Info, else the first tabs, else the root.
 pub fn with_every_pane(mut tree: Tree<Pane>) -> Tree<Pane> {
+    let lower = &Pane::SIDE[Pane::UPPER..];
     for pane in std::iter::once(Pane::Viewer).chain(Pane::SIDE) {
         if tree.tiles.find_pane(&pane).is_some() {
             continue;
         }
         let id = tree.tiles.insert_pane(pane);
-        let tabs = tree
-            .tiles
-            .find_pane(&Pane::Info)
-            .and_then(|info| tree.tiles.parent_of(info))
-            .filter(|p| {
-                matches!(
-                    tree.tiles.get(*p),
-                    Some(Tile::Container(Container::Tabs(_)))
-                )
-            })
-            .or_else(|| {
-                tree.tiles.iter().find_map(|(id, t)| {
-                    matches!(t, Tile::Container(Container::Tabs(_))).then_some(*id)
+        let tabs_of = |p: &Pane| {
+            tree.tiles
+                .find_pane(p)
+                .and_then(|tile| tree.tiles.parent_of(tile))
+                .filter(|p| {
+                    matches!(
+                        tree.tiles.get(*p),
+                        Some(Tile::Container(Container::Tabs(_)))
+                    )
                 })
-            });
+        };
+        let row = lower
+            .contains(&pane)
+            .then(|| lower.iter().filter(|p| **p != pane).find_map(tabs_of))
+            .flatten();
+        let tabs = row.or_else(|| tabs_of(&Pane::Info)).or_else(|| {
+            tree.tiles
+                .iter()
+                .find_map(|(id, t)| matches!(t, Tile::Container(Container::Tabs(_))).then_some(*id))
+        });
         match tabs.or(tree.root) {
             Some(parent) => {
                 if let Some(Tile::Container(c)) = tree.tiles.get_mut(parent) {
@@ -232,12 +266,59 @@ pub struct AppState {
     pub overlay: OverlayState,
     /// The open project (M2 plan section 10).
     pub reframe: Reframe,
-    /// The first stream's frame on screen this pass, for the sphere
-    /// overview's thumbnail: held, as the viewer's is, until egui has
-    /// submitted the pass.
-    pub overview_frame: Option<(Arc<spherecut_render::GpuFrame>, RawKey)>,
+    /// The sphere overview's picture this pass, with the key it draws by:
+    /// the first stream's frame on screen, or a stitched pair's two
+    /// lenses with the rig packed for them, which the viewer's projection
+    /// takes too (M3 plan 13.2). Held, as the viewer's frames are, until
+    /// egui has submitted the pass.
+    pub overview_frame: Option<(ViewerSource, DrawKey)>,
     /// The export window and the export running (section 10.6).
     pub export: crate::export::ExportUi,
+    /// View ▸ Raw lenses (M3 plan 13.2): the open pair shown as its
+    /// lenses. A view setting for the session, from file to file, never
+    /// saved.
+    pub raw_lenses: bool,
+    /// The lock's events (LockRefused, LensShort) waiting for a fresh
+    /// snapshot to judge them, each with the open the window held when it
+    /// came (the snapshot's epoch): one that came with the copy from
+    /// before waits for the first pass that reads the status itself, and
+    /// one held across another open is dropped
+    /// (`AppState::judge_lock_events`).
+    lock_events: Vec<(u64, PlayerEvent)>,
+    /// The Info pane's report of the open file, with its path: set when
+    /// the probe of the file the player holds ends, and dropped with the
+    /// file's streams when another file opens or the file closes.
+    pub probed: Option<(PathBuf, Arc<spherecut_media::probe::ProbeReport>)>,
+    /// The file and the tracks, in its source's order, that
+    /// [`AppState::open_pair`] opened as a locked pair: the probe's
+    /// reopen of those very lenses is skipped. Set after its
+    /// `forget_file`, cleared by the next, so it never outlives its open.
+    paired: Option<(PathBuf, [usize; 2])>,
+    /// The tests' switches.
+    #[doc(hidden)]
+    pub controls: Controls,
+}
+
+/// The tests' switches, in the manner of the player's `old_idle_rule`:
+/// the app never sets them.
+#[doc(hidden)]
+#[derive(Debug, Default)]
+pub struct Controls {
+    /// The rig is built with `Tune::default()` in place of the source's
+    /// tune (`Doc::sync_rig`'s `default_tune`): rung 5's control, which
+    /// holds the viewer to the still renderer on 11.5's fixture with the
+    /// tune dropped and must fail (M3 plan 22.1's M3.10 row).
+    pub default_tune: bool,
+    /// A stitched pass packs a pair whose lenses' frames are of two clip
+    /// times, as though `AppState::pass_picture` had no guard against
+    /// them (D67): the control of the test that holds the guard, which
+    /// hands the pass such a pair under a snapshot still locked.
+    pub pair_of_two_times: bool,
+    /// The Stitch pane draws a fitted canvas map or fitted extrinsics as
+    /// a row of Advanced's grid, as before the M3.10 review's R7, where
+    /// the grid lays its words out on one line past the pane's edge: the
+    /// control of the test that holds them inside the pane.
+    pub fitted_in_grid: bool,
 }
 
 /// The app.
@@ -371,6 +452,11 @@ impl SpherecutApp {
             reframe: Reframe::default(),
             overview_frame: None,
             export: crate::export::ExportUi::default(),
+            raw_lenses: false,
+            lock_events: Vec::new(),
+            probed: None,
+            paired: None,
+            controls: Controls::default(),
         };
         if let Some(path) = open.into_iter().next() {
             state.open(path);
@@ -436,8 +522,16 @@ impl SpherecutApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         egui::Panel::top("menu").show(ui, |ui| self.state.menu_ui(ui));
+        let mut asked = None;
         if !self.state.notices.shown().is_empty() {
-            egui::Panel::top("notices").show(ui, |ui| self.state.notices.ui(ui));
+            egui::Panel::top("notices").show(ui, |ui| {
+                asked = self.state.notices.ui(ui);
+            });
+        }
+        // A notice's button, acted on once the banners are drawn: the
+        // edit the Edit menu or a pane would make.
+        if let Some(a) = asked {
+            self.state.notice_action(a);
         }
         self.state.keys(ui);
         // A text field's focus holds the keys, not a scrub's settle.
@@ -446,18 +540,17 @@ impl SpherecutApp {
             self.tree
                 .make_active(|_, tile| matches!(tile, Tile::Pane(Pane::Files)));
         }
+        // The lock's events that waited for a fresh snapshot, the pass's
+        // picture, packed once for the viewer and the overview, and a short
+        // lens's notice worded for the rig there is now. A notice raised
+        // here comes after the banners were drawn, so one more pass shows
+        // it, the window idle or not.
         let filter = self.state.view.filter;
-        self.state.overview_frame = self.state.presented.as_ref().and_then(|p| {
-            let f = p.frames.first()?;
-            Some((
-                f.gpu.clone(),
-                RawKey {
-                    slot: f.slot,
-                    frame: f.frame,
-                    filter,
-                },
-            ))
-        });
+        let judged = self.state.judge_lock_events();
+        self.state.overview_frame = self.state.pass_picture(&ctx, filter);
+        if judged | self.state.reword_lens_short() {
+            ctx.request_repaint();
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             let mut behavior = Behavior {
                 state: &mut self.state,
@@ -465,6 +558,8 @@ impl SpherecutApp {
             };
             self.tree.ui(&mut behavior, ui);
         });
+        // The Stitch pane's change under way, its tab behind another.
+        crate::stitch::let_go_unless_drawn(&mut self.state);
         settings::window(&mut self.state, ui.ctx());
         crate::reframe::windows(&mut self.state, ui.ctx());
         crate::export::window(&mut self.state, ui.ctx());
@@ -544,10 +639,32 @@ impl AppState {
         self.reframe.span_reset();
     }
 
-    /// The last file's notices and streams forgotten. The machine's
-    /// notices stay, dismissed or not: the doctor's, the adapter's, a
-    /// failed GPU, a missing audio device, a slot the GPU dropped; and
-    /// the project's.
+    /// A media's camera pair at `path` opened at once as a frame-locked
+    /// pair (M3 plan 13.1, D67), its `tracks` in its source's order, never
+    /// with an offset; the last file's notices forgotten, as
+    /// [`AppState::open_media`] forgets them. The probe still answers a
+    /// little later, and the reopen of its lenses is skipped while they
+    /// are these tracks, in either order ([`AppState::paired`]).
+    pub(crate) fn open_pair(&mut self, path: PathBuf, tracks: [usize; 2]) {
+        if self.player.is_none() {
+            return;
+        }
+        self.forget_file();
+        self.paired = Some((path.clone(), tracks));
+        self.info.open(&path);
+        self.view.reset();
+        if let Some(player) = &self.player {
+            player.open_locked(path, tracks, LockSpec::default());
+        }
+        self.reframe.span_reset();
+    }
+
+    /// The last file's notices, streams, report and pair forgotten. The
+    /// machine's notices stay, dismissed or not: the doctor's, the
+    /// adapter's, a failed GPU, a missing audio device, a slot the GPU
+    /// dropped; and the project's. Every notice of a camera's file goes
+    /// with it, and the source's notices the user dismissed for it
+    /// (`Reframe::forget_dismissed`) are shown again for the next.
     pub(crate) fn forget_file(&mut self) {
         // The last file's events, sent since this frame's tick, go with
         // its notices rather than onto the next file's. Once the player
@@ -573,6 +690,9 @@ impl AppState {
             )
         });
         self.streams.clear();
+        self.probed = None;
+        self.paired = None;
+        self.reframe.forget_dismissed();
     }
 
     /// The player's events into notices, the doctor's result into
@@ -608,11 +728,20 @@ impl AppState {
             self.event(e);
         }
         self.reframe_tick();
-        if let Some((path, lenses)) = self.info.take_lenses()
-            && lenses.len() >= 2
+        if let Some((path, lenses, report)) = self.info.take_lenses()
             && self.snapshot.path.as_ref() == Some(&path)
         {
-            self.open_lenses(path, lenses);
+            self.probed = Some((path.clone(), report.clone()));
+            // Opened already, by `open_pair`, as these very lenses, in the
+            // order its source names them, which may be either.
+            let paired = self
+                .paired
+                .as_ref()
+                .is_some_and(|(p, tracks)| *p == path && same_streams(&lenses, tracks));
+            if lenses.len() >= 2 && !paired {
+                self.open_lenses(path, lenses, &report);
+            }
+            self.source_notices();
         }
     }
 
@@ -624,10 +753,23 @@ impl AppState {
     /// lens's stream unlocked. It goes on where it was, playing or not,
     /// and its notices stay. A project file whose video it is stays open, the
     /// lenses in its raw view (m3-plan 13.1); an untitled project made of
-    /// the file is let go, since a raw view makes none. Once M3.10
-    /// stitches a locked pair with a calibration, which isn't a raw view,
-    /// that untitled project has to be kept too.
-    fn open_lenses(&mut self, path: PathBuf, lenses: Vec<usize>) {
+    /// the file's one stream is let go, and when `report`, the probe's,
+    /// names a camera's lenses a project is made again of the pair
+    /// (`Reframe::make_again`), which the making job stitches or answers
+    /// with why not. The Lenses notice goes up at once only where the
+    /// lenses are what the window will go on showing: a file whose report
+    /// names no camera's lenses, and a project's file whose media isn't
+    /// these lenses' camera source; a camera's pair on its way to being
+    /// stitched gets it, with the notice that says why, only if it isn't.
+    /// A project's camera source that names these lenses opens them in
+    /// its own order, whichever it names first, as `open_pair` does: the
+    /// rig's blocks read its tracks by their place in it.
+    fn open_lenses(
+        &mut self,
+        path: PathBuf,
+        lenses: Vec<usize>,
+        report: &spherecut_media::probe::ProbeReport,
+    ) {
         let (at, play) = (self.snapshot.clock, self.snapshot.want_play);
         tracing::info!(?lenses, "opening the lenses of {}", path.display());
         let ours = self
@@ -635,31 +777,46 @@ impl AppState {
             .doc
             .as_ref()
             .is_some_and(|d| d.path.is_some() && d.media().is_some_and(|m| m.path == path));
-        if ours {
+        let camera = report.camera_file.lenses.is_some();
+        let mut order = None;
+        let why = if ours {
             // As a seek would: a change of the view under way is kept.
             self.end_look();
+            let doc = self.reframe.doc.as_ref();
+            match doc.and_then(Doc::media).map(|m| &m.source) {
+                Some(Source::DualFisheye(d)) => {
+                    let tracks = d.tracks.map(|t| t as usize);
+                    if same_streams(&lenses, &tracks) {
+                        order = Some(tracks);
+                        None
+                    } else {
+                        Some(LENSES_OTHER_TRACKS)
+                    }
+                }
+                Some(Source::EacPair(_)) => Some(LENSES_EAC_PAIR),
+                Some(Source::Equirect {}) | None => Some(LENSES_EQUIRECT),
+            }
         } else {
-            // A camera's raw file has no view to key until M3 stitches it.
+            // The one stream's project has no view of the pair to key.
             self.reframe.let_go();
-        }
+            if camera {
+                self.reframe.make_again(path.clone());
+                None
+            } else {
+                Some(LENSES_NO_CAMERA)
+            }
+        };
         let Some(player) = &self.player else {
             return;
         };
-        self.notices.push(
-            Notice::new(
-                NoticeKind::Lenses,
-                Severity::Info,
-                format!(
-                    "A camera's raw file: its {} lenses side by side",
-                    lenses.len()
-                ),
-            )
-            .impact("stitching arrives in M3"),
-        );
+        if let Some(why) = why {
+            self.notices.push(Notice::lenses(lenses.len(), why));
+        }
         self.streams.clear();
-        match lenses[..] {
-            [l0, l1] => player.open_locked(path, [l0, l1], LockSpec::default()),
-            _ => player.open_streams(path, lenses.into_iter().map(Some).collect()),
+        match (order, &lenses[..]) {
+            (Some(pair), _) => player.open_locked(path, pair, LockSpec::default()),
+            (None, &[l0, l1]) => player.open_locked(path, [l0, l1], LockSpec::default()),
+            (None, _) => player.open_streams(path, lenses.into_iter().map(Some).collect()),
         }
         self.reframe.span_reset();
         if at > Time::ZERO {
@@ -675,11 +832,61 @@ impl AppState {
         self.snapshot.streams.len().max(self.streams.len()).max(1)
     }
 
+    /// Whether the open file's pair is shown stitched, through the
+    /// project's rig, and not as its lenses (M3 plan 13.2): a locked pair
+    /// with a calibration the built-in table stitches and a rig built,
+    /// with View ▸ Raw lenses off. The raw view stays for a refused lock,
+    /// a file without a calibration, a camera the table doesn't stitch
+    /// (5.3) and Raw lenses. The pair is open in the source's order: each
+    /// stream, by its place in the open, is the track the rig's blocks
+    /// read at that place (`Rig::build`'s tracks are places in the
+    /// source's `tracks`), so lenses open in another order, as no open of
+    /// the window's opens a camera source's, are shown as lenses rather
+    /// than each through the other's calibration.
+    pub fn stitched(&self) -> bool {
+        let Some(doc) = &self.reframe.doc else {
+            return false;
+        };
+        let (Some(media), Some(camera), Some(_)) = (doc.media(), doc.camera(), &doc.rig) else {
+            return false;
+        };
+        let in_order = self
+            .snapshot
+            .streams
+            .iter()
+            .map(|s| s.asked)
+            .eq(camera.tracks.iter().map(|t| Some(*t as usize)));
+        if !in_order {
+            return false;
+        }
+        // The probe has answered for this file, the one the player holds,
+        // and the table stitches its camera.
+        let probed = self.probed.as_ref().is_some_and(|(path, report)| {
+            *path == media.path
+                && self.snapshot.path.as_ref() == Some(path)
+                && report.camera_file.table_refusal.is_none()
+        });
+        let locked = self
+            .snapshot
+            .lock
+            .as_ref()
+            .is_some_and(|l| l.status == spherecut_playback::LockStatus::Locked);
+        probed && locked && !self.raw_lenses
+    }
+
     /// Whether the viewer shows the raw view (section 7.8): each stream's
-    /// picture flat, for a source that isn't equirect or a camera's raw
-    /// file's lenses, until M3 stitches them.
+    /// picture flat, for a source that isn't equirect or a camera's
+    /// lenses that aren't shown stitched (M3 plan 13.2): a refused or a
+    /// pending lock, a file without a calibration, a camera the table
+    /// doesn't stitch, a rig the packer refused (the pass that packs lets
+    /// the doc's rig go), lenses open in another order than the source's
+    /// and View ▸ Raw lenses. A pair shown stitched
+    /// ([`AppState::stitched`]) is no raw view.
     pub fn raw_view(&self) -> bool {
         use spherecut_media::spherical::Projection;
+        if self.stitched() {
+            return false;
+        }
         self.columns() > 1
             || self.streams.iter().flatten().any(|i| {
                 !matches!(
@@ -689,7 +896,182 @@ impl AppState {
             })
     }
 
-    fn event(&mut self, e: PlayerEvent) {
+    /// This pass's picture, with the key it is drawn by, for the overview
+    /// and, through its own view, for the viewer (M3 plan 13.2): the
+    /// first stream's frame on screen, or for a pair shown stitched its
+    /// two lenses, by track, where the pass holds both at one clip time,
+    /// with the doc's rig packed for those very frames' slots under the
+    /// source's gains at that time. Packed once a pass, so the viewer and
+    /// the overview draw one uniform and a refusal has one home. A
+    /// stitched pass without both lenses at one time (a lock that unlocked
+    /// since the snapshot, a lens without a frame) has no picture: the
+    /// viewer shows its placeholder, never one lens or two times as one
+    /// picture (D67). The packer's refusal raises one Rig notice in its
+    /// words and the Lenses notice, as the builder's does, and lets the
+    /// doc's rig go, so the file shows as its lenses until the rig is
+    /// replaced: `Doc::sync_rig` builds again only when the source, the
+    /// tune used or the lenses' sides change. The notices come after the
+    /// banners were drawn, so it asks `ctx` for one more pass, which shows
+    /// them.
+    fn pass_picture(
+        &mut self,
+        ctx: &egui::Context,
+        filter: Filter,
+    ) -> Option<(ViewerSource, DrawKey)> {
+        let view = viewer::overview_view();
+        let stitched = self.stitched();
+        let frames = &self.presented.as_ref()?.frames;
+        if !stitched {
+            let f = frames.first()?;
+            return Some((
+                ViewerSource::One(f.gpu.clone()),
+                DrawKey::one(f.slot, f.frame, view, filter),
+            ));
+        }
+        let lens = |k: usize| frames.iter().find(|f| f.stream == k);
+        let (a, b) = (lens(0)?, lens(1)?);
+        if a.frame.time != b.frame.time && !self.controls.pair_of_two_times {
+            return None;
+        }
+        let doc = self.reframe.doc.as_mut()?;
+        let gains = doc.camera()?.gains.at(a.frame.time);
+        let (rig, rig_rev) = doc.rig.as_ref()?;
+        let slots = [SlotGeom::of(&a.gpu), SlotGeom::of(&b.gpu)];
+        match spherecut_render::rig::pack(rig, slots, gains) {
+            Ok(uniform) => Some((
+                ViewerSource::Pair {
+                    lenses: [a.gpu.clone(), b.gpu.clone()],
+                    rig: Box::new(uniform),
+                },
+                DrawKey {
+                    slots: [a.slot, b.slot],
+                    frames: [a.frame, b.frame],
+                    view,
+                    filter,
+                    debug: DebugMode::Off,
+                    rig_rev: *rig_rev,
+                },
+            )),
+            Err(e) => {
+                tracing::warn!(error = %e, "the rig can't be packed: the pair shows as its lenses");
+                // As the builder's refusal does (`rig_tick`): the Rig
+                // notice in the packer's words, and the Lenses notice
+                // saying why the lenses show. Both go when a rig is next
+                // built, or with the file.
+                self.notices.push(Notice::rig(&e.to_string()));
+                self.notices
+                    .push(Notice::lenses(2, crate::notices::LENSES_RIG));
+                doc.rig = None;
+                ctx.request_repaint();
+                None
+            }
+        }
+    }
+
+    /// The open pair's short lens and how many frames short it is, from
+    /// the snapshot's two streams' frame counts, the ones the player's
+    /// lock compared: `None` without two counts or when they agree. A
+    /// worker sets its stream's info before it says `Opened`, and the
+    /// lenses' workers say theirs in either order, so the snapshot holds
+    /// both counts once a LensShort was sent, where the window's own
+    /// streams can still lack the other lens's.
+    fn short_lens(&self) -> Option<(usize, u64)> {
+        let count = |k: usize| self.snapshot.streams.get(k)?.info.as_ref()?.frame_count;
+        let (a, b) = (count(0)?, count(1)?);
+        match a.cmp(&b) {
+            std::cmp::Ordering::Greater => Some((1, a - b)),
+            std::cmp::Ordering::Less => Some((0, b - a)),
+            std::cmp::Ordering::Equal => None,
+        }
+    }
+
+    /// A pair's lens by its stream, as the window names lenses: its
+    /// calibration block's letter with its track ("Lens B, track 0"), the
+    /// block the doc's rig gives that track, or its track alone while
+    /// there is no rig.
+    fn lens_name(&self, stream: usize) -> String {
+        let rig = self.reframe.doc.as_ref().and_then(|d| d.rig.as_ref());
+        match rig.and_then(|(r, _)| r.lenses.iter().position(|l| l.track == stream)) {
+            Some(block) => format!("Lens {}, track {stream}", ["A", "B"][block]),
+            None => format!("Track {stream}"),
+        }
+    }
+
+    /// A short lens's notice, while it is up, worded again when the lens's
+    /// name changed: once the doc's rig arrives, with its block's letter,
+    /// and once more if a later rig gives its track to the other block
+    /// (Swap lenses). From the snapshot's frame counts; `push` keeps a
+    /// dismissal. Run every pass; whether it worded the notice again.
+    fn reword_lens_short(&mut self) -> bool {
+        let Some(n) = self.notices.get(&NoticeKind::LensShort) else {
+            return false;
+        };
+        let Some((stream, frames)) = self.short_lens() else {
+            return false;
+        };
+        let words = Notice::lens_short(&self.lens_name(stream), frames);
+        if n.what == words.what {
+            return false;
+        }
+        self.notices.push(words);
+        true
+    }
+
+    /// The lock's events waiting in `lock_events`, judged by this pass's
+    /// snapshot if it read the player's status itself (D36: an event
+    /// carries no open's identity): a LockRefused is the open file's
+    /// while the snapshot shows its open refused on that field, and a
+    /// LensShort while the snapshot shows the pair locked and its frame
+    /// counts give that stream that many fewer. A worker settles the lock under the status's lock
+    /// before it sends, and the tick takes the snapshot after the events,
+    /// so a fresh snapshot of the open an event came under holds that
+    /// open's answer; a last file's event, sent after the next open,
+    /// finds the next file's lock, or none, and is dropped, as is one
+    /// held across an open. Two pairs opened one after the other that
+    /// refuse on one field can't be told apart. A copy from before keeps
+    /// them waiting. Whether a notice went up.
+    fn judge_lock_events(&mut self) -> bool {
+        if !self.snapshot.fresh || self.lock_events.is_empty() {
+            return false;
+        }
+        let mut said = false;
+        for (epoch, e) in std::mem::take(&mut self.lock_events) {
+            if epoch != self.snapshot.epoch {
+                continue;
+            }
+            let ours = match e {
+                PlayerEvent::LockRefused { field } => self
+                    .snapshot
+                    .lock
+                    .as_ref()
+                    .is_some_and(|l| l.status == LockStatus::Refused { field })
+                    .then(|| Notice::lock_refused(field)),
+                PlayerEvent::LensShort { stream, frames } => {
+                    // Only of a pair still locked: one refused since plays
+                    // its lenses apart, and doesn't end at the short one.
+                    let locked = self
+                        .snapshot
+                        .lock
+                        .as_ref()
+                        .is_some_and(|l| l.status == LockStatus::Locked);
+                    let short = locked && self.short_lens() == Some((stream, frames));
+                    short.then(|| Notice::lens_short(&self.lens_name(stream), frames))
+                }
+                _ => None,
+            };
+            if let Some(n) = ours {
+                self.notices.push(n);
+                said = true;
+            }
+        }
+        said
+    }
+
+    /// A player's event into the window's notices and streams: what
+    /// [`SpherecutApp::logic`]'s tick does with each, and what a test
+    /// hands over as a player would send it.
+    #[doc(hidden)]
+    pub fn event(&mut self, e: PlayerEvent) {
         use NoticeKind as K;
         match e {
             PlayerEvent::Opened { stream, info } => {
@@ -787,15 +1169,18 @@ impl AppState {
                 ))
                 .fix("Set a larger cache: SPHERECUT_FRAME_CACHE_MIB=4096 spherecut"),
             ),
-            // The lock's notices are M3.10's (13.2): until then a refused
-            // lock shows the raw view as before, and a short lens ends the
-            // pair unannounced.
+            // An event carries no open's identity, and a worker past its
+            // check can send the last file's after the next open (D36):
+            // the lock's are judged by a fresh snapshot of the open they
+            // came under, this one's or a later pass's.
+            e @ (PlayerEvent::LockRefused { .. } | PlayerEvent::LensShort { .. }) => {
+                self.lock_events.push((self.snapshot.epoch, e));
+                self.judge_lock_events();
+            }
             PlayerEvent::AudioLate
             | PlayerEvent::Decoder { .. }
             | PlayerEvent::StreamEnded { .. }
-            | PlayerEvent::Ended
-            | PlayerEvent::LockRefused { .. }
-            | PlayerEvent::LensShort { .. } => {}
+            | PlayerEvent::Ended => {}
         }
     }
 
@@ -928,6 +1313,11 @@ impl AppState {
                     self.settings.anisotropic = aniso;
                 }
                 ui.checkbox(&mut self.settings.overlay, "Overlay (F3)");
+                // A view of the open pair's lenses, the session's own: no
+                // edit, no notice, and no settings key (M3 plan 13.2).
+                if self.snapshot.lock.is_some() {
+                    ui.checkbox(&mut self.raw_lenses, "Raw lenses");
+                }
                 let sphere = self.reframe.doc.as_ref().is_some_and(|d| {
                     matches!(
                         d.project.the_sequence().output,
@@ -1014,6 +1404,21 @@ impl AppState {
                 run(self);
                 ui.close();
             }
+        }
+        // A camera's pair back to one picture, its lenses shown side by
+        // side (M3 plan 18.2), for any media whose source isn't one.
+        let camera = self
+            .reframe
+            .doc
+            .as_ref()
+            .and_then(Doc::media)
+            .is_some_and(|m| m.source != Source::Equirect {});
+        if ui
+            .add_enabled(camera, egui::Button::new(TREAT_AS_EQUIRECT))
+            .clicked()
+        {
+            self.treat_as_equirect();
+            ui.close();
         }
     }
 
@@ -1254,7 +1659,9 @@ impl AppState {
         }
 
         // What to draw: the first stream's frame on screen, projected, or
-        // in the raw view every stream's, flat.
+        // a stitched pair's two lenses at one time, as the pass packed
+        // them for the overview, through this view and the seam view's
+        // mode, or in the raw view every stream's, flat.
         let presented = self.presented.take();
         let frames = presented.as_ref().map_or(&[][..], |p| &p.frames[..]);
         let mut view = ViewParams::new(self.view.q, self.view.lens);
@@ -1265,17 +1672,28 @@ impl AppState {
             view = ViewParams::equirect(front.quat());
         }
         let filter = self.view.filter;
-        let shown = frames.first().map(|s| {
-            (
-                s.gpu.clone(),
-                DrawKey {
-                    slot: s.slot,
-                    frame: s.frame,
-                    view,
-                    filter,
-                },
-            )
-        });
+        let shown = if self.stitched() {
+            let debug = self.reframe.stitch.seam.debug();
+            self.overview_frame
+                .as_ref()
+                .filter(|(source, _)| matches!(source, ViewerSource::Pair { .. }))
+                .map(|(source, key)| {
+                    let key = DrawKey {
+                        view,
+                        filter,
+                        debug,
+                        ..key.clone()
+                    };
+                    (source.clone(), key)
+                })
+        } else {
+            frames.first().map(|s| {
+                (
+                    ViewerSource::One(s.gpu.clone()),
+                    DrawKey::one(s.slot, s.frame, view, filter),
+                )
+            })
+        };
         self.shown = shown.as_ref().map(|(_, k)| k.clone());
         let raw = if raw {
             frames
@@ -1306,8 +1724,67 @@ impl AppState {
                 perf,
             },
         ));
+        if !flat {
+            self.lens_circles_ui(ui, &vp, frames);
+        }
         drop(presented);
         self.picture_notes(ui, &response, rect, framing.filter(|_| flat));
+    }
+
+    /// In the raw view of a pair whose doc has a rig, each lens's 90° and
+    /// θ_max circles over its column's picture (M3 plan 13.2), from
+    /// `viewer::lens_circles` in its slot's pixels to where `raw_place`
+    /// puts that picture in the viewer's `vp`. The column that shows block
+    /// b is its track's; a column without a frame this pass has none.
+    fn lens_circles_ui(
+        &self,
+        ui: &egui::Ui,
+        vp: &egui::epaint::ViewportInPixels,
+        frames: &[spherecut_playback::ShownFrame],
+    ) {
+        let Some((rig, _)) = self.reframe.doc.as_ref().and_then(|d| d.rig.as_ref()) else {
+            return;
+        };
+        let ppp = ui.ctx().pixels_per_point();
+        let size = viewer::physical(vp);
+        let columns = self.columns();
+        let colours = [
+            egui::Color32::from_rgb(255, 210, 60),
+            egui::Color32::from_rgb(80, 220, 255),
+        ];
+        for (b, lens) in rig.lenses.iter().enumerate() {
+            let Some(frame) = frames.iter().find(|f| f.stream == lens.track) else {
+                continue;
+            };
+            let slot = frame.gpu.shape().size;
+            let (origin, extent) = viewer::raw_place(size, columns, lens.track, slot);
+            let scale = egui::vec2(
+                extent.0 as f32 / slot.0.max(1) as f32,
+                extent.1 as f32 / slot.1.max(1) as f32,
+            );
+            let at = egui::pos2(
+                vp.left_px as f32 + origin[0] as f32,
+                vp.top_px as f32 + origin[1] as f32,
+            );
+            let picture = egui::Rect::from_min_size(
+                at / ppp,
+                egui::vec2(extent.0 as f32, extent.1 as f32) / ppp,
+            );
+            let painter = ui.painter_at(picture);
+            for (circle, colour) in viewer::lens_circles(rig, b).into_iter().zip(colours) {
+                let points = circle
+                    .iter()
+                    .map(|p| {
+                        let px = at + egui::vec2(p.x as f32 * scale.x, p.y as f32 * scale.y);
+                        egui::pos2(px.x / ppp, px.y / ppp)
+                    })
+                    .collect();
+                painter.add(egui::Shape::closed_line(
+                    points,
+                    egui::Stroke::new(1.0, colour),
+                ));
+            }
+        }
     }
 
     /// Drag to look around, and zoom with the wheel or a pinch, the
@@ -1472,6 +1949,7 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
             Pane::Inspector => crate::inspector::inspector_ui(self.state, ui),
             Pane::Curves => crate::curves::curves_ui(self.state, ui),
             Pane::Sphere => crate::overview::overview_ui(self.state, ui),
+            Pane::Stitch => crate::stitch::stitch_ui(self.state, ui),
             Pane::Files => {
                 if let Some(path) = self.state.files.ui(ui) {
                     self.state.settings.last_dir = self.state.files.dir().map(PathBuf::from);
@@ -1491,5 +1969,188 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
             all_panes_must_have_tabs: false,
             ..Default::default()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use spherecut_testkit::control::must_fail;
+
+    use super::*;
+
+    /// The tree a538778's `default_tree` built, before the Stitch pane:
+    /// the viewer, and beside it the tabs of Info, Inspector, Doctor and
+    /// Files over the tabs of Curves and Sphere.
+    fn six_panes() -> Tree<Pane> {
+        let mut tiles = Tiles::default();
+        let viewer = tiles.insert_pane(Pane::Viewer);
+        let mut tabs = |panes: &[Pane]| {
+            let panes = panes.iter().map(|p| tiles.insert_pane(*p)).collect();
+            tiles.insert_tab_tile(panes)
+        };
+        let upper = tabs(&[Pane::Info, Pane::Inspector, Pane::Doctor, Pane::Files]);
+        let lower = tabs(&[Pane::Curves, Pane::Sphere]);
+        let side = tiles.insert_vertical_tile(vec![upper, lower]);
+        let root = tiles.insert_horizontal_tile(vec![viewer, side]);
+        Tree::new(egui::Id::unique("six panes"), root, tiles)
+    }
+
+    /// a538778's rule, kept for the controls: a pane the saved tree lacks
+    /// joins the tabs that hold Info, else the first tabs, else the root.
+    fn old_with_every_pane(mut tree: Tree<Pane>) -> Tree<Pane> {
+        for pane in std::iter::once(Pane::Viewer).chain(Pane::SIDE) {
+            if tree.tiles.find_pane(&pane).is_some() {
+                continue;
+            }
+            let id = tree.tiles.insert_pane(pane);
+            let tabs = tree
+                .tiles
+                .find_pane(&Pane::Info)
+                .and_then(|info| tree.tiles.parent_of(info))
+                .filter(|p| {
+                    matches!(
+                        tree.tiles.get(*p),
+                        Some(Tile::Container(Container::Tabs(_)))
+                    )
+                })
+                .or_else(|| {
+                    tree.tiles.iter().find_map(|(id, t)| {
+                        matches!(t, Tile::Container(Container::Tabs(_))).then_some(*id)
+                    })
+                });
+            match tabs.or(tree.root) {
+                Some(parent) => {
+                    if let Some(Tile::Container(c)) = tree.tiles.get_mut(parent) {
+                        c.add_child(id);
+                    }
+                }
+                None => tree.root = Some(id),
+            }
+        }
+        tree
+    }
+
+    /// How many tiles show `pane`.
+    fn count(tree: &Tree<Pane>, pane: Pane) -> usize {
+        tree.tiles
+            .iter()
+            .filter(|(_, t)| matches!(t, Tile::Pane(p) if *p == pane))
+            .count()
+    }
+
+    /// The container that holds `pane`'s tile, and that tile's place in
+    /// it.
+    fn place(tree: &Tree<Pane>, pane: Pane) -> Option<(TileId, usize)> {
+        let tile = tree.tiles.find_pane(&pane)?;
+        let parent = tree.tiles.parent_of(tile)?;
+        let Some(Tile::Container(Container::Tabs(t))) = tree.tiles.get(parent) else {
+            return Some((parent, usize::MAX));
+        };
+        Some((parent, t.children.iter().position(|c| *c == tile)?))
+    }
+
+    /// Check (i): on the six-pane tree, the Stitch pane is there once, in
+    /// the tabs that hold Curves, after Sphere.
+    fn joins_curves(with: fn(Tree<Pane>) -> Tree<Pane>) -> Result<(), String> {
+        let tree = with(six_panes());
+        let n = count(&tree, Pane::Stitch);
+        let stitch = place(&tree, Pane::Stitch);
+        let curves = place(&tree, Pane::Curves);
+        let sphere = place(&tree, Pane::Sphere);
+        let info = place(&tree, Pane::Info);
+        match (stitch, curves, sphere) {
+            (Some(st), Some(c), Some(sp)) if n == 1 && st.0 == c.0 && st.1 > sp.1 => Ok(()),
+            _ => Err(format!(
+                "{n} Stitch panes, at {stitch:?}; Curves at {curves:?}, Sphere at {sphere:?}, \
+                 Info at {info:?}"
+            )),
+        }
+    }
+
+    /// Check (iv): on a tree split by hand, Curves and Sphere each alone
+    /// in tabs of their own under the upper tabs, the Stitch pane joins
+    /// Curves', SIDE's order deciding, and not Sphere's.
+    fn joins_the_first_of_its_row(with: fn(Tree<Pane>) -> Tree<Pane>) -> Result<(), String> {
+        let mut tiles = Tiles::default();
+        let viewer = tiles.insert_pane(Pane::Viewer);
+        let mut tabs = |panes: &[Pane]| {
+            let panes = panes.iter().map(|p| tiles.insert_pane(*p)).collect();
+            tiles.insert_tab_tile(panes)
+        };
+        let upper = tabs(&[Pane::Info, Pane::Inspector, Pane::Doctor, Pane::Files]);
+        let curves = tabs(&[Pane::Curves]);
+        let sphere = tabs(&[Pane::Sphere]);
+        let side = tiles.insert_vertical_tile(vec![upper, curves, sphere]);
+        let root = tiles.insert_horizontal_tile(vec![viewer, side]);
+        let tree = with(Tree::new(egui::Id::unique("split"), root, tiles));
+        let at = place(&tree, Pane::Stitch).map(|(p, _)| p);
+        match (count(&tree, Pane::Stitch), at) {
+            (1, Some(p)) if p == curves => Ok(()),
+            (n, _) => Err(format!(
+                "{n} Stitch panes, in {at:?}; Curves' tabs are {curves:?}, Sphere's {sphere:?}, \
+                 the upper tabs {upper:?}"
+            )),
+        }
+    }
+
+    /// A layout saved before the Stitch pane gains it in the lower row,
+    /// in the tabs of the first other pane of that row the layout holds,
+    /// in SIDE's order: on M2's six-pane tree (i) and on one split by hand
+    /// (iv). A tree that has every pane comes back as it was (ii), and one
+    /// with no tabs holding a pane of the lower row gets each pane it
+    /// lacks in Info's tabs (iii), as it did before. Controls: a538778's
+    /// rule, every pane beside Info, fails (i) and (iv).
+    #[test]
+    fn an_old_layout_gains_the_stitch_pane_in_the_lower_row() {
+        joins_curves(with_every_pane).unwrap();
+
+        let before = default_tree();
+        let every = std::iter::once(Pane::Viewer).chain(Pane::SIDE);
+        let parents = |t: &Tree<Pane>| {
+            every
+                .clone()
+                .map(|p| {
+                    (
+                        count(t, p),
+                        t.tiles.find_pane(&p).and_then(|id| t.tiles.parent_of(id)),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let want = parents(&before);
+        assert!(want.iter().all(|(n, p)| *n == 1 && p.is_some()), "{want:?}");
+        let after = with_every_pane(before);
+        assert_eq!(
+            parents(&after),
+            want,
+            "(ii): a tree with every pane changed"
+        );
+
+        let mut tiles = Tiles::default();
+        let viewer = tiles.insert_pane(Pane::Viewer);
+        let panes = [Pane::Info, Pane::Doctor, Pane::Files].map(|p| tiles.insert_pane(p));
+        let info = tiles.insert_tab_tile(panes.to_vec());
+        let root = tiles.insert_horizontal_tile(vec![viewer, info]);
+        let tree = with_every_pane(Tree::new(egui::Id::unique("no lower"), root, tiles));
+        for pane in [Pane::Inspector, Pane::Curves, Pane::Sphere, Pane::Stitch] {
+            assert_eq!(
+                (count(&tree, pane), place(&tree, pane).map(|(p, _)| p)),
+                (1, Some(info)),
+                "(iii): {pane:?} isn't in Info's tabs once"
+            );
+        }
+
+        joins_the_first_of_its_row(with_every_pane).unwrap();
+
+        // Controls.
+        let why = must_fail(
+            "a538778's rule on the six-pane tree",
+            joins_curves(old_with_every_pane),
+        );
+        assert!(why.starts_with("1 Stitch panes"), "{why}");
+        must_fail(
+            "a538778's rule on a tree split by hand",
+            joins_the_first_of_its_row(old_with_every_pane),
+        );
     }
 }

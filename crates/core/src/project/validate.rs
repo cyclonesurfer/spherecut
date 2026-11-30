@@ -462,8 +462,9 @@ impl Project {
 
 /// The bounds of a dual-fisheye source's numbers (M3 plan 11.2), in the
 /// units its fields name. `sphere`'s `tune_default_lies_inside_validates_bounds`
-/// copies them.
-mod bounds {
+/// copies them; they are public so that the app's Stitch pane reads them
+/// rather than copying them (M3 plan 13.3).
+pub mod bounds {
     /// Each lens's yaw, pitch and roll, ± degrees.
     pub const YPR_DEG: f64 = 15.0;
     /// Each lens's centre shift, ± canvas pixels.

@@ -50,6 +50,9 @@ pub enum Field {
     Spin(KeyId),
     /// One of a 360 output's front's yaw, pitch and roll.
     Front(usize),
+    /// One of the Stitch pane's numbers (M3 plan 13.3), on a form of the
+    /// pane's own.
+    Stitch(crate::stitch::StitchField),
 }
 
 /// A number being changed, and its value so far.
@@ -70,26 +73,29 @@ pub struct Inspector {
     morph_to: Option<Projection>,
 }
 
-enum Action {
+pub(crate) enum Action {
     Edit(&'static str, Vec<Edit>),
     Editing(Option<Editing>),
     Preview(Option<spherecut_core::project::ViewAnim>),
     Front(Option<Orientation>),
+    /// A tune being changed in the Stitch pane, for the doc's
+    /// `tune_preview`, as `Preview` is a view's.
+    Tune(Option<spherecut_sphere::rig::Tune>),
     Rename(Option<(TargetId, String)>),
     MorphTo(Projection),
     Seek(Time),
 }
 
 /// A field's value as an undo step: its label and edits.
-type Commit = dyn Fn(&Doc, f64) -> (&'static str, Vec<Edit>);
+pub(crate) type Commit = dyn Fn(&Doc, f64) -> (&'static str, Vec<Edit>);
 
 /// What the fields draw and do, gathered while the project is borrowed.
-struct Form<'a> {
-    doc: &'a Doc,
-    editing: Option<Editing>,
+pub(crate) struct Form<'a> {
+    pub(crate) doc: &'a Doc,
+    pub(crate) editing: Option<Editing>,
     /// The field being changed was drawn this frame.
-    drawn: bool,
-    actions: Vec<Action>,
+    pub(crate) drawn: bool,
+    pub(crate) actions: Vec<Action>,
 }
 
 impl Form<'_> {
@@ -100,7 +106,7 @@ impl Form<'_> {
         clippy::too_many_arguments,
         reason = "one field, its range and what it does"
     )]
-    fn number(
+    pub(crate) fn number(
         &mut self,
         ui: &mut egui::Ui,
         label: &str,
@@ -113,8 +119,7 @@ impl Form<'_> {
         preview: &dyn Fn(&Doc, f64) -> Option<Action>,
     ) {
         let l = ui.label(label);
-        let ours = self.editing.filter(|e| e.field == field);
-        let mut v = ours.map_or(value, |e| e.value);
+        let mut v = self.shown(field, value);
         let decimals = if matches!(field, Field::Frame(_) | Field::Spin(_)) {
             0
         } else {
@@ -123,6 +128,7 @@ impl Form<'_> {
         let speed = match field {
             Field::Morph(_) => 0.005,
             Field::Frame(_) | Field::Spin(_) => 0.1,
+            Field::Stitch(f) => stitch_speed(f),
             _ => 0.25,
         };
         let r = ui
@@ -136,15 +142,56 @@ impl Form<'_> {
             )
             .labelled_by(l.id);
         ui.end_row();
+        self.settle(
+            field,
+            v,
+            r.changed(),
+            r.dragged() || r.has_focus(),
+            commit,
+            preview,
+        );
+    }
+
+    /// What a field shows: the change under way, if it is this field's,
+    /// or `value`.
+    pub(crate) fn shown(&self, field: Field, value: f64) -> f64 {
+        self.editing
+            .filter(|e| e.field == field)
+            .map_or(value, |e| e.value)
+    }
+
+    /// What a field does once its widgets are drawn, [`Form::number`]'s
+    /// or a field's that draws other widgets than one `DragValue` (the
+    /// Stitch pane's distance, a slider and its metres): `v` is the value
+    /// its widgets now hold, `changed` whether they changed it and
+    /// `active` whether one is dragged or has the focus. A change becomes
+    /// the field's change under way and shows through `preview` (a Stitch
+    /// pane field's only while it is active); a change under way whose
+    /// widgets are no longer active is kept by `commit`.
+    pub(crate) fn settle(
+        &mut self,
+        field: Field,
+        v: f64,
+        changed: bool,
+        active: bool,
+        commit: &Commit,
+        preview: &dyn Fn(&Doc, f64) -> Option<Action>,
+    ) {
+        let ours = self.editing.filter(|e| e.field == field);
         if ours.is_some() {
             self.drawn = true;
         }
-        let active = r.dragged() || r.has_focus();
-        if r.changed() {
+        if changed {
             self.actions
                 .push(Action::Editing(Some(Editing { field, value: v })));
             self.drawn = true;
-            if let Some(a) = preview(self.doc, v) {
+            // A Stitch pane number previews its tune only while it is held
+            // (dragged, or holding the focus): a value set in one go, as
+            // AccessKit sets one, is recorded on the next pass with no rig
+            // built for it between. The Inspector's own fields preview at
+            // every change, as before.
+            let previews = active || !matches!(field, Field::Stitch(_));
+            if previews && let Some(a) = preview(self.doc, v) {
                 self.actions.push(a);
             }
         } else if let Some(e) = ours
@@ -154,12 +201,29 @@ impl Form<'_> {
         }
     }
 
-    fn commit(&mut self, e: Editing, commit: &Commit) {
+    pub(crate) fn commit(&mut self, e: Editing, commit: &Commit) {
         let (label, edits) = commit(self.doc, e.value);
         self.actions.push(Action::Editing(None));
         self.actions.push(Action::Preview(None));
         self.actions.push(Action::Front(None));
         self.actions.push(Action::Edit(label, edits));
+    }
+}
+
+/// How far a Stitch pane number moves for a point dragged, in its own
+/// unit: a hundredth of a degree for a lens's angles, a tenth of a canvas
+/// pixel for its centre, a hundredth of a percent for its radius, a
+/// tenth of a degree for its field of view and the seam's width, and a
+/// hundredth of a metre for the distance; finer than the Inspector's
+/// quarter, since a lens is tuned by fractions of a degree.
+pub(crate) fn stitch_speed(f: crate::stitch::StitchField) -> f64 {
+    use crate::stitch::StitchField as S;
+    match f {
+        S::Yaw(_) | S::Pitch(_) | S::Roll(_) => 0.01,
+        S::CentreX(_) | S::CentreY(_) => 0.1,
+        S::Radius(_) => 0.01,
+        S::Fov(_) | S::SeamWidth => 0.1,
+        S::Distance => 0.01,
     }
 }
 
@@ -906,6 +970,11 @@ fn apply(s: &mut AppState, actions: Vec<Action>) {
             Action::Front(f) => {
                 if let Some(doc) = &mut s.reframe.doc {
                     doc.front_preview = f;
+                }
+            }
+            Action::Tune(t) => {
+                if let Some(doc) = &mut s.reframe.doc {
+                    doc.tune_preview = t;
                 }
             }
             Action::Rename(r) => s.reframe.inspector.rename = r,

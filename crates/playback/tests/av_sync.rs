@@ -8,7 +8,8 @@
 //! restarts the audio at sample round(at × rate); a decode stall leaves
 //! the clock and video running, and the sample heard after it is the
 //! one the clock is at; losing the device moves to the system clock
-//! without a jump; and the null output keeps time in real time.
+//! without a jump; the null output keeps time in real time; and the
+//! audio's threads end with their open, a close's among them.
 //!
 //! Scripted time runs far ahead of real time, while the decoders run in
 //! real time: the fake device waits for each callback's audio, and each
@@ -31,6 +32,7 @@ use spherecut_playback::{
     PlayState, Player, PlayerConfig, PlayerEvent, PlayerParts, SlotState, Stage,
 };
 use spherecut_synth::fake::{SyntheticAudio, SyntheticBackend, SyntheticClip, audio_index};
+use spherecut_testkit::control::must_fail;
 
 use common::{gpu, pts, snapshot, until};
 
@@ -653,6 +655,205 @@ fn the_audio_threads_end_with_their_open_and_the_players_join() {
         (2, 2),
         "{report:?}"
     );
+}
+
+/// This thread's id, as `/proc/self/task` names it.
+fn thread_id() -> String {
+    let link = std::fs::read_link("/proc/thread-self").expect("Linux's /proc/thread-self");
+    link.file_name().unwrap().to_string_lossy().into_owned()
+}
+
+/// Whether this process's thread `tid` is still running under `name`:
+/// its `/proc/self/task` entry goes once it has ended, before any join.
+fn running(tid: &str, name: &str) -> bool {
+    std::fs::read_to_string(format!("/proc/self/task/{tid}/comm")).is_ok_and(|c| c.trim() == name)
+}
+
+/// The ids of this process's threads named `name`.
+fn threads_named(name: &str) -> std::collections::BTreeSet<String> {
+    std::fs::read_dir("/proc/self/task")
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|tid| running(tid, name))
+        .collect()
+}
+
+/// `SyntheticBackend`, noting the id of the `audio-decode` thread that
+/// opens the file's audio.
+#[derive(Debug)]
+struct Watched {
+    inner: SyntheticBackend,
+    decode: Arc<std::sync::Mutex<Option<String>>>,
+}
+
+impl spherecut_media::backend::MediaBackend for Watched {
+    fn name(&self) -> &'static str {
+        "watched"
+    }
+
+    fn probe(
+        &self,
+        path: &std::path::Path,
+    ) -> Result<spherecut_media::probe::ProbeReport, spherecut_media::probe::ProbeError> {
+        self.inner.probe(path)
+    }
+
+    fn open_video(
+        &self,
+        path: &std::path::Path,
+        req: &spherecut_media::backend::VideoRequest,
+    ) -> Result<Box<dyn spherecut_media::backend::VideoDecode>, spherecut_media::MediaError> {
+        self.inner.open_video(path, req)
+    }
+
+    fn open_audio(
+        &self,
+        path: &std::path::Path,
+        req: &spherecut_media::backend::AudioRequest,
+    ) -> Result<Box<dyn spherecut_media::backend::AudioDecode>, spherecut_media::MediaError> {
+        if std::thread::current().name() == Some("audio-decode") {
+            *self.decode.lock().unwrap() = Some(thread_id());
+        }
+        self.inner.open_audio(path, req)
+    }
+
+    fn track_timing(
+        &self,
+        path: &std::path::Path,
+        stream: usize,
+    ) -> Result<Option<spherecut_media::mp4::TrackTiming>, spherecut_media::MediaError> {
+        self.inner.track_timing(path, stream)
+    }
+}
+
+/// A player of a 10 s clip with audio, playing on a null output of the
+/// test's own: the player, and the ids of its `audio-decode` thread and
+/// its output's `audio-null` thread.
+fn playing_with_watched_audio() -> (Player, [(&'static str, String); 2]) {
+    // The output's thread, told from those of the tests beside this one
+    // by being the one new thread of its name after the output is made.
+    let (output, sink, null) = loop {
+        let before = threads_named("audio-null");
+        let (output, sink) = spherecut_audio::Output::null(48_000, 2);
+        let new: Vec<String> = threads_named("audio-null")
+            .difference(&before)
+            .cloned()
+            .collect();
+        if let [tid] = new.as_slice() {
+            break (output, sink, tid.clone());
+        }
+    };
+    let (inner, _audio) = backend(FrameRate::FPS_29_97, 10);
+    let decode = Arc::new(std::sync::Mutex::new(None));
+    let backend = Arc::new(Watched {
+        inner,
+        decode: decode.clone(),
+    });
+    let parts = PlayerParts {
+        audio: Some(Arc::new(DeviceAudio::given(backend.clone(), output, sink))),
+        ..PlayerParts::new(backend, gpu().clone(), Arc::new(SystemClock::new()))
+    };
+    let player = Player::new(parts, config()).unwrap();
+    player.open("close.synthetic".into());
+    assert_eq!(opened_on(&player), Some(OutputKind::Null));
+    player.play();
+    let playing = until(WAIT, || {
+        player
+            .present(Instant::now())
+            .filter(|p| p.time > Time::ZERO)
+    });
+    assert!(playing.is_some(), "it never played");
+    let decode = decode
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("audio-decode opened the audio");
+    (player, [("audio-decode", decode), ("audio-null", null)])
+}
+
+/// How long after `end` ran, on a thread marked as the UI's, the
+/// threads ended, waiting at most `wait`; else which still run.
+fn threads_end(
+    player: &Player,
+    threads: &[(&'static str, String); 2],
+    end: impl FnOnce(&Player),
+    wait: Duration,
+) -> Result<Duration, String> {
+    use spherecut_core::blocking::{OnBlock, mark_ui_thread_with, unmark_ui_thread};
+    for (name, tid) in threads {
+        assert!(running(tid, name), "{name} ({tid}) wasn't running");
+    }
+    let start = Instant::now();
+    mark_ui_thread_with(OnBlock::Panic);
+    end(player);
+    unmark_ui_thread();
+    until(wait, || {
+        threads
+            .iter()
+            .all(|(name, tid)| !running(tid, name))
+            .then(|| start.elapsed())
+    })
+    .ok_or_else(|| {
+        let left: Vec<&str> = threads
+            .iter()
+            .filter(|(name, tid)| running(tid, name))
+            .map(|(name, _)| *name)
+            .collect();
+        format!("{left:?} still running after {wait:?}")
+    })
+}
+
+/// `Player::close` ends the open's audio threads, `audio-decode` and its
+/// output's, with no newer open, where they lived on until the player's
+/// shutdown (the project review's F045): each is watched by its id in
+/// `/proc/self/task`, which goes when the thread ends, before any join.
+/// The close runs on a thread marked as the UI's, where it may not wait.
+/// The join after it is clean and counts each once; and an open after a
+/// close plays with audio. Control: a pause in place of the close leaves
+/// them running.
+#[test]
+fn close_ends_the_audio_threads() {
+    let (player, threads) = playing_with_watched_audio();
+    let took = threads_end(&player, &threads, Player::close, common::JOIN).unwrap();
+    eprintln!("the audio threads ended {took:?} after the close");
+    let report = player.join(common::JOIN);
+    assert!(report.is_clean(), "{report:?}");
+    let count = |name: &str| report.joined.iter().filter(|j| *j == name).count();
+    assert_eq!(
+        (count("audio-decode"), count("audio-null")),
+        (1, 1),
+        "{report:?}"
+    );
+
+    let (paused, threads) = playing_with_watched_audio();
+    let why = must_fail(
+        "a pause in place of the close",
+        threads_end(&paused, &threads, Player::pause, Duration::from_millis(500)),
+    );
+    assert!(why.contains("audio-decode"), "{why}");
+    common::join(paused);
+
+    let (backend, _audio) = backend(FrameRate::FPS_29_97, 10);
+    let player = null_player(backend);
+    player.open("before.synthetic".into());
+    assert_eq!(opened_on(&player), Some(OutputKind::Null));
+    player.close();
+    player.open("after.synthetic".into());
+    assert_eq!(
+        opened_on(&player),
+        Some(OutputKind::Null),
+        "an open after a close"
+    );
+    player.play();
+    let playing = until(WAIT, || {
+        player
+            .present(Instant::now())
+            .filter(|p| p.time > Time::ZERO)
+    });
+    assert!(playing.is_some(), "an open after a close never played");
+    assert!(snapshot(&player).has_audio && player.audio_stats().is_some());
+    common::join(player);
 }
 
 #[test]

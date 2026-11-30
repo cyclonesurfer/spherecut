@@ -1,6 +1,8 @@
 //! The notice banners (M1 plan section 7.8): a stack under the menu bar,
 //! one per kind, each dismissible, with the commands that fix it and a
-//! button that copies them.
+//! button that copies them, and since M3.10 (D70) for some kinds a button
+//! that makes the fix as one edit (`StitchIt`'s "Stitch it",
+//! `GeometrySuperseded`'s "Use it").
 
 use spherecut_media::doctor::{Issue, Severity};
 
@@ -41,6 +43,62 @@ pub enum NoticeKind {
     Edit,
     /// An export ended, failed or was cancelled.
     Export,
+    /// A frame-locked pair's lock refused (the player's `LockRefused`).
+    LockRefused,
+    /// A lens of a locked pair that ends short (the player's
+    /// `LensShort`).
+    LensShort,
+    /// A camera's file with no calibration a stitch reads.
+    NoCalibration,
+    /// A camera the built-in table doesn't stitch (M3 plan 5.3).
+    Unstitchable,
+    /// A media's lens geometry is provisional (M3 plan 13.5).
+    GeometryProvisional,
+    /// The built-in table has since replaced a media's provisional
+    /// geometry (M3 plan 11.4).
+    GeometrySuperseded,
+    /// The "Stitch it" offer, for a camera's media made before M3 as
+    /// equirect (M3 plan 13.5).
+    StitchIt,
+    /// A rig the builder or the packer refused.
+    Rig,
+}
+
+/// Why the Lenses notice's lenses aren't stitched: a file whose report
+/// names no camera's lenses.
+pub(crate) const LENSES_NO_CAMERA: &str =
+    "the file names no camera whose lenses Spherecut stitches";
+/// A project whose media is a picture of its own, not a camera's source.
+pub(crate) const LENSES_EQUIRECT: &str =
+    "the project treats the file as one picture, not a camera's";
+/// A project whose media is a camera's two EAC tracks (the GoPro MAX),
+/// which the window doesn't stitch.
+pub(crate) const LENSES_EAC_PAIR: &str =
+    "the project's source is a camera's two EAC tracks, which the window doesn't stitch";
+/// A project whose camera source names other streams than these, in
+/// any order.
+pub(crate) const LENSES_OTHER_TRACKS: &str =
+    "they aren't the streams the project's camera source names";
+/// A camera's file with no calibration a stitch reads, or one refused.
+pub(crate) const LENSES_NO_CALIBRATION: &str =
+    "without a calibration a stitch takes, they aren't stitched";
+/// A camera the built-in table doesn't stitch.
+pub(crate) const LENSES_UNSTITCHABLE: &str =
+    "the table of cameras doesn't stitch this camera's files";
+/// A rig the builder or the packer refused.
+pub(crate) const LENSES_RIG: &str = "the rig they would be stitched through can't be built";
+
+/// The label of the button that takes the built-in table's geometry
+/// (M3 plan 11.4's "Use it?").
+pub const USE_IT: &str = "Use it";
+
+/// What a notice's button asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeAction {
+    /// "Stitch it": the media made a camera's stitched pair.
+    StitchIt,
+    /// The built-in table's geometry taken (M3 plan 11.4).
+    UseTableGeometry,
 }
 
 /// One banner.
@@ -53,6 +111,8 @@ pub struct Notice {
     /// Commands or a sentence, one a line; empty when nothing fixes it.
     pub fix: String,
     pub dismissed: bool,
+    /// What the notice's button asks for, if it has one.
+    pub action: Option<NoticeAction>,
 }
 
 impl Notice {
@@ -64,6 +124,7 @@ impl Notice {
             impact: String::new(),
             fix: String::new(),
             dismissed: false,
+            action: None,
         }
     }
 
@@ -74,6 +135,12 @@ impl Notice {
 
     pub fn fix(mut self, fix: impl Into<String>) -> Notice {
         self.fix = fix.into();
+        self
+    }
+
+    /// The same notice with a button that asks for `a`.
+    pub fn action(mut self, a: NoticeAction) -> Notice {
+        self.action = Some(a);
         self
     }
 
@@ -104,6 +171,166 @@ impl Notice {
             "The GPU is short of memory",
         )
         .impact(format!("{message}; playback goes on with {live} GPU slots"))
+    }
+
+    /// A camera's file shown as its lenses for want of a calibration a
+    /// stitch reads (`why` `None`), or one `media::project::camera_source`
+    /// refused, `why` in its words (M3 plan 13.5's "no calibration"): what
+    /// an agent's `project create` says of such a file, with the words
+    /// after it, which are `validate`'s field names and numbers, never the
+    /// file's text.
+    pub fn no_calibration(why: Option<&str>) -> Notice {
+        let n = Notice::new(
+            NoticeKind::NoCalibration,
+            Severity::Warning,
+            "No calibration: shown as its lenses",
+        );
+        match why {
+            Some(why) => n.impact(why),
+            None => n,
+        }
+    }
+
+    /// A camera the built-in table doesn't stitch (M3 plan 5.3), shown as
+    /// its lenses, in the table's own `words`, whole, with none of its
+    /// own about the camera.
+    pub fn unstitchable(words: &str) -> Notice {
+        Notice::new(NoticeKind::Unstitchable, Severity::Warning, words)
+            .impact("shown as its lenses")
+    }
+
+    /// A camera's raw file shown as its `count` lenses side by side, flat,
+    /// and `why`, in a few words: one of the `LENSES_` words below.
+    pub(crate) fn lenses(count: usize, why: &str) -> Notice {
+        Notice::new(
+            NoticeKind::Lenses,
+            Severity::Info,
+            format!("A camera's raw file: its {count} lenses side by side"),
+        )
+        .impact(why)
+    }
+
+    /// 13.5's "geometry provisional", once a media, with the geometry's
+    /// `evidence` as the source holds it: a note, since the pair stitches
+    /// through it all the same.
+    pub fn geometry_provisional(evidence: &str) -> Notice {
+        Notice::new(
+            NoticeKind::GeometryProvisional,
+            Severity::Info,
+            "The lens geometry is provisional",
+        )
+        .impact(evidence)
+    }
+
+    /// 11.4's notice: the built-in table has since replaced the stored
+    /// provisional geometry, as `s` says, with a button that takes it
+    /// ([`NoticeAction::UseTableGeometry`]). A settled entry has since
+    /// been measured; a provisional one is a different guess, never a
+    /// newer or a measured one (M3 plan amendment 9).
+    ///
+    /// A settled entry's is 11.4's sentence, with the table's evidence in
+    /// its brackets; a provisional one's says the table holds a different
+    /// guess, with its evidence, in words that call it neither measured
+    /// nor newer, since the table keeps no order of its guesses.
+    pub fn superseded(s: &spherecut_media::project::Superseded) -> Notice {
+        use spherecut_sphere::rig::Status;
+        let what = match s.status {
+            Status::Settled => format!(
+                "This clip's lens geometry was a guess when it was added; it has since been \
+                 measured ({}). Use it?",
+                s.evidence
+            ),
+            Status::Provisional | Status::Fitted | Status::User => format!(
+                "This clip's lens geometry was a guess when it was added; the built-in table of \
+                 cameras holds a different guess ({}). Use it?",
+                s.evidence
+            ),
+        };
+        Notice::new(NoticeKind::GeometrySuperseded, Severity::Info, what)
+            .action(NoticeAction::UseTableGeometry)
+    }
+
+    /// "Stitch it", with its button ([`NoticeAction::StitchIt`]), for a
+    /// camera's media made before M3 as equirect (M3 plan 13.5), or one
+    /// the user treated as equirect.
+    pub fn stitch_it() -> Notice {
+        Notice::new(
+            NoticeKind::StitchIt,
+            Severity::Info,
+            "The camera's lenses can be stitched",
+        )
+        .impact(
+            "the project treats its file as one picture; Stitch it gives the media the camera's \
+             source, one undo step",
+        )
+        .action(NoticeAction::StitchIt)
+    }
+
+    /// A rig the builder (`Rig::build`) or the packer (`render::rig::pack`,
+    /// M3 plan amendment 10) refused, `why` in its words: the pair is
+    /// shown as its lenses, in 13.2's raw view.
+    pub fn rig(why: &str) -> Notice {
+        Notice::new(
+            NoticeKind::Rig,
+            Severity::Warning,
+            "The camera's lenses can't be stitched",
+        )
+        .impact(format!("{why}: shown as its lenses"))
+    }
+
+    /// A pair's lock refused, by the player's `LockRefused` `field`
+    /// (`playback::lock::field`'s names, the slot floor's "slots" and a
+    /// failed member's "open" among them), each in words of its own: its
+    /// streams show unlocked, as raw lenses (M3 plan amendment 6). A
+    /// warning, never an error: the file plays. "slots" gives the advice
+    /// the GPU's memory notice gives ([`Notice::slot_dropped`]), in the
+    /// same words, since the player keeps its dead slots for the session.
+    /// A name the player doesn't give gets general words.
+    pub fn lock_refused(field: &str) -> Notice {
+        use spherecut_playback::lock::field as f;
+        let why = match field {
+            f::TIMING => {
+                "a lens's track has no timing tables to compare, as in any file but an MP4 or a \
+                 MOV and in a fragmented MP4, or its tables couldn't be read"
+            }
+            f::TIME_BASE => "the lenses' tracks count time in different units",
+            f::START => "the lenses' first frames aren't at the same time",
+            f::RATE => "the lenses' frame rates differ, or one of them varies",
+            f::SIZE => "the lenses' pictures differ in size",
+            f::STTS => "the lenses' frames are timed differently",
+            f::STSS => "the lenses' keyframes fall on different frames",
+            f::OPEN => "a lens couldn't be opened, or failed before its first frame",
+            f::SLOTS => {
+                "the GPU's memory ran short of the frames a pair needs, and every later pair \
+                 this session opens the same way: close programs using the GPU and restart \
+                 Spherecut"
+            }
+            _ => "the player found the two lenses unlike each other",
+        };
+        Notice::new(
+            NoticeKind::LockRefused,
+            Severity::Warning,
+            "The lenses can't be played as pairs",
+        )
+        .impact(format!("{why}; shown as its lenses"))
+    }
+
+    /// A locked pair's `lens` has `frames` fewer frames than the other,
+    /// so the pair ends at its last: said once, and only when both
+    /// lenses' frame counts are known (M3 plan amendment 6). `lens` is
+    /// "Track 1" while the window has no rig to name its calibration
+    /// block, and once it has, the block's letter with the track: "Lens
+    /// A, track 1" under the X5 row's Reversed binding, which gives block
+    /// 0 track 1, and "Lens B, track 1" after Swap lenses. A note: the
+    /// pair plays.
+    pub fn lens_short(lens: &str, frames: u64) -> Notice {
+        let s = if frames == 1 { "" } else { "s" };
+        Notice::new(
+            NoticeKind::LensShort,
+            Severity::Info,
+            format!("{lens} has {frames} fewer frame{s} than the other lens"),
+        )
+        .impact("the pair ends at its last frame")
     }
 
     /// A doctor's issue as a banner.
@@ -181,9 +408,14 @@ impl Notices {
     }
 
     /// Draw the banners up. A copy puts the notice's text on the
-    /// clipboard (eframe's `clipboard` feature).
-    pub fn ui(&mut self, ui: &mut egui::Ui) {
+    /// clipboard (eframe's `clipboard` feature). A notice with an action
+    /// has one more button, beside Dismiss and Copy, labelled
+    /// [`crate::source::STITCH_IT`] or [`USE_IT`]; what the one clicked
+    /// asks for is given back, for the caller to act on once the banners
+    /// are drawn. A notice without one draws as it always has.
+    pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<NoticeAction> {
         let mut dismiss = Vec::new();
+        let mut asked = None;
         for n in self.shown() {
             let (fill, label) = match n.severity {
                 Severity::Error => (ui.visuals().error_fg_color, "Error"),
@@ -214,6 +446,15 @@ impl Notices {
                             {
                                 ui.ctx().copy_text(n.copy_text());
                             }
+                            if let Some(a) = n.action {
+                                let label = match a {
+                                    NoticeAction::StitchIt => crate::source::STITCH_IT,
+                                    NoticeAction::UseTableGeometry => USE_IT,
+                                };
+                                if ui.small_button(label).clicked() {
+                                    asked = Some(a);
+                                }
+                            }
                         });
                     });
                     if !n.fix.is_empty() {
@@ -226,6 +467,7 @@ impl Notices {
         for k in dismiss {
             self.dismiss(&k);
         }
+        asked
     }
 }
 
@@ -269,6 +511,195 @@ mod tests {
         assert_eq!(
             n.copy_text(),
             "what\nimpact: slow\nfix:\n  sudo dnf install a\n  sudo dnf install b\n"
+        );
+    }
+
+    /// Whether `text` says nothing of a measurement or of a newer guess,
+    /// and carries `evidence`: amendment 9's words for a provisional
+    /// entry.
+    fn a_different_guess(text: &str, evidence: &str) -> Result<(), String> {
+        let lower = text.to_lowercase();
+        if let Some(w) = ["measured", "newer"]
+            .into_iter()
+            .find(|w| lower.contains(w))
+        {
+            return Err(format!("{text:?} says {w:?}"));
+        }
+        if !text.contains(evidence) {
+            return Err(format!("{text:?} doesn't carry {evidence:?}"));
+        }
+        Ok(())
+    }
+
+    /// 11.4's notice says "measured" only of a settled entry (amendment
+    /// 9): of a provisional one it says the table holds a different
+    /// guess, with the table's evidence, and neither "measured" nor
+    /// "newer"; both are of their own kind, with the button that takes
+    /// the table's geometry. Each other constructor of the camera's
+    /// notices gives its own kind, and only "Stitch it" carries a
+    /// button. Control: the settled notice's text given to the
+    /// provisional check.
+    #[test]
+    fn a_superseded_notice_never_calls_a_guess_measured() {
+        use spherecut_media::project::Superseded;
+        use spherecut_sphere::rig::Status;
+        use spherecut_testkit::control::must_fail;
+
+        let settled = Superseded {
+            status: Status::Settled,
+            evidence: "taken on calibrated takes of the test's own".into(),
+        };
+        let provisional = Superseded {
+            status: Status::Provisional,
+            evidence: "a guess of the test's own".into(),
+        };
+        let s = Notice::superseded(&settled);
+        assert_eq!(
+            s.what,
+            "This clip's lens geometry was a guess when it was added; it has since been measured \
+             (taken on calibrated takes of the test's own). Use it?"
+        );
+        let p = Notice::superseded(&provisional);
+        a_different_guess(&p.copy_text(), &provisional.evidence).unwrap();
+        for n in [&s, &p] {
+            assert_eq!(
+                (&n.kind, n.action),
+                (
+                    &NoticeKind::GeometrySuperseded,
+                    Some(NoticeAction::UseTableGeometry)
+                ),
+                "{n:?}"
+            );
+        }
+
+        let provisional_geometry = Notice::geometry_provisional("the stored evidence");
+        assert_eq!(provisional_geometry.severity, Severity::Info);
+        assert!(
+            provisional_geometry
+                .copy_text()
+                .contains("the stored evidence"),
+            "{provisional_geometry:?}"
+        );
+        let others = [
+            Notice::stitch_it(),
+            provisional_geometry,
+            Notice::no_calibration(None),
+            Notice::no_calibration(Some("a field of the test's own")),
+            Notice::unstitchable("the table's words"),
+            Notice::rig("a refusal of the test's own"),
+            Notice::lenses(2, LENSES_RIG),
+        ];
+        let kinds: Vec<NoticeKind> = others.iter().map(|n| n.kind.clone()).collect();
+        assert_eq!(
+            kinds,
+            [
+                NoticeKind::StitchIt,
+                NoticeKind::GeometryProvisional,
+                NoticeKind::NoCalibration,
+                NoticeKind::NoCalibration,
+                NoticeKind::Unstitchable,
+                NoticeKind::Rig,
+                NoticeKind::Lenses,
+            ]
+        );
+        let actions: Vec<Option<NoticeAction>> = others.iter().map(|n| n.action).collect();
+        assert_eq!(
+            actions,
+            [
+                Some(NoticeAction::StitchIt),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None
+            ]
+        );
+
+        // Control.
+        must_fail(
+            "the settled notice's words are a different guess's",
+            a_different_guess(&s.copy_text(), &settled.evidence),
+        );
+    }
+
+    /// Whether each of `table`'s names has words, its notice's whole
+    /// text, that no other name of the table has.
+    fn words_of_their_own(table: &[(&str, String)]) -> Result<(), String> {
+        for (i, (name, text)) in table.iter().enumerate() {
+            if let Some((other, _)) = table[i + 1..].iter().find(|(_, t)| t == text) {
+                return Err(format!("{name:?} and {other:?} are both {text:?}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `text`, a "timing" refusal's words, names each case the
+    /// player refuses on that field (its worker's `timing`): a file that
+    /// isn't an MP4 or a MOV, a fragmented MP4, and tables that couldn't
+    /// be read.
+    fn names_every_timing_case(text: &str) -> Result<(), String> {
+        let missing: Vec<&str> = ["MP4", "MOV", "fragmented", "couldn't be read"]
+            .into_iter()
+            .filter(|words| !text.contains(words))
+            .collect();
+        if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("{text:?} doesn't say {missing:?}"))
+        }
+    }
+
+    /// A refused lock's notice (M3 plan section 9 and amendment 6) has
+    /// words of its own for each of `playback::lock::field`'s nine names,
+    /// its whole text unlike any other's, each saying that the file shows
+    /// as its lenses, none of them an error; "slots" names the GPU's
+    /// memory and the session; "timing" names each case the player refuses
+    /// on it, a fragmented MP4 and tables that couldn't be read among them
+    /// (the M3.10 review's R32); a tenth name gets the general words,
+    /// unlike the nine, and no panic. Controls: the same check on a table
+    /// in which one name is given another's words, and the timing check
+    /// on the words before R32, which name the container alone.
+    #[test]
+    fn each_lock_field_has_words_of_its_own() {
+        use spherecut_playback::lock::field;
+        use spherecut_testkit::control::must_fail;
+
+        let tenth = "a name the player doesn't give";
+        let mut table: Vec<(&str, String)> = field::ALL
+            .iter()
+            .chain([&tenth])
+            .map(|f| (*f, Notice::lock_refused(f).copy_text()))
+            .collect();
+        words_of_their_own(&table).unwrap();
+        for f in field::ALL.iter().chain([&tenth]) {
+            let n = Notice::lock_refused(f);
+            assert_eq!(n.kind, NoticeKind::LockRefused, "{f}");
+            assert_ne!(n.severity, Severity::Error, "{f}");
+            assert!(n.copy_text().contains("shown as its lenses"), "{f}: {n:?}");
+        }
+        let slots = Notice::lock_refused(field::SLOTS).copy_text();
+        for words in ["GPU's memory", "session"] {
+            assert!(slots.contains(words), "{slots:?} doesn't say {words:?}");
+        }
+        names_every_timing_case(&Notice::lock_refused(field::TIMING).copy_text()).unwrap();
+        assert_eq!(
+            Notice::lock_refused("another name of no field's"),
+            Notice::lock_refused(tenth),
+            "the general words name no field"
+        );
+
+        // Controls.
+        table[2].1 = table[5].1.clone();
+        must_fail(
+            "a table with one name given another's words",
+            words_of_their_own(&table),
+        );
+        must_fail(
+            "the timing words that name the container alone",
+            names_every_timing_case(
+                "a lens's track has no timing tables to compare, as in any file but an MP4 or a MOV",
+            ),
         );
     }
 

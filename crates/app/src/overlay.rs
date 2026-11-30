@@ -103,6 +103,11 @@ pub struct Readings {
     pub streams: usize,
     pub state: String,
     pub decode: StageSummary,
+    /// A locked pair's decode times, each lens's by its stream, which is
+    /// its track (M3 plan 13.2's "decode ms per lens"), in milliseconds
+    /// ([`PerfStats::decode_of`]): `None` for one stream and for a pair
+    /// that didn't lock, whose line keeps every stream's together.
+    pub decode_by_track: Option<[StageSummary; 2]>,
     pub download: StageSummary,
     pub decoded_fps: Option<f64>,
     pub catching_up: bool,
@@ -222,6 +227,12 @@ impl Readings {
             .player
             .as_ref()
             .and_then(|pl| last_second(pl.perf(), p.stage(Stage::UiFrame)));
+        let locked = snap.lock.is_some_and(|l| l.status == LockStatus::Locked);
+        let decode_by_track = s
+            .player
+            .as_ref()
+            .filter(|_| locked && snap.streams.len() >= 2)
+            .map(|pl| [0, 1].map(|k| pl.perf().decode_of(k)));
         Readings {
             path: snap
                 .streams
@@ -234,6 +245,7 @@ impl Readings {
             streams: snap.streams.len(),
             state: format!("{:?}", snap.state),
             decode: *p.stage(Stage::Decode),
+            decode_by_track,
             download: *p.stage(Stage::Download),
             decoded_fps: s.overlay.decoded_fps(),
             catching_up: snap.streams.iter().any(|st| st.catching_up),
@@ -270,7 +282,7 @@ impl Readings {
             dropped: p.counter(Counter::Dropped),
             frames_skipped: p.counter(Counter::Skipped),
             decode_dropped: p.counter(Counter::DecodeDropped),
-            locked: snap.lock.is_some_and(|l| l.status == LockStatus::Locked),
+            locked,
             unpaired: p.counter(Counter::UnpairedPresents),
             pair_wait: *p.stage(Stage::PairWait),
             av,
@@ -371,12 +383,21 @@ impl Readings {
                 )
             },
         );
+        // A locked pair's decode a lens, by track; any other open's, its
+        // streams' together.
+        let decode = match &self.decode_by_track {
+            Some(tracks) => tracks
+                .iter()
+                .enumerate()
+                .map(|(t, d)| format!("track {t} {} p95 {}", ms(d.p50), num(d.p95)))
+                .collect::<Vec<_>>()
+                .join("   "),
+            None => format!("{} p95 {}", ms(self.decode.p50), num(self.decode.p95)),
+        };
         let mut lines = vec![
             head.join(" · "),
             format!(
-                "decode    {} p95 {}   download {}   decoded {decoded}   catch-up {}",
-                ms(self.decode.p50),
-                num(self.decode.p95),
+                "decode    {decode}   download {}   decoded {decoded}   catch-up {}",
                 num(self.download.p50),
                 if self.catching_up { "on" } else { "off" }
             ),
@@ -669,6 +690,7 @@ mod tests {
             streams: 1,
             state: "Playing".into(),
             decode: at(6.0),
+            decode_by_track: None,
             download: at(2.3),
             decoded_fps: Some(61.2),
             catching_up: false,
@@ -943,5 +965,61 @@ mod tests {
         assert!(skipped.abs_diff(all / 2) <= 1, "{skipped} of {all}");
         // A second's readings, and the one before.
         assert!(o.seen.len() <= 62, "{}", o.seen.len());
+    }
+
+    /// Whether `lines`' decode line gives a decode time for each of a
+    /// pair's lenses, by track, and no lens by letter.
+    fn by_track(lines: &[String]) -> Result<(), String> {
+        let line = &lines[1];
+        let each = [0, 1].map(|t| {
+            line.split(&format!("track {t} "))
+                .nth(1)
+                .is_some_and(|rest| {
+                    rest.split("   ")
+                        .next()
+                        .is_some_and(|t| t.contains(" ms p95 "))
+                })
+        });
+        if each != [true; 2] || line.contains("lens") {
+            return Err(format!(
+                "{line:?} has no decode time by track for each lens"
+            ));
+        }
+        Ok(())
+    }
+
+    /// A locked pair's decode line gives each lens's decode time by its
+    /// track ([`PerfStats::decode_of`]), one stream's the one time as
+    /// before. Control: one stream's readings given to the pair's check.
+    #[test]
+    fn the_overlay_gives_decode_ms_a_lens_for_a_pair() {
+        use spherecut_testkit::control::must_fail;
+
+        let one = readings().lines();
+        assert_eq!(
+            one[1],
+            "decode    6.0 ms p95 9.0   download 2.3   decoded 61.2 fps (2.04× needed)   catch-up off"
+        );
+        let mut r = readings();
+        r.streams = 2;
+        r.locked = true;
+        let lens = |v: f32| StageSummary {
+            recorded: 10,
+            p50: Some(v),
+            p95: Some(v * 1.5),
+            ..StageSummary::default()
+        };
+        r.decode_by_track = Some([lens(6.0), lens(6.4)]);
+        let pair = r.lines();
+        assert_eq!(
+            pair[1],
+            "decode    track 0 6.0 ms p95 9.0   track 1 6.4 ms p95 9.6   download 2.3   \
+             decoded 61.2 fps (1.02× needed)   catch-up off"
+        );
+        by_track(&pair).unwrap();
+        assert_eq!(pair.len(), one.len());
+
+        // Control.
+        must_fail("one stream's readings", by_track(&one));
     }
 }

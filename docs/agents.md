@@ -538,8 +538,9 @@ narrow for the default feather, a lens's ξ at −1 or below), stays an
 equirect, shown as its lenses, with `not_equirect` and
 `no_calibration` warnings. A file whose calibration reads but whose
 camera the table of cameras refuses to stitch is made a `dual_fisheye`
-source all the same, and says nothing of the refusal (what a project
-holds of such a camera is M3.10's and M3.11's); `check` and `look` of
+source all the same, and says nothing of the refusal (the window, since
+M3.10, shows such a project's media as its lenses with the table's
+words; what a render makes of it is M3.11's); `check` and `look` of
 the file itself give the table's words for why it isn't stitched, and
 never that it has no calibration, nor that `frame` and `look` stitch
 it. Three ops change a source: `set_source`,
@@ -580,7 +581,8 @@ instead:
 | Export | `render`, then `job` |
 | The Info and Files panes | `probe` |
 | The Doctor pane | `doctor` |
-| The overlay (F3), Settings (anisotropic filtering among them), the sphere overview, the equirect preview, loop (Ctrl+L), the panes' layout, Help, Quit | None: they change no project and no file |
+| The window's edits of a camera's media (M3.10): "Stitch it" (the notice's button), "Treat as equirect" (the Edit menu), and in the Stitch pane Swap lenses, the table's geometry (its button, or the notice's "Use it"), Advanced's switches (the canvas map, the stored angles' Euler axes, order, signs and roll offset, the turn axis, the translation, upright, the generation and the V6 reading; its binding is Swap lenses), a lens's numbers, the seam width and the distance | `edit` with `set_source`: `{"kind": "camera"}` for Stitch it, `{"kind": "equirect"}` for Treat as equirect, and the `dual_fisheye` source sent whole with its `geometry` changed for Swap lenses (the other `binding`), the table's geometry and each of Advanced's switches (that one convention changed; for Swap lenses and Advanced's switches the window also sets the geometry's `status` to `user` and an `evidence` that names the change, "… in the Stitch pane, over the geometry stored before (…)"); `set_stitch` with the whole `tune` for a lens's numbers, the seam width (twice `feather_deg`) and the distance (`q_per_m`, 1 over the metres) |
+| The overlay (F3), Settings (anisotropic filtering among them), the sphere overview, the equirect preview, View ▸ Raw lenses, the Stitch pane's seam view, loop (Ctrl+L), the panes' layout, Help, Quit | None: they change no project and no file |
 
 Each milestone's review checks this list against the window until M5's
 shortcut map lets a test do it (PLAN).

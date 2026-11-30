@@ -74,6 +74,29 @@
 //!   real-time pass whose frame stands still for 5 s while its clock runs
 //!   has stalled, which with a pair apart or the lock undone is Kill; a
 //!   note sums every mode's verdict up.
+//! - `bench_playback_x5_stitched` (M3 plan 19.4): hw-test's 2×2880² pair
+//!   at 29.97 as its `.insv` twin, opened as a camera's file
+//!   (`camera_source` of its probe, the rig at its tracks' sides) and
+//!   played locked as the app plays it by default, each new pair
+//!   stitched ([`Stitched`]) into a view of 1920×1080 and of 3840×2160,
+//!   the harness's 90° view turned 90° of yaw so that the seam crosses
+//!   it. Gated at each size: both lenses on Auto's hardware throughout
+//!   both passes (a lens fallen back, at its open or part way, fails);
+//!   0 dropped after the first second of 60 s in real time; and the GPU
+//!   finishing 1.2 × 29.97 stitches or more in every full second of the
+//!   unthrottled pass, which stitches every pair it shows, each once the
+//!   one before it has finished (one in flight, so that the count is
+//!   the GPU's and not the queue's), with no stall. The pairs stitched a
+//!   second are recorded, with the stitches' `render_cpu` and
+//!   `render_gpu` beside them; the same unthrottled pass with no draw is
+//!   recorded beside it. Skips, late presents, the share presented and
+//!   decode drops are recorded and not judged. A pair apart, the lock
+//!   refused or undone, or a stall fails it outright, as P-LOCK's Kill
+//!   does. Clip 1 (8K30) and clip 3 (5.7K60) of the samples, each
+//!   stitched through its own source, are recorded at both sizes for
+//!   20 s; a take that isn't there is a note. Where `Auto` decodes the
+//!   twin in software its rows are recorded in software and the bench
+//!   skips.
 //! - `bench_playback_stitched_samples`: each stitched equirect among the
 //!   samples, gated as the perf clips are when it is within the criterion
 //!   (5.7K at 30 fps or less) and recorded otherwise; a skip saying so
@@ -92,14 +115,17 @@
 //! Where the GPU, hardware decode of the format, the perf clips or the
 //! samples aren't there, a benchmark records what it can and skips with
 //! the reason, which never counts as a pass. A run that only records and
-//! fails is a note saying why, but an unthrottled pass's stall, or
-//! P-LOCK's Kill, fails the benchmark.
+//! fails is a note saying why, but an unthrottled pass's stall,
+//! P-LOCK's Kill, or a stitched run's lock broken, fails the benchmark.
 //! `the_bench_harness_plays_on_lavapipe` runs the same harness in Tier 1,
 //! in software on a small clip, with one stream and with two, and
 //! `the_bench_harness_plays_both_tracks_of_a_pair` plays a 2 × 64² pair
 //! as the perf pairs are played, and `the_bench_harness_plays_a_locked_pair`
 //! plays it locked, reading its corner codes and its slots back as Tier
-//! 2h does, so that none can rot between hardware runs;
+//! 2h does, and `the_bench_harness_plays_a_stitched_pair` stitches
+//! synth's small `.insv` locked through the stitched bench's own draw,
+//! held to the still renderer's picture of the same pair and its gates
+//! to made-up runs, so that none can rot between hardware runs;
 //! `p_lock_scores_the_presents_that_owe_a_frame_and_drops_a_lens` scores
 //! synthetic passes as P-LOCK does; and
 //! `a_zero_copy_mismatch_names_the_stage_that_parts_from_the_download`
@@ -114,10 +140,11 @@ mod common;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use spherecut_core::blocking::{OnBlock, mark_ui_thread_with, unmark_ui_thread};
+use spherecut_core::project::{DualFisheye, Gains};
 use spherecut_core::video::{
     Assumed, ChromaSiting, ColorCodes, ColorFamily, ColorInfo, Matrix, PixelLayout, PlaneDesc,
     Primaries, Range, SampleBytes, VideoPlanes,
@@ -134,6 +161,7 @@ use spherecut_media::decode::VideoDecoder;
 use spherecut_media::detect::Layout;
 use spherecut_media::hw::{self, GpuIds, RenderNode};
 use spherecut_media::probe::{self, ProbeReport, StreamKind};
+use spherecut_media::project::camera_source;
 use spherecut_playback::budget::mem_available;
 use spherecut_playback::decoder::choose;
 use spherecut_playback::{
@@ -144,15 +172,18 @@ use spherecut_playback::{
 use spherecut_render::dmabuf::{self, Imported, Importer};
 use spherecut_render::vkshare::Copied;
 use spherecut_render::{
-    AdapterChoice, DebugMode, Encoder, Filter, Gpu, GpuFrame, GpuTimers, Image, LinearTarget,
-    Placement, Projector, RenderError, SlotShape, StillOptions, StillRenderer, Uploader,
-    ViewParams, upload,
+    AdapterChoice, DebugMode, Encoder, Filter, Gpu, GpuFrame, GpuTimers, Image, LensFrame,
+    LinearTarget, Pixels, Placement, PlaneSource, Projector, RenderError, SlotGeom, SlotShape,
+    SourceFrames, SourceRef, StillOptions, StillRenderer, Uploader, ViewParams, upload,
 };
 use spherecut_render::{readback, wgpu, yuv};
 use spherecut_sphere::DQuat;
 use spherecut_sphere::orient::Ypr;
+// The harness has a `Rig` of its own, its GPU and render node.
 use spherecut_sphere::perspective::{Lens, Projection};
+use spherecut_sphere::rig::Rig as SphereRig;
 use spherecut_synth::code::{self as corner, CornerCode, Luma, Samples};
+use spherecut_synth::insv::{InsvSpec, write_insv};
 use spherecut_synth::media::{self as synth_media, Codec, Spec};
 use spherecut_testkit::control::must_fail;
 use spherecut_testkit::samples::{self, Mode};
@@ -484,11 +515,16 @@ impl Screen {
             targets,
             output: output.create_view(&wgpu::TextureViewDescriptor::default()),
             timers: GpuTimers::new(gpu, "viewport"),
-            view: ViewParams::new(
-                DQuat::IDENTITY,
-                Lens::new(Projection::Rectilinear, 90f64.to_radians()),
-            ),
+            view: Screen::default_view(),
         })
+    }
+
+    /// The harness's view: 90° rectilinear, straight ahead.
+    fn default_view() -> ViewParams {
+        ViewParams::new(
+            DQuat::IDENTITY,
+            Lens::new(Projection::Rectilinear, 90f64.to_radians()),
+        )
     }
 
     /// Draw what was presented, recording the CPU's time to record and
@@ -550,6 +586,379 @@ impl Screen {
     }
 }
 
+/// A camera's file to stitch: its probe, its two tracks as the streams
+/// to open (track 0 then track 1, by FFmpeg's index, as the source names
+/// them), the source `camera_source` gives it, and that source's rig at
+/// the tracks' own sides.
+struct StitchedFile {
+    report: ProbeReport,
+    streams: [Option<usize>; 2],
+    source: DualFisheye,
+    rig: SphereRig,
+}
+
+/// `path` as a camera's file, as the app opens one: probed,
+/// `camera_source` of the probe, and `DualFisheye::rig` at its two
+/// tracks' sides. Why not, where the probe fails, `camera_source` gives
+/// no source or refuses, a track has no picture, or the rig won't build.
+fn stitched_file(path: &Path) -> Result<StitchedFile, String> {
+    let report = probe::probe(path).map_err(|e| e.to_string())?;
+    let source = camera_source(spherecut_media::Source::path(path), &report)?
+        .ok_or("camera_source gives it no camera's source")?;
+    let side = |track: u32| {
+        report
+            .streams
+            .iter()
+            .find(|s| s.index == track as usize)
+            .and_then(|s| s.video.as_ref())
+            .map(|v| v.width)
+            .ok_or(format!("track stream {track} has no picture"))
+    };
+    let sides = [side(source.tracks[0])?, side(source.tracks[1])?];
+    let rig = source
+        .rig(sides)
+        .map_err(|e| format!("the rig won't build at {sides:?}: {e}"))?;
+    Ok(StitchedFile {
+        streams: source.tracks.map(|t| Some(t as usize)),
+        report,
+        source,
+        rig,
+    })
+}
+
+/// The stitched bench's view: the harness's 90° rectilinear view
+/// ([`Screen::new`]'s), turned 90° of yaw so that the seam crosses it.
+/// With the front lens at the centre of the harness's own view, that one
+/// shows one lens alone and blends nothing.
+fn seam_view() -> ViewParams {
+    ViewParams {
+        orientation: Ypr::from_degrees(90.0, 0.0, 0.0).to_quat(),
+        ..Screen::default_view()
+    }
+}
+
+/// How many of `view`'s pixels at `size` both lenses weigh, by
+/// [`SphereRig::weights`] on the CPU at each pixel's centre, and how many
+/// pixels there are.
+fn blended(rig: &SphereRig, view: &ViewParams, size: (u32, u32)) -> (u64, u64) {
+    let mut both = 0;
+    for y in 0..size.1 {
+        for x in 0..size.0 {
+            let d = view.dir(size, f64::from(x) + 0.5, f64::from(y) + 0.5);
+            if rig.weights(d, [0.0; 2]).iter().all(|&w| w > 0.0) {
+                both += 1;
+            }
+        }
+    }
+    (both, u64::from(size.0) * u64::from(size.1))
+}
+
+/// A locked pair stitched into one view of its own size, as the GUI's
+/// viewer draws a camera's pair: at each new pair, `Projector::record` of
+/// [`SourceRef::Rig`], the two slots by track and the rig packed for
+/// those slots' own sizes with the source's gains at the pair's time,
+/// into a [`LinearTarget`], then the encode into an output of the same
+/// size. It only samples slots, its target and output its own (D77). A
+/// present that holds one lens only, or two frames of different clip
+/// times, draws nothing new and is counted in `held`. Each stitch's
+/// submit is noted, and the instant wgpu says the GPU finished it, so
+/// that a pass can wait for the last before it records the next
+/// ([`Stitched::settle`]) and count the stitches finished in each of its
+/// seconds ([`Stitched::finished_by_second`]).
+struct Stitched {
+    gpu: Gpu,
+    projector: Projector,
+    encoder: Encoder,
+    target: LinearTarget,
+    output: wgpu::Texture,
+    output_view: wgpu::TextureView,
+    timers: Option<GpuTimers>,
+    view: ViewParams,
+    rig: SphereRig,
+    gains: Gains,
+    /// Pairs drawn.
+    drawn: u64,
+    /// Presents that held one lens only or two frames of different clip
+    /// times, drawn as nothing new.
+    held: u64,
+    /// Each stitch's submit, in order.
+    submitted: Vec<Instant>,
+    /// Each stitch's end, in order, as wgpu's callback for its work done
+    /// notes it (at a poll of the device, by any thread), and the wake of
+    /// a [`Stitched::settle`] waiting for it.
+    finished: Arc<(Mutex<Vec<Instant>>, Condvar)>,
+}
+
+impl Stitched {
+    /// `file`'s pair through `view` into a `size` target and output on
+    /// `gpu`, the device its slots are on, with the pair's pipeline built
+    /// up front.
+    fn new(
+        gpu: &Gpu,
+        file: &StitchedFile,
+        size: (u32, u32),
+        view: ViewParams,
+    ) -> Result<Stitched, RenderError> {
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let output = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("stitched viewport"),
+            size: wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            // Read back by the Tier 1 twin alone.
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let projector = Projector::new(gpu);
+        projector.prepare_rig(Filter::Anisotropic, DebugMode::Off);
+        Ok(Stitched {
+            gpu: gpu.clone(),
+            projector,
+            encoder: Encoder::new(gpu, format),
+            target: LinearTarget::new(gpu, size)?,
+            output_view: output.create_view(&wgpu::TextureViewDescriptor::default()),
+            output,
+            timers: GpuTimers::new(gpu, "stitched viewport"),
+            view,
+            rig: file.rig,
+            gains: file.source.gains.clone(),
+            drawn: 0,
+            held: 0,
+            submitted: Vec::new(),
+            finished: Arc::new((Mutex::new(Vec::new()), Condvar::new())),
+        })
+    }
+
+    /// The stitches the GPU has finished, each the instant wgpu said so.
+    fn finished(&self) -> Vec<Instant> {
+        self.finished
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Wait for the GPU to finish every stitch submitted, polling the
+    /// device and woken by each stitch's callback, as
+    /// `Gpu::wait_for_submitted` waits and without wgpu's own wait (its
+    /// doc says why). Off the UI thread only: the unthrottled pass waits
+    /// here before each stitch, so that one is in flight at most and a
+    /// stitch slower than a pair's time slows the pairs it puts up, where
+    /// a backlog on the GPU would hide it. Why not, where the device is
+    /// lost or the stitches aren't all done `within`.
+    fn settle(&self, within: Duration) -> Result<(), String> {
+        let deadline = Instant::now() + within;
+        let (done, woken) = &*self.finished;
+        loop {
+            // Fires the callbacks of the work done.
+            self.gpu.check().map_err(|e| e.to_string())?;
+            let finished = done
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if finished.len() >= self.submitted.len() {
+                return Ok(());
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(format!(
+                    "the GPU finished {} of {} stitches in {within:?}",
+                    finished.len(),
+                    self.submitted.len()
+                ));
+            }
+            let slice = (deadline - now).min(spherecut_render::POLL_EVERY);
+            drop(
+                woken
+                    .wait_timeout(finished, slice)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+        }
+    }
+
+    /// The stitches the GPU finished in each of `pass`'s full seconds,
+    /// counted from when its first began, as its [`Meter`] counts them.
+    fn finished_by_second(&self, pass: &Pass) -> Vec<u64> {
+        by_second(&self.finished(), pass)
+    }
+
+    /// A present's pair, by track: its two lenses' frames when both are
+    /// there and of one clip time.
+    fn pair(p: &Presented) -> Option<[&ShownFrame; 2]> {
+        let track = |k: usize| p.frames.iter().find(|f| f.stream == k);
+        let (a, b) = (track(0)?, track(1)?);
+        (a.frame.time == b.frame.time).then_some([a, b])
+    }
+
+    /// Draw what was presented, a new pair stitched, recording the CPU's
+    /// time to record and submit it and the GPU's latest; a present
+    /// without a pair is counted and draws nothing.
+    fn draw(&mut self, p: &Presented, perf: &PerfStats) -> Result<(), RenderError> {
+        let Some([a, b]) = Stitched::pair(p) else {
+            self.held += 1;
+            return Ok(());
+        };
+        let start = Instant::now();
+        self.draw_lenses([&a.gpu, &b.gpu], a.frame.time)?;
+        perf.record_since(Stage::RenderCpu, start);
+        let _ = self.gpu.device.poll(wgpu::PollType::Poll);
+        if let Some(ms) = self.timers.as_mut().and_then(GpuTimers::poll) {
+            perf.record(Stage::RenderGpu, ms);
+        }
+        self.drawn += 1;
+        self.gpu.check()
+    }
+
+    /// `lenses`, by track, stitched at clip time `time`.
+    fn draw_lenses(&mut self, lenses: [&GpuFrame; 2], time: Time) -> Result<(), RenderError> {
+        let rig =
+            spherecut_render::rig::pack(&self.rig, lenses.map(SlotGeom::of), self.gains.at(time))?;
+        let gpu = &self.gpu;
+        let mut enc = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("stitched viewport"),
+            });
+        let span = self.timers.as_mut().and_then(|t| t.begin(&mut enc));
+        self.projector.record(
+            &mut enc,
+            SourceRef::Rig { lenses, rig: &rig },
+            &self.view,
+            &self.target,
+            Filter::Anisotropic,
+            DebugMode::Off,
+            None,
+        )?;
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("stitched viewport"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.output_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            self.encoder.draw(&mut pass, &self.target, [0, 0]);
+        }
+        if let (Some(t), Some(span)) = (self.timers.as_mut(), span) {
+            t.end(&mut enc, span);
+        }
+        gpu.queue.submit([enc.finish()]);
+        self.submitted.push(Instant::now());
+        let finished = self.finished.clone();
+        gpu.queue.on_submitted_work_done(move || {
+            let (done, woken) = &*finished;
+            done.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(Instant::now());
+            woken.notify_all();
+        });
+        Ok(())
+    }
+
+    /// The output as last drawn, read back.
+    fn read(&self) -> Result<Image, RenderError> {
+        let texels = readback::read_texture(&self.gpu, &self.output, 0)?;
+        let rgb = texels
+            .data
+            .chunks_exact(4)
+            .flat_map(|p| [p[0], p[1], p[2]])
+            .collect();
+        Ok(Image {
+            width: texels.width,
+            height: texels.height,
+            pixels: Pixels::Rgb8(rgb),
+        })
+    }
+}
+
+/// How many of the instants `at` fall in each of `pass`'s full seconds,
+/// counted from when its first began; none without a start.
+fn by_second(at: &[Instant], pass: &Pass) -> Vec<u64> {
+    let Some(began) = pass.began else {
+        return Vec::new();
+    };
+    let mut counts = vec![0; pass.seconds.len()];
+    for t in at {
+        let k = t.saturating_duration_since(began).as_secs();
+        if *t >= began
+            && let Some(c) = usize::try_from(k).ok().and_then(|k| counts.get_mut(k))
+        {
+            *c += 1;
+        }
+    }
+    counts
+}
+
+/// Whether each stitch of `submitted` was submitted only once the one
+/// before it had finished (`finished`, in the same order), as
+/// [`Stitched::settle`] before each stitch keeps them: one in flight at
+/// most, and every one finished. The first that wasn't, in words.
+fn one_in_flight(submitted: &[Instant], finished: &[Instant]) -> Result<(), String> {
+    if finished.len() != submitted.len() {
+        return Err(format!(
+            "{} of {} stitches finished",
+            finished.len(),
+            submitted.len()
+        ));
+    }
+    match (1..submitted.len()).find(|&k| finished[k - 1] > submitted[k]) {
+        None => Ok(()),
+        Some(k) => Err(format!(
+            "stitch {k} was submitted {:?} before stitch {} finished",
+            finished[k - 1] - submitted[k],
+            k - 1
+        )),
+    }
+}
+
+/// Whether `got` is `want` within 1 LSB in every channel of every pixel;
+/// otherwise how far apart they are and where.
+fn within_lsb(got: &Image, want: &Image) -> Result<(), String> {
+    let (Pixels::Rgb8(a), Pixels::Rgb8(b)) = (&got.pixels, &want.pixels) else {
+        return Err("not two 8-bit pictures".into());
+    };
+    if (got.width, got.height) != (want.width, want.height) {
+        return Err(format!(
+            "{}×{} against {}×{}",
+            got.width, got.height, want.width, want.height
+        ));
+    }
+    let off: Vec<(usize, u8)> = a
+        .iter()
+        .zip(b)
+        .map(|(x, y)| x.abs_diff(*y))
+        .enumerate()
+        .filter(|&(_, d)| d > 1)
+        .collect();
+    match off.iter().max_by_key(|(_, d)| *d) {
+        None => Ok(()),
+        Some(&(i, d)) => {
+            let pixel = i / 3;
+            let width = got.width as usize;
+            Err(format!(
+                "{} samples more than 1 LSB apart, the most {d} at ({}, {})",
+                off.len(),
+                pixel % width,
+                pixel / width
+            ))
+        }
+    }
+}
+
 /// One full second of a pass.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct Second {
@@ -580,6 +989,13 @@ struct Second {
 #[derive(Debug, Default)]
 struct Pass {
     seconds: Vec<Second>,
+    /// When the pass's first second began: its seconds are the full
+    /// seconds from here.
+    began: Option<Instant>,
+    /// Of the stitched bench's unthrottled pass, the stitches the GPU
+    /// finished in each of its full seconds ([`Stitched::finished_by_second`]);
+    /// empty for any other pass.
+    stitched: Vec<u64>,
     /// Over the whole pass, partial seconds included.
     shown: u64,
     decoded: f64,
@@ -824,6 +1240,7 @@ impl Meter {
         self.tick(now);
         let decoded = self.perf.count(Counter::FramesDecoded) - self.base[0];
         self.pass.decoded = decoded as f64 / self.streams;
+        self.pass.began = Some(self.begun);
         self.pass.elapsed = now.saturating_duration_since(self.begun);
         let [imported, refused] = self.import_counts();
         self.pass.imported = imported - self.imports[0];
@@ -1327,7 +1744,8 @@ fn unthrottled_with(
 /// deadlines for `length`, playing from the start again at the end. Each
 /// present is scored as [`Owed`] says, and a pass whose frame stands
 /// still for [`STALL`] while its clock runs is marked stalled
-/// ([`Standing`]) and plays on.
+/// ([`Standing`]) and plays on. The draw is the harness's [`Screen`]'s,
+/// each stream into its share of one 1920×1080 output.
 fn realtime(
     rig: &Rig,
     path: &Path,
@@ -1335,16 +1753,35 @@ fn realtime(
     run: &Run,
     length: Duration,
 ) -> Result<Pass, String> {
+    let mut screen = Screen::new(&rig.gpu, streams.len()).map_err(|e| e.to_string())?;
+    realtime_with(rig, path, streams, run, length, &mut |p, perf| {
+        screen.draw(p, perf)
+    })
+}
+
+/// A draw of what a present put up, on the UI thread: [`Screen::draw`]
+/// or [`Stitched::draw`].
+type Draw<'a> = &'a mut dyn FnMut(&Presented, &PerfStats) -> Result<(), RenderError>;
+
+/// [`realtime`], with `draw` drawing the first frame and every present
+/// that changed.
+fn realtime_with(
+    rig: &Rig,
+    path: &Path,
+    streams: &[Option<usize>],
+    run: &Run,
+    length: Duration,
+    draw: Draw<'_>,
+) -> Result<Pass, String> {
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
     let player = rig.player(clock, run)?;
-    let mut screen = Screen::new(&rig.gpu, streams.len()).map_err(|e| e.to_string())?;
     open(&player, path, streams, run)?;
     let watch = PoolWatch::of(&player, run, streams.len());
     let pass = (|| -> Result<Pass, String> {
         let ui = UiThread::mark();
         let perf = player.perf().clone();
         let first = first_frame(&player, streams.len())?;
-        screen.draw(&first, &perf).map_err(|e| e.to_string())?;
+        draw(&first, &perf).map_err(|e| e.to_string())?;
         let rate = stream_rate(&player);
         let mut last = first.frames[0].frame;
         drop(first);
@@ -1392,7 +1829,7 @@ fn realtime(
             let mut new = false;
             if let Some(p) = &presented {
                 if p.changed {
-                    screen.draw(p, &perf).map_err(|e| e.to_string())?;
+                    draw(p, &perf).map_err(|e| e.to_string())?;
                     if let Some(w) = &watch {
                         w.shown(p);
                     }
@@ -1542,6 +1979,65 @@ fn gate(name: &str, (u, r): &(Pass, Pass), run: &Run, length: Duration, fps: f64
         ));
     }
     assert!(failed.is_empty(), "{name}: {}", failed.join("; "));
+}
+
+/// What fails `bench_playback_x5_stitched`'s gates (M3 plan 19.4) on a
+/// view size's passes of the locked twin on `kind`'s hardware: `drawn`,
+/// the unthrottled pass with every new pair stitched into the view in
+/// its loop, one stitch in flight at most, and `r`, the real-time pass of
+/// `length` stitching each new pair. Both lenses decode on `kind`
+/// throughout both passes, as `gate` holds a gated run's streams (two
+/// paths a pass, each `kind`'s: a lens that fell back, at its open or
+/// part way, or a pass that kept no path, fails); the GPU finishes
+/// [`GATE_FPS`] stitches or more in each full second of `drawn`
+/// ([`Pass::stitched`]), with no stall; `r` drops no frame after its
+/// first second ([`Second::dropped`], once a pair) and runs its full
+/// seconds. Skips, late presents, the share presented and decode drops
+/// are recorded and not judged here, and what breaks the lock fails
+/// outright ([`lock_broken`]). Empty where both passes hold.
+fn stitched_gates(drawn: &Pass, r: &Pass, kind: HwKind, length: Duration) -> Vec<String> {
+    let mut failed = Vec::new();
+    let on_kind = |p: &Pass| {
+        p.paths.len() == 2
+            && p.paths
+                .iter()
+                .all(|d| *d == Some(DecodePath::Hardware { kind }))
+    };
+    if !on_kind(drawn) || !on_kind(r) {
+        failed.push(format!(
+            "not on {kind} throughout: unthrottled {}; real time {}",
+            drawn.paths_line(),
+            r.paths_line()
+        ));
+    }
+    let dropped = r.after_first(|s| s.dropped);
+    if dropped > 0 {
+        failed.push(format!(
+            "{dropped} dropped after the first second of the real-time pass, by second: {:?}",
+            r.seconds.iter().map(|s| s.dropped).collect::<Vec<_>>()
+        ));
+    }
+    let full = (length.as_secs() as usize).saturating_sub(1);
+    if r.seconds.len() < full {
+        failed.push(format!(
+            "the real-time pass ran {} full seconds of {}",
+            r.seconds.len(),
+            length.as_secs()
+        ));
+    }
+    if let Some(why) = &drawn.stalled {
+        failed.push(format!("the unthrottled pass stalled: {why}"));
+    }
+    let stitched = &drawn.stitched;
+    let slowest = stitched.iter().copied().min();
+    if slowest.is_none_or(|s| (s as f64) < GATE_FPS) {
+        failed.push(format!(
+            "the GPU finished {stitched:?} stitches in the unthrottled pass's full seconds, \
+             the slowest under {GATE_FPS:.3} (new pairs put up: {:?})",
+            drawn.shown_fps()
+        ));
+    }
+    failed
 }
 
 /// A recorded run whose unthrottled pass stalled: the engine stopped
@@ -2608,6 +3104,217 @@ fn bench_playback_x5_raw() {
             "Auto decodes in software here: {}",
             no_hardware.join("; ")
         ));
+    }
+}
+
+/// The stitched bench's view sizes: 1080p and 4K.
+const STITCHED_VIEWS: [(u32, u32); 2] = [(1920, 1080), (3840, 2160)];
+
+/// The samples the stitched bench records, by role: 8K30 on clip 1 and
+/// 5.7K60 on clip 3.
+const STITCHED_SAMPLES: [&str; 2] = ["clip1_8k30", "clip3_5k7_60"];
+
+/// One view size's stitched passes of `file` at `path` on `run`, on
+/// `on`: the unthrottled pass of up to `limit` with every new pair
+/// stitched into a `size` view in its loop, through the `each` hook (off
+/// the UI thread's mark), each stitch recorded once the GPU has finished
+/// the one before ([`Stitched::settle`], and why not where one wasn't:
+/// [`one_in_flight`]) and the stitches it finished
+/// counted by second ([`Pass::stitched`]), and the real-time pass of
+/// `length` stitching each new pair, which stands in for the UI thread
+/// and never waits. Their rows are [`record_passes`]'s under "`clip`,
+/// stitched `w`×`h`", with the pairs stitched per second unthrottled,
+/// and notes of the pairs each pass drew and the presents it held as
+/// nothing new, of where the unthrottled pass's lenses decoded, and of
+/// its stitches' CPU and GPU times; why not, where a pass doesn't play.
+#[allow(clippy::too_many_arguments)]
+fn stitched_passes(
+    on: &Rig,
+    clip: &str,
+    path: &Path,
+    file: &StitchedFile,
+    run: &Run,
+    size: (u32, u32),
+    length: Duration,
+    limit: Duration,
+) -> Result<(Pass, Pass), String> {
+    let view = seam_view();
+    let mut screen = Stitched::new(&on.gpu, file, size, view).map_err(|e| e.to_string())?;
+    let perf = PerfStats::new();
+    let mut each = |p: &Presented| {
+        screen.settle(STALL)?;
+        screen.draw(p, &perf).map_err(|e| e.to_string())?;
+        Ok(ControlFlow::Continue(()))
+    };
+    let mut u = unthrottled_with(on, path, &file.streams, run, limit, Some(&mut each))
+        .map_err(|e| format!("unthrottled: {e}"))?;
+    screen
+        .settle(STALL)
+        .and_then(|()| one_in_flight(&screen.submitted, &screen.finished()))
+        .map_err(|e| format!("unthrottled: {e}"))?;
+    u.stitched = screen.finished_by_second(&u);
+    let unthrottled = (screen.drawn, screen.held);
+    let mut timed = Stitched::new(&on.gpu, file, size, view).map_err(|e| e.to_string())?;
+    let r = realtime_with(on, path, &file.streams, run, length, &mut |p, perf| {
+        timed.draw(p, perf)
+    })
+    .map_err(|e| format!("real time: {e}"))?;
+    let clip = format!("{clip}, stitched {}×{}", size.0, size.1);
+    record_passes(&clip, run, &u, &r);
+    let name = format!("{clip}, {}", run.label);
+    bench::record_runs(
+        &format!("{name}: pairs stitched per second, unthrottled"),
+        &u.stitched.iter().map(|&n| n as f64).collect::<Vec<_>>(),
+        "fps",
+    );
+    bench::note(format!("{name}: unthrottled, {}", u.paths_line()));
+    let ms = |s: Stage| {
+        let st = perf.summary(s);
+        match (st.p50, st.p95) {
+            (Some(p50), Some(p95)) => format!("{} {p50:.2}/{p95:.2}", s.name()),
+            _ => format!("{} unmeasured", s.name()),
+        }
+    };
+    bench::note(format!(
+        "{name}: unthrottled, the stitches' p50/p95 ms: {}, {}",
+        ms(Stage::RenderCpu),
+        ms(Stage::RenderGpu)
+    ));
+    for (pass, (drawn, held)) in [
+        ("unthrottled", unthrottled),
+        ("in real time", (timed.drawn, timed.held)),
+    ] {
+        bench::note(format!(
+            "{name}: {drawn} pairs drawn {pass}; {held} presents held one lens or two clip \
+             times and drew nothing new"
+        ));
+    }
+    Ok((u, r))
+}
+
+/// `lock_broken`'s lines for `passes` of the run called `name`.
+fn broken_lines(name: &str, passes: &[&Pass]) -> Vec<String> {
+    lock_broken(passes)
+        .into_iter()
+        .map(|why| format!("{name}: {why}"))
+        .collect()
+}
+
+#[test]
+#[ignore = "tier2: the stitched X5 playback benchmark"]
+fn bench_playback_x5_stitched() {
+    tier2::require_hw_run();
+    let twin = format!("{}.insv", synth_media::PERF_PAIR_2880_2997);
+    let path = tier2::require_perf_clip(&twin);
+    let rig = Rig::hardware();
+    bench::note(format!("X5 stitched: {}", rig.about()));
+    let clip = format!("perf clip {twin}");
+    let file = stitched_file(&path).unwrap_or_else(|why| panic!("{clip}: {why}"));
+    let (blend, pixels) = blended(&file.rig, &seam_view(), (192, 108));
+    bench::note(format!(
+        "{clip}: the view is the harness's 90° view turned 90° of yaw, across the seam; \
+         {:.1} % of it blends by the rig's weights",
+        100.0 * blend as f64 / pixels as f64
+    ));
+    let mut broken = Vec::new();
+    let mut failed = Vec::new();
+    let mut shared = None;
+    let software = match locked_run(&rig, &mut shared, &file.report) {
+        Ok((on, run)) => {
+            // The same unthrottled pass with no draw, beside the gated.
+            let bare = play_pair(
+                &clip,
+                &path,
+                &file.streams,
+                &[(on, run.clone())],
+                GATED_UNTHROTTLED,
+            );
+            for u in bare.iter().flatten() {
+                broken.extend(broken_lines(&format!("{clip}, {}", run.label), &[u]));
+            }
+            for size in STITCHED_VIEWS {
+                let name = format!("{clip}, stitched {}×{}, {}", size.0, size.1, run.label);
+                let (u, r) = stitched_passes(
+                    on,
+                    &clip,
+                    &path,
+                    &file,
+                    &run,
+                    size,
+                    GATED,
+                    GATED_UNTHROTTLED,
+                )
+                .unwrap_or_else(|why| panic!("{name}: {why}"));
+                broken.extend(broken_lines(&name, &[&u, &r]));
+                let kind = run.kind.expect("a gated run is on hardware");
+                failed.extend(
+                    stitched_gates(&u, &r, kind, GATED)
+                        .into_iter()
+                        .map(|why| format!("{name}: {why}")),
+                );
+            }
+            None
+        }
+        Err(why) => {
+            // The rows that can be, in software, recorded only.
+            let run = Run::software().locked();
+            for size in STITCHED_VIEWS {
+                let name = format!("{clip}, stitched {}×{}, {}", size.0, size.1, run.label);
+                match stitched_passes(&rig, &clip, &path, &file, &run, size, RECORDED, RECORDED) {
+                    Ok((u, r)) => broken.extend(broken_lines(&name, &[&u, &r])),
+                    Err(why) => bench::not_measured(&name, why),
+                }
+            }
+            Some(why)
+        }
+    };
+    // Pat's samples, each stitched through its own source, recorded.
+    match tier2::samples_dir() {
+        None => bench::not_measured(
+            "X5 stitched samples",
+            "no samples directory (SPHERECUT_SAMPLES)",
+        ),
+        Some(dir) => {
+            for role in STITCHED_SAMPLES {
+                let path = match samples::master_in(&dir, samples::entry(role)) {
+                    Ok(path) => path,
+                    Err(why) => {
+                        bench::not_measured(role, why);
+                        continue;
+                    }
+                };
+                let file = match stitched_file(&path) {
+                    Ok(file) => file,
+                    Err(why) => {
+                        bench::not_measured(role, why);
+                        continue;
+                    }
+                };
+                let mut shared = None;
+                let (on, run) = match locked_run(&rig, &mut shared, &file.report) {
+                    Ok(on) => on,
+                    Err(why) => {
+                        bench::not_measured(
+                            role,
+                            format!("Auto decodes it in software here: {why}"),
+                        );
+                        continue;
+                    }
+                };
+                for size in STITCHED_VIEWS {
+                    let name = format!("{role}, stitched {}×{}, {}", size.0, size.1, run.label);
+                    match stitched_passes(on, role, &path, &file, &run, size, RECORDED, RECORDED) {
+                        Ok((u, r)) => broken.extend(broken_lines(&name, &[&u, &r])),
+                        Err(why) => bench::not_measured(&name, why),
+                    }
+                }
+            }
+        }
+    }
+    let all: Vec<String> = broken.into_iter().chain(failed).collect();
+    assert!(all.is_empty(), "{}", all.join("; "));
+    if let Some(why) = software {
+        tier2::skip(format!("{clip}: Auto decodes it in software here: {why}"));
     }
 }
 
@@ -4313,6 +5020,376 @@ fn the_bench_harness_plays_a_locked_pair() {
             lenses: [a.lenses[0], b.lenses[1]],
             ..a
         }),
+    );
+}
+
+/// The first frame of `stream` of `path`, decoded in software.
+fn first_decoded(path: &Path, stream: Option<usize>) -> Result<Arc<VideoFrame>, String> {
+    let req = VideoRequest {
+        stream,
+        ..VideoRequest::default()
+    };
+    let mut decoder = FfmpegBackend::new()
+        .open_video(path, &req)
+        .map_err(|e| e.to_string())?;
+    match decoder
+        .next_frame(&StopToken::never())
+        .map_err(|e| e.to_string())?
+    {
+        NextFrame::Frame(f) => Ok(f),
+        NextFrame::End => Err("no frame".into()),
+        NextFrame::Stopped => Err("the decode stopped".into()),
+    }
+}
+
+/// A made-up pass of `seconds` full seconds each putting up `shown` new
+/// pairs, decoding as many and the GPU finishing as many stitches, both
+/// lenses on Vulkan Video throughout, locked and whole: what the
+/// stitched bench's gates and its outright failure read.
+fn made_up(seconds: usize, shown: u64) -> Pass {
+    Pass {
+        seconds: vec![
+            Second {
+                decoded: shown as f64,
+                shown,
+                due: shown,
+                ..Second::default()
+            };
+            seconds
+        ],
+        stitched: vec![shown; seconds],
+        streams: 1,
+        drops_over: 1,
+        paths: vec![
+            Some(DecodePath::Hardware {
+                kind: HwKind::Vulkan
+            });
+            2
+        ],
+        lock: Some(LockStatus::Locked),
+        ..Pass::default()
+    }
+}
+
+/// Whether `lines`, what [`stitched_gates`] said, is one line, and it
+/// says `what`.
+fn one_line_saying(lines: &[String], what: &str) -> bool {
+    lines.len() == 1 && lines[0].contains(what)
+}
+
+/// The stitched bench's harness in Tier 1 (M3 plan 19.4's row, its Tier
+/// 1 twin), on lavapipe in software, locked, on synth's small `.insv`
+/// (2 × 384², 30 frames), written under the target's temporary directory
+/// and removed at the end: the file's own source and rig, as the bench
+/// gets them; the bench's view, turned onto the seam, blending some of
+/// its pixels by the rig's weights on the CPU where the harness's own
+/// view blends none; the first pair, stitched by the bench's own draw at
+/// 192 × 108 and read back, within 1 LSB of `StillRenderer`'s picture of
+/// the same two frames decoded in software through
+/// `SourceFrames::Pair` at that size, filter and debug mode; an
+/// unthrottled pass with the draw in its loop drawing every pair it
+/// shows, locked, none apart, each stitch submitted once the one before
+/// it finished ([`one_in_flight`]) and every one finished and counted by
+/// the pass's full seconds ([`by_second`], on made-up instants); a
+/// real-time pass of 1 s drawing in its loop; and the gates passing a
+/// made-up clean run. Controls: the lenses swapped in the draw, against
+/// the 1 LSB check; two stitches in flight at once, and one never
+/// finished, against [`one_in_flight`]; the seconds counted from 1 s too
+/// soon, against [`by_second`]; and, against [`stitched_gates`], a
+/// made-up run with one pair dropped after the first second, one whose
+/// seconds are 1.1 × 29.97 fps, one putting up 36 new pairs a second
+/// while the GPU finishes 30 stitches, one with a lens fallen back, on
+/// software, on the other hardware kind or with no path kept (in either
+/// pass), a real-time pass short of its full seconds, a stalled
+/// unthrottled pass and one with no full second; and one whose lock came
+/// undone, against the outright failure.
+#[test]
+fn the_bench_harness_plays_a_stitched_pair() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("tier2-playback-stitched-{}", std::process::id()));
+    let began = Instant::now();
+    let path = write_insv(&InsvSpec::small(), &dir).unwrap().master;
+    let written = began.elapsed();
+    let rig = Rig {
+        gpu: common::gpu().clone(),
+        node: hw::render_node(None, None),
+        hw: HwSupport::default(),
+    };
+    let file = stitched_file(&path).unwrap();
+    let sides = file.rig.lenses.map(|l| l.side);
+    assert_eq!(sides, [384; 2]);
+    let run = Run::software().locked();
+
+    // The view crosses the seam: some of its pixels blend, by the rig's
+    // own weights, where the harness's view, on the front lens, blends
+    // none.
+    let size = (192, 108);
+    let view = seam_view();
+    let (blend, pixels) = blended(&file.rig, &view, size);
+    let (front, _) = blended(&file.rig, &Screen::default_view(), size);
+    eprintln!(
+        "the seam view blends {blend} of its {pixels} pixels ({:.1} %), the harness's {front}",
+        100.0 * blend as f64 / pixels as f64
+    );
+    assert!(blend > 0, "the seam view blends nothing");
+    assert_eq!(front, 0, "the harness's own view blends");
+
+    // Unthrottled, every new pair stitched in the loop; the first read
+    // back, and drawn again with its lenses swapped.
+    let passes = Instant::now();
+    let mut screen = Stitched::new(&rig.gpu, &file, size, view).unwrap();
+    let perf = PerfStats::new();
+    let mut first: Option<(Image, Image, [i64; 2])> = None;
+    let mut each = |p: &Presented| {
+        screen.settle(STALL)?;
+        screen.draw(p, &perf).map_err(|e| e.to_string())?;
+        if first.is_none() {
+            let drawn = screen.read().map_err(|e| e.to_string())?;
+            let [a, b] = Stitched::pair(p).ok_or("the first present holds no pair")?;
+            let pts = [a.frame.pts, b.frame.pts];
+            screen
+                .draw_lenses([&b.gpu, &a.gpu], a.frame.time)
+                .map_err(|e| e.to_string())?;
+            let swapped = screen.read().map_err(|e| e.to_string())?;
+            first = Some((drawn, swapped, pts));
+        }
+        Ok(ControlFlow::Continue(()))
+    };
+    let limit = Duration::from_secs(60);
+    let mut u = unthrottled_with(&rig, &path, &file.streams, &run, limit, Some(&mut each)).unwrap();
+    screen.settle(STALL).unwrap();
+    u.stitched = screen.finished_by_second(&u);
+    let (drawn, held) = (screen.drawn, screen.held);
+    let (submitted, finished) = (screen.submitted.clone(), screen.finished());
+    let mut timed = Stitched::new(&rig.gpu, &file, size, view).unwrap();
+    let r = realtime_with(
+        &rig,
+        &path,
+        &file.streams,
+        &run,
+        Duration::from_secs(1),
+        &mut |p, perf| timed.draw(p, perf),
+    )
+    .unwrap();
+    let passes = passes.elapsed();
+
+    // StillRenderer's picture of the same two frames.
+    let frames = file.streams.map(|s| first_decoded(&path, s).unwrap());
+    let lens = |k: usize| LensFrame {
+        frame: &*frames[k],
+        from: PlaneSource::Bytes,
+    };
+    let opts = StillOptions {
+        filter: Filter::Anisotropic,
+        debug: DebugMode::Off,
+        ..StillOptions::default()
+    };
+    let still = StillRenderer::new(&rig.gpu)
+        .render_blurred(
+            &rig.gpu,
+            SourceFrames::Pair {
+                lenses: [lens(0), lens(1)],
+                rig: &file.rig,
+                gains: file.source.gains.at(frames[0].time),
+            },
+            &[view],
+            size,
+            &opts,
+        )
+        .unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    eprintln!(
+        "the small file written in {:.3} s; both passes {:.3} s, the real-time one's 1 s \
+         drawing {} pairs",
+        written.as_secs_f64(),
+        passes.as_secs_f64(),
+        timed.drawn
+    );
+
+    let (drawn_first, swapped, pts) = first.expect("a pair drawn");
+    assert_eq!(pts, frames.each_ref().map(|f| f.pts), "the same two frames");
+    within_lsb(&drawn_first, &still).unwrap();
+    assert_eq!(u.stalled, None);
+    assert_eq!(u.shown, 29);
+    assert_eq!((drawn, held), (u.shown + 1, 0), "a draw a pair shown");
+    assert_eq!(
+        (u.lock, u.unpaired, u.slots.active),
+        (Some(LockStatus::Locked), 0, 6)
+    );
+    assert!(
+        lock_broken(&[&u, &r]).is_empty(),
+        "{:?}",
+        lock_broken(&[&u, &r])
+    );
+    assert!(
+        timed.drawn > 1,
+        "the real-time pass drew no pair in its loop"
+    );
+    // One stitch in flight at most, each finished and counted: the draw
+    // a pair, and the first pair's again with its lenses swapped.
+    assert_eq!(submitted.len() as u64, drawn + 1, "a stitch a draw");
+    one_in_flight(&submitted, &finished).unwrap();
+    assert_eq!(u.stitched.len(), u.seconds.len(), "{:?}", u.stitched);
+    // The stitches finished, by the pass's full seconds: one before its
+    // start and one past its last full second left out.
+    let t0 = Instant::now();
+    let at = |ms: u64| t0 + Duration::from_millis(ms);
+    let ends = [at(500), at(1500), at(2200), at(2300), at(3500)];
+    let pass = |began: Instant| Pass {
+        began: Some(began),
+        ..made_up(2, 30)
+    };
+    assert_eq!(by_second(&ends, &pass(at(1000))), [1, 2]);
+
+    let kind = HwKind::Vulkan;
+    let gated = |d: &Pass, r: &Pass| -> Result<(), Vec<String>> {
+        let lines = stitched_gates(d, r, kind, GATED);
+        if lines.is_empty() { Ok(()) } else { Err(lines) }
+    };
+    let clean = (made_up(29, 36), made_up(59, 30));
+    gated(&clean.0, &clean.1).unwrap();
+    let mut first_second = made_up(59, 30);
+    first_second.seconds[0].dropped = 3;
+    gated(&clean.0, &first_second).unwrap();
+    assert!(lock_broken(&[&clean.0, &clean.1]).is_empty());
+
+    // Controls.
+    let apart = must_fail(
+        "the lenses swapped in the draw",
+        within_lsb(&swapped, &still),
+    );
+    eprintln!("the lenses swapped: {apart}");
+    let why = must_fail(
+        "a stitch submitted before the one before it finished",
+        one_in_flight(
+            &[submitted[0], finished[0]],
+            &[
+                finished[0] + Duration::from_millis(1),
+                finished[0] + Duration::from_millis(2),
+            ],
+        ),
+    );
+    eprintln!("one in flight: {why}");
+    let why = must_fail(
+        "a stitch that never finished",
+        one_in_flight(&submitted, &finished[1..]),
+    );
+    eprintln!("every stitch finished: {why}");
+    must_fail(
+        "the pass's seconds counted from 1 s too soon",
+        by_second(&ends, &pass(t0)) == [1, 2],
+    );
+    let mut dropped = made_up(59, 30);
+    dropped.seconds[5].dropped = 1;
+    let lines = must_fail(
+        "one pair dropped after the first second",
+        gated(&clean.0, &dropped),
+    );
+    assert!(one_line_saying(&lines, "dropped after"), "{lines:?}");
+    let slow = made_up(29, (1.1 * 29.97f64).round() as u64);
+    let lines = must_fail("seconds at 1.1 × 29.97 fps", gated(&slow, &clean.1));
+    assert!(one_line_saying(&lines, "stitches"), "{lines:?}");
+    // Pairs put up at 36 a second while the GPU finishes 30 stitches.
+    let behind = Pass {
+        stitched: vec![30; 29],
+        ..made_up(29, 36)
+    };
+    let lines = must_fail(
+        "the GPU finishing 30 stitches a second behind 36 pairs put up",
+        gated(&behind, &clean.1),
+    );
+    assert!(one_line_saying(&lines, "stitches"), "{lines:?}");
+    // A lens on software: fallen back part way, or never on hardware; a
+    // pair on the other hardware kind; and a pass that kept no path:
+    // each in the unthrottled pass and in the real-time one.
+    for (name, paths) in [
+        (
+            "a lens that fell back from Vulkan Video",
+            vec![
+                Some(DecodePath::Hardware { kind }),
+                Some(DecodePath::FellBack {
+                    from: kind,
+                    reason: spherecut_media::backend::FallbackReason::DeviceUnavailable(
+                        "made up".into(),
+                    ),
+                }),
+            ],
+        ),
+        (
+            "a lens on software",
+            vec![
+                Some(DecodePath::Hardware { kind }),
+                Some(DecodePath::Software { threads: None }),
+            ],
+        ),
+        ("a pass with no paths", Vec::new()),
+        (
+            "a pair on the other hardware kind",
+            vec![
+                Some(DecodePath::Hardware {
+                    kind: HwKind::VaApi
+                });
+                2
+            ],
+        ),
+    ] {
+        let off = Pass {
+            paths: paths.clone(),
+            ..made_up(29, 36)
+        };
+        let lines = must_fail(name, gated(&off, &clean.1));
+        assert!(
+            one_line_saying(&lines, "not on Vulkan"),
+            "{name}: {lines:?}"
+        );
+        let off = Pass {
+            paths,
+            ..made_up(59, 30)
+        };
+        let lines = must_fail(
+            &format!("{name}, the real-time pass"),
+            gated(&clean.0, &off),
+        );
+        assert!(
+            one_line_saying(&lines, "not on Vulkan"),
+            "{name}, the real-time pass: {lines:?}"
+        );
+    }
+    // The real-time pass short of its full seconds; the unthrottled pass
+    // stalled; and one with no full second.
+    for (name, drawn, r, what) in [
+        (
+            "a real-time pass of 58 full seconds",
+            made_up(29, 36),
+            made_up(58, 30),
+            "full seconds",
+        ),
+        (
+            "a stalled unthrottled pass",
+            Pass {
+                stalled: Some("made up".into()),
+                ..made_up(29, 36)
+            },
+            made_up(59, 30),
+            "stalled",
+        ),
+        (
+            "an unthrottled pass with no full second",
+            made_up(0, 36),
+            made_up(59, 30),
+            "stitches",
+        ),
+    ] {
+        let lines = must_fail(name, gated(&drawn, &r));
+        assert!(one_line_saying(&lines, what), "{name}: {lines:?}");
+    }
+    let undone = Pass {
+        lock: Some(LockStatus::Refused { field: "slots" }),
+        ..made_up(59, 30)
+    };
+    must_fail(
+        "a lock that came undone",
+        lock_broken(&[&clean.0, &undone]).is_empty(),
     );
 }
 

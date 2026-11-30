@@ -776,19 +776,49 @@ fn the_smoke_flags_need_their_output_and_a_display() {
         text(&out.stderr)
     );
     assert!(!json.exists());
-    // The decode-behind run's flags (D40) need --smoke too.
+    // The decode-behind run's flags (D40) need --smoke too, and so do
+    // a camera's file's (M3.10): a usage error that names `--smoke` among
+    // the arguments not given. Its control, each flag with `--smoke` and
+    // without its output, which is a usage error too but names only the
+    // output (the M3.10 review's R42).
+    let not_given = |out: &Output| -> Vec<String> {
+        let err = text(&out.stderr);
+        err.split_once("not provided:")
+            .map(|(_, rest)| {
+                rest.lines()
+                    .skip(1)
+                    .take_while(|l| l.starts_with("  "))
+                    .map(|l| l.trim().to_string())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let needs_smoke = |out: &Output| {
+        if out.status.code() == Some(2) && not_given(out).iter().any(|a| a == "--smoke <CLIP>") {
+            Ok(())
+        } else {
+            Err(format!(
+                "exit {:?}, not given {:?}",
+                out.status.code(),
+                not_given(out)
+            ))
+        }
+    };
     for args in [
         &["--smoke-decoder", "vaapi"][..],
         &["--smoke-decode-floor-ms", "50"],
         &["--smoke-control-ui-waits"],
+        &["--smoke-raw-lenses"],
+        &["--smoke-yaw", "90"],
     ] {
         let out = run(args);
-        assert_eq!(
-            out.status.code(),
-            Some(2),
-            "{args:?}: {}",
-            text(&out.stderr)
+        needs_smoke(&out).unwrap_or_else(|e| panic!("{args:?}: {e}: {}", text(&out.stderr)));
+        let with_smoke = [&["--smoke", "clip.mp4"][..], args].concat();
+        let why = must_fail(
+            &format!("{args:?} with --smoke and no output"),
+            needs_smoke(&run(&with_smoke)),
         );
+        assert_eq!(why, "exit Some(2), not given [\"--smoke-out <JSON>\"]");
     }
     // With it they parse, and the run ends where every smoke run does
     // without a display.
@@ -812,6 +842,11 @@ fn the_smoke_flags_need_their_output_and_a_display() {
         &["--smoke-decoder", "vulkan"],
         &["--smoke-decode-floor-ms", "1"],
         &["--smoke-decode-floor-ms", "500"],
+        &["--smoke-raw-lenses"],
+        &["--smoke-yaw", "90"],
+        // A negative yaw is a number, not a flag.
+        &["--smoke-yaw", "-90"],
+        &["--smoke-yaw", "-90", "--smoke-raw-lenses"],
     ] {
         let out = with(extra);
         assert!(parses(&out), "{extra:?}: {}", text(&out.stderr));
@@ -825,25 +860,23 @@ fn the_smoke_flags_need_their_output_and_a_display() {
             ["--smoke-decode-floor-ms", "501"],
         ),
         ("a decoder named nonesuch", ["--smoke-decoder", "nonesuch"]),
+        ("a yaw that isn't a number", ["--smoke-yaw", "left"]),
+        ("a yaw that isn't finite", ["--smoke-yaw", "inf"]),
     ] {
         let out = with(&extra);
         must_fail(name, parses(&out));
         assert_eq!(out.status.code(), Some(2), "{name}: {}", text(&out.stderr));
     }
     assert!(!json.exists());
-    // Hidden from the help.
+    // Hidden from the help: no `--smoke` at all, which holds for every
+    // smoke flag. Its control, the help with one of them listed.
+    let hidden = |help: &str| help.contains("--adapter") && !help.contains("--smoke");
     let help = text(&run(&["--help"]).stdout);
-    assert!(
-        help.contains("--adapter") && !help.contains("--smoke"),
-        "{help}"
+    assert!(hidden(&help), "{help}");
+    must_fail(
+        "the help listing --smoke-yaw",
+        hidden(&format!("{help}\n      --smoke-yaw <DEG>\n")),
     );
-    for flag in [
-        "--smoke-decoder",
-        "--smoke-decode-floor-ms",
-        "--smoke-control-ui-waits",
-    ] {
-        assert!(!help.contains(flag), "{flag}: {help}");
-    }
 }
 
 #[test]

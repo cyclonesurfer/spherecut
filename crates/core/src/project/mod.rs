@@ -44,7 +44,7 @@ pub use source::{
     Analysed, AnalysisInput, CalibSnapshot, Camera, Cap, CapMode, Caps, DualFisheye, EacLayout,
     EacPair, Gains, ProfileRef, RawStrings, Sampling, Source, gains_basis,
 };
-pub use validate::{Code, Problem};
+pub use validate::{Code, Problem, bounds};
 
 /// The limits [`Project::validate`] holds a project to.
 pub mod limits {

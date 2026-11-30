@@ -1381,10 +1381,17 @@ fn perf_clip_rows(clips: &[Clip], benches: &[Bench]) -> Vec<String> {
         }
         if c.lenses.is_empty() {
             let row = format!("perf clip {}: software decode", c.name);
+            // A pair's `.insv` twin, its lenses not read apart: its
+            // bitrate is the whole file's, about the pair's two lenses'
+            // rows summed.
+            let twin = c.path.extension().is_some_and(|e| e == "insv");
+            let mut rate = mbps(c.mbps());
+            if twin && !rate.is_empty() {
+                rate.push_str(", the whole file: both lenses and the trailer");
+            }
             rows.push(format!(
-                "| `{file}` | {} | {} | {made} | {} |  |",
+                "| `{file}` | {} | {rate} | {made} | {} |  |",
                 size(c.bytes),
-                mbps(c.mbps()),
                 decode(row)
             ));
             continue;
@@ -3431,6 +3438,44 @@ error: 1 target failed:
             rows[0],
             "| `pair.mp4` lens 0 | **not read**: stream 0 is damaged |  | cached | 61.0 fps | \
              **not read**: track 0: `stsc` is missing or cut short |"
+        );
+    }
+
+    /// A perf pair's `.insv` twin has one row, its lenses not read apart:
+    /// its bitrate is the whole file's, both lenses and the trailer, about
+    /// the pair's two lenses' rows summed, and the row says so, so that
+    /// it doesn't read as one lens's beside them; no bench decodes it.
+    /// Control: a clip of one stream's row, whose bitrate is that
+    /// stream's, says nothing of lenses.
+    #[test]
+    fn a_twins_bitrate_says_it_is_the_whole_files() {
+        let twin = Clip {
+            name: "pair.insv".into(),
+            path: PathBuf::from("/t/hw-media/pair.insv"),
+            made: Made::Now(Duration::from_secs(1)),
+            bytes: 313_000_000,
+            seconds: 20.0,
+            lenses: Vec::new(),
+            unchecked: None,
+        };
+        let whole = |row: &str| row.contains("Mbit/s, the whole file: both lenses and the trailer");
+        let rows = perf_clip_rows(std::slice::from_ref(&twin), &[]);
+        assert_eq!(
+            rows,
+            [
+                "| `pair.insv` | 313 MB | 125.2 Mbit/s, the whole file: both lenses and the \
+              trailer | now, in 1 s | not measured |  |"
+            ]
+        );
+        assert!(whole(&rows[0]));
+        let one = Clip {
+            name: "hevc8".into(),
+            path: PathBuf::from("/t/hw-media/hevc8.mp4"),
+            ..twin
+        };
+        spherecut_testkit::control::must_fail(
+            "a clip of one stream's row",
+            whole(&perf_clip_rows(&[one], &[])[0]),
         );
     }
 

@@ -402,7 +402,8 @@ pub(crate) struct Shared {
     /// The generations of requests, and shutdown.
     pub(crate) stop: StopSource,
     /// The generations of opens: what an open worker waits on (the
-    /// audio's open) stops with a newer open, never with a seek.
+    /// audio's open) and the open's audio threads stop with a newer open
+    /// or a close, never with a seek.
     pub(crate) opens: StopSource,
     /// The latest open, bumped by the UI.
     pub(crate) epoch: AtomicU64,
@@ -422,6 +423,12 @@ pub(crate) struct Shared {
     ///
     /// [`Player::old_idle_rule`]: crate::Player::old_idle_rule
     pub(crate) old_idle: AtomicBool,
+    /// A test's hook ([`Player::old_preroll_rule`]): a landing's preroll
+    /// and the upload thread's quota keep the rule from before they came
+    /// from the slots free for each stream.
+    ///
+    /// [`Player::old_preroll_rule`]: crate::Player::old_preroll_rule
+    pub(crate) old_preroll: AtomicBool,
     /// The request the presenter waits for (0 for none), and whether
     /// playback is wanted: the upload thread's guide to what to upload.
     pub(crate) target: AtomicU64,

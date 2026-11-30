@@ -255,17 +255,27 @@ pub fn superseded(stored: &Geometry, table: &Geometry) -> Option<Superseded> {
     })
 }
 
-/// [`superseded`] for `source`'s geometry against the table's entry for
-/// its camera's model and firmware (`camera::insta360::known::lookup`).
-/// The entry's generation is set to the stored one, as `stitching` sets
-/// it to the one field 136 names, so that the entry is the geometry a
-/// `set_source` taking it would hold.
-pub fn superseded_by_table(source: &DualFisheye) -> Option<Superseded> {
+/// The built-in table's geometry for `source`'s camera, by its model and
+/// firmware as the file named them (`camera::insta360::known::lookup`),
+/// with the generation set to the stored one, as `stitching` sets it to
+/// the one field 136 names: the geometry a `set_source` taking the
+/// table's would hold, the same [`superseded_by_table`] compares the
+/// stored one with (M3 plan 11.4).
+pub fn table_geometry(source: &DualFisheye) -> Geometry {
     let mut table = known::lookup(
         source.camera.model.as_deref().unwrap_or_default(),
         source.camera.firmware.as_deref().unwrap_or_default(),
     )
     .geometry;
     table.generation = source.geometry.generation;
-    superseded(&source.geometry, &table)
+    table
+}
+
+/// [`superseded`] for `source`'s geometry against the table's entry for
+/// its camera's model and firmware (`camera::insta360::known::lookup`),
+/// as [`table_geometry`] gives it: the entry's generation set to the
+/// stored one, as `stitching` sets it to the one field 136 names, so that
+/// the entry is the geometry a `set_source` taking it would hold.
+pub fn superseded_by_table(source: &DualFisheye) -> Option<Superseded> {
+    superseded(&source.geometry, &table_geometry(source))
 }

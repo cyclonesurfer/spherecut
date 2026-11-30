@@ -3,10 +3,12 @@
 //! on a worker ([`Job`]).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use spherecut_core::video::Primaries;
 use spherecut_media::backend::{DecodePath, VideoStreamInfo};
 use spherecut_media::doctor::Severity;
+use spherecut_media::probe::ProbeReport;
 use spherecut_media::spherical::{Projection, StereoMode};
 
 use crate::app::{AppState, DoctorState};
@@ -213,8 +215,8 @@ impl FilesPane {
     }
 }
 
-/// What a probe found: its text, and the file's lens streams.
-type Probed = Result<(String, Vec<usize>), String>;
+/// What a probe found: its text, the file's lens streams, and the report.
+type Probed = Result<(String, Vec<usize>, Arc<ProbeReport>), String>;
 
 /// The Info pane's probe of the open file. It also finds a camera's raw
 /// file's lenses, which the app opens together (the raw view).
@@ -225,15 +227,15 @@ pub struct InfoPane {
     /// Probes given up for a newer file's.
     threads: Threads,
     text: Option<Result<String, String>>,
-    /// The lens streams of the last probe, until taken.
-    lenses: Option<(PathBuf, Vec<usize>)>,
+    /// The lens streams of the last probe, with its report, until taken.
+    lenses: Option<(PathBuf, Vec<usize>, Arc<ProbeReport>)>,
 }
 
 /// A camera's raw file's lenses: its video streams, two or more, all of
 /// the first one's size, by their indices in the file (the X5's `.insv`
 /// holds one a lens). Empty for a file of one picture. Cover art (an
 /// attached picture) is no lens.
-pub fn lenses(report: &spherecut_media::probe::ProbeReport) -> Vec<usize> {
+pub fn lenses(report: &ProbeReport) -> Vec<usize> {
     use spherecut_media::probe::StreamKind;
     let video: Vec<_> = report
         .streams
@@ -260,7 +262,11 @@ impl InfoPane {
         self.lenses = None;
         let job = Job::spawn("probe", move || {
             spherecut_media::probe::probe(&p)
-                .map(|r| (spherecut_media::probe::render_text(&r), lenses(&r)))
+                .map(|r| {
+                    let text = spherecut_media::probe::render_text(&r);
+                    let lenses = lenses(&r);
+                    (text, lenses, Arc::new(r))
+                })
                 .map_err(|e| e.error.to_string())
         });
         if let Some(old) = self.job.replace(job) {
@@ -295,9 +301,9 @@ impl InfoPane {
         match job.poll() {
             Poll::Pending => {}
             Poll::Done(t) => {
-                self.text = Some(t.map(|(text, lenses)| {
+                self.text = Some(t.map(|(text, lenses, report)| {
                     if let Some(p) = &self.path {
-                        self.lenses = Some((p.clone(), lenses));
+                        self.lenses = Some((p.clone(), lenses, report));
                     }
                     text
                 }));
@@ -310,8 +316,9 @@ impl InfoPane {
         }
     }
 
-    /// The lens streams the last probe found, and its file, once.
-    pub fn take_lenses(&mut self) -> Option<(PathBuf, Vec<usize>)> {
+    /// The lens streams the last probe found, its file and its report,
+    /// once.
+    pub fn take_lenses(&mut self) -> Option<(PathBuf, Vec<usize>, Arc<ProbeReport>)> {
         self.lenses.take()
     }
 }
@@ -383,7 +390,10 @@ pub fn stream_notices(info: &VideoStreamInfo) -> Vec<Notice> {
         Some(Projection::Equirect { .. }) | None => {}
         Some(p) => v.push(
             Notice::new(K::NotEquirect, Severity::Warning, "Not an equirect source").impact(
-                format!("it is {p:?}, shown flat in the raw view; stitching arrives in M3"),
+                format!(
+                    "it is {p:?}, shown flat in the raw view: what Spherecut stitches is a \
+                     camera's two-lens file, with its calibration"
+                ),
             ),
         ),
     }

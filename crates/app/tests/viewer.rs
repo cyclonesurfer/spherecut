@@ -9,7 +9,7 @@ mod common;
 
 use egui::epaint::ViewportInPixels;
 use egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor};
-use spherecut_app::viewer::{ViewerCallback, ViewerResources};
+use spherecut_app::viewer::{ViewerCallback, ViewerResources, ViewerSource};
 use spherecut_core::project::{Aspect, Orientation, Output};
 use spherecut_render::{Pixels, StillOptions, render_still};
 
@@ -41,7 +41,7 @@ fn the_viewer_is_render_still_byte_for_byte_at_fractional_scales() {
         let player = h.state().state.player.as_ref().unwrap();
         let frame = player
             .cache()
-            .get(0, key.frame.time)
+            .get(0, key.frames[0].time)
             .expect("the frame shown is in the cache");
         let still = render_still(
             &gpu,
@@ -441,10 +441,10 @@ fn a_projection_never_painted_is_projected_again() {
         .present(std::time::Instant::now())
         .expect("a frame on screen");
     let frame = presented.frames.first().unwrap();
-    assert_eq!((frame.slot, frame.frame), (key.slot, key.frame));
+    assert_eq!(([frame.slot; 2], [frame.frame; 2]), (key.slots, key.frames));
     let cb = ViewerCallback {
         rect,
-        shown: Some((frame.gpu.clone(), key.clone())),
+        shown: Some((ViewerSource::One(frame.gpu.clone()), key.clone())),
         raw: Vec::new(),
         columns: 1,
         perf: None,
@@ -532,7 +532,7 @@ fn steps_show_the_next_and_previous_frames() {
     let mut h = common::harness(common::grid_app(&gpu), &rs, [640.0, 420.0], 1.0);
     common::until_shown(&mut h, &rs);
     let t = |h: &egui_kittest::Harness<'_, spherecut_app::SpherecutApp>| {
-        h.state().state.shown.as_ref().map(|k| k.frame.time)
+        h.state().state.shown.as_ref().map(|k| k.frames[0].time)
     };
     let frame = |n: i64| Some(spherecut_core::FrameRate::FPS_30.frame_to_time(n).unwrap());
     assert_eq!(t(&h), frame(0));
@@ -548,7 +548,7 @@ fn steps_show_the_next_and_previous_frames() {
             &mut h,
             std::time::Duration::from_secs(10),
             &format!("{key:?}"),
-            |a| a.state.shown.as_ref().map(|k| k.frame.time) == frame(want),
+            |a| a.state.shown.as_ref().map(|k| k.frames[0].time) == frame(want),
         );
     }
 }
@@ -632,7 +632,7 @@ fn playback_goes_on_while_the_window_is_hidden() {
     let s = &h.state().state;
     assert!(s.snapshot.at_end);
     assert_eq!(
-        s.shown.as_ref().map(|k| k.frame.time),
+        s.shown.as_ref().map(|k| k.frames[0].time),
         times.last().copied()
     );
 
