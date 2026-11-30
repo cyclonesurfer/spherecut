@@ -7487,7 +7487,8 @@ whose source is a camera's EAC pair, each with a notice that says why
 stitched (D70's R2). While
 the lock is still pending nothing of the pair is drawn (the viewer says
 "Decoding…" until a first picture) and no notice is raised (M3 plan
-section 9). A locked pair with a
+section 9; the order, the pending lock and the EAC pair are D70's fix
+round's, 2026-11-30, R2, R6 and R26). A locked pair with a
 calibration, a rig and Raw lenses off is stitched and is no raw view
 (`AppState::raw_view` is false when `AppState::stitched` holds). Under
 Raw lenses each lens has its 90° and θ_max circles drawn over it. A
@@ -9347,8 +9348,8 @@ camera. View ▸ Raw lenses shows a stitched pair as its lenses with its
 project kept, as a view setting, no edit. An agent-made project of a
 camera's file stays open (M3.0, 13.1), stitched where its source is a
 dual fisheye that can be stitched (otherwise its lenses with the notice
-that says why, as above), and as its lenses with "Stitch it" on offer
-where it is equirect.
+that says why, as above; D70's fix round, 2026-11-30, R40), and as its
+lenses with "Stitch it" on offer where it is equirect.
 
 ## D55. The reframer's GUI, part 2: the curve editor, the sphere overview, the Inspector and targets, the export window and its pace
 

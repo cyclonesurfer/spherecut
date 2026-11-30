@@ -1881,8 +1881,13 @@ symbol); an amendment's are at its own date.*
       project: a file without a calibration, one whose source is refused, one of a camera the table
       doesn't stitch, a two-lens file that names no camera, and a camera's file whose first lens
       can't be opened (R5: the making ends there, where it waited for that lens for good) get no
-      project, each shown as its lenses with its notice and `Lenses`. Why: a project of lenses gives
-      the window nothing to reframe (D70's Considered). An agent's project of a camera the table
+      project, each shown as its lenses with a notice that says why. The first three have a notice
+      of their own (`NoCalibration`, `NoCalibration` carrying `validate`'s words, `Unstitchable` in
+      the table's words) and `Lenses`; the file that names no camera has `Lenses` alone
+      (`LENSES_NO_CAMERA`); and a first lens that can't be opened has the failed open's notice and
+      the lock's refusal (`"open"`), with no `Lenses`, since a refused lock's `LockRefused` says
+      itself that the file is shown as its lenses (R6). Why: a project of lenses gives the window
+      nothing to reframe (D70's Considered). An agent's project of a camera the table
       doesn't stitch, which `project create` still makes a dual fisheye (amendment 11), is kept and
       shown so. A project's camera source opens in its own order: the probe's lenses and the
       source's tracks are compared as sets, and `stitched()` asks for the order, so a source naming
