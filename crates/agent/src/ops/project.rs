@@ -183,8 +183,9 @@ fn create(file: &Path, media: &Path, cx: &Ctx) -> Result<Value, ToolError> {
 ///
 /// A file whose camera the built-in table refuses to stitch is made as
 /// media's `camera_source` makes it, a `dual_fisheye` source, since its
-/// calibration reads: what a project holds of such a camera is M3.10's
-/// and M3.11's (M3 plan amendment 9), and `check` and `look` say of the
+/// calibration reads (M3 plan amendment 11): look, compare, check and
+/// render refuse its project `not_equirect` in the table's words, as the
+/// export does (`sequence::refuse`), and `check` and `look` say of the
 /// file itself that it isn't stitched, in the table's words.
 pub(crate) fn probe_media(
     arg: &str,

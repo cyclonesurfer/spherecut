@@ -116,9 +116,9 @@ pub mod codes {
     /// render: the clip's media file isn't where the project says, so the
     /// clip is offline (exit 1).
     pub const MEDIA_OFFLINE: &str = "media_offline";
-    /// render and frame --project: the clip's media is a camera's pair,
-    /// two fisheye lenses or two EAC tracks, which a project renders
-    /// stitched from M3.11; until then nothing is rendered (exit 1).
+    /// render and frame --project: the clip's media is a GoPro EAC pair,
+    /// which a project renders stitched from M3.18; until then nothing is
+    /// rendered (exit 1).
     pub const NOT_YET: &str = "not_yet";
 
     /// Every error code above.
