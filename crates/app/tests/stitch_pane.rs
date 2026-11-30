@@ -425,8 +425,14 @@ fn v6_switch(h: &H, g: &Geometry) -> Result<(), String> {
 /// stored reading, lists every reading `V6Reading::all()` gives, and a
 /// pick is one step of that field alone. Controls: the first source's
 /// words against the second's; the button looked for on a source the
-/// table doesn't supersede; the upright's check given a turn axis
-/// switched in its place; the Euler check on stored extrinsics; the
+/// table doesn't supersede; the swapped pane's words with the stored
+/// geometry's status in the user's, which differ from its own in the
+/// status line alone (the M3.10 review's R14); the upright's check given
+/// a turn axis switched in its place, failing at "the field didn't
+/// change", a geometry with the turn axis changed beside the upright,
+/// failing at "more changed", and the upright changed with the stored
+/// status and evidence kept, failing at "the status is" (R15); the Euler
+/// check on stored extrinsics; the
 /// upright's choices, listed, given to the disabled switches' check; the
 /// V6 switch looked for on the small file's V3.
 #[test]
@@ -467,6 +473,18 @@ fn the_panes_geometry_is_the_sources_and_each_button_is_one_step() {
     };
     assert_eq!(swapped.geometry.binding, flipped);
     only_geometry_field(&own, &swapped, |g, was| g.binding = was.binding).unwrap();
+    until(&mut h, "the swapped geometry shown", |h| {
+        shows_geometry(h, &swapped.geometry).is_ok()
+    });
+    let stored_status = Geometry {
+        status: own.geometry.status,
+        ..swapped.geometry.clone()
+    };
+    assert_ne!(stored_status.status, swapped.geometry.status);
+    must_fail(
+        "the stored status's word in the user's place",
+        shows_geometry(&h, &stored_status),
+    );
     until(&mut h, "the rig rebuilt", |h| rig_rev(h) > rev);
     assert_eq!(rig_rev(&h), rev + 1, "one rebuild");
     undo_to(&mut h, &own);
@@ -559,13 +577,39 @@ fn the_panes_geometry_is_the_sources_and_each_button_is_one_step() {
     let turned = camera(&h);
     assert_eq!(turned.geometry.upright, other);
     only_geometry_field(&own, &turned, |g, was| g.upright = was.upright).unwrap();
-    undo_to(&mut h, &own);
     let axis = TurnAxis::all().find(|&t| t != g.turn).unwrap();
+    let two = DualFisheye {
+        geometry: Geometry {
+            turn: axis,
+            ..turned.geometry.clone()
+        },
+        ..turned.clone()
+    };
+    let why = must_fail(
+        "a second field changed beside the upright",
+        only_geometry_field(&own, &two, |g, was| g.upright = was.upright),
+    );
+    assert!(why.starts_with("more changed"), "{why}");
+    let kept = DualFisheye {
+        geometry: Geometry {
+            status: own.geometry.status,
+            evidence: own.geometry.evidence.clone(),
+            ..turned.geometry.clone()
+        },
+        ..turned.clone()
+    };
+    let why = must_fail(
+        "the upright switched with the stored status and evidence kept",
+        only_geometry_field(&own, &kept, |g, was| g.upright = was.upright),
+    );
+    assert!(why.starts_with("the status is"), "{why}");
+    undo_to(&mut h, &own);
     switch(&mut h, TURN, &convention_word(&axis));
-    must_fail(
+    let why = must_fail(
         "the turn axis switched in the upright's place",
         only_geometry_field(&own, &camera(&h), |g, was| g.upright = was.upright),
     );
+    assert!(why.starts_with("the field didn't change"), "{why}");
     undo_to(&mut h, &own);
 
     // A fitted canvas map: its scale shown, and no switch.
@@ -751,6 +795,66 @@ fn set(h: &mut H, label: &str, v: f64) {
         .set_value_accesskit(v);
 }
 
+/// The words of the `Problem` a clone of the project gives a `set_stitch`
+/// of the stored tune with its seam width at `width`.
+fn refusal_words(h: &H, width: f64) -> String {
+    let tune = Tune {
+        feather_deg: width / 2.0,
+        ..camera(h).tune
+    };
+    let edits = [Edit::SetStitch {
+        media: media(h),
+        tune: Some(tune),
+        gains: None,
+        profile: None,
+    }];
+    match doc(h).project.clone().apply(&edits) {
+        Ok(_) => panic!("a clone takes a seam width of {width}°"),
+        Err(e) => e.problem.message,
+    }
+}
+
+/// Whether the seam width `width`, held under way, was refused while the
+/// last value taken, `taken`, stays previewed (13.3; 11.2's "the pane's
+/// seam width stops there"; the M3.10 review's R13): the change still
+/// under way, no step since `before`, `taken` the doc's tune preview and
+/// the rig its, rebuilt no more since `rev`, and the pane showing
+/// [`refusal_words`].
+fn held_refused(h: &H, before: usize, taken: &Tune, rev: u64, width: f64) -> Result<(), String> {
+    if state(h).reframe.stitch.editing.is_none() {
+        return Err("no change under way".into());
+    }
+    if done(h) != before {
+        return Err(format!("{} steps after {before}", done(h)));
+    }
+    if doc(h).tune_preview.as_ref() != Some(taken) {
+        return Err(format!(
+            "the preview is {:?}, not {taken:?}",
+            doc(h).tune_preview
+        ));
+    }
+    let (rig, now) = doc(h).rig.ok_or("no rig")?;
+    if now != rev {
+        return Err(format!("the rig rebuilt: revision {now}, from {rev}"));
+    }
+    let mut sides = [0; 2];
+    for lens in rig.lenses {
+        sides[lens.track] = lens.side;
+    }
+    let previewed = DualFisheye {
+        tune: *taken,
+        ..camera(h)
+    };
+    if rig != previewed.rig(sides).map_err(|e| e.to_string())? {
+        return Err("the rig isn't the preview taken's".into());
+    }
+    let words = refusal_words(h, width);
+    match pane(h).query_by_label(&words) {
+        Some(_) => Ok(()),
+        None => Err(format!("the pane doesn't show {words:?}")),
+    }
+}
+
 /// Whether the seam width `width` was refused: no step since `before`,
 /// no tune preview left, and the pane showing the words of the `Problem`
 /// the same `set_stitch` gets from a clone of the project.
@@ -793,12 +897,16 @@ fn refused(h: &H, before: usize, width: f64) -> Result<(), String> {
 /// through the rig with the project and its history unchanged and the
 /// Inspector's form never given it, and is one step when let go; each
 /// control's range is `validate`'s bounds, and a value past one comes
-/// back clamped; a seam width of 24°, past twice min(θ_max, θ_frame) −
-/// 90° at the default θ_max of 100°, changes nothing and shows the words
-/// a clone's refusal gives. Controls: lens B's edit given to lens A's
-/// check; a Stitch field planted in the Inspector's form, let go of
-/// there after one pass; a seam width of 8°, which `validate` takes,
-/// given to the refusal's check.
+/// back clamped; a seam width held under way at 8° and then at 24°, past
+/// twice min(θ_max, θ_frame) − 90° at the default θ_max of 100°, keeps
+/// the 8° preview and its rig, and shows the words a clone's refusal of
+/// 24° gives, and held at 9° previews that and is one step when let go
+/// (the M3.10 review's R13); a seam width of 24° set in one go changes
+/// nothing and shows the same words. Controls: lens B's edit given to
+/// lens A's check; a Stitch field planted in the Inspector's form, let go
+/// of there after one pass; the refused tune given to the held check as
+/// the preview taken, and the held check once 9° is taken; a seam width
+/// of 8°, which `validate` takes, given to the refusal's check.
 #[test]
 fn a_lens_number_edits_only_its_lens_in_one_undo_step() {
     let _t = timed("a_lens_number_edits_only_its_lens_in_one_undo_step");
@@ -924,6 +1032,49 @@ fn a_lens_number_edits_only_its_lens_in_one_undo_step() {
         only_that_field(&own.tune, &camera(&h).tune, f, want).unwrap();
         undo_to(&mut h, &own);
     }
+
+    // A seam width held, then held at one validate refuses (R13): the
+    // last preview taken stays, the rig its, and the refusal's words show.
+    let seam = StitchField::SeamWidth;
+    let before = done(&h);
+    h.get_by_role_and_label(Role::SpinButton, SEAM_WIDTH)
+        .focus();
+    until(&mut h, "the seam width focused", |h| {
+        h.get_by_role_and_label(Role::SpinButton, SEAM_WIDTH)
+            .is_focused()
+    });
+    let rev = rig_rev(&h);
+    set(&mut h, SEAM_WIDTH, 8.0);
+    until(&mut h, "8° previewed", |h| {
+        doc(h).tune_preview.is_some_and(|t| t.feather_deg == 4.0) && rig_rev(h) > rev
+    });
+    let (taken, rev) = (doc(&h).tune_preview.unwrap(), rig_rev(&h));
+    only_that_field(&own.tune, &taken, seam, 8.0).unwrap();
+    set(&mut h, SEAM_WIDTH, 24.0);
+    let words = refusal_words(&h, 24.0);
+    until(&mut h, "24° held and refused", |h| {
+        pane(h).query_by_label(&words).is_some()
+    });
+    held_refused(&h, before, &taken, rev, 24.0).unwrap();
+    let refused_tune = expected(own.tune, seam, 24.0);
+    must_fail(
+        "the refused tune as the preview taken",
+        held_refused(&h, before, &refused_tune, rev, 24.0),
+    );
+    set(&mut h, SEAM_WIDTH, 9.0);
+    until(&mut h, "9° previewed", |h| {
+        doc(h).tune_preview.is_some_and(|t| t.feather_deg == 4.5)
+            && pane(h).query_by_label(&words).is_none()
+    });
+    must_fail(
+        "a held value validate takes",
+        held_refused(&h, before, &taken, rev, 24.0),
+    );
+    h.key_press(Key::Enter);
+    until(&mut h, "9° let go", |h| done(h) == before + 1);
+    one_step(&h, before, SEAM_WIDTH_STEP).unwrap();
+    only_that_field(&own.tune, &camera(&h).tune, seam, 9.0).unwrap();
+    undo_to(&mut h, &own);
 
     // A seam width validate refuses inside the range: nothing changes.
     let width = 24.0;
@@ -1316,13 +1467,17 @@ fn inside(rects: &[(String, Rect)], within: Rect) -> Result<(), String> {
 /// The pane fits the lower row of a 960 × 600 point window (the Known
 /// issue of the window at that size), on synth's small file with the
 /// Stitch tab forward and Advanced open: every control of the pane,
-/// scrolled to, has its rect inside the pane's and the window's, none cut
-/// at the pane's right edge, and the lower row's three tabs' titles are
-/// all on screen; and fitted extrinsics' words, the pane's longest line,
-/// wrap inside it (the M3.10 review's R7). Controls: the same rects
-/// judged against a 480 × 300 window; the fitted words as a row of
-/// Advanced's grid, as the pane drew them before R7
-/// (`StitchPane::fitted_in_grid`).
+/// scrolled to ([`in_view`]), lies inside the pane's rect, none cut at
+/// its right edge, and so inside the window too, since each tile is drawn
+/// inside it; the lower row's three tabs' titles are all on screen; and
+/// fitted extrinsics' words, the pane's longest line, wrap inside it (the
+/// M3.10 review's R7), as they still do with the side column narrowed to
+/// a pane of about 100 points. Controls, each the same check on a layout
+/// that must fail: the fitted words as a row of Advanced's grid, as the
+/// pane drew them before R7 (`StitchPane::fitted_in_grid`); and in the
+/// narrowed column, where a switch is wider than the pane (the M3.10
+/// review's R16), the upright's switch scrolled to, and the lower row's
+/// tabs, whose titles run past the window's edge.
 #[test]
 fn the_pane_fits_a_960_by_600_window() {
     let _t = timed("the_pane_fits_a_960_by_600_window");
@@ -1350,25 +1505,11 @@ fn the_pane_fits_a_960_by_600_window() {
     eprintln!("{} controls: {controls:?}", controls.len());
     assert!(controls.len() >= 30, "{controls:?}");
     let window = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 600.0));
-    let mut rects = Vec::new();
     for (role, label) in &controls {
-        // Fails, with both rects, where the control never lies inside.
+        // Fails, with both rects, where the control settles outside.
         into_view(&mut h, *role, label);
-        rects.push((label.clone(), h.get_by_role_and_label(*role, label).rect()));
     }
-    inside(&rects, window).unwrap();
-    let tabs: Vec<(String, Rect)> = ["Curves", "Sphere", "Stitch"]
-        .into_iter()
-        .map(|t| {
-            (
-                t.to_owned(),
-                h.get_by_role_and_label(Role::Button, t).rect(),
-            )
-        })
-        .collect();
-    inside(&tabs, window).unwrap();
-    let small = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 300.0));
-    must_fail("a 480 × 300 window", inside(&rects, small));
+    inside(&tab_rects(&h), window).unwrap();
 
     // Fitted extrinsics' words (R7), the pane's longest, wrapped inside it.
     let fitted = fitted_extrinsics(&camera(&h));
@@ -1379,6 +1520,7 @@ fn the_pane_fits_a_960_by_600_window() {
         pane(h).query_by_label_contains(&word).is_some()
     });
     words_in_view(&mut h, &word).unwrap();
+    words_in_view(&mut h, FITTED_UNREAD).unwrap();
     h.state_mut().state.reframe.stitch.fitted_in_grid = true;
     until(&mut h, "the fitted extrinsics as a row of the grid", |h| {
         pane(h).query_by_label(&word).is_some()
@@ -1388,7 +1530,67 @@ fn the_pane_fits_a_960_by_600_window() {
         words_in_view(&mut h, &word),
     );
     h.state_mut().state.reframe.stitch.fitted_in_grid = false;
+    until(&mut h, "the fitted extrinsics wrapped again", |h| {
+        pane(h).query_by_label(&word).is_none()
+    });
+
+    // The side column narrowed (R16): the pane narrower than a switch.
+    let wide = pane(&h).rect().width();
+    narrow_the_side(&mut h, wide - NARROW);
+    until(&mut h, "the side column narrowed", |h| {
+        pane(h).rect().width() < NARROW + 10.0
+    });
+    eprintln!(
+        "the pane narrowed from {wide} to {} points",
+        pane(&h).rect().width()
+    );
+    words_in_view(&mut h, &word).unwrap();
+    words_in_view(&mut h, FITTED_UNREAD).unwrap();
+    let why = must_fail(
+        "a pane narrower than its switches",
+        in_view(&mut h, Role::ComboBox, UPRIGHT),
+    );
+    eprintln!("narrowed: {why}");
+    let why = must_fail(
+        "the lower tabs in a narrow column",
+        inside(&tab_rects(&h), window),
+    );
+    eprintln!("narrowed: {why}");
     finish(h);
+}
+
+/// The width, in points, the fit test narrows the pane to.
+const NARROW: f32 = 100.0;
+
+/// The lower row's three tabs' titles, by name, with their rects.
+fn tab_rects(h: &H) -> Vec<(String, Rect)> {
+    ["Curves", "Sphere", "Stitch"]
+        .into_iter()
+        .map(|t| {
+            (
+                t.to_owned(),
+                h.get_by_role_and_label(Role::Button, t).rect(),
+            )
+        })
+        .collect()
+}
+
+/// The side column made `by` points narrower, by dragging the divider
+/// right of the viewer's pane with the pointer, as tests/stitch.rs's
+/// `narrow_the_side` does.
+fn narrow_the_side(h: &mut H, by: f32) {
+    let viewer = state(h).viewer_rect.expect("the viewer laid out");
+    // The divider lies in the gap past the viewer's pane, which
+    // `pixel_rect` keeps a pixel inside.
+    let from = egui::pos2(viewer.right() + 2.0, viewer.center().y);
+    h.drag_at(from);
+    h.step();
+    for k in 1..=8 {
+        h.hover_at(from + egui::vec2(by * k as f32 / 8.0, 0.0));
+        h.step();
+    }
+    h.drop_at(from + egui::vec2(by, 0.0));
+    h.step();
 }
 
 /// Whether the pane's label that holds `words` lies inside the pane once

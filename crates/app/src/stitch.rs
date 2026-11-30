@@ -629,11 +629,12 @@ fn switch<T: Copy + PartialEq + Serialize>(
 /// A convention shown as it is, with no switch: a fitted canvas map or
 /// extrinsics, which the pane makes none of. Its line, "Extrinsics:
 /// fitted (relative (…); translation_m (…))", goes to `below`, which
-/// Advanced draws under its grid as lines that wrap at the pane's width
-/// (the M3.10 review's R7): the grid lays a cell's words out on one line,
-/// and a fitted extrinsics' run past the pane's edge, 505 points of them
-/// in a pane 232 wide at 960 × 600. With `in_grid`, the tests' switch, it
-/// is a row of the grid, label and words, as it was before.
+/// Advanced draws under its grid as lines that wrap at the width of the
+/// pane on screen, however narrow (the M3.10 review's R7): the grid lays
+/// a cell's words out on one line, and a fitted extrinsics' run past the
+/// pane's edge, 505 points of them in a pane 232 wide at 960 × 600. With
+/// `in_grid`, the tests' switch, it is a row of the grid, label and
+/// words, as it was before.
 fn read_only(ui: &mut egui::Ui, below: &mut Vec<String>, in_grid: bool, label: &str, word: String) {
     if in_grid {
         ui.label(label);
@@ -771,11 +772,20 @@ fn advanced_ui(
                 actions.push(user_edit(media, source, V6_STEP, V6, &v, geometry));
             }
         });
-    for line in below {
-        ui.add(egui::Label::new(line).wrap());
-    }
-    if fitted {
-        ui.weak(FITTED_UNREAD);
+    // Wrapped at the pane's own width, what of it is on screen: a grid
+    // wider than the pane, as Advanced's is in a column narrowed past its
+    // switches, has widened this ui past it.
+    let width = (ui.clip_rect().right() - ui.cursor().left()).max(24.0);
+    let fitted_note = fitted.then(|| egui::RichText::new(FITTED_UNREAD).weak());
+    for text in below
+        .into_iter()
+        .map(egui::RichText::new)
+        .chain(fitted_note)
+    {
+        ui.scope(|ui| {
+            ui.set_max_width(width);
+            ui.add(egui::Label::new(text).wrap());
+        });
     }
     // The binding's step is Swap lenses's, whose refusal shows once, under
     // the buttons above.
