@@ -1,6 +1,7 @@
 //! What the export's tests share: the lavapipe device, the synthetic
-//! clips, projects of them, decoding an export again, and the parity
-//! reference with its measures.
+//! clips, projects of them, decoding an export again, the parity
+//! reference with its measures, and rung 4's pair reference with its
+//! floors.
 
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
 
@@ -12,23 +13,25 @@ use spherecut_core::cancel::StopToken;
 use spherecut_core::project::file::head_hash;
 use spherecut_core::project::{
     AnyKeys, AudioChoice, Caps, Codec, Ease, Edit, EncoderChoice, ExportSettings, Fingerprint,
-    InitialView, Key, KeyId, Media, MediaId, MediaVideo, Orient, Orientation, Output, Project,
-    Quality, Range, Source,
+    Gains, InitialView, Key, KeyId, Media, MediaId, MediaVideo, Orient, Orientation, Output,
+    Project, Quality, Range, Source,
 };
 use spherecut_core::time::{Rational, Time};
 use spherecut_core::video::VideoPlanes;
 use spherecut_export::{Export, ExportError, ExportJob, FramePlan, Report};
 use spherecut_media::backend::{
-    FfmpegBackend, MediaBackend, NextFrame, SeekMode, SeekOutcome, VideoDecode, VideoFrame,
-    VideoRequest,
+    DecodeMode, FfmpegBackend, MediaBackend, NextFrame, SeekMode, SeekOutcome, VideoDecode,
+    VideoFrame, VideoRequest,
 };
 use spherecut_render::compare::{Plane, psnr_plane, ssim_plane};
 use spherecut_render::output::frame_views_at;
 use spherecut_render::{
-    AdapterChoice, Filter, Gpu, Placement, StillOptions, StillRenderer, YuvImage, YuvLayout,
+    AdapterChoice, Filter, Gpu, LensFrame, Placement, PlaneSource, SourceFrames, StillOptions,
+    StillRenderer, YuvImage, YuvLayout,
 };
 use spherecut_sphere::orient::Ypr;
 use spherecut_sphere::perspective::Projection;
+use spherecut_sphere::rig::Rig;
 use spherecut_synth::Pattern;
 use spherecut_synth::media::{self as synth, Audio, Spec};
 
@@ -349,6 +352,131 @@ pub fn references_at(
         })
         .collect()
 }
+
+/// Every frame of each lens of a camera's pair, by track, decoded in
+/// software from its master: FFmpeg's backend opening the stream the
+/// probe gives each track (`Lenses::tracks`), as [`frames`] reads one
+/// stream.
+pub fn lens_frames(master: &Path) -> [Vec<Arc<VideoFrame>>; 2] {
+    let report = spherecut_media::probe::probe(master).unwrap();
+    let lenses = report
+        .camera_file
+        .lenses
+        .as_ref()
+        .expect("a camera's pair of lenses");
+    let stop = StopToken::never();
+    lenses.tracks.map(|stream| {
+        let req = VideoRequest {
+            stream: Some(stream),
+            decode: DecodeMode::Software,
+            ..VideoRequest::default()
+        };
+        let mut dec = FfmpegBackend::new().open_video(master, &req).unwrap();
+        let mut out = Vec::new();
+        while let NextFrame::Frame(f) = dec.next_frame(&stop).unwrap() {
+            out.push(f);
+        }
+        out
+    })
+}
+
+/// Rung 4's reference (M3 plan 4.2) of frames `which` of `project`'s
+/// export: each frame's views at its time, as [`references_at`] gives
+/// them, rendered by `StillRenderer::render_yuv` of the pair each lens
+/// shows then (`lenses`, by track, as [`lens_frames`] decodes them),
+/// stitched by `rig` with `gains` read at the shown lens 0 frame's time,
+/// in the export's planes at its output's size. The rig and the gains
+/// are the test's own numbers, never the project's (4.1 rule 2); the
+/// project gives only the views and the frames' times.
+pub fn pair_references(
+    gpu: &Gpu,
+    project: &Project,
+    lenses: &[Vec<Arc<VideoFrame>>; 2],
+    rig: &Rig,
+    gains: &Gains,
+    yuv: YuvLayout,
+    which: &[u64],
+) -> Vec<Vec<f64>> {
+    let sequence = project.the_sequence();
+    let clip = project.the_clip();
+    let size = sequence.output.size();
+    let plan = FramePlan::new(clip.source, sequence.rate).unwrap();
+    let opts = StillOptions {
+        filter: if gpu.caps.anisotropy {
+            Filter::Anisotropic
+        } else {
+            Filter::Isotropic
+        },
+        placement: Placement::FULL,
+        ..StillOptions::default()
+    };
+    let frame_s = plan.rate().frame_duration().to_secs_f64();
+    let mut renderer = StillRenderer::new(gpu);
+    which
+        .iter()
+        .map(|&n| {
+            let t = plan.source_time(n).unwrap();
+            let shown = [held(&lenses[0], t), held(&lenses[1], t)];
+            let views = frame_views_at(
+                &clip.view,
+                project.targets(),
+                &sequence.output,
+                size,
+                t.to_secs_f64(),
+                frame_s,
+                false,
+            );
+            let pair = SourceFrames::Pair {
+                lenses: shown.map(|frame| LensFrame {
+                    frame,
+                    from: PlaneSource::Bytes,
+                }),
+                rig,
+                gains: gains.at(shown[0].time),
+            };
+            let image = renderer
+                .render_yuv(gpu, pair, &views.views, views.size, &opts, yuv)
+                .unwrap();
+            reference_luma(&image)
+        })
+        .collect()
+}
+
+// Rung 4's floors (D52's blessing, as parity's): each cell's worst
+// frame measured here, on lavapipe (Mesa 25.2.8) with Ubuntu 24.04's
+// FFmpeg 6.1.1, libx264 0.164.3108 and libx265 3.5, less 3 dB of PSNR
+// and 0.003 of SSIM, rounded down to 0.5 dB and to 4 places, never
+// under PLAN's 40 dB and 0.98. Each is PSNR then SSIM. A cell is an
+// export of 11.5's fixture (the still file), of its moving twin
+// (`synth::project::moving_spec`'s) or of the fixture's Auto project,
+// at 1080 × 1080 flat (looking 90° of yaw onto a side seam) or 3840 ×
+// 1920 360, every one of its 8 frames, at High quality.
+
+/// The fixture's Fixed project, flat, libx264. Measured: 48.03 dB,
+/// 0.99676.
+pub const RUNG4_FLAT_X264: (f64, f64) = (45.0, 0.9937);
+/// The fixture's Fixed project, flat, libx265. Measured: 49.45 dB,
+/// 0.99749.
+pub const RUNG4_FLAT_X265: (f64, f64) = (46.0, 0.9944);
+/// The fixture's Fixed project, 360, libx264. Measured: 48.44 dB,
+/// 0.99625.
+pub const RUNG4_360_X264: (f64, f64) = (45.0, 0.9932);
+/// The fixture's Fixed project, 360, libx265. Measured: 49.88 dB,
+/// 0.99709.
+pub const RUNG4_360_X265: (f64, f64) = (46.5, 0.994);
+/// The twin's Fixed project, flat, libx264. Measured: 43.87 dB,
+/// 0.98112, whose SSIM less 0.003 is under PLAN's: the twin's noise
+/// (its lens 1 is still under Grid without it) costs the encoder more
+/// than the fixture's grid does.
+pub const RUNG4_TWIN_FLAT_X264: (f64, f64) = (40.5, 0.98);
+/// The twin's Fixed project, 360, libx265. Measured: 44.12 dB,
+/// 0.97846, under PLAN's SSIM, so the floor is PLAN's and the cell's
+/// own export misses it: the twin's noise costs libx265 at 3840 × 1920
+/// more than PLAN allows. Not yet held by any test.
+pub const RUNG4_TWIN_360_X265: (f64, f64) = (40.0, 0.98);
+/// The fixture's Auto project, flat, libx264. Measured: 46.56 dB,
+/// 0.99623.
+pub const RUNG4_AUTO_FLAT_X264: (f64, f64) = (43.5, 0.9932);
 
 /// PSNR and SSIM of each decoded frame's luma against its reference.
 pub fn measure<'a>(pairs: impl Iterator<Item = (&'a VideoFrame, &'a [f64])>) -> Vec<(f64, f64)> {

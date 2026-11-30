@@ -1,22 +1,50 @@
 //! Rung 4 of the M3 plan's 4.2: the export of a camera's pair, stitched,
 //! on 11.5's fixture and on its moving twin (synth's
-//! `project::moving_spec`), flat on a side seam and 360, against
-//! `render_still` of the reference rig built from synth's truth through
+//! `project::moving_spec`), flat on a side seam and 360, against the
+//! reference rig built from synth's truth through
 //! `spherecut_boundary::sphere_rig`, never read from the project (4.1
-//! rule 2). Section 12's four controls must each miss: lens 1 a frame
-//! late, both a frame late, the tune dropped, and gains off on the Auto
-//! twin; the frame-late controls run on the moving twin, where a late
-//! frame differs. M3.11 unit (c) builds it.
+//! rule 2), rendered by `StillRenderer::render_yuv` of the pair
+//! (`common::pair_references`). Section 12's four controls must each
+//! miss: lens 1 a frame late, both a frame late, the tune dropped, and
+//! gains off on the Auto project; the frame-late controls run on the
+//! moving twin, where a late frame differs, since the still fixture's
+//! frames are all alike.
+//!
+//! The outputs are the smallest presets: flat 1:1 at 1080 (1080 ×
+//! 1080), turned 90° of yaw onto a side seam through the clip's
+//! orientation key, and 360 at 3840 × 1920, every one of each file's 8
+//! frames, at High quality through the software encoders.
 //!
 //! The suite prints each test's time against its budget (4.1 rule 5),
-//! its share of 19.6's "export parity and controls ≤ 15 s (M3.11)".
+//! its share of 19.6's "export parity and controls ≤ 15 s (M3.11)", and
+//! each export's time, worst frame, floor and margin.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
 
-use std::sync::OnceLock;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
+
+use common::{
+    RUNG4_360_X264, RUNG4_360_X265, RUNG4_AUTO_FLAT_X264, RUNG4_FLAT_X264, RUNG4_FLAT_X265,
+    RUNG4_TWIN_360_X265, RUNG4_TWIN_FLAT_X264, Scratch, frames, gpu, lens_frames, measure, orient,
+    pair_references, run, worst,
+};
+use spherecut_core::project::{
+    AnyKeys, Aspect, AudioChoice, Codec, Ease, Edit, EncoderChoice, ExportSettings, Gains, Key,
+    KeyId, Orientation, Output, Project, Quality,
+};
+use spherecut_core::time::Time;
+use spherecut_export::{Decoder, ExportFault, ExportJob, FramePlan};
+use spherecut_media::backend::VideoFrame;
+use spherecut_render::YuvLayout;
+use spherecut_render::output::frame_views_at;
+use spherecut_render::reference::sphere_dir;
+use spherecut_sphere::rig::Rig;
+use spherecut_synth::project::{StitchFixture, moving_spec, stitch_fixture, stitch_fixture_of};
+use spherecut_testkit::control::must_fail;
 
 /// The suite's budget in seconds: rung 4 with every control, a share of
 /// 19.6's 15 s that nobody has measured yet. It is printed against,
@@ -52,23 +80,508 @@ impl Drop for Timed {
     }
 }
 
+// The files.
+
+/// The name of a run's folder, before the id of its process.
+const RUN: &str = "export-stitched-";
+
+/// A folder of this test binary's for its two files, kept for the run.
+/// The folders of runs that have ended go first, so that they don't
+/// pile up.
+fn files_dir() -> &'static Path {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR"));
+        if let Ok(entries) = std::fs::read_dir(root) {
+            for e in entries.flatten() {
+                let name = e.file_name();
+                let pid = name
+                    .to_str()
+                    .and_then(|n| n.strip_prefix(RUN))
+                    .and_then(|p| p.parse::<u32>().ok());
+                if let Some(pid) = pid
+                    && !Path::new(&format!("/proc/{pid}")).exists()
+                {
+                    std::fs::remove_dir_all(e.path()).ok();
+                }
+            }
+        }
+        let d = root.join(format!("{RUN}{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    })
+}
+
+/// One of rung 4's two files: 11.5's fixture of it, every frame of each
+/// lens decoded in software, and the reference rig.
+struct File {
+    f: StitchFixture,
+    lenses: [Vec<Arc<VideoFrame>>; 2],
+    /// sphere's rig of synth's truth under the fixture's tune, never the
+    /// project's (4.1 rule 2).
+    rig: Rig,
+}
+
+impl File {
+    /// `make`'s fixture, written into `dir` under `files_dir()`, printing
+    /// how long it took.
+    fn of(what: &str, make: impl FnOnce(&Path) -> StitchFixture, dir: &str) -> File {
+        let began = Instant::now();
+        let f = make(&files_dir().join(dir));
+        let lenses = lens_frames(&f.files.master);
+        let truth = spherecut_synth::rung::camera();
+        let rig = spherecut_boundary::sphere_rig(
+            &truth.cal,
+            &f.spec.calib,
+            &f.tune,
+            f.front_track,
+            f.sides,
+        )
+        .unwrap();
+        eprintln!(
+            "wrote {what} ({} bytes) and decoded its lenses in {:.3} s",
+            std::fs::metadata(&f.files.master).unwrap().len(),
+            began.elapsed().as_secs_f64()
+        );
+        File { f, lenses, rig }
+    }
+}
+
+/// 11.5's fixture: rung 3's still file, written once a binary.
+fn fixture() -> &'static File {
+    static FILE: OnceLock<File> = OnceLock::new();
+    FILE.get_or_init(|| {
+        File::of(
+            "11.5's fixture",
+            |dir| stitch_fixture(dir).unwrap(),
+            "fixture",
+        )
+    })
+}
+
+/// Its moving twin, written once a binary.
+fn twin() -> &'static File {
+    static FILE: OnceLock<File> = OnceLock::new();
+    FILE.get_or_init(|| {
+        File::of(
+            "the moving twin",
+            |dir| stitch_fixture_of(moving_spec(), dir).unwrap(),
+            "twin",
+        )
+    })
+}
+
+// The cells.
+
+/// Flat 1:1 at 1080, the smallest flat preset.
+const FLAT: Output = Output::Flat {
+    aspect: Aspect::Square,
+    short_side: 1080,
+};
+
+/// 360 at 3840 × 1920, the smallest 360 preset, centred where the
+/// fixture's projects look.
+const SPHERE: Output = Output::Equirect {
+    width: 3840,
+    orientation: Orientation::IDENTITY,
+};
+
+/// The yaw a flat cell looks along: onto the side seam at +X, where the
+/// lens looking along −Z meets the one looking along +Z.
+const SEAM_YAW: f64 = 90.0;
+
+/// `project` exporting `output` in `codec` at High quality through the
+/// software encoder, without audio; a flat one turned onto the side seam
+/// through its clip's one orientation key.
+fn cell_project(project: &Project, output: Output, codec: Codec) -> Project {
+    let mut p = project.clone();
+    let (sequence, clip) = (p.the_sequence().id, p.the_clip().id);
+    let mut edits = vec![
+        Edit::SetOutput { sequence, output },
+        Edit::SetExport {
+            sequence,
+            export: ExportSettings {
+                codec,
+                quality: Quality::High,
+                encoder: EncoderChoice::Software,
+                audio: AudioChoice::None,
+                motion_blur: false,
+            },
+        },
+    ];
+    if matches!(output, Output::Flat { .. }) {
+        edits.push(Edit::SetKeys {
+            clip,
+            keys: AnyKeys::Orientation(vec![Key {
+                id: KeyId::NEW,
+                at: Time::ZERO,
+                value: orient(SEAM_YAW, 0.0),
+                ease: Ease::LINEAR,
+                spin: 0,
+            }]),
+        });
+    }
+    p.apply(&edits).unwrap();
+    p
+}
+
+/// The checks a flat export's report names, in order (check.rs's
+/// `Checked`), the colour check among them.
+const FLAT_CHECKS: [&str; 12] = [
+    "probe",
+    "layout",
+    "codec",
+    "size",
+    "frames",
+    "duration",
+    "rate",
+    "color",
+    "spherical",
+    "audio",
+    "ffmpeg_sphere",
+    "ffmpeg_log",
+];
+
+/// A 360 export's.
+const SPHERE_CHECKS: [&str; 14] = [
+    "probe",
+    "layout",
+    "codec",
+    "size",
+    "frames",
+    "duration",
+    "rate",
+    "color",
+    "st3d",
+    "sv3d",
+    "v1",
+    "audio",
+    "ffmpeg_sphere",
+    "ffmpeg_log",
+];
+
+/// One of rung 4's cells: a file's project exported at one output in one
+/// codec, measured against the pair reference of the file's own numbers,
+/// and held to its floor.
+struct Cell<'a> {
+    name: &'static str,
+    file: &'a File,
+    project: Project,
+    gains: &'a Gains,
+    floor: (f64, f64),
+    /// The reference, rendered at the first export, in its planes.
+    want: Option<Vec<Vec<f64>>>,
+}
+
+impl<'a> Cell<'a> {
+    fn new(
+        name: &'static str,
+        file: &'a File,
+        auto: bool,
+        output: Output,
+        codec: Codec,
+        floor: (f64, f64),
+    ) -> Cell<'a> {
+        let (project, gains) = if auto {
+            (&file.f.auto, &file.f.auto_gains)
+        } else {
+            (&file.f.fixed, &file.f.fixed_gains)
+        };
+        Cell {
+            name,
+            file,
+            project: cell_project(project, output, codec),
+            gains,
+            floor,
+            want: None,
+        }
+    }
+
+    /// The cell exported into `scratch` with `fault` in its job, decoded
+    /// in software, its report and file checked: 8 frames at the size its
+    /// output asks, in its codec's software encoder, the checks named for
+    /// its output. Its worst frame's luma PSNR and SSIM against the
+    /// reference, printed with the export's time.
+    fn export(&mut self, scratch: &Scratch, what: &str, fault: ExportFault) -> (f64, f64) {
+        let sequence = self.project.the_sequence();
+        let (size, sphere) = (
+            sequence.output.size(),
+            matches!(sequence.output, Output::Equirect { .. }),
+        );
+        let encoder = match sequence.export.codec {
+            Codec::H264 => "libx264",
+            Codec::Hevc => "libx265",
+            Codec::Av1 => "libsvtav1",
+        };
+        let out = scratch.0.join(format!("{}-{what}.mp4", self.name));
+        let mut job = ExportJob::new(self.project.clone(), &out, gpu().clone());
+        job.decoder = Decoder::Software;
+        job.fault = fault;
+        let began = Instant::now();
+        let r = run(job).unwrap();
+        let took = began.elapsed().as_secs_f64();
+        assert_eq!(
+            (r.frames, r.size, r.encoder),
+            (8, size, encoder),
+            "{} {what}",
+            self.name
+        );
+        let names: Vec<&str> = r.checks.iter().map(|c| c.name).collect();
+        let want_names: &[&str] = if sphere { &SPHERE_CHECKS } else { &FLAT_CHECKS };
+        assert_eq!(names, want_names, "{} {what}", self.name);
+        let got = frames(&out);
+        assert_eq!(got.len(), 8, "{} {what}: frames decoded", self.name);
+        std::fs::remove_file(&out).ok();
+        let yuv = if r.ten_bit {
+            YuvLayout::I010
+        } else {
+            YuvLayout::I420
+        };
+        let (file, project, gains) = (self.file, &self.project, self.gains);
+        let want = self.want.get_or_insert_with(|| {
+            let all: Vec<u64> = (0..8).collect();
+            pair_references(gpu(), project, &file.lenses, &file.rig, gains, yuv, &all)
+        });
+        let m = measure(
+            got.iter()
+                .map(|g| g.as_ref())
+                .zip(want.iter().map(Vec::as_slice)),
+        );
+        let w = worst(&m);
+        eprintln!(
+            "{} {what}: exported in {took:.3} s ({}), worst luma PSNR {:.2} dB, SSIM {:.5}; floor \
+             {} dB, {}",
+            self.name,
+            if sphere { "360" } else { "flat" },
+            w.0,
+            w.1,
+            self.floor.0,
+            self.floor.1
+        );
+        w
+    }
+
+    /// The cell's passing export, held to its floor.
+    fn passes(&mut self, scratch: &Scratch) {
+        let w = self.export(scratch, "passing", ExportFault::default());
+        within(w, self.floor).unwrap();
+        eprintln!(
+            "{}: {:.2} dB and {:.5} above its floor",
+            self.name,
+            w.0 - self.floor.0,
+            w.1 - self.floor.1
+        );
+    }
+
+    /// The cell exported with `fault`, a control, which must miss the
+    /// floor its passing export keeps: under it in PSNR, SSIM or both.
+    fn misses(&mut self, scratch: &Scratch, what: &str, fault: ExportFault) {
+        let w = self.export(scratch, what, fault);
+        let why = must_fail(
+            &format!("{} {what} keeps its floor", self.name),
+            within(w, self.floor),
+        );
+        eprintln!(
+            "{} {what}: missed ({why}): {:.2} dB and {:.5} under its floor",
+            self.name,
+            self.floor.0 - w.0,
+            self.floor.1 - w.1
+        );
+    }
+}
+
+/// Whether a worst frame keeps `floor`, PSNR and SSIM both; when not,
+/// which it misses.
+fn within((psnr, ssim): (f64, f64), (floor_psnr, floor_ssim): (f64, f64)) -> Result<(), String> {
+    match (psnr >= floor_psnr, ssim >= floor_ssim) {
+        (true, true) => Ok(()),
+        (false, true) => Err(format!("PSNR {psnr:.2} < {floor_psnr}")),
+        (true, false) => Err(format!("SSIM {ssim:.5} < {floor_ssim}")),
+        (false, false) => Err(format!(
+            "PSNR {psnr:.2} < {floor_psnr} and SSIM {ssim:.5} < {floor_ssim}"
+        )),
+    }
+}
+
+/// Lens 1 a frame late.
+fn lens_1_late() -> ExportFault {
+    ExportFault {
+        late: [0, 1],
+        ..ExportFault::default()
+    }
+}
+
+/// The tune dropped.
+fn tune_dropped() -> ExportFault {
+    ExportFault {
+        default_tune: true,
+        ..ExportFault::default()
+    }
+}
+
+/// The pixels of `project`'s first output frame that both lenses weigh
+/// by `Rig::weights` on `rig` at LOD 0, each through its centre, and the
+/// frame's pixels.
+fn blended(project: &Project, rig: &Rig) -> (usize, usize) {
+    let sequence = project.the_sequence();
+    let clip = project.the_clip();
+    let size = sequence.output.size();
+    let plan = FramePlan::new(clip.source, sequence.rate).unwrap();
+    let views = frame_views_at(
+        &clip.view,
+        project.targets(),
+        &sequence.output,
+        size,
+        plan.source_time(0).unwrap().to_secs_f64(),
+        plan.rate().frame_duration().to_secs_f64(),
+        false,
+    );
+    let view = &views.views[0];
+    let mut n = 0;
+    for y in 0..size.1 {
+        for x in 0..size.0 {
+            let d = sphere_dir(view, size, f64::from(x) + 0.5, f64::from(y) + 0.5);
+            let w = rig.weights(d, [0.0; 2]);
+            n += usize::from(w[0] > 0.0 && w[1] > 0.0);
+        }
+    }
+    (n, (size.0 * size.1) as usize)
+}
+
+/// Rung 4's flat cells: 11.5's fixture's Fixed project in libx264 and in
+/// libx265 and the twin's in libx264, 1080 × 1080 looking 90° of yaw
+/// onto the side seam at +X, each within its floor against the pair
+/// reference. The share of the picture both lenses weigh is printed and
+/// must not be nothing. Controls, each its passing export with one fault
+/// in its job, each required to miss that export's floor: on the twin's
+/// cell, lens 1 a frame late and both a frame late; on each of the three
+/// cells, the tune dropped.
 #[test]
-#[ignore = "M3.11 unit (c)"]
 fn rung4_flat_on_a_side_seam_matches_the_reference_rig() {
     let _time = timed("rung4_flat_on_a_side_seam_matches_the_reference_rig");
-    todo!()
+    let scratch = Scratch::new("rung4-flat");
+    let (fx, tw) = (fixture(), twin());
+    let mut x264 = Cell::new(
+        "fixture-flat-x264",
+        fx,
+        false,
+        FLAT,
+        Codec::H264,
+        RUNG4_FLAT_X264,
+    );
+    let (n, all) = blended(&x264.project, &fx.rig);
+    eprintln!(
+        "the flat view blends {n} of its {all} pixels ({:.2} %)",
+        100.0 * n as f64 / all as f64
+    );
+    assert!(n > 0, "the flat view blends no pixel");
+    let mut x265 = Cell::new(
+        "fixture-flat-x265",
+        fx,
+        false,
+        FLAT,
+        Codec::Hevc,
+        RUNG4_FLAT_X265,
+    );
+    let mut twin_x264 = Cell::new(
+        "twin-flat-x264",
+        tw,
+        false,
+        FLAT,
+        Codec::H264,
+        RUNG4_TWIN_FLAT_X264,
+    );
+    for cell in [&mut x264, &mut x265, &mut twin_x264] {
+        cell.passes(&scratch);
+    }
+    twin_x264.misses(&scratch, "lens 1 late", lens_1_late());
+    twin_x264.misses(
+        &scratch,
+        "both late",
+        ExportFault {
+            late: [1, 1],
+            ..ExportFault::default()
+        },
+    );
+    for cell in [&mut x264, &mut x265, &mut twin_x264] {
+        cell.misses(&scratch, "tune dropped", tune_dropped());
+    }
 }
 
+/// Rung 4's 360 cells: 11.5's fixture's Fixed project in libx265 and in
+/// libx264 and the twin's in libx265, 3840 × 1920, which sees both side
+/// seams, each within its floor against the pair reference. Controls,
+/// each required to miss its passing export's floor: on the twin's cell,
+/// lens 1 a frame late; on each of the three cells, the tune dropped.
+///
+/// Left out of the suite's run while the twin's cell can't pass: its own
+/// export's worst frame, 44.12 dB and SSIM 0.97846, is under PLAN's 0.98,
+/// the lowest a floor may be, since the noise the twin's lens 1 needs to
+/// move costs libx265 more than that. Every cell and control is here, and
+/// `--ignored --exact` runs them.
 #[test]
-#[ignore = "M3.11 unit (c)"]
+#[ignore = "M3.11 unit (c): the twin's 360 export misses PLAN's SSIM floor (0.97846 < 0.98); open"]
 fn rung4_360_matches_the_reference_rig() {
     let _time = timed("rung4_360_matches_the_reference_rig");
-    todo!()
+    let scratch = Scratch::new("rung4-360");
+    let (fx, tw) = (fixture(), twin());
+    let mut x265 = Cell::new(
+        "fixture-360-x265",
+        fx,
+        false,
+        SPHERE,
+        Codec::Hevc,
+        RUNG4_360_X265,
+    );
+    let mut x264 = Cell::new(
+        "fixture-360-x264",
+        fx,
+        false,
+        SPHERE,
+        Codec::H264,
+        RUNG4_360_X264,
+    );
+    let mut twin_x265 = Cell::new(
+        "twin-360-x265",
+        tw,
+        false,
+        SPHERE,
+        Codec::Hevc,
+        RUNG4_TWIN_360_X265,
+    );
+    for cell in [&mut x265, &mut x264, &mut twin_x265] {
+        cell.passes(&scratch);
+    }
+    twin_x265.misses(&scratch, "lens 1 late", lens_1_late());
+    for cell in [&mut x265, &mut x264, &mut twin_x265] {
+        cell.misses(&scratch, "tune dropped", tune_dropped());
+    }
 }
 
+/// Rung 4's Auto cell: 11.5's fixture's Auto project, flat in libx264 on
+/// the side seam, within its floor against the pair reference with the
+/// Auto track's gains at each frame (`StitchFixture::auto_gains`).
+/// Control: gains off, all ones, where the ramp's last frame moves each
+/// lens by exp(±0.1), which must miss.
 #[test]
-#[ignore = "M3.11 unit (c)"]
 fn rung4_auto_twin_reads_its_gains_at_each_frame() {
     let _time = timed("rung4_auto_twin_reads_its_gains_at_each_frame");
-    todo!()
+    let scratch = Scratch::new("rung4-auto");
+    let mut auto = Cell::new(
+        "fixture-auto-flat-x264",
+        fixture(),
+        true,
+        FLAT,
+        Codec::H264,
+        RUNG4_AUTO_FLAT_X264,
+    );
+    auto.passes(&scratch);
+    auto.misses(
+        &scratch,
+        "gains off",
+        ExportFault {
+            gains: Some([[1.0; 3]; 2]),
+            ..ExportFault::default()
+        },
+    );
 }
