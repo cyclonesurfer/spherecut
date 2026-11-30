@@ -363,9 +363,10 @@ pub struct FrameResult {
     /// With `--project`, the sequence's frame rendered; null otherwise.
     pub sequence: Option<SequenceFrame>,
     /// A camera's pair stitched (an Insta360 file, on the GPU or with
-    /// `--reference`, or its `--seam`): the geometry, calibration and
-    /// distance it was stitched with, and each lens's frame. Null for any
-    /// other source, and under `--lens`.
+    /// `--reference`, or its `--seam`; with `--project`, a dual-fisheye
+    /// source, by the project's own numbers): the geometry, calibration
+    /// and distance it was stitched with, and each lens's frame. Null for
+    /// any other source, and under `--lens`.
     pub stitch: Option<StitchInfo>,
 }
 
@@ -373,11 +374,14 @@ pub struct FrameResult {
 #[derive(Debug, Clone, Serialize)]
 pub struct StitchInfo {
     /// The table's geometry, or `--geometry`'s over it (status `user`),
-    /// with the table's notice for the file's entry either way.
+    /// with the table's notice for the file's entry either way; with
+    /// `--project`, the project's own, with no notice.
     pub geometry: GeometryInfo,
-    /// The trailer's calibration, by the hash probe prints.
+    /// The trailer's calibration, by the hash probe prints; with
+    /// `--project`, the hash of the project's calibration snapshot.
     pub calibration: String,
-    /// `--stitch-distance` in metres (2 by default); null for `inf`.
+    /// `--stitch-distance` in metres (2 by default), or with `--project`
+    /// 1/q of the project's tune; null for `inf`.
     pub distance_m: Option<f64>,
     /// Lens 0 and lens 1, in that order.
     pub lenses: Vec<LensFrame>,
@@ -386,7 +390,8 @@ pub struct StitchInfo {
 /// One lens's frame of a stitched pair.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LensFrame {
-    /// The lens, by its index in probe's `lenses.tracks`.
+    /// The lens, by its index in probe's `lenses.tracks`, or with
+    /// `--project` in the project's source's `tracks`.
     pub track: usize,
     /// Its video stream, by FFmpeg's index.
     pub stream: usize,
