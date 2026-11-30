@@ -472,7 +472,8 @@ pub const RUNG4_TWIN_FLAT_X264: (f64, f64) = (40.5, 0.98);
 /// The twin's Fixed project, 360, libx265. Measured: 44.12 dB,
 /// 0.97846, under PLAN's SSIM, so the floor is PLAN's and the cell's
 /// own export misses it: the twin's noise costs libx265 at 3840 × 1920
-/// more than PLAN allows. Not yet held by any test.
+/// more than PLAN allows. Held by rung 4's 360 test, which plain
+/// `cargo test` leaves out while that export misses it.
 pub const RUNG4_TWIN_360_X265: (f64, f64) = (40.0, 0.98);
 /// The fixture's Auto project, flat, libx264. Measured: 46.56 dB,
 /// 0.99623.
