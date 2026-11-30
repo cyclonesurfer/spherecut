@@ -467,12 +467,16 @@ pub const RUNG4_360_X265: (f64, f64) = (46.5, 0.994);
 /// The twin's Fixed project, flat, libx264. Measured: 43.87 dB,
 /// 0.98112, whose SSIM less 0.003 is under PLAN's: the twin's noise
 /// (its lens 1 is still under Grid without it) costs the encoder more
-/// than the fixture's grid does.
+/// than the fixture's grid does. So the cell keeps its floor by 0.00112
+/// of SSIM, a third of the 0.003 the blessing leaves another machine's
+/// encoder: it is fragile, and open beside the twin's 360 cell until
+/// the twin's lens 1 moves without noise.
 pub const RUNG4_TWIN_FLAT_X264: (f64, f64) = (40.5, 0.98);
 /// The twin's Fixed project, 360, libx265. Measured: 44.12 dB,
 /// 0.97846, under PLAN's SSIM, so the floor is PLAN's and the cell's
 /// own export misses it: the twin's noise costs libx265 at 3840 × 1920
-/// more than PLAN allows. Held by rung 4's 360 test, which plain
+/// more than PLAN allows. Held by stitched.rs's
+/// `rung4_360_on_the_moving_twin_matches_the_reference_rig`, which plain
 /// `cargo test` leaves out while that export misses it.
 pub const RUNG4_TWIN_360_X265: (f64, f64) = (40.0, 0.98);
 /// The fixture's Auto project, flat, libx264. Measured: 46.56 dB,
