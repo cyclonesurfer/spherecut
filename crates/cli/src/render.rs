@@ -111,7 +111,8 @@ pub struct RenderArgs {
     /// auto decodes on VA-API on the rendering GPU's node and goes on in
     /// software, as frame's auto does; a camera's pair decodes its lenses
     /// on Vulkan Video where doctor's checks say it decodes their format,
-    /// else on VA-API, else in software. software never tries.
+    /// else on VA-API where they say VA-API does, else in software, each
+    /// device going on in software if it can't. software never tries.
     #[arg(long, value_enum, default_value_t = DecoderArg::Auto)]
     pub decoder: DecoderArg,
     /// The Vulkan adapter to render on: auto (a GPU, else lavapipe), cpu
