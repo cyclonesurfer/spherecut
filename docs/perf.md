@@ -1553,6 +1553,9 @@ and how many of those decode dropped:
 | [b27c0f9](../hw-reports/odin-b27c0f9-m31.md) (0444568's code) | | | | 52 / 42 | 359-360 |
 | [9ab8091](../hw-reports/odin-9ab8091-m38.md) | 0 / 0 | 0 / 0 | 0 / 0 | 28 / 26 | 187-188, 211-212, 229-230, 412-413 |
 | [04d15be](../hw-reports/odin-04d15be-m38b.md) | 138 / 138 | 61 / 61 | 67 / 56 | 73 / 72 | 155-157, 183-185, 204-206, 474-476 |
+| [0b3ab9b](../hw-reports/odin-0b3ab9b4d0.md) | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 456-458, 484-486, 505-507, 775-777 |
+| [6675318](../hw-reports/stall-tier2-2026-11-12/full.md) (`SPHERECUT_VAAPI_DRAIN=download`) | 0 / 0 | 71 / 69 | 0 / 0 | 0 / 0 | 440-442, 468-470, 489-491, 759-761 |
+| [1a7a64e](../hw-reports/m37-1a7a64e/odin-1a7a64e.md) | 167 / 167 | 23 / 23 | 78 / 78 | 173 / 171 | 577-579, 605-607, 626-628, 896-898 |
 
 The X5's 2×2880² at 59.94 and 2×3840² at 25 copy rows dropped none in
 any of these runs. At 04d15be the X5 8K30 pair's copy row decoded 73.75
@@ -1563,7 +1566,7 @@ as the X5 rows' copy passes began (:236, :319, :402, :485; the 5.7K and
 on odin, decoded the pair at 81 (80 to 82.5) and dropped nothing
 (:486-492). Whether direct compaction makes these drops, as it made
 H3's (the eighth run above), isn't known: the attribution waits on
-vmstat deltas (M3.11).
+odin's first run with F094's records.
 
 The VA-API stall slice's runs (D79), 2026-11-12, measure only:
 [`hw-reports/stall-2026-11-12/report.md`](../hw-reports/stall-2026-11-12/report.md)
