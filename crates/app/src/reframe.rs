@@ -144,7 +144,8 @@ type Loaded = Result<Opened, String>;
 #[derive(Debug)]
 enum Making {
     /// Waiting for its first stream to open: a camera's first lens's,
-    /// once the probe has named the camera's lenses.
+    /// once the probe has named the camera's lenses. A camera's first
+    /// lens that failed to open ends the wait with no project.
     Opening(PathBuf),
     /// Its file's size and first MiB being read, and a camera's trailer
     /// ([`crate::source::make`]).
@@ -969,7 +970,23 @@ impl AppState {
                     }
                 };
                 let Some(info) = info else {
-                    self.reframe.making = Some(Making::Opening(path));
+                    // A camera's first lens that failed to open ends the
+                    // making with no project, since the media would be
+                    // that lens's; the failed open's and the lock's
+                    // notices already say why. Any other wait goes on.
+                    let first = report
+                        .as_ref()
+                        .and_then(|r| r.camera_file.lenses.as_ref())
+                        .map(|l| l.tracks[0]);
+                    let failed = first.is_some_and(|t| {
+                        self.snapshot
+                            .streams
+                            .iter()
+                            .any(|s| s.asked == Some(t) && !s.opened && s.error.is_some())
+                    });
+                    if !failed {
+                        self.reframe.making = Some(Making::Opening(path));
+                    }
                     return;
                 };
                 let job = Job::spawn("untitled project", move || {

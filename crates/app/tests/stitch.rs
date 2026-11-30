@@ -10,7 +10,7 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -57,6 +57,7 @@ use spherecut_render::{
     SlotGeom, SourceFrames, StillOptions, StillRenderer, ViewParams, compare, render_still,
 };
 use spherecut_sphere::rig::{Binding, Geometry, Rig, Status, Tune};
+use spherecut_synth::fake::GatedBackend;
 use spherecut_synth::insv::InsvFault;
 use spherecut_synth::lens::Planted;
 use spherecut_synth::project::{StitchFixture, stitch_fixture};
@@ -1338,6 +1339,165 @@ fn a_file_whose_streams_all_failed_holds_nothing_back() {
         "a file that plays holds nothing back",
         holds_nothing_back(&h.state().state),
     );
+    finish(h);
+}
+
+/// FFmpeg's backend, whose `open_video` refuses the stream `refuse`
+/// names and holds the one `hold` names behind `held`'s gate, each by
+/// its index in the file, neither while it is `usize::MAX`: a camera's
+/// file with one lens that can't be opened, or one still opening. Its
+/// probe and the rest pass straight through.
+#[derive(Debug)]
+struct OneLens {
+    inner: FfmpegBackend,
+    refuse: Arc<AtomicUsize>,
+    hold: Arc<AtomicUsize>,
+    held: GatedBackend<FfmpegBackend>,
+}
+
+impl MediaBackend for OneLens {
+    fn name(&self) -> &'static str {
+        "one lens"
+    }
+
+    fn probe(&self, path: &Path) -> Result<ProbeReport, ProbeError> {
+        self.inner.probe(path)
+    }
+
+    fn open_video(
+        &self,
+        path: &Path,
+        req: &VideoRequest,
+    ) -> Result<Box<dyn VideoDecode>, MediaError> {
+        if req.stream == Some(self.refuse.load(Ordering::Acquire)) {
+            return Err(MediaError::Open {
+                path: path.to_path_buf(),
+                reason: "the test's backend refuses this lens".into(),
+            });
+        }
+        if req.stream == Some(self.hold.load(Ordering::Acquire)) {
+            return self.held.open_video(path, req);
+        }
+        self.inner.open_video(path, req)
+    }
+
+    fn open_audio(
+        &self,
+        path: &Path,
+        req: &AudioRequest,
+    ) -> Result<Box<dyn AudioDecode>, MediaError> {
+        self.inner.open_audio(path, req)
+    }
+
+    fn track_timing(
+        &self,
+        path: &Path,
+        stream: usize,
+    ) -> Result<Option<spherecut_media::mp4::TrackTiming>, MediaError> {
+        self.inner.track_timing(path, stream)
+    }
+}
+
+/// Whether `s` has ended a camera's making with no project: nothing
+/// being made, no project, the lock's refusal and the lens's failed open
+/// said, and the other lens's frame shown in the raw view, which is all
+/// a smoke run waits for before it plays.
+fn ended_with_none(s: &AppState) -> Result<(), String> {
+    if s.reframe.pending() {
+        return Err("still making".into());
+    }
+    if s.reframe.doc.is_some() {
+        return Err("a project".into());
+    }
+    if s.notices.get(&NoticeKind::LockRefused).is_none() {
+        return Err("no lock notice".into());
+    }
+    if !s
+        .notices
+        .all()
+        .iter()
+        .any(|n| matches!(n.kind, NoticeKind::OpenFailed(_)))
+    {
+        return Err("no failed open's notice".into());
+    }
+    if s.shown.is_none() || !s.raw_view() {
+        return Err("no frame shown in the raw view".into());
+    }
+    Ok(())
+}
+
+/// A camera's file whose first lens can't be opened ends its making (the
+/// review's R5): `insv_small()` with its first lens track refused by the
+/// backend opens as its lenses, the lock refused on "open" and the other
+/// lens playing alone, and within five passes of the refusal nothing is
+/// being made, so the window no longer asks for a pass every 50 ms and a
+/// smoke run's wait ends, with no project, since its media would be that
+/// lens's, and the refusal's and the failed open's notices up. Controls,
+/// in the same window: the second lens refused, where the first lens's
+/// project is made (plan 13.5's "the project kept"), so the check fails
+/// on the project; and the first lens's open held at a gate, where the
+/// making rightly waits, so the check fails on the making.
+#[test]
+fn a_camera_whose_first_lens_cant_be_opened_ends_its_making() {
+    let _t = timed("a_camera_whose_first_lens_cant_be_opened_ends_its_making");
+    let small = common::insv_small();
+    let tracks = read(small).report.camera_file.lenses.unwrap().tracks;
+    let refuse = Arc::new(AtomicUsize::new(tracks[0]));
+    let hold = Arc::new(AtomicUsize::new(usize::MAX));
+    let held = GatedBackend::new(FfmpegBackend::new());
+    let gate = held.gate.clone();
+    let backend = OneLens {
+        inner: FfmpegBackend::new(),
+        refuse: refuse.clone(),
+        hold: hold.clone(),
+        held,
+    };
+    let gpu = common::gpu();
+    let rs = common::render_state(&gpu);
+    let mut parts = common::parts(&gpu, Arc::new(backend));
+    parts.open = vec![small.to_path_buf()];
+    mark_ui_thread_with(OnBlock::Panic);
+    let mut h: H = common::harness(SpherecutApp::new(parts), &rs, [960.0, 600.0], 1.0);
+    let open = spherecut_playback::lock::field::OPEN;
+    let refused_on_open = |h: &mut H| {
+        until(h, "the lock refused on open", |s| {
+            refused_on(s) == Some(open)
+        });
+        for _ in 0..5 {
+            if ended_with_none(&h.state().state).is_ok() {
+                break;
+            }
+            h.step();
+            common::pace(Duration::from_millis(5));
+        }
+    };
+    refused_on_open(&mut h);
+    ended_with_none(&h.state().state).unwrap();
+
+    // Control: the second lens refused, the first's project made.
+    refuse.store(tracks[1], Ordering::Release);
+    open_next(&mut h, small);
+    refused_on_open(&mut h);
+    until(&mut h, "the first lens's project", |s| !s.reframe.pending());
+    let why = must_fail("the second lens refused", ended_with_none(&h.state().state));
+    assert!(why.starts_with("a project"), "{why}");
+
+    // Control: the first lens's open held, the making waiting for it.
+    refuse.store(usize::MAX, Ordering::Release);
+    hold.store(tracks[0], Ordering::Release);
+    open_next(&mut h, small);
+    until(&mut h, "the second lens open, the first held", |s| {
+        let asked = |t: usize| s.snapshot.streams.iter().find(|st| st.asked == Some(t));
+        asked(tracks[0]).is_some_and(|st| !st.opened && st.error.is_none())
+            && asked(tracks[1]).is_some_and(|st| st.opened)
+    });
+    steps(&mut h, 5);
+    let why = must_fail(
+        "the first lens's open held",
+        ended_with_none(&h.state().state),
+    );
+    assert!(why.starts_with("still making"), "{why}");
+    gate.release();
     finish(h);
 }
 
