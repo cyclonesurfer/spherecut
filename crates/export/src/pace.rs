@@ -247,13 +247,18 @@ mod tests {
         p.pass(true, true, false);
         // A pass since the last frame: the next goes at once.
         assert!(p.wait(&mut last) < Duration::from_millis(20));
-        // None since: it waits for the next.
+        // None since: it waits for the next. The 30 ms run from the
+        // waiter's start, not from its spawn, which a loaded machine can
+        // put off by more than the 5 ms the check leaves.
         let q = p.clone();
+        let (started, has_started) = std::sync::mpsc::channel();
         let t = std::thread::spawn(move || {
             let start = Instant::now();
+            started.send(()).unwrap();
             q.wait(&mut last);
             start.elapsed()
         });
+        has_started.recv().unwrap();
         std::thread::sleep(Duration::from_millis(30));
         p.pass(true, true, false);
         let waited = t.join().unwrap();
@@ -282,10 +287,16 @@ mod tests {
         p.pass(true, true, false);
         assert!(p.yield_to_viewer() < Duration::from_millis(20));
         assert_eq!(p.yields().0, 0);
-        // Held without: until the viewer has one again.
+        // Held without: until the viewer has one again, the 30 ms from
+        // the waiter's start, as above.
         p.pass(true, false, false);
         let q = p.clone();
-        let t = std::thread::spawn(move || q.yield_to_viewer());
+        let (started, has_started) = std::sync::mpsc::channel();
+        let t = std::thread::spawn(move || {
+            started.send(()).unwrap();
+            q.yield_to_viewer()
+        });
+        has_started.recv().unwrap();
         std::thread::sleep(Duration::from_millis(30));
         p.pass(true, true, false);
         let waited = t.join().unwrap();
