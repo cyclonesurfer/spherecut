@@ -1,9 +1,12 @@
 //! A project's sequence for the tools that render or measure it (a2-plan
 //! 5.1 and 7, D59): the project and its clip's media loaded beneath the
-//! roots and checked against what the project recorded; the frames a
-//! render makes from a time; and each of those frames rendered as the
-//! export renders it, through `frame --project`'s views
-//! ([`frame_views_at`]) with the export's filter, at any size.
+//! roots and checked against what the project recorded; the media the
+//! export refuses, refused by name (`refuse`); the frames a render
+//! makes from a time; and each of those frames rendered as the export
+//! renders it, through `frame --project`'s views ([`frame_views_at`])
+//! with the export's filter, at any size: an equirect source as one
+//! picture, and a camera's pair stitched by the project's own source
+//! (M3 plan 12).
 //!
 //! Times on a sequence are the render's: 0 is its first frame, which
 //! shows the clip's media at the trim's start (or at `from`).
@@ -11,9 +14,11 @@
 use std::path::Path;
 
 use spherecut_core::project::{Media, MediaId, Output, Project, Range, Source, file};
-use spherecut_core::{FrameRate, Rounding, Time, TimeSpec};
+use spherecut_core::{FrameRate, FrameTime, Rounding, Time, TimeSpec};
 use spherecut_export::FramePlan;
-use spherecut_media::backend::SeekMode;
+use spherecut_export::source::{Refusal, refusal};
+use spherecut_media::backend::{SeekMode, VideoStreamInfo};
+use spherecut_media::probe::ProbeReport;
 use spherecut_render::output::{FrameViews, frame_views_at};
 use spherecut_render::{Depth, Filter, Gpu, Image};
 
@@ -22,7 +27,7 @@ use super::project::folder_error;
 use crate::contract::Warning;
 use crate::error::{ToolError, codes};
 use crate::roots::Opened;
-use crate::still::{self, Decoded, Failure, Still};
+use crate::still::{self, DecodedPair, Failure, Still, StillPair};
 
 /// A project as a render reads it.
 #[derive(Debug)]
@@ -36,8 +41,10 @@ pub struct Loaded {
 
 /// The project at `path`, the argument `arg`, beneath any root, and its
 /// clip's media beneath the read roots, the file it was made with. A
-/// project whose clip's media is a camera's pair is refused
-/// ([`codes::NOT_YET`]) before its file is opened.
+/// project whose clip's media is a GoPro EAC pair is refused
+/// ([`codes::NOT_YET`], until M3.18) before its file is opened; a
+/// dual-fisheye project loads as any other does, and what the export
+/// refuses of a file is `refuse`'s, once the caller has probed it.
 pub fn load(cx: &Ctx, arg: &str, path: &Path) -> Result<Loaded, ToolError> {
     let (folder, name) = cx.roots.project_folder(arg, path, false)?;
     let project = folder
@@ -57,34 +64,49 @@ pub fn load(cx: &Ctx, arg: &str, path: &Path) -> Result<Loaded, ToolError> {
     })
 }
 
-/// `not_yet` for a project whose clip's media `m` is a camera's pair
-/// (M3 plan 14): until M3.11 stitches a project, every tool that renders
-/// one would read its first lens as an equirect, so look, compare, check
-/// and render refuse it at `arg` instead. An equirect media passes. The
-/// `next` is the pair's (the M3.9 review's R9 and N9): look and frame
-/// stitch two fisheye lenses' file as it is (M3.7), and nothing stitches
-/// an EAC pair yet, whose file `look`'s raw mode shows as coded.
+/// `not_yet` for a project whose clip's media `m` is a GoPro EAC pair
+/// (M3 plan 14, Q1): nothing stitches one before M3.18, so look,
+/// compare, check and render refuse it at `arg`, in the export's words
+/// ([`Refusal::EacPair`]) with the media named by id, before its file is
+/// opened. An equirect or a dual-fisheye media passes. The `next` is
+/// the surface's own (the M3.9 review's R9 and N9): the file's raw view.
 fn not_yet(arg: &str, m: &Media) -> Result<(), ToolError> {
-    let (pair, next) = match m.source {
-        Source::Equirect {} => return Ok(()),
-        Source::DualFisheye(_) => (
-            "a camera's two fisheye lenses",
-            "look at the file itself, or frame it in a terminal",
-        ),
-        Source::EacPair(_) => (
-            "a camera's two EAC tracks",
-            "look at the file itself with mode \"raw\"",
-        ),
-    };
-    Err(ToolError::new(
-        codes::NOT_YET,
-        format!(
-            "{} is {pair}: stitched rendering of projects arrives in M3.11",
-            media_named(m.id)
-        ),
-    )
-    .at(arg)
-    .next(next))
+    match m.source {
+        Source::EacPair(_) => Err(refused(arg, m.id, &Refusal::EacPair)),
+        Source::Equirect {} | Source::DualFisheye(_) => Ok(()),
+    }
+}
+
+/// The project's media `media`, whose file `report` probed, refused by
+/// name at `arg` where the export refuses it
+/// (`spherecut_export::source::refusal`, M3 plan 14's Q2): an equirect
+/// source of a camera's pair, which would render its first lens alone,
+/// and a camera the built-in table refuses, in the table's words, both
+/// `not_equirect`; and a GoPro EAC pair, `not_yet`. The words are the
+/// export's ([`Refusal::message`]) with the media named by id, never by
+/// its path (F051), and the `next` the surface's own. Look, compare,
+/// check and render call it after their probe of the file, so that they
+/// refuse what the export would.
+pub(crate) fn refuse(arg: &str, media: &Media, report: &ProbeReport) -> Result<(), ToolError> {
+    match refusal(media, report) {
+        None => Ok(()),
+        Some(r) => Err(refused(arg, media.id, &r)),
+    }
+}
+
+/// `r`, the refusal of the project's media `id`, at `arg`: the export's
+/// code and words for the media as agents name it, and a `next` where
+/// the words give none. An equirect source of a pair's words already name
+/// `set_source` and the window's Stitch it, so nothing is said twice.
+fn refused(arg: &str, id: MediaId, r: &Refusal) -> ToolError {
+    let e = ToolError::new(r.code(), r.message(Path::new(&media_named(id)))).at(arg);
+    match r {
+        Refusal::EquirectOfPair { .. } => e,
+        Refusal::CameraRefused { .. } => {
+            e.next("look at the project's media file to see its lenses")
+        }
+        Refusal::EacPair => e.next("look at the file itself with mode \"raw\""),
+    }
 }
 
 /// The project's media file, opened beneath the roots and checked
@@ -248,40 +270,125 @@ pub fn filter(gpu: &Gpu) -> Filter {
     }
 }
 
-/// A project's media open for its frames.
+/// A project's media open for its frames: one picture, or a camera's
+/// pair stitched by the project's source.
 #[derive(Debug)]
 pub struct Renderer<'g> {
-    still: Still<'g>,
+    opened: Stills<'g>,
     filter: Filter,
 }
 
+/// What a [`Renderer`] decodes and renders.
+#[derive(Debug)]
+#[expect(clippy::large_enum_variant, reason = "one a call")]
+enum Stills<'g> {
+    /// An equirect source's stream, as one picture.
+    One(Still<'g>),
+    /// A dual-fisheye source's two lenses, stitched by its rig and gains
+    /// ([`Still::open_project_pair`]).
+    Pair(StillPair<'g>),
+}
+
+/// Why a [`Renderer`] didn't open: the media refused by name at the
+/// caller's argument (`refuse`'s error, as it is), or a still's
+/// failure, which the caller words.
+#[derive(Debug)]
+pub enum Unopened {
+    Refused(ToolError),
+    Failed(Failure),
+}
+
+impl From<Failure> for Unopened {
+    fn from(f: Failure) -> Self {
+        Unopened::Failed(f)
+    }
+}
+
+/// A frame of the media decoded for [`Renderer::render`]: one stream's,
+/// or both lenses' of a pair at one time.
+#[derive(Debug, Clone)]
+pub struct Decoded {
+    /// The time the frame shows, in the media.
+    pub shown: FrameTime,
+    picture: Picture,
+}
+
+/// [`Decoded`]'s frames, as its [`Stills`] decoded them.
+#[derive(Debug, Clone)]
+enum Picture {
+    One(still::Decoded),
+    Pair(DecodedPair),
+}
+
 impl<'g> Renderer<'g> {
-    /// `loaded`'s media, its stream the project's, opened for stills on
-    /// `gpu`.
+    /// `loaded`'s media opened for stills on `gpu`, after the export's
+    /// refusals (`refuse`, at `arg`, the argument that names the
+    /// project) of the file as probed: an equirect source's stream (the
+    /// project's) as one picture, which is never checked for its tag
+    /// (`still::Options::equirect`, for equirect sources only), and a
+    /// dual-fisheye source's two lenses by the places its tracks name,
+    /// stitched by its own rig and gains ([`Still::open_project_pair`]).
     pub fn open(
         loaded: &Loaded,
+        arg: &str,
         gpu: &'g Gpu,
         stop: &still::Stop,
         warnings: &mut Vec<Warning>,
-    ) -> Result<Renderer<'g>, Failure> {
-        let opts = still::Options {
-            stream: Some(loaded.media.video.stream as usize),
-            equirect: true,
-            ..still::Options::default()
-        };
+    ) -> Result<Renderer<'g>, Unopened> {
+        let media = &loaded.media;
         let src = loaded.opened.source();
-        let probed = still::probe(src, &opts, stop, warnings)?;
-        let still = Still::open(src, &probed, Some(gpu), &opts, stop, warnings)?;
+        let report = still::probe_report(src, stop)?;
+        refuse(arg, media, &report).map_err(Unopened::Refused)?;
+        let opened = match &media.source {
+            Source::Equirect {} => {
+                let opts = still::Options {
+                    stream: Some(media.video.stream as usize),
+                    equirect: true,
+                    ..still::Options::default()
+                };
+                let probed = still::probed(report, &opts, stop, warnings)?;
+                Stills::One(Still::open(src, &probed, Some(gpu), &opts, stop, warnings)?)
+            }
+            Source::DualFisheye(source) => Stills::Pair(Still::open_project_pair(
+                src,
+                &report,
+                Some(gpu),
+                &still::Options::default(),
+                source,
+                stop,
+                warnings,
+            )?),
+            // `refuse` refused it above.
+            Source::EacPair(_) => {
+                return Err(Unopened::Refused(refused(arg, media.id, &Refusal::EacPair)));
+            }
+        };
         Ok(Renderer {
-            still,
+            opened,
             filter: filter(gpu),
         })
     }
 
-    /// The media's frame at `t`, exactly.
+    /// The media's frame at `t`, exactly: a pair's two lenses at one
+    /// time.
     pub fn seek(&mut self, t: Time, warnings: &mut Vec<Warning>) -> Result<Decoded, Failure> {
-        self.still
-            .seek(TimeSpec::Time(t), SeekMode::Exact, warnings)
+        let when = TimeSpec::Time(t);
+        Ok(match &mut self.opened {
+            Stills::One(still) => {
+                let d = still.seek(when, SeekMode::Exact, warnings)?;
+                Decoded {
+                    shown: d.shown,
+                    picture: Picture::One(d),
+                }
+            }
+            Stills::Pair(pair) => {
+                let d = pair.seek(when, SeekMode::Exact, warnings)?;
+                Decoded {
+                    shown: d.shown,
+                    picture: Picture::Pair(d),
+                }
+            }
+        })
     }
 
     /// `decoded` through `views`, at their size, in `depth`.
@@ -296,10 +403,26 @@ impl<'g> Renderer<'g> {
             filter: self.filter,
             depth,
         };
-        self.still.render(decoded, &views.views, views.size, look)
+        match (&mut self.opened, &decoded.picture) {
+            (Stills::One(still), Picture::One(d)) => {
+                still.render(d, &views.views, views.size, look)
+            }
+            (Stills::Pair(pair), Picture::Pair(d)) => {
+                pair.render(d, &views.views, views.size, look)
+            }
+            _ => Err(still::failure(
+                codes::INTERNAL,
+                "a frame decoded by another renderer",
+            )),
+        }
     }
 
-    pub fn still(&self) -> &Still<'g> {
-        &self.still
+    /// The stream the times are read on: the media's, or a pair's track
+    /// 0, whose timing the clip follows.
+    pub fn info(&self) -> &VideoStreamInfo {
+        match &self.opened {
+            Stills::One(still) => still.info(),
+            Stills::Pair(pair) => pair.lens(0).info(),
+        }
     }
 }

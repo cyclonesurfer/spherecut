@@ -7,6 +7,7 @@
 
 mod common;
 
+use std::f64::consts::FRAC_PI_2;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -19,19 +20,34 @@ use spherecut_agent::limits::FIELD_BYTES;
 use spherecut_agent::rpc::{CallCx, Tools};
 use spherecut_agent::tools::Spherecut;
 use spherecut_agent::{Roots, ToolError, reference, still, text};
+use spherecut_boundary::sphere_rig;
+use spherecut_camera::insta360::known;
 use spherecut_camera::insta360::limits::MAX_METADATA;
 use spherecut_camera::insta360::{parse_metadata, read_record, read_trailer, stitching};
+use spherecut_core::cancel::StopToken;
 use spherecut_core::project::folder::ProjectFolder;
 use spherecut_core::project::{
-    Camera, DualFisheye, EacLayout, EacPair, History, Media, Project, Source, file, gains_basis,
+    AnyValue, Camera, DualFisheye, EacLayout, EacPair, Edit, History, Media, Orient, Orientation,
+    Origin, Project, Source, file, gains_basis,
 };
-use spherecut_media::backend::{FfmpegBackend, MediaBackend, VideoRequest};
+use spherecut_export::source::Refusal;
+use spherecut_media::backend::{FfmpegBackend, MediaBackend, NextFrame, VideoRequest};
 use spherecut_media::probe::probe;
 use spherecut_media::project::{camera_source, project_media, trailer_source};
-use spherecut_sphere::rig::{Binding, Status, Tune, theta_frame};
-use spherecut_synth::insv::{InsvFault, InsvFiles, InsvSpec, Records, append_trailer, write_insv};
+use spherecut_render::output::frame_views_at;
+use spherecut_render::{
+    AdapterChoice, Depth, Filter, LensFrame, Pixels, PlaneSource, SourceFrames, StillOptions,
+    StillRenderer,
+};
+use spherecut_sphere::orient::Ypr;
+use spherecut_sphere::rig::{Binding, Rig, Status, Tune, theta_frame};
+use spherecut_synth::insv::{
+    Field, InsvFault, InsvFiles, InsvSpec, Records, append_trailer, write_insv,
+};
 use spherecut_synth::lens::{CalibTruth, x5_like};
 use spherecut_synth::media::{self, Spec};
+use spherecut_synth::project::{StitchFixture, fixture_tune, stitch_fixture};
+use spherecut_synth::rung;
 use spherecut_testkit::control::must_fail;
 use spherecut_testkit::{samples, tier2};
 
@@ -1969,29 +1985,357 @@ fn errors_name_media_by_id_and_keep_file_text_out() {
     must_fail("the message as it was worded", free_of_the_path(&was));
 }
 
-/// `look`, `compare`, `check` and `render` of a dual-fisheye project, or
-/// of an EAC pair's, are `not_yet` until M3.11 (M3 plan 14), with no file
-/// written and no job started, and a `next` for the pair's kind (the M3.9
-/// review's R9 and N9): for two fisheye lenses the file itself, which
-/// look and frame stitch from M3.7, with no mode or flag named (M3.9's
-/// next named `frame --reference`); an EAC pair has no stitched view and
-/// isn't an `.insv`, so look's raw mode. Controls: none of the four is
-/// `not_yet` on an equirect project, and M3.9's fisheye next names
-/// `--reference`.
+// A project's pair in every agent renderer (M3 plan 12 and 14, M3.11's
+// unit (b)): look, compare, check and render of a dual-fisheye project
+// stitch it from the project's stored source; an EAC pair stays `not_yet`
+// until M3.18; and an equirect source of a camera's pair, or a camera the
+// table refuses, is refused by name in the export's words
+// (`spherecut_export::source`), the media named by id (F051).
+
+/// What one of the four tools said: its name, the argument that names
+/// the project, and its answer.
+type Said = (&'static str, &'static str, Result<Value, ToolError>);
+
+/// look, compare, check and render of `project`, each with the project
+/// as its argument names it (the four calls `not_yet` refused before
+/// M3.11): look at the render's first frame as a PNG written to
+/// `look.png` at size 256, compare of `clip` with the project at its
+/// first frame, check, and render of the first two frames, a draft, to
+/// `out.mp4`. A render that starts is waited on, so that nothing of it
+/// is left running when its folder goes.
+fn four_calls(tools: &Spherecut, dir: &TempDir, project: &Path, clip: &Path) -> [Said; 4] {
+    let mut said = [
+        (
+            "look",
+            "project",
+            json!({
+                "project": project,
+                "times": ["0f"],
+                "size": 256,
+                "format": "png",
+                "output": dir.path("look.png"),
+            }),
+        ),
+        (
+            "compare",
+            "against_project",
+            json!({"file": clip, "against_project": project, "times": ["0f"]}),
+        ),
+        ("check", "project", json!({"project": project})),
+        (
+            "render",
+            "project",
+            json!({
+                "project": project,
+                "output": dir.path("out.mp4"),
+                "range": {"to": "2f"},
+                "draft": true,
+            }),
+        ),
+    ]
+    .map(|(tool, at, args)| (tool, at, call(tools, tool, args)));
+    if let (_, _, Ok(r)) = &mut said[3] {
+        let done = ok(tools, "job", json!({"job": r["job"], "wait": 40}));
+        r["job_done"] = done;
+    }
+    said
+}
+
+/// The check M3.9's test of a dual-fisheye project's refusal, which this
+/// slice removed, made of each answer: refused `not_yet` at the
+/// project's argument, naming the media by id and M3.11, and pointing at
+/// the file itself.
+fn old_not_yet((tool, at, r): &Said) -> Result<(), String> {
+    match r {
+        Err(e)
+            if e.code == "not_yet"
+                && e.argument.as_deref() == Some(*at)
+                && e.message.starts_with("the project's media 1 ")
+                && e.message.contains("M3.11")
+                && e.next.as_deref().is_some_and(|n| n.contains("look")) =>
+        {
+            Ok(())
+        }
+        other => Err(format!("{tool}: {other:?}")),
+    }
+}
+
+/// Whether `said` was refused `code` at the project's argument in
+/// exactly `words`.
+fn refused_in((tool, at, r): &Said, code: &str, words: &str) -> Result<(), String> {
+    match r {
+        Err(e) if e.code == code && e.argument.as_deref() == Some(*at) && e.message == words => {
+            Ok(())
+        }
+        other => Err(format!(
+            "{tool}: {other:?}, not {code} at {at} in {words:?}"
+        )),
+    }
+}
+
+/// Every name in `dir`, sorted.
+fn names_in(dir: &Path) -> Vec<PathBuf> {
+    let mut n: Vec<PathBuf> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    n.sort();
+    n
+}
+
+/// How agents name a project's media 1 (F051), which the export's
+/// words name a file by.
+const MEDIA_1: &str = "the project's media 1";
+
+impl TempDir {
+    /// A flat 16:9 clip of ten frames, `name`.mp4 in `sub`: the shape of
+    /// untitled's 1080p output, which every project here has, so that
+    /// compare takes it against one (a 2:1 clip is refused at
+    /// `against_project` before the project's renderer opens).
+    fn flat_clip(&self, sub: &str, name: &str) -> PathBuf {
+        let spec = Spec {
+            name: name.into(),
+            width: 256,
+            height: 144,
+            frames: 10,
+            ..Spec::default()
+        };
+        media::write(&spec, &self.path(sub)).unwrap()
+    }
+}
+
+/// 11.5's fixture written under `dir`'s `fixture`, and its Fixed
+/// project, with its first orientation key turned 90° in yaw onto a side
+/// seam (amendment 12: the initial view sees one lens and blends no
+/// pixel), one step recorded by the user as the window's turn makes it,
+/// saved as `name` in `dir`.
+fn turned_fixture(dir: &TempDir, name: &str) -> (StitchFixture, PathBuf) {
+    let began = Instant::now();
+    let f = stitch_fixture(&dir.path("fixture")).unwrap();
+    let mut project = f.fixed.clone();
+    let mut history = f.fixed_history.clone();
+    let first = project
+        .the_clip()
+        .view
+        .orientation
+        .keys
+        .first()
+        .expect("a key")
+        .clone();
+    let Orient::View(o) = first.value else {
+        panic!("the first key is an aim");
+    };
+    let y = o.ypr();
+    let turned = Orientation::from_ypr(Ypr::new(y.yaw + FRAC_PI_2, y.pitch, y.roll)).unwrap();
+    history
+        .record(
+            &mut project,
+            "The test's turn",
+            Origin::User,
+            &[Edit::SetKey {
+                key: first.id,
+                at: None,
+                value: Some(AnyValue::Orientation(Orient::View(turned))),
+                ease: None,
+                spin: None,
+            }],
+        )
+        .unwrap();
+    let path = dir.path(name);
+    file::save(&project, &path).unwrap();
+    eprintln!(
+        "wrote the stitch fixture in {:.3} s",
+        began.elapsed().as_secs_f64()
+    );
+    (f, path)
+}
+
+/// The test's own picture of the fixture's first frame (M3 plan 4.1 rule
+/// 2, 11.5): both lenses' first frames decoded in software from the file
+/// by its own probe's tracks, stitched by `rig` with the fixture's Fixed
+/// gains at their clip time through `StillRenderer::render_blurred` of a
+/// `SourceFrames::Pair` of their bytes, through the views the project's
+/// first frame is rendered through at `size` (the render crate's
+/// `frame_views_at` of the saved project's key), at 8 bits with the
+/// export's filter on `gpu`. Nothing of it is read from the project's
+/// source.
+fn fixture_still(
+    gpu: &spherecut_render::Gpu,
+    f: &StitchFixture,
+    project: &Path,
+    rig: &Rig,
+    size: (u32, u32),
+) -> Vec<u8> {
+    let master = f.files.master.as_path();
+    let tracks = probe(master)
+        .unwrap()
+        .camera_file
+        .lenses
+        .expect("the file's lenses")
+        .tracks;
+    let p = load(project);
+    let clip = p.the_clip();
+    let frames = tracks.map(|t| {
+        let request = VideoRequest {
+            stream: Some(t),
+            ..VideoRequest::default()
+        };
+        let mut d = FfmpegBackend::new().open_video(master, &request).unwrap();
+        match d.next_frame(&StopToken::never()).unwrap() {
+            NextFrame::Frame(frame) => {
+                assert_eq!(frame.time, clip.source.start, "track {t}'s first frame");
+                frame
+            }
+            _ => panic!("track {t} has no frame"),
+        }
+    });
+    let sequence = p.the_sequence();
+    let views = frame_views_at(
+        &clip.view,
+        p.targets(),
+        &sequence.output,
+        size,
+        clip.source.start.to_secs_f64(),
+        sequence.rate.frame_duration().to_secs_f64(),
+        sequence.export.motion_blur,
+    );
+    let opts = StillOptions {
+        filter: if gpu.caps.anisotropy {
+            Filter::Anisotropic
+        } else {
+            Filter::Isotropic
+        },
+        depth: Depth::Eight,
+        ..StillOptions::default()
+    };
+    let source = SourceFrames::Pair {
+        lenses: frames.each_ref().map(|frame| LensFrame {
+            frame: frame.as_ref(),
+            from: PlaneSource::Bytes,
+        }),
+        rig,
+        gains: f.fixed_gains.at(frames[0].time),
+    };
+    let image = StillRenderer::new(gpu)
+        .render_blurred(gpu, source, &views.views, views.size, &opts)
+        .unwrap();
+    match image.pixels {
+        Pixels::Rgb8(p) => p,
+        other => panic!("not 8-bit: {other:?}"),
+    }
+}
+
+/// The largest difference on any channel between `a` and `b`, two
+/// pictures of one size, or why they can't be compared.
+fn largest_lsb(a: &[u8], b: &[u8]) -> Result<u8, String> {
+    if a.len() != b.len() {
+        return Err(format!("{} bytes beside {}", a.len(), b.len()));
+    }
+    Ok(a.iter()
+        .zip(b)
+        .map(|(x, y)| x.abs_diff(*y))
+        .max()
+        .unwrap_or(0))
+}
+
+/// Within 1 LSB on every channel.
+fn within_1_lsb(a: &[u8], b: &[u8]) -> Result<u8, String> {
+    match largest_lsb(a, b)? {
+        d if d <= 1 => Ok(d),
+        d => Err(format!("{d} LSB apart")),
+    }
+}
+
+/// A dual-fisheye project renders stitched in every agent renderer (M3
+/// plan 12, 3711-3714; amendment 9's renderers): 11.5's fixture's Fixed
+/// project, its first key turned onto a side seam, through the old
+/// `not_yet` test's four calls. look and compare answer with pictures,
+/// check with its rules and no refusal, and render's job finishes with
+/// its file's check passed. look's tile is within 1 LSB on every channel
+/// of the test's own stitch of the decoded lenses under the reference rig
+/// (`sphere_rig` of synth's truth under `fixture_tune()`, the fixture's
+/// front track and sides, never the project's) and the Fixed gains, at
+/// look's size and view. Controls: the old test's `not_yet` check given
+/// each of the four answers; and the reference rig under
+/// `Tune::default()`, which misses the 1 LSB check.
 #[test]
-fn a_dual_fisheye_project_is_refused_not_yet() {
-    let _t = timed("a_dual_fisheye_project_is_refused_not_yet");
-    let dir = TempDir::new("not-yet");
-    let cam = dir.camera("cam.insv");
+fn a_dual_fisheye_project_renders_stitched_in_every_agent_renderer() {
+    let _t = timed("a_dual_fisheye_project_renders_stitched_in_every_agent_renderer");
+    let dir = TempDir::new("stitched");
+    let (f, project) = turned_fixture(&dir, "fixed.spherecut");
+    let gpu = std::thread::spawn(|| {
+        still::gpu(
+            &AdapterChoice::from_env().unwrap_or(AdapterChoice::Auto),
+            &still::Options::default(),
+        )
+    });
+    let clip = dir.flat_clip("clips", "flat");
+    let tools = dir.tools();
+    let said = four_calls(&tools, &dir, &project, &clip);
+    for s in &said {
+        must_fail(&format!("the old not_yet check of {}", s.0), old_not_yet(s));
+    }
+    let [look, compare, check, render] = said
+        .map(|(tool, _, r)| r.unwrap_or_else(|e| panic!("{tool} of the fixture's project: {e:?}")));
+    assert_eq!(look["tiles"].as_array().map(Vec::len), Some(1), "{look}");
+    assert_eq!(
+        compare["times"].as_array().map(Vec::len),
+        Some(1),
+        "{compare}"
+    );
+    assert!(compare["times"][0]["psnr"].is_number(), "{compare}");
+    assert!(check["rules"].is_array(), "{check}");
+    let done = &render["job_done"];
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(done["check"]["pass"], true, "{}", done["check"]);
+    assert_eq!(done["report"]["frames"], 2, "{done}");
+
+    // look's tile against the test's own stitch.
+    let tile = &look["tiles"][0];
+    let r: Vec<u32> = tile["rect"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap() as u32)
+        .collect();
+    let [x, y, w, h] = [r[0], r[1], r[2], r[3]];
+    let png = image::open(dir.path("look.png")).unwrap().to_rgb8();
+    let png = &png;
+    let shown: Vec<u8> = (y..y + h)
+        .flat_map(|yy| (x..x + w).flat_map(move |xx| png.get_pixel(xx, yy).0))
+        .collect();
+    let gpu = gpu.join().unwrap().unwrap();
+    let camera = rung::camera();
+    let rig =
+        |tune: &Tune| sphere_rig(&camera.cal, &f.spec.calib, tune, f.front_track, f.sides).unwrap();
+    let want = fixture_still(&gpu, &f, &project, &rig(&fixture_tune()), (w, h));
+    let largest = within_1_lsb(&shown, &want).unwrap();
+    eprintln!("look's {w}x{h} tile and the reference: at most {largest} LSB apart");
+    let untuned = fixture_still(&gpu, &f, &project, &rig(&Tune::default()), (w, h));
+    eprintln!(
+        "under the default tune: {} LSB apart",
+        largest_lsb(&shown, &untuned).unwrap()
+    );
+    must_fail(
+        "the reference rig under the default tune",
+        within_1_lsb(&shown, &untuned),
+    );
+}
+
+/// An EAC pair's project stays `not_yet` until M3.18 (Q1): look,
+/// compare, check and render refuse it at the project's argument in the
+/// export's words for it (`Refusal::EacPair`), the media named by id
+/// (F051), with look's raw mode as the next and no frame flag named
+/// (the M3.9 review's R9 and N9), and nothing written beside the
+/// project. Controls: none of the four is refused so on an equirect
+/// project, whose media isn't there; and M3.9's next, which named
+/// `--reference`, fails the no-flag check.
+#[test]
+fn an_eac_project_is_still_refused_not_yet_naming_m3_18() {
+    let _t = timed("an_eac_project_is_still_refused_not_yet_naming_m3_18");
+    let dir = TempDir::new("eac");
     let clip = dir.clip("clips", "a");
     let tools = dir.tools();
-    let p = dir.path("cam.spherecut");
-    ok(
-        &tools,
-        "project",
-        json!({"file": p, "create": {"media": cam}}),
-    );
-    assert!(matches!(load(&p).media()[0].source, Source::DualFisheye(_)));
     // An EAC pair's project of a clip that is there, which the tools
     // would otherwise read as an equirect. The layout is the MAX's
     // (docs/formats/gopro.md).
@@ -2017,54 +2361,9 @@ fn a_dual_fisheye_project_is_refused_not_yet() {
         "{summary}"
     );
 
-    // Each tool with the project, as its argument names it, writing to
-    // an output where it takes one.
-    let calls = |project: &Path| {
-        [
-            (
-                "look",
-                "project",
-                json!({"project": project, "format": "png", "output": dir.path("look.png")}),
-            ),
-            (
-                "compare",
-                "against_project",
-                json!({"file": clip, "against_project": project}),
-            ),
-            ("check", "project", json!({"project": project})),
-            (
-                "render",
-                "project",
-                json!({"project": project, "output": dir.path("out.mp4")}),
-            ),
-        ]
-        .map(|(tool, at, args)| (tool, at, call(&tools, tool, args)))
-    };
-    // A call refused `not_yet` at the project's argument, naming the
-    // media by id and M3.11, and pointing at the file itself.
-    let not_yet = |(tool, at, r): &(&str, &str, Result<Value, ToolError>)| -> Result<(), String> {
-        match r {
-            Err(e)
-                if e.code == "not_yet"
-                    && e.argument.as_deref() == Some(*at)
-                    && e.message.starts_with("the project's media 1 ")
-                    && e.message.contains("M3.11")
-                    && e.next.as_deref().is_some_and(|n| n.contains("look")) =>
-            {
-                Ok(())
-            }
-            other => Err(format!("{tool}: {other:?}")),
-        }
-    };
-    let names = || -> Vec<PathBuf> {
-        let mut n: Vec<PathBuf> = std::fs::read_dir(&dir.0)
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .collect();
-        n.sort();
-        n
-    };
-    let before = names();
+    let words = Refusal::EacPair.message(Path::new(MEDIA_1));
+    assert!(words.starts_with("the project's media 1 "), "{words}");
+    assert!(words.contains("M3.18"), "{words}");
     let raw = "look at the file itself with mode \"raw\"";
     // A next that names no flag of frame's that the file no longer needs.
     let no_reference = |next: &str| -> Result<(), String> {
@@ -2073,21 +2372,12 @@ fn a_dual_fisheye_project_is_refused_not_yet() {
             true => Err(format!("{next:?} names --reference")),
         }
     };
-    // look stitches a fisheye pair's file from M3.7 and frame does on the
-    // GPU, so its advice names no mode and no flag (M3.9's named
-    // `--reference`).
-    let fisheye_next = "look at the file itself, or frame it in a terminal";
-    for (project, pair, next) in [
-        (&p, "two fisheye lenses", fisheye_next),
-        (&eac, "two EAC tracks", raw),
-    ] {
-        for said in calls(project) {
-            not_yet(&said).unwrap();
-            let e = said.2.as_ref().unwrap_err();
-            assert!(e.message.contains(pair), "{}: {e:?}", said.0);
-            assert_eq!(e.next.as_deref(), Some(next), "{}: {pair}", said.0);
-            no_reference(next).unwrap();
-        }
+    let before = names_in(&dir.0);
+    for said in four_calls(&tools, &dir, &eac, &clip) {
+        refused_in(&said, "not_yet", &words).unwrap();
+        let e = said.2.as_ref().unwrap_err();
+        assert_eq!(e.next.as_deref(), Some(raw), "{}", said.0);
+        no_reference(raw).unwrap();
     }
     must_fail(
         "M3.9's fisheye next",
@@ -2098,42 +2388,141 @@ fn a_dual_fisheye_project_is_refused_not_yet() {
     // Nothing written beside the project: no picture, no render and no
     // render's temporary file. A refused render answers with an error,
     // so no job's id exists to ask after.
-    assert_eq!(names(), before);
+    assert_eq!(names_in(&dir.0), before);
 
-    // None of the four is `not_yet` on the equirect project, whose media
-    // isn't there: each is refused otherwise, or answers.
-    for said in calls(&equirect) {
+    // None of the four is refused so on the equirect project, whose
+    // media isn't there: each is refused otherwise.
+    for said in four_calls(&tools, &dir, &equirect, &clip) {
         must_fail(
             &format!("{} of the equirect project", said.0),
-            not_yet(&said),
+            refused_in(&said, "not_yet", &words),
         );
     }
 }
 
+/// An equirect source of a camera's pair is refused by name (Q2): the
+/// camera's file made a project by `project create` and its source set
+/// to an equirect by `set_source`, as a schema 1 file or a file with no
+/// calibration holds a pair, so that its fingerprint is the file's. Each
+/// of the four refuses it `not_equirect` at its project argument in the
+/// export's words (`Refusal::EquirectOfPair`, through
+/// `spherecut_export::source::refusal` of the test's own probe, the media
+/// named by id), which name `set_source`, and nothing is written.
+/// Control: an equirect project of a one-picture clip whose file is
+/// there, whose four calls aren't refused so.
 #[test]
-#[ignore = "M3.11 unit (b)"]
-fn a_dual_fisheye_project_renders_stitched_in_every_agent_renderer() {
-    let _t = timed("a_dual_fisheye_project_renders_stitched_in_every_agent_renderer");
-    todo!()
-}
-
-#[test]
-#[ignore = "M3.11 unit (b)"]
-fn an_eac_project_is_still_refused_not_yet_naming_m3_18() {
-    let _t = timed("an_eac_project_is_still_refused_not_yet_naming_m3_18");
-    todo!()
-}
-
-#[test]
-#[ignore = "M3.11 unit (b)"]
 fn an_equirect_project_of_a_cameras_pair_is_refused_by_name() {
     let _t = timed("an_equirect_project_of_a_cameras_pair_is_refused_by_name");
-    todo!()
+    let dir = TempDir::new("equirect-of-pair");
+    let cam = dir.camera("cam.insv");
+    let clip = dir.flat_clip("clips", "flat");
+    let tools = dir.tools();
+    let p = dir.path("cam.spherecut");
+    ok(
+        &tools,
+        "project",
+        json!({"file": p, "create": {"media": cam}}),
+    );
+    ok(
+        &tools,
+        "edit",
+        edit(&p, json!([set_source(1, json!({"kind": "equirect"}))])),
+    );
+    let media = load(&p).media()[0].clone();
+    assert_eq!(media.source, Source::Equirect {});
+    let refusal = spherecut_export::source::refusal(&media, &probe(&cam).unwrap());
+    assert!(
+        matches!(refusal, Some(Refusal::EquirectOfPair { lenses: 2 })),
+        "{refusal:?}"
+    );
+    let words = refusal.unwrap().message(Path::new(MEDIA_1));
+    assert!(words.contains("set_source"), "{words}");
+    eprintln!("an equirect source of the camera's pair: {words}");
+
+    let before = names_in(&dir.0);
+    for said in four_calls(&tools, &dir, &p, &clip) {
+        refused_in(&said, "not_equirect", &words).unwrap();
+    }
+    assert_eq!(names_in(&dir.0), before);
+
+    let one = dir.path("one.spherecut");
+    let sphere = dir.clip("clips", "sphere");
+    ok(
+        &tools,
+        "project",
+        json!({"file": one, "create": {"media": sphere}}),
+    );
+    for said in four_calls(&tools, &dir, &one, &clip) {
+        must_fail(
+            &format!("{} of a one-picture clip's project", said.0),
+            refused_in(&said, "not_equirect", &words),
+        );
+    }
 }
 
+/// A camera the table refuses is refused by name in the table's words
+/// (Q2): `InsvSpec::small()`'s file of two frames under the field 2 of
+/// the table's refusing row, made a project by `project create`, which
+/// gives it a dual-fisheye source (amendment 11). render, look, check and
+/// compare refuse it `not_equirect` at their project argument, each in
+/// `Refusal::message` of `spherecut_export::source::refusal` of the test's
+/// own probe, the media named by id, with the words that probe's report
+/// holds (`camera_file.table_refusal`), read and never typed; nothing is
+/// written. Control: the same check given the four answers on the X5's
+/// own file's project, which render.
 #[test]
-#[ignore = "M3.11 unit (b)"]
 fn a_refused_cameras_project_is_refused_in_the_tables_words() {
     let _t = timed("a_refused_cameras_project_is_refused_in_the_tables_words");
-    todo!()
+    let dir = TempDir::new("refused-camera");
+    let mut spec = InsvSpec {
+        frames: 2,
+        ..InsvSpec::small()
+    };
+    let named = spec.records.metadata.iter_mut().find(|f| f.number == 2);
+    *named.unwrap() = Field::string(2, known::REFUSED_FIELD_2);
+    let refused_file = write_insv(&spec, &dir.path("refused")).unwrap().master;
+    let cam = dir.camera("cam.insv");
+    let clip = dir.flat_clip("clips", "flat");
+    let tools = dir.tools();
+    let p = dir.path("refused.spherecut");
+    ok(
+        &tools,
+        "project",
+        json!({"file": p, "create": {"media": refused_file}}),
+    );
+    let media = load(&p).media()[0].clone();
+    assert!(
+        matches!(media.source, Source::DualFisheye(_)),
+        "{:?}",
+        media.source
+    );
+    let report = probe(&refused_file).unwrap();
+    let why = report
+        .camera_file
+        .table_refusal
+        .clone()
+        .expect("the table refuses the camera");
+    let refusal = spherecut_export::source::refusal(&media, &report).expect("a refusal");
+    let words = refusal.message(Path::new(MEDIA_1));
+    assert!(words.contains(&why), "{words}");
+    eprintln!("a camera the table refuses: {words}");
+
+    let before = names_in(&dir.0);
+    for said in four_calls(&tools, &dir, &p, &clip) {
+        refused_in(&said, "not_equirect", &words).unwrap();
+    }
+    assert_eq!(names_in(&dir.0), before);
+
+    let x5 = dir.path("x5.spherecut");
+    ok(
+        &tools,
+        "project",
+        json!({"file": x5, "create": {"media": cam}}),
+    );
+    for said in four_calls(&tools, &dir, &x5, &clip) {
+        must_fail(
+            &format!("{} of the X5's own file's project", said.0),
+            refused_in(&said, "not_equirect", &words),
+        );
+    }
 }

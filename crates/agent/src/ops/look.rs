@@ -1492,14 +1492,17 @@ fn run_project(
             file_failed(f).at("project")
         }
     };
-    let mut renderer =
-        sequence::Renderer::open(&loaded, &gpu, &stop, &mut warnings).map_err(|f| failed(&f))?;
+    let mut renderer = sequence::Renderer::open(&loaded, "project", &gpu, &stop, &mut warnings)
+        .map_err(|u| match u {
+            sequence::Unopened::Refused(e) => e,
+            sequence::Unopened::Failed(f) => failed(&f),
+        })?;
     let mut canvas = Canvas::new(layout.size.0, layout.size.1);
     let mut entries: Vec<Option<Value>> = vec![None; ns.len()];
     let mut order: Vec<usize> = (0..ns.len()).collect();
     order.sort_by_key(|&i| ns[i]);
     let total = ns.len();
-    let mut last_decoded: Option<(u64, Decoded)> = None;
+    let mut last_decoded: Option<(u64, sequence::Decoded)> = None;
     for (done, i) in order.into_iter().enumerate() {
         cx.call.check().map_err(|_| halted(cx, done, total))?;
         let k = ns[i];
@@ -1511,7 +1514,7 @@ fn run_project(
                     if stopped(&f) {
                         halted(cx, done, total)
                     } else {
-                        time_failed(&f, &format!("times[{i}]"), renderer.still().info())
+                        time_failed(&f, &format!("times[{i}]"), renderer.info())
                     }
                 })?,
         };
