@@ -548,9 +548,11 @@ fn decoded_on(report: &DecodeReport, want: &str) -> Result<(), String> {
 /// as `name`'s, noted with the machine's memory as each run began and its
 /// change over the run (F094, [`memory_note`]), and the median fps. A run
 /// that fails or falls back to a software encoder, or under
-/// [`Decoder::Vulkan`] an export that didn't decode on Vulkan Video with
-/// no fallback ([`decoded_on`]), records nothing but
-/// [`bench::not_measured`] with why, and hands why back.
+/// [`Decoder::Vulkan`] a run that didn't decode on Vulkan Video with no
+/// fallback ([`decoded_on`]), records nothing but [`bench::not_measured`]
+/// with why, and hands why back: each run's report is looked at as it
+/// ends, the warm-up's first, so that a machine that can't decode the
+/// clip on Vulkan Video stops after one export.
 fn bench_export(
     gpu: &Gpu,
     name: &str,
@@ -589,6 +591,13 @@ fn bench_export(
             return Err(format!("{name}: {why}"));
         }
         let r = r.expect("an export that ended");
+        if decoder == Decoder::Vulkan
+            && let Err(why) = decoded_on(&r.decode, VULKAN_VIDEO)
+        {
+            std::fs::remove_file(&out).ok();
+            bench::not_measured(name, &why);
+            return Err(format!("{name}: {why}"));
+        }
         if run_n > 0 {
             fps.push(r.frames as f64 / r.elapsed.as_secs_f64());
             stages.push(r.stages);
@@ -597,12 +606,6 @@ fn bench_export(
     }
     std::fs::remove_file(&out).ok();
     let r = last.unwrap();
-    if decoder == Decoder::Vulkan
-        && let Err(why) = decoded_on(&r.decode, VULKAN_VIDEO)
-    {
-        bench::not_measured(name, &why);
-        return Err(format!("{name}: {why}"));
-    }
     bench::note(format!(
         "{name}: {} frames at {}x{} through {}, decoded on {}{}",
         r.frames,
