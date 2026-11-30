@@ -293,8 +293,10 @@ mod tests {
         let q = p.clone();
         let (started, has_started) = std::sync::mpsc::channel();
         let t = std::thread::spawn(move || {
+            let start = Instant::now();
             started.send(()).unwrap();
-            q.yield_to_viewer()
+            q.yield_to_viewer();
+            start.elapsed()
         });
         has_started.recv().unwrap();
         std::thread::sleep(Duration::from_millis(30));
