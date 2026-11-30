@@ -1441,6 +1441,19 @@ fn ended_with_none(s: &AppState) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether `s` is still making a camera's project and has made none:
+/// what the window does while its first lens is still opening, whatever
+/// the lock has said of the other.
+fn still_making(s: &AppState) -> Result<(), String> {
+    if !s.reframe.pending() {
+        return Err("not making".into());
+    }
+    if s.reframe.doc.is_some() {
+        return Err("a project".into());
+    }
+    Ok(())
+}
+
 /// A camera's file whose first lens can't be opened ends its making (the
 /// review's R5): `insv_small()` with its first lens track refused by the
 /// backend opens as its lenses, the lock refused on "open" and the other
@@ -1452,6 +1465,14 @@ fn ended_with_none(s: &AppState) -> Result<(), String> {
 /// project is made (plan 13.5's "the project kept"), so the check fails
 /// on the project; and the first lens's open held at a gate, where the
 /// making rightly waits, so the check fails on the making.
+///
+/// The lock's refusal alone never ends the making: with the second lens
+/// refused while the first lens's open is still held at the gate, the
+/// refusal comes before the first lens has opened, five passes later the
+/// window is still making, and once the gate lets the first lens open
+/// its project is made. A making ended on the refused lock fails there
+/// on "not making". Its control is the first lens refused, the check's
+/// own case, where the window has stopped making.
 #[test]
 fn a_camera_whose_first_lens_cant_be_opened_ends_its_making() {
     let _t = timed("a_camera_whose_first_lens_cant_be_opened_ends_its_making");
@@ -1488,6 +1509,9 @@ fn a_camera_whose_first_lens_cant_be_opened_ends_its_making() {
     };
     refused_on_open(&mut h);
     ended_with_none(&h.state().state).unwrap();
+    // The control of the late first lens's check, below.
+    let why = must_fail("the first lens refused", still_making(&h.state().state));
+    assert!(why.starts_with("not making"), "{why}");
 
     // Control: the second lens refused, the first's project made.
     refuse.store(tracks[1], Ordering::Release);
@@ -1512,7 +1536,29 @@ fn a_camera_whose_first_lens_cant_be_opened_ends_its_making() {
         ended_with_none(&h.state().state),
     );
     assert!(why.starts_with("still making"), "{why}");
+
+    // The second lens refused while the first's open is still held: the
+    // lock is refused on "open" before the first lens has opened, and the
+    // making waits for that lens, then makes its project.
+    refuse.store(tracks[1], Ordering::Release);
+    open_next(&mut h, small);
+    until(&mut h, "the lock refused, the first lens held", |s| {
+        let asked = |t: usize| s.snapshot.streams.iter().find(|st| st.asked == Some(t));
+        refused_on(s) == Some(open)
+            && asked(tracks[0]).is_some_and(|st| !st.opened && st.error.is_none())
+            && asked(tracks[1]).is_some_and(|st| st.error.is_some())
+    });
+    steps(&mut h, 5);
+    if let Err(why) = still_making(&h.state().state) {
+        panic!("the lock refused before the first lens opened: {why}");
+    }
     gate.release();
+    until(&mut h, "the first lens open late", |s| !s.reframe.pending());
+    let why = must_fail(
+        "the first lens opened late",
+        ended_with_none(&h.state().state),
+    );
+    assert!(why.starts_with("a project"), "{why}");
     finish(h);
 }
 
