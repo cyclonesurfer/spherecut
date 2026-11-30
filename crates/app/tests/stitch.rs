@@ -24,7 +24,7 @@ use image::RgbaImage;
 use spherecut_app::doc::Doc;
 use spherecut_app::inspector::{Editing, Field};
 use spherecut_app::notices::{Notice, NoticeKind, Notices, USE_IT};
-use spherecut_app::source::{self, STITCH_IT, TREAT_AS_EQUIRECT, table_geometry_edit};
+use spherecut_app::source::{self, STITCH_IT, SWAP_LENSES, TREAT_AS_EQUIRECT, table_geometry_edit};
 use spherecut_app::stitch::{SeamView, StitchField};
 use spherecut_app::viewer::{self, DrawKey, RawShown, ViewerResources};
 use spherecut_app::{AppState, Pane, SpherecutApp, overview};
@@ -310,7 +310,7 @@ fn a_camera_file_opens_stitched_or_as_its_lenses_and_says_why() {
     let s = &h.state().state;
     no_project(s).unwrap();
     assert!(!s.stitched());
-    assert_eq!(count(s, &NoticeKind::NoCalibration), 1);
+    drawn_once(&h, &NoticeKind::NoCalibration).unwrap();
     carries(s, &NoticeKind::Lenses, "2 lenses side by side").unwrap();
     no_promise(&texts(s)).unwrap();
     must_fail(
@@ -324,7 +324,7 @@ fn a_camera_file_opens_stitched_or_as_its_lenses_and_says_why() {
     let s = &h.state().state;
     no_project(s).unwrap();
     assert!(!s.stitched());
-    assert_eq!(count(s, &NoticeKind::NoCalibration), 1);
+    drawn_once(&h, &NoticeKind::NoCalibration).unwrap();
     carries(s, &NoticeKind::NoCalibration, &words).unwrap();
     carries(s, &NoticeKind::Lenses, "2 lenses side by side").unwrap();
     no_promise(&texts(s)).unwrap();
@@ -354,18 +354,16 @@ fn a_camera_file_opens_stitched_or_as_its_lenses_and_says_why() {
     finish(h);
 }
 
-/// Whether `s` shows a camera the table doesn't stitch as what it is:
-/// one Unstitchable notice in the table's `words`, the Lenses notice, no
-/// project, and nothing offered to stitch it.
+/// Whether `h` shows a camera the table doesn't stitch as what it is:
+/// the Unstitchable notice drawn once, in the table's `words`, the Lenses
+/// notice, no project, and nothing offered to stitch it.
 fn shown_unstitchable(h: &H, words: &str) -> Result<(), String> {
     let s = &h.state().state;
     if s.stitched() {
         return Err("stitched".into());
     }
     no_project(s)?;
-    if count(s, &NoticeKind::Unstitchable) != 1 {
-        return Err("not one Unstitchable notice".into());
-    }
+    drawn_once(h, &NoticeKind::Unstitchable)?;
     carries(s, &NoticeKind::Unstitchable, words)?;
     carries(s, &NoticeKind::Lenses, "2 lenses side by side")?;
     if s.notices.get(&NoticeKind::StitchIt).is_some() {
@@ -380,9 +378,9 @@ fn shown_unstitchable(h: &H, words: &str) -> Result<(), String> {
 /// Whether `h` shows an agent's project of a camera the table doesn't
 /// stitch as what it is: the project at `project` kept, its media's
 /// source the agent's dual fisheye `want`, shown as its lenses and not
-/// stitched, one Unstitchable notice in the table's `words`, the Lenses
-/// notice `lenses` (the bare file's, whose reason is the table's), and
-/// nothing offered to stitch it.
+/// stitched, the Unstitchable notice drawn once, in the table's `words`,
+/// the Lenses notice `lenses` (the bare file's, whose reason is the
+/// table's), and nothing offered to stitch it.
 fn kept_unstitchable(
     h: &H,
     project: &Path,
@@ -404,9 +402,7 @@ fn kept_unstitchable(
     if !s.raw_view() {
         return Err("not shown as its lenses".into());
     }
-    if count(s, &NoticeKind::Unstitchable) != 1 {
-        return Err("not one Unstitchable notice".into());
-    }
+    drawn_once(h, &NoticeKind::Unstitchable)?;
     carries(s, &NoticeKind::Unstitchable, words)?;
     match notice(s, &NoticeKind::Lenses) {
         Some(t) if t == lenses => {}
@@ -614,15 +610,32 @@ fn one_step(s: &AppState, before: usize, label: &str) -> Result<(), String> {
     }
 }
 
-/// Whether `s`'s notice of `kind` is up and shown, and only one is.
+/// Whether `s`'s notice of `kind` is up and shown, not dismissed. A kind
+/// has at most one notice up (`Notices::push` replaces one of its kind),
+/// so "once" is [`drawn_once`]'s, on the window.
 fn shown(s: &AppState, kind: &NoticeKind) -> Result<(), String> {
-    if count(s, kind) != 1 {
-        return Err(format!("{} {kind:?} notices", count(s, kind)));
+    if s.notices.get(kind).is_none() {
+        return Err(format!("no {kind:?} notice is up"));
     }
     if !s.notices.shown().iter().any(|n| n.kind == *kind) {
         return Err(format!("the {kind:?} notice isn't shown"));
     }
     Ok(())
+}
+
+/// Whether `h`'s last frame draws the banner of its notice of `kind`
+/// once: the notice's title (`Notice::what`) is the label of one widget,
+/// so the banner isn't drawn twice and no other notice has its title.
+fn drawn_once(h: &H, kind: &NoticeKind) -> Result<(), String> {
+    let s = &h.state().state;
+    let n = s
+        .notices
+        .get(kind)
+        .ok_or_else(|| format!("no {kind:?} notice is up"))?;
+    match h.query_all_by_label(&n.what).count() {
+        1 => Ok(()),
+        k => Err(format!("{k} widgets titled {:?}", n.what)),
+    }
 }
 
 /// Whether no notice of `kind` is shown, up or not.
@@ -633,7 +646,7 @@ fn not_shown(s: &AppState, kind: &NoticeKind) -> Result<(), String> {
     }
 }
 
-/// Whether the GeometryProvisional notice is shown, once, of Severity
+/// Whether the GeometryProvisional notice is up and shown, of Severity
 /// Info, with the stored `evidence`.
 fn provisional(s: &AppState, evidence: &str) -> Result<(), String> {
     shown(s, &NoticeKind::GeometryProvisional)?;
@@ -649,13 +662,14 @@ fn buttons(h: &H, label: &str) -> usize {
     h.query_all_by_role_and_label(Role::Button, label).count()
 }
 
-/// Whether the StitchIt notice has its button, by its label, while the
-/// shown notices without an action have none: the action buttons are
-/// as many as the shown notices with an action, and fewer than the
-/// shown notices.
+/// Whether the StitchIt notice is drawn once with its button, by its
+/// label, while the shown notices without an action have none: the
+/// action buttons are as many as the shown notices with an action, and
+/// fewer than the shown notices.
 fn offered(h: &H) -> Result<(), String> {
     let s = &h.state().state;
     shown(s, &NoticeKind::StitchIt)?;
+    drawn_once(h, &NoticeKind::StitchIt)?;
     let up = s.notices.shown();
     let with = up.iter().filter(|n| n.action.is_some()).count();
     let actions = buttons(h, STITCH_IT) + buttons(h, USE_IT);
@@ -851,6 +865,7 @@ fn treat_as_equirect_is_one_undo_step_and_the_export_stays_refused() {
     let (_rs, mut h) = window(&gpu, small);
     common::until_stitched(&mut h);
     provisional(&h.state().state, &evidence).unwrap();
+    drawn_once(&h, &NoticeKind::GeometryProvisional).unwrap();
 
     // The dismissal's control: a "Treat as equirect" and its undo made
     // before the notice is dismissed leave it up.
@@ -1831,11 +1846,12 @@ fn with_a_lenses_notice(s: &AppState) -> Notices {
 /// paint keys of modes 6 and 7, one projection each, and back at Off the
 /// picture is the first again (control: the field left at Off, given to
 /// the mode's check); last, a rig the packer refuses, planted in
-/// `Doc::rig` under a higher revision, shows the lenses with one Rig
-/// notice in the packer's words and the Lenses notice saying the rig
-/// can't be built, the viewer not blank (control: the doc's own rig
-/// planted the same way, stitched with neither notice). Control of the
-/// first check: the reference with its lenses swapped.
+/// `Doc::rig` under a higher revision, shows the lenses with the Rig
+/// notice drawn once in the packer's words and the Lenses notice drawn
+/// once saying the rig can't be built, the viewer not blank (control:
+/// the doc's own rig planted the same way, stitched with neither
+/// notice). Control of the first check: the reference with its lenses
+/// swapped.
 #[test]
 fn the_viewers_pair_is_the_still_renderers_within_1_lsb() {
     let _t = timed("the_viewers_pair_is_the_still_renderers_within_1_lsb");
@@ -1984,11 +2000,11 @@ fn the_viewers_pair_is_the_still_renderers_within_1_lsb() {
     steps(&mut h, 3);
     let s = &h.state().state;
     assert!(s.raw_view());
-    assert_eq!(count(s, &NoticeKind::Rig), 1);
+    drawn_once(&h, &NoticeKind::Rig).unwrap();
     carries(s, &NoticeKind::Rig, &words).unwrap();
     // The Lenses notice says why the lenses show, as the builder's
     // refusal's does (R6).
-    assert_eq!(count(s, &NoticeKind::Lenses), 1);
+    drawn_once(&h, &NoticeKind::Lenses).unwrap();
     carries(s, &NoticeKind::Lenses, "can't be built").unwrap();
     let image = h.render().unwrap();
     let vp = viewport(&h, image.width(), image.height());
@@ -2747,21 +2763,17 @@ fn until_refused(h: &mut H, rs: &egui_wgpu::RenderState, path: &Path) {
     });
 }
 
-/// Whether `s` shows `path`'s refused lock as it should: one lock notice
-/// in `Notice::lock_refused`'s words for `field`, the lenses in two
-/// columns, not stitched, the project kept, and no Lenses notice.
+/// Whether `h` shows `path`'s refused lock as it should: the lock notice
+/// drawn once in `Notice::lock_refused`'s words for `field`, the lenses
+/// in two columns, not stitched, the project kept, and no Lenses notice.
 fn refusal_shown(
-    s: &AppState,
+    h: &H,
     rs: &egui_wgpu::RenderState,
     path: &Path,
     field: &str,
 ) -> Result<(), String> {
-    if count(s, &NoticeKind::LockRefused) != 1 {
-        return Err(format!(
-            "{} lock notices",
-            count(s, &NoticeKind::LockRefused)
-        ));
-    }
+    let s = &h.state().state;
+    drawn_once(h, &NoticeKind::LockRefused)?;
     let want = Notice::lock_refused(field).copy_text();
     match notice(s, &NoticeKind::LockRefused) {
         Some(t) if t == want => {}
@@ -2780,13 +2792,14 @@ fn refusal_shown(
 
 /// Each refused lock says why and shows the lenses (M3 plan section 9;
 /// amendment 6): `insv_fault`'s StartPtsDiffer, StssDiffer and
-/// RateDiffer files, in turn in one window, each one LockRefused notice
-/// in `Notice::lock_refused`'s words for the field the snapshot says it
-/// was refused on, three different fields; the lenses in two columns,
-/// not stitched, the project kept, and no Lenses notice, which neither
-/// unit (a)'s code raises for a camera's pair on its way to stitched
-/// nor this unit's for a refused lock. Controls: `insv_small()` opened in
-/// the same window, stitched with no lock notice, given to the check;
+/// RateDiffer files, in turn in one window, each the LockRefused notice
+/// drawn once in `Notice::lock_refused`'s words for the field the
+/// snapshot says it was refused on, three different fields; the lenses
+/// in two columns, not stitched, the project kept, and no Lenses notice,
+/// which neither unit (a)'s code raises for a camera's pair on its way to
+/// stitched nor this unit's for a refused lock. Controls: `insv_small()`
+/// opened in the same window, stitched with no lock notice, given to the
+/// check;
 /// the "no Lenses notice" check given a copy of the notices with a
 /// Lenses notice of the test's own pushed.
 #[test]
@@ -2808,10 +2821,9 @@ fn each_lock_refusal_says_why_and_shows_the_lenses() {
         }
         until_refused(&mut h, &rs, path);
         steps(&mut h, 2);
-        let s = &h.state().state;
-        let field = refused_on(s).unwrap();
+        let field = refused_on(&h.state().state).unwrap();
         eprintln!("{}: refused on {field:?}", path.display());
-        refusal_shown(s, &rs, path, field).unwrap();
+        refusal_shown(&h, &rs, path, field).unwrap();
         fields.push(field);
     }
     let mut distinct = fields.clone();
@@ -2829,7 +2841,7 @@ fn each_lock_refusal_says_why_and_shows_the_lenses() {
     steps(&mut h, 2);
     must_fail(
         "insv_small()'s refusal",
-        refusal_shown(&h.state().state, &rs, small, fields[0]),
+        refusal_shown(&h, &rs, small, fields[0]),
     );
     assert_eq!(count(&h.state().state, &NoticeKind::LockRefused), 0);
     finish(h);
@@ -2971,15 +2983,10 @@ fn a_last_files_lock_events_dont_land_on_the_next_file() {
     finish(h);
 }
 
-/// Whether `s` says the short lens once, as `name` with `frames`.
-fn said_once(s: &AppState, name: &str, frames: u64) -> Result<(), String> {
-    if count(s, &NoticeKind::LensShort) != 1 {
-        return Err(format!(
-            "{} LensShort notices",
-            count(s, &NoticeKind::LensShort)
-        ));
-    }
-    let t = notice(s, &NoticeKind::LensShort).unwrap_or_default();
+/// Whether `s`'s LensShort notice is up and says the short lens as
+/// `name` with `frames`. Once on the window is [`drawn_once`]'s.
+fn says_short(s: &AppState, name: &str, frames: u64) -> Result<(), String> {
+    let t = notice(s, &NoticeKind::LensShort).ok_or("no LensShort notice is up")?;
     let fewer = format!("{frames} fewer frame");
     if t.contains(name) && t.contains(&fewer) {
         Ok(())
@@ -2990,19 +2997,26 @@ fn said_once(s: &AppState, name: &str, frames: u64) -> Result<(), String> {
 
 /// A lens a frame short is said once (M3 plan section 9; amendment 6):
 /// `LensOneFrameShort`'s pair locks and is stitched; once a pass has run
-/// after, one LensShort notice names the lens by its block's letter, its
-/// track and the count, the letter the block's whose track is the short
-/// stream in a rig the test builds as the first test's reference does;
-/// a second LensShort handed over adds none; and one read before the
-/// other lens's `Opened` raises it all the same (the two workers' sends
-/// come in either order; the window's streams then lack stream 0's info,
-/// the snapshot taken after the events doesn't). And the span the player
-/// was given ends at the pair's end, the short lens's last frame's end,
-/// not the clip's (P33). Controls: the event read before `Opened` with
-/// stream 0's count gone from the snapshot too, as the rule at a9cbe1a
-/// saw that race (its one view of the counts, the window's streams,
-/// lacked it), which must raise none; the notice's check and the span's
-/// on `insv_small()` in the same window, whose span is the clip's own.
+/// after, the LensShort notice is drawn once and names the lens by its
+/// block's letter, its track and the count, the letter the block's whose
+/// track is the short stream in a rig the test builds as the first test's
+/// reference does; a second LensShort handed over adds no banner; Swap
+/// lenses gives the short track to the other block, and the notice says
+/// that block's letter until the swap is undone (the review's R31); one
+/// read before the other lens's `Opened` raises it all the same (the two
+/// workers' sends come in either order; the window's streams then lack
+/// stream 0's info, the snapshot taken after the events doesn't); and
+/// one read while the snapshot's lock isn't Locked raises none (R30). And
+/// the span the player was given ends at the pair's end, the short lens's
+/// last frame's end, not the clip's (P33). Controls: the once check with
+/// a notice of another kind under the LensShort notice's title, a second
+/// banner; the letter from before the swap, given to the notice after
+/// it; the event read before `Opened` with stream 0's count gone from the
+/// snapshot too, as the rule at a9cbe1a saw that race (its one view of
+/// the counts, the window's streams, lacked it), which must raise none;
+/// the event read before `Opened` under the Locked lock is the refused
+/// lock's control; the notice's check and the span's on `insv_small()` in
+/// the same window, whose span is the clip's own.
 #[test]
 fn a_short_lens_is_said_once() {
     let _t = timed("a_short_lens_is_said_once");
@@ -3023,6 +3037,7 @@ fn a_short_lens_is_said_once() {
     assert!(frames > 0, "{counts:?}");
     let block = (0..2).find(|b| rig.lenses[*b].track == stream).unwrap();
     let name = format!("Lens {}, track {stream}", ["A", "B"][block]);
+    let swapped = format!("Lens {}, track {stream}", ["A", "B"][1 - block]);
     let rate = infos[stream].frame_rate().expect("a constant rate");
     let pair_end = Time(
         rate.frame_duration()
@@ -3035,7 +3050,8 @@ fn a_short_lens_is_said_once() {
     common::until_stitched(&mut h);
     steps(&mut h, 2);
     let s = &h.state().state;
-    said_once(s, &name, frames).unwrap();
+    says_short(s, &name, frames).unwrap();
+    drawn_once(&h, &NoticeKind::LensShort).unwrap();
     let span = s.reframe.span().expect("a span");
     assert_eq!(
         span.end,
@@ -3047,7 +3063,46 @@ fn a_short_lens_is_said_once() {
         .state
         .event(PlayerEvent::LensShort { stream, frames });
     steps(&mut h, 2);
-    said_once(&h.state().state, &name, frames).unwrap();
+    says_short(&h.state().state, &name, frames).unwrap();
+    drawn_once(&h, &NoticeKind::LensShort).unwrap();
+
+    // Control of the once check: a notice of another kind under the
+    // LensShort notice's title, a second banner.
+    let s = &h.state().state;
+    let title = s.notices.get(&NoticeKind::LensShort).unwrap().what.clone();
+    h.state_mut()
+        .state
+        .notices
+        .push(Notice::new(NoticeKind::NoAudio, Severity::Info, title));
+    steps(&mut h, 2);
+    let why = must_fail(
+        "a second banner under its title",
+        drawn_once(&h, &NoticeKind::LensShort),
+    );
+    assert!(why.starts_with("2 widgets"), "{why}");
+    take_down(&mut h, NoticeKind::NoAudio);
+
+    // Swap lenses: the short track is the other block's, and the notice
+    // says so; undone, the first letter again.
+    let s = &mut h.state_mut().state;
+    let edits = match &media(s).source {
+        Source::DualFisheye(d) => source::swap_lenses(media(s).id, d),
+        other => panic!("not a camera's source: {other:?}"),
+    };
+    assert!(s.edit(SWAP_LENSES, &edits));
+    until(&mut h, "the short lens lettered again", |s| {
+        says_short(s, &swapped, frames).is_ok()
+    });
+    steps(&mut h, 2);
+    drawn_once(&h, &NoticeKind::LensShort).unwrap();
+    must_fail(
+        "the letter from before the swap",
+        says_short(&h.state().state, &name, frames),
+    );
+    undo(&mut h);
+    until(&mut h, "the first letter again", |s| {
+        says_short(s, &name, frames).is_ok()
+    });
 
     // Read before the other lens's `Opened`: the window's streams without
     // stream 0's info, the notice down, the snapshot as the tick took it.
@@ -3056,23 +3111,37 @@ fn a_short_lens_is_said_once() {
     let s = &mut h.state_mut().state;
     let opened = s.streams[0].take();
     s.event(PlayerEvent::LensShort { stream, frames });
-    let early = said_once(s, &name, frames);
+    let early = says_short(s, &name, frames);
     // Control: stream 0's count gone from the snapshot too.
     s.notices.retain(|k| *k != NoticeKind::LensShort);
     let counted = s.snapshot.streams[0].info.take();
     s.event(PlayerEvent::LensShort { stream, frames });
-    let control = said_once(s, &name, frames);
+    let control = says_short(s, &name, frames);
     s.snapshot.streams[0].info = counted;
     s.streams[0] = opened;
+    // Read while the snapshot's lock is refused, its counts as they are.
+    s.notices.retain(|k| *k != NoticeKind::LensShort);
+    let locked = s.snapshot.lock;
+    assert_eq!(locked.map(|l| l.status), Some(LockStatus::Locked));
+    if let Some(l) = &mut s.snapshot.lock {
+        l.status = LockStatus::Refused {
+            field: spherecut_playback::lock::field::OPEN,
+        };
+    }
+    s.event(PlayerEvent::LensShort { stream, frames });
+    let unlocked = says_short(s, &name, frames);
+    s.snapshot.lock = locked;
     early.unwrap();
     must_fail("the counts without stream 0's", control);
+    let why = must_fail("the lock refused", unlocked);
+    assert!(why.starts_with("no LensShort"), "{why}");
 
     // Control: insv_small().
     open_next(&mut h, small);
     common::until_stitched(&mut h);
     common::until_shown(&mut h, &rs);
     let s = &h.state().state;
-    must_fail("insv_small()'s notice", said_once(s, &name, frames));
+    must_fail("insv_small()'s notice", says_short(s, &name, frames));
     let clip = s.reframe.doc.as_ref().unwrap().clip().source;
     assert_eq!(s.reframe.span().map(|sp| sp.end), Some(clip.end));
     finish(h);
@@ -3290,7 +3359,7 @@ fn the_lock_notices_fit_a_960_by_600_window() {
     common::until_shown(&mut h, &rs);
     let notices = &mut h.state_mut().state.notices;
     notices.push(Notice::lock_refused(spherecut_playback::lock::field::SLOTS));
-    notices.push(Notice::lens_short("Lens B, track 1", 1));
+    notices.push(Notice::lens_short("Lens A, track 1", 1));
     notices.push(Notice::slot_dropped(
         "the GPU is out of memory for a frame of 3840x1920",
         3,

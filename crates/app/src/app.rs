@@ -1015,8 +1015,8 @@ impl AppState {
     /// snapshot if it read the player's status itself (D36: an event
     /// carries no open's identity): a LockRefused is the open file's
     /// while the snapshot shows its open refused on that field, and a
-    /// LensShort while the snapshot's frame counts give that stream that
-    /// many fewer. A worker settles the lock under the status's lock
+    /// LensShort while the snapshot shows the pair locked and its frame
+    /// counts give that stream that many fewer. A worker settles the lock under the status's lock
     /// before it sends, and the tick takes the snapshot after the events,
     /// so a fresh snapshot of the open an event came under holds that
     /// open's answer; a last file's event, sent after the next open,
@@ -1041,7 +1041,14 @@ impl AppState {
                     .is_some_and(|l| l.status == LockStatus::Refused { field })
                     .then(|| Notice::lock_refused(field)),
                 PlayerEvent::LensShort { stream, frames } => {
-                    let short = self.short_lens() == Some((stream, frames));
+                    // Only of a pair still locked: one refused since plays
+                    // its lenses apart, and doesn't end at the short one.
+                    let locked = self
+                        .snapshot
+                        .lock
+                        .as_ref()
+                        .is_some_and(|l| l.status == LockStatus::Locked);
+                    let short = locked && self.short_lens() == Some((stream, frames));
                     short.then(|| Notice::lens_short(&self.lens_name(stream), frames))
                 }
                 _ => None,

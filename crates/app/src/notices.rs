@@ -316,7 +316,10 @@ impl Notice {
     /// so the pair ends at its last: said once, and only when both
     /// lenses' frame counts are known (M3 plan amendment 6). `lens` is
     /// "Track 1" while the window has no rig to name its calibration
-    /// block, and "Lens B, track 1" once it has. A note: the pair plays.
+    /// block, and once it has, the block's letter with the track: "Lens
+    /// A, track 1" under the X5 row's Reversed binding, which gives block
+    /// 0 track 1, and "Lens B, track 1" after Swap lenses. A note: the
+    /// pair plays.
     pub fn lens_short(lens: &str, frames: u64) -> Notice {
         let s = if frames == 1 { "" } else { "s" };
         Notice::new(
