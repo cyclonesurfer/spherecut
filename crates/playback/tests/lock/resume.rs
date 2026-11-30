@@ -386,13 +386,14 @@ fn a_member_failing_a_seek_short_of_its_end_lands_the_pair() {
         lands(&player, &[40, 40]);
         backend.fail_next_seek(1);
         player.seek(at(10), SeekMode::Exact);
-        let failed = until(WAIT, || {
-            let _ = player.present(Instant::now());
-            snapshot(&player).streams[1].error.is_some().then_some(())
-        });
-        assert!(failed.is_some(), "lens 1's seek never failed");
+        // The seek is under way until each lens lands it or fails it, and
+        // the pair's landing may seek the failed member again and clear
+        // its error, so the failure is read after the seek settles, by the
+        // end it set.
         let got = landed(&player);
-        let last = snapshot(&player).streams[1].last.map(frame_of);
+        let lens1 = snapshot(&player).streams[1].clone();
+        assert_eq!(lens1.end, Some(at(41)), "lens 1's seek never failed");
+        let last = lens1.last.map(frame_of);
         eprintln!("landed {got:?}, lens 1's last frame {last:?}");
         common::join(player);
         got
