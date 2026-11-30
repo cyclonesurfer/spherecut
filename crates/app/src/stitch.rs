@@ -785,8 +785,10 @@ fn advanced_ui(
         });
     // Wrapped at the pane's own width, what of it is on screen: a grid
     // wider than the pane, as Advanced's is in a column narrowed past its
-    // switches, has widened this ui past it.
-    let width = (ui.clip_rect().right() - ui.cursor().left()).max(24.0);
+    // switches, has widened this ui past it. Down to egui_tiles' least
+    // tile, 32 points, 14 of them right of Advanced's indent, where a
+    // line holds two or three letters; never less than a point.
+    let width = (ui.clip_rect().right() - ui.cursor().left()).max(1.0);
     let fitted_note = fitted.then(|| egui::RichText::new(FITTED_UNREAD).weak());
     for text in below
         .into_iter()

@@ -220,13 +220,32 @@ fn pane(h: &H) -> egui_kittest::Node<'_> {
 /// running. An error with both rects then, and a failure where it is
 /// still moving after [`WAIT`].
 fn in_view(h: &mut H, role: Role, label: &str) -> Result<(), String> {
+    judged_in_view(h, role, label, lies_in)
+}
+
+/// The pane's control `label` of `role` between the pane's left and right
+/// edges once scrolled to, as [`in_view`] judges it whole: for a label
+/// taller than the pane, which the pane scrolls through.
+fn across_in_view(h: &mut H, role: Role, label: &str) -> Result<(), String> {
+    judged_in_view(h, role, label, |r, within| {
+        r.left() >= within.left() - 0.5 && r.right() <= within.right() + 0.5
+    })
+}
+
+/// [`in_view`] with `judge` in place of [`lies_in`].
+fn judged_in_view(
+    h: &mut H,
+    role: Role,
+    label: &str,
+    judge: fn(Rect, Rect) -> bool,
+) -> Result<(), String> {
     h.get_by_role_and_label(role, label).scroll_to_me();
     let start = Instant::now();
     let (mut last, mut still) = (None, 0);
     loop {
         h.step();
         let (r, within) = (h.get_by_role_and_label(role, label).rect(), pane(h).rect());
-        if lies_in(r, within) {
+        if judge(r, within) {
             return Ok(());
         }
         still = if last == Some(r) { still + 1 } else { 0 };
@@ -1470,14 +1489,18 @@ fn inside(rects: &[(String, Rect)], within: Rect) -> Result<(), String> {
 /// scrolled to ([`in_view`]), lies inside the pane's rect, none cut at
 /// its right edge, and so inside the window too, since each tile is drawn
 /// inside it; the lower row's three tabs' titles are all on screen; and
-/// fitted extrinsics' words, the pane's longest line, wrap inside it (the
-/// M3.10 review's R7), as they still do with the side column narrowed to
-/// a pane of about 100 points. Controls, each the same check on a layout
-/// that must fail: the fitted words as a row of Advanced's grid, as the
-/// pane drew them before R7 (`StitchPane::fitted_in_grid`); and in the
+/// fitted extrinsics' words, the pane's longest line, and the line under
+/// them wrap inside it (the M3.10 review's R7), as they still do with the
+/// side column narrowed to a pane of about 100 points, and, at
+/// egui_tiles' least tile of 32 points, where they are taller than the
+/// pane, lie between its left and right edges ([`across_in_view`]).
+/// Controls, each the same check on a layout that must fail: the fitted
+/// words as a row of Advanced's grid, as the pane drew them before R7
+/// (`StitchPane::fitted_in_grid`), at 232 points and at 32; in the
 /// narrowed column, where a switch is wider than the pane (the M3.10
 /// review's R16), the upright's switch scrolled to, and the lower row's
-/// tabs, whose titles run past the window's edge.
+/// tabs, whose titles run past the window's edge; and at 32 points the
+/// fitted words judged whole.
 #[test]
 fn the_pane_fits_a_960_by_600_window() {
     let _t = timed("the_pane_fits_a_960_by_600_window");
@@ -1556,8 +1579,36 @@ fn the_pane_fits_a_960_by_600_window() {
         inside(&tab_rects(&h), window),
     );
     eprintln!("narrowed: {why}");
+
+    // As narrow as the divider goes, egui_tiles' least tile, where the
+    // words, taller than the pane, are judged across it.
+    narrow_the_side(&mut h, NARROW);
+    until(&mut h, "the side column at its narrowest", |h| {
+        pane(h).rect().width() <= LEAST_TILE
+    });
+    eprintln!(
+        "the pane at its narrowest, {} points",
+        pane(&h).rect().width()
+    );
+    words_across(&mut h, &word).unwrap();
+    words_across(&mut h, FITTED_UNREAD).unwrap();
+    let why = must_fail("words taller than the pane", words_in_view(&mut h, &word));
+    eprintln!("narrowest: {why}");
+    h.state_mut().state.reframe.stitch.fitted_in_grid = true;
+    until(&mut h, "the fitted extrinsics as a row of the grid", |h| {
+        pane(h).query_by_label(&word).is_some()
+    });
+    let why = must_fail(
+        "the fitted extrinsics as a row of the grid at the narrowest",
+        words_across(&mut h, &word),
+    );
+    eprintln!("narrowest: {why}");
     finish(h);
 }
+
+/// egui_tiles' least tile, in points (`Behavior::min_size`'s default,
+/// which the app keeps).
+const LEAST_TILE: f32 = 32.0;
 
 /// The width, in points, the fit test narrows the pane to.
 const NARROW: f32 = 100.0;
@@ -1596,11 +1647,23 @@ fn narrow_the_side(h: &mut H, by: f32) {
 /// Whether the pane's label that holds `words` lies inside the pane once
 /// scrolled to ([`in_view`]).
 fn words_in_view(h: &mut H, words: &str) -> Result<(), String> {
-    let label = pane(h)
+    let label = label_holding(h, words)?;
+    in_view(h, Role::Label, &label)
+}
+
+/// Whether the pane's label that holds `words` lies between the pane's
+/// left and right edges once scrolled to ([`across_in_view`]).
+fn words_across(h: &mut H, words: &str) -> Result<(), String> {
+    let label = label_holding(h, words)?;
+    across_in_view(h, Role::Label, &label)
+}
+
+/// The words of the pane's label that holds `words`.
+fn label_holding(h: &H, words: &str) -> Result<String, String> {
+    pane(h)
         .query_by_label_contains(words)
         .and_then(|n| n.accesskit_node().value())
-        .ok_or_else(|| format!("no label holds {words:?}"))?;
-    in_view(h, Role::Label, &label)
+        .ok_or_else(|| format!("no label holds {words:?}"))
 }
 
 /// `f` run off the window's thread, as another program would: a save
