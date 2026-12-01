@@ -41,7 +41,7 @@ use spherecut_export::source::{Refusal, lock_field, refusal};
 use spherecut_export::{Export, ExportError, ExportJob, Pace, Progress, Report};
 use spherecut_media::doctor::{DoctorReport, Severity};
 use spherecut_playback::lock::pairs_ahead;
-use spherecut_playback::{LockStatus, PlayerConfig, VaapiDrain};
+use spherecut_playback::{LockStatus, PlayerConfig, PlayerSnapshot, VaapiDrain};
 use spherecut_render::Gpu;
 
 use crate::app::{AppState, DoctorState};
@@ -493,7 +493,7 @@ fn known_refusal(s: &AppState) -> Option<String> {
         _ => None,
     };
     probed
-        .or_else(|| lock_refusal(s, media))
+        .or_else(|| lock_refusal(&s.snapshot, media))
         .map(|r| r.message(&media.path))
 }
 
@@ -503,16 +503,20 @@ fn known_refusal(s: &AppState) -> Option<String> {
 /// (the export's `source::pair_refusal` compares the same fields, so it
 /// would refuse the export in these words), never `open` or `slots`,
 /// which say a member failed rather than that the lenses differ. Read
-/// from the snapshot alone: the UI thread never reads a track's tables.
-fn lock_refusal(s: &AppState, media: &spherecut_core::project::Media) -> Option<Refusal> {
+/// from the pass's `snapshot` alone: the UI thread never reads a track's
+/// tables.
+fn lock_refusal(
+    snapshot: &PlayerSnapshot,
+    media: &spherecut_core::project::Media,
+) -> Option<Refusal> {
     if !matches!(
         media.source,
         spherecut_core::project::Source::DualFisheye(_)
-    ) || s.snapshot.path.as_deref() != Some(media.path.as_path())
+    ) || snapshot.path.as_deref() != Some(media.path.as_path())
     {
         return None;
     }
-    let LockStatus::Refused { field } = s.snapshot.lock?.status else {
+    let LockStatus::Refused { field } = snapshot.lock?.status else {
         return None;
     };
     lock_field::ALL
@@ -1080,10 +1084,15 @@ mod tests {
 
     /// A project of a clip that needn't be there: the job only names it.
     fn project() -> Project {
+        Project::untitled(media(), crate::doc::INITIAL_VIEW).unwrap()
+    }
+
+    /// The media entry of a clip that needn't be there, an equirect.
+    fn media() -> spherecut_core::project::Media {
         use spherecut_core::project::{Caps, Fingerprint, Media, MediaId, MediaVideo, Source};
         use spherecut_core::time::FrameRate;
 
-        let media = Media {
+        Media {
             id: MediaId::NEW,
             path: "/clips/a.mp4".into(),
             fingerprint: Fingerprint {
@@ -1099,8 +1108,125 @@ mod tests {
             },
             source: Source::default(),
             caps: Caps::default(),
+        }
+    }
+
+    /// The window refuses a camera's pair's export in the frame lock's
+    /// words only where the lock refused the pair on a field in which its
+    /// lenses differ (the M3.11 review's R1): on each of `lock_field`'s
+    /// seven, the export's own comparisons, naming that field; never on
+    /// `open` or `slots`, which say a member failed rather than that the
+    /// lenses differ, so that the export, comparing the same seven, would
+    /// stitch the pair; and not while the pair is pending or locked, where
+    /// the snapshot is another file's, or for media that isn't a pair.
+    ///
+    /// Control: a rule that takes every refusal for the lenses' refuses
+    /// `open` and `slots` in words that say the lenses don't lock.
+    #[test]
+    fn the_windows_lock_refusal_is_the_lenses_differing_never_a_failed_member() {
+        use spherecut_core::project::{Media, Source};
+        use spherecut_media::project::camera_source;
+        use spherecut_playback::LockSnapshot;
+        use spherecut_playback::lock::field;
+        use spherecut_synth::insv::{InsvSpec, write_insv};
+        use spherecut_testkit::control::must_fail;
+
+        // A camera's pair's source, read from a synth file's trailer.
+        let dir =
+            std::env::temp_dir().join(format!("spherecut-app-lock-refusal-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let spec = InsvSpec {
+            frames: 2,
+            ..InsvSpec::small()
         };
-        Project::untitled(media, crate::doc::INITIAL_VIEW).unwrap()
+        let path = write_insv(&spec, &dir).unwrap().master;
+        let report = spherecut_media::probe::probe(&path).unwrap();
+        let camera = camera_source(spherecut_media::Source::path(&path), &report)
+            .unwrap()
+            .expect("a camera's source");
+        std::fs::remove_dir_all(&dir).ok();
+        let flat = media();
+        let pair = Media {
+            source: Source::DualFisheye(Box::new(camera)),
+            ..flat.clone()
+        };
+        // The lock's fields: the export's seven comparisons, then the two
+        // that say a member failed.
+        assert_eq!(field::ALL[..7], lock_field::ALL);
+        assert_eq!(field::ALL[7..], [field::OPEN, field::SLOTS]);
+
+        let snapshot = |path: &Path, status: Option<LockStatus>| PlayerSnapshot {
+            path: Some(path.to_path_buf()),
+            lock: status.map(|status| LockSnapshot {
+                status,
+                base: None,
+                until: None,
+            }),
+            ..PlayerSnapshot::default()
+        };
+        let refused = |field| Some(LockStatus::Refused { field });
+        let mut cases: Vec<(String, PlayerSnapshot, &Media, Option<Refusal>)> = field::ALL
+            .into_iter()
+            .map(|f| {
+                let differ = f != field::OPEN && f != field::SLOTS;
+                (
+                    format!("refused on {f}"),
+                    snapshot(&pair.path, refused(f)),
+                    &pair,
+                    differ.then_some(Refusal::LensesDontLock { field: f }),
+                )
+            })
+            .collect();
+        let other = Path::new("/clips/b.insv");
+        for (what, snap, media) in [
+            (
+                "pending",
+                snapshot(&pair.path, Some(LockStatus::Pending)),
+                &pair,
+            ),
+            (
+                "locked",
+                snapshot(&pair.path, Some(LockStatus::Locked)),
+                &pair,
+            ),
+            ("no lock", snapshot(&pair.path, None), &pair),
+            (
+                "refused on stss, the snapshot another file's",
+                snapshot(other, refused(field::STSS)),
+                &pair,
+            ),
+            (
+                "refused on stss, the media an equirect",
+                snapshot(&flat.path, refused(field::STSS)),
+                &flat,
+            ),
+        ] {
+            cases.push((what.to_owned(), snap, media, None));
+        }
+        let holds = |rule: &dyn Fn(&PlayerSnapshot, &Media) -> Option<Refusal>| {
+            cases.iter().try_for_each(|(what, snap, media, want)| {
+                let got = rule(snap, media);
+                if got == *want {
+                    Ok(())
+                } else {
+                    Err(format!("{what}: {got:?}, not {want:?}"))
+                }
+            })
+        };
+        holds(&lock_refusal).unwrap();
+
+        // Every refusal taken for the lenses'.
+        let every = |snap: &PlayerSnapshot, media: &Media| match (snap.lock?.status, &media.source)
+        {
+            (LockStatus::Refused { field }, Source::DualFisheye(_))
+                if snap.path.as_deref() == Some(media.path.as_path()) =>
+            {
+                Some(Refusal::LensesDontLock { field })
+            }
+            _ => None,
+        };
+        let why = must_fail("every refusal taken for the lenses'", holds(&every));
+        eprintln!("every refusal taken for the lenses': {why}");
     }
 
     /// The window's export decodes with the player's VA-API drain, which
