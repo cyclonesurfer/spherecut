@@ -141,6 +141,11 @@ pub struct ExportFault {
     /// off is `[[1.0; 3]; 2]`, section 12's planted fault `[[1.25; 3],
     /// [0.8; 3]]`.
     pub gains: Option<[[f64; 3]; 2]>,
+    /// `Gains::at` reads at the output frame's clip time,
+    /// `FramePlan::source_time(n)`, in place of the held pair's, which
+    /// frame hold puts at or before it: the gains-time rule broken (the
+    /// M3.11 review's R11).
+    pub gains_at_output: bool,
     /// Lens k fails at pair n, given as `(k, n)`, as a decoder that can't
     /// go on (M3 plan amendment 6's lens): the export fails at that
     /// pair, naming the lens.

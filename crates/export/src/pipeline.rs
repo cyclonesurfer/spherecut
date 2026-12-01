@@ -133,6 +133,9 @@ struct PairLook {
     /// [`ExportFault::gains`](crate::ExportFault::gains): these in place of
     /// the source's.
     fault_gains: Option<[[f64; 3]; 2]>,
+    /// [`ExportFault::gains_at_output`](crate::ExportFault::gains_at_output):
+    /// the gains read at the output frame's clip time.
+    gains_at_output: bool,
     /// [`ExportFault::late`](crate::ExportFault::late): lens k shows pair
     /// n − `late[k]`'s frame.
     late: [u64; 2],
@@ -323,6 +326,7 @@ pub(crate) fn run(
             rig: l.rig,
             gains: l.gains.clone(),
             fault_gains: job.fault.gains,
+            gains_at_output: job.fault.gains_at_output,
             late: job.fault.late,
         }),
     };
@@ -1718,7 +1722,12 @@ fn render(
                 let shown = p.shown(held.n, pair, &mut memory);
                 // The held pair's clip time, as the viewer reads them at
                 // the shown frame's, never the output frame's.
-                let gains = p.fault_gains.unwrap_or_else(|| p.gains.at(pair[0].time));
+                let at = if p.gains_at_output {
+                    plan.source_time(held.n).unwrap_or(pair[0].time)
+                } else {
+                    pair[0].time
+                };
+                let gains = p.fault_gains.unwrap_or_else(|| p.gains.at(at));
                 let lenses = [0, 1].map(|k| LensFrame {
                     frame: &*shown[k],
                     from: PlaneSource::Bytes,

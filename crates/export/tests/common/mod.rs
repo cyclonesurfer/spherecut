@@ -450,7 +450,8 @@ pub fn pair_references(
 // export of 11.5's fixture (the still file), of its moving twin
 // (`synth::project::moving_spec`'s) or of the fixture's Auto project,
 // at 1080 × 1080 flat (looking 90° of yaw onto a side seam) or 3840 ×
-// 1920 360, every one of its 8 frames, at High quality.
+// 1920 360, every one of its 8 frames (7 where its trim takes a frame
+// and a half), at High quality.
 
 /// The fixture's Fixed project, flat, libx264. Measured: 48.03 dB,
 /// 0.99676.
@@ -482,6 +483,10 @@ pub const RUNG4_TWIN_360_X265: (f64, f64) = (40.0, 0.98);
 /// The fixture's Auto project, flat, libx264. Measured: 46.56 dB,
 /// 0.99623.
 pub const RUNG4_AUTO_FLAT_X264: (f64, f64) = (43.5, 0.9932);
+/// The fixture's Auto project with a zigzag Auto track, trimmed to start
+/// a frame and a half in, flat, libx264, its 7 frames. Measured: 45.54
+/// dB, 0.99553.
+pub const RUNG4_AUTO_HELD_FLAT_X264: (f64, f64) = (42.5, 0.9925);
 
 /// PSNR and SSIM of each decoded frame's luma against its reference.
 pub fn measure<'a>(pairs: impl Iterator<Item = (&'a VideoFrame, &'a [f64])>) -> Vec<(f64, f64)> {

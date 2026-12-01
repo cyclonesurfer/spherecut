@@ -8,15 +8,19 @@
 //! miss: lens 1 a frame late, both a frame late, the tune dropped, and
 //! gains off on the Auto project; the frame-late controls run on the
 //! moving twin, where a late frame differs, since the still fixture's
-//! frames are all alike. The twin's 360 cell is a test of its own, left
-//! out of plain `cargo test` while its own export misses PLAN's floor
-//! (an open question), and skipped under hw-test, which runs every
-//! ignored test.
+//! frames are all alike. A fifth, the gains read at the output frame's
+//! clip time in place of the held pair's (the M3.11 review's R11), runs
+//! on the Auto project trimmed to start a frame and a half in, with an
+//! Auto track that zigzags from frame to frame. The twin's 360 cell is
+//! a test of its own, left out of plain `cargo test` while its own
+//! export misses PLAN's floor (an open question), and skipped under
+//! hw-test, which runs every ignored test.
 //!
 //! The outputs are the smallest presets: flat 1:1 at 1080 (1080 ×
 //! 1080), turned 90° of yaw onto a side seam through the clip's
 //! orientation key, and 360 at 3840 × 1920, every one of each file's 8
-//! frames, at High quality through the software encoders.
+//! frames (7 where the trim takes a frame and a half), at High quality
+//! through the software encoders.
 //!
 //! The suite prints each test's time against its budget (4.1 rule 5),
 //! its share of 19.6's "export parity and controls ≤ 15 s (M3.11)", and
@@ -31,15 +35,15 @@ use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use common::{
-    RUNG4_360_X264, RUNG4_360_X265, RUNG4_AUTO_FLAT_X264, RUNG4_FLAT_X264, RUNG4_FLAT_X265,
-    RUNG4_TWIN_360_X265, RUNG4_TWIN_FLAT_X264, Scratch, frames, gpu, lens_frames, measure, orient,
-    pair_references, run, worst,
+    RUNG4_360_X264, RUNG4_360_X265, RUNG4_AUTO_FLAT_X264, RUNG4_AUTO_HELD_FLAT_X264,
+    RUNG4_FLAT_X264, RUNG4_FLAT_X265, RUNG4_TWIN_360_X265, RUNG4_TWIN_FLAT_X264, Scratch, frames,
+    gpu, lens_frames, measure, orient, pair_references, run, worst,
 };
 use spherecut_core::project::{
     AnyKeys, Aspect, AudioChoice, Codec, Ease, Edit, EncoderChoice, ExportSettings, Gains, Key,
     KeyId, Orientation, Output, Project, Quality,
 };
-use spherecut_core::time::Time;
+use spherecut_core::time::{Rational, Time};
 use spherecut_export::{Decoder, ExportFault, ExportJob, FramePlan};
 use spherecut_media::backend::VideoFrame;
 use spherecut_render::YuvLayout;
@@ -273,6 +277,9 @@ struct Cell<'a> {
     project: Project,
     gains: &'a Gains,
     floor: (f64, f64),
+    /// The frames its export makes: each file's 8, unless its project's
+    /// trim takes some.
+    frames: u64,
     /// The reference, rendered at the first export, in its planes.
     want: Option<Vec<Vec<f64>>>,
 }
@@ -297,13 +304,14 @@ impl<'a> Cell<'a> {
             project: cell_project(project, output, codec),
             gains,
             floor,
+            frames: 8,
             want: None,
         }
     }
 
     /// The cell exported into `scratch` with `fault` in its job, decoded
-    /// in software, its report and file checked: 8 frames at the size its
-    /// output asks, in its codec's software encoder, the checks named for
+    /// in software, its report and file checked: its frames at the size
+    /// its output asks, in its codec's software encoder, the checks named for
     /// its output. Its worst frame's luma PSNR and SSIM against the
     /// reference, printed with the export's time.
     fn export(&mut self, scratch: &Scratch, what: &str, fault: ExportFault) -> (f64, f64) {
@@ -326,7 +334,7 @@ impl<'a> Cell<'a> {
         let took = began.elapsed().as_secs_f64();
         assert_eq!(
             (r.frames, r.size, r.encoder),
-            (8, size, encoder),
+            (self.frames, size, encoder),
             "{} {what}",
             self.name
         );
@@ -334,7 +342,12 @@ impl<'a> Cell<'a> {
         let want_names: &[&str] = if sphere { &SPHERE_CHECKS } else { &FLAT_CHECKS };
         assert_eq!(names, want_names, "{} {what}", self.name);
         let got = frames(&out);
-        assert_eq!(got.len(), 8, "{} {what}: frames decoded", self.name);
+        assert_eq!(
+            got.len() as u64,
+            self.frames,
+            "{} {what}: frames decoded",
+            self.name
+        );
         std::fs::remove_file(&out).ok();
         let yuv = if r.ten_bit {
             YuvLayout::I010
@@ -342,8 +355,9 @@ impl<'a> Cell<'a> {
             YuvLayout::I420
         };
         let (file, project, gains) = (self.file, &self.project, self.gains);
+        let frames = self.frames;
         let want = self.want.get_or_insert_with(|| {
-            let all: Vec<u64> = (0..8).collect();
+            let all: Vec<u64> = (0..frames).collect();
             pair_references(gpu(), project, &file.lenses, &file.rig, gains, yuv, &all)
         });
         let m = measure(
@@ -607,6 +621,87 @@ fn rung4_auto_twin_reads_its_gains_at_each_frame() {
         "gains off",
         ExportFault {
             gains: Some([[1.0; 3]; 2]),
+            ..ExportFault::default()
+        },
+    );
+}
+
+/// The export reads a pair's gains at the held pair's clip time, never
+/// the output frame's (the M3.11 review's R11): 11.5's fixture's Auto
+/// project, flat in libx264 on the side seam, with an Auto track at the
+/// file's rate whose log ratio zigzags 0, 0.4, 0, 0.4 from sample to
+/// sample, trimmed to start a frame and a half into the file, so that
+/// output frame n holds the file's frame n + 1 while its own clip time
+/// is half a frame later (and its sequence time a frame earlier): its 7
+/// frames within the cell's floor against the pair reference with those
+/// gains read at each held frame's time.
+///
+/// Control: the gains read at the output frame's clip time
+/// (`ExportFault::gains_at_output`), half a sample off the held frame's
+/// and a log ratio of 0.2 from it, which must miss.
+#[test]
+fn rung4_auto_twin_holds_its_gains_with_its_frame() {
+    let _time = timed("rung4_auto_twin_holds_its_gains_with_its_frame");
+    let scratch = Scratch::new("rung4-auto-held");
+    let fx = fixture();
+    let Gains::Auto {
+        rate_hz,
+        basis,
+        input,
+        estimator,
+        ..
+    } = &fx.f.auto_gains
+    else {
+        panic!("the fixture's Auto gains are {:?}", fx.f.auto_gains);
+    };
+    let zigzag = Gains::Auto {
+        rate_hz: *rate_hz,
+        log_ratio: (0..fx.f.spec.frames)
+            .map(|i| [if i % 2 == 1 { 0.4 } else { 0.0 }; 3])
+            .collect(),
+        basis: basis.clone(),
+        input: input.clone(),
+        estimator: *estimator,
+    };
+    let rate = fx.f.auto.the_sequence().rate;
+    let start = Time::seconds(
+        rate.frame_duration()
+            .as_rational()
+            .checked_mul(Rational::new(3, 2).unwrap())
+            .unwrap(),
+    );
+    let mut project = fx.f.auto.clone();
+    let (media, clip) = (project.the_clip().media, project.the_clip().id);
+    project
+        .apply(&[
+            Edit::SetStitch {
+                media,
+                tune: None,
+                gains: Some(zigzag.clone()),
+                profile: None,
+            },
+            Edit::SetTrim {
+                clip,
+                start: Some(start),
+                end: None,
+            },
+        ])
+        .unwrap();
+    let mut held = Cell {
+        name: "fixture-auto-held-flat-x264",
+        file: fx,
+        project: cell_project(&project, FLAT, Codec::H264),
+        gains: &zigzag,
+        floor: RUNG4_AUTO_HELD_FLAT_X264,
+        frames: 7,
+        want: None,
+    };
+    held.passes(&scratch);
+    held.misses(
+        &scratch,
+        "gains at the output frame's time",
+        ExportFault {
+            gains_at_output: true,
             ..ExportFault::default()
         },
     );
