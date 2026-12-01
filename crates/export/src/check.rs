@@ -769,12 +769,28 @@ mod tests {
     /// chroma sited left, and says what it found; it fails closed on a
     /// field the probe doesn't report and on a code it has no name for.
     ///
-    /// Control: BT.601's tags, which the encoder didn't ask for, fail,
-    /// naming the field.
+    /// Controls: BT.601's tags, which the encoder didn't ask for, fail,
+    /// naming the field; and each of the five fields fails alone, on
+    /// each side, with its whole message (the M3.11 review's R15): the
+    /// file's field unreported, the file's field another name, and the
+    /// encoder asking that field for a code whose name differs.
     #[test]
     fn the_colour_check_fails_closed_on_a_colour_the_encoder_didnt_ask_for() {
         use spherecut_media::encode::ColorTags;
+        use spherecut_media::probe::ColorInfo;
         use spherecut_synth::media::{self as synth, Spec};
+
+        /// One of the five fields: its name in the check's words, what
+        /// the file has of it, another name for the file to have, and on
+        /// the asked side a code whose name differs from the file's.
+        struct Field {
+            name: &'static str,
+            has: &'static str,
+            found: fn(&mut ColorInfo) -> &mut Option<String>,
+            other: &'static str,
+            code: fn(&mut ColorTags) -> &mut i32,
+            other_code: (i32, &'static str),
+        }
 
         let asked = ColorTags::BT709_LIMITED.with_chroma_location(1);
         let dir =
@@ -826,5 +842,83 @@ mod tests {
         };
         let e = check_color(found, unnamed).unwrap_err().to_string();
         assert!(e.contains("matrix code 99"), "{e}");
+
+        let fields = [
+            Field {
+                name: "range",
+                has: "tv",
+                found: |c| &mut c.range,
+                other: "pc",
+                code: |t| &mut t.range,
+                other_code: (2, "pc"),
+            },
+            Field {
+                name: "matrix",
+                has: "bt709",
+                found: |c| &mut c.matrix,
+                other: "smpte170m",
+                code: |t| &mut t.matrix,
+                other_code: (9, "bt2020nc"),
+            },
+            Field {
+                name: "primaries",
+                has: "bt709",
+                found: |c| &mut c.primaries,
+                other: "bt470bg",
+                code: |t| &mut t.primaries,
+                other_code: (5, "bt470bg"),
+            },
+            Field {
+                name: "transfer",
+                has: "bt709",
+                found: |c| &mut c.transfer,
+                other: "smpte170m",
+                code: |t| &mut t.transfer,
+                other_code: (13, "iec61966-2-1"),
+            },
+            Field {
+                name: "chroma location",
+                has: "left",
+                found: |c| &mut c.chroma_location,
+                other: "center",
+                code: |t| &mut t.chroma_location,
+                other_code: (2, "center"),
+            },
+        ];
+        for f in &fields {
+            // The file's side: the field unreported, then another name.
+            for (value, shown) in [(None, "not reported"), (Some(f.other), f.other)] {
+                let mut c = found.unwrap().clone();
+                *(f.found)(&mut c) = value.map(String::from);
+                let e = must_fail(
+                    &format!("the file's {} {shown}", f.name),
+                    check_color(Some(&c), asked),
+                )
+                .to_string();
+                assert_eq!(
+                    e,
+                    format!(
+                        "check: color: the file has {} {shown}, not {}",
+                        f.name, f.has
+                    )
+                );
+            }
+            // The encoder's side: another code for the field alone.
+            let (code, name) = f.other_code;
+            let mut tags = asked;
+            *(f.code)(&mut tags) = code;
+            let e = must_fail(
+                &format!("the encoder asking {} {name}", f.name),
+                check_color(found, tags),
+            )
+            .to_string();
+            assert_eq!(
+                e,
+                format!(
+                    "check: color: the file has {} {}, not {name}",
+                    f.name, f.has
+                )
+            );
+        }
     }
 }
