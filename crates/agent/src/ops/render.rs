@@ -5,7 +5,8 @@
 //! The checks, in order: the project (from any root) and its clip's
 //! media, there beneath the roots and the same file, and not one the
 //! export refuses (`sequence::refuse`: an EAC pair, an equirect source of
-//! a camera's pair, a camera the table refuses); the output's folder
+//! a camera's pair, a camera the table refuses; and `sequence::refuse_lock`,
+//! a camera's pair whose lenses the frame lock refuses); the output's folder
 //! beneath the write root, with nothing at the name and no render
 //! waiting to write it; the range within the trim; the preset, frames
 //! and encoder as [`spherecut_export::prepare`] finds them; and room on
@@ -55,6 +56,7 @@ pub fn run(req: Request, cx: &Ctx, jobs: &Jobs) -> Result<Value, ToolError> {
     // job: one probe more of every rendered file (M3 plan 14's Q2).
     let report = super::check::media_report(&loaded, cx)?;
     sequence::refuse("project", &loaded.media, &report)?;
+    sequence::refuse_lock("project", &loaded, &report, cx)?;
     let sequence::Loaded {
         project,
         media,

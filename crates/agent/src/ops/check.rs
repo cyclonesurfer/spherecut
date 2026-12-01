@@ -1236,6 +1236,7 @@ fn run_project(path: &Path, target: Option<Target>, cx: &Ctx) -> Result<Value, T
     let geometry = geometry_advice(loaded.media.id, &loaded.media.source);
     let media = media_report(&loaded, cx)?;
     sequence::refuse("project", &loaded.media, &media)?;
+    sequence::refuse_lock("project", &loaded, &media, cx)?;
     cx.call.check()?;
     let bits = media
         .streams
@@ -1283,7 +1284,8 @@ fn run_project(path: &Path, target: Option<Target>, cx: &Ctx) -> Result<Value, T
 /// The probe of `loaded`'s media file, through the descriptor `load`
 /// opened, stopped with the call; its failure in probe's words at
 /// `project`, the media named by id (F051). check and render probe a
-/// project's media with it before [`sequence::refuse`].
+/// project's media with it before [`sequence::refuse`] and
+/// [`sequence::refuse_lock`].
 pub(crate) fn media_report(loaded: &sequence::Loaded, cx: &Ctx) -> Result<ProbeReport, ToolError> {
     spherecut_media::probe::probe_cancellable(loaded.opened.source(), cx.call.interrupt()).map_err(
         |e| {

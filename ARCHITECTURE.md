@@ -54,8 +54,12 @@ project renderer (the window's export, `spherecut render`, `frame
 --project`, and agents' `look`, `compare`, `check` and `render`) renders
 a camera's pair stitched from that source, and refuses what it won't
 render by one rule in one set of words (`export::source`): an equirect
-source on a camera's pair and a camera the table of cameras won't
-stitch (`not_equirect`), and a GoPro EAC pair (`not_yet` until M3.18).
+source on a camera's pair, a camera the table of cameras won't stitch,
+and a camera's pair whose lenses the frame lock refuses
+(`not_equirect`; `pair_refusal`, from the lenses' decoders once both
+open, the window from its player's lock status), and a GoPro EAC pair
+(`not_yet` until M3.18). The export itself gives each as
+`cannot_export`.
 
 camera (M3.2, D61) reads cameras' raw files from their bytes, with no
 FFmpeg, and depends on core and, since M3.5, on sphere, whose

@@ -3205,6 +3205,7 @@ dependencies = [
  "spherecut-boundary",
  "spherecut-core",
  "spherecut-media",
+ "spherecut-playback",
  "spherecut-render",
  "spherecut-sphere",
  "spherecut-synth",

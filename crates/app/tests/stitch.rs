@@ -2922,6 +2922,30 @@ fn refusal_shown(
     no_lenses_notice(&s.notices)
 }
 
+/// Whether the export window, opened and closed again, shows `words`
+/// with Start off, and its Start, clicked while off, starts nothing.
+fn export_refuses(h: &mut H, words: &str) -> Result<(), String> {
+    h.key_press_modifiers(Modifiers::COMMAND, Key::E);
+    h.step();
+    assert!(h.state().state.export.open);
+    let shown = h.query_by_label(words).is_some();
+    let start = h.get_by_label("Start");
+    let off = start.accesskit_node().is_disabled();
+    if off {
+        start.click();
+        h.step();
+    }
+    let ran = h.state().state.export.running();
+    h.get_by_label("Close").click();
+    h.step();
+    match (shown, off, ran) {
+        (true, true, false) => Ok(()),
+        _ => Err(format!(
+            "the words shown {shown}, Start off {off}, ran {ran}"
+        )),
+    }
+}
+
 /// Each refused lock says why and shows the lenses (M3 plan section 9;
 /// amendment 6): `insv_fault`'s StartPtsDiffer, StssDiffer and
 /// RateDiffer files, in turn in one window, each the LockRefused notice
@@ -2929,11 +2953,13 @@ fn refusal_shown(
 /// snapshot says it was refused on, three different fields; the lenses
 /// in two columns, not stitched, the project kept, and no Lenses notice,
 /// which neither unit (a)'s code raises for a camera's pair on its way to
-/// stitched nor this unit's for a refused lock. Controls: `insv_small()`
-/// opened in the same window, stitched with no lock notice, given to the
-/// check;
-/// the "no Lenses notice" check given a copy of the notices with a
-/// Lenses notice of the test's own pushed.
+/// stitched nor this unit's for a refused lock. The export window shows
+/// the export's refusal of the pair in its words for that field
+/// (`Refusal::LensesDontLock`, the M3.11 review's R1) with Start off, and
+/// Start starts nothing. Controls: `insv_small()` opened in the same
+/// window, stitched with no lock notice, given to both checks (its export
+/// window shows no refusal, Start on); the "no Lenses notice" check given
+/// a copy of the notices with a Lenses notice of the test's own pushed.
 #[test]
 fn each_lock_refusal_says_why_and_shows_the_lenses() {
     let _t = timed("each_lock_refusal_says_why_and_shows_the_lenses");
@@ -2956,6 +2982,9 @@ fn each_lock_refusal_says_why_and_shows_the_lenses() {
         let field = refused_on(&h.state().state).unwrap();
         eprintln!("{}: refused on {field:?}", path.display());
         refusal_shown(&h, &rs, path, field).unwrap();
+        let words = Refusal::LensesDontLock { field }.message(path);
+        export_refuses(&mut h, &words).unwrap();
+        eprintln!("the export window: {words}");
         fields.push(field);
     }
     let mut distinct = fields.clone();
@@ -2976,6 +3005,12 @@ fn each_lock_refusal_says_why_and_shows_the_lenses() {
         refusal_shown(&h, &rs, small, fields[0]),
     );
     assert_eq!(count(&h.state().state, &NoticeKind::LockRefused), 0);
+    let words = Refusal::LensesDontLock { field: fields[0] }.message(small);
+    must_fail(
+        "insv_small()'s export window",
+        export_refuses(&mut h, &words),
+    );
+    startable(&mut h).unwrap();
     finish(h);
 }
 

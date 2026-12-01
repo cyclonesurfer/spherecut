@@ -9978,11 +9978,13 @@ only a client that can read the project file sends one.
 geometry is provisional, with the table's evidence when the table has
 superseded it. What they refuse is what the export refuses, in its
 words (`spherecut_export::source`) with the media named by id: an
-equirect source of a camera's pair and a camera the table won't stitch
-are `not_equirect` (the latter's `next` "look at the project's media
-file to see its lenses"), and a GoPro EAC pair stays `not_yet` until
-M3.18, its `next` the file's `raw` view. No tool's description or
-schema changed.
+equirect source of a camera's pair, a camera the table won't stitch
+and a camera's pair whose lenses the frame lock refuses (by the field,
+read from the lenses' decoders before any frame or job: the M3.11
+review's R1) are `not_equirect` (the latter two's `next` "look at the
+project's media file to see its lenses"), and a GoPro EAC pair stays
+`not_yet` until M3.18, its `next` the file's `raw` view. No tool's
+description or schema changed.
 
 ## D58. Render jobs: the job table, ids, the queue, cancel and the server's end, the output beneath the write root
 
@@ -12954,7 +12956,9 @@ or more lenses (a schema 1 project, a file with no calibration, Treat
 as equirect), which would show lens 0 alone, and a camera the table
 won't stitch are `not_equirect`, and a GoPro EAC pair is `not_yet`
 until M3.18, before the offline check, with advice that names no flag
-of `frame`'s. The window's export follows the source as the rest do and
+of `frame`'s; a camera's pair whose lenses the frame lock refuses is
+`not_equirect` too, once both lenses' decoders open and before any
+frame renders (the M3.11 review's R1). The window's export follows the source as the rest do and
 refuses no camera's file by its streams.
 
 ## D69. Export from the pair
@@ -12989,8 +12993,10 @@ What, as `crates/export/` and the surfaces that drive it have it:
   the export `lenses_apart`, with the pair's number and both times
   (`a_pairs_lenses_are_zipped_at_one_time_or_the_export_fails_lenses_apart`).
   A pair whose timing the frame lock would refuse (D67's open checks,
-  written again over the tracks' tables) is refused before any frame
-  (`cannot_export`), in words that say the window shows it unlocked.
+  written again over the tracks' tables and each lens decoder's info
+  in `source::pair_refusal`) is refused before any frame
+  (`cannot_export`), in words that name the first field in which the
+  lenses differ and say the window shows them as its lenses.
   Damage and concealed frames are said per lens, named by the lens's
   label ("Lens A, track 1", `warning::lens_label`), and a lens that
   can't decode on its path fails the export naming it.
@@ -13030,11 +13036,20 @@ What, as `crates/export/` and the surfaces that drive it have it:
   (`spherecut_export::source`): an equirect source on a file of two or
   more lenses (a schema 1 project, a file with no calibration, Treat as
   equirect), which would render lens 0 alone, and a camera the table
-  of cameras won't stitch, in the table's words, are `not_equirect`; a
-  GoPro EAC pair is `not_yet` until M3.18. The window's export,
-  `spherecut render`, `frame --project` and agents' `look`, `compare`,
-  `check` and `render` each call `source::refusal` and write none of
-  the words again.
+  of cameras won't stitch, in the table's words, and a camera's pair
+  whose lenses the frame lock refuses, by the field
+  (`Refusal::LensesDontLock`), are `not_equirect`; a GoPro EAC pair is
+  `not_yet` until M3.18. The window's export, `spherecut render`,
+  `frame --project` and agents' `look`, `compare`, `check` and
+  `render` each call `source::refusal`, and each but the window
+  `source::pair_refusal` once both lenses' decoders open, before any
+  frame or job; the window reads its player's lock status from the
+  snapshot instead, so its UI thread never reads a track's tables. None
+  writes the words again, and the export gives each as
+  `cannot_export`. Until the M3.11 review's R1 (2026-12-01) only the
+  export compared the lenses' timing: `frame --project`, `look` and
+  `compare` stitched a pair it refused, or failed `damaged`, and
+  `check` passed it.
 - **F052's colour check**, fail-closed, on every export: the file's
   range, matrix, primaries, transfer and chroma location must be what
   its encoder asked for, and one the file doesn't report fails the

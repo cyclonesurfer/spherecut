@@ -1,7 +1,8 @@
 //! A project's sequence for the tools that render or measure it (a2-plan
 //! 5.1 and 7, D59): the project and its clip's media loaded beneath the
 //! roots and checked against what the project recorded; the media the
-//! export refuses, refused by name (`refuse`); the frames a render
+//! export refuses, refused by name (`refuse`, and for a pair whose lenses
+//! don't lock `refuse_lock`); the frames a render
 //! makes from a time; and each of those frames rendered as the export
 //! renders it, through `frame --project`'s views ([`frame_views_at`])
 //! with the export's filter, at any size: an equirect source as one
@@ -27,7 +28,7 @@ use super::project::folder_error;
 use crate::contract::Warning;
 use crate::error::{ToolError, codes};
 use crate::roots::Opened;
-use crate::still::{self, DecodedPair, Failure, Still, StillPair};
+use crate::still::{self, DecodedPair, Failure, PairUnopened, Still, StillPair};
 
 /// A project as a render reads it.
 #[derive(Debug)]
@@ -86,11 +87,45 @@ fn not_yet(arg: &str, m: &Media) -> Result<(), ToolError> {
 /// export's ([`Refusal::message`]) with the media named by id, never by
 /// its path (F051), and the `next` the surface's own. Look, compare,
 /// check and render call it after their probe of the file, so that they
-/// refuse what the export would.
+/// refuse what the export would of the file's probe. A camera's pair
+/// whose lenses the frame lock refuses is known only once their decoders
+/// open, and is refused then, as the export refuses it: by [`refuse_lock`]
+/// in check and render, and by [`Renderer::open`] in look and compare.
 pub(crate) fn refuse(arg: &str, media: &Media, report: &ProbeReport) -> Result<(), ToolError> {
     match refusal(media, report) {
         None => Ok(()),
         Some(r) => Err(refused(arg, media.id, &r)),
+    }
+}
+
+/// The project's pair in `loaded`, whose file `report` probed, refused by
+/// name at `arg` where the frame lock refuses its lenses, as the export
+/// refuses it (`spherecut_export::source::pair_refusal`, the M3.11 review's
+/// R1): `not_equirect` in the export's words, the media named by id. Its
+/// two lenses' decoders open for their info alone
+/// ([`still::project_pair_refusal`]); a lens that doesn't open is the
+/// file's failure at `arg`. check and render call it after [`refuse`],
+/// before their work; look and compare refuse so as their renderer opens
+/// ([`Renderer::open`]). Nothing for a source that isn't a camera's pair.
+pub(crate) fn refuse_lock(
+    arg: &str,
+    loaded: &Loaded,
+    report: &ProbeReport,
+    cx: &Ctx,
+) -> Result<(), ToolError> {
+    let Source::DualFisheye(source) = &loaded.media.source else {
+        return Ok(());
+    };
+    let stop = still::Stop::new(cx.call.token(), cx.call.interrupt());
+    match still::project_pair_refusal(loaded.opened.source(), report, source, &stop) {
+        Ok(None) => Ok(()),
+        Ok(Some(r)) => Err(refused(arg, loaded.media.id, &r)),
+        Err(f) if f.code == codes::CANCELLED => Err(cx
+            .call
+            .check()
+            .err()
+            .unwrap_or_else(|| ToolError::new(codes::CANCELLED, "the call was stopped"))),
+        Err(f) => Err(super::look::file_failed(&f).at(arg)),
     }
 }
 
@@ -102,7 +137,7 @@ fn refused(arg: &str, id: MediaId, r: &Refusal) -> ToolError {
     let e = ToolError::new(r.code(), r.message(Path::new(&media_named(id)))).at(arg);
     match r {
         Refusal::EquirectOfPair { .. } => e,
-        Refusal::CameraRefused { .. } => {
+        Refusal::CameraRefused { .. } | Refusal::LensesDontLock { .. } => {
             e.next("look at the project's media file to see its lenses")
         }
         Refusal::EacPair => e.next("look at the file itself with mode \"raw\""),
@@ -327,7 +362,9 @@ impl<'g> Renderer<'g> {
     /// project's) as one picture, which is never checked for its tag
     /// (`still::Options::equirect`, for equirect sources only), and a
     /// dual-fisheye source's two lenses by the places its tracks name,
-    /// stitched by its own rig and gains ([`Still::open_project_pair`]).
+    /// stitched by its own rig and gains ([`Still::open_project_pair`]),
+    /// or refused at `arg` as the export refuses it, before any seek, when
+    /// the frame lock refuses its lenses.
     pub fn open(
         loaded: &Loaded,
         arg: &str,
@@ -349,15 +386,21 @@ impl<'g> Renderer<'g> {
                 let probed = still::probed(report, &opts, stop, warnings)?;
                 Stills::One(Still::open(src, &probed, Some(gpu), &opts, stop, warnings)?)
             }
-            Source::DualFisheye(source) => Stills::Pair(Still::open_project_pair(
-                src,
-                &report,
-                Some(gpu),
-                &still::Options::default(),
-                source,
-                stop,
-                warnings,
-            )?),
+            Source::DualFisheye(source) => Stills::Pair(
+                Still::open_project_pair(
+                    src,
+                    &report,
+                    Some(gpu),
+                    &still::Options::default(),
+                    source,
+                    stop,
+                    warnings,
+                )
+                .map_err(|e| match e {
+                    PairUnopened::Refused(r) => Unopened::Refused(refused(arg, media.id, &r)),
+                    PairUnopened::Failed(f) => Unopened::Failed(f),
+                })?,
+            ),
             // `refuse` refused it above.
             Source::EacPair(_) => {
                 return Err(Unopened::Refused(refused(arg, media.id, &Refusal::EacPair)));

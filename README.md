@@ -438,8 +438,11 @@ spherecut frame VID_20261022_165829_00_008.insv -o out.png --lens 1 --size 1024x
   project of a camera's two lenses renders stitched by the calibration
   and geometry it stores, as `spherecut render` renders it: for an X5,
   the geometry M3.6's fit on two of Pat's clips left, which is
-  provisional until two more takes settle it (M3.12). What `render`
-  refuses, `frame --project` refuses too.
+  provisional until two more takes settle it (M3.12). The project's
+  media that `render` refuses, `frame --project` refuses too, in the
+  same words, before anything renders: among them a camera's pair whose
+  lenses the frame lock refuses, which the window shows as its lenses
+  (`not_equirect`, naming the field in which they differ).
 - **Ctrl+C** ends the run with exit 4 and no output. It stops a seek or
   a read at once; during probe, the GPU's set-up, the render or the
   PNG's encode it takes effect when that step ends, which at a large
@@ -670,9 +673,11 @@ For development and the tests:
   `SPHERECUT_PLAYBACK_TIMELINE`: how often a benchmark repeats, where
   its numbers go, and a folder for the playback benchmarks' timelines
   (`docs/perf.md`).
-- `SPHERECUT_DEBUG_PANIC` and `SPHERECUT_DEBUG_FRAME_RACE` work in
-  debug builds only, for the contract tests' panics and frame's output
-  race. `SPHERECUT_FOLDER_CHILD`, `SPHERECUT_FOLDER_DIR`,
+- `SPHERECUT_DEBUG_PANIC`, `SPHERECUT_DEBUG_FRAME_RACE` and
+  `SPHERECUT_DEBUG_SKIP_LOCK` work in debug builds only, for the
+  contract tests' panics, frame's output race, and a control that turns
+  off the lens lock's refusal of a camera's pair (`frame --project` and
+  `render`). `SPHERECUT_FOLDER_CHILD`, `SPHERECUT_FOLDER_DIR`,
   `SPHERECUT_PAIR_DECODE_RUN` and `SPHERECUT_TEST_HOLD_TEMP_IN` are how
   a test tells a copy of its own binary, run as a child, what to do.
 

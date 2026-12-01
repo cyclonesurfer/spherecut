@@ -16,8 +16,9 @@
 //!    that changed is a warning; then the clip's file, probed, is refused
 //!    (exit 1) where the export would refuse it, in the export's words
 //!    (`spherecut_export::source`) and naming the media: an equirect
-//!    source of a camera's pair, and a camera the table of cameras won't
-//!    stitch, are `not_equirect`;
+//!    source of a camera's pair, a camera the table of cameras won't
+//!    stitch, and a camera's pair whose lenses the frame lock refuses
+//!    (their decoders opened for their info alone) are `not_equirect`;
 //! 4. the flags' changes for this run, not saved: `--preset` and
 //!    `--range` (`out_of_range` outside the sequence, exit 1) through the
 //!    project's own edits, so its rules hold, and the export settings;
@@ -40,13 +41,14 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use clap::{Args, ValueEnum};
-use spherecut_agent::still::{Failure, about, failure, number, seconds};
+use spherecut_agent::still::{self, Failure, about, failure, number, seconds};
 use spherecut_cli::contract::{
     self, Envelope, Exit, FallbackInfo, Finishing, RenderAudio, RenderCheck, RenderDecode,
     RenderEvent, RenderProgress, RenderResult, RenderStages, RenderStart, Size, TimeRange, Warning,
     codes,
 };
 use spherecut_core::TimeSpec;
+use spherecut_core::cancel::StopSource;
 use spherecut_core::project::file::{self, FileError, MediaStatus};
 use spherecut_core::project::{
     AudioChoice, Codec, Edit, EncoderChoice, Media, Orientation, Output, Project, Quality, Source,
@@ -261,7 +263,10 @@ fn render(args: &RenderArgs, warnings: &mut Vec<Warning>) -> Result<RenderResult
     // its words and naming the media, as frame's is. A file that doesn't
     // probe goes on to the export, which says why.
     match probe(&m.path) {
-        Ok(report) => refuse(m, &report)?,
+        Ok(report) => {
+            refuse(m, &report)?;
+            refuse_lock(m, &report)?;
+        }
         Err(e) => tracing::debug!("{} didn't probe: {e}", m.path.display()),
     }
 
@@ -550,8 +555,31 @@ pub(crate) fn refuse(m: &Media, report: &ProbeReport) -> Result<(), Failure> {
     }
 }
 
+/// The export's refusal of the media `m`, a camera's pair whose file
+/// `report` probed, where the frame lock refuses its lenses
+/// (`spherecut_export::source::pair_refusal`): their decoders opened for
+/// their info alone ([`still::project_pair_refusal`]), before the run
+/// starts, so that the refusal comes before any `start` line, in the
+/// export's words about the media's path and `not_equirect`, as `frame
+/// --project` refuses it. A lens that doesn't open goes on to the export,
+/// which says why.
+fn refuse_lock(m: &Media, report: &ProbeReport) -> Result<(), Failure> {
+    let Source::DualFisheye(d) = &m.source else {
+        return Ok(());
+    };
+    let stop = still::Stop::of(&StopSource::new());
+    match still::project_pair_refusal(spherecut_media::Source::path(&m.path), report, d, &stop) {
+        Ok(Some(r)) => Err(refused(&m.path, &r)),
+        Ok(None) => Ok(()),
+        Err(f) => {
+            tracing::debug!("{}'s lenses didn't open: {}", m.path.display(), f.message);
+            Ok(())
+        }
+    }
+}
+
 /// The refusal `r` of the media file at `path`, as the run's failure.
-fn refused(path: &Path, r: &Refusal) -> Failure {
+pub(crate) fn refused(path: &Path, r: &Refusal) -> Failure {
     about(failure(r.code(), r.message(path)), path)
 }
 

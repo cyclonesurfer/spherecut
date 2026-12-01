@@ -24,7 +24,9 @@
 //!    and naming the media (`render`'s refusal, `not_equirect` for an
 //!    equirect source of a camera's pair and a camera the table won't
 //!    stitch); a project's dual-fisheye source renders stitched by the
-//!    project's own numbers ([`Still::open_project_pair`]), and its
+//!    project's own numbers ([`Still::open_project_pair`]), refused
+//!    `not_equirect` in the export's words once its lenses open where the
+//!    frame lock refuses them, as `render` refuses it, and its
 //!    equirect source as an equirect whatever its metadata says; and for
 //!    a file, the layout: only a stitched equirect renders, unless
 //!    `--equirect` says it is one, or a camera's pair of lenses (an
@@ -55,7 +57,8 @@ use std::time::Duration;
 use anyhow::Result;
 use clap::{Args, ValueEnum};
 use spherecut_agent::still::{
-    self, DecodedPair, Failure, PairOptions, Still, StillPair, about, failure, number, seconds,
+    self, DecodedPair, Failure, PairOptions, PairUnopened, Still, StillPair, about, failure,
+    number, seconds,
 };
 use spherecut_cli::contract::{
     self, Envelope, Exit, FrameResult, FrameShown, GeometryInfo, LensFrame, SequenceFrame, Size,
@@ -1207,7 +1210,8 @@ impl Job {
                 self.warn(w.code, format!("{file}: {}", w.message));
             }
         }
-        // A project's media: what the export refuses, then its pair.
+        // A project's media: what the export refuses of its probe, then
+        // its pair, whose lenses the lock may still refuse once they open.
         if let Some(m) = &shot.media {
             render::refuse(m, &report)?;
             if let spherecut_core::project::Source::DualFisheye(source) = &m.source {
@@ -1422,7 +1426,10 @@ impl Job {
     /// project's own numbers, as the export stitches them: its
     /// calibration snapshot, geometry, tune, front track, and gains at the
     /// frame's time, never the file's trailer or the table's row, through
-    /// the sequence frame's views.
+    /// the sequence frame's views. A pair whose lenses the frame lock
+    /// refuses is refused once they open, before any seek, in the
+    /// export's words and code (`spherecut_export::source::pair_refusal`),
+    /// as `spherecut render` refuses it.
     fn run_project_pair(
         &mut self,
         tmp: TempFile,
@@ -1434,6 +1441,8 @@ impl Job {
     ) -> Result<Done, Failure> {
         let (gpu, filter) = self.gpu(shot, &shot.opts)?;
         stop.go_on()?;
+        // The export's refusal of lenses that don't lock, in its words
+        // about the media's path, as `render::refuse` gives the others.
         let mut pair = Still::open_project_pair(
             src,
             report,
@@ -1442,7 +1451,11 @@ impl Job {
             source,
             stop,
             &mut self.warnings,
-        )?;
+        )
+        .map_err(|e| match e {
+            PairUnopened::Refused(r) => render::refused(src.name, &r),
+            PairUnopened::Failed(f) => f,
+        })?;
         stop.go_on()?;
         let decoded = pair.seek(shot.when, SeekMode::Exact, &mut self.warnings)?;
         stop.go_on()?;

@@ -22,7 +22,7 @@ use spherecut_core::fs::{SWEEP_AGE, follow_links, free_space, sweep_temp_files};
 use spherecut_core::project::{
     Codec, DualFisheye, Gains, Output, Range, Source as MediaSource, Target, ViewAnim,
 };
-use spherecut_core::time::{Rational, Time};
+use spherecut_core::time::Time;
 use spherecut_media::backend::{
     self, DecodeMode, DecodePath, DecoderEvent, Exactness, FallbackReason, FfmpegBackend, HwKind,
     MediaBackend, NextFrame, SeekMode, SeekOutcome, VideoDecode, VideoFrame, VideoRequest,
@@ -32,7 +32,6 @@ use spherecut_media::doctor::{self, Check, CheckResult};
 use spherecut_media::encode::{EncodeError, Mp4Writer, MuxOptions, StridedPlanes, VideoSettings};
 use spherecut_media::hw::RenderNode;
 use spherecut_media::inject::{EntryEdit, Finish, InjectError, TrackKind};
-use spherecut_media::mp4::TrackTiming;
 use spherecut_media::probe::{ProbeReport, StreamKind};
 use spherecut_media::spherical::{StereoMode, write};
 use spherecut_media::{HwDevice, capture_ffmpeg_log};
@@ -768,15 +767,8 @@ impl PairSetup {
                 infos.len()
             )));
         };
-        let timing = source
-            .tracks
-            .map(|t| backend.track_timing(path, t as usize).ok().flatten());
-        if let Some(field) = lock_refusal(&timing, [i0, i1]) {
-            return Err(ExportError::Invalid(format!(
-                "{}'s lenses don't lock ({field}): the window shows them unlocked, as its \
-                 lenses, and nothing stitches them",
-                path.display()
-            )));
+        if let Some(r) = source::pair_refusal(backend, path, source, [i0, i1]) {
+            return Err(ExportError::Invalid(r.message(path)));
         }
         let tune = if job.fault.default_tune {
             Tune::default()
@@ -808,60 +800,6 @@ impl PairSetup {
 /// the window's `lens_name` finds it.
 fn block_of(rig: &Rig, place: usize) -> Option<usize> {
     rig.lenses.iter().position(|l| l.track == place)
-}
-
-/// The names the export's refusal gives for the lock's fields, which are
-/// playback's (`spherecut_playback::lock::field`), in the order it
-/// compares them: the export can't depend on playback.
-mod lock_field {
-    pub const TIMING: &str = "timing";
-    pub const TIME_BASE: &str = "time_base";
-    pub const START: &str = "start";
-    pub const RATE: &str = "rate";
-    pub const SIZE: &str = "size";
-    pub const STTS: &str = "stts";
-    pub const STSS: &str = "stss";
-}
-
-/// The first field in which a camera's two lenses differ as the frame
-/// lock compares them, or `None` where it would lock them (M3 plan
-/// section 9): written again from playback's `LockGroup::differs` at
-/// `LockSpec`'s default offset, 0, the only one the window opens a pair
-/// with. `timing` is each track's tables (`None` for a track with none,
-/// or whose tables didn't read), `info` each lens's decoder's. The clip
-/// times the zip compares each start at their own lens's first frame,
-/// so it can't see a start that differs: this can.
-fn lock_refusal(
-    timing: &[Option<TrackTiming>; 2],
-    info: [&VideoStreamInfo; 2],
-) -> Option<&'static str> {
-    let [Some(t0), Some(t1)] = timing else {
-        return Some(lock_field::TIMING);
-    };
-    if t0.timescale != t1.timescale {
-        return Some(lock_field::TIME_BASE);
-    }
-    let start = |t: &TrackTiming| {
-        Rational::new(1, i64::from(t.timescale)).and_then(|tb| Time::from_pts(t.first_pts, tb))
-    };
-    let apart = start(t1).and_then(|s1| s1.checked_sub(start(t0)?));
-    if !apart.is_ok_and(|d| d == Time::ZERO) {
-        return Some(lock_field::START);
-    }
-    match (info[0].frame_rate(), info[1].frame_rate()) {
-        (Some(r0), Some(r1)) if r0 == r1 => {}
-        _ => return Some(lock_field::RATE),
-    }
-    if info[0].size != info[1].size {
-        return Some(lock_field::SIZE);
-    }
-    if t0.stts_mismatch(t1).is_some() {
-        return Some(lock_field::STTS);
-    }
-    if t0.stss_mismatch(t1).is_some() {
-        return Some(lock_field::STSS);
-    }
-    None
 }
 
 /// Where a camera's pair ends, as the player ends it (M3 plan amendment
@@ -3704,10 +3642,12 @@ mod tests {
         use spherecut_testkit::control::must_fail;
 
         let dir = TempDir::new("pair-lock");
-        let refused = |e: Option<&ExportError>, field: &str| match e {
+        // The export's own refusal of the source's words, under its own
+        // code (`source::pair_refusal`).
+        let refused = |e: Option<&ExportError>, field: &'static str, path: &Path| match e {
             Some(e @ ExportError::Invalid(message)) => {
                 e.code() == "cannot_export"
-                    && message.contains(&format!("lenses don't lock ({field})"))
+                    && *message == source::Refusal::LensesDontLock { field }.message(path)
             }
             _ => false,
         };
@@ -3725,7 +3665,10 @@ mod tests {
             );
             let job = pair_job(cam.project(), &dir.0, AudioChoice::None);
             let r = export_through(&job, vec![EncoderKind::Software], None).0;
-            assert!(refused(r.as_ref().err(), field), "{fault:?}: {r:?}");
+            assert!(
+                refused(r.as_ref().err(), field, cam.path()),
+                "{fault:?}: {r:?}"
+            );
             assert!(!job.output.exists());
             if fault == InsvFault::StartPtsDiffer {
                 eprintln!("{}", r.unwrap_err());
@@ -3737,7 +3680,7 @@ mod tests {
                 );
                 must_fail(
                     "the zip by clip time alone",
-                    refused(zipped.as_ref().err(), field),
+                    refused(zipped.as_ref().err(), field, cam.path()),
                 );
             }
         }

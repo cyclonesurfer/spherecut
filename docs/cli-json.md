@@ -697,10 +697,12 @@ PNG. Whatever fails first is the run's `error`, and nothing is written.
 sequence's rate; at or past the sequence's end is `out_of_range`. The
 project and its clip load as `render` loads them, with the same codes
 (`not_yet` for a GoPro EAC pair until M3.18, `media_offline`,
-`not_equirect` where the export would refuse the file, and
-`media_changed` and `provisional_geometry` as warnings); a camera's
-two fisheye lenses render stitched by the project's source, as the
-export renders them. The view, the
+`not_equirect` where the export would refuse the file, a camera's
+pair whose lenses the frame lock refuses among them, in the words
+`render` gives, before anything renders, and `media_changed` and
+`provisional_geometry` as warnings); a camera's two fisheye lenses
+that lock render stitched by the project's source, as the export
+renders them. The view, the
 size and the filter are the project's: the views the export renders the
 frame through (several over the shutter with motion blur), the
 sequence's output size, and the export's filter, `aniso` where the GPU

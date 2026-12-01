@@ -201,7 +201,7 @@ impl LockGroup {
     /// `stss` over the samples both have from the first each shows. The
     /// frame count isn't compared: a lens with fewer frames ends the
     /// pair.
-    fn differs(&self, info: [&VideoStreamInfo; 2]) -> Result<(), &'static str> {
+    pub(crate) fn differs(&self, info: [&VideoStreamInfo; 2]) -> Result<(), &'static str> {
         let [Some(t0), Some(t1)] = &self.timing else {
             return Err(field::TIMING);
         };

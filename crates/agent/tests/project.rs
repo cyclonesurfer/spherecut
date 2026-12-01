@@ -2526,3 +2526,107 @@ fn a_refused_cameras_project_is_refused_in_the_tables_words() {
         );
     }
 }
+
+/// `InsvSpec::small()` at 4 frames with synth's `fault` planted in its
+/// tracks, written under `dir`'s folder named for it, and made a project
+/// by `project create` as `name`, which gives it the camera's
+/// dual-fisheye source: the file and the project.
+fn timing_fault_project(
+    tools: &Spherecut,
+    dir: &TempDir,
+    fault: InsvFault,
+    name: &str,
+) -> (PathBuf, PathBuf) {
+    let spec = InsvSpec {
+        fault: Some(fault),
+        frames: 4,
+        ..InsvSpec::small()
+    };
+    let file = write_insv(&spec, &dir.path(&format!("{fault:?}")))
+        .unwrap()
+        .master;
+    let p = dir.path(name);
+    ok(
+        tools,
+        "project",
+        json!({"file": p, "create": {"media": file}}),
+    );
+    assert!(
+        matches!(load(&p).media()[0].source, Source::DualFisheye(_)),
+        "{fault:?}'s project"
+    );
+    (file, p)
+}
+
+/// A camera's pair whose lenses the frame lock refuses is refused by the
+/// lock's field in every agent renderer (M3.11's fix round, R1), as the
+/// export refuses it and the window shows it, as its lenses: `InsvSpec::small()`'s
+/// file with each of synth's three timing faults planted
+/// (`StartPtsDiffer`, `StssDiffer`, `RateDiffer`), made a project by
+/// `project create`. look, compare, check and render each refuse it
+/// `not_equirect` at their project argument in the source's words for it
+/// (`Refusal::LensesDontLock` of the field the lock compares first,
+/// `start`, `stss` and `rate`, the media named by id), with no render's
+/// job and nothing written; a start apart is so refused, never `damaged`.
+/// Controls: the same check given the four answers on the `stss` file's
+/// project with the lock's comparison switched off on the test's thread
+/// (`spherecut_export::source::switch`), where they stitch it; and
+/// `InsvSpec::small()`'s own project, whose four calls answer.
+#[test]
+fn a_pair_the_lock_refuses_is_refused_by_its_field_in_every_agent_renderer() {
+    use spherecut_export::source::switch;
+
+    let _t = timed("a_pair_the_lock_refuses_is_refused_by_its_field_in_every_agent_renderer");
+    let dir = TempDir::new("lock-refused");
+    let clip = dir.flat_clip("clips", "flat");
+    let tools = dir.tools();
+    let mut stss = None;
+    for (fault, field) in [
+        (InsvFault::StartPtsDiffer, "start"),
+        (InsvFault::StssDiffer, "stss"),
+        (InsvFault::RateDiffer, "rate"),
+    ] {
+        let (_, p) = timing_fault_project(&tools, &dir, fault, &format!("{field}.spherecut"));
+        let words = Refusal::LensesDontLock { field }.message(Path::new(MEDIA_1));
+        let before = names_in(&dir.0);
+        for said in four_calls(&tools, &dir, &p, &clip) {
+            refused_in(&said, "not_equirect", &words).unwrap();
+        }
+        assert_eq!(names_in(&dir.0), before, "{fault:?}: something was written");
+        eprintln!("{fault:?}: {words}");
+        if fault == InsvFault::StssDiffer {
+            stss = Some((p, words));
+        }
+    }
+
+    // Control: the lock's comparison off on this thread, which look,
+    // compare, check and render's own refusal run on.
+    let (p, words) = stss.unwrap();
+    let skipping = switch::skip(switch::ALL);
+    let unswitched = four_calls(&tools, &dir, &p, &clip);
+    drop(skipping);
+    for said in &unswitched {
+        must_fail(
+            &format!("{} with the lock's comparison off", said.0),
+            refused_in(said, "not_equirect", &words),
+        );
+    }
+    for written in ["look.png", "out.mp4"] {
+        std::fs::remove_file(dir.path(written)).ok();
+    }
+
+    // Control: the small file's own project, whose lenses lock.
+    let small = dir.camera("cam.insv");
+    let x5 = dir.path("small.spherecut");
+    ok(
+        &tools,
+        "project",
+        json!({"file": x5, "create": {"media": small}}),
+    );
+    for (tool, _, r) in four_calls(&tools, &dir, &x5, &clip) {
+        let r = r.unwrap_or_else(|e| panic!("{tool} of the small file's project: {e:?}"));
+        if tool == "render" {
+            assert_eq!(r["job_done"]["state"], "done", "{r}");
+        }
+    }
+}

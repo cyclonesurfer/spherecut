@@ -205,7 +205,8 @@ fn spherecut() -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_spherecut"));
     cmd.env_remove("SPHERECUT_LOG")
         .env_remove("SPHERECUT_ADAPTER")
-        .env_remove("SPHERECUT_DEBUG_PANIC");
+        .env_remove("SPHERECUT_DEBUG_PANIC")
+        .env_remove(spherecut_export::source::switch::SKIP_LOCK_ENV);
     cmd
 }
 
@@ -1882,6 +1883,98 @@ fn a_refused_cameras_project_is_refused_in_the_tables_words_in_render_and_frame(
     assert!(out.exists() && png.exists());
     eprintln!(
         "a_refused_cameras_project_is_refused_in_the_tables_words_in_render_and_frame: {:.3} s",
+        began.elapsed().as_secs_f64()
+    );
+}
+
+/// A camera's pair the frame lock refuses is refused by the lock's field
+/// before anything renders (M3.11 fix R1; Q5): the camera's file with
+/// lens 1's start, keyframes or rate planted apart (synth's
+/// `StartPtsDiffer`, `StssDiffer`, `RateDiffer`), made a dual-fisheye
+/// project as `camera_project` makes one. render and frame --project
+/// each exit 1 with `not_equirect` in
+/// `Refusal::LensesDontLock { field }`'s words of the media's path, the
+/// field the lock's own (start, stss, rate): no frame is stitched, no
+/// job starts (render's one line), nothing is written. Controls, through
+/// `must_fail`: frame --project of the stss project with the comparison
+/// skipped (`SPHERECUT_DEBUG_SKIP_LOCK`, a debug build's switch), which
+/// stitches and writes its PNG; and the X5's own file's project, which
+/// renders and frames.
+#[test]
+fn a_pair_the_lock_refuses_is_refused_by_its_field_in_render_and_frame() {
+    use spherecut_export::source::{lock_field, switch};
+    use spherecut_synth::insv::InsvFault;
+    let began = Instant::now();
+    let dir = TempDir::new("lock-refused");
+    let (out, png) = (dir.join("out.mp4"), dir.join("still.png"));
+    let faults = [
+        (InsvFault::StartPtsDiffer, lock_field::START),
+        (InsvFault::StssDiffer, lock_field::STSS),
+        (InsvFault::RateDiffer, lock_field::RATE),
+    ];
+    let mut stss = None;
+    for (fault, field) in faults {
+        let into = dir.join(format!("{fault:?}"));
+        std::fs::create_dir_all(&into).unwrap();
+        let file = insv::master(&into, insv::MASTER, Some(fault)).path;
+        let p = camera_project(&into, &file, "p.spherecut");
+        let m = clip_media(&p);
+        assert!(matches!(m.source, Source::DualFisheye(_)), "{:?}", m.source);
+        assert_eq!(refusal(&m, &probe(&file).unwrap()), None, "{fault:?}");
+        let words = Refusal::LensesDontLock { field }.message(&file);
+        let said = both(&p, &out, &png);
+        both_refused(&said, "not_equirect", &words, &file)
+            .unwrap_or_else(|e| panic!("{fault:?}: {e}"));
+        assert!(!out.exists() && !png.exists(), "{fault:?}");
+        assert_eq!(temp_files(&dir), Vec::<String>::new());
+        assert_eq!(temp_files(&into), Vec::<String>::new());
+        eprintln!("{fault:?}: {words}");
+        if fault == InsvFault::StssDiffer {
+            stss = Some((p, words, file));
+        }
+    }
+
+    // The switch: the comparison skipped, frame --project stitches the
+    // stss pair and writes its PNG.
+    let (p, words, file) = stss.unwrap();
+    let skipped = spherecut()
+        .env(switch::SKIP_LOCK_ENV, "1")
+        .args(["frame", "--project"])
+        .arg(&p)
+        .arg("-o")
+        .arg(&png)
+        .args(["--adapter", "cpu", "--decoder", "software", "--json"])
+        .output()
+        .unwrap();
+    let still: Value = serde_json::from_slice(&skipped.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&skipped.stderr)));
+    let unrefused = || -> Result<(), String> {
+        let f = &still["error"];
+        if skipped.status.code() == Some(1)
+            && f["code"] == "not_equirect"
+            && f["message"] == words.as_str()
+            && f["path"] == file.to_str().unwrap()
+        {
+            Ok(())
+        } else {
+            Err(format!("{:?} {still}", skipped.status.code()))
+        }
+    };
+    must_fail("frame --project with the lock skipped", unrefused());
+    assert_eq!(skipped.status.code(), Some(0), "{still}");
+    assert!(png.exists());
+    std::fs::remove_file(&png).unwrap();
+
+    // The X5's own file's project renders and frames.
+    let master = insv::master(&dir, insv::MASTER, None).path;
+    let x5 = camera_project(&dir, &master, "x5.spherecut");
+    must_fail(
+        "the X5's own file's project",
+        both_refused(&both(&x5, &out, &png), "not_equirect", &words, &file),
+    );
+    assert!(out.exists() && png.exists());
+    eprintln!(
+        "a_pair_the_lock_refuses_is_refused_by_its_field_in_render_and_frame: {:.3} s",
         began.elapsed().as_secs_f64()
     );
 }

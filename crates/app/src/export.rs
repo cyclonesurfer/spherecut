@@ -24,7 +24,10 @@
 //! picture, a camera the table of cameras won't stitch, a GoPro EAC
 //! pair) the window says in the export's words with Start off when the
 //! open file's report tells it, and the export's start refuses on its
-//! own probe of the file, whatever the viewer has opened of it.
+//! own probe of the file, whatever the viewer has opened of it. A
+//! camera's pair whose lenses the frame lock refused the window says the
+//! same way once its player's snapshot holds the refusal, by the lock's
+//! field, and the export refuses on its own reading of the lenses.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -34,7 +37,7 @@ use std::time::Duration;
 
 use spherecut_core::project::{AudioChoice, Codec, Edit, EncoderChoice, Output, Project, Quality};
 use spherecut_core::time::Time;
-use spherecut_export::source::refusal;
+use spherecut_export::source::{Refusal, lock_field, refusal};
 use spherecut_export::{Export, ExportError, ExportJob, Pace, Progress, Report};
 use spherecut_media::doctor::{DoctorReport, Severity};
 use spherecut_playback::lock::pairs_ahead;
@@ -477,16 +480,45 @@ fn doctor_decode_checks(doctor: &DoctorState) -> Option<Arc<[spherecut_media::do
 /// What the export refuses of the open project's media, in its words
 /// (`spherecut_export::source`), where the window knows it without a
 /// probe: from the open file's report that the Info pane holds
-/// ([`AppState::probed`]) while it is the media's. `refusal` reads the
-/// report alone and waits on nothing, so the UI thread may call it; a
-/// refusal the file's probe hasn't answered yet is the export's start's.
+/// ([`AppState::probed`]) while it is the media's, and, for a camera's
+/// pair, from the player's lock status ([`lock_refusal`]), whether or not
+/// the report is in. `refusal` reads the report alone and the snapshot is
+/// the pass's copy, so nothing here waits and the UI thread may call it;
+/// a refusal neither has answered yet is the export's start's, or the
+/// export's own.
 fn known_refusal(s: &AppState) -> Option<String> {
     let media = s.reframe.doc.as_ref()?.media()?;
-    let (path, report) = s.probed.as_ref()?;
-    if *path != media.path {
+    let probed = match &s.probed {
+        Some((path, report)) if *path == media.path => refusal(media, report),
+        _ => None,
+    };
+    probed
+        .or_else(|| lock_refusal(s, media))
+        .map(|r| r.message(&media.path))
+}
+
+/// The export's refusal of `media`, a camera's pair, where the frame
+/// lock refused the pair the player opened of its file: by the field in
+/// which the lenses differ, one of [`lock_field`]'s seven comparisons
+/// (the export's `source::pair_refusal` compares the same fields, so it
+/// would refuse the export in these words), never `open` or `slots`,
+/// which say a member failed rather than that the lenses differ. Read
+/// from the snapshot alone: the UI thread never reads a track's tables.
+fn lock_refusal(s: &AppState, media: &spherecut_core::project::Media) -> Option<Refusal> {
+    if !matches!(
+        media.source,
+        spherecut_core::project::Source::DualFisheye(_)
+    ) || s.snapshot.path.as_deref() != Some(media.path.as_path())
+    {
         return None;
     }
-    refusal(media, report).map(|r| r.message(&media.path))
+    let LockStatus::Refused { field } = s.snapshot.lock?.status else {
+        return None;
+    };
+    lock_field::ALL
+        .into_iter()
+        .find(|f| *f == field)
+        .map(|field| Refusal::LensesDontLock { field })
 }
 
 /// [`AppState::viewer_lead`], from what the player says.

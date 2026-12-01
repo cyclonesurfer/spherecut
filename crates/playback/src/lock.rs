@@ -27,7 +27,10 @@
 use std::time::Duration;
 
 use spherecut_core::Time;
+use spherecut_media::backend::VideoStreamInfo;
+use spherecut_media::mp4::TrackTiming;
 
+use crate::shared::LockGroup;
 use crate::slots::{SlotState, SlotView};
 
 /// How a pair is locked, given to [`Player::open_locked`].
@@ -164,6 +167,22 @@ pub mod field {
     pub const ALL: [&str; 9] = [
         TIMING, TIME_BASE, START, RATE, SIZE, STTS, STSS, OPEN, SLOTS,
     ];
+}
+
+/// The first [`field`] in which a pair's two lenses differ as the lock
+/// compares them when it opens them under `spec`, with each track's
+/// `timing` tables (`None` for one with none) and each decoder's `info`,
+/// or `Ok` where it locks them: the open's own rule, for a test outside
+/// the crate. The export's copy of it (`spherecut_export::source`, which
+/// can't depend on playback) is held to this by a table test of every
+/// field and their order.
+#[doc(hidden)]
+pub fn differs(
+    spec: LockSpec,
+    timing: [Option<TrackTiming>; 2],
+    info: [&VideoStreamInfo; 2],
+) -> Result<(), &'static str> {
+    LockGroup::pending(spec, timing).differs(info)
 }
 
 /// The pair to show at the clock's time `t`: of the Ready and Shown slots

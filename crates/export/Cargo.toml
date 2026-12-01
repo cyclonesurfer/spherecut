@@ -26,6 +26,10 @@ spherecut-agent.workspace = true
 spherecut-boundary.workspace = true
 glam.workspace = true
 proptest.workspace = true
+# The frame lock's own rule (`spherecut_playback::lock::differs`), which
+# the source's copy of it is held to (M3.11's fix round, R13): the export
+# can't depend on playback, only its tests.
+spherecut-playback.workspace = true
 spherecut-synth.workspace = true
 spherecut-testkit.workspace = true
 

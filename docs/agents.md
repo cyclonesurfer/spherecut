@@ -570,9 +570,13 @@ export refuses, in its words, the media named by id: an equirect
 source on a file of two or more lenses, which would show its first
 lens alone (`not_equirect`: the window's Stitch it, or `set_source` to
 the camera form, makes it a stitched pair); a camera the table of
-cameras won't stitch (`not_equirect`, in the table's words); and a
-GoPro EAC pair (`not_yet` until M3.18: `look` at its file with `mode`
-`raw`).
+cameras won't stitch (`not_equirect`, in the table's words); a
+camera's pair whose two lenses the frame lock refuses, which the window
+shows as its lenses (`not_equirect`, "…'s lenses don't lock (stss)…",
+naming the first field in which they differ, read from the lenses'
+decoders before any frame renders: `look` at its file with `mode`
+`raw`); and a GoPro EAC pair (`not_yet` until M3.18: `look` at its
+file with `mode` `raw`). Each is refused before any picture or job.
 
 **The window's actions that aren't edits**, and what an agent does
 instead:

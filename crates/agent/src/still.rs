@@ -40,6 +40,7 @@ use spherecut_core::cancel::{StopSource, StopToken};
 use spherecut_core::project::{DualFisheye, Gains};
 use spherecut_core::video::VideoPlanes;
 use spherecut_core::{FrameTime, Rounding, Time, TimeSpec};
+use spherecut_export::source::{Refusal, pair_refusal};
 use spherecut_media::backend::{
     DamageCause, DecodeMode, DecodePath, DecoderEvent, Exactness, Fallback, FallbackReason,
     FfmpegBackend, HwKind, HwOutput, MediaBackend, NextFrame, SeekMode, SeekOutcome, Timing,
@@ -1628,13 +1629,18 @@ impl<'g> Still<'g> {
     /// of it is the trailer's calibration, the table's entry, a geometry
     /// of the caller's or front track 0.
     ///
-    /// The file's refusals are the caller's to make first, through the
-    /// export's (`spherecut_export::source::refusal`), in the table's
-    /// words for a camera it refuses: this opener reads no table. It fails
-    /// with `decode_failed` for a track whose stream the file hasn't as a
-    /// video stream, `not_equirect` for a source that builds no rig, and a
-    /// lens's own failure to open, naming its track. `warnings` gains
-    /// probe's damage ([`damage_warnings`]) before the lenses open.
+    /// The file's refusals by its probe are the caller's to make first,
+    /// through the export's (`spherecut_export::source::refusal`), in the
+    /// table's words for a camera it refuses: this opener reads no table.
+    /// Once both lenses have opened, before any seek or render, it refuses
+    /// a pair whose lenses the frame lock refuses, as the export does
+    /// ([`pair_refusal`] of the lenses' decoders, [`PairUnopened::Refused`]),
+    /// for the caller to word as it words the export's other refusals.
+    /// It fails with `decode_failed` for a track whose stream the file
+    /// hasn't as a video stream, `not_equirect` for a source that builds
+    /// no rig, and a lens's own failure to open, naming its track.
+    /// `warnings` gains probe's damage ([`damage_warnings`]) before the
+    /// lenses open.
     pub fn open_project_pair(
         src: Source<'_>,
         report: &ProbeReport,
@@ -1643,7 +1649,7 @@ impl<'g> Still<'g> {
         source: &DualFisheye,
         stop: &Stop,
         warnings: &mut Vec<Warning>,
-    ) -> Result<StillPair<'g>, Failure> {
+    ) -> Result<StillPair<'g>, PairUnopened> {
         let file = src.name.display();
         let videos = video_streams(report);
         let stream = |track: usize| {
@@ -1683,6 +1689,10 @@ impl<'g> Still<'g> {
                 .map_err(|e| on_track(track, stream.index, e))
         };
         let lenses = [open(0)?, open(1)?];
+        let infos = lenses.each_ref().map(|l| l.info());
+        if let Some(r) = pair_refusal(&FfmpegBackend::new(), src.open, source, infos) {
+            return Err(PairUnopened::Refused(r));
+        }
         let sides = lenses.each_ref().map(|l| l.info().size.0);
         let rig = source.rig(sides).map_err(|e| {
             about(
@@ -1704,6 +1714,73 @@ impl<'g> Still<'g> {
             ready: None,
         })
     }
+}
+
+/// Why [`Still::open_project_pair`] opened no pair: the export's refusal
+/// of its lenses, which don't lock, for the caller to word as it words the
+/// export's other refusals of the media; or a still's failure.
+#[derive(Debug)]
+pub enum PairUnopened {
+    Refused(Refusal),
+    Failed(Failure),
+}
+
+impl From<Failure> for PairUnopened {
+    fn from(f: Failure) -> Self {
+        PairUnopened::Failed(f)
+    }
+}
+
+/// The export's refusal of a project's pair by its lenses' timing
+/// ([`pair_refusal`]), for a caller that renders nothing: `source`'s two
+/// lenses of `src`, which `report` probed, opened in software for their
+/// decoders' info alone and closed, nothing sought or decoded, then
+/// compared as the frame lock compares them. `None` where they lock. A
+/// lens that doesn't open fails as [`Still::open_project_pair`]'s does,
+/// naming its track. check and render call it before their work, so
+/// that they refuse what look and the export refuse.
+pub fn project_pair_refusal(
+    src: Source<'_>,
+    report: &ProbeReport,
+    source: &DualFisheye,
+    stop: &Stop,
+) -> Result<Option<Refusal>, Failure> {
+    let backend = FfmpegBackend::new();
+    let videos = video_streams(report);
+    let open = |track: usize| {
+        let index = source.tracks[track] as usize;
+        if !videos.iter().any(|s| s.index == index) {
+            return Err(about(
+                failure(
+                    "decode_failed",
+                    format!(
+                        "{} has no video stream {index}, which its source names for track \
+                         {track}",
+                        src.name.display()
+                    ),
+                ),
+                src.name,
+            ));
+        }
+        let request = VideoRequest {
+            stream: Some(index),
+            decode: DecodeMode::Software,
+            interrupt: stop.flag.clone(),
+            ..VideoRequest::default()
+        };
+        backend
+            .open_video(src.open, &request)
+            .map(|d| d.info().clone())
+            .map_err(|e| on_track(track, index, media_error(e, src.name)))
+    };
+    let infos = [open(0)?, open(1)?];
+    stop.go_on()?;
+    Ok(pair_refusal(
+        &backend,
+        src.open,
+        source,
+        [&infos[0], &infos[1]],
+    ))
 }
 
 impl<'g> StillPair<'g> {
