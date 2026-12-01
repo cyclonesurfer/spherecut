@@ -42,8 +42,8 @@
 //!   trusted adaptively, and the bias refitted without a still span
 //!   (m4-plan 6.1 to 6.3).
 //! * [`heading`](mod@heading): the camera's heading from its rates,
-//!   pulled slowly to where it faces, unwrapped, so it holds through flips
-//!   (m4-plan 7.2).
+//!   pulled to where it faces (faster for a large gap), unwrapped, so it
+//!   holds through flips (m4-plan 7.2).
 //! * [`stabilize`](mod@stabilize): the modes Off, Lock, Follow heading and
 //!   Free, their smoothing, and the stabilisation rotation `S` per frame
 //!   (m4-plan 7.1 and 7.3).
