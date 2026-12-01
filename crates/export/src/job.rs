@@ -150,10 +150,18 @@ pub struct ExportFault {
     /// joins the thread as soon as it has the result, calling `may_block`
     /// first. `Export` keeps the flag from [`Export::start`].
     pub old_order: bool,
-    /// The job's drop is held this long, in either order, so that F046's
-    /// tests can see when the job and its device dropped against when the
-    /// result arrived.
+    /// The job's thread sleeps this long where the job and its device
+    /// drop: before the drop and the send in the new order, after the
+    /// send and before the drop in today's (`old_order`), so that F046's
+    /// control finds the job still held well after its result. The sleep
+    /// is beside the drop, not part of it: what dropped is told by
+    /// [`ExportFault::alive`].
     pub hold_drop: Option<Duration>,
+    /// A token the job owns beside its `Gpu`, in this fault, which drops
+    /// when the job drops: F046's test keeps a `Weak` of it and finds its
+    /// strong count 0 when the result arrives in the new order, 1 in
+    /// today's.
+    pub alive: Option<Arc<()>>,
 }
 
 impl ExportJob {
@@ -1165,13 +1173,28 @@ mod tests {
         }
     }
 
+    /// Whether the job that owned `alive`'s token had dropped, the token
+    /// with it, when its result arrived: its strong count then.
+    fn dropped_at_receipt(alive: &std::sync::Weak<()>) -> Result<(), String> {
+        match alive.strong_count() {
+            0 => Ok(()),
+            n => Err(format!(
+                "the job's token had a strong count of {n} at receipt"
+            )),
+        }
+    }
+
     /// The job and its device drop before its result is sent (F046): a
-    /// short software export whose job holds its drop 100 ms
-    /// (`ExportFault::hold_drop`), its result taken off the channel by
-    /// the test, finds its thread finished within 20 ms of the result.
-    /// A lavapipe device's drop is timed and printed. Control: the same
-    /// export in today's order (`ExportFault::old_order`), given to the
-    /// same check, whose thread still runs 80 ms after its result.
+    /// short software export whose job owns a token beside its `Gpu`
+    /// (`ExportFault::alive`), the test keeping only a `Weak` of it, has
+    /// dropped the token, the job with it, when the test takes the result
+    /// off the channel; and its thread, whose job sleeps 100 ms where it
+    /// drops (`ExportFault::hold_drop`), has finished within 20 ms of
+    /// the result. A lavapipe device's drop is timed and printed.
+    /// Controls: the same export in today's order
+    /// (`ExportFault::old_order`), its own token given to the same check,
+    /// still holds the job at receipt; and its thread, given to the same
+    /// check, still runs 20 ms and 80 ms after its result.
     #[test]
     fn the_job_drops_its_device_before_it_sends_its_result() {
         let dir = TempDir::new("drop-before-send");
@@ -1184,22 +1207,39 @@ mod tests {
             hold_drop: Some(Duration::from_millis(100)),
             ..ExportFault::default()
         };
-        let e = Export::start(small_job(&dir.0, "new.mp4", hold.clone())).unwrap();
+        let token = Arc::new(());
+        let job_alive = Arc::downgrade(&token);
+        let new = ExportFault {
+            alive: Some(token),
+            ..hold.clone()
+        };
+        let e = Export::start(small_job(&dir.0, "new.mp4", new)).unwrap();
         let (r, arrived) = result_of(&e);
+        dropped_at_receipt(&job_alive).unwrap();
         assert_eq!(r.unwrap().frames, 4);
         let took = finished_within(&e, arrived, Duration::from_millis(20)).unwrap();
-        eprintln!("the new order: the thread had finished {took:?} after its result");
+        eprintln!(
+            "the new order: the job had dropped at receipt, the thread finished {took:?} after its result"
+        );
 
+        let token = Arc::new(());
+        let old_alive = Arc::downgrade(&token);
         let old = Export::start(small_job(
             &dir.0,
             "old.mp4",
             ExportFault {
                 old_order: true,
+                alive: Some(token),
                 ..hold
             },
         ))
         .unwrap();
         let (r, arrived) = result_of(&old);
+        let held = must_fail(
+            "today's order: the job had dropped at receipt",
+            dropped_at_receipt(&old_alive),
+        );
+        eprintln!("today's order: {held}");
         assert_eq!(r.unwrap().frames, 4);
         let why = must_fail(
             "today's order: the thread finished within 20 ms of its result",
