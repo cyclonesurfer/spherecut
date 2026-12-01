@@ -6,9 +6,11 @@
 //!
 //! In a test binary of its own, apart from tests/never_blocks.rs's tests
 //! as that binary is apart from the other kittests: the export window's
-//! first pass is the slowest step either file takes, and rendered beside
-//! those four tests it took 276 to 370 ms on a quiet box (M3.11's fix
-//! round), where alone it takes under 170 ms.
+//! first pass is this test's slowest step, and rendered beside that
+//! binary's tests, four of them then, it took 276 to 370 ms on a quiet
+//! box (M3.11's fix round), where alone it takes under 170 ms.
+//! tests/never_blocks_camera.rs is a binary of its own for the same
+//! reason.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
