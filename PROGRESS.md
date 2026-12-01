@@ -5705,6 +5705,16 @@ first, and each code fix shown failing first where it could be):
   2 s of the clip's trim. R21 and R29 had no remainder: hw-test's
   "## Memory" was named in README and ARCHITECTURE, and cli-json
   already gave a `.spherecut` its own project.
+  Compat's Tier 1 at c6eff16 then failed raw.rs's
+  `the_lenses_open_where_the_file_was` ("playing on: not within 20s"),
+  as 5 of 12 runs of the binary four at a time did here (or "playing:
+  true" at its want_play check), a race in the test and not a fault of
+  the app: the reopened file played on from frame 6 and paused at the
+  clip's end as it should, but its 200 ms of play fell between two
+  passes 83 to 190 ms apart, or within the harness's own first passes,
+  so the test now runs the player on a `ManualClock` and sees the file
+  at frame 6 and then three frames on, playing, or still at 6, paused
+  (20 of 20 runs four at a time pass).
 
 **The view fix (R2).** M3.11's props run at 2b841a9 failed core's
 `view_props` `sticky_spin_moves_nothing_far` on seed cc
