@@ -691,6 +691,7 @@ the agent as fields do, as a backstop. The codes:
 | `hw_unavailable`, `hw_unsupported`, `hw_failed` | A render's hardware encoder isn't there, turned the job down, or failed, with nothing to fall back to |
 | `encode_failed`, `mux_failed`, `metadata_failed`, `check_failed` | A render's stage failed: the encoder, the muxer, the metadata boxes, the finished file's checks |
 | `lenses_apart` | A render of a camera's pair whose two lenses' frames weren't at one time where the render joins them; the message gives the pair and both times |
+| `no_imu` | `analyze telemetry` of a file with no IMU Spherecut can read: no Insta360 trailer, no IMU record, a camera whose IMU was never measured, or a record that doesn't read, said in the message (M4.9) |
 
 How the codes of media and render (the CLI's `--json`, D27, and
 `docs/cli-json.md`) become these:

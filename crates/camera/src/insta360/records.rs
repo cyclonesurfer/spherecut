@@ -148,6 +148,20 @@ pub fn imu_ends<R: std::io::Read + std::io::Seek>(
     rec: &super::RecordRef,
 ) -> Result<Option<ImuSpan>, CameraError> {
     spherecut_core::may_block("reading an Insta360 file's IMU stamps");
-    let _ = (r, rec);
-    todo!("M4 unit 9B")
+    let len = rec.size as usize;
+    if let Some(e) = not_whole(3, len, IMU_ITEM) {
+        return Err(e);
+    }
+    let Some(last) = len.checked_sub(IMU_ITEM) else {
+        return Ok(None);
+    };
+    let mut item = [0; IMU_ITEM];
+    super::trailer::read_at(r, rec.offset, &mut item, Part::Record(3))?;
+    let first_us = le64(&item, 0);
+    super::trailer::read_at(r, rec.offset + last as u64, &mut item, Part::Record(3))?;
+    Ok(Some(ImuSpan {
+        samples: (len / IMU_ITEM) as u64,
+        first_us,
+        last_us: le64(&item, 0),
+    }))
 }

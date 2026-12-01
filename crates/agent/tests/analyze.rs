@@ -11,13 +11,19 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use spherecut_agent::error::codes;
-use spherecut_agent::limits::{ANALYZE_RESERVE, RESULT_CHARS};
+use spherecut_agent::limits::{ANALYZE_RESERVE, LISTED, RESULT_CHARS};
 use spherecut_agent::rpc::{CallCx, Tools};
 use spherecut_agent::tools::Spherecut;
 use spherecut_agent::{Roots, ToolError};
+use spherecut_camera::insta360::X5_IMU;
 use spherecut_core::{FrameRate, Rational};
+use spherecut_motion::Mount;
+use spherecut_motion::synth::Trajectory;
 use spherecut_synth::audio::{LEVELS_CLIPPED, LEVELS_LOUD, LEVELS_QUIET, LEVELS_SILENT};
+use spherecut_synth::insv::{self, Field, Records};
+use spherecut_synth::lens::{Motion, Turn as RigTurn, x5_like_planted};
 use spherecut_synth::media::{self, Spec};
+use spherecut_testkit::control::must_fail;
 
 /// The test's own directory, removed with what it holds when dropped.
 struct TempDir(PathBuf);
@@ -384,36 +390,284 @@ fn errors_name_their_argument() {
     assert!(!e.message.contains("Invalid data"), "{e:?}");
 }
 
-/// `analyze telemetry` of a synth `.insv` turning 30 °/s: each bucket's
-/// mean rate is 30 °/s ± 0.2. Control: the gyro's scale wrong.
+// ---- telemetry (M4.9, design 5.4) ----
+
+/// The X5's rate, which synth's camera records are made at.
+const RATE: FrameRate = FrameRate::FPS_29_97;
+
+/// `records` appended to a small H.264 MP4 of `frames` frames at
+/// [`RATE`], as `name`: a camera file whose picture is cheap.
+fn camera_file(dir: &Path, name: &str, frames: u32, records: &Records) -> PathBuf {
+    let picture = media::write(
+        &Spec {
+            name: format!("{name}-picture"),
+            width: 128,
+            height: 64,
+            frames,
+            rate: RATE,
+            ..Spec::default()
+        },
+        dir,
+    )
+    .unwrap();
+    let out = dir.join(name);
+    insv::append_trailer(&picture, &out, records, None).unwrap();
+    out
+}
+
+/// synth's X5 records for `frames` frames at [`RATE`], at rest.
+fn x5_records(frames: u32) -> Records {
+    Records::x5_like(&[], &x5_like_planted(), frames, RATE)
+}
+
+fn fps() -> f64 {
+    let r = RATE.as_rational();
+    r.num() as f64 / r.den() as f64
+}
+
+/// Each bucket's mean rate is `dps` within `tol`, and every bucket has
+/// samples.
+fn rates_hold(r: &Value, dps: f64, tol: f64) -> Result<(), String> {
+    for b in r["buckets"].as_array().unwrap() {
+        let mean = b["rate_dps"]["mean"]
+            .as_f64()
+            .ok_or_else(|| format!("no rate: {b}"))?;
+        if (mean - dps).abs() > tol {
+            return Err(format!("{mean} °/s, not {dps} ± {tol}: {b}"));
+        }
+    }
+    Ok(())
+}
+
 #[test]
-#[ignore = "M4 unit 9B"]
 fn telemetry_buckets_follow_synths_turn() {
-    todo!()
+    let dir = TempDir::new("telemetry-turn");
+    let frames = 90;
+    let turn = Motion {
+        fps: fps(),
+        turns: vec![RigTurn {
+            start_s: -5.0,
+            end_s: 100.0,
+            axis: glam::DVec3::Y,
+            deg_per_s: 30.0,
+        }],
+    };
+    let records = x5_records(frames).followed(&turn);
+    let file = camera_file(&dir.0, "turn.insv", frames, &records);
+    let tools = dir.tools();
+    let r = analyze(
+        &tools,
+        json!({"file": file, "kind": "telemetry", "buckets": 6}),
+    );
+    assert_eq!(r["kind"], "telemetry");
+    assert_eq!(r["buckets"].as_array().unwrap().len(), 6);
+    rates_hold(&r, 30.0, 0.2).unwrap();
+    let imu = &r["imu"];
+    assert_eq!(imu["model"], "X5", "{imu}");
+    assert_eq!(imu["clock"], "exposure", "{imu}");
+    assert!((f(&imu["rate_hz"]) - 1000.0).abs() < 1.0, "{imu}");
+    assert_eq!(imu["ranges_assumed"], false, "{imu}");
+    // Turning throughout: no still span to take a bias from.
+    assert_eq!(imu["bias_from"], "none", "{imu}");
+    assert_eq!(r["events"], json!([]), "{r}");
+    // At rest, 1 g and fully trusted.
+    let b = &r["buckets"][0];
+    assert!((f(&b["accel_g"]["min"]) - 1.0).abs() < 0.01, "{b}");
+    assert!((f(&b["accel_g"]["max"]) - 1.0).abs() < 0.01, "{b}");
+
+    // Control: the gyro's full scale written as 1000 °/s, half the
+    // X5's, reads the turn at half its rate.
+    let mut halved = records.clone();
+    for field in &mut halved.metadata {
+        if field.number == 65 {
+            *field = Field::message(65, vec![Field::varint(1, 32), Field::varint(2, 1000)]);
+        }
+    }
+    let file = camera_file(&dir.0, "halved.insv", frames, &halved);
+    let r = analyze(
+        &tools,
+        json!({"file": file, "kind": "telemetry", "buckets": 6}),
+    );
+    must_fail("the gyro's scale wrong", rates_hold(&r, 30.0, 0.2));
 }
 
-/// A synth `.insv` whose IMU is motion's `toss` trajectory: one freefall
-/// event per toss at ±20 ms. Control: the hold-off thresholds swapped.
+/// [`Trajectory::toss`]'s IMU in `records`' items, as the X5's mount reads
+/// it: each item's stamp placed on the trajectory at its clip time (the
+/// item's time from field 24's first frame, less δ_cam's default), the
+/// gyro and the accelerometer in counts at the X5's full scales (32 g,
+/// 2000 °/s).
+fn tossed(records: &mut Records, toss: &Trajectory) {
+    let mount = Mount::new(X5_IMU.rig_from_body);
+    let first_frame_s = 1.0;
+    let count = |v: f64| (32768.0 + v).round().clamp(0.0, 65535.0) as u16;
+    for item in &mut records.imu {
+        let t = item.t_us as f64 / 1e6 - first_frame_s - X5_IMU.delta_cam_default_s;
+        let w = mount.rig_to_body(toss.rate(t));
+        let a = mount.rig_to_body(toss.specific_force(t));
+        let dps = 32768.0 / 2000.0;
+        let g = 32768.0 / 32.0;
+        item.gyro = [w.x, w.y, w.z].map(|v| count(v.to_degrees() * dps));
+        item.accel = [a.x, a.y, a.z].map(|v| count(v * g));
+    }
+}
+
+/// The freefall events' spans, from and to in seconds.
+fn freefalls(r: &Value, kind: &str) -> Vec<(f64, Option<f64>)> {
+    r["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"] == kind)
+        .map(|e| match e.get("from") {
+            Some(from) => (f(&from["seconds"]), Some(f(&e["to"]["seconds"]))),
+            None => (f(&e["at"]["seconds"]), None),
+        })
+        .collect()
+}
+
+/// One freefall a toss, each from 1.2 s to 1.8 s into its 5 s within
+/// 20 ms.
+fn one_a_toss(spans: &[(f64, Option<f64>)], tosses: usize) -> Result<(), String> {
+    if spans.len() != tosses {
+        return Err(format!(
+            "{} spans for {tosses} tosses: {spans:?}",
+            spans.len()
+        ));
+    }
+    for (k, &(from, to)) in spans.iter().enumerate() {
+        let at = 5.0 * k as f64;
+        if (from - (at + 1.2)).abs() > 0.02 {
+            return Err(format!("toss {k} falls from {from} s, not {}", at + 1.2));
+        }
+        match to {
+            Some(to) if (to - (at + 1.8)).abs() <= 0.02 => {}
+            _ => return Err(format!("toss {k} lands at {to:?} s, not {}", at + 1.8)),
+        }
+    }
+    Ok(())
+}
+
 #[test]
-#[ignore = "M4 unit 9B"]
 fn telemetry_finds_a_toss() {
-    todo!()
+    let dir = TempDir::new("telemetry-toss");
+    // Two tosses, a 5 s cycle each.
+    let frames = 300;
+    let toss = Trajectory::toss(10.0);
+    let mut records = x5_records(frames);
+    tossed(&mut records, &toss);
+    let file = camera_file(&dir.0, "toss.insv", frames, &records);
+    let r = analyze(&dir.tools(), json!({"file": file, "kind": "telemetry"}));
+    let spans = freefalls(&r, "freefall");
+    one_a_toss(&spans, 2).unwrap();
+    // The throws and the catches: high g, two a toss.
+    let high = freefalls(&r, "high_g");
+    assert_eq!(high.len(), 4, "{}", r["events"]);
+    let summary = &r["summary"];
+    assert!((f(&summary["freefall_s"]) - 1.2).abs() < 0.05, "{summary}");
+    assert!(
+        (f(&summary["accel_g"]["max"]) - 4.0).abs() < 0.05,
+        "{summary}"
+    );
+    // A freefall's bucket says so, and trusts gravity less.
+    let n = r["buckets"].as_array().unwrap().len() as f64;
+    let k = (1.5 / (10.0 / n)) as usize;
+    let b = &r["buckets"][k];
+    assert!(f(&b["freefall_s"]) > 0.0, "{b}");
+    assert!(f(&b["accel_g"]["min"]) < 0.1, "{b}");
+    assert!(f(&b["trusted"]) < f(&r["buckets"][0]["trusted"]), "{b}");
+
+    // Control: freefall at |a| over 1.5 g and high g under 0.5 g, the
+    // hold-off's thresholds swapped: the spans found are the throws and
+    // the catches, not the falls.
+    must_fail("the thresholds swapped", one_a_toss(&high, 2));
 }
 
-/// `analyze telemetry` of a file with no IMU is `no_imu` in the file's
-/// words.
 #[test]
-#[ignore = "M4 unit 9B"]
 fn telemetry_of_a_file_without_imu_is_no_imu() {
-    todo!()
+    let dir = TempDir::new("telemetry-no-imu");
+    let tools = dir.tools();
+    let frames = 10;
+    let mut records = x5_records(frames);
+    let with = camera_file(&dir.0, "with.insv", frames, &records);
+    records.imu.clear();
+    let without = camera_file(&dir.0, "without.insv", frames, &records);
+    let plain = media::write(
+        &Spec {
+            name: "plain".into(),
+            width: 128,
+            height: 64,
+            frames,
+            rate: RATE,
+            ..Spec::default()
+        },
+        &dir.0,
+    )
+    .unwrap();
+    for (file, words) in [
+        (&without, "no IMU in the file"),
+        (&plain, "has no Insta360 trailer"),
+    ] {
+        let e = call(
+            &tools,
+            json!({"file": file, "kind": "telemetry"}),
+            Duration::from_secs(50),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, codes::NO_IMU, "{e:?}");
+        assert_eq!(e.argument.as_deref(), Some("file"), "{e:?}");
+        assert!(e.message.contains(words), "{e:?}");
+    }
+    // Control: the same file with its IMU is measured.
+    let r = call(
+        &tools,
+        json!({"file": with, "kind": "telemetry"}),
+        Duration::from_secs(50),
+    );
+    assert!(r.is_ok(), "{r:?}");
 }
 
-/// The events list is held to `LISTED`, and the result's bytes are
-/// stated.
 #[test]
-#[ignore = "M4 unit 9B"]
 fn telemetry_lists_at_most_listed_events_and_its_bytes() {
-    todo!()
+    let dir = TempDir::new("telemetry-knocks");
+    // 3 s at rest, with a knock of 3 g every 100 ms: 30 high-g events.
+    let frames = 90;
+    let mut records = x5_records(frames);
+    let first_us = 1_000_000;
+    let mut knocked = std::collections::BTreeSet::new();
+    for item in &mut records.imu {
+        let Some(since) = item.t_us.checked_sub(first_us) else {
+            continue;
+        };
+        if since < 2_950_000 && since % 100_000 < 3_000 {
+            item.accel[0] = 32768 - 3 * 1024;
+            knocked.insert(since / 100_000);
+        }
+    }
+    let knocks = knocked.len();
+    assert!(knocks > LISTED, "{knocks}");
+    let file = camera_file(&dir.0, "knocks.insv", frames, &records);
+    let r = analyze(
+        &dir.tools(),
+        json!({"file": file, "kind": "telemetry", "buckets": 200}),
+    );
+    let events = r["events"].as_array().unwrap();
+    assert_eq!(events.len(), LISTED, "{r}");
+    let total = r["summary"]["event_count"].as_u64().unwrap() as usize;
+    // The last knock may fall past the video's end.
+    assert!(
+        (knocks - 1..=knocks).contains(&total),
+        "{total} of {knocks}"
+    );
+    assert!(events.iter().all(|e| e["kind"] == "high_g"), "{r}");
+    let times: Vec<f64> = events.iter().map(|e| f(&e["at"]["seconds"])).collect();
+    assert!(times.windows(2).all(|w| w[0] < w[1]), "{times:?}");
+    // The bytes: of the result at the most buckets, and of the list.
+    let all = r.to_string().len();
+    let list = r["events"].to_string().len();
+    println!("telemetry: {all} bytes at 200 buckets; the events {list} bytes for {LISTED}");
+    assert!(all < RESULT_CHARS, "{all}");
+    assert!(all < 200 * 260 + 6_000, "{all}");
+    assert!(list < LISTED * 100, "{list}");
 }
 
 /// Tier 2c: take 18's three tosses are found.

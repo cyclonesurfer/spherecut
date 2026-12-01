@@ -23,8 +23,8 @@ use proptest::prelude::*;
 use proptest::sample::{Index, subsequence};
 use spherecut_camera::insta360::limits::{MAX_METADATA, MAX_SLOTS, MAX_TRAILER};
 use spherecut_camera::insta360::{
-    Exposure, ImuSpan, MAGIC, RecordRef, Trailer, imu_span, parse_exposure, parse_metadata,
-    read_record, read_trailer, thumbnail,
+    Exposure, ImuSpan, MAGIC, RecordRef, Trailer, imu_ends, imu_span, parse_exposure,
+    parse_metadata, read_record, read_trailer, thumbnail,
 };
 use spherecut_camera::{CameraError, Part};
 use spherecut_core::blocking::{OnBlock, mark_ui_thread_with};
@@ -1411,7 +1411,67 @@ fn read_record_panics_on_the_ui_thread() {
 /// size and two item reads. Control: a record whose size isn't whole
 /// items is `BadSize`.
 #[test]
-#[ignore = "M4 unit 9B"]
 fn imu_ends_equals_imu_span_of_the_payload() {
-    todo!()
+    let _time = timed("imu_ends_equals_imu_span_of_the_payload");
+    let file = x5_like();
+    let rec = file.record(3);
+    let span = imu_span(file.payload(&rec)).unwrap();
+    assert!(span.is_some());
+    let ends = imu_ends(&mut Cursor::new(&file.bytes), &rec).unwrap();
+    assert_eq!(ends, span);
+
+    // Two item reads, never the items between: every byte of the
+    // payload's middle unreadable, and still the same answer.
+    let middle = rec.offset + 20;
+    for at in middle..rec.offset + u64::from(rec.size) - 20 {
+        let mut r = Failing {
+            inner: Cursor::new(&file.bytes),
+            at,
+            seek: true,
+        };
+        assert_eq!(imu_ends(&mut r, &rec).unwrap(), span, "byte {at}");
+    }
+
+    // An empty record has no span.
+    let empty = RecordRef { size: 0, ..rec };
+    assert_eq!(
+        imu_ends(&mut Cursor::new(&file.bytes), &empty).unwrap(),
+        None
+    );
+
+    // A record cut before its end is an error, not a stamp from past it.
+    let cut = &file.bytes[..(rec.offset + 30) as usize];
+    let e = must_fail(
+        "an IMU record past the file's end",
+        imu_ends(&mut Cursor::new(cut), &rec),
+    );
+    assert!(
+        matches!(
+            e,
+            CameraError::Truncated {
+                part: Part::Record(3),
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+
+    // Control: a size that isn't whole items is BadSize, as imu_span
+    // says it of the same bytes.
+    let part = RecordRef { size: 41, ..rec };
+    let e = must_fail(
+        "an IMU record of 41 bytes",
+        imu_ends(&mut Cursor::new(&file.bytes), &part),
+    );
+    assert!(
+        matches!(
+            e,
+            CameraError::BadSize {
+                id: 3,
+                size: 41,
+                offset: 40
+            }
+        ),
+        "{e:?}"
+    );
 }

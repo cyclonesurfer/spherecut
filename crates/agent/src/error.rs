@@ -121,6 +121,11 @@ pub mod codes {
     /// time: the message gives the pair and both times (M3 plan section
     /// 12).
     pub const LENSES_APART: &str = "lenses_apart";
+    /// `analyze telemetry` of a file with no IMU Spherecut can read: no
+    /// Insta360 trailer, no IMU record, a camera whose IMU was never
+    /// measured, or a record that doesn't read; the message says which
+    /// (M4.9).
+    pub const NO_IMU: &str = "no_imu";
 
     /// Every code, for the docs and their test.
     pub const ALL: &[&str] = &[
@@ -173,6 +178,7 @@ pub mod codes {
         METADATA_FAILED,
         CHECK_FAILED,
         LENSES_APART,
+        NO_IMU,
     ];
 }
 

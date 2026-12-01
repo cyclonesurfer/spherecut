@@ -42,6 +42,8 @@ use spherecut_media::encode::{
     AudioSettings, ColorTags, EncodeError, Mp4Writer, PixelLayout, VideoSettings,
     mux_video_streams_with_audio,
 };
+use spherecut_media::inject::{self, EntryEdit, TrackKind};
+use spherecut_media::spherical::write;
 
 use crate::code::corner_code;
 use crate::lens::{
@@ -1041,8 +1043,10 @@ pub enum InsvAudio {
     /// Four channels of first-order ambiX AAC with an `SA3D` box, a 1 kHz
     /// source at a fixed direction in the rig's frame
     /// ([`crate::audio::ambix_source`]): `azimuth_deg` counter-clockwise
-    /// from the front, `elevation_deg` up (M4.9, design 6.3). Refused by
-    /// [`write_insv`] until M4 unit 9B writes it.
+    /// from the front, `elevation_deg` up (M4.9, design 6.3), in the
+    /// master only (the LRV's audio stays silent stereo). The muxer
+    /// copies the stream without its `SA3D`, which [`write_insv`] puts
+    /// back in the audio's sample entry.
     Ambix {
         azimuth_deg: f64,
         elevation_deg: f64,
@@ -1136,7 +1140,9 @@ pub struct InsvFiles {
 /// whole n), an IDR every `spec.keyint` frames or the X5's GOP (2 s at up
 /// to 60 fps and 1 s above, in whole frames rounded up), a closed GOP and
 /// no B-frames. The AAC track is 48 kHz stereo silence as long as track
-/// 0, after the two video tracks, as in Pat's files. FFmpeg's `ftyp` is
+/// 0, after the two video tracks, as in Pat's files; or, for
+/// [`InsvAudio::Ambix`], four channels of first-order ambiX with an
+/// `SA3D` box (M4.9). FFmpeg's `ftyp` is
 /// kept: the X5's (`avc1`, minor version 0x20140200, brands `avc1` and
 /// `isom`) isn't copied. The movie's timescale (`mvhd`) is the least
 /// common multiple of the three tracks' (240000 at 29.97: 30000 and the
@@ -1191,9 +1197,6 @@ pub fn write_insv_with_lead_in(
     dir: &Path,
     lead_in: u32,
 ) -> Result<InsvFiles, SynthError> {
-    if let InsvAudio::Ambix { .. } = spec.audio {
-        return Err(refused(&spec.name, "an ambiX track arrives with M4.9"));
-    }
     let mut plans = track_plans(spec)?;
     for plan in &mut plans {
         plan.lead_in = lead_in;
@@ -1240,6 +1243,23 @@ pub fn write_insv_with_lead_in(
             .map(|(path, plan)| (path.as_path(), plan.delay))
             .collect();
         mux_video_streams_with_audio(&srcs, &lenses[0], &muxed)?;
+        // The muxer copies the stream, not the SA3D box that says it is
+        // ambiX: put it back in the audio's sample entry.
+        let muxed = match spec.audio {
+            InsvAudio::Stereo => muxed,
+            InsvAudio::Ambix { .. } => {
+                let marked = work.join("master-sa3d.mp4");
+                inject::inject(
+                    &muxed,
+                    &marked,
+                    &[EntryEdit {
+                        track: TrackKind::Audio,
+                        boxes: write::sa3d_first_order_ambix(),
+                    }],
+                )?;
+                marked
+            }
+        };
         mark_wide(&muxed)?;
         let lrv_mp4 = match (&lrv, lrv_coded) {
             (Some(plan), Some(coded)) => {
@@ -1492,6 +1512,26 @@ fn silent_aac() -> AudioSettings {
     }
 }
 
+/// The master's audio track for `audio`: [`silent_aac`], or four
+/// channels of AAC for ambiX, without intensity stereo, which would code
+/// the second and third channels (a pair to AAC) as one, as
+/// `synth::media`'s ambiX clips are coded.
+fn master_audio(audio: InsvAudio) -> AudioSettings {
+    match audio {
+        InsvAudio::Stereo => silent_aac(),
+        InsvAudio::Ambix { .. } => AudioSettings {
+            encoder: "aac".to_owned(),
+            sample_rate: AUDIO_RATE,
+            channels: 4,
+            bit_rate: 384_000,
+            options: vec![
+                ("aac_pns".to_owned(), "0".to_owned()),
+                ("aac_is".to_owned(), "0".to_owned()),
+            ],
+        },
+    }
+}
+
 /// The audio samples before frame `i` at `rate`, rounded down.
 fn samples_before(rate: FrameRate, i: u32) -> usize {
     let r = rate.as_rational();
@@ -1520,7 +1560,20 @@ fn write_track(spec: &InsvSpec, plan: &TrackPlan, path: &Path) -> Result<(), Syn
     );
     let ticks = frame_ticks(plan.rate, plan.time_base)
         .ok_or_else(|| refused(&spec.name, "a frame isn't whole ticks of its time base"))?;
-    let audio = (plan.lens == 0).then(silent_aac);
+    let audio = (plan.lens == 0).then(|| master_audio(spec.audio));
+    // The ambiX source's samples over the frames shown.
+    let field = match spec.audio {
+        InsvAudio::Ambix {
+            azimuth_deg,
+            elevation_deg,
+        } if plan.lens == 0 => Some(crate::audio::ambix_source(
+            AUDIO_RATE,
+            samples_before(plan.rate, plan.frames),
+            azimuth_deg,
+            elevation_deg,
+        )),
+        _ => None,
+    };
     let settings = VideoSettings {
         edit_start: plan.lead_in,
         ..settings
@@ -1533,7 +1586,16 @@ fn write_track(spec: &InsvSpec, plan: &TrackPlan, path: &Path) -> Result<(), Syn
         if audio.is_some()
             && let Ok(i) = u32::try_from(shown)
         {
-            push_silence(&mut w, plan.rate, i)?;
+            match &field {
+                Some(ch) => {
+                    let (a, b) = (
+                        samples_before(plan.rate, i),
+                        samples_before(plan.rate, i + 1),
+                    );
+                    w.push_audio(&ch.iter().map(|c| c[a..b].to_vec()).collect::<Vec<_>>())?;
+                }
+                None => push_silence(&mut w, plan.rate, i)?,
+            }
         }
     }
     w.finish()?;

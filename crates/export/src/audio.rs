@@ -20,6 +20,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+use spherecut_audio::ambix::rotate_block;
 use spherecut_core::cancel::StopToken;
 use spherecut_core::project::{AudioChoice, Orientation, Output, Range};
 use spherecut_core::time::{Rational, Rounding, Time};
@@ -77,12 +78,47 @@ impl std::fmt::Debug for Turn {
 }
 
 impl Turn {
+    /// The turn of an ambiX field kept in `output` (a 360 export) whose
+    /// picture is turned by `stab`: `None` for a flat output, and where
+    /// nothing turns (no stabiliser and the identity orientation), so
+    /// that such a feed is the one it was before M4.9.
+    pub fn of(stab: Option<&Arc<Stabilizer>>, output: &Output) -> Option<Turn> {
+        let Output::Equirect { orientation, .. } = output else {
+            return None;
+        };
+        (stab.is_some() || *orientation != Orientation::IDENTITY).then(|| Turn {
+            stab: stab.cloned(),
+            output: orientation.quat(),
+        })
+    }
+
     /// `R` at clip time `clip_s`: `O⁻¹ · S(clip_s)`, `S` the identity
-    /// with no stabiliser.
-    #[expect(dead_code, reason = "M4 unit 9B turns the feed by it")]
+    /// with no stabiliser. A source direction `d` in the rig is drawn at
+    /// `S · d` in the display (D109's `S⁻¹ · q` view), and the equirect
+    /// output's view `O` shows display direction `e` at `O⁻¹ · e`: so the
+    /// field turns by `O⁻¹ · S` to stay on its source in the picture.
     pub fn at(&self, clip_s: f64) -> DQuat {
-        let _ = clip_s;
-        todo!("M4 unit 9B")
+        let s = self
+            .stab
+            .as_ref()
+            .map_or(DQuat::IDENTITY, |st| st.at_clip(clip_s));
+        (self.output.inverse() * s).normalize()
+    }
+}
+
+/// Whether the picture of a 360 export into `output` turns, so that an
+/// ambiX field kept in it must turn too (`choose`'s `turns`, design 5.5):
+/// an equirect output whose orientation isn't the identity, or a media
+/// with a stabiliser (`stabilised`, asked only when the orientation
+/// doesn't already say). Never for a flat output, which hears ambiX as
+/// stereo. The run, `needed_bytes` and `planned` all ask it, so that they
+/// agree on copy or encode.
+pub(crate) fn turns(output: &Output, stabilised: impl FnOnce() -> bool) -> bool {
+    match output {
+        Output::Equirect { orientation, .. } => {
+            *orientation != Orientation::IDENTITY || stabilised()
+        }
+        Output::Flat { .. } => false,
     }
 }
 
@@ -151,8 +187,8 @@ impl Plan {
 ///
 /// It assumes the picture doesn't turn; [`copy_refusal_turning`] is the
 /// same answer for a media whose picture may turn, so the window agrees
-/// with `planned` and the run (M4.9 design 5.5). The app keeps this call
-/// until unit 9A moves it over (M3.13 owns the app's export window).
+/// with `planned` and the run (M4.9 design 5.5). The app's export window
+/// keeps this call until it moves over (M3.13 owns that window).
 pub fn copy_refusal(path: &Path, output: &Output) -> Option<String> {
     copy_refusal_turning(path, output, false)
 }
@@ -161,7 +197,7 @@ pub fn copy_refusal(path: &Path, output: &Output) -> Option<String> {
 /// stabiliser, or `output` is equirect with an orientation other than the
 /// identity (`turns` as `choose` takes it; M4.9 design 5.5). ambiX that
 /// turns is encoded again, so its Copy is refused in `AUDIO_ENCODED`'s
-/// words once unit 9B turns it.
+/// words.
 pub fn copy_refusal_turning(path: &Path, output: &Output, turns: bool) -> Option<String> {
     match choose(path, AudioChoice::Copy, output, turns) {
         Ok((Some(plan), _)) if plan.copy.is_some() => None,
@@ -178,16 +214,17 @@ pub fn copy_refusal_turning(path: &Path, output: &Output, turns: bool) -> Option
 /// What the export does with `path`'s audio for `choice` into `output`:
 /// the plan, `None` for no audio, and what it did that wasn't asked.
 /// `turns` says the picture turns (the media has a stabiliser, or the
-/// output is equirect with an orientation other than the identity), so
-/// that an ambiX field kept in a 360 export would be turned with it
-/// (M4.9 design 5.5; read by unit 9B).
+/// output is equirect with an orientation other than the identity:
+/// [`turns`]), so that an ambiX field kept in a 360 export is turned with
+/// it (M4.9 design 5.5, D111): its copy is refused, as a copy can't be
+/// turned, and it is encoded again with an `AUDIO_ENCODED` warning.
+/// `AMBIX_NOT_TURNED` is no longer raised (its code stays listed, D27).
 pub(crate) fn choose(
     path: &Path,
     choice: AudioChoice,
     output: &Output,
     turns: bool,
 ) -> Result<(Option<Plan>, Vec<Warning>), ExportError> {
-    let _ = turns;
     let mut warnings = Vec::new();
     if choice == AudioChoice::None {
         return Ok((None, warnings));
@@ -228,6 +265,10 @@ pub(crate) fn choose(
                     c.codec()
                 )));
             }
+            Ok(_) if ambix && turns => warnings.push(Warning::new(
+                codes::AUDIO_ENCODED,
+                "the ambiX audio is encoded again to turn it with the picture",
+            )),
             Ok(c) => {
                 copy = Some(CopyPlan {
                     codec: c.codec().to_owned(),
@@ -250,15 +291,6 @@ pub(crate) fn choose(
                 ));
             }
         }
-    }
-    if ambix
-        && let Output::Equirect { orientation, .. } = output
-        && *orientation != Orientation::IDENTITY
-    {
-        warnings.push(Warning::new(
-            codes::AMBIX_NOT_TURNED,
-            "the ambiX sound field is not turned with the picture's orientation",
-        ));
     }
     Ok((
         Some(Plan {
@@ -483,8 +515,12 @@ pub(crate) struct Decoded {
     next: i64,
     /// Where the stream ended, before the trim's end.
     ended_at: Option<u64>,
-    /// How the ambiX field turns with the picture, if it does.
-    #[expect(dead_code, reason = "M4 unit 9B turns each block by it")]
+    /// The trim's first output sample on the clip's axis: the block
+    /// pushed after `pushed` samples starts at clip time `(first +
+    /// pushed) / RATE`.
+    first: i64,
+    /// How the ambiX field turns with the picture, if it does: only a
+    /// four-channel ambiX feed keeps one.
     turn: Option<Turn>,
 }
 
@@ -533,7 +569,8 @@ impl Decoded {
             held: None,
             next: first,
             ended_at: None,
-            turn,
+            first,
+            turn: turn.filter(|_| plan.ambix),
         })
     }
 
@@ -585,13 +622,30 @@ impl Decoded {
         Ok(true)
     }
 
-    /// Push `n` frames of `interleaved`, or of silence.
+    /// Push `n` frames of `interleaved`, or of silence; a turning feed's
+    /// frames turned first by `R` from this block's first sample's clip
+    /// time to the next block's, slerped at every sample
+    /// ([`spherecut_audio::ambix::rotate_block`]).
     fn push(
         &mut self,
         writer: &mut Mp4Writer,
         interleaved: Option<&[f32]>,
         n: usize,
     ) -> Result<(), ExportError> {
+        let turned = match (&self.turn, interleaved) {
+            (Some(turn), Some(d)) if self.channels == 4 => {
+                let at = |k: u64| (self.first as f64 + k as f64) / f64::from(RATE);
+                let (from, to) = (at(self.pushed), at(self.pushed + n as u64));
+                let mut frames: Vec<[f32; 4]> = d
+                    .chunks_exact(4)
+                    .map(|f| [f[0], f[1], f[2], f[3]])
+                    .collect();
+                rotate_block(&mut frames, turn.at(from), turn.at(to));
+                Some(frames.concat())
+            }
+            _ => None,
+        };
+        let interleaved = turned.as_deref().or(interleaved);
         let planar: Vec<Vec<f32>> = (0..self.channels)
             .map(|c| match interleaved {
                 Some(d) => d.iter().skip(c).step_by(self.channels).copied().collect(),

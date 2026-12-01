@@ -1,7 +1,8 @@
 //! `analyze` (a1-plan section 6.3, D46): a stretch of a file measured
 //! over time, in buckets of equal length: its video packets' timing
 //! (`timing`, without decoding), the change from frame to frame
-//! (`motion`), or its audio's levels (`audio`).
+//! (`motion`), its audio's levels (`audio`), or a camera's IMU
+//! (`telemetry`, M4.9).
 //!
 //! Every kind stops before the call's deadline at a bucket's end, and
 //! answers with the buckets it finished, `complete: false` and
@@ -190,9 +191,6 @@ impl<'a> Pace<'a> {
 }
 
 pub fn run(req: Request, cx: &Ctx) -> Result<Value, ToolError> {
-    if req.kind == Kind::Telemetry {
-        return Err(telemetry::not_yet());
-    }
     let n = req.buckets.unwrap_or(BUCKETS).max(1) as usize;
     let opened = cx.roots.open_file("file", &req.file)?;
     let src = opened.source();
@@ -212,7 +210,7 @@ pub fn run(req: Request, cx: &Ctx) -> Result<Value, ToolError> {
         Kind::Timing => timing::run(src, &stream, &span, cx)?,
         Kind::Motion => motion::run(src, &report, &stream, &span, cx)?,
         Kind::Audio => audio::run(src, &report, &stream, &span, cx)?,
-        Kind::Telemetry => return Err(telemetry::not_yet()),
+        Kind::Telemetry => telemetry::run(src, &report, &stream, &span, cx)?,
     };
     let mut out = json!({
         "kind": req.kind.name(),
@@ -227,6 +225,19 @@ pub fn run(req: Request, cx: &Ctx) -> Result<Value, ToolError> {
     });
     if let Some(k) = measured.stopped {
         out["next_from"] = json!(span.boundary(k));
+    }
+    // Telemetry's IMU report and its events stand beside the buckets
+    // (design 5.4).
+    if req.kind == Kind::Telemetry
+        && let Some(summary) = out["summary"].as_object_mut()
+    {
+        let lifted: Vec<(&str, Value)> = ["imu", "events"]
+            .into_iter()
+            .filter_map(|k| summary.remove(k).map(|v| (k, v)))
+            .collect();
+        for (k, v) in lifted {
+            out[k] = v;
+        }
     }
     Ok(out)
 }

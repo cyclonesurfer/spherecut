@@ -3067,6 +3067,7 @@ dependencies = [
 name = "spherecut-agent"
 version = "0.1.0"
 dependencies = [
+ "glam",
  "image",
  "proptest",
  "rustix 1.1.6",
@@ -3077,6 +3078,7 @@ dependencies = [
  "spherecut-core",
  "spherecut-export",
  "spherecut-media",
+ "spherecut-motion",
  "spherecut-render",
  "spherecut-sphere",
  "spherecut-synth",
