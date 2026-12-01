@@ -3940,6 +3940,22 @@ fn moved_up(pic: &Pic, which: std::ops::Range<usize>, lsb: u8) -> Pic {
     }
 }
 
+/// `pic` with every channel moved 1 LSB by turns, up where the pixel's
+/// index in row order is even and down where it is odd: PSNR 48.13 dB,
+/// no pixel past 1 LSB, and on [`ramp`] an SSIM of about 0.9924.
+fn one_lsb_by_turns(pic: &Pic) -> Pic {
+    let mut rgb = pic.rgb.clone();
+    for (i, px) in rgb.chunks_exact_mut(3).enumerate() {
+        for c in px {
+            *c = if i % 2 == 0 { *c + 1 } else { *c - 1 };
+        }
+    }
+    Pic {
+        size: pic.size,
+        rgb,
+    }
+}
+
 /// [`by_the_other_driver_rule`]'s count: no pixel more than 4 LSB off.
 fn none_past_4(d: &OtherDriver) -> Result<(), String> {
     if d.past_4 == 0 {
@@ -3960,7 +3976,10 @@ fn none_past_4(d: &OtherDriver) -> Result<(), String> {
 /// LSB up counts no pixel past 4 LSB, and fails the rule on PSNR alone
 /// (36.09 dB); control: every channel 5 LSB up counts them all. Each
 /// other arm fails alone too, its words naming it and no other: five
-/// pixels 5 LSB up, and one pixel 9 LSB up. It needs no window.
+/// pixels 5 LSB up (the count), one pixel 9 LSB up (the largest), and
+/// every pixel 1 LSB off by turns up and down (SSIM 0.99240, under 0.995
+/// at a PSNR of 48.13 dB), as the export's copy's test has it. It needs
+/// no window.
 #[test]
 fn the_other_driver_rule_counts_whole_steps() {
     let _t = timed("the_other_driver_rule_counts_whole_steps");
@@ -4019,6 +4038,11 @@ fn the_other_driver_rule_counts_whole_steps() {
             "a pixel 9 LSB up keeps the rule",
             moved_up(&want, 0..1, 9),
             "LSB off at",
+        ),
+        (
+            "every pixel 1 LSB off by turns keeps the rule",
+            one_lsb_by_turns(&want),
+            "SSIM",
         ),
     ] {
         if let Err(why) = arm(what, &got, words) {
