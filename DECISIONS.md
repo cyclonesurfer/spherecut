@@ -13059,12 +13059,13 @@ What, as `crates/export/` and the surfaces that drive it have it:
   so that only a file the window offers Stitch it for
   (`CameraFile::stitch_it`, one predicate for both) is offered Stitch it
   or `set_source`, and a pair with no calibration, a camera the table
-  refuses, streams of no camera's pair and a GoPro EAC file each get
-  their own words (the M3.11 review's R4), and a camera the table
-  of cameras won't stitch, in the table's words, and a camera's pair
-  whose lenses the frame lock refuses, by the field
-  (`Refusal::LensesDontLock`), are `not_equirect`; a GoPro EAC pair is
-  `not_yet` until M3.18. The window's export, `spherecut render`,
+  refuses and streams of no camera's pair each get their own words
+  (the M3.11 review's R4), and a camera the table of cameras won't
+  stitch, in the table's words, and a camera's pair whose lenses the
+  frame lock refuses, by the field (`Refusal::LensesDontLock`), are
+  `not_equirect`; a GoPro EAC pair, and an equirect source on a file
+  probe takes for one (R4 too, in the EAC pair's words), are `not_yet`
+  until M3.18. The window's export, `spherecut render`,
   `frame --project` and agents' `look`, `compare`, `check` and
   `render` each call `source::refusal`, and each but the window
   `source::pair_refusal` once both lenses' decoders open, before any

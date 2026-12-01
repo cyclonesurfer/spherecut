@@ -174,16 +174,18 @@ fn create(file: &Path, media: &Path, cx: &Ctx) -> Result<Value, ToolError> {
 /// the calibration its trailer holds, with no such doubt, its `video` its
 /// first lens's stream. One with no calibration a stitch reads stays an
 /// equirect, with the doubt and a `no_calibration` warning: it shows as
-/// its lenses, and every render refuses its project, which the doubt
-/// says (`spherecut_export::source::refusal`, the M3.11 review's R5), as
-/// it does of any file of two or more video streams of one size made an
-/// equirect, doubted or not; the doubt says a project renders the file
-/// as a stitched equirect all the same only where nothing refuses it. So does one whose calibration reads but whose source at
+/// its lenses. So does one whose calibration reads but whose source at
 /// the default tune `validate` refuses (the M3.9 review's R7), its
 /// warning giving `validate`'s words. Either's doubt is in project
 /// create's words for it ([`still::INSTA360_NO_CALIBRATION`]), never in
 /// those of a pair it makes a project of, which `still::equirect_doubt`
 /// gives a file whose calibration reads (the M3.7 review).
+///
+/// Every render refuses either's project, and the doubt says so
+/// (`spherecut_export::source::refusal`, the M3.11 review's R5), as it
+/// does of any file of two or more video streams of one size made an
+/// equirect, doubted or not: the doubt says a project renders the file
+/// as a stitched equirect all the same only where nothing refuses it.
 ///
 /// A file whose camera the built-in table refuses to stitch is made as
 /// media's `camera_source` makes it, a `dual_fisheye` source, since its

@@ -579,8 +579,10 @@ camera's pair whose two lenses the frame lock refuses, which the window
 shows as its lenses (`not_equirect`, "…'s lenses don't lock (stss)…",
 naming the first field in which they differ, read from the lenses'
 decoders before any frame renders: `look` at its file with `mode`
-`raw`); and a GoPro EAC pair (`not_yet` until M3.18: `look` at its
-file with `mode` `raw`). Each is refused before any picture or job.
+`raw`); and a GoPro EAC pair, or an equirect source on a file probe
+takes for one (`not_yet` until M3.18, in the EAC pair's words: `look`
+at its file with `mode` `raw`). Each is refused before any picture or
+job.
 
 **The window's actions that aren't edits**, and what an agent does
 instead:
@@ -629,7 +631,7 @@ the agent as fields do, as a backstop. The codes:
 | `unsupported_container` | Empty, or not MP4, MOV, Matroska or WebM |
 | `no_video` | No video stream where one is needed |
 | `no_audio` | No audio stream, for `analyze audio` |
-| `not_equirect` | A view of a file that isn't a tagged equirect; `next` says `raw` or `assume_equirect`. Or `look`, `compare`, `check` or `render` of a project whose clip's media the export won't render as the project holds it, before any picture or job: an equirect source on a file of two or more video streams of one size, said by what the file is (a camera's pair that stitches, the message naming the window's Stitch it and `set_source`; a pair with no calibration a stitch reads, or streams of no camera's pair, `next` saying to look at the file with `mode` `raw`); a camera Spherecut's table of cameras won't stitch (in the table's words), for which `next` says to look at the project's media file to see its lenses; or a camera's pair whose lenses the frame lock refuses, naming the field in which they differ, whose `next` says to look at the file with `mode` `raw` (`look` of the file itself stitches it) |
+| `not_equirect` | A view of a file that isn't a tagged equirect; `next` says `raw` or `assume_equirect`. Or `look`, `compare`, `check` or `render` of a project whose clip's media the export won't render as the project holds it, before any picture or job: an equirect source on a file of two or more video streams of one size, but one probe takes for a GoPro EAC pair (`not_yet`), said by what the file is (a camera's pair that stitches, the message naming the window's Stitch it and `set_source`; a pair with no calibration a stitch reads, or streams of no camera's pair, `next` saying to look at the file with `mode` `raw`); a camera Spherecut's table of cameras won't stitch (in the table's words), for which `next` says to look at the project's media file to see its lenses; or a camera's pair whose lenses the frame lock refuses, naming the field in which they differ, whose `next` says to look at the file with `mode` `raw` (`look` of the file itself stitches it) |
 | `damaged` | Cut short or corrupt where the call needed it |
 | `decode_failed` | A frame or stream that won't decode, or no decoder for it here |
 | `render_failed` | The GPU failed to render, or ran out of memory |
@@ -656,10 +658,10 @@ the agent as fields do, as a backstop. The codes:
 | `io_error` | Reading or writing a project or a render's file failed partway (the disk, a permission); nothing was saved (a save that put the file in place but couldn't flush its folder succeeds, with `not_flushed`) |
 | `media_missing` | A project's media file isn't there, or isn't beneath the roots |
 | `media_changed` | A project's media file isn't the one it was made with: its size or first MiB differ |
-| `not_yet` | `look`, `compare`, `check` or `render` of a project whose clip's media is a GoPro EAC pair (`eac_pair`): stitched rendering of a GoPro EAC pair arrives in M3.18; `next` says to `look` at the file with `mode` `raw`. A camera's two fisheye lenses (`dual_fisheye`) render stitched since M3.11 |
+| `not_yet` | `look`, `compare`, `check` or `render` of a project whose clip's media is a GoPro EAC pair (`eac_pair`; or an `equirect` source on a file probe takes for one, `layout` `gopro_eac`, in the same words): stitched rendering of a GoPro EAC pair arrives in M3.18; `next` says to `look` at the file with `mode` `raw`. A camera's two fisheye lenses (`dual_fisheye`) render stitched since M3.11 |
 | `no_space` | The output's disk hasn't room for the render, with both numbers |
 | `job_lost` | A job of another server (one that has ended, or another running); render again |
-| `cannot_export` | A render the project can't make: its output isn't a preset, or its trim has no frames, or a camera's pair ends at or before the trim's start (naming the lens that ends it). The export's own refusal of a source it won't render is this code too (an equirect source on a file of two or more video streams of one size, a camera the table of cameras won't stitch, a camera's pair whose lenses the frame lock refuses, naming the field in which they differ, or a GoPro EAC pair); `render` refuses each of these first, before any job, as `not_equirect` (`not_yet` for the EAC pair) in the same words, so a job's `cannot_export` carries them only where the export itself reaches them |
+| `cannot_export` | A render the project can't make: its output isn't a preset, or its trim has no frames, or a camera's pair ends at or before the trim's start (naming the lens that ends it). The export's own refusal of a source it won't render is this code too (an equirect source on a file of two or more video streams of one size, a camera the table of cameras won't stitch, a camera's pair whose lenses the frame lock refuses, naming the field in which they differ, or a GoPro EAC pair); `render` refuses each of these first, before any job, as `not_equirect` (`not_yet` for the EAC pair, and for an equirect source on a file probe takes for one) in the same words, so a job's `cannot_export` carries them only where the export itself reaches them |
 | `no_encoder` | No encoder here for the project's codec |
 | `hw_unavailable`, `hw_unsupported`, `hw_failed` | A render's hardware encoder isn't there, turned the job down, or failed, with nothing to fall back to |
 | `encode_failed`, `mux_failed`, `metadata_failed`, `check_failed` | A render's stage failed: the encoder, the muxer, the metadata boxes, the finished file's checks |
