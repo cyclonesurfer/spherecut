@@ -684,3 +684,66 @@ fn an_export_without_imu_warns_not_stabilized() {
     assert_eq!(lock_sha, off_sha, "Lock with no IMU exports as at Off");
     must_fail("the Off export warns", warned(&off));
 }
+
+/// What [`visual_pairs`](spherecut_export::visual::visual_pairs) measured
+/// of a file's turn: each pair's turn and how far its axis is from up,
+/// in degrees, or why it isn't the twin's 1.001° a frame about up.
+fn turns_as_the_twin(pairs: &[spherecut_motion::VisualPair]) -> Result<Vec<(f64, f64)>, String> {
+    let per_frame = 30.0 * 1001.0 / 30000.0;
+    let got: Vec<(f64, f64)> = pairs
+        .iter()
+        .map(|p| {
+            let deg = p.phi.length().to_degrees();
+            let off_up = p.phi.normalize_or_zero().dot(glam::DVec3::Y).abs().acos();
+            (deg, off_up.to_degrees())
+        })
+        .collect();
+    match got
+        .iter()
+        .find(|(deg, off)| (deg - per_frame).abs() > 0.05 || *off > 2.0)
+    {
+        Some(bad) => Err(format!("{bad:?} of {got:?}")),
+        None => Ok(got),
+    }
+}
+
+/// `visual_pairs` of the moving twin at 256 × 128: every consecutive
+/// pair, 7 of the 8 frames, turned 1.001° about up within 0.05° and 2°,
+/// on the file's clock (the stabiliser's, at offset 0); control: the
+/// still fixture's first pair turns by nothing.
+#[test]
+fn visual_pairs_measure_the_twins_turn() {
+    use spherecut_core::StopToken;
+    use spherecut_core::project::Range;
+    use spherecut_export::visual::visual_pairs;
+
+    let _t = timed("visual_pairs_measure_the_twins_turn");
+    let pairs_of = |f: &StitchFixture, frames: i64| {
+        let p = &f.fixed;
+        let media = p.media_by_id(p.the_clip().media).unwrap().clone();
+        let span = Range {
+            start: spherecut_core::Time::ZERO,
+            end: common::secs(frames * 1001, 30000).min(media.video.duration),
+        };
+        let pairs = visual_pairs(&media, span, [256, 128], &StopToken::never()).unwrap();
+        (media, pairs)
+    };
+    let (media, pairs) = pairs_of(twin(), 8);
+    assert_eq!(pairs.len(), 7, "{pairs:?}");
+    let got = turns_as_the_twin(&pairs).unwrap();
+    eprintln!("the twin's visual pairs (turn °, axis from up °): {got:.4?}");
+    let motion = motion::cached(&media.path, &media.fingerprint, &media.video).unwrap();
+    for (n, p) in pairs.iter().enumerate() {
+        let want = |k: usize| motion.clock.imu_time(k as f64 * 1001.0 / 30000.0, 0.0);
+        assert!(
+            (p.t0 - want(n)).abs() < 1e-9 && (p.t1 - want(n + 1)).abs() < 1e-9,
+            "pair {n}: {p:?}"
+        );
+    }
+    let (_, still_pairs) = pairs_of(still(), 2);
+    let why = must_fail(
+        "the still fixture turns as the twin",
+        turns_as_the_twin(&still_pairs),
+    );
+    eprintln!("the still fixture's pairs: {why}");
+}
