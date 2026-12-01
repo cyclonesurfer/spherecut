@@ -278,8 +278,7 @@ pub struct AppState {
     /// Estimate distance's own pace (M3 plan 13.4, 16), passed each pass
     /// beside the export's with the viewer's wish to play, so that the
     /// estimate stands aside while the viewer plays and the export's
-    /// counts and tests stay the export's. Nothing reads it before
-    /// M3.13 unit (b).
+    /// counts and tests stay the export's.
     pub estimate_pace: Arc<spherecut_export::Pace>,
     /// View ▸ Raw lenses (M3 plan 13.2): the open pair shown as its
     /// lenses. A view setting for the session, from file to file, never
@@ -336,10 +335,11 @@ pub struct Controls {
     /// into each job: F046's kittest plants `old_order` and `hold_drop`
     /// through it, and the app never sets it.
     pub export_fault: spherecut_export::ExportFault,
-    /// Measure seam reads its strips back on the UI thread, where
-    /// `core::blocking`'s `may_block` panics on the marked thread: the
-    /// control of `the_app_never_waits_while_the_seam_is_measured_or_estimated`
-    /// (M3 plan 13.5). Nothing reads it before M3.13 unit (b).
+    /// Measure seam draws and reads its strips back on the UI thread, its
+    /// job done before it is polled, where `core::blocking`'s `may_block`
+    /// panics on the marked thread: the control of
+    /// `the_app_never_waits_while_the_seam_is_measured_or_estimated` (M3
+    /// plan 13.5). The app never sets it.
     pub measure_on_the_ui_thread: bool,
 }
 
@@ -524,6 +524,9 @@ impl SpherecutApp {
         s.export
             .pace
             .pass(s.export_held(), s.viewer_lead(), s.snapshot.want_play);
+        // Estimate distance's own: it stands aside while the viewer plays,
+        // and is never held to a frame a pass.
+        s.estimate_pace.pass(false, false, s.snapshot.want_play);
         s.request_repaint(ctx);
         s.logic_ran = true;
         if let Some(smoke) = &mut self.smoke {
@@ -747,6 +750,8 @@ impl AppState {
         self.files.poll();
         self.info.poll();
         self.export_tick();
+        crate::fine_tune::poll_measure(self);
+        crate::fine_tune::poll_estimate(self);
         let Some(player) = &self.player else {
             return;
         };
@@ -1227,6 +1232,7 @@ impl AppState {
             || self.info.pending()
             || self.reframe.pending()
             || matches!(self.reframe.look, Look::Editing { .. })
+            || crate::fine_tune::pending(self)
         {
             ctx.request_repaint_after(Duration::from_millis(50));
         } else if self.export.running() {

@@ -232,6 +232,12 @@ pub struct Reframe {
 }
 
 impl Reframe {
+    /// The project's generation, bumped by each project dropped: a job's
+    /// answer for an older one is known by it.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// A load, a save or an untitled project's making is under way.
     pub fn pending(&self) -> bool {
         self.making.is_some() || self.loading.is_some() || self.saving.is_some()
@@ -308,6 +314,7 @@ impl Reframe {
         if let Some((_, job)) = self.loading.take() {
             self.threads.keep(job);
         }
+        crate::fine_tune::let_jobs_go(&mut self.stitch, &mut self.threads);
     }
 
     /// The player was opened afresh, which drops its span.

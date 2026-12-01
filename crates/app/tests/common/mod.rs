@@ -854,19 +854,26 @@ pub fn drag_line(
 /// once, since a press a click queued lands in the step after it and an
 /// earlier answer may still be shown, and then until neither job runs
 /// and the pane holds a reading or an estimate's line. Each step is
-/// timed; the slowest is returned. Fails after `limit` saying what was
-/// still running.
+/// timed and printed; the slowest is returned. Fails after `limit` saying
+/// what was still running.
 pub fn until_fine_tune_answer(h: &mut Harness<'_, SpherecutApp>, limit: Duration) -> Duration {
     let start = Instant::now();
-    let mut slowest = Duration::ZERO;
+    let mut steps = Vec::new();
     loop {
         let began = Instant::now();
         h.step();
-        slowest = slowest.max(began.elapsed());
+        steps.push(began.elapsed().as_secs_f64() * 1e3);
         let pane = &h.state().state.reframe.stitch;
         let (measuring, estimating) = (pane.measuring.is_some(), pane.estimating.is_some());
         if !measuring && !estimating && (pane.reading.is_some() || pane.estimate_said.is_some()) {
-            return slowest;
+            let ms: Vec<String> = steps.iter().map(|t| format!("{t:.1}")).collect();
+            eprintln!(
+                "the answer after {} steps in {:.3} s, each in ms: {}",
+                steps.len(),
+                start.elapsed().as_secs_f64(),
+                ms.join(" ")
+            );
+            return Duration::from_secs_f64(steps.iter().copied().fold(0.0, f64::max) / 1e3);
         }
         assert!(
             start.elapsed() < limit,

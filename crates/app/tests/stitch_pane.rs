@@ -1,7 +1,13 @@
 //! The Stitch pane (M3 plan 13.3): the geometry's status, evidence and
 //! buttons, each lens's numbers and the seam's, each change one undo
 //! step, the pane with no pair to stitch, its fit in a 960 by 600 window,
-//! and its edits reaching the picture. One window a test, on lavapipe.
+//! and its edits reaching the picture. And the fine tune (13.4): the
+//! viewer's Alt-drag of lens B at the seam and Shift+Alt drag of the
+//! distance, each one undo step, keeping lens B's point under the cursor
+//! and shrinking a planted roll; Measure seam's reading of the pair on
+//! screen, which holds only for what it was taken of; and Estimate
+//! distance's answer, one undo step, with the pane's new rows in the
+//! 960 by 600 window. One window a test, on lavapipe.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -18,7 +24,10 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{By, NodeT, Queryable};
 use glam::{DQuat, DVec3};
 use spherecut_app::doc::{Doc, with_angle};
-use spherecut_app::fine_tune::{DISTANCE_DRAG_STEP, Q_PER_POINT, SEAM_DRAG_STEP, SeamDragKind};
+use spherecut_app::fine_tune::{
+    DISTANCE_DRAG_STEP, ESTIMATE_DISTANCE, ESTIMATE_FRAMES, ESTIMATE_STEP, MEASURE_SEAM,
+    NEEDS_PAIR, Q_PER_POINT, SEAM_DRAG_STEP, SeamDragKind, estimate_line,
+};
 use spherecut_app::inspector::{Editing, Field};
 use spherecut_app::notices::NoticeKind;
 use spherecut_app::source::{SWAP_LENSES, table_geometry_edit};
@@ -41,7 +50,7 @@ use spherecut_media::probe::probe;
 use spherecut_media::project::{superseded_by_table, table_geometry};
 use spherecut_playback::PlayState;
 use spherecut_render::reference::sphere_dir;
-use spherecut_render::seam::{self, Reading, RigBuild, bin_shifts, tier_for};
+use spherecut_render::seam::{self, Dominant, Reading, RigBuild, bin_shifts, tier_for};
 use spherecut_render::{
     DebugMode, Depth, LensFrame, Pixels, PlaneSource, SourceFrames, StillOptions, StillRenderer,
     ViewParams,
@@ -51,9 +60,9 @@ use spherecut_sphere::rig::{
     Binding, CanvasMap, Extrinsics, Generation, Geometry, QuarterTurn, Rig, Status,
     TranslationConv, Tune, TurnAxis,
 };
-use spherecut_synth::insv::InsvFault;
+use spherecut_synth::insv::{InsvFault, InsvSpec};
 use spherecut_synth::lens::{Planted, TruthBinding};
-use spherecut_synth::project::{StitchFixture, stitch_fixture};
+use spherecut_synth::project::{StitchFixture, stitch_fixture, truth_tune};
 use spherecut_synth::rung;
 use spherecut_testkit::control::must_fail;
 
@@ -2816,30 +2825,290 @@ fn an_alt_drag_away_from_the_seam_turns_the_view() {
     finish(h);
 }
 
+/// The pane's last reading, as Measure seam answered it: none, or why it
+/// couldn't measure, as an error.
+fn reading(h: &H) -> Result<Reading, String> {
+    match &state(h).reframe.stitch.reading {
+        Some((_, Ok(r))) => Ok(r.clone()),
+        Some((_, Err(words))) => Err(format!("Measure seam couldn't measure: {words}")),
+        None => Err("no reading".into()),
+    }
+}
+
+/// Measure seam pressed through the pane's button and waited on: the
+/// reading, and the time from the press to its line in the pane.
+fn measure(h: &mut H) -> (Reading, Duration) {
+    let began = Instant::now();
+    click(h, Role::Button, MEASURE_SEAM);
+    common::until_fine_tune_answer(h, WAIT);
+    let r = reading(h).unwrap();
+    let line = r.line();
+    until(h, "the reading's line shown", |h| {
+        pane(h).query_by_label(&line).is_some()
+    });
+    let took = began.elapsed();
+    eprintln!(
+        "Measure seam: {line:?}, {:?}, from the press in {:.3} s",
+        r.hint_line(),
+        took.as_secs_f64()
+    );
+    (r, took)
+}
+
+/// Whether the pane shows `r`: its line and its hint line, each a label
+/// of its own words.
+fn shows_reading(h: &H, r: &Reading) -> Result<(), String> {
+    let p = pane(h);
+    for line in std::iter::once(r.line()).chain(r.hint_line()) {
+        if p.query_by_label(&line).is_none() {
+            return Err(format!("the pane doesn't show {line:?}"));
+        }
+    }
+    Ok(())
+}
+
+/// Whether the reading whose line is `line` is gone: none kept, and no
+/// label holds its line.
+fn gone(h: &H, line: &str) -> Result<(), String> {
+    if let Some((key, r)) = &state(h).reframe.stitch.reading {
+        return Err(format!("a reading kept under {key:?}: {r:?}"));
+    }
+    if pane(h).query_by_label(line).is_some() {
+        return Err(format!("the pane still shows {line:?}"));
+    }
+    Ok(())
+}
+
+/// Measure seam names a planted roll (M3 plan 13.4; 22.1), on `rolled()`,
+/// lens B's roll 0.5° from the truth: the reading's c0 within 0.5° ±
+/// 0.05°, its dominant term c0 and its line and hint line shown in the
+/// pane in their own words, the time from the press to the line and each
+/// step's printed (the UI never waits: the strips are drawn and read back
+/// on a worker). Control: the tune set to the truth by one step, Measure
+/// seam pressed again, given the same check.
 #[test]
-#[ignore = "M3.13 unit (b)"]
 fn measure_seam_reports_a_planted_roll() {
     let _t = timed("measure_seam_reports_a_planted_roll");
-    todo!()
+    let gpu = common::gpu();
+    let (_rs, mut h) = on_the_seam(&gpu, common::rolled(), "measure");
+    let near_roll = |r: &Reading| {
+        let c0 = r.terms_deg[5];
+        if (c0 - common::ROLLED_DEG).abs() <= 0.05 && r.dominant == Some(Dominant::C0) {
+            Ok(())
+        } else {
+            Err(format!(
+                "c0 {c0:.4}°, not {} ± 0.05°, dominant {:?}",
+                common::ROLLED_DEG,
+                r.dominant
+            ))
+        }
+    };
+    let (r, _) = measure(&mut h);
+    if let Err(e) = near_roll(&r) {
+        panic!("the planted roll: {e}");
+    }
+    shows_reading(&h, &r).unwrap();
+    assert!(r.hint_line().is_some(), "no hint for a roll");
+
+    // Control: the truth's tune, one step.
+    let truth = truth_tune(&InsvSpec::rung3());
+    let edits = [Edit::SetStitch {
+        media: media(&h),
+        tune: Some(truth),
+        gains: None,
+        profile: None,
+    }];
+    store(&mut h, &edits);
+    let (r, _) = measure(&mut h);
+    let why = must_fail("the truth's tune measured", near_roll(&r));
+    eprintln!("the truth: {why}");
+    finish(h);
 }
 
+/// Whether Measure seam's button is disabled, saying [`NEEDS_PAIR`] as
+/// its description, which its hover text gives it.
+fn needs_pair(h: &H) -> Result<(), String> {
+    let b = h.get_by_role_and_label(Role::Button, MEASURE_SEAM);
+    let node = b.accesskit_node();
+    match (node.is_disabled(), node.description()) {
+        (true, Some(d)) if d == NEEDS_PAIR => Ok(()),
+        (off, d) => Err(format!("Measure seam disabled {off}, described {d:?}")),
+    }
+}
+
+/// Measure seam says why it can't measure (M3 plan 13.4): with View ▸
+/// Raw lenses on, the viewer shows the lenses and no stitched pair, and
+/// the button is disabled with [`NEEDS_PAIR`] as its hover text; off, it
+/// is enabled. Control: the stitched window, before Raw lenses, given
+/// the disabled check.
 #[test]
-#[ignore = "M3.13 unit (b)"]
 fn measure_seam_says_why_it_cannot_measure() {
     let _t = timed("measure_seam_says_why_it_cannot_measure");
-    todo!()
+    let gpu = common::gpu();
+    let (_rs, mut h) = on_the_seam(&gpu, common::rolled(), "why");
+    into_view(&mut h, Role::Button, MEASURE_SEAM);
+    let why = must_fail("the stitched window", needs_pair(&h));
+    eprintln!("stitched: {why}");
+    h.state_mut().state.raw_lenses = true;
+    until(&mut h, "Measure seam disabled under Raw lenses", |h| {
+        needs_pair(h).is_ok()
+    });
+    eprintln!("raw lenses: Measure seam disabled, described {NEEDS_PAIR:?}");
+    h.state_mut().state.raw_lenses = false;
+    until(&mut h, "Measure seam enabled again", |h| {
+        !h.get_by_role_and_label(Role::Button, MEASURE_SEAM)
+            .accesskit_node()
+            .is_disabled()
+    });
+    finish(h);
 }
 
+/// A reading holds only for what it was taken of (M3 plan 13.4): on
+/// `rolled()`, a reading shown, then lens B's yaw set by one step (the
+/// rig's revision moves): the reading gone; measured again, then a step
+/// of the transport (the frames on screen move): gone. Control: a
+/// reading, then the seam view changed by the pane's radio, which moves
+/// neither the rig nor the frames, given the "gone" check.
 #[test]
-#[ignore = "M3.13 unit (b)"]
 fn a_reading_is_dropped_when_its_frame_or_tune_changes() {
     let _t = timed("a_reading_is_dropped_when_its_frame_or_tune_changes");
-    todo!()
+    let gpu = common::gpu();
+    let (_rs, mut h) = on_the_seam(&gpu, common::rolled(), "dropped");
+
+    // A lens number set.
+    let (r, _) = measure(&mut h);
+    shows_reading(&h, &r).unwrap();
+    let mut tune = camera(&h).tune;
+    tune.lenses[1].ypr_deg[0] += 0.2;
+    let edits = [Edit::SetStitch {
+        media: media(&h),
+        tune: Some(tune),
+        gains: None,
+        profile: None,
+    }];
+    store(&mut h, &edits);
+    let line = r.line();
+    until(&mut h, "the reading dropped after a tune change", |h| {
+        gone(h, &line).is_ok()
+    });
+
+    // A step of the transport.
+    let (r, _) = measure(&mut h);
+    let at = state(&h).frame_time();
+    h.state_mut().state.step(1);
+    let line = r.line();
+    until(&mut h, "the reading dropped after a step", |h| {
+        state(h).frame_time() != at && gone(h, &line).is_ok()
+    });
+    eprintln!("stepped from {at:?} to {:?}", state(&h).frame_time());
+
+    // Control: the seam view changed.
+    let (r, _) = measure(&mut h);
+    let line = r.line();
+    click(&mut h, Role::RadioButton, SEAM_VIEWS[1].1);
+    until(&mut h, "the seam view changed", |h| {
+        state(h).reframe.stitch.seam == SEAM_VIEWS[1].0
+    });
+    for _ in 0..3 {
+        h.step();
+    }
+    let why = must_fail("the seam view changed", gone(&h, &line));
+    eprintln!("the seam view: {why}");
+    finish(h);
 }
 
+/// The height, in points, of everything the pane holds, from its first
+/// node's top to its last node's foot, of the nodes that have bounds:
+/// their rects scroll together.
+fn content_height(h: &H) -> f64 {
+    let (mut top, mut foot) = (f64::MAX, f64::MIN);
+    for n in pane(h).query_all(By::new().predicate(|_| true)) {
+        if let Some(r) = n.accesskit_node().bounding_box() {
+            top = top.min(r.y0);
+            foot = foot.max(r.y1);
+        }
+    }
+    foot - top
+}
+
+/// Estimate distance finds the distance (M3 plan 13.4; 22.1), on
+/// `near()`, a scene at 1.5 m stitched at q 0.2 m⁻¹: one step labelled
+/// `ESTIMATE_STEP`, q within 0.05 m⁻¹ of 1/1.5, and the pane's line
+/// `estimate_line` of it, the estimate's time printed. Then the pane in
+/// the 960 × 600 window with the new rows: Measure seam pressed, and its
+/// two buttons, the reading's line and hint line and the estimate's line
+/// each brought inside the pane. Controls: the same q check after Ctrl+Z
+/// of the step (q back to 0.2); and the side column narrowed as the fit
+/// test narrows it, to egui_tiles' least tile, where Measure seam's
+/// button no longer fits inside the pane.
 #[test]
-#[ignore = "M3.13 unit (b)"]
 fn estimate_distance_finds_the_distance_at_1_5_m() {
     let _t = timed("estimate_distance_finds_the_distance_at_1_5_m");
-    todo!()
+    let gpu = common::gpu();
+    let (_rs, mut h) = on_the_seam(&gpu, common::near(), "estimate");
+    let before = done(&h);
+    let began = Instant::now();
+    click(&mut h, Role::Button, ESTIMATE_DISTANCE);
+    common::until_fine_tune_answer(&mut h, WAIT);
+    eprintln!(
+        "Estimate distance: {:?} from the press in {:.3} s",
+        state(&h).reframe.stitch.estimate_said,
+        began.elapsed().as_secs_f64()
+    );
+    one_step(&h, before, ESTIMATE_STEP).unwrap();
+    let want = 1.0 / common::NEAR_R_M;
+    let found = |h: &H| {
+        let q = camera(h).tune.q_per_m;
+        if (q - want).abs() <= 0.05 {
+            Ok(q)
+        } else {
+            Err(format!("q {q:.4}, not {want:.4} ± 0.05"))
+        }
+    };
+    let q = found(&h).unwrap();
+    let said = state(&h).reframe.stitch.estimate_said.clone();
+    assert_eq!(
+        said.as_deref(),
+        Some(estimate_line(q, q, ESTIMATE_FRAMES).as_str())
+    );
+    let said = said.unwrap();
+
+    // The new rows in the window.
+    let (r, _) = measure(&mut h);
+    into_view(&mut h, Role::Button, MEASURE_SEAM);
+    into_view(&mut h, Role::Button, ESTIMATE_DISTANCE);
+    words_in_view(&mut h, &r.line()).unwrap();
+    match r.hint_line() {
+        Some(hint) => words_in_view(&mut h, &hint).unwrap(),
+        None => eprintln!("no hint at the found distance"),
+    }
+    words_in_view(&mut h, &said).unwrap();
+    eprintln!(
+        "the pane's content {:.1} points tall in a pane {:.1} tall",
+        content_height(&h),
+        pane(&h).rect().height()
+    );
+
+    // Control: the step undone.
+    h.state_mut().state.undo();
+    until(&mut h, "the estimate undone", |h| done(h) == before);
+    let why = must_fail("the estimate undone", found(&h));
+    eprintln!("undone: {why}");
+
+    // Control: the pane narrower than its buttons.
+    let wide = pane(&h).rect().width();
+    narrow_the_side(&mut h, wide - NARROW);
+    until(&mut h, "the side column narrowed", |h| {
+        pane(h).rect().width() < NARROW + 10.0
+    });
+    narrow_the_side(&mut h, NARROW);
+    until(&mut h, "the side column at its narrowest", |h| {
+        pane(h).rect().width() <= LEAST_TILE
+    });
+    let why = must_fail(
+        "Measure seam in a pane at its narrowest",
+        in_view(&mut h, Role::Button, MEASURE_SEAM),
+    );
+    eprintln!("narrowest: {why}");
+    finish(h);
 }

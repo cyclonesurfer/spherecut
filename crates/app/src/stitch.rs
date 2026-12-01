@@ -15,9 +15,17 @@
 //! field lets go, as one `set_stitch` of the whole tune through
 //! [`AppState::edit`], and a value set in one go, as AccessKit sets one,
 //! on the next pass with no preview between; a geometry's switch is one
-//! `set_source` there at once. The pane reads no
-//! file, the table's geometry being the built-in table's, and renders into
-//! nothing (D77): it draws widgets alone.
+//! `set_source` there at once. The viewer's seam drag (M3 plan 13.4,
+//! [`crate::fine_tune`]) previews through the same clone and records
+//! through the same step. The pane's numbers read no file, the table's
+//! geometry being the built-in table's.
+//!
+//! Under the seam, Measure seam draws the strips of the pair on screen
+//! from the viewer's slots into targets of its own on a worker and reads
+//! them back there, so the pane renders into no slot (D77); Estimate
+//! distance reads the media's file in software on a worker, standing
+//! aside while the viewer plays. Their answers show only while what they
+//! were taken of holds.
 
 use std::ops::RangeInclusive;
 
@@ -69,18 +77,16 @@ pub struct StitchPane {
     /// The seam drag under way (M3 plan 13.4: Alt or Shift+Alt near the
     /// seam in the viewer).
     pub seam_drag: Option<SeamDrag>,
-    /// Measure seam's job while it runs. Nothing reads it before
-    /// M3.13 unit (b).
+    /// Measure seam's job while it runs.
     pub measuring: Option<Measuring>,
     /// Measure seam's last answer, with the key it was taken under: the
-    /// reading, or why it couldn't measure. Nothing reads it before
-    /// M3.13 unit (b).
+    /// reading, or why it couldn't measure. The pane drops it once the key
+    /// no longer holds.
     pub reading: Option<(MeasureKey, Result<Reading, String>)>,
-    /// Estimate distance's job while it runs. Nothing reads it before
-    /// M3.13 unit (b).
+    /// Estimate distance's job while it runs.
     pub estimating: Option<Estimating>,
-    /// The last estimate's line: the distance it set, or why it set none.
-    /// Nothing reads it before M3.13 unit (b).
+    /// The last estimate's line: the distance it set, or why it set none;
+    /// shown until the next press.
     pub estimate_said: Option<String>,
 }
 
@@ -426,6 +432,8 @@ pub fn stitch_ui(s: &mut AppState, ui: &mut egui::Ui) {
     let mut seam = s.reframe.stitch.seam;
     let mut advanced = s.reframe.stitch.advanced;
     let in_grid = s.controls.fitted_in_grid;
+    let rows = crate::fine_tune::rows(s);
+    let mut press = None;
     let mut actions = Vec::new();
     ui.scope_builder(egui::UiBuilder::new().accessibility_label(PANE), |ui| {
         // The region's rect on screen, which egui gives a widget's node
@@ -479,6 +487,7 @@ pub fn stitch_ui(s: &mut AppState, ui: &mut egui::Ui) {
                 }
                 ui.separator();
                 seam_section(ui, &mut form, source, rig, refusal, &mut seam);
+                press = crate::fine_tune::rows_ui(ui, &rows);
                 // A number that went away mid-change is let go, the
                 // project unchanged.
                 if form.editing.is_some() && !form.drawn {
@@ -491,6 +500,11 @@ pub fn stitch_ui(s: &mut AppState, ui: &mut egui::Ui) {
     s.reframe.stitch.seam = seam;
     s.reframe.stitch.advanced = advanced;
     apply(s, actions);
+    // Measure seam's, Estimate distance's or Cancel's press, now that the
+    // form has let go of the doc.
+    if let Some(p) = press {
+        crate::fine_tune::press(s, p);
+    }
 }
 
 /// A change of the pane's under way kept, as one `set_stitch` step of its
@@ -970,7 +984,9 @@ fn lens_section(
 
 /// The seam (13.3; F025): its width, each lens's band where the weights
 /// make it other than the width asked for, its least and greatest round
-/// the seam (the M3.10 review's R3), the distance and the seam view.
+/// the seam (the M3.10 review's R3), the distance and the seam view;
+/// [`crate::fine_tune::rows_ui`] draws Measure seam's and Estimate
+/// distance's rows under it.
 fn seam_section(
     ui: &mut egui::Ui,
     form: &mut Form<'_>,
