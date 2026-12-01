@@ -425,9 +425,13 @@ mod tests {
     }
 
     proptest::proptest! {
-        /// Lone forward spikes, any size, dropped into a clean 1 ms stream
-        /// at least two samples apart: exactly the spikes go, as forward
-        /// outliers, and the rest is clean.
+        /// Forward spikes dropped into a clean 1 ms stream, each ahead of
+        /// the next [`OUTLIER_WINDOW`] samples and at least 4 samples from
+        /// the next (so most of each spike's window is good samples):
+        /// exactly the spikes go, as forward outliers, and the rest is
+        /// clean. (A stamp ahead of only the next one or two is a swap,
+        /// and which of the two is wrong cannot be told; denser spikes
+        /// outvote the good samples.)
         #[test]
         fn lone_forward_spikes_are_all_and_only_what_goes(
             n in 10..400usize,
@@ -438,11 +442,11 @@ mod tests {
             let mut prev: Option<usize> = None;
             for (&i, &ahead) in &spikes {
                 let i = i * 2 % n;
-                if i + 1 >= n || prev.is_some_and(|p| i < p + 2) {
+                if i + 1 >= n || prev.is_some_and(|p| i < p + 4) {
                     continue;
                 }
-                // Ahead of the next sample, and by at least 1e-4 s.
-                samples[i].t = samples[i + 1].t + ahead;
+                // Ahead of the window's last sample by at least 1e-4 s.
+                samples[i].t = samples[i + 1].t + OUTLIER_WINDOW as f64 * 1e-3 + ahead;
                 prev = Some(i);
                 hit += 1;
             }
