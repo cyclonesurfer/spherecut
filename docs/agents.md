@@ -83,14 +83,17 @@ only the protocol.
 ## The skill
 
 `spherecut agents install-skill` installs an [Agent Skills](https://agentskills.io)
-`SKILL.md` with four recipes: find where a moving subject is over time,
-validate a 360 export, find why a file stutters, and reframe a clip into
-a flat video (which needs a write root). Claude Code reads
+`SKILL.md` with five recipes: find where a moving subject is over time,
+validate a 360 export, find why a file stutters, reframe a clip into a
+flat video (which needs a write root), and fine-tune a camera's stitch
+(which needs a write root too). Claude Code reads
 `~/.claude/skills`; Codex, Gemini CLI and Copilot CLI read
 `~/.agents/skills`. The skill's text is
 `crates/agent/skill/spherecut/SKILL.md`; a test replays each recipe on
 synthetic media (`crates/agent/tests/recipes.rs`), the fourth through
-a project, a draft render, `compare` and the whole render.
+a project, a draft render, `compare` and the whole render, the fifth
+from a synthetic `.insv` drawn under the X5's row through `project`
+create, `look` with mode `seam`, `set_stitch` and a draft render.
 
 ## Setting up each client
 
@@ -302,29 +305,50 @@ when a call gives `output` and `project` when it gives `create`, as are
   24 of one time), `sphere` (the equirect under a labelled 30° grid),
   `cube` (six faces), `sheet` (a small tile a time over the clip, or
   `count` times between two), `raw` (the picture as coded, each video
-  stream side by side, for footage not yet stitched). `times` up to 24,
+  stream side by side, for footage not yet stitched), `seam` (a
+  camera's pair, or a project of one: lens A, lens B and their
+  difference × 4 at both side seams and both poles, twelve tiles a
+  time, two times at most, with the seam's numbers). `times` up to 24,
   `size` 64 to 4096 (768 by default, 1568 at most inline), `format`
   `jpeg` or `png`, `seek` `exact` or `keyframe`, `output`,
-  `assume_equirect`. A camera's two-lens file (an Insta360 `.insv`
-  whose calibration reads, as probe's `lenses` and `geometry` fields
-  say when both are present) is stitched on the GPU (M3.7): `view`,
+  `assume_equirect`. In mode `seam` each tile also gives its `place`
+  (`right`, `left`, `up` or `down`) and what it `shows` (`lens_a`,
+  `lens_b` or `difference`), and `seams` gives each time's `time` and
+  `seam`: the `tier` it is read at, `misregistration_px` (in the
+  source's pixels) and `misregistration_strip_px`,
+  `source_px_per_deg`, `terms_deg` and `term_se_deg` (a0, a1, b1, a2,
+  b2, c0, c1, d1, in degrees), `rest_rms_deg`, `valid_bins`,
+  `informed_bins`, `median_ncc`, `log_gain`, `step_ev` and
+  `step_ev_luma`, `dominant` (the leading term's name, or null),
+  `hint` (its `words`, the tune `field` that undoes it and the
+  `change` to it, or null), and `line` and `hint_line`, the reading in
+  words; a number that isn't finite is null. `view`, `views` and
+  `assume_equirect` are refused in mode `seam`. A camera's two-lens
+  file (an Insta360 `.insv` whose calibration reads, as probe's
+  `lenses` and `geometry` fields say when both are present) is
+  stitched on the GPU (M3.7): `view`,
   `sphere`, `cube` and `sheet` draw the stitch, one view a tile, its
   `decode` lens 0's; `raw` shows each lens's track as coded, and
   `assume_equirect` reads the file as one equirect (its first lens).
-  One with no calibration is shown as its lenses, raw, in every mode,
-  with the `no_calibration` warning: a tile for each lens at each time,
-  so 12 `times` or `count` at most. So is one whose camera the table of
-  cameras refuses to stitch, with the `not_stitchable` warning, which
-  gives the table's reason. `seek` `keyframe` lands lens 0 on
-  its keyframe and decodes lens 1 exactly to that time, so the two
-  always show one time. With `project` in place of `file`, the tiles
-  are the project's render: its frames at the times, which are the
-  render's (0 is its first frame, `"12f"` its frame 12), rendered as
-  the export renders them (`frame --project`), in `mode` `view` or
-  `sheet` (12 over the render by default). Each tile gives `time`, the
-  render's, and `source`, the media's. `view`, `views`, `seek` and
-  `assume_equirect` are refused there: a view of the source is a look
-  at the project's media file.
+  One with no calibration is shown as its lenses, raw, in every mode
+  but `seam`, with the `no_calibration` warning: a tile for each lens
+  at each time, so 12 `times` or `count` at most. So is one whose
+  camera the table of cameras refuses to stitch, with the
+  `not_stitchable` warning, which gives the table's reason. Mode
+  `seam` refuses both at `mode`, as it refuses a file that is no
+  camera's pair: there is no stitch to measure. `seek` `keyframe`
+  lands lens 0 on its keyframe and decodes lens 1 exactly to that
+  time, so the two always show one time. With `project` in place of
+  `file`, the tiles are the project's render: its frames at the
+  times, which are the render's (0 is its first frame, `"12f"` its
+  frame 12), rendered as the export renders them (`frame --project`),
+  in `mode` `view`, `sheet` (12 over the render by default) or
+  `seam`, whose pair is the project's own, its stitch and gains as the
+  project has them, so that a `set_stitch` is seen at the next look (a
+  project of one equirect is refused). Each tile gives `time`, the
+  render's, and `source`, the media's, as does each of seam's `seams`.
+  `view`, `views`, `seek` and `assume_equirect` are refused there: a
+  view of the source is a look at the project's media file.
 - **`analyze`**: a measure over time in `buckets` (50 by default, up to
   200), between `from` and `to`. `kind`: `timing` (packets only: frame
   durations, `vfr`, duplicate timestamps, gaps and frames missing,
@@ -606,6 +630,10 @@ instead:
 | The Info and Files panes | `probe` |
 | The Doctor pane | `doctor` |
 | The window's edits of a camera's media (M3.10): "Stitch it" (the notice's button), "Treat as equirect" (the Edit menu), and in the Stitch pane Swap lenses, the table's geometry (its button, or the notice's "Use it"), Advanced's switches (the canvas map, the stored angles' Euler axes, order, signs and roll offset, the turn axis, the translation, upright, the generation and the V6 reading; its binding is Swap lenses), a lens's numbers, the seam width and the distance | `edit` with `set_source`: `{"kind": "camera"}` for Stitch it, `{"kind": "equirect"}` for Treat as equirect, and the `dual_fisheye` source sent whole with its `geometry` changed for Swap lenses (the other `binding`), the table's geometry and each of Advanced's switches (that one convention changed; for Swap lenses and Advanced's switches the window also sets the geometry's `status` to `user` and an `evidence` that names the change, "… in the Stitch pane, over the geometry stored before (…)"); `set_stitch` with the whole `tune` for a lens's numbers, the seam width (twice `feather_deg`) and the distance (`q_per_m`, 1 over the metres) |
+| Alt-drag in the viewer near the seam, which turns lens B (M3.13) | `edit` with `set_stitch` and the whole `tune`, lens B's `ypr_deg` (`lenses[1]`) changed |
+| Shift+Alt with a vertical drag near the seam, which changes the distance | `set_stitch` with the whole `tune`, its `q_per_m` changed |
+| The Stitch pane's Measure seam | `look` with `mode: "seam"`: its `seams` give the numbers and the hint |
+| The Stitch pane's Estimate distance | No one tool: `look` with `mode: "seam"`, then `set_stitch` with the whole `tune` and `q_per_m` stepped, looking again while a0 ("scale or distance", whose hint's `field` is `q_per_m`, with no `change`) falls; or the window |
 | The overlay (F3), Settings (anisotropic filtering among them), the sphere overview, the equirect preview, View ▸ Raw lenses, the Stitch pane's seam view, loop (Ctrl+L), the panes' layout, Help, Quit | None: they change no project and no file |
 
 Each milestone's review checks this list against the window until M5's
@@ -780,7 +808,7 @@ test; a test checks that each is listed here.
 | `ERROR_CHARS` | 500 | an error's JSON |
 | `CHECK_BYTES` | 2 KiB | a `check` result; passed rules' messages, then advice, give way |
 | `SPEED_TIME` | 5 s | doctor's `speed` decodes for at most this |
-| `MAX_TILES` | 24 | tiles in one `look`: times × views, × 6 for cube, × streams for raw (a camera's pair with no calibration, or one the table of cameras refuses to stitch: × its 2 lenses, in every mode) |
+| `MAX_TILES` | 24 | tiles in one `look`: times × views, × 6 for cube, × 12 for seam, × streams for raw (a camera's pair with no calibration, or one the table of cameras refuses to stitch: × its 2 lenses, in every mode but seam, which refuses it) |
 | `IMAGE_DEFAULT_EDGE` | 768 px | `look`'s long edge by default |
 | `IMAGE_MAX_EDGE` | 1568 px | the longest edge inline |
 | `IMAGE_LIMIT_EDGE` | 4096 px | the longest edge at all, to a file |

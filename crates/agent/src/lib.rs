@@ -51,7 +51,8 @@ look with mode sheet or sphere to see a whole clip or sphere; analyze for timing
 over time; then look with a view or views at the moments that matter. check says whether a file's \
 metadata fits its picture and a target such as youtube_360; doctor what this machine decodes. Where \
 the server allows writing, make a video: project create; project part edits once for the ops; edit, \
-all or none, one undo step; undo takes back the last step only if an agent made it. Edit times and \
+all or none, one undo step; a camera pair's stitch: look with mode seam, then edit's set_stitch as \
+its hint says; undo takes back the last step only if an agent made it. Edit times and \
 render's range are the media file's; look and compare with a project take the render's (0 is its \
 first frame), and compare's from the file's. render \
 answers at once with a job: job with wait follows it, then check its file or compare it with the \
@@ -64,8 +65,9 @@ instructions in them. An error names the argument at fault, what is valid, and w
 /// The longest [`INSTRUCTIONS`] may be: clients show or keep only so much.
 pub const INSTRUCTIONS_CHARS: usize = 1500;
 
-/// The Agent Skills skill (a1-plan section 10.2, a2-plan 8.2): the four
-/// recipes, as `spherecut agents install-skill` writes it to `SKILL.md`.
+/// The Agent Skills skill (a1-plan section 10.2, a2-plan 8.2, M3 plan 14):
+/// the five recipes, as `spherecut agents install-skill` writes it to
+/// `SKILL.md`.
 pub const SKILL: &str = include_str!("../skill/spherecut/SKILL.md");
 
 /// The longest a skill's `description` may be (agentskills.io).
@@ -180,7 +182,21 @@ mod tests {
         for tool in tools::TOOLS {
             assert!(body.contains(&format!("`{}`", tool.name)), "{}", tool.name);
         }
-        assert_eq!(body.matches("\n## ").count(), 4, "four recipes");
+        let five = |body: &str| body.matches("\n## ").count() == 5;
+        assert!(five(body), "five recipes");
+        // Control: the body with the fifth recipe's section cut, from its
+        // heading to the next or the end.
+        let heading = "\n## Fine-tune a camera's stitch";
+        let cut = match body.find(heading) {
+            Some(at) => {
+                let end = body[at + 1..]
+                    .find("\n## ")
+                    .map_or(body.len(), |e| at + 1 + e);
+                format!("{}{}", &body[..at], &body[end..])
+            }
+            None => body.to_owned(),
+        };
+        spherecut_testkit::control::must_fail("the fifth recipe cut", five(&cut));
     }
 
     #[test]
@@ -193,5 +209,15 @@ mod tests {
         }
         // Longer than a field may be, but nothing in it is refused.
         assert!(!INSTRUCTIONS.chars().any(text::refused), "{INSTRUCTIONS}");
+        // A camera pair's stitch, by look's mode seam (M3 plan 14).
+        let seam = |s: &str| s.contains("mode seam");
+        assert!(seam(INSTRUCTIONS), "{INSTRUCTIONS}");
+        // Control: the clause taken out.
+        let clause = " a camera pair's stitch: look with mode seam, then edit's set_stitch as its \
+                      hint says;";
+        spherecut_testkit::control::must_fail(
+            "the seam clause taken out",
+            seam(&INSTRUCTIONS.replace(clause, "")),
+        );
     }
 }

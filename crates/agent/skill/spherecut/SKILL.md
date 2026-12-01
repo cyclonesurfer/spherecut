@@ -1,6 +1,6 @@
 ---
 name: spherecut
-description: Look at, check, reframe and render 360° video on this machine with Spherecut's tools (probe, look, analyze, check, doctor; project, edit, undo, render, job, compare), served by `spherecut mcp` or run as `spherecut call`. Use it for 360 footage, from an Insta360, GoPro MAX or DJI camera or any equirect MP4, MOV, MKV or WebM, to find where a moving subject is over time, to validate a 360 export for YouTube or for keeping, to find why a file stutters, or to reframe a clip into a flat or vertical video that follows the action.
+description: Look at, check, reframe and render 360° video on this machine with Spherecut's tools (probe, look, analyze, check, doctor; project, edit, undo, render, job, compare), served by `spherecut mcp` or run as `spherecut call`. Use it for 360 footage, from an Insta360, GoPro MAX or DJI camera or any equirect MP4, MOV, MKV or WebM, to find where a moving subject is over time, to validate a 360 export for YouTube or for keeping, to find why a file stutters, to reframe a clip into a flat or vertical video that follows the action, or to fine-tune a camera's stitch at its seam.
 ---
 
 # Spherecut
@@ -136,3 +136,43 @@ with its server; `spherecut render --json` is the same export.
    wrong frames: the wrong `from`, or not this project's render.
 8. `render` the whole project and follow it with `job` the same way.
    Report the file, its `check`, and the moments you keyed.
+
+## Fine-tune a camera's stitch
+
+This needs a server started with `--allow-write` and a `--write-root`:
+without one, `edit`, `undo`, `render` and `job` aren't listed.
+`spherecut call` runs all but `render` and `job`, since a render ends
+with its server; `spherecut render --json` is the same export.
+
+1. `probe` the camera's `.insv`: its `lenses` and `geometry` say it is a
+   pair of lenses that stitches. Without them (no calibration, or a
+   camera Spherecut doesn't stitch) there is no stitch to tune.
+2. `project` with a new `file` and `create: {"media": …}`. In its
+   summary, `media[].id` is the id `set_stitch` names, and
+   `media[].source.tune` the stitch's whole tune.
+3. `look` with `project` and `mode: "seam"`. Its tiles show lens A,
+   lens B and their difference (× 4: dark where they agree) at both
+   side seams and both poles. Each time's `seams[i].seam` gives the
+   numbers: `line` says them in a sentence, `terms_deg` are a0, a1, b1,
+   a2, b2, c0, c1 and d1 in degrees, `dominant` names the largest (or
+   `rest`, what the terms leave, where that is larger) once it reaches
+   0.03°, null under it, and `hint` what undoes it: its `words`, the
+   tune `field` and the `change` to it; `hint_line` is the hint in a
+   sentence.
+4. `edit` with `set_stitch`, the media's `id` and its whole `tune`,
+   the summary's with `hint.field` changed by `hint.change` (add the
+   change: `"lenses[1].ypr_deg[2]"` is the third of lens B's `ypr_deg`,
+   its roll). Send the tune whole; it is one undo step.
+5. `look` with `mode: "seam"` again: nothing named, or a smaller term
+   left. While a hint has a change, do 4 and 5 again from the tune you
+   last sent.
+6. Where `hint.change` is null, no one number undoes the term. For a0,
+   "scale or distance", the stitch distance and the lenses' focal scale
+   share it: step `q_per_m` a little (0.1 m⁻¹; higher is nearer), look
+   again and keep the step if a0 comes nearer 0; or leave it to the
+   window's Estimate distance. For a term with no `field`, the hint's
+   words say what to compare in the window's Stitch pane: report it.
+7. `render` with `draft: true` and a `range` of a few seconds, then
+   `job` with `wait: 30` until its `state` is `done`; `check` its file
+   or `compare` it with the project, as in the reframe recipe. Report
+   the seam's `line` before and after, and the tune you set.

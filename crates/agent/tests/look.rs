@@ -2,8 +2,11 @@
 //! machine's GPU or lavapipe: tiles in the request's order at the times
 //! they say, the views' and cube faces' markers where D33 puts them, the
 //! sphere's grid on the lines it labels, raw tiles of a file that isn't
-//! equirect, sheets, labels in their bands, the image budget, `output`, and
-//! every limit at the argument it is about.
+//! equirect, sheets, labels in their bands, the image budget, `output`,
+//! every limit at the argument it is about, and mode seam (M3 plan 14):
+//! lens A, lens B and their difference at both side seams and both poles,
+//! the seam's numbers on a planted roll of a project and of a file drawn
+//! under the X5's row, and what seam refuses.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -13,23 +16,29 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use spherecut_agent::error::codes;
-use spherecut_agent::limits::{JPEG_QSCALE, JPEG_QSCALE_MAX, MAX_IMAGE_BUDGET, MIN_TILE_WIDTH};
+use spherecut_agent::limits::{
+    DIFF_GAIN, JPEG_QSCALE, JPEG_QSCALE_MAX, MAX_IMAGE_BUDGET, MIN_TILE_WIDTH,
+};
 use spherecut_agent::rpc::{CallCx, Image, Tools};
 use spherecut_agent::still::{self, Options, PairOptions, Still};
 use spherecut_agent::tools::Spherecut;
 use spherecut_agent::{Roots, ToolError};
 use spherecut_camera::insta360::known;
-use spherecut_core::TimeSpec;
 use spherecut_core::cancel::StopSource;
+use spherecut_core::project::{Edit, Gains, Origin, file};
+use spherecut_core::{FrameTime, TimeSpec};
+use spherecut_export::source::Refusal;
 use spherecut_media::Source;
 use spherecut_media::backend::SeekMode;
 use spherecut_render::compare::sample_diff;
 use spherecut_render::{AdapterChoice, Depth, Filter, OutKind, Pixels, ViewParams};
 use spherecut_sphere::orient::Ypr;
 use spherecut_sphere::perspective::{Lens, Projection as LensProjection};
+use spherecut_sphere::rig::Tune;
 use spherecut_synth::insv::{Field, InsvFault, InsvSpec, write_insv};
 use spherecut_synth::lens::{compose, x5_like, x5_like_planted};
 use spherecut_synth::media::{self, Codec, Spec};
+use spherecut_synth::project::{StitchFixture, stitch_fixture_with, truth_tune, x5_row_spec};
 use spherecut_synth::{AXIS_MARKERS, RgbImage, decode_frame_code};
 use spherecut_testkit::control::must_fail;
 
@@ -1126,6 +1135,22 @@ fn each_limit_names_its_argument() {
             "times",
         ),
         (json!({"output": "a.png"}), codes::BAD_ARGUMENT, "output"),
+        // Mode seam's limits, before the file opens (M3 plan 14).
+        (
+            json!({"mode": "seam", "view": {"yaw": 3}}),
+            codes::BAD_ARGUMENT,
+            "view",
+        ),
+        (
+            json!({"mode": "seam", "assume_equirect": true}),
+            codes::BAD_ARGUMENT,
+            "assume_equirect",
+        ),
+        (
+            json!({"mode": "seam", "times": ["0", "1f", "2f"]}),
+            codes::OUT_OF_RANGE,
+            "times",
+        ),
         // 24 tiles of 112 pixels don't fit a 256-pixel image.
         (
             json!({"mode": "sheet", "count": 24, "size": 256}),
@@ -1172,26 +1197,770 @@ fn a_call_out_of_time_stops() {
     assert_eq!(e.code, codes::TIMED_OUT, "{e:?}");
 }
 
+// Mode seam (M3 plan 14): a camera's pair at both side seams and both
+// poles, lens A, lens B and their difference, with the seam's numbers.
+
+/// The places mode seam tiles, in its order, as each tile's `place` names
+/// them.
+const PLACES: [&str; 4] = ["right", "left", "up", "down"];
+
+/// What mode seam shows at each place, in its order, as each tile's
+/// `shows` names it.
+const SHOWS: [&str; 3] = ["lens_a", "lens_b", "difference"];
+
+/// The files mode seam's tests look at, written once a binary into
+/// subfolders of [`insv`]'s run folder's `seam`, so that [`sweep`] clears
+/// them with the rest and [`Insv::tools`] reads them: one folder a
+/// writer, since `write_insv` names a master and its work folder by the
+/// spec's name.
+struct SeamFiles {
+    /// `x5_row_spec(0.0)`'s master, in `seam/clean`: the X5 row's file,
+    /// which `look` on the file stitches as synth drew it.
+    clean: PathBuf,
+    /// `x5_row_spec(0.5)`'s, in `seam/rolled`: the same with lens B (block
+    /// 1) rolled 0.5° in the truth.
+    rolled: PathBuf,
+    /// Rung 3's file in `seam/fixture`, made a project under
+    /// [`rolled_tune`].
+    fixture: StitchFixture,
+    /// The fixture's Fixed project, saved beside it as
+    /// `seam/fixture/rolled.spherecut`.
+    rolled_project: PathBuf,
+    /// The same with one `set_stitch` of the truth's own tune, lens B
+    /// unrolled, recorded by the user: `seam/fixture/unrolled.spherecut`.
+    unrolled_project: PathBuf,
+    /// The fixture's Auto twin, whose ramp starts at a log ratio of 0:
+    /// `seam/fixture/rolled_auto.spherecut`.
+    rolled_auto: PathBuf,
+}
+
+/// Rung 3's truth's own tune (`truth_tune`: neither lens turned, q 0 for
+/// its far scene, a 3° feather) with lens B's roll (block 1's
+/// `ypr_deg[2]`) raised by 0.5°.
+fn rolled_tune() -> Tune {
+    let mut tune = truth_tune(&InsvSpec::rung3());
+    tune.lenses[1].ypr_deg[2] += 0.5;
+    tune
+}
+
+/// The seam files, written once a binary by three writers side by side:
+/// the two X5-row files and the rolled fixture, whose three projects are
+/// saved beside it.
+fn seam_files() -> &'static SeamFiles {
+    static FILES: OnceLock<SeamFiles> = OnceLock::new();
+    FILES.get_or_init(|| {
+        let began = Instant::now();
+        let seam = insv().dir.join("seam");
+        let written = |what: &str, began: Instant| {
+            eprintln!("{what} written in {:.3} s", began.elapsed().as_secs_f64());
+        };
+        let (clean, rolled, fixture) = std::thread::scope(|s| {
+            let row = |roll: f64, folder: &str| {
+                let dir = seam.join(folder);
+                s.spawn(move || {
+                    let began = Instant::now();
+                    let master = write_insv(&x5_row_spec(roll), &dir).unwrap().master;
+                    written(&format!("x5_row_spec({roll:.1})"), began);
+                    master
+                })
+            };
+            let clean = row(0.0, "clean");
+            let rolled = row(0.5, "rolled");
+            let dir = seam.join("fixture");
+            let fixture = s.spawn(move || {
+                let began = Instant::now();
+                let f = stitch_fixture_with(InsvSpec::rung3(), rolled_tune(), &dir).unwrap();
+                written("rung 3's rolled fixture", began);
+                f
+            });
+            (
+                clean.join().unwrap(),
+                rolled.join().unwrap(),
+                fixture.join().unwrap(),
+            )
+        });
+        let projects = seam.join("fixture");
+        let rolled_project = projects.join("rolled.spherecut");
+        file::save(&fixture.fixed, &rolled_project).unwrap();
+        let mut unrolled = fixture.fixed.clone();
+        let mut history = fixture.fixed_history.clone();
+        let media = unrolled.the_clip().media;
+        history
+            .record(
+                &mut unrolled,
+                "The test's unrolled tune",
+                Origin::User,
+                &[Edit::SetStitch {
+                    media,
+                    tune: Some(truth_tune(&InsvSpec::rung3())),
+                    gains: None,
+                    profile: None,
+                }],
+            )
+            .unwrap();
+        let unrolled_project = projects.join("unrolled.spherecut");
+        file::save(&unrolled, &unrolled_project).unwrap();
+        let rolled_auto = projects.join("rolled_auto.spherecut");
+        file::save(&fixture.auto, &rolled_auto).unwrap();
+        written("the seam files and their projects", began);
+        SeamFiles {
+            clean,
+            rolled,
+            fixture,
+            rolled_project,
+            unrolled_project,
+            rolled_auto,
+        }
+    })
+}
+
+/// `look` in mode seam with `args` and its PNG budget, timed: the result,
+/// its image and the call's seconds, printed beside `what` and the
+/// image's size.
+fn seam_look(tools: &Spherecut, what: &str, args: Value) -> (Value, Vec<Image>) {
+    let mut args = args;
+    args["mode"] = json!("seam");
+    let began = Instant::now();
+    let looked = look(tools, args.clone());
+    let took = began.elapsed().as_secs_f64();
+    let (r, images) = looked.unwrap_or_else(|e| panic!("{args}: {e:?}"));
+    let tiers: Vec<&Value> = r["seams"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|s| &s["seam"]["tier"])
+        .collect();
+    eprintln!(
+        "look seam on {what}: {took:.3} s, {} tiles at {} x {}, tier {tiers:?}",
+        r["tiles"].as_array().map_or(0, Vec::len),
+        r["image"]["width"],
+        r["image"]["height"],
+    );
+    (r, images)
+}
+
+/// The first time's seam in `r`.
+fn first_seam(r: &Value) -> &Value {
+    &r["seams"][0]["seam"]
+}
+
+/// That `seam` reads c0 (`terms_deg[5]`) at `deg` ± 0.05°.
+fn c0_reads(seam: &Value, deg: f64) -> Result<(), String> {
+    match seam["terms_deg"][5].as_f64() {
+        Some(c0) if (c0 - deg).abs() <= 0.05 => Ok(()),
+        c0 => Err(format!("c0 {c0:?}, not {deg} ± 0.05: {seam}")),
+    }
+}
+
+/// That `seam` names lens B's roll and undoes it: dominant `c0`, its
+/// hint the field `lenses[1].ypr_deg[2]` changed by `change` ± 0.05, and
+/// its hint line saying "roll".
+fn names_roll(seam: &Value, change: f64) -> Result<(), String> {
+    let hint = &seam["hint"];
+    let changed = hint["change"]
+        .as_f64()
+        .is_some_and(|c| (c - change).abs() <= 0.05);
+    let said = seam["hint_line"]
+        .as_str()
+        .is_some_and(|l| l.contains("roll"));
+    if seam["dominant"] == "c0" && hint["field"] == "lenses[1].ypr_deg[2]" && changed && said {
+        Ok(())
+    } else {
+        Err(format!("not lens B's roll undone by {change}: {seam}"))
+    }
+}
+
+/// That every tile and every seams entry of a project's look carries its
+/// `time`, the render's, and its `source`, the media's.
+fn timed_by_both(r: &Value) -> Result<(), String> {
+    let all = r["tiles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(r["seams"].as_array().into_iter().flatten());
+    for t in all {
+        if t["time"]["exact"].as_str().is_none() || t["source"]["exact"].as_str().is_none() {
+            return Err(format!("no time or no source: {t}"));
+        }
+    }
+    Ok(())
+}
+
+/// That the frame's gains reached the seam's step: for each channel,
+/// `step_ev − log_gain / ln 2` is `(ln g_B − ln g_A) / ln 2` of `gains`
+/// at the seams entry's `source` time, within 1e-9.
+fn gains_reached(entry: &Value, gains: &Gains) -> Result<(), String> {
+    use std::f64::consts::LN_2;
+    let source: FrameTime =
+        serde_json::from_value(entry["source"].clone()).map_err(|e| format!("{e}: {entry}"))?;
+    let g = gains.at(source.time);
+    let seam = &entry["seam"];
+    for c in 0..3 {
+        let want = (g[1][c].ln() - g[0][c].ln()) / LN_2;
+        let step = seam["step_ev"][c].as_f64();
+        let log_gain = seam["log_gain"][c].as_f64();
+        match (step, log_gain) {
+            (Some(s), Some(l)) if (s - l / LN_2 - want).abs() <= 1e-9 => {}
+            _ => {
+                return Err(format!(
+                    "channel {c}: step {step:?}, log gain {log_gain:?}, not {want} apart"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `look` with `project` in mode seam on rung 3's fixture, its Fixed
+/// project's tune rolling lens B +0.5° from the truth's: c0 reads 0.5° ±
+/// 0.05°, named "c0" with the hint `lenses[1].ypr_deg[2]` changed by
+/// −0.5 ± 0.05 and a hint line saying "roll"; every tile and the seams
+/// entry carry the render's time and the media's; and the project's
+/// Fixed gains (0.9 on lens B) reach the step, about −0.152 EV less the
+/// log gains. Controls: the project with the truth's own tune set by the
+/// user, through the 0.5° check and through the roll's, each failing
+/// (c0 near 0, nothing named); the tiles with one source taken out,
+/// through the time check; and the Auto twin at time 0, whose ramp starts
+/// at a log ratio of 0, through the Fixed gains' check, failing by about
+/// 0.152 EV.
 #[test]
-#[ignore = "M3.13 unit (c)"]
 fn look_seam_reports_a_planted_roll() {
-    todo!()
+    let began = Instant::now();
+    let files = seam_files();
+    let tools = insv().tools();
+    let (r, _) = seam_look(
+        &tools,
+        "the rolled project (768²)",
+        json!({"project": files.rolled_project}),
+    );
+    eprintln!("the rolled project's seams entry: {}", r["seams"][0]);
+    let seam = first_seam(&r);
+    c0_reads(seam, 0.5).unwrap();
+    names_roll(seam, -0.5).unwrap();
+    timed_by_both(&r).unwrap();
+    gains_reached(&r["seams"][0], &files.fixture.fixed_gains).unwrap();
+
+    let (unrolled, _) = seam_look(
+        &tools,
+        "the unrolled project (768²)",
+        json!({"project": files.unrolled_project}),
+    );
+    let still = first_seam(&unrolled);
+    let missed = must_fail("the unrolled project's c0", c0_reads(still, 0.5));
+    eprintln!("control, the unrolled project: {missed}");
+    must_fail("the unrolled project's roll", names_roll(still, -0.5));
+    let mut sourceless = r.clone();
+    if let Some(t) = sourceless["tiles"][11].as_object_mut() {
+        t.remove("source");
+    }
+    must_fail("a tile with no source", timed_by_both(&sourceless));
+    let (auto, _) = seam_look(
+        &tools,
+        "the rolled project's Auto twin (768²)",
+        json!({"project": files.rolled_auto, "times": ["0"]}),
+    );
+    let missed = must_fail(
+        "the Auto twin through the Fixed gains",
+        gains_reached(&auto["seams"][0], &files.fixture.fixed_gains),
+    );
+    eprintln!("control, the Auto twin: {missed}");
+    eprintln!(
+        "look_seam_reports_a_planted_roll: {:.3} s",
+        began.elapsed().as_secs_f64()
+    );
 }
 
+/// That `tiles` are mode seam's, `times` times of twelve: each time's
+/// places in [`PLACES`]' order, and at each its lenses and their
+/// difference in [`SHOWS`]'.
+fn in_seam_order(tiles: &[Value], times: usize) -> Result<(), String> {
+    let want: Vec<(&str, &str)> = (0..times)
+        .flat_map(|_| {
+            PLACES
+                .iter()
+                .flat_map(|&p| SHOWS.iter().map(move |&s| (p, s)))
+        })
+        .collect();
+    let got: Vec<(&str, &str)> = tiles
+        .iter()
+        .map(|t| {
+            (
+                t["place"].as_str().unwrap_or(""),
+                t["shows"].as_str().unwrap_or(""),
+            )
+        })
+        .collect();
+    if got == want {
+        Ok(())
+    } else {
+        Err(format!("{got:?}"))
+    }
+}
+
+/// That each difference tile in `tiles` (in seam order, three a place)
+/// is, channel for channel, min(255, `gain` × |a − b|) of its place's two
+/// lens tiles in `img`.
+fn differences_hold(img: &image::RgbImage, tiles: &[Value], gain: f64) -> Result<(), String> {
+    for place in tiles.chunks(3) {
+        let [a, b, d] = place else {
+            return Err(format!("{} tiles left over", place.len()));
+        };
+        let (a, b, d) = (picture_of(img, a), picture_of(img, b), picture_of(img, d));
+        if a.len() != d.len() || b.len() != d.len() {
+            return Err(format!("sizes {}, {} and {}", a.len(), b.len(), d.len()));
+        }
+        let off = a
+            .iter()
+            .zip(&b)
+            .zip(&d)
+            .filter(|&((&x, &y), &z)| (f64::from(x.abs_diff(y)) * gain).min(255.0) as u8 != z)
+            .count();
+        if off > 0 {
+            return Err(format!(
+                "{off} of {} channels at {} aren't × {gain}",
+                d.len(),
+                place[2]["place"]
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// That `a` and `b`, two tiles' pictures, are each lit (a channel above
+/// [`DARK`]) on at least a quarter of the pixels where either is: their
+/// two shares.
+fn both_lit(a: &[u8], b: &[u8]) -> Result<(f64, f64), String> {
+    let lit = |p: &[u8]| p.iter().any(|&c| c > DARK);
+    let (mut either, mut on_a, mut on_b) = (0usize, 0usize, 0usize);
+    for (pa, pb) in a.chunks(3).zip(b.chunks(3)) {
+        let (la, lb) = (lit(pa), lit(pb));
+        either += usize::from(la || lb);
+        on_a += usize::from(la);
+        on_b += usize::from(lb);
+    }
+    let share = |n: usize| n as f64 / either.max(1) as f64;
+    let shares = (share(on_a), share(on_b));
+    if either > 0 && shares.0 >= 0.25 && shares.1 >= 0.25 {
+        Ok(shares)
+    } else {
+        Err(format!("lit on {on_a} and {on_b} of {either}"))
+    }
+}
+
+/// `look` with `project` in mode seam at two times, as PNG: 24 tiles in
+/// place and show order, each difference tile min(255, 4 × |A − B|) of
+/// its place's lens tiles pixel for pixel, and both lenses lit on at least
+/// a quarter of what either lights at each place (each sees about half of
+/// a 90° view on the seam). Controls: the same tiles at × 8 (mode 7's
+/// gain), which differs where a place's lenses differ by 1 to 63 codes;
+/// the tiles in reverse order; and a lens tile beside an all-black one.
 #[test]
-#[ignore = "M3.13 unit (c)"]
 fn look_seam_tiles_both_side_seams_and_both_poles() {
-    todo!()
+    let began = Instant::now();
+    let files = seam_files();
+    let (r, images) = seam_look(
+        &insv().tools(),
+        "the rolled project at two times (768²)",
+        json!({"project": files.rolled_project, "times": ["0", "1f"], "format": "png"}),
+    );
+    let img = png(&images);
+    let tiles = r["tiles"].as_array().unwrap();
+    assert_eq!(tiles.len(), 24, "{r}");
+    in_seam_order(tiles, 2).unwrap();
+    differences_hold(&img, tiles, DIFF_GAIN).unwrap();
+    for place in tiles.chunks(3) {
+        let (a, b, d) = (
+            picture_of(&img, &place[0]),
+            picture_of(&img, &place[1]),
+            picture_of(&img, &place[2]),
+        );
+        let count = |p: &[u8], f: &dyn Fn(&[u8]) -> bool| p.chunks(3).filter(|&x| f(x)).count();
+        let lit = |x: &[u8]| x.iter().any(|&c| c > DARK);
+        let saturated = |x: &[u8]| x.contains(&255);
+        let shares = both_lit(&a, &b).unwrap();
+        eprintln!(
+            "{} at {}: lens A lit on {}, lens B on {} of {} pixels (shares {:.3} and {:.3}); \
+             the difference saturated on {}",
+            place[0]["place"],
+            place[0]["time"]["exact"],
+            count(&a, &lit),
+            count(&b, &lit),
+            a.len() / 3,
+            shares.0,
+            shares.1,
+            count(&d, &saturated),
+        );
+        must_fail(
+            "a lens beside a black tile",
+            both_lit(&a, &vec![0; a.len()]),
+        );
+    }
+    let missed = must_fail("× 8", differences_hold(&img, tiles, 2.0 * DIFF_GAIN));
+    eprintln!("control, × 8: {missed}");
+    let reversed: Vec<Value> = tiles.iter().rev().cloned().collect();
+    must_fail("the tiles reversed", in_seam_order(&reversed, 2));
+    eprintln!(
+        "look_seam_tiles_both_side_seams_and_both_poles: {:.3} s",
+        began.elapsed().as_secs_f64()
+    );
 }
 
+/// That `seam` reads clean: |c0| ≤ 0.05° and nothing named.
+fn reads_clean(seam: &Value) -> Result<(), String> {
+    match seam["terms_deg"][5].as_f64() {
+        Some(c0) if c0.abs() <= 0.05 && seam["dominant"].is_null() => Ok(()),
+        _ => Err(format!("not clean: {seam}")),
+    }
+}
+
+/// That `seam` names a roll: dominant `c0`, with c0 `sign`ed, and a hint
+/// line saying "roll".
+fn names_a_roll(seam: &Value, sign: f64) -> Result<(), String> {
+    let signed = seam["terms_deg"][5]
+        .as_f64()
+        .is_some_and(|c0| c0 * sign > 0.0);
+    let said = seam["hint_line"]
+        .as_str()
+        .is_some_and(|l| l.contains("roll"));
+    if seam["dominant"] == "c0" && signed && said {
+        Ok(())
+    } else {
+        Err(format!("no roll of sign {sign}: {seam}"))
+    }
+}
+
+/// `look` on the X5 row's own file in mode seam (the file's stitch: the
+/// table's row through `PairOptions::default()`, q 0.5 m⁻¹, the scene's
+/// 2 m): `x5_row_spec(0.0)`'s reads clean, |c0| ≤ 0.05° with nothing
+/// named, and `x5_row_spec(0.5)`'s names lens B's roll. The look's seam is
+/// `StillPair::reading` of the same frames with its line and hint line,
+/// whose own time is printed apart from the call's. Control: the 0.5°
+/// file through the clean check.
 #[test]
-#[ignore = "M3.13 unit (c)"]
 fn look_seam_on_an_insv_reads_the_rows_seam() {
-    todo!()
+    let began = Instant::now();
+    let files = seam_files();
+    let tools = insv().tools();
+    let (clean, _) = seam_look(
+        &tools,
+        "x5_row_spec(0.0)'s file (768²)",
+        json!({"file": files.clean}),
+    );
+    let seam = first_seam(&clean);
+    eprintln!("x5_row_spec(0.0)'s seams entry: {}", clean["seams"][0]);
+    reads_clean(seam).unwrap();
+    let (rolled, _) = seam_look(
+        &tools,
+        "x5_row_spec(0.5)'s file (768²)",
+        json!({"file": files.rolled}),
+    );
+    let rolled_seam = first_seam(&rolled);
+    eprintln!("x5_row_spec(0.5)'s seams entry: {}", rolled["seams"][0]);
+    names_a_roll(rolled_seam, 1.0).unwrap();
+    let missed = must_fail("the 0.5° file", reads_clean(rolled_seam));
+    eprintln!("control, the 0.5° file: {missed}");
+
+    // The reading itself, on the same frames as look decodes them.
+    let gpu = still::gpu(
+        &AdapterChoice::from_env().unwrap_or(AdapterChoice::Auto),
+        &Options::default(),
+    )
+    .unwrap();
+    let source = StopSource::new();
+    let stop = still::Stop::of(&source);
+    let src = Source::path(&files.clean);
+    let report = still::probe_report(src, &stop).unwrap();
+    let mut pair = Still::open_pair(
+        src,
+        &report,
+        Some(&gpu),
+        &Options::default(),
+        &PairOptions::default(),
+        &stop,
+        &mut Vec::new(),
+    )
+    .unwrap();
+    let d = pair
+        .seek(TimeSpec::default(), SeekMode::Exact, &mut Vec::new())
+        .unwrap();
+    let read = Instant::now();
+    let reading = pair.reading(&d).unwrap();
+    eprintln!(
+        "StillPair::reading of x5_row_spec(0.0)'s first frame: {:.3} s",
+        read.elapsed().as_secs_f64()
+    );
+    let mut own = serde_json::to_value(&reading).unwrap();
+    own["line"] = json!(reading.line());
+    own["hint_line"] = json!(reading.hint_line());
+    assert_eq!(seam, &own, "look's seam isn't the pair's reading");
+    for (name, s) in [
+        ("x5_row_spec(0.0)", seam),
+        ("x5_row_spec(0.5)", rolled_seam),
+    ] {
+        eprintln!(
+            "{name}: rest_rms_deg {}, median_ncc {}, valid_bins {}, informed_bins {}; {}",
+            s["rest_rms_deg"], s["median_ncc"], s["valid_bins"], s["informed_bins"], s["line"]
+        );
+    }
+    eprintln!(
+        "look_seam_on_an_insv_reads_the_rows_seam: {:.3} s",
+        began.elapsed().as_secs_f64()
+    );
 }
 
+/// That `got` is refused with `code` at `arg`, its message holding
+/// `words`, and its next `next` where one is given.
+fn refused_so(
+    got: &Result<(Value, Vec<Image>), ToolError>,
+    code: &str,
+    arg: &str,
+    words: &str,
+    next: Option<&str>,
+) -> Result<(), String> {
+    match got {
+        Err(e)
+            if e.code == code
+                && e.argument.as_deref() == Some(arg)
+                && e.message.contains(words)
+                && next.is_none_or(|n| e.next.as_deref() == Some(n)) =>
+        {
+            Ok(())
+        }
+        Err(e) => Err(format!("{e:?}")),
+        Ok((r, _)) => Err(format!(
+            "answered with {} tiles",
+            r["tiles"].as_array().map_or(0, Vec::len)
+        )),
+    }
+}
+
+/// That `e`, as an agent reads it, names none of the test's files: an
+/// error names a project's media by id and a file by its argument (F051).
+fn names_no_file(e: &ToolError) -> Result<(), String> {
+    let json = e.to_json().to_string();
+    match ["grid.mp4", ".insv", ".spherecut"]
+        .into_iter()
+        .find(|f| json.contains(f))
+    {
+        Some(f) => Err(format!("a file ({f}) named in an error: {json}")),
+        None => Ok(()),
+    }
+}
+
+/// The `next` of a refusal whose file shows its lenses only in `look`'s
+/// raw mode, as `tests/project.rs` has it.
+const RAW_VIEW: &str = "look at the file itself with mode \"raw\"";
+
+/// Mode seam refuses what it can't measure, each with its code, argument
+/// and words: a file of one stream, a pair with no calibration and a
+/// camera the table refuses (no stitch to measure, in still's words
+/// without "shown as its lenses"), all at `mode`; a project of one
+/// equirect at `mode`; a project of a pair whose lenses the frame lock
+/// refuses at `project`, in the export's words; and before any file
+/// opens, a view, `assume_equirect` and three times. Controls: each
+/// request made valid (`InsvSpec::small()`'s file for the file rows, at
+/// 384², whose call's time and reading are printed; the rolled project
+/// for the equirect one; the lock's row with the lock's comparison off on
+/// this thread; the view taken out, `assume_equirect` false and two
+/// times), each answering, through the same check. No refusal names a
+/// file (F051); its control is the lock's refusal worded by its file's
+/// path.
 #[test]
-#[ignore = "M3.13 unit (c)"]
 fn look_seam_refuses_what_it_cannot_measure() {
-    todo!()
+    use spherecut_export::source::switch;
+
+    let began = Instant::now();
+    let files = seam_files();
+    let dir = TempDir::new("seam-refused");
+    let writing = dir.writing();
+    let clip = grid(&dir.0, "grid", (256, 128), 4, false);
+    let project = |name: &str, media: &Path| {
+        let p = dir.0.join(name);
+        let cx = CallCx::standalone(Instant::now() + Duration::from_secs(50));
+        writing
+            .call(
+                "project",
+                json!({"file": p, "create": {"media": media}}),
+                &cx,
+            )
+            .unwrap();
+        p
+    };
+    let equirect = project("equirect.spherecut", &clip);
+    let stss = InsvSpec {
+        fault: Some(InsvFault::StssDiffer),
+        frames: 4,
+        ..InsvSpec::small()
+    };
+    let stss_file = write_insv(&stss, &dir.0.join("stss")).unwrap().master;
+    let unlocked = project("stss.spherecut", &stss_file);
+    let seam = |tools: &Spherecut, args: Value| {
+        let mut args = args;
+        args["mode"] = json!("seam");
+        look(tools, args)
+    };
+    let why = known::lookup(known::REFUSED_FIELD_2, "")
+        .refusal()
+        .expect("the row refuses");
+    let insvs = insv().tools();
+    let small = |extra: Value| {
+        let mut args = json!({"file": insv().small});
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        args
+    };
+
+    let one_stream = seam(&dir.tools(), json!({"file": clip}));
+    let uncalibrated = seam(&insvs, json!({"file": insv().uncalibrated}));
+    let refused = seam(&insvs, json!({"file": refused_file()}));
+    let flat = seam(&dir.tools(), json!({"project": equirect}));
+    let locked_out = seam(&dir.tools(), json!({"project": unlocked}));
+    let lock_words =
+        Refusal::LensesDontLock { field: "stss" }.message(Path::new("the project's media 1"));
+    let viewed = seam(&insvs, small(json!({"view": {"yaw": 90}})));
+    let assumed = seam(&insvs, small(json!({"assume_equirect": true})));
+    let three = seam(&insvs, small(json!({"times": ["0", "1f", "2f"]})));
+    let rows: [(&str, &_, &str, &str, String, Option<&str>); 8] = [
+        (
+            "one stream",
+            &one_stream,
+            codes::BAD_ARGUMENT,
+            "mode",
+            "isn't a camera's pair of lenses (it has 1 video stream)".to_owned(),
+            Some("mode view, sphere or sheet looks at it"),
+        ),
+        (
+            "no calibration",
+            &uncalibrated,
+            codes::BAD_ARGUMENT,
+            "mode",
+            "with no calibration: seam has no stitch to measure".to_owned(),
+            Some("mode raw shows its lenses"),
+        ),
+        (
+            "a refused camera",
+            &refused,
+            codes::BAD_ARGUMENT,
+            "mode",
+            format!("that isn't stitched ({why}): seam has no stitch to measure"),
+            Some("mode raw shows its lenses"),
+        ),
+        (
+            "an equirect project",
+            &flat,
+            codes::BAD_ARGUMENT,
+            "mode",
+            "the project's media is one equirect picture".to_owned(),
+            Some("look at the project with mode view or sheet"),
+        ),
+        (
+            "a pair the lock refuses",
+            &locked_out,
+            codes::NOT_EQUIRECT,
+            "project",
+            lock_words.clone(),
+            Some(RAW_VIEW),
+        ),
+        (
+            "a view",
+            &viewed,
+            codes::BAD_ARGUMENT,
+            "view",
+            "isn't used by mode seam".to_owned(),
+            None,
+        ),
+        (
+            "assume_equirect",
+            &assumed,
+            codes::BAD_ARGUMENT,
+            "assume_equirect",
+            "isn't used by mode seam: seam measures a camera's two lenses as they are stitched"
+                .to_owned(),
+            None,
+        ),
+        (
+            "three times",
+            &three,
+            codes::OUT_OF_RANGE,
+            "times",
+            "seam takes 2 times at most, twelve tiles each".to_owned(),
+            None,
+        ),
+    ];
+    for (name, got, code, arg, words, next) in &rows {
+        refused_so(got, code, arg, words, *next).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let e = got.as_ref().err().unwrap();
+        eprintln!(
+            "{name}: {} at {:?}: {:?}; valid {:?}; next {:?}",
+            e.code, e.argument, e.message, e.valid, e.next
+        );
+        names_no_file(e).unwrap_or_else(|m| panic!("{name}: {m}"));
+    }
+    // Control: the lock's row worded by its file's path, as F051 forbids.
+    let named = must_fail(
+        "a refusal that names its file",
+        names_no_file(
+            &ToolError::new(
+                codes::NOT_EQUIRECT,
+                Refusal::LensesDontLock { field: "stss" }.message(&stss_file),
+            )
+            .at("project"),
+        ),
+    );
+    eprintln!("control, a refusal that names its file: {named}");
+
+    // Controls: each request made valid.
+    let at_small = Instant::now();
+    let valid = seam(&insvs, small(json!({})));
+    let took = at_small.elapsed().as_secs_f64();
+    {
+        let (r, _) = valid.as_ref().expect("InsvSpec::small()'s file answers");
+        let s = first_seam(r);
+        eprintln!(
+            "look seam on InsvSpec::small()'s file (384²): {took:.3} s, tier {}, valid_bins {}, \
+             median_ncc {}; {}",
+            s["tier"], s["valid_bins"], s["median_ncc"], s["line"]
+        );
+    }
+    let two = seam(&insvs, small(json!({"times": ["0", "1f"]})));
+    let rolled = seam(&insvs, json!({"project": files.rolled_project}));
+    let unswitched = {
+        let _skipping = switch::skip(switch::ALL);
+        seam(&dir.tools(), json!({"project": unlocked}))
+    };
+    for (name, control) in [
+        ("two times", &two),
+        ("the rolled project", &rolled),
+        ("the lock's row with the lock's comparison off", &unswitched),
+    ] {
+        let (r, _) = control
+            .as_ref()
+            .unwrap_or_else(|e| panic!("{name} answers: {e:?}"));
+        eprintln!(
+            "{name}: {} tiles",
+            r["tiles"].as_array().map_or(0, Vec::len)
+        );
+    }
+    let controls = [
+        &valid,
+        &valid,
+        &valid,
+        &rolled,
+        &unswitched,
+        &valid,
+        &valid,
+        &two,
+    ];
+    for ((name, _, code, arg, words, next), control) in rows.iter().zip(controls) {
+        let missed = must_fail(
+            &format!("{name}, made valid"),
+            refused_so(control, code, arg, words, *next),
+        );
+        eprintln!("control, {name} made valid: {missed}");
+    }
+    eprintln!(
+        "look_seam_refuses_what_it_cannot_measure: {:.3} s",
+        began.elapsed().as_secs_f64()
+    );
 }
