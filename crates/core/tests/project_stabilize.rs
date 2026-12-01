@@ -55,6 +55,19 @@ fn check(s: &Stabilize) -> Result<(), Problem> {
     s.problems(ID, true, duration()).map_or(Ok(()), Err)
 }
 
+/// Every mode: the bounds hold in each (design 3.4), not only in Off.
+const MODES: [StabilizeMode; 4] = [
+    StabilizeMode::Off,
+    StabilizeMode::Lock,
+    StabilizeMode::Follow,
+    StabilizeMode::Free,
+];
+
+/// `check` of `s` with its mode set to `mode`.
+fn check_in(mode: StabilizeMode, s: &Stabilize) -> Result<(), Problem> {
+    check(&Stabilize { mode, ..s.clone() })
+}
+
 /// Each field's bounds as design 3.4's table writes them, and its unit in
 /// the words.
 const FIELDS: [(&str, f64, f64, &str); 5] = [
@@ -67,15 +80,25 @@ const FIELDS: [(&str, f64, f64, &str); 5] = [
 
 /// Whether core refuses `v` in `field` as out of range, with the words
 /// naming the media, the field, the value and the range.
-fn refused_in_words(field: &str, v: f64, lo: f64, hi: f64, unit: &str) -> Result<(), String> {
-    let p = match check(&with(field, v)) {
-        Ok(()) => return Err(format!("{field} = {v} passed")),
+fn refused_in_words(
+    mode: StabilizeMode,
+    field: &str,
+    v: f64,
+    lo: f64,
+    hi: f64,
+    unit: &str,
+) -> Result<(), String> {
+    let p = match check_in(mode, &with(field, v)) {
+        Ok(()) => return Err(format!("{mode:?}: {field} = {v} passed")),
         Err(p) => p,
     };
     let words =
         format!("media 12's stabilize.{field} of {v}{unit} is outside {lo}{unit} to {hi}{unit}");
     if p.code != Code::OutOfRange || p.message != words {
-        return Err(format!("{field} = {v}: {:?} {:?}", p.code, p.message));
+        return Err(format!(
+            "{mode:?}: {field} = {v}: {:?} {:?}",
+            p.code, p.message
+        ));
     }
     Ok(())
 }
@@ -91,25 +114,29 @@ fn stabilize_bounds_are_held_at_each_edge() {
     };
     assert_eq!(check(&none), Ok(()), "null max_correction_deg is none");
 
-    for (field, lo, hi, unit) in FIELDS {
-        for edge in [lo, hi] {
-            assert_eq!(check(&with(field, edge)), Ok(()), "{field} at {edge}");
+    // Each mode on a dual-fisheye pair: the bounds hold whatever the mode.
+    for mode in MODES {
+        for (field, lo, hi, unit) in FIELDS {
+            for edge in [lo, hi] {
+                let got = check_in(mode, &with(field, edge));
+                assert_eq!(got, Ok(()), "{mode:?}: {field} at {edge}");
+            }
+            for past in [lo.next_down(), hi.next_up()] {
+                refused_in_words(mode, field, past, lo, hi, unit).unwrap();
+            }
+            for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                refused_in_words(mode, field, bad, lo, hi, unit).unwrap();
+            }
+            // Control: one ULP inside each edge is taken for refused.
+            must_fail(
+                &format!("{mode:?}: {field} one ULP inside its low edge taken as refused"),
+                refused_in_words(mode, field, lo.next_up(), lo, hi, unit),
+            );
+            must_fail(
+                &format!("{mode:?}: {field} one ULP inside its high edge taken as refused"),
+                refused_in_words(mode, field, hi.next_down(), lo, hi, unit),
+            );
         }
-        for past in [lo.next_down(), hi.next_up()] {
-            refused_in_words(field, past, lo, hi, unit).unwrap();
-        }
-        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            refused_in_words(field, bad, lo, hi, unit).unwrap();
-        }
-        // Control: one ULP inside each edge is taken for refused.
-        must_fail(
-            &format!("{field} one ULP inside its low edge taken as refused"),
-            refused_in_words(field, lo.next_up(), lo, hi, unit),
-        );
-        must_fail(
-            &format!("{field} one ULP inside its high edge taken as refused"),
-            refused_in_words(field, hi.next_down(), lo, hi, unit),
-        );
     }
 
     // reference_s follows the duration given, not a constant.
@@ -122,15 +149,44 @@ fn stabilize_bounds_are_held_at_each_edge() {
     );
     assert_eq!(s.problems(ID, true, duration()), None);
 
-    // The first field out of range is the one named.
-    let mut two = with("smoothing_s", 11.0);
-    two.sync_offset_ms = f64::NAN;
-    assert!(
-        check(&two)
-            .unwrap_err()
-            .message
-            .contains("stabilize.smoothing_s")
-    );
+    // The first field out of range, in the block's field order, is the
+    // one named: every field out of range, then each put right in turn.
+    let mut all = Stabilize {
+        smoothing_s: 11.0,
+        heading_offset_deg: 181.0,
+        max_correction_deg: Some(f64::NAN),
+        reference_s: -1.0,
+        sync_offset_ms: f64::INFINITY,
+        ..Stabilize::default()
+    };
+    let named = |s: &Stabilize, field: &str| {
+        let p = check(s).unwrap_err();
+        p.message
+            .starts_with(&format!("media 12's stabilize.{field} of "))
+    };
+    let order = [
+        "smoothing_s",
+        "heading_offset_deg",
+        "max_correction_deg",
+        "reference_s",
+        "sync_offset_ms",
+    ];
+    for (i, field) in order.into_iter().enumerate() {
+        assert!(named(&all, field), "{field} named first");
+        // Control: the next field in order is not the one named yet.
+        if let Some(next) = order.get(i + 1) {
+            must_fail(&format!("{next} named before {field}"), named(&all, next));
+        }
+        let fixed = Stabilize::default();
+        match field {
+            "smoothing_s" => all.smoothing_s = fixed.smoothing_s,
+            "heading_offset_deg" => all.heading_offset_deg = fixed.heading_offset_deg,
+            "max_correction_deg" => all.max_correction_deg = fixed.max_correction_deg,
+            "reference_s" => all.reference_s = fixed.reference_s,
+            _ => all.sync_offset_ms = fixed.sync_offset_ms,
+        }
+    }
+    assert_eq!(check(&all), Ok(()));
 }
 
 /// Motion's check of core's block, in motion's radians.
