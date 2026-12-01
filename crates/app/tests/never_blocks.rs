@@ -6,13 +6,15 @@
 //! the viewer says it is decoding meanwhile; released, the first frame
 //! shows within 30 steps. A camera's file opens, its trailer read and its
 //! project made, under the same bound, until its pair shows stitched;
-//! with the Stitch pane open, gated and then locked, its edits too; a
-//! pair the lock refused, with the export window showing the export's
-//! refusal of it (the M3.11 review's R1); and an export's end, whose job
-//! holds its device's drop, under the same bound (F046).
+//! with the Stitch pane open, gated and then locked, its edits too; and
+//! an export's end, whose job holds its device's drop, under the same
+//! bound (F046).
 //!
 //! In its own test binary, so that the other kittests' rendering doesn't
-//! share its steps' time.
+//! share its steps' time. A pair the lock refused, with the export
+//! window showing the export's refusal of it (the M3.11 review's R1), is
+//! tests/never_blocks_refused.rs's, a binary of its own for the same
+//! reason.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -31,12 +33,10 @@ use spherecut_app::stitch::{PANE, StitchField};
 use spherecut_core::blocking::{OnBlock, mark_ui_thread_with, unmark_ui_thread};
 use spherecut_core::{FrameRate, Time};
 use spherecut_export::ExportFault;
-use spherecut_export::source::{Refusal, lock_field, pair_refusal};
 use spherecut_media::Source;
-use spherecut_media::backend::{FfmpegBackend, MediaBackend, VideoRequest, VideoStreamInfo};
-use spherecut_playback::{LockStatus, PlayState};
+use spherecut_media::backend::FfmpegBackend;
+use spherecut_playback::PlayState;
 use spherecut_synth::fake::GatedBackend;
-use spherecut_synth::insv::InsvFault;
 use spherecut_testkit::control::must_fail;
 
 /// The most a step may take.
@@ -362,105 +362,6 @@ fn the_app_never_waits_with_the_stitch_pane_open_and_a_pair_locked() {
     }
     eprintln!(
         "the pane's edits: the slowest of {} steps took {:?}",
-        clock.steps, clock.slowest
-    );
-
-    // eframe drops the app on the UI thread, still marked.
-    drop(h);
-    unmark_ui_thread();
-}
-
-/// The app never waits with a pair the lock refused and the export
-/// window's refusal of it showing (the M3.11 review's R1):
-/// `insv_fault(StssDiffer)` opened in a window over FFmpeg's backend once
-/// the harness is made, the thread marked and the guard shown live
-/// before; each step within [`STEP`] until the snapshot says the lock refused
-/// the pair on `stss` and its project is made; then the export window,
-/// each step within the bound until it shows `Refusal::LensesDontLock`'s
-/// words for `stss` with Start off, 30 steps more with it open, and its
-/// Start clicked, which starts nothing: the window reads the refusal
-/// from its snapshot, never from the tracks. Control: the export's own
-/// reading, `source::pair_refusal` of the same file with its lenses'
-/// decoders' infos (opened before the thread is marked), which refuses
-/// it on `stss` off the UI thread, panics on the marked thread through
-/// the timing tables' `may_block` rather than return.
-#[test]
-fn the_app_never_waits_with_a_refused_pair_and_its_export_refusal_shown() {
-    let file = common::insv_fault(InsvFault::StssDiffer);
-    let report = spherecut_media::probe::probe(&file).unwrap();
-    let source = spherecut_media::project::camera_source(Source::path(&file), &report)
-        .unwrap()
-        .expect("a source");
-    let backend = FfmpegBackend::new();
-    let infos: [VideoStreamInfo; 2] = source.tracks.map(|t| {
-        let request = VideoRequest {
-            stream: Some(t as usize),
-            ..VideoRequest::default()
-        };
-        backend.open_video(&file, &request).unwrap().info().clone()
-    });
-    let read = || pair_refusal(&backend, &file, &source, infos.each_ref());
-    let field = lock_field::STSS;
-    assert_eq!(read(), Some(Refusal::LensesDontLock { field }));
-    let words = Refusal::LensesDontLock { field }.message(&file);
-    let gpu = common::gpu();
-    let rs = common::render_state(&gpu);
-    let parts = common::parts(&gpu, Arc::new(FfmpegBackend::new()));
-
-    mark_ui_thread_with(OnBlock::Panic);
-    assert!(std::panic::catch_unwind(|| spherecut_core::may_block("a test's wait")).is_err());
-    let returned = std::panic::catch_unwind(AssertUnwindSafe(read)).is_ok();
-    must_fail("pair_refusal on the UI thread: it returned", returned);
-    // Opened once the harness is built, whose build runs passes of its
-    // own, so that every pass of the open is timed here.
-    let mut h = common::harness(SpherecutApp::new(parts), &rs, [960.0, 600.0], 1.0);
-    h.state_mut().state.open(file.clone());
-    let mut clock = Clock {
-        slowest: Duration::ZERO,
-        steps: 0,
-    };
-    let refused = |h: &Harness<'_, SpherecutApp>| {
-        let s = &h.state().state;
-        let on = s.snapshot.lock.map(|l| l.status);
-        s.snapshot.path.as_deref() == Some(file.as_path())
-            && on == Some(LockStatus::Refused { field })
-            && s.reframe.doc.is_some()
-            && !s.reframe.pending()
-    };
-    let began = Instant::now();
-    while !refused(&h) {
-        clock.step(&mut h, "until refused");
-        assert!(
-            began.elapsed() < Duration::from_secs(20),
-            "not refused on {field} within 20 s: {:?}",
-            h.state().state.snapshot.lock
-        );
-    }
-    eprintln!(
-        "refused on {field} at step {}, the slowest step so far {:?}",
-        clock.steps, clock.slowest
-    );
-
-    // The export window, until it shows the refusal.
-    h.key_press_modifiers(Modifiers::COMMAND, Key::E);
-    while h.query_by_label(&words).is_none() {
-        clock.step(&mut h, "the export window");
-        assert!(
-            began.elapsed() < Duration::from_secs(30),
-            "the export window showed no refusal within 30 s"
-        );
-    }
-    for _ in 0..30 {
-        clock.step(&mut h, "the refusal shown");
-    }
-    let start = h.get_by_label("Start");
-    assert!(start.accesskit_node().is_disabled(), "Start is on");
-    start.click();
-    clock.step(&mut h, "Start clicked");
-    assert!(!h.state().state.export.running(), "an export started");
-    let _ = h.get_by_label(&words);
-    eprintln!(
-        "the export window's refusal: the slowest of {} steps took {:?}",
         clock.steps, clock.slowest
     );
 
