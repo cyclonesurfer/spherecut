@@ -9805,6 +9805,18 @@ VA-API download, else software (D52's notes); none goes through the
 window's device, since each download brings the frames to RAM as
 VA-API's did.
 
+*Updated 2026-12-01 by D70 (M3.13):* Estimate distance, the Stitch
+pane's second job that decodes (D70's note of this date), stands aside
+as the export does: `Pace::stand_aside` runs before it opens its
+decoders and before each frame, so it starts nothing while the viewer
+plays, the frame in flight finishes, Cancel still ends it at once, and
+the pane says "Waiting while the viewer plays". It stands aside on a
+second `Pace` of its own, `AppState::estimate_pace`, which the UI passes
+each pass beside the export's, with the viewer's wish to play and
+neither held nor led, so that the export's counts and tests stay the
+export's (`crates/app/tests/estimate_pace.rs`). The exposure analysis
+that would stand aside the same way is M3.15's.
+
 ## D57. Projects for agents: the folder handle, the lock, the history file, and the project tools
 
 *2026-10-31, A2 slices A2.1 (core), A2.2 (the tools) and A2.3 (the
@@ -11994,6 +12006,16 @@ the fit's numbers now are what 8.4 names them.
   tilts that trade against it; every judging fit now frees the height
   where stage F freed it.
 
+*Updated 2026-12-01 by D70 (M3.13):* "13.4's target size is still
+Measure seam's to settle (M3.13)" is settled: Measure seam takes a
+tier's size, chosen by `seam::tier_for` from the source's scale across
+the seam (Tier 2 where both lenses reach its 8 px/°, else Tier 1), and
+no spec gains a second scale. The reading, `seam::read` of
+`bin_shifts` under the rig the strips were drawn by, with its dominant
+term and its hint (`seam::reading`), is the one function the tests
+(`crates/render/tests/fine_tune.rs`), the window's Measure seam and
+agents' `look` in mode seam call.
+
 ## D66. Stitching in the projection pass: an entry point per source kind, the rig in its own bind group, no intermediate equirect
 
 *2026-11-14, M3 slice M3.7. The M3 plan, `docs/design/m3-plan.md`
@@ -13677,6 +13699,41 @@ tests, F046's export across its end among them, its steps took up to
 279 ms, and alone they take 86.7 to 120.8 ms over 10 runs (D69's note
 of the same date). `never_blocks.rs` keeps the pane held and Swap
 lenses taken with a pair locked.
+
+*Updated 2026-12-01 (M3.13):* what D70's row lists under M3.13 is
+built (`crates/app/src/fine_tune.rs`). An Alt-press within 8° of the
+seam's plane, where lens B sees the point, starts a seam drag; an
+Alt-press elsewhere is the ordinary look drag. Each move solves the
+view that would carry the press's direction under the pointer
+(`grab::solve_free`, as the look drag does) and turns lens B by that
+turn in the rig's frame through `Rig::turned_tune`, its angles held to
+±15° (`bounds::YPR_DEG`); Shift+Alt's vertical drag sets q instead,
+0.005 m⁻¹ a point, up nearer, within `bounds::Q_PER_M`. Each drag
+previews on a clone of the project through core's `Gesture`, as the
+Stitch pane's numbers do, and is one `set_stitch` on release, one undo
+step, "Drag lens B at the seam" or "Drag distance";
+Escape, a lost drag, play, a seek or a step cancels it and keeps
+nothing. Measure seam is a job on the viewer's shown slots: a
+`render::still::SlotStrips` of its own at `seam::tier_for`'s strips
+draws the pair's strips from the slots on screen, reads them back on a
+worker, and `seam::read` gives the pane its line and its hint in the
+reading's words ("Mostly roll: drag lens B along the seam"); its answer
+is dropped when the project, the media, the rig or the frames on screen
+change. Estimate distance is a job with its own pace
+(`AppState::estimate_pace`; D56's note of this date): it decodes the
+master's two tracks in software from the keyframe before t − 1 s to
+t + 1 s, fits 5 of those frames (`seam::fit::distance::sector_q`), and
+ends in one `set_stitch` labelled "Estimate distance", q clamped to
+`bounds::Q_PER_M` with "clamped from" in its line where it was; a tune
+changed while it ran drops it ("The tune changed while it ran: press it
+again"), and Cancel ends it at once. 13.4's "1440×128" target and its
+"DEBUG 4 and 5" are superseded by amendment 5 and the tier: Measure seam
+draws `StripSpec`'s grid at Tier 1 or Tier 2 as the source's scale
+chooses, never a 1440 × 128 target or debug modes 4 and 5 (D65's note
+of this date). The Revisit's "M3.13 adds Alt-drag, Measure seam and
+Estimate distance" has come; `crates/app/tests/fine_tune.rs`'s
+`fine_tune_end_to_end_on_one_fixture` holds the three on one fixture,
+with look's mode seam reading the same roll.
 
 ## D77. A slot's 8-bit planes can't be rendered to: RADV's DCC and odin's wrong luma blocks
 
