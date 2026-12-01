@@ -96,6 +96,9 @@ Index:
 - D105. Sync: the file's exposure times, and Sync from the picture when they fail
 - D106. ambiX rotation by the picture's rotation
 - D107. The X5's IMU
+- D108. One joiner of a camera's IMU and its frames, `media::motion`, on the master's clock
+- D109. `S` folded into the view's rotation on the CPU, as `S⁻¹ · q`
+- D110. Schema 4: each media's `stabilize` block and `set_stabilize`
 
 ## D1. Rust stable, edition 2024, MSRV 1.95
 
@@ -14546,6 +14549,129 @@ gravity spread through M4.1's reader is 8.29° at the median, not 7.3°.
 (`ImuModel::delta_cam_s`); a frame's IMU time is
 `FrameClock::imu_time_s`. The bias at rest reads (−0.1335, 0.0239,
 0.0569) °/s by the grouped median, matching section 3.1.
+
+## D108. One joiner of a camera's IMU and its frames, `media::motion`, on the master's clock
+
+*2026-12-01, M4.7 and M4.8 (m4-plan amendment 3, items 56, 62 and 64;
+integration design 1.1 to 1.3, 4.7).*
+
+D100 left "whoever uses both joins camera and motion" open; the export,
+the CLI, agents, the app and the Tier 2c tests would each have written
+it. The join lives once in `spherecut_media::motion` (media gains
+`spherecut-motion`, pure, as a dependency): `read` calls camera's
+readers in order (the trailer, the metadata, record 3, record 4 and the
+frames' clock), turns the samples into motion's through the model's
+measured mount (`ImuModel::of`; an unmeasured model is
+`MotionError::UnmeasuredModel`, so M4 stabilises measured models only,
+the X5), and fuses them once (`ClipMotion::analyse`). A `Stabilizer` is
+that motion under one `Stabilize` block, `S` at any clip time
+(`at_clip`). `cached` and `stabilizer_for` keep LRUs of four, keyed by
+the canonical path and the media's fingerprint (and the block bit for
+bit), reading with no lock held and caching no error; `imu_present`
+answers from the trailer's index and the metadata alone, reading no
+payload, for the warnings an edit gives (D110).
+
+**The clock is the master's, always.** Record 4 is the master's in a
+master and in its LRV alike, while an LRV's video runs at 29.97 with
+half or a quarter of a 59.94 or 119.88 master's frames. So `ClipClock`
+maps clip time `t` to master frame `t · master_rate`, the rate measured
+from record 4's own stamp spacing (the nearest of the X5's four rates),
+and master frame m's picture is the gyro's at `E[i0 + first_shown + m]
++ δ_cam`; the opened file's frame index and rate are never the index,
+and an LRV and its master give the same `S` at equal clip times. Clip
+time 0 is the first frame shown; record 4's `i0` is taken to be the
+first coded frame, a rule no camera file with an edit-list lead-in has
+tested (`MotionReport::lead_in_assumed` when the tables can't be read).
+A file whose record 4 can't place its frames runs on its pts, which only
+Sync's offset can place.
+
+**The visual pairs' one home is export** (`spherecut_export::visual`,
+which export's `spherecut-motion` dependency serves): the app depends on
+export but not on agent (ARCHITECTURE.md's crate map), so M4.9's Sync job
+could not call `agent::still`, and export already decodes and renders.
+Its body is unit 8C's, not yet written (`visual_pairs` is a `todo!()`
+stub at M4.7's tip).
+
+Instead of: each surface joining camera and motion itself (five copies
+of the clock and the mount); an LRV's own frame index (2× or 4× wrong on
+the IMU's clock, which `frames_outside` cannot see); `visual_pairs` in
+`agent::still`, which the app cannot reach.
+
+## D109. `S` folded into the view's rotation on the CPU, as `S⁻¹ · q`
+
+*2026-12-01, M4.8 (m4-plan amendment 3, item 57; integration design
+1.4, 4.1, 4.5).*
+
+A view `q` (display from view) samples the rig at `S⁻¹ · q · v`, `S`
+being display from rig (D101), so the renderer is handed the
+orientation `S⁻¹ · q`: `ViewParams::turned(s)` gives it, normalised, and
+`FrameViews::turned(s)` turns every view of a frame by the one `S`. The
+uniform's `rot` carries it, which m3-plan 10.2 reserved for M4 ("M4's
+stabilisation rotation goes in the view uniform"); `ray_at` turns the
+lens ray and the equirect output's direction alike, so `fs_project`,
+`fs_rig` and M3.20's caps (rig space) take the turned ray, and the seam
+strip pass, which reads no `rot`, stays in the rig frame. The WGSL, the
+uniform's layout and the signatures of `view_at`, `frame_views` and
+`frame_views_at` are unchanged. One `S` per shown source frame, at its
+exposure time: every motion-blur sub-view of the frame shares it, and
+the blur's sample count is the keys' as before. Off never calls
+`turned` (no stabiliser), and `turned(I)` returns the view bit for bit,
+so Off is M3's picture byte for byte. Rung 2 on the GPU
+(`render/tests/stabilize.rs`, lavapipe) holds Lock to frame 0 through a
+front flip and a walk, equirect and `fs_rig` alike, and at an output
+turned 90° in yaw tells `S⁻¹ · q` from `q · S⁻¹`.
+
+Instead of: a separate `stab0..2` matrix in the WGSL `View` with
+`ray_at` returning `stab * rot * e`. It would keep the display direction
+apart inside the shader, which only a world-anchored nadir cap needs (not
+in M4), at the cost of every golden's uniform bytes, the naga offset
+test, an f32 product per ray and a conflict with M3.20's uniform work. If
+a cap is anchored to the world later, that is the time to add it.
+
+## D110. Schema 4: each media's `stabilize` block and `set_stabilize`
+
+*2026-12-01, M4.7 (m4-plan amendment 3, items 59 to 61; integration
+design 3.1 to 3.6).*
+
+Every media gains a `stabilize` block: `mode` (`off`, `lock`, `follow`,
+`free`), `smoothing_s` (0 to 10), `heading_offset_deg` (−180 to 180),
+`max_correction_deg` (null or 0 to 180), `reference_s` (the clip time
+Lock takes its heading at, 0 to the media's duration) and
+`sync_offset_ms` (added to the file's frame clock, within an hour: a
+frame's IMU time is its file time, `E[i0 + n] + δ_cam` or its pts, plus
+this). Per media, as M2 has one clip a media. Schema 4 writes it for
+every media and refuses a schema 4 media without it; a schema 1 to 3
+media has none, reads as Off and is not rewritten, and one holding a
+`stabilize` is refused. `validate` refuses a mode other than Off unless
+the source is a camera's dual-fisheye pair (an equirect or EAC picture's
+frame isn't known to be the rig's: another tool's stitch, or levelled
+already), and holds the five bounds, `smoothing_s` and
+`max_correction_deg` equal to motion's own checks. Whether a file has an
+IMU is not `validate`'s question: the project may move between machines.
+
+`Edit::SetStabilize { media, stabilize }` replaces the whole block (op
+25), its inverse the block that was there, as `SetCaps`. Agents send
+`set_stabilize` partial: the server merges the fields given onto the
+media's block and records the whole edit, so undo is exact, and it
+merges onto the block **the call's earlier edits leave** (edit's `run`
+expands each edit against a scratch copy with the earlier ones applied),
+since merged against the project as loaded a second `set_stabilize` in
+one call would undo the first. A mode other than Off on a file without
+an IMU M4 can use (no Insta360 trailer, no record 3, an unmeasured
+model) applies, with the warning `no_imu`, decided from the trailer's
+index alone (`media::motion::imu_present`, D108), once a call for each
+media: analysing the IMU inside `edit` is not done (D72). `project`'s
+summary gives each media's block. The fixtures follow D47:
+`schema4.spherecut` is the blessed one, `schema3.spherecut` is frozen
+beside schema 1 and 2.
+
+Instead of: a project-wide setting (one camera's settings on another's
+clip); a block whose absent fields default (a partial edit's undo would
+not be exact); Lock's heading only from `heading_offset_deg`, with no
+reference time (m4-plan 7.1's "reference time" defined nowhere);
+`no_imu` found by analysing in `edit` (seconds for an hour of IMU, past
+any tool's deadline); and stabilising equirect sources by the file's
+rig-frame `S`.
 
 ## Open
 

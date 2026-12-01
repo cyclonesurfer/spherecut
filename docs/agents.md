@@ -554,7 +554,21 @@ the file itself give the table's words for why it isn't stitched, and
 never that it has no calibration, nor that `frame` and `look` stitch
 it. Three ops change a source: `set_source`,
 `set_stitch` (the tune, the gains or both) and `set_caps` (the nadir
-and zenith caps). `set_source` takes `{"kind": "equirect"}`; the
+and zenith caps). Since M4.7 (schema 4, D110) `set_stabilize` sets a
+media's stabilisation, the `stabilize` block that `project` gives for
+each media: `mode` (`off`, `lock`, `follow` or `free`), `smoothing_s`,
+`heading_offset_deg`, `max_correction_deg` (or null), `reference_s`
+(where `lock` takes its heading) and `sync_offset_ms`. It may be sent
+partial: the fields given are merged onto the media's block as the
+call's earlier edits leave it, and the whole block is recorded, so
+`[{"op": "set_stabilize", "media": 12, "stabilize": {"mode": "lock"}},
+{"op": "set_stabilize", "media": 12, "stabilize": {"smoothing_s": 3}}]`
+sets both, and one `undo` takes the call back exactly. A mode other
+than `off` is `bad_edit` on a media that isn't a camera's pair (an
+equirect's frame isn't known to be the camera's), and on a pair whose
+file has no IMU Spherecut can use it applies with the warning `no_imu`.
+No render applies the block before M4.8's unit 8C: until then frames
+are shown as at `off`. `set_source` takes `{"kind": "equirect"}`; the
 camera form `{"kind": "camera", "binding": "direct"}`, which the
 server makes whole from the media's file beneath the roots, as
 `create` would, with the geometry's binding the one given and its
@@ -724,6 +738,7 @@ and says what it left out or doubts. The tools' own codes:
 | `history_not_saved` | `edit`, `undo` | The project was saved but its history wasn't: `undo` can't take the step back |
 | `not_flushed` | `project`, `edit`, `undo` | The project was saved, but its folder couldn't be flushed to disk after: the change stands, so don't make it again, though a crash before the disk catches up could lose it |
 | `outside_trim` | `edit` | Keys or markers the edits left outside the clip's trim, which no render shows |
+| `no_imu` | `edit` | `set_stabilize` to a mode other than `off` on a camera's pair whose file has no IMU Spherecut can use: no Insta360 trailer, no IMU record, or a camera whose IMU was never measured, said in the message. Decided from the trailer's index, never by reading the samples, once a call for each media. The edit stands; frames are shown as at `off` (M4.7) |
 | `sheet_left_out` | `compare` | `sheet` was asked for, but the video's shape leaves its tiles too small to label |
 
 The others are the CLI's, with the meanings `docs/cli-json.md` gives
@@ -846,3 +861,4 @@ name and meaning (D27). A change that breaks that is a new version.
 |---|---|---|
 | 1 | 2026-10-30 | A1: `probe`, `look`, `analyze`, `check`, `doctor` |
 | 1 | 2026-10-31 | A2, fields and tools added: `project`, `edit`, `undo`, `render`, `job`, `compare`; `project` in `look` and `check` |
+| 1 | 2026-12-01 | M4.7, fields and ops added: `set_stabilize` (schema 4, D110), `stabilize` in `project`'s media, the warning `no_imu` |

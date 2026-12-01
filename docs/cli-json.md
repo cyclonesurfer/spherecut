@@ -180,7 +180,7 @@ The run's `error.code`:
 | `not_equirect` | 1 | frame: the file isn't tagged as a stitched equirect (dual fisheye, a cubemap, an LRV proxy, a 2:1 picture without spherical metadata); the message says what it is. `--equirect` renders it as one anyway. A camera's pair of lenses (an Insta360 file) is stitched, on the GPU or under `--reference` on the CPU (M3.7); a pair that can't be stitched (no calibration, a trailer, record or calibration string that can't be read, a camera the table says isn't stitchable, a rig that can't be built) is `not_equirect`, the message naming the part at fault and saying that `--lens 0|1` shows each lens as coded; all but the rig are refused before the GPU is opened, so on a host with no GPU too |
 | `out_of_range` | 1 | frame: no frame at the time or number asked for: it is past the end, or so far past it that the stream's timestamps can't hold it. The message gives the clip's range, or its frame count |
 | `cancelled` | 4 | frame: interrupted by the first Ctrl+C (SIGINT); no output file is written, and the temporary file is removed |
-| `no_imu` | 1 | frame `--stabilize`: the file has no IMU Spherecut can use (no Insta360 trailer, no IMU record, or a camera whose IMU was never measured), so the frame can't be stabilised; the message says which (M4.8) |
+| `no_imu` | 1 | frame `--stabilize`: the file has no IMU Spherecut can use (no Insta360 trailer, no IMU record, or a camera whose IMU was never measured), so the frame can't be stabilised; the message says which. Arrives with M4.8's unit 8C, which adds `--stabilize`: no build gives it yet |
 
 A file's `error.code` in probe (`result.files[].error.code`):
 
@@ -345,7 +345,7 @@ render's `warnings[].code`, which don't fail the run: `stereo_left_eye`,
 | `audio_ends_early` | The clip's audio ends before the export does: silence after, or a shorter copy |
 | `free_space_unknown` | The output's folder can't say how much room it has, so it wasn't checked |
 | `lens_short` | The clip's media is a camera's pair one of whose lenses has fewer frames than the other: the export ends at the shorter lens's last frame, where the player ends the pair, and the message is the viewer's words for it, the lens named as the window names it ("Lens A, track 1 has 1 fewer frame than the other lens") |
-| `not_stabilized` | The clip's media asks for stabilisation (its `stabilize` mode isn't `off`) and it can't be applied, so the frames are rendered as at Off: "media {id} is not stabilised: {why}", why being no IMU in the file, a camera whose IMU was never measured, frames outside the IMU's span (Sync it), or an IMU that couldn't be read. `frame --project` gives it so too (M4.8) |
+| `not_stabilized` | The clip's media asks for stabilisation (its `stabilize` mode isn't `off`) and it can't be applied, so the frames are rendered as at Off: "media {id} is not stabilised: {why}", why being no IMU in the file, a camera whose IMU was never measured, frames outside the IMU's span (Sync it), or an IMU that couldn't be read. `frame --project` gives it so too. Arrives with M4.8's unit 8C: until then no surface stabilises, and none gives it |
 
 A hardware encoder or decode the export didn't take is not a warning:
 it is `fallback` and `decode.fallback` in the result, and the progress
