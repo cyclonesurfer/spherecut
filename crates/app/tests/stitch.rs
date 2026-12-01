@@ -3887,7 +3887,11 @@ impl std::fmt::Display for OtherDriver {
 fn by_the_other_driver_rule(got: &Pic, want: &Pic) -> (OtherDriver, Result<(), String>) {
     let psnr = compare::psnr(got.view(), want.view()).unwrap();
     let ssim = compare::ssim(got.view(), want.view()).unwrap();
-    let past = compare::diff_stats(got.view(), want.view(), 4.0 / 255.0).unwrap();
+    // Half an LSB past 4: a channel exactly 4 LSB off is (v + 4) / 255
+    // − v / 255 in f64, a rounding above 4.0 / 255.0 for some v, which
+    // a threshold of 4.0 / 255.0 counted as past 4 (the export's copy's
+    // fault, mended in M3.11's fix round).
+    let past = compare::diff_stats(got.view(), want.view(), 4.5 / 255.0).unwrap();
     let d = OtherDriver {
         psnr,
         ssim,
@@ -3910,6 +3914,118 @@ fn by_the_other_driver_rule(got: &Pic, want: &Pic) -> (OtherDriver, Result<(), S
         Err(fails.join("; "))
     };
     (d, verdict)
+}
+
+/// A grey 64 × 48 picture whose pixels run through the 8-bit values
+/// 64 to 191 ([`the_other_driver_rule_counts_whole_steps`]'s), so that
+/// any of them may be moved up by 9 LSB.
+fn ramp() -> Pic {
+    let size = (64, 48);
+    let rgb = (0..size.1)
+        .flat_map(|y| (0..size.0).map(move |x| 64 + ((x + 3 * y) % 128) as u8))
+        .flat_map(|v| [v; 3])
+        .collect();
+    Pic { size, rgb }
+}
+
+/// `pic` with the channels of pixels `which` moved up by `lsb`.
+fn moved_up(pic: &Pic, which: std::ops::Range<usize>, lsb: u8) -> Pic {
+    let mut rgb = pic.rgb.clone();
+    for c in &mut rgb[which.start * 3..which.end * 3] {
+        *c += lsb;
+    }
+    Pic {
+        size: pic.size,
+        rgb,
+    }
+}
+
+/// [`by_the_other_driver_rule`]'s count: no pixel more than 4 LSB off.
+fn none_past_4(d: &OtherDriver) -> Result<(), String> {
+    if d.past_4 == 0 {
+        Ok(())
+    } else {
+        Err(format!("{} pixels more than 4 LSB off", d.past_4))
+    }
+}
+
+/// Rung 5's judge, [`by_the_other_driver_rule`], counts a channel as
+/// more than 4 LSB off only when it is 5 or more off, as D32's words
+/// say and as render's goldens and the CLI's frame tests count it, in
+/// whole 8-bit steps; M3.11's Tier 2 group found the export's copy of
+/// it counting some channels exactly 4 LSB off, through f64's rounding
+/// of `(v + 4) / 255 − v / 255` past `4.0 / 255.0`. On [`ramp`]: the
+/// picture against itself keeps the rule, and so does a copy at the
+/// rule's bounds (4 pixels past 4 LSB, the largest 8). Every channel 4
+/// LSB up counts no pixel past 4 LSB, and fails the rule on PSNR alone
+/// (36.09 dB); control: every channel 5 LSB up counts them all. Each
+/// other arm fails alone too, its words naming it and no other: five
+/// pixels 5 LSB up, and one pixel 9 LSB up. It needs no window.
+#[test]
+fn the_other_driver_rule_counts_whole_steps() {
+    let _t = timed("the_other_driver_rule_counts_whole_steps");
+    let want = ramp();
+    let pixels = (want.size.0 * want.size.1) as usize;
+    let rule = |got: &Pic| by_the_other_driver_rule(got, &want);
+    let (d, verdict) = rule(&want);
+    verdict.unwrap();
+    eprintln!("the ramp against itself: {d}");
+    let edge = moved_up(&moved_up(&want, 0..3, 5), 3..4, 8);
+    let (d, verdict) = rule(&edge);
+    verdict.unwrap_or_else(|why| panic!("at the rule's bounds: {d}: {why}"));
+    assert_eq!((d.past_4, d.largest_lsb.round()), (4, 8.0), "{d}");
+    eprintln!("at the rule's bounds: {d}");
+
+    // Every channel 4 LSB up: no pixel is past 4 LSB.
+    let (d, verdict) = rule(&moved_up(&want, 0..pixels, 4));
+    eprintln!("every channel 4 LSB up: {d}");
+    let mut failed = Vec::new();
+    if let Err(why) = none_past_4(&d) {
+        failed.push(format!("every channel 4 LSB up: {why}"));
+    }
+    match verdict {
+        Err(why) if why.starts_with("PSNR") && !why.contains(';') => {}
+        other => failed.push(format!(
+            "every channel 4 LSB up fails on PSNR alone: {other:?}"
+        )),
+    }
+    let (five, _) = rule(&moved_up(&want, 0..pixels, 5));
+    eprintln!("every channel 5 LSB up: {five}");
+    must_fail(
+        "every channel 5 LSB up: no pixel past 4",
+        none_past_4(&five),
+    );
+    assert_eq!(five.past_4, pixels, "{five}");
+
+    // Each other arm alone.
+    let arm = |what: &str, got: &Pic, words: &str| {
+        let (d, verdict) = rule(got);
+        let why = must_fail(what, verdict);
+        if !why.contains(words) || why.contains(';') {
+            return Err(format!(
+                "{what} fails on another arm too, or another alone: {d}: {why}"
+            ));
+        }
+        eprintln!("{what}: {d}: fails ({why})");
+        Ok(())
+    };
+    for (what, got, words) in [
+        (
+            "five pixels 5 LSB up keep the rule",
+            moved_up(&want, 0..5, 5),
+            "pixels more than 4 LSB off",
+        ),
+        (
+            "a pixel 9 LSB up keeps the rule",
+            moved_up(&want, 0..1, 9),
+            "LSB off at",
+        ),
+    ] {
+        if let Err(why) = arm(what, &got, words) {
+            failed.push(why);
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
 /// Step until a key with a rig newer than `rev` is painted and the
