@@ -1551,17 +1551,25 @@ mod tests {
     /// The window's exports carry the startup doctor's decode checks once
     /// its report is in (`DoctorState::Done`), from which an export
     /// chooses a camera's pair's decode path by K1's rule (M3 plan
-    /// amendment 4): the report's own checks, in its order. While the
-    /// doctor is pending, and once it is lost, they carry none, and the
-    /// export runs doctor's checks itself.
+    /// amendment 4): the job `AppState::export_job` makes for a window
+    /// whose doctor is done carries the report's own checks, in its
+    /// order (the M3.11 review's R10). While the doctor is pending, and
+    /// once it is lost, `doctor_decode_checks` gives none, and the export
+    /// runs doctor's checks itself.
     ///
-    /// Control: the same check given `DoctorState::Lost`'s answer.
+    /// Controls: the job `ExportJob::new` makes, as the CLI's and the
+    /// agents' exports have it, given to the same check, carries none;
+    /// and `DoctorState::Lost`'s answer, given to the helper's check.
     #[test]
     fn the_window_passes_the_doctors_decode_checks_to_its_exports() {
         use std::collections::BTreeMap;
 
+        use spherecut_media::backend::FfmpegBackend;
         use spherecut_media::doctor::{self, Check, CheckResult};
         use spherecut_testkit::control::must_fail;
+
+        use crate::app::{AppParts, DoctorRun, SpherecutApp};
+        use crate::settings::Settings;
 
         let check = |format: &str, path: &str, result| Check {
             format: format.into(),
@@ -1599,8 +1607,8 @@ mod tests {
             issues: Vec::new(),
         };
         let key = |c: &Check| (c.format.clone(), c.path.clone(), c.result);
-        let gives_ours = |state: &DoctorState| -> Result<(), String> {
-            let given = doctor_decode_checks(state).ok_or("no checks")?;
+        let ours_in = |given: Option<Arc<[Check]>>| -> Result<(), String> {
+            let given = given.ok_or("no checks")?;
             let given: Vec<_> = given.iter().map(key).collect();
             let want: Vec<_> = ours.iter().map(key).collect();
             if given == want {
@@ -1609,8 +1617,42 @@ mod tests {
                 Err(format!("{given:?}, not {want:?}"))
             }
         };
-        gives_ours(&DoctorState::Done(Arc::new(report))).unwrap();
-        must_fail("DoctorState::Lost's answer", gives_ours(&DoctorState::Lost));
+        let report = Arc::new(report);
+
+        // The window's job, its doctor done with the test's report.
+        let gpu = Gpu::headless(&spherecut_render::AdapterChoice::Cpu).expect("lavapipe");
+        let mut app = SpherecutApp::new(AppParts {
+            gpu,
+            backend: Arc::new(FfmpegBackend::new()),
+            clock: Arc::new(spherecut_core::SystemClock::new()),
+            audio: None,
+            repaint: None,
+            config: PlayerConfig::default(),
+            doctor: DoctorRun::Never,
+            list_dirs: false,
+            settings: Settings::default(),
+            cache_override: None,
+            tree: None,
+            open: Vec::new(),
+        });
+        app.state.doctor = DoctorState::Done(report.clone());
+        let out = Path::new("/videos/a-export.mp4");
+        let carries = |rule: fn(&AppState, Project, &Path) -> ExportJob| {
+            ours_in(rule(&app.state, project(), out).decode_checks)
+        };
+        carries(|s, p, o| s.export_job(p, o, false)).unwrap();
+        let none = must_fail(
+            "the job ExportJob::new makes",
+            carries(|s, p, o| ExportJob::new(p, o, s.gpu.clone())),
+        );
+        eprintln!("the job ExportJob::new makes: {none}");
+
+        // The helper: the report's checks once done, none once lost.
+        ours_in(doctor_decode_checks(&DoctorState::Done(report))).unwrap();
+        must_fail(
+            "DoctorState::Lost's answer",
+            ours_in(doctor_decode_checks(&DoctorState::Lost)),
+        );
         // Pending: none, so that the export runs doctor's checks itself.
         let (tx, rx) = std::sync::mpsc::channel();
         let pending = DoctorState::Pending(Job::from_receiver(rx));
