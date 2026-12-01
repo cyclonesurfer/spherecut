@@ -4349,3 +4349,10 @@ fn a_failing_case_is_kept_in_a_regressions_file() {
     let why = must_fail("the config without failure persistence", unkept);
     assert!(why.contains("no regressions file"), "{why}");
 }
+
+#[test]
+#[ignore = "M3.13 unit (a)"]
+fn turned_tune_turns_block_b_by_the_turn() {
+    let _time = timed("turned_tune_turns_block_b_by_the_turn");
+    todo!()
+}

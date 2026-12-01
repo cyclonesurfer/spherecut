@@ -529,3 +529,9 @@ fn recipe_reframes_a_clip_into_a_flat_video() {
     assert_eq!(job["report"]["size"], json!([1920, 1080]), "{job}");
     agent.within(12_000);
 }
+
+#[test]
+#[ignore = "M3.13 unit (c)"]
+fn recipe_fine_tunes_a_cameras_stitch() {
+    todo!()
+}

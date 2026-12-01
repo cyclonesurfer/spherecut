@@ -2187,3 +2187,66 @@ fn the_panes_edits_reach_the_picture() {
     same_picture(&picture(&mut h), &first).unwrap();
     finish(h);
 }
+
+#[test]
+#[ignore = "M3.13 unit (b)"]
+fn an_alt_drag_turns_lens_b_in_one_undo_step() {
+    let _t = timed("an_alt_drag_turns_lens_b_in_one_undo_step");
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.13 unit (b)"]
+fn an_alt_drag_keeps_its_point_under_the_cursor() {
+    let _t = timed("an_alt_drag_keeps_its_point_under_the_cursor");
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.13 unit (b)"]
+fn an_alt_drag_shrinks_the_signature() {
+    let _t = timed("an_alt_drag_shrinks_the_signature");
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.13 unit (b)"]
+fn a_shift_alt_drag_sets_the_distance_in_one_undo_step() {
+    let _t = timed("a_shift_alt_drag_sets_the_distance_in_one_undo_step");
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.13 unit (b)"]
+fn an_alt_drag_away_from_the_seam_turns_the_view() {
+    let _t = timed("an_alt_drag_away_from_the_seam_turns_the_view");
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.13 unit (b)"]
+fn measure_seam_reports_a_planted_roll() {
+    let _t = timed("measure_seam_reports_a_planted_roll");
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.13 unit (b)"]
+fn measure_seam_says_why_it_cannot_measure() {
+    let _t = timed("measure_seam_says_why_it_cannot_measure");
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.13 unit (b)"]
+fn a_reading_is_dropped_when_its_frame_or_tune_changes() {
+    let _t = timed("a_reading_is_dropped_when_its_frame_or_tune_changes");
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.13 unit (b)"]
+fn estimate_distance_finds_the_distance_at_1_5_m() {
+    let _t = timed("estimate_distance_finds_the_distance_at_1_5_m");
+    todo!()
+}

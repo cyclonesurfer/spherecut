@@ -274,6 +274,12 @@ pub struct AppState {
     pub overview_frame: Option<(ViewerSource, DrawKey)>,
     /// The export window and the export running (section 10.6).
     pub export: crate::export::ExportUi,
+    /// Estimate distance's own pace (M3 plan 13.4, 16), passed each pass
+    /// beside the export's with the viewer's wish to play, so that the
+    /// estimate stands aside while the viewer plays and the export's
+    /// counts and tests stay the export's. Nothing reads it before
+    /// M3.13 unit (b).
+    pub estimate_pace: Arc<spherecut_export::Pace>,
     /// View ▸ Raw lenses (M3 plan 13.2): the open pair shown as its
     /// lenses. A view setting for the session, from file to file, never
     /// saved.
@@ -329,6 +335,11 @@ pub struct Controls {
     /// into each job: F046's kittest plants `old_order` and `hold_drop`
     /// through it, and the app never sets it.
     pub export_fault: spherecut_export::ExportFault,
+    /// Measure seam reads its strips back on the UI thread, where
+    /// `core::blocking`'s `may_block` panics on the marked thread: the
+    /// control of `the_app_never_waits_while_the_seam_is_measured_or_estimated`
+    /// (M3 plan 13.5). Nothing reads it before M3.13 unit (b).
+    pub measure_on_the_ui_thread: bool,
 }
 
 /// The app.
@@ -462,6 +473,7 @@ impl SpherecutApp {
             reframe: Reframe::default(),
             overview_frame: None,
             export: crate::export::ExportUi::default(),
+            estimate_pace: Arc::default(),
             raw_lenses: false,
             lock_events: Vec::new(),
             probed: None,

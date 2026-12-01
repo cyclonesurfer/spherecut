@@ -1304,3 +1304,9 @@ fn the_smoke_run_exports_a_camera_file_stitched() {
         began.elapsed().as_secs_f64()
     );
 }
+
+#[test]
+#[ignore = "M3.13 unit (d)"]
+fn the_smoke_seam_drag_drags_the_seam() {
+    todo!()
+}

@@ -33,6 +33,7 @@
 //! Nothing here applies what it finds: a refinement is a suggestion, and
 //! an entry is a row for the table of cameras that a person reads first.
 
+pub mod distance;
 pub mod fine;
 pub mod gross;
 pub mod judge;

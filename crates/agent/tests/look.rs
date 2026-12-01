@@ -1171,3 +1171,27 @@ fn a_call_out_of_time_stops() {
         .unwrap();
     assert_eq!(e.code, codes::TIMED_OUT, "{e:?}");
 }
+
+#[test]
+#[ignore = "M3.13 unit (c)"]
+fn look_seam_reports_a_planted_roll() {
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.13 unit (c)"]
+fn look_seam_tiles_both_side_seams_and_both_poles() {
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.13 unit (c)"]
+fn look_seam_on_an_insv_reads_the_rows_seam() {
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.13 unit (c)"]
+fn look_seam_refuses_what_it_cannot_measure() {
+    todo!()
+}

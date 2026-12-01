@@ -2126,3 +2126,9 @@ fn the_export_gates_fail_what_they_say() {
     dropped["result"]["export"]["while_running"]["frames"]["dropped"] = json!(3);
     fails(&dropped, "3 of 183 frames dropped while the export ran");
 }
+
+#[test]
+#[ignore = "M3.13 unit (d)"]
+fn the_seam_drag_judge_refuses_a_run_with_no_step() {
+    todo!()
+}

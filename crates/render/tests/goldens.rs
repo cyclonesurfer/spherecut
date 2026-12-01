@@ -4575,6 +4575,12 @@ fn driver_builds_are_told_apart() {
 }
 
 #[test]
+#[ignore = "M3.13 unit (a)"]
+fn num_writes_nan_as_null_and_infinities_as_strings() {
+    todo!()
+}
+
+#[test]
 #[ignore = "tier2: needs a GPU (RADV or ANV)"]
 fn goldens_on_gpu_match_reference() {
     // Every GPU, or the one SPHERECUT_ADAPTER names.

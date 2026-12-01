@@ -752,6 +752,70 @@ impl StillRenderer {
     }
 }
 
+/// Both calibration blocks' strips drawn from frames already in slots, as
+/// Measure seam draws the viewer's (M3 plan 13.4): a projector and two
+/// targets of its own, so that a worker draws and reads while the window
+/// draws on, and the slots are held no longer than the draw's submission.
+/// Nothing renders into a slot (D77): the strips only sample them.
+#[derive(Debug)]
+pub struct SlotStrips {
+    /// The projector the strips are drawn with, its strip pipelines
+    /// built at [`SlotStrips::new`]. Nothing reads it before
+    /// M3.13 unit (a).
+    #[expect(dead_code, reason = "M3.13 unit (a) uses it")]
+    projector: Projector,
+    /// Lens A's and lens B's targets, by calibration block, each
+    /// `spec.size()`. Nothing reads it before M3.13 unit (a).
+    #[expect(dead_code, reason = "M3.13 unit (a) uses it")]
+    targets: [LinearTarget; 2],
+    /// The strips' spec. Nothing reads it before M3.13 unit (a).
+    #[expect(dead_code, reason = "M3.13 unit (a) uses it")]
+    spec: StripSpec,
+    /// The rig of the last draw, whose coverage [`SlotStrips::read`]
+    /// takes; `None` before any. Nothing reads it before M3.13 unit (a).
+    #[expect(dead_code, reason = "M3.13 unit (a) uses it")]
+    drawn: Option<Rig>,
+}
+
+impl SlotStrips {
+    /// On a worker: the projector, its strip pipelines
+    /// ([`Projector::prepare_strip`] with [`Filter::Isotropic`]) and the
+    /// two targets at `spec.size()`.
+    #[expect(unused_variables, reason = "M3.13 unit (a) writes the body")]
+    pub fn new(gpu: &Gpu, spec: StripSpec) -> Result<SlotStrips, RenderError> {
+        todo!("M3.13 unit (a)")
+    }
+
+    /// Records lens A's and lens B's strips ([`Projector::record_strip`]
+    /// with [`DebugMode::Lens0`] and [`DebugMode::Lens1`]) of `lenses`, by
+    /// track, under `rig`, its uniform packed here by [`rig::pack`] with
+    /// [`SlotGeom`] of each frame and unit gains `[[1.0; 3]; 2]`, as
+    /// [`StillRenderer::strips`] packs its own; submits them through the
+    /// device's submit gate ([`Gpu::submit_gate`]), and keeps `rig` for
+    /// [`SlotStrips::read`]. The caller packs nothing and computes no
+    /// coverage, and may let go of the frames once this returns.
+    #[expect(unused_variables, reason = "M3.13 unit (a) writes the body")]
+    pub fn draw(
+        &mut self,
+        gpu: &Gpu,
+        lenses: [&GpuFrame; 2],
+        rig: &Rig,
+    ) -> Result<(), RenderError> {
+        todo!("M3.13 unit (a)")
+    }
+
+    /// Waits for the draw ([`Gpu::wait_for_submitted`]: never on the UI
+    /// thread) and reads both targets back as [`Strips`], `valid` from
+    /// [`crate::seam::strip_coverage`] of the rig [`SlotStrips::draw`]
+    /// kept at this spec, rgb 0 where invalid, each value the nearest
+    /// f16, as [`StillRenderer::strips`] gives them. An error before any
+    /// draw.
+    #[expect(unused_variables, reason = "M3.13 unit (a) writes the body")]
+    pub fn read(&self, gpu: &Gpu) -> Result<Strips, RenderError> {
+        todo!("M3.13 unit (a)")
+    }
+}
+
 /// `bytes` of `buffer`, through `staging` (made, or made again at
 /// another size), copied in parts of [`SHARED_COPY_BYTES`] while shared.
 fn read_back(

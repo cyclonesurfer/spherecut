@@ -29,6 +29,7 @@ use spherecut_core::project::{
 use spherecut_media::camera::status_word;
 use spherecut_media::project::superseded_by_table;
 use spherecut_render::DebugMode;
+use spherecut_render::seam::Reading;
 use spherecut_sphere::fisheye::V6Reading;
 use spherecut_sphere::rig::{
     Binding, CanvasMap, EulerConv, Extrinsics, Generation, Geometry, QuarterTurn, Rig, Sign,
@@ -37,6 +38,7 @@ use spherecut_sphere::rig::{
 
 use crate::app::AppState;
 use crate::doc::Doc;
+use crate::fine_tune::{Estimating, MeasureKey, Measuring, SeamDrag};
 use crate::inspector::{Action, Field, Form, stitch_speed};
 use crate::notices::{Notice, NoticeKind};
 use crate::source::{self, SWAP_LENSES};
@@ -62,6 +64,22 @@ pub struct StitchPane {
     /// The pane was drawn this pass: [`let_go_unless_drawn`] reads it
     /// once the tiles are drawn, and clears it.
     drawn: bool,
+    /// The seam drag under way (M3 plan 13.4: Alt or Shift+Alt near the
+    /// seam in the viewer). Nothing reads it before M3.13 unit (b).
+    pub seam_drag: Option<SeamDrag>,
+    /// Measure seam's job while it runs. Nothing reads it before
+    /// M3.13 unit (b).
+    pub measuring: Option<Measuring>,
+    /// Measure seam's last answer, with the key it was taken under: the
+    /// reading, or why it couldn't measure. Nothing reads it before
+    /// M3.13 unit (b).
+    pub reading: Option<(MeasureKey, Result<Reading, String>)>,
+    /// Estimate distance's job while it runs. Nothing reads it before
+    /// M3.13 unit (b).
+    pub estimating: Option<Estimating>,
+    /// The last estimate's line: the distance it set, or why it set none.
+    /// Nothing reads it before M3.13 unit (b).
+    pub estimate_said: Option<String>,
 }
 
 /// A value `validate` refused, and where.
@@ -1095,7 +1113,7 @@ fn apply(s: &mut AppState, actions: Vec<Action>) {
 /// frame, and one more as a change begins): taken, it is the doc's tune
 /// preview and any refusal goes; refused, the last preview taken stays
 /// and the refusal's words are kept under `step`.
-fn preview(s: &mut AppState, tune: Tune, step: &'static str) {
+pub(crate) fn preview(s: &mut AppState, tune: Tune, step: &'static str) {
     let r = &mut s.reframe;
     let pane = &mut r.stitch;
     let Some(doc) = r.doc.as_mut() else {
@@ -1139,7 +1157,7 @@ fn preview(s: &mut AppState, tune: Tune, step: &'static str) {
 /// `Problem`'s from the same edits on a clone of the project, are kept
 /// under `label`, and a step taken clears them. The tune preview and the
 /// change's clone are dropped either way.
-fn record(s: &mut AppState, label: &'static str, edits: &[Edit]) {
+pub(crate) fn record(s: &mut AppState, label: &'static str, edits: &[Edit]) {
     let taken = s.edit(label, edits);
     let r = &mut s.reframe;
     r.stitch.drag = None;

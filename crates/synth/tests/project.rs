@@ -995,6 +995,20 @@ fn same_framing(got: &Project, want: &Project) -> Result<(), String> {
     }
 }
 
+#[test]
+#[ignore = "M3.13 unit (a)"]
+fn the_near_fixture_holds_its_radius_and_truth_tune() {
+    let _time = timed("the_near_fixture_holds_its_radius_and_truth_tune");
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.13 unit (a)"]
+fn the_x5_row_spec_is_the_rows_geometry() {
+    let _time = timed("the_x5_row_spec_is_the_rows_geometry");
+    todo!()
+}
+
 /// The moving twin, `moving_spec`'s file made 11.5's fixture.
 fn twin() -> &'static StitchFixture {
     static TWIN: OnceLock<StitchFixture> = OnceLock::new();

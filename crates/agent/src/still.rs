@@ -1789,6 +1789,36 @@ impl<'g> StillPair<'g> {
         &self.rig
     }
 
+    /// The stitch's options from here on, in place of those the pair was
+    /// opened with: lens A's or lens B's tile is `RigDebug::Lens0` or
+    /// `Lens1`, the picture [`RigOptions::default`] (`look`'s mode seam,
+    /// M3 plan 14).
+    #[expect(unused_variables, reason = "M3.13 unit (c) writes the body")]
+    pub fn set_rig_options(&mut self, options: RigOptions) {
+        todo!("M3.13 unit (c)")
+    }
+
+    /// The gains `decoded` is stitched with, by calibration block: a
+    /// project's at its clip time, or unit gains for a file's pair, as a
+    /// render takes them.
+    #[expect(unused_variables, reason = "M3.13 unit (c) writes the body")]
+    pub fn gains(&self, decoded: &DecodedPair) -> [[f64; 3]; 2] {
+        todo!("M3.13 unit (c)")
+    }
+
+    /// The seam of `decoded`, read on the CPU reference's strips
+    /// (`seam::strips_of`, never the shader's: M3 plan 4.1 rule 2) at the
+    /// spec of `seam::tier_for`'s tier for [`Self::rig`], by `seam::read`
+    /// with [`Self::gains`]: `look`'s mode seam's numbers, in the words
+    /// the window's Measure seam shows (D65).
+    #[expect(unused_variables, reason = "M3.13 unit (c) writes the body")]
+    pub fn reading(
+        &mut self,
+        decoded: &DecodedPair,
+    ) -> Result<spherecut_render::seam::Reading, Failure> {
+        todo!("M3.13 unit (c)")
+    }
+
     /// The geometry the rig was built under: [`PairOptions::geometry`],
     /// the file's own entry, or a project's stored geometry.
     pub fn geometry(&self) -> &Geometry {

@@ -60,6 +60,9 @@ pub enum Mode {
     Sheet,
     /// The picture as coded, each video stream side by side.
     Raw,
+    /// Both side seams and both poles, lens A, lens B and their
+    /// difference, with the seam's numbers (M3 plan 14).
+    Seam,
 }
 
 impl Mode {
@@ -70,6 +73,7 @@ impl Mode {
             Mode::Cube => "cube",
             Mode::Sheet => "sheet",
             Mode::Raw => "raw",
+            Mode::Seam => "seam",
         }
     }
 }
@@ -257,6 +261,24 @@ const FACES: [(&str, f64, f64); 6] = [
 
 /// The most times `cube` takes: six tiles each.
 const CUBE_TIMES: usize = MAX_TILES / FACES.len();
+
+/// The places `seam` tiles, by D33's yaw and pitch as [`FACES`] gives
+/// them: both side seams and both poles.
+#[expect(dead_code, reason = "M3.13 unit (c) uses it")]
+const SEAM_PLACES: [(&str, f64, f64); 4] = [
+    ("right", 90.0, 0.0),
+    ("left", -90.0, 0.0),
+    ("up", 0.0, 90.0),
+    ("down", 0.0, -90.0),
+];
+
+/// What `seam` shows at each place: lens A, lens B and their difference.
+#[expect(dead_code, reason = "M3.13 unit (c) uses it")]
+const SEAM_SHOWS: [&str; 3] = ["lens_a", "lens_b", "difference"];
+
+/// The most times `seam` takes: twelve tiles each.
+#[expect(dead_code, reason = "M3.13 unit (c) uses it")]
+const SEAM_TIMES: usize = MAX_TILES / (SEAM_PLACES.len() * SEAM_SHOWS.len());
 
 /// The times a sheet spreads over the clip when none are given.
 const SHEET_TIMES: u32 = 12;
@@ -639,6 +661,7 @@ fn plan(req: &Request, cx: &Ctx) -> Result<Plan, ToolError> {
         Mode::Cube => FACES.len(),
         // raw's streams are known once the file is open.
         Mode::Sphere | Mode::Sheet | Mode::Raw => 1,
+        Mode::Seam => todo!("M3.13 unit (c)"),
     };
     let tiles_arg = match (&req.views, &times) {
         (Some(_), _) => "views",
@@ -1297,6 +1320,7 @@ pub fn run(req: Request, cx: &Ctx) -> Result<(Value, Vec<rpc::Image>), ToolError
                 time: t,
                 shows: Shows::Stream(s),
             })),
+            Mode::Seam => todo!("M3.13 unit (c)"),
         }
     }
     if tiles.len() > MAX_TILES {

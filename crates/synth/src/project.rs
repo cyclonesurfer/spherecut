@@ -236,6 +236,64 @@ pub fn stitch_fixture_of(spec: InsvSpec, dir: &Path) -> Result<StitchFixture, Sy
     })
 }
 
+/// The truth's own tune for `spec`: neither lens turned, q the scene's
+/// (1 / [`RigTruth::scene_radius_m`](crate::lens::RigTruth::scene_radius_m),
+/// or 0 for a far scene), and a 3° feather. Under it a fixture stitches
+/// as synth drew it (M3 plan 13.4's tests).
+#[expect(unused_variables, reason = "M3.13 unit (a) writes the body")]
+pub fn truth_tune(spec: &InsvSpec) -> Tune {
+    todo!("M3.13 unit (a)")
+}
+
+/// Rung 3's file ([`InsvSpec::rung3`]) with its scene at `radius_m`
+/// ([`RigTruth::scene_radius_m`](crate::lens::RigTruth::scene_radius_m))
+/// in place of far, under a name no other spec uses: the 1.5 m scene
+/// that Estimate distance's tests measure (M3 plan 13.4).
+#[expect(unused_variables, reason = "M3.13 unit (a) writes the body")]
+pub fn near_spec(radius_m: f64) -> InsvSpec {
+    todo!("M3.13 unit (a)")
+}
+
+/// [`stitch_fixture_of`] under `tune` in place of [`fixture_tune`]'s
+/// (q = 1/1.5 m⁻¹, lens B yawed 0.3° and a 3° feather): the same file,
+/// edits and numbers beside them, the fixture's
+/// [`StitchFixture::tune`] being `tune`. A planted roll of lens B is a
+/// tune given here. An error as `stitch_fixture_of`'s.
+#[expect(unused_variables, reason = "M3.13 unit (a) writes the body")]
+pub fn stitch_fixture_with(
+    spec: InsvSpec,
+    tune: Tune,
+    dir: &Path,
+) -> Result<StitchFixture, SynthError> {
+    todo!("M3.13 unit (a)")
+}
+
+/// Rung 3's file drawn under the table's X5 row in place of
+/// [`crate::lens::x5_like_planted`]: [`crate::lens::x5_like`] under a
+/// [`Planted`](crate::lens::Planted) of the row's values written out one
+/// for one (binding reversed, map C, the row's Euler convention as a
+/// `TruthEuler`, turn about Y, no upright turn, tz as stored, V6 read
+/// radial only), composed at front track 0 and 2 × 768²,
+/// [`Pattern::SeamLines`] on a sphere of 1 / [`Tune::default`]'s
+/// `q_per_m` (2 m: the q `project create` writes and `look` on a file
+/// stitches at, so both stitch the file as drawn; far, as rung 3's scene
+/// is, it would read about −0.92° of a0), 8 frames at 29.97, lossless,
+/// [`Records::x5_like`](crate::insv::Records::x5_like) of the same
+/// calibration, a name no other spec uses; and the lens that calibration
+/// block 1 describes (track 0 under the reversed binding) turned by
+/// `roll_deg` about its own optical axis in the truth alone. So `project
+/// create` on the file, which takes the row
+/// (`media::project::trailer_source`), stitches it as synth drew it at
+/// `roll_deg` 0, and shows a roll of lens B at the seam otherwise
+/// (`look seam`'s test, M3 plan 14). It names no camera type: synth
+/// can't depend on the table, and its test holds the values to the row,
+/// so that a change of the row (M3.12) fails that test and says what to
+/// write here.
+#[expect(unused_variables, reason = "M3.13 unit (a) writes the body")]
+pub fn x5_row_spec(roll_deg: f64) -> InsvSpec {
+    todo!("M3.13 unit (a)")
+}
+
 /// Rung 3's spec ([`InsvSpec::rung3`]) whose lens pictures move from
 /// frame to frame in each lens, so that an export that shows a lens a
 /// frame late differs from the reference (the frame-late controls of

@@ -18,11 +18,13 @@
 
 pub mod fit;
 pub mod predict;
+pub mod reading;
 pub mod shifts;
 pub mod strips;
 
 use glam::DVec3;
 
+pub use reading::{Dominant, Hint, Reading, Tier, read, tier_for};
 pub use shifts::{bin_shifts, signature};
 pub use strips::{band_weights, lens_coverage, strip_coverage, strips, strips_of};
 
