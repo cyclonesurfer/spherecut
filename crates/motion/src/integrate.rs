@@ -21,10 +21,16 @@
 //! Gaps (m4-plan section 5, [`crate::imu`]): a step over [`GAP_S`] is
 //! crossed with the mean rate alone, `φ = ½(ω_k + ω_{k+1}) Δt` (the
 //! coning term assumes the rate is linear over a step, which nothing says
-//! of a gap). A step over [`LONG_GAP_S`] starts a new run: the orientation
-//! is held across it, unturned, and the [`Track`] keeps the runs so that
-//! fusion re-levels the new run from gravity and knows its heading is not
-//! the old one's.
+//! of a gap). So is a step over [`LONG_GAP_S`], as the plan says; it also
+//! starts a new run, and the [`Track`] keeps the runs so that fusion
+//! re-levels the new run from gravity and knows its heading across the
+//! gap is a guess.
+//!
+//! Between samples, [`Track::at`] turns by each step's own `φ_k` scaled to
+//! the time, `R_k · exp(φ_k (t − t_k) / Δt)`. The plan writes `R(t_k) ·
+//! exp(ω̄ (t − t_k))`, which is the same for a constant rate; with the
+//! coning term in `φ_k` the lookup also meets `R_{k+1}` at `t_{k+1}`, where
+//! the plan's form would jump by the coning term.
 //!
 //! [`spline::exp`]: spherecut_sphere::spline::exp
 //! [`GAP_S`]: crate::imu::GAP_S
@@ -49,7 +55,7 @@ pub struct Track {
     times: Vec<f64>,
     orientations: Vec<DQuat>,
     /// `φ_k` of the step from sample k to k + 1, so [`Track::at`] meets
-    /// each sample exactly; zero across a long gap.
+    /// each sample exactly.
     steps: Vec<DVec3>,
     runs: Vec<Range<usize>>,
 }
@@ -61,7 +67,16 @@ pub fn integrate(series: &ImuSeries, bias: DVec3) -> Track {
 
 /// Integrates `series`, less `bias` (rad/s, body), from `initial`, the
 /// world-from-body orientation at the first sample.
+///
+/// `bias` must be finite and `initial` a finite, non-zero quaternion
+/// (checked in debug builds): either would otherwise make every
+/// orientation NaN.
 pub fn integrate_from(series: &ImuSeries, bias: DVec3, initial: DQuat) -> Track {
+    debug_assert!(bias.is_finite(), "bias not finite: {bias}");
+    debug_assert!(
+        initial.is_finite() && initial.length_squared() > 0.0,
+        "initial orientation not a rotation: {initial}"
+    );
     let samples = series.samples();
     let n = samples.len();
     let mut orientations = Vec::with_capacity(n);
@@ -74,8 +89,7 @@ pub fn integrate_from(series: &ImuSeries, bias: DVec3, initial: DQuat) -> Track 
         let w1 = w[1].gyro - bias;
         let phi = match series.gap_after(k) {
             None => step_rotation(w0, w1, dt),
-            Some(g) if !g.long => 0.5 * (w0 + w1) * dt,
-            Some(_) => DVec3::ZERO,
+            Some(_) => 0.5 * (w0 + w1) * dt,
         };
         q = (q * spline::exp(phi)).normalize();
         orientations.push(q);
@@ -117,9 +131,11 @@ impl Track {
 
     /// `R_wb` at time `t`: between samples k and k + 1, `R_k · exp(φ_k (t
     /// − t_k) / Δt)`, the step's own rotation at a constant rate, so it is
-    /// exact for a constant rate and meets every sample; held at the ends
-    /// and across a long gap.
+    /// exact for a constant rate and meets every sample; held at the ends.
+    /// A NaN `t` is before every sample, so it gives the first orientation
+    /// (and fails a debug assertion).
     pub fn at(&self, t: f64) -> DQuat {
+        debug_assert!(!t.is_nan(), "Track::at(NaN)");
         let i = self.times.partition_point(|&s| s <= t);
         if i == 0 {
             return self.orientations[0];
@@ -288,10 +304,10 @@ mod tests {
         assert!(angle(track.orientations()[0], DQuat::from_rotation_y(0.5)) < 1e-15);
     }
 
-    /// A short gap is crossed with the mean rate; a long one holds the
-    /// orientation and starts a run; both are flagged by the series.
+    /// A gap, short or long, is crossed with the mean rate; a long one
+    /// also starts a run; both are flagged by the series.
     #[test]
-    fn gaps_are_crossed_with_the_mean_rate_or_held() {
+    fn gaps_are_crossed_with_the_mean_rate() {
         let w = DVec3::new(0.0, 0.0, 2.0);
         let ts = [0.0, 0.001, 0.011, 0.012, 0.112, 0.113];
         let series = ImuSeries::new(ts.map(|t| sample(t, w))).unwrap();
@@ -301,10 +317,28 @@ mod tests {
         let q = track.orientations();
         // Through the 10 ms gap: the mean rate's turn exactly.
         assert!(angle(q[2], spline::exp(w * 0.011)) < 1e-15);
-        // Across the 100 ms gap: held.
-        assert!(angle(q[4], q[3]) < 1e-15);
-        assert!(angle(track.at(0.05), q[3]) < 1e-15);
+        // Across the 100 ms gap: the mean rate's turn too, and the lookup
+        // follows it inside the gap.
+        assert!(angle(q[4], spline::exp(w * 0.112)) < 1e-14);
+        assert!(angle(track.at(0.05), spline::exp(w * 0.05)) < 1e-14);
         assert_eq!(track.runs(), &[0..4, 4..6]);
+    }
+
+    /// A non-finite bias or a zero initial orientation would make every
+    /// orientation NaN; debug builds refuse them.
+    #[test]
+    #[cfg(debug_assertions)]
+    fn nan_inputs_are_refused_in_debug() {
+        let series = ImuSeries::new([0.0, 0.001].map(|t| sample(t, DVec3::X))).unwrap();
+        let nan_bias =
+            std::panic::catch_unwind(|| integrate(&series, DVec3::new(f64::NAN, 0.0, 0.0)));
+        assert!(nan_bias.is_err());
+        let zero = std::panic::catch_unwind(|| {
+            integrate_from(&series, DVec3::ZERO, DQuat::from_xyzw(0.0, 0.0, 0.0, 0.0))
+        });
+        assert!(zero.is_err());
+        let track = integrate(&series, DVec3::ZERO);
+        assert!(std::panic::catch_unwind(|| track.at(f64::NAN)).is_err());
     }
 
     /// Stamps in whole µs from 0 to `seconds`, each step `base` plus a
@@ -441,6 +475,38 @@ mod tests {
                 prop_assert!((q.length() - 1.0).abs() <= 1e-12);
             }
             prop_assert!((track.at(t * 0.37).length() - 1.0).abs() <= 1e-12);
+        }
+
+        /// A constant rate over any steps, gaps short and long included:
+        /// every sample and the lookup at any time agree with the closed
+        /// form `q0 · exp(ω (t − t_0))`, so the lookup is continuous across
+        /// gaps and meets the samples.
+        #[test]
+        fn at_follows_a_constant_rate_anywhere(
+            w in rate(),
+            dts in prop::collection::vec(0.0001..0.08f64, 1..300),
+            at_fracs in prop::collection::vec(-0.1..1.1f64, 1..20),
+        ) {
+            let q0 = DQuat::from_rotation_x(0.3) * DQuat::from_rotation_z(-1.2);
+            let mut t = 5.0;
+            let mut samples = vec![sample(t, w)];
+            for dt in &dts {
+                t += dt;
+                samples.push(sample(t, w));
+            }
+            let (t0, t_end) = (5.0, t);
+            let series = ImuSeries::new(samples).unwrap();
+            let track = integrate_from(&series, DVec3::ZERO, q0);
+            let truth = |t: f64| q0 * spline::exp(w * (t.clamp(t0, t_end) - t0));
+            for (&tk, &q) in track.times().iter().zip(track.orientations()) {
+                let err = angle(q, truth(tk));
+                prop_assert!(err <= 1e-9, "sample at {tk}: {err:e}");
+            }
+            for f in at_fracs {
+                let ti = t0 + f * (t_end - t0);
+                let err = angle(track.at(ti), truth(ti));
+                prop_assert!(err <= 1e-9, "at {ti}: {err:e}");
+            }
         }
     }
 }

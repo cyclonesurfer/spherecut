@@ -41,8 +41,13 @@ impl Mount {
         rig_from_body: DQuat::IDENTITY,
     };
 
-    /// From rig from body as a quaternion, normalised.
+    /// From rig from body as a quaternion, normalised. It must be finite
+    /// and non-zero (checked in debug builds), or the mount is NaN.
     pub fn new(rig_from_body: DQuat) -> Mount {
+        debug_assert!(
+            rig_from_body.is_finite() && rig_from_body.length_squared() > 0.0,
+            "mount not a rotation: {rig_from_body}"
+        );
         Mount {
             rig_from_body: rig_from_body.normalize(),
         }
