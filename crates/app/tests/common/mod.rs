@@ -10,11 +10,12 @@ use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
 use egui_kittest::wgpu::WgpuTestRenderer;
-use spherecut_app::fine_tune::SeamDragKind;
+use spherecut_app::fine_tune::{SEAM_DRAG_STEP, SeamDragKind};
+use spherecut_app::smoke::{SmokeArgs, SmokeDriver};
 use spherecut_app::viewer::{DrawKey, ViewerResources};
 use spherecut_app::{AppParts, DoctorRun, Settings, SpherecutApp};
 use spherecut_camera::insta360::known;
-use spherecut_core::project::{Project, file};
+use spherecut_core::project::{AnyValue, Edit, Orient, Orientation, Project, file};
 use spherecut_core::video::VideoPlanes;
 use spherecut_core::{StopToken, SystemClock, Time};
 use spherecut_export::{Decoder, Export, ExportJob, Report};
@@ -23,7 +24,7 @@ use spherecut_media::backend::{
 };
 use spherecut_media::doctor::{self, DoctorReport, Issue, Severity};
 use spherecut_media::probe::probe;
-use spherecut_playback::{CacheBudget, PlayerConfig};
+use spherecut_playback::{CacheBudget, PlayerConfig, VaapiDrain, vaapi_drain_from_env};
 use spherecut_render::compare::{Plane, psnr_plane, ssim_plane};
 use spherecut_render::{AdapterChoice, Gpu};
 use spherecut_sphere::rig::Tune;
@@ -900,5 +901,156 @@ pub fn until_fine_tune_answer(h: &mut Harness<'_, SpherecutApp>, limit: Duration
              running {estimating}"
         );
         pace(Duration::from_millis(5));
+    }
+}
+
+// The smoke run's: an app that runs the driver, its document and the
+// docs that name its keys, and a run on `insv_small` with what it left,
+// which `tests/smoke.rs` and `tests/smoke_seam_drag.rs` share.
+
+/// An app that runs the smoke driver on `args` on `gpu`, decoding through
+/// FFmpeg, with the overlay on and the VA-API drain as by default.
+pub fn smoke_app(
+    gpu: &spherecut_render::Gpu,
+    rs: &egui_wgpu::RenderState,
+    args: SmokeArgs,
+) -> SpherecutApp {
+    // The drain as with `SPHERECUT_VAAPI_DRAIN` unset.
+    smoke_app_with(gpu, rs, args, vaapi_drain_from_env(|_| None), None)
+}
+
+/// [`smoke_app`] with the VA-API drain `drain` and the gate probe every
+/// `probe`.
+pub fn smoke_app_with(
+    gpu: &spherecut_render::Gpu,
+    rs: &egui_wgpu::RenderState,
+    args: SmokeArgs,
+    drain: VaapiDrain,
+    probe: Option<Duration>,
+) -> SpherecutApp {
+    let mut parts = parts(gpu, Arc::new(FfmpegBackend::new()));
+    parts.settings = Settings {
+        overlay: true,
+        ..Settings::default()
+    };
+    parts.config.vaapi_drain = drain;
+    parts.open = vec![args.clip.clone()];
+    let mut app = SpherecutApp::new(parts);
+    let mut driver = SmokeDriver::new(args, format!("{:?}", rs.target_format));
+    driver.set_gate_probe(probe);
+    app.smoke = Some(driver);
+    app
+}
+
+/// `docs/cli-json.md`'s section on the smoke run.
+#[expect(clippy::disallowed_methods, reason = "a test reads the docs")]
+pub fn smoke_docs() -> String {
+    let all = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/cli-json.md"),
+    )
+    .unwrap();
+    let from = all.find("## `spherecut --smoke").unwrap();
+    let rest = &all[from..];
+    let len = rest[1..].find("\n## ").map_or(rest.len(), |n| n + 1);
+    rest[..len].to_string()
+}
+
+/// The keys of `v`'s objects, and of the objects in them, that `docs`
+/// doesn't name in backquotes.
+pub fn undocumented(docs: &str, v: &serde_json::Value) -> Vec<String> {
+    let mut missing = Vec::new();
+    for (k, inner) in v.as_object().into_iter().flatten() {
+        if !docs.contains(&format!("`{k}`")) {
+            missing.push(k.clone());
+        }
+        missing.extend(undocumented(docs, inner));
+    }
+    missing
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the document between steps"
+)]
+pub fn read_json(path: &Path) -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+/// What a run on [`insv_small`] left: its document, the key the
+/// viewer last painted, and the project's first view before the run's
+/// edit turned it, as that edit's undo has it (none without the edit).
+pub struct InsvRun {
+    /// The run's document, as it wrote it.
+    pub doc: serde_json::Value,
+    /// The key the viewer last painted.
+    pub key: Option<DrawKey>,
+    /// The first view before the run's yaw turned it.
+    pub unturned: Option<Orientation>,
+    /// The project as the run left it.
+    pub project: Project,
+    /// The history's labels, oldest first, to its cursor.
+    pub labels: Vec<String>,
+    /// The undo of the first step labelled [`SEAM_DRAG_STEP`], if any.
+    pub drag_undo: Option<Vec<Edit>>,
+    /// The passes a seam drag was up at their end, and the seconds from
+    /// the first of them to the last: the drag as it ran.
+    pub held: (usize, f64),
+}
+
+/// The run `args` asks for on [`insv_small`], to its end in a
+/// window of 960 × 600 points.
+pub fn insv_run(gpu: &spherecut_render::Gpu, args: &SmokeArgs) -> InsvRun {
+    insv_run_within(gpu, args, Duration::from_secs(60))
+}
+
+/// [`insv_run`], its end waited on for at most `wait`.
+pub fn insv_run_within(gpu: &spherecut_render::Gpu, args: &SmokeArgs, wait: Duration) -> InsvRun {
+    let rs = render_state(gpu);
+    let mut h = harness(smoke_app(gpu, &rs, args.clone()), &rs, [960.0, 600.0], 1.0);
+    let mut held = Vec::new();
+    step_until(&mut h, wait, "the smoke run's end", |a| {
+        if a.state.reframe.stitch.seam_drag.is_some() {
+            held.push(Instant::now());
+        }
+        a.smoke.as_ref().unwrap().done()
+    });
+    assert_eq!(h.state().smoke.as_ref().unwrap().outcome(), Some(&Ok(())));
+    let doc = h.state().state.reframe.doc.as_ref().unwrap();
+    let steps = &doc.history.steps()[..doc.history.cursor()];
+    let labels = steps.iter().map(|s| s.label.clone()).collect();
+    let drag_undo = steps
+        .iter()
+        .find(|s| s.label == SEAM_DRAG_STEP)
+        .map(|s| s.inverse.clone());
+    let turn: Vec<_> = doc
+        .history
+        .steps()
+        .iter()
+        .filter(|s| s.label == "Turn the view")
+        .collect();
+    assert!(turn.len() <= 1, "{turn:?}");
+    let unturned = turn.first().map(|s| match &s.inverse[..] {
+        [
+            Edit::SetKey {
+                value: Some(AnyValue::Orientation(Orient::View(o))),
+                ..
+            },
+        ] => *o,
+        other => panic!("the turn's undo is {other:?}"),
+    });
+    InsvRun {
+        doc: read_json(&args.out),
+        key: last_drawn(&rs),
+        unturned,
+        project: doc.project.clone(),
+        labels,
+        drag_undo,
+        held: (
+            held.len(),
+            match (held.first(), held.last()) {
+                (Some(a), Some(b)) => b.duration_since(*a).as_secs_f64(),
+                _ => 0.0,
+            },
+        ),
     }
 }
