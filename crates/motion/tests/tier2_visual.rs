@@ -29,26 +29,35 @@
 //! features, the bottom 20 % masked), Lowe's ratio test at 0.75, RANSAC
 //! over three-point Kabsch fits with inliers within 0.6°, then Kabsch on
 //! the inliers; the rotation's vector is `phi_rad`. The pairs used for
-//! M4's measurement were spread over each take (50 on 009, 25 on 010),
-//! not consecutive.
+//! M4's measurement were spread over each take, not consecutive: 50 on
+//! 009, and 60 on 010, the first 25 (39 55 92 193 233 288 343 413 519 535
+//! 551 595 611 627 643 659 693 709 747 790 817 837 862 890 909) and 35
+//! more for Sync (44 51 66 104 161 227 242 293 336 402 417 514 529 544
+//! 558 599 607 622 636 651 666 680 703 718 735 755 782 801 822 841 849
+//! 858 881 898 914; 23 of them turn over 1°).
 //!
 //! # What is checked
 //!
 //! * `visual_turns_match_sift`: over all pairs the median of `|φ_vis −
 //!   φ_SIFT|` is at most 0.15°, and so on take 009 alone; on each take the
-//!   median of `|φ_vis| / |φ_SIFT|` is within 0.97 to 1.03. Least squares
-//!   alone (before the robust weights) measured 0.43° and 0.79 on 009.
-//!   Take 010 (the camera handled, hands over the lenses) is printed: its
-//!   median is about 0.18°, but SIFT's own is 0.27° from the gyro there
-//!   against the visual's 0.10°, so on 010 the reference is the worse of
-//!   the two.
-//! * `sync_on_takes_009_and_010`: Sync on 009's pairs, the frames' exposure stamps
-//!   as the video clock, the search centred on the X5's δ_cam: with D107's
-//!   mount and with the mount fitted, δ within 2 ms of 3.4's −1.5 ms and
-//!   (fitted) the mount within 1° of `RIG_FROM_BODY`, m4-plan 8.3's
-//!   bounds. Take 010's 25 pairs have 19 that turn more than 1°, under
-//!   the 20 Sync needs, so it refuses, and the test checks that it does
-//!   for that reason.
+//!   median of `|φ_vis| / |φ_SIFT|` is within 0.97 to 1.03; every pair of
+//!   take 009 converges. Least squares alone (before the robust weights)
+//!   measured 0.43° and 0.79 on 009. Take 010 (the camera handled, hands
+//!   over the lenses) is printed: its median is 0.16° (0.18° on the first
+//!   25), but SIFT's own is 0.27° from the gyro there against the
+//!   visual's 0.10°, so on 010 the reference is the worse of the two; 4
+//!   of its pairs don't converge (module docs of `motion::visual`,
+//!   "Cost"). Each take's step counts and median time a pair are
+//!   printed (with four threads, and Sync's test beside it, so above
+//!   the one-core figures there).
+//! * `sync_on_takes_009_and_010`: Sync on each take's pairs, the frames'
+//!   exposure stamps as the video clock, the search centred on the X5's
+//!   δ_cam: with D107's mount and with the mount fitted, δ within 2 ms of
+//!   3.4's −1.5 ms and (fitted) the mount within 1° of `RIG_FROM_BODY`,
+//!   m4-plan 8.3's bounds. Measured: 009 −1.22 ms and −2.32 ms (0.68°);
+//!   010 (36 usable pairs) −3.44 ms and −3.26 ms (0.76°), its δ with
+//!   D107's mount 0.06 ms inside the bound. 010's first 25 pairs alone
+//!   have only 19 that turn over 1°, and Sync refuses them.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -88,6 +97,12 @@ struct Pair {
     n: usize,
     sift: DVec3,
     visual: DVec3,
+    /// Whether the full-size level converged.
+    converged: bool,
+    /// Full-size Gauss-Newton steps.
+    steps: usize,
+    /// Seconds for `rotation_between`.
+    secs: f64,
 }
 
 /// The take's pairs, each measured by `rotation_between` (in parallel).
@@ -123,12 +138,17 @@ fn measure(dir: &Path, tag: &str) -> Vec<Pair> {
                 s.spawn(move || {
                     part.iter()
                         .map(|&(n, sift)| {
-                            let r = rotation_between(&load(n), &load(n + 1))
+                            let (a, b) = (load(n), load(n + 1));
+                            let start = std::time::Instant::now();
+                            let r = rotation_between(&a, &b)
                                 .unwrap_or_else(|e| panic!("{tag} {n}: {e}"));
                             Pair {
                                 n,
                                 sift,
                                 visual: r.phi,
+                                converged: r.converged,
+                                steps: r.iterations[1],
+                                secs: start.elapsed().as_secs_f64(),
                             }
                         })
                         .collect::<Vec<_>>()
@@ -179,10 +199,18 @@ fn visual_turns_match_sift() {
     for tag in ["009", "010"] {
         let pairs = measure(&dir, tag);
         let (diff, ratio) = stats(&pairs);
+        let stuck: Vec<usize> = pairs.iter().filter(|p| !p.converged).map(|p| p.n).collect();
         eprintln!(
-            "take {tag}: {} pairs, median |φ_vis − φ_SIFT| {diff:.3}°, median ratio {ratio:.3}",
-            pairs.len()
+            "take {tag}: {} pairs, median |φ_vis − φ_SIFT| {diff:.3}°, median ratio {ratio:.3}; \
+             full-size steps {} to {}, median {:.3} s a pair; not converged: {stuck:?}",
+            pairs.len(),
+            pairs.iter().map(|p| p.steps).min().unwrap(),
+            pairs.iter().map(|p| p.steps).max().unwrap(),
+            median(pairs.iter().map(|p| p.secs).collect()),
         );
+        if tag == "009" {
+            assert!(stuck.is_empty(), "take 009: not converged on {stuck:?}");
+        }
         assert!((0.97..=1.03).contains(&ratio), "take {tag}: ratio {ratio}");
         if tag == "009" {
             assert!(diff <= 0.15, "take 009: {diff}°");
@@ -256,36 +284,30 @@ fn sync_take(
 fn sync_on_takes_009_and_010() {
     let dir = pairs_dir();
     tier2::require_samples_cpu();
-    let [known, fitted] = sync_take(&dir, "009", "handheld_flips");
-    for (what, r) in [("D107's mount", &known), ("the mount fitted", &fitted)] {
-        let e = r
-            .as_ref()
-            .unwrap_or_else(|e| panic!("take 009, {what}: {e}"));
-        let off = spline::log(e.mount.rig_from_body.inverse() * mount().rig_from_body)
-            .length()
-            .to_degrees();
-        eprintln!(
-            "take 009, {what}: δ {:.2} ms (coarse {:.1} ms, r {:.3}), median residual {:.3}°, \
-             {} pairs, mount {off:.3}° from D107's",
-            e.delta_s * 1e3,
-            e.coarse_delta_s * 1e3,
-            e.correlation,
-            e.median_residual_deg,
-            e.pairs
-        );
-        assert!(
-            (e.delta_s * 1e3 + 1.5).abs() <= 2.0,
-            "{what}: δ {} ms",
-            e.delta_s * 1e3
-        );
-        assert!(off <= 1.0, "{what}: mount {off}°");
-    }
-    let [known, fitted] = sync_take(&dir, "010", "slow_turns");
-    for (what, r) in [("D107's mount", known), ("the mount fitted", fitted)] {
-        eprintln!("take 010, {what}: {r:?}");
-        assert!(
-            matches!(r, Err(SyncRefusal::TooFewPairs { usable, .. }) if usable < 20),
-            "take 010, {what}: {r:?}"
-        );
+    for (tag, role) in [("009", "handheld_flips"), ("010", "slow_turns")] {
+        let [known, fitted] = sync_take(&dir, tag, role);
+        for (what, r) in [("D107's mount", &known), ("the mount fitted", &fitted)] {
+            let e = r
+                .as_ref()
+                .unwrap_or_else(|e| panic!("take {tag}, {what}: {e}"));
+            let off = spline::log(e.mount.rig_from_body.inverse() * mount().rig_from_body)
+                .length()
+                .to_degrees();
+            eprintln!(
+                "take {tag}, {what}: δ {:.2} ms (coarse {:.1} ms, r {:.3}), median residual \
+                 {:.3}°, {} pairs, mount {off:.3}° from D107's",
+                e.delta_s * 1e3,
+                e.coarse_delta_s * 1e3,
+                e.correlation,
+                e.median_residual_deg,
+                e.pairs
+            );
+            assert!(
+                (e.delta_s * 1e3 + 1.5).abs() <= 2.0,
+                "take {tag}, {what}: δ {} ms",
+                e.delta_s * 1e3
+            );
+            assert!(off <= 1.0, "take {tag}, {what}: mount {off}°");
+        }
     }
 }

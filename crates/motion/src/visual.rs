@@ -33,7 +33,9 @@
 //!   binomial of σ = 1 pixel, which takes the pixel noise out of the
 //!   template's central differences (worst case of 8.3's noisy test
 //!   0.093° without it, 0.087° with, by least squares over the whole
-//!   sphere; the clean one unchanged, 0.002°). On Pat's frames, with the
+//!   sphere; the clean one unchanged, 0.002°; with the band and the
+//!   robust weights the worst cases are 0.100° noisy and 0.0034° clean,
+//!   from 0.087° and 0.0021°). On Pat's frames, with the
 //!   band and the robust weights, take 009 at 512 × 256 is 0.056° from
 //!   the gyro with it and 0.075° without (though 0.084° and 0.071° from
 //!   SIFT, which shares the unsmoothed pixels' error), and take 010 at
@@ -61,7 +63,11 @@
 //!   step), and Gauss-Newton runs on from there with each pixel's weight
 //!   also multiplied by Tukey's biweight `(1 − (e/c)²)²` of its residual
 //!   `e` (0 past `c = 4.685 σ`), recomputed at each step (iteratively
-//!   reweighted least squares). See "Why robust" below.
+//!   reweighted least squares). A pixel of weight 0 is not counted as
+//!   aligned ([`VisualRotation::pixels`], the minimum). Reweighting makes
+//!   the robust rounds converge only linearly, so they stop at a step
+//!   under 1e-6 rad rather than least squares' 1e-9 (see "Cost"). See
+//!   "Why robust" below.
 //!
 //! The rows inside the band keep their central differences (from the
 //! rows beside them, inside it or not) and carry their `cos(latitude)`.
@@ -105,8 +111,21 @@
 //! band it finds −1.2 ms and −2.3 ms, at a median residual of 0.056°
 //! and 0.047°. The frame's stamp is thus the horizon rows' time, as 3.4
 //! measured it with SIFT, and the band keeps the visual turn on that
-//! clock. It costs little: against the gyro the median error is 0.056°
-//! with the band and 0.047° without (take 009, 512 × 256).
+//! clock. The rows below the horizon say the same from the other side:
+//! aligned alone (−45° to −10°, robust weights on) they fit δ = +6.0 ms,
+//! though at a median residual of 0.39°, as most of what they hold is
+//! rig-fixed. Above 45° alone the residual against the gyro is the
+//! lowest of any band (0.043°) but at −7 ms: the band throws those clean
+//! rows away to keep the clock.
+//!
+//! The band is thus an X5 calibration ([`MAX_LATITUDE`], D105's
+//! addendum), not a property of the method: it assumes the stamp is the
+//! horizon rows' time. It costs some agreement: against the gyro the
+//! median error on take 009 is 0.056° with the band and 0.047° without
+//! (512 × 256); against SIFT, take 010 is 0.180° with it and 0.161°
+//! without, all 75 pairs 0.094° and 0.117°. The better fix is a per-row
+//! time in Sync (a rolling-shutter model, `t = t_frame + k · latitude`),
+//! which would let every latitude count; it is not in M4.
 //!
 //! # Working size
 //!
@@ -114,8 +133,32 @@
 //! median error is 0.056° at 512 × 256 and 0.063° at 256 × 128, and on
 //! take 010 (the camera handled, hands over the lenses) 0.104° and
 //! 0.175°, where 256 × 128 also measures the turns short (median ratio
-//! 0.92 against SIFT, 0.985 at 512 × 256); a pair takes about 0.5 s at
-//! 512 × 256 and 0.1 s at 256 × 128 on one core.
+//! 0.92 against SIFT, 0.985 at 512 × 256).
+//!
+//! # Cost
+//!
+//! The robust rounds cost time. On the 75 pairs of takes 009 and 010, in
+//! release on one core, a pair's median time is 0.32 s at 512 × 256 and
+//! 0.064 s at 256 × 128, against 0.12 s and 0.023 s for least squares
+//! alone (2.7 and 2.8 times); full-size steps 12 to 93, against 4 to 23.
+//! With the robust rounds held to least squares' 1e-9 rad it was 0.52 s
+//! and 0.125 s, with a sixth of the pairs stopped at the step cap on
+//! steps of 1e-6 to 1e-8 rad; 1e-6 gives the same answers to 0.001°.
+//!
+//! [`VisualRotation::converged`] false now marks a pair whose robust cost
+//! has no clear minimum: 3 of take 010's 25 pairs at 512 × 256 (hands
+//! over the lenses), two of them 0.96° and 0.49° from SIFT, still
+//! creeping by 3e-5 rad a step at the cap. None on take 009.
+//!
+//! # What it doesn't catch
+//!
+//! The estimator aligns whatever it is given. Two unrelated frames, or
+//! noise, still give an answer (18° and 3° in review), with only a high
+//! [`VisualRotation::rms`] and `converged` false to show it; the robust
+//! scale follows the residuals, so the weights reject at most about half
+//! the pixels and the minimum count can't refuse them either. Sync's
+//! trimmed fit and its median-residual refusal are what keep such pairs
+//! out.
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
@@ -130,7 +173,12 @@ pub const BOTTOM_MASK: f64 = 0.15;
 
 /// The template's rows lie within this latitude of the rig's horizon
 /// (45°, radians): the rolling shutter's band (module docs, "The rolling
-/// shutter").
+/// shutter"; D105's addendum).
+///
+/// An X5 calibration, not a property of the method: it assumes that the
+/// frame's stamp is the time of the rows at the rig's horizon, as 3.4
+/// measured on the X5 with SIFT. A camera whose stamp is another row's
+/// time (or a later per-row time model in Sync) would set it otherwise.
 pub const MAX_LATITUDE: f64 = FRAC_PI_2 / 2.0;
 
 /// A pixel at or below this luma (0 to 1) is clipped black: masked.
@@ -150,8 +198,16 @@ pub const MAX_TURN: f64 = FRAC_PI_2 / 2.0;
 /// Gauss-Newton steps per level and phase (least squares, robust), at most.
 const MAX_ITERATIONS: usize = 40;
 
-/// A step under this (radians) has converged.
+/// A least-squares step under this (radians) has converged.
 const STEP_TOL: f64 = 1e-9;
+
+/// A robust step under this (radians, 6e-5°) has converged. Reweighted at
+/// each step, the robust rounds converge only linearly (each step about
+/// 0.9 of the last on Pat's frames), so least squares' 1e-9 left a sixth
+/// of real pairs at [`MAX_ITERATIONS`] with steps of 1e-6 to 1e-8 rad,
+/// far below anything Sync can see, at 4 to 6 times the time; with 1e-6
+/// the answers are the same to 0.001°.
+const ROBUST_STEP_TOL: f64 = 1e-6;
 
 /// The fewest pixels a level must align, as a fraction of its own.
 const MIN_PIXEL_FRACTION: f64 = 0.05;
@@ -269,12 +325,14 @@ pub struct VisualRotation {
     /// The weighted RMS luma residual at the end (0 to 1), the robust
     /// weights included.
     pub rms: f64,
-    /// Pixels aligned at the full-size level.
+    /// Pixels aligned at the full-size level: sampled in both frames and,
+    /// with the robust weights, not rejected by them (weight above 0).
     pub pixels: usize,
     /// Gauss-Newton steps at the coarse and the full-size level (least
     /// squares and the robust steps together).
     pub iterations: [usize; 2],
-    /// Whether the full-size level's last step was under 1e-9 rad.
+    /// Whether the full-size level's last step was under its tolerance:
+    /// 1e-6 rad for the robust rounds, 1e-9 rad for least squares alone.
     pub converged: bool,
     /// The residuals' scale `σ` the full-size level's robust weights used
     /// (luma, 0 to 1; NaN without them).
@@ -584,7 +642,8 @@ fn residual_scale(b: &Equirect, pixels: &[Template], r: DQuat) -> f64 {
 }
 
 /// Gauss-Newton from `start`; with `tukey = Some(c)`, each pixel's weight
-/// is also multiplied by Tukey's biweight of its residual, of width `c`.
+/// is also multiplied by Tukey's biweight of its residual, of width `c`,
+/// and a pixel it rejects (weight 0) is not counted as aligned.
 fn gauss_newton(
     a: &Equirect,
     b: &Equirect,
@@ -618,6 +677,10 @@ fn gauss_newton(
                     Some(_) => 0.0,
                     None => 1.0,
                 };
+            if w <= 0.0 {
+                // Rejected by the robust weights: not aligned.
+                continue;
+            }
             let j = p.jacobian.to_array();
             for (r, row) in hess.iter_mut().enumerate() {
                 for (c, h) in row.iter_mut().enumerate() {
@@ -656,7 +719,12 @@ fn gauss_newton(
                 turn_deg: turn.to_degrees(),
             });
         }
-        let converged = delta.length() < STEP_TOL;
+        let tol = if tukey.is_some() {
+            ROBUST_STEP_TOL
+        } else {
+            STEP_TOL
+        };
+        let converged = delta.length() < tol;
         last = Level {
             rotation: r,
             rms: (sse / wsum).sqrt(),
@@ -839,6 +907,7 @@ mod tests {
                 )
             };
             let got = rotation_between(&a, &b).unwrap();
+            assert!(got.converged, "{psi}: {:?}", got.iterations);
             let want = if flip_sign { psi } else { truth(psi) };
             worst = worst.max(error_deg(got.phi, want));
         }
@@ -1123,5 +1192,38 @@ mod tests {
         let r = rotation_between(&a, &a).unwrap();
         assert!(r.phi.length() < 1e-9, "{}", r.phi);
         assert!(r.converged);
+    }
+
+    /// A pixel the robust weights reject (weight 0) is not aligned: it
+    /// counts neither in [`VisualRotation::pixels`] nor towards the
+    /// minimum, so a level whose weights reject everything refuses for
+    /// too few pixels rather than as untextured, and a patch that only
+    /// frame `b` has (a passer-by, 40 × 10 pixels of the template) is
+    /// left out of the count.
+    #[test]
+    fn rejected_pixels_are_not_counted() {
+        let psi = DVec3::new(0.3, -1.0, 0.2).normalize() * 3.0 * DEG;
+        let a = Equirect::from_f32(W, H, &render(DQuat::IDENTITY)).unwrap();
+        let mut b = render(spline::exp(psi));
+        let t = template(&a);
+        let needed = ((W * H) as f64 * MIN_PIXEL_FRACTION).ceil() as usize;
+        let clean = Equirect::from_f32(W, H, &b).unwrap();
+        // From no turn, a width of 1e-12 rejects every pixel.
+        let r = gauss_newton(&a, &clean, &t, needed, DQuat::IDENTITY, Some(1e-12));
+        assert!(
+            matches!(r, Err(VisualError::TooFewPixels { used: 0, .. })),
+            "{r:?}"
+        );
+        for j in 44..54 {
+            for i in 100..140 {
+                b[j * W + i] = 0.9;
+            }
+        }
+        let b = Equirect::from_f32(W, H, &b).unwrap();
+        let r = rotation_between(&a, &b).unwrap();
+        let all = rotation_between(&a, &clean).unwrap().pixels;
+        eprintln!("pixels: {} with the patch, {all} without", r.pixels);
+        assert!(error_deg(r.phi, truth(psi)) < 0.05);
+        assert!(r.pixels + 300 <= all, "{} of {all}", r.pixels);
     }
 }

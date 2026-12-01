@@ -14014,6 +14014,23 @@ Its video clock is the exposure stamps (δ then replaces δ_cam) or the pts
 (the search centred on the offset guess). The Tier 2c rerun on Pat's
 takes moves to M4.8, where frames can be rendered.
 
+*Updated 2026-12-01 (m4-plan amendment 2, items 51 to 54):* on Pat's
+stitched frames the visual rotation adds two things beyond 8.2. **Robust
+weights**: after least squares, Tukey's biweight (c = 4.685 σ, σ from the
+MAD) drops the content fixed in the rig (mount, hands, body) that pulled
+least squares to 0.79 of the turn; its rounds stop at a step under 1e-6
+rad. **A band of latitude**, an X5 calibration: the template keeps rows
+within 45° of the rig's horizon (`MAX_LATITUDE`), because the rolling
+shutter puts each row on its own time and the δ that fits the gyro moves
+with the rows aligned (above 45° −7 ms, 10° to 45° −4.6 ms, ±10° −0.5 ms,
+−45° to −10° +6.0 ms; take 009, 512 × 256). The band was chosen for the
+±2 ms bound (whole sphere −4.0 ms, band −1.2 ms) and assumes the stamp is
+the horizon rows' time; it costs some agreement (take 010 against SIFT
+0.180° with it, 0.161° without). Instead of: a per-row time in Sync (a
+rolling-shutter model), which would use every latitude and is the better
+long-term fix, left for later. Sync holds on takes 009 and 010 (60 pairs)
+within 8.3's bounds; a pair takes 0.32 s at 512 × 256 on one core.
+
 ## D106. ambiX rotation by the picture's rotation
 
 *2026-12-01, M4.0 (m4-plan section 9).*

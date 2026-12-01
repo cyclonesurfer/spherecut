@@ -384,7 +384,9 @@ itself (`−M φ_gyro` at δ_cam = −1.5 ms with D107's mount); the method is i
     brightness between frames changes 0.5 %; masking the bottom 32 % instead of 15 % takes
     the ratio to 0.98. After least squares converges at each level, Gauss-Newton runs on
     with Tukey's biweight on each residual (c = 4.685 σ, σ = 1.4826 MAD, at least 1/255),
-    in two rounds of σ. Against SIFT at 512 × 256: take 009 0.084°, ratio 1.007; take 010
+    in two rounds of σ; a pixel of weight 0 is not counted as aligned (`pixels`, the 5 %
+    minimum). The robust steps converge only linearly (each about 0.9 of the last), so
+    they stop under 1e-6 rad, not least squares' 1e-9 (item 53). Against SIFT at 512 × 256: take 009 0.084°, ratio 1.007; take 010
     0.180°, 0.985; all 75 pairs 0.094°, 1.000 (256 × 128: 0.110°, 0.182°, 0.119°; ratios
     1.007, 0.918, 0.999). Against the gyro: 0.056° on 009 (SIFT itself 0.102°), 0.104° on
     010 (SIFT 0.266°), so SIFT is the noisier reference on 010.
@@ -394,13 +396,36 @@ itself (`−M φ_gyro` at δ_cam = −1.5 ms with D107's mount); the method is i
     about −1 ms within ±30° or ±45°, −0.7 ms from SIFT's features. Over the whole sphere
     (its lower part rejected as rig-fixed) Sync on 009 found −4.0 ms (D107's mount) and
     −2.8 ms (fitted); with the band, −1.22 ms and −2.32 ms (residual 0.056° and 0.047°,
-    the fitted mount 0.68° from D107's), within 3.4's ±2 ms. The noisy Tier 1 case's worst
-    is 0.100° (was 0.087°, bound 0.15°).
+    the fitted mount 0.68° from D107's), within 3.4's ±2 ms. Robust weights alone, without
+    the band, gave −4.0 ms with D107's mount, outside ±2 ms: the band was chosen for the
+    δ bound and is a design decision beyond 8.2 (D105's addendum). The rows below the
+    horizon (−45° to −10°) alone fit +6.0 ms (residual 0.39°, mostly rig-fixed content),
+    the other side of the same slope. What the band costs: above 45° alone has the lowest
+    residual against the gyro (0.043°, at −7 ms); against SIFT take 010 is 0.180° with the
+    band and 0.161° without, all 75 pairs 0.094° and 0.117°. It assumes the frame's stamp
+    is the horizon rows' time, an X5 calibration (`MAX_LATITUDE`'s docs); a per-row time
+    in Sync (a rolling-shutter model) would let all latitudes count and is the better
+    long-term fix, not in M4. The Tier 1 worst cases are 0.100° noisy (was 0.087°, bound
+    0.15°) and 0.0034° clean (was 0.0021°, bound 0.05°).
 53. **Working size: 512 × 256 for Sync**, not 8.2's 256 × 128: against the gyro 0.056°
-    and 0.104° (009, 010) against 0.063° and 0.175°; about 0.4 s a pair on one core.
-54. **Sync on take 010** refuses: its 25 pairs have 19 that turn over 1° (Sync needs 20).
-    With 15 allowed, δ is −3.2 ms (D107's mount) and −1.1 ms (fitted, the mount 1.17°
-    off). At 256 × 128 (16 usable) the coarse correlation peaks at +102 ms (r 0.84): with
+    and 0.104° (009, 010) against 0.063° and 0.175°. **Cost**: on the 75 pairs, release,
+    one core, the median time a pair is 0.32 s at 512 × 256 and 0.064 s at 256 × 128,
+    against 0.12 s and 0.023 s for 8.2's least squares alone (2.7 and 2.8 times; full-size
+    steps 12 to 93 against 4 to 23). With the robust rounds held to 1e-9 rad it was 0.52 s
+    and 0.125 s (4.4 and 5.4 times), with 13 of 75 pairs at 512 stopped at the 40-step cap
+    on steps of 1e-6 to 1e-8 rad; 1e-6 rad gives the same medians to 0.001°. `converged`
+    is false now on 3 of 010's first 25 pairs (none of 009's): their robust cost has no
+    clear minimum (hands over the lenses), still moving 3e-5 rad a step at the cap, two of
+    them 0.96° and 0.49° from SIFT.
+54. **Sync on take 010.** Its first 25 pairs have 19 that turn over 1° (Sync needs 20), so
+    Sync refuses them. With 15 allowed, δ is −3.2 ms (D107's mount, 0.26 ms inside ±2 ms)
+    and −1.1 ms (fitted), but the fitted mount is 1.17° off, **outside 8.3's 1° bound**,
+    and the visual turn measures 0.967 of the gyro's, just outside 0.97 to 1.03. So 35
+    more pairs of 010 were rendered (60 in all, 36 usable): Sync then finds −3.44 ms
+    (D107's mount, residual 0.101°) and −3.26 ms (fitted, the mount 0.76° off, residual
+    0.098°), within both bounds, though δ with D107's mount is only 0.06 ms inside ±2 ms.
+    010 sits at the bound's edge: with hands over the lenses its δ runs 2 ms earlier than
+    009's, the band's −1.2 ms. Against SIFT the 60 pairs are 0.160°, ratio 0.981. At 256 × 128 (16 usable) the coarse correlation peaks at +102 ms (r 0.84): with
     few pairs spread over the take, `|φ|/Δt` changes slowly from pair to pair and the
     peak is broad, so the ±2 frames of the fine scan miss δ; the median residual's own
     minimum is at −2 ms. Not fixed: it needs fewer pairs than Sync accepts. A clip's
@@ -408,8 +433,8 @@ itself (`−M φ_gyro` at δ_cam = −1.5 ms with D107's mount); the method is i
 55. **Tier 2c** (`crates/motion/tests/tier2_visual.rs`, ignored; `SPHERECUT_M4_PAIRS`
     names a directory of `sel<tag>.txt`, `luma512/` and SIFT's `sift-pairs.json`, its
     docs say how to make one): the bounds of items 51 and 52 (all pairs ≤ 0.15°, 009 ≤
-    0.15°, each take's ratio 0.97 to 1.03; Sync on 009 within 2 ms and 1°; 010 refused
-    for too few pairs). This is 8.3's Tier 2c rerun ahead of M4.8 (item 48), on
+    0.15°, each take's ratio 0.97 to 1.03, every pair of 009 converged; Sync on 009 and on
+    010's 60 pairs within 2 ms and 1°). This is 8.3's Tier 2c rerun ahead of M4.8 (item 48), on
     pre-rendered frames.
 
 ## 1. Summary
