@@ -7,14 +7,23 @@
 //! and bias estimation can take every step as a positive, finite `Δt`:
 //!
 //! * a sample with any non-finite value is dropped, and counted;
+//! * a sample stamped **ahead of the samples after it** is dropped as a
+//!   forward outlier, and counted apart: most of the next
+//!   [`OUTLIER_WINDOW`] stamps fall between the last kept one and it. A
+//!   lone corrupt stamp far in the future would otherwise make every
+//!   later sample look like it went back, and the clip would lose its
+//!   IMU from there on (a burst of up to 3 such stamps is caught the
+//!   same way);
 //! * a sample whose stamp repeats or goes back is dropped, and counted
 //!   (timestamps are taken as stored, never re-gridded);
 //! * a step longer than [`GAP_S`] (5 × the X5's nominal 1 ms) is a
 //!   **gap**: the samples on either side are flagged, and integration
-//!   crosses it with the mean rate;
+//!   crosses it with the mean rate, `½(ω_k + ω_{k+1}) Δt`, whatever its
+//!   length;
 //! * a step longer than [`LONG_GAP_S`] also splits the series into
-//!   **runs**: nothing integrated before it says anything about the
-//!   heading after it (fusion bridges the tilt with gravity alone).
+//!   **runs**: the mean rate across it is a guess, so nothing integrated
+//!   before it is trusted for the heading after it (fusion bridges the
+//!   tilt with gravity alone).
 //!
 //! What was dropped and flagged is kept in an [`ImuReport`], so the
 //! result can say so.
@@ -30,6 +39,11 @@ pub const GAP_S: f64 = 0.005;
 /// A gap longer than this (seconds) splits the series into runs
 /// (m4-plan section 5).
 pub const LONG_GAP_S: f64 = 0.050;
+
+/// How many of the following stamps decide whether a sample is a forward
+/// outlier (see the module docs): a strict majority of them must lie
+/// between the last kept stamp and its own.
+pub const OUTLIER_WINDOW: usize = 8;
 
 /// One IMU reading.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -76,6 +90,9 @@ pub struct ImuReport {
     pub non_finite: usize,
     /// Samples dropped for a stamp that repeats or goes back.
     pub non_increasing: usize,
+    /// Samples dropped for a stamp ahead of the samples after it (see the
+    /// module docs).
+    pub forward_outliers: usize,
     /// Gaps (steps over [`GAP_S`]), long ones included.
     pub gaps: usize,
     /// Gaps over [`LONG_GAP_S`], each of which starts a new run.
@@ -85,7 +102,10 @@ pub struct ImuReport {
 impl ImuReport {
     /// Whether anything was dropped or flagged.
     pub fn is_clean(&self) -> bool {
-        self.non_finite == 0 && self.non_increasing == 0 && self.gaps == 0
+        self.non_finite == 0
+            && self.non_increasing == 0
+            && self.forward_outliers == 0
+            && self.gaps == 0
     }
 }
 
@@ -121,14 +141,23 @@ impl ImuSeries {
     /// left.
     pub fn new(samples: impl IntoIterator<Item = ImuSample>) -> Result<ImuSeries, ImuError> {
         let mut report = ImuReport::default();
-        let mut kept: Vec<ImuSample> = Vec::new();
+        let mut finite: Vec<ImuSample> = Vec::new();
         for s in samples {
             report.input += 1;
-            if !s.is_finite() {
+            if s.is_finite() {
+                finite.push(s);
+            } else {
                 report.non_finite += 1;
+            }
+        }
+        let mut kept: Vec<ImuSample> = Vec::with_capacity(finite.len());
+        for (i, &s) in finite.iter().enumerate() {
+            let last = kept.last().map(|l| l.t);
+            if is_forward_outlier(s.t, last, &finite[i + 1..]) {
+                report.forward_outliers += 1;
                 continue;
             }
-            if kept.last().is_some_and(|last| s.t <= last.t) {
+            if last.is_some_and(|l| s.t <= l) {
                 report.non_increasing += 1;
                 continue;
             }
@@ -225,6 +254,20 @@ impl ImuSeries {
     }
 }
 
+/// Whether a sample stamped `t`, after a last kept stamp `last`, is ahead
+/// of the samples `after` it: a strict majority of the next
+/// [`OUTLIER_WINDOW`] stamps lie in `(last, t)`. The last sample is never
+/// one, and nor is a sample before a clock that jumps back for good (the
+/// samples after it then lie below `last` too).
+fn is_forward_outlier(t: f64, last: Option<f64>, after: &[ImuSample]) -> bool {
+    let window = &after[..after.len().min(OUTLIER_WINDOW)];
+    let between = window
+        .iter()
+        .filter(|n| n.t < t && last.is_none_or(|l| n.t > l))
+        .count();
+    2 * between > window.len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,6 +324,65 @@ mod tests {
         assert_eq!(s.runs()[0], 0..3);
     }
 
+    /// One corrupt stamp an hour ahead, in 10,000 samples at 1 ms: only it
+    /// is dropped, and counted as a forward outlier. Before the outlier
+    /// check, every sample after it was dropped as going back (kept 101 of
+    /// 10,000).
+    #[test]
+    fn a_lone_forward_spike_costs_one_sample() {
+        let mut samples: Vec<ImuSample> = (0..10_000).map(|k| at(k as f64 * 1e-3)).collect();
+        samples[100].t = 3600.0;
+        let s = ImuSeries::new(samples).unwrap();
+        let r = *s.report();
+        assert_eq!(
+            (r.kept, r.forward_outliers, r.non_increasing, r.gaps),
+            (9_999, 1, 0, 0),
+            "{r:?}"
+        );
+        assert!(!r.is_clean());
+        assert_eq!(s.runs().len(), 1);
+        assert_eq!(s.runs()[0], 0..9_999);
+        assert!(s.samples().iter().all(|x| x.t < 10.0));
+    }
+
+    /// A burst of three spikes, and a spike as the very first sample, go
+    /// the same way.
+    #[test]
+    fn a_short_burst_and_a_leading_spike_are_outliers_too() {
+        let mut samples: Vec<ImuSample> = (0..100).map(|k| at(k as f64 * 1e-3)).collect();
+        samples[0].t = 5e6;
+        samples[40].t = 900.0;
+        samples[41].t = 900.0;
+        samples[42].t = 901.0;
+        let s = ImuSeries::new(samples).unwrap();
+        let r = *s.report();
+        assert_eq!(
+            (r.kept, r.forward_outliers, r.non_increasing),
+            (96, 4, 0),
+            "{r:?}"
+        );
+        assert_eq!(s.samples()[0].t, 0.001);
+    }
+
+    /// A stamp that goes back costs only itself, wherever it is: the sample
+    /// before it is not taken for a forward outlier, even at the end of the
+    /// series where one later stamp is all there is to go on. A clock that
+    /// jumps back for good keeps what came before the jump.
+    #[test]
+    fn a_backward_stamp_is_not_blamed_on_its_neighbour() {
+        let s = ImuSeries::new([0.0, 0.001, 0.002, 0.0015, 0.003].map(at)).unwrap();
+        let ts: Vec<f64> = s.samples().iter().map(|x| x.t).collect();
+        assert_eq!(ts, [0.0, 0.001, 0.002, 0.003]);
+        let s = ImuSeries::new([0.0, 0.001, 0.002, 0.0005].map(at)).unwrap();
+        assert_eq!(s.len(), 3);
+        assert_eq!(s.report().forward_outliers, 0);
+        let mut reset: Vec<ImuSample> = (0..20).map(|k| at(5.0 + k as f64 * 1e-3)).collect();
+        reset.extend((0..20).map(|k| at(k as f64 * 1e-3)));
+        let s = ImuSeries::new(reset).unwrap();
+        let r = *s.report();
+        assert_eq!((r.kept, r.forward_outliers, r.non_increasing), (20, 0, 20));
+    }
+
     #[test]
     fn a_gap_is_flagged_on_both_sides_and_a_long_one_splits_runs() {
         // Steps: 1 ms, 1 ms, 6 ms (gap), 1 ms, 60 ms (long gap), 1 ms.
@@ -323,6 +425,35 @@ mod tests {
     }
 
     proptest::proptest! {
+        /// Lone forward spikes, any size, dropped into a clean 1 ms stream
+        /// at least two samples apart: exactly the spikes go, as forward
+        /// outliers, and the rest is clean.
+        #[test]
+        fn lone_forward_spikes_are_all_and_only_what_goes(
+            n in 10..400usize,
+            spikes in proptest::collection::btree_map(0..200usize, 1e-4..1e7f64, 0..20),
+        ) {
+            let mut samples: Vec<ImuSample> = (0..n).map(|k| at(k as f64 * 1e-3)).collect();
+            let mut hit = 0;
+            let mut prev: Option<usize> = None;
+            for (&i, &ahead) in &spikes {
+                let i = i * 2 % n;
+                if i + 1 >= n || prev.is_some_and(|p| i < p + 2) {
+                    continue;
+                }
+                // Ahead of the next sample, and by at least 1e-4 s.
+                samples[i].t = samples[i + 1].t + ahead;
+                prev = Some(i);
+                hit += 1;
+            }
+            let series = ImuSeries::new(samples).unwrap();
+            let r = *series.report();
+            proptest::prop_assert_eq!(r.forward_outliers, hit, "{:?}", r);
+            proptest::prop_assert_eq!(r.non_increasing, 0);
+            proptest::prop_assert_eq!(r.kept, n - hit);
+        }
+
+
         /// Whatever the stamps: what is kept is finite and strictly
         /// increasing, the counts add up, the runs tile the samples and
         /// split exactly at the long gaps, and every gap is flagged on
@@ -353,7 +484,10 @@ mod tests {
             };
             let r = series.report();
             proptest::prop_assert_eq!(r.input, steps.len());
-            proptest::prop_assert_eq!(r.kept + r.non_finite + r.non_increasing, r.input);
+            proptest::prop_assert_eq!(
+                r.kept + r.non_finite + r.non_increasing + r.forward_outliers,
+                r.input
+            );
             proptest::prop_assert_eq!(r.kept, series.len());
             for w in series.samples().windows(2) {
                 proptest::prop_assert!(w[1].t > w[0].t);
