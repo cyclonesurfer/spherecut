@@ -11,8 +11,9 @@
 //! the UI thread never waits on a file (section 7.9).
 //!
 //! While the viewer plays, the export stands aside, and while a drag
-//! runs it is held to a frame a UI pass, through its [`Pace`] (amendment
-//! 2 item 22). It renders on a
+//! runs (a seam drag of lens B or the distance among them, M3 plan 13.4)
+//! it is held to a frame a UI pass, through its [`Pace`] (amendment 2
+//! item 22). It renders on a
 //! GPU device of its own beside the window's (D56), so that nothing it
 //! submits or waits for shares a lock or a queue with the window's.
 //!
@@ -259,7 +260,8 @@ impl AppState {
     }
 
     /// Whether the export is held to a frame a UI pass: the viewer
-    /// plays, or a drag runs.
+    /// plays, or a drag runs (the look's, the scrub's, the strip's, a
+    /// curve's, the front's or a seam drag).
     pub(crate) fn export_held(&self) -> bool {
         self.snapshot.want_play
             || self.drag.is_some()
@@ -267,6 +269,7 @@ impl AppState {
             || self.reframe.strip.dragging()
             || self.reframe.curves.dragging()
             || self.reframe.front_drag.is_some()
+            || self.reframe.stitch.seam_drag.is_some()
     }
 
     /// The export started, its end turned into a notice, the audio

@@ -9,12 +9,16 @@
 //! does an export's end, whose job holds its device's drop (F046).
 //!
 //! In its own test binary, so that the other kittests' rendering doesn't
-//! share its steps' time. Two cases are binaries of their own for the
+//! share its steps' time. Three cases are binaries of their own for the
 //! same reason: a camera's file opened, treated as equirect and stitched
 //! again (tests/never_blocks_camera.rs, since M3.11's post round, when
-//! beside this binary's three tests its steps took up to 279 ms), and a
-//! pair the lock refused, with the export window showing the export's
-//! refusal of it (the M3.11 review's R1, tests/never_blocks_refused.rs).
+//! beside this binary's three tests its steps took up to 279 ms); a pair
+//! the lock refused, with the export window showing the export's refusal
+//! of it (the M3.11 review's R1, tests/never_blocks_refused.rs); and the
+//! Stitch pane's Measure seam and Estimate distance run to their lines
+//! (M3.13, tests/never_blocks_seam.rs), whose drawing and decoding beside
+//! this binary's tests took the Stitch pane test's undo step past the
+//! bound.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -375,10 +379,4 @@ fn export_to_its_end(
             clock.steps - steps
         );
     }
-}
-
-#[test]
-#[ignore = "M3.13 unit (b)"]
-fn the_app_never_waits_while_the_seam_is_measured_or_estimated() {
-    todo!()
 }

@@ -8,18 +8,30 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use glam::DVec2;
-use spherecut_core::Time;
-use spherecut_core::project::MediaId;
+use glam::{DQuat, DVec2, DVec3};
+use spherecut_core::project::{DualFisheye, Edit, MediaId, bounds};
+use spherecut_core::video::{ColorInfo, PixelLayout, PlaneData, VideoPlanes};
+use spherecut_core::{Rational, Rounding, StopToken, Time};
 use spherecut_export::Pace;
-use spherecut_render::seam::Reading;
-use spherecut_render::seam::fit::distance::Distance;
-use spherecut_sphere::rig::Rig;
+use spherecut_media::backend::{
+    NextFrame, SeekMode, SeekOutcome, VideoDecode, VideoFrame, VideoRequest,
+};
+use spherecut_media::seek::FfmpegVideo;
+use spherecut_render::seam::fit::FramePair;
+use spherecut_render::seam::fit::distance::{Distance, DistanceInput, sector_q};
+use spherecut_render::seam::{self, Reading, RigBuild, bin_shifts, tier_for};
+use spherecut_render::still::SlotStrips;
+use spherecut_render::{Gpu, GpuFrame};
+use spherecut_sphere::grab::{self, GrabStart};
+use spherecut_sphere::perspective::Lens;
+use spherecut_sphere::rig::{Calibration, Geometry, Rig, Tune};
 
 use crate::app::AppState;
-use crate::jobs::Job;
+use crate::jobs::{Job, Poll, Threads};
+use crate::stitch::StitchPane;
+use crate::viewer::ViewerSource;
 
 /// The undo step of an Alt-drag of lens B at the seam.
 pub const SEAM_DRAG_STEP: &str = "Drag lens B at the seam";
@@ -72,22 +84,48 @@ pub enum SeamDragKind {
 /// measured from the press and a cancel restores the tune.
 #[derive(Debug, Clone)]
 pub struct SeamDrag {
-    /// Which drag it is. Nothing reads it before M3.13 unit (b).
-    #[expect(dead_code, reason = "M3.13 unit (b) uses it")]
+    /// Which drag it is, fixed at the press: Shift or Alt let go of
+    /// mid-drag changes nothing.
     kind: SeamDragKind,
+    /// The source's stored tune at the press, which every move starts
+    /// from.
+    start_tune: Tune,
+    /// The press: the rig direction under it (`world`), with the view it
+    /// was taken through held for the drag.
+    grab: GrabStart,
+    /// The view's orientation and lens at the press, which each move's
+    /// [`grab::solve_free`] solves under: the seam drag turns lens B, never
+    /// the view.
+    view: (DQuat, Lens),
+    /// Lens B's ray under the press under the start rig
+    /// ([`Rig::ray`]), in lens B's frame: its texel there is this ray's
+    /// projection, which the drag keeps under the cursor.
+    ray: DVec3,
+    /// The pointer's height at the press, in points, for the q drag.
+    y: f32,
+    /// The project's revision at the press: an edit, an undo or a redo
+    /// since ends the drag, unkept.
+    revision: u64,
+    /// The smoke driver holds the drag ([`hold_seam_drag_for_driver`]):
+    /// no pointer drags it, so [`crate::app::AppState`]'s lost drags'
+    /// let-go passes over it.
+    driver: bool,
+}
+
+impl SeamDrag {
+    /// Whether the smoke driver holds this drag.
+    pub(crate) fn driver(&self) -> bool {
+        self.driver
+    }
 }
 
 /// Measure seam under way: its job, and what its answer is for.
 #[derive(Debug)]
 pub struct Measuring {
     /// The worker that draws the strips from the slots on screen, reads
-    /// them back and reads the seam; or why it couldn't. Nothing reads it
-    /// before M3.13 unit (b).
-    #[expect(dead_code, reason = "M3.13 unit (b) uses it")]
+    /// them back and reads the seam ([`measured`]); or why it couldn't.
     job: Job<Result<Reading, String>>,
-    /// What the reading is taken of. Nothing reads it before
-    /// M3.13 unit (b).
-    #[expect(dead_code, reason = "M3.13 unit (b) uses it")]
+    /// What the reading is taken of.
     key: MeasureKey,
 }
 
@@ -95,17 +133,14 @@ pub struct Measuring {
 /// longer holds is dropped.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeasureKey {
-    /// The project's [`crate::reframe::Reframe`] generation. Nothing reads
-    /// it before M3.13 unit (b).
+    /// The project's [`crate::reframe::Reframe`] generation.
     generation: u64,
-    /// The media whose seam it is. Nothing reads it before
-    /// M3.13 unit (b).
+    /// The media whose seam it is.
     media: MediaId,
-    /// The rig's revision ([`crate::doc::Doc::rig_rev`]). Nothing reads it
-    /// before M3.13 unit (b).
+    /// The rig's revision ([`crate::doc::Doc::rig_rev`]).
     rig_rev: u64,
-    /// Both shown frames' slot and clip time, by track. Nothing reads it
-    /// before M3.13 unit (b).
+    /// Both shown frames' slot and clip time, by track, as the overview's
+    /// [`crate::viewer::DrawKey`] holds them.
     shown: [(usize, Time); 2],
 }
 
@@ -113,94 +148,724 @@ pub struct MeasureKey {
 #[derive(Debug)]
 pub struct Estimating {
     /// The worker's run ([`estimate`]), or why it gave no distance.
-    /// Nothing reads it before M3.13 unit (b).
-    #[expect(dead_code, reason = "M3.13 unit (b) uses it")]
     job: Job<Result<Distance, String>>,
-    /// Set by Cancel: the decoders' interrupt and the fit's stop. Nothing
-    /// reads it before M3.13 unit (b).
-    #[expect(dead_code, reason = "M3.13 unit (b) uses it")]
+    /// Set by Cancel: the decoders' interrupt and the fit's stop.
     cancelled: Arc<AtomicBool>,
-    /// The frames the worker has decoded. Nothing reads it before
-    /// M3.13 unit (b).
-    #[expect(dead_code, reason = "M3.13 unit (b) uses it")]
+    /// The frames the worker has decoded.
     decoded: Arc<AtomicU64>,
-    /// What the estimate is taken of. Nothing reads it before
-    /// M3.13 unit (b).
-    #[expect(dead_code, reason = "M3.13 unit (b) uses it")]
+    /// What the estimate is taken of: its answer is taken while the
+    /// generation, the media and the rig's revision hold.
     key: MeasureKey,
+}
+
+/// Whether the rig direction `d` is near the seam: within
+/// [`NEAR_SEAM_DEG`] of the seam's plane, the rig frame's z = 0
+/// (`spherecut_render::seam`), and where lens B (block 1) sees it.
+fn near_seam(rig: &Rig, d: DVec3) -> bool {
+    let off = d.normalize().z.clamp(-1.0, 1.0).asin().to_degrees().abs();
+    off <= NEAR_SEAM_DEG && rig.texel(1, d).is_some()
 }
 
 /// Starts a seam drag of `kind` at the frame point `p`, as
 /// [`crate::viewer::frame_point`] gives it, with the pointer's height `y`
 /// in points for the q drag, if the window is stitched and `p` is near
 /// the seam ([`NEAR_SEAM_DEG`]); false leaves the press to the look drag.
-#[expect(dead_code, reason = "M3.13 unit (b) uses it")]
-#[expect(unused_variables, reason = "M3.13 unit (b) writes the body")]
+///
+/// The press's rig direction is the view's: the stitched viewer and its
+/// overview look at the rig's frame through the view's orientation
+/// (`viewer::overview_view` is that frame as a 360 picture), the output
+/// frame mapping only the point. Nothing is previewed until the first
+/// move. False too with a number of the Stitch pane's being changed, no
+/// camera source or no rig.
 pub(crate) fn seam_drag_start(s: &mut AppState, kind: SeamDragKind, p: DVec2, y: f32) -> bool {
-    todo!("M3.13 unit (b)")
+    if s.reframe.stitch.editing.is_some() || !s.stitched() {
+        return false;
+    }
+    let Some(doc) = &s.reframe.doc else {
+        return false;
+    };
+    let (Some(source), Some((rig, _))) = (doc.camera(), doc.rig.as_ref()) else {
+        return false;
+    };
+    let grab = grab::start(s.view.q, &s.view.lens, p);
+    if !near_seam(rig, grab.world) {
+        return false;
+    }
+    let drag = SeamDrag {
+        kind,
+        start_tune: source.tune,
+        grab,
+        view: (s.view.q, s.view.lens),
+        ray: rig.ray(1, grab.world),
+        y,
+        revision: doc.project.revision(),
+        driver: false,
+    };
+    s.reframe.stitch.seam_drag = Some(drag);
+    true
+}
+
+/// The seam drag under way held by the smoke driver (unit (d)'s smoke
+/// step, M3 plan 13.5's `gui_smoke` with a seam drag), right after
+/// [`seam_drag_start`] returns true: no pointer drags it, so the window's
+/// let-go of drags egui no longer drags passes over it, and it stays up
+/// across passes until the driver's release. Escape, play, seek, step,
+/// the release and the cancel end it as any other. Nothing in the window
+/// calls it; a no-op with no seam drag up.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "M3.13 unit (d)'s smoke step calls it")
+)]
+pub(crate) fn hold_seam_drag_for_driver(s: &mut AppState) {
+    if let Some(d) = &mut s.reframe.stitch.seam_drag {
+        d.driver = true;
+    }
+}
+
+/// The undo step a seam drag of `kind` is.
+fn step_of(kind: SeamDragKind) -> &'static str {
+    match kind {
+        SeamDragKind::Turn => SEAM_DRAG_STEP,
+        SeamDragKind::Distance => DISTANCE_DRAG_STEP,
+    }
+}
+
+/// Each track's side, by track, as the rig was built for them.
+fn sides_of(rig: &Rig) -> [u32; 2] {
+    let mut sides = [0; 2];
+    for lens in rig.lenses {
+        sides[lens.track] = lens.side;
+    }
+    sides
+}
+
+/// `start` with lens B turned by `turn` in the rig frame so that what it
+/// showed along the press's direction `d0`, its ray `ray` there, it shows
+/// along `turn · d0`: [`Rig::turned_tune`] of the turn, then once more
+/// through the rig rebuilt under that tune, since lens B's centre turns
+/// with it (`TranslationConv::CameraCentre`) and moves the point by the
+/// parallax at q; lens B's angles held to ±`bounds::YPR_DEG` each. None
+/// where the source gives `Rig::build` nothing to turn.
+fn turned(
+    source: &DualFisheye,
+    start: &Tune,
+    sides: [u32; 2],
+    turn: DQuat,
+    d0: DVec3,
+    ray: DVec3,
+) -> Option<Tune> {
+    let cal = source.calibration.calibration();
+    let geo = &source.geometry;
+    let first = Rig::turned_tune(&cal, geo, start, source.front_track, 1, turn).ok()?;
+    let rig = Rig::build(&cal, geo, &first, source.front_track, sides).ok()?;
+    // The ray lens B now takes along the cursor's direction, against the
+    // press's: the turn that brings the first onto the second.
+    let b = &rig.lenses[1];
+    let along = (turn * d0).normalize() - rig.q * b.centre_m;
+    let want = b.lens_from_rig.inverse() * ray;
+    let fix = match along.try_normalize() {
+        Some(u) => DQuat::from_rotation_arc(want.normalize(), u),
+        None => DQuat::IDENTITY,
+    };
+    let mut tune = Rig::turned_tune(&cal, geo, start, source.front_track, 1, fix * turn).ok()?;
+    let most = bounds::YPR_DEG;
+    for a in &mut tune.lenses[1].ypr_deg {
+        *a = a.clamp(-most, most);
+    }
+    Some(tune)
 }
 
 /// The seam drag's move to the frame point `p` and the pointer's height
-/// `y`, its tune previewed through the Stitch pane's preview.
-#[expect(dead_code, reason = "M3.13 unit (b) uses it")]
-#[expect(unused_variables, reason = "M3.13 unit (b) writes the body")]
+/// `y`, its tune previewed through the Stitch pane's preview: a turn of
+/// lens B ([`turned`]) by the rig-frame turn R = q · q′⁻¹ that carries the
+/// press's direction to the one under `p`, q′ being
+/// [`grab::solve_free`]'s view for `p` under the press's view q; or q at
+/// the press's plus [`Q_PER_POINT`] for each point the pointer rose,
+/// within `bounds::Q_PER_M`. A move that finds the project's revision
+/// other than the press's (an edit, an undo or a redo came between) or
+/// the window no longer stitched cancels the drag.
 pub(crate) fn seam_drag_to(s: &mut AppState, p: DVec2, y: f32) {
-    todo!("M3.13 unit (b)")
+    let Some(drag) = s.reframe.stitch.seam_drag.clone() else {
+        return;
+    };
+    let current = s.reframe.doc.as_ref().map(|d| d.project.revision());
+    if current != Some(drag.revision) || !s.stitched() {
+        seam_drag_cancel(s);
+        return;
+    }
+    let tune = match drag.kind {
+        SeamDragKind::Turn => {
+            let Some(doc) = &s.reframe.doc else {
+                return;
+            };
+            let (Some(source), Some((rig, _))) = (doc.camera(), doc.rig.as_ref()) else {
+                return;
+            };
+            let (q, lens) = drag.view;
+            let turn = q * grab::solve_free(q, &drag.grab, &lens, p).inverse();
+            let sides = sides_of(rig);
+            let Some(t) = turned(
+                source,
+                &drag.start_tune,
+                sides,
+                turn,
+                drag.grab.world,
+                drag.ray,
+            ) else {
+                return;
+            };
+            t
+        }
+        SeamDragKind::Distance => {
+            let (lo, hi) = bounds::Q_PER_M;
+            let rose = f64::from(drag.y - y);
+            Tune {
+                q_per_m: (drag.start_tune.q_per_m + Q_PER_POINT * rose).clamp(lo, hi),
+                ..drag.start_tune
+            }
+        }
+    };
+    crate::stitch::preview(s, tune, step_of(drag.kind));
 }
 
 /// The seam drag's release: one `set_stitch` of the whole tune through
 /// the Stitch pane's record, labelled [`SEAM_DRAG_STEP`] or
-/// [`DISTANCE_DRAG_STEP`]; none if nothing changed.
-#[expect(dead_code, reason = "M3.13 unit (b) uses it")]
-#[expect(unused_variables, reason = "M3.13 unit (b) writes the body")]
+/// [`DISTANCE_DRAG_STEP`], of the last tune the preview took; none if no
+/// preview was taken or it is the start's tune. The preview and the
+/// change's clone go either way.
 pub(crate) fn seam_drag_release(s: &mut AppState) {
-    todo!("M3.13 unit (b)")
+    let Some(drag) = s.reframe.stitch.seam_drag.take() else {
+        return;
+    };
+    let edits = s
+        .reframe
+        .doc
+        .as_ref()
+        .and_then(|doc| {
+            let media = doc.media()?.id;
+            let tune = doc.tune_preview.filter(|t| *t != drag.start_tune)?;
+            (doc.project.revision() == drag.revision).then_some(Edit::SetStitch {
+                media,
+                tune: Some(tune),
+                gains: None,
+                profile: None,
+            })
+        })
+        .into_iter()
+        .collect::<Vec<_>>();
+    crate::stitch::record(s, step_of(drag.kind), &edits);
 }
 
 /// Escape, a lost drag, play, seek or step: the seam drag's preview
-/// dropped, nothing kept.
-#[expect(dead_code, reason = "M3.13 unit (b) uses it")]
-#[expect(unused_variables, reason = "M3.13 unit (b) writes the body")]
+/// dropped, nothing kept. A no-op with no seam drag up.
 pub(crate) fn seam_drag_cancel(s: &mut AppState) {
-    todo!("M3.13 unit (b)")
+    let Some(drag) = s.reframe.stitch.seam_drag.take() else {
+        return;
+    };
+    crate::stitch::record(s, step_of(drag.kind), &[]);
 }
 
-/// Measure seam's job, started from the frames on screen: their strips
-/// drawn on a worker into targets of its own, never into a slot (D77).
-#[expect(dead_code, reason = "M3.13 unit (b) uses it")]
-#[expect(unused_variables, reason = "M3.13 unit (b) writes the body")]
+/// What the pane's seam rows show and allow this pass, read from the
+/// window before the pane's form takes the doc ([`rows`]).
+#[derive(Debug)]
+pub(crate) struct Rows {
+    /// The pass drew the stitched pair (`AppState::overview_frame` is a
+    /// [`ViewerSource::Pair`]): both buttons need it ([`NEEDS_PAIR`]).
+    pair: bool,
+    /// The media has a file to read, which Estimate distance needs.
+    path: bool,
+    /// Measure seam runs.
+    measuring: bool,
+    /// Estimate distance runs: whether it stands aside while the viewer
+    /// plays ([`WAITING`]) or works ([`ESTIMATING`]).
+    estimating: Option<bool>,
+    /// The reading whose key still holds: the frame time it was measured
+    /// at, and its line and hint line, or why it couldn't measure.
+    reading: Option<(Time, Answer)>,
+    /// The last estimate's line.
+    said: Option<String>,
+}
+
+/// Measure seam's answer as the pane shows it: the reading's line and
+/// hint line, or why it couldn't measure.
+type Answer = Result<(String, Option<String>), String>;
+
+/// A press of one of the seam rows' buttons, acted on once the pane's
+/// form has let go of the doc ([`press`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Press {
+    Measure,
+    Estimate,
+    Cancel,
+}
+
+/// The key of what the viewer shows now: the generation, the media, the
+/// rig's revision and both frames on screen of the pass's stitched pair;
+/// `None` while the pass drew no pair.
+fn key_now(s: &AppState) -> Option<MeasureKey> {
+    let Some((ViewerSource::Pair { .. }, key)) = &s.overview_frame else {
+        return None;
+    };
+    let doc = s.reframe.doc.as_ref()?;
+    Some(MeasureKey {
+        generation: s.reframe.generation(),
+        media: doc.media()?.id,
+        rig_rev: doc.rig_rev(),
+        shown: [0, 1].map(|k| (key.slots[k], key.frames[k].time)),
+    })
+}
+
+/// The seam rows' state for this pass, Measure seam's reading dropped
+/// first unless its key is what the viewer shows now ([`key_now`]): a
+/// reading of other frames, another rig or another project is never
+/// shown. Called by the pane each pass it is drawn, before its form.
+pub(crate) fn rows(s: &mut AppState) -> Rows {
+    let now = key_now(s);
+    let pane = &mut s.reframe.stitch;
+    if pane
+        .reading
+        .as_ref()
+        .is_some_and(|(key, _)| Some(key) != now.as_ref())
+    {
+        pane.reading = None;
+    }
+    let path = s
+        .reframe
+        .doc
+        .as_ref()
+        .and_then(|d| d.media())
+        .is_some_and(|m| !m.path.as_os_str().is_empty());
+    let pane = &s.reframe.stitch;
+    Rows {
+        pair: now.is_some(),
+        path,
+        measuring: pane.measuring.is_some(),
+        estimating: pane.estimating.as_ref().map(|_| s.snapshot.want_play),
+        reading: pane.reading.as_ref().map(|(key, r)| {
+            let answer = r
+                .as_ref()
+                .map(|r| (r.line(), r.hint_line()))
+                .map_err(Clone::clone);
+            (key.shown[0].1, answer)
+        }),
+        said: pane.estimate_said.clone(),
+    }
+}
+
+/// The seam rows, under the seam view's switches: Measure seam and
+/// Estimate distance on one row, each disabled with [`NEEDS_PAIR`] as its
+/// hover text while the pass drew no stitched pair, and while it runs;
+/// under them Measure seam's line while it runs ([`MEASURING`]), then the
+/// frame time it measured at and the reading's line and hint line in
+/// `spherecut_render`'s words, or why it couldn't; and Estimate
+/// distance's line while it runs ([`ESTIMATING`], or [`WAITING`] while
+/// the viewer plays) with [`CANCEL`] beside it, then the line its answer
+/// left. The press, if any.
+pub(crate) fn rows_ui(ui: &mut egui::Ui, rows: &Rows) -> Option<Press> {
+    let mut press = None;
+    ui.horizontal_wrapped(|ui| {
+        let measure = ui.add_enabled(
+            rows.pair && !rows.measuring,
+            egui::Button::new(MEASURE_SEAM),
+        );
+        if needs_pair(ui, &measure, rows.pair).clicked() {
+            press = Some(Press::Measure);
+        }
+        let on = rows.pair && rows.path && rows.estimating.is_none();
+        let estimate = ui.add_enabled(on, egui::Button::new(ESTIMATE_DISTANCE));
+        if needs_pair(ui, &estimate, rows.pair).clicked() {
+            press = Some(Press::Estimate);
+        }
+    });
+    if rows.measuring {
+        ui.label(MEASURING);
+    } else if let Some((at, answer)) = &rows.reading {
+        ui.weak(format!("Measured at {:.3} s", at.to_secs_f64()));
+        match answer {
+            Ok((line, hint)) => {
+                ui.label(line);
+                if let Some(hint) = hint {
+                    ui.label(hint);
+                }
+            }
+            Err(words) => {
+                ui.label(words);
+            }
+        }
+    }
+    if let Some(waiting) = rows.estimating {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(if waiting { WAITING } else { ESTIMATING });
+            if ui.button(CANCEL).clicked() {
+                press = Some(Press::Cancel);
+            }
+        });
+    } else if let Some(said) = &rows.said {
+        ui.label(said);
+    }
+    press
+}
+
+/// `button` with [`NEEDS_PAIR`] as its hover text, and as its AccessKit
+/// description (which egui gives only an enabled widget's hover text),
+/// while the pass drew no pair.
+fn needs_pair(ui: &egui::Ui, button: &egui::Response, pair: bool) -> egui::Response {
+    if pair {
+        return button.clone();
+    }
+    ui.ctx()
+        .accesskit_node_builder(button.id, |node| node.set_description(NEEDS_PAIR));
+    button.clone().on_disabled_hover_text(NEEDS_PAIR)
+}
+
+/// A seam row's press acted on.
+pub(crate) fn press(s: &mut AppState, press: Press) {
+    match press {
+        Press::Measure => measure_seam(s),
+        Press::Estimate => estimate_distance(s),
+        Press::Cancel => cancel_estimate(s),
+    }
+}
+
+/// Whether Measure seam or Estimate distance runs: the window asks for
+/// passes meanwhile, so that an answer lands with no input.
+pub(crate) fn pending(s: &AppState) -> bool {
+    let pane = &s.reframe.stitch;
+    pane.measuring.is_some() || pane.estimating.is_some()
+}
+
+/// Both jobs given up, as the project is let go or the window closes:
+/// Estimate distance's cancel set first, so that its worker stops at its
+/// next read, then each job's thread kept for the join at exit.
+pub(crate) fn let_jobs_go(pane: &mut StitchPane, threads: &mut Threads) {
+    if let Some(e) = pane.estimating.take() {
+        e.cancelled.store(true, Ordering::Relaxed);
+        threads.keep(e.job);
+    }
+    if let Some(m) = pane.measuring.take() {
+        threads.keep(m.job);
+    }
+}
+
+/// What a [`RigBuild`] borrows, owned, for a worker.
+#[derive(Debug)]
+struct Built {
+    calibration: Calibration,
+    geometry: Geometry,
+    tune: Tune,
+    front_track: u8,
+    sides: [u32; 2],
+}
+
+impl Built {
+    fn rig_build(&self) -> RigBuild<'_> {
+        RigBuild {
+            calibration: &self.calibration,
+            geometry: &self.geometry,
+            tune: &self.tune,
+            front_track: self.front_track,
+            sides: self.sides,
+        }
+    }
+}
+
+/// Measure seam (M3 plan 13.4; D77), on the press: the pass's stitched
+/// pair's two frames, by track, the doc's rig, the frame's gains and what
+/// the rig was built of, with the key of what is on screen
+/// ([`MeasureKey`]); [`measured`] of them on a worker. The rig's tune is
+/// the one `Doc::sync_rig` built it under: a tune being changed, else
+/// `Tune::default()` under rung 5's control, else the stored one. With
+/// `Controls.measure_on_the_ui_thread` the same runs here, on the UI
+/// thread, never_blocks' control. Nothing while one runs or with no pair
+/// on screen; the last reading goes.
 pub(crate) fn measure_seam(s: &mut AppState) {
-    todo!("M3.13 unit (b)")
+    if s.reframe.stitch.measuring.is_some() {
+        return;
+    }
+    let Some(key) = key_now(s) else {
+        return;
+    };
+    let Some((ViewerSource::Pair { lenses, .. }, draw)) = &s.overview_frame else {
+        return;
+    };
+    let (lenses, time) = (lenses.clone(), draw.frames[0].time);
+    let Some(doc) = &s.reframe.doc else {
+        return;
+    };
+    let (Some(source), Some((rig, _))) = (doc.camera(), doc.rig.as_ref()) else {
+        return;
+    };
+    let rig = *rig;
+    let tune = match (doc.tune_preview, s.controls.default_tune) {
+        (Some(t), _) => t,
+        (None, true) => Tune::default(),
+        (None, false) => source.tune,
+    };
+    let built = Built {
+        calibration: source.calibration.calibration(),
+        geometry: source.geometry.clone(),
+        tune,
+        front_track: source.front_track,
+        sides: sides_of(&rig),
+    };
+    let gains = source.gains.at(time);
+    let gpu = s.gpu.clone();
+    let job = if s.controls.measure_on_the_ui_thread {
+        Job::done(measured(&gpu, lenses, &rig, &built, gains))
+    } else {
+        Job::spawn("measure-seam", move || {
+            measured(&gpu, lenses, &rig, &built, gains)
+        })
+    };
+    let pane = &mut s.reframe.stitch;
+    pane.reading = None;
+    pane.measuring = Some(Measuring { job, key });
 }
 
-/// Measure seam's answer taken, if its key still holds.
-#[expect(dead_code, reason = "M3.13 unit (b) uses it")]
-#[expect(unused_variables, reason = "M3.13 unit (b) writes the body")]
+/// Measure seam's worker: a [`SlotStrips`] of its own at the rig's
+/// tier's spec ([`tier_for`]), the pair's strips drawn into its targets
+/// from the slots' frames, which are let go of as soon as the draw is
+/// submitted, read back ([`SlotStrips::read`], which waits for the GPU),
+/// then [`bin_shifts`] and [`seam::read`] under `built` with `gains`. A
+/// render error in its words.
+fn measured(
+    gpu: &Gpu,
+    lenses: [Arc<GpuFrame>; 2],
+    rig: &Rig,
+    built: &Built,
+    gains: [[f64; 3]; 2],
+) -> Result<Reading, String> {
+    let spec = tier_for(rig).spec();
+    let mut strips = SlotStrips::new(gpu, spec).map_err(|e| e.to_string())?;
+    strips
+        .draw(gpu, [&lenses[0], &lenses[1]], rig)
+        .map_err(|e| e.to_string())?;
+    drop(lenses);
+    let read = strips.read(gpu).map_err(|e| e.to_string())?;
+    let bins = bin_shifts(&read, &spec);
+    Ok(seam::read(&bins, &spec, &built.rig_build(), gains))
+}
+
+/// Measure seam's answer taken into the pane with its key, once its job
+/// has one; the pane shows it while the key holds ([`rows`]). A job that
+/// ended without one is logged, as the Stitch it job's is.
 pub(crate) fn poll_measure(s: &mut AppState) {
-    todo!("M3.13 unit (b)")
+    let pane = &mut s.reframe.stitch;
+    let Some(m) = pane.measuring.take() else {
+        return;
+    };
+    match m.job.poll() {
+        Poll::Pending => pane.measuring = Some(m),
+        Poll::Done(answer) => pane.reading = Some((m.key, answer)),
+        Poll::Lost => tracing::error!("Measure seam ended without an answer"),
+    }
 }
 
-/// Estimate distance's job started ([`estimate`] on a worker).
-#[expect(dead_code, reason = "M3.13 unit (b) uses it")]
-#[expect(unused_variables, reason = "M3.13 unit (b) writes the body")]
+/// Estimate distance (M3 plan 13.4), on the press: [`estimate`] on a
+/// worker of the media's file at the frame on screen's time, both of the
+/// source's tracks, under the doc's rig, on the window's
+/// [`AppState::estimate_pace`]. Nothing while one runs, with no pair on
+/// screen or with no file; the last estimate's line goes.
 pub(crate) fn estimate_distance(s: &mut AppState) {
-    todo!("M3.13 unit (b)")
+    if s.reframe.stitch.estimating.is_some() {
+        return;
+    }
+    let Some(key) = key_now(s) else {
+        return;
+    };
+    let at = s.frame_time();
+    let Some(doc) = &s.reframe.doc else {
+        return;
+    };
+    let (Some(media), Some(source), Some((rig, _))) = (doc.media(), doc.camera(), doc.rig.as_ref())
+    else {
+        return;
+    };
+    if media.path.as_os_str().is_empty() {
+        return;
+    }
+    let (path, tracks, rig) = (media.path.clone(), source.tracks, *rig);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let decoded = Arc::new(AtomicU64::new(0));
+    let (pace, stop, count) = (
+        Arc::clone(&s.estimate_pace),
+        Arc::clone(&cancelled),
+        Arc::clone(&decoded),
+    );
+    let job = Job::spawn("estimate-distance", move || {
+        estimate(&path, tracks, rig, at, &pace, &stop, &count)
+    });
+    let pane = &mut s.reframe.stitch;
+    pane.estimate_said = None;
+    pane.estimating = Some(Estimating {
+        job,
+        cancelled,
+        decoded,
+        key,
+    });
 }
 
-/// Cancel: Estimate distance ended at once, its decoders interrupted.
-#[expect(dead_code, reason = "M3.13 unit (b) uses it")]
-#[expect(unused_variables, reason = "M3.13 unit (b) writes the body")]
+/// Cancel: Estimate distance's flag set, which interrupts its decoders'
+/// reads, ends its stand-aside at the UI's next pass and stops its fit;
+/// the job itself is polled away as it ends, showing nothing.
 pub(crate) fn cancel_estimate(s: &mut AppState) {
-    todo!("M3.13 unit (b)")
+    if let Some(e) = &s.reframe.stitch.estimating {
+        e.cancelled.store(true, Ordering::Relaxed);
+    }
 }
 
-/// Estimate distance's answer taken, if its key still holds, as one
-/// `set_stitch` of the whole tune labelled [`ESTIMATE_STEP`], q clamped
-/// to the tune's bounds.
-#[expect(dead_code, reason = "M3.13 unit (b) uses it")]
-#[expect(unused_variables, reason = "M3.13 unit (b) writes the body")]
+/// Estimate distance's answer taken once its job has one, if the
+/// generation, the media and the rig's revision it started on hold (the
+/// frames on screen may move meanwhile: the viewer may play): one
+/// `set_stitch` of the stored tune with q the estimate's, clamped to
+/// `bounds::Q_PER_M`, labelled [`ESTIMATE_STEP`], and the pane's line
+/// [`estimate_line`] of it. With the key moved, [`TUNE_CHANGED`] and no
+/// edit; an error's words; nothing for a run the person cancelled. A job
+/// that ended without an answer is logged.
 pub(crate) fn poll_estimate(s: &mut AppState) {
-    todo!("M3.13 unit (b)")
+    let Some(e) = s.reframe.stitch.estimating.take() else {
+        return;
+    };
+    let answer = match e.job.poll() {
+        Poll::Pending => {
+            s.reframe.stitch.estimating = Some(e);
+            return;
+        }
+        Poll::Lost => {
+            tracing::error!("Estimate distance ended without an answer");
+            return;
+        }
+        Poll::Done(_) if e.cancelled.load(Ordering::Relaxed) => return,
+        Poll::Done(answer) => answer,
+    };
+    let d = match answer {
+        Ok(d) => d,
+        Err(words) => {
+            s.reframe.stitch.estimate_said = Some(words);
+            return;
+        }
+    };
+    let generation = s.reframe.generation();
+    let edit = s.reframe.doc.as_ref().and_then(|doc| {
+        let media = doc.media()?.id;
+        let source = doc.camera()?;
+        let holds = generation == e.key.generation
+            && media == e.key.media
+            && doc.rig_rev() == e.key.rig_rev;
+        holds.then(|| {
+            let (lo, hi) = bounds::Q_PER_M;
+            let q = d.q_per_m.clamp(lo, hi);
+            let tune = Tune {
+                q_per_m: q,
+                ..source.tune
+            };
+            (
+                q,
+                Edit::SetStitch {
+                    media,
+                    tune: Some(tune),
+                    gains: None,
+                    profile: None,
+                },
+            )
+        })
+    });
+    let Some((q, edit)) = edit else {
+        s.reframe.stitch.estimate_said = Some(TUNE_CHANGED.to_owned());
+        return;
+    };
+    if s.edit(ESTIMATE_STEP, &[edit]) {
+        s.reframe.stitch.estimate_said = Some(estimate_line(d.q_per_m, q, d.frames));
+    }
+}
+
+/// The pane's line for an estimate that set q to `stored_q` m⁻¹ from a
+/// measured `measured_q` over `frames` frames: "Distance 1.50 m (q
+/// 0.667/m) from 5 frames"; "∞" for q 0, the pane's own word for it
+/// (`crate::stitch::metres_of_q`); and where the measured q was clamped
+/// to the tune's bounds, "clamped from" it. The unit is written "/m":
+/// egui's own fonts have no glyph for "⁻".
+#[doc(hidden)]
+pub fn estimate_line(measured_q: f64, stored_q: f64, frames: usize) -> String {
+    let metres = crate::stitch::metres_of_q(stored_q)
+        .map_or_else(|| "∞".to_owned(), |m| format!("{m:.2} m"));
+    let q = if stored_q == measured_q {
+        format!("q {stored_q:.3}/m")
+    } else {
+        format!("q {stored_q:.3}/m, clamped from {measured_q:.3}/m")
+    };
+    let of = if frames == 1 { "frame" } else { "frames" };
+    format!("Distance {metres} ({q}) from {frames} {of}")
+}
+
+/// A decoded frame held for the fit, as `FramePair` takes its planes.
+#[derive(Debug)]
+struct Planes(Arc<VideoFrame>);
+
+impl VideoPlanes for Planes {
+    fn layout(&self) -> &PixelLayout {
+        self.0.layout()
+    }
+
+    fn size(&self) -> (u32, u32) {
+        self.0.size()
+    }
+
+    fn plane(&self, index: usize) -> Option<PlaneData<'_>> {
+        self.0.plane(index)
+    }
+
+    fn color(&self) -> &ColorInfo {
+        self.0.color()
+    }
+}
+
+/// One track's frames kept by [`estimate`]: the decoded frame nearest
+/// each of the window's [`ESTIMATE_FRAMES`] times, spread evenly over it.
+#[derive(Debug)]
+struct Nearest {
+    /// The times wanted, in seconds of clip time.
+    targets: Vec<f64>,
+    /// The nearest frame to each so far, with its distance from it.
+    kept: Vec<Option<(f64, Arc<VideoFrame>)>>,
+}
+
+impl Nearest {
+    fn new(from: f64, to: f64) -> Nearest {
+        let n = ESTIMATE_FRAMES;
+        let targets = (0..n)
+            .map(|i| {
+                if n == 1 {
+                    (from + to) / 2.0
+                } else {
+                    from + (to - from) * i as f64 / (n - 1) as f64
+                }
+            })
+            .collect();
+        Nearest {
+            targets,
+            kept: vec![None; n],
+        }
+    }
+
+    fn offer(&mut self, frame: &Arc<VideoFrame>) {
+        let t = frame.time.to_secs_f64();
+        for (target, kept) in self.targets.iter().zip(&mut self.kept) {
+            let off = (t - target).abs();
+            if kept.as_ref().is_none_or(|(was, _)| off < *was) {
+                *kept = Some((off, Arc::clone(frame)));
+            }
+        }
+    }
+
+    /// The frames kept, each once, in time order.
+    fn frames(self) -> Vec<Arc<VideoFrame>> {
+        let mut frames: Vec<Arc<VideoFrame>> =
+            self.kept.into_iter().flatten().map(|(_, f)| f).collect();
+        frames.sort_by_key(|f| f.pts);
+        frames.dedup_by_key(|f| f.pts);
+        frames
+    }
 }
 
 /// Estimate distance's worker's whole run, outside the window: the frames
@@ -216,7 +881,14 @@ pub(crate) fn poll_estimate(s: &mut AppState) {
 /// [`spherecut_render::seam::fit::distance::sector_q`] under `rig`. The
 /// fit's error, or why a decode failed, in words. M3.13 unit (d)'s Tier 2
 /// test times it on clip 8.
-#[expect(unused_variables, reason = "M3.13 unit (b) writes the body")]
+///
+/// It keeps [`ESTIMATE_FRAMES`] pairs spread evenly over the window, the
+/// window clipped to the clip: track 0's decoded frame nearest each of as
+/// many evenly spaced times, each once, then track 1's frame at each of
+/// their times in the file, as `StillPair::seek` pairs a camera's lenses;
+/// no other frame is held. The decoders' seeks and reads take
+/// `StopToken::never()`: a cancel ends a read in flight through the
+/// interrupt, and is seen at the next stand-aside.
 pub fn estimate(
     path: &Path,
     tracks: [u32; 2],
@@ -226,28 +898,300 @@ pub fn estimate(
     cancelled: &Arc<AtomicBool>,
     decoded: &AtomicU64,
 ) -> Result<Distance, String> {
-    todo!("M3.13 unit (b)")
+    let stopped = || cancelled.load(Ordering::Relaxed);
+    let cancel = || "Estimate distance was cancelled".to_owned();
+    let stop = StopToken::never();
+    let reach = Rational::new((ESTIMATE_REACH_S * 1000.0).round() as i64, 1000)
+        .map(Time::seconds)
+        .map_err(|e| e.to_string())?;
+    let from = at
+        .checked_sub(reach)
+        .map_err(|e| e.to_string())?
+        .max(Time::ZERO);
+    let mut chosen: Vec<(Time, Arc<VideoFrame>)> = Vec::new();
+    let mut pairs = Vec::new();
+    for (k, track) in tracks.into_iter().enumerate() {
+        pace.stand_aside(stopped);
+        if stopped() {
+            return Err(cancel());
+        }
+        let request = VideoRequest {
+            stream: Some(usize::try_from(track).map_err(|e| e.to_string())?),
+            interrupt: Arc::clone(cancelled),
+            ..VideoRequest::default()
+        };
+        let mut dec = FfmpegVideo::open(path, &request)
+            .map_err(|e| format!("track {k} (stream {track}) won't open: {e}"))?;
+        let (time_base, rate, end) = {
+            let info = dec.info();
+            (info.time_base, info.frame_rate(), info.duration)
+        };
+        let mut to = at.checked_add(reach).map_err(|e| e.to_string())?;
+        if let Some(end) = end {
+            to = to.min(end);
+        }
+        let in_file = |f: &VideoFrame| Time::from_pts(f.pts, time_base).ok();
+        let mut nearest = Nearest::new(from.to_secs_f64(), to.to_secs_f64());
+        // Each frame decoded taken, and whether the track has more to
+        // give: none past the window, and on track 1 none once every
+        // frame of track 0's has its pair.
+        let mut take = |frame: Arc<VideoFrame>| {
+            decoded.fetch_add(1, Ordering::Relaxed);
+            if frame.time > to {
+                return false;
+            }
+            if frame.time < from {
+                return true;
+            }
+            if k == 0 {
+                nearest.offer(&frame);
+            } else if let Some(t) = in_file(&frame)
+                && let Some(i) = chosen.iter().position(|(c, _)| *c == t)
+            {
+                let (_, first) = chosen.remove(i);
+                let index = rate
+                    .and_then(|r| r.time_to_frame(frame.time, Rounding::Nearest).ok())
+                    .and_then(|n| u32::try_from(n).ok())
+                    .unwrap_or(0);
+                pairs.push(FramePair {
+                    index,
+                    lenses: [Box::new(Planes(first)), Box::new(Planes(frame))],
+                    next: None,
+                });
+            }
+            k == 0 || !chosen.is_empty()
+        };
+        let mut more = match dec
+            .seek(from, SeekMode::Keyframe, &stop)
+            .map_err(|e| format!("track {k} (stream {track}) won't seek: {e}"))?
+        {
+            SeekOutcome::Frame { frame, .. } => take(frame),
+            SeekOutcome::Stopped => return Err(cancel()),
+        };
+        while more {
+            pace.stand_aside(stopped);
+            if stopped() {
+                return Err(cancel());
+            }
+            match dec.next_frame(&stop) {
+                Ok(NextFrame::Frame(frame)) => more = take(frame),
+                Ok(NextFrame::End) => more = false,
+                Ok(NextFrame::Stopped) => return Err(cancel()),
+                Err(_) if stopped() => return Err(cancel()),
+                Err(e) => return Err(format!("track {k} (stream {track}) won't decode: {e}")),
+            }
+        }
+        if k == 0 {
+            chosen = nearest
+                .frames()
+                .into_iter()
+                .filter_map(|f| Some((in_file(&f)?, f)))
+                .collect();
+        }
+    }
+    sector_q(&DistanceInput { rig, frames: pairs }, &stopped).map_err(|e| e.to_string())
 }
 
 /// The frames the running estimate has decoded, `None` with none running:
 /// the count Estimate distance's stand-aside kittest reads.
 #[doc(hidden)]
-#[expect(unused_variables, reason = "M3.13 unit (b) writes the body")]
 pub fn estimate_decoded(s: &AppState) -> Option<u64> {
-    todo!("M3.13 unit (b)")
+    s.reframe
+        .stitch
+        .estimating
+        .as_ref()
+        .map(|e| e.decoded.load(Ordering::Relaxed))
 }
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    #[ignore = "M3.13 unit (b)"]
-    fn a_seam_drag_holds_the_export() {
-        todo!()
+    use std::sync::Arc;
+
+    use glam::{DQuat, DVec3};
+    use spherecut_boundary::sphere_rig;
+    use spherecut_media::backend::FfmpegBackend;
+    use spherecut_playback::PlayerConfig;
+    use spherecut_render::Gpu;
+    use spherecut_sphere::grab;
+    use spherecut_sphere::perspective::{Lens, Projection};
+    use spherecut_sphere::rig::{Rig, Tune};
+    use spherecut_synth::lens::{X5_LIKE_SIDE, x5_like, x5_like_planted};
+    use spherecut_testkit::control::must_fail;
+
+    use super::{
+        SeamDrag, SeamDragKind, hold_seam_drag_for_driver, near_seam, seam_drag_cancel,
+        seam_drag_release,
+    };
+    use crate::app::{AppParts, AppState, DoctorRun, SpherecutApp};
+    use crate::settings::Settings;
+
+    /// synth's X5-like camera as the Stitch pane's lib tests build it:
+    /// rung 1's conventions, front track 0, through the boundary.
+    fn x5_rig() -> Rig {
+        sphere_rig(
+            &x5_like(),
+            &x5_like_planted(),
+            &Tune::default(),
+            0,
+            [X5_LIKE_SIDE; 2],
+        )
+        .unwrap()
     }
 
+    /// The rig direction `deg` off the seam's plane at azimuth `az` on it.
+    fn off_the_seam(az: f64, deg: f64) -> DVec3 {
+        let (az, el) = (az.to_radians(), deg.to_radians());
+        DVec3::new(el.cos() * az.cos(), el.cos() * az.sin(), el.sin())
+    }
+
+    /// Whether `d` is near the seam by [`near_seam`], as `what`.
+    fn near(rig: &Rig, d: DVec3, what: &str) -> Result<(), String> {
+        if near_seam(rig, d) {
+            Ok(())
+        } else {
+            Err(format!("{what} ({d:?}) is not near the seam"))
+        }
+    }
+
+    /// Near the seam (M3 plan 13.4): within `NEAR_SEAM_DEG` of the seam's
+    /// plane where lens B sees the direction. On synth's X5-like rig, 7°
+    /// off the plane on lens B's side is near and 9° isn't; a direction
+    /// lens B doesn't see (its own axis's opposite, which `Rig::texel`
+    /// gives no texel) isn't. Control: the 9° direction given the near
+    /// check.
     #[test]
-    #[ignore = "M3.13 unit (b)"]
     fn near_the_seam_is_within_the_band_where_lens_b_sees() {
-        todo!()
+        let rig = x5_rig();
+        // Lens B's side of the plane: the half lens B's axis points into.
+        let axis = rig.lenses[1].lens_from_rig.inverse() * DVec3::Z;
+        let side = axis.z.signum();
+        for az in [0.0, 90.0, 200.0] {
+            near(&rig, off_the_seam(az, side * 7.0), "7° off").unwrap();
+            assert!(
+                !near_seam(&rig, off_the_seam(az, side * 9.0)),
+                "9° off at {az}°"
+            );
+        }
+        let unseen = -axis;
+        assert!(rig.texel(1, unseen).is_none(), "lens B sees {unseen:?}");
+        assert!(!near_seam(&rig, unseen), "a direction lens B doesn't see");
+        let why = must_fail(
+            "the 9° direction given the near check",
+            near(&rig, off_the_seam(0.0, side * 9.0), "9° off"),
+        );
+        eprintln!("9° off: {why}");
+    }
+
+    /// An app on lavapipe with no file, as export.rs's lib test builds
+    /// its own.
+    fn app() -> SpherecutApp {
+        let gpu = Gpu::headless(&spherecut_render::AdapterChoice::Cpu).expect("lavapipe");
+        SpherecutApp::new(AppParts {
+            gpu,
+            backend: Arc::new(FfmpegBackend::new()),
+            clock: Arc::new(spherecut_core::SystemClock::new()),
+            audio: None,
+            repaint: None,
+            config: PlayerConfig::default(),
+            doctor: DoctorRun::Never,
+            list_dirs: false,
+            settings: Settings::default(),
+            cache_override: None,
+            tree: None,
+            open: Vec::new(),
+        })
+    }
+
+    /// A seam drag of no consequence, set on `s`'s pane.
+    fn set_drag(s: &mut AppState) {
+        let lens = Lens::new(Projection::Rectilinear, 100f64.to_radians());
+        s.reframe.stitch.seam_drag = Some(SeamDrag {
+            kind: SeamDragKind::Turn,
+            start_tune: Tune::default(),
+            grab: grab::start(DQuat::IDENTITY, &lens, glam::DVec2::ZERO),
+            view: (DQuat::IDENTITY, lens),
+            ray: DVec3::Z,
+            y: 0.0,
+            revision: 0,
+            driver: false,
+        });
+    }
+
+    /// Whether the export is held, as `what`.
+    fn held(s: &AppState, what: &str) -> Result<(), String> {
+        if s.export_held() {
+            Ok(())
+        } else {
+            Err(format!("{what}: the export isn't held"))
+        }
+    }
+
+    /// Whether no seam drag is up and the export isn't held, as `what`.
+    fn let_go(s: &AppState, what: &str) -> Result<(), String> {
+        match (&s.reframe.stitch.seam_drag, s.export_held()) {
+            (None, false) => Ok(()),
+            (d, h) => Err(format!(
+                "{what}: a seam drag of {:?} up, the export held {h}",
+                d.as_ref().map(|d| d.kind)
+            )),
+        }
+    }
+
+    /// A seam drag holds the export to a frame a UI pass, as the window's
+    /// other drags do (`export_held`), until its release or its cancel.
+    /// Control: the state with the field cleared, given the "held" check.
+    /// A seam drag up when egui drags nothing is let go, unkept, by
+    /// `let_go_of_lost_drags`; control: the same let-go check after the
+    /// call on a context that drags something, where it lets go of
+    /// nothing. The smoke driver's drag, marked through
+    /// `hold_seam_drag_for_driver`, is passed over and still holds the
+    /// export until its release; control: an unmarked drag through the
+    /// same survival check.
+    #[test]
+    fn a_seam_drag_holds_the_export() {
+        let mut app = app();
+        let s = &mut app.state;
+        held(s, "no seam drag").unwrap_err();
+        for (end, how) in [
+            (seam_drag_release as fn(&mut AppState), "the release"),
+            (seam_drag_cancel, "the cancel"),
+        ] {
+            set_drag(s);
+            held(s, "a seam drag up").unwrap();
+            end(s);
+            let_go(s, how).unwrap();
+        }
+        set_drag(s);
+        s.reframe.stitch.seam_drag = None;
+        let why = must_fail("the field cleared", held(s, "the field cleared"));
+        eprintln!("cleared: {why}");
+
+        // A lost drag.
+        set_drag(s);
+        s.let_go_of_lost_drags(&egui::Context::default());
+        let_go(s, "a seam drag egui doesn't drag").unwrap();
+        set_drag(s);
+        let dragging = egui::Context::default();
+        dragging.set_dragged_id(egui::Id::unique("a drag"));
+        s.let_go_of_lost_drags(&dragging);
+        let why = must_fail("a context that drags something", let_go(s, "egui dragging"));
+        eprintln!("egui dragging: {why}");
+        seam_drag_cancel(s);
+
+        // The smoke driver's drag.
+        let survives = |s: &AppState| match &s.reframe.stitch.seam_drag {
+            Some(d) if s.export_held() => Ok(d.driver()),
+            other => Err(format!("let go: {other:?}")),
+        };
+        set_drag(s);
+        hold_seam_drag_for_driver(s);
+        s.let_go_of_lost_drags(&egui::Context::default());
+        assert!(survives(s).unwrap(), "the driver's mark");
+        seam_drag_release(s);
+        let_go(s, "the driver's drag released").unwrap();
+        set_drag(s);
+        s.let_go_of_lost_drags(&egui::Context::default());
+        let why = must_fail("an unmarked drag", survives(s));
+        eprintln!("unmarked: {why}");
     }
 }

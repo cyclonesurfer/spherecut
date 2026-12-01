@@ -10,10 +10,11 @@ use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
 use egui_kittest::wgpu::WgpuTestRenderer;
+use spherecut_app::fine_tune::SeamDragKind;
 use spherecut_app::viewer::{DrawKey, ViewerResources};
 use spherecut_app::{AppParts, DoctorRun, Settings, SpherecutApp};
 use spherecut_camera::insta360::known;
-use spherecut_core::project::Project;
+use spherecut_core::project::{Project, file};
 use spherecut_core::video::VideoPlanes;
 use spherecut_core::{StopToken, SystemClock, Time};
 use spherecut_export::{Decoder, Export, ExportJob, Report};
@@ -21,14 +22,17 @@ use spherecut_media::backend::{
     FfmpegBackend, MediaBackend, NextFrame, SeekMode, SeekOutcome, VideoRequest,
 };
 use spherecut_media::doctor::{self, DoctorReport, Issue, Severity};
+use spherecut_media::probe::probe;
 use spherecut_playback::{CacheBudget, PlayerConfig};
 use spherecut_render::compare::{Plane, psnr_plane, ssim_plane};
 use spherecut_render::{AdapterChoice, Gpu};
+use spherecut_sphere::rig::Tune;
 use spherecut_synth::insv::{
     Field, InsvFault, InsvFiles, InsvSpec, Records, append_trailer, write_insv,
 };
 use spherecut_synth::lens::{x5_like, x5_like_v6};
 use spherecut_synth::media::{self, Codec, Spec};
+use spherecut_synth::project::{StitchFixture, near_spec, stitch_fixture_with, truth_tune};
 
 /// lavapipe.
 pub fn gpu() -> Gpu {
@@ -681,4 +685,201 @@ fn luma_psnr_ssim(a: &Luma, b: &Luma) -> (f64, f64) {
     };
     let (pa, pb) = (plane(&la[..]), plane(&lb[..]));
     (psnr_plane(pa, pb).unwrap(), ssim_plane(pa, pb).unwrap())
+}
+
+// M3.13's fixtures and gestures (M3 plan 13.4): the seam drag, Measure
+// seam and Estimate distance in the window.
+
+/// A fixture of `stitch_fixture_with` written for the window: the file,
+/// its projects and the numbers beside them, its Fixed project saved
+/// beside the file, and the file's lens tracks as its own probe names
+/// them (stitch_pane.rs's own fixture of rung 3 is built the same way).
+pub struct TuneFixture {
+    pub f: StitchFixture,
+    pub project: PathBuf,
+    pub tracks: [usize; 2],
+}
+
+impl TuneFixture {
+    /// The Fixed project saved again beside the file as `name`, for one
+    /// window: a window holds the lock of the project file it opened, so
+    /// two windows of one binary, which run side by side, can't open one
+    /// file. Saved on a thread of its own, off any thread marked as the
+    /// UI's.
+    pub fn project_named(&self, name: &str) -> PathBuf {
+        let to = self.project.with_file_name(format!("{name}.spherecut"));
+        std::thread::scope(|s| {
+            s.spawn(|| file::save(&self.f.fixed, &to).unwrap())
+                .join()
+                .unwrap();
+        });
+        to
+    }
+}
+
+/// `stitch_fixture_with(spec, tune)` into `tmp()`'s `folder`, its Fixed
+/// project saved there, on a thread of its own, off any thread marked as
+/// the UI's (a save waits through `may_block`); the write's time printed
+/// under `name`.
+fn tune_fixture(name: &str, folder: &str, spec: InsvSpec, tune: Tune) -> TuneFixture {
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let began = Instant::now();
+            let dir = tmp().join(folder);
+            std::fs::create_dir_all(&dir).unwrap();
+            let f = stitch_fixture_with(spec, tune, &dir).unwrap();
+            let project = dir.join("fixed.spherecut");
+            file::save(&f.fixed, &project).unwrap();
+            let report = probe(&f.files.master).unwrap();
+            let tracks = report.camera_file.lenses.expect("the file's lenses").tracks;
+            eprintln!("wrote {name} in {:.3} s", began.elapsed().as_secs_f64());
+            TuneFixture { f, project, tracks }
+        })
+        .join()
+        .unwrap()
+    })
+}
+
+/// Rung 3's file stitched with lens B rolled +0.5° from the truth: the
+/// tune `truth_tune` gives rung 3, lens B's roll (`ypr_deg[2]`) raised by
+/// 0.5, the planted roll render's attribution tests name `Plant::Roll`.
+/// Written once a binary.
+pub fn rolled() -> &'static TuneFixture {
+    static FIXTURE: OnceLock<TuneFixture> = OnceLock::new();
+    FIXTURE.get_or_init(|| {
+        let spec = InsvSpec::rung3();
+        let mut tune = truth_tune(&spec);
+        tune.lenses[1].ypr_deg[2] += ROLLED_DEG;
+        tune_fixture("rolled()", "tune-rolled", spec, tune)
+    })
+}
+
+/// [`rolled`]'s planted roll of lens B, in degrees.
+pub const ROLLED_DEG: f64 = 0.5;
+
+/// A scene at 1.5 m (`near_spec(1.5)`) stitched at q 0.2 m⁻¹, where the
+/// truth is 1/1.5: `truth_tune` of that spec with its q set to
+/// [`NEAR_Q`]. Written once a binary.
+pub fn near() -> &'static TuneFixture {
+    static FIXTURE: OnceLock<TuneFixture> = OnceLock::new();
+    FIXTURE.get_or_init(|| {
+        let spec = near_spec(NEAR_R_M);
+        let tune = Tune {
+            q_per_m: NEAR_Q,
+            ..truth_tune(&spec)
+        };
+        tune_fixture("near()", "tune-near", spec, tune)
+    })
+}
+
+/// [`near`]'s scene radius, in metres.
+pub const NEAR_R_M: f64 = 1.5;
+
+/// [`near`]'s stitched q, in m⁻¹.
+pub const NEAR_Q: f64 = 0.2;
+
+/// [`insv_small`]'s spec at 300 frames, 10 s at 29.97 fps, its records
+/// of the same length, built as [`insv_long`] is: for the stand-aside
+/// test, whose legs each play 20 passes from the clip's start without
+/// reaching its end. Written once a binary into a folder of its own, the
+/// write's time printed.
+pub fn long() -> &'static Path {
+    static FILE: OnceLock<PathBuf> = OnceLock::new();
+    FILE.get_or_init(|| {
+        let began = Instant::now();
+        let small = InsvSpec::small();
+        let frames = 300;
+        let records = Records::x5_like(
+            std::slice::from_ref(&x5_like()),
+            &small.calib,
+            frames,
+            small.rate,
+        );
+        let spec = InsvSpec {
+            frames,
+            records,
+            ..small
+        };
+        let master = write_insv(&spec, &tmp().join("insv-300")).unwrap().master;
+        eprintln!("wrote long() in {:.3} s", began.elapsed().as_secs_f64());
+        master
+    })
+}
+
+/// A drag in the window from `from` to `to` with Alt held, or Shift+Alt
+/// for [`SeamDragKind::Distance`]: the modifiers sent as egui's
+/// `ModifiersChanged`, then the press, `steps` moves on the line to `to`
+/// and the release, each followed by a step so that the app sees it, and
+/// the modifiers let go with a step. egui_kittest's `drag_at` and
+/// `drop_at` send `Modifiers::NONE` with their button and its own
+/// modifiers are private, so the held modifiers come from the event.
+pub fn alt_drag(
+    h: &mut Harness<'_, SpherecutApp>,
+    kind: SeamDragKind,
+    from: egui::Pos2,
+    to: egui::Pos2,
+    steps: usize,
+) {
+    let held = match kind {
+        SeamDragKind::Turn => egui::Modifiers::ALT,
+        SeamDragKind::Distance => egui::Modifiers::ALT | egui::Modifiers::SHIFT,
+    };
+    h.event(egui::Event::ModifiersChanged(held));
+    h.step();
+    drag_line(h, from, to, steps);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.step();
+}
+
+/// The press at `from`, `steps` moves on the line to `to` and the
+/// release there, each followed by a step: [`alt_drag`]'s drag with
+/// whatever modifiers are held.
+pub fn drag_line(
+    h: &mut Harness<'_, SpherecutApp>,
+    from: egui::Pos2,
+    to: egui::Pos2,
+    steps: usize,
+) {
+    h.drag_at(from);
+    h.step();
+    for k in 1..=steps {
+        h.hover_at(from + (to - from) * (k as f32 / steps as f32));
+        h.step();
+    }
+    h.drop_at(to);
+    h.step();
+}
+
+/// Step until Measure seam or Estimate distance has answered: at least
+/// once, since a press a click queued lands in the step after it and an
+/// earlier answer may still be shown, and then until neither job runs
+/// and the pane holds a reading or an estimate's line. Each step is
+/// timed and printed; the slowest is returned. Fails after `limit` saying
+/// what was still running.
+pub fn until_fine_tune_answer(h: &mut Harness<'_, SpherecutApp>, limit: Duration) -> Duration {
+    let start = Instant::now();
+    let mut steps = Vec::new();
+    loop {
+        let began = Instant::now();
+        h.step();
+        steps.push(began.elapsed().as_secs_f64() * 1e3);
+        let pane = &h.state().state.reframe.stitch;
+        let (measuring, estimating) = (pane.measuring.is_some(), pane.estimating.is_some());
+        if !measuring && !estimating && (pane.reading.is_some() || pane.estimate_said.is_some()) {
+            let ms: Vec<String> = steps.iter().map(|t| format!("{t:.1}")).collect();
+            eprintln!(
+                "the answer after {} steps in {:.3} s, each in ms: {}",
+                steps.len(),
+                start.elapsed().as_secs_f64(),
+                ms.join(" ")
+            );
+            return Duration::from_secs_f64(steps.iter().copied().fold(0.0, f64::max) / 1e3);
+        }
+        assert!(
+            start.elapsed() < limit,
+            "no answer within {limit:?}: Measure seam running {measuring}, Estimate distance \
+             running {estimating}"
+        );
+        pace(Duration::from_millis(5));
+    }
 }

@@ -1,7 +1,13 @@
 //! The Stitch pane (M3 plan 13.3): the geometry's status, evidence and
 //! buttons, each lens's numbers and the seam's, each change one undo
 //! step, the pane with no pair to stitch, its fit in a 960 by 600 window,
-//! and its edits reaching the picture. One window a test, on lavapipe.
+//! and its edits reaching the picture. And the fine tune (13.4): the
+//! viewer's Alt-drag of lens B at the seam and Shift+Alt drag of the
+//! distance, each one undo step, keeping lens B's point under the cursor
+//! and shrinking a planted roll; Measure seam's reading of the pair on
+//! screen, which holds only for what it was taken of; and Estimate
+//! distance's answer, one undo step, with the pane's new rows in the
+//! 960 by 600 window. One window a test, on lavapipe.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -18,6 +24,10 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{By, NodeT, Queryable};
 use glam::{DQuat, DVec3};
 use spherecut_app::doc::{Doc, with_angle};
+use spherecut_app::fine_tune::{
+    DISTANCE_DRAG_STEP, ESTIMATE_DISTANCE, ESTIMATE_FRAMES, ESTIMATE_STEP, MEASURE_SEAM,
+    NEEDS_PAIR, Q_PER_POINT, SEAM_DRAG_STEP, SeamDragKind, estimate_line,
+};
 use spherecut_app::inspector::{Editing, Field};
 use spherecut_app::notices::NoticeKind;
 use spherecut_app::source::{SWAP_LENSES, table_geometry_edit};
@@ -28,7 +38,7 @@ use spherecut_app::stitch::{
     SeamView, StitchField, TURN, TZ, UPRIGHT, UPRIGHT_STEP, USE_MEASURED, USE_TABLES, V6, V6_STEP,
     band_range, convention_lines, convention_word, lens_heading,
 };
-use spherecut_app::viewer::DrawKey;
+use spherecut_app::viewer::{self, DrawKey};
 use spherecut_app::{AppState, SpherecutApp};
 use spherecut_boundary::sphere_rig;
 use spherecut_core::blocking::{OnBlock, mark_ui_thread_with, unmark_ui_thread};
@@ -38,7 +48,9 @@ use spherecut_media::backend::{FfmpegBackend, MediaBackend, NextFrame, VideoRequ
 use spherecut_media::camera::status_word;
 use spherecut_media::probe::probe;
 use spherecut_media::project::{superseded_by_table, table_geometry};
+use spherecut_playback::PlayState;
 use spherecut_render::reference::sphere_dir;
+use spherecut_render::seam::{self, Dominant, Reading, RigBuild, bin_shifts, tier_for};
 use spherecut_render::{
     DebugMode, Depth, LensFrame, Pixels, PlaneSource, SourceFrames, StillOptions, StillRenderer,
     ViewParams,
@@ -48,9 +60,9 @@ use spherecut_sphere::rig::{
     Binding, CanvasMap, Extrinsics, Generation, Geometry, QuarterTurn, Rig, Status,
     TranslationConv, Tune, TurnAxis,
 };
-use spherecut_synth::insv::InsvFault;
+use spherecut_synth::insv::{InsvFault, InsvSpec};
 use spherecut_synth::lens::{Planted, TruthBinding};
-use spherecut_synth::project::{StitchFixture, stitch_fixture};
+use spherecut_synth::project::{StitchFixture, stitch_fixture, truth_tune};
 use spherecut_synth::rung;
 use spherecut_testkit::control::must_fail;
 
@@ -2188,65 +2200,986 @@ fn the_panes_edits_reach_the_picture() {
     finish(h);
 }
 
+/// A window on `fx`'s fixed project, stitched, with the Stitch tab
+/// forward and the view turned 90° in yaw onto a side seam (13.5's
+/// rung 5 view), the seam then a vertical line through the viewer's
+/// middle, and its picture shown.
+fn on_the_seam(
+    gpu: &spherecut_render::Gpu,
+    fx: &common::TuneFixture,
+    name: &str,
+) -> (egui_wgpu::RenderState, H) {
+    let (rs, mut h) = window(gpu, Some(&fx.project_named(name)));
+    common::until_stitched(&mut h);
+    tab(&mut h, "Stitch");
+    turn(&mut h, 90.0);
+    common::until_shown(&mut h, &rs);
+    (rs, h)
+}
+
+/// The viewer's middle, where the seam runs once the view is turned onto
+/// it, moved `dy` points down.
+fn seam_at(h: &H, dy: f32) -> egui::Pos2 {
+    state(h).viewer_rect.expect("the viewer laid out").center() + egui::vec2(0.0, dy)
+}
+
+/// Whether the history holds one step more than `before`, labelled
+/// [`SEAM_DRAG_STEP`], whose tune is `own` with lens B's angles changed
+/// and nothing else.
+fn turned_lens_b(h: &H, before: usize, own: &Tune) -> Result<(), String> {
+    one_step(h, before, SEAM_DRAG_STEP)?;
+    let now = camera(h).tune;
+    if now.lenses[1].ypr_deg == own.lenses[1].ypr_deg {
+        return Err(format!(
+            "lens B's angles unchanged at {:?}",
+            own.lenses[1].ypr_deg
+        ));
+    }
+    let mut rest = now;
+    rest.lenses[1].ypr_deg = own.lenses[1].ypr_deg;
+    if rest != *own {
+        return Err(format!(
+            "more than lens B's angles changed: {now:?} from {own:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// Whether a seam drag ended unkept: no step since `before`, no tune
+/// previewed, no seam drag up, and the stored tune `own`.
+fn unkept(h: &H, before: usize, own: &Tune) -> Result<(), String> {
+    if done(h) != before {
+        return Err(format!(
+            "{} steps after {before}: {:?}",
+            done(h),
+            doc(h).undo_label()
+        ));
+    }
+    if let Some(t) = doc(h).tune_preview {
+        return Err(format!("a tune preview left: {t:?}"));
+    }
+    if let Some(d) = &state(h).reframe.stitch.seam_drag {
+        return Err(format!("a seam drag still up: {d:?}"));
+    }
+    if camera(h).tune != *own {
+        return Err(format!("the tune {:?}, not {own:?}", camera(h).tune));
+    }
+    Ok(())
+}
+
+/// A seam drag held with Alt from `from` to `to` and not let go:
+/// [`common::alt_drag`]'s events up to its release.
+fn hold_alt_drag(h: &mut H, from: egui::Pos2, to: egui::Pos2) {
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.step();
+    h.drag_at(from);
+    h.step();
+    for k in 1..=8 {
+        h.hover_at(from + (to - from) * (k as f32 / 8.0));
+        h.step();
+    }
+}
+
+/// A held drag's release, and Alt let go, each with a step.
+fn let_go(h: &mut H, at: egui::Pos2) {
+    h.drop_at(at);
+    h.step();
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.step();
+}
+
+/// The Alt-drag along the seam (M3 plan 13.4), on `rolled()`: the view
+/// turned onto a side seam, Alt held through a drag of 20 points down the
+/// seam's line gives one step labelled `SEAM_DRAG_STEP`, lens B's angles
+/// changed and nothing else of the tune. It is the Alt proof too: egui
+/// holds `i.modifiers.alt` through kittest's drag from the
+/// `ModifiersChanged` events alone. Control: the same drag without them,
+/// a look drag, which turns the view and records no seam step (its own
+/// "Reframe" key edit, undone after).
+///
+/// Then two held seam drags end unkept, each let go of before its
+/// release: by Escape, which egui ends a drag on, and by Space, play,
+/// whose `end_look` drops it; after each, no new step, no tune previewed,
+/// no seam drag up and lens B's angles the stored tune's. Control: the
+/// same held drag released with neither key, given the same check (it
+/// records a step).
 #[test]
-#[ignore = "M3.13 unit (b)"]
 fn an_alt_drag_turns_lens_b_in_one_undo_step() {
     let _t = timed("an_alt_drag_turns_lens_b_in_one_undo_step");
-    todo!()
+    let gpu = common::gpu();
+    let (_rs, mut h) = on_the_seam(&gpu, common::rolled(), "turns");
+    let (from, to) = (seam_at(&h, -10.0), seam_at(&h, 10.0));
+
+    // The Alt proof: the drag is the seam's.
+    let (before, own, q) = (done(&h), camera(&h).tune, state(&h).view.q);
+    common::alt_drag(&mut h, SeamDragKind::Turn, from, to, 8);
+    h.step();
+    if let Err(e) = turned_lens_b(&h, before, &own) {
+        panic!("the Alt drag along the seam: {e}");
+    }
+    eprintln!(
+        "the Alt drag: lens B's angles {:?} from {:?}; the view turned {:.4}°",
+        camera(&h).tune.lenses[1].ypr_deg,
+        own.lenses[1].ypr_deg,
+        state(&h).view.q.angle_between(q).to_degrees()
+    );
+
+    // Control: no Alt, a look drag.
+    let (before, own, q) = (done(&h), camera(&h).tune, state(&h).view.q);
+    common::drag_line(&mut h, from, to, 8);
+    for _ in 0..3 {
+        h.step();
+    }
+    let looked = state(&h).view.q.angle_between(q).to_degrees();
+    eprintln!("the drag without Alt turned the view {looked:.3}°");
+    assert!(looked > 1.0, "the look drag turned the view {looked}°");
+    let why = must_fail(
+        "a drag without Alt given the seam drag's check",
+        turned_lens_b(&h, before, &own),
+    );
+    eprintln!("without Alt: {why}");
+    // The look drag's own key edit undone, the seam back under the press.
+    while done(&h) > before {
+        let at = done(&h);
+        h.state_mut().state.undo();
+        until(&mut h, "the look drag undone", |h| done(h) < at);
+    }
+    for _ in 0..3 {
+        h.step();
+    }
+    assert!(
+        state(&h).view.q.angle_between(q).to_degrees() < 1e-6,
+        "the view back on the seam"
+    );
+
+    // Held, then let go of by Escape before the release.
+    let (before, own) = (done(&h), camera(&h).tune);
+    hold_alt_drag(&mut h, from, to);
+    assert!(
+        state(&h).reframe.stitch.seam_drag.is_some(),
+        "a seam drag up"
+    );
+    assert!(doc(&h).tune_preview.is_some(), "the drag previewed");
+    h.key_press(Key::Escape);
+    h.step();
+    let_go(&mut h, to);
+    if let Err(e) = unkept(&h, before, &own) {
+        panic!("a seam drag let go of by Escape: {e}");
+    }
+
+    // Held, then let go of by play.
+    hold_alt_drag(&mut h, from, to);
+    assert!(
+        state(&h).reframe.stitch.seam_drag.is_some(),
+        "a seam drag up"
+    );
+    h.key_press(Key::Space);
+    h.step();
+    let_go(&mut h, to);
+    if let Err(e) = unkept(&h, before, &own) {
+        panic!("a seam drag let go of by play: {e}");
+    }
+    h.key_press(Key::Space);
+    until(&mut h, "paused", |h| {
+        !state(h).snapshot.want_play && state(h).snapshot.state == PlayState::Paused
+    });
+    if let Err(e) = unkept(&h, before, &own) {
+        panic!("a seam drag let go of by play, once paused: {e}");
+    }
+
+    // Control: held, then released with neither key.
+    hold_alt_drag(&mut h, from, to);
+    let_go(&mut h, to);
+    let why = must_fail(
+        "a held seam drag released given the unkept check",
+        unkept(&h, before, &own),
+    );
+    eprintln!("released: {why}");
+    finish(h);
 }
 
+/// The rig direction under `pos` as the app makes it: the viewer's frame
+/// point through the shown view's output frame ([`viewer::frame_point`]),
+/// unprojected by its lens and turned by its orientation, the view's q.
+fn dir_at(h: &H, pos: egui::Pos2) -> DVec3 {
+    let s = state(h);
+    let view = s.shown.as_ref().expect("a frame shown").view;
+    let vp = viewer::viewport(s.viewer_rect.expect("the viewer laid out"), &h.ctx);
+    let p = viewer::frame_point(pos, &vp, h.ctx.pixels_per_point(), &view);
+    (view.orientation * view.lens.unproject(p)).normalize()
+}
+
+/// Where in the window the shown view puts the rig direction `d`, in
+/// points: [`dir_at`]'s inverse.
+fn pos_of(h: &H, d: DVec3) -> egui::Pos2 {
+    let s = state(h);
+    let view = s.shown.as_ref().expect("a frame shown").view;
+    let vp = viewer::viewport(s.viewer_rect.expect("the viewer laid out"), &h.ctx);
+    let px = view
+        .pixel_of(viewer::physical(&vp), d)
+        .expect("a direction the view shows");
+    let ppp = f64::from(h.ctx.pixels_per_point());
+    egui::pos2(
+        ((px.x + f64::from(vp.left_px)) / ppp) as f32,
+        ((px.y + f64::from(vp.top_px)) / ppp) as f32,
+    )
+}
+
+/// How far, in the viewer's pixels, lens B's texel under `at` under
+/// `rig` lies from `texel`: the distance in lens B's texels over the
+/// texels a viewer pixel spans there under `rig` (the mean of a pixel's
+/// step across and down).
+fn off_in_pixels(h: &H, rig: &Rig, at: egui::Pos2, texel: glam::DVec2) -> Result<f64, String> {
+    let ppp = h.ctx.pixels_per_point();
+    let under = |p: egui::Pos2| rig.texel(1, dir_at(h, p)).ok_or("lens B doesn't see it");
+    let here = under(at)?;
+    let across = (under(at + egui::vec2(1.0 / ppp, 0.0))? - here).length();
+    let down = (under(at + egui::vec2(0.0, 1.0 / ppp))? - here).length();
+    let px = (here - texel).length() / ((across + down) / 2.0);
+    eprintln!(
+        "lens B's texel {here:?} against {texel:?}: {:.4} texels, {:.4} viewer pixels ({:.4} \
+         texels a pixel)",
+        (here - texel).length(),
+        px,
+        (across + down) / 2.0
+    );
+    if px <= 0.5 {
+        Ok(px)
+    } else {
+        Err(format!("{px:.4} viewer pixels off, past 0.5"))
+    }
+}
+
+/// The seam drag keeps lens B's point under the cursor (M3 plan 13.4;
+/// 22.1's "within 0.5 px"), on `near()`, where q is 0.2 m⁻¹ and the
+/// centres move with lens B's turn: after an Alt drag of 20 points down
+/// the seam's line, lens B's texel under the cursor under the end rig is
+/// within 0.5 of the viewer's pixels of its texel under the press under
+/// the start rig. Control: the same distance read against the start rig
+/// at the release point, which the cursor moved 20 points from.
 #[test]
-#[ignore = "M3.13 unit (b)"]
 fn an_alt_drag_keeps_its_point_under_the_cursor() {
     let _t = timed("an_alt_drag_keeps_its_point_under_the_cursor");
-    todo!()
+    let gpu = common::gpu();
+    let (_rs, mut h) = on_the_seam(&gpu, common::near(), "keeps");
+    let (from, to) = (seam_at(&h, -10.0), seam_at(&h, 10.0));
+    let (start, _) = doc(&h).rig.expect("a rig");
+    let pressed = start
+        .texel(1, dir_at(&h, from))
+        .expect("lens B sees the press");
+    let (before, own) = (done(&h), camera(&h).tune);
+    common::alt_drag(&mut h, SeamDragKind::Turn, from, to, 8);
+    h.step();
+    turned_lens_b(&h, before, &own).unwrap();
+    let (end, _) = doc(&h).rig.expect("a rig");
+    eprintln!(
+        "lens B's angles {:?} from {:?}",
+        camera(&h).tune.lenses[1].ypr_deg,
+        own.lenses[1].ypr_deg
+    );
+    if let Err(e) = off_in_pixels(&h, &end, to, pressed) {
+        panic!("the point under the cursor: {e}");
+    }
+    let why = must_fail(
+        "the start rig's texel at the release",
+        off_in_pixels(&h, &start, to, pressed),
+    );
+    eprintln!("the start rig: {why}");
+    finish(h);
 }
 
+/// The doc's rig's reading of the shown frames, on the CPU reference (4.1
+/// rule 2): `fx`'s file's two lenses at the shown key's pts, decoded by
+/// the test in software off the window's thread; `strips` at the rig's
+/// tier, `bin_shifts` and `reading::read` under the doc's source, with
+/// its gains at the frame's time.
+fn cpu_reading(h: &H, fx: &common::TuneFixture) -> Reading {
+    let key = state(h).shown.clone().expect("a frame shown");
+    let (rig, _) = doc(h).rig.expect("a rig");
+    let source = camera(h);
+    let mut sides = [0; 2];
+    for lens in rig.lenses {
+        sides[lens.track] = lens.side;
+    }
+    let path = fx.f.files.master.as_path();
+    let (tracks, pts) = (fx.tracks, key.frames.map(|f| f.pts));
+    let gains = source.gains.at(key.frames[0].time);
+    elsewhere(|| {
+        let frames = [0, 1].map(|k| {
+            let request = VideoRequest {
+                stream: Some(tracks[k]),
+                ..VideoRequest::default()
+            };
+            let mut d = FfmpegBackend::new().open_video(path, &request).unwrap();
+            let stop = StopToken::never();
+            loop {
+                match d.next_frame(&stop).unwrap() {
+                    NextFrame::Frame(f) if f.pts == pts[k] => return f,
+                    NextFrame::Frame(_) => {}
+                    _ => panic!("track {k} ended before pts {}", pts[k]),
+                }
+            }
+        });
+        let spec = tier_for(&rig).spec();
+        let strips = seam::strips(&rig, [&*frames[0], &*frames[1]], &spec).unwrap();
+        let cal = source.calibration.calibration();
+        let built = RigBuild {
+            calibration: &cal,
+            geometry: &source.geometry,
+            tune: &source.tune,
+            front_track: source.front_track,
+            sides,
+        };
+        seam::read(&bin_shifts(&strips, &spec), &spec, &built, gains)
+    })
+}
+
+/// Whether `now` reads a smaller |c0| and a smaller misregistration than
+/// `was`.
+fn shrank(now: &Reading, was: &Reading) -> Result<(), String> {
+    let (c0, c0_was) = (now.terms_deg[5].abs(), was.terms_deg[5].abs());
+    let (px, px_was) = (now.misregistration_px, was.misregistration_px);
+    if c0 < c0_was && px < px_was {
+        Ok(())
+    } else {
+        Err(format!(
+            "|c0| {c0:.4}° from {c0_was:.4}°, misregistration {px:.3} px from {px_was:.3} px"
+        ))
+    }
+}
+
+/// An Alt drag along the seam's line from `from` to `to` by way of `via`
+/// (a drag of a few pixels starts only past egui's click distance), each
+/// move a step, Alt let go after.
+fn alt_drag_via(h: &mut H, from: egui::Pos2, via: egui::Pos2, to: egui::Pos2) {
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.step();
+    h.drag_at(from);
+    h.step();
+    for k in 1..=4 {
+        h.hover_at(from + (via - from) * (k as f32 / 4.0));
+        h.step();
+    }
+    for k in 1..=4 {
+        h.hover_at(via + (to - via) * (k as f32 / 4.0));
+        h.step();
+    }
+    let_go(h, to);
+}
+
+/// The seam drag shrinks a planted roll's signature (22.1's done-when),
+/// on `rolled()`, lens B rolled +0.5°: a drag along the seam's line by
+/// the viewer's pixels of −0.5° at the seam (the rig direction under the
+/// viewer's middle turned 0.5° about the seam's normal, the way
+/// `Rig::turned_tune` reads as lens B's roll falling by 0.5°) gives a CPU
+/// reading of the doc's rig with |c0| and the misregistration both
+/// smaller than before. Control: undone, the same drag the other way,
+/// given the same check (both grow).
 #[test]
-#[ignore = "M3.13 unit (b)"]
 fn an_alt_drag_shrinks_the_signature() {
     let _t = timed("an_alt_drag_shrinks_the_signature");
-    todo!()
+    let fx = common::rolled();
+    let gpu = common::gpu();
+    let (_rs, mut h) = on_the_seam(&gpu, fx, "shrinks");
+    let was = cpu_reading(&h, fx);
+    let (start, _) = doc(&h).rig.expect("a rig");
+    eprintln!("before: {}; {:?}", was.line(), was.hint_line());
+    let from = seam_at(&h, 0.0);
+    let d0 = dir_at(&h, from);
+    eprintln!(
+        "the press {:.4}° off the seam's plane",
+        d0.z.asin().to_degrees()
+    );
+    let source = camera(&h);
+    let cal = source.calibration.calibration();
+    // The turn about the seam's normal that lowers lens B's roll.
+    let rolled_by = |deg: f64| {
+        let turn = DQuat::from_axis_angle(DVec3::Z, deg.to_radians());
+        let t = Rig::turned_tune(
+            &cal,
+            &source.geometry,
+            &source.tune,
+            source.front_track,
+            1,
+            turn,
+        )
+        .unwrap();
+        t.lenses[1].ypr_deg[2] - source.tune.lenses[1].ypr_deg[2]
+    };
+    let sign = if rolled_by(0.5) < 0.0 { 1.0 } else { -1.0 };
+    eprintln!(
+        "a turn of {:+.1}° about the normal rolls lens B {:+.4}°",
+        sign * 0.5,
+        rolled_by(sign * 0.5)
+    );
+    let to = |deg: f64| pos_of(&h, DQuat::from_axis_angle(DVec3::Z, deg.to_radians()) * d0);
+    let (down, up) = (to(sign * 0.5), to(-sign * 0.5));
+    eprintln!("the drag from {from:?} to {down:?}");
+    let before = done(&h);
+    alt_drag_via(&mut h, from, from + egui::vec2(0.0, 12.0), down);
+    one_step(&h, before, SEAM_DRAG_STEP).unwrap();
+    let now = cpu_reading(&h, fx);
+    eprintln!(
+        "lens B's angles {:?}; after: {}; {:?}",
+        camera(&h).tune.lenses[1].ypr_deg,
+        now.line(),
+        now.hint_line()
+    );
+    if let Err(e) = shrank(&now, &was) {
+        panic!("the drag of -0.5° at the seam: {e}");
+    }
+
+    // Control: the other way, from the stored tune.
+    h.state_mut().state.undo();
+    until(&mut h, "the drag undone", |h| done(h) == before);
+    until(&mut h, "the start's rig", |h| {
+        doc(h).rig.is_some_and(|(r, _)| r == start)
+    });
+    alt_drag_via(&mut h, from, from + egui::vec2(0.0, -12.0), up);
+    one_step(&h, before, SEAM_DRAG_STEP).unwrap();
+    let other = cpu_reading(&h, fx);
+    eprintln!("the other way: {}; {:?}", other.line(), other.hint_line());
+    let why = must_fail("the drag the other way", shrank(&other, &was));
+    eprintln!("the other way: {why}");
+    finish(h);
 }
 
+/// Whether the history holds one step more than `before`, labelled
+/// [`DISTANCE_DRAG_STEP`], whose tune is `own` with q raised by `dq` m⁻¹
+/// (± 0.005) and nothing else changed.
+fn raised_q(h: &H, before: usize, own: &Tune, dq: f64) -> Result<(), String> {
+    one_step(h, before, DISTANCE_DRAG_STEP)?;
+    let now = camera(h).tune;
+    let got = now.q_per_m - own.q_per_m;
+    if (got - dq).abs() > 0.005 {
+        return Err(format!(
+            "q {:.4} from {:.4}: up {got:.4}, for {dq}",
+            now.q_per_m, own.q_per_m
+        ));
+    }
+    let rest = Tune {
+        q_per_m: own.q_per_m,
+        ..now
+    };
+    if rest != *own {
+        return Err(format!("more than q changed: {now:?} from {own:?}"));
+    }
+    Ok(())
+}
+
+/// The q drag (M3 plan 13.4: Shift+Alt with a vertical drag), on
+/// `near()`, stitched at q 0.2 m⁻¹: Shift+Alt held through a drag 40
+/// points up from the seam gives one step labelled `DISTANCE_DRAG_STEP`,
+/// q up by 40 × `Q_PER_POINT` = 0.2 m⁻¹ (± 0.005), lens B's angles and
+/// the rest of the tune unchanged. Control: Alt alone on the same drag, a
+/// turn, given the same check (q unchanged); undone after. Then the
+/// clamp: drags from the viewer's foot on the seam's line to the window's
+/// top, each one step, until q reaches `bounds::Q_PER_M`'s 3.34, where
+/// the last ends exactly.
 #[test]
-#[ignore = "M3.13 unit (b)"]
 fn a_shift_alt_drag_sets_the_distance_in_one_undo_step() {
     let _t = timed("a_shift_alt_drag_sets_the_distance_in_one_undo_step");
-    todo!()
+    let gpu = common::gpu();
+    let (_rs, mut h) = on_the_seam(&gpu, common::near(), "distance");
+    let (from, to) = (seam_at(&h, 20.0), seam_at(&h, -20.0));
+    let dq = f64::from(from.y - to.y) * Q_PER_POINT;
+    let (before, own) = (done(&h), camera(&h).tune);
+    assert_eq!(own.q_per_m, common::NEAR_Q);
+    common::alt_drag(&mut h, SeamDragKind::Distance, from, to, 8);
+    h.step();
+    if let Err(e) = raised_q(&h, before, &own, dq) {
+        panic!("Shift+Alt 40 points up: {e}");
+    }
+    eprintln!(
+        "Shift+Alt 40 points up: q {} from {}",
+        camera(&h).tune.q_per_m,
+        own.q_per_m
+    );
+
+    // Control: Alt alone, a turn of lens B.
+    let (before, own) = (done(&h), camera(&h).tune);
+    common::alt_drag(&mut h, SeamDragKind::Turn, from, to, 8);
+    h.step();
+    let why = must_fail("Alt alone on the q drag", raised_q(&h, before, &own, dq));
+    eprintln!("Alt alone: {why}");
+    h.state_mut().state.undo();
+    until(&mut h, "the turn undone", |h| {
+        done(h) == before && camera(h).tune == own
+    });
+
+    // The clamp, from the viewer's foot to the window's top.
+    let viewer = state(&h).viewer_rect.expect("the viewer laid out");
+    let (foot, top) = (
+        egui::pos2(from.x, viewer.bottom() - 4.0),
+        egui::pos2(from.x, 4.0),
+    );
+    let hi = bounds::Q_PER_M.1;
+    for n in 1.. {
+        assert!(
+            n <= 4,
+            "q {} after {} drags",
+            camera(&h).tune.q_per_m,
+            n - 1
+        );
+        let (before, own) = (done(&h), camera(&h).tune);
+        common::alt_drag(&mut h, SeamDragKind::Distance, foot, top, 16);
+        h.step();
+        let q = camera(&h).tune.q_per_m;
+        eprintln!(
+            "drag {n}, {} points up: q {q} from {}",
+            foot.y - top.y,
+            own.q_per_m
+        );
+        let want = (own.q_per_m + f64::from(foot.y - top.y) * Q_PER_POINT).min(hi);
+        if let Err(e) = raised_q(&h, before, &own, want - own.q_per_m) {
+            panic!("drag {n}: {e}");
+        }
+        if want >= hi {
+            assert_eq!(q, hi, "the last drag ends at the bound exactly");
+            break;
+        }
+    }
+    finish(h);
 }
 
+/// Whether a drag turned the view more than 1° from `q` and was no seam
+/// drag: the stored tune `own`, and no step labelled [`SEAM_DRAG_STEP`]
+/// since `before` (a look drag released while paused is the keys' own
+/// "Reframe" edit).
+fn looked(h: &H, before: usize, own: &Tune, q: DQuat) -> Result<(), String> {
+    if camera(h).tune != *own {
+        return Err(format!("the tune {:?}, not {own:?}", camera(h).tune));
+    }
+    if done(h) > before && doc(h).undo_label().as_deref() == Some(SEAM_DRAG_STEP) {
+        return Err(format!("a step labelled {SEAM_DRAG_STEP:?}"));
+    }
+    let turned = state(h).view.q.angle_between(q).to_degrees();
+    if turned > 1.0 {
+        Ok(())
+    } else {
+        Err(format!("the view turned {turned:.4}°"))
+    }
+}
+
+/// An Alt press away from the seam is the look drag (M3 plan 13.4's
+/// "near the seam"), on `rolled()`: Alt held through a drag 20 points
+/// down from the rig direction 30° off the seam's plane turns the view
+/// and records no seam step, the tune as stored. Control: undone, the
+/// same drag from the seam's line, a seam drag, given the same check.
 #[test]
-#[ignore = "M3.13 unit (b)"]
 fn an_alt_drag_away_from_the_seam_turns_the_view() {
     let _t = timed("an_alt_drag_away_from_the_seam_turns_the_view");
-    todo!()
+    let gpu = common::gpu();
+    let (_rs, mut h) = on_the_seam(&gpu, common::rolled(), "away");
+    let middle = seam_at(&h, 0.0);
+    let ahead = dir_at(&h, middle);
+    let off = 30f64.to_radians();
+    let away = pos_of(&h, (ahead * off.cos() + DVec3::Z * off.sin()).normalize());
+    let d = dir_at(&h, away);
+    eprintln!(
+        "the press at {away:?}, {:.3}° off the seam's plane",
+        d.z.asin().to_degrees()
+    );
+    let (before, own, q) = (done(&h), camera(&h).tune, state(&h).view.q);
+    common::alt_drag(
+        &mut h,
+        SeamDragKind::Turn,
+        away,
+        away + egui::vec2(0.0, 20.0),
+        8,
+    );
+    for _ in 0..3 {
+        h.step();
+    }
+    if let Err(e) = looked(&h, before, &own, q) {
+        panic!("an Alt drag 30° off the seam: {e}");
+    }
+    eprintln!(
+        "30° off: the view turned {:.3}°, {} steps after {before} ({:?})",
+        state(&h).view.q.angle_between(q).to_degrees(),
+        done(&h),
+        doc(&h).undo_label()
+    );
+    while done(&h) > before {
+        let at = done(&h);
+        h.state_mut().state.undo();
+        until(&mut h, "the look drag undone", |h| done(h) < at);
+    }
+    for _ in 0..3 {
+        h.step();
+    }
+
+    // Control: the same drag from the seam.
+    common::alt_drag(
+        &mut h,
+        SeamDragKind::Turn,
+        middle,
+        middle + egui::vec2(0.0, 20.0),
+        8,
+    );
+    for _ in 0..3 {
+        h.step();
+    }
+    let why = must_fail("the same drag at the seam", looked(&h, before, &own, q));
+    eprintln!("at the seam: {why}");
+    finish(h);
 }
 
+/// The pane's last reading, as Measure seam answered it: none, or why it
+/// couldn't measure, as an error.
+fn reading(h: &H) -> Result<Reading, String> {
+    match &state(h).reframe.stitch.reading {
+        Some((_, Ok(r))) => Ok(r.clone()),
+        Some((_, Err(words))) => Err(format!("Measure seam couldn't measure: {words}")),
+        None => Err("no reading".into()),
+    }
+}
+
+/// Measure seam pressed through the pane's button and waited on: the
+/// reading, and the time from the press to its line in the pane.
+fn measure(h: &mut H) -> (Reading, Duration) {
+    let began = Instant::now();
+    click(h, Role::Button, MEASURE_SEAM);
+    common::until_fine_tune_answer(h, WAIT);
+    let r = reading(h).unwrap();
+    let line = r.line();
+    until(h, "the reading's line shown", |h| {
+        pane(h).query_by_label(&line).is_some()
+    });
+    let took = began.elapsed();
+    eprintln!(
+        "Measure seam: {line:?}, {:?}, from the press in {:.3} s",
+        r.hint_line(),
+        took.as_secs_f64()
+    );
+    (r, took)
+}
+
+/// Whether the pane shows `r`: its line and its hint line, each a label
+/// of its own words.
+fn shows_reading(h: &H, r: &Reading) -> Result<(), String> {
+    let p = pane(h);
+    for line in std::iter::once(r.line()).chain(r.hint_line()) {
+        if p.query_by_label(&line).is_none() {
+            return Err(format!("the pane doesn't show {line:?}"));
+        }
+    }
+    Ok(())
+}
+
+/// Whether the reading whose line is `line` is gone: none kept, and no
+/// label holds its line.
+fn gone(h: &H, line: &str) -> Result<(), String> {
+    if let Some((key, r)) = &state(h).reframe.stitch.reading {
+        return Err(format!("a reading kept under {key:?}: {r:?}"));
+    }
+    if pane(h).query_by_label(line).is_some() {
+        return Err(format!("the pane still shows {line:?}"));
+    }
+    Ok(())
+}
+
+/// Measure seam names a planted roll (M3 plan 13.4; 22.1), on `rolled()`,
+/// lens B's roll 0.5° from the truth: the reading's c0 within 0.5° ±
+/// 0.05°, its dominant term c0 and its line and hint line shown in the
+/// pane in their own words, each brought inside the pane of the 960 ×
+/// 600 window, the time from the press to the line and each step's
+/// printed (the UI never waits: the strips are drawn and read back on a
+/// worker). Controls: the tune set to the truth by one step, Measure seam
+/// pressed again, given the same roll check; and the roll's hint line,
+/// which the truth's reading doesn't give, given the same in-the-pane
+/// check.
 #[test]
-#[ignore = "M3.13 unit (b)"]
 fn measure_seam_reports_a_planted_roll() {
     let _t = timed("measure_seam_reports_a_planted_roll");
-    todo!()
+    let gpu = common::gpu();
+    let (_rs, mut h) = on_the_seam(&gpu, common::rolled(), "measure");
+    let near_roll = |r: &Reading| {
+        let c0 = r.terms_deg[5];
+        if (c0 - common::ROLLED_DEG).abs() <= 0.05 && r.dominant == Some(Dominant::C0) {
+            Ok(())
+        } else {
+            Err(format!(
+                "c0 {c0:.4}°, not {} ± 0.05°, dominant {:?}",
+                common::ROLLED_DEG,
+                r.dominant
+            ))
+        }
+    };
+    let (r, _) = measure(&mut h);
+    if let Err(e) = near_roll(&r) {
+        panic!("the planted roll: {e}");
+    }
+    shows_reading(&h, &r).unwrap();
+    let hint = r.hint_line().expect("no hint for a roll");
+    for words in [r.line(), hint.clone()] {
+        words_in_view(&mut h, &words).unwrap();
+    }
+
+    // Control: the truth's tune, one step.
+    let truth = truth_tune(&InsvSpec::rung3());
+    let edits = [Edit::SetStitch {
+        media: media(&h),
+        tune: Some(truth),
+        gains: None,
+        profile: None,
+    }];
+    store(&mut h, &edits);
+    let (r, _) = measure(&mut h);
+    let why = must_fail("the truth's tune measured", near_roll(&r));
+    eprintln!("the truth: {why}");
+    let why = must_fail(
+        "the roll's hint over the truth's reading",
+        words_in_view(&mut h, &hint),
+    );
+    eprintln!("the truth's hint: {why}");
+    finish(h);
 }
 
+/// Whether Measure seam's button is disabled, saying [`NEEDS_PAIR`] as
+/// its description, which its hover text gives it.
+fn needs_pair(h: &H) -> Result<(), String> {
+    let b = h.get_by_role_and_label(Role::Button, MEASURE_SEAM);
+    let node = b.accesskit_node();
+    match (node.is_disabled(), node.description()) {
+        (true, Some(d)) if d == NEEDS_PAIR => Ok(()),
+        (off, d) => Err(format!("Measure seam disabled {off}, described {d:?}")),
+    }
+}
+
+/// The steps of the window's 1/60 s clock a tooltip is waited for once
+/// the pointer rests, in a window with no tooltip delay ([`hover_says`]):
+/// a quarter second, for the pointer's last 0.1 s of moves to age out
+/// (egui shows a tooltip only to a pointer at rest). A rest on the
+/// disabled button with no tooltip open took 6; the clock is the
+/// harness's, so the count is the same on any machine.
+const TOOLTIP_STEPS: usize = 15;
+
+/// Whether resting the pointer on the pane's control `label` of `role`
+/// shows a tooltip that says `words`, as a person's pointer would: it
+/// comes to the control's middle from 24 points left of it in three
+/// moves a step apart (egui shows no tooltip to a pointer that clicked
+/// more lately than it moved, and reads a move from three samples), and
+/// the window steps until a label of `words` shows, for at most
+/// [`TOOLTIP_STEPS`]. The window's tooltip delay is set to none first:
+/// egui's 0.5 s, which the app keeps, is when a hover text shows, not
+/// what it says, and waiting it out would cost 30 passes a rest. The
+/// steps it took after the pointer stopped.
+fn hover_says(h: &mut H, role: Role, label: &str, words: &str) -> Result<usize, String> {
+    h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
+    let at = h.get_by_role_and_label(role, label).rect().center();
+    for left in [24.0, 12.0, 0.0] {
+        h.hover_at(at - egui::vec2(left, 0.0));
+        h.step();
+    }
+    for k in 1..=TOOLTIP_STEPS {
+        h.step();
+        if h.query_by_label(words).is_some() {
+            return Ok(k);
+        }
+    }
+    Err(format!(
+        "the pointer resting on {label} for {TOOLTIP_STEPS} steps showed no {words:?}"
+    ))
+}
+
+/// Measure seam says why it can't measure (M3 plan 13.4): with View ▸
+/// Raw lenses on, the viewer shows the lenses and no stitched pair, and
+/// the button is disabled with [`NEEDS_PAIR`] as its description and as
+/// the tooltip a pointer resting on it shows; off, it is enabled.
+/// Controls: the stitched window, before Raw lenses, given the disabled
+/// check and the tooltip check, its enabled button having no hover text.
 #[test]
-#[ignore = "M3.13 unit (b)"]
 fn measure_seam_says_why_it_cannot_measure() {
     let _t = timed("measure_seam_says_why_it_cannot_measure");
-    todo!()
+    let gpu = common::gpu();
+    let (_rs, mut h) = on_the_seam(&gpu, common::rolled(), "why");
+    into_view(&mut h, Role::Button, MEASURE_SEAM);
+    let why = must_fail("the stitched window", needs_pair(&h));
+    eprintln!("stitched: {why}");
+    let began = Instant::now();
+    let why = must_fail(
+        "the stitched window's tooltip",
+        hover_says(&mut h, Role::Button, MEASURE_SEAM, NEEDS_PAIR),
+    );
+    eprintln!("stitched: {why}, in {:.3} s", began.elapsed().as_secs_f64());
+    // The pointer off the button, so that its tooltip is the next rest's.
+    let away = seam_at(&h, 0.0);
+    h.hover_at(away);
+    h.step();
+    h.state_mut().state.raw_lenses = true;
+    until(&mut h, "Measure seam disabled under Raw lenses", |h| {
+        needs_pair(h).is_ok()
+    });
+    into_view(&mut h, Role::Button, MEASURE_SEAM);
+    let began = Instant::now();
+    let steps = hover_says(&mut h, Role::Button, MEASURE_SEAM, NEEDS_PAIR).unwrap();
+    eprintln!(
+        "raw lenses: Measure seam disabled, described {NEEDS_PAIR:?}, its tooltip \
+         shown {steps} steps after the pointer stopped, in {:.3} s",
+        began.elapsed().as_secs_f64()
+    );
+    h.state_mut().state.raw_lenses = false;
+    until(&mut h, "Measure seam enabled again", |h| {
+        !h.get_by_role_and_label(Role::Button, MEASURE_SEAM)
+            .accesskit_node()
+            .is_disabled()
+    });
+    finish(h);
 }
 
+/// A reading holds only for what it was taken of (M3 plan 13.4): on
+/// `rolled()`, a reading shown, then lens B's yaw set by one step (the
+/// rig's revision moves): the reading gone; measured again, then a step
+/// of the transport (the frames on screen move): gone. Control: a
+/// reading, then the seam view changed by the pane's radio, which moves
+/// neither the rig nor the frames, given the "gone" check.
 #[test]
-#[ignore = "M3.13 unit (b)"]
 fn a_reading_is_dropped_when_its_frame_or_tune_changes() {
     let _t = timed("a_reading_is_dropped_when_its_frame_or_tune_changes");
-    todo!()
+    let gpu = common::gpu();
+    let (_rs, mut h) = on_the_seam(&gpu, common::rolled(), "dropped");
+
+    // A lens number set.
+    let (r, _) = measure(&mut h);
+    shows_reading(&h, &r).unwrap();
+    let mut tune = camera(&h).tune;
+    tune.lenses[1].ypr_deg[0] += 0.2;
+    let edits = [Edit::SetStitch {
+        media: media(&h),
+        tune: Some(tune),
+        gains: None,
+        profile: None,
+    }];
+    store(&mut h, &edits);
+    let line = r.line();
+    until(&mut h, "the reading dropped after a tune change", |h| {
+        gone(h, &line).is_ok()
+    });
+
+    // A step of the transport.
+    let (r, _) = measure(&mut h);
+    let at = state(&h).frame_time();
+    h.state_mut().state.step(1);
+    let line = r.line();
+    until(&mut h, "the reading dropped after a step", |h| {
+        state(h).frame_time() != at && gone(h, &line).is_ok()
+    });
+    eprintln!("stepped from {at:?} to {:?}", state(&h).frame_time());
+
+    // Control: the seam view changed.
+    let (r, _) = measure(&mut h);
+    let line = r.line();
+    click(&mut h, Role::RadioButton, SEAM_VIEWS[1].1);
+    until(&mut h, "the seam view changed", |h| {
+        state(h).reframe.stitch.seam == SEAM_VIEWS[1].0
+    });
+    for _ in 0..3 {
+        h.step();
+    }
+    let why = must_fail("the seam view changed", gone(&h, &line));
+    eprintln!("the seam view: {why}");
+    finish(h);
 }
 
+/// The height, in points, of everything the pane holds, from its first
+/// node's top to its last node's foot, of the nodes that have bounds:
+/// their rects scroll together.
+fn content_height(h: &H) -> f64 {
+    let (mut top, mut foot) = (f64::MAX, f64::MIN);
+    for n in pane(h).query_all(By::new().predicate(|_| true)) {
+        if let Some(r) = n.accesskit_node().bounding_box() {
+            top = top.min(r.y0);
+            foot = foot.max(r.y1);
+        }
+    }
+    foot - top
+}
+
+/// Estimate distance finds the distance (M3 plan 13.4; 22.1), on
+/// `near()`, a scene at 1.5 m stitched at q 0.2 m⁻¹: one step labelled
+/// `ESTIMATE_STEP`, q within 0.05 m⁻¹ of 1/1.5, and the pane's line
+/// `estimate_line` of it, the estimate's time printed. Control: the same
+/// q check after Ctrl+Z of the step (q back to 0.2). Then the pane in the
+/// 960 × 600 window with every new row at once: Measure seam pressed at
+/// q 0.2, whose reading names the distance's term and so has a hint line
+/// (the reading at the found distance names no term and has none), and
+/// its two buttons, the reading's line and hint line and the estimate's
+/// line, which the undo leaves shown, each brought inside the pane.
+/// Control: the side column narrowed as the fit test narrows it, to
+/// egui_tiles' least tile, where Measure seam's button no longer fits
+/// inside the pane.
 #[test]
-#[ignore = "M3.13 unit (b)"]
 fn estimate_distance_finds_the_distance_at_1_5_m() {
     let _t = timed("estimate_distance_finds_the_distance_at_1_5_m");
-    todo!()
+    let gpu = common::gpu();
+    let (_rs, mut h) = on_the_seam(&gpu, common::near(), "estimate");
+    let before = done(&h);
+    let began = Instant::now();
+    click(&mut h, Role::Button, ESTIMATE_DISTANCE);
+    common::until_fine_tune_answer(&mut h, WAIT);
+    eprintln!(
+        "Estimate distance: {:?} from the press in {:.3} s",
+        state(&h).reframe.stitch.estimate_said,
+        began.elapsed().as_secs_f64()
+    );
+    one_step(&h, before, ESTIMATE_STEP).unwrap();
+    let want = 1.0 / common::NEAR_R_M;
+    let found = |h: &H| {
+        let q = camera(h).tune.q_per_m;
+        if (q - want).abs() <= 0.05 {
+            Ok(q)
+        } else {
+            Err(format!("q {q:.4}, not {want:.4} ± 0.05"))
+        }
+    };
+    let q = found(&h).unwrap();
+    let said = state(&h).reframe.stitch.estimate_said.clone();
+    assert_eq!(
+        said.as_deref(),
+        Some(estimate_line(q, q, ESTIMATE_FRAMES).as_str())
+    );
+    let said = said.unwrap();
+
+    // Control: the step undone.
+    h.state_mut().state.undo();
+    until(&mut h, "the estimate undone", |h| done(h) == before);
+    let why = must_fail("the estimate undone", found(&h));
+    eprintln!("undone: {why}");
+
+    // The new rows in the window, all at once: back at q 0.2, where the
+    // reading names the distance's term and gives its hint (at the found
+    // distance it names none, and shows no hint line), under the
+    // estimate's line, which the pane shows until the next press.
+    let (r, _) = measure(&mut h);
+    let Some(hint) = r.hint_line() else {
+        panic!("no hint at q 0.2: {:?}", r.dominant);
+    };
+    into_view(&mut h, Role::Button, MEASURE_SEAM);
+    into_view(&mut h, Role::Button, ESTIMATE_DISTANCE);
+    for words in [r.line(), hint, said] {
+        words_in_view(&mut h, &words).unwrap();
+    }
+    eprintln!(
+        "the pane's content {:.1} points tall in a pane {:.1} tall",
+        content_height(&h),
+        pane(&h).rect().height()
+    );
+
+    // Control: the pane narrower than its buttons.
+    let wide = pane(&h).rect().width();
+    narrow_the_side(&mut h, wide - NARROW);
+    until(&mut h, "the side column narrowed", |h| {
+        pane(h).rect().width() < NARROW + 10.0
+    });
+    narrow_the_side(&mut h, NARROW);
+    until(&mut h, "the side column at its narrowest", |h| {
+        pane(h).rect().width() <= LEAST_TILE
+    });
+    let why = must_fail(
+        "Measure seam in a pane at its narrowest",
+        in_view(&mut h, Role::Button, MEASURE_SEAM),
+    );
+    eprintln!("narrowest: {why}");
+    finish(h);
 }
