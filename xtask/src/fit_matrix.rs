@@ -26,10 +26,18 @@
 //! value left in the caller's shell can't run part of the matrix under
 //! the whole one's name, and the command says which value it dropped.
 //!
+//! After the matrix, whatever came of it and with `--only` or without,
+//! the command runs the fit's lines of the heavy set in the same profile
+//! (`xtask/src/heavy.rs`: render's `fit_recovery` and cli's
+//! `rig_fit_e2e`, each binary whole), Tier 1 tests too slow for every
+//! check, which run before every push to main and here (Pat's choice of
+//! 2026-12-01).
+//!
 //! The command exits non-zero when the test fails, is skipped, is
 //! ignored or filtered out, when its target is missing, or when it
-//! passes without writing a report. Cargo's and libtest's output is read
-//! as `hw-test` reads it, so cargo runs with fixed terminal settings.
+//! passes without writing a report, and when the fit's heavy set fails. Cargo's
+//! and libtest's output is read as `hw-test` reads it, so cargo runs with
+//! fixed terminal settings.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{Read as _, Write as _};
@@ -147,16 +155,16 @@ pub(crate) struct Teed {
     pub(crate) elapsed: Duration,
 }
 
-/// `cargo` with `args` in the workspace root, with [`PLAIN_OUTPUT`] over
-/// the caller's terminal settings, `env` set and each of `unset` taken
-/// out of the environment it inherits.
-fn cargo_command(args: &[&str], env: &[(&str, &OsStr)], unset: &[&str]) -> Command {
+/// `cargo` with `args` in `dir`, with [`PLAIN_OUTPUT`] over the caller's
+/// terminal settings, `env` set and each of `unset` taken out of the
+/// environment it inherits.
+fn cargo_command(dir: &Path, args: &[&str], env: &[(&str, &OsStr)], unset: &[&str]) -> Command {
     let mut cargo = Command::new("cargo");
     cargo
         .args(args)
         .envs(PLAIN_OUTPUT.iter().map(|&(k, v)| (k, OsStr::new(v))))
         .envs(env.iter().copied())
-        .current_dir(workspace_root())
+        .current_dir(dir)
         .stdin(Stdio::null());
     for name in unset {
         cargo.env_remove(name);
@@ -164,11 +172,22 @@ fn cargo_command(args: &[&str], env: &[(&str, &OsStr)], unset: &[&str]) -> Comma
     cargo
 }
 
-/// Runs `cargo` with `args` in the workspace root ([`cargo_command`]),
-/// its stdout and stderr on one pipe, as `hw-test` reads a run. With
-/// `echo`, what it prints goes to stderr as it comes, since a run takes
-/// minutes.
+/// Runs `cargo` with `args` in the workspace root, as [`cargo_teed_in`]
+/// runs it.
 pub(crate) fn cargo_teed(
+    args: &[&str],
+    env: &[(&str, &OsStr)],
+    unset: &[&str],
+    echo: bool,
+) -> Teed {
+    cargo_teed_in(&workspace_root(), args, env, unset, echo)
+}
+
+/// Runs `cargo` with `args` in `dir` ([`cargo_command`]), its stdout and
+/// stderr on one pipe, as `hw-test` reads a run. With `echo`, what it
+/// prints goes to stderr as it comes, since a run takes minutes.
+pub(crate) fn cargo_teed_in(
+    dir: &Path,
     args: &[&str],
     env: &[(&str, &OsStr)],
     unset: &[&str],
@@ -179,7 +198,7 @@ pub(crate) fn cargo_teed(
         let (mut reader, writer) = std::io::pipe()?;
         // The Command is a temporary, so its copies of the write end
         // close once the child has started and the read ends at EOF.
-        let mut child = cargo_command(args, env, unset)
+        let mut child = cargo_command(dir, args, env, unset)
             .stdout(writer.try_clone()?)
             .stderr(writer)
             .spawn()?;
@@ -277,7 +296,7 @@ fn verdict(cargo_ok: bool, output: &str, report: Option<&str>) -> Result<(), Str
 }
 
 /// The last `n` lines of `text` that aren't blank.
-fn last_lines(text: &str, n: usize) -> String {
+pub(crate) fn last_lines(text: &str, n: usize) -> String {
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     lines[lines.len().saturating_sub(n)..].join("\n")
 }
@@ -309,10 +328,15 @@ pub fn run(a: Args) -> Result<()> {
         ran.elapsed.as_secs_f64(),
         if a.dev { " in the dev profile" } else { "" }
     );
-    if let Err(why) = verdict(ran.ok, &ran.text, written.as_deref()) {
-        bail!("fit-matrix failed: {why}");
+    let matrix = verdict(ran.ok, &ran.text, written.as_deref());
+    // The fit's heavy set, whatever came of the matrix, in its profile.
+    let heavy = crate::heavy::run_all(&crate::heavy::of(crate::heavy::Why::Fit), !a.dev);
+    match (matrix, heavy) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(why), Ok(())) => bail!("fit-matrix failed: {why}"),
+        (Ok(()), Err(e)) => bail!("fit-matrix failed: {e}"),
+        (Err(why), Err(e)) => bail!("fit-matrix failed: {why}\nand {e}"),
     }
-    Ok(())
 }
 
 /// Removes the report a run before left at `report`, and makes its
@@ -538,7 +562,7 @@ mod tests {
         let report = Path::new("/t/fit-matrix/report.json");
         let command = |only: Option<&str>| {
             let env = matrix_env(report, only);
-            cargo_command(&cargo_args(true), &env.given(), &env.unset)
+            cargo_command(Path::new("/w"), &cargo_args(true), &env.given(), &env.unset)
         };
         assert_eq!(told_of_only(&command(None)), Ok(None));
         assert_eq!(
@@ -553,7 +577,12 @@ mod tests {
                 .and_then(|(_, value)| value);
             assert_eq!(out, Some(report.as_os_str()), "{only:?}");
         }
-        let before = cargo_command(&cargo_args(true), &[(OUT, report.as_os_str())], &[]);
+        let before = cargo_command(
+            Path::new("/w"),
+            &cargo_args(true),
+            &[(OUT, report.as_os_str())],
+            &[],
+        );
         let why = must_fail(
             "a run given the report's path alone, told of the variable",
             told_of_only(&before),

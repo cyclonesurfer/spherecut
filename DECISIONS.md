@@ -8727,6 +8727,38 @@ angle-rate Jacobian, singular at the poles); or M9's tracker output
 needs smoothing, for which an approximating C² spline suits better than
 one through every key.
 
+*Updated 2026-12-01 (M3.11's fix round, R2):* Free's "small correction
+rotation" after the middle turn is small only while the segment's ends
+turn near the chord. An end that leaves near its 3× cap far off the
+chord makes it a half turn or more (in the case found, key 1 leaves at
+6.36 of its 6.83 rad/s, 72° off the chord). From M2.2 (merged in
+a9d7028) the correction was the short way's log, whose axis flips as
+the rotation passes a half turn, so a tiny move of a key could turn
+the segment the other way round: core's `view_props`
+(`sticky_spin_moves_nothing_far`, seed `cc 4f63342b`) carried key 2
+from 179.995° to 180.005° with `follow_spin`'s spin of −1, and the
+view moved 179.997° at 0.8145 s, 1435 of the property's 2001 samples
+past its 1° (the first, 1.017° at 0.168 s, is the one unit (d)'s run
+reported). The viewer and the export both evaluate `ViewAnim::at`, so
+both showed it.
+`spline::rotation_hermite` now signs the keys' relative rotation as
+the chord's own `exp` (whole turns and all), so the correction is none,
+not a whole turn, when the turns share an axis, and takes the
+correction's log on SU(2) with its winding (its angle in [0, 2π]),
+which keeps its axis past a half turn: the same drag moves the view
+0.012°. A segment whose correction is at most a half turn evaluates
+bit for bit as before (199,671 of 200,000 random segments in the
+review's probe); Linear–Linear is still slerp, Stop–Stop slerp at
+smoothstep, and C¹ at the keys is unchanged. Only near a whole turn is
+the correction's axis ill-conditioned (1 of those 200,000 segments
+carries one past 330°). Plan section 6.6's 1° bound stands.
+`crates/core/tests/view_eval.rs`'s
+`a_correction_past_a_half_turn_moves_with_its_key` holds the seed's
+case, with the same drag without its spin as its control, and the seed
+is in `view_props.proptest-regressions`. Whether Free should cap the
+ends' turn off the chord, so that the correction stays small, is an
+open question.
+
 ## D51. `spherecut render`: the export from the command line, one envelope a line
 
 *2026-10-31, M2 slice M2.5. From `docs/design/m2-plan.md` section 9 and
@@ -10303,6 +10335,62 @@ odin).
 Revisit if: a control proves flaky in a way that its check isn't, or
 the ladder's thresholds stop separating a right rig from a wrong one
 (M3.21's review judges them again).
+
+*Updated 2026-12-01 (Pat's choices on the heavy tests, built in
+M3.11's fix round):* rules 5 and 6 part for a few slow suites. On the
+card "How should the check carry M3.6's slow new fit tests (about 130 s
+against a planned 18 s)?" Pat chose "Run the heavy ones before
+merges": "The fit's recovery and end-to-end tests run before every push
+to main and in fit-matrix, not in every check. The everyday check
+grows by about 15 s." On the card "How should the check carry M3.11's
+slow export tests (about 3 minutes against a planned 15 s)?" Pat chose
+the same at 01:34Z: "Rung 4's export comparisons, most of the 3
+minutes, run before every push to main, as you chose for the fit.
+Lighter M3.11 tests stay in every check." So xtask keeps one list, the
+heavy set (`xtask/src/heavy.rs`'s `HEAVY`, a line a test binary, which
+names the binary whole or its tests by name): render's `fit_recovery`
+and cli's `rig_fit_e2e` whole (the fit's), export's `stitched` whole,
+and the rung 4 end to end tests of the window (app's `stitch`), the
+CLI and agents (`render` in each) by their names. `cargo xtask check`
+leaves the set out of its Tier 1 run and says so: a whole binary by
+naming every other test target of the workspace to cargo, from `cargo
+metadata`, so that it isn't built or run, and a named test with
+libtest's `--exact --skip`. `cargo xtask check --merge` runs everything
+the check runs and then the heavy set, each line as its own cargo
+command, and fails unless each test the line holds passed (a test that
+fails, skips, or doesn't run because it was renamed or filtered out,
+fails it, named); rule 6's "full `cargo xtask check`" is now `cargo
+xtask check --merge`, before every push to main. `cargo xtask
+fit-matrix` runs the fit's lines after the matrix, and `cargo xtask
+heavy` the set alone. A flag of the check rather than a command of its
+own, since the run before a merge is everything the check runs and
+more, and one command can't leave half of it out. A heavy test is an
+ordinary `#[test]`, so plain `cargo test` runs it and no Tier 2 run
+(`--ignored`) lists it; `compat --test` and hw-test's own Tier 1 run
+still run all of Tier 1, the heavy set with it. The check's controls
+plant a scratch workspace with a failing heavy test and a failing heavy
+binary: its Tier 1 run must pass it with the set left out and fail it
+with either left in, and, with `--merge`, the heavy step must fail both,
+naming each with its panic. On this round's 4-core box, shared with
+another lane's builds and tests, in the dev profile, each binary alone:
+`fit_recovery` took 107.8 s, `rig_fit_e2e` 34.9 s and `stitched`
+95.9 s, and the window's, the CLI's and agents' rung 4 tests took
+17.7 s, 15.4 s and 22.6 s off their binaries' runs, so the everyday
+check's Tier 1 run is some 290 s shorter there; `cargo xtask heavy`
+took 404 s under a heavier load. Render's `fit` binary (44 tests, 11.8
+to 12.2 s quiet) is the one other fit binary over 10 s, and stays in
+the check. Rule 5 still holds every other suite to its row, and the
+slice note still records each heavy test's time. Each line is `cargo
+test -p <package> --test <target>`, which builds against that
+package's own features rather than the workspace's as the Tier 1 run
+does (spherecut-media without the `fault-injection` app's, playback's
+and synth's tests turn on, wgpu without dx12 and gles): every line but
+app's builds its own copies of the workspace's crates, 183 files and
+1.33 GB more in the target directory, and after a change to
+spherecut-core they took some 67 s more to rebuild than the Tier 1
+build needs, on the same box. Kept for now, since it builds each line
+as a user's `cargo test -p` would; building the set inside the Tier 1
+run's own build is the way to drop it, if the cost tells.
 
 ## D61. Crates for M3: camera reads the vendors' bytes, media depends on it, no stitch crate
 

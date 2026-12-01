@@ -182,7 +182,8 @@ segment i, u = (t − t_i)/Δ_i:
   A = q_i⁻¹ (Δ_i/3 · ω_i^out) q_i                         // body frame at q_i
   C = q_{i+1}⁻¹ (Δ_i/3 · ω_{i+1}^in) q_{i+1}              // body frame at q_{i+1}
   M = (q_i⁻¹ δ_i q_i) − A − C                               // the middle turn, windings kept
-  R = log(exp(−M) · exp(−A) · q_i⁻¹ q_{i+1} · exp(−C))     // its small correction
+  P = q_i⁻¹ q_{i+1}, signed as exp(q_i⁻¹ δ_i q_i)           // the chord's own sign, turns and all
+  R = log_SU2(exp(−M) · exp(−A) · P · exp(−C))             // its correction, angle in [0, 2π]
   q(u) = q_i · exp(B̃₁(u)A) · exp(B̃₂(u)M) · exp(B̃₂(u)R) · exp(B̃₃(u)C)
 ```
 
@@ -191,7 +192,19 @@ M = log(exp(−A) · q_i⁻¹ q_{i+1} · exp(−C)) on the branch nearest
 (q_i⁻¹ δ_i q_i) − A − C. Where that rotation is near 2πk the branch's
 axis is ill-conditioned: at 100,000 property cases a 0.001° move of a
 key moved the view by 0.05°. With the turn on the chord's axis and a
-small correction R, the same case moves it by about the move.)
+correction R, the same case moves it by about the move.)
+
+(Corrected again in M3.11's fix round, 2026-12-01; D50's note. R is
+small only while the ends turn near the chord: an end leaving near its
+3× cap far off the chord makes it a half turn or more. M2.2 took
+R = log(exp(−M) · exp(−A) · q_i⁻¹ q_{i+1} · exp(−C)) on the short
+branch, whose axis flips as R passes a half turn, and core's sticky-spin
+property found a 0.01° drag of a key, with its follow_spin, moving the
+view 179.997° mid-segment. Signing q_i⁻¹ q_{i+1} as the chord's own exp
+makes R none, not a whole turn, when the turns share an axis, and the
+log on SU(2) (`v·2·atan2(|v|, w)/|v|` for q = (v, w), no flip of w)
+keeps R's axis past a half turn: the same drag moves the view 0.012°.
+Only near a whole turn is R's axis ill-conditioned.)
 
 q(0) = q_i and q(1) = q_{i+1} exactly (checked to 1e-9 rad). The world
 angular velocity is ω_i^out at u = 0 and ω_{i+1}^in at u = 1, so C¹ holds

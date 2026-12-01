@@ -1037,15 +1037,23 @@ start for the maths only; the model keeps them exact.
   `q(u) = q_i·exp(B̃₁(u)A)·exp(B̃₂(u)M)·exp(B̃₂(u)R)·exp(B̃₃(u)C)` with
   `A = q_i⁻¹(Δ_i/3·ω_i^out)q_i`, `C = q_{i+1}⁻¹(Δ_i/3·ω_{i+1}^in)q_{i+1}`,
   the middle turn `M = q_i⁻¹δ_iq_i − A − C` (whole turns and all), its
-  correction `R = log(exp(−M)·exp(−A)·q_i⁻¹q_{i+1}·exp(−C))`, small,
-  and `B̃₁ = 1−(1−u)³`, `B̃₂ = 3u²−2u³`, `B̃₃ = u³`. It passes through
+  correction `R = log(exp(−M)·exp(−A)·q_i⁻¹q_{i+1}·exp(−C))`, small
+  while the ends turn near the chord and taken on SU(2) (below), and
+  `B̃₁ = 1−(1−u)³`, `B̃₂ = 3u²−2u³`, `B̃₃ = u³`. It passes through
   every key exactly and is C¹ wherever a key's in and out velocities
   match. (As built, M2.2: the first form took one middle rotation
   `log(exp(−A)·q_i⁻¹q_{i+1}·exp(−C))` on the branch nearest
   `q_i⁻¹δ_iq_i − A − C`; where that rotation is near a whole turn the
   branch's axis is ill-conditioned, and 100,000 property cases found a
   0.001° move of a key moving the view 0.05°. Splitting off the
-  correction leaves the turn on the chord's own axis.)
+  correction leaves the turn on the chord's own axis. As fixed in
+  M3.11's fix round, 2026-12-01, D50's note: an end leaving near its
+  3× cap far off the chord makes R a half turn or more, where the short
+  way's `log` flips its axis, and the sticky-spin property below found
+  a 0.01° drag with `follow_spin` moving the view 179.997°. So
+  `q_i⁻¹q_{i+1}` takes the sign of `exp(q_i⁻¹δ_iq_i)`, the chord's own
+  with its whole turns, and R's log is SU(2)'s, its angle in [0, 2π],
+  which keeps its axis past a half turn.)
 
 The mode is per track in M2 (`set_orient_mode`, one undo step; the
 curve editor and the Inspector show it). Per-segment modes would need

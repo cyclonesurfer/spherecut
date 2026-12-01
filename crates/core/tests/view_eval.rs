@@ -447,3 +447,69 @@ fn level_never_tips_over_the_top_beside_a_target_falling_from_it() {
         assert!(f.z <= 1e-9, "{s}: {f}");
     }
 }
+
+/// view_props' seed 4f63342b (Free): key 2 carried from 179.995° to
+/// 180.005° about one axis from key 1, with `follow_spin`. Key 1 leaves
+/// near its 3× cap (6.36 of 6.83 rad/s) 72° off the chord, so the
+/// segment's correction rotation is a half turn (179.9945° before the
+/// drag, 180.0012° after); on the short way's log its axis flipped there
+/// and the view moved 179.997° mid-segment (M3.11's review, R2).
+#[test]
+fn a_correction_past_a_half_turn_moves_with_its_key() {
+    use spherecut_sphere::spline::exp;
+    use spherecut_testkit::control::{below, must_fail};
+    let axis = DVec3::new(-0.08664679286038969, 0.5834778828593757, -0.244501776703458).normalize();
+    let make = |turn_deg: f64| {
+        let mut v = view(
+            &[
+                (
+                    0,
+                    look(-150.0048011545921, -2.7354926880503747, -8.534301949904759),
+                ),
+                (
+                    125,
+                    look(156.03753873770015, 16.848964086647808, 176.69640248582402),
+                ),
+                (1504, look(0.0, 0.0, 0.0)),
+                (1604, look(0.0, 0.0, 0.0)),
+                (1704, look(0.0, 0.0, 0.0)),
+                (1804, look(0.0, 0.0, 0.0)),
+            ],
+            Ease::SMOOTH,
+            OrientMode::Free,
+        );
+        let Orient::View(a) = v.orientation.keys[1].value else {
+            unreachable!()
+        };
+        v.orientation.keys[2].value =
+            Orient::View(Orientation::new(exp(axis * turn_deg.to_radians()) * a.quat()).unwrap());
+        v.orientation.keys[2].ease = Ease::ARRIVE;
+        v
+    };
+    let worst = |before: &ViewAnim, after: &ViewAnim| {
+        (0..=2000)
+            .map(|j| {
+                let t = 1.804 * f64::from(j) / 2000.0;
+                rotation_angle(before.orientation_at(t, &[]), after.orientation_at(t, &[]))
+            })
+            .fold(0.0, f64::max)
+            .to_degrees()
+    };
+    let before = make(179.995);
+    let unspun = make(180.005);
+    let mut after = unspun.clone();
+    let spins = follow_spin(&before, &after, &[]);
+    assert_eq!(spins, vec![(KeyId(2), -1)]);
+    after.orientation.keys[1].spin = -1;
+    let moved = worst(&before, &after);
+    eprintln!("a 0.01° drag past 180° moves the view {moved:.4}° at most");
+    assert!(moved < 1.0, "{moved}°");
+    // Control: the same drag without its sticky spin turns the segment
+    // the other way round.
+    let far = must_fail(
+        "the drag without follow_spin's spin moves nothing far",
+        below(worst(&before, &unspun), 1.0),
+    );
+    eprintln!("without its spin the same drag moves it {far:.4}°");
+    assert!(far > 90.0, "{far}°");
+}

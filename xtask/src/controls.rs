@@ -2,15 +2,21 @@
 //! fail proves nothing, so `cargo xtask check` also runs clippy's network
 //! lints and cargo-deny's network bans (D8, D24), rustdoc's gate and the
 //! MSRV build (D1) on scratch crates made to fail them, and on clean ones
-//! that must pass. The scratch crates go under the target directory's
-//! `xtask-controls/`.
+//! that must pass. So too the heavy set's two gates (D60's note of
+//! 2026-12-01): the Tier 1 run, which must leave a planted failing heavy
+//! test and a planted failing heavy binary out and fail both once the set
+//! is left off, and with `--merge` the heavy step, which must fail them.
+//! The scratch crates go under the target directory's `xtask-controls/`.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, anyhow, bail};
 use spherecut_testkit::control::Outcome;
+
+use crate::fit_matrix::{cargo_teed_in, last_lines};
+use crate::heavy::{self, Heavy, Runner, Why};
 
 /// Where the scratch crates go.
 const DIR: &str = "xtask-controls";
@@ -372,9 +378,233 @@ pub fn msrv_controls(version: &str) -> Result<()> {
     Ok(())
 }
 
+/// The scratch test target of the heavy set's controls whose heavy tests
+/// are named: two planted heavy tests, one that passes and one that
+/// fails, and a Tier 1 test.
+const SLOW: &str = "//! The heavy set's controls: two planted heavy tests and a Tier 1 one.
+
+#[test]
+fn planted_passes() {}
+
+#[test]
+fn planted_fails() {
+    panic!(\"a planted heavy failure\");
+}
+
+#[test]
+fn tier1_here() {}
+";
+
+/// The scratch test target that is a planted heavy binary, whole: a test
+/// that passes and one that fails.
+const WHOLE: &str = "//! The heavy set's controls: a planted heavy binary.
+
+#[test]
+fn whole_passes() {}
+
+#[test]
+fn whole_fails() {
+    panic!(\"a planted heavy binary's failure\");
+}
+";
+
+/// The scratch test target that is a heavy binary that passes, and a
+/// Tier 1 one where the set leaves it be.
+const CALM: &str = "//! The heavy set's controls: a binary that passes.
+
+#[test]
+fn calm_passes() {}
+";
+
+/// The planted heavy set: both of `slow`'s planted tests by name, and
+/// `whole` whole.
+const PLANTED: &[Heavy] = &[
+    heavy::named(
+        Why::Fit,
+        "heavy-control",
+        "slow",
+        &["planted_passes", "planted_fails"],
+    ),
+    heavy::whole(Why::Rung4, "heavy-control", "whole"),
+];
+
+/// A heavy set that passes: `slow`'s test that passes, and `calm` whole.
+const PASSING: &[Heavy] = &[
+    heavy::named(Why::Fit, "heavy-control", "slow", &["planted_passes"]),
+    heavy::whole(Why::Rung4, "heavy-control", "calm"),
+];
+
+/// Writes the heavy set's scratch workspace, `heavy` in `base`: package
+/// `heavy-control`, whose test targets are `slow` ([`SLOW`]), `whole`
+/// ([`WHOLE`]) and `calm` ([`CALM`]).
+fn heavy_scratch(base: &Path) -> Result<PathBuf> {
+    scratch_crate_in(
+        base,
+        "heavy",
+        &[
+            ("Cargo.toml", &manifest("heavy-control", "0.1.0", true, "")),
+            ("src/lib.rs", "//! A crate for the heavy set's controls.\n"),
+            ("tests/slow.rs", SLOW),
+            ("tests/whole.rs", WHOLE),
+            ("tests/calm.rs", CALM),
+        ],
+    )
+}
+
+/// What cargo gets for a run on the heavy set's scratch workspace: its
+/// target directory, `target`, and no network.
+fn heavy_env(target: &Path) -> [(&'static str, &OsStr); 2] {
+    [
+        ("CARGO_TARGET_DIR", target.as_os_str()),
+        ("CARGO_NET_OFFLINE", OsStr::new("true")),
+    ]
+}
+
+/// `text`, another cargo run's output, quoted for a message: as it is,
+/// its status lines would read as a run's own to whatever reads this
+/// one's, hw-test's Tier 1 run among them.
+fn quoted(text: &str) -> String {
+    last_lines(text, 30)
+        .lines()
+        .map(|l| format!("\n| {l}"))
+        .collect()
+}
+
+/// The check's Tier 1 run ([`crate::check::tier1_args`]) on the heavy
+/// set's scratch workspace in `dir`, built into `target`: with
+/// [`PLANTED`] left out it passes, and runs the tests that aren't heavy;
+/// with the planted binary left in it must fail on its failing test, and
+/// with the planted named tests left in on theirs.
+fn tier1_control(dir: &Path, target: &Path) -> Result<()> {
+    let env = heavy_env(target);
+    let targets = heavy::test_targets(dir, &env)?;
+    let tier1 = |set: &[Heavy]| -> Result<Result<String, String>> {
+        let args = crate::check::tier1_args(&targets, set)?;
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let ran = cargo_teed_in(dir, &args, &env, &[], false);
+        Ok(if ran.ok { Ok(ran.text) } else { Err(ran.text) })
+    };
+    match tier1(PLANTED)? {
+        Err(text) => bail!(
+            "the check's Tier 1 run fails a scratch workspace whose failing tests are in its \
+             heavy set, which it leaves out:{}",
+            quoted(&text)
+        ),
+        Ok(text) => {
+            for test in ["tier1_here", "calm_passes"] {
+                if !text.contains(&format!("test {test} ... ok")) {
+                    bail!(
+                        "the check's Tier 1 run left {test}, which isn't heavy, out of a \
+                         scratch workspace:{}",
+                        quoted(&text)
+                    );
+                }
+            }
+        }
+    }
+    // Cargo stops at the first binary that fails, so each half of the set
+    // is left in on its own: the whole binary, then the named tests.
+    for (left_in, kept, test) in [
+        ("the planted heavy binary", &PLANTED[..1], "whole_fails"),
+        ("the planted heavy test", &PLANTED[1..], "planted_fails"),
+    ] {
+        let text = must_fail(
+            &format!("the check's Tier 1 run on a scratch workspace, {left_in} left in"),
+            tier1(kept)?,
+        )?;
+        if !text.contains(&format!("test {test} ... FAILED")) {
+            bail!(
+                "the check's Tier 1 run failed its control, but not on {test}:{}",
+                quoted(&text)
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The merge's heavy step, `runner`, on the heavy set's scratch
+/// workspace in `dir`, built into `target`: it passes [`PASSING`], and
+/// must fail [`PLANTED`], naming its failing test and its failing
+/// binary's, with their panics.
+fn merge_control(dir: &Path, target: &Path, runner: Runner) -> Result<()> {
+    let env = heavy_env(target);
+    if let Err(why) = runner(dir, PASSING, false, &env, false) {
+        bail!(
+            "the merge's heavy step fails a planted heavy set that passes, so its control says \
+             nothing:{}",
+            quoted(&why)
+        );
+    }
+    let why = must_fail(
+        "the merge's heavy step on a planted failing heavy test and binary",
+        runner(dir, PLANTED, false, &env, false),
+    )?;
+    let named = ["slow::planted_fails failed", "a planted heavy failure"];
+    let whole = [
+        "whole::whole_fails failed",
+        "a planted heavy binary's failure",
+    ];
+    if !named.iter().chain(&whole).all(|said| why.contains(said)) || why.contains("whole_passes") {
+        bail!(
+            "the merge's heavy step failed its control, but not naming planted_fails and \
+             whole_fails alone, with their panics:{}",
+            quoted(&why)
+        );
+    }
+    Ok(())
+}
+
+/// The heavy set's controls, on a scratch workspace whose planted heavy
+/// set holds a test that fails and a binary that fails: the check's Tier
+/// 1 run passes it, leaving both out, and must fail it once either is
+/// left in; with `merge`, the merge's heavy step ([`heavy::run_set`])
+/// passes a set that passes and must fail the planted one, naming both.
+/// They run in the dev profile, offline, built into
+/// `xtask-controls/target`.
+pub fn heavy_controls(merge: bool) -> Result<()> {
+    let dir = heavy_scratch(&base())?;
+    let target = base().join("target");
+    tier1_control(&dir, &target)?;
+    if merge {
+        merge_control(&dir, &target, heavy::run_set)?;
+    }
+    eprintln!("==> the heavy set's controls failed as they must");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The merge's heavy step catches a planted failing heavy test and a
+    /// planted failing heavy binary: on a scratch workspace it passes a
+    /// set that passes and fails the planted one, through `must_fail`,
+    /// naming each and its panic; and the check's Tier 1 run on the same
+    /// workspace leaves both out, runs the rest, and fails each once it
+    /// is left in. The control: a heavy step that passes whatever it
+    /// runs, as one that reads cargo's exit status of a run that ran
+    /// nothing would, which the merge's control must fail.
+    #[test]
+    fn the_merge_catches_a_planted_failing_heavy_test() {
+        let base = std::env::temp_dir().join(format!("xtask-heavy-{}", std::process::id()));
+        let dir = heavy_scratch(&base).unwrap();
+        let target = base.join("target");
+        merge_control(&dir, &target, heavy::run_set).unwrap();
+        tier1_control(&dir, &target).unwrap();
+        let e = must_fail(
+            "a heavy step that passes whatever it runs",
+            merge_control(&dir, &target, |_, _, _, _, _| Ok(())),
+        )
+        .unwrap();
+        assert!(
+            e.to_string().contains(
+                "control `the merge's heavy step on a planted failing heavy test and binary` \
+                 did not fail"
+            ),
+            "{e}"
+        );
+        std::fs::remove_dir_all(&base).ok();
+    }
 
     #[test]
     fn a_scratch_crate_is_written_afresh_with_a_workspace_of_its_own() {
