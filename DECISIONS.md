@@ -13177,10 +13177,12 @@ What, as `crates/export/` and the surfaces that drive it have it:
   clip 8 at 8K30 (966 frames), flat 3840×2160 in H.264 at High through
   VA-API, each at 30 fps or more on the path doctor chose: pending
   odin, and huginn's rows pending huginn. In Tier 1 rung 4 holds the
-  library's export of 11.5's fixture to the pair reference, and the
-  window's, `spherecut render`'s and an agent's exports to the
-  library's, flat on a side seam and 360, each with its
-  `Tune::default()` control;
+  library's export of 11.5's fixture and of its moving twin to the
+  pair reference, and the window's, `spherecut render`'s and an agent's
+  exports to the library's, flat on a side seam and 360, each with its
+  `Tune::default()` control; since the M3.11 fix round those
+  comparisons are xtask's heavy set, run before every push to main
+  rather than in every check (D60's note of 2026-12-01);
   `stitched_export_matches_preview` and `rung4_on_the_hardware_adapter`
   are odin's.
 - **M3.11b is open** by K1's Redirect 2 (D52's update of 2026-11-01):
@@ -13220,6 +13222,61 @@ decode path and the memory both change); huginn's K4 or K2's export
 half fails (M3.11b for huginn); `stitched_export_matches_preview`
 misses M2's VA-API floors on clip 1; or M3.15's Auto parity or M3.18's
 EAC pair changes what the export reads of a source.
+
+*Updated 2026-12-01 (M3.11's fix round):* what the round changed of the
+above, from the fresh review's R1 to R32 (tip 2b841a9). The lock's
+refusal moved out of the export into `spherecut_export::source`
+(`Refusal::LensesDontLock`, `pair_refusal`), read after both lenses'
+decoders open and before any seek or frame, so `frame --project`,
+`look`, `compare`, `check` and `render` refuse what the export refuses
+(R1), `not_equirect` on all but the export's `cannot_export`; its
+words name the field and no longer say "nothing stitches them", and a
+lock-refused pair's `next` is to look at the file with `mode` `raw`.
+The window reads its snapshot's lock status and refuses only on the
+seven fields the export compares, never on `"open"` or `"slots"`
+(`lock_refusal`, a unit test with a control); its `never_blocks` case
+of a refused pair is a binary of its own
+(`crates/app/tests/never_blocks_refused.rs`), since beside
+`never_blocks.rs`'s four tests its first pass took 276 to 370 ms
+against the 250 ms bound. A test of the lock's refusal against the
+lock's own rule covers all seven fields in both lens orders (R13). An
+equirect source on a pair is refused by what the file is (R4), the
+project create warning follows the refusal (R5), cover art is left out
+of the streams counted (R16), and look's, compare's and `frame
+--project`'s frames end where the export ends (R6, R27). The moving
+twin now moves by turning its rig, about 1° a frame, with no noise
+(its file 1,846,221 B, from 7,089,101), so its 360 cell runs in Tier 1
+and every twin floor was blessed again from three runs, none under
+PLAN's 40 dB and 0.98: `RUNG4_TWIN_FLAT_X264` (43.5, 0.9929) from
+46.80 dB and 0.99598, `RUNG4_TWIN_360_X265` (44.5, 0.9932) from 47.62
+dB and 0.99625 (R17, R23). A fifth library control, the gains read at
+the output frame's clip time in place of the held pair's, runs on the
+Auto project trimmed to start a frame and a half in
+(`rung4_auto_twin_holds_its_gains_with_its_frame`): 37.84 dB against
+the new `RUNG4_AUTO_HELD_FLAT_X264` (42.5, 0.9925), which the passing
+cell meets at 45.54 dB and 0.99553 (R11). F046's drop-order test is
+held by a token the job owns (R8); a pair's decode report is asserted
+against K1's rule (R9); the window's job is held to carry doctor's
+decode checks (R10); the decode stage's early end is reached (R14);
+F052's colour check has a failing control for each of its five fields
+(R15); and `tests/teardown.rs` holds repeated clip and pair exports in
+one process to no growth in threads, wgpu devices or open files (12, 1
+and 5 throughout), with a control that keeps the job and its decoders,
+on software decode and libx264 only. On odin, F095's row of
+`bench_export_4k30_vaapi` skips with a `TIER2-SKIP:` line naming
+doctor's verdict where Vulkan Video can't decode its clip
+(`hevc8-5k7-30fps-noisy-20s`, HEVC Main), after the gate's assert;
+`bench_export_4k30_from_insv` measures each run, the warm-up among
+them, in a child process of its own (`SPHERECUT_INSV_EXPORT_RUN`, R7);
+`rung4_on_the_hardware_adapter` notes each line it judges (R3); and
+every VA-API export test notes its file's colour check (H4). Left open,
+with no code: the 360 codec by surface (an agent's `set_output` keeps
+the project's codec by D51's rule, where the window's follows the
+output's kind); compare of a camera's pair file, which compares lens 0
+as coded with no word (amendment 10's choice 7 gives it to no slice);
+the f32 window of Auto's gains (Q6); the lag test's 20 s file; and the
+window viewer's frames during an export on lavapipe (PROGRESS's Known
+issues). M3 plan amendment 13 holds the rest.
 
 ## D70. The viewer and the Stitch pane: a camera's pair stitched by default, its lenses one toggle away, each change one undo step
 
@@ -13885,6 +13942,23 @@ Revisit if: a warm run takes over 60 minutes; Tier 1 flakes on the
 runner (lavapipe on GitHub's CPUs, or a timing-bound test); or Pat
 wants branch protection, which would make a passing run required
 before a merge.
+
+*Updated 2026-12-01 (M3.11's fix round, the heavy set):* the check
+job's `cargo xtask check` now leaves xtask's heavy set out (D60's note
+of this date): render's `fit_recovery`, cli's `rig_fit_e2e`, export's
+`stitched` and the rung 4 end to end tests of the window, the CLI and
+agents, so "the Tier 1 tests on lavapipe" above are all of Tier 1 but
+those, and the runner doesn't run them. The building agent's push rule
+is now `cargo xtask check --merge`, the check and then the heavy set,
+so "a second run of the same commands" holds for the check's commands
+only. Whether the job should run `--merge` once Pat turns its push
+trigger on (the heavy set alone took 404 s here under load, `cargo
+xtask heavy`, besides its own builds: D60's note) is Pat's question,
+open. Until it is answered `xtask/tests/workflow.rs` holds the job to
+`cargo xtask check` alone, and the workflow's header comments, which
+say the check job runs "the Tier 1 tests" as the building agent does
+before a push, are left as they are: a push of a file under
+`.github/workflows/` needs a token with the `workflow` scope (above).
 
 ## D79. The VA-API copy path's stall: a shared VM's page-table gate, and draining VCN before each download
 

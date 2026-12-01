@@ -407,7 +407,7 @@ Current benchmarks:
   growth, K3's bound for the path it decoded on (2.2 × lens 0's growth
   alone, as odin measured the pair decode on 0444568's code:
   hw-reports/odin-b27c0f9-m31.md:387-389 gives 542, 497 and 2706 MiB,
-  which the K3 table below gives as 542, 496 and 2705). Each row must
+  as the K3 table below does). Each row must
   first have decoded where the chooser picks from those checks, with no
   fallback; then it **gates** at 30 fps or more, its median run over
   the whole export (PLAN's real-time export). A miss goes to Pat as the
@@ -1414,11 +1414,14 @@ growth in MiB:
 
 | Path | Lens 0 alone | Pair, serial | Pair, a thread a lens | Pass at 2.2 × lens 0 |
 |---|---:|---:|---:|---:|
-| VA-API download | 246 | 422 | 443 | 542 |
-| Vulkan Video download | 225 | 410 | 406 | 496 |
-| Software | 1230 | 2451 | 2451 | 2705 |
+| VA-API download | 246 | 423 | 443 | 542 |
+| Vulkan Video download | 226 | 410 | 406 | 497 |
+| Software | 1230 | 2451 | 2452 | 2706 |
 
-K3 passes on every path; each pair run had 10 frames alive at its peak
+Each is the report's own figure (its bench rows at 147 to 187, such as
+225.79 and 1230.06 MiB, rounded as its K3 lines at 387 to 389 round
+them); until 2026-12-01 this table cut four of them instead (422, 225,
+496 and 2451) and gave 2705 for 2706. K3 passes on every path; each pair run had 10 frames alive at its peak
 (211 MiB), lens 0 alone 5. In those runs alone, Vulkan Video decoded
 one lens at 155 fps and the pair at 78 to 79 a lens; VA-API's lens 0
 alone at 28.6 and the serial pair's slower lens at 41.3, with a thread
@@ -1781,7 +1784,15 @@ against the 3 s it prints as its budget (11.1 to 11.8 s for 35 tests
 before the fix round); `fit_recovery` 81.1 s against 15 s (81.0 to
 91.5 s over the slice's runs); cli's `rig_fit` 2.98 to 3.20 s against
 3 s, and `rig_fit_e2e` 27.5 to 28.5 s under its own 45 s (31 to 35 s
-before its control became a second planted file).
+before its control became a second planted file). Since 2026-12-01
+`fit_recovery` and `rig_fit_e2e` are xtask's heavy set's fit lines
+(Pat's choice, DECISIONS D60): they run before every push to main, in
+`cargo xtask check --merge`, and after `cargo xtask fit-matrix`'s
+matrix, not in every `cargo xtask check`. The fit's binaries left in
+every check: render's `fit` 11.78 s and cli's `rig_fit` 3.05 s in the
+check at `8737519` (11.81 to 12.24 s and 2.82 to 3.22 s alone and
+quiet on 2026-12-01), `frame_insv` 1.83 to 2.17 s, and tier2_fit's two
+Tier 1 tests 0.0 s.
 `cargo xtask fit-matrix --dev` took 1124 s for its 28 rows at `0510bea`
 (1112.4 s by the test; peak 2298 MiB; stages F and J 805.7 s of it and
 stage G 23.2 s, over ten plans built and 43 reused), against 1246 s,

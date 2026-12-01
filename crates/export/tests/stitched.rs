@@ -25,6 +25,12 @@
 //! The suite prints each test's time against its budget (4.1 rule 5),
 //! its share of 19.6's "export parity and controls ≤ 15 s (M3.11)", and
 //! each export's time, worst frame, floor and margin.
+//!
+//! It is in xtask's heavy set (`xtask/src/heavy.rs`, Pat's choice of
+//! 2026-12-01, DECISIONS D60): `cargo xtask check` leaves the binary out,
+//! and `cargo xtask check --merge`, the check before every push to main,
+//! and `cargo xtask heavy` run it whole. Plain `cargo test` runs it as
+//! any other.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -58,9 +64,11 @@ use spherecut_testkit::control::must_fail;
 /// row, on paper. As measured the suite runs far past it: 110.7 to
 /// 114.8 s printed and 111.2 to 115.2 s real in three runs on
 /// 2026-12-01 with the twin's 360 cell in Tier 1 ((user + sys) / 4 =
-/// 84.7 to 90.2 s), where it took 74.9 to 79.6 s real before that cell
-/// joined it (the M3.11 review's runs); the 360 exports at 3840 × 1920
-/// on lavapipe are most of it. It is printed against, never met by
+/// 84.7 to 90.2 s), and 107.9 s printed (108.9 s real) at the floors
+/// blessed from them, where it took 74.9 to 79.6 s real before that
+/// cell joined it (the M3.11 review's runs); the 360 exports at 3840 ×
+/// 1920 on lavapipe are most of it. That overrun is why the suite is in
+/// the heavy set (the module doc). It is printed against, never met by
 /// cutting a check, a control or a fixture: each control is an export
 /// of its own.
 const BUDGET_S: f64 = 5.5;

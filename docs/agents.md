@@ -448,7 +448,12 @@ when a call gives `output` and `project` when it gives `create`, as are
   its project at every time, whatever its encoder (PLAN's least; the
   software encoders at their presets are near 50 dB, VA-API and SVT-AV1
   a few dB under); well under that, around 30 dB or less, means the
-  wrong frames: the wrong `from`, or not this project's render.
+  wrong frames: the wrong `from`, or not this project's render. A file
+  is compared as it is coded, whatever its metadata says, so a camera's
+  pair file (an `.insv`) is its first video stream, lens 0 alone, with
+  no warning: two pair files whose first lenses match compare as alike.
+  No slice gives `compare` a pair file's stitch yet; a project of the
+  file, as `against_project`, renders stitched.
 
 **Conventions.** Times are strings (`"12.5"`, `"1:02.5"`, `"370f"` for
 frame 370, `"30000/1001"`) or `[num, den]` pairs of seconds; a bare

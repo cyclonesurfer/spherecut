@@ -22,15 +22,15 @@
 //! tests whose report names contain its names, and lists the rest as left
 //! out, as `--quick` lists the benchmarks.
 //!
-//! After Tier 2, the Tier 1 tests run as `cargo xtask check` runs them
-//! (`--no-tier1` leaves them out), which catches what this machine's
-//! FFmpeg and Mesa do differently. Before Tier 2, hw-test makes the perf
-//! clips the playback benchmarks play, and the two-track ones the pair
-//! benchmarks play, once (`perf_clips`), unless `--quick`. The report
-//! also records the power settings and every render node (`machine`),
-//! and the machine's memory right before and right after the Tier 2
-//! tests (`memory_section`, F094). `--list` lists the Tier 2 tests and
-//! stops.
+//! After Tier 2, all of Tier 1 runs, the heavy set among it, as `cargo
+//! xtask check --merge` covers it (`--no-tier1` leaves it out), which
+//! catches what this machine's FFmpeg and Mesa do differently. Before
+//! Tier 2, hw-test makes the perf clips the playback benchmarks play, and
+//! the two-track ones the pair benchmarks play, once (`perf_clips`),
+//! unless `--quick`. The report also records the power settings and
+//! every render node (`machine`), and the machine's memory right before
+//! and right after the Tier 2 tests (`memory_section`, F094). `--list`
+//! lists the Tier 2 tests and stops.
 //!
 //! The command exits non-zero when the build fails, a Tier 2 or Tier 1
 //! test fails or does not run, or a test binary dies; skips alone are not
@@ -1140,7 +1140,8 @@ fn list_and_run<V: AsRef<OsStr>>(dir: &Path, sel: &Selection, env: &[(&str, V)])
 }
 
 /// Tier 1 on this machine: `cargo test --workspace --all-targets`, in the
-/// debug build, as `cargo xtask check` runs it (M1 plan section 12.4).
+/// debug build, all of it with the heavy set (D60), as `cargo xtask check
+/// --merge` covers it (M1 plan section 12.4).
 struct Tier1 {
     run: Captured,
     /// Each test binary's part of the run, by report name.
@@ -2046,7 +2047,8 @@ pub fn run(a: Args) -> Result<()> {
         Some(t) => {
             let _ = writeln!(
                 r,
-                "`{}`, the debug build, as `cargo xtask check` runs it: {}.\n",
+                "`{}`, the debug build, all of Tier 1 with the heavy set, as \
+                 `cargo xtask check --merge` covers it: {}.\n",
                 t.run.cmdline,
                 t.counts()
             );

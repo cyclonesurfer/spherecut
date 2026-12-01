@@ -906,12 +906,16 @@ the sequence, each end as frame's `--time` takes it, such as `2..7.5`,
 a multiple of 8, with the encoder's fastest settings), `--audio`
 (`copy`, `aac`, `none`), `--motion-blur`, `--eight-bit` (8-bit from a
 10-bit source), `--decoder` (`auto`, VA-API on the rendering GPU's node
-going on in software, or `software`), `--adapter` and `--overwrite`.
+going on in software, as frame's `auto` does, and for a camera's pair
+Vulkan Video where doctor's checks say it decodes the lenses' format,
+else VA-API where they say VA-API does, else software, each device going
+on in software if it can't; or `software`), `--adapter` and
+`--overwrite`.
 
 Without `--json`, a line on stderr says what is rendering, then one a
 second how far it has got, and a run that wrote its file prints one
 line on stdout (`wrote out.mp4: 600 frames (20 s) at 3840×1920, HEVC
-10-bit in hevc_vaapi, aac audio, 45.1 MB, 13 checks passed`).
+10-bit in hevc_vaapi, aac audio, 45.1 MB, 14 checks passed`).
 
 The run, in order: the command line; the output (refused before any work
 if something is there, as frame's is); the project, loaded, and its
@@ -1069,15 +1073,15 @@ temporary file and renamed over the old): they are hw-test's own
 outputs, which `gui_smoke` clears before each run anyway.
 
 With `--smoke-export <MP4>` (M2.7, DECISIONS D55) the run also exports
-the clip's first 2 s, from the untitled project the app made of it, to
-`MP4` once the run has settled (its first second), through the export
-window's own path: a camera's file exports stitched through its
-project's rig (M3.11). The export stands aside while the clip plays
-(D56), and once `--smoke-seconds` have passed or the clip has ended the
-viewer stops and the run waits for the export to end before writing
-its document, cancelling it once 60 s plus `--smoke-seconds` have
-passed since it started. An
-export that fails or is cancelled doesn't fail the run: the document's
+the clip's first 2 s, from the project it opened, or the untitled
+project the app made of a media file, to `MP4` once the run has settled
+(its first second), through the export window's own path: a camera's
+file exports stitched through its project's rig (M3.11). The export
+stands aside while the clip plays (D56), and once `--smoke-seconds`
+have passed or the clip has ended the viewer stops and the run waits
+for the export to end before writing its document, cancelling it once
+60 s plus `--smoke-seconds` have passed since it started. An export
+that fails or is cancelled doesn't fail the run: the document's
 `export` says so, and `gui_smoke` judges it. `--smoke-export-preset
 <NAME>` (a name as `render --preset` takes it, such as `360-7680`)
 sets the project's output first, and `--smoke-export-blur` turns motion

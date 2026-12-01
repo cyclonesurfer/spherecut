@@ -490,19 +490,25 @@ D51); each flag changes one for this run only, and isn't saved:
   end as frame's `--time` takes it and either left out (`2..7.5`,
   `1:00..90f`, `5..`, `..10`).
 - `--decoder` (`auto`: VA-API on the rendering GPU's node, going on in
-  software; or `software`), `--adapter` (as frame's, or
+  software, as frame's `auto` does; for a camera's pair, Vulkan Video
+  where doctor's checks say it decodes the lenses' format, else VA-API
+  where they say VA-API does, else software, each device going on in
+  software if it can't; or `software`), `--adapter` (as frame's, or
   `$SPHERECUT_ADAPTER`) and `--overwrite`.
 
 The file is written beside the output and checked before it is put in
 place in one rename: it opens, its `moov` comes before the media, its
-codec, size, frames, duration and rate are the ones asked for, a 360
-export has its `st3d`, `sv3d` and V1 metadata and a flat one none, the
-audio is right, and FFmpeg's own demuxer reads the header back as the
-same sphere, or none, with no complaint in its log. So Ctrl+C, a failure
-or a full disk leaves nothing at `-o`. A line on stderr says what is
-rendering, then one a second how far it has got, and stdout gets one
-line at the end: `wrote trip.mp4: 600 frames (20 s) at 3840×1920, HEVC
-10-bit in hevc_vaapi, aac audio, 45.1 MB, 13 checks passed`. The exit
+codec, size, frames, duration and rate are the ones asked for, its
+colour (range, matrix, primaries, transfer and chroma location) is what
+its encoder asked for, one the file doesn't report failing the check
+(F052), a 360 export has its `st3d`, `sv3d` and V1 metadata and a flat
+one none, the audio is right, and FFmpeg's own demuxer reads the header
+back as the same sphere, or none, with no complaint in its log. So
+Ctrl+C, a failure or a full disk leaves nothing at `-o`. A line on
+stderr says what is rendering, then one a second how far it has got,
+and stdout gets one line at the end: `wrote trip.mp4: 600 frames
+(20 s) at 3840×1920, HEVC 10-bit in hevc_vaapi, aac audio, 45.1 MB, 14
+checks passed`. The exit
 statuses are frame's: 1 when the project, the output, the export or a
 check of the file is the problem, 2 for a command line that doesn't
 parse, 3 when a GPU, an adapter or an encoder it needs is missing or
@@ -678,8 +684,9 @@ For development and the tests:
   contract tests' panics, frame's output race, and a control that turns
   off the lens lock's refusal of a camera's pair (`frame --project` and
   `render`). `SPHERECUT_FOLDER_CHILD`, `SPHERECUT_FOLDER_DIR`,
-  `SPHERECUT_PAIR_DECODE_RUN` and `SPHERECUT_TEST_HOLD_TEMP_IN` are how
-  a test tells a copy of its own binary, run as a child, what to do.
+  `SPHERECUT_PAIR_DECODE_RUN`, `SPHERECUT_INSV_EXPORT_RUN` and
+  `SPHERECUT_TEST_HOLD_TEMP_IN` are how a test tells a copy of its own
+  binary, run as a child, what to do.
 
 ## Development
 
@@ -778,8 +785,12 @@ fail (`spherecut_testkit::control::must_fail`, DECISIONS D60).
 sudo. It records the environment (the power settings and every render
 node among it), lists missing prerequisites with the command that
 installs them, builds the workspace in release mode, makes the perf clips
-the playback benchmarks play, runs every Tier 2 test and benchmark, then
-runs Tier 1 on the machine, and writes one report to
+the playback benchmarks play, runs every Tier 2 test and benchmark,
+reading the machine's memory right before and right after them (the
+report's "## Memory", F094: `MemAvailable`, `Cached`, `compact_stall`,
+`thp_fault_fallback` and THP's `enabled` and `defrag`, and the change
+over them), then runs all of Tier 1 on the machine, the heavy set among
+it, and writes one report to
 `hw-reports/<host>-<commit>.md` (the commit gets `-dirty` when the checkout
 has changes outside `hw-reports/`). The perf clips, synth's noisy 5.7K
 and 8K HEVC at a camera's bitrate, take x265 a while the first time

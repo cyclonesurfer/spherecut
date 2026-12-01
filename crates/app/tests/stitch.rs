@@ -4330,7 +4330,10 @@ fn a_refused_cameras_projects_export_is_refused_in_the_tables_words() {
 
 /// Unit (d)'s share of M3 plan 19.6's "export parity and controls ≤ 15 s
 /// (M3.11)" row for its three window tests and the smoke run's stitched
-/// export together, in seconds: printed against, never enforced.
+/// export together, in seconds: printed against, never enforced. Of the
+/// three, rung 4's ([`rung4_from_the_window_matches_the_library_export`])
+/// is in xtask's heavy set since the M3.11 fix round, so `cargo xtask
+/// check` runs the other two.
 const M311_WINDOW_SHARE_S: f64 = 2.0;
 
 /// An M3.11 window test's second clock, beside [`Timed`]'s: it prints
@@ -4979,6 +4982,11 @@ fn window_export(h: &mut H, out: &Path) -> Project {
 /// controls (the stitched export of a fault's, the old order's, and one
 /// lens's) are export's tests/stitched.rs's, on the library's export,
 /// and aren't repeated.
+///
+/// In xtask's heavy set by its name (`xtask/src/heavy.rs`, Pat's choice
+/// of 2026-12-01, DECISIONS D60): `cargo xtask check` skips it, and
+/// `cargo xtask check --merge`, before every push to main, and `cargo
+/// xtask heavy` run it.
 #[test]
 fn rung4_from_the_window_matches_the_library_export() {
     let _t = timed("rung4_from_the_window_matches_the_library_export");

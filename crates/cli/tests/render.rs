@@ -2129,7 +2129,9 @@ const RUNG4_360_X265: (f64, f64) = (46.5, 0.994);
 
 /// Unit (d)'s share of M3 plan 19.6's "export parity and controls ≤ 15
 /// s (M3.11)" row for the CLI's and agents' rung 4 end-to-end tests
-/// together, in seconds: printed against, never enforced.
+/// together, in seconds: printed against, never enforced. Both tests
+/// are in xtask's heavy set since the M3.11 fix round, so the share is
+/// spent in `cargo xtask check --merge`, not in every check.
 const RUNG4_SHARE_S: f64 = 1.0;
 
 /// 11.5's fixture's Fixed project (`f.fixed`, the fixture written to
@@ -2384,6 +2386,11 @@ fn luma_psnr_ssim(a: &Luma, b: &Luma) -> (f64, f64) {
 /// library's export of the tuned project, must miss. Rung 4's other
 /// controls are export's tests/stitched.rs's, on the library's export,
 /// and aren't repeated.
+///
+/// In xtask's heavy set by its name (`xtask/src/heavy.rs`, Pat's choice
+/// of 2026-12-01, DECISIONS D60): `cargo xtask check` skips it, and
+/// `cargo xtask check --merge`, before every push to main, and `cargo
+/// xtask heavy` run it.
 #[test]
 fn rung4_from_spherecut_render_matches_the_library_export() {
     let began = Instant::now();
