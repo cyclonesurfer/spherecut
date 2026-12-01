@@ -7,7 +7,10 @@
 //! 100,000 cases at `PROPTEST_CASES=100000`.
 //!
 //! synth's `x5_like` writes a 1 kHz IMU at rest (1 g on the body's third
-//! axis); the moving IMU here is this file's own items, counted from the
+//! axis, which `RIG_FROM_BODY` turns to rig +X: the camera on its right
+//! side, where an upright X5 reads (−1, 0, 0) g in its body; these tests
+//! only check that the bytes come back, but a motion test starting from
+//! it starts from that pose); the moving IMU here is this file's own items, counted from the
 //! truth by the X5's scales (insta360.md §3.4: offset binary, 32768 /
 //! range counts a unit), and handed to synth's writer as its records.
 
@@ -247,6 +250,35 @@ fn the_float_form_through_the_trailer() {
         ),
         "{e:?}"
     );
+}
+
+/// Field 62 alone chooses the form (the reader's doc): 14 raw items, 280
+/// bytes, with field 62 gone read as 5 float items, unflagged, while 13
+/// (260 bytes) are no whole float items. This pins the documented
+/// behaviour, so that a change to it is a decision.
+#[test]
+fn without_field_62_raw_items_read_as_float() {
+    for (items, floats) in [(14, Some(5)), (13, None)] {
+        let mut records = x5_like(10, FrameRate::FPS_29_97);
+        records.imu.truncate(items);
+        let read = read_back(&records);
+        let payload = read.imu.unwrap();
+        assert_eq!(payload.len(), 20 * items);
+        let mut no_62 = read.metadata.clone();
+        no_62.raw_imu = None;
+        let got = parse_imu(&payload, &no_62);
+        match floats {
+            Some(n) => {
+                let r = got.unwrap();
+                assert_eq!(r.form, ImuForm::Float);
+                assert_eq!(r.samples.len(), n);
+            }
+            None => assert!(
+                matches!(got, Err(CameraError::BadSize { id: 3, .. })),
+                "{got:?}"
+            ),
+        }
+    }
 }
 
 /// The X5's rig from body as m4-plan 3.4 writes it, by rows: `d_rig = M ·

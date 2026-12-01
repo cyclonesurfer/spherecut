@@ -181,6 +181,13 @@ pub struct ImuRecord {
 /// of its form is [`CameraError::BadSize`] at the first byte of the part
 /// item. An empty record is one with no samples.
 ///
+/// Field 62 alone chooses the form, as telemetry-parser's does: a raw
+/// record whose metadata lacks field 62 (an edited or rewritten file) is
+/// read as float. Its length is `BadSize` unless it is a multiple of 280
+/// bytes (14 raw items, 5 float ones), when its bytes come back as float
+/// samples of nonsense. Nothing here flags that; a caller that must can
+/// check the samples' rate against [`super::imu_span`]'s.
+///
 /// It calls [`spherecut_core::may_block`] first, so on the UI thread it
 /// panics in a debug build.
 pub fn parse_imu(bytes: &[u8], metadata: &Metadata) -> Result<ImuRecord, CameraError> {
