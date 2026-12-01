@@ -110,7 +110,11 @@ fn encode_with(p: DMat3, dir: DVec3, gain: f32) -> [f32; 4] {
 /// (as a column vector in ambiX's axes, X first) by `s`, the
 /// stabilisation rotation (display from rig, m4-plan section 4), a unit
 /// quaternion.
+///
+/// A quaternion that is not unit length gives a matrix that is not a
+/// rotation; debug builds assert against it.
 pub fn rotation_matrix(s: DQuat) -> DMat3 {
+    debug_assert!(s.is_normalized(), "S is not a unit quaternion: {s}");
     conjugated(AMBIX_FROM_D33, s)
 }
 
@@ -142,13 +146,27 @@ pub fn rotate_frame(m: &DMat3, frame: [f32; 4]) -> [f32; 4] {
 /// `s_start` and `s_end` are the stabilisation rotations (display from
 /// rig) at those two instants, unit quaternions. They are taken to differ
 /// by less than a half turn, as two video frames' rotations do (180° in
-/// 1/30 s is 5400 °/s); the short arc is the one turned.
+/// 1/30 s is 5400 °/s); the short arc is the one turned. Debug builds
+/// assert that both are unit length.
+///
+/// A video frame's time seldom falls on a sample (48 000 / 29.97 is
+/// 1601.6 samples a frame), so the caller (M6's mixer) splits blocks at
+/// the sample nearest each frame's time; `S` is then off by at most half
+/// a sample's turn, about 10 µs of it, far below anything audible.
 pub fn rotate_block(frames: &mut [[f32; 4]], s_start: DQuat, s_end: DQuat) {
+    debug_assert!(
+        s_start.is_normalized(),
+        "S_start is not a unit quaternion: {s_start}"
+    );
+    debug_assert!(
+        s_end.is_normalized(),
+        "S_end is not a unit quaternion: {s_end}"
+    );
     let n = frames.len();
     if n == 0 {
         return;
     }
-    let arc = Arc::new(s_start, s_end);
+    let arc = ShortArc::new(s_start, s_end);
     for (i, frame) in frames.iter_mut().enumerate() {
         let s = arc.at(i as f64 / n as f64);
         *frame = rotate_frame(&rotation_matrix(s), *frame);
@@ -158,13 +176,13 @@ pub fn rotate_block(frames: &mut [[f32; 4]], s_start: DQuat, s_end: DQuat) {
 /// The short great arc from one rotation to another, as an axis and an
 /// angle of the turn between them (in the frame `a` is in).
 #[derive(Debug, Clone, Copy)]
-struct Arc {
+struct ShortArc {
     from: DQuat,
     axis: DVec3,
     angle: f64,
 }
 
-impl Arc {
+impl ShortArc {
     fn new(from: DQuat, to: DQuat) -> Self {
         // The turn that takes `from` to `to`, applied after it.
         let mut rel = to * from.conjugate();
@@ -326,24 +344,51 @@ mod tests {
         rotate_block(&mut block, s0, s1);
         // The first frame is S_start's exactly.
         assert_eq!(block[0], rotate_frame(&rotation_matrix(s0), front));
-        // Each step turns the source by the same angle, the whole turn
-        // over n: no zipper, and the next block (starting at S_end) takes
-        // the same step again.
-        let total = (s1 * s0.conjugate()).angle_between(DQuat::IDENTITY);
+        // Every frame is the slerp i / n of the way (glam's own slerp, an
+        // independent formula), so frame n would be S_end's: the next
+        // block, starting at S_end, follows on with no repeated or
+        // skipped step.
+        for (i, f) in block.iter().enumerate() {
+            let s = s0.slerp(s1, i as f64 / n as f64);
+            let want = rotate_frame(&rotation_matrix(s), front);
+            assert!(max_diff(*f, want) <= 1e-6, "{i}: {f:?} vs {want:?}");
+        }
+        // And every step, the join to the next block's first frame among
+        // them, turns the source by the same angle: no zipper. The source
+        // d circles the turn's axis a, so each step of total / n moves it
+        // by 2·asin(sin(total / 2n)·sin α), α the angle from a to d.
+        let rel = s1 * s0.conjugate();
+        let (axis, total) = rel.to_axis_angle();
+        let alpha = axis.angle_between(s0 * DVec3::NEG_Z);
+        let even = 2.0 * ((total / (2.0 * n as f64)).sin() * alpha.sin()).asin();
         let dir = |f: [f32; 4]| DVec3::new(f64::from(f[X]), f64::from(f[Y]), f64::from(f[Z]));
         let mut next = [front];
         rotate_block(&mut next, s1, s1);
-        let last_step = dir(block[n - 1]).angle_between(dir(next[0]));
-        for w in block.windows(2) {
-            let step = dir(w[0]).angle_between(dir(w[1]));
-            assert!(
-                step <= total / n as f64 + 1e-6,
-                "{step} vs {}",
-                total / n as f64
-            );
+        let mut frames = block.clone();
+        frames.push(next[0]);
+        let steps: Vec<f64> = frames
+            .windows(2)
+            .map(|w| dir(w[0]).angle_between(dir(w[1])))
+            .collect();
+        assert_eq!(steps.len(), n);
+        for (i, step) in steps.iter().enumerate() {
+            assert!((step - even).abs() <= 1e-6, "{i}: {step} vs {even}");
         }
-        assert!(last_step <= total / n as f64 + 1e-6);
-        assert!(last_step > 0.0);
+        let lo = steps.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = steps.iter().copied().fold(0.0, f64::max);
+        assert!(hi - lo < 1e-6, "steps from {lo} to {hi}");
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "not a unit quaternion")]
+    fn a_non_unit_rotation_is_caught_in_debug_builds() {
+        let mut block = [encode_plane_wave(DVec3::NEG_Z, 1.0); 4];
+        rotate_block(
+            &mut block,
+            DQuat::IDENTITY,
+            DQuat::from_rotation_y(0.1) * 1.01,
+        );
     }
 
     #[test]
