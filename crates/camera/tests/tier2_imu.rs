@@ -15,16 +15,30 @@
 //! 29 set. On take 008, the tripod: |a| at rest is 1 g within 0.01 g
 //! (m4-plan 3.1), and its resting gravity turned into the rig by
 //! `X5_IMU.rig_from_body` is within 0.5° of (−0.110, 0.970, 0.218),
-//! normalised, wherever in the take it is measured.
+//! normalised, wherever in the take it is measured (to 0.1° in each
+//! sixteenth). On take 009, the handheld flips: the gyro integrated by
+//! `dR_wb/dt = R_wb [ω_b]×` keeps the accelerometer's gravity still in
+//! the world, median spread under 10° (m4-plan 3.2), the one check on
+//! real bytes of the reader's gyro sign and handedness and of the gyro
+//! and accelerometer sharing their axes.
 //!
-//! m4-plan 3.4 gives (−0.066, 0.979, 0.204) for that gravity, which is
-//! 2.67° from what the permutation gives on these bytes, so a 2° test of
-//! it can't hold. The plan's vector is about 2.6° about the rig's Z from
-//! this one, as the free Kabsch fit is 2.8° from the permutation "about
-//! the rig's −Z mostly" (3.4): it reads as the reading turned by the free
-//! fit, not by `RIG_FROM_BODY`. Under the permutation the tripod stood
-//! 14.1° off vertical, not 12°. The test holds the permutation's value and
-//! prints the plan's angle; the plan's amendment is the orchestrator's.
+//! m4-plan 3.4 gives (−0.066, 0.979, 0.204) for take 008's gravity, which
+//! is 2.67° from what the permutation gives on these bytes however the
+//! rest is read (the mean of the still samples or of all of them, the
+//! per-axis median, the first or the last second: 2.65° to 2.69°), so a
+//! 2° test of it can't hold. The difference is mostly about the rig's Z
+//! (2.6° of azimuth about it: 96.45° here, 93.86° the plan's) with 0.8° of
+//! tilt (the normalised Z component 0.218 here, 0.204 the plan's), which
+//! no turn about Z gives; the free Kabsch fit is 2.8° from the permutation
+//! "about the rig's −Z mostly" (3.4), so the plan's vector reads as near
+//! the reading turned by the free fit, not by `RIG_FROM_BODY`. Under the
+//! permutation the tripod stood 14.1° off vertical, not 12°. The test
+//! holds the permutation's value and prints the plan's angle; the plan's
+//! amendment is the orchestrator's.
+//!
+//! Take 009's median spread is 8.29° here, where 3.2 says 7.3°: both under
+//! the plan's 10°, and the controls (the gyro negated, the rates applied
+//! on the left) give 47.9° and 53.6°.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -38,6 +52,7 @@ use spherecut_camera::insta360::{
     parse_exposure, parse_imu, parse_metadata, read_record, read_trailer,
 };
 use spherecut_sphere::DQuat;
+use spherecut_sphere::spline::exp;
 use spherecut_testkit::control::{at_most, must_fail};
 use spherecut_testkit::samples;
 use spherecut_testkit::tier2;
@@ -55,9 +70,11 @@ const I0: [(&str, usize); 7] = [
 ];
 
 /// Take 008's resting acceleration in the rig frame through
-/// `RIG_FROM_BODY`, read on its bytes (2026-12-01, M4.1): the same to
-/// 0.1° in each sixteenth of the take. The body reads (−0.9715, −0.2185,
-/// −0.1102) g.
+/// `RIG_FROM_BODY`, read on its bytes by this reader (2026-12-01, M4.1):
+/// the same to 0.1° in each sixteenth of the take. The body reads
+/// (−0.9715, −0.2185, −0.1102) g. Being the reader's own output, it
+/// guards against regressions and is not an independent check; take
+/// 009's spread (m4-plan 3.2) is the independent one of the axes.
 const REST_008_RIG: [f64; 3] = [-0.110, 0.970, 0.218];
 /// m4-plan 3.4's value for it, printed beside it (see the module's doc).
 const REST_008_PLAN: [f64; 3] = [-0.066, 0.979, 0.204];
@@ -150,7 +167,8 @@ fn resting_mean(r: &ImuRecord) -> [f64; 3] {
 /// Each master's and LRV's IMU, as the module's doc says, with take
 /// 008's resting checks and their controls (D32): the 16 g default reads
 /// half a g, and the reading not turned, or turned by body from rig, is
-/// far from the rig's measured gravity.
+/// far from the rig's measured gravity; and take 009's spread with its
+/// controls.
 #[test]
 #[ignore = "tier2: Pat's X5 samples (Tier 2c: SPHERECUT_SAMPLES and the CPU only)"]
 fn samples_imu_parses() {
@@ -200,6 +218,9 @@ fn samples_imu_parses() {
         if file == "008" {
             check_008(&master);
         }
+        if file == "009" {
+            check_009(&master);
+        }
     }
     assert_eq!(files, 14);
     eprintln!(
@@ -240,16 +261,24 @@ fn check_008(imu: &Imu) {
         angle_deg(rig, [0.0, 1.0, 0.0]),
     );
     assert_eq!(within(rig).passes(), Some(true), "{rig:?}");
-    // And in each quarter of the take: the tripod didn't move.
-    let quarter = r.samples.len() / 4;
-    for (k, part) in r.samples.chunks(quarter).take(4).enumerate() {
+    // And in each sixteenth of the take, to 0.1°: the tripod didn't move.
+    let within_tenth = |rig: [f64; 3]| at_most(angle_deg(rig, REST_008_RIG), 0.1);
+    let sixteenth = r.samples.len() / 16;
+    let mut worst: f64 = 0.0;
+    for (k, part) in r.samples.chunks(sixteenth).take(16).enumerate() {
         let part = ImuRecord {
             samples: part.to_vec(),
             ..r.clone()
         };
         let rig = turn(X5_IMU.rig_from_body, resting_mean(&part));
-        assert_eq!(within(rig).passes(), Some(true), "quarter {k}: {rig:?}");
+        worst = worst.max(angle_deg(rig, REST_008_RIG));
+        assert_eq!(
+            within_tenth(rig).passes(),
+            Some(true),
+            "sixteenth {k}: {rig:?}"
+        );
     }
+    eprintln!("  take 008's sixteenths: at most {worst:.3}° from the table's");
     // The controls: the body's reading itself, and turned by body from
     // rig, aren't the rig's gravity.
     must_fail("take 008's gravity in the body's axes", within(mean));
@@ -257,4 +286,77 @@ fn check_008(imu: &Imu) {
         "take 008's gravity turned by body from rig",
         within(turn(X5_IMU.rig_from_body.conjugate(), mean)),
     );
+}
+
+/// How the gyro's rates turn the body over a step: by the plan's
+/// `dR_wb/dt = R_wb [ω_b]×` (m4-plan 3.2), or by the controls' wrong
+/// signs and sides.
+#[derive(Debug, Clone, Copy)]
+enum Turning {
+    /// `R ← R exp(ω dt)`, as m4-plan 3.2 says.
+    Right,
+    /// `R ← R exp(−ω dt)`: the gyro's sign flipped.
+    Negated,
+    /// `R ← exp(ω dt) R`: the rates taken in the world's axes.
+    Left,
+}
+
+/// Take 009's accelerometer turned into the world by its gyro, integrated
+/// from the identity with no bias correction (m4-plan 3.2): each
+/// sample's angle in degrees from their mean direction, sorted.
+fn world_gravity_spread(r: &ImuRecord, turning: Turning) -> Vec<f64> {
+    let tick = 1.0 / r.ticks_per_s as f64;
+    let mut q = DQuat::IDENTITY;
+    let mut world = Vec::with_capacity(r.samples.len());
+    for (k, s) in r.samples.iter().enumerate() {
+        let a = turn(q, s.accel_g);
+        let n = norm(a);
+        if n > 0.0 {
+            world.push(a.map(|x| x / n));
+        }
+        let Some(next) = r.samples.get(k + 1) else {
+            break;
+        };
+        let dt = (next.t - s.t) as f64 * tick;
+        // The rotation vector ω dt, as glam's vector without naming it.
+        let [x, y, z] = s.gyro_rad_s.map(|w| w * dt);
+        let w = DQuat::from_xyzw(x, y, z, 0.0).xyz();
+        q = match turning {
+            Turning::Right => q * exp(w),
+            Turning::Negated => q * exp(-w),
+            Turning::Left => exp(w) * q,
+        }
+        .normalize();
+    }
+    let n = world.len() as f64;
+    let mean = [0, 1, 2].map(|k| world.iter().map(|v| v[k]).sum::<f64>() / n);
+    let mut spread: Vec<f64> = world.iter().map(|v| angle_deg(*v, mean)).collect();
+    spread.sort_by(f64::total_cmp);
+    spread
+}
+
+/// Take 009, the handheld flips (m4-plan 3.2): the gyro integrated by
+/// `dR_wb/dt = R_wb [ω_b]×` keeps the accelerometer's gravity still in
+/// the world, median spread under 10°, which checks the reader's gyro
+/// sign and handedness and that the gyro and accelerometer share their
+/// axes. The controls (D32): the gyro negated, and the rates applied on
+/// the left (in the world's axes), each spread gravity far wider.
+fn check_009(imu: &Imu) {
+    let r = &imu.record;
+    let spread = |turning| {
+        let s = world_gravity_spread(r, turning);
+        (s[s.len() / 2], s[s.len() * 95 / 100])
+    };
+    let under_10 = |median: f64| at_most(median, 10.0);
+    let (median, p95) = spread(Turning::Right);
+    eprintln!("  take 009's world gravity spread: median {median:.2}°, 95th percentile {p95:.2}°");
+    assert_eq!(under_10(median).passes(), Some(true), "{median}°");
+    for turning in [Turning::Negated, Turning::Left] {
+        let (median, p95) = spread(turning);
+        eprintln!("  control {turning:?}: median {median:.2}°, 95th percentile {p95:.2}°");
+        must_fail(
+            &format!("take 009's world gravity spread, {turning:?}"),
+            under_10(median),
+        );
+    }
 }
