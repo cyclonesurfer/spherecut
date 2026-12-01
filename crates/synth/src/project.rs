@@ -181,6 +181,13 @@ pub fn near_spec(radius_m: f64) -> InsvSpec {
 /// edits and numbers beside them, the fixture's
 /// [`StitchFixture::tune`] being `tune`. A planted roll of lens B is a
 /// tune given here. An error as `stitch_fixture_of`'s.
+///
+/// `spec` is drawn under [`planted_geometry`]'s conventions (the direct
+/// binding and the placeholder Euler convention), as rung 3's and
+/// [`near_spec`]'s are: the `set_source` labelled [`PLANTED_GEOMETRY`]
+/// writes that geometry whatever `spec` was drawn under. A file of
+/// [`x5_row_spec`], drawn under the X5 row's, is no spec for it: `project
+/// create` takes that file as it is, under the row.
 pub fn stitch_fixture_with(
     spec: InsvSpec,
     tune: Tune,
