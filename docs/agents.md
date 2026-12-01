@@ -338,7 +338,8 @@ when a call gives `output` and `project` when it gives `create`, as are
   and `max`), `accel_g` (|a|'s `min` and `max`), `freefall_s` and
   `high_g_s` (seconds under 0.5 g and over 1.5 g, fusion's spans) and
   `trusted` (how far gravity was trusted, 0 to 1); the same over the
-  span in `summary`, with `event_count`; `imu` (`model`, `rate_hz`,
+  span in `summary`, with `event_count`; and, beside `summary` in the
+  result, `imu` (`model`, `rate_hz`,
   `samples`, `gaps`, `long_gaps`, `ranges_assumed`, `lead_in_assumed`,
   `bias_dps`, `bias_from`: `still`, `refit` or `none`, and `clock`:
   `exposure` or `pts`); and `events`, at most 20: `freefall` `from` and

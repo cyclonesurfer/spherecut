@@ -674,9 +674,9 @@ D112 record the decisions.
     with the process's start: take 008 (tripod) no events, the rate at most 10.8 °/s, the
     bias from a still span (−0.1335, 0.0239, 0.0569 °/s), trust 0.99; take 009 twelve
     events (ten high g, two freefall) from 11.5 to 21.6 s, the rate at most 283.8 °/s, |a|
-    0.25 to 4.4 g, the bias refitted, trust 0.23; take 010 59 events, the twenty listed all
-    between 13.42 and 13.57 s (one knock's ringing, each crossing of 1.5 g its own event,
-    item 80). No take turns at 1000 °/s, so `fast_turn` is unseen on real footage. 8.3 to
+    0.25 to 4.4 g, the bias refitted, trust 0.23; take 010 59 events; of the twenty listed,
+    two at 10.07 to 10.08 s and eighteen within 13.42 to 13.57 s (one knock's ringing, each
+    crossing of 1.5 g its own event, item 80). No take turns at 1000 °/s, so `fast_turn` is unseen on real footage. 8.3 to
     10.2 KB at 50 buckets; 32,289 bytes at 200 (synth), the events 1,549 bytes for 20.
 78. **probe's `imu`** (design 5.4): `samples` from record 3's size in the trailer's index,
     `rate_hz` from two 20-byte reads (`camera::insta360::imu_ends`, equal to `imu_span` of
@@ -697,13 +697,28 @@ D112 record the decisions.
     ambiX source fixed in the rig: Lock carries it to az + 30t within 2° (control: the
     unturned field stays at az); the export took 1.44 to 2.43 s on lavapipe. A fourth
     caller of `choose`, `copy_refusal` (the export window's Copy), was found at T3: it keeps
-    its signature and `copy_refusal_turning(path, output, turns)` is added beside it, but
-    the window (app's `export.rs`, M3.13's file) still calls the old one, so for a
-    stabilised ambiX file it can offer Copy while the export encodes (Known issues; the
-    switch is one line after M3.13 merges). export now depends on audio, so export and,
-    through it, the agent link cpal and ALSA. **For the merge with M3.13**: app.rs's
-    `Pane` enum, `SIDE`, `title` and dispatch gain a line each and two doc comments were
-    reworded (on a conflict take M3.13's text and add Stabilize); `InsvSpec.audio` is a
+    its signature and `copy_refusal_turning(path, output, turns)` is added beside it. The
+    old call passes `turns(output, || false)`, so it counts the output's orientation (an
+    oriented 360 export of ambiX greys Copy, as the run encodes it; found in the docs fix
+    round, `copy_refusal_counts_the_outputs_orientation`), but the window (app's
+    `export.rs`, M3.13's file) still calls it, so for a stabilised ambiX file under the
+    identity it can offer Copy while the export encodes (Known issues; the switch is one
+    line after M3.13 merges). export now depends on audio, so export and, through it, the
+    agent link cpal and ALSA. **For the merge with M3.13**, app.rs's hunks against
+    7f6b438: additive, a line each in the `Pane` enum, `SIDE` (now `[Pane; 8]`), `title`
+    and the `Behavior` dispatch, two reworded doc comments (`SIDE`'s and
+    `default_tree`'s), `AppState`'s `pub stab: StabState` field and its initialiser in
+    `SpherecutApp::new`, `threads.extend(s.stab.take_threads())` in `take_threads`, and
+    `crate::stabilize::stab_tick(self)` after `reframe_tick` in `tick` (on a conflict take
+    M3.13's text and add these); and two that aren't additive, in the draw path, where a
+    conflict is likeliest: `pass_picture` (the overview) gains `let view =
+    self.stab.turned_at(view, a.frame.time)` before the doc is read, and `picture_ui`'s
+    pair draw (the `overview_frame` closure) clones `(source, key)` first, turns the view
+    with `self.stab.turn(view, key.frames[0].time)` and builds the `DrawKey` with `..key`
+    and returns `(source, key)` uncloned. On a conflict there, keep M3.13's shape, but
+    whatever view it draws the pair with must still go through `stab.turn` (the viewer)
+    and `stab.turned_at` (the overview) at the pair's `frames[0].time`. lib.rs gains `pub
+    mod stabilize;`. `InsvSpec.audio` is a
     new required field, so any full `InsvSpec { .. }` literal M3.13 adds needs `audio:
     InsvAudio::Stereo`; its seam drag routes through `AppState::rig_view` and un-ignores
     `a_seam_drag_under_lock_keeps_its_point`; M3.14's proxy un-ignores

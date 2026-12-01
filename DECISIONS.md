@@ -9149,11 +9149,11 @@ What, as `crates/export` does it:
 
 Not yet, and where it goes:
 
-- **ambiX isn't turned with the picture.** A 360 export whose output
+- ~~**ambiX isn't turned with the picture.** A 360 export whose output
   orientation isn't the identity turns the video but not the sound
   field, and says so in a warning. Turning first-order ambiX is a 3×3
   rotation of its X, Y and Z channels; no slice has it yet, and PROGRESS
-  lists it as open.
+  lists it as open.~~: done in M4.9 (D111), encoded again.
 - ~~A full disk leaving no file~~: done in M2.5, through `spherecut
   render` on a tmpfs of its own and an injected `ENOSPC` (D51).
 - **Opus** (D17's revisit) stays out: it isn't copied, since how its
@@ -14750,9 +14750,12 @@ Instead of: copying and warning `ambix_not_turned` (the sound stays
 where the camera pointed while the picture turns); turning in the
 encoder's domain without decoding (no AAC tool does it); and a `Turn`
 inside `Plan` (it would cost `Plan` its `Eq` and every test that
-compares plans). Known gap: the export window's Copy offer still asks
-`copy_refusal`, which doesn't know the media's stabiliser, until it
-moves to `copy_refusal_turning` after M3.13's merge.
+compares plans). `copy_refusal`, the export window's Copy offer,
+counts the output's orientation (`turns(output, || false)`), so an
+oriented 360 export of ambiX greys Copy as M2 and M3's window did not
+need to. Known gap: it doesn't know the media's stabiliser, so for a
+stabilised clip under the identity it still offers Copy, until the
+window moves to `copy_refusal_turning` after M3.13's merge.
 
 ## D112. `analyze telemetry`: the IMU in buckets and events at look's times, from one read
 

@@ -942,6 +942,28 @@ fn copy_refusal_says_ambix_is_encoded_again_when_it_turns() {
     );
 }
 
+/// The old call counts the output's orientation (M4.9 docs fix round): a
+/// 360 export at yaw 90 turns the picture whether or not the media has a
+/// stabiliser, so `run` and `planned` encode its ambiX again and the
+/// window's Copy must say so. Only the stabiliser half waits for the app's
+/// move to `copy_refusal_turning`. Control: the identity still copies.
+#[test]
+fn copy_refusal_counts_the_outputs_orientation() {
+    let src = source("audio-ambix-tones", Audio::AmbiXTones);
+    let oriented = Output::Equirect {
+        width: 3840,
+        orientation: Orientation::from_ypr(Ypr::from_degrees(90.0, 0.0, 0.0)).unwrap(),
+    };
+    assert_eq!(
+        spherecut_export::copy_refusal(&src, &oriented).as_deref(),
+        Some("the ambiX audio is encoded again to turn it with the picture")
+    );
+    must_fail(
+        "the window's word at the identity",
+        spherecut_export::copy_refusal(&src, &SPHERE_4K).is_some(),
+    );
+}
+
 /// Tier 2c: take 19's ambiX axes against the rig's (m4-plan 9, risk 5).
 #[test]
 #[ignore = "tier2c: M4.9: needs take 19 (ambiX), not yet recorded"]

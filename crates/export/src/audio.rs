@@ -185,12 +185,15 @@ impl Plan {
 /// plan section 10.6). It reads the file's header, so never on the UI
 /// thread.
 ///
-/// It assumes the picture doesn't turn; [`copy_refusal_turning`] is the
-/// same answer for a media whose picture may turn, so the window agrees
-/// with `planned` and the run (M4.9 design 5.5). The app's export window
-/// keeps this call until it moves over (M3.13 owns that window).
+/// It counts `output`'s orientation (an oriented 360 export turns the
+/// picture, so its ambiX is encoded again) but assumes the media has no
+/// stabiliser; [`copy_refusal_turning`] is the same answer told the whole
+/// of `turns`, so the window agrees with `planned` and the run (M4.9
+/// design 5.5). The app's export window keeps this call until it moves
+/// over (M3.13 owns that window), so until then only a stabilised clip's
+/// Copy is offered when the export will encode.
 pub fn copy_refusal(path: &Path, output: &Output) -> Option<String> {
-    copy_refusal_turning(path, output, false)
+    copy_refusal_turning(path, output, turns(output, || false))
 }
 
 /// [`copy_refusal`], told whether the picture turns: the media has a
