@@ -189,7 +189,11 @@ fn x5_fields() -> Vec<(u32, Wire)> {
                 (6, V(0)),
             ]),
         ),
+        (28, double(1.6)),
+        (29, V(1)),
         (44, M(vec![(1, V(3840)), (2, V(3840))])),
+        (62, V(1)),
+        (65, M(vec![(1, V(32)), (2, V(2000))])),
         (79, V(2)),
         (80, V(1)),
         (93, V(3837)),
@@ -242,6 +246,10 @@ fn x5_metadata() -> Metadata {
         firmware: Some("v1.1.22_build1".into()),
         first_frame_us: Some(32_753_371),
         rolling_shutter_ms: Some(21.244),
+        gyro_timestamp_ms: Some(1.6),
+        has_gyro_timestamp: Some(true),
+        raw_imu: Some(true),
+        imu_ranges: Some([32, 2000]),
         file_group: Some(FileGroup {
             kind: 0,
             index: 0,
@@ -281,10 +289,11 @@ fn x5_metadata() -> Metadata {
     }
 }
 
-/// The top-level fields `parse_metadata` reads.
-const KNOWN: [u32; 25] = [
-    1, 2, 3, 5, 17, 24, 25, 26, 27, 44, 53, 54, 55, 56, 79, 80, 93, 98, 111, 112, 131, 132, 135,
-    136, 145,
+/// The top-level fields `parse_metadata` reads: M3's, and from M4.1 the
+/// IMU's 28, 29, 62 and 65.
+const KNOWN: [u32; 29] = [
+    1, 2, 3, 5, 17, 24, 25, 26, 27, 28, 29, 44, 53, 54, 55, 56, 62, 65, 79, 80, 93, 98, 111, 112,
+    131, 132, 135, 136, 145,
 ];
 
 /// The byte an error is at, whichever it is.
@@ -1058,6 +1067,11 @@ fn each_metadata_error_is_at_its_byte() {
         (2, Wire::Varint(5), 0),
         (25, Wire::I32(5), 5),
         (27, Wire::Varint(5), 0),
+        // The IMU's fields (M4.1).
+        (28, Wire::Varint(5), 0),
+        (29, Wire::I64(1), 1),
+        (62, Wire::Bytes(vec![1]), 2),
+        (65, Wire::I32(5), 5),
     ] {
         let (b, at, _) = with_field(&fields, n, w);
         let e = must_fail(
@@ -1093,6 +1107,32 @@ fn each_metadata_error_is_at_its_byte() {
         matches!(e, CameraError::BadVarint { part: Part::Field(27), offset } if offset == value + 1),
         "{e:?}"
     );
+
+    // The IMU's ranges (field 65, M4.1) as the window: a u32 past 32 bits
+    // at its value, a missing item 0; and fields 29 and 62 false at 0.
+    let (b, _, value) = with_field(
+        &fields,
+        65,
+        Wire::Message(vec![(1, Wire::Varint(1 << 32)), (2, Wire::Varint(2000))]),
+    );
+    let e = must_fail("an accelerometer range of 2^32 g", parse_metadata(&b));
+    assert!(
+        matches!(e, CameraError::BadVarint { part: Part::Field(65), offset } if offset == value + 1),
+        "{e:?}"
+    );
+    let (b, ..) = with_field(&fields, 65, Wire::Message(vec![(2, Wire::Varint(2000))]));
+    assert_eq!(parse_metadata(&b).unwrap().imu_ranges, Some([0, 2000]));
+    for n in [29, 62] {
+        let (b, ..) = with_field(&fields, n, Wire::Varint(0));
+        let m = parse_metadata(&b).unwrap();
+        assert_eq!(
+            (m.has_gyro_timestamp, m.raw_imu),
+            match n {
+                29 => (Some(false), Some(true)),
+                _ => (Some(true), Some(false)),
+            }
+        );
+    }
 
     // Keys protobuf doesn't allow: field 0, and past 32 bits.
     for (k, what) in [

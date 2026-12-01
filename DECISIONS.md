@@ -9,7 +9,8 @@ came before some of them. M3's plan reserves D60 to D76 for M3's slices
 (`docs/design/m3-plan.md`, section 23), so a number there with no
 heading belongs to a slice not yet built (D71 to D76); D69 came from
 M3.11, D77 from M3.8, D78 from the review-fix slice and D79 from the
-VA-API stall slice. Superseded
+VA-API stall slice. M4's plan takes D100 upward (`docs/design/m4-plan.md`,
+section 13), while M3 keeps D80 to D99. Superseded
 entries stay and say so.
 
 Index:
@@ -87,6 +88,14 @@ Index:
 - D77. A slot's 8-bit planes can't be rendered to: RADV's DCC and odin's wrong luma blocks
 - D78. An independent check on GitHub's runner
 - D79. The VA-API copy path's stall: a shared VM's page-table gate, and draining VCN before each download
+- D100. M4's maths in a crate of its own, and the IMU read by our own code
+- D101. Frames: body, rig, world and display, and the stabilisation rotation
+- D102. Gravity fusion: forward and backward, tilt only, trusted adaptively
+- D103. Heading from rates, so the horizon holds through flips
+- D104. Modes: Off, Lock, Follow heading, Free; one smoothing time per clip
+- D105. Sync: the file's exposure times, and Sync from the picture when they fail
+- D106. ambiX rotation by the picture's rotation
+- D107. The X5's IMU
 
 ## D1. Rust stable, edition 2024, MSRV 1.95
 
@@ -14344,6 +14353,183 @@ which would leave that one download to the gate; it is neither built nor
 measured. The choice is Pat's, with the card of 2026-11-13, which asks
 whether to accept the cost.
 
+## D100. M4's maths in a crate of its own, and the IMU read by our own code
+
+*2026-12-01, M4.0 (`docs/design/m4-plan.md` sections 1, 10 and 13). Numbering:
+M4 takes D100 upward and M3 keeps D80 to D99, agreed between the two threads
+working in parallel on 2026-12-01.*
+
+- `spherecut-motion` (new) holds gyro integration, gravity fusion, heading,
+  the modes and their smoothing, sync and the synthetic IMU: `f64`, glam, no
+  I/O, no FFmpeg, no GPU. It doesn't depend on `spherecut-camera`, nor camera
+  on it; whoever uses both (playback, agent, cli) joins them.
+- Record 3 is read by `camera::insta360::imu`, our own module (the X5's raw
+  form is a 20-byte item), not by telemetry-parser (git sources are
+  forbidden, crates.io's 0.2.x predates the X5: D62) and not by
+  gyroflow-core (its GPL-3.0 is compatible, but it brings its own GPU stack
+  and file readers). Where M4 takes a method from Gyroflow or the literature
+  it cites it. This closes the Open item on telemetry-parser for M4.
+
+*Updated 2026-12-01 (amendment 1):* the library still doesn't depend on
+camera, but `spherecut-motion` has camera and sphere as dev-dependencies,
+for the Tier 2c tests that read Pat's takes (`tests/tier2_samples.rs`).
+The join callers make is `motion::ClipMotion` plus camera's
+`FrameClock::imu_time_s` and `ImuModel::of`.
+
+## D101. Frames: body, rig, world and display, and the stabilisation rotation
+
+*2026-12-01, M4.0 (m4-plan section 4).*
+
+`C(t)` is world from rig, from the IMU through `M` (rig from body, a constant
+per camera model kept as data with its evidence, D107). The mode picks the
+target `T(t)` (world from display); the stabilisation rotation is `S = T⁻¹ C`
+(display from rig), and the renderer samples the source at `S⁻¹ · d_display`
+before the view, so Off (`S = I`) is M3's picture exactly and the view's keys
+are untouched. One `S` per output frame at its exposure time; rolling shutter
+is M9's. Instead of: folding stabilisation into the view's keys, which would
+make every keyframe edit fight the IMU.
+
+## D102. Gravity fusion: forward and backward, tilt only, trusted adaptively
+
+*2026-12-01, M4.0 (m4-plan section 6).*
+
+A complementary filter on quaternions, run forward and backward over the
+clip and averaged, so it has no lag; it corrects tilt only (the error is
+projected onto the horizontal plane, so gravity never moves heading). Its
+gain is the product of three weights (|a| within 0.15 g of 1 g, |ω| under
+6 rad/s, the reading within 10° to 30° of the gyro's up) and stays 0 for
+0.25 s after freefall or a landing. The gyro's bias is the median over still
+spans (0.5 s under 1.5 °/s at 1 g). Instead of: an EKF (more state to tune
+and test for the same offline answer) or fixed gains (which bend the horizon
+in a toss or a spin).
+
+*Updated 2026-12-01 (amendment 1):* as built in M4.3 and its fix round
+(m4-plan amendment 1, items 13 to 23). The projection onto the horizontal
+plane is a no-op, since the world error `(R â) × Y` is horizontal by
+construction; it stays as a guard. The two passes are combined by tilt
+only (the midpoint of their ups, the forward pass's heading), because a
+whole-orientation slerp halves every heading change, and each pass starts
+from a converged tilt. The agreement weight reaches 0 at 15°, not 30° (the
+0.4 g car turn leaned 10.2° with 30°, 0.35° with 15°). The hold-off is
+triggered by a raw reading under 0.5 g or over 1.5 g, not by the magnitude
+weight reaching 0, which a walk's bob does every step. A pass locked out
+by the agreement weight re-levels from gravity at a reading settled on 1 g
+for 1.5 s, but only with a reason to doubt itself (a gyro axis at 1000 °/s
+or more, a long gap, or nothing trusted for 10 s), since a sustained
+acceleration down a slope can read exactly 1 g at twice the slope. Still
+spans allow |a| within 0.05 g of 1 g; the bias is the median read within
+its quantisation bin (take 008: (−0.1335, 0.0239, 0.0569) °/s). Without a
+still span the refit is solved only along directions the clip observes
+(eigenvalue at least 0.1 of the sample count) and repeated up to three
+times, which took the noiseless walk's spurious 0.026 °/s about the
+vertical, and Lock's 1.49° drift, to 0.005°. The car turn's 2° holds only
+from about 0.35 g up: gentler sustained turns lean 5° to 11°.
+
+## D103. Heading from rates, so the horizon holds through flips
+
+*2026-12-01, M4.0 (m4-plan 7.2).*
+
+Heading is the integral of the rotation rate about the world's vertical,
+pulled towards the lens's facing heading (time constant 4 s) only where that
+is defined (more than 30° from vertical) and the camera upright. Instead of:
+heading from the forward vector (undefined looking up or down, a 180° jump in
+a front flip) or the twist about Y (undefined whenever the camera is upside
+down).
+
+*Updated 2026-12-01 (amendment 1):* the heading is `−∫ (C ω_r) · Y dt`,
+the rate about the world's down axis in sphere's yaw sense; the plan's
+sign turned Follow against the pan (2.28 rad off after 2 s of a 1 rad/s
+pan). The pull's gain grows with the gap, `(w/τ)(1 + (e/10°)²)`, because on
+take 009 the gap after the flips was 40° to 59° for about 5 s, not a slow
+drift; its p95 at full weight is now 13.3° (40.3° with the linear pull).
+The start heading is the facing heading wherever the lens is more than 30°
+from vertical, upright or not, so an inverted mount no longer shows the
+scene behind the lens.
+
+## D104. Modes: Off, Lock, Follow heading, Free; one smoothing time per clip
+
+*2026-12-01, M4.0 (m4-plan 7.1, 7.3).*
+
+Lock: level, a fixed heading. Follow heading: level, the heading smoothed by
+a zero-phase Gaussian on the unwrapped heading. Free: the orientation's
+weighted Karcher mean, not levelled. One smoothing time (default 1 s), a
+heading offset and an optional max correction per clip. Instead of: smoothing
+Euler angles per axis.
+
+*Updated 2026-12-01 (amendment 1):* Free's Karcher mean is iterated to
+convergence (a step under 1e-10 rad, at most 32), since one step is 0.9°
+off at a 90° spread and a switched step count makes the picture jump. A
+window that turns more than about 360° has no continuous mean of logs, so
+far samples enter by their integrated rotation path, and σ is narrowed per
+frame where that path spreads across two axes (take 009 at σ = 10 s: 4.6°
+a frame against 10.9° before and the camera's 9.4°). Edges are point
+reflections through the end value, and the kernel is lowered to 0 at 3σ.
+S is computed once over every frame of the source as a `StabilizedTrack`
+and looked up at any time; `stabilize()` over a subset gives another S.
+
+## D105. Sync: the file's exposure times, and Sync from the picture when they fail
+
+*2026-12-01, M4.0 (m4-plan section 8).*
+
+Frame n is at exposure stamp `E[i0 + n]` plus the camera model's offset
+(−1.5 ms on the X5, D107). Sync, for edited files and cameras without
+exposure times, measures the picture's rotation between frames by direct
+photometric alignment of low-resolution equirects on the sphere (pure Rust),
+correlates its speed with the gyro's, then fits the offset to 0.1 ms; it
+refuses with fewer than 20 usable pairs or a median residual over 0.3°.
+Instead of: feature matching (OpenCV) in the tree.
+
+*Updated 2026-12-01 (amendment 1):* δ_cam is −field 28 when field 29 sets
+it (−1.6 ms on Pat's files), else the model's measured −1.5 ms, as D107
+says; m4-plan 8.1's "field 28 is only recorded" is corrected. Sync also
+refuses with no correlation (under 0.5), an undetermined mount (Horn's
+eigengap under 0.02), a bad pair or bad parameters, and the visual
+estimator refuses an untextured pair or a turn past 45°. The fitted mount
+is trimmed against bad pairs, and pairs across an IMU gap are left out.
+Its video clock is the exposure stamps (δ then replaces δ_cam) or the pts
+(the search centred on the offset guess). The Tier 2c rerun on Pat's
+takes moves to M4.8, where frames can be rendered.
+
+## D106. ambiX rotation by the picture's rotation
+
+*2026-12-01, M4.0 (m4-plan section 9).*
+
+First-order ambiX (ACN, SN3D); D33's directions go to ambiX's (front, left,
+up) by `P = [[0,0,−1],[−1,0,0],[0,1,0]]`; the field turns by `P S Pᵀ` with W
+unchanged, interpolated per sample between frames. Decoding stays M6's.
+
+*Updated 2026-12-01 (amendment 1):* each sample is turned by its own
+slerp between the two frames' S, not by a linear crossfade of their
+matrices, which is not a rotation and loses up to 1 − cos(θ/2) of the field
+mid-block; the slerp keeps the energy to f32 rounding and needs no block
+limit. S is normalised, not asserted, and the mixer asks
+`StabilizedTrack::at` at block edges.
+
+## D107. The X5's IMU
+
+*2026-12-01, M4.0 (m4-plan section 3; `docs/formats/insta360.md` §3.4,
+"The X5's IMU against the picture").*
+
+Gyro and accelerometer share axes (only the identity of 48 signed
+permutations keeps gravity still through take 009's flips). Rig from body is
+the signed permutation rig +X = body +Z, rig +Y = body −X, rig −Z = body +Y,
+measured on 75 frame pairs of takes 009 and 010 against M3.6's stitched
+picture (the free fit is 2.8° from it, within its bootstrap spread, and the
+permutation fits as well). The gyro's scale (2000 °/s range) is right within
+0.2 %. The picture's time is the gyro's at the exposure stamp − 1.5 ms (±2
+ms), field 28's 1.6 ms. Field 31 matches no measured bias and stays
+unverified.
+
+*Updated 2026-12-01 (amendment 1):* through the permutation, take 008's
+resting gravity in the rig is (−0.110, 0.970, 0.218), 14.1° off vertical
+(looking about 12.7° down, left side about 6.4° high), not (−0.066, 0.979,
+0.204) and 12°, which is the reading turned by the free fit. Take 009's
+gravity spread through M4.1's reader is 8.29° at the median, not 7.3°.
+δ_cam is −field 28 when field 29 sets it, else −1.5 ms
+(`ImuModel::delta_cam_s`); a frame's IMU time is
+`FrameClock::imu_time_s`. The bias at rest reads (−0.1335, 0.0239,
+0.0569) °/s by the grouped median, matching section 3.1.
+
 ## Open
 
 - **telemetry-parser** (Gyroflow's camera metadata parser). DJI Osmo 360
@@ -14363,6 +14549,10 @@ whether to accept the cost.
   is MIT OR Apache-2.0 and its geometry is Studio-derived
   (`docs/formats/insta360.md` §8), so the parts M4 could use are its
   parsing alone.
+
+  *Updated 2026-12-01 (M4.0):* **M4: not used (D100).** M4 reads record 3
+  with `camera::insta360::imu`. Kept open only for the cameras M4 has no
+  samples of (the GoPro MAX's `gpmd`, DJI).
 - **The project file format** (D47): Pat was asked on 2026-10-30
   (JSON, RON or SQLite; JSON recommended). M2 is built on JSON
   meanwhile. Another answer changes `core::project::file`, the folder's

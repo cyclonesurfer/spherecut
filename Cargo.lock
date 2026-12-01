@@ -3122,6 +3122,8 @@ name = "spherecut-audio"
 version = "0.1.0"
 dependencies = [
  "cpal",
+ "glam",
+ "proptest",
  "spherecut-core",
  "spherecut-testkit",
  "thiserror 2.0.21",
@@ -3230,6 +3232,19 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "tracing-core",
+]
+
+[[package]]
+name = "spherecut-motion"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "proptest",
+ "serde",
+ "spherecut-camera",
+ "spherecut-sphere",
+ "spherecut-testkit",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

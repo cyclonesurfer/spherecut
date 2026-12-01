@@ -60,6 +60,16 @@ records an 8K export, so take 14's alone can't close that row. Still
 missing from the first set, if they're easy: clips 5 (I-Log or 10-bit), 6
 (360 audio on) and 11 (FlowState off and on).
 
+## For stabilization (M4, added 2026-12-01)
+
+| # | Take | Why |
+|---|------|-----|
+| 18 | 8K30 handheld, 30 s: toss the camera gently up (about 30 cm) and catch it, three times, then swing it in a fast circle at arm's length for 5 s | Real freefall and high g: the horizon must not bend |
+| 19 | 360 audio on (the X5's spatial audio mode), 8K30 on the tripod, 30 s: clap once about 2 m in front of the lens opposite the screen, then to its right, behind and left, then walk a circle around the camera talking | Whether the X5 records ambisonics, in which format and with which axes |
+| 20 | 8K30, 3 minutes walking with the camera on a stick, ending with the camera set down still for 10 s | Drift over minutes, the gyro's bias without a still start, Follow heading on a real walk |
+
+None of them blocks the stabilization maths; take 19 is also clip 6 above.
+
 ## For your other cameras (short set)
 
 Clips 1, 3, 6, 8, 9 and 12 from the table above. If one camera only gets a
