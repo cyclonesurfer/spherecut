@@ -875,8 +875,8 @@ impl Nearest {
 /// decoders open and before each frame, so that it starts nothing while
 /// the viewer plays; each frame counted in `decoded`; then
 /// [`spherecut_render::seam::fit::distance::sector_q`] under `rig`. The
-/// fit's error, or why a decode failed, in words. M3.13 unit (d)'s Tier 2
-/// test times it on clip 8.
+/// fit's error, or why a decode failed, in words. The app's
+/// `tests/tier2_fine_tune.rs` times it on clip 8.
 ///
 /// It keeps [`ESTIMATE_FRAMES`] pairs spread evenly over the window, the
 /// window clipped to the clip: track 0's decoded frame nearest each of as
