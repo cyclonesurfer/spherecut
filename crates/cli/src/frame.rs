@@ -62,13 +62,15 @@ use spherecut_agent::still::{
     number, seconds,
 };
 use spherecut_cli::contract::{
-    self, Envelope, Exit, FrameResult, FrameShown, GeometryInfo, LensFrame, SequenceFrame, Size,
-    StitchInfo, ViewInfo, Warning, codes,
+    self, Envelope, Exit, FrameResult, FrameShown, FrameStabilize, GeometryInfo, LensFrame,
+    SequenceFrame, Size, StitchInfo, ViewInfo, Warning, codes,
 };
 use spherecut_core::cancel::StopSource;
 use spherecut_core::fs::{TempFile, follow_links, replaceable};
 use spherecut_core::project::file;
-use spherecut_core::project::{DualFisheye, Media, Output, Range};
+use spherecut_core::project::{
+    DualFisheye, Media, MediaId, MediaVideo, Output, Range, Stabilize, StabilizeMode,
+};
 use spherecut_core::video::VideoPlanes;
 use spherecut_core::{FrameRate, FrameTime, Rounding, Time, TimeSpec};
 use spherecut_export::FramePlan;
@@ -76,7 +78,7 @@ use spherecut_media::Source;
 use spherecut_media::backend::SeekMode;
 use spherecut_media::camera::status_word;
 use spherecut_media::detect::Layout;
-use spherecut_media::motion::Stabilizer;
+use spherecut_media::motion::{self, MotionError, Stabilizer};
 use spherecut_media::probe::{ProbeReport, codes as probe_codes};
 use spherecut_render::output::{frame_views, view_at};
 use spherecut_render::project::OutKind;
@@ -115,7 +117,8 @@ pub struct FrameArgs {
         conflicts_with_all = [
             "file", "yaw", "pitch", "roll", "fov", "projection", "morph_to", "morph", "size",
             "filter", "equirect", "stream", "reference", "lens", "seam", "geometry",
-            "stitch_distance",
+            "stitch_distance", "stabilize", "smoothing", "heading_offset", "lock_at",
+            "sync_offset",
         ],
     )]
     pub project: Option<PathBuf>,
@@ -234,6 +237,54 @@ pub struct FrameArgs {
         conflicts_with_all = ["equirect", "stream"],
     )]
     pub stitch_distance: Option<Distance>,
+    /// Stabilise a camera's pair by its own IMU: lock keeps the world
+    /// still (level, the heading at --lock-at), follow levels the horizon
+    /// and smooths the heading, free smooths the whole turn; off draws
+    /// the frame as the lenses saw it [default: off]. A file with no IMU
+    /// Spherecut can use is refused (no_imu). Not with --project, whose
+    /// media's own block is used, --equirect, --stream or --lens.
+    #[arg(
+        long,
+        value_enum,
+        value_name = "MODE",
+        conflicts_with_all = ["equirect", "stream", "lens"],
+    )]
+    pub stabilize: Option<StabilizeArg>,
+    /// How long follow and free smooth the camera's turns over, seconds, 0
+    /// to 10 [default: 1].
+    #[arg(long, value_name = "SECONDS", value_parser = smoothing, requires = "stabilize")]
+    pub smoothing: Option<f64>,
+    /// Degrees to turn the stabilised picture to the right about its own
+    /// up, -180 to 180 [default: 0].
+    #[arg(
+        long,
+        value_name = "DEG",
+        value_parser = heading_offset,
+        allow_negative_numbers = true,
+        requires = "stabilize"
+    )]
+    pub heading_offset: Option<f64>,
+    /// Lock's heading is the camera's at this clip time, as --time takes
+    /// it, from 0 to the file's end [default: 0, the first frame].
+    #[arg(
+        long,
+        value_name = "T",
+        value_parser = time_spec,
+        allow_hyphen_values = true,
+        requires = "stabilize"
+    )]
+    pub lock_at: Option<TimeSpec>,
+    /// Milliseconds added to the file's frame clock to place its frames
+    /// on the IMU's, as Sync measures it, at most an hour either way
+    /// [default: 0].
+    #[arg(
+        long,
+        value_name = "MS",
+        value_parser = sync_offset,
+        allow_negative_numbers = true,
+        requires = "stabilize"
+    )]
+    pub sync_offset: Option<f64>,
     /// Keep the frame on the device, with no copy through the CPU (slice
     /// 5b): VA-API exports it as DMA-BUFs and the GPU imports them, or,
     /// with `--decoder vulkan`, Vulkan Video decodes on the renderer's own
@@ -406,6 +457,26 @@ impl From<FilterArg> for Filter {
     }
 }
 
+/// `--stabilize`'s modes, the project block's (m4-plan 7.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum StabilizeArg {
+    Off,
+    Lock,
+    Follow,
+    Free,
+}
+
+impl From<StabilizeArg> for StabilizeMode {
+    fn from(m: StabilizeArg) -> StabilizeMode {
+        match m {
+            StabilizeArg::Off => StabilizeMode::Off,
+            StabilizeArg::Lock => StabilizeMode::Lock,
+            StabilizeArg::Follow => StabilizeMode::Follow,
+            StabilizeArg::Free => StabilizeMode::Free,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum DecoderArg {
     Auto,
@@ -443,6 +514,34 @@ fn unit(s: &str) -> Result<f64, String> {
     match s.parse::<f64>() {
         Ok(v) if (0.0..=1.0).contains(&v) => Ok(v),
         _ => Err("expected a number from 0 to 1".into()),
+    }
+}
+
+/// `--smoothing`: the block's `smoothing_s`, 0 to 10 seconds.
+fn smoothing(s: &str) -> Result<f64, String> {
+    match s.parse::<f64>() {
+        Ok(v) if (0.0..=10.0).contains(&v) => Ok(v),
+        _ => Err("expected seconds from 0 to 10".into()),
+    }
+}
+
+/// `--heading-offset`: the block's `heading_offset_deg`, −180 to 180.
+fn heading_offset(s: &str) -> Result<f64, String> {
+    match s.parse::<f64>() {
+        Ok(v) if (-180.0..=180.0).contains(&v) => Ok(v),
+        _ => Err("expected degrees from -180 to 180".into()),
+    }
+}
+
+/// The largest `--sync-offset` either way: an hour, the block's bound.
+const SYNC_OFFSET_MS: f64 = 3_600_000.0;
+
+/// `--sync-offset`: the block's `sync_offset_ms`, at most an hour
+/// either way.
+fn sync_offset(s: &str) -> Result<f64, String> {
+    match s.parse::<f64>() {
+        Ok(v) if (-SYNC_OFFSET_MS..=SYNC_OFFSET_MS).contains(&v) => Ok(v),
+        _ => Err("expected milliseconds, at most 3600000 (an hour) either way".into()),
     }
 }
 
@@ -757,6 +856,65 @@ impl FrameArgs {
         }
     }
 
+    /// Whether `--stabilize` asks for a mode other than off.
+    fn stabilizes(&self) -> bool {
+        self.stabilize.is_some_and(|m| m != StabilizeArg::Off)
+    }
+
+    /// The block `--stabilize` and its flags make for a file whose lens 0
+    /// runs at `rate` for `duration`, checked as a project's is
+    /// (`Stabilize::problems`): `--lock-at` past the file's end is a usage
+    /// error. `None` without `--stabilize` or at off.
+    fn stabilize_block(
+        &self,
+        rate: Option<FrameRate>,
+        duration: Time,
+    ) -> Result<Option<Stabilize>, Failure> {
+        let Some(mode) = self.stabilize.filter(|m| *m != StabilizeArg::Off) else {
+            return Ok(None);
+        };
+        let reference = match self.lock_at {
+            None => Time::ZERO,
+            Some(TimeSpec::Time(t)) => t,
+            Some(TimeSpec::Frame(n)) => {
+                let rate = rate.ok_or_else(|| {
+                    failure(
+                        codes::USAGE,
+                        format!("--lock-at {n}f: the file's frame rate isn't known; give a time"),
+                    )
+                })?;
+                FrameTime::at(rate, n)
+                    .map_err(|e| failure(codes::USAGE, format!("--lock-at {n}f: {e}")))?
+                    .time
+            }
+        };
+        if reference < Time::ZERO || reference > duration {
+            return Err(failure(
+                codes::USAGE,
+                format!(
+                    "--lock-at {} s: Lock's reference is a time from 0 to the file's end at {} s",
+                    seconds(reference),
+                    seconds(duration)
+                ),
+            ));
+        }
+        let defaults = Stabilize::default();
+        let block = Stabilize {
+            mode: mode.into(),
+            smoothing_s: self.smoothing.unwrap_or(defaults.smoothing_s),
+            heading_offset_deg: self.heading_offset.unwrap_or(defaults.heading_offset_deg),
+            max_correction_deg: None,
+            reference_s: reference.to_secs_f64(),
+            sync_offset_ms: self.sync_offset.unwrap_or(defaults.sync_offset_ms),
+        };
+        // The flags' parsers hold each bound; this is the project's own
+        // check, which `Stabilizer::new` asks for.
+        if let Some(p) = block.problems(MediaId::NEW, true, duration) {
+            return Err(failure(codes::USAGE, format!("--stabilize: {}", p.message)));
+        }
+        Ok(Some(block))
+    }
+
     fn depth(&self) -> Depth {
         match self.depth {
             DepthArg::Eight => Depth::Eight,
@@ -834,10 +992,10 @@ struct Shot {
     /// the pair ends, which only its opened lenses tell
     /// (`Run::run_project_pair`).
     asked: Option<(Range, FrameRate, TimeSpec)>,
-    /// The stabilisation the frame is turned by (M4.8, design 4.3):
-    /// `--stabilize`'s, or with `--project` the media's block; `None` at
-    /// Off. Nothing sets it before M4 unit 8C.
-    #[expect(dead_code, reason = "M4 unit 8C reads it")]
+    /// The stabilisation the frame is turned by (M4.8, design 4.3): with
+    /// `--project` the media's block, `None` at Off or where it can't be
+    /// applied; `--stabilize`'s is read once the pair opens
+    /// ([`Job::file_stab`]).
     stab: Option<Arc<Stabilizer>>,
 }
 
@@ -853,6 +1011,13 @@ fn project_shot(
 ) -> Result<Shot, Failure> {
     let project = file::load(path).map_err(|e| render::project_error(path, &e))?;
     let media = render::media(&project, "rendering", warnings)?;
+    // The media's block, as the export applies it: what can't be applied
+    // is a warning, and the frame is drawn as at Off.
+    let applied = spherecut_export::stabilize::applied(&media);
+    if let Some(w) = applied.warning {
+        tracing::warn!("{w}");
+        warnings.push(Warning::new(codes::warnings::NOT_STABILIZED, w));
+    }
     let sequence = project.the_sequence();
     let clip = project.the_clip();
     let plan = FramePlan::new(clip.source, sequence.rate)
@@ -904,7 +1069,7 @@ fn project_shot(
         views: views.views,
         media: Some(media.clone()),
         asked: Some((clip.source, sequence.rate, args.when())),
-        stab: None,
+        stab: applied.stab,
     })
 }
 
@@ -1029,6 +1194,39 @@ fn lens_name(p: Projection) -> &'static str {
         Projection::Fisheye => "fisheye",
         Projection::Stereographic => "stereographic",
     }
+}
+
+/// `views` turned by `stab`'s `S` at the decoded frame's own clip time
+/// `t` (D109: `S⁻¹ · q`, every sub-view by the one `S`), and what frame
+/// prints of it; as they are, and nothing printed, with none.
+fn turned(
+    stab: Option<&Arc<Stabilizer>>,
+    views: &[ViewParams],
+    t: Time,
+) -> (Vec<ViewParams>, Option<FrameStabilize>) {
+    match stab {
+        None => (views.to_vec(), None),
+        Some(stab) => {
+            let clip = t.to_secs_f64();
+            let s = stab.at_clip(clip);
+            (
+                views.iter().map(|v| v.turned(s)).collect(),
+                Some(FrameStabilize::of(stab, clip, s)),
+            )
+        }
+    }
+}
+
+/// `no_imu` (exit 1) for `--stabilize` on `path`, whose motion `e` says
+/// why there is none Spherecut can use.
+fn no_imu(path: &Path, e: &MotionError) -> Failure {
+    about(
+        failure(
+            codes::NO_IMU,
+            format!("--stabilize: {} can't be stabilised: {e}", path.display()),
+        ),
+        path,
+    )
 }
 
 /// Run `spherecut frame`, and print its report.
@@ -1257,6 +1455,15 @@ impl Job {
                 self.warn(w.code, format!("{file}: {}", w.message));
             }
         }
+        // --stabilize on a file with no IMU Spherecut can use, from its
+        // trailer's index alone, before anything opens.
+        if shot.media.is_none() && self.args.stabilizes() {
+            match motion::imu_present(&shot.file) {
+                Ok(p) if p.bytes > 0 => {}
+                Ok(_) => return Err(no_imu(&shot.file, &MotionError::NoImu)),
+                Err(e) => return Err(no_imu(&shot.file, &e)),
+            }
+        }
         // A project's media: what the export refuses of its probe, then
         // its pair, whose lenses the lock may still refuse once they open.
         if let Some(m) = &shot.media {
@@ -1279,6 +1486,18 @@ impl Job {
                     "{flag}: {file} isn't a camera's pair of lenses (an Insta360 dual fisheye \
                      file), the only file {flag} takes"
                 ),
+            ));
+        }
+        if !pair && self.args.stabilizes() {
+            return Err(about(
+                failure(
+                    codes::NO_IMU,
+                    format!(
+                        "--stabilize: {file} isn't a camera's pair of lenses (an Insta360 dual \
+                         fisheye file), the only file Spherecut stabilises"
+                    ),
+                ),
+                &shot.file,
             ));
         }
         let lens = self.args.lens.filter(|_| pair);
@@ -1319,7 +1538,8 @@ impl Job {
             filter: filter.into(),
             depth: self.args.depth(),
         };
-        let image = still.render(&decoded, &shot.views, size, look)?;
+        let (views, stabilize) = turned(shot.stab.as_ref(), &shot.views, decoded.frame.time);
+        let image = still.render(&decoded, &views, size, look)?;
         stop.go_on()?;
 
         // Step 9.
@@ -1348,7 +1568,7 @@ impl Job {
             source: still.source_info(),
             sequence: shot.sequence,
             stitch: None,
-            stabilize: None,
+            stabilize,
         };
         let line = summary(&result, lens);
         Ok(Done { result, line })
@@ -1436,6 +1656,7 @@ impl Job {
                 ),
             ));
         };
+        let stab = self.file_stab(src.name, &pair)?;
         let decoded = pair.seek(shot.when, SeekMode::Exact, &mut self.warnings)?;
         stop.go_on()?;
         let look = still::Look {
@@ -1443,7 +1664,8 @@ impl Job {
             filter: filter.into(),
             depth: self.args.depth(),
         };
-        let image = pair.render(&decoded, &shot.views, shot.size, look)?;
+        let (views, stabilize) = turned(stab.as_ref(), &shot.views, decoded.frames[0].time);
+        let image = pair.render(&decoded, &views, shot.size, look)?;
         stop.go_on()?;
         self.publish(tmp, &image)?;
         let geometry = pair.geometry();
@@ -1465,7 +1687,15 @@ impl Job {
                 })
                 .collect(),
         };
-        Ok(self.pair_done(shot, gpu.as_ref(), filter, &pair, &decoded, stitch))
+        Ok(self.pair_done(
+            shot,
+            gpu.as_ref(),
+            filter,
+            &pair,
+            &decoded,
+            stitch,
+            stabilize,
+        ))
     }
 
     /// Steps 5 to 10 for a project's camera pair (M3 plan 12): both lens
@@ -1517,7 +1747,8 @@ impl Job {
             filter: filter.into(),
             depth: self.args.depth(),
         };
-        let image = pair.render(&decoded, &shot.views, shot.size, look)?;
+        let (views, stabilize) = turned(shot.stab.as_ref(), &shot.views, decoded.frames[0].time);
+        let image = pair.render(&decoded, &views, shot.size, look)?;
         stop.go_on()?;
         self.publish(tmp, &image)?;
         let q = source.tune.q_per_m;
@@ -1539,7 +1770,15 @@ impl Job {
                 })
                 .collect(),
         };
-        Ok(self.pair_done(shot, gpu.as_ref(), filter, &pair, &decoded, stitch))
+        Ok(self.pair_done(
+            shot,
+            gpu.as_ref(),
+            filter,
+            &pair,
+            &decoded,
+            stitch,
+            stabilize,
+        ))
     }
 
     /// Step 10 for a stitched pair: the result, lens 0's frame, decode
@@ -1552,6 +1791,7 @@ impl Job {
         pair: &StillPair<'_>,
         decoded: &DecodedPair,
         stitch: StitchInfo,
+        stabilize: Option<FrameStabilize>,
     ) -> Done {
         let first = pair.lens(0);
         let result = FrameResult {
@@ -1576,10 +1816,48 @@ impl Job {
             source: first.source_info(),
             sequence: shot.sequence.clone(),
             stitch: Some(stitch),
-            stabilize: None,
+            stabilize,
         };
         let line = summary(&result, None);
         Done { result, line }
+    }
+
+    /// `--stabilize`'s stabiliser for the camera file `path`, whose pair
+    /// opened as `pair` (M4.8, design 4.3): its motion read and analysed
+    /// (`media::motion::read`, lens 0's stream for a pts clock) under the
+    /// flags' block. `None` without `--stabilize`, and where the frames
+    /// fall outside the IMU's span, which a `not_stabilized` warning says
+    /// (the frame is drawn as at off). `no_imu` when the file's IMU can't
+    /// be read or analysed.
+    fn file_stab(
+        &mut self,
+        path: &Path,
+        pair: &StillPair<'_>,
+    ) -> Result<Option<Arc<Stabilizer>>, Failure> {
+        if !self.args.stabilizes() {
+            return Ok(None);
+        }
+        let info = pair.lens(0).info();
+        let rate = info.frame_rate();
+        let duration = info.duration.unwrap_or(Time::ZERO);
+        let Some(block) = self.args.stabilize_block(rate, duration)? else {
+            return Ok(None);
+        };
+        let video = MediaVideo {
+            stream: info.index as u32,
+            width: info.size.0,
+            height: info.size.1,
+            rate: rate.unwrap_or(FrameRate::FPS_30),
+            duration,
+        };
+        let read = motion::read(path, &video).map_err(|e| no_imu(path, &e))?;
+        let stab = Stabilizer::new(Arc::new(read), &block);
+        if let Some(why) = spherecut_export::stabilize::outside_why(&stab) {
+            let w = format!("{} is not stabilised: {why}", path.display());
+            self.warn(codes::warnings::NOT_STABILIZED, w);
+            return Ok(None);
+        }
+        Ok(Some(Arc::new(stab)))
     }
 
     /// How the pair is stitched: `--geometry` over the file's own entry

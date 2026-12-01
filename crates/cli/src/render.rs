@@ -776,6 +776,7 @@ fn result(output: &Path, r: &Report) -> RenderResult {
         }),
         bytes: r.bytes,
         blur_capped: r.blur_capped,
+        stabilize: r.stabilize.clone(),
         checks: r
             .checks
             .iter()

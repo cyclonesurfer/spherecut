@@ -56,14 +56,19 @@ pub fn not_stabilized(id: MediaId, why: impl Display) -> String {
 /// The warning for a stabiliser some of whose frames fall outside the
 /// IMU's span, or `None` when every frame is inside it.
 pub fn outside(id: MediaId, s: &Stabilizer) -> Option<String> {
+    outside_why(s).map(|why| not_stabilized(id, why))
+}
+
+/// Why a stabiliser some of whose frames fall outside the IMU's span
+/// can't be applied, the warning's "{why}": "the frames fall outside the
+/// IMU's span ({n} of {N}): Sync it". `None` when every frame is inside
+/// it.
+pub fn outside_why(s: &Stabilizer) -> Option<String> {
     let n = s.frames_outside();
     (n > 0).then(|| {
-        not_stabilized(
-            id,
-            format_args!(
-                "the frames fall outside the IMU's span ({n} of {}): Sync it",
-                s.motion().clock.frame_count()
-            ),
+        format!(
+            "the frames fall outside the IMU's span ({n} of {}): Sync it",
+            s.motion().clock.frame_count()
         )
     })
 }

@@ -28,6 +28,7 @@ use spherecut_render::{Depth, Filter, Gpu, Image};
 use super::Ctx;
 use super::project::folder_error;
 use crate::contract::Warning;
+use crate::contract::codes::warnings::NOT_STABILIZED;
 use crate::error::{ToolError, codes};
 use crate::roots::Opened;
 use crate::still::{self, DecodedPair, Failure, PairUnopened, Still, StillPair};
@@ -357,9 +358,8 @@ pub struct Renderer<'g> {
     /// [`Renderer::info`] gives.
     pair: Option<(Option<Time>, VideoStreamInfo)>,
     /// The media's stabilisation (M4.8, design 4.3): `S` at each decoded
-    /// frame's time turns its views; `None` at Off. Nothing sets it before
-    /// M4 unit 8C.
-    #[expect(dead_code, reason = "M4 unit 8C reads it")]
+    /// frame's time turns its views; `None` at Off or where it can't be
+    /// applied, which `open`'s `not_stabilized` warning says.
     stab: Option<Arc<Stabilizer>>,
 }
 
@@ -468,11 +468,18 @@ impl<'g> Renderer<'g> {
                 Some((end, info))
             }
         };
+        // The media's block, as the export applies it: what can't be
+        // applied is a warning, and the frames are drawn as at Off.
+        let applied = spherecut_export::stabilize::applied(media);
+        if let Some(w) = applied.warning {
+            tracing::info!("mcp: {w}");
+            warnings.push(Warning::new(NOT_STABILIZED, w));
+        }
         Ok(Renderer {
             opened,
             filter: filter(gpu),
             pair,
-            stab: None,
+            stab: applied.stab,
         })
     }
 
@@ -505,7 +512,10 @@ impl<'g> Renderer<'g> {
         })
     }
 
-    /// `decoded` through `views`, at their size, in `depth`.
+    /// `decoded` through `views`, at their size, in `depth`: turned by
+    /// the media's stabilisation at the decoded frame's own clip time
+    /// (D109: `S⁻¹ · q`, every sub-view by the one `S`), as the export
+    /// turns it.
     pub fn render(
         &mut self,
         decoded: &Decoded,
@@ -516,6 +526,18 @@ impl<'g> Renderer<'g> {
             draw: still::Draw::View,
             filter: self.filter,
             depth,
+        };
+        let turned;
+        let views = match &self.stab {
+            Some(stab) => {
+                let t = match &decoded.picture {
+                    Picture::One(d) => d.frame.time,
+                    Picture::Pair(d) => d.frames[0].time,
+                };
+                turned = views.clone().turned(stab.at_clip(t.to_secs_f64()));
+                &turned
+            }
+            None => views,
         };
         match (&mut self.opened, &decoded.picture) {
             (Stills::One(still), Picture::One(d)) => {

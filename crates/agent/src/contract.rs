@@ -15,6 +15,7 @@ use std::path::Path;
 
 use serde::Serialize;
 use spherecut_core::FrameTime;
+use spherecut_core::project::StabilizeMode;
 use spherecut_core::time::{FrameRate, Time};
 use spherecut_core::video::ColorInfo;
 use spherecut_export::warning::codes as export_warnings;
@@ -22,9 +23,11 @@ use spherecut_export::{ExportError, Fallback};
 use spherecut_media::MediaError;
 pub use spherecut_media::camera::GeometryInfo;
 use spherecut_media::doctor::{DoctorReport, Severity};
-use spherecut_media::motion::StabilizeInfo;
+use spherecut_media::motion::{ClockKind, StabilizeInfo, Stabilizer};
 use spherecut_media::probe::{self, ProbeError, ProbeReport};
 use spherecut_render::RenderError;
+use spherecut_sphere::DQuat;
+use spherecut_sphere::orient::Ypr;
 
 use crate::doctor_file::FileCheck;
 
@@ -388,10 +391,91 @@ pub struct FrameResult {
     pub stitch: Option<StitchInfo>,
     /// The stabilisation the frame was turned by (`--stabilize`, or with
     /// `--project` the media's block; M4.8, design 4.3): the block, the
-    /// shown frame's IMU time and what was found. Left out of the JSON
-    /// until M4 unit 8C sets it, so frame's document is unchanged.
+    /// shown frame's IMU time, its `S` and what was found. Left out of
+    /// the JSON at Off and where it couldn't be applied (a
+    /// `not_stabilized` warning says why), so an unstabilised frame's
+    /// document is version 1's as M3 printed it.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub stabilize: Option<StabilizeInfo>,
+    pub stabilize: Option<FrameStabilize>,
+}
+
+/// A frame's stabilisation as `frame` prints it (design 4.3): the block,
+/// the shown frame's place on the IMU's clock, and `S` as yaw, pitch and
+/// roll, for a reader's eye only.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FrameStabilize {
+    /// `lock`, `follow` or `free`.
+    pub mode: StabilizeMode,
+    pub smoothing_s: f64,
+    pub heading_offset_deg: f64,
+    /// Null for no limit.
+    pub max_correction_deg: Option<f64>,
+    /// Lock's reference, clip seconds.
+    pub reference_s: f64,
+    pub sync_offset_ms: f64,
+    /// The shown frame's time on the IMU's clock, seconds: its exposure
+    /// stamp plus the model's δ_cam plus `sync_offset_ms`.
+    pub imu_time_s: f64,
+    /// `S` (display from rig) as Spherecut's yaw, pitch and roll in
+    /// degrees (`orient::Ypr`).
+    pub s_deg: YprDeg,
+    /// Frames of the file outside the IMU's span: 0 here, since a file
+    /// with any is rendered as at Off with a warning.
+    pub frames_outside: usize,
+    /// The camera model whose IMU was measured, such as `X5`.
+    pub model: &'static str,
+    /// `exposure` (the file's exposure stamps) or `pts`.
+    pub clock: ClockKind,
+}
+
+/// Yaw, pitch and roll in degrees.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct YprDeg {
+    pub yaw: f64,
+    pub pitch: f64,
+    pub roll: f64,
+}
+
+impl FrameStabilize {
+    /// `stab`'s for the frame shown at clip time `clip_s`, whose `S` is
+    /// `s` (`stab.at_clip(clip_s)`, which the render turned by).
+    pub fn of(stab: &Stabilizer, clip_s: f64, s: DQuat) -> FrameStabilize {
+        let StabilizeInfo {
+            mode,
+            smoothing_s,
+            heading_offset_deg,
+            max_correction_deg,
+            reference_s,
+            sync_offset_ms,
+            frames_outside,
+            model,
+            clock,
+            ..
+        } = stab.info();
+        // Degrees to a millionth, as frame's view is printed.
+        let deg = |r: f64| (r.to_degrees() * 1e6).round() / 1e6 + 0.0;
+        let ypr = Ypr::from_quat(s);
+        FrameStabilize {
+            mode,
+            smoothing_s,
+            heading_offset_deg,
+            max_correction_deg,
+            reference_s,
+            sync_offset_ms,
+            imu_time_s: stab
+                .motion()
+                .clock
+                .imu_time(clip_s, sync_offset_ms / 1000.0),
+            s_deg: YprDeg {
+                yaw: deg(ypr.yaw),
+                pitch: deg(ypr.pitch),
+                roll: deg(ypr.roll),
+            },
+            frames_outside,
+            model,
+            clock,
+        }
+    }
 }
 
 /// How `frame` stitched a camera's pair of lenses.
@@ -648,6 +732,13 @@ pub struct RenderResult {
     pub bytes: u64,
     /// Frames whose motion blur needed more views than the cap.
     pub blur_capped: u64,
+    /// The clip's media's stabilisation as the export applied it (M4.8,
+    /// design 4.3): its block, `frames_outside` and the clock, with no
+    /// one frame's time. Left out at Off and where it couldn't be
+    /// applied (a `not_stabilized` warning says why), so an unstabilised
+    /// render's document is version 1's as M3 printed it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stabilize: Option<StabilizeInfo>,
     /// The checks the file passed, in order.
     pub checks: Vec<RenderCheck>,
     /// Where the time went.
