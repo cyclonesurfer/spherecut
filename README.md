@@ -35,7 +35,11 @@ today:
   (M3.10, DECISIONS D70). View ▸ Raw lenses shows its lenses flat, side by
   side, and the Stitch tab shows each lens's numbers and the seam's
   width and distance, every change one undo step, and a seam view of
-  where the lenses blend, which edits nothing. A
+  where the lenses blend, which edits nothing. Its Measure seam gives a
+  seam number with its biggest term and a hint ("Mostly roll: drag lens
+  B along the seam"), and Estimate distance sets the distance from about
+  2 s of the clip around the playhead, one undo step, waiting while the
+  viewer plays (M3.13). A
   camera file without a calibration, a camera the built-in table doesn't
   stitch, or lenses that won't play as pairs show as lenses, with a
   notice that says why.
@@ -295,7 +299,11 @@ spherecut clip.mp4 --adapter cpu           # render on lavapipe (or part of a GP
 ```
 
 Drag the picture to look around; with Ctrl held the drag is free to
-roll. Scroll (or Ctrl+scroll) to zoom about the pointer, or + and − to
+roll. On a camera's stitched pair, an Alt-drag within 8° of the seam
+turns lens B so that what you grabbed follows the pointer along the
+seam, and a Shift+Alt drag from there, up or down, sets the distance
+nearer or farther, each one undo step; an Alt-drag away from the seam looks
+around as a plain drag does. Scroll (or Ctrl+scroll) to zoom about the pointer, or + and − to
 zoom about the centre.
 Touchpad pinch doesn't reach applications under winit on Linux yet, so
 two-finger scrolling zooms. 1, 2 and 3 switch to rectilinear, fisheye
