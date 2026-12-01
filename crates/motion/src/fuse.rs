@@ -1284,10 +1284,15 @@ mod tests {
     /// A case's IMU as the X5 reads it (noise, jitter, ranges, mounting),
     /// with `gyro_bias`.
     fn x5_config(gyro_bias: DVec3) -> ImuConfig {
+        x5_seeded(gyro_bias, 17)
+    }
+
+    /// [`x5_config`] with its noise from `seed`.
+    fn x5_seeded(gyro_bias: DVec3, seed: u64) -> ImuConfig {
         ImuConfig {
             gyro_bias,
             mount: x5_mount(),
-            ..ImuConfig::x5(17)
+            ..ImuConfig::x5(seed)
         }
     }
 
@@ -1310,7 +1315,17 @@ mod tests {
     /// still spans: the fusion and its tilt errors. As [`fuse`] does, it
     /// re-levels after no lockout.
     fn run(traj: &Trajectory, gyro_bias: DVec3, variant: Variant) -> (Fused, Vec<(f64, f64)>) {
-        let series = series_of(traj, &x5_config(gyro_bias));
+        run_seeded(traj, gyro_bias, variant, 17)
+    }
+
+    /// [`run`] with the IMU's noise from `seed`.
+    fn run_seeded(
+        traj: &Trajectory,
+        gyro_bias: DVec3,
+        variant: Variant,
+        seed: u64,
+    ) -> (Fused, Vec<(f64, f64)>) {
+        let series = series_of(traj, &x5_seeded(gyro_bias, seed));
         let bias = estimate_bias(&series);
         let params = FusionParams::with_mount(x5_mount());
         let fused = fuse_variant(&series, &bias, &params, variant);
@@ -1670,23 +1685,47 @@ mod tests {
     /// Controls (m4-plan 6.4): the adaptive weights forced to 1 (and no
     /// hold-off) fail the toss and the car turn.
     ///
+    /// The toss's failure is the noise's: in freefall the accelerometer
+    /// reads only its noise, whose direction a weight of 1 pulls the tilt
+    /// to (with a noiseless IMU forced weights lean the toss only 0.2°).
+    /// So one seed's worst tilt is anywhere from 1.7° to 3.8° (41 seeds,
+    /// mean 2.82°, σ 0.49°), and on some seeds the control passes; the
+    /// mean over seeds 1 to 8 is the control (2.5° to 3.1° over every
+    /// run of 8 consecutive seeds from 0 to 40, σ of a mean of 8 about
+    /// 0.17°). The car turn's is the filter's alone: 17.46° on every
+    /// seed, to 0.004°.
+    ///
     /// The merry-go-round is no control: forced to 1 it leans only 1.2°,
     /// under its 2° bound, because its centripetal pull turns with the
     /// camera at 1 rev/s, so in the world it pulls the tilt a different way
     /// every 0.1 s and averages out over each turn.
     #[test]
     fn weights_forced_to_one_fail_toss_and_car_turn() {
-        for (traj, min) in [
-            (Trajectory::toss(SECONDS), 2.3),
-            (Trajectory::car_turn(SECONDS), 10.0),
-        ] {
-            let (_, e) = run(&traj, STILL_BIAS, Variant::WeightsOne);
-            let off = must_fail(
-                &format!("weights forced to 1 on {}", traj.name()),
-                at_most(worst(&e, |_| true), 2.0),
-            );
-            assert!(off > min, "{}: {off}°", traj.name());
-        }
+        let toss = Trajectory::toss(SECONDS);
+        let seeds = 1..=8u64;
+        let mean = seeds
+            .clone()
+            .map(|seed| {
+                let (_, e) = run_seeded(&toss, STILL_BIAS, Variant::WeightsOne, seed);
+                worst(&e, |_| true)
+            })
+            .sum::<f64>()
+            / seeds.count() as f64;
+        let off = must_fail(
+            "weights forced to 1 on the toss, over 8 seeds",
+            at_most(mean, 2.0),
+        );
+        assert!(off > 2.3, "toss: {off}°");
+        let (_, e) = run(
+            &Trajectory::car_turn(SECONDS),
+            STILL_BIAS,
+            Variant::WeightsOne,
+        );
+        let off = must_fail(
+            "weights forced to 1 on the car turn",
+            at_most(worst(&e, |_| true), 2.0),
+        );
+        assert!(off > 10.0, "car turn: {off}°");
         let (_, e) = run(
             &Trajectory::merry_go_round(SECONDS),
             STILL_BIAS,
@@ -1785,7 +1824,10 @@ mod tests {
 
     /// A level 90° turn with clean gravity: the fused heading turns 90°,
     /// not 45° (the two passes' heading references never meet in the
-    /// average), and the orientation matches the truth.
+    /// average), and the orientation matches the truth. A noiseless IMU:
+    /// the X5's gyro noise walks the heading by up to 0.015° over these
+    /// 6 s (41 seeds), the size of the bound, which only the seed it
+    /// happened to use kept under it.
     #[test]
     fn a_level_turn_keeps_its_whole_angle() {
         let traj = Trajectory::from_fn("level turn", 6.0, |t| {
@@ -1795,7 +1837,7 @@ mod tests {
         });
         let config = ImuConfig {
             mount: x5_mount(),
-            ..ImuConfig::x5(5)
+            ..ImuConfig::ideal()
         };
         let series = series_of(&traj, &config);
         let fused = fuse(
@@ -2024,7 +2066,10 @@ mod tests {
     /// table), pinned so that a later tuning can't make it worse unseen:
     /// m4-plan 6.4's 2° holds only from about 0.35 g. None of these
     /// re-levels (a sustained acceleration never reads as settled
-    /// gravity past `agree_end`).
+    /// gravity past `agree_end`). Each pin has 5 % and 0.05° of room: at
+    /// 0.3 g, on the knife edge of the curve, the noise's seed moves the
+    /// lean from 8.07° to 8.29° (41 seeds; elsewhere by 0.02° at most),
+    /// past a flat 0.05°.
     #[test]
     fn car_turn_leans_by_lateral_g() {
         let params = FusionParams::with_mount(x5_mount());
@@ -2043,7 +2088,7 @@ mod tests {
             let fused = fuse(&series, &estimate_bias(&series), &params).unwrap();
             let lean = worst(&tilt_errors(&traj, &fused), |_| true);
             assert_eq!(
-                at_most(lean, pinned + 0.05).passes(),
+                at_most(lean, pinned * 1.05 + 0.05).passes(),
                 Some(true),
                 "{side} g: {lean}° against {pinned}°"
             );

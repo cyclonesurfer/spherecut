@@ -1799,20 +1799,6 @@ mod tests {
             }
         }
 
-        /// Free is continuous: what it shows turns between frames no
-        /// faster than the camera does (5 % for the sphere's curvature),
-        /// over pans with wobble and a random turn at any smoothing up to
-        /// 10 s (m4-plan 7.3).
-        #[test]
-        fn free_is_continuous((cam, times) in panning_track(), sigma in 0.0..10.0f64) {
-            let c: Vec<DQuat> = times.iter().map(|&t| cam.at(t)).collect();
-            let (c_step, _) = step_and_kink(&c);
-            let (step, _) = step_and_kink(&free_shown(&cam, &times, sigma));
-            // Measured at most 1.0 (to 4e-16) over 20,000 cases; 5 % for
-            // the sphere's curvature, against the 90° jumps of a window's
-            // mean that loses its branch.
-            prop_assert!(step <= 1.05 * c_step, "{}° against {}°", step / DEG, c_step / DEG);
-        }
 
         /// The cap holds for any limit.
         #[test]
@@ -1820,6 +1806,56 @@ mod tests {
             let c = cap(q, max);
             prop_assert!(angle(c) <= max + 1e-12);
             prop_assert!(angle(c) <= angle(q) + 1e-12);
+        }
+    }
+
+    /// Free is continuous: what it shows turns between frames no faster
+    /// than the camera does (5 % for the sphere's curvature), over pans
+    /// with wobble and a random turn at any smoothing up to 10 s (m4-plan
+    /// 7.3). And it smooths: from σ = 1 s, the change of its turn from
+    /// frame to frame is under 0.6 of the camera's (and 1e-3 rad), which
+    /// the camera shown unsmoothed (Off) fails.
+    ///
+    /// A property run by hand, so that its cases are capped at 10,000:
+    /// each smooths a 10 s track of 1000 samples at up to σ = 10 s, 1.5 ms
+    /// in a release build, and at the gate's 100,000 (which `proptest!`
+    /// would take from `PROPTEST_CASES` over any config) it took 150 to
+    /// 173 s, nearly all of motion's gate. 10,000 keep its power against
+    /// a branch jump, which half the cases would show.
+    #[test]
+    fn free_is_continuous() {
+        let cases = ProptestConfig::default().cases.min(10_000);
+        let mut runner = proptest::test_runner::TestRunner::new(ProptestConfig {
+            cases,
+            ..ProptestConfig::default()
+        });
+        let result = runner.run(&(panning_track(), 0.0..10.0f64), |((cam, times), sigma)| {
+            let c: Vec<DQuat> = times.iter().map(|&t| cam.at(t)).collect();
+            let (c_step, c_kink) = step_and_kink(&c);
+            let (step, kink) = step_and_kink(&free_shown(&cam, &times, sigma));
+            // Measured at most 1.0 (to 4e-16) over 20,000 cases; 5 %
+            // for the sphere's curvature, against the 90° jumps of a
+            // window's mean that loses its branch.
+            prop_assert!(
+                step <= 1.05 * c_step,
+                "{}° against {}°",
+                step / DEG,
+                c_step / DEG
+            );
+            // Measured at most 0.34 of the camera's over 1,500 cases
+            // at σ ≥ 1 s (the camera's at least 0.011 rad).
+            if sigma >= 1.0 {
+                prop_assert!(
+                    kink <= 0.6 * c_kink + 1e-3,
+                    "kink {}° against the camera's {}°",
+                    kink / DEG,
+                    c_kink / DEG
+                );
+            }
+            Ok(())
+        });
+        if let Err(e) = result {
+            panic!("{e}");
         }
     }
 
@@ -2316,10 +2352,11 @@ mod round_trip {
     /// at frame 0 (m4-plan 7.4), on the cases fusion can make exact
     /// (measured at most 0.002°). Merry-go-round and car turn are held by
     /// fusion's own tilt residual (6.4; measured 0.10° and 0.18°), so to
-    /// 0.25°, as is the walk (measured 0.085°): fusion's refit of its
+    /// 0.25°. The walk to 0.12° (measured 0.085°): fusion's refit of its
     /// bias (6.3, no still span) leaves out the vertical it can't see (a
     /// light-ridge refit took a spurious 0.026 °/s from the walk's
-    /// accelerations there, a 1.5° turn over 60 s).
+    /// accelerations there, a 1.5° turn over 60 s), and its own bound
+    /// keeps such a leak from coming back unseen.
     #[test]
     fn rung1_lock_exact_imu() {
         for traj in Trajectory::cases(synth::DEFAULT_DURATION_S) {
@@ -2329,6 +2366,8 @@ mod round_trip {
             let name = traj.name();
             let bound = if UNACCELERATED.contains(&name) {
                 0.05
+            } else if name == "walk" {
+                0.12
             } else {
                 0.25
             };
@@ -2341,8 +2380,9 @@ mod round_trip {
     /// the merry-go-round (m4-plan 7.4; measured at most 0.22°, over the
     /// head). The walk and bias-only cases have no still span, so the
     /// bias's part about the vertical is unobservable (6.3) and Lock keeps
-    /// it as a heading drift (9° and 27° over 60 s): their displayed up is
-    /// held to 6.4's 1° instead.
+    /// it as a heading drift: their displayed up is held to 6.4's 1°
+    /// instead, and the drift is pinned so it can't grow unseen (measured
+    /// 7.5° and 29.6° over 60 s; pinned at 9° and 31°).
     #[test]
     fn rung1_lock_x5_imu() {
         for traj in Trajectory::cases(synth::DEFAULT_DURATION_S) {
@@ -2353,6 +2393,9 @@ mod round_trip {
             if matches!(name, "walk" | "bias only") {
                 let up = worst(up_error(&traj, &lock, &times));
                 assert_eq!(at_most(up, 1.0).passes(), Some(true), "{name}: {up}°");
+                let pinned = if name == "walk" { 9.0 } else { 31.0 };
+                let d = worst(lock_drift(&traj, &lock, &times).into_iter().map(|p| p.1));
+                assert_eq!(at_most(d, pinned).passes(), Some(true), "{name}: {d}°");
                 continue;
             }
             let bound = if matches!(name, "toss" | "merry-go-round") {

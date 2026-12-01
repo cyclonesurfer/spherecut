@@ -814,9 +814,12 @@ mod tests {
             assert!((0.98..1.02).contains(&sg), "gyro axis {axis}: {sg}");
             assert!((0.98..1.02).contains(&sa), "accel axis {axis}: {sa}");
         }
-        // The bias shows in the mean: 0.075 °/s / √59k is 3e-4 °/s.
+        // The bias shows in the mean: 0.075 °/s / √59k is 3e-4 °/s an
+        // axis, so the miss's length is about 5e-4 °/s and 1e-3 °/s is
+        // only about 3 σ of it (one of 40 other seeds missed by 1.03e-3);
+        // 2e-3 is over 6 σ an axis.
         assert!(
-            (mean_g - STILL_BIAS).length() < 1e-3 * DEG,
+            (mean_g - STILL_BIAS).length() < 2e-3 * DEG,
             "{}",
             mean_g / DEG
         );

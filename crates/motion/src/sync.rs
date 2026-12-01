@@ -1090,7 +1090,11 @@ mod tests {
             ..SyncParams::default()
         };
         let got = sync(&pts, &series, Some(&m), &centred).unwrap();
-        assert!((got.delta_s - (12.0 + DELTA)).abs() < 3e-4, "{}", got.delta_s);
+        assert!(
+            (got.delta_s - (12.0 + DELTA)).abs() < 3e-4,
+            "{}",
+            got.delta_s
+        );
     }
 
     /// Motion about one axis leaves a fitted mount free about it: refused;
