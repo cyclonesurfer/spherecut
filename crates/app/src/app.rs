@@ -22,6 +22,7 @@ use spherecut_render::{DebugMode, Filter, Framing, Gpu, SlotGeom, ViewParams};
 use spherecut_sphere::grab::{GrabFit, GrabStart};
 
 use crate::doc::Doc;
+use crate::fine_tune::SeamDragKind;
 use crate::jobs::{Job, Poll};
 use crate::notices::{
     LENSES_EAC_PAIR, LENSES_EQUIRECT, LENSES_NO_CAMERA, LENSES_OTHER_TRACKS, Notice, NoticeKind,
@@ -629,8 +630,11 @@ impl AppState {
     /// A drag whose widget went from under it (its key deleted or undone
     /// mid-drag) gets no release: once egui drags nothing it is let go,
     /// unkept, so it moves nothing later and no longer holds the export
-    /// to the UI's pace.
-    fn let_go_of_lost_drags(&mut self, ctx: &egui::Context) {
+    /// to the UI's pace. A seam drag is let go the same way
+    /// ([`crate::fine_tune::seam_drag_cancel`]), unless the smoke driver
+    /// holds it ([`crate::fine_tune::hold_seam_drag_for_driver`]): no
+    /// pointer drags that one, so it is passed over.
+    pub(crate) fn let_go_of_lost_drags(&mut self, ctx: &egui::Context) {
         if ctx.dragged_id().is_some() {
             return;
         }
@@ -641,6 +645,9 @@ impl AppState {
         r.front_drag = None;
         if lost && let Some(doc) = &mut r.doc {
             doc.end_preview();
+        }
+        if r.stitch.seam_drag.as_ref().is_some_and(|d| !d.driver()) {
+            crate::fine_tune::seam_drag_cancel(self);
         }
         self.drag = None;
         self.drag_from = None;
@@ -1444,7 +1451,9 @@ impl AppState {
 
     /// The transport, view and project keys, while no text field has
     /// focus. egui matches a key without Shift or Alt whether they are
-    /// held or not, so the chords go first.
+    /// held or not, so the chords go first. Alt held through a seam drag
+    /// leaves Alt+K, Alt+[ and Alt+] as they are: a key is a key press,
+    /// and a drag presses none.
     fn keys(&mut self, ui: &mut egui::Ui) {
         if ui.ctx().text_edit_focused() {
             return;
@@ -1809,6 +1818,16 @@ impl AppState {
 
     /// Drag to look around, and zoom with the wheel or a pinch, the
     /// pointer mapped through the output frame when there is one.
+    ///
+    /// An Alt press near the seam of the stitched pair starts a seam drag
+    /// in place of the look drag (M3 plan 13.4,
+    /// [`crate::fine_tune::seam_drag_start`]): Alt alone turns lens B,
+    /// Shift+Alt drags the distance vertically. Which it is is fixed at
+    /// the press: Shift or Alt let go of mid-drag changes nothing, and
+    /// Ctrl's free mode is the look drag's alone. Its moves preview the
+    /// tune, Escape lets it go unkept and its release is one step; it
+    /// turns no view and sets no release of one. An Alt press away from
+    /// the seam, or with the window not stitched, is the look drag.
     fn look_ui(
         &mut self,
         ui: &egui::Ui,
@@ -1826,22 +1845,45 @@ impl AppState {
         if response.drag_started_by(egui::PointerButton::Primary)
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
-            self.view.cancel_morph();
-            self.drag = Some(self.view.grab(point(origin)));
-            self.drag_from = Some((self.view.q, self.reframe.look));
+            let (alt, shift) = ui.input(|i| (i.modifiers.alt, i.modifiers.shift));
+            let kind = if shift {
+                SeamDragKind::Distance
+            } else {
+                SeamDragKind::Turn
+            };
+            let seam = alt
+                && self.stitched()
+                && crate::fine_tune::seam_drag_start(self, kind, point(origin), origin.y);
+            if !seam {
+                self.view.cancel_morph();
+                self.drag = Some(self.view.grab(point(origin)));
+                self.drag_from = Some((self.view.q, self.reframe.look));
+            }
         }
         if response.dragged_by(egui::PointerButton::Primary)
-            && let (Some(mut start), Some(pos)) = (self.drag, response.interact_pointer_pos())
+            && let Some(pos) = response.interact_pointer_pos()
         {
-            let fit = self.view.drag_to(&mut start, point(pos), free);
-            self.drag = Some(start);
-            self.last_fit = Some(fit);
+            if self.reframe.stitch.seam_drag.is_some() {
+                crate::fine_tune::seam_drag_to(self, point(pos), pos.y);
+            } else if let Some(mut start) = self.drag {
+                let fit = self.view.drag_to(&mut start, point(pos), free);
+                self.drag = Some(start);
+                self.last_fit = Some(fit);
+            }
         }
         if response.drag_stopped() {
-            self.drag = None;
-            match self.drag_from.take() {
-                Some((q, look)) if escaped(ui) => self.cancel_look(q, look),
-                _ => self.reframe.released = true,
+            if self.reframe.stitch.seam_drag.is_some() {
+                if escaped(ui) {
+                    crate::fine_tune::seam_drag_cancel(self);
+                } else {
+                    crate::fine_tune::seam_drag_release(self);
+                }
+            } else {
+                self.drag = None;
+                match self.drag_from.take() {
+                    Some((q, look)) if escaped(ui) => self.cancel_look(q, look),
+                    _ => self.reframe.released = true,
+                }
             }
         }
         if response.hovered()

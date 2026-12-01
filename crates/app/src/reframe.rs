@@ -1414,7 +1414,8 @@ impl AppState {
     }
 
     /// Play, a seek or a step: a change under way is kept as key edits
-    /// if it can be, and the viewer goes back to the keyed view.
+    /// if it can be, and the viewer goes back to the keyed view. A seam
+    /// drag under way is let go, unkept.
     pub fn end_look(&mut self) {
         if matches!(self.reframe.look, Look::Editing { .. }) {
             self.commit_look();
@@ -1426,10 +1427,11 @@ impl AppState {
         self.reframe.seen = None;
         self.reframe.follow = None;
         // A number or a curve being changed is let go, unkept: the
-        // Inspector's and the Stitch pane's.
+        // Inspector's and the Stitch pane's; and a seam drag.
         self.reframe.inspector.editing = None;
         self.reframe.stitch.editing = None;
         self.reframe.curves.cancel();
+        crate::fine_tune::seam_drag_cancel(self);
         if let Some(doc) = &mut self.reframe.doc {
             doc.end_preview();
         }

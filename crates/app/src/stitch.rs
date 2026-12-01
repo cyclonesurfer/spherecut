@@ -38,7 +38,9 @@ use spherecut_sphere::rig::{
 
 use crate::app::AppState;
 use crate::doc::Doc;
-use crate::fine_tune::{Estimating, MeasureKey, Measuring, SeamDrag};
+use crate::fine_tune::{
+    DISTANCE_DRAG_STEP, Estimating, MeasureKey, Measuring, SEAM_DRAG_STEP, SeamDrag,
+};
 use crate::inspector::{Action, Field, Form, stitch_speed};
 use crate::notices::{Notice, NoticeKind};
 use crate::source::{self, SWAP_LENSES};
@@ -65,7 +67,7 @@ pub struct StitchPane {
     /// once the tiles are drawn, and clears it.
     drawn: bool,
     /// The seam drag under way (M3 plan 13.4: Alt or Shift+Alt near the
-    /// seam in the viewer). Nothing reads it before M3.13 unit (b).
+    /// seam in the viewer).
     pub seam_drag: Option<SeamDrag>,
     /// Measure seam's job while it runs. Nothing reads it before
     /// M3.13 unit (b).
@@ -991,7 +993,16 @@ fn seam_section(
             ui.label(line);
         }
     }
-    refusal_line(ui, refusal, &[SEAM_WIDTH_STEP, DISTANCE_STEP]);
+    refusal_line(
+        ui,
+        refusal,
+        &[
+            SEAM_WIDTH_STEP,
+            DISTANCE_STEP,
+            SEAM_DRAG_STEP,
+            DISTANCE_DRAG_STEP,
+        ],
+    );
     ui.horizontal_wrapped(|ui| {
         ui.label("Seam view");
         for (view, label) in SEAM_VIEWS {
