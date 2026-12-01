@@ -679,8 +679,10 @@ For development and the tests:
 ## Development
 
 ```sh
-cargo xtask check        # rustfmt, clippy and rustdoc -D warnings, the MSRV build, Tier 1 tests, doc tests, cargo-deny, cargo-audit
+cargo xtask check        # rustfmt, clippy and rustdoc -D warnings, the MSRV build, Tier 1 tests but the heavy set, doc tests, cargo-deny, cargo-audit
+cargo xtask check --merge   # the same and the heavy set: the run before every push to main
 cargo xtask check --fix  # same, applying rustfmt
+cargo xtask heavy        # the heavy set alone (--release for a release build)
 cargo xtask gen-media    # synthetic test clips into test-media/ (--quick skips the 4K clip, --out <dir>)
 cargo xtask hw-test      # Tier 2 run on real hardware; report in hw-reports/
 cargo xtask hw-test --list   # the Tier 2 tests it would run
@@ -705,9 +707,22 @@ when rustup or the toolchain is missing (`rustup toolchain install 1.95
 --profile minimal`); under CI it fails instead. Clippy's network lints,
 rustdoc, the MSRV build and cargo-deny's bans each also run on a scratch
 crate made to fail them, and a check whose control passes fails
-(DECISIONS D8, D32). It needs `cargo install --locked cargo-deny cargo-audit`
-once (or `--no-supply-chain` to skip those two), strace, and ALSA's
-development files: it stops first if `strace -V` fails or pkg-config
+(DECISIONS D8, D32). Its Tier 1 run leaves out, and says so, the
+heavy set, Tier 1 tests too slow for every check (`xtask/src/heavy.rs`,
+Pat's choices of 2026-12-01, DECISIONS D60): render's `fit_recovery`,
+cli's `rig_fit_e2e` and export's `stitched` whole, and the rung 4 end
+to end tests of the window, the CLI and agents by their names. `cargo
+xtask check --merge` runs everything the check runs and then the heavy
+set, and is the check to run before every push to main; `cargo xtask
+fit-matrix` runs the fit's two binaries of it after the matrix, and
+`cargo xtask heavy` the set alone. A heavy test is an ordinary test:
+plain `cargo test` runs it, and no Tier 2 run lists it. The Tier 1
+run's leaving the set out and the heavy step each also run on a
+scratch workspace with a failing heavy test and a failing heavy
+binary, which the one must leave out and the other fail. The check
+needs `cargo install --locked cargo-deny cargo-audit` once (or
+`--no-supply-chain` to skip those two), strace, and ALSA's development
+files: it stops first if `strace -V` fails or pkg-config
 finds no `alsa`, with the command that installs it (`sudo dnf install
 strace alsa-lib-devel`, `sudo pacman -S strace alsa-lib` or `sudo apt
 install strace libasound2-dev`).
@@ -718,8 +733,8 @@ and the MSRV build required, and `cargo xtask compat` against FFmpeg
 8.1.3 and 9.0.2 built by `scripts/build-ffmpeg.sh`. It runs only when
 started by hand (Actions, check, Run workflow) until Pat turns its push
 trigger on, and it can't run Tier 2, the benchmarks or Tier 1 on a real
-GPU, so the full check, compat and property-test runs before a push
-stay the rule.
+GPU, so the full check (`cargo xtask check --merge`, with the heavy
+set), compat and property-test runs before a push stay the rule.
 
 Tests come in three kinds. Tier 1 runs anywhere, including machines without
 a GPU. It needs the FFmpeg codecs listed above and Mesa's lavapipe Vulkan

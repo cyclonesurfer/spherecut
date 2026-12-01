@@ -10329,6 +10329,52 @@ Revisit if: a control proves flaky in a way that its check isn't, or
 the ladder's thresholds stop separating a right rig from a wrong one
 (M3.21's review judges them again).
 
+*Updated 2026-12-01 (Pat's choices on the heavy tests, built in
+M3.11's fix round):* rules 5 and 6 part for a few slow suites. On the
+card "How should the check carry M3.6's slow new fit tests (about 130 s
+against a planned 18 s)?" Pat chose "Run the heavy ones before
+merges": "The fit's recovery and end-to-end tests run before every push
+to main and in fit-matrix, not in every check. The everyday check
+grows by about 15 s." On the card "How should the check carry M3.11's
+slow export tests (about 3 minutes against a planned 15 s)?" Pat chose
+the same at 01:34Z: "Rung 4's export comparisons, most of the 3
+minutes, run before every push to main, as you chose for the fit.
+Lighter M3.11 tests stay in every check." So xtask keeps one list, the
+heavy set (`xtask/src/heavy.rs`'s `HEAVY`, a line a test binary, which
+names the binary whole or its tests by name): render's `fit_recovery`
+and cli's `rig_fit_e2e` whole (the fit's), export's `stitched` whole,
+and the rung 4 end to end tests of the window (app's `stitch`), the
+CLI and agents (`render` in each) by their names. `cargo xtask check`
+leaves the set out of its Tier 1 run and says so: a whole binary by
+naming every other test target of the workspace to cargo, from `cargo
+metadata`, so that it isn't built or run, and a named test with
+libtest's `--exact --skip`. `cargo xtask check --merge` runs everything
+the check runs and then the heavy set, each line as its own cargo
+command, and fails unless each test the line holds passed (a test that
+fails, skips, or doesn't run because it was renamed or filtered out,
+fails it, named); rule 6's "full `cargo xtask check`" is now `cargo
+xtask check --merge`, before every push to main. `cargo xtask
+fit-matrix` runs the fit's lines after the matrix, and `cargo xtask
+heavy` the set alone. A flag of the check rather than a command of its
+own, since the run before a merge is everything the check runs and
+more, and one command can't leave half of it out. A heavy test is an
+ordinary `#[test]`, so plain `cargo test` runs it and no Tier 2 run
+(`--ignored`) lists it; `compat --test` and hw-test's own Tier 1 run
+still run all of Tier 1, the heavy set with it. The check's controls
+plant a scratch workspace with a failing heavy test and a failing heavy
+binary: its Tier 1 run must pass it with the set left out and fail it
+with either left in, and, with `--merge`, the heavy step must fail both,
+naming each with its panic. On this round's 4-core box, shared with
+another lane's builds and tests, in the dev profile, each binary alone:
+`fit_recovery` took 107.8 s, `rig_fit_e2e` 34.9 s and `stitched`
+95.9 s, and the window's, the CLI's and agents' rung 4 tests took
+17.7 s, 15.4 s and 22.6 s off their binaries' runs, so the everyday
+check's Tier 1 run is some 290 s shorter there; `cargo xtask heavy`
+took 404 s under a heavier load. Render's `fit` binary (44 tests, 11.8
+to 12.2 s quiet) is the one other fit binary over 10 s, and stays in
+the check. Rule 5 still holds every other suite to its row, and the
+slice note still records each heavy test's time.
+
 ## D61. Crates for M3: camera reads the vendors' bytes, media depends on it, no stitch crate
 
 *2026-11-01, M3 slice M3.2. The M3 plan, `docs/design/m3-plan.md`
