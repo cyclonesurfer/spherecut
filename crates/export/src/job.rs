@@ -167,9 +167,10 @@ pub struct ExportFault {
     /// strong count 0 when the result arrives in the new order, 1 in
     /// today's.
     pub alive: Option<Arc<()>>,
-    /// The job's thread forgets the job, its `Gpu` among it, in place of
-    /// dropping it: the export's device, and the threads its driver runs
-    /// for it, held for good, on purpose, the control of
+    /// The job's thread forgets the job, its `Gpu` among it, and the
+    /// decode stage its decoders, in place of dropping them: the export's
+    /// device and the threads its driver runs for it, and the decoders'
+    /// threads and open files, held for good, on purpose, the control of
     /// `tests/teardown.rs`, which finds what each job leaves behind.
     pub leak: bool,
 }

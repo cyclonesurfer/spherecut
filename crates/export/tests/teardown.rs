@@ -3,11 +3,13 @@
 //! export, each on a device of its own beside the window's (D56), so a
 //! thread, a device or an encoder that outlived its job would pile up
 //! with every export. Each reading is the process's own: its threads
-//! (`/proc/self/task`), among them each encoder's and each decoder's
-//! that FFmpeg runs, and the devices wgpu-core holds for their users on
-//! the instance the exports' devices come from. The suite is a binary of
-//! its own, one test, since a test beside it would start and end threads
-//! of its own while it reads.
+//! (`/proc/self/task`), among them the decoders' frame threads FFmpeg
+//! runs and lavapipe's for each device; the devices wgpu-core holds for
+//! their users on the instance the exports' devices come from; and its
+//! open files (`/proc/self/fd`), among them each decoder's source and
+//! each encoder's output while its writer lives. The suite is a binary
+//! of its own, one test, since a test beside it would start and end
+//! threads of its own while it reads.
 //!
 //! It prints each test's time against its budget (4.1 rule 5).
 
@@ -32,7 +34,7 @@ use spherecut_testkit::control::must_fail;
 /// controls ≤ 15 s (M3.11)" asked for by the M3.11 fix round that wrote
 /// the suite (2026-12-01), when the 15 s was already shared out among
 /// the slice's units, so it is over that row until the row is weighed
-/// again. Measured at 2.7 to 2.9 s alone on the 4-core box. It is printed
+/// again. Measured at 2.4 to 2.9 s alone on the 4-core box. It is printed
 /// against, never met by cutting a check, a control or an export.
 const BUDGET_S: f64 = 3.0;
 
@@ -73,16 +75,20 @@ struct Held {
     /// The devices wgpu-core holds for their users on `gpu`'s instance:
     /// each from its creation until its last handle drops.
     devices: usize,
+    /// Its open file descriptors, `/proc/self/fd`'s entries.
+    files: usize,
 }
 
 fn held(gpu: &Gpu) -> Held {
+    let count = |dir| std::fs::read_dir(dir).unwrap().count();
     let report = gpu
         .instance
         .generate_report()
         .expect("wgpu-core's report of the instance");
     Held {
-        threads: std::fs::read_dir("/proc/self/task").unwrap().count(),
+        threads: count("/proc/self/task"),
         devices: report.hub.devices.num_kept_from_user,
+        files: count("/proc/self/fd"),
     }
 }
 
@@ -91,6 +97,7 @@ fn nothing_left(before: Held, after: Held) -> Result<(), String> {
     let more: Vec<String> = [
         ("threads", before.threads, after.threads),
         ("devices", before.devices, after.devices),
+        ("open files", before.files, after.files),
     ]
     .into_iter()
     .filter(|(_, b, a)| a > b)
@@ -124,12 +131,13 @@ fn export(project: &Project, scratch: &Scratch, name: &str, fault: ExportFault) 
 /// flat at the draft's size in libx264 on a device of its own beside the
 /// test's, as the window's are. After one of each, which starts what a
 /// process keeps once it has exported (lavapipe's and FFmpeg's own), the
-/// process holds no more threads or devices after each of two more of
-/// each than it did before them.
+/// process holds no more threads, devices or open files after each of
+/// two more of each than it did before them.
 ///
-/// Control: the same exports with the job held past its end
-/// (`ExportFault::leak`: its device, and the threads lavapipe runs for
-/// it), given to the same check, each leave more behind.
+/// Control: the same exports with the job and its decoders held past
+/// their end (`ExportFault::leak`: its device and the thread lavapipe
+/// runs for it, the decoders' frame threads and their open sources),
+/// given to the same check, each leave more of all three behind.
 #[test]
 fn repeated_exports_leave_nothing_behind() {
     let _t = timed("repeated_exports_leave_nothing_behind");
@@ -202,5 +210,8 @@ fn repeated_exports_leave_nothing_behind() {
             nothing_left(was, held(gpu())),
         );
         eprintln!("{name}'s job held past its end: {left}");
+        for what in ["threads", "devices", "open files"] {
+            assert!(left.contains(&format!("more {what}")), "{name}: {left}");
+        }
     }
 }

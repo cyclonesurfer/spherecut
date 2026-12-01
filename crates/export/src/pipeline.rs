@@ -1054,7 +1054,10 @@ fn once(o: Once<'_>) -> Result<Attempt, Tried> {
     let (yuv_tx, yuv_rx) = mpsc::sync_channel(RENDERED_AHEAD);
     let busy = Arc::new(Busy::default());
     let pace = look.pace.clone();
-    let lens_fails = job.fault.lens_fails;
+    let faults = DecodeFaults {
+        lens_fails: job.fault.lens_fails,
+        leak: job.fault.leak,
+    };
     #[cfg(test)]
     let switches = switch::get();
     let decoding = spawn("export-decode", {
@@ -1062,15 +1065,7 @@ fn once(o: Once<'_>) -> Result<Attempt, Tried> {
         move || {
             #[cfg(test)]
             switch::set(switches);
-            decode(
-                lenses,
-                plan,
-                held_tx,
-                token,
-                &busy,
-                pace.as_deref(),
-                lens_fails,
-            )
+            decode(lenses, plan, held_tx, token, &busy, pace.as_deref(), faults)
         }
     })
     .map_err(Tried::Late)?;
@@ -1395,18 +1390,41 @@ struct Step {
     held: bool,
 }
 
+/// The faults of the job's that the decode stage plants, none by
+/// default.
+#[derive(Debug, Clone, Copy, Default)]
+struct DecodeFaults {
+    /// [`ExportFault::lens_fails`](crate::ExportFault::lens_fails).
+    lens_fails: Option<(usize, u64)>,
+    /// [`ExportFault::leak`](crate::ExportFault::leak): the stage forgets
+    /// its decoders as it ends.
+    leak: bool,
+}
+
 /// The decode stage, and where its frames were decoded.
 fn decode(
-    lenses: Vec<Lens>,
+    mut lenses: Vec<Lens>,
     plan: FramePlan,
     tx: SyncSender<Held>,
     token: StopToken,
     busy: &Busy,
     pace: Option<&Pace>,
-    lens_fails: Option<(usize, u64)>,
+    faults: DecodeFaults,
 ) -> (Ended, Seen) {
     let mut seen = Seen::default();
-    let ended = decode_frames(lenses, plan, tx, token, &mut seen, busy, pace, lens_fails);
+    let ended = decode_frames(
+        &mut lenses,
+        plan,
+        tx,
+        token,
+        &mut seen,
+        busy,
+        pace,
+        faults.lens_fails,
+    );
+    if faults.leak {
+        std::mem::forget(lenses);
+    }
     (ended, seen)
 }
 
@@ -1442,7 +1460,7 @@ fn pace_lens(pace: Option<&Pace>, token: &StopToken, lens: usize, n: Option<u64>
 /// decoder can't give fails the export with its time, naming the lens.
 #[expect(clippy::too_many_arguments, reason = "the stage's own inputs")]
 fn decode_frames(
-    mut lenses: Vec<Lens>,
+    lenses: &mut [Lens],
     plan: FramePlan,
     tx: SyncSender<Held>,
     token: StopToken,
@@ -2357,7 +2375,7 @@ mod tests {
             StopToken::never(),
             &Busy::default(),
             None,
-            None,
+            DecodeFaults::default(),
         );
         assert_eq!(seen, Seen::default(), "decoded in software");
         let got = rx
@@ -3056,7 +3074,7 @@ mod tests {
             StopToken::never(),
             &Busy::default(),
             pace,
-            None,
+            DecodeFaults::default(),
         );
         let ended = match ended {
             Ended::Done => Ok(()),
