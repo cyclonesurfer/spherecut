@@ -2,8 +2,11 @@
 //! machine's GPU or lavapipe: tiles in the request's order at the times
 //! they say, the views' and cube faces' markers where D33 puts them, the
 //! sphere's grid on the lines it labels, raw tiles of a file that isn't
-//! equirect, sheets, labels in their bands, the image budget, `output`, and
-//! every limit at the argument it is about.
+//! equirect, sheets, labels in their bands, the image budget, `output`,
+//! every limit at the argument it is about, and mode seam (M3 plan 14):
+//! lens A, lens B and their difference at both side seams and both poles,
+//! the seam's numbers on a planted roll of a project and of a file drawn
+//! under the X5's row, and what seam refuses.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -1731,6 +1734,19 @@ fn refused_so(
     }
 }
 
+/// That `e`, as an agent reads it, names none of the test's files: an
+/// error names a project's media by id and a file by its argument (F051).
+fn names_no_file(e: &ToolError) -> Result<(), String> {
+    let json = e.to_json().to_string();
+    match ["grid.mp4", ".insv", ".spherecut"]
+        .into_iter()
+        .find(|f| json.contains(f))
+    {
+        Some(f) => Err(format!("a file ({f}) named in an error: {json}")),
+        None => Ok(()),
+    }
+}
+
 /// The `next` of a refusal whose file shows its lenses only in `look`'s
 /// raw mode, as `tests/project.rs` has it.
 const RAW_VIEW: &str = "look at the file itself with mode \"raw\"";
@@ -1746,7 +1762,9 @@ const RAW_VIEW: &str = "look at the file itself with mode \"raw\"";
 /// 384², whose call's time and reading are printed; the rolled project
 /// for the equirect one; the lock's row with the lock's comparison off on
 /// this thread; the view taken out, `assume_equirect` false and two
-/// times), through the same check.
+/// times), each answering, through the same check. No refusal names a
+/// file (F051); its control is the lock's refusal worded by its file's
+/// path.
 #[test]
 fn look_seam_refuses_what_it_cannot_measure() {
     use spherecut_export::source::switch;
@@ -1877,12 +1895,20 @@ fn look_seam_refuses_what_it_cannot_measure() {
             "{name}: {} at {:?}: {:?}; valid {:?}; next {:?}",
             e.code, e.argument, e.message, e.valid, e.next
         );
-        let json = e.to_json().to_string();
-        assert!(
-            !json.contains("grid.mp4") && !json.contains(".insv") && !json.contains(".spherecut"),
-            "{name}: a file named in an error: {json}"
-        );
+        names_no_file(e).unwrap_or_else(|m| panic!("{name}: {m}"));
     }
+    // Control: the lock's row worded by its file's path, as F051 forbids.
+    let named = must_fail(
+        "a refusal that names its file",
+        names_no_file(
+            &ToolError::new(
+                codes::NOT_EQUIRECT,
+                Refusal::LensesDontLock { field: "stss" }.message(&stss_file),
+            )
+            .at("project"),
+        ),
+    );
+    eprintln!("control, a refusal that names its file: {named}");
 
     // Controls: each request made valid.
     let at_small = Instant::now();
@@ -1903,6 +1929,19 @@ fn look_seam_refuses_what_it_cannot_measure() {
         let _skipping = switch::skip(switch::ALL);
         seam(&dir.tools(), json!({"project": unlocked}))
     };
+    for (name, control) in [
+        ("two times", &two),
+        ("the rolled project", &rolled),
+        ("the lock's row with the lock's comparison off", &unswitched),
+    ] {
+        let (r, _) = control
+            .as_ref()
+            .unwrap_or_else(|e| panic!("{name} answers: {e:?}"));
+        eprintln!(
+            "{name}: {} tiles",
+            r["tiles"].as_array().map_or(0, Vec::len)
+        );
+    }
     let controls = [
         &valid,
         &valid,
@@ -1914,10 +1953,11 @@ fn look_seam_refuses_what_it_cannot_measure() {
         &two,
     ];
     for ((name, _, code, arg, words, next), control) in rows.iter().zip(controls) {
-        must_fail(
+        let missed = must_fail(
             &format!("{name}, made valid"),
             refused_so(control, code, arg, words, *next),
         );
+        eprintln!("control, {name} made valid: {missed}");
     }
     eprintln!(
         "look_seam_refuses_what_it_cannot_measure: {:.3} s",

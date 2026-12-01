@@ -668,7 +668,8 @@ fn recipe_fine_tunes_a_cameras_stitch() {
     // seam again.
     let (project, seam) = fine_tune(&mut agent, &rolled, "stitch.spherecut", 1.0);
     assert!(c0_undone(&seam), "{seam}");
-    // 6. A draft of part of the clip.
+    // 7. A draft of part of the clip (6, a hint with no change, isn't
+    // reached on this fixture).
     let (r, _) = agent.call(
         "render",
         json!({"project": project, "output": "draft.mp4", "draft": true,
