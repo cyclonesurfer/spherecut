@@ -42,7 +42,8 @@ pub use folder::{
 pub use history::{Gesture, History, Origin, Step};
 pub use source::{
     Analysed, AnalysisInput, CalibSnapshot, Camera, Cap, CapMode, Caps, DualFisheye, EacLayout,
-    EacPair, Gains, ProfileRef, RawStrings, Sampling, Source, gains_basis,
+    EacPair, Gains, ProfileRef, RawStrings, Sampling, Source, Stabilize, StabilizeMode,
+    gains_basis,
 };
 pub use validate::{Code, Problem, bounds};
 

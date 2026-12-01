@@ -4,6 +4,7 @@
 //! the parity reference ([`StillRenderer`](crate::StillRenderer)) both
 //! take their views from here, so they render the same frame.
 
+use glam::DQuat;
 use spherecut_core::project::{Output, Target, ViewAnim};
 
 use crate::blur;
@@ -23,6 +24,18 @@ pub struct FrameViews {
     /// The frame needed more than [`blur::MAX_SAMPLES`] views and has
     /// that many (the export's `blur.capped` counts these).
     pub capped: bool,
+}
+
+impl FrameViews {
+    /// Every view turned by the one stabilisation `s`
+    /// ([`ViewParams::turned`], D109): `s` is the shown source frame's,
+    /// at its exposure, and every motion-blur sub-view of the frame
+    /// shares it. The size and `capped` are unchanged, and so is the
+    /// blur's sample count, which a common turn leaves as it was.
+    #[expect(unused_variables, reason = "M4 unit 8B writes the body")]
+    pub fn turned(self, s: DQuat) -> FrameViews {
+        todo!("M4 unit 8B")
+    }
 }
 
 /// The view `output` renders of `anim` at `t`, seconds of the clip's
@@ -190,5 +203,14 @@ mod tests {
             d.x.atan2(-d.z)
         };
         assert!(yaw(&f.views[0]) < yaw(&f.views[63]));
+    }
+
+    /// Every sub-view of a blurred frame is `S⁻¹ · q_k` with the one `S`,
+    /// the sample count unturned; control: each sub-view turned at its own
+    /// sub-time (design 6.2).
+    #[test]
+    #[ignore = "M4 unit 8B"]
+    fn blurred_sub_views_share_the_shown_frames_s() {
+        todo!()
     }
 }

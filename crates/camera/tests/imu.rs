@@ -435,3 +435,20 @@ fn field_28_gives_delta_cam() {
         X5_IMU.delta_cam_s(&clock) == -0.0016,
     );
 }
+
+/// Synth's IMU items, integrated back through this crate's parser and
+/// `X5_IMU`'s mount, follow `Motion::at` within 0.05° over 10 s; control:
+/// the mount transposed (M4.8, design 4.4).
+#[test]
+#[ignore = "M4 unit 8A"]
+fn synth_imu_follows_its_rigs_motion() {
+    todo!()
+}
+
+/// Synth's rest reads (−1, 0, 0) g in the body, display up through
+/// `X5_IMU`'s mount (M4.8, design 4.4).
+#[test]
+#[ignore = "M4 unit 8A"]
+fn synth_rest_reads_up_through_the_x5_mount() {
+    todo!()
+}

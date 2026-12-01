@@ -27,6 +27,7 @@ pub mod hw;
 #[allow(unsafe_code)]
 mod hwprobe;
 pub mod inject;
+pub mod motion;
 pub mod mp4;
 mod nal;
 pub mod packets;

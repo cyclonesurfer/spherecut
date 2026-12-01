@@ -19,6 +19,9 @@ tracing.workspace = true
 [dev-dependencies]
 proptest.workspace = true
 ron.workspace = true
+# tests/project_stabilize.rs holds `Stabilize`'s bounds to motion's
+# `Settings::check` (M4.7); core itself never depends on motion.
+spherecut-motion.workspace = true
 spherecut-testkit.workspace = true
 
 [lints]

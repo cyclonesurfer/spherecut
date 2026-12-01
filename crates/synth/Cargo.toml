@@ -9,6 +9,10 @@ publish.workspace = true
 
 [dependencies]
 glam.workspace = true
+# `X5_IMU.rig_from_body`, the mount `insv`'s IMU items are written
+# through (M4.8). camera takes synth as a dev-dependency only, so this
+# makes no cycle.
+spherecut-camera.workspace = true
 spherecut-core.workspace = true
 spherecut-media.workspace = true
 spherecut-sphere.workspace = true

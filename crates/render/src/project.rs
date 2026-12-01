@@ -88,6 +88,18 @@ impl ViewParams {
         }
     }
 
+    /// The view turned by a stabilisation `s` (display from rig, D109):
+    /// the orientation the projection samples the rig with, `s⁻¹ · q`
+    /// (normalised), never `q · s⁻¹`. A view `q` in the display frame then
+    /// samples the rig at `s⁻¹ · q · v`, through the uniform's `rot` as
+    /// any view does, so the WGSL is unchanged; Off is `s = I`, the view
+    /// as it was. Keys, look-at targets and an equirect output's
+    /// orientation stay in the display frame.
+    #[expect(unused_variables, reason = "M4 unit 8B writes the body")]
+    pub fn turned(self, s: DQuat) -> ViewParams {
+        todo!("M4 unit 8B")
+    }
+
     /// The frame's rectangle in a `size` target: `framing`'s, or the
     /// whole target.
     pub fn frame(&self, size: (u32, u32)) -> [f64; 4] {
@@ -1182,5 +1194,14 @@ mod tests {
         );
         let back = ViewParams::equirect(q).pixel_of(size, east).unwrap();
         assert!(back.abs_diff_eq(DVec2::new(180.0, 90.0), 1e-9), "{back}");
+    }
+
+    /// A view `q` (a 90° yaw) turned by `S` (a 30° roll) samples the rig at
+    /// `S⁻¹ · q · v` on the CPU reference; controls: `s` for `s⁻¹`, and
+    /// `q · S⁻¹` (design 6.2).
+    #[test]
+    #[ignore = "M4 unit 8B"]
+    fn turned_views_sample_the_rig_at_s_inverse() {
+        todo!()
     }
 }

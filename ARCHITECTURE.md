@@ -12,7 +12,7 @@ level  crate     what it holds                                 depends on
   5    agent     the MCP server, its tools, the JSON contract  camera core export media render sphere
   4    playback  Player: decode workers, cache, slots, lock    audio core media render
   4    export    an export: decode, render, encode, checks     core media render
-  3    media     FFmpeg, MediaBackend, probe, MP4, doctor      camera core sphere
+  3    media     FFmpeg, MediaBackend, probe, MP4, doctor      camera core motion sphere
   2    render    wgpu on Vulkan, WGSL, the CPU reference       core sphere
   2    camera    cameras' raw files, read from their bytes     core sphere
   2    audio     cpal output, chunk ring, audio clock          core
@@ -22,7 +22,7 @@ level  crate     what it holds                                 depends on
 
 test support, used only by tests and xtask:
        boundary  Pat's truths, synth's truth as sphere's types sphere synth testkit
-       synth     test patterns and media, the lens truth       core media sphere
+       synth     test patterns and media, the lens truth       camera core media sphere
        testkit   Tier 2 gates, controls, benches, samples      nothing
        xtask     check, compat, gen-media, hw-test,            synth testkit
                  fit-matrix, props

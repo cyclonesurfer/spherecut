@@ -27,6 +27,8 @@ proptest.workspace = true
 serde_json.workspace = true
 spherecut-boundary.workspace = true
 spherecut-media.workspace = true
+# tests/stabilize.rs's trajectories and their `S` (M4.8's GPU rung).
+spherecut-motion.workspace = true
 spherecut-synth.workspace = true
 spherecut-testkit.workspace = true
 

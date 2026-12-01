@@ -13,6 +13,9 @@ spherecut-core.workspace = true
 # The binding and status of the geometry camera's built-in table gives,
 # which probe reports (M3 plan 5.4). camera depends on it already.
 spherecut-sphere.workspace = true
+# The stabilisation maths, which `motion` joins to camera's IMU reader
+# (D108): pure, so media takes no I/O or GPU through it.
+spherecut-motion.workspace = true
 ffmpeg-next.workspace = true
 ffmpeg-sys-next.workspace = true
 libc.workspace = true
