@@ -576,10 +576,45 @@ fn telemetry_finds_a_toss() {
     assert!(f(&b["accel_g"]["min"]) < 0.1, "{b}");
     assert!(f(&b["trusted"]) < f(&r["buckets"][0]["trusted"]), "{b}");
 
-    // Control: freefall at |a| over 1.5 g and high g under 0.5 g, the
-    // hold-off's thresholds swapped: the spans found are the throws and
-    // the catches, not the falls.
-    must_fail("the thresholds swapped", one_a_toss(&high, 2));
+    // Control: the high-g events (the throws and the catches, |a| over
+    // 1.5 g) are not one a toss at the falls' times, so a freefall list
+    // that read the high-g spans (|a| under 0.5 g and over 1.5 g
+    // swapped) would fail the check above. This checks the check, on the
+    // other list; it does not run the classification with the thresholds
+    // swapped.
+    must_fail("the high-g spans as freefalls", one_a_toss(&high, 2));
+}
+
+/// A freefall that the span cuts is listed within the span: from the
+/// span's first sample in it to its last, never from a time before the
+/// span's start (which can be before the first frame, a negative clip
+/// time look can't take). Control: the whole file lists the falls whole.
+#[test]
+fn telemetry_lists_a_cut_freefall_within_the_span() {
+    let dir = TempDir::new("telemetry-cut");
+    let frames = 300;
+    let toss = Trajectory::toss(10.0);
+    let mut records = x5_records(frames);
+    tossed(&mut records, &toss);
+    let file = camera_file(&dir.0, "toss.insv", frames, &records);
+    let tools = dir.tools();
+    let r = analyze(
+        &tools,
+        json!({"file": file, "kind": "telemetry", "from": "1.5", "to": "6.5"}),
+    );
+    let spans = freefalls(&r, "freefall");
+    assert_eq!(spans.len(), 2, "{}", r["events"]);
+    let (from, to) = (spans[0].0, spans[0].1.unwrap());
+    assert!((1.5..1.52).contains(&from), "the first fall from {from} s");
+    assert!((to - 1.8).abs() < 0.02, "the first fall to {to} s");
+    let (from, to) = (spans[1].0, spans[1].1.unwrap());
+    assert!((from - 6.2).abs() < 0.02, "the second fall from {from} s");
+    assert!((6.48..6.5).contains(&to), "the second fall to {to} s");
+
+    // Control: over the whole file the first fall starts before 1.5 s.
+    let whole = analyze(&tools, json!({"file": file, "kind": "telemetry"}));
+    let first = freefalls(&whole, "freefall")[0].0;
+    must_fail("the whole file's first fall within 1.5 s", first >= 1.5);
 }
 
 #[test]

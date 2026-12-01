@@ -40,7 +40,13 @@ pub(super) fn run(
 ) -> Result<Measured, ToolError> {
     let video = media_video(report, stream, span)?;
     let read = motion::read(src.open, &video).map_err(|e| no_imu(&e))?;
-    cx.call.check()?;
+    // The read is the one step; the buckets after it are cheap, so a read
+    // that ends past the deadline still answers whole (as `Pace::stop`
+    // takes `timed_out`). A cancel ends the call.
+    match cx.call.check() {
+        Err(e) if e.code != codes::TIMED_OUT => return Err(e),
+        _ => {}
+    }
     Ok(measure(&read, span))
 }
 
@@ -192,14 +198,19 @@ fn measure(m: &MediaMotion, span: &Span) -> Measured {
     }
     let within = |t: f64| t >= start && t < end;
     let mut events = Vec::new();
+    // A freefall the span cuts is listed from its first sample in the
+    // span to its last: never a time before the span (a negative clip
+    // time before the first frame) or after it, which look can't take.
     for r in &fr.freefall_spans {
-        let (Some(&from), Some(&to)) = (clip.get(r.start), clip.get(r.end.saturating_sub(1)))
-        else {
+        let mut inside = r
+            .clone()
+            .filter_map(|i| clip.get(i).copied())
+            .filter(|&t| within(t));
+        let Some(from) = inside.next() else {
             continue;
         };
-        if within(from) || within(to) || (from < start && to >= end) {
-            events.push(Event::Freefall { from, to });
-        }
+        let to = inside.next_back().unwrap_or(from);
+        events.push(Event::Freefall { from, to });
     }
     for r in &fr.high_g_spans {
         let peak = r.clone().filter(|&i| i < samples.len()).max_by(|&a, &b| {

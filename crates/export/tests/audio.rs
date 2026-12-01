@@ -884,11 +884,23 @@ fn ambix_copy_is_encoded_again_when_it_turns() {
         still_warned == report.warnings,
     );
     assert_eq!(still_warned, []);
-    // A copy's bits are the source's: where they differ from the encode's,
-    // so do the bytes needed.
-    if still_bits != bits {
-        assert_ne!(still_needed, needed);
-    }
+    // needed_bytes' audio is the encode's: the turned Copy foresees the
+    // bytes the same job asking for AAC does.
+    let aac = sphere_job(
+        &src,
+        (1, 4),
+        o,
+        AudioChoice::Aac,
+        StabilizeMode::Off,
+        &scratch.0.join("aac.mp4"),
+    );
+    let (aac_bits, _, aac_needed) = foreseen(&aac);
+    assert_eq!(aac_bits, bits);
+    assert_eq!(aac_needed, needed);
+    // Control: the unturned copy's bits are the source's, not the
+    // encode's, and so are the bytes it needs.
+    assert_ne!(still_bits, bits);
+    must_fail("unturned, needed_bytes", still_needed == needed);
 }
 
 /// The export window's word on Copy (`copy_refusal`) for a media whose
