@@ -80,6 +80,22 @@
 //!   two thresholds, not on `w_mag = 0` (which a walk's bob reaches every
 //!   step).
 //!
+//! **Lockout and its recovery.** `w_agree` has a cost: once the estimate
+//! is more than `agree_end` off (a spin past the gyro's range, which
+//! clips it: 360° in 0.2 s peaks at 2700 °/s against the X5's 2000; or a
+//! long unreadable span with an uncorrected bias), every reading disagrees
+//! and the filter would never correct again. So a pass whose `w_agree` is
+//! 0 at a **settled** sample re-levels from gravity there, as across a
+//! long gap. A sample is settled when it lies in a span at least
+//! [`SETTLE_S`] long whose readings are each within [`SETTLE_MAG_G`] of
+//! 1 g, trusted (`w_mag · w_rate` at least ½, no hold-off), and whose
+//! low-passed directions stay within [`SETTLE_ANGLE`] of the span's first:
+//! gravity, read steadily for over a second. A sustained sideways
+//! acceleration that reads within 0.02 g of 1 g is under 0.2 g and
+//! under 11.3° off vertical, so it cannot alone put `w_agree` at 0 (15°)
+//! and cannot trigger a re-level. The report lists where the final passes
+//! re-levelled ([`FusionReport::lockout_relevels`]).
+//!
 //! The default `agree_end` is 15°, not m4-plan 6.2's 30°, measured on
 //! its car turn: 0.4 g sideways reads 1.077 g (sideways acceleration `h`
 //! changes the magnitude only by `√(1 + h²) − 1 ≈ h²/2`), which `w_mag`
@@ -87,10 +103,23 @@
 //! too. The estimate then leans towards the reading, the disagreement
 //! shrinks, `w_agree` recovers, and the filter converges on the wrong
 //! tilt: 10.2° with the plan's limits, against a 2° bound; 0.35° with
-//! 15°. What is left is the filter's nature: a sustained acceleration
-//! that its gates admit (sideways under about 0.2 g, under 11° off
-//! vertical) leans the horizon towards it, as no complementary filter
-//! can tell it from a tilt.
+//! 15°.
+//!
+//! What is left is the filter's nature, and it is not small: a sustained
+//! acceleration that the gates half admit leans the horizon towards it,
+//! as no complementary filter can tell it from a tilt. The same turn's
+//! worst lean, by its sideways acceleration (X5 noise, the defaults; the
+//! test `car_turn_leans_by_lateral_g` pins them):
+//!
+//! | sideways | 0.1 g | 0.15 g | 0.2 g | 0.25 g | 0.3 g | 0.35 g | 0.4 g | 0.5 g |
+//! |---|---|---|---|---|---|---|---|---|
+//! | off vertical | 5.7° | 8.5° | 11.3° | 14.0° | 16.7° | 19.3° | 21.8° | 26.6° |
+//! | lean | 5.0° | 7.3° | 9.4° | 11.0° | 8.1° | 0.8° | 0.6° | 0.2° |
+//!
+//! So m4-plan 6.4's 2° holds from about 0.35 g up; a gentler turn, the
+//! common kind, leans most of the way to its reading (the gates can't
+//! refuse a reading that `w_mag` and `w_agree` both find plausible), and
+//! `agree_end` at 30° is no better (12° at 0.3 to 0.35 g).
 //!
 //! The accelerometer's direction is low-passed first by a zero-phase
 //! (forward and backward) second-order Butterworth at 10 Hz, per run, to
@@ -105,8 +134,19 @@
 //! `Δb` is the least-squares solution of `Σ P_k Δb = Σ (k e)_bwd − Σ (k
 //! e)_fwd` over the samples with a gain, `P_k = I − û ûᵀ` (the part of
 //! the bias along the body's up never shows, and is left). The fusion is
-//! then run once more with the bias refitted. Heading's bias stays
+//! then run once more with the bias refitted. The signs are the
+//! direction **in time** each correction was stepped in, not the pass's:
+//! each pass runs both ways from its anchor (the forward pass backward to
+//! the clip's start, the backward pass forward to its end), and the
+//! anchor's own sample, stepped both ways, cancels. Heading's bias stays
 //! unobservable without a magnetometer.
+//!
+//! # Parameters
+//!
+//! [`fuse`] checks its [`FusionParams`] first ([`FusionParams::check`]):
+//! a zero, negative or NaN time constant or tolerance would make every
+//! orientation NaN, or the gain negative (unstable), with nothing to say
+//! so. Each field's docs give its valid range.
 //!
 //! # Runs
 //!
@@ -118,6 +158,7 @@
 //! [`Ypr`]: spherecut_sphere::orient::Ypr
 //! [`step_rotation`]: crate::integrate::step_rotation
 
+use std::cmp::Ordering;
 use std::f64::consts::PI;
 use std::ops::Range;
 
@@ -136,31 +177,48 @@ const DEG: f64 = PI / 180.0;
 /// sets the initial tilt).
 const ANCHOR_WEIGHT: f64 = 0.5;
 
+/// A settled span (module docs, "Lockout and its recovery") lasts at
+/// least this long, seconds.
+pub const SETTLE_S: f64 = 1.5;
+
+/// A settled span's readings are each within this of 1 g.
+pub const SETTLE_MAG_G: f64 = 0.02;
+
+/// A settled span's low-passed directions stay within this of its first
+/// sample's, radians (2°).
+pub const SETTLE_ANGLE: f64 = 2.0 * DEG;
+
 /// The fusion's settings (m4-plan 6.1 and 6.2, D102).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FusionParams {
     /// The time a tilt error takes to fall to 1/e at full trust, seconds
-    /// (`k₀ = 1/τ`).
+    /// (`k₀ = 1/τ`). Finite and above 0.
     pub tau_s: f64,
-    /// `w_mag` is 0 once `|a|` is this far from 1 g, g.
+    /// `w_mag` is 0 once `|a|` is this far from 1 g, g. Finite and above
+    /// 0.
     pub mag_tol_g: f64,
-    /// `w_rate` is 0 from this rate, rad/s.
+    /// `w_rate` is 0 from this rate, rad/s. Above 0; infinity turns
+    /// `w_rate` off.
     pub rate_limit: f64,
     /// `w_agree` starts to fall when the reading is this far from the
-    /// predicted up, radians.
+    /// predicted up, radians. Finite, 0 or more.
     pub agree_start: f64,
-    /// `w_agree` is 0 from this angle, radians.
+    /// `w_agree` is 0 from this angle, radians. At least `agree_start`;
+    /// infinity turns `w_agree` off.
     pub agree_end: f64,
-    /// The hold-off after freefall or a landing, seconds.
+    /// The hold-off after freefall or a landing, seconds. Finite, 0 or
+    /// more (0: none).
     pub holdoff_s: f64,
-    /// A raw reading below this is freefall, g.
+    /// A raw reading below this is freefall, g. Finite, 0 or more.
     pub freefall_g: f64,
-    /// A raw reading above this is a landing (or a knock), g.
+    /// A raw reading above this is a landing (or a knock), g. Above
+    /// `freefall_g`; infinity: never.
     pub landing_g: f64,
-    /// The accelerometer's low-pass cut-off for its direction, Hz.
+    /// The accelerometer's low-pass cut-off for its direction, Hz. Above
+    /// 0; at or above the Nyquist rate (infinity included) it is off.
     pub lowpass_hz: f64,
     /// A clip with no still span and longer than this, seconds, gets one
-    /// refit of its bias (m4-plan 6.3).
+    /// refit of its bias (m4-plan 6.3). 0 or more; infinity: never.
     pub refit_min_s: f64,
     /// Rig from body: "heading 0" is the rig's.
     pub mount: Mount,
@@ -186,7 +244,96 @@ impl Default for FusionParams {
     }
 }
 
+/// A [`FusionParams`] field outside its valid range (each field's docs).
+#[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
+#[error("fusion parameter `{field}` is {value}, which is not {valid}")]
+pub struct ParamError {
+    /// The field's name.
+    pub field: &'static str,
+    /// Its value.
+    pub value: f64,
+    /// What it must be, in words.
+    pub valid: &'static str,
+}
+
 impl FusionParams {
+    /// Whether every field is in its valid range (each field's docs); the
+    /// first that isn't, when one isn't. NaN is in no range.
+    pub fn check(&self) -> Result<(), ParamError> {
+        let finite_positive = |x: f64| x.is_finite() && x > 0.0;
+        let finite_nonneg = |x: f64| x.is_finite() && x >= 0.0;
+        let rules = [
+            (
+                "tau_s",
+                self.tau_s,
+                finite_positive(self.tau_s),
+                "finite and above 0",
+            ),
+            (
+                "mag_tol_g",
+                self.mag_tol_g,
+                finite_positive(self.mag_tol_g),
+                "finite and above 0",
+            ),
+            (
+                "rate_limit",
+                self.rate_limit,
+                self.rate_limit > 0.0,
+                "above 0",
+            ),
+            (
+                "agree_start",
+                self.agree_start,
+                finite_nonneg(self.agree_start),
+                "finite and 0 or more",
+            ),
+            (
+                "agree_end",
+                self.agree_end,
+                self.agree_end >= self.agree_start,
+                "at least agree_start",
+            ),
+            (
+                "holdoff_s",
+                self.holdoff_s,
+                finite_nonneg(self.holdoff_s),
+                "finite and 0 or more",
+            ),
+            (
+                "freefall_g",
+                self.freefall_g,
+                finite_nonneg(self.freefall_g),
+                "finite and 0 or more",
+            ),
+            (
+                "landing_g",
+                self.landing_g,
+                self.landing_g > self.freefall_g,
+                "above freefall_g",
+            ),
+            (
+                "lowpass_hz",
+                self.lowpass_hz,
+                self.lowpass_hz > 0.0,
+                "above 0",
+            ),
+            (
+                "refit_min_s",
+                self.refit_min_s,
+                self.refit_min_s >= 0.0,
+                "0 or more",
+            ),
+        ];
+        match rules.into_iter().find(|r| !r.2) {
+            Some((field, value, _, valid)) => Err(ParamError {
+                field,
+                value,
+                valid,
+            }),
+            None => Ok(()),
+        }
+    }
+
     /// The defaults, with the camera's mounting.
     pub fn with_mount(mount: Mount) -> FusionParams {
         FusionParams {
@@ -223,8 +370,14 @@ pub struct FusionReport {
     /// reading as it is, and nothing corrects it.
     pub anchor: Option<usize>,
     /// Long gaps crossed: the tilt after each is re-levelled from
-    /// gravity, and the heading across it is the mean rate's guess.
+    /// gravity when the reading there is trusted, and the heading across
+    /// it is the mean rate's guess.
     pub long_gaps: usize,
+    /// The samples where the final forward or backward pass re-levelled
+    /// from gravity because its estimate was locked out (module docs,
+    /// "Lockout and its recovery"), in order: after a spin past the gyro's
+    /// range, say. Empty in the normal case.
+    pub lockout_relevels: Vec<usize>,
     /// The bias subtracted from the gyro, rad/s (body).
     pub bias: DVec3,
     /// Where the bias came from.
@@ -285,16 +438,28 @@ enum Variant {
     /// of gravity and heading 0 (TRIAD with a fixed forward), so it drags
     /// the heading.
     FullAttitude,
+    /// No re-level after a lockout.
+    NoRecovery,
 }
 
 /// Fuses `series` (m4-plan 6.1 to 6.3): the gyro less `bias`, its tilt
 /// pulled towards gravity where gravity is trusted, forward and backward.
 /// With no still span (`bias` flagged) and a clip over
 /// [`FusionParams::refit_min_s`], the bias is refitted once.
-pub fn fuse(series: &ImuSeries, bias: &BiasEstimate, params: &FusionParams) -> Fused {
-    fuse_variant(series, bias, params, Variant::Plan)
+///
+/// # Errors
+///
+/// When a parameter is outside its range ([`FusionParams::check`]).
+pub fn fuse(
+    series: &ImuSeries,
+    bias: &BiasEstimate,
+    params: &FusionParams,
+) -> Result<Fused, ParamError> {
+    params.check()?;
+    Ok(fuse_variant(series, bias, params, Variant::Plan))
 }
 
+/// [`fuse`] or a control, `params` already checked.
 fn fuse_variant(
     series: &ImuSeries,
     bias: &BiasEstimate,
@@ -337,6 +502,18 @@ fn fuse_variant(
         high_g_spans: spans(samples, |s| s.accel.length() > params.landing_g),
         anchor: prep.anchor,
         long_gaps: series.report().long_gaps,
+        lockout_relevels: {
+            let mut v: Vec<usize> = fit
+                .fwd
+                .relevels
+                .iter()
+                .chain(&fit.bwd.relevels)
+                .copied()
+                .collect();
+            v.sort_unstable();
+            v.dedup();
+            v
+        },
         bias: used,
         bias_source: bias.source,
         refit,
@@ -373,6 +550,9 @@ struct Prepared {
     base: Vec<f64>,
     /// Whether each sample is in a hold-off.
     held: Vec<bool>,
+    /// Whether each sample is settled (module docs, "Lockout and its
+    /// recovery").
+    settled: Vec<bool>,
     /// The first and last samples that may anchor a pass.
     anchor: Option<usize>,
     last_anchor: Option<usize>,
@@ -430,10 +610,12 @@ impl Prepared {
             .collect();
         let anchor = base.iter().position(|&w| w >= ANCHOR_WEIGHT);
         let last_anchor = base.iter().rposition(|&w| w >= ANCHOR_WEIGHT);
+        let settled = settled(series, &dir, &base);
         Prepared {
             dir,
             base,
             held,
+            settled,
             anchor,
             last_anchor,
             k0: 1.0 / params.tau_s,
@@ -466,6 +648,43 @@ impl Prepared {
     }
 }
 
+/// Which samples are settled (module docs, "Lockout and its recovery"):
+/// those in a span at least [`SETTLE_S`] long, within one run, whose
+/// readings are each within [`SETTLE_MAG_G`] of 1 g with a base weight of
+/// at least [`ANCHOR_WEIGHT`], and whose directions stay within
+/// [`SETTLE_ANGLE`] of the span's first. Spans are taken greedily, each
+/// starting where the last broke off.
+fn settled(series: &ImuSeries, dir: &[DVec3], base: &[f64]) -> Vec<bool> {
+    let samples = series.samples();
+    let n = samples.len();
+    let eligible = |i: usize| {
+        base[i] >= ANCHOR_WEIGHT && (samples[i].accel.length() - 1.0).abs() <= SETTLE_MAG_G
+    };
+    let cos_max = SETTLE_ANGLE.cos();
+    let mut out = vec![false; n];
+    let mut i = 0;
+    while i < n {
+        if !eligible(i) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let mut j = i + 1;
+        while j < n
+            && eligible(j)
+            && dir[j].dot(dir[start]) >= cos_max
+            && !series.gap_after(j - 1).is_some_and(|g| g.long)
+        {
+            j += 1;
+        }
+        if samples[j - 1].t - samples[start].t >= SETTLE_S {
+            out[start..j].fill(true);
+        }
+        i = j;
+    }
+    out
+}
+
 /// One fit: the forward and the backward pass.
 #[derive(Debug)]
 struct Fit {
@@ -479,8 +698,16 @@ impl Fit {
     fn bias_step(&self, prep: &Prepared) -> DVec3 {
         let mut a = DMat3::ZERO;
         let mut rhs = DVec3::ZERO;
-        for (pass, sign) in [(&self.fwd, -1.0), (&self.bwd, 1.0)] {
+        for pass in [&self.fwd, &self.bwd] {
             for (i, (q, c)) in pass.orientation.iter().zip(&pass.correction).enumerate() {
+                // The sign is the step's direction in time: forward from
+                // the anchor, backward before it; the anchor's own sample
+                // is stepped both ways and cancels (module docs).
+                let sign = match i.cmp(&pass.anchor) {
+                    Ordering::Greater => -1.0,
+                    Ordering::Less => 1.0,
+                    Ordering::Equal => continue,
+                };
                 if pass.weight[i] <= 0.0 || prep.base[i] <= 0.0 {
                     continue;
                 }
@@ -510,11 +737,16 @@ fn outer(a: DVec3, b: DVec3) -> DMat3 {
 /// One pass of the filter.
 #[derive(Debug, Clone)]
 struct Pass {
+    /// The sample it started from: stepped forward in time after it,
+    /// backward before it.
+    anchor: usize,
     orientation: Vec<DQuat>,
     /// The weight each sample's correction had (0 where none was applied).
     weight: Vec<f64>,
     /// The correction `k e` each sample gave, rad/s in the body.
     correction: Vec<DVec3>,
+    /// The samples where it re-levelled after a lockout.
+    relevels: Vec<usize>,
 }
 
 /// The gyro's step `φ_k` from sample k to k + 1, less `bias`, as
@@ -551,7 +783,21 @@ fn propagate(
     let mut orientation = vec![DQuat::IDENTITY; n];
     let mut weight = vec![0.0; n];
     let mut correction = vec![DVec3::ZERO; n];
+    let mut relevels = Vec::new();
     orientation[anchor] = start;
+
+    // Out of a lockout: at a settled sample whose reading the estimate
+    // disagrees with past agree_end, re-level from it (module docs).
+    let mut unlock = |r: DQuat, i: usize| -> DQuat {
+        if variant == Variant::NoRecovery || !prep.settled[i] {
+            return r;
+        }
+        if agree(prep.dir[i], r.inverse() * DVec3::Y, params) > 0.0 {
+            return r;
+        }
+        relevels.push(i);
+        level_from(r, prep.dir[i])
+    };
 
     // The correction sample `i` gives the orientation `r`: the world
     // rotation's vector per second, the weight, and `k e` in the body.
@@ -596,6 +842,7 @@ fn propagate(
 
     for k in anchor..n.saturating_sub(1) {
         let dt = samples[k + 1].t - samples[k].t;
+        orientation[k] = unlock(orientation[k], k);
         let (c, w, ke) = correct(orientation[k], k);
         weight[k] = w;
         correction[k] = ke;
@@ -607,6 +854,9 @@ fn propagate(
     }
     for k in (0..anchor).rev() {
         let dt = samples[k + 1].t - samples[k].t;
+        if k + 1 != anchor {
+            orientation[k + 1] = unlock(orientation[k + 1], k + 1);
+        }
         let (c, w, ke) = correct(orientation[k + 1], k + 1);
         weight[k + 1] = w;
         correction[k + 1] = ke;
@@ -619,12 +869,19 @@ fn propagate(
     // The two ends give no step on this pass's side, but have a weight:
     // what the trust and the report show.
     for i in [0, n - 1] {
+        if i != anchor {
+            orientation[i] = unlock(orientation[i], i);
+        }
         weight[i] = correct(orientation[i], i).1;
     }
+    relevels.sort_unstable();
+    relevels.dedup();
     Pass {
+        anchor,
         orientation,
         weight,
         correction,
+        relevels,
     }
 }
 
@@ -820,12 +1077,17 @@ mod tests {
     }
 
     /// A case fused as [`fuse`] does (or as a control), its bias from its
-    /// still spans: the fusion and its tilt errors.
+    /// still spans: the fusion and its tilt errors. As [`fuse`] does, it
+    /// re-levels after no lockout.
     fn run(traj: &Trajectory, gyro_bias: DVec3, variant: Variant) -> (Fused, Vec<(f64, f64)>) {
         let series = series_of(traj, &x5_config(gyro_bias));
         let bias = estimate_bias(&series);
         let params = FusionParams::with_mount(x5_mount());
         let fused = fuse_variant(&series, &bias, &params, variant);
+        // No 6.4 case locks the filter out.
+        if variant == Variant::Plan {
+            assert_eq!(fused.report.lockout_relevels, Vec::<usize>::new());
+        }
         let errors = tilt_errors(traj, &fused);
         (fused, errors)
     }
@@ -947,7 +1209,7 @@ mod tests {
         };
         let traj = Trajectory::car_turn(SECONDS);
         let series = series_of(&traj, &x5_config(STILL_BIAS));
-        let fused = fuse(&series, &estimate_bias(&series), &plan);
+        let fused = fuse(&series, &estimate_bias(&series), &plan).unwrap();
         let leaned = worst(&tilt_errors(&traj, &fused), |_| true);
         let off = must_fail("w_agree ending at 30°", at_most(leaned, 2.0));
         assert!(off > 5.0, "{off}°");
@@ -982,7 +1244,7 @@ mod tests {
         let series = series_of(&traj, &x5_config(BIAS_ONLY_BIAS));
         let bias = estimate_bias(&series);
         let params = FusionParams::with_mount(x5_mount());
-        let with = fuse(&series, &bias, &params);
+        let with = fuse(&series, &bias, &params).unwrap();
         let without = fuse(
             &series,
             &bias,
@@ -990,7 +1252,8 @@ mod tests {
                 refit_min_s: 100.0,
                 ..params
             },
-        );
+        )
+        .unwrap();
         assert!(with.report.refit.is_some() && without.report.refit.is_none());
         let w = worst(&tilt_errors(&traj, &with), |t| t >= 10.0);
         let wo = worst(&tilt_errors(&traj, &without), |t| t >= 10.0);
@@ -998,7 +1261,13 @@ mod tests {
         // A clip of 20 s or less gets none.
         let short = Trajectory::bias_only(19.0);
         let s = series_of(&short, &x5_config(BIAS_ONLY_BIAS));
-        assert!(fuse(&s, &estimate_bias(&s), &params).report.refit.is_none());
+        assert!(
+            fuse(&s, &estimate_bias(&s), &params)
+                .unwrap()
+                .report
+                .refit
+                .is_none()
+        );
     }
 
     /// Controls (m4-plan 6.4): the adaptive weights forced to 1 (and no
@@ -1136,7 +1405,8 @@ mod tests {
             &series,
             &estimate_bias(&series),
             &FusionParams::with_mount(x5_mount()),
-        );
+        )
+        .unwrap();
         let c = fused.world_from_rig(&x5_mount());
         let (first, last) = (c[0], c[c.len() - 1]);
         let turned = Ypr::from_quat(last).yaw - Ypr::from_quat(first).yaw;
@@ -1166,7 +1436,8 @@ mod tests {
             &series,
             &estimate_bias(&series),
             &FusionParams::with_mount(mount),
-        );
+        )
+        .unwrap();
         let c = mount.world_from_rig(fused.world_from_body[0]);
         let ypr = Ypr::from_quat(c);
         let truth = Ypr::from_quat(tilted);
@@ -1228,7 +1499,7 @@ mod tests {
         samples[at - 1].gyro = DVec3::X;
         samples[at].gyro = DVec3::X;
         let series = ImuSeries::new(samples).unwrap();
-        let fused = fuse(&series, &estimate_bias(&series), &FusionParams::default());
+        let fused = fuse(&series, &estimate_bias(&series), &FusionParams::default()).unwrap();
         assert_eq!(fused.report.long_gaps, 1);
         for q in &fused.world_from_body[at..] {
             let e = between(q.inverse() * DVec3::Y, DVec3::Y) / DEG;
@@ -1244,7 +1515,7 @@ mod tests {
             (DQuat::from_rotation_x(t), DVec3::NEG_Y)
         });
         let series = series_of(&traj, &ImuConfig::ideal());
-        let fused = fuse(&series, &estimate_bias(&series), &FusionParams::default());
+        let fused = fuse(&series, &estimate_bias(&series), &FusionParams::default()).unwrap();
         assert_eq!(fused.report.anchor, None);
         assert_eq!(fused.report.trusted_fraction, 0.0);
         assert_eq!(fused.report.freefall_spans, vec![0..series.len()]);
@@ -1266,7 +1537,7 @@ mod tests {
                 })
                 .collect();
             let series = ImuSeries::new(s).unwrap();
-            let fused = fuse(&series, &estimate_bias(&series), &FusionParams::default());
+            let fused = fuse(&series, &estimate_bias(&series), &FusionParams::default()).unwrap();
             assert_eq!(fused.world_from_body.len(), n);
             let up = fused.world_from_body[0].inverse() * DVec3::Y;
             assert!((up - DVec3::X).length() < 1e-12, "{up}");
@@ -1278,7 +1549,7 @@ mod tests {
     fn at_meets_the_samples() {
         let traj = Trajectory::walk(1.0);
         let series = series_of(&traj, &ImuConfig::ideal());
-        let fused = fuse(&series, &estimate_bias(&series), &FusionParams::default());
+        let fused = fuse(&series, &estimate_bias(&series), &FusionParams::default()).unwrap();
         for (t, q) in fused.times.iter().zip(&fused.world_from_body).step_by(37) {
             assert!(fused.at(*t).angle_between(*q) < 1e-12);
         }
@@ -1287,6 +1558,452 @@ mod tests {
         assert!((mid.angle_between(a) - mid.angle_between(b)).abs() < 1e-9);
         assert_eq!(fused.at(-1.0), fused.world_from_body[0]);
         assert_eq!(fused.at(9.0), *fused.world_from_body.last().unwrap());
+    }
+
+    /// The lockout (module docs, "Lockout and its recovery"): still, one
+    /// 360° spin about the rig's X so fast that the X5's 2000 °/s range
+    /// clips it, then still. The clipped gyro leaves the estimate 47° to
+    /// 149° off, past `agree_end`, so `w_agree` refuses the clean gravity
+    /// that follows; re-levelling on settled gravity brings it back: 1°
+    /// from 2 s after the spin (measured under 0.25°). Control: without
+    /// the re-level the error stays (over 15°, measured 47° to 149°).
+    #[test]
+    fn a_clipped_spin_is_recovered_from() {
+        let params = FusionParams::with_mount(x5_mount());
+        for secs in [0.2, 0.15, 0.12] {
+            let traj = clipped_spin(secs);
+            let series = series_of(&traj, &x5_config(DVec3::ZERO));
+            let bias = estimate_bias(&series);
+            let after = |variant| {
+                let fused = fuse_variant(&series, &bias, &params, variant);
+                let e = worst(&tilt_errors(&traj, &fused), |t| t >= 22.0 + secs);
+                (fused, e)
+            };
+            let (fused, e) = after(Variant::Plan);
+            assert_eq!(at_most(e, 1.0).passes(), Some(true), "{secs} s: {e}°");
+            assert!(!fused.report.lockout_relevels.is_empty());
+            let (_, locked) = after(Variant::NoRecovery);
+            let off = must_fail("no re-level after a lockout", at_most(locked, 1.0));
+            assert!(off > 15.0, "{secs} s: {off}°");
+        }
+    }
+
+    /// The other way into a lockout: 10 s still, 30 s whose readings can't
+    /// be trusted (1.2 g, lifted), 5 s still, with 1 °/s of bias on each
+    /// axis left uncorrected. Over the unreadable span the gyro drifts
+    /// past `agree_end`; the still spans either side re-level each pass.
+    /// What is left from 40.5 s is the uncorrected bias's own lag, `bτ` =
+    /// √2 °/s × 2 s = 2.8° across the body's up, not halved here because
+    /// the backward pass starts 5 s from the end with the warm-up's lag:
+    /// 3° (measured 2.6°). Control: without the re-level the last 5 s stay
+    /// off (over 15°).
+    #[test]
+    fn a_drift_past_agree_end_is_recovered_from() {
+        let traj = Trajectory::from_fn("lifted for 30 s", 45.0, |t| {
+            let lift = if (10.0..40.0).contains(&t) { 0.2 } else { 0.0 };
+            (DQuat::IDENTITY, lift * DVec3::Y)
+        });
+        let series = series_of(&traj, &x5_config(DVec3::splat(DEG)));
+        let bias = BiasEstimate {
+            bias: DVec3::ZERO,
+            still_spans: Vec::new(),
+            source: BiasSource::StillSpans { samples: 0 },
+        };
+        let params = FusionParams::with_mount(x5_mount());
+        let after = |variant| {
+            let fused = fuse_variant(&series, &bias, &params, variant);
+            worst(&tilt_errors(&traj, &fused), |t| t >= 40.5)
+        };
+        let e = after(Variant::Plan);
+        assert_eq!(at_most(e, 3.0).passes(), Some(true), "{e}°");
+        let off = must_fail(
+            "no re-level after a lockout",
+            at_most(after(Variant::NoRecovery), 3.0),
+        );
+        assert!(off > 15.0, "{off}°");
+    }
+
+    /// The car turn's lean by its sideways acceleration (the module docs'
+    /// table), pinned so that a later tuning can't make it worse unseen:
+    /// m4-plan 6.4's 2° holds only from about 0.35 g. None of these
+    /// re-levels (a sustained acceleration never reads as settled
+    /// gravity past `agree_end`).
+    #[test]
+    fn car_turn_leans_by_lateral_g() {
+        let params = FusionParams::with_mount(x5_mount());
+        for (side, pinned) in [
+            (0.1, 5.03),
+            (0.15, 7.34),
+            (0.2, 9.40),
+            (0.25, 11.01),
+            (0.3, 8.08),
+            (0.35, 0.84),
+            (0.4, 0.55),
+            (0.5, 0.15),
+        ] {
+            let traj = turn_at(side, 20.0);
+            let series = series_of(&traj, &x5_config(STILL_BIAS));
+            let fused = fuse(&series, &estimate_bias(&series), &params).unwrap();
+            let lean = worst(&tilt_errors(&traj, &fused), |_| true);
+            assert_eq!(
+                at_most(lean, pinned + 0.05).passes(),
+                Some(true),
+                "{side} g: {lean}° against {pinned}°"
+            );
+            assert!(fused.report.lockout_relevels.is_empty(), "{side} g");
+        }
+    }
+
+    /// The refit's signs follow the direction in time (module docs): with
+    /// gravity part trusted before the anchor (0.1 g up for 15 s, `w_mag`
+    /// 1/3, so the anchor is at 14.8 s), the forward pass's corrections
+    /// before it were stepped backward in time. The bias across the body's
+    /// up within 0.15 °/s of the truth (measured 0.12; 0.24 with the
+    /// passes' signs).
+    #[test]
+    fn the_refit_signs_follow_time() {
+        let traj = bias_only_lifted();
+        let series = series_of(&traj, &x5_config(BIAS_ONLY_BIAS));
+        let params = FusionParams::with_mount(x5_mount());
+        let fused = fuse(&series, &estimate_bias(&series), &params).unwrap();
+        assert!(fused.report.anchor.is_some_and(|a| fused.times[a] > 14.0));
+        let refit = fused.report.refit.unwrap();
+        let seen = |v: DVec3| DVec3::new(0.0, v.y, v.z);
+        let miss = (seen(refit.after) - seen(BIAS_ONLY_BIAS)).length() / DEG;
+        assert_eq!(at_most(miss, 0.15).passes(), Some(true), "{miss} °/s");
+    }
+
+    /// The hold-off (m4-plan 6.2): after one 2 g reading in a still clip,
+    /// the trust is exactly 0 for 0.25 s and back to 1 after it. Control:
+    /// with no hold-off the next sample is trusted.
+    #[test]
+    fn a_landing_holds_the_gain_off_for_a_quarter_second() {
+        let mut samples = synth::generate(&Trajectory::still(5.0), &ImuConfig::ideal());
+        let at = samples.iter().position(|s| s.t >= 2.0).unwrap();
+        samples[at].accel = DVec3::new(0.0, 2.0, 0.0);
+        let series = ImuSeries::new(samples).unwrap();
+        let bias = estimate_bias(&series);
+        let held_for = |params: &FusionParams| {
+            let fused = fuse(&series, &bias, params).unwrap();
+            let t0 = fused.times[at];
+            let within = (at..series.len()).take_while(|&i| fused.times[i] - t0 <= 0.25);
+            let zero = within.clone().all(|i| fused.trust[i] == 0.0);
+            let next = within.last().unwrap() + 1;
+            (zero, fused.trust[next])
+        };
+        let (zero, then) = held_for(&FusionParams::default());
+        assert!(zero);
+        assert_eq!(then, 1.0);
+        must_fail(
+            "no hold-off",
+            held_for(&FusionParams {
+                holdoff_s: 0.0,
+                ..FusionParams::default()
+            })
+            .0,
+        );
+    }
+
+    /// `w_mag` and `w_rate` (m4-plan 6.2) at known readings: the base
+    /// weight is their product, 0 past either limit, and the freefall and
+    /// landing thresholds hold the sample off.
+    #[test]
+    fn the_magnitude_and_rate_weights() {
+        let params = FusionParams::default();
+        let base = |mag: f64, rate: f64| {
+            let samples: Vec<ImuSample> = (0..3)
+                .map(|k| ImuSample {
+                    t: k as f64 * 1e-3,
+                    gyro: DVec3::new(0.0, rate, 0.0),
+                    accel: DVec3::new(0.0, mag, 0.0),
+                })
+                .collect();
+            let series = ImuSeries::new(samples).unwrap();
+            Prepared::new(&series, &params, Variant::Plan).base[1]
+        };
+        for (mag, rate, want) in [
+            (1.0, 0.0, 1.0),
+            (1.075, 0.0, 0.5),
+            (0.925, 0.0, 0.5),
+            (1.0, 3.0, 0.5),
+            (1.075, 3.0, 0.25),
+            (1.0, -4.5, 0.25),
+            (1.15, 0.0, 0.0),
+            (1.2, 0.0, 0.0),
+            (1.0, 6.0, 0.0),
+            (1.0, 9.0, 0.0),
+            (0.4, 0.0, 0.0),
+            (1.6, 0.0, 0.0),
+        ] {
+            let got = base(mag, rate);
+            assert!((got - want).abs() < 1e-9, "|a| {mag}, |ω| {rate}: {got}");
+        }
+    }
+
+    /// [`FusionParams::check`]: each field out of its range is refused
+    /// by name, before anything is fused; infinity, where a field's docs
+    /// allow it, is not.
+    #[test]
+    fn bad_params_are_refused() {
+        let series = series_of(&Trajectory::still(2.0), &ImuConfig::ideal());
+        let bias = estimate_bias(&series);
+        let d = FusionParams::default();
+        assert_eq!(d.check(), Ok(()));
+        for (field, p) in [
+            ("tau_s", FusionParams { tau_s: 0.0, ..d }),
+            ("tau_s", FusionParams { tau_s: -1.0, ..d }),
+            (
+                "tau_s",
+                FusionParams {
+                    tau_s: f64::NAN,
+                    ..d
+                },
+            ),
+            (
+                "tau_s",
+                FusionParams {
+                    tau_s: f64::INFINITY,
+                    ..d
+                },
+            ),
+            (
+                "mag_tol_g",
+                FusionParams {
+                    mag_tol_g: 0.0,
+                    ..d
+                },
+            ),
+            (
+                "mag_tol_g",
+                FusionParams {
+                    mag_tol_g: f64::NAN,
+                    ..d
+                },
+            ),
+            (
+                "rate_limit",
+                FusionParams {
+                    rate_limit: 0.0,
+                    ..d
+                },
+            ),
+            (
+                "rate_limit",
+                FusionParams {
+                    rate_limit: f64::NAN,
+                    ..d
+                },
+            ),
+            (
+                "agree_start",
+                FusionParams {
+                    agree_start: -0.1,
+                    ..d
+                },
+            ),
+            (
+                "agree_start",
+                FusionParams {
+                    agree_start: f64::NAN,
+                    ..d
+                },
+            ),
+            (
+                "agree_end",
+                FusionParams {
+                    agree_end: 5.0 * DEG,
+                    ..d
+                },
+            ),
+            (
+                "agree_end",
+                FusionParams {
+                    agree_end: f64::NAN,
+                    ..d
+                },
+            ),
+            (
+                "holdoff_s",
+                FusionParams {
+                    holdoff_s: -0.1,
+                    ..d
+                },
+            ),
+            (
+                "holdoff_s",
+                FusionParams {
+                    holdoff_s: f64::INFINITY,
+                    ..d
+                },
+            ),
+            (
+                "freefall_g",
+                FusionParams {
+                    freefall_g: f64::NAN,
+                    ..d
+                },
+            ),
+            (
+                "landing_g",
+                FusionParams {
+                    landing_g: 0.5,
+                    ..d
+                },
+            ),
+            (
+                "landing_g",
+                FusionParams {
+                    landing_g: f64::NAN,
+                    ..d
+                },
+            ),
+            (
+                "lowpass_hz",
+                FusionParams {
+                    lowpass_hz: 0.0,
+                    ..d
+                },
+            ),
+            (
+                "lowpass_hz",
+                FusionParams {
+                    lowpass_hz: f64::NAN,
+                    ..d
+                },
+            ),
+            (
+                "refit_min_s",
+                FusionParams {
+                    refit_min_s: -1.0,
+                    ..d
+                },
+            ),
+            (
+                "refit_min_s",
+                FusionParams {
+                    refit_min_s: f64::NAN,
+                    ..d
+                },
+            ),
+        ] {
+            let e = fuse(&series, &bias, &p).unwrap_err();
+            assert_eq!(e.field, field, "{e}");
+        }
+        for p in [
+            FusionParams {
+                rate_limit: f64::INFINITY,
+                ..d
+            },
+            FusionParams {
+                agree_end: f64::INFINITY,
+                ..d
+            },
+            FusionParams {
+                landing_g: f64::INFINITY,
+                ..d
+            },
+            FusionParams {
+                lowpass_hz: f64::INFINITY,
+                ..d
+            },
+            FusionParams {
+                refit_min_s: f64::INFINITY,
+                ..d
+            },
+        ] {
+            let fused = fuse(&series, &bias, &p).unwrap();
+            assert!(fused.world_from_body.iter().all(|q| q.is_finite()));
+        }
+    }
+
+    /// A level car turn as 6.4's, at `side` g sideways: 15 m/s, eased in
+    /// over 1 s from 2 s (smoothstep), held 8 s, eased out over 1 s.
+    fn turn_at(side: f64, duration: f64) -> Trajectory {
+        let speed = 15.0;
+        let rate = side * synth::STANDARD_GRAVITY / speed;
+        let (start, ramp, hold) = (2.0, 1.0, 8.0);
+        let down = start + ramp + hold;
+        let ease = |u: f64| u * u * (3.0 - 2.0 * u);
+        let ease_int = |u: f64| u * u * u - 0.5 * u * u * u * u;
+        Trajectory::from_fn("turn", duration, move |t| {
+            let (psi, d1) = if t < start {
+                (0.0, 0.0)
+            } else if t < start + ramp {
+                let u = (t - start) / ramp;
+                (rate * ramp * ease_int(u), rate * ease(u))
+            } else if t < down {
+                (rate * (0.5 * ramp + (t - start - ramp)), rate)
+            } else {
+                let u = ((t - down) / ramp).clamp(0.0, 1.0);
+                (
+                    rate * (0.5 * ramp + hold + ramp * (u - ease_int(u))),
+                    rate * (1.0 - ease(u)),
+                )
+            };
+            let c = DQuat::from_rotation_y(psi);
+            (
+                c,
+                (speed * d1 / synth::STANDARD_GRAVITY) * (c * DVec3::NEG_X),
+            )
+        })
+    }
+
+    /// Still, then one 360° turn about the rig's X taking `secs` at 20 s
+    /// (smoothstep, so its peak rate is 1.5 × 360° / `secs`), then still.
+    fn clipped_spin(secs: f64) -> Trajectory {
+        Trajectory::from_fn("clipped spin", 40.0, move |t| {
+            let u = ((t - 20.0) / secs).clamp(0.0, 1.0);
+            (
+                DQuat::from_rotation_x(TAU * u * u * (3.0 - 2.0 * u)),
+                DVec3::ZERO,
+            )
+        })
+    }
+
+    /// The bias-only case with 0.1 g of upward acceleration for its first
+    /// 15 s, so gravity is half trusted there (`w_mag` 1/3), under the
+    /// anchor's ½.
+    fn bias_only_lifted() -> Trajectory {
+        let traj = Trajectory::bias_only(SECONDS);
+        Trajectory::from_fn("bias only, lifted", SECONDS, move |t| {
+            let lift = if t < 15.0 { 0.1 } else { 0.0 };
+            (traj.orientation(t), lift * DVec3::Y)
+        })
+    }
+
+    /// Any parameters [`FusionParams::check`] passes, the defaults among
+    /// them, from a gain of 100/s to 1/100 s.
+    fn valid_params() -> impl Strategy<Value = FusionParams> {
+        let d = FusionParams::default();
+        prop_oneof![
+            Just(d),
+            (
+                (0.01..100.0f64, 0.001..2.0f64, 0.01..100.0f64),
+                (0.0..PI, 0.0..PI, 0.0..2.0f64),
+                (0.0..1.0f64, 0.01..5.0f64, 0.1..1000.0f64, 0.0..100.0f64),
+            )
+                .prop_map(
+                    move |(
+                        (tau_s, mag_tol_g, rate_limit),
+                        (agree_start, width, holdoff_s),
+                        (freefall_g, above, lowpass_hz, refit_min_s),
+                    )| {
+                        FusionParams {
+                            tau_s,
+                            mag_tol_g,
+                            rate_limit,
+                            agree_start,
+                            agree_end: agree_start + width,
+                            holdoff_s,
+                            freefall_g,
+                            landing_g: freefall_g + above,
+                            lowpass_hz,
+                            refit_min_s,
+                            mount: d.mount,
+                        }
+                    }
+                ),
+        ]
     }
 
     proptest! {
@@ -1307,8 +2024,9 @@ mod tests {
             prop_assert!(e_w.dot(DVec3::Y).abs() <= 1e-15, "{}", e_w.dot(DVec3::Y));
         }
 
-        /// Any rates and readings, freefall and gaps included: every fused
-        /// orientation is a finite unit quaternion and every weight in [0, 1].
+        /// Any rates and readings, freefall and gaps included, and any
+        /// valid parameters: every fused orientation is a finite unit
+        /// quaternion and every weight in [0, 1].
         #[test]
         fn fused_is_always_a_rotation(
             steps in prop::collection::vec(
@@ -1319,6 +2037,7 @@ mod tests {
                 ),
                 1..200,
             ),
+            params in valid_params(),
         ) {
             let mut t = 0.0;
             let samples: Vec<ImuSample> = steps
@@ -1333,7 +2052,7 @@ mod tests {
                 })
                 .collect();
             let series = ImuSeries::new(samples).unwrap();
-            let fused = fuse(&series, &estimate_bias(&series), &FusionParams::default());
+            let fused = fuse(&series, &estimate_bias(&series), &params).unwrap();
             prop_assert_eq!(fused.world_from_body.len(), series.len());
             for q in &fused.world_from_body {
                 prop_assert!(q.is_finite() && (q.length() - 1.0).abs() <= 1e-12);

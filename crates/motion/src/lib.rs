@@ -54,7 +54,7 @@ pub mod mount;
 pub mod synth;
 
 pub use bias::{BiasEstimate, BiasSource, estimate_bias};
-pub use fuse::{Fused, FusionParams, FusionReport, Refit, fuse};
+pub use fuse::{Fused, FusionParams, FusionReport, ParamError, Refit, fuse};
 pub use imu::{Gap, ImuError, ImuReport, ImuSample, ImuSeries};
 pub use integrate::{Track, integrate, integrate_from};
 pub use mount::{Mount, MountError};
