@@ -1161,7 +1161,10 @@ fn the_smoke_run_exports_a_camera_file_stitched() {
         let _ = std::fs::remove_file(&out);
         SmokeArgs {
             clip: clip.to_path_buf(),
-            // Of the clip's 1 s; the export runs on after.
+            // Not what ends this run: with an export the run plays until
+            // it has settled (`SETTLE`, 1 s), then starts the export and
+            // runs on until the export ends (`export_step`), so it
+            // outlasts these seconds.
             seconds: 0.6,
             out: dir.join(format!("{name}.json")),
             screenshot: None,

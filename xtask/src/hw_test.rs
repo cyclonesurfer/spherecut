@@ -27,8 +27,10 @@
 //! FFmpeg and Mesa do differently. Before Tier 2, hw-test makes the perf
 //! clips the playback benchmarks play, and the two-track ones the pair
 //! benchmarks play, once (`perf_clips`), unless `--quick`. The report
-//! also records the power settings and every render node (`machine`).
-//! `--list` lists the Tier 2 tests and stops.
+//! also records the power settings and every render node (`machine`),
+//! and the machine's memory right before and right after the Tier 2
+//! tests (`memory_section`, F094). `--list` lists the Tier 2 tests and
+//! stops.
 //!
 //! The command exits non-zero when the build fails, a Tier 2 or Tier 1
 //! test fails or does not run, or a test binary dies; skips alone are not

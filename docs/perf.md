@@ -50,7 +50,22 @@ a run fails, nothing is recorded and the benchmark gets the error.
 `bench::note(text)` and `bench::not_measured(name, reason)` write a line
 that starts with `# ` instead, collapsed to one line, which the report
 lists under its table as "Notes from the benchmarks". That is where a
-row that has no result says why.
+row that has no result says why. Those lines are all a passing test
+puts in the report: hw-test runs Tier 2 without `--nocapture`, so what
+a passing test prints to stderr never reaches it, and a test whose
+printed lines belong in the report notes them too.
+
+The report's "## Memory" section (F094, since M3.11) gives the
+machine's memory as `spherecut_testkit::memory::read` found it right
+before the Tier 2 tests and right after them, around the Tier 2 run as
+a whole and not each test: `MemAvailable` and `Cached` (from
+`/proc/meminfo`), `compact_stall` and `thp_fault_fallback` (from
+`/proc/vmstat`) and THP's `enabled` and `defrag` settings, each as
+`MemoryRecord` prints it, "not read" where a field couldn't be read,
+and the change over the run (`MemoryDeltas`). A run with no build reads
+nothing and says so. The benchmarks that note the memory beside their
+own rows (each playback run over each pass, the export benchmarks over
+each run) do it in their notes.
 
 The report's Benchmarks table has the columns Benchmark, Median, Range,
 Runs and Spread. hw-test rounds the numbers to two decimals only for the
@@ -148,7 +163,10 @@ Current benchmarks:
   recorded any (`decode`, `download`, `convert`, `upload_cpu`,
   `upload_gpu`, `render_cpu`, `render_gpu`, `ui_frame`,
   `shown_interval`, `av_offset`, `pair_wait`, `drain`; `drain` only on
-  a VA-API decoder with the drain on, D79).
+  a VA-API decoder with the drain on, D79). Since M3.11 another note per
+  run gives the machine's memory as each pass began and its change over
+  the pass (F094: `MemAvailable`, `Cached`, `compact_stall`,
+  `thp_fault_fallback` and THP's `enabled` and `defrag` settings).
   - `bench_playback_realtime_5k7_8bit` and
     `bench_playback_realtime_5k7_10bit` play the 5.7K perf clips (below)
     and **gate**: on `Auto`'s hardware as the app plays
@@ -1588,7 +1606,8 @@ any of these runs. At 04d15be the X5 8K30 pair's copy row decoded 73.75
 frames a second a lens unthrottled (12 to 79.5, :471), and
 `MemAvailable`, which counts the page cache, read 33,314 to 35,213 MiB
 as the X5 rows' copy passes began (:236, :319, :402, :485; the 5.7K and
-8K benchmarks don't record it). The same run's path B, the app's path
+8K benchmarks didn't record it then, and since M3.11 every playback run
+notes the machine's memory over each pass, F094). The same run's path B, the app's path
 on odin, decoded the pair at 81 (80 to 82.5) and dropped nothing
 (:486-492). Whether direct compaction makes these drops, as it made
 H3's (the eighth run above), isn't known: the attribution waits on

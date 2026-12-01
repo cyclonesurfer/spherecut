@@ -20,7 +20,9 @@
 //! frames a decoder behind the clock skipped (decode-dropped), and the
 //! presents whose frame had already ended when it went on screen (late). A note gives each stage's p50 and p95 over
 //! the real-time pass, the loops, the UI ticks missed and where each
-//! stream decoded. With `SPHERECUT_PLAYBACK_TIMELINE` naming a
+//! stream decoded, and another the machine's memory as each pass began
+//! and its change over the pass (F094, `memory_note`). With
+//! `SPHERECUT_PLAYBACK_TIMELINE` naming a
 //! directory, each pass also writes its [`Timeline`] there, tick by tick.
 //! The cache's budget is Auto's, or `SPHERECUT_FRAME_CACHE_MIB`'s, as the
 //! GUI's would be.

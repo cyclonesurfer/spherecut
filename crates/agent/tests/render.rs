@@ -580,9 +580,9 @@ const RUNG4_FLAT_X264: (f64, f64) = (45.0, 0.9937);
 /// libx265.
 const RUNG4_360_X265: (f64, f64) = (46.5, 0.994);
 
-/// The seconds of M3 plan 19.6's "export parity and controls ≤ 15 s
-/// (M3.11)" row this file's rung 4 test is given, of unit (d)'s: printed
-/// against, never enforced.
+/// Unit (d)'s share of M3 plan 19.6's "export parity and controls ≤ 15
+/// s (M3.11)" row for the CLI's and agents' rung 4 end-to-end tests
+/// together, in seconds: printed against, never enforced.
 const RUNG4_SHARE_S: f64 = 1.0;
 
 /// 11.5's fixture's Fixed project (`f.fixed`) exporting `output` in
@@ -935,7 +935,8 @@ fn rung4_from_an_agents_render_matches_the_library_export() {
     }
     eprintln!(
         "rung4_from_an_agents_render_matches_the_library_export: {:.3} s against M3 plan 19.6's \
-         \"export parity and controls ≤ 15 s (M3.11)\", of this test's {RUNG4_SHARE_S} s share",
+         \"export parity and controls ≤ 15 s (M3.11)\", of unit (d)'s {RUNG4_SHARE_S} s for the \
+         CLI's and agents' rung 4 tests together",
         began.elapsed().as_secs_f64()
     );
 }
