@@ -50,12 +50,15 @@ use common::predict::predict_bins;
 use common::rig::{calibration, geometry, lens_frame, sphere_rig};
 use common::rung1::{UNIT, both, lines, ready, x5};
 
-/// The fine-tune tests' budget in seconds: a placeholder, since no row of
-/// M3 plan 19.6 gives M3.13 a share (amendment 12: "M3.13's share of the
-/// row is gone"), so the suite's time is reported as growth of M3's
-/// 137.5 s. It is printed against, never enforced. M3.13 unit (a) sets it
-/// from three runs plus 20 %.
-const BUDGET_S: f64 = 1.0;
+/// The fine-tune tests' budget in seconds. No row of M3 plan 19.6 gives
+/// M3.13 a share (amendment 12: "M3.13's share of the row is gone"), so
+/// the suite's time is reported as growth of M3's 137.5 s, and this is
+/// printed against, never enforced: the largest suite time of three runs
+/// of the binary alone once its nine tests were written, 4.157 s (the
+/// others 4.082 and 4.151 s; 4.41, 4.33 and 4.37 s real and 14.2 to
+/// 14.3 s user, on four free cores with lavapipe), plus 20 %, 4.99 s,
+/// rounded.
+const BUDGET_S: f64 = 5.0;
 
 /// When the suite's first test began.
 static BEGAN: OnceLock<Instant> = OnceLock::new();
