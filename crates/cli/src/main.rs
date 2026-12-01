@@ -130,6 +130,18 @@ struct GuiCli {
         allow_negative_numbers = true
     )]
     smoke_yaw: Option<f64>,
+    /// The smoke run's seam drag: lens B turned this many degrees along
+    /// the seam at the seam's centre on screen, as one undo step, over 2 s
+    /// of the run, as Alt-drag at the seam turns it (M3 plan 13.4).
+    #[arg(
+        long,
+        hide = true,
+        value_name = "DEG",
+        requires = "smoke",
+        value_parser = smoke_yaw,
+        allow_negative_numbers = true
+    )]
+    smoke_seam_drag: Option<f64>,
     /// The toolkit check's timeline prototype (D26) in place of the
     /// viewer; with --proto-out, a script drives it, what each UI pass
     /// took goes there as JSON (spherecut.timeline-proto/1), and it
@@ -163,7 +175,8 @@ fn smoke_seconds(s: &str) -> Result<f64, String> {
     }
 }
 
-/// `--smoke-yaw`'s degrees, as `frame --yaw` takes them: a finite number.
+/// `--smoke-yaw`'s and `--smoke-seam-drag`'s degrees, as `frame --yaw`
+/// takes them: a finite number.
 fn smoke_yaw(s: &str) -> Result<f64, String> {
     match s.parse::<f64>() {
         Ok(v) if v.is_finite() => Ok(v),
@@ -597,6 +610,7 @@ fn gui(args: GuiCli) -> Exit {
             control_ui_waits: args.smoke_control_ui_waits,
             raw_lenses: args.smoke_raw_lenses,
             yaw: args.smoke_yaw,
+            seam_drag: args.smoke_seam_drag,
         }),
         proto: args
             .timeline_proto

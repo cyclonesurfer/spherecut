@@ -1120,6 +1120,24 @@ apply (no project, or a first key that aims at a target) is a warning in
 the document's `warnings`, and the run goes on. `asked` says which of
 them the run had too.
 
+`--smoke-seam-drag <DEG>` (M3.13; a number of degrees, either way)
+drags lens B at the seam as Alt-drag does in the viewer (M3 plan 13.4):
+it presses at the seam's centre on screen, the viewer's centre brought
+onto the seam, once the run has played its first second, or as it
+begins to play where `--smoke-seconds` leave less than that and the
+drag's 2 s; moves along the seam on each UI pass, so that lens B's turn
+grows evenly to `DEG` over 2 s, or over what is left of the run if
+less; and releases at the whole turn, or as the run's seconds are up or
+the clip ends, before the document is made: one undo step, "Drag lens B
+at the seam". The drag's passes are among those `settled` and the gates
+judge. It needs the view on the seam, which `--smoke-yaw 90` turns it
+onto, as `gui_smoke`'s seam drag run asks. A drag the run can't make
+(the pair not shown stitched, no project, the view's centre more than 8°
+from the seam, the drag let go before its release, or a release that
+records no step) is a warning in `warnings` in the yaw's words
+(`--smoke-seam-drag <DEG>: not applied: <why>`), and the run goes on.
+The document's `seam_drag` says what was asked and what was done.
+
 A window the compositor doesn't draw (a locked or blanked screen, a
 minimized window, another virtual terminal) has no UI passes, and the
 run's own limits are checked in them. A watchdog thread ends such a
@@ -1156,6 +1174,7 @@ and no `path` in its `error`. Its `result`:
 | `probe` | Only with `SPHERECUT_GATE_PROBE` set (2 to 50 ms; README), the gate probe, a diagnostic of the VA-API copy path's stall: every `period_ms` a thread of its own waits at the submit gate, submits a clear of a 256-byte buffer on the viewer's queue and times it from the submit to wgpu's word that it is done (polled every millisecond). Of the jobs submitted while the run played: `n`, and their latencies' `p50`, `p99` and `max` in ms by the nearest rank (`null` with none); `over_8ms`, each job slower than 8 ms as `[t_s, ms]`, when it was submitted in seconds into the run (`late`'s `at_s`) and its latency, in the order submitted, the first 4000, with `over_8ms_dropped` counting the rest; and `unfinished`, jobs not done a second after the probe stopped |
 | `screenshot`, `screenshot_size` | Where the PNG went and its size, or `null` when none was asked for or it couldn't be taken (a warning says why) |
 | `export` | With `--smoke-export`: `output`, `preset` (the one asked for, or `null` for the project's) and `motion_blur`, `ok` (the file whole and checked), `error` (or `null`), `frames`, `size` (`[width, height]`), `encoder`, `fallback` (the hardware encoder not used and why, or `null`), `elapsed_s`, `stages_s` (each stage's busy time in seconds: `decode`, `render`, `readback`, `encode`, `finish`), `blur_capped` (frames whose blur was capped, D49), `held` and `longest_hold_ms` (frames the export held for a UI pass, and the longest hold), and `while_running`: `settled`'s numbers over the time the export ran (`null` if it never started). `null` without the flag |
+| `seam_drag` | With `--smoke-seam-drag`, whatever became of the drag: `asked_deg` (the degrees asked for), `turned_deg` (the angle between lens B's rotation in the tune before the press and in the project's tune after the release, read from the project, in degrees: 0 where nothing was recorded), `steps` (the undo steps the drag added: 1 once released, 0 for a drag the run couldn't make, which `warnings` says why) and `label` (the newest of them as the Edit menu names it, `Drag lens B at the seam`, or `null` with none). `null` without the flag |
 
 ## `spherecut --timeline-proto [--proto-out <JSON>]` (hidden; hw-test's)
 

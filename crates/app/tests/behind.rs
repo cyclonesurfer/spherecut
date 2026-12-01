@@ -86,6 +86,7 @@ fn run(gpu: &spherecut_render::Gpu, waits: bool) -> (Value, u64) {
         control_ui_waits: waits,
         raw_lenses: false,
         yaw: None,
+        seam_drag: None,
     };
     let backend = with_decode_floor(Arc::new(FfmpegBackend::new()), args.decode_floor);
     let mut parts = common::parts(gpu, backend);

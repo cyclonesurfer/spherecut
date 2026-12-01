@@ -212,10 +212,6 @@ pub(crate) fn seam_drag_start(s: &mut AppState, kind: SeamDragKind, p: DVec2, y:
 /// across passes until the driver's release. Escape, play, seek, step,
 /// the release and the cancel end it as any other. Nothing in the window
 /// calls it; a no-op with no seam drag up.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "M3.13 unit (d)'s smoke step calls it")
-)]
 pub(crate) fn hold_seam_drag_for_driver(s: &mut AppState) {
     if let Some(d) = &mut s.reframe.stitch.seam_drag {
         d.driver = true;
