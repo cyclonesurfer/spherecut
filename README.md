@@ -302,9 +302,9 @@ Drag the picture to look around; with Ctrl held the drag is free to
 roll. On a camera's stitched pair, an Alt-drag within 8° of the seam
 turns lens B so that what you grabbed follows the pointer along the
 seam, and a Shift+Alt drag from there, up or down, sets the distance
-nearer or farther, each one undo step; an Alt-drag away from the seam looks
-around as a plain drag does. Scroll (or Ctrl+scroll) to zoom about the pointer, or + and − to
-zoom about the centre.
+nearer or farther, each one undo step; an Alt-drag away from the seam
+looks around as a plain drag does. Scroll (or Ctrl+scroll) to zoom
+about the pointer, or + and − to zoom about the centre.
 Touchpad pinch doesn't reach applications under winit on Linux yet, so
 two-finger scrolling zooms. 1, 2 and 3 switch to rectilinear, fisheye
 and tiny planet, and R looks forward and level again. Space or K plays

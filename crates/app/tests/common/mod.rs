@@ -781,8 +781,12 @@ pub const NEAR_Q: f64 = 0.2;
 /// [`near`]'s scene at 1.5 m stitched at its truth, q 1/1.5 m⁻¹, with
 /// lens B rolled as [`rolled`]'s is: `truth_tune` of `near_spec(1.5)`,
 /// lens B's roll (`ypr_deg[2]`) raised by [`ROLLED_DEG`], so that the
-/// planted roll is the seam's one error. The end to end's fixture
-/// (tests/fine_tune.rs). Written once a binary.
+/// planted roll is the seam's one geometric error. Its project stores
+/// the stitch fixture's fixed gains, 1 for lens A and 0.9 for lens B,
+/// so Measure seam reads a photometric step of about −0.15 EV beside
+/// the roll (−0.2 EV in the reading's line): that stored gain, read as
+/// it should be. The end to end's fixture (tests/fine_tune.rs). Written
+/// once a binary.
 pub fn near_rolled() -> &'static TuneFixture {
     static FIXTURE: OnceLock<TuneFixture> = OnceLock::new();
     FIXTURE.get_or_init(|| {
