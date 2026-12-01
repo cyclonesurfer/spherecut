@@ -103,6 +103,19 @@ pub fn overview_view() -> ViewParams {
     ViewParams::equirect(DQuat::IDENTITY)
 }
 
+impl crate::app::AppState {
+    /// The view the picture on screen was drawn by, in the rig's frame:
+    /// the display's view turned by the stabiliser at the presented
+    /// frame's time (`S⁻¹ q`, M4 design 1.4 and 5.1), or the display's
+    /// view itself at Off. A pick that must land on the rig (a seam
+    /// drag's point) maps the pointer through it; the viewer's own drag,
+    /// keys and look-at targets stay in the display frame. `None` before
+    /// a projected frame is shown.
+    pub fn rig_view(&self) -> Option<ViewParams> {
+        self.shown.as_ref().map(|k| k.view)
+    }
+}
+
 /// What a raw view's column drew: the slot and the frame in it, with a
 /// filter.
 #[derive(Debug, Clone, PartialEq)]

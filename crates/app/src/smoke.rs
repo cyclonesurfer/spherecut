@@ -512,6 +512,28 @@ pub struct SmokeDriver {
     began: bool,
     /// What the run couldn't do as asked, for the document's warnings.
     warnings: Vec<String>,
+    /// `--smoke-stabilize`: the mode set before the run plays, where it
+    /// stands, and the drawn frames checked against `S` (M4 design 6.3).
+    stabilize: Option<spherecut_core::project::StabilizeMode>,
+    stab: StabCheck,
+}
+
+/// `--smoke-stabilize`'s state: set, applied, and each drawn frame's `S`
+/// checked to be the presented frame's.
+#[derive(Debug, Default)]
+struct StabCheck {
+    /// The mode's edit was made (or refused, and warned of).
+    made: bool,
+    /// The stabiliser for it was shown, or warned of as not applied.
+    ready: bool,
+    /// It was applied when the run began playing.
+    applied: bool,
+    /// The drawn frames checked, and those whose view wasn't turned by
+    /// the presented frame's `S`.
+    frames: u64,
+    off: u64,
+    /// The last draw checked.
+    last: Option<crate::viewer::DrawKey>,
 }
 
 #[derive(Debug)]
@@ -653,7 +675,15 @@ impl SmokeDriver {
             gate_probe: gate_probe_from_env(|k| std::env::var(k).ok()),
             began: false,
             warnings: Vec::new(),
+            stabilize: None,
+            stab: StabCheck::default(),
         }
+    }
+
+    /// `--smoke-stabilize`: the mode the run sets, as one edit, before it
+    /// plays; none leaves the project's own.
+    pub fn set_stabilize(&mut self, mode: Option<spherecut_core::project::StabilizeMode>) {
+        self.stabilize = mode;
     }
 
     /// Probe the window's queue every `period` while the run plays, or
@@ -768,6 +798,10 @@ impl SmokeDriver {
                             format!("{why} within {} s", FIRST_FRAME.as_secs()),
                         );
                     }
+                } else if let Some(mode) = self.stabilize
+                    && !self.stab.ready
+                {
+                    stab_wait(&mut self.stab, &mut self.warnings, s, mode, late);
                 } else if *turn == Turn::Due {
                     // The picture that will play is painted: the view
                     // turned before anything is timed.
@@ -845,6 +879,9 @@ impl SmokeDriver {
             }
             Phase::Playing(run) => {
                 run.ui_frames += 1;
+                if self.stabilize.is_some() {
+                    self.stab.check(s);
+                }
                 run.stitched &= s.stitched();
                 if let Some((code, message)) = failed(s) {
                     self.fail(code, message);
@@ -1434,7 +1471,15 @@ fn keyed_view_painted(s: &AppState) -> bool {
         return false;
     };
     let keyed = doc.view_at(s.frame_time()).orientation;
-    key.view.orientation.dot(keyed).abs() > 1.0 - 1e-9
+    // Under `--smoke-stabilize` the key's view is turned by `S`: the
+    // view before it is the keyed one.
+    let drawn = s
+        .stab
+        .drawn
+        .as_ref()
+        .filter(|d| d.turned == key.view)
+        .map_or(key.view.orientation, |d| d.base.orientation);
+    drawn.dot(keyed).abs() > 1.0 - 1e-9
 }
 
 /// Why the run can't go on: no stream decodes, or the GPU failed.
@@ -1562,6 +1607,10 @@ pub struct Report {
     /// Where the screenshot went, once written.
     pub screenshot: Option<String>,
     pub screenshot_size: Option<[u32; 2]>,
+    /// `--smoke-stabilize`'s mode and what each drawn frame's `S` was;
+    /// absent without it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stabilize: Option<StabilizeReport>,
     /// `--smoke-export`'s export, and the UI while it ran.
     pub export: Option<ExportReport>,
 }
@@ -1596,6 +1645,105 @@ impl Asked {
             control_ui_waits: args.control_ui_waits,
             raw_lenses: args.raw_lenses,
             yaw: args.yaw,
+        }
+    }
+}
+
+/// `--smoke-stabilize`'s report (M4 design 6.3's `gui_smoke` rows).
+#[derive(Debug, Serialize)]
+pub struct StabilizeReport {
+    /// The mode set: `Off`, `Lock`, `Follow heading` or `Free`.
+    pub mode: &'static str,
+    /// A stabiliser was shown when the run began to play.
+    pub applied: bool,
+    /// The drawn frames checked, and those not turned by the presented
+    /// frame's `S`: 0 unless something is wrong.
+    pub frames_checked: u64,
+    pub frames_off: u64,
+    /// Why the clip isn't stabilised, if it isn't.
+    pub why_not: Option<String>,
+}
+
+/// `--smoke-stabilize` while the run waits to play: the mode's edit made
+/// once the picture is painted, then the stabiliser for it waited on (or
+/// its failure warned of) before anything is timed.
+fn stab_wait(
+    st: &mut StabCheck,
+    warnings: &mut Vec<String>,
+    s: &mut AppState,
+    mode: spherecut_core::project::StabilizeMode,
+    late: bool,
+) {
+    let word = crate::stabilize::mode_word(mode);
+    let Some(media) = s.reframe.doc.as_ref().and_then(|d| d.media()).cloned() else {
+        warnings.push(format!("--smoke-stabilize {word}: not applied: no project"));
+        st.ready = true;
+        return;
+    };
+    if !st.made {
+        st.made = true;
+        if media.stabilize.mode != mode {
+            let block = spherecut_core::project::Stabilize {
+                mode,
+                ..media.stabilize.clone()
+            };
+            let edits = [Edit::SetStabilize {
+                media: media.id,
+                stabilize: block,
+            }];
+            if !s.edit(&crate::stabilize::mode_step(mode), &edits) {
+                warnings.push(format!(
+                    "--smoke-stabilize {word}: not applied: the project refused the edit"
+                ));
+                st.ready = true;
+            }
+        }
+        return;
+    }
+    let made = s
+        .stab
+        .made_for
+        .as_ref()
+        .is_some_and(|w| w.media == media.id && w.stabilize == media.stabilize);
+    if made && s.stab.making.is_none() {
+        st.ready = true;
+        st.applied = s.stab.shown.is_some() || mode == spherecut_core::project::StabilizeMode::Off;
+        if let Some(why) = &s.stab.why_not {
+            warnings.push(format!("--smoke-stabilize {word}: not applied: {why}"));
+        }
+    } else if late {
+        warnings.push(format!(
+            "--smoke-stabilize {word}: no stabiliser within {} s",
+            FIRST_FRAME.as_secs()
+        ));
+        st.ready = true;
+    }
+}
+
+impl StabCheck {
+    /// A UI pass's draw checked once: the key's view is the drawn one, and
+    /// it is the base view turned by `S` at the presented frame's time.
+    fn check(&mut self, s: &AppState) {
+        let Some(key) = &s.shown else {
+            return;
+        };
+        if self.last.as_ref() == Some(key) {
+            return;
+        }
+        self.last = Some(key.clone());
+        let Some(d) = &s.stab.drawn else {
+            return;
+        };
+        self.frames += 1;
+        let t = key.frames[0].time;
+        let want = d
+            .base
+            .turned(crate::stabilize::s_at(&s.stab, t.to_secs_f64()));
+        let same = d.time == t
+            && key.view.orientation.dot(want.orientation).abs() > 1.0 - 1e-12
+            && key.view.orientation == d.turned.orientation;
+        if !same {
+            self.off += 1;
         }
     }
 }
@@ -2197,6 +2345,13 @@ impl SmokeDriver {
             probe: None,
             screenshot: None,
             screenshot_size: None,
+            stabilize: self.stabilize.map(|mode| StabilizeReport {
+                mode: crate::stabilize::mode_word(mode),
+                applied: self.stab.applied,
+                frames_checked: self.stab.frames,
+                frames_off: self.stab.off,
+                why_not: s.stab.why_not.clone(),
+            }),
             export,
         }
     }

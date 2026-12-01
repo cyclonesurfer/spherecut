@@ -130,6 +130,10 @@ struct GuiCli {
         allow_negative_numbers = true
     )]
     smoke_yaw: Option<f64>,
+    /// The smoke run's media set to this stabilisation mode before it
+    /// plays, each drawn frame's `S` checked (M4 design 6.3).
+    #[arg(long, hide = true, value_name = "MODE", requires = "smoke")]
+    smoke_stabilize: Option<frame::StabilizeArg>,
     /// The toolkit check's timeline prototype (D26) in place of the
     /// viewer; with --proto-out, a script drives it, what each UI pass
     /// took goes there as JSON (spherecut.timeline-proto/1), and it
@@ -598,6 +602,7 @@ fn gui(args: GuiCli) -> Exit {
             raw_lenses: args.smoke_raw_lenses,
             yaw: args.smoke_yaw,
         }),
+        smoke_stabilize: args.smoke_stabilize.map(Into::into),
         proto: args
             .timeline_proto
             .then_some(spherecut_app::proto::ProtoArgs {

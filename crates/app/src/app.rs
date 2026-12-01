@@ -610,6 +610,7 @@ impl SpherecutApp {
         threads.extend(s.info.take_threads());
         threads.extend(s.reframe.take_threads());
         threads.extend(s.export.take_threads());
+        threads.extend(s.stab.take_threads());
         if matches!(s.doctor, DoctorState::Pending(_))
             && let DoctorState::Pending(job) = std::mem::replace(&mut s.doctor, DoctorState::Lost)
         {
@@ -745,6 +746,7 @@ impl AppState {
             self.event(e);
         }
         self.reframe_tick();
+        crate::stabilize::stab_tick(self);
         if let Some((path, lenses, report)) = self.info.take_lenses()
             && self.snapshot.path.as_ref() == Some(&path)
         {
@@ -950,6 +952,8 @@ impl AppState {
         if a.frame.time != b.frame.time && !self.controls.pair_of_two_times {
             return None;
         }
+        // The overview stabilised too, at the pair's one time (M4 5.1).
+        let view = self.stab.turned_at(view, a.frame.time);
         let doc = self.reframe.doc.as_mut()?;
         let gains = doc.camera()?.gains.at(a.frame.time);
         let (rig, rig_rev) = doc.rig.as_ref()?;
@@ -1692,14 +1696,17 @@ impl AppState {
             self.overview_frame
                 .as_ref()
                 .filter(|(source, _)| matches!(source, ViewerSource::Pair { .. }))
+                .map(|(source, key)| (source.clone(), key.clone()))
                 .map(|(source, key)| {
+                    // Turned by `S` at the presented pair's time (M4 5.1).
+                    let view = self.stab.turn(view, key.frames[0].time);
                     let key = DrawKey {
                         view,
                         filter,
                         debug,
-                        ..key.clone()
+                        ..key
                     };
-                    (source.clone(), key)
+                    (source, key)
                 })
         } else {
             frames.first().map(|s| {

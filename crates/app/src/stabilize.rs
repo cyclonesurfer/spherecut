@@ -6,24 +6,117 @@
 //! made off the UI thread one job at a time, the last one shown until the
 //! next is ready.
 //!
-//! M4.9's types commit (T3) fixes the state and the signatures; unit 9A
-//! fills them. Until then the pane says so and edits nothing.
+//! The viewer and the overview draw a camera's stitched pair turned by
+//! `S` at the presented frame's clip time ([`StabState::turn`]), so the
+//! draw key changes with `S` and a paused frame doesn't redraw. Picking
+//! (the viewer's drag, its keys and targets) stays in the display frame;
+//! a pick in the rig's frame goes through `AppState::rig_view`
+//! (viewer.rs), the view the picture was drawn by.
+//!
+//! The pane's held values (Smoothing, Heading offset, Max correction)
+//! are checked at each change on a clone of the project through core's
+//! [`Gesture`], as the Stitch pane's are: one the clone takes is the
+//! doc's `stabilize_preview`, which the job makes a stabiliser of while
+//! the control goes on moving; the change is one undo step when its
+//! control lets go. Sync is a job of its own that stands aside while the
+//! viewer plays, reads its frames through its own decoders
+//! (`spherecut_export::visual::visual_pairs`, never the player's), and
+//! ends in one edit "Sync" or a notice in its refusal's words.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::thread::JoinHandle;
 
-use spherecut_core::project::{MediaId, Stabilize};
-use spherecut_media::motion::{MediaMotion, Stabilizer};
+use glam::DQuat;
+use spherecut_core::project::{
+    Edit, Fingerprint, Gesture, Media, MediaId, MediaVideo, Origin, Project, Range, Source,
+    Stabilize, StabilizeMode,
+};
+use spherecut_core::{Rational, StopSource, StopToken, Time};
+use spherecut_export::stabilize::{not_stabilized, outside_why};
+use spherecut_media::backend::SeekMode;
+use spherecut_media::doctor::Severity;
+use spherecut_media::motion::{self, MediaMotion, Stabilizer};
+use spherecut_motion::{BiasSource, SyncParams, VisualPair};
 use spherecut_render::project::ViewParams;
 
 use crate::app::AppState;
-use crate::jobs::Job;
+use crate::jobs::{Job, Poll, Threads};
+use crate::notices::{Notice, NoticeKind};
 
 /// The pane's region in the accessibility tree, which holds its controls.
 pub const PANE: &str = "Stabilize pane";
 
-/// What the pane says until unit 9A fills it.
+/// What the pane said until unit 9A filled it; kept for M4.9's docs.
 pub const ARRIVES: &str = "Stabilize arrives with M4.9";
+
+/// The pane with no project open.
+pub const NO_PROJECT: &str = "Open a camera's file to stabilise it.";
+
+/// The status line while the job reads the clip's motion.
+pub const ANALYSING: &str = "Analysing motion…";
+
+/// The mode buttons' words, in the order the pane shows them.
+pub const MODES: [(StabilizeMode, &str); 4] = [
+    (StabilizeMode::Off, "Off"),
+    (StabilizeMode::Lock, "Lock"),
+    (StabilizeMode::Follow, "Follow heading"),
+    (StabilizeMode::Free, "Free"),
+];
+
+/// The Smoothing slider's label and its undo step.
+pub const SMOOTHING: &str = "Smoothing (s)";
+pub const SMOOTHING_STEP: &str = "Smoothing";
+/// The Heading offset's label and its undo step.
+pub const HEADING: &str = "Heading offset (°)";
+pub const HEADING_STEP: &str = "Heading offset";
+/// "Lock here", the button and its undo step.
+pub const LOCK_HERE: &str = "Lock here";
+/// Max correction: the switch, the number and the undo step.
+pub const LIMIT: &str = "Limit correction";
+pub const MAX_CORRECTION: &str = "Max correction (°)";
+pub const MAX_CORRECTION_STEP: &str = "Max correction";
+/// Sync: the button, its Cancel, its Reset and the undo step.
+pub const SYNC: &str = "Sync";
+pub const CANCEL_SYNC: &str = "Cancel sync";
+pub const RESET_SYNC: &str = "Reset sync";
+pub const SYNC_STEP: &str = "Sync";
+/// The telemetry strip's region.
+pub const STRIP: &str = "Telemetry strip";
+
+/// The controls' bounds: core's (`Stabilize::problems`), which the
+/// pane's widgets clamp to so that a value set is never refused.
+const SMOOTHING_RANGE: (f64, f64) = (0.0, 10.0);
+const HEADING_RANGE: (f64, f64) = (-180.0, 180.0);
+const CORRECTION_RANGE: (f64, f64) = (0.0, 180.0);
+
+/// The strip's columns, made in the job: the pane draws them across its
+/// width, so drawing is O(columns) whatever the clip's length.
+pub const STRIP_COLUMNS: usize = 512;
+
+/// Sync's span around the playhead, seconds (design 5.3).
+pub const SYNC_AROUND_S: f64 = 10.0;
+
+/// Sync's frames a chunk: it stands aside between chunks while the
+/// viewer plays.
+const SYNC_CHUNK: i64 = 8;
+
+/// Sync's equirect, as the CLI's Tier 2c rerun renders it.
+const SYNC_SIZE: [u32; 2] = [256, 128];
+
+/// The undo step a mode's button makes: "Stabilize: Lock".
+pub fn mode_step(mode: StabilizeMode) -> String {
+    format!("Stabilize: {}", mode_word(mode))
+}
+
+/// A mode's button's words.
+pub fn mode_word(mode: StabilizeMode) -> &'static str {
+    MODES
+        .iter()
+        .find(|(m, _)| *m == mode)
+        .map_or("Off", |(_, w)| w)
+}
 
 /// The viewer's stabilisation of the open media (design 5.1), which
 /// [`AppState`] holds.
@@ -41,6 +134,138 @@ pub struct StabState {
     /// The block the next job is to make, when it changed while one ran:
     /// the media's own, or the pane's preview (`Doc.stabilize_preview`).
     pub wanted: Option<Wanted>,
+    /// What [`StabState::shown`], the strip and the status were made for,
+    /// or failed for: a job starts only when the wanted block differs.
+    pub made_for: Option<Wanted>,
+    /// The telemetry strip of the media's motion.
+    pub strip: Option<Strip>,
+    /// Why the block asks for stabilisation and none is shown: the
+    /// `not_stabilized` words, also raised as a notice.
+    pub why_not: Option<String>,
+    /// What the viewer last drew through `S` ([`StabState::turn`]).
+    pub drawn: Option<Drawn>,
+    /// Sync's job, while it runs.
+    pub sync: Option<Syncing>,
+    /// Whether the viewer plays, which Sync stands aside by.
+    pub aside: Arc<Aside>,
+    /// The pane has been drawn: the motion is read for its status and
+    /// strip from then on, at Off too. Before, it is read only for a
+    /// mode other than Off, so a camera's file opened and played at Off
+    /// costs nothing.
+    pub pane_seen: bool,
+    /// The pane's held value being changed, checked on a clone.
+    drag: Option<Drag>,
+    /// The last value `validate` refused, by its undo step, with the
+    /// words.
+    pub refusal: Option<(&'static str, String)>,
+    /// Jobs given up before they ended, for the join at exit.
+    threads: Threads,
+    /// The tests' switches.
+    #[doc(hidden)]
+    pub controls: StabControls,
+}
+
+/// The tests' switches: the app never sets them.
+#[doc(hidden)]
+#[derive(Debug, Default)]
+pub struct StabControls {
+    /// Each job waits on this before it reads anything: the never-blocks
+    /// test holds the read while the window goes on.
+    pub hold: Option<Hold>,
+    /// Sync doesn't stand aside while the viewer plays: the control of
+    /// `sync_stands_aside_while_playing_and_ends_in_one_edit`.
+    pub sync_never_aside: bool,
+}
+
+/// The longest Sync stands aside without a UI pass: a window that stops
+/// drawing (minimised, occluded) doesn't keep it waiting. Longer than the
+/// export's pace allows (100 ms), since a pass of a busy window on a slow
+/// renderer can take longer, and Sync is never in a hurry.
+pub const ASIDE_AT_MOST: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Whether the viewer plays, as the UI says it once a pass, for Sync to
+/// stand aside by (design 5.3, as M3.15's analysis stands aside).
+#[derive(Debug, Default)]
+pub struct Aside {
+    /// Playing, and when the UI last said so.
+    state: Mutex<(bool, Option<std::time::Instant>)>,
+    moved: Condvar,
+}
+
+impl Aside {
+    /// The UI, once a pass. Never waits: a pass that finds Sync holding
+    /// the state changes nothing.
+    pub fn pass(&self, playing: bool) {
+        let mut st = match self.state.try_lock() {
+            Ok(st) => st,
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return,
+        };
+        *st = (playing, Some(std::time::Instant::now()));
+        drop(st);
+        self.moved.notify_all();
+    }
+
+    /// Sync, before each chunk: while the viewer plays, until it stops,
+    /// `stopped` says so, or the UI hasn't passed for [`ASIDE_AT_MOST`].
+    /// Never on the UI thread.
+    pub fn stand_aside(&self, stopped: impl Fn() -> bool) {
+        spherecut_core::may_block("Sync standing aside while the viewer plays");
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            let (playing, Some(last)) = *st else {
+                return;
+            };
+            let until = last + ASIDE_AT_MOST;
+            let now = std::time::Instant::now();
+            if !playing || now >= until || stopped() {
+                return;
+            }
+            st = self
+                .moved
+                .wait_timeout(st, until - now)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+}
+
+/// A gate a job waits at until it is released (tests only).
+#[doc(hidden)]
+#[derive(Debug, Clone, Default)]
+pub struct Hold(Arc<(Mutex<bool>, Condvar)>);
+
+impl Hold {
+    /// A hold, closed.
+    pub fn closed() -> Hold {
+        Hold(Arc::new((Mutex::new(true), Condvar::new())))
+    }
+
+    /// Let every waiting job go, and every later one through.
+    pub fn release(&self) {
+        let (m, c) = &*self.0;
+        *m.lock().unwrap_or_else(PoisonError::into_inner) = false;
+        c.notify_all();
+    }
+
+    /// Wait until released. Never on the UI thread.
+    fn wait(&self) {
+        spherecut_core::may_block("a test's hold on the motion job");
+        let (m, c) = &*self.0;
+        let mut held = m.lock().unwrap_or_else(PoisonError::into_inner);
+        while *held {
+            held = c.wait(held).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+}
+
+/// What the viewer last drew through a stabiliser: the presented frame's
+/// time, the view before `S` and after.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Drawn {
+    pub time: Time,
+    pub base: ViewParams,
+    pub turned: ViewParams,
 }
 
 /// What a [`StabState`] job is asked to make: one media's file and one
@@ -49,6 +274,8 @@ pub struct StabState {
 pub struct Wanted {
     pub media: MediaId,
     pub path: PathBuf,
+    pub fingerprint: Fingerprint,
+    pub video: MediaVideo,
     pub stabilize: Stabilize,
 }
 
@@ -77,47 +304,942 @@ pub struct Strip {
     pub freefall: Vec<(f64, f64)>,
     /// High-g spans, clip seconds.
     pub high_g: Vec<(f64, f64)>,
+    /// The clip's length the columns span, seconds.
+    pub duration_s: f64,
 }
 
-/// The Stabilize pane. Until unit 9A it says when it arrives and edits
-/// nothing.
-pub fn stabilize_ui(s: &mut AppState, ui: &mut egui::Ui) {
-    let _ = &s.stab;
-    ui.scope_builder(egui::UiBuilder::new().accessibility_label(PANE), |ui| {
-        ui.label(ARRIVES);
-    });
+/// Sync's job (design 5.3).
+#[derive(Debug)]
+pub struct Syncing {
+    /// The media it syncs.
+    pub media: MediaId,
+    /// Its end: the offset found, in ms, or why not.
+    pub job: Job<SyncEnd>,
+    /// Stops it (Cancel).
+    stop: StopSource,
+    /// Frames it has decoded and measured so far.
+    pub progress: Arc<AtomicUsize>,
+}
+
+impl Syncing {
+    /// A Sync of `media` whose end comes from `job`: for a test that
+    /// hands the pane an end without decoding anything.
+    pub fn of(media: MediaId, job: Job<SyncEnd>) -> Syncing {
+        Syncing {
+            media,
+            job,
+            stop: StopSource::new(),
+            progress: Arc::default(),
+        }
+    }
+}
+
+/// How Sync ended.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SyncEnd {
+    /// The offset to set, ms.
+    Offset(f64),
+    /// Sync's refusal, or why it couldn't run, in its words.
+    Refused(String),
+    /// Cancelled.
+    Cancelled,
+}
+
+/// A held value's change under way, checked at each change on a clone
+/// of the project (as the Stitch pane's drags are).
+#[derive(Debug)]
+struct Drag {
+    gesture: Gesture,
+    shown: Project,
+    revision: u64,
+    step: &'static str,
+}
+
+impl StabState {
+    /// `view` turned by the shown stabiliser at the presented frame's
+    /// time `t`, recorded as what the viewer drew: the viewer's own draw.
+    pub fn turn(&mut self, view: ViewParams, t: Time) -> ViewParams {
+        let turned = self.turned_at(view, t);
+        self.drawn = self.shown.as_ref().map(|_| Drawn {
+            time: t,
+            base: view,
+            turned,
+        });
+        turned
+    }
+
+    /// `view` turned by the shown stabiliser at the frame time `t`, or as
+    /// it is with none.
+    pub fn turned_at(&self, view: ViewParams, t: Time) -> ViewParams {
+        turned(view, self.shown.as_deref(), t.to_secs_f64())
+    }
+
+    /// The threads of jobs still running, given up, for the join at
+    /// exit.
+    pub fn take_threads(&mut self) -> Vec<JoinHandle<()>> {
+        if let Some(j) = self.making.take() {
+            self.threads.keep(j);
+        }
+        if let Some(sy) = self.sync.take() {
+            sy.stop.shutdown();
+            self.threads.keep(sy.job);
+        }
+        self.threads.take()
+    }
+
+    /// Whether Sync runs.
+    pub fn syncing(&self) -> bool {
+        self.sync.is_some()
+    }
+
+    /// Stop Sync at once: its job is given up, its thread kept for the
+    /// join, and nothing it found is applied.
+    pub fn cancel_sync(&mut self) {
+        if let Some(sy) = self.sync.take() {
+            sy.stop.shutdown();
+            self.threads.keep(sy.job);
+        }
+    }
+
+    /// Everything of a media let go of: another opened, or none.
+    fn forget(&mut self) {
+        if let Some(j) = self.making.take() {
+            self.threads.keep(j);
+        }
+        self.cancel_sync();
+        self.motion = None;
+        self.shown = None;
+        self.wanted = None;
+        self.made_for = None;
+        self.strip = None;
+        self.why_not = None;
+        self.drawn = None;
+        self.drag = None;
+        self.refusal = None;
+    }
+}
+
+/// The open project's media and the block the viewer is to show: the
+/// pane's preview while there is one, else the media's own. `None`
+/// without a project, or for a media that isn't a camera's pair.
+fn wanted_now(s: &AppState) -> Option<Wanted> {
+    let doc = s.reframe.doc.as_ref()?;
+    let media = doc.media()?;
+    if !matches!(media.source, Source::DualFisheye(_)) {
+        return None;
+    }
+    Some(Wanted {
+        media: media.id,
+        path: media.path.clone(),
+        fingerprint: media.fingerprint.clone(),
+        video: media.video,
+        stabilize: doc
+            .stabilize_preview
+            .clone()
+            .unwrap_or_else(|| media.stabilize.clone()),
+    })
 }
 
 /// Once a pass, from `logic`: start the job for the open media's block
 /// (or the pane's preview) when it changed, one at a time, and take its
 /// result; a failure raises `NoticeKind::Motion` in `not_stabilized`'s
-/// words. Never waits.
-#[expect(dead_code, reason = "M4 unit 9A calls it")]
+/// words. Sync's pace hears whether the viewer plays, and its end is
+/// applied. Never waits.
 pub(crate) fn stab_tick(s: &mut AppState) {
-    let _ = s;
-    todo!("M4 unit 9A")
+    s.stab.aside.pass(s.snapshot.want_play);
+    sync_tick(s);
+    let want = wanted_now(s);
+    let Some(want) = want else {
+        if s.stab.made_for.is_some() || s.stab.making.is_some() || s.stab.motion.is_some() {
+            s.stab.forget();
+        }
+        return;
+    };
+    // Another media: its stabiliser isn't this one's.
+    if s.stab
+        .made_for
+        .as_ref()
+        .is_some_and(|m| m.media != want.media || m.path != want.path)
+    {
+        s.stab.forget();
+    }
+    // The job's end.
+    if let Some(job) = &s.stab.making {
+        match job.poll() {
+            Poll::Pending => {}
+            Poll::Done(r) => {
+                s.stab.making = None;
+                took(s, r);
+            }
+            Poll::Lost => {
+                s.stab.making = None;
+                let failed = s.stab.wanted.clone();
+                took(
+                    s,
+                    Err(failed
+                        .map(|w| not_stabilized(w.media, "the motion's job ended without a result"))
+                        .unwrap_or_default()),
+                );
+            }
+        }
+    }
+    let asked = want.stabilize.mode != StabilizeMode::Off || s.stab.pane_seen;
+    if !asked {
+        // Off, the pane unseen: nothing to read, nothing to turn by.
+        s.stab.shown = None;
+        return;
+    }
+    if s.stab.made_for.as_ref() == Some(&want) {
+        s.stab.wanted = None;
+        return;
+    }
+    if s.stab.making.is_some() {
+        s.stab.wanted = Some(want);
+        return;
+    }
+    let hold = s.stab.controls.hold.clone();
+    let job_want = want.clone();
+    s.stab.wanted = Some(want);
+    s.stab.making = Some(Job::spawn("stabilize", move || {
+        if let Some(h) = hold {
+            h.wait();
+        }
+        make(job_want, STRIP_COLUMNS)
+    }));
+}
+
+/// A job's end taken: the shown stabiliser, the motion, the strip, and
+/// a notice for a block that asks for stabilisation it can't have.
+fn took(s: &mut AppState, r: Result<Made, String>) {
+    let asked = s.stab.wanted.clone();
+    match r {
+        Ok(made) => {
+            let id = made.wanted.media;
+            let why = made
+                .stabilizer
+                .as_deref()
+                .and_then(outside_why)
+                .map(|why| not_stabilized(id, why));
+            s.stab.motion = Some(Ok(made.motion));
+            s.stab.strip = Some(made.strip);
+            s.stab.shown = if why.is_some() { None } else { made.stabilizer };
+            match &why {
+                Some(w) => s.notices.push(motion_notice(w)),
+                None if made.wanted.stabilize.mode != StabilizeMode::Off => {
+                    s.notices.retain(|k| *k != NoticeKind::Motion);
+                }
+                None => {}
+            }
+            s.stab.why_not = why;
+            s.stab.made_for = Some(made.wanted);
+        }
+        Err(words) => {
+            s.stab.shown = None;
+            s.stab.strip = None;
+            let on = asked
+                .as_ref()
+                .is_some_and(|w| w.stabilize.mode != StabilizeMode::Off);
+            if on {
+                s.notices.push(motion_notice(&words));
+            }
+            s.stab.why_not = on.then(|| words.clone());
+            s.stab.motion = Some(Err(words));
+            s.stab.made_for = asked;
+        }
+    }
+}
+
+/// The Motion notice, in `words`.
+fn motion_notice(words: &str) -> Notice {
+    Notice::new(NoticeKind::Motion, Severity::Warning, words)
 }
 
 /// A job's work, on its own thread: the file's motion (`motion::cached`),
 /// then `Stabilizer::new` for the block and the strip at `columns`.
-#[expect(dead_code, reason = "M4 unit 9A calls it")]
 fn make(wanted: Wanted, columns: usize) -> Result<Made, String> {
-    let _ = (wanted, columns);
-    todo!("M4 unit 9A")
+    let id = wanted.media;
+    let motion = motion::cached(&wanted.path, &wanted.fingerprint, &wanted.video)
+        .map_err(|e| not_stabilized(id, e))?;
+    let stabilizer = motion::stabilizer_for(
+        &wanted.path,
+        &wanted.fingerprint,
+        &wanted.video,
+        &wanted.stabilize,
+    )
+    .map_err(|e| not_stabilized(id, e))?;
+    let strip = strip(
+        &motion,
+        columns,
+        wanted.video.duration.to_secs_f64(),
+        wanted.stabilize.sync_offset_ms / 1000.0,
+    );
+    Ok(Made {
+        wanted,
+        motion,
+        stabilizer,
+        strip,
+    })
 }
 
 /// `view` turned by `stab` at the presented frame's clip time `clip_s`
 /// (`ViewParams::turned`), or as it is with none.
-#[expect(dead_code, reason = "M4 unit 9A calls it")]
 pub(crate) fn turned(view: ViewParams, stab: Option<&Stabilizer>, clip_s: f64) -> ViewParams {
-    let _ = (stab, clip_s);
-    let _ = view;
-    todo!("M4 unit 9A")
+    match stab {
+        Some(s) => view.turned(s.at_clip(clip_s)),
+        None => view,
+    }
 }
 
-/// The strip's columns for `motion` across `columns` points.
-#[expect(dead_code, reason = "M4 unit 9A calls it")]
-fn strip(motion: &MediaMotion, columns: usize) -> Strip {
-    let _ = (motion, columns);
-    todo!("M4 unit 9A")
+/// The strip's columns for `motion` across `columns` points over the
+/// clip's `duration_s`, the samples placed in clip time at the block's
+/// sync offset `offset_s`.
+fn strip(motion: &MediaMotion, columns: usize, duration_s: f64, offset_s: f64) -> Strip {
+    let columns = columns.max(1);
+    let mut rate = vec![(f32::INFINITY, f32::NEG_INFINITY); columns];
+    let mut accel = vec![(f32::INFINITY, f32::NEG_INFINITY); columns];
+    let mut trust = vec![(0.0f64, 0usize); columns];
+    let clip = &motion.clip;
+    let bias = clip.bias.bias;
+    let clock = &motion.clock;
+    let span = duration_s.max(1e-9);
+    let column = |t_imu: f64| {
+        let t = clock.clip_time(t_imu, offset_s);
+        let c = (t / span * columns as f64).floor();
+        (c >= 0.0 && c < columns as f64).then_some(c as usize)
+    };
+    let weights = &clip.fused.trust;
+    for (i, sample) in clip.series.samples().iter().enumerate() {
+        let Some(c) = column(sample.t) else {
+            continue;
+        };
+        let r = ((sample.gyro - bias).length().to_degrees()) as f32;
+        let a = sample.accel.length() as f32;
+        rate[c] = (rate[c].0.min(r), rate[c].1.max(r));
+        accel[c] = (accel[c].0.min(a), accel[c].1.max(a));
+        if let Some(w) = weights.get(i) {
+            trust[c] = (trust[c].0 + w, trust[c].1 + 1);
+        }
+    }
+    let empty = |v: (f32, f32)| if v.0 > v.1 { (0.0, 0.0) } else { v };
+    let times = &clip.fused.times;
+    let spans = |ranges: &[std::ops::Range<usize>]| -> Vec<(f64, f64)> {
+        ranges
+            .iter()
+            .filter_map(|r| {
+                let a = *times.get(r.start)?;
+                let b = *times.get(r.end.saturating_sub(1).max(r.start))?;
+                Some((clock.clip_time(a, offset_s), clock.clip_time(b, offset_s)))
+            })
+            .collect()
+    };
+    let report = &clip.fused.report;
+    Strip {
+        rate_dps: rate.into_iter().map(empty).collect(),
+        accel_g: accel.into_iter().map(empty).collect(),
+        trust: trust
+            .into_iter()
+            .map(|(sum, n)| if n == 0 { 0.0 } else { (sum / n as f64) as f32 })
+            .collect(),
+        freefall: spans(&report.freefall_spans),
+        high_g: spans(&report.high_g_spans),
+        duration_s,
+    }
+}
+
+/// The status line: what the job is doing, what was read, or why the
+/// clip isn't stabilised.
+pub fn status(st: &StabState) -> String {
+    if let Some(why) = &st.why_not {
+        return why.clone();
+    }
+    match &st.motion {
+        None if st.making.is_some() => ANALYSING.to_owned(),
+        None => String::new(),
+        Some(Err(why)) => why.clone(),
+        Some(Ok(m)) => {
+            let bias = match m.report.bias {
+                BiasSource::StillSpans { .. } => "bias from a still span",
+                BiasSource::NoStillSpan => "bias unmeasured (no still span)",
+            };
+            let clock = if m.clock.from_pts() {
+                ", frames placed by their pts: Sync it"
+            } else {
+                ""
+            };
+            let busy = if st.making.is_some() {
+                " (updating…)"
+            } else {
+                ""
+            };
+            format!(
+                "{}, {:.0} Hz, {bias}{clock}{busy}",
+                m.model.model, m.report.rate_hz
+            )
+        }
+    }
+}
+
+/// The Stabilize pane (design 5.2).
+pub fn stabilize_ui(s: &mut AppState, ui: &mut egui::Ui) {
+    s.stab.pane_seen = true;
+    ui.scope_builder(egui::UiBuilder::new().accessibility_label(PANE), |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt("stabilize scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| pane_ui(s, ui));
+    });
+}
+
+fn pane_ui(s: &mut AppState, ui: &mut egui::Ui) {
+    let Some(doc) = s.reframe.doc.as_ref() else {
+        ui.label(NO_PROJECT);
+        return;
+    };
+    let Some(media) = doc.media().cloned() else {
+        ui.label(NO_PROJECT);
+        return;
+    };
+    let stored = media.stabilize.clone();
+    let shown_block = doc
+        .stabilize_preview
+        .clone()
+        .unwrap_or_else(|| stored.clone());
+    let camera = matches!(media.source, Source::DualFisheye(_));
+    // A picture that isn't a camera's pair: validate's words for a mode
+    // other than Off, every control off.
+    let off_words = if camera {
+        match &s.stab.motion {
+            Some(Err(why)) => Some(why.clone()),
+            _ => None,
+        }
+    } else {
+        Stabilize {
+            mode: StabilizeMode::Lock,
+            ..Stabilize::default()
+        }
+        .problems(media.id, false, media.video.duration)
+        .map(|p| p.message)
+    };
+    let enabled = off_words.is_none();
+    if let Some(w) = &off_words {
+        ui.label(egui::RichText::new(w).weak());
+    } else {
+        ui.label(status(&s.stab));
+    }
+    let mut asked: Option<(String, Stabilize)> = None;
+    ui.add_enabled_ui(enabled, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for (mode, word) in MODES {
+                if ui
+                    .selectable_label(shown_block.mode == mode, word)
+                    .clicked()
+                    && stored.mode != mode
+                {
+                    asked = Some((
+                        mode_step(mode),
+                        Stabilize {
+                            mode,
+                            ..stored.clone()
+                        },
+                    ));
+                }
+            }
+        });
+    });
+    let on = enabled && shown_block.mode != StabilizeMode::Off;
+    let smoothing_on = on
+        && matches!(
+            shown_block.mode,
+            StabilizeMode::Follow | StabilizeMode::Free
+        );
+    // Smoothing: one gesture, previewed while held.
+    let mut v = shown_block.smoothing_s;
+    let r = ui.add_enabled(
+        smoothing_on,
+        egui::Slider::new(&mut v, SMOOTHING_RANGE.0..=SMOOTHING_RANGE.1).text(SMOOTHING),
+    );
+    held(
+        s,
+        &r,
+        SMOOTHING_STEP,
+        Stabilize {
+            smoothing_s: v,
+            ..shown_block.clone()
+        },
+        &stored,
+    );
+    // Heading offset.
+    let mut v = shown_block.heading_offset_deg;
+    let r = ui
+        .horizontal(|ui| {
+            let l = ui.label(HEADING);
+            ui.add_enabled(
+                on,
+                egui::DragValue::new(&mut v)
+                    .range(HEADING_RANGE.0..=HEADING_RANGE.1)
+                    .speed(0.5)
+                    .suffix("°"),
+            )
+            .labelled_by(l.id)
+        })
+        .inner;
+    held(
+        s,
+        &r,
+        HEADING_STEP,
+        Stabilize {
+            heading_offset_deg: v,
+            ..shown_block.clone()
+        },
+        &stored,
+    );
+    // Lock here: Lock's reference at the frame on screen.
+    let lock = enabled && shown_block.mode == StabilizeMode::Lock;
+    if ui.add_enabled(lock, egui::Button::new(LOCK_HERE)).clicked() {
+        let t = s.frame_time().to_secs_f64();
+        let t = t.clamp(0.0, media.video.duration.to_secs_f64());
+        asked = Some((
+            LOCK_HERE.to_owned(),
+            Stabilize {
+                reference_s: t,
+                ..stored.clone()
+            },
+        ));
+    }
+    // Max correction: none, or 0 to 180°.
+    let mut limited = shown_block.max_correction_deg.is_some();
+    let corr_on = on && shown_block.mode != StabilizeMode::Lock;
+    if ui
+        .add_enabled(corr_on, egui::Checkbox::new(&mut limited, LIMIT))
+        .changed()
+    {
+        asked = Some((
+            MAX_CORRECTION_STEP.to_owned(),
+            Stabilize {
+                max_correction_deg: limited.then_some(30.0),
+                ..stored.clone()
+            },
+        ));
+    }
+    let mut v = shown_block.max_correction_deg.unwrap_or(30.0);
+    let r = ui
+        .horizontal(|ui| {
+            let l = ui.label(MAX_CORRECTION);
+            ui.add_enabled(
+                corr_on && limited,
+                egui::DragValue::new(&mut v)
+                    .range(CORRECTION_RANGE.0..=CORRECTION_RANGE.1)
+                    .speed(0.5)
+                    .suffix("°"),
+            )
+            .labelled_by(l.id)
+        })
+        .inner;
+    if shown_block.max_correction_deg.is_some() {
+        held(
+            s,
+            &r,
+            MAX_CORRECTION_STEP,
+            Stabilize {
+                max_correction_deg: Some(v),
+                ..shown_block.clone()
+            },
+            &stored,
+        );
+    }
+    if let Some((at, words)) = &s.stab.refusal {
+        ui.label(egui::RichText::new(format!("{at}: {words}")).weak());
+    }
+    // Sync.
+    ui.horizontal_wrapped(|ui| {
+        if s.stab.syncing() {
+            if ui.button(CANCEL_SYNC).clicked() {
+                s.stab.cancel_sync();
+            }
+            let n = s
+                .stab
+                .sync
+                .as_ref()
+                .map_or(0, |sy| sy.progress.load(Ordering::Relaxed));
+            ui.label(format!("Syncing… {n} frames"));
+        } else if ui
+            .add_enabled(enabled && camera, egui::Button::new(SYNC))
+            .clicked()
+        {
+            start_sync(s, &media);
+        }
+        ui.label(format!("offset {:.1} ms", stored.sync_offset_ms));
+        if ui
+            .add_enabled(
+                enabled && stored.sync_offset_ms != 0.0,
+                egui::Button::new(RESET_SYNC),
+            )
+            .clicked()
+        {
+            asked = Some((
+                SYNC_STEP.to_owned(),
+                Stabilize {
+                    sync_offset_ms: 0.0,
+                    ..stored.clone()
+                },
+            ));
+        }
+    });
+    strip_ui(s, ui);
+    if let Some((label, block)) = asked {
+        record(s, &label, media.id, block);
+    }
+}
+
+/// A held control's response: while it is dragged or holds the focus,
+/// `block` checked on the change's clone and, taken, previewed; when it
+/// lets go, or a value comes in one go (AccessKit), one undo step
+/// `step` of the block, if it differs from the `stored` one.
+fn held(
+    s: &mut AppState,
+    r: &egui::Response,
+    step: &'static str,
+    block: Stabilize,
+    stored: &Stabilize,
+) {
+    let holding = r.dragged() || r.has_focus();
+    if holding && r.changed() {
+        preview(s, step, block);
+        return;
+    }
+    let ending = r.drag_stopped() || r.lost_focus();
+    let at_once = r.changed() && !holding;
+    let ours = s.stab.drag.as_ref().is_some_and(|d| d.step == step);
+    if (ending && ours) || at_once {
+        s.stab.drag = None;
+        let media = s.reframe.doc.as_ref().and_then(|d| d.media()).map(|m| m.id);
+        if let Some(media) = media {
+            if block != *stored {
+                record(s, step, media, block);
+            } else if let Some(doc) = &mut s.reframe.doc {
+                doc.stabilize_preview = None;
+            }
+        }
+    }
+}
+
+/// `block` checked by its `set_stabilize` on the change's clone of the
+/// project: taken, it is the doc's preview; refused, the last preview
+/// stays and the words are kept under `step`.
+fn preview(s: &mut AppState, step: &'static str, block: Stabilize) {
+    let Some(doc) = s.reframe.doc.as_mut() else {
+        return;
+    };
+    let Some(media) = doc.media().map(|m| m.id) else {
+        return;
+    };
+    let revision = doc.project.revision();
+    let drag = match &mut s.stab.drag {
+        Some(d) if d.revision == revision && d.step == step => d,
+        slot => slot.insert(Drag {
+            gesture: Gesture::start(&doc.project, step, Origin::User),
+            shown: doc.project.clone(),
+            revision,
+            step,
+        }),
+    };
+    let edits = [Edit::SetStabilize {
+        media,
+        stabilize: block.clone(),
+    }];
+    match drag.gesture.update(&mut drag.shown, &edits) {
+        Ok(()) => {
+            doc.stabilize_preview = Some(block);
+            s.stab.refusal = None;
+        }
+        Err(e) => s.stab.refusal = Some((step, e.problem.message)),
+    }
+}
+
+/// `block` as one undo step `label` (`AppState::edit`, which raises its
+/// notice for a refusal); the preview and the change's clone dropped.
+fn record(s: &mut AppState, label: &str, media: MediaId, block: Stabilize) {
+    s.stab.drag = None;
+    let taken = s.edit(
+        label,
+        &[Edit::SetStabilize {
+            media,
+            stabilize: block,
+        }],
+    );
+    if taken {
+        s.stab.refusal = None;
+    }
+    if let Some(doc) = &mut s.reframe.doc {
+        doc.stabilize_preview = None;
+    }
+}
+
+/// The telemetry strip: rotation rate (log scale), |a| with fusion's
+/// hold-off lines at 0.5 g and 1.5 g, and trust shaded; freefall and
+/// high-g spans marked; the playhead; a click seeks.
+fn strip_ui(s: &mut AppState, ui: &mut egui::Ui) {
+    let Some(strip) = &s.stab.strip else {
+        return;
+    };
+    let width = ui.available_width().max(64.0);
+    let row = 22.0;
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(width, row * 3.0), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, STRIP));
+    let painter = ui.painter_at(rect);
+    let visuals = ui.visuals();
+    painter.rect_filled(rect, 2.0, visuals.extreme_bg_color);
+    let n = strip.rate_dps.len().max(1);
+    let x = |c: usize| rect.left() + rect.width() * c as f32 / n as f32;
+    let dur = strip.duration_s.max(1e-9) as f32;
+    let tx = |t: f64| rect.left() + rect.width() * (t as f32 / dur).clamp(0.0, 1.0);
+    let rows = [0.0, row, 2.0 * row].map(|y| {
+        egui::Rect::from_min_size(rect.min + egui::vec2(0.0, y), egui::vec2(rect.width(), row))
+    });
+    let y_in = |r: egui::Rect, v: f32| r.bottom() - r.height() * v.clamp(0.0, 1.0);
+    let ink = visuals.text_color();
+    let log = |dps: f32| (1.0 + dps.max(0.0)).log10() / 2000f32.log10();
+    for (c, &(lo, hi)) in strip.rate_dps.iter().enumerate() {
+        painter.line_segment(
+            [
+                egui::pos2(x(c), y_in(rows[0], log(lo))),
+                egui::pos2(x(c), y_in(rows[0], log(hi))),
+            ],
+            egui::Stroke::new(1.0, ink),
+        );
+    }
+    for (c, &(lo, hi)) in strip.accel_g.iter().enumerate() {
+        painter.line_segment(
+            [
+                egui::pos2(x(c), y_in(rows[1], lo / 3.0)),
+                egui::pos2(x(c), y_in(rows[1], hi / 3.0)),
+            ],
+            egui::Stroke::new(1.0, ink),
+        );
+    }
+    for g in [0.5f32, 1.5] {
+        let y = y_in(rows[1], g / 3.0);
+        painter.line_segment(
+            [
+                egui::pos2(rows[1].left(), y),
+                egui::pos2(rows[1].right(), y),
+            ],
+            egui::Stroke::new(0.5, visuals.weak_text_color()),
+        );
+    }
+    let accent = visuals.selection.bg_fill;
+    for (c, &w) in strip.trust.iter().enumerate() {
+        let r = egui::Rect::from_min_max(
+            egui::pos2(x(c), rows[2].top()),
+            egui::pos2(x(c + 1), rows[2].bottom()),
+        );
+        painter.rect_filled(r, 0.0, accent.gamma_multiply(w.clamp(0.0, 1.0)));
+    }
+    let mark = |spans: &[(f64, f64)], color: egui::Color32| {
+        for &(a, b) in spans {
+            let r = egui::Rect::from_min_max(
+                egui::pos2(tx(a), rect.top()),
+                egui::pos2(tx(b).max(tx(a) + 1.0), rect.bottom()),
+            );
+            painter.rect_filled(r, 0.0, color.gamma_multiply(0.35));
+        }
+    };
+    mark(&strip.freefall, egui::Color32::from_rgb(80, 160, 255));
+    mark(&strip.high_g, egui::Color32::from_rgb(255, 120, 60));
+    let at = tx(s.frame_time().to_secs_f64());
+    painter.line_segment(
+        [egui::pos2(at, rect.top()), egui::pos2(at, rect.bottom())],
+        egui::Stroke::new(1.5, visuals.warn_fg_color),
+    );
+    if response.clicked()
+        && let Some(p) = response.interact_pointer_pos()
+    {
+        let t = f64::from((p.x - rect.left()) / rect.width()) * strip.duration_s;
+        s.seek(secs(t.max(0.0)), SeekMode::Exact);
+    }
+}
+
+/// `s` seconds as a time, to the microsecond.
+fn secs(s: f64) -> Time {
+    Rational::new((s * 1e6).round() as i64, 1_000_000).map_or(Time::ZERO, Time::seconds)
+}
+
+/// Sync started for `media` at the frame on screen.
+fn start_sync(s: &mut AppState, media: &Media) {
+    s.stab.cancel_sync();
+    let stop = StopSource::new();
+    let token = stop.next();
+    let progress = Arc::new(AtomicUsize::new(0));
+    let pace = Arc::clone(&s.stab.aside);
+    let aside = !s.stab.controls.sync_never_aside;
+    let around = s.frame_time().to_secs_f64();
+    let hold = s.stab.controls.hold.clone();
+    let (m, n) = (media.clone(), Arc::clone(&progress));
+    let job = Job::spawn("stabilize-sync", move || {
+        if let Some(h) = hold {
+            h.wait();
+        }
+        sync_job(&m, around, &pace, aside, &token, &n)
+    });
+    s.stab.sync = Some(Syncing {
+        media: media.id,
+        job,
+        stop,
+        progress,
+    });
+}
+
+/// Sync's end, once there is one: one edit "Sync" of the offset found,
+/// or a notice in the refusal's words. Never waits.
+fn sync_tick(s: &mut AppState) {
+    let Some(sy) = &s.stab.sync else {
+        return;
+    };
+    let end = match sy.job.poll() {
+        Poll::Pending => return,
+        Poll::Done(e) => e,
+        Poll::Lost => SyncEnd::Refused("Sync ended without a result".into()),
+    };
+    let media = sy.media;
+    s.stab.sync = None;
+    match end {
+        SyncEnd::Offset(ms) => {
+            let block = s
+                .reframe
+                .doc
+                .as_ref()
+                .and_then(|d| d.project.media_by_id(media))
+                .map(|m| m.stabilize.clone());
+            if let Some(block) = block {
+                record(
+                    s,
+                    SYNC_STEP,
+                    media,
+                    Stabilize {
+                        sync_offset_ms: ms,
+                        ..block
+                    },
+                );
+            }
+        }
+        SyncEnd::Refused(words) => {
+            s.notices.push(
+                Notice::new(NoticeKind::Motion, Severity::Warning, "Sync: not done").impact(words),
+            );
+        }
+        SyncEnd::Cancelled => {}
+    }
+}
+
+/// Sync's work (design 5.3), on its own thread: the file's motion, the
+/// span (10 s around the playhead, the clip when the motion there is too
+/// small), its frames' visual rotations through Sync's own decoders a
+/// chunk at a time, standing aside before each while the viewer plays,
+/// then `motion::sync` with the file's mount. Pairs are on the file's
+/// clock, so the offset found is `sync_offset_ms`.
+fn sync_job(
+    media: &Media,
+    around_s: f64,
+    pace: &Aside,
+    aside: bool,
+    stop: &StopToken,
+    progress: &AtomicUsize,
+) -> SyncEnd {
+    let m = match motion::cached(&media.path, &media.fingerprint, &media.video) {
+        Ok(m) => m,
+        Err(e) => return SyncEnd::Refused(e.to_string()),
+    };
+    let params = SyncParams {
+        bias: m.clip.bias.bias,
+        ..SyncParams::default()
+    };
+    let rate = media.video.rate.as_rational();
+    let (num, den) = (rate.num(), rate.den());
+    let fps = num as f64 / den as f64;
+    let duration = media.video.duration.to_secs_f64();
+    let (a, b) = sync_span(&m, fps, duration, around_s, &params);
+    let first = (a * fps).floor() as i64;
+    let last = ((b * fps).ceil() as i64).max(first + 1);
+    let at = |n: i64| Rational::new(n * den, num).map_or(Time::ZERO, Time::seconds);
+    let mut pairs: Vec<VisualPair> = Vec::new();
+    let mut n = first;
+    while n < last {
+        if aside {
+            pace.stand_aside(|| stop.is_stopped());
+        }
+        if stop.is_stopped() {
+            return SyncEnd::Cancelled;
+        }
+        let to = (n + SYNC_CHUNK).min(last);
+        // Frames n to `to` inclusive: the pair across chunks is measured
+        // once.
+        let span = Range {
+            start: at(n),
+            end: Rational::new(2 * to * den + den, 2 * num).map_or(at(to), Time::seconds),
+        };
+        match spherecut_export::visual::visual_pairs(media, span, SYNC_SIZE, stop) {
+            Ok(p) => pairs.extend(p),
+            Err(spherecut_export::visual::VisualPairsError::Cancelled) => {
+                return SyncEnd::Cancelled;
+            }
+            Err(e) => return SyncEnd::Refused(e.to_string()),
+        }
+        progress.fetch_add((to - n) as usize, Ordering::Relaxed);
+        n = to;
+    }
+    match spherecut_motion::sync(&pairs, &m.clip.series, Some(&m.clip.fused.mount), &params) {
+        Ok(est) => SyncEnd::Offset(est.delta_s * 1000.0),
+        Err(e) => SyncEnd::Refused(e.to_string()),
+    }
+}
+
+/// Sync's span, clip seconds: [`SYNC_AROUND_S`] around `around_s` within
+/// the clip, or the whole clip when fewer frames there turn between
+/// Sync's limits by the gyro than it needs.
+fn sync_span(
+    m: &MediaMotion,
+    fps: f64,
+    duration: f64,
+    around_s: f64,
+    params: &SyncParams,
+) -> (f64, f64) {
+    let half = SYNC_AROUND_S / 2.0;
+    let mut a = (around_s - half).max(0.0);
+    let b = (a + SYNC_AROUND_S).min(duration);
+    a = (b - SYNC_AROUND_S).max(0.0);
+    let samples = m.clip.series.samples();
+    let bias = m.clip.bias.bias;
+    let turn = |t0: f64, t1: f64| {
+        let i = samples.partition_point(|s| s.t < t0);
+        let j = samples.partition_point(|s| s.t < t1);
+        let k = samples.get(i..j).unwrap_or_default();
+        k.windows(2)
+            .map(|w| (w[0].gyro - bias).length() * (w[1].t - w[0].t))
+            .sum::<f64>()
+    };
+    let frame = 1.0 / fps;
+    let mut usable = 0;
+    let mut t = a;
+    while t + frame <= b {
+        let (t0, t1) = (m.clock.imu_time(t, 0.0), m.clock.imu_time(t + frame, 0.0));
+        let r = turn(t0, t1);
+        if r > params.min_turn && r < params.max_turn {
+            usable += 1;
+        }
+        t += frame;
+    }
+    if usable < params.min_pairs {
+        (0.0, duration)
+    } else {
+        (a, b)
+    }
+}
+
+/// `S` at clip time `clip_s` of the shown stabiliser, the identity with
+/// none: what a check of the viewer's draw compares with.
+pub fn s_at(st: &StabState, clip_s: f64) -> DQuat {
+    st.shown
+        .as_deref()
+        .map_or(DQuat::IDENTITY, |s| s.at_clip(clip_s))
 }

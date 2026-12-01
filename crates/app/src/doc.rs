@@ -157,6 +157,10 @@ pub struct Doc {
     /// project changes only then. None from [`Doc::new`]; any edit, undo
     /// or redo drops it ([`Doc::end_preview`]).
     pub tune_preview: Option<Tune>,
+    /// A stabilisation being changed in the Stabilize pane (M4 design
+    /// 5.2), shown until the change ends, as [`Doc::tune_preview`] is:
+    /// the project changes only then. Any edit, undo or redo drops it.
+    pub stabilize_preview: Option<spherecut_core::project::Stabilize>,
     /// What [`Doc::sync_rig`] last looked at, the cheap first look: while
     /// it is unchanged nothing the rig is built from can have changed.
     rig_looked: Option<RigLook>,
@@ -216,6 +220,7 @@ impl Doc {
             front_preview: None,
             rig: None,
             tune_preview: None,
+            stabilize_preview: None,
             rig_looked: None,
             rig_took: None,
             rig_given: 0,
@@ -408,6 +413,7 @@ impl Doc {
         self.preview = None;
         self.front_preview = None;
         self.tune_preview = None;
+        self.stabilize_preview = None;
     }
 
     /// Undo, giving the step's label.

@@ -52,6 +52,9 @@ pub struct GuiArgs {
     /// ([`crate::proto`]) in place of the viewer. The stored settings and
     /// layout are neither read nor written.
     pub proto: Option<ProtoArgs>,
+    /// `--smoke-stabilize`: the smoke run's media set to this mode before
+    /// it plays (M4 design 6.3).
+    pub smoke_stabilize: Option<spherecut_core::project::StabilizeMode>,
 }
 
 /// Why the GUI can't run.
@@ -223,6 +226,7 @@ pub fn run(args: GuiArgs) -> Result<(), GuiError> {
             );
             app.smoke = args.smoke.map(|a| {
                 let mut d = SmokeDriver::new(a, format!("{:?}", rs.target_format));
+                d.set_stabilize(args.smoke_stabilize);
                 // The run's limits come in its UI passes, and a window the
                 // compositor doesn't draw has none.
                 d.watch(STALL, Box::new(|code| std::process::exit(code)));

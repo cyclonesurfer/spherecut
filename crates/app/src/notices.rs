@@ -62,6 +62,9 @@ pub enum NoticeKind {
     StitchIt,
     /// A rig the builder or the packer refused.
     Rig,
+    /// A clip's motion that can't stabilise it, or Sync's refusal (M4
+    /// design 5.1, 5.3).
+    Motion,
 }
 
 /// Why the Lenses notice's lenses aren't stitched: a file whose report
