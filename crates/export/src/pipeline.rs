@@ -417,7 +417,8 @@ pub(crate) fn run(
             late: job.fault.late,
         }),
     };
-    let (audio_plan, audio_warnings) = audio::choose(&media.path, s.audio, &sequence.output)?;
+    let (audio_plan, audio_warnings) =
+        audio::choose(&media.path, s.audio, &sequence.output, false)?;
     warnings.extend(audio_warnings);
     let needed = needed(job, preset, &plan, encoders.kinds[0], audio_plan.as_ref());
     warnings.extend(room(&folder, needed, free_space(&folder))?);
@@ -1131,7 +1132,7 @@ fn once(o: Once<'_>) -> Result<Attempt, Tried> {
     let mut feed = match audio {
         None => None,
         Some((a, origin)) => {
-            let opened = Feed::open(source, a, trim, origin, stop.shutdown_flag(), &token);
+            let opened = Feed::open(source, a, None, trim, origin, stop.shutdown_flag(), &token);
             match opened {
                 Err(_) if stop.is_shut_down() => return Err(Tried::Late(ExportError::Cancelled)),
                 f => Some(f.map_err(Tried::Late)?),

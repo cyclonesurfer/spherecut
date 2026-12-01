@@ -51,7 +51,7 @@ pub use metadata::{
     CalibStrings, Calibrations, FileGroup, FrameSpan, LensProfiles, Metadata, Window,
     parse_metadata,
 };
-pub use records::{Exposure, ImuSpan, Nv12Image, imu_span, parse_exposure, thumbnail};
+pub use records::{Exposure, ImuSpan, Nv12Image, imu_ends, imu_span, parse_exposure, thumbnail};
 pub use stitching::{Stitching, stitching, to_calibration};
 pub use trailer::{RecordRef, Trailer, read_record, read_trailer};
 

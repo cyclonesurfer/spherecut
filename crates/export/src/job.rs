@@ -559,7 +559,8 @@ pub fn needed_bytes(job: &ExportJob, prepared: &Prepared) -> Result<u64, ExportE
         .project
         .media_by_id(job.project.the_clip().media)
         .ok_or_else(|| ExportError::Invalid("the clip's media isn't in the project".into()))?;
-    let (audio, _) = crate::audio::choose(&media.path, job.settings.audio, &sequence.output)?;
+    let (audio, _) =
+        crate::audio::choose(&media.path, job.settings.audio, &sequence.output, false)?;
     Ok(crate::pipeline::needed(
         job,
         prepared.preset,
@@ -592,7 +593,7 @@ pub fn planned(job: &ExportJob, prepared: &Prepared) -> Result<Planned, ExportEr
         .media_by_id(job.project.the_clip().media)
         .ok_or_else(|| ExportError::Invalid("the clip's media isn't in the project".into()))?;
     let (audio, warnings) =
-        crate::audio::choose(&media.path, job.settings.audio, &sequence.output)?;
+        crate::audio::choose(&media.path, job.settings.audio, &sequence.output, false)?;
     Ok(Planned {
         file: crate::pipeline::expected(job, prepared.preset, &prepared.plan, audio.as_ref()),
         audio_bits: audio.as_ref().map(crate::audio::Plan::bits),

@@ -132,3 +132,22 @@ pub fn imu_span(bytes: &[u8]) -> Result<Option<ImuSpan>, CameraError> {
         last_us: le64(bytes, last),
     }))
 }
+
+/// [`imu_span`] of record 3 at `rec` without its payload (M4.9, design
+/// 5.4): the items from the trailer index's size alone, the stamps from
+/// two item reads at the record's start and end, so that probe never
+/// reads the whole record (about 72 MB for an hour at 1 kHz). `Ok(None)`
+/// for an empty record; a size that isn't whole items is
+/// [`CameraError::BadSize`], as [`imu_span`] says it.
+///
+/// # Errors
+///
+/// As [`imu_span`], and a read that fails or ends early.
+pub fn imu_ends<R: std::io::Read + std::io::Seek>(
+    r: &mut R,
+    rec: &super::RecordRef,
+) -> Result<Option<ImuSpan>, CameraError> {
+    spherecut_core::may_block("reading an Insta360 file's IMU stamps");
+    let _ = (r, rec);
+    todo!("M4 unit 9B")
+}

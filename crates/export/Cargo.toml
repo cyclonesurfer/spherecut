@@ -8,6 +8,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# ambiX turned with the picture in a 360 export (M4.9, design 5.5):
+# `ambix::rotate_block`; audio depends on core alone, so no cycle.
+spherecut-audio.workspace = true
 spherecut-core.workspace = true
 spherecut-media.workspace = true
 # `visual`'s frame pairs for Sync (M4.8, design 4.7): motion's

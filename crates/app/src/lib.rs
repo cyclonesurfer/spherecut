@@ -24,6 +24,7 @@ pub mod run;
 pub mod settings;
 pub mod smoke;
 pub mod source;
+pub mod stabilize;
 pub mod stitch;
 pub mod timeline;
 pub mod transport;

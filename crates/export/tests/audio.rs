@@ -526,3 +526,36 @@ fn copy_encodes_again_or_refuses_what_it_cant_cut_exactly() {
     }
     assert!(!out.exists());
 }
+
+/// A synth `.insv` with an ambiX source at a fixed scene azimuth, the rig
+/// turning 30 °/s: the 360 Lock export's field holds its direction within
+/// 2° over the clip. Control: the unturned export drifts with the turn.
+#[test]
+#[ignore = "M4 unit 9B"]
+fn ambix_turns_with_the_stabilised_picture() {
+    todo!()
+}
+
+/// No IMU, the output's orientation a 90° yaw: the field turns by `O⁻¹`.
+/// Control: unturned.
+#[test]
+#[ignore = "M4 unit 9B"]
+fn ambix_turns_by_the_outputs_orientation() {
+    todo!()
+}
+
+/// Copy of ambiX that turns is encoded again with `AUDIO_ENCODED`'s
+/// words, and `planned`'s and `needed_bytes`'s audio agree with the run's.
+/// Control: `turns` false at `planned` disagrees.
+#[test]
+#[ignore = "M4 unit 9B"]
+fn ambix_copy_is_encoded_again_when_it_turns() {
+    todo!()
+}
+
+/// Tier 2c: take 19's ambiX axes against the rig's (m4-plan 9, risk 5).
+#[test]
+#[ignore = "tier2c: M4.9: needs take 19 (ambiX), not yet recorded"]
+fn ambix_axes_on_take_019() {
+    todo!()
+}

@@ -27,7 +27,9 @@ use spherecut_media::audio::FfmpegAudio;
 use spherecut_media::backend::{AudioChunk, AudioDecode, AudioOutFormat, AudioRequest, NextAudio};
 use spherecut_media::copy::{AudioCopy, CopyError, NextCopied};
 use spherecut_media::encode::{AudioSettings, AudioTrack, EncodeError, Mp4Writer};
+use spherecut_media::motion::Stabilizer;
 use spherecut_media::probe::{self, StreamKind};
+use spherecut_sphere::DQuat;
 
 use crate::error::{ExportError, Stage};
 use crate::warning::{Warning, codes};
@@ -49,6 +51,39 @@ pub(crate) struct Plan {
     pub ambix: bool,
     /// The packets copied, rather than the samples encoded again.
     pub copy: Option<CopyPlan>,
+}
+
+/// How a turning feed turns its ambiX field with the picture (M4.9,
+/// design 5.5): `R(clip_s) = O⁻¹ · S(clip_s)`, the output's orientation
+/// `O` and the media's stabilisation `S`, if any. Kept beside the
+/// [`Plan`], not in it: a `DQuat` has no `Eq`, nor a [`Stabilizer`]
+/// `PartialEq`.
+#[derive(Clone)]
+pub(crate) struct Turn {
+    /// The media's stabiliser, or none.
+    pub stab: Option<Arc<Stabilizer>>,
+    /// The output's orientation `O`, the sequence's `Orientation` as a
+    /// quaternion.
+    pub output: DQuat,
+}
+
+impl std::fmt::Debug for Turn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Turn")
+            .field("stab", &self.stab.as_ref().map(|s| s.info()))
+            .field("output", &self.output)
+            .finish()
+    }
+}
+
+impl Turn {
+    /// `R` at clip time `clip_s`: `O⁻¹ · S(clip_s)`, `S` the identity
+    /// with no stabiliser.
+    #[expect(dead_code, reason = "M4 unit 9B turns the feed by it")]
+    pub fn at(&self, clip_s: f64) -> DQuat {
+        let _ = clip_s;
+        todo!("M4 unit 9B")
+    }
 }
 
 /// What a copied stream is.
@@ -114,7 +149,7 @@ impl Plan {
 /// plan section 10.6). It reads the file's header, so never on the UI
 /// thread.
 pub fn copy_refusal(path: &Path, output: &Output) -> Option<String> {
-    match choose(path, AudioChoice::Copy, output) {
+    match choose(path, AudioChoice::Copy, output, false) {
         Ok((Some(plan), _)) if plan.copy.is_some() => None,
         Ok((_, warnings)) => Some(
             warnings
@@ -128,11 +163,17 @@ pub fn copy_refusal(path: &Path, output: &Output) -> Option<String> {
 
 /// What the export does with `path`'s audio for `choice` into `output`:
 /// the plan, `None` for no audio, and what it did that wasn't asked.
+/// `turns` says the picture turns (the media has a stabiliser, or the
+/// output is equirect with an orientation other than the identity), so
+/// that an ambiX field kept in a 360 export would be turned with it
+/// (M4.9 design 5.5; read by unit 9B).
 pub(crate) fn choose(
     path: &Path,
     choice: AudioChoice,
     output: &Output,
+    turns: bool,
 ) -> Result<(Option<Plan>, Vec<Warning>), ExportError> {
+    let _ = turns;
     let mut warnings = Vec::new();
     if choice == AudioChoice::None {
         return Ok((None, warnings));
@@ -233,17 +274,22 @@ pub(crate) enum Feed {
 
 impl Feed {
     /// `path`'s audio for `plan`, from `trim`'s start on the clip's axis,
-    /// whose 0 is the video's first frame, at `origin` in the file.
+    /// whose 0 is the video's first frame, at `origin` in the file;
+    /// turned by `turn` when it is one (only a decoded feed: `choose`
+    /// refuses copy where the field turns).
     pub fn open(
         path: &Path,
         plan: &Plan,
+        turn: Option<Turn>,
         trim: Range,
         origin: Time,
         interrupt: Arc<AtomicBool>,
         token: &StopToken,
     ) -> Result<Feed, ExportError> {
         match plan.copy {
-            None => Decoded::open(path, plan, trim, origin, interrupt, token).map(Feed::Decode),
+            None => {
+                Decoded::open(path, plan, turn, trim, origin, interrupt, token).map(Feed::Decode)
+            }
             Some(_) => Copying::open(path, plan, trim, origin, interrupt).map(Feed::Copy),
         }
     }
@@ -423,12 +469,16 @@ pub(crate) struct Decoded {
     next: i64,
     /// Where the stream ended, before the trim's end.
     ended_at: Option<u64>,
+    /// How the ambiX field turns with the picture, if it does.
+    #[expect(dead_code, reason = "M4 unit 9B turns each block by it")]
+    turn: Option<Turn>,
 }
 
 impl Decoded {
     fn open(
         path: &Path,
         plan: &Plan,
+        turn: Option<Turn>,
         trim: Range,
         origin: Time,
         interrupt: Arc<AtomicBool>,
@@ -469,6 +519,7 @@ impl Decoded {
             held: None,
             next: first,
             ended_at: None,
+            turn,
         })
     }
 

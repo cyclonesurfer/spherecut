@@ -585,3 +585,12 @@ fn probe_summary_carries_binding_and_geometry() {
         pinned(p),
     );
 }
+
+/// probe's camera report has an `imu` block (`samples`, `rate_hz`,
+/// `form`, `model_measured`) from the trailer index's size and two item
+/// reads, never record 3's payload.
+#[test]
+#[ignore = "M4 unit 9B"]
+fn probe_reports_the_imu_from_its_ends() {
+    todo!()
+}

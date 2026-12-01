@@ -1406,3 +1406,12 @@ fn read_record_panics_on_the_ui_thread() {
         );
     }
 }
+
+/// `imu_ends` equals `imu_span` of the whole payload, from the index's
+/// size and two item reads. Control: a record whose size isn't whole
+/// items is `BadSize`.
+#[test]
+#[ignore = "M4 unit 9B"]
+fn imu_ends_equals_imu_span_of_the_payload() {
+    todo!()
+}

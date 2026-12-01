@@ -115,6 +115,7 @@ fn truth_spec(take: u32, cal: &CalibTruth, side: u32, frames: u32, rate: FrameRa
         keyint: None,
         ss: 1,
         noise: None,
+        audio: spherecut_synth::insv::InsvAudio::Stereo,
     }
 }
 
@@ -1213,4 +1214,12 @@ fn write_insv_adds_camera_like_noise() {
         grainy == bare,
     );
     assert!(grainy.iter().zip(&bare).all(|(g, b)| g != b));
+}
+
+/// `write_insv` with `InsvAudio::Ambix` writes a 4-channel AAC track with
+/// an `SA3D` box whose decoded field points where the spec says.
+#[test]
+#[ignore = "M4 unit 9B"]
+fn write_insv_writes_an_ambix_track() {
+    todo!()
 }

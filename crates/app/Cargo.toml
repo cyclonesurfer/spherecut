@@ -23,6 +23,10 @@ spherecut-core.workspace = true
 # The export window runs its jobs (M2 plan section 10.6).
 spherecut-export.workspace = true
 spherecut-media.workspace = true
+# The Stabilize pane's Sync (M4 design 5.3): motion's `sync` and its
+# refusals, and the telemetry strip's fusion report; motion is pure (glam,
+# serde, sphere, thiserror).
+spherecut-motion.workspace = true
 spherecut-playback.workspace = true
 spherecut-render.workspace = true
 spherecut-sphere.workspace = true

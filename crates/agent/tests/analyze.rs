@@ -383,3 +383,42 @@ fn errors_name_their_argument() {
     assert_eq!(e.argument.as_deref(), Some("file"), "{e:?}");
     assert!(!e.message.contains("Invalid data"), "{e:?}");
 }
+
+/// `analyze telemetry` of a synth `.insv` turning 30 °/s: each bucket's
+/// mean rate is 30 °/s ± 0.2. Control: the gyro's scale wrong.
+#[test]
+#[ignore = "M4 unit 9B"]
+fn telemetry_buckets_follow_synths_turn() {
+    todo!()
+}
+
+/// A synth `.insv` whose IMU is motion's `toss` trajectory: one freefall
+/// event per toss at ±20 ms. Control: the hold-off thresholds swapped.
+#[test]
+#[ignore = "M4 unit 9B"]
+fn telemetry_finds_a_toss() {
+    todo!()
+}
+
+/// `analyze telemetry` of a file with no IMU is `no_imu` in the file's
+/// words.
+#[test]
+#[ignore = "M4 unit 9B"]
+fn telemetry_of_a_file_without_imu_is_no_imu() {
+    todo!()
+}
+
+/// The events list is held to `LISTED`, and the result's bytes are
+/// stated.
+#[test]
+#[ignore = "M4 unit 9B"]
+fn telemetry_lists_at_most_listed_events_and_its_bytes() {
+    todo!()
+}
+
+/// Tier 2c: take 18's three tosses are found.
+#[test]
+#[ignore = "tier2c: M4.9: needs take 18 (three tosses), not yet recorded"]
+fn telemetry_on_take_018() {
+    todo!()
+}

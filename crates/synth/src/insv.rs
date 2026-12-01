@@ -1032,6 +1032,23 @@ pub struct LrvSpec {
     pub quality: Quality,
 }
 
+/// The master's audio track.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum InsvAudio {
+    /// Silent stereo AAC, as every file before M4.9 has.
+    #[default]
+    Stereo,
+    /// Four channels of first-order ambiX AAC with an `SA3D` box, a 1 kHz
+    /// source at a fixed direction in the rig's frame
+    /// ([`crate::audio::ambix_source`]): `azimuth_deg` counter-clockwise
+    /// from the front, `elevation_deg` up (M4.9, design 6.3). Refused by
+    /// [`write_insv`] until M4 unit 9B writes it.
+    Ambix {
+        azimuth_deg: f64,
+        elevation_deg: f64,
+    },
+}
+
 /// A synthetic X5 recording (7.2): a master of two square HEVC tracks
 /// coded as the X5 codes them (3.1), a silent AAC track and synth's
 /// trailer, and its LRV if it has one.
@@ -1085,6 +1102,8 @@ pub struct InsvSpec {
     /// own on its packed planes, seeded with this seed plus 4, new each
     /// of its frames.
     pub noise: Option<u64>,
+    /// The master's audio track: silent stereo, or ambiX (M4.9).
+    pub audio: InsvAudio,
 }
 
 /// What [`write_insv`] wrote.
@@ -1172,6 +1191,9 @@ pub fn write_insv_with_lead_in(
     dir: &Path,
     lead_in: u32,
 ) -> Result<InsvFiles, SynthError> {
+    if let InsvAudio::Ambix { .. } = spec.audio {
+        return Err(refused(&spec.name, "an ambiX track arrives with M4.9"));
+    }
     let mut plans = track_plans(spec)?;
     for plan in &mut plans {
         plan.lead_in = lead_in;
@@ -1747,6 +1769,7 @@ fn x5_like_spec(name: &str, side: u32, frames: u32) -> InsvSpec {
         keyint: None,
         ss: 2,
         noise: None,
+        audio: InsvAudio::Stereo,
     }
 }
 

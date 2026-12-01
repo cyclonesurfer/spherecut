@@ -9,6 +9,7 @@
 
 mod audio;
 mod motion;
+mod telemetry;
 mod timing;
 
 use std::path::PathBuf;
@@ -31,6 +32,8 @@ pub enum Kind {
     Timing,
     Motion,
     Audio,
+    /// A camera file's IMU (M4.9, design 5.4).
+    Telemetry,
 }
 
 impl Kind {
@@ -39,13 +42,15 @@ impl Kind {
             Kind::Timing => "timing",
             Kind::Motion => "motion",
             Kind::Audio => "audio",
+            Kind::Telemetry => "telemetry",
         }
     }
 
     /// The kind of stream it measures.
     fn stream_kind(self) -> StreamKind {
         match self {
-            Kind::Timing | Kind::Motion => StreamKind::Video,
+            // Telemetry's span is on the video's clock.
+            Kind::Timing | Kind::Motion | Kind::Telemetry => StreamKind::Video,
             Kind::Audio => StreamKind::Audio,
         }
     }
@@ -185,6 +190,9 @@ impl<'a> Pace<'a> {
 }
 
 pub fn run(req: Request, cx: &Ctx) -> Result<Value, ToolError> {
+    if req.kind == Kind::Telemetry {
+        return Err(telemetry::not_yet());
+    }
     let n = req.buckets.unwrap_or(BUCKETS).max(1) as usize;
     let opened = cx.roots.open_file("file", &req.file)?;
     let src = opened.source();
@@ -204,6 +212,7 @@ pub fn run(req: Request, cx: &Ctx) -> Result<Value, ToolError> {
         Kind::Timing => timing::run(src, &stream, &span, cx)?,
         Kind::Motion => motion::run(src, &report, &stream, &span, cx)?,
         Kind::Audio => audio::run(src, &report, &stream, &span, cx)?,
+        Kind::Telemetry => return Err(telemetry::not_yet()),
     };
     let mut out = json!({
         "kind": req.kind.name(),
