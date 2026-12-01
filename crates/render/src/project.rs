@@ -92,9 +92,13 @@ impl ViewParams {
     /// the orientation the projection samples the rig with, `s⁻¹ · q`
     /// (normalised), never `q · s⁻¹`. A view `q` in the display frame then
     /// samples the rig at `s⁻¹ · q · v`, through the uniform's `rot` as
-    /// any view does, so the WGSL is unchanged; Off is `s = I`, the view
-    /// as it was. Keys, look-at targets and an equirect output's
-    /// orientation stay in the display frame.
+    /// any view does, so the WGSL is unchanged. Keys, look-at targets and
+    /// an equirect output's orientation stay in the display frame.
+    ///
+    /// Off never calls this: `stabilizer_for` gives `None` for Off, so the
+    /// view is M3's exactly (D101). `s = DQuat::IDENTITY` still returns
+    /// `self` unchanged bit for bit, since normalising would rescale a `q`
+    /// whose length is not exactly 1 and change its bits.
     #[expect(unused_variables, reason = "M4 unit 8B writes the body")]
     pub fn turned(self, s: DQuat) -> ViewParams {
         todo!("M4 unit 8B")
@@ -1202,6 +1206,12 @@ mod tests {
     #[test]
     #[ignore = "M4 unit 8B"]
     fn turned_views_sample_the_rig_at_s_inverse() {
+        todo!()
+    }
+
+    #[test]
+    #[ignore = "M4 unit 8B"]
+    fn turning_by_identity_leaves_the_view_bit_for_bit() {
         todo!()
     }
 }

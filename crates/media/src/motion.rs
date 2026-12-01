@@ -219,6 +219,10 @@ impl Stabilizer {
     /// [`settings_of`], Lock's reference and the sync offset through the
     /// clock, over every master frame. `may_block`: Free costs up to 1.8
     /// s for 10 minutes at 120 fps.
+    ///
+    /// `st` must already be checked ([`Stabilize::problems`], or the CLI's
+    /// flag bounds): motion takes out-of-range settings as Off behind a
+    /// debug assertion, so an unchecked block panics in a dev build.
     pub fn new(motion: Arc<MediaMotion>, st: &Stabilize) -> Stabilizer {
         todo!("M4 unit 8A")
     }

@@ -31,7 +31,9 @@ impl FrameViews {
     /// ([`ViewParams::turned`], D109): `s` is the shown source frame's,
     /// at its exposure, and every motion-blur sub-view of the frame
     /// shares it. The size and `capped` are unchanged, and so is the
-    /// blur's sample count, which a common turn leaves as it was.
+    /// blur's sample count, which a common turn leaves as it was. Off
+    /// never calls this (no stabiliser), and `s = I` leaves every view
+    /// bit for bit, as [`ViewParams::turned`] does.
     #[expect(unused_variables, reason = "M4 unit 8B writes the body")]
     pub fn turned(self, s: DQuat) -> FrameViews {
         todo!("M4 unit 8B")
