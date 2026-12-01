@@ -1145,3 +1145,32 @@ to each repository root.
 I also read two repositories that are not cited for any claim, judging them unreliable or
 stale. BenjaminHenriksson/insv-stitch (722b9c7) describes X5 IMU as gyro first, 200 Hz, in
 m/s², which the bytes contradict. EvertSchippers/InstaTrailer.jl (2020) is ExifTool-derived.
+
+## The X5's IMU against the picture (M4.0, 2026-12-01)
+
+Measured on Pat's seven X5 masters (004 to 010) for M4; the method and every number are in
+`docs/design/m4-plan.md` section 3, and the decision is D107. The scripts (Python, not in the
+tree) are kept in the project's shared folder (`spherecut/m4/imu-measure/`).
+
+- **Record 3 on Pat's X5** [bytes]: the raw form of §3.4 on every take, field 65 `{32, 2000}`,
+  so 1024 counts per g and 16.384 counts per °/s; the median step is exactly 1000 µs. Resting
+  |a| on the tripod take (008) is 1.002 g (1.000 to 1.003 from the 5th to the 95th
+  percentile).
+- **Gyro and accelerometer share their axes** [measured]: only the identity of the 48 signed
+  permutations of the gyro's axes keeps gravity still in the world through take 009's flips.
+  Rates are right-handed.
+- **The IMU in the rig frame** (m3-plan 6.2's rig: +X right, +Y up, lens 0 along −Z)
+  [measured]: rig +X = body +Z, rig +Y = body −X, rig −Z = body +Y. So the accelerometer of an
+  upright camera at rest reads about (−1, 0, 0) g. Fitted on 75 pairs of consecutive frames of
+  takes 009 and 010 (stitched under M3.6's provisional row) against the integrated gyro; the
+  free fit is 2.8° from this permutation, inside its bootstrap spread.
+- **The gyro's bias at rest** (take 008) [measured]: (−0.133, 0.024, 0.057) °/s, noise 0.07 to
+  0.08 °/s per axis. Field 31's six doubles (the same on every take) match neither it in rad/s
+  nor in °/s: still [unverified].
+- **Timing** [measured]: the picture of frame n matches the gyro at record 4's stamp
+  `E[i0 + n]` − 1.5 ms (±2 ms), which is field 28's 1.6 ms (`gyro_timestamp`) with the sign
+  "gyro behind the stamp". i0 is the index of field 24 in record 4 (5, 6 or 10, §3.5's table
+  above).
+- **No freefall, no saturation** in the samples: the peaks are 284 °/s and 4.4 g (take 009).
+- **Take 008 leans 12°**: its resting gravity in the rig frame is (−0.066, 0.979, 0.204).
+- **Audio**: every take is stereo AAC at 48 kHz; none has ambisonics.

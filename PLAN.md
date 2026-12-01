@@ -269,6 +269,10 @@ settings, or has "ultracode" in its prompt, before the first workflow.
 
 ## M4 Stabilization and horizon
 
+The plan is `docs/design/m4-plan.md` (2026-12-01), built in parallel with M3: the
+reader, the maths, sync and the audio rotation first; the schema, render, export and app
+slices after M3's changes to them are in.
+
 - [ ] Gyro/accel ingest, IMU-to-frame sync with automatic offset estimation.
 - [ ] Orientation integration with adaptive gravity fusion (gyro-only when
       |a| is far from 1 g); horizon holds through pitch past ±90° and flips.
