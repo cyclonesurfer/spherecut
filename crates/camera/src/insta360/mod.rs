@@ -44,8 +44,8 @@ pub use companions::{
     verify_companion,
 };
 pub use imu::{
-    DEFAULT_ACCEL_RANGE_G, DEFAULT_GYRO_RANGE_DPS, FrameClock, FrameClockError, ImuForm, ImuModel,
-    ImuRanges, ImuRecord, ImuSample, X5_IMU, frame_times, parse_imu,
+    DEFAULT_ACCEL_RANGE_G, DEFAULT_GYRO_RANGE_DPS, FrameClock, FrameClockError, IMU_MODELS,
+    ImuForm, ImuModel, ImuRanges, ImuRecord, ImuSample, X5_IMU, frame_times, parse_imu,
 };
 pub use metadata::{
     CalibStrings, Calibrations, FileGroup, FrameSpan, LensProfiles, Metadata, Window,

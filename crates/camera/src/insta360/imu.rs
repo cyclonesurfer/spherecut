@@ -305,6 +305,17 @@ impl FrameClock {
     pub fn time_s(&self, n: usize) -> Option<f64> {
         self.stamp(n).map(|t| t as f64 / self.ticks_per_s as f64)
     }
+
+    /// Where the gyro saw frame `n`'s picture, seconds on the IMU's clock:
+    /// the exposure stamp plus the model's δ_cam for this file,
+    /// `E[i0 + n] + δ_cam` ([`ImuModel::delta_cam_s`], m4-plan 3.3 and
+    /// 3.4). This is the frame time motion's stabilisation and Sync take:
+    /// the IMU's samples' `t_s` are on the same clock, and a video's pts
+    /// seconds are not (field 24 alone puts them 32.75 s apart on Pat's
+    /// X5). `None` past record 4's end.
+    pub fn imu_time_s(&self, n: usize, model: &ImuModel) -> Option<f64> {
+        self.time_s(n).map(|t| t + model.delta_cam_s(self))
+    }
 }
 
 /// Why [`frame_times`] can't place the frames.
@@ -358,6 +369,9 @@ pub fn frame_times(
 pub struct ImuModel {
     /// The model, by `known`'s name for it.
     pub model: &'static str,
+    /// Field 2 as the model's files hold it (`"Insta360 X5"`), which
+    /// [`ImuModel::of`] finds the model by.
+    pub field_2: &'static str,
     /// `M = R_rb`, rig from body: a direction in the IMU's axes `d_body`
     /// is `M · d_body` in the rig's (D33's +X right, +Y up, −Z forward,
     /// lens 0 forward), and a body rate turns the same way.
@@ -372,6 +386,21 @@ pub struct ImuModel {
 }
 
 impl ImuModel {
+    /// The model whose files' field 2 is `metadata`'s, among
+    /// [`IMU_MODELS`]; `None` for a model nothing was measured of, whose
+    /// mount and δ then come from Sync (m4-plan 8.2), never assumed from
+    /// another model's (unlike `known`'s geometry, a wrong mount turns
+    /// the stabilisation the wrong way).
+    pub fn of(metadata: &Metadata) -> Option<&'static ImuModel> {
+        let field_2 = metadata.model.as_deref()?;
+        IMU_MODELS.iter().find(|m| m.field_2 == field_2)
+    }
+
+    /// The model by `known`'s name for it (`"X5"`), among [`IMU_MODELS`].
+    pub fn named(model: &str) -> Option<&'static ImuModel> {
+        IMU_MODELS.iter().find(|m| m.model == model)
+    }
+
     /// δ_cam for a file whose frames' clock is `clock`, in seconds: minus
     /// the file's field 28 when field 29 sets it
     /// ([`FrameClock::gyro_offset_s`]) and that is finite, else
@@ -384,6 +413,10 @@ impl ImuModel {
     }
 }
 
+/// Every camera model whose IMU was measured against its picture, one row
+/// a model: what [`ImuModel::of`] and [`ImuModel::named`] look in.
+pub const IMU_MODELS: &[ImuModel] = &[X5_IMU];
+
 /// The X5's IMU (m4-plan 3.4, D107).
 ///
 /// Rig from body is the signed permutation rig +X = body +Z, rig +Y =
@@ -394,6 +427,7 @@ impl ImuModel {
 /// Pat's X5) when field 29 is set.
 pub const X5_IMU: ImuModel = ImuModel {
     model: "X5",
+    field_2: "Insta360 X5",
     rig_from_body: DQuat::from_xyzw(-0.5, 0.5, -0.5, 0.5),
     rig_from_body_evidence: "D107, m4-plan 3.4: measured on 75 pairs of consecutive frames of \
         takes 009 and 010 (Pat's X5, firmware v1.1.22_build1), the picture's rotation (SIFT, \
@@ -650,6 +684,11 @@ mod tests {
         assert_eq!(c.ticks_per_s, 1_000_000);
         assert_eq!(c.gyro_offset_s, Some(0.0016));
         assert_eq!(X5_IMU.delta_cam_s(&c), -0.0016);
+        // The frame's time on the IMU's clock: the stamp plus δ_cam, so
+        // 1.6 ms before frame 0's stamp here; None past record 4.
+        assert_eq!(c.imu_time_s(0, &X5_IMU), Some(1.0 - 0.0016));
+        assert_eq!(c.imu_time_s(1, &X5_IMU), Some(1.033367 - 0.0016));
+        assert_eq!(c.imu_time_s(7, &X5_IMU), None);
 
         // Field 28 without 29, or 29 false: not kept, and δ_cam is the
         // measured −1.5 ms.
@@ -694,6 +733,25 @@ mod tests {
         let mut twice = exposure.clone();
         twice[7].t_us = 1_000_000;
         assert_eq!(frame_times(&twice, &x5()).unwrap().i0, 5);
+    }
+
+    /// The model's IMU by its files' field 2 or `known`'s name; none for
+    /// a model nothing was measured of, and none without field 2.
+    #[test]
+    fn the_imu_model_by_field_2() {
+        let named = Metadata {
+            model: Some("Insta360 X5".to_owned()),
+            ..x5()
+        };
+        assert_eq!(ImuModel::of(&named), Some(&X5_IMU));
+        assert_eq!(ImuModel::named("X5"), Some(&X5_IMU));
+        let x4 = Metadata {
+            model: Some("Insta360 X4".to_owned()),
+            ..x5()
+        };
+        assert_eq!(ImuModel::of(&x4), None);
+        assert_eq!(ImuModel::of(&x5()), None);
+        assert_eq!(ImuModel::named("Insta360 X5"), None);
     }
 
     /// `q` turning `v`, as a pure quaternion (`q v q*`): the camera crate
