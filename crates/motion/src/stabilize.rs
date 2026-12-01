@@ -44,8 +44,9 @@
 //!   path, `C₀ C_m⁻¹ C₀` for an orientation). A steady pan or turn is then
 //!   smoothed to itself right up to the clip's ends, where an even
 //!   reflection (`h_m`) would flatten it and lag the view at both ends.
-//!   A clip shorter than its window is mirrored again about the new ends,
-//!   up to `MAX_SPANS` (8) clip lengths; a clip shorter than 3σ / 8 is
+//!   A clip shorter than its window is mirrored whole about each new end
+//!   until it reaches, then trimmed, up to `MAX_SPANS` (8) clip lengths;
+//!   frames at the same time are smoothed once; a clip shorter than 3σ / 8 is
 //!   smoothed to its **chord**, the line through its first and last
 //!   values, which is the reflected Gaussian's limit (the point-reflected
 //!   extension is the chord plus a part odd about each end, periodic in
@@ -84,6 +85,28 @@
 //!   continuous at any σ. (By the path alone, `T₀`, the mean is off by
 //!   second order in the spread, 0.4° at 90°, and leaves a fifth of the
 //!   walk's shake.)
+//! * The path is exact only about one axis. A window holding turns about
+//!   several (take 009's flips at σ = 3 to 10 s) puts `X̂` hundreds of
+//!   degrees from `X`, where `exp(X̂ − X) C` is no mean of anything and
+//!   takes in the camera's own rate: Free turned faster than the camera
+//!   there (10.9° a frame against its 9.4° at σ = 10). So Free's σ is
+//!   **narrowed** per frame where the window's path spreads across two
+//!   axes: with `λ₁ ≥ λ₂` the largest eigenvalues of the path's weighted
+//!   covariance over the window (at σ), past `√(λ₁ λ₂) = s²`, `s` =
+//!   `CROSS_SPREAD` (30°), σ is scaled by `s / (λ₁ λ₂)^¼`, then the scaled
+//!   σ is smoothed by the same Gaussian so that it changes no faster than
+//!   the window. A turn about one axis (a pan, a flip) has `λ₂ = 0` and is
+//!   never narrowed; a pan with a wobble has a small `λ₂`. On take 009 at
+//!   σ = 10 s Free then turns at most 4.6° a frame and changes its turn
+//!   by 0.69° (Off: 9.4° and 4.4°); at σ = 1 s it is as before.
+//! * **Cost**: each frame's mean takes a log per sample of its window per
+//!   step, so a window of more than `MAX_WINDOW_SAMPLES` (256) reflected
+//!   frames is averaged in blocks of consecutive frames (fixed per clip),
+//!   each entering at its mean time, path and orientation with its
+//!   count's weight: at most 256 per window whatever σ and the frame
+//!   rate (a steady turn's Riemann sum is then off by 1.5e-7 rad). Free
+//!   on take 009 (1907 frames, one thread): 0.13 s at σ = 1, 0.08 s at
+//!   σ = 10 (0.7 s without the blocks).
 //! * Smoothing 0 is the camera itself: Follow's heading is the camera's
 //!   and Free is Off.
 //!
@@ -92,7 +115,8 @@
 //! [`Settings`] is plain data (serde) for the project to hold;
 //! [`Settings::check`] says whether its fields are in range. [`stabilize`]
 //! never returns NaN: settings out of range give Off (and fail a debug
-//! assertion), as do frames at a non-finite time.
+//! assertion), as does Lock at a non-finite reference time, and frames at
+//! a non-finite time.
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::ops::{Add, Mul, Sub};
@@ -101,7 +125,7 @@ use glam::{DQuat, DVec3};
 use serde::{Deserialize, Serialize};
 use spherecut_sphere::spline;
 
-use crate::fuse::Fused;
+use crate::fuse::{Fused, symmetric_eigen};
 use crate::heading::heading;
 use crate::mount::Mount;
 
@@ -117,6 +141,18 @@ const WINDOW_SIGMAS: f64 = 3.0;
 /// Free's samples within this of the mean (by the integrated path) enter
 /// its Karcher mean by their exact logs, radians (module docs).
 const EXACT_REACH: f64 = FRAC_PI_2;
+
+/// Free narrows its window where its integrated path spreads across two
+/// axes by more than this, radians: the geometric mean of the spreads
+/// along the two (module docs).
+const CROSS_SPREAD: f64 = 30.0 * PI / 180.0;
+
+/// Free's narrowed σ is at least this share of σ.
+const MIN_NARROWING: f64 = 1e-3;
+
+/// The most samples Free's Karcher mean takes per window; past it the
+/// frames are averaged in blocks (module docs).
+const MAX_WINDOW_SAMPLES: usize = 256;
 
 /// Free's mean has converged when its step is under this, radians.
 const KARCHER_TOL: f64 = 1e-10;
@@ -321,9 +357,12 @@ impl Settings {
 /// The stabilisation rotation `S = T⁻¹ C` (display from rig) at each frame
 /// (m4-plan section 7): `camera` is `C`, world from rig; `frame_times` the
 /// frames' exposure times on the camera track's clock (any order);
-/// `reference_time` where Lock takes its heading. One `S` per frame, in
-/// the order given. Settings out of range ([`Settings::check`]) give Off,
-/// as does a frame at a non-finite time.
+/// `reference_time` where Lock takes its heading (finite; Lock with a
+/// non-finite one gives Off and fails a debug assertion, where it would
+/// otherwise silently hold the track's first heading). One `S` per frame,
+/// in the order given; frames at the same time get the same `S`. Settings
+/// out of range ([`Settings::check`]) give Off, as does a frame at a
+/// non-finite time.
 pub fn stabilize(
     camera: &CameraTrack,
     frame_times: &[f64],
@@ -340,7 +379,19 @@ pub fn stabilize(
         .filter(|&i| frame_times[i].is_finite())
         .collect();
     order.sort_by(|&a, &b| frame_times[a].total_cmp(&frame_times[b]));
-    let times: Vec<f64> = order.iter().map(|&i| frame_times[i]).collect();
+    // Frames at the same time are smoothed once: `times` holds each time
+    // once, and `slot` says which of them each frame in `order` is.
+    let mut times: Vec<f64> = Vec::with_capacity(order.len());
+    let slot: Vec<usize> = order
+        .iter()
+        .map(|&i| {
+            let t = frame_times[i];
+            if times.last() != Some(&t) {
+                times.push(t);
+            }
+            times.len() - 1
+        })
+        .collect();
     let cam: Vec<DQuat> = times.iter().map(|&t| camera.at(t)).collect();
     let sigma = settings.smoothing_s;
     let offset = DQuat::from_rotation_y(settings.heading_offset);
@@ -355,6 +406,10 @@ pub fn stabilize(
     let s: Vec<DQuat> = match settings.mode {
         Mode::Off => return out,
         Mode::Lock => {
+            if !reference_time.is_finite() {
+                debug_assert!(false, "Lock's reference time is {reference_time}");
+                return out;
+            }
             let h0 = heading(camera).at(reference_time) + settings.heading_offset;
             let t = DQuat::from_rotation_y(h0);
             cam.iter().map(|&c| (t * c).normalize()).collect()
@@ -378,8 +433,8 @@ pub fn stabilize(
                 .collect()
         }
     };
-    for (&i, s) in order.iter().zip(s) {
-        out[i] = s;
+    for (&i, &k) in order.iter().zip(&slot) {
+        out[i] = s[k];
     }
     out
 }
@@ -413,14 +468,20 @@ impl Smoothable for f64 {}
 
 impl Smoothable for DVec3 {}
 
-/// `times` and `values` extended by `reach` past each end by point
-/// reflection (module docs): the samples near an end mirrored in time
-/// about it, each value `v` reflected through the end's `e` by
-/// `reflect(e, v)`, again about the new ends while the clip is shorter
-/// than `reach`. Each pass adds at most the clip's length again on each
-/// side, so for `reach` at most [`MAX_SPANS`] clip lengths the result
-/// holds at most `2 MAX_SPANS + 3` times the samples ([`smooth`] and
-/// [`smooth_free`] take the chord past that, m4-plan 7.3's limit).
+/// `times` (sorted) and `values` extended by `reach` past each end by
+/// point reflection (module docs): the clip mirrored in time about each
+/// end, each value `v` reflected through the end's `e` by `reflect(e,
+/// v)`, again about the new ends while it is short of `reach`, then
+/// trimmed to `reach` past the first and last times. A sample at an end's
+/// own time is not mirrored (it would land on the end again).
+///
+/// Each pass mirrors the whole clip, so its span triples and the loop
+/// ends after at most `log₃(2 MAX_SPANS + 1) + 1` passes for `reach` up
+/// to [`MAX_SPANS`] clip lengths ([`smooth`] and [`smooth_free`] take the
+/// chord past that, m4-plan 7.3's limit), whatever the frames' spacing or
+/// repeats; the result holds at most `2 MAX_SPANS + 1` times the samples.
+/// (Mirroring only the samples within reach could add none when a repeat
+/// sat on the end, and grew the arrays without end.)
 fn reflected<V: Copy>(
     times: &[f64],
     values: &[V],
@@ -437,35 +498,29 @@ fn reflected<V: Copy>(
         if tn <= t0 || (t0 <= start && tn >= end) {
             break;
         }
-        // Mirrored about t0, a sample at t_m lands at 2 t0 − t_m, wanted
-        // while that is at or after `start`; likewise at the far end.
-        let left: Vec<usize> = (1..n)
-            .filter(|&m| t0 > start && t[m] <= 2.0 * t0 - start)
-            .collect();
-        let right: Vec<usize> = (0..n - 1)
-            .filter(|&m| tn < end && t[m] >= 2.0 * tn - end)
-            .collect();
-        // Nothing more lands within reach: the next sample out would be
-        // past it.
-        if left.is_empty() && right.is_empty() {
-            break;
-        }
-        let mut nt = Vec::with_capacity(n + left.len() + right.len());
-        let mut nv = Vec::with_capacity(nt.capacity());
-        for &m in left.iter().rev() {
-            nt.push(2.0 * t0 - t[m]);
-            nv.push(reflect(v[0], v[m]));
+        let mut nt = Vec::with_capacity(3 * n);
+        let mut nv = Vec::with_capacity(3 * n);
+        if t0 > start {
+            for m in (0..n).rev().filter(|&m| t[m] > t0) {
+                nt.push(2.0 * t0 - t[m]);
+                nv.push(reflect(v[0], v[m]));
+            }
         }
         nt.extend_from_slice(&t);
         nv.extend_from_slice(&v);
-        for &m in right.iter().rev() {
-            nt.push(2.0 * tn - t[m]);
-            nv.push(reflect(v[n - 1], v[m]));
+        if tn < end {
+            for m in (0..n).rev().filter(|&m| t[m] < tn) {
+                nt.push(2.0 * tn - t[m]);
+                nv.push(reflect(v[n - 1], v[m]));
+            }
         }
         t = nt;
         v = nv;
     }
-    (t, v)
+    // Trimmed to the reach.
+    let lo = t.partition_point(|&s| s < start);
+    let hi = t.partition_point(|&s| s <= end);
+    (t[lo..hi].to_vec(), v[lo..hi].to_vec())
 }
 
 /// The window of `times` (sorted) around `t`: the indices within 3σ.
@@ -530,46 +585,88 @@ fn smooth<V: Smoothable>(times: &[f64], values: &[V], sigma: f64) -> Vec<V> {
 
 /// Free's target `T` at each of the frames' `times` (sorted), from the
 /// camera's integrated rotation `x` and orientation `c` there (module
-/// docs): the Gaussian of `x` gives `T₀ = exp(x̂ − x) C`, and Gauss–Newton
+/// docs): per frame, the window narrowed where its path spreads across
+/// axes, the Gaussian of `x` gives `T₀ = exp(x̂ − x) C`, and Gauss–Newton
 /// from it solves the weighted Karcher condition with each sample's log
 /// taken exactly within [`EXACT_REACH`] of the mean and blended to its
-/// integrated offset past it.
+/// integrated offset past it; a window of more than
+/// [`MAX_WINDOW_SAMPLES`] frames is averaged over blocks of frames.
 fn smooth_free(times: &[f64], x: &[DVec3], c: &[DQuat], sigma: f64) -> Vec<DQuat> {
+    smooth_free_with(times, x, c, sigma, true)
+}
+
+/// [`smooth_free`], with the narrowing (module docs) or, for the tests'
+/// control, without it.
+fn smooth_free_with(
+    times: &[f64],
+    x: &[DVec3],
+    c: &[DQuat],
+    sigma: f64,
+    narrowing: bool,
+) -> Vec<DQuat> {
     if sigma == 0.0 || times.len() < 2 {
         return c.to_vec();
     }
-    let start = |xs: &[DVec3]| -> Vec<DQuat> {
-        xs.iter()
+    let start = |xs: DVec3, x: DVec3, c: DQuat| (spline::exp(xs - x) * c).normalize();
+    if let Some(chord) = chord(times, x, sigma) {
+        return chord
+            .iter()
             .zip(x)
             .zip(c)
-            .map(|((&xs, &x), &c)| (spline::exp(xs - x) * c).normalize())
-            .collect()
-    };
-    if let Some(chord) = chord(times, x, sigma) {
-        return start(&chord);
+            .map(|((&xs, &x), &c)| start(xs, x, c))
+            .collect();
     }
     let reach = WINDOW_SIGMAS * sigma;
     let (et, ex) = reflected(times, x, reach, |e, v| e * 2.0 - v);
     let (_, ec) = reflected(times, c, reach, |e, q| (e * q.inverse() * e).normalize());
-    let xs = smooth(times, x, sigma);
+    let b = Blocks::new(&et, &ex, &ec, reach);
+    // The narrowed σ, itself smoothed so that it changes no faster than
+    // the window does.
+    let narrow: Vec<f64> = if narrowing {
+        let raw: Vec<f64> = times.iter().map(|&t| narrowed(&b, t, sigma)).collect();
+        smooth(times, &raw, sigma)
+            .into_iter()
+            .map(|s| s.clamp(MIN_NARROWING * sigma, sigma))
+            .collect()
+    } else {
+        vec![sigma; times.len()]
+    };
     times
         .iter()
-        .zip(&xs)
-        .zip(start(&xs))
-        .map(|((&t, &xs), t0)| {
-            let range = window(&et, t, sigma);
-            let w: Vec<f64> = et[range.clone()]
+        .zip(x)
+        .zip(c)
+        .zip(narrow)
+        .map(|(((&t, &xt), &ct), sigma)| {
+            let range = window(&b.t, t, sigma);
+            let w: Vec<f64> = b.t[range.clone()]
                 .iter()
-                .map(|&s| kernel(s - t, sigma))
+                .zip(&b.n[range.clone()])
+                .map(|(&s, &n)| kernel(s - t, sigma) * n)
                 .collect();
+            let (wx, wc) = (&b.x[range.clone()], &b.c[range]);
             let wsum: f64 = w.iter().sum();
-            let (wx, wc) = (&ex[range.clone()], &ec[range]);
+            if wsum <= 0.0 {
+                // A window narrower than the frames' (or blocks') spacing.
+                return ct;
+            }
+            // The path's Gaussian (at the narrowed σ), about the frame's
+            // own value.
+            let xs = xt
+                + wx.iter()
+                    .zip(&w)
+                    .map(|(&xm, &wm)| (xm - xt) * wm)
+                    .sum::<DVec3>()
+                    / wsum;
+            let t0 = start(xs, xt, ct);
             // T and where the integrated path puts it, moved together.
             let (mut mean, mut centre) = (t0, xs);
             for _ in 0..KARCHER_MAX_STEPS {
                 let inv = mean.inverse();
                 let mut sum = DVec3::ZERO;
                 for ((&xm, &cm), &wm) in wx.iter().zip(wc).zip(&w) {
+                    if wm == 0.0 {
+                        continue;
+                    }
                     let p = xm - centre;
                     let lam = exactness(p.length());
                     let z = if lam > 0.0 {
@@ -589,6 +686,96 @@ fn smooth_free(times: &[f64], x: &[DVec3], c: &[DQuat], sigma: f64) -> Vec<DQuat
             mean
         })
         .collect()
+}
+
+/// Free's samples (the reflected frames) in blocks of consecutive ones, so
+/// that no window holds more than [`MAX_WINDOW_SAMPLES`] of them (module
+/// docs): each block's mean time, path and orientation and its count. One
+/// frame a block when the windows are small enough, which is then exactly
+/// the frames.
+struct Blocks {
+    t: Vec<f64>,
+    x: Vec<DVec3>,
+    c: Vec<DQuat>,
+    n: Vec<f64>,
+}
+
+impl Blocks {
+    fn new(et: &[f64], ex: &[DVec3], ec: &[DQuat], reach: f64) -> Blocks {
+        // The most samples any window 2 × reach wide holds.
+        let (mut most, mut lo) = (0, 0);
+        for hi in 0..et.len() {
+            while et[hi] - et[lo] > 2.0 * reach {
+                lo += 1;
+            }
+            most = most.max(hi + 1 - lo);
+        }
+        let size = most.div_ceil(MAX_WINDOW_SAMPLES).max(1);
+        if size == 1 {
+            return Blocks {
+                t: et.to_vec(),
+                x: ex.to_vec(),
+                c: ec.to_vec(),
+                n: vec![1.0; et.len()],
+            };
+        }
+        let mut b = Blocks {
+            t: Vec::new(),
+            x: Vec::new(),
+            c: Vec::new(),
+            n: Vec::new(),
+        };
+        for ((t, x), c) in et.chunks(size).zip(ex.chunks(size)).zip(ec.chunks(size)) {
+            let k = t.len() as f64;
+            let mid = c[c.len() / 2];
+            let inv = mid.inverse();
+            let v: DVec3 = c.iter().map(|&q| spline::log(q * inv)).sum::<DVec3>() / k;
+            b.t.push(t.iter().sum::<f64>() / k);
+            b.x.push(x.iter().copied().sum::<DVec3>() / k);
+            b.c.push((spline::exp(v) * mid).normalize());
+            b.n.push(k);
+        }
+        b
+    }
+}
+
+/// Free's `σ` at the frame at `t` (module docs): `σ` itself unless the
+/// window's integrated path spreads across two axes, the root of the
+/// product of its weighted covariance's two largest eigenvalues, by more
+/// than [`CROSS_SPREAD`] squared, and narrowed by the root of the ratio
+/// past it. The covariance is a weighted sum over the window, so this is
+/// continuous in `t`.
+fn narrowed(b: &Blocks, t: f64, sigma: f64) -> f64 {
+    let range = window(&b.t, t, sigma);
+    let origin = b.x[range.start];
+    let (mut wsum, mut sum, mut outer) = (0.0, DVec3::ZERO, glam::DMat3::ZERO);
+    for ((&s, &x), &n) in b.t[range.clone()]
+        .iter()
+        .zip(&b.x[range.clone()])
+        .zip(&b.n[range])
+    {
+        let w = kernel(s - t, sigma) * n;
+        let d = x - origin;
+        wsum += w;
+        sum += d * w;
+        outer += glam::DMat3::from_cols(d * d.x, d * d.y, d * d.z) * w;
+    }
+    if wsum <= 0.0 {
+        return sigma;
+    }
+    let mean = sum / wsum;
+    let cov =
+        outer * (1.0 / wsum) - glam::DMat3::from_cols(mean * mean.x, mean * mean.y, mean * mean.z);
+    let (values, _) = symmetric_eigen(cov);
+    let mut v = values.to_array();
+    v.sort_by(f64::total_cmp);
+    let area = (v[2].max(0.0) * v[1].max(0.0)).sqrt();
+    let limit = CROSS_SPREAD * CROSS_SPREAD;
+    if area <= limit {
+        sigma
+    } else {
+        sigma * (limit / area).sqrt()
+    }
 }
 
 /// How much a sample `r` radians (by the integrated path) from Free's
@@ -876,6 +1063,71 @@ mod tests {
         assert!(stabilize(&cam, &[], 0.0, &settings(Mode::Free, 1.0)).is_empty());
     }
 
+    /// Lock at a NaN reference time gives Off, not the first heading.
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn lock_at_no_reference_time_is_off() {
+        let cam = track(3.0, 0.01, |t| Ypr::new(0.3 * t, 0.1, 0.0).to_quat());
+        let s = stabilize(&cam, &[1.0, 2.0], f64::NAN, &settings(Mode::Lock, 1.0));
+        assert_eq!(s, vec![DQuat::IDENTITY; 2]);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "reference time is NaN")]
+    fn lock_at_no_reference_time_fails_a_debug_assertion() {
+        let cam = track(3.0, 0.01, |t| Ypr::new(0.3 * t, 0.1, 0.0).to_quat());
+        stabilize(&cam, &[1.0, 2.0], f64::NAN, &settings(Mode::Lock, 1.0));
+    }
+
+    /// Frames at the same time (or a hair apart) at an end of the clip,
+    /// when the reach left over is not a multiple of their spacing: Follow
+    /// and Free finish (the reflection mirrored only the samples within
+    /// reach, and a repeat on the end kept it from moving while the arrays
+    /// tripled, until the memory ran out), the repeats get the same `S`,
+    /// and the reflection's arrays stay within `2 MAX_SPANS + 1` times
+    /// the frames.
+    #[test]
+    fn repeated_frames_finish() {
+        let cam = track(10.0, 1e-3, |t| {
+            Ypr::new(0.4 * t, 0.2 * (3.0 * t).sin(), 0.1 * (2.0 * t).cos()).to_quat()
+        });
+        let mut ten: Vec<f64> = (0..10).map(|i| 2.0 + i as f64 / 30.0).collect();
+        ten.push(2.0);
+        for (times, sigmas) in [
+            (ten.clone(), vec![0.2, 0.5]),
+            (vec![4.0, 5.0, 5.0, 5.0 + 1e-12], vec![1.0]),
+        ] {
+            for sigma in sigmas {
+                for mode in [Mode::Follow, Mode::Free] {
+                    let s = stabilize(&cam, &times, 0.0, &settings(mode, sigma));
+                    assert!(s.iter().all(|q| q.is_finite()));
+                    for (i, j) in [(0, times.len() - 1), (1, 2)] {
+                        if times[i] == times[j] {
+                            assert_eq!(s[i], s[j], "{mode:?} {sigma}");
+                        }
+                    }
+                }
+                // The reflection itself, given the repeats.
+                let mut sorted = times.clone();
+                sorted.sort_by(f64::total_cmp);
+                let (et, _) = reflected(&sorted, &sorted, 3.0 * sigma, |e, v| 2.0 * e - v);
+                let n = sorted.len();
+                assert!(
+                    et.len() <= (2.0 * MAX_SPANS) as usize * n + n,
+                    "{}",
+                    et.len()
+                );
+                assert!(et.windows(2).all(|w| w[0] <= w[1]));
+                let (first, last) = (sorted[0], sorted[n - 1]);
+                if last - first > 0.0 {
+                    assert!(et[0] - (first - 3.0 * sigma) < (last - first));
+                    assert!((last + 3.0 * sigma) - et[et.len() - 1] < (last - first));
+                }
+            }
+        }
+    }
+
     #[test]
     #[cfg(debug_assertions)]
     #[should_panic(expected = "smoothing_s")]
@@ -964,15 +1216,19 @@ mod tests {
         for (k, g) in [(1.0, g1), (0.5, g2), (0.25, g4)] {
             assert!(g < 1e-7, "{k}: {g}°");
         }
-        // A constant rate about any axis is its own mean, to the ends.
+        // A constant rate about any axis is its own mean, to the ends; at
+        // σ = 5 s the window holds 1080 reflected frames, averaged in
+        // blocks of 5 (MAX_WINDOW_SAMPLES), whose Riemann sum is off by
+        // 1.5e-7 rad.
         let axis = DVec3::new(0.3, -0.8, 0.5).normalize();
         let turn: Vec<DQuat> = times
             .iter()
             .map(|&t| DQuat::from_axis_angle(axis, 2.0 * t) * f(1.0, 1.0))
             .collect();
-        for sigma in [0.2, 1.0, 5.0] {
+        for (sigma, within) in [(0.2, 1e-9), (1.0, 1e-9), (5.0, 1e-6)] {
             for (a, b) in free_mean(&times, &turn, sigma).iter().zip(&turn) {
-                assert!(angle(a.inverse() * *b) < 1e-9, "{sigma}");
+                let off = angle(a.inverse() * *b);
+                assert!(off < within, "{sigma}: {off}");
             }
         }
     }
@@ -1233,6 +1489,62 @@ mod tests {
                 // 0.1 × 0.7² / 30² rad, 0.003°.
                 assert!(kink < 0.01 * DEG, "{rate} {sigma}: {}°", kink / DEG);
             }
+        }
+    }
+
+    /// Tumbling: a turn of `angle` about X, then about −Z, then about a
+    /// diagonal, each 0.8 s long every 2 s (smoothstep), over a slow pan,
+    /// 30 s at 1 ms.
+    fn tumbling(angle: f64) -> CameraTrack {
+        let axes = [
+            DVec3::X,
+            DVec3::NEG_Z,
+            DVec3::new(1.0, 0.0, 1.0).normalize(),
+        ];
+        track(30.0, 1e-3, move |t| {
+            let mut q = DQuat::IDENTITY;
+            for j in 0..=(t / 2.0).floor() as usize {
+                let u = ((t - 2.0 * j as f64 - 0.5) / 0.8).clamp(0.0, 1.0);
+                q = DQuat::from_axis_angle(axes[j % 3], angle * u * u * (3.0 - 2.0 * u)) * q;
+            }
+            DQuat::from_rotation_y(-0.2 * t) * q
+        })
+    }
+
+    /// The reviewer's case (take 009's flips at a wide window): flips
+    /// about changing axes at σ = 3 and 10 s. Free's window then holds
+    /// several turns about different axes, its path averages far from any
+    /// rotation's, and `exp(X̂ − X) C` took the camera's own rate in. What
+    /// it shows turns at most 0.6 of the camera's fastest frame-to-frame
+    /// turn and changes its turn by at most a quarter of the camera's
+    /// largest change (measured at most 0.49 and 0.18). Control: without
+    /// the narrowing, it turns faster than the camera at σ = 10 (1.09 to
+    /// 1.23 times) and changes its turn faster too (1.2 to 3.5 times).
+    #[test]
+    fn free_through_tumbling_turns_slower_than_the_camera() {
+        let times = frames(30.0, 30.0);
+        for angle in [TAU, PI, 1.5 * PI] {
+            let cam = tumbling(angle);
+            let c: Vec<DQuat> = times.iter().map(|&t| cam.at(t)).collect();
+            let path = RotationPath::new(&cam);
+            let x: Vec<DVec3> = times.iter().map(|&t| path.at(t)).collect();
+            let (c_step, c_kink) = step_and_kink(&c);
+            // The step and its change, against the camera's.
+            let ratios = |sigma: f64, narrowing: bool| {
+                let t = smooth_free_with(&times, &x, &c, sigma, narrowing);
+                let (step, kink) = step_and_kink(&t);
+                (step / c_step, kink / c_kink)
+            };
+            let fits = |(step, kink): (f64, f64)| step <= 0.6 && kink <= 0.25;
+            for sigma in [3.0, 10.0] {
+                let r = ratios(sigma, true);
+                assert!(fits(r), "{}° at {sigma} s: {r:?}", angle / DEG);
+            }
+            let r = ratios(10.0, false);
+            must_fail(
+                &format!("Free without the narrowing, {}°: {r:?}", angle / DEG),
+                fits(r),
+            );
         }
     }
 

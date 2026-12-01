@@ -858,7 +858,7 @@ fn outer(a: DVec3, b: DVec3) -> DMat3 {
 
 /// The eigenvalues of the symmetric `m` and a rotation whose columns are
 /// their unit eigenvectors, in the same order, by cyclic Jacobi.
-fn symmetric_eigen(m: DMat3) -> (DVec3, DMat3) {
+pub(crate) fn symmetric_eigen(m: DMat3) -> (DVec3, DMat3) {
     let mut a = m.transpose().to_cols_array_2d(); // a[i][j] = m_ij
     let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     for _ in 0..64 {
