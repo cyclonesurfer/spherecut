@@ -49,6 +49,11 @@
 //!   (m4-plan 7.1 and 7.3).
 //! * [`synth`]: a synthetic IMU over known trajectories, for tests here
 //!   and downstream (m4-plan 6.4).
+//! * [`visual`]: the picture's own rotation between two frames, by direct
+//!   photometric alignment of low-resolution equirects (m4-plan 8.2).
+//! * [`sync`](mod@sync): the IMU-to-video offset (and, for an unknown
+//!   camera, the mount) from those rotations, or a typed refusal
+//!   (m4-plan 8.2).
 
 #![forbid(unsafe_code)]
 
@@ -59,7 +64,9 @@ pub mod imu;
 pub mod integrate;
 pub mod mount;
 pub mod stabilize;
+pub mod sync;
 pub mod synth;
+pub mod visual;
 
 pub use bias::{BiasEstimate, BiasSource, estimate_bias};
 pub use fuse::{Fused, FusionParams, FusionReport, ParamError, Refit, fuse};
@@ -68,3 +75,5 @@ pub use imu::{Gap, ImuError, ImuReport, ImuSample, ImuSeries};
 pub use integrate::{Track, integrate, integrate_from};
 pub use mount::{Mount, MountError};
 pub use stabilize::{CameraTrack, Mode, Settings, SettingsError, TrackError, stabilize};
+pub use sync::{MountFit, SyncEstimate, SyncParams, SyncRefusal, VisualPair, estimate_mount, sync};
+pub use visual::{Equirect, VisualError, VisualRotation, rotation_between, rotation_between_from};
