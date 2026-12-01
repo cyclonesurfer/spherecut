@@ -519,7 +519,20 @@ fn the_document_lists_every_field_of_every_line() {
             }),
             bytes: 0,
             blur_capped: 0,
-            stabilize: None,
+            // Some, so the table's `stabilize` row is checked both ways;
+            // at Off the key is left out (`skip_serializing_if`).
+            stabilize: Some(Box::new(spherecut_media::motion::StabilizeInfo {
+                mode: StabilizeMode::Lock,
+                smoothing_s: 1.0,
+                heading_offset_deg: 0.0,
+                max_correction_deg: None,
+                reference_s: 0.0,
+                sync_offset_ms: 0.0,
+                imu_time_s: None,
+                frames_outside: 0,
+                model: "X5",
+                clock: spherecut_media::motion::ClockKind::Exposure,
+            })),
             checks: vec![RenderCheck {
                 name: "probe",
                 found: "mp4".into(),
