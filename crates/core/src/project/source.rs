@@ -476,8 +476,17 @@ pub enum StabilizeMode {
     Free,
 }
 
-#[expect(unused_variables, reason = "M4 unit 7A writes the body")]
 impl Stabilize {
+    /// `smoothing_s`'s bounds, seconds: motion's 0 to `MAX_SMOOTHING_S`.
+    const SMOOTHING_S: (f64, f64) = (0.0, 10.0);
+    /// `heading_offset_deg`'s bounds: one turn, stricter than motion's
+    /// finite.
+    const HEADING_OFFSET_DEG: (f64, f64) = (-180.0, 180.0);
+    /// `max_correction_deg`'s bounds when not null: motion's 0 to π.
+    const MAX_CORRECTION_DEG: (f64, f64) = (0.0, 180.0);
+    /// `sync_offset_ms`'s bounds: an hour either way.
+    const SYNC_OFFSET_MS: (f64, f64) = (-3_600_000.0, 3_600_000.0);
+
     /// The first of the block's problems for media `id`, or `None` (M4.7,
     /// design 3.4). First the source's rule: a mode other than Off is
     /// refused ([`Code::Invalid`](super::Code::Invalid)) unless the media
@@ -495,7 +504,68 @@ impl Stabilize {
         dual_fisheye: bool,
         duration: Time,
     ) -> Option<super::Problem> {
-        todo!("M4 unit 7A")
+        use super::{Code, Problem};
+
+        if !dual_fisheye && self.mode != StabilizeMode::Off {
+            let mode = match self.mode {
+                StabilizeMode::Off => "off",
+                StabilizeMode::Lock => "lock",
+                StabilizeMode::Follow => "follow",
+                StabilizeMode::Free => "free",
+            };
+            return Some(Problem::new(
+                Code::Invalid,
+                format!(
+                    "media {id}'s stabilize.mode of {mode}: M4 stabilises a camera's \
+                     dual-fisheye pair only; an equirect or EAC picture's frame isn't known to \
+                     be the rig's (it may be another tool's stitch, or levelled already); set \
+                     the mode to off first"
+                ),
+            ));
+        }
+        let fields = [
+            (
+                "smoothing_s",
+                Some(self.smoothing_s),
+                Self::SMOOTHING_S,
+                " s",
+            ),
+            (
+                "heading_offset_deg",
+                Some(self.heading_offset_deg),
+                Self::HEADING_OFFSET_DEG,
+                "°",
+            ),
+            (
+                "max_correction_deg",
+                self.max_correction_deg,
+                Self::MAX_CORRECTION_DEG,
+                "°",
+            ),
+            (
+                "reference_s",
+                Some(self.reference_s),
+                (0.0, duration.to_secs_f64()),
+                " s",
+            ),
+            (
+                "sync_offset_ms",
+                Some(self.sync_offset_ms),
+                Self::SYNC_OFFSET_MS,
+                " ms",
+            ),
+        ];
+        // NaN and the infinities lie in no range.
+        fields.into_iter().find_map(|(field, v, (lo, hi), unit)| {
+            let v = v.filter(|v| !(lo..=hi).contains(v))?;
+            Some(Problem::new(
+                Code::OutOfRange,
+                format!(
+                    "media {id}'s stabilize.{field} of {v}{unit} is outside {lo}{unit} to \
+                     {hi}{unit}"
+                ),
+            ))
+        })
     }
 }
 
