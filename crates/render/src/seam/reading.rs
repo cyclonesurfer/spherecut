@@ -22,6 +22,24 @@ pub const NAMED_DEG: f64 = 0.03;
 /// figure (M3 plan amendment 5).
 pub const LUMA: [f64; 3] = [0.2126, 0.7152, 0.0722];
 
+/// What [`Reading::line`] says of a reading with no valid bin: there is
+/// nothing to read.
+pub const NO_SHIFT: &str = "no bin measured a shift";
+
+/// What [`Reading::line`] says in place of the terms where the bins leave
+/// the fit short of rank for c0, a0, a1 or b1 (a term is NaN only then,
+/// [`Signature`]), after how many of the valid bins had texture:
+/// "0 of 72 bins had texture, too few to read the terms".
+pub const TOO_FEW: &str = "too few to read the terms";
+
+/// What [`Reading::line`] says in place of a misregistration that isn't
+/// finite, which a rig that builds no rig gives ([`read`]).
+pub const NO_MISREGISTRATION: &str = "misregistration not measured";
+
+/// What [`Reading::line`] says in place of a photometric step that isn't
+/// finite: no valid bin measured a log gain.
+pub const NO_STEP: &str = "photometric step not measured";
+
 /// The strip a reading is taken on (M3 plan amendment 5: Measure seam
 /// takes a tier's size, and a spec gains no second scale).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -272,29 +290,68 @@ pub struct Reading {
 
 impl Reading {
     /// The reading in one line, as the window shows it and `look`
-    /// returns it, for example "1.9 px rms; roll +0.50°, scale or distance
-    /// -0.01°, tilt 0.01°; photometric step +0.0 EV": the misregistration
-    /// in the source's pixels, c0, a0, and a1 and b1 together as one
-    /// tilt, and the step in EV less the frame's gains, by [`LUMA`]. With
-    /// no valid bin there is nothing to read: "no bin measured a shift".
+    /// returns it: the misregistration in the source's pixels, c0, a0,
+    /// and a1 and b1 together as one tilt, and the step in EV less the
+    /// frame's gains, by [`LUMA`]. Of `Plant::Roll`'s pair (lens B rolled
+    /// +0.5° at 768² a lens, `tests/fine_tune.rs`) it is "3.0 px rms; roll
+    /// +0.50°, scale or distance +0.00°, tilt 0.00°; photometric step
+    /// +0.0 EV". A figure that rounds to zero is written with a plus sign.
+    ///
+    /// Nothing that isn't finite is written as a number. With no valid
+    /// bin there is nothing to read: [`NO_SHIFT`]. Where the bins leave
+    /// the fit short of rank for c0, a0, a1 or b1 (valid bins with no
+    /// texture, [`BinShift::informed`]), the terms are said to be
+    /// unread, after how many of the valid bins had texture: "0.0 px
+    /// rms; 0 of 72 bins had texture, too few to read the terms;
+    /// photometric step +0.0 EV" ([`TOO_FEW`]). A misregistration that
+    /// isn't finite is [`NO_MISREGISTRATION`], and a step
+    /// [`NO_STEP`].
     pub fn line(&self) -> String {
         if self.valid_bins == 0 {
-            return "no bin measured a shift".to_owned();
+            return NO_SHIFT.to_owned();
         }
         let [a0, a1, b1, _, _, c0, _, _] = self.terms_deg;
-        format!(
-            "{:.1} px rms; roll {c0:+.2}°, scale or distance {a0:+.2}°, tilt {:.2}°; \
-             photometric step {:+.1} EV",
-            self.misregistration_px,
-            a1.hypot(b1),
-            self.step_ev_luma
-        )
+        let misregistration = if self.misregistration_px.is_finite() {
+            format!("{:.1} px rms", self.misregistration_px)
+        } else {
+            NO_MISREGISTRATION.to_owned()
+        };
+        let terms = if [a0, a1, b1, c0].iter().all(|t| t.is_finite()) {
+            format!(
+                "roll {}°, scale or distance {}°, tilt {:.2}°",
+                signed(c0, 2),
+                signed(a0, 2),
+                a1.hypot(b1)
+            )
+        } else {
+            format!(
+                "{} of {} bins had texture, {TOO_FEW}",
+                self.informed_bins, self.valid_bins
+            )
+        };
+        let step = if self.step_ev_luma.is_finite() {
+            format!("photometric step {} EV", signed(self.step_ev_luma, 1))
+        } else {
+            NO_STEP.to_owned()
+        };
+        format!("{misregistration}; {terms}; {step}")
     }
 
     /// The hint in one line, for example "Mostly roll: drag lens B along
     /// the seam", or `None` with no dominant term.
     pub fn hint_line(&self) -> Option<String> {
         self.hint.as_ref().map(|h| format!("Mostly {}", h.words))
+    }
+}
+
+/// `v`, finite, to `places` places with its sign: a figure that rounds to
+/// zero is written "+0.00", never "-0.00".
+fn signed(v: f64, places: usize) -> String {
+    let written = format!("{v:+.places$}");
+    if written.parse::<f64>() == Ok(0.0) {
+        format!("{:+.places$}", 0.0)
+    } else {
+        written
     }
 }
 
@@ -305,10 +362,18 @@ impl Reading {
 /// tune nor the frames each lens's tune turns it in.
 #[derive(Debug, Clone, Copy)]
 pub struct RigBuild<'a> {
+    /// The two lenses' calibration blocks, as [`Rig::build`] reads them.
     pub calibration: &'a Calibration,
+    /// How the blocks sit in the body: the binding, the conventions and
+    /// the extrinsics [`Rig::build`] reads.
     pub geometry: &'a Geometry,
+    /// The tune the rig is built under: each lens's yaw, pitch and roll,
+    /// the stitch distance and the feather. A hint nudges one of lens B's
+    /// angles in a copy of it.
     pub tune: &'a Tune,
+    /// The media's front track, 0 or 1 (M3 plan 11.1).
     pub front_track: u8,
+    /// Each track's side in pixels, by track.
     pub sides: [u32; 2],
 }
 

@@ -26,7 +26,8 @@ use spherecut_render::seam::fit::distance::{
 };
 use spherecut_render::seam::fit::{FramePair, SECTORS, nan};
 use spherecut_render::seam::reading::{
-    self, Dominant, LUMA, Reading, RigBuild, Tier, source_px_per_deg, tier_for,
+    self, Dominant, LUMA, NO_MISREGISTRATION, NO_SHIFT, NO_STEP, Reading, RigBuild, TOO_FEW, Tier,
+    source_px_per_deg, tier_for,
 };
 use spherecut_render::seam::{
     BinShift, Signature, StripSpec, Strips, bin_shifts, signature, strip_coverage, strips_of,
@@ -271,12 +272,86 @@ fn holds<T: PartialOrd + std::fmt::Debug>(name: &str, check: Comparison<T>) {
     assert!(check.passes() == Some(true), "{name}: {check}");
 }
 
+/// `Reading::line`'s first form, kept as the controls of the line's
+/// words: every figure written as it is, with no guard but the no-bin
+/// one, so a term short of rank is written "NaN" and a roll that rounds
+/// to nothing "-0.00".
+fn unguarded_line(r: &Reading) -> String {
+    if r.valid_bins == 0 {
+        return NO_SHIFT.to_owned();
+    }
+    let [a0, a1, b1, _, _, c0, _, _] = r.terms_deg;
+    format!(
+        "{:.1} px rms; roll {c0:+.2}°, scale or distance {a0:+.2}°, tilt {:.2}°; \
+         photometric step {:+.1} EV",
+        r.misregistration_px,
+        a1.hypot(b1),
+        r.step_ev_luma
+    )
+}
+
+/// Whether `line` writes no figure that rounds to zero with a minus sign
+/// ("-0.00°", "-0.0 EV"): a signed zero reads +0.00.
+fn no_negative_zero(line: &str) -> Result<(), String> {
+    for (i, _) in line.match_indices('-') {
+        let figure: String = line[i + 1..]
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.')
+            .collect();
+        if figure.contains('0') && figure.chars().all(|c| c == '0' || c == '.') {
+            return Err(format!("{line:?} writes -{figure}"));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `line` writes every figure of `r` that isn't finite in words:
+/// no "NaN" and no "inf"; with no valid bin, [`NO_SHIFT`] alone; else the
+/// terms short of rank as [`TOO_FEW`] after how many valid bins had
+/// texture, a misregistration that isn't finite as
+/// [`NO_MISREGISTRATION`] and a step as [`NO_STEP`].
+fn in_words(r: &Reading, line: &str) -> Result<(), String> {
+    if line.contains("NaN") || line.contains("inf") {
+        return Err(format!("{line:?} writes a number that isn't finite"));
+    }
+    if r.valid_bins == 0 {
+        return if line == NO_SHIFT {
+            Ok(())
+        } else {
+            Err(format!("{line:?} with no valid bin, for {NO_SHIFT:?}"))
+        };
+    }
+    let [a0, a1, b1, _, _, c0, _, _] = r.terms_deg;
+    let words = [
+        (
+            [a0, a1, b1, c0].iter().any(|t| !t.is_finite()),
+            format!(
+                "{} of {} bins had texture, {TOO_FEW}",
+                r.informed_bins, r.valid_bins
+            ),
+        ),
+        (
+            !r.misregistration_px.is_finite(),
+            NO_MISREGISTRATION.to_owned(),
+        ),
+        (!r.step_ev_luma.is_finite(), NO_STEP.to_owned()),
+    ];
+    for (owed, said) in words {
+        if owed && !line.contains(&said) {
+            return Err(format!("{line:?} doesn't say {said:?}"));
+        }
+    }
+    Ok(())
+}
+
 /// Plant::Roll's pair (far `SeamLines`, lens B's tune rolled +0.5°)
 /// read at Tier 1 on the CPU's strips with unit gains: c0 +0.5° ±
 /// 0.05°, roll named, and a hint that rolls lens B back by 0.5° (on
 /// planted_geometry, where a tune roll of +0.5° reads as c0 +0.5°). The
 /// control: the true rig's pair through the same check, c0 near 0 and
-/// nothing named.
+/// nothing named. And the line writes a roll that rounds to nothing as
+/// +0.00°, never -0.00°, its control the line's first form, which wrote
+/// the sign.
 #[test]
 fn the_reading_names_a_planted_roll() {
     let _t = timed("the_reading_names_a_planted_roll");
@@ -299,6 +374,21 @@ fn the_reading_names_a_planted_roll() {
     );
     let why = must_fail("the true rig's pair", reads_the_roll(&truth));
     assert!(why.starts_with("c0"), "{why}");
+    // A roll, a scale and a step that round to nothing read +0.00° and
+    // +0.0 EV, never -0.00° or -0.0 EV.
+    let mut faint = r.clone();
+    faint.terms_deg[0] = -0.001;
+    faint.terms_deg[5] = -0.004;
+    faint.step_ev_luma = -0.04;
+    eprintln!("a roll of -0.004°: {}", faint.line());
+    no_negative_zero(&faint.line()).unwrap();
+    assert!(faint.line().contains("roll +0.00°"), "{}", faint.line());
+    // Control: the line's first form, which writes the sign.
+    let why = must_fail(
+        "the unguarded line's signed zero",
+        no_negative_zero(&unguarded_line(&faint)),
+    );
+    eprintln!("unguarded: {why}");
 }
 
 // SlotStrips against the CPU's strips.
@@ -770,6 +860,13 @@ fn written_as(json: &Value, floats: &Floats) -> Result<(), String> {
 /// serde_json writes a NaN as null with or without `nan`, so the write
 /// can't tell them apart, but it reads no null as a plain `f64`, so the
 /// same JSON read into plain fields fails.
+///
+/// And the line writes in words what isn't finite: [`NO_SHIFT`] with no
+/// valid bin; terms short of rank, which valid bins with no texture give
+/// (`BinShift::informed`), as how many had texture and [`TOO_FEW`]; and
+/// a misregistration or a step that isn't finite as
+/// [`NO_MISREGISTRATION`] and [`NO_STEP`]. Their control is the line's
+/// first form, which wrote "NaN".
 #[test]
 fn a_reading_writes_nan_as_null() {
     let _t = timed("a_reading_writes_nan_as_null");
@@ -815,6 +912,47 @@ fn a_reading_writes_nan_as_null() {
         serde_json::from_value::<Plain>(json),
     );
     eprintln!("read as plain f64: {why}");
+    // The line, in words.
+    assert_eq!(empty.line(), NO_SHIFT);
+    in_words(&empty, &empty.line()).unwrap();
+    // Valid bins with no texture: the fit is short of rank, every term NaN.
+    let flat: Vec<BinShift> = (0..72)
+        .map(|i| BinShift {
+            phi_deg: 2.5 + 5.0 * f64::from(i),
+            across_deg: 0.0,
+            along_deg: 0.0,
+            info: [[0.0; 2]; 2],
+            ncc: 0.9,
+            contrast: [0.0; 2],
+            log_gain: [0.0; 3],
+            valid: true,
+        })
+        .collect();
+    let short = reading::read(&flat, &SPEC, &built.at(), UNIT);
+    eprintln!(
+        "valid bins with no texture: {}; {:?}",
+        short.line(),
+        short.hint_line()
+    );
+    assert_eq!((short.valid_bins, short.informed_bins), (72, 0));
+    assert!(short.terms_deg.iter().all(|t| t.is_nan()) && short.dominant.is_none());
+    written_as(&serde_json::to_value(&short).unwrap(), &Floats::of(&short)).unwrap();
+    in_words(&short, &short.line()).unwrap();
+    // A misregistration and a step that aren't finite.
+    let mut unmeasured = roll().clone();
+    unmeasured.misregistration_px = f64::NAN;
+    unmeasured.step_ev_luma = f64::NAN;
+    eprintln!("no scale, no step: {}", unmeasured.line());
+    in_words(&unmeasured, &unmeasured.line()).unwrap();
+    // Controls: the line's first form.
+    for (name, r) in [("short of rank", &short), ("unmeasured", &unmeasured)] {
+        let why = must_fail(
+            &format!("the unguarded line {name}"),
+            in_words(r, &unguarded_line(r)),
+        );
+        assert!(why.contains("NaN"), "{why}");
+        eprintln!("unguarded, {name}: {why}");
+    }
 }
 
 // sector_q on the near fixtures.
