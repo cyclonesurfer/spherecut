@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
 use glam::DVec3;
+use serde_json::{Value, json};
 use spherecut_render::seam::shifts::TERMS;
 use spherecut_render::seam::{BinShift, Signature, StripSpec, bin_shifts, signature, strips_of};
 use spherecut_sphere::fisheye::{self, KbLens, LensModel};
@@ -44,6 +45,22 @@ use super::rung1::{
 
 /// Tier 1's strips: 1372 × 61, 72 bins of 5°, a search of ±3°.
 pub const SPEC: StripSpec = StripSpec::TIER1;
+
+/// A number as a manifest keeps it, the goldens' and the instrument's
+/// alike: a finite one to four places, NaN as JSON null, +∞ as `"inf"`
+/// and −∞ as `"-inf"`, so that no number that isn't finite is written as
+/// another (M3 plan amendment 10's hand-on).
+pub fn manifest_num(v: f64) -> Value {
+    if v.is_finite() {
+        json!((v * 1e4).round() / 1e4)
+    } else if v.is_nan() {
+        Value::Null
+    } else if v > 0.0 {
+        json!("inf")
+    } else {
+        json!("-inf")
+    }
+}
 
 /// The camera with lens 1 a frame late while the rig turns 10° a second
 /// about `axis` (4.2, 3.4). Track 0's frame 0 is exposed as the turn

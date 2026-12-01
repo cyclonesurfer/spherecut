@@ -766,15 +766,10 @@ fn bare(v: &Value) -> String {
     v.as_str().map_or_else(|| v.to_string(), str::to_string)
 }
 
-/// A JSON number, to 4 decimals; ±∞ as a string.
+/// A JSON number, to 4 decimals; NaN as null and ±∞ as a string
+/// ([`common::attribution::manifest_num`], the instrument's rule too).
 fn num(v: f64) -> Value {
-    if v.is_finite() {
-        json!((v * 1e4).round() / 1e4)
-    } else if v > 0.0 {
-        json!("inf")
-    } else {
-        json!("-inf")
-    }
+    common::attribution::manifest_num(v)
 }
 
 /// The other-driver rule's thresholds in 8-bit steps: a pixel is past at
@@ -4574,10 +4569,37 @@ fn driver_builds_are_told_apart() {
     assert!(wgpu_version().starts_with("30."));
 }
 
+/// A manifest's number is written as one rule has it in both binaries
+/// that write one (`common::attribution::manifest_num`): NaN as JSON
+/// null, ±∞ as `"inf"` and `"-inf"`, and a finite number to four places
+/// (M3 plan amendment 10's hand-on).
 #[test]
-#[ignore = "M3.13 unit (a)"]
 fn num_writes_nan_as_null_and_infinities_as_strings() {
-    todo!()
+    let nan_is_null = |num: fn(f64) -> Value| {
+        let written = num(f64::NAN);
+        (written == Value::Null).then_some(()).ok_or(written)
+    };
+    if let Err(written) = nan_is_null(num) {
+        panic!("num writes NaN as {written}, not null");
+    }
+    assert_eq!(num(f64::INFINITY), json!("inf"));
+    assert_eq!(num(f64::NEG_INFINITY), json!("-inf"));
+    assert_eq!(num(1.23456), json!(1.2346));
+    assert_eq!(num(-1.23456), json!(-1.2346));
+
+    // Control: the writer as M3.7 left it, which asked only whether a
+    // number that isn't finite is above 0, and so wrote NaN as −∞.
+    fn m37_num(v: f64) -> Value {
+        if v.is_finite() {
+            json!((v * 1e4).round() / 1e4)
+        } else if v > 0.0 {
+            json!("inf")
+        } else {
+            json!("-inf")
+        }
+    }
+    let written = must_fail("M3.7's num, NaN as −∞", nan_is_null(m37_num));
+    assert_eq!(written, json!("-inf"));
 }
 
 #[test]
