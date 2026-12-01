@@ -41,6 +41,28 @@ const STEP: Duration = Duration::from_millis(250);
 /// A 60 Hz display's frame, between steps.
 const FRAME: Duration = Duration::from_micros(16_667);
 
+/// The binary's budget, in seconds: the largest of three runs of the
+/// binary alone (real 5.91, 5.80 and 5.86 s; user 9.8 to 10.0 s, sys
+/// 0.64 to 0.78 s, on lavapipe, the machine otherwise quiet) plus 20 %,
+/// since M3 plan 19.6's "app kittests ≤ 10 s" row has no share left for
+/// M3.13 (amendment 12: "M3.13's share of the row is gone"), so the
+/// binary's time is reported as growth of M3's 137.5 s. It is printed
+/// against, never enforced.
+const BUDGET_S: f64 = 7.1;
+
+/// The test's clock, which prints as it ends how long it took, against
+/// [`BUDGET_S`]: the binary's one test, its time is the binary's.
+struct Timed(Instant);
+
+impl Drop for Timed {
+    fn drop(&mut self) {
+        eprintln!(
+            "the binary: {:.3} s, of its {BUDGET_S} s budget",
+            self.0.elapsed().as_secs_f64()
+        );
+    }
+}
+
 /// Each step timed against [`STEP`], the slowest kept.
 struct Clock {
     slowest: Duration,
@@ -86,6 +108,7 @@ impl Clock {
 /// clip's first frame, sought to once play has stopped.
 #[test]
 fn the_app_never_waits_while_the_seam_is_measured_or_estimated() {
+    let _t = Timed(Instant::now());
     let small = common::insv_small();
     let gpu = common::gpu();
     let rs = common::render_state(&gpu);
