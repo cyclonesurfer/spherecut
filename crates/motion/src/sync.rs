@@ -23,9 +23,16 @@
 //!
 //! # The steps (m4-plan 8.2)
 //!
+//! 0. **Settings** are checked first ([`SyncParams::check`]): a zero step
+//!    would never end the scan, and a NaN limit would turn its refusal
+//!    off ([`SyncRefusal::BadParams`]).
 //! 1. **Usable pairs**: those whose picture turns more than 1° and less
 //!    than 15°. Fewer than 20 refuses ([`SyncRefusal::TooFewPairs`]): a
-//!    still clip has nothing to sync by.
+//!    still clip has nothing to sync by. At each `δ` tried, a pair counts
+//!    only when its interval, shifted onto the IMU's clock, lies inside the
+//!    samples' span and touches no gap ([`ImuSeries::gaps`]): across a gap
+//!    [`integrate`] crosses with the mean rate, a guess that is not a
+//!    measurement to sync by.
 //! 2. **Coarse**: the picture's rotation speed `|φ_vis|/Δt` against the
 //!    gyro's mean speed over the same interval, Pearson-correlated at each
 //!    lag over ±1 s at 1 ms steps around a centre (0, or the camera
@@ -41,7 +48,14 @@
 //!    median, so a few pairs whose picture was fooled (a passing car)
 //!    don't move it. With no mount given, each `δ` tried refits `M` by
 //!    [`estimate_mount`] first, so the residual is the best that `δ`
-//!    allows; that is how 3.4's mount was measured.
+//!    allows; that is how 3.4's mount was measured. A least-squares fit
+//!    over every pair is not robust (5 % of pairs fooled by random 10°
+//!    turns put `M` 2° off while the median residual stayed at 0.13°), so
+//!    the fit is trimmed \[design, beyond the plan\]: fit, keep the pairs
+//!    whose residual is at most `max(3 × median, 0.3°)` (the floor so
+//!    exact data keeps every pair), refit, and repeat until the kept set
+//!    settles (at most [`TRIM_ROUNDS`] refits). The median residual is
+//!    then over every pair, as with a given mount.
 //! 4. **Refusal** at the answer: fewer than 20 usable pairs inside the
 //!    IMU's span, a median residual over 0.3°, or (mount fitted) motion
 //!    about a single axis, which leaves the mount's turn about it
@@ -66,6 +80,19 @@ use crate::integrate::{Track, integrate};
 use crate::mount::Mount;
 
 const DEG: f64 = PI / 180.0;
+
+/// The most refits of a trimmed mount fit (step 3 of the module docs);
+/// the kept set settles in two or three on 8.3's tests.
+pub const TRIM_ROUNDS: usize = 6;
+
+/// A fitted mount keeps the pairs whose residual is at most this many
+/// times the median (or the residual limit, when larger).
+pub const TRIM_FACTOR: f64 = 3.0;
+
+/// The most steps a scan (the coarse search, or the fine one at the
+/// coarse step) may take: a step so small that the scan would take more
+/// is refused by [`SyncParams::check`].
+pub const MAX_SCAN_STEPS: f64 = 1e6;
 
 /// The golden ratio's conjugate, `(√5 − 1)/2`.
 const INV_PHI: f64 = 0.618_033_988_749_894_8;
@@ -133,6 +160,90 @@ impl Default for SyncParams {
     }
 }
 
+impl SyncParams {
+    /// Whether every field is in its valid range; the first that isn't,
+    /// when one isn't. NaN is in no range. The scan's step must leave at
+    /// most [`MAX_SCAN_STEPS`] steps each side, so that it ends; the pair
+    /// count must reach 3, which Pearson's correlation and Kabsch's fit
+    /// need.
+    pub fn check(&self) -> Result<(), SyncRefusal> {
+        let finite_positive = |x: f64| x.is_finite() && x > 0.0;
+        let finite_nonneg = |x: f64| x.is_finite() && x >= 0.0;
+        let rules = [
+            ("bias", self.bias.length(), self.bias.is_finite(), "finite"),
+            (
+                "centre_s",
+                self.centre_s,
+                self.centre_s.is_finite(),
+                "finite",
+            ),
+            (
+                "search_s",
+                self.search_s,
+                finite_positive(self.search_s),
+                "finite and above 0",
+            ),
+            (
+                "coarse_step_s",
+                self.coarse_step_s,
+                finite_positive(self.coarse_step_s)
+                    && self.search_s / self.coarse_step_s <= MAX_SCAN_STEPS,
+                "finite, above 0, and at least search_s / 1e6",
+            ),
+            (
+                "fine_tol_s",
+                self.fine_tol_s,
+                finite_positive(self.fine_tol_s),
+                "finite and above 0",
+            ),
+            (
+                "min_turn",
+                self.min_turn,
+                finite_nonneg(self.min_turn),
+                "finite and 0 or more",
+            ),
+            (
+                "max_turn",
+                self.max_turn,
+                self.max_turn > self.min_turn,
+                "above min_turn",
+            ),
+            (
+                "min_pairs",
+                self.min_pairs as f64,
+                self.min_pairs >= 3,
+                "3 or more",
+            ),
+            (
+                "max_residual",
+                self.max_residual,
+                finite_nonneg(self.max_residual),
+                "finite and 0 or more",
+            ),
+            (
+                "min_correlation",
+                self.min_correlation,
+                self.min_correlation.is_finite() && self.min_correlation <= 1.0,
+                "finite and at most 1",
+            ),
+            (
+                "min_mount_gap",
+                self.min_mount_gap,
+                finite_nonneg(self.min_mount_gap),
+                "finite and 0 or more",
+            ),
+        ];
+        match rules.into_iter().find(|r| !r.2) {
+            Some((field, value, _, valid)) => Err(SyncRefusal::BadParams {
+                field,
+                value,
+                valid,
+            }),
+            None => Ok(()),
+        }
+    }
+}
+
 /// Sync's answer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SyncEstimate {
@@ -156,6 +267,17 @@ pub struct SyncEstimate {
 /// Why Sync keeps the file's timing (m4-plan 8.2), with the numbers.
 #[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
 pub enum SyncRefusal {
+    /// A [`SyncParams`] field is outside its valid range
+    /// ([`SyncParams::check`]).
+    #[error("sync parameter `{field}` is {value}, which is not {valid}")]
+    BadParams {
+        /// The field's name.
+        field: &'static str,
+        /// Its value (for the bias, its length).
+        value: f64,
+        /// What it must be, in words.
+        valid: &'static str,
+    },
     /// A pair's values aren't finite, or its second frame isn't after
     /// its first.
     #[error("frame pair {index} is malformed (times not increasing, or not finite)")]
@@ -209,6 +331,7 @@ pub fn sync(
     mount: Option<&Mount>,
     params: &SyncParams,
 ) -> Result<SyncEstimate, SyncRefusal> {
+    params.check()?;
     if let Some(index) = pairs
         .iter()
         .position(|p| !(p.t0.is_finite() && p.t1.is_finite() && p.phi.is_finite() && p.t1 > p.t0))
@@ -242,11 +365,14 @@ pub fn sync(
 
     let mut dts: Vec<f64> = pairs.iter().map(|p| p.t1 - p.t0).collect();
     let frame = median(&mut dts).unwrap_or(0.0);
-    let cost =
-        |delta: f64| fit(&usable, &gyro, delta, mount).map_or(f64::INFINITY, |f| f.median_residual);
-    // The scan at the coarse step within ±2 frames, then the golden
-    // section around its best.
-    let reach = 2.0 * frame;
+    let floor = params.max_residual;
+    let cost = |delta: f64| {
+        fit(&usable, &gyro, delta, mount, floor).map_or(f64::INFINITY, |f| f.median_residual)
+    };
+    // The scan at the coarse step within ±2 frames (and the coarse
+    // search's reach, so that it ends), then the golden section around
+    // its best.
+    let reach = (2.0 * frame).min(params.search_s);
     let steps = (reach / params.coarse_step_s).ceil() as i64;
     let mut best = (f64::INFINITY, coarse);
     for k in -steps..=steps {
@@ -263,7 +389,7 @@ pub fn sync(
         params.fine_tol_s,
     );
 
-    let Some(f) = fit(&usable, &gyro, delta, mount) else {
+    let Some(f) = fit(&usable, &gyro, delta, mount, floor) else {
         return Err(too_few(0));
     };
     if f.used < params.min_pairs {
@@ -298,12 +424,15 @@ fn is_usable(p: &VisualPair, params: &SyncParams) -> bool {
     turn > params.min_turn && turn < params.max_turn
 }
 
-/// The gyro integrated, with a running integral of its speed.
+/// The gyro integrated, with a running integral of its speed and its
+/// gaps.
 #[derive(Debug)]
 struct Gyro {
     track: Track,
     /// `∫ |ω| dt` from the first sample to each sample, radians.
     travelled: Vec<f64>,
+    /// Each gap's last sample before and first after, seconds, in order.
+    gaps: Vec<(f64, f64)>,
 }
 
 impl Gyro {
@@ -318,16 +447,30 @@ impl Gyro {
             sum += 0.5 * (speed(&w[0]) + speed(&w[1])) * (w[1].t - w[0].t);
             travelled.push(sum);
         }
-        Gyro { track, travelled }
+        let gaps = imu
+            .gaps()
+            .iter()
+            .map(|g| (s[g.before].t, s[g.before + 1].t))
+            .collect();
+        Gyro {
+            track,
+            travelled,
+            gaps,
+        }
     }
 
-    /// Whether `[t0, t1]` lies inside the samples' span.
+    /// Whether `[t0, t1]` lies inside the samples' span and touches no
+    /// gap (step 1 of the module docs).
     fn covers(&self, t0: f64, t1: f64) -> bool {
         let t = self.track.times();
-        match (t.first(), t.last()) {
+        let inside = match (t.first(), t.last()) {
             (Some(&first), Some(&last)) => t0 >= first && t1 <= last,
             _ => false,
-        }
+        };
+        // The first gap ending after t0 is the only one that can start
+        // before t1 and still overlap.
+        let k = self.gaps.partition_point(|&(_, end)| end <= t0);
+        inside && self.gaps.get(k).is_none_or(|&(start, _)| start >= t1)
     }
 
     /// `∫ |ω| dt` up to `t`, linear between samples.
@@ -411,8 +554,16 @@ struct Fit {
 }
 
 /// The median residual at `delta` over the usable pairs inside the IMU's
-/// span, the mount given or fitted; `None` with no pair inside.
-fn fit(usable: &[VisualPair], gyro: &Gyro, delta: f64, mount: Option<&Mount>) -> Option<Fit> {
+/// span and clear of its gaps, the mount given or fitted (trimmed, with
+/// `floor` the least residual a kept pair may have; step 3 of the module
+/// docs); `None` with no pair inside.
+fn fit(
+    usable: &[VisualPair],
+    gyro: &Gyro,
+    delta: f64,
+    mount: Option<&Mount>,
+    floor: f64,
+) -> Option<Fit> {
     let vectors: Vec<(DVec3, DVec3)> = usable
         .iter()
         .filter(|p| gyro.covers(p.t0 + delta, p.t1 + delta))
@@ -424,20 +575,54 @@ fn fit(usable: &[VisualPair], gyro: &Gyro, delta: f64, mount: Option<&Mount>) ->
     let (m, gap) = match mount {
         Some(m) => (*m, f64::NAN),
         None => {
-            let k = kabsch(&vectors)?;
+            let k = trimmed_kabsch(&vectors, floor)?;
             (k.mount, k.gap)
         }
     };
-    let mut residuals: Vec<f64> = vectors
-        .iter()
-        .map(|&(vis, g)| (vis + m.body_to_rig(g)).length())
-        .collect();
+    let mut residuals = residuals(&vectors, &m);
     Some(Fit {
         median_residual: median(&mut residuals)?,
         used: vectors.len(),
         mount: m,
         gap,
     })
+}
+
+/// Each pair's residual `|φ_vis + M φ_gyro|`.
+fn residuals(vectors: &[(DVec3, DVec3)], m: &Mount) -> Vec<f64> {
+    vectors
+        .iter()
+        .map(|&(vis, g)| (vis + m.body_to_rig(g)).length())
+        .collect()
+}
+
+/// Kabsch over the pairs whose residual is at most `max(TRIM_FACTOR ×
+/// median, floor)`, refitted until the kept set settles (step 3 of the
+/// module docs).
+fn trimmed_kabsch(vectors: &[(DVec3, DVec3)], floor: f64) -> Option<MountFit> {
+    let mut fit = kabsch(vectors)?;
+    let mut kept: Vec<bool> = vec![true; vectors.len()];
+    for _ in 0..TRIM_ROUNDS {
+        let r = residuals(vectors, &fit.mount);
+        let mut sorted = r.clone();
+        let limit = (TRIM_FACTOR * median(&mut sorted)?).max(floor);
+        let next: Vec<bool> = r.iter().map(|&x| x <= limit).collect();
+        if next == kept {
+            break;
+        }
+        let subset: Vec<(DVec3, DVec3)> = vectors
+            .iter()
+            .zip(&next)
+            .filter_map(|(&v, &k)| k.then_some(v))
+            .collect();
+        // Too few left to fit three axes by: keep the last fit.
+        if subset.len() < 3 {
+            break;
+        }
+        fit = kabsch(&subset)?;
+        kept = next;
+    }
+    Some(fit)
 }
 
 /// The median, `None` when empty. Reorders `v`.
@@ -490,7 +675,8 @@ pub struct MountFit {
     /// Horn's eigengap `(λ₁ − λ₂)/λ₁`: `2(σ₂ + σ₃)/(σ₁ + σ₂ + σ₃)` for
     /// exact data, with `σ` the cross-covariance's singular values, so 0
     /// when the motion turned about one axis only (the mount's turn about
-    /// it then free) and up to 2 when it turned about all three alike.
+    /// it then free) and up to 4/3 when it turned about all three alike
+    /// (`σ₁ = σ₂ = σ₃`; `σ₁ ≥ σ₂ ≥ σ₃` caps it there).
     pub gap: f64,
 }
 
@@ -735,7 +921,12 @@ mod tests {
 
     /// m4-plan 8.3, noisy: 0.1° per axis on each visual rotation and the
     /// X5's IMU (its noise and stamp jitter): δ within 1 ms and M within
-    /// 0.5°.
+    /// 0.5°. The margin on δ is thin: over seeds 10 to 39 the worst δ
+    /// error was 0.83 ms (seed 32; 0.71 ms seed 24, 0.58 ms seed 33) and
+    /// the worst M error 0.20°. Seeds 4 to 6 are fixed, so this doesn't
+    /// flake, but a change to the trajectory or the noise model can take
+    /// a seed past 1 ms; the median's own noise, not a bias, is the
+    /// spread (Tier 2c's 2 ms has twice the room).
     #[test]
     fn known_offset_and_mount_with_noise() {
         let traj = swinging(20.0);
@@ -858,6 +1049,74 @@ mod tests {
         assert!(((known.delta_s - DELTA) * 1e3).abs() <= 0.3);
     }
 
+    /// Pairs the picture got wrong (a passing car): 5 % of the pairs'
+    /// `φ_vis` replaced by random 10° turns. With the mount fitted, the
+    /// trimmed refit keeps them out of `M` (a plain least squares over
+    /// every pair was 2.0° off), so δ and `M` hold 8.3's bounds for
+    /// exact pairs.
+    #[test]
+    fn fooled_pairs_dont_move_a_fitted_mount() {
+        let traj = swinging(20.0);
+        for seed in [1, 2, 3] {
+            let m = mount(seed);
+            let series = imu(
+                &traj,
+                &ImuConfig {
+                    mount: m,
+                    ..ImuConfig::ideal()
+                },
+            );
+            let mut p = pairs(&traj, DELTA, 0.0, seed);
+            let mut rng = Rng(seed ^ 0xca5);
+            for pair in &mut p {
+                if rng.uniform() < 0.05 {
+                    pair.phi = rng.unit() * 10.0 * DEG;
+                }
+            }
+            let got = sync(&p, &series, None, &SyncParams::default()).unwrap();
+            let err_ms = (got.delta_s - DELTA) * 1e3;
+            let merr = mount_error_deg(&got.mount, &m);
+            eprintln!(
+                "fooled seed {seed}: δ {err_ms:+.3} ms, M off {merr:.4}°, residual {:.4}°",
+                got.median_residual_deg
+            );
+            assert!(err_ms.abs() <= 0.3, "δ off by {err_ms} ms");
+            assert!(merr <= 0.2, "M off by {merr}°");
+        }
+    }
+
+    /// An IMU gap of 300 ms (samples from 8.0 to 8.3 s lost): the pairs
+    /// that cross it would be compared with integrate's mean-rate guess,
+    /// so they are left out, and the fitted `M` holds 8.3's bounds (with
+    /// them in, it was 0.73° off).
+    #[test]
+    fn pairs_across_an_imu_gap_are_left_out() {
+        let traj = swinging(20.0);
+        let m = mount(1);
+        let samples: Vec<_> = synth::generate(
+            &traj,
+            &ImuConfig {
+                mount: m,
+                ..ImuConfig::ideal()
+            },
+        )
+        .into_iter()
+        .filter(|s| !(s.t > 8.0 && s.t < 8.3))
+        .collect();
+        let series = ImuSeries::new(samples).unwrap();
+        assert_eq!(series.gaps().len(), 1);
+        let p = pairs(&traj, DELTA, 0.0, 1);
+        for given in [None, Some(&m)] {
+            let got = sync(&p, &series, given, &SyncParams::default()).unwrap();
+            let err_ms = (got.delta_s - DELTA) * 1e3;
+            let merr = mount_error_deg(&got.mount, &m);
+            assert!(err_ms.abs() <= 0.3, "δ off by {err_ms} ms");
+            assert!(merr <= 0.2, "M off by {merr}°");
+            // The ten or so pairs that touch the gap are out.
+            assert!(got.pairs < p.len() - 8, "{} of {}", got.pairs, p.len());
+        }
+    }
+
     #[test]
     fn malformed_pairs_refuse() {
         let traj = swinging(5.0);
@@ -936,7 +1195,7 @@ mod tests {
             prop_assume!(fit.gap > 0.02);
             let err = spherecut_sphere::rotation_angle(fit.mount.rig_from_body, m.rig_from_body);
             prop_assert!(err < 1e-9, "{err:e} rad, gap {}", fit.gap);
-            prop_assert!(fit.gap <= 2.0 + 1e-12);
+            prop_assert!(fit.gap <= 4.0 / 3.0 + 1e-12, "gap {}", fit.gap);
         }
     }
 
@@ -952,5 +1211,111 @@ mod tests {
             .collect();
         let fit = estimate_mount(&data).unwrap();
         assert!(fit.gap < 1e-9, "{}", fit.gap);
+    }
+
+    /// Equal turns about three orthogonal axes give the gap's largest
+    /// value, 4/3 (`2(σ₂ + σ₃)/(σ₁ + σ₂ + σ₃)` with the three alike).
+    #[test]
+    fn kabsch_gap_is_four_thirds_for_isotropic_turns() {
+        let m = mount(8);
+        let data: Vec<(DVec3, DVec3)> = [DVec3::X, DVec3::Y, DVec3::Z]
+            .iter()
+            .map(|&axis| {
+                let g = axis * 0.1;
+                (-m.body_to_rig(g), g)
+            })
+            .collect();
+        let fit = estimate_mount(&data).unwrap();
+        assert!((fit.gap - 4.0 / 3.0).abs() < 1e-12, "{}", fit.gap);
+    }
+
+    /// Settings that would never end the scan, or turn a refusal off, are
+    /// refused before anything runs (a zero step hung; a NaN residual
+    /// limit accepted a 9 ms error).
+    #[test]
+    fn bad_params_refuse() {
+        let traj = swinging(5.0);
+        let series = imu(&traj, &ImuConfig::ideal());
+        let p = pairs(&traj, 0.0, 0.0, 1);
+        let base = SyncParams::default();
+        assert_eq!(base.check(), Ok(()));
+        let cases = [
+            (
+                "coarse_step_s",
+                SyncParams {
+                    coarse_step_s: 0.0,
+                    ..base
+                },
+            ),
+            (
+                "coarse_step_s",
+                SyncParams {
+                    coarse_step_s: 1e-12,
+                    ..base
+                },
+            ),
+            (
+                "search_s",
+                SyncParams {
+                    search_s: f64::NAN,
+                    ..base
+                },
+            ),
+            (
+                "fine_tol_s",
+                SyncParams {
+                    fine_tol_s: 0.0,
+                    ..base
+                },
+            ),
+            (
+                "max_turn",
+                SyncParams {
+                    max_turn: 0.5 * DEG,
+                    ..base
+                },
+            ),
+            (
+                "min_pairs",
+                SyncParams {
+                    min_pairs: 0,
+                    ..base
+                },
+            ),
+            (
+                "max_residual",
+                SyncParams {
+                    max_residual: f64::NAN,
+                    ..base
+                },
+            ),
+            (
+                "min_correlation",
+                SyncParams {
+                    min_correlation: f64::NAN,
+                    ..base
+                },
+            ),
+            (
+                "min_mount_gap",
+                SyncParams {
+                    min_mount_gap: f64::NAN,
+                    ..base
+                },
+            ),
+            (
+                "bias",
+                SyncParams {
+                    bias: DVec3::new(0.0, f64::NAN, 0.0),
+                    ..base
+                },
+            ),
+        ];
+        for (want, params) in cases {
+            match sync(&p, &series, None, &params) {
+                Err(SyncRefusal::BadParams { field, .. }) => assert_eq!(field, want),
+                other => panic!("{want}: {other:?}"),
+            }
+        }
     }
 }
