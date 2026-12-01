@@ -2882,10 +2882,13 @@ fn gone(h: &H, line: &str) -> Result<(), String> {
 /// Measure seam names a planted roll (M3 plan 13.4; 22.1), on `rolled()`,
 /// lens B's roll 0.5° from the truth: the reading's c0 within 0.5° ±
 /// 0.05°, its dominant term c0 and its line and hint line shown in the
-/// pane in their own words, the time from the press to the line and each
-/// step's printed (the UI never waits: the strips are drawn and read back
-/// on a worker). Control: the tune set to the truth by one step, Measure
-/// seam pressed again, given the same check.
+/// pane in their own words, each brought inside the pane of the 960 ×
+/// 600 window, the time from the press to the line and each step's
+/// printed (the UI never waits: the strips are drawn and read back on a
+/// worker). Controls: the tune set to the truth by one step, Measure seam
+/// pressed again, given the same roll check; and the roll's hint line,
+/// which the truth's reading doesn't give, given the same in-the-pane
+/// check.
 #[test]
 fn measure_seam_reports_a_planted_roll() {
     let _t = timed("measure_seam_reports_a_planted_roll");
@@ -2908,7 +2911,10 @@ fn measure_seam_reports_a_planted_roll() {
         panic!("the planted roll: {e}");
     }
     shows_reading(&h, &r).unwrap();
-    assert!(r.hint_line().is_some(), "no hint for a roll");
+    let hint = r.hint_line().expect("no hint for a roll");
+    for words in [r.line(), hint.clone()] {
+        words_in_view(&mut h, &words).unwrap();
+    }
 
     // Control: the truth's tune, one step.
     let truth = truth_tune(&InsvSpec::rung3());
@@ -2922,6 +2928,11 @@ fn measure_seam_reports_a_planted_roll() {
     let (r, _) = measure(&mut h);
     let why = must_fail("the truth's tune measured", near_roll(&r));
     eprintln!("the truth: {why}");
+    let why = must_fail(
+        "the roll's hint over the truth's reading",
+        words_in_view(&mut h, &hint),
+    );
+    eprintln!("the truth's hint: {why}");
     finish(h);
 }
 
@@ -2936,11 +2947,48 @@ fn needs_pair(h: &H) -> Result<(), String> {
     }
 }
 
+/// The steps of the window's 1/60 s clock a tooltip is waited for once
+/// the pointer rests, in a window with no tooltip delay ([`hover_says`]):
+/// a quarter second, for the pointer's last 0.1 s of moves to age out
+/// (egui shows a tooltip only to a pointer at rest). A rest on the
+/// disabled button with no tooltip open took 6; the clock is the
+/// harness's, so the count is the same on any machine.
+const TOOLTIP_STEPS: usize = 15;
+
+/// Whether resting the pointer on the pane's control `label` of `role`
+/// shows a tooltip that says `words`, as a person's pointer would: it
+/// comes to the control's middle from 24 points left of it in three
+/// moves a step apart (egui shows no tooltip to a pointer that clicked
+/// more lately than it moved, and reads a move from three samples), and
+/// the window steps until a label of `words` shows, for at most
+/// [`TOOLTIP_STEPS`]. The window's tooltip delay is set to none first:
+/// egui's 0.5 s, which the app keeps, is when a hover text shows, not
+/// what it says, and waiting it out would cost 30 passes a rest. The
+/// steps it took after the pointer stopped.
+fn hover_says(h: &mut H, role: Role, label: &str, words: &str) -> Result<usize, String> {
+    h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
+    let at = h.get_by_role_and_label(role, label).rect().center();
+    for left in [24.0, 12.0, 0.0] {
+        h.hover_at(at - egui::vec2(left, 0.0));
+        h.step();
+    }
+    for k in 1..=TOOLTIP_STEPS {
+        h.step();
+        if h.query_by_label(words).is_some() {
+            return Ok(k);
+        }
+    }
+    Err(format!(
+        "the pointer resting on {label} for {TOOLTIP_STEPS} steps showed no {words:?}"
+    ))
+}
+
 /// Measure seam says why it can't measure (M3 plan 13.4): with View ▸
 /// Raw lenses on, the viewer shows the lenses and no stitched pair, and
-/// the button is disabled with [`NEEDS_PAIR`] as its hover text; off, it
-/// is enabled. Control: the stitched window, before Raw lenses, given
-/// the disabled check.
+/// the button is disabled with [`NEEDS_PAIR`] as its description and as
+/// the tooltip a pointer resting on it shows; off, it is enabled.
+/// Controls: the stitched window, before Raw lenses, given the disabled
+/// check and the tooltip check, its enabled button having no hover text.
 #[test]
 fn measure_seam_says_why_it_cannot_measure() {
     let _t = timed("measure_seam_says_why_it_cannot_measure");
@@ -2949,11 +2997,28 @@ fn measure_seam_says_why_it_cannot_measure() {
     into_view(&mut h, Role::Button, MEASURE_SEAM);
     let why = must_fail("the stitched window", needs_pair(&h));
     eprintln!("stitched: {why}");
+    let began = Instant::now();
+    let why = must_fail(
+        "the stitched window's tooltip",
+        hover_says(&mut h, Role::Button, MEASURE_SEAM, NEEDS_PAIR),
+    );
+    eprintln!("stitched: {why}, in {:.3} s", began.elapsed().as_secs_f64());
+    // The pointer off the button, so that its tooltip is the next rest's.
+    let away = seam_at(&h, 0.0);
+    h.hover_at(away);
+    h.step();
     h.state_mut().state.raw_lenses = true;
     until(&mut h, "Measure seam disabled under Raw lenses", |h| {
         needs_pair(h).is_ok()
     });
-    eprintln!("raw lenses: Measure seam disabled, described {NEEDS_PAIR:?}");
+    into_view(&mut h, Role::Button, MEASURE_SEAM);
+    let began = Instant::now();
+    let steps = hover_says(&mut h, Role::Button, MEASURE_SEAM, NEEDS_PAIR).unwrap();
+    eprintln!(
+        "raw lenses: Measure seam disabled, described {NEEDS_PAIR:?}, its tooltip \
+         shown {steps} steps after the pointer stopped, in {:.3} s",
+        began.elapsed().as_secs_f64()
+    );
     h.state_mut().state.raw_lenses = false;
     until(&mut h, "Measure seam enabled again", |h| {
         !h.get_by_role_and_label(Role::Button, MEASURE_SEAM)
@@ -3034,13 +3099,16 @@ fn content_height(h: &H) -> f64 {
 /// Estimate distance finds the distance (M3 plan 13.4; 22.1), on
 /// `near()`, a scene at 1.5 m stitched at q 0.2 m⁻¹: one step labelled
 /// `ESTIMATE_STEP`, q within 0.05 m⁻¹ of 1/1.5, and the pane's line
-/// `estimate_line` of it, the estimate's time printed. Then the pane in
-/// the 960 × 600 window with the new rows: Measure seam pressed, and its
-/// two buttons, the reading's line and hint line and the estimate's line
-/// each brought inside the pane. Controls: the same q check after Ctrl+Z
-/// of the step (q back to 0.2); and the side column narrowed as the fit
-/// test narrows it, to egui_tiles' least tile, where Measure seam's
-/// button no longer fits inside the pane.
+/// `estimate_line` of it, the estimate's time printed. Control: the same
+/// q check after Ctrl+Z of the step (q back to 0.2). Then the pane in the
+/// 960 × 600 window with every new row at once: Measure seam pressed at
+/// q 0.2, whose reading names the distance's term and so has a hint line
+/// (the reading at the found distance names no term and has none), and
+/// its two buttons, the reading's line and hint line and the estimate's
+/// line, which the undo leaves shown, each brought inside the pane.
+/// Control: the side column narrowed as the fit test narrows it, to
+/// egui_tiles' least tile, where Measure seam's button no longer fits
+/// inside the pane.
 #[test]
 fn estimate_distance_finds_the_distance_at_1_5_m() {
     let _t = timed("estimate_distance_finds_the_distance_at_1_5_m");
@@ -3073,27 +3141,30 @@ fn estimate_distance_finds_the_distance_at_1_5_m() {
     );
     let said = said.unwrap();
 
-    // The new rows in the window.
-    let (r, _) = measure(&mut h);
-    into_view(&mut h, Role::Button, MEASURE_SEAM);
-    into_view(&mut h, Role::Button, ESTIMATE_DISTANCE);
-    words_in_view(&mut h, &r.line()).unwrap();
-    match r.hint_line() {
-        Some(hint) => words_in_view(&mut h, &hint).unwrap(),
-        None => eprintln!("no hint at the found distance"),
-    }
-    words_in_view(&mut h, &said).unwrap();
-    eprintln!(
-        "the pane's content {:.1} points tall in a pane {:.1} tall",
-        content_height(&h),
-        pane(&h).rect().height()
-    );
-
     // Control: the step undone.
     h.state_mut().state.undo();
     until(&mut h, "the estimate undone", |h| done(h) == before);
     let why = must_fail("the estimate undone", found(&h));
     eprintln!("undone: {why}");
+
+    // The new rows in the window, all at once: back at q 0.2, where the
+    // reading names the distance's term and gives its hint (at the found
+    // distance it names none, and shows no hint line), under the
+    // estimate's line, which the pane shows until the next press.
+    let (r, _) = measure(&mut h);
+    let Some(hint) = r.hint_line() else {
+        panic!("no hint at q 0.2: {:?}", r.dominant);
+    };
+    into_view(&mut h, Role::Button, MEASURE_SEAM);
+    into_view(&mut h, Role::Button, ESTIMATE_DISTANCE);
+    for words in [r.line(), hint, said] {
+        words_in_view(&mut h, &words).unwrap();
+    }
+    eprintln!(
+        "the pane's content {:.1} points tall in a pane {:.1} tall",
+        content_height(&h),
+        pane(&h).rect().height()
+    );
 
     // Control: the pane narrower than its buttons.
     let wide = pane(&h).rect().width();
