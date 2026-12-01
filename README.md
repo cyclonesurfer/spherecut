@@ -19,8 +19,11 @@ it (M3.12). M0
 waiting on huginn's run. M2 (reframing and export) has all its code in
 (M2.1 to M2.10); the project format (Pat's call), and huginn's 4K30
 export row and toolkit check, are open. Track A, the tools for AI
-agents: A1 and A2 are in, waiting on runs with a real agent. What works
-today:
+agents: A1 and A2 are in, waiting on runs with a real agent. M4,
+levelling and steadying a camera's clip by its own IMU, runs beside M3:
+M4.1 to M4.8 are built (a project's media at Lock, Follow or Free turns
+its frames, its exports and agents' looks; `frame --stabilize`), and the
+viewer's Stabilize pane and Sync are M4.9. What works today:
 
 - `spherecut [file]` opens the viewer: a stitched equirect played on the
   GPU with its audio, looked around by dragging (the point you grab stays
@@ -73,8 +76,9 @@ today:
   rectilinear, fisheye or stereographic, and a morph between two), or
   the whole sphere as an equirect, into a PNG, headless, on the GPU's
   Vulkan driver or Mesa's lavapipe. It stitches an Insta360 camera's
-  two lenses there too, or on the CPU with `--reference`. The frame is
-  exactly the one asked for, by time or by number.
+  two lenses there too, or on the CPU with `--reference`, and with
+  `--stabilize` levels and steadies them by the camera's own IMU. The
+  frame is exactly the one asked for, by time or by number.
 - `spherecut render <project> -o out.mp4` exports a project's sequence
   as an MP4, encoded on the GPU through VA-API or in software. Every
   export, the window's too, is read back before it is put in place, by
@@ -361,6 +365,7 @@ spherecut frame clip.mp4 -o out.png --projection equirect --yaw 90 --size 2048x1
 spherecut frame VID_20261022_165829_00_008.insv -o out.png --projection equirect --size 2048x1024 --time 1   # an X5 file, stitched on the GPU
 spherecut frame VID_20261022_165829_00_008.insv -o out.png --reference --seam weights --projection equirect --size 2048x1024   # where each lens counts, on the CPU
 spherecut frame VID_20261022_165829_00_008.insv -o out.png --lens 1 --size 1024x1024   # lens 1 as it was coded
+spherecut frame VID_20261022_170245_00_009.insv -o out.png --time 12 --stabilize lock   # levelled by the camera's IMU, at the first frame's heading
 ```
 
 - **When**: `--time` takes seconds (`12`, `12.5`), `m:s` or `h:m:s`
@@ -443,7 +448,20 @@ spherecut frame VID_20261022_165829_00_008.insv -o out.png --lens 1 --size 1024x
   media that `render` refuses, `frame --project` refuses too, in the
   same words, before anything renders: among them a camera's pair whose
   lenses the frame lock refuses, which the window shows as its lenses
-  (`not_equirect`, naming the field in which they differ).
+  (`not_equirect`, naming the field in which they differ). A media's
+  stabilisation (M4.7's block) turns the frame as it turns the export.
+- **Stabilising** (M4.8): `--stabilize lock|follow|free` turns an
+  X5's pair by the camera's own IMU, at the shown frame's own time:
+  `lock` keeps the world still (level, at the heading the camera had at
+  `--lock-at`, the first frame by default), `follow` levels the horizon
+  and smooths the heading, `free` smooths the whole turn. `--smoothing`
+  (seconds, 1 by default), `--heading-offset` (degrees) and
+  `--sync-offset` (milliseconds) tune it as a project's block does. Only
+  a camera's pair of lenses is stabilised, so it goes with neither
+  `--equirect`, `--stream`, `--lens` nor `--project` (whose media's
+  block is used); a file with no IMU Spherecut can use fails (`no_imu`),
+  and the X5 is the only camera whose IMU is measured. `--json` adds a
+  `stabilize` object with `S` in degrees (docs/cli-json.md).
 - **Ctrl+C** ends the run with exit 4 and no output. It stops a seek or
   a read at once; during probe, the GPU's set-up, the render or the
   PNG's encode it takes effect when that step ends, which at a large

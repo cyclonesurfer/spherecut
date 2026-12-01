@@ -425,9 +425,10 @@ Current benchmarks:
 - **`bench_export_4k30_from_insv_locked`** (M4.8, odin's row for
   M4.10, `crates/export/tests/tier2_export.rs`): `bench_export_4k30_from_insv`'s
   fixture project exported at Lock beside Off, which **gates** at 30 fps
-  or more and within 2 % of Off. Not built yet: it is an ignored stub
-  (`todo!()`) until M4.8's unit 8C turns the export by `S`, and runs
-  first on odin in M4.10.
+  or more and within 2 % of Off. Its body is still an ignored stub
+  (`todo!()`): M4.8 turns the export by `S`, but this box has no GPU
+  with VA-API encode, so the row is written and first run on odin in
+  M4.10.
 - **`bench_render_lens_x5_like_pair`** (M3.3, `crates/synth/src/lens.rs`,
   the CPU only): what synth's lens renderer takes for one frame of the
   X5-like rig, both lenses at 768² with 2 × 2 samples a pixel (`ss` 2),

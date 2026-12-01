@@ -443,9 +443,9 @@ M4.7 and M4.8 were designed together against main 63d6c3e and M3.11's branch (th
 integration design, kept outside the tree, revised after a review of 16
 findings), then built as workflow units on `m4/int`: T1 (the M3-free types), 7A, 8A and 8B
 before M3.11 merged, then M3.11's branch (56ee6f1) merged in, T2 (the types after M3.11),
-7C and 7B. **Unit 8C (the export, the CLI, the agents' renderers, `export::visual` and the
-Sync rerun) is not built yet**, so M4.8 is not done: items 58, 64 and 69 below are what it
-owes. Items 56 to 63 replace or add to section 11's M4.7 and M4.8 rows and sections 4 and
+7C and 7B, then unit 8C (the export, the CLI, the agents' renderers, `export::visual` and
+the Sync rerun: 148a530, 4dbae30, 8d963c9, a83078c, 31fecf8, bf80301 and its fix round
+0757565), which items 69 to 72 record. Items 56 to 63 replace or add to section 11's M4.7 and M4.8 rows and sections 4 and
 8.3 where they say otherwise. (The integration design called this "amendment 2"; amendment
 2 is the visual rotation's, above, so its references to "amendment 2" mean this one.)
 
@@ -532,14 +532,70 @@ owes. Items 56 to 63 replace or add to section 11's M4.7 and M4.8 rows and secti
     then 8B, before M3.11 merged (none touches a file M3.11 changes); after M3.11, T2, 7C
     beside 8C, 7B beside 8C, then M4.7 and M4.8's docs, check and merge; T3, 9A and 9B
     (M4.9) after, ideally after M3.13 and M3.14; M4.10 on odin after M3.17's runs.
-69. **What 8C owes** (M4.8 is not done without it): the export turning its views by the
-    shown frame's `S` and warning `not_stabilized` for each refusal and for
-    `frames_outside() > 0`; `frame --stabilize lock|follow|free` (`no_imu` on a file
-    without motion), `frame --project` and `render` from the project's block; agents'
-    `Renderer` turning at the decoded frame's time; `visual_pairs`; an Off project's export
-    byte for byte as M3's; and 8.3's Tier 2c Sync rerun on takes 009 and 010
-    (`cli/tests/tier2_sync.rs`, item 48). Until then `not_stabilized` and frame's `no_imu`
-    are codes nothing raises, and the docs say so.
+69. **What 8C built** (M4.8's surfaces). The export turns its views by the shown frame's
+    `S` (item 58), also under `late`, and warns `not_stabilized` for each refusal and for
+    `frames_outside() > 0`, rendering as at Off; one module, `spherecut_export::stabilize`
+    (`applied`, `not_stabilized`, `outside`, `outside_why`), serves the export, `frame
+    --project`, `render` and agents' `Renderer`. `frame --stabilize off|lock|follow|free` with
+    `--smoothing`, `--heading-offset`, `--lock-at` and `--sync-offset` (`no_imu` on a file
+    without motion, a usage error with `--project`, and with `--equirect`, `--stream` or
+    `--lens` but at off; off takes none of the four tuning flags); `frame --project` and
+    `render` from the project's block; agents' `Renderer` turning at the decoded frame's time;
+    `visual_pairs`, whose times are the file's clock before the block's offset (D108: a Sync
+    fitting `sync_offset_ms` centres on 0; one reading 3.4's δ subtracts δ_cam, as
+    `tier2_sync` does). Measured (export at 384² twins after the fix round): Lock of the
+    moving twin holds frame 0 at 44.71 dB worst (Off 28.26); at an output orientation of 90°
+    yaw and 45° pitch 45.66 dB (`q · S⁻¹` 36.24; a pure yaw would commute with the twin's
+    yaw `S`); 17 output frames at 60 fps of a 29.97 file bit-exact per shown frame; `late`
+    takes the held pair's `S`; no IMU warns and gives Off's bytes; frames outside the span
+    (offset 3.6e6 ms) warn "media 1 is not stabilised: the frames fall outside the IMU's span
+    (11 of 11): Sync it" (11, record 4's items, a few past the master's last frame);
+    `visual_pairs` gives 0.985° to 1.007° on a 1° a frame rig, its axis within 1.92° of up
+    (bound 2°). `frame` at Lock 39.57 dB against 24.21 at Off; `frame --project` against
+    `render`'s frame 55.26 dB, SSIM 0.99867 (Off 27.38); agents' `look` of a locked project
+    43.55 dB against 26.07. **An Off export is M3's byte for byte**: SHA-256 6826b7f6d0c4…
+    pinned at 8C's base, from a schema 3 file and a schema 4 one alike, in one process and
+    across three (draft, software encoder). Each test has its `must_fail` control.
+70. **Tier 2c Sync rerun** (`cli/tests/tier2_sync.rs`, ignored, `SPHERECUT_SAMPLES`; 255 s):
+    6 s windows, the one starting on a half second with the most frames the gyro turns 1° to
+    15°; 256 × 128 equirect luma at Off on the CPU reference; pair times shifted by −δ_cam
+    and Sync centred on δ_cam, so δ is 3.4's. Take 009 (6 s from 9.5 s, 179 pairs) passes:
+    δ −2.162 ms with D107's mount (r 0.988, residual 0.179°), −1.913 ms fitted with the mount
+    0.951° from D107's; its controls refuse (the pairs deranged: 2.169° residual at −137 ms;
+    φ negated: 10.792° at 50.4 ms). **Take 010 fails the δ gate** (6 s from 19.5 s, 109 of 180
+    pairs usable): −3.884 ms with D107's mount (r 0.553, residual 0.260°), 0.28 ms outside
+    ±2 ms, and −6.412 ms fitted with the mount 1.494° off (inside the design's 3°, outside
+    8.3's 1°). Item 54 had already put 010 at the bound's edge (−3.44 ms on 60 pairs, hands
+    over the lenses); this take turns slowly, so only 126 frames of its best window turn 1°
+    to 15°. **Open, for the orchestrator or Pat**: a per-take allowance for 010, gating 009
+    only and printing 010, or another window rule; and whether the mount bound is design
+    4.7's 3° or 8.3's 1°. Until then the ignored test is red on 010 and the gates stand as
+    designed.
+71. **Tier 1 time** (budget section 7: export e2e 5 s, CLI and agent 4 s): after the fix
+    round's smaller twins (384², 5 frames at 360, 2 without IMU; the CLI and agent files 8
+    frames), the export suite runs 7.9 to 8.4 s in parallel (it was 17.7 s);
+    `frame_project_and_render_agree_under_lock` 6.1 s alone (`frame --project` refuses
+    `--size`, so render can't run as a draft), `frame_stabilize_lock_prints_its_object`
+    2.6 s, `frame_stabilize_on_a_file_without_imu_is_no_imu` 1.5 s, agents'
+    `look_of_a_locked_project_is_stabilised` 2.4 s. Over budget; moving the export e2e and
+    the render-agree test to `check --merge`'s heavy set (as M3.11's amendment 13 did) waits
+    for the orchestrator's yes, and xtask is unchanged.
+72. **What differs from the design.** The `stabilize` key is **left out** of frame's and
+    render's JSON at Off and wherever `S` isn't applied (`skip_serializing_if`), not
+    `"stabilize": null` as design 4.3 has it, so M3's documents are byte for byte unchanged;
+    `cli-json.md` says absent. frame's object is `FrameStabilize` (with `s_deg` and a
+    number `imu_time_s`), render's `StabilizeInfo` (no `s_deg`, `imu_time_s` null). Agents'
+    `look` test compares a Lock look at frame 6 with an Off look at frame 0 of the same project, not with `frame
+    --project` (agent's tests can't run the CLI). The hold tests draw synth's `SeamLines`
+    (flat) and `Seam` (360) patterns, since `Grid`'s marker moves frame to frame. Controls go
+    through additive `ExportFault` hooks (`stab_at_output`, `stab_at_shown`,
+    `stab_after_view`, `stab_forced`, `stab_log`). A pair whose frame rate FFmpeg can't give
+    is `no_imu`, not a guessed 30 fps clock. **For the merge with M3.13** (`origin/m3/tune`),
+    edits outside 8C's files or not additive in M3's code: cli's `Cmd::Frame(Box<FrameArgs>)`
+    (clippy's `large_enum_variant`), cli's `spherecut-motion` dev-dependency and
+    `Cargo.lock`, `RenderResult.stabilize` boxed, and the export render loop's `p.shown(…)`
+    moved above the frame's match in `pipeline.rs` (the shown time is needed before the
+    views turn, and `shown` can't be called twice).
 
 ## 1. Summary
 

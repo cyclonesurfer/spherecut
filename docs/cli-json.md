@@ -180,7 +180,7 @@ The run's `error.code`:
 | `not_equirect` | 1 | frame: the file isn't tagged as a stitched equirect (dual fisheye, a cubemap, an LRV proxy, a 2:1 picture without spherical metadata); the message says what it is. `--equirect` renders it as one anyway. A camera's pair of lenses (an Insta360 file) is stitched, on the GPU or under `--reference` on the CPU (M3.7); a pair that can't be stitched (no calibration, a trailer, record or calibration string that can't be read, a camera the table says isn't stitchable, a rig that can't be built) is `not_equirect`, the message naming the part at fault and saying that `--lens 0|1` shows each lens as coded; all but the rig are refused before the GPU is opened, so on a host with no GPU too |
 | `out_of_range` | 1 | frame: no frame at the time or number asked for: it is past the end, or so far past it that the stream's timestamps can't hold it. The message gives the clip's range, or its frame count |
 | `cancelled` | 4 | frame: interrupted by the first Ctrl+C (SIGINT); no output file is written, and the temporary file is removed |
-| `no_imu` | 1 | frame `--stabilize`: the file has no IMU Spherecut can use (no Insta360 trailer, no IMU record, or a camera whose IMU was never measured), so the frame can't be stabilised; the message says which. Arrives with M4.8's unit 8C, which adds `--stabilize`: no build gives it yet |
+| `no_imu` | 1 | frame `--stabilize lock`, `follow` or `free`: the file has no IMU Spherecut can use, so the frame can't be stabilised: "--stabilize: {file} can't be stabilised: {why}", why being that the file isn't a camera's (no Insta360 trailer), no IMU in the file, a camera whose IMU was never measured, an IMU that couldn't be read (the camera's words), or a frame rate FFmpeg can't give (M4.8) |
 
 A file's `error.code` in probe (`result.files[].error.code`):
 
@@ -281,6 +281,7 @@ frame's `warnings[].code`, which don't fail the run:
 | `anisotropy_unavailable` | `--filter aniso` on a device without anisotropic filtering: the render is isotropic, and `result.filter` is `iso` |
 | `bad_trailer` | probe's warning of an Insta360 trailer, record or calibration string that can't be read (above), naming the file: frame carries it on every run of such a file, whether the run renders or fails |
 | `geometry_assumed` | A camera's pair whose model has no entry in Spherecut's table of cameras, stitched (on the GPU, or on the CPU with `--reference`) by the X5's entry, provisional: the message names the file and gives the table's notice, `geometry assumed from the X5`, and its evidence, as probe's `geometry` and `stitch.geometry.notice` do |
+| `not_stabilized` | Stabilisation was asked for and can't be applied, so the frame is drawn as at `off` and `result.stabilize` is left out. `--stabilize` on a file: "{file} is not stabilised: the frames fall outside the IMU's span ({n} of {N}): Sync it" (`--sync-offset` puts them there, or the file's clock does); a file with no IMU it can use is `no_imu` instead. With `--project`, as render's (below) |
 
 `truncated` and `damaged` (and `io_error`, a read error the decoder
 meets) are warnings too, for damage probe finds before the seek and for
@@ -345,7 +346,7 @@ render's `warnings[].code`, which don't fail the run: `stereo_left_eye`,
 | `audio_ends_early` | The clip's audio ends before the export does: silence after, or a shorter copy |
 | `free_space_unknown` | The output's folder can't say how much room it has, so it wasn't checked |
 | `lens_short` | The clip's media is a camera's pair one of whose lenses has fewer frames than the other: the export ends at the shorter lens's last frame, where the player ends the pair, and the message is the viewer's words for it, the lens named as the window names it ("Lens A, track 1 has 1 fewer frame than the other lens") |
-| `not_stabilized` | The clip's media asks for stabilisation (its `stabilize` mode isn't `off`) and it can't be applied, so the frames are rendered as at Off: "media {id} is not stabilised: {why}", why being no IMU in the file, a camera whose IMU was never measured, frames outside the IMU's span (Sync it), or an IMU that couldn't be read. `frame --project` gives it so too. Arrives with M4.8's unit 8C: until then no surface stabilises, and none gives it |
+| `not_stabilized` | The clip's media asks for stabilisation (its `stabilize` mode isn't `off`) and it can't be applied, so the frames are rendered as at Off and `result.stabilize` is left out: "media {id} is not stabilised: {why}", why being "no IMU in the file", "the camera's IMU was never measured (…)", "the frames fall outside the IMU's span ({n} of {N}): Sync it" (any frame of the file, not only the range exported) or "the IMU couldn't be read: {the camera's words}". `frame --project` and agents' renders of a project give it so too (M4.8) |
 
 A hardware encoder or decode the export didn't take is not a warning:
 it is `fallback` and `decode.fallback` in the result, and the progress
@@ -681,7 +682,8 @@ them in use); or with `--project <P>` instead of the file, the frame of
 the project's sequence at a time, as `spherecut render` renders it
 before its encode (below, and D51); or a camera's pair of lenses
 stitched, on the GPU or with `--reference` on the CPU (M3.5, on the GPU
-since M3.7; below). Without `--json`, a run that wrote the frame prints
+since M3.7; below), and with `--stabilize` turned by the camera's own
+IMU (M4.8; below). Without `--json`, a run that wrote the frame prints
 one line on stdout (`wrote out.png: 1920×1080 rectilinear 100° at 0.4 s
 (frame 12, pts 12012), decoded on VA-API, rendered on ...`), and its
 warnings and errors go to stderr, as log lines and an `error:` line.
@@ -704,14 +706,16 @@ pair whose lenses the frame lock refuses among them, in the words
 `render` gives, before anything renders, and `media_changed` and
 `provisional_geometry` as warnings); a camera's two fisheye lenses
 that lock render stitched by the project's source, as the export
-renders them. The view, the
+renders them, and turned by the media's `stabilize` block as the export
+turns them (M4.8: `result.stabilize`, or `not_stabilized` where it
+can't be applied). The view, the
 size and the filter are the project's: the views the export renders the
 frame through (several over the shutter with motion blur), the
 sequence's output size, and the export's filter, `aniso` where the GPU
 has it. So `--yaw`, `--pitch`, `--roll`, `--fov`, `--projection`,
 `--morph-to`, `--morph`, `--size`, `--filter`, `--equirect`, `--stream`,
-`--reference`, the pair's flags (below) and a FILE are usage errors
-with it.
+`--reference`, the pair's flags (below), `--stabilize` and its flags,
+and a FILE are usage errors with it.
 
 **`--projection equirect`.** The whole sphere, turned by `--yaw`,
 `--pitch` and `--roll` (`ViewParams::equirect`) and drawn at `--size`,
@@ -786,6 +790,46 @@ The pair's flags, each a usage error with `--project`, `--equirect` or
   never calibration blocks. A usage error with the other three, and
   `stitch` is null.
 
+**`--stabilize lock|follow|free` (M4.8).** A camera's pair turned by
+its own IMU, as a project's media at that mode is (m4-plan 7.1): `lock`
+keeps the world still (level, and the heading the camera had at
+`--lock-at`), `follow` levels the horizon and smooths the heading,
+`free` smooths the whole turn. The IMU (record 3 of the trailer) is
+read and analysed once, through the model's measured mount, and the
+view is turned by `S` (display from rig) at the shown frame's own clip
+time, placed on the IMU's clock by the file's exposure stamps and the
+model's δ_cam (D108, D109). Its flags, each the project block's field
+of that name:
+
+- `--smoothing SECONDS`, 0 to 10, 1 by default (`smoothing_s`);
+- `--heading-offset DEG`, −180 to 180, 0 by default, turning the
+  stabilised picture to the right about its own up
+  (`heading_offset_deg`);
+- `--lock-at T`, Lock's reference, a clip time as `--time` takes it
+  (`370f` included), from 0 to the file's end, 0 (the first frame) by
+  default (`reference_s`); past the end it is a usage error: "--lock-at
+  {t} s: Lock's reference is a time from 0 to the file's end at {d} s";
+- `--sync-offset MS`, at most 3600000 either way, 0 by default,
+  milliseconds added to the frames' clock to place them on the IMU's,
+  as Sync measures it (`sync_offset_ms`).
+
+`max_correction_deg` has no flag (null, no limit). `--stabilize off`, the
+default, draws the frame as the lenses saw it and takes none of the four
+flags (a usage error: "--smoothing: --stabilize off stabilises nothing;
+give lock, follow or free with it"). The four without `--stabilize`, a
+value out of its range, and `--stabilize` with `--project` are clap's
+usage errors; `lock`, `follow` and `free` with `--equirect`, `--stream`
+or `--lens` are usage errors in Spherecut's words ("--stabilize lock
+turns a camera's pair through its view, and takes no --equirect"),
+since M4 stabilises a camera's dual-fisheye pair only (an equirect's
+frame isn't known to be the camera's; m4-plan amendment 3, item 63),
+and on a file that is no camera's pair once probe has seen it: "--stabilize:
+{file} isn't a camera's pair of lenses (an Insta360 dual fisheye file),
+the only file Spherecut stabilises". A pair with no IMU Spherecut can
+use (a model whose IMU was never measured among them: the X5's is the
+only one) fails with `no_imu`; frames outside the IMU's span are drawn
+as at off with `not_stabilized`. `--seam` and `--reference` go with it.
+
 `result`, only when the PNG was written:
 
 | Field | Type | What |
@@ -805,11 +849,13 @@ The pair's flags, each a usage error with `--project`, `--equirect` or
 | `source` | object | The stream the frame came from: `stream` (FFmpeg's index; `--stream` picks one, the first video stream otherwise, with `--project` the clip's, with `--lens` the lens's, and for a stitched pair track 0's, whose frame `frame`, `decode` and `color` also are), `codec` (FFmpeg's name, such as `hevc`), `size` (`width`, `height`: the decoded picture, after the codec's cropping) and `pix_fmt` (the decoder's pixel format, as FFmpeg names it, such as `yuv420p10le`; a hardware decode names the format it downloads, such as `nv12` or `p010le`) |
 | `sequence` | object, or null | With `--project`, the sequence's frame rendered: `project` (the file, as given), `frame` (a frame time in sequence time, with `frame` its index at the sequence's rate), `output` (`flat` or `equirect`), `views` (the views averaged over the shutter for motion blur: 1 without it) and `capped` (true when blur needed more than 64 views and has 64). Null without `--project` |
 | `stitch` | object, or null | A camera's pair stitched: a file's (above), or with `--project` a project's `dual_fisheye` source, by the project's own numbers. `geometry` (`status`, `provisional`, `settled`, `fitted` or `user`, `evidence` and `notice`, as probe words them; `user` under `--geometry`, whose edits start from the file's entry, so that its `notice` stays; with `--project`, the source's stored status and evidence, `notice` null), `calibration` (the trailer's calibration, by the 16 hex digits of `calibration.hash` probe prints; with `--project`, the hash of the source's calibration snapshot), `distance_m` (`--stitch-distance` in metres, 2 by default; with `--project`, 1/q of the source's tune; null for `inf`, q 0) and `lenses`: lens 0's then lens 1's `track` (its index in probe's `lenses.tracks`; with `--project`, in the source's `tracks`, 0 then 1), `stream` (FFmpeg's index) and `pts` (the frame decoded, in ticks of that stream's time base: both equal `frame.pts` on a file whose tracks share a time base, as the X5's do). Null for any other source (with `--project`, an `equirect` source), and under `--lens` |
+| `stabilize` | object, or absent | The stabilisation the frame was turned by (M4.8): `--stabilize`'s block, or with `--project` the clip's media's. `mode` (`lock`, `follow` or `free`), `smoothing_s`, `heading_offset_deg`, `max_correction_deg` (null for no limit), `reference_s` (Lock's reference, clip seconds) and `sync_offset_ms`, as the project's block has them; `imu_time_s` (the shown frame's time on the IMU's clock, seconds: its exposure stamp plus the model's δ_cam plus `sync_offset_ms`); `s_deg` (`yaw`, `pitch`, `roll`: `S`, display from rig, as Spherecut's angles in degrees to a millionth, for a reader's eye only); `frames_outside` (frames of the file outside the IMU's span: always 0 here, since a file with any is drawn as at off); `model` (the camera whose measured IMU was used, `X5`) and `clock` (`exposure`, the file's exposure stamps, or `pts`, the stream's own times, which only `sync_offset_ms` places). **Absent** (not null) at off, without `--stabilize`, and where stabilisation was asked for and couldn't be applied (`not_stabilized` says why), so such a document is byte for byte what M3 printed |
 
 Every field is there in every result; `morph_to`, `gpu`, `sequence`,
 `stitch` and `stitch.distance_m` are the fields that may be null, and
-`fallback`, `frame.time.frame` and `requested.frame` (there only for
-`--frame N` or `--time Nf`) the ones that may be absent.
+`fallback`, `frame.time.frame`, `requested.frame` (there only for
+`--frame N` or `--time Nf`) and `stabilize` (there only for a frame
+turned by its IMU) the ones that may be absent.
 
 **The output.** Without `--overwrite`, anything at `-o` fails the run
 with `output_exists` before any work, a link included (even one to
@@ -886,6 +932,16 @@ null:
       "distance_m": 2.0,
       "lenses": [{"track": 0, "stream": 0, "pts": 29029}, {"track": 1, "stream": 1, "pts": 29029}]
     }
+```
+
+The same pair under `--stabilize lock` ends its `result` with
+`stabilize` after `stitch`; here frame 6 of synth's X5 file whose rig
+turns at 30 °/s about its up (cli's
+`frame_stabilize_lock_prints_its_object`), so Lock turns it back by 6°
+of yaw to frame 0's heading:
+
+```json
+    "stabilize": {"mode": "lock", "smoothing_s": 1.0, "heading_offset_deg": 0.0, "max_correction_deg": null, "reference_s": 0.0, "sync_offset_ms": 0.0, "imu_time_s": 1.1985999999999999, "s_deg": {"yaw": -6.003314, "pitch": 0.0, "roll": 0.0}, "frames_outside": 0, "model": "X5", "clock": "exposure"}
 ```
 
 A failed run has no `result`:
@@ -1001,13 +1057,14 @@ before the last have `ok` true and no warnings.
 | `audio` | object, or null | The audio track: `stream` (the source's, by FFmpeg's index), `encoder` (`aac`, or `copy` for the source's packets as they are), `codec` (FFmpeg's name for the track's codec: `aac`, or the copied one's such as `pcm_s16le`), `rate`, `channels`, `ambix` (first-order ambiX with an `SA3D` box) and `samples` (a channel's); null for none |
 | `bytes` | integer | The file's size |
 | `blur_capped` | integer | Frames whose motion blur needed more views than the cap of 64, and got 64 |
+| `stabilize` | object, or absent | The clip's media's stabilisation as the export applied it (M4.8): frame's `stabilize` without `s_deg`, and `imu_time_s` null (no one frame's time); `frames_outside` is 0. Absent at Off and where it couldn't be applied (`not_stabilized` says why), so such a document is what M3 printed. Each output frame is turned by `S` at the clip time of the source frame it shows (a held or repeated frame keeps its `S`), every motion-blur view of it by the one `S` |
 | `checks` | array | The checks the file passed before it was put in place, in order, each `name` and `found` (for people): `probe` (it opens), `layout` (the moov before the media data), `codec`, `size`, `frames`, `duration` (within a frame), `rate`, `color` (the video stream's range, matrix, primaries, transfer and chroma location, each as its encoder asked, failing closed on any the file doesn't report), then `st3d`, `sv3d` and `v1` for a 360 export or `spherical` (none) for a flat one, then `audio` and, for ambiX, `sa3d`; then what FFmpeg's own demuxer reads of the file's header: `ffmpeg_sphere` (its spherical side data: the whole sphere, equirect, mono, at no pose for 360, and none for flat), for ambiX `ffmpeg_ambix` (the layout "ambisonic 1"), and `ffmpeg_log` (no complaint of a spherical box in its log) |
 | `stages` | object | Where the time went, in seconds of each stage's work over the try that made the file: `decode`, `render` (the upload and the draw), `readback` (the planes copied back from the GPU), `encode` (with the audio muxed between frames and the video encoder's flush) and `finish` (the audio's flush, the last pass and the checks). Decode, render and encode run at once, so the busiest of them sets the pace |
 | `elapsed` | number | Seconds from start to finish |
 
 `fallback`, `decode.fallback` and `decode_fallback` are absent when
-nothing fell back; the other fields are there in every line of their
-event.
+nothing fell back, and `stabilize` when nothing was stabilised; the
+other fields are there in every line of their event.
 
 ```sh
 $ spherecut render trip.spherecut -o trip.mp4 --preset flat-16x9-1080 --json

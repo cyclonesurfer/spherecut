@@ -14589,8 +14589,19 @@ Sync's offset can place.
 which export's `spherecut-motion` dependency serves): the app depends on
 export but not on agent (ARCHITECTURE.md's crate map), so M4.9's Sync job
 could not call `agent::still`, and export already decodes and renders.
-Its body is unit 8C's, not yet written (`visual_pairs` is a `todo!()`
-stub at M4.7's tip).
+`visual_pairs(media, span, size, stop)` (M4.8's unit 8C) renders each
+frame at `S = I` to a small equirect's luma on render's CPU reference,
+measures `rotation_between` on consecutive frames, and stamps each pair
+with **the file's clock before the block's offset** (`imu_time` at
+offset 0: the exposure stamps plus δ_cam), so a Sync that fits
+`sync_offset_ms` centres its search on 0, and one that wants m4-plan
+3.4's δ takes δ_cam off each time and centres on δ_cam, as cli's
+`tier2_sync` does. On a rig turning 1° a frame it measures 0.985° to
+1.007° (the still fixture 0°). The export, `frame --project`,
+`render` and agents' `Renderer` all take a media's stabiliser from one
+place, `spherecut_export::stabilize::applied`, which gives the
+`not_stabilized` words for each refusal and for frames outside the
+IMU's span.
 
 Instead of: each surface joining camera and motion itself (five copies
 of the clock and the mount); an LRV's own frame index (2× or 4× wrong on
@@ -14619,7 +14630,16 @@ the blur's sample count is the keys' as before. Off never calls
 so Off is M3's picture byte for byte. Rung 2 on the GPU
 (`render/tests/stabilize.rs`, lavapipe) holds Lock to frame 0 through a
 front flip and a walk, equirect and `fs_rig` alike, and at an output
-turned 90° in yaw tells `S⁻¹ · q` from `q · S⁻¹`.
+turned 90° in yaw tells `S⁻¹ · q` from `q · S⁻¹`. The surfaces (M4.8's
+unit 8C) turn their views once, before the frame's match, by `S` at the
+shown source frame's clip time (`Frames::One`'s time, a pair's
+`p[0].time`, also the held pair's under the export's `late`), never the
+output frame's plan time: a Lock export of synth's turning twin holds
+frame 0 at 44.7 dB (Off 28.3), 45.7 dB at an output orientation of 90°
+yaw and 45° pitch (the `q · S⁻¹` control 36.2), and a 60 fps output of
+a 29.97 file gives repeated source frames the same `S` bit for bit. An
+Off project's export is M3's byte for byte (SHA-256 6826b7f6…, from a
+schema 3 and a schema 4 file alike, in one process and across three).
 
 Instead of: a separate `stab0..2` matrix in the WGSL `View` with
 `ray_at` returning `stab * rot * e`. It would keep the display direction

@@ -567,8 +567,14 @@ sets both, and one `undo` takes the call back exactly. A mode other
 than `off` is `bad_edit` on a media that isn't a camera's pair (an
 equirect's frame isn't known to be the camera's), and on a pair whose
 file has no IMU Spherecut can use it applies with the warning `no_imu`.
-No render applies the block before M4.8's unit 8C: until then frames
-are shown as at `off`. `set_source` takes `{"kind": "equirect"}`; the
+Since M4.8 every render of the project applies the block (`look`,
+`compare` and `check` of a project, and `render`'s export), as `spherecut
+frame --project` and `spherecut render` do: each frame is turned by `S`
+at the clip time of the source frame it shows; where it can't be applied
+(no IMU, a camera never measured, frames outside the IMU's span, an IMU
+that can't be read) the frames are drawn as at `off` with the warning
+`not_stabilized`, "media {id} is not stabilised: {why}". `look` of a
+file takes no stabilisation in M4. `set_source` takes `{"kind": "equirect"}`; the
 camera form `{"kind": "camera", "binding": "direct"}`, which the
 server makes whole from the media's file beneath the roots, as
 `create` would, with the geometry's binding the one given and its
@@ -749,7 +755,9 @@ project's frames; a file's report warnings and damage in `probe`'s
 `problems` and `doctor`'s `file`; and an export's in `render`'s answer
 (`free_space_unknown`) and a finished `job`'s `report` (`h264_level_6`,
 `no_audio`, `audio_encoded`, `ambix_not_turned`, `audio_ends_early`,
-`lens_short`).
+`lens_short`, `not_stabilized`); `not_stabilized` (M4.8) also in `look`,
+`compare` and `check` of a project whose media asks for stabilisation
+that can't be applied.
 A hardware decode or encode that fell back to software isn't a
 warning: it is the result's `fallback`.
 
@@ -862,3 +870,4 @@ name and meaning (D27). A change that breaks that is a new version.
 | 1 | 2026-10-30 | A1: `probe`, `look`, `analyze`, `check`, `doctor` |
 | 1 | 2026-10-31 | A2, fields and tools added: `project`, `edit`, `undo`, `render`, `job`, `compare`; `project` in `look` and `check` |
 | 1 | 2026-12-01 | M4.7, fields and ops added: `set_stabilize` (schema 4, D110), `stabilize` in `project`'s media, the warning `no_imu` |
+| 1 | 2026-12-01 | M4.8: a project's renders (`look`, `compare`, `check`, `render`) turned by its media's `stabilize` block (D109); the warning `not_stabilized` |
