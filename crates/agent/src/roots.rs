@@ -327,7 +327,12 @@ impl Roots {
     /// is created, and the name is refused if anything is there now, a
     /// link included (`output_exists`). The writer goes through
     /// [`Folder::exact`], so the file lands in this folder whatever
-    /// happens to its path meanwhile.
+    /// happens to its path meanwhile. [`Folder::path`] names the folder
+    /// the kernel opened, as [`project_folder`](Self::project_folder)
+    /// names one (F053): the write root as it was given joined with the
+    /// folder's real path below the root's, and the name, so that a link
+    /// beneath the root followed by a `..` names where the file lands,
+    /// never the path as the agent wrote it.
     pub fn output(&self, arg: &str, path: &Path) -> Result<Folder, ToolError> {
         let Some(root) = &self.write else {
             return Err(ToolError::new(codes::WRITE_REFUSED, "writing is off")
@@ -374,12 +379,17 @@ impl Roots {
                 .at(arg));
             }
         }
+        // Where the kernel found it, beneath the root's own path.
+        let below = root
+            .below(fd.as_fd())
+            .map_err(|e| self.refused(arg, e, Want::OutputFolder, path))?;
         let proc = PathBuf::from(format!("/proc/self/fd/{}", fd.as_raw_fd()));
+        let path = root.given.join(below).join(&name);
         Ok(Folder {
             fd,
             proc,
             name,
-            path: lexical(&root.given.join(rest)),
+            path,
         })
     }
 
@@ -729,7 +739,8 @@ pub struct Folder {
     proc: PathBuf,
     name: OsString,
     /// The file's path as the agent names it: the write root as it was
-    /// given, joined with the rest, lexically.
+    /// given, joined with the folder's real path below the root's and
+    /// the name (F053).
     path: PathBuf,
 }
 

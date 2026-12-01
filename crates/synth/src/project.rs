@@ -18,6 +18,7 @@
 
 use std::path::Path;
 
+use glam::DVec3;
 use spherecut_core::project::{
     Analysed, AnalysisInput, DualFisheye, Edit, Gains, History, INITIAL_VIEW, Origin, Project,
     Sampling, Source, gains_basis,
@@ -31,8 +32,9 @@ use spherecut_sphere::rig::{
     TranslationConv, Tune, TurnAxis,
 };
 
+use crate::Pattern;
 use crate::insv::{InsvFiles, InsvSpec, write_insv};
-use crate::lens::X5_LIKE_SIDE;
+use crate::lens::{Motion, Turn};
 use crate::media::SynthError;
 
 /// The label of the fixture's `set_source`.
@@ -72,7 +74,9 @@ pub const STITCH: &str = "Stitch";
 pub struct StitchFixture {
     /// Rung 3's file.
     pub files: InsvFiles,
-    /// What [`write_insv`] wrote it from: [`InsvSpec::rung3`].
+    /// What [`write_insv`] wrote it from: [`InsvSpec::rung3`] for
+    /// [`stitch_fixture`], or the spec given to [`stitch_fixture_of`],
+    /// such as [`moving_spec`]'s.
     pub spec: InsvSpec,
     /// The project with Fixed gains.
     pub fixed: Project,
@@ -123,7 +127,15 @@ pub fn fixture_tune() -> Tune {
 /// file can't be written or read back as a camera file, or when an edit
 /// is refused.
 pub fn stitch_fixture(dir: &Path) -> Result<StitchFixture, SynthError> {
-    let spec = InsvSpec::rung3();
+    stitch_fixture_of(InsvSpec::rung3(), dir)
+}
+
+/// 11.5's fixture made of `spec`, another rung-3-sized spec, as
+/// [`stitch_fixture`] makes it of [`InsvSpec::rung3`]: written into
+/// `dir`, made a project and stitched by the same edits, with the same
+/// numbers beside it, the Auto ramp over `spec`'s frames and each
+/// track's side `spec`'s. An error as `stitch_fixture`'s.
+pub fn stitch_fixture_of(spec: InsvSpec, dir: &Path) -> Result<StitchFixture, SynthError> {
     let files = write_insv(&spec, dir)?;
     let master = files.master.as_path();
     let read = |why: String| SynthError::Read {
@@ -211,7 +223,6 @@ pub fn stitch_fixture(dir: &Path) -> Result<StitchFixture, SynthError> {
     let (auto, auto_history) = made(&auto_gains)?;
     Ok(StitchFixture {
         files,
-        spec,
         fixed,
         fixed_history,
         auto,
@@ -220,6 +231,45 @@ pub fn stitch_fixture(dir: &Path) -> Result<StitchFixture, SynthError> {
         fixed_gains,
         auto_gains,
         front_track: 0,
-        sides: [X5_LIKE_SIDE; 2],
+        sides: [spec.rig.lenses[0].side, spec.rig.lenses[1].side],
+        spec,
     })
+}
+
+/// Rung 3's spec ([`InsvSpec::rung3`]) whose lens pictures move from
+/// frame to frame in each lens, so that an export that shows a lens a
+/// frame late differs from the reference (the frame-late controls of
+/// rung 4, M3 plan section 12), where the still fixture's frames are all
+/// alike.
+///
+/// The rig turns (its [`crate::lens::RigTruth::motion`]): about the
+/// scene's +Y at 30° a second from its first frame to past its last,
+/// 1.001° a frame at 29.97, so that the scene, and with it
+/// each lens's whole picture, moves from each frame to the next in both
+/// lenses. The scene is [`Pattern::Grid`], whose lines give the turn
+/// something to move in every part of each lens's circle; it takes no
+/// noise. The turn is in the pictures alone: the records (calibration,
+/// rate, 8 frames, the planted conventions) are rung 3's, the rig's
+/// lenses and their conventions are rung 3's at every instant, and
+/// nothing of the file's trailer reads the motion, so the planted
+/// geometry, the tune and every project's framing are the still
+/// fixture's. The master is `VID_20250101_120000_00_006.insv`, a name no
+/// other file of the workspace takes, so that it is written beside rung
+/// 3's.
+pub fn moving_spec() -> InsvSpec {
+    let mut spec = InsvSpec {
+        name: "VID_20250101_120000_00_006.insv".into(),
+        pattern: Pattern::Grid,
+        ..InsvSpec::rung3()
+    };
+    spec.rig.motion = Motion {
+        fps: spec.rate.as_rational().to_f64(),
+        turns: vec![Turn {
+            start_s: 0.0,
+            end_s: 10.0,
+            axis: DVec3::Y,
+            deg_per_s: 30.0,
+        }],
+    };
+    spec
 }

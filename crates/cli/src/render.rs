@@ -8,11 +8,17 @@
 //!    is refused unless `--overwrite` is given, and a directory, pipe or
 //!    device either way;
 //! 3. the project, loaded (exit 1 with its error's code), and its media
-//!    files, each looked at: a camera's pair is refused `not_yet` (exit 1)
-//!    until M3.11 stitches a project, before the offline check, after a
-//!    `provisional_geometry` warning when the table of cameras has
-//!    superseded its stored geometry; then offline is exit 1, and a file
-//!    that changed is a warning;
+//!    files, each looked at: a camera's pair of fisheye lenses renders
+//!    stitched from the project's source, after a `provisional_geometry`
+//!    warning when the table of cameras has superseded its stored
+//!    geometry, and a GoPro EAC pair is refused `not_yet` (exit 1) until
+//!    M3.18, before the offline check; then offline is exit 1, and a file
+//!    that changed is a warning; then the clip's file, probed, is refused
+//!    (exit 1) where the export would refuse it, in the export's words
+//!    (`spherecut_export::source`) and naming the media: an equirect
+//!    source of a camera's pair, a camera the table of cameras won't
+//!    stitch, and a camera's pair whose lenses the frame lock refuses
+//!    (their decoders opened for their info alone) are `not_equirect`;
 //! 4. the flags' changes for this run, not saved: `--preset` and
 //!    `--range` (`out_of_range` outside the sequence, exit 1) through the
 //!    project's own edits, so its rules hold, and the export settings;
@@ -35,19 +41,22 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use clap::{Args, ValueEnum};
-use spherecut_agent::still::{Failure, about, failure, number, seconds};
+use spherecut_agent::still::{self, Failure, about, failure, number, seconds};
 use spherecut_cli::contract::{
     self, Envelope, Exit, FallbackInfo, Finishing, RenderAudio, RenderCheck, RenderDecode,
     RenderEvent, RenderProgress, RenderResult, RenderStages, RenderStart, Size, TimeRange, Warning,
     codes,
 };
 use spherecut_core::TimeSpec;
+use spherecut_core::cancel::StopSource;
 use spherecut_core::project::file::{self, FileError, MediaStatus};
 use spherecut_core::project::{
-    AudioChoice, Codec, Edit, EncoderChoice, Orientation, Output, Project, Quality, Source,
+    AudioChoice, Codec, Edit, EncoderChoice, Media, Orientation, Output, Project, Quality, Source,
 };
 use spherecut_core::time::Time;
+use spherecut_export::source::{Refusal, refusal};
 use spherecut_export::{Decoder, Export, ExportError, ExportJob, Preset, Progress, Report};
+use spherecut_media::probe::{ProbeReport, probe};
 use spherecut_media::project::{Superseded, superseded_by_table};
 use spherecut_render::{AdapterChoice, Gpu};
 use spherecut_sphere::rig::Status;
@@ -102,7 +111,10 @@ pub struct RenderArgs {
     #[arg(long)]
     pub eight_bit: bool,
     /// auto decodes on VA-API on the rendering GPU's node and goes on in
-    /// software, as frame's auto does; software never tries.
+    /// software, as frame's auto does; a camera's pair decodes its lenses
+    /// on Vulkan Video where doctor's checks say it decodes their format,
+    /// else on VA-API where they say VA-API does, else in software, each
+    /// device going on in software if it can't. software never tries.
     #[arg(long, value_enum, default_value_t = DecoderArg::Auto)]
     pub decoder: DecoderArg,
     /// The Vulkan adapter to render on: auto (a GPU, else lavapipe), cpu
@@ -246,7 +258,17 @@ fn render(args: &RenderArgs, warnings: &mut Vec<Warning>) -> Result<RenderResult
 
     // Step 3.
     let mut project = file::load(&args.project).map_err(|e| project_error(&args.project, &e))?;
-    media(&project, "exporting", warnings)?;
+    let m = media(&project, "exporting", warnings)?;
+    // The export's refusal of the clip's file, before the run starts, in
+    // its words and naming the media, as frame's is. A file that doesn't
+    // probe goes on to the export, which says why.
+    match probe(&m.path) {
+        Ok(report) => {
+            refuse(m, &report)?;
+            refuse_lock(m, &report)?;
+        }
+        Err(e) => tracing::debug!("{} didn't probe: {e}", m.path.display()),
+    }
 
     // Step 4.
     let range = changes(&mut project, args)?;
@@ -455,20 +477,21 @@ pub(crate) fn project_error(path: &Path, e: &FileError) -> Failure {
     about(failure(code, message), path)
 }
 
-/// Step 3's look at the clip's media. Every media file is looked at
-/// first ([`file::media_status`]). Then a camera's pair fails `not_yet`
-/// until M3.11 (M3 plan 14), with advice for its kind, before the
-/// offline check, so nothing renders one lens as an equirect; a pair of
+/// Step 3's look at the clip's media, which it gives back. Every media
+/// file is looked at first ([`file::media_status`]). A camera's pair of
 /// fisheye lenses whose stored geometry the table has superseded gets a
-/// `provisional_geometry` warning first (11.4), which the failure
-/// carries. Then an offline clip fails, and a changed file is a warning
-/// (M2 plan section 5.3) that says it is `doing` anyway: `exporting`, or
-/// `frame --project`'s `rendering`.
-pub(crate) fn media(
-    project: &Project,
+/// `provisional_geometry` warning (M3 plan 11.4), and renders stitched;
+/// a GoPro EAC pair fails `not_yet` until M3.18 in the export's words
+/// (`Refusal::EacPair`), before the offline check, so nothing renders one
+/// track as an equirect. Then an offline clip fails, and a changed file
+/// is a warning (M2 plan section 5.3) that says it is `doing` anyway:
+/// `exporting`, or `frame --project`'s `rendering`. What the export
+/// refuses on the file's probe is [`refuse`]'s.
+pub(crate) fn media<'p>(
+    project: &'p Project,
     doing: &str,
     warnings: &mut Vec<Warning>,
-) -> Result<(), Failure> {
+) -> Result<&'p Media, Failure> {
     let clip = project.the_clip();
     let status = file::media_status(project);
     let Some((m, status)) = project
@@ -482,45 +505,22 @@ pub(crate) fn media(
             format!("the clip's media {} isn't in the project", clip.media.0),
         ));
     };
-    // A camera's pair: the table's other geometry, if it has one, then
-    // the refusal, which the failure's warnings carry it beside, with the
-    // pair's advice (the M3.9 review's R9): frame stitches two fisheye
-    // lenses' file as it is, on the GPU from M3.7, and nothing stitches an
-    // EAC pair yet; neither advice names a flag (`--equirect` would show
-    // one track alone).
-    let pair = match &m.source {
-        Source::Equirect {} => None,
+    // A camera's pair: the table's other geometry, if it has one; an EAC
+    // pair's refusal, which needs no probe and names no flag of frame's
+    // (`--equirect` would show one track alone).
+    match &m.source {
+        Source::Equirect {} => {}
         Source::DualFisheye(d) => {
             if let Some(s) = superseded_by_table(d) {
                 let message = superseded_message(&m.path, &s);
                 tracing::warn!("{message}");
                 warnings.push(Warning::new(codes::warnings::PROVISIONAL_GEOMETRY, message));
             }
-            Some((
-                "a camera's two fisheye lenses",
-                "frame the file itself to see it stitched",
-            ))
         }
-        Source::EacPair(_) => Some((
-            "a camera's two EAC tracks",
-            "frame can't stitch a GoPro EAC pair yet either",
-        )),
-    };
-    if let Some((pair, advice)) = pair {
-        return Err(about(
-            failure(
-                codes::NOT_YET,
-                format!(
-                    "the clip's media {} is {pair}: stitched rendering of projects arrives in \
-                     M3.11; {advice}",
-                    m.path.display()
-                ),
-            ),
-            &m.path,
-        ));
+        Source::EacPair(_) => return Err(refused(&m.path, &Refusal::EacPair)),
     }
     match status {
-        MediaStatus::Present => Ok(()),
+        MediaStatus::Present => Ok(m),
         MediaStatus::Missing => Err(about(
             failure(
                 codes::MEDIA_OFFLINE,
@@ -538,9 +538,49 @@ pub(crate) fn media(
             );
             tracing::warn!("{message}");
             warnings.push(Warning::new(codes::warnings::MEDIA_CHANGED, message));
+            Ok(m)
+        }
+    }
+}
+
+/// The export's refusal of the media `m`, whose file `report` probed
+/// (`spherecut_export::source::refusal`): an equirect source of a
+/// camera's pair, a camera the table of cameras won't stitch, or an EAC
+/// pair, with its code, in its words, and about the media's path. `frame
+/// --project` refuses so too, on the report it renders from.
+pub(crate) fn refuse(m: &Media, report: &ProbeReport) -> Result<(), Failure> {
+    match refusal(m, report) {
+        Some(r) => Err(refused(&m.path, &r)),
+        None => Ok(()),
+    }
+}
+
+/// The export's refusal of the media `m`, a camera's pair whose file
+/// `report` probed, where the frame lock refuses its lenses
+/// (`spherecut_export::source::pair_refusal`): their decoders opened for
+/// their info alone ([`still::project_pair_refusal`]), before the run
+/// starts, so that the refusal comes before any `start` line, in the
+/// export's words about the media's path and `not_equirect`, as `frame
+/// --project` refuses it. A lens that doesn't open goes on to the export,
+/// which says why.
+fn refuse_lock(m: &Media, report: &ProbeReport) -> Result<(), Failure> {
+    let Source::DualFisheye(d) = &m.source else {
+        return Ok(());
+    };
+    let stop = still::Stop::of(&StopSource::new());
+    match still::project_pair_refusal(spherecut_media::Source::path(&m.path), report, d, &stop) {
+        Ok(Some(r)) => Err(refused(&m.path, &r)),
+        Ok(None) => Ok(()),
+        Err(f) => {
+            tracing::debug!("{}'s lenses didn't open: {}", m.path.display(), f.message);
             Ok(())
         }
     }
+}
+
+/// The refusal `r` of the media file at `path`, as the run's failure.
+pub(crate) fn refused(path: &Path, r: &Refusal) -> Failure {
+    about(failure(r.code(), r.message(path)), path)
 }
 
 /// `provisional_geometry`'s message for the media at `path`, whose

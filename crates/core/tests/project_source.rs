@@ -114,6 +114,7 @@ const LIMIT: &str = "past its lens's limit";
 const SUM: &str = "ξ + xi_delta must stay above −1";
 const COVERAGE: &str = "covered by neither lens";
 const NO_RIG: &str = "makes no rig";
+const GAIN_OUT: &str = "a block's gain";
 
 /// What a row expects of `validate`.
 #[derive(Debug)]
@@ -687,7 +688,7 @@ fn rows() -> Vec<Row> {
     row(
         "an Auto track's ratio at f32::MAX".into(),
         auto(4.0, vec![[0.0, f32::MAX, 0.0]]),
-        Expect::Valid,
+        refused(Code::OutOfRange, "source.gains.log_ratio[0][1]", GAIN_OUT),
     );
     for ratio in [f32::INFINITY, f32::NAN] {
         let mut track = ramp();
@@ -1299,4 +1300,78 @@ fn the_coverage_rule_finds_the_holes() {
         "the coverage rule with the axes taken as opposite",
         !passes || holes(&rig) == 0,
     );
+}
+
+/// An Auto sample whose ratio L is past ±2 ln(f64::MAX), where one of
+/// `Gains::at`'s exp(±L/2) is no longer a finite number above 0, is
+/// refused by name, as a sample that isn't finite is (M3 plan amendment
+/// 9's Open); a ratio inside it, near it or of a file that renders today,
+/// loads, and its gains are finite and above 0 at the sample and halfway
+/// to the next. The bound the refusal names is 2 ln(f64::MAX).
+///
+/// Control: the finite-only rule before the bound, kept here as a
+/// function of its own, takes ±1420, whose gains `Gains::at` gives as an
+/// infinite one on a block, the gain `rig::pack` refuses late
+/// (`render::reference::check_gains`) on every stitched render.
+#[test]
+fn an_auto_ratio_whose_gains_arent_finite_is_refused() {
+    let _time = timed("an_auto_ratio_whose_gains_arent_finite_is_refused");
+    let track = |r: f32| vec![[0.0, r, 0.0], [0.0; 3]];
+    let media = |r: f32| changed(|df| df.gains = auto(4.0, track(r)));
+    let field = "media 1's source.gains.log_ratio[0][1]";
+    let by_name = |got: Result<(), Problem>| match got {
+        Err(p) => {
+            p.code == Code::OutOfRange && p.message.contains(field) && p.message.contains(GAIN_OUT)
+        }
+        Ok(()) => false,
+    };
+    for r in [1420.0, -1420.0, f32::MAX, f32::MIN] {
+        let got = validate(media(r));
+        assert!(by_name(got.clone()), "{r}: {got:?}");
+    }
+    // The bound the refusal names.
+    let Err(p) = validate(media(1420.0)) else {
+        unreachable!()
+    };
+    let named: f64 = p
+        .message
+        .split_once('±')
+        .and_then(|(_, rest)| rest.split_once(','))
+        .and_then(|(bound, _)| bound.parse().ok())
+        .unwrap_or_else(|| panic!("no bound in {:?}", p.message));
+    assert_eq!(named, 2.0 * f64::MAX.ln(), "{}", p.message);
+    // Inside it, and a file that renders today.
+    for r in [1419.0, -1419.0, 3.0, -3.0] {
+        assert_eq!(validate(media(r)), Ok(()), "{r}");
+        let gains = auto(4.0, track(r));
+        for t in [Time::ZERO, Time::seconds(Rational::new(1, 8).unwrap())] {
+            let g = gains.at(t);
+            assert!(
+                g.iter().flatten().all(|g| g.is_finite() && *g > 0.0),
+                "{r} at {t:?}: {g:?}"
+            );
+        }
+    }
+
+    // Control: the finite-only rule takes 1420 and its infinite gain.
+    let finite_only = |log_ratio: &[[f32; 3]]| -> Result<(), Problem> {
+        match log_ratio.iter().flatten().find(|r| !r.is_finite()) {
+            Some(r) => Err(Problem {
+                code: Code::OutOfRange,
+                message: format!("{field} of {r} is not finite"),
+            }),
+            None => Ok(()),
+        }
+    };
+    for r in [1420.0, -1420.0] {
+        must_fail(
+            "the finite-only rule before the bound",
+            by_name(finite_only(&track(r))),
+        );
+        let g = auto(4.0, track(r)).at(Time::ZERO);
+        assert!(
+            g.iter().flatten().any(|g| g.is_infinite()),
+            "{r}: {g:?}, the gain rig::pack refuses"
+        );
+    }
 }

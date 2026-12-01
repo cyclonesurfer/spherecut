@@ -722,9 +722,17 @@ impl DualFisheye {
     }
 }
 
+/// The largest |L| of an Auto sample: 2 ln(f64::MAX), past which one of
+/// [`Gains::at`]'s exp(±L/2) is no longer a finite number above 0 (M3
+/// plan amendment 9's Open). A ratio between two samples within it is
+/// within it, so a track that passes gives every time finite gains.
+/// Written out, as `f64::ln` can't be called in a const; the test holds
+/// it to 2.0 * f64::MAX.ln().
+const AUTO_LOG_RATIO_MAX: f64 = 1419.565425786768;
+
 /// Fixed gains within 0.25 to 4; an Auto track with a rate above 0, a
-/// sample at least ([`Gains::at`] gives ones without one) and finite
-/// ratios.
+/// sample at least ([`Gains::at`] gives ones without one) and ratios
+/// within ±[`AUTO_LOG_RATIO_MAX`].
 fn check_gains(m: &Media, gains: &Gains) -> Result<(), Problem> {
     let id = m.id;
     match gains {
@@ -766,6 +774,19 @@ fn check_gains(m: &Media, gains: &Gains) -> Result<(), Problem> {
                         Code::OutOfRange,
                         format!(
                             "media {id}'s source.gains.log_ratio[{k}][{c}] of {} is not finite",
+                            sample[c]
+                        ),
+                    );
+                }
+                // Compared in f64, as `Gains::at` splits it.
+                let past = |r: &f32| f64::from(*r).abs() > AUTO_LOG_RATIO_MAX;
+                if let Some(c) = sample.iter().position(past) {
+                    return fail(
+                        Code::OutOfRange,
+                        format!(
+                            "media {id}'s source.gains.log_ratio[{k}][{c}] of {} is past \
+                             ±{AUTO_LOG_RATIO_MAX}, beyond which a block's gain, exp(±L/2), \
+                             isn't a finite number above 0",
                             sample[c]
                         ),
                     );

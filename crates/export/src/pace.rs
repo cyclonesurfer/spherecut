@@ -11,7 +11,7 @@
 //! has no frame in hand beyond the one on screen. Otherwise the export
 //! runs as fast as it can.
 
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
 /// The longest a held export waits for the UI's next pass: a window
@@ -89,8 +89,17 @@ impl Pace {
     /// The UI, once a pass: whether the export is held to a frame a pass
     /// now (the viewer plays, a drag runs), whether the viewer has frames
     /// in hand beyond the one it shows, and whether it plays.
+    ///
+    /// Never waits (F046): while one of the export's stages holds the
+    /// state, the pass changes nothing and wakes nobody, so the last
+    /// pass's values stand until the next pass that finds the state free,
+    /// a UI pass later.
     pub fn pass(&self, held: bool, lead: bool, playing: bool) {
-        let mut s = self.state();
+        let mut s = match self.state.try_lock() {
+            Ok(s) => s,
+            Err(TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
         s.held = held;
         s.lead = lead;
         s.playing = playing;
@@ -224,6 +233,8 @@ impl Pace {
 mod tests {
     use std::sync::Arc;
 
+    use spherecut_testkit::control::{Comparison, below, must_fail};
+
     use super::*;
 
     #[test]
@@ -236,13 +247,18 @@ mod tests {
         p.pass(true, true, false);
         // A pass since the last frame: the next goes at once.
         assert!(p.wait(&mut last) < Duration::from_millis(20));
-        // None since: it waits for the next.
+        // None since: it waits for the next. The 30 ms run from the
+        // waiter's start, not from its spawn, which a loaded machine can
+        // put off by more than the 5 ms the check leaves.
         let q = p.clone();
+        let (started, has_started) = std::sync::mpsc::channel();
         let t = std::thread::spawn(move || {
             let start = Instant::now();
+            started.send(()).unwrap();
             q.wait(&mut last);
             start.elapsed()
         });
+        has_started.recv().unwrap();
         std::thread::sleep(Duration::from_millis(30));
         p.pass(true, true, false);
         let waited = t.join().unwrap();
@@ -271,10 +287,18 @@ mod tests {
         p.pass(true, true, false);
         assert!(p.yield_to_viewer() < Duration::from_millis(20));
         assert_eq!(p.yields().0, 0);
-        // Held without: until the viewer has one again.
+        // Held without: until the viewer has one again, the 30 ms from
+        // the waiter's start, as above.
         p.pass(true, false, false);
         let q = p.clone();
-        let t = std::thread::spawn(move || q.yield_to_viewer());
+        let (started, has_started) = std::sync::mpsc::channel();
+        let t = std::thread::spawn(move || {
+            let start = Instant::now();
+            started.send(()).unwrap();
+            q.yield_to_viewer();
+            start.elapsed()
+        });
+        has_started.recv().unwrap();
         std::thread::sleep(Duration::from_millis(30));
         p.pass(true, true, false);
         let waited = t.join().unwrap();
@@ -340,5 +364,69 @@ mod tests {
         p.pass(true, true, true);
         let waited = t.join().unwrap();
         assert!(waited < AT_MOST, "{waited:?}");
+    }
+
+    /// The state held by another thread, as an export's stage holds it,
+    /// for about 200 ms from when this returns, by the thread returned.
+    fn held_for_200_ms(p: &Arc<Pace>) -> std::thread::JoinHandle<()> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let q = p.clone();
+        let holder = std::thread::spawn(move || {
+            let _s = q.state();
+            tx.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+        });
+        rx.recv().unwrap();
+        holder
+    }
+
+    /// `pass`'s time in ms, held to under 20.
+    fn at_once(pass: impl FnOnce()) -> Comparison<f64> {
+        let began = Instant::now();
+        pass();
+        below(began.elapsed().as_secs_f64() * 1e3, 20.0)
+    }
+
+    /// A pass while the state is held changes nothing and returns at once
+    /// (F046): with another thread holding the state about 200 ms, a pass
+    /// on this thread returns within 20 ms; once the holder lets go,
+    /// `held()` and the passes are as they were, and the next pass sets
+    /// them. Control: a pass written as today's, through `state()`, on
+    /// the same held state, given to the same check, waits 150 ms or
+    /// more.
+    #[test]
+    fn a_pass_while_the_state_is_held_keeps_the_last_values() {
+        let p = Arc::new(Pace::default());
+        let holder = held_for_200_ms(&p);
+        let took = at_once(|| p.pass(true, false, true));
+        assert_eq!(took.passes(), Some(true), "{took}");
+        holder.join().unwrap();
+        assert!(!p.held());
+        assert_eq!(p.state().passes, 0);
+        p.pass(true, false, true);
+        let s = p.state();
+        assert_eq!(
+            (s.held, s.lead, s.playing, s.passes),
+            (true, false, true, 1)
+        );
+        drop(s);
+
+        let todays = |p: &Pace| {
+            let mut s = p.state();
+            s.held = false;
+            s.lead = true;
+            s.playing = false;
+            s.last_pass = Some(Instant::now());
+            s.passes += 1;
+            drop(s);
+            p.moved.notify_all();
+        };
+        let holder = held_for_200_ms(&p);
+        let waited = must_fail(
+            "a pass as today's on a held state returned at once",
+            at_once(|| todays(&p)),
+        );
+        holder.join().unwrap();
+        assert!(waited >= 150.0, "today's pass waited {waited} ms");
     }
 }

@@ -1,4 +1,8 @@
-//! `cargo xtask check`: everything that must pass before a commit is pushed.
+//! `cargo xtask check`: everything that must pass before a commit is
+//! pushed, but the heavy set (`xtask/src/heavy.rs`), which its Tier 1 run
+//! leaves out and says so. `cargo xtask check --merge` runs the heavy set
+//! too, after the doc tests: the run before every push to main (Pat's
+//! choices of 2026-12-01, DECISIONS D60's note of that day).
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -6,6 +10,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
+use crate::heavy::{self, HEAVY, Heavy, TestTarget};
 use crate::{have_cargo_subcommand, run_step};
 
 #[derive(clap::Args)]
@@ -16,6 +21,78 @@ pub struct Args {
     /// Skip cargo-deny and cargo-audit (they need the advisory database).
     #[arg(long)]
     no_supply_chain: bool,
+    /// Also run the heavy set (the fit's recovery and end to end, and
+    /// rung 4's export comparisons), after the doc tests: the run before
+    /// every push to main.
+    #[arg(long)]
+    merge: bool,
+}
+
+/// One of the check's test runs.
+#[derive(Debug)]
+pub(crate) enum TestRun {
+    /// `cargo` with `args` in the workspace root, which passes when cargo
+    /// exits 0.
+    Cargo {
+        name: &'static str,
+        args: Vec<String>,
+    },
+    /// The heavy set, each line as its own run ([`heavy::run_all`]).
+    Heavy,
+}
+
+impl TestRun {
+    /// The step's name, as the check prints it.
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            TestRun::Cargo { name, .. } => name,
+            TestRun::Heavy => "the heavy set",
+        }
+    }
+}
+
+/// The Tier 1 run's cargo command line in a workspace whose test targets
+/// are `targets`: every test of the workspace, `--all-targets`, but
+/// `set`'s. A whole binary of the set is left out by naming every other
+/// test target ([`heavy::kept_targets`]) beside the libraries, binaries,
+/// examples and benches `--all-targets` takes, so that it isn't built,
+/// and a named test by its name ([`heavy::skip_args`]).
+pub(crate) fn tier1_args(targets: &[TestTarget], set: &[Heavy]) -> Result<Vec<String>> {
+    let mut args: Vec<String> = ["test", "--workspace"].map(String::from).to_vec();
+    if set.iter().any(|h| matches!(h.tests, heavy::Tests::All)) {
+        args.extend(["--lib", "--bins", "--examples", "--benches"].map(String::from));
+        for name in heavy::kept_targets(targets, set)? {
+            args.push("--test".into());
+            args.push(name);
+        }
+    } else {
+        args.push("--all-targets".into());
+    }
+    let skip = heavy::skip_args(set);
+    if !skip.is_empty() {
+        args.push("--".into());
+        args.extend(skip.into_iter().map(String::from));
+    }
+    Ok(args)
+}
+
+/// The check's test runs, in order: Tier 1 as `tier1` gives it, the doc
+/// tests, and with `merge` the heavy set.
+pub(crate) fn test_runs(merge: bool, tier1: Vec<String>) -> Vec<TestRun> {
+    let mut runs = vec![
+        TestRun::Cargo {
+            name: "tests (Tier 1)",
+            args: tier1,
+        },
+        TestRun::Cargo {
+            name: "doc tests",
+            args: ["test", "--workspace", "--doc"].map(String::from).to_vec(),
+        },
+    ];
+    if merge {
+        runs.push(TestRun::Heavy);
+    }
+    runs
 }
 
 pub fn run(a: Args) -> Result<()> {
@@ -83,14 +160,25 @@ pub fn run(a: Args) -> Result<()> {
     msrv(&crate::workspace_root())?;
     // The FFmpeg bindings differ between releases (D2).
     crate::compat::from_check()?;
-    run_step(
-        "tests (Tier 1)",
-        Command::new("cargo").args(["test", "--workspace", "--all-targets"]),
-    )?;
-    run_step(
-        "doc tests",
-        Command::new("cargo").args(["test", "--workspace", "--doc"]),
-    )?;
+    // The Tier 1 run leaves the heavy set out, and the merge's step must
+    // fail a heavy test that fails.
+    crate::controls::heavy_controls(a.merge)?;
+    let targets = heavy::test_targets(&crate::workspace_root(), &[])?;
+    let tier1 = tier1_args(&targets, HEAVY)?;
+    if !a.merge {
+        eprintln!("==> {}", heavy::left_out(HEAVY));
+    }
+    for test_run in test_runs(a.merge, tier1) {
+        match &test_run {
+            TestRun::Cargo { args, .. } => {
+                run_step(test_run.name(), Command::new("cargo").args(args))?;
+            }
+            TestRun::Heavy => {
+                eprintln!("==> {}", test_run.name());
+                heavy::run_all(HEAVY, false)?;
+            }
+        }
+    }
     if a.no_supply_chain {
         eprintln!("==> skipping cargo-deny and cargo-audit (--no-supply-chain)");
         return Ok(());
@@ -305,6 +393,138 @@ mod tests {
         must_fail(
             "flags ending in -A warnings",
             ends_in_deny_warnings(&OsString::from("-A\x1fwarnings")),
+        );
+    }
+
+    /// Whether `run` builds and runs test target `target`: the heavy step
+    /// runs each line of the set, and a cargo run every target its
+    /// selection takes, `--all-targets`, `--tests` or `--test` with the
+    /// target's name, but none under `--doc`.
+    fn builds(run: &TestRun, target: &str) -> bool {
+        let TestRun::Cargo { args, .. } = run else {
+            return true;
+        };
+        let cargo = match args.iter().position(|a| a == "--") {
+            Some(at) => &args[..at],
+            None => &args[..],
+        };
+        !cargo.iter().any(|a| a == "--doc")
+            && (cargo.iter().any(|a| a == "--all-targets" || a == "--tests")
+                || cargo.windows(2).any(|w| w[0] == "--test" && w[1] == target))
+    }
+
+    /// Whether `run` runs `test` of `target`, a test at the top of its
+    /// binary: the run builds the target ([`builds`]), and its libtest
+    /// arguments don't skip the test. A `--skip` takes each test whose
+    /// name holds its word, or with `--exact` the test of that name
+    /// alone; the check's runs have no other filter.
+    fn runs(run: &TestRun, target: &str, test: &str) -> bool {
+        if !builds(run, target) {
+            return false;
+        }
+        let TestRun::Cargo { args, .. } = run else {
+            return true;
+        };
+        let libtest = match args.iter().position(|a| a == "--") {
+            Some(at) => &args[at + 1..],
+            None => &[][..],
+        };
+        let exact = libtest.iter().any(|a| a == "--exact");
+        !libtest.windows(2).any(|w| {
+            w[0] == "--skip"
+                && if exact {
+                    w[1] == test
+                } else {
+                    test.contains(w[1].as_str())
+                }
+        })
+    }
+
+    /// Whether `plan` leaves each line of `set` out: the first run that
+    /// runs a whole binary of it or a test it names, if any.
+    fn leaves_out(plan: &[TestRun], set: &[Heavy]) -> Result<(), String> {
+        for (h, name) in set.iter().zip(heavy::names(set)) {
+            match h.tests {
+                heavy::Tests::All => {
+                    if let Some(run) = plan.iter().find(|run| builds(run, h.target)) {
+                        return Err(format!("{} runs {name}", run.name()));
+                    }
+                }
+                heavy::Tests::Named(tests) => {
+                    for test in tests {
+                        if let Some(run) = plan.iter().find(|run| runs(run, h.target, test)) {
+                            return Err(format!(
+                                "{} runs {}'s {}::{test}",
+                                run.name(),
+                                h.package,
+                                h.target
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The check's plan of runs leaves each heavy test out, whole
+    /// binaries and named tests, and still runs every other test target
+    /// of the workspace; the merge's runs each, in its heavy step alone
+    /// (Pat's choices of 2026-12-01). The control: the check's runs as
+    /// they were at 2b841a9, Tier 1 (`--all-targets`) and the doc tests
+    /// with nothing left out, which ran the heavy set in every check.
+    #[test]
+    fn the_checks_plan_leaves_each_heavy_test_out() {
+        let targets = heavy::test_targets(&crate::workspace_root(), &[]).unwrap();
+        assert!(targets.len() > 100, "{} test targets", targets.len());
+        let tier1 = tier1_args(&targets, HEAVY).unwrap();
+        let check = test_runs(false, tier1.clone());
+        leaves_out(&check, HEAVY).unwrap();
+        for t in &targets {
+            let whole = HEAVY
+                .iter()
+                .any(|h| h.target == t.name && matches!(h.tests, heavy::Tests::All));
+            assert_eq!(builds(&check[0], &t.name), !whole, "{t:?}");
+        }
+        let merge = test_runs(true, tier1);
+        // Each control names the set's first line it finds run, whatever
+        // lines the set holds.
+        let first = &heavy::names(HEAVY)[0];
+        let why = must_fail("the merge's plan", leaves_out(&merge, HEAVY));
+        assert_eq!(why, format!("the heavy set runs {first}"));
+        let (heavy, rest): (Vec<TestRun>, Vec<TestRun>) = merge
+            .into_iter()
+            .partition(|run| matches!(run, TestRun::Heavy));
+        assert_eq!(heavy.len(), 1, "{heavy:?}");
+        leaves_out(&rest, HEAVY).unwrap();
+        let before = test_runs(
+            false,
+            ["test", "--workspace", "--all-targets"]
+                .map(String::from)
+                .to_vec(),
+        );
+        let why = must_fail("the check's runs as they were", leaves_out(&before, HEAVY));
+        assert_eq!(why, format!("tests (Tier 1) runs {first}"));
+        // The named tests alone, the whole binaries kept: the skips bite.
+        let named: Vec<Heavy> = HEAVY
+            .iter()
+            .filter(|h| matches!(h.tests, heavy::Tests::Named(_)))
+            .copied()
+            .collect();
+        let skips = test_runs(false, tier1_args(&targets, &named).unwrap());
+        leaves_out(&skips, &named).unwrap();
+        let why = must_fail(
+            "the check's runs without the named tests' skips",
+            leaves_out(&before, &named),
+        );
+        assert_eq!(
+            why,
+            format!("tests (Tier 1) runs {}", heavy::names(&named)[0])
+        );
+        // Without the set the Tier 1 run is as it was.
+        assert_eq!(
+            tier1_args(&targets, &[]).unwrap(),
+            ["test", "--workspace", "--all-targets"]
         );
     }
 

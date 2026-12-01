@@ -1439,6 +1439,36 @@ fn run_project(
     cx.call.check()?;
     let loaded = sequence::load(cx, "project", path)?;
     let frames = sequence::Frames::new(&loaded.project, None, "project")?;
+    let aspect = frames.aspect();
+    let n = plan.times.len() as u32;
+    let Some(layout) = picture::layout(n, aspect, plan.edge, SCREEN) else {
+        return Err(ToolError::new(
+            codes::OUT_OF_RANGE,
+            format!("{n} tiles don't fit at size {}", plan.edge),
+        )
+        .at("size")
+        .next("a larger size, or fewer times"));
+    };
+
+    let gpu = gpu()?;
+    let stop = still::Stop::new(cx.call.token(), cx.call.interrupt());
+    let mut warnings: Vec<Warning> = Vec::new();
+    let stopped = |f: &Failure| f.code == codes::CANCELLED;
+    let failed = |f: &Failure| {
+        if stopped(f) {
+            halted(cx, 0, 0)
+        } else {
+            file_failed(f).at("project")
+        }
+    };
+    let mut renderer = sequence::Renderer::open(&loaded, "project", &gpu, &stop, &mut warnings)
+        .map_err(|u| match u {
+            sequence::Unopened::Refused(e) => e,
+            sequence::Unopened::Failed(f) => failed(&f),
+        })?;
+    // A camera's pair's frames end where the pair does, as the export's
+    // (the M3.11 review's R6): its times are resolved on those.
+    let frames = frames.ended_at(renderer.end(), "project")?;
     let last = frames.count() - 1;
     let valid = || {
         format!(
@@ -1470,36 +1500,12 @@ fn run_project(
                 .collect()
         }
     };
-    let aspect = frames.aspect();
-    let n = ns.len() as u32;
-    let Some(layout) = picture::layout(n, aspect, plan.edge, SCREEN) else {
-        return Err(ToolError::new(
-            codes::OUT_OF_RANGE,
-            format!("{n} tiles don't fit at size {}", plan.edge),
-        )
-        .at("size")
-        .next("a larger size, or fewer times"));
-    };
-
-    let gpu = gpu()?;
-    let stop = still::Stop::new(cx.call.token(), cx.call.interrupt());
-    let mut warnings: Vec<Warning> = Vec::new();
-    let stopped = |f: &Failure| f.code == codes::CANCELLED;
-    let failed = |f: &Failure| {
-        if stopped(f) {
-            halted(cx, 0, 0)
-        } else {
-            file_failed(f).at("project")
-        }
-    };
-    let mut renderer =
-        sequence::Renderer::open(&loaded, &gpu, &stop, &mut warnings).map_err(|f| failed(&f))?;
     let mut canvas = Canvas::new(layout.size.0, layout.size.1);
     let mut entries: Vec<Option<Value>> = vec![None; ns.len()];
     let mut order: Vec<usize> = (0..ns.len()).collect();
     order.sort_by_key(|&i| ns[i]);
     let total = ns.len();
-    let mut last_decoded: Option<(u64, Decoded)> = None;
+    let mut last_decoded: Option<(u64, sequence::Decoded)> = None;
     for (done, i) in order.into_iter().enumerate() {
         cx.call.check().map_err(|_| halted(cx, done, total))?;
         let k = ns[i];
@@ -1511,7 +1517,7 @@ fn run_project(
                     if stopped(&f) {
                         halted(cx, done, total)
                     } else {
-                        time_failed(&f, &format!("times[{i}]"), renderer.still().info())
+                        time_failed(&f, &format!("times[{i}]"), renderer.info())
                     }
                 })?,
         };

@@ -11,15 +11,25 @@ publish.workspace = true
 spherecut-core.workspace = true
 spherecut-media.workspace = true
 spherecut-render.workspace = true
+# The rig a camera's pair is rendered through, which core's
+# DualFisheye::rig gives and neither core nor render re-exports (M3 plan
+# section 12).
+spherecut-sphere.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
 spherecut-agent.workspace = true
+# Rung 4's reference rig, built from synth's truth where synth's types and
+# sphere's meet, never from the project (M3 plan 4.1 rule 2, 11.5).
+spherecut-boundary.workspace = true
 glam.workspace = true
 proptest.workspace = true
-spherecut-sphere.workspace = true
+# The frame lock's own rule (`spherecut_playback::lock::differs`), which
+# the source's copy of it is held to (M3.11's fix round, R13): the export
+# can't depend on playback, only its tests.
+spherecut-playback.workspace = true
 spherecut-synth.workspace = true
 spherecut-testkit.workspace = true
 

@@ -1,6 +1,6 @@
 # Progress
 
-Updated 2026-11-29, after M3.6, the fit and the X5's row (D64, D65): where each milestone stands and what it waits on is the Status table below, and the update notes this line used to carry are under "History", at the end. Milestone criteria are in `PLAN.md`;
+Updated 2026-12-01, after M3.11's fix round (export from the pair, D69; built and reviewed, not yet merged): where each milestone stands and what it waits on is the Status table below, and the update notes this line used to carry are under "History", at the end. Milestone criteria are in `PLAN.md`;
 decisions and their reasons in `DECISIONS.md`.
 
 ## Status
@@ -10,7 +10,7 @@ decisions and their reasons in `DECISIONS.md`.
 | M0 Foundation | **Done** (2026-10-23). The huginn report at 4cd8a0f is clean: every Tier 2 test passes but one, which skips because huginn's Mesa is Fedora's build, without RPM Fusion's `mesa-vulkan-drivers-freeworld`, which leaves H.264 and HEVC out of Vulkan Video. Evidence below |
 | M1 Viewer | **Done pending hardware** (2026-10-30). Every criterion has its evidence (below, "M1 criteria ticked") but three that wait on machines: huginn's H1 and H2 for the real-time and zero-copy rows on its 8060S (`hw-run-8.md`, sent 2026-11-01), Hyprland for the HiDPI row (odin passed at 125 % on 2026-10-30), and clip 12 at 5.7K30, a Studio export of take 16 (`docs/SAMPLES.md`), for the real-time row. odin's H3 at 0d491ae and its reruns at 8d5c943 are the hardware evidence so far (D41, D42). D25 decided 2026-10-30: path B on odin by default; VA-API's import stays opt-in until huginn's numbers. How it got here: below, "M1: how it got here" |
 | M2 Clip reframer | Under way. The plan is `docs/design/m2-plan.md` (2026-10-31): nine slices, the toolkit check built early. M2.1 is in: the project model, `Edit` and `Project::apply`, undo history and the JSON project file (D47, D48). M2.2 is in: keyframe interpolation, look-at targets and their property tests (D50). M2.2b is in: the toolkit check's timeline prototype, which passed on odin at every scale (D53). M2.3 is in: rendering for export (equirect output, the output frame, the YUV pass, motion blur; D49), which passed on odin's RADV. M2.4 is in: the export, with the software encoders, audio copied to the sample or encoded, one last pass for the metadata and the moov, and the file checked before it appears (D52). M2.5 is in: the VA-API encoders and their fallback (odin passes the 4K30 gate; AV1 on VA-API only at sizes it needn't pad), `spherecut render` (D51) and `frame --project`. M2.6 is in: the reframer's first GUI part, an untitled project with every video, save and reopen, undo, the timeline strip, the keyed view with look-around, and play kept to the trim (D54). M2.7 is in: the curve editor, the sphere overview and the 360 preview, the Inspector and look-at targets, and the export window, the export paced while the UI is busy (D55). M2.8's code is in: the smoke run exports at a preset and with motion blur, item 22's measurement (amendment 9); odin's full hw-test with a 125 % pass ran at 0663e05, and huginn's runs wait for Pat. M2.9, the fresh review of M2, made 24 findings across four areas; all are fixed or listed below (amendment 10). M2.10 is in: the app's export renders on a device of its own and, as Pat chose, pauses while the viewer plays; odin passed item 22's measurement at both scales (D56, amendment 11). Open: the project format (Pat's card), and the 4K30 row and the toolkit check on huginn (`hw-run-8.md`, sent 2026-11-01). Below |
-| M3 Raw ingest and stitching | Under way. The plan is `docs/design/m3-plan.md` (2026-11-01): the Insta360 X5 first (Pat's choice), then the GoPro MAX's EAC pair, DJI's Osmo 360 and nadir and zenith caps, in 22 slices. Written from an understanding pass over the code and Pat's 14 X5 files, three competing drafts and their judges; a fresh review's 58 findings and a check of their fixes (50 more) are folded in (its section 0 and Appendix C). M3.0 is in: the test gates every M3 suite uses (`must_fail`, Tier 2c), synth's lens types, the lens tracks' timing tables (P-TRK passed on every field: the lenses lock by clip time), an agent's `.insv` project that stays open, and the format notes corrected against the bytes (below, "M3.0"). M3.1 is in too: the pair decode, with K1 Redirect 2 on odin (M3.11b opens) and K3 Pass (below, "M3.1"). So is M3.3: the lens maths, `sphere::fisheye`'s unified model with V3's reading and the 21 V6 readings, `sphere::rig` and `synth::lens`, with rung 0 against synth (below, "M3.3"). So is M3.2: `spherecut-camera` reads the X5's trailer, finds and checks a clip's companions, and probe, the agent's probe and `doctor --file` use it; Tier 2c checks all seven of Pat's X5 pairs (below, "M3.2"). So is M3.4: the instrument, that is the CPU stitch reference (`render::reference::render_rig` with a prepared `LensPair`), weighted picture metrics, the seam signature (`render::seam`: strips, per-bin shifts with a noise floor, the harmonic fit) and rung 1 against synth on five scenes with its attribution matrix, after a fresh review's 13 findings were fixed (below, "M3.4"; D65). Work was paused and picked up again on 2026-11-10. So is M3.8: the frame lock, which shows a pair's two lenses as one frame (a group `until`, 6 slots with a floor of 2 a lens, P-LOCK passed on every X5 mode on odin), and D77's fix for odin's wrong luma blocks, RADV's DCC on the slots' 8-bit planes (below, "M3.8"; D67, D77, plan amendment 6). So is the review-fix slice: the project review's majors 5 to 11, what was left of majors 1 to 4 (F112 to F115), and the minors that fitted beside them (below; D78). odin's run at 0b3ab9b passed but for a skip (no clip 12) and `gui_decode_behind`'s run 1, which missed refresh with VA-API's frames copied (fixed by the VA-API stall slice). So is M3.5: the X5 file. synth writes a synthetic X5 master and LRV with the trailer's and the MP4's faults (`write_insv`); camera turns a trailer into sphere's calibration and looks the camera up in a built-in geometry table, whose X5 row is a provisional placeholder until M3.6; probe and doctor `--file` report the lenses' binding and the geometry; and `frame <insv> --reference` stitches a camera's pair on the CPU, rung 3 equal to rung 1 byte for byte and Pat's clip 8 stitched in Tier 2c, after a fresh review's R1 to R19 and FFmpeg 9's audio seek were fixed (below, "M3.5"; D64, plan amendment 8). So is M3.9: schema 2. A project records each media's camera, calibration, geometry, tune and gains, which `set_source`, `set_stitch` and `set_caps` change and undo exactly; agents make a project of a camera's file with its source and edit it; and every renderer outside the window refuses a camera pair's project `not_yet` until M3.11, after a fresh review's R1 to R9 and N1 to N13 were fixed (below, "M3.9"; D68, plan amendment 9). So is the VA-API stall slice: on AMD each VA-API download freed a staging buffer whose page-table clearing made the window's frames wait for VCN's queued decodes, and VA-API decoders now drain VCN before each download by default, so `gui_decode_behind`'s run 1 passes on odin (3 of 3), at a cost in frames shown while decode is behind (below, "VA-API stall"; D79). So is M3.7: a camera's pair stitches on the GPU in the projection pass (`fs_rig`, the rig in its own bind group), alike on every upload path and held to the CPU reference by the dfish goldens and rung 2, so `spherecut frame` and agents' `look` stitch an X5 file on the GPU, after a fresh review's R1 to R4 and N1 to N12 were fixed; on odin P-SHADE passed (1.90 ms at 4K against 2.0) and the zero-copy pair frames matched software, and the two goldens checks odin's run failed were changed in the tests and run again (below, "M3.7"; D66, plan amendment 10). So is M3.6: the fit (render's `seam::fit`, with 8.6's rules as `fit::verdict`, `rig-fit` and `cargo xtask fit-matrix`), whose run on Pat's clips 8 and 10 wrote the X5's row, provisional and stitchable until takes 14 and 15 (M3.12), its evidence a sentence for people; the image circle's centre (U13) leaves reading D out, the translation's two readings replace the sign (schema 3), and the review's twelve findings handed to the slice are answered, F026's footage half waiting on Pat, after a fresh review's R1 to R47 were answered (a few left open, plan amendment 11) and a polish round (below, "M3.6"; D64, D65, plan amendment 11). So is M3.10: the stitch in the app. A camera's file opens stitched in the viewer through the project's rig, Pat's clip 8 under M3.6's provisional row, with View ▸ Raw lenses one toggle away, the Sphere pane's thumbnail stitched with the band shaded and the lenses' axes ringed, and the Stitch tab (the geometry's status and evidence, Swap lenses, Advanced's switches, each lens's seven numbers, the seam's width and distance and the seam view, each edit one undo step); a file that can't be stitched shows as its lenses with a notice that says why, and the lock's refusals and short lenses are said in words of their own; rung 5 holds the viewer to the still renderer within 1 LSB, after a fresh review's R1 to R42 were answered; odin's stitched `gui_smoke` run, the stitched bench and rung 5 on hardware are pending (below, "M3.10"; D70, plan amendment 12). Work, parked by Pat's order of 2026-11-14, resumed with M3.6 on 2026-11-28; M3.11 is next (Next). Waiting on Pat: the card of 2026-11-13 on the drain's cost (`download` by default, which is the working default until Pat answers; `download` and a separate decode process later; or the drain opt-in), which replaced the withdrawn card of 2026-11-12, and whose seek cost odin has measured since (PR #39: keyframe seeks 14 to 30 % slower drained at the median and 13 to 18 % at p95, past D79's 15 % line), the card of 2026-11-29 on M3.6's Tier 1 (about 121 to 125 s of new suites, 129.45 s in the check at 8737519, against the fit's 15 s row; the orchestrator recommends running `fit_recovery` and `rig_fit_e2e` only before merges, not in every check, and every test stays in Tier 1 until Pat answers; Known issues), M3.10's stitched gate's reading of "UI p99 within refresh" and its kittests row, kept at 10 s and looked at again at M3's end (plan amendment 12), M3.6's open questions (plan amendment 11) and F026's handedness on clip 8, which Pat can settle from memory (Known issues), D47's project-format card (JSON is the working choice, and schema 2, and now 3, is built on it), huginn's run (`hw-run-8.md`, sent 2026-11-01: K2 and K4, P-LOCK and D77's slots there), takes 14 to 17 (`docs/SAMPLES.md`), Studio stitched exports of take 14 and of take 16 at 5.7K30, M3.9's questions (whether `xi_delta`'s ±0.15 is wide enough for own calibrations; whether `validate` adds LOD 0's margin, which M3.7 measured: amendment 10), frame's `--stream` hint for a pair (M3.7's N9), and the plan's questions 3 and 4 (Pat answered question 2 on 2026-11-01: Insta360's own pictures for checks only, plan amendment 4; and the card on 19.6's M3.7 row on 2026-11-28: keep 7 s and look at it again when M3 is done) |
+| M3 Raw ingest and stitching | Under way. The plan is `docs/design/m3-plan.md` (2026-11-01): the Insta360 X5 first (Pat's choice), then the GoPro MAX's EAC pair, DJI's Osmo 360 and nadir and zenith caps, in 22 slices. Written from an understanding pass over the code and Pat's 14 X5 files, three competing drafts and their judges; a fresh review's 58 findings and a check of their fixes (50 more) are folded in (its section 0 and Appendix C). M3.0 is in: the test gates every M3 suite uses (`must_fail`, Tier 2c), synth's lens types, the lens tracks' timing tables (P-TRK passed on every field: the lenses lock by clip time), an agent's `.insv` project that stays open, and the format notes corrected against the bytes (below, "M3.0"). M3.1 is in too: the pair decode, with K1 Redirect 2 on odin (M3.11b opens) and K3 Pass (below, "M3.1"). So is M3.3: the lens maths, `sphere::fisheye`'s unified model with V3's reading and the 21 V6 readings, `sphere::rig` and `synth::lens`, with rung 0 against synth (below, "M3.3"). So is M3.2: `spherecut-camera` reads the X5's trailer, finds and checks a clip's companions, and probe, the agent's probe and `doctor --file` use it; Tier 2c checks all seven of Pat's X5 pairs (below, "M3.2"). So is M3.4: the instrument, that is the CPU stitch reference (`render::reference::render_rig` with a prepared `LensPair`), weighted picture metrics, the seam signature (`render::seam`: strips, per-bin shifts with a noise floor, the harmonic fit) and rung 1 against synth on five scenes with its attribution matrix, after a fresh review's 13 findings were fixed (below, "M3.4"; D65). Work was paused and picked up again on 2026-11-10. So is M3.8: the frame lock, which shows a pair's two lenses as one frame (a group `until`, 6 slots with a floor of 2 a lens, P-LOCK passed on every X5 mode on odin), and D77's fix for odin's wrong luma blocks, RADV's DCC on the slots' 8-bit planes (below, "M3.8"; D67, D77, plan amendment 6). So is the review-fix slice: the project review's majors 5 to 11, what was left of majors 1 to 4 (F112 to F115), and the minors that fitted beside them (below; D78). odin's run at 0b3ab9b passed but for a skip (no clip 12) and `gui_decode_behind`'s run 1, which missed refresh with VA-API's frames copied (fixed by the VA-API stall slice). So is M3.5: the X5 file. synth writes a synthetic X5 master and LRV with the trailer's and the MP4's faults (`write_insv`); camera turns a trailer into sphere's calibration and looks the camera up in a built-in geometry table, whose X5 row is a provisional placeholder until M3.6; probe and doctor `--file` report the lenses' binding and the geometry; and `frame <insv> --reference` stitches a camera's pair on the CPU, rung 3 equal to rung 1 byte for byte and Pat's clip 8 stitched in Tier 2c, after a fresh review's R1 to R19 and FFmpeg 9's audio seek were fixed (below, "M3.5"; D64, plan amendment 8). So is M3.9: schema 2. A project records each media's camera, calibration, geometry, tune and gains, which `set_source`, `set_stitch` and `set_caps` change and undo exactly; agents make a project of a camera's file with its source and edit it; and every renderer outside the window refuses a camera pair's project `not_yet` until M3.11, after a fresh review's R1 to R9 and N1 to N13 were fixed (below, "M3.9"; D68, plan amendment 9). So is the VA-API stall slice: on AMD each VA-API download freed a staging buffer whose page-table clearing made the window's frames wait for VCN's queued decodes, and VA-API decoders now drain VCN before each download by default, so `gui_decode_behind`'s run 1 passes on odin (3 of 3), at a cost in frames shown while decode is behind (below, "VA-API stall"; D79). So is M3.7: a camera's pair stitches on the GPU in the projection pass (`fs_rig`, the rig in its own bind group), alike on every upload path and held to the CPU reference by the dfish goldens and rung 2, so `spherecut frame` and agents' `look` stitch an X5 file on the GPU, after a fresh review's R1 to R4 and N1 to N12 were fixed; on odin P-SHADE passed (1.90 ms at 4K against 2.0) and the zero-copy pair frames matched software, and the two goldens checks odin's run failed were changed in the tests and run again (below, "M3.7"; D66, plan amendment 10). So is M3.6: the fit (render's `seam::fit`, with 8.6's rules as `fit::verdict`, `rig-fit` and `cargo xtask fit-matrix`), whose run on Pat's clips 8 and 10 wrote the X5's row, provisional and stitchable until takes 14 and 15 (M3.12), its evidence a sentence for people; the image circle's centre (U13) leaves reading D out, the translation's two readings replace the sign (schema 3), and the review's twelve findings handed to the slice are answered, F026's footage half waiting on Pat, after a fresh review's R1 to R47 were answered (a few left open, plan amendment 11) and a polish round (below, "M3.6"; D64, D65, plan amendment 11). So is M3.10: the stitch in the app. A camera's file opens stitched in the viewer through the project's rig, Pat's clip 8 under M3.6's provisional row, with View ▸ Raw lenses one toggle away, the Sphere pane's thumbnail stitched with the band shaded and the lenses' axes ringed, and the Stitch tab (the geometry's status and evidence, Swap lenses, Advanced's switches, each lens's seven numbers, the seam's width and distance and the seam view, each edit one undo step); a file that can't be stitched shows as its lenses with a notice that says why, and the lock's refusals and short lenses are said in words of their own; rung 5 holds the viewer to the still renderer within 1 LSB, after a fresh review's R1 to R42 were answered; odin's stitched `gui_smoke` run, the stitched bench and rung 5 on hardware are pending (below, "M3.10"; D70, plan amendment 12). M3.11, export from the pair, is built and reviewed on its branch: a camera's pair exports stitched from the window, `spherecut render` and agents, every project renderer takes it, and what can't be stitched is refused by name in one set of words on every surface (`spherecut_export::source`, the lock's timing refusal among them); rung 4 holds the export to the pair reference on 11.5's fixture and its moving twin, every control missing, and each surface's file is the library's byte for byte in luma; Pat's clip 8 is exported stitched, flat at yaw 90 and 360, from all three; after a fresh review's R1 to R32 were answered, R2 among them, a fault in M2.2's spline that M3.11's props run found (below, "M3.11"; D69, plan amendment 13). It merges after the push rule's gates, now `cargo xtask check --merge`, and odin's rows H1 to H8 (Next). Work, parked by Pat's order of 2026-11-14, resumed with M3.6 on 2026-11-28. Waiting on Pat: the card of 2026-11-13 on the drain's cost (`download` by default, which is the working default until Pat answers; `download` and a separate decode process later; or the drain opt-in), which replaced the withdrawn card of 2026-11-12, and whose seek cost odin has measured since (PR #39: keyframe seeks 14 to 30 % slower drained at the median and 13 to 18 % at p95, past D79's 15 % line), M3.11's open question, whether Free should cap the ends' turn off the chord, for M3.21's review, and the orchestrator's settlements of the rest, which stand for Pat to overrule (plan amendment 13: F095's skip, agents' `set_output` keeping the project's codec, CI's check running `--merge` once its push trigger is on, and the rest there), M3.10's stitched gate's reading of "UI p99 within refresh" and its kittests row, kept at 10 s and looked at again at M3's end (plan amendment 12), M3.6's open questions (plan amendment 11) and F026's handedness on clip 8, which Pat can settle from memory (Known issues), D47's project-format card (JSON is the working choice, and schema 2, and now 3, is built on it), huginn's run (`hw-run-8.md`, sent 2026-11-01: K2 and K4, P-LOCK and D77's slots there), takes 14 to 17 (`docs/SAMPLES.md`), Studio stitched exports of take 14 and of take 16 at 5.7K30, M3.9's questions (whether `xi_delta`'s ±0.15 is wide enough for own calibrations; whether `validate` adds LOD 0's margin, which M3.7 measured: amendment 10), frame's `--stream` hint for a pair (M3.7's N9), and the plan's questions 3 and 4 (Pat answered question 2 on 2026-11-01: Insta360's own pictures for checks only, plan amendment 4; the card on 19.6's M3.7 row on 2026-11-28: keep 7 s and look at it again when M3 is done; and on 2026-12-01 M3.6's card of 2026-11-29 on its Tier 1, at 00:19Z, and M3.11's, at 01:34Z, both "Run the heavy ones before merges": the fit's `fit_recovery` and `rig_fit_e2e` and rung 4's export comparisons run before every push to main, in `cargo xtask check --merge`, not in every check, plan amendment 13) |
 | M4 Stabilization and horizon | Under way beside M3 (2026-12-01). The plan is `docs/design/m4-plan.md`: the X5's IMU measured on Pat's takes (its axes in the rig frame, its clock against the picture; D107), and decisions D100 to D107. M4.1 to M4.6 are built (merged at 951f782) and their fresh review's 31 findings fixed on `m4/fix` (two parts deferred): the IMU reader, `spherecut-motion` (integration, fusion, heading, the four modes, `StabilizedTrack`, Sync), ambiX rotation; the plan's amendment 1 lists what differs from the plan. Tier 2c on Pat's takes: the tripod's horizon within 0.04° (p95) against the accelerometer (below, "M4"). 8.3's Tier 2c Sync rerun moves to M4.8. M4.7 onward wait for M3's schema and render changes. Waiting on Pat: takes 18 to 20 (`docs/SAMPLES.md`) |
 | M5–M9 | Not started |
 | Agent integration (track A) | A1, `spherecut mcp` (D43 to D46), and A2, projects that agents make, edit, render and compare (D57 to D59), are built, and every PLAN box of theirs is ticked but A1's hardware box (`PLAN.md:524`): Pat's runs of the recipes with two agents (Claude Code, and Codex or Gemini CLI), A2's fourth recipe among them, recorded here. The Tier 2 MCP sessions passed on odin (PR #14; rendering, PR #26 at 0c0296b). `tools/list` is 12,235 of its 12,288 bytes (M3.9, whose `project` takes a camera's file and whose `set_source` reads its calibration from it). How it got here: below, "Agent integration (track A): how it got here" |
@@ -28,20 +28,26 @@ decisions and their reasons in `DECISIONS.md`.
 | Devices | no `/dev/dri`, no GPU, so no VA-API and no Vulkan Video; no sound card (ALSA's `default` PCM isn't there) and no sound server, so audio plays on the null output; ALSA's headers (libasound2-dev 1.2.11) for the build |
 | Network | crates.io, GitHub and Ubuntu apt reachable through a proxy; ffmpeg.org blocked (recorded at setup) |
 
-Here Tier 1 runs fully. `SPHERECUT_TIER2=1 cargo test --workspace
---no-fail-fast -- --ignored` runs the 69 Tier 2 tests and `fit_matrix`,
-which `cargo xtask hw-test --list` lists beside them (70, as of
-2026-11-29). There were 58 at 0b3ab9b; M3.5 added
+Here Tier 1 runs fully: `cargo xtask check` runs all of it but the
+heavy set, which `cargo xtask check --merge` runs after it (D60).
+`SPHERECUT_TIER2=1 cargo test --workspace --no-fail-fast -- --ignored`
+runs the 74 Tier 2 tests and `fit_matrix`, which `cargo xtask hw-test
+--list` lists beside them (75, as of 2026-12-01). There were 58 at
+0b3ab9b; M3.5 added
 `samples_calibrations_build_rigs` and `samples_frame_clip8_renders` and
 M3.9 added `project_create_x5`, which made 61 at acd9d6f; M3.7 added
 `rung2_on_radv`, `bench_stitch_pass`,
 `zero_copy_pair_frame_matches_the_copy` and
 `shared_vulkan_pair_frame_matches_the_copy`, which made 65 at a538778;
-and M3.6 added cli's `tier2_fit.rs`'s four Tier 2c tests
+M3.6 added cli's `tier2_fit.rs`'s four Tier 2c tests
 (`rig_fit_clip8_10_provisional`, `samples_lens_offset_is_zero`,
 `samples_thumbnail_orientation` and `samples_image_circle_centre`) and
 render's `fit_matrix`, which isn't a Tier 2 test but is ignored as they
-are, for `cargo xtask fit-matrix` to run. `goldens_on_host_llvmpipe`
+are, for `cargo xtask fit-matrix` to run; M3.10 added
+`bench_playback_x5_stitched` and `rung5_on_the_hardware_adapter`, which
+made 72 at 7685b6d; and M3.11 added `stitched_export_matches_preview`,
+`bench_export_4k30_from_insv` and `rung4_on_the_hardware_adapter`, which
+made 75. `goldens_on_host_llvmpipe`
 passes, since lavapipe is this machine's llvmpipe, and so does
 `bench_render_lens_x5_like_pair`, a CPU benchmark (since M3.6 it calls
 `require_hw_run`, F067). The others skip: those that need VA-API with
@@ -5437,6 +5443,562 @@ lavapipe on LLVM 20.1.2 and Mesa 25.2.8), at a35f384 unless named:
   agent tool's description or schema changed, so `tools/list` stays
   12,235 of its 12,288 bytes, A1's tools 7,109 of 7,168.
 
+### M3.11, export from the pair (2026-12-01)
+
+Branch `m3/export`, from b401edf (main after M3.10's merge) to 2b841a9:
+48 commits (2 of them merges), 59 files, 12,077 lines added and 896
+removed. The types the units share came first (db9d677, d97e39f), then
+unit (a) on the branch (5ddbaa6 to 3493dd4), then (b) and (c) side by
+side on branches of their own (`m3/export-b` and `m3/export-c`, merged
+at b86d995 and e0cbf84), then (d) on the merge (f7f4dd2 to 2b841a9),
+each unit with a reviewer and a fixer; `cargo xtask check` passed at
+fc048d4 and again at 2b841a9. A fresh review of the slice at 2b841a9, by
+seven reviewers, made 38 standing reports, which merged into 32 findings
+(R1 to R32): 3 major (R1, R2 and R3), 19 minor and 10 nits; 12 more were
+refuted. A fix round answered every one in six groups on two lanes, each
+code group with a reviewer whose findings it fixed: on `m3/export`, the
+refusal (1e0a213 to 91b1659), the export (af8fc86 to a6619d6) and the
+Tier 2 rows (e1f4b2c to baa9302); on `m3/export-v`, the view (2f78d73,
+b0a6da7) and the heavy set (f801b86 to d7cfe94), merged at bbb16cd; and
+the docs (d0349b7): 33 commits (1 of them a merge), 57 files, 6,746
+lines added and 709 removed. The docs group then wrote this note, plan
+amendment 13 and the Known issues, Status and Next, and a review of
+them was answered at 517c030. A post round followed (6f2403b, d1822c1,
+4b922ad and 8795dfc): the camera file's `never_blocks` test in a binary
+of its own, rung 5's other-driver rule counting whole steps, the docs'
+last nits, and the orchestrator's settlements of the slice's open
+questions in this note, amendment 13 and the Known issues; a review of
+it was answered at 529bff7 and the commit that wrote this sentence.
+D69, with its dated
+notes under D52, D56, D57, D58, D64, D68 and D70 and its note of
+2026-12-01, holds what the export does, and amendment 13 what the slice
+settled and where it departed from the plan. What Pat sees: Pat's clip 8
+exported stitched, under M3.6's provisional row, from the window, from
+`spherecut render` and from agents' `render`, flat (3840 × 2160, the
+view turned 90° in yaw onto the side seam) and 360 (3840 × 1920), 2 s of
+each on the cloud box, every file checked as it was written; a project
+of a camera's file renders stitched in every renderer, and what can't be
+stitched is refused by name in one set of words on every surface. The
+six exports are in
+`/tmp/claude-0/-home-user/b62a71ae-d387-500f-9015-3903b9d4ab4c/scratchpad/m3/m311-stills/`,
+not in the repo: `cli-flat-yaw90.mp4`, `cli-360.mp4`,
+`agents-flat-yaw90.mp4`, `agents-360.mp4`, `window-flat-yaw90.mp4` and
+`window-360.mp4`, each with its report (`.json`) and its frame at 1 s
+(`.png`), the window's two screenshots (`window-flat-yaw90-screen.png`,
+`window-360-screen.png`), the two projects agents' `project` and `edit`
+made (`clip8-flat.spherecut`, `clip8-360.spherecut`), and
+`make-projects.sh` and `agent_render.py`, which made them. Sent to Pat
+in `/mnt/project-files/spherecut/m311-stills/`: `clip8-flat-seam-2s.mp4`
+and `clip8-360-2s.mp4` (the 2 s exports, H.264, 60 frames, with the
+clip's sound), `clip8-flat-seam-full.png` (3840 × 2160) and
+`clip8-360-full.png` (3840 × 1920), and `clip8-flat-seam-preview.jpg`
+(1080 × 608) and `clip8-360-preview.jpg` (2048 × 1024). What to look at:
+in the flat, the seam runs down the middle through the house's siding,
+whose grooves cross it unbroken but doubled, about 4 to 5 px apart, with
+no brightness step; in the 360, the seams are about 90° either side of
+the centre: the right one, on the siding, meets within about 1 to 3 px,
+and the left one ghosts the edge of a near person's leg by about 30 to
+40 px (parallax at the stored distance) while the door arch and the
+driveway meet; at neither seam is there a crescent (no pixel under luma
+8 within 12 px of either seam's column). The three flat files are one
+file byte for byte, and so are the CLI's and agents' 360 files; the
+window's 360 is HEVC (libx265), since the window's `set_output` makes
+the codec follow the kind where agents' keeps the project's H.264, and
+it is 43.17 dB (the least luma PSNR over its frames) from the CLI's. No
+file carries `provisional_geometry`'s warning, since the projects store
+the table's own row, which probe gives as provisional with its evidence.
+Every file decoded in software here (no Vulkan Video decode of HEVC Main
+on lavapipe, no VA-API device) and rendered on lavapipe; odin's
+whole-clip runs are H7, pending.
+
+- **The types (db9d677, d97e39f; 40 files, 758 lines added and 10
+  removed).** `ExportError::LensesApart` (`lenses_apart`),
+  `codes::LENS_SHORT`, `Decoder::Vulkan`, `ExportJob.decode_checks` and
+  the hidden `ExportJob.fault` (`ExportFault`), `Expected.color`, and
+  `spherecut_export::source` (`Refusal`, `refusal`, `message`, `code`);
+  media's `doctor::decode_checks`, playback's `lock::pairs_ahead` and
+  `LockTest.no_short_landing`, the app's `Controls.per_slot_lead` and
+  `export_fault`, synth's `fake::Hold` and `StreamHold`,
+  `project::stitch_fixture_of` and `moving_spec`, and the agent's
+  `codes::LENSES_APART`; spherecut-sphere in export's dependencies and
+  spherecut-boundary in its dev-dependencies, no crate new to the tree;
+  and 55 stubs (20 for (a), 14 for (b), 15 for (c) and 6 for (d), three
+  of them Tier 2).
+- **(a) The export's pair (5ddbaa6 to 3493dd4; 18 files, 3,074 lines
+  added and 284 removed).** The export decodes a camera's pair on two
+  decoders by K1's rule (`pair_decode`: under Auto it reads lens 0's
+  format and takes Vulkan Video download where doctor's Vulkan check of
+  it works, else VA-API download where its VA-API check works and the
+  render node exists, else software with the reason; both lenses take
+  the one mode; `Decoder::Vulkan` forces Vulkan Video), zips the lenses
+  at one clip time or fails `lenses_apart`, names the lens in each
+  decode failure, ends at the shorter lens (`pair_end`) with the
+  viewer's `lens_short` words, and refuses by name what it can't stitch
+  (`source::refusal`: an equirect source of a camera's pair, a camera
+  the table refuses, an EAC pair); one stream's Auto keeps D39 while
+  `SINGLE_STREAM_FOLLOWS_K1` is false. F052: a fail-closed `color`
+  check, after `rate`, that the file's colour is what its encoder asked
+  for. `validate` refuses an Auto gains ratio past ±2·ln(f64::MAX)
+  (about ±1419.565), past which a block's gain isn't finite (Q6). D56's
+  lead for a locked pair is counted in pairs (`lock::pairs_ahead`,
+  `export::pair_lead`). Amendment 12's hand-on: a locked member that
+  fails a seek short of its end lands the pair on its last frame
+  (control: `no_short_landing`), and 0b5af2a mended that test's race
+  (about 1 suite run in 20). Two tests passed on their first run
+  (`the_pairs_end_is_its_lenses_ends_not_their_frame_counts`,
+  `auto_for_one_stream_keeps_d39_until_k1s_rule_is_switched_on`); eleven
+  first failed on the types' `todo!()`, not on their own assertions.
+- **(b) Every project renderer takes the pair (fe11d48 to 531f286,
+  merged at b86d995).** Agents' `look`, `compare`, `check` and `render`
+  render a dual-fisheye project stitched from its stored source
+  (`Still::open_project_pair`: the snapshot's calibration, geometry,
+  tune, front track and tracks as places, with `Gains::at` at the
+  frame's time), and `sequence::refuse` refuses at its argument in (a)'s
+  words, naming the media by id (F051); `check` reaches
+  `provisional_geometry`'s advice; `render` probes the media before its
+  job. F053: `Roots::output` names the folder the kernel opened (the
+  fd's own path). `spherecut render` and `frame --project` take the
+  pair, `frame --project` forcing equirect only on an equirect source
+  and giving a pair's `stitch` object from the project. The window's
+  export follows the project's source, never the view (a stitched pair
+  exports under Raw lenses too), probes the media after `stand_aside`
+  and refuses in the shared words, passes the startup doctor's decode
+  checks on (`doctor_decode_checks`), and shows Start off with the
+  refusal's words where the open file's report already refuses; the
+  "arrives with M3.11" gate is gone. The fixer's 531f286: the window's
+  export tests export the clip's trim (30 frames) and an agent's project
+  20 frames, where they exported 3.
+- **(c) Parity, controls and benches (798bbe8 to 3d1f136, merged at
+  e0cbf84).** synth's moving twin of 11.5's fixture and a held stream
+  (`StreamHold`); F046: an export drops its device before it sends its
+  result, `wait` joins only an ended thread, and `Pace::pass` uses
+  `try_lock`; rung 4 in `tests/stitched.rs`, against `render_yuv` of the
+  `Pair` reference, with floors blessed by D52's rule and four kinds of
+  control through `ExportFault`; F094: one memory reader
+  (`testkit::memory`), hw-test's "## Memory" and a memory note beside
+  every playback pass and every export run; F095: the 4K30 gate's
+  project decoded on Vulkan Video, a recorded row; three Tier 2h tests,
+  `bench_export_4k30_from_insv` (with a Tier 1 twin),
+  `stitched_export_matches_preview` and `rung4_on_the_hardware_adapter`;
+  perf.md's items. The twin's 360 cell measured SSIM 0.97846 under
+  PLAN's 0.98 and was left out with an "open:" reason; the fixer put the
+  fixture's two 360 cells in Tier 1 (da12e8e) and kept the twin's apart,
+  which the fix round settled (below).
+- **(d) Integration (f7f4dd2 to 2b841a9).** Both merges were clean. The
+  lag test (`the_export_yields_while_a_locked_pairs_lens_lags`) with its
+  per-slot control; the lens-short export, which ends on the player's
+  last pair (29 frames, the last at 0.934267 s) with the notice's words
+  byte for byte ("Lens A, track 1 has 1 fewer frame than the other
+  lens"); rung 4 end to end from the window, `spherecut render` and
+  agents' `render`, flat on a side seam in libx264 and 360 in libx265,
+  each file's luma byte for byte the library's (inf dB, SSIM 1.00000),
+  with a `Tune::default()` control on both cells from each surface,
+  which misses (26.67 dB and 0.85546 flat, against (45, 0.9937); 28.13
+  dB and 0.88710 in 360, against (46.5, 0.994)); the smoke run's
+  stitched export, held against the library's, with its turn and refusal
+  controls; RenderCheck naming `color`; pace's waiter tests timed from
+  the waiter's start (1 export lib run in 13 had failed, 23.0 ms against
+  25 ms); D69 and its seven dated notes; and clip 8's six exports. The
+  fixer's 743bb7a: the lag test's viewer plays through every pass of
+  both exports, on a 20 s file of the small spec (the control had played
+  14 of its 20 passes, so most of its "no yield" came after the viewer
+  stopped), with a step under the per-slot count before the control's
+  export (a lead left from the lagged run had made it yield once in 3
+  suite runs); 2b841a9 times pace's second waiter from before its
+  signal.
+
+**The fix round** (R1 to R32; each finding checked against the code
+first, and each code fix shown failing first where it could be):
+- **The refusal (1e0a213 to 91b1659; R1, R4 to R6, R12, R13, R16, R18,
+  R25 to R27, R30, R31).** R1, a major: the lock's timing refusal lived
+  in the export alone, so `look`, `compare` and `frame --project`
+  stitched a pair the export refused, and `check` passed it. It now
+  lives in `spherecut_export::source` (`Refusal::LensesDontLock { field
+  }` and `pair_refusal`, over the seven fields the lock compares, each
+  arm tested against `LockGroup::differs`, R13), read once both lenses'
+  decoders open and before any seek or render, on agents' `look`,
+  `compare`, `check` and `render`, the CLI's `frame` and `render`, and
+  the export: agents and the CLI give `not_equirect`, agents' `next`
+  pointing at the file's raw view, and the export's own refusal is
+  `cannot_export`, in words that no longer say "nothing stitches them".
+  The window reads the lock's refusal from its snapshot on the same
+  seven fields, never `open` or `slots`, which an app unit test holds
+  with a `must_fail` control. Its `never_blocks` case is a binary of its
+  own (`never_blocks_refused.rs`), since beside the other four tests its
+  export window's first pass went past the 250 ms bound (276 to 370 ms),
+  which stands. R4: an equirect source of a camera's file is refused by
+  what the file is (`not_yet` in the EAC pair's words for a GoPro EAC
+  file); R5: project create's warning follows the refusal; R16: a test
+  holds the pair rule's cover-art filter; R6 and R27: a pair's stills
+  end where its export does; R12: agents' and the CLI's stills are held
+  to gains at the frame's time, the stored front track, and tracks as
+  places; R18, R25, R26, R30 and R31: the code rows, the `stitch` row
+  and the docs' nits.
+- **The export (af8fc86 to a6619d6; R8 to R11, R14, R15).** R8: F046's
+  drop-order test is held by a token the job owns (a strong count of 0
+  at the result in the new order, 1 in the old; the job's thread ends 20
+  µs after its result, where it ended 20.6 ms after). R9: a pair's
+  `DecodeReport` is asserted against K1's rule (control: a D39-for-pairs
+  switch), and the lens-1 Vulkan guard has a control. R14: the decode
+  stage's early end is reached through the stage harness. R10: the
+  window's job carries the doctor's checks. R11: a cell whose held
+  pair's time differs from the output frame's
+  (`rung4_auto_twin_holds_its_gains_with_its_frame`, a 1.5-frame trim on
+  a zigzag Auto track) holds the gains-time rule. R15: F052's colour
+  check fails on each of range, matrix, primaries, transfer and chroma
+  location alone. New, `tests/teardown.rs`: repeated clip and pair
+  exports in one process leave 12 threads, 1 wgpu device and 5 open
+  files throughout; its control (`ExportFault::leak`) leaves 6 threads,
+  1 device and 1 file more after a clip, and 11, 1 and 2 more after a
+  pair; it reads software decode and libx264 alone, which its doc says
+  (a6619d6).
+- **The Tier 2 rows (e1f4b2c to baa9302; R3, R7, R17, R21, R23, R24,
+  R28, R29, R32; F095; H4).** The moving twin turns its rig (a grid with
+  a turning rig and no noise, 1,846,221 B where it was 7,089,101 B), so
+  its 360 cell runs in Tier 1, and both twin cells' floors were blessed
+  again from three runs by D52's rule (R17, R23). R3, a major: H8 noted
+  nothing on a pass; it notes every line, and the clip 1 and rung 4
+  judges (`judge_pair`, `LensReader`, `reference_rig`,
+  `by_the_other_driver_rule`) are held in Tier 1 with `must_fail`
+  controls, which found an f64 rounding fault in the other-driver rule's
+  "more than 4 LSB" arm (now at 4.5/255: 44,406 px wrongly past 4 LSB
+  before, 0 after). F095's row skips with `TIER2-SKIP`, after the gate,
+  where doctor finds no Vulkan Video decode of HEVC Main (the clip is
+  `hevc8-5k7-30fps-noisy-20s`). R7: the insv bench measures each run in
+  a child process of its own, as K3 was, which adds
+  `SPHERECUT_INSV_EXPORT_RUN`, the slice's one new variable where the
+  brief expected none (README, perf.md). H4: the VA-API tests note each
+  file's colour check. R21, R24, R28, R29 and R32: hw-test's "## Memory"
+  in perf.md, the rung 4 shares and the smoke seconds worded truly, an
+  ignore reason and a citation.
+- **The view (2f78d73, b0a6da7; R2).** Below.
+- **The heavy set (f801b86, af51e92, de2e1ca, d7cfe94).** Below.
+- **The docs (d0349b7; R19 to R21, R29).** README's `--decoder` line,
+  its read-back checks (14, `color` among them) and its child variables;
+  cli-json's decoder, its 14 checks and the window's project; hw-test's
+  Tier 1 and "## Memory" in README, ARCHITECTURE and `hw_test.rs`;
+  perf.md's K3 table to the report's figures (542, 497 and 2706 MiB,
+  where it gave 2705 and cut 422, 225, 496 and 2451); agents.md's
+  compare of a pair file; the heavy set in the module docs of
+  `stitched.rs` and the rung 4 tests; and the notes under D69 and D78.
+  R22 needed no file: the draft Known issue it corrects was never
+  committed, and R2's fix settles the failure.
+- **The post round (6f2403b, d1822c1, 4b922ad and 8795dfc), after the
+  docs review's fixes (517c030), and its review's (529bff7 and the
+  commit that wrote this).** The camera file
+  test of `never_blocks.rs`, the nearest its 250 ms bound of the
+  binary's four, is `never_blocks_camera.rs`, a binary of its own
+  (Measured, below). The app's rung 5 copy of D32's other-driver rule
+  counts at 4.5/255, as the export's does: a channel exactly 4 LSB off
+  is (v + 4)/255 − v/255 in f64, past 4.0/255 for 67 of the 252 values
+  that can move up by 4, and `the_other_driver_rule_counts_whole_steps`
+  (window-less) holds each of the rule's four arms alone: every channel
+  4 LSB up now counts no pixel past 4 (706 before) and fails on PSNR
+  alone, with its control at 5 LSB counting all 3072; five pixels 5 LSB
+  up fail on the count, one 9 LSB up on the largest, and every pixel 1
+  LSB off by turns on SSIM (0.99240 at 48.13 dB), the case the post
+  round's review found missing (529bff7).
+  README says what each child variable tells its child; perf.md's K3
+  paragraph says which numbers are the report's rows and which the bound
+  `k3` computes (2.2 × 225.79 = 496.74 and 2.2 × 1230.06 = 2706.13, so
+  497 and 2706); and cli-json's smoke export names its span, the first
+  2 s of the clip's trim. R21 and R29 had no remainder: hw-test's
+  "## Memory" was named in README and ARCHITECTURE, and cli-json
+  already gave a `.spherecut` its own project.
+  Compat's Tier 1 at c6eff16 then failed raw.rs's
+  `the_lenses_open_where_the_file_was` ("playing on: not within 20s"),
+  as 5 of 12 runs of the binary four at a time did here (or "playing:
+  true" at its want_play check), a race in the test and not a fault of
+  the app: the reopened file played on from frame 6 and paused at the
+  clip's end as it should, but its 200 ms of play fell between two
+  passes 83 to 190 ms apart, or within the harness's own first passes,
+  so the test now runs the player on a `ManualClock` and sees the file
+  at frame 6 and then three frames on, playing, or still at 6, paused
+  (20 of 20 runs four at a time pass).
+
+**The view fix (R2).** M3.11's props run at 2b841a9 failed core's
+`view_props` `sticky_spin_moves_nothing_far` on seed cc
+4f63342b61b2985abba1fb26899015727ac60d9de7e2f9e9e3ed9e11e182753a (Free
+mode), and so does main's b401edf. The fault is M2.2's:
+rotation_hermite's short-way log of the correction R
+(`crates/sphere/src/spline.rs:458`, from 4e77c68 in M2.2's merge a9d7028
+of 2026-10-31; M2.9 changed the spin rule, not rotation_hermite). Key 1
+leaves at 6.36 of its 6.83 rad/s cap, 72° off the chord, which makes R
+179.9945° before a 0.01° drag and 180.0012° after it, and the short way
+flips R's axis at 180°: the view moved 179.997° at 0.8145 s, 1435 of the
+property's 2001 samples past its 1° (the first, 1.017° at 0.168 s, is
+what unit (d) reported). The fix signs the keys' relative rotation as
+the chord's own exp and takes R's log on SU(2), its angle in [0, 2π]:
+the same drag now moves 0.0120°. Its test is view_eval's
+`a_correction_past_a_half_turn_moves_with_its_key`, whose control (the
+same drag without its spin) moves 179.8671°, and the seed line is
+committed. Of 200,000 random segments, 199,671 evaluate bit for bit as
+before and the 329 whose correction is past a half turn change. The
+viewer and the export both evaluate `ViewAnim::at`, so both had the jump
+and both are fixed. D50's note, `docs/design/m2-plan.md` and
+`docs/research/m2/keyframes.md` say so. Whether Free should cap the
+ends' turn off the chord, so that the correction stays small, is open
+(amendment 13).
+
+**Pat's heavy-test choice, as built.** On 2026-12-01 Pat answered M3.6's
+card of 2026-11-29 (at 00:19Z) and M3.11's (at 01:34Z) with "Run the
+heavy ones before merges". xtask holds the heavy set as one list,
+`HEAVY` in `xtask/src/heavy.rs`, a line per test binary: render's
+`fit_recovery`, cli's `rig_fit_e2e` and export's `stitched` whole, and
+by name the rung 4 end-to-end tests of the window (app's `stitch`), the
+CLI and agents (`render` in each). `cargo xtask check` leaves the set
+out and says so; `cargo xtask check --merge` runs everything the check
+runs, then each line as its own `cargo test -p <package> --test
+<target>`, failing unless every test the line holds passed; `cargo xtask
+fit-matrix` runs the fit's two lines after the matrix; `cargo xtask
+heavy` runs the set alone; and plain `cargo test`, `cargo xtask compat
+--test` and hw-test's Tier 1 still run all of Tier 1. A seventh line
+passes xtask's tests unedited: they check the set's shape and that it
+still holds Pat's lines, and every check plants a failing heavy test and
+binary in a scratch workspace, which the Tier 1 run must pass with the
+set left out and `--merge` must fail (controls: skips without `--exact`,
+`rig_fit_e2e` missing, a step that passes whatever it runs, among
+others). `-p` builds each line in its package's own feature set: 183
+files and 1.33 GB more than Tier 1's build, and about 67 s more to
+rebuild after a change to core. The push rule is now `cargo xtask check
+--merge` before every push to main (D60's note; plan 4.1 rule 6, by
+amendment 13), with compat, props and, where it applies, fit-matrix
+beside it as before.
+
+**odin's rows, pending odin's run.** In Pat's clone, from the merged tip
+once pushed, `cargo xtask hw-test --list` first, then
+
+```
+cargo xtask hw-test --samples samples --no-tier1 --only stitched_export_matches_preview --only bench_export_4k30_from_insv --only rung4_on_the_hardware_adapter --only bench_export_4k30_vaapi --only export_vaapi_matches_software --only export_360_8k_vaapi --only bench_export_vaapi_levels --only bench_playback
+```
+
+without `--quick` (hw-test makes the perf clips, the 2×2880² `.insv`
+twin among them) and without setting `SPHERECUT_INSV_EXPORT_RUN`;
+`--only bench_playback` selects six tests, M3.10's stitched bench among
+them. H1: `stitched_export_matches_preview` on clip 1, flat and 360
+through `h264_vaapi` and `hevc_vaapi`, at (47.7, 0.994) and (50.1,
+0.995), each with F052's colour note, and its four controls (lens 1
+late, both late, gains 1.25 and 0.8) missing; should clip 1 sit under
+those floors, they become clip 1's less 3 dB in a reviewed change (plan
+12). H2: `bench_export_4k30_from_insv`'s 5.7K30 and 8K30 (clip 8) rows
+at 30 fps or more over the whole export, decoded where the chooser
+picks, each run in a child process, with K3's bound for the peak RSS
+growth beside the 8K30 row (542, 497 and 2706 MiB). H3: F095's Vulkan
+Video decode row, recorded, or the skip. H4: the colour note on every
+VA-API file. H5: hw-test's "## Memory" and the memory notes. H6: the
+orchestrator's reading of H5's changes and H2's Vulkan rows; no test.
+H7: clip 8's six exports from `spherecut render`, agents and the window
+(the commands are unit (d)'s, in its report). H8:
+`rung4_on_the_hardware_adapter`, rung 4's four cells on the hardware
+adapter and on lavapipe, with its tune-dropped controls, the fixture
+through `h264_vaapi` and `hevc_vaapi` at (47.7, 0.994) and (50.1,
+0.995), which the review expects may miss by 0.2 to 1.2 dB on PSNR from
+perf.md's grid gaps, and the first pair's still held to lavapipe's by
+D32's other-driver rule. huginn's rows read "pending huginn".
+
+**Open, and known limits:**
+
+- The 360 codec by surface: the window's `set_output` makes the codec
+  follow the kind (HEVC for 360), agents' keeps the project's (H.264),
+  and the CLI's `--preset` keeps it by D51's rule. It stays so, by the
+  orchestrator's settlement (below), and M3.21's review looks at it
+  again.
+- `compare` of a camera's pair file compares it as coded, lens 0 alone,
+  with no warning, as it did before the slice (3e10e89); no slice gives
+  `compare` a pair path. agents.md and amendment 10 now say so.
+- Q6's f32 window: `validate` refuses an Auto ratio past about
+  ±1419.565, f64's bound, while the rig's pack casts the gains to f32,
+  so between about 177.45 and that bound a gain reaches the shader as
+  infinite. On lavapipe the picture saturates from |L| ≈ 20 (170, 177,
+  178 and 1000 give the same pixels), so no pixel changes; f32 gives an
+  exact 0 only from about 207.94, and the NaN path (inf × 0) is
+  unverified on RADV. Whether Auto keeps to Fixed's (0.25, 4.0) is
+  M3.15's.
+- The lag test writes a 20 s file of the small spec: 4.3 s alone, 12.6
+  to 13.4 s inside the whole `stitch.rs`.
+- During the window's clip 8 exports on lavapipe the viewer showed 6
+  frames over 32 s of play (84 pairs dropped, `pair_wait` p99 29 s),
+  with two 3840² HEVC lenses decoded in software; only odin's H7 can say
+  what it does on hardware.
+- The app's `never_blocks` was near its 250 ms bound with four tests in
+  one binary: 2 of 10 quiet whole runs failed in the camera file's test
+  (278.9 and 253.9 ms), which alone takes 85.5 to 112.0 ms. Since the
+  post round the camera test is a binary of its own, and the three left
+  peak at 196.8 ms (Measured); the bound stays. Two of `stitch.rs`'s
+  export tests missed their 20 s waits once at load 11 to 17.
+- The teardown test reads only software-decoded, libx264-encoded
+  exports, and no resident memory, so a leak of the VA-API encode
+  device, of K1's download decoders or of memory alone is untested in
+  Tier 1 and on odin. Settled: no memory reading now, and the hardware
+  devices' teardown goes to M3.17's hardware pass as a Tier 2h row.
+- M3.11's Tier 1 runs over 19.6's 15 s row even with rung 4's export
+  comparisons in the heavy set (below; amendment 13). `teardown.rs`'s
+  3.0 s stays in the everyday check and is counted in the overrun
+  (settled), and the post round's split adds about 1.7 s (Measured).
+- The orchestrator's twelve settlements of the slice's open questions,
+  on 2026-12-01, stand for Pat to overrule (amendment 13): export's
+  dev-dependency on playback for R13's oracle (`lock::differs`) stays, a
+  test-only edge; agents' `check` and `render` keep opening both lenses'
+  decoders to read the lock's refusal, its cost measured once (below),
+  and caching waits until an agent's loop shows it; the CLI's lock tests
+  keep their own X5-like master; the teardown test's two, above (no
+  memory reading now, with the hardware devices' teardown going to
+  M3.17, and its 3.0 s kept in the everyday check and counted in the
+  overrun); the heavy step keeps building each line in its package's own
+  feature set (1.33 GB, about 67 s); CI's check job stays `cargo xtask
+  check` until Pat turns its push trigger on (D78), when it should run
+  `cargo xtask check --merge`; compat's Tier 1 keeps the heavy set; the
+  360 codec by surface, as above; F095's row stays a skip with
+  `TIER2-SKIP` where doctor finds no Vulkan Video decode of HEVC; the
+  insv rows keep every number from the child runs; and
+  `SPHERECUT_INSV_EXPORT_RUN` stays a documented test-only child
+  variable. Free's cap (R2) stays open, for M3.21's review.
+- The review didn't reach FFmpeg 8.1 and 9.0's colour tags, any run on
+  RADV, VA-API or Vulkan Video (every Tier 2 row was read, not run), H1
+  end to end, MSRV and clippy over the slice's crates, the provenance of
+  its new fixtures, and the lag test's 20 s file.
+- The fix round ran no `cargo xtask check`, compat or props, as its
+  briefs said; the orchestrator runs `cargo xtask check --merge` and the
+  rest of the push rule after this note.
+
+**Measured**, on the cloud box (4 cores, the dev profile, FFmpeg 6.1.1,
+lavapipe on LLVM 20.1.2 and Mesa 25.2.8), alone and in real time unless
+named:
+- Rung 4 at the committed floors (`stitched.rs`, 5 passed, 0 ignored;
+  11.5's fixture 666,573 B, its lenses decoded in 3.174 s; the twin
+  1,846,221 B, in 9.802 s), worst luma PSNR and SSIM against the floor:
+  fixture flat libx264 48.03 dB, 0.99676 against (45, 0.9937); flat
+  libx265 49.45, 0.99749 against (46, 0.9944); 360 libx264 48.44,
+  0.99625 against (45, 0.9932); 360 libx265 49.88, 0.99709 against
+  (46.5, 0.994); twin flat libx264 46.80, 0.99598 against (43.5,
+  0.9929), where it was (40.5, 0.98); twin 360 libx265 47.62, 0.99625
+  against (44.5, 0.9932), where it was (40.0, 0.98); the Auto twin flat
+  libx264 46.56, 0.99623 against (43.5, 0.9932); and R11's held cell
+  45.54, 0.99553 against (42.5, 0.9925). Each keeps its floor by 3.03 to
+  3.45 dB and 0.00303 to 0.00309.
+- Each control's miss: the tune dropped, on the fixture, 26.66 dB and
+  0.85546 (flat libx264, 18.34 dB and 0.13824 under), 26.69 and 0.85631
+  (flat libx265, 19.31 and 0.13809), 28.05 and 0.88552 (360 libx264,
+  16.95 and 0.10768) and 28.08 and 0.88631 (360 libx265, 18.42 and
+  0.10769); on the twin, lens 1 late 23.53 and 0.90719 (flat, 19.97 and
+  0.08571) and 25.77 and 0.93622 (360, 18.73 and 0.05698), both late
+  21.13 and 0.83041 (flat, 22.37 and 0.16249), the tune dropped 25.79
+  and 0.91078 (flat, 17.71 and 0.08212) and 27.95 and 0.94096 (360,
+  16.55 and 0.05224); gains off on the Auto twin 37.94 dB (5.56 dB
+  under; its SSIM 0.99559 above), and gains read at the output frame's
+  time on R11's cell 37.84 dB (4.66 dB under; 0.99521 above).
+- 19.6's "export parity and controls ≤ 15 s (M3.11)", each suite M3.11
+  added to or grew, against its base:
+  - export's `stitched` (rung 4): 107.93 s printed, 1m48.9s real (user
+    5m14.3s, sys 23.9s), and 110.75 to 114.79 s printed (111.2 to 115.2
+    s real) in the three bless runs, against the 5.5 s its `BUDGET_S`
+    prints; 75.6 to 79.6 s at unit (d), before the twin's 360 cell and
+    R11's cell joined Tier 1; 95.9 s in the heavy group's run. In the
+    heavy set.
+  - export's lib: 20.17 s (59 tests) at 7314268, from 10.7 to 11.2 s at
+    d97e39f; 13.8 to 14.0 s at unit (d), 19.0 to 19.7 s at 91b1659.
+  - export's `teardown` (new): 2.484 to 2.576 s against its 3.0 s.
+  - export's `tier2_export` in Tier 1 (five tests): 27.58 s printed,
+    28.9 to 29.5 s real, from 0.02 s; within it the preview judge's test
+    25 to 27 s, the other-driver rule's 14.8 to 17.2 s, and
+    `the_insv_bench_measures_a_small_pair` 5.2 to 5.6 s against its
+    printed 0.5 s.
+  - synth's `project` (the moving twin): 8.1 s, from 1.13 to 1.49 s.
+  - app's `stitch`: 45.1 to 47.5 s at fc048d4, 13.0 to 13.2 s without
+    M3.11's tests (12.70 s in M3.10's check); 46.1 s with rung 4's
+    window test left out, under load; that test 20.4 s alone, 17.7 s off
+    the binary. `smoke` 45.9 to 46.6 s, from 40.08 s; `agents` 7.7 to
+    8.2 s, from 5.44 s; `never_blocks` (four tests) 6.87 to 7.00 s, from
+    4.69 to 4.83 s; `never_blocks_refused` (new) 3.317 to 3.516 s
+    printed (3.70 to 3.93 s real) against its 15 s, its slowest step
+    130.3 to 143.8 ms against 250 ms.
+  - cli's `render`: 73.8 to 82.0 s at unit (d), from 62.67 s in M3.10's
+    check; 81.9 s with rung 4's test left out, under load; that test
+    25.9 s alone, 15.4 s off the binary.
+  - agent's `render`: 33.4 to 34.4 s, from 15.96 s; 21.2 s with rung 4's
+    test left out, under load; that test 23.9 s alone, 22.6 s off the
+    binary.
+  - playback's `lock`: 5.88 to 6.03 s against its 10 s.
+  - At 2b841a9 M3.11's suites took about 167 s more than the base's,
+    against the row's 15 s. After rung 4's export comparisons moved to
+    the heavy set, the everyday check keeps about 120 s of M3.11's
+    growth (export lib +9.2, `tier2_export` +29.5, `teardown` +2.5,
+    synth `project` +6.8, agent `render` +5.2, cli `render` +19.2, app
+    `stitch` +33.4, `agents` +2.5, `never_blocks` +2.2,
+    `never_blocks_refused` +3.8, `smoke` +6.2 s; three of them from runs
+    under load, and agent's `project`, 34 to 38 tests, not measured),
+    and `check --merge` runs about 152 s of M3.11's tests more
+    (`stitched` 95.9 s and the three end-to-end tests 55.7 s). No check
+    was cut and no fixture shrunk.
+- The heavy set: `fit_recovery` 107.8 s alone (91.3 s quieter),
+  `rig_fit_e2e` 34.9 s (24.7 s), `stitched` 95.9 s and rung 4's three
+  tests 17.7, 15.4 and 22.6 s off their binaries, so the everyday check
+  is about 294 s shorter (746 CPU-s, about 187 s at (user + sys)/4);
+  `cargo xtask heavy` took 404 s under load 8 to 17. The fit's suites
+  left in every check: render's `fit` 11.81 to 12.24 s against its own 3
+  s (11.78 s in the check at 8737519), cli's `rig_fit` 2.82 to 3.22 s
+  and `tier2_fit`'s two Tier 1 tests 0.0 s, 14.6 to 15.5 s, and M3.6's
+  `--geometry file=` test in cli's `frame_insv`, about 0.1 to 0.2 s
+  (2.00 to 2.13 s with it, 1.89 to 1.91 s without; the binary is M3.5's
+  and M3.7's): about 14.7 to 15.7 s, the growth of about 15 s Pat's
+  card named.
+- `cargo xtask check` passed at fc048d4 (real 19m28.181s) and at 2b841a9
+  (17m40.403s): 1987 passed, 0 failed, 76 ignored on 156 result lines,
+  from M3.10's 1931/0/72 at 7685b6d (15m9.324s). The ignored count goes
+  to 75 with the twin's 360 cell in Tier 1: 74 Tier 2 tests (M3.11's
+  `stitched_export_matches_preview`, `bench_export_4k30_from_insv` and
+  `rung4_on_the_hardware_adapter` among them) and `fit_matrix`. No check
+  has run since the fix round.
+- `cargo xtask props --base b401edf` passed all 21 targets at fc048d4
+  (1708.5 s) and 20 of 21 at 2b841a9 (1568.1 s; R2's failure). After
+  R2's fix, core's `view_props` at 100,000 cases passed its 8 properties
+  in 810.49 s (real 13m30.6s; `sticky_spin` about 357 s of it; 819.59 s
+  at M3.9's 98d2504), sphere's lib its 47 in 5.68 s, and `view_eval` its
+  13 in 0.21 to 0.22 s.
+- Clip 8's six exports, 60 frames each: the CLI's 45.3 s (flat;
+  12,517,665 B, 12 checks) and 42.8 s (360; 13,133,347 B, 14 checks),
+  agents' 45.1 and 42.7 s, and the window's whole smoke runs, 32 s of
+  play among them, 1m38.8s and 2m1.8s (`yielded` 13 and `aside` 11 on
+  the flat run).
+- The lens-short export: 29 frames, the last at 0.934267 s, where the
+  player ended (its span ends at 0.967633 s, the trim at 1.001 s). The
+  lag test: the viewer plays through every pass, and 17 to 20 frames a
+  run reach the encoder while it plays.
+- The insv bench's Tier 1 twin: peak RSS growth 141.3 to 141.9 MiB in a
+  child process of its own (three runs), where in process it read 47.9
+  to 145.4 MiB.
+- The lock suite at 0b5af2a: 20 of 20 runs passed (34 tests, real 5.65
+  to 6.14 s), and all four of its known flakes passed in the types' run;
+  the fix round didn't run it 20 times again.
+- `tools/list` stays 12,235 of its 12,288 bytes, A1's tools 7,109 of
+  7,168 and `render` 947 of 950.
+- The post round's `never_blocks` runs, each binary run alone under
+  `xvfb-run` with nothing else running, its slowest step: before the
+  split, the whole binary (four tests) failed 2 of 10 runs, both in the
+  camera file's Treat as equirect passes (278.9 and 253.9 ms), and the 8
+  that passed peaked at 196.9 to 229.9 ms in the same test (real 7.26 to
+  7.61 s); over 8 runs each, the camera test alone 85.5 to 112.0 ms
+  (real 2.27 to 2.44 s), F046's alone 81.3 to 95.4 ms, the binary
+  without F046's test 154.0 to 194.6 ms and without the camera test
+  149.7 to 177.7 ms. The four tests share the 4 cores in one process,
+  three lavapipe windows at once, and F046's export adds its decode,
+  render and libx264 threads. After (6f2403b): `never_blocks` (three
+  tests) 10 of 10, 150.4 to 196.8 ms (the pane's edits in 9 runs, F046's
+  export's end in run 1; the pane's edits 145.4 to 196.8 ms over the 10
+  and the export's end 120.6 to 159.2 ms; real 6.37 to 6.96 s);
+  `never_blocks_camera` 10
+  of 10, 86.7 to 120.8 ms (real 2.29 to 2.70 s); `never_blocks_refused`
+  8 of 8, 133.6 to 160.7 ms (real 3.79 to 4.05 s). The split costs about
+  1.7 s of Tier 1, since the camera binary writes `insv_small()` again.
+- The lock's refusal in agents' `check` (a scratch test, not kept, on
+  `InsvSpec::small()`'s project, 2 × 384² and 30 frames, dev profile;
+  two runs of 15 calls after the first): the first `check` 116.9 and
+  117.9 ms, then medians of 41.1 and 34.7 ms (30.5 to 49.5 ms), and the
+  refusal's read alone (`still::project_pair_refusal`, both lenses'
+  decoders opened in software) medians of 26.5 and 24.4 ms (20.5 to
+  31.8 ms): about two thirds of a warm `check`, which takes about 10 to
+  15 ms without it. A probe of the file takes 3.3 ms.
+
 ## Agent integration (track A): how it got here
 
 Moved byte for byte from the Status table's track A row (F072).
@@ -7184,7 +7746,9 @@ each slice's merge sweeps the list.
   zero copy, doesn't download: at 04d15be path B decoded the X5 pair at
   81 fps and dropped none. Allocating the buffers ahead, off the decode
   thread, would hide the drops if compaction makes them; the attribution
-  waits on vmstat deltas (M3.11). (as of 2026-11-14)
+  waits on odin's first run with F094's records (since M3.11, hw-test's
+  "## Memory" before and after Tier 2, and each bench's memory notes).
+  (as of 2026-12-01)
 - VA-API zero copy (path A, opt-in) rendered an X5 frame's import other
   than its download in `zero_copy_matches_copy_path` on odin twice in
   22 runs up to 04d15be, at 0d491ae and 0663e05: both times on frame 26,
@@ -7210,11 +7774,11 @@ each slice's merge sweeps the list.
 - Since M3.7 agents' `look` stitches an X5 original whose calibration
   reads, under the geometry M3.6's fit on clips 8 and 10 left the X5's
   row, provisional until takes 14 and 15 (M3.12), so seams may show,
-  and one without a calibration shows its two lenses side by side; a
-  project of such a file renders only from M3.11
-  (`not_yet`). `analyze` has no telemetry until M4 and no loudness until
-  M6. MCP 2026-07-28 isn't served; Claude Code falls back to 2025-11-25
-  (D44). (as of 2026-11-29)
+  and one without a calibration shows its two lenses side by side;
+  since M3.11 a project of such a file renders stitched in every
+  renderer (D69). `analyze` has no telemetry until M4 and no loudness
+  until M6. MCP 2026-07-28 isn't served; Claude Code falls back to
+  2025-11-25 (D44). (as of 2026-12-01)
 - The GUI under winit 0.30.13 (D36): no touchpad pinch on Wayland or
   X11 (two-finger scroll and Ctrl+scroll zoom), no file drop on Wayland
   (the command line and the Files pane open files), and on GNOME sctk's
@@ -7283,10 +7847,12 @@ each slice's merge sweeps the list.
   pictures" (`crates/media/src/doctor.rs:1714`). Since D34 the player's
   `auto` takes only a decoder whose check of the format works, so the
   viewer shows them only under the Vulkan decoder setting (and
-  `spherecut frame` only with `--decoder vulkan`), and an export never
-  decodes on Vulkan Video (`export::Decoder` is VA-API or software). The
-  wording is left for M3.21's review or the next change to doctor
-  (F125). (as of 2026-11-12)
+  `spherecut frame` only with `--decoder vulkan`); an export decodes on
+  Vulkan Video only for a camera's pair, under `auto` where doctor's
+  check of the format works or under `export::Decoder::Vulkan` (D69),
+  and a single stream's `auto` stays on VA-API (D39) while
+  `SINGLE_STREAM_FOLLOWS_K1` is false. The wording is left for M3.21's
+  review or the next change to doctor (F125). (as of 2026-12-01)
 - `spherecut frame` here: every run renders on lavapipe or the CPU
   reference and decodes in software (`auto` with no render node), so
   `hw_unsupported` and `hw_failed` as errors, `auto`'s fallback after a
@@ -7668,12 +8234,16 @@ each slice's merge sweeps the list.
   without `--reference`, which is the fast path. (as of 2026-11-14)
 - Since M3.7 frame and look stitch a camera's pair on the GPU, each lens
   decoded as any stream is (`--decoder`, and frame's `--zero-copy`; look
-  decodes by the copy path alone), but compare still refuses a pair file
-  with `not_equirect`, in `INSTA360_PAIR`'s words, and no slice of the
-  plan gives compare a pair file (M3.7's choice 7). Since M3.9 the
-  project tools make a camera file's dual-fisheye source, and the
-  renderers refuse its project `not_yet` until M3.11 (below). (as of
-  2026-11-14)
+  decodes by the copy path alone), but compare has no pair path, and no
+  slice of the plan gives it one (M3.7's choice 7): it compares a
+  camera's pair file as it is coded, its first video stream, lens 0
+  alone, whatever its metadata says, with no warning, so two pair files
+  whose first lenses match compare as alike. This entry said until
+  2026-12-01 that compare refuses a pair file, which it hasn't done
+  since compare came in (A2.5, 3e10e89). Since M3.9 the project tools
+  make a camera file's dual-fisheye source, and since M3.11 its project,
+  given to compare as `against_project`, renders stitched (D69). (as of
+  2026-12-01)
 - Plan 19.6's M3.5 row (rung 3 and `frame --reference`, 3 s) isn't met
   on the 4-core cloud box: 3.42 to 3.61 s at unit (b)'s tip in the fix
   round, and 3.60 to 3.67 s run by run at 7f444b6, with `rung3.rs` at
@@ -7759,21 +8329,27 @@ each slice's merge sweeps the list.
   `mux_video_streams_with_audio` delays a track by moving its packets
   instead (M3.5's `StartPtsDiffer`). (as of 2026-11-12)
 
-- A camera pair's project (a dual-fisheye or EAC-pair source, which
-  agents' `project create` and `set_source` now make) is refused
-  `not_yet` by every renderer outside the window until M3.11: agents'
-  `look`, `compare`, `check` and `render`, and `spherecut render` and
-  `frame --project` (exit 1), with advice for the pair's kind (D68). So
-  `check`'s `provisional_geometry` advice, which plan 11.4 asks for,
-  shows nowhere yet, and render's and frame's `provisional_geometry`
-  warning comes only beside the refusal. Any project whose camera file's
-  media is equirect is still rendered as lens 0 by the CLI and agents: a
-  schema 1 project of an `.insv` (as M3.0 (b)'s agent-made projects
-  are), and a schema 2 or 3 one that `project create` or `add_media`
-  kept equirect with `no_calibration` (a two-lens file without a
-  calibration a stitch reads, or since M3.9's R7 one whose source
-  `validate` refuses at the default tune). Only the window's export
-  refuses it, by probing the file. (as of 2026-11-29)
+- Since M3.11 a camera pair's dual-fisheye project renders stitched in
+  every renderer, by the calibration and geometry it stores: agents'
+  `look`, `compare`, `check` and `render`, `spherecut render` and `frame
+  --project`, and the window's export. `check` gives
+  `provisional_geometry`'s advice where the stored geometry is
+  provisional, and render's and frame's warning comes only where the
+  table's geometry differs from the project's. Every surface refuses by
+  name what the export refuses (`spherecut_export::source`): an equirect
+  source of a camera's pair, by what the file is (`not_equirect`, no
+  longer rendered as lens 0: a schema 1 project of an `.insv`, as M3.0
+  (b)'s agent-made projects are, or one kept equirect with
+  `no_calibration`), a camera the table refuses (`not_equirect`, in the
+  table's words), a pair whose lenses the frame lock refuses
+  (`not_equirect`, naming the field; the export's own refusal is
+  `cannot_export`), and a GoPro EAC pair, or an equirect source on a
+  file probe takes for one (`not_yet` until M3.18). Agents' `check` and
+  `render` open both lenses' decoders on each call to read the lock's
+  refusal, which no cache keeps: about 25 ms of a warm `check`'s 35 to
+  41 ms on `InsvSpec::small()`'s project in the dev profile, and caching
+  waits until an agent's loop shows the cost (M3.11's note). (as of
+  2026-12-01)
 - `validate` holds each lens's `xi_delta` within ±0.15 (D68), the reach
   of the radius scale's 0.9 to 1.1 on θ_frame on X5-shaped sets, rounded
   outward. It refuses handed-on's F038 row (ξ 0 with −0.5 accepted).
@@ -7852,23 +8428,20 @@ each slice's merge sweeps the list.
   control keys only at its next blessing; registration on V6 is measured
   at 384², not 768²; and the stitch catches a 5 or 10 % gain error on
   lens 1 only through PSNR and SSIM. (as of 2026-11-14)
-- M3.6's Tier 1 runs over plan 19.6, whose one M3.6 row is the fit's
-  recovery at 15 s. On the 4-core cloud box render's `fit_recovery`
-  takes 81.1 s (81.0 to 91.5 s over the slice) and render's `fit` binary
-  11.81 to 12.24 s for its 44 tests, against the 3 s it prints; cli's
-  `rig_fit` (2.82 to 3.22 s against 3 s) and `frame_insv` (1.83 to 2.17
-  s against 1.9 s) run over at times; `rig_fit_e2e` (25.69 to 28.5 s,
-  under its own 45 s) and tier2_fit's two Tier 1 tests (0.000 and 0.001
-  s, under 0.5 s each) have no row. The slice's four new binaries add
-  about 121 to 125 s by those ranges, and 129.45 s in the check at
-  8737519 (`fit_recovery` 81.04, `rig_fit_e2e` 33.58, `fit` 11.78 and
-  `rig_fit` 3.05 s, the review's sum), near M3's whole 137.5 s; Pat's
-  card of 2026-11-29 puts the overrun at about 130 s in all. The
-  orchestrator recommends running `fit_recovery` and `rig_fit_e2e`
-  only before merges and in `cargo xtask fit-matrix`, not in every
-  check. Pat's card is still open at M3.10's end, and until Pat answers
-  every test stays in Tier 1, as built. No check was cut and no fixture
-  shrunk (plan amendment 11). (as of 2026-11-30)
+- M3.6's fit tests left in every check run over their own shares on the
+  4-core cloud box: render's `fit` binary takes 11.81 to 12.24 s for its
+  44 tests (11.78 s in the check at 8737519), against the 3 s it prints,
+  and cli's `rig_fit` (2.82 to 3.22 s against 3 s) runs over at times;
+  with tier2_fit's two Tier 1 tests (0.0 s) they come to 14.6 to 15.5 s,
+  and about 14.7 to 15.7 s with M3.6's `--geometry file=` test, which
+  puts cli's `frame_insv` (M3.5's and M3.7's binary, its budget 1.9 s)
+  at 2.00 to 2.13 s, from 1.89 to 1.91 s without it: about the fit's 15
+  s row in plan 19.6, as Pat's card said. Pat chose on 2026-12-01 that
+  `fit_recovery` (107.8 s alone, 91.3 s quieter; 81.04 s in the check at
+  8737519) and `rig_fit_e2e` (34.9 s, 24.7 s; 33.58 s) run before every
+  push to main, in `cargo xtask check --merge`, and in `cargo xtask
+  fit-matrix`, not in every check (D60; plan amendment 13). No check was
+  cut and no fixture shrunk. (as of 2026-12-01)
 - The X5's row is M3.6's fit on clips 8 and 10, which are stand-ins for
   takes 14 and 15: provisional and stitchable, with nothing decisive but
   the gross rule. Its tilts (the fine class), Q4's A against C, its V6
@@ -7886,8 +8459,8 @@ each slice's merge sweeps the list.
   status too is M3.12's (plan amendment 11). A project made under the
   placeholder, or under the 467-character evidence m3/fit builds carried
   from the fix round's R17 to the polish round, is told
-  `provisional_geometry`'s "a different guess" (beside `not_yet` until
-  M3.11), the latter though its geometry is the same. (as of 2026-11-29)
+  `provisional_geometry`'s "a different guess" when it renders, the
+  latter though its geometry is the same. (as of 2026-12-01)
 - P-TRK's pixel half is open: plan 4.3's sweep tells no k from 0 at 5 σ
   on clips 9 and 10 (clip 9's margins 1.9 to 2.8 σ over four windows,
   clip 10's −1.5 to 1.8 σ over six), so `samples_lens_offset_is_zero`
@@ -7922,9 +8495,11 @@ each slice's merge sweeps the list.
   `an_unstitchable_cameras_file_shows_its_lenses_with_the_tables_words`.
   Agents' `project create` and `add_media` still make such a file a
   dual-fisheye source with no warning, since `camera_source` reads no
-  refusal. What a render or an export makes of such a project stays
-  M3.11's (`not_yet`). No camera's row refuses today: the tests'
-  refusing row is of no camera. (as of 2026-11-30)
+  refusal. Since M3.11 every render and export of such a project is
+  refused in the table's words (`not_equirect`), by agents' `look`,
+  `compare`, `check` and `render`, `spherecut render`, `frame --project`
+  and the window's export. No camera's row refuses today: the tests'
+  refusing row is of no camera. (as of 2026-12-01)
 - A third test of playback's lock suite,
   `base::a_shrinking_budget_mid_play_resyncs_the_pair` (M3.8,
   `tests/lock/base.rs`), fails with "the base moved only to 9"
@@ -7954,8 +8529,21 @@ each slice's merge sweeps the list.
   pairs: 8, handed_out: 11 }", the suite 5.77 to 6.82 s a run). Two more
   failures, in runs of unit (d) that kept no output (2026-11-29), can't
   be named; one took 22.47 s, a test waiting out the suite's 20 s WAIT.
-  The lock is unchanged; the look at the suite's margins takes these
-  too. (as of 2026-11-30)
+  In M3.11 the suite (34 tests, with unit (a)'s landing test, whose own
+  race of about 1 suite run in 20 0b5af2a mended) passed 20 of 20 runs
+  alone at 0b5af2a (5.65 to 6.14 s) and in both of the slice's checks
+  (fc048d4, 2b841a9), and all four of these tests passed in the types'
+  run; the fix round didn't run the suite again. M3.11 changed the lock
+  these tests drive, though not their code: a locked member that fails
+  a seek short of its end now lands the pair on its last frame
+  (`Player::failed_landings`, with the test-only
+  `LockTest.no_short_landing` as its control), and it added
+  `lock::pairs_ahead` (the viewer's lead counted in pairs, which a
+  locked pair's export yields to) and the doc-hidden `lock::differs`
+  (the fix round's oracle for R13's test, a wrapper of the open's own
+  rule); the suite has run with the landing change only alone and in
+  the slice's two checks, never under load. The look at the suite's
+  margins takes these too. (as of 2026-12-01)
 - playback's `never_blocks` (`tests/never_blocks.rs`) is flaky on the
   cloud box of 2026-11-28 (4 cores), at main as on M3.6's branch. M3.6's
   `cargo xtask check` at 2daa4dc stopped on
@@ -7999,7 +8587,9 @@ each slice's merge sweeps the list.
   at 10 s on paper with the overrun named, to be looked at again when M3
   is done, so M3's budgets still sum to 137.5 s and M3.13 has no share
   of the row left (plan amendment 12). No check was cut and no fixture
-  shrunk. (as of 2026-11-30)
+  shrunk. Since M3.11 `stitch.rs` also holds M3.11's window tests, which
+  count against M3.11's row, not this one: 45.1 to 47.5 s with them and
+  13.0 to 13.2 s without at fc048d4. (as of 2026-12-01)
 - `ViewerResources::new` builds the six rig pipelines (both filters,
   under debug off, the weights and the seam difference) once, in
   `run::install` before the first frame: about 205 ms on lavapipe, where
@@ -8032,6 +8622,98 @@ each slice's merge sweeps the list.
   `xi_delta`, which every edit sends as stored; and the pane's
   `band_range` copies `feather_at`'s room term from sphere, which a
   sphere method would replace. (as of 2026-11-30)
+- M3.11's hardware rows haven't run: `stitched_export_matches_preview`
+  (H1), `bench_export_4k30_from_insv` (H2), F095's Vulkan Video row in
+  `bench_export_4k30_vaapi` (H3), F052's colour note on every VA-API
+  file (H4), hw-test's "## Memory" and the memory notes (H5), clip 8's
+  six exports from the CLI, agents and the window (H7) and
+  `rung4_on_the_hardware_adapter` (H8) wait for odin's next run, with
+  M3.6's Tier 2 run and M3.10's rows; huginn's read "pending huginn".
+  The command is in M3.11's note above. Clip 8 has been exported
+  stitched only on the cloud box, 2 s from each surface, decoded in
+  software and rendered on lavapipe, and the review read every Tier 2
+  row and ran none. It expects H8's fixture through `h264_vaapi` and
+  `hevc_vaapi` may miss M2's VA-API floors by 0.2 to 1.2 dB on PSNR
+  (perf.md's grid gaps); a floor re-blessed from a miss is a reviewed
+  change (plan 12). (as of 2026-12-01)
+- Plan 19.6's "export parity and controls ≤ 15 s (M3.11)" isn't met on
+  the 4-core cloud box, even with rung 4's export comparisons in the
+  heavy set by Pat's choice of 2026-12-01: the everyday check keeps
+  about 120 s of M3.11's growth (the biggest shares app's `stitch` +33.4
+  s, `tier2_export`'s Tier 1 +29.5 s, cli's `render` +19.2 s and
+  export's lib +9.2 s), and `cargo xtask check --merge` runs about 152 s
+  more (`stitched` 95.9 s, the three end-to-end tests 55.7 s). The row
+  stays at 15 s on paper with the overrun named, to be looked at again
+  when M3 is done (plan amendment 13); `teardown.rs`'s 3.0 s stays in
+  the everyday check and is counted in it, and the post round's
+  `never_blocks_camera` adds about 1.7 s. No check was cut and no
+  fixture shrunk. (as of 2026-12-01)
+- The 360 codec depends on the surface: the window's `set_output` makes
+  the codec follow the output's kind (HEVC for 360), agents'
+  `set_output` keeps the project's (H.264 by default), and the CLI's
+  `--preset` keeps it by D51's rule. Clip 8's 360 files from the CLI and
+  agents are H.264, the window's HEVC, 43.17 dB apart. It stays so by
+  the orchestrator's settlement of 2026-12-01 (agents keep the project's
+  codec by D51's rule, the window follows the kind), and M3.21's review
+  looks at it again (plan amendment 13). (as of 2026-12-01)
+- `validate` refuses an Auto gains ratio past about ±1419.565
+  (2·ln(f64::MAX), Q6), but the rig's pack casts the gains to f32, so
+  between about 177.45 and that bound a gain reaches the shader as
+  infinite. On lavapipe the picture saturates from |L| ≈ 20 (170, 177,
+  178 and 1000 give the same pixels), so no pixel changes there; f32
+  gives an exact 0 only from about 207.94, and the NaN path (inf × 0) is
+  unverified on RADV. Whether Auto keeps to Fixed's (0.25, 4.0) is
+  M3.15's. (as of 2026-12-01)
+- The app's lag test
+  (`the_export_yields_while_a_locked_pairs_lens_lags`) writes a 20 s
+  file of the small spec, so that its viewer plays through every pass of
+  both exports: 4.3 s to write alone, 12.6 to 13.4 s inside the whole
+  `stitch.rs`. A file kept between runs, or a shorter play that still
+  holds the viewer playing, is open. (as of 2026-12-01)
+- During the window's clip 8 exports on the cloud box (xvfb-run,
+  lavapipe, two 3840² HEVC lenses decoded in software) the viewer showed
+  6 frames over 32 s of play (84 pairs dropped, `pair_wait` p99 29 s).
+  Only odin's run (H7) can say what the viewer does beside an export on
+  hardware. (as of 2026-12-01)
+- The app's `never_blocks` steps are held to 250 ms on the 4-core cloud
+  box, where one binary's tests share the cores. With four tests (F046's
+  export test among them) 2 of 10 whole runs with nothing else running
+  failed in the camera file's test ("Treat as equirect: a step took
+  278.870976ms", and 253.9 ms), which alone takes 85.5 to 112.0 ms.
+  Since M3.11's post round (6f2403b) that test is a binary of its own
+  (`never_blocks_camera.rs`, slowest step 86.7 to 120.8 ms over 10
+  runs), as the refused pair's is (`never_blocks_refused.rs`, 133.6 to
+  160.7 ms over 8), and the three left in `never_blocks.rs` peak at
+  150.4 to 196.8 ms over 10: about 53 ms under the bound at worst, which
+  a busier box can still use up. The bound stays. Two of `stitch.rs`'s
+  export tests missed their 20 s waits once at load 11 to 17 and passed
+  again at load 2.5 to 6. (as of 2026-12-01)
+- The teardown test (`crates/export/tests/teardown.rs`) reads threads,
+  wgpu devices and open files only around software-decoded,
+  libx264-encoded exports, so a leak of the VA-API device a VA-API
+  encode opens, or of the Vulkan Video or VA-API download decoders K1
+  picks under `Decoder::Auto`, is untested in Tier 1 and on odin alike.
+  Their teardown goes to M3.17's hardware pass as a Tier 2h row (the
+  orchestrator, 2026-12-01). It reads no memory, and gets no
+  resident-memory reading now: a leak that holds memory without a
+  thread, device or file passes. (as of 2026-12-01)
+- Free's correction rotation reaches a half turn where a key leaves near
+  its spin cap far off the chord (R2's seed: 6.36 of 6.83 rad/s, 72°
+  off), which M2.2's short-way log flipped: a 0.01° drag turned the view
+  by 179.997°. Since M3.11's R2 (2f78d73) R's log is taken on SU(2), the
+  drag moves 0.0120°, and `view_props` passes at 100,000 cases. Whether
+  Free should cap the ends' turn off the chord, so that the correction
+  stays small, is open, for M3.21's review (D50; plan amendment 13).
+  (as of 2026-12-01)
+- CI's check job (`.github/workflows/check.yml`) runs `cargo xtask
+  check`, which now leaves the heavy set out, and the workflow's header
+  still says that is what the building agent runs before a push; the
+  building agent runs `cargo xtask check --merge`. The header is left as
+  it is, since pushing a file under `.github/workflows/` needs a token
+  with the `workflow` scope. The job stays `cargo xtask check` until Pat
+  turns its push trigger on, when it should run `cargo xtask check
+  --merge` (the orchestrator, 2026-12-01; D78's notes). (as of
+  2026-12-01)
 
 ## Next
 
@@ -8061,35 +8743,46 @@ each slice's merge sweeps the list.
    that row, with the Stitch pane, the lock's notices and the stitched
    smoke run (its note above; D70, plan amendment 12); its stitched
    `gui_smoke` run, the stitched bench and rung 5 on hardware wait for
-   odin's next run (Known issues). Work, parked by Pat's order of
-   2026-11-14, resumed with M3.6 on 2026-11-28. Next is M3.11, export
-   from the pair: it lifts `not_yet` and the window's "Stitched export
-   arrives with M3.11", its tests look for `check`'s
-   `provisional_geometry` advice, and it takes what a render makes of a
-   camera the table refuses (Known issues) and the landing playback
-   lacks after a locked member fails a seek or a step (plan amendment
-   6). M3.12 waits for takes 14 and 15, and nothing waits for it. Plan
-   amendments 5 to 12 record what M3.4, M3.8, the review-fix slice,
-   M3.5, M3.9, M3.7, M3.6 and M3.10 settled for the slices after them.
-   Pat's questions from M3.10: the stitched gate's reading of "UI p99
-   within refresh" (each pass's own work at a p99 under one refresh
-   period, as D53 reads the words, since no 60 Hz run on record meets
-   their letter), and the kittests row, 26.4 to 26.9 s against the 10 s
-   M3.10 shares with M3.13, kept at 10 s and looked at again when M3 is
-   done (plan amendment 12). Pat's questions where M3.6 changes them:
-   the card of 2026-11-29 on M3.6's Tier 1, still open (about 121 to 125
-   s of new suites, 129.45 s in the check at 8737519, against the fit's
-   15 s row; the orchestrator recommends running `fit_recovery` and
-   `rig_fit_e2e` only before merges and in `cargo xtask fit-matrix`, not
-   in every check, and every test stays in Tier 1 until Pat answers);
-   amendment 11's open questions, among them whether `superseded()`
-   should compare a provisional entry's conventions and status as well
-   as its evidence, the evidence's length, `QuestionId::ALL`'s order (Q5
-   before Q6), Q2a's redirect, and whether the thumbnail gate should
-   bound the tilt; F026's handedness, which Pat can settle from memory
-   of clip 8 (Known issues); and the orchestrator's five settlements,
-   which stand for Pat to overrule. Pat answered the card on 19.6's M3.7
-   row on 2026-11-28: keep 7 s and look at it again when M3 is done.
+   odin's next run (Known issues). M3.11, export from the pair, is built
+   and reviewed on `m3/export`, its fix round's R1 to R32 answered (its
+   note above; D69, plan amendment 13). Its gates come next, before the
+   merge: `cargo xtask check --merge` (the check, then the heavy set, by
+   Pat's choice of 2026-12-01), compat against FFmpeg 8.1.3 and 9.0.2,
+   and `cargo xtask props --base b401edf`; then odin's run of M3.11's
+   rows, H1 to H8 (`stitched_export_matches_preview`,
+   `bench_export_4k30_from_insv`, F095's row, F052's colour notes,
+   hw-test's "## Memory", clip 8's six exports and
+   `rung4_on_the_hardware_adapter`), by the command in its note, beside
+   M3.6's Tier 2 run and M3.10's rows; and on odin's rows unit (a)'s
+   post-odin round, if they ask for code. M3.11b, the decode onto the
+   export's own device (K1's Redirect 2), takes H2's 8K30 row. Then
+   M3.12, which waits for takes 14 and 15, and nothing waits for it.
+   Work, parked by Pat's order of 2026-11-14, resumed with M3.6 on
+   2026-11-28. Plan amendments 5 to 13 record what M3.4, M3.8, the
+   review-fix slice, M3.5, M3.9, M3.7, M3.6, M3.10 and M3.11 settled for
+   the slices after them. Pat answered M3.6's card of 2026-11-29 on its
+   Tier 1 on 2026-12-01 at 00:19Z, and M3.11's at 01:34Z, both "Run the
+   heavy ones before merges" (plan amendment 13). Pat's question from
+   M3.11: whether Free should cap the ends' turn off the chord (R2), for
+   M3.21's review; the orchestrator settled the rest on 2026-12-01, and
+   those stand for Pat to overrule (F095's row stays a skip, agents'
+   `set_output` keeps the project's codec, CI's check runs `--merge`
+   once its push trigger is on, and the rest in plan amendment 13).
+   Pat's questions from M3.10: the stitched gate's
+   reading of "UI p99 within refresh" (each pass's own work at a p99
+   under one refresh period, as D53 reads the words, since no 60 Hz run
+   on record meets their letter), and the kittests row, 26.4 to 26.9 s
+   against the 10 s M3.10 shares with M3.13, kept at 10 s and looked at
+   again when M3 is done (plan amendment 12). Pat's questions where M3.6
+   changes them: amendment 11's open questions, among them whether
+   `superseded()` should compare a provisional entry's conventions and
+   status as well as its evidence, the evidence's length,
+   `QuestionId::ALL`'s order (Q5 before Q6), Q2a's redirect, and whether
+   the thumbnail gate should bound the tilt; F026's handedness, which
+   Pat can settle from memory of clip 8 (Known issues); and the
+   orchestrator's five settlements, which stand for Pat to overrule. Pat
+   answered the card on 19.6's M3.7 row on 2026-11-28: keep 7 s and look
+   at it again when M3 is done.
    Still open from M3.7: the LOD margin, which M3.7 measured (a crescent
    of up to 0.206°, 2.2 px at LOD 0, only where a tune passes the
    coverage rule by less than the two lenses' margins: whether

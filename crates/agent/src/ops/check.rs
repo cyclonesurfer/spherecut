@@ -873,10 +873,11 @@ fn youtube_360(f: &File, rules: &mut Vec<Rule>, tips: &mut Vec<Advice>) {
 
 /// `spherical_metadata` failed: the fix depends on what the picture is.
 /// An Insta360 pair whose calibration reads ([`still::pair_reads`]) is
-/// never called unstitched: frame and look stitch it, and a project of
-/// it renders from M3.11. One whose calibration doesn't read is shown as
-/// its lenses, in project create's words; so is one whose camera the
-/// table refuses to stitch ([`still::pair_refused`]), in the refusal's.
+/// never called unstitched: frame and look stitch it, and render renders
+/// a project of it stitched, by the project's own source. One whose
+/// calibration doesn't read is shown as its lenses, in project create's
+/// words; so is one whose camera the table refuses to stitch
+/// ([`still::pair_refused`]), in the refusal's.
 fn no_sphere(f: &File) -> Rule {
     const AS_LENSES: &str = "frame --lens 0|1 and look show each lens as coded; the camera \
                              maker's app makes a tagged equirect of it";
@@ -893,8 +894,8 @@ fn no_sphere(f: &File) -> Rule {
         Layout::Insta360DualFisheye if still::pair_reads(f.r) => (
             "it is an Insta360 camera's pair of lenses, with no spherical metadata: frame and \
              look stitch it",
-            "make a project of it with project create, which render renders as a tagged \
-             equirect from M3.11",
+            "make a project of it with project create, which render renders stitched, as a \
+             tagged equirect",
         ),
         Layout::Insta360DualFisheye => (
             "it is an Insta360 camera's pair of lenses with no calibration: shown as its \
@@ -1233,17 +1234,9 @@ const RENDER_NAME: &str = "render.mp4";
 fn run_project(path: &Path, target: Option<Target>, cx: &Ctx) -> Result<Value, ToolError> {
     let loaded = sequence::load(cx, "project", path)?;
     let geometry = geometry_advice(loaded.media.id, &loaded.media.source);
-    let media =
-        spherecut_media::probe::probe_cancellable(loaded.opened.source(), cx.call.interrupt())
-            .map_err(|e| {
-                cx.call.check().err().unwrap_or_else(|| {
-                    let (code, message) = super::probe::words(e.code());
-                    let named = sequence::media_named(loaded.media.id);
-                    ToolError::new(code, format!("{named}: {message}"))
-                        .at("project")
-                        .next("probe the project's media file")
-                })
-            })?;
+    let media = media_report(&loaded, cx)?;
+    sequence::refuse("project", &loaded.media, &media)?;
+    sequence::refuse_lock("project", &loaded, &media, cx)?;
     cx.call.check()?;
     let bits = media
         .streams
@@ -1288,6 +1281,25 @@ fn run_project(path: &Path, target: Option<Target>, cx: &Ctx) -> Result<Value, T
     Ok(v)
 }
 
+/// The probe of `loaded`'s media file, through the descriptor `load`
+/// opened, stopped with the call; its failure in probe's words at
+/// `project`, the media named by id (F051). check and render probe a
+/// project's media with it before [`sequence::refuse`] and
+/// [`sequence::refuse_lock`].
+pub(crate) fn media_report(loaded: &sequence::Loaded, cx: &Ctx) -> Result<ProbeReport, ToolError> {
+    spherecut_media::probe::probe_cancellable(loaded.opened.source(), cx.call.interrupt()).map_err(
+        |e| {
+            cx.call.check().err().unwrap_or_else(|| {
+                let (code, message) = super::probe::words(e.code());
+                let named = sequence::media_named(loaded.media.id);
+                ToolError::new(code, format!("{named}: {message}"))
+                    .at("project")
+                    .next("probe the project's media file")
+            })
+        },
+    )
+}
+
 /// The `provisional_geometry` advice for a project whose clip's media
 /// `id` has `source` (M3 plan 11.4): a camera's pair stitched by a
 /// provisional geometry, and, when the built-in table has since
@@ -1295,9 +1307,6 @@ fn run_project(path: &Path, target: Option<Target>, cx: &Ctx) -> Result<Value, T
 /// the project's geometry, so this only says so. The stored evidence is
 /// the project's text and stays out of the message (F051); the table's is
 /// Spherecut's own.
-///
-/// `sequence::load` refuses a camera's pair `not_yet` until M3.11, so no
-/// call reaches this yet: its test calls it.
 fn geometry_advice(id: MediaId, source: &Source) -> Option<Advice> {
     let Source::DualFisheye(d) = source else {
         return None;

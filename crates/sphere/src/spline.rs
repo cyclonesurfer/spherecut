@@ -355,6 +355,18 @@ pub fn log(q: DQuat) -> DVec3 {
     v * (angle / s)
 }
 
+/// The rotation vector of a unit quaternion on SU(2): the angle in
+/// [0, 2π], so a rotation passing a half turn keeps its axis ([`log`]
+/// takes the short way, whose axis flips there). `exp` inverts it.
+fn log_wound(q: DQuat) -> DVec3 {
+    let v = q.xyz();
+    let s = v.length();
+    if s < 1e-300 {
+        return DVec3::ZERO;
+    }
+    v * (2.0 * s.atan2(q.w) / s)
+}
+
 /// The rotation by the rotation vector `v`.
 pub fn exp(v: DVec3) -> DQuat {
     let angle = v.length();
@@ -440,6 +452,15 @@ pub fn smooth_omega(d0: DVec3, h0: f64, d1: DVec3, h1: f64) -> DVec3 {
 /// follows the correction's, which a tiny move of a key turns anywhere
 /// (the 100,000-case property test found a 0.001° nudge moving the view
 /// 0.05°).
+///
+/// `R` is small only while the ends turn near the chord: an end that
+/// leaves near its 3× cap far off the chord makes it a half turn or more.
+/// So it is taken on SU(2) with its winding, its angle in [0, 2π], from
+/// the keys' relative rotation signed as the chord's own `exp`: the
+/// short way's [`log`] flips its axis as it passes a half turn, and a
+/// 0.01° drag of a key there turned the segment 179.997° mid-way (M3.11's
+/// review, view_props' seed 4f63342b). Only near a whole turn is its axis
+/// ill-conditioned.
 pub fn rotation_hermite(
     q0: DQuat,
     q1: DQuat,
@@ -453,9 +474,16 @@ pub fn rotation_hermite(
     // In q0's and q1's own frames, as they are multiplied on the right.
     let a = q0.conjugate() * (w0 * (h / 3.0));
     let c = q1.conjugate() * (w1 * (h / 3.0));
+    let turn = q0.conjugate() * delta;
+    let m = turn - a - c;
+    // The keys' relative rotation with the sign of the chord's own
+    // exp (whole turns and all), so the correction is the identity, not
+    // a whole turn, when the turns share an axis, and it is taken on
+    // SU(2): past a half turn it keeps its axis instead of jumping to
+    // the other way round.
     let rel = q0.conjugate() * q1;
-    let m = q0.conjugate() * delta - a - c;
-    let r = log(exp(-m) * exp(-a) * rel * exp(-c));
+    let rel = if rel.dot(exp(turn)) < 0.0 { -rel } else { rel };
+    let r = log_wound(exp(-m) * exp(-a) * rel * exp(-c));
     let v = 1.0 - u;
     let b1 = 1.0 - v * v * v;
     let b2 = u * u * (3.0 - 2.0 * u);

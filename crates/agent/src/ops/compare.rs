@@ -160,8 +160,20 @@ pub fn run(req: Request, cx: &Ctx) -> Result<(Value, Vec<rpc::Image>), ToolError
                 )
                 .valid("a project whose output has file's shape"));
             }
-            let renderer = sequence::Renderer::open(&loaded, &gpu, &stop, &mut warnings)
-                .map_err(|f| failed(cx, &f, "against_project"))?;
+            let renderer =
+                sequence::Renderer::open(&loaded, "against_project", &gpu, &stop, &mut warnings)
+                    .map_err(|u| match u {
+                        sequence::Unopened::Refused(e) => e,
+                        sequence::Unopened::Failed(f) => failed(cx, &f, "against_project"),
+                    })?;
+            // A camera's pair's frames end where the pair does, as the
+            // export's (the M3.11 review's R6).
+            let at = if req.from.is_some() {
+                "from"
+            } else {
+                "against_project"
+            };
+            let frames = frames.ended_at(renderer.end(), at)?;
             Against::Project {
                 path: p.clone(),
                 loaded,
@@ -277,7 +289,7 @@ pub fn run(req: Request, cx: &Ctx) -> Result<(Value, Vec<rpc::Image>), ToolError
                 })?;
                 let b = renderer
                     .seek(frames.source(n), &mut warnings)
-                    .map_err(|f| at_time(cx, &f, arg, renderer.still().info()))?;
+                    .map_err(|f| at_time(cx, &f, arg, renderer.info()))?;
                 let views = frames.views(&loaded.project, n, size);
                 let img = renderer
                     .render(&b, &views, Depth::Sixteen)

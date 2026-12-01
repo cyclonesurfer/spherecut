@@ -19,8 +19,10 @@ use spherecut_agent::tools::Spherecut;
 use spherecut_agent::{Roots, ToolError};
 use spherecut_camera::insta360::known;
 use spherecut_core::cancel::StopSource;
+use spherecut_core::project::{DualFisheye, Edit, Source, file};
 use spherecut_media::inject::{self, EntryEdit, TrackKind};
 use spherecut_media::spherical::{Projection, StereoMode, write};
+use spherecut_sphere::rig::{Geometry, Status};
 use spherecut_synth::insv::{Field, InsvFault, InsvSpec, write_insv};
 use spherecut_synth::media::{self, Audio, Codec, Spec};
 use spherecut_testkit::control::must_fail;
@@ -701,8 +703,10 @@ fn a_refused_camera_isnt_called_stitchable() {
     );
     let r = create("small.spherecut", &small);
     assert_eq!(r["media"][0]["source"]["kind"], "dual_fisheye", "{r}");
-    // What check says of the refused file's project (`not_yet` until
-    // M3.11, plan 14), printed beside what create made.
+    // What check says of the refused file's project: refused
+    // `not_equirect` in the table's words, the media named by id, which
+    // tests/project.rs's a_refused_cameras_project_is_refused_in_the_tables_words
+    // holds; printed beside what create made.
     let cx = CallCx::standalone(Instant::now() + Duration::from_secs(50));
     let project = json!({"project": d.0.join("refused.spherecut")});
     let of_project = match tools.call("check", project, &cx) {
@@ -731,5 +735,101 @@ fn a_refused_camera_isnt_called_stitchable() {
         began.elapsed().as_secs_f64(),
         made["media"][0]["source"],
         made["warnings"],
+    );
+}
+
+/// check of a dual-fisheye project stitched by a provisional geometry
+/// advises `provisional_geometry` (M3 plan 11.4, amendment 9): `project
+/// create` of `InsvSpec::small()`'s file (two frames), whose source the
+/// X5's row gives a provisional geometry, read from the project's source
+/// and never assumed. The advice is `geometry_advice`'s words for that
+/// source, the media named by id (F051). Control: the same project with
+/// its stored geometry's status `User`, the source rewritten through
+/// core's project file and saved, whose check gives no such advice.
+#[test]
+fn check_of_a_provisional_pair_project_advises_provisional_geometry() {
+    let began = Instant::now();
+    let d = TempDir::new("provisional");
+    let spec = InsvSpec {
+        frames: 2,
+        ..InsvSpec::small()
+    };
+    let file = write_insv(&spec, &d.0.join("small")).unwrap().master;
+    let tools = Spherecut::new(Roots::new(std::slice::from_ref(&d.0), Some(&d.0)).unwrap());
+    let call = |tool: &str, args: Value| {
+        let cx = CallCx::standalone(Instant::now() + Duration::from_secs(50));
+        tools
+            .call(tool, args.clone(), &cx)
+            .unwrap_or_else(|e| panic!("{tool} {args}: {e:?}"))
+            .result
+    };
+    let path = d.0.join("small.spherecut");
+    call("project", json!({"file": path, "create": {"media": file}}));
+    let project = file::load(&path).unwrap();
+    let media = project.media()[0].clone();
+    let Source::DualFisheye(source) = &media.source else {
+        panic!("{:?}", media.source);
+    };
+    assert_eq!(
+        source.geometry.status,
+        Status::Provisional,
+        "the X5 row's status, as project create stored it"
+    );
+    let mut words =
+        "the project's media 1 is stitched by a provisional lens geometry, which its seam may show"
+            .to_owned();
+    let superseded = spherecut_media::project::superseded_by_table(source);
+    if let Some(s) = &superseded {
+        let now = match s.status {
+            Status::Settled => "a settled one",
+            _ => "a different guess",
+        };
+        words.push_str(&format!(
+            "; Spherecut's table of cameras now has {now} ({}), which the project takes only by \
+             an edit",
+            s.evidence
+        ));
+    }
+    // The advice `provisional_geometry` in those words, once.
+    let advises = |checked: &Value| -> Result<(), String> {
+        let found: Vec<&Value> = checked["advice"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|a| a["id"] == "provisional_geometry")
+            .collect();
+        match found.as_slice() {
+            [a] if a["message"] == words.as_str() => Ok(()),
+            other => Err(format!("{other:?} in {checked}")),
+        }
+    };
+    let checked = call("check", json!({"project": path}));
+    advises(&checked).unwrap();
+
+    // The same source, the user's.
+    let mut users = project.clone();
+    let mine = DualFisheye {
+        geometry: Geometry {
+            status: Status::User,
+            ..source.geometry.clone()
+        },
+        ..(**source).clone()
+    };
+    users
+        .apply(&[Edit::SetSource {
+            media: media.id,
+            source: Source::DualFisheye(Box::new(mine)),
+        }])
+        .unwrap();
+    let user = d.0.join("user.spherecut");
+    file::save(&users, &user).unwrap();
+    let theirs = call("check", json!({"project": user}));
+    must_fail("the user's geometry", advises(&theirs));
+    eprintln!(
+        "check_of_a_provisional_pair_project_advises_provisional_geometry: {:.3} s; superseded: \
+         {}; the advice {}",
+        began.elapsed().as_secs_f64(),
+        superseded.is_some(),
+        checked["advice"]
     );
 }

@@ -5,8 +5,10 @@
 //! opens fresh, saying so; a project changed on disk isn't saved over,
 //! while Save as still works; and an agent's project of a camera's raw
 //! file stays open once its lenses do (m3-plan 13.1), while the file
-//! opened alone makes no project, and its export waits for the stitch
-//! by what the file holds (13.2).
+//! opened alone makes no project. An agent's project of a camera's file
+//! exports stitched (section 12), and a raw file's lenses held as one
+//! picture are refused by what the file holds, in the export's words
+//! (`spherecut_export::source`; 13.2).
 //!
 //! The agent's calls are `spherecut call`'s ([`spherecut_agent::call`]),
 //! made from the test's thread between the window's frames. Each test
@@ -23,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
 use spherecut_agent::error::codes;
 use spherecut_agent::rpc::CallCx;
@@ -36,8 +38,10 @@ use spherecut_app::viewer::{DrawKey, RawShown, ViewerResources};
 use spherecut_core::blocking::{OnBlock, mark_ui_thread_with, unmark_ui_thread};
 use spherecut_core::project::file;
 use spherecut_export::ExportError;
+use spherecut_export::source::{Refusal, refusal};
 use spherecut_media::backend::FfmpegBackend;
 use spherecut_media::encode::MuxedAs;
+use spherecut_media::probe::probe;
 use spherecut_synth::Pattern;
 use spherecut_synth::media::{self, Codec, Spec};
 use spherecut_testkit::control::must_fail;
@@ -437,6 +441,46 @@ fn no_pairs_key(key: Option<&DrawKey>) -> Result<(), String> {
     }
 }
 
+/// The export's refusal of the open project's media in its words of the
+/// media's path (`spherecut_export::source`), on the test's own probe of
+/// the file, read off the window's thread.
+fn refusal_words(h: &H) -> Option<String> {
+    let media = doc(h).media().expect("the project's media").clone();
+    let report = elsewhere(|| probe(&media.path).unwrap());
+    refusal(&media, &report).map(|r| r.message(&media.path))
+}
+
+/// The export window opened (Ctrl+E): whether its Start is on, and the
+/// refusal's words it shows (each names the media's file first, "{path}
+/// is ..." or "{path} holds ..."); its Start clicked, and whether that
+/// started an export,
+/// which is left to run; then the window closed.
+fn export_window(h: &mut H) -> (bool, Vec<String>, bool) {
+    h.key_press_modifiers(Modifiers::COMMAND, Key::E);
+    step(h);
+    assert!(h.state().state.export.open);
+    let path = doc(h).media().expect("the project's media").path.clone();
+    let named = format!("{} ", path.display());
+    let on = !h.get_by_label("Start").accesskit_node().is_disabled();
+    let words = h
+        .query_all_by_label_contains(&named)
+        // A label's words are its node's value (AccessKit's
+        // `Role::Label`), as kittest reads them.
+        .filter_map(|n| n.accesskit_node().value())
+        .filter(|w| w.starts_with(&named))
+        .collect();
+    let started = if on {
+        false
+    } else {
+        h.get_by_label("Start").click();
+        step(h);
+        h.state().state.export.running()
+    };
+    h.get_by_label("Close").click();
+    step(h);
+    (on, words, started)
+}
+
 /// An agent's project of a camera's file stays open (m3-plan 13.1), a
 /// project like any other. First the plan's case: a copy of
 /// `insv_small()`, whose media the agent's `project create` makes a dual
@@ -444,16 +488,20 @@ fn no_pairs_key(key: Option<&DrawKey>) -> Result<(), String> {
 /// locked and stitched through a rig, the viewer's painted key a pair's
 /// (two slots of one clip time, from two streams, under the rig), with no
 /// Lenses notice; its path, name, trim, undo step and lock are kept, so
-/// an agent's edit waits for it; the export waits for the stitched export
-/// (m3-plan 13.2); a marker is an edit, and it saves. Then, in the same
-/// window, an agent's project of a camera's raw file that names no
+/// an agent's edit waits for it; the export window's Start is on with no
+/// refusal (its export is `an_agent_made_insv_projects_export_is_stitched`'s;
+/// m3-plan 12, 13.2); a marker is an edit, and it saves. Then, in the
+/// same window, an agent's project of a camera's raw file that names no
 /// camera: the window opens it on the clip's one stream, the probe finds
 /// the file's two lenses, and they open side by side in the project's raw
 /// view, no pair's key painted, with the project, its history, its lock
-/// and its notices kept; a zoom there makes no edit, the export waits, a
-/// marker is an edit, and it saves. Controls: that raw file's project
-/// isn't stitched; the raw view's key given to the pair's check, and the
-/// stitched pair's to the raw view's.
+/// and its notices kept; a zoom there makes no edit, the export window
+/// shows `Refusal::SameSizeStreams`'s words of the file, two streams of
+/// one size that no stitch is offered for (the M3.11 review's R4; through
+/// `spherecut_export::source`, on the test's own probe) with Start off,
+/// which starts none, a marker is an edit, and it saves. Controls: that
+/// raw file's project isn't stitched; the raw view's key given to the
+/// pair's check, and the stitched pair's to the raw view's.
 #[test]
 fn an_agent_made_insv_project_stays_open() {
     let camera = Folder::of("agents-insv-camera", |dir| {
@@ -493,16 +541,10 @@ fn an_agent_made_insv_project_stays_open() {
     assert_eq!(notice(&h, NoticeKind::Lenses), None);
     let e = camera.trim("10f").unwrap_err();
     assert_eq!(e.code, codes::PROJECT_LOCKED, "{e:?}");
-    // The export would render one lens as an equirect: Start starts none.
-    h.key_press_modifiers(Modifiers::COMMAND, Key::E);
-    step(&mut h);
-    assert!(h.state().state.export.open);
-    h.get_by_label("Stitched export arrives with M3.11");
-    h.get_by_label("Start").click();
-    step(&mut h);
-    assert!(!h.state().state.export.running(), "a lens exported as 360");
-    h.get_by_label("Close").click();
-    step(&mut h);
+    // The export follows the stitched source: Start is on, with no
+    // refusal.
+    let (on, shown, _) = export_window(&mut h);
+    assert!(on && shown.is_empty(), "Start on {on}, {shown:?}");
     // A marker is an edit, and the project saves with it.
     h.key_press(Key::M);
     step(&mut h);
@@ -579,16 +621,17 @@ fn an_agent_made_insv_project_stays_open() {
         Some("Set trim (spherecut call)")
     );
     assert!(!doc(&h).dirty());
-    // The export would render one lens as an equirect: Start starts none.
-    h.key_press_modifiers(Modifiers::COMMAND, Key::E);
-    step(&mut h);
-    assert!(h.state().state.export.open);
-    h.get_by_label("Stitched export arrives with M3.11");
-    h.get_by_label("Start").click();
-    step(&mut h);
-    assert!(!h.state().state.export.running(), "a lens exported as 360");
-    h.get_by_label("Close").click();
-    step(&mut h);
+    // The export would render one lens as an equirect: the window says
+    // so in the export's words, and Start starts none.
+    let words = refusal_words(&h).expect("the raw file's refusal");
+    assert_eq!(
+        words,
+        Refusal::SameSizeStreams { streams: 2 }.message(&f.clip)
+    );
+    let (on, shown, started) = export_window(&mut h);
+    assert!(!on, "Start is on");
+    assert_eq!(shown, [words]);
+    assert!(!started, "a lens exported as 360");
     assert!(!h.state().state.export.open);
     // A marker is an edit, and the project saves with it.
     h.key_press(Key::M);
@@ -633,13 +676,16 @@ fn an_insv_opened_alone_opens_its_lenses_without_a_project() {
     finish(h);
 }
 
-/// The export of a camera's raw file waits for the stitch (m3-plan 13.2)
-/// by what the file holds, not by what the viewer has opened of it. With
-/// the probe that would open its lenses put off, the file opened alone
-/// shows its one stream in an untitled project, and an export of it,
-/// started as the smoke run starts its own, is refused, naming the
-/// lenses, with nothing written. A guard that read the viewer's streams
-/// lets it through.
+/// The export of a camera's raw file whose lenses are held as one picture
+/// is refused (m3-plan 13.2) by what the file holds, not by what the
+/// viewer has opened of it. With the probe that would open its lenses put
+/// off, the file opened alone shows its one stream in an untitled
+/// project, and an export of it, started as the smoke run starts its
+/// own, is refused in `Refusal::SameSizeStreams`'s words of the file
+/// (the M3.11 review's R4; through `spherecut_export::source`, on the
+/// test's own probe), which
+/// the export's notice carries, with nothing written. A guard that read
+/// the viewer's streams lets it through.
 #[test]
 fn an_insv_s_export_is_refused_before_its_lenses_open() {
     let f = Folder::lenses("agents-insv-export");
@@ -652,17 +698,18 @@ fn an_insv_s_export_is_refused_before_its_lenses_open() {
     h.state_mut().state.export_span(out.clone(), None, true);
     assert!(h.state().state.export.running());
     until(&mut h, "the export's start", |a| !a.state.export.running());
-    let s = &h.state().state;
-    assert_eq!(s.columns(), 1, "the lenses opened");
-    match &s.export.last {
-        Some(Err(ExportError::Invalid(why))) => assert!(
-            why.contains("is a camera's raw file, its 2 lenses side by side"),
-            "{why}"
-        ),
-        other => panic!("not refused as a camera's raw file: {other:?}"),
+    assert_eq!(h.state().state.columns(), 1, "the lenses opened");
+    let words = refusal_words(&h).expect("the raw file's refusal");
+    assert_eq!(
+        words,
+        Refusal::SameSizeStreams { streams: 2 }.message(&f.clip)
+    );
+    match &h.state().state.export.last {
+        Some(Err(ExportError::Invalid(why))) => assert_eq!(*why, words),
+        other => panic!("not refused as two streams held as one picture: {other:?}"),
     }
     let n = notice(&h, NoticeKind::Export).expect("the export's notice");
-    assert!(n.contains("stitched export arrives with M3.11"), "{n}");
+    assert!(n.contains(&words), "{n}");
     assert!(!out.exists(), "a lens exported as 360");
     finish(h);
 }
@@ -695,6 +742,100 @@ fn an_equirect_project_s_export_gets_past_the_lens_check() {
         ),
         "{:?}",
         h.state().state.export.last
+    );
+    finish(h);
+}
+
+/// Whether the window's last export, to `out`, finished and was checked:
+/// its report's checks passed, unit (a)'s colour check among them, and
+/// its file is there.
+fn exported(h: &H, out: &Path) -> Result<(), String> {
+    let s = &h.state().state;
+    if s.export.running() {
+        return Err("the export runs".into());
+    }
+    let r = match &s.export.last {
+        Some(Ok(r)) => r,
+        other => return Err(format!("not finished: {other:?}")),
+    };
+    let names: Vec<&str> = r.checks.iter().map(|c| c.name).collect();
+    if !["probe", "frames", "color"]
+        .iter()
+        .all(|n| names.contains(n))
+    {
+        return Err(format!("checked {names:?}"));
+    }
+    if r.output != out || !out.exists() {
+        return Err(format!("{} isn't there", out.display()));
+    }
+    Ok(())
+}
+
+/// An agent's project of a camera's file exports stitched (m3-plan 12,
+/// 13.2): a copy of `insv_small()`, whose media the agent's `project
+/// create` makes a dual fisheye, with the agent's trim to its first
+/// twenty frames (as [`an_agent_made_insv_project_stays_open`] trims its
+/// camera project), opened and stitched in the window; its export, started
+/// as the smoke run starts its own, finishes with its checks passed and
+/// its file there. The doctor never answers in a test, so the export runs
+/// doctor's decode checks itself. Control: the raw file's project of
+/// [`Folder::lenses`] (a file of two lenses naming no camera, which the
+/// agent's project holds as one picture) opened next in the same window,
+/// whose export is refused by name in `Refusal::SameSizeStreams`'s words
+/// of the file (the M3.11 review's R4), given the "finishes and is
+/// checked" check.
+#[test]
+fn an_agent_made_insv_projects_export_is_stitched() {
+    let camera = Folder::of("agents-insv-export-stitched", |dir| {
+        let small = common::insv_small();
+        let to = dir.join(small.file_name().unwrap());
+        std::fs::copy(small, &to).unwrap();
+        to
+    });
+    camera.trim("20f").unwrap();
+    let f = Folder::lenses("agents-insv-export-raw");
+    let gpu = common::gpu();
+    let (_rs, mut h) = start(&gpu, &camera.project, |_| {});
+    common::until_stitched(&mut h);
+    let out = camera.dir.join("stitched.mp4");
+    let began = Instant::now();
+    h.state_mut().state.export_span(out.clone(), None, true);
+    assert!(h.state().state.export.running());
+    until(&mut h, "the export to end", |a| !a.state.export.running());
+    let took = began.elapsed().as_secs_f64();
+    exported(&h, &out).unwrap();
+    if let Some(Ok(r)) = &h.state().state.export.last {
+        eprintln!(
+            "the agent's camera project's export of {} frames: {took:.3} s from its start to \
+             its end",
+            r.frames
+        );
+    }
+
+    // Control: the raw file's project, in the same window.
+    h.state_mut().state.open(f.project.clone());
+    until(&mut h, "the raw file's project", |a| {
+        let s = &a.state;
+        s.snapshot.path.as_deref() == Some(f.clip.as_path())
+            && !s.reframe.pending()
+            && s.reframe.doc.as_ref().and_then(|d| d.path.as_deref()) == Some(&f.project)
+    });
+    let lens = f.dir.join("lens.mp4");
+    h.state_mut().state.export_span(lens.clone(), None, true);
+    assert!(h.state().state.export.running());
+    until(&mut h, "the export's start", |a| !a.state.export.running());
+    let words = refusal_words(&h).expect("the raw file's refusal");
+    assert_eq!(
+        words,
+        Refusal::SameSizeStreams { streams: 2 }.message(&f.clip)
+    );
+    match &h.state().state.export.last {
+        Some(Err(ExportError::Invalid(why))) => assert_eq!(*why, words),
+        other => panic!("not refused by name: {other:?}"),
+    }
+    must_fail(
+        "the raw file's project's export finishes and is checked",
+        exported(&h, &lens),
     );
     finish(h);
 }

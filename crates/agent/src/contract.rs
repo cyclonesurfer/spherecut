@@ -89,7 +89,12 @@ pub mod codes {
     pub const OUTPUT_EXISTS: &str = "output_exists";
     /// frame: the file isn't a stitched equirect (dual fisheye, a
     /// cubemap, no spherical metadata), and `--equirect` wasn't given
-    /// (exit 1).
+    /// (exit 1). render and frame --project: the clip's media is one the
+    /// export won't render as the project holds it, in
+    /// `spherecut_export::source`'s words (an equirect source on a file
+    /// of two or more video streams of one size, a camera the table
+    /// refuses, a camera's pair whose lenses the frame lock refuses), before
+    /// anything renders (exit 1).
     pub const NOT_EQUIRECT: &str = "not_equirect";
     /// frame: no frame at the time or number asked for: it is past the
     /// end (exit 1). render: `--range` reaches outside the sequence
@@ -116,9 +121,9 @@ pub mod codes {
     /// render: the clip's media file isn't where the project says, so the
     /// clip is offline (exit 1).
     pub const MEDIA_OFFLINE: &str = "media_offline";
-    /// render and frame --project: the clip's media is a camera's pair,
-    /// two fisheye lenses or two EAC tracks, which a project renders
-    /// stitched from M3.11; until then nothing is rendered (exit 1).
+    /// render and frame --project: the clip's media is a GoPro EAC pair,
+    /// which a project renders stitched from M3.18; until then nothing is
+    /// rendered (exit 1).
     pub const NOT_YET: &str = "not_yet";
 
     /// Every error code above.
@@ -363,9 +368,10 @@ pub struct FrameResult {
     /// With `--project`, the sequence's frame rendered; null otherwise.
     pub sequence: Option<SequenceFrame>,
     /// A camera's pair stitched (an Insta360 file, on the GPU or with
-    /// `--reference`, or its `--seam`): the geometry, calibration and
-    /// distance it was stitched with, and each lens's frame. Null for any
-    /// other source, and under `--lens`.
+    /// `--reference`, or its `--seam`; with `--project`, a dual-fisheye
+    /// source, by the project's own numbers): the geometry, calibration
+    /// and distance it was stitched with, and each lens's frame. Null for
+    /// any other source, and under `--lens`.
     pub stitch: Option<StitchInfo>,
 }
 
@@ -373,11 +379,14 @@ pub struct FrameResult {
 #[derive(Debug, Clone, Serialize)]
 pub struct StitchInfo {
     /// The table's geometry, or `--geometry`'s over it (status `user`),
-    /// with the table's notice for the file's entry either way.
+    /// with the table's notice for the file's entry either way; with
+    /// `--project`, the project's own, with no notice.
     pub geometry: GeometryInfo,
-    /// The trailer's calibration, by the hash probe prints.
+    /// The trailer's calibration, by the hash probe prints; with
+    /// `--project`, the hash of the project's calibration snapshot.
     pub calibration: String,
-    /// `--stitch-distance` in metres (2 by default); null for `inf`.
+    /// `--stitch-distance` in metres (2 by default), or with `--project`
+    /// 1/q of the project's tune; null for `inf`.
     pub distance_m: Option<f64>,
     /// Lens 0 and lens 1, in that order.
     pub lenses: Vec<LensFrame>,
@@ -386,7 +395,8 @@ pub struct StitchInfo {
 /// One lens's frame of a stitched pair.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LensFrame {
-    /// The lens, by its index in probe's `lenses.tracks`.
+    /// The lens, by its index in probe's `lenses.tracks`, or with
+    /// `--project` in the project's source's `tracks`.
     pub track: usize,
     /// Its video stream, by FFmpeg's index.
     pub stream: usize,
@@ -673,8 +683,9 @@ pub struct RenderAudio {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RenderCheck {
     /// `probe`, `layout`, `codec`, `size`, `frames`, `duration`, `rate`,
-    /// `st3d`, `sv3d`, `v1`, `spherical`, `audio` or `sa3d`, then FFmpeg's
-    /// own reading: `ffmpeg_sphere`, `ffmpeg_ambix` or `ffmpeg_log`.
+    /// `color`, `st3d`, `sv3d`, `v1`, `spherical`, `audio` or `sa3d`, then
+    /// FFmpeg's own reading: `ffmpeg_sphere`, `ffmpeg_ambix` or
+    /// `ffmpeg_log`.
     pub name: &'static str,
     pub found: String,
 }

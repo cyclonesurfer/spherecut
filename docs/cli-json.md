@@ -311,12 +311,14 @@ and `decode_failed` as above:
 | `malformed_project` | 1 | The project file doesn't read as one: a field of the wrong kind, or a time whose `seconds` and `exact` disagree; the message gives the JSON pointer |
 | `invalid_project` | 1 | The project breaks one of its rules, as loaded or with the flags' changes, or its sequence's size isn't a preset (`--preset` gives one) |
 | `media_offline` | 1 | The clip's media file isn't where the project says (relinking a moved file is M5's); `path` is where it was looked for |
-| `not_yet` | 1 | The clip's media is a camera's pair, two fisheye lenses (`dual_fisheye`) or two EAC tracks: stitched rendering of projects arrives in M3.11, and until then nothing is rendered, so no lens is ever shown alone as an equirect. `path` is the media file. For `dual_fisheye` the message says to frame the file itself, which `frame` stitches on the GPU from M3.7 (M3.9's message named `--reference`); an EAC pair has no stitched view yet, and neither message names a flag of `frame`'s (`--equirect` would show one track alone). Checked before `media_offline`, and `frame --project` refuses it so too, with the same `path` and message |
-| `cannot_export` | 1 | The project can't be exported as it is: an empty trim, a trim of more frames than an export holds, PCM ambiX copied into a 360 MP4 (YouTube takes it only in a MOV: ask for `--audio aac`) |
+| `not_yet` | 1 | The clip's media is a GoPro EAC pair (`eac_pair`; or, refused after `media_offline` on the file's probe, an `equirect` source on a file probe takes for one, `layout` `gopro_eac`): stitched rendering of a GoPro EAC pair arrives in M3.18, and until then nothing is rendered, so no track is ever shown alone as an equirect. `path` is the media file, and the message names no flag of `frame`'s (`--equirect` would show one track alone). Checked before `media_offline`, and `frame --project` refuses it so too, with the same `path` and message. A camera's two fisheye lenses (`dual_fisheye`) render stitched by the project's source since M3.11 |
+| `not_equirect` | 1 | The clip's file, probed, is one the export won't render as the project holds it, in the words the window and agents give too (`spherecut_export::source`): an `equirect` source on a file of two or more video streams of one size, but one probe takes for a GoPro EAC pair (`not_yet`), which would show only the first, said by what the file is: a camera's pair that stitches (a schema 1 project, Treat as equirect), the message saying that the window's Stitch it, or `set_source` to the camera's dual-fisheye source, makes it a stitched pair; a camera's pair with no calibration a stitch reads ("… with no calibration: shown as its lenses; … nothing renders it stitched"); a camera the table refuses, in the table's words; or streams of no camera's pair ("… holds 2 video streams of one size, shown side by side as lenses …"), none of these three offering a stitch; or a `dual_fisheye` source of a camera Spherecut's table of cameras won't stitch, in the table's words; or a camera's pair whose lenses the frame lock refuses, naming the field in which they differ ("…'s lenses don't lock (stss) …"), found once the lenses' decoders open, before anything renders. `path` is the media file. Checked after `media_offline`, and `frame --project` refuses it so too |
+| `cannot_export` | 1 | The project can't be exported as it is: an empty trim, a trim of more frames than an export holds, PCM ambiX copied into a 360 MP4 (YouTube takes it only in a MOV: ask for `--audio aac`), a camera's pair that ends at or before the trim's start (naming the lens that ends it). The export's own refusal of a source it won't render is this code too: an `equirect` source on a file of two or more video streams of one size, a camera the table of cameras won't stitch, a camera's pair whose lenses the frame lock refuses (naming the field in which they differ) or a GoPro EAC pair; `render` refuses each of these first, before a job starts, as `not_equirect` (`not_yet` for the EAC pair, and for an `equirect` source on a file probe takes for one) in the same words, so `cannot_export` carries them only where the export itself reaches them |
 | `no_encoder` | 3 | No encoder the run can use for the codec: `--encoder vaapi` without a render node or without the codec's VA-API encoder in this FFmpeg, or no software encoder for it |
 | `hw_unavailable`, `hw_unsupported`, `hw_failed` | 3 | `--encoder vaapi`: the device can't be opened, its encoder refused the job (or AV1 at a size VA-API would pad: not a multiple of 64 wide and 16 high), or it failed on a frame in its first second. With `auto` they are `fallback`'s code instead, and the export goes on in software, unless VA-API is the only encoder for the codec (as for H.264 with stock Fedora's ffmpeg-free, which has no libx264): then they fail the run with exit 3 as with `vaapi` |
 | `no_space` | 1 | The output's folder has less free space than two copies of the export at its preset's highest bitrate need (both are on the disk while the file is finished); the message gives both numbers, and `path` is the folder |
 | `decode_failed` | 1 | Opening the clip, or a frame of it, failed (or the decoder concealed damage in it); the message gives the frame's time |
+| `lenses_apart` | 1 | A camera's pair whose two lenses' frames weren't at one time where the export joins them; the message gives the pair's number and both times |
 | `render_failed` | 1 | The GPU's projection, YUV pass or readback failed for a frame |
 | `encode_failed` | 1 | The encoder failed, after its first second (before it, `auto` goes on in software) |
 | `mux_failed` | 1 | FFmpeg's MP4 muxer failed |
@@ -334,13 +336,14 @@ render's `warnings[].code`, which don't fail the run: `stereo_left_eye`,
 | Code | Meaning |
 |---|---|
 | `media_changed` | The clip's media file is there but isn't the one the project added (its size or first MiB differs); it is exported anyway |
-| `provisional_geometry` | The clip's media is a camera's pair whose stored geometry is provisional, and Spherecut's table of cameras has it settled ("a settled one") or guesses on other evidence ("a different guess": the table keeps no order, so the project's guess may be the later one) (M3 plan 11.4): the message names the file and gives the table's evidence. The project keeps its own geometry until an edit changes it, so its renders don't change by themselves. Until M3.11 it comes beside `not_yet`, in the failure's `warnings`, and `frame --project` gives it so too |
+| `provisional_geometry` | The clip's media is a camera's pair whose stored geometry is provisional, and Spherecut's table of cameras has it settled ("a settled one") or guesses on other evidence ("a different guess": the table keeps no order, so the project's guess may be the later one) (M3 plan 11.4): the message names the file and gives the table's evidence. The project keeps its own geometry until an edit changes it, so its renders don't change by themselves: the pair renders as stored. `frame --project` gives it so too |
 | `h264_level_6` | H.264 wider than 4096 pixels needs level 6, which many players' hardware decoders can't play; HEVC or AV1 play more widely |
 | `no_audio` | The clip has no audio stream; the export has no audio track |
 | `audio_encoded` | `--audio copy`, and the audio is encoded again as AAC: its codec or timing can't be copied exactly, or the export is flat and the audio ambiX (encoded as stereo) |
 | `ambix_not_turned` | A 360 export turned from the source by its orientation: the ambiX sound field isn't turned with it |
 | `audio_ends_early` | The clip's audio ends before the export does: silence after, or a shorter copy |
 | `free_space_unknown` | The output's folder can't say how much room it has, so it wasn't checked |
+| `lens_short` | The clip's media is a camera's pair one of whose lenses has fewer frames than the other: the export ends at the shorter lens's last frame, where the player ends the pair, and the message is the viewer's words for it, the lens named as the window names it ("Lens A, track 1 has 1 fewer frame than the other lens") |
 
 A hardware encoder or decode the export didn't take is not a warning:
 it is `fallback` and `decode.fallback` in the result, and the progress
@@ -693,8 +696,13 @@ PNG. Whatever fails first is the run's `error`, and nothing is written.
 (the last that starts at or before it), and `--frame N` counting at the
 sequence's rate; at or past the sequence's end is `out_of_range`. The
 project and its clip load as `render` loads them, with the same codes
-(`not_yet` until M3.11 for a camera's pair, `media_offline`, and
-`media_changed` and `provisional_geometry` as warnings). The view, the
+(`not_yet` for a GoPro EAC pair until M3.18, `media_offline`,
+`not_equirect` where the export would refuse the file, a camera's
+pair whose lenses the frame lock refuses among them, in the words
+`render` gives, before anything renders, and `media_changed` and
+`provisional_geometry` as warnings); a camera's two fisheye lenses
+that lock render stitched by the project's source, as the export
+renders them. The view, the
 size and the filter are the project's: the views the export renders the
 frame through (several over the shutter with motion blur), the
 sequence's output size, and the export's filter, `aniso` where the GPU
@@ -794,7 +802,7 @@ The pair's flags, each a usage error with `--project`, `--equirect` or
 | `color` | object | The colour the frame was decoded as: `codes` (the file's H.273 codes as FFmpeg numbers them: `primaries`, `transfer`, `matrix`, `range`, `chroma_location`, integers), and what the renderer used: `range` (`limited` or `full`), `matrix` (`bt709`, `bt601`, `bt2020_ncl`, `smpte240m`, `fcc` or `identity`), `transfer` (`sdr`, `pq`, `hlg` or `linear`), `primaries` (`bt709`, `bt2020` or `other`), `siting` (`left`, `center`, `top_left`, `top`, `bottom_left` or `bottom`), and `assumed`: for each of those five, whether a default rule chose it because the file left it unspecified (D30) |
 | `source` | object | The stream the frame came from: `stream` (FFmpeg's index; `--stream` picks one, the first video stream otherwise, with `--project` the clip's, with `--lens` the lens's, and for a stitched pair track 0's, whose frame `frame`, `decode` and `color` also are), `codec` (FFmpeg's name, such as `hevc`), `size` (`width`, `height`: the decoded picture, after the codec's cropping) and `pix_fmt` (the decoder's pixel format, as FFmpeg names it, such as `yuv420p10le`; a hardware decode names the format it downloads, such as `nv12` or `p010le`) |
 | `sequence` | object, or null | With `--project`, the sequence's frame rendered: `project` (the file, as given), `frame` (a frame time in sequence time, with `frame` its index at the sequence's rate), `output` (`flat` or `equirect`), `views` (the views averaged over the shutter for motion blur: 1 without it) and `capped` (true when blur needed more than 64 views and has 64). Null without `--project` |
-| `stitch` | object, or null | A camera's pair stitched (above): `geometry` (`status`, `provisional`, `settled`, `fitted` or `user`, `evidence` and `notice`, as probe words them; `user` under `--geometry`, whose edits start from the file's entry, so that its `notice` stays), `calibration` (the trailer's calibration, by the 16 hex digits of `calibration.hash` probe prints), `distance_m` (`--stitch-distance` in metres, 2 by default; null for `inf`) and `lenses`: lens 0's then lens 1's `track` (its index in probe's `lenses.tracks`), `stream` (FFmpeg's index) and `pts` (the frame decoded, in ticks of that stream's time base: both equal `frame.pts` on a file whose tracks share a time base, as the X5's do). Null for any other source, and under `--lens` |
+| `stitch` | object, or null | A camera's pair stitched: a file's (above), or with `--project` a project's `dual_fisheye` source, by the project's own numbers. `geometry` (`status`, `provisional`, `settled`, `fitted` or `user`, `evidence` and `notice`, as probe words them; `user` under `--geometry`, whose edits start from the file's entry, so that its `notice` stays; with `--project`, the source's stored status and evidence, `notice` null), `calibration` (the trailer's calibration, by the 16 hex digits of `calibration.hash` probe prints; with `--project`, the hash of the source's calibration snapshot), `distance_m` (`--stitch-distance` in metres, 2 by default; with `--project`, 1/q of the source's tune; null for `inf`, q 0) and `lenses`: lens 0's then lens 1's `track` (its index in probe's `lenses.tracks`; with `--project`, in the source's `tracks`, 0 then 1), `stream` (FFmpeg's index) and `pts` (the frame decoded, in ticks of that stream's time base: both equal `frame.pts` on a file whose tracks share a time base, as the X5's do). Null for any other source (with `--project`, an `equirect` source), and under `--lens` |
 
 Every field is there in every result; `morph_to`, `gpu`, `sequence`,
 `stitch` and `stitch.distance_m` are the fields that may be null, and
@@ -898,12 +906,16 @@ the sequence, each end as frame's `--time` takes it, such as `2..7.5`,
 a multiple of 8, with the encoder's fastest settings), `--audio`
 (`copy`, `aac`, `none`), `--motion-blur`, `--eight-bit` (8-bit from a
 10-bit source), `--decoder` (`auto`, VA-API on the rendering GPU's node
-going on in software, or `software`), `--adapter` and `--overwrite`.
+going on in software, as frame's `auto` does, and for a camera's pair
+Vulkan Video where doctor's checks say it decodes the lenses' format,
+else VA-API where they say VA-API does, else software, each device going
+on in software if it can't; or `software`), `--adapter` and
+`--overwrite`.
 
 Without `--json`, a line on stderr says what is rendering, then one a
 second how far it has got, and a run that wrote its file prints one
 line on stdout (`wrote out.mp4: 600 frames (20 s) at 3840×1920, HEVC
-10-bit in hevc_vaapi, aac audio, 45.1 MB, 13 checks passed`).
+10-bit in hevc_vaapi, aac audio, 45.1 MB, 14 checks passed`).
 
 The run, in order: the command line; the output (refused before any work
 if something is there, as frame's is); the project, loaded, and its
@@ -965,7 +977,7 @@ before the last have `ok` true and no warnings.
 | `eta` | number, or null | Seconds left at `fps`; null until it can tell |
 | `encoder` | string | The encoder now |
 | `fallback` | object, or absent | The hardware encoder passed over, or left in its first second, with `code` `hw_unavailable`, `hw_unsupported` (it refused the job) or `hw_failed` (it failed on a frame) |
-| `decode_fallback` | object, or absent | The hardware decode passed over or left (`from` `vaapi`), with the same codes |
+| `decode_fallback` | object, or absent | The hardware decode passed over or left (`from` `vaapi`, or `vulkan` for a camera's pair, whose path starts at Vulkan Video), with the same codes |
 | `finishing` | object, or absent | The last pass, once it has started: `bytes_done` and `bytes_total` |
 
 `result`:
@@ -982,12 +994,12 @@ before the last have `ok` true and no warnings.
 | `codec` | string | `h264`, `hevc` or `av1` |
 | `encoder` | string | The encoder that wrote the video |
 | `fallback` | object, or absent | As progress's |
-| `decode` | object | `path` (`vaapi` or `software`: where the last frame was decoded) and, as progress's `decode_fallback`, `fallback` |
+| `decode` | object | `path` (`vaapi`, `vulkan` or `software`: where the last frame was decoded, lens 0's for a camera's pair, whose `fallback` is the first either lens made, its reason led by the lens's label; a camera's pair decodes on Vulkan Video where doctor's checks say it decodes the lenses' format) and, as progress's `decode_fallback`, `fallback` |
 | `ten_bit` | bool | The video is 10-bit: a 10-bit source in HEVC or AV1, without `--eight-bit` |
 | `audio` | object, or null | The audio track: `stream` (the source's, by FFmpeg's index), `encoder` (`aac`, or `copy` for the source's packets as they are), `codec` (FFmpeg's name for the track's codec: `aac`, or the copied one's such as `pcm_s16le`), `rate`, `channels`, `ambix` (first-order ambiX with an `SA3D` box) and `samples` (a channel's); null for none |
 | `bytes` | integer | The file's size |
 | `blur_capped` | integer | Frames whose motion blur needed more views than the cap of 64, and got 64 |
-| `checks` | array | The checks the file passed before it was put in place, in order, each `name` and `found` (for people): `probe` (it opens), `layout` (the moov before the media data), `codec`, `size`, `frames`, `duration` (within a frame), `rate`, then `st3d`, `sv3d` and `v1` for a 360 export or `spherical` (none) for a flat one, then `audio` and, for ambiX, `sa3d`; then what FFmpeg's own demuxer reads of the file's header: `ffmpeg_sphere` (its spherical side data: the whole sphere, equirect, mono, at no pose for 360, and none for flat), for ambiX `ffmpeg_ambix` (the layout "ambisonic 1"), and `ffmpeg_log` (no complaint of a spherical box in its log) |
+| `checks` | array | The checks the file passed before it was put in place, in order, each `name` and `found` (for people): `probe` (it opens), `layout` (the moov before the media data), `codec`, `size`, `frames`, `duration` (within a frame), `rate`, `color` (the video stream's range, matrix, primaries, transfer and chroma location, each as its encoder asked, failing closed on any the file doesn't report), then `st3d`, `sv3d` and `v1` for a 360 export or `spherical` (none) for a flat one, then `audio` and, for ambiX, `sa3d`; then what FFmpeg's own demuxer reads of the file's header: `ffmpeg_sphere` (its spherical side data: the whole sphere, equirect, mono, at no pose for 360, and none for flat), for ambiX `ffmpeg_ambix` (the layout "ambisonic 1"), and `ffmpeg_log` (no complaint of a spherical box in its log) |
 | `stages` | object | Where the time went, in seconds of each stage's work over the try that made the file: `decode`, `render` (the upload and the draw), `readback` (the planes copied back from the GPU), `encode` (with the audio muxed between frames and the video encoder's flush) and `finish` (the audio's flush, the last pass and the checks). Decode, render and encode run at once, so the busiest of them sets the pace |
 | `elapsed` | number | Seconds from start to finish |
 
@@ -1061,12 +1073,17 @@ temporary file and renamed over the old): they are hw-test's own
 outputs, which `gui_smoke` clears before each run anyway.
 
 With `--smoke-export <MP4>` (M2.7, DECISIONS D55) the run also exports
-the clip's first 2 s, from the untitled project the app made of it, to
+the first 2 s of the clip's trim (all of it when shorter), from the
+project it opened, a `.spherecut` with its own trim, or the untitled
+project the app made of a media file, whose trim is the whole file, to
 `MP4` once the run has settled (its first second), through the export
-window's own path: the export renders while the clip plays on, held to
-one frame a UI pass. The run then waits for the export to end before
-writing its document, and cancels it 60 s past `--smoke-seconds`. An
-export that fails or is cancelled doesn't fail the run: the document's
+window's own path: a camera's
+file exports stitched through its project's rig (M3.11). The export
+stands aside while the clip plays (D56), and once `--smoke-seconds`
+have passed or the clip has ended the viewer stops and the run waits
+for the export to end before writing its document, cancelling it once
+60 s plus `--smoke-seconds` have passed since it started. An export
+that fails or is cancelled doesn't fail the run: the document's
 `export` says so, and `gui_smoke` judges it. `--smoke-export-preset
 <NAME>` (a name as `render --preset` takes it, such as `360-7680`)
 sets the project's output first, and `--smoke-export-blur` turns motion

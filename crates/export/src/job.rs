@@ -71,6 +71,17 @@ pub struct ExportJob {
     /// The app's pace (amendment 2 item 22): a frame a UI pass while the
     /// viewer plays or a drag runs. None runs free.
     pub pace: Option<Arc<Pace>>,
+    /// Doctor's decode checks of this machine, from which the export
+    /// chooses a camera's pair's decode path: Vulkan Video download where
+    /// they say Vulkan Video decodes the stream's format, else VA-API
+    /// download (M3 plan amendment 4). With `None` the export runs
+    /// `spherecut_media::doctor::decode_checks` itself, once, when its
+    /// choice needs them.
+    pub decode_checks: Option<Arc<[spherecut_media::doctor::Check]>>,
+    /// The faults a test plants, all off by default, in the manner of
+    /// playback's `LockSpec::test`.
+    #[doc(hidden)]
+    pub fault: ExportFault,
 }
 
 /// Where an export decodes its source.
@@ -82,6 +93,12 @@ pub enum Decoder {
     #[default]
     Auto,
     Software,
+    /// Vulkan Video download, for a single stream or a camera's pair,
+    /// going on in software if it can't, which the report says (D3): what
+    /// `Auto` chooses for a pair where doctor's checks say Vulkan Video
+    /// decodes the stream's format (M3 plan amendment 4), asked for
+    /// outright, as F095's single-stream row asks (amendment 7).
+    Vulkan,
 }
 
 /// A hardware path an export didn't take, or left: what it was, and why
@@ -100,11 +117,62 @@ pub struct Fallback {
 /// Where an export's frames were decoded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecodeReport {
-    /// FFmpeg's name for the device (`vaapi`), or `software`: where the
-    /// last frame was decoded.
+    /// FFmpeg's name for the device (`vaapi` or `vulkan`), or
+    /// `software`: where the last frame was decoded, lens 0's for a
+    /// camera's pair.
     pub path: &'static str,
     /// The hardware decode that `auto` passed over or left for software.
     pub fallback: Option<Fallback>,
+}
+
+/// Faults a test plants in an export (M3 plan section 12's controls), all
+/// off by default.
+#[doc(hidden)]
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ExportFault {
+    /// Lens k, by its place in `DualFisheye.tracks`, shows the frame held
+    /// for pair n − `late[k]`, pair 0's before that, after the zip: lens 1
+    /// a frame late is `[0, 1]`, both `[1, 1]`.
+    pub late: [u64; 2],
+    /// The rig is built with `Tune::default()` in place of the source's:
+    /// the tune dropped.
+    pub default_tune: bool,
+    /// These gains, by calibration block, in place of `Gains::at`'s: gains
+    /// off is `[[1.0; 3]; 2]`, section 12's planted fault `[[1.25; 3],
+    /// [0.8; 3]]`.
+    pub gains: Option<[[f64; 3]; 2]>,
+    /// `Gains::at` reads at the output frame's clip time,
+    /// `FramePlan::source_time(n)`, in place of the held pair's, which
+    /// frame hold puts at or before it: the gains-time rule broken (the
+    /// M3.11 review's R11).
+    pub gains_at_output: bool,
+    /// Lens k fails at pair n, given as `(k, n)`, as a decoder that can't
+    /// go on (M3 plan amendment 6's lens): the export fails at that
+    /// pair, naming the lens.
+    pub lens_fails: Option<(usize, u64)>,
+    /// F046's control, today's behaviour whole: the job's thread sends its
+    /// result before the job and its `Gpu` drop, and [`Export::wait`]
+    /// joins the thread as soon as it has the result, calling `may_block`
+    /// first. `Export` keeps the flag from [`Export::start`].
+    pub old_order: bool,
+    /// The job's thread sleeps this long where the job and its device
+    /// drop: before the drop and the send in the new order, after the
+    /// send and before the drop in today's (`old_order`), so that F046's
+    /// control finds the job still held well after its result. The sleep
+    /// is beside the drop, not part of it: what dropped is told by
+    /// [`ExportFault::alive`].
+    pub hold_drop: Option<Duration>,
+    /// A token the job owns beside its `Gpu`, in this fault, which drops
+    /// when the job drops: F046's test keeps a `Weak` of it and finds its
+    /// strong count 0 when the result arrives in the new order, 1 in
+    /// today's.
+    pub alive: Option<Arc<()>>,
+    /// The job's thread forgets the job, its `Gpu` among it, and the
+    /// decode stage its decoders, in place of dropping them: the export's
+    /// device and the threads its driver runs for it, and the decoders'
+    /// threads and open files, held for good, on purpose, the control of
+    /// `tests/teardown.rs`, which finds what each job leaves behind.
+    pub leak: bool,
 }
 
 impl ExportJob {
@@ -125,6 +193,8 @@ impl ExportJob {
             vaapi_level: None,
             gpu,
             pace: None,
+            decode_checks: None,
+            fault: ExportFault::default(),
         }
     }
 }
@@ -170,6 +240,9 @@ pub struct Report {
     /// The hardware encoder that the export passed over, or restarted
     /// without when it failed in its first second (section 8.3).
     pub fallback: Option<Fallback>,
+    /// Where the frames were decoded: for a camera's pair, lens 0's path
+    /// and the first fallback of either lens, its reason led by the
+    /// lens's label.
     pub decode: DecodeReport,
     /// The video is 10-bit.
     pub ten_bit: bool,
@@ -233,7 +306,9 @@ pub struct AudioReport {
 #[derive(Debug)]
 pub(crate) struct Shared {
     started: Instant,
-    total: u64,
+    /// The frames the export makes: the trim's, until a camera's pair
+    /// whose shorter lens ends first brings it back ([`Shared::set_total`]).
+    total: AtomicU64,
     /// The encoder now, and the hardware one it took over from.
     encoder: Mutex<(&'static str, Option<Fallback>)>,
     decode_fallback: Mutex<Option<Fallback>>,
@@ -256,7 +331,7 @@ impl Shared {
     pub(crate) fn new(total: u64, encoder: &'static str, fallback: Option<Fallback>) -> Shared {
         Shared {
             started: Instant::now(),
-            total,
+            total: AtomicU64::new(total),
             encoder: Mutex::new((encoder, fallback)),
             decode_fallback: Mutex::new(None),
             done: AtomicU64::new(0),
@@ -264,6 +339,12 @@ impl Shared {
             finished: AtomicU64::new(0),
             finishing_total: AtomicU64::new(0),
         }
+    }
+
+    /// The export makes `total` frames: a camera's pair's plan, brought
+    /// back to the earlier of its lenses' ends, once its decoders open.
+    pub(crate) fn set_total(&self, total: u64) {
+        self.total.store(total, Ordering::Release);
     }
 
     /// The last pass has written `done` bytes of `total`.
@@ -316,11 +397,13 @@ impl Shared {
                 _ => 0.0,
             }
         };
-        let eta = (fps > 0.0).then(|| Duration::from_secs_f64((self.total - done) as f64 / fps));
+        let total = self.total.load(Ordering::Acquire);
+        let eta =
+            (fps > 0.0).then(|| Duration::from_secs_f64(total.saturating_sub(done) as f64 / fps));
         let (encoder, fallback) = lock(&self.encoder).clone();
         Progress {
             frames_done: done,
-            frames_total: self.total,
+            frames_total: total,
             fps,
             elapsed: self.started.elapsed(),
             eta,
@@ -422,7 +505,10 @@ pub struct Planned {
     pub warnings: Vec<Warning>,
 }
 
-/// What `job`, as [`prepare`] found it, would make.
+/// What `job`, as [`prepare`] found it, would make. It opens no decoder
+/// (D59), so its frames are the trim's: a camera's pair whose one lens
+/// ends before the trim exports fewer frames than it says, ending where
+/// that lens ends (M3 plan amendment 6).
 pub fn planned(job: &ExportJob, prepared: &Prepared) -> Result<Planned, ExportError> {
     let sequence = job.project.the_sequence();
     let media = job
@@ -444,8 +530,15 @@ pub struct Export {
     shared: Arc<Shared>,
     stop: StopSource,
     result: mpsc::Receiver<Result<Report, ExportError>>,
+    /// The result handed over, once the thread has been joined.
     done: Option<Result<Report, ExportError>>,
+    /// A result taken off `result` while the thread still ran, kept until
+    /// a call of [`Export::wait`] finds the thread ended.
+    received: Option<Result<Report, ExportError>>,
     thread: Option<JoinHandle<()>>,
+    /// F046's control from the job's fault: today's order whole
+    /// ([`ExportFault::old_order`]).
+    old_order: bool,
 }
 
 impl Export {
@@ -453,6 +546,13 @@ impl Export {
     /// or device are made here: the sequence's output is a preset, its
     /// trim has frames, the encoder is there, nothing is at the output
     /// (unless `overwrite`). The rest fail through [`Export::wait`].
+    ///
+    /// The export runs on a thread of its own, which drops the job, and
+    /// with it its [`Gpu`] (the export's last clone of the device), and
+    /// everything else of the export's it holds before it sends the
+    /// result (F046): whoever has the result finds the thread ended or
+    /// ending, never still dropping a device, so the window's
+    /// [`Export::wait`] of no time never waits on a device's drop.
     pub fn start(job: ExportJob) -> Result<Export, ExportError> {
         let Prepared {
             preset,
@@ -470,13 +570,34 @@ impl Export {
         ));
         let stop = StopSource::new();
         let (tx, result) = mpsc::channel();
+        let (old_order, hold_drop, leak) =
+            (job.fault.old_order, job.fault.hold_drop, job.fault.leak);
         let thread = {
             let (shared, stop) = (shared.clone(), stop.clone());
             std::thread::Builder::new()
                 .name("export".into())
                 .spawn(move || {
                     let r = pipeline::run(&job, preset, plan, &node, &encoders, &shared, &stop);
-                    tx.send(r).ok();
+                    let hold = || {
+                        if let Some(hold) = hold_drop {
+                            std::thread::sleep(hold);
+                        }
+                    };
+                    if old_order {
+                        // Today's order, F046's control: the result first,
+                        // then the drop, at the closure's end.
+                        tx.send(r).ok();
+                        hold();
+                    } else {
+                        hold();
+                        if leak {
+                            std::mem::forget(job);
+                        } else {
+                            drop(job);
+                        }
+                        drop((node, encoders, shared, stop));
+                        tx.send(r).ok();
+                    }
                 })
                 .map_err(|e| ExportError::Internal(format!("starting the export: {e}")))?
         };
@@ -485,7 +606,9 @@ impl Export {
             stop,
             result,
             done: None,
+            received: None,
             thread: Some(thread),
+            old_order,
         })
     }
 
@@ -502,27 +625,96 @@ impl Export {
 
     /// The result, once the export has ended, waiting up to `timeout`
     /// for it; `None` while it runs.
+    ///
+    /// The thread is joined only once it has ended (F046): a result taken
+    /// off the channel while the thread still runs is kept, and handed
+    /// over by the first call that finds the thread ended. So a call with
+    /// `Duration::ZERO`, the window's on each pass, never waits; a call
+    /// with a longer timeout waits for the result and then for the
+    /// thread's end, looking every 2 ms, for what is left of the timeout
+    /// in all, and gives `None` if it runs out first: such a call is never
+    /// for the UI thread (it calls `may_block`).
     pub fn wait(&mut self, timeout: Duration) -> Option<Result<Report, ExportError>> {
-        if self.done.is_none() {
+        if self.done.is_some() {
+            return self.done.clone();
+        }
+        if self.old_order {
+            return self.wait_in_old_order(timeout);
+        }
+        if !timeout.is_zero() {
+            spherecut_core::may_block("waiting for an export to end");
+        }
+        let began = Instant::now();
+        if self.received.is_none() {
             match self.result.recv_timeout(timeout) {
-                Ok(r) => {
-                    self.done = Some(r);
-                    if let Some(t) = self.thread.take() {
-                        t.join().ok();
-                    }
-                }
+                Ok(r) => self.received = Some(r),
                 Err(mpsc::RecvTimeoutError::Timeout) => return None,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    // The thread ended without a result: it panicked.
-                    let why = match self.thread.take().map(JoinHandle::join) {
-                        Some(Err(p)) => panic_text(&p),
-                        _ => "no result".into(),
-                    };
-                    self.done = Some(Err(ExportError::Internal(format!(
-                        "the export stopped: {why}"
-                    ))));
+                    // The thread ended without a result, or is ending: it
+                    // panicked. Joined once it has ended, for its words.
+                    if !self.ended_within(began, timeout) {
+                        return None;
+                    }
+                    self.done = Some(self.stopped());
+                    return self.done.clone();
                 }
             }
+        }
+        if !self.ended_within(began, timeout) {
+            return None;
+        }
+        if let Some(t) = self.thread.take() {
+            t.join().ok();
+        }
+        self.done = self.received.take();
+        self.done.clone()
+    }
+
+    /// Whether the thread has ended (or been joined), looking every 2 ms
+    /// until `timeout` from `began` has passed.
+    fn ended_within(&self, began: Instant, timeout: Duration) -> bool {
+        loop {
+            if self.thread.as_ref().is_none_or(JoinHandle::is_finished) {
+                return true;
+            }
+            let left = timeout.saturating_sub(began.elapsed());
+            if left.is_zero() {
+                return false;
+            }
+            std::thread::sleep(left.min(Duration::from_millis(2)));
+        }
+    }
+
+    /// The error of a thread that ended without a result, joined for its
+    /// panic's words.
+    fn stopped(&mut self) -> Result<Report, ExportError> {
+        let why = match self.thread.take().map(JoinHandle::join) {
+            Some(Err(p)) => panic_text(&*p),
+            _ => "no result".into(),
+        };
+        Err(ExportError::Internal(format!("the export stopped: {why}")))
+    }
+
+    /// [`Export::wait`] as it was before F046, the control's: the thread
+    /// joined as soon as the result arrives, through `may_block`, since
+    /// the thread may still be dropping its device then.
+    fn wait_in_old_order(&mut self, timeout: Duration) -> Option<Result<Report, ExportError>> {
+        match self.result.recv_timeout(timeout) {
+            Ok(r) => {
+                self.done = Some(r);
+                if self.thread.is_some() {
+                    // Before the handle is taken, so that a panic here
+                    // leaves the join to the drop.
+                    spherecut_core::may_block(
+                        "joining an export's thread as soon as its result arrives",
+                    );
+                }
+                if let Some(t) = self.thread.take() {
+                    t.join().ok();
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => return None,
+            Err(mpsc::RecvTimeoutError::Disconnected) => self.done = Some(self.stopped()),
         }
         self.done.clone()
     }
@@ -692,6 +884,7 @@ pub(crate) fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
 mod tests {
     use spherecut_core::project::{Aspect, AudioChoice, Quality};
     use spherecut_media::hw::NodeChoice;
+    use spherecut_testkit::control::must_fail;
 
     use super::*;
 
@@ -891,5 +1084,305 @@ mod tests {
             ..first.clone()
         });
         assert_eq!(s.progress().decode_fallback, Some(first));
+    }
+
+    /// A test's own folder in the system's temp dir, removed when
+    /// dropped.
+    struct TempDir(std::path::PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "spherecut-export-job-{}-{name}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            TempDir(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).ok();
+        }
+    }
+
+    /// A short software export into `dir`, as `name`: synth's grid clip of
+    /// 4 frames, made a project, flat 1:1 at 1080 (the smallest flat
+    /// preset) in H.264 at Small, decoded in software and rendered on
+    /// lavapipe, with `fault`.
+    fn small_job(dir: &std::path::Path, name: &str, fault: ExportFault) -> ExportJob {
+        use spherecut_core::project::{Edit, INITIAL_VIEW, Output};
+        use spherecut_media::backend::{DecodeMode, FfmpegBackend, MediaBackend, VideoRequest};
+        use spherecut_render::AdapterChoice;
+        use spherecut_synth::media::{self as synth, Spec};
+
+        let path = synth::write(
+            &Spec {
+                name: format!("{name}-clip"),
+                frames: 4,
+                ..Spec::default()
+            },
+            dir,
+        )
+        .unwrap();
+        let req = VideoRequest {
+            decode: DecodeMode::Software,
+            ..VideoRequest::default()
+        };
+        let info = FfmpegBackend::new()
+            .open_video(&path, &req)
+            .unwrap()
+            .info()
+            .clone();
+        let media = spherecut_media::project::project_media(
+            spherecut_media::Source::path(&path),
+            &path,
+            &info,
+        )
+        .unwrap();
+        let mut p = Project::untitled(media, INITIAL_VIEW).unwrap();
+        let sequence = p.the_sequence().id;
+        p.apply(&[
+            Edit::SetOutput {
+                sequence,
+                output: Output::Flat {
+                    aspect: Aspect::Square,
+                    short_side: 1080,
+                },
+            },
+            Edit::SetExport {
+                sequence,
+                export: ExportSettings {
+                    quality: Quality::Small,
+                    ..settings(Codec::H264, EncoderChoice::Software)
+                },
+            },
+        ])
+        .unwrap();
+        let gpu = Gpu::headless(&AdapterChoice::Cpu).unwrap();
+        let mut job = ExportJob::new(p, dir.join(name), gpu);
+        job.decoder = Decoder::Software;
+        job.fault = fault;
+        job
+    }
+
+    /// `e`'s result, taken off its channel by the test, and when it came.
+    fn result_of(e: &Export) -> (Result<Report, ExportError>, Instant) {
+        let r = e.result.recv_timeout(Duration::from_secs(120)).unwrap();
+        (r, Instant::now())
+    }
+
+    /// How long after `since` `e`'s thread had finished, looking every
+    /// ms: an error once `within` has passed with it still running.
+    fn finished_within(e: &Export, since: Instant, within: Duration) -> Result<Duration, String> {
+        loop {
+            if e.thread.as_ref().is_none_or(JoinHandle::is_finished) {
+                return Ok(since.elapsed());
+            }
+            if since.elapsed() > within {
+                return Err(format!(
+                    "the thread still ran {:?} after the result",
+                    since.elapsed()
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Whether the job that owned `alive`'s token had dropped, the token
+    /// with it, when its result arrived: its strong count then.
+    fn dropped_at_receipt(alive: &std::sync::Weak<()>) -> Result<(), String> {
+        match alive.strong_count() {
+            0 => Ok(()),
+            n => Err(format!(
+                "the job's token had a strong count of {n} at receipt"
+            )),
+        }
+    }
+
+    /// The job and its device drop before its result is sent (F046): a
+    /// short software export whose job owns a token beside its `Gpu`
+    /// (`ExportFault::alive`), the test keeping only a `Weak` of it, has
+    /// dropped the token, the job with it, when the test takes the result
+    /// off the channel; and its thread, whose job sleeps 100 ms where it
+    /// drops (`ExportFault::hold_drop`), has finished within 20 ms of
+    /// the result. A lavapipe device's drop is timed and printed.
+    /// Controls: the same export in today's order
+    /// (`ExportFault::old_order`), its own token given to the same check,
+    /// still holds the job at receipt; and its thread, given to the same
+    /// check, still runs 20 ms and 80 ms after its result.
+    #[test]
+    fn the_job_drops_its_device_before_it_sends_its_result() {
+        let dir = TempDir::new("drop-before-send");
+        let gpu = Gpu::headless(&spherecut_render::AdapterChoice::Cpu).unwrap();
+        let began = Instant::now();
+        drop(gpu);
+        eprintln!("a lavapipe Gpu dropped in {:?}", began.elapsed());
+
+        let hold = ExportFault {
+            hold_drop: Some(Duration::from_millis(100)),
+            ..ExportFault::default()
+        };
+        let token = Arc::new(());
+        let job_alive = Arc::downgrade(&token);
+        let new = ExportFault {
+            alive: Some(token),
+            ..hold.clone()
+        };
+        let e = Export::start(small_job(&dir.0, "new.mp4", new)).unwrap();
+        let (r, arrived) = result_of(&e);
+        dropped_at_receipt(&job_alive).unwrap();
+        assert_eq!(r.unwrap().frames, 4);
+        let took = finished_within(&e, arrived, Duration::from_millis(20)).unwrap();
+        eprintln!(
+            "the new order: the job had dropped at receipt, the thread finished {took:?} after its result"
+        );
+
+        let token = Arc::new(());
+        let old_alive = Arc::downgrade(&token);
+        let old = Export::start(small_job(
+            &dir.0,
+            "old.mp4",
+            ExportFault {
+                old_order: true,
+                alive: Some(token),
+                ..hold
+            },
+        ))
+        .unwrap();
+        let (r, arrived) = result_of(&old);
+        let held = must_fail(
+            "today's order: the job had dropped at receipt",
+            dropped_at_receipt(&old_alive),
+        );
+        eprintln!("today's order: {held}");
+        assert_eq!(r.unwrap().frames, 4);
+        let why = must_fail(
+            "today's order: the thread finished within 20 ms of its result",
+            finished_within(&old, arrived, Duration::from_millis(20)),
+        );
+        eprintln!("today's order: {why}");
+        std::thread::sleep(
+            (arrived + Duration::from_millis(80)).saturating_duration_since(Instant::now()),
+        );
+        assert!(
+            !old.thread.as_ref().unwrap().is_finished(),
+            "today's order: the thread had finished 80 ms after its result"
+        );
+    }
+
+    /// An export whose channel already holds its result, a cancel, and
+    /// whose thread sleeps 200 ms more, in today's order or not.
+    fn sleeping(old_order: bool) -> Export {
+        let (tx, result) = mpsc::channel();
+        tx.send(Err(ExportError::Cancelled)).unwrap();
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(tx);
+        });
+        Export {
+            shared: Arc::new(Shared::new(1, "libx264", None)),
+            stop: StopSource::new(),
+            result,
+            done: None,
+            received: None,
+            thread: Some(thread),
+            old_order,
+        }
+    }
+
+    /// Whether `wait(Duration::ZERO)` on `e` returned `None` within
+    /// 20 ms, the time it took or what it gave.
+    fn none_at_once(e: &mut Export) -> Result<Duration, String> {
+        let began = Instant::now();
+        let got = e.wait(Duration::ZERO);
+        let took = began.elapsed();
+        if got.is_none() && took < Duration::from_millis(20) {
+            Ok(took)
+        } else {
+            Err(format!("it gave {got:?} after {took:?}"))
+        }
+    }
+
+    /// Both calls of a fresh [`sleeping`] export, the first at once and
+    /// the second once its thread has finished, on a thread marked as the
+    /// UI thread: what each gave, or the words a call panicked with.
+    fn on_a_marked_thread(old_order: bool) -> Result<[bool; 2], String> {
+        std::thread::spawn(move || {
+            spherecut_core::blocking::mark_ui_thread_with(spherecut_core::blocking::OnBlock::Panic);
+            let mut e = sleeping(old_order);
+            let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let first = e.wait(Duration::ZERO).is_none();
+                while e.thread.as_ref().is_some_and(|t| !t.is_finished()) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                let second = matches!(e.wait(Duration::ZERO), Some(Err(ExportError::Cancelled)));
+                [first, second]
+            }));
+            spherecut_core::blocking::unmark_ui_thread();
+            drop(e);
+            out.map_err(|p| panic_text(&*p))
+        })
+        .join()
+        .unwrap()
+    }
+
+    /// `wait` joins only a thread that has ended (F046), on an export
+    /// whose channel already holds its result and whose thread sleeps
+    /// 200 ms more: `wait(Duration::ZERO)` returns `None` within 20 ms and
+    /// keeps the result; once the thread has finished, the next call
+    /// hands it over; and the two calls again on a fresh one, on a thread
+    /// marked as the UI thread, panic nowhere. Controls, in today's order
+    /// (`ExportFault::old_order`): the first call, given to the same
+    /// check, joins and takes 180 ms or more; and on a marked thread it
+    /// panics through `may_block`, naming wait's reason in job.rs.
+    #[test]
+    fn wait_joins_only_a_finished_thread() {
+        let mut e = sleeping(false);
+        let began = Instant::now();
+        let took = none_at_once(&mut e).unwrap();
+        eprintln!("the new order: wait gave None in {took:?}");
+        assert!(
+            matches!(e.received, Some(Err(ExportError::Cancelled))),
+            "{:?}",
+            e.received
+        );
+        assert!(e.thread.is_some(), "the thread was joined");
+        while !e.thread.as_ref().unwrap().is_finished() {
+            assert!(
+                began.elapsed() < Duration::from_secs(5),
+                "the thread never ended"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(matches!(
+            e.wait(Duration::ZERO),
+            Some(Err(ExportError::Cancelled))
+        ));
+        assert!(e.thread.is_none() && e.received.is_none());
+        assert_eq!(on_a_marked_thread(false), Ok([true, true]));
+
+        let mut old = sleeping(true);
+        let began = Instant::now();
+        let why = must_fail(
+            "today's order: wait gave None at once",
+            none_at_once(&mut old),
+        );
+        let took = began.elapsed();
+        eprintln!("today's order: {why}");
+        assert!(
+            took >= Duration::from_millis(180),
+            "today's order joined in {took:?}"
+        );
+        let words = must_fail(
+            "today's order on the UI thread: wait panicked nowhere",
+            on_a_marked_thread(true),
+        );
+        eprintln!("today's order on the UI thread: {words}");
+        assert!(
+            words.contains("joining an export's thread") && words.contains("job.rs"),
+            "{words}"
+        );
     }
 }

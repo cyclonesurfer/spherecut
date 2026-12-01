@@ -90,6 +90,15 @@ pub enum ExportError {
         needed: u64,
         free: u64,
     },
+    /// Section 12's zip failed (M3 plan section 12): pair `n`'s two
+    /// lenses' frames, by their place in the source's tracks, were at two
+    /// clip times, given in seconds.
+    #[error(
+        "pair {n}: the lenses are apart, at {:.6} s and {:.6} s",
+        times[0].to_secs_f64(),
+        times[1].to_secs_f64()
+    )]
+    LensesApart { n: u64, times: [Time; 2] },
     /// A stage failed, at the frame shown at `at` (sequence time) where
     /// there is one.
     #[error("{stage}{}: {message}", at.map(|t| format!(" at {:.3} s", t.to_secs_f64())).unwrap_or_default())]
@@ -132,6 +141,7 @@ impl ExportError {
         "hw_failed",
         "no_space",
         "decode_failed",
+        "lenses_apart",
         "render_failed",
         "encode_failed",
         "mux_failed",
@@ -153,6 +163,7 @@ impl ExportError {
             ExportError::NoEncoder(_) => "no_encoder",
             ExportError::Hardware { code, .. } => code,
             ExportError::NoSpace { .. } => "no_space",
+            ExportError::LensesApart { .. } => "lenses_apart",
             ExportError::Failed { stage, .. } => match stage {
                 Stage::Decode => "decode_failed",
                 Stage::Render => "render_failed",
@@ -200,6 +211,10 @@ mod tests {
                 needed: 1,
                 free: 0,
             },
+            ExportError::LensesApart {
+                n: 0,
+                times: [Time::ZERO; 2],
+            },
         ];
         errors.extend(stages.map(|s| ExportError::failed(s, None, "")));
         errors.extend(
@@ -215,6 +230,26 @@ mod tests {
         let mut listed = ExportError::CODES.to_vec();
         listed.sort_unstable();
         assert_eq!(given, listed);
+    }
+
+    /// The zip's failure names the pair and both lenses' times, lens 0's
+    /// first, with its own code.
+    ///
+    /// Control: the same check of the error with its times swapped must
+    /// fail, which a display that sorted the times would pass.
+    #[test]
+    fn lenses_apart_says_the_pair_and_both_times() {
+        use spherecut_testkit::control::must_fail;
+
+        let words = "pair 3: the lenses are apart, at 0.000000 s and 2.000000 s";
+        let apart = |times: [Time; 2]| ExportError::LensesApart { n: 3, times };
+        let e = apart([Time::ZERO, Time::from_secs(2)]);
+        assert_eq!(e.to_string(), words);
+        assert_eq!(e.code(), "lenses_apart");
+        must_fail(
+            "the times swapped",
+            apart([Time::from_secs(2), Time::ZERO]).to_string() == words,
+        );
     }
 
     #[test]

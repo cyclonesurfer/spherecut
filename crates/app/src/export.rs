@@ -15,6 +15,19 @@
 //! 2 item 22). It renders on a
 //! GPU device of its own beside the window's (D56), so that nothing it
 //! submits or waits for shares a lock or a queue with the window's.
+//!
+//! The export follows the project's source, never the view (M3 plan 12,
+//! 13.2): a camera's pair the project holds as a dual fisheye exports
+//! stitched, under View ▸ Raw lenses too, with the startup doctor's
+//! decode checks once its report is in. What the export refuses of the
+//! media (`spherecut_export::source`: a camera's pair held as one
+//! picture, a camera the table of cameras won't stitch, a GoPro EAC
+//! pair) the window says in the export's words with Start off when the
+//! open file's report tells it, and the export's start refuses on its
+//! own probe of the file, whatever the viewer has opened of it. A
+//! camera's pair whose lenses the frame lock refused the window says the
+//! same way once its player's snapshot holds the refusal, by the lock's
+//! field, and the export refuses on its own reading of the lenses.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -24,9 +37,11 @@ use std::time::Duration;
 
 use spherecut_core::project::{AudioChoice, Codec, Edit, EncoderChoice, Output, Project, Quality};
 use spherecut_core::time::Time;
+use spherecut_export::source::{Refusal, lock_field, refusal};
 use spherecut_export::{Export, ExportError, ExportJob, Pace, Progress, Report};
 use spherecut_media::doctor::{DoctorReport, Severity};
-use spherecut_playback::{PlayerConfig, VaapiDrain};
+use spherecut_playback::lock::pairs_ahead;
+use spherecut_playback::{LockStatus, PlayerConfig, PlayerSnapshot, VaapiDrain};
 use spherecut_render::Gpu;
 
 use crate::app::{AppState, DoctorState};
@@ -221,10 +236,26 @@ impl AppState {
     /// Whether the viewer has frames in hand beyond the one it shows, so
     /// that the export's stages may start a frame's work while it plays
     /// (D56): [`LEAD_FRAMES`] ready in their slots, or as many as the
-    /// slots hold beside the shown frame and one a draw holds. Always
-    /// while it doesn't play.
+    /// slots hold beside the shown frame and one a draw holds. For a
+    /// locked pair they are counted in pairs, clip times after the pair
+    /// shown at which both lenses hold a ready frame, against each lens's
+    /// share of the slots (`pair_lead`; M3 plan section 12), so that one
+    /// lens running ahead while the other lags is no lead; with no
+    /// player or no pair shown yet, as for one stream. Always while it
+    /// doesn't play.
     pub(crate) fn viewer_lead(&self) -> bool {
-        lead(self.snapshot.want_play, &self.snapshot.slots)
+        let s = &self.snapshot;
+        let locked = s.lock.is_some_and(|l| l.status == LockStatus::Locked);
+        if locked
+            && !self.controls.per_slot_lead
+            && let Some(player) = &self.player
+            && let Some(Some(shown)) = s.shown.first()
+        {
+            // The slots' views never wait, so the UI thread may read them.
+            let views = player.slots().views();
+            return pair_lead(s.want_play, &views, s.epoch, shown.time, s.slots.active);
+        }
+        lead(s.want_play, &s.slots)
     }
 
     /// Whether the export is held to a frame a UI pass: the viewer
@@ -359,9 +390,7 @@ impl AppState {
             return;
         }
         let window = self.gpu.clone();
-        let media = project
-            .media_by_id(project.the_clip().media)
-            .map(|m| m.path.clone());
+        let media = project.media_by_id(project.the_clip().media).cloned();
         let mut job = self.export_job(project.clone(), &output, overwrite);
         let device = self.export.device;
         let pace = self.export.pace.clone();
@@ -377,13 +406,24 @@ impl AppState {
                 if cancelled.load(Ordering::Relaxed) {
                     return (Err(ExportError::Cancelled), device);
                 }
-                if let Some(path) = &media {
-                    let lenses = lenses_in(path, cancelled.clone());
+                // What the export refuses of the media, by what its file
+                // holds, whatever the viewer has opened of it yet and
+                // whoever started the export (Start, the smoke run, a
+                // test), in the export's words of the media's path. A
+                // file that doesn't probe goes on to the export, which
+                // says why.
+                if let Some(m) = &media {
+                    let probed = spherecut_media::probe::probe_cancellable(
+                        spherecut_media::Source::path(&m.path),
+                        cancelled.clone(),
+                    );
                     if cancelled.load(Ordering::Relaxed) {
                         return (Err(ExportError::Cancelled), device);
                     }
-                    if lenses > 1 {
-                        return (Err(unstitched(path, lenses)), device);
+                    if let Ok(report) = probed
+                        && let Some(r) = refusal(m, &report)
+                    {
+                        return (Err(ExportError::Invalid(r.message(&m.path))), device);
                     }
                 }
                 let (gpu, used) = export_device(window, device);
@@ -401,12 +441,15 @@ impl AppState {
 
     /// The job that exports `project` to `output`, replacing a file there
     /// if `overwrite`: on the window's device until the job finds its own
-    /// (D56), at the window's pace, with the player's VA-API drain.
+    /// (D56), at the window's pace, with the player's VA-API drain and
+    /// the startup doctor's decode checks ([`doctor_decode_checks`]).
     fn export_job(&self, project: Project, output: &Path, overwrite: bool) -> ExportJob {
         let mut job = ExportJob::new(project, output, self.gpu.clone());
         job.overwrite = overwrite;
         job.pace = Some(self.export.pace.clone());
         job.vaapi_drain = self.export_drain();
+        job.decode_checks = doctor_decode_checks(&self.doctor);
+        job.fault = self.controls.export_fault.clone();
         job
     }
 
@@ -422,31 +465,86 @@ impl AppState {
     }
 }
 
-/// How many lenses side by side the video at `path` holds, by the rule
-/// the viewer opens them by ([`crate::panes::lenses`]): 0 for a file of
-/// one picture, and for one the probe can't read, which the export then
-/// reports itself. It reads the file, so it runs on a job.
-fn lenses_in(path: &Path, cancel: Arc<AtomicBool>) -> usize {
-    spherecut_media::probe::probe_cancellable(spherecut_media::Source::path(path), cancel)
-        .map_or(0, |r| crate::panes::lenses(&r).len())
+/// The startup doctor's decode checks for an export (M3 plan amendment
+/// 4): the report's own once it is in, from which the export chooses a
+/// camera's pair's decode path; none while the doctor is pending or once
+/// it is lost, when the export runs `doctor::decode_checks` itself, once,
+/// where its choice needs them.
+fn doctor_decode_checks(doctor: &DoctorState) -> Option<Arc<[spherecut_media::doctor::Check]>> {
+    match doctor {
+        DoctorState::Done(report) => Some(Arc::from(report.decode_checks.as_slice())),
+        DoctorState::Pending(_) | DoctorState::Lost => None,
+    }
 }
 
-/// Why a camera's raw file isn't exported yet: its lenses side by side
-/// would export as one of them rendered as an equirect (m3-plan 13.2).
-/// Read from the file, whatever the viewer has opened of it yet and
-/// whoever started the export (Start, the smoke run, a test), so that
-/// it holds from before the probe opens the lenses.
-fn unstitched(path: &Path, lenses: usize) -> ExportError {
-    ExportError::Invalid(format!(
-        "{} is a camera's raw file, its {lenses} lenses side by side: stitched export arrives \
-         with M3.11",
-        path.display()
-    ))
+/// What the export refuses of the open project's media, in its words
+/// (`spherecut_export::source`), where the window knows it without a
+/// probe: from the open file's report that the Info pane holds
+/// ([`AppState::probed`]) while it is the media's, and, for a camera's
+/// pair, from the player's lock status ([`lock_refusal`]), whether or not
+/// the report is in. `refusal` reads the report alone and the snapshot is
+/// the pass's copy, so nothing here waits and the UI thread may call it;
+/// a refusal neither has answered yet is the export's start's, or the
+/// export's own.
+fn known_refusal(s: &AppState) -> Option<String> {
+    let media = s.reframe.doc.as_ref()?.media()?;
+    let probed = match &s.probed {
+        Some((path, report)) if *path == media.path => refusal(media, report),
+        _ => None,
+    };
+    probed
+        .or_else(|| lock_refusal(&s.snapshot, media))
+        .map(|r| r.message(&media.path))
+}
+
+/// The export's refusal of `media`, a camera's pair, where the frame
+/// lock refused the pair the player opened of its file: by the field in
+/// which the lenses differ, one of [`lock_field`]'s seven comparisons
+/// (the export's `source::pair_refusal` compares the same fields, so it
+/// would refuse the export in these words), never `open` or `slots`,
+/// which say a member failed rather than that the lenses differ. Read
+/// from the pass's `snapshot` alone: the UI thread never reads a track's
+/// tables.
+fn lock_refusal(
+    snapshot: &PlayerSnapshot,
+    media: &spherecut_core::project::Media,
+) -> Option<Refusal> {
+    if !matches!(
+        media.source,
+        spherecut_core::project::Source::DualFisheye(_)
+    ) || snapshot.path.as_deref() != Some(media.path.as_path())
+    {
+        return None;
+    }
+    let LockStatus::Refused { field } = snapshot.lock?.status else {
+        return None;
+    };
+    lock_field::ALL
+        .into_iter()
+        .find(|f| *f == field)
+        .map(|field| Refusal::LensesDontLock { field })
 }
 
 /// [`AppState::viewer_lead`], from what the player says.
 fn lead(playing: bool, slots: &spherecut_playback::slots::SlotStats) -> bool {
     !playing || slots.ready >= LEAD_FRAMES.min(slots.active.saturating_sub(2)).max(1)
+}
+
+/// [`AppState::viewer_lead`] for a locked pair, from the player's slot
+/// `views` of open `epoch` and the time of the pair `shown`: the pairs
+/// both lenses hold ready after it ([`pairs_ahead`]) against each
+/// member's share of the `active` slots beside its shown frame and one a
+/// draw holds, [`LEAD_FRAMES`] or fewer, one pair at 6 slots and two at 8
+/// (M3 plan section 12). Always while it doesn't play.
+fn pair_lead(
+    playing: bool,
+    views: &[spherecut_playback::SlotView],
+    epoch: u64,
+    shown: Time,
+    active: usize,
+) -> bool {
+    let need = LEAD_FRAMES.min((active / 2).saturating_sub(2)).max(1);
+    !playing || pairs_ahead(views, [0, 1], epoch, shown) >= need
 }
 
 /// The device an export renders on: a second one on the window's adapter,
@@ -864,14 +962,13 @@ fn run_ui(s: &mut AppState, ui: &mut egui::Ui) {
     match &s.export.run {
         None => {
             let path = output_path(&dir, &s.export.name);
-            // A camera's raw file's lenses, side by side in the viewer:
-            // Start is off. The export's start refuses such a file by
-            // its own streams, whatever the viewer shows yet
-            // (`unstitched`).
-            let lenses = s.columns() > 1;
-            let ready = s.reframe.doc.is_some() && path.is_some() && !lenses;
-            if lenses {
-                ui.weak("Stitched export arrives with M3.11");
+            // What the export would refuse, in its words, with Start off;
+            // the export follows the source, never the view, so a
+            // stitched pair under Raw lenses starts.
+            let refused = known_refusal(s);
+            let ready = s.reframe.doc.is_some() && path.is_some() && refused.is_none();
+            if let Some(words) = refused {
+                ui.label(words);
             }
             ui.horizontal(|ui| {
                 if ui.add_enabled(ready, egui::Button::new("Start")).clicked()
@@ -987,10 +1084,15 @@ mod tests {
 
     /// A project of a clip that needn't be there: the job only names it.
     fn project() -> Project {
+        Project::untitled(media(), crate::doc::INITIAL_VIEW).unwrap()
+    }
+
+    /// The media entry of a clip that needn't be there, an equirect.
+    fn media() -> spherecut_core::project::Media {
         use spherecut_core::project::{Caps, Fingerprint, Media, MediaId, MediaVideo, Source};
         use spherecut_core::time::FrameRate;
 
-        let media = Media {
+        Media {
             id: MediaId::NEW,
             path: "/clips/a.mp4".into(),
             fingerprint: Fingerprint {
@@ -1006,8 +1108,125 @@ mod tests {
             },
             source: Source::default(),
             caps: Caps::default(),
+        }
+    }
+
+    /// The window refuses a camera's pair's export in the frame lock's
+    /// words only where the lock refused the pair on a field in which its
+    /// lenses differ (the M3.11 review's R1): on each of `lock_field`'s
+    /// seven, the export's own comparisons, naming that field; never on
+    /// `open` or `slots`, which say a member failed rather than that the
+    /// lenses differ, so that the export, comparing the same seven, would
+    /// stitch the pair; and not while the pair is pending or locked, where
+    /// the snapshot is another file's, or for media that isn't a pair.
+    ///
+    /// Control: a rule that takes every refusal for the lenses' refuses
+    /// `open` and `slots` in words that say the lenses don't lock.
+    #[test]
+    fn the_windows_lock_refusal_is_the_lenses_differing_never_a_failed_member() {
+        use spherecut_core::project::{Media, Source};
+        use spherecut_media::project::camera_source;
+        use spherecut_playback::LockSnapshot;
+        use spherecut_playback::lock::field;
+        use spherecut_synth::insv::{InsvSpec, write_insv};
+        use spherecut_testkit::control::must_fail;
+
+        // A camera's pair's source, read from a synth file's trailer.
+        let dir =
+            std::env::temp_dir().join(format!("spherecut-app-lock-refusal-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let spec = InsvSpec {
+            frames: 2,
+            ..InsvSpec::small()
         };
-        Project::untitled(media, crate::doc::INITIAL_VIEW).unwrap()
+        let path = write_insv(&spec, &dir).unwrap().master;
+        let report = spherecut_media::probe::probe(&path).unwrap();
+        let camera = camera_source(spherecut_media::Source::path(&path), &report)
+            .unwrap()
+            .expect("a camera's source");
+        std::fs::remove_dir_all(&dir).ok();
+        let flat = media();
+        let pair = Media {
+            source: Source::DualFisheye(Box::new(camera)),
+            ..flat.clone()
+        };
+        // The lock's fields: the export's seven comparisons, then the two
+        // that say a member failed.
+        assert_eq!(field::ALL[..7], lock_field::ALL);
+        assert_eq!(field::ALL[7..], [field::OPEN, field::SLOTS]);
+
+        let snapshot = |path: &Path, status: Option<LockStatus>| PlayerSnapshot {
+            path: Some(path.to_path_buf()),
+            lock: status.map(|status| LockSnapshot {
+                status,
+                base: None,
+                until: None,
+            }),
+            ..PlayerSnapshot::default()
+        };
+        let refused = |field| Some(LockStatus::Refused { field });
+        let mut cases: Vec<(String, PlayerSnapshot, &Media, Option<Refusal>)> = field::ALL
+            .into_iter()
+            .map(|f| {
+                let differ = f != field::OPEN && f != field::SLOTS;
+                (
+                    format!("refused on {f}"),
+                    snapshot(&pair.path, refused(f)),
+                    &pair,
+                    differ.then_some(Refusal::LensesDontLock { field: f }),
+                )
+            })
+            .collect();
+        let other = Path::new("/clips/b.insv");
+        for (what, snap, media) in [
+            (
+                "pending",
+                snapshot(&pair.path, Some(LockStatus::Pending)),
+                &pair,
+            ),
+            (
+                "locked",
+                snapshot(&pair.path, Some(LockStatus::Locked)),
+                &pair,
+            ),
+            ("no lock", snapshot(&pair.path, None), &pair),
+            (
+                "refused on stss, the snapshot another file's",
+                snapshot(other, refused(field::STSS)),
+                &pair,
+            ),
+            (
+                "refused on stss, the media an equirect",
+                snapshot(&flat.path, refused(field::STSS)),
+                &flat,
+            ),
+        ] {
+            cases.push((what.to_owned(), snap, media, None));
+        }
+        let holds = |rule: &dyn Fn(&PlayerSnapshot, &Media) -> Option<Refusal>| {
+            cases.iter().try_for_each(|(what, snap, media, want)| {
+                let got = rule(snap, media);
+                if got == *want {
+                    Ok(())
+                } else {
+                    Err(format!("{what}: {got:?}, not {want:?}"))
+                }
+            })
+        };
+        holds(&lock_refusal).unwrap();
+
+        // Every refusal taken for the lenses'.
+        let every = |snap: &PlayerSnapshot, media: &Media| match (snap.lock?.status, &media.source)
+        {
+            (LockStatus::Refused { field }, Source::DualFisheye(_))
+                if snap.path.as_deref() == Some(media.path.as_path()) =>
+            {
+                Some(Refusal::LensesDontLock { field })
+            }
+            _ => None,
+        };
+        let why = must_fail("every refusal taken for the lenses'", holds(&every));
+        eprintln!("every refusal taken for the lenses': {why}");
     }
 
     /// The window's export decodes with the player's VA-API drain, which
@@ -1133,5 +1352,311 @@ mod tests {
     fn durations_read_as_minutes_past_one() {
         assert_eq!(format_duration(Duration::from_millis(4200)), "4.2 s");
         assert_eq!(format_duration(Duration::from_secs(65)), "1:05");
+    }
+
+    /// A locked pair's lead is counted in pairs ahead of the one shown,
+    /// against each member's share of the slots: at 6 slots, lens 0 two
+    /// frames ahead with lens 1 none is no lead and one pair is; at 8, one
+    /// pair isn't and two are; while the viewer doesn't play there is
+    /// always one (D56's lead counted in pairs, M3 plan section 12).
+    ///
+    /// Control: today's lead, on the `SlotStats` the same views make,
+    /// finds a lead in lens 0's two frames where `pair_lead` finds none.
+    #[test]
+    fn a_locked_pairs_lead_counts_pairs_not_slots() {
+        use spherecut_core::time::FrameRate;
+        use spherecut_playback::slots::SlotStats;
+        use spherecut_playback::{SlotFrame, SlotState, SlotView};
+        use spherecut_testkit::control::must_fail;
+
+        const EPOCH: u64 = 1;
+        let at = |k: i64| FrameRate::FPS_30.frame_to_time(k).unwrap();
+        let view = |index: usize, state: SlotState, stream: usize, k: i64| SlotView {
+            index,
+            state,
+            word: index as u64,
+            frame: SlotFrame {
+                stream,
+                epoch: EPOCH,
+                time: at(k),
+                pts: k,
+                run: 0,
+                seq: k as u64,
+                duration: Some(FrameRate::FPS_30.frame_duration()),
+            },
+        };
+        // The pair shown at frame 3, and Ready frames `(stream, frame)`.
+        let views = |ahead: &[(usize, i64)]| -> Vec<SlotView> {
+            let shown = [
+                view(0, SlotState::Shown, 0, 3),
+                view(1, SlotState::Shown, 1, 3),
+            ];
+            let ready = ahead
+                .iter()
+                .enumerate()
+                .map(|(i, &(stream, k))| view(i + 2, SlotState::Ready, stream, k));
+            shown.into_iter().chain(ready).collect()
+        };
+        let shown = at(3);
+        let lone = views(&[(0, 4), (0, 5)]);
+        let one = views(&[(0, 4), (1, 4)]);
+        let two = views(&[(0, 4), (1, 4), (0, 5), (1, 5)]);
+        let pairs = |playing: bool, v: &[SlotView], active: usize| {
+            pair_lead(playing, v, EPOCH, shown, active)
+        };
+        assert!(pairs(true, &one, 6));
+        assert!(!pairs(true, &one, 8));
+        assert!(pairs(true, &two, 8));
+        assert!(pairs(false, &lone, 6));
+        assert!(pairs(false, &views(&[]), 8));
+
+        // Control: today's lead on the slots those views fill.
+        let stats = |v: &[SlotView], active: usize| SlotStats {
+            active,
+            ready: v.iter().filter(|v| v.state == SlotState::Ready).count(),
+            shown: v.iter().filter(|v| v.state == SlotState::Shown).count(),
+            ..SlotStats::default()
+        };
+        let no_lead_in_one_lens = |lead_of: &dyn Fn(&[SlotView], usize) -> bool| {
+            !lead_of(&lone, 6) && !lead_of(&views(&[(0, 4), (0, 5), (0, 6)]), 8)
+        };
+        assert!(no_lead_in_one_lens(&|v, active| pairs(true, v, active)));
+        must_fail(
+            "today's lead on the slots",
+            no_lead_in_one_lens(&|v, active| lead(true, &stats(v, active))),
+        );
+    }
+
+    /// The export's refusal of an equirect source on a camera's pair and
+    /// the window's lens rule (`panes::lenses`) agree, on a synth camera
+    /// file's report and on four made from it: one lens's size changed,
+    /// one lens dropped, and each of those two with a cover art stream of
+    /// a lens's size added (`attached_pic`, the M3.11 review's R16), which
+    /// neither counts. The export, which can't depend on the app, writes
+    /// the rule again over the report. The refusal offers Stitch it
+    /// (`Refusal::EquirectOfPair`) exactly where the window raises it
+    /// (`CameraFile::stitch_it`, the M3.11 review's R4): on the report as
+    /// probed, and not with its geometry, its lenses or its camera taken
+    /// away or the table's refusal put in.
+    ///
+    /// Controls: a rule that counts video streams without comparing their
+    /// sizes disagrees on the changed report; one that counts cover art as
+    /// a lens, sizes still compared, disagrees on the covered reports; and
+    /// the offer before R4, on any two lenses, disagrees with the window's.
+    #[test]
+    fn the_exports_pair_rule_agrees_with_the_windows_lens_rule() {
+        use spherecut_core::project::Source;
+        use spherecut_export::source::{Refusal, refusal};
+        use spherecut_media::backend::{FfmpegBackend, MediaBackend};
+        use spherecut_media::probe::{ProbeReport, StreamKind};
+        use spherecut_synth::insv::{InsvSpec, write_insv};
+        use spherecut_testkit::control::must_fail;
+
+        let dir =
+            std::env::temp_dir().join(format!("spherecut-app-export-rule-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let spec = InsvSpec {
+            frames: 2,
+            ..InsvSpec::small()
+        };
+        let path = write_insv(&spec, &dir).unwrap().master;
+        let report = FfmpegBackend::new().probe(&path).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let lens_streams = |r: &ProbeReport| -> Vec<usize> {
+            r.streams
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.kind == StreamKind::Video)
+                .map(|(i, _)| i)
+                .collect()
+        };
+        let mut changed = report.clone();
+        let second = lens_streams(&changed)[1];
+        changed.streams[second].video.as_mut().unwrap().width += 16;
+        let mut dropped = report.clone();
+        dropped.streams.remove(lens_streams(&dropped)[1]);
+        let with_art = |r: &ProbeReport| {
+            let mut art = report.streams[lens_streams(&report)[0]].clone();
+            art.index = r.streams.len();
+            art.disposition = vec!["attached_pic".into()];
+            let mut r = r.clone();
+            r.streams.push(art);
+            r
+        };
+        let covered = with_art(&report);
+        let single = with_art(&dropped);
+        let reports = [&report, &changed, &dropped, &covered, &single];
+        let mut media = project().media()[0].clone();
+        media.source = Source::Equirect {};
+        let agrees = |rule: &dyn Fn(&ProbeReport) -> Option<usize>| {
+            reports.iter().all(|r| {
+                let window = crate::panes::lenses(r).len();
+                rule(r) == (window >= 2).then_some(window)
+            })
+        };
+        let export = |r: &ProbeReport| match refusal(&media, r) {
+            Some(Refusal::EquirectOfPair { lenses }) => Some(lenses),
+            _ => None,
+        };
+        assert_eq!(export(&report), Some(2));
+        assert_eq!(export(&covered), Some(2));
+        assert_eq!(export(&single), None);
+        assert!(agrees(&export));
+        let counts = |r: &ProbeReport| {
+            let n = r
+                .streams
+                .iter()
+                .filter(|s| {
+                    s.kind == StreamKind::Video
+                        && !s.disposition.iter().any(|d| d == "attached_pic")
+                })
+                .count();
+            (n >= 2).then_some(n)
+        };
+        must_fail("a rule that doesn't compare sizes", agrees(&counts));
+        let keeps_art = |r: &ProbeReport| {
+            let sizes: Vec<_> = r
+                .streams
+                .iter()
+                .filter_map(|s| s.video.as_ref().map(|v| (v.width, v.height)))
+                .collect();
+            let all = sizes.first().is_some_and(|f| sizes.iter().all(|s| s == f));
+            (sizes.len() >= 2 && all).then_some(sizes.len())
+        };
+        must_fail("a rule that counts cover art as a lens", agrees(&keeps_art));
+
+        // Stitch it where the window raises it.
+        let mut no_geometry = report.clone();
+        no_geometry.camera_file.geometry = None;
+        let mut refused = report.clone();
+        refused.camera_file.table_refusal = Some("a refusal of the test's own".into());
+        let mut no_lenses = report.clone();
+        no_lenses.camera_file.lenses = None;
+        let mut no_camera = no_lenses.clone();
+        no_camera.camera = None;
+        let offered = [&report, &no_geometry, &refused, &no_lenses, &no_camera];
+        let stitchable =
+            |r: &ProbeReport| matches!(refusal(&media, r), Some(Refusal::EquirectOfPair { .. }));
+        let offers_as_the_window = |rule: &dyn Fn(&ProbeReport) -> bool| {
+            offered.iter().all(|r| rule(r) == r.camera_file.stitch_it())
+        };
+        assert!(stitchable(&report));
+        assert!(offers_as_the_window(&stitchable));
+        must_fail(
+            "the offer before R4, on any two lenses",
+            offers_as_the_window(&|r| refusal(&media, r).is_some()),
+        );
+    }
+
+    /// The window's exports carry the startup doctor's decode checks once
+    /// its report is in (`DoctorState::Done`), from which an export
+    /// chooses a camera's pair's decode path by K1's rule (M3 plan
+    /// amendment 4): the job `AppState::export_job` makes for a window
+    /// whose doctor is done carries the report's own checks, in its
+    /// order (the M3.11 review's R10). While the doctor is pending, and
+    /// once it is lost, `doctor_decode_checks` gives none, and the export
+    /// runs doctor's checks itself.
+    ///
+    /// Controls: the job `ExportJob::new` makes, as the CLI's and the
+    /// agents' exports have it, given to the same check, carries none;
+    /// and `DoctorState::Lost`'s answer, given to the helper's check.
+    #[test]
+    fn the_window_passes_the_doctors_decode_checks_to_its_exports() {
+        use std::collections::BTreeMap;
+
+        use spherecut_media::backend::FfmpegBackend;
+        use spherecut_media::doctor::{self, Check, CheckResult};
+        use spherecut_testkit::control::must_fail;
+
+        use crate::app::{AppParts, DoctorRun, SpherecutApp};
+        use crate::settings::Settings;
+
+        let check = |format: &str, path: &str, result| Check {
+            format: format.into(),
+            path: path.into(),
+            codec: "hevc".into(),
+            result,
+            reason: None,
+            fault: None,
+            ffmpeg_log: Vec::new(),
+        };
+        // The test's own, of which no machine's doctor finds both.
+        let ours = vec![
+            check("HEVC Main", "vulkan", CheckResult::Works),
+            check("HEVC Main", "vaapi", CheckResult::Fails),
+        ];
+        let report = DoctorReport {
+            distro: doctor::Distro::Other,
+            ffmpeg_version: "6.1.1".into(),
+            libraries: BTreeMap::new(),
+            hw_device_types: Vec::new(),
+            decoders: Vec::new(),
+            encoders: Vec::new(),
+            gpu: doctor::Gpu {
+                render_node: "/dev/dri/renderD128".into(),
+                vendor: doctor::Vendor::Unknown,
+                vendor_id: None,
+            },
+            devices: Vec::new(),
+            vulkan_devices: Vec::new(),
+            zero_copy: false,
+            zero_copy_mode: spherecut_media::backend::ZeroCopy::Off,
+            decode_checks: ours.clone(),
+            encode_checks: Vec::new(),
+            export_encoders: Vec::new(),
+            issues: Vec::new(),
+        };
+        let key = |c: &Check| (c.format.clone(), c.path.clone(), c.result);
+        let ours_in = |given: Option<Arc<[Check]>>| -> Result<(), String> {
+            let given = given.ok_or("no checks")?;
+            let given: Vec<_> = given.iter().map(key).collect();
+            let want: Vec<_> = ours.iter().map(key).collect();
+            if given == want {
+                Ok(())
+            } else {
+                Err(format!("{given:?}, not {want:?}"))
+            }
+        };
+        let report = Arc::new(report);
+
+        // The window's job, its doctor done with the test's report.
+        let gpu = Gpu::headless(&spherecut_render::AdapterChoice::Cpu).expect("lavapipe");
+        let mut app = SpherecutApp::new(AppParts {
+            gpu,
+            backend: Arc::new(FfmpegBackend::new()),
+            clock: Arc::new(spherecut_core::SystemClock::new()),
+            audio: None,
+            repaint: None,
+            config: PlayerConfig::default(),
+            doctor: DoctorRun::Never,
+            list_dirs: false,
+            settings: Settings::default(),
+            cache_override: None,
+            tree: None,
+            open: Vec::new(),
+        });
+        app.state.doctor = DoctorState::Done(report.clone());
+        let out = Path::new("/videos/a-export.mp4");
+        let carries = |rule: fn(&AppState, Project, &Path) -> ExportJob| {
+            ours_in(rule(&app.state, project(), out).decode_checks)
+        };
+        carries(|s, p, o| s.export_job(p, o, false)).unwrap();
+        let none = must_fail(
+            "the job ExportJob::new makes",
+            carries(|s, p, o| ExportJob::new(p, o, s.gpu.clone())),
+        );
+        eprintln!("the job ExportJob::new makes: {none}");
+
+        // The helper: the report's checks once done, none once lost.
+        ours_in(doctor_decode_checks(&DoctorState::Done(report))).unwrap();
+        must_fail(
+            "DoctorState::Lost's answer",
+            ours_in(doctor_decode_checks(&DoctorState::Lost)),
+        );
+        // Pending: none, so that the export runs doctor's checks itself.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let pending = DoctorState::Pending(Job::from_receiver(rx));
+        assert!(doctor_decode_checks(&pending).is_none());
+        drop(tx);
     }
 }

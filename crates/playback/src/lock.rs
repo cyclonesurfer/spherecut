@@ -27,7 +27,10 @@
 use std::time::Duration;
 
 use spherecut_core::Time;
+use spherecut_media::backend::VideoStreamInfo;
+use spherecut_media::mp4::TrackTiming;
 
+use crate::shared::LockGroup;
 use crate::slots::{SlotState, SlotView};
 
 /// How a pair is locked, given to [`Player::open_locked`].
@@ -90,10 +93,16 @@ pub struct LockTest {
     /// pair that trails together never catches up (the catch-up
     /// control).
     pub old_until: bool,
-    /// A member that fails a seek or a step at or past its end isn't
-    /// taken as landed on its last frame: the clock lands where the live
-    /// member landed.
+    /// A member that fails a seek or a step, at or past its end or short
+    /// of it, isn't taken as landed on its last frame: the clock lands
+    /// where the live member landed.
     pub no_failed_landing: bool,
+    /// A member that fails a seek or a step short of its end isn't
+    /// landed, and the pair from before stays up with the clock moved, as
+    /// before M3.11: the control of the landing after such a failure (M3
+    /// plan amendment 6's open, which amendment 12 hands to M3.11). One
+    /// that fails at or past its end still lands.
+    pub no_short_landing: bool,
     /// How long the upload thread waits before it publishes each frame of
     /// a locked pair, to make the pair late on purpose (the pacing
     /// rule's control); `None`, the default, costs nothing.
@@ -160,6 +169,22 @@ pub mod field {
     ];
 }
 
+/// The first [`field`] in which a pair's two lenses differ as the lock
+/// compares them when it opens them under `spec`, with each track's
+/// `timing` tables (`None` for one with none) and each decoder's `info`,
+/// or `Ok` where it locks them: the open's own rule, for a test outside
+/// the crate. The export's copy of it (`spherecut_export::source`, which
+/// can't depend on playback) is held to this by a table test of every
+/// field and their order.
+#[doc(hidden)]
+pub fn differs(
+    spec: LockSpec,
+    timing: [Option<TrackTiming>; 2],
+    info: [&VideoStreamInfo; 2],
+) -> Result<(), &'static str> {
+    LockGroup::pending(spec, timing).differs(info)
+}
+
 /// The pair to show at the clock's time `t`: of the Ready and Shown slots
 /// in `views` of open `epoch`, the two of `members` (player streams) at
 /// the largest clip time T ≤ `t` at which both have one at exactly T,
@@ -197,6 +222,34 @@ pub fn pick_pair(
         .filter(|&time| at(members[1], time).is_some())
         .max()?;
     Some([*at(members[0], common)?, *at(members[1], common)?])
+}
+
+/// How many clip times after `shown` both `members` (player streams) hold
+/// a Ready slot of open `epoch` at, each at exactly that time: the
+/// viewer's lead counted in pairs, which a locked pair's export yields to
+/// (M3 plan section 12; D56's lead counted in pairs). A pure sibling of
+/// [`pick_pair`], which reads the views alike. A Shown slot, a slot of
+/// another epoch or stream, and a time at or before `shown` count for
+/// nothing, and a member's two slots at one time count once.
+pub fn pairs_ahead(views: &[SlotView], members: [usize; 2], epoch: u64, shown: Time) -> usize {
+    let ready = |m: usize| {
+        views
+            .iter()
+            .filter(move |v| {
+                v.state == SlotState::Ready
+                    && v.frame.epoch == epoch
+                    && v.frame.stream == m
+                    && v.frame.time > shown
+            })
+            .map(|v| v.frame.time)
+    };
+    let mut times: Vec<Time> = ready(members[0]).collect();
+    times.sort_unstable();
+    times.dedup();
+    times
+        .into_iter()
+        .filter(|&t| ready(members[1]).any(|u| u == t))
+        .count()
 }
 
 /// Show both slots of `pair` or neither: each through `try_show`, and if

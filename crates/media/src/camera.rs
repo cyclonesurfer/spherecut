@@ -78,6 +78,19 @@ pub struct CameraFile {
     pub table_refusal: Option<String>,
 }
 
+impl CameraFile {
+    /// Whether the file is a camera's pair that stitches: its two lens
+    /// streams found, a calibration a stitch reads for which the built-in
+    /// table gives a geometry, and no refusal of the camera by the table.
+    /// The one rule for the window's Stitch it offer, the agents' stills
+    /// (`still::pair_reads`) and the export's remedy for an equirect
+    /// source of a pair (`export::source`), so that none offers a stitch
+    /// another refuses.
+    pub fn stitch_it(&self) -> bool {
+        self.lenses.is_some() && self.geometry.is_some() && self.table_refusal.is_none()
+    }
+}
+
 /// A dual-fisheye file's lens streams.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Lenses {

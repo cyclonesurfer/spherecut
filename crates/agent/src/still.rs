@@ -25,7 +25,9 @@
 //! M3.7), or with no GPU through one view on the CPU reference
 //! (`render::reference::render_rig_of`). [`pair_stitching`] reads the
 //! stitch the file's trailer gives, for a caller that changes the
-//! geometry.
+//! geometry. A project's pair opens with [`Still::open_project_pair`]
+//! instead: the lenses its source names by place, stitched by the
+//! source's own rig and gains, never the trailer's.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -35,8 +37,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use spherecut_camera::insta360::limits::MAX_METADATA;
 use spherecut_camera::insta360::{Stitching, parse_metadata, read_record, read_trailer, stitching};
 use spherecut_core::cancel::{StopSource, StopToken};
+use spherecut_core::project::{DualFisheye, Gains};
 use spherecut_core::video::VideoPlanes;
 use spherecut_core::{FrameTime, Rounding, Time, TimeSpec};
+use spherecut_export::source::{Refusal, pair_refusal};
 use spherecut_media::backend::{
     DamageCause, DecodeMode, DecodePath, DecoderEvent, Exactness, Fallback, FallbackReason,
     FfmpegBackend, HwKind, HwOutput, MediaBackend, NextFrame, SeekMode, SeekOutcome, Timing,
@@ -278,8 +282,8 @@ fn choose_stream<'r>(
 
 /// What `not_equirect` says an Insta360 file is, after "{file} is ",
 /// when its calibration reads ([`pair_reads`]): not one equirect, but a
-/// pair that frame and look stitch (M3.7) and a project renders from
-/// M3.11. Only a caller that takes such a file as one stream with the
+/// pair that frame and look stitch (M3.7), and of which render renders a
+/// project stitched. Only a caller that takes such a file as one stream with the
 /// equirect check on ([`Options::equirect`] false) gives these words:
 /// the CLI's `frame --stream N`, which refuses the file and adds its
 /// `--equirect` hint, and [`equirect_doubt`] asked of it directly. The
@@ -291,13 +295,14 @@ fn choose_stream<'r>(
 /// [`INSTA360_NO_CALIBRATION`]'s words for one it doesn't.
 pub const INSTA360_PAIR: &str = "an Insta360 camera's pair of lenses (dual fisheye), not one \
                                  equirect: frame and look stitch it, and project create makes a \
-                                 project of it, which render renders from M3.11";
+                                 project of it, which render renders stitched";
 
 /// What `not_equirect` says an Insta360 file is, after "{file} is ",
 /// when its calibration doesn't read: in project create's words for it
-/// (`no_calibration`), which look shows so.
-pub const INSTA360_NO_CALIBRATION: &str =
-    "an Insta360 camera's pair of lenses (dual fisheye) with no calibration: shown as its lenses";
+/// (`no_calibration`), which look shows so, and which the export's
+/// refusal of an equirect source on such a file begins with
+/// (`Refusal::UncalibratedPair`), whose crate holds the words.
+pub use spherecut_export::source::INSTA360_NO_CALIBRATION;
 
 /// What `not_equirect`, check and look say an Insta360 file is, after
 /// "{file} is ", when its calibration reads but the built-in table
@@ -319,8 +324,7 @@ pub fn insta360_refused(why: &str) -> String {
 /// gives a geometry and doesn't refuse the camera ([`pair_refused`]).
 /// Such a file is never called unstitched: frame and look stitch it.
 pub fn pair_reads(report: &ProbeReport) -> bool {
-    let file = &report.camera_file;
-    file.lenses.is_some() && file.geometry.is_some() && file.table_refusal.is_none()
+    report.camera_file.stitch_it()
 }
 
 /// Why the built-in table refuses to stitch the camera's pair of lenses
@@ -1350,6 +1354,11 @@ pub struct StillPair<'g> {
     geometry: Geometry,
     rig: Rig,
     options: RigOptions,
+    /// A project's gains ([`Still::open_project_pair`]), which a render
+    /// reads at the decoded pair's clip time (`Gains::at`); `None` for a
+    /// file's pair ([`Still::open_pair`]), which has none and stitches
+    /// with unit gains.
+    gains: Option<Gains>,
     /// The GPU's renderer, made at the first render on a GPU, so that
     /// its pipelines are made once.
     renderer: Option<StillRenderer>,
@@ -1602,10 +1611,176 @@ impl<'g> Still<'g> {
             geometry,
             rig,
             options: pair.rig,
+            gains: None,
             renderer: None,
             ready: None,
         })
     }
+
+    /// A project's pair (M3 plan 12): `src`, which `report` probed, opened
+    /// as `source`, a project's dual-fisheye source, says: lens `k` the
+    /// video stream `source.tracks[k]` names (its tracks are places, never
+    /// the trailer's), each with its own decoder on `gpu` with `opts`'
+    /// decoder, render node and zero copy as [`Still::open_pair`] opens
+    /// them; the rig [`DualFisheye::rig`] builds of the source's
+    /// calibration snapshot, stored geometry, tune and front track, at
+    /// each lens's coded side; and the source's gains, which
+    /// [`StillPair::render`] reads at the decoded pair's clip time. Nothing
+    /// of it is the trailer's calibration, the table's entry, a geometry
+    /// of the caller's or front track 0.
+    ///
+    /// The file's refusals by its probe are the caller's to make first,
+    /// through the export's (`spherecut_export::source::refusal`), in the
+    /// table's words for a camera it refuses: this opener reads no table.
+    /// Once both lenses have opened, before any seek or render, it refuses
+    /// a pair whose lenses the frame lock refuses, as the export does
+    /// ([`pair_refusal`] of the lenses' decoders, [`PairUnopened::Refused`]),
+    /// for the caller to word as it words the export's other refusals.
+    /// It fails with `decode_failed` for a track whose stream the file
+    /// hasn't as a video stream, `not_equirect` for a source that builds
+    /// no rig, and a lens's own failure to open, naming its track.
+    /// `warnings` gains probe's damage ([`damage_warnings`]) before the
+    /// lenses open.
+    pub fn open_project_pair(
+        src: Source<'_>,
+        report: &ProbeReport,
+        gpu: Option<&'g Gpu>,
+        opts: &Options,
+        source: &DualFisheye,
+        stop: &Stop,
+        warnings: &mut Vec<Warning>,
+    ) -> Result<StillPair<'g>, PairUnopened> {
+        let file = src.name.display();
+        let videos = video_streams(report);
+        let stream = |track: usize| {
+            let index = source.tracks[track] as usize;
+            videos
+                .iter()
+                .copied()
+                .find(|s| s.index == index)
+                .ok_or_else(|| {
+                    about(
+                        failure(
+                            "decode_failed",
+                            format!(
+                                "{file} has no video stream {index}, which its source names \
+                                 for track {track}"
+                            ),
+                        ),
+                        src.name,
+                    )
+                })
+        };
+        let streams = [stream(0)?, stream(1)?];
+        damage_warnings(report, warnings);
+        stop.go_on()?;
+        let lens_opts = Options {
+            equirect: false,
+            stream: None,
+            ..opts.clone()
+        };
+        let device = match (opts.shared(), gpu) {
+            (true, Some(gpu)) => Some(shared_device(gpu)?),
+            _ => None,
+        };
+        let mut open = |track: usize| {
+            let stream = streams[track];
+            Still::open_stream_on(src, stream, gpu, &lens_opts, device.clone(), stop, warnings)
+                .map_err(|e| on_track(track, stream.index, e))
+        };
+        let lenses = [open(0)?, open(1)?];
+        let infos = lenses.each_ref().map(|l| l.info());
+        if let Some(r) = pair_refusal(&FfmpegBackend::new(), src.open, source, infos) {
+            return Err(PairUnopened::Refused(r));
+        }
+        let sides = lenses.each_ref().map(|l| l.info().size.0);
+        let rig = source.rig(sides).map_err(|e| {
+            about(
+                failure(
+                    codes::NOT_EQUIRECT,
+                    format!("{file}'s source builds no rig: {e}"),
+                ),
+                src.name,
+            )
+        })?;
+        Ok(StillPair {
+            name: src.name.to_path_buf(),
+            lenses,
+            geometry: source.geometry.clone(),
+            rig,
+            options: RigOptions::default(),
+            gains: Some(source.gains.clone()),
+            renderer: None,
+            ready: None,
+        })
+    }
+}
+
+/// Why [`Still::open_project_pair`] opened no pair: the export's refusal
+/// of its lenses, which don't lock, for the caller to word as it words the
+/// export's other refusals of the media; or a still's failure.
+#[derive(Debug)]
+pub enum PairUnopened {
+    Refused(Refusal),
+    Failed(Failure),
+}
+
+impl From<Failure> for PairUnopened {
+    fn from(f: Failure) -> Self {
+        PairUnopened::Failed(f)
+    }
+}
+
+/// The export's refusal of a project's pair by its lenses' timing
+/// ([`pair_refusal`]), for a caller that renders nothing: `source`'s two
+/// lenses of `src`, which `report` probed, opened in software for their
+/// decoders' info alone and closed, nothing sought or decoded, then
+/// compared as the frame lock compares them. `None` where they lock. A
+/// lens that doesn't open fails as [`Still::open_project_pair`]'s does,
+/// naming its track. check and render call it before their work, so
+/// that they refuse what look and the export refuse.
+pub fn project_pair_refusal(
+    src: Source<'_>,
+    report: &ProbeReport,
+    source: &DualFisheye,
+    stop: &Stop,
+) -> Result<Option<Refusal>, Failure> {
+    let backend = FfmpegBackend::new();
+    let videos = video_streams(report);
+    let open = |track: usize| {
+        let index = source.tracks[track] as usize;
+        if !videos.iter().any(|s| s.index == index) {
+            return Err(about(
+                failure(
+                    "decode_failed",
+                    format!(
+                        "{} has no video stream {index}, which its source names for track \
+                         {track}",
+                        src.name.display()
+                    ),
+                ),
+                src.name,
+            ));
+        }
+        let request = VideoRequest {
+            stream: Some(index),
+            decode: DecodeMode::Software,
+            interrupt: stop.flag.clone(),
+            ..VideoRequest::default()
+        };
+        backend
+            .open_video(src.open, &request)
+            .map(|d| d.info().clone())
+            .map_err(|e| on_track(track, index, media_error(e, src.name)))
+    };
+    let infos = [open(0)?, open(1)?];
+    stop.go_on()?;
+    Ok(pair_refusal(
+        &backend,
+        src.open,
+        source,
+        [&infos[0], &infos[1]],
+    ))
 }
 
 impl<'g> StillPair<'g> {
@@ -1615,7 +1790,7 @@ impl<'g> StillPair<'g> {
     }
 
     /// The geometry the rig was built under: [`PairOptions::geometry`],
-    /// or the file's own entry.
+    /// the file's own entry, or a project's stored geometry.
     pub fn geometry(&self) -> &Geometry {
         &self.geometry
     }
@@ -1704,9 +1879,10 @@ impl<'g> StillPair<'g> {
     }
 
     /// Step 8: `decoded` stitched through `views`, `size` pixels large,
-    /// with unit gains and the pair's `RigOptions` (its debug mode reaches
-    /// the GPU through [`RigOptions::mode`], which refuses level 0 with a
-    /// debug mode).
+    /// with a project's gains at the decoded pair's clip time (track 0's
+    /// frame's, `Gains::at`), or unit gains for a file's pair, and the
+    /// pair's `RigOptions` (its debug mode reaches the GPU through
+    /// [`RigOptions::mode`], which refuses level 0 with a debug mode).
     ///
     /// On the GPU (the lenses' own, one [`StillRenderer`] a pair) it is
     /// `render_blurred` of a [`SourceFrames::Pair`], the lenses by track,
@@ -1764,7 +1940,8 @@ impl<'g> StillPair<'g> {
         let Some((_, pair)) = &self.ready else {
             return Err(failure(codes::INTERNAL, "no pair made ready"));
         };
-        let f64s = reference::render_rig_of(pair, &self.rig, UNIT_GAINS, view, size, &self.options)
+        let gains = gains_at(self.gains.as_ref(), decoded);
+        let f64s = reference::render_rig_of(pair, &self.rig, gains, view, size, &self.options)
             .map_err(render_error)?;
         Ok(quantize(&f64s, look.depth))
     }
@@ -1791,6 +1968,7 @@ impl<'g> StillPair<'g> {
         };
         let frames = &decoded.frames;
         let lens_opts = &self.lenses[0].opts;
+        let gains = gains_at(self.gains.as_ref(), decoded);
         let renderer = self.renderer.get_or_insert_with(|| StillRenderer::new(gpu));
         let mut render = |from: [PlaneSource<'_>; 2]| {
             let lenses = [0, 1].map(|t| LensFrame {
@@ -1800,7 +1978,7 @@ impl<'g> StillPair<'g> {
             let source = SourceFrames::Pair {
                 lenses,
                 rig: &self.rig,
-                gains: UNIT_GAINS,
+                gains,
             };
             renderer.render_blurred(gpu, source, views, size, &opts)
         };
@@ -1833,9 +2011,16 @@ impl<'g> StillPair<'g> {
     }
 }
 
-/// The gains a still stitches a pair with: unity in each block, until a
-/// project's `Gains::at` reaches it (M3.11).
+/// The gains a still stitches a file's pair with: unity in each block,
+/// since a file has no project's gains.
 const UNIT_GAINS: [[f64; 3]; 2] = [[1.0; 3]; 2];
+
+/// The gains `decoded` is stitched with: `gains`, a project's, at the
+/// pair's clip time (track 0's frame's, `VideoFrame::time`), or
+/// [`UNIT_GAINS`] for a file's pair.
+fn gains_at(gains: Option<&Gains>, decoded: &DecodedPair) -> [[f64; 3]; 2] {
+    gains.map_or(UNIT_GAINS, |g| g.at(decoded.frames[0].time))
+}
 
 /// The ids hardware decoding finds the adapter's render node by.
 fn gpu_ids(info: &wgpu::AdapterInfo) -> GpuIds {

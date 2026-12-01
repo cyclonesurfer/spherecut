@@ -324,11 +324,10 @@ impl Notice {
     /// 0 track 1, and "Lens B, track 1" after Swap lenses. A note: the
     /// pair plays.
     pub fn lens_short(lens: &str, frames: u64) -> Notice {
-        let s = if frames == 1 { "" } else { "s" };
         Notice::new(
             NoticeKind::LensShort,
             Severity::Info,
-            format!("{lens} has {frames} fewer frame{s} than the other lens"),
+            spherecut_export::warning::lens_short_words(lens, frames),
         )
         .impact("the pair ends at its last frame")
     }

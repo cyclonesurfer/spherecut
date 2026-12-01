@@ -13,10 +13,16 @@ use egui_kittest::wgpu::WgpuTestRenderer;
 use spherecut_app::viewer::{DrawKey, ViewerResources};
 use spherecut_app::{AppParts, DoctorRun, Settings, SpherecutApp};
 use spherecut_camera::insta360::known;
-use spherecut_core::SystemClock;
-use spherecut_media::backend::{FfmpegBackend, MediaBackend};
+use spherecut_core::project::Project;
+use spherecut_core::video::VideoPlanes;
+use spherecut_core::{StopToken, SystemClock, Time};
+use spherecut_export::{Decoder, Export, ExportJob, Report};
+use spherecut_media::backend::{
+    FfmpegBackend, MediaBackend, NextFrame, SeekMode, SeekOutcome, VideoRequest,
+};
 use spherecut_media::doctor::{self, DoctorReport, Issue, Severity};
 use spherecut_playback::{CacheBudget, PlayerConfig};
+use spherecut_render::compare::{Plane, psnr_plane, ssim_plane};
 use spherecut_render::{AdapterChoice, Gpu};
 use spherecut_synth::insv::{
     Field, InsvFault, InsvFiles, InsvSpec, Records, append_trailer, write_insv,
@@ -482,4 +488,197 @@ pub fn set_output(h: &mut Harness<'_, SpherecutApp>, output: spherecut_core::pro
         &[spherecut_core::project::Edit::SetOutput { sequence, output }]
     ));
     h.step();
+}
+
+// Rung 4's end-to-end form (M3 plan 4.2's rung 4; 22.1's M3.11 row): a
+// surface's export held against the library's export of the same
+// project, which export's tests/stitched.rs holds to the reference rig.
+
+/// export's `RUNG4_FLAT_X264` (crates/export/tests/common/mod.rs): rung
+/// 4's floor for 11.5's fixture's Fixed project flat, 1080 × 1080 on a
+/// side seam, in libx264, luma PSNR then SSIM of the worst frame,
+/// measured there at 48.03 dB and 0.99676 on lavapipe.
+pub const RUNG4_FLAT_X264: (f64, f64) = (45.0, 0.9937);
+
+/// export's `RUNG4_360_X265`: the fixture's Fixed project 360, 3840 ×
+/// 1920, in libx265, measured there at 49.88 dB and 0.99709.
+pub const RUNG4_360_X265: (f64, f64) = (46.5, 0.994);
+
+/// The library's export of `project` to `out`, replacing a file there:
+/// `ExportJob::new` of it on a device of its own on lavapipe, decoded in
+/// software as the window's and the CLI's are here, run through
+/// `Export::start` and `wait` on a thread of its own, off any thread
+/// marked as the UI's. Its report.
+pub fn library_export(project: &Project, out: &Path) -> Report {
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let mut job = ExportJob::new(project.clone(), out, gpu());
+            job.decoder = Decoder::Software;
+            job.overwrite = true;
+            let mut e = Export::start(job).unwrap();
+            e.wait(Duration::from_secs(600))
+                .expect("the library's export ends")
+                .unwrap()
+        })
+        .join()
+        .unwrap()
+    })
+}
+
+/// One decoded frame's luma plane: its size, its bits a sample, and its
+/// samples' bytes row after row with no padding, two a sample (little
+/// endian) past 8 bits.
+struct Luma {
+    width: usize,
+    height: usize,
+    bits: u8,
+    bytes: Vec<u8>,
+}
+
+impl Luma {
+    /// The samples in unit scale.
+    fn unit(&self) -> Vec<f64> {
+        let max = f64::from((1u32 << self.bits) - 1);
+        match self.bits {
+            8 => self.bytes.iter().map(|&v| f64::from(v) / max).collect(),
+            _ => self
+                .bytes
+                .chunks_exact(2)
+                .map(|v| f64::from(u16::from_le_bytes([v[0], v[1]])) / max)
+                .collect(),
+        }
+    }
+}
+
+/// Every frame's luma of the 8-bit or 10-bit file at `path`, from its
+/// start, decoded by FfmpegBackend's own decoder in software.
+fn file_luma(path: &Path) -> Vec<Luma> {
+    let mut d = FfmpegBackend::new()
+        .open_video(path, &VideoRequest::default())
+        .unwrap();
+    let stop = StopToken::never();
+    let SeekOutcome::Frame { frame, .. } = d.seek(Time::ZERO, SeekMode::Exact, &stop).unwrap()
+    else {
+        panic!("the seek stopped");
+    };
+    let mut frames = vec![frame];
+    while let NextFrame::Frame(f) = d.next_frame(&stop).unwrap() {
+        frames.push(f);
+    }
+    frames
+        .iter()
+        .map(|f| {
+            let p = f.plane(0).unwrap();
+            let (width, height) = (p.width as usize, p.height as usize);
+            let bits = f.layout().bit_depth;
+            let row = width * if bits > 8 { 2 } else { 1 };
+            let mut bytes = Vec::with_capacity(row * height);
+            for y in 0..height {
+                bytes.extend_from_slice(&p.bytes[y * p.stride..][..row]);
+            }
+            Luma {
+                width,
+                height,
+                bits,
+                bytes,
+            }
+        })
+        .collect()
+}
+
+/// Whether the file at `got`, a surface's export, is the library's
+/// export at `want` within `floor` (rung 4's for the cell, PSNR then
+/// SSIM), as export's rung 4 measures a cell: each frame's luma PSNR and
+/// SSIM, every frame's printed under `what`, and the worst frame's held
+/// to the floor, both. A frame whose luma is the library's byte for byte
+/// is at an infinite PSNR and an SSIM of 1, which it is said to be
+/// without measuring. The two files must have as many frames, of one
+/// size and depth. Decoded, and each frame measured, on threads of their
+/// own. The worst frame's numbers, or what it misses.
+pub fn matches_library(
+    what: &str,
+    got: &Path,
+    want: &Path,
+    floor: (f64, f64),
+) -> Result<(f64, f64), String> {
+    let began = std::time::Instant::now();
+    let (got, want) = std::thread::scope(|s| {
+        let a = s.spawn(|| file_luma(got));
+        let b = s.spawn(|| file_luma(want));
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    if got.len() != want.len() {
+        return Err(format!(
+            "{} frames against the library's {}",
+            got.len(),
+            want.len()
+        ));
+    }
+    for (n, (a, b)) in got.iter().zip(&want).enumerate() {
+        if (a.width, a.height, a.bits) != (b.width, b.height, b.bits) {
+            return Err(format!(
+                "frame {n} is {}x{} at {} bits, the library's {}x{} at {}",
+                a.width, a.height, a.bits, b.width, b.height, b.bits
+            ));
+        }
+    }
+    // Each frame that differs is measured on a thread of its own, as many
+    // at once as the machine has cores.
+    let at_once = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let mut measured = Vec::with_capacity(got.len());
+    for (a, b) in got.chunks(at_once).zip(want.chunks(at_once)) {
+        measured.extend(std::thread::scope(|s| {
+            let each: Vec<_> = a
+                .iter()
+                .zip(b)
+                .map(|(a, b)| s.spawn(move || (a.bytes != b.bytes).then(|| luma_psnr_ssim(a, b))))
+                .collect();
+            each.into_iter()
+                .map(|t| t.join().unwrap())
+                .collect::<Vec<_>>()
+        }));
+    }
+    let mut worst = (f64::INFINITY, 1.0f64);
+    for (n, m) in measured.into_iter().enumerate() {
+        let Some(m) = m else {
+            eprintln!("{what}: frame {n}: its luma the library's byte for byte");
+            continue;
+        };
+        eprintln!(
+            "{what}: frame {n}: luma PSNR {:.2} dB, SSIM {:.5} against the library's",
+            m.0, m.1
+        );
+        worst = (worst.0.min(m.0), worst.1.min(m.1));
+    }
+    eprintln!(
+        "{what}: {} frames, the worst {:.2} dB, {:.5}; the floor {} dB, {}; decoded and measured \
+         in {:.3} s",
+        got.len(),
+        worst.0,
+        worst.1,
+        floor.0,
+        floor.1,
+        began.elapsed().as_secs_f64()
+    );
+    match (worst.0 >= floor.0, worst.1 >= floor.1) {
+        (true, true) => Ok(worst),
+        (false, true) => Err(format!("PSNR {:.2} < {}", worst.0, floor.0)),
+        (true, false) => Err(format!("SSIM {:.5} < {}", worst.1, floor.1)),
+        (false, false) => Err(format!(
+            "PSNR {:.2} < {} and SSIM {:.5} < {}",
+            worst.0, floor.0, worst.1, floor.1
+        )),
+    }
+}
+
+/// Two frames' luma PSNR and SSIM, of one size and depth, in unit scale.
+fn luma_psnr_ssim(a: &Luma, b: &Luma) -> (f64, f64) {
+    let (la, lb) = (a.unit(), b.unit());
+    let plane = |data| Plane {
+        width: a.width,
+        height: a.height,
+        data,
+    };
+    let (pa, pb) = (plane(&la[..]), plane(&lb[..]));
+    (psnr_plane(pa, pb).unwrap(), ssim_plane(pa, pb).unwrap())
 }

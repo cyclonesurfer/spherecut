@@ -14,15 +14,23 @@
 //!    the work runs on a worker thread while this one waits for it, and
 //!    the first Ctrl+C stops it (exit 4, no output);
 //! 4. with `--project`, the project and its media, loaded as `render`
-//!    loads them (a camera's pair is refused `not_yet` until M3.11,
-//!    before the offline check and after any `provisional_geometry`
-//!    warning; an offline clip is exit 1), and the sequence's frame at
-//!    the time asked for, in sequence time (`out_of_range` past its end):
-//!    the source frame it shows, the output's size, and its views, as
+//!    loads them (a GoPro EAC pair is refused `not_yet` until M3.18,
+//!    before the offline check, and any `provisional_geometry` warning is
+//!    given; an offline clip is exit 1), and the sequence's frame at the
+//!    time asked for, in sequence time (`out_of_range` past its end): the
+//!    source frame it shows, the output's size, and its views, as
 //!    [`frame_views`] gives the export them; then probe, through the
-//!    confinement (D24), and the layout: only a stitched equirect
-//!    renders, unless `--equirect` says it is one (a project's clip is),
-//!    or a camera's pair of lenses (an Insta360 file): stitched
+//!    confinement (D24), and what the export refuses on it, in its words
+//!    and naming the media (`render`'s refusal, `not_equirect` for an
+//!    equirect source of a camera's pair and a camera the table won't
+//!    stitch); a project's dual-fisheye source renders stitched by the
+//!    project's own numbers ([`Still::open_project_pair`]), refused
+//!    `not_equirect` in the export's words once its lenses open where the
+//!    frame lock refuses them, as `render` refuses it, and its
+//!    equirect source as an equirect whatever its metadata says; and for
+//!    a file, the layout: only a stitched equirect renders, unless
+//!    `--equirect` says it is one, or a camera's pair of lenses (an
+//!    Insta360 file): stitched
 //!    ([`Still::open_pair`], with `--geometry`, `--stitch-distance` and
 //!    `--seam`) on the GPU, or on the CPU under `--reference`, both
 //!    lenses decoded as any stream is (M3.7), or one lens raw with
@@ -48,17 +56,20 @@ use std::time::Duration;
 
 use anyhow::Result;
 use clap::{Args, ValueEnum};
-use spherecut_agent::still::{self, Failure, PairOptions, Still, about, failure, number, seconds};
+use spherecut_agent::still::{
+    self, DecodedPair, Failure, PairOptions, PairUnopened, Still, StillPair, about, failure,
+    number, seconds,
+};
 use spherecut_cli::contract::{
     self, Envelope, Exit, FrameResult, FrameShown, GeometryInfo, LensFrame, SequenceFrame, Size,
     StitchInfo, ViewInfo, Warning, codes,
 };
 use spherecut_core::cancel::StopSource;
 use spherecut_core::fs::{TempFile, follow_links, replaceable};
-use spherecut_core::project::Output;
 use spherecut_core::project::file;
+use spherecut_core::project::{DualFisheye, Media, Output, Range};
 use spherecut_core::video::VideoPlanes;
-use spherecut_core::{FrameTime, Rounding, Time, TimeSpec};
+use spherecut_core::{FrameRate, FrameTime, Rounding, Time, TimeSpec};
 use spherecut_export::FramePlan;
 use spherecut_media::Source;
 use spherecut_media::backend::SeekMode;
@@ -773,6 +784,8 @@ impl FrameArgs {
             filter: Some(self.filter),
             requested: None,
             sequence: None,
+            media: None,
+            asked: None,
         })
     }
 
@@ -810,6 +823,14 @@ struct Shot {
     /// another: the sequence's time, not the source's.
     requested: Option<FrameTime>,
     sequence: Option<SequenceFrame>,
+    /// With `--project`, the clip's media, whose source says how its file
+    /// renders.
+    media: Option<Media>,
+    /// With `--project`, the clip's trim, the sequence's rate and what
+    /// `--time` or `--frame` asked for: a camera's pair's frames end where
+    /// the pair ends, which only its opened lenses tell
+    /// (`Run::run_project_pair`).
+    asked: Option<(Range, FrameRate, TimeSpec)>,
 }
 
 /// Step 4 with `--project`: the project at `path` and its media, loaded
@@ -823,15 +844,9 @@ fn project_shot(
     warnings: &mut Vec<Warning>,
 ) -> Result<Shot, Failure> {
     let project = file::load(path).map_err(|e| render::project_error(path, &e))?;
-    render::media(&project, "rendering", warnings)?;
+    let media = render::media(&project, "rendering", warnings)?;
     let sequence = project.the_sequence();
     let clip = project.the_clip();
-    let media = project.media_by_id(clip.media).ok_or_else(|| {
-        failure(
-            codes::INVALID_PROJECT,
-            format!("the clip's media {} isn't in the project", clip.media.0),
-        )
-    })?;
     let plan = FramePlan::new(clip.source, sequence.rate)
         .map_err(|e| failure(codes::INVALID_PROJECT, e.to_string()))?;
     let (n, requested) = sequence_frame(&plan, clip.duration(), args.when())?;
@@ -850,9 +865,11 @@ fn project_shot(
         frame_s,
         sequence.export.motion_blur,
     );
+    // A clip held as an equirect is one, whatever its metadata says; a
+    // camera's pair's lenses are the source's tracks.
     let opts = still::Options {
         stream: Some(media.video.stream as usize),
-        equirect: true,
+        equirect: matches!(media.source, spherecut_core::project::Source::Equirect {}),
         ..args.still_options()
     };
     Ok(Shot {
@@ -877,7 +894,40 @@ fn project_shot(
             capped: views.capped,
         }),
         views: views.views,
+        media: Some(media.clone()),
+        asked: Some((clip.source, sequence.rate, args.when())),
     })
+}
+
+/// `asked` (`Shot::asked`) refused as [`sequence_frame`] refuses a frame
+/// past the sequence's end, where a camera's pair ends at `end`, before
+/// the trim: the export's frames of the pair end there
+/// (`spherecut_export::plan::ended_at`, the M3.11 review's R6), so frame
+/// --project's do too. A pair that ends at or before the trim's start
+/// has no frame at all.
+fn within_the_pair(asked: (Range, FrameRate, TimeSpec), end: Option<Time>) -> Result<(), Failure> {
+    let (trim, rate, when) = asked;
+    let ended = spherecut_export::plan::ended_at(trim, end);
+    if ended == trim {
+        return Ok(());
+    }
+    let length = ended
+        .end
+        .checked_sub(ended.start)
+        .ok()
+        .filter(|l| *l > Time::ZERO);
+    let plan = length.and_then(|_| FramePlan::new(ended, rate).ok());
+    match (plan, length) {
+        (Some(plan), Some(length)) => sequence_frame(&plan, length, when).map(|_| ()),
+        _ => Err(failure(
+            codes::OUT_OF_RANGE,
+            format!(
+                "no frame: the camera's pair ends at {} s, where its shorter lens ends, at or \
+                 before the clip's in-point",
+                seconds(ended.end)
+            ),
+        )),
+    }
 }
 
 /// The frame of the sequence `plan` makes that `when` names, and what
@@ -1198,6 +1248,14 @@ impl Job {
                 self.warn(w.code, format!("{file}: {}", w.message));
             }
         }
+        // A project's media: what the export refuses of its probe, then
+        // its pair, whose lenses the lock may still refuse once they open.
+        if let Some(m) = &shot.media {
+            render::refuse(m, &report)?;
+            if let spherecut_core::project::Source::DualFisheye(source) = &m.source {
+                return self.run_project_pair(tmp, &shot, source, src, &report, &stop);
+            }
+        }
         let pair = shot.sequence.is_none()
             && !shot.opts.equirect
             && shot.opts.stream.is_none()
@@ -1397,6 +1455,94 @@ impl Job {
                 })
                 .collect(),
         };
+        Ok(self.pair_done(shot, gpu.as_ref(), filter, &pair, &decoded, stitch))
+    }
+
+    /// Steps 5 to 10 for a project's camera pair (M3 plan 12): both lens
+    /// tracks of the project's `source` decoded as `--decoder` says and
+    /// stitched on the GPU ([`Still::open_project_pair`]) by the
+    /// project's own numbers, as the export stitches them: its
+    /// calibration snapshot, geometry, tune, front track, and gains at the
+    /// frame's time, never the file's trailer or the table's row, through
+    /// the sequence frame's views. A pair whose lenses the frame lock
+    /// refuses is refused once they open, before any seek, in the
+    /// export's words and code (`spherecut_export::source::pair_refusal`),
+    /// as `spherecut render` refuses it.
+    fn run_project_pair(
+        &mut self,
+        tmp: TempFile,
+        shot: &Shot,
+        source: &DualFisheye,
+        src: Source<'_>,
+        report: &ProbeReport,
+        stop: &still::Stop,
+    ) -> Result<Done, Failure> {
+        let (gpu, filter) = self.gpu(shot, &shot.opts)?;
+        stop.go_on()?;
+        // The export's refusal of lenses that don't lock, in its words
+        // about the media's path, as `render::refuse` gives the others.
+        let mut pair = Still::open_project_pair(
+            src,
+            report,
+            gpu.as_ref(),
+            &shot.opts,
+            source,
+            stop,
+            &mut self.warnings,
+        )
+        .map_err(|e| match e {
+            PairUnopened::Refused(r) => render::refused(src.name, &r),
+            PairUnopened::Failed(f) => f,
+        })?;
+        // The sequence's frames end where the pair does, as the export's.
+        if let Some(asked) = shot.asked {
+            let end = spherecut_export::plan::pair_end([pair.lens(0).info(), pair.lens(1).info()]);
+            within_the_pair(asked, end.map(|(_, t)| t))?;
+        }
+        stop.go_on()?;
+        let decoded = pair.seek(shot.when, SeekMode::Exact, &mut self.warnings)?;
+        stop.go_on()?;
+        let look = still::Look {
+            draw: still::Draw::View,
+            filter: filter.into(),
+            depth: self.args.depth(),
+        };
+        let image = pair.render(&decoded, &shot.views, shot.size, look)?;
+        stop.go_on()?;
+        self.publish(tmp, &image)?;
+        let q = source.tune.q_per_m;
+        let stitch = StitchInfo {
+            geometry: GeometryInfo {
+                status: status_word(source.geometry.status),
+                evidence: source.geometry.evidence.clone(),
+                // The project's own geometry, which no table entry's
+                // notice is about.
+                notice: None,
+            },
+            calibration: source.calibration.hash.clone(),
+            distance_m: (q > 0.0).then(|| 1.0 / q),
+            lenses: (0..2)
+                .map(|t| LensFrame {
+                    track: t,
+                    stream: pair.lens(t).stream().index,
+                    pts: decoded.frames[t].pts,
+                })
+                .collect(),
+        };
+        Ok(self.pair_done(shot, gpu.as_ref(), filter, &pair, &decoded, stitch))
+    }
+
+    /// Step 10 for a stitched pair: the result, lens 0's frame, decode
+    /// and source standing for the pair's, and its line.
+    fn pair_done(
+        &self,
+        shot: &Shot,
+        gpu: Option<&Gpu>,
+        filter: FilterArg,
+        pair: &StillPair<'_>,
+        decoded: &DecodedPair,
+        stitch: StitchInfo,
+    ) -> Done {
         let first = pair.lens(0);
         let result = FrameResult {
             output: self.args.output.to_string_lossy().into_owned(),
@@ -1404,7 +1550,7 @@ impl Job {
                 pts: decoded.frames[0].pts,
                 time: decoded.shown,
             },
-            requested: decoded.requested,
+            requested: shot.requested.unwrap_or(decoded.requested),
             exactness: "exact",
             size: Size {
                 width: shot.size.0,
@@ -1415,14 +1561,14 @@ impl Job {
             filter: filter.word(),
             renderer: if gpu.is_some() { "gpu" } else { "reference" },
             decode: first.frame_decode_info(&decoded.frames[0]),
-            gpu: gpu.as_ref().map(|g| still::gpu_info(&g.caps.info)),
+            gpu: gpu.map(|g| still::gpu_info(&g.caps.info)),
             color: *decoded.frames[0].color(),
             source: first.source_info(),
-            sequence: None,
+            sequence: shot.sequence.clone(),
             stitch: Some(stitch),
         };
         let line = summary(&result, None);
-        Ok(Done { result, line })
+        Done { result, line }
     }
 
     /// How the pair is stitched: `--geometry` over the file's own entry

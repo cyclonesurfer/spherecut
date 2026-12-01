@@ -12,15 +12,23 @@ mod common;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
-use spherecut_app::smoke::{SCHEMA, SCREENSHOT_WIDTH, SmokeArgs, SmokeDriver, SmokeExport};
+use spherecut_app::smoke::{
+    EXPORT_SPAN, SCHEMA, SCREENSHOT_WIDTH, SmokeArgs, SmokeDriver, SmokeExport,
+};
 use spherecut_app::{Settings, SpherecutApp};
-use spherecut_core::project::{AnyValue, Aspect, Edit, Orient, Orientation};
+use spherecut_core::project::{
+    AnyValue, Aspect, Edit, INITIAL_VIEW, Orient, Orientation, Project, Source, file,
+};
+use spherecut_core::{Rational, Time};
 use spherecut_export::Preset;
-use spherecut_media::backend::FfmpegBackend;
+use spherecut_export::source::{Refusal, refusal};
+use spherecut_media::backend::{FfmpegBackend, MediaBackend, VideoRequest};
 use spherecut_media::encode::{MuxedAs, mux_video_streams_as};
+use spherecut_media::probe::probe;
+use spherecut_media::project::project_media;
 use spherecut_playback::{VaapiDrain, vaapi_drain_from_env};
 use spherecut_sphere::orient::Ypr;
 use spherecut_synth::media::{self, Codec, Spec};
@@ -692,14 +700,23 @@ struct InsvRun {
     doc: serde_json::Value,
     key: Option<spherecut_app::viewer::DrawKey>,
     unturned: Option<Orientation>,
+    /// The project as the run left it.
+    project: Project,
 }
 
 /// The run `args` asks for on [`common::insv_small`], to its end in a
 /// window of 960 × 600 points.
 fn insv_run(gpu: &spherecut_render::Gpu, args: &SmokeArgs) -> InsvRun {
+    insv_run_within(gpu, args, Duration::from_secs(60))
+}
+
+/// [`insv_run`], its end waited on for at most `wait`.
+fn insv_run_within(gpu: &spherecut_render::Gpu, args: &SmokeArgs, wait: Duration) -> InsvRun {
     let rs = common::render_state(gpu);
     let mut h = common::harness(smoke_app(gpu, &rs, args.clone()), &rs, [960.0, 600.0], 1.0);
-    run_to_end(&mut h);
+    common::step_until(&mut h, wait, "the smoke run's end", |a| {
+        a.smoke.as_ref().unwrap().done()
+    });
     assert_eq!(h.state().smoke.as_ref().unwrap().outcome(), Some(&Ok(())));
     let doc = h.state().state.reframe.doc.as_ref().unwrap();
     let turn: Vec<_> = doc
@@ -722,6 +739,7 @@ fn insv_run(gpu: &spherecut_render::Gpu, args: &SmokeArgs) -> InsvRun {
         doc: read_json(&args.out),
         key: common::last_drawn(&rs),
         unturned,
+        project: doc.project.clone(),
     }
 }
 
@@ -781,7 +799,9 @@ fn the_smoke_run_plays_a_camera_file_stitched_and_as_raw_lenses() {
 
     // Stitched, the view turned onto the seam.
     let yawed = args("smoke-stitched-yaw90", false, Some(90.0));
-    let InsvRun { doc, key, unturned } = insv_run(&gpu, &yawed);
+    let InsvRun {
+        doc, key, unturned, ..
+    } = insv_run(&gpu, &yawed);
     eprintln!("{}", serde_json::to_string_pretty(&doc).unwrap());
     assert_eq!(doc["ok"], true, "{doc}");
     let r = &doc["result"];
@@ -1055,4 +1075,232 @@ fn the_watchdog_leaves_a_finished_runs_document() {
     // The window "didn't close": nothing here ends the process.
     assert_eq!(exited.recv_timeout(stall * 3), Ok(1));
     assert_eq!(read_json(&args.out)["ok"], true);
+}
+
+/// Whether `doc`, a smoke run's document, says the run played stitched
+/// and its export ended whole and checked with `frames` frames, its file
+/// at `out`.
+fn exported_stitched(doc: &serde_json::Value, out: &Path, frames: u64) -> Result<(), String> {
+    let (r, e) = (&doc["result"], &doc["result"]["export"]);
+    let mut why = Vec::new();
+    if doc["ok"] != true {
+        why.push(format!("the run's ok {}", doc["ok"]));
+    }
+    if r["stitched"] != true {
+        why.push(format!("stitched {}", r["stitched"]));
+    }
+    if e["ok"] != true {
+        why.push(format!(
+            "the export's ok {}, its error {}",
+            e["ok"], e["error"]
+        ));
+    }
+    if e["frames"] != frames {
+        why.push(format!("{} frames", e["frames"]));
+    }
+    if !out.is_file() {
+        why.push(format!("{} isn't there", out.display()));
+    }
+    if why.is_empty() {
+        Ok(())
+    } else {
+        Err(why.join("; "))
+    }
+}
+
+/// Whether `doc`'s export was refused in exactly `words`, with nothing
+/// written at `out`.
+fn refused_in(doc: &serde_json::Value, words: &str, out: &Path) -> Result<(), String> {
+    let e = &doc["result"]["export"];
+    let mut why = Vec::new();
+    if e["ok"] != false || e["error"] != words {
+        why.push(format!(
+            "the export's ok {}, its error {}",
+            e["ok"], e["error"]
+        ));
+    }
+    if out.exists() {
+        why.push(format!("{} was written", out.display()));
+    }
+    if why.is_empty() {
+        Ok(())
+    } else {
+        Err(why.join("; "))
+    }
+}
+
+/// A camera's pair exported stitched from the smoke run (M3 plan 22.1's
+/// M3.11 row; 13.5's Tier 2h sentence's export), on synth's small `.insv`
+/// (two lenses of 384², 30 frames at 30 fps, 1 s): `--smoke-yaw 90` and
+/// `--smoke-export` at the flat 1:1 1080 preset, its window 960 × 600.
+/// The document says ok and stitched, and the export ok with the span's
+/// 30 frames, its file there ([`exported_stitched`]). The file is within
+/// rung 4's flat floor (`RUNG4_FLAT_X264`) of the library's export of
+/// the run's own project, as the run left it, its trim set to the run's
+/// span ([`common::matches_library`]): so the run's export is the view
+/// the run turned onto the seam, stitched as the library stitches.
+///
+/// Then a run of a project of the same file whose source is set to
+/// equirect (a project made before M3, saved as a `.spherecut` the run
+/// opens): its export is refused in `Refusal::EquirectOfPair`'s words
+/// (through `spherecut_export::source`, on the test's own probe), with
+/// nothing written ([`refused_in`]).
+///
+/// Controls: the library's export of the run's project with the turn
+/// undone (its first key as the turn's undo has it), given to the same
+/// comparison, must miss; and each document given to the other's check.
+#[test]
+fn the_smoke_run_exports_a_camera_file_stitched() {
+    let began = Instant::now();
+    let gpu = common::gpu();
+    let dir = common::tmp().join("smoke-insv-export");
+    std::fs::create_dir_all(&dir).unwrap();
+    let small = common::insv_small();
+    let args = |name: &str, clip: &Path, yaw: Option<f64>| {
+        let out = dir.join(format!("{name}.mp4"));
+        let _ = std::fs::remove_file(&out);
+        SmokeArgs {
+            clip: clip.to_path_buf(),
+            // Not what ends this run: with an export the run plays until
+            // it has settled (`SETTLE`, 1 s), then starts the export and
+            // runs on until the export ends (`export_step`), so it
+            // outlasts these seconds.
+            seconds: 0.6,
+            out: dir.join(format!("{name}.json")),
+            screenshot: None,
+            export: Some(SmokeExport {
+                preset: Some(Preset::Flat {
+                    aspect: Aspect::Square,
+                    short_side: 1080,
+                }),
+                ..SmokeExport::to(out)
+            }),
+            decoder: None,
+            decode_floor: None,
+            control_ui_waits: false,
+            raw_lenses: false,
+            yaw,
+        }
+    };
+    let wait = Duration::from_secs(180);
+
+    // Stitched, turned onto the seam, exported.
+    let yawed = args("smoke-export-yaw90", small, Some(90.0));
+    let out = yawed.export.as_ref().unwrap().output.clone();
+    let run = insv_run_within(&gpu, &yawed, wait);
+    let ran = began.elapsed().as_secs_f64();
+    let e = &run.doc["result"]["export"];
+    eprintln!("{}", serde_json::to_string_pretty(e).unwrap());
+    eprintln!(
+        "the stitched run: played {} s, ended {}",
+        run.doc["result"]["played_s"], run.doc["result"]["ended"]
+    );
+    exported_stitched(&run.doc, &out, 30).unwrap();
+    assert_eq!(run.doc["result"]["asked"]["yaw"], 90.0);
+    assert_eq!(e["preset"], "flat-1x1-1080");
+    let span = |p: &Project| -> Project {
+        let clip = p.the_clip();
+        let trim = clip.source;
+        let span = Time::seconds(Rational::new(EXPORT_SPAN.as_millis() as i64, 1000).unwrap());
+        let end = trim.start.checked_add(span).unwrap().min(trim.end);
+        let mut p = p.clone();
+        p.apply(&[Edit::SetTrim {
+            clip: clip.id,
+            start: Some(trim.start),
+            end: Some(end),
+        }])
+        .unwrap();
+        p
+    };
+    let library = dir.join("library.mp4");
+    let since = Instant::now();
+    common::library_export(&span(&run.project), &library);
+    let library_s = since.elapsed().as_secs_f64();
+    let worst = common::matches_library(
+        "the smoke run's export",
+        &out,
+        &library,
+        common::RUNG4_FLAT_X264,
+    )
+    .unwrap();
+    eprintln!(
+        "the smoke run's export: the worst frame {worst:?}; the run {ran:.3} s, the library's \
+         export {library_s:.3} s"
+    );
+
+    // Control: the library's export with the turn undone.
+    let unturned = run.unturned.expect("the run's turn");
+    let mut back = span(&run.project);
+    let first = back.the_clip().view.orientation.keys[0].id;
+    back.apply(&[Edit::SetKey {
+        key: first,
+        at: None,
+        value: Some(AnyValue::Orientation(Orient::View(unturned))),
+        ease: None,
+        spin: None,
+    }])
+    .unwrap();
+    let unturned_library = dir.join("library-unturned.mp4");
+    common::library_export(&back, &unturned_library);
+    let why = must_fail(
+        "the library's unturned export matches the run's",
+        common::matches_library(
+            "the library's unturned export",
+            &out,
+            &unturned_library,
+            common::RUNG4_FLAT_X264,
+        ),
+    );
+    eprintln!("the unturned control: {why}");
+
+    // A project of the file whose source is equirect: refused.
+    let report = probe(small).unwrap();
+    let tracks = report.camera_file.lenses.as_ref().expect("lenses").tracks;
+    let request = VideoRequest {
+        stream: Some(tracks[0]),
+        ..VideoRequest::default()
+    };
+    let info = FfmpegBackend::new()
+        .open_video(small, &request)
+        .unwrap()
+        .info()
+        .clone();
+    let media = project_media(spherecut_media::Source::path(small), small, &info).unwrap();
+    assert_eq!(media.source, Source::default(), "an equirect source");
+    let words = refusal(&media, &report)
+        .expect("a refusal")
+        .message(&media.path);
+    assert_eq!(words, Refusal::EquirectOfPair { lenses: 2 }.message(small));
+    let equirect = dir.join("equirect.spherecut");
+    file::save(&Project::untitled(media, INITIAL_VIEW).unwrap(), &equirect).unwrap();
+    let flat = args("smoke-export-equirect", &equirect, None);
+    let refused_out = flat.export.as_ref().unwrap().output.clone();
+    let refused_run = insv_run_within(&gpu, &flat, wait);
+    eprintln!(
+        "{}",
+        serde_json::to_string_pretty(&refused_run.doc["result"]["export"]).unwrap()
+    );
+    eprintln!(
+        "the equirect project's run: played {} s, ended {}",
+        refused_run.doc["result"]["played_s"], refused_run.doc["result"]["ended"]
+    );
+    refused_in(&refused_run.doc, &words, &refused_out).unwrap();
+
+    // Each document given to the other's check.
+    let why = must_fail(
+        "the equirect project's run exported stitched",
+        exported_stitched(&refused_run.doc, &refused_out, 30),
+    );
+    eprintln!("the equirect run, as stitched: {why}");
+    let why = must_fail(
+        "the stitched run's export was refused",
+        refused_in(&run.doc, &words, &out),
+    );
+    eprintln!("the stitched run, as refused: {why}");
+    eprintln!(
+        "the_smoke_run_exports_a_camera_file_stitched: {:.3} s against M3 plan 19.6's \
+         \"export parity and controls ≤ 15 s (M3.11)\", of unit (d)'s 2 s for its window tests \
+         and this one",
+        began.elapsed().as_secs_f64()
+    );
 }

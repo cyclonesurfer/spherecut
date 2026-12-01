@@ -15,7 +15,7 @@
 use std::f64::consts::PI;
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use glam::DVec3;
@@ -24,19 +24,25 @@ use spherecut_camera::insta360::limits::MAX_METADATA;
 use spherecut_camera::insta360::{
     Metadata, Stitching, known, parse_metadata, read_record, read_trailer, stitching,
 };
+use spherecut_core::StopToken;
 use spherecut_core::project::{
-    DualFisheye, Edit, Gains, INITIAL_VIEW, Media, Project, RawStrings, Source, gains_basis,
+    AnyKeys, DualFisheye, Ease, Edit, Gains, INITIAL_VIEW, Key, KeyId, Media, Orient, Orientation,
+    Project, RawStrings, Source, gains_basis,
 };
-use spherecut_media::backend::{FfmpegBackend, MediaBackend, VideoRequest};
+use spherecut_core::time::Time;
+use spherecut_core::video::VideoPlanes;
+use spherecut_media::backend::{FfmpegBackend, MediaBackend, NextFrame, VideoFrame, VideoRequest};
 use spherecut_media::probe::{ProbeReport, probe};
 use spherecut_media::project::{
     Superseded, camera_source, project_media, superseded, superseded_by_table, table_geometry,
     trailer_source,
 };
+use spherecut_sphere::orient::Ypr;
 use spherecut_sphere::rig::{Binding, Generation, Geometry, Rig, Status, Tune};
 use spherecut_synth::insv::{InsvFault, InsvSpec, Records, Value, append_trailer};
 use spherecut_synth::project::{
-    PLANTED_EVIDENCE, PLANTED_GEOMETRY, STITCH, StitchFixture, planted_geometry, stitch_fixture,
+    PLANTED_EVIDENCE, PLANTED_GEOMETRY, STITCH, StitchFixture, fixture_tune, moving_spec,
+    planted_geometry, stitch_fixture, stitch_fixture_of,
 };
 use spherecut_synth::rung;
 use spherecut_testkit::control::{at_least, at_most, must_fail};
@@ -809,4 +815,259 @@ fn the_stitch_fixture_is_a_set_source_and_a_set_stitch() {
         "the set_stitch alone builds the boundary's rig",
         same_rigs(&fisheye(&p).rig(f.sides).unwrap(), &rig),
     );
+}
+
+/// Rung 4's twin of 11.5's fixture (`moving_spec`, M3 plan section 12's
+/// frame-late controls): each lens's picture, by track, changes from each
+/// frame to the next inside the lens's image circle, the luma PSNR of
+/// every two frames in a row under 40 dB, PLAN's floor and the lowest
+/// rung 4's floors can be, so that a lens shown a frame late differs
+/// from the reference. The circle is the track's square's inscribed one,
+/// which leaves the corner codes out. Its spec is rung 3's but for its
+/// name, its scene and its rig's motion: no noise, and the rig turning
+/// about the scene's +Y at 30° a second through all its frames, about 1°
+/// a frame, so that both lenses move. Its two projects are the fixture's
+/// two steps under the same tune, their rig the boundary's of synth's
+/// numbers, as the fixture's is; the turn is in the pictures alone, so
+/// the stored source, its planted geometry among it, is the still
+/// fixture's (but for the Auto track's fingerprint of its own file), and
+/// each project frames its clip as the fixture's does
+/// ([`same_framing`]: what the export orients a frame by). Controls: the
+/// still fixture's frames given to the same check, equal inside the
+/// circle; the twin's `set_stitch` alone, on the X5 row's binding, given
+/// to the rig's check and to the source's; and the fixture's project
+/// turned by the twin's whole turn, given to the framing's.
+#[test]
+fn the_moving_stitch_fixture_moves_in_each_lens() {
+    let _time = timed("the_moving_stitch_fixture_moves_in_each_lens");
+    let twin = twin();
+    let rung3 = InsvSpec::rung3();
+    let mut unturned = rung3.rig.clone();
+    unturned.motion = twin.spec.rig.motion.clone();
+    assert_eq!(
+        InsvSpec {
+            name: rung3.name.clone(),
+            pattern: rung3.pattern,
+            rig: rung3.rig.clone(),
+            ..twin.spec.clone()
+        },
+        rung3,
+        "the twin's spec is rung 3's but for its name, scene and rig's motion"
+    );
+    assert_eq!(twin.spec.rig, unturned, "the turn is all the rig changes");
+    assert_eq!(twin.spec.noise, None, "the twin takes no noise");
+    assert_eq!(twin.spec, moving_spec());
+    assert_ne!(twin.spec.name, rung3.name);
+    assert_eq!((twin.front_track, twin.sides), (0, [768, 768]));
+    assert_eq!(twin.tune, fixture_tune());
+
+    // The rig turns about +Y, about 1° from each frame to the next.
+    let motion = &twin.spec.rig.motion;
+    assert_eq!(motion.fps, twin.spec.rate.as_rational().to_f64());
+    let at = |frame: u32| motion.at(f64::from(frame) / motion.fps);
+    for frame in 0..twin.spec.frames - 1 {
+        let (axis, angle) = (at(frame).inverse() * at(frame + 1)).to_axis_angle();
+        let deg = angle.to_degrees();
+        assert!(
+            (deg - 30.0 / motion.fps).abs() < 1e-9 && (axis - DVec3::Y).length() < 1e-9,
+            "frame {frame} to the next turns {deg}° about {axis}"
+        );
+    }
+
+    // Every two frames in a row differ inside each lens's circle.
+    let steps = |f: &StitchFixture| -> [Vec<f64>; 2] {
+        let lenses = lens_frames(&f.files.master);
+        lenses.map(|frames| {
+            frames
+                .windows(2)
+                .map(|w| psnr_in_circle(&w[0], &w[1]))
+                .collect()
+        })
+    };
+    let moved = steps(twin);
+    for (k, psnr) in moved.iter().enumerate() {
+        eprintln!("the twin's lens on track {k}: frame to frame, {psnr:.2?} dB");
+    }
+    moves(&moved).unwrap();
+    let still = steps(fixture());
+    for (k, psnr) in still.iter().enumerate() {
+        eprintln!("the still fixture's lens on track {k}: frame to frame, {psnr:.2?} dB");
+    }
+    must_fail("the still fixture's frames move", moves(&still));
+
+    // Its projects: the fixture's two steps, under the same numbers.
+    let truth = rung::camera();
+    let rig = sphere_rig(
+        &truth.cal,
+        &twin.spec.calib,
+        &twin.tune,
+        twin.front_track,
+        twin.sides,
+    )
+    .unwrap();
+    for (p, h) in [
+        (&twin.fixed, &twin.fixed_history),
+        (&twin.auto, &twin.auto_history),
+    ] {
+        let labels: Vec<&str> = h.steps().iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(labels, [PLANTED_GEOMETRY, STITCH]);
+        assert_eq!(fisheye(p).tune, fixture_tune());
+        same_rigs(&fisheye(p).rig(twin.sides).unwrap(), &rig).unwrap();
+    }
+    assert_eq!(fisheye(&twin.fixed).gains, twin.fixed_gains);
+    assert_eq!(fisheye(&twin.auto).gains, twin.auto_gains);
+    let mut p = twin.fixed.clone();
+    let mut h = twin.fixed_history.clone();
+    h.undo(&mut p).unwrap();
+    h.undo(&mut p).unwrap();
+    p.apply(&twin.fixed_history.steps()[1].edits).unwrap();
+    must_fail(
+        "the twin's set_stitch alone builds the boundary's rig",
+        same_rigs(&fisheye(&p).rig(twin.sides).unwrap(), &rig),
+    );
+
+    // The turn is in the pictures alone: the stored source, its planted
+    // geometry among it, and the framing are the still fixture's.
+    let fx = fixture();
+    assert_eq!(
+        fisheye(&twin.fixed).geometry,
+        planted_geometry(fisheye(&fx.fixed).geometry.generation)
+    );
+    same(fisheye(&twin.fixed), fisheye(&fx.fixed)).unwrap();
+    let auto = DualFisheye {
+        gains: fx.auto_gains.clone(),
+        ..fisheye(&twin.auto).clone()
+    };
+    same(&auto, fisheye(&fx.auto)).unwrap();
+    same_framing(&twin.fixed, &fx.fixed).unwrap();
+    same_framing(&twin.auto, &fx.auto).unwrap();
+    must_fail(
+        "the twin's set_stitch alone stores the fixture's source",
+        same(fisheye(&p), fisheye(&fx.fixed)),
+    );
+    let whole = (at(0).inverse() * at(twin.spec.frames - 1))
+        .to_axis_angle()
+        .1;
+    let mut turned = fx.fixed.clone();
+    let clip = turned.the_clip().id;
+    turned
+        .apply(&[Edit::SetKeys {
+            clip,
+            keys: AnyKeys::Orientation(vec![Key {
+                id: KeyId::NEW,
+                at: Time::ZERO,
+                value: Orient::View(
+                    Orientation::from_ypr(Ypr::from_degrees(whole.to_degrees(), 0.0, 0.0)).unwrap(),
+                ),
+                ease: Ease::LINEAR,
+                spin: 0,
+            }]),
+        }])
+        .unwrap();
+    must_fail(
+        "the fixture turned by the twin's turn frames its clip as the fixture does",
+        same_framing(&turned, &fx.fixed),
+    );
+}
+
+/// Whether `got` frames its clip as `want` does: everything an export
+/// orients a frame by (`frame_views_at` reads the clip's view, the
+/// targets and the output at each frame's time): the sequence's output
+/// and rate, the clip's trim and view, and the targets; which differ
+/// when not.
+fn same_framing(got: &Project, want: &Project) -> Result<(), String> {
+    let (gs, ws) = (got.the_sequence(), want.the_sequence());
+    let (gc, wc) = (got.the_clip(), want.the_clip());
+    let differ: Vec<&str> = [
+        (gs.output != ws.output, "the output"),
+        (gs.rate != ws.rate, "the rate"),
+        (gc.source != wc.source, "the trim"),
+        (gc.view != wc.view, "the clip's view"),
+        (got.targets() != want.targets(), "the targets"),
+    ]
+    .into_iter()
+    .filter_map(|(d, what)| d.then_some(what))
+    .collect();
+    if differ.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{} differ", differ.join(", ")))
+    }
+}
+
+/// The moving twin, `moving_spec`'s file made 11.5's fixture.
+fn twin() -> &'static StitchFixture {
+    static TWIN: OnceLock<StitchFixture> = OnceLock::new();
+    TWIN.get_or_init(|| {
+        written("the moving twin", || {
+            stitch_fixture_of(moving_spec(), &tmp().join("twin")).unwrap()
+        })
+    })
+}
+
+/// Every frame of each lens of `path`, by track, decoded as
+/// `stitch_fixture` opens a track: the lenses' streams as probe finds
+/// them.
+fn lens_frames(path: &Path) -> [Vec<Arc<VideoFrame>>; 2] {
+    let report = probe(path).unwrap();
+    let tracks = report.camera_file.lenses.as_ref().unwrap().tracks;
+    tracks.map(|stream| {
+        let request = VideoRequest {
+            stream: Some(stream),
+            ..VideoRequest::default()
+        };
+        let mut dec = FfmpegBackend::new().open_video(path, &request).unwrap();
+        let never = StopToken::never();
+        let mut frames = Vec::new();
+        while let NextFrame::Frame(f) = dec.next_frame(&never).unwrap() {
+            frames.push(f);
+        }
+        frames
+    })
+}
+
+/// The luma PSNR of `b` against `a`, two pictures of one square track,
+/// over the samples inside the square's inscribed circle: infinite where
+/// they are equal there.
+fn psnr_in_circle(a: &VideoFrame, b: &VideoFrame) -> f64 {
+    let (pa, pb) = (a.plane(0).unwrap(), b.plane(0).unwrap());
+    assert_eq!((pa.width, pa.height), (pb.width, pb.height));
+    assert_eq!(a.layout().bit_depth, 8);
+    let side = f64::from(pa.width);
+    let r = side / 2.0;
+    let (mut sum, mut n) = (0.0, 0u64);
+    for y in 0..pa.height as usize {
+        for x in 0..pa.width as usize {
+            let (dx, dy) = (x as f64 + 0.5 - r, y as f64 + 0.5 - r);
+            if dx * dx + dy * dy > r * r {
+                continue;
+            }
+            let d = f64::from(pa.bytes[y * pa.stride + x]) - f64::from(pb.bytes[y * pb.stride + x]);
+            sum += d * d;
+            n += 1;
+        }
+    }
+    let mse = sum / n as f64;
+    10.0 * (255.0 * 255.0 / mse).log10()
+}
+
+/// Whether every two frames in a row of each lens differ under 40 dB,
+/// PLAN's floor, inside the circle, saying which don't.
+fn moves(steps: &[Vec<f64>; 2]) -> Result<(), String> {
+    let still: Vec<(usize, usize, f64)> = steps
+        .iter()
+        .enumerate()
+        .flat_map(|(k, s)| s.iter().enumerate().map(move |(i, &p)| (k, i, p)))
+        .filter(|&(_, _, p)| p.is_nan() || p >= 40.0)
+        .collect();
+    if steps.iter().any(Vec::is_empty) {
+        return Err("a lens with fewer than two frames".into());
+    }
+    if still.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "(track, frame, dB) at or above 40 dB from the frame before: {still:.2?}"
+        ))
+    }
 }

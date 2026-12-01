@@ -10,10 +10,11 @@ with FFmpeg: in software, or on the GPU through Vulkan Video or VA-API.
 It runs offline: no accounts, no telemetry, no network access.
 
 **Status: early.** M3, stitching a camera's raw files, is under way:
-M3.0 to M3.10 are in: an Insta360 X5's file stitches, on the GPU and
-in the viewer, with a Stitch pane to tune it and the geometry M3.6's fit
-on two of Pat's clips left it, which is provisional until two more
-takes settle it (M3.12). M0
+M3.0 to M3.11 are in: an Insta360 X5's file stitches, on the GPU, in
+the viewer and in its exports from the window, `spherecut render` and
+agents, with a Stitch pane to tune it and the geometry M3.6's fit on two
+of Pat's clips left it, which is provisional until two more takes settle
+it (M3.12). M0
 (foundations) is done. M1 (the viewer) is done, its last hardware rows
 waiting on huginn's run. M2 (reframing and export) has all its code in
 (M2.1 to M2.10); the project format (Pat's call), and huginn's 4K30
@@ -435,8 +436,14 @@ spherecut frame VID_20261022_165829_00_008.insv -o out.png --lens 1 --size 1024x
   as `spherecut render` renders it before the encode: the keyed view,
   the output size and the motion blur are the project's, so the camera
   flags, `--size` and `--filter` don't go with it (DECISIONS D51). A
-  project of a camera's two lenses is refused (`not_yet`) until M3.11
-  renders projects stitched, as `spherecut render` refuses it.
+  project of a camera's two lenses renders stitched by the calibration
+  and geometry it stores, as `spherecut render` renders it: for an X5,
+  the geometry M3.6's fit on two of Pat's clips left, which is
+  provisional until two more takes settle it (M3.12). The project's
+  media that `render` refuses, `frame --project` refuses too, in the
+  same words, before anything renders: among them a camera's pair whose
+  lenses the frame lock refuses, which the window shows as its lenses
+  (`not_equirect`, naming the field in which they differ).
 - **Ctrl+C** ends the run with exit 4 and no output. It stops a seek or
   a read at once; during probe, the GPU's set-up, the render or the
   PNG's encode it takes effect when that step ends, which at a large
@@ -484,36 +491,49 @@ D51); each flag changes one for this run only, and isn't saved:
   end as frame's `--time` takes it and either left out (`2..7.5`,
   `1:00..90f`, `5..`, `..10`).
 - `--decoder` (`auto`: VA-API on the rendering GPU's node, going on in
-  software; or `software`), `--adapter` (as frame's, or
+  software, as frame's `auto` does; for a camera's pair, Vulkan Video
+  where doctor's checks say it decodes the lenses' format, else VA-API
+  where they say VA-API does, else software, each device going on in
+  software if it can't; or `software`), `--adapter` (as frame's, or
   `$SPHERECUT_ADAPTER`) and `--overwrite`.
 
 The file is written beside the output and checked before it is put in
 place in one rename: it opens, its `moov` comes before the media, its
-codec, size, frames, duration and rate are the ones asked for, a 360
-export has its `st3d`, `sv3d` and V1 metadata and a flat one none, the
-audio is right, and FFmpeg's own demuxer reads the header back as the
-same sphere, or none, with no complaint in its log. So Ctrl+C, a failure
-or a full disk leaves nothing at `-o`. A line on stderr says what is
-rendering, then one a second how far it has got, and stdout gets one
-line at the end: `wrote trip.mp4: 600 frames (20 s) at 3840×1920, HEVC
-10-bit in hevc_vaapi, aac audio, 45.1 MB, 13 checks passed`. The exit
+codec, size, frames, duration and rate are the ones asked for, its
+colour (range, matrix, primaries, transfer and chroma location) is what
+its encoder asked for, one the file doesn't report failing the check
+(F052), a 360 export has its `st3d`, `sv3d` and V1 metadata and a flat
+one none, the audio is right, and FFmpeg's own demuxer reads the header
+back as the same sphere, or none, with no complaint in its log. So
+Ctrl+C, a failure or a full disk leaves nothing at `-o`. A line on
+stderr says what is rendering, then one a second how far it has got,
+and stdout gets one line at the end: `wrote trip.mp4: 600 frames
+(20 s) at 3840×1920, HEVC 10-bit in hevc_vaapi, aac audio, 45.1 MB, 14
+checks passed`. The exit
 statuses are frame's: 1 when the project, the output, the export or a
 check of the file is the problem, 2 for a command line that doesn't
 parse, 3 when a GPU, an adapter or an encoder it needs is missing or
 fails, and 4 when interrupted.
 
 A project of a camera's two lenses (an `.insv` an agent's `project
-create` made, which stores the file's calibration and the lens geometry
-it was made with: DECISIONS D68) isn't exported yet: until M3.11
-stitches a project's export, `render` refuses it with exit 1 (`not_yet`)
-and writes nothing, rather than export one lens as an equirect; `frame`
-of the `.insv` itself shows it stitched, and an EAC pair has no stitched
-view yet. When the project's geometry was a provisional guess and
-Spherecut's table of cameras has it measured, or guesses differently
-(the table keeps no order, so the project's guess may be the later one),
-`render` warns (`provisional_geometry`), giving the table's evidence:
-the project keeps its own geometry, and renders the same, until it is
-changed.
+create` made, or one the window saved, which stores the file's
+calibration and the lens geometry it was made with: DECISIONS D68)
+exports stitched (D69): both lenses decoded together, on Vulkan Video
+where doctor says
+it decodes them, else VA-API, else in software, through the project's
+rig, the export ending at the shorter lens with a `lens_short` warning
+where one lens has fewer frames. For an X5 that geometry is the one
+M3.6's fit on two of Pat's clips left, which is provisional until two
+more takes settle it (M3.12). `render` refuses with exit 1 and writes
+nothing, rather than export one lens as an equirect, a camera's pair
+the project holds as an equirect, or a camera Spherecut's table won't
+stitch (`not_equirect`, saying why), and a GoPro EAC pair, which has no
+stitched view yet (`not_yet`). When the project's geometry was a
+provisional guess and Spherecut's table of cameras has it measured, or
+guesses differently (the table keeps no order, so the project's guess
+may be the later one), `render` warns (`provisional_geometry`), giving
+the table's evidence: the project keeps its own geometry, and renders
+the same, until it is changed.
 
 ### Agents
 
@@ -660,23 +680,35 @@ For development and the tests:
   `SPHERECUT_PLAYBACK_TIMELINE`: how often a benchmark repeats, where
   its numbers go, and a folder for the playback benchmarks' timelines
   (`docs/perf.md`).
-- `SPHERECUT_DEBUG_PANIC` and `SPHERECUT_DEBUG_FRAME_RACE` work in
-  debug builds only, for the contract tests' panics and frame's output
-  race. `SPHERECUT_FOLDER_CHILD`, `SPHERECUT_FOLDER_DIR`,
-  `SPHERECUT_PAIR_DECODE_RUN` and `SPHERECUT_TEST_HOLD_TEMP_IN` are how
-  a test tells a copy of its own binary, run as a child, what to do.
+- `SPHERECUT_DEBUG_PANIC`, `SPHERECUT_DEBUG_FRAME_RACE` and
+  `SPHERECUT_DEBUG_SKIP_LOCK` work in debug builds only, for the
+  contract tests' panics, frame's output race, and a control that turns
+  off the lens lock's refusal of a camera's pair (`frame --project` and
+  `render`). Five variables are how a test tells a copy of its own
+  binary, run as a child, what to do, and only those tests set them:
+  `SPHERECUT_FOLDER_CHILD` and `SPHERECUT_FOLDER_DIR` (core's
+  `project_folder.rs`: the part the child plays beside a project's lock,
+  and the folder), `SPHERECUT_PAIR_DECODE_RUN` (M3.1's
+  `bench_export_pair_decode`: one run, as JSON, so that the run's peak
+  RSS growth is its own process's, K3), `SPHERECUT_INSV_EXPORT_RUN`
+  (M3.11's `bench_export_4k30_from_insv`: one export run, as JSON,
+  measured the same way, R7) and `SPHERECUT_TEST_HOLD_TEMP_IN` (export's
+  `files.rs`: the folder where the child holds a temporary file until
+  it is killed).
 
 ## Development
 
 ```sh
-cargo xtask check        # rustfmt, clippy and rustdoc -D warnings, the MSRV build, Tier 1 tests, doc tests, cargo-deny, cargo-audit
+cargo xtask check        # rustfmt, clippy and rustdoc -D warnings, the MSRV build, Tier 1 tests but the heavy set, doc tests, cargo-deny, cargo-audit
+cargo xtask check --merge   # the same and the heavy set: the run before every push to main
 cargo xtask check --fix  # same, applying rustfmt
+cargo xtask heavy        # the heavy set alone (--release for a release build)
 cargo xtask gen-media    # synthetic test clips into test-media/ (--quick skips the 4K clip, --out <dir>)
 cargo xtask hw-test      # Tier 2 run on real hardware; report in hw-reports/
 cargo xtask hw-test --list   # the Tier 2 tests it would run
 cargo xtask compat PREFIX... [--test PREFIX] [--clean]   # clippy and a link against other FFmpeg builds, Tier 1 against one
 cargo xtask props [--base REV | --crates A,B] [--list]   # the property tests of the touched crates and their dependents at 100,000 cases
-cargo xtask fit-matrix [--dev] [--only NAME]   # the fit's planted-truth matrix (release; --dev for the dev profile), its report printed and written
+cargo xtask fit-matrix [--dev] [--only NAME]   # the fit's planted-truth matrix (release; --dev for the dev profile), its report printed and written, then the fit's heavy lines
 ```
 
 `cargo xtask compat` takes FFmpeg install prefixes, such as those
@@ -695,9 +727,22 @@ when rustup or the toolchain is missing (`rustup toolchain install 1.95
 --profile minimal`); under CI it fails instead. Clippy's network lints,
 rustdoc, the MSRV build and cargo-deny's bans each also run on a scratch
 crate made to fail them, and a check whose control passes fails
-(DECISIONS D8, D32). It needs `cargo install --locked cargo-deny cargo-audit`
-once (or `--no-supply-chain` to skip those two), strace, and ALSA's
-development files: it stops first if `strace -V` fails or pkg-config
+(DECISIONS D8, D32). Its Tier 1 run leaves out, and says so, the
+heavy set, Tier 1 tests too slow for every check (`xtask/src/heavy.rs`,
+Pat's choices of 2026-12-01, DECISIONS D60): render's `fit_recovery`,
+cli's `rig_fit_e2e` and export's `stitched` whole, and the rung 4 end
+to end tests of the window, the CLI and agents by their names. `cargo
+xtask check --merge` runs everything the check runs and then the heavy
+set, and is the check to run before every push to main; `cargo xtask
+fit-matrix` runs the fit's two binaries of it after the matrix, and
+`cargo xtask heavy` the set alone. A heavy test is an ordinary test:
+plain `cargo test` runs it, and no Tier 2 run lists it. The Tier 1
+run's leaving the set out and the heavy step each also run on a
+scratch workspace with a failing heavy test and a failing heavy
+binary, which the one must leave out and the other fail. The check
+needs `cargo install --locked cargo-deny cargo-audit` once (or
+`--no-supply-chain` to skip those two), strace, and ALSA's development
+files: it stops first if `strace -V` fails or pkg-config
 finds no `alsa`, with the command that installs it (`sudo dnf install
 strace alsa-lib-devel`, `sudo pacman -S strace alsa-lib` or `sudo apt
 install strace libasound2-dev`).
@@ -708,8 +753,8 @@ and the MSRV build required, and `cargo xtask compat` against FFmpeg
 8.1.3 and 9.0.2 built by `scripts/build-ffmpeg.sh`. It runs only when
 started by hand (Actions, check, Run workflow) until Pat turns its push
 trigger on, and it can't run Tier 2, the benchmarks or Tier 1 on a real
-GPU, so the full check, compat and property-test runs before a push
-stay the rule.
+GPU, so the full check (`cargo xtask check --merge`, with the heavy
+set), compat and property-test runs before a push stay the rule.
 
 Tests come in three kinds. Tier 1 runs anywhere, including machines without
 a GPU. It needs the FFmpeg codecs listed above and Mesa's lavapipe Vulkan
@@ -748,8 +793,12 @@ fail (`spherecut_testkit::control::must_fail`, DECISIONS D60).
 sudo. It records the environment (the power settings and every render
 node among it), lists missing prerequisites with the command that
 installs them, builds the workspace in release mode, makes the perf clips
-the playback benchmarks play, runs every Tier 2 test and benchmark, then
-runs Tier 1 on the machine, and writes one report to
+the playback benchmarks play, runs every Tier 2 test and benchmark,
+reading the machine's memory right before and right after them (the
+report's "## Memory", F094: `MemAvailable`, `Cached`, `compact_stall`,
+`thp_fault_fallback` and THP's `enabled` and `defrag`, and the change
+over them), then runs all of Tier 1 on the machine, the heavy set among
+it, and writes one report to
 `hw-reports/<host>-<commit>.md` (the commit gets `-dirty` when the checkout
 has changes outside `hw-reports/`). The perf clips, synth's noisy 5.7K
 and 8K HEVC at a camera's bitrate, take x265 a while the first time

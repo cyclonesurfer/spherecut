@@ -21,10 +21,11 @@ use egui_kittest::Harness;
 use spherecut_app::SpherecutApp;
 use spherecut_app::notices::{Notice, NoticeKind};
 use spherecut_app::viewer::{self, RawShown, ViewerResources};
-use spherecut_media::backend::FfmpegBackend;
+use spherecut_core::{ManualClock, Rational, Time};
+use spherecut_media::backend::{FfmpegBackend, SeekMode};
 use spherecut_media::encode::MuxedAs;
-use spherecut_playback::LockStatus;
 use spherecut_playback::lock::field;
+use spherecut_playback::{LockStatus, PlayerSnapshot};
 use spherecut_render::{Pixels, StillOptions, ViewParams, render_still};
 use spherecut_synth::Pattern;
 use spherecut_synth::media::{self, Codec, Spec};
@@ -284,42 +285,58 @@ fn a_cameras_lenses_show_side_by_side_and_flat() {
 
 /// The lenses open after the probe, which lands while the file plays or
 /// after it was moved: the reopened file goes on from there, playing or
-/// paused as it was.
+/// paused as it was. The player runs on a [`ManualClock`], which moves
+/// only when the test steps it, so that the file is seen at frame 6 and
+/// then three frames on: on the system clock the six frames from 6 to
+/// the clip's end last 200 ms, which a loaded box's passes can step
+/// over, the file paused at its end before a pass sees it play.
 #[test]
 fn the_lenses_open_where_the_file_was() {
     let gpu = common::gpu();
-    let frame = |k: i64| spherecut_core::Time(spherecut_core::Rational::new(k, 30).unwrap());
+    let frame = |k: i64| Time(Rational::new(k, 30).unwrap());
+    // Both lenses show frame `k`, and the clock is there.
+    let at = |s: &PlayerSnapshot, k: i64| {
+        s.clock == frame(k)
+            && s.shown.len() == 2
+            && s.shown
+                .iter()
+                .all(|f| f.is_some_and(|f| f.time == frame(k)))
+    };
     for play in [false, true] {
         let rs = common::render_state(&gpu);
+        let clock = Arc::new(ManualClock::new(frame(1)));
         let mut parts = common::parts(&gpu, Arc::new(FfmpegBackend::new()));
+        parts.clock = clock.clone();
         parts.open = vec![lenses_clip().to_path_buf()];
         let mut app = SpherecutApp::new(parts);
         // Before the first pass, which takes the probe's lenses.
-        app.state
-            .seek(frame(6), spherecut_media::backend::SeekMode::Exact);
+        app.state.seek(frame(6), SeekMode::Exact);
         if play {
             app.state.player.as_ref().unwrap().play();
         }
         let mut h = common::harness(app, &rs, [800.0, 600.0], 1.0);
-        common::step_until(&mut h, Duration::from_secs(20), "both lenses open", |a| {
-            a.state.snapshot.streams.len() == 2
+        // The reopen asks for play as it opens, or doesn't; a play's
+        // clock runs once its seek has landed.
+        let what = format!("frame 6, playing: {play}");
+        common::step_until(&mut h, Duration::from_secs(20), &what, |a| {
+            let s = &a.state.snapshot;
+            s.streams.len() == 2 && at(s, 6) && s.playing == play
         });
-        let snap = &h.state().state.snapshot;
-        assert_eq!(snap.want_play, play, "playing: {play}");
-        if play {
-            common::step_until(&mut h, Duration::from_secs(20), "playing on", |a| {
-                a.state.snapshot.playing && a.state.snapshot.clock > frame(6)
-            });
-        } else {
-            common::step_until(&mut h, Duration::from_secs(20), "frame 6", |a| {
-                let s = &a.state.snapshot;
-                s.shown.len() == 2
-                    && s.shown
-                        .iter()
-                        .all(|f| f.is_some_and(|f| f.time == frame(6)))
-            });
-            assert!(!h.state().state.snapshot.playing);
-        }
+        assert_eq!(h.state().state.snapshot.want_play, play, "playing: {play}");
+        // Three frames on: a file that plays goes there, a paused one's
+        // clock doesn't move.
+        clock.step(3);
+        let to = if play { 9 } else { 6 };
+        let what = format!("frame {to}, playing: {play}");
+        common::step_until(&mut h, Duration::from_secs(20), &what, |a| {
+            at(&a.state.snapshot, to)
+        });
+        let s = &h.state().state.snapshot;
+        assert_eq!(
+            (s.playing, s.want_play, s.at_end),
+            (play, play, false),
+            "playing: {play}"
+        );
     }
 }
 

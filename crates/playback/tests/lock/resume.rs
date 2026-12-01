@@ -358,3 +358,60 @@ fn an_exact_seek_landing_both_lenses_late_lands_on_the_later() {
     let (clock, shown) = must_fail("landings kept", is(run(kept), &later));
     assert_eq!(clock, 52, "{shown:?}");
 }
+
+/// A locked member that fails a seek short of the end its failure sets
+/// lands the pair as one failing at or past it does (M3 plan amendment 6's
+/// open, which amendment 12 hands to M3.11): counted as landed on its last
+/// frame, the pair lands there with the clock on it. Lens 1 hands out no
+/// frame it decodes on, only the frames its seeks land on; both lenses
+/// seek to 40, and lens 1's next seek, back to 10, where the cache holds
+/// no frame of it, fails, its failure setting its end at 41, past 10.
+/// After the failure the pair shown is at the clock, on lens 1's last
+/// frame, and no frame of the old pair stands with the clock at 10. Its
+/// control, such a member left with no landing, keeps the pair from
+/// before the seek up with the clock at 10.
+#[test]
+fn a_member_failing_a_seek_short_of_its_end_lands_the_pair() {
+    let _time = timed("a_member_failing_a_seek_short_of_its_end_lands_the_pair");
+    let run = |test: LockTest| {
+        let lens = || Lens::default().frames(90);
+        let backend = Held::new(PerStream::pair(lens(), lens()), [u64::MAX, 0]);
+        let clock = clock();
+        let spec = LockSpec {
+            test,
+            ..LockSpec::default()
+        };
+        let player = opened(backend.clone(), &clock, Some(spec), false);
+        player.seek(at(40), SeekMode::Exact);
+        lands(&player, &[40, 40]);
+        backend.fail_next_seek(1);
+        player.seek(at(10), SeekMode::Exact);
+        // The seek is under way until each lens lands it or fails it, and
+        // the pair's landing may seek the failed member again and clear
+        // its error, so the failure is read after the seek settles, by the
+        // end it set.
+        let got = landed(&player);
+        let lens1 = snapshot(&player).streams[1].clone();
+        assert_eq!(lens1.end, Some(at(41)), "lens 1's seek never failed");
+        let last = lens1.last.map(frame_of);
+        eprintln!("landed {got:?}, lens 1's last frame {last:?}");
+        common::join(player);
+        got
+    };
+    let at_the_clock = |(clock, shown): (i64, Vec<i64>)| {
+        if clock >= 40 && shown == [clock, clock] {
+            Ok(clock)
+        } else {
+            Err((clock, shown))
+        }
+    };
+    let landed_on = at_the_clock(run(LockTest::default()));
+    assert!(landed_on.is_ok(), "{landed_on:?}");
+    // Control: the pair from 40 stays up with the clock at 10.
+    let off = LockTest {
+        no_short_landing: true,
+        ..LockTest::default()
+    };
+    let (clock, shown) = must_fail("no short landing", at_the_clock(run(off)));
+    assert_eq!(clock, 10, "{shown:?}");
+}
