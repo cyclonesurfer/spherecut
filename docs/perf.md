@@ -375,6 +375,9 @@ Current benchmarks:
   in a child process of its own (the test binary again, running only
   `export_insv_child`), which opens the adapter and loads the project
   before it measures the one export; the warm-up's child is discarded.
+  The parent hands each child its run, as JSON, in
+  `SPHERECUT_INSV_EXPORT_RUN`, which only the bench sets;
+  `export_insv_child` does nothing without it.
   Each run's fps, stage times and growth are that child's. Doctor's
   decode checks run once, before the rows, and their time is a row of
   its own, `export decode checks` (ms). The rows are `export 4k30 from

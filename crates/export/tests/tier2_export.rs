@@ -81,12 +81,13 @@
 //! hw-test's report holds them: it runs Tier 2 without `--nocapture`,
 //! and drops what a passing test prints to stderr.
 //!
-//! Four tests run at Tier 1, in plain `cargo test`:
+//! Five tests run at Tier 1, in plain `cargo test`:
 //!
 //! - `the_insv_bench_measures_a_small_pair`: the bench's twin on synth's
 //!   small camera file, 4 frames on lavapipe in software, a warm-up and
-//!   one run: the row's shape (`row_shape`) and the decode path's check
-//!   (`decoded_on`), each with its controls, not the speed.
+//!   one run, each in a child process of its own: the row's shape
+//!   (`row_shape`) and the decode path's check (`decoded_on`), each with
+//!   its controls, not the speed.
 //! - `the_preview_judge_reads_a_turning_pair_a_stretch_at_a_time`: the
 //!   clip 1 and rung 4 tests' judge (`judge_pair`, reading the lenses a
 //!   stretch at a time through `LensReader`) and their reference rig
@@ -98,6 +99,13 @@
 //! - `the_f095_row_runs_where_doctor_finds_vulkan_video_decoding`: F095's
 //!   row's gate (`vulkan_decodes`) on made-up decode checks, with a
 //!   control for each way doctor can find Vulkan Video doesn't decode.
+//! - `the_color_note_reads_the_files_color_check`: H4's color note's
+//!   reading (`color_found`) of a file's checks, with two controls: the
+//!   checks without a `color` check, and no checks.
+//!
+//! `export_insv_child` is not ignored either, but is no test of its
+//! own: it is `bench_export_4k30_from_insv`'s child hook, and does
+//! nothing unless `SPHERECUT_INSV_EXPORT_RUN` hands it a run.
 //!
 //! Run the Tier 2 tests with `cargo xtask hw-test`; plain `cargo test`
 //! lists them as ignored.
