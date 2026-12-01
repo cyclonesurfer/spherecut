@@ -7,6 +7,12 @@
 //! profile it takes some 85 s, 54 s of it the five fits' strips and 30 s
 //! their predicted fields: over its budget, as the slice note says, with
 //! no check cut to fit.
+//!
+//! Its binary is in the heavy set, whole (`xtask/src/heavy.rs`, Pat's
+//! choice of 2026-12-01): `cargo xtask check` leaves it out and says so,
+//! and `cargo xtask check --merge`, run before every push to main, `cargo
+//! xtask fit-matrix` and `cargo xtask heavy` run it. Plain `cargo test`
+//! runs it as it runs any other test.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

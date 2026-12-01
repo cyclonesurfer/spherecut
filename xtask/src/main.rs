@@ -16,6 +16,7 @@ mod controls;
 mod fit_matrix;
 mod gen_media;
 mod gui_report;
+mod heavy;
 mod hw_test;
 mod machine;
 mod perf_clips;
@@ -33,10 +34,12 @@ enum Cmd {
     /// fmt, clippy (-D warnings, also against the FFmpeg builds listed in
     /// SPHERECUT_FFMPEG_COMPAT, with the tests linked against each),
     /// rustdoc (-D warnings), the MSRV build (`rust-version`'s toolchain
-    /// through rustup; skipped without it, except under CI), Tier 1 tests,
-    /// doc tests, cargo-deny and cargo-audit. Clippy's network lints,
-    /// rustdoc, the MSRV build and cargo-deny's network bans each also run
-    /// on scratch crates made to fail them.
+    /// through rustup; skipped without it, except under CI), Tier 1 tests
+    /// but the heavy set, doc tests, cargo-deny and cargo-audit; --merge
+    /// runs the heavy set after the doc tests, as before every push to
+    /// main. Clippy's network lints, rustdoc, the MSRV build, cargo-deny's
+    /// network bans, the Tier 1 run's leaving the heavy set out and the
+    /// heavy step each also run on scratch crates made to fail them.
     Check(check::Args),
     /// Clippy and a link of the tests against other FFmpeg builds, each in
     /// its own target directory; --test also runs the Tier 1 tests against
@@ -61,6 +64,10 @@ enum Cmd {
     FitMatrix(fit_matrix::Args),
     /// Write the synthetic test-media set to test-media/.
     GenMedia(gen_media::Args),
+    /// The heavy set alone, as `check --merge` runs it: Tier 1 tests too
+    /// slow for every check (the fit's recovery and end to end, which
+    /// `fit-matrix` runs too, and rung 4's export comparisons).
+    Heavy(heavy::Args),
     /// Tier 2 run on real hardware; writes `hw-reports/<host>-<commit>.md`.
     HwTest(hw_test::Args),
     /// The property tests of the touched crates and their reverse
@@ -74,6 +81,7 @@ fn main() -> Result<()> {
         Cmd::Compat(a) => compat::run(a),
         Cmd::FitMatrix(a) => fit_matrix::run(a),
         Cmd::GenMedia(a) => gen_media::run(a),
+        Cmd::Heavy(a) => heavy::run(a),
         Cmd::HwTest(a) => hw_test::run(a),
         Cmd::Props(a) => props::run(a),
     }

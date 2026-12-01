@@ -9,6 +9,12 @@
 //! 2.0 s to write the two files, 12.1 s for the run and 10.6 s for the
 //! control's. The test prints its time against it. 19.6 has no row for
 //! it.
+//!
+//! Its binary is in the heavy set, whole (`xtask/src/heavy.rs`, Pat's
+//! choice of 2026-12-01): `cargo xtask check` leaves it out and says so,
+//! and `cargo xtask check --merge`, run before every push to main, `cargo
+//! xtask fit-matrix` and `cargo xtask heavy` run it. Plain `cargo test`
+//! runs it as it runs any other test.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
