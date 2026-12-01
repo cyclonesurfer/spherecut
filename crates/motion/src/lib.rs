@@ -37,13 +37,16 @@
 //!   stamps dropped, gaps flagged, runs split (m4-plan section 5).
 //! * [`mount`]: rig from body.
 //! * [`integrate`](mod@integrate): the gyro's integration (m4-plan section 5).
+//! * [`bias`]: the gyro's bias from still spans (m4-plan 6.3).
 
 #![forbid(unsafe_code)]
 
+pub mod bias;
 pub mod imu;
 pub mod integrate;
 pub mod mount;
 
+pub use bias::{BiasEstimate, BiasSource, estimate_bias};
 pub use imu::{Gap, ImuError, ImuReport, ImuSample, ImuSeries};
 pub use integrate::{Track, integrate, integrate_from};
 pub use mount::{Mount, MountError};
