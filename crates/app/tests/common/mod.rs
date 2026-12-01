@@ -778,6 +778,21 @@ pub const NEAR_R_M: f64 = 1.5;
 /// [`near`]'s stitched q, in m⁻¹.
 pub const NEAR_Q: f64 = 0.2;
 
+/// [`near`]'s scene at 1.5 m stitched at its truth, q 1/1.5 m⁻¹, with
+/// lens B rolled as [`rolled`]'s is: `truth_tune` of `near_spec(1.5)`,
+/// lens B's roll (`ypr_deg[2]`) raised by [`ROLLED_DEG`], so that the
+/// planted roll is the seam's one error. The end to end's fixture
+/// (tests/fine_tune.rs). Written once a binary.
+pub fn near_rolled() -> &'static TuneFixture {
+    static FIXTURE: OnceLock<TuneFixture> = OnceLock::new();
+    FIXTURE.get_or_init(|| {
+        let spec = near_spec(NEAR_R_M);
+        let mut tune = truth_tune(&spec);
+        tune.lenses[1].ypr_deg[2] += ROLLED_DEG;
+        tune_fixture("near_rolled()", "tune-near-rolled", spec, tune)
+    })
+}
+
 /// [`insv_small`]'s spec at 300 frames, 10 s at 29.97 fps, its records
 /// of the same length, built as [`insv_long`] is: for the stand-aside
 /// test, whose legs each play 20 passes from the clip's start without
