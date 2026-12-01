@@ -21,7 +21,7 @@
 //!
 //! * `M = R_rb`, rig from body ([`Mount`]), a constant per camera model.
 //! * The camera's orientation `C(t) = R_wr(t)`, world from rig, and the
-//!   IMU's `R_wb(t) = C(t) · M`, which `integrate` gives from the
+//!   IMU's `R_wb(t) = C(t) · M`, which [`integrate()`] gives from the
 //!   body rates, right-handed: `dR_wb/dt = R_wb [ω]×`.
 //! * The mode's target `T(t) = R_wd(t)`, and the stabilisation rotation
 //!   `S(t) = T(t)⁻¹ · C(t)`, display from rig; the renderer samples the
@@ -36,11 +36,14 @@
 //! * [`imu`]: samples, checked once ([`ImuSeries`]): bad and backward
 //!   stamps dropped, gaps flagged, runs split (m4-plan section 5).
 //! * [`mount`]: rig from body.
+//! * [`integrate`](mod@integrate): the gyro's integration (m4-plan section 5).
 
 #![forbid(unsafe_code)]
 
 pub mod imu;
+pub mod integrate;
 pub mod mount;
 
 pub use imu::{Gap, ImuError, ImuReport, ImuSample, ImuSeries};
+pub use integrate::{Track, integrate, integrate_from};
 pub use mount::{Mount, MountError};
