@@ -594,6 +594,12 @@ fn decode_choice(
     stream: u32,
     node: &RenderNode,
 ) -> (DecodeMode, Option<Fallback>) {
+    // D39's `Auto` for a pair too, `a_pair_export_ends_where_its_shorter_lens_ends`'s
+    // control.
+    #[cfg(test)]
+    if switch::d39_for_pairs() {
+        return decode_mode(job.decoder, node);
+    }
     if job.decoder != Decoder::Auto || !(pair || SINGLE_STREAM_FOLLOWS_K1) {
         return decode_mode(job.decoder, node);
     }
@@ -2043,6 +2049,10 @@ mod switch {
         pub skips_zip: bool,
         /// Where the stage records its pace calls.
         pub paced: Option<Paced>,
+        /// `run` chooses a camera's pair's decode as D39 chooses one
+        /// stream's, never by K1's rule (`a_pair_export_ends_where_its_shorter_lens_ends`'s
+        /// control).
+        pub d39_for_pairs: bool,
     }
 
     thread_local! {
@@ -2080,6 +2090,10 @@ mod switch {
 
     pub(super) fn skips_zip() -> bool {
         SWITCHES.with(|s| s.borrow().skips_zip)
+    }
+
+    pub(super) fn d39_for_pairs() -> bool {
+        SWITCHES.with(|s| s.borrow().d39_for_pairs)
     }
 
     pub(super) fn paced(lens: usize, n: Option<u64>, call: Call) {
@@ -3256,13 +3270,19 @@ mod tests {
     /// frames, every check passing, with the viewer's words for the short
     /// lens and audio of 29 frames; and the same through two encoders, the
     /// first failing at frame 3, both lenses carried or opened again
-    /// together. Its first export runs doctor's decode checks (the job
-    /// carries none), the one test of the suite that does.
+    /// together, whose report says it decoded as K1's rule chose on the
+    /// job's checks, none: in software, from Vulkan Video, as
+    /// `pair_decode` says (the M3.11 review's R9). Its first export runs
+    /// doctor's decode checks (the job carries none), the one test of the
+    /// suite that does, and prints where it decoded, which is this
+    /// machine's.
     ///
     /// Controls: the trim's length at the rate, as `Feed::total` gave it
     /// before the pair's end, fails the samples check; the trim's plan
     /// kept fails at the end check; one encoder with the same fault
-    /// doesn't finish.
+    /// doesn't finish; and the export with D39's `Auto` for the pair
+    /// (`switch::Switches::d39_for_pairs`), given to the decode report's
+    /// check, decoded in software from VA-API.
     #[test]
     fn a_pair_export_ends_where_its_shorter_lens_ends() {
         use spherecut_testkit::control::must_fail;
@@ -3365,8 +3385,31 @@ mod tests {
         assert!(!job.output.exists());
 
         // Two encoders, the first failing at frame 3: both lenses carried
-        // to the second try, the end with them.
+        // to the second try, the end with them. The job carries doctor's
+        // checks, none, so `Auto` chooses by K1's rule (amendment 4):
+        // software, saying why it left Vulkan Video, which the report
+        // carries (the M3.11 review's R9).
         job.decode_checks = Some(Arc::from(Vec::<Check>::new()));
+        let node = RenderNode {
+            path: job.output.with_file_name("no-render-node"),
+            chosen: NodeChoice::Default,
+        };
+        let k1 = DecodeReport {
+            path: SOFTWARE,
+            fallback: pair_decode(
+                Decoder::Auto,
+                stream_format(cam.report(), d.tracks[0]),
+                &[],
+                &node,
+            )
+            .1,
+        };
+        assert_eq!(k1.fallback.as_ref().map(|f| f.from), Some("vulkan"));
+        let decoded_by_k1 = |r: &Result<Report, ExportError>| match r {
+            Ok(r) if r.decode == k1 => Ok(()),
+            Ok(r) => Err(format!("decoded {:?}, not {k1:?}", r.decode)),
+            Err(e) => Err(e.to_string()),
+        };
         let two = vec![EncoderKind::Software, EncoderKind::Software];
         let finishes = |r: &Result<Report, ExportError>| {
             r.as_ref().is_ok_and(|r| {
@@ -3381,9 +3424,21 @@ mod tests {
         };
         let r = export_through(&job, two, Some(3)).0;
         assert!(finishes(&r), "{r:?}");
+        decoded_by_k1(&r).unwrap();
         std::fs::remove_file(&job.output).unwrap();
         let one = export_through(&job, vec![EncoderKind::Software], Some(3)).0;
         must_fail("one encoder with the same fault", finishes(&one));
+        // D39's `Auto` for the pair: software too, but from VA-API.
+        let d39 = switch::Switches {
+            d39_for_pairs: true,
+            ..switch::Switches::default()
+        };
+        let by_d39 = switch::with(d39, || {
+            export_through(&job, vec![EncoderKind::Software], None).0
+        });
+        assert!(by_d39.is_ok(), "{by_d39:?}");
+        let why = must_fail("D39's Auto for a pair", decoded_by_k1(&by_d39));
+        eprintln!("D39's Auto for a pair: {why}");
     }
 
     /// A pair's end is the earlier of its lenses' ends, never their frame
@@ -3540,6 +3595,59 @@ mod tests {
         must_fail("the player's rule", fails(&held_on));
     }
 
+    /// A pair's lens whose decoding ends before its container's end can't
+    /// decode on (M3 plan amendment 6): the decode stage fails at the
+    /// first output frame past its last decoded frame's end, naming the
+    /// lens and both times. No fixture makes such a file end to end, so
+    /// the stage is given lenses with a hand-set end (the M3.11 review's
+    /// R14): `fixtures::short()`'s, lens 1 of 29 frames under a plan of
+    /// 30, its end set 2 s past where its last frame ends.
+    ///
+    /// Control: the same check on the lenses as they opened, lens 1's end
+    /// where its last frame ends, which gives the clip's-last-frame words.
+    #[test]
+    fn a_lens_whose_decoding_ends_before_its_end_fails_naming_it_and_both_times() {
+        use spherecut_testkit::control::must_fail;
+
+        let cam = fixtures::short();
+        let media = cam.media();
+        let d = pair_of(&media);
+        let label = lens_label(block_of(&rig_of(cam.path(), d), 1), 1);
+        let plan = plan_of(&cam.project());
+        assert_eq!(plan.count(), 30);
+        let last = stream_times(cam.path(), d.tracks[1])
+            .last()
+            .unwrap()
+            .checked_add(plan.rate().frame_duration())
+            .unwrap();
+        let end = last.checked_add(Time::from_secs(2)).unwrap();
+        let want = format!(
+            "{label}: its decoding ended at {:.3} s, before its end at {:.3} s: it can't decode on",
+            last.to_secs_f64(),
+            end.to_secs_f64()
+        );
+        let at = plan.sequence_time(29).ok();
+        let names_both = |lenses: Vec<Lens>| match stage(lenses, plan, None).0 {
+            Err(ExportError::Failed {
+                stage: Stage::Decode,
+                at: a,
+                message,
+            }) if a == at && message == want => Ok(()),
+            other => Err(format!("{other:?}")),
+        };
+        let mut lenses = pair_lenses(&cam, None);
+        assert_eq!(lenses[1].end, Some(last), "lens 1's end as it opened");
+        lenses[1].end = Some(end);
+        names_both(lenses).unwrap();
+        eprintln!("{want}");
+        let opened = must_fail(
+            "lens 1's end as it opened",
+            names_both(pair_lenses(&cam, None)),
+        );
+        eprintln!("lens 1's end as it opened: {opened}");
+        assert!(opened.contains("the clip's last frame ends at"), "{opened}");
+    }
+
     /// A damaged frame and a concealed one of lens 1 each fail the stage
     /// in today's words, led by lens 1's label.
     ///
@@ -3588,10 +3696,12 @@ mod tests {
     /// checks say Vulkan Video decodes the lenses' format, else VA-API
     /// download where VA-API does, else software saying why; `Vulkan`
     /// forces Vulkan Video and `Software` software. A lens's fallback
-    /// reads with its label first.
+    /// reads with its label first, and lens 1's frame decoded on Vulkan
+    /// Video leaves the report's path lens 0's (the M3.11 review's R9).
     ///
     /// Controls: a chooser that ignores the checks (D39's `Auto`) picks
-    /// VA-API where Vulkan works; today's fallback reason names no lens.
+    /// VA-API where Vulkan works; today's fallback reason names no lens;
+    /// the same frame as lens 0's, given to the path's check, sets it.
     #[test]
     fn a_pair_decodes_on_vulkan_video_where_doctor_says_it_decodes_the_format() {
         use spherecut_testkit::control::must_fail;
@@ -3682,8 +3792,24 @@ mod tests {
         let mut seen = Seen::default();
         seen.saw(&fell, 1, Some(&label));
         assert!(leads(&seen), "{seen:?}");
-        // Lens 1 never sets the path: lens 0's is the report's.
-        assert_eq!(seen.path, SOFTWARE);
+        // Lens 1 never sets the path: lens 0's is the report's. A frame
+        // decoded on Vulkan Video leaves the path software as lens 1's,
+        // and sets it as lens 0's, the control.
+        let on_vulkan = copy(
+            &frame,
+            frame.time,
+            false,
+            Some(DecodePath::Hardware {
+                kind: HwKind::Vulkan,
+            }),
+        );
+        let path_after = |lens: usize| {
+            let mut seen = Seen::default();
+            seen.saw(&on_vulkan, lens, Some(&label));
+            seen.path
+        };
+        assert_eq!(path_after(1), SOFTWARE);
+        must_fail("lens 0's frame on Vulkan Video", path_after(0) == SOFTWARE);
         let mut today = Seen::default();
         today.saw(&fell, 1, None);
         must_fail("today's reason, which names no lens", leads(&today));
