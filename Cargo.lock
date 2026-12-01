@@ -3231,6 +3231,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "spherecut-motion"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "proptest",
+ "serde",
+ "spherecut-sphere",
+ "spherecut-testkit",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "spherecut-playback"
 version = "0.1.0"
 dependencies = [

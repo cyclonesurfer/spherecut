@@ -1,0 +1,46 @@
+//! Stabilization maths for M4 (`docs/design/m4-plan.md`, DECISIONS D100
+//! to D107): the camera's orientation from its own gyroscope and
+//! accelerometer, in `f64`, with glam, and nothing else: no I/O, no
+//! FFmpeg, no GPU (D100). The camera crate reads the samples
+//! (`camera::insta360::imu`) and holds each camera model's mounting and
+//! time offset as data (D107); this crate doesn't depend on it, nor it on
+//! this one, and whoever uses both joins them.
+//!
+//! # Frames (m4-plan section 4, D101)
+//!
+//! All rotations are unit quaternions ([`glam::DQuat`]), never Euler
+//! angles inside the maths. `R_ab` turns a direction in frame `b` into
+//! frame `a`.
+//!
+//! | Frame | Axes | Where it comes from |
+//! |---|---|---|
+//! | body `b` | the IMU's own axes | the camera's IMU record |
+//! | rig `r` | D33: +X right, +Y up, −Z forward, lens 0 forward | M3's rig (sphere's `rig`) |
+//! | world `w` | +Y up (gravity is −Y), heading 0 the rig's at the clip's reference time | M4 |
+//! | display `d` | what the viewer and the export look around in | M4 |
+//!
+//! * `M = R_rb`, rig from body ([`Mount`]), a constant per camera model.
+//! * The camera's orientation `C(t) = R_wr(t)`, world from rig, and the
+//!   IMU's `R_wb(t) = C(t) · M`, which `integrate` gives from the
+//!   body rates, right-handed: `dR_wb/dt = R_wb [ω]×`.
+//! * The mode's target `T(t) = R_wd(t)`, and the stabilisation rotation
+//!   `S(t) = T(t)⁻¹ · C(t)`, display from rig; the renderer samples the
+//!   source at `S⁻¹ · d_display` before the view, so Off (`S = I`) is M3's
+//!   picture exactly.
+//!
+//! The accelerometer reads specific force in g: `a_b = R_wbᵀ (lin_acc +
+//! Y)`, so at rest it reads +1 g along the body's up.
+//!
+//! # Modules
+//!
+//! * [`imu`]: samples, checked once ([`ImuSeries`]): bad and backward
+//!   stamps dropped, gaps flagged, runs split (m4-plan section 5).
+//! * [`mount`]: rig from body.
+
+#![forbid(unsafe_code)]
+
+pub mod imu;
+pub mod mount;
+
+pub use imu::{Gap, ImuError, ImuReport, ImuSample, ImuSeries};
+pub use mount::{Mount, MountError};

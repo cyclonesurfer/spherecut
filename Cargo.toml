@@ -26,6 +26,7 @@ spherecut-agent = { path = "crates/agent" }
 spherecut-export = { path = "crates/export" }
 spherecut-camera = { path = "crates/camera" }
 spherecut-boundary = { path = "crates/boundary" }
+spherecut-motion = { path = "crates/motion" }
 
 anyhow = "1.0.100"
 # Vulkan's types, for asking the driver what DMA-BUFs it imports (slice
