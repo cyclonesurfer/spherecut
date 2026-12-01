@@ -134,6 +134,15 @@ fn export(project: &Project, scratch: &Scratch, name: &str, fault: ExportFault) 
 /// process holds no more threads, devices or open files after each of
 /// two more of each than it did before them.
 ///
+/// Both exports decode in software (`Decoder::Software`) and encode in
+/// libx264 wherever the test runs, so the devices only a hardware export
+/// opens are not read here: the VA-API device the pipeline opens for a
+/// VA-API encoder, and the Vulkan Video or VA-API download decoders K1's
+/// rule picks under `Decoder::Auto` (M3 plan amendment 4). A leak of one
+/// of those passes this test; reading them takes a Tier 2h twin on
+/// hardware, which no slice has built (the M3.11 fix round's open
+/// question, 2026-12-01).
+///
 /// Control: the same exports with the job and its decoders held past
 /// their end (`ExportFault::leak`: its device and the thread lavapipe
 /// runs for it, the decoders' frame threads and their open sources),
