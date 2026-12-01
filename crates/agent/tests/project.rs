@@ -3270,8 +3270,12 @@ fn camera_media_of(cam: &Path, path: &Path) -> Media {
 
 /// Lock on a camera's pair whose file is an MP4 (no Insta360 trailer),
 /// whose trailer has no IMU record, or whose camera's IMU was never
-/// measured applies and warns `no_imu`, saying which; Off on it warns
-/// nothing. Control: cam.insv, a synth X5 with its IMU, warns nothing.
+/// measured applies and warns `no_imu`, saying which, once for the call
+/// however many of its edits set that media (`[{mode: lock},
+/// {smoothing_s: 3}]` here); Off on it warns nothing. A file that is gone
+/// or changed since the project was made applies with no `no_imu` (the
+/// renderers say those). Control: cam.insv, a synth X5 with its IMU, warns
+/// nothing.
 #[test]
 fn set_stabilize_warns_no_imu_on_a_file_without_one() {
     let _t = timed("set_stabilize_warns_no_imu_on_a_file_without_one");
@@ -3297,7 +3301,12 @@ fn set_stabilize_warns_no_imu_on_a_file_without_one() {
     let none = trailered("none.insv", &no_imu);
     let odd = trailered("odd.insv", &unmeasured);
     let tools = dir.tools();
-    let lock = || json!([set_stabilize(12, json!({"mode": "lock"}))]);
+    let lock = || {
+        json!([
+            set_stabilize(12, json!({"mode": "lock"})),
+            set_stabilize(12, json!({"smoothing_s": 3}))
+        ])
+    };
     for (file, why) in [
         (&plain, "isn't a camera's"),
         (&none, "no IMU in its file"),
@@ -3329,6 +3338,27 @@ fn set_stabilize_warns_no_imu_on_a_file_without_one() {
         );
         assert!(!warned(&r).contains(&"no_imu".to_owned()), "{name}: {r}");
     }
+    // A file gone, or changed, since the project was made: the edit
+    // applies and no_imu isn't said.
+    for (name, spoil) in [
+        (
+            "gone.insv",
+            (|f: &Path| std::fs::remove_file(f).unwrap()) as fn(&Path),
+        ),
+        ("changed.insv", |f: &Path| {
+            let mut bytes = std::fs::read(f).unwrap();
+            bytes.push(0);
+            std::fs::write(f, bytes).unwrap();
+        }),
+    ] {
+        let file = dir.path(name);
+        std::fs::copy(&none, &file).unwrap();
+        let p = dir.camera_fixture(&format!("{name}.spherecut"), camera_media_of(&cam, &file));
+        spoil(&file);
+        let r = ok(&tools, "edit", edit(&p, lock()));
+        assert_eq!(stabilize_of(&load(&p), 12).mode, StabilizeMode::Lock);
+        assert!(!warned(&r).contains(&"no_imu".to_owned()), "{name}: {r}");
+    }
     // Control: the camera's own file has an IMU M4 can use.
     let p = dir.camera_fixture("cam.spherecut", camera_media(&cam));
     let r = ok(&tools, "edit", edit(&p, lock()));
@@ -3342,9 +3372,34 @@ fn set_stabilize_warns_no_imu_on_a_file_without_one() {
     );
 }
 
+/// The lines of `src` (Rust, comments left out) that could analyse a
+/// clip's motion: any use of `spherecut_media::motion` but
+/// `imu_present` and `MotionError` (so never `cached`, `read`,
+/// `stabilizer`, `stabilizer_for` or `Stabilizer`), and any glob import
+/// of it.
+fn analysing_lines(src: &str) -> Vec<String> {
+    const ALLOWED: [&str; 3] = ["imu_present", "MotionError", "{self, MotionError}"];
+    src.lines()
+        .map(|l| l.split("//").next().unwrap_or_default())
+        .filter(|code| {
+            let uses = code.match_indices("motion::").any(|(at, m)| {
+                let rest = &code[at + m.len()..];
+                !ALLOWED.iter().any(|a| rest.starts_with(a))
+            });
+            uses || code.contains("Stabilizer") || code.contains("stabilizer")
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
 /// A synth `.insv` whose record 3 is bytes of its length that don't
 /// parse: Lock applies with no warning, since `edit` reads only the
-/// trailer's index; control: `media::motion::cached` on it refuses it.
+/// trailer's index; and ops/edit.rs names nothing of `media::motion`
+/// that analyses ([`analysing_lines`]), so an edit can't analyse.
+/// Controls: `media::motion::cached` on the file refuses it, so an
+/// edit that analysed it would have had something to say other than
+/// silence; and ops/edit.rs with `imu_present` swapped for `cached` is
+/// caught by the scan.
 #[test]
 fn no_imu_is_decided_without_analysing() {
     let _t = timed("no_imu_is_decided_without_analysing");
@@ -3383,4 +3438,16 @@ fn no_imu_is_decided_without_analysing() {
         spherecut_media::motion::cached(&broken, &m.fingerprint, &m.video).map(|_| ()),
     );
     eprintln!("cached refuses it: {e}");
+    // edit's source names only imu_present and MotionError of motion.
+    let src = include_str!("../src/ops/edit.rs");
+    let found = analysing_lines(src);
+    assert!(found.is_empty(), "ops/edit.rs may analyse: {found:#?}");
+    assert!(src.contains("motion::imu_present("));
+    must_fail(
+        "the scan of ops/edit.rs with cached in imu_present's place",
+        match analysing_lines(&src.replace("motion::imu_present(", "motion::cached(")) {
+            v if v.is_empty() => Ok(()),
+            v => Err(v),
+        },
+    );
 }

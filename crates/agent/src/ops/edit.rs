@@ -2,7 +2,7 @@
 //! (4.1): A1's times in the fields named `at`, `start` and `end`, frames
 //! at the rate of the time's own axis, and `add_media` by path.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -74,10 +74,12 @@ pub fn run(req: Request, cx: &Ctx) -> Result<Value, ToolError> {
     } = proj::open(&req.file, !req.dry_run, cx)?;
     let mut project = loaded.project;
     stale(project.revision(), req.if_revision)?;
-    let mut doubts = Vec::new();
+    let mut doubts = Doubts::default();
     // Each edit is expanded against the project the call's earlier edits
     // leave, on a scratch copy, so that a merge (`set_stabilize`) merges
-    // onto the block an earlier edit of the call set (design 3.6).
+    // onto the block an earlier edit of the call set (design 3.6). So
+    // `add_media` and `set_source` expand against the media the call's
+    // earlier edits added or set, too.
     let mut scratch = project.clone();
     let mut edits = Vec::with_capacity(req.edits.len());
     for (i, v) in req.edits.into_iter().enumerate() {
@@ -103,7 +105,7 @@ pub fn run(req: Request, cx: &Ctx) -> Result<Value, ToolError> {
         "label": text::field(&step.label),
         "ids": made(&step.edits),
     });
-    let mut warnings = doubts;
+    let mut warnings = doubts.said;
     warnings.extend(outside_trim(&before, &project));
     if reset {
         out["history_reset"] = json!(true);
@@ -278,20 +280,30 @@ fn bad_edit(e: EditError) -> ToolError {
     .next("nothing was saved; fix this edit and send them all again")
 }
 
+/// What expanding a call's edits found to warn of.
+#[derive(Default)]
+struct Doubts {
+    /// The warnings, in the edits' order.
+    said: Vec<Warning>,
+    /// The media whose IMU [`no_imu`] has looked for in this call: once
+    /// each, since each look hashes the file's first MiB.
+    imu_looked: HashSet<MediaId>,
+}
+
 /// Edit `i` as the agent wrote it, as an `Edit`, against `project` as the
 /// call's earlier edits left it: `add_media` probed by its path and named
 /// for the project's folder, named `near`; `set_source`'s camera form made
 /// whole from the media's file, and a whole `dual_fisheye` source checked
 /// against what that file holds; `set_stabilize`'s fields merged onto the
-/// media's block ([`stabilize_form`]) and `no_imu` said of it; the rest
-/// through [`wire`].
+/// media's block ([`stabilize_form`]) and `no_imu` said of it, once a
+/// call for each media; the rest through [`wire`].
 fn edit(
     i: usize,
     v: Value,
     project: &Project,
     near: &Path,
     cx: &Ctx,
-    doubts: &mut Vec<Warning>,
+    doubts: &mut Doubts,
 ) -> Result<Edit, ToolError> {
     let arg = format!("edits[{i}]");
     if v.get("op").and_then(Value::as_str) == Some("add_media") {
@@ -307,7 +319,13 @@ fn edit(
             .at(arg)
             .valid(r#"{"op": "add_media", "path": "clips/b.mp4"}"#));
         };
-        let media = probe_media(&format!("{arg}.path"), Path::new(path), near, cx, doubts)?;
+        let media = probe_media(
+            &format!("{arg}.path"),
+            Path::new(path),
+            near,
+            cx,
+            &mut doubts.said,
+        )?;
         return Ok(Edit::AddMedia { media });
     }
     if v.get("op").and_then(Value::as_str) == Some("set_source") {
@@ -333,9 +351,10 @@ fn edit(
             && stabilize.mode != StabilizeMode::Off
             && let Some(m) = project.media_by_id(*media)
             && matches!(m.source, Source::DualFisheye(_))
+            && doubts.imu_looked.insert(m.id)
             && let Some(w) = no_imu(&arg, m, cx)
         {
-            doubts.push(w);
+            doubts.said.push(w);
         }
         return Ok(e);
     }
@@ -386,7 +405,7 @@ fn no_imu(arg: &str, m: &Media, cx: &Ctx) -> Option<Warning> {
     };
     let why = match motion::imu_present(opened.source().open) {
         Ok(_) => return None,
-        Err(MotionError::NotACamera) => "its file isn't a camera's: it has no Insta360 trailer",
+        Err(MotionError::NotACamera) => "its file has no Insta360 trailer, so it isn't a camera's",
         Err(MotionError::NoImu) => "there's no IMU in its file",
         Err(MotionError::UnmeasuredModel { .. }) => {
             "its camera's IMU was never measured (project gives the model)"
