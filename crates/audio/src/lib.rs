@@ -17,9 +17,13 @@
 //! The decode side holds the output's [`Sink`]: it asks which epoch to
 //! decode and from where ([`Sink::want`]), and pushes the chunks into the
 //! ring. The engine holds the [`Output`] and its [`AudioClock`].
+//!
+//! [`ambix`] turns a first-order ambiX sound field by the picture's
+//! stabilisation rotation (m4-plan section 9, D106).
 
 #![forbid(unsafe_code)]
 
+pub mod ambix;
 pub mod clock;
 mod device;
 pub mod fake;

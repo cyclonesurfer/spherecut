@@ -1,0 +1,30 @@
+[package]
+name = "spherecut-motion"
+description = "Stabilization maths: IMU integration, gravity fusion, heading, modes and smoothing, IMU-to-video sync"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Pure maths (D100): f64, glam, no I/O, no FFmpeg, no GPU. It doesn't
+# depend on spherecut-camera, nor camera on it; whoever uses both joins
+# them.
+[dependencies]
+glam.workspace = true
+serde.workspace = true
+# spline's log and exp, and the conventions of D33.
+spherecut-sphere.workspace = true
+thiserror.workspace = true
+
+# The Tier 2c tests (tests/tier2_samples.rs) join motion to camera's IMU
+# reader on Pat's takes, as a caller would (D100: whoever uses both joins
+# them); the library itself never depends on camera.
+[dev-dependencies]
+proptest.workspace = true
+spherecut-camera.workspace = true
+spherecut-sphere.workspace = true
+spherecut-testkit.workspace = true
+
+[lints]
+workspace = true

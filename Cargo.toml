@@ -26,6 +26,7 @@ spherecut-agent = { path = "crates/agent" }
 spherecut-export = { path = "crates/export" }
 spherecut-camera = { path = "crates/camera" }
 spherecut-boundary = { path = "crates/boundary" }
+spherecut-motion = { path = "crates/motion" }
 
 anyhow = "1.0.100"
 # Vulkan's types, for asking the driver what DMA-BUFs it imports (slice
@@ -118,4 +119,10 @@ opt-level = 2
 # The trailer, metadata and calibration string properties run 100,000
 # cases each (M3 plan 5.1 and 19.3).
 [profile.dev.package.spherecut-camera]
+opt-level = 2
+
+# Fusion over a minute at 1 kHz, Free's Karcher means and the visual
+# alignment are hot loops in motion's own tests (M4); at opt-level 0 its
+# lib tests took 18 to 21 s, at 2 about 6.
+[profile.dev.package.spherecut-motion]
 opt-level = 2

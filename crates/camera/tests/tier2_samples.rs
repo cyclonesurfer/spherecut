@@ -274,7 +274,7 @@ const X5_WINDOW: Window = Window {
 };
 /// The top-level fields of the X5's metadata that `parse_metadata`
 /// doesn't read, in every file.
-const UNKNOWN: u32 = 67;
+const UNKNOWN: u32 = 63;
 
 /// Lens `lens`'s tokens in the order written, the canvas and lens type
 /// aside.

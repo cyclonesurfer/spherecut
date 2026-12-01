@@ -7,7 +7,9 @@
 //! 131 to 136, 133 and 134 are kept by nothing: the X5 writes no 133 and
 //! 0 in 134, whose meaning is unknown, so both are counted as unknown.
 //! Pat's masters hold 92 top-level fields, numbered up to 163, and their
-//! LRVs the same but 79 and 80; 67 of them are unread on every file.
+//! LRVs the same but 79 and 80; 63 of them are unread on every file.
+//! M4.1 added the IMU's fields, 28, 29, 62 and 65, which
+//! [`super::imu`] reads the IMU record by (m4-plan section 10, D107).
 
 use spherecut_core::project::file::fnv1a64;
 
@@ -33,6 +35,21 @@ pub struct Metadata {
     /// The X5 writes an f32 widened to the double: 21.244001388549805 at
     /// 8K, 9.181875228881836 at 5.7K60, 5.53125 at 4K120.
     pub rolling_shutter_ms: Option<f64>,
+    /// Field 28, `gyro_timestamp`: an offset between the IMU and the
+    /// frames, in ms, 1.6 on Pat's X5. Only meant when field 29 says so
+    /// (insta360.md §3.5; m4-plan 3.3).
+    pub gyro_timestamp_ms: Option<f64>,
+    /// Field 29, `is_has_gyro_timestamp`: whether field 28 holds. True
+    /// on Pat's X5.
+    pub has_gyro_timestamp: Option<bool>,
+    /// Field 62, `is_raw_gyro`: true when record 3 holds the raw 20-byte
+    /// items (the X5), absent where it holds the 56-byte floats (the ONE
+    /// X2; insta360.md §3.4).
+    pub raw_imu: Option<bool>,
+    /// Field 65, `gyro_cfg_info`, `{1 acc_range, 2 gyro_range}`: the raw
+    /// IMU's full scales in g and in °/s, `[32, 2000]` on Pat's X5. An
+    /// item the field lacks is 0.
+    pub imu_ranges: Option<[u32; 2]>,
     /// Field 26, which files make the recording.
     pub file_group: Option<FileGroup>,
     /// Field 27, the part of each lens's square on the calibration canvas
@@ -205,7 +222,7 @@ impl Calibrations {
 
 /// Reads record 1's payload. Fields are found by number whatever their
 /// order. A number or a string read twice keeps its last value, as
-/// protobuf does; a message read twice (26, 27, 44, 98 or 145) is
+/// protobuf does; a message read twice (26, 27, 44, 65, 98 or 145) is
 /// replaced whole by its last copy, where protobuf would merge the two.
 ///
 /// A payload over [`MAX_METADATA`], a string over [`MAX_STRING`] or
@@ -217,8 +234,8 @@ impl Calibrations {
 ///
 /// A field read here, or one inside its message, that comes in a wire
 /// type other than its own is [`CameraError::WireType`] at its key, and a
-/// varint past 32 bits where the field holds a u32 (the window and the
-/// video size) is [`CameraError::BadVarint`] at the value. Errors inside
+/// varint past 32 bits where the field holds a u32 (the window, the
+/// video size and the IMU's ranges) is [`CameraError::BadVarint`] at the value. Errors inside
 /// a field are in its [`Part::Field`]; those of the walk between fields,
 /// and the payload's size, in `Part::Record(1)`. The payload's
 /// `TooLarge` is at the first byte past the limit, a string's at the key
@@ -244,9 +261,13 @@ pub fn parse_metadata(bytes: &[u8]) -> Result<Metadata, CameraError> {
             3 => m.firmware = Some(string(&f, n)?),
             24 => m.first_frame_us = Some(varint(&f, n)? as i64),
             25 => m.rolling_shutter_ms = Some(double(&f, n)?),
+            28 => m.gyro_timestamp_ms = Some(double(&f, n)?),
+            29 => m.has_gyro_timestamp = Some(varint(&f, n)? != 0),
+            62 => m.raw_imu = Some(varint(&f, n)? != 0),
+            65 => m.imu_ranges = Some(pair(&f)?),
             26 => m.file_group = Some(file_group(&f)?),
             27 => m.window = Some(window(&f)?),
-            44 => m.video_size = Some(video_size(&f)?),
+            44 => m.video_size = Some(pair(&f)?),
             79 => m.layout = Some(varint(&f, n)?),
             80 => m.track_order = Some(varint(&f, n)?),
             93 => m.duration_ms = Some(varint(&f, n)?),
@@ -385,8 +406,9 @@ fn window(f: &Field) -> Result<Window, CameraError> {
     Ok(w)
 }
 
-/// Field 44, `{1 width, 2 height}`.
-fn video_size(f: &Field) -> Result<[u32; 2], CameraError> {
+/// Field 44, `{1 width, 2 height}`, or 65, `{1 acc_range, 2
+/// gyro_range}`: two u32s, an item the field lacks 0.
+fn pair(f: &Field) -> Result<[u32; 2], CameraError> {
     let mut size = [0; 2];
     for g in message(f)? {
         let g = g?;
