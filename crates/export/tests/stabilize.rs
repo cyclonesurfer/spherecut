@@ -10,12 +10,22 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use common::{gpu, run};
+use common::{frames, gpu, luma, run};
 use spherecut_core::project::{
-    Aspect, AudioChoice, Codec, Edit, EncoderChoice, ExportSettings, Output, Project, Quality, file,
+    Aspect, AudioChoice, Codec, Edit, EncoderChoice, ExportSettings, Orientation, Output, Project,
+    Quality, Stabilize, StabilizeMode, file,
 };
-use spherecut_export::{Decoder, ExportFault, ExportJob, Report};
-use spherecut_synth::project::{StitchFixture, stitch_fixture};
+use spherecut_core::time::FrameRate;
+use spherecut_export::warning::codes;
+use spherecut_export::{Decoder, ExportFault, ExportJob, Report, StabLog, StabSeen};
+use spherecut_media::motion;
+use spherecut_render::compare::{Plane, psnr_plane};
+use spherecut_sphere::DQuat;
+use spherecut_sphere::orient::Ypr;
+use spherecut_synth::Pattern;
+use spherecut_synth::insv::InsvSpec;
+use spherecut_synth::project::{StitchFixture, moving_spec, stitch_fixture, stitch_fixture_of};
+use spherecut_testkit::control::{at_least, must_fail};
 
 /// The name of a run's folder, before the id of its process.
 const RUN: &str = "export-stabilize-";
@@ -52,6 +62,70 @@ fn still() -> &'static StitchFixture {
     F.get_or_init(|| stitch_fixture(&files_dir().join("still")).unwrap())
 }
 
+/// M3.11's `moving_spec` (the rig turns about the scene's up at 30° a
+/// second, about 1° a frame, and its IMU follows, 8A) seeing `pattern`,
+/// a scene that holds still, as `name`. `moving_spec`'s own Grid can't be
+/// held still by any `S`: its marker and frame counter move from frame to
+/// frame (synth's `lens::moves`), 22 to 27 dB against frame 0 at Lock.
+fn twin_of(pattern: Pattern, name: &str, dir: &str) -> StitchFixture {
+    let spec = InsvSpec {
+        name: name.into(),
+        pattern,
+        ..moving_spec()
+    };
+    stitch_fixture_of(spec, &files_dir().join(dir)).unwrap()
+}
+
+/// The twin seeing SeamLines (its great circles and ramp are smooth where
+/// the flat view looks): the flat cells' and the times' file.
+fn twin() -> &'static StitchFixture {
+    static F: OnceLock<StitchFixture> = OnceLock::new();
+    F.get_or_init(|| {
+        twin_of(
+            Pattern::SeamLines,
+            "VID_20250101_120000_00_042.insv",
+            "twin",
+        )
+    })
+}
+
+/// The twin seeing Seam, smooth across the whole sphere: the 360 cell's,
+/// whose band crosses both side seams, where SeamLines' 1° checker
+/// changes as the seam moves through it (31.5 dB at Lock).
+fn twin_360() -> &'static StitchFixture {
+    static F: OnceLock<StitchFixture> = OnceLock::new();
+    F.get_or_init(|| twin_of(Pattern::Seam, "VID_20250101_120000_00_043.insv", "twin-360"))
+}
+
+/// Rung 3's still file with no IMU: its record 3 left out.
+fn no_imu() -> &'static StitchFixture {
+    static F: OnceLock<StitchFixture> = OnceLock::new();
+    F.get_or_init(|| {
+        let mut spec = InsvSpec {
+            name: "VID_20250101_120000_00_041.insv".into(),
+            ..InsvSpec::rung3()
+        };
+        spec.records.imu.clear();
+        stitch_fixture_of(spec, &files_dir().join("no-imu")).unwrap()
+    })
+}
+
+/// `project` with its clip's media at `mode`, the block's other fields
+/// the default's (Lock's reference at the first frame).
+fn at(project: &Project, mode: StabilizeMode) -> Project {
+    let mut p = project.clone();
+    let media = p.the_clip().media;
+    p.apply(&[Edit::SetStabilize {
+        media,
+        stabilize: Stabilize {
+            mode,
+            ..Stabilize::default()
+        },
+    }])
+    .unwrap();
+    p
+}
+
 /// Flat 1:1 at 1080, the smallest flat preset, exported as a draft.
 const FLAT: Output = Output::Flat {
     aspect: Aspect::Square,
@@ -78,6 +152,38 @@ fn cell(project: &Project, output: Output) -> Project {
     ])
     .unwrap();
     p
+}
+
+/// The suite's share of M4.8's Tier 1 budget (design 7: the export e2e
+/// 5 s), printed against by each test.
+const BUDGET_S: f64 = 5.0;
+
+/// When the suite's first test began.
+static BEGAN: OnceLock<Instant> = OnceLock::new();
+
+/// A test's clock, which prints its time and the suite's as it ends.
+struct Timed {
+    name: &'static str,
+    began: Instant,
+}
+
+fn timed(name: &'static str) -> Timed {
+    BEGAN.get_or_init(Instant::now);
+    Timed {
+        name,
+        began: Instant::now(),
+    }
+}
+
+impl Drop for Timed {
+    fn drop(&mut self) {
+        let suite = BEGAN.get_or_init(Instant::now).elapsed().as_secs_f64();
+        eprintln!(
+            "{}: {:.3} s; the suite {suite:.3} s so far, of its {BUDGET_S} s budget",
+            self.name,
+            self.began.elapsed().as_secs_f64()
+        );
+    }
 }
 
 /// `project`'s draft export to `out` with `fault`, decoded in software.
@@ -197,7 +303,7 @@ const OFF_SHA256: &str = "6826b7f6d0c467030cf51f0979e39c8ba1549784273a454a06daf0
 /// 8C's base; control: `S` forced to a 1e-4 rad yaw differs.
 #[test]
 fn an_off_project_exports_the_same_bytes_as_m3() {
-    let began = Instant::now();
+    let _t = timed("an_off_project_exports_the_same_bytes_as_m3");
     let dir = files_dir().join("off");
     std::fs::create_dir_all(&dir).unwrap();
     let base = cell(&still().fixed, FLAT);
@@ -216,9 +322,15 @@ fn an_off_project_exports_the_same_bytes_as_m3() {
     eprintln!("schema 3's export {a}, schema 4's {b}");
     assert_eq!(a, b, "the encode isn't byte-deterministic");
     assert_eq!(a, OFF_SHA256);
-    eprintln!(
-        "an_off_project_exports_the_same_bytes_as_m3: {:.3} s",
-        began.elapsed().as_secs_f64()
+    let forced = ExportFault {
+        stab_forced: Some(DQuat::from_rotation_y(1e-4)),
+        ..ExportFault::default()
+    };
+    let c = bytes(&four, "forced.mp4", forced);
+    eprintln!("schema 4's export with S forced to a 1e-4 rad yaw: {c}");
+    must_fail(
+        "S forced to a 1e-4 rad yaw keeps the bytes",
+        c == OFF_SHA256,
     );
 }
 
@@ -235,42 +347,340 @@ fn sha256_is_fips_180_4s() {
     );
 }
 
-/// M3.11's `moving_spec` at Lock: each output frame against frame 0 at
-/// ≥ 40 dB on the rig's band; control: Off fails.
+/// 360 at 3840 × 1920 (a 1920 × 960 draft), centred at `o`.
+fn sphere(o: Orientation) -> Output {
+    Output::Equirect {
+        width: 3840,
+        orientation: o,
+    }
+}
+
+/// The latitude, degrees, within which an equirect's frames are held to
+/// frame 0: the GPU rung's band (design 4.5), clear of the poles, where
+/// an equirect's rows squeeze the most.
+const BAND_DEG: f64 = 60.0;
+
+/// Each frame's luma PSNR against frame 0's, frames 1 on, over the whole
+/// frame, or for an equirect within ±[`BAND_DEG`] of its equator.
+fn against_first(path: &Path, equirect: bool) -> Vec<f64> {
+    let got = frames(path);
+    let planes: Vec<(usize, usize, Vec<f64>)> = got.iter().map(|f| luma(f.as_ref())).collect();
+    let (w, h, _) = planes[0];
+    let rows = if equirect {
+        let off = ((90.0 - BAND_DEG) / 180.0 * h as f64).round() as usize;
+        off..h - off
+    } else {
+        0..h
+    };
+    let band = |p: &[f64]| p[rows.start * w..rows.end * w].to_vec();
+    let first = band(&planes[0].2);
+    planes[1..]
+        .iter()
+        .map(|(_, _, p)| {
+            let b = band(p);
+            psnr_plane(
+                Plane {
+                    width: w,
+                    height: rows.len(),
+                    data: &first,
+                },
+                Plane {
+                    width: w,
+                    height: rows.len(),
+                    data: &b,
+                },
+            )
+            .unwrap()
+        })
+        .collect()
+}
+
+/// The worst of [`against_first`]'s.
+fn worst(psnr: &[f64]) -> f64 {
+    psnr.iter().copied().fold(f64::INFINITY, f64::min)
+}
+
+/// The floor a locked export holds each frame to against frame 0 (design
+/// 6.2).
+const HOLD_DB: f64 = 40.0;
+
+/// A locked export's report: the block as applied, every frame inside
+/// the IMU's span, no `not_stabilized`.
+fn applied(r: &Report, mode: StabilizeMode) {
+    let info = r
+        .stabilize
+        .as_ref()
+        .expect("the export says what it applied");
+    assert_eq!(info.mode, mode);
+    assert_eq!(info.frames_outside, 0, "{info:?}");
+    assert!(
+        r.warnings.iter().all(|w| w.code != codes::NOT_STABILIZED),
+        "{:?}",
+        r.warnings
+    );
+}
+
+/// M3.11's `moving_spec` (seeing SeamLines, [`twin`]) at Lock: each
+/// output frame against frame 0 at ≥ 40 dB over the flat frame; control:
+/// Off fails. Prints each frame's `S` against the rig's own turn.
 #[test]
-#[ignore = "M4 unit 8C"]
 fn a_locked_export_of_the_moving_twin_holds_still() {
-    todo!()
+    let _t = timed("a_locked_export_of_the_moving_twin_holds_still");
+    let dir = files_dir().join("locked");
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = |mode: StabilizeMode| {
+        let p = cell(&at(&twin().fixed, mode), FLAT);
+        let path = dir.join(format!("{mode:?}.mp4"));
+        let log = StabLog::default();
+        let fault = ExportFault {
+            stab_log: Some(log.clone()),
+            ..ExportFault::default()
+        };
+        let r = export(&p, &path, fault);
+        let psnr = against_first(&path, false);
+        std::fs::remove_file(&path).ok();
+        eprintln!(
+            "the twin at {mode:?}, flat: each frame against frame 0 {psnr:.2?} dB, worst {:.2}",
+            worst(&psnr)
+        );
+        (r, worst(&psnr), log.seen())
+    };
+    let (r, lock, seen) = out(StabilizeMode::Lock);
+    applied(&r, StabilizeMode::Lock);
+    let turns: Vec<String> = seen
+        .iter()
+        .map(|s| {
+            let rig = 30.0 * s.held.to_secs_f64();
+            format!(
+                "{:.4}° ({rig:.4}°)",
+                2.0 * s.s.w.clamp(-1.0, 1.0).acos().to_degrees()
+            )
+        })
+        .collect();
+    eprintln!("Lock's S each frame (the rig's turn): {}", turns.join(", "));
+    let held = at_least(lock, HOLD_DB);
+    assert_eq!(held.passes(), Some(true), "{held}");
+    let (r, off, seen) = out(StabilizeMode::Off);
+    assert_eq!(r.stabilize, None);
+    assert!(seen.is_empty(), "Off turns nothing: {seen:?}");
+    let why = must_fail("the twin at Off holds still", at_least(off, HOLD_DB));
+    eprintln!("the twin at Off: fails ({why})");
+}
+
+/// S's bits, for equality bit for bit.
+fn bits(s: DQuat) -> [u64; 4] {
+    s.to_array().map(f64::to_bits)
+}
+
+/// Every pair of output frames that hold the same source frame got the
+/// same `S`, bit for bit; the frames that differ, where none does.
+fn shared_by_held(seen: &[StabSeen]) -> Result<usize, String> {
+    let mut repeats = 0;
+    for (a, b) in seen.iter().zip(&seen[1..]) {
+        if a.held == b.held {
+            repeats += 1;
+            if bits(a.s) != bits(b.s) {
+                return Err(format!(
+                    "frames {} and {} hold the source frame at {:?} but S differs: {:?} and {:?}",
+                    a.n, b.n, a.held, a.s, b.s
+                ));
+            }
+        }
+    }
+    Ok(repeats)
 }
 
 /// A 60 fps export of the 29.97 fixture: repeated source frames get
 /// identical `S`, bit for bit; control: `S` at `plan.source_time` differs.
 #[test]
-#[ignore = "M4 unit 8C"]
 fn s_follows_the_shown_frame_not_the_output_time() {
-    todo!()
+    let _t = timed("s_follows_the_shown_frame_not_the_output_time");
+    let dir = files_dir().join("sixty");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut p = cell(&at(&twin().fixed, StabilizeMode::Lock), FLAT);
+    let sequence = p.the_sequence().id;
+    p.apply(&[Edit::SetRate {
+        sequence,
+        rate: FrameRate::FPS_60,
+    }])
+    .unwrap();
+    let media = p.media_by_id(p.the_clip().media).unwrap().clone();
+    let stab = motion::stabilizer(&media).unwrap().unwrap();
+    let run = |what: &str, fault: ExportFault| {
+        let log = StabLog::default();
+        let path = dir.join(format!("{what}.mp4"));
+        let r = export(
+            &p,
+            &path,
+            ExportFault {
+                stab_log: Some(log.clone()),
+                ..fault
+            },
+        );
+        std::fs::remove_file(&path).ok();
+        let seen = log.seen();
+        assert_eq!(seen.len() as u64, r.frames, "{what}: a frame turned once");
+        seen
+    };
+    let seen = run("held", ExportFault::default());
+    let repeats = shared_by_held(&seen).unwrap();
+    assert!(
+        repeats * 3 >= seen.len(),
+        "{repeats} of {} repeat",
+        seen.len()
+    );
+    for s in &seen {
+        assert_eq!(s.at, s.held, "frame {}", s.n);
+        assert_eq!(
+            bits(s.s),
+            bits(stab.at_clip(s.held.to_secs_f64())),
+            "frame {}: S is the held frame's",
+            s.n
+        );
+    }
+    eprintln!(
+        "{} frames at 60 fps, {repeats} holding the frame before them, each with its S bit for bit",
+        seen.len()
+    );
+    let control = run(
+        "at-output",
+        ExportFault {
+            stab_at_output: true,
+            ..ExportFault::default()
+        },
+    );
+    let why = must_fail("S at the output frame's time", shared_by_held(&control));
+    eprintln!("S at plan.source_time: fails ({why})");
 }
 
-/// The moving twin at Lock with the equirect output at O = 90° yaw: each
-/// frame against frame 0 at the same O; control: `q · S⁻¹`.
+/// The moving twin (seeing Seam, [`twin_360`]) at Lock with the equirect
+/// output at O: each frame against frame 0 at the same O, within ±60° of
+/// latitude; control: `q · S⁻¹`.
+///
+/// O is a 90° yaw and a 45° pitch, not design 6.2's 90° yaw alone: the
+/// twin turns about the scene's up, so a yaw alone commutes with every
+/// `S` and would not tell `S⁻¹ · q` from `q · S⁻¹`.
 #[test]
-#[ignore = "M4 unit 8C"]
 fn a_locked_export_under_an_orientation_holds_still() {
-    todo!()
+    let _t = timed("a_locked_export_under_an_orientation_holds_still");
+    let dir = files_dir().join("oriented");
+    std::fs::create_dir_all(&dir).unwrap();
+    let o = Orientation::from_ypr(Ypr::from_degrees(90.0, 45.0, 0.0)).unwrap();
+    let p = cell(&at(&twin_360().fixed, StabilizeMode::Lock), sphere(o));
+    let run = |what: &str, fault: ExportFault| {
+        let path = dir.join(format!("{what}.mp4"));
+        let r = export(&p, &path, fault);
+        let psnr = against_first(&path, true);
+        std::fs::remove_file(&path).ok();
+        eprintln!(
+            "the twin at Lock, 360 at O, {what}: each frame against frame 0 {psnr:.2?} dB, \
+             worst {:.2}",
+            worst(&psnr)
+        );
+        (r, worst(&psnr))
+    };
+    let (r, w) = run("S⁻¹ · q", ExportFault::default());
+    applied(&r, StabilizeMode::Lock);
+    let held = at_least(w, HOLD_DB);
+    assert_eq!(held.passes(), Some(true), "{held}");
+    let (_, w) = run(
+        "q · S⁻¹",
+        ExportFault {
+            stab_after_view: true,
+            ..ExportFault::default()
+        },
+    );
+    let why = must_fail("q · S⁻¹ holds still", at_least(w, HOLD_DB));
+    eprintln!("q · S⁻¹: fails ({why})");
+}
+
+/// Every frame's `S` is the held pair's, `S(pair[0].time)`, bit for bit,
+/// and lens 0 showed another frame than the held pair's on all but the
+/// first.
+fn held_pairs(seen: &[StabSeen], stab: &motion::Stabilizer) -> Result<(), String> {
+    for s in seen {
+        let want = stab.at_clip(s.held.to_secs_f64());
+        if bits(s.s) != bits(want) {
+            return Err(format!(
+                "frame {}: S {:?} isn't the held pair's {want:?} (read at {:?}, the pair at \
+                 {:?}, lens 0 shows {:?})",
+                s.n, s.s, s.at, s.held, s.shown
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Under the fault `late[0] = 1`, `S` is `S(pair[0].time)` bit for bit;
 /// control: `S(shown[0].time)` differs.
 #[test]
-#[ignore = "M4 unit 8C"]
 fn a_late_frame_takes_the_held_pairs_s() {
-    todo!()
+    let _t = timed("a_late_frame_takes_the_held_pairs_s");
+    let dir = files_dir().join("late");
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = cell(&at(&twin().fixed, StabilizeMode::Lock), FLAT);
+    let media = p.media_by_id(p.the_clip().media).unwrap().clone();
+    let stab = motion::stabilizer(&media).unwrap().unwrap();
+    let run = |what: &str, at_shown: bool| {
+        let log = StabLog::default();
+        let path = dir.join(format!("{what}.mp4"));
+        export(
+            &p,
+            &path,
+            ExportFault {
+                late: [1, 0],
+                stab_at_shown: at_shown,
+                stab_log: Some(log.clone()),
+                ..ExportFault::default()
+            },
+        );
+        std::fs::remove_file(&path).ok();
+        log.seen()
+    };
+    let seen = run("held", false);
+    let late = seen.iter().filter(|s| s.shown != s.held).count();
+    assert_eq!(late, seen.len() - 1, "lens 0 shows a frame late: {seen:?}");
+    held_pairs(&seen, &stab).unwrap();
+    eprintln!(
+        "lens 0 a frame late on {late} of {} frames: S the held pair's on each",
+        seen.len()
+    );
+    let control = run("shown", true);
+    let why = must_fail("S at lens 0's shown frame", held_pairs(&control, &stab));
+    eprintln!("S(shown[0].time): fails ({why})");
 }
 
 /// Lock on a media whose file has no IMU exports as at Off with a
 /// `not_stabilized` warning saying why.
 #[test]
-#[ignore = "M4 unit 8C"]
 fn an_export_without_imu_warns_not_stabilized() {
-    todo!()
+    let _t = timed("an_export_without_imu_warns_not_stabilized");
+    let dir = files_dir().join("no-imu-out");
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = |mode: StabilizeMode| {
+        let p = cell(&at(&no_imu().fixed, mode), FLAT);
+        let path = dir.join(format!("{mode:?}.mp4"));
+        let r = export(&p, &path, ExportFault::default());
+        let sha = sha256(&std::fs::read(&path).unwrap());
+        std::fs::remove_file(&path).ok();
+        let media = p.the_clip().media;
+        (r, sha, media)
+    };
+    let warned = |r: &Report| -> Result<String, String> {
+        match r.warnings.iter().find(|w| w.code == codes::NOT_STABILIZED) {
+            Some(w) => Ok(w.message.clone()),
+            None => Err(format!("no not_stabilized in {:?}", r.warnings)),
+        }
+    };
+    let (lock, lock_sha, id) = run(StabilizeMode::Lock);
+    let words = warned(&lock).unwrap();
+    assert_eq!(
+        words,
+        format!("media {id} is not stabilised: no IMU in the file")
+    );
+    assert_eq!(lock.stabilize, None);
+    eprintln!("Lock on a file with no IMU: {words}");
+    let (off, off_sha, _) = run(StabilizeMode::Off);
+    assert_eq!(lock_sha, off_sha, "Lock with no IMU exports as at Off");
+    must_fail("the Off export warns", warned(&off));
 }

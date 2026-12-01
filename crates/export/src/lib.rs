@@ -26,6 +26,7 @@ mod pipeline;
 pub mod plan;
 pub mod preset;
 pub mod source;
+pub mod stabilize;
 pub mod visual;
 pub mod warning;
 
@@ -35,7 +36,7 @@ pub use encoder::{EncoderKind, EncoderSetup};
 pub use error::{ExportError, Stage};
 pub use job::{
     AudioReport, DecodeReport, Decoder, Export, ExportFault, ExportJob, Fallback, Planned,
-    Prepared, Progress, Report, StageTimes, needed_bytes, planned, prepare,
+    Prepared, Progress, Report, StabLog, StabSeen, StageTimes, needed_bytes, planned, prepare,
 };
 pub use pace::Pace;
 pub use plan::FramePlan;

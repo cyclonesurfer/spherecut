@@ -17,6 +17,7 @@ use spherecut_media::encode::has_encoder;
 use spherecut_media::hw::{self, GpuIds, RenderNode};
 use spherecut_media::motion::StabilizeInfo;
 use spherecut_render::Gpu;
+use spherecut_sphere::DQuat;
 
 use crate::check::{Checked, Expected};
 use crate::encoder::{EncoderKind, EncoderSetup};
@@ -174,6 +175,75 @@ pub struct ExportFault {
     /// threads and open files, held for good, on purpose, the control of
     /// `tests/teardown.rs`, which finds what each job leaves behind.
     pub leak: bool,
+    /// `S` read at the output frame's clip time,
+    /// `FramePlan::source_time(n)`, in place of the held frame's: the
+    /// shown-frame rule broken (M4.8, design 4.2's control).
+    pub stab_at_output: bool,
+    /// Under [`late`](Self::late), `S` read at the time of the frame lens
+    /// 0 shows in place of the held pair's: design 4.2's choice broken.
+    pub stab_at_shown: bool,
+    /// The views turned as `q · S⁻¹` in place of `S⁻¹ · q` (D109): the
+    /// composition's order broken.
+    pub stab_after_view: bool,
+    /// This `S` turns every frame, whatever the media's block says, Off
+    /// included: an Off export's bytes must change under it.
+    pub stab_forced: Option<DQuat>,
+    /// Each output frame's `S` and the times it was read at, as the
+    /// render stage turned it; frames rendered with no `S` log nothing.
+    pub stab_log: Option<StabLog>,
+}
+
+/// What the render stage turned one output frame by
+/// ([`ExportFault::stab_log`]).
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StabSeen {
+    /// The output frame.
+    pub n: u64,
+    /// The held frame's clip time: an equirect's frame's, or a pair's
+    /// lens 0's as held, before [`ExportFault::late`].
+    pub held: Time,
+    /// The clip time of the frame lens 0 shows, after `late`; `held`
+    /// for an equirect source.
+    pub shown: Time,
+    /// The clip time `S` was read at.
+    pub at: Time,
+    /// `S`, display from rig.
+    pub s: DQuat,
+}
+
+/// A log the render stage writes each frame's [`StabSeen`] to, shared
+/// with the test that planted it. Two logs are equal when they are the
+/// same log.
+#[doc(hidden)]
+#[derive(Debug, Clone, Default)]
+pub struct StabLog(Arc<Mutex<Vec<StabSeen>>>);
+
+impl StabLog {
+    /// Adds a frame's.
+    pub(crate) fn push(&self, seen: StabSeen) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(seen);
+    }
+
+    /// What was logged, by output frame.
+    pub fn seen(&self) -> Vec<StabSeen> {
+        let mut v = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        v.sort_by_key(|s| s.n);
+        v
+    }
+}
+
+impl PartialEq for StabLog {
+    fn eq(&self, other: &StabLog) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 impl ExportJob {
