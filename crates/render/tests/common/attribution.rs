@@ -22,8 +22,11 @@ use std::time::Instant;
 
 use glam::DVec3;
 use serde_json::{Value, json};
+use spherecut_render::seam::reading::{Dominant, dominant};
 use spherecut_render::seam::shifts::TERMS;
-use spherecut_render::seam::{BinShift, Signature, StripSpec, bin_shifts, signature, strips_of};
+use spherecut_render::seam::{
+    BinShift, Signature, StripSpec, Strips, bin_shifts, signature, strips_of,
+};
 use spherecut_sphere::fisheye::{self, KbLens, LensModel};
 use spherecut_sphere::rig::{Rig, RigLens};
 use spherecut_synth::Pattern;
@@ -542,10 +545,19 @@ pub struct Seam {
 }
 
 impl Seam {
+    /// The seam of a plant, on the CPU reference's strips of its pair.
     pub fn of(setup: &Setup) -> Seam {
-        let predicted = predict_bins(&setup.truth, 0, &setup.rig, &SPEC);
         let strips = strips_of(&ready(setup.frames), &setup.rig, &SPEC).unwrap();
-        let measured = bin_shifts(&strips, &SPEC);
+        Seam::of_strips(&setup.truth, &setup.rig, &strips)
+    }
+
+    /// The seam of `strips` of `truth`'s pictures unwrapped by `rig`,
+    /// whichever made them (the CPU reference, the GPU's strip pass or
+    /// `SlotStrips`): what `rig` predicts for `truth` with no images
+    /// (step 1), and what the strips measure (step 2).
+    pub fn of_strips(truth: &RigTruth, rig: &Rig, strips: &Strips) -> Seam {
+        let predicted = predict_bins(truth, 0, rig, &SPEC);
+        let measured = bin_shifts(strips, &SPEC);
         let (sx, sy) = scales();
         let rms = |pairs: &mut dyn Iterator<Item = (f64, f64)>| {
             let (mut sum, mut n) = (0.0, 0.0);
@@ -599,9 +611,28 @@ pub const MISREGISTRATION_PX: f64 = 0.1;
 pub const TERM_DEG: f64 = 0.03;
 pub const NCC: f64 = 0.5;
 
-/// The largest of a signature's terms, in degrees; NaN if one is.
+/// The largest of a signature's terms, in degrees; NaN if one is. The
+/// term is the one the product names (`seam::reading::dominant`) where
+/// every term is finite and it names one of the eight; where it names the
+/// rest or nothing (every term under 0.03°), the largest |term| all the
+/// same, which is what 4.2's check holds under 0.03° and the manifests
+/// keep.
 pub fn largest_term(s: &Signature) -> f64 {
-    terms(s).iter().map(|t| t.abs()).fold(0.0, worse)
+    let t = terms(s);
+    let largest = t.iter().map(|t| t.abs()).fold(0.0, worse);
+    match named(s) {
+        Some(i) if largest.is_finite() => t[i].abs(),
+        _ => largest,
+    }
+}
+
+/// The place in the signature's order of the term the product names of
+/// `s` (`seam::reading::dominant`), `None` where it names the rest or
+/// nothing.
+pub fn named(s: &Signature) -> Option<usize> {
+    dominant(s)
+        .filter(|&d| d != Dominant::Rest)
+        .and_then(|d| NAMES.iter().position(|&n| n == d.name()))
 }
 
 /// 4.2's seam checks on a true model's seam: every bin measured, the
@@ -711,17 +742,26 @@ pub type Attributed = Result<String, (Misfit, String)>;
 /// 0.9667° on b1, 0.0025° apart, and which of two such terms an estimate
 /// good to 0.001° or 0.01° puts first says nothing of the instrument.
 pub fn attribute_to(want: &Signature, got: &Signature, lands: Lands) -> Attributed {
+    let (want_s, got_s) = (want, got);
     let (want, got) = (terms(want), terms(got));
     if let Some(i) = got.iter().position(|t| !t.is_finite()) {
         return Err((Misfit::Unmeasured, format!("{} wasn't measured", NAMES[i])));
     }
-    let largest = |t: &[f64; TERMS]| {
+    // The term the product names, where every term is finite and it names
+    // one of the eight; the largest |term| otherwise, with no 0.03° cut
+    // and no rest, on the prediction and the images alike.
+    let largest = |s: &Signature| {
+        let t = terms(s);
         let by_size = |a: &usize, b: &usize| t[*a].abs().total_cmp(&t[*b].abs());
-        (0..TERMS).max_by(by_size).expect("eight terms")
+        let own = (0..TERMS).max_by(by_size).expect("eight terms");
+        match named(s) {
+            Some(i) if t.iter().all(|v| v.is_finite()) => i,
+            _ => own,
+        }
     };
     let named = match lands {
         Lands::Nowhere => {
-            let i = largest(&got);
+            let i = largest(got_s);
             return if got[i].abs() < TERM_DEG {
                 Ok(format!(
                     "nowhere: the largest term {} {:+.4}°",
@@ -734,7 +774,19 @@ pub fn attribute_to(want: &Signature, got: &Signature, lands: Lands) -> Attribut
         }
         Lands::On(named) => named,
     };
-    let (main, found) = (largest(&want), largest(&got));
+    let (main, found) = (largest(want_s), largest(got_s));
+    // Where the product names the rest or nothing of a field the matrix
+    // attributes to a term, say so.
+    for (which, s) in [("prediction", want_s), ("images", got_s)] {
+        let d = dominant(s);
+        if !matches!(d, Some(d) if d != Dominant::Rest) {
+            eprintln!(
+                "    the product names {} of the {which}, where the matrix names {}",
+                d.map_or("nothing", |d| d.name()),
+                NAMES[largest(s)]
+            );
+        }
+    }
     if !named.contains(&main) {
         let said = format!(
             "the prediction lands on {} ({:+.4}°)",

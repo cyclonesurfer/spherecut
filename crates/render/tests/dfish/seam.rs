@@ -27,7 +27,7 @@ use spherecut_core::video::{
     ChromaSiting, ColorInfo, Matrix, PixelLayout, PlaneData, Range, VideoPlanes,
 };
 use spherecut_render::reference::{ImageF64, RigDebug, srgb_oetf};
-use spherecut_render::seam::{BinShift, Strips, bin_shifts, signature, strips_of};
+use spherecut_render::seam::strips_of;
 use spherecut_render::{DebugMode, Image, LensFrame, PlaneSource, StillOptions};
 use spherecut_sphere::rig::{Rig, Tune};
 use spherecut_synth::lens::{
@@ -39,10 +39,9 @@ use spherecut_synth::{Pattern, RgbImage};
 
 use super::common::attribution::{
     Lands, MISREGISTRATION_PX, NCC, Plant, SPEC, Seam, TERM_DEG, apart_deg, attribute_to, gained,
-    largest_term, line, reading, rendered_reading, scales,
+    largest_term, line, reading, rendered_reading,
 };
 use super::common::budget::{A0, A1, B1, C0, C1, D1, NAMES, terms, worse};
-use super::common::predict::predict_bins;
 use super::common::rig::sphere_rig;
 use super::common::rung1::{
     NEAR_M, Pair, STRIPE, Scene, Shot, UNIT, VIEW_KEYS, VIEWS, both, equirect, ideal_view, lines,
@@ -243,7 +242,7 @@ fn strips_about() -> Value {
 /// The seams of `pairs`, each `(truth, frames, rig)`: `frames` (by
 /// track), `truth`'s pictures, unwrapped by `rig`, as 8.3 reads them. The
 /// GPU draws each pair's strips in turn, and each is then read on a
-/// thread of its own by [`seam_of`]. `None`, with the failure recorded,
+/// thread of its own by `Seam::of_strips`. `None`, with the failure recorded,
 /// if the GPU draws no strips for one.
 fn gpu_seams(
     run: &mut Run<'_>,
@@ -270,7 +269,7 @@ fn gpu_seams(
         let read: Vec<_> = pairs
             .iter()
             .zip(&drawn)
-            .map(|((truth, _, rig), strips)| s.spawn(move || seam_of(truth, rig, strips)))
+            .map(|((truth, _, rig), strips)| s.spawn(move || Seam::of_strips(truth, rig, strips)))
             .collect();
         Some(
             read.into_iter()
@@ -278,54 +277,6 @@ fn gpu_seams(
                 .collect(),
         )
     })
-}
-
-/// The seam of the GPU's `strips` of `truth`'s pictures unwrapped by
-/// `rig`, in `attribution::Seam`'s fields by `Seam::of`'s rules: what
-/// `rig` predicts for `truth` with no images (step 1), and what the
-/// strips measure (step 2). `Seam::of` measures the CPU reference's strips
-/// (`strips_of`), and takes no others, so this repeats its rules, and the
-/// registration row holds the two to the same seam, bit for bit, on
-/// `strips_of`'s strips ([`same_seam`]).
-fn seam_of(truth: &RigTruth, rig: &Rig, strips: &Strips) -> Seam {
-    let predicted = predict_bins(truth, 0, rig, &SPEC);
-    let measured = bin_shifts(strips, &SPEC);
-    let (sx, sy) = scales();
-    let rms = |pairs: &mut dyn Iterator<Item = (f64, f64)>| {
-        let (mut sum, mut n) = (0.0, 0.0);
-        for (across, along) in pairs {
-            sum += (across * sy).powi(2) + (along * sx).powi(2);
-            n += 1.0;
-        }
-        (sum / n).sqrt()
-    };
-    let off_px = rms(&mut measured
-        .iter()
-        .zip(&predicted)
-        .filter(|(_, p)| p.valid)
-        .map(|(m, p)| (m.across_deg - p.across_deg, m.along_deg - p.along_deg)));
-    let misregistration_px = rms(&mut measured
-        .iter()
-        .filter(|m| m.valid)
-        .map(|m| (m.across_deg, m.along_deg)));
-    let over_predicted: Vec<BinShift> = measured
-        .iter()
-        .zip(&predicted)
-        .map(|(m, p)| BinShift {
-            valid: m.valid && p.valid,
-            ..*m
-        })
-        .collect();
-    Seam {
-        held: predicted.iter().filter(|p| p.valid).count(),
-        want: signature(&predicted),
-        got: signature(&over_predicted),
-        off_px,
-        own: signature(&measured),
-        misregistration_px,
-        predicted,
-        measured,
-    }
 }
 
 /// Whether two seams hold the same numbers: as `Debug` writes them, each
@@ -612,10 +563,10 @@ fn v6_source() -> PairSource<'static> {
 /// and step 3 reads past, as it reads a field over the bins the estimator
 /// holds; at 768² the instrument's matrix holds every bin of both
 /// readings measured. The seven pairs' strips are drawn in turn and read
-/// side by side ([`gpu_seams`]). The GPU's seams are read by [`seam_of`],
-/// which repeats `Seam::of`'s rules, so the two are held to the same
-/// seam on `strips_of`'s strips of the true rig, and, the check's control,
-/// to another on the GPU's.
+/// side by side ([`gpu_seams`]). The GPU's seams are read by
+/// `Seam::of_strips`, which `Seam::of` reads `strips_of`'s strips by, so
+/// the two are held to the same seam on `strips_of`'s strips of the true
+/// rig, and, the check's control, to another on the GPU's.
 fn dfish_seam_registration(run: &mut Run<'_>) {
     let x5 = x5();
     let pair = lines_source();
@@ -659,7 +610,7 @@ fn dfish_seam_registration(run: &mut Run<'_>) {
     run.measure("gpu_against_strips_of_largest_term_deg", apart);
     match strips_of(&ready(both(lines())), &x5.rig, &SPEC) {
         Ok(strips) => {
-            let copy = seam_of(&x5.truth, &x5.rig, &strips);
+            let copy = Seam::of_strips(&x5.truth, &x5.rig, &strips);
             held(run, "seam_of_is_seam_of", same_seam(&copy, &cpu));
         }
         Err(e) => run.fail(format!("strips_of: {e} ({})", e.code())),

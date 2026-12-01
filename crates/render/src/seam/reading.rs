@@ -6,10 +6,13 @@
 //! `look` returns the same strings beside the numbers, so Pat and an
 //! agent are told the same thing of one seam.
 
+use glam::DVec2;
 use serde::Serialize;
-use spherecut_sphere::rig::Rig;
+use spherecut_sphere::rig::{Calibration, Geometry, Rig, RigError, Tune};
 
-use super::{BinShift, Signature, StripSpec};
+use super::predict::{SceneDepth, predict, shows};
+use super::shifts::{TERMS, bin_count, patch};
+use super::{BinShift, Signature, StripSpec, signature};
 
 /// A term under this many degrees is not named: amendment 5's 0.03°
 /// (`tests/common/attribution.rs`' `TERM_DEG`).
@@ -34,7 +37,10 @@ impl Tier {
     /// The tier's strip spec: [`StripSpec::TIER1`] or
     /// [`StripSpec::TIER2`], as they are.
     pub fn spec(self) -> StripSpec {
-        todo!("M3.13 unit (a)")
+        match self {
+            Tier::Tier1 => StripSpec::TIER1,
+            Tier::Tier2 => StripSpec::TIER2,
+        }
     }
 }
 
@@ -44,18 +50,70 @@ impl Tier {
 /// its own scale ([`StripSpec::TIER1`]'s doc), and an 8K master at Tier
 /// 2 (M3 plan amendment 5's first option: a tier's size, and no second
 /// scale).
-#[expect(unused_variables, reason = "M3.13 unit (a) writes the body")]
 pub fn tier_for(rig: &Rig) -> Tier {
-    todo!("M3.13 unit (a)")
+    tier_at(source_px_per_deg(rig)[0])
+}
+
+/// Tier 2 at its own 8 px/° or more, Tier 1 below and at NaN.
+fn tier_at(px_per_deg: f64) -> Tier {
+    if px_per_deg >= StripSpec::TIER2.px_per_deg {
+        Tier::Tier2
+    } else {
+        Tier::Tier1
+    }
 }
 
 /// The source's own pixels a degree at the seam, [across, along]: from
 /// `Rig::texel` of both lenses at the seam's bins, the least of the two
 /// lenses' medians over φ. 3.81 and 6.0 at 768² a lens
 /// (`tests/common/budget.rs`' `ACROSS_PX` and `ALONG_PX`).
-#[expect(unused_variables, reason = "M3.13 unit (a) writes the body")]
+///
+/// At each of [`StripSpec::TIER1`]'s 72 bins, on the seam at the middle
+/// of the bin's columns ([`StripSpec::dir`] at the strip's middle row),
+/// each lens's texel moves by central differences half a strip pixel
+/// either way across the seam (ε, the strip's height) and along it (φ,
+/// its width), over the degrees that strip pixel spans. A bin where
+/// either side's direction has no texel in a lens is left out of that
+/// lens's median; a lens with no bin left gives the other's scales, and
+/// NaN where neither has one.
 pub fn source_px_per_deg(rig: &Rig) -> [f64; 2] {
-    todo!("M3.13 unit (a)")
+    let spec = StripSpec::TIER1;
+    let (width, height) = spec.size();
+    // The degrees one strip pixel spans, along and across.
+    let along_deg = 360.0 / f64::from(width);
+    let across_deg = 2.0 * spec.half_band_deg / f64::from(height);
+    let y = 0.5 * f64::from(height);
+    let per_lens: [[f64; 2]; 2] = std::array::from_fn(|b| {
+        let mut scales: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
+        for bin in 0..bin_count(&spec) {
+            let columns = patch(&spec, bin).columns;
+            let x = 0.5 * f64::from(columns.start + columns.end);
+            let texel = |at: DVec2| rig.texel(b, spec.dir(at.x, at.y));
+            let moved = |step: DVec2| {
+                Some((texel(DVec2::new(x, y) + step)? - texel(DVec2::new(x, y) - step)?).length())
+            };
+            if let Some(px) = moved(DVec2::new(0.0, 0.5)) {
+                scales[0].push(px / across_deg);
+            }
+            if let Some(px) = moved(DVec2::new(0.5, 0.0)) {
+                scales[1].push(px / along_deg);
+            }
+        }
+        scales.map(|mut s| median(&mut s))
+    });
+    [0, 1].map(|i| per_lens[0][i].min(per_lens[1][i]))
+}
+
+/// The median of `values`, NaN of none: the mean of the middle two of an
+/// even count.
+fn median(values: &mut [f64]) -> f64 {
+    values.sort_by(f64::total_cmp);
+    let n = values.len();
+    match n {
+        0 => f64::NAN,
+        _ if n % 2 == 1 => values[n / 2],
+        _ => 0.5 * (values[n / 2 - 1] + values[n / 2]),
+    }
 }
 
 /// The term a reading names: one of the signature's eight (8.2), or what
@@ -88,15 +146,53 @@ impl Dominant {
     /// The term's name, "a0" to "d1" as `tests/common/budget.rs`' `NAMES`
     /// spells them, or "rest".
     pub fn name(self) -> &'static str {
-        todo!("M3.13 unit (a)")
+        match self {
+            Dominant::A0 => "a0",
+            Dominant::A1 => "a1",
+            Dominant::B1 => "b1",
+            Dominant::A2 => "a2",
+            Dominant::B2 => "b2",
+            Dominant::C0 => "c0",
+            Dominant::C1 => "c1",
+            Dominant::D1 => "d1",
+            Dominant::Rest => "rest",
+        }
     }
 
     /// The word a person reads: "scale or distance" for a0, which carries
     /// focal scale and parallax together and so reads in degrees, never
-    /// as 13.4's percentage; "tilt", "roll" and so on.
+    /// as 13.4's percentage; "tilt" for a1 and b1, "roll" for c0, "focal
+    /// aspect" for a2 and b2 (fx ≠ fy), "centre or lens terms" for c1
+    /// and d1 (the centres' difference, and V6's tangential and prism
+    /// terms), and "depth or motion" for what the fit leaves ([`Signature`]'s
+    /// docs).
     pub fn word(self) -> &'static str {
-        todo!("M3.13 unit (a)")
+        match self {
+            Dominant::A0 => "scale or distance",
+            Dominant::A1 | Dominant::B1 => "tilt",
+            Dominant::A2 | Dominant::B2 => "focal aspect",
+            Dominant::C0 => "roll",
+            Dominant::C1 | Dominant::D1 => "centre or lens terms",
+            Dominant::Rest => "depth or motion",
+        }
     }
+}
+
+/// The eight terms in [`Signature`]'s order, a0 to d1.
+const NAMED: [Dominant; TERMS] = [
+    Dominant::A0,
+    Dominant::A1,
+    Dominant::B1,
+    Dominant::A2,
+    Dominant::B2,
+    Dominant::C0,
+    Dominant::C1,
+    Dominant::D1,
+];
+
+/// `s`'s eight terms, in [`Signature`]'s order.
+fn terms(s: &Signature) -> [f64; TERMS] {
+    [s.a0, s.a1, s.b1, s.a2, s.b2, s.c0, s.c1, s.d1]
 }
 
 /// What undoes the dominant term: the window's words and, where one tune
@@ -109,9 +205,10 @@ pub struct Hint {
     /// The tune field, as `set_stitch`'s JSON spells it, for example
     /// `"lenses[1].ypr_deg[2]"`; `None` where no one field undoes it.
     pub field: Option<&'static str>,
-    /// The change to `field`, in its own unit, that undoes the term;
-    /// `None` where the term doesn't map one for one (a0: scale and
-    /// distance share it).
+    /// The change to `field`, in its own unit, that undoes the term, its
+    /// sign from the term's predicted response to the field nudged
+    /// ([`hint`]); `None` where the term doesn't map one for one (a0:
+    /// scale and distance share it).
     pub change: Option<f64>,
 }
 
@@ -176,43 +273,233 @@ pub struct Reading {
 impl Reading {
     /// The reading in one line, as the window shows it and `look`
     /// returns it, for example "1.9 px rms; roll +0.50°, scale or distance
-    /// −0.01°, tilt 0.01°; photometric step +0.02 EV".
+    /// -0.01°, tilt 0.01°; photometric step +0.0 EV": the misregistration
+    /// in the source's pixels, c0, a0, and a1 and b1 together as one
+    /// tilt, and the step in EV less the frame's gains, by [`LUMA`]. With
+    /// no valid bin there is nothing to read: "no bin measured a shift".
     pub fn line(&self) -> String {
-        todo!("M3.13 unit (a)")
+        if self.valid_bins == 0 {
+            return "no bin measured a shift".to_owned();
+        }
+        let [a0, a1, b1, _, _, c0, _, _] = self.terms_deg;
+        format!(
+            "{:.1} px rms; roll {c0:+.2}°, scale or distance {a0:+.2}°, tilt {:.2}°; \
+             photometric step {:+.1} EV",
+            self.misregistration_px,
+            a1.hypot(b1),
+            self.step_ev_luma
+        )
     }
 
     /// The hint in one line, for example "Mostly roll: drag lens B along
     /// the seam", or `None` with no dominant term.
     pub fn hint_line(&self) -> Option<String> {
-        todo!("M3.13 unit (a)")
+        self.hint.as_ref().map(|h| format!("Mostly {}", h.words))
     }
 }
 
-/// The reading of `bins`, measured on strips of `spec` under `rig`, with
-/// the frame's `gains` by calibration block (unit gains for a file's
-/// pair): the signature fitted to them ([`super::signature`]), its terms
-/// named by [`dominant`] and [`hint`], the misregistration in the
-/// source's pixels and the strip's, and the photometric step less the
-/// gains.
-#[expect(unused_variables, reason = "M3.13 unit (a) writes the body")]
-pub fn read(bins: &[BinShift], spec: &StripSpec, rig: &Rig, gains: [[f64; 3]; 2]) -> Reading {
-    todo!("M3.13 unit (a)")
+/// What a rig is built of: [`Rig::build`]'s inputs, as the window keeps
+/// them for its rig and `look` builds its own of. [`read`] and [`hint`]
+/// take them, not the [`Rig`] they build: a hint's sign is the response
+/// of its term to its tune field nudged, and a `Rig` keeps neither the
+/// tune nor the frames each lens's tune turns it in.
+#[derive(Debug, Clone, Copy)]
+pub struct RigBuild<'a> {
+    pub calibration: &'a Calibration,
+    pub geometry: &'a Geometry,
+    pub tune: &'a Tune,
+    pub front_track: u8,
+    pub sides: [u32; 2],
+}
+
+impl RigBuild<'_> {
+    /// [`Rig::build`] of these inputs.
+    pub fn rig(&self) -> Result<Rig, RigError> {
+        Rig::build(
+            self.calibration,
+            self.geometry,
+            self.tune,
+            self.front_track,
+            self.sides,
+        )
+    }
+}
+
+/// The reading of `bins`, measured on strips of `spec` under the rig
+/// `rig` builds, with the frame's `gains` by calibration block (unit
+/// gains for a file's pair): the signature fitted to them
+/// ([`super::signature`]), its terms named by [`dominant`] and [`hint`],
+/// the misregistration in the source's pixels and the strip's, and the
+/// photometric step less the gains.
+///
+/// `tier` is Tier 2 for a spec of 8 px/° or more and Tier 1 below, as
+/// [`tier_for`] reads a source's scale, so a spec of neither tier reads
+/// as the tier its scale reaches. Where `rig` builds no rig (which a rig
+/// the strips were made under does), the source's scales and
+/// `misregistration_px` are NaN and the hint has no change.
+pub fn read(bins: &[BinShift], spec: &StripSpec, rig: &RigBuild, gains: [[f64; 3]; 2]) -> Reading {
+    let s = signature(bins);
+    let source = rig
+        .rig()
+        .map_or([f64::NAN; 2], |built| source_px_per_deg(&built));
+    let (width, height) = spec.size();
+    let strip = [
+        f64::from(height) / (2.0 * spec.half_band_deg),
+        f64::from(width) / 360.0,
+    ];
+    // The rms over valid bins of each shift in pixels of `[across,
+    // along]` a degree: NaN with no valid bin.
+    let rms = |scale: [f64; 2]| {
+        let (mut sum, mut n) = (0.0, 0.0);
+        for bin in bins.iter().filter(|b| b.valid) {
+            sum += (bin.across_deg * scale[0]).powi(2) + (bin.along_deg * scale[1]).powi(2);
+            n += 1.0;
+        }
+        (sum / n).sqrt()
+    };
+    let step_ev: [f64; 3] = std::array::from_fn(|c| {
+        (s.log_gain[c] + gains[1][c].ln() - gains[0][c].ln()) / std::f64::consts::LN_2
+    });
+    let named = dominant(&s);
+    Reading {
+        tier: tier_at(spec.px_per_deg),
+        misregistration_px: rms(source),
+        misregistration_strip_px: rms(strip),
+        source_px_per_deg: source,
+        terms_deg: terms(&s),
+        term_se_deg: s.term_se_deg,
+        rest_rms_deg: s.rest_rms_deg,
+        valid_bins: s.valid_bins,
+        informed_bins: s.informed_bins,
+        median_ncc: s.median_ncc,
+        log_gain: s.log_gain,
+        step_ev,
+        step_ev_luma: (0..3).map(|c| LUMA[c] * step_ev[c]).sum(),
+        dominant: named,
+        hint: named.map(|d| hint(d, &s, rig)),
+    }
 }
 
 /// The term `s` names: the largest finite term by |term| in degrees,
 /// [`Dominant::Rest`] where `s.rest_rms_deg` exceeds it, `None` where it
 /// is under [`NAMED_DEG`] or every term is NaN. It is the rule
-/// `attribute_to` (`tests/common/attribution.rs`) holds in
-/// `tests/instrument.rs`' attribution matrix, so that the matrix holds
-/// the product's rule.
-#[expect(unused_variables, reason = "M3.13 unit (a) writes the body")]
+/// `attribute_to` and `largest_term` (`tests/common/attribution.rs`) take
+/// the term they name from, in `tests/instrument.rs`' attribution matrix
+/// and the dual-fisheye goldens' seam rows, so that the matrix holds the
+/// product's rule.
+///
+/// The rest is weighed first and the cut after: the larger of the
+/// largest term and the rest is named where it reaches [`NAMED_DEG`]. So
+/// a seam whose terms are all under 0.03° and whose rest is over them
+/// names [`Dominant::Rest`] where the rest reaches 0.03°, and nothing
+/// where it doesn't. Of two terms the same size, the later in
+/// [`Signature`]'s order is named.
 pub fn dominant(s: &Signature) -> Option<Dominant> {
-    todo!("M3.13 unit (a)")
+    let t = terms(s);
+    let largest = (0..TERMS)
+        .filter(|&i| t[i].is_finite())
+        .max_by(|&a, &b| t[a].abs().total_cmp(&t[b].abs()))?;
+    let (named, size) = if s.rest_rms_deg > t[largest].abs() {
+        (Dominant::Rest, s.rest_rms_deg)
+    } else {
+        (NAMED[largest], t[largest].abs())
+    };
+    (size >= NAMED_DEG).then_some(named)
 }
 
 /// The hint for `d`: its words, and the field and change that undo it,
 /// the change from `s`'s term.
-#[expect(unused_variables, reason = "M3.13 unit (a) writes the body")]
-pub fn hint(d: Dominant, s: &Signature) -> Hint {
-    todo!("M3.13 unit (a)")
+///
+/// | term | words | field | change |
+/// |---|---|---|---|
+/// | c0 | roll: drag lens B along the seam | `lenses[1].ypr_deg[2]` | the nudge's |
+/// | a1 | tilt: drag lens B across the seam | `lenses[1].ypr_deg[0]` | the nudge's |
+/// | b1 | tilt: drag lens B across the seam | `lenses[1].ypr_deg[1]` | the nudge's |
+/// | a0 | scale or distance: Shift+Alt-drag, or Estimate distance | `q_per_m` | none |
+/// | a2, b2 | focal aspect: compare the lenses' numbers in the Stitch pane | none | none |
+/// | c1, d1 | centre or lens terms: compare the lenses' numbers in the Stitch pane | none | none |
+/// | rest | depth or motion: no one lens number undoes it; see the Stitch pane | none | none |
+///
+/// A rotation's change takes its sign from a prediction, never a fixed
+/// table (M3 plan 13.4; design 3.1 item 2): the rig `rig` builds with the
+/// field moved by +0.1°, against the same rig unmoved,
+/// both predicted ([`predict`]) of pictures that the unmoved rig's own
+/// unproject holds at its stitch distance (which predict no shift of
+/// it), gives the term's response k to the nudge; the change that
+/// undoes a term t is then −t · 0.1 / k. Which way a tune angle turns
+/// lens B in the rig's frame depends on the geometry (block 1's view
+/// frame is a half turn under the direct binding with track 0 in front,
+/// and the identity under the reversed one), so no one sign holds for
+/// every camera. The change is `None` where the nudged rig doesn't build
+/// or the term answers the nudge by under a tenth of it, as no one field
+/// undoes it then.
+pub fn hint(d: Dominant, s: &Signature, rig: &RigBuild) -> Hint {
+    const ROLL: &str = "roll: drag lens B along the seam";
+    const TILT: &str = "tilt: drag lens B across the seam";
+    let pane = |words| Hint {
+        words,
+        field: None,
+        change: None,
+    };
+    // The words, lens B's angle that undoes the term (yaw, pitch or
+    // roll) as `set_stitch` spells it and by index, and the term's place
+    // in the signature's order.
+    let (words, field, angle, i) = match d {
+        Dominant::C0 => (ROLL, "lenses[1].ypr_deg[2]", 2, 5),
+        Dominant::A1 => (TILT, "lenses[1].ypr_deg[0]", 0, 1),
+        Dominant::B1 => (TILT, "lenses[1].ypr_deg[1]", 1, 2),
+        Dominant::A0 => {
+            return Hint {
+                words: "scale or distance: Shift+Alt-drag, or Estimate distance",
+                field: Some("q_per_m"),
+                change: None,
+            };
+        }
+        Dominant::A2 | Dominant::B2 => {
+            return pane("focal aspect: compare the lenses' numbers in the Stitch pane");
+        }
+        Dominant::C1 | Dominant::D1 => {
+            return pane("centre or lens terms: compare the lenses' numbers in the Stitch pane");
+        }
+        Dominant::Rest => {
+            return pane("depth or motion: no one lens number undoes it; see the Stitch pane");
+        }
+    };
+    let change = response(rig, angle, i).map(|k| -terms(s)[i] * NUDGE_DEG / k);
+    Hint {
+        words,
+        field: Some(field),
+        change: change.filter(|c| c.is_finite()),
+    }
+}
+
+/// The nudge a hint's sign is read from, in degrees of lens B's tune.
+const NUDGE_DEG: f64 = 0.1;
+
+/// The response of term `i` to lens B's tune angle `angle` (yaw, pitch
+/// or roll) moved by [`NUDGE_DEG`], in degrees, under the rig `rig`
+/// builds: `None` where either rig doesn't build, or the response is
+/// under a tenth of the nudge.
+fn response(rig: &RigBuild, angle: usize, i: usize) -> Option<f64> {
+    let at = rig.rig().ok()?;
+    let mut tune = *rig.tune;
+    tune.lenses[1].ypr_deg[angle] += NUDGE_DEG;
+    let nudged = RigBuild {
+        tune: &tune,
+        ..*rig
+    }
+    .rig()
+    .ok()?;
+    // What the rig at hand predicts no shift of: its own unproject at its
+    // stitch distance.
+    let depth = SceneDepth::Uniform(at.q);
+    let spec = StripSpec::TIER1;
+    let term = |model: &Rig| {
+        let bins = predict(model, &spec, |b, px| {
+            shows(&at, &depth, model.lenses[b].track, px)
+        });
+        terms(&signature(&bins))[i]
+    };
+    let k = term(&nudged) - term(&at);
+    (k.abs() >= 0.1 * NUDGE_DEG).then_some(k)
 }
