@@ -738,7 +738,7 @@ pub struct RenderResult {
     /// applied (a `not_stabilized` warning says why), so an unstabilised
     /// render's document is version 1's as M3 printed it.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub stabilize: Option<StabilizeInfo>,
+    pub stabilize: Option<Box<StabilizeInfo>>,
     /// The checks the file passed, in order.
     pub checks: Vec<RenderCheck>,
     /// Where the time went.

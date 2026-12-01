@@ -2572,9 +2572,9 @@ fn frame_project_and_render_agree_under_lock() {
         psnr >= 48.5 && ssim >= 0.994,
         "{psnr:.2} dB, SSIM {ssim:.5}"
     );
-    let why = must_fail(
+    must_fail(
         "frame --project at Off is the locked export's frame",
         psnr - control < 12.0,
     );
-    eprintln!("at Off: fails ({why:?})");
+    eprintln!("at Off: fails, {control:.2} dB");
 }

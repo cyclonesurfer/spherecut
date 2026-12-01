@@ -208,7 +208,7 @@ enum Cmd {
     },
     /// Render one frame of a stitched equirect through a virtual camera
     /// into a PNG.
-    Frame(frame::FrameArgs),
+    Frame(Box<frame::FrameArgs>),
     /// Export a project's sequence to an MP4, with its stored export
     /// settings; each flag overrides one for this run only. The file
     /// appears only once it is whole and has passed its checks.
@@ -499,7 +499,7 @@ fn run(cli: Cli, args: &[OsString], json: bool) -> Result<Exit> {
     };
     match cmd {
         Cmd::Frame(frame) => match frame.check() {
-            Ok(()) => frame::run(frame),
+            Ok(()) => frame::run(*frame),
             Err(message) => Ok(usage(&subcommand_error("frame", message), args, json)),
         },
         Cmd::Render(render) => render::run(render),

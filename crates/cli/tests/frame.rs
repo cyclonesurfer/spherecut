@@ -3007,8 +3007,8 @@ fn frame_stabilize_lock_prints_its_object() {
     let moved = psnr_of(&off6_png, &off0_png);
     eprintln!("frame 6 at lock against frame 0 at off: {held:.2} dB; at off: {moved:.2} dB");
     assert!(held >= 35.0, "{held:.2} dB");
-    let why = must_fail("frame 6 at off is frame 0's", moved >= 35.0);
-    eprintln!("frame 6 at off: fails ({why:?})");
+    must_fail("frame 6 at off is frame 0's", moved >= 35.0);
+    eprintln!("frame 6 at off: fails, {moved:.2} dB");
 }
 
 /// Whether a run failed `no_imu`, exit 1, saying `why`, with nothing

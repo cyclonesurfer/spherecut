@@ -1013,7 +1013,7 @@ fn project_shot(
     let media = render::media(&project, "rendering", warnings)?;
     // The media's block, as the export applies it: what can't be applied
     // is a warning, and the frame is drawn as at Off.
-    let applied = spherecut_export::stabilize::applied(&media);
+    let applied = spherecut_export::stabilize::applied(media);
     if let Some(w) = applied.warning {
         tracing::warn!("{w}");
         warnings.push(Warning::new(codes::warnings::NOT_STABILIZED, w));
@@ -1783,6 +1783,7 @@ impl Job {
 
     /// Step 10 for a stitched pair: the result, lens 0's frame, decode
     /// and source standing for the pair's, and its line.
+    #[expect(clippy::too_many_arguments, reason = "one stitched pair's result")]
     fn pair_done(
         &self,
         shot: &Shot,
