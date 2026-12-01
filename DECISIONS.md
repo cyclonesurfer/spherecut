@@ -11041,8 +11041,16 @@ it in the table's words (`Known::refusal`, as the probe report's
 render` and `frame --project` with `not_equirect` too, and the window's
 export, which shows the words with Start off. No
 camera's row refuses yet, so `known::REFUSED_FIELD_2` is still the
-tests' seam (`a_refused_cameras_media_is_refused_in_the_tables_words`,
-`a_refused_cameras_projects_export_is_refused_in_the_tables_words`).
+tests' seam: the window's
+`a_refused_cameras_projects_export_is_refused_in_the_tables_words`, the
+agents' `a_refused_cameras_project_is_refused_in_the_tables_words` and
+the CLI's
+`a_refused_cameras_project_is_refused_in_the_tables_words_in_render_and_frame`
+write it into a file's trailer. The export's own
+`a_refused_cameras_media_is_refused_in_the_tables_words`
+(`spherecut_export::source`) plants words of its own in a probe
+report's `table_refusal` instead, standing in for the table's, without
+the seam (corrected 2026-12-01, M3.11's fix round, R31).
 
 ## D65. The seam signature and the attribution matrix: the instrument measures what the geometry predicts
 

@@ -89,7 +89,12 @@ pub mod codes {
     pub const OUTPUT_EXISTS: &str = "output_exists";
     /// frame: the file isn't a stitched equirect (dual fisheye, a
     /// cubemap, no spherical metadata), and `--equirect` wasn't given
-    /// (exit 1).
+    /// (exit 1). render and frame --project: the clip's media is one the
+    /// export won't render as the project holds it, in
+    /// `spherecut_export::source`'s words (an equirect source on a file
+    /// of two or more video streams of one size, a camera the table
+    /// refuses, a camera's pair whose lenses the frame lock refuses), before
+    /// anything renders (exit 1).
     pub const NOT_EQUIRECT: &str = "not_equirect";
     /// frame: no frame at the time or number asked for: it is past the
     /// end (exit 1). render: `--range` reaches outside the sequence

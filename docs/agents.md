@@ -629,7 +629,7 @@ the agent as fields do, as a backstop. The codes:
 | `unsupported_container` | Empty, or not MP4, MOV, Matroska or WebM |
 | `no_video` | No video stream where one is needed |
 | `no_audio` | No audio stream, for `analyze audio` |
-| `not_equirect` | A view of a file that isn't a tagged equirect; `next` says `raw` or `assume_equirect`. Or `look`, `compare`, `check` or `render` of a project whose clip's media the export won't render as the project holds it: an equirect source on a camera's pair of lenses, or a camera Spherecut's table of cameras won't stitch (in the table's words; `next` says to look at the project's media file) |
+| `not_equirect` | A view of a file that isn't a tagged equirect; `next` says `raw` or `assume_equirect`. Or `look`, `compare`, `check` or `render` of a project whose clip's media the export won't render as the project holds it, before any picture or job: an equirect source on a file of two or more video streams of one size, said by what the file is (a camera's pair that stitches, the message naming the window's Stitch it and `set_source`; a pair with no calibration a stitch reads, or streams of no camera's pair, `next` saying to look at the file with `mode` `raw`); a camera Spherecut's table of cameras won't stitch (in the table's words); or a camera's pair whose lenses the frame lock refuses, naming the field in which they differ (for these two, `next` says to look at the project's media file to see its lenses) |
 | `damaged` | Cut short or corrupt where the call needed it |
 | `decode_failed` | A frame or stream that won't decode, or no decoder for it here |
 | `render_failed` | The GPU failed to render, or ran out of memory |
@@ -659,7 +659,7 @@ the agent as fields do, as a backstop. The codes:
 | `not_yet` | `look`, `compare`, `check` or `render` of a project whose clip's media is a GoPro EAC pair (`eac_pair`): stitched rendering of a GoPro EAC pair arrives in M3.18; `next` says to `look` at the file with `mode` `raw`. A camera's two fisheye lenses (`dual_fisheye`) render stitched since M3.11 |
 | `no_space` | The output's disk hasn't room for the render, with both numbers |
 | `job_lost` | A job of another server (one that has ended, or another running); render again |
-| `cannot_export` | A render the project can't make: its output isn't a preset, or its trim has no frames |
+| `cannot_export` | A render the project can't make: its output isn't a preset, or its trim has no frames, or a camera's pair ends at or before the trim's start (naming the lens that ends it). The export's own refusal of a source it won't render is this code too (an equirect source on a file of two or more video streams of one size, a camera the table of cameras won't stitch, a camera's pair whose lenses the frame lock refuses, naming the field in which they differ, or a GoPro EAC pair); `render` refuses each of these first, before any job, as `not_equirect` (`not_yet` for the EAC pair) in the same words, so a job's `cannot_export` carries them only where the export itself reaches them |
 | `no_encoder` | No encoder here for the project's codec |
 | `hw_unavailable`, `hw_unsupported`, `hw_failed` | A render's hardware encoder isn't there, turned the job down, or failed, with nothing to fall back to |
 | `encode_failed`, `mux_failed`, `metadata_failed`, `check_failed` | A render's stage failed: the encoder, the muxer, the metadata boxes, the finished file's checks |
@@ -726,7 +726,8 @@ frame, `truncated`, `damaged` or `io_error`) in `look`, `compare` and a
 project's frames; a file's report warnings and damage in `probe`'s
 `problems` and `doctor`'s `file`; and an export's in `render`'s answer
 (`free_space_unknown`) and a finished `job`'s `report` (`h264_level_6`,
-`no_audio`, `audio_encoded`, `ambix_not_turned`, `audio_ends_early`).
+`no_audio`, `audio_encoded`, `ambix_not_turned`, `audio_ends_early`,
+`lens_short`).
 A hardware decode or encode that fell back to software isn't a
 warning: it is the result's `fallback`.
 

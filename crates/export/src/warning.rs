@@ -45,9 +45,12 @@ pub fn lens_short_words(lens: &str, frames: u64) -> String {
 /// A camera's pair's lens as the window names it: its calibration
 /// block's letter with its track, "Lens A, track 1" for `block`
 /// `Some(0)` on track 1 and "Lens B, track 0" for `Some(1)` on track 0,
-/// or "Track 1", its track alone, with no block. `track` is the video
-/// stream the lens's frames come from, and the block is the one the
-/// source's rig gives that track (M3 plan amendment 12). The window's
+/// or "Track 1", its track alone, with no block. `track` is the lens's
+/// place in the source's tracks (`DualFisheye::tracks`), which for a
+/// locked pair is the window's player stream, not the file's stream
+/// index (they differ under a source whose tracks are [1, 0]), and the
+/// block is the one the source's rig gives that place (M3 plan amendment
+/// 12). The window's
 /// `lens_name` calls this, so that the export's warning and the viewer's
 /// banner name a lens alike.
 pub fn lens_label(block: Option<usize>, track: usize) -> String {
