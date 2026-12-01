@@ -30,7 +30,7 @@ pub mod stabilize;
 pub mod visual;
 pub mod warning;
 
-pub use audio::copy_refusal;
+pub use audio::{copy_refusal, copy_refusal_turning};
 pub use check::Checked;
 pub use encoder::{EncoderKind, EncoderSetup};
 pub use error::{ExportError, Stage};

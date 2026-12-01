@@ -553,6 +553,32 @@ fn ambix_copy_is_encoded_again_when_it_turns() {
     todo!()
 }
 
+/// The export window's word on Copy (`copy_refusal`) for a media whose
+/// picture doesn't turn: ambiX copies into a 360 export, both through
+/// the old call and through the one that is told whether it turns (M4.9
+/// T3 fix round; the app moves to `copy_refusal_turning` in 9A).
+#[test]
+fn copy_refusal_with_no_turn_is_the_old_answer() {
+    let src = source("audio-ambix-tones", Audio::AmbiXTones);
+    assert_eq!(spherecut_export::copy_refusal(&src, &SPHERE_4K), None);
+    assert_eq!(
+        spherecut_export::copy_refusal_turning(&src, &SPHERE_4K, false),
+        None
+    );
+    let flat = spherecut_export::copy_refusal_turning(&src, &FLAT_1080, false);
+    assert_eq!(flat, spherecut_export::copy_refusal(&src, &FLAT_1080));
+    assert!(flat.is_some(), "a flat export folds ambiX to stereo");
+}
+
+/// When the picture turns, the window says what the export will do:
+/// ambiX is encoded again, in `AUDIO_ENCODED`'s words (design 5.5: the
+/// window, `planned` and the run agree). Control: `turns` false says None.
+#[test]
+#[ignore = "M4 unit 9B"]
+fn copy_refusal_says_ambix_is_encoded_again_when_it_turns() {
+    todo!()
+}
+
 /// Tier 2c: take 19's ambiX axes against the rig's (m4-plan 9, risk 5).
 #[test]
 #[ignore = "tier2c: M4.9: needs take 19 (ambiX), not yet recorded"]

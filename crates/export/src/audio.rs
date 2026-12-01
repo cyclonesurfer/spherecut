@@ -148,8 +148,22 @@ impl Plan {
 /// when it can: what the export window says beside a greyed Copy (M2
 /// plan section 10.6). It reads the file's header, so never on the UI
 /// thread.
+///
+/// It assumes the picture doesn't turn; [`copy_refusal_turning`] is the
+/// same answer for a media whose picture may turn, so the window agrees
+/// with `planned` and the run (M4.9 design 5.5). The app keeps this call
+/// until unit 9A moves it over (M3.13 owns the app's export window).
 pub fn copy_refusal(path: &Path, output: &Output) -> Option<String> {
-    match choose(path, AudioChoice::Copy, output, false) {
+    copy_refusal_turning(path, output, false)
+}
+
+/// [`copy_refusal`], told whether the picture turns: the media has a
+/// stabiliser, or `output` is equirect with an orientation other than the
+/// identity (`turns` as `choose` takes it; M4.9 design 5.5). ambiX that
+/// turns is encoded again, so its Copy is refused in `AUDIO_ENCODED`'s
+/// words once unit 9B turns it.
+pub fn copy_refusal_turning(path: &Path, output: &Output, turns: bool) -> Option<String> {
+    match choose(path, AudioChoice::Copy, output, turns) {
         Ok((Some(plan), _)) if plan.copy.is_some() => None,
         Ok((_, warnings)) => Some(
             warnings
