@@ -1172,5 +1172,15 @@ tree) are kept in the project's shared folder (`spherecut/m4/imu-measure/`).
   "gyro behind the stamp". i0 is the index of field 24 in record 4 (5, 6 or 10, §3.5's table
   above).
 - **No freefall, no saturation** in the samples: the peaks are 284 °/s and 4.4 g (take 009).
-- **Take 008 leans 12°**: its resting gravity in the rig frame is (−0.066, 0.979, 0.204).
+- **Take 008 leans 14.1°** [measured]: its resting gravity turned into the rig frame by the
+  permutation above is (−0.110, 0.970, 0.218) normalised (the mean of its 31,870 still
+  samples; the raw body reading is (−0.9715, −0.2185, −0.1102) g), so the camera looks about
+  12.7° down and its left side is about 6.4° higher than its right. Every way of reading the
+  rest (all samples, the per-axis median, each sixteenth of the take) agrees within 0.1°.
+  This note first said 12° and (−0.066, 0.979, 0.204), which is 2.67° away: that is the
+  reading turned by the free Kabsch fit rather than by the permutation (m4-plan amendment 1,
+  M4.1's Tier 2c test `tier2_imu.rs`).
+- **Take 009's gravity spread** through M4.1's reader, the gyro integrated with no bias
+  correction, is 8.29° at the median (22.34° at the 95th percentile), where M4.0's script
+  gave 7.3°; both are under the 10° the identity permutation is checked by.
 - **Audio**: every take is stereo AAC at 48 kHz; none has ambisonics.
