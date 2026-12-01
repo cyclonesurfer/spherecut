@@ -661,6 +661,8 @@ fn summary(folder: &ProjectFolder, name: &OsString, loaded: &Loaded, cx: &Ctx) -
                 },
                 "status": status,
                 "source": source(&m.source),
+                // The whole block, as set_stabilize takes it (M4.7).
+                "stabilize": value(&m.stabilize),
             });
             if let Some(why) = why {
                 v["why"] = json!(why);
