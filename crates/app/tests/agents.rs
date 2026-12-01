@@ -452,20 +452,22 @@ fn refusal_words(h: &H) -> Option<String> {
 
 /// The export window opened (Ctrl+E): whether its Start is on, and the
 /// refusal's words it shows (each names the media's file first, "{path}
-/// is ..."); its Start clicked, and whether that started an export,
+/// is ..." or "{path} holds ..."); its Start clicked, and whether that
+/// started an export,
 /// which is left to run; then the window closed.
 fn export_window(h: &mut H) -> (bool, Vec<String>, bool) {
     h.key_press_modifiers(Modifiers::COMMAND, Key::E);
     step(h);
     assert!(h.state().state.export.open);
     let path = doc(h).media().expect("the project's media").path.clone();
-    let named = format!("{} is ", path.display());
+    let named = format!("{} ", path.display());
     let on = !h.get_by_label("Start").accesskit_node().is_disabled();
     let words = h
         .query_all_by_label_contains(&named)
         // A label's words are its node's value (AccessKit's
         // `Role::Label`), as kittest reads them.
         .filter_map(|n| n.accesskit_node().value())
+        .filter(|w| w.starts_with(&named))
         .collect();
     let started = if on {
         false
@@ -494,7 +496,8 @@ fn export_window(h: &mut H) -> (bool, Vec<String>, bool) {
 /// the file's two lenses, and they open side by side in the project's raw
 /// view, no pair's key painted, with the project, its history, its lock
 /// and its notices kept; a zoom there makes no edit, the export window
-/// shows `Refusal::EquirectOfPair`'s words of the file (through
+/// shows `Refusal::SameSizeStreams`'s words of the file, two streams of
+/// one size that no stitch is offered for (the M3.11 review's R4; through
 /// `spherecut_export::source`, on the test's own probe) with Start off,
 /// which starts none, a marker is an edit, and it saves. Controls: that
 /// raw file's project isn't stitched; the raw view's key given to the
@@ -623,7 +626,7 @@ fn an_agent_made_insv_project_stays_open() {
     let words = refusal_words(&h).expect("the raw file's refusal");
     assert_eq!(
         words,
-        Refusal::EquirectOfPair { lenses: 2 }.message(&f.clip)
+        Refusal::SameSizeStreams { streams: 2 }.message(&f.clip)
     );
     let (on, shown, started) = export_window(&mut h);
     assert!(!on, "Start is on");
@@ -678,8 +681,9 @@ fn an_insv_opened_alone_opens_its_lenses_without_a_project() {
 /// viewer has opened of it. With the probe that would open its lenses put
 /// off, the file opened alone shows its one stream in an untitled
 /// project, and an export of it, started as the smoke run starts its
-/// own, is refused in `Refusal::EquirectOfPair`'s words of the file
-/// (through `spherecut_export::source`, on the test's own probe), which
+/// own, is refused in `Refusal::SameSizeStreams`'s words of the file
+/// (the M3.11 review's R4; through `spherecut_export::source`, on the
+/// test's own probe), which
 /// the export's notice carries, with nothing written. A guard that read
 /// the viewer's streams lets it through.
 #[test]
@@ -698,11 +702,11 @@ fn an_insv_s_export_is_refused_before_its_lenses_open() {
     let words = refusal_words(&h).expect("the raw file's refusal");
     assert_eq!(
         words,
-        Refusal::EquirectOfPair { lenses: 2 }.message(&f.clip)
+        Refusal::SameSizeStreams { streams: 2 }.message(&f.clip)
     );
     match &h.state().state.export.last {
         Some(Err(ExportError::Invalid(why))) => assert_eq!(*why, words),
-        other => panic!("not refused as a camera's pair held as one picture: {other:?}"),
+        other => panic!("not refused as two streams held as one picture: {other:?}"),
     }
     let n = notice(&h, NoticeKind::Export).expect("the export's notice");
     assert!(n.contains(&words), "{n}");
@@ -777,8 +781,9 @@ fn exported(h: &H, out: &Path) -> Result<(), String> {
 /// doctor's decode checks itself. Control: the raw file's project of
 /// [`Folder::lenses`] (a file of two lenses naming no camera, which the
 /// agent's project holds as one picture) opened next in the same window,
-/// whose export is refused by name in `Refusal::EquirectOfPair`'s words
-/// of the file, given the "finishes and is checked" check.
+/// whose export is refused by name in `Refusal::SameSizeStreams`'s words
+/// of the file (the M3.11 review's R4), given the "finishes and is
+/// checked" check.
 #[test]
 fn an_agent_made_insv_projects_export_is_stitched() {
     let camera = Folder::of("agents-insv-export-stitched", |dir| {
@@ -822,7 +827,7 @@ fn an_agent_made_insv_projects_export_is_stitched() {
     let words = refusal_words(&h).expect("the raw file's refusal");
     assert_eq!(
         words,
-        Refusal::EquirectOfPair { lenses: 2 }.message(&f.clip)
+        Refusal::SameSizeStreams { streams: 2 }.message(&f.clip)
     );
     match &h.state().state.export.last {
         Some(Err(ExportError::Invalid(why))) => assert_eq!(*why, words),
