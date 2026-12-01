@@ -62,6 +62,32 @@
 //!    undetermined ([`SyncRefusal::MountUndetermined`]). A refusal keeps
 //!    the file's timing and names the numbers.
 //!
+//! # The clocks
+//!
+//! The **IMU's clock** is the samples' `t` ([`ImuSeries`]): on an
+//! Insta360 file the clock of record 4's exposure stamps too (m4-plan
+//! 3.3). The **video clock** of [`VisualPair`]'s `t0` and `t1` is
+//! whatever the caller has for a frame's time, and `δ` is measured
+//! against it:
+//!
+//! * With exposure stamps (an unedited Insta360 file), the video clock is
+//!   the frames' **stamps**, `E[i0 + n]` in seconds
+//!   (`camera::insta360::FrameClock::time_s`), already on the IMU's clock
+//!   but for the gyro's lag. `δ` is then δ_cam (−1.5 ms on the X5) and
+//!   replaces the model's: a frame's IMU time is `E[i0 + n] + δ`. Centre
+//!   the search on the model's δ_cam ([`SyncParams::centre_s`]).
+//! * Without them (an edited file, a camera that writes none), the video
+//!   clock is the frames' **pts** seconds, and `δ` is the whole offset
+//!   from pts to the IMU's clock: on Pat's X5 field 24 alone is 32.75 s.
+//!   The search is ±1 s around its centre, so centre it on the best guess
+//!   there is: the IMU's first sample minus the first frame's pts, or the
+//!   file's own field 24 in seconds; with the default centre of 0, `δ` is
+//!   outside the search and Sync refuses (no correlation).
+//!
+//! Either way the frames' times handed on to stabilisation are `t + δ`
+//! (`StabilizedTrack::frames_outside` counts any that miss the IMU's
+//! span).
+//!
 //! # The mount (Kabsch)
 //!
 //! [`estimate_mount`] fits the rotation `M` minimising `Σ |φ_vis − M
@@ -98,7 +124,8 @@ pub const MAX_SCAN_STEPS: f64 = 1e6;
 const INV_PHI: f64 = 0.618_033_988_749_894_8;
 
 /// One frame pair: the picture's rotation between two frames and their
-/// times on the video clock.
+/// times on the video clock (module docs, "The clocks": the exposure
+/// stamps when the file has them, else the pts).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VisualPair {
     /// The first frame's time, seconds, video clock.
@@ -115,8 +142,11 @@ pub struct VisualPair {
 pub struct SyncParams {
     /// The gyro's bias, rad/s in the body, removed before integrating.
     pub bias: DVec3,
-    /// The centre of the coarse search, seconds (0, or the camera
-    /// model's offset).
+    /// The centre of the coarse search, seconds (0 by default): the
+    /// camera model's δ_cam when the pairs' times are exposure stamps,
+    /// the best guess of the pts-to-IMU offset when they are pts (module
+    /// docs, "The clocks"; tens of seconds on the X5, outside a search
+    /// centred on 0).
     pub centre_s: f64,
     /// The coarse search's half-width, seconds (1).
     pub search_s: f64,
@@ -248,7 +278,8 @@ impl SyncParams {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SyncEstimate {
     /// `δ`: a frame at video time `t` is at `t + δ` on the IMU's clock,
-    /// seconds.
+    /// seconds. On exposure stamps, it replaces the model's δ_cam (module
+    /// docs, "The clocks").
     pub delta_s: f64,
     /// The coarse peak, seconds.
     pub coarse_delta_s: f64,
@@ -1027,6 +1058,39 @@ mod tests {
         let far = pairs(&traj, 1.3, 0.0, 2);
         let refused = sync(&far, &series, Some(&m), &SyncParams::default());
         assert!(refused.is_err(), "{refused:?}");
+    }
+
+    /// The module docs' clocks (the finding AP4): pairs timed by pts, here
+    /// 12 s behind the IMU's clock, put δ outside a search centred on 0,
+    /// and Sync refuses; centred on the offset's guess, δ is the whole
+    /// offset, the guess plus δ_cam.
+    #[test]
+    fn pts_need_the_search_centred_on_their_offset() {
+        let traj = swinging(20.0);
+        let m = mount(1);
+        let series = imu(
+            &traj,
+            &ImuConfig {
+                mount: m,
+                ..ImuConfig::ideal()
+            },
+        );
+        let pts: Vec<VisualPair> = pairs(&traj, DELTA, 0.0, 1)
+            .into_iter()
+            .map(|p| VisualPair {
+                t0: p.t0 - 12.0,
+                t1: p.t1 - 12.0,
+                ..p
+            })
+            .collect();
+        let refused = sync(&pts, &series, Some(&m), &SyncParams::default());
+        must_fail("pts with the search centred on 0", refused.map(|_| ()));
+        let centred = SyncParams {
+            centre_s: 12.0,
+            ..SyncParams::default()
+        };
+        let got = sync(&pts, &series, Some(&m), &centred).unwrap();
+        assert!((got.delta_s - (12.0 + DELTA)).abs() < 3e-4, "{}", got.delta_s);
     }
 
     /// Motion about one axis leaves a fitted mount free about it: refused;

@@ -106,7 +106,27 @@
 //!   count's weight: at most 256 per window whatever σ and the frame
 //!   rate (a steady turn's Riemann sum is then off by 1.5e-7 rad). Free
 //!   on take 009 (1907 frames, one thread): 0.13 s at σ = 1, 0.08 s at
-//!   σ = 10 (0.7 s without the blocks).
+//!   σ = 10 (0.7 s without the blocks). The frames' means are spread over
+//!   the machine's threads (at most 8; each frame's depends on nothing
+//!   but its window, so the result is the same).
+//! * **Looked up** ([`StabilizedTrack`]): the smoothing is computed once
+//!   over the whole source and interpolated between frames, and only at
+//!   about [`STEPS_PER_SIGMA`] (20) instants per σ (Free: per narrowed σ),
+//!   Follow's heading linearly and Free's `T` by slerp between them. A
+//!   Gaussian average's second derivative is at most `0.74 A / σ²` for a
+//!   motion of amplitude `A`, so that is off by at most `A · 2.3e-4`
+//!   (0.003° measured, a pan with 10° to 17° of wobble at 120 fps; 0.007°
+//!   for a 30° shake by the bound). Free's mean is not
+//!   such an average where a sample entered by its path (λ < 1): `T₀`
+//!   carries the frame's own `C`, and the path and the orientations
+//!   don't commute, so `T` there takes in some of the camera's shake
+//!   (a 9° roll at 1.75 Hz in a pan with σ = 10 s leaves 0.5° in `T`).
+//!   Frames between two such means get their own, so the track is
+//!   [`stabilize`]'s there. A 10-minute pan with a wobble, 4 threads:
+//!   at 30 fps every mode under 0.4 s; at 120 fps Follow at σ = 10 s
+//!   0.06 s (3.1 s every frame), Free 0.6 s at σ = 1 and 1 s at σ = 10
+//!   (1.9 and 4.3 s), and 1.4 to 1.8 s at σ = 0.3 and 3, where the grid
+//!   is the frames or most windows blend.
 //! * Smoothing 0 is the camera itself: Follow's heading is the camera's
 //!   and Free is Off.
 //!
@@ -120,14 +140,14 @@
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::ops::{Add, Mul, Sub};
+use std::sync::{Arc, OnceLock};
 
 use glam::{DQuat, DVec3};
 use serde::{Deserialize, Serialize};
 use spherecut_sphere::spline;
 
 use crate::fuse::{Fused, symmetric_eigen};
-use crate::heading::heading;
-use crate::mount::Mount;
+use crate::heading::{Heading, heading};
 
 /// The longest smoothing time, seconds (m4-plan 7.3).
 pub const MAX_SMOOTHING_S: f64 = 10.0;
@@ -165,12 +185,32 @@ const KARCHER_MAX_STEPS: usize = 32;
 /// (module docs).
 const MAX_SPANS: f64 = 8.0;
 
+/// The largest turn between successive samples of a [`CameraTrack`],
+/// radians: a quarter turn. The heading and Free's path unwrap the track
+/// sample to sample, which needs the steps under a half turn; a track
+/// sampled too coarsely for that (30 Hz orientations of a fast flip, say)
+/// is refused rather than unwrapped wrongly.
+pub const MAX_TRACK_STEP: f64 = FRAC_PI_2;
+
 /// The camera's orientation over time: world from rig at each sample
 /// (m4-plan section 4), as fusion gives it through the camera's mount.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// Its heading ([`crate::heading()`]) is computed once, when first asked
+/// for ([`CameraTrack::heading`]), and kept, so that stabilising the same
+/// track again with other settings doesn't pay for it again.
+#[derive(Debug, Clone)]
 pub struct CameraTrack {
     times: Vec<f64>,
     world_from_rig: Vec<DQuat>,
+    heading: OnceLock<Heading>,
+}
+
+/// Two tracks are equal when their samples are; whether either has
+/// computed its heading yet doesn't matter.
+impl PartialEq for CameraTrack {
+    fn eq(&self, other: &CameraTrack) -> bool {
+        self.times == other.times && self.world_from_rig == other.world_from_rig
+    }
 }
 
 /// Why samples are not a camera track.
@@ -189,6 +229,10 @@ pub enum TrackError {
     /// A time not after the one before it.
     #[error("sample {0} is not after the one before it")]
     NotIncreasing(usize),
+    /// A sample turned [`MAX_TRACK_STEP`] or more from the one before it:
+    /// the track is sampled too coarsely to unwrap.
+    #[error("sample {0} is a quarter turn or more from the one before it")]
+    TooFarApart(usize),
 }
 
 impl CameraTrack {
@@ -198,8 +242,9 @@ impl CameraTrack {
     /// # Errors
     ///
     /// When there are no samples, the lengths differ, a time or an
-    /// orientation is not finite (or an orientation is zero), or the times
-    /// don't increase.
+    /// orientation is not finite (or an orientation is zero), the times
+    /// don't increase, or two successive samples are [`MAX_TRACK_STEP`]
+    /// or more apart.
     pub fn new(times: Vec<f64>, world_from_rig: Vec<DQuat>) -> Result<CameraTrack, TrackError> {
         if times.is_empty() {
             return Err(TrackError::Empty);
@@ -218,21 +263,46 @@ impl CameraTrack {
                 return Err(TrackError::NotIncreasing(i));
             }
         }
-        let world_from_rig = world_from_rig.into_iter().map(|q| q.normalize()).collect();
+        let world_from_rig: Vec<DQuat> =
+            world_from_rig.into_iter().map(|q| q.normalize()).collect();
+        for (i, w) in world_from_rig.windows(2).enumerate() {
+            // Not `!(.. < ..)`: the samples are finite and unit here.
+            if spline::log(w[1] * w[0].inverse()).length() >= MAX_TRACK_STEP {
+                return Err(TrackError::TooFarApart(i + 1));
+            }
+        }
         Ok(CameraTrack {
             times,
             world_from_rig,
+            heading: OnceLock::new(),
         })
     }
 
-    /// From a fusion's `R_wb` through the camera's mount: `C = R_wb · M⁻¹`.
+    /// The camera's heading ([`crate::heading()`], m4-plan 7.2), computed
+    /// on the first call and kept.
+    pub fn heading(&self) -> &Heading {
+        self.heading.get_or_init(|| heading(self))
+    }
+
+    /// The first and last samples' stamps, seconds: the span [`at`]
+    /// interpolates within (it holds the end values outside it).
+    ///
+    /// [`at`]: CameraTrack::at
+    pub fn span(&self) -> (f64, f64) {
+        (self.times[0], self.times[self.times.len() - 1])
+    }
+
+    /// From a fusion's `R_wb` through the mount it was fused with
+    /// ([`Fused::mount`]): `C = R_wb · M⁻¹`. (One mount, so the two can't
+    /// disagree.)
     ///
     /// # Errors
     ///
     /// As [`CameraTrack::new`], which a [`Fused`] from [`crate::fuse()`]
-    /// always passes.
-    pub fn from_fused(fused: &Fused, mount: &Mount) -> Result<CameraTrack, TrackError> {
-        CameraTrack::new(fused.times.clone(), fused.world_from_rig(mount))
+    /// passes (its samples are 1 ms apart, a quarter turn in which is
+    /// 250 turns a second).
+    pub fn from_fused(fused: &Fused) -> Result<CameraTrack, TrackError> {
+        CameraTrack::new(fused.times.clone(), fused.world_from_rig())
     }
 
     /// The samples' stamps, seconds.
@@ -363,6 +433,26 @@ impl Settings {
 /// in the order given; frames at the same time get the same `S`. Settings
 /// out of range ([`Settings::check`]) give Off, as does a frame at a
 /// non-finite time.
+///
+/// **Pass every frame of the source media**, never a trimmed range or one
+/// frame at a time. Follow and Free smooth over exactly the frames given,
+/// reflected about the first and last of them (module docs), so `S` at a
+/// frame depends on which other frames are in the call: frame 600 of a
+/// walk is 6° to 9° different stabilised with the clip's other frames or
+/// with only frames 600 to 1199, and one frame alone is only levelled
+/// (Follow) or not turned at all (Free). Lock is the same either way.
+/// Playback, export and the audio take `S` from one [`StabilizedTrack`] of
+/// the whole source instead, which looks it up at any time.
+///
+/// Every frame's `S` is computed exactly here (the reference
+/// [`StabilizedTrack`] is held to). The cost is Lock's and Follow's
+/// heading once per track (kept, [`CameraTrack::heading`]), then per
+/// frame: Follow a sum over its window's frames, Free a Karcher mean over
+/// at most 256 samples of it (module docs, "Cost"), the means over the
+/// machine's threads: a 10-minute clip at 120 fps takes 2 to 4 s in Free
+/// on 4 threads and 3 s in Follow at σ = 10 s. [`StabilizedTrack`]
+/// computes the smoothing at about 20 instants per σ and interpolates,
+/// up to 50 times faster at high frame rates and wide σ.
 pub fn stabilize(
     camera: &CameraTrack,
     frame_times: &[f64],
@@ -370,10 +460,6 @@ pub fn stabilize(
     settings: &Settings,
 ) -> Vec<DQuat> {
     let mut out = vec![DQuat::IDENTITY; frame_times.len()];
-    if let Err(e) = settings.check() {
-        debug_assert!(false, "{e}");
-        return out;
-    }
     // The finite frames, in time order.
     let mut order: Vec<usize> = (0..frame_times.len())
         .filter(|&i| frame_times[i].is_finite())
@@ -392,51 +478,287 @@ pub fn stabilize(
             times.len() - 1
         })
         .collect();
-    let cam: Vec<DQuat> = times.iter().map(|&t| camera.at(t)).collect();
-    let sigma = settings.smoothing_s;
-    let offset = DQuat::from_rotation_y(settings.heading_offset);
-    let finish = |s: DQuat| {
-        let s = match settings.max_correction {
-            Some(m) => cap(s, m),
-            None => s,
-        };
-        (offset * s).normalize()
-    };
-
-    let s: Vec<DQuat> = match settings.mode {
-        Mode::Off => return out,
-        Mode::Lock => {
-            if !reference_time.is_finite() {
-                debug_assert!(false, "Lock's reference time is {reference_time}");
-                return out;
-            }
-            let h0 = heading(camera).at(reference_time) + settings.heading_offset;
-            let t = DQuat::from_rotation_y(h0);
-            cam.iter().map(|&c| (t * c).normalize()).collect()
-        }
-        Mode::Follow => {
-            let h = heading(camera);
-            let raw: Vec<f64> = times.iter().map(|&t| h.at(t)).collect();
-            smooth(&times, &raw, sigma)
-                .into_iter()
-                .zip(&cam)
-                .map(|(hs, &c)| finish(DQuat::from_rotation_y(hs) * c))
-                .collect()
-        }
-        Mode::Free => {
-            let path = RotationPath::new(camera);
-            let x: Vec<DVec3> = times.iter().map(|&t| path.at(t)).collect();
-            smooth_free(&times, &x, &cam, sigma)
-                .into_iter()
-                .zip(&cam)
-                .map(|(t, &c)| finish(t.inverse() * c))
-                .collect()
-        }
-    };
+    let target = Target::new(camera, &times, reference_time, settings, false);
+    if matches!(target, Target::Off) {
+        return out;
+    }
     for (&i, &k) in order.iter().zip(&slot) {
-        out[i] = s[k];
+        out[i] = target.s(settings, k, camera.at(times[k]));
     }
     out
+}
+
+/// What a mode holds at the frames, from which `S` at a frame follows
+/// with the camera's `C` there.
+#[derive(Debug, Clone, PartialEq)]
+enum Target {
+    /// `S = I`: Off, bad settings, or Lock at a non-finite reference.
+    Off,
+    /// `S = L · C`, `L = R_y(h₀ + offset)`.
+    Lock(DQuat),
+    /// The smoothed heading `h_s` at each frame: `S = R_y(h_s) · C`,
+    /// capped and turned by the offset.
+    Follow(Vec<f64>),
+    /// `T` at each frame: `S = T⁻¹ · C`, capped and turned by the offset.
+    Free(Vec<DQuat>),
+}
+
+impl Target {
+    /// The mode's target at the frames' `times` (sorted, distinct,
+    /// finite), every frame's smoothing computed, or with `sparse` only
+    /// about [`STEPS_PER_SIGMA`] per σ and the rest interpolated.
+    fn new(
+        camera: &CameraTrack,
+        times: &[f64],
+        reference_time: f64,
+        settings: &Settings,
+        sparse: bool,
+    ) -> Target {
+        if let Err(e) = settings.check() {
+            debug_assert!(false, "{e}");
+            return Target::Off;
+        }
+        if times.is_empty() {
+            return Target::Off;
+        }
+        let sigma = settings.smoothing_s;
+        match settings.mode {
+            Mode::Off => Target::Off,
+            Mode::Lock => {
+                if !reference_time.is_finite() {
+                    debug_assert!(false, "Lock's reference time is {reference_time}");
+                    return Target::Off;
+                }
+                let h0 = camera.heading().at(reference_time) + settings.heading_offset;
+                Target::Lock(DQuat::from_rotation_y(h0))
+            }
+            Mode::Follow => {
+                let h = camera.heading();
+                let raw: Vec<f64> = times.iter().map(|&t| h.at(t)).collect();
+                let at = grid(times, sparse, |_| sigma / STEPS_PER_SIGMA);
+                let smoothed = smooth_at(times, &raw, sigma, &at);
+                Target::Follow(fill(times, &at, &smoothed, |a, b, f| a + (b - a) * f))
+            }
+            Mode::Free => {
+                let path = RotationPath::new(camera);
+                let x: Vec<DVec3> = times.iter().map(|&t| path.at(t)).collect();
+                let c: Vec<DQuat> = times.iter().map(|&t| camera.at(t)).collect();
+                Target::Free(smooth_free(times, &x, &c, sigma, sparse))
+            }
+        }
+    }
+
+    /// `S` at frame `k` of the times the target was made at, whose `C`
+    /// is `c`.
+    fn s(&self, settings: &Settings, k: usize, c: DQuat) -> DQuat {
+        match self {
+            Target::Off => DQuat::IDENTITY,
+            Target::Lock(l) => (*l * c).normalize(),
+            Target::Follow(h) => finish(settings, DQuat::from_rotation_y(h[k]) * c),
+            Target::Free(t) => finish(settings, t[k].inverse() * c),
+        }
+    }
+}
+
+/// The mode's correction `s` capped ([`Settings::max_correction`]), then
+/// turned by the heading offset.
+fn finish(settings: &Settings, s: DQuat) -> DQuat {
+    let s = match settings.max_correction {
+        Some(m) => cap(s, m),
+        None => s,
+    };
+    (DQuat::from_rotation_y(settings.heading_offset) * s).normalize()
+}
+
+/// How many instants per σ [`StabilizedTrack`] computes the smoothing at
+/// (the narrowed σ in Free); between them it interpolates. The smoothed
+/// heading or orientation is a Gaussian average, whose second derivative
+/// is at most `0.74 A / σ²` for a motion of amplitude `A` (at any
+/// frequency), so a linear or slerp interpolation over `σ / 20` is off by
+/// at most `A · 2.3e-4`: 0.007° for a 30° shake.
+pub const STEPS_PER_SIGMA: f64 = 20.0;
+
+/// The frames (indices into `times`, sorted) to compute a smoothing at:
+/// every one, or with `sparse` the first, the last, and between them as
+/// few as keep each gap within `spacing(k)` seconds, `k` the gap's first
+/// (a gap is never shorter than the frames' own).
+fn grid(times: &[f64], sparse: bool, spacing: impl Fn(usize) -> f64) -> Vec<usize> {
+    let n = times.len();
+    if !sparse || n < 3 {
+        return (0..n).collect();
+    }
+    let mut at = vec![0];
+    let mut last = 0;
+    for k in 1..n - 1 {
+        if times[k + 1] - times[last] > spacing(last) {
+            at.push(k);
+            last = k;
+        }
+    }
+    at.push(n - 1);
+    at
+}
+
+/// The values at every frame from those at the frames `at` (sorted,
+/// holding the first and the last): `mix(a, b, f)` a fraction `f` of the
+/// way from the value before to the one after, by time.
+fn fill<V: Copy>(
+    times: &[f64],
+    at: &[usize],
+    values: &[V],
+    mix: impl Fn(V, V, f64) -> V,
+) -> Vec<V> {
+    if at.len() == times.len() {
+        return values.to_vec();
+    }
+    let mut out = Vec::with_capacity(times.len());
+    for (j, w) in at.windows(2).enumerate() {
+        let (a, b) = (w[0], w[1]);
+        out.push(values[j]);
+        for k in a + 1..b {
+            let f = (times[k] - times[a]) / (times[b] - times[a]);
+            out.push(mix(values[j], values[j + 1], f));
+        }
+    }
+    out.push(values[at.len() - 1]);
+    out
+}
+
+/// The shortest-path slerp from `a` to `b`.
+fn slerp(a: DQuat, b: DQuat, f: f64) -> DQuat {
+    (a * spline::exp(spline::log(a.inverse() * b) * f)).normalize()
+}
+
+/// A clip's stabilisation, computed once over every frame of its source
+/// and looked up at any time: what playback, the export, the audio's
+/// block edges and `frame --stabilize` all take `S` from, so that each
+/// sees the same `S` at the same instant whatever range it shows.
+///
+/// [`StabilizedTrack::new`] takes the whole source's frames, as
+/// [`stabilize`] must be given them, and smooths over them once;
+/// [`StabilizedTrack::at`] gives `S(t)` at any time from the mode's
+/// target there (Lock's fixed turn, Follow's smoothed heading or Free's
+/// `T`, interpolated between frames) and the camera's own `C(t)`. At a
+/// frame's time it is [`stabilize`]'s `S` for that frame, to within the
+/// interpolation of [`STEPS_PER_SIGMA`]. It holds the track it was made
+/// from (shared, [`Arc`]), is `Send` and `Sync`, and is made again only
+/// when the settings change.
+///
+/// # Cost
+///
+/// Seconds for a 10-minute clip, interactive only at low frame rates and
+/// narrow σ (module docs, "Looked up"): Lock and Follow under 0.2 s, Free
+/// 0.15 to 0.4 s at 30 fps and 0.6 to 1.8 s at 120 fps on 4 threads. The
+/// app makes it off the UI thread, keeps showing the last one until the
+/// new one is ready, and makes it again only when the settings change.
+#[derive(Debug, Clone)]
+pub struct StabilizedTrack {
+    camera: Arc<CameraTrack>,
+    settings: Settings,
+    /// The source's frames, sorted, distinct and finite.
+    times: Vec<f64>,
+    target: Target,
+    outside: usize,
+}
+
+impl StabilizedTrack {
+    /// The stabilisation of `camera` over `frame_times`, **every frame of
+    /// the source media** on the camera track's clock (any order; repeats
+    /// and non-finite times are left out), with Lock's heading at
+    /// `reference_time` (finite) and `settings` (out of range, Off, and a
+    /// debug assertion, as [`stabilize`]).
+    pub fn new(
+        camera: Arc<CameraTrack>,
+        frame_times: &[f64],
+        reference_time: f64,
+        settings: &Settings,
+    ) -> StabilizedTrack {
+        let mut times: Vec<f64> = frame_times
+            .iter()
+            .copied()
+            .filter(|t| t.is_finite())
+            .collect();
+        times.sort_by(f64::total_cmp);
+        times.dedup();
+        let (first, last) = camera.span();
+        let outside = times.iter().filter(|&&t| t < first || t > last).count();
+        let target = Target::new(&camera, &times, reference_time, settings, true);
+        StabilizedTrack {
+            camera,
+            settings: *settings,
+            times,
+            target,
+            outside,
+        }
+    }
+
+    /// `S(t)`, display from rig, at any time on the camera track's clock:
+    /// the mode's target interpolated between the source's frames (held
+    /// before the first and after the last) against `C(t)`. `I` at a
+    /// non-finite `t`, as [`stabilize`] gives such a frame.
+    pub fn at(&self, t: f64) -> DQuat {
+        if !t.is_finite() || matches!(self.target, Target::Off) {
+            return DQuat::IDENTITY;
+        }
+        let c = self.camera.at(t);
+        let n = self.times.len();
+        let i = self.times.partition_point(|&s| s <= t);
+        let (k, f) = if i == 0 {
+            (0, 0.0)
+        } else if i >= n {
+            (n - 1, 0.0)
+        } else {
+            let k = i - 1;
+            (k, (t - self.times[k]) / (self.times[k + 1] - self.times[k]))
+        };
+        let s = &self.settings;
+        match &self.target {
+            Target::Off => DQuat::IDENTITY,
+            Target::Lock(l) => (*l * c).normalize(),
+            Target::Follow(h) => {
+                let hk = if f > 0.0 {
+                    h[k] + (h[k + 1] - h[k]) * f
+                } else {
+                    h[k]
+                };
+                finish(s, DQuat::from_rotation_y(hk) * c)
+            }
+            Target::Free(tq) => {
+                let tk = if f > 0.0 {
+                    slerp(tq[k], tq[k + 1], f)
+                } else {
+                    tq[k]
+                };
+                finish(s, tk.inverse() * c)
+            }
+        }
+    }
+
+    /// The settings it was made with.
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// The camera track it stabilises.
+    pub fn camera(&self) -> &Arc<CameraTrack> {
+        &self.camera
+    }
+
+    /// The source's frames it was made over: sorted, each time once.
+    pub fn frame_times(&self) -> &[f64] {
+        &self.times
+    }
+
+    /// How many of those frames lie outside the camera track's span
+    /// ([`CameraTrack::span`]), where `C` is only held at its end value:
+    /// 0 when the frames are on the track's clock. Frame times on another
+    /// clock (a video's pts seconds, tens of seconds from the IMU's on
+    /// the X5) put most or all of them outside, and `S` there is
+    /// plausible-looking but wrong; a caller reports this rather than
+    /// show it.
+    pub fn frames_outside(&self) -> usize {
+        self.outside
+    }
 }
 
 /// `s` with its angle capped at `max`, about the same axis.
@@ -556,21 +878,28 @@ fn chord<V: Smoothable>(times: &[f64], values: &[V], sigma: f64) -> Option<Vec<V
 /// m4-plan 7.3's zero-phase Gaussian of `values` at the frames' `times`
 /// (sorted), edges by point reflection; a clip shorter than 3σ /
 /// [`MAX_SPANS`] is smoothed to its chord, the line through its ends
-/// (module docs).
+/// (module docs). The tests' form of [`smooth_at`].
+#[cfg(test)]
 fn smooth<V: Smoothable>(times: &[f64], values: &[V], sigma: f64) -> Vec<V> {
+    let all: Vec<usize> = (0..times.len()).collect();
+    smooth_at(times, values, sigma, &all)
+}
+
+/// [`smooth`] at the frames `at` (indices into `times`) only, still over
+/// every frame.
+fn smooth_at<V: Smoothable>(times: &[f64], values: &[V], sigma: f64, at: &[usize]) -> Vec<V> {
     let n = times.len();
     if sigma == 0.0 || n < 2 {
-        return values.to_vec();
+        return at.iter().map(|&k| values[k]).collect();
     }
     if let Some(chord) = chord(times, values, sigma) {
-        return chord;
+        return at.iter().map(|&k| chord[k]).collect();
     }
     let reach = WINDOW_SIGMAS * sigma;
     let (et, ev) = reflected(times, values, reach, |e, v| e * 2.0 - v);
-    times
-        .iter()
-        .zip(values)
-        .map(|(&t, &v)| {
+    at.iter()
+        .map(|&k| {
+            let (t, v) = (times[k], values[k]);
             let (mut sum, mut wsum) = (v * 0.0, 0.0);
             for m in window(&et, t, sigma) {
                 let w = kernel(et[m] - t, sigma);
@@ -590,9 +919,12 @@ fn smooth<V: Smoothable>(times: &[f64], values: &[V], sigma: f64) -> Vec<V> {
 /// from it solves the weighted Karcher condition with each sample's log
 /// taken exactly within [`EXACT_REACH`] of the mean and blended to its
 /// integrated offset past it; a window of more than
-/// [`MAX_WINDOW_SAMPLES`] frames is averaged over blocks of frames.
-fn smooth_free(times: &[f64], x: &[DVec3], c: &[DQuat], sigma: f64) -> Vec<DQuat> {
-    smooth_free_with(times, x, c, sigma, true)
+/// [`MAX_WINDOW_SAMPLES`] frames is averaged over blocks of frames. With
+/// `sparse`, the narrowed σ is computed at [`STEPS_PER_SIGMA`] instants
+/// per σ and the mean at as many per narrowed σ, each interpolated
+/// between ([`StabilizedTrack`]).
+fn smooth_free(times: &[f64], x: &[DVec3], c: &[DQuat], sigma: f64, sparse: bool) -> Vec<DQuat> {
+    smooth_free_with(times, x, c, sigma, true, sparse)
 }
 
 /// [`smooth_free`], with the narrowing (module docs) or, for the tests'
@@ -603,6 +935,7 @@ fn smooth_free_with(
     c: &[DQuat],
     sigma: f64,
     narrowing: bool,
+    sparse: bool,
 ) -> Vec<DQuat> {
     if sigma == 0.0 || times.len() < 2 {
         return c.to_vec();
@@ -624,68 +957,132 @@ fn smooth_free_with(
     // the window does.
     let narrow: Vec<f64> = if narrowing {
         let raw: Vec<f64> = times.iter().map(|&t| narrowed(&b, t, sigma)).collect();
-        smooth(times, &raw, sigma)
+        let at = grid(times, sparse, |_| sigma / STEPS_PER_SIGMA);
+        let smoothed = smooth_at(times, &raw, sigma, &at);
+        fill(times, &at, &smoothed, |a, b, f| a + (b - a) * f)
             .into_iter()
             .map(|s| s.clamp(MIN_NARROWING * sigma, sigma))
             .collect()
     } else {
         vec![sigma; times.len()]
     };
-    times
-        .iter()
-        .zip(x)
-        .zip(c)
-        .zip(narrow)
-        .map(|(((&t, &xt), &ct), sigma)| {
-            let range = window(&b.t, t, sigma);
-            let w: Vec<f64> = b.t[range.clone()]
-                .iter()
-                .zip(&b.n[range.clone()])
-                .map(|(&s, &n)| kernel(s - t, sigma) * n)
-                .collect();
-            let (wx, wc) = (&b.x[range.clone()], &b.c[range]);
-            let wsum: f64 = w.iter().sum();
-            if wsum <= 0.0 {
-                // A window narrower than the frames' (or blocks') spacing.
-                return ct;
-            }
-            // The path's Gaussian (at the narrowed σ), about the frame's
-            // own value.
-            let xs = xt
-                + wx.iter()
-                    .zip(&w)
-                    .map(|(&xm, &wm)| (xm - xt) * wm)
-                    .sum::<DVec3>()
-                    / wsum;
-            let t0 = start(xs, xt, ct);
-            // T and where the integrated path puts it, moved together.
-            let (mut mean, mut centre) = (t0, xs);
-            for _ in 0..KARCHER_MAX_STEPS {
-                let inv = mean.inverse();
-                let mut sum = DVec3::ZERO;
-                for ((&xm, &cm), &wm) in wx.iter().zip(wc).zip(&w) {
-                    if wm == 0.0 {
-                        continue;
-                    }
-                    let p = xm - centre;
-                    let lam = exactness(p.length());
-                    let z = if lam > 0.0 {
-                        p + (branch_near(spline::log(cm * inv), p) - p) * lam
-                    } else {
-                        p
-                    };
-                    sum += z * wm;
+    // Free's mean at frame k, and whether any sample of its window
+    // entered by its path (λ < 1), where the mean takes in the frame's own
+    // shake through T₀ (the path and the orientations don't commute), so
+    // that it is not smooth between frames and is not interpolated.
+    let mean_at = |k: usize| -> (DQuat, bool) {
+        let (t, xt, ct, sigma) = (times[k], x[k], c[k], narrow[k]);
+        let range = window(&b.t, t, sigma);
+        let w: Vec<f64> = b.t[range.clone()]
+            .iter()
+            .zip(&b.n[range.clone()])
+            .map(|(&s, &n)| kernel(s - t, sigma) * n)
+            .collect();
+        let (wx, wc) = (&b.x[range.clone()], &b.c[range]);
+        let wsum: f64 = w.iter().sum();
+        if wsum <= 0.0 {
+            // A window narrower than the frames' (or blocks') spacing.
+            return (ct, true);
+        }
+        // The path's Gaussian (at the narrowed σ), about the frame's
+        // own value.
+        let xs = xt
+            + wx.iter()
+                .zip(&w)
+                .map(|(&xm, &wm)| (xm - xt) * wm)
+                .sum::<DVec3>()
+                / wsum;
+        let t0 = start(xs, xt, ct);
+        // T and where the integrated path puts it, moved together.
+        let (mut mean, mut centre) = (t0, xs);
+        let mut blended = false;
+        for _ in 0..KARCHER_MAX_STEPS {
+            let inv = mean.inverse();
+            let mut sum = DVec3::ZERO;
+            for ((&xm, &cm), &wm) in wx.iter().zip(wc).zip(&w) {
+                if wm == 0.0 {
+                    continue;
                 }
-                let step = sum / wsum;
-                mean = (spline::exp(step) * mean).normalize();
-                centre += step;
-                if step.length() < KARCHER_TOL {
-                    break;
-                }
+                let p = xm - centre;
+                let lam = exactness(p.length());
+                blended |= lam < 1.0;
+                let z = if lam > 0.0 {
+                    p + (branch_near(spline::log(cm * inv), p) - p) * lam
+                } else {
+                    p
+                };
+                sum += z * wm;
             }
-            mean
-        })
-        .collect()
+            let step = sum / wsum;
+            mean = (spline::exp(step) * mean).normalize();
+            centre += step;
+            if step.length() < KARCHER_TOL {
+                break;
+            }
+        }
+        (mean, blended)
+    };
+    // Every frame's mean, or with `sparse` those on the grid and the
+    // frames between two whose means came from exact logs alone, which
+    // are interpolated.
+    let at = grid(times, sparse, |k| narrow[k] / STEPS_PER_SIGMA);
+    let on_grid = par_map(&at, &mean_at);
+    if at.len() == times.len() {
+        return on_grid.into_iter().map(|(m, _)| m).collect();
+    }
+    let blended = |j: usize| on_grid[j].1 || on_grid[j + 1].1;
+    let between: Vec<usize> = at
+        .windows(2)
+        .enumerate()
+        .filter(|&(j, _)| blended(j))
+        .flat_map(|(_, w)| w[0] + 1..w[1])
+        .collect();
+    let mut own = par_map(&between, &|k| mean_at(k).0).into_iter();
+    let mut out = Vec::with_capacity(times.len());
+    for (j, w) in at.windows(2).enumerate() {
+        let (a, b) = (w[0], w[1]);
+        let (ma, mb) = (on_grid[j].0, on_grid[j + 1].0);
+        out.push(ma);
+        for k in a + 1..b {
+            out.push(if blended(j) {
+                own.next().unwrap_or(ma)
+            } else {
+                slerp(ma, mb, (times[k] - times[a]) / (times[b] - times[a]))
+            });
+        }
+    }
+    out.push(on_grid[at.len() - 1].0);
+    out
+}
+
+/// `f` of each of `items`, in order, spread over the machine's threads
+/// (at most 8, in contiguous runs) when there are enough of them to be
+/// worth it. Each result depends on its item alone, so the threads
+/// change nothing but the time.
+fn par_map<R: Send>(items: &[usize], f: &(impl Fn(usize) -> R + Sync)) -> Vec<R> {
+    const MIN_PER_THREAD: usize = 64;
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(8)
+        .min(items.len() / MIN_PER_THREAD)
+        .max(1);
+    if threads == 1 {
+        return items.iter().map(|&k| f(k)).collect();
+    }
+    let chunk = items.len().div_ceil(threads);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = items
+            .chunks(chunk)
+            .map(|run| scope.spawn(move || run.iter().map(|&k| f(k)).collect::<Vec<R>>()))
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| match h.join() {
+                Ok(v) => v,
+                Err(panic) => std::panic::resume_unwind(panic),
+            })
+            .collect()
+    })
 }
 
 /// Free's samples (the reflected frames) in blocks of consecutive ones, so
@@ -806,7 +1203,8 @@ fn branch_near(v: DVec3, near: DVec3) -> DVec3 {
 /// 0 at the first; the step between samples is the world increment's log,
 /// `log(C_{k+1} C_k⁻¹)`, exact for a rate constant over the step and
 /// linear between samples as [`CameraTrack::at`]'s slerp is. Successive
-/// samples must be under π apart (the fused track's are 1 ms apart).
+/// samples must be under π apart, which [`CameraTrack::new`] makes sure
+/// of ([`MAX_TRACK_STEP`]).
 struct RotationPath {
     times: Vec<f64>,
     values: Vec<DVec3>,
@@ -1531,7 +1929,7 @@ mod tests {
             let (c_step, c_kink) = step_and_kink(&c);
             // The step and its change, against the camera's.
             let ratios = |sigma: f64, narrowing: bool| {
-                let t = smooth_free_with(&times, &x, &c, sigma, narrowing);
+                let t = smooth_free_with(&times, &x, &c, sigma, narrowing, false);
                 let (step, kink) = step_and_kink(&t);
                 (step / c_step, kink / c_kink)
             };
@@ -1575,6 +1973,180 @@ mod tests {
         let s = stabilize(&cam, &[0.5], 0.5, &settings(Mode::Lock, 1.0));
         assert!(angle(s[0].inverse() * cam.at(0.5)) < 1e-9);
     }
+
+    /// A pan of 0.3 rad/s with a wobble about every axis at several
+    /// frequencies (10° to 17°), 1 kHz, for `end` seconds.
+    fn wobbling_pan(end: f64) -> CameraTrack {
+        track(end, 1e-3, |t| {
+            Ypr::new(
+                0.3 * t + 0.15 * (7.0 * t).sin() + 0.1 * (1.3 * t).sin(),
+                0.2 * (5.3 * t).sin() + 0.3 * (0.7 * t).cos(),
+                0.15 * (11.0 * t).cos() + 0.2 * (2.1 * t).sin(),
+            )
+            .to_quat()
+        })
+    }
+
+    /// The finding AP1 (review of M4.1 to M4.6): `stabilize` smooths over
+    /// the frames it is given, so a trimmed range or one frame at a time
+    /// gets another `S` than the whole clip, which is why it says to pass
+    /// every frame of the source. Measured: frame 300 of a 60 s wobbling
+    /// pan differs by 9.7° (Follow, σ 1 s) to 18° (Free, σ 3 s), whether
+    /// it starts the range or is passed alone.
+    #[test]
+    fn a_subset_of_the_frames_gets_another_s() {
+        let cam = wobbling_pan(60.0);
+        let times = frames(60.0, 30.0);
+        for (mode, sigma) in [(Mode::Follow, 1.0), (Mode::Free, 1.0), (Mode::Free, 3.0)] {
+            let set = settings(mode, sigma);
+            let whole = stabilize(&cam, &times, 0.0, &set)[300];
+            let trimmed = stabilize(&cam, &times[300..600], 0.0, &set)[0];
+            let alone = stabilize(&cam, &times[300..301], 0.0, &set)[0];
+            for (what, s) in [("trimmed", trimmed), ("alone", alone)] {
+                let d = angle(s.inverse() * whole) / DEG;
+                assert!(d > 1.0, "{mode:?} at σ {sigma}, {what}: only {d}°");
+            }
+        }
+        // Lock is the same whatever is passed.
+        let set = settings(Mode::Lock, 1.0);
+        let whole = stabilize(&cam, &times, 0.0, &set)[300];
+        let alone = stabilize(&cam, &times[300..301], 0.0, &set)[0];
+        assert!(angle(alone.inverse() * whole) < 1e-12);
+    }
+
+    /// AP1's fix: one [`StabilizedTrack`] of the whole source gives each
+    /// frame the `S` that [`stabilize`] gives it over all of them, however
+    /// it is asked (a trimmed range, one frame, any order), at 30 and
+    /// 120 fps and σ from 0.3 to 10 s: within 0.01° where it interpolates
+    /// (measured at most 0.0032°), 1e-12 where every frame is computed.
+    #[test]
+    fn the_track_gives_every_frame_its_whole_clip_s() {
+        let cam = Arc::new(wobbling_pan(60.0));
+        for fps in [30.0, 120.0] {
+            let times = frames(60.0, fps);
+            for mode in [Mode::Off, Mode::Lock, Mode::Follow, Mode::Free] {
+                for sigma in [0.0, 0.3, 1.0, 3.0, 10.0] {
+                    let set = Settings {
+                        heading_offset: 0.2,
+                        max_correction: Some(0.5),
+                        ..settings(mode, sigma)
+                    };
+                    let whole = stabilize(&cam, &times, 0.0, &set);
+                    let track = StabilizedTrack::new(cam.clone(), &times, 0.0, &set);
+                    assert_eq!(track.frames_outside(), 0);
+                    let worst = times
+                        .iter()
+                        .zip(&whole)
+                        .map(|(&t, &s)| angle(track.at(t).inverse() * s))
+                        .fold(0.0, f64::max);
+                    assert!(
+                        at_most(worst / DEG, 0.01).passes() == Some(true),
+                        "{fps} fps, {mode:?} at σ {sigma}: {}°",
+                        worst / DEG
+                    );
+                    // A trimmed range or one frame, asked of the track.
+                    let k = times.len() / 3;
+                    assert_eq!(track.at(times[k]), track.at(times[k]));
+                    for (j, &t) in times[k..k + 10].iter().enumerate() {
+                        assert!(angle(track.at(t).inverse() * whole[k + j]) < 0.01 * DEG);
+                    }
+                }
+            }
+        }
+        // Where every frame is computed (30 fps, σ 1 s), exactly.
+        let times = frames(60.0, 30.0);
+        for mode in [Mode::Follow, Mode::Free] {
+            let set = settings(mode, 1.0);
+            let whole = stabilize(&cam, &times, 0.0, &set);
+            let track = StabilizedTrack::new(cam.clone(), &times, 0.0, &set);
+            for (&t, &s) in times.iter().zip(&whole) {
+                assert!(angle(track.at(t).inverse() * s) < 1e-12, "{mode:?}");
+            }
+        }
+    }
+
+    /// Between frames the track turns smoothly from one frame's `S` to the
+    /// next (the audio's block edges ask there); before the first frame
+    /// and after the last the target is held; a NaN time is `I`; frames
+    /// given more than once, out of order or NaN are taken once.
+    #[test]
+    fn the_track_between_frames_and_at_its_ends() {
+        let cam = Arc::new(wobbling_pan(10.0));
+        let times = frames(10.0, 30.0);
+        for mode in [Mode::Lock, Mode::Follow, Mode::Free] {
+            let set = settings(mode, 1.0);
+            let track = StabilizedTrack::new(cam.clone(), &times, 2.0, &set);
+            for w in times.windows(2) {
+                let (a, b) = (track.at(w[0]), track.at(w[1]));
+                let mid = track.at(0.5 * (w[0] + w[1]));
+                let gap = angle(a.inverse() * b);
+                assert!(angle(a.inverse() * mid) <= gap, "{mode:?}");
+                assert!(angle(b.inverse() * mid) <= gap, "{mode:?}");
+            }
+            assert_eq!(track.at(f64::NAN), DQuat::IDENTITY);
+            let mut messy: Vec<f64> = times.iter().rev().copied().collect();
+            messy.extend_from_slice(&times[..20]);
+            messy.push(f64::NAN);
+            let again = StabilizedTrack::new(cam.clone(), &messy, 2.0, &set);
+            assert_eq!(again.frame_times(), track.frame_times());
+            for &t in &times {
+                assert_eq!(again.at(t), track.at(t));
+            }
+        }
+        // Off is I everywhere.
+        let off = StabilizedTrack::new(cam.clone(), &times, 0.0, &settings(Mode::Off, 1.0));
+        assert_eq!(off.at(3.3), DQuat::IDENTITY);
+    }
+
+    /// The finding AP4: frames on another clock than the track's (a
+    /// video's pts seconds, 32 s off on Pat's X5) get a plausible `S` from
+    /// the track's held ends; the track counts them, so the caller can
+    /// refuse. Control: on the track's own clock, none.
+    #[test]
+    fn frames_off_the_tracks_clock_are_counted() {
+        let cam = Arc::new(wobbling_pan(10.0));
+        let times = frames(10.0, 30.0);
+        let set = settings(Mode::Follow, 1.0);
+        let on = StabilizedTrack::new(cam.clone(), &times, 0.0, &set);
+        assert_eq!(on.frames_outside(), 0);
+        let pts: Vec<f64> = times.iter().map(|t| t + 32.75).collect();
+        let off = StabilizedTrack::new(cam.clone(), &pts, 0.0, &set);
+        assert_eq!(off.frames_outside(), times.len());
+        let half: Vec<f64> = times.iter().map(|t| t + 5.0).collect();
+        let part = StabilizedTrack::new(cam, &half, 0.0, &set);
+        assert_eq!(
+            part.frames_outside(),
+            times.iter().filter(|&&t| t > 5.0).count()
+        );
+    }
+
+    /// The finding AP8: the heading and Free's path unwrap the track
+    /// sample to sample, so a track whose samples are a quarter turn or
+    /// more apart is refused rather than unwrapped wrongly. Control: the
+    /// same turn sampled finely is a track.
+    #[test]
+    fn a_coarse_track_is_refused() {
+        // 120° a sample: a flip at 3600 °/s seen at 30 Hz.
+        let q = |k: usize| DQuat::from_rotation_x(k as f64 * 120.0 * DEG);
+        let coarse = CameraTrack::new(vec![0.0, 1.0 / 30.0, 2.0 / 30.0], (0..3).map(q).collect());
+        assert_eq!(coarse, Err(TrackError::TooFarApart(1)));
+        let fine = track(2.0 / 30.0, 1e-3, |t| {
+            DQuat::from_rotation_x(t * 3600.0 * DEG)
+        });
+        assert!(fine.times().len() > 60);
+    }
+
+    /// The heading is computed once per track and kept (AP8); a clone
+    /// keeps it, and it doesn't make two equal tracks unequal.
+    #[test]
+    fn the_heading_is_kept() {
+        let cam = wobbling_pan(5.0);
+        let other = cam.clone();
+        let h = cam.heading() as *const Heading;
+        assert_eq!(cam.heading() as *const Heading, h);
+        assert_eq!(cam.heading(), &heading(&cam));
+        assert_eq!(cam, other);
+    }
 }
 
 /// m4-plan 7.4's round trip, rung 1 (landmarks) and rung 2 (pixels): a
@@ -1591,6 +2163,7 @@ mod round_trip {
     use crate::fuse::{FusionParams, fuse};
     use crate::heading::facing_heading;
     use crate::imu::ImuSeries;
+    use crate::mount::Mount;
     use crate::synth::{self, BIAS_ONLY_BIAS, ImuConfig, STILL_BIAS, Trajectory};
 
     const DEG: f64 = PI / 180.0;
@@ -1631,7 +2204,7 @@ mod round_trip {
             bias.bias = DVec3::ZERO;
         }
         let fused = fuse(&series, &bias, &FusionParams::with_mount(x5_mount())).unwrap();
-        CameraTrack::from_fused(&fused, &x5_mount()).unwrap()
+        CameraTrack::from_fused(&fused).unwrap()
     }
 
     /// Frames at 30 fps over the case.

@@ -60,6 +60,20 @@ pub struct ImuSample {
 }
 
 impl ImuSample {
+    /// A sample from its time (seconds, on the camera's clock), its rate
+    /// (rad/s) and its specific force (g), each in the body frame and in
+    /// any form glam takes as a vector, such as the `[f64; 3]` that
+    /// `camera::insta360::ImuSample` holds them in (its `t_s`,
+    /// `gyro_rad_s` and `accel_g`): the one line a caller joining the two
+    /// crates needs (D100: neither depends on the other).
+    pub fn new(t: f64, gyro: impl Into<DVec3>, accel: impl Into<DVec3>) -> ImuSample {
+        ImuSample {
+            t,
+            gyro: gyro.into(),
+            accel: accel.into(),
+        }
+    }
+
     /// Whether every value is finite.
     pub fn is_finite(&self) -> bool {
         self.t.is_finite() && self.gyro.is_finite() && self.accel.is_finite()

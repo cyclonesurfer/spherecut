@@ -33,6 +33,9 @@
 //!
 //! # Modules
 //!
+//! * [`clip`]: the one entry point, a clip's motion analysed once from
+//!   its samples and mount ([`ClipMotion`]), and its stabilisation over
+//!   the whole source looked up at any time ([`StabilizedTrack`]).
 //! * [`imu`]: samples, checked once ([`ImuSeries`]): bad and backward
 //!   stamps dropped, gaps flagged, runs split (m4-plan section 5).
 //! * [`mount`]: rig from body.
@@ -46,7 +49,8 @@
 //!   holds through flips (m4-plan 7.2).
 //! * [`stabilize`](mod@stabilize): the modes Off, Lock, Follow heading and
 //!   Free, their smoothing, and the stabilisation rotation `S` per frame
-//!   (m4-plan 7.1 and 7.3).
+//!   (m4-plan 7.1 and 7.3), or over the whole source and looked up at any
+//!   time ([`StabilizedTrack`]).
 //! * [`synth`]: a synthetic IMU over known trajectories, for tests here
 //!   and downstream (m4-plan 6.4).
 //! * [`visual`]: the picture's own rotation between two frames, by direct
@@ -58,6 +62,7 @@
 #![forbid(unsafe_code)]
 
 pub mod bias;
+pub mod clip;
 pub mod fuse;
 pub mod heading;
 pub mod imu;
@@ -69,11 +74,14 @@ pub mod synth;
 pub mod visual;
 
 pub use bias::{BiasEstimate, BiasSource, estimate_bias};
+pub use clip::{ClipError, ClipMotion};
 pub use fuse::{Fused, FusionParams, FusionReport, ParamError, Refit, fuse};
 pub use heading::{Heading, heading};
 pub use imu::{Gap, ImuError, ImuReport, ImuSample, ImuSeries};
 pub use integrate::{Track, integrate, integrate_from};
 pub use mount::{Mount, MountError};
-pub use stabilize::{CameraTrack, Mode, Settings, SettingsError, TrackError, stabilize};
+pub use stabilize::{
+    CameraTrack, Mode, Settings, SettingsError, StabilizedTrack, TrackError, stabilize,
+};
 pub use sync::{MountFit, SyncEstimate, SyncParams, SyncRefusal, VisualPair, estimate_mount, sync};
 pub use visual::{Equirect, VisualError, VisualRotation, rotation_between, rotation_between_from};

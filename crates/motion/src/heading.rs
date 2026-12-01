@@ -189,8 +189,10 @@ impl Heading {
 /// The heading of `camera` at each of its samples (module docs): the
 /// rate about the world's down axis integrated, pulled towards the facing
 /// heading where that is defined and the camera upright, unwrapped.
-/// Successive samples must be under π apart (the fused track's are 1 ms
-/// apart).
+/// Successive samples must be under π apart, which [`CameraTrack::new`]
+/// makes sure of (under [`crate::stabilize::MAX_TRACK_STEP`], a quarter
+/// turn; the fused track's are 1 ms apart). [`CameraTrack::heading`] keeps
+/// it once computed.
 pub fn heading(camera: &CameraTrack) -> Heading {
     let times = camera.times();
     let c = camera.orientations();

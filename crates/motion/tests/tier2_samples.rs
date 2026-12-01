@@ -29,7 +29,7 @@ use std::time::Instant;
 use glam::{DQuat, DVec3};
 use spherecut_camera::insta360::limits::MAX_METADATA;
 use spherecut_camera::insta360::{
-    ImuForm, X5_IMU, frame_times, parse_exposure, parse_imu, parse_metadata, read_record,
+    ImuForm, ImuModel, X5_IMU, frame_times, parse_exposure, parse_imu, parse_metadata, read_record,
     read_trailer,
 };
 use spherecut_motion::bias::still_spans;
@@ -67,17 +67,17 @@ fn read(path: &Path) -> Take {
     let imu = parse_imu(&payload, &metadata).unwrap();
     let exposure = parse_exposure(&record(4, 1 << 24)).unwrap();
     let clock = frame_times(&exposure, &metadata).unwrap();
-    let delta = X5_IMU.delta_cam_s(&clock);
-    let series = ImuSeries::new(imu.samples.iter().map(|s| ImuSample {
-        t: s.t_s,
-        gyro: DVec3::from(s.gyro_rad_s),
-        accel: DVec3::from(s.accel_g),
-    }))
+    let model = ImuModel::of(&metadata).unwrap_or_else(|| panic!("{name}: not an X5"));
+    assert_eq!(model, &X5_IMU);
+    let series = ImuSeries::new(
+        imu.samples
+            .iter()
+            .map(|s| ImuSample::new(s.t_s, s.gyro_rad_s, s.accel_g)),
+    )
     .unwrap();
     let (first, last) = (series.samples()[0].t, series.samples()[series.len() - 1].t);
     let frames = (0..)
-        .map_while(|n| clock.time_s(n))
-        .map(|t| t + delta)
+        .map_while(|n| clock.imu_time_s(n, model))
         .filter(|t| (first..=last).contains(t))
         .collect();
     Take { series, frames }
@@ -94,7 +94,7 @@ fn mount() -> Mount {
 fn camera(take: &Take) -> CameraTrack {
     let bias = estimate_bias(&take.series);
     let fused = fuse(&take.series, &bias, &FusionParams::with_mount(mount())).unwrap();
-    CameraTrack::from_fused(&fused, &mount()).unwrap()
+    CameraTrack::from_fused(&fused).unwrap()
 }
 
 fn settings(mode: Mode, smoothing_s: f64) -> Settings {

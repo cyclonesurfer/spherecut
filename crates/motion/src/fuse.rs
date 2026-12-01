@@ -464,6 +464,10 @@ pub struct Fused {
     pub trust: Vec<f64>,
     /// What was found.
     pub report: FusionReport,
+    /// The camera's mounting it was fused with ([`FusionParams::mount`]),
+    /// kept so that `C` is taken through the same one
+    /// ([`Fused::world_from_rig`], [`crate::CameraTrack::from_fused`]).
+    pub mount: Mount,
 }
 
 impl Fused {
@@ -482,11 +486,12 @@ impl Fused {
         slerp_short(self.world_from_body[k], self.world_from_body[k + 1], f)
     }
 
-    /// `C = R_wb · M⁻¹`, world from rig, at each sample.
-    pub fn world_from_rig(&self, mount: &Mount) -> Vec<DQuat> {
+    /// `C = R_wb · M⁻¹`, world from rig, at each sample, through the
+    /// mount it was fused with.
+    pub fn world_from_rig(&self) -> Vec<DQuat> {
         self.world_from_body
             .iter()
-            .map(|&q| mount.world_from_rig(q))
+            .map(|&q| self.mount.world_from_rig(q))
             .collect()
     }
 }
@@ -624,6 +629,7 @@ fn fuse_variant(
         world_from_body,
         trust,
         report,
+        mount: params.mount,
     }
 }
 
@@ -1798,7 +1804,7 @@ mod tests {
             &FusionParams::with_mount(x5_mount()),
         )
         .unwrap();
-        let c = fused.world_from_rig(&x5_mount());
+        let c = fused.world_from_rig();
         let (first, last) = (c[0], c[c.len() - 1]);
         let turned = Ypr::from_quat(last).yaw - Ypr::from_quat(first).yaw;
         assert!(
