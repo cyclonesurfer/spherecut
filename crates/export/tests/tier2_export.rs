@@ -65,12 +65,25 @@
 //!   hardware adapter against lavapipe's by D32's other-driver rule. The
 //!   tune dropped must miss each cell's floor and the rule.
 //!
-//! One test runs at Tier 1, in plain `cargo test`:
+//! The rung 4 and clip 1 tests note each line they print (each export,
+//! each judgement and each control's miss) with `bench::note`, so that
+//! hw-test's report holds them: it runs Tier 2 without `--nocapture`,
+//! and drops what a passing test prints to stderr.
+//!
+//! Three tests run at Tier 1, in plain `cargo test`:
 //!
 //! - `the_insv_bench_measures_a_small_pair`: the bench's twin on synth's
 //!   small camera file, 4 frames on lavapipe in software, a warm-up and
 //!   one run: the row's shape (`row_shape`) and the decode path's check
 //!   (`decoded_on`), each with its controls, not the speed.
+//! - `the_preview_judge_reads_a_turning_pair_a_stretch_at_a_time`: the
+//!   clip 1 and rung 4 tests' judge (`judge_pair`, reading the lenses a
+//!   stretch at a time through `LensReader`) and their reference rig
+//!   (`reference_rig`), on an export of a small camera file whose rig
+//!   turns, against the whole file judged at once, with controls.
+//! - `the_other_driver_rule_fails_on_each_of_its_arms`: rung 4's still
+//!   judge (`by_the_other_driver_rule`) on copies of a still that fail
+//!   each of its four arms alone.
 //!
 //! Run the Tier 2 tests with `cargo xtask hw-test`; plain `cargo test`
 //! lists them as ignored.
@@ -80,7 +93,7 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use common::{
@@ -123,9 +136,10 @@ use spherecut_render::{
 };
 use spherecut_sphere::orient::Ypr;
 use spherecut_sphere::rig::{Rig, Tune};
-use spherecut_synth::insv::{InsvSpec, write_insv};
+use spherecut_synth::insv::{InsvSpec, Records, write_insv};
+use spherecut_synth::lens::{x5_like, x5_like_planted};
 use spherecut_synth::media::{self as synth, PERF_5K7_8BIT, PERF_8K_8BIT};
-use spherecut_synth::project::stitch_fixture;
+use spherecut_synth::project::{moving_spec, stitch_fixture};
 use spherecut_testkit::control::must_fail;
 use spherecut_testkit::memory::{self, CLEAR_REFS, MemoryRecord, peak_rss_growth_kib};
 use spherecut_testkit::{bench, samples, tier2};
@@ -133,6 +147,15 @@ use spherecut_testkit::{bench, samples, tier2};
 /// PLAN's least: the software encoders' floor here (theirs are Tier 1's),
 /// and a VA-API format's until odin measures it.
 const PLAN_FLOORS: (f64, f64) = (40.0, 0.98);
+
+/// `line` printed, and noted under the report's Benchmarks section
+/// (`bench::note`): hw-test runs the Tier 2 tests without `--nocapture`,
+/// so a passing test's printed lines never reach its report, and only
+/// what goes to `SPHERECUT_BENCH_OUT` does.
+fn say(line: &str) {
+    eprintln!("{line}");
+    bench::note(line);
+}
 
 /// The GPU the tests render on: `SPHERECUT_ADAPTER`'s, else the best
 /// there is; a skip when that is a CPU or there is none. One that is
@@ -1552,17 +1575,30 @@ const H264_VAAPI_FLOOR: (f64, f64) = (47.7, 0.994);
 /// hevc_vaapi's, as [`cases`] holds it.
 const HEVC_VAAPI_FLOOR: (f64, f64) = (50.1, 0.995);
 
+/// A fault a Tier 1 control plants in [`LensReader`]; never on the
+/// hardware.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReaderFault {
+    None,
+    /// The frame each lens decoded past a stretch's end is dropped, not
+    /// handed out at the next stretch's start.
+    ForgetsAhead,
+}
+
 /// Frames of each lens of a camera's file decoded in software, from the
 /// start, by the stream each track names, as `common::lens_frames`
 /// decodes them, handed out a stretch at a time ([`LensReader::upto`]):
 /// every frame of an 8K pair, held at once, would take gigabytes.
 struct LensReader {
     decs: [Box<dyn spherecut_media::backend::VideoDecode>; 2],
+    /// The output frames [`judge_pair`] judges at once: [`STRETCH`].
+    stretch: usize,
     /// The last frame each lens handed out, shown at the next stretch's
     /// start.
     held: [Option<Arc<VideoFrame>>; 2],
     /// A frame decoded past the last stretch's end.
     ahead: [Option<Arc<VideoFrame>>; 2],
+    fault: ReaderFault,
 }
 
 impl LensReader {
@@ -1584,8 +1620,10 @@ impl LensReader {
         });
         LensReader {
             decs,
+            stretch: STRETCH,
             held: [None, None],
             ahead: [None, None],
+            fault: ReaderFault::None,
         }
     }
 
@@ -1609,7 +1647,9 @@ impl LensReader {
                     if frames.is_empty() {
                         frames.push(f.clone());
                     }
-                    self.ahead[k] = Some(f);
+                    if self.fault != ReaderFault::ForgetsAhead {
+                        self.ahead[k] = Some(f);
+                    }
                     break;
                 }
                 frames.push(f);
@@ -1620,17 +1660,17 @@ impl LensReader {
     }
 }
 
-/// The frames judged at once by [`judge_pair`].
+/// The frames judged at once by [`judge_pair`] on the hardware.
 const STRETCH: usize = 8;
 
 /// Each frame of `out`, `project`'s export, against the pair reference
-/// of `master`'s lenses ([`pair_references`]) through `rig` with
-/// `gains`, rendered on `gpu` in `yuv`, a stretch of frames at a time:
-/// each one's luma PSNR and SSIM.
+/// of the lenses `lenses` reads ([`pair_references`]) through `rig` with
+/// `gains`, rendered on `gpu` in `yuv`, a stretch of `lenses.stretch`
+/// frames at a time: each one's luma PSNR and SSIM.
 fn judge_pair(
     gpu: &Gpu,
     project: &Project,
-    master: &Path,
+    mut lenses: LensReader,
     out: &Path,
     rig: &Rig,
     gains: &Gains,
@@ -1638,7 +1678,6 @@ fn judge_pair(
 ) -> Vec<(f64, f64)> {
     let plan = FramePlan::new(project.the_clip().source, project.the_sequence().rate).unwrap();
     let size = project.the_sequence().output.size();
-    let mut lenses = LensReader::open(master);
     let mut dec = open(out);
     let stop = StopToken::never();
     let SeekOutcome::Frame { frame, .. } = dec.seek(Time::ZERO, SeekMode::Exact, &stop).unwrap()
@@ -1650,7 +1689,7 @@ fn judge_pair(
     let mut n = 0u64;
     while next.is_some() {
         let mut got = Vec::new();
-        while got.len() < STRETCH {
+        while got.len() < lenses.stretch {
             let Some(f) = next.take() else {
                 break;
             };
@@ -1741,7 +1780,15 @@ fn stitched_export_matches_preview() {
         } else {
             YuvLayout::I420
         };
-        let m = judge_pair(&gpu, project, &clip1, &out, &rig, &off, yuv);
+        let m = judge_pair(
+            &gpu,
+            project,
+            LensReader::open(&clip1),
+            &out,
+            &rig,
+            &off,
+            yuv,
+        );
         std::fs::remove_file(&out).ok();
         assert_eq!(m.len() as u64, r.frames, "clip 1 {what}: frames judged");
         let (w, psnr, ssim) = (
@@ -1764,8 +1811,7 @@ fn stitched_export_matches_preview() {
             w.0,
             w.1,
         );
-        eprintln!("{line}");
-        bench::note(line);
+        say(&line);
         w
     };
     let mut failed = Vec::new();
@@ -1781,12 +1827,16 @@ fn stitched_export_matches_preview() {
             let project = camera_project(&clip1, output, codec, EncoderChoice::Vaapi, None);
             let w = export(&project, &what, ExportFault::default());
             match within(w, floor) {
-                Ok(()) => eprintln!(
-                    "clip 1 {what}: {:.2} dB and {:.5} above its floor {floor:?}",
+                Ok(()) => say(&format!(
+                    "clip 1 {what} on {adapter}: {:.2} dB and {:.5} above its floor {floor:?}",
                     w.0 - floor.0,
                     w.1 - floor.1
-                ),
-                Err(why) => failed.push(format!("clip 1 {what}: {why}, under {floor:?}")),
+                )),
+                Err(why) => {
+                    let line = format!("clip 1 {what} on {adapter}: {why}, under {floor:?}");
+                    say(&line);
+                    failed.push(line);
+                }
             }
         }
     }
@@ -1821,11 +1871,12 @@ fn stitched_export_matches_preview() {
             &format!("clip 1 {what} keeps its floor"),
             within(w, H264_VAAPI_FLOOR),
         );
-        eprintln!(
-            "clip 1 {what}: missed ({why}): {:.2} dB and {:.5} under its floor",
+        say(&format!(
+            "clip 1 {what} on {adapter}: missed ({why}): {:.2} dB and {:.5} under its floor \
+             {H264_VAAPI_FLOOR:?}",
             H264_VAAPI_FLOOR.0 - w.0,
             H264_VAAPI_FLOOR.1 - w.1
-        );
+        ));
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
@@ -1867,7 +1918,10 @@ fn by_the_other_driver_rule(got: &Image, want: &Image) -> (OtherDriver, Result<(
     let (g, w) = (rgb_view(got), rgb_view(want));
     let psnr = compare::psnr(g, w).unwrap();
     let ssim = compare::ssim(g, w).unwrap();
-    let past = compare::diff_stats(g, w, 4.0 / 255.0).unwrap();
+    // Half an LSB past 4: a channel exactly 4 LSB off is (v + 4) / 255
+    // − v / 255 in f64, a rounding above 4.0 / 255.0 for some v, which
+    // a threshold of 4.0 / 255.0 counted as past 4.
+    let past = compare::diff_stats(g, w, 4.5 / 255.0).unwrap();
     let d = OtherDriver {
         psnr,
         ssim,
@@ -2002,9 +2056,9 @@ fn rung4_on_the_hardware_adapter() {
                 .zip(references[at].1.iter().map(Vec::as_slice)),
         );
         let w = worst(&m);
-        eprintln!(
-            "{what} on {}: {} through {} in {took:.2} s, decoded on {}{}; worst luma PSNR {:.2} \
-             dB, SSIM {:.5}",
+        say(&format!(
+            "rung 4 {what} on {}: {} frames through {} in {took:.2} s, decoded on {}{}; worst \
+             luma PSNR {:.2} dB, SSIM {:.5}",
             gpu.caps.info.name,
             r.frames,
             r.encoder,
@@ -2015,16 +2069,20 @@ fn rung4_on_the_hardware_adapter() {
                 .map_or(String::new(), |f| format!(" (fell back: {})", f.reason)),
             w.0,
             w.1
-        );
+        ));
         w
     };
     let mut judged = |what: &str, w: (f64, f64), floor: (f64, f64)| match within(w, floor) {
-        Ok(()) => eprintln!(
-            "{what}: {:.2} dB and {:.5} above its floor {floor:?}",
+        Ok(()) => say(&format!(
+            "rung 4 {what}: {:.2} dB and {:.5} above its floor {floor:?}",
             w.0 - floor.0,
             w.1 - floor.1
-        ),
-        Err(why) => failed.push(format!("{what} on {adapter}: {why}, under {floor:?}")),
+        )),
+        Err(why) => {
+            let line = format!("rung 4 {what}: {why}, under {floor:?}");
+            say(&line);
+            failed.push(line);
+        }
     };
     // (i) rung 4's four cells of the fixture on the hardware adapter,
     // decoded where doctor's checks pick, and on lavapipe in software,
@@ -2039,7 +2097,7 @@ fn rung4_on_the_hardware_adapter() {
     for (cell, output, codec, floor) in cells {
         let project = on_the_seam(&f.fixed, output, codec, EncoderChoice::Software);
         let w = export(&hw, Decoder::Auto, &project, cell, ExportFault::default());
-        judged(&format!("{cell} on the hardware adapter"), w, floor);
+        judged(&format!("{cell} on {adapter}"), w, floor);
         let w = export(
             lavapipe,
             Decoder::Software,
@@ -2052,17 +2110,18 @@ fn rung4_on_the_hardware_adapter() {
             default_tune: true,
             ..ExportFault::default()
         };
-        let w = export(&hw, Decoder::Auto, &project, cell, dropped);
+        let dropped_cell = format!("{cell}, tune dropped");
+        let w = export(&hw, Decoder::Auto, &project, &dropped_cell, dropped);
         let why = must_fail(
             &format!("{cell} with the tune dropped on {adapter} keeps its floor"),
             within(w, floor),
         );
-        eprintln!(
-            "{cell} with the tune dropped on {adapter}: missed ({why}): {:.2} dB and {:.5} under \
-             its floor",
+        say(&format!(
+            "rung 4 {dropped_cell} on {adapter}: missed ({why}): {:.2} dB and {:.5} under its \
+             floor {floor:?}",
             floor.0 - w.0,
             floor.1 - w.1
-        );
+        ));
     }
     // (iii) each output through h264_vaapi and hevc_vaapi, at M2's Tier
     // 2 floors.
@@ -2074,7 +2133,7 @@ fn rung4_on_the_hardware_adapter() {
             let what = format!("{look} {encoder}");
             let project = on_the_seam(&f.fixed, output, codec, EncoderChoice::Vaapi);
             let w = export(&hw, Decoder::Auto, &project, &what, ExportFault::default());
-            judged(&what, w, floor);
+            judged(&format!("{what} on {adapter}"), w, floor);
         }
     }
     // (ii) the hardware adapter's still of the first pair against
@@ -2084,7 +2143,13 @@ fn rung4_on_the_hardware_adapter() {
     let want = first_still(lavapipe, &flat, &lenses, &rig, &f.fixed_gains);
     let got = first_still(&hw, &flat, &lenses, &rig, &f.fixed_gains);
     let (d, verdict) = by_the_other_driver_rule(&got, &want);
-    eprintln!("the first pair's still on {adapter} against lavapipe's: {d}");
+    say(&format!(
+        "rung 4 the first pair's still on {adapter} against lavapipe's: {d}{}",
+        verdict
+            .as_ref()
+            .err()
+            .map_or(String::new(), |why| format!(": fails the rule ({why})"))
+    ));
     if let Err(why) = verdict {
         failed.push(format!(
             "the first pair's still on {adapter} against lavapipe's: {why}"
@@ -2102,6 +2167,322 @@ fn rung4_on_the_hardware_adapter() {
         "the still with the tune dropped keeps the other-driver rule",
         verdict,
     );
-    eprintln!("the still with the tune dropped on {adapter}: {d}: missed ({why})");
+    say(&format!(
+        "rung 4 the first pair's still with the tune dropped on {adapter} against lavapipe's: \
+         {d}: missed ({why})"
+    ));
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+// Tier 1's holds on the hardware tests' judges.
+
+/// The name of a run's folder for [`turning_small`], before the id of
+/// its process.
+const TURNING_RUN: &str = "export-turning-small-";
+
+/// Synth's small camera file (`InsvSpec::small()`, 2 × 384²) cut to its
+/// first 8 frames, its rig turning as the moving twin's does
+/// (`moving_spec`: about +Y at 30° a second), so that a lens shown a
+/// frame late, or a frame read out of turn, differs. Written once a
+/// binary, into a folder of this binary's kept for the run; the folders
+/// of runs that have ended go first, so that they don't pile up.
+fn turning_small() -> &'static Path {
+    static MASTER: OnceLock<PathBuf> = OnceLock::new();
+    MASTER.get_or_init(|| {
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR"));
+        for e in std::fs::read_dir(root).into_iter().flatten().flatten() {
+            let name = e.file_name();
+            let pid = name
+                .to_str()
+                .and_then(|n| n.strip_prefix(TURNING_RUN))
+                .and_then(|p| p.parse::<u32>().ok());
+            if let Some(pid) = pid
+                && !Path::new(&format!("/proc/{pid}")).exists()
+            {
+                std::fs::remove_dir_all(e.path()).ok();
+            }
+        }
+        let dir = root.join(format!("{TURNING_RUN}{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let small = InsvSpec::small();
+        let (frames, rate) = (8, small.rate);
+        let mut spec = InsvSpec {
+            name: "VID_20250101_120000_00_009.insv".into(),
+            frames,
+            records: Records::x5_like(
+                std::slice::from_ref(&x5_like()),
+                &x5_like_planted(),
+                frames,
+                rate,
+            ),
+            ..small
+        };
+        spec.rig.motion = moving_spec().rig.motion;
+        let began = Instant::now();
+        let master = write_insv(&spec, &dir).unwrap().master;
+        eprintln!(
+            "wrote the turning small file in {:.3} s",
+            began.elapsed().as_secs_f64()
+        );
+        master
+    })
+}
+
+/// Whether two judges of one export gave the same numbers, frame for
+/// frame and to the bit; when not, the first frame that differs.
+fn same_judge(got: &[(f64, f64)], want: &[(f64, f64)]) -> Result<(), String> {
+    if got.len() != want.len() {
+        return Err(format!("{} frames judged, not {}", got.len(), want.len()));
+    }
+    let differs = |(g, w): (&(f64, f64), &(f64, f64))| {
+        g.0.to_bits() != w.0.to_bits() || g.1.to_bits() != w.1.to_bits()
+    };
+    match got.iter().zip(want).position(differs) {
+        None => Ok(()),
+        Some(n) => Err(format!("frame {n} judged {:?}, not {:?}", got[n], want[n])),
+    }
+}
+
+/// Whether two rigs are the same; which lenses differ when not.
+fn same_rig(got: &Rig, want: &Rig) -> Result<(), String> {
+    if got == want {
+        return Ok(());
+    }
+    let lenses: Vec<usize> = (0..2)
+        .filter(|&b| got.lenses[b] != want.lenses[b])
+        .collect();
+    Err(format!("lenses {lenses:?} differ, or the seam's numbers"))
+}
+
+/// `project`'s stored camera source with `change` made to it, its rig at
+/// the tracks' sides in `report`'s file.
+fn rig_with(
+    project: &Project,
+    report: &ProbeReport,
+    change: impl FnOnce(&mut spherecut_core::project::DualFisheye),
+) -> Rig {
+    let spherecut_core::project::Source::DualFisheye(d) = &project.media()[0].source else {
+        panic!("not a camera's source");
+    };
+    let mut d = (**d).clone();
+    change(&mut d);
+    d.rig(sides_of(report, d.tracks)).unwrap()
+}
+
+/// Tier 1's hold on [`stitched_export_matches_preview`]'s judge
+/// ([`judge_pair`], [`LensReader`] and [`reference_rig`]): synth's small
+/// camera file, its rig turning ([`turning_small`]), made a project by
+/// [`camera_project`], flat 1:1 at 1080 on the side seam, exported on
+/// lavapipe in software, its 8 frames. [`reference_rig`] of the file is
+/// the rig the export builds from the project ([`stored_rig`]); the judge
+/// a stretch of 8 frames at a time ([`STRETCH`], the hardware's) and 3 at
+/// a time gives the numbers the whole file judged at once gives, to the
+/// bit, through `common::pair_references` of every frame of each lens
+/// (`common::lens_frames`); and every frame keeps PLAN's 40 dB and 0.98.
+/// Controls, each the same check given what must fail it: the reader
+/// that forgets the frame it read past a stretch's end, judged 3 frames
+/// at a time, against the whole file's numbers; the export with lens 1 a
+/// frame late, against PLAN's floor; and the rig with the other track
+/// forward, as a reference that read the front track wrongly would build
+/// it, against the export's rig and against PLAN's floor. It prints its
+/// time.
+#[test]
+fn the_preview_judge_reads_a_turning_pair_a_stretch_at_a_time() {
+    let began = Instant::now();
+    let master = turning_small();
+    let report = probe::probe(master).unwrap();
+    let gpu = common::gpu();
+    let scratch = Scratch::new("preview-judge");
+    let project = camera_project(master, SQUARE, Codec::H264, EncoderChoice::Software, None);
+    let export = |what: &str, fault: ExportFault| -> PathBuf {
+        let out = scratch.0.join(format!("{what}.mp4"));
+        let job = ExportJob {
+            decoder: Decoder::Software,
+            fault,
+            ..ExportJob::new(project.clone(), &out, gpu.clone())
+        };
+        let r = run(job).unwrap();
+        assert_eq!((r.frames, r.ten_bit), (8, false), "{what}");
+        out
+    };
+    let out = export("passing", ExportFault::default());
+    let off = Gains::Off {};
+    let judge = |reader: LensReader, out: &Path, rig: &Rig| {
+        judge_pair(gpu, &project, reader, out, rig, &off, YuvLayout::I420)
+    };
+
+    // The rig the test builds from the file is the export's.
+    let rig = reference_rig(master, &report);
+    same_rig(&rig, &stored_rig(&project, &report)).unwrap();
+
+    // A stretch at a time, as the whole file at once.
+    let all: Vec<u64> = (0..8).collect();
+    let got = frames(&out);
+    let want = pair_references(
+        gpu,
+        &project,
+        &lens_frames(master),
+        &rig,
+        &off,
+        YuvLayout::I420,
+        &all,
+    );
+    let whole = measure(
+        got.iter()
+            .map(|g| g.as_ref())
+            .zip(want.iter().map(Vec::as_slice)),
+    );
+    let eights = judge(LensReader::open(master), &out, &rig);
+    same_judge(&eights, &whole).unwrap();
+    let threes = |fault| LensReader {
+        stretch: 3,
+        fault,
+        ..LensReader::open(master)
+    };
+    same_judge(&judge(threes(ReaderFault::None), &out, &rig), &whole).unwrap();
+    let w = worst(&whole);
+    within(w, PLAN_FLOORS).unwrap();
+    eprintln!(
+        "the turning small file's export: worst luma PSNR {:.2} dB, SSIM {:.5}, against PLAN's \
+         {PLAN_FLOORS:?}",
+        w.0, w.1
+    );
+
+    // Controls.
+    let forgets = judge(threes(ReaderFault::ForgetsAhead), &out, &rig);
+    let why = must_fail(
+        "the reader that forgets the frame it read ahead judges as the whole file does",
+        same_judge(&forgets, &whole),
+    );
+    eprintln!("the reader that forgets the frame it read ahead: {why}");
+    let late = export(
+        "lens-1-late",
+        ExportFault {
+            late: [0, 1],
+            ..ExportFault::default()
+        },
+    );
+    let w = worst(&judge(LensReader::open(master), &late, &rig));
+    let why = must_fail(
+        "lens 1 a frame late keeps PLAN's floor",
+        within(w, PLAN_FLOORS),
+    );
+    eprintln!("lens 1 a frame late: missed ({why})");
+    let flipped = rig_with(&project, &report, |d| d.front_track = 1);
+    must_fail(
+        "the rig with the other track forward is the export's",
+        same_rig(&flipped, &stored_rig(&project, &report)),
+    );
+    let w = worst(&judge(LensReader::open(master), &out, &flipped));
+    let why = must_fail(
+        "the export judged through the rig with the other track forward keeps PLAN's floor",
+        within(w, PLAN_FLOORS),
+    );
+    eprintln!("the rig with the other track forward: missed ({why})");
+    drop(scratch);
+    eprintln!(
+        "the_preview_judge_reads_a_turning_pair_a_stretch_at_a_time: {:.3} s",
+        began.elapsed().as_secs_f64()
+    );
+}
+
+/// `still` with the pixels `which` (by their index in row order) moved by
+/// `lsb` on every channel, up where there is room and down where there
+/// isn't, or by turns up and down where `by_turns` says, as the pixel's
+/// index is even or odd.
+fn moved(still: &Image, which: std::ops::Range<usize>, lsb: u8, by_turns: bool) -> Image {
+    let Pixels::Rgb8(rgb) = &still.pixels else {
+        panic!("an 8-bit still")
+    };
+    let mut rgb = rgb.clone();
+    for i in which {
+        let down = by_turns && i % 2 == 1;
+        for v in &mut rgb[3 * i..3 * i + 3] {
+            *v = match v.checked_add(lsb) {
+                Some(up) if !down => up,
+                _ if *v >= lsb => *v - lsb,
+                _ => *v + lsb,
+            };
+        }
+    }
+    Image {
+        pixels: Pixels::Rgb8(rgb),
+        ..still.clone()
+    }
+}
+
+/// Tier 1's hold on [`rung4_on_the_hardware_adapter`]'s still judge,
+/// [`by_the_other_driver_rule`]: the still of the first pair of
+/// [`turning_small`]'s camera project ([`first_still`], flat 1:1 at 1080
+/// on the side seam, on lavapipe) against itself keeps the rule, and so
+/// does a copy at its bounds (4 pixels more than 4 LSB off, the largest
+/// 8). Controls, each a copy that fails the rule on one arm alone, its
+/// words naming that arm and no other: five pixels 5 LSB off (more than
+/// 4 pixels past 4 LSB), one pixel 9 LSB off (past 8), every pixel 4 LSB
+/// off (PSNR under 48 dB, no pixel past 4 LSB) and every pixel 1 LSB off
+/// by turns up and down (SSIM under 0.995 at a PSNR of 48.1 dB); and, as
+/// the hardware test's control, the still of a rig whose lens B is yawed
+/// 1°. It prints its time.
+#[test]
+fn the_other_driver_rule_fails_on_each_of_its_arms() {
+    let began = Instant::now();
+    let master = turning_small();
+    let report = probe::probe(master).unwrap();
+    let gpu = common::gpu();
+    let project = camera_project(master, SQUARE, Codec::H264, EncoderChoice::Software, None);
+    let lenses = lens_frames(master);
+    let off = Gains::Off {};
+    let want = first_still(gpu, &project, &lenses, &stored_rig(&project, &report), &off);
+    let pixels = (want.width * want.height) as usize;
+    let rule = |got: &Image| by_the_other_driver_rule(got, &want);
+
+    let (d, verdict) = rule(&want);
+    verdict.unwrap();
+    eprintln!("the still against itself: {d}");
+    let edge = moved(&moved(&want, 0..3, 5, false), 3..4, 8, false);
+    let (d, verdict) = rule(&edge);
+    verdict.unwrap_or_else(|why| panic!("at the rule's bounds: {d}: {why}"));
+    assert_eq!((d.past_4, d.largest_lsb.round()), (4, 8.0), "{d}");
+    eprintln!("at the rule's bounds: {d}");
+
+    // Each arm alone.
+    let arm = |what: &str, got: &Image, words: &str| {
+        let (d, verdict) = rule(got);
+        let why = must_fail(what, verdict);
+        assert!(
+            why.contains(words) && !why.contains(';'),
+            "{what} fails on another arm too, or another alone: {d}: {why}"
+        );
+        eprintln!("{what}: {d}: fails ({why})");
+    };
+    arm(
+        "five pixels 5 LSB off keep the rule",
+        &moved(&want, 0..5, 5, false),
+        "pixels more than 4 LSB off",
+    );
+    arm(
+        "a pixel 9 LSB off keeps the rule",
+        &moved(&want, 0..1, 9, false),
+        "LSB off at",
+    );
+    arm(
+        "every pixel 4 LSB off keeps the rule",
+        &moved(&want, 0..pixels, 4, false),
+        "PSNR",
+    );
+    arm(
+        "every pixel 1 LSB off by turns keeps the rule",
+        &moved(&want, 0..pixels, 1, true),
+        "SSIM",
+    );
+
+    // The hardware test's control.
+    let yawed = rig_with(&project, &report, |d| d.tune.lenses[1].ypr_deg[0] += 1.0);
+    let (d, verdict) = rule(&first_still(gpu, &project, &lenses, &yawed, &off));
+    let why = must_fail("the still of lens B yawed 1° keeps the rule", verdict);
+    eprintln!("the still of lens B yawed 1°: {d}: fails ({why})");
+    eprintln!(
+        "the_other_driver_rule_fails_on_each_of_its_arms: {:.3} s",
+        began.elapsed().as_secs_f64()
+    );
 }
