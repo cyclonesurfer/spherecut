@@ -262,12 +262,20 @@ Current benchmarks:
   row only, H.264 at High from the 5.7K clip at 30 fps or more (PLAN's
   real-time export); the other three are recorded. After them comes
   F095's row, `export 4k30 h264_vaapi high, vulkan video decode`: the
-  gate's project, its single stream decoded on Vulkan Video download
-  (`Decoder::Vulkan`), with the same stages and notes, recorded and
-  gating nothing. Where it didn't decode on Vulkan Video with no
-  fallback, or failed, it is noted as not measured, with the path it
-  found or its error, and the test asserts that path after the gate's
-  assert, so that F095's row never keeps the gate from being judged.
+  gate's project, its single stream (the clip is HEVC Main, 8-bit
+  4:2:0) decoded on Vulkan Video download (`Decoder::Vulkan`), with the
+  same stages and notes, recorded and gating nothing. It runs only
+  where doctor's decode checks, run on the test's GPU, find Vulkan
+  Video decoding HEVC Main; where they don't, the row is noted as not
+  measured with doctor's verdict (its result, reason and fault) and,
+  once the gate's assert has passed, the test skips with a
+  `TIER2-SKIP:` line naming that verdict and the gate's fps, so that a
+  machine without Vulkan Video HEVC decode reads as skipped, never as
+  failed. Where they find it decodes and a run didn't decode on Vulkan
+  Video with no fallback, or failed, the row is noted as not measured,
+  with the path it found or its error, and the test asserts that path
+  after the gate's assert, so that F095's row never keeps the gate
+  from being judged.
 - **`bench_export_vaapi_levels`** (M2.5, M2 plan section 8.3, same
   file): each of Mesa's quality levels for VA-API's encoders, as
   FFmpeg's `compression_level` sets them (`quality_level` in

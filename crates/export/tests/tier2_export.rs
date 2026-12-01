@@ -24,10 +24,14 @@
 //!   and as a draft. The gate is the default's 30 fps (PLAN's real-time
 //!   criterion). After them, F095's row (`export 4k30 h264_vaapi high,
 //!   vulkan video decode`): the default's project decoding its single
-//!   stream on Vulkan Video download, recorded and gating nothing, or
-//!   noted as not measured with the path it found; its path is asserted
-//!   after the gate's. Each row notes the machine's memory as each run
-//!   began and its change over the run (F094).
+//!   stream (HEVC Main) on Vulkan Video download, recorded and gating
+//!   nothing. Where doctor's decode checks find Vulkan Video can't decode
+//!   HEVC Main, the row is noted as not measured with doctor's verdict and
+//!   the test skips, naming it, after the gate's assert; where they find
+//!   it can, a run that decoded elsewhere is noted as not measured with
+//!   the path it found, and its path is asserted after the gate's. Each
+//!   row notes the machine's memory as each run began and its change
+//!   over the run (F094).
 //! - `bench_export_vaapi_levels`: section 8.3's table, each of Mesa's
 //!   quality levels in H.264 and HEVC (and AV1 where it works) at 4K
 //!   from the 5.7K clip: its speed, its worst luma PSNR against the
@@ -70,7 +74,7 @@
 //! hw-test's report holds them: it runs Tier 2 without `--nocapture`,
 //! and drops what a passing test prints to stderr.
 //!
-//! Three tests run at Tier 1, in plain `cargo test`:
+//! Four tests run at Tier 1, in plain `cargo test`:
 //!
 //! - `the_insv_bench_measures_a_small_pair`: the bench's twin on synth's
 //!   small camera file, 4 frames on lavapipe in software, a warm-up and
@@ -84,6 +88,9 @@
 //! - `the_other_driver_rule_fails_on_each_of_its_arms`: rung 4's still
 //!   judge (`by_the_other_driver_rule`) on copies of a still that fail
 //!   each of its four arms alone.
+//! - `the_f095_row_runs_where_doctor_finds_vulkan_video_decoding`: F095's
+//!   row's gate (`vulkan_decodes`) on made-up decode checks, with a
+//!   control for each way doctor can find Vulkan Video doesn't decode.
 //!
 //! Run the Tier 2 tests with `cargo xtask hw-test`; plain `cargo test`
 //! lists them as ignored.
@@ -565,6 +572,50 @@ fn decoded_on(report: &DecodeReport, want: &str) -> Result<(), String> {
     }
 }
 
+/// Doctor's verdict on Vulkan Video decoding `format` (its
+/// [`Check::format`], `None` for a stream no check covers), from its
+/// decode `checks`: `Ok` where a Vulkan Video check of `format` works,
+/// as [`chosen_path`] reads them, else doctor's words on why not.
+fn vulkan_decodes(checks: &[Check], format: Option<&str>) -> Result<(), String> {
+    let Some(format) = format else {
+        return Err("no check covers the clip's stream".to_owned());
+    };
+    let found: Vec<&Check> = checks
+        .iter()
+        .filter(|c| c.format == format && c.path == VULKAN_VIDEO)
+        .collect();
+    if found.iter().any(|c| c.result == CheckResult::Works) {
+        return Ok(());
+    }
+    if found.is_empty() {
+        return Err(format!("doctor has no Vulkan Video check of {format}"));
+    }
+    let verdicts: Vec<String> = found
+        .iter()
+        .map(|c| {
+            let result = match c.result {
+                CheckResult::Works => "works",
+                CheckResult::Fails => "fails",
+                CheckResult::NotTested => "not tested",
+            };
+            let fault = c.fault.map_or(String::new(), |f| {
+                let f = match f {
+                    doctor::Fault::Ffmpeg => "this FFmpeg build",
+                    doctor::Fault::Driver => "driver",
+                    doctor::Fault::WrongOutput => "wrong output",
+                };
+                format!(" ({f})")
+            });
+            format!(
+                "doctor's Vulkan Video decode of {format} ({}) {result}: {}{fault}",
+                c.codec,
+                c.reason.as_deref().unwrap_or("no reason given")
+            )
+        })
+        .collect();
+    Err(verdicts.join("; "))
+}
+
 /// `project` exported on `gpu` through VA-API alone, its source decoded
 /// as `decoder` says, once to warm up and [`bench::runs`] times: frames a
 /// second over the whole export, and each stage's time a frame, recorded
@@ -741,17 +792,48 @@ fn bench_export_4k30_vaapi() {
         ),
     }
     // F095's row (M3 plan amendment 7): the gate's project, its single
-    // stream decoded on Vulkan Video download, recorded after the four
-    // and gating nothing; where it didn't decode there, or failed, it is
-    // noted as not measured, with the path it found or its error. Its
-    // path is asserted after the gate's, so that neither hides the other.
-    let vulkan = bench_export(&gpu, F095_ROW, &h264, false, Decoder::Vulkan, &scratch.0);
+    // stream (the HEVC 8-bit 5.7K clip) decoded on Vulkan Video download,
+    // recorded after the four and gating nothing. Where doctor's decode
+    // checks find Vulkan Video can't decode the clip's format it doesn't
+    // run: it is noted as not measured with doctor's verdict, and once
+    // the gate is judged the test skips, naming it. Where they find it
+    // can, a run that didn't decode there, or failed, is noted as not
+    // measured with the path it found or its error, and that path is
+    // asserted after the gate's, so that neither hides the other.
+    let checks = doctor::decode_checks(&node_of(&gpu));
+    let format = clip_format(&clip);
+    let verdict = vulkan_decodes(&checks, format);
+    let vulkan = match &verdict {
+        Ok(()) => Some(bench_export(
+            &gpu,
+            F095_ROW,
+            &h264,
+            false,
+            Decoder::Vulkan,
+            &scratch.0,
+        )),
+        Err(why) => {
+            bench::not_measured(
+                F095_ROW,
+                format!("Vulkan Video can't decode the clip here: {why}"),
+            );
+            None
+        }
+    };
     assert!(
         fps >= 30.0,
         "a 4K30 export of the 5.7K clip in H.264 at High runs at {fps:.1} fps, under real time"
     );
-    if let Err(why) = vulkan {
-        panic!("F095's row didn't decode on Vulkan Video with no fallback: {why}");
+    match (verdict, vulkan) {
+        (Err(why), _) => tier2::skip(format!(
+            "F095's row: Vulkan Video can't decode the 5.7K clip ({}) here: {why} (the gate \
+             passed at {fps:.1} fps)",
+            format.unwrap_or("a format no check covers")
+        )),
+        (Ok(()), Some(Err(why))) => {
+            panic!("F095's row didn't decode on Vulkan Video with no fallback: {why}")
+        }
+        _ => {}
     }
 }
 
@@ -1039,8 +1121,10 @@ fn blended(project: &Project, rig: &Rig, step: u32) -> (usize, usize) {
 
 /// K3's bound on a pair's peak RSS growth in MiB for the decode path
 /// named `path`: 2.2 × lens 0 by itself, as odin measured the pair
-/// decode at 0444568 (542 MiB on VA-API download, 497 on Vulkan Video
-/// download, 2706 in software); none for another path.
+/// decode on 0444568's code, each run in a child process of its own
+/// (hw-reports/odin-b27c0f9-m31.md:387-389: 542 MiB on VA-API download,
+/// 497 on Vulkan Video download, 2706 in software, 2.2 × 246.36, 225.79
+/// and 1230.06 MiB rounded); none for another path.
 fn k3_bound_mib(path: &str) -> Option<f64> {
     match path {
         VAAPI => Some(542.0),
@@ -1167,7 +1251,8 @@ impl InsvRow {
             bench::note(match self.k3_bound_mib {
                 Some(b) => format!(
                     "{name}: K3's bound for its peak rss growth decoding on {} is {b:.0} MiB \
-                     (2.2 x lens 0 alone, as odin measured the pair decode at 0444568); the \
+                     (2.2 x lens 0 alone, hw-reports/odin-b27c0f9-m31.md:387-389, odin's \
+                     pair decode on 0444568's code); the \
                      export's growth also holds the render's and the encoder's buffers",
                     self.decode.path
                 ),
@@ -1431,6 +1516,105 @@ fn the_insv_bench_measures_a_small_pair() {
     );
 }
 
+/// Tier 1's hold on F095's row's gate ([`vulkan_decodes`]): doctor's
+/// Vulkan Video check of the clip's format working lets the row run,
+/// and so does one among others. Controls, each a set of checks that
+/// must keep the row from running, its words naming doctor's verdict:
+/// the check failing (its reason and fault), not tested, working on
+/// VA-API alone, working for another format, no check of the format,
+/// and a stream no check covers.
+#[test]
+fn the_f095_row_runs_where_doctor_finds_vulkan_video_decoding() {
+    let check = |format: &str, path: &str, result, reason: Option<&str>, fault| Check {
+        format: format.to_owned(),
+        path: path.to_owned(),
+        codec: "hevc".to_owned(),
+        result,
+        reason: reason.map(str::to_owned),
+        fault,
+        ffmpeg_log: Vec::new(),
+    };
+    let works = check("HEVC Main", VULKAN_VIDEO, CheckResult::Works, None, None);
+    let main = Some("HEVC Main");
+    vulkan_decodes(std::slice::from_ref(&works), main).unwrap();
+    let others = [
+        check(
+            "H.264 High",
+            VULKAN_VIDEO,
+            CheckResult::Fails,
+            Some("no"),
+            None,
+        ),
+        check("HEVC Main", "vaapi", CheckResult::Works, None, None),
+        works.clone(),
+    ];
+    vulkan_decodes(&others, main).unwrap();
+
+    for (what, checks, format, words) in [
+        (
+            "a failing check",
+            vec![check(
+                "HEVC Main",
+                VULKAN_VIDEO,
+                CheckResult::Fails,
+                Some("the picture differs from software's"),
+                Some(doctor::Fault::WrongOutput),
+            )],
+            main,
+            "fails: the picture differs from software's (wrong output)",
+        ),
+        (
+            "a check not tested",
+            vec![check(
+                "HEVC Main",
+                VULKAN_VIDEO,
+                CheckResult::NotTested,
+                Some("no Vulkan device"),
+                None,
+            )],
+            main,
+            "not tested: no Vulkan device",
+        ),
+        (
+            "a check that works on VA-API alone",
+            vec![check("HEVC Main", "vaapi", CheckResult::Works, None, None)],
+            main,
+            "no Vulkan Video check of HEVC Main",
+        ),
+        (
+            "a check of another format",
+            vec![check(
+                "H.264 High",
+                VULKAN_VIDEO,
+                CheckResult::Works,
+                None,
+                None,
+            )],
+            main,
+            "no Vulkan Video check of HEVC Main",
+        ),
+        (
+            "no checks",
+            Vec::new(),
+            main,
+            "no Vulkan Video check of HEVC Main",
+        ),
+        (
+            "a stream no check covers",
+            vec![works.clone()],
+            None,
+            "no check covers the clip's stream",
+        ),
+    ] {
+        let why = must_fail(
+            &format!("{what} lets F095's row run"),
+            vulkan_decodes(&checks, format),
+        );
+        assert!(why.contains(words), "{what}: {why:?} doesn't say {words:?}");
+        eprintln!("{what}: {why}");
+    }
+}
+
 /// The decode path the export's chooser picks for a camera's pair whose
 /// lenses are in doctor's `format` from `checks` (K1's rule, M3 plan
 /// amendment 4, as `pipeline::pair_decode` reads it): Vulkan Video where
@@ -1456,7 +1640,19 @@ fn chosen_path(checks: &[Check], format: Option<&str>) -> &'static str {
 fn lens_format(master: &Path) -> Option<&'static str> {
     let report = probe::probe(master).unwrap();
     let track = report.camera_file.lenses.as_ref()?.tracks[0];
-    let s = report.streams.iter().find(|s| s.index == track)?;
+    format_of(report.streams.iter().find(|s| s.index == track)?)
+}
+
+/// Doctor's format of the first video stream of `clip`, a single
+/// stream's file, as the export reads it for its decode.
+fn clip_format(clip: &Path) -> Option<&'static str> {
+    let report = probe::probe(clip).unwrap();
+    format_of(report.streams.iter().find(|s| s.video.is_some())?)
+}
+
+/// Doctor's format of stream `s`: its [`Check::format`], `None` for a
+/// stream no check covers.
+fn format_of(s: &probe::StreamInfo) -> Option<&'static str> {
     let v = s.video.as_ref()?;
     doctor::check_format(s.codec.as_deref()?, v.bit_depth, v.chroma_subsampling)
 }
@@ -1749,7 +1945,7 @@ fn reference_rig(master: &Path, report: &ProbeReport) -> Rig {
 }
 
 #[test]
-#[ignore = "tier2: needs a GPU with VA-API encode, Vulkan Video, the X5 samples and hw-test's perf clips"]
+#[ignore = "tier2: needs a GPU with VA-API encode, Vulkan Video and the X5 samples"]
 fn stitched_export_matches_preview() {
     let gpu = hardware_gpu();
     let clip1 = samples::role("clip1_8k30");
