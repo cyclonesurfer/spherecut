@@ -43,7 +43,9 @@
 //!   where doctor's decode checks pick (run once, its time a row of its
 //!   own, `export decode checks`): the whole 5.7K30 twin of the perf pair
 //!   and all of clip 8 (`tripod_seam`), each a warm-up and
-//!   `SPHERECUT_BENCH_RUNS` runs (`measure_insv`). Each row records fps
+//!   `SPHERECUT_BENCH_RUNS` runs (`measure_insv`), each run in a child
+//!   process of its own (`export_insv_child`), so that its peak RSS growth
+//!   is measured as K3's was. Each row records fps
 //!   over the whole export, each stage's ms a frame, each run's peak RSS
 //!   growth (K3's bound for its path noted beside the 8K30 row's), the
 //!   decode path and the memory over each run (F094). Each row must
@@ -1137,6 +1139,18 @@ fn k3_bound_mib(path: &str) -> Option<f64> {
 /// The stages a row times, by [`parts`]'s names.
 const STAGES: [&str; 5] = ["decode", "render", "readback", "encode", "finish"];
 
+/// The process a measured run ran in: its id, and the exports it had
+/// run before (K3's rule: a run measured on its own is measured in a
+/// process of its own, one that has run none, testkit's `memory`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RanIn {
+    pid: u32,
+    exports_before: usize,
+}
+
+/// The exports this process has run through [`export_measured`].
+static EXPORTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// One row of [`bench_export_4k30_from_insv`], as [`measure_insv`]
 /// measured it.
 #[derive(Debug, Clone)]
@@ -1155,6 +1169,8 @@ struct InsvRow {
     /// Each measured run's peak RSS growth in MiB, or why it can't be
     /// measured here.
     rss_mib: Result<Vec<f64>, String>,
+    /// The process each measured run ran in.
+    ran_in: Vec<RanIn>,
     /// The machine's memory as each run began and as it ended, the
     /// warm-up first (F094).
     memory: Vec<[MemoryRecord; 2]>,
@@ -1252,8 +1268,10 @@ impl InsvRow {
                 Some(b) => format!(
                     "{name}: K3's bound for its peak rss growth decoding on {} is {b:.0} MiB \
                      (2.2 x lens 0 alone, hw-reports/odin-b27c0f9-m31.md:387-389, odin's \
-                     pair decode on 0444568's code); the \
-                     export's growth also holds the render's and the encoder's buffers",
+                     pair decode on 0444568's code); each run's growth is measured as K3's \
+                     were, in a child process of its own that ran no other export, but over \
+                     the whole export, so it also holds the render's, readback's and \
+                     encoder's buffers",
                     self.decode.path
                 ),
                 None => format!(
@@ -1267,9 +1285,15 @@ impl InsvRow {
 
 /// `project` exported on `gpu` through `encoder`, its pair decoded as
 /// `decoder` says from `checks` (doctor's decode checks, run once by the
-/// caller), once to warm up and `runs` times, as [`bench_export`] runs
-/// its rows: each run inside `peak_rss_growth_kib` and between two
-/// `memory::read`s. Its row is `name`'s, labelled the 8K30 row where
+/// caller), once to warm up and `runs` times, each run in a child process
+/// of its own ([`in_child`]: this test binary again, running only
+/// [`export_insv_child`]), which opens the adapter and loads the project
+/// and then measures the one export ([`export_measured`]), so that its
+/// peak RSS growth is measured as K3's was, in a process that has run no
+/// other export and has no test beside it (testkit's `memory`). The
+/// warm-up's child is discarded: it warms the disk's cache and the
+/// drivers' caches on disk. The machine's memory is read around each
+/// child (F094). Its row is `name`'s, labelled the 8K30 row where
 /// `eight_k` says, and recorded ([`InsvRow::record`]); an export that
 /// fails records nothing but `bench::not_measured` with why, and hands
 /// why back. The output goes at its end.
@@ -1289,35 +1313,37 @@ fn measure_insv(
 ) -> Result<InsvRow, String> {
     let scratch = Scratch::new("insv-bench");
     let out = scratch.0.join("bench.mp4");
+    let file = scratch.0.join("bench.spherecut");
     let mut p = project.clone();
     with_encoder(&mut p, encoder);
+    if let Err(e) = spherecut_core::project::file::save(&p, &file) {
+        let why = format!("saving its project for the child: {e}");
+        bench::not_measured(name, &why);
+        return Err(format!("{name}: {why}"));
+    }
+    let spec = insv_run(&file, &out, decoder, checks.as_deref(), gpu);
     let mut fps = Vec::new();
-    let mut times: Vec<StageTimes> = Vec::new();
+    let mut stages_s: Vec<[f64; 5]> = Vec::new();
     let mut rss_mib: Result<Vec<f64>, String> = Ok(Vec::new());
+    let mut ran_in = Vec::new();
     let mut memory = Vec::new();
     let mut last = None;
     for run_n in 0..=runs {
-        let job = ExportJob {
-            decoder,
-            decode_checks: checks.clone(),
-            overwrite: true,
-            ..ExportJob::new(p.clone(), &out, gpu.clone())
-        };
         let began = memory::read();
-        let mut result = None;
-        let grew = peak_rss_growth_kib(Path::new(CLEAR_REFS), || result = Some(run(job)));
+        let measured = in_child(&spec);
         memory.push([began, memory::read()]);
-        let r = match result.expect("the export ran") {
-            Ok(r) => r,
+        let m = match measured {
+            Ok(m) => m,
             Err(e) => {
                 bench::not_measured(name, &e);
                 return Err(format!("{name}: {e}"));
             }
         };
         if run_n > 0 {
-            fps.push(r.frames as f64 / r.elapsed.as_secs_f64());
-            times.push(r.stages);
-            match (&mut rss_mib, grew) {
+            fps.push(m.frames as f64 / m.elapsed_s);
+            stages_s.push(m.stages_s);
+            ran_in.push(m.ran_in);
+            match (&mut rss_mib, m.rss_kib) {
                 (Ok(mib), Some(kib)) => mib.push(kib as f64 / 1024.0),
                 (Ok(_), None) => {
                     rss_mib = Err(format!("{CLEAR_REFS} can't reset the peak here"));
@@ -1325,27 +1351,27 @@ fn measure_insv(
                 (Err(_), _) => {}
             }
         }
-        last = Some(r);
+        last = Some(m);
     }
-    let r = last.expect("a run");
-    let per_frame = |d: Duration| d.as_secs_f64() * 1e3 / r.frames as f64;
-    let stages = (0..STAGES.len())
-        .map(|i| {
-            let ms = times.iter().map(|s| per_frame(parts(s)[i].1)).collect();
-            (parts(&r.stages)[i].0, ms)
-        })
+    let m = last.expect("a run");
+    let per_frame = |s: f64| s * 1e3 / m.frames as f64;
+    let stages = STAGES
+        .iter()
+        .enumerate()
+        .map(|(i, stage)| (*stage, stages_s.iter().map(|s| per_frame(s[i])).collect()))
         .collect();
     let row = InsvRow {
         name: name.to_owned(),
         eight_k: false,
-        frames: r.frames,
-        size: r.size,
-        encoder: r.encoder,
+        frames: m.frames,
+        size: m.size,
+        encoder: m.encoder,
         fps,
         stages,
         rss_mib,
+        ran_in,
         memory,
-        decode: r.decode,
+        decode: m.decode,
         k3_bound_mib: None,
     }
     .labelled(eight_k);
@@ -1353,13 +1379,343 @@ fn measure_insv(
     Ok(row)
 }
 
+/// One export's numbers, as [`export_measured`] measured them.
+#[derive(Debug, Clone)]
+struct Measured {
+    frames: u64,
+    size: (u32, u32),
+    encoder: &'static str,
+    elapsed_s: f64,
+    /// Each stage's busy time in seconds, by [`STAGES`]'s names.
+    stages_s: [f64; 5],
+    decode: DecodeReport,
+    /// The process's peak RSS growth over the export in KiB, where
+    /// [`CLEAR_REFS`] resets the peak.
+    rss_kib: Option<u64>,
+    ran_in: RanIn,
+}
+
+impl Measured {
+    fn to_json(&self) -> Value {
+        json!({
+            "frames": self.frames,
+            "size": [self.size.0, self.size.1],
+            "encoder": self.encoder,
+            "elapsed_s": self.elapsed_s,
+            "stages_s": self.stages_s,
+            "decode": {
+                "path": self.decode.path,
+                "fallback": self.decode.fallback.as_ref().map(|f| json!({
+                    "from": f.from,
+                    "code": f.code,
+                    "reason": f.reason,
+                })),
+            },
+            "rss_kib": self.rss_kib,
+            "pid": self.ran_in.pid,
+            "exports_before": self.ran_in.exports_before,
+        })
+    }
+
+    fn from_json(v: &Value) -> Option<Measured> {
+        let u = |k: &str| v.get(k).and_then(Value::as_u64);
+        let size = v.get("size")?.as_array()?;
+        let stages: Vec<f64> = v
+            .get("stages_s")?
+            .as_array()?
+            .iter()
+            .map(Value::as_f64)
+            .collect::<Option<_>>()?;
+        let decode = v.get("decode")?;
+        let fallback = match decode.get("fallback") {
+            None | Some(Value::Null) => None,
+            Some(f) => Some(Fallback {
+                from: word(f.get("from")?.as_str()?),
+                code: word(f.get("code")?.as_str()?),
+                reason: f.get("reason")?.as_str()?.to_owned(),
+            }),
+        };
+        Some(Measured {
+            frames: u("frames")?,
+            size: (
+                u32::try_from(size.first()?.as_u64()?).ok()?,
+                u32::try_from(size.get(1)?.as_u64()?).ok()?,
+            ),
+            encoder: word(v.get("encoder")?.as_str()?),
+            elapsed_s: v.get("elapsed_s")?.as_f64()?,
+            stages_s: stages.try_into().ok()?,
+            decode: DecodeReport {
+                path: word(decode.get("path")?.as_str()?),
+                fallback,
+            },
+            rss_kib: u("rss_kib"),
+            ran_in: RanIn {
+                pid: u32::try_from(u("pid")?).ok()?,
+                exports_before: usize::try_from(u("exports_before")?).ok()?,
+            },
+        })
+    }
+}
+
+/// `s` for a field the export's report names with a `&'static str`:
+/// the decode paths' words as this file names them, any other kept for
+/// the rest of the test.
+fn word(s: &str) -> &'static str {
+    [SOFTWARE, VAAPI, VULKAN_VIDEO]
+        .into_iter()
+        .find(|w| *w == s)
+        .unwrap_or_else(|| Box::leak(s.to_owned().into_boxed_str()))
+}
+
+/// `job` exported in this process inside `peak_rss_growth_kib`: its
+/// numbers, with the process it ran in and the exports that process had
+/// run before it ([`EXPORTS`]).
+fn export_measured(job: ExportJob) -> Result<Measured, String> {
+    let ran_in = RanIn {
+        pid: std::process::id(),
+        exports_before: EXPORTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+    };
+    let mut result = None;
+    let rss_kib = peak_rss_growth_kib(Path::new(CLEAR_REFS), || result = Some(run(job)));
+    let r = result.expect("the export ran").map_err(|e| e.to_string())?;
+    Ok(Measured {
+        frames: r.frames,
+        size: r.size,
+        encoder: r.encoder,
+        elapsed_s: r.elapsed.as_secs_f64(),
+        stages_s: parts(&r.stages).map(|(_, d)| d.as_secs_f64()),
+        decode: r.decode,
+        rss_kib,
+        ran_in,
+    })
+}
+
+/// The variable that hands [`export_insv_child`] its run, as JSON.
+const INSV_RUN: &str = "SPHERECUT_INSV_EXPORT_RUN";
+
+/// What the line carrying a child's result starts with.
+const INSV_RESULT: &str = "insv-export-result: ";
+
+/// The longest one child of [`measure_insv`]'s may take: all of clip 8
+/// at 4K, with the device opened and the project loaded first.
+const INSV_CHILD_LIMIT: Duration = Duration::from_secs(1800);
+
+/// [`export_insv_child`]'s run: the project file (its encoder set), the
+/// output, the decoder, doctor's decode checks where the caller ran them,
+/// and the adapter, by whether it is the CPU's and by its name, which the
+/// child must find again.
+fn insv_run(
+    project: &Path,
+    out: &Path,
+    decoder: Decoder,
+    checks: Option<&[Check]>,
+    gpu: &Gpu,
+) -> Value {
+    json!({
+        "project": project.to_string_lossy(),
+        "output": out.to_string_lossy(),
+        "decoder": match decoder {
+            Decoder::Auto => "auto",
+            Decoder::Software => "software",
+            Decoder::Vulkan => "vulkan",
+        },
+        "checks": checks.map(|c| serde_json::to_value(c).expect("doctor's checks as JSON")),
+        "adapter": {"cpu": gpu.caps.is_cpu, "name": gpu.caps.info.name},
+    })
+}
+
+/// A check as [`insv_run`] wrote it, without FFmpeg's log, which the
+/// export doesn't read.
+fn check_of(v: &Value) -> Option<Check> {
+    let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+    Some(Check {
+        format: s("format")?,
+        path: s("path")?,
+        codec: s("codec")?,
+        result: match v.get("result")?.as_str()? {
+            "works" => CheckResult::Works,
+            "fails" => CheckResult::Fails,
+            "not_tested" => CheckResult::NotTested,
+            _ => return None,
+        },
+        reason: s("reason"),
+        fault: match v.get("fault")? {
+            Value::Null => None,
+            f => Some(match f.as_str()? {
+                "ffmpeg" => doctor::Fault::Ffmpeg,
+                "driver" => doctor::Fault::Driver,
+                "wrong_output" => doctor::Fault::WrongOutput,
+                _ => return None,
+            }),
+        },
+        ffmpeg_log: Vec::new(),
+    })
+}
+
+/// [`export_insv_child`]'s run `spec`, in this process: the adapter it
+/// names opened, the project loaded, and the export measured.
+fn insv_child_run(spec: &Value) -> Result<Measured, String> {
+    let text = |k: &str| {
+        spec.get(k)
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("the run has no {k}"))
+    };
+    let project = spherecut_core::project::file::load(Path::new(text("project")?))
+        .map_err(|e| format!("loading the project: {e}"))?;
+    let out = PathBuf::from(text("output")?);
+    let decoder = match text("decoder")? {
+        "auto" => Decoder::Auto,
+        "software" => Decoder::Software,
+        "vulkan" => Decoder::Vulkan,
+        d => return Err(format!("no decoder {d:?}")),
+    };
+    let checks: Option<Arc<[Check]>> = match spec.get("checks") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(all)) => Some(
+            all.iter()
+                .map(check_of)
+                .collect::<Option<Vec<_>>>()
+                .ok_or("a check that doesn't read")?
+                .into(),
+        ),
+        Some(v) => return Err(format!("checks {v}")),
+    };
+    let adapter = spec.get("adapter").ok_or("the run has no adapter")?;
+    let cpu = adapter.get("cpu").and_then(Value::as_bool);
+    let name = adapter.get("name").and_then(Value::as_str);
+    let (Some(cpu), Some(name)) = (cpu, name) else {
+        return Err(format!("adapter {adapter}"));
+    };
+    let choice = if cpu {
+        AdapterChoice::Cpu
+    } else {
+        AdapterChoice::from_env().unwrap_or(AdapterChoice::Auto)
+    };
+    let gpu = Gpu::headless(&choice).map_err(|e| format!("{choice}: {e}"))?;
+    if gpu.caps.info.name != name {
+        return Err(format!(
+            "the child opened {}, not {name}",
+            gpu.caps.info.name
+        ));
+    }
+    export_measured(ExportJob {
+        decoder,
+        decode_checks: checks,
+        overwrite: true,
+        ..ExportJob::new(project, &out, gpu)
+    })
+}
+
+/// A run of [`measure_insv`]'s, when this binary is run again with
+/// [`INSV_RUN`] set ([`in_child`]): it prints the run's numbers, or why
+/// there are none, as JSON on one line after [`INSV_RESULT`]. Run
+/// otherwise, it does nothing.
+#[test]
+fn export_insv_child() {
+    let Some(given) = std::env::var_os(INSV_RUN) else {
+        return;
+    };
+    let result = given
+        .to_str()
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .ok_or_else(|| format!("{INSV_RUN} isn't a run: {}", given.to_string_lossy()))
+        .and_then(|spec| insv_child_run(&spec));
+    let line = match result {
+        Ok(m) => json!({"ok": m.to_json()}),
+        Err(why) => json!({"failed": why}),
+    };
+    println!("{INSV_RESULT}{line}");
+}
+
+/// A child process, killed and reaped when dropped, so that a failing
+/// test leaves none running.
+struct ChildProcess(std::process::Child);
+
+impl Drop for ChildProcess {
+    fn drop(&mut self) {
+        self.0.kill().ok();
+        self.0.wait().ok();
+    }
+}
+
+/// All `r` gives, read on a thread of its own.
+fn read_all<R: std::io::Read + Send + 'static>(r: Option<R>) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut s = String::new();
+        if let Some(mut r) = r {
+            r.read_to_string(&mut s).ok();
+        }
+        s
+    })
+}
+
+/// `spec`'s run in a child process of its own: this test binary again,
+/// running only [`export_insv_child`], with no bench output of its own.
+fn in_child(spec: &Value) -> Result<Measured, String> {
+    use std::process::{Command, Stdio};
+    let exe = std::env::current_exe().map_err(|e| format!("this test binary: {e}"))?;
+    let mut child = ChildProcess(
+        Command::new(exe)
+            .args(["--exact", "export_insv_child", "--nocapture"])
+            .env(INSV_RUN, spec.to_string())
+            .env_remove("SPHERECUT_BENCH_OUT")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("starting a child process: {e}"))?,
+    );
+    let out = read_all(child.0.stdout.take());
+    let err = read_all(child.0.stderr.take());
+    let began = Instant::now();
+    let ended = loop {
+        match child.0.try_wait() {
+            Ok(Some(status)) => break status.to_string(),
+            Ok(None) if began.elapsed() < INSV_CHILD_LIMIT => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Ok(None) => {
+                child.0.kill().ok();
+                break format!("killed after {} s", INSV_CHILD_LIMIT.as_secs());
+            }
+            Err(e) => {
+                child.0.kill().ok();
+                break format!("not waited for: {e}");
+            }
+        }
+    };
+    let stdout = out.join().unwrap_or_default();
+    let stderr = err.join().unwrap_or_default();
+    let result = stdout
+        .lines()
+        .find_map(|l| l.find(INSV_RESULT).map(|at| &l[at + INSV_RESULT.len()..]))
+        .and_then(|l| serde_json::from_str::<Value>(l).ok());
+    match result {
+        Some(v) => match (v.get("ok"), v.get("failed").and_then(Value::as_str)) {
+            (Some(ok), _) => {
+                Measured::from_json(ok).ok_or_else(|| format!("the child's numbers: {ok}"))
+            }
+            (None, Some(why)) => Err(why.to_owned()),
+            (None, None) => Err(format!("the child's result: {v}")),
+        },
+        None => {
+            let lines: Vec<&str> = stderr.lines().filter(|l| !l.trim().is_empty()).collect();
+            Err(format!(
+                "the child process ({ended}) gave no result: {}",
+                lines[lines.len().saturating_sub(8)..].join(" | ")
+            ))
+        }
+    }
+}
+
 /// Whether `row` has a row's shape: some runs, each at a finite fps
 /// above 0; the five stage times by their names, each run's finite and
 /// 0 or more; each run's RSS growth, finite and 0 or more, or why it
-/// couldn't be measured; the machine's memory as each run, the warm-up
-/// among them, began and ended, MemAvailable and Cached read (F094); a
-/// decode path by its word; and K3's bound for that path where it is
-/// labelled the 8K30 row, none where it isn't.
+/// couldn't be measured; each run in a process of its own, not this
+/// one, which had run no export before it (K3's way, R7); the machine's
+/// memory as each run, the warm-up among them, began and ended,
+/// MemAvailable and Cached read (F094); a decode path by its word; and
+/// K3's bound for that path where it is labelled the 8K30 row, none
+/// where it isn't.
 fn row_shape(row: &InsvRow) -> Result<(), String> {
     let runs = row.fps.len();
     let mut wrong = Vec::new();
@@ -1382,6 +1738,22 @@ fn row_shape(row: &InsvRow) -> Result<(), String> {
             wrong.push("no peak RSS growth, and no why".into());
         }
         Err(_) => {}
+    }
+    let me = std::process::id();
+    let mut pids: Vec<u32> = row.ran_in.iter().map(|r| r.pid).collect();
+    pids.sort_unstable();
+    pids.dedup();
+    if row.ran_in.len() != runs
+        || pids.len() != runs
+        || row
+            .ran_in
+            .iter()
+            .any(|r| r.pid == me || r.exports_before > 0)
+    {
+        wrong.push(format!(
+            "runs not each in a fresh process of its own (this one is {me}): {:?}",
+            row.ran_in
+        ));
     }
     let read = |m: &MemoryRecord| m.mem_available_kib.is_some() && m.cached_kib.is_some();
     let changes = row
@@ -1419,14 +1791,17 @@ fn row_shape(row: &InsvRow) -> Result<(), String> {
 /// made a project by [`camera_project`], flat 1:1 at 1080 on the side
 /// seam, its first 4 frames, measured by [`measure_insv`] on lavapipe
 /// with `Decoder::Software` and the software encoder, one run after its
-/// warm-up: the twin holds the row's shape, not its speed. [`row_shape`]
-/// holds it labelled the 8K30 row, with K3's bound for software (2706
-/// MiB), and the 5.7K30 row, with none; [`decoded_on`] passes it on
-/// software and a Vulkan Video report with no fallback. Controls: the
-/// row with its stage times taken out, and the 8K30 label with no bound,
-/// each given to `row_shape`; `decoded_on` given VA-API's report and a
-/// Vulkan Video one with a fallback, for Vulkan Video. It prints its time
-/// against its 0.5 s share.
+/// warm-up, each in a child process: the twin holds the row's shape, not
+/// its speed. [`row_shape`] holds it labelled the 8K30 row, with K3's
+/// bound for software (2706 MiB), and the 5.7K30 row, with none;
+/// [`decoded_on`] passes it on software and a Vulkan Video report with no
+/// fallback; doctor's checks as the child reads them ([`check_of`]) are
+/// the checks [`insv_run`] wrote. Controls: the row with its stage times
+/// taken out, the 8K30 label with no bound, and the row's run measured
+/// in this process after an earlier export there, as the bench measured
+/// it before (R7), each given to `row_shape`; `decoded_on` given VA-API's
+/// report and a Vulkan Video one with a fallback, for Vulkan Video. It
+/// prints its time against its 0.5 s share.
 #[test]
 fn the_insv_bench_measures_a_small_pair() {
     let began = Instant::now();
@@ -1469,6 +1844,51 @@ fn the_insv_bench_measures_a_small_pair() {
         fallback: None,
     };
     decoded_on(&vulkan, VULKAN_VIDEO).unwrap();
+    let made = [
+        Check {
+            format: "HEVC Main".into(),
+            path: VULKAN_VIDEO.into(),
+            codec: "hevc".into(),
+            result: CheckResult::Works,
+            reason: None,
+            fault: None,
+            ffmpeg_log: Vec::new(),
+        },
+        Check {
+            format: "AV1".into(),
+            path: VAAPI.into(),
+            codec: "av1".into(),
+            result: CheckResult::Fails,
+            reason: Some("the driver refuses it".into()),
+            fault: Some(doctor::Fault::Driver),
+            ffmpeg_log: vec!["a line of FFmpeg's".into()],
+        },
+    ];
+    let run = insv_run(
+        Path::new("p"),
+        Path::new("o"),
+        Decoder::Auto,
+        Some(&made),
+        common::gpu(),
+    );
+    let read: Vec<Check> = run["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| check_of(c).unwrap())
+        .collect();
+    let without_log = |c: &[Check]| -> Vec<Value> {
+        c.iter()
+            .map(|c| {
+                serde_json::to_value(Check {
+                    ffmpeg_log: Vec::new(),
+                    ..c.clone()
+                })
+                .unwrap()
+            })
+            .collect()
+    };
+    assert_eq!(without_log(&read), without_log(&made));
 
     must_fail(
         "a row with its stage times taken out",
@@ -1483,6 +1903,40 @@ fn the_insv_bench_measures_a_small_pair() {
             k3_bound_mib: None,
             ..row.clone()
         }),
+    );
+    // The run measured in this process, the second export it ran here.
+    let in_process = || {
+        export_measured(ExportJob {
+            decoder: Decoder::Software,
+            overwrite: true,
+            ..ExportJob::new(
+                project.clone(),
+                scratch.0.join("in-process.mp4"),
+                common::gpu().clone(),
+            )
+        })
+        .unwrap()
+    };
+    let earlier = in_process();
+    let here = in_process();
+    let mib = |m: &Measured| m.rss_kib.map(|k| k as f64 / 1024.0);
+    let why = must_fail(
+        "the row's run measured in this process after an earlier export",
+        row_shape(&InsvRow {
+            rss_mib: mib(&here)
+                .map(|m| vec![m])
+                .ok_or_else(|| "no peak".to_owned()),
+            ran_in: vec![here.ran_in],
+            ..row.clone()
+        }),
+    );
+    assert!(why.contains("fresh process"), "{why}");
+    eprintln!(
+        "peak RSS growth: {:.1?} MiB in a child of its own; {:.1?} MiB and then {:.1?} MiB in \
+         this process ({why})",
+        row.rss_mib,
+        mib(&earlier),
+        mib(&here)
     );
     must_fail(
         "VA-API's decode for Vulkan Video's",

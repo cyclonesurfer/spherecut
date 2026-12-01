@@ -67,7 +67,8 @@ use crate::warning::{Warning, codes, lens_label, lens_short_words};
 /// frame threads a decoder (`VideoRequest::threads`), the download
 /// pool's size, this 2 → 1 for pairs (44 MB at 8K), then M3.11b's decode
 /// onto the export's own device. None is applied: odin's 8K30 row says
-/// whether one is needed.
+/// whether one is needed, its growth measured as K3's was, each run in a
+/// child process of its own, though over the whole export.
 const DECODED_AHEAD: usize = 2;
 
 /// Rendered frames waiting for the encoder: with the one being rendered

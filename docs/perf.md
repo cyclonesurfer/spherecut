@@ -349,16 +349,30 @@ Current benchmarks:
   gains off), flat 16:9 at 3840×2160 looking 90° of yaw onto a side
   seam, H.264 at High through `h264_vaapi`, its pair decoded where
   doctor's decode checks pick (K1's rule), on the GPU the tests render
-  on, once to warm up and then `SPHERECUT_BENCH_RUNS` times. Doctor's
+  on, once to warm up and then `SPHERECUT_BENCH_RUNS` times, each run
+  in a child process of its own (the test binary again, running only
+  `export_insv_child`), which opens the adapter and loads the project
+  before it measures the one export; the warm-up's child is discarded.
+  Each run's fps, stage times and growth are that child's. Doctor's
   decode checks run once, before the rows, and their time is a row of
   its own, `export decode checks` (ms). The rows are `export 4k30 from
   insv 5k7 h264_vaapi high` and `export 4k30 from insv 8k30 h264_vaapi
   high`: each is frames a second over the whole export, with each
   stage's busy time a frame in ms (`…: decode`, `render`, `readback`,
   `encode`, `finish`) and each run's peak RSS growth in MiB (`…: peak
-  rss growth`, the process's peak reset through
-  `/proc/self/clear_refs` as each run begins; noted as not measured
-  where the kernel won't reset it). Notes beside each row give its
+  rss growth`, the child's peak reset through `/proc/self/clear_refs`
+  as its export begins; noted as not measured where the kernel won't
+  reset it). Since the M3.11 fix round (2026-12-01) the growth is
+  measured as K3's was, in a process that has run no other export and
+  has no test beside it; before it, each run was measured in the test's
+  own process after the warm-up, where memory an earlier export freed
+  but the allocator kept hid part of the next run's growth: on synth's
+  small file on lavapipe, 141.6 MiB in a child of its own, 125.8 MiB
+  for a first export in the test's process and 78.4 MiB for the second.
+  It still differs from K3's in what it holds: K3 measured the pair's
+  decode alone, and this is the whole export, the render's, readback's
+  and encoder's buffers with it, the GPU device and the project opened
+  before the peak is reset. Notes beside each row give its
   frames, size, encoder and the decode path it took, with a fallback's
   reason; the share of the view that blends by the rig's weights; the
   machine's memory as each run began, the warm-up first, and its change
@@ -366,10 +380,12 @@ Current benchmarks:
   `thp_fault_fallback` and THP's `enabled` and `defrag` settings, as
   `spherecut_testkit::memory` reads them); and, beside the 8K30 row's
   growth, K3's bound for the path it decoded on (2.2 × lens 0's growth
-  alone, as odin measured the pair decode). Each row must first have
-  decoded where the chooser picks from those checks, with no fallback;
-  then it **gates** at 30 fps or more, its median run over the whole
-  export (PLAN's real-time export). A miss goes to Pat as the
+  alone, as odin measured the pair decode on 0444568's code:
+  hw-reports/odin-b27c0f9-m31.md:387-389 gives 542, 497 and 2706 MiB,
+  which the K3 table below gives as 542, 496 and 2705). Each row must
+  first have decoded where the chooser picks from those checks, with no
+  fallback; then it **gates** at 30 fps or more, its median run over
+  the whole export (PLAN's real-time export). A miss goes to Pat as the
   orchestrator's decision card, with the row's stage times (the
   failure gives each run's fps, each stage's ms a frame, the growth and
   the path). A missing clip 8 leaves the 8K30 row not measured, saying
@@ -377,8 +393,10 @@ Current benchmarks:
   huginn's rows read "pending huginn" until huginn runs it (M3 plan
   amendment 1). Its Tier 1 twin, `the_insv_bench_measures_a_small_pair`
   in plain `cargo test`, measures synth's small camera file the same
-  way on lavapipe in software: the row's shape and the decode path's
-  check, not the speed.
+  way on lavapipe in software, each run in a child: the row's shape
+  (each run in a process of its own that had run no export, which a run
+  measured in the test's own process after an earlier export must fail)
+  and the decode path's check, not the speed.
 - **`bench_render_lens_x5_like_pair`** (M3.3, `crates/synth/src/lens.rs`,
   the CPU only): what synth's lens renderer takes for one frame of the
   X5-like rig, both lenses at 768² with 2 × 2 samples a pixel (`ss` 2),

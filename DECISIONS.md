@@ -13037,7 +13037,11 @@ What, as `crates/export/` and the surfaces that drive it have it:
   threads, the download pool's size, the channel's 2 → 1, then M3.11b's
   decode onto the export's own device. None is applied: odin's 8K30 row
   of `bench_export_4k30_from_insv` records the growth beside its bound
-  and says whether one is needed.
+  and says whether one is needed. Since the M3.11 fix round (2026-12-01)
+  it measures each run in a child process of its own that has run no
+  other export, as K3's runs were; it measures the whole export, so its
+  growth holds the render's and the encoder's buffers beside the
+  decode's, which K3 measured alone.
 - **D56's viewer-first pace, counted in pairs**: while the viewer
   plays, M2.10e's `stand_aside` holds every stage until the UI hasn't
   passed for `AT_MOST` (100 ms); only then is the viewer's lead read at
