@@ -3239,6 +3239,7 @@ dependencies = [
  "glam",
  "proptest",
  "serde",
+ "spherecut-camera",
  "spherecut-sphere",
  "spherecut-testkit",
  "thiserror 2.0.21",

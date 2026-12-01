@@ -17,8 +17,13 @@ serde.workspace = true
 spherecut-sphere.workspace = true
 thiserror.workspace = true
 
+# The Tier 2c tests (tests/tier2_samples.rs) join motion to camera's IMU
+# reader on Pat's takes, as a caller would (D100: whoever uses both joins
+# them); the library itself never depends on camera.
 [dev-dependencies]
 proptest.workspace = true
+spherecut-camera.workspace = true
+spherecut-sphere.workspace = true
 spherecut-testkit.workspace = true
 
 [lints]
