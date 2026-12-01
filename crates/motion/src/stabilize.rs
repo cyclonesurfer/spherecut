@@ -40,30 +40,50 @@
 //!   are divided by their sum.
 //! * **Edges by reflection**, through the end: past the first frame, the
 //!   frames within 3σ of it are mirrored in time about it and their values
-//!   point-reflected through its (`2 h₀ − h_m` for a heading, `C₀ C_m⁻¹
-//!   C₀` for an orientation). A steady pan or turn is then smoothed to
-//!   itself right up to the clip's ends, where an even reflection (`h_m`)
-//!   would flatten it and lag the view at both ends.
+//!   point-reflected through its (`2 h₀ − h_m` for a heading or a rotation
+//!   path, `C₀ C_m⁻¹ C₀` for an orientation). A steady pan or turn is then
+//!   smoothed to itself right up to the clip's ends, where an even
+//!   reflection (`h_m`) would flatten it and lag the view at both ends.
+//!   A clip shorter than its window is mirrored again about the new ends,
+//!   up to `MAX_SPANS` (8) clip lengths; a clip shorter than 3σ / 8 is
+//!   smoothed to its **chord**, the line through its first and last
+//!   values, which is the reflected Gaussian's limit (the point-reflected
+//!   extension is the chord plus a part odd about each end, periodic in
+//!   twice the clip, so with zero mean, which a window 8 periods wide
+//!   averages nearly away: the pure Gaussian passes 6e-16 of it, the
+//!   lowered kernel's edge a little more). The choice is per clip, so it
+//!   never makes a jump between frames.
+//!   Without the limit, two frames a nanosecond apart at σ = 10 s were
+//!   mirrored until the memory ran out.
 //! * **Follow**: the Gaussian of the unwrapped heading at the frames'
 //!   times.
 //! * **Free**: at each frame, the weighted Karcher mean of `C` over the
-//!   window, by Gauss–Newton from `C(t)`: `T ← T · exp(Σ wᵢ vᵢ / Σ wᵢ)`
-//!   with `vᵢ = log(T⁻¹ C(tᵢ))`, **iterated to convergence** (a step
-//!   under 1e-10 rad, at most 32 steps). m4-plan 7.3 takes one step, and
-//!   a second "where it is not exact enough": one step is 0.9° off at a
-//!   90° spread, and switching the number of steps on a threshold would
-//!   make `T` jump where it switches. A fixed rule (until converged) is
-//!   continuous.
-//! * The logs `vᵢ` are **unwrapped along the path**: the centre frame's is
-//!   the principal one, and each frame's, outwards from it, is the branch
-//!   (`a (θ + 2π k)` for the principal `a θ`) nearest its neighbour's. So
-//!   a flip inside the window (a spread past 180°, where the principal log
-//!   changes branch and the mean is not unique) is averaged as the path it
-//!   is, a 360° flip in 1 s smoothed into a slower 360° turn, with no
-//!   jump. Within a spread under 180° this is the principal Karcher mean.
-//!   Consecutive frames must be under 180° apart (a 30 fps frame turns
-//!   under 180° below 15 rev/s), and a window whose relative rotation
-//!   passes 360° about a changing axis has no smooth mean at all.
+//!   window, solved by Gauss–Newton (`T ← exp(Σ wᵢ vᵢ / Σ wᵢ) · T` with
+//!   `vᵢ` the world-side log of `C(tᵢ) T⁻¹`) **iterated to convergence**
+//!   (a step under 1e-10 rad, at most 32 steps). m4-plan 7.3 takes one
+//!   step, and a second "where it is not exact enough": one step is 0.9°
+//!   off at a 90° spread, and switching the number of steps on a threshold
+//!   would make `T` jump where it switches. A fixed rule is continuous.
+//! * Free's logs need a branch, and a window can hold several turns (a
+//!   17 °/s pan at σ = 10 s spans ±510°). No log is continuous there: a
+//!   relative rotation near 360° is near the identity, its axis set by
+//!   the wobble, so a mean of logs (even unwrapped from frame to frame)
+//!   jumps by up to 170° between frames. So each sample also carries its
+//!   **integrated path**, `X(t) = ∫ ω dt` of the world rate (`RotationPath`,
+//!   the rotation-vector form of 7.2's heading, which is `−X · Y` before
+//!   the pull), which is continuous and never singular. Gauss–Newton
+//!   starts from `T₀ = exp(X̂ − X) C`, `X̂` the Gaussian of `X`, and each
+//!   sample enters by `p + λ(|p|) (v − p)`: `p` its integrated offset
+//!   from the mean (`X(tᵢ) − X̂`, moved with each step), `v` its exact log
+//!   on the branch nearest `p`, and `λ` 1 within 90° (`EXACT_REACH`), 0
+//!   past 135°, a smoothstep between. So a window whose samples lie within
+//!   90° of their mean (every handheld window the plan has in mind) gets
+//!   the exact Karcher mean, a flip about one axis is smoothed into a
+//!   slower turn exactly (the path and the logs agree), and a wide window
+//!   averages its far samples by their path, as Follow does its heading:
+//!   continuous at any σ. (By the path alone, `T₀`, the mean is off by
+//!   second order in the spread, 0.4° at 90°, and leaves a fifth of the
+//!   walk's shake.)
 //! * Smoothing 0 is the camera itself: Follow's heading is the camera's
 //!   and Free is Off.
 //!
@@ -74,7 +94,8 @@
 //! never returns NaN: settings out of range give Off (and fail a debug
 //! assertion), as do frames at a non-finite time.
 
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
+use std::ops::{Add, Mul, Sub};
 
 use glam::{DQuat, DVec3};
 use serde::{Deserialize, Serialize};
@@ -93,11 +114,20 @@ pub const DEFAULT_SMOOTHING_S: f64 = 1.0;
 /// The window's half-width in σ (m4-plan 7.3: ±3σ).
 const WINDOW_SIGMAS: f64 = 3.0;
 
-/// The Karcher mean has converged when its step is under this, radians.
+/// Free's samples within this of the mean (by the integrated path) enter
+/// its Karcher mean by their exact logs, radians (module docs).
+const EXACT_REACH: f64 = FRAC_PI_2;
+
+/// Free's mean has converged when its step is under this, radians.
 const KARCHER_TOL: f64 = 1e-10;
 
-/// The most Gauss–Newton steps the Karcher mean takes.
+/// The most Gauss–Newton steps Free's mean takes.
 const KARCHER_MAX_STEPS: usize = 32;
+
+/// The most clip lengths the reflection reaches past each end; a clip
+/// shorter than its window's reach over this is smoothed to its chord
+/// (module docs).
+const MAX_SPANS: f64 = 8.0;
 
 /// The camera's orientation over time: world from rig at each sample
 /// (m4-plan section 4), as fusion gives it through the camera's mount.
@@ -332,17 +362,21 @@ pub fn stabilize(
         Mode::Follow => {
             let h = heading(camera);
             let raw: Vec<f64> = times.iter().map(|&t| h.at(t)).collect();
-            smooth_heading(&times, &raw, sigma)
+            smooth(&times, &raw, sigma)
                 .into_iter()
                 .zip(&cam)
                 .map(|(hs, &c)| finish(DQuat::from_rotation_y(hs) * c))
                 .collect()
         }
-        Mode::Free => smooth_orientation(&times, &cam, sigma)
-            .into_iter()
-            .zip(&cam)
-            .map(|(t, &c)| finish(t.inverse() * c))
-            .collect(),
+        Mode::Free => {
+            let path = RotationPath::new(camera);
+            let x: Vec<DVec3> = times.iter().map(|&t| path.at(t)).collect();
+            smooth_free(&times, &x, &cam, sigma)
+                .into_iter()
+                .zip(&cam)
+                .map(|(t, &c)| finish(t.inverse() * c))
+                .collect()
+        }
     };
     for (&i, s) in order.iter().zip(s) {
         out[i] = s;
@@ -371,21 +405,31 @@ fn kernel(dt: f64, sigma: f64) -> f64 {
     (-0.5 * x * x).exp() - (-0.5 * WINDOW_SIGMAS * WINDOW_SIGMAS).exp()
 }
 
-/// `times` and `values` extended by `reach` past each end by reflection
-/// (module docs): the samples near an end mirrored in time about it, each
-/// value reflected through the end's by `reflect(end, value)`, again and
-/// again about the new ends while the clip is shorter than `reach`; and
-/// where the first original sample is in the result.
+/// What 7.3's smoothing averages: a heading (f64) or a rotation path
+/// (`DVec3`), each a vector space.
+trait Smoothable: Copy + Add<Output = Self> + Sub<Output = Self> + Mul<f64, Output = Self> {}
+
+impl Smoothable for f64 {}
+
+impl Smoothable for DVec3 {}
+
+/// `times` and `values` extended by `reach` past each end by point
+/// reflection (module docs): the samples near an end mirrored in time
+/// about it, each value `v` reflected through the end's `e` by
+/// `reflect(e, v)`, again about the new ends while the clip is shorter
+/// than `reach`. Each pass adds at most the clip's length again on each
+/// side, so for `reach` at most [`MAX_SPANS`] clip lengths the result
+/// holds at most `2 MAX_SPANS + 3` times the samples ([`smooth`] and
+/// [`smooth_free`] take the chord past that, m4-plan 7.3's limit).
 fn reflected<V: Copy>(
     times: &[f64],
     values: &[V],
     reach: f64,
     reflect: impl Fn(V, V) -> V,
-) -> (Vec<f64>, Vec<V>, usize) {
+) -> (Vec<f64>, Vec<V>) {
     let (start, end) = (times[0] - reach, times[times.len() - 1] + reach);
     let mut t = times.to_vec();
     let mut v = values.to_vec();
-    let mut first = 0;
     loop {
         let n = t.len();
         let (t0, tn) = (t[0], t[n - 1]);
@@ -418,11 +462,10 @@ fn reflected<V: Copy>(
             nt.push(2.0 * tn - t[m]);
             nv.push(reflect(v[n - 1], v[m]));
         }
-        first += left.len();
         t = nt;
         v = nv;
     }
-    (t, v, first)
+    (t, v)
 }
 
 /// The window of `times` (sorted) around `t`: the indices within 3σ.
@@ -433,72 +476,112 @@ fn window(times: &[f64], t: f64, sigma: f64) -> std::ops::Range<usize> {
     lo..hi
 }
 
-/// Follow's heading (m4-plan 7.3): the Gaussian of the unwrapped heading
-/// `h` at the frames' `times` (sorted), edges by point reflection.
-fn smooth_heading(times: &[f64], h: &[f64], sigma: f64) -> Vec<f64> {
-    if sigma == 0.0 || times.len() < 2 {
-        return h.to_vec();
+/// The line through the first and last of `values` at `times` (sorted)
+/// when the clip is too short against σ to reflect (under 3σ /
+/// [`MAX_SPANS`]): what the reflected Gaussian tends to as σ grows (module
+/// docs). `values` themselves when every frame is at one instant.
+fn chord<V: Smoothable>(times: &[f64], values: &[V], sigma: f64) -> Option<Vec<V>> {
+    let n = times.len();
+    let (t0, span) = (times[0], times[n - 1] - times[0]);
+    if span <= 0.0 {
+        return Some(values.to_vec());
     }
-    let (et, eh, _) = reflected(times, h, WINDOW_SIGMAS * sigma, |e, v| 2.0 * e - v);
+    if WINDOW_SIGMAS * sigma <= MAX_SPANS * span {
+        return None;
+    }
+    let (v0, rise) = (values[0], values[n - 1] - values[0]);
+    Some(
+        times
+            .iter()
+            .map(|&t| v0 + rise * ((t - t0) / span))
+            .collect(),
+    )
+}
+
+/// m4-plan 7.3's zero-phase Gaussian of `values` at the frames' `times`
+/// (sorted), edges by point reflection; a clip shorter than 3σ /
+/// [`MAX_SPANS`] is smoothed to its chord, the line through its ends
+/// (module docs).
+fn smooth<V: Smoothable>(times: &[f64], values: &[V], sigma: f64) -> Vec<V> {
+    let n = times.len();
+    if sigma == 0.0 || n < 2 {
+        return values.to_vec();
+    }
+    if let Some(chord) = chord(times, values, sigma) {
+        return chord;
+    }
+    let reach = WINDOW_SIGMAS * sigma;
+    let (et, ev) = reflected(times, values, reach, |e, v| e * 2.0 - v);
     times
         .iter()
-        .enumerate()
-        .map(|(n, &t)| {
-            let (mut sum, mut wsum) = (0.0, 0.0);
+        .zip(values)
+        .map(|(&t, &v)| {
+            let (mut sum, mut wsum) = (v * 0.0, 0.0);
             for m in window(&et, t, sigma) {
                 let w = kernel(et[m] - t, sigma);
-                sum += w * (eh[m] - h[n]);
+                sum = sum + (ev[m] - v) * w;
                 wsum += w;
             }
             // The centre's own weight is 1 − exp(−4.5), so wsum > 0.
-            h[n] + sum / wsum
+            v + sum * (1.0 / wsum)
         })
         .collect()
 }
 
-/// Free's orientation (m4-plan 7.3): the weighted Karcher mean of `c` at
-/// each of the frames' `times` (sorted), edges by point reflection, the
-/// logs unwrapped along the path (module docs).
-fn smooth_orientation(times: &[f64], c: &[DQuat], sigma: f64) -> Vec<DQuat> {
+/// Free's target `T` at each of the frames' `times` (sorted), from the
+/// camera's integrated rotation `x` and orientation `c` there (module
+/// docs): the Gaussian of `x` gives `T₀ = exp(x̂ − x) C`, and Gauss–Newton
+/// from it solves the weighted Karcher condition with each sample's log
+/// taken exactly within [`EXACT_REACH`] of the mean and blended to its
+/// integrated offset past it.
+fn smooth_free(times: &[f64], x: &[DVec3], c: &[DQuat], sigma: f64) -> Vec<DQuat> {
     if sigma == 0.0 || times.len() < 2 {
         return c.to_vec();
     }
-    let (et, ec, first) = reflected(times, c, WINDOW_SIGMAS * sigma, |e, q| {
-        (e * q.inverse() * e).normalize()
-    });
+    let start = |xs: &[DVec3]| -> Vec<DQuat> {
+        xs.iter()
+            .zip(x)
+            .zip(c)
+            .map(|((&xs, &x), &c)| (spline::exp(xs - x) * c).normalize())
+            .collect()
+    };
+    if let Some(chord) = chord(times, x, sigma) {
+        return start(&chord);
+    }
+    let reach = WINDOW_SIGMAS * sigma;
+    let (et, ex) = reflected(times, x, reach, |e, v| e * 2.0 - v);
+    let (_, ec) = reflected(times, c, reach, |e, q| (e * q.inverse() * e).normalize());
+    let xs = smooth(times, x, sigma);
     times
         .iter()
-        .enumerate()
-        .map(|(n, &t)| {
+        .zip(&xs)
+        .zip(start(&xs))
+        .map(|((&t, &xs), t0)| {
             let range = window(&et, t, sigma);
-            let q = &ec[range.clone()];
             let w: Vec<f64> = et[range.clone()]
                 .iter()
                 .map(|&s| kernel(s - t, sigma))
                 .collect();
             let wsum: f64 = w.iter().sum();
-            // The centre frame, within the window.
-            let c = first + n - range.start;
-            let mut mean = q[c];
-            let mut centre_guess = DVec3::ZERO;
+            let (wx, wc) = (&ex[range.clone()], &ec[range]);
+            // T and where the integrated path puts it, moved together.
+            let (mut mean, mut centre) = (t0, xs);
             for _ in 0..KARCHER_MAX_STEPS {
                 let inv = mean.inverse();
-                let vc = branch_near(spline::log(inv * q[c]), centre_guess);
-                let mut sum = vc * w[c];
-                // Outwards from the centre, each branch near the last.
-                for side in [
-                    &mut q[c + 1..].iter().zip(&w[c + 1..]) as &mut dyn Iterator<Item = _>,
-                    &mut q[..c].iter().zip(&w[..c]).rev(),
-                ] {
-                    let mut prev = vc;
-                    for (&qm, &wm) in side {
-                        prev = branch_near(spline::log(inv * qm), prev);
-                        sum += prev * wm;
-                    }
+                let mut sum = DVec3::ZERO;
+                for ((&xm, &cm), &wm) in wx.iter().zip(wc).zip(&w) {
+                    let p = xm - centre;
+                    let lam = exactness(p.length());
+                    let z = if lam > 0.0 {
+                        p + (branch_near(spline::log(cm * inv), p) - p) * lam
+                    } else {
+                        p
+                    };
+                    sum += z * wm;
                 }
                 let step = sum / wsum;
-                mean = (mean * spline::exp(step)).normalize();
-                centre_guess = vc - step;
+                mean = (spline::exp(step) * mean).normalize();
+                centre += step;
                 if step.length() < KARCHER_TOL {
                     break;
                 }
@@ -506,6 +589,14 @@ fn smooth_orientation(times: &[f64], c: &[DQuat], sigma: f64) -> Vec<DQuat> {
             mean
         })
         .collect()
+}
+
+/// How much a sample `r` radians (by the integrated path) from Free's
+/// mean enters by its exact log: 1 within [`EXACT_REACH`], 0 past 1.5
+/// times it, a smoothstep between.
+fn exactness(r: f64) -> f64 {
+    let u = ((1.5 * EXACT_REACH - r) / (0.5 * EXACT_REACH)).clamp(0.0, 1.0);
+    u * u * (3.0 - 2.0 * u)
 }
 
 /// The rotation vector of the same rotation as `v` (principal, angle in
@@ -521,6 +612,49 @@ fn branch_near(v: DVec3, near: DVec3) -> DVec3 {
     };
     let k = ((near.dot(axis) - angle) / TAU).round();
     axis * (angle + TAU * k)
+}
+
+/// The camera's rotation, integrated in the world: `X(t) = ∫ ω dt` for the
+/// world rate `ω` of `C`, at each sample of its track (module docs), from
+/// 0 at the first; the step between samples is the world increment's log,
+/// `log(C_{k+1} C_k⁻¹)`, exact for a rate constant over the step and
+/// linear between samples as [`CameraTrack::at`]'s slerp is. Successive
+/// samples must be under π apart (the fused track's are 1 ms apart).
+struct RotationPath {
+    times: Vec<f64>,
+    values: Vec<DVec3>,
+}
+
+impl RotationPath {
+    fn new(camera: &CameraTrack) -> RotationPath {
+        let c = camera.orientations();
+        let mut values = Vec::with_capacity(c.len());
+        let mut x = DVec3::ZERO;
+        values.push(x);
+        for w in c.windows(2) {
+            x += spline::log(w[1] * w[0].inverse());
+            values.push(x);
+        }
+        RotationPath {
+            times: camera.times().to_vec(),
+            values,
+        }
+    }
+
+    /// `X(t)`, linear between samples, held at the ends (a NaN `t` gives
+    /// the first), as [`CameraTrack::at`].
+    fn at(&self, t: f64) -> DVec3 {
+        let i = self.times.partition_point(|&s| s <= t);
+        if i == 0 {
+            return self.values[0];
+        }
+        let k = i - 1;
+        if k + 1 >= self.times.len() {
+            return self.values[k];
+        }
+        let f = (t - self.times[k]) / (self.times[k + 1] - self.times[k]);
+        self.values[k] + (self.values[k + 1] - self.values[k]) * f
+    }
 }
 
 #[cfg(test)]
@@ -734,7 +868,7 @@ mod tests {
     /// Settings out of range and frames at no time give Off, not NaN.
     #[test]
     fn bad_input_gives_off() {
-        let cam = track(1.0, 0.01, DQuat::from_rotation_x);
+        let cam = track(1.0, 0.01, |t| DQuat::from_rotation_x(t * t));
         let times = [0.5, f64::NAN, 0.2];
         let s = stabilize(&cam, &times, 0.0, &settings(Mode::Free, 1.0));
         assert_eq!(s[1], DQuat::IDENTITY);
@@ -777,7 +911,7 @@ mod tests {
         let times = frames(20.0, 30.0);
         let line: Vec<f64> = times.iter().map(|t| 3.0 - 0.7 * t).collect();
         for sigma in [0.0, 0.3, 1.0, 10.0] {
-            let s = smooth_heading(&times, &line, sigma);
+            let s = smooth(&times, &line, sigma);
             for (a, b) in s.iter().zip(&line) {
                 assert!((a - b).abs() < 1e-9, "{sigma}: {a} {b}");
             }
@@ -785,7 +919,7 @@ mod tests {
         // A 1 Hz sway at σ = 0.5 s: the Gaussian's gain exp(−(2π f σ)² / 2)
         // is 0.7 %; the kernel's lowered tail makes it a little more.
         let sway: Vec<f64> = times.iter().map(|t| (TAU * t).sin()).collect();
-        let s = smooth_heading(&times, &sway, 0.5);
+        let s = smooth(&times, &sway, 0.5);
         let mid = s[150..450].iter().fold(0.0f64, |m, v| m.max(v.abs()));
         assert!(mid < 0.02, "{mid}");
     }
@@ -795,40 +929,49 @@ mod tests {
     /// under 90°, and a constant-rate turn kept to the ends.
     #[test]
     fn free_is_the_karcher_mean() {
-        let f = |t: f64| {
+        let f = |k: f64, t: f64| {
             Ypr::new(
-                0.8 * (0.7 * t).sin(),
-                0.5 * (1.3 * t).cos(),
-                0.4 * (2.1 * t).sin(),
+                k * 0.8 * (0.7 * t).sin(),
+                k * 0.5 * (1.3 * t).cos(),
+                k * 0.4 * (2.1 * t).sin(),
             )
             .to_quat()
         };
         let times = frames(6.0, 30.0);
-        let c: Vec<DQuat> = times.iter().map(|&t| f(t)).collect();
         let sigma = 0.5;
-        let got = smooth_orientation(&times, &c, sigma);
-        for n in [60, 90, 120] {
-            let t = times[n];
-            let mut mean = c[n];
-            for _ in 0..100 {
-                let (mut sum, mut wsum) = (DVec3::ZERO, 0.0);
-                for (m, &tm) in times.iter().enumerate() {
-                    let w = kernel(tm - t, sigma);
-                    sum += spline::log(mean.inverse() * c[m]) * w;
-                    wsum += w;
+        // The worst gap from the Karcher mean, degrees, at amplitude k.
+        let gap = |k: f64| {
+            let c: Vec<DQuat> = times.iter().map(|&t| f(k, t)).collect();
+            let got = free_mean(&times, &c, sigma);
+            let mut worst: f64 = 0.0;
+            for n in (45..=135).step_by(5) {
+                let t = times[n];
+                let mut mean = c[n];
+                for _ in 0..100 {
+                    let (mut sum, mut wsum) = (DVec3::ZERO, 0.0);
+                    for (m, &tm) in times.iter().enumerate() {
+                        let w = kernel(tm - t, sigma);
+                        sum += spline::log(mean.inverse() * c[m]) * w;
+                        wsum += w;
+                    }
+                    mean *= spline::exp(sum / wsum);
                 }
-                mean *= spline::exp(sum / wsum);
+                worst = worst.max(angle(mean.inverse() * got[n]) / DEG);
             }
-            assert!(angle(mean.inverse() * got[n]) < 1e-9, "{n}");
+            worst
+        };
+        let (g1, g2, g4) = (gap(1.0), gap(0.5), gap(0.25));
+        for (k, g) in [(1.0, g1), (0.5, g2), (0.25, g4)] {
+            assert!(g < 1e-7, "{k}: {g}°");
         }
         // A constant rate about any axis is its own mean, to the ends.
         let axis = DVec3::new(0.3, -0.8, 0.5).normalize();
         let turn: Vec<DQuat> = times
             .iter()
-            .map(|&t| DQuat::from_axis_angle(axis, 2.0 * t) * f(1.0))
+            .map(|&t| DQuat::from_axis_angle(axis, 2.0 * t) * f(1.0, 1.0))
             .collect();
         for sigma in [0.2, 1.0, 5.0] {
-            for (a, b) in smooth_orientation(&times, &turn, sigma).iter().zip(&turn) {
+            for (a, b) in free_mean(&times, &turn, sigma).iter().zip(&turn) {
                 assert!(angle(a.inverse() * *b) < 1e-9, "{sigma}");
             }
         }
@@ -845,7 +988,7 @@ mod tests {
         };
         let times = frames(5.0, 30.0);
         let c: Vec<DQuat> = times.iter().map(|&t| flip(t)).collect();
-        let t = smooth_orientation(&times, &c, 1.0);
+        let t = free_mean(&times, &c, 1.0);
         let steps = |path: &[DQuat]| -> Vec<DVec3> {
             path.windows(2)
                 .map(|w| spline::log(w[0].inverse() * w[1]))
@@ -896,7 +1039,7 @@ mod tests {
             .enumerate()
             .map(|(n, &t)| {
                 let mut mean = c[n];
-                for _ in 0..KARCHER_MAX_STEPS {
+                for _ in 0..32 {
                     let (mut sum, mut wsum) = (DVec3::ZERO, 0.0);
                     for (m, &tm) in times.iter().enumerate() {
                         let w = kernel(tm - t, sigma);
@@ -916,18 +1059,6 @@ mod tests {
         assert!(kernel(2.999_999, 1.0) < 1e-6);
         assert_eq!(kernel(3.0, 1.0), 0.0);
         assert_eq!(kernel(-5.0, 1.0), 0.0);
-    }
-
-    #[test]
-    fn branches() {
-        let v = DVec3::new(0.0, 0.0, 3.0);
-        let near = DVec3::new(0.0, 0.0, 3.5);
-        assert_eq!(branch_near(v, near), v);
-        // Past π the same rotation is the short way round, negated.
-        let w = DVec3::new(0.0, 0.0, -(TAU - 3.5));
-        assert!((branch_near(w, near) - DVec3::new(0.0, 0.0, 3.5)).length() < 1e-12);
-        assert_eq!(branch_near(DVec3::ZERO, DVec3::ZERO), DVec3::ZERO);
-        assert!((branch_near(DVec3::ZERO, DVec3::X * 6.0) - DVec3::X * TAU).length() < 1e-12);
     }
 
     fn unit_quat() -> impl Strategy<Value = DQuat> {
@@ -952,6 +1083,27 @@ mod tests {
                     start * spline::exp(rate * t + wobble * (5.0 * t).sin())
                 });
                 (cam, frames(2.0, 5.0))
+            })
+    }
+
+    /// A 10 s track: a pan about the vertical, a slow turn about any
+    /// axis, and a wobble about another, at 5 fps.
+    fn panning_track() -> impl Strategy<Value = (CameraTrack, Vec<f64>)> {
+        (
+            unit_quat(),
+            -0.6..0.6f64,
+            prop::array::uniform3(-0.3..0.3f64),
+            prop::array::uniform3(-0.3..0.3f64),
+            0.3..2.0f64,
+        )
+            .prop_map(|(start, pan, turn, wobble, hz)| {
+                let (turn, wobble) = (DVec3::from(turn), DVec3::from(wobble));
+                let cam = track(10.0, 0.01, move |t| {
+                    DQuat::from_rotation_y(-pan * t)
+                        * start
+                        * spline::exp(turn * t + wobble * (TAU * hz * t).sin())
+                });
+                (cam, frames(10.0, 5.0))
             })
     }
 
@@ -993,12 +1145,113 @@ mod tests {
             }
         }
 
+        /// Free is continuous: what it shows turns between frames no
+        /// faster than the camera does (5 % for the sphere's curvature),
+        /// over pans with wobble and a random turn at any smoothing up to
+        /// 10 s (m4-plan 7.3).
+        #[test]
+        fn free_is_continuous((cam, times) in panning_track(), sigma in 0.0..10.0f64) {
+            let c: Vec<DQuat> = times.iter().map(|&t| cam.at(t)).collect();
+            let (c_step, _) = step_and_kink(&c);
+            let (step, _) = step_and_kink(&free_shown(&cam, &times, sigma));
+            // Measured at most 1.0 (to 4e-16) over 20,000 cases; 5 % for
+            // the sphere's curvature, against the 90° jumps of a window's
+            // mean that loses its branch.
+            prop_assert!(step <= 1.05 * c_step, "{}° against {}°", step / DEG, c_step / DEG);
+        }
+
         /// The cap holds for any limit.
         #[test]
         fn cap_holds(q in unit_quat(), max in 0.0..PI) {
             let c = cap(q, max);
             prop_assert!(angle(c) <= max + 1e-12);
             prop_assert!(angle(c) <= angle(q) + 1e-12);
+        }
+    }
+
+    /// What Free shows for a camera sampled at the frames themselves.
+    fn free_mean(times: &[f64], c: &[DQuat], sigma: f64) -> Vec<DQuat> {
+        let cam = CameraTrack::new(times.to_vec(), c.to_vec()).unwrap();
+        free_shown(&cam, times, sigma)
+    }
+
+    /// What Free shows, `T = C S⁻¹`, at each frame.
+    fn free_shown(cam: &CameraTrack, times: &[f64], sigma: f64) -> Vec<DQuat> {
+        let s = stabilize(cam, times, 0.0, &settings(Mode::Free, sigma));
+        times
+            .iter()
+            .zip(&s)
+            .map(|(&t, q)| cam.at(t) * q.inverse())
+            .collect()
+    }
+
+    /// Each frame's turn from the one before, in its own frame.
+    fn frame_steps(q: &[DQuat]) -> Vec<DVec3> {
+        q.windows(2)
+            .map(|w| spline::log(w[0].inverse() * w[1]))
+            .collect()
+    }
+
+    /// The largest step and the largest change of step.
+    fn step_and_kink(q: &[DQuat]) -> (f64, f64) {
+        let steps = frame_steps(q);
+        let step = steps.iter().map(|s| s.length()).fold(0.0, f64::max);
+        let kink = steps
+            .windows(2)
+            .map(|w| (w[1] - w[0]).length())
+            .fold(0.0, f64::max);
+        (step, kink)
+    }
+
+    /// The reviewer's case: a pan of 0.3 and 0.5 rad/s (17° and 29°/s,
+    /// ordinary handheld) with a little pitch and roll wobble, 60 s, at
+    /// σ = 10 s, whose window holds several turns about a changing axis.
+    /// What Free shows turns no faster than the camera and changes its
+    /// turn smoothly. A Karcher mean of the window (path-unwrapped logs)
+    /// jumped 91° and 168° between frames here.
+    #[test]
+    fn free_follows_a_wobbling_pan_at_wide_windows() {
+        let times = frames(60.0, 30.0);
+        for (rate, pitch, roll) in [(0.3, 0.1, 0.0), (0.5, 0.1, 0.08)] {
+            let cam = track(60.0, 1e-3, |t| {
+                DQuat::from_rotation_y(-rate * t)
+                    * DQuat::from_rotation_x(pitch * (0.7 * t).sin())
+                    * DQuat::from_rotation_z(roll * (1.1 * t).cos())
+            });
+            let c: Vec<DQuat> = times.iter().map(|&t| cam.at(t)).collect();
+            let (c_step, _) = step_and_kink(&c);
+            for sigma in [1.0, 5.0, 10.0] {
+                let (step, kink) = step_and_kink(&free_shown(&cam, &times, sigma));
+                assert!(
+                    step <= c_step,
+                    "{rate} {sigma}: {}° against {}°",
+                    step / DEG,
+                    c_step / DEG
+                );
+                // The pan's own turn, 1° a frame, changes by the wobble's
+                // remnant: a 0.7 Hz wobble of 0.1 rad changes C's step by
+                // 0.1 × 0.7² / 30² rad, 0.003°.
+                assert!(kink < 0.01 * DEG, "{rate} {sigma}: {}°", kink / DEG);
+            }
+        }
+    }
+
+    /// Two frames a nanosecond apart at σ = 10 s: the reflection does not
+    /// mirror them 10¹⁰ times over (which ran the box out of memory); the
+    /// clip is short against σ and is smoothed to its chord.
+    #[test]
+    fn frames_close_together_at_a_wide_window() {
+        let cam = track(2.0, 1e-3, |t| Ypr::new(0.4 * t, 0.2 * t, 0.0).to_quat());
+        let times = [1.0, 1.0 + 1e-9];
+        for mode in [Mode::Follow, Mode::Free] {
+            let s = stabilize(&cam, &times, 0.0, &settings(mode, 10.0));
+            for q in &s {
+                assert!(q.is_finite() && (q.length() - 1.0).abs() < 1e-12);
+            }
+            // A steady turn is its own chord: Free shows the camera.
+            if mode == Mode::Free {
+                assert!(s.iter().all(|&q| angle(q) < 1e-6), "{s:?}");
+            }
         }
     }
 
@@ -1275,27 +1528,98 @@ mod round_trip {
         }
     }
 
-    /// Rung 1, Follow's smoothness on the front flip (m4-plan 7.4): the
-    /// smoothed heading's third difference, as a third derivative, under
-    /// 0.05 rad/s³ (measured 0.0001 with the X5's IMU; the walk's slow
-    /// heading wander alone is 0.009). The control: heading from the
-    /// forward vector, which jumps by 180° twice in each flip, fails it
-    /// (a smoothed 180° step is π × 0.4 / σ³, 1.25 rad/s³).
+    /// The trajectory's true orientation as a camera track, every 1 ms.
+    fn track_of(traj: &Trajectory) -> CameraTrack {
+        let n = (traj.duration() * 1000.0).round() as usize + 1;
+        let times: Vec<f64> = (0..n).map(|i| i as f64 / 1000.0).collect();
+        let q = times.iter().map(|&t| traj.orientation(t)).collect();
+        CameraTrack::new(times, q).unwrap()
+    }
+
+    /// The heading Follow displays, unwrapped, from what `stabilize`
+    /// returned: `T = C S⁻¹` (C the track it was given), level, so its
+    /// facing heading is well defined.
+    fn shown_heading(cam: &CameraTrack, s: &[DQuat], times: &[f64]) -> Vec<f64> {
+        unwrapped(
+            times
+                .iter()
+                .zip(s)
+                .map(|(&t, q)| facing_heading(cam.at(t) * q.inverse())),
+        )
+    }
+
+    /// Rung 1, Follow's smoothness through flips (m4-plan 7.4): the heading
+    /// Follow displays, taken from `stabilize`'s output, has its third
+    /// difference, as a third derivative, under 0.05 rad/s³ on the front
+    /// flip, the barrel roll and over the head, with the X5's IMU
+    /// (measured at most 0.0003, the barrel roll). The control: heading
+    /// from the forward vector, which jumps by 180° twice in each flip,
+    /// fails it (a smoothed 180° step is π × 0.4 / σ³, 1.25 rad/s³).
     #[test]
     fn rung1_follow_is_smooth_through_flips() {
+        let sigma = Settings::default().smoothing_s;
+        let dt = 1.0 / 30.0;
+        for traj in [
+            Trajectory::front_flip(synth::DEFAULT_DURATION_S),
+            Trajectory::barrel_roll(synth::DEFAULT_DURATION_S),
+            Trajectory::over_the_head(synth::DEFAULT_DURATION_S),
+        ] {
+            let times = frames(&traj);
+            let cam = camera(&traj, &config(&traj, true), true);
+            let follow = stabilize(&cam, &times, 0.0, &settings(Mode::Follow));
+            let jerk = third_difference(&shown_heading(&cam, &follow, &times), dt);
+            let name = traj.name();
+            assert_eq!(at_most(jerk, 0.05).passes(), Some(true), "{name}: {jerk}");
+        }
         let traj = Trajectory::front_flip(synth::DEFAULT_DURATION_S);
         let times = frames(&traj);
         let cam = camera(&traj, &config(&traj, true), true);
-        let sigma = Settings::default().smoothing_s;
-        let dt = 1.0 / 30.0;
-        let h = heading(&cam);
-        let rates: Vec<f64> = times.iter().map(|&t| h.at(t)).collect();
-        let jerk = third_difference(&smooth_heading(&times, &rates, sigma), dt);
-        assert_eq!(at_most(jerk, 0.05).passes(), Some(true), "{jerk}");
         let forward = unwrapped(times.iter().map(|&t| facing_heading(cam.at(t))));
-        let jerk = third_difference(&smooth_heading(&times, &forward, sigma), dt);
+        let jerk = third_difference(&smooth(&times, &forward, sigma), dt);
         let failure = must_fail("heading from the forward vector", at_most(jerk, 0.05));
         assert!(failure > 1.0, "{failure}");
+    }
+
+    /// Rung 1, Follow's wiring: the heading it displays, from `stabilize`'s
+    /// output with an exact IMU, is the true trajectory's heading (7.2)
+    /// smoothed (7.3), up to the constant the fused world's heading is
+    /// free to differ by, within 0.05° on every case (measured at most
+    /// 0.0043°, the car turn) but the walk, whose fusion turns by 1.5° over
+    /// 60 s (fusion's refit of the bias, see `rung1_lock_exact_imu`), held
+    /// to 2°. The cases turn by up to 4320°, so a heading at the wrong
+    /// times or `R_y` with the wrong sign fails; the control is the sign
+    /// flipped on the merry-go-round.
+    #[test]
+    fn rung1_follow_shows_the_true_heading() {
+        let sigma = Settings::default().smoothing_s;
+        // The worst change of the gap from the truth over the clip, degrees.
+        let drift = |shown: &[f64], want: &[f64]| {
+            let gap = |k: usize| spline::wrap(shown[k] - want[k]);
+            (0..shown.len())
+                .map(|k| spline::wrap(gap(k) - gap(0)).abs() / DEG)
+                .fold(0.0, f64::max)
+        };
+        for traj in Trajectory::cases(synth::DEFAULT_DURATION_S) {
+            let times = frames(&traj);
+            let cam = camera(&traj, &config(&traj, false), true);
+            let follow = stabilize(&cam, &times, 0.0, &settings(Mode::Follow));
+            let shown = shown_heading(&cam, &follow, &times);
+            let h = heading(&track_of(&traj));
+            let raw: Vec<f64> = times.iter().map(|&t| h.at(t)).collect();
+            let want = smooth(&times, &raw, sigma);
+            let off = drift(&shown, &want);
+            let name = traj.name();
+            let bound = if name == "walk" { 2.0 } else { 0.05 };
+            assert_eq!(at_most(off, bound).passes(), Some(true), "{name}: {off}°");
+            if name == "merry-go-round" {
+                let flipped: Vec<f64> = shown.iter().map(|h| -h).collect();
+                let failure = must_fail(
+                    "Follow's R_y sign flipped",
+                    at_most(drift(&flipped, &want), bound),
+                );
+                assert!(failure > 90.0, "{failure}°");
+            }
+        }
     }
 
     /// Rung 1, Free (m4-plan 7.4): on the walk, the displayed
