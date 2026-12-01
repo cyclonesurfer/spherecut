@@ -1215,14 +1215,12 @@ impl SmokeDriver {
         match &run.seam_drag {
             SeamDragRun::Done(_) => {}
             SeamDragRun::Due => {
-                let settle = SETTLE.as_secs_f64();
-                let short = self.args.seconds < settle + SEAM_DRAG_SECONDS;
                 if over {
                     self.warnings
                         .push(not_applied("the run ended before the drag could begin"));
                     run.seam_drag = SeamDragRun::Done(SeamDragReport::none(asked));
-                } else if short || played >= settle {
-                    run.seam_drag = match press(s, asked, played, self.args.seconds) {
+                } else if let Some(span_s) = seam_drag_due(self.args.seconds, played) {
+                    run.seam_drag = match press(s, asked, played, span_s) {
                         Ok(held) => {
                             tracing::info!(
                                 asked,
@@ -2391,12 +2389,25 @@ impl SmokeDriver {
     }
 }
 
+/// When `--smoke-seam-drag`'s drag presses, at `played` seconds of a
+/// run of `seconds`, and the span of the drag it presses: once the run
+/// has played [`SETTLE`], so that the drag's passes are among those
+/// `settled`, or at its first played pass where its seconds leave less
+/// than [`SETTLE`] and [`SEAM_DRAG_SECONDS`]; spanning
+/// [`SEAM_DRAG_SECONDS`] or what the run leaves, whichever is less. None
+/// while it isn't due.
+fn seam_drag_due(seconds: f64, played: f64) -> Option<f64> {
+    let settle = SETTLE.as_secs_f64();
+    let short = seconds < settle + SEAM_DRAG_SECONDS;
+    (short || played >= settle).then(|| SEAM_DRAG_SECONDS.min(seconds - played))
+}
+
 /// `--smoke-seam-drag`'s press at the seam's centre on screen: the
 /// viewer's centre brought onto the seam's plane, through the view's
-/// orientation and lens now, which the drag holds for its moves; the
-/// drag held for the driver at once. Why not, where the run can't make
-/// it.
-fn press(s: &mut AppState, asked: f64, played: f64, seconds: f64) -> Result<HeldDrag, String> {
+/// orientation and lens now, which the drag holds for its moves over
+/// `span_s` ([`seam_drag_due`]); the drag held for the driver at once.
+/// Why not, where the run can't make it.
+fn press(s: &mut AppState, asked: f64, played: f64, span_s: f64) -> Result<HeldDrag, String> {
     if !s.stitched() {
         return Err("the pair isn't shown stitched".into());
     }
@@ -2416,12 +2427,15 @@ fn press(s: &mut AppState, asked: f64, played: f64, seconds: f64) -> Result<Held
     let Some(p) = lens.project_morph(q.inverse() * seam) else {
         return Err("the seam's centre isn't in the view".into());
     };
+    // The press is on the seam's plane, so within NEAR_SEAM_DEG of it:
+    // the drag refuses it only where lens B doesn't see it, or where a
+    // number of the Stitch pane's is being changed.
     if !fine_tune::seam_drag_start(s, SeamDragKind::Turn, p, 0.0) {
-        return Err(format!(
-            "the seam drag refused the view's centre, more than {}° from the seam or not \
-             seen by lens B: turn the view onto the seam, as --smoke-yaw 90 does",
-            fine_tune::NEAR_SEAM_DEG
-        ));
+        return Err(
+            "the seam drag refused the seam's point at the view's centre: lens B \
+             doesn't see it there, or a number of the Stitch pane's is being changed"
+                .into(),
+        );
     }
     // No pointer drags it: without the hold, the next pass's let-go of
     // lost drags would cancel it.
@@ -2429,7 +2443,7 @@ fn press(s: &mut AppState, asked: f64, played: f64, seconds: f64) -> Result<Held
     Ok(HeldDrag {
         asked,
         pressed_s: played,
-        span_s: SEAM_DRAG_SECONDS.min(seconds - played),
+        span_s,
         seam,
         view: (q, lens),
         cursor,
@@ -3226,5 +3240,60 @@ mod tests {
         // A count that went back is another cache's: perf's then.
         let other = run.mark(2.0, &p, Some(0));
         assert_eq!(run.frames_to(Some(&other), None).pair_resyncs, 0);
+    }
+
+    /// `--smoke-seam-drag`'s drag presses as each run's length asks
+    /// ([`seam_drag_due`]): `gui_smoke`'s 20 s run, and any run of at
+    /// least [`SETTLE`] and [`SEAM_DRAG_SECONDS`], once it has played
+    /// [`SETTLE`] and never before, so that the drag's passes are among
+    /// those `settled` that the gates judge, spanning
+    /// [`SEAM_DRAG_SECONDS`]; a shorter run, as the Tier 1 run's 0.6 s
+    /// is, at its first played pass, spanning what it leaves. The window
+    /// runs the first form only on odin (H1); this holds its timing here.
+    ///
+    /// Control: the short run's rule for every run, a press at the first
+    /// played pass whatever the run's seconds, fails the 20 s run's case.
+    #[test]
+    fn a_seam_drag_waits_for_the_settle_where_the_run_leaves_it_room() {
+        use spherecut_testkit::control::must_fail;
+
+        let settle = SETTLE.as_secs_f64();
+        let room = settle + SEAM_DRAG_SECONDS;
+        // Each case: the run's seconds, the seconds played at a pass, and
+        // the span of a press there, or None where none is due.
+        let cases = [
+            (20.0, 0.0, None),
+            (20.0, 0.5, None),
+            (20.0, settle - 0.001, None),
+            (20.0, settle, Some(SEAM_DRAG_SECONDS)),
+            (20.0, settle + 0.02, Some(SEAM_DRAG_SECONDS)),
+            (room, 0.0, None),
+            (room, settle, Some(SEAM_DRAG_SECONDS)),
+            (room - 0.1, 0.0, Some(SEAM_DRAG_SECONDS)),
+            (0.6, 0.0, Some(0.6)),
+            (0.6, 0.016, Some(0.584)),
+        ];
+        let holds = |rule: &dyn Fn(f64, f64) -> Option<f64>| -> Result<(), String> {
+            for (seconds, played, want) in cases {
+                let got = rule(seconds, played);
+                let same = match (got, want) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => (a - b).abs() < 1e-9,
+                    _ => false,
+                };
+                if !same {
+                    return Err(format!(
+                        "a {seconds} s run at {played} s played: {got:?}, not {want:?}"
+                    ));
+                }
+            }
+            Ok(())
+        };
+        holds(&seam_drag_due).unwrap();
+        let why = must_fail(
+            "a press at the first played pass whatever the run's seconds",
+            holds(&|seconds, played| Some(SEAM_DRAG_SECONDS.min(seconds - played))),
+        );
+        eprintln!("the short run's rule for every run: {why}");
     }
 }

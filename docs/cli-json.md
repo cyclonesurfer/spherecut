@@ -1122,19 +1122,23 @@ them the run had too.
 
 `--smoke-seam-drag <DEG>` (M3.13; a number of degrees, either way)
 drags lens B at the seam as Alt-drag does in the viewer (M3 plan 13.4):
-it presses at the seam's centre on screen, the viewer's centre brought
-onto the seam, once the run has played its first second, or as it
-begins to play where `--smoke-seconds` leave less than that and the
-drag's 2 s; moves along the seam on each UI pass, so that lens B's turn
-grows evenly to `DEG` over 2 s, or over what is left of the run if
-less; and releases at the whole turn, or as the run's seconds are up or
-the clip ends, before the document is made: one undo step, "Drag lens B
-at the seam". The drag's passes are among those `settled` and the gates
-judge. It needs the view on the seam, which `--smoke-yaw 90` turns it
-onto, as `gui_smoke`'s seam drag run asks. A drag the run can't make
-(the pair not shown stitched, no project, the view's centre more than 8°
-from the seam, the drag let go before its release, or a release that
-records no step) is a warning in `warnings` in the yaw's words
+it presses where the viewer's centre, brought onto the seam, falls on
+screen, once the run has played its first second, or as it begins to
+play where `--smoke-seconds` leave less than that and the drag's 2 s;
+moves along the seam on each UI pass, so that lens B's turn grows
+evenly to `DEG` over 2 s, or over what is left of the run if less; and
+releases at the whole turn, or as the run's seconds are up or the clip
+ends, before the document is made: one undo step, "Drag lens B at the
+seam". In a run of at least 3 s, as `gui_smoke`'s 20 s seam drag run
+is, the drag's passes fall among those `settled` that the gates judge;
+a shorter run's drag starts before them. The seam's point must be in
+the view and seen by lens B, as it is with the view turned onto the
+seam by `--smoke-yaw 90`, which `gui_smoke`'s seam drag run asks. A
+drag the run can't make (the pair not shown stitched, no project, the
+seam's point out of the view or not seen by lens B, a number of the
+Stitch pane's being changed, the run ending before the press, the drag
+let go before its release, or a release that records no step) is a
+warning in `warnings` in the yaw's words
 (`--smoke-seam-drag <DEG>: not applied: <why>`), and the run goes on.
 The document's `seam_drag` says what was asked and what was done.
 
