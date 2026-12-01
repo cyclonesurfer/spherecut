@@ -38,6 +38,8 @@
 //! * [`mount`]: rig from body.
 //! * [`integrate`](mod@integrate): the gyro's integration (m4-plan section 5).
 //! * [`bias`]: the gyro's bias from still spans (m4-plan 6.3).
+//! * [`synth`]: a synthetic IMU over known trajectories, for tests here
+//!   and downstream (m4-plan 6.4).
 
 #![forbid(unsafe_code)]
 
@@ -45,6 +47,7 @@ pub mod bias;
 pub mod imu;
 pub mod integrate;
 pub mod mount;
+pub mod synth;
 
 pub use bias::{BiasEstimate, BiasSource, estimate_bias};
 pub use imu::{Gap, ImuError, ImuReport, ImuSample, ImuSeries};
