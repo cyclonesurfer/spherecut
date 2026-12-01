@@ -3,8 +3,9 @@
 //! alone, in a binary of its own so that no other kittest's rendering
 //! shares its steps' time against the pace's `AT_MOST` (100 ms,
 //! `crates/export/src/pace.rs`), as tests/never_blocks.rs keeps its own
-//! and its camera file's case and the refused pair's keep theirs
-//! (tests/never_blocks_camera.rs and tests/never_blocks_refused.rs).
+//! and its camera file's case, the refused pair's and the seam's jobs'
+//! keep theirs (tests/never_blocks_camera.rs,
+//! tests/never_blocks_refused.rs and tests/never_blocks_seam.rs).
 //!
 //! One window of [`WINDOW`] on a 10 s camera file, stitched, the Stitch
 //! pane forward, in legs that each start from the clip's start: Estimate
