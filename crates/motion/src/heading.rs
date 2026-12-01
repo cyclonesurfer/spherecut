@@ -40,15 +40,27 @@
 //!
 //! (0 within 30° of vertical, 1 level), and the camera upright (`(C Y) ·
 //! Y > 0.5`, else the weight is 0), `h` moves towards the branch of `h_f`
-//! nearest to it with time constant [`PULL_TAU_S`] (4 s):
+//! nearest to it with time constant [`PULL_TAU_S`] (4 s) for a small gap
+//! `e = wrap(h_f − h)`, faster for a large one:
 //!
 //! ```text
-//! dh/dt = −(C ω_r) · Y + (w_f / τ) · wrap(h_f − h)
+//! dh/dt = −(C ω_r) · Y + (w_f / τ) · (1 + (e / E)²) · e
 //! ```
 //!
-//! stepped exactly for a weight constant over the step (`h += (1 −
-//! exp(−w Δt / τ)) · wrap(h_f − h)`, after the rate's step). Upside down
-//! or looking up or down, `h` follows `h_ω` alone.
+//! with `E` = [`PULL_GAP`] (10°), stepped exactly for a weight constant
+//! over the step, after the rate's step: the gap solves `de/dt = −(w/τ)(e
+//! + e³/E²)`, so `e(Δt) = e / √((1 + e²/E²) exp(2wΔt/τ) − e²/E²)`.
+//! Upside down or looking up or down, `h` follows `h_ω` alone.
+//!
+//! The gap is not small on real footage: fusion's tilt corrections and
+//! turns about horizontal axes while pitched move where the lens faces
+//! without adding to `h_ω`, and after take 009's flips `h` came out 40°
+//! to 59° from the upright, level lens's facing, which the linear pull
+//! (τ = 4 s) took about 5 s to close, so Follow's view sat that far off
+//! the camera and then panned on its own. The cubic term closes a 60° gap
+//! to 20° in 0.4 s of upright, level footage and to 5° in 3.2 s (the
+//! linear pull: 4.4 s and 9.9 s), leaves a gap of a few degrees to the
+//! 4 s pull, and Follow's Gaussian smooths the catch-up.
 //!
 //! `h` is **unwrapped**: it never wraps at ±π, so 7.3's smoothing never
 //! sees a jump.
@@ -77,8 +89,11 @@ use spherecut_sphere::spline;
 
 use crate::stabilize::CameraTrack;
 
-/// The pull's time constant, seconds (m4-plan 7.2).
+/// The pull's time constant for a small gap, seconds (m4-plan 7.2).
 pub const PULL_TAU_S: f64 = 4.0;
+
+/// The gap at which the pull's rate doubles, radians (10°; module docs).
+pub const PULL_GAP: f64 = 10.0 * std::f64::consts::PI / 180.0;
 
 /// The camera is upright, for the pull, while its up's vertical part is
 /// above this (m4-plan 7.2: `(C·Y)·Y > 0.5`, within 60° of upright).
@@ -126,6 +141,14 @@ pub fn level_heading(c: DQuat) -> f64 {
 /// part about the world's down axis.
 pub fn vertical_turn(a: DQuat, b: DQuat) -> f64 {
     -spline::log(b * a.inverse()).y
+}
+
+/// What is left of the pull's gap `e` after `s` time constants at full
+/// weight (module docs): `de/ds = −(e + e³/E²)` solved exactly, so it
+/// never overshoots and tends to `e exp(−s)` for a small gap.
+fn pulled(e: f64, s: f64) -> f64 {
+    let r = (e / PULL_GAP).powi(2);
+    e / ((1.0 + r) * (2.0 * s).exp() - r).sqrt()
 }
 
 /// The camera's heading at each sample of its track, unwrapped, radians
@@ -184,8 +207,8 @@ pub fn heading(camera: &CameraTrack) -> Heading {
         let w = pull_weight(c[k]);
         if w > 0.0 {
             let dt = times[k] - times[k - 1];
-            let gain = -(-w * dt / PULL_TAU_S).exp_m1();
-            h += gain * spline::wrap(facing_heading(c[k]) - h);
+            let gap = spline::wrap(facing_heading(c[k]) - h);
+            h += gap - pulled(gap, w * dt / PULL_TAU_S);
         }
         values.push(h);
     }
@@ -258,8 +281,9 @@ mod tests {
     /// Pitch up 60°, turn 90° about the lens's own up, pitch back down,
     /// then level by the shortest tilt (about a horizontal world axis,
     /// which adds nothing): the rates' heading ends away from where the
-    /// camera faces, and once it is level the pull closes the gap as
-    /// exp(−t / 4 s).
+    /// camera faces, and once it is level the pull closes the gap by the
+    /// module docs' law, `e₀ / √((1 + e₀²/E²) exp(2t/τ) − e₀²/E²)`: faster
+    /// than `exp(−t/τ)` while the gap is large, as it for a small one.
     #[test]
     fn pull_closes_a_rate_drift_with_its_time_constant() {
         let up = |s: f64| DQuat::from_rotation_x(60.0 * DEG * s);
@@ -276,11 +300,21 @@ mod tests {
         let facing = facing_heading(cam.at(24.0));
         let gap0 = spline::wrap(h.at(4.0) - facing);
         assert!(gap0.abs() > 10.0 * DEG, "{}°", gap0 / DEG);
-        for t in [4.0, 8.0, 12.0, 24.0] {
+        for t in [4.0, 5.0, 8.0, 12.0, 24.0] {
             let gap = spline::wrap(h.at(t) - facing);
-            let want = gap0 * (-(t - 4.0) / PULL_TAU_S).exp();
+            let want = pulled(gap0, (t - 4.0) / PULL_TAU_S);
             assert!((gap - want).abs() < 1e-9, "{t}: {gap} against {want}");
+            // Faster than the linear pull, never past the facing.
+            let linear = gap0 * (-(t - 4.0) / PULL_TAU_S).exp();
+            assert!(gap.abs() <= linear.abs() && gap * gap0 >= 0.0, "{t}");
         }
+        // A small gap closes as exp(−t/τ).
+        let small = pulled(1e-3, 1.0);
+        assert!((small / 1e-3 - (-1.0f64).exp()).abs() < 1e-4);
+        // A 60° gap is under 20° within 0.1 τ (0.4 s), and under 5° within
+        // 0.8 τ; the linear pull takes 1.1 τ and 2.5 τ.
+        assert!(pulled(60.0 * DEG, 0.1) < 20.0 * DEG);
+        assert!(pulled(60.0 * DEG, 0.8) < 5.0 * DEG);
         // Without the pull, the rates' heading keeps its gap: the control.
         let rates: f64 = cam
             .orientations()
