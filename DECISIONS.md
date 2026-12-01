@@ -8727,6 +8727,38 @@ angle-rate Jacobian, singular at the poles); or M9's tracker output
 needs smoothing, for which an approximating C² spline suits better than
 one through every key.
 
+*Updated 2026-12-01 (M3.11's fix round, R2):* Free's "small correction
+rotation" after the middle turn is small only while the segment's ends
+turn near the chord. An end that leaves near its 3× cap far off the
+chord makes it a half turn or more (in the case found, key 1 leaves at
+6.36 of its 6.83 rad/s, 72° off the chord). From M2.2 (merged in
+a9d7028) the correction was the short way's log, whose axis flips as
+the rotation passes a half turn, so a tiny move of a key could turn
+the segment the other way round: core's `view_props`
+(`sticky_spin_moves_nothing_far`, seed `cc 4f63342b`) carried key 2
+from 179.995° to 180.005° with `follow_spin`'s spin of −1, and the
+view moved 179.997° at 0.8145 s, 1435 of the property's 2001 samples
+past its 1° (the first, 1.017° at 0.168 s, is the one unit (d)'s run
+reported). The viewer and the export both evaluate `ViewAnim::at`, so
+both showed it.
+`spline::rotation_hermite` now signs the keys' relative rotation as
+the chord's own `exp` (whole turns and all), so the correction is none,
+not a whole turn, when the turns share an axis, and takes the
+correction's log on SU(2) with its winding (its angle in [0, 2π]),
+which keeps its axis past a half turn: the same drag moves the view
+0.012°. A segment whose correction is at most a half turn evaluates
+bit for bit as before (199,671 of 200,000 random segments in the
+review's probe); Linear–Linear is still slerp, Stop–Stop slerp at
+smoothstep, and C¹ at the keys is unchanged. Only near a whole turn is
+the correction's axis ill-conditioned (1 of those 200,000 segments
+carries one past 330°). Plan section 6.6's 1° bound stands.
+`crates/core/tests/view_eval.rs`'s
+`a_correction_past_a_half_turn_moves_with_its_key` holds the seed's
+case, with the same drag without its spin as its control, and the seed
+is in `view_props.proptest-regressions`. Whether Free should cap the
+ends' turn off the chord, so that the correction stays small, is an
+open question.
+
 ## D51. `spherecut render`: the export from the command line, one envelope a line
 
 *2026-10-31, M2 slice M2.5. From `docs/design/m2-plan.md` section 9 and
