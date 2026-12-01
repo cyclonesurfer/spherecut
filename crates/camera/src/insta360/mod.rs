@@ -10,8 +10,11 @@
 //! [`read_trailer`] reads the tail, the index and each record's footer,
 //! and [`read_record`] one record's payload. The parsers read a payload
 //! already in memory: [`parse_metadata`] record 1, [`thumbnail`] record 2,
-//! [`imu_span`] record 3 (its length and stamps only; M4 parses the IMU)
-//! and [`parse_exposure`] record 4. [`calib`] parses the calibration
+//! [`imu_span`] record 3 (its length and stamps only) and
+//! [`parse_exposure`] record 4. From M4.1 (m4-plan section 10),
+//! [`parse_imu`] reads record 3's samples, [`frame_times`] places the
+//! frames on the IMU's clock, and [`X5_IMU`] holds the X5's IMU against
+//! its picture (D107). [`calib`] parses the calibration
 //! strings the metadata holds and prints them back. [`companions`] names
 //! a recording's other files from a file's name alone, and
 //! [`verify_companion`] checks a master and its LRV by their bytes.
@@ -29,6 +32,7 @@
 
 pub mod calib;
 mod companions;
+mod imu;
 pub mod known;
 mod metadata;
 mod records;
@@ -38,6 +42,10 @@ mod trailer;
 pub use companions::{
     CompanionError, Companions, InsvName, NameRole, Pairing, Recording, Side, companions,
     verify_companion,
+};
+pub use imu::{
+    DEFAULT_ACCEL_RANGE_G, DEFAULT_GYRO_RANGE_DPS, FrameClock, FrameClockError, ImuForm, ImuModel,
+    ImuRanges, ImuRecord, ImuSample, X5_IMU, frame_times, parse_imu,
 };
 pub use metadata::{
     CalibStrings, Calibrations, FileGroup, FrameSpan, LensProfiles, Metadata, Window,
@@ -75,6 +83,12 @@ pub mod limits {
     /// would need 129). The X5 has 31, the X6 59. The reader holds them
     /// on the stack, 2.5 KiB.
     pub const MAX_SLOTS: usize = 256;
+    /// The most IMU samples parsed from record 3: 14.4 million, two
+    /// hours at 2 kHz (m4-plan section 10). The X5 samples at 1 kHz, so
+    /// Pat's longest take, 63 s, has 64,080; a record of more is refused
+    /// before anything is allocated for it, which at 64 bytes a sample
+    /// would be up to 920 MB.
+    pub const MAX_IMU_SAMPLES: usize = 14_400_000;
 }
 
 /// The little-endian u32 at byte `at` of `b`, or 0 past its end, which
