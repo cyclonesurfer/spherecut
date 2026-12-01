@@ -242,13 +242,10 @@ pub struct FrameArgs {
     /// and smooths the heading, free smooths the whole turn; off draws
     /// the frame as the lenses saw it [default: off]. A file with no IMU
     /// Spherecut can use is refused (no_imu). Not with --project, whose
-    /// media's own block is used, --equirect, --stream or --lens.
-    #[arg(
-        long,
-        value_enum,
-        value_name = "MODE",
-        conflicts_with_all = ["equirect", "stream", "lens"],
-    )]
+    /// media's own block is used; lock, follow and free not with
+    /// --equirect, --stream or --lens, and off with none of the four
+    /// flags below.
+    #[arg(long, value_enum, value_name = "MODE")]
     pub stabilize: Option<StabilizeArg>,
     /// How long follow and free smooth the camera's turns over, seconds, 0
     /// to 10 [default: 1].
@@ -771,7 +768,47 @@ impl FrameArgs {
                     .into(),
             );
         }
-        Ok(())
+        self.check_stabilize()
+    }
+
+    /// `--stabilize`'s flags by its value, which clap's `requires` and
+    /// conflicts can't see: off takes no tuning flag (it would be
+    /// ignored), and the other modes, which turn a camera's pair through
+    /// its view, take no `--equirect`, `--stream` or `--lens`; off takes
+    /// them, as it asks for nothing.
+    fn check_stabilize(&self) -> Result<(), String> {
+        let given = |flags: &[(&'static str, bool)]| {
+            flags
+                .iter()
+                .find(|(_, given)| *given)
+                .map(|(flag, _)| *flag)
+        };
+        match self.stabilize {
+            None => Ok(()),
+            Some(StabilizeArg::Off) => match given(&[
+                ("--smoothing", self.smoothing.is_some()),
+                ("--heading-offset", self.heading_offset.is_some()),
+                ("--lock-at", self.lock_at.is_some()),
+                ("--sync-offset", self.sync_offset.is_some()),
+            ]) {
+                Some(flag) => Err(format!(
+                    "{flag}: --stabilize off stabilises nothing; give lock, follow or free with it"
+                )),
+                None => Ok(()),
+            },
+            Some(mode) => match given(&[
+                ("--equirect", self.equirect),
+                ("--stream", self.stream.is_some()),
+                ("--lens", self.lens.is_some()),
+            ]) {
+                Some(flag) => Err(format!(
+                    "--stabilize {} turns a camera's pair through its view, and takes no {flag}",
+                    mode.to_possible_value()
+                        .map_or_else(String::new, |v| v.get_name().to_owned())
+                )),
+                None => Ok(()),
+            },
+        }
     }
 
     /// What `--time` or `--frame` asks for.
@@ -1844,11 +1881,27 @@ impl Job {
         let Some(block) = self.args.stabilize_block(rate, duration)? else {
             return Ok(None);
         };
+        // The rate places the frames when the file's record 4 can't (the
+        // pts clock): a guessed one would misplace them, so a pair whose
+        // rate FFmpeg can't give (never a camera's, which records at a
+        // constant rate) is refused rather than turned by a wrong `S`.
+        let Some(rate) = rate else {
+            return Err(about(
+                failure(
+                    codes::NO_IMU,
+                    format!(
+                        "--stabilize: {} can't be stabilised: its frame rate isn't known",
+                        path.display()
+                    ),
+                ),
+                path,
+            ));
+        };
         let video = MediaVideo {
             stream: info.index as u32,
             width: info.size.0,
             height: info.size.1,
-            rate: rate.unwrap_or(FrameRate::FPS_30),
+            rate,
             duration,
         };
         let read = motion::read(path, &video).map_err(|e| no_imu(path, &e))?;

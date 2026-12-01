@@ -64,8 +64,8 @@ use spherecut_sphere::orient::Ypr;
 use spherecut_sphere::perspective::Projection;
 use spherecut_sphere::rig::{Status, Tune};
 use spherecut_synth::Pattern;
-use spherecut_synth::insv::{Field, InsvSpec, write_insv};
-use spherecut_synth::lens::{Motion, Turn};
+use spherecut_synth::insv::{Field, InsvSpec, Records, write_insv};
+use spherecut_synth::lens::{Motion, Turn, x5_like, x5_like_planted};
 use spherecut_synth::media::{self as synth, Spec};
 use spherecut_synth::project::{fixture_tune, stitch_fixture};
 use spherecut_synth::rung;
@@ -2472,14 +2472,31 @@ fn rung4_from_spherecut_render_matches_the_library_export() {
     );
 }
 
-/// synth's small camera file (2 × 384², 30 frames at 29.97, SeamLines)
-/// with its rig turning about the scene's up at 30° a second, as M3.11's
-/// `moving_spec` turns, and its IMU following (8A).
-fn turning_master(dir: &Path, name: &str) -> PathBuf {
-    let mut spec = InsvSpec {
+/// synth's small camera file (2 × 384² at 29.97, SeamLines) cut to the
+/// 8 frames the tests read (frames 0 and 6), its records those of 8: a
+/// quarter of `InsvSpec::small()`'s 30 frames to draw (the Tier 1 share,
+/// design 7).
+fn small_of_8(name: &str) -> InsvSpec {
+    let spec = InsvSpec {
         name: name.into(),
         ..InsvSpec::small()
     };
+    InsvSpec {
+        frames: 8,
+        records: Records::x5_like(
+            std::slice::from_ref(&x5_like()),
+            &x5_like_planted(),
+            8,
+            spec.rate,
+        ),
+        ..spec
+    }
+}
+
+/// [`small_of_8`] with its rig turning about the scene's up at 30° a
+/// second, as M3.11's `moving_spec` turns, and its IMU following (8A).
+fn turning_master(dir: &Path, name: &str) -> PathBuf {
+    let mut spec = small_of_8(name);
     spec.rig.motion = Motion {
         fps: spec.rate.as_rational().to_f64(),
         turns: vec![Turn {

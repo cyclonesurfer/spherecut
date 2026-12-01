@@ -23,7 +23,8 @@ use spherecut_render::compare::{Plane, psnr_plane};
 use spherecut_sphere::DQuat;
 use spherecut_sphere::orient::Ypr;
 use spherecut_synth::Pattern;
-use spherecut_synth::insv::InsvSpec;
+use spherecut_synth::insv::{InsvSpec, Records};
+use spherecut_synth::lens::{compose, x5_like, x5_like_planted};
 use spherecut_synth::project::{StitchFixture, moving_spec, stitch_fixture, stitch_fixture_of};
 use spherecut_testkit::control::{at_least, must_fail};
 
@@ -64,16 +65,41 @@ fn still() -> &'static StitchFixture {
 
 /// M3.11's `moving_spec` (the rig turns about the scene's up at 30° a
 /// second, about 1° a frame, and its IMU follows, 8A) seeing `pattern`,
-/// a scene that holds still, as `name`. `moving_spec`'s own Grid can't be
-/// held still by any `S`: its marker and frame counter move from frame to
-/// frame (synth's `lens::moves`), 22 to 27 dB against frame 0 at Lock.
-fn twin_of(pattern: Pattern, name: &str, dir: &str) -> StitchFixture {
+/// a scene that holds still, as `name`, [`smaller`] to `frames`.
+/// `moving_spec`'s own Grid can't be held still by any `S`: its marker
+/// and frame counter move from frame to frame (synth's `lens::moves`),
+/// 22 to 27 dB against frame 0 at Lock.
+fn twin_of(pattern: Pattern, name: &str, dir: &str, frames: u32) -> StitchFixture {
     let spec = InsvSpec {
         name: name.into(),
         pattern,
         ..moving_spec()
     };
-    stitch_fixture_of(spec, &files_dir().join(dir)).unwrap()
+    stitch_fixture_of(smaller(spec, frames), &files_dir().join(dir)).unwrap()
+}
+
+/// Each lens's side in this suite's camera files: half rung 3's 768,
+/// which quarters the time synth takes to draw them (the suite's Tier 1
+/// share, design 7).
+const SIDE: u32 = 384;
+
+/// `spec` (a rung 3 spec, [`InsvSpec::rung3`]'s calibration) drawn at
+/// [`SIDE`] for `frames` frames, its rig's motion kept and its records
+/// those of `frames`.
+fn smaller(spec: InsvSpec, frames: u32) -> InsvSpec {
+    let mut rig = compose(&x5_like(), &x5_like_planted(), 0, [SIDE; 2]);
+    rig.motion = spec.rig.motion.clone();
+    InsvSpec {
+        rig,
+        frames,
+        records: Records::x5_like(
+            std::slice::from_ref(&x5_like()),
+            &x5_like_planted(),
+            frames,
+            spec.rate,
+        ),
+        ..spec
+    }
 }
 
 /// The twin seeing SeamLines (its great circles and ramp are smooth where
@@ -85,26 +111,38 @@ fn twin() -> &'static StitchFixture {
             Pattern::SeamLines,
             "VID_20250101_120000_00_042.insv",
             "twin",
+            8,
         )
     })
 }
 
 /// The twin seeing Seam, smooth across the whole sphere: the 360 cell's,
 /// whose band crosses both side seams, where SeamLines' 1° checker
-/// changes as the seam moves through it (31.5 dB at Lock).
+/// changes as the seam moves through it (31.5 dB at Lock); 5 frames,
+/// the 4 against frame 0 enough to tell `S⁻¹ · q` from `q · S⁻¹`.
 fn twin_360() -> &'static StitchFixture {
     static F: OnceLock<StitchFixture> = OnceLock::new();
-    F.get_or_init(|| twin_of(Pattern::Seam, "VID_20250101_120000_00_043.insv", "twin-360"))
+    F.get_or_init(|| {
+        twin_of(
+            Pattern::Seam,
+            "VID_20250101_120000_00_043.insv",
+            "twin-360",
+            5,
+        )
+    })
 }
 
 /// Rung 3's still file with no IMU: its record 3 left out.
 fn no_imu() -> &'static StitchFixture {
     static F: OnceLock<StitchFixture> = OnceLock::new();
     F.get_or_init(|| {
-        let mut spec = InsvSpec {
-            name: "VID_20250101_120000_00_041.insv".into(),
-            ..InsvSpec::rung3()
-        };
+        let mut spec = smaller(
+            InsvSpec {
+                name: "VID_20250101_120000_00_041.insv".into(),
+                ..InsvSpec::rung3()
+            },
+            2,
+        );
         spec.records.imu.clear();
         stitch_fixture_of(spec, &files_dir().join("no-imu")).unwrap()
     })
@@ -683,6 +721,86 @@ fn an_export_without_imu_warns_not_stabilized() {
     let (off, off_sha, _) = run(StabilizeMode::Off);
     assert_eq!(lock_sha, off_sha, "Lock with no IMU exports as at Off");
     must_fail("the Off export warns", warned(&off));
+}
+
+/// Whether an export warned that media `id`'s frames fall outside its
+/// IMU's span, applied nothing and turned no frame: the warning's words,
+/// or why not.
+fn outside_span(
+    r: &Report,
+    seen: &[StabSeen],
+    id: impl std::fmt::Display,
+) -> Result<String, String> {
+    let w = r
+        .warnings
+        .iter()
+        .find(|w| w.code == codes::NOT_STABILIZED)
+        .ok_or_else(|| format!("no not_stabilized in {:?}", r.warnings))?;
+    let want = format!("media {id} is not stabilised: the frames fall outside the IMU's span (");
+    if !w.message.starts_with(&want) || !w.message.ends_with("): Sync it") {
+        return Err(format!("the words: {}", w.message));
+    }
+    if r.stabilize.is_some() || !seen.is_empty() {
+        return Err(format!(
+            "applied {:?}, {} frames turned",
+            r.stabilize,
+            seen.len()
+        ));
+    }
+    Ok(w.message.clone())
+}
+
+/// Lock with the IMU's clock 50 minutes off the frames
+/// (`sync_offset_ms` 3,000,000), so that every frame falls outside the
+/// IMU's span, exports as at Off with a `not_stabilized` warning saying
+/// so (design 4.6), its report applying nothing; control: at offset 0
+/// the frames are inside it.
+#[test]
+fn an_export_outside_the_imus_span_warns_not_stabilized() {
+    let _t = timed("an_export_outside_the_imus_span_warns_not_stabilized");
+    let dir = files_dir().join("outside");
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = |offset_ms: f64| {
+        let mut p = twin().fixed.clone();
+        let media = p.the_clip().media;
+        p.apply(&[Edit::SetStabilize {
+            media,
+            stabilize: Stabilize {
+                mode: StabilizeMode::Lock,
+                sync_offset_ms: offset_ms,
+                ..Stabilize::default()
+            },
+        }])
+        .unwrap();
+        let p = cell(&p, FLAT);
+        let log = StabLog::default();
+        let path = dir.join(format!("{offset_ms}.mp4"));
+        let r = export(
+            &p,
+            &path,
+            ExportFault {
+                stab_log: Some(log.clone()),
+                ..ExportFault::default()
+            },
+        );
+        std::fs::remove_file(&path).ok();
+        (r, log.seen(), media)
+    };
+    let (r, seen, id) = run(3.0e6);
+    let words = outside_span(&r, &seen, id).unwrap();
+    // The count is the clock's frames, record 4's items: the twin's 8
+    // and the few past its last that the camera stamps (media's
+    // `FrameClock::frame_count`).
+    assert_eq!(
+        words,
+        format!(
+            "media {id} is not stabilised: the frames fall outside the IMU's span (11 of 11): Sync it"
+        )
+    );
+    eprintln!("Lock 50 minutes off the IMU's clock: {words}");
+    let (r, seen, id) = run(0.0);
+    let why = must_fail("Lock at offset 0 is outside", outside_span(&r, &seen, id));
+    eprintln!("at offset 0: fails ({why})");
 }
 
 /// What [`visual_pairs`](spherecut_export::visual::visual_pairs) measured

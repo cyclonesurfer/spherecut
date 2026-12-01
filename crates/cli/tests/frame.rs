@@ -56,8 +56,8 @@ use spherecut_render::{Image, Pixels, ViewParams};
 use spherecut_sphere::orient::Ypr;
 use spherecut_sphere::perspective::{Lens, Projection};
 use spherecut_sphere::{LonLat, equirect, pixel};
-use spherecut_synth::insv::{InsvSpec, write_insv};
-use spherecut_synth::lens::{Motion, Turn};
+use spherecut_synth::insv::{InsvSpec, Records, write_insv};
+use spherecut_synth::lens::{Motion, Turn, x5_like, x5_like_planted};
 use spherecut_synth::media::{self, CLIP_COLOR, Codec, Spec};
 use spherecut_synth::yuv::{self, Chroma, YuvFormat};
 use spherecut_synth::{AXIS_MARKERS, Pattern, RgbImage, decode_frame_code, render_equirect};
@@ -2886,14 +2886,32 @@ fn swscale_cross_check(run: &mut Run) {
     );
 }
 
-/// synth's small camera file (2 × 384², 30 frames at 29.97, SeamLines)
-/// with its rig turning about the scene's up at 30° a second, as M3.11's
-/// `moving_spec` turns, and its IMU following (8A), written as `name`.
-fn turning_master(dir: &Path, name: &str) -> PathBuf {
-    let mut spec = InsvSpec {
+/// synth's small camera file (2 × 384² at 29.97, SeamLines) cut to the
+/// 8 frames the tests read (frames 0 and 6), its records those of 8: a
+/// quarter of `InsvSpec::small()`'s 30 frames to draw (the Tier 1 share,
+/// design 7).
+fn small_of_8(name: &str) -> InsvSpec {
+    let spec = InsvSpec {
         name: name.into(),
         ..InsvSpec::small()
     };
+    InsvSpec {
+        frames: 8,
+        records: Records::x5_like(
+            std::slice::from_ref(&x5_like()),
+            &x5_like_planted(),
+            8,
+            spec.rate,
+        ),
+        ..spec
+    }
+}
+
+/// [`small_of_8`] with its rig turning about the scene's up at 30° a
+/// second, as M3.11's `moving_spec` turns, and its IMU following (8A),
+/// written as `name`.
+fn turning_master(dir: &Path, name: &str) -> PathBuf {
+    let mut spec = small_of_8(name);
     spec.rig.motion = Motion {
         fps: spec.rate.as_rational().to_f64(),
         turns: vec![Turn {
@@ -3027,7 +3045,9 @@ fn no_imu(ran: &Ran, why: &str, out: &Path) -> Result<(), String> {
 /// `frame --stabilize lock` on a file with no IMU fails `no_imu`, exit 1,
 /// with no output: an MP4 (no trailer) and a camera file whose record 3
 /// is left out; control: the MP4 without `--stabilize` renders. The
-/// flags' conflicts are clap's usage errors (exit 2).
+/// flags' conflicts are usage errors (exit 2), among them a tuning flag
+/// with `--stabilize off`, which would be ignored; control: off with
+/// `--equirect` or `--stream` renders, as it asks for nothing.
 #[test]
 fn frame_stabilize_on_a_file_without_imu_is_no_imu() {
     let dir = TempDir::new("stabilize-no-imu");
@@ -3041,10 +3061,7 @@ fn frame_stabilize_on_a_file_without_imu_is_no_imu() {
         &out,
     )
     .unwrap();
-    let mut spec = InsvSpec {
-        name: "VID_20250101_120000_00_047.insv".into(),
-        ..InsvSpec::small()
-    };
+    let mut spec = small_of_8("VID_20250101_120000_00_047.insv");
     spec.records.imu.clear();
     let bare = write_insv(&spec, &dir).unwrap().master;
     let ran = frame(&bare, &out, &["--stabilize", "follow"]);
@@ -3068,6 +3085,10 @@ fn frame_stabilize_on_a_file_without_imu_is_no_imu() {
         &["--stabilize", "lock", "--smoothing", "11"],
         &["--stabilize", "lock", "--heading-offset", "181"],
         &["--stabilize", "lock", "--sync-offset", "3600001"],
+        &["--stabilize", "off", "--smoothing", "2"],
+        &["--stabilize", "off", "--heading-offset", "10"],
+        &["--stabilize", "off", "--lock-at", "0"],
+        &["--stabilize", "off", "--sync-offset", "5"],
     ] {
         let ran = frame(&mp4, &out, args);
         assert_eq!(
@@ -3077,6 +3098,16 @@ fn frame_stabilize_on_a_file_without_imu_is_no_imu() {
             ran.doc
         );
         eprintln!("{args:?}: {}", ran.doc["error"]["message"]);
+    }
+    // Control: off asks for nothing, so it takes what a frame without
+    // --stabilize takes.
+    for args in [
+        &["--stabilize", "off", "--equirect"][..],
+        &["--stabilize", "off", "--stream", "0"],
+    ] {
+        let ran = frame(&mp4, &out, args);
+        assert_eq!(ran.status, Some(0), "{args:?}: {}", ran.doc);
+        std::fs::remove_file(&out).unwrap();
     }
     let project = dir.join("p.spherecut");
     let ran = frame_in(

@@ -31,7 +31,7 @@ use spherecut_render::compare::sample_diff;
 use spherecut_render::{AdapterChoice, Depth, Filter, OutKind, Pixels, ViewParams};
 use spherecut_sphere::orient::Ypr;
 use spherecut_sphere::perspective::{Lens, Projection as LensProjection};
-use spherecut_synth::insv::{Field, InsvFault, InsvSpec, write_insv};
+use spherecut_synth::insv::{Field, InsvFault, InsvSpec, Records, write_insv};
 use spherecut_synth::lens::{compose, x5_like, x5_like_planted};
 use spherecut_synth::media::{self, Codec, Spec};
 use spherecut_synth::project::moving_spec;
@@ -1177,7 +1177,7 @@ fn a_call_out_of_time_stops() {
     assert_eq!(e.code, codes::TIMED_OUT, "{e:?}");
 }
 
-/// A project of synth's small camera file (2 × 384², 30 frames at 29.97,
+/// A project of synth's small camera file (2 × 384², 8 frames at 29.97,
 /// SeamLines) with its rig turning about the scene's up at 30° a second,
 /// as M3.11's `moving_spec` turns, and its IMU following (8A): flat 16:9
 /// at 1080 looking ahead, its media at `mode`, saved in `dir` as `name`.
@@ -1238,9 +1238,20 @@ fn luma_psnr(a: &RgbImage, b: &RgbImage) -> f64 {
 fn look_of_a_locked_project_is_stabilised() {
     let began = Instant::now();
     let dir = TempDir::new("stabilized");
-    let mut spec = InsvSpec {
+    let small = InsvSpec {
         name: "VID_20250101_120000_00_049.insv".into(),
         ..InsvSpec::small()
+    };
+    // The 8 frames it reads (0 and 6), not small's 30: the Tier 1 share.
+    let mut spec = InsvSpec {
+        frames: 8,
+        records: Records::x5_like(
+            std::slice::from_ref(&x5_like()),
+            &x5_like_planted(),
+            8,
+            small.rate,
+        ),
+        ..small
     };
     // `moving_spec`'s turn, at the same 29.97.
     spec.rig.motion = moving_spec().rig.motion;

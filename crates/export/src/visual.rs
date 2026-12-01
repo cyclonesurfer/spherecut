@@ -57,9 +57,14 @@ pub enum VisualPairsError {
 /// offset 0): a camera's exposure stamps plus its model's δ_cam, where
 /// the file has them, so that the offset Sync fits to these pairs is the
 /// block's `sync_offset_ms`; else, and for a file with no motion M4 can
-/// read, the frame's clip time. A dual-fisheye source is stitched by its
-/// own rig and gains at each frame's time on render's CPU reference; an
-/// equirect one is drawn as it is.
+/// read, the frame's clip time. A Sync caller fitting `sync_offset_ms`
+/// therefore centres its search on 0, not on δ_cam; one that wants
+/// m4-plan 3.4's δ (the stamps' offset) takes δ_cam from each pair's
+/// times and centres on δ_cam, as cli's `tier2_sync` does.
+///
+/// A dual-fisheye source is stitched by its own rig and gains at each
+/// frame's time on render's CPU reference; an equirect one is drawn as
+/// it is.
 ///
 /// A pair whose rotation can't be measured for its picture (too few
 /// usable pixels, no texture about an axis, or an alignment that
