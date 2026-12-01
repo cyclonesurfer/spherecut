@@ -10373,7 +10373,17 @@ check's Tier 1 run is some 290 s shorter there; `cargo xtask heavy`
 took 404 s under a heavier load. Render's `fit` binary (44 tests, 11.8
 to 12.2 s quiet) is the one other fit binary over 10 s, and stays in
 the check. Rule 5 still holds every other suite to its row, and the
-slice note still records each heavy test's time.
+slice note still records each heavy test's time. Each line is `cargo
+test -p <package> --test <target>`, which builds against that
+package's own features rather than the workspace's as the Tier 1 run
+does (spherecut-media without the `fault-injection` app's, playback's
+and synth's tests turn on, wgpu without dx12 and gles): every line but
+app's builds its own copies of the workspace's crates, 183 files and
+1.33 GB more in the target directory, and after a change to
+spherecut-core they took some 67 s more to rebuild than the Tier 1
+build needs, on the same box. Kept for now, since it builds each line
+as a user's `cargo test -p` would; building the set inside the Tier 1
+run's own build is the way to drop it, if the cost tells.
 
 ## D61. Crates for M3: camera reads the vendors' bytes, media depends on it, no stitch crate
 

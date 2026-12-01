@@ -688,7 +688,7 @@ cargo xtask hw-test      # Tier 2 run on real hardware; report in hw-reports/
 cargo xtask hw-test --list   # the Tier 2 tests it would run
 cargo xtask compat PREFIX... [--test PREFIX] [--clean]   # clippy and a link against other FFmpeg builds, Tier 1 against one
 cargo xtask props [--base REV | --crates A,B] [--list]   # the property tests of the touched crates and their dependents at 100,000 cases
-cargo xtask fit-matrix [--dev] [--only NAME]   # the fit's planted-truth matrix (release; --dev for the dev profile), its report printed and written
+cargo xtask fit-matrix [--dev] [--only NAME]   # the fit's planted-truth matrix (release; --dev for the dev profile), its report printed and written, then the fit's heavy lines
 ```
 
 `cargo xtask compat` takes FFmpeg install prefixes, such as those

@@ -1541,8 +1541,9 @@ without waiting.
   must fail (`spherecut_testkit::control::must_fail`, D32, D60): the
   same check on input that is wrong on purpose. A control that stops
   failing fails the test.
-  `cargo xtask check` runs all of it, against the FFmpeg pkg-config
-  finds, in this order: rustfmt; clippy with `-D warnings`, then
+  `cargo xtask check` runs all of it but the heavy set (below),
+  against the FFmpeg pkg-config finds, in this order: rustfmt; clippy
+  with `-D warnings`, then
   clippy's network lints on a scratch crate that opens a TCP stream and
   looks up a name, which must fail them; rustdoc over every crate with
   `-D warnings` last, after the caller's flags, then on scratch crates
@@ -1563,7 +1564,11 @@ without waiting.
   run doesn't build, and the rung 4 end to end tests of the window, the
   CLI and agents, which it skips by name. `cargo xtask check --merge`,
   the check before every push to main, runs it after the doc tests,
-  each line as its own cargo command, and its controls make the heavy
+  each line as its own `cargo test -p`, which builds that package
+  against its own features rather than the workspace's (so most lines
+  build their own copies of the workspace's crates, 1.3 GB more in the
+  target directory and about a minute more after a change), and its
+  controls make the heavy
   step fail the scratch workspace's planted failures too; `cargo xtask
   fit-matrix` runs the fit's lines and `cargo xtask heavy` the set
   alone. A heavy test is an ordinary test, which plain `cargo test`
