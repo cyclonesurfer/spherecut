@@ -18,11 +18,19 @@ use std::time::Instant;
 
 use serde::Deserialize;
 use serde_json::Value;
+use spherecut_core::video::VideoPlanes;
+use spherecut_render::compare::{View, psnr, sample_diff};
 use spherecut_render::seam::fit::nan;
 use spherecut_render::seam::reading::{
     self, Dominant, LUMA, Reading, RigBuild, Tier, source_px_per_deg, tier_for,
 };
-use spherecut_render::seam::{BinShift, Signature, StripSpec, bin_shifts, signature, strips_of};
+use spherecut_render::seam::{
+    BinShift, Signature, StripSpec, Strips, bin_shifts, signature, strip_coverage, strips_of,
+};
+use spherecut_render::still::SlotStrips;
+use spherecut_render::{
+    GpuFrame, LensFrame as StillLens, PlaneSource, SlotShape, StillRenderer, Uploader,
+};
 use spherecut_sphere::rig::{Calibration, Geometry, Rig, Tune};
 use spherecut_synth::Pattern;
 use spherecut_synth::lens::{RigTruth, x5_like};
@@ -32,9 +40,10 @@ use spherecut_testkit::control::{Comparison, at_most, must_fail};
 
 use common::attribution::{Plant, SPEC};
 use common::budget::terms;
+use common::gpu;
 use common::predict::predict_bins;
 use common::rig::{calibration, geometry, sphere_rig};
-use common::rung1::{UNIT, lines, ready, x5};
+use common::rung1::{UNIT, both, lines, ready, x5};
 
 /// The fine-tune tests' budget in seconds: a placeholder, since no row of
 /// M3 plan 19.6 gives M3.13 a share (amendment 12: "M3.13's share of the
@@ -284,11 +293,177 @@ fn the_reading_names_a_planted_roll() {
     assert!(why.starts_with("c0"), "{why}");
 }
 
+// SlotStrips against the CPU's strips.
+
+/// An f16's rounding of a value, relative: half its spacing, 2⁻¹¹.
+const HALF_ULP: f64 = 1.0 / 2048.0;
+
+/// The CPU rule's floor on PSNR, in dB, and its most any channel may be
+/// off, in unit scale: `tests/rig_shader.rs`' `RULE_DB` and
+/// `RULE_CHANNEL`, which `gpu_strips_match_strips_of` holds the strip
+/// pass to.
+const RULE_DB: f64 = 40.0;
+const RULE_CHANNEL: f64 = 0.1;
+
+/// `got` against `want`, R, G and B in unit scale, three a sample, under
+/// the CPU rule: PSNR 40 dB or more and no channel more than 0.1 off. A
+/// private copy of `tests/rig_shader.rs`' `rule`, with the PSNR and the
+/// worst channel it came to.
+fn rule(got: &[f64], want: &[f64]) -> Result<(f64, f64), String> {
+    assert_eq!(got.len(), want.len(), "the pictures' sizes");
+    let n = got.len() / 3;
+    let db = psnr(View::new(n, 1, 3, got), View::new(n, 1, 3, want)).unwrap();
+    let worst = got
+        .iter()
+        .zip(want)
+        .map(|(a, b)| sample_diff(*a, *b))
+        .fold(0.0, f64::max);
+    if db >= RULE_DB && worst <= RULE_CHANNEL {
+        Ok((db, worst))
+    } else {
+        Err(format!(
+            "{db:.2} dB, a channel {worst:.4} off: the rule is {RULE_DB} dB and {RULE_CHANNEL}"
+        ))
+    }
+}
+
+/// The valid samples of `got` and `want`, R, G and B one after another,
+/// where both strips hold them; `got`'s masks are `want`'s.
+fn valid_samples(got: &Strips, want: &Strips) -> (Vec<f64>, Vec<f64>) {
+    let (mut ours, mut theirs) = (Vec::new(), Vec::new());
+    for (g, w) in got.lenses.iter().zip(&want.lenses) {
+        assert_eq!(g.valid, w.valid, "the masks");
+        for (n, valid) in g.valid.iter().enumerate() {
+            if *valid {
+                ours.extend(g.rgb[n]);
+                theirs.extend(w.rgb[n]);
+            } else {
+                assert_eq!(g.rgb[n], [0.0; 3], "sample {n}");
+            }
+        }
+    }
+    (ours, theirs)
+}
+
+/// The most a valid sample of `got` lies from `want`'s, and the most
+/// relative to `want`'s.
+fn apart(got: &Strips, want: &Strips) -> (f64, f64) {
+    let (ours, theirs) = valid_samples(got, want);
+    ours.iter()
+        .zip(&theirs)
+        .fold((0.0, 0.0), |(most, relative), (g, w)| {
+            let off = (g - w).abs();
+            (
+                most.max(off),
+                relative.max(off / w.abs().max(f64::MIN_POSITIVE)),
+            )
+        })
+}
+
+/// Rung 1's pair (far `SeamLines`, 768² a lens) uploaded into two slots
+/// of its own, as the viewer's slots hold a frame, by track.
+fn slots() -> &'static [GpuFrame; 2] {
+    static SLOTS: OnceLock<[GpuFrame; 2]> = OnceLock::new();
+    SLOTS.get_or_init(|| {
+        let gpu = gpu();
+        let mut uploader = Uploader::new(gpu);
+        lines().each_ref().map(|frame| {
+            let shape = SlotShape::of(frame.layout(), frame.size()).unwrap();
+            let slot = GpuFrame::new(gpu, &shape).unwrap();
+            uploader.upload(gpu, frame, &slot).unwrap();
+            slot
+        })
+    })
+}
+
+/// SlotStrips' strips of rung 1's pair, drawn from slots under its true
+/// rig at Tier 1, are `StillRenderer::strips`' of the same pair, rig and
+/// spec: the masks are strip_coverage's and strips_of's, and each valid
+/// value within 2⁻¹¹ of `StillRenderer::strips`' (one strip pass and one
+/// readback, so bit for bit is what the shared steps should give);
+/// against strips_of, the CPU reference, unrounded, each valid value
+/// holds the rule `gpu_strips_match_strips_of` holds the strip pass to
+/// (40 dB, no channel 0.1 off), the f16's 2⁻¹¹ relative being less than
+/// the pass and the reference differ by; and the two readings agree
+/// within 0.002° on every term. Under Plant::Roll's rig its reading reads
+/// the planted roll as the CPU's does. It prints new's, draw's and
+/// read's times at 768² on lavapipe. The control: the lenses passed
+/// swapped, [b, a], through the check against `StillRenderer::strips`.
 #[test]
-#[ignore = "M3.13 unit (a)"]
 fn slot_strips_match_the_cpu_strips() {
     let _t = timed("slot_strips_match_the_cpu_strips");
-    todo!()
+    let gpu = gpu();
+    let rig = &x5().rig;
+    let [a, b] = slots();
+    let began = Instant::now();
+    let mut strips = SlotStrips::new(gpu, SPEC).unwrap();
+    let new_s = began.elapsed().as_secs_f64();
+    let unread = strips.read(gpu);
+    assert!(unread.is_err(), "a read before any draw: {unread:?}");
+    let began = Instant::now();
+    strips.draw(gpu, [a, b], rig).unwrap();
+    let draw_s = began.elapsed().as_secs_f64();
+    let began = Instant::now();
+    let got = strips.read(gpu).unwrap();
+    let read_s = began.elapsed().as_secs_f64();
+    eprintln!(
+        "SlotStrips at 768², Tier 1, on lavapipe: new {:.1} ms, draw {:.1} ms, read {:.1} ms",
+        new_s * 1e3,
+        draw_s * 1e3,
+        read_s * 1e3
+    );
+    let lenses = lines().each_ref().map(|frame| StillLens {
+        frame,
+        from: PlaneSource::Bytes,
+    });
+    let drawn = StillRenderer::new(gpu)
+        .strips(gpu, lenses, rig, &SPEC)
+        .unwrap();
+    let cpu = strips_of(&ready(both(lines())), rig, &SPEC).unwrap();
+    let coverage = strip_coverage(rig, &SPEC).unwrap();
+    for (b, covered) in coverage.iter().enumerate() {
+        assert_eq!((got.lenses[b].width, got.lenses[b].height), SPEC.size());
+        assert_eq!(&got.lenses[b].valid, covered, "block {b}'s valid");
+        assert_eq!(
+            got.lenses[b].valid, cpu.lenses[b].valid,
+            "block {b}'s valid"
+        );
+    }
+    let (most, _) = apart(&got, &drawn);
+    let (from_cpu, relative) = apart(&got, &cpu);
+    let (ours, theirs) = valid_samples(&got, &cpu);
+    let (db, worst) = rule(&ours, &theirs).unwrap();
+    eprintln!(
+        "{} valid samples: {most:e} at most from StillRenderer::strips'; from strips_of's \
+         {from_cpu:.5} at most, {relative:.5} relative, {db:.2} dB",
+        ours.len() / 3
+    );
+    holds("against StillRenderer::strips", at_most(most, HALF_ULP));
+    assert!(worst <= RULE_CHANNEL);
+    let built = Built::planted(far());
+    let read_of = |s: &Strips| reading::read(&bin_shifts(s, &SPEC), &SPEC, &built.at(), UNIT);
+    let (on_slots, on_cpu) = (read_of(&got), read_of(&cpu));
+    let terms_apart = (0..8)
+        .map(|i| (on_slots.terms_deg[i] - on_cpu.terms_deg[i]).abs())
+        .fold(0.0, f64::max);
+    eprintln!(
+        "the readings: {}; on strips_of's, {}; {terms_apart:.5}° apart at most",
+        on_slots.line(),
+        on_cpu.line()
+    );
+    holds("the readings' terms", at_most(terms_apart, 0.002));
+    // The planted roll on SlotStrips' strips.
+    let rolled = Built::planted(raised(far(), 2, 0.5));
+    strips.draw(gpu, [a, b], &rolled.rig()).unwrap();
+    let roll_strips = strips.read(gpu).unwrap();
+    let on_roll = reading::read(&bin_shifts(&roll_strips, &SPEC), &SPEC, &rolled.at(), UNIT);
+    eprintln!("Plant::Roll on SlotStrips: {}", on_roll.line());
+    reads_the_roll(&on_roll).unwrap();
+    // Control: the lenses swapped.
+    strips.draw(gpu, [b, a], rig).unwrap();
+    let swapped = strips.read(gpu).unwrap();
+    let (off, _) = apart(&swapped, &drawn);
+    must_fail("the lenses passed swapped", at_most(off, HALF_ULP));
 }
 
 /// A reading's tier is the source's scale's (amendment 5's first
