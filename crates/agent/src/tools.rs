@@ -566,6 +566,7 @@ mod tests {
                 json!({"file": "a.mp4", "times": ["0", "10"], "count": 5,
                        "views": [{"yaw": 0, "vfov": 60}, {"yaw": 180}]}),
                 json!({"project": "a.spherecut", "mode": "sheet", "count": 6}),
+                json!({"file": "a.insv", "mode": "seam", "times": ["0", "2"]}),
             ],
             "analyze" => vec![json!({"file": "a.mp4", "kind": "timing", "from": "1.5",
                                     "to": [30000, 1001], "buckets": 20, "stream": 0})],

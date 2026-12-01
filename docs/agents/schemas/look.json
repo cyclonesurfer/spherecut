@@ -23,7 +23,8 @@
         "sphere",
         "cube",
         "sheet",
-        "raw"
+        "raw",
+        "seam"
       ]
     },
     "times": {

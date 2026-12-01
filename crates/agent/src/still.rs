@@ -60,7 +60,7 @@ use spherecut_render::{
     RenderError, SlotShape, SourceFrames, Stereo, StillOptions, StillRenderer, ViewParams,
     reference, upload, wgpu,
 };
-use spherecut_sphere::rig::{Geometry, Rig, Tune};
+use spherecut_sphere::rig::{Calibration, Geometry, Rig, Tune};
 
 use crate::contract::{
     DecodeInfo, ErrorBody, FallbackInfo, GpuInfo, Size, SourceInfo, Warning, codes,
@@ -1352,6 +1352,13 @@ pub struct StillPair<'g> {
     lenses: [Still<'g>; 2],
     /// What the rig was built of: `PairOptions`' geometry, or the file's.
     geometry: Geometry,
+    /// The rest of what the rig was built of, beside the geometry and the
+    /// lenses' sides: the calibration, the tune and the front track, which
+    /// a seam reading's hint builds the rig of again with one of lens B's
+    /// angles nudged ([`StillPair::reading`], `seam::RigBuild`).
+    calibration: Calibration,
+    tune: Tune,
+    front_track: u8,
     rig: Rig,
     options: RigOptions,
     /// A project's gains ([`Still::open_project_pair`]), which a render
@@ -1609,6 +1616,9 @@ impl<'g> Still<'g> {
             name: src.name.to_path_buf(),
             lenses,
             geometry,
+            calibration: stitched.calibration,
+            tune: pair.tune,
+            front_track: 0,
             rig,
             options: pair.rig,
             gains: None,
@@ -1707,6 +1717,9 @@ impl<'g> Still<'g> {
             name: src.name.to_path_buf(),
             lenses,
             geometry: source.geometry.clone(),
+            calibration: source.calibration.calibration(),
+            tune: source.tune,
+            front_track: source.front_track,
             rig,
             options: RigOptions::default(),
             gains: Some(source.gains.clone()),
@@ -1790,33 +1803,91 @@ impl<'g> StillPair<'g> {
     }
 
     /// The stitch's options from here on, in place of those the pair was
-    /// opened with: lens A's or lens B's tile is `RigDebug::Lens0` or
-    /// `Lens1`, the picture [`RigOptions::default`] (`look`'s mode seam,
-    /// M3 plan 14).
-    #[expect(unused_variables, reason = "M3.13 unit (c) writes the body")]
+    /// opened with, for each [`render`](Self::render) after: the GPU's
+    /// reads them at each call ([`RigOptions::mode`]) and the CPU
+    /// reference's takes them as they are; the frames made ready and the
+    /// GPU's renderer are the frames', not the options'. A pair opened by
+    /// [`Still::open_pair`] keeps `PairOptions::rig` until this is called,
+    /// and one opened by [`Still::open_project_pair`] starts at
+    /// [`RigOptions::default`].
+    ///
+    /// `look`'s mode seam (M3 plan 14) sets `RigDebug::Lens0` for lens
+    /// A's tile (calibration block 0's lens alone where its mask covers,
+    /// black elsewhere) and `RigDebug::Lens1` for lens B's, and
+    /// [`RigOptions::default`] again after each, the options look opens
+    /// every pair with: after a seam call the pair stitches its picture.
     pub fn set_rig_options(&mut self, options: RigOptions) {
-        todo!("M3.13 unit (c)")
+        self.options = options;
     }
 
-    /// The gains `decoded` is stitched with, by calibration block: a
-    /// project's at its clip time, or unit gains for a file's pair, as a
-    /// render takes them.
-    #[expect(unused_variables, reason = "M3.13 unit (c) writes the body")]
+    /// The gains `decoded` is stitched with, by calibration block, as a
+    /// render takes them: a project's at the decoded pair's clip time
+    /// (track 0's frame's, `Gains::at`), or unit gains for a file's pair,
+    /// which has none.
     pub fn gains(&self, decoded: &DecodedPair) -> [[f64; 3]; 2] {
-        todo!("M3.13 unit (c)")
+        gains_at(self.gains.as_ref(), decoded)
     }
 
-    /// The seam of `decoded`, read on the CPU reference's strips
-    /// (`seam::strips_of`, never the shader's: M3 plan 4.1 rule 2) at the
-    /// spec of `seam::tier_for`'s tier for [`Self::rig`], by `seam::read`
-    /// with [`Self::gains`]: `look`'s mode seam's numbers, in the words
-    /// the window's Measure seam shows (D65).
-    #[expect(unused_variables, reason = "M3.13 unit (c) writes the body")]
+    /// The seam of `decoded` (M3 plan 13.4 and 14), as `look`'s mode seam
+    /// reports it and the window's Measure seam shows it (D65): the two
+    /// frames' strips at the spec of the tier `seam::tier_for` gives
+    /// [`Self::rig`] (Tier 1 at 768² a lens), their bins' shifts, and
+    /// `seam::read` of them under what the rig was built of, with
+    /// [`Self::gains`]: so the step is in EV less the frame's gains, a
+    /// project's at its clip time and unit ones for a file's pair.
+    ///
+    /// The strips are sampled through the CPU reference
+    /// (`seam::strips_of` of a `reference::LensPair`), never through the
+    /// GPU's: the seam estimator never samples through the shader it
+    /// judges (M3 plan 4.1 rule 2), so that a reading is the same on any
+    /// adapter. The two frames are made ready as [`Self::render`]'s CPU
+    /// path makes them: with no GPU kept for that path, and reused while
+    /// they are the same two frames, the last pair dropped before the
+    /// next is made; on a GPU made for the reading alone and dropped when
+    /// it returns, so that no CPU pair's mip chains are kept beside the
+    /// GPU's renderer. A failure is the CPU reference's (`render_error`).
     pub fn reading(
         &mut self,
         decoded: &DecodedPair,
     ) -> Result<spherecut_render::seam::Reading, Failure> {
-        todo!("M3.13 unit (c)")
+        use spherecut_render::seam;
+
+        let spec = seam::tier_for(&self.rig).spec();
+        let make = || {
+            let lenses = decoded
+                .frames
+                .each_ref()
+                .map(|f| f.as_ref() as &dyn VideoPlanes);
+            reference::LensPair::new(lenses).map_err(render_error)
+        };
+        let own;
+        let pair = if self.lenses[0].gpu.is_none() {
+            let same = |(frames, _): &([Arc<VideoFrame>; 2], reference::LensPair)| {
+                Arc::ptr_eq(&frames[0], &decoded.frames[0])
+                    && Arc::ptr_eq(&frames[1], &decoded.frames[1])
+            };
+            if !self.ready.as_ref().is_some_and(same) {
+                self.ready = None;
+                self.ready = Some((decoded.frames.clone(), make()?));
+            }
+            match &self.ready {
+                Some((_, pair)) => pair,
+                None => return Err(failure(codes::INTERNAL, "no pair made ready")),
+            }
+        } else {
+            own = make()?;
+            &own
+        };
+        let strips = seam::strips_of(pair, &self.rig, &spec).map_err(render_error)?;
+        let bins = seam::bin_shifts(&strips, &spec);
+        let built = seam::RigBuild {
+            calibration: &self.calibration,
+            geometry: &self.geometry,
+            tune: &self.tune,
+            front_track: self.front_track,
+            sides: self.lenses.each_ref().map(|l| l.info().size.0),
+        };
+        Ok(seam::read(&bins, &spec, &built, self.gains(decoded)))
     }
 
     /// The geometry the rig was built under: [`PairOptions::geometry`],
