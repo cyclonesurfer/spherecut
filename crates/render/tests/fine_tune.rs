@@ -16,11 +16,15 @@ mod common;
 use std::sync::OnceLock;
 use std::time::Instant;
 
+use glam::DVec2;
 use serde::Deserialize;
 use serde_json::Value;
 use spherecut_core::video::VideoPlanes;
 use spherecut_render::compare::{View, psnr, sample_diff};
-use spherecut_render::seam::fit::nan;
+use spherecut_render::seam::fit::distance::{
+    Distance, DistanceError, DistanceInput, MIN_SECTORS, sector_q,
+};
+use spherecut_render::seam::fit::{FramePair, SECTORS, nan};
 use spherecut_render::seam::reading::{
     self, Dominant, LUMA, Reading, RigBuild, Tier, source_px_per_deg, tier_for,
 };
@@ -34,15 +38,16 @@ use spherecut_render::{
 use spherecut_sphere::rig::{Calibration, Geometry, Rig, Tune};
 use spherecut_synth::Pattern;
 use spherecut_synth::lens::{RigTruth, x5_like};
-use spherecut_synth::project::{truth_tune, x5_row_spec};
+use spherecut_synth::project::{near_spec, truth_tune, x5_row_spec};
 use spherecut_synth::rung::{FRONT_TRACK, LensFrame, SIDES, far, track_through};
 use spherecut_testkit::control::{Comparison, at_most, must_fail};
 
+use common::Frame;
 use common::attribution::{Plant, SPEC};
 use common::budget::terms;
 use common::gpu;
 use common::predict::predict_bins;
-use common::rig::{calibration, geometry, sphere_rig};
+use common::rig::{calibration, geometry, lens_frame, sphere_rig};
 use common::rung1::{UNIT, both, lines, ready, x5};
 
 /// The fine-tune tests' budget in seconds: a placeholder, since no row of
@@ -809,16 +814,238 @@ fn a_reading_writes_nan_as_null() {
     eprintln!("read as plain f64: {why}");
 }
 
-#[test]
-#[ignore = "M3.13 unit (a)"]
-fn sector_q_finds_a_wall_at_1_5_m() {
-    let _t = timed("sector_q_finds_a_wall_at_1_5_m");
-    todo!()
+// sector_q on the near fixtures.
+
+/// How many frames of a near fixture `sector_q` reads: frames 0 to 2 of
+/// its 8, a tenth of a second of one time's neighbourhood at 29.97. The
+/// rig is at rest and the scene still, so every frame's planes are the
+/// first's: the frames time a frame, and add no bin.
+const NEAR_FRAMES: u32 = 3;
+
+/// 22.1's bound on Estimate distance's q at 1.5 m, in m⁻¹.
+const NEAR_Q_BOUND: f64 = 0.05;
+
+/// The stitch distance the near fixtures' rigs are built at, in m⁻¹
+/// (5 m): neither scene's, so that a fit that kept to the rig's q
+/// would miss both.
+const RIG_Q_PER_M: f64 = 0.2;
+
+/// The seam's φ, in degrees from φ = 0 in the rig frame, that a quarter
+/// of the ring keeps: 6 of the 24 sectors.
+const QUARTER_DEG: [f64; 2] = [0.0, 90.0];
+
+/// A near fixture as `sector_q` reads it: the rig its project builds
+/// (`sphere_rig` of its calibration and planted conventions, at front
+/// track 0 and 2 × 768²) under its truth's tune with the stitch distance
+/// at [`RIG_Q_PER_M`], and each frame's pictures by track: each lens's
+/// planes as `InsvSpec::planes` gives them, what its lossless file
+/// decodes to, so nothing is coded or decoded, each made a frame by
+/// `lens_frame`.
+struct Near {
+    rig: Rig,
+    frames: Vec<[Frame; 2]>,
+    /// The seconds the pictures took, rendered once a lens.
+    render_s: f64,
 }
 
+fn near(radius_m: f64) -> Near {
+    let began = Instant::now();
+    let spec = near_spec(radius_m);
+    let tune = Tune {
+        q_per_m: RIG_Q_PER_M,
+        ..truth_tune(&spec)
+    };
+    let rig = sphere_rig(&x5_like(), &spec.calib, &tune, FRONT_TRACK, SIDES).unwrap();
+    let frames = (0..NEAR_FRAMES)
+        .map(|k| [0, 1].map(|track| lens_frame(&spec.planes(track, k).unwrap(), SIDES[track])))
+        .collect();
+    Near {
+        rig,
+        frames,
+        render_s: began.elapsed().as_secs_f64(),
+    }
+}
+
+/// The 1.5 m fixture, made once a binary.
+fn near_1_5() -> &'static Near {
+    static NEAR: OnceLock<Near> = OnceLock::new();
+    NEAR.get_or_init(|| near(1.5))
+}
+
+/// What `sector_q` gave, and its seconds a frame.
+type Sectors = (Result<Distance, DistanceError>, f64);
+
+/// `sector_q` on `frames` under `rig`, never stopped.
+fn distance_of(rig: &Rig, frames: &[[Frame; 2]]) -> Sectors {
+    let input = DistanceInput {
+        rig: *rig,
+        frames: frames
+            .iter()
+            .zip(0..)
+            .map(|(pair, index)| FramePair {
+                index,
+                lenses: pair.clone().map(|f| Box::new(f) as Box<dyn VideoPlanes>),
+                next: None,
+            })
+            .collect(),
+    };
+    let began = Instant::now();
+    let got = sector_q(&input, &|| false);
+    (got, began.elapsed().as_secs_f64() / frames.len() as f64)
+}
+
+/// The whole ring at 1.5 m, measured once a binary.
+fn whole_1_5() -> &'static Sectors {
+    static WHOLE: OnceLock<Sectors> = OnceLock::new();
+    WHOLE.get_or_init(|| {
+        let near = near_1_5();
+        distance_of(&near.rig, &near.frames)
+    })
+}
+
+fn shown(name: &str, (got, frame_s): &Sectors) {
+    match got {
+        Ok(d) => {
+            let (w, h) = d.spec.size();
+            eprintln!(
+                "{name}: q {:.4} m⁻¹ (1/q {:.3} m) on {} of the {SECTORS} sectors, {} frames, \
+                 {frame_s:.3} s a frame on {w}x{h} strips at {:.2} px/°",
+                d.q_per_m,
+                1.0 / d.q_per_m,
+                d.measured,
+                d.frames,
+                d.spec.px_per_deg,
+            );
+            let each: Vec<String> = d.sectors.iter().map(|q| format!("{q:.4}")).collect();
+            eprintln!("  each sector's q from φ = 0, in m⁻¹: {}", each.join(" "));
+        }
+        Err(e) => eprintln!("{name}: refused, {e}; {frame_s:.3} s a frame"),
+    }
+}
+
+/// Whether `got` found the 1.5 m wall: its q within [`NEAR_Q_BOUND`] of
+/// 1/1.5 on at least [`MIN_SECTORS`] sectors.
+fn finds_1_5(got: &Result<Distance, DistanceError>) -> Result<(), String> {
+    let d = got.as_ref().map_err(|e| format!("refused: {e}"))?;
+    let off = (d.q_per_m - 1.0 / 1.5).abs();
+    if off <= NEAR_Q_BOUND && d.measured >= MIN_SECTORS {
+        Ok(())
+    } else {
+        Err(format!(
+            "q {:.4} m⁻¹, {off:.4} from 1/1.5, on {} sectors",
+            d.q_per_m, d.measured
+        ))
+    }
+}
+
+/// Estimate distance's fit on the 1.5 m fixture (M3 plan 13.4, 22.1):
+/// [`NEAR_FRAMES`] frames of `near_spec(1.5)` under its rig at 5 m find
+/// q within 0.05 m⁻¹ of 1/1.5 on at least `MIN_SECTORS` sectors.
+/// Control: the same at 3.0 m, q 0.333, through the 1.5 m check.
 #[test]
-#[ignore = "M3.13 unit (a)"]
+fn sector_q_finds_a_wall_at_1_5_m() {
+    let _t = timed("sector_q_finds_a_wall_at_1_5_m");
+    let whole = whole_1_5();
+    eprintln!(
+        "the 1.5 m pictures: {:.3} s, rendered once a lens",
+        near_1_5().render_s
+    );
+    shown("1.5 m", whole);
+    finds_1_5(&whole.0).unwrap();
+    // Control: a wall twice as far.
+    let near_3 = near(3.0);
+    let far = distance_of(&near_3.rig, &near_3.frames);
+    eprintln!(
+        "the 3.0 m pictures: {:.3} s, rendered once a lens",
+        near_3.render_s
+    );
+    shown("3.0 m", &far);
+    let why = must_fail("the 3.0 m wall", finds_1_5(&far.0));
+    eprintln!("the 3.0 m wall through the 1.5 m check: {why}");
+}
+
+/// `frames`' pictures blanked to grey, codes 128, wherever their pixel's
+/// direction under `rig`, from its lens's own centre (`Rig::unproject`),
+/// lies outside [`QUARTER_DEG`] of φ, and where it has none: each chroma
+/// sample by the direction at its centre.
+fn quarter_of(rig: &Rig, frames: &[[Frame; 2]]) -> Vec<[Frame; 2]> {
+    let keeps: [Vec<Vec<bool>>; 2] = [0, 1].map(|track| {
+        let b = usize::from(rig.lenses[0].track != track);
+        frames[0][track]
+            .planes
+            .iter()
+            .enumerate()
+            .map(|(i, (_, _, (w, h)))| {
+                let sub = if i == 0 { 1.0 } else { 2.0 };
+                (0..*h)
+                    .flat_map(|y| (0..*w).map(move |x| (x, y)))
+                    .map(|(x, y)| {
+                        let px = DVec2::new(f64::from(x) + 0.5, f64::from(y) + 0.5) * sub;
+                        rig.unproject(b, px).is_some_and(|d| {
+                            let phi = d.y.atan2(d.x).to_degrees().rem_euclid(360.0);
+                            (QUARTER_DEG[0]..QUARTER_DEG[1]).contains(&phi)
+                        })
+                    })
+                    .collect()
+            })
+            .collect()
+    });
+    frames
+        .iter()
+        .map(|pair| {
+            let mut pair = pair.clone();
+            for (frame, keeps) in pair.iter_mut().zip(&keeps) {
+                for ((bytes, stride, (w, _)), keep) in frame.planes.iter_mut().zip(keeps) {
+                    for (i, kept) in keep.iter().enumerate() {
+                        if !kept {
+                            let (x, y) = (i % *w as usize, i / *w as usize);
+                            bytes[y * *stride + x] = 128;
+                        }
+                    }
+                }
+            }
+            pair
+        })
+        .collect()
+}
+
+/// Whether `got` is the refusal of too few sectors: fewer measured than
+/// [`MIN_SECTORS`], which it needs, in the types commit's words.
+fn refuses(got: &Result<Distance, DistanceError>) -> Result<(usize, usize), String> {
+    match got {
+        Err(e @ DistanceError::TooFewSectors { measured, need }) => {
+            let words = format!(
+                "only {measured} of the seam's {SECTORS} sectors measured a distance, and {need} \
+                 are needed"
+            );
+            if *need == MIN_SECTORS && *measured < *need && e.to_string() == words {
+                Ok((*measured, *need))
+            } else {
+                Err(format!("refused as {e:?}: {e}"))
+            }
+        }
+        Err(e) => Err(format!("refused otherwise: {e}")),
+        Ok(d) => Err(format!(
+            "gave q {:.4} m⁻¹ on {} sectors",
+            d.q_per_m, d.measured
+        )),
+    }
+}
+
+/// Too few sectors (M3 plan 13.4): the 1.5 m fixture's frames with each
+/// lens's picture blanked outside a quarter turn of the seam's φ, 0° to
+/// 90° in the frame of the rig `sector_q` reads, measure 6 of the 24
+/// sectors at most, and `sector_q` refuses with both counts. Control:
+/// the whole ring through the refusal check.
+#[test]
 fn sector_q_refuses_too_few_sectors() {
     let _t = timed("sector_q_refuses_too_few_sectors");
-    todo!()
+    let near = near_1_5();
+    let quarter = distance_of(&near.rig, &quarter_of(&near.rig, &near.frames));
+    shown("a quarter of the ring", &quarter);
+    let (measured, need) = refuses(&quarter.0).unwrap();
+    eprintln!("refused: {measured} sectors measured, {need} needed");
+    // Control: the whole ring.
+    let why = must_fail("the whole ring", refuses(&whole_1_5().0));
+    eprintln!("the whole ring through the refusal check: {why}");
 }

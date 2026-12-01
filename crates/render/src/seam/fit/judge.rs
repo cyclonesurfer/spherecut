@@ -510,7 +510,10 @@ pub fn outcome(report: &FitReport) -> Option<Geometry> {
     }
 }
 
-/// The median of a sectors' q that hold one.
+/// The median of a sectors' q that hold one: the q Estimate distance
+/// sets (M3 plan 13.4; [`super::distance::sector_q`]'s
+/// [`super::distance::Distance::q_per_m`]), and what the verdict's
+/// translation rule reads of a fit's sectors.
 #[doc(hidden)]
 pub fn median_q(q: &[f64]) -> f64 {
     median(q.iter().copied())
