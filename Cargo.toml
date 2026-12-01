@@ -120,3 +120,9 @@ opt-level = 2
 # cases each (M3 plan 5.1 and 19.3).
 [profile.dev.package.spherecut-camera]
 opt-level = 2
+
+# Fusion over a minute at 1 kHz, Free's Karcher means and the visual
+# alignment are hot loops in motion's own tests (M4); at opt-level 0 its
+# lib tests took 18 to 21 s, at 2 about 6.
+[profile.dev.package.spherecut-motion]
+opt-level = 2

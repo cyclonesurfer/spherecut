@@ -17,6 +17,7 @@ level  crate     what it holds                                 depends on
   2    camera    cameras' raw files, read from their bytes     core sphere
   2    audio     cpal output, chunk ring, audio clock          core
   1    core      time, frames, clocks, the project model       sphere
+  1    motion    stabilization maths: IMU, fusion, modes      sphere
   0    sphere    projection maths, lenses, the rig, splines    nothing
 
 test support, used only by tests and xtask:
@@ -37,7 +38,9 @@ lens truth converted to sphere's types field by field, the one copy of
 each that the stitching tests share; the project review's F137) and
 `xtask` sit beside this stack: the crates above take synth, testkit and
 boundary as dev-dependencies only, so nothing that ships links them.
-`motion` (IMU, stabilization; M4) is planned and not yet a crate.
+motion (M4, D100) is pure maths on sphere alone: no I/O, no FFmpeg, no
+GPU. It doesn't depend on camera, nor camera on it; whoever uses both
+joins them (its Tier 2c tests take camera as a dev-dependency).
 
 core depends on sphere (since M2.1, D48), whose projections and
 quaternions the project model holds; sphere depends on no other crate
