@@ -1,0 +1,25 @@
+[package]
+name = "spherecut-motion"
+description = "Stabilization maths: IMU integration, gravity fusion, heading, modes and smoothing, IMU-to-video sync"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Pure maths (D100): f64, glam, no I/O, no FFmpeg, no GPU. It doesn't
+# depend on spherecut-camera, nor camera on it; whoever uses both joins
+# them.
+[dependencies]
+glam.workspace = true
+serde.workspace = true
+# spline's log and exp, and the conventions of D33.
+spherecut-sphere.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+spherecut-testkit.workspace = true
+
+[lints]
+workspace = true
