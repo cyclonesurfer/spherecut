@@ -211,7 +211,79 @@ fn the_clock_places_every_frame_on_the_imu() {
         .stabilize(&pts, 0.0, &settings_of(&block(StabilizeMode::Lock)));
     let outside = must_fail("pts for frame times", at_most(track.frames_outside(), 0));
     assert_eq!(outside, times.len());
+
+    // Lock's reference is a clip time, put on the IMU's clock as the
+    // frames are: `at_clip` equals motion's track locked at
+    // `imu_time(r)`, bit for bit, at every frame.
+    let r = 0.5;
+    let lock = Stabilize {
+        reference_s: r,
+        ..block(StabilizeMode::Lock)
+    };
+    let s = Stabilizer::new(motion.clone(), &lock);
+    let settings = settings_of(&lock);
+    let mapped = motion
+        .clip
+        .stabilize(&times, motion.clock.imu_time(r, 0.0), &settings);
+    let clip_times: Vec<f64> = (0..times.len())
+        .map(|n| n as f64 * 1001.0 / 30000.0)
+        .collect();
+    for (&c, &t) in clip_times.iter().zip(&times) {
+        assert_eq!(s.at_clip(c), mapped.at(t), "clip time {c}");
+    }
+    // The control: the raw clip time as the IMU's is half a second
+    // before the turn starts on the rig's clock, 18° of yaw from r.
+    let raw = motion.clip.stabilize(&times, r, &settings);
+    let worst = clip_times
+        .iter()
+        .zip(&times)
+        .map(|(&c, &t)| s.at_clip(c).angle_between(raw.at(t)).to_degrees())
+        .fold(0.0, f64::max);
+    must_fail("Lock's reference unmapped", at_most(worst, 1.0));
+    println!("raw reference: {worst:.1}° off");
     println!("{:.0} ms", started.elapsed().as_secs_f64() * 1e3);
+}
+
+/// `settings_of` turns the block's degrees into motion's radians, keeps
+/// `None` as `None` and maps the mode by name; control: degrees taken
+/// as radians.
+#[test]
+fn settings_of_takes_degrees_to_radians() {
+    use spherecut_motion::{Mode, Settings};
+    use std::f64::consts::FRAC_PI_2;
+    let st = Stabilize {
+        mode: StabilizeMode::Free,
+        smoothing_s: 1.5,
+        heading_offset_deg: 90.0,
+        max_correction_deg: Some(10.0),
+        ..Stabilize::default()
+    };
+    let want = Settings {
+        mode: Mode::Free,
+        smoothing_s: 1.5,
+        heading_offset: FRAC_PI_2,
+        max_correction: Some(10f64.to_radians()),
+    };
+    assert_eq!(settings_of(&st), want);
+    let none = Stabilize {
+        max_correction_deg: None,
+        ..st.clone()
+    };
+    assert_eq!(settings_of(&none).max_correction, None);
+    for (mode, m) in [
+        (StabilizeMode::Off, Mode::Off),
+        (StabilizeMode::Lock, Mode::Lock),
+        (StabilizeMode::Follow, Mode::Follow),
+        (StabilizeMode::Free, Mode::Free),
+    ] {
+        assert_eq!(settings_of(&block(mode)).mode, m);
+    }
+    let unconverted = Settings {
+        heading_offset: st.heading_offset_deg,
+        max_correction: st.max_correction_deg,
+        ..want
+    };
+    must_fail("degrees taken as radians", settings_of(&st) == unconverted);
 }
 
 /// Record 3's item count in `path`.
@@ -343,6 +415,55 @@ fn a_lead_in_hidden_by_the_edit_list_is_not_frame_0() {
     println!("{:.0} ms", started.elapsed().as_secs_f64() * 1e3);
 }
 
+/// Record `id`'s payload in `path`'s trailer.
+fn record_bytes(path: &Path, id: u8) -> Vec<u8> {
+    let mut f = std::fs::File::open(path).unwrap();
+    let len = f.metadata().unwrap().len();
+    let t = read_trailer(&mut f, len).unwrap().unwrap();
+    read_record(&mut f, &t, id, 1 << 24).unwrap().unwrap()
+}
+
+/// A turning spec's file carries `InsvSpec::written_records`, its
+/// records following the rig, as a caller that re-trailers the spec's
+/// records must; control: `spec.records` themselves hold the rig still.
+#[test]
+fn a_turning_specs_trailer_is_its_written_records() {
+    let started = Instant::now();
+    let dir = TempDir::new("written");
+    let mut spec = InsvSpec::small();
+    spec.rig = compose(&x5_like(), &x5_like_planted(), 0, [128; 2]);
+    spec.frames = 3;
+    spec.ss = 1;
+    spec.records = Records::x5_like(
+        std::slice::from_ref(&x5_like()),
+        &x5_like_planted(),
+        spec.frames,
+        spec.rate,
+    );
+    // [`turning`] holds still through 3 frames: this turns from the first.
+    spec.rig.motion = Motion {
+        fps: 30000.0 / 1001.0,
+        turns: vec![Turn {
+            start_s: 0.0,
+            end_s: 1.0,
+            axis: v3!([0.0, 1.0, 0.0]),
+            deg_per_s: 60.0,
+        }],
+    };
+    let files = insv::write_insv(&spec, &dir.0).unwrap();
+    let written = spec.written_records();
+    assert_eq!(*written, spec.records.followed(&spec.rig.motion));
+    let imu = record_bytes(&files.master, 3);
+    let again = camera_file(&dir.0, "again.insv", &written);
+    assert_eq!(imu, record_bytes(&again, 3));
+    let still = camera_file(&dir.0, "still.insv", &spec.records);
+    must_fail("the spec's own records", imu == record_bytes(&still, 3));
+    // A still rig's spec writes its records as they are.
+    spec.rig.motion.turns.clear();
+    assert_eq!(*spec.written_records(), spec.records);
+    println!("{:.0} ms", started.elapsed().as_secs_f64() * 1e3);
+}
+
 /// Two `cached` calls give one `Arc`, and two `stabilizer_for` calls with
 /// one block one stabiliser (Off none); control: a rewritten file reads
 /// again.
@@ -451,6 +572,29 @@ fn an_insv_without_imu_is_no_imu() {
     let read: Result<MediaMotion, _> = motion::read(&with, &v);
     assert!(read.is_ok(), "{read:?}");
     assert!(motion::imu_present(&with).is_ok());
+}
+
+/// A camera file whose MP4 tables can't be read is placed as though it
+/// showed its first coded frame first, and its report says the lead-in
+/// was assumed; control: the readable file's report doesn't.
+#[test]
+fn an_unread_edit_list_is_reported_as_assumed() {
+    let dir = TempDir::new("unread-edit-list");
+    let v = video(rate_29_97(), 10);
+    let records = master_records(10, rate_29_97());
+    let read = camera_file(&dir.0, "read.insv", &records);
+    let junk = dir.0.join("junk.bin");
+    std::fs::write(&junk, [0x5a_u8; 4096]).unwrap();
+    let unread = dir.0.join("unread.insv");
+    insv::append_trailer(&junk, &unread, &records, None).unwrap();
+    let m = motion::read(&unread, &v).unwrap();
+    assert!(m.report.lead_in_assumed);
+    let readable = motion::read(&read, &v).unwrap();
+    assert_eq!(m.clock, readable.clock);
+    must_fail(
+        "the readable file's lead-in assumed",
+        readable.report.lead_in_assumed,
+    );
 }
 
 /// A field 2 no `ImuModel` names is `UnmeasuredModel`, naming it;

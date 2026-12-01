@@ -235,6 +235,13 @@ pub struct MotionReport {
     pub form: ImuForm,
     /// Field 65's full scales were missing and a default was assumed.
     pub ranges_assumed: bool,
+    /// The video's MP4 tables couldn't be read for the edit list
+    /// (`mp4::track_timing` refused them: a fragmented file, tables too
+    /// large, no such track), so the first coded frame was taken as the
+    /// first shown: a file whose edit list hides a lead-in is then
+    /// misplaced by the lead-in's length, and a surface may say so.
+    /// False for a `from_pts` clock, which no edit list moves.
+    pub lead_in_assumed: bool,
     /// Gaps in the samples (motion's `ImuReport::gaps`).
     pub gaps: usize,
     /// Where the gyro's bias came from.
@@ -297,7 +304,8 @@ pub struct ImuPresence {
 /// camera's `frame_times` can't place (no field 24, or a field 24 no
 /// stamp equals), gives the `from_pts` clock; record 4 that isn't whole
 /// items is an error. A file whose MP4 tables can't be read for the
-/// edit list is taken to show its first coded frame first.
+/// edit list is taken to show its first coded frame first, and its
+/// report says so ([`MotionReport::lead_in_assumed`]).
 pub fn read(path: &Path, video: &MediaVideo) -> Result<MediaMotion, MotionError> {
     may_block("analysing a clip's motion");
     let (mut file, trailer, metadata) = open(path)?;
@@ -309,11 +317,17 @@ pub fn read(path: &Path, video: &MediaVideo) -> Result<MediaMotion, MotionError>
     if imu.samples.is_empty() {
         return Err(MotionError::NoImu);
     }
+    let mut lead_in_assumed = false;
     let clock = match read_record(&mut file, &trailer, EXPOSURE, MAX_EXPOSURE)? {
         Some(b) if !b.is_empty() => {
             let exposure = parse_exposure(&b)?;
-            let first_shown = crate::mp4::track_timing(path, video.stream as usize)
-                .map_or(0, |t| usize::try_from(t.first_shown).unwrap_or(usize::MAX));
+            let first_shown = match crate::mp4::track_timing(path, video.stream as usize) {
+                Ok(t) => usize::try_from(t.first_shown).unwrap_or(usize::MAX),
+                Err(_) => {
+                    lead_in_assumed = true;
+                    0
+                }
+            };
             frame_times(&exposure, &metadata)
                 .ok()
                 .and_then(|c| ClipClock::exposure(&c, model, first_shown))
@@ -321,6 +335,7 @@ pub fn read(path: &Path, video: &MediaVideo) -> Result<MediaMotion, MotionError>
         _ => None,
     }
     .unwrap_or_else(|| ClipClock::pts(video));
+    let lead_in_assumed = lead_in_assumed && !clock.from_pts();
     let ranges_assumed = imu.ranges.is_some_and(|r| r.assumed);
     let samples = imu
         .samples
@@ -342,6 +357,7 @@ pub fn read(path: &Path, video: &MediaVideo) -> Result<MediaMotion, MotionError>
         rate_hz: (series.len() - 1) as f64 / span,
         form,
         ranges_assumed,
+        lead_in_assumed,
         gaps: series.report().gaps,
         bias: clip.bias.source,
         trust: clip.fused.report.mean_trust,

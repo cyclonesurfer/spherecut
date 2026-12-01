@@ -548,6 +548,17 @@ impl Records {
         lrv
     }
 
+    /// These records [`Records::follow`]ing `motion`, a copy: what a
+    /// caller re-trailering a turning spec's records gives
+    /// `append_trailer`, so that its file and [`write_insv`]'s agree
+    /// ([`InsvSpec::written_records`]).
+    #[must_use]
+    pub fn followed(&self, motion: &Motion) -> Records {
+        let mut followed = self.clone();
+        followed.follow(motion);
+        followed
+    }
+
     /// Record 3 rewritten to follow the rig's `motion` (M4.8, design
     /// 4.4), as an X5 turned so would have recorded it, and fields 28 and
     /// 29 set to [`GYRO_OFFSET_MS`] and 1 (Pat's X5's), so that its δ_cam
@@ -1042,8 +1053,11 @@ pub struct InsvSpec {
     /// composed under them. No token of the strings in `records` depends
     /// on them: those are printed as stored ([`print()`]).
     pub calib: Planted,
-    /// The master's trailer records; the LRV's are [`Records::x5_lrv`] of
-    /// them.
+    /// The master's trailer records before the rig's motion: a rig that
+    /// turns has the files carry [`InsvSpec::written_records`] instead,
+    /// record 3 following it, so a caller that re-trailers a turning
+    /// spec's file, or compares records read back, takes those, never
+    /// these. The LRV's are [`Records::x5_lrv`] of the written ones.
     pub records: Records,
     /// What the files get wrong on purpose, or nothing.
     pub fault: Option<InsvFault>,
@@ -1132,10 +1146,9 @@ pub struct InsvFiles {
 /// whose corner code blocks would reach the image circle
 /// ([`crate::code::check_clear`]).
 ///
-/// The trailer's record 3 follows the rig: when `spec.rig.motion` turns,
-/// the master's and the LRV's records are [`Records::follow`] of
-/// `spec.records` (M4.8); a rig that holds still writes `spec.records`
-/// as they are.
+/// The trailer's record 3 follows the rig: the master's records are
+/// [`InsvSpec::written_records`] (M4.8), `spec.records` themselves only
+/// for a rig that holds still, and the LRV's their [`Records::x5_lrv`].
 pub fn write_insv(spec: &InsvSpec, dir: &Path) -> Result<InsvFiles, SynthError> {
     write_insv_with_lead_in(spec, dir, 0)
 }
@@ -1168,14 +1181,7 @@ pub fn write_insv_with_lead_in(
         Some(l) => Some(lrv_plan(spec, l)?),
         None => None,
     };
-    let records = match spec.rig.motion.turns.is_empty() {
-        true => std::borrow::Cow::Borrowed(&spec.records),
-        false => {
-            let mut followed = spec.records.clone();
-            followed.follow(&spec.rig.motion);
-            std::borrow::Cow::Owned(followed)
-        }
-    };
+    let records = spec.written_records();
     std::fs::create_dir_all(dir).map_err(|error| SynthError::Io {
         path: dir.to_path_buf(),
         error,
@@ -1758,6 +1764,16 @@ impl InsvSpec {
     /// at 2 × 384², 30 frames.
     pub fn small() -> InsvSpec {
         x5_like_spec("VID_20250101_120000_00_002.insv", 384, 30)
+    }
+
+    /// The master's trailer records as [`write_insv`] writes them:
+    /// `records` [`Records::followed`] the rig's motion when it turns,
+    /// `records` themselves when it holds still (M4.8, design 4.4).
+    pub fn written_records(&self) -> std::borrow::Cow<'_, Records> {
+        match self.rig.motion.turns.is_empty() {
+            true => std::borrow::Cow::Borrowed(&self.records),
+            false => std::borrow::Cow::Owned(self.records.followed(&self.rig.motion)),
+        }
     }
 
     /// The planes [`write_insv`] codes for track `track`'s frame `frame`,
