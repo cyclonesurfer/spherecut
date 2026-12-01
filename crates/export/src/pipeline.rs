@@ -32,6 +32,7 @@ use spherecut_media::doctor::{self, Check, CheckResult};
 use spherecut_media::encode::{EncodeError, Mp4Writer, MuxOptions, StridedPlanes, VideoSettings};
 use spherecut_media::hw::RenderNode;
 use spherecut_media::inject::{EntryEdit, Finish, InjectError, TrackKind};
+use spherecut_media::motion::Stabilizer;
 use spherecut_media::probe::{ProbeReport, StreamKind};
 use spherecut_media::spherical::{StereoMode, write};
 use spherecut_media::{HwDevice, capture_ffmpeg_log};
@@ -122,6 +123,11 @@ struct Look {
     pace: Option<Arc<Pace>>,
     /// A camera's pair's rig and gains; `None` for an equirect source.
     pair: Option<PairLook>,
+    /// The media's stabilisation (M4.8, design 4.2): `S` at each held
+    /// frame's clip time turns its views; `None` at Off or where it can't
+    /// be applied. Nothing sets it before M4 unit 8C.
+    #[expect(dead_code, reason = "M4 unit 8C reads it")]
+    stab: Option<Arc<Stabilizer>>,
 }
 
 /// What the render stage needs of a camera's pair (M3 plan section 12):
@@ -323,6 +329,7 @@ pub(crate) fn run(
         },
         yuv: YuvLayout::I420,
         pace: job.pace.clone(),
+        stab: None,
         pair: lenses.as_ref().map(|l| PairLook {
             rig: l.rig,
             gains: l.gains.clone(),
@@ -526,6 +533,7 @@ pub(crate) fn run(
         }),
         bytes,
         blur_capped,
+        stabilize: None,
         warnings,
         checks,
         stages,
@@ -2301,7 +2309,7 @@ mod tests {
     use spherecut_core::project::file::head_hash;
     use spherecut_core::project::{
         Aspect, AudioChoice, Caps, Edit, EncoderChoice, ExportSettings, Fingerprint, InitialView,
-        Media, MediaId, MediaVideo, Orientation, Project, Quality, Range, Source,
+        Media, MediaId, MediaVideo, Orientation, Project, Quality, Range, Source, Stabilize,
     };
     use spherecut_core::time::{FrameRate, Rational};
     use spherecut_media::hw::NodeChoice;
@@ -2549,6 +2557,7 @@ mod tests {
             },
             source: Source::default(),
             caps: Caps::default(),
+            stabilize: Stabilize::default(),
         };
         let view = InitialView {
             orientation: Orientation::from_ypr(Ypr::from_degrees(0.0, 0.0, 0.0)).unwrap(),

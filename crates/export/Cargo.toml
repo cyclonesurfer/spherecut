@@ -10,6 +10,10 @@ publish.workspace = true
 [dependencies]
 spherecut-core.workspace = true
 spherecut-media.workspace = true
+# `visual`'s frame pairs for Sync (M4.8, design 4.7): motion's
+# `VisualPair` and `rotation_between`; motion is pure (glam, serde,
+# sphere, thiserror).
+spherecut-motion.workspace = true
 spherecut-render.workspace = true
 # The rig a camera's pair is rendered through, which core's
 # DualFisheye::rig gives and neither core nor render re-exports (M3 plan

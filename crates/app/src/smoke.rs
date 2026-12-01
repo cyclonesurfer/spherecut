@@ -2822,7 +2822,7 @@ mod tests {
     /// makes one: its view keyed once, at the start.
     fn doc() -> crate::doc::Doc {
         use spherecut_core::FrameRate;
-        use spherecut_core::project::{Caps, Fingerprint, Media, MediaId, MediaVideo};
+        use spherecut_core::project::{Caps, Fingerprint, Media, MediaId, MediaVideo, Stabilize};
 
         let media = Media {
             id: MediaId::NEW,
@@ -2840,6 +2840,7 @@ mod tests {
             },
             source: spherecut_core::project::Source::default(),
             caps: Caps::default(),
+            stabilize: Stabilize::default(),
         };
         crate::doc::Doc::untitled(media, crate::doc::INITIAL_VIEW).unwrap()
     }

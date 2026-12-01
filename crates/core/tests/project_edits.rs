@@ -1111,6 +1111,10 @@ fn every_op_is_named_as_serde_writes_it() {
             media: MediaId(1),
             caps: Caps::default(),
         },
+        Edit::SetStabilize {
+            media: MediaId(1),
+            stabilize: Stabilize::default(),
+        },
     ];
     assert_eq!(samples.len(), Edit::OPS.len());
     for (e, op) in samples.iter().zip(Edit::OPS) {
@@ -1708,4 +1712,21 @@ fn a_stitch_validate_refuses_leaves_project_and_history() {
         record_refuses(&p, &h, &[stitch(3.0)], Code::OutOfRange),
     );
     assert!(recorded.ends_with("recorded"), "{recorded}");
+}
+
+/// `set_stabilize` replaces a media's whole block and its inverse is the
+/// block that was there (beside `set_caps`'s sample); a media that isn't
+/// there is NotFound.
+#[test]
+#[ignore = "M4 unit 7C"]
+fn set_stabilize_applies_and_undoes() {
+    todo!()
+}
+
+/// Through `validate`, Lock on an equirect media is `Invalid` (the
+/// source's rule of `Stabilize::problems`); control: Off passes.
+#[test]
+#[ignore = "M4 unit 7C"]
+fn validate_refuses_lock_on_an_equirect_media() {
+    todo!()
 }

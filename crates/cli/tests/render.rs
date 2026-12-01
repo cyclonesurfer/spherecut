@@ -41,7 +41,7 @@ use spherecut_core::project::file::{self, head_hash};
 use spherecut_core::project::{
     AnyKeys, AnyValue, Aspect, AudioChoice, Camera, Caps, Codec, EacLayout, EacPair, Ease, Edit,
     EncoderChoice, ExportSettings, Fingerprint, InitialView, Key, KeyId, Media, MediaId,
-    MediaVideo, Orient, Orientation, Origin, Output, Project, Quality, Source,
+    MediaVideo, Orient, Orientation, Origin, Output, Project, Quality, Source, Stabilize,
 };
 use spherecut_core::time::{Rational, Time};
 use spherecut_core::video::VideoPlanes;
@@ -151,6 +151,7 @@ fn media(clip: &Path) -> Media {
         },
         source: Source::default(),
         caps: Caps::default(),
+        stabilize: Stabilize::default(),
     }
 }
 
@@ -2466,4 +2467,11 @@ fn rung4_from_spherecut_render_matches_the_library_export() {
          CLI's and agents' rung 4 tests together",
         began.elapsed().as_secs_f64()
     );
+}
+
+/// A locked project: `frame --project`'s PNG equals the export's frame.
+#[test]
+#[ignore = "M4 unit 8C"]
+fn frame_project_and_render_agree_under_lock() {
+    todo!()
 }

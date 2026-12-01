@@ -15,6 +15,7 @@ use spherecut_core::time::{FrameRate, Time};
 use spherecut_media::backend::VaapiDrain;
 use spherecut_media::encode::has_encoder;
 use spherecut_media::hw::{self, GpuIds, RenderNode};
+use spherecut_media::motion::StabilizeInfo;
 use spherecut_render::Gpu;
 
 use crate::check::{Checked, Expected};
@@ -253,6 +254,11 @@ pub struct Report {
     /// Frames whose motion blur needed more views than the cap and got
     /// that many (render's `FrameViews::capped`).
     pub blur_capped: u64,
+    /// The media's stabilisation as applied (M4.8, design 4.2): its block
+    /// and what was found applying it; `None` at Off or where it couldn't
+    /// be applied, which a `not_stabilized` warning says. Stabilisation
+    /// changes no stream property, so [`Expected`] doesn't read it.
+    pub stabilize: Option<StabilizeInfo>,
     /// What the export did that the project didn't say: the left eye of
     /// a stereo source, a crop, a pose not applied.
     pub warnings: Vec<Warning>,

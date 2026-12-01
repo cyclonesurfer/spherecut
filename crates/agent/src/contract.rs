@@ -22,6 +22,7 @@ use spherecut_export::{ExportError, Fallback};
 use spherecut_media::MediaError;
 pub use spherecut_media::camera::GeometryInfo;
 use spherecut_media::doctor::{DoctorReport, Severity};
+use spherecut_media::motion::StabilizeInfo;
 use spherecut_media::probe::{self, ProbeError, ProbeReport};
 use spherecut_render::RenderError;
 
@@ -125,6 +126,10 @@ pub mod codes {
     /// which a project renders stitched from M3.18; until then nothing is
     /// rendered (exit 1).
     pub const NOT_YET: &str = "not_yet";
+    /// frame `--stabilize`: the file has no IMU Spherecut can use (no
+    /// Insta360 trailer, no IMU record, or a camera whose IMU was never
+    /// measured), so it can't be stabilised (exit 1; M4.8).
+    pub const NO_IMU: &str = "no_imu";
 
     /// Every error code above.
     pub const ALL: &[&str] = &[
@@ -144,6 +149,7 @@ pub mod codes {
         INVALID_PROJECT,
         MEDIA_OFFLINE,
         NOT_YET,
+        NO_IMU,
     ];
 
     /// frame's warnings that aren't errors' codes too: what it did with
@@ -177,6 +183,12 @@ pub mod codes {
         /// message gives the table's evidence. The project keeps its own
         /// until an edit changes it.
         pub const PROVISIONAL_GEOMETRY: &str = "provisional_geometry";
+        /// frame --project and render: the clip's media asks for
+        /// stabilisation and it can't be applied (no IMU, an unmeasured
+        /// camera, an IMU that can't be read, or frames outside its span);
+        /// the frame is rendered as at Off, and the message says why
+        /// (M4.8).
+        pub const NOT_STABILIZED: &str = "not_stabilized";
 
         pub const ALL: &[&str] = &[
             STEREO_LEFT_EYE,
@@ -187,6 +199,7 @@ pub mod codes {
             MEDIA_CHANGED,
             GEOMETRY_ASSUMED,
             PROVISIONAL_GEOMETRY,
+            NOT_STABILIZED,
         ];
     }
 }
@@ -373,6 +386,12 @@ pub struct FrameResult {
     /// and distance it was stitched with, and each lens's frame. Null for
     /// any other source, and under `--lens`.
     pub stitch: Option<StitchInfo>,
+    /// The stabilisation the frame was turned by (`--stabilize`, or with
+    /// `--project` the media's block; M4.8, design 4.3): the block, the
+    /// shown frame's IMU time and what was found. Left out of the JSON
+    /// until M4 unit 8C sets it, so frame's document is unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stabilize: Option<StabilizeInfo>,
 }
 
 /// How `frame` stitched a camera's pair of lenses.

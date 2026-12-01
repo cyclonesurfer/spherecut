@@ -1171,3 +1171,10 @@ fn a_call_out_of_time_stops() {
         .unwrap();
     assert_eq!(e.code, codes::TIMED_OUT, "{e:?}");
 }
+
+/// `look` of a locked project is stabilised as `frame --project` is.
+#[test]
+#[ignore = "M4 unit 8C"]
+fn look_of_a_locked_project_is_stabilised() {
+    todo!()
+}

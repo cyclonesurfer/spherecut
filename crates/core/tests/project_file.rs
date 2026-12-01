@@ -1,5 +1,5 @@
 //! The project file (M2 plan sections 5 and 11, M3 plan 11.2): save and
-//! load, the checked-in schema 1 and schema 2 files, frozen, schema 3's
+//! load, the checked-in schema 1, 2 and 3 files, frozen, schema 4's
 //! fixture, refusals, relative paths, and media that has moved or changed.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -118,6 +118,27 @@ fn with_camera() -> Project {
     let mut p = rich();
     p.apply(&[Edit::AddMedia {
         media: camera_media(),
+    }])
+    .unwrap();
+    p
+}
+
+/// The schema 4 fixture's project (M4.7): [`with_camera`] with its
+/// camera media at Lock, every field of the block other than its default
+/// so that the fixture shows each, and its equirect media at Off.
+fn with_camera_locked() -> Project {
+    let mut p = with_camera();
+    let media = p.media()[1].id;
+    p.apply(&[Edit::SetStabilize {
+        media,
+        stabilize: Stabilize {
+            mode: StabilizeMode::Lock,
+            smoothing_s: 2.5,
+            heading_offset_deg: -30.0,
+            max_correction_deg: Some(45.0),
+            reference_s: 1.5,
+            sync_offset_ms: -1.6,
+        },
     }])
     .unwrap();
     p
@@ -321,6 +342,7 @@ fn camera_media() -> Media {
             })),
             zenith: None,
         },
+        stabilize: Stabilize::default(),
     }
 }
 
@@ -361,20 +383,21 @@ fn the_checked_in_schema_1_file_loads_unchanged() {
     assert!(on_disk.ends_with("}\n"));
 }
 
-/// The schema 3 fixture, `schema3.spherecut` (M3 plan 11.2, and F021's
-/// translation convention), holds a dual-fisheye source and loads and
-/// saves the same; it alone may be blessed, through F055's
-/// `testkit::bless` (F063). `schema2.spherecut` is frozen as
-/// `schema1.spherecut` is: no switch rewrites it
-/// ([`a_schema_2_file_migrates_to_schema_3`] reads it).
-/// Marked schema 4 the fixture is refused as newer.
+/// The schema 4 fixture, `schema4.spherecut` (M4.7, D110: a media's
+/// `stabilize` block; M3 plan 11.2's source and F021's translation
+/// convention before it), holds a dual-fisheye source at Lock and loads
+/// and saves the same; it alone may be blessed, through F055's
+/// `testkit::bless` (F063). `schema2.spherecut` and `schema3.spherecut`
+/// are frozen as `schema1.spherecut` is: no switch rewrites them
+/// ([`a_schema_2_file_migrates_to_schema_3`] reads both). Marked schema
+/// 5 the fixture is refused as newer.
 ///
-/// Controls: neither the schema 1 file's text nor the schema 2 file's is
-/// what a save writes.
+/// Controls: neither the schema 1 file's text nor the schema 2 or schema
+/// 3 file's is what a save writes.
 #[test]
-fn the_checked_in_schema_3_file_loads_and_saves_the_same() {
-    let path = data_dir().join("schema3.spherecut");
-    let text = file::to_json(&with_camera(), &data_dir()).unwrap();
+fn the_checked_in_schema_4_file_loads_and_saves_the_same() {
+    let path = data_dir().join("schema4.spherecut");
+    let text = file::to_json(&with_camera_locked(), &data_dir()).unwrap();
     // `testkit::bless`'s one rule (F055): unset, empty and "0" are off.
     if bless::on(bless::BLESS_PROJECT) {
         std::fs::write(&path, &text).unwrap();
@@ -383,16 +406,19 @@ fn the_checked_in_schema_3_file_loads_and_saves_the_same() {
     assert_eq!(
         without_saved_by(&text),
         without_saved_by(&on_disk),
-        "schema3.spherecut isn't what a save writes: a change within schema 3 rewrites it \
+        "schema4.spherecut isn't what a save writes: a change within schema 4 rewrites it \
          (SPHERECUT_BLESS_PROJECT=1), a new schema gets its own fixture"
     );
     let loaded = file::load(&path).unwrap();
-    assert_eq!(loaded, with_camera());
+    assert_eq!(loaded, with_camera_locked());
     // A save of what it loads writes it again.
     let again = file::to_json(&loaded, &data_dir()).unwrap();
     assert_eq!(without_saved_by(&again), without_saved_by(&on_disk));
     for key in [
-        "\"schema\": 3,",
+        "\"schema\": 4,",
+        "\"stabilize\": {",
+        "\"mode\": \"lock\"",
+        "\"mode\": \"off\"",
         "\"kind\": \"dual_fisheye\"",
         "\"q_per_m\": 0.5",
         "\"window_offset\"",
@@ -412,14 +438,18 @@ fn the_checked_in_schema_3_file_loads_and_saves_the_same() {
         }}),
         "11.1's extrinsics"
     );
-    let four = on_disk.replacen("\"schema\": 3,", "\"schema\": 4,", 1);
+    let five = on_disk.replacen("\"schema\": 4,", "\"schema\": 5,", 1);
     assert!(matches!(
-        file::from_json(&four, &data_dir()),
-        Err(FileError::NewerSchema { found: 4 })
+        file::from_json(&five, &data_dir()),
+        Err(FileError::NewerSchema { found: 5 })
     ));
 
     let saved = file::to_json(&rich(), &data_dir()).unwrap();
-    for (frozen, of) in [("schema1.spherecut", &saved), ("schema2.spherecut", &text)] {
+    for (frozen, of) in [
+        ("schema1.spherecut", &saved),
+        ("schema2.spherecut", &text),
+        ("schema3.spherecut", &text),
+    ] {
         let frozen_text = std::fs::read_to_string(data_dir().join(frozen)).unwrap();
         must_fail(
             &format!("{frozen} taken for what a save writes"),
@@ -432,7 +462,9 @@ fn the_checked_in_schema_3_file_loads_and_saves_the_same() {
 /// translation by a convention of two readings, where schema 2 had a
 /// sign. `schema2.spherecut`, byte for byte as M3.9 left it, loads with
 /// its `"tz": "as_stored"` as the as-stored reading, the one meaning the
-/// two schemas share, and saves as the schema 3 fixture's text. A schema
+/// two schemas share, and saves as the schema 3 fixture does (as schema
+/// 4 since M4.7, its media at Off: what a save of `schema3.spherecut`
+/// writes). A schema
 /// 2 file whose `"tz"` is `"negated"` under stored extrinsics is refused
 /// by its media's id and path: no reading of schema 3 is the stored
 /// vector with its sign flipped, no table row ever wrote it, and reading
@@ -477,13 +509,16 @@ fn a_schema_2_file_migrates_to_schema_3() {
     );
 
     let three = std::fs::read_to_string(data_dir().join("schema3.spherecut")).unwrap();
+    // What a save of the schema 3 fixture writes now.
+    let three_saved =
+        file::to_json(&file::from_json(&three, &data_dir()).unwrap(), &data_dir()).unwrap();
     let saved = file::to_json(&loaded, &data_dir()).unwrap();
-    assert!(saved.starts_with("{\n  \"format\": \"spherecut.project\",\n  \"schema\": 3,\n"));
-    saves_as(&two, &three).unwrap();
+    assert!(saved.starts_with("{\n  \"format\": \"spherecut.project\",\n  \"schema\": 4,\n"));
+    saves_as(&two, &three_saved).unwrap();
     let one = std::fs::read_to_string(data_dir().join("schema1.spherecut")).unwrap();
     must_fail(
         "schema1.spherecut, saved as the schema 3 fixture",
-        saves_as(&one, &three),
+        saves_as(&one, &three_saved),
     );
 
     // The negated t: refused, naming the media.
@@ -492,7 +527,7 @@ fn a_schema_2_file_migrates_to_schema_3() {
     refused_as_negated(&negated).unwrap();
     must_fail(
         "the stored extrinsics' negated t, saved as their as-stored reading",
-        saves_as(&negated, &three),
+        saves_as(&negated, &three_saved),
     );
 
     // Under fitted extrinsics "tz" was never read: "negated" loads as
@@ -588,7 +623,8 @@ fn refused_as_negated(text: &str) -> Result<(), String> {
     }
 }
 
-/// The schema 3 fixture's text and value: the current schema's file.
+/// The schema 3 fixture's text and value: frozen, and the newest schema whose
+/// media have `source` and `caps` but no `stabilize`.
 fn schema3_fixture() -> (String, serde_json::Value) {
     let on_disk = std::fs::read_to_string(data_dir().join("schema3.spherecut")).unwrap();
     let value = serde_json::from_str(&on_disk).unwrap();
@@ -1091,13 +1127,13 @@ fn refusals() {
     let e = read(r#"{"format": "something.else", "schema": 1}"#).unwrap_err();
     assert_eq!(e.code(), "not_project");
     assert!(e.to_string().contains("something.else"), "{e}");
-    let e = read(&s.replace("\"schema\": 3", "\"schema\": 4")).unwrap_err();
+    let e = read(&s.replace("\"schema\": 4", "\"schema\": 5")).unwrap_err();
     assert_eq!(e.code(), "newer_schema");
     assert_eq!(
         e.to_string(),
-        "saved by a newer Spherecut (schema 4); this one reads schemas up to 3"
+        "saved by a newer Spherecut (schema 5); this one reads schemas up to 4"
     );
-    let e = read(&s.replace("\"schema\": 3", "\"schema\": \"3\"")).unwrap_err();
+    let e = read(&s.replace("\"schema\": 4", "\"schema\": \"4\"")).unwrap_err();
     assert_eq!(e.code(), "not_project");
     // A typo in a hand edit is caught, with where it is.
     let e = read(&s.replace("\"short_side\"", "\"shortside\"")).unwrap_err();
@@ -1371,18 +1407,22 @@ fn pointers(v: &serde_json::Value, at: String, out: &mut Vec<String>) {
 
 proptest! {
     /// Files written by agents and by hand: whatever is changed, deleted
-    /// or cut short in any fixture, the schema 1 file or the schema 2 or
-    /// schema 3 one with its dual-fisheye source, loading gives a project
+    /// or cut short in any fixture, the schema 1 file or the schema 2, 3
+    /// or 4 one with its dual-fisheye source, loading gives a project
     /// that passes `validate` or a typed error, never a panic.
     #[test]
     fn mangled_files_load_or_are_refused(
         changes in prop::collection::vec((any::<prop::sample::Index>(), junk(), 0u8..4), 1..4),
         cut in any::<prop::sample::Index>(),
         cut_it in prop::bool::weighted(0.1),
-        fixture in 0usize..3,
+        fixture in 0usize..4,
     ) {
-        let fixture =
-            ["schema1.spherecut", "schema2.spherecut", "schema3.spherecut"][fixture];
+        let fixture = [
+            "schema1.spherecut",
+            "schema2.spherecut",
+            "schema3.spherecut",
+            "schema4.spherecut",
+        ][fixture];
         let text = std::fs::read_to_string(data_dir().join(fixture)).unwrap();
         let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
         for (at, value, how) in changes {
@@ -1437,4 +1477,36 @@ proptest! {
             prop_assert!(file::to_json(&p, &data_dir()).is_ok());
         }
     }
+}
+
+/// `schema3.spherecut` loads with every media at `Stabilize::default()`
+/// and saves as schema 4; control: the migration arm removed refuses it.
+#[test]
+#[ignore = "M4 unit 7C"]
+fn a_schema_3_file_migrates_to_schema_4() {
+    todo!()
+}
+
+/// A schema 4 project whose media hold each mode and non-default fields
+/// saves and loads to the same project, bit for bit.
+#[test]
+#[ignore = "M4 unit 7C"]
+fn a_schema_4_project_round_trips_its_stabilize() {
+    todo!()
+}
+
+/// A media of a file marked schema 3 that holds a `stabilize` is refused
+/// as edited or mislabelled, naming its path and the key.
+#[test]
+#[ignore = "M4 unit 7C"]
+fn a_schema_3_media_with_stabilize_is_refused() {
+    todo!()
+}
+
+/// A media of a schema 4 file without `stabilize`, or with it null, is
+/// refused as cut short, naming its path and the key.
+#[test]
+#[ignore = "M4 unit 7C"]
+fn a_schema_4_media_without_stabilize_is_refused() {
+    todo!()
 }

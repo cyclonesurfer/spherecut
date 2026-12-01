@@ -51,6 +51,7 @@
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
@@ -75,6 +76,7 @@ use spherecut_media::Source;
 use spherecut_media::backend::SeekMode;
 use spherecut_media::camera::status_word;
 use spherecut_media::detect::Layout;
+use spherecut_media::motion::Stabilizer;
 use spherecut_media::probe::{ProbeReport, codes as probe_codes};
 use spherecut_render::output::{frame_views, view_at};
 use spherecut_render::project::OutKind;
@@ -786,6 +788,7 @@ impl FrameArgs {
             sequence: None,
             media: None,
             asked: None,
+            stab: None,
         })
     }
 
@@ -831,6 +834,11 @@ struct Shot {
     /// the pair ends, which only its opened lenses tell
     /// (`Run::run_project_pair`).
     asked: Option<(Range, FrameRate, TimeSpec)>,
+    /// The stabilisation the frame is turned by (M4.8, design 4.3):
+    /// `--stabilize`'s, or with `--project` the media's block; `None` at
+    /// Off. Nothing sets it before M4 unit 8C.
+    #[expect(dead_code, reason = "M4 unit 8C reads it")]
+    stab: Option<Arc<Stabilizer>>,
 }
 
 /// Step 4 with `--project`: the project at `path` and its media, loaded
@@ -896,6 +904,7 @@ fn project_shot(
         views: views.views,
         media: Some(media.clone()),
         asked: Some((clip.source, sequence.rate, args.when())),
+        stab: None,
     })
 }
 
@@ -1339,6 +1348,7 @@ impl Job {
             source: still.source_info(),
             sequence: shot.sequence,
             stitch: None,
+            stabilize: None,
         };
         let line = summary(&result, lens);
         Ok(Done { result, line })
@@ -1566,6 +1576,7 @@ impl Job {
             source: first.source_info(),
             sequence: shot.sequence.clone(),
             stitch: Some(stitch),
+            stabilize: None,
         };
         let line = summary(&result, None);
         Done { result, line }

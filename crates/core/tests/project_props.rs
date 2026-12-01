@@ -1220,3 +1220,11 @@ proptest! {
         prop_assert!(h.redo(&mut p).unwrap().is_none());
     }
 }
+
+/// At 100k cases: any `set_stabilize` on a camera's media, then its
+/// inverse, restores the project exactly.
+#[test]
+#[ignore = "M4 unit 7C"]
+fn set_stabilize_and_its_inverse_restore_the_project() {
+    todo!()
+}

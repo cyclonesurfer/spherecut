@@ -56,6 +56,7 @@ pub fn project_media(
         },
         source: project::Source::Equirect {},
         caps: project::Caps::default(),
+        stabilize: project::Stabilize::default(),
     })
 }
 
@@ -99,6 +100,7 @@ pub fn camera_source(
         },
         source: project::Source::Equirect {},
         caps: project::Caps::default(),
+        stabilize: project::Stabilize::default(),
     };
     if let Err(p) = d.check(&media) {
         let named = format!("media {}'s ", media.id);

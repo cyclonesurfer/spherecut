@@ -96,6 +96,13 @@ pub mod codes {
     /// lens's last frame (M3 plan amendment 6), and the message is the
     /// viewer's words for it ([`lens_short_words`](super::lens_short_words)).
     pub const LENS_SHORT: &str = "lens_short";
+    /// The clip's media asks for stabilisation (its `stabilize` mode isn't
+    /// Off) and the export can't apply it, so it is exported as at Off:
+    /// the file has no IMU, its camera's IMU was never measured, the IMU
+    /// couldn't be read, or the frames fall outside the IMU's span (Sync
+    /// it). The message says which (M4.8, design 4.6; frame's and agents'
+    /// code too).
+    pub const NOT_STABILIZED: &str = "not_stabilized";
 
     pub const ALL: &[&str] = &[
         STEREO_LEFT_EYE,
@@ -109,6 +116,7 @@ pub mod codes {
         AUDIO_ENDS_EARLY,
         FREE_SPACE_UNKNOWN,
         LENS_SHORT,
+        NOT_STABILIZED,
     ];
 }
 

@@ -9,7 +9,7 @@
 use serde_json::{Value, json};
 use spherecut_core::project::{
     Caps, Edit, Fingerprint, History, INITIAL_VIEW, Media, MediaId, MediaVideo, Origin, Project,
-    Source,
+    Source, Stabilize,
 };
 use spherecut_core::{FrameRate, Time};
 
@@ -171,6 +171,14 @@ pub const OPS: &[Op] = &[
                patch image.",
         example: r#"{"op": "set_caps", "media": 12, "caps": {"nadir": {"mode": {"kind": "fill", "ring_deg": 2}, "cap_deg": 20, "edge_deg": 2, "rotation_deg": 0}, "zenith": null}}"#,
     },
+    Op {
+        op: "set_stabilize",
+        does: "A camera video's stabilization: mode off, lock (level, fixed heading), follow \
+               (level, smoothed heading) or free (all smoothed); smoothing_s 0 to 10; \
+               heading_offset_deg; max_correction_deg or null; reference_s, where lock takes \
+               its heading; sync_offset_ms.",
+        example: r#"{"op": "set_stabilize", "media": 12, "stabilize": {"mode": "lock", "smoothing_s": 1, "heading_offset_deg": 0, "max_correction_deg": null, "reference_s": 0, "sync_offset_ms": 0}}"#,
+    },
 ];
 
 /// `project`'s `edits` part.
@@ -246,5 +254,6 @@ pub fn media(path: &std::path::Path) -> Media {
         },
         source: Source::default(),
         caps: Caps::default(),
+        stabilize: Stabilize::default(),
     }
 }

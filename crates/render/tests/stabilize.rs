@@ -463,3 +463,11 @@ fn stabilized_lock_holds_frame_0_on_the_gpu() {
         drawer.drawn_s,
     );
 }
+
+/// Odin (M4.10's pass): `stabilized_lock_holds_frame_0_on_the_gpu`'s three
+/// cases on RADV, at the same bound and with the same controls.
+#[test]
+#[ignore = "tier2: M4.8: needs a GPU (RADV)"]
+fn stabilized_lock_holds_frame_0_on_radv() {
+    todo!("M4 unit 8C")
+}

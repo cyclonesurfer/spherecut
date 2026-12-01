@@ -18,7 +18,7 @@ use spherecut_core::project::file::{self, head_hash};
 use spherecut_core::project::{
     Aspect, AudioChoice, Caps, Codec as ProjectCodec, Edit, EncoderChoice, ExportSettings,
     Fingerprint, InitialView, Media, MediaId, MediaVideo, Orientation, Output as ProjectOutput,
-    Project, Quality, Source,
+    Project, Quality, Source, Stabilize,
 };
 use spherecut_media::backend::{FfmpegBackend, MediaBackend, VideoRequest};
 use spherecut_sphere::perspective::Projection;
@@ -309,6 +309,7 @@ fn project(dir: &Path, clip: &Path) -> PathBuf {
         },
         source: Source::default(),
         caps: Caps::default(),
+        stabilize: Stabilize::default(),
     };
     let view = InitialView {
         orientation: Orientation::IDENTITY,

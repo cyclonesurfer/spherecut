@@ -412,11 +412,11 @@ pub enum CapMode {
 /// seconds. `spherecut_media::motion::settings_of` maps it to motion's
 /// own settings, since core can't depend on motion.
 ///
-/// Schema 4 will write it for every media; a schema 1 to 3 media has
-/// none, which reads as [`Stabilize::default`], Off. Until then nothing
-/// stores it: `Media` gains it with schema 4 (M4.7). `max_correction_deg`
-/// reads through `Option::deserialize`, so a file that leaves it out is
-/// refused rather than read as none, as every optional field here is.
+/// Schema 4 writes it for every media (`Media::stabilize`); a schema 1
+/// to 3 media has none, which reads as [`Stabilize::default`], Off.
+/// `max_correction_deg` reads through `Option::deserialize`, so a file
+/// that leaves it out is refused rather than read as none, as every
+/// optional field here is.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Stabilize {

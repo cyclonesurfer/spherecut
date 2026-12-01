@@ -3064,3 +3064,39 @@ fn a_pair_the_lock_refuses_is_refused_by_its_field_in_every_agent_renderer() {
         }
     }
 }
+
+/// A partial `set_stabilize` (`{"mode": "follow"}`) records a whole
+/// `SetStabilize` merged onto the media's block, and one undo restores it
+/// exactly; control: the merge skipped records a partial block, which
+/// serde refuses.
+#[test]
+#[ignore = "M4 unit 7B"]
+fn set_stabilize_merges_fields_into_a_whole_edit() {
+    todo!()
+}
+
+/// `[{mode: lock}, {smoothing_s: 3}]` in one call records Lock with
+/// smoothing 3, and one undo restores the block before the call; control:
+/// merging against the loaded project records the second as Off.
+#[test]
+#[ignore = "M4 unit 7B"]
+fn set_stabilize_merges_onto_the_previous_edit_in_one_call() {
+    todo!()
+}
+
+/// Lock on an MP4's media applies and warns `no_imu`; control: a synth
+/// `.insv` warns nothing.
+#[test]
+#[ignore = "M4 unit 7B"]
+fn set_stabilize_warns_no_imu_on_a_file_without_one() {
+    todo!()
+}
+
+/// A synth `.insv` whose record 3 is bytes of its length that don't
+/// parse: Lock applies with no warning, since `edit` reads only the
+/// trailer's index; control: `media::motion::cached` on it refuses it.
+#[test]
+#[ignore = "M4 unit 7B"]
+fn no_imu_is_decided_without_analysing() {
+    todo!()
+}

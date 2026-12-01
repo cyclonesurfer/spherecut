@@ -1092,7 +1092,7 @@ fn moved<V: Clone>(
 
 #[cfg(test)]
 mod tests {
-    use spherecut_core::project::{Caps, Fingerprint, MediaId, MediaVideo, Source};
+    use spherecut_core::project::{Caps, Fingerprint, MediaId, MediaVideo, Source, Stabilize};
     use spherecut_sphere::orient::Ypr;
     use spherecut_sphere::perspective::Projection;
 
@@ -1115,6 +1115,7 @@ mod tests {
             },
             source: Source::default(),
             caps: Caps::default(),
+            stabilize: Stabilize::default(),
         };
         Doc::untitled(media, INITIAL_VIEW).unwrap()
     }

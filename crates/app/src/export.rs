@@ -1089,7 +1089,9 @@ mod tests {
 
     /// The media entry of a clip that needn't be there, an equirect.
     fn media() -> spherecut_core::project::Media {
-        use spherecut_core::project::{Caps, Fingerprint, Media, MediaId, MediaVideo, Source};
+        use spherecut_core::project::{
+            Caps, Fingerprint, Media, MediaId, MediaVideo, Source, Stabilize,
+        };
         use spherecut_core::time::FrameRate;
 
         Media {
@@ -1108,6 +1110,7 @@ mod tests {
             },
             source: Source::default(),
             caps: Caps::default(),
+            stabilize: Stabilize::default(),
         }
     }
 

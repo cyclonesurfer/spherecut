@@ -26,6 +26,7 @@ mod pipeline;
 pub mod plan;
 pub mod preset;
 pub mod source;
+pub mod visual;
 pub mod warning;
 
 pub use audio::copy_refusal;

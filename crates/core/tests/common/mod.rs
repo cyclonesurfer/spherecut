@@ -27,6 +27,7 @@ pub fn media(path: &str, seconds: i64) -> Media {
         },
         source: Source::default(),
         caps: Caps::default(),
+        stabilize: Stabilize::default(),
     }
 }
 

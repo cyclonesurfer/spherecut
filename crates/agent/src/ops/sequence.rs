@@ -13,12 +13,14 @@
 //! shows the clip's media at the trim's start (or at `from`).
 
 use std::path::Path;
+use std::sync::Arc;
 
 use spherecut_core::project::{Media, MediaId, Output, Project, Range, Source, file};
 use spherecut_core::{FrameRate, FrameTime, Rounding, Time, TimeSpec};
 use spherecut_export::FramePlan;
 use spherecut_export::source::{Refusal, refusal};
 use spherecut_media::backend::{SeekMode, VideoStreamInfo};
+use spherecut_media::motion::Stabilizer;
 use spherecut_media::probe::ProbeReport;
 use spherecut_render::output::{FrameViews, frame_views_at};
 use spherecut_render::{Depth, Filter, Gpu, Image};
@@ -354,6 +356,11 @@ pub struct Renderer<'g> {
     /// A pair's end and lens 0's info with it as its duration, which
     /// [`Renderer::info`] gives.
     pair: Option<(Option<Time>, VideoStreamInfo)>,
+    /// The media's stabilisation (M4.8, design 4.3): `S` at each decoded
+    /// frame's time turns its views; `None` at Off. Nothing sets it before
+    /// M4 unit 8C.
+    #[expect(dead_code, reason = "M4 unit 8C reads it")]
+    stab: Option<Arc<Stabilizer>>,
 }
 
 /// What a [`Renderer`] decodes and renders.
@@ -465,6 +472,7 @@ impl<'g> Renderer<'g> {
             opened,
             filter: filter(gpu),
             pair,
+            stab: None,
         })
     }
 

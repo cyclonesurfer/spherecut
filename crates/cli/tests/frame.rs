@@ -2883,3 +2883,19 @@ fn swscale_cross_check(run: &mut Run) {
         json!(args.join(" ")),
     );
 }
+
+/// `frame --stabilize lock` on a synth `.insv` prints its `stabilize`
+/// object in the pinned shape (design 4.3).
+#[test]
+#[ignore = "M4 unit 8C"]
+fn frame_stabilize_lock_prints_its_object() {
+    todo!()
+}
+
+/// `frame --stabilize lock` on a file with no IMU fails `no_imu`, exit 1,
+/// with no output.
+#[test]
+#[ignore = "M4 unit 8C"]
+fn frame_stabilize_on_a_file_without_imu_is_no_imu() {
+    todo!()
+}

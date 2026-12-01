@@ -49,7 +49,7 @@ use spherecut_camera::insta360::{
     parse_metadata, read_record, read_trailer,
 };
 use spherecut_core::may_block;
-use spherecut_core::project::{Fingerprint, MediaVideo, Stabilize, StabilizeMode};
+use spherecut_core::project::{Fingerprint, Media, MediaVideo, Stabilize, StabilizeMode};
 use spherecut_motion::{
     BiasSource, ClipError, ClipMotion, ImuError, ImuSample, Mode, Mount, Settings, StabilizedTrack,
 };
@@ -663,6 +663,21 @@ pub fn stabilizer_for(
             cached(path, fp, video).map(|motion| Stabilizer::new(motion, st))
         })
         .map(Some)
+}
+
+/// [`stabilizer_for`] of `media`'s file and its `stabilize` block: the
+/// renderers' one call (`Ok(None)` for Off).
+///
+/// # Errors
+///
+/// As [`cached`].
+pub fn stabilizer(media: &Media) -> Result<Option<Arc<Stabilizer>>, MotionError> {
+    stabilizer_for(
+        &media.path,
+        &media.fingerprint,
+        &media.video,
+        &media.stabilize,
+    )
 }
 
 /// The schema's block as motion's settings: degrees to radians, a

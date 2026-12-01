@@ -986,7 +986,9 @@ fn apply(s: &mut AppState, actions: Vec<Action>) {
 
 #[cfg(test)]
 mod tests {
-    use spherecut_core::project::{Aspect, Caps, Fingerprint, Media, MediaId, MediaVideo, Source};
+    use spherecut_core::project::{
+        Aspect, Caps, Fingerprint, Media, MediaId, MediaVideo, Source, Stabilize,
+    };
 
     use super::*;
 
@@ -1007,6 +1009,7 @@ mod tests {
             },
             source: Source::default(),
             caps: Caps::default(),
+            stabilize: Stabilize::default(),
         };
         Doc::untitled(media, doc::INITIAL_VIEW).unwrap()
     }
