@@ -157,18 +157,22 @@ fn x5_like_metadata(counted: u64, duration_ms: u64) -> Metadata {
             v6: printed(&pats_v6()),
             ..Calibrations::default()
         },
-        // Fields 62, 64 and 65.
-        unknown: 3,
+        // The IMU's raw form and its ranges (62 and 65, read from M4.1).
+        raw_imu: Some(true),
+        imu_ranges: Some([32, 2000]),
+        // Field 64.
+        unknown: 1,
         ..Metadata::default()
     }
 }
 
 // The trailer's round trip.
 
-/// The top-level fields `parse_metadata` reads (M3 plan 5.1).
-const KNOWN: [u32; 25] = [
-    1, 2, 3, 5, 17, 24, 25, 26, 27, 44, 53, 54, 55, 56, 79, 80, 93, 98, 111, 112, 131, 132, 135,
-    136, 145,
+/// The top-level fields `parse_metadata` reads (M3 plan 5.1), and from
+/// M4.1 the IMU's 28, 29, 62 and 65 (m4-plan section 10).
+const KNOWN: [u32; 29] = [
+    1, 2, 3, 5, 17, 24, 25, 26, 27, 28, 29, 44, 53, 54, 55, 56, 62, 65, 79, 80, 93, 98, 111, 112,
+    131, 132, 135, 136, 145,
 ];
 
 /// A file of `at` bytes before synth's `inst` box and the box's own
