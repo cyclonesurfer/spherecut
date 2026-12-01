@@ -60,7 +60,9 @@ enum Cmd {
     /// and the build searched for libraries only inside the prefix.
     Compat(compat::Args),
     /// The fit's planted-truth matrix (M3 plan 8.5): prints its report
-    /// and writes it.
+    /// and writes it, then runs the fit's lines of the heavy set
+    /// (render's fit_recovery and cli's rig_fit_e2e) in the same profile,
+    /// with --only or without.
     FitMatrix(fit_matrix::Args),
     /// Write the synthetic test-media set to test-media/.
     GenMedia(gen_media::Args),

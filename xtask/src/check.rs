@@ -487,8 +487,11 @@ mod tests {
             assert_eq!(builds(&check[0], &t.name), !whole, "{t:?}");
         }
         let merge = test_runs(true, tier1);
+        // Each control names the set's first line it finds run, whatever
+        // lines the set holds.
+        let first = &heavy::names(HEAVY)[0];
         let why = must_fail("the merge's plan", leaves_out(&merge, HEAVY));
-        assert_eq!(why, "the heavy set runs spherecut-render's fit_recovery");
+        assert_eq!(why, format!("the heavy set runs {first}"));
         let (heavy, rest): (Vec<TestRun>, Vec<TestRun>) = merge
             .into_iter()
             .partition(|run| matches!(run, TestRun::Heavy));
@@ -501,7 +504,7 @@ mod tests {
                 .to_vec(),
         );
         let why = must_fail("the check's runs as they were", leaves_out(&before, HEAVY));
-        assert_eq!(why, "tests (Tier 1) runs spherecut-render's fit_recovery");
+        assert_eq!(why, format!("tests (Tier 1) runs {first}"));
         // The named tests alone, the whole binaries kept: the skips bite.
         let named: Vec<Heavy> = HEAVY
             .iter()
@@ -516,7 +519,7 @@ mod tests {
         );
         assert_eq!(
             why,
-            "tests (Tier 1) runs spherecut-app's stitch::rung4_from_the_window_matches_the_library_export"
+            format!("tests (Tier 1) runs {}", heavy::names(&named)[0])
         );
         // Without the set the Tier 1 run is as it was.
         assert_eq!(

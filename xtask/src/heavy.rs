@@ -16,15 +16,27 @@
 //! set by naming every other test target of the workspace, so that it
 //! isn't built or run, and a test of a binary by its name. `cargo xtask
 //! check --merge`, `cargo xtask fit-matrix` (the fit's lines) and `cargo
-//! xtask heavy` run it ([`run_set`]): one cargo command a line, each
-//! binary as the check's Tier 1 run would run it, and the run fails
-//! unless each test it holds passed. A heavy test that fails, skips (it
-//! needs nothing to skip for) or doesn't run, renamed or filtered out,
-//! fails the run, named.
+//! xtask heavy` run it ([`run_set`]): one cargo command a line, `cargo
+//! test -p <package> --test <target>`, with libtest's threads and its
+//! output captured as in the Tier 1 run, and the run fails unless each
+//! test it holds passed. A heavy test that fails, skips (it needs nothing
+//! to skip for) or doesn't run, renamed or filtered out, fails the run,
+//! named.
+//!
+//! A line's `-p` builds its package against the features that package
+//! and its dependencies turn on, not the whole workspace's as the Tier 1
+//! run does: spherecut-media without the `fault-injection` feature that
+//! app's, playback's and synth's tests turn on, wgpu without dx12 and
+//! gles, and so on. So every line but app's builds its own copies of the
+//! workspace's crates beside the Tier 1 build's, some 183 more files and
+//! 1.3 GB in the target directory, which `check --merge` rebuilds after
+//! a change: about 67 s more after a change to spherecut-core, measured
+//! on 4 shared cores in M3.11's fix round.
 //!
 //! [`HEAVY`] is the set, a line a test binary: a binary joins it with a
 //! line, and a test of a binary listed by its tests joins it with its
-//! name in that line's list.
+//! name in that line's list. xtask's own tests take whatever lines it
+//! holds, so the line is the one change.
 
 use std::ffi::OsStr;
 use std::path::Path;
@@ -257,9 +269,11 @@ pub(crate) fn left_out(set: &[Heavy]) -> String {
 }
 
 /// The cargo command line that runs `h`'s line of the set, in the dev
-/// profile or with `release` in release: the binary as the check's Tier
-/// 1 run would run it, libtest's threads and its captured output, and
-/// for a line of named tests those alone, exactly.
+/// profile or with `release` in release: the binary with libtest's
+/// threads and its output captured, as the check's Tier 1 run runs its
+/// binaries, and for a line of named tests those alone, exactly. `-p`
+/// builds it against its package's own features, not the workspace's
+/// as the Tier 1 run does (the module's doc says what that costs).
 pub(crate) fn cargo_args(h: &Heavy, release: bool) -> Vec<&'static str> {
     let mut args = vec!["test"];
     if release {
@@ -616,46 +630,182 @@ mod tests {
         assert_eq!(found, [PathBuf::from("crates/app/tests/viewer.rs")]);
     }
 
-    /// The commands of a heavy run: each line's binary, its named tests
-    /// by their names exactly, in the profile asked for; the check's
-    /// arguments that leave the named tests out; and the lines
-    /// `fit-matrix` runs, the fit's.
+    /// The lines Pat's choices of 2026-12-01 put in the set: the fit's
+    /// two binaries whole, which `fit-matrix` runs too, export's rung 4
+    /// suite whole, and the window's, the CLI's and agents' rung 4 end to
+    /// end tests by their names. [`HEAVY`] holds each of them and may
+    /// hold more: a line added to it needs nothing here.
+    const CHOSEN: &[Heavy] = &[
+        whole(Why::Fit, "spherecut-render", "fit_recovery"),
+        whole(Why::Fit, "spherecut-cli", "rig_fit_e2e"),
+        whole(Why::Rung4, "spherecut-export", "stitched"),
+        named(
+            Why::Rung4,
+            "spherecut-app",
+            "stitch",
+            &["rung4_from_the_window_matches_the_library_export"],
+        ),
+        named(
+            Why::Rung4,
+            "spherecut-cli",
+            "render",
+            &["rung4_from_spherecut_render_matches_the_library_export"],
+        ),
+        named(
+            Why::Rung4,
+            "spherecut-agent",
+            "render",
+            &["rung4_from_an_agents_render_matches_the_library_export"],
+        ),
+    ];
+
+    /// Whether `names` and `skip`, [`names`] and [`skip_args`] of `set`,
+    /// are what its lines make, whatever lines it holds: a name a whole
+    /// binary and one a named test, in the set's order, and the skips
+    /// `--exact` then a `--skip` a named test, in that order, and nothing
+    /// else (none where no line names its tests). The error is the first
+    /// thing that isn't so.
+    fn shape(set: &[Heavy], names: &[String], skip: &[&str]) -> Result<(), String> {
+        let mut want = Vec::new();
+        let mut tests = Vec::new();
+        for h in set {
+            match h.tests {
+                Tests::All => want.push(format!("{}'s {}", h.package, h.target)),
+                Tests::Named(named) => {
+                    for &test in named {
+                        want.push(format!("{}'s {}::{test}", h.package, h.target));
+                        tests.push(test);
+                    }
+                }
+            }
+        }
+        if names != want {
+            return Err(format!("the names are {names:?}, not {want:?}"));
+        }
+        if tests.is_empty() {
+            return match skip {
+                [] => Ok(()),
+                _ => Err(format!("skips {skip:?} where no line names its tests")),
+            };
+        }
+        let Some((&"--exact", pairs)) = skip.split_first() else {
+            return Err(format!("skips {skip:?} that don't start with `--exact`"));
+        };
+        let mut skipped = Vec::new();
+        for pair in pairs.chunks(2) {
+            match pair {
+                ["--skip", test] => skipped.push(*test),
+                _ => return Err(format!("`{}` in the skips, not a `--skip`", pair.join(" "))),
+            }
+        }
+        if skipped != tests {
+            return Err(format!("the skips take {skipped:?}, not {tests:?}"));
+        }
+        Ok(())
+    }
+
+    /// Whether `set` holds each line of `chosen` as it is chosen: whole or
+    /// its tests by name, for its reason (the fit's lines are the ones
+    /// `fit-matrix` runs). The error names the first it hasn't.
+    fn holds(set: &[Heavy], chosen: &[Heavy]) -> Result<(), String> {
+        for c in chosen {
+            let same: Vec<Heavy> = set.iter().filter(|h| h.why == c.why).copied().collect();
+            let have = names(&same);
+            for name in names(&[*c]) {
+                if !have.contains(&name) {
+                    return Err(format!("the set hasn't {name} as a {:?} line", c.why));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The commands of a heavy run: a line's binary, its named tests by
+    /// their names exactly, in the profile asked for. The set's names and
+    /// the check's arguments that leave its named tests out are what its
+    /// lines make, whatever lines it holds, so that a line added to
+    /// [`HEAVY`] is the one change it takes; the set holds the lines Pat
+    /// chose, and `fit-matrix` runs the fit's. The controls: skips without
+    /// `--exact`, skips short of a named test, names short of a line, and
+    /// sets without one of the lines chosen or with a fit line moved to
+    /// rung 4's.
     #[test]
     fn the_heavy_set_runs_each_line_as_its_own_command() {
+        let [recovery, e2e, _, window, ..] = CHOSEN else {
+            panic!("{CHOSEN:?}");
+        };
         assert_eq!(
-            cargo_args(&HEAVY[0], false).join(" "),
+            cargo_args(recovery, false).join(" "),
             "test -p spherecut-render --test fit_recovery --color never -- --format pretty"
         );
         assert_eq!(
-            cargo_args(&HEAVY[3], true).join(" "),
+            cargo_args(window, true).join(" "),
             "test --release -p spherecut-app --test stitch --color never -- --format pretty \
              --exact rung4_from_the_window_matches_the_library_export"
         );
-        assert_eq!(
-            names(HEAVY),
-            [
-                "spherecut-render's fit_recovery",
-                "spherecut-cli's rig_fit_e2e",
-                "spherecut-export's stitched",
-                "spherecut-app's stitch::rung4_from_the_window_matches_the_library_export",
-                "spherecut-cli's render::rung4_from_spherecut_render_matches_the_library_export",
-                "spherecut-agent's render::rung4_from_an_agents_render_matches_the_library_export",
-            ]
-        );
-        assert_eq!(
-            skip_args(HEAVY).join(" "),
-            "--exact --skip rung4_from_the_window_matches_the_library_export --skip \
-             rung4_from_spherecut_render_matches_the_library_export --skip \
-             rung4_from_an_agents_render_matches_the_library_export"
-        );
-        assert!(skip_args(&of(Why::Fit)).is_empty());
-        let fit: Vec<&str> = of(Why::Fit).iter().map(|h| h.target).collect();
-        assert_eq!(fit, ["fit_recovery", "rig_fit_e2e"]);
+        shape(HEAVY, &names(HEAVY), &skip_args(HEAVY)).unwrap();
+        holds(HEAVY, CHOSEN).unwrap();
+        // `fit-matrix` runs each fit line and no other.
+        holds(&of(Why::Fit), &CHOSEN[..2]).unwrap();
+        assert!(of(Why::Fit).iter().all(|h| h.why == Why::Fit));
+        assert_eq!(of(Why::Fit).len() + of(Why::Rung4).len(), HEAVY.len());
+        // A set of whole binaries alone skips nothing by name.
+        shape(&CHOSEN[..3], &names(&CHOSEN[..3]), &skip_args(&CHOSEN[..3])).unwrap();
+        assert_eq!(skip_args(&CHOSEN[..3]), Vec::<&str>::new());
+        // A line more, a light test of export's `files`, takes nothing
+        // else: the names and skips follow it.
+        let mut more = HEAVY.to_vec();
+        more.push(named(
+            Why::Rung4,
+            "spherecut-export",
+            "files",
+            &["two_exports_into_one_folder_both_succeed"],
+        ));
+        shape(&more, &names(&more), &skip_args(&more)).unwrap();
+        holds(&more, CHOSEN).unwrap();
         let said = left_out(HEAVY);
-        assert!(
-            said.contains("spherecut-export's stitched")
-                && said.contains("cargo xtask check --merge"),
-            "{said}"
+        for name in names(HEAVY) {
+            assert!(said.contains(&name), "{said}");
+        }
+        assert!(said.contains("cargo xtask check --merge"), "{said}");
+
+        let skip = skip_args(HEAVY);
+        let why = must_fail(
+            "skips without --exact",
+            shape(HEAVY, &names(HEAVY), &skip[1..]),
+        );
+        assert!(why.contains("don't start with `--exact`"), "{why}");
+        let why = must_fail(
+            "skips short of a named test",
+            shape(HEAVY, &names(HEAVY), &skip[..skip.len() - 2]),
+        );
+        assert!(why.starts_with("the skips take"), "{why}");
+        let why = must_fail(
+            "names short of a line",
+            shape(HEAVY, &names(&HEAVY[1..]), &skip),
+        );
+        assert!(why.starts_with("the names are"), "{why}");
+        let without: Vec<Heavy> = HEAVY
+            .iter()
+            .filter(|h| h.target != e2e.target)
+            .copied()
+            .collect();
+        let why = must_fail("the set without rig_fit_e2e", holds(&without, CHOSEN));
+        assert_eq!(
+            why,
+            "the set hasn't spherecut-cli's rig_fit_e2e as a Fit line"
+        );
+        let moved: Vec<Heavy> = HEAVY
+            .iter()
+            .map(|h| match h.target {
+                "fit_recovery" => whole(Why::Rung4, h.package, h.target),
+                _ => *h,
+            })
+            .collect();
+        let why = must_fail("fit_recovery as a rung 4 line", holds(&moved, CHOSEN));
+        assert_eq!(
+            why,
+            "the set hasn't spherecut-render's fit_recovery as a Fit line"
         );
     }
 
