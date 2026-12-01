@@ -2720,6 +2720,135 @@ fn timing_fault_project(
     (file, p)
 }
 
+/// A camera's pair whose lens 1 is a frame short ends where that lens
+/// does in look and compare, as the export ends it (the M3.11 review's
+/// R6; amendment 6): `InsvSpec::small()` of 8 frames at 29.97 with
+/// `LensOneFrameShort` (lens 1 has 7), made a project by `project
+/// create`. look at "6f" renders; "7f" is `out_of_range` at `times[0]`
+/// with a valid range ending at frame 6f, never a seek's failure; look's
+/// sheet over the whole render renders, its last tile frame 6; look's
+/// `frames` is the export's own count, its render job's report's, 7; and
+/// compare of a 30 fps file at its frame 8, 0.267 s, between the pair's
+/// end and lens 0's, is past the end of the project's render. Before R6 "7f" was refused "past the end
+/// of the video" with valid "under 0.267 s", lens 0's end, which 7f is
+/// under. Control, through `must_fail`: the same checks with the trim
+/// kept on the test's thread (`spherecut_export::plan::switch`), where
+/// "7f" and the file's 8f reach the seek, refused by its words, and the sheet
+/// spreads to frame 7, past the pair, and fails at `times[11]`.
+#[test]
+fn a_short_lenss_pair_ends_where_the_export_ends_it_in_look() {
+    let _t = timed("a_short_lenss_pair_ends_where_the_export_ends_it_in_look");
+    let dir = TempDir::new("short-lens");
+    let tools = dir.tools();
+    let spec = InsvSpec {
+        fault: Some(InsvFault::LensOneFrameShort),
+        frames: 8,
+        ..InsvSpec::small()
+    };
+    let file = write_insv(&spec, &dir.path("short")).unwrap().master;
+    let p = dir.path("short.spherecut");
+    ok(
+        &tools,
+        "project",
+        json!({"file": p, "create": {"media": file}}),
+    );
+    assert!(matches!(load(&p).media()[0].source, Source::DualFisheye(_)));
+    let look_at = |times: Value| {
+        call(
+            &tools,
+            "look",
+            json!({"project": p, "times": times, "size": 256}),
+        )
+    };
+    let sheet = || call(&tools, "look", json!({"project": p, "mode": "sheet"}));
+    let clip = dir.flat_clip("clip", "clip");
+    let compare_at = |t: &str| {
+        call(
+            &tools,
+            "compare",
+            json!({"file": clip, "against_project": p, "times": [t]}),
+        )
+    };
+    // The 30 fps file's frame 8, at 0.267 s, between the pair's end and
+    // lens 0's, refused as past the render's end, the pair's.
+    let past_the_render = |r: Result<Value, ToolError>| -> Result<(), String> {
+        match r {
+            Err(e)
+                if e.code == codes::OUT_OF_RANGE
+                    && e.argument.as_deref() == Some("times[0]")
+                    && e.message == "is past the end of the project's render" =>
+            {
+                Ok(())
+            }
+            other => Err(format!("{other:?}")),
+        }
+    };
+    // "7f" refused as past the render's end, whose last frame is 6.
+    let past = |r: Result<Value, ToolError>| -> Result<(), String> {
+        match r {
+            Err(e)
+                if e.code == codes::OUT_OF_RANGE
+                    && e.argument.as_deref() == Some("times[0]")
+                    && e.valid
+                        .as_deref()
+                        .is_some_and(|v| v.contains("frames 0f to 6f")) =>
+            {
+                Ok(())
+            }
+            other => Err(format!("{other:?}")),
+        }
+    };
+    let last_tile = |r: &Result<Value, ToolError>| -> Result<u64, String> {
+        let r = r.as_ref().map_err(|e| format!("{e:?}"))?;
+        r["tiles"]
+            .as_array()
+            .and_then(|t| t.last())
+            .and_then(|t| t["time"]["frame"].as_u64())
+            .ok_or_else(|| format!("no tiles: {r}"))
+    };
+
+    let six = look_at(json!(["6f"])).unwrap();
+    past(look_at(json!(["7f"]))).unwrap();
+    let swept = sheet();
+    assert_eq!(last_tile(&swept), Ok(6), "{swept:?}");
+    compare_at("6f").unwrap();
+    past_the_render(compare_at("8f")).unwrap();
+    // The export's own count of the pair's frames, from its render job.
+    let render = ok(
+        &tools,
+        "render",
+        json!({"project": p, "output": dir.path("out.mp4"), "draft": true}),
+    );
+    let done = ok(&tools, "job", json!({"job": render["job"], "wait": 40}));
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(six["frames"], done["report"]["frames"], "{six} / {done}");
+    assert_eq!(six["frames"], 7, "{six}");
+    eprintln!(
+        "look of the short lens's pair: {} frames, as the export's report",
+        six["frames"]
+    );
+
+    // Control: the trim kept, as before R6.
+    {
+        let _kept = spherecut_export::plan::switch::keep_the_trim();
+        let seven = must_fail("7f with the trim kept", past(look_at(json!(["7f"]))));
+        eprintln!("control, 7f with the trim kept: {seven}");
+        let swept = must_fail(
+            "the sheet with the trim kept",
+            match last_tile(&sheet()) {
+                Ok(6) => Ok(()),
+                other => Err(other),
+            },
+        );
+        eprintln!("control, the sheet with the trim kept: last tile {swept:?}");
+        let compared = must_fail(
+            "compare at the file's 8f with the trim kept",
+            past_the_render(compare_at("8f")),
+        );
+        eprintln!("control, compare at the file's 8f with the trim kept: {compared}");
+    }
+}
+
 /// A camera's pair whose lenses the frame lock refuses is refused by the
 /// lock's field in every agent renderer (M3.11's fix round, R1), as the
 /// export refuses it and the window shows it, as its lenses: `InsvSpec::small()`'s

@@ -6,8 +6,77 @@
 use spherecut_core::TimeError;
 use spherecut_core::project::Range;
 use spherecut_core::time::{FrameRate, Rounding, Time};
+use spherecut_media::backend::VideoStreamInfo;
 
 use crate::error::ExportError;
+
+/// Where a camera's pair ends, as the player ends it (M3 plan amendment
+/// 6): at the earlier of its lenses' ends, each its decoder's
+/// `duration`, the container's until decoding reaches the last frame;
+/// never their frame counts, which serve only the `lens_short` warning.
+/// `None` when no lens's end is known. With the lens that ends it, by its
+/// place in `infos`.
+pub fn pair_end(infos: [&VideoStreamInfo; 2]) -> Option<(usize, Time)> {
+    infos
+        .iter()
+        .enumerate()
+        .filter_map(|(place, i)| i.duration.map(|d| (place, d)))
+        .min_by_key(|&(_, d)| d)
+}
+
+/// `trim` with its end brought back to a camera's pair's `end` where the
+/// pair ends first, so that a render of the pair ends where the player
+/// ends it: the export's frames and audio, and the stills' (agents'
+/// `look` and `compare`, `frame --project`), by one rule (the M3.11
+/// review's R6). `trim` as it is where the pair ends at or after it, or
+/// its end isn't known. The result may hold no frame, when the pair ends
+/// at or before the trim's start, which each caller refuses in its words.
+pub fn ended_at(trim: Range, end: Option<Time>) -> Range {
+    if switch::keeps() {
+        return trim;
+    }
+    match end {
+        Some(end) if end < trim.end => Range { end, ..trim },
+        _ => trim,
+    }
+}
+
+/// The controls' switch on [`ended_at`]: while a [`Keeping`] lives, this
+/// thread's trims keep their ends, as before the M3.11 review's R6, so
+/// that a test of a pair's end can show its check fails without the rule
+/// (M3 plan 4.1 rule 1). Off unless a test sets it.
+///
+/// [`Keeping`]: switch::Keeping
+#[doc(hidden)]
+pub mod switch {
+    use std::cell::Cell;
+
+    thread_local! {
+        static KEEPS: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// While it lives, [`super::ended_at`] keeps every trim on this
+    /// thread.
+    #[derive(Debug)]
+    #[must_use = "the switch is off again once this drops"]
+    pub struct Keeping(());
+
+    impl Drop for Keeping {
+        fn drop(&mut self) {
+            KEEPS.with(|k| k.set(false));
+        }
+    }
+
+    /// Keep trims' ends on this thread.
+    pub fn keep_the_trim() -> Keeping {
+        KEEPS.with(|k| k.set(true));
+        Keeping(())
+    }
+
+    pub(super) fn keeps() -> bool {
+        KEEPS.with(Cell::get)
+    }
+}
 
 /// The frames of an export of `trim` at `rate`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

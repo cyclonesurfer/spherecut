@@ -67,9 +67,9 @@ use spherecut_cli::contract::{
 use spherecut_core::cancel::StopSource;
 use spherecut_core::fs::{TempFile, follow_links, replaceable};
 use spherecut_core::project::file;
-use spherecut_core::project::{DualFisheye, Media, Output};
+use spherecut_core::project::{DualFisheye, Media, Output, Range};
 use spherecut_core::video::VideoPlanes;
-use spherecut_core::{FrameTime, Rounding, Time, TimeSpec};
+use spherecut_core::{FrameRate, FrameTime, Rounding, Time, TimeSpec};
 use spherecut_export::FramePlan;
 use spherecut_media::Source;
 use spherecut_media::backend::SeekMode;
@@ -785,6 +785,7 @@ impl FrameArgs {
             requested: None,
             sequence: None,
             media: None,
+            asked: None,
         })
     }
 
@@ -825,6 +826,11 @@ struct Shot {
     /// With `--project`, the clip's media, whose source says how its file
     /// renders.
     media: Option<Media>,
+    /// With `--project`, the clip's trim, the sequence's rate and what
+    /// `--time` or `--frame` asked for: a camera's pair's frames end where
+    /// the pair ends, which only its opened lenses tell
+    /// (`Run::run_project_pair`).
+    asked: Option<(Range, FrameRate, TimeSpec)>,
 }
 
 /// Step 4 with `--project`: the project at `path` and its media, loaded
@@ -889,7 +895,39 @@ fn project_shot(
         }),
         views: views.views,
         media: Some(media.clone()),
+        asked: Some((clip.source, sequence.rate, args.when())),
     })
+}
+
+/// `asked` (`Shot::asked`) refused as [`sequence_frame`] refuses a frame
+/// past the sequence's end, where a camera's pair ends at `end`, before
+/// the trim: the export's frames of the pair end there
+/// (`spherecut_export::plan::ended_at`, the M3.11 review's R6), so frame
+/// --project's do too. A pair that ends at or before the trim's start
+/// has no frame at all.
+fn within_the_pair(asked: (Range, FrameRate, TimeSpec), end: Option<Time>) -> Result<(), Failure> {
+    let (trim, rate, when) = asked;
+    let ended = spherecut_export::plan::ended_at(trim, end);
+    if ended == trim {
+        return Ok(());
+    }
+    let length = ended
+        .end
+        .checked_sub(ended.start)
+        .ok()
+        .filter(|l| *l > Time::ZERO);
+    let plan = length.and_then(|_| FramePlan::new(ended, rate).ok());
+    match (plan, length) {
+        (Some(plan), Some(length)) => sequence_frame(&plan, length, when).map(|_| ()),
+        _ => Err(failure(
+            codes::OUT_OF_RANGE,
+            format!(
+                "no frame: the camera's pair ends at {} s, where its shorter lens ends, at or \
+                 before the clip's in-point",
+                seconds(ended.end)
+            ),
+        )),
+    }
 }
 
 /// The frame of the sequence `plan` makes that `when` names, and what
@@ -1456,6 +1494,11 @@ impl Job {
             PairUnopened::Refused(r) => render::refused(src.name, &r),
             PairUnopened::Failed(f) => f,
         })?;
+        // The sequence's frames end where the pair does, as the export's.
+        if let Some(asked) = shot.asked {
+            let end = spherecut_export::plan::pair_end([pair.lens(0).info(), pair.lens(1).info()]);
+            within_the_pair(asked, end.map(|(_, t)| t))?;
+        }
         stop.go_on()?;
         let decoded = pair.seek(shot.when, SeekMode::Exact, &mut self.warnings)?;
         stop.go_on()?;

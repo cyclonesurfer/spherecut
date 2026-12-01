@@ -200,11 +200,14 @@ pub(crate) fn media_named(id: MediaId) -> String {
 }
 
 /// The frames a render of a project makes, from `from` to the trim's
-/// end: frame `n` is at `n / rate` in the render and shows the clip's
-/// media at `from + n / rate`.
+/// end, or a camera's pair's where it ends first ([`Frames::ended_at`]):
+/// frame `n` is at `n / rate` in the render and shows the clip's media at
+/// `from + n / rate`.
 #[derive(Debug, Clone)]
 pub struct Frames {
     plan: FramePlan,
+    /// What `plan` counts: from `from` to the trim's end, or the pair's.
+    trim: Range,
     output: Output,
     blur: bool,
 }
@@ -227,19 +230,46 @@ impl Frames {
                     )),
             );
         }
-        let plan = FramePlan::new(
-            Range {
-                start,
-                end: trim.end,
-            },
-            sequence.rate,
-        )
-        .map_err(|e| ToolError::new(codes::OUT_OF_RANGE, e.to_string()).at(arg))?;
+        let trim = Range {
+            start,
+            end: trim.end,
+        };
+        let plan = FramePlan::new(trim, sequence.rate)
+            .map_err(|e| ToolError::new(codes::OUT_OF_RANGE, e.to_string()).at(arg))?;
         Ok(Frames {
             plan,
+            trim,
             output: sequence.output,
             blur: sequence.export.motion_blur,
         })
+    }
+
+    /// These frames ended where the media's camera's pair ends, `end`
+    /// ([`Renderer::end`]), when it ends before the trim: the export's
+    /// rule (`spherecut_export::plan::ended_at`, the player's), so that the
+    /// last frame, the valid times and a sheet's spread are those of the
+    /// frames the export makes (the M3.11 review's R6). A pair that ends at
+    /// or before the first frame is `out_of_range` at `arg`.
+    pub fn ended_at(self, end: Option<Time>, arg: &str) -> Result<Frames, ToolError> {
+        let trim = spherecut_export::plan::ended_at(self.trim, end);
+        if trim == self.trim {
+            return Ok(self);
+        }
+        if trim.end <= trim.start {
+            return Err(ToolError::new(
+                codes::OUT_OF_RANGE,
+                format!(
+                    "is at or past the end of the camera's pair, which ends at {} s, where its \
+                     shorter lens ends",
+                    still::seconds(trim.end)
+                ),
+            )
+            .at(arg)
+            .valid(format!("before {} s", still::seconds(trim.end))));
+        }
+        let plan = FramePlan::new(trim, self.plan.rate())
+            .map_err(|e| ToolError::new(codes::OUT_OF_RANGE, e.to_string()).at(arg))?;
+        Ok(Frames { plan, trim, ..self })
     }
 
     pub fn count(&self) -> u64 {
@@ -316,6 +346,9 @@ pub fn filter(gpu: &Gpu) -> Filter {
 pub struct Renderer<'g> {
     opened: Stills<'g>,
     filter: Filter,
+    /// A pair's end and lens 0's info with it as its duration, which
+    /// [`Renderer::info`] gives.
+    pair: Option<(Option<Time>, VideoStreamInfo)>,
 }
 
 /// What a [`Renderer`] decodes and renders.
@@ -411,10 +444,30 @@ impl<'g> Renderer<'g> {
                 return Err(Unopened::Refused(refused(arg, media.id, &Refusal::EacPair)));
             }
         };
+        let pair = match &opened {
+            Stills::One(_) => None,
+            Stills::Pair(p) => {
+                let end = spherecut_export::plan::pair_end([p.lens(0).info(), p.lens(1).info()])
+                    .map(|(_, end)| end);
+                let info = VideoStreamInfo {
+                    duration: end.or(p.lens(0).info().duration),
+                    ..p.lens(0).info().clone()
+                };
+                Some((end, info))
+            }
+        };
         Ok(Renderer {
             opened,
             filter: filter(gpu),
+            pair,
         })
+    }
+
+    /// Where a camera's pair ends, as the export and the player end it
+    /// (`spherecut_export::plan::pair_end`): the earlier of its lenses'
+    /// ends. `None` for one picture, whose frames end with the trim.
+    pub fn end(&self) -> Option<Time> {
+        self.pair.as_ref().and_then(|(end, _)| *end)
     }
 
     /// The media's frame at `t`, exactly: a pair's two lenses at one
@@ -466,11 +519,14 @@ impl<'g> Renderer<'g> {
     }
 
     /// The stream the times are read on: the media's, or a pair's track
-    /// 0, whose timing the clip follows.
+    /// 0, whose timing the clip follows, with the pair's end as its
+    /// duration ([`Renderer::end`]), so that a time past it is said to be
+    /// past the pair's end, not lens 0's.
     pub fn info(&self) -> &VideoStreamInfo {
-        match &self.opened {
-            Stills::One(still) => still.info(),
-            Stills::Pair(pair) => pair.lens(0).info(),
+        match (&self.opened, &self.pair) {
+            (_, Some((_, info))) => info,
+            (Stills::One(still), None) => still.info(),
+            (Stills::Pair(pair), None) => pair.lens(0).info(),
         }
     }
 }

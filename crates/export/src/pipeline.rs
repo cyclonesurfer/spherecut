@@ -51,7 +51,7 @@ use crate::job::{
     panic_text,
 };
 use crate::pace::Pace;
-use crate::plan::FramePlan;
+use crate::plan::{self, FramePlan};
 use crate::preset::Preset;
 use crate::source;
 use crate::warning::{Warning, codes, lens_label, lens_short_words};
@@ -275,7 +275,7 @@ pub(crate) fn run(
     // The pair ends where the player ends it: at the earlier of its lenses'
     // ends (amendment 6), and its audio with it.
     let (plan, trim) = match &lenses {
-        Some(l) => clamped(plan, clip.source, l.end)?,
+        Some(l) => clamped(plan, clip.source, l.end, &l.labels)?,
         None => (plan, clip.source),
     };
     shared.set_total(plan.count());
@@ -744,8 +744,9 @@ struct PairSetup {
     gains: Gains,
     /// Each lens's label, by its place in the source's tracks.
     labels: [String; 2],
-    /// The pair's end, the earlier of its lenses' ([`pair_end`]).
-    end: Option<Time>,
+    /// The pair's end, the earlier of its lenses', with the place of the
+    /// lens that ends it (`plan::pair_end`).
+    end: Option<(usize, Time)>,
     /// The short lens's warning, in the viewer's words.
     short: Option<Warning>,
 }
@@ -790,7 +791,7 @@ impl PairSetup {
             rig,
             gains: source.gains.clone(),
             labels,
-            end: pair_end([i0, i1]),
+            end: plan::pair_end([i0, i1]),
             short,
         })
     }
@@ -800,15 +801,6 @@ impl PairSetup {
 /// the window's `lens_name` finds it.
 fn block_of(rig: &Rig, place: usize) -> Option<usize> {
     rig.lenses.iter().position(|l| l.track == place)
-}
-
-/// Where a camera's pair ends, as the player ends it (M3 plan amendment
-/// 6): at the earlier of its lenses' ends, each its decoder's
-/// `duration`, the container's until decoding reaches the last frame;
-/// never their frame counts, which serve only [`lens_short`]. `None`
-/// when no lens's end is known.
-fn pair_end(infos: [&VideoStreamInfo; 2]) -> Option<Time> {
-    infos.iter().filter_map(|i| i.duration).min()
 }
 
 /// The lens of a camera's pair with fewer frames, by its place, and how
@@ -823,22 +815,34 @@ fn lens_short(counts: [Option<u64>; 2]) -> Option<(usize, u64)> {
 }
 
 /// `plan` and `trim` with the trim's end brought back to a pair's `end`,
-/// where it ends before: the frames and the audio both end with the pair.
+/// where it ends before (`plan::ended_at`): the frames and the audio both
+/// end with the pair. A pair that ends at or before the trim's start is
+/// refused naming the lens that ends it, `labels` by place, and both
+/// times (the M3.11 review's R27), never as a trim whose end is the
+/// pair's.
 fn clamped(
     plan: FramePlan,
     trim: Range,
-    end: Option<Time>,
+    end: Option<(usize, Time)>,
+    labels: &[String; 2],
 ) -> Result<(FramePlan, Range), ExportError> {
     #[cfg(test)]
     if switch::keeps_the_trim() {
         return Ok((plan, trim));
     }
+    let ended = plan::ended_at(trim, end.map(|(_, t)| t));
+    if ended == trim {
+        return Ok((plan, trim));
+    }
     match end {
-        Some(end) if end < trim.end => {
-            let trim = Range { end, ..trim };
-            Ok((FramePlan::new(trim, plan.rate())?, trim))
-        }
-        _ => Ok((plan, trim)),
+        Some((place, at)) if at <= trim.start => Err(ExportError::Invalid(format!(
+            "the camera's pair ends at {:.3} s, where {} ends, at or before the trim's start \
+             at {:.3} s: it has no frames to export",
+            at.to_secs_f64(),
+            labels[place],
+            trim.start.to_secs_f64()
+        ))),
+        _ => Ok((FramePlan::new(ended, plan.rate())?, ended)),
     }
 }
 
@@ -3403,9 +3407,12 @@ mod tests {
         // Lens 0 ends at 20 frames but counts 40; lens 1 ends at 25 and
         // counts 10.
         let (a, b) = (lens(20, 40), lens(25, 10));
+        let pair_end = |infos| plan::pair_end(infos).map(|(_, end)| end);
         let ends_at_20 = |end: Option<Time>| end == a.duration;
         assert!(ends_at_20(pair_end([&a, &b])));
         assert!(ends_at_20(pair_end([&b, &a])));
+        // With the place of the lens that ends it.
+        assert_eq!(plan::pair_end([&b, &a]), Some((1, a.duration.unwrap())));
         let by_count = |infos: [&VideoStreamInfo; 2]| {
             infos
                 .iter()
@@ -3442,6 +3449,58 @@ mod tests {
             "an unknown count read as 0",
             only_when_known(&|[a, b]| lens_short([Some(a.unwrap_or(0)), Some(b.unwrap_or(0))])),
         );
+    }
+
+    /// A camera's pair that ends at or before the trim's start is refused
+    /// naming the lens that ends it, its end and the trim's start (the
+    /// M3.11 review's R27); one that ends inside the trim ends the frames
+    /// there, and one that ends after it keeps them.
+    ///
+    /// Control: the words before R27, the trim's end brought back to the
+    /// pair's and refused by `FramePlan::new`, which name no lens and give
+    /// the pair's end as the trim's.
+    #[test]
+    fn a_pair_that_ends_before_the_trims_start_is_refused_naming_its_lens() {
+        use spherecut_testkit::control::must_fail;
+
+        let rate = FrameRate::FPS_30;
+        let trim = Range {
+            start: secs(1, 2),
+            end: secs(2, 1),
+        };
+        let plan = FramePlan::new(trim, rate).unwrap();
+        let labels = [0, 1].map(|place| lens_label(Some(place), place));
+        let names_it = |r: Result<(FramePlan, Range), ExportError>| match r {
+            Err(ExportError::Invalid(m))
+                if m == "the camera's pair ends at 0.400 s, where Lens B, track 1 ends, at or \
+                          before the trim's start at 0.500 s: it has no frames to export" =>
+            {
+                Ok(m)
+            }
+            other => Err(format!("{other:?}")),
+        };
+        let words = names_it(clamped(plan, trim, Some((1, secs(2, 5))), &labels)).unwrap();
+        eprintln!("refused: {words}");
+        // At the trim's start too: no frame is left.
+        let at_start = clamped(plan, trim, Some((0, trim.start)), &labels).unwrap_err();
+        assert!(
+            at_start.to_string().contains("where Lens A, track 0 ends"),
+            "{at_start}"
+        );
+        // Inside the trim, its frames end with the pair; after, they stay.
+        let (ended, range) = clamped(plan, trim, Some((1, secs(1, 1))), &labels).unwrap();
+        assert_eq!((ended.count(), range.end), (15, secs(1, 1)));
+        assert_eq!(
+            clamped(plan, trim, Some((0, secs(3, 1))), &labels).unwrap(),
+            (plan, trim)
+        );
+
+        let before = |end: Time| {
+            let trim = Range { end, ..trim };
+            FramePlan::new(trim, rate).map(|p| (p, trim))
+        };
+        let old = must_fail("the words before R27", names_it(before(secs(2, 5))));
+        eprintln!("control, the words before R27: {old}");
     }
 
     /// A lens whose decoder can't go on at pair 10 fails the export there,

@@ -1979,6 +1979,79 @@ fn a_pair_the_lock_refuses_is_refused_by_its_field_in_render_and_frame() {
     );
 }
 
+/// A camera's pair whose lens 1 is a frame short ends where that lens
+/// does in frame --project, as render ends it (the M3.11 review's R6;
+/// amendment 6): the camera's file of 6 frames at 25 with
+/// `LensOneFrameShort` (lens 1 has 5), made a project as
+/// `camera_project` makes one. render's report counts 5 frames, with
+/// `lens_short`; frame --project's `--frame 5` and `--time 0.2`, the
+/// pair's end, each exit 1 `out_of_range` in the words a sequence of
+/// frames 0 to 4 gives them, never a seek's failure of lens 1, and write
+/// nothing; `--frame 4`, the pair's last, renders. Control, through
+/// `must_fail`: the same check of `--frame 4`, which renders.
+#[test]
+fn a_short_lenss_pair_ends_where_render_ends_it_in_frame() {
+    use spherecut_synth::insv::InsvFault;
+    let began = Instant::now();
+    let dir = TempDir::new("short-lens");
+    let file = insv::master(&dir, insv::MASTER, Some(InsvFault::LensOneFrameShort)).path;
+    let p = camera_project(&dir, &file, "p.spherecut");
+    assert!(matches!(clip_media(&p).source, Source::DualFisheye(_)));
+    let (out, png) = (dir.join("out.mp4"), dir.join("still.png"));
+
+    let ran = run(&p, &out, &["--json", "--draft"]);
+    let report = ran.ok();
+    assert_eq!(report["frames"], 4 + 1, "{report}");
+    let warned = &ran.last()["warnings"];
+    assert!(
+        warned
+            .as_array()
+            .is_some_and(|w| w.iter().any(|w| w["code"] == "lens_short")),
+        "{warned}"
+    );
+
+    let at = |args: &[&str]| {
+        let mut all: Vec<&OsStr> = vec![
+            "--project".as_ref(),
+            p.as_os_str(),
+            "-o".as_ref(),
+            png.as_os_str(),
+        ];
+        all.extend(args.iter().map(OsStr::new));
+        frame(&all)
+    };
+    let past = |(status, still): (Option<i32>, Value), words: &str| -> Result<(), String> {
+        let f = &still["error"];
+        if status == Some(1) && f["code"] == "out_of_range" && f["message"] == words {
+            Ok(())
+        } else {
+            Err(format!("{status:?} {still}"))
+        }
+    };
+    let five = "no frame 5: the sequence's frames are 0 to 4";
+    past(at(&["--frame", "5"]), five).unwrap();
+    past(
+        at(&["--time", "0.2"]),
+        "no frame at 0.2 s: the sequence runs from 0 to 0.2 s (its last frame starts at 0.16 s)",
+    )
+    .unwrap();
+    assert!(!png.exists());
+    assert_eq!(temp_files(&dir), Vec::<String>::new());
+
+    let four = at(&["--frame", "4"]);
+    must_fail("frame 4, the pair's last", past(four.clone(), five));
+    eprintln!(
+        "control, frame 4: exit {:?}, frame {}",
+        four.0, four.1["result"]["frame"]["time"]["frame"]
+    );
+    assert_eq!(four.0, Some(0), "{}", four.1);
+    assert!(png.exists());
+    eprintln!(
+        "a_short_lenss_pair_ends_where_render_ends_it_in_frame: {:.3} s",
+        began.elapsed().as_secs_f64()
+    );
+}
+
 // ---------------------------------------------------------------------
 // Rung 4 end to end (M3 plan 4.2's rung 4; 22.1's M3.11 row)
 

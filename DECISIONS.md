@@ -13005,8 +13005,15 @@ What, as `crates/export/` and the surfaces that drive it have it:
   can't decode on its path fails the export naming it.
 - **The end where the player ends the pair**: at the shorter lens's
   end, the earlier of the two decoders' durations, never their frame
-  counts (`pair_end`, amendment 6); the trim's end and the audio are
-  brought back to it, and where the counts differ the result carries
+  counts (`plan::pair_end`, amendment 6); the trim's end and the audio
+  are brought back to it (`plan::ended_at`), a pair that ends at or
+  before the trim's start refused naming the lens that ends it, and
+  look, compare and `frame --project` end a pair's frames by the same
+  rule, so that their last frame, valid range and sheet are the
+  export's (M3.11's fix round, R6 and R27,
+  `a_short_lenss_pair_ends_where_the_export_ends_it_in_look`,
+  `a_short_lenss_pair_ends_where_render_ends_it_in_frame`); and where
+  the counts differ the result carries
   `lens_short` in the viewer's words ("Lens A, track 1 has 1 fewer
   frame than the other lens", `warning::lens_short_words`, which the
   window's notice calls too: amendment 12). The window's export of

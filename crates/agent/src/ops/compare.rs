@@ -166,6 +166,14 @@ pub fn run(req: Request, cx: &Ctx) -> Result<(Value, Vec<rpc::Image>), ToolError
                         sequence::Unopened::Refused(e) => e,
                         sequence::Unopened::Failed(f) => failed(cx, &f, "against_project"),
                     })?;
+            // A camera's pair's frames end where the pair does, as the
+            // export's (the M3.11 review's R6).
+            let at = if req.from.is_some() {
+                "from"
+            } else {
+                "against_project"
+            };
+            let frames = frames.ended_at(renderer.end(), at)?;
             Against::Project {
                 path: p.clone(),
                 loaded,
