@@ -10,10 +10,11 @@ with FFmpeg: in software, or on the GPU through Vulkan Video or VA-API.
 It runs offline: no accounts, no telemetry, no network access.
 
 **Status: early.** M3, stitching a camera's raw files, is under way:
-M3.0 to M3.10 are in: an Insta360 X5's file stitches, on the GPU and
-in the viewer, with a Stitch pane to tune it and the geometry M3.6's fit
-on two of Pat's clips left it, which is provisional until two more
-takes settle it (M3.12). M0
+M3.0 to M3.11 are in: an Insta360 X5's file stitches, on the GPU, in
+the viewer and in its exports from the window, `spherecut render` and
+agents, with a Stitch pane to tune it and the geometry M3.6's fit on two
+of Pat's clips left it, which is provisional until two more takes settle
+it (M3.12). M0
 (foundations) is done. M1 (the viewer) is done, its last hardware rows
 waiting on huginn's run. M2 (reframing and export) has all its code in
 (M2.1 to M2.10); the project format (Pat's call), and huginn's 4K30
