@@ -11,10 +11,10 @@
 //! frames are all alike. A fifth, the gains read at the output frame's
 //! clip time in place of the held pair's (the M3.11 review's R11), runs
 //! on the Auto project trimmed to start a frame and a half in, with an
-//! Auto track that zigzags from frame to frame. The twin's 360 cell is
-//! a test of its own, left out of plain `cargo test` while its own
-//! export misses PLAN's floor (an open question), and skipped under
-//! hw-test, which runs every ignored test.
+//! Auto track that zigzags from frame to frame. The twin's pictures move
+//! because its rig turns, about 1° a frame, so that both lenses move
+//! while its planted geometry and every project's framing stay the
+//! fixture's (synth's `tests/project.rs` holds both).
 //!
 //! The outputs are the smallest presets: flat 1:1 at 1080 (1080 ×
 //! 1080), turned 90° of yaw onto a side seam through the clip's
@@ -52,11 +52,17 @@ use spherecut_render::reference::sphere_dir;
 use spherecut_sphere::rig::Rig;
 use spherecut_synth::project::{StitchFixture, moving_spec, stitch_fixture, stitch_fixture_of};
 use spherecut_testkit::control::must_fail;
-use spherecut_testkit::tier2;
 
-/// The suite's budget in seconds: rung 4 with every control, a share of
-/// 19.6's 15 s that nobody has measured yet. It is printed against,
-/// never met by cutting a check, a control or a fixture.
+/// The suite's budget in seconds: rung 4 with every control, unit (c)'s
+/// share of M3 plan 19.6's "export parity and controls ≤ 15 s (M3.11)"
+/// row, on paper. As measured the suite runs far past it: 110.7 to
+/// 114.8 s printed and 111.2 to 115.2 s real in three runs on
+/// 2026-12-01 with the twin's 360 cell in Tier 1 ((user + sys) / 4 =
+/// 84.7 to 90.2 s), where it took 74.9 to 79.6 s real before that cell
+/// joined it (the M3.11 review's runs); the 360 exports at 3840 × 1920
+/// on lavapipe are most of it. It is printed against, never met by
+/// cutting a check, a control or a fixture: each control is an export
+/// of its own.
 const BUDGET_S: f64 = 5.5;
 
 /// When the suite's first test began.
@@ -531,8 +537,8 @@ fn rung4_flat_on_a_side_seam_matches_the_reference_rig() {
 /// its floor against the pair reference. Control on each, required to
 /// miss its passing export's floor: the tune dropped. The twin's 360
 /// cell, which the frame-late control needs, is
-/// `rung4_360_on_the_moving_twin_matches_the_reference_rig`, left out of
-/// plain `cargo test` while its own export misses PLAN's floor.
+/// `rung4_360_on_the_moving_twin_matches_the_reference_rig`, a test of
+/// its own so that the binary runs it beside these.
 #[test]
 fn rung4_360_matches_the_reference_rig() {
     let _time = timed("rung4_360_matches_the_reference_rig");
@@ -566,23 +572,8 @@ fn rung4_360_matches_the_reference_rig() {
 /// its output's default codec, 3840 × 1920, within its floor against the
 /// pair reference. Controls, each required to miss that floor: lens 1 a
 /// frame late, and the tune dropped.
-///
-/// Left out of plain `cargo test` while the cell can't pass: its own
-/// export's worst frame, 44.12 dB and SSIM 0.97846 here, is under PLAN's
-/// 0.98, the lowest a floor may be, since the noise the twin's lens 1
-/// needs to move costs libx265 more than that. It stops at that export,
-/// so its controls run only once the export keeps its floor. It isn't a
-/// Tier 2 test: under hw-test, which runs every ignored test, it skips
-/// as one does; `--ignored --exact` with its name runs it.
 #[test]
-#[ignore = "open: the twin's 360 export in libx265 is under PLAN's SSIM floor (0.97846 < 0.98)"]
 fn rung4_360_on_the_moving_twin_matches_the_reference_rig() {
-    if std::env::var_os("SPHERECUT_TIER2").is_some() {
-        tier2::skip(
-            "not a Tier 2 test: an open question, run by `cargo test -p spherecut-export --test \
-             stitched -- --ignored --exact rung4_360_on_the_moving_twin_matches_the_reference_rig`",
-        );
-    }
     let _time = timed("rung4_360_on_the_moving_twin_matches_the_reference_rig");
     let scratch = Scratch::new("rung4-360-twin");
     let mut twin_x265 = Cell::new(

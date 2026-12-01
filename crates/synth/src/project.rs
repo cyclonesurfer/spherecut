@@ -18,6 +18,7 @@
 
 use std::path::Path;
 
+use glam::DVec3;
 use spherecut_core::project::{
     Analysed, AnalysisInput, DualFisheye, Edit, Gains, History, INITIAL_VIEW, Origin, Project,
     Sampling, Source, gains_basis,
@@ -33,6 +34,7 @@ use spherecut_sphere::rig::{
 
 use crate::Pattern;
 use crate::insv::{InsvFiles, InsvSpec, write_insv};
+use crate::lens::{Motion, Turn};
 use crate::media::SynthError;
 
 /// The label of the fixture's `set_source`.
@@ -240,21 +242,34 @@ pub fn stitch_fixture_of(spec: InsvSpec, dir: &Path) -> Result<StitchFixture, Sy
 /// rung 4, M3 plan section 12), where the still fixture's frames are all
 /// alike.
 ///
-/// The scene is [`Pattern::Grid`], whose marker moves along the equator
-/// and whose frame counter counts. Both sit in the forward lens's
-/// picture alone (track 0's), and the back lens's is still from frame to
-/// frame under the grid, so the spec also takes noise
-/// ([`InsvSpec::noise`], seed 6), new each frame, which moves every
-/// sample of each lens. The master is `VID_20250101_120000_00_006.insv`,
-/// a name no other file of the workspace takes, so that it is written
-/// beside rung 3's. Its records, rate, 8 frames, calibration and planted
-/// conventions are rung 3's, so the planted geometry and the tune are
-/// unchanged.
+/// The rig turns (its [`crate::lens::RigTruth::motion`]): about the
+/// scene's +Y at 30° a second from its first frame to past its last,
+/// 1.001° a frame at 29.97, so that the scene, and with it
+/// each lens's whole picture, moves from each frame to the next in both
+/// lenses. The scene is [`Pattern::Grid`], whose lines give the turn
+/// something to move in every part of each lens's circle; it takes no
+/// noise. The turn is in the pictures alone: the records (calibration,
+/// rate, 8 frames, the planted conventions) are rung 3's, the rig's
+/// lenses and their conventions are rung 3's at every instant, and
+/// nothing of the file's trailer reads the motion, so the planted
+/// geometry, the tune and every project's framing are the still
+/// fixture's. The master is `VID_20250101_120000_00_006.insv`, a name no
+/// other file of the workspace takes, so that it is written beside rung
+/// 3's.
 pub fn moving_spec() -> InsvSpec {
-    InsvSpec {
+    let mut spec = InsvSpec {
         name: "VID_20250101_120000_00_006.insv".into(),
         pattern: Pattern::Grid,
-        noise: Some(6),
         ..InsvSpec::rung3()
-    }
+    };
+    spec.rig.motion = Motion {
+        fps: spec.rate.as_rational().to_f64(),
+        turns: vec![Turn {
+            start_s: 0.0,
+            end_s: 10.0,
+            axis: DVec3::Y,
+            deg_per_s: 30.0,
+        }],
+    };
+    spec
 }

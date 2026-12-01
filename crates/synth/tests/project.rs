@@ -26,8 +26,10 @@ use spherecut_camera::insta360::{
 };
 use spherecut_core::StopToken;
 use spherecut_core::project::{
-    DualFisheye, Edit, Gains, INITIAL_VIEW, Media, Project, RawStrings, Source, gains_basis,
+    AnyKeys, DualFisheye, Ease, Edit, Gains, INITIAL_VIEW, Key, KeyId, Media, Orient, Orientation,
+    Project, RawStrings, Source, gains_basis,
 };
+use spherecut_core::time::Time;
 use spherecut_core::video::VideoPlanes;
 use spherecut_media::backend::{FfmpegBackend, MediaBackend, NextFrame, VideoFrame, VideoRequest};
 use spherecut_media::probe::{ProbeReport, probe};
@@ -35,6 +37,7 @@ use spherecut_media::project::{
     Superseded, camera_source, project_media, superseded, superseded_by_table, table_geometry,
     trailer_source,
 };
+use spherecut_sphere::orient::Ypr;
 use spherecut_sphere::rig::{Binding, Generation, Geometry, Rig, Status, Tune};
 use spherecut_synth::insv::{InsvFault, InsvSpec, Records, Value, append_trailer};
 use spherecut_synth::project::{
@@ -821,30 +824,55 @@ fn the_stitch_fixture_is_a_set_source_and_a_set_stitch() {
 /// rung 4's floors can be, so that a lens shown a frame late differs
 /// from the reference. The circle is the track's square's inscribed one,
 /// which leaves the corner codes out. Its spec is rung 3's but for its
-/// name, its scene and its noise, and its two projects are the fixture's
+/// name, its scene and its rig's motion: no noise, and the rig turning
+/// about the scene's +Y at 30° a second through all its frames, about 1°
+/// a frame, so that both lenses move. Its two projects are the fixture's
 /// two steps under the same tune, their rig the boundary's of synth's
-/// numbers, as the fixture's is. Controls: the still fixture's frames
-/// given to the same check, equal inside the circle; and the twin's
-/// `set_stitch` alone, on the X5 row's binding, given to the rig's check.
+/// numbers, as the fixture's is; the turn is in the pictures alone, so
+/// the stored source, its planted geometry among it, is the still
+/// fixture's (but for the Auto track's fingerprint of its own file), and
+/// each project frames its clip as the fixture's does
+/// ([`same_framing`]: what the export orients a frame by). Controls: the
+/// still fixture's frames given to the same check, equal inside the
+/// circle; the twin's `set_stitch` alone, on the X5 row's binding, given
+/// to the rig's check and to the source's; and the fixture's project
+/// turned by the twin's whole turn, given to the framing's.
 #[test]
 fn the_moving_stitch_fixture_moves_in_each_lens() {
     let _time = timed("the_moving_stitch_fixture_moves_in_each_lens");
     let twin = twin();
     let rung3 = InsvSpec::rung3();
+    let mut unturned = rung3.rig.clone();
+    unturned.motion = twin.spec.rig.motion.clone();
     assert_eq!(
         InsvSpec {
             name: rung3.name.clone(),
             pattern: rung3.pattern,
-            noise: rung3.noise,
+            rig: rung3.rig.clone(),
             ..twin.spec.clone()
         },
         rung3,
-        "the twin's spec is rung 3's but for its name, scene and noise"
+        "the twin's spec is rung 3's but for its name, scene and rig's motion"
     );
+    assert_eq!(twin.spec.rig, unturned, "the turn is all the rig changes");
+    assert_eq!(twin.spec.noise, None, "the twin takes no noise");
     assert_eq!(twin.spec, moving_spec());
     assert_ne!(twin.spec.name, rung3.name);
     assert_eq!((twin.front_track, twin.sides), (0, [768, 768]));
     assert_eq!(twin.tune, fixture_tune());
+
+    // The rig turns about +Y, about 1° from each frame to the next.
+    let motion = &twin.spec.rig.motion;
+    assert_eq!(motion.fps, twin.spec.rate.as_rational().to_f64());
+    let at = |frame: u32| motion.at(f64::from(frame) / motion.fps);
+    for frame in 0..twin.spec.frames - 1 {
+        let (axis, angle) = (at(frame).inverse() * at(frame + 1)).to_axis_angle();
+        let deg = angle.to_degrees();
+        assert!(
+            (deg - 30.0 / motion.fps).abs() < 1e-9 && (axis - DVec3::Y).length() < 1e-9,
+            "frame {frame} to the next turns {deg}° about {axis}"
+        );
+    }
 
     // Every two frames in a row differ inside each lens's circle.
     let steps = |f: &StitchFixture| -> [Vec<f64>; 2] {
@@ -897,6 +925,74 @@ fn the_moving_stitch_fixture_moves_in_each_lens() {
         "the twin's set_stitch alone builds the boundary's rig",
         same_rigs(&fisheye(&p).rig(twin.sides).unwrap(), &rig),
     );
+
+    // The turn is in the pictures alone: the stored source, its planted
+    // geometry among it, and the framing are the still fixture's.
+    let fx = fixture();
+    assert_eq!(
+        fisheye(&twin.fixed).geometry,
+        planted_geometry(fisheye(&fx.fixed).geometry.generation)
+    );
+    same(fisheye(&twin.fixed), fisheye(&fx.fixed)).unwrap();
+    let auto = DualFisheye {
+        gains: fx.auto_gains.clone(),
+        ..fisheye(&twin.auto).clone()
+    };
+    same(&auto, fisheye(&fx.auto)).unwrap();
+    same_framing(&twin.fixed, &fx.fixed).unwrap();
+    same_framing(&twin.auto, &fx.auto).unwrap();
+    must_fail(
+        "the twin's set_stitch alone stores the fixture's source",
+        same(fisheye(&p), fisheye(&fx.fixed)),
+    );
+    let whole = (at(0).inverse() * at(twin.spec.frames - 1))
+        .to_axis_angle()
+        .1;
+    let mut turned = fx.fixed.clone();
+    let clip = turned.the_clip().id;
+    turned
+        .apply(&[Edit::SetKeys {
+            clip,
+            keys: AnyKeys::Orientation(vec![Key {
+                id: KeyId::NEW,
+                at: Time::ZERO,
+                value: Orient::View(
+                    Orientation::from_ypr(Ypr::from_degrees(whole.to_degrees(), 0.0, 0.0)).unwrap(),
+                ),
+                ease: Ease::LINEAR,
+                spin: 0,
+            }]),
+        }])
+        .unwrap();
+    must_fail(
+        "the fixture turned by the twin's turn frames its clip as the fixture does",
+        same_framing(&turned, &fx.fixed),
+    );
+}
+
+/// Whether `got` frames its clip as `want` does: everything an export
+/// orients a frame by (`frame_views_at` reads the clip's view, the
+/// targets and the output at each frame's time): the sequence's output
+/// and rate, the clip's trim and view, and the targets; which differ
+/// when not.
+fn same_framing(got: &Project, want: &Project) -> Result<(), String> {
+    let (gs, ws) = (got.the_sequence(), want.the_sequence());
+    let (gc, wc) = (got.the_clip(), want.the_clip());
+    let differ: Vec<&str> = [
+        (gs.output != ws.output, "the output"),
+        (gs.rate != ws.rate, "the rate"),
+        (gc.source != wc.source, "the trim"),
+        (gc.view != wc.view, "the clip's view"),
+        (got.targets() != want.targets(), "the targets"),
+    ]
+    .into_iter()
+    .filter_map(|(d, what)| d.then_some(what))
+    .collect();
+    if differ.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{} differ", differ.join(", ")))
+    }
 }
 
 /// The moving twin, `moving_spec`'s file made 11.5's fixture.
