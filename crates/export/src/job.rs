@@ -167,6 +167,11 @@ pub struct ExportFault {
     /// strong count 0 when the result arrives in the new order, 1 in
     /// today's.
     pub alive: Option<Arc<()>>,
+    /// The job's thread forgets the job, its `Gpu` among it, in place of
+    /// dropping it: the export's device, and the threads its driver runs
+    /// for it, held for good, on purpose, the control of
+    /// `tests/teardown.rs`, which finds what each job leaves behind.
+    pub leak: bool,
 }
 
 impl ExportJob {
@@ -564,7 +569,8 @@ impl Export {
         ));
         let stop = StopSource::new();
         let (tx, result) = mpsc::channel();
-        let (old_order, hold_drop) = (job.fault.old_order, job.fault.hold_drop);
+        let (old_order, hold_drop, leak) =
+            (job.fault.old_order, job.fault.hold_drop, job.fault.leak);
         let thread = {
             let (shared, stop) = (shared.clone(), stop.clone());
             std::thread::Builder::new()
@@ -583,7 +589,12 @@ impl Export {
                         hold();
                     } else {
                         hold();
-                        drop((job, node, encoders, shared, stop));
+                        if leak {
+                            std::mem::forget(job);
+                        } else {
+                            drop(job);
+                        }
+                        drop((node, encoders, shared, stop));
                         tx.send(r).ok();
                     }
                 })
