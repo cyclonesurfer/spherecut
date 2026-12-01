@@ -10404,6 +10404,20 @@ build needs, on the same box. Kept for now, since it builds each line
 as a user's `cargo test -p` would; building the set inside the Tier 1
 run's own build is the way to drop it, if the cost tells.
 
+*Updated 2026-12-01 (M4.8's integration on `m4/int`, m4-plan amendment
+3 item 71):* M4.8's stabilised end to end tests joined the heavy set,
+a line a binary, by their names, for a reason of their own
+(`Why::Stabilize`): export's `stabilize` suite but its SHA-256 vector
+(render's Tier 1 `stabilize` binary shares the target's name, so the
+suite can't go whole), cli's `frame_stabilize_lock_prints_its_object`
+and `frame_stabilize_on_a_file_without_imu_is_no_imu` (`frame`) and
+`frame_project_and_render_agree_under_lock` (`render`), and agents'
+`look_of_a_locked_project_is_stabilised` (`look`): some 21 s (export
+7.9 to 8.4 s, cli 6.1 and 4.1 s, agents 2.4 s) against section 7's
+13 s for M4.8. Pat's card on M4.8's Tier 1 is pending; the orchestrator
+took the M3.6/M3.11 precedent, "Run the heavy ones before merges",
+meanwhile, for Pat to overrule.
+
 ## D61. Crates for M3: camera reads the vendors' bytes, media depends on it, no stitch crate
 
 *2026-11-01, M3 slice M3.2. The M3 plan, `docs/design/m3-plan.md`

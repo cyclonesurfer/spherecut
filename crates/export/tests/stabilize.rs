@@ -1,6 +1,10 @@
 //! The export turned by the media's stabilisation (M4.8, design 4.2 and
 //! 6.2): `S` at each held frame's clip time, never the output's, the
 //! held pair's under a late lens, and an Off project's bytes as M3's.
+//!
+//! Every test here but `sha256_is_fips_180_4s` is in xtask's heavy set
+//! (m4-plan amendment 3 item 71), so `cargo xtask check --merge` runs
+//! them before merges and the everyday check skips them by name.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

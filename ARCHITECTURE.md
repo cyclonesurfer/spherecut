@@ -1575,7 +1575,11 @@ without waiting.
   choices of 2026-12-01 (D60): render's `fit_recovery`, cli's
   `rig_fit_e2e` and export's `stitched` binaries whole, which the Tier 1
   run doesn't build, and the rung 4 end to end tests of the window, the
-  CLI and agents, which it skips by name. `cargo xtask check --merge`,
+  CLI and agents, which it skips by name; and M4.8's stabilised end to
+  end tests, by name too (export's `stabilize` but its SHA-256 vector,
+  the CLI's `frame --stabilize` and Lock's `frame --project` against
+  `render`, agents' locked `look`: m4-plan amendment 3 item 71, Pat's
+  card pending, the M3.6/M3.11 precedent taken). `cargo xtask check --merge`,
   the check before every push to main, runs it after the doc tests, each
   line as its own `cargo test -p`, which builds that package against its
   own features rather than the workspace's (so most lines build their

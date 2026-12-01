@@ -749,8 +749,13 @@ crate made to fail them, and a check whose control passes fails
 (DECISIONS D8, D32). Its Tier 1 run leaves out, and says so, the
 heavy set, Tier 1 tests too slow for every check (`xtask/src/heavy.rs`,
 Pat's choices of 2026-12-01, DECISIONS D60): render's `fit_recovery`,
-cli's `rig_fit_e2e` and export's `stitched` whole, and the rung 4 end
-to end tests of the window, the CLI and agents by their names. `cargo
+cli's `rig_fit_e2e` and export's `stitched` whole, the rung 4 end to
+end tests of the window, the CLI and agents by their names, and M4.8's
+stabilised end to end tests by their names (export's `stabilize` but
+its SHA-256 vector, the CLI's two `frame --stabilize` tests and
+`frame_project_and_render_agree_under_lock`, agents'
+`look_of_a_locked_project_is_stabilised`; m4-plan amendment 3 item 71,
+Pat's card pending, the M3.6/M3.11 precedent taken). `cargo
 xtask check --merge` runs everything the check runs and then the heavy
 set, and is the check to run before every push to main; `cargo xtask
 fit-matrix` runs the fit's two binaries of it after the matrix, and

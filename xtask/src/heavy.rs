@@ -6,7 +6,12 @@
 //! plan's 19.6 allows 15 s, and `cargo xtask fit-matrix` runs them too;
 //! so are M3.11's rung 4 export comparisons, export's `stitched` binary
 //! and the window's, the CLI's and agents' rung 4 end to end tests, some
-//! three minutes in all against M3.11's 15 s.
+//! three minutes in all against M3.11's 15 s; and so are M4.8's
+//! stabilised end to end tests, export's `stabilize` suite but its
+//! SHA-256 vector, the CLI's `frame --stabilize` and `frame --project`
+//! against `render` under Lock, and agents' locked `look`, some 21 s
+//! against M4.8's 13 s (m4-plan amendment 3 item 71: Pat's card pending,
+//! the M3.6/M3.11 precedent taken).
 //!
 //! A heavy test is an ordinary `#[test]`, so plain `cargo test` runs it
 //! as it runs any other, and a Tier 2 run (`--ignored`, as `cargo xtask
@@ -63,6 +68,8 @@ pub(crate) enum Why {
     Fit,
     /// M3.11's rung 4 export comparisons.
     Rung4,
+    /// M4.8's stabilised end to end tests.
+    Stabilize,
 }
 
 /// Which of a test binary's tests are in the set.
@@ -115,8 +122,11 @@ pub(crate) const fn named(
 
 /// The heavy set, a line a test binary: render's fit recovery and cli's
 /// `rig-fit` end to end (M3.6), whole; export's rung 4 suite (M3.11),
-/// whole; and the rung 4 end to end tests of the window, the CLI and
-/// agents (M3.11), by their names.
+/// whole; the rung 4 end to end tests of the window, the CLI and agents
+/// (M3.11), by their names; and M4.8's stabilised end to end tests by
+/// their names: export's `stabilize` (whose name render's Tier 1 binary
+/// shares, so it can't go whole) but its SHA-256 vector, which stays in
+/// Tier 1, the CLI's `frame` and `render` tests and agents' `look`.
 #[rustfmt::skip]
 pub(crate) const HEAVY: &[Heavy] = &[
     whole(Why::Fit, "spherecut-render", "fit_recovery"),
@@ -125,6 +135,23 @@ pub(crate) const HEAVY: &[Heavy] = &[
     named(Why::Rung4, "spherecut-app", "stitch", &["rung4_from_the_window_matches_the_library_export"]),
     named(Why::Rung4, "spherecut-cli", "render", &["rung4_from_spherecut_render_matches_the_library_export"]),
     named(Why::Rung4, "spherecut-agent", "render", &["rung4_from_an_agents_render_matches_the_library_export"]),
+    named(Why::Stabilize, "spherecut-export", "stabilize", STABILIZE_EXPORT),
+    named(Why::Stabilize, "spherecut-cli", "frame", &["frame_stabilize_lock_prints_its_object", "frame_stabilize_on_a_file_without_imu_is_no_imu"]),
+    named(Why::Stabilize, "spherecut-cli", "render", &["frame_project_and_render_agree_under_lock"]),
+    named(Why::Stabilize, "spherecut-agent", "look", &["look_of_a_locked_project_is_stabilised"]),
+];
+
+/// Export's `stabilize` tests in the heavy set (M4.8): every one but
+/// `sha256_is_fips_180_4s`, a vector check that takes no time.
+const STABILIZE_EXPORT: &[&str] = &[
+    "an_off_project_exports_the_same_bytes_as_m3",
+    "a_locked_export_of_the_moving_twin_holds_still",
+    "s_follows_the_shown_frame_not_the_output_time",
+    "a_locked_export_under_an_orientation_holds_still",
+    "a_late_frame_takes_the_held_pairs_s",
+    "an_export_without_imu_warns_not_stabilized",
+    "an_export_outside_the_imus_span_warns_not_stabilized",
+    "visual_pairs_measure_the_twins_turn",
 ];
 
 /// The lines of [`HEAVY`] for `why`.
@@ -633,8 +660,10 @@ mod tests {
     /// The lines Pat's choices of 2026-12-01 put in the set: the fit's
     /// two binaries whole, which `fit-matrix` runs too, export's rung 4
     /// suite whole, and the window's, the CLI's and agents' rung 4 end to
-    /// end tests by their names. [`HEAVY`] holds each of them and may
-    /// hold more: a line added to it needs nothing here.
+    /// end tests by their names; and M4.8's stabilised end to end tests
+    /// by their names (the orchestrator's choice on the M3.6/M3.11
+    /// precedent, Pat's card pending). [`HEAVY`] holds each of them and
+    /// may hold more: a line added to it needs nothing here.
     const CHOSEN: &[Heavy] = &[
         whole(Why::Fit, "spherecut-render", "fit_recovery"),
         whole(Why::Fit, "spherecut-cli", "rig_fit_e2e"),
@@ -656,6 +685,33 @@ mod tests {
             "spherecut-agent",
             "render",
             &["rung4_from_an_agents_render_matches_the_library_export"],
+        ),
+        named(
+            Why::Stabilize,
+            "spherecut-export",
+            "stabilize",
+            STABILIZE_EXPORT,
+        ),
+        named(
+            Why::Stabilize,
+            "spherecut-cli",
+            "frame",
+            &[
+                "frame_stabilize_lock_prints_its_object",
+                "frame_stabilize_on_a_file_without_imu_is_no_imu",
+            ],
+        ),
+        named(
+            Why::Stabilize,
+            "spherecut-cli",
+            "render",
+            &["frame_project_and_render_agree_under_lock"],
+        ),
+        named(
+            Why::Stabilize,
+            "spherecut-agent",
+            "look",
+            &["look_of_a_locked_project_is_stabilised"],
         ),
     ];
 
@@ -748,7 +804,18 @@ mod tests {
         // `fit-matrix` runs each fit line and no other.
         holds(&of(Why::Fit), &CHOSEN[..2]).unwrap();
         assert!(of(Why::Fit).iter().all(|h| h.why == Why::Fit));
-        assert_eq!(of(Why::Fit).len() + of(Why::Rung4).len(), HEAVY.len());
+        assert_eq!(
+            of(Why::Fit).len() + of(Why::Rung4).len() + of(Why::Stabilize).len(),
+            HEAVY.len()
+        );
+        // Export's SHA-256 vector stays in Tier 1: no line names it.
+        assert!(
+            !names(HEAVY)
+                .iter()
+                .any(|n| n.ends_with("::sha256_is_fips_180_4s")),
+            "{:?}",
+            names(HEAVY)
+        );
         // A set of whole binaries alone skips nothing by name.
         shape(&CHOSEN[..3], &names(&CHOSEN[..3]), &skip_args(&CHOSEN[..3])).unwrap();
         assert_eq!(skip_args(&CHOSEN[..3]), Vec::<&str>::new());

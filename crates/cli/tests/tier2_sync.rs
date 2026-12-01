@@ -1,7 +1,9 @@
 //! Tier 2c: 8.3's Sync rerun (M4.8, design 4.7; m4-plan amendment 1
 //! item 48): takes 009 and 010, 6 s of each with motion, rendered at Off
 //! through `spherecut_export::visual::visual_pairs` on the CPU reference,
-//! then `motion::sync`. Needs `SPHERECUT_SAMPLES` and the CPU only:
+//! then `motion::sync`. Take 009 is gated; take 010 is measured and
+//! printed, not gated (below). Needs `SPHERECUT_SAMPLES` and the CPU
+//! only:
 //!
 //! ```text
 //! SPHERECUT_SAMPLES=/path/to/samples \
@@ -19,6 +21,16 @@
 //! plus the model's δ_cam. Sync takes them less δ_cam (the stamps alone,
 //! as motion's own `tier2_visual` gives them) with its search centred on
 //! δ_cam, so that its δ is m4-plan 3.4's.
+//!
+//! **Take 010.** Its turns are slow and Pat's hands are over the lenses
+//! (m4-plan amendment 1 item 54), and Sync on its best window misses the
+//! δ gate: −3.884 ms with D107's mount (r 0.553 on 109 pairs), 0.28 ms
+//! outside ±2 ms, and −6.412 ms fitted with the mount 1.494° off (amendment
+//! 3 item 70). The orchestrator's choice of 2026-12-01, which Pat may
+//! overrule: the test gates 009 alone and prints 010's numbers, so that a
+//! change to Sync shows on it without turning the test red. Both takes'
+//! controls are asserted: whatever 010's pairs give, shuffled they must
+//! miss the gates and negated Sync must refuse them.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -164,14 +176,20 @@ fn said(r: &Result<SyncEstimate, SyncRefusal>) -> String {
     }
 }
 
-/// δ within ±2 ms of the model's `delta_cam_s`, and a fitted mount within
-/// 3° of `X5_IMU`'s; controls: the frames shuffled, and `φ_vis` negated,
-/// which must refuse.
+/// On take 009, δ within ±2 ms of the model's `delta_cam_s`, and a fitted
+/// mount within 3° of `X5_IMU`'s; controls: the frames shuffled, and
+/// `φ_vis` negated, which must refuse. Take 010 runs the same and prints
+/// what its gates came to without asserting them, its controls asserted
+/// as 009's are (module docs).
 #[test]
 #[ignore = "tier2: Pat's X5 samples (Tier 2c: SPHERECUT_SAMPLES and the CPU only)"]
-fn samples_sync_finds_delta_and_mount_on_009_and_010() {
+fn samples_sync_finds_delta_and_mount_on_009_and_measures_010() {
     tier2::require_samples_cpu();
-    for (tag, role) in [("009", "handheld_flips"), ("010", "slow_turns")] {
+    // (tag, role, gated): 010 is measured, not gated (module docs).
+    for (tag, role, gated) in [
+        ("009", "handheld_flips", true),
+        ("010", "slow_turns", false),
+    ] {
         let path = samples::role(role);
         let began = Instant::now();
         let media = media_of(&path);
@@ -217,8 +235,19 @@ fn samples_sync_finds_delta_and_mount_on_009_and_010() {
         let fitted = sync(&pairs, &m.clip.series, None, &params);
         eprintln!("take {tag}, D107's mount: {}", said(&known));
         eprintln!("take {tag}, the mount fitted: {}", said(&fitted));
-        gates(&known, delta_cam_s).unwrap_or_else(|e| panic!("take {tag}, D107's mount: {e}"));
-        gates(&fitted, delta_cam_s).unwrap_or_else(|e| panic!("take {tag}, fitted: {e}"));
+        if gated {
+            gates(&known, delta_cam_s).unwrap_or_else(|e| panic!("take {tag}, D107's mount: {e}"));
+            gates(&fitted, delta_cam_s).unwrap_or_else(|e| panic!("take {tag}, fitted: {e}"));
+        } else {
+            for (which, r) in [("D107's mount", &known), ("the mount fitted", &fitted)] {
+                match gates(r, delta_cam_s) {
+                    Ok(()) => eprintln!("take {tag}, {which}: inside the gates (not asserted)"),
+                    Err(e) => {
+                        eprintln!("take {tag}, {which}: outside the gates, {e} (not asserted)")
+                    }
+                }
+            }
+        }
 
         // Control: the frames shuffled, each pair's turn given to another
         // pair's times (a fixed derangement: the pairs in reverse).

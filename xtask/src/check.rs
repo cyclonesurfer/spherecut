@@ -21,9 +21,9 @@ pub struct Args {
     /// Skip cargo-deny and cargo-audit (they need the advisory database).
     #[arg(long)]
     no_supply_chain: bool,
-    /// Also run the heavy set (the fit's recovery and end to end, and
-    /// rung 4's export comparisons), after the doc tests: the run before
-    /// every push to main.
+    /// Also run the heavy set (the fit's recovery and end to end, rung
+    /// 4's export comparisons and M4.8's stabilised end to end tests),
+    /// after the doc tests: the run before every push to main.
     #[arg(long)]
     merge: bool,
 }

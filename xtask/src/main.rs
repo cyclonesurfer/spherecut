@@ -68,7 +68,8 @@ enum Cmd {
     GenMedia(gen_media::Args),
     /// The heavy set alone, as `check --merge` runs it: Tier 1 tests too
     /// slow for every check (the fit's recovery and end to end, which
-    /// `fit-matrix` runs too, and rung 4's export comparisons).
+    /// `fit-matrix` runs too, rung 4's export comparisons and M4.8's
+    /// stabilised end to end tests).
     Heavy(heavy::Args),
     /// Tier 2 run on real hardware; writes `hw-reports/<host>-<commit>.md`.
     HwTest(hw_test::Args),

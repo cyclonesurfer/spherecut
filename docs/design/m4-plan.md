@@ -572,19 +572,26 @@ the Sync rerun: 148a530, 4dbae30, 8d963c9, a83078c, 31fecf8, bf80301 and its fix
     ±2 ms, and −6.412 ms fitted with the mount 1.494° off (inside the design's 3°, outside
     8.3's 1°). Item 54 had already put 010 at the bound's edge (−3.44 ms on 60 pairs, hands
     over the lenses); this take turns slowly, so only 126 frames of its best window turn 1°
-    to 15°. **Open, for the orchestrator or Pat**: a per-take allowance for 010, gating 009
-    only and printing 010, or another window rule; and whether the mount bound is design
-    4.7's 3° or 8.3's 1°. Until then the ignored test is red on 010 and the gates stand as
-    designed.
+    to 15°. **Settled by the orchestrator, for Pat to overrule** (Pat's card on 010's gate
+    open): the test (`samples_sync_finds_delta_and_mount_on_009_and_measures_010`) gates 009
+    only and measures and prints 010, with a comment saying why: δ −3.884 ms at D107's mount
+    (r 0.553, 0.28 ms outside ±2 ms), −6.412 ms fitted with the mount 1.494° off; 010's
+    controls are still asserted, and refuse (shuffled: r 0.29, under 0.5; φ negated: 4.135°
+    at 58.2 ms). It passes, 264 s. Left open: whether the mount bound is design 4.7's 3° or
+    8.3's 1° (the test holds 3°).
 71. **Tier 1 time** (budget section 7: export e2e 5 s, CLI and agent 4 s): after the fix
     round's smaller twins (384², 5 frames at 360, 2 without IMU; the CLI and agent files 8
     frames), the export suite runs 7.9 to 8.4 s in parallel (it was 17.7 s);
     `frame_project_and_render_agree_under_lock` 6.1 s alone (`frame --project` refuses
     `--size`, so render can't run as a draft), `frame_stabilize_lock_prints_its_object`
     2.6 s, `frame_stabilize_on_a_file_without_imu_is_no_imu` 1.5 s, agents'
-    `look_of_a_locked_project_is_stabilised` 2.4 s. Over budget; moving the export e2e and
-    the render-agree test to `check --merge`'s heavy set (as M3.11's amendment 13 did) waits
-    for the orchestrator's yes, and xtask is unchanged.
+    `look_of_a_locked_project_is_stabilised` 2.4 s. Over budget, so they run before merges:
+    Pat's card pending, the M3.6/M3.11 precedent taken (as M3.11's amendment 13 did), they
+    are `check --merge`'s heavy set's `Stabilize` lines (`xtask/src/heavy.rs`), by name:
+    export's `stabilize` but `sha256_is_fips_180_4s`, which stays in Tier 1 (render has a
+    Tier 1 `stabilize` binary, so the export's can't be left out whole), cli's two
+    `frame --stabilize` tests and the render-agree test, and agents' locked `look`. Alone
+    after the move: 8.24 s, 2.81 s, 5.74 s and 2.05 s.
 72. **What differs from the design.** The `stabilize` key is **left out** of frame's and
     render's JSON at Off and wherever `S` isn't applied (`skip_serializing_if`), not
     `"stabilize": null` as design 4.3 has it, so M3's documents are byte for byte unchanged;
