@@ -48,6 +48,9 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 glam.workspace = true
 spherecut-boundary.workspace = true
+# Tier 2c's Sync rerun (M4.8, design 4.7): motion's `sync` on
+# `export::visual`'s pairs, with its mount and IMU series.
+spherecut-motion.workspace = true
 spherecut-synth.workspace = true
 spherecut-testkit.workspace = true
 

@@ -3170,6 +3170,7 @@ dependencies = [
  "spherecut-core",
  "spherecut-export",
  "spherecut-media",
+ "spherecut-motion",
  "spherecut-playback",
  "spherecut-render",
  "spherecut-sphere",
