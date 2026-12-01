@@ -9983,8 +9983,11 @@ and a camera's pair whose lenses the frame lock refuses (by the field,
 read from the lenses' decoders before any frame or job: the M3.11
 review's R1) are `not_equirect` (the latter two's `next` "look at the
 project's media file to see its lenses"), and a GoPro EAC pair stays
-`not_yet` until M3.18, its `next` the file's `raw` view. No tool's
-description or schema changed.
+`not_yet` until M3.18, its `next` the file's `raw` view. `project
+create` and `add_media` warn `not_equirect` of a file every render then
+refuses, whether or not the file is tagged, and say "renders it ... all
+the same" only of one nothing refuses (the M3.11 review's R5). No
+tool's description or schema changed.
 
 ## D58. Render jobs: the job table, ids, the queue, cancel and the server's end, the output beneath the write root
 
@@ -13035,7 +13038,12 @@ What, as `crates/export/` and the surfaces that drive it have it:
 - **Refusals by name, one set of words for every surface**
   (`spherecut_export::source`): an equirect source on a file of two or
   more lenses (a schema 1 project, a file with no calibration, Treat as
-  equirect), which would render lens 0 alone, and a camera the table
+  equirect), which would render lens 0 alone, said by what the file is
+  so that only a file the window offers Stitch it for
+  (`CameraFile::stitch_it`, one predicate for both) is offered Stitch it
+  or `set_source`, and a pair with no calibration, a camera the table
+  refuses, streams of no camera's pair and a GoPro EAC file each get
+  their own words (the M3.11 review's R4), and a camera the table
   of cameras won't stitch, in the table's words, and a camera's pair
   whose lenses the frame lock refuses, by the field
   (`Refusal::LensesDontLock`), are `not_equirect`; a GoPro EAC pair is

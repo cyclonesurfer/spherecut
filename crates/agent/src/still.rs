@@ -299,9 +299,10 @@ pub const INSTA360_PAIR: &str = "an Insta360 camera's pair of lenses (dual fishe
 
 /// What `not_equirect` says an Insta360 file is, after "{file} is ",
 /// when its calibration doesn't read: in project create's words for it
-/// (`no_calibration`), which look shows so.
-pub const INSTA360_NO_CALIBRATION: &str =
-    "an Insta360 camera's pair of lenses (dual fisheye) with no calibration: shown as its lenses";
+/// (`no_calibration`), which look shows so, and which the export's
+/// refusal of an equirect source on such a file begins with
+/// (`Refusal::UncalibratedPair`), whose crate holds the words.
+pub use spherecut_export::source::INSTA360_NO_CALIBRATION;
 
 /// What `not_equirect`, check and look say an Insta360 file is, after
 /// "{file} is ", when its calibration reads but the built-in table
@@ -323,8 +324,7 @@ pub fn insta360_refused(why: &str) -> String {
 /// gives a geometry and doesn't refuse the camera ([`pair_refused`]).
 /// Such a file is never called unstitched: frame and look stitch it.
 pub fn pair_reads(report: &ProbeReport) -> bool {
-    let file = &report.camera_file;
-    file.lenses.is_some() && file.geometry.is_some() && file.table_refusal.is_none()
+    report.camera_file.stitch_it()
 }
 
 /// Why the built-in table refuses to stitch the camera's pair of lenses

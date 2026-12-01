@@ -1560,6 +1560,15 @@ fn no_calibration_is_made_with_a_warning() {
     check("none.spherecut", &none, &plain).unwrap();
     let message = text::field(&format!("{plain} ({words})"));
     check("bad.spherecut", &bad, &message).unwrap();
+    // The doubt before the M3.11 review's R5, which every render belies.
+    must_fail(
+        "the doubt before R5",
+        uncalibrated_doubt(&format!(
+            "{} is {}; {ALL_THE_SAME}",
+            none.display(),
+            still::INSTA360_NO_CALIBRATION
+        )),
+    );
     let cam = dir.camera("cam.insv");
     must_fail(
         "cam.insv, whose calibration a stitch reads",
@@ -1567,23 +1576,38 @@ fn no_calibration_is_made_with_a_warning() {
     );
 }
 
+/// What project create's `not_equirect` warning says of a file every
+/// render refuses as an equirect (the M3.11 review's R5).
+const RENDERS_REFUSE: &str = "look, compare, check and render refuse its project (not_equirect)";
+
+/// What it said before M3.11's refusals, and still says of a file no
+/// render refuses.
+const ALL_THE_SAME: &str = "the project renders it as a stitched equirect all the same";
+
 /// Whether `doubt`, the `not_equirect` warning of a camera's file that a
 /// project took as an equirect, says so in project create's words ("no
 /// calibration: shown as its lenses", `still::INSTA360_NO_CALIBRATION`)
-/// and that the project renders it as an equirect all the same, never in
-/// `still::INSTA360_PAIR`'s, which say that project create makes a
-/// project of the pair (the M3.7 review's finding on `probe_media`).
+/// and that every render refuses its project ([`RENDERS_REFUSE`]), never
+/// that the project renders it all the same ([`ALL_THE_SAME`], the M3.11
+/// review's R5), nor in `still::INSTA360_PAIR`'s words, which say that
+/// project create makes a project of the pair (the M3.7 review's finding
+/// on `probe_media`), nor offering a stitch it hasn't (Stitch it,
+/// `set_source`).
 fn uncalibrated_doubt(doubt: &str) -> Result<(), String> {
-    for words in [
-        still::INSTA360_NO_CALIBRATION,
-        "the project renders it as a stitched equirect all the same",
-    ] {
+    for words in [still::INSTA360_NO_CALIBRATION, RENDERS_REFUSE] {
         if !doubt.contains(words) {
             return Err(format!("no {words:?} in the doubt {doubt:?}"));
         }
     }
-    if doubt.contains(still::INSTA360_PAIR) {
-        return Err(format!("the pair's words in the doubt {doubt:?}"));
+    for words in [
+        ALL_THE_SAME,
+        still::INSTA360_PAIR,
+        "Stitch it",
+        "set_source",
+    ] {
+        if doubt.contains(words) {
+            return Err(format!("{words:?} in the doubt {doubt:?}"));
+        }
     }
     Ok(())
 }
@@ -2458,6 +2482,144 @@ fn an_equirect_project_of_a_cameras_pair_is_refused_by_name() {
             refused_in(&said, "not_equirect", &words),
         );
     }
+}
+
+/// What an equirect project's refusal offers, and what `project create`
+/// warns of it, follow what its file is (the M3.11 review's R4 and R5):
+/// cam.insv made a project and set to an equirect (a camera's pair that
+/// stitches), cam.insv with `NoCalibration` (a pair with no calibration a
+/// stitch reads), and cam.insv's tracks cut before its trailer (two.mp4:
+/// two lens-sized video streams of no camera). check refuses each project
+/// `not_equirect` at `project` in `spherecut_export::source::refusal`'s
+/// words of the test's own probe, the media named by id
+/// (`EquirectOfPair`, `UncalibratedPair`, `SameSizeStreams`), the last two
+/// with the file's raw view as `next` and no `set_source` in their words;
+/// and every refusal that names `set_source` has its camera form
+/// accepted. `project create` of none.insv and two.mp4 warns
+/// `not_equirect` that every render refuses its project, never that it
+/// renders "all the same". Controls: the words before R4 (an equirect of
+/// a pair's, which name `set_source`) given to none.insv's project, whose
+/// camera form is refused; and a one-stream untagged 2:1 clip, whose
+/// create still warns "all the same" and whose check isn't refused.
+#[test]
+fn an_equirect_projects_refusal_offers_only_the_stitch_its_file_takes() {
+    let _t = timed("an_equirect_projects_refusal_offers_only_the_stitch_its_file_takes");
+    let dir = TempDir::new("equirect-refusals");
+    let tools = dir.tools();
+    let cam = dir.camera("cam.insv");
+    let none = dir.faulty_camera("none.insv", InsvFault::NoCalibration);
+    let two = dir.plain_camera("two.mp4");
+    let create = |name: &str, media: &Path| {
+        let p = dir.path(name);
+        let r = ok(
+            &tools,
+            "project",
+            json!({"file": p, "create": {"media": media}}),
+        );
+        (p, r)
+    };
+    let warned = |r: &Value| {
+        r["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["code"] == codes::NOT_EQUIRECT)
+            .and_then(|w| w["message"].as_str().map(str::to_owned))
+            .unwrap_or_default()
+    };
+    let (pc, _) = create("cam.spherecut", &cam);
+    ok(
+        &tools,
+        "edit",
+        edit(&pc, json!([set_source(1, json!({"kind": "equirect"}))])),
+    );
+    let (pn, rn) = create("none.spherecut", &none);
+    let (pt, rt) = create("two.spherecut", &two);
+    for (r, file) in [(&rn, &none), (&rt, &two)] {
+        let w = warned(r);
+        assert!(
+            w.contains(RENDERS_REFUSE) && !w.contains(ALL_THE_SAME),
+            "{}: {w}",
+            file.display()
+        );
+        eprintln!("project create: {w}");
+    }
+
+    // check of each, in the export's words.
+    let raw = "look at the file itself with mode \"raw\"";
+    let mut said = Vec::new();
+    for (p, file, next) in [
+        (&pc, &cam, None),
+        (&pn, &none, Some(raw)),
+        (&pt, &two, Some(raw)),
+    ] {
+        let media = load(p).media()[0].clone();
+        assert_eq!(media.source, Source::Equirect {}, "{}", p.display());
+        let words = spherecut_export::source::refusal(&media, &probe(file).unwrap())
+            .expect("a refusal")
+            .message(Path::new(MEDIA_1));
+        let e = refused(&tools, "check", json!({"project": p}));
+        assert_eq!(
+            (e.code, e.argument.as_deref(), e.message.as_str()),
+            ("not_equirect", Some("project"), words.as_str()),
+            "{e:?}"
+        );
+        if next.is_some() {
+            assert_eq!(e.next.as_deref(), next, "{e:?}");
+        }
+        eprintln!("check: {words}");
+        said.push((p.clone(), words));
+    }
+    let names = |w: &str| w.contains("set_source") || w.contains("Stitch it");
+    assert!(names(&said[0].1) && !names(&said[1].1) && !names(&said[2].1));
+
+    // Every refusal that names set_source has its camera form accepted.
+    let takes = |p: &Path, words: &str| -> Result<(), String> {
+        if !words.contains("set_source") {
+            return Ok(());
+        }
+        let form = set_source(1, json!({"kind": "camera"}));
+        call(&tools, "edit", edit(p, json!([form])))
+            .map(|_| ())
+            .map_err(|e| format!("{}: {e:?}", p.display()))
+    };
+    must_fail(
+        "the words before R4 of none.insv's project",
+        takes(
+            &pn,
+            &Refusal::EquirectOfPair { lenses: 2 }.message(Path::new(MEDIA_1)),
+        ),
+    );
+    for (p, words) in &said {
+        takes(p, words).unwrap();
+    }
+    assert!(matches!(
+        load(&pc).media()[0].source,
+        Source::DualFisheye(_)
+    ));
+
+    // Control: a one-stream untagged clip, which renders.
+    let spec = Spec {
+        name: "untagged".into(),
+        width: 256,
+        height: 128,
+        frames: 10,
+        spherical: false,
+        ..Spec::default()
+    };
+    let untagged = media::write(&spec, &dir.path("clips")).unwrap();
+    let (pu, ru) = create("untagged.spherecut", &untagged);
+    let w = warned(&ru);
+    assert!(w.contains(ALL_THE_SAME), "{w}");
+    must_fail(
+        "the one-stream clip's warning, as refused",
+        if w.contains(RENDERS_REFUSE) {
+            Ok(())
+        } else {
+            Err(w.clone())
+        },
+    );
+    call(&tools, "check", json!({"project": pu})).unwrap();
 }
 
 /// A camera the table refuses is refused by name in the table's words

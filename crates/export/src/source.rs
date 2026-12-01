@@ -5,30 +5,53 @@
 //! opened, and none writes the words again. A camera's pair renders
 //! stitched from M3.11, so what is left to refuse is a pair the project
 //! doesn't hold as a pair: an equirect source on a file of two or more
-//! lenses, which renders lens 0 alone "until then" (amendment 9) and
-//! which a schema 1 project, a file with no calibration and Treat as
-//! equirect all make (amendment 12's Handed on); a dual-fisheye source of
-//! a camera whose files the table of cameras doesn't stitch (amendment
-//! 9's `stitchable: false` rows, amendment 11), in the table's words; a
-//! camera's pair whose lenses the frame lock refuses, which the window
-//! shows as its lenses (M3 plan section 9); and a GoPro EAC pair, which
-//! nothing stitches before M3.18.
+//! lenses, which would render lens 0 alone "until then" (amendment 9),
+//! said by what the file is (a camera's pair that stitches, which a
+//! schema 1 project and Treat as equirect make; a camera the table
+//! refuses; a camera's pair with no calibration a stitch reads; a GoPro
+//! EAC pair; or streams of one size that are no camera's pair, the M3.11
+//! review's R4), so that no remedy is offered that another surface
+//! refuses; a dual-fisheye source of a camera whose files the table of
+//! cameras doesn't stitch (amendment 9's `stitchable: false` rows,
+//! amendment 11), in the table's words; a camera's pair whose lenses the
+//! frame lock refuses, which the window shows as its lenses (M3 plan
+//! section 9); and a GoPro EAC pair, which nothing stitches before
+//! M3.18.
 
 use std::path::Path;
 
 use spherecut_core::project::{DualFisheye, Media, Source};
 use spherecut_core::time::{Rational, Time};
 use spherecut_media::backend::{MediaBackend, VideoStreamInfo};
+use spherecut_media::detect::Layout;
 use spherecut_media::mp4::TrackTiming;
 use spherecut_media::probe::{ProbeReport, StreamKind};
+
+/// What a camera's pair with no calibration a stitch reads is, after
+/// "{file} is ": in the agents' `project create` words for it
+/// (`no_calibration`), which `look` and frame's `not_equirect` show, and
+/// which [`Refusal::UncalibratedPair`] begins with.
+pub const INSTA360_NO_CALIBRATION: &str =
+    "an Insta360 camera's pair of lenses (dual fisheye) with no calibration: shown as its lenses";
 
 /// Why a project's media isn't rendered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
-    /// An equirect source on a file of `lenses` lenses, two or more: a
-    /// camera's pair held as one picture (a schema 1 project, a file with
-    /// no calibration, Treat as equirect).
+    /// An equirect source on a camera's file of `lenses` lenses, two or
+    /// more, that stitches (`CameraFile::stitch_it`, the window's rule for
+    /// its Stitch it offer): a camera's pair held as one picture (a
+    /// schema 1 project, Treat as equirect), which Stitch it or the
+    /// camera form of `set_source` makes a stitched pair.
     EquirectOfPair { lenses: usize },
+    /// An equirect source on a camera's file of `lenses` lenses whose
+    /// trailer holds no calibration a stitch reads: shown as its lenses,
+    /// its first alone would be rendered, and nothing renders it stitched
+    /// (no Stitch it, and `set_source`'s camera form refuses it).
+    UncalibratedPair { lenses: usize },
+    /// An equirect source on a file of `streams` video streams of one
+    /// size that is no camera's pair Spherecut reads: shown side by side
+    /// as lenses, not one picture, and its first alone would be rendered.
+    SameSizeStreams { streams: usize },
     /// A dual-fisheye source whose camera the table of cameras won't
     /// stitch, in the table's words (`Known::refusal`, as the probe
     /// report's `camera_file.table_refusal` holds them).
@@ -39,23 +62,45 @@ pub enum Refusal {
     /// project stitches them (`frame` of the file itself still stitches
     /// it by its own rule, M3.7's).
     LensesDontLock { field: &'static str },
-    /// A GoPro EAC pair, which nothing stitches before M3.18.
+    /// A GoPro EAC pair, which nothing stitches before M3.18: an
+    /// `EacPair` source, or an equirect source on a file probe takes for
+    /// one (`Layout::GoProEac`).
     EacPair,
 }
 
 /// The refusal of `media`, whose file `report` probed, or `None` when its
-/// source renders. An equirect source is a pair's where the file holds
+/// source renders. An equirect source is refused where the file holds
 /// two or more video streams, cover art left out, all of the first one's
 /// size: the window's rule for a camera's raw file's lenses
 /// (`panes::lenses`), written again here over the report, since the
-/// export can't depend on the app. A camera's pair whose source renders
+/// export can't depend on the app. It is refused by what the file is, in
+/// this order: a camera's pair that stitches ([`Refusal::EquirectOfPair`],
+/// whose words offer Stitch it); a camera's pair the table refuses, in
+/// the table's words ([`Refusal::CameraRefused`]); a camera's pair with
+/// no calibration a stitch reads ([`Refusal::UncalibratedPair`]); a
+/// GoPro EAC pair ([`Refusal::EacPair`]); else streams of one size
+/// ([`Refusal::SameSizeStreams`]). A camera's pair whose source renders
 /// is still refused when its lenses don't lock, which only its decoders
 /// tell ([`pair_refusal`]).
 pub fn refusal(media: &Media, report: &ProbeReport) -> Option<Refusal> {
     match &media.source {
         Source::Equirect {} => {
             let lenses = lenses(report);
-            (lenses >= 2).then_some(Refusal::EquirectOfPair { lenses })
+            if lenses < 2 {
+                return None;
+            }
+            let file = &report.camera_file;
+            let eac = report
+                .camera
+                .as_ref()
+                .is_some_and(|c| c.layout == Layout::GoProEac);
+            Some(match (&file.lenses, &file.table_refusal) {
+                _ if file.stitch_it() => Refusal::EquirectOfPair { lenses },
+                (Some(_), Some(why)) => Refusal::CameraRefused { why: why.clone() },
+                (Some(_), None) => Refusal::UncalibratedPair { lenses },
+                (None, _) if eac => Refusal::EacPair,
+                (None, _) => Refusal::SameSizeStreams { streams: lenses },
+            })
         }
         Source::DualFisheye(_) => report
             .camera_file
@@ -246,6 +291,14 @@ impl Refusal {
                  rendered; Stitch it in the window, or set_source to the camera's \
                  dual-fisheye source, makes it a stitched pair"
             ),
+            Refusal::UncalibratedPair { .. } => format!(
+                "{file} is {INSTA360_NO_CALIBRATION}; only its first lens would be rendered, \
+                 and nothing renders it stitched"
+            ),
+            Refusal::SameSizeStreams { streams } => format!(
+                "{file} holds {streams} video streams of one size, shown side by side as \
+                 lenses, not one picture; only the first would be rendered"
+            ),
             Refusal::CameraRefused { why } => format!(
                 "{file} is an Insta360 camera's pair of lenses (dual fisheye) that isn't \
                  stitched ({why}): shown as its lenses"
@@ -262,12 +315,15 @@ impl Refusal {
     }
 
     /// The surface's code: `not_equirect` for an equirect source of a
-    /// pair, for a camera the table refuses and for lenses that don't
-    /// lock, and `not_yet` for an EAC pair, codes every surface already
-    /// gives. The export's own refusal of any of them is `cannot_export`.
+    /// pair or of streams of one size, for a camera the table refuses and
+    /// for lenses that don't lock, and `not_yet` for an EAC pair, codes
+    /// every surface already gives. The export's own refusal of any of
+    /// them is `cannot_export`.
     pub fn code(&self) -> &'static str {
         match self {
             Refusal::EquirectOfPair { .. }
+            | Refusal::UncalibratedPair { .. }
+            | Refusal::SameSizeStreams { .. }
             | Refusal::CameraRefused { .. }
             | Refusal::LensesDontLock { .. } => "not_equirect",
             Refusal::EacPair => "not_yet",
@@ -337,6 +393,104 @@ mod tests {
             "the answer before M3.11",
             refused(None, &want, &words, "not_equirect"),
         );
+    }
+
+    /// An equirect source of two lens-sized streams is refused by what
+    /// its file is (the M3.11 review's R4), on the small camera file's
+    /// report as probed and changed: as probed, a camera's pair that
+    /// stitches (`EquirectOfPair`, offering Stitch it and `set_source`);
+    /// with no geometry, a pair whose calibration no stitch reads
+    /// (`UncalibratedPair`, in `INSTA360_NO_CALIBRATION`'s words); with
+    /// the table's refusal, a camera the table refuses (`CameraRefused`,
+    /// in its words); with no lenses and probe's GoPro EAC layout, an EAC
+    /// pair (`EacPair`, `not_yet`); and with no lenses and no camera,
+    /// streams of one size (`SameSizeStreams`). Only the first offers a
+    /// stitch. Controls, through `must_fail` on each later row: the
+    /// answer before R4, `EquirectOfPair` and its remedy, given to the
+    /// row's check and to its check that no stitch is offered.
+    #[test]
+    fn an_equirect_source_is_refused_by_what_its_file_is() {
+        use spherecut_media::detect::{CameraGuess, Layout};
+
+        let small = fixtures::small();
+        let media = with(Source::Equirect {});
+        let probed: ProbeReport = small.report().clone();
+        let changed = |f: &dyn Fn(&mut ProbeReport)| {
+            let mut r = probed.clone();
+            f(&mut r);
+            r
+        };
+        let own = "a refusal of the test's own";
+        let no_lenses = |r: &mut ProbeReport| r.camera_file.lenses = None;
+        let rows: [(ProbeReport, Refusal, Vec<&str>, &str); 5] = [
+            (
+                probed.clone(),
+                Refusal::EquirectOfPair { lenses: 2 },
+                vec!["Stitch it", "set_source"],
+                "not_equirect",
+            ),
+            (
+                changed(&|r| r.camera_file.geometry = None),
+                Refusal::UncalibratedPair { lenses: 2 },
+                vec![
+                    super::INSTA360_NO_CALIBRATION,
+                    "nothing renders it stitched",
+                ],
+                "not_equirect",
+            ),
+            (
+                changed(&|r| r.camera_file.table_refusal = Some(own.into())),
+                Refusal::CameraRefused { why: own.into() },
+                vec![own],
+                "not_equirect",
+            ),
+            (
+                changed(&|r| {
+                    no_lenses(r);
+                    r.camera = Some(CameraGuess {
+                        layout: Layout::GoProEac,
+                        ..r.camera.clone().expect("synth's camera")
+                    });
+                }),
+                Refusal::EacPair,
+                vec!["GoPro EAC pair", "M3.18"],
+                "not_yet",
+            ),
+            (
+                changed(&|r| {
+                    no_lenses(r);
+                    r.camera = None;
+                }),
+                Refusal::SameSizeStreams { streams: 2 },
+                vec!["2 video streams of one size", "only the first"],
+                "not_equirect",
+            ),
+        ];
+        let offers = |r: &Refusal| {
+            let m = r.message(Path::new("/clips/VID_1.insv"));
+            m.contains("Stitch it") || m.contains("set_source")
+        };
+        let before = Refusal::EquirectOfPair { lenses: 2 };
+        for (i, (report, want, words, code)) in rows.iter().enumerate() {
+            let got = refusal(&media, report);
+            assert!(refused(got.clone(), want, words, code), "row {i}: {got:?}");
+            assert_eq!(offers(want), i == 0, "row {i}");
+            if i > 0 {
+                must_fail(
+                    &format!("row {i} answered as before R4"),
+                    refused(Some(before.clone()), want, words, code),
+                );
+            }
+        }
+        must_fail(
+            "the words before R4, as offering no stitch",
+            !offers(&before),
+        );
+        // Each row's file is the window's to offer Stitch it exactly
+        // where the export's words do.
+        for (report, want, ..) in &rows {
+            assert_eq!(report.camera_file.stitch_it(), offers(want));
+        }
     }
 
     /// A camera's pair whose camera the table won't stitch is refused in

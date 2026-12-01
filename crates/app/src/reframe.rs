@@ -719,10 +719,7 @@ impl AppState {
                 }
             }
             Source::Equirect {} => {
-                let stitches = report.as_ref().is_some_and(|r| {
-                    let c = &r.camera_file;
-                    c.lenses.is_some() && c.geometry.is_some() && c.table_refusal.is_none()
-                });
+                let stitches = report.as_ref().is_some_and(|r| r.camera_file.stitch_it());
                 if stitches {
                     up.push(Notice::stitch_it());
                 }

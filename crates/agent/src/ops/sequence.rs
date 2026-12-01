@@ -81,9 +81,10 @@ fn not_yet(arg: &str, m: &Media) -> Result<(), ToolError> {
 /// The project's media `media`, whose file `report` probed, refused by
 /// name at `arg` where the export refuses it
 /// (`spherecut_export::source::refusal`, M3 plan 14's Q2): an equirect
-/// source of a camera's pair, which would render its first lens alone,
-/// and a camera the built-in table refuses, in the table's words, both
-/// `not_equirect`; and a GoPro EAC pair, `not_yet`. The words are the
+/// source of a camera's pair or of streams of one size, which would
+/// render its first lens alone, said by what the file is, and a camera
+/// the built-in table refuses, in the table's words, all `not_equirect`;
+/// and a GoPro EAC pair, `not_yet`. The words are the
 /// export's ([`Refusal::message`]) with the media named by id, never by
 /// its path (F051), and the `next` the surface's own. Look, compare,
 /// check and render call it after their probe of the file, so that they
@@ -131,8 +132,10 @@ pub(crate) fn refuse_lock(
 
 /// `r`, the refusal of the project's media `id`, at `arg`: the export's
 /// code and words for the media as agents name it, and a `next` where
-/// the words give none. An equirect source of a pair's words already name
-/// `set_source` and the window's Stitch it, so nothing is said twice.
+/// the words give none. An equirect source of a pair that stitches has
+/// words that already name `set_source` and the window's Stitch it, so
+/// nothing is said twice; a pair with no calibration and streams that
+/// are no camera's pair have no stitch to offer, only their raw view.
 fn refused(arg: &str, id: MediaId, r: &Refusal) -> ToolError {
     let e = ToolError::new(r.code(), r.message(Path::new(&media_named(id)))).at(arg);
     match r {
@@ -140,7 +143,9 @@ fn refused(arg: &str, id: MediaId, r: &Refusal) -> ToolError {
         Refusal::CameraRefused { .. } | Refusal::LensesDontLock { .. } => {
             e.next("look at the project's media file to see its lenses")
         }
-        Refusal::EacPair => e.next("look at the file itself with mode \"raw\""),
+        Refusal::UncalibratedPair { .. } | Refusal::SameSizeStreams { .. } | Refusal::EacPair => {
+            e.next("look at the file itself with mode \"raw\"")
+        }
     }
 }
 

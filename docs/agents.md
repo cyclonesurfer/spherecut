@@ -567,10 +567,14 @@ M3.11 `look`, `compare`, `check` and `render` render a project whose
 clip's media is a camera's two fisheye lenses stitched by its stored
 source, as the window and `spherecut render` do, and refuse what the
 export refuses, in its words, the media named by id: an equirect
-source on a file of two or more lenses, which would show its first
-lens alone (`not_equirect`: the window's Stitch it, or `set_source` to
-the camera form, makes it a stitched pair); a camera the table of
-cameras won't stitch (`not_equirect`, in the table's words); a
+source on a file of two or more video streams of one size, which would
+show its first alone, said by what the file is (`not_equirect`): a
+camera's pair that stitches, for which the window's Stitch it, or
+`set_source` to the camera form, makes it a stitched pair; a camera's
+pair with no calibration a stitch reads, or streams that are no
+camera's pair, which offer no stitch (`look` at the file with `mode`
+`raw`); a camera the table of cameras won't stitch (`not_equirect`, in
+the table's words); a
 camera's pair whose two lenses the frame lock refuses, which the window
 shows as its lenses (`not_equirect`, "…'s lenses don't lock (stss)…",
 naming the first field in which they differ, read from the lenses'
@@ -708,7 +712,7 @@ and says what it left out or doubts. The tools' own codes:
 | `damaged` | `analyze` | The stream or its audio can't be read past the time the message gives; what comes after isn't measured |
 | `untimed_packets` | `analyze` | `timing`: packets without a timestamp, which aren't counted |
 | `result_cut` | `check` | Passed rules' messages, then advice, left out to fit 2 KiB (`CHECK_BYTES`) |
-| `not_equirect` | `project`, `edit` | `create` or `add_media` with a video that isn't tagged as a stitched equirect: the project renders it as one all the same, unless the file holds a camera's two lenses, which renders refuse (`not_equirect`) until the media's source is the camera's |
+| `not_equirect` | `project`, `edit` | `create` or `add_media` with a video that isn't tagged as a stitched equirect: the project renders it as one all the same, unless the file holds two or more video streams of one size, which every render refuses (`not_equirect`, said whether the video is tagged or not, with why: "look, compare, check and render refuse its project (not_equirect): …"); only a dual-fisheye source the file's calibration gives renders it |
 | `no_calibration` | `project`, `edit` | `create` or `add_media` with a camera's two-lens file that holds no calibration a stitch reads, or one camera can't read or whose source at the default tune `validate` refuses (its words after, in parentheses, the whole message within `FIELD_BYTES`): the media stays an equirect, shown as its lenses |
 | `history_not_saved` | `edit`, `undo` | The project was saved but its history wasn't: `undo` can't take the step back |
 | `not_flushed` | `project`, `edit`, `undo` | The project was saved, but its folder couldn't be flushed to disk after: the change stands, so don't make it again, though a crash before the disk catches up could lose it |

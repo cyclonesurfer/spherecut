@@ -174,7 +174,11 @@ fn create(file: &Path, media: &Path, cx: &Ctx) -> Result<Value, ToolError> {
 /// the calibration its trailer holds, with no such doubt, its `video` its
 /// first lens's stream. One with no calibration a stitch reads stays an
 /// equirect, with the doubt and a `no_calibration` warning: it shows as
-/// its lenses. So does one whose calibration reads but whose source at
+/// its lenses, and every render refuses its project, which the doubt
+/// says (`spherecut_export::source::refusal`, the M3.11 review's R5), as
+/// it does of any file of two or more video streams of one size made an
+/// equirect, doubted or not; the doubt says a project renders the file
+/// as a stitched equirect all the same only where nothing refuses it. So does one whose calibration reads but whose source at
 /// the default tune `validate` refuses (the M3.9 review's R7), its
 /// warning giving `validate`'s words. Either's doubt is in project
 /// create's words for it ([`still::INSTA360_NO_CALIBRATION`]), never in
@@ -256,13 +260,66 @@ pub(crate) fn probe_media(
         None => why,
     });
     doubts.extend(uncalibrated);
-    if let Some(why) = doubt {
-        doubts.push(Warning::new(
-            codes::NOT_EQUIRECT,
-            format!("{why}; the project renders it as a stitched equirect all the same"),
-        ));
+    // What every render then makes of the project: the export's refusal
+    // of its equirect source, whether or not the doubt fired (the M3.11
+    // review's R5); "all the same" only where nothing refuses it.
+    let refused = spherecut_export::source::refusal(&media, &probed.report);
+    let message = match (refused, doubt) {
+        (None, None) => None,
+        (None, Some(why)) => Some(format!(
+            "{why}; the project renders it as a stitched equirect all the same"
+        )),
+        (Some(r), why) => {
+            let why = why.unwrap_or_else(|| {
+                format!("{} is taken as an equirect", probed.report.path.display())
+            });
+            Some(format!(
+                "{why}; look, compare, check and render refuse its project ({}): {}",
+                r.code(),
+                refused_because(&r)
+            ))
+        }
+    };
+    if let Some(message) = message {
+        doubts.push(Warning::new(codes::NOT_EQUIRECT, message));
     }
     Ok(media)
+}
+
+/// Why every render refuses a project of a file made an equirect, after
+/// the refusal's code: what the file holds and why no stitched source is
+/// offered. No Stitch it or `set_source` here: a camera's pair that
+/// stitches is made a `dual_fisheye` source, so one made an equirect has
+/// a calibration that makes no source a project takes at the default
+/// tune, which the camera form of `set_source` refuses too (the M3.9
+/// review's R7), or none that reads.
+fn refused_because(r: &spherecut_export::source::Refusal) -> String {
+    use spherecut_export::source::Refusal;
+    let first = |n: &usize| {
+        format!(
+            "the file holds {n} video streams of one size, of which an equirect source would \
+             render only the first"
+        )
+    };
+    match r {
+        Refusal::EquirectOfPair { lenses } => format!(
+            "{}; its calibration makes no source a project takes at the default tune",
+            first(lenses)
+        ),
+        Refusal::UncalibratedPair { lenses } => format!(
+            "{}; this file's calibration makes no stitched source",
+            first(lenses)
+        ),
+        Refusal::SameSizeStreams { streams } => format!(
+            "{}; it is no camera's pair, so no calibration makes it a stitched source",
+            first(streams)
+        ),
+        Refusal::CameraRefused { why } => {
+            format!("the table of cameras won't stitch its camera ({why})")
+        }
+        Refusal::EacPair => "a GoPro EAC pair, which nothing stitches before M3.18".into(),
+        Refusal::LensesDontLock { field } => format!("its lenses don't lock ({field})"),
+    }
 }
 
 /// The two-lens source of the file `opened`, which `report` probed:

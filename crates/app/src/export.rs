@@ -1303,12 +1303,20 @@ mod tests {
 
     /// The export's refusal of an equirect source on a camera's pair and
     /// the window's lens rule (`panes::lenses`) agree, on a synth camera
-    /// file's report and on two made from it, one lens's size changed and
-    /// one lens dropped: the export, which can't depend on the app, writes
-    /// the rule again over the report.
+    /// file's report and on four made from it: one lens's size changed,
+    /// one lens dropped, and each of those two with a cover art stream of
+    /// a lens's size added (`attached_pic`, the M3.11 review's R16), which
+    /// neither counts. The export, which can't depend on the app, writes
+    /// the rule again over the report. The refusal offers Stitch it
+    /// (`Refusal::EquirectOfPair`) exactly where the window raises it
+    /// (`CameraFile::stitch_it`, the M3.11 review's R4): on the report as
+    /// probed, and not with its geometry, its lenses or its camera taken
+    /// away or the table's refusal put in.
     ///
-    /// Control: a rule that counts video streams without comparing their
-    /// sizes disagrees on the changed report.
+    /// Controls: a rule that counts video streams without comparing their
+    /// sizes disagrees on the changed report; one that counts cover art as
+    /// a lens, sizes still compared, disagrees on the covered reports; and
+    /// the offer before R4, on any two lenses, disagrees with the window's.
     #[test]
     fn the_exports_pair_rule_agrees_with_the_windows_lens_rule() {
         use spherecut_core::project::Source;
@@ -1341,7 +1349,17 @@ mod tests {
         changed.streams[second].video.as_mut().unwrap().width += 16;
         let mut dropped = report.clone();
         dropped.streams.remove(lens_streams(&dropped)[1]);
-        let reports = [&report, &changed, &dropped];
+        let with_art = |r: &ProbeReport| {
+            let mut art = report.streams[lens_streams(&report)[0]].clone();
+            art.index = r.streams.len();
+            art.disposition = vec!["attached_pic".into()];
+            let mut r = r.clone();
+            r.streams.push(art);
+            r
+        };
+        let covered = with_art(&report);
+        let single = with_art(&dropped);
+        let reports = [&report, &changed, &dropped, &covered, &single];
         let mut media = project().media()[0].clone();
         media.source = Source::Equirect {};
         let agrees = |rule: &dyn Fn(&ProbeReport) -> Option<usize>| {
@@ -1355,6 +1373,8 @@ mod tests {
             _ => None,
         };
         assert_eq!(export(&report), Some(2));
+        assert_eq!(export(&covered), Some(2));
+        assert_eq!(export(&single), None);
         assert!(agrees(&export));
         let counts = |r: &ProbeReport| {
             let n = r
@@ -1368,6 +1388,38 @@ mod tests {
             (n >= 2).then_some(n)
         };
         must_fail("a rule that doesn't compare sizes", agrees(&counts));
+        let keeps_art = |r: &ProbeReport| {
+            let sizes: Vec<_> = r
+                .streams
+                .iter()
+                .filter_map(|s| s.video.as_ref().map(|v| (v.width, v.height)))
+                .collect();
+            let all = sizes.first().is_some_and(|f| sizes.iter().all(|s| s == f));
+            (sizes.len() >= 2 && all).then_some(sizes.len())
+        };
+        must_fail("a rule that counts cover art as a lens", agrees(&keeps_art));
+
+        // Stitch it where the window raises it.
+        let mut no_geometry = report.clone();
+        no_geometry.camera_file.geometry = None;
+        let mut refused = report.clone();
+        refused.camera_file.table_refusal = Some("a refusal of the test's own".into());
+        let mut no_lenses = report.clone();
+        no_lenses.camera_file.lenses = None;
+        let mut no_camera = no_lenses.clone();
+        no_camera.camera = None;
+        let offered = [&report, &no_geometry, &refused, &no_lenses, &no_camera];
+        let stitchable =
+            |r: &ProbeReport| matches!(refusal(&media, r), Some(Refusal::EquirectOfPair { .. }));
+        let offers_as_the_window = |rule: &dyn Fn(&ProbeReport) -> bool| {
+            offered.iter().all(|r| rule(r) == r.camera_file.stitch_it())
+        };
+        assert!(stitchable(&report));
+        assert!(offers_as_the_window(&stitchable));
+        must_fail(
+            "the offer before R4, on any two lenses",
+            offers_as_the_window(&|r| refusal(&media, r).is_some()),
+        );
     }
 
     /// The window's exports carry the startup doctor's decode checks once
