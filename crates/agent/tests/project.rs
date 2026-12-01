@@ -2112,6 +2112,10 @@ fn names_in(dir: &Path) -> Vec<PathBuf> {
 /// words name a file by.
 const MEDIA_1: &str = "the project's media 1";
 
+/// The `next` of a refusal whose file shows its lenses only in `look`'s
+/// raw mode.
+const RAW_VIEW: &str = "look at the file itself with mode \"raw\"";
+
 impl TempDir {
     /// A flat 16:9 clip of ten frames, `name`.mp4 in `sub`: the shape of
     /// untitled's 1080p output, which every project here has, so that
@@ -2993,6 +2997,9 @@ fn a_short_lenss_pair_ends_where_the_export_ends_it_in_look() {
 /// (`Refusal::LensesDontLock` of the field the lock compares first,
 /// `start`, `stss` and `rate`, the media named by id), with no render's
 /// job and nothing written; a start apart is so refused, never `damaged`.
+/// Each `next` is the file's raw view, which shows its lenses: `look` at
+/// the file itself stitches a calibrated pair by M3.7's rule, whatever its
+/// timing, so it can't be the way to see them.
 /// Controls: the same check given the four answers on the `stss` file's
 /// project with the lock's comparison switched off on the test's thread
 /// (`spherecut_export::source::switch`), where they stitch it; and
@@ -3016,6 +3023,8 @@ fn a_pair_the_lock_refuses_is_refused_by_its_field_in_every_agent_renderer() {
         let before = names_in(&dir.0);
         for said in four_calls(&tools, &dir, &p, &clip) {
             refused_in(&said, "not_equirect", &words).unwrap();
+            let next = said.2.as_ref().err().and_then(|e| e.next.as_deref());
+            assert_eq!(next, Some(RAW_VIEW), "{}: {fault:?}'s next", said.0);
         }
         assert_eq!(names_in(&dir.0), before, "{fault:?}: something was written");
         eprintln!("{fault:?}: {words}");

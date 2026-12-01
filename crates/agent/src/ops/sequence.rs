@@ -135,17 +135,22 @@ pub(crate) fn refuse_lock(
 /// the words give none. An equirect source of a pair that stitches has
 /// words that already name `set_source` and the window's Stitch it, so
 /// nothing is said twice; a pair with no calibration and streams that
-/// are no camera's pair have no stitch to offer, only their raw view.
+/// are no camera's pair have no stitch to offer, only their raw view. A
+/// camera the table refuses shows as its lenses when `look` opens its
+/// file; a pair whose lenses don't lock doesn't, since `look` stitches a
+/// file whose calibration reads by M3.7's rule, whatever its timing, so
+/// its lenses are seen in the raw view too.
 fn refused(arg: &str, id: MediaId, r: &Refusal) -> ToolError {
     let e = ToolError::new(r.code(), r.message(Path::new(&media_named(id)))).at(arg);
     match r {
         Refusal::EquirectOfPair { .. } => e,
-        Refusal::CameraRefused { .. } | Refusal::LensesDontLock { .. } => {
+        Refusal::CameraRefused { .. } => {
             e.next("look at the project's media file to see its lenses")
         }
-        Refusal::UncalibratedPair { .. } | Refusal::SameSizeStreams { .. } | Refusal::EacPair => {
-            e.next("look at the file itself with mode \"raw\"")
-        }
+        Refusal::LensesDontLock { .. }
+        | Refusal::UncalibratedPair { .. }
+        | Refusal::SameSizeStreams { .. }
+        | Refusal::EacPair => e.next("look at the file itself with mode \"raw\""),
     }
 }
 

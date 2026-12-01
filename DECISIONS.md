@@ -9981,13 +9981,15 @@ words (`spherecut_export::source`) with the media named by id: an
 equirect source of a camera's pair, a camera the table won't stitch
 and a camera's pair whose lenses the frame lock refuses (by the field,
 read from the lenses' decoders before any frame or job: the M3.11
-review's R1) are `not_equirect` (the latter two's `next` "look at the
-project's media file to see its lenses"), and a GoPro EAC pair stays
-`not_yet` until M3.18, its `next` the file's `raw` view. `project
-create` and `add_media` warn `not_equirect` of a file every render then
-refuses, whether or not the file is tagged, and say "renders it ... all
-the same" only of one nothing refuses (the M3.11 review's R5). No
-tool's description or schema changed.
+review's R1) are `not_equirect` (the refused camera's `next` "look at
+the project's media file to see its lenses", and the pair that doesn't
+lock's the file's `raw` view, since `look` of the file itself stitches
+it), and a GoPro EAC pair stays `not_yet` until M3.18, its `next` the
+file's `raw` view. `project create` and `add_media` warn
+`not_equirect` of a file every render then refuses, whether or not the
+file is tagged, and say "renders it ... all the same" only of one
+nothing refuses (the M3.11 review's R5). No tool's description or
+schema changed.
 
 ## D58. Render jobs: the job table, ids, the queue, cancel and the server's end, the output beneath the write root
 
