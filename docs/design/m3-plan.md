@@ -2057,7 +2057,9 @@ or find the symbol); an amendment's are at its own date.*
     and again at 2b841a9), reviewed afresh at 2b841a9 (38 standing reports, which merged into R1 to
     R32: 3 major, 19 minor and 10 nits, with 12 more refuted) and fixed in a round of six groups on
     two lanes (the refusal, the export, the Tier 2 rows, the view, the heavy set and the docs)
-    ending at d0349b7; the push rule's runs, now `cargo xtask check --merge`, and odin's rows come
+    ending at d0349b7, whose docs a review checked (fixed at 517c030); a post round followed
+    (6f2403b, d1822c1, 4b922ad and the commit of this sentence), with the orchestrator's
+    settlements below. The push rule's runs, now `cargo xtask check --merge`, and odin's rows come
     after it, before the merge.
     - **The decode (12's Decode; 4.3; amendment 4's K verdicts; D52, D69).** Two decoders on K1's
       path, as 12 writes it, the path chosen for each export by doctor's checks of lens 0's format
@@ -2137,8 +2139,8 @@ or find the symbol); an amendment's are at its own date.*
       `set_output` makes the codec follow the output's kind (360 in HEVC, libx265), agents'
       `set_output` keeps the project's codec (H.264), and the CLI's `--preset` keeps it by D51's
       rule (a flag overrides one setting). Clip 8's 360 files from the CLI and agents are H.264 and
-      the window's HEVC, 43.17 dB apart (the least luma PSNR). Unchanged; which way agents'
-      `set_output` goes is open.
+      the window's HEVC, 43.17 dB apart (the least luma PSNR). Unchanged, and settled so after the
+      review (below); M3.21's review looks at it again.
     - **compare, unchanged (14; amendment 10).** `compare` has no pair path and is given none: a
       camera's pair file is compared as coded, its first video stream, lens 0 alone, with no
       warning, so two pair files whose first lenses match compare as alike. Amendment 10's sentence
@@ -2184,9 +2186,11 @@ or find the symbol); an amendment's are at its own date.*
       s), `teardown` 2.5 s (against its own 3.0 s), synth's `project` +6.8 s, agent's `render` +5.2
       s, cli's `render` +19.2 s, app's `stitch` +33.4 s, `agents` +2.5 s, `never_blocks` +2.2 s,
       `never_blocks_refused` 3.8 s and `smoke` +6.2 s, three of them read under load and none in a
-      check since the fix round. The row stays at 15 s on paper, with the overrun named and
-      measured, and is looked at again when M3 is done, as M3.7's and M3.10's rows are; M3's budgets
-      still sum to 137.5 s on paper. No check was cut and no fixture shrunk.
+      check since the fix round; the post round's `never_blocks_camera` adds about 1.7 s, and
+      `teardown`'s 3.0 s stays in the everyday check and is counted here (settled, below). The row
+      stays at 15 s on paper, with the overrun named and measured, and is looked at again when M3 is
+      done, as M3.7's and M3.10's rows are; M3's budgets still sum to 137.5 s on paper. No check was
+      cut and no fixture shrunk.
     - **19.6's M3.6 line (changed in place).** `fit_recovery` (107.8 s alone, 91.3 s quieter) and
       `rig_fit_e2e` (34.9 s, 24.7 s) run in `check --merge`. The fit's suites left in every check
       are render's `fit` (11.81 to 12.24 s against its own 3 s), cli's `rig_fit` (2.82 to 3.22 s)
@@ -2207,24 +2211,41 @@ or find the symbol); an amendment's are at its own date.*
       huginn". To M3.12: takes 14 and 15, which settle the X5 row clip 8 was exported under, and the
       lenses' front and back names. To M3.13: the agent recipe, on the parity this slice holds. To
       M3.15: whether Auto keeps to Fixed's (0.25, 4.0), and Q6's f32 window. To M3.17: `gui_smoke`
-      stitched again and the full hw-test. To M3.18: the EAC pair's `not_yet`. To odin: H1 to H8, by
-      the command in PROGRESS's M3.11 note, and on their rows unit (a)'s post-odin round, launched
-      by the orchestrator before the merge (K1's rule for one stream if F095's row wins, K3's
-      levers, a VA-API colour claim). In the app: rung 5's copy of D32's other-driver rule, still at
-      4.0/255 where the export's is at 4.5/255, and F046's `never_blocks` test, near its 250 ms
-      bound beside the other three. In export: a Tier 2h twin of the teardown test for VA-API encode
-      and K1's download decoders.
-    - **Open.** Free's cap (above); F095's skip against a pass with the row noted; whether the insv
-      rows take their fps from the child runs or in process; `SPHERECUT_INSV_EXPORT_RUN`, a
-      test-only child variable; export's dev-dependency on playback for R13's oracle; agents opening
-      both lenses' decoders on each call to read the lock's refusal; the CLI's lock tests on a
-      master of their own rather than `InsvSpec::small()`; a resident-memory reading in the teardown
-      test; whether the heavy step builds in Tier 1's feature set; whether CI's check runs `--merge`
-      (D78), and whether compat's Tier 1 leaves the heavy set out; which way agents' `set_output`
-      takes the 360 codec; compare of a pair file, which no slice is given; the lag test's 20 s file
-      (4.3 s alone, 12.6 to 13.4 s in its suite); the window viewer's 6 frames over 32 s during clip
-      8's exports on lavapipe; and the lock suite's flakes and `never_blocks`'s margin (PROGRESS's
-      Known issues).
+      stitched again and the full hw-test, and in its hardware pass a Tier 2h row for the teardown
+      of the hardware decode and encode devices (VA-API, Vulkan Video download), which the teardown
+      test's software exports don't reach. To M3.18: the EAC pair's `not_yet`. To M3.21's review:
+      Free's cap and the 360 codec by surface. To odin: H1 to H8, by the command in PROGRESS's M3.11
+      note, and on their rows unit (a)'s post-odin round, launched by the orchestrator before the
+      merge (K1's rule for one stream if F095's row wins, K3's levers, a VA-API colour claim).
+    - **The post round.** The app's rung 5 copy of D32's other-driver rule counted a channel exactly
+      4 LSB off as past 4 (a threshold of 4.0/255, which (v + 4)/255 − v/255 passes in f64 for 67 of
+      the 252 values that can move up by 4); it counts at 4.5/255 now, as the export's does, with a
+      window-less test of each arm (d1822c1). `never_blocks.rs`'s camera file test, the nearest its
+      250 ms bound of the binary's four (2 of 10 quiet whole runs failed it, at 278.9 and 253.9 ms,
+      where alone it takes 85.5 to 112.0 ms), is `never_blocks_camera.rs`, a binary of its own
+      (6f2403b), as the refused pair's is: over 10 runs each the three left peak at 145.4 to 196.8
+      ms and the camera test at 86.7 to 120.8 ms, with the bound at 250 ms. README's child
+      variables, perf.md's K3 paragraph, cli-json's smoke span and this plan's header were the docs'
+      last nits (4b922ad).
+    - **Settled after the review (the orchestrator, 2026-12-01; they stand for Pat to overrule).**
+      Export's dev-dependency on playback for R13's oracle (`lock::differs`) stays, a test-only
+      edge. Agents' `check` and `render` keep opening both lenses' decoders to read the lock's
+      refusal: measured once on `InsvSpec::small()`'s project in the dev profile, the read takes
+      medians of 24.4 and 26.5 ms of a warm `check`'s 34.7 and 41.1 ms (the first call 117 ms), and
+      caching waits until an agent's loop shows the cost. The CLI's lock tests keep their own
+      X5-like master. The teardown test gets no resident-memory reading now, and the hardware
+      devices' teardown goes to M3.17 (above). The heavy step keeps building each line in its
+      package's own feature set (about 1.33 GB and 67 s). CI's check job stays `cargo xtask check`
+      until Pat turns its push trigger on (D78), when it should run `cargo xtask check --merge`.
+      compat's Tier 1 keeps the heavy set. The 360 codec by surface stays (agents keep the project's
+      codec by D51's rule, the window follows the kind). F095's row stays a skip with `TIER2-SKIP`
+      where doctor finds no Vulkan Video decode of HEVC Main. The insv rows keep every number from
+      the child runs, and `SPHERECUT_INSV_EXPORT_RUN` stays a documented test-only child variable.
+      `teardown`'s 3.0 s stays in the everyday check and is counted in M3.11's overrun (above).
+    - **Open.** Free's cap (above), for M3.21's review; compare of a pair file, which no slice is
+      given; the lag test's 20 s file (4.3 s alone, 12.6 to 13.4 s in its suite); the window
+      viewer's 6 frames over 32 s during clip 8's exports on lavapipe; and the lock suite's flakes
+      (PROGRESS's Known issues).
     - **Changed in place.** The header's paragraph on section 0 (the items run 1 to 13); amendment
       10's sentence on compare and a pair; 4.1's rule 6 (`cargo xtask check --merge`); 19.6's M3.6
       and M3.11 lines; and 22.1's M3.11 row (a pointer). Each but the header's count is marked

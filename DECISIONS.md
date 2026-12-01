@@ -13278,6 +13278,29 @@ the f32 window of Auto's gains (Q6); the lag test's 20 s file; and the
 window viewer's frames during an export on lavapipe (PROGRESS's Known
 issues). M3 plan amendment 13 holds the rest.
 
+*Updated 2026-12-01 (M3.11's post round):* the orchestrator settled the
+questions the slice left open, and the settlements stand for Pat to
+overrule (M3 plan amendment 13). The 360 codec by surface stays as
+above, and M3.21's review looks at it again. F095's row stays a skip
+with `TIER2-SKIP` where doctor finds no Vulkan Video decode of HEVC; the
+insv rows keep every number from the child runs; and
+`SPHERECUT_INSV_EXPORT_RUN` stays a documented test-only child variable.
+Export's dev-dependency on playback for R13's oracle (`lock::differs`)
+stays, a test-only edge. Agents' `check` and `render` keep opening both
+lenses' decoders to read the lock's refusal, uncached until an agent's
+loop shows the cost: measured once on `InsvSpec::small()`'s project, the
+read is about 25 ms of a warm `check`'s 35 to 41 ms in the dev profile.
+The teardown test gets no resident-memory reading now, and the teardown
+of the hardware decode and encode devices (VA-API, Vulkan Video
+download) goes to M3.17's hardware pass as a Tier 2h row. In the same
+round the window's `never_blocks` case of a camera file, opened and then
+treated as equirect and stitched again, became a binary of its own too
+(`crates/app/tests/never_blocks_camera.rs`; D70 lists it under
+`never_blocks.rs`, where it was until then), since beside that binary's
+three other tests its steps took up to 279 ms against the 250 ms bound;
+and the app's rung 5 copy of D32's other-driver rule counts whole steps
+at 4.5/255, as the export's does.
+
 ## D70. The viewer and the Stitch pane: a camera's pair stitched by default, its lenses one toggle away, each change one undo step
 
 *2026-11-29, M3.10, with its fix round's changes of 2026-11-30 (the
@@ -13959,6 +13982,12 @@ open. Until it is answered `xtask/tests/workflow.rs` holds the job to
 say the check job runs "the Tier 1 tests" as the building agent does
 before a push, are left as they are: a push of a file under
 `.github/workflows/` needs a token with the `workflow` scope (above).
+
+*Updated 2026-12-01 (M3.11's post round):* the orchestrator settled the
+question above, for Pat to overrule (M3 plan amendment 13): the check
+job stays `cargo xtask check` until Pat turns its push trigger on, and
+then it should run `cargo xtask check --merge`. The header comments stay
+as they are, a Known issue in PROGRESS.
 
 ## D79. The VA-API copy path's stall: a shared VM's page-table gate, and draining VCN before each download
 
