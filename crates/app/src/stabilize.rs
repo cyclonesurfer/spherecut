@@ -82,6 +82,8 @@ pub const SYNC: &str = "Sync";
 pub const CANCEL_SYNC: &str = "Cancel sync";
 pub const RESET_SYNC: &str = "Reset sync";
 pub const SYNC_STEP: &str = "Sync";
+/// Sync's refusal's notice ([`NoticeKind::Sync`]), its words the impact.
+pub const SYNC_NOT_DONE: &str = "Sync: not done";
 /// The telemetry strip's region.
 pub const STRIP: &str = "Telemetry strip";
 
@@ -98,9 +100,11 @@ pub const STRIP_COLUMNS: usize = 512;
 /// Sync's span around the playhead, seconds (design 5.3).
 pub const SYNC_AROUND_S: f64 = 10.0;
 
-/// Sync's frames a chunk: it stands aside between chunks while the
-/// viewer plays.
-const SYNC_CHUNK: i64 = 8;
+/// Sync's span a chunk, seconds: it stands aside between chunks while
+/// the viewer plays. Each chunk opens its own decoders and seeks from the
+/// keyframe before it (`visual_pairs`), so a chunk of about a GOP keeps
+/// that cost to a small part of the chunk's own decoding.
+pub const SYNC_CHUNK_S: f64 = 1.0;
 
 /// Sync's equirect, as the CLI's Tier 2c rerun renders it.
 const SYNC_SIZE: [u32; 2] = [256, 128];
@@ -129,8 +133,9 @@ pub struct StabState {
     /// The stabiliser the viewer turns by now: the last one made, kept
     /// while the next is made. `None` for Off.
     pub shown: Option<Arc<Stabilizer>>,
-    /// The job making the next one, at most one at a time.
-    pub making: Option<Job<Result<Made, String>>>,
+    /// The job making the next one, at most one at a time, with the block
+    /// it makes it for.
+    pub making: Option<Making>,
     /// The block the next job is to make, when it changed while one ran:
     /// the media's own, or the pane's preview (`Doc.stabilize_preview`).
     pub wanted: Option<Wanted>,
@@ -148,10 +153,11 @@ pub struct StabState {
     pub sync: Option<Syncing>,
     /// Whether the viewer plays, which Sync stands aside by.
     pub aside: Arc<Aside>,
-    /// The pane has been drawn: the motion is read for its status and
-    /// strip from then on, at Off too. Before, it is read only for a
-    /// mode other than Off, so a camera's file opened and played at Off
-    /// costs nothing.
+    /// The pane was drawn since the last pass's `stab_tick`, which
+    /// takes it: while the pane is on screen the motion is read for its
+    /// status and strip, at Off too. Otherwise it is read only for a mode
+    /// other than Off, so a camera's file opened and played at Off with
+    /// the pane hidden (closed, or another tab in front) costs nothing.
     pub pane_seen: bool,
     /// The pane's held value being changed, checked on a clone.
     drag: Option<Drag>,
@@ -209,6 +215,10 @@ impl Aside {
     /// Sync, before each chunk: while the viewer plays, until it stops,
     /// `stopped` says so, or the UI hasn't passed for [`ASIDE_AT_MOST`].
     /// Never on the UI thread.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Sync's own thread waits while the viewer plays"
+    )]
     pub fn stand_aside(&self, stopped: impl Fn() -> bool) {
         spherecut_core::may_block("Sync standing aside while the viewer plays");
         let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -241,7 +251,12 @@ impl Hold {
         Hold(Arc::new((Mutex::new(true), Condvar::new())))
     }
 
-    /// Let every waiting job go, and every later one through.
+    /// Let every waiting job go, and every later one through. The lock
+    /// is held by a waiter only between its checks, never across a wait.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a test's gate, held for no longer than a flag's write"
+    )]
     pub fn release(&self) {
         let (m, c) = &*self.0;
         *m.lock().unwrap_or_else(PoisonError::into_inner) = false;
@@ -249,6 +264,10 @@ impl Hold {
     }
 
     /// Wait until released. Never on the UI thread.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a job's thread waits at a test's gate"
+    )]
     fn wait(&self) {
         spherecut_core::may_block("a test's hold on the motion job");
         let (m, c) = &*self.0;
@@ -277,6 +296,14 @@ pub struct Wanted {
     pub fingerprint: Fingerprint,
     pub video: MediaVideo,
     pub stabilize: Stabilize,
+}
+
+/// A [`StabState`] job under way, and the block it is making the
+/// stabiliser for: its end, a failure too, is that block's.
+#[derive(Debug)]
+pub struct Making {
+    pub wanted: Wanted,
+    pub job: Job<Result<Made, String>>,
 }
 
 /// What a [`StabState`] job made: the file's motion, the stabiliser for
@@ -311,8 +338,11 @@ pub struct Strip {
 /// Sync's job (design 5.3).
 #[derive(Debug)]
 pub struct Syncing {
-    /// The media it syncs.
+    /// The media it syncs, and its file: an end for a media that is no
+    /// longer the open doc's (another opened whose media has the same id)
+    /// is dropped.
     pub media: MediaId,
+    pub path: PathBuf,
     /// Its end: the offset found, in ms, or why not.
     pub job: Job<SyncEnd>,
     /// Stops it (Cancel).
@@ -322,11 +352,12 @@ pub struct Syncing {
 }
 
 impl Syncing {
-    /// A Sync of `media` whose end comes from `job`: for a test that
-    /// hands the pane an end without decoding anything.
-    pub fn of(media: MediaId, job: Job<SyncEnd>) -> Syncing {
+    /// A Sync of `media` (its file at `path`) whose end comes from `job`:
+    /// for a test that hands the pane an end without decoding anything.
+    pub fn of(media: MediaId, path: PathBuf, job: Job<SyncEnd>) -> Syncing {
         Syncing {
             media,
+            path,
             job,
             stop: StopSource::new(),
             progress: Arc::default(),
@@ -377,8 +408,8 @@ impl StabState {
     /// The threads of jobs still running, given up, for the join at
     /// exit.
     pub fn take_threads(&mut self) -> Vec<JoinHandle<()>> {
-        if let Some(j) = self.making.take() {
-            self.threads.keep(j);
+        if let Some(m) = self.making.take() {
+            self.threads.keep(m.job);
         }
         if let Some(sy) = self.sync.take() {
             sy.stop.shutdown();
@@ -401,10 +432,11 @@ impl StabState {
         }
     }
 
-    /// Everything of a media let go of: another opened, or none.
+    /// Everything of a media let go of: another opened, or none. Its
+    /// Motion notice goes with it ([`let_go`]).
     fn forget(&mut self) {
-        if let Some(j) = self.making.take() {
-            self.threads.keep(j);
+        if let Some(m) = self.making.take() {
+            self.threads.keep(m.job);
         }
         self.cancel_sync();
         self.motion = None;
@@ -448,10 +480,13 @@ fn wanted_now(s: &AppState) -> Option<Wanted> {
 pub(crate) fn stab_tick(s: &mut AppState) {
     s.stab.aside.pass(s.snapshot.want_play);
     sync_tick(s);
+    // Whether the pane was drawn since the last pass: taken, so that a
+    // pane closed or behind another tab stops asking.
+    let seen = std::mem::take(&mut s.stab.pane_seen);
     let want = wanted_now(s);
     let Some(want) = want else {
         if s.stab.made_for.is_some() || s.stab.making.is_some() || s.stab.motion.is_some() {
-            s.stab.forget();
+            let_go(s);
         }
         return;
     };
@@ -459,34 +494,37 @@ pub(crate) fn stab_tick(s: &mut AppState) {
     if s.stab
         .made_for
         .as_ref()
+        .or(s.stab.making.as_ref().map(|m| &m.wanted))
         .is_some_and(|m| m.media != want.media || m.path != want.path)
     {
-        s.stab.forget();
+        let_go(s);
     }
-    // The job's end.
-    if let Some(job) = &s.stab.making {
-        match job.poll() {
-            Poll::Pending => {}
-            Poll::Done(r) => {
-                s.stab.making = None;
-                took(s, r);
-            }
-            Poll::Lost => {
-                s.stab.making = None;
-                let failed = s.stab.wanted.clone();
-                took(
-                    s,
-                    Err(failed
-                        .map(|w| not_stabilized(w.media, "the motion's job ended without a result"))
-                        .unwrap_or_default()),
-                );
-            }
+    // The job's end, for the block it was made for.
+    if let Some(m) = &s.stab.making {
+        let end = match m.job.poll() {
+            Poll::Pending => None,
+            Poll::Done(r) => Some(r),
+            Poll::Lost => Some(Err(not_stabilized(
+                m.wanted.media,
+                "the motion's job ended without a result",
+            ))),
+        };
+        if let Some(r) = end
+            && let Some(m) = s.stab.making.take()
+        {
+            took(s, m.wanted, r);
         }
     }
-    let asked = want.stabilize.mode != StabilizeMode::Off || s.stab.pane_seen;
+    let asked = want.stabilize.mode != StabilizeMode::Off || seen;
     if !asked {
-        // Off, the pane unseen: nothing to read, nothing to turn by.
+        // Off, the pane unseen: nothing to read, nothing to turn by, and
+        // nothing made for any block, so that a later block (the same
+        // one again, after an undo) is made afresh.
         s.stab.shown = None;
+        s.stab.made_for = None;
+        s.stab.wanted = None;
+        s.stab.why_not = None;
+        clear_motion(s);
         return;
     }
     if s.stab.made_for.as_ref() == Some(&want) {
@@ -499,19 +537,36 @@ pub(crate) fn stab_tick(s: &mut AppState) {
     }
     let hold = s.stab.controls.hold.clone();
     let job_want = want.clone();
-    s.stab.wanted = Some(want);
-    s.stab.making = Some(Job::spawn("stabilize", move || {
-        if let Some(h) = hold {
-            h.wait();
-        }
-        make(job_want, STRIP_COLUMNS)
-    }));
+    s.stab.wanted = None;
+    s.stab.making = Some(Making {
+        wanted: want,
+        job: Job::spawn("stabilize", move || {
+            if let Some(h) = hold {
+                h.wait();
+            }
+            make(job_want, STRIP_COLUMNS)
+        }),
+    });
 }
 
-/// A job's end taken: the shown stabiliser, the motion, the strip, and
-/// a notice for a block that asks for stabilisation it can't have.
-fn took(s: &mut AppState, r: Result<Made, String>) {
-    let asked = s.stab.wanted.clone();
+/// Everything of the open media let go of ([`StabState::forget`]), and
+/// its Motion notice.
+fn let_go(s: &mut AppState) {
+    s.stab.forget();
+    clear_motion(s);
+}
+
+/// The stabiliser's Motion notice taken down: its block is at Off, or
+/// stabilised, or its media is gone. Sync's refusal is a notice of its
+/// own kind ([`NoticeKind::Sync`]) and stays.
+fn clear_motion(s: &mut AppState) {
+    s.notices.retain(|k| *k != NoticeKind::Motion);
+}
+
+/// A job's end taken, for `made_for`, the block it was made for: the
+/// shown stabiliser, the motion, the strip, and a notice for a block that
+/// asks for stabilisation it can't have, or none (Off, or stabilised).
+fn took(s: &mut AppState, made_for: Wanted, r: Result<Made, String>) {
     match r {
         Ok(made) => {
             let id = made.wanted.media;
@@ -525,10 +580,7 @@ fn took(s: &mut AppState, r: Result<Made, String>) {
             s.stab.shown = if why.is_some() { None } else { made.stabilizer };
             match &why {
                 Some(w) => s.notices.push(motion_notice(w)),
-                None if made.wanted.stabilize.mode != StabilizeMode::Off => {
-                    s.notices.retain(|k| *k != NoticeKind::Motion);
-                }
-                None => {}
+                None => clear_motion(s),
             }
             s.stab.why_not = why;
             s.stab.made_for = Some(made.wanted);
@@ -536,15 +588,15 @@ fn took(s: &mut AppState, r: Result<Made, String>) {
         Err(words) => {
             s.stab.shown = None;
             s.stab.strip = None;
-            let on = asked
-                .as_ref()
-                .is_some_and(|w| w.stabilize.mode != StabilizeMode::Off);
+            let on = made_for.stabilize.mode != StabilizeMode::Off;
             if on {
                 s.notices.push(motion_notice(&words));
+            } else {
+                clear_motion(s);
             }
             s.stab.why_not = on.then(|| words.clone());
             s.stab.motion = Some(Err(words));
-            s.stab.made_for = asked;
+            s.stab.made_for = Some(made_for);
         }
     }
 }
@@ -706,7 +758,9 @@ fn pane_ui(s: &mut AppState, ui: &mut egui::Ui) {
         .unwrap_or_else(|| stored.clone());
     let camera = matches!(media.source, Source::DualFisheye(_));
     // A picture that isn't a camera's pair: validate's words for a mode
-    // other than Off, every control off.
+    // other than Off, every control off. A camera's whose motion can't be
+    // read: its words, every control off but Off itself while the block
+    // asks for more, so that it can always be set back.
     let off_words = if camera {
         match &s.stab.motion {
             Some(Err(why)) => Some(why.clone()),
@@ -727,24 +781,26 @@ fn pane_ui(s: &mut AppState, ui: &mut egui::Ui) {
         ui.label(status(&s.stab));
     }
     let mut asked: Option<(String, Stabilize)> = None;
-    ui.add_enabled_ui(enabled, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            for (mode, word) in MODES {
-                if ui
-                    .selectable_label(shown_block.mode == mode, word)
-                    .clicked()
-                    && stored.mode != mode
-                {
-                    asked = Some((
-                        mode_step(mode),
-                        Stabilize {
-                            mode,
-                            ..stored.clone()
-                        },
-                    ));
-                }
+    ui.horizontal_wrapped(|ui| {
+        for (mode, word) in MODES {
+            let back_to_off = mode == StabilizeMode::Off && stored.mode != StabilizeMode::Off;
+            if ui
+                .add_enabled(
+                    enabled || back_to_off,
+                    egui::Button::selectable(shown_block.mode == mode, word),
+                )
+                .clicked()
+                && stored.mode != mode
+            {
+                asked = Some((
+                    mode_step(mode),
+                    Stabilize {
+                        mode,
+                        ..stored.clone()
+                    },
+                ));
             }
-        });
+        }
     });
     let on = enabled && shown_block.mode != StabilizeMode::Off;
     let smoothing_on = on
@@ -1084,6 +1140,7 @@ fn start_sync(s: &mut AppState, media: &Media) {
     });
     s.stab.sync = Some(Syncing {
         media: media.id,
+        path: media.path.clone(),
         job,
         stop,
         progress,
@@ -1101,15 +1158,17 @@ fn sync_tick(s: &mut AppState) {
         Poll::Done(e) => e,
         Poll::Lost => SyncEnd::Refused("Sync ended without a result".into()),
     };
-    let media = sy.media;
+    let (media, path) = (sy.media, sy.path.clone());
     s.stab.sync = None;
     match end {
         SyncEnd::Offset(ms) => {
+            // The media Sync was started on, in the doc still open.
             let block = s
                 .reframe
                 .doc
                 .as_ref()
                 .and_then(|d| d.project.media_by_id(media))
+                .filter(|m| m.path == path)
                 .map(|m| m.stabilize.clone());
             if let Some(block) = block {
                 record(
@@ -1125,19 +1184,16 @@ fn sync_tick(s: &mut AppState) {
         }
         SyncEnd::Refused(words) => {
             s.notices.push(
-                Notice::new(NoticeKind::Motion, Severity::Warning, "Sync: not done").impact(words),
+                Notice::new(NoticeKind::Sync, Severity::Warning, SYNC_NOT_DONE).impact(words),
             );
         }
         SyncEnd::Cancelled => {}
     }
 }
 
-/// Sync's work (design 5.3), on its own thread: the file's motion, the
-/// span (10 s around the playhead, the clip when the motion there is too
-/// small), its frames' visual rotations through Sync's own decoders a
-/// chunk at a time, standing aside before each while the viewer plays,
-/// then `motion::sync` with the file's mount. Pairs are on the file's
-/// clock, so the offset found is `sync_offset_ms`.
+/// Sync's work (design 5.3), on its own thread: [`sync_measure`] in
+/// chunks of [`SYNC_CHUNK_S`], standing aside before each while the
+/// viewer plays.
 fn sync_job(
     media: &Media,
     around_s: f64,
@@ -1146,17 +1202,36 @@ fn sync_job(
     stop: &StopToken,
     progress: &AtomicUsize,
 ) -> SyncEnd {
+    let pace = aside.then_some(pace);
+    sync_measure(media, around_s, None, pace, stop, progress).1
+}
+
+/// Sync's work: the file's motion, the span (10 s around `around_s`, the
+/// clip when the motion there is too small), its frames' visual
+/// rotations through Sync's own decoders `chunk` frames at a time (a
+/// second's by default), standing aside before each while `pace` says
+/// the viewer plays, then `motion::sync` with the file's mount. Pairs
+/// are on the file's clock (`visual_pairs`), so the offset found is
+/// `sync_offset_ms`. The pairs measured are given beside the end, for a
+/// test.
+#[doc(hidden)]
+pub fn sync_measure(
+    media: &Media,
+    around_s: f64,
+    chunk: Option<i64>,
+    pace: Option<&Aside>,
+    stop: &StopToken,
+    progress: &AtomicUsize,
+) -> (Vec<VisualPair>, SyncEnd) {
     let m = match motion::cached(&media.path, &media.fingerprint, &media.video) {
         Ok(m) => m,
-        Err(e) => return SyncEnd::Refused(e.to_string()),
+        Err(e) => return (Vec::new(), SyncEnd::Refused(e.to_string())),
     };
-    let params = SyncParams {
-        bias: m.clip.bias.bias,
-        ..SyncParams::default()
-    };
+    let params = sync_params(&m);
     let rate = media.video.rate.as_rational();
     let (num, den) = (rate.num(), rate.den());
     let fps = num as f64 / den as f64;
+    let chunk = chunk.unwrap_or((fps * SYNC_CHUNK_S).ceil() as i64).max(1);
     let duration = media.video.duration.to_secs_f64();
     let (a, b) = sync_span(&m, fps, duration, around_s, &params);
     let first = (a * fps).floor() as i64;
@@ -1165,13 +1240,13 @@ fn sync_job(
     let mut pairs: Vec<VisualPair> = Vec::new();
     let mut n = first;
     while n < last {
-        if aside {
+        if let Some(pace) = pace {
             pace.stand_aside(|| stop.is_stopped());
         }
         if stop.is_stopped() {
-            return SyncEnd::Cancelled;
+            return (pairs, SyncEnd::Cancelled);
         }
-        let to = (n + SYNC_CHUNK).min(last);
+        let to = (n + chunk).min(last);
         // Frames n to `to` inclusive: the pair across chunks is measured
         // once.
         let span = Range {
@@ -1181,22 +1256,45 @@ fn sync_job(
         match spherecut_export::visual::visual_pairs(media, span, SYNC_SIZE, stop) {
             Ok(p) => pairs.extend(p),
             Err(spherecut_export::visual::VisualPairsError::Cancelled) => {
-                return SyncEnd::Cancelled;
+                return (pairs, SyncEnd::Cancelled);
             }
-            Err(e) => return SyncEnd::Refused(e.to_string()),
+            Err(e) => return (pairs, SyncEnd::Refused(e.to_string())),
         }
         progress.fetch_add((to - n) as usize, Ordering::Relaxed);
         n = to;
     }
-    match spherecut_motion::sync(&pairs, &m.clip.series, Some(&m.clip.fused.mount), &params) {
-        Ok(est) => SyncEnd::Offset(est.delta_s * 1000.0),
-        Err(e) => SyncEnd::Refused(e.to_string()),
+    let end =
+        match spherecut_motion::sync(&pairs, &m.clip.series, Some(&m.clip.fused.mount), &params) {
+            Ok(est) => SyncEnd::Offset(est.delta_s * 1000.0),
+            Err(e) => SyncEnd::Refused(e.to_string()),
+        };
+    (pairs, end)
+}
+
+/// Sync's settings for `m`: the bias measured, and the search centred
+/// where the offset is to be found. On an exposure clock the pairs are
+/// already on the IMU's clock but for the offset, so around 0; on a pts
+/// clock (`ClipClock::from_pts`, a file with no usable record 4) the
+/// offset is the whole gap from the frames' pts to the IMU's clock (tens
+/// of seconds on the X5, `spherecut_motion::sync`'s "The clocks"), so
+/// around the IMU's first sample less the first frame's time.
+#[doc(hidden)]
+pub fn sync_params(m: &MediaMotion) -> SyncParams {
+    let centre_s = match m.clip.series.samples().first() {
+        Some(first) if m.clock.from_pts() => first.t - m.clock.imu_time(0.0, 0.0),
+        _ => 0.0,
+    };
+    SyncParams {
+        bias: m.clip.bias.bias,
+        centre_s,
+        ..SyncParams::default()
     }
 }
 
 /// Sync's span, clip seconds: [`SYNC_AROUND_S`] around `around_s` within
 /// the clip, or the whole clip when fewer frames there turn between
-/// Sync's limits by the gyro than it needs.
+/// Sync's limits by the gyro than it needs. The gyro is read at the
+/// search's centre: the frames' place on the IMU's clock before Sync.
 fn sync_span(
     m: &MediaMotion,
     fps: f64,
@@ -1222,7 +1320,10 @@ fn sync_span(
     let mut usable = 0;
     let mut t = a;
     while t + frame <= b {
-        let (t0, t1) = (m.clock.imu_time(t, 0.0), m.clock.imu_time(t + frame, 0.0));
+        let (t0, t1) = (
+            m.clock.imu_time(t, params.centre_s),
+            m.clock.imu_time(t + frame, params.centre_s),
+        );
         let r = turn(t0, t1);
         if r > params.min_turn && r < params.max_turn {
             usable += 1;

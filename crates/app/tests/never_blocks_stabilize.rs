@@ -32,6 +32,10 @@ const FRAME: Duration = Duration::from_micros(16_667);
 /// released the stabiliser arrives, each step still within it. Control:
 /// `read_trailer` on the marked UI thread panics rather than return.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the control opens the file read_trailer is handed on the marked thread"
+)]
 fn the_app_never_waits_on_a_clips_motion() {
     let small = common::insv_small();
     let gpu = common::gpu();
