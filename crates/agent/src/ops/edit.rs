@@ -842,8 +842,10 @@ mod tests {
     }
 
     /// The camera media the reference adds last is media 12, after
-    /// target 10 and its one key 11, and the stitch ops' examples name it;
-    /// without one, the project's one media is 1.
+    /// target 10 and its one key 11, and every per-media op's example
+    /// (the stitch ops' and set_stabilize's: each op whose example names
+    /// a media, other than remove_media's) names it; without one, the
+    /// project's one media is 1.
     #[test]
     fn the_stitch_examples_name_the_reference_camera() {
         let camera = reference::media(Path::new("/m/cam.insv"));
@@ -852,11 +854,18 @@ mod tests {
         let ids: Vec<u64> = p.media().iter().map(|m| m.id.0).collect();
         assert_eq!(ids, [1, 12]);
         assert_eq!(project().media().len(), 1);
+        let mut named = Vec::new();
         for o in reference::OPS {
-            if matches!(o.op, "set_source" | "set_stitch" | "set_caps") {
-                assert_eq!(reference::example(o)["media"], 12, "{}", o.op);
+            let v = reference::example(o);
+            if o.op != "remove_media" && v.get("media").is_some() {
+                assert_eq!(v["media"], 12, "{}", o.op);
+                named.push(o.op);
             }
         }
+        assert_eq!(
+            named,
+            ["set_source", "set_stitch", "set_caps", "set_stabilize"]
+        );
     }
 
     /// The pass turns exactly the times: every field named at, start or

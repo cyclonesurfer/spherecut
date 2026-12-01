@@ -393,7 +393,8 @@ fn the_checked_in_schema_1_file_loads_unchanged() {
 /// 5 the fixture is refused as newer.
 ///
 /// Controls: neither the schema 1 file's text nor the schema 2 or schema
-/// 3 file's is what a save writes.
+/// 3 file's is what a save of its own project writes ([`rich`]'s, and
+/// [`with_camera`]'s at Off).
 #[test]
 fn the_checked_in_schema_4_file_loads_and_saves_the_same() {
     let path = data_dir().join("schema4.spherecut");
@@ -444,11 +445,16 @@ fn the_checked_in_schema_4_file_loads_and_saves_the_same() {
         Err(FileError::NewerSchema { found: 5 })
     ));
 
+    // Each frozen file against a save of its own project at Off, so that
+    // its control differs from the save by the schema number and the
+    // Off blocks alone (a frozen file re-blessed to a schema 4 save would
+    // fail it).
     let saved = file::to_json(&rich(), &data_dir()).unwrap();
+    let camera_off = file::to_json(&with_camera(), &data_dir()).unwrap();
     for (frozen, of) in [
         ("schema1.spherecut", &saved),
-        ("schema2.spherecut", &text),
-        ("schema3.spherecut", &text),
+        ("schema2.spherecut", &camera_off),
+        ("schema3.spherecut", &camera_off),
     ] {
         let frozen_text = std::fs::read_to_string(data_dir().join(frozen)).unwrap();
         must_fail(

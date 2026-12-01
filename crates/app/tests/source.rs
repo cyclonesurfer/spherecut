@@ -520,7 +520,8 @@ fn make_answers_each_camera_file_as_what_it_is() {
 }
 
 /// The media `make` makes of a camera's file holds the source
-/// `camera_source` makes of it (11.5), the schema 3 form: its video
+/// `camera_source` makes of it (11.5), in the form schema 3 introduced
+/// (and schema 4 keeps): its video
 /// stream is the first lens track, an untitled project of it passes
 /// `validate`, and saved and loaded again it holds the same source.
 /// `make` given the second lens's info is an error, the caller's
@@ -572,7 +573,7 @@ fn the_made_media_holds_the_cameras_schema_3_source() {
 /// the evidence and nothing else, and ten swaps in a row leave an
 /// evidence no longer than one swap's, over the evidence the source held.
 /// After each edit, and after the ten swaps, the project validates, saves
-/// in schema 3 and loads back equal, so the user's status and the
+/// in the current schema (4) and loads back equal, so the user's status and the
 /// wrapped evidence survive a save (the review's R28). Controls: a swap
 /// recorded as two edits, given to the one-step check; a source with its
 /// status changed and not its binding, given to the swap's; an evidence

@@ -4,7 +4,7 @@
 //! ```json
 //! {
 //!   "format": "spherecut.project",
-//!   "schema": 3,
+//!   "schema": 4,
 //!   "saved_by": "spherecut 0.1.0",
 //!   "project": { "revision": 41, "next_id": 97, "media": [...], ... }
 //! }
