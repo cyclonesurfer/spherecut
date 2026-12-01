@@ -55,10 +55,20 @@
 //!
 //! # The start
 //!
-//! At the first sample `h` is the facing heading where the pull's weight
-//! is above 0, and otherwise the heading of the camera with its tilt taken
-//! out by the shortest rotation that brings its up to the world's (the
-//! same where both are defined, for a camera pitched or rolled alone).
+//! At the first sample `h` is the facing heading wherever the lens's
+//! horizontal part is well defined (`|f_h|² > 0.25`, more than 30° from
+//! vertical), **upright or not**, and otherwise the heading of the camera
+//! with its tilt taken out by the shortest rotation that brings its up to
+//! the world's ([`level_heading`]; the same where both are defined, for a
+//! camera pitched or rolled alone). The pull trusts the facing heading
+//! only upright, but the start must not use the levelled one upside down:
+//! the shortest arc from an up near −Y has an arbitrary axis, so half a
+//! degree of pitch one way or the other would start an inverted camera
+//! (an inverted mount) facing behind its lens, and the pull never acts to
+//! correct it. The facing heading is well conditioned there, and agrees
+//! with the rates: a barrel roll from upright to inverted keeps it. With
+//! the lens within 30° of vertical, the camera's up is within 30° of
+//! horizontal, far from −Y, and the levelled heading is well conditioned.
 //!
 //! [`Ypr`]: spherecut_sphere::orient::Ypr
 
@@ -94,9 +104,18 @@ pub fn pull_weight(c: DQuat) -> f64 {
     ((f.x * f.x + f.z * f.z - 0.25) / 0.75).clamp(0.0, 1.0)
 }
 
+/// Whether the lens's horizontal part is long enough for
+/// [`facing_heading`] to be well defined: `|f_h|² > 0.25`, more than 30°
+/// from vertical (where [`pull_weight`]'s ramp starts), upright or not.
+fn facing_defined(c: DQuat) -> bool {
+    let f = c * DVec3::NEG_Z;
+    f.x * f.x + f.z * f.z > 0.25
+}
+
 /// The heading of `c` with its tilt taken out: the shortest rotation that
-/// brings the camera's up to the world's, then its yaw. Continuous except
-/// exactly upside down, where the rotation's axis is arbitrary.
+/// brings the camera's up to the world's, then its yaw. Ill-conditioned
+/// near upside down, where that rotation's axis is arbitrary; [`heading`]
+/// uses it only with the lens near vertical, where the up is near level.
 pub fn level_heading(c: DQuat) -> f64 {
     let up = (c * DVec3::Y).normalize();
     facing_heading(DQuat::from_rotation_arc(up, DVec3::Y) * c)
@@ -153,7 +172,7 @@ pub fn heading(camera: &CameraTrack) -> Heading {
     let times = camera.times();
     let c = camera.orientations();
     let mut values = Vec::with_capacity(c.len());
-    let start = if pull_weight(c[0]) > 0.0 {
+    let start = if facing_defined(c[0]) {
         facing_heading(c[0])
     } else {
         level_heading(c[0])
@@ -285,6 +304,41 @@ mod tests {
             0.0
         );
         assert!(pull_weight(Ypr::from_degrees(0.0, 0.0, 59.0).to_quat()) > 0.0);
+    }
+
+    /// The reviewer's case: a camera upside down (rolled 180°, an inverted
+    /// mount) with half a degree of pitch or roll either way starts at the
+    /// heading its lens faces, not one decided by the noise. Levelling by
+    /// the shortest arc gave the heading behind the lens for one sign of
+    /// pitch.
+    #[test]
+    fn an_inverted_camera_starts_where_its_lens_faces() {
+        for yaw in [0.0, 70.0, -150.0] {
+            let base = Ypr::from_degrees(yaw, 0.0, 0.0).to_quat() * DQuat::from_rotation_z(PI);
+            for noise in [
+                DQuat::IDENTITY,
+                DQuat::from_rotation_x(0.5 * DEG),
+                DQuat::from_rotation_x(-0.5 * DEG),
+                DQuat::from_rotation_z(0.5 * DEG),
+                DQuat::from_rotation_z(-0.5 * DEG),
+            ] {
+                let c = base * noise;
+                assert_eq!(pull_weight(c), 0.0);
+                let h = heading(&track(1.0, 0.01, |_| c));
+                let got = spline::wrap(h.values()[0] - yaw * DEG);
+                assert!(got.abs() < 1e-9, "{yaw} {noise}: {}°", got / DEG);
+            }
+        }
+    }
+
+    /// A lens looking straight down, upside down or not, still takes its
+    /// heading from the level camera (where the lens's own facing is
+    /// undefined).
+    #[test]
+    fn a_vertical_lens_starts_from_its_level_heading() {
+        let c = Ypr::from_degrees(40.0, -89.0, 0.0).to_quat();
+        let h = heading(&track(1.0, 0.01, |_| c));
+        assert!((h.values()[0] - 40.0 * DEG).abs() < 1e-9);
     }
 
     #[test]
