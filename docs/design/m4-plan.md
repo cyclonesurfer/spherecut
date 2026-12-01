@@ -453,12 +453,13 @@ the Sync rerun: 148a530, 4dbae30, 8d963c9, a83078c, 31fecf8, bf80301 and its fix
     motion to "whoever uses both"; it lives once in media, which already reads camera's
     trailer and is a dependency of every surface. media gains `spherecut-motion` as a
     dependency. `read` (camera's readers in order, the model's measured mount, one
-    `ClipMotion::analyse`), `cached` and `stabilizer_for` (LRUs of four, keyed by path,
-    fingerprint and block, no lock held while reading, no error cached), `Stabilizer`
-    (`at_clip`, `frames_outside`, `info`), `imu_present` (the trailer's index and the
-    metadata only) and, with the field, `stabilizer(&Media)`. An unmeasured camera model
-    is refused (`UnmeasuredModel`): Sync could fit a mount, but the block has no place to
-    store one; a `mount` in the block is M9 or later.
+    `ClipMotion::analyse`), `cached` and `stabilizer_for` (LRUs of four, keyed by the
+    canonical path, the fingerprint, the video stream and the block, no lock held while
+    reading, no error cached), `Stabilizer` (`at_clip`, `frames_outside`, `info`),
+    `imu_present` (the trailer's index and the metadata only) and, with the field,
+    `stabilizer(&Media)`. An unmeasured camera model is refused (`UnmeasuredModel`): Sync
+    could fit a mount, but the block has no place to store one; a `mount` in the block is M9
+    or later.
 57. **`S` in the uniform's `rot`, as `S⁻¹ · q` (D109).** `ViewParams::turned` and
     `FrameViews::turned`; the WGSL, the uniform's layout and every caller's signature
     unchanged; Off never turns, and `turned(I)` is the view bit for bit. Section 11's "`S(t)`
@@ -531,31 +532,35 @@ the Sync rerun: 148a530, 4dbae30, 8d963c9, a83078c, 31fecf8, bf80301 and its fix
     schema and render changes are merged", with the orchestrator's yes): T1, 7A beside 8A,
     then 8B, before M3.11 merged (none touches a file M3.11 changes); after M3.11, T2, 7C
     beside 8C, 7B beside 8C, then M4.7 and M4.8's docs, check and merge; T3, 9A and 9B
-    (M4.9) after, ideally after M3.13 and M3.14; M4.10 on odin after M3.17's runs.
-69. **What 8C built** (M4.8's surfaces). The export turns its views by the shown frame's
-    `S` (item 58), also under `late`, and warns `not_stabilized` for each refusal and for
+(M4.9) after, ideally after M3.13 and M3.14; M4.10 on odin after M3.17's runs. 69. **What 8C
+    built** (M4.8's surfaces). The export turns its views by the shown frame's `S` (item
+    58), also under `late`, and warns `not_stabilized` for each refusal and for
     `frames_outside() > 0`, rendering as at Off; one module, `spherecut_export::stabilize`
     (`applied`, `not_stabilized`, `outside`, `outside_why`), serves the export, `frame
-    --project`, `render` and agents' `Renderer`. `frame --stabilize off|lock|follow|free` with
-    `--smoothing`, `--heading-offset`, `--lock-at` and `--sync-offset` (`no_imu` on a file
-    without motion, a usage error with `--project`, and with `--equirect`, `--stream` or
-    `--lens` but at off; off takes none of the four tuning flags); `frame --project` and
-    `render` from the project's block; agents' `Renderer` turning at the decoded frame's time;
-    `visual_pairs`, whose times are the file's clock before the block's offset (D108: a Sync
-    fitting `sync_offset_ms` centres on 0; one reading 3.4's δ subtracts δ_cam, as
+    --project`, `render` and agents' `Renderer`. `frame --stabilize off|lock|follow|free`
+    with `--smoothing`, `--heading-offset`, `--lock-at` and `--sync-offset` (`no_imu` on a
+    file without motion, a usage error with `--project`, and with `--equirect`, `--stream`
+    or `--lens` but at off; off takes none of the four tuning flags); `frame --project` and
+    `render` from the project's block; agents' `Renderer` turning at the decoded frame's
+    time; `visual_pairs`, whose times are the file's clock before the block's offset (D108:
+    a Sync fitting `sync_offset_ms` centres on 0; one reading 3.4's δ subtracts δ_cam, as
     `tier2_sync` does). Measured (export at 384² twins after the fix round): Lock of the
     moving twin holds frame 0 at 44.71 dB worst (Off 28.26); at an output orientation of 90°
     yaw and 45° pitch 45.66 dB (`q · S⁻¹` 36.24; a pure yaw would commute with the twin's
     yaw `S`); 17 output frames at 60 fps of a 29.97 file bit-exact per shown frame; `late`
     takes the held pair's `S`; no IMU warns and gives Off's bytes; frames outside the span
-    (offset 3.6e6 ms) warn "media 1 is not stabilised: the frames fall outside the IMU's span
-    (11 of 11): Sync it" (11, record 4's items, a few past the master's last frame);
-    `visual_pairs` gives 0.985° to 1.007° on a 1° a frame rig, its axis within 1.92° of up
-    (bound 2°). `frame` at Lock 39.57 dB against 24.21 at Off; `frame --project` against
-    `render`'s frame 55.26 dB, SSIM 0.99867 (Off 27.38); agents' `look` of a locked project
-    43.55 dB against 26.07. **An Off export is M3's byte for byte**: SHA-256 6826b7f6d0c4…
-    pinned at 8C's base, from a schema 3 file and a schema 4 one alike, in one process and
-    across three (draft, software encoder). Each test has its `must_fail` control.
+    (offset 3e6 ms, 50 minutes) warn "media 1 is not stabilised: the frames fall outside the
+    IMU's span (11 of 11): Sync it" (11, record 4's items, a few past the master's last
+    frame); `visual_pairs` gives 0.985° to 1.007° on a 1° a frame rig, its axis within 1.92°
+    of up (bound 2°). `frame` at Lock 39.57 dB against 24.21 at Off; `frame --project`
+    against `render`'s frame 55.26 dB, SSIM 0.99867 (Off 27.38); agents' `look` of a locked
+    project 43.55 dB against 26.07. **An Off export is M3's byte for byte**: SHA-256
+    6826b7f6d0c4… pinned at 8C's base, from a schema 3 file and a schema 4 one alike, in one
+    process and across three (draft, software encoder). Each test has its `must_fail`
+    control. Left open: odin's three rows (`stabilized_lock_holds_frame_0_on_radv`,
+    `stabilized_export_matches_preview`, `bench_export_4k30_from_insv_locked`) are ignored
+    `todo!()` stubs whose bodies M4.10, or a unit before it, writes, their doc comments
+    giving the bounds and controls.
 70. **Tier 2c Sync rerun** (`cli/tests/tier2_sync.rs`, ignored, `SPHERECUT_SAMPLES`; 255 s):
     6 s windows, the one starting on a half second with the most frames the gyro turns 1° to
     15°; 256 × 128 equirect luma at Off on the CPU reference; pair times shifted by −δ_cam

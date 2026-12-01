@@ -3207,7 +3207,7 @@ fn the_other_driver_rule_fails_on_each_of_its_arms() {
 #[test]
 #[ignore = "tier2: M4.8: needs a GPU (RADV) with VA-API encode and the X5 samples"]
 fn stabilized_export_matches_preview() {
-    todo!("M4 unit 8C")
+    todo!("M4.10 (odin): write this row's body")
 }
 
 /// Odin (M4.10's pass): `bench_export_4k30_from_insv`'s fixture project at
@@ -3215,5 +3215,5 @@ fn stabilized_export_matches_preview() {
 #[test]
 #[ignore = "tier2: M4.8: benchmark, needs a GPU with VA-API encode, Vulkan Video, the X5 samples and hw-test's perf clips"]
 fn bench_export_4k30_from_insv_locked() {
-    todo!("M4 unit 8C")
+    todo!("M4.10 (odin): write this row's body")
 }

@@ -14566,10 +14566,10 @@ measured mount (`ImuModel::of`; an unmeasured model is
 the X5), and fuses them once (`ClipMotion::analyse`). A `Stabilizer` is
 that motion under one `Stabilize` block, `S` at any clip time
 (`at_clip`). `cached` and `stabilizer_for` keep LRUs of four, keyed by
-the canonical path and the media's fingerprint (and the block bit for
-bit), reading with no lock held and caching no error; `imu_present`
-answers from the trailer's index and the metadata alone, reading no
-payload, for the warnings an edit gives (D110).
+the canonical path, the fingerprint and the video stream (and the
+block bit for bit), reading with no lock held and caching no error;
+`imu_present` answers from the trailer's index and the metadata alone,
+reading no payload, for the warnings an edit gives (D110).
 
 **The clock is the master's, always.** Record 4 is the master's in a
 master and in its LRV alike, while an LRV's video runs at 29.97 with
@@ -14661,7 +14661,8 @@ Lock takes its heading at, 0 to the media's duration) and
 frame's IMU time is its file time, `E[i0 + n] + δ_cam` or its pts, plus
 this). Per media, as M2 has one clip a media. Schema 4 writes it for
 every media and refuses a schema 4 media without it; a schema 1 to 3
-media has none, reads as Off and is not rewritten, and one holding a
+media has none, reads as Off and is not rewritten on load (a save
+writes it as schema 4 with the block at Off), and one holding a
 `stabilize` is refused. `validate` refuses a mode other than Off unless
 the source is a camera's dual-fisheye pair (an equirect or EAC picture's
 frame isn't known to be the rig's: another tool's stitch, or levelled

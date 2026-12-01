@@ -469,5 +469,5 @@ fn stabilized_lock_holds_frame_0_on_the_gpu() {
 #[test]
 #[ignore = "tier2: M4.8: needs a GPU (RADV)"]
 fn stabilized_lock_holds_frame_0_on_radv() {
-    todo!("M4 unit 8C")
+    todo!("M4.10 (odin): write this row's body")
 }

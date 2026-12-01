@@ -323,8 +323,9 @@ Known issues:
   `frame_times`' refusals are their own error type, not `CameraError`;
   camera and motion both name their sample type `ImuSample`;
   `rotate_block` takes interleaved frames only; `Mode::default()` is
-  Off, and `Settings` has no serde round-trip test until the schema
-  holds it (M4.7).
+  Off; the schema holds core's own `Stabilize` (D110), which
+  `settings_of` maps to `Settings`, so `Settings`'s own serde has no
+  round-trip test.
 
 Next: M4.7 and M4.8's merge to main (with or after M3.11, and checked
 against M3.13's `m4/int`-touching files: plan amendment 3 item 72);
@@ -397,14 +398,16 @@ Lock, Follow and Free, flat and 360 (the horizon through the flips, no
 wobble or one-frame jump at a flip, Lock's heading holding, the seam not
 jumping), and take 010 in Follow.
 
-Odin's rows for M4.10's prompt (ignored here, no GPU with VA-API):
+Odin's rows for M4.10's prompt: all three are ignored `todo!()` stubs
+(no GPU with VA-API here), whose bodies M4.10, or a unit before it, must
+write, the bounds and controls below being their specs:
 `stabilized_lock_holds_frame_0_on_radv` (8B's rung on RADV, same bounds
 and controls), `stabilized_export_matches_preview` (a Lock export of
 clip 9 against `StillRenderer` at the same `S`, at M2's VA-API floors
 47.7 / 50.1 dB; control `S` of the next frame) and
 `bench_export_4k30_from_insv_locked` (Lock beside Off, ≥ 30 fps and
-within 2 % of Off; its body still to write), with Tier 2c's
-`tier2_sync` once take 010's gate is decided.
+within 2 % of Off); with Tier 2c's `tier2_sync` once take 010's gate is
+decided.
 
 ## M3: raw ingest and stitching
 

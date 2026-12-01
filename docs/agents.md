@@ -571,23 +571,23 @@ Since M4.8 every render of the project applies the block (`look`,
 `compare` and `check` of a project, and `render`'s export), as `spherecut
 frame --project` and `spherecut render` do: each frame is turned by `S`
 at the clip time of the source frame it shows; where it can't be applied
-(no IMU, a camera never measured, frames outside the IMU's span, an IMU
-that can't be read) the frames are drawn as at `off` with the warning
-`not_stabilized`, "media {id} is not stabilised: {why}". `look` of a
-file takes no stabilisation in M4. `set_source` takes `{"kind": "equirect"}`; the
-camera form `{"kind": "camera", "binding": "direct"}`, which the
-server makes whole from the media's file beneath the roots, as
-`create` would, with the geometry's binding the one given and its
-status `user` (`binding` may be left out), and which is `bad_edit`,
-with `validate`'s words and a `next` to keep the media equirect, on a
-file whose source at the default tune `validate` refuses; or a whole
-`dual_fisheye` source, copied unchanged from the project file by a
-client that can read it, whose `calibration`, `tracks` and `camera`
-`model` and `firmware` must be what its media's file holds
-(`calibration_mismatch`, at the part that differs, names what does)
-and whose `front_track`, `geometry`, `tune`, `gains` and `profile` are
-the client's to change. An agent never makes a calibration: the server
-reads it from the file, or checks the one sent against it. Since
+(among them no IMU, a camera never measured, frames outside the IMU's
+span, an IMU that can't be read or couldn't be analysed) the frames are
+drawn as at `off` with the warning `not_stabilized`, "media {id} is not
+stabilised: {why}". `look` of a file takes no stabilisation in M4.
+`set_source` takes `{"kind": "equirect"}`; the camera form `{"kind":
+"camera", "binding": "direct"}`, which the server makes whole from the
+media's file beneath the roots, as `create` would, with the geometry's
+binding the one given and its status `user` (`binding` may be left out),
+and which is `bad_edit`, with `validate`'s words and a `next` to keep
+the media equirect, on a file whose source at the default tune
+`validate` refuses; or a whole `dual_fisheye` source, copied unchanged
+from the project file by a client that can read it, whose `calibration`,
+`tracks` and `camera` `model` and `firmware` must be what its media's
+file holds (`calibration_mismatch`, at the part that differs, names what
+does) and whose `front_track`, `geometry`, `tune`, `gains` and `profile`
+are the client's to change. An agent never makes a calibration: the
+server reads it from the file, or checks the one sent against it. Since
 M3.11 `look`, `compare`, `check` and `render` render a project whose
 clip's media is a camera's two fisheye lenses stitched by its stored
 source, as the window and `spherecut render` do, and refuse what the

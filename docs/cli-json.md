@@ -180,7 +180,7 @@ The run's `error.code`:
 | `not_equirect` | 1 | frame: the file isn't tagged as a stitched equirect (dual fisheye, a cubemap, an LRV proxy, a 2:1 picture without spherical metadata); the message says what it is. `--equirect` renders it as one anyway. A camera's pair of lenses (an Insta360 file) is stitched, on the GPU or under `--reference` on the CPU (M3.7); a pair that can't be stitched (no calibration, a trailer, record or calibration string that can't be read, a camera the table says isn't stitchable, a rig that can't be built) is `not_equirect`, the message naming the part at fault and saying that `--lens 0|1` shows each lens as coded; all but the rig are refused before the GPU is opened, so on a host with no GPU too |
 | `out_of_range` | 1 | frame: no frame at the time or number asked for: it is past the end, or so far past it that the stream's timestamps can't hold it. The message gives the clip's range, or its frame count |
 | `cancelled` | 4 | frame: interrupted by the first Ctrl+C (SIGINT); no output file is written, and the temporary file is removed |
-| `no_imu` | 1 | frame `--stabilize lock`, `follow` or `free`: the file has no IMU Spherecut can use, so the frame can't be stabilised: "--stabilize: {file} can't be stabilised: {why}", why being that the file isn't a camera's (no Insta360 trailer), no IMU in the file, a camera whose IMU was never measured, an IMU that couldn't be read (the camera's words), or a frame rate FFmpeg can't give (M4.8) |
+| `no_imu` | 1 | frame `--stabilize lock`, `follow` or `free`: the file has no IMU Spherecut can use, so the frame can't be stabilised: "--stabilize: {file} can't be stabilised: {why}", why being that the file isn't a camera's (no Insta360 trailer), no IMU in the file, a camera whose IMU was never measured, an IMU that couldn't be read (the camera's words), an IMU that couldn't be analysed, or a frame rate FFmpeg can't give; and, in its own words, a file that isn't a camera's pair once probe has seen it: "--stabilize: {file} isn't a camera's pair of lenses (an Insta360 dual fisheye file), the only file Spherecut stabilises" (M4.8) |
 
 A file's `error.code` in probe (`result.files[].error.code`):
 
@@ -346,7 +346,7 @@ render's `warnings[].code`, which don't fail the run: `stereo_left_eye`,
 | `audio_ends_early` | The clip's audio ends before the export does: silence after, or a shorter copy |
 | `free_space_unknown` | The output's folder can't say how much room it has, so it wasn't checked |
 | `lens_short` | The clip's media is a camera's pair one of whose lenses has fewer frames than the other: the export ends at the shorter lens's last frame, where the player ends the pair, and the message is the viewer's words for it, the lens named as the window names it ("Lens A, track 1 has 1 fewer frame than the other lens") |
-| `not_stabilized` | The clip's media asks for stabilisation (its `stabilize` mode isn't `off`) and it can't be applied, so the frames are rendered as at Off and `result.stabilize` is left out: "media {id} is not stabilised: {why}", why being "no IMU in the file", "the camera's IMU was never measured (…)", "the frames fall outside the IMU's span ({n} of {N}): Sync it" (any frame of the file, not only the range exported) or "the IMU couldn't be read: {the camera's words}". `frame --project` and agents' renders of a project give it so too (M4.8) |
+| `not_stabilized` | The clip's media asks for stabilisation (its `stabilize` mode isn't `off`) and it can't be applied, so the frames are rendered as at Off and `result.stabilize` is left out: "media {id} is not stabilised: {why}", why being "no IMU in the file", "the camera's IMU was never measured (…)", "the frames fall outside the IMU's span ({n} of {N}): Sync it" (any frame of the file, not only the range exported) "the IMU couldn't be read: {the camera's words}", "the IMU couldn't be analysed: {why}" or "the file isn't a camera's: it has no Insta360 trailer". `frame --project` and agents' renders of a project give it so too (M4.8) |
 
 A hardware encoder or decode the export didn't take is not a warning:
 it is `fallback` and `decode.fallback` in the result, and the progress
@@ -822,13 +822,14 @@ usage errors; `lock`, `follow` and `free` with `--equirect`, `--stream`
 or `--lens` are usage errors in Spherecut's words ("--stabilize lock
 turns a camera's pair through its view, and takes no --equirect"),
 since M4 stabilises a camera's dual-fisheye pair only (an equirect's
-frame isn't known to be the camera's; m4-plan amendment 3, item 63),
-and on a file that is no camera's pair once probe has seen it: "--stabilize:
-{file} isn't a camera's pair of lenses (an Insta360 dual fisheye file),
-the only file Spherecut stabilises". A pair with no IMU Spherecut can
-use (a model whose IMU was never measured among them: the X5's is the
-only one) fails with `no_imu`; frames outside the IMU's span are drawn
-as at off with `not_stabilized`. `--seam` and `--reference` go with it.
+frame isn't known to be the camera's; m4-plan amendment 3, item 63).
+A file that is no camera's pair once probe has seen it fails with
+`no_imu` (exit 1): "--stabilize: {file} isn't a camera's pair of lenses
+(an Insta360 dual fisheye file), the only file Spherecut stabilises". A
+pair with no IMU Spherecut can use (a model whose IMU was never
+measured among them: the X5's is the only one) fails with `no_imu`;
+frames outside the IMU's span are drawn as at off with
+`not_stabilized`. `--seam` and `--reference` go with it.
 
 `result`, only when the PNG was written:
 
