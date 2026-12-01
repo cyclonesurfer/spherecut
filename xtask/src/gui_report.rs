@@ -527,7 +527,9 @@ fn shown_cell(r: &Value, frames: &Value) -> Option<String> {
 /// "Stitched: yes; each stream's own decode p50 9.2 / 9.5 ms; render_gpu
 /// p50 1.9 ms": whether the run played stitched at every pass (M3.10),
 /// with what odin's run reads the stitch pass's cost from, each lens's
-/// own decode beside the render; "-" for a key the document lacks.
+/// own decode beside the render; "-" for a key the document lacks. A run
+/// with `--smoke-seam-drag` (M3.13) adds what the drag did, "; seam drag:
+/// 1 step, 0.200° of 0.2°", and a document without `seam_drag` nothing.
 fn stitched_line(res: &Value) -> String {
     let stitched = match res["stitched"].as_bool() {
         Some(true) => "yes",
@@ -541,8 +543,23 @@ fn stitched_line(res: &Value) -> String {
         .filter(|st| st.get("decode_ms").is_some())
         .map(|st| ms(&st["decode_ms"]["p50"]))
         .collect();
+    let drag = &res["seam_drag"];
+    let drag = if drag.is_object() {
+        let steps = drag["steps"].as_u64().map_or("-".into(), |n| {
+            format!("{n} step{}", if n == 1 { "" } else { "s" })
+        });
+        let turned = drag["turned_deg"]
+            .as_f64()
+            .map_or("-".into(), |t| format!("{t:.3}"));
+        let asked = drag["asked_deg"]
+            .as_f64()
+            .map_or("-".into(), |a| a.to_string());
+        format!("; seam drag: {steps}, {turned}° of {asked}°")
+    } else {
+        String::new()
+    };
     format!(
-        "Stitched: {stitched}; each stream's own decode p50 {} ms; render_gpu p50 {} ms.",
+        "Stitched: {stitched}; each stream's own decode p50 {} ms; render_gpu p50 {} ms{drag}.",
         if lenses.is_empty() {
             "-".to_string()
         } else {
@@ -942,6 +959,13 @@ mod tests {
         };
         std::fs::write(dir.join("gui-2.json"), pair(true, 1.9).to_string()).unwrap();
         std::fs::write(dir.join("gui-3.json"), pair(false, 0.8).to_string()).unwrap();
+        // The X5 stitched run again with a seam drag (M3.13): its document
+        // says what the drag did.
+        let mut dragged = pair(true, 1.9);
+        dragged["result"]["seam_drag"] = serde_json::json!({
+            "asked_deg": 0.2, "turned_deg": 0.20023, "steps": 1, "label": "Drag lens B at the seam",
+        });
+        std::fs::write(dir.join("gui-4.json"), dragged.to_string()).unwrap();
         let summary = serde_json::json!({
             "session": "Wayland socket discovered",
             "env": ["WAYLAND_DISPLAY=wayland-0"],
@@ -959,6 +983,9 @@ mod tests {
                 {"n": 3, "label": "X5 raw view VID_8.insv", "clip": "/s/VID_8.insv",
                  "flags": ["--smoke-raw-lenses"],
                  "document": dir.join("gui-3.json"), "screenshot": null, "failed": []},
+                {"n": 4, "label": "X5 seam drag VID_8.insv", "clip": "/s/VID_8.insv",
+                 "flags": ["--smoke-yaw", "90", "--smoke-seam-drag", "0.2"],
+                 "document": dir.join("gui-4.json"), "screenshot": null, "failed": []},
             ],
             "not_run": [
                 {"label": "X5 raw view", "why": "no samples directory"},
@@ -1081,6 +1108,19 @@ mod tests {
         assert!(
             md.contains("Stitched: -; each stream's own decode p50 - ms; render_gpu p50 - ms.")
         );
+        // The seam drag's run (M3.13): what the drag did, in one clause;
+        // the runs without the key, its control, show no such words.
+        assert!(md.contains(
+            "Run with `--smoke-yaw 90 --smoke-seam-drag 0.2`. Stitched: yes; each stream's own \
+             decode p50 9.2 / 9.5 ms; render_gpu p50 1.9 ms; seam drag: 1 step, 0.200° of 0.2°."
+        ));
+        assert_eq!(md.matches("seam drag:").count(), 1, "{md}");
+        let clause = |d: &Value| stitched_line(&d["result"]).contains("seam drag");
+        assert!(clause(&dragged));
+        must_fail("a run without seam_drag", clause(&pair(true, 1.9)));
+        let mut null = pair(true, 1.9);
+        null["result"]["seam_drag"] = Value::Null;
+        must_fail("a run whose seam_drag is null", clause(&null));
         // Locked from the start: nothing ran, and the report says why.
         std::fs::write(
             dir.join(SUMMARY),

@@ -5,7 +5,9 @@
 //! longest X5 raw file shown as its lenses (`--smoke-raw-lenses`, its raw
 //! view) and, last, clip 8 (`tripod_seam`, 8K30) stitched with the view
 //! turned 90° onto the seam (`--smoke-yaw 90`: with the lens at the
-//! centre of the default view, no default view shows the seam), in the
+//! centre of the default view, no default view shows the seam), then
+//! once more with lens B dragged 0.2° along the seam at its centre on
+//! screen over 2 s of the run (`--smoke-seam-drag 0.2`, M3.13), in the
 //! graphical session `require_graphical_session` finds. It skips without
 //! one, so here, with no desktop, it reports TIER2-SKIP and never a pass.
 //!
@@ -41,7 +43,13 @@
 //!   passes is the period itself and an interval p99 under it fails on
 //!   jitter alone (no odin run on record has one). The interval's p99
 //!   stays at every clip's 1.5 periods. Its skips, late presents and
-//!   `pair_wait` are recorded, not judged.
+//!   `pair_wait` are recorded, not judged;
+//! - on the X5 seam drag run, which the X5 stitched run's gates hold
+//!   over the whole run, drag included: the document has no
+//!   `seam_drag` (a build from before the flag), the drag added other
+//!   than one undo step, its step isn't "Drag lens B at the seam", or
+//!   lens B turned, as the project holds it after the release, further
+//!   than 0.01° from the 0.2° asked.
 //!
 //! The first run also exports the clip's first 2 s while it plays
 //! (`--smoke-export`, M2 plan section 11); the second exports them as an
@@ -63,9 +71,11 @@
 //! (hw-test's), and `gui-smoke.json` there lists the runs and their
 //! verdicts, each run with the smoke flags it had, which the report's
 //! GUI section shows. A clip that isn't there (no samples; perf clips
-//! `--quick` didn't make; clip 8's take, "X5 stitched") is listed as not
-//! run, with why. `the_gates_fail_what_they_say` is the gates' Tier 1
-//! check. A screenshot is the window as the run ends, with the overlay
+//! `--quick` didn't make; clip 8's take, "X5 stitched" and "X5 seam
+//! drag") is listed as not run, with why. `the_gates_fail_what_they_say`
+//! is the gates' Tier 1 check, and
+//! `the_seam_drag_judge_refuses_a_run_with_no_step` the seam drag's. A
+//! screenshot is the window as the run ends, with the overlay
 //! the smoke run always draws and any notices still up: the X5 stitched
 //! run's `gui-<n>.png`, the seam turned to the view's centre, has the
 //! top of the viewer under the overlay's lines and the banners, so for
@@ -126,6 +136,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use spherecut_app::fine_tune::SEAM_DRAG_STEP;
 use spherecut_media::detect::Layout;
 use spherecut_media::doctor::{self, CheckResult};
 use spherecut_media::probe::{self, StreamKind};
@@ -161,6 +172,17 @@ const MAX_STITCHED_WORK_P99_PERIODS: f64 = 1.0;
 /// lens at the centre of the default view, the seam lies 90° to either
 /// side, where no default view shows it.
 const STITCHED_YAW_DEG: f64 = 90.0;
+
+/// How far the X5 seam drag run drags lens B along the seam
+/// (`--smoke-seam-drag`, M3.13): a turn small enough to leave the seam
+/// as the stitched run sees it, large enough to read in `turned_deg`.
+const SEAM_DRAG_DEG: f64 = 0.2;
+
+/// How far from [`SEAM_DRAG_DEG`] lens B's turn may read in the project
+/// after the drag ([`judge_seam_drag`]): the drag keeps lens B's texel
+/// under the cursor, so the turn is the asked one plus its fix for the
+/// parallax at the distance, 0.0002° on synth's small `.insv`.
+const SEAM_DRAG_TOL_DEG: f64 = 0.01;
 
 /// The summary hw-test reads.
 const SUMMARY: &str = "gui-smoke.json";
@@ -203,6 +225,10 @@ struct Clip {
     /// The view turned this many degrees in yaw before it plays
     /// (`--smoke-yaw`).
     yaw: Option<f64>,
+    /// Lens B dragged this many degrees along the seam at the seam's
+    /// centre on screen, as one undo step, over 2 s of the run
+    /// (`--smoke-seam-drag`), which [`judge_seam_drag`] judges.
+    seam_drag: Option<f64>,
 }
 
 impl Clip {
@@ -216,6 +242,7 @@ impl Clip {
             stitched: false,
             raw_lenses: false,
             yaw: None,
+            seam_drag: None,
         }
     }
 
@@ -227,6 +254,9 @@ impl Clip {
         }
         if let Some(yaw) = self.yaw {
             f.extend(["--smoke-yaw".to_string(), yaw.to_string()]);
+        }
+        if let Some(deg) = self.seam_drag {
+            f.extend(["--smoke-seam-drag".to_string(), deg.to_string()]);
         }
         f
     }
@@ -533,8 +563,60 @@ fn sample_clips(dir: &Path) -> (Vec<Clip>, Option<Clip>) {
         stitched: false,
         raw_lenses: true,
         yaw: None,
+        seam_drag: None,
     });
     (stitched, raw)
+}
+
+/// Why the X5 seam drag run in `doc` fails as a seam drag
+/// (`--smoke-seam-drag`, M3.13; the M3 plan's "odin's gui_smoke with a
+/// seam drag"), beside the X5 stitched run's gates, which it holds over
+/// the whole run, drag included: the document has no `seam_drag`, or a
+/// null one (a build from before the flag can't pass it); the drag added
+/// no undo step, or more than one; its step isn't [`SEAM_DRAG_STEP`]; or
+/// lens B turned, as the project holds it after the release, further than
+/// [`SEAM_DRAG_TOL_DEG`] from `asked_deg`. Judged where the document is
+/// `ok`. Empty when it passes.
+fn judge_seam_drag(doc: &Value, asked_deg: f64) -> Vec<String> {
+    let d = &doc["result"]["seam_drag"];
+    if !d.is_object() {
+        return vec![
+            "the document has no `seam_drag`: a build from before --smoke-seam-drag can't pass \
+             it"
+            .into(),
+        ];
+    }
+    let mut why = Vec::new();
+    match d["steps"].as_u64() {
+        Some(1) => {}
+        Some(0) => why.push(
+            "the seam drag added no undo step: it wasn't made (the document's warnings say why)"
+                .into(),
+        ),
+        Some(n) => why.push(format!("the seam drag added {n} undo steps, not 1")),
+        None => why.push("the seam drag has no `steps`".into()),
+    }
+    match d["label"].as_str() {
+        Some(SEAM_DRAG_STEP) => {}
+        Some(l) => why.push(format!(
+            "the seam drag's step is {l:?}, not {SEAM_DRAG_STEP:?}"
+        )),
+        // A drag with no step has no label: said once, above.
+        None if d["steps"] == 0 => {}
+        None => why.push(format!(
+            "the seam drag's step has no label, not {SEAM_DRAG_STEP:?}"
+        )),
+    }
+    match d["turned_deg"].as_f64() {
+        Some(t) if (t - asked_deg.abs()).abs() <= SEAM_DRAG_TOL_DEG => {}
+        // A drag with no step turned nothing: said once, above.
+        Some(_) if d["steps"] == 0 => {}
+        Some(t) => why.push(format!(
+            "lens B turned {t:.3}°, not within {SEAM_DRAG_TOL_DEG}° of the {asked_deg}° asked"
+        )),
+        None => why.push("the seam drag has no `turned_deg`".into()),
+    }
+    why
 }
 
 /// What doctor's check says VA-API decodes of HEVC ("HEVC Main", "HEVC
@@ -692,22 +774,29 @@ fn gui_smoke() {
                     format!("no X5 file with two lenses under {}", dir.display()),
                 )),
             }
-            // Clip 8 stitched, the view turned onto the seam: after the
-            // clips there are, so that runs 0 to 2 keep their exports.
+            // Clip 8 stitched, the view turned onto the seam, then again
+            // with lens B dragged along it (M3.13): after the clips there
+            // are, so that runs 0 to 2 keep their exports.
             match samples::master_in(&dir, samples::entry("tripod_seam")) {
-                Ok(p) => clips.push(Clip {
-                    label: format!(
-                        "X5 stitched {}",
-                        p.strip_prefix(&dir).unwrap_or(&p).display()
-                    ),
-                    path: p,
-                    sync: false,
-                    pair: true,
-                    stitched: true,
-                    raw_lenses: false,
-                    yaw: Some(STITCHED_YAW_DEG),
-                }),
-                Err(why) => not_run.push(("X5 stitched".into(), why)),
+                Ok(p) => {
+                    let name = p.strip_prefix(&dir).unwrap_or(&p).display().to_string();
+                    let x5 = |label: String, seam_drag: Option<f64>| Clip {
+                        label,
+                        path: p.clone(),
+                        sync: false,
+                        pair: true,
+                        stitched: true,
+                        raw_lenses: false,
+                        yaw: Some(STITCHED_YAW_DEG),
+                        seam_drag,
+                    };
+                    clips.push(x5(format!("X5 stitched {name}"), None));
+                    clips.push(x5(format!("X5 seam drag {name}"), Some(SEAM_DRAG_DEG)));
+                }
+                Err(why) => {
+                    not_run.push(("X5 stitched".into(), why.clone()));
+                    not_run.push(("X5 seam drag".into(), why));
+                }
             }
         }
         None => not_run.push(("camera samples".into(), "no samples directory".into())),
@@ -771,6 +860,11 @@ fn gui_smoke() {
                             why.push(w);
                         }
                     }
+                }
+                if let Some(asked) = clip.seam_drag
+                    && d["ok"] == true
+                {
+                    why.extend(judge_seam_drag(d, asked));
                 }
                 why
             }
@@ -2127,8 +2221,76 @@ fn the_export_gates_fail_what_they_say() {
     fails(&dropped, "3 of 183 frames dropped while the export ran");
 }
 
+/// [`judge_seam_drag`]'s Tier 1 check: a made-up good document passes;
+/// a drag that added no step (the plan's control, and the test's name),
+/// two steps, another step's label, a turn of 0.212° for 0.2°, and a
+/// document with no `seam_drag` each fail in the gate's own words; and a
+/// turn of exactly 0.21° passes, so that the bound is seen where it is.
 #[test]
-#[ignore = "M3.13 unit (d)"]
 fn the_seam_drag_judge_refuses_a_run_with_no_step() {
-    todo!()
+    let began = Instant::now();
+    let good = || {
+        json!({
+            "ok": true,
+            "result": {
+                "seam_drag": {
+                    "asked_deg": SEAM_DRAG_DEG,
+                    "turned_deg": SEAM_DRAG_DEG,
+                    "steps": 1,
+                    "label": SEAM_DRAG_STEP,
+                },
+            },
+        })
+    };
+    let gate = |d: &Value| {
+        let why = judge_seam_drag(d, SEAM_DRAG_DEG);
+        if why.is_empty() { Ok(()) } else { Err(why) }
+    };
+    gate(&good()).unwrap();
+    let with = |key: &str, v: Value| {
+        let mut d = good();
+        d["result"]["seam_drag"][key] = v;
+        d
+    };
+    let fails = |name: &str, d: &Value, has: &str| {
+        let why = must_fail(name, gate(d));
+        assert!(
+            why.len() == 1 && why[0].contains(has),
+            "{name}: {has:?} not alone in {why:?}"
+        );
+        eprintln!("{name}: {}", why[0]);
+    };
+    fails(
+        "a drag that added no step",
+        &with("steps", json!(0)),
+        "the seam drag added no undo step",
+    );
+    fails(
+        "a drag that added two steps",
+        &with("steps", json!(2)),
+        "the seam drag added 2 undo steps, not 1",
+    );
+    fails(
+        "the step labelled Set distance",
+        &with("label", json!("Set distance")),
+        "the seam drag's step is \"Set distance\", not \"Drag lens B at the seam\"",
+    );
+    fails(
+        "a turn of 0.212°",
+        &with("turned_deg", json!(0.212)),
+        "lens B turned 0.212°, not within 0.01° of the 0.2° asked",
+    );
+    let mut none = good();
+    none["result"].as_object_mut().unwrap().remove("seam_drag");
+    fails(
+        "no seam_drag",
+        &none,
+        "the document has no `seam_drag`: a build from before --smoke-seam-drag can't pass it",
+    );
+    // The bound itself passes.
+    gate(&with("turned_deg", json!(0.21))).unwrap();
+    eprintln!(
+        "the_seam_drag_judge_refuses_a_run_with_no_step: {:.3} s",
+        began.elapsed().as_secs_f64()
+    );
 }
