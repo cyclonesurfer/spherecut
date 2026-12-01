@@ -29,10 +29,13 @@
 //! them to the next boundary and fills the gaps with zeros.
 
 use std::cmp::Reverse;
+use std::f64::consts::PI;
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use glam::DVec3;
+use spherecut_camera::insta360::X5_IMU;
 use spherecut_core::fs::TempFile;
 use spherecut_core::{FrameRate, Rational, Time};
 use spherecut_media::encode::{
@@ -42,8 +45,8 @@ use spherecut_media::encode::{
 
 use crate::code::corner_code;
 use crate::lens::{
-    CalibTruth, Coding, Generation, Planted, RenderCache, RigTruth, X5_LIKE_SIDE, check_clear_at,
-    compose, lens_planes, render_lens_coded_in, x5_like, x5_like_planted,
+    CalibTruth, Coding, Generation, Motion, Planted, RenderCache, RigTruth, X5_LIKE_SIDE,
+    check_clear_at, compose, lens_planes, render_lens_coded_in, x5_like, x5_like_planted,
 };
 use crate::media::{SynthError, add_noise};
 use crate::yuv::YuvPlanes;
@@ -304,11 +307,55 @@ const FIRST_FRAME_US: u64 = 1_000_000;
 const SHUTTER_S: f64 = 1.0 / 500.0;
 /// The IMU's period: 1 kHz, about the X5's (§3.4).
 const IMU_PERIOD_US: usize = 1000;
-/// An IMU item at rest, offset-binary around 32768: 1 g on the third
+/// An IMU item at rest, offset-binary around 32768: −1 g on the first
 /// axis at the X5's 32 g full scale (field 65), 1024 counts a g, and no
-/// rotation.
-const ACCEL_AT_REST: [u16; 3] = [32768, 32768, 32768 + 1024];
+/// rotation. That is an upright X5's reading: its mount (camera's
+/// `X5_IMU.rig_from_body`, D107) turns body −X to rig +Y, so this reads
+/// as display up, and a stabilisation of a synth file at rest levels
+/// nothing. (Until M4.8 the 1 g was on body +Z, which the mount reads as
+/// the rig's right: the camera on its side, which Lock would have turned
+/// 90°.)
+const ACCEL_AT_REST: [u16; 3] = [32768 - 1024, 32768, 32768];
 const GYRO_AT_REST: [u16; 3] = [32768; 3];
+/// Field 28, the offset of the gyro's stamps from the frames', in ms,
+/// as Pat's X5 writes it with field 29 set: what [`Records::follow`]
+/// writes, so that camera's δ_cam is −1.6 ms (D107).
+pub const GYRO_OFFSET_MS: f64 = 1.6;
+/// The raw form's counts for a full scale: `32768 / range` counts a unit.
+const FULL_SCALE: f64 = 32768.0;
+
+/// Field 65's full scales in `metadata`, g and °/s: the X5's 32 and 2000
+/// where it lacks them.
+fn full_scales(metadata: &[Field]) -> (f64, f64) {
+    let item = |n: u32, default: f64| {
+        metadata
+            .iter()
+            .filter(|f| f.number == 65)
+            .find_map(|f| match &f.value {
+                Value::Message(items) => items.iter().find_map(|i| match (i.number, &i.value) {
+                    (k, Value::Varint(v)) if k == n && *v > 0 => Some(*v as f64),
+                    _ => None,
+                }),
+                _ => None,
+            })
+            .unwrap_or(default)
+    };
+    (item(1, 32.0), item(2, 2000.0))
+}
+
+/// Where `t` falls among `stamps` (seconds, increasing), in items from
+/// item `i0`: linear between two, extrapolated by the spacing at either
+/// end, and `t − stamps[i0]` in items of 1 s when there is one stamp.
+fn frames_from(stamps: &[f64], i0: usize, t: f64) -> f64 {
+    let n = stamps.len();
+    if n < 2 {
+        return stamps.get(i0).map_or(0.0, |s| t - s);
+    }
+    let k = stamps.partition_point(|&s| s <= t).clamp(1, n - 1) - 1;
+    let (a, b) = (stamps[k], stamps[k + 1]);
+    k as f64 + (t - a) / (b - a) - i0 as f64
+}
+
 /// The metadata fields of the calibration strings, the working string and
 /// the original of each generation (§3.5): V1's 5 and 17, V2's 53 and
 /// 55, V3's 54 and 56 and V6's 111 and 112.
@@ -499,6 +546,102 @@ impl Records {
             }
         }
         lrv
+    }
+
+    /// Record 3 rewritten to follow the rig's `motion` (M4.8, design
+    /// 4.4), as an X5 turned so would have recorded it, and fields 28 and
+    /// 29 set to [`GYRO_OFFSET_MS`] and 1 (Pat's X5's), so that its δ_cam
+    /// is −1.6 ms. The items keep their stamps; the rest of the records
+    /// are left as they are.
+    ///
+    /// Coded frame k's picture is the rig at `k / motion.fps` (lens 0's,
+    /// `crate::lens`), and the gyro's at `E[i0 + k] + δ_cam`, with E
+    /// record 4's stamps and i0 the item whose stamp is field 24's: so the
+    /// rig's time at an item is its stamp less δ_cam placed among record
+    /// 4's stamps (linearly, extrapolated by the end spacings) in frames,
+    /// over `motion.fps`. Each item, in the body's axes through the X5's
+    /// mount `M` (camera's `X5_IMU.rig_from_body`):
+    ///
+    /// * the gyro, `M⁻¹ · C⁻¹ · ω` of each turn in force, `ω` its axis
+    ///   times its rate (constant through a turn, since a turn about a
+    ///   world axis leaves that axis where it was), averaged over the
+    ///   item's span to the next item, so that integrating the items'
+    ///   rates forward gives `Motion::at` back. Counts are carried from
+    ///   item to item (error diffusion), so the counts' rounding doesn't
+    ///   add up over a long turn;
+    /// * the accelerometer, `M⁻¹ · C(t)⁻¹ · (0, 1, 0)` g, gravity's
+    ///   reaction at rest with no linear acceleration (the rig turns about
+    ///   its own centre),
+    ///
+    /// in offset binary at field 65's full scales (32 g and 2000 °/s when
+    /// it is missing), clamped to the counts' range. A rig that holds
+    /// still writes the rest item (−1 g on body X, no rate) throughout, as
+    /// [`Records::x5_like`] writes them. Records with no item of record 4
+    /// at field 24's stamp have no frames to place, and keep their IMU.
+    pub fn follow(&mut self, motion: &Motion) {
+        let first = self
+            .metadata
+            .iter()
+            .find_map(|f| match (f.number, &f.value) {
+                (24, Value::Varint(v)) => Some(*v),
+                _ => None,
+            });
+        let stamps: Vec<f64> = self.exposure.iter().map(|e| e.t_us as f64 / 1e6).collect();
+        let Some(i0) = first.and_then(|first| self.exposure.iter().position(|e| e.t_us == first))
+        else {
+            return;
+        };
+        let (accel_g, gyro_dps) = full_scales(&self.metadata);
+        let delta_cam_s = -GYRO_OFFSET_MS / 1000.0;
+        // The rig's time of a stamp on the IMU's clock, in seconds.
+        let rig_s = |imu_s: f64| frames_from(&stamps, i0, imu_s - delta_cam_s) / motion.fps;
+        let mount = X5_IMU.rig_from_body;
+        let body = |rig: DVec3| mount.inverse() * rig;
+        let turns: Vec<(f64, f64, DVec3)> = motion
+            .turns
+            .iter()
+            .map(|turn| {
+                let before = motion.at(turn.start_s);
+                let omega = turn.axis.normalize() * turn.deg_per_s.to_radians();
+                (turn.start_s, turn.end_s, body(before.inverse() * omega))
+            })
+            .collect();
+        let gyro_counts = FULL_SCALE / gyro_dps;
+        let accel_counts = FULL_SCALE / accel_g;
+        let count = |v: f64| (32768.0 + v).round().clamp(0.0, 65535.0) as u16;
+        let mut carried = DVec3::ZERO;
+        let times: Vec<f64> = self.imu.iter().map(|i| i.t_us as f64 / 1e6).collect();
+        for (j, item) in self.imu.iter_mut().enumerate() {
+            let t0 = times[j];
+            let t1 = times
+                .get(j + 1)
+                .copied()
+                .unwrap_or(t0 + IMU_PERIOD_US as f64 / 1e6);
+            let (a, b) = (rig_s(t0), rig_s(t1));
+            // The turn over the item's span, in the body, radians.
+            let turned: DVec3 = turns
+                .iter()
+                .map(|&(start, end, w)| w * (b.min(end) - a.max(start)).max(0.0))
+                .sum();
+            let ideal = turned / (t1 - t0) * (180.0 / PI) * gyro_counts + carried;
+            let rounded = ideal.round();
+            carried = ideal - rounded;
+            let up = body(motion.at(a).inverse() * DVec3::Y) * accel_counts;
+            item.gyro = [rounded.x, rounded.y, rounded.z].map(count);
+            item.accel = [up.x, up.y, up.z].map(count);
+        }
+        for (number, value) in [
+            (28, Value::Fixed64(GYRO_OFFSET_MS.to_bits())),
+            (29, Value::Varint(1)),
+        ] {
+            match self.metadata.iter_mut().find(|f| f.number == number) {
+                Some(f) => f.value = value,
+                None => {
+                    let at = self.metadata.partition_point(|f| f.number < number);
+                    self.metadata.insert(at, Field { number, value });
+                }
+            }
+        }
     }
 
     /// Prints `original` into its generation's original field (56 or 112)
@@ -988,11 +1131,50 @@ pub struct InsvFiles {
 /// `VID_<date>_<time>_00_<NNN>.insv`; and with a lens or LRV picture
 /// whose corner code blocks would reach the image circle
 /// ([`crate::code::check_clear`]).
+///
+/// The trailer's record 3 follows the rig: when `spec.rig.motion` turns,
+/// the master's and the LRV's records are [`Records::follow`] of
+/// `spec.records` (M4.8); a rig that holds still writes `spec.records`
+/// as they are.
 pub fn write_insv(spec: &InsvSpec, dir: &Path) -> Result<InsvFiles, SynthError> {
-    let plans = track_plans(spec)?;
+    write_insv_with_lead_in(spec, dir, 0)
+}
+
+/// [`write_insv`], with `lead_in` frames before the spec's that each
+/// track's edit list hides (M4.8, design 1.1's lead-in), as a file
+/// trimmed without re-encoding would have them: each track codes
+/// `lead_in + spec.frames` frames, coded frame k showing the rig at
+/// frame k ([`InsvSpec::planes`]), the first `lead_in` at negative
+/// times, so that the frame shown first (`mp4::TrackTiming::first_shown`)
+/// is coded frame `lead_in`. The silent audio starts with it. The
+/// trailer is the spec's, so a test that wants record 4 to expose the
+/// lead-in's frames gives records for `lead_in + spec.frames` frames
+/// (field 24's stamp then the first coded frame's), and the rig's
+/// motion is placed on them as on any coded frame.
+///
+/// A spec with an LRV is refused with a lead-in: the X5's LRV has
+/// none.
+pub fn write_insv_with_lead_in(
+    spec: &InsvSpec,
+    dir: &Path,
+    lead_in: u32,
+) -> Result<InsvFiles, SynthError> {
+    let mut plans = track_plans(spec)?;
+    for plan in &mut plans {
+        plan.lead_in = lead_in;
+    }
     let lrv = match &spec.lrv {
+        Some(_) if lead_in > 0 => return Err(refused(&spec.name, "an LRV with a lead-in")),
         Some(l) => Some(lrv_plan(spec, l)?),
         None => None,
+    };
+    let records = match spec.rig.motion.turns.is_empty() {
+        true => std::borrow::Cow::Borrowed(&spec.records),
+        false => {
+            let mut followed = spec.records.clone();
+            followed.follow(&spec.rig.motion);
+            std::borrow::Cow::Owned(followed)
+        }
     };
     std::fs::create_dir_all(dir).map_err(|error| SynthError::Io {
         path: dir.to_path_buf(),
@@ -1040,11 +1222,11 @@ pub fn write_insv(spec: &InsvSpec, dir: &Path) -> Result<InsvFiles, SynthError> 
             _ => None,
         };
         let master = dir.join(&spec.name);
-        let layout = append_trailer(&muxed, &master, &spec.records, spec.fault)?;
+        let layout = append_trailer(&muxed, &master, &records, spec.fault)?;
         let lrv = match lrv_mp4 {
             Some((plan, path)) => {
                 let out = dir.join(&plan.name);
-                let records = Records::x5_lrv(&spec.records, plan.frames);
+                let records = Records::x5_lrv(&records, plan.frames);
                 append_trailer(&path, &out, &records, None)?;
                 Some(out)
             }
@@ -1096,6 +1278,9 @@ struct TrackPlan {
     /// How much later than track 0's its first frame shows: the mux moves
     /// the track this much later, as its own file starts at 0.
     delay: Time,
+    /// Frames coded before those, which the edit list hides
+    /// ([`write_insv_with_lead_in`]): coded frame k is the spec's frame k.
+    lead_in: u32,
 }
 
 /// `why`, as the spec named `name` is refused for it.
@@ -1123,6 +1308,7 @@ fn track_plans(spec: &InsvSpec) -> Result<[TrackPlan; 2], SynthError> {
         time_base,
         keyint,
         delay: Time::ZERO,
+        lead_in: 0,
     };
     let (mut a, mut b) = (plan(0), plan(1));
     match spec.fault {
@@ -1307,11 +1493,18 @@ fn write_track(spec: &InsvSpec, plan: &TrackPlan, path: &Path) -> Result<(), Syn
     let ticks = frame_ticks(plan.rate, plan.time_base)
         .ok_or_else(|| refused(&spec.name, "a frame isn't whole ticks of its time base"))?;
     let audio = (plan.lens == 0).then(silent_aac);
+    let settings = VideoSettings {
+        edit_start: plan.lead_in,
+        ..settings
+    };
     let mut w = Mp4Writer::create(path, &settings, audio.as_ref())?;
-    for i in 0..plan.frames {
-        let planes = spec.planes(plan.lens, i)?;
-        w.push_video_at(&planes, i64::from(i) * ticks)?;
-        if audio.is_some() {
+    for k in 0..plan.lead_in.saturating_add(plan.frames) {
+        let planes = spec.planes(plan.lens, k)?;
+        let shown = i64::from(k) - i64::from(plan.lead_in);
+        w.push_video_at(&planes, shown * ticks)?;
+        if audio.is_some()
+            && let Ok(i) = u32::try_from(shown)
+        {
             push_silence(&mut w, plan.rate, i)?;
         }
     }
