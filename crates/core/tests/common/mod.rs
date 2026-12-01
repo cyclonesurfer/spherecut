@@ -177,3 +177,18 @@ impl std::fmt::Debug for TempDir {
         self.0.fmt(f)
     }
 }
+
+/// A test's clock, which prints its time to stderr as the test ends
+/// (design 7's Tier 1 share; seen with `--nocapture`).
+pub struct Timed(&'static str, std::time::Instant);
+
+/// A clock for the test `name`, started now.
+pub fn timed(name: &'static str) -> Timed {
+    Timed(name, std::time::Instant::now())
+}
+
+impl Drop for Timed {
+    fn drop(&mut self) {
+        eprintln!("{}: {:.4} s", self.0, self.1.elapsed().as_secs_f64());
+    }
+}

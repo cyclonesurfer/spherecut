@@ -2,16 +2,17 @@
 //! (4.1): A1's times in the fields named `at`, `start` and `end`, frames
 //! at the rate of the time's own axis, and `add_media` by path.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use spherecut_core::FrameRate;
 use spherecut_core::project::{
-    AnyKey, AnyKeys, ClipId, Code, DualFisheye, Edit, EditError, Kept, Key, MarkerId, MediaId,
-    Origin, Problem, Project, Source, TargetId,
+    AnyKey, AnyKeys, ClipId, Code, DualFisheye, Edit, EditError, Kept, Key, MarkerId, Media,
+    MediaId, Origin, Problem, Project, Source, StabilizeMode, TargetId,
 };
+use spherecut_media::motion::{self, MotionError};
 use spherecut_sphere::rig::{Binding, Status};
 
 use super::Ctx;
@@ -73,13 +74,22 @@ pub fn run(req: Request, cx: &Ctx) -> Result<Value, ToolError> {
     } = proj::open(&req.file, !req.dry_run, cx)?;
     let mut project = loaded.project;
     stale(project.revision(), req.if_revision)?;
-    let mut doubts = Vec::new();
-    let edits = req
-        .edits
-        .into_iter()
-        .enumerate()
-        .map(|(i, v)| edit(i, v, &project, folder.path(), cx, &mut doubts))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut doubts = Doubts::default();
+    // Each edit is expanded against the project the call's earlier edits
+    // leave, on a scratch copy, so that a merge (`set_stabilize`) merges
+    // onto the block an earlier edit of the call set (design 3.6). So
+    // `add_media` and `set_source` expand against the media the call's
+    // earlier edits added or set, too.
+    let mut scratch = project.clone();
+    let mut edits = Vec::with_capacity(req.edits.len());
+    for (i, v) in req.edits.into_iter().enumerate() {
+        let e = edit(i, v, &scratch, folder.path(), cx, &mut doubts)?;
+        scratch
+            .apply(std::slice::from_ref(&e))
+            .map_err(|err| bad_edit(EditError { index: i, ..err }))?;
+        edits.push(e);
+    }
+    drop(scratch);
     cx.call.check()?;
     let (mut history, reset) = history_of(loaded.history);
     let before = project.clone();
@@ -95,7 +105,7 @@ pub fn run(req: Request, cx: &Ctx) -> Result<Value, ToolError> {
         "label": text::field(&step.label),
         "ids": made(&step.edits),
     });
-    let mut warnings = doubts;
+    let mut warnings = doubts.said;
     warnings.extend(outside_trim(&before, &project));
     if reset {
         out["history_reset"] = json!(true);
@@ -270,18 +280,30 @@ fn bad_edit(e: EditError) -> ToolError {
     .next("nothing was saved; fix this edit and send them all again")
 }
 
-/// Edit `i` as the agent wrote it, as an `Edit`: `add_media` probed by
-/// its path and named for the project's folder, named `near`;
-/// `set_source`'s camera form made whole from the media's file, and a
-/// whole `dual_fisheye` source checked against what that file holds;
-/// the rest through [`wire`].
+/// What expanding a call's edits found to warn of.
+#[derive(Default)]
+struct Doubts {
+    /// The warnings, in the edits' order.
+    said: Vec<Warning>,
+    /// The media whose IMU [`no_imu`] has looked for in this call: once
+    /// each, since each look hashes the file's first MiB.
+    imu_looked: HashSet<MediaId>,
+}
+
+/// Edit `i` as the agent wrote it, as an `Edit`, against `project` as the
+/// call's earlier edits left it: `add_media` probed by its path and named
+/// for the project's folder, named `near`; `set_source`'s camera form made
+/// whole from the media's file, and a whole `dual_fisheye` source checked
+/// against what that file holds; `set_stabilize`'s fields merged onto the
+/// media's block ([`stabilize_form`]) and `no_imu` said of it, once a
+/// call for each media; the rest through [`wire`].
 fn edit(
     i: usize,
     v: Value,
     project: &Project,
     near: &Path,
     cx: &Ctx,
-    doubts: &mut Vec<Warning>,
+    doubts: &mut Doubts,
 ) -> Result<Edit, ToolError> {
     let arg = format!("edits[{i}]");
     if v.get("op").and_then(Value::as_str) == Some("add_media") {
@@ -297,7 +319,13 @@ fn edit(
             .at(arg)
             .valid(r#"{"op": "add_media", "path": "clips/b.mp4"}"#));
         };
-        let media = probe_media(&format!("{arg}.path"), Path::new(path), near, cx, doubts)?;
+        let media = probe_media(
+            &format!("{arg}.path"),
+            Path::new(path),
+            near,
+            cx,
+            &mut doubts.said,
+        )?;
         return Ok(Edit::AddMedia { media });
     }
     if v.get("op").and_then(Value::as_str) == Some("set_source") {
@@ -317,7 +345,83 @@ fn edit(
             _ => {}
         }
     }
+    if v.get("op").and_then(Value::as_str) == Some("set_stabilize") {
+        let e = stabilize_form(&arg, v, project)?;
+        if let Edit::SetStabilize { media, stabilize } = &e
+            && stabilize.mode != StabilizeMode::Off
+            && let Some(m) = project.media_by_id(*media)
+            && matches!(m.source, Source::DualFisheye(_))
+            && doubts.imu_looked.insert(m.id)
+            && let Some(w) = no_imu(&arg, m, cx)
+        {
+            doubts.said.push(w);
+        }
+        return Ok(e);
+    }
     wire(&arg, v, project)
+}
+
+/// `set_stabilize` as the agent wrote it, whole: the fields its
+/// `stabilize` gives merged onto media `media`'s block as `project` holds
+/// it (design 3.6), so that `{"mode": "follow"}` records the whole block
+/// and its undo is exact. A field the block doesn't have is left for serde
+/// to refuse; a media that isn't there merges onto the default block, so
+/// that `apply` refuses it as it refuses `set_caps`'s; anything that isn't
+/// the form goes to [`wire`] as sent, whose words refuse it.
+fn stabilize_form(arg: &str, mut v: Value, project: &Project) -> Result<Edit, ToolError> {
+    let id = v.get("media").and_then(Value::as_u64).map(MediaId);
+    if let Some(id) = id
+        && let Some(Value::Object(given)) = v.get_mut("stabilize")
+    {
+        let block = project
+            .media_by_id(id)
+            .map(|m| m.stabilize.clone())
+            .unwrap_or_default();
+        let mut whole = match serde_json::to_value(&block) {
+            Ok(Value::Object(b)) => b,
+            _ => return Err(ToolError::internal("a stabilize block isn't an object")),
+        };
+        whole.extend(std::mem::take(given));
+        *given = whole;
+    }
+    wire(arg, v, project)
+}
+
+/// The `no_imu` warning for media `m`, set to a mode other than Off by
+/// edit `arg`, a camera's pair, when its file has no IMU Spherecut can use: decided by
+/// `imu_present` from the trailer's index and the metadata alone, never by
+/// reading the samples (D72: no analysis inside `edit`). None when it has
+/// one, and when the file can't be opened as the project recorded it or
+/// its trailer can't be read: the renderers say those (`media_missing`,
+/// `media_changed`, `not_stabilized`). The words are Spherecut's: never
+/// the file's (field 2 is the summary's, as a field).
+fn no_imu(arg: &str, m: &Media, cx: &Ctx) -> Option<Warning> {
+    let opened = match media_file(cx, arg, m) {
+        Ok(o) => o,
+        Err(e) => {
+            tracing::info!("mcp: media {}'s IMU isn't looked for: {}", m.id, e.message);
+            return None;
+        }
+    };
+    let why = match motion::imu_present(opened.source().open) {
+        Ok(_) => return None,
+        Err(MotionError::NotACamera) => "its file has no Insta360 trailer, so it isn't a camera's",
+        Err(MotionError::NoImu) => "there's no IMU in its file",
+        Err(MotionError::UnmeasuredModel { .. }) => {
+            "its camera's IMU was never measured (project gives the model)"
+        }
+        Err(e) => {
+            tracing::info!("mcp: media {}'s IMU can't be looked for: {e}", m.id);
+            return None;
+        }
+    };
+    Some(Warning::new(
+        "no_imu",
+        format!(
+            "media {} can't be stabilised: {why}. The edit stands; frames are shown as at off",
+            m.id
+        ),
+    ))
 }
 
 /// `set_source`'s camera form, `{"kind": "camera", "binding": …}`, which
@@ -996,6 +1100,7 @@ mod tests {
             (wire("e", source, &p).unwrap(), "Set source"),
             (example("set_stitch"), "Set stitch"),
             (example("set_caps"), "Set caps"),
+            (example("set_stabilize"), "Set stabilize"),
         ] {
             assert_eq!(default_label(std::slice::from_ref(&e)), words);
         }
@@ -1008,6 +1113,96 @@ mod tests {
             .record(&mut p, default_label(&caps), origin.clone(), &caps)
             .unwrap();
         assert_eq!((step.label.as_str(), &step.origin), ("Set caps", &origin));
+    }
+
+    /// A partial `set_stabilize` is merged onto the media's block as the
+    /// project holds it, whole; a field the block hasn't is refused by
+    /// serde, and a media that isn't there by `apply`, in set_caps's
+    /// words. Control: the partial edit as sent, unmerged, doesn't read.
+    #[test]
+    fn set_stabilize_is_merged_onto_the_media_block() {
+        use spherecut_core::project::Stabilize;
+        let camera = reference::media(Path::new("/m/cam.insv"));
+        let (mut p, _) =
+            reference::project(reference::media(Path::new("/m/a.mp4")), Some(camera)).unwrap();
+        // Off, which the reference's equirect media 12 takes, with every
+        // other field away from its default.
+        let set = Stabilize {
+            mode: StabilizeMode::Off,
+            smoothing_s: 3.0,
+            heading_offset_deg: -20.0,
+            max_correction_deg: Some(15.0),
+            reference_s: 0.5,
+            sync_offset_ms: 12.0,
+        };
+        let whole = Edit::SetStabilize {
+            media: MediaId(12),
+            stabilize: set.clone(),
+        };
+        p.apply(std::slice::from_ref(&whole)).unwrap();
+        let partial = json!({"op": "set_stabilize", "media": 12, "stabilize": {"mode": "follow"}});
+        let e = stabilize_form("edits[0]", partial.clone(), &p).unwrap();
+        let want = Stabilize {
+            mode: StabilizeMode::Follow,
+            ..set
+        };
+        assert_eq!(
+            e,
+            Edit::SetStabilize {
+                media: MediaId(12),
+                stabilize: want
+            }
+        );
+        // Every field may be given, null for max_correction_deg.
+        let e = stabilize_form(
+            "edits[0]",
+            json!({"op": "set_stabilize", "media": 12,
+                   "stabilize": {"max_correction_deg": null, "smoothing_s": 0}}),
+            &p,
+        )
+        .unwrap();
+        let Edit::SetStabilize { stabilize: s, .. } = e else {
+            panic!("{e:?}")
+        };
+        assert_eq!((s.max_correction_deg, s.smoothing_s), (None, 0.0));
+        assert_eq!((s.mode, s.sync_offset_ms), (StabilizeMode::Off, 12.0));
+        // Control: unmerged, the partial block doesn't read as an edit.
+        let e = spherecut_testkit::control::must_fail(
+            "the partial set_stabilize without the merge",
+            wire("edits[0]", partial, &p),
+        );
+        assert_eq!(e.code, codes::BAD_ARGUMENT, "{e:?}");
+        // A field the block hasn't, and a top-level one.
+        for bad in [
+            json!({"op": "set_stabilize", "media": 12, "stabilize": {"smooth": 1}}),
+            json!({"op": "set_stabilize", "media": 12, "stabilize": {"mode": "steady"}}),
+            json!({"op": "set_stabilize", "media": 12, "stabilize": {}, "x": 1}),
+            json!({"op": "set_stabilize", "media": 12, "stabilize": null}),
+            json!({"op": "set_stabilize", "stabilize": {"mode": "lock"}}),
+        ] {
+            let e = stabilize_form("edits[3]", bad.clone(), &p).unwrap_err();
+            assert_eq!(e.code, codes::BAD_ARGUMENT, "{bad}: {e:?}");
+            assert_eq!(e.argument.as_deref(), Some("edits[3]"), "{bad}");
+        }
+        // A media that isn't there: refused by apply, as set_caps's is.
+        let refusal = |v: Value| {
+            let e = stabilize_form("edits[0]", v.clone(), &p)
+                .or_else(|_| wire("edits[0]", v, &p))
+                .unwrap();
+            let e = bad_edit(p.clone().apply(&[e]).unwrap_err());
+            assert_eq!(e.code, codes::BAD_EDIT);
+            e.message
+        };
+        let stab =
+            refusal(json!({"op": "set_stabilize", "media": 99, "stabilize": {"mode": "lock"}}));
+        let caps = refusal(
+            json!({"op": "set_caps", "media": 99, "caps": {"nadir": null, "zenith": null}}),
+        );
+        assert_eq!(
+            stab.strip_prefix("set_stabilize refused, "),
+            caps.strip_prefix("set_caps refused, "),
+            "{stab} | {caps}"
+        );
     }
 
     #[test]
