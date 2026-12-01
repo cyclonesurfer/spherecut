@@ -89,17 +89,31 @@ impl fmt::Debug for Trajectory {
     }
 }
 
+/// The longest trajectory, seconds: an hour, 3.6 million samples at
+/// 1 kHz (about 200 MB). The generator is for tests; a longer, infinite or
+/// NaN duration is a bug, and is refused before anything is allocated.
+pub const MAX_DURATION_S: f64 = 3600.0;
+
 /// The step of the rate's central difference, seconds.
 const DIFF_H: f64 = 2.5e-4;
 
 impl Trajectory {
     /// Any motion: `pose(t)` gives `C(t)` and the linear acceleration in g.
     /// `C` must be smooth (its rate is differentiated numerically).
+    ///
+    /// # Panics
+    ///
+    /// If `duration` is not in `0..=`[`MAX_DURATION_S`] (NaN and infinity
+    /// included).
     pub fn from_fn(
         name: &'static str,
         duration: f64,
         pose: impl Fn(f64) -> (DQuat, DVec3) + Send + Sync + 'static,
     ) -> Trajectory {
+        assert!(
+            (0.0..=MAX_DURATION_S).contains(&duration),
+            "trajectory {name:?}: duration {duration} s is not in 0 to {MAX_DURATION_S} s"
+        );
         Trajectory {
             name,
             duration,
@@ -451,7 +465,9 @@ pub fn generate(trajectory: &Trajectory, config: &ImuConfig) -> Vec<ImuSample> {
     let mut stamps = Rng::new(config.seed ^ 0x5354_414d_5053_0001);
     let mut noise = Rng::new(config.seed ^ 0x4e4f_4953_4521_0002);
     let mount = &config.mount;
-    let mut samples = Vec::with_capacity((end_us / config.step_us.max(1) + 1) as usize);
+    // The hint is capped so that a tiny step cannot ask for it all at once.
+    let hint = (end_us / config.step_us.max(1) + 1).min(1 << 22);
+    let mut samples = Vec::with_capacity(hint as usize);
     let mut us = 0u64;
     while us <= end_us {
         let t = us as f64 * 1e-6;
@@ -658,6 +674,19 @@ mod tests {
 
     /// The numerical rate matches a closed form (coning: `R_z(Ωt) R_x(β)
     /// R_z(−Ωt)`, rate `Ω R_z(Ωt) (0, sin β, cos β − 1)`) within 1e-9.
+    #[test]
+    fn a_bad_duration_panics_before_allocating() {
+        for d in [f64::INFINITY, f64::NAN, -1.0, 1e18, MAX_DURATION_S + 1.0] {
+            let r =
+                std::panic::catch_unwind(|| generate(&Trajectory::still(d), &ImuConfig::ideal()));
+            assert!(r.is_err(), "duration {d}");
+        }
+        assert_eq!(
+            generate(&Trajectory::still(0.0), &ImuConfig::ideal()).len(),
+            1
+        );
+    }
+
     #[test]
     fn rate_matches_a_closed_form() {
         let (omega, beta) = (5.0, 0.8);
