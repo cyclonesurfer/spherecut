@@ -24,6 +24,7 @@ use spherecut_boundary::sphere_rig;
 use spherecut_camera::insta360::known;
 use spherecut_camera::insta360::limits::MAX_METADATA;
 use spherecut_camera::insta360::{parse_metadata, read_record, read_trailer, stitching};
+use spherecut_core::Time;
 use spherecut_core::cancel::StopToken;
 use spherecut_core::project::folder::ProjectFolder;
 use spherecut_core::project::{
@@ -2138,6 +2139,19 @@ fn turned_fixture(dir: &TempDir, name: &str) -> (StitchFixture, PathBuf) {
     let f = stitch_fixture(&dir.path("fixture")).unwrap();
     let mut project = f.fixed.clone();
     let mut history = f.fixed_history.clone();
+    turn(&mut project, &mut history);
+    let path = dir.path(name);
+    file::save(&project, &path).unwrap();
+    eprintln!(
+        "wrote the stitch fixture in {:.3} s",
+        began.elapsed().as_secs_f64()
+    );
+    (f, path)
+}
+
+/// `project`'s first orientation key turned 90° in yaw, one step
+/// recorded in `history` by the user as the window's turn makes it.
+fn turn(project: &mut Project, history: &mut History) {
     let first = project
         .the_clip()
         .view
@@ -2153,7 +2167,7 @@ fn turned_fixture(dir: &TempDir, name: &str) -> (StitchFixture, PathBuf) {
     let turned = Orientation::from_ypr(Ypr::new(y.yaw + FRAC_PI_2, y.pitch, y.roll)).unwrap();
     history
         .record(
-            &mut project,
+            project,
             "The test's turn",
             Origin::User,
             &[Edit::SetKey {
@@ -2165,13 +2179,6 @@ fn turned_fixture(dir: &TempDir, name: &str) -> (StitchFixture, PathBuf) {
             }],
         )
         .unwrap();
-    let path = dir.path(name);
-    file::save(&project, &path).unwrap();
-    eprintln!(
-        "wrote the stitch fixture in {:.3} s",
-        began.elapsed().as_secs_f64()
-    );
-    (f, path)
 }
 
 /// The test's own picture of the fixture's first frame (M3 plan 4.1 rule
@@ -2190,6 +2197,23 @@ fn fixture_still(
     rig: &Rig,
     size: (u32, u32),
 ) -> Vec<u8> {
+    let start = load(project).the_clip().source.start;
+    fixture_still_at(gpu, f, project, rig, size, start, f.fixed_gains.at(start))
+}
+
+/// [`fixture_still`] of the frame at clip time `at`, both lenses' frames
+/// at `at` decoded in software, stitched with `gains` and rendered
+/// through the views the project renders that frame through (its views
+/// at `at`, the clip time, as the render stage's).
+fn fixture_still_at(
+    gpu: &spherecut_render::Gpu,
+    f: &StitchFixture,
+    project: &Path,
+    rig: &Rig,
+    size: (u32, u32),
+    at: Time,
+    gains: [[f64; 3]; 2],
+) -> Vec<u8> {
     let master = f.files.master.as_path();
     let tracks = probe(master)
         .unwrap()
@@ -2205,12 +2229,12 @@ fn fixture_still(
             ..VideoRequest::default()
         };
         let mut d = FfmpegBackend::new().open_video(master, &request).unwrap();
-        match d.next_frame(&StopToken::never()).unwrap() {
-            NextFrame::Frame(frame) => {
-                assert_eq!(frame.time, clip.source.start, "track {t}'s first frame");
-                frame
+        loop {
+            match d.next_frame(&StopToken::never()).unwrap() {
+                NextFrame::Frame(frame) if frame.time < at => {}
+                NextFrame::Frame(frame) if frame.time == at => break frame,
+                _ => panic!("track {t} has no frame at {} s", at.to_secs_f64()),
             }
-            _ => panic!("track {t} has no frame"),
         }
     });
     let sequence = p.the_sequence();
@@ -2219,7 +2243,7 @@ fn fixture_still(
         p.targets(),
         &sequence.output,
         size,
-        clip.source.start.to_secs_f64(),
+        at.to_secs_f64(),
         sequence.rate.frame_duration().to_secs_f64(),
         sequence.export.motion_blur,
     );
@@ -2238,7 +2262,7 @@ fn fixture_still(
             from: PlaneSource::Bytes,
         }),
         rig,
-        gains: f.fixed_gains.at(frames[0].time),
+        gains,
     };
     let image = StillRenderer::new(gpu)
         .render_blurred(gpu, source, &views.views, views.size, &opts)
@@ -2344,6 +2368,116 @@ fn a_dual_fisheye_project_renders_stitched_in_every_agent_renderer() {
         "the reference rig under the default tune",
         within_1_lsb(&shown, &untuned),
     );
+}
+
+/// The pixels of look's `tile` in its picture `png`, and the tile's
+/// size.
+fn tile_of(png: &image::RgbImage, tile: &Value) -> (Vec<u8>, (u32, u32)) {
+    let r: Vec<u32> = tile["rect"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap() as u32)
+        .collect();
+    let [x, y, w, h] = [r[0], r[1], r[2], r[3]];
+    let shown = (y..y + h)
+        .flat_map(|yy| (x..x + w).flat_map(move |xx| png.get_pixel(xx, yy).0))
+        .collect();
+    (shown, (w, h))
+}
+
+/// A pair's stills read its gains at the frame's clip time (the M3.11
+/// review's R12): 11.5's fixture's Auto twin, whose gains ramp a frame
+/// at a time from the file's first frame to its last, turned onto a side
+/// seam as `turned_fixture` turns the Fixed project and trimmed to start
+/// at the file's frame 3, so that a frame's clip time, its sequence time
+/// and 0 all differ. One look at "0f" and "4f" (the file's frames 3 and
+/// 7): each tile within 1 LSB on every channel of the test's own stitch
+/// of that frame's lenses under the reference rig with the Auto gains at
+/// the frame's clip time (`fixture_still_at`). Controls, through
+/// `must_fail` on "4f": the reference with the gains at 0, and at the
+/// frame's sequence time (the file's frame 4).
+#[test]
+fn a_pairs_stills_read_its_gains_at_the_frames_clip_time() {
+    let _t = timed("a_pairs_stills_read_its_gains_at_the_frames_clip_time");
+    let dir = TempDir::new("gains-at");
+    let f = stitch_fixture(&dir.path("fixture")).unwrap();
+    let (mut project, mut history) = (f.auto.clone(), f.auto_history.clone());
+    turn(&mut project, &mut history);
+    let rate = f.spec.rate;
+    assert_eq!(project.the_sequence().rate, rate);
+    let frame = |n: i64| rate.frame_to_time(n).unwrap();
+    let clip = project.the_clip().id;
+    history
+        .record(
+            &mut project,
+            "The test's trim",
+            Origin::User,
+            &[Edit::SetTrim {
+                clip,
+                start: Some(frame(3)),
+                end: None,
+            }],
+        )
+        .unwrap();
+    let p = dir.path("auto.spherecut");
+    file::save(&project, &p).unwrap();
+    let gpu = std::thread::spawn(|| {
+        still::gpu(
+            &AdapterChoice::from_env().unwrap_or(AdapterChoice::Auto),
+            &still::Options::default(),
+        )
+    });
+    let tools = dir.tools();
+    let look = ok(
+        &tools,
+        "look",
+        json!({
+            "project": p,
+            "times": ["0f", "4f"],
+            "size": 256,
+            "format": "png",
+            "output": dir.path("look.png"),
+        }),
+    );
+    let tiles = look["tiles"].as_array().unwrap();
+    assert_eq!(tiles.len(), 2, "{look}");
+    let png = image::open(dir.path("look.png")).unwrap().to_rgb8();
+    let gpu = gpu.join().unwrap().unwrap();
+    let camera = rung::camera();
+    let rig = sphere_rig(
+        &camera.cal,
+        &f.spec.calib,
+        &fixture_tune(),
+        f.front_track,
+        f.sides,
+    )
+    .unwrap();
+    for (tile, n) in tiles.iter().zip([0, 4]) {
+        assert_eq!(tile["time"]["frame"], n, "{tile}");
+        let (shown, size) = tile_of(&png, tile);
+        let at = frame(3 + n);
+        let reference = |gains_at: Time| {
+            fixture_still_at(&gpu, &f, &p, &rig, size, at, f.auto_gains.at(gains_at))
+        };
+        let largest = within_1_lsb(&shown, &reference(at)).unwrap();
+        eprintln!(
+            "{n}f, the file's frame {}: at most {largest} LSB from the reference",
+            3 + n
+        );
+        if n == 4 {
+            for (what, gains_at) in [
+                ("the gains at 0", Time::ZERO),
+                ("the gains at the sequence time", frame(n)),
+            ] {
+                let apart = must_fail(
+                    &format!("4f's reference with {what}"),
+                    within_1_lsb(&shown, &reference(gains_at)),
+                );
+                eprintln!("4f's reference with {what}: {apart}");
+            }
+        }
+    }
 }
 
 /// An EAC pair's project stays `not_yet` until M3.18 (Q1): look,

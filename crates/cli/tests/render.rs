@@ -1566,15 +1566,23 @@ fn a_dual_fisheye_project_renders_stitched_in_render_and_frame() {
 /// the project's geometry (status and evidence read from the fixture's
 /// source), the source's calibration hash, distance 1.5 m (1/q of
 /// `fixture_tune()`), and the lenses in the source's tracks order; and,
-/// since `stitch` can't show the front track, lens B's 0.3° or the 3°
-/// feather, its PNG is within 1 LSB on every channel of the still
-/// renderer's picture of the reference rig (`sphere_rig` of synth's truth
-/// under `fixture_tune()` and the fixture's front track and sides) with
-/// the Fixed gains, at frame's view and size. Control: frame of the
-/// fixture's master file itself at the project's frame's view, size,
-/// filter and time, read from its result, which stitches by the
-/// trailer's tracks, front track 0, the table's geometry and the default
-/// tune, given both checks.
+/// since `stitch` can't show lens B's 0.3° or the 3° feather, its PNG is
+/// within 1 LSB on every channel of the still renderer's picture of the
+/// reference rig (`sphere_rig` of synth's truth under `fixture_tune()`
+/// and the fixture's front track and sides) with the Fixed gains, at
+/// frame's view and size. The fixture's front track is 0 and its tracks
+/// the trailer's, which a renderer that ignores them gives too, so the
+/// front track and the tracks as places are held by the project with
+/// its source's tracks [1, 0] and its media's video stream 1 (the M3.11
+/// review's R12), at front track 1 and at front track 0: its `stitch`
+/// names streams 1 then 0, and its PNG is within 1 LSB of the reference
+/// rig at that front track with lens k decoded from `tracks[k]`.
+/// Controls: frame of the fixture's master file itself at the project's
+/// frame's view, size, filter and time, read from its result, which
+/// stitches by the trailer's tracks, front track 0, the table's geometry
+/// and the default tune, given both checks; and for each [1, 0] project,
+/// the reference at the other front track, and with the lenses in the
+/// trailer's order (at front track 0, the trailer's source's picture).
 #[test]
 fn frame_of_a_pair_project_stitches_with_the_projects_numbers() {
     let began = Instant::now();
@@ -1707,11 +1715,13 @@ fn frame_of_a_pair_project_stitches_with_the_projects_numbers() {
     );
     let gpu = Gpu::headless(&AdapterChoice::Cpu).unwrap();
     let camera = rung::camera();
-    let picture = |tune: &Tune| -> Vec<u8> {
-        let rig = sphere_rig(&camera.cal, &f.spec.calib, tune, f.front_track, f.sides).unwrap();
+    // The reference rig at `front_track`, lens k decoded from the
+    // trailer's track `order[k]`.
+    let picture = |tune: &Tune, front_track: u8, order: [usize; 2]| -> Vec<u8> {
+        let rig = sphere_rig(&camera.cal, &f.spec.calib, tune, front_track, f.sides).unwrap();
         let source = SourceFrames::Pair {
-            lenses: frames.each_ref().map(|frame| LensFrame {
-                frame: frame.as_ref(),
+            lenses: order.map(|k| LensFrame {
+                frame: frames[k].as_ref(),
                 from: PlaneSource::Bytes,
             }),
             rig: &rig,
@@ -1730,8 +1740,8 @@ fn frame_of_a_pair_project_stitches_with_the_projects_numbers() {
             other => panic!("not 8-bit: {other:?}"),
         }
     };
-    let want = picture(&fixture_tune());
-    let within = |png: &Path| -> Result<u8, String> {
+    let want = picture(&fixture_tune(), f.front_track, [0, 1]);
+    let within_of = |png: &Path, want: &[u8]| -> Result<u8, String> {
         let image = Image::from_png(&std::fs::read(png).unwrap()).unwrap();
         let Pixels::Rgb8(shown) = &image.pixels else {
             return Err("not an 8-bit PNG".into());
@@ -1741,7 +1751,7 @@ fn frame_of_a_pair_project_stitches_with_the_projects_numbers() {
         }
         match shown
             .iter()
-            .zip(&want)
+            .zip(want)
             .map(|(a, b)| a.abs_diff(*b))
             .max()
             .unwrap_or(0)
@@ -1750,6 +1760,7 @@ fn frame_of_a_pair_project_stitches_with_the_projects_numbers() {
             d => Err(format!("{d} LSB apart")),
         }
     };
+    let within = |png: &Path| within_of(png, &want);
     let largest = within(&png).unwrap();
     eprintln!("frame --project's PNG and the reference: at most {largest} LSB apart");
 
@@ -1785,6 +1796,58 @@ fn frame_of_a_pair_project_stitches_with_the_projects_numbers() {
     eprintln!("frame of the file's stitch: {}", theirs["result"]["stitch"]);
     must_fail("the file's own numbers", numbers(&theirs["result"]));
     must_fail("the file's own picture", within(&file_png));
+
+    // The front track and the tracks as places: the project with its
+    // source's tracks [1, 0] and its media's video stream 1, as a file
+    // holds it, at front track 1 and at front track 0.
+    assert_eq!(
+        (f.front_track, source.tracks.map(|t| t as usize)),
+        (0, tracks)
+    );
+    let tracks = source.tracks;
+    let text = std::fs::read_to_string(&p).unwrap();
+    for front in [1u8, 0] {
+        let mut doc: Value = serde_json::from_str(&text).unwrap();
+        let m = &mut doc["project"]["media"][0];
+        m["video"]["stream"] = json!(tracks[1]);
+        m["source"]["tracks"] = json!([tracks[1], tracks[0]]);
+        m["source"]["front_track"] = json!(front);
+        let swapped = dir.join(format!("front-{front}.spherecut"));
+        std::fs::write(&swapped, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+        let Source::DualFisheye(other) = &clip_media(&swapped).source else {
+            panic!("not the fixture's pair");
+        };
+        assert_eq!(
+            (other.tracks, other.front_track),
+            ([tracks[1], tracks[0]], front)
+        );
+        let swapped_png = dir.join(format!("front-{front}.png"));
+        let (status, doc) = frame(&[
+            "--project".as_ref(),
+            swapped.as_os_str(),
+            "-o".as_ref(),
+            swapped_png.as_os_str(),
+        ]);
+        assert_eq!(status, Some(0), "{doc}");
+        let streams: Vec<&Value> = (0..2)
+            .map(|k| &doc["result"]["stitch"]["lenses"][k]["stream"])
+            .collect();
+        assert_eq!(streams, [&json!(tracks[1]), &json!(tracks[0])], "{doc}");
+        let ours = picture(&fixture_tune(), front, [1, 0]);
+        let largest = within_of(&swapped_png, &ours).unwrap();
+        let other_front = must_fail(
+            "the reference at the other front track",
+            within_of(&swapped_png, &picture(&fixture_tune(), 1 - front, [1, 0])),
+        );
+        let trailer_order = must_fail(
+            "the reference with the lenses in the trailer's order",
+            within_of(&swapped_png, &picture(&fixture_tune(), front, [0, 1])),
+        );
+        eprintln!(
+            "tracks [1, 0] at front track {front}: at most {largest} LSB from the reference; \
+             the other front track {other_front}, the trailer's order {trailer_order}"
+        );
+    }
     eprintln!(
         "frame_of_a_pair_project_stitches_with_the_projects_numbers: {:.3} s, the fixture \
          written in {wrote:.3} s",
