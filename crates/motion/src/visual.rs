@@ -88,6 +88,25 @@ const MIN_PIXEL_FRACTION: f64 = 0.05;
 /// to its largest: below it, some axis has no texture to turn by.
 pub const MIN_CONDITION: f64 = 1e-6;
 
+#[cfg(test)]
+thread_local! {
+    /// Test only: [`Equirect::sample`] ignores the second frame's masks,
+    /// the control of `second_frame_masks_hold` (per test thread).
+    static SECOND_FRAME_UNMASKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the second frame's masks apply: always, outside the control.
+fn second_frame_masked() -> bool {
+    #[cfg(test)]
+    {
+        !SECOND_FRAME_UNMASKED.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        true
+    }
+}
+
 /// A luma equirect: width twice the height, values 0 (black) to 1
 /// (white), row 0 at the top (sphere's equirect, D33).
 #[derive(Debug, Clone, PartialEq)]
@@ -285,7 +304,8 @@ impl Equirect {
     /// in the bottom mask or next to an unusable pixel.
     fn sample(&self, d: DVec3) -> Option<f64> {
         let uv = equirect::from_dir(d);
-        if uv.y > 1.0 - BOTTOM_MASK {
+        let masked = second_frame_masked();
+        if masked && uv.y > 1.0 - BOTTOM_MASK {
             return None;
         }
         let (w, h) = (self.width as f64, self.height as f64);
@@ -296,7 +316,7 @@ impl Equirect {
         let col = |k: f64| (k as i64).rem_euclid(self.width as i64) as usize;
         let row = |k: f64| (k as usize).min(self.height - 1);
         let (i0, i1, j0, j1) = (col(x0), col(x0 + 1.0), row(y0), row(y0 + 1.0));
-        if !(self.ok(i0, j0) && self.ok(i1, j0) && self.ok(i0, j1) && self.ok(i1, j1)) {
+        if masked && !(self.ok(i0, j0) && self.ok(i1, j0) && self.ok(i0, j1) && self.ok(i1, j1)) {
             return None;
         }
         let top = self.at(i0, j0) * (1.0 - fx) + self.at(i1, j0) * fx;
@@ -747,6 +767,77 @@ mod tests {
             at_most(est(&a, &b), 0.05),
         );
         assert!(dragged > 0.1, "{dragged}°");
+    }
+
+    /// The second frame's masks on their own: a clipped highlight (a
+    /// passing car's headlight) and the stick appear in frame `b` only,
+    /// where `R d` lands but the template (frame `a`, clean) doesn't mask
+    /// them, so only `sample`'s masks keep them out. The control: the same
+    /// frames with `sample`'s masks off pull the answer past 0.05°.
+    #[test]
+    fn second_frame_masks_hold() {
+        // A pitch, so that the template's lowest rows land in b's stick.
+        let psi = DVec3::new(1.0, 0.3, -0.2).normalize() * 5.0 * DEG;
+        let a = render(DQuat::IDENTITY);
+        let mut b = render(spline::exp(psi));
+        for j in 30..60 {
+            for i in 60..140 {
+                b[j * W + i] = 1.0;
+            }
+        }
+        for j in H - 19..H {
+            for i in 0..W {
+                b[j * W + i] = 0.1 + 0.3 * ((i / 6) % 2) as f32;
+            }
+        }
+        let a = Equirect::from_f32(W, H, &a).unwrap();
+        let b = Equirect::from_f32(W, H, &b).unwrap();
+        let est = || {
+            let phi = rotation_between(&a, &b).unwrap().phi;
+            error_deg(phi, truth(psi))
+        };
+        let masked = est();
+        eprintln!("b's masks: {masked:.4}°");
+        assert!(at_most(masked, 0.05).passes() == Some(true), "{masked}°");
+        SECOND_FRAME_UNMASKED.with(|c| c.set(true));
+        let unmasked = est();
+        SECOND_FRAME_UNMASKED.with(|c| c.set(false));
+        eprintln!("b unmasked: {unmasked:.4}°");
+        must_fail("frame b's masks off", at_most(unmasked, 0.05));
+    }
+
+    /// The weights are each pixel's solid angle (m4-plan 8.2): over the
+    /// template, `Σ cos(latitude) Δλ Δφ` is the area of the band it covers
+    /// (rows 1 to the last above the bottom mask), to the midpoint rule's
+    /// 1e-4. The control: one weight per pixel (the stretched polar rows
+    /// counted as much as the equator's) misses it.
+    #[test]
+    fn weights_are_solid_angle() {
+        let a = Equirect::from_f32(W, H, &render(DQuat::IDENTITY)).unwrap();
+        let t = template(&a);
+        let cell = (TAU / W as f64) * (PI / H as f64);
+        // Rows 1 to the last whose row below is still above the mask (its
+        // central difference needs it), every column (the scene has no
+        // clipped pixel).
+        let last = (0..H)
+            .rev()
+            .find(|&j| (j as f64 + 1.5) / H as f64 <= 1.0 - BOTTOM_MASK)
+            .unwrap();
+        assert_eq!(t.len(), last * W);
+        let lat = |row_edge: f64| FRAC_PI_2 - PI * row_edge / H as f64;
+        let area = TAU * (lat(1.0).sin() - lat(last as f64 + 1.0).sin());
+        let weighted: f64 = t.iter().map(|p| p.weight * cell).sum();
+        let rel = |x: f64| (x - area).abs() / area;
+        eprintln!(
+            "weights: {:.2e} off; one each: {:.2e}",
+            rel(weighted),
+            rel(t.len() as f64 * cell)
+        );
+        assert!(at_most(rel(weighted), 1e-4).passes() == Some(true));
+        must_fail(
+            "one weight per pixel",
+            at_most(rel(t.len() as f64 * cell), 1e-4),
+        );
     }
 
     #[test]
