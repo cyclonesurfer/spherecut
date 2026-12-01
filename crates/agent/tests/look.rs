@@ -1220,13 +1220,14 @@ struct SeamFiles {
     /// Rung 3's file in `seam/fixture`, made a project under
     /// [`rolled_tune`].
     fixture: StitchFixture,
-    /// The fixture's Fixed project, saved as `seam/rolled.spherecut`.
+    /// The fixture's Fixed project, saved beside it as
+    /// `seam/fixture/rolled.spherecut`.
     rolled_project: PathBuf,
     /// The same with one `set_stitch` of the truth's own tune, lens B
-    /// unrolled, recorded by the user: `seam/unrolled.spherecut`.
+    /// unrolled, recorded by the user: `seam/fixture/unrolled.spherecut`.
     unrolled_project: PathBuf,
     /// The fixture's Auto twin, whose ramp starts at a log ratio of 0:
-    /// `seam/rolled_auto.spherecut`.
+    /// `seam/fixture/rolled_auto.spherecut`.
     rolled_auto: PathBuf,
 }
 
@@ -1275,7 +1276,8 @@ fn seam_files() -> &'static SeamFiles {
                 fixture.join().unwrap(),
             )
         });
-        let rolled_project = seam.join("rolled.spherecut");
+        let projects = seam.join("fixture");
+        let rolled_project = projects.join("rolled.spherecut");
         file::save(&fixture.fixed, &rolled_project).unwrap();
         let mut unrolled = fixture.fixed.clone();
         let mut history = fixture.fixed_history.clone();
@@ -1293,9 +1295,9 @@ fn seam_files() -> &'static SeamFiles {
                 }],
             )
             .unwrap();
-        let unrolled_project = seam.join("unrolled.spherecut");
+        let unrolled_project = projects.join("unrolled.spherecut");
         file::save(&unrolled, &unrolled_project).unwrap();
-        let rolled_auto = seam.join("rolled_auto.spherecut");
+        let rolled_auto = projects.join("rolled_auto.spherecut");
         file::save(&fixture.auto, &rolled_auto).unwrap();
         written("the seam files and their projects", began);
         SeamFiles {
