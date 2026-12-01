@@ -1421,11 +1421,11 @@ growth in MiB:
 Each is the report's own figure (its bench rows at 147 to 187, such as
 225.79 and 1230.06 MiB, rounded as its K3 lines at 387 to 389 round
 them); until 2026-12-01 this table cut four of them instead (422, 225,
-496 and 2451) and gave 2705 for 2706. K3 passes on every path; each pair run had 10 frames alive at its peak
-(211 MiB), lens 0 alone 5. In those runs alone, Vulkan Video decoded
-one lens at 155 fps and the pair at 78 to 79 a lens; VA-API's lens 0
-alone at 28.6 and the serial pair's slower lens at 41.3, with a thread
-a lens at 12.9, which isn't explained yet.
+496 and 2451) and gave 2705 for 2706. K3 passes on every path; each pair
+run had 10 frames alive at its peak (211 MiB), lens 0 alone 5. In those
+runs alone, Vulkan Video decoded one lens at 155 fps and the pair at 78
+to 79 a lens; VA-API's lens 0 alone at 28.6 and the serial pair's slower
+lens at 41.3, with a thread a lens at 12.9, which isn't explained yet.
 
 Tenth run, M3.1's perf pairs:
 [`hw-reports/odin-b27c0f9-m31.md`](../hw-reports/odin-b27c0f9-m31.md)
@@ -1790,9 +1790,11 @@ before its control became a second planted file). Since 2026-12-01
 `cargo xtask check --merge`, and after `cargo xtask fit-matrix`'s
 matrix, not in every `cargo xtask check`. The fit's binaries left in
 every check: render's `fit` 11.78 s and cli's `rig_fit` 3.05 s in the
-check at `8737519` (11.81 to 12.24 s and 2.82 to 3.22 s alone and
-quiet on 2026-12-01), `frame_insv` 1.83 to 2.17 s, and tier2_fit's two
-Tier 1 tests 0.0 s.
+check at `8737519` (11.81 to 12.24 s and 2.82 to 3.22 s alone over
+M3.6's runs; 21.88 s and 4.12 s under load on 2026-12-01),
+and tier2_fit's two Tier 1 tests 0.0 s, with M3.6's `--geometry file=`
+test in cli's `frame_insv` (2.00 to 2.13 s with it, 1.89 to 1.91 s
+without; the binary is M3.5's and M3.7's).
 `cargo xtask fit-matrix --dev` took 1124 s for its 28 rows at `0510bea`
 (1112.4 s by the test; peak 2298 MiB; stages F and J 805.7 s of it and
 stage G 23.2 s, over ten plans built and 43 reused), against 1246 s,

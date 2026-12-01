@@ -1567,27 +1567,27 @@ without waiting.
   `rig_fit_e2e` and export's `stitched` binaries whole, which the Tier 1
   run doesn't build, and the rung 4 end to end tests of the window, the
   CLI and agents, which it skips by name. `cargo xtask check --merge`,
-  the check before every push to main, runs it after the doc tests,
-  each line as its own `cargo test -p`, which builds that package
-  against its own features rather than the workspace's (so most lines
-  build their own copies of the workspace's crates, 1.3 GB more in the
-  target directory and about a minute more after a change), and its
-  controls make the heavy
-  step fail the scratch workspace's planted failures too; `cargo xtask
-  fit-matrix` runs the fit's lines and `cargo xtask heavy` the set
-  alone. A heavy test is an ordinary test, which plain `cargo test`
-  runs and no Tier 2 run lists. `cargo xtask compat` runs clippy against other FFmpeg builds
-  and builds and links the tests against each, in a target directory of
-  its own that is deleted when the FFmpeg behind its prefix changes (and
-  only while it holds compat's stamp), checks before and after that
-  every library the build bound came from the prefix, and
-  with `--test` runs Tier 1 against one; `check` runs the clippy and the
-  link for the prefixes `SPHERECUT_FFMPEG_COMPAT` lists, and says when it
-  lists none (D2). CI (`.github/workflows/check.yml`, D78) runs the same
+  the check before every push to main, runs it after the doc tests, each
+  line as its own `cargo test -p`, which builds that package against its
+  own features rather than the workspace's (so most lines build their
+  own copies of the workspace's crates, 1.3 GB more in the target
+  directory and about a minute more after a change), and its controls
+  make the heavy step fail the scratch workspace's planted failures too;
+  `cargo xtask fit-matrix` runs the fit's lines and `cargo xtask heavy`
+  the set alone. A heavy test is an ordinary test, which plain
+  `cargo test` runs and no Tier 2 run lists. `cargo xtask compat` runs
+  clippy against other FFmpeg builds and builds and links the tests
+  against each, in a target directory of its own that is deleted when
+  the FFmpeg behind its prefix changes (and only while it holds compat's
+  stamp), checks before and after that every library the build bound
+  came from the prefix, and with `--test` runs Tier 1 against one;
+  `check` runs the clippy and the link for the prefixes
+  `SPHERECUT_FFMPEG_COMPAT` lists, and says when it lists none (D2). CI
+  (`.github/workflows/check.yml`, D78) runs the same
   `cargo xtask check`, and so not the heavy set, on GitHub's Ubuntu
-  24.04 runner, where `CI` makes the MSRV build required, and `cargo xtask compat` against FFmpeg 8.1.3
-  and 9.0.2; it is started by hand until Pat turns its push trigger on,
-  and it runs no Tier 2 test.
+  24.04 runner, where `CI` makes the MSRV build required, and
+  `cargo xtask compat` against FFmpeg 8.1.3 and 9.0.2; it is started by
+  hand until Pat turns its push trigger on, and it runs no Tier 2 test.
 * **Tier 2** needs hardware or Pat's camera samples, and comes in two
   kinds (M3 plan 4.4, D60). Tier 2 tests are `#[ignore]`d with a reason
   and call `spherecut_testkit::tier2::require_*` first, which fails the

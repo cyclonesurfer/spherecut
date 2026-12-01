@@ -27,8 +27,8 @@ decisions and their reasons in `DECISIONS.md`.
 | Devices | no `/dev/dri`, no GPU, so no VA-API and no Vulkan Video; no sound card (ALSA's `default` PCM isn't there) and no sound server, so audio plays on the null output; ALSA's headers (libasound2-dev 1.2.11) for the build |
 | Network | crates.io, GitHub and Ubuntu apt reachable through a proxy; ffmpeg.org blocked (recorded at setup) |
 
-Here Tier 1 runs fully: `cargo xtask check` all of it but the heavy
-set, which `cargo xtask check --merge` runs after it (D60).
+Here Tier 1 runs fully: `cargo xtask check` runs all of it but the
+heavy set, which `cargo xtask check --merge` runs after it (D60).
 `SPHERECUT_TIER2=1 cargo test --workspace --no-fail-fast -- --ignored`
 runs the 74 Tier 2 tests and `fit_matrix`, which `cargo xtask hw-test
 --list` lists beside them (75, as of 2026-12-01). There were 58 at
@@ -5757,8 +5757,12 @@ named:
   is about 294 s shorter (746 CPU-s, about 187 s at (user + sys)/4);
   `cargo xtask heavy` took 404 s under load 8 to 17. The fit's suites
   left in every check: render's `fit` 11.81 to 12.24 s against its own 3
-  s (11.78 s in the check at 8737519), cli's `rig_fit` 2.82 to 3.22 s,
-  `frame_insv` 1.83 to 2.17 s, `tier2_fit`'s two Tier 1 tests 0.0 s.
+  s (11.78 s in the check at 8737519), cli's `rig_fit` 2.82 to 3.22 s
+  and `tier2_fit`'s two Tier 1 tests 0.0 s, 14.6 to 15.5 s, and M3.6's
+  `--geometry file=` test in cli's `frame_insv`, about 0.1 to 0.2 s
+  (2.00 to 2.13 s with it, 1.89 to 1.91 s without; the binary is M3.5's
+  and M3.7's): about 14.7 to 15.7 s, the growth of about 15 s Pat's
+  card named.
 - `cargo xtask check` passed at fc048d4 (real 19m28.181s) and at 2b841a9
   (17m40.403s): 1987 passed, 0 failed, 76 ignored on 156 result lines,
   from M3.10's 1931/0/72 at 7685b6d (15m9.324s). The ignored count goes
@@ -8031,9 +8035,10 @@ each slice's merge sweeps the list.
   alone, whatever its metadata says, with no warning, so two pair files
   whose first lenses match compare as alike. This entry said until
   2026-12-01 that compare refuses a pair file, which it hasn't done
-  since compare came in (A2.5, 3e10e89). Since M3.9 the project tools make a camera file's dual-fisheye source,
-  and since M3.11 its project, given to compare as `against_project`,
-  renders stitched (D69). (as of 2026-12-01)
+  since compare came in (A2.5, 3e10e89). Since M3.9 the project tools
+  make a camera file's dual-fisheye source, and since M3.11 its project,
+  given to compare as `against_project`, renders stitched (D69). (as of
+  2026-12-01)
 - Plan 19.6's M3.5 row (rung 3 and `frame --reference`, 3 s) isn't met
   on the 4-core cloud box: 3.42 to 3.61 s at unit (b)'s tip in the fix
   round, and 3.60 to 3.67 s run by run at 7f444b6, with `rung3.rs` at
@@ -8215,13 +8220,15 @@ each slice's merge sweeps the list.
   control keys only at its next blessing; registration on V6 is measured
   at 384², not 768²; and the stitch catches a 5 or 10 % gain error on
   lens 1 only through PSNR and SSIM. (as of 2026-11-14)
-- M3.6's fit tests left in every check run over their own shares on
-  the 4-core cloud box: render's `fit` binary takes 11.81 to 12.24 s for
-  its 44 tests (11.78 s in the check at 8737519), against the 3 s it
-  prints, and cli's `rig_fit` (2.82 to 3.22 s against 3 s) and
-  `frame_insv` (1.83 to 2.17 s against 1.9 s) run over at times; with
-  tier2_fit's two Tier 1 tests (0.0 s) they come to 16.5 to 17.6 s,
-  against the fit's 15 s row in plan 19.6. Pat chose on 2026-12-01 that
+- M3.6's fit tests left in every check run over their own shares on the
+  4-core cloud box: render's `fit` binary takes 11.81 to 12.24 s for its
+  44 tests (11.78 s in the check at 8737519), against the 3 s it prints,
+  and cli's `rig_fit` (2.82 to 3.22 s against 3 s) runs over at times;
+  with tier2_fit's two Tier 1 tests (0.0 s) they come to 14.6 to 15.5 s,
+  and about 14.7 to 15.7 s with M3.6's `--geometry file=` test, which
+  puts cli's `frame_insv` (M3.5's and M3.7's binary, its budget 1.9 s)
+  at 2.00 to 2.13 s, from 1.89 to 1.91 s without it: about the fit's 15
+  s row in plan 19.6, as Pat's card said. Pat chose on 2026-12-01 that
   `fit_recovery` (107.8 s alone, 91.3 s quieter; 81.04 s in the check at
   8737519) and `rig_fit_e2e` (34.9 s, 24.7 s; 33.58 s) run before every
   push to main, in `cargo xtask check --merge`, and in `cargo xtask
@@ -8318,8 +8325,17 @@ each slice's merge sweeps the list.
   race of about 1 suite run in 20 0b5af2a mended) passed 20 of 20 runs
   alone at 0b5af2a (5.65 to 6.14 s) and in both of the slice's checks
   (fc048d4, 2b841a9), and all four of these tests passed in the types'
-  run; the fix round didn't run the suite again. The lock is unchanged;
-  the look at the suite's margins takes these too. (as of 2026-12-01)
+  run; the fix round didn't run the suite again. M3.11 changed the lock
+  these tests drive, though not their code: a locked member that fails
+  a seek short of its end now lands the pair on its last frame
+  (`Player::failed_landings`, with the test-only
+  `LockTest.no_short_landing` as its control), and it added
+  `lock::pairs_ahead` (the viewer's lead counted in pairs, which a
+  locked pair's export yields to) and the doc-hidden `lock::differs`
+  (the fix round's oracle for R13's test, a wrapper of the open's own
+  rule); the suite has run with the landing change only alone and in
+  the slice's two checks, never under load. The look at the suite's
+  margins takes these too. (as of 2026-12-01)
 - playback's `never_blocks` (`tests/never_blocks.rs`) is flaky on the
   cloud box of 2026-11-28 (4 cores), at main as on M3.6's branch. M3.6's
   `cargo xtask check` at 2daa4dc stopped on
