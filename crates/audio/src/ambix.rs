@@ -111,11 +111,22 @@ fn encode_with(p: DMat3, dir: DVec3, gain: f32) -> [f32; 4] {
 /// stabilisation rotation (display from rig, m4-plan section 4), a unit
 /// quaternion.
 ///
-/// A quaternion that is not unit length gives a matrix that is not a
-/// rotation; debug builds assert against it.
+/// A quaternion that is not unit length is normalised first, so the
+/// matrix is always a rotation and the field's energy is kept; one that
+/// is zero or not finite turns nothing.
 pub fn rotation_matrix(s: DQuat) -> DMat3 {
-    debug_assert!(s.is_normalized(), "S is not a unit quaternion: {s}");
-    conjugated(AMBIX_FROM_D33, s)
+    conjugated(AMBIX_FROM_D33, unit(s))
+}
+
+/// `s` at unit length; the identity when it is zero or not finite, which
+/// no rotation is.
+fn unit(s: DQuat) -> DQuat {
+    let len = s.length();
+    if len.is_finite() && len > 0.0 {
+        s / len
+    } else {
+        DQuat::IDENTITY
+    }
 }
 
 fn conjugated(p: DMat3, s: DQuat) -> DMat3 {
@@ -144,29 +155,25 @@ pub fn rotate_frame(m: &DMat3, frame: [f32; 4]) -> [f32; 4] {
 /// the block's first frame, `s_end` at the next block's first).
 ///
 /// `s_start` and `s_end` are the stabilisation rotations (display from
-/// rig) at those two instants, unit quaternions. They are taken to differ
-/// by less than a half turn, as two video frames' rotations do (180° in
-/// 1/30 s is 5400 °/s); the short arc is the one turned. Debug builds
-/// assert that both are unit length.
+/// rig) at those two instants, normalised here (as [`rotation_matrix`]
+/// does), so a quaternion a little off unit length never scales the
+/// field. They are taken to differ by less than a half turn, as two
+/// video frames' rotations do (180° in 1/30 s is 5400 °/s); the short arc
+/// is the one turned.
 ///
-/// A video frame's time seldom falls on a sample (48 000 / 29.97 is
-/// 1601.6 samples a frame), so the caller (M6's mixer) splits blocks at
-/// the sample nearest each frame's time; `S` is then off by at most half
-/// a sample's turn, about 10 µs of it, far below anything audible.
+/// The caller (M6's mixer) takes `S` at each block's edges from motion's
+/// `StabilizedTrack::at`, which gives it at any time (the camera's own
+/// orientation there, against the mode's target between frames), so a
+/// block's edges need not fall on video frames; a mixer that has `S` only
+/// at the frames splits blocks at the sample nearest each frame's time
+/// (48 000 / 29.97 is 1601.6 samples a frame), off by at most half a
+/// sample's turn, about 10 µs of it, far below anything audible.
 pub fn rotate_block(frames: &mut [[f32; 4]], s_start: DQuat, s_end: DQuat) {
-    debug_assert!(
-        s_start.is_normalized(),
-        "S_start is not a unit quaternion: {s_start}"
-    );
-    debug_assert!(
-        s_end.is_normalized(),
-        "S_end is not a unit quaternion: {s_end}"
-    );
     let n = frames.len();
     if n == 0 {
         return;
     }
-    let arc = ShortArc::new(s_start, s_end);
+    let arc = ShortArc::new(unit(s_start), unit(s_end));
     for (i, frame) in frames.iter_mut().enumerate() {
         let s = arc.at(i as f64 / n as f64);
         *frame = rotate_frame(&rotation_matrix(s), *frame);
@@ -379,16 +386,30 @@ mod tests {
         assert!(hi - lo < 1e-6, "steps from {lo} to {hi}");
     }
 
+    /// A rotation a little off unit length (the finding AP9: 1 % long,
+    /// which in a release build scaled the field by 2 %) turns the block
+    /// as the unit one does and keeps its energy; a zero or NaN one turns
+    /// nothing.
     #[test]
-    #[cfg(debug_assertions)]
-    #[should_panic(expected = "not a unit quaternion")]
-    fn a_non_unit_rotation_is_caught_in_debug_builds() {
-        let mut block = [encode_plane_wave(DVec3::NEG_Z, 1.0); 4];
-        rotate_block(
-            &mut block,
-            DQuat::IDENTITY,
-            DQuat::from_rotation_y(0.1) * 1.01,
-        );
+    fn a_non_unit_rotation_is_normalised() {
+        let front = encode_plane_wave(DVec3::NEG_Z, 1.0);
+        let s = DQuat::from_rotation_y(0.1);
+        let mut unit = [front; 4];
+        let mut long = [front; 4];
+        rotate_block(&mut unit, DQuat::IDENTITY, s);
+        rotate_block(&mut long, DQuat::IDENTITY * 0.98, s * 1.01);
+        for (u, l) in unit.iter().zip(&long) {
+            assert!(max_diff(*u, *l) < 1e-7, "{u:?} {l:?}");
+            assert!((directional_energy(*l) - directional_energy(front)).abs() < 1e-6);
+        }
+        let m = rotation_matrix(s * 1.01);
+        assert!(m.abs_diff_eq(rotation_matrix(s), 1e-12));
+        for bad in [DQuat::from_xyzw(0.0, 0.0, 0.0, 0.0), DQuat::NAN] {
+            assert_eq!(rotation_matrix(bad), DMat3::IDENTITY);
+            let mut block = [front; 4];
+            rotate_block(&mut block, bad, bad);
+            assert_eq!(block, [front; 4]);
+        }
     }
 
     #[test]
