@@ -2058,9 +2058,9 @@ or find the symbol); an amendment's are at its own date.*
     R32: 3 major, 19 minor and 10 nits, with 12 more refuted) and fixed in a round of six groups on
     two lanes (the refusal, the export, the Tier 2 rows, the view, the heavy set and the docs)
     ending at d0349b7, whose docs a review checked (fixed at 517c030); a post round followed
-    (6f2403b, d1822c1, 4b922ad and the commit of this sentence), with the orchestrator's
-    settlements below. The push rule's runs, now `cargo xtask check --merge`, and odin's rows come
-    after it, before the merge.
+    (6f2403b, d1822c1, 4b922ad and 8795dfc), with the orchestrator's settlements below, and a
+    review of it was answered at 529bff7 and the commit of this sentence. The push rule's runs, now
+    `cargo xtask check --merge`, and odin's rows come after it, before the merge.
     - **The decode (12's Decode; 4.3; amendment 4's K verdicts; D52, D69).** Two decoders on K1's
       path, as 12 writes it, the path chosen for each export by doctor's checks of lens 0's format
       (`pair_decode`): under Auto, Vulkan Video download where doctor's Vulkan check of the format
@@ -2220,13 +2220,14 @@ or find the symbol); an amendment's are at its own date.*
     - **The post round.** The app's rung 5 copy of D32's other-driver rule counted a channel exactly
       4 LSB off as past 4 (a threshold of 4.0/255, which (v + 4)/255 − v/255 passes in f64 for 67 of
       the 252 values that can move up by 4); it counts at 4.5/255 now, as the export's does, with a
-      window-less test of each arm (d1822c1). `never_blocks.rs`'s camera file test, the nearest its
-      250 ms bound of the binary's four (2 of 10 quiet whole runs failed it, at 278.9 and 253.9 ms,
-      where alone it takes 85.5 to 112.0 ms), is `never_blocks_camera.rs`, a binary of its own
-      (6f2403b), as the refused pair's is: over 10 runs each the three left peak at 145.4 to 196.8
-      ms and the camera test at 86.7 to 120.8 ms, with the bound at 250 ms. README's child
-      variables, perf.md's K3 paragraph, cli-json's smoke span and this plan's header were the docs'
-      last nits (4b922ad).
+      window-less test of each of its four arms alone (d1822c1; the SSIM arm's case, every pixel 1
+      LSB off by turns, SSIM 0.99240 at 48.13 dB, came with the post round's review, 529bff7).
+      `never_blocks.rs`'s camera file test, the nearest its 250 ms bound of the binary's four (2 of
+      10 quiet whole runs failed it, at 278.9 and 253.9 ms, where alone it takes 85.5 to 112.0 ms),
+      is `never_blocks_camera.rs`, a binary of its own (6f2403b), as the refused pair's is: over 10
+      runs each the three left peak at 150.4 to 196.8 ms and the camera test at 86.7 to 120.8 ms,
+      with the bound at 250 ms. README's child variables, perf.md's K3 paragraph, cli-json's smoke
+      span and this plan's header were the docs' last nits (4b922ad).
     - **Settled after the review (the orchestrator, 2026-12-01; they stand for Pat to overrule).**
       Export's dev-dependency on playback for R13's oracle (`lock::differs`) stays, a test-only
       edge. Agents' `check` and `render` keep opening both lenses' decoders to read the lock's
@@ -2244,8 +2245,10 @@ or find the symbol); an amendment's are at its own date.*
       `teardown`'s 3.0 s stays in the everyday check and is counted in M3.11's overrun (above).
     - **Open.** Free's cap (above), for M3.21's review; compare of a pair file, which no slice is
       given; the lag test's 20 s file (4.3 s alone, 12.6 to 13.4 s in its suite); the window
-      viewer's 6 frames over 32 s during clip 8's exports on lavapipe; and the lock suite's flakes
-      (PROGRESS's Known issues).
+      viewer's 6 frames over 32 s during clip 8's exports on lavapipe; the lock suite's flakes; and
+      `never_blocks.rs`'s margin, its three tests' slowest step 196.8 ms at worst over 10 quiet runs
+      against the 250 ms bound, which a busier box or GitHub's runner can use up (PROGRESS's Known
+      issues).
     - **Changed in place.** The header's paragraph on section 0 (the items run 1 to 13); amendment
       10's sentence on compare and a pair; 4.1's rule 6 (`cargo xtask check --merge`); 19.6's M3.6
       and M3.11 lines; and 22.1's M3.11 row (a pointer). Each but the header's count is marked

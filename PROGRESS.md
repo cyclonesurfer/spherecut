@@ -5340,11 +5340,12 @@ the docs (d0349b7): 33 commits (1 of them a merge), 57 files, 6,746
 lines added and 709 removed. The docs group then wrote this note, plan
 amendment 13 and the Known issues, Status and Next, and a review of
 them was answered at 517c030. A post round followed (6f2403b, d1822c1,
-4b922ad and the commit that wrote this sentence): the camera file's
-`never_blocks` test in a binary of its own, rung 5's other-driver rule
-counting whole steps, the docs' last nits, and the orchestrator's
-settlements of the slice's open questions in this note, amendment 13
-and the Known issues. D69, with its dated
+4b922ad and 8795dfc): the camera file's `never_blocks` test in a binary
+of its own, rung 5's other-driver rule counting whole steps, the docs'
+last nits, and the orchestrator's settlements of the slice's open
+questions in this note, amendment 13 and the Known issues; a review of
+it was answered at 529bff7 and the commit that wrote this sentence.
+D69, with its dated
 notes under D52, D56, D57, D58, D64, D68 and D70 and its note of
 2026-12-01, holds what the export does, and amendment 13 what the slice
 settled and where it departed from the plan. What Pat sees: Pat's clip 8
@@ -5558,16 +5559,21 @@ first, and each code fix shown failing first where it could be):
   `stitched.rs` and the rung 4 tests; and the notes under D69 and D78.
   R22 needed no file: the draft Known issue it corrects was never
   committed, and R2's fix settles the failure.
-- **The post round (6f2403b, d1822c1, 4b922ad and the settlements'
-  commit), after the docs review's fixes (517c030).** The camera file
+- **The post round (6f2403b, d1822c1, 4b922ad and 8795dfc), after the
+  docs review's fixes (517c030), and its review's (529bff7 and the
+  commit that wrote this).** The camera file
   test of `never_blocks.rs`, the nearest its 250 ms bound of the
   binary's four, is `never_blocks_camera.rs`, a binary of its own
   (Measured, below). The app's rung 5 copy of D32's other-driver rule
   counts at 4.5/255, as the export's does: a channel exactly 4 LSB off
   is (v + 4)/255 − v/255 in f64, past 4.0/255 for 67 of the 252 values
   that can move up by 4, and `the_other_driver_rule_counts_whole_steps`
-  (window-less) holds each arm, every channel 4 LSB up now counting no
-  pixel past 4 (706 before) with its control at 5 LSB counting all 3072.
+  (window-less) holds each of the rule's four arms alone: every channel
+  4 LSB up now counts no pixel past 4 (706 before) and fails on PSNR
+  alone, with its control at 5 LSB counting all 3072; five pixels 5 LSB
+  up fail on the count, one 9 LSB up on the largest, and every pixel 1
+  LSB off by turns on SSIM (0.99240 at 48.13 dB), the case the post
+  round's review found missing (529bff7).
   README says what each child variable tells its child; perf.md's K3
   paragraph says which numbers are the report's rows and which the bound
   `k3` computes (2.2 × 225.79 = 496.74 and 2.2 × 1230.06 = 2706.13, so
@@ -5839,12 +5845,14 @@ named:
   that passed peaked at 196.9 to 229.9 ms in the same test (real 7.26 to
   7.61 s); over 8 runs each, the camera test alone 85.5 to 112.0 ms
   (real 2.27 to 2.44 s), F046's alone 81.3 to 95.4 ms, the binary
-  without F046's test 165.4 to 194.6 ms and without the camera test
-  159.2 to 177.7 ms. The four tests share the 4 cores in one process,
+  without F046's test 154.0 to 194.6 ms and without the camera test
+  149.7 to 177.7 ms. The four tests share the 4 cores in one process,
   three lavapipe windows at once, and F046's export adds its decode,
   render and libx264 threads. After (6f2403b): `never_blocks` (three
-  tests) 10 of 10, 145.4 to 196.8 ms (the pane's edits; F046's export's
-  end 120.6 to 159.2 ms; real 6.37 to 6.96 s); `never_blocks_camera` 10
+  tests) 10 of 10, 150.4 to 196.8 ms (the pane's edits in 9 runs, F046's
+  export's end in run 1; the pane's edits 145.4 to 196.8 ms over the 10
+  and the export's end 120.6 to 159.2 ms; real 6.37 to 6.96 s);
+  `never_blocks_camera` 10
   of 10, 86.7 to 120.8 ms (real 2.29 to 2.70 s); `never_blocks_refused`
   8 of 8, 133.6 to 160.7 ms (real 3.79 to 4.05 s). The split costs about
   1.7 s of Tier 1, since the camera binary writes `insv_small()` again.
@@ -8542,7 +8550,7 @@ each slice's merge sweeps the list.
   (`never_blocks_camera.rs`, slowest step 86.7 to 120.8 ms over 10
   runs), as the refused pair's is (`never_blocks_refused.rs`, 133.6 to
   160.7 ms over 8), and the three left in `never_blocks.rs` peak at
-  145.4 to 196.8 ms over 10: about 53 ms under the bound at worst, which
+  150.4 to 196.8 ms over 10: about 53 ms under the bound at worst, which
   a busier box can still use up. The bound stays. Two of `stitch.rs`'s
   export tests missed their 20 s waits once at load 11 to 17 and passed
   again at load 2.5 to 6. (as of 2026-12-01)

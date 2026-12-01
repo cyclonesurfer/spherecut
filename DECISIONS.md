@@ -13659,6 +13659,16 @@ decode checks to its exports, so a pair decodes on K1's path there
 too, and `the_smoke_run_exports_a_camera_file_stitched` exports
 `insv_small` flat at a yaw of 90 from the smoke run.
 
+*Updated 2026-12-01 (M3.11's post round):* the `never_blocks.rs` case
+above of a camera file opened, then treated as equirect and stitched
+again, is a binary of its own, `crates/app/tests/never_blocks_camera.rs`,
+with its 250 ms bound and its control (the trailer read panicking on
+the marked UI thread) as they were: beside that binary's three other
+tests, F046's export across its end among them, its steps took up to
+279 ms, and alone they take 86.7 to 120.8 ms over 10 runs (D69's note
+of the same date). `never_blocks.rs` keeps the pane held and Swap
+lenses taken with a pair locked.
+
 ## D77. A slot's 8-bit planes can't be rendered to: RADV's DCC and odin's wrong luma blocks
 
 *2026-11-11, M3 slice M3.8's fix round. Updates D25 and D31. What it
