@@ -8,6 +8,18 @@
 //! within [`STILL_ACCEL_TOL_G`]. A span never crosses a gap. The median,
 //! not the mean, so a bump inside a span doesn't pull the estimate.
 //!
+//! The median is taken **within its quantisation bin** (the grouped
+//! median): the X5's gyro reads in steps of 1 LSB = 2000/32768 =
+//! 0.061 °/s, so a plain median can only be a step (or a half step), and
+//! on take 008 it was (−0.122, 0.000, 0.061) °/s where the mean is
+//! (−0.134, 0.025, 0.057), 0.025 °/s off about one axis: about 1.5° a
+//! minute of Lock's heading drift, which nothing else corrects. The
+//! grouped median spreads the samples equal to the median over their bin,
+//! one step wide (the smallest gap between distinct values), and reads
+//! the middle rank's place in it: the median for a sample of distinct
+//! values, and the noise's centre to a small part of a step for a
+//! quantised one.
+//!
 //! With no still span the bias is 0 and the estimate says so
 //! ([`BiasSource::NoStillSpan`]); the refit from the fusion's residual
 //! tilt correction (m4-plan 6.3's second bullet) is fusion's.
@@ -96,8 +108,9 @@ pub fn still_spans(series: &ImuSeries) -> Vec<Range<usize>> {
     spans
 }
 
-/// The bias as the median rate over the still spans, per axis (m4-plan
-/// 6.3), or 0 and flagged without one.
+/// The bias as the median rate over the still spans, per axis, within its
+/// quantisation bin (module docs; m4-plan 6.3), or 0 and flagged without
+/// one.
 pub fn estimate_bias(series: &ImuSeries) -> BiasEstimate {
     let spans = still_spans(series);
     let samples = series.samples();
@@ -117,7 +130,7 @@ pub fn estimate_bias(series: &ImuSeries) -> BiasEstimate {
                 .iter()
                 .flat_map(|r| samples[r.clone()].iter().map(|s| pick(s.gyro))),
         );
-        median(&mut axis)
+        grouped_median(&mut axis)
     };
     let bias = DVec3::new(median_of(|v| v.x), median_of(|v| v.y), median_of(|v| v.z));
     BiasEstimate {
@@ -129,21 +142,47 @@ pub fn estimate_bias(series: &ImuSeries) -> BiasEstimate {
 
 /// The median of a non-empty slice of finite numbers (the mean of the two
 /// middle ones for an even count). Reorders the slice.
+#[cfg(test)]
 fn median(v: &mut [f64]) -> f64 {
+    v.sort_by(f64::total_cmp);
     let n = v.len();
-    let mid = n / 2;
-    let (low, m, _) = v.select_nth_unstable_by(mid, f64::total_cmp);
-    let m = *m;
     if n % 2 == 1 {
-        m
+        v[n / 2]
     } else {
-        let below = low.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        0.5 * (below + m)
+        0.5 * (v[n / 2 - 1] + v[n / 2])
     }
+}
+
+/// The grouped median of a non-empty slice of finite numbers (module
+/// docs): with `m` the middle value, `f` the samples equal to it, `F` those
+/// below and `h` the smallest gap between distinct values, `m − h/2 + (n/2
+/// − F) / f · h`; the plain median when no two samples are equal or every
+/// one is. Sorts the slice.
+fn grouped_median(v: &mut [f64]) -> f64 {
+    v.sort_by(f64::total_cmp);
+    let n = v.len();
+    let m = v[n / 2];
+    let below = v.partition_point(|&x| x < m);
+    let equal = v.partition_point(|&x| x <= m) - below;
+    let step = v
+        .windows(2)
+        .map(|w| w[1] - w[0])
+        .filter(|&d| d > 0.0)
+        .fold(f64::INFINITY, f64::min);
+    if equal < 2 || !step.is_finite() {
+        return if n % 2 == 1 {
+            m
+        } else {
+            0.5 * (v[n / 2 - 1] + m)
+        };
+    }
+    m - 0.5 * step + (0.5 * n as f64 - below as f64) / equal as f64 * step
 }
 
 #[cfg(test)]
 mod tests {
+    use spherecut_testkit::control::must_fail;
+
     use super::*;
     use crate::imu::ImuSample;
 
@@ -163,6 +202,48 @@ mod tests {
         assert_eq!(median(&mut [3.0, 1.0, 2.0]), 2.0);
         assert_eq!(median(&mut [4.0, 1.0, 3.0, 2.0]), 2.5);
         assert_eq!(median(&mut [7.0]), 7.0);
+        // Distinct values, or all equal: the grouped median is the median.
+        assert_eq!(grouped_median(&mut [3.0, 1.0, 2.0]), 2.0);
+        assert_eq!(grouped_median(&mut [4.0, 1.0, 3.0, 2.0]), 2.5);
+        assert_eq!(grouped_median(&mut [7.0, 7.0, 7.0]), 7.0);
+        // Steps of 1: four samples of 0 and two of 1 put the middle rank
+        // (3) at 3/4 of 0's bin, [−½, ½].
+        assert_eq!(grouped_median(&mut [0.0, 1.0, 0.0, 0.0, 1.0, 0.0]), 0.25);
+        // Symmetric about the middle bin: its centre.
+        assert_eq!(grouped_median(&mut [-1.0, 0.0, 0.0, 1.0]), 0.0);
+    }
+
+    /// A gyro quantised as the X5's (1 LSB = 2000/32768 °/s) with its
+    /// noise (0.075 °/s) about m4-plan 3.1's bias (−0.133, 0.024, 0.057)
+    /// °/s, 30 s still: the bias within 0.005 °/s on each axis. Control:
+    /// the plain median can only land on a step or a half step, and misses
+    /// it by over 0.015 °/s.
+    #[test]
+    fn a_quantised_gyro_is_read_between_its_steps() {
+        let b = DVec3::new(-0.133, 0.024, 0.057) * DEG;
+        let lsb = 2000.0 / 32768.0 * DEG;
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut uniform = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut normal = || {
+            let (u, v) = (uniform().max(1e-300), uniform());
+            (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos()
+        };
+        let s = series((0..30_000).map(|k| {
+            let noisy = b + DVec3::new(normal(), normal(), normal()) * (0.075 * DEG);
+            let gyro = (noisy / lsb).round() * lsb;
+            (k as f64 * 1e-3, gyro, DVec3::Y)
+        }));
+        let est = estimate_bias(&s);
+        let miss = (est.bias - b).abs().max_element() / DEG;
+        assert!(miss < 0.005, "{} °/s", est.bias / DEG);
+        let mut y: Vec<f64> = s.samples().iter().map(|s| s.gyro.y).collect();
+        let plain = (median(&mut y) - b.y).abs() / DEG;
+        must_fail("the plain median", plain < 0.015);
     }
 
     /// Two seconds still, one moving, one still: the bias is the still
@@ -190,7 +271,9 @@ mod tests {
         assert!(!est.is_flagged());
         assert_eq!(est.still_spans, [0..2000, 3000..4000]);
         assert_eq!(est.source, BiasSource::StillSpans { samples: 3000 });
-        assert!((est.bias - b).length() < 1e-12, "{} vs {b}", est.bias);
+        // The wobble is on a grid of 0.01 °/s, so the grouped median
+        // reads between its steps, by the counts' small asymmetry.
+        assert!((est.bias - b).length() < 1e-4 * DEG, "{} vs {b}", est.bias);
     }
 
     /// Too short a still stretch is no span, and nothing still is flagged.
