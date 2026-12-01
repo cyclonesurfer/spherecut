@@ -1221,10 +1221,176 @@ proptest! {
     }
 }
 
-/// At 100k cases: any `set_stabilize` on a camera's media, then its
-/// inverse, restores the project exactly.
-#[test]
-#[ignore = "M4 unit 7C"]
-fn set_stabilize_and_its_inverse_restore_the_project() {
-    todo!()
+/// One of a block's numbers, drawn mostly inside `lo..=hi`, at times at
+/// an edge, and at times outside it: one ULP past an edge, far past, NaN
+/// or an infinity.
+fn stabilize_number(lo: f64, hi: f64) -> impl Strategy<Value = f64> {
+    prop_oneof![
+        6 => lo..=hi,
+        1 => prop_oneof![Just(lo), Just(hi)],
+        1 => prop_oneof![
+            Just(lo.next_down()),
+            Just(hi.next_up()),
+            Just(hi * 2.0 + 1.0),
+            Just(lo - 1e6),
+            Just(f64::NAN),
+            Just(f64::INFINITY),
+            Just(f64::NEG_INFINITY),
+        ],
+    ]
+}
+
+/// The stabilize property's media's duration, seconds: [`stitch_project`]'s.
+const STABILIZE_DURATION_S: f64 = 10.0;
+
+/// A block, each mode and each field as [`stabilize_number`] draws it
+/// (`max_correction_deg` null at times).
+fn stabilize_block() -> impl Strategy<Value = Stabilize> {
+    (
+        prop_oneof![
+            Just(StabilizeMode::Off),
+            Just(StabilizeMode::Lock),
+            Just(StabilizeMode::Follow),
+            Just(StabilizeMode::Free),
+        ],
+        stabilize_number(0.0, 10.0),
+        stabilize_number(-180.0, 180.0),
+        prop::option::weighted(0.8, stabilize_number(0.0, 180.0)),
+        stabilize_number(0.0, STABILIZE_DURATION_S),
+        stabilize_number(-3_600_000.0, 3_600_000.0),
+    )
+        .prop_map(
+            |(
+                mode,
+                smoothing_s,
+                heading_offset_deg,
+                max_correction_deg,
+                reference_s,
+                sync_offset_ms,
+            )| Stabilize {
+                mode,
+                smoothing_s,
+                heading_offset_deg,
+                max_correction_deg,
+                reference_s,
+                sync_offset_ms,
+            },
+        )
+}
+
+/// The code `block` on a camera's pair (`camera`) or an equirect media is
+/// refused with, by design 3.4's rules written out again here: a mode
+/// other than Off off a camera's pair is Invalid, then a number outside
+/// its bounds (NaN and the infinities in none) OutOfRange.
+fn stabilize_ruled_out(camera: bool, block: &Stabilize) -> Option<Code> {
+    if !camera && block.mode != StabilizeMode::Off {
+        return Some(Code::Invalid);
+    }
+    let inside = |v: f64, lo: f64, hi: f64| v.is_finite() && lo <= v && v <= hi;
+    let fine = inside(block.smoothing_s, 0.0, 10.0)
+        && inside(block.heading_offset_deg, -180.0, 180.0)
+        && block
+            .max_correction_deg
+            .is_none_or(|v| inside(v, 0.0, 180.0))
+        && inside(block.reference_s, 0.0, STABILIZE_DURATION_S)
+        && inside(block.sync_offset_ms, -3_600_000.0, 3_600_000.0);
+    (!fine).then_some(Code::OutOfRange)
+}
+
+/// The block's numbers bit for bit, and its mode.
+fn stabilize_bits(s: &Stabilize) -> ([u64; 5], StabilizeMode) {
+    (
+        [
+            s.smoothing_s.to_bits(),
+            s.heading_offset_deg.to_bits(),
+            s.max_correction_deg.map_or(u64::MAX, f64::to_bits),
+            s.reference_s.to_bits(),
+            s.sync_offset_ms.to_bits(),
+        ],
+        s.mode,
+    )
+}
+
+/// The stabilize property's first project: [`stitch_project`] with its
+/// camera at Lock, every field off its default, so that an inverse that
+/// gave back the default block would not restore it.
+fn stabilize_project() -> (Project, [MediaId; 2]) {
+    let (mut p, media) = stitch_project();
+    p.apply(&[Edit::SetStabilize {
+        media: media[0],
+        stabilize: Stabilize {
+            mode: StabilizeMode::Lock,
+            smoothing_s: 2.5,
+            heading_offset_deg: -30.0,
+            max_correction_deg: Some(45.0),
+            reference_s: 1.5,
+            sync_offset_ms: 32_750.0,
+        },
+    }])
+    .unwrap();
+    (p, media)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(
+        std::env::var("PROPTEST_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(256)
+    ))]
+
+    /// Any `set_stabilize` on a camera's media or an equirect one (M4.7,
+    /// design 3.5 and 6.1), one to three in a row: a block the rules of
+    /// design 3.4 refuse is refused by that code and changes nothing,
+    /// revision included, and no other is refused; an applied block is
+    /// the media's bit for bit, and its inverse restores the project
+    /// exactly; the inverses in reverse give the first project. Its gate
+    /// is a run at `PROPTEST_CASES=100000`. Control: at each step that
+    /// changes the block, an inverse made of the new block doesn't
+    /// restore the project.
+    #[test]
+    fn set_stabilize_and_its_inverse_restore_the_project(
+        steps in prop::collection::vec((any::<bool>(), stabilize_block()), 1..=3),
+    ) {
+        let (mut p, [camera, flat]) = stabilize_project();
+        let original = p.clone();
+        let mut inverses = Vec::new();
+        for (on_camera, block) in &steps {
+            let media = if *on_camera { camera } else { flat };
+            let edit = Edit::SetStabilize { media, stabilize: block.clone() };
+            let before = p.clone();
+            let old = before.media_by_id(media).unwrap().stabilize.clone();
+            match (p.apply(std::slice::from_ref(&edit)), stabilize_ruled_out(*on_camera, block)) {
+                (Ok(applied), None) => {
+                    let got = &p.media_by_id(media).unwrap().stabilize;
+                    prop_assert_eq!(stabilize_bits(got), stabilize_bits(block));
+                    prop_assert_eq!(
+                        &applied.inverse,
+                        &vec![Edit::SetStabilize { media, stabilize: old.clone() }]
+                    );
+                    prop_assert!(undoes(&p, &applied.inverse, &before));
+                    let mut undone = p.clone();
+                    undone.apply(&applied.inverse).unwrap();
+                    prop_assert_eq!(
+                        stabilize_bits(&undone.media_by_id(media).unwrap().stabilize),
+                        stabilize_bits(&old)
+                    );
+                    if stabilize_bits(&old) != stabilize_bits(block) {
+                        must_fail(
+                            "set_stabilize's inverse made of its new block undoes it",
+                            undoes(&p, std::slice::from_ref(&edit), &before),
+                        );
+                    }
+                    inverses.push(applied.inverse);
+                }
+                (Err(e), Some(code)) => {
+                    prop_assert_eq!((e.index, e.code(), e.op), (0, code, "set_stabilize"), "{}", e);
+                    prop_assert_eq!(&p, &before, "a refused step changes nothing");
+                }
+                (Ok(_), Some(code)) => prop_assert!(false, "{:?} applied where {} was due", block, code),
+                (Err(e), None) => prop_assert!(false, "{:?} refused by no rule of design 3.4: {}", block, e),
+            }
+        }
+        for inverse in inverses.iter().rev() {
+            p.apply(inverse).unwrap();
+        }
+        prop_assert!(p.same_content(&original));
+    }
 }
