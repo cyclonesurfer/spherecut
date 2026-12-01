@@ -3239,6 +3239,7 @@ dependencies = [
  "glam",
  "proptest",
  "serde",
+ "serde_json",
  "spherecut-camera",
  "spherecut-sphere",
  "spherecut-testkit",

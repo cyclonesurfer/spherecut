@@ -24,10 +24,10 @@
 //! motion's own Sync (`RIG_FROM_BODY` within 1°, δ_cam within 2 ms on
 //! takes 009 and 010) needs equirect frames rendered from the takes,
 //! which only `spherecut frame` makes (FFmpeg's decode and the stitch);
-//! motion links neither (D100). It belongs to the cli crate's Tier 2c
-//! tests once M4.8 joins motion to the frames, and until then Sync is
-//! checked on Tier 1's synthetic pairs alone (`sync.rs`; worst δ error
-//! 0.83 ms against 1 ms over seeds 10 to 39).
+//! motion links neither (D100). `tier2_visual.rs` runs it on frames
+//! rendered beforehand (`SPHERECUT_M4_PAIRS`, m4-plan amendment 2); the
+//! cli crate's Tier 2c tests take it over once M4.8 joins motion to the
+//! frames.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

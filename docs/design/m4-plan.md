@@ -367,6 +367,51 @@ or on Pat's takes.
     in camera's Tier 2c file, as 10 lists. `spherecut-motion` is built at opt-level 2 in
     dev, as camera and sphere are.
 
+### Amendment 2 (2026-12-01, the visual rotation on Pat's frames, branch `m4/vis`)
+
+On 50 consecutive-frame pairs of take 009 (frames rendered by `spherecut frame`), the
+visual rotation of 8.2 measured 0.79 of the turn SIFT measured (median, 512 × 256),
+0.43° from it, and Sync refused (median residual 0.49°, δ +9.3 ms at 256 × 128). Every
+number below is from those pairs and take 010's 25, against SIFT and against the gyro
+itself (`−M φ_gyro` at δ_cam = −1.5 ms with D107's mount); the method is in
+`motion::visual`'s docs and `crates/motion/tests/tier2_visual.rs` reruns it.
+
+51. **Robust weights (8.2).** The cause was content fixed in the rig above the 15 % mask:
+    the mount around the lenses, Pat's hands, face and body, which least squares weighs
+    against the scene and settles between the scene's turn and none. Proved by: least
+    squares started from SIFT's answer returns to the same 0.79 (the cost's minimum, not
+    the solver); the residual maps at SIFT's turn are bright only on those regions;
+    brightness between frames changes 0.5 %; masking the bottom 32 % instead of 15 % takes
+    the ratio to 0.98. After least squares converges at each level, Gauss-Newton runs on
+    with Tukey's biweight on each residual (c = 4.685 σ, σ = 1.4826 MAD, at least 1/255),
+    in two rounds of σ. Against SIFT at 512 × 256: take 009 0.084°, ratio 1.007; take 010
+    0.180°, 0.985; all 75 pairs 0.094°, 1.000 (256 × 128: 0.110°, 0.182°, 0.119°; ratios
+    1.007, 0.918, 0.999). Against the gyro: 0.056° on 009 (SIFT itself 0.102°), 0.104° on
+    010 (SIFT 0.266°), so SIFT is the noisier reference on 010.
+52. **A band of latitude (8.2).** The template takes only rows within 45° of the rig's
+    horizon. The rolling shutter puts each row on its own time, and the δ that fits the
+    gyro moved with the pixels aligned: −7 ms above 45° alone, −4 ms from 10° to 45°,
+    about −1 ms within ±30° or ±45°, −0.7 ms from SIFT's features. Over the whole sphere
+    (its lower part rejected as rig-fixed) Sync on 009 found −4.0 ms (D107's mount) and
+    −2.8 ms (fitted); with the band, −1.22 ms and −2.32 ms (residual 0.056° and 0.047°,
+    the fitted mount 0.68° from D107's), within 3.4's ±2 ms. The noisy Tier 1 case's worst
+    is 0.100° (was 0.087°, bound 0.15°).
+53. **Working size: 512 × 256 for Sync**, not 8.2's 256 × 128: against the gyro 0.056°
+    and 0.104° (009, 010) against 0.063° and 0.175°; about 0.4 s a pair on one core.
+54. **Sync on take 010** refuses: its 25 pairs have 19 that turn over 1° (Sync needs 20).
+    With 15 allowed, δ is −3.2 ms (D107's mount) and −1.1 ms (fitted, the mount 1.17°
+    off). At 256 × 128 (16 usable) the coarse correlation peaks at +102 ms (r 0.84): with
+    few pairs spread over the take, `|φ|/Δt` changes slowly from pair to pair and the
+    peak is broad, so the ±2 frames of the fine scan miss δ; the median residual's own
+    minimum is at −2 ms. Not fixed: it needs fewer pairs than Sync accepts. A clip's
+    consecutive pairs (hundreds) do not have it.
+55. **Tier 2c** (`crates/motion/tests/tier2_visual.rs`, ignored; `SPHERECUT_M4_PAIRS`
+    names a directory of `sel<tag>.txt`, `luma512/` and SIFT's `sift-pairs.json`, its
+    docs say how to make one): the bounds of items 51 and 52 (all pairs ≤ 0.15°, 009 ≤
+    0.15°, each take's ratio 0.97 to 1.03; Sync on 009 within 2 ms and 1°; 010 refused
+    for too few pairs). This is 8.3's Tier 2c rerun ahead of M4.8 (item 48), on
+    pre-rendered frames.
+
 ## 1. Summary
 
 M4 makes a shaky or tumbling X5 clip play and export level and steady, from the camera's
