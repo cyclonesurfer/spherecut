@@ -99,9 +99,14 @@ impl ViewParams {
     /// view is M3's exactly (D101). `s = DQuat::IDENTITY` still returns
     /// `self` unchanged bit for bit, since normalising would rescale a `q`
     /// whose length is not exactly 1 and change its bits.
-    #[expect(unused_variables, reason = "M4 unit 8B writes the body")]
     pub fn turned(self, s: DQuat) -> ViewParams {
-        todo!("M4 unit 8B")
+        if s == DQuat::IDENTITY {
+            return self;
+        }
+        ViewParams {
+            orientation: (s.inverse() * self.orientation).normalize(),
+            ..self
+        }
     }
 
     /// The frame's rectangle in a `size` target: `framing`'s, or the
@@ -1200,18 +1205,165 @@ mod tests {
         assert!(back.abs_diff_eq(DVec2::new(180.0, 90.0), 1e-9), "{back}");
     }
 
+    /// A grey equirect `w × h` picture whose code at each pixel is
+    /// [`rig_grey`] of its centre's direction: a rig's picture for the
+    /// CPU reference to sample.
+    #[derive(Debug)]
+    struct Grey {
+        layout: spherecut_core::video::PixelLayout,
+        size: (u32, u32),
+        bytes: Vec<u8>,
+        color: spherecut_core::video::ColorInfo,
+    }
+
+    impl spherecut_core::video::VideoPlanes for Grey {
+        fn layout(&self) -> &spherecut_core::video::PixelLayout {
+            &self.layout
+        }
+
+        fn size(&self) -> (u32, u32) {
+            self.size
+        }
+
+        fn plane(&self, index: usize) -> Option<spherecut_core::video::PlaneData<'_>> {
+            (index == 0).then_some(spherecut_core::video::PlaneData {
+                bytes: &self.bytes,
+                stride: self.size.0 as usize,
+                width: self.size.0,
+                height: self.size.1,
+            })
+        }
+
+        fn color(&self) -> &spherecut_core::video::ColorInfo {
+            &self.color
+        }
+    }
+
+    /// The rig's picture by direction (rig frame): smooth, and unlike
+    /// itself under any turn the test makes, a code in `[0, 1]`.
+    fn rig_grey(d: DVec3) -> f64 {
+        0.5 + 0.3 * d.x + 0.12 * d.y - 0.05 * d.z
+    }
+
+    fn grey(w: u32, h: u32) -> Grey {
+        use spherecut_core::video::{
+            Assumed, ChromaSiting, ColorCodes, ColorFamily, ColorInfo, Matrix, PixelLayout,
+            PlaneDesc, Primaries, Range, SampleBytes, Transfer,
+        };
+        let bytes = (0..h)
+            .flat_map(|j| (0..w).map(move |i| (i, j)))
+            .map(|(i, j)| {
+                let uv = DVec2::new(
+                    (f64::from(i) + 0.5) / f64::from(w),
+                    (f64::from(j) + 0.5) / f64::from(h),
+                );
+                (rig_grey(equirect::to_dir(uv)) * 255.0).round() as u8
+            })
+            .collect();
+        Grey {
+            layout: PixelLayout {
+                name: "gray".into(),
+                planes: vec![PlaneDesc {
+                    components: 1,
+                    bytes: SampleBytes::One,
+                    log2_sub: (0, 0),
+                }],
+                family: ColorFamily::Gray,
+                bit_depth: 8,
+                msb_aligned: false,
+            },
+            size: (w, h),
+            bytes,
+            color: ColorInfo {
+                codes: ColorCodes::UNSPECIFIED,
+                range: Range::Full,
+                matrix: Matrix::Bt709,
+                transfer: Transfer::Sdr,
+                primaries: Primaries::Bt709,
+                siting: ChromaSiting::Left,
+                assumed: Assumed::default(),
+            },
+        }
+    }
+
     /// A view `q` (a 90° yaw) turned by `S` (a 30° roll) samples the rig at
     /// `S⁻¹ · q · v` on the CPU reference; controls: `s` for `s⁻¹`, and
     /// `q · S⁻¹` (design 6.2).
     #[test]
-    #[ignore = "M4 unit 8B"]
     fn turned_views_sample_the_rig_at_s_inverse() {
-        todo!()
+        use spherecut_testkit::control::{at_most, must_fail};
+
+        let rig = grey(1024, 512);
+        let size = (48, 48);
+        let lens = Lens::new(Projection::Rectilinear, 70f64.to_radians());
+        // Non-commuting: q's yaw is about +Y, S's roll about −Z, so
+        // `q · S⁻¹` is the roll carried to a pitch, not `S⁻¹ · q`.
+        let q = DQuat::from_rotation_y(-std::f64::consts::FRAC_PI_2);
+        let s = DQuat::from_rotation_z(30f64.to_radians());
+        let view = ViewParams::new(q, lens);
+        let turned = view.turned(s);
+        assert_eq!(
+            (turned.lens, turned.out, turned.framing),
+            (lens, OutKind::Lens, None)
+        );
+        let shown = crate::reference::render_level0(&rig, &turned, size).unwrap();
+        // The worst pixel's distance from the rig's code at `r · v`, `v`
+        // the pixel's view-space ray.
+        let local = ViewParams::new(DQuat::IDENTITY, lens);
+        let worst = |r: DQuat| {
+            let mut worst = 0f64;
+            for j in 0..size.1 {
+                for i in 0..size.0 {
+                    let c = spherecut_sphere::pixel::centre(i, j);
+                    let v = local.dir(size, c.x, c.y);
+                    worst = worst.max((shown.at(i, j)[0] - rig_grey(r * v)).abs());
+                }
+            }
+            worst
+        };
+        // The bound: the source's 8-bit codes and a bilinear tap in
+        // linear light of a smooth picture, at 0.35° a source texel.
+        let bound = 4e-3;
+        let held = worst(s.inverse() * q);
+        assert_eq!(at_most(held, bound).passes(), Some(true), "{held}");
+        let wrong_way = must_fail("s for s⁻¹", at_most(worst(s * q), bound));
+        let wrong_order = must_fail("q · s⁻¹", at_most(worst(q * s.inverse()), bound));
+        // Each differs by far more than the bound.
+        assert!(wrong_way > 10.0 * bound, "{wrong_way}");
+        assert!(wrong_order > 10.0 * bound, "{wrong_order}");
+        println!("turned: worst {held:.2e}; s for s⁻¹ {wrong_way:.3}; q · s⁻¹ {wrong_order:.3}");
     }
 
+    /// Off never turns a view, but `s = I` must leave it as it was, to the
+    /// bit, even for a `q` whose length is not exactly 1, which
+    /// normalising would change.
     #[test]
-    #[ignore = "M4 unit 8B"]
     fn turning_by_identity_leaves_the_view_bit_for_bit() {
-        todo!()
+        use spherecut_testkit::control::must_fail;
+
+        let lens = Lens::new(Projection::Stereographic, 2.0);
+        // A turn whose length is 1 to within an ulp or two, not exactly.
+        let q = (1..=7).fold(DQuat::IDENTITY, |q, k| {
+            q * DQuat::from_euler(glam::EulerRot::YXZ, 0.3 * f64::from(k), 0.17, -0.41)
+        });
+        assert_ne!(q.length_squared(), 1.0, "the test needs a q off length 1");
+        for view in [
+            ViewParams::new(q, lens),
+            ViewParams::equirect(q),
+            ViewParams::new(q, lens).framed(Framing {
+                rect: [3.0, 4.0, 50.0, 60.0],
+                dim: 0.3,
+            }),
+        ] {
+            assert_eq!(view.turned(DQuat::IDENTITY), view);
+        }
+        // Control: the turn's formula with no exception for I changes
+        // `q`'s bits.
+        let formula = (DQuat::IDENTITY.inverse() * q).normalize();
+        must_fail("normalising q", formula == q);
+        // Any other turn is `s⁻¹ · q`, normalised.
+        let s = DQuat::from_rotation_x(0.2);
+        let t = ViewParams::new(q, lens).turned(s);
+        assert_eq!(t.orientation, (s.inverse() * q).normalize());
     }
 }

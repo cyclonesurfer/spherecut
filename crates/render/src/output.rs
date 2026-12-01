@@ -34,9 +34,11 @@ impl FrameViews {
     /// blur's sample count, which a common turn leaves as it was. Off
     /// never calls this (no stabiliser), and `s = I` leaves every view
     /// bit for bit, as [`ViewParams::turned`] does.
-    #[expect(unused_variables, reason = "M4 unit 8B writes the body")]
     pub fn turned(self, s: DQuat) -> FrameViews {
-        todo!("M4 unit 8B")
+        FrameViews {
+            views: self.views.into_iter().map(|v| v.turned(s)).collect(),
+            ..self
+        }
     }
 }
 
@@ -211,8 +213,56 @@ mod tests {
     /// the sample count unturned; control: each sub-view turned at its own
     /// sub-time (design 6.2).
     #[test]
-    #[ignore = "M4 unit 8B"]
     fn blurred_sub_views_share_the_shown_frames_s() {
-        todo!()
+        use spherecut_testkit::control::must_fail;
+
+        let (a, frame_s, t) = (pan(90.0), 1.0 / 30.0, 0.5);
+        let blurred = frame_views(&a, &[], &WIDE, t, frame_s, true);
+        let n = blurred.views.len();
+        assert!(n > 8, "{n} views: the frame must blur");
+        // The shown source frame's `S`, and a camera turning at 200°/s
+        // about its X, whose `S` at each sub-time would differ.
+        let s_at = |t: f64| DQuat::from_rotation_x((200.0 * t).to_radians());
+        let s = s_at(t);
+        let turned = blurred.clone().turned(s);
+        assert_eq!((turned.size, turned.capped), (blurred.size, blurred.capped));
+        assert_eq!(turned.views.len(), n);
+        for (k, (got, was)) in turned.views.iter().zip(&blurred.views).enumerate() {
+            assert_eq!(
+                got.orientation,
+                (s.inverse() * was.orientation).normalize(),
+                "view {k}"
+            );
+            assert_eq!(
+                (got.lens, got.out, got.framing),
+                (was.lens, was.out, was.framing)
+            );
+        }
+        // The blur's count is the unturned one: a common turn leaves the
+        // shutter's displacement where it was.
+        let open = frame_s * SHUTTER;
+        let ends = |s: DQuat| {
+            let v = |t| view_at(&a, &[], &WIDE, t).turned(s);
+            blur::displacement(&v(t - open / 2.0), &v(t + open / 2.0), WIDE.size())
+        };
+        let (plain, common) = (ends(DQuat::IDENTITY), ends(s));
+        assert!((plain - common).abs() < 1e-6 * plain, "{plain} {common}");
+        assert_eq!(blur::sample_count(common).0 as usize, n);
+        // Control: each sub-view turned by `S` at its own sub-time is not
+        // the frame's views turned by one `S`.
+        let times = blur::sample_times(t, open, n as u32);
+        let own: Vec<ViewParams> = blurred
+            .views
+            .iter()
+            .zip(&times)
+            .map(|(v, &tk)| v.turned(s_at(tk)))
+            .collect();
+        let apart = own
+            .iter()
+            .zip(&turned.views)
+            .map(|(a, b)| a.orientation.angle_between(b.orientation))
+            .fold(0.0, f64::max);
+        must_fail("each sub-view at its own time", apart < 1e-9);
+        assert!(apart > 1e-3, "{apart} rad");
     }
 }
