@@ -1073,9 +1073,11 @@ temporary file and renamed over the old): they are hw-test's own
 outputs, which `gui_smoke` clears before each run anyway.
 
 With `--smoke-export <MP4>` (M2.7, DECISIONS D55) the run also exports
-the clip's first 2 s, from the project it opened, or the untitled
-project the app made of a media file, to `MP4` once the run has settled
-(its first second), through the export window's own path: a camera's
+the first 2 s of the clip's trim (all of it when shorter), from the
+project it opened, a `.spherecut` with its own trim, or the untitled
+project the app made of a media file, whose trim is the whole file, to
+`MP4` once the run has settled (its first second), through the export
+window's own path: a camera's
 file exports stitched through its project's rig (M3.11). The export
 stands aside while the clip plays (D56), and once `--smoke-seconds`
 have passed or the clip has ended the viewer stops and the run waits

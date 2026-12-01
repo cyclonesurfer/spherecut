@@ -3,19 +3,19 @@
 *2026-11-01, before M3's code, at main fde9540 (0c0296b's code plus odin's A2 report). Written from
 PLAN.md M3, docs/PROMPT.md (Stitching, Inputs, Testing and the performance targets),
 docs/formats/insta360.md, gopro.md and dji.md, docs/SAMPLES.md (takes 14 to 17, drafted
-2026-11-01 and committed with this plan), DECISIONS.md D1 to D59, the code as M2 and A2 left it, and the
-M3 map (`understand.md` and its six reports, which read all 14 of Pat's X5 files at firmware
+2026-11-01 and committed with this plan), DECISIONS.md D1 to D59, the code as M2 and A2 left it,
+and the M3 map (`understand.md` and its six reports, which read all 14 of Pat's X5 files at firmware
 v1.1.22). Three drafts (risk first, value first, verification first) were scored by three judges.
 This plan starts from the verification draft and takes in what the judges named from the other
 two, with every error they found fixed. Where the judges disagreed, the choice and its evidence
 are given where the choice is made; Appendix B lists them. Tags: **[F]** checked on the code or
 the bytes, **[G]** a guess or proposal, **[C]** computed for this plan from Pat's V3 and V6
-numbers (section 3.4). Section 0 holds the amendments, items 1 to 13. Items 1 and 2, the fresh review
-and the check of its fixes, are folded into the sections below; items 3 on override the sections
-they name, which keep their old text, marked [amendment N] where a reader would trip, except the
-places each item says it changed in place; an amendment wins where the two differ. File:line
-citations in sections 1 to 24 are at fde9540 (read them with `git show fde9540:<path>`, or find the
-symbol); an amendment's are at its own date.*
+numbers (section 3.4). Section 0 holds the amendments, items 1 to 13. Items 1 and 2, the fresh
+review and the check of its fixes, are folded into the sections below; items 3 on override the
+sections they name, which keep their old text, marked [amendment N] where a reader would trip,
+except the places each item says it changed in place; an amendment wins where the two differ.
+File:line citations in sections 1 to 24 are at fde9540 (read them with `git show fde9540:<path>`,
+or find the symbol); an amendment's are at its own date.*
 
 ## 0. Amendments (read first)
 

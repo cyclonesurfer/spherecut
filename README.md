@@ -684,10 +684,17 @@ For development and the tests:
   `SPHERECUT_DEBUG_SKIP_LOCK` work in debug builds only, for the
   contract tests' panics, frame's output race, and a control that turns
   off the lens lock's refusal of a camera's pair (`frame --project` and
-  `render`). `SPHERECUT_FOLDER_CHILD`, `SPHERECUT_FOLDER_DIR`,
-  `SPHERECUT_PAIR_DECODE_RUN`, `SPHERECUT_INSV_EXPORT_RUN` and
-  `SPHERECUT_TEST_HOLD_TEMP_IN` are how a test tells a copy of its own
-  binary, run as a child, what to do.
+  `render`). Five variables are how a test tells a copy of its own
+  binary, run as a child, what to do, and only those tests set them:
+  `SPHERECUT_FOLDER_CHILD` and `SPHERECUT_FOLDER_DIR` (core's
+  `project_folder.rs`: the part the child plays beside a project's lock,
+  and the folder), `SPHERECUT_PAIR_DECODE_RUN` (M3.1's
+  `bench_export_pair_decode`: one run, as JSON, so that the run's peak
+  RSS growth is its own process's, K3), `SPHERECUT_INSV_EXPORT_RUN`
+  (M3.11's `bench_export_4k30_from_insv`: one export run, as JSON,
+  measured the same way, R7) and `SPHERECUT_TEST_HOLD_TEMP_IN` (export's
+  `files.rs`: the folder where the child holds a temporary file until
+  it is killed).
 
 ## Development
 

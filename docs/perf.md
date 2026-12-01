@@ -1418,10 +1418,17 @@ growth in MiB:
 | Vulkan Video download | 226 | 410 | 406 | 497 |
 | Software | 1230 | 2451 | 2452 | 2706 |
 
-Each is the report's own figure (its bench rows at 147 to 187, such as
-225.79 and 1230.06 MiB, rounded as its K3 lines at 387 to 389 round
-them); until 2026-12-01 this table cut four of them instead (422, 225,
-496 and 2451) and gave 2705 for 2706. K3 passes on every path; each pair
+The first three columns are the report's bench rows (147 to 187, to
+two decimals, such as 225.79 and 1230.06 MiB) rounded to the MiB. The
+last is the bound the code computes, `k3` in
+`crates/export/tests/tier2_pair_decode.rs`: `K3_FACTOR` (2.2) × lens
+0's growth before any rounding, 2.2 × 246.36 = 541.99, 2.2 × 225.79 =
+496.74 and 2.2 × 1230.06 = 2706.13 MiB, printed to the MiB in the
+report's K3 lines (387 to 389) and held as 542, 497 and 2706 by
+`tier2_export.rs`'s `k3_bound_mib`. Until 2026-12-01 this table cut
+four figures (422, 225, 496 and 2451, from 422.82, 225.79, 496.74 and
+2451.57) and gave 2705, which no rounding of 2706.13 gives. K3 passes
+on every path; each pair
 run had 10 frames alive at its peak (211 MiB), lens 0 alone 5. In those
 runs alone, Vulkan Video decoded one lens at 155 fps and the pair at 78
 to 79 a lens; VA-API's lens 0 alone at 28.6 and the serial pair's slower
