@@ -41,6 +41,12 @@
 //! * [`fuse`](mod@fuse): gravity fusion, forward and backward, tilt only,
 //!   trusted adaptively, and the bias refitted without a still span
 //!   (m4-plan 6.1 to 6.3).
+//! * [`heading`](mod@heading): the camera's heading from its rates,
+//!   pulled slowly to where it faces, unwrapped, so it holds through flips
+//!   (m4-plan 7.2).
+//! * [`stabilize`](mod@stabilize): the modes Off, Lock, Follow heading and
+//!   Free, their smoothing, and the stabilisation rotation `S` per frame
+//!   (m4-plan 7.1 and 7.3).
 //! * [`synth`]: a synthetic IMU over known trajectories, for tests here
 //!   and downstream (m4-plan 6.4).
 
@@ -48,13 +54,17 @@
 
 pub mod bias;
 pub mod fuse;
+pub mod heading;
 pub mod imu;
 pub mod integrate;
 pub mod mount;
+pub mod stabilize;
 pub mod synth;
 
 pub use bias::{BiasEstimate, BiasSource, estimate_bias};
 pub use fuse::{Fused, FusionParams, FusionReport, ParamError, Refit, fuse};
+pub use heading::{Heading, heading};
 pub use imu::{Gap, ImuError, ImuReport, ImuSample, ImuSeries};
 pub use integrate::{Track, integrate, integrate_from};
 pub use mount::{Mount, MountError};
+pub use stabilize::{CameraTrack, Mode, Settings, SettingsError, TrackError, stabilize};
