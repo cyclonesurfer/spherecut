@@ -86,15 +86,28 @@
 //! long unreadable span with an uncorrected bias), every reading disagrees
 //! and the filter would never correct again. So a pass whose `w_agree` is
 //! 0 at a **settled** sample re-levels from gravity there, as across a
-//! long gap. A sample is settled when it lies in a span at least
-//! [`SETTLE_S`] long whose readings are each within [`SETTLE_MAG_G`] of
-//! 1 g, trusted (`w_mag · w_rate` at least ½, no hold-off), and whose
-//! low-passed directions stay within [`SETTLE_ANGLE`] of the span's first:
-//! gravity, read steadily for over a second. A sustained sideways
-//! acceleration that reads within 0.02 g of 1 g is under 0.2 g and
-//! under 11.3° off vertical, so it cannot alone put `w_agree` at 0 (15°)
-//! and cannot trigger a re-level. The report lists where the final passes
-//! re-levelled ([`FusionReport::lockout_relevels`]).
+//! long gap, when it has a **reason to doubt** its estimate. A sample is
+//! settled when it lies in a span at least [`SETTLE_S`] long whose
+//! readings are each within [`SETTLE_MAG_G`] of 1 g, trusted (`w_mag ·
+//! w_rate` at least ½, no hold-off), and whose low-passed directions stay
+//! within [`SETTLE_ANGLE`] of the span's first: a reading of 1 g, steady
+//! for over a second.
+//!
+//! That is not always gravity. A sustained acceleration `A` at `β` below
+//! the horizontal reads exactly 1 g when `A = 2 sin β`, and then `2β` off
+//! vertical: a car at 0.35 g down a 10° slope (or braking that hard up
+//! one) reads 1.000 g at 20°, so it is settled with `w_agree` at 0, and an
+//! unconditional re-level snapped a correct estimate to an 18.8° lean
+//! (39° on a 20° slope) for as long as it lasted. (Only a horizontal
+//! acceleration within 0.02 g of 1 g is bounded, under 0.2 g and 11.3°.)
+//! So a pass re-levels only when, since the last sample it trusted (any
+//! weight above 0), a gyro axis read at least [`DOUBT_RATE`] (near its
+//! range, where it clips: the documented cause), it crossed a long gap,
+//! or nothing was trusted for over [`DOUBT_UNTRUSTED_S`] (a bias drifting
+//! it unseen; that bounds how long any lockout lasts). The sloped
+//! acceleration is then refused by `w_agree`, and the gyro holds. The
+//! report lists where the final passes re-levelled
+//! ([`FusionReport::lockout_relevels`]).
 //!
 //! The default `agree_end` is 15°, not m4-plan 6.2's 30°, measured on
 //! its car turn: 0.4 g sideways reads 1.077 g (sideways acceleration `h`
@@ -133,8 +146,24 @@
 //! bias left (`k e ≈ −Δb`) and the backward pass's has the other sign, so
 //! `Δb` is the least-squares solution of `Σ P_k Δb = Σ (k e)_bwd − Σ (k
 //! e)_fwd` over the samples with a gain, `P_k = I − û ûᵀ` (the part of
-//! the bias along the body's up never shows, and is left). The fusion is
-//! then run once more with the bias refitted. The signs are the
+//! the bias along the body's up never shows, and is left).
+//!
+//! The normal matrix `A = Σ P_k` is solved in its eigenbasis, and a
+//! direction whose eigenvalue is under [`REFIT_MIN_EIGEN`] of the samples
+//! counted is **left out** (its part of the bias stays as it was): along
+//! the clip's mean up (a level clip's eigenvalue there is 0, the walk's
+//! 0.07), the corrections' small second-order leaks (the passes' `±bτ`
+//! lean, a sway's quadrature lag rectified) would otherwise be amplified
+//! up to 1500-fold into a spurious vertical bias, which no correction sees
+//! and which Lock keeps as a heading drift: 1.5° a minute on the noiseless
+//! walk with a light ridge in its place. Truncating covers a clip held in
+//! two orientations too, which a projection off the mean up would not.
+//!
+//! One step of this least squares is a poorly scaled Newton step (on the
+//! walk it overshoots the bias across the up by about 1.45×), so the
+//! fusion is run again with the bias refitted and the step repeated, up
+//! to [`REFIT_MAX_ROUNDS`] times, until a step is under [`REFIT_TOL`]. The
+//! signs are the
 //! direction **in time** each correction was stepped in, not the pass's:
 //! each pass runs both ways from its anchor (the forward pass backward to
 //! the clip's start, the backward pass forward to its end), and the
@@ -188,6 +217,32 @@ pub const SETTLE_MAG_G: f64 = 0.02;
 /// sample's, radians (2°).
 pub const SETTLE_ANGLE: f64 = 2.0 * DEG;
 
+/// A gyro reading this fast on any axis, rad/s (1000 °/s, half the X5's
+/// 2000 °/s range), is a reason to doubt the estimate (module docs,
+/// "Lockout and its recovery"): near the range a gyro clips.
+pub const DOUBT_RATE: f64 = 1000.0 * DEG;
+
+/// Nothing trusted for longer than this, seconds, is a reason to doubt
+/// the estimate (module docs, "Lockout and its recovery"): a bias left in
+/// drifts it unseen.
+pub const DOUBT_UNTRUSTED_S: f64 = 10.0;
+
+/// The most refits of the bias without a still span (module docs, "The
+/// bias without a still span").
+pub const REFIT_MAX_ROUNDS: usize = 3;
+
+/// A refit's step under this, rad/s (0.005 °/s), ends the refits.
+pub const REFIT_TOL: f64 = 0.005 * DEG;
+
+/// A direction of the refit's normal matrix whose eigenvalue is under this
+/// share of its samples is left out of the refit (module docs, "The bias
+/// without a still span"): the body's up held within about 18° of it.
+pub const REFIT_MIN_EIGEN: f64 = 0.1;
+
+/// A sample whose weight is at least this counts as well trusted in the
+/// report ([`FusionReport::well_trusted_fraction`]).
+pub const WELL_TRUSTED: f64 = 0.9;
+
 /// The fusion's settings (m4-plan 6.1 and 6.2, D102).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FusionParams {
@@ -217,8 +272,9 @@ pub struct FusionParams {
     /// The accelerometer's low-pass cut-off for its direction, Hz. Above
     /// 0; at or above the Nyquist rate (infinity included) it is off.
     pub lowpass_hz: f64,
-    /// A clip with no still span and longer than this, seconds, gets one
-    /// refit of its bias (m4-plan 6.3). 0 or more; infinity: never.
+    /// A clip with no still span whose IMU runs cover more than this,
+    /// seconds (long gaps left out), gets its bias refitted (m4-plan 6.3).
+    /// 0 or more; infinity: never.
     pub refit_min_s: f64,
     /// Rig from body: "heading 0" is the rig's.
     pub mount: Mount,
@@ -348,17 +404,27 @@ impl FusionParams {
 pub struct Refit {
     /// The bias the first fusion used, rad/s (body).
     pub before: DVec3,
-    /// The bias the result used, rad/s (body).
+    /// The bias the result used, rad/s (body). Its part along a direction
+    /// the corrections can't see (module docs) is `before`'s.
     pub after: DVec3,
+    /// How many refitted fusions were run, 0 to [`REFIT_MAX_ROUNDS`] (0:
+    /// the first step was already under [`REFIT_TOL`]).
+    pub iterations: usize,
 }
 
 /// What the fusion found, for the result to say.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FusionReport {
-    /// The share of samples whose weight was above 0 (gravity used).
+    /// The share of samples whose weight was above 0 (gravity used, if
+    /// only a little: on a handheld take far more than the weight's mean).
     pub trusted_fraction: f64,
-    /// The share of samples whose weight was 1 (to 1e-9).
-    pub fully_trusted_fraction: f64,
+    /// The share of samples whose weight was at least [`WELL_TRUSTED`].
+    /// (A weight of exactly 1 needs a reading of exactly 1 g and no
+    /// rotation, which no real IMU gives: the X5 rests at 1.002 g.)
+    pub well_trusted_fraction: f64,
+    /// The mean weight over the samples, 0 to 1: how much gravity was
+    /// used, on the whole.
+    pub mean_trust: f64,
     /// The share of samples in a hold-off.
     pub held_off_fraction: f64,
     /// Spans of samples reading below [`FusionParams::freefall_g`].
@@ -440,12 +506,31 @@ enum Variant {
     FullAttitude,
     /// No re-level after a lockout.
     NoRecovery,
+    /// A re-level after a lockout at any settled sample, with no reason to
+    /// doubt the estimate (the recovery as first built).
+    UngatedRecovery,
+    /// The bias refitted once, by the least squares with a light ridge
+    /// (the refit as first built).
+    RidgeRefit,
+    /// The bias refitted once, truncated (module docs), not iterated.
+    OneRefit,
+}
+
+/// How [`Fit::bias_step`] solves its least squares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Solve {
+    /// In the normal matrix's eigenbasis, its weak directions left out
+    /// (module docs).
+    Truncated,
+    /// With a ridge of 1e-3 of the mean eigenvalue (the control).
+    Ridge,
 }
 
 /// Fuses `series` (m4-plan 6.1 to 6.3): the gyro less `bias`, its tilt
 /// pulled towards gravity where gravity is trusted, forward and backward.
-/// With no still span (`bias` flagged) and a clip over
-/// [`FusionParams::refit_min_s`], the bias is refitted once.
+/// With no still span (`bias` flagged) and runs covering over
+/// [`FusionParams::refit_min_s`], the bias is refitted (module docs, up to
+/// [`REFIT_MAX_ROUNDS`] times).
 ///
 /// # Errors
 ///
@@ -467,24 +552,39 @@ fn fuse_variant(
     variant: Variant,
 ) -> Fused {
     let samples = series.samples();
-    let span = samples[samples.len() - 1].t - samples[0].t;
+    // The time the runs cover: two runs an hour apart are not an hour of
+    // data.
+    let covered: f64 = series
+        .runs()
+        .iter()
+        .map(|r| samples[r.end - 1].t - samples[r.start].t)
+        .sum();
     let prep = Prepared::new(series, params, variant);
-    let first = prep.fit(series, bias.bias, params, variant);
-    let (fit, used, refit) = if bias.source == BiasSource::NoStillSpan && span > params.refit_min_s
-    {
-        let after = bias.bias + first.bias_step(&prep);
-        let second = prep.fit(series, after, params, variant);
-        (
-            second,
-            after,
-            Some(Refit {
+    let mut fit = prep.fit(series, bias.bias, params, variant);
+    let mut used = bias.bias;
+    let refit =
+        (bias.source == BiasSource::NoStillSpan && covered > params.refit_min_s).then(|| {
+            let (solve, rounds) = match variant {
+                Variant::RidgeRefit => (Solve::Ridge, 1),
+                Variant::OneRefit => (Solve::Truncated, 1),
+                _ => (Solve::Truncated, REFIT_MAX_ROUNDS),
+            };
+            let mut iterations = 0;
+            for _ in 0..rounds {
+                let step = fit.bias_step(&prep, solve);
+                if solve == Solve::Truncated && step.length() < REFIT_TOL {
+                    break;
+                }
+                used += step;
+                fit = prep.fit(series, used, params, variant);
+                iterations += 1;
+            }
+            Refit {
                 before: bias.bias,
-                after,
-            }),
-        )
-    } else {
-        (first, bias.bias, None)
-    };
+                after: used,
+                iterations,
+            }
+        });
 
     let n = samples.len();
     let trust: Vec<f64> = (0..n)
@@ -496,7 +596,8 @@ fn fuse_variant(
     let count = |f: &dyn Fn(f64) -> bool| trust.iter().filter(|&&w| f(w)).count() as f64 / n as f64;
     let report = FusionReport {
         trusted_fraction: count(&|w| w > 0.0),
-        fully_trusted_fraction: count(&|w| w >= 1.0 - 1e-9),
+        well_trusted_fraction: count(&|w| w >= WELL_TRUSTED),
+        mean_trust: trust.iter().sum::<f64>() / n as f64,
         held_off_fraction: prep.held.iter().filter(|&&h| h).count() as f64 / n as f64,
         freefall_spans: spans(samples, |s| s.accel.length() < params.freefall_g),
         high_g_spans: spans(samples, |s| s.accel.length() > params.landing_g),
@@ -695,9 +796,10 @@ struct Fit {
 impl Fit {
     /// The bias's change the corrections ask for (module docs, "The bias
     /// without a still span").
-    fn bias_step(&self, prep: &Prepared) -> DVec3 {
+    fn bias_step(&self, prep: &Prepared, solve: Solve) -> DVec3 {
         let mut a = DMat3::ZERO;
         let mut rhs = DVec3::ZERO;
+        let mut count = 0usize;
         for pass in [&self.fwd, &self.bwd] {
             for (i, (q, c)) in pass.orientation.iter().zip(&pass.correction).enumerate() {
                 // The sign is the step's direction in time: forward from
@@ -714,24 +816,87 @@ impl Fit {
                 let u = q.inverse() * DVec3::Y;
                 a += DMat3::IDENTITY - outer(u, u);
                 rhs += sign * *c;
+                count += 1;
             }
         }
-        // A light ridge, so the direction along the body's up, which no
-        // correction sees, stays where it was.
-        let ridge = 1e-3 * (a.x_axis.x + a.y_axis.y + a.z_axis.z) / 3.0;
-        if ridge <= 0.0 {
+        if count == 0 {
             return DVec3::ZERO;
         }
-        let m = a + DMat3::from_diagonal(DVec3::splat(ridge));
-        if m.determinant().abs() < 1e-300 {
-            return DVec3::ZERO;
+        match solve {
+            Solve::Truncated => {
+                // Each sample adds 1 to two eigenvalues, so an eigenvalue
+                // over the count is the mean sin² of the up's angle from
+                // its direction. A weak one is left out: its part of the
+                // bias stays (module docs). A light ridge does not do
+                // that: it amplifies any part of `rhs` along the weak
+                // direction by up to the ridge's inverse.
+                let (values, vectors) = symmetric_eigen(a);
+                let floor = REFIT_MIN_EIGEN * count as f64;
+                (0..3)
+                    .filter(|&k| values[k] >= floor)
+                    .map(|k| {
+                        let e = vectors.col(k);
+                        e * (e.dot(rhs) / values[k])
+                    })
+                    .sum()
+            }
+            Solve::Ridge => {
+                let ridge = 1e-3 * (a.x_axis.x + a.y_axis.y + a.z_axis.z) / 3.0;
+                let m = a + DMat3::from_diagonal(DVec3::splat(ridge));
+                if ridge <= 0.0 || m.determinant().abs() < 1e-300 {
+                    return DVec3::ZERO;
+                }
+                m.inverse() * rhs
+            }
         }
-        m.inverse() * rhs
     }
 }
 
 fn outer(a: DVec3, b: DVec3) -> DMat3 {
     DMat3::from_cols(a * b.x, a * b.y, a * b.z)
+}
+
+/// The eigenvalues of the symmetric `m` and a rotation whose columns are
+/// their unit eigenvectors, in the same order, by cyclic Jacobi.
+fn symmetric_eigen(m: DMat3) -> (DVec3, DMat3) {
+    let mut a = m.transpose().to_cols_array_2d(); // a[i][j] = m_ij
+    let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    for _ in 0..64 {
+        let off = a[0][1] * a[0][1] + a[0][2] * a[0][2] + a[1][2] * a[1][2];
+        let diag = a[0][0] * a[0][0] + a[1][1] * a[1][1] + a[2][2] * a[2][2];
+        if off <= 1e-32 * diag || off == 0.0 {
+            break;
+        }
+        for (p, q) in [(0, 1), (0, 2), (1, 2)] {
+            if a[p][q] == 0.0 {
+                continue;
+            }
+            // The rotation in the (p, q) plane that zeroes a[p][q]:
+            // A ← Jᵀ A J, V ← V J.
+            let theta = (a[q][q] - a[p][p]) / (2.0 * a[p][q]);
+            let t = theta.signum() / (theta.abs() + (theta * theta + 1.0).sqrt());
+            let c = 1.0 / (t * t + 1.0).sqrt();
+            let s = t * c;
+            for row in a.iter_mut() {
+                let (x, y) = (row[p], row[q]);
+                row[p] = c * x - s * y;
+                row[q] = s * x + c * y;
+            }
+            let (rp, rq) = (a[p], a[q]);
+            a[p] = std::array::from_fn(|k| c * rp[k] - s * rq[k]);
+            a[q] = std::array::from_fn(|k| s * rp[k] + c * rq[k]);
+            for row in v.iter_mut() {
+                let (x, y) = (row[p], row[q]);
+                row[p] = c * x - s * y;
+                row[q] = s * x + c * y;
+            }
+        }
+    }
+    let col = |k: usize| DVec3::new(v[0][k], v[1][k], v[2][k]);
+    (
+        DVec3::new(a[0][0], a[1][1], a[2][2]),
+        DMat3::from_cols(col(0), col(1), col(2)),
+    )
 }
 
 /// One pass of the filter.
@@ -787,9 +952,11 @@ fn propagate(
     orientation[anchor] = start;
 
     // Out of a lockout: at a settled sample whose reading the estimate
-    // disagrees with past agree_end, re-level from it (module docs).
-    let mut unlock = |r: DQuat, i: usize| -> DQuat {
-        if variant == Variant::NoRecovery || !prep.settled[i] {
+    // disagrees with past agree_end, re-level from it, given a reason to
+    // doubt the estimate (module docs).
+    let mut unlock = |r: DQuat, i: usize, doubt: &Doubt| -> DQuat {
+        let doubted = variant == Variant::UngatedRecovery || doubt.allows(samples[i].t);
+        if variant == Variant::NoRecovery || !prep.settled[i] || !doubted {
             return r;
         }
         if agree(prep.dir[i], r.inverse() * DVec3::Y, params) > 0.0 {
@@ -840,37 +1007,47 @@ fn propagate(
         }
     };
 
+    // Each direction in time keeps its own reasons to doubt.
+    let mut ahead = Doubt::new(samples[anchor].t);
     for k in anchor..n.saturating_sub(1) {
         let dt = samples[k + 1].t - samples[k].t;
-        orientation[k] = unlock(orientation[k], k);
+        ahead.see(&samples[k]);
+        orientation[k] = unlock(orientation[k], k, &ahead);
         let (c, w, ke) = correct(orientation[k], k);
+        ahead.trusted_if(w, samples[k].t);
         weight[k] = w;
         correction[k] = ke;
         let mut r = (spline::exp(c * dt) * orientation[k] * spline::exp(phi[k])).normalize();
         if series.gap_after(k).is_some_and(|g| g.long) {
             r = relevel(r, k + 1);
+            ahead.flag();
         }
         orientation[k + 1] = r;
     }
+    let mut behind = Doubt::new(samples[anchor].t);
     for k in (0..anchor).rev() {
         let dt = samples[k + 1].t - samples[k].t;
+        behind.see(&samples[k + 1]);
         if k + 1 != anchor {
-            orientation[k + 1] = unlock(orientation[k + 1], k + 1);
+            orientation[k + 1] = unlock(orientation[k + 1], k + 1, &behind);
         }
         let (c, w, ke) = correct(orientation[k + 1], k + 1);
+        behind.trusted_if(w, samples[k + 1].t);
         weight[k + 1] = w;
         correction[k + 1] = ke;
         let mut r = (spline::exp(c * dt) * orientation[k + 1] * spline::exp(-phi[k])).normalize();
         if series.gap_after(k).is_some_and(|g| g.long) {
             r = relevel(r, k);
+            behind.flag();
         }
         orientation[k] = r;
     }
     // The two ends give no step on this pass's side, but have a weight:
     // what the trust and the report show.
-    for i in [0, n - 1] {
+    for (i, doubt) in [(0, &mut behind), (n - 1, &mut ahead)] {
         if i != anchor {
-            orientation[i] = unlock(orientation[i], i);
+            doubt.see(&samples[i]);
+            orientation[i] = unlock(orientation[i], i, doubt);
         }
         weight[i] = correct(orientation[i], i).1;
     }
@@ -882,6 +1059,53 @@ fn propagate(
         weight,
         correction,
         relevels,
+    }
+}
+
+/// A pass's reasons to doubt its estimate, in one direction in time from
+/// its anchor (module docs, "Lockout and its recovery"): since the last
+/// sample it trusted, a gyro axis at [`DOUBT_RATE`] or a long gap crossed,
+/// or nothing trusted for over [`DOUBT_UNTRUSTED_S`].
+#[derive(Debug, Clone, Copy)]
+struct Doubt {
+    /// The last sample's time with a weight above 0 (the anchor's at the
+    /// start).
+    trusted_at: f64,
+    /// A fast rate or a long gap since then.
+    flagged: bool,
+}
+
+impl Doubt {
+    fn new(anchor_t: f64) -> Doubt {
+        Doubt {
+            trusted_at: anchor_t,
+            flagged: false,
+        }
+    }
+
+    /// A sample reached: its gyro may clip.
+    fn see(&mut self, s: &ImuSample) {
+        if s.gyro.abs().max_element() >= DOUBT_RATE {
+            self.flagged = true;
+        }
+    }
+
+    /// A long gap crossed.
+    fn flag(&mut self) {
+        self.flagged = true;
+    }
+
+    /// A sample at `t` had weight `w`: trusted, the doubts are cleared.
+    fn trusted_if(&mut self, w: f64, t: f64) {
+        if w > 0.0 {
+            self.trusted_at = t;
+            self.flagged = false;
+        }
+    }
+
+    /// Whether a lockout re-level at `t` is allowed.
+    fn allows(&self, t: f64) -> bool {
+        self.flagged || (t - self.trusted_at).abs() > DOUBT_UNTRUSTED_S
     }
 }
 
@@ -1118,13 +1342,15 @@ mod tests {
     }
 
     /// Walking, with the X5's own bias (0.13 °/s, m4-plan 3.1): no still
-    /// span, so the bias is refitted: 1° (measured 0.51°; its 0.05 g of
-    /// sideways sway at 0.5 Hz is most of it).
+    /// span, so the bias is refitted: 1° (measured 0.18°, 0.51° with one
+    /// refit; its 0.05 g of sideways sway at 0.5 Hz is most of what is
+    /// left), and held here to 0.3° so that the iterated refit stays.
     #[test]
     fn walk_holds_within_1_deg() {
         let (fused, e) = run(&Trajectory::walk(SECONDS), STILL_BIAS, Variant::Plan);
         let all = worst(&e, |_| true);
         assert_eq!(at_most(all, 1.0).passes(), Some(true), "{all}°");
+        assert_eq!(at_most(all, 0.3).passes(), Some(true), "{all}°");
         assert!(fused.report.refit.is_some());
         assert_eq!(fused.report.bias_source, BiasSource::NoStillSpan);
         // The bob never reaches the hold-off's thresholds.
@@ -1216,9 +1442,9 @@ mod tests {
     }
 
     /// Bias only: 0.5 °/s on each axis and never still: 1° after 10 s
-    /// (measured 0.19°), the bias refitted towards the truth across the
-    /// body's up (the X5's body −X is the rig's up, which no correction
-    /// sees).
+    /// (measured 0.09°; 0.19° with one refit), the bias refitted to the
+    /// truth across the body's up within 0.01 °/s (measured 1e-4; the
+    /// X5's body −X is the rig's up, which no correction sees).
     #[test]
     fn bias_only_holds_within_1_deg_after_10_s() {
         let (fused, e) = run(
@@ -1232,12 +1458,13 @@ mod tests {
         assert_eq!(refit.before, DVec3::ZERO);
         let seen = |v: DVec3| DVec3::new(0.0, v.y, v.z);
         let miss = (seen(refit.after) - seen(BIAS_ONLY_BIAS)).length();
-        assert!(miss < 0.1 * DEG, "{} °/s", refit.after / DEG);
+        assert!(miss < 0.01 * DEG, "{} °/s", refit.after / DEG);
         assert_eq!(fused.report.bias, refit.after);
     }
 
     /// The refit is what keeps the bias-only case level: without it
-    /// (`refit_min_s` past the clip) the same clip leans more.
+    /// (`refit_min_s` past the clip) the same clip leans more; with it,
+    /// it holds 0.2° after 10 s (measured 0.09°).
     #[test]
     fn the_refit_helps_without_a_still_span() {
         let traj = Trajectory::bias_only(30.0);
@@ -1258,6 +1485,7 @@ mod tests {
         let w = worst(&tilt_errors(&traj, &with), |t| t >= 10.0);
         let wo = worst(&tilt_errors(&traj, &without), |t| t >= 10.0);
         assert!(wo > 1.5 * w, "with {w}°, without {wo}°");
+        assert_eq!(at_most(w, 0.2).passes(), Some(true), "{w}°");
         // A clip of 20 s or less gets none.
         let short = Trajectory::bias_only(19.0);
         let s = series_of(&short, &x5_config(BIAS_ONLY_BIAS));
@@ -1268,6 +1496,169 @@ mod tests {
                 .refit
                 .is_none()
         );
+    }
+
+    /// The largest heading drift of a fusion against the truth, degrees:
+    /// the turn about the world's vertical of `R_fused R_true⁻¹`, from
+    /// where it was at the first sample (the fused world's heading is free
+    /// by a constant).
+    fn heading_drift(traj: &Trajectory, fused: &Fused) -> f64 {
+        let mount = x5_mount();
+        let twist = |i: usize| {
+            let truth = traj.world_from_body(fused.times[i], &mount);
+            twist_about_y(fused.world_from_body[i] * truth.inverse())
+        };
+        let first = twist(0);
+        (0..fused.times.len())
+            .map(|i| spline::wrap(twist(i) - first).abs() / DEG)
+            .fold(0.0, f64::max)
+    }
+
+    /// The refit leaves out what no correction sees (module docs): the
+    /// noiseless walk with no bias refits by under 0.005 °/s, and Lock's
+    /// heading keeps within 0.1° of the truth (measured 0.005°, the
+    /// refit's first step 3e-4 °/s, under [`REFIT_TOL`]). Control:
+    /// the light-ridge solve as first built takes a spurious vertical bias
+    /// from the walk's accelerations (0.026 °/s, 1.5° of heading drift).
+    #[test]
+    fn the_refit_leaves_the_vertical_out() {
+        let traj = Trajectory::walk(SECONDS);
+        let config = ImuConfig {
+            mount: x5_mount(),
+            ..ImuConfig::ideal()
+        };
+        let series = series_of(&traj, &config);
+        let bias = estimate_bias(&series);
+        let params = FusionParams::with_mount(x5_mount());
+        let measure = |variant| {
+            let fused = fuse_variant(&series, &bias, &params, variant);
+            let refit = fused.report.refit.unwrap();
+            let step = (refit.after - refit.before).length() / DEG;
+            (step, heading_drift(&traj, &fused))
+        };
+        let (step, drift) = measure(Variant::Plan);
+        assert_eq!(at_most(step, 0.005).passes(), Some(true), "{step} °/s");
+        assert_eq!(at_most(drift, 0.1).passes(), Some(true), "{drift}°");
+        let (step, drift) = measure(Variant::RidgeRefit);
+        must_fail("the ridge refit's step", at_most(step, 0.005));
+        let off = must_fail("the ridge refit's heading", at_most(drift, 0.1));
+        assert!(off > 1.0, "{off}°");
+    }
+
+    /// The refit iterates (module docs): a walk with 0.3 °/s of bias on
+    /// each axis across the body's up (the X5 mount's body Y and Z are
+    /// level) holds 6.4's 1° over the whole clip (measured 0.56°, in three
+    /// refits), the bias found within 0.06 °/s (measured 0.04). Control: one refit overshoots the
+    /// bias by 1.45× and leans 2.7°.
+    #[test]
+    fn the_refit_iterates_to_the_bias() {
+        let traj = Trajectory::walk(SECONDS);
+        let truth = DVec3::new(0.0, 0.3 * DEG, -0.3 * DEG);
+        let series = series_of(&traj, &x5_config(truth));
+        let bias = estimate_bias(&series);
+        let params = FusionParams::with_mount(x5_mount());
+        let measure = |variant| {
+            let fused = fuse_variant(&series, &bias, &params, variant);
+            let refit = fused.report.refit.unwrap();
+            let seen = |v: DVec3| DVec3::new(0.0, v.y, v.z);
+            let miss = (seen(refit.after) - seen(truth)).length() / DEG;
+            let tilt = worst(&tilt_errors(&traj, &fused), |_| true);
+            (tilt, miss, refit.iterations)
+        };
+        let (tilt, miss, iterations) = measure(Variant::Plan);
+        assert_eq!(at_most(tilt, 1.0).passes(), Some(true), "{tilt}°");
+        assert!(miss < 0.06, "{miss} °/s");
+        assert!((2..=REFIT_MAX_ROUNDS).contains(&iterations), "{iterations}");
+        let (tilt, miss, iterations) = measure(Variant::OneRefit);
+        assert_eq!(iterations, 1);
+        let off = must_fail("one refit", at_most(tilt, 1.0));
+        assert!(off > 2.0 && miss > 0.1, "{off}° {miss} °/s");
+    }
+
+    /// The refit's 20 s rule counts the time the runs cover: two 8 s runs
+    /// an hour apart get no refit, and one run of 24 s does.
+    #[test]
+    fn the_refit_counts_covered_time() {
+        let traj = Trajectory::bias_only(24.0);
+        let mut samples = synth::generate(&traj, &x5_config(BIAS_ONLY_BIAS));
+        let params = FusionParams::with_mount(x5_mount());
+        let refits = |samples: Vec<ImuSample>| {
+            let series = ImuSeries::new(samples).unwrap();
+            let fused = fuse(&series, &estimate_bias(&series), &params).unwrap();
+            fused.report.refit.is_some()
+        };
+        assert!(refits(samples.clone()));
+        samples.retain(|s| !(8.0..16.0).contains(&s.t));
+        for s in samples.iter_mut() {
+            if s.t >= 16.0 {
+                s.t += 3600.0;
+            }
+        }
+        assert!(!refits(samples));
+    }
+
+    /// A sustained acceleration that reads 1 g off vertical is no reason
+    /// to re-level (module docs, "Lockout and its recovery"): a level,
+    /// still camera accelerated at `2 sin β` g, `β` below the horizontal,
+    /// for 3 s reads 1.000 g at `2β`, settled, and `w_agree` refuses it; the
+    /// tilt holds within 1° (measured 0.37° and 0.15°), with no re-level. Control:
+    /// re-levelling at any settled sample snaps to the reading, 18.8° at
+    /// β = 10° and 39° at 20°.
+    #[test]
+    fn a_sloped_acceleration_is_no_lockout() {
+        let params = FusionParams::with_mount(x5_mount());
+        for beta in [10.0 * DEG, 20.0 * DEG] {
+            let accel = 2.0 * f64::sin(beta);
+            let traj = Trajectory::from_fn("sloped acceleration", 15.0, move |t| {
+                let ramp = |x: f64| (x / 0.2).clamp(0.0, 1.0);
+                let a = accel * ramp(t - 5.0) * ramp(8.0 - t);
+                (
+                    DQuat::IDENTITY,
+                    a * DVec3::new(beta.cos(), -beta.sin(), 0.0),
+                )
+            });
+            let series = series_of(&traj, &x5_config(STILL_BIAS));
+            let bias = estimate_bias(&series);
+            let run = |variant| {
+                let fused = fuse_variant(&series, &bias, &params, variant);
+                let tilt = worst(&tilt_errors(&traj, &fused), |_| true);
+                (tilt, fused.report.lockout_relevels.len())
+            };
+            let (tilt, relevels) = run(Variant::Plan);
+            assert_eq!(at_most(tilt, 1.0).passes(), Some(true), "{tilt}°");
+            assert_eq!(relevels, 0);
+            let (tilt, relevels) = run(Variant::UngatedRecovery);
+            let off = must_fail("a re-level at any settled sample", at_most(tilt, 1.0));
+            assert!(off > 1.5 * beta / DEG && relevels > 0, "{off}°");
+        }
+    }
+
+    /// The report's trust says something on a real-like reading: still,
+    /// with the X5's noise and its 1.002 g, the mean trust is over 0.95
+    /// and nearly every sample is well trusted. Control: the share whose
+    /// weight is 1 (to 1e-9), the report's first measure, is 0.
+    #[test]
+    fn the_report_measures_trust() {
+        let mut samples = synth::generate(&Trajectory::still(20.0), &x5_config(STILL_BIAS));
+        for s in samples.iter_mut() {
+            s.accel *= 1.002;
+        }
+        let series = ImuSeries::new(samples).unwrap();
+        let fused = fuse(
+            &series,
+            &estimate_bias(&series),
+            &FusionParams::with_mount(x5_mount()),
+        )
+        .unwrap();
+        let r = &fused.report;
+        assert!(r.mean_trust > 0.95, "{}", r.mean_trust);
+        assert!(
+            r.well_trusted_fraction > 0.99,
+            "{}",
+            r.well_trusted_fraction
+        );
+        let full = fused.trust.iter().filter(|&&w| w >= 1.0 - 1e-9).count();
+        assert_eq!(full, 0);
     }
 
     /// Controls (m4-plan 6.4): the adaptive weights forced to 1 (and no
@@ -2007,6 +2398,40 @@ mod tests {
     }
 
     proptest! {
+        /// The refit's eigen-decomposition: for any symmetric matrix
+        /// (sums of `I − u uᵀ` among them, singular or not), `A v = λ v`
+        /// for each column `v`, and the columns are orthonormal.
+        #[test]
+        fn symmetric_eigen_decomposes(
+            d in prop::array::uniform3(-10.0..10.0f64),
+            o in prop::array::uniform3(-10.0..10.0f64),
+            ups in prop::collection::vec(prop::array::uniform3(-1.0..1.0f64), 0..6),
+        ) {
+            let mut m = DMat3::from_cols(
+                DVec3::new(d[0], o[0], o[1]),
+                DVec3::new(o[0], d[1], o[2]),
+                DVec3::new(o[1], o[2], d[2]),
+            );
+            if !ups.is_empty() {
+                m = DMat3::ZERO;
+                for u in &ups {
+                    if let Some(u) = DVec3::from(*u).try_normalize() {
+                        m += DMat3::IDENTITY - outer(u, u);
+                    }
+                }
+            }
+            let (values, vectors) = symmetric_eigen(m);
+            let scale = 1.0 + m.to_cols_array().iter().fold(0.0f64, |a, x| a.max(x.abs()));
+            for k in 0..3 {
+                let v = vectors.col(k);
+                prop_assert!((m * v - v * values[k]).length() <= 1e-12 * scale);
+                for j in 0..3 {
+                    let want = if j == k { 1.0 } else { 0.0 };
+                    prop_assert!((v.dot(vectors.col(j)) - want).abs() <= 1e-12);
+                }
+            }
+        }
+
         /// e_w is horizontal for any orientation and reading, so m4-plan
         /// 6.1's projection onto the horizontal plane changes nothing.
         #[test]

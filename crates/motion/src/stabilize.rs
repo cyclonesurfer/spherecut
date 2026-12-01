@@ -1431,10 +1431,10 @@ mod round_trip {
     /// at frame 0 (m4-plan 7.4), on the cases fusion can make exact
     /// (measured at most 0.002°). Merry-go-round and car turn are held by
     /// fusion's own tilt residual (6.4; measured 0.10° and 0.18°), so to
-    /// 0.25°. The walk is not: fusion's refit of the bias (6.3, no still
-    /// span) takes a spurious 0.026 °/s about the vertical from the walk's
-    /// accelerations, which Lock keeps as a 1.5° turn over 60 s (0.085°
-    /// without the refit); its displayed up is checked instead.
+    /// 0.25°, as is the walk (measured 0.085°): fusion's refit of its
+    /// bias (6.3, no still span) leaves out the vertical it can't see (a
+    /// light-ridge refit took a spurious 0.026 °/s from the walk's
+    /// accelerations there, a 1.5° turn over 60 s).
     #[test]
     fn rung1_lock_exact_imu() {
         for traj in Trajectory::cases(synth::DEFAULT_DURATION_S) {
@@ -1442,11 +1442,6 @@ mod round_trip {
             let cam = camera(&traj, &config(&traj, false), true);
             let lock = stabilize(&cam, &times, 0.0, &settings(Mode::Lock));
             let name = traj.name();
-            if name == "walk" {
-                let up = worst(up_error(&traj, &lock, &times));
-                assert_eq!(at_most(up, 0.5).passes(), Some(true), "{name}: {up}°");
-                continue;
-            }
             let bound = if UNACCELERATED.contains(&name) {
                 0.05
             } else {
@@ -1584,11 +1579,10 @@ mod round_trip {
     /// output with an exact IMU, is the true trajectory's heading (7.2)
     /// smoothed (7.3), up to the constant the fused world's heading is
     /// free to differ by, within 0.05° on every case (measured at most
-    /// 0.0043°, the car turn) but the walk, whose fusion turns by 1.5° over
-    /// 60 s (fusion's refit of the bias, see `rung1_lock_exact_imu`), held
-    /// to 2°. The cases turn by up to 4320°, so a heading at the wrong
-    /// times or `R_y` with the wrong sign fails; the control is the sign
-    /// flipped on the merry-go-round.
+    /// 0.0043°, the car turn; the walk 0.0036°, 1.5° before its refit left
+    /// out the vertical, see `rung1_lock_exact_imu`). The cases turn by up
+    /// to 4320°, so a heading at the wrong times or `R_y` with the wrong
+    /// sign fails; the control is the sign flipped on the merry-go-round.
     #[test]
     fn rung1_follow_shows_the_true_heading() {
         let sigma = Settings::default().smoothing_s;
@@ -1609,7 +1603,7 @@ mod round_trip {
             let want = smooth(&times, &raw, sigma);
             let off = drift(&shown, &want);
             let name = traj.name();
-            let bound = if name == "walk" { 2.0 } else { 0.05 };
+            let bound = 0.05;
             assert_eq!(at_most(off, bound).passes(), Some(true), "{name}: {off}°");
             if name == "merry-go-round" {
                 let flipped: Vec<f64> = shown.iter().map(|h| -h).collect();
