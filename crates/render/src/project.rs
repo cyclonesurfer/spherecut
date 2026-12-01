@@ -98,7 +98,9 @@ impl ViewParams {
     /// Off never calls this: `stabilizer_for` gives `None` for Off, so the
     /// view is M3's exactly (D101). `s = DQuat::IDENTITY` still returns
     /// `self` unchanged bit for bit, since normalising would rescale a `q`
-    /// whose length is not exactly 1 and change its bits.
+    /// whose length is not exactly 1 and change its bits. Only `+I` is
+    /// bit-identical: `-I`, the same rotation, goes through the formula
+    /// and gives `-q` renormalised, the same view with other bits.
     pub fn turned(self, s: DQuat) -> ViewParams {
         if s == DQuat::IDENTITY {
             return self;

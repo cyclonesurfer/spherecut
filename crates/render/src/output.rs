@@ -227,12 +227,17 @@ mod tests {
         let turned = blurred.clone().turned(s);
         assert_eq!((turned.size, turned.capped), (blurred.size, blurred.capped));
         assert_eq!(turned.views.len(), n);
+        // One `S` for all: each sub-view's left factor `got_k · q_k⁻¹` is
+        // the same `S⁻¹`, which the order `q_k · S⁻¹` (its conjugate by
+        // each `q_k`) or a per-view `S` would not give.
         for (k, (got, was)) in turned.views.iter().zip(&blurred.views).enumerate() {
-            assert_eq!(
-                got.orientation,
-                (s.inverse() * was.orientation).normalize(),
-                "view {k}"
-            );
+            let left = got.orientation * was.orientation.inverse();
+            // By components, either sign: `angle_between`'s acos is only
+            // good to about 3e-8 rad near 0.
+            let off = (left - s.inverse())
+                .length()
+                .min((left + s.inverse()).length());
+            assert!(off < 1e-12, "view {k}: left factor {off} from S⁻¹");
             assert_eq!(
                 (got.lens, got.out, got.framing),
                 (was.lens, was.out, was.framing)

@@ -57,12 +57,13 @@ const DURATION_S: f64 = 10.0;
 /// The source's frame rate; Lock is made over every frame.
 const FPS: f64 = 30.0;
 
-/// The frames compared: every `STEP`-th of the first [`COMPARED_S`], 16
-/// frames, three of them inside the first flip (2.33, 2.67 and 3 s) and
-/// the walk's sway through most of a cycle. Each is drawn six times on
-/// the equirect and four on the pair, 4 to 6 ms a draw on lavapipe,
-/// so the frames are what the budget buys.
-const STEP: usize = 10;
+/// The frames compared: every `STEP`-th of the first [`COMPARED_S`], 13
+/// frames (0 to 4.8 s), two of them inside the first flip (2.4 and
+/// 2.8 s) and the walk's sway through most of a cycle. Each is drawn six
+/// times on the equirect and four on the pair, 4 to 6 ms a draw on
+/// lavapipe, so the frames are what the budget buys: 16 frames (`STEP`
+/// 10) took 1.85 to 2.15 s, over the 2.0 s share.
+const STEP: usize = 12;
 const COMPARED_S: f64 = 5.0;
 
 /// The procedural scene by world direction: motion's rung 2 scene
