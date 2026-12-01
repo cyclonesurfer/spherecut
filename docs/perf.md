@@ -272,11 +272,14 @@ Current benchmarks:
   busy time a frame in ms (`…: decode`, `render`, `readback`, `encode`,
   `finish`): decode, render and encode run at once on threads of their
   own, so the busiest sets the pace. A note per row gives its frames,
-  size, encoder and where it decoded, and another the machine's memory
+  size, encoder and where it decoded, another the machine's memory
   as each run began, the warm-up first, and its change over the run
   (F094: `MemAvailable`, `Cached`, `compact_stall`,
   `thp_fault_fallback` and THP's `enabled` and `defrag` settings, as
-  `spherecut_testkit::memory` reads them). It **gates** on the first
+  `spherecut_testkit::memory` reads them), and since the M3.11 fix
+  round another what F052's `color` check found in the last run's file
+  (the tags, each the one the encoder asked for, which the export
+  fails closed without; M3.11's H4). It **gates** on the first
   row only, H.264 at High from the 5.7K clip at 30 fps or more (PLAN's
   real-time export); the other three are recorded. After them comes
   F095's row, `export 4k30 h264_vaapi high, vulkan video decode`: the
@@ -305,7 +308,8 @@ Current benchmarks:
   doctor finds each working, each exporting 2 s of the 5.7K 8-bit clip
   to 3840×2160 once: `export levels <encoder> <level> (<n>): speed`
   (fps), `…: worst luma PSNR` (dB, frames 0, 10, … 50 against the
-  parity reference rendered on the same GPU) and `…: bitrate` (Mb/s). It
+  parity reference rendered on the same GPU) and `…: bitrate` (Mb/s),
+  with a note of what each file's `color` check found (H4). It
   gates nothing: a level that fails is noted as not measured. The
   export uses 29 for High and 3 for Medium and Small
   (`EncoderSetup::vaapi`).
@@ -507,7 +511,9 @@ project each time with the source decoded on VA-API, and notes each
 export's worst luma PSNR and SSIM over every frame against the parity
 reference rendered on the same GPU, and its bitrate; VA-API's floors
 are odin's measures less 3 dB and 0.003, software's PLAN's 40 dB and
-0.98. `export_360_8k_vaapi` exports 2 s of the 8K perf clip to 360 at
+0.98. Since the M3.11 fix round it, `export_360_8k_vaapi` and the two
+benchmarks above also note what each file's F052 `color` check found
+(M3.11's H4), and a file with no `color` check fails the test. `export_360_8k_vaapi` exports 2 s of the 8K perf clip to 360 at
 7680×3840 through av1_vaapi where doctor finds it working, else
 hevc_vaapi, reads V1 and V2 back and has A1's `check` pass it for
 `youtube_360`; since M3's review fixes it records its frames a second

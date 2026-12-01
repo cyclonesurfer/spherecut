@@ -13,6 +13,11 @@
 //!   at the output's size (odin's VCN 4 padded a 1080 × 1080 AV1 to
 //!   1088 × 1082), and where AV1 works, a square one goes to libsvtav1,
 //!   which `auto` says.
+//!
+//!   It and the next three note, for each file they export, what F052's
+//!   `color` check found (`note_color`: the tags, each the one the
+//!   encoder asked for, since the export fails closed where one differs;
+//!   a file with no `color` check fails the test): M3.11's H4.
 //! - `export_360_8k_vaapi`: 2 s of the 8K perf clip to 360 at 7680×3840,
 //!   in AV1 where doctor finds av1_vaapi working, else HEVC: V1 and V2
 //!   read back, and A1's `check` passing it for `youtube_360`. Its frames
@@ -60,9 +65,9 @@
 //!   test builds from the file's calibration and the built-in table's
 //!   geometry (real footage has no truth, so the reference and the export
 //!   share the probe and the table), at M2's VA-API floors; each export's
-//!   worst and median are noted. Controls on the flat H.264 export, each
-//!   required to miss: lens 1 a frame late, both late, and gains of 1.25
-//!   and 0.8.
+//!   worst and median are noted, and what its `color` check found.
+//!   Controls on the flat H.264 export, each required to miss: lens 1 a
+//!   frame late, both late, and gains of 1.25 and 0.8.
 //! - `rung4_on_the_hardware_adapter`: rung 4's four cells of 11.5's
 //!   fixture (tests/stitched.rs), exported on the hardware adapter,
 //!   decoded where doctor's checks pick, and on lavapipe in software, each
@@ -124,7 +129,7 @@ use spherecut_export::encoder::quality_level::{
     BALANCED, HIGH_QUALITY, PRE_ENCODE, QUALITY, VALID, VBAQ,
 };
 use spherecut_export::{
-    DecodeReport, Decoder, ExportFault, ExportJob, Fallback, FramePlan, Report, StageTimes,
+    Checked, DecodeReport, Decoder, ExportFault, ExportJob, Fallback, FramePlan, Report, StageTimes,
 };
 use spherecut_media::backend::{
     DecodeMode, FfmpegBackend, MediaBackend, NextFrame, SeekMode, SeekOutcome, VideoFrame,
@@ -241,6 +246,28 @@ fn export_on(gpu: &Gpu, project: &Project, encoder: EncoderChoice, out: &Path) -
     with_encoder(&mut p, encoder);
     run(ExportJob::new(p, out, gpu.clone()))
         .unwrap_or_else(|e| panic!("{} through {encoder:?}: {e}", out.display()))
+}
+
+/// What F052's `color` check found among a finished file's `checks`:
+/// the tags it read, each the one the encoder asked for (the export fails
+/// closed where one differs), or why there is none.
+fn color_found(checks: &[Checked]) -> Result<&str, String> {
+    checks
+        .iter()
+        .find(|c| c.name == "color")
+        .map(|c| c.found.as_str())
+        .ok_or_else(|| {
+            let names: Vec<&str> = checks.iter().map(|c| c.name).collect();
+            format!("no color check among the file's checks {names:?}")
+        })
+}
+
+/// H4's line for the report: F052's `color` check of the file `what`
+/// names, which its export `r` passed ([`color_found`]), noted; a file
+/// whose checks hold no `color` fails the test.
+fn note_color(what: &str, r: &Report) {
+    let found = color_found(&r.checks).unwrap_or_else(|why| panic!("{what}: {why}"));
+    bench::note(format!("{what}: F052's color check passed: {found}"));
 }
 
 /// The worst luma PSNR and SSIM of `out`, `project`'s export, against
@@ -406,6 +433,7 @@ fn export_vaapi_matches_software() {
             let r = export_on(&gpu, &p, choice, &out);
             assert_eq!(r.encoder, encoder, "{name}");
             assert_eq!(r.fallback, None, "{name}: {encoder}");
+            note_color(&format!("{name} through {encoder}"), &r);
             assert_eq!(r.ten_bit, c.yuv == YuvLayout::I010, "{name}: {encoder}");
             assert_eq!(
                 (r.decode.path, &r.decode.fallback),
@@ -450,11 +478,13 @@ fn export_vaapi_matches_software() {
             "{f:?}"
         );
         let (psnr, ssim) = worst_against_reference(&gpu, &p, &out, YuvLayout::I420);
-        eprintln!("square AV1 through libsvtav1: worst luma PSNR {psnr:.2} dB, SSIM {ssim:.5}");
+        say(&format!(
+            "square AV1 through libsvtav1: worst luma PSNR {psnr:.2} dB, SSIM {ssim:.5}"
+        ));
         std::fs::remove_file(&out).ok();
         ran.push("AV1 square, through libsvtav1".into());
     }
-    eprintln!("ran {ran:?}");
+    say(&format!("export parity ran {ran:?}"));
 }
 
 /// A1's `check` of `file` for `target`: its result.
@@ -490,6 +520,7 @@ fn export_360_8k_vaapi() {
     let r = export_on(&gpu, &p, EncoderChoice::Vaapi, &out);
     assert_eq!((r.encoder, r.size, r.frames), (encoder, (7680, 3840), 60));
     assert_eq!(r.fallback, None);
+    note_color(&format!("360 at 7680x3840 through {encoder}"), &r);
     // FFmpeg's own demuxer read the file before it was put in place. The
     // perf clip has no audio, so there is no ffmpeg_ambix.
     let names: Vec<&str> = r.checks.iter().map(|c| c.name).collect();
@@ -498,11 +529,11 @@ fn export_360_8k_vaapi() {
     }
     let fps = r.frames as f64 / r.elapsed.as_secs_f64();
     let mbps = r.bytes as f64 * 8.0 / r.duration.to_secs_f64() / 1e6;
-    eprintln!(
+    say(&format!(
         "360 at 7680x3840 through {encoder}: {fps:.1} fps, {mbps:.1} Mb/s, decoded on {}, {:?}",
         r.decode.path, r.stages
-    );
-    // The report's rows, which the line above never reaches.
+    ));
+    // The report's rows, beside the line above's note.
     bench::record(&format!("360 8k export {encoder}"), fps, "fps");
     bench::record(&format!("360 8k export {encoder}: bitrate"), mbps, "Mb/s");
 
@@ -695,6 +726,7 @@ fn bench_export(
             .map_or(String::new(), |f| format!(" (fell back: {})", f.reason)),
     ));
     bench::note(memory_note(name, &records));
+    note_color(name, &r);
     bench::record_runs(name, &fps, "fps");
     let per_frame = |d: Duration| d.as_secs_f64() * 1e3 / r.frames as f64;
     for i in 0..parts(&r.stages).len() {
@@ -932,6 +964,7 @@ fn bench_export_vaapi_levels() {
                     continue;
                 }
             };
+            note_color(&name, &r);
             let got = sampled(&out, &which);
             let psnr: Vec<f64> = got
                 .iter()
@@ -1970,6 +2003,30 @@ fn the_insv_bench_measures_a_small_pair() {
     );
 }
 
+/// Tier 1's hold on H4's note ([`color_found`]): a file's checks with
+/// F052's `color` among them give what it found. Controls: the checks
+/// with `color` taken out, and none at all.
+#[test]
+fn the_color_note_reads_the_files_color_check() {
+    let check = |name: &'static str, found: &str| Checked {
+        name,
+        found: found.to_owned(),
+    };
+    let tags = "range tv, matrix bt709, transfer bt709, primaries bt709";
+    let checks = [
+        check("probe", "mp4"),
+        check("color", tags),
+        check("frames", "60"),
+    ];
+    assert_eq!(color_found(&checks), Ok(tags));
+    let why = must_fail(
+        "checks with no color check give one",
+        color_found(&[check("probe", "mp4"), check("frames", "60")]),
+    );
+    assert!(why.contains("no color check"), "{why}");
+    must_fail("no checks give a color check", color_found(&[]));
+}
+
 /// Tier 1's hold on F095's row's gate ([`vulkan_decodes`]): doctor's
 /// Vulkan Video check of the clip's format working lets the row run,
 /// and so does one among others. Controls, each a set of checks that
@@ -2423,8 +2480,7 @@ fn stitched_export_matches_preview() {
         let began = Instant::now();
         let r = run(job).unwrap_or_else(|e| panic!("clip 1 {what}: {e}"));
         let took = began.elapsed().as_secs_f64();
-        let names: Vec<&str> = r.checks.iter().map(|c| c.name).collect();
-        assert!(names.contains(&"color"), "clip 1 {what}: checks {names:?}");
+        note_color(&format!("clip 1 {what} on {adapter}"), &r);
         let yuv = if r.ten_bit {
             YuvLayout::I010
         } else {
