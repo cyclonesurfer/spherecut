@@ -609,6 +609,124 @@ the Sync rerun: 148a530, 4dbae30, 8d963c9, a83078c, 31fecf8, bf80301 and its fix
     moved above the frame's match in `pipeline.rs` (the shown time is needed before the
     views turn, and `shown` can't be called twice).
 
+### Amendment 4 (2026-12-01, M4.9's build, branch `m4/app`)
+
+M4.9 was built by workflow units on `m4/app`, cut from `m4/int` at 7f6b438 (M4.7 and M4.8
+on M3.11's branch; none of it on main yet): T3, the types (3eca001, its fix round
+35c4d16), then 9B (telemetry, probe's `imu`, ambiX turned: ea0aaf5, fix round 1e7b6a8) and
+9A (the viewer's `S`, the Stabilize pane, Sync: 85c0887, fix round a5a6777), each with one
+reviewer, then the docs and check (9C). M3.13 and M3.14 had not merged, so the two
+routing tests that wait for them stay ignored stubs (item 79). Items 73 to 80 replace or
+add to section 11's M4.9 row and amendment 3 item 67 where they say otherwise; D111 and
+D112 record the decisions.
+
+73. **The viewer turns by `S` at the presented pair's time.** `AppState.stab`
+    (`StabState`) holds the clip's motion, the `Stabilizer` shown, the job making the next
+    and what it was asked for; `stab_tick` starts one job at a time
+    (`media::motion::stabilizer_for` off the UI thread) when the open media's block, or
+    the pane's preview, changes, and the viewer shows the last `Stabilizer` meanwhile. The
+    stitched draw and the overview are turned at the presented pair's `frames[0].time`
+    (D67: one time a pair), not the playhead's, so a frame behind the playhead keeps its
+    own `S` (the test's control: `S` at the playhead). Frames outside the IMU's span are
+    shown as at Off, with `outside_why`'s words. A failure is a `NoticeKind::Motion` notice
+    in `not_stabilized`'s words, taken down by any result at Off; Sync's refusal is a
+    notice of its own (`NoticeKind::Sync`), which no stabiliser job takes down. At Off the
+    motion is read only once the pane has been seen (the telemetry strip needs it), and a
+    hidden pane stops those reads. Picking stays in the display frame;
+    `AppState::rig_view` (viewer.rs) is the one helper a rig-space pick maps through.
+74. **Where 9A's code went, against the design.** `stab_tick` is in `stabilize.rs`, not
+    `reframe.rs` (design 5.1), and is called from `tick` with one line in app.rs; the
+    never-blocks case is in a new `app/tests/never_blocks_stabilize.rs`, not M3.11's
+    `never_blocks_camera.rs`; `StabState.wanted` is `Option<Wanted>` (media, path, block),
+    not `Option<Stabilize>`, since the job needs the file and the media's id; the window
+    tests are in a new `app/tests/stabilize.rs`. All four keep M4.9 out of the files M3.13
+    changes (item 79). Old saved layouts needed no code: `with_every_pane` puts Stabilize
+    after Stitch in Curves' tabs (`an_old_layout_gains_the_pane`, through eframe's storage).
+75. **The Stabilize pane** (design 5.2): the mode (one edit "Stabilize: Lock" and so on),
+    Smoothing, Heading offset and Max correction as one `Gesture` each, previewed through
+    `Doc.stabilize_preview` while dragged and one step on let-go (the test's drag previewed
+    2.7, 3.8, 5.0 and 6.1 s and stored 6.1), Lock here (`reference_s` to the playhead), Sync
+    with Cancel and Reset, a status line and the telemetry strip (rate, |a| with the 0.5 g
+    and 1.5 g lines, trust, freefall and high-g spans, the playhead; per-column min and max
+    made in the job; a click seeks). Off stays on while the stored block isn't Off, also
+    when the motion can't be read, so a file without an IMU stored at Lock goes back to
+    Off in one step. A media that isn't a camera's pair has its controls off with
+    `validate`'s words (amendment 3 item 63).
+76. **Sync in the app** (design 5.3): its own job reading frames through
+    `export::visual::visual_pairs` a second at a time (`SYNC_CHUNK_S`), standing aside while
+    the viewer plays (at most 1 s without a UI pass), 10 s around the playhead widening to
+    the clip, then `motion::sync` with the file's mount: one edit "Sync" or a notice in
+    `SyncRefusal`'s words; an end for a file other than the one it started on is dropped.
+    For a pts clock the search is centred at the IMU's first sample less the first frame's
+    time. Measured on a swinging synth rig whose IMU is written 50 ms early: −50.87 ms found
+    from 24 frames in 2.23 s (debug, 4 cores); on a pts clock 30 s later 30947.5 ms against
+    30948.4 written; the controls (the opposite sign, a pts search centred on 0) refuse.
+    A 1 s clip's Sync ended 1.43 s after the viewer paused.
+77. **`analyze kind: "telemetry"`** (D112). The result as design 5.4 has it, with these
+    differences: the totals are in `summary` (`rate_dps` mean and max, `accel_g` min and
+    max, `freefall_s`, `high_g_s`, `trusted`, and `event_count`, the events' total, of
+    which `LISTED` are given); `imu` adds `lead_in_assumed`, and `bias_from` is `still`,
+    `refit` or `none`; a file without an IMU M4 can use is the new **error** code `no_imu`
+    (beside M4.7's warning of that name), with `MotionError`'s words. No warning codes of
+    its own: what was assumed is in `imu`. The schema's description is only "telemetry: a
+    camera's IMU.", since `tools/list` is at 12,274 of 12,288 bytes and A1's share at 7,148
+    of 7,168. On Pat's takes, through `spherecut call`, debug build, 0.09 to 0.20 s a call
+    with the process's start: take 008 (tripod) no events, the rate at most 10.8 °/s, the
+    bias from a still span (−0.1335, 0.0239, 0.0569 °/s), trust 0.99; take 009 twelve
+    events (ten high g, two freefall) from 11.5 to 21.6 s, the rate at most 283.8 °/s, |a|
+    0.25 to 4.4 g, the bias refitted, trust 0.23; take 010 59 events, the twenty listed all
+    between 13.42 and 13.57 s (one knock's ringing, each crossing of 1.5 g its own event,
+    item 80). No take turns at 1000 °/s, so `fast_turn` is unseen on real footage. 8.3 to
+    10.2 KB at 50 buckets; 32,289 bytes at 200 (synth), the events 1,549 bytes for 20.
+78. **probe's `imu`** (design 5.4): `samples` from record 3's size in the trailer's index,
+    `rate_hz` from two 20-byte reads (`camera::insta360::imu_ends`, equal to `imu_span` of
+    the payload with every middle byte unreadable), `form` and `model_measured`; null when
+    the file has no record 3, an empty one, or no metadata. In `spherecut probe --json`'s
+    report (`imu`, after `exposure_entries`), its text (an `imu` line) and agents' `probe`.
+    On Pat's seven masters: 3,360 to 64,080 samples at 1004.87 to 1005.09 Hz, raw form, a
+    measured model; an LRV reports its master's record. `CameraFile` loses `Eq` (an f64).
+79. **ambiX turned in the 360 export** (D111). `audio::turns(output, stabilised)` is true
+    for an equirect output whose orientation isn't the identity or a media with a
+    stabiliser; `run`, `needed_bytes` and `planned` pass it to `choose` alike, so a copy
+    that would turn is encoded again with `audio_encoded` ("the ambiX audio is encoded
+    again to turn it with the picture") and `ambix_not_turned` is no longer raised (its code
+    stays, D27). `Turn::of` builds `R = O⁻¹ · S` beside the plan at the `Feed::open` call
+    and `Decoded::push` turns each block by `rotate_block` from its first sample's clip
+    time to the next block's. The Lock test runs on a stitched 128² pair (`moving_spec`,
+    15 frames), since `validate` refuses Lock on an equirect source (D110), with synth's
+    ambiX source fixed in the rig: Lock carries it to az + 30t within 2° (control: the
+    unturned field stays at az); the export took 1.44 to 2.43 s on lavapipe. A fourth
+    caller of `choose`, `copy_refusal` (the export window's Copy), was found at T3: it keeps
+    its signature and `copy_refusal_turning(path, output, turns)` is added beside it, but
+    the window (app's `export.rs`, M3.13's file) still calls the old one, so for a
+    stabilised ambiX file it can offer Copy while the export encodes (Known issues; the
+    switch is one line after M3.13 merges). export now depends on audio, so export and,
+    through it, the agent link cpal and ALSA. **For the merge with M3.13**: app.rs's
+    `Pane` enum, `SIDE`, `title` and dispatch gain a line each and two doc comments were
+    reworded (on a conflict take M3.13's text and add Stabilize); `InsvSpec.audio` is a
+    new required field, so any full `InsvSpec { .. }` literal M3.13 adds needs `audio:
+    InsvAudio::Stereo`; its seam drag routes through `AppState::rig_view` and un-ignores
+    `a_seam_drag_under_lock_keeps_its_point`; M3.14's proxy un-ignores
+    `a_proxy_frame_is_stabilised_at_its_masters_time`.
+80. **Tier 1 time** (section 7's M4.9 row: kittests 7 s, agent 2 s, export ambiX 3 s),
+    each test alone in the dev profile on 4 shared cores: the pane's window tests 23.2 s
+    (`sync_stands_aside_while_playing_and_ends_in_one_edit` 6.6 s, the others 1.7 to 2.9
+    s; the binary 14.5 s in parallel), `never_blocks_stabilize` 3.2 s, agents' telemetry
+    2.0 s, export's ambiX 4.4 s (the Lock export 2.1 s). Over budget, so, on amendment 3
+    item 71's precedent (Pat's card on M4.8's Tier 1 pending), six window tests and
+    export's `ambix_turns_with_the_stabilised_picture` joined `check --merge`'s heavy set
+    by name (`Why::Stabilize`): `the_smoothing_drag_is_one_gesture_and_previews`,
+    `the_viewer_draws_through_s`, `lock_here_sets_the_reference_to_the_playhead`,
+    `an_equirect_media_turns_the_pane_off_with_validates_words`,
+    `sync_stands_aside_while_playing_and_ends_in_one_edit` and
+    `sync_finds_the_offset_written_into_the_imu`, 18.9 s alone. Tier 1 keeps
+    `the_pane_sets_lock_in_one_undo_step`, `a_file_without_imu_turns_the_pane_off_with_words`,
+    `an_old_layout_gains_the_pane` and the never-blocks case (7.4 s), agents' telemetry and
+    export's other ambiX tests (2.3 s). Left open, for M4.10's eye or a later slice:
+    telemetry lists each crossing of a threshold as an event, so a knock's ringing fills
+    `LISTED` (take 010). Whether to merge spans closer than a few tens of ms is for take
+    18's Tier 2c row and Pat's look (M4.10).
+
 ## 1. Summary
 
 M4 makes a shaky or tumbling X5 clip play and export level and steady, from the camera's
@@ -1079,7 +1197,7 @@ M4 builds the rotation only; decoding to stereo or binaural is M6's.
 | **M4.6** Ambisonics | 9 | `audio/src/ambix.rs` (new) | none |
 | **M4.7** Schema | each media's `stabilize {mode, smoothing_s, heading_offset_deg, max_correction_deg, reference_s, sync_offset_ms}` (schema 4, amendment 3 items 59 and 60); edits; validate; agents' `set_stabilize` | core::project, agent | M3's last schema change (M3.11, amendment 3 item 59) |
 | **M4.8** Render and export | `S(t)` in the view uniform (as `S⁻¹ · q`, amendment 3 item 57); the export, `frame --project`, `render` and agents' project renderers look it up per shown frame in one `StabilizedTrack` (the viewer's lookup moved to M4.9, amendment 3 item 66); `frame --stabilize`; the GPU round-trip rung; 8.3's Tier 2c Sync rerun on takes 009 and 010 (amendment 1, item 48) | render, media, export, cli, agent | M3's render changes (M3.11) |
-| **M4.9** The app and agents | the viewer's `S` (from M4.8, amendment 3 item 66), the Stabilize pane, a telemetry strip (rate, |a|, trusted or not), Sync; `analyze` `telemetry`; ambiX passthrough rotated in the 360 export | app, agent, export | M4.7, M4.8 |
+| **M4.9** The app and agents | the viewer's `S` (from M4.8, amendment 3 item 66), the Stabilize pane, a telemetry strip (rate, |a|, trusted or not), Sync; `analyze` `telemetry`; ambiX passthrough rotated in the 360 export | app, agent, export (built on `m4/app`, amendment 4) | M4.7, M4.8 |
 | **M4.10** Hardware and Pat's eye | odin Tier 2 (playback with Lock and Follow at 8K30 holds M3's rates), Pat's check of takes 009, 010 and 18 by eye: horizon, smoothness, no wobble at flips | hw reports | odin after M3's owed runs |
 
 M4.1 to M4.6 run now, in parallel with M3, as workflow units (two building at once at

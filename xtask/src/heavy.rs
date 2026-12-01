@@ -11,7 +11,10 @@
 //! SHA-256 vector, the CLI's `frame --stabilize` and `frame --project`
 //! against `render` under Lock, and agents' locked `look`, some 21 s
 //! against M4.8's 13 s (m4-plan amendment 3 item 71: Pat's card pending,
-//! the M3.6/M3.11 precedent taken).
+//! the M3.6/M3.11 precedent taken); and so are six of M4.9's window tests
+//! of the Stabilize pane and export's Lock ambiX test, some 21 s alone
+//! against M4.9's 7 s for the kittests and 3 s for the export (m4-plan
+//! amendment 4, the same precedent).
 //!
 //! A heavy test is an ordinary `#[test]`, so plain `cargo test` runs it
 //! as it runs any other, and a Tier 2 run (`--ignored`, as `cargo xtask
@@ -68,7 +71,8 @@ pub(crate) enum Why {
     Fit,
     /// M3.11's rung 4 export comparisons.
     Rung4,
-    /// M4.8's stabilised end to end tests.
+    /// M4.8's stabilised end to end tests, and M4.9's slow window tests
+    /// of the Stabilize pane and its Lock ambiX export.
     Stabilize,
 }
 
@@ -126,7 +130,9 @@ pub(crate) const fn named(
 /// (M3.11), by their names; and M4.8's stabilised end to end tests by
 /// their names: export's `stabilize` (whose name render's Tier 1 binary
 /// shares, so it can't go whole) but its SHA-256 vector, which stays in
-/// Tier 1, the CLI's `frame` and `render` tests and agents' `look`.
+/// Tier 1, the CLI's `frame` and `render` tests and agents' `look`; and
+/// M4.9's slow window tests of the Stabilize pane and export's Lock
+/// ambiX test, by their names.
 #[rustfmt::skip]
 pub(crate) const HEAVY: &[Heavy] = &[
     whole(Why::Fit, "spherecut-render", "fit_recovery"),
@@ -139,6 +145,22 @@ pub(crate) const HEAVY: &[Heavy] = &[
     named(Why::Stabilize, "spherecut-cli", "frame", &["frame_stabilize_lock_prints_its_object", "frame_stabilize_on_a_file_without_imu_is_no_imu"]),
     named(Why::Stabilize, "spherecut-cli", "render", &["frame_project_and_render_agree_under_lock"]),
     named(Why::Stabilize, "spherecut-agent", "look", &["look_of_a_locked_project_is_stabilised"]),
+    named(Why::Stabilize, "spherecut-app", "stabilize", STABILIZE_PANE),
+    named(Why::Stabilize, "spherecut-export", "audio", &["ambix_turns_with_the_stabilised_picture"]),
+];
+
+/// The Stabilize pane's window tests in the heavy set (M4.9, m4-plan
+/// amendment 4): all but `the_pane_sets_lock_in_one_undo_step`,
+/// `a_file_without_imu_turns_the_pane_off_with_words` and
+/// `an_old_layout_gains_the_pane`, which stay in Tier 1 with
+/// `never_blocks_stabilize` within the kittests' 7 s.
+const STABILIZE_PANE: &[&str] = &[
+    "the_smoothing_drag_is_one_gesture_and_previews",
+    "the_viewer_draws_through_s",
+    "lock_here_sets_the_reference_to_the_playhead",
+    "an_equirect_media_turns_the_pane_off_with_validates_words",
+    "sync_stands_aside_while_playing_and_ends_in_one_edit",
+    "sync_finds_the_offset_written_into_the_imu",
 ];
 
 /// Export's `stabilize` tests in the heavy set (M4.8): every one but

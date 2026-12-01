@@ -21,9 +21,10 @@ waiting on huginn's run. M2 (reframing and export) has all its code in
 export row and toolkit check, are open. Track A, the tools for AI
 agents: A1 and A2 are in, waiting on runs with a real agent. M4,
 levelling and steadying a camera's clip by its own IMU, runs beside M3:
-M4.1 to M4.8 are built (a project's media at Lock, Follow or Free turns
-its frames, its exports and agents' looks; `frame --stabilize`), and the
-viewer's Stabilize pane and Sync are M4.9. What works today:
+M4.1 to M4.9 are built (a project's media at Lock, Follow or Free turns
+its frames in the viewer, its exports and agents' looks, with the
+Stabilize pane, Sync and `frame --stabilize`), and M4.10, the hardware
+runs and Pat's look at the takes, is next. What works today:
 
 - `spherecut [file]` opens the viewer: a stitched equirect played on the
   GPU with its audio, looked around by dragging (the point you grab stays
@@ -41,7 +42,11 @@ viewer's Stabilize pane and Sync are M4.9. What works today:
   where the lenses blend, which edits nothing. A
   camera file without a calibration, a camera the built-in table doesn't
   stitch, or lenses that won't play as pairs show as lenses, with a
-  notice that says why.
+  notice that says why. The Stabilize tab (M4.9) levels and steadies a
+  camera's clip by its own IMU: Lock, Follow heading or Free, each a
+  step to undo, with the smoothing, heading and largest correction, Lock
+  here, Sync from the picture, and a strip of the clip's rotation rate,
+  g-force and how far gravity was trusted.
 - Reframing and export (M2): opening a video makes a project of it. The
   viewer shows the output's frame, and moving the view on a key edits
   it; Alt+K keys the view, I and O set the trim, and the strip under
@@ -58,7 +63,8 @@ viewer's Stabilize pane and Sync are M4.9. What works today:
   timebases, spherical video and ambisonic metadata, and the camera
   vendor and layout it most likely came from. Of an Insta360 X5's file
   it also reads the trailer: the camera, which streams hold the lenses,
-  their calibration and the clip's companion file (M3.2). It checks
+  their calibration and the clip's companion file (M3.2), and how many
+  IMU samples it holds at what rate (M4.9). It checks
   MP4/MOV files for the kinds of damage listed under Build and run, and
   prints control characters in what it shows of a file, its warnings,
   damage and FFmpeg's lines included, as `\xNN`. `--json` gives the
@@ -87,7 +93,8 @@ viewer's Stabilize pane and Sync are M4.9. What works today:
 - `spherecut mcp` lets an AI agent on this machine (Claude Code, Codex,
   Gemini CLI, Copilot CLI, Cursor, Zed, goose, opencode) go through your
   footage: probe a folder, look at any moment from any direction as
-  labelled images, measure timing, motion and audio over a clip, check a
+  labelled images, measure timing, motion, audio and a camera's own IMU
+  (its turns, drops and knocks) over a clip, check a
   file's 360 metadata against YouTube's or another target, and ask what
   this machine decodes. It reads only under the folders you give it and
   changes no file unless you allow writing in one folder. Then an agent
@@ -349,6 +356,23 @@ sets the output, codec, quality, encoder, audio, motion blur, the range
 folder, and exports in the background with its progress and Cancel;
 each choice is kept with the project. While the picture plays or a drag
 runs, the export slows to keep the window smooth.
+
+The Stabilize tab, after Stitch, turns a camera's clip by the camera's
+own IMU (M4.9, an Insta360 X5's file, whose IMU is the one measured):
+Off, Lock (the horizon level and the heading held at the first frame's,
+or the one Lock here sets), Follow heading (level, the heading following the camera's
+turns, smoothed over Smoothing's seconds) or Free (every turn smoothed).
+Each change is one undo step, a drag of Smoothing, Heading offset or
+Max correction shows as it goes and is one step when let go, and the
+viewer keeps showing the last stabilisation while the next is worked
+out. Sync fits the IMU's clock to the picture around the playhead, as
+one edit, and waits while the clip plays. The strip under the controls
+shows the whole clip's rotation rate, g-force (with the freefall and
+high-g spans) and how far gravity was trusted; click it to go there. A
+file without an IMU Spherecut can use, or a picture that isn't a
+camera's two lenses, has the controls off and says why. A 360 export
+of a clip with ambiX sound turns the sound field with the picture,
+encoding it again rather than copying it.
 
 ### Rendering a frame
 
@@ -755,7 +779,10 @@ stabilised end to end tests by their names (export's `stabilize` but
 its SHA-256 vector, the CLI's two `frame --stabilize` tests and
 `frame_project_and_render_agree_under_lock`, agents'
 `look_of_a_locked_project_is_stabilised`; m4-plan amendment 3 item 71,
-Pat's card pending, the M3.6/M3.11 precedent taken). `cargo
+Pat's card pending, the M3.6/M3.11 precedent taken), and six of
+M4.9's window tests of the Stabilize pane and export's
+`ambix_turns_with_the_stabilised_picture` by their names (amendment 4
+item 80, the same precedent). `cargo
 xtask check --merge` runs everything the check runs and then the heavy
 set, and is the check to run before every push to main; `cargo xtask
 fit-matrix` runs the fit's two binaries of it after the matrix, and

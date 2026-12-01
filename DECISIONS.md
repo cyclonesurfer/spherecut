@@ -99,6 +99,8 @@ Index:
 - D108. One joiner of a camera's IMU and its frames, `media::motion`, on the master's clock
 - D109. `S` folded into the view's rotation on the CPU, as `S⁻¹ · q`
 - D110. Schema 4: each media's `stabilize` block and `set_stabilize`
+- D111. ambiX in a 360 export turned by `O⁻¹ · S`, so a turning copy is encoded again
+- D112. `analyze telemetry`: the IMU in buckets and events at look's times, from one read
 
 ## D1. Rust stable, edition 2024, MSRV 1.95
 
@@ -10418,6 +10420,16 @@ and `frame_stabilize_on_a_file_without_imu_is_no_imu` (`frame`) and
 took the M3.6/M3.11 precedent, "Run the heavy ones before merges",
 meanwhile, for Pat to overrule.
 
+*Updated 2026-12-01 (M4.9 on `m4/app`, m4-plan amendment 4 item 80):*
+six of the Stabilize pane's window tests (app's `stabilize`: the
+smoothing drag, the viewer's draw through `S`, Lock here, the equirect
+pane, and Sync's two) and export's
+`ambix_turns_with_the_stabilised_picture` (`audio`) joined the same
+`Why::Stabilize` lines by name, some 21 s alone against section 7's 10
+s for M4.9's kittests and export; the pane's undo, no-IMU and old-layout
+tests, the never-blocks case and agents' telemetry stay in Tier 1. The
+same precedent, for Pat to overrule.
+
 ## D61. Crates for M3: camera reads the vendors' bytes, media depends on it, no stitch crate
 
 *2026-11-01, M3 slice M3.2. The M3 plan, `docs/design/m3-plan.md`
@@ -14539,6 +14551,9 @@ mid-block; the slerp keeps the energy to f32 rounding and needs no block
 limit. S is normalised, not asserted, and the mixer asks
 `StabilizedTrack::at` at block edges.
 
+*Updated 2026-12-01 (M4.9):* the 360 export turns a file's ambiX track
+by `O⁻¹ · S`, encoding it again rather than copying it (D111).
+
 ## D107. The X5's IMU
 
 *2026-12-01, M4.0 (m4-plan section 3; `docs/formats/insta360.md` §3.4,
@@ -14707,6 +14722,63 @@ reference time (m4-plan 7.1's "reference time" defined nowhere);
 `no_imu` found by analysing in `edit` (seconds for an hour of IMU, past
 any tool's deadline); and stabilising equirect sources by the file's
 rig-frame `S`.
+
+## D111. ambiX in a 360 export turned by `O⁻¹ · S`, so a turning copy is encoded again
+
+*2026-12-01, M4.9 (m4-plan amendment 4, item 79; integration design
+5.5).*
+
+A 360 export's ambiX track turns with its picture: at clip time `t` the
+field is turned by `R(t) = O⁻¹ · S(t)`, `O` being the output's
+orientation and `S` the media's stabiliser (the identity without one),
+in D106's frame and by D106's per-sample slerp between the rotations at
+each block's first sample and the next block's. A track that would turn
+(an equirect output whose orientation isn't the identity, or a media
+with a stabiliser: `audio::turns`) can't be copied, so a copy asked for
+is encoded again with the warning `audio_encoded` ("the ambiX audio is
+encoded again to turn it with the picture"), and `ambix_not_turned`,
+which said the copy kept the camera's frame, is never raised again; its
+code stays listed (D27). All three callers of `choose` (`run`,
+`needed_bytes` and `planned`) pass `turns`, so the preflight's bytes and
+streams are the result's. The turn travels beside the audio plan
+(`Turn`, through `Feed::open`), since `Plan` is `Eq` and a rotation and a
+stabiliser aren't. A flat export still hears ambiX as rig-fixed stereo
+cardioids until M6's decoders; a camera's ambiX axes are taken as the
+rig's until take 19 measures them (m4-plan section 14, risk 5).
+
+Instead of: copying and warning `ambix_not_turned` (the sound stays
+where the camera pointed while the picture turns); turning in the
+encoder's domain without decoding (no AAC tool does it); and a `Turn`
+inside `Plan` (it would cost `Plan` its `Eq` and every test that
+compares plans). Known gap: the export window's Copy offer still asks
+`copy_refusal`, which doesn't know the media's stabiliser, until it
+moves to `copy_refusal_turning` after M3.13's merge.
+
+## D112. `analyze telemetry`: the IMU in buckets and events at look's times, from one read
+
+*2026-12-01, M4.9 (m4-plan amendment 4, items 77 and 78; integration
+design 5.4).*
+
+Agents see a camera file's IMU through `analyze`, as a fourth `kind`,
+not a new tool (`tools/list` is at 12,274 of 12,288 bytes): buckets of
+the rotation rate with the bias removed (mean and largest), |a| (least
+and largest), seconds of freefall and of high g (fusion's spans, under
+0.5 g and over 1.5 g) and how far gravity was trusted; the IMU's report
+(model, rate, samples, gaps, the bias and where it came from, the
+clock, what was assumed); and events (freefall from and to, high g at
+its peak, a fast turn at fusion's 1000 °/s), at most `LISTED`, the
+total in the summary. Every time is look's exact clip time through the
+media's `ClipClock`, so an agent sends an event to `look` as it is. The
+file is read and fused once (`media::motion::read`, the joiner of D108),
+one step against the deadline, so the answer is always whole. A file
+without an IMU M4 can use is the error `no_imu`. probe's camera report
+gains `imu` (samples, rate, form, whether the model is measured) from
+the trailer's index and two 20-byte reads, never record 3's payload,
+which is some 72 MB an hour.
+
+Instead of: a `telemetry` tool (list bytes); raw samples in the result
+(a minute at 1 kHz is 60,000 rows); times on the IMU's clock (an agent
+couldn't look at them); and probe reading record 3 through `imu_span`.
 
 ## Open
 

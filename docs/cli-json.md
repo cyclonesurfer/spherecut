@@ -341,8 +341,8 @@ render's `warnings[].code`, which don't fail the run: `stereo_left_eye`,
 | `provisional_geometry` | The clip's media is a camera's pair whose stored geometry is provisional, and Spherecut's table of cameras has it settled ("a settled one") or guesses on other evidence ("a different guess": the table keeps no order, so the project's guess may be the later one) (M3 plan 11.4): the message names the file and gives the table's evidence. The project keeps its own geometry until an edit changes it, so its renders don't change by themselves: the pair renders as stored. `frame --project` gives it so too |
 | `h264_level_6` | H.264 wider than 4096 pixels needs level 6, which many players' hardware decoders can't play; HEVC or AV1 play more widely |
 | `no_audio` | The clip has no audio stream; the export has no audio track |
-| `audio_encoded` | `--audio copy`, and the audio is encoded again as AAC: its codec or timing can't be copied exactly, or the export is flat and the audio ambiX (encoded as stereo) |
-| `ambix_not_turned` | A 360 export turned from the source by its orientation: the ambiX sound field isn't turned with it |
+| `audio_encoded` | `--audio copy`, and the audio is encoded again as AAC: its codec or timing can't be copied exactly, the export is flat and the audio ambiX (encoded as stereo), or (M4.9, D111) the export is 360, the audio ambiX and the picture turns, by an orientation other than the identity or by the media's stabilisation: "the ambiX audio is encoded again to turn it with the picture", the field turned with it by `O⁻¹ · S` |
+| `ambix_not_turned` | Never given since M4.9, which turns the ambiX field with the picture (`audio_encoded`, D111); kept so the code keeps its meaning (D27): a 360 export turned from the source by its orientation whose ambiX sound field wasn't turned with it |
 | `audio_ends_early` | The clip's audio ends before the export does: silence after, or a shorter copy |
 | `free_space_unknown` | The output's folder can't say how much room it has, so it wasn't checked |
 | `lens_short` | The clip's media is a camera's pair one of whose lenses has fewer frames than the other: the export ends at the shorter lens's last frame, where the player ends the pair, and the message is the viewer's words for it, the lens named as the window names it ("Lens A, track 1 has 1 fewer frame than the other lens") |
@@ -384,6 +384,7 @@ A report:
 | `geometry` | object, or null | How sure the lenses' geometry is, from the entry for the file's camera in Spherecut's table of cameras (M3 plan 5.3): `status` (`provisional`, `settled`, `fitted` or `user`), `evidence` (a sentence from the table, never the file's text: for the X5 the one `lenses.evidence` gives above, which names the fit's note in the repository; on firmware the entry wasn't measured on, or a model with no entry, which gets the X5's, it is provisional and says so) and `notice` (what a user is told of the entry, as the table words it: `geometry assumed from the X5` for a model with no entry of its own, null otherwise; the text gives it after the evidence, in brackets). On an Insta360 master and its LRV, which holds the master's strings. Null when the trailer holds no V3 or V6 calibration that a stitch reads: none; a V3 or V6 string that doesn't parse (a `bad_trailer` warning says which); field 136 missing, or naming none of them, or one the trailer doesn't hold (`calibration.in_use` null); or what a stitch can't hold, such as a window that isn't square or field 136 naming V1 or V2 (a `bad_trailer` warning, `the Insta360 trailer's calibration can't be stitched: ...`, says why) |
 | `companion` | object, or null | The recording's other file, by its name, when it is there: an Insta360 master's LRV (`LRV_…_01_NNN.lrv` beside `VID_…_00_NNN.insv`) or an LRV's master. `path` (beside the file, as the file's path was given), `verified` (whether the two files' exposure records (4) are byte for byte the same, so the bytes say they are one recording's; records that are empty in both, or of more than 64 MiB, aren't compared), `why` (when not verified, why: the two are paired by name only, and a record that can't be read is named by its file, master or LRV; else null). Null when there is no such file, the file has no trailer, its name isn't an Insta360 camera's, or it is lens 1's file (`_10_`) of a camera that writes one file a lens; the agent's `probe` also leaves it out when the other file isn't beneath a root |
 | `exposure_entries` | integer, or null | How many 16-byte items an Insta360 trailer's exposure record (4) holds: one a frame the camera exposed, from a few before the tracks' first. Null when the file has no trailer, its trailer no exposure record, or the record can't be read (a `bad_trailer` warning says why) |
+| `imu` | object, or null | What an Insta360 trailer's IMU record (3) holds (M4.9), from the trailer's index and two 20-byte items read at the record's start and end, never its whole payload (some 72 MB an hour): `samples` (the record's size over its item size), `rate_hz` (the mean rate, `(samples − 1)` over the span from the first item's stamp to the last; null with fewer than two samples, stamps that don't increase, or the float form, whose ends aren't read), `form` (`raw`, 20-byte items as the X5 writes, or `float`, 56-byte items as older cameras write, by the metadata's field 62) and `model_measured` (whether the camera's IMU was measured against its picture, as only the X5's is: only then can M4 stabilise the file). An LRV gives its master's. Null when the file has no trailer, no IMU record or an empty one, or no metadata to tell its form |
 | `records` | array, or null | The records an Insta360 trailer's index lists that lie inside the trailer: `id` and `size` (the record's bytes, without its footer). A slot whose record runs into the index or past the file is left out, with a `bad_trailer` warning. Null when the file has no trailer or its trailer can't be read (a `bad_trailer` warning says why) |
 | `structure` | object | How much of the structure was checked for damage: `{"check": "full"}` (MP4/MOV: every top-level box and the sample tables in `moov`, but not a fragmented file's fragments: the sample tables in its `moof` boxes (`trun`) aren't checked), `{"check": "length"}` (Matroska: only the Segment's length), or `{"check": "none", "why": string}` |
 | `damage` | array of problems | Why the file looks truncated or corrupt; empty for a healthy file |
@@ -486,7 +487,7 @@ indented:
             "vendor": null, "model": null, "firmware": null, "serial": null, "layout": "equirect_tagged",
             "evidence": ["spherical video metadata present", "encoder = Lavf60.16.100"]
           },
-          "lenses": null, "calibration": null, "geometry": null, "companion": null, "exposure_entries": null, "records": null,
+          "lenses": null, "calibration": null, "geometry": null, "companion": null, "exposure_entries": null, "imu": null, "records": null,
           "structure": {"check": "full"},
           "damage": [],
           "warnings": [],
@@ -528,6 +529,7 @@ hidden:
 "geometry": {"status": "provisional", "evidence": "On stand-in clips, a wall and a turn: the lenses stitch; the lens order is indistinguishable at the seam; the V6 reading, the lens angles, V3 or V6, the translation and up and down are open. Provisional until takes 14 and 15. docs/research/m3/fit-clip8.md", "notice": null},
 "companion": {"path": "LRV_20261022_165451_01_004.lrv", "verified": true, "why": null},
 "exposure_entries": 122,
+"imu": {"samples": 4064, "rate_hz": 1005.0939934811132, "form": "raw", "model_measured": true},
 "records": [{"id": 1, "size": 3965}, {"id": 2, "size": 1228840}, {"id": 3, "size": 81280}, {"id": 4, "size": 1952}, {"id": 9, "size": 5520}, {"id": 10, "size": 35}, {"id": 11, "size": 30705}, {"id": 22, "size": 8306836}, {"id": 28, "size": 12793}, {"id": 29, "size": 189}]
 ```
 
@@ -1180,6 +1182,17 @@ apply (no project, or a first key that aims at a target) is a warning in
 the document's `warnings`, and the run goes on. `asked` says which of
 them the run had too.
 
+One more (M4.9) is for a camera's file with an IMU. `--smoke-stabilize
+<MODE>` (`off`, `lock`, `follow` or `free`, as frame's `--stabilize`)
+sets the media's stabilisation to that mode before the run plays, one
+edit "Stabilize: <mode>" as the Stabilize pane makes it, waits for the
+stabiliser (or its failure, a warning in the document's `warnings` in
+`not_stabilized`'s words) before anything is timed, and checks each
+drawn frame's view against `S` at the presented pair's own time. The
+result's `stabilize` says what it found; a mode the run can't apply (no
+project, or the project refused the edit) is a warning, and the run goes
+on unturned.
+
 A window the compositor doesn't draw (a locked or blanked screen, a
 minimized window, another virtual terminal) has no UI passes, and the
 run's own limits are checked in them. A watchdog thread ends such a
@@ -1215,6 +1228,7 @@ and no `path` in its `error`. Its `result`:
 | `submit_gate` | What the submit gate (DECISIONS D41) held back since the device was made: `waits`, the submissions from other threads (decodes, copies, uploads, and the gate probe's jobs) that waited for the UI's present, and `longest_ms`, the longest wait |
 | `probe` | Only with `SPHERECUT_GATE_PROBE` set (2 to 50 ms; README), the gate probe, a diagnostic of the VA-API copy path's stall: every `period_ms` a thread of its own waits at the submit gate, submits a clear of a 256-byte buffer on the viewer's queue and times it from the submit to wgpu's word that it is done (polled every millisecond). Of the jobs submitted while the run played: `n`, and their latencies' `p50`, `p99` and `max` in ms by the nearest rank (`null` with none); `over_8ms`, each job slower than 8 ms as `[t_s, ms]`, when it was submitted in seconds into the run (`late`'s `at_s`) and its latency, in the order submitted, the first 4000, with `over_8ms_dropped` counting the rest; and `unfinished`, jobs not done a second after the probe stopped |
 | `screenshot`, `screenshot_size` | Where the PNG went and its size, or `null` when none was asked for or it couldn't be taken (a warning says why) |
+| `stabilize` | With `--smoke-stabilize` (M4.9; absent without it): `mode` (`off`, `lock`, `follow` or `free`, as the project file names it), `applied` (whether a stabiliser was shown when the run began to play), `frames_checked` (drawn frames whose view was checked) and `frames_off` (those not turned by `S` at the presented frame's time: 0 unless something is wrong), and `why_not` (why the clip isn't stabilised, in `not_stabilized`'s words, or `null`) |
 | `export` | With `--smoke-export`: `output`, `preset` (the one asked for, or `null` for the project's) and `motion_blur`, `ok` (the file whole and checked), `error` (or `null`), `frames`, `size` (`[width, height]`), `encoder`, `fallback` (the hardware encoder not used and why, or `null`), `elapsed_s`, `stages_s` (each stage's busy time in seconds: `decode`, `render`, `readback`, `encode`, `finish`), `blur_capped` (frames whose blur was capped, D49), `held` and `longest_hold_ms` (frames the export held for a UI pass, and the longest hold), and `while_running`: `settled`'s numbers over the time the export ran (`null` if it never started). `null` without the flag |
 
 ## `spherecut --timeline-proto [--proto-out <JSON>]` (hidden; hw-test's)
