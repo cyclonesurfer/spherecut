@@ -498,7 +498,9 @@ fn at_the_windows_time(entry: &Value, shown: Time) -> Result<(), String> {
     for key in ["source", "time"] {
         let t = &entry[key];
         let same = t["exact"].as_str() == Some(exact.as_str())
-            && t["seconds"].as_f64().is_some_and(|s| (s - secs).abs() < 1e-9);
+            && t["seconds"]
+                .as_f64()
+                .is_some_and(|s| (s - secs).abs() < 1e-9);
         if !same {
             return Err(format!(
                 "look's {key} {t}, not the window's {exact} ({secs} s)"
