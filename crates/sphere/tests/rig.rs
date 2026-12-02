@@ -4395,17 +4395,59 @@ fn turned_gaps(
     (mine, other, new.q == old.q && new.feather == old.feather)
 }
 
+/// What a tune `turned` for block `b` must keep of the `tune` it was
+/// turned from: the other lens's tune whole, every number of lens b's but
+/// its angles (its centre shift, radius scale, ξ delta and θ_max), q and
+/// the feather, with lens b's angles finite. The error names each that
+/// moved, in that order.
+fn turned_keeps(tune: &Tune, turned: &Tune, b: usize) -> Result<(), Vec<&'static str>> {
+    let was = tune.lenses[b];
+    // Named field by field, so that a field LensTune gains is a compile
+    // error here until it is kept too.
+    let LensTune {
+        ypr_deg,
+        centre_px,
+        radius_scale,
+        xi_delta,
+        theta_max_deg,
+    } = turned.lenses[b];
+    let moved: Vec<&'static str> = [
+        (turned.lenses[1 - b] != tune.lenses[1 - b], "the other lens"),
+        (centre_px != was.centre_px, "the centre shift"),
+        (radius_scale != was.radius_scale, "the radius scale"),
+        (xi_delta != was.xi_delta, "the ξ delta"),
+        (theta_max_deg != was.theta_max_deg, "θ_max"),
+        (turned.q_per_m != tune.q_per_m, "q"),
+        (turned.feather_deg != tune.feather_deg, "the feather"),
+        (!ypr_deg.iter().all(|v| v.is_finite()), "finite angles"),
+    ]
+    .into_iter()
+    .filter_map(|(moved, name)| moved.then_some(name))
+    .collect();
+    if moved.is_empty() { Ok(()) } else { Err(moved) }
+}
+
 /// [`Rig::turned_tune`] turns block b by the turn in the rig frame: for
-/// tunes within ±15°, turns of up to 5° about any axis, either block,
-/// stored extrinsics of any convention and fitted ones of any relative
-/// rotation and translation, and every value of the small enums (both
-/// bindings and both front tracks among them), the rig built under the
-/// turned tune gives block b old lens_from_rig · turn⁻¹ within 1e-9 rad,
-/// sign-free, and the other block its old one within [`SAME_TURN`], with
-/// q, the feather and the other lens's numbers kept. The control: the
-/// turn put on the tune's rotation as it stands, turn · q_tune, without
-/// carrying it into block b's view frame, under stored extrinsics where
-/// block 1's view frame is a half turn (direct binding, front track 0).
+/// tunes within `validate`'s bounds (11.2), each lens's angles within
+/// ±15° and its ξ delta within ±0.15, q from 0 to 3.34 m⁻¹ and the
+/// feather from 0° to 15°, turns of up to 5° about any axis, either
+/// block, stored extrinsics of any convention and fitted ones of any
+/// relative rotation and translation, and every value of the small enums
+/// (both bindings and both front tracks among them), the rig built under
+/// the turned tune gives block b old lens_from_rig · turn⁻¹ within 1e-9
+/// rad, sign-free, and the other block its old one within
+/// [`SAME_TURN`], and [`turned_keeps`] finds the rest of the tune kept:
+/// the other lens, lens b's numbers but its angles (the ξ delta among
+/// them), q and the feather. Two controls. The turn put on the tune's
+/// rotation as it stands, turn · q_tune, without carrying it into block
+/// b's view frame, under stored extrinsics where block 1's view frame is
+/// a half turn (direct binding, front track 0). And the fault M3.13's
+/// review planted (its T9), which the property passed while it drew q
+/// and the feather only at their defaults and every ξ delta at 0: the
+/// turned tune rebuilt from `Tune::default()` with lens b's ξ delta
+/// dropped, on a fixed tune of q 1.2 m⁻¹, a 2° feather and ξ deltas of
+/// 0.1 on lens b and −0.05 on the other, where [`turned_keeps`] must name
+/// the ξ delta, q and the feather.
 #[test]
 fn turned_tune_turns_block_b_by_the_turn() {
     let _time = timed("turned_tune_turns_block_b_by_the_turn");
@@ -4420,42 +4462,46 @@ fn turned_tune_turns_block_b_by_the_turn() {
         });
     let turn = ((-1.0f64..=1.0, -PI..PI), 0.0f64..=5.0)
         .prop_map(|((z, phi), deg)| DQuat::from_axis_angle(on_sphere(z, phi), deg * DEG));
+    // q, the feather and the ξ deltas within core's bounds::Q_PER_M,
+    // FEATHER_DEG and XI_DELTA (11.2); ξ is 2 on Pat's blocks, so ξ plus
+    // its delta stays well above −1. Drawn here, not in `lens_tune`,
+    // which the other properties share.
+    let rest = (
+        (0.0f64..=3.34, 0.0f64..=15.0),
+        [-0.15f64..=0.15, -0.15f64..=0.15],
+    );
     let strategy = (
         (small(), conv(), angles(), fitted),
         [lens_tune(), lens_tune()],
+        rest,
         0usize..2,
         turn,
     );
     run_cases(
         cases(),
         strategy,
-        |((small, conv, ypr, fitted), lenses, b, turn)| {
+        |((small, conv, ypr, fitted), mut lenses, ((q_per_m, feather_deg), xi), b, turn)| {
             let cal = with_angles(&pats(), ypr);
             let geo = turned_geometry(small, conv, fitted);
+            lenses[0].xi_delta = xi[0];
+            lenses[1].xi_delta = xi[1];
             let tune = Tune {
                 lenses,
-                ..Tune::default()
+                feather_deg,
+                q_per_m,
             };
             let turned = Rig::turned_tune(&cal, &geo, &tune, small.front_track, b, turn).unwrap();
             let (mine, other, kept) =
                 turned_gaps(&cal, &geo, small.front_track, &tune, &turned, b, turn);
+            if let Err(moved) = turned_keeps(&tune, &turned, b) {
+                return Err(TestCaseError::fail(format!(
+                    "block {b} turned, and {} moved: {turned:?} from {tune:?}",
+                    moved.join(", ")
+                )));
+            }
             prop_assert!(mine <= 1e-9, "block {b}: {mine:e} rad off old · turn⁻¹");
             prop_assert!(other <= SAME_TURN, "block {}: moved {other:e} rad", 1 - b);
-            prop_assert!(kept, "q or the feather changed");
-            prop_assert_eq!(turned.lenses[1 - b], tune.lenses[1 - b]);
-            let [yaw, pitch, roll] = turned.lenses[b].ypr_deg;
-            let rest = LensTune {
-                ypr_deg: tune.lenses[b].ypr_deg,
-                ..turned.lenses[b]
-            };
-            prop_assert_eq!(rest, tune.lenses[b]);
-            prop_assert!(
-                [yaw, pitch, roll].iter().all(|v| v.is_finite()),
-                "{:?}",
-                turned.lenses[b].ypr_deg
-            );
-            prop_assert_eq!(turned.q_per_m, tune.q_per_m);
-            prop_assert_eq!(turned.feather_deg, tune.feather_deg);
+            prop_assert!(kept, "the rig's q or feather changed");
             Ok(())
         },
     );
@@ -4486,4 +4532,27 @@ fn turned_tune_turns_block_b_by_the_turn() {
         "the turn not carried into the view frame",
         at_most(mine, 1e-9),
     );
+    // Control: the review's planted fault (T9), the turned tune rebuilt
+    // from the default with lens b's ξ delta dropped, its angles as
+    // `turned_tune` turns them, on a tune whose q, feather and ξ deltas
+    // aren't the default's. The real turn keeps them on the same tune.
+    let mut tune = Tune {
+        q_per_m: 1.2,
+        feather_deg: 2.0,
+        ..tune
+    };
+    tune.lenses[1].xi_delta = 0.1;
+    tune.lenses[0].xi_delta = -0.05;
+    let turned = Rig::turned_tune(&cal, &geo, &tune, 0, 1, turn).unwrap();
+    turned_keeps(&tune, &turned, 1).unwrap();
+    let mut faulty = Tune {
+        lenses: turned.lenses,
+        ..Tune::default()
+    };
+    faulty.lenses[1].xi_delta = 0.0;
+    let moved = must_fail(
+        "the turned tune rebuilt from the default, lens b's ξ delta dropped",
+        turned_keeps(&tune, &faulty, 1),
+    );
+    assert_eq!(moved, ["the ξ delta", "q", "the feather"]);
 }
