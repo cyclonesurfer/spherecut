@@ -301,7 +301,18 @@ or on Pat's takes.
     the track against `stabilize()` over the whole clip within 0.01°. The property test
     `free_is_continuous` runs at most 10,000 cases whatever `PROPTEST_CASES` says (it took
     173 s alone at 100,000) and also asserts that from σ = 1 s the shown change of step is
-    at most 0.6× the camera's.
+    at most 0.6× the camera's. *(2026-12-02, M4 hotfix)* That bound was wrong for the
+    exact Karcher mean itself: M3's gate shrank a failure to a pan over a turn with no
+    wobble (a cone; `free_is_continuous_on_a_coning_pan`), 1.5× the camera's at σ = 9 s.
+    A pan `p` over a steady turn is a cone, and the weighted Karcher mean is the same under
+    a fixed rotation on either side, so the mean carries the cone only as a fixed offset:
+    smoothing cannot reduce its kink, which can reach `|p| |turn| h²` for frames `h`
+    apart, up to `1 / sin θ` of the camera's (θ the turn's angle from the vertical). The
+    bound is now 0.6 of the camera's (the wobble), plus `|p| |turn| h²`, plus the largest
+    product of `S`'s and `C`'s turns per frame (the offset's drift where a window runs
+    past an end), plus 1e-3 rad: an envelope measured, not proven, at most 0.30 of it
+    over 10,000 cases with wobble and 0.46 with none (`free_continuity_margins`).
+    Free is unchanged: it matches the exact mean's change of step to 0.3 % at σ = 1 s.
 42. **Tier 2c on Pat's takes** (new, `crates/motion/tests/tier2_samples.rs`; motion gains
     camera and sphere as dev-dependencies only): take 008's bias (item 4); the horizon in
     Lock and Follow against gravity measured independently, the accelerometer averaged
