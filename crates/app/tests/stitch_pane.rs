@@ -14,6 +14,7 @@
 mod common;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -3349,9 +3350,20 @@ fn kept_estimate(threads: &[JoinHandle<()>]) -> Result<&JoinHandle<()>, String> 
 /// under `AT_MOST`.
 const PASS: Duration = Duration::from_millis(10);
 
+/// The test's passes on their thread go on until this is dropped, as the
+/// test ends or fails, so that a failure ends the scope that joins them.
+struct Passing<'a>(&'a AtomicBool);
+
+impl Drop for Passing<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 /// A late estimate keeps the user's distance (M3 plan 13.4: its answer is
 /// taken only while what it was pressed on holds; M3.13's fix round, the
-/// review's T12), on `near()`, a scene at 1.5 m stitched at q 0.2: (A)
+/// review's T12), on `near_long()`, a scene at 1.5 m stitched at q 0.2,
+/// 10 s long, so that the viewer plays on through the let-go below: (A)
 /// the user's q of 0.5, its own step, stored while the estimate runs,
 /// with passes between it and the answer; (B) the worker done with no
 /// pass run, the user's q of 0.4 stored, then one pass, where the answer
@@ -3363,7 +3375,8 @@ const PASS: Duration = Duration::from_millis(10);
 /// lets go at exit, on a close and on a load): pressed while the viewer
 /// plays, so that its worker stands aside before its first frame, and
 /// held there by the test's own passes of the estimate's pace, 10 ms
-/// apart, as a playing viewer's would be; the window's threads taken as
+/// apart on a thread of their own from before the press, as a playing
+/// viewer's would be; the window's threads taken as
 /// at exit: none running after, its worker among the threads kept for
 /// the join, and ended by its cancel within 2 s while the passes go on
 /// (unkept or uncancelled, it would stand aside as long as they do).
@@ -3373,7 +3386,7 @@ const PASS: Duration = Duration::from_millis(10);
 fn a_late_estimate_keeps_the_users_distance_and_a_let_go_ends_it() {
     let _t = timed("a_late_estimate_keeps_the_users_distance_and_a_let_go_ends_it");
     let gpu = common::gpu();
-    let (_rs, mut h) = on_the_seam(&gpu, common::near(), "late");
+    let (_rs, mut h) = on_the_seam(&gpu, common::near_long(), "late");
 
     // Control: the user's distance stored before the press.
     let before = done(&h);
@@ -3423,34 +3436,55 @@ fn a_late_estimate_keeps_the_users_distance_and_a_let_go_ends_it() {
     until(&mut h, "the viewer playing", |h| {
         state(h).snapshot.want_play
     });
-    h.get_by_role_and_label(Role::Button, ESTIMATE_DISTANCE)
-        .click();
-    h.step();
     let pace = Arc::clone(&state(&h).estimate_pace);
-    for _ in 0..5 {
-        pace.pass(false, false, true);
-        common::pace(PASS);
-    }
-    assert_eq!(
-        (estimate_decoded(state(&h)), estimate_finished(state(&h))),
-        (Some(0), Some(false)),
-        "a broken precondition: the estimate isn't standing aside before its first frame"
-    );
-    let threads = h.state_mut().take_threads();
-    assert_eq!(estimate_decoded(state(&h)), None, "an estimate still up");
-    let kept = kept_estimate(&threads).unwrap();
-    let began = Instant::now();
-    while !kept.is_finished() {
+    let stop = AtomicBool::new(false);
+    let largest = std::thread::scope(|s| {
+        // The test's own passes, from before the press until the end.
+        let passes = s.spawn(|| {
+            let (mut last, mut largest) = (Instant::now(), Duration::ZERO);
+            while !stop.load(Ordering::Relaxed) {
+                pace.pass(false, false, true);
+                largest = largest.max(last.elapsed());
+                last = Instant::now();
+                common::pace(PASS);
+            }
+            largest
+        });
+        let passing = Passing(&stop);
+        h.get_by_role_and_label(Role::Button, ESTIMATE_DISTANCE)
+            .click();
+        h.step();
         assert!(
-            began.elapsed() < Duration::from_secs(2),
-            "the estimate let go of still stands aside after 2 s"
+            state(&h).snapshot.want_play,
+            "a broken precondition: the viewer stopped playing"
         );
-        pace.pass(false, false, true);
-        common::pace(PASS);
-    }
+        common::pace(PASS * 5);
+        assert_eq!(
+            (estimate_decoded(state(&h)), estimate_finished(state(&h))),
+            (Some(0), Some(false)),
+            "a broken precondition: the estimate isn't standing aside before its first frame"
+        );
+        let threads = h.state_mut().take_threads();
+        assert_eq!(estimate_decoded(state(&h)), None, "an estimate still up");
+        let kept = kept_estimate(&threads).unwrap();
+        let began = Instant::now();
+        while !kept.is_finished() {
+            assert!(
+                began.elapsed() < Duration::from_secs(2),
+                "the estimate let go of still stands aside after 2 s"
+            );
+            common::pace(PASS);
+        }
+        eprintln!(
+            "let go: its worker kept and ended {:.3} s after, the passes going on",
+            began.elapsed().as_secs_f64()
+        );
+        drop(passing);
+        passes.join().unwrap()
+    });
     eprintln!(
-        "let go: its worker kept and ended {:.3} s after, the passes going on",
-        began.elapsed().as_secs_f64()
+        "the test's passes: the largest gap {:.1} ms",
+        largest.as_secs_f64() * 1e3
     );
     let again = h.state_mut().take_threads();
     let why = must_fail("no estimate up", kept_estimate(&again).map(|_| ()));
