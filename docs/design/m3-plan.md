@@ -10,7 +10,7 @@ This plan starts from the verification draft and takes in what the judges named 
 two, with every error they found fixed. Where the judges disagreed, the choice and its evidence
 are given where the choice is made; Appendix B lists them. Tags: **[F]** checked on the code or
 the bytes, **[G]** a guess or proposal, **[C]** computed for this plan from Pat's V3 and V6
-numbers (section 3.4). Section 0 holds the amendments, items 1 to 14. Items 1 and 2, the fresh
+numbers (section 3.4). Section 0 holds the amendments, items 1 to 15. Items 1 and 2, the fresh
 review and the check of its fixes, are folded into the sections below; items 3 on override the
 sections they name, which keep their old text, marked [amendment N] where a reader would trip,
 except the places each item says it changed in place; an amendment wins where the two differ.
@@ -2420,6 +2420,210 @@ or find the symbol); an amendment's are at its own date.*
       (16's Cancel is the exposure analysis's, M3.15's); 19.4's table (a row); 19.6's M3.3 and
       kittests lines; and 22.1's M3.13 row (its Cancel and its samples cell). Each but the header's
       count is marked [amendment 14].
+15. **What M3.16 settled (2026-12-02).** These override the sections they name, which are not
+    rewritten. D73 and its dated notes of 2026-12-02 (on D15, D22, D28, D45, D57, D62 and D70) and
+    PROGRESS's M3.16 note hold the detail; where one of them says otherwise, this item holds. The
+    slice was built on `m3/profiles`, stacked on M3.13 at 685ffa0, on the types its units share
+    (bebf9cb, fixed at 074d069), in four units ((a) the store, (b) the window, (c) agents, (d)
+    integration; `cargo xtask check --merge` passed at 04ec8e9 and again at cb0ec6e), reviewed
+    afresh at cb0ec6e (26 standing findings, P1 to P26: 2 major, 9 minor and 15 nits, with 6 more
+    refuted) and fixed in a round of four groups on two lanes (the CLI and the window; the store and
+    the agents), merged at c928dde, and the docs. It merges after M3.13, as M3.13 after M3.11, once
+    its own gates have run (`cargo xtask check --merge`, compat, and `cargo xtask props --base
+    685ffa0`, every crate's targets since Cargo.lock changed); it owes no odin row, since a profile
+    is file I/O and core edits, apart from the GPU, the decoder and the picture, and what Pat's
+    files differ in, the serial and the calibration hash, the synthetic tests vary. The slice is
+    about 9,400 lines (36 files at c928dde over 685ffa0), against 22.3's "about 3,000".
+    - **Section 17 as built (17; D73).** `core::dirs` has three functions where 17 names two: `home`
+      beside `config_home` and `data_home`, for install-skill's two links under `HOME` and its
+      words, each over a pure `*_from` form that takes the environment as a getter, since edition
+      2024's `set_var` is unsafe and core forbids unsafe; a relative or empty value counts as unset,
+      as the XDG rule has it, and `Places::from_env` is on them with its tests as they were.
+      `core::fs::open_regular(path, max)` opens a regular file of at most `max` bytes without
+      waiting on what the path names (`InvalidInput` for anything else, `FileTooLarge` past `max`),
+      in core because camera has no rustix. A camera's folder is `<make>-<model>-<serial>`, each
+      part escaped one to one (`%` and two hex digits for `%`, `-`, `/`, a control byte and a
+      leading `.`), at most 255 bytes, so the X5's is `Insta360-Insta360 X5-<serial>`, the vendor
+      named twice; a camera with a part missing has no folder (`NoFolder`), and the window says why.
+      The file is `spherecut.stitch-profile` schema 1 (a `u64`, as the project file's): `format`,
+      `schema`, `name`, `camera`, `calibration_hash`, `geometry`, `tune` and `saved`, every key
+      present and none unknown, `geometry` null where there is none, the name the file's stem (else
+      `NameDiffers`) and 1 to 100 bytes with no `/`, control character or leading `.`, the hash 16
+      lowercase hex digits, `saved` whole Unix seconds, the whole at most 1 MiB (`MAX_BYTES`, in
+      camera); a newer schema is `Newer`, never damage, and one below 1 or not whole `NotAProfile`.
+      `save` checks with `parse` that what it would write reads back before anything is made.
+      Folders are made with the default mode, as the plan sets none. The default is a file named
+      `default` holding the name and a newline, written atomically. eframe's storage stays unused.
+      The app depends on camera normally and render on it as a dev-dependency; no third-party crate
+      is new.
+    - **Applying is one edit, never 17's two (17; D73).** 17 has a profile applied as "a
+      `set_stitch` (and a `set_source` if it has a geometry)". As built `camera::profile::edits`
+      gives one `set_stitch` with the tune and no gains for a tune-only profile, and one
+      `set_source` carrying the geometry, the tune and the reference for a profile with a geometry:
+      the two edits' end state in one step. Why: core's `validate` runs after each edit of a call
+      (`crates/core/src/project/edit.rs:398`), so the `set_stitch` checked under the old geometry
+      could refuse a tune the new one allows; unit (a)'s control shows the two-edit form refused at
+      index 0 by the feather bound. The reference is `ProfileRef { name, hash }`, the hash FNV-1a of
+      the bytes as read, and a hand edit of the tune clears it. Another camera's profile is refused
+      by the part that differs (make, model or serial; the firmware is kept and never compared), and
+      one saved for another calibration hash applies with a warning naming both. The window and
+      agents apply through the same `edits`.
+    - **`default_of`'s two cases (17; D73).** 17's "which a new project applies with a notice and an
+      undo" left the default's failures unsaid. `default_of` gives `Ok(None)` when the camera has no
+      folder or no mark: no default, and the new project no notice. A mark that names a stitch
+      profile whose file is gone is `Io` with `NotFound` (where the design first had none; the
+      orchestrator settled it so), a damaged or another camera's profile its own error, a mark with
+      no name or over 101 bytes `BadName`, one that isn't a regular file `NotAFile`, one that can't
+      be read `Io`; the window shows each of these, and a default `edits` or core refuses, as the
+      warning "This camera's stitch profile wasn't applied", with nothing applied and the doc clean.
+      Why: no mark is the usual case and says nothing, while a mark that can't be honoured is a
+      fault the user should see.
+    - **"Apply…" for "Apply ▾", and "Save profile as…" (13.3).** 13.3's "Apply ▾" is drawn "Apply…":
+      egui's bundled fonts have no ▾ (epaint keeps its emoji fonts behind `monochrome_emoji_fonts`),
+      and kittest panics on a missing glyph, so every window test panicked at 9782880 and 8a28e9c,
+      which a bisect should skip. 13.3's "Save as…" is "Save profile as…", its window "Save stitch
+      profile" with a "Save profile" button and a "Profile name" field, apart from the File menu's
+      "Save as…" (the design's question 25). A taken name asks "A profile of that name exists.
+      Replace it?". Whether to bundle a font with ▾ is open (Pat's question).
+    - **What Use for this camera marks, through undo (17; D70, D73).** 17 says only that it "marks
+      the serial's default". As built it marks the profile the session last saved or applied for the
+      media, an applied one only while the project still names it (`Current { name, applied }`),
+      else the media's own profile once a listing has found it unchanged; with neither it is
+      disabled, "Save or apply a profile first", and for a loaded project whose profile no listing
+      has found yet, "Open Apply… to find this project's stitch profile among the camera's". A
+      successful mark raises an Info notice, "This camera's default stitch profile is now <name>"; a
+      save raises none and marks nothing. Why: before the round, marking after an undone apply named
+      the undone profile while the line named another (P5); a listing started by itself for a loaded
+      project (P12's other answer) is Pat's question.
+    - **The default notice's Undo while its step is the top one (17; D73).** 17's "with a notice and
+      an undo": the new project's default is its first step, counted clean (`Doc::mark_clean`), so a
+      clip opened and closed untouched asks nothing, and its notice's Undo is offered only while
+      that step is the top one of the history: a later step takes the button away and leaves the
+      notice up, an undo back to the step brings it back, the user's dismissal is kept throughout
+      (`Notices::set_action`), and a press that can't act leaves the notice up; Edit ▸ Undo takes
+      the default back once the later steps are undone. A default saved for another calibration
+      opens under the Warning naming both hashes, with the same Undo, not the Info notice. Why: an
+      Undo pressed with a later step on top undid that step and took the notice down (P6). Whether
+      the notice should say so, or go, once its Undo goes is Pat's question.
+    - **Where each profile call runs (17, 13.5, 5.1; D62, D73).** 17's "the app runs them only as
+      jobs (13.5)": list, save and mark run on the profile jobs, each guarded by generation and
+      media and kept for the join at exit, with `Reframe::profile_pending` repainting the idle
+      window; a new project's default is read on the job that makes the project
+      (`crates/app/src/reframe.rs:1037-1039` at c928dde, `profile::default_for`), so the project
+      arrives with its default and records it as its first step; the pure calls (`edits`,
+      `check_name`, `of_source`, `folder_name`) run on the UI thread. 5.1's list of callers (the
+      player's open job, the making job, the profile jobs) holds as written. The window's root is
+      `$XDG_CONFIG_HOME/spherecut/stitch`, else `~/.config/spherecut/stitch`, none under `--smoke`,
+      set by `run::configure`, which the smoke tests' app goes through too (P4). 13.5's slow profile
+      directory is `Controls.profile_hold`, in `never_blocks_profile.rs`, a binary of its own by
+      amendment 14's hand-on.
+    - **The store's order, dot-files and links (17; D73).** 17 gives no order: `list` gives the
+      camera's `<name>.json` files in the names' byte order, by the stem, so "Indoor" comes before
+      "Indoor 2" (sorting by file name let ".json" take part, P3), a damaged one listed with its
+      error and never applied, and leaves out every name that begins with a dot, which no profile
+      may have (an editor's lock link, core's temporary file; P16); `load` refuses such a file by
+      its name. 17 writes through `TempFile::persist_replace` (D16); unlike an output D16 writes, a
+      profile or `default` mark that is a symbolic link is replaced by the save, never written
+      through, its target left as it was and a dangling link's target never made, and a link to what
+      isn't a regular file refuses the save (`Io` with `InvalidInput` for `/dev/null` or a pipe,
+      `IsADirectory` for a folder), leaving the link and no temporary file; a read follows a link,
+      and a camera's folder is inside the root by name only, a linked folder followed. Why: the
+      store is Spherecut's own folder, so a save lands in it; the link test holds each case, and
+      replacing every link alike (P15's other answer) is open.
+    - **The agents' roots, and D45's default read root (17; D45, D73).** 17: "Agents reach profiles
+      only beneath a read root (D45)". The code meets it, and the roots are wider than the words
+      suggest: the write root is read too, and with no `--read-root` the server's working directory
+      is D45's default read root, so a server started in the home folder, or given a root at or
+      above the config folder, reaches the stitch store. No code guard was added; docs/agents.md and
+      D45's note say when the store is reached and how to keep it out (start `spherecut mcp` in a
+      project's folder, neither in the config folder nor above it, with a write root that doesn't
+      hold it either). `project create` applies no default, since it would read the store whether or
+      not a root holds it, by a serial the summary never gives; an agent applies a profile by its
+      path. Whether D45 should refuse the config home beneath a root is open (P2; Pat's question).
+    - **`apply_profile`'s refusals and the geometry rule (14; D73).** 14's edit row has
+      `apply_profile {media, path}` read a profile beneath a read root and record `set_stitch`. As
+      built: the form is read strictly; the media is checked before any file opens; the file opens
+      beneath the roots, its size is checked against `MAX_BYTES` and its bytes are read through the
+      descriptor the roots opened, the reference over those bytes; it records the one edit above, in
+      one undo step, "Apply profile" alone. Refusals: at `edits[i]`, `bad_argument` for a form that
+      doesn't read as `{op, media, path}` or a geometry profile beside another edit of its media but
+      `set_caps`; at `edits[i].path`, `bad_profile` (last in `codes::ALL`, in camera's words, in dry
+      runs too), `io_error`, or a roots code (`outside_roots`, `not_found`, a profile the agent may
+      not read among them, `not_a_file`, `not_a_folder`, `bad_argument` for an empty or overlong
+      path); another camera's profile `bad_edit`, naming the part; `validate`'s refusal
+      "apply_profile refused, ...". Another calibration applies with an `other_calibration` warning
+      naming both hashes. Why the geometry rule: such a profile replaces the media's whole source,
+      so an edit of the source beside it would depend on the order; `set_caps` sits on the media,
+      not in its source, so it may stand beside it in either order (P21). Two tune-only
+      `apply_profile` ops of one media in one call both apply, in order, the second winning; nothing
+      refuses or tests that by name (open). `tools/list` and every tool's bytes are unchanged; the
+      project reference's edits part is 6,504 of 40,000 characters (6,099 at 685ffa0).
+    - **The stale cites.** 17's "`cli/src/skill.rs:18-25`" spans `Places` and the head of
+      `from_env`'s doc at fde9540; the code that worked the data folder out by hand is
+      `Places::from_env`, at 27 to 36 at 685ffa0 with its doc at 25 and 26, and at 27 to 33 at
+      c928dde, on `core::dirs`. 17's "`run.rs:26, 166`": eframe's storage keys, with their doc line,
+      are at `crates/app/src/run.rs:26-28` and `cc.storage` at 167 at c928dde (25 to 27 and 166 at
+      685ffa0). 5.1's and 11.5's "`reframe.rs:576`", the making job, is
+      `crates/app/src/reframe.rs:1037` at c928dde (996 at 685ffa0). Unit (d)'s "validate runs after
+      each edit, edit.rs:398" names `crates/core/src/project/edit.rs:398` (`work.validate()`), not
+      the agent's `ops/edit.rs` (P26).
+    - **19.6.** "Exposure and profiles ≤ 3 s each" gives profiles 3 s, which the types commit shared
+      as unit (a) 1.0 s (camera's `tests/profile.rs` 0.7, render's test 4 0.15, cli's
+      `tests/skill.rs` 0.1, core's four tests 0.05), (b) 1.3 s, (c) 0.5 s and (d) 0.2 s. Measured at
+      c928dde, each binary alone on the 4-core box: camera's `tests/profile.rs` (18 tests) 0.09 to
+      0.13 s; render's test 4 0.12 to 0.14 s; cli's `tests/skill.rs` 0.14 to 0.16 s (over its 0.1 s:
+      it starts the binary six times); core's four 0.08 to 0.10 s, nearly all of it the first
+      panic's backtrace under `RUST_BACKTRACE=1`; the app's lib `profile::` tests (14) 0.30 to 0.38
+      s; the app's `tests/profile.rs` 2.37 to 2.95 s; `never_blocks_profile.rs` 3.25 to 3.52 s
+      against a `BUDGET_S` of its own, 4.6 s, its slowest step 57.3 ms of 250; agents' six
+      `apply_profile` tests 0.32 to 0.40 s serially (on four threads, with the shared `cam.insv`
+      fixture's write taken out, 0.50 to 0.87 s before the round, P11); cli's `tests/profile.rs`
+      1.70 to 1.96 s. The row comes to about 8.4 to 9.8 s, unit (b), whose two windows on the
+      synthetic pair are most of its 5.9 to 6.9 s, and (d)'s four renders through the binaries the
+      cost. It stays at 3 s on paper with the overrun named, looked at again when M3 is done, with
+      the kittests row; no check was cut and no fixture shrunk. Beside it, M3.9's "schema, edits and
+      agents" row, 6 s, was set on serial runs, where agent `tests/project.rs` took 1.57 to 1.75 s;
+      that file alone now takes 9.65 to 11.44 s serially (10.3 s at 685ffa0) and 4.8 to 5.3 s on
+      four threads, so that row has been over since before M3.16.
+    - **22.1's M3.16 row.** It depends on M3.10 alone, but was built on M3.13's tip, so it merges
+      after M3.13. Its "section 17's tests" are at the store's level (camera's and render's tests),
+      through the binaries (cli's `tests/profile.rs`) and in the window (the app's
+      `tests/profile.rs`, a second clip of the camera opening with its default); `skill.rs` on
+      `core::dirs` kept its tests and its words. What Pat sees, "saves the tune for Pat's X5; new
+      clips open with it", was checked on clips 8 and 9 through the agent's command, not yet in a
+      window.
+    - **Handed on.** To M3.17: its hw-test runs the window with the Profile line in it, and Pat's
+      first look at the line on clips 8 and 9 is the note's seven steps. To M3.15: its share of the
+      exposure row should count about 1.3 s for each kittest window and a binary's start for its
+      `never_blocks` case, since M3.16's two windows took about 5.9 to 6.9 s against its 1.3 s. To
+      M3.21's review, beside the window's actions against `docs/agents.md` (amendment 14): the
+      window and an agent on one project (whether the window's lock refuses an agent's edit of a
+      project it has open, and what the Profile line shows after an agent's `apply_profile`), and
+      two app instances on one store (a mark racing a default's read, two windows saving one name;
+      each write is atomic, and three threads saving while lists ran for 2 s showed no partial
+      file). To M4's merge: README's status paragraph, which M4 rewrites from an older base; in the
+      agents' reference, `set_stabilize` before `apply_profile`, one more op in
+      `the_stitch_examples_name_the_reference_camera` and five ops changing a source in
+      `docs/agents.md`.
+    - **Open.** The profiles row and the M3.9 row (above; Pat's question). D45 and the config home
+      (Pat's question). "Apply…" against "Apply ▾" (Pat's question). `save` accepts a tune outside
+      the app's ranges (a feather of 40°), which the window refuses when it is applied ("Apply
+      profile: not done", with core's reason; P8's test holds the words): whether `save` should
+      check the ranges. Two tune-only `apply_profile` ops of one media in one call. P12's listing
+      started by itself, and P6's notice once its Undo goes (Pat's questions). The CPU adapter's
+      warning draws its second line under its Copy and Dismiss buttons, older than the slice. A
+      geometry profile through the window is held by a lib test on the menu's own path, not a window
+      test; the window test's older "broken chosen" step waits a count of five frames; the pipe case
+      of the link refusal is untested. core's project read cap
+      (`crates/core/src/project/file.rs:301`) has no test like P13's. Whether other edits that sit
+      on the media should stand beside a geometry profile as `set_caps` does (core has no other
+      now). A mark that is a folder or a pipe is `NotAFile`, whose words end "so not a stitch
+      profile". `RUST_BACKTRACE=1`, as this box's shell exports it, adds about 75 ms to each binary
+      whose test panics, which rows measured in such a shell carry.
+    - **Changed in place.** The header's paragraph on section 0 (the items run 1 to 15); 13.3's
+      Profile line; 13.5's slow profile directory; 14's agent `edit` row; 17's stale cites, its
+      jobs, its applying, its default's undo and its agents' roots; 19.6's M3.9 and profiles lines;
+      22.1's M3.16 row; and 23's D73 row. Each but the header's count is marked [amendment 15].
 
 ## 1. Summary
 
@@ -4156,7 +4360,7 @@ equirect with the band shaded (DEBUG 6 at low alpha) and both lens axes marked. 
 - **Seam:** width (°), distance in metres with ∞ (stored as q, the slider linear in q), the seam
   view (off, weights, difference), **Measure seam** and **Estimate distance**.
 - **Exposure:** Off, Fixed (with **Match now**) or Auto, with the measured ratio and **Analyse**
-  when the track is stale (16). **Profile:** Apply ▾, Save as…, Use for this camera (17).
+  when the track is stale (16). **Profile:** Apply ▾, Save as…, Use for this camera (17) [amendment 15: "Apply…" and "Save profile as…"].
 
 ### 13.4 The seam drag, Measure seam and Estimate distance
 
@@ -4199,7 +4403,7 @@ guard covers them.
 **Tests** (kittest, lavapipe): opening the synthetic `.insv` stitches, and the viewer's readback
 equals `StillRenderer` within 1 LSB (rung 5); a yaw edit changes only its lens, in one undo step,
 and bumps `rig_rev`; Swap lenses and each seam view; the bug test (13.1); `never_blocks` with the
-pane open, a slow profile directory (M3.16) and a slow exposure job (M3.15), and (M3.14) with an `.insv` beside its LRV
+pane open, a slow profile directory (M3.16) [amendment 15: in `never_blocks_profile.rs`, a binary of its own] and a slow exposure job (M3.15), and (M3.14) with an `.insv` beside its LRV
 opened and the proxy toggled on and off, the backend gated and the harness thread marked, so a
 camera read on the UI thread panics through `may_block` or holds a step past 250 ms (control:
 `read_trailer` called on the marked thread panics); `analysis_stands_aside_while_playing`
@@ -4221,7 +4425,7 @@ without it.
 | frame's hint (`frame.rs:896-904`), check's `no_sphere` (`check.rs:872-881`), `equirect_doubt` (`agent/src/still.rs:181`, through `check_equirect`, 236-316), look's `assume_equirect` (`look.rs:229, 1078`) and its hint (693-696) | a camera file with a calibration is not doubted and points to `project create` and `render`; one without says "no calibration: shown as its lenses" | M3.7, M3.9 |
 | agent `look` | an `.insv` with no project stitches (M3.7); `mode: "seam"` tiles both side seams and both poles with lens A, lens B and their difference × 4, and returns the signature in the JSON (misregistration px, terms, NCC, photometric step, the dominant term) | M3.7, M3.13 |
 | agent `project create` (`ops/project.rs:160-201`) | builds `dual_fisheye`; warns `no_calibration` and falls back to a generic KB equidistant 200° rig with centred circles, labelled so, only when the trailer has none; the summary (486-505) shows the source kind, camera, geometry status, tune and profile | M3.9 |
-| agent `edit` | `set_source` (filled by the server), `set_stitch`, `set_caps`; `apply_profile {media, path}` reads a profile beneath a read root (D45) and records `set_stitch` with the profile as provenance | M3.9, M3.16, M3.20 |
+| agent `edit` | `set_source` (filled by the server), `set_stitch`, `set_caps`; `apply_profile {media, path}` reads a profile beneath a read root (D45) and records `set_stitch` with the profile as provenance [amendment 15: one `set_stitch` for a tune-only profile, one `set_source` for one with a geometry, beside which only `set_caps` of its media may stand; beneath any root, the write root included; `bad_profile`, `other_calibration`, another camera's `bad_edit`] | M3.9, M3.16, M3.20 |
 | `look`, `compare`, `check` with a project, `frame --project`, `render` (CLI and agent) | render the pair; before M3.11 a dual-fisheye project's renders are refused with `not_yet` ("stitched rendering of projects arrives in M3.11"), never stubbed | M3.9, M3.11 |
 | `docs/agents.md`, SKILL.md, instructions | a recipe: probe an `.insv`, create, `look` at the seam, nudge with `set_stitch`, render | M3.13 |
 
@@ -4368,17 +4572,17 @@ the step across the seam before and after, recorded on clip 9 and on take 17, ea
 ## 17. Stitch profiles
 
 `core::dirs` gains `config_home()` and `data_home()` (`$XDG_CONFIG_HOME`, else `~/.config`), and
-`cli/src/skill.rs:18-25`, which works the data dir out by hand, moves onto them. `camera::profile`
+`cli/src/skill.rs:18-25` [amendment 15: `Places::from_env`, 27 to 36 at 685ffa0], which works the data dir out by hand, moves onto them. `camera::profile`
 stores `$XDG_CONFIG_HOME/spherecut/stitch/<vendor>-<model>-<serial>/<name>.json` as `{format:
 "spherecut.stitch-profile", schema: 1, name, camera, calibration_hash, geometry?, tune, saved}`
 through `TempFile::persist_replace` (D16); its list, load and save call `core::blocking::may_block`
-first (5.1), and the app runs them only as jobs (13.5); `geometry` is present only for a fitted or user geometry
-(8.7). Applying a profile is a `set_stitch` (and a `set_source` if it has a geometry) with `profile
+first (5.1), and the app runs them only as jobs (13.5) [amendment 15: list, save and mark on the profile jobs, a new project's default on the job that makes it]; `geometry` is present only for a fitted or user geometry
+(8.7). Applying a profile is a `set_stitch` (and a `set_source` if it has a geometry) [amendment 15: one `set_source` alone, never two edits] with `profile
 {name, hash}` as provenance, so a later edit of the profile never changes an old project. A profile
 for another calibration hash (a factory recalibration) applies with a warning naming both. "Use
 for this camera" marks the serial's default, which a new project applies with a notice and an
-undo. eframe's storage (`run.rs:26, 166`) is not used: the CLI and agents can't read it. Agents
-reach profiles only beneath a read root (D45). **Tests:** save then load is identity; another
+undo [amendment 15: the notice's Undo offered while that step is the top one]. eframe's storage (`run.rs:26, 166` [amendment 15: 26 to 28 and 167 at c928dde]) is not used: the CLI and agents can't read it. Agents
+reach profiles only beneath a read root (D45) [amendment 15: beneath any root that holds them, the write root and D45's default read root, the working directory, included]. **Tests:** save then load is identity; another
 serial's profile isn't offered; editing a profile leaves a project unchanged; a project whose
 profile was deleted renders the same; a corrupt profile is listed with its error, never applied;
 an atomic write under a full-disk fake leaves no file.
@@ -4515,8 +4719,8 @@ sphere's properties and rung 0 ≤ 30 s in release [amendment 4: in a debug buil
 opt-level 3] [amendment 14: 33.4 to 34.3 s quiet at 01f354f, 34.5 s in M3.13 unit (d)'s props run; the row kept at 30 s and looked at again when M3 is done] (M3.3); metrics, seam self-tests, the
 attribution matrix and rung 1 ≤ 15 s (M3.4, measured: about 13.6 s on four free cores in the debug build, the instrument binary 10.4 to 10.6 s of an 11 s share with none to spare: amendment 5); rung 3 and `frame --reference` ≤ 3 s [amendment 8: 4.5 s, measured 3.60 to 3.67 s] (M3.5, its own render of rung 1's pair included: amendment 5); the fit's
 recovery ≤ 15 s (M3.6: at about 70 ms for one candidate's strips and signature on one 768² frame, the 15 s holds at most about 200 such evaluations, and stage F as 8.4 writes it takes 220 a class at every step, so M3.6 steps on predicted fields or states its budget, amendment 5; 2 pair renders, 20 encoded frames, stage G on about 40 candidates and stage F on the survivors over 5 frame sets [G]; the 6-geometry and out-of-family runs are `fit-matrix`'s, 8.5) [amendment 11: measured 81.1 s (81.0 to 91.5 s), render's `fit` binary 11.81 to 12.24 s against its own 3 s, and the slice's four new binaries about 121 to 125 s in all, 129.45 s in the check at 8737519; the row kept at 15 s while Pat's card of 2026-11-29 is open] [amendment 13: by Pat's choice of 2026-12-01, `fit_recovery` and `rig_fit_e2e` run before every push to main in `cargo xtask check --merge`, not in every check; the fit's suites left in every check take 14.6 to 15.5 s, about 14.7 to 15.7 s with M3.6's `--geometry file=` test in `frame_insv`, about the row's 15 s, as Pat's card said]; the goldens binary + ≤ 7 s (M3.7, its own renders of rung 1's pairs included: amendment 5) [amendment 10: measured about 10.0 s, about 10.5 s with its harness tests; the row kept at 7 s while Pat's card is open] [amendment 11: Pat chose on 2026-11-28 to keep 7 s and look at it again when M3 is done]; the lock ≤ 10 s (M3.8, measured: its 32 tests 5.3 to 5.9 s alone and 6.7 to 7.4 s beside four busy loops, 5.5 s alone after D77's compute mips, none measured under load since: amendment 6); schema, edits
-and agents ≤ 3 s [amendment 9: 5 s, measured 4.7 to 4.9 s; 5.45 to 5.75 s after its fix round, and 6 s from Pat's choice of 2026-11-13] (M3.9); app kittests ≤ 10 s (M3.10, M3.13) [amendment 12: M3.10's two binaries measured 26.4 to 26.9 s at a35f384, 20.3 to 20.7 s at 7685b6d; the row kept at 10 s and looked at again when M3 is done, as for M3.7's] [amendment 14: M3.13's new binaries print budgets of their own, and with the binaries it grew it adds about 64 to 67 s at 825a3de, where unit (d) reckoned about 53 s; the line is about 73 to 74 s by M3.10's count and 122.6 to 125.7 s by M3.11's at 2b9c23b; the row kept at 10 s and looked at again when M3 is done]; export parity and controls ≤ 15 s
-(M3.11) [amendment 13: about 167 s more at 2b841a9; by Pat's choice of 2026-12-01, rung 4's export comparisons (`stitched`, about 96 s, and the three end-to-end tests, about 56 s) run before every push to main in `cargo xtask check --merge`, and the everyday check keeps about 120 s of M3.11's growth; the row kept at 15 s and looked at again when M3 is done]; LRV ≤ 5 s; exposure and profiles ≤ 3 s each; GoPro's synthetic EAC rungs ≤ 10 s (M3.18) and the caps' rows and parity ≤ 3 s (M3.20) [G]. M3 adds at most about 135 s [amendment 9: about 137 s; about 138 s with the M3.9 row at 6 s] to `cargo xtask
+and agents ≤ 3 s [amendment 9: 5 s, measured 4.7 to 4.9 s; 5.45 to 5.75 s after its fix round, and 6 s from Pat's choice of 2026-11-13] [amendment 15: set on serial runs; agent `tests/project.rs` alone takes 9.65 to 11.44 s serially at c928dde, 10.3 s at 685ffa0] (M3.9); app kittests ≤ 10 s (M3.10, M3.13) [amendment 12: M3.10's two binaries measured 26.4 to 26.9 s at a35f384, 20.3 to 20.7 s at 7685b6d; the row kept at 10 s and looked at again when M3 is done, as for M3.7's] [amendment 14: M3.13's new binaries print budgets of their own, and with the binaries it grew it adds about 64 to 67 s at 825a3de, where unit (d) reckoned about 53 s; the line is about 73 to 74 s by M3.10's count and 122.6 to 125.7 s by M3.11's at 2b9c23b; the row kept at 10 s and looked at again when M3 is done]; export parity and controls ≤ 15 s
+(M3.11) [amendment 13: about 167 s more at 2b841a9; by Pat's choice of 2026-12-01, rung 4's export comparisons (`stitched`, about 96 s, and the three end-to-end tests, about 56 s) run before every push to main in `cargo xtask check --merge`, and the everyday check keeps about 120 s of M3.11's growth; the row kept at 15 s and looked at again when M3 is done]; LRV ≤ 5 s; exposure and profiles ≤ 3 s each [amendment 15: profiles about 8.4 to 9.8 s at c928dde, two windows and the CLI's renders the cost; the row kept at 3 s and looked at again when M3 is done]; GoPro's synthetic EAC rungs ≤ 10 s (M3.18) and the caps' rows and parity ≤ 3 s (M3.20) [G]. M3 adds at most about 135 s [amendment 9: about 137 s; about 138 s with the M3.9 row at 6 s] to `cargo xtask
 check`; each slice note records the growth.
 
 ## 20. Dependencies and provenance
@@ -4595,7 +4799,7 @@ one reviewer each.
 | **M3.13** Fine-tune (the list budget, section 14; amendment 7) | 13.4: (a) Alt-drag and the q drag; (b) Measure seam and Estimate distance as jobs; (c) `look mode: "seam"`, the agents' recipe, `docs/agents.md` | M3.10 | the drag is one undo step, keeps its point within 0.5 px and shrinks the signature; Measure seam and `look seam` report a planted 0.5° roll as 0.5° ± 0.05°; Estimate distance finds q within 0.05 m⁻¹ at R = 1.5 m; the recipe replays within budget; `estimate_distance_stands_aside_while_playing`: no frame decoded while the viewer plays, Cancel ends it at once (13.4) [amendment 14: before its next frame, decoded or fitted, or once the fit's solve in hand returns]; odin's `gui_smoke` with a seam drag | odin | none [amendment 14: clip 8, for H1 and H2] | **a seam number with its dominant term and a hint**; drags the seam |
 | **M3.14** LRV proxies (review: F096; amendment 7) | section 15: (a) `render::upload::Columns`, `Columns::buffer_planes` and `upload_from_buffer`'s end check at wgpu's own rule; (b) the proxy's lock group: `LockSpec.columns` (M3.8 built `LockSpec` without it, and no test yet opens two members over one stream: amendment 6), the upload pass's per-member columns, VA-API's download for a member with columns, and `a_packed_proxy_never_shows_its_halves_apart`; (c) companions in the app, the time map, the `proxies` setting and toggle, rung 6 through the viewer, `lrv_packed_vs_pair`; (d) the Tier 2 rows (`lrv_matches_master` recorded, `zero_copy_lrv_matches_copy`, the seek and drop benches on path B) | M3.10 | rung 6 through the app's viewer with its control; `lrv_packed_vs_pair`; the frame-map and `Columns` properties at 100k; the `Columns` upload test and `shared_vulkan.rs`'s packed case byte for byte, each with its control; `a_packed_proxy_never_shows_its_halves_apart` at 0 unpaired and its lock-off control above 0; `never_blocks` with an `.insv` beside its LRV and the proxy toggled on and off, backend gated and harness thread marked, with its `read_trailer` control (13.5); an export with proxies on reads the master; `lrv_matches_master`'s median SSIM and σ per pair recorded with both controls, then the row gated at the lowest median less 3σ in a reviewed change; on odin, on path B (D42), `zero_copy_lrv_matches_copy` (against a software decode, strict, with the pair check's signature label: amendment 6), the stitched LRV seek p95 < 150 ms and 0 dropped | odin | the 7 LRVs | 8K clips scrub on the LRV; a proxy toggle |
 | **M3.15** Exposure match | section 16 | M3.10, M3.11 | the estimator's properties at 100k, the ramp against the truth through the same filter with its causal-filter control (16); `dfish_exposure_match`; export parity with Auto and its causal-filter control; the stale-basis test; `analysis_stands_aside_while_playing` (13.5); an agent's Auto analysis runs as a D58 job that ends in one "Exposure match" edit, never inside `edit`; `exposure_step_after_match` recorded on clip 9 (gated on take 17 if it comes); P-GAIN's default | none | 9 (17 if it comes) | no colour step at the seam, in preview and export; the slice note gives P-GAIN's numbers on each take and the exposure default they set (Off or Auto) |
-| **M3.16** Profiles | section 17 and agents' `apply_profile` | M3.10 | section 17's tests; `skill.rs` on `core::dirs` with its tests unchanged | none | none | saves the tune for Pat's X5; new clips open with it |
+| **M3.16** Profiles | section 17 and agents' `apply_profile` | M3.10 [amendment 15: built on M3.13's tip, so it merges after M3.13] | section 17's tests; `skill.rs` on `core::dirs` with its tests unchanged | none | none | saves the tune for Pat's X5; new clips open with it |
 | **M3.17** X5 hardware pass (review: F056, F065; clip 12 from take 16; amendment 7) | the full hw-test on odin; huginn's prompt; take 16's rows; `gui_smoke` on clip 8 stitched with an Auto analysis pending (13.5), at ≥ 99 % presented and no more frames dropped than the run without it; perf.md; 19.5 filled; Pat's eye-check list; PLAN's X5 ticks | M3.10 to M3.16 except M3.12 | every Tier 2h row on odin passes or is reported with its number and stage; huginn's rows are in perf.md with K2's and K4's rules applied, or read "pending huginn" with the date its prompt went out; neither blocks M3.21. Without take 16 the 5.7K30 row is gated on the synthetic 2×2880² clip alone, and without take 17 the exposure gate stays recorded on clip 9 (question 1) | odin; huginn by prompt | 16 and 17 if they come (optional) | the performance table and an eye-check list |
 | **M3.18** GoPro MAX | 18.1 | M3.7, M3.8, M3.9, M3.10, M3.11 (rung 4 is the export; the app shows `.360` files) | synthetic EAC rungs 1 to 4; `eac_*` rows with controls; with samples, max2sphere's floor and the lock tests; else "done pending samples" | odin (goldens) | GoPro set (optional) | `.360` files stitched, given samples |
 | **M3.19** DJI Osmo 360 | 18.2 | M3.6, M3.7, M3.9 | with samples, `camera::dji` (OpenOSV's field numbers, `known` starting on `native_refine`), a provisional entry and the fit on an open-field take; without, dji.md's M3 state and the stitched-export test (probe's tag, then `set_source {"kind": "equirect"}` through agent `edit`) | none | DJI set (optional) | DJI raw stitched (in the app once M3.10 is in), or its stitched export tagged ("Treat as equirect", M3.10) |
@@ -4674,7 +4878,7 @@ whose diff passes about 3,000 lines gets a fresh review before it merges.
 | **D70** | **The viewer and the Stitch pane**: stitched by default with Raw lenses one toggle away, and shown as lenses, with a notice, when the `Known` entry has `stitchable: false`; "Stitch it" and "Treat as equirect" as one-click `set_source` edits; the stitched overview with its band; geometry read-only with Swap lenses, the conventions behind Advanced; per-lens numbers, seam width and distance; Alt-drag; Measure seam and Estimate distance as jobs, Estimate distance standing aside while the viewer plays (D56); the dropped-project fix. Updates D40, D54, D55 | Tuning by eye alone is guesswork, and the conventions are for take 14 to settle, not Pat. The same number the tests use, with no wait on the UI thread. PROMPT.md:47 asks to tag a file as equirect | M3.0, M3.10, M3.13 |
 | **D71** | **LRV proxies**: paired by name and record 4's bytes; opened as a lock group of two members over the LRV's one stream (`open_locked(lrv, [0, 0], LockSpec { columns })`), each member decoding the stream and keeping its half through `render::upload::Columns`, one slot per half, shown all or none by `pick_pair`; D25's paths as for any file (path B where the device is shared, through `Columns::buffer_planes`; the copy path elsewhere; downloaded under VA-API's opt-in import); time by pts; a per-viewer setting (Off or WhenPresent); not in the project; never for export or agents. Updates D31, D40; builds on D67 | The LRV is its master scaled by exactly 1.000. Separate slots avoid D31's bleed. Slots, uploads and the presenter go by stream and time, so two halves of one frame show together only through the lock; a second 1664×832 decode costs little (at worst 15 to 17× real time on odin) and reuses the lock whole, where a part index would change every (stream, time) match in playback. Path B is D25's default, Pat's choice, and the crop costs it one check. LRV counts differ at 59.94 and 119.88 | M3.14 |
 | **D72** | **Exposure and white balance**: the overlap estimator with a symmetric split; Off, Fixed or Auto; Auto as one zero-phase track per clip stored in the project with its basis, the zero phase a forward-backward one-pole with τ = 1.2 s at 4 Hz; record 4 marks restarts; the default from P-GAIN; the analysis (on the master a full decode on the export's download path, non-reference frames skipped) and Estimate distance stand aside while the viewer plays (`Pace::stand_aside` before opening decoders and before each frame; Cancel still works); the automatic rerun waits for play to stop; an agent's Auto runs as a D58 job, never inside `edit`. Updates D56, D58 | The X5 records no per-lens values. One stored track gives every renderer the same numbers. D56 found that a second decoder on the viewer's engine makes it drop frames, and Pat chose that such work pauses while the viewer plays; this extends Pat's choice to the app's other decoders and does not reopen it. Taking every 6th 8K frame saves no decode, since every frame is a reference frame | M3.13, M3.15 |
-| **D73** | **Stitch profiles**: XDG config keyed by vendor, model and serial; versioned JSON; applied by copy with provenance; a per-camera default; `core::dirs`; agents beneath a read root. Updates D45 | Calibration is per unit [F]. eframe's storage is invisible to the CLI and agents | M3.16 |
+| **D73** | **Stitch profiles**: XDG config keyed by vendor, model and serial; versioned JSON; applied by copy with provenance; a per-camera default; `core::dirs`; agents beneath a read root [amendment 15: beneath any root that holds the store]. Updates D45 | Calibration is per unit [F]. eframe's storage is invisible to the CLI and agents | M3.16 |
 | **D74** | **GoPro MAX EAC**: `fs_eac`; `camera::gopro` reads `PRJT` and `PMOD` from the `udta` GPMF header blob only, with the (W, H) table as fallback; max2sphere out of tree as a reference; the `gpmd` track stays M4's; camera converts gopro.md's left-handed table to D33 by negating z, asserting det[r d f] = +1; `synth::eac` is written from D33 and FFmpeg `v360`'s YouTube EAC layout, never from gopro.md's table | gopro.md derives the layout from `PMOD` (§2.2), and its MAX 3K row doesn't fit the table. A rotation would mirror every face, and a writer built from the same table would not see it | M3.18 |
 | **D75** | **DJI Osmo 360**: raw from dji.md §10's finding with a `Kb` lens on the equidistant base, OpenOSV's field numbers, `known` starting on `native_refine` (slots 1 and 2) and provisional conventions, or the written finding and the stitched-export path, tagged as equirect through `set_source` ("Treat as equirect" in the app); no stitcher constants, DJI's default `far_11` among them | PLAN's criterion; dji.md §11.2 | M3.19 |
 | **D76** | **Nadir and zenith**: a polar equidistant cap in rig space, fill or patch; the cap's orientation as 18.3 defines it (forward at the nadir PNG's top and at the zenith PNG's bottom, +X right, `rotation_deg` > 0 clockwise as seen), tested with a glyph and a mirrored control; `fs_project_caps` for equirect; `set_caps`; a world anchor waits for M4 | nadir-patcher's radial mapping; its orientation flips both ways, so ours follows sphere's `Down` and `Up` faces; a cap that follows the tripod, turned by M4 with the picture | M3.20 |
