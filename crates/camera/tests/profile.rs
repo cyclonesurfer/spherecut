@@ -514,7 +514,8 @@ fn editing_a_profile_leaves_a_project_unchanged() {
 /// have (an editor's lock link, say), isn't listed, and load refuses one
 /// by its name. Controls: the "listed with its error" check run on the
 /// good entry fails (which applies as one set_stitch), the "not listed"
-/// check run on the good entry's name fails, and the no-text search run
+/// check run on the good entry's name fails, the "refused by its name"
+/// check run on the good entry's file fails, and the no-text search run
 /// on serde_json's own words for an unknown key fails.
 #[test]
 fn a_corrupt_profile_is_listed_with_its_error_never_applied() {
@@ -655,12 +656,15 @@ fn a_corrupt_profile_is_listed_with_its_error_never_applied() {
     // The dot-files aren't listed; load refuses one by its name.
     not_listed(&listed, ".hidden").unwrap();
     not_listed(&listed, ".#Good").unwrap();
-    assert_eq!(
-        profile::load(&folder.join(".hidden.json")),
-        Err(ProfileError::BadName("begins with a dot"))
-    );
-    // The control: the good entry is listed.
+    let refused_by_its_name = |path: &Path| match profile::load(path) {
+        Err(ProfileError::BadName("begins with a dot")) => Ok(()),
+        other => Err(format!("{other:?}")),
+    };
+    refused_by_its_name(&folder.join(".hidden.json")).unwrap();
+    // The controls: the good entry is listed, and its file loads.
     let e = must_fail("the good entry", not_listed(&listed, "Good"));
+    eprintln!("control: {e}");
+    let e = must_fail("the good file", refused_by_its_name(&good_saved.path));
     eprintln!("control: {e}");
     let names = listed.iter().map(|l| l.name.as_str()).collect::<Vec<_>>();
     assert_eq!(
