@@ -40,8 +40,11 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use spherecut_core::project::{Camera, DualFisheye, Edit, MediaId, ProfileRef};
-use spherecut_sphere::rig::{Geometry, Tune};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use spherecut_core::may_block;
+use spherecut_core::project::{Camera, DualFisheye, Edit, MediaId, ProfileRef, Source};
+use spherecut_sphere::rig::{Geometry, Status, Tune};
 use thiserror::Error;
 
 /// The `format` every stitch profile names:
@@ -163,6 +166,40 @@ impl fmt::Display for CameraPart {
     }
 }
 
+/// The file as [`to_bytes`] writes it: `format` and `schema` first, then
+/// the stitch profile's keys in the order 17 lists them.
+#[derive(Serialize)]
+struct WireOut<'a> {
+    format: &'static str,
+    schema: u64,
+    name: &'a str,
+    camera: &'a Camera,
+    calibration_hash: &'a str,
+    geometry: &'a Option<Geometry>,
+    tune: &'a Tune,
+    saved: u64,
+}
+
+/// The file as [`parse`] reads it: every key required and none unknown,
+/// `geometry` read through `Option::deserialize` as a source's optional
+/// fields are, so that a missing key is damage and null is none (M3 plan
+/// amendment 9; D68).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireIn {
+    #[expect(dead_code, reason = "checked on the value before the strict parse")]
+    format: String,
+    #[expect(dead_code, reason = "checked on the value before the strict parse")]
+    schema: u64,
+    name: String,
+    camera: Camera,
+    calibration_hash: String,
+    #[serde(deserialize_with = "Option::deserialize")]
+    geometry: Option<Geometry>,
+    tune: Tune,
+    saved: u64,
+}
+
 /// Why a stitch profile can't be read, saved or applied, in words that
 /// quote nothing read from a file: no name, camera string or value (M3
 /// plan amendment 7's F051). A calibration hash is quoted only through
@@ -196,8 +233,9 @@ pub enum ProfileError {
         /// The column, from 1.
         column: usize,
     },
-    /// The file's `format` isn't [`FORMAT`].
-    #[error("not a stitch profile: its format isn't {FORMAT}")]
+    /// The file isn't a JSON object whose `format` is [`FORMAT`] and
+    /// whose `schema` is a whole number from 1.
+    #[error("not a stitch profile: its format isn't {FORMAT}, or its schema isn't a schema number")]
     NotAProfile,
     /// Saved by a newer Spherecut, whose schema this build doesn't read:
     /// never called damaged.
@@ -269,26 +307,68 @@ pub fn folder(root: &Path, camera: &Camera) -> Option<PathBuf> {
 /// 1 to [`MAX_NAME_BYTES`] bytes of UTF-8 with no `/`, NUL or control
 /// character and no leading `.`; [`ProfileError::BadName`] with the reason
 /// otherwise. Pure.
-#[expect(unused_variables, reason = "M3.16 unit (a) writes the body")]
 pub fn check_name(name: &str) -> Result<(), ProfileError> {
-    todo!("M3.16 unit (a)")
+    let why = if name.is_empty() {
+        "is empty"
+    } else if name.len() > MAX_NAME_BYTES {
+        "is longer than 100 bytes"
+    } else if name.contains('/') {
+        "holds a /"
+    } else if name.chars().any(char::is_control) {
+        "holds a control character"
+    } else if name.starts_with('.') {
+        "begins with a dot"
+    } else {
+        return Ok(());
+    };
+    Err(ProfileError::BadName(why))
 }
 
 /// The stitch profile named `name` of a media's `source`: its camera, its
 /// calibration's hash and its tune, and its geometry only when that is
 /// fitted or the user's (M3 plan 17, 8.7); [`check_name`]'s error for a
 /// bad name. Pure.
-#[expect(unused_variables, reason = "M3.16 unit (a) writes the body")]
 pub fn of_source(name: &str, source: &DualFisheye, saved: u64) -> Result<Profile, ProfileError> {
-    todo!("M3.16 unit (a)")
+    check_name(name)?;
+    if !is_hash(&source.calibration.hash) {
+        return Err(ProfileError::BadHash);
+    }
+    Ok(Profile {
+        name: name.to_owned(),
+        camera: source.camera.clone(),
+        calibration_hash: source.calibration.hash.clone(),
+        geometry: own(&source.geometry).then(|| source.geometry.clone()),
+        tune: source.tune,
+        saved,
+    })
 }
 
 /// The file's bytes (M3 plan 17): `format` and `schema` first, then the
 /// stitch profile, as pretty JSON ending in a newline, as the project file
 /// is written. Pure.
-#[expect(unused_variables, reason = "M3.16 unit (a) writes the body")]
 pub fn to_bytes(profile: &Profile) -> Vec<u8> {
-    todo!("M3.16 unit (a)")
+    let wire = WireOut {
+        format: FORMAT,
+        schema: SCHEMA,
+        name: &profile.name,
+        camera: &profile.camera,
+        calibration_hash: &profile.calibration_hash,
+        geometry: &profile.geometry,
+        tune: &profile.tune,
+        saved: profile.saved,
+    };
+    // Every field's Serialize is derived over strings, numbers, enums and
+    // fixed arrays, with no map whose key could fail, so this doesn't
+    // fail; were it to, the bytes would be empty, which parse, and so
+    // save, refuses. A number that isn't finite is written as null, which
+    // parse refuses too.
+    match serde_json::to_vec_pretty(&wire) {
+        Ok(mut bytes) => {
+            bytes.push(b'\n');
+            bytes
+        }
+        Err(_) => Vec::new(),
+    }
 }
 
 /// The stitch profile in `bytes` (M3 plan 17):
@@ -300,9 +380,51 @@ pub fn to_bytes(profile: &Profile) -> Vec<u8> {
 /// given and the name isn't it, [`BadHash`](ProfileError::BadHash),
 /// [`GeometryNotOwn`](ProfileError::GeometryNotOwn) or
 /// [`BadName`](ProfileError::BadName). Pure, with no file.
-#[expect(unused_variables, reason = "M3.16 unit (a) writes the body")]
 pub fn parse(bytes: &[u8], stem: Option<&str>) -> Result<Profile, ProfileError> {
-    todo!("M3.16 unit (a)")
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(ProfileError::TooLarge);
+    }
+    // serde_json's own words would quote the file's keys and values: an
+    // error gives its line and column alone.
+    let damaged = |e: serde_json::Error| ProfileError::Damaged {
+        line: e.line(),
+        column: e.column(),
+    };
+    let value: Value = serde_json::from_slice(bytes).map_err(damaged)?;
+    let Value::Object(top) = &value else {
+        return Err(ProfileError::NotAProfile);
+    };
+    if !matches!(top.get("format"), Some(Value::String(f)) if f == FORMAT) {
+        return Err(ProfileError::NotAProfile);
+    }
+    match top.get("schema").and_then(Value::as_u64) {
+        // A newer file is never called damaged.
+        Some(schema) if schema > SCHEMA => return Err(ProfileError::Newer { schema }),
+        Some(SCHEMA) => {}
+        // 0, a fraction, a sign, another kind or no schema at all.
+        _ => return Err(ProfileError::NotAProfile),
+    }
+    // Parsed again from the bytes, so that an error has its line and
+    // column.
+    let wire: WireIn = serde_json::from_slice(bytes).map_err(damaged)?;
+    if stem.is_some_and(|stem| stem != wire.name) {
+        return Err(ProfileError::NameDiffers);
+    }
+    check_name(&wire.name)?;
+    if !is_hash(&wire.calibration_hash) {
+        return Err(ProfileError::BadHash);
+    }
+    if wire.geometry.as_ref().is_some_and(|g| !own(g)) {
+        return Err(ProfileError::GeometryNotOwn);
+    }
+    Ok(Profile {
+        name: wire.name,
+        camera: wire.camera,
+        calibration_hash: wire.calibration_hash,
+        geometry: wire.geometry,
+        tune: wire.tune,
+        saved: wire.saved,
+    })
 }
 
 /// The stitch profile `r` reads (M3 plan 17): it calls
@@ -312,9 +434,21 @@ pub fn parse(bytes: &[u8], stem: Option<&str>) -> Result<Profile, ProfileError> 
 /// reference [`ProfileRef::of`] its name and the exact bytes read. Agents
 /// read a descriptor opened beneath a read root through it (14's
 /// `apply_profile`; D45).
-#[expect(unused_variables, reason = "M3.16 unit (a) writes the body")]
 pub fn read(r: impl Read, stem: Option<&str>) -> Result<Loaded, ProfileError> {
-    todo!("M3.16 unit (a)")
+    may_block("reading a stitch profile");
+    let mut bytes = Vec::new();
+    r.take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| ProfileError::Io {
+            doing: "reading the stitch profile",
+            kind: e.kind(),
+        })?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(ProfileError::TooLarge);
+    }
+    let profile = parse(&bytes, stem)?;
+    let reference = ProfileRef::of(&profile.name, &bytes);
+    Ok(Loaded { profile, reference })
 }
 
 /// The stitch profile at `path` (M3 plan 17): it calls
@@ -408,11 +542,71 @@ pub fn default_of(root: &Path, camera: &Camera) -> Result<Option<Loaded>, Profil
 /// with both hashes when the stitch profile's calibration hash isn't the
 /// media's. Core's validate still judges the edit when a surface records
 /// it: this checks the camera alone.
-#[expect(unused_variables, reason = "M3.16 unit (a) writes the body")]
 pub fn edits(
     media: MediaId,
     source: &DualFisheye,
     loaded: &Loaded,
 ) -> Result<Applying, ProfileError> {
-    todo!("M3.16 unit (a)")
+    let profile = &loaded.profile;
+    same_camera(&profile.camera, &source.camera)?;
+    let other_calibration =
+        (profile.calibration_hash != source.calibration.hash).then(|| OtherCalibration {
+            profile: profile.calibration_hash.clone(),
+            media: source.calibration.hash.clone(),
+        });
+    let reference = Some(loaded.reference.clone());
+    let edit = match &profile.geometry {
+        None => Edit::SetStitch {
+            media,
+            tune: Some(profile.tune),
+            gains: None,
+            profile: reference,
+        },
+        Some(geometry) => Edit::SetSource {
+            media,
+            source: Source::DualFisheye(Box::new(DualFisheye {
+                geometry: geometry.clone(),
+                tune: profile.tune,
+                profile: reference,
+                ..source.clone()
+            })),
+        },
+    };
+    Ok(Applying {
+        edits: vec![edit],
+        other_calibration,
+    })
+}
+
+/// `check_name`'s words name the bound as a number.
+const _: () = assert!(MAX_NAME_BYTES == 100);
+
+/// Whether `hash` is 16 lowercase hex digits, as a calibration's hash is
+/// (core's `RawStrings::hash`), so that a warning can quote it raw.
+fn is_hash(hash: &str) -> bool {
+    hash.len() == 16 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Whether a geometry is one a stitch profile keeps: fitted or the
+/// user's (M3 plan 17, 8.7).
+fn own(geometry: &Geometry) -> bool {
+    matches!(geometry.status, Status::Fitted | Status::User)
+}
+
+/// The camera check that [`edits`] and [`list`] make: the stitch
+/// profile's make, model and serial against the media's, in that order,
+/// each compared as it is, so that none against some differs; the
+/// firmware is never compared, since an update keeps the unit and the
+/// calibration hash shows a recalibration.
+fn same_camera(profile: &Camera, media: &Camera) -> Result<(), ProfileError> {
+    for (part, a, b) in [
+        (CameraPart::Make, &profile.make, &media.make),
+        (CameraPart::Model, &profile.model, &media.model),
+        (CameraPart::Serial, &profile.serial, &media.serial),
+    ] {
+        if a != b {
+            return Err(ProfileError::OtherCamera { part });
+        }
+    }
+    Ok(())
 }
