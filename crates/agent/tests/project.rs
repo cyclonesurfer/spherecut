@@ -398,6 +398,21 @@ fn words_of(e: &ToolError) -> String {
     )
 }
 
+/// `edit` with `args` refused as `code` at `at`, or what the call gave
+/// instead: the check a stitch profile's refusals hold, which a control
+/// runs on an edit that applies.
+fn refused_as(
+    tools: &Spherecut,
+    args: Value,
+    code: &str,
+    at: &str,
+) -> Result<ToolError, Result<Value, ToolError>> {
+    match call(tools, "edit", args) {
+        Err(e) if e.code == code && e.argument.as_deref() == Some(at) => Ok(e),
+        other => Err(other),
+    }
+}
+
 #[test]
 fn every_op_of_the_reference_applies_and_undoes_to_what_was_there() {
     let _t = timed("every_op_of_the_reference_applies_and_undoes_to_what_was_there");
@@ -3275,8 +3290,8 @@ fn apply_profile_records_the_tune_with_its_profile_as_one_undo_step() {
 /// `set_source` of the media's own source with the profile's geometry,
 /// tune and reference (D73, open question 1), one undo step; beside
 /// another edit of its media in one call it is refused, since it is made
-/// from the project as loaded. Control: beside an edit of another media,
-/// it applies.
+/// from the project as loaded. Control: the same refusal check, beside
+/// an edit of another media, fails, and the call applies.
 #[test]
 fn apply_profile_with_a_geometry_sets_the_source_in_one_edit() {
     let _t = timed("apply_profile_with_a_geometry_sets_the_source_in_one_edit");
@@ -3325,18 +3340,25 @@ fn apply_profile_with_a_geometry_sets_the_source_in_one_edit() {
         (json!([apply, stitch]), "edits[0]"),
         (json!([stitch, apply]), "edits[1]"),
     ] {
-        let e = refused(&tools, "edit", edit(&p, edits));
-        assert_eq!(e.code, codes::BAD_ARGUMENT, "{e:?}");
-        assert_eq!(e.argument.as_deref(), Some(at), "{e:?}");
+        let e = refused_as(&tools, edit(&p, edits), codes::BAD_ARGUMENT, at).unwrap();
         assert!(e.message.contains("in a call of its own"), "{e:?}");
         assert_eq!(saved(&p), kept, "nothing saved");
     }
-    // Control: beside set_caps' example of media 1, another media, it
-    // applies.
+    // Control: beside set_caps' example of media 1, another media, the
+    // same check fails: it applies.
     let caps = reference::OPS.iter().find(|o| o.op == "set_caps").unwrap();
     let mut other = reference::example(caps);
     other["media"] = json!(1);
-    let r = ok(&tools, "edit", edit(&p, json!([other, apply])));
+    let r = must_fail(
+        "apply_profile beside an edit of another media",
+        refused_as(
+            &tools,
+            edit(&p, json!([other, apply])),
+            codes::BAD_ARGUMENT,
+            "edits[1]",
+        ),
+    )
+    .unwrap();
     assert_eq!(r["label"], "2 edits", "{r}");
     assert_eq!(fisheye(&p, 12).profile, Some(ProfileRef::of("geo", &bytes)));
 }
@@ -3344,8 +3366,8 @@ fn apply_profile_with_a_geometry_sets_the_source_in_one_edit() {
 /// D45: a stitch profile is read only beneath a root, as any file: one
 /// outside them, a symlink beneath a root to it, a path with nothing
 /// there and a folder are each refused at `edits[0].path` with the
-/// roots' own codes, nothing saved. Control: the same file copied
-/// beneath the root applies.
+/// roots' own codes, nothing saved. Control: the same refusal check, on
+/// the same file copied beneath the root, fails, and it applies.
 #[test]
 fn apply_profile_reads_only_beneath_a_root() {
     let _t = timed("apply_profile_reads_only_beneath_a_root");
@@ -3368,22 +3390,27 @@ fn apply_profile_reads_only_beneath_a_root() {
         ("profiles/none.json", codes::NOT_FOUND),
         ("profiles", codes::NOT_A_FILE),
     ] {
-        let e = refused(
+        refused_as(
             &tools,
-            "edit",
             edit(&p, json!([apply_profile_op(12, path)])),
-        );
-        assert_eq!(e.code, code, "{path}: {e:?}");
-        assert_eq!(e.argument.as_deref(), Some("edits[0].path"), "{path}");
+            code,
+            "edits[0].path",
+        )
+        .unwrap();
         assert_eq!(saved(&p), kept, "{path}: nothing saved");
     }
     // Control: the same file beneath the root, by its relative path.
     put(&dir, "profiles/indoor.json", &bytes);
-    ok(
-        &tools,
-        "edit",
-        edit(&p, json!([apply_profile_op(12, "profiles/indoor.json")])),
-    );
+    must_fail(
+        "the linked file copied beneath the root",
+        refused_as(
+            &tools,
+            edit(&p, json!([apply_profile_op(12, "profiles/indoor.json")])),
+            codes::OUTSIDE_ROOTS,
+            "edits[0].path",
+        ),
+    )
+    .unwrap();
     assert_eq!(
         fisheye(&p, 12).profile,
         Some(ProfileRef::of("indoor", &bytes))
@@ -3394,7 +3421,8 @@ fn apply_profile_reads_only_beneath_a_root() {
 /// a newer schema, one whose name isn't its file's and one over
 /// `MAX_BYTES` are each `bad_profile` at `edits[0].path` in camera's
 /// words for its case, quoting nothing of the file, never applied, in a
-/// dry run too. Control: the good one beside them applies.
+/// dry run too. Control: the same refusal check, on the good one beside
+/// them, fails, and it applies.
 #[test]
 fn a_corrupt_profile_is_refused_bad_profile_and_never_applied() {
     let _t = timed("a_corrupt_profile_is_refused_bad_profile_and_never_applied");
@@ -3439,9 +3467,7 @@ fn a_corrupt_profile_is_refused_bad_profile_and_never_applied() {
                 json!([apply_profile_op(12, &format!("profiles/{stem}.json"))]),
             );
             args["dry_run"] = json!(dry_run);
-            let e = refused(&tools, "edit", args);
-            assert_eq!(e.code, codes::BAD_PROFILE, "{stem}: {e:?}");
-            assert_eq!(e.argument.as_deref(), Some("edits[0].path"), "{stem}");
+            let e = refused_as(&tools, args, codes::BAD_PROFILE, "edits[0].path").unwrap();
             assert_eq!(e.message, want.to_string(), "{stem}");
             let words = words_of(&e);
             for t in &file_text {
@@ -3451,11 +3477,16 @@ fn a_corrupt_profile_is_refused_bad_profile_and_never_applied() {
         }
     }
     // Control: the good one beside them applies.
-    ok(
-        &tools,
-        "edit",
-        edit(&p, json!([apply_profile_op(12, "profiles/indoor.json")])),
-    );
+    must_fail(
+        "the good stitch profile beside them",
+        refused_as(
+            &tools,
+            edit(&p, json!([apply_profile_op(12, "profiles/indoor.json")])),
+            codes::BAD_PROFILE,
+            "edits[0].path",
+        ),
+    )
+    .unwrap();
     assert_eq!(
         fisheye(&p, 12).profile,
         Some(ProfileRef::of("indoor", &good))
@@ -3466,8 +3497,8 @@ fn a_corrupt_profile_is_refused_bad_profile_and_never_applied() {
 /// is `bad_edit` `invalid` naming the part and no value; one saved for
 /// another calibration of the same camera, a factory recalibration,
 /// applies with one `other_calibration` warning naming both hashes, in a
-/// dry run too (M3 plan 17). Control: the media's own hash warns of
-/// nothing.
+/// dry run too (M3 plan 17). Controls: the media's own camera isn't
+/// refused, and its own hash warns of nothing.
 #[test]
 fn another_cameras_profile_is_refused_and_another_calibrations_warns() {
     let _t = timed("another_cameras_profile_is_refused_and_another_calibrations_warns");
@@ -3488,13 +3519,13 @@ fn another_cameras_profile_is_refused_and_another_calibrations_warns() {
     ] {
         let path = format!("profiles/{}.json", profile.name);
         write_profile(&dir, &path, profile);
-        let e = refused(
+        let e = refused_as(
             &tools,
-            "edit",
             edit(&p, json!([apply_profile_op(12, &path)])),
-        );
-        assert_eq!(e.code, codes::BAD_EDIT, "{part}: {e:?}");
-        assert_eq!(e.argument.as_deref(), Some("edits[0]"), "{part}");
+            codes::BAD_EDIT,
+            "edits[0]",
+        )
+        .unwrap();
         assert!(e.message.contains("invalid"), "{part}: {e:?}");
         assert!(e.message.contains(part), "{part}: {e:?}");
         let words = words_of(&e);
@@ -3503,6 +3534,16 @@ fn another_cameras_profile_is_refused_and_another_calibrations_warns() {
         }
         assert_eq!(saved(&p), kept, "{part}: nothing saved");
     }
+    // Control: the media's own camera, in a dry run, isn't refused.
+    write_profile(&dir, "profiles/indoor.json", &indoor);
+    let mut own = edit(&p, json!([apply_profile_op(12, "profiles/indoor.json")]));
+    own["dry_run"] = json!(true);
+    must_fail(
+        "the media's own camera",
+        refused_as(&tools, own, codes::BAD_EDIT, "edits[0]"),
+    )
+    .unwrap();
+    assert_eq!(saved(&p), kept, "a dry run saves nothing");
 
     // Another calibration of this camera.
     let media = fisheye(&p, 12).calibration.hash;
@@ -3539,7 +3580,6 @@ fn another_cameras_profile_is_refused_and_another_calibrations_warns() {
     assert_eq!(fisheye(&p, 12).profile.unwrap().name, "recal");
     ok(&tools, "undo", json!({"file": p}));
     // Control: the media's own hash warns of nothing.
-    write_profile(&dir, "profiles/indoor.json", &indoor);
     let r = ok(
         &tools,
         "edit",
