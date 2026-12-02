@@ -13735,28 +13735,41 @@ Estimate distance" has come; `crates/app/tests/fine_tune.rs`'s
 `fine_tune_end_to_end_on_one_fixture` holds the three on one fixture,
 with look's mode seam reading the same roll.
 
-*Updated 2026-12-02 (M3.13's fix round):* `sector_q` measures about
-the q it unwraps at, not about 0: each sector's q is that q and its
-change against the field a scene at that q shows all round (`fine`'s
+*Updated 2026-12-02 (M3.13's fix round):* `sector_q` measures about the
+q it unwraps at, not about 0: each sector's q is that q and its change
+against the field a scene at that q shows all round (`fine`'s
 `Scene::SectorsAbout`; stage F's `Scene::Sectors` is as it was), and it
 unwraps again at its own answer, 4 more times at most, asking `stopped`
-before each frame. It takes an answer only once it lies within 0.02
-m⁻¹ of the q it was unwrapped at and its bins' median residual is
-within 8.6's 1.5 px floor, and refuses otherwise: `PastReach` ("no
-distance found within this estimate's reach of the q 0.500/m set now
-(about ±1/m): set the distance by hand, with Shift+Alt-drag or the
-Distance field, until the seam nearly lines up, and press again"), or
-`TooFewSectors`, whose words now name that reach too. A press from a
-rig q above about 1.72 m⁻¹ no longer measures none of the sectors, and
-a scene far from the rig's q is refused rather than answered with a q
-between the two: on the near fixtures every scene less than 1 m⁻¹
-from the rig's q was found, and no cell of
+before each frame. It takes an answer only once it lies within 0.02 m⁻¹
+of the q it was unwrapped at and its bins' median residual is within
+8.6's 1.5 px floor, and refuses otherwise: `PastReach` ("no one
+distance lines the seam up within this estimate's reach of the q
+0.500/m set now (about ±1/m): if Measure seam names a turn of lens B,
+Alt-drag lens B to take it out; if not, set the distance by hand, with
+Shift+Alt-drag or the Distance field, until the seam nearly lines up;
+then press again"), or `TooFewSectors`, whose words now name that reach
+too. A press from a rig q above about 1.72 m⁻¹ no longer measures none
+of the sectors, and a scene far from the rig's q is refused rather than
+answered with a q between the two: on the near fixtures every scene
+less than 1 m⁻¹ from the rig's q was found, and no cell of
 `crates/render/tests/fine_tune.rs`' grid of 30 answers wrongly, where
 one unwrap, as it was, answers 6 of them wrongly. Each sector stays
 within `Q_BOUNDS`' −1 to 3, so Estimate distance never sets q above
-3.0; `Distance::at_bound` says when it is at 3, which the Stitch
-pane's line doesn't yet show. Clip 8 gives 0.506 at 1 s and refuses at
-6, 8, 16.116, 24 and 26 s with 7 of 24 sectors, as it did.
+3.0; `Distance::at_bound` says when it is at 3, which the Stitch pane's
+line doesn't yet show. Clip 8 gives 0.506 at 1 s and refuses at 6, 8,
+16.116, 24 and 26 s with 7 of 24 sectors, as it did. The rig is held
+whole, so Estimate distance needs the seam otherwise lined up within
+about that floor: a turn of lens B that no q explains leaves the right
+q's bins out of line along the seam, and the press is refused, which is
+why `PastReach`'s words name the turn beside the reach. On the 1.5 m
+fixture from q 0.2, lens B rolled 0.05° was answered (1.495 px left)
+and 0.06° refused (1.789 px), and yawed or pitched 0.5° answered and 1°
+refused, each refused press having settled on the right q. The window's
+synthetic camera file `insv_small`, drawn under the placeholder
+conventions and opened under the X5 row, is such a seam: Estimate
+distance refuses there, where one unwrap set ∞ ("clamped from
+-0.010/m"), so the stand-aside test, which pressed on a 10 s file of
+its spec, now presses on a project of the 1.5 m scene at its size.
 
 ## D77. A slot's 8-bit planes can't be rendered to: RADV's DCC and odin's wrong luma blocks
 
