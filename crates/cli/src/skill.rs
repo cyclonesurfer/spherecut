@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use spherecut_cli::contract::Exit;
-use spherecut_core::brand;
 use spherecut_core::fs::TempFile;
+use spherecut_core::{brand, dirs};
 
 /// Where the skill goes, and the names it is linked from.
 #[derive(Debug)]
@@ -25,13 +25,9 @@ impl Places {
     /// As `HOME` and `XDG_DATA_HOME` say (`~/.local/share` when it is
     /// unset or, as the XDG spec has it, relative).
     pub fn from_env() -> Result<Places> {
-        let absolute = |name| {
-            std::env::var_os(name)
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute())
-        };
-        let home = absolute("HOME").context("HOME isn't set to an absolute path")?;
-        let data = absolute("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share"));
+        let home = dirs::home().context("HOME isn't set to an absolute path")?;
+        // Under an absolute HOME it is never none.
+        let data = dirs::data_home().context("HOME isn't set to an absolute path")?;
         Ok(Places::new(&home, &data))
     }
 
