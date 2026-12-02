@@ -1741,13 +1741,25 @@ mod tests {
     }
 
     /// A 10 s track: a pan about the vertical, a slow turn about any
-    /// axis, and a wobble about another, at 5 fps.
-    fn panning_track() -> impl Strategy<Value = (CameraTrack, Vec<f64>)> {
+    /// axis, and a wobble about another, at 5 fps; and the cone's rate
+    /// `|p| |turn|`, rad/s² ([`free_continuity`]).
+    fn panning_track() -> impl Strategy<Value = (CameraTrack, Vec<f64>, f64)> {
+        panning_track_wobbling(0.3)
+    }
+
+    /// [`panning_track`] with a wobble of up to `wobble` rad on each axis
+    /// (0 for a steady cone).
+    fn panning_track_wobbling(wobble: f64) -> impl Strategy<Value = (CameraTrack, Vec<f64>, f64)> {
+        let w = if wobble > 0.0 {
+            -wobble..wobble
+        } else {
+            0.0..f64::MIN_POSITIVE
+        };
         (
             unit_quat(),
             -0.6..0.6f64,
             prop::array::uniform3(-0.3..0.3f64),
-            prop::array::uniform3(-0.3..0.3f64),
+            prop::array::uniform3(w),
             0.3..2.0f64,
         )
             .prop_map(|(start, pan, turn, wobble, hz)| {
@@ -1757,7 +1769,7 @@ mod tests {
                         * start
                         * spline::exp(turn * t + wobble * (TAU * hz * t).sin())
                 });
-                (cam, frames(10.0, 5.0))
+                (cam, frames(10.0, 5.0), pan.abs() * turn.length())
             })
     }
 
@@ -1813,8 +1825,11 @@ mod tests {
     /// than the camera does (5 % for the sphere's curvature), over pans
     /// with wobble and a random turn at any smoothing up to 10 s (m4-plan
     /// 7.3). And it smooths: from σ = 1 s, the change of its turn from
-    /// frame to frame is under 0.6 of the camera's (and 1e-3 rad), which
-    /// the camera shown unsmoothed (Off) fails.
+    /// frame to frame is at most 0.6 of the camera's, plus the steady
+    /// cone's own limit, the correction turning against the camera and
+    /// 1e-3 rad, an envelope measured, not proven ([`continuity`]; until
+    /// 2026-12-02 it was 0.6 of the camera's and 1e-3 rad, which a cone
+    /// with no wobble fails, [`free_is_continuous_on_a_coning_pan`]).
     ///
     /// A property run by hand, so that its cases are capped at 10,000:
     /// each smooths a 10 s track of 1000 samples at up to σ = 10 s, 1.5 ms
@@ -1829,34 +1844,196 @@ mod tests {
             cases,
             ..ProptestConfig::default()
         });
-        let result = runner.run(&(panning_track(), 0.0..10.0f64), |((cam, times), sigma)| {
-            let c: Vec<DQuat> = times.iter().map(|&t| cam.at(t)).collect();
-            let (c_step, c_kink) = step_and_kink(&c);
-            let (step, kink) = step_and_kink(&free_shown(&cam, &times, sigma));
-            // Measured at most 1.0 (to 4e-16) over 20,000 cases; 5 %
-            // for the sphere's curvature, against the 90° jumps of a
-            // window's mean that loses its branch.
-            prop_assert!(
-                step <= 1.05 * c_step,
-                "{}° against {}°",
-                step / DEG,
-                c_step / DEG
-            );
-            // Measured at most 0.34 of the camera's over 1,500 cases
-            // at σ ≥ 1 s (the camera's at least 0.011 rad).
-            if sigma >= 1.0 {
-                prop_assert!(
-                    kink <= 0.6 * c_kink + 1e-3,
-                    "kink {}° against the camera's {}°",
-                    kink / DEG,
-                    c_kink / DEG
-                );
-            }
-            Ok(())
-        });
+        let result = runner.run(
+            &(panning_track(), 0.0..10.0f64),
+            |((cam, times, pan), sigma)| free_continuity(&cam, &times, sigma, pan),
+        );
         if let Err(e) = result {
             panic!("{e}");
         }
+    }
+
+    /// [`free_is_continuous`]'s check of one case: `cam` at the frames'
+    /// `times`, smoothed at `sigma`, its cone turning at `cone` rad/s²
+    /// ([`panning_track`]).
+    fn free_continuity(
+        cam: &CameraTrack,
+        times: &[f64],
+        sigma: f64,
+        cone: f64,
+    ) -> Result<(), TestCaseError> {
+        let m = continuity(cam, times, sigma, cone, Mode::Free);
+        // Measured at most 1.001 over 20,000 cases (a steady cone's
+        // turn, carried through the mean, can be a little longer than
+        // the camera's); 5 % for the sphere's curvature, against the
+        // 90° jumps of a window's mean that loses its branch.
+        prop_assert!(
+            m.step <= 1.05 * m.c_step,
+            "{}° against {}°",
+            m.step / DEG,
+            m.c_step / DEG
+        );
+        if sigma >= 1.0 {
+            prop_assert!(
+                m.kink <= m.bound,
+                "kink {}° against the camera's {}° (bound {}°: the cone's {}°, the correction against the camera {}°)",
+                m.kink / DEG,
+                m.c_kink / DEG,
+                m.bound / DEG,
+                m.cone / DEG,
+                m.against / DEG
+            );
+        }
+        Ok(())
+    }
+
+    /// What [`free_continuity`] measures of one case, for `mode` (Free,
+    /// or Off as the control that does no smoothing).
+    ///
+    /// The bound on the change of turn ("kink") from σ = 1 s, an
+    /// envelope in three parts, measured rather than proven:
+    ///
+    /// * 0.6 of the camera's kink: what is left of the wobble (0.3 to
+    ///   2 Hz, which a Gaussian of σ = 1 s passes by at most 0.44).
+    /// * The cone's own limit, `|p| |turn| h²` for frames `h` apart. A
+    ///   pan `p` over a steady turn is a cone, `C(t + τ) = R_y(−pτ) C(t)
+    ///   exp(turn τ)`, and the weighted Karcher mean is the same under a
+    ///   fixed rotation on either side, so wherever the window lies
+    ///   inside the clip Free shows the same cone, offset by a fixed
+    ///   rotation. Smoothing cannot reduce its kink, only the offset
+    ///   changes it: in the body frame (how [`frame_steps`] measures)
+    ///   the rate's part from the pan turns about `turn` at `|turn|`, so
+    ///   the kink is `|p| |turn| h² sin θ`, θ the angle between `turn`
+    ///   and the vertical as the offset carries it, up to `1 / sin θ` of
+    ///   the camera's (2.09× for [`free_is_continuous_on_a_coning_pan`]).
+    /// * The correction turning against the camera, the largest per
+    ///   frame product of `S`'s turn and `C`'s: where the window runs
+    ///   past an end of the clip the offset drifts (13.5° at the ends at
+    ///   σ = 9 s in the regression case), and this covers it.
+    ///
+    /// And 1e-3 rad for the terms of second order in the frame's step.
+    /// Over 10,000 cases each ([`free_continuity_margins`], its
+    /// deterministic seed) the kink reached at most 0.30 of the bound
+    /// with the generator's wobble and 0.46 with none. Off (no
+    /// smoothing) passes it in 3 of the 8,994 wobbling cases from
+    /// σ = 1 s, so a low pan with wobble still needs the 0.6; it passes
+    /// every case with no wobble, where a steady cone leaves smoothing
+    /// nothing to take out.
+    fn continuity(
+        cam: &CameraTrack,
+        times: &[f64],
+        sigma: f64,
+        cone: f64,
+        mode: Mode,
+    ) -> Continuity {
+        let c: Vec<DQuat> = times.iter().map(|&t| cam.at(t)).collect();
+        let (c_step, c_kink) = step_and_kink(&c);
+        let s = stabilize(cam, times, 0.0, &settings(mode, sigma));
+        let shown: Vec<DQuat> = c.iter().zip(&s).map(|(&c, q)| c * q.inverse()).collect();
+        let (step, kink) = step_and_kink(&shown);
+        let h = times.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max);
+        let cone = cone * h * h;
+        let against = frame_steps(&c)
+            .iter()
+            .zip(s.windows(2))
+            .map(|(c, w)| c.length() * angle(w[0] * w[1].inverse()))
+            .fold(0.0, f64::max);
+        Continuity {
+            step,
+            c_step,
+            kink,
+            c_kink,
+            cone,
+            against,
+            bound: 0.6 * c_kink + cone + against + 1e-3,
+        }
+    }
+
+    /// [`continuity`]'s measures, in rad.
+    struct Continuity {
+        step: f64,
+        c_step: f64,
+        kink: f64,
+        c_kink: f64,
+        cone: f64,
+        against: f64,
+        bound: f64,
+    }
+
+    /// The margins quoted in [`continuity`]: the largest step against the
+    /// camera's, the largest kink against the bound from σ = 1 s, with
+    /// and without wobble, and how often Off (no smoothing) passes the
+    /// bound. By hand: `cargo test --release -p spherecut-motion --lib
+    /// free_continuity_margins -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement, 10,000 cases each"]
+    fn free_continuity_margins() {
+        for wobble in [0.3, 0.0] {
+            let mut runner = proptest::test_runner::TestRunner::deterministic();
+            let strategy = (panning_track_wobbling(wobble), 0.0..10.0f64);
+            let (mut step, mut kink, mut off_passes, mut smoothed) = (0.0f64, 0.0f64, 0, 0);
+            for _ in 0..10_000 {
+                let ((cam, times, cone), sigma) = proptest::strategy::ValueTree::current(
+                    &strategy.new_tree(&mut runner).unwrap(),
+                );
+                let m = continuity(&cam, &times, sigma, cone, Mode::Free);
+                step = step.max(m.step / m.c_step);
+                if sigma >= 1.0 {
+                    smoothed += 1;
+                    kink = kink.max(m.kink / m.bound);
+                    let off = continuity(&cam, &times, sigma, cone, Mode::Off);
+                    off_passes += usize::from(off.kink <= off.bound);
+                }
+            }
+            println!(
+                "wobble {wobble}: step at most {step} of the camera's, kink at most {kink} of the bound, Off passes {off_passes} of {smoothed}"
+            );
+        }
+    }
+
+    /// M3's gate found [`free_is_continuous`] failing (2026-12-02, at
+    /// 10,000 cases, its bound then `0.6 × the camera's + 1e-3 rad` from
+    /// σ = 1 s), shrunk to this: a pan of 0.584 rad/s over a turn of
+    /// 0.33 rad/s about an axis 28.5° from the vertical, no wobble, at
+    /// σ = 9.017 s. What Free shows changed its turn by 0.3208° a frame
+    /// against the camera's 0.2118°, everywhere along the clip, most at
+    /// its middle (4.8 s), not at an end. The track is a steady cone
+    /// ([`continuity`]): the mean carries it only as a fixed offset, so
+    /// smoothing cannot reduce its kink, which can reach `|p| |turn| h²`,
+    /// 0.443° here, 2.09× the camera's (`1 / sin 28.6°`). Measured from
+    /// 2 to 8 s, Free's kink is a flat 1.02× the camera's at σ = 0.5 s
+    /// and 1.08× at σ = 1 s. At σ = 9 s every window runs past an end and
+    /// the offset drifts; the bound is now 0.6 × 0.212° + the cone's
+    /// 0.443° + 0.306° against the camera + 1e-3 rad = 0.934°.
+    ///
+    /// Control: the exact Karcher mean (principal logs; the window's
+    /// samples are within 153° of its centre) at σ = 1 s, at the frames
+    /// whose window lies inside the clip, changes its turn by 1.085 of
+    /// the camera's, and Free by the same to 0.3 %: over the old bound,
+    /// which was wrong for the mean itself, not for Free's path.
+    #[test]
+    fn free_is_continuous_on_a_coning_pan() {
+        let (pan, turn) = (
+            0.5840399636347285,
+            DVec3::new(0.0, 0.2905590204850655, 0.15814999615736827),
+        );
+        let start = DQuat::from_xyzw(0.0, 0.0, 1.0, 0.0);
+        let cam = track(10.0, 0.01, move |t| {
+            DQuat::from_rotation_y(-pan * t) * start * spline::exp(turn * t)
+        });
+        let times = frames(10.0, 5.0);
+        if let Err(e) = free_continuity(&cam, &times, 9.016911379365105, pan * turn.length()) {
+            panic!("{e}");
+        }
+        // The control, at the frames from 3 to 7 s.
+        let c: Vec<DQuat> = times.iter().map(|&t| cam.at(t)).collect();
+        let inner = 15..36;
+        let (_, c_kink) = step_and_kink(&c[inner.clone()]);
+        let (_, exact) = step_and_kink(&principal_mean(&times, &c, 1.0)[inner.clone()]);
+        let (_, free) = step_and_kink(&free_shown(&cam, &times, 1.0)[inner]);
+        let old = must_fail("the exact mean", at_most(exact, 0.6 * c_kink + 1e-3));
+        assert!(old > c_kink, "{}° against {}°", old / DEG, c_kink / DEG);
+        assert!((free / exact - 1.0).abs() < 0.01, "{free} against {exact}");
     }
 
     /// What Free shows for a camera sampled at the frames themselves.
