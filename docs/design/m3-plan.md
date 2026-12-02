@@ -10,7 +10,7 @@ This plan starts from the verification draft and takes in what the judges named 
 two, with every error they found fixed. Where the judges disagreed, the choice and its evidence
 are given where the choice is made; Appendix B lists them. Tags: **[F]** checked on the code or
 the bytes, **[G]** a guess or proposal, **[C]** computed for this plan from Pat's V3 and V6
-numbers (section 3.4). Section 0 holds the amendments, items 1 to 13. Items 1 and 2, the fresh
+numbers (section 3.4). Section 0 holds the amendments, items 1 to 14. Items 1 and 2, the fresh
 review and the check of its fixes, are folded into the sections below; items 3 on override the
 sections they name, which keep their old text, marked [amendment N] where a reader would trip,
 except the places each item says it changed in place; an amendment wins where the two differ.
@@ -2253,6 +2253,172 @@ or find the symbol); an amendment's are at its own date.*
       10's sentence on compare and a pair; 4.1's rule 6 (`cargo xtask check --merge`); 19.6's M3.6
       and M3.11 lines; and 22.1's M3.11 row (a pointer). Each but the header's count is marked
       [amendment 13].
+14. **What M3.13 settled (2026-12-02).** These override the sections they name, which are not
+    rewritten. D70's dated notes (of 2026-12-01, and four of 2026-12-02), D56's and D65's (of
+    2026-12-01 by D70, and of 2026-12-02) and PROGRESS's M3.13 note hold the detail; where one of
+    them says otherwise, this item holds. The slice was built on `m3/tune`, stacked on M3.11 at
+    56ee6f1, on the types its units share, in four units ((a) the reading, the turn and the
+    distance, (b) the window, (c) agents, (d) integration; `cargo xtask check --merge` passed at
+    b35243c and again at 2b9c23b), reviewed afresh at 2b9c23b (36 findings, which merged into T1 to
+    T30: 5 major, 13 minor and 12 nits, with 3 more refuted) and fixed in a round of six groups on
+    two lanes (the distance, the jobs and the drag; the sphere, the reading and the agents), merged
+    at 76bd770, and the docs. It merges after M3.11, once its own gates (`cargo xtask check
+    --merge`, compat, props and, since it touches `render::seam`, `fit-matrix --dev`) and odin's H1
+    to H3 have run.
+    - **Estimate distance's reach, and its refusals (13.4; D70).** 13.4 has Estimate distance run
+      "the per-sector q fit" and end in one `set_stitch`. As built at 2b9c23b, `sector_q` made one
+      unwrap at the rig's q and measured each sector against the far field: from a rig q above about
+      1.72 m⁻¹ it measured no sector (T1), and from a scene far from the rig's q it answered a q
+      between the two, with every sector counted (T6: 0.5 m from q 0 gave 1.4632 m⁻¹). Departing
+      from one pass: it linearises about the q it unwraps at (`Scene::SectorsAbout(q0)`,
+      `sector_q`'s alone; stage F's `Scene::Sectors` is unchanged), unwraps again at its own answer
+      up to `MAX_ROUNDS` (4) more times, asking `stopped` before each frame, and takes an answer
+      only within `SETTLE` (0.02 m⁻¹) of the q it unwrapped at and with its bins' median residual
+      within 8.6's 1.5 px floor at 3840²; otherwise it refuses, with `PastReach` (new) or
+      `TooFewSectors`, both naming the reach, `REACH_PER_M` 1.0 m⁻¹ as measured on the near fixtures
+      (1.84 m⁻¹ on a texture without a period). Why: settling alone takes an alias (0.36 m from q
+      0.5 settles at 2.2111 with 26 px left), and a refusal is better than a wrong q. Its test is a
+      grid of 30 cells (scenes at q 0, 0.667, 1.0, 2.0, 2.778 and 3.34 against rig q 0, 0.5, 1.0,
+      2.0 and 3.0): 19 answer within 0.05 m⁻¹ and 11 refuse, none wrong, where one pass, its
+      control, answers 6 wrongly. The brief's 54 cells took 22.9 s, so the 30 are kept, each cut row
+      and column having given what a kept one gives on that run. The bias the review asked about is
+      the near fixtures' 1° checker, whose aliases `bin_shifts`' tie rule takes toward the rig's q,
+      and T1's whole cause the coarse search's ±3° reach; `Q_STEP` and the unwrap's sampling are not
+      causes. The rig is held whole, so the seam must be otherwise lined up within about that floor
+      (on the 1.5 m fixture a roll of lens B of 0.05° answered and 0.06° refused, a yaw or pitch of
+      0.5° answered and 1° refused), and `PastReach`'s words name a turn of lens B beside the reach.
+      Each sector stays within `Q_BOUNDS`' −1 to 3, so it never sets q above 3.0:
+      `Distance::at_bound` says so, and the pane's line reads "the fit's nearest: the scene may be
+      nearer" (T7). The median stays over all finite sectors, negative ones included, a median below
+      0 setting q to 0 with "clamped from". `MIN_SECTORS` stays 8 (the orchestrator). Unit (d)'s "on
+      clip 8 it may well set about 2.8 m⁻¹" was false (T5): 2.790 m⁻¹ was M3.6's research fit, and
+      on clip 8 Estimate distance answers 0.506 m⁻¹ at 1 s from 9 of 24 sectors and refuses at 6, 8,
+      16.116, 24 and 26 s with 7.
+    - **The seam number over informed bins, and the term rule (13.4; amendment 5; D65).** 13.4's
+      example line counts every valid bin. The px rms is over the informed bins alone, as amendment
+      5 gives a bin its three states, and the line says "on N of M bins" when fewer are informed
+      than valid (T2); the render tests' `Seam::of_strips` follows, being the same quantity (five
+      gross-control manifest keys move at the next bless, none blessed now). On clip 8 at 4.97 s the
+      line went from 49.8 px over 34 bins to 36.8 px over the 14 informed. A term is named, in the
+      line and as `dominant`, only when it stands clear of twice its standard error (`CLEAR_SE`, set
+      from clip 8's eight readings: noise-only terms reach 1.85 SE), with "no term stands clear of
+      the noise" or "roll, scale or distance and tilt within the noise" otherwise. Why: sky, flat
+      ground and noise match somewhere by chance, and at 0.97 s clip 8's line named "roll -22.92°,
+      scale or distance -279.13°, tilt 324.88°", every term within its noise. On the window's
+      synthetic seams the lines are unchanged.
+    - **Measure seam waits for a pause (13.4; 16; D70).** 13.4 says Measure seam "decodes nothing,
+      so it never waits", and 16 that it "never waits". Departing: its button is disabled while the
+      viewer plays, "Pause to measure the seam" its hover text and AccessKit description (T17),
+      since it reads the two frames on screen and its reading went as soon as they moved, with
+      nothing said. Estimate distance stays pressable while the viewer plays, and waits. A reading
+      dropped because play started mid-measure is still dropped without words (open). Its strips are
+      a tier's, as amendment 5 gives (`seam::tier_for`: Tier 2 where both lenses reach 8 px a degree
+      across the seam, else Tier 1), never 13.4's 1440×128 target, and the strip pass takes
+      `DebugMode::Lens0` and `Lens1` only to pick the block whose strip it draws, in linear light at
+      unit gain (T28).
+    - **The typed error, and H2 recorded, not gated (13.4; 19.4; D70).** `fine_tune::estimate`
+      returns `Result<Distance, EstimateError>` (`Fit(DistanceError)`, `Cancelled`, `Read(String)`).
+      H2, `estimate_distance_times_clip_8`, records its wall, decode and fit seconds, the frames
+      decoded and q, or the fit's refusal, against 13.4's "5 to 10 s in software at 8K30 on odin
+      [C]", and fails only where the fit never ran (no frame decoded, `NoFrames`, a decode or seek
+      error, Cancel, `Stopped`, `Render`, a q that isn't a number). Why: on clip 8 the fit refuses
+      at the clip's middle, so a test that unwrapped the answer failed on the footage, not the
+      timing (T4). On the cloud box, in the debug build, H2 passed so: 28.53 s, 20.11 s decoding 187
+      frames and 8.42 s fitting.
+    - **The estimate's key, its words and its step (13.4; D70).** Its answer is taken only while the
+      generation, the media, the rig's revision, the source as stored and the tune being changed are
+      as at the press, since the rig's revision moves after the poll in the same pass (T12); a
+      dropped answer says "The stitch changed while it ran: press it again". The line is marked
+      "(undone)" while its step is undone, each pass following the step through the history (T21).
+      Both disabled buttons say "Needs the pair stitched in the viewer" (T19).
+    - **The seam drag and the view (13.4; D70).** 13.4's Alt-drag, with a rule beside it: the press
+      on the seam keeps a change of the view under way at once ("Reframe") and stops a projection
+      switch, and while the drag is up the view holds still (`AppState::view_held`: the view keys R,
+      +, =, −, 1, 2 and 3, the wheel and a pinch do nothing), since each move is solved under the
+      view the press saw (T3); a drag let go where it was pressed records nothing (T20). The window
+      writes q's unit as "/m", since egui's fonts have no "⁻" for core's "m⁻¹" (`stitch::drawable`);
+      core's words are as they were.
+    - **The second Pace, M3.13's reading of 13.4 (13.4; 16; D56).** 13.4 has Estimate distance stand
+      aside on "the pace the UI sets at each pass", the words 16 uses for the exposure analysis. It
+      stands aside on a `Pace` of its own, `AppState::estimate_pace`, which the UI passes each pass
+      beside the export's, with the viewer's wish to play and neither held nor led, so that the
+      export's counts and tests stay the export's. It stands aside before each track's decoder opens
+      and before each frame; its fit, after the decode, doesn't, and Cancel ends it before its next
+      frame, decoded or fitted, or once the fit's solve in hand returns, not "at once" (T22). The
+      cites are stale: 13.4's and 16's `export/src/pace.rs:131` now falls in `Pace::aside`, and
+      `Pace::stand_aside` is at pace.rs:140; `app.rs:402-404` is the player's opens, and the passes
+      are at `crates/app/src/app.rs:547-552` at 825a3de (524-529 at 2b9c23b), the export's, then
+      Estimate distance's. 13.4's kittest, `estimate_distance_stands_aside_while_playing`
+      (`crates/app/tests/estimate_pace.rs`), plays, then presses, then plays 20 steps (M3.13's
+      reading of "presses it, plays 20 steps"), so it holds the stand-aside before track 0's decoder
+      opens; `estimate_stands_aside_once_play_starts_mid_decode` (`crates/app/tests/fine_tune.rs`)
+      starts play while the worker decodes, with no window, and holds the one before each frame
+      (T11). The one before track 1's decoder opens is held by no test.
+    - **19.4 (a row added).** H1: `gui_smoke`'s "X5 seam drag" run on clip 8 (`--smoke-yaw 90
+      --smoke-seam-drag 0.2`), its press once SETTLE has played, judged by `judge_stitched` and
+      `judge_seam_drag`: one undo step, "Drag lens B at the seam", lens B turned within 0.01° of
+      0.2°; 2h, odin. H2: `estimate_distance_times_clip_8` at clip 8's middle, recorded as above;
+      2h, odin, and 2c where the samples are. H3: Pat's eye: whether the desktop takes Alt+drag for
+      its own windows, and whether the reading's words fit clip 8.
+    - **19.6 (the new binaries, and two lines changed in place).** No line gives M3.13 a share
+      (amendment 12 took its kittests share), so every figure is growth of M3's 137.5 s. Each prints
+      its time against a budget of its own; at 825a3de, alone: render's `tests/fine_tune.rs` 12.66
+      to 12.95 s against 5.0 s (16 tests; its grid 11.4 to 11.9 s and its reach test 8.8 to 9.2 s,
+      side by side; 4.08 to 4.16 s with the 9 it had at 2b9c23b); the app's `tests/fine_tune.rs`
+      6.96 s against 7.5 s (6.73 to 7.38 s over the round: the budget is reached, none of its rule's
+      20 % left); `estimate_pace.rs` 11.15 s against 17.5 s (11.15 to 15.3 s since unit (d));
+      `never_blocks_seam.rs` 6.31 s against 7.1 s; `smoke_seam_drag.rs` 2.57 s against 4.1 s;
+      `tier2_fine_tune.rs`'s Tier 1 test 0.28 s. With what M3.13 grew (`stitch_pane.rs`, 19 tests,
+      32.09 s against 13.81 s in the base's check; agents' `look`, 10.79 s against 7.2 to 7.3 s;
+      `smoke.rs`, `recipes.rs`, synth's `project.rs`), its growth is about 64 to 67 s, where unit
+      (d) reckoned about 53 s at 2b9c23b. The kittests line, by M3.10's count, is about 73 to 74 s;
+      by M3.11's, 122.6 to 125.7 s at 2b9c23b. M3.3's "≤ 30 s" (rig.rs, unified.rs and synth's
+      lens_against_sphere.rs at 100,000 cases) takes 33.4 to 34.3 s quiet at 01f354f, and took 34.5
+      s in unit (d)'s props run before the round. Both lines stay on paper with the overrun named,
+      looked at again when M3 is done; no check was cut and no fixture shrunk.
+    - **22.1's M3.13 row.** Its samples cell is clip 8, for H1 and H2; its kittest is as above; its
+      "Cancel ends it at once" reads as the second Pace above.
+    - **The fit matrix on this box.** The whole matrix took 1470 s and 1447 s at unit (a), against
+      1124 s before, and `--only push` 166, 171 and 162 s, against 130 to 145 s, every row, check
+      and control unchanged.
+    - **Handed on.** To M3.15: the exposure analysis's stand-aside test starts play while the worker
+      already decodes, once early and once past track 0, with no window, as T11's test does, since a
+      job pressed while the viewer already plays reaches only its first stand-aside, and is named a
+      timing test, run again alone before a failure counts; a job whose answer is an edit keys it on
+      the stored source and the tune being changed beside the rig's revision (T12); a pane line tied
+      to an undo step follows the step through the history (T21);
+      `analysis_stands_aside_while_playing`, its `never_blocks` part and D72's heading. To M3.16:
+      its `never_blocks` case (the slow profile directory) in a binary of its own, as
+      `never_blocks_seam`, `never_blocks_camera` and `never_blocks_refused` are, since a fourth
+      window test in one binary pushed M3.10's undo step past its bound in 8 of 13 quiet runs; and
+      to M3.14 its `never_blocks` part the same way. To M3.12: the lenses' front and back names. To
+      M3.17: `gui_smoke` stitched with an Auto analysis pending. To M3.21's review: the window's
+      actions against `docs/agents.md`. To odin: H1 to H3 by the command in PROGRESS's M3.13 note,
+      after M3.11's H1 to H8, and Measure seam's and Estimate distance's GPU cost at 8K, Measure
+      seam's taken paused.
+    - **Open.** `MIN_SECTORS` against clip 8 (7 of 24 at five of six times, its sectors from −0.34
+      to 1.91 m⁻¹), or a leave-out of the nadir and tripod, for the slice that takes Estimate
+      distance onto footage (Pat's question). Which tests join the heavy set: render's `fine_tune`
+      (12.7 to 12.9 s; the full 54-cell grid about 23 s in a binary of its own), `estimate_pace`
+      (11.2 to 15.3 s), the app's `fine_tune` (at its 7.5 s) and `stitch_pane` (32 s) (Pat's
+      question). The kittests line and M3.3's 30 s (above). The fit matrix's times on this box
+      (above). H3, Pat's eye. Estimate distance's cost at 8K: 7.4 to 7.9 s an unwrap of clip 8 here,
+      up to five a press, beside about 20 to 25 s of decoding, against 13.4's 5 to 10 s, and whether
+      the rounds should reuse the decoded frames at a lower tier. A rule that answers a small
+      uniform turn of lens B, which would rest on the bins' spread alone; `PastReach`'s words for a
+      press that measures 0 sectors from far off, now `TooFewSectors`' "0 of 24". `CLEAR_SE` on one
+      take, and a coverage test for a0, a1 and b1, which clip 8's line names from two arcs; a figure
+      clear of a tiny SE that rounds to zero; `largest_term` following `dominant`. core's "m⁻¹" in
+      `validate`'s words, which the window maps, and the Distance slider, which shows no value or
+      unit. Whether the seam drag's refinement (`turned`) moves into sphere as a `Rig` method. The
+      agents' doctor tool's `stitchable` field, with 6 bytes of `tools/list` left. A Measure seam
+      reading dropped mid-measure without words.
+    - **Changed in place.** The header's paragraph on section 0 (the items run 1 to 14); 13.4's
+      Alt-drag, Measure seam's strip target, its reading and its wait, Estimate distance's answer,
+      its stale cites, its Cancel and its kittest's steps; 16's stale cites and Measure seam's wait
+      (16's Cancel is the exposure analysis's, M3.15's); 19.4's table (a row); 19.6's M3.3 and
+      kittests lines; and 22.1's M3.13 row (its Cancel and its samples cell). Each but the header's
+      count is marked [amendment 14].
 
 ## 1. Summary
 
@@ -3995,21 +4161,30 @@ equirect with the band shaded (DEBUG 6 at low alpha) and both lens axes marked. 
 
 **Alt-drag** in the viewer near the seam turns lens B with `sphere::grab::solve_free`, so the point
 lens B shows under the cursor stays there; Shift+Alt with a vertical drag changes q; each is a
-`Gesture` ending in one `set_stitch`. **Measure seam** is a `Job`: it draws the two strips at the
-current frame (DEBUG 4 and 5) into a 1440×128 target, reads them back on a worker through
+`Gesture` ending in one `set_stitch` [amendment 14: the view held still while the drag is up, and a
+drag let go where it was pressed records nothing]. **Measure seam** is a `Job`: it draws the two
+strips at the current frame (DEBUG 4 and 5) into a 1440×128 target [amendment 14: at a tier's size,
+`seam::tier_for`, as amendment 5 gives; the strip pass takes `Lens0` and `Lens1` only to pick the
+block it draws, in linear light at unit gain], reads them back on a worker through
 `wait_for_submitted` (D56, so the UI never waits), runs `render::seam`, and shows, for example,
 "0.8 px rms; roll −0.12°, scale +0.03 %, tilt 0.05°; photometric step 0.4 EV", naming the dominant
-term with a hint ("roll: drag lens B along the seam"). **Estimate distance** runs the per-sector q
-fit over the current time ±1 s on the master's frames decoded in software off the UI thread, and
-ends in one `set_stitch` labelled with its name. It decodes 2 to 4 s of each lens, from the keyframe
-before t − 1 s, so 5 to 10 s in software at 8K30 on odin [C]. Like the export (D56, Pat's choice),
-it stands aside while the viewer plays: `Pace::stand_aside` (`export/src/pace.rs:131`, the pace
-the UI sets at each pass, `app.rs:402-404`) runs before it opens its decoders and before each
-frame, so it starts nothing while the viewer plays, the frame in flight finishes, and Cancel still
-ends it at once. The pane says "Waiting while the viewer plays". Its kittest,
-`estimate_distance_stands_aside_while_playing`, presses it, plays 20 steps and finds no frame
-decoded until play stops. Measure seam draws from the slots on screen and
-decodes nothing, so it never waits.
+term with a hint ("roll: drag lens B along the seam") [amendment 14: the px rms over the informed
+bins, "on N of M bins" where fewer are informed than valid, and a term named only when it stands
+clear of twice its standard error]. **Estimate distance** runs the per-sector q fit over the current
+time ±1 s on the master's frames decoded in software off the UI thread, and ends in one `set_stitch`
+labelled with its name [amendment 14: or refuses, past its reach or on too few sectors]. It decodes
+2 to 4 s of each lens, from the keyframe before t − 1 s, so 5 to 10 s in software at 8K30 on
+odin [C]. Like the export (D56, Pat's choice), it stands aside while the viewer plays:
+`Pace::stand_aside` (`export/src/pace.rs:131`, the pace the UI sets at each pass, `app.rs:402-404`)
+[amendment 14: a `Pace` of its own, `AppState::estimate_pace`; `Pace::stand_aside` at `pace.rs:140`,
+the passes at `app.rs:547-552` at 825a3de] runs before it opens its decoders and before each frame,
+so it starts nothing while the viewer plays, the frame in flight finishes, and Cancel still ends it
+at once [amendment 14: before its next frame, decoded or fitted, or once the fit's solve in hand
+returns]. The pane says "Waiting while the viewer plays". Its kittest,
+`estimate_distance_stands_aside_while_playing`, presses it, plays 20 steps [amendment 14: plays,
+then presses, then plays 20 steps] and finds no frame decoded until play stops. Measure seam draws
+from the slots on screen and decodes nothing, so it never waits [amendment 14: its button is
+disabled while the viewer plays, "Pause to measure the seam"].
 
 ### 13.5 Notices, jobs and tests
 
@@ -4162,9 +4337,11 @@ The trailer has no per-lens exposure or white balance [F], so the match comes fr
   stays within 0.5 % of the 4 Hz one on every take.
 - **It stands aside while the viewer plays**, as the export does (D56, Pat's choice):
   `Pace::stand_aside` (`export/src/pace.rs:131`, the pace the UI sets at each pass,
-  `app.rs:402-404`) runs before it opens its decoders and before each frame, so it starts nothing
-  while the viewer plays, the frame in flight finishes, and Cancel still ends it at once. The pane
-  says "Waiting while the viewer plays". Measure seam decodes nothing and never waits.
+  `app.rs:402-404`) [amendment 14: `Pace::stand_aside` at `pace.rs:140`, the passes at
+  `app.rs:547-552` at 825a3de] runs before it opens its decoders and before each frame, so it starts
+  nothing while the viewer plays, the frame in flight finishes, and Cancel still ends it at once.
+  The pane says "Waiting while the viewer plays". Measure seam decodes nothing and never waits
+  [amendment 14: it waits for a pause, its button disabled while the viewer plays].
 - **Stored in the project** (`gains.auto`: rate, log ratios, `basis`, input, estimator version), so
   the viewer, the export, `frame` and agents read the same numbers at each frame. A causal filter
   in the viewer and a zero-phase one in the export would break "export matches preview"
@@ -4313,6 +4490,7 @@ estimator (16); the LRV frame map and `Columns` (15).
 | `gui_smoke` stitched; `bench_playback_x5_stitched` | ≥ 99 % presented, UI p99 within refresh; 1080p and 4K on the synthetic 2×2880² `.insv` at 29.97 (7.2): 0 dropped at ≥ 1.2× unthrottled; 8K30 and 5.7K60 recorded | 2h, odin | M3.10 |
 | `stitched_export_matches_preview`; `bench_export_4k30_from_insv` | M2's VA-API floors (47.7 / 50.1 dB) with the frame-late and planted-gain controls; ≥ 30 fps over the whole export from 5.7K30 (600 frames) and 8K30 (all of clip 8); huginn's rows pending until it answers | 2h, odin, huginn | M3.11 |
 | `rig_fit_take14`, `samples_binding_take15`, `seam_quality_take14`, `seam_quality_clip8` | 8.6's rules; seam rows gated at the floor + 3σ, σ as 8.4 defines it (over GOPs, at least 0.05 px), with the spread between clips 8, 10 and 14 beside it | 2c, cloud | M3.12 |
+| `gui_smoke`'s "X5 seam drag" run on clip 8 (H1); `estimate_distance_times_clip_8` (H2); Pat's look at the Alt-drag and the reading (H3) [amendment 14] | H1: one undo step "Drag lens B at the seam", lens B turned within 0.01° of 0.2°, beside the stitched run's gates; H2: wall, decode and fit seconds, frames decoded and q, or the fit's refusal, recorded against 13.4's 5 to 10 s, failing only where the fit never ran; H3: whether the desktop takes Alt+drag for its own windows, and whether the reading's words fit clip 8 | 2h, odin (H2 also 2c, where the samples are); H3 Pat | M3.13 |
 | `lrv_matches_master`; stitched LRV seek; `zero_copy_lrv_matches_copy` | SSIM recorded with σ, then gated at the floor − 3σ, with controls; p95 < 150 ms | 2c; 2h | M3.14 |
 | `exposure_step_after_match` | recorded on clip 9; < 2 LSB at p95 on take 17 | 2c | M3.15 |
 | the full hw-test, take 16's 5.7K30 rows | every row passes or is reported with its number and stage; huginn's may read "pending huginn" | 2h, odin, huginn | M3.17 |
@@ -4333,10 +4511,10 @@ The stitch shader's cost is P-SHADE's (≤ 0.8 ms at 1080p, ≤ 2.0 ms at 4K on 
 
 Each new suite prints its time against its budget: camera ≤ 1 s, its 100k run apart (M3.2);
 sphere's properties and rung 0 ≤ 30 s in release [amendment 4: in a debug build, sphere and synth at
-opt-level 3] (M3.3); metrics, seam self-tests, the
+opt-level 3] [amendment 14: 33.4 to 34.3 s quiet at 01f354f, 34.5 s in M3.13 unit (d)'s props run; the row kept at 30 s and looked at again when M3 is done] (M3.3); metrics, seam self-tests, the
 attribution matrix and rung 1 ≤ 15 s (M3.4, measured: about 13.6 s on four free cores in the debug build, the instrument binary 10.4 to 10.6 s of an 11 s share with none to spare: amendment 5); rung 3 and `frame --reference` ≤ 3 s [amendment 8: 4.5 s, measured 3.60 to 3.67 s] (M3.5, its own render of rung 1's pair included: amendment 5); the fit's
 recovery ≤ 15 s (M3.6: at about 70 ms for one candidate's strips and signature on one 768² frame, the 15 s holds at most about 200 such evaluations, and stage F as 8.4 writes it takes 220 a class at every step, so M3.6 steps on predicted fields or states its budget, amendment 5; 2 pair renders, 20 encoded frames, stage G on about 40 candidates and stage F on the survivors over 5 frame sets [G]; the 6-geometry and out-of-family runs are `fit-matrix`'s, 8.5) [amendment 11: measured 81.1 s (81.0 to 91.5 s), render's `fit` binary 11.81 to 12.24 s against its own 3 s, and the slice's four new binaries about 121 to 125 s in all, 129.45 s in the check at 8737519; the row kept at 15 s while Pat's card of 2026-11-29 is open] [amendment 13: by Pat's choice of 2026-12-01, `fit_recovery` and `rig_fit_e2e` run before every push to main in `cargo xtask check --merge`, not in every check; the fit's suites left in every check take 14.6 to 15.5 s, about 14.7 to 15.7 s with M3.6's `--geometry file=` test in `frame_insv`, about the row's 15 s, as Pat's card said]; the goldens binary + ≤ 7 s (M3.7, its own renders of rung 1's pairs included: amendment 5) [amendment 10: measured about 10.0 s, about 10.5 s with its harness tests; the row kept at 7 s while Pat's card is open] [amendment 11: Pat chose on 2026-11-28 to keep 7 s and look at it again when M3 is done]; the lock ≤ 10 s (M3.8, measured: its 32 tests 5.3 to 5.9 s alone and 6.7 to 7.4 s beside four busy loops, 5.5 s alone after D77's compute mips, none measured under load since: amendment 6); schema, edits
-and agents ≤ 3 s [amendment 9: 5 s, measured 4.7 to 4.9 s; 5.45 to 5.75 s after its fix round, and 6 s from Pat's choice of 2026-11-13] (M3.9); app kittests ≤ 10 s (M3.10, M3.13) [amendment 12: M3.10's two binaries measured 26.4 to 26.9 s at a35f384, 20.3 to 20.7 s at 7685b6d; the row kept at 10 s and looked at again when M3 is done, as for M3.7's]; export parity and controls ≤ 15 s
+and agents ≤ 3 s [amendment 9: 5 s, measured 4.7 to 4.9 s; 5.45 to 5.75 s after its fix round, and 6 s from Pat's choice of 2026-11-13] (M3.9); app kittests ≤ 10 s (M3.10, M3.13) [amendment 12: M3.10's two binaries measured 26.4 to 26.9 s at a35f384, 20.3 to 20.7 s at 7685b6d; the row kept at 10 s and looked at again when M3 is done, as for M3.7's] [amendment 14: M3.13's new binaries print budgets of their own, and with the binaries it grew it adds about 64 to 67 s at 825a3de, where unit (d) reckoned about 53 s; the line is about 73 to 74 s by M3.10's count and 122.6 to 125.7 s by M3.11's at 2b9c23b; the row kept at 10 s and looked at again when M3 is done]; export parity and controls ≤ 15 s
 (M3.11) [amendment 13: about 167 s more at 2b841a9; by Pat's choice of 2026-12-01, rung 4's export comparisons (`stitched`, about 96 s, and the three end-to-end tests, about 56 s) run before every push to main in `cargo xtask check --merge`, and the everyday check keeps about 120 s of M3.11's growth; the row kept at 15 s and looked at again when M3 is done]; LRV ≤ 5 s; exposure and profiles ≤ 3 s each; GoPro's synthetic EAC rungs ≤ 10 s (M3.18) and the caps' rows and parity ≤ 3 s (M3.20) [G]. M3 adds at most about 135 s [amendment 9: about 137 s; about 138 s with the M3.9 row at 6 s] to `cargo xtask
 check`; each slice note records the growth.
 
@@ -4413,7 +4591,7 @@ one reviewer each.
 | **M3.11** Export from the pair (review: F046, F052, F053, F086, F094, F095; the list budget; amendment 7) | section 12: (a) decode, `Held`, the zip and `pairs_ahead` (D56's lead counted in pairs); (b) every project renderer takes the pair, `not_yet` gone; (c) parity, controls and benches; (d) the end-to-end note | M3.7, M3.9, M3.1's K1 verdict; merges after M3.10; its note (d) waits for M3.6 | rung 4 flat (on a side seam) and 360 on 11.5's fixture with its four controls (lens 1 late, both late, the tune dropped, gains off on the Auto twin); an export of an `InsvFault::LensOneFrameShort` file ends at the shorter lens with the viewer's warning ("lens B has N fewer frames"), on the frame the player ends on; the app's `the_export_yields_while_a_locked_pairs_lens_lags` with its per-slot control; on odin `stitched_export_matches_preview` at M2's VA-API floors (47.7 / 50.1 dB) with the frame-late and planted-gain controls, and `bench_export_4k30_from_insv` over the whole export from 5.7K30 (600 frames) and 8K30 (all of clip 8), where a miss goes to Pat as a decision card with stage times; huginn's rows read "pending huginn"; **the note to Pat**, under M3.6's provisional entry: commands, what to look at, the geometry's status, limits | odin; huginn when it answers | 1, 8 | once M3.6 has merged, **clip 8 exported stitched**, flat and 360, from the window, the CLI and agents [amendment 13] |
 | **M3.11b** (only if K1 fails, or K4 or K2's export half when huginn answers) | the export decodes onto its own device through path B or A (4.3), each lens's planes reaching `render_yuv`'s `Pair` as `PlaneSource::Buffer` or `Imported` (10.4) | M3.11 | section 12's done-when with the decode stage under 25 ms a pair at 8K30 on odin; where K4 or K2's export half failed, huginn's path A row at ≥ 30 fps, reading "pending huginn" until its paste returns | odin; huginn in that case | 1, 8 | the 8K30 export at real time |
 | **M3.12** Geometry settled (review: F028; U14; amendment 7) | `rig-fit` on takes 14 and 15 under 8.6's rules (clip 12, once Pat exports it, compared where the fit leaves a question open, as Pat agreed on 2026-11-01); `known` settled or redirected (8.7); `screen_side_track`; seam rows gated; insta360.md updated | M3.6; takes 14 and 15. Nothing waits for it: until they come, PROGRESS lists it as waiting on them, the X5 entry keeps M3.6's provisional numbers and the `seam_quality_*` rows stay recorded | each row of 8.6 settled by its rule or written up as open with its numbers; `seam_quality_take14` and `_clip8` gated at the floor + 3σ, σ as 8.4 defines it; `samples_binding_take15`; D64 final; a short review of its own, since it may come after M3.21 | none | 14, 15 | the badge reads "measured"; lenses named front and back; one notice on older projects |
-| **M3.13** Fine-tune (the list budget, section 14; amendment 7) | 13.4: (a) Alt-drag and the q drag; (b) Measure seam and Estimate distance as jobs; (c) `look mode: "seam"`, the agents' recipe, `docs/agents.md` | M3.10 | the drag is one undo step, keeps its point within 0.5 px and shrinks the signature; Measure seam and `look seam` report a planted 0.5° roll as 0.5° ± 0.05°; Estimate distance finds q within 0.05 m⁻¹ at R = 1.5 m; the recipe replays within budget; `estimate_distance_stands_aside_while_playing`: no frame decoded while the viewer plays, Cancel ends it at once (13.4); odin's `gui_smoke` with a seam drag | odin | none | **a seam number with its dominant term and a hint**; drags the seam |
+| **M3.13** Fine-tune (the list budget, section 14; amendment 7) | 13.4: (a) Alt-drag and the q drag; (b) Measure seam and Estimate distance as jobs; (c) `look mode: "seam"`, the agents' recipe, `docs/agents.md` | M3.10 | the drag is one undo step, keeps its point within 0.5 px and shrinks the signature; Measure seam and `look seam` report a planted 0.5° roll as 0.5° ± 0.05°; Estimate distance finds q within 0.05 m⁻¹ at R = 1.5 m; the recipe replays within budget; `estimate_distance_stands_aside_while_playing`: no frame decoded while the viewer plays, Cancel ends it at once (13.4) [amendment 14: before its next frame, decoded or fitted, or once the fit's solve in hand returns]; odin's `gui_smoke` with a seam drag | odin | none [amendment 14: clip 8, for H1 and H2] | **a seam number with its dominant term and a hint**; drags the seam |
 | **M3.14** LRV proxies (review: F096; amendment 7) | section 15: (a) `render::upload::Columns`, `Columns::buffer_planes` and `upload_from_buffer`'s end check at wgpu's own rule; (b) the proxy's lock group: `LockSpec.columns` (M3.8 built `LockSpec` without it, and no test yet opens two members over one stream: amendment 6), the upload pass's per-member columns, VA-API's download for a member with columns, and `a_packed_proxy_never_shows_its_halves_apart`; (c) companions in the app, the time map, the `proxies` setting and toggle, rung 6 through the viewer, `lrv_packed_vs_pair`; (d) the Tier 2 rows (`lrv_matches_master` recorded, `zero_copy_lrv_matches_copy`, the seek and drop benches on path B) | M3.10 | rung 6 through the app's viewer with its control; `lrv_packed_vs_pair`; the frame-map and `Columns` properties at 100k; the `Columns` upload test and `shared_vulkan.rs`'s packed case byte for byte, each with its control; `a_packed_proxy_never_shows_its_halves_apart` at 0 unpaired and its lock-off control above 0; `never_blocks` with an `.insv` beside its LRV and the proxy toggled on and off, backend gated and harness thread marked, with its `read_trailer` control (13.5); an export with proxies on reads the master; `lrv_matches_master`'s median SSIM and σ per pair recorded with both controls, then the row gated at the lowest median less 3σ in a reviewed change; on odin, on path B (D42), `zero_copy_lrv_matches_copy` (against a software decode, strict, with the pair check's signature label: amendment 6), the stitched LRV seek p95 < 150 ms and 0 dropped | odin | the 7 LRVs | 8K clips scrub on the LRV; a proxy toggle |
 | **M3.15** Exposure match | section 16 | M3.10, M3.11 | the estimator's properties at 100k, the ramp against the truth through the same filter with its causal-filter control (16); `dfish_exposure_match`; export parity with Auto and its causal-filter control; the stale-basis test; `analysis_stands_aside_while_playing` (13.5); an agent's Auto analysis runs as a D58 job that ends in one "Exposure match" edit, never inside `edit`; `exposure_step_after_match` recorded on clip 9 (gated on take 17 if it comes); P-GAIN's default | none | 9 (17 if it comes) | no colour step at the seam, in preview and export; the slice note gives P-GAIN's numbers on each take and the exposure default they set (Off or Auto) |
 | **M3.16** Profiles | section 17 and agents' `apply_profile` | M3.10 | section 17's tests; `skill.rs` on `core::dirs` with its tests unchanged | none | none | saves the tune for Pat's X5; new clips open with it |
