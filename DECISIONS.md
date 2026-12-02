@@ -14086,9 +14086,12 @@ What, as `crates/core`, `crates/camera`, `crates/app` and
   a camera's file alone (not to "Stitch it", a loaded project or
   agents' `create`), as the new project's first undo step with the doc
   counted clean (`Doc::mark_clean`), under an Info notice "Opened with
-  this camera's stitch profile" whose Undo takes it back; a missing,
-  corrupt or refused default is a warning, with nothing applied and the
-  doc clean.
+  this camera's stitch profile" whose Undo takes it back. A camera with
+  no folder or no mark has no default, and its new project no notice;
+  a mark whose stitch profile is gone (`Io` with `NotFound`), corrupt,
+  another camera's or no name, or a default `edits` or core refuses,
+  is a warning, "This camera's stitch profile wasn't applied", with
+  nothing applied and the doc clean.
 - **The window** (`crate::profile`): the Stitch pane's pair branch ends
   with "Profile: <name>" ("none" with no profile) and Apply… (13.3's
   "Apply ▾", which egui's bundled fonts can't draw), Save profile as…
