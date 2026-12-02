@@ -2477,7 +2477,7 @@ or find the symbol); an amendment's are at its own date.*
       be read `Io`; the window shows each of these, and a default `edits` or core refuses, as the
       warning "This camera's stitch profile wasn't applied", with nothing applied and the doc clean.
       Why: no mark is the usual case and says nothing, while a mark that can't be honoured is a
-      fault the user should see.
+      fault the user should see; the docs had left the mark's own errors out (P23).
     - **"Apply…" for "Apply ▾", and "Save profile as…" (13.3).** 13.3's "Apply ▾" is drawn "Apply…":
       egui's bundled fonts have no ▾ (epaint keeps its emoji fonts behind `monochrome_emoji_fonts`),
       and kittest panics on a missing glyph, so every window test panicked at 9782880 and 8a28e9c,
@@ -2502,21 +2502,22 @@ or find the symbol); an amendment's are at its own date.*
       notice up, an undo back to the step brings it back, the user's dismissal is kept throughout
       (`Notices::set_action`), and a press that can't act leaves the notice up; Edit ▸ Undo takes
       the default back once the later steps are undone. A default saved for another calibration
-      opens under the Warning naming both hashes, with the same Undo, not the Info notice. Why: an
-      Undo pressed with a later step on top undid that step and took the notice down (P6). Whether
-      the notice should say so, or go, once its Undo goes is Pat's question.
+      opens under the Warning naming both hashes, with the same Undo, not the Info notice (D73's
+      words said Info, P24). Why: an Undo pressed with a later step on top undid that step and took
+      the notice down (P6). Whether the notice should say so, or go, once its Undo goes is Pat's
+      question.
     - **Where each profile call runs (17, 13.5, 5.1; D62, D73).** 17's "the app runs them only as
       jobs (13.5)": list, save and mark run on the profile jobs, each guarded by generation and
       media and kept for the join at exit, with `Reframe::profile_pending` repainting the idle
       window; a new project's default is read on the job that makes the project
       (`crates/app/src/reframe.rs:1037-1039` at c928dde, `profile::default_for`), so the project
-      arrives with its default and records it as its first step; the pure calls (`edits`,
-      `check_name`, `of_source`, `folder_name`) run on the UI thread. 5.1's list of callers (the
-      player's open job, the making job, the profile jobs) holds as written. The window's root is
-      `$XDG_CONFIG_HOME/spherecut/stitch`, else `~/.config/spherecut/stitch`, none under `--smoke`,
-      set by `run::configure`, which the smoke tests' app goes through too (P4). 13.5's slow profile
-      directory is `Controls.profile_hold`, in `never_blocks_profile.rs`, a binary of its own by
-      amendment 14's hand-on.
+      arrives with its default and records it as its first step (the docs had every store call on a
+      profile job, P9); the pure calls (`edits`, `check_name`, `of_source`, `folder_name`) run on
+      the UI thread. 5.1's list of callers (the player's open job, the making job, the profile jobs)
+      holds as written. The window's root is `$XDG_CONFIG_HOME/spherecut/stitch`, else
+      `~/.config/spherecut/stitch`, none under `--smoke`, set by `run::configure`, which the smoke
+      tests' app goes through too (P4). 13.5's slow profile directory is `Controls.profile_hold`, in
+      `never_blocks_profile.rs`, a binary of its own by amendment 14's hand-on.
     - **The store's order, dot-files and links (17; D73).** 17 gives no order: `list` gives the
       camera's `<name>.json` files in the names' byte order, by the stem, so "Indoor" comes before
       "Indoor 2" (sorting by file name let ".json" take part, P3), a damaged one listed with its
