@@ -20,7 +20,9 @@ use spherecut_media::backend::{
 };
 use spherecut_media::seek::FfmpegVideo;
 use spherecut_render::seam::fit::FramePair;
-use spherecut_render::seam::fit::distance::{Distance, DistanceError, DistanceInput, sector_q};
+use spherecut_render::seam::fit::distance::{
+    Distance, DistanceError, DistanceInput, DistanceTest, sector_q_with,
+};
 use spherecut_render::seam::{self, Reading, RigBuild, bin_shifts, tier_for};
 use spherecut_render::still::SlotStrips;
 use spherecut_render::{Gpu, GpuFrame};
@@ -60,6 +62,10 @@ pub const NEEDS_PAIR: &str = "Measure seam needs the pair stitched in the viewer
 /// gains or geometry), a number of the pane's being changed, or a rig
 /// built again.
 pub const STITCH_CHANGED: &str = "The stitch changed while it ran: press it again";
+/// What Estimate distance's line adds where its fit stopped at its bound,
+/// 3 m⁻¹ (`Distance::at_bound`): a scene nearer than about 0.33 m reads
+/// as 0.33 m.
+pub const MAY_BE_NEARER: &str = "the fit's nearest: the scene may be nearer";
 
 /// An Alt-press turns lens B only within this many degrees of the seam's
 /// plane, the strips' band of ±8°, and where lens B sees the point;
@@ -712,6 +718,7 @@ pub(crate) fn estimate_distance(s: &mut AppState) {
     }
     let (path, tracks, rig) = (media.path.clone(), source.tracks, *rig);
     let (source, preview) = (source.clone(), doc.tune_preview);
+    let fit = s.controls.estimate_fit;
     let cancelled = Arc::new(AtomicBool::new(false));
     let decoded = Arc::new(AtomicU64::new(0));
     let (pace, stop, count) = (
@@ -720,7 +727,7 @@ pub(crate) fn estimate_distance(s: &mut AppState) {
         Arc::clone(&decoded),
     );
     let job = Job::spawn("estimate-distance", move || {
-        estimate(&path, tracks, rig, at, &pace, &stop, &count)
+        estimate_with(&path, tracks, rig, at, &pace, &stop, &count, fit)
     });
     let pane = &mut s.reframe.stitch;
     pane.estimate_said = None;
@@ -810,24 +817,30 @@ pub(crate) fn poll_estimate(s: &mut AppState) {
         return;
     };
     if s.edit(ESTIMATE_STEP, &[edit]) {
-        s.reframe.stitch.estimate_said = Some(estimate_line(d.q_per_m, q, d.frames));
+        s.reframe.stitch.estimate_said = Some(estimate_line(d.q_per_m, q, d.frames, d.at_bound));
     }
 }
 
 /// The pane's line for an estimate that set q to `stored_q` m⁻¹ from a
 /// measured `measured_q` over `frames` frames: "Distance 1.50 m (q
 /// 0.667/m) from 5 frames"; "∞" for q 0, the pane's own word for it
-/// (`crate::stitch::metres_of_q`); and where the measured q was clamped
-/// to the tune's bounds, "clamped from" it. The unit is written "/m":
-/// egui's own fonts have no glyph for "⁻".
+/// (`crate::stitch::metres_of_q`); where the measured q was clamped to
+/// the tune's bounds, "clamped from" it, which only a median below 0
+/// reaches, raised to 0, since each sector is held within the fit's −1
+/// to 3; and where the fit stopped at its 3 (`at_bound`,
+/// `Distance::at_bound`), [`MAY_BE_NEARER`]: "Distance 0.33 m (q
+/// 3.000/m, the fit's nearest: the scene may be nearer) from 5 frames".
+/// The unit is written "/m": egui's own fonts have no glyph for "⁻".
 #[doc(hidden)]
-pub fn estimate_line(measured_q: f64, stored_q: f64, frames: usize) -> String {
+pub fn estimate_line(measured_q: f64, stored_q: f64, frames: usize, at_bound: bool) -> String {
     let metres = crate::stitch::metres_of_q(stored_q)
         .map_or_else(|| "∞".to_owned(), |m| format!("{m:.2} m"));
-    let q = if stored_q == measured_q {
-        format!("q {stored_q:.3}/m")
-    } else {
+    let q = if stored_q != measured_q {
         format!("q {stored_q:.3}/m, clamped from {measured_q:.3}/m")
+    } else if at_bound {
+        format!("q {stored_q:.3}/m, {MAY_BE_NEARER}")
+    } else {
+        format!("q {stored_q:.3}/m")
     };
     let of = if frames == 1 { "frame" } else { "frames" };
     format!("Distance {metres} ({q}) from {frames} {of}")
@@ -934,6 +947,34 @@ pub fn estimate(
     cancelled: &Arc<AtomicBool>,
     decoded: &AtomicU64,
 ) -> Result<Distance, EstimateError> {
+    estimate_with(
+        path,
+        tracks,
+        rig,
+        at,
+        pace,
+        cancelled,
+        decoded,
+        DistanceTest::default(),
+    )
+}
+
+/// [`estimate`] with the fit's test switches `fit`: the window's, from
+/// `Controls::estimate_fit`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "estimate's seven and the fit's switches, for the window's worker alone"
+)]
+fn estimate_with(
+    path: &Path,
+    tracks: [u32; 2],
+    rig: Rig,
+    at: Time,
+    pace: &Pace,
+    cancelled: &Arc<AtomicBool>,
+    decoded: &AtomicU64,
+    fit: DistanceTest,
+) -> Result<Distance, EstimateError> {
     let stopped = || cancelled.load(Ordering::Relaxed);
     let cancel = || EstimateError::Cancelled;
     let read = |e: String| EstimateError::Read(e);
@@ -1030,7 +1071,11 @@ pub fn estimate(
                 .collect();
         }
     }
-    Ok(sector_q(&DistanceInput { rig, frames: pairs }, &stopped)?)
+    Ok(sector_q_with(
+        &DistanceInput { rig, frames: pairs },
+        &stopped,
+        fit,
+    )?)
 }
 
 /// The frames the running estimate has decoded, `None` with none running:
@@ -1072,8 +1117,8 @@ mod tests {
     use spherecut_testkit::control::must_fail;
 
     use super::{
-        SeamDrag, SeamDragKind, hold_seam_drag_for_driver, near_seam, seam_drag_cancel,
-        seam_drag_release,
+        MAY_BE_NEARER, SeamDrag, SeamDragKind, estimate_line, hold_seam_drag_for_driver, near_seam,
+        seam_drag_cancel, seam_drag_release,
     };
     use crate::app::{AppParts, AppState, DoctorRun, SpherecutApp};
     use crate::settings::Settings;
@@ -1104,6 +1149,38 @@ mod tests {
         } else {
             Err(format!("{what} ({d:?}) is not near the seam"))
         }
+    }
+
+    /// Whether `line` says the fit stopped at its bound ([`MAY_BE_NEARER`]).
+    fn says_nearer(line: &str) -> Result<(), String> {
+        if line.contains(MAY_BE_NEARER) {
+            Ok(())
+        } else {
+            Err(format!("{line:?} doesn't say {MAY_BE_NEARER:?}"))
+        }
+    }
+
+    /// Estimate distance's line (M3.13's fix round, the review's T7): at
+    /// the fit's bound, q 3, it says the scene may be nearer; a negative
+    /// median raised to 0 says "clamped from" it; an answer between says
+    /// neither. Control: the answer at 1.5 m given the at-bound check.
+    #[test]
+    fn the_estimate_line_says_when_the_scene_may_be_nearer() {
+        let bound = estimate_line(3.0, 3.0, 5, true);
+        assert_eq!(
+            bound,
+            "Distance 0.33 m (q 3.000/m, the fit's nearest: the scene may be nearer) from 5 \
+             frames"
+        );
+        says_nearer(&bound).unwrap();
+        assert_eq!(
+            estimate_line(-0.01, 0.0, 5, false),
+            "Distance ∞ (q 0.000/m, clamped from -0.010/m) from 5 frames"
+        );
+        let between = estimate_line(2.0 / 3.0, 2.0 / 3.0, 1, false);
+        assert_eq!(between, "Distance 1.50 m (q 0.667/m) from 1 frame");
+        let why = must_fail("the answer at 1.5 m", says_nearer(&between));
+        eprintln!("at 1.5 m: {why}");
     }
 
     /// Near the seam (M3 plan 13.4): within `NEAR_SEAM_DEG` of the seam's

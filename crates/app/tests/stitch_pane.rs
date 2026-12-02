@@ -52,6 +52,7 @@ use spherecut_media::probe::probe;
 use spherecut_media::project::{superseded_by_table, table_geometry};
 use spherecut_playback::PlayState;
 use spherecut_render::reference::sphere_dir;
+use spherecut_render::seam::fit::distance::{DistanceError, DistanceTest};
 use spherecut_render::seam::{self, Dominant, Reading, RigBuild, bin_shifts, tier_for};
 use spherecut_render::{
     DebugMode, Depth, LensFrame, Pixels, PlaneSource, SourceFrames, StillOptions, StillRenderer,
@@ -3139,7 +3140,7 @@ fn estimate_distance_finds_the_distance_at_1_5_m() {
     let said = state(&h).reframe.stitch.estimate_said.clone();
     assert_eq!(
         said.as_deref(),
-        Some(estimate_line(q, q, ESTIMATE_FRAMES).as_str())
+        Some(estimate_line(q, q, ESTIMATE_FRAMES, false).as_str())
     );
     let said = said.unwrap();
 
@@ -3351,5 +3352,145 @@ fn a_late_estimate_keeps_the_users_distance_and_a_let_go_ends_it() {
     let again = h.state_mut().take_threads();
     let why = must_fail("no estimate up", kept_estimate(&again).map(|_| ()));
     eprintln!("no estimate up: {why}");
+    finish(h);
+}
+
+// M3.13's fix round (the review's T1): Estimate distance pressed again
+// from its own answer, and the reach's refusal in the pane.
+
+/// How far Estimate distance's q may be from the truth's, in m⁻¹: 22.1's
+/// "within 0.05 m⁻¹".
+const ESTIMATE_Q_TOL: f64 = 0.05;
+
+/// What a press of Estimate distance left: the steps since it, the last
+/// step's label, the stored q and the pane's line.
+#[derive(Debug, Clone)]
+struct Pressed {
+    steps: usize,
+    label: Option<String>,
+    q: f64,
+    said: Option<String>,
+}
+
+/// Estimate distance pressed with the fit's switches `fit`
+/// (`Controls::estimate_fit`, put back after), stepped until it
+/// answers: what it left, printed under `what`.
+fn estimate_once(h: &mut H, fit: DistanceTest, what: &str) -> Pressed {
+    h.state_mut().state.controls.estimate_fit = fit;
+    let (before, from) = (done(h), camera(h).tune.q_per_m);
+    let began = Instant::now();
+    click(h, Role::Button, ESTIMATE_DISTANCE);
+    common::until_fine_tune_answer(h, WAIT);
+    h.state_mut().state.controls.estimate_fit = DistanceTest::default();
+    let pressed = Pressed {
+        steps: done(h) - before,
+        label: doc(h).undo_label().map(|l| l.to_string()),
+        q: camera(h).tune.q_per_m,
+        said: state(h).reframe.stitch.estimate_said.clone(),
+    };
+    eprintln!(
+        "{what}, from q {from:.4}, in {:.3} s: {pressed:?}",
+        began.elapsed().as_secs_f64()
+    );
+    pressed
+}
+
+/// Whether the press set q within [`ESTIMATE_Q_TOL`] of `truth` as one
+/// step, [`ESTIMATE_STEP`], the pane's line `estimate_line` of it.
+fn set_the_truth(p: &Pressed, truth: f64) -> Result<(), String> {
+    let line = estimate_line(p.q, p.q, ESTIMATE_FRAMES, false);
+    let right = p.steps == 1
+        && p.label.as_deref() == Some(ESTIMATE_STEP)
+        && (p.q - truth).abs() <= ESTIMATE_Q_TOL
+        && p.said.as_deref() == Some(line.as_str());
+    if right {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} steps, the last {:?}, q {:.4} (the truth {truth:.4} ± {ESTIMATE_Q_TOL}), the pane \
+             says {:?}",
+            p.steps, p.label, p.q, p.said
+        ))
+    }
+}
+
+/// Whether the press, from q `from`, was refused past the fit's reach:
+/// no step, and the pane's line `DistanceError::PastReach`'s words for
+/// `from`.
+fn refused_past_reach(p: &Pressed, from: f64) -> Result<(), String> {
+    let words = DistanceError::PastReach {
+        from,
+        unwrapped_at: Vec::new(),
+    }
+    .to_string();
+    if p.steps == 0 && p.said.as_deref() == Some(words.as_str()) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} steps, q {:.4}, the pane says {:?}, not the reach's refusal from {from:.3}",
+            p.steps, p.q, p.said
+        ))
+    }
+}
+
+/// Whether the press, from q `from`, set q within [`ESTIMATE_Q_TOL`] of
+/// `truth` or was refused past the reach: never another q, and never too
+/// few of the seam's sectors measured.
+fn truth_or_past_reach(p: &Pressed, from: f64, truth: f64) -> Result<(), String> {
+    set_the_truth(p, truth)
+        .or_else(|set| refused_past_reach(p, from).map_err(|refused| format!("{set}; {refused}")))
+}
+
+/// Estimate distance pressed again from its own answer (M3.13's fix
+/// round, the review's T1), on `common::nearer()`, a scene at 0.5 m
+/// (q 2 m⁻¹) stitched at q 1: the first press sets q within 0.05 m⁻¹ of
+/// 2, one step and its line; the second, from there, above the about
+/// 1.72 m⁻¹ where the fit as it was measured none of the seam's sectors,
+/// sets q within 0.05 m⁻¹ of 2 again or is refused past the reach,
+/// never another q and never "only 0 of the seam's 24 sectors". Control:
+/// a third press, with the fit as it was (`Controls::estimate_fit`'s
+/// `one_pass_from_far`), given the same check. Then the reach's refusal
+/// in the pane: q set to 3 by the test's own step, the press is refused,
+/// no step, the pane's line `DistanceError::PastReach`'s words from q 3,
+/// held inside the pane in the 960 × 600 window. Control: the first
+/// press given the refusal check.
+#[test]
+fn estimate_distance_pressed_again_from_its_own_answer() {
+    let _t = timed("estimate_distance_pressed_again_from_its_own_answer");
+    let gpu = common::gpu();
+    let (_rs, mut h) = on_the_seam(&gpu, common::nearer(), "again");
+    let truth = 1.0 / common::NEARER_R_M;
+    let fit = DistanceTest::default();
+
+    let first = estimate_once(&mut h, fit, "the first press");
+    set_the_truth(&first, truth).unwrap();
+    let second = estimate_once(&mut h, fit, "the second press");
+    truth_or_past_reach(&second, first.q, truth).unwrap();
+
+    // Control: the fit as it was, pressed again from where q is now.
+    let from = camera(&h).tune.q_per_m;
+    let as_it_was = DistanceTest {
+        one_pass_from_far: true,
+        ..DistanceTest::default()
+    };
+    let old = estimate_once(&mut h, as_it_was, "the fit as it was");
+    let why = must_fail(
+        "the fit as it was, pressed again from its answer",
+        truth_or_past_reach(&old, from, truth),
+    );
+    eprintln!("the fit as it was: {why}");
+
+    // The reach's refusal in the pane, from q 3.
+    set_users_distance(&mut h, 3.0);
+    h.step();
+    let refused = estimate_once(&mut h, fit, "a press from q 3");
+    refused_past_reach(&refused, 3.0).unwrap();
+    let words = refused.said.as_deref().unwrap();
+    words_in_view(&mut h, words).unwrap();
+    let why = must_fail(
+        "the first press given the refusal check",
+        refused_past_reach(&first, common::NEARER_Q),
+    );
+    eprintln!("the first press: {why}");
     finish(h);
 }

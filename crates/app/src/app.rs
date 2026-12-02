@@ -341,6 +341,13 @@ pub struct Controls {
     /// `the_app_never_waits_while_the_seam_is_measured_or_estimated` (M3
     /// plan 13.5). The app never sets it.
     pub measure_on_the_ui_thread: bool,
+    /// Estimate distance's fit runs with these of the fit's own test
+    /// switches: `one_pass_from_far` is the fit as it was before M3.13's
+    /// fix round, the control of stitch_pane.rs's
+    /// `estimate_distance_pressed_again_from_its_own_answer`, under which
+    /// the second press, from above about 1.72 m⁻¹, measures none of the
+    /// seam's sectors. The app never sets it.
+    pub estimate_fit: spherecut_render::seam::fit::distance::DistanceTest,
 }
 
 /// The app.

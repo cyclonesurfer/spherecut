@@ -13768,8 +13768,9 @@ less than 1 m⁻¹ from the rig's q was found, and no cell of
 `crates/render/tests/fine_tune.rs`' grid of 30 answers wrongly, where
 one unwrap, as it was, answers 6 of them wrongly. Each sector stays
 within `Q_BOUNDS`' −1 to 3, so Estimate distance never sets q above
-3.0; `Distance::at_bound` says when it is at 3, which the Stitch pane's
-line doesn't yet show. Clip 8 gives 0.506 at 1 s and refuses at 6, 8,
+3.0; `Distance::at_bound` says when it is at 3, and the Stitch pane's
+line then says so ("Distance 0.33 m (q 3.000/m, the fit's nearest: the
+scene may be nearer) from 5 frames"). Clip 8 gives 0.506 at 1 s and refuses at 6, 8,
 16.116, 24 and 26 s with 7 of 24 sectors, as it did. The rig is held
 whole, so Estimate distance needs the seam otherwise lined up within
 about that floor: a turn of lens B that no q explains leaves the right

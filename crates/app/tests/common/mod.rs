@@ -779,6 +779,30 @@ pub const NEAR_R_M: f64 = 1.5;
 /// [`near`]'s stitched q, in m⁻¹.
 pub const NEAR_Q: f64 = 0.2;
 
+/// A scene at 0.5 m (`near_spec(0.5)`, q 2 m⁻¹) stitched at q 1 m⁻¹:
+/// `truth_tune` of that spec with its q set to [`NEARER_Q`]. Estimate
+/// distance's first press on it sets about 2, and its second presses
+/// from there, above the 1.72 m⁻¹ where the fit as it was measured none
+/// of the seam's sectors (M3.13's fix round, the review's T1). Written
+/// once a binary.
+pub fn nearer() -> &'static TuneFixture {
+    static FIXTURE: OnceLock<TuneFixture> = OnceLock::new();
+    FIXTURE.get_or_init(|| {
+        let spec = near_spec(NEARER_R_M);
+        let tune = Tune {
+            q_per_m: NEARER_Q,
+            ..truth_tune(&spec)
+        };
+        tune_fixture("nearer()", "tune-nearer", spec, tune)
+    })
+}
+
+/// [`nearer`]'s scene radius, in metres.
+pub const NEARER_R_M: f64 = 0.5;
+
+/// [`nearer`]'s stitched q, in m⁻¹.
+pub const NEARER_Q: f64 = 1.0;
+
 /// [`near`]'s scene at 1.5 m stitched at its truth, q 1/1.5 m⁻¹, with
 /// lens B rolled as [`rolled`]'s is: `truth_tune` of `near_spec(1.5)`,
 /// lens B's roll (`ypr_deg[2]`) raised by [`ROLLED_DEG`], so that the
