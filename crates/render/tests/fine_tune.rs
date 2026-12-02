@@ -61,7 +61,16 @@ use common::rung1::{UNIT, both, lines, ready, x5};
 /// of the binary alone once its nine tests were written, 4.157 s (the
 /// others 4.082 and 4.151 s; 4.41, 4.33 and 4.37 s real and 14.2 to
 /// 14.3 s user, on four free cores with lavapipe), plus 20 %, 4.99 s,
-/// rounded.
+/// rounded. M3.13's fix round (2026-12-02) brought it to 16 tests: the
+/// reading's (T2, T8 and the terms' standard errors) took 11 tests to
+/// 4.16 to 4.64 s, and with Estimate distance's (T1, T6 and T7) three
+/// runs alone of the merged binary took 12.675, 12.947 and 12.664 s by
+/// its clock (real 12.84, 13.14 and 12.85 s, user 49.3 to 50.5 s, on the
+/// same box with nothing beside it), the grid,
+/// `estimate_distance_gives_the_truth_or_refuses`, 11.4 to 11.9 s of it
+/// and `estimate_distance_never_answers_past_its_reach` 8.8 to 9.2 s
+/// beside it. The budget isn't raised: the overrun is reported as M3's
+/// growth, with that cause.
 const BUDGET_S: f64 = 5.0;
 
 /// When the suite's first test began.
