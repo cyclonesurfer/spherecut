@@ -6730,19 +6730,21 @@ that warning).
   `--smoke`); the Stitch pane's Profile line, each button's disabled
   reason its AccessKit description (`NO_ROOT`, `NO_FOLDER`,
   `NO_CURRENT`, held since f40dc44 by a lib test and the window test);
-  every store call on a profile job, guarded by generation and media and
-  kept for the join at exit, with `Reframe::profile_pending` keeping the
-  idle window repainting; a new camera project opening with its serial's
-  default as its first step, counted clean (`Doc::mark_clean`), under a
-  notice with Undo; refusals in "<label>: not done" through
+  list, save and mark on a profile job, guarded by generation and media
+  and kept for the join at exit, with `Reframe::profile_pending` keeping
+  the idle window repainting, and a new project's default read on the
+  job that makes the project; a new camera project opening with its
+  serial's default as its first step, counted clean (`Doc::mark_clean`),
+  under a notice with Undo; refusals in "<label>: not done" through
   `AppState::edit_as`; `Controls.profile_hold`, a slow profile directory
-  every profile job waits on; lib tests, the window test
-  `tests/profile.rs` and `tests/never_blocks_profile.rs`, a binary of
-  its own by amendment 14 (two phases of held jobs, every step within
-  250 ms). The window tests were written after the code and first run
-  after it; the lib tests were run failing first. A bisect should skip
-  9782880 and 8a28e9c: they draw "Apply ▾", a glyph egui's bundled fonts
-  lack, so every window test panics there; 848851f made it "Apply…".
+  every profile job and the default's read wait on; lib tests, the
+  window test `tests/profile.rs` and `tests/never_blocks_profile.rs`, a
+  binary of its own by amendment 14 (two phases of held jobs, every step
+  within 250 ms). The window tests were written after the code and first
+  run after it; the lib tests were run failing first. A bisect should
+  skip 9782880 and 8a28e9c: they draw "Apply ▾", a glyph egui's bundled
+  fonts lack, so every window test panics there; 848851f made it
+  "Apply…".
 - **(c) Agents (d7b8edf to ea5abe3 on `m3/profiles-c`, fixed at 9e55fde,
   merged at 4f05c8b; 5 files, 943 lines added and 53 removed).** edit's
   `apply_profile {media, path}`, read strictly: the media checked first,
@@ -6813,7 +6815,8 @@ again in each group's own build):
     successful mark raises the Info notice "This camera's default stitch
     profile is now <name>" ("a new project of its clips opens with it"),
     and a save raises none. Its lib test goes through undo and redo, and
-    failed first at "x undone", the line naming x where recal was due.
+    failed first at "x undone": what Use for this camera would mark was x
+    where recal was due.
   - P6: the default notice's Undo undid nothing once a step was above
     it, and still took the notice down. `offer_undo`, run on every
     revision change, offers it only while the default's step is the top
@@ -9881,10 +9884,11 @@ each slice's merge sweeps the list.
   (a)'s take 0.43 to 0.53 s (camera's `tests/profile.rs` 0.09 to 0.13 s,
   render's test 4 0.12 to 0.14 s, cli's `tests/skill.rs` 0.14 to 0.16 s,
   over its 0.1 s since it starts the binary six times, and core's four
-  0.08 to 0.10 s); unit (b)'s 5.9 to 6.9 s (the app's lib `profile::`
-  tests 0.30 to 0.38 s, its `tests/profile.rs`, two kittest windows on
-  the synthetic pair, 2.37 to 2.95 s, and `never_blocks_profile.rs` 3.25
-  to 3.52 s against a `BUDGET_S` of its own, 4.6 s); unit (c)'s six
+  0.08 to 0.10 s); unit (b)'s 5.9 to 6.9 s, most of it two kittest
+  windows on the synthetic pair, one in each window binary (the app's
+  lib `profile::` tests 0.30 to 0.38 s, its `tests/profile.rs` 2.37 to
+  2.95 s, and `never_blocks_profile.rs` 3.25 to 3.52 s against a
+  `BUDGET_S` of its own, 4.6 s); unit (c)'s six
   `apply_profile` tests 0.32 to 0.40 s one thread at a time, and more on
   four threads, where they wait on the shared `cam.insv` fixture's write
   (P11); and unit (d)'s cli `tests/profile.rs`, with its four renders

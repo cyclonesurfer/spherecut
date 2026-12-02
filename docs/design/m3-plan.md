@@ -2503,9 +2503,9 @@ or find the symbol); an amendment's are at its own date.*
       (`Notices::set_action`), and a press that can't act leaves the notice up; Edit ▸ Undo takes
       the default back once the later steps are undone. A default saved for another calibration
       opens under the Warning naming both hashes, with the same Undo, not the Info notice (D73's
-      words said Info, P24). Why: an Undo pressed with a later step on top undid that step and took
-      the notice down (P6). Whether the notice should say so, or go, once its Undo goes is Pat's
-      question.
+      words said Info, P24). Why: an Undo pressed with a later step on top undid nothing and still
+      took the notice down (P6). Whether the notice should say so, or go, once its Undo goes is
+      Pat's question.
     - **Where each profile call runs (17, 13.5, 5.1; D62, D73).** 17's "the app runs them only as
       jobs (13.5)": list, save and mark run on the profile jobs, each guarded by generation and
       media and kept for the join at exit, with `Reframe::profile_pending` repainting the idle
