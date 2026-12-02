@@ -38,7 +38,7 @@ use spherecut_sphere::perspective::{Lens, Projection as LensProjection};
 use spherecut_sphere::rig::{Rig, Tune};
 use spherecut_synth::insv::{Field, InsvFault, InsvSpec, LrvSpec, Quality, write_insv};
 use spherecut_synth::lens::{compose, x5_like, x5_like_planted};
-use spherecut_synth::media::{self, Codec, Spec};
+use spherecut_synth::media::{self, Audio, Codec, Spec};
 use spherecut_synth::project::{StitchFixture, stitch_fixture_with, truth_tune, x5_row_spec};
 use spherecut_synth::{AXIS_MARKERS, RgbImage, decode_frame_code};
 use spherecut_testkit::control::must_fail;
@@ -90,6 +90,51 @@ fn grid(dir: &Path, name: &str, size: (u32, u32), frames: u32, plain: bool) -> P
         ..Spec::default()
     };
     media::write(&spec, dir).unwrap()
+}
+
+/// A file in `dir` with one AAC stream and nothing else, and the clip it
+/// came from: synth's untagged clip of 6 frames with stereo audio, its
+/// audio remuxed alone into an MP4, as the CLI's `tests/doctor.rs` makes
+/// its audio-only file. Returns (the clip, the audio-only file).
+// Reads a file this test wrote and writes another with ffmpeg-next alone,
+// apart from Spherecut's confined open (D24).
+#[allow(clippy::disallowed_methods)]
+fn audio_only(dir: &Path) -> (PathBuf, PathBuf) {
+    use spherecut_media::ff;
+
+    let clip = media::write(
+        &Spec {
+            name: "with-audio".into(),
+            frames: 6,
+            audio: Audio::Stereo,
+            ..Spec::default()
+        },
+        &dir.join("with-audio"),
+    )
+    .unwrap();
+    let dst = dir.join("audio-only.m4a");
+    let mut ictx = ff::format::input(&clip).unwrap();
+    let mut octx = ff::format::output_as(&dst, "mp4").unwrap();
+    let st = ictx.streams().best(ff::media::Type::Audio).unwrap();
+    let (index, tb) = (st.index(), st.time_base());
+    let mut out = octx
+        .add_stream(ff::encoder::find(ff::codec::Id::None))
+        .unwrap();
+    out.set_parameters(st.parameters());
+    out.set_time_base(tb);
+    octx.write_header().unwrap();
+    for (st, mut pkt) in ictx.packets() {
+        if st.index() != index {
+            continue;
+        }
+        let out_tb = octx.stream(0).unwrap().time_base();
+        pkt.rescale_ts(tb, out_tb);
+        pkt.set_stream(0);
+        pkt.set_position(-1);
+        pkt.write_interleaved(&mut octx).unwrap();
+    }
+    octx.write_trailer().unwrap();
+    (clip, dst)
 }
 
 fn look(tools: &Spherecut, args: Value) -> Result<(Value, Vec<Image>), ToolError> {
@@ -1945,21 +1990,25 @@ fn valid_is(got: &Result<(Value, Vec<Image>), ToolError>, valid: &str) -> Result
 /// picture as coded, since view, sphere and sheet refuse them too
 /// (not_equirect); a pair with no calibration and a camera the table
 /// refuses (no stitch to measure, in still's words without "shown as its
-/// lenses"), all at `mode`; a project of one equirect at `mode`; a
-/// project of a pair whose lenses the frame lock refuses at `project`, in
-/// the export's words; and before any file opens, a view,
-/// `assume_equirect` and three times. The three files that are no
-/// Insta360 pair give [`SEAM_VALID`] as what is valid. Controls: each
-/// request made valid (`InsvSpec::small()`'s file for the file rows, at
-/// 384², whose call's time and reading are printed; the tagged file for
-/// the untagged one; the LRV's own master for the LRV; the rolled
-/// project for the equirect one; the lock's row with the lock's
-/// comparison off on this thread; the view taken out, `assume_equirect`
-/// false and two times), each answering or refused otherwise, through
-/// the same check; the untagged row through the next it gave before (the
-/// tagged file's); and the uncalibrated pair's refusal through the valid
-/// check. No refusal names a file (F051); its control is the lock's
-/// refusal worded by its file's path.
+/// lenses"), all at `mode`; a file with no video stream (an AAC stream
+/// alone, as the CLI's `tests/doctor.rs` makes one) at `file`, in look's
+/// words for one (no_video), sent to probe; a project of one equirect at
+/// `mode`; a project of a camera the table refuses (SKILL.md's step 1)
+/// and one of a pair whose lenses the frame lock refuses, each at
+/// `project` in the export's words (not_equirect); and before any file
+/// opens, a view, `assume_equirect` and three times. The four files that
+/// are no Insta360 pair give [`SEAM_VALID`] as what is valid. Controls:
+/// each request made valid (`InsvSpec::small()`'s file for the file
+/// rows, at 384², whose call's time and reading are printed; the tagged
+/// file for the untagged one; the LRV's own master for the LRV; the clip
+/// the audio came from, its video stream kept, for the file with none;
+/// the rolled project for the equirect one and the refused camera's; the
+/// lock's row with the lock's comparison off on this thread; the view
+/// taken out, `assume_equirect` false and two times), each answering or
+/// refused otherwise, through the same check; the untagged row through
+/// the next it gave before (the tagged file's); and the uncalibrated
+/// pair's refusal through the valid check. No refusal names a file
+/// (F051); its control is the lock's refusal worded by its file's path.
 #[test]
 fn look_seam_refuses_what_it_cannot_measure() {
     use spherecut_export::source::switch;
@@ -1995,14 +2044,38 @@ fn look_seam_refuses_what_it_cannot_measure() {
         }),
         ..InsvSpec::small()
     };
-    let (stss_file, with_lrv) = std::thread::scope(|s| {
+    // A camera the table refuses, as tests/project.rs writes one: made a
+    // project, it has the camera's dual-fisheye source (amendment 11).
+    let mut refused_spec = InsvSpec {
+        frames: 2,
+        ..InsvSpec::small()
+    };
+    let named = refused_spec
+        .records
+        .metadata
+        .iter_mut()
+        .find(|f| f.number == 2);
+    *named.unwrap() = Field::string(2, known::REFUSED_FIELD_2);
+    let (stss_file, with_lrv, refused_master, (with_audio, audio)) = std::thread::scope(|s| {
         let stss = s.spawn(|| write_insv(&stss, &dir.0.join("stss")).unwrap().master);
         let with_lrv = s.spawn(|| write_insv(&with_lrv, &dir.0.join("lrv")).unwrap());
-        (stss.join().unwrap(), with_lrv.join().unwrap())
+        let refused = s.spawn(|| {
+            write_insv(&refused_spec, &dir.0.join("refused"))
+                .unwrap()
+                .master
+        });
+        let audio = s.spawn(|| audio_only(&dir.0));
+        (
+            stss.join().unwrap(),
+            with_lrv.join().unwrap(),
+            refused.join().unwrap(),
+            audio.join().unwrap(),
+        )
     });
     let lrv = with_lrv.lrv.clone().expect("the spec asked for an LRV");
     let plain = grid(&dir.0, "plain", (256, 128), 4, true);
     let unlocked = project("stss.spherecut", &stss_file);
+    let refused_project = project("refused.spherecut", &refused_master);
     let seam = |tools: &Spherecut, args: Value| {
         let mut args = args;
         args["mode"] = json!("seam");
@@ -2025,7 +2098,11 @@ fn look_seam_refuses_what_it_cannot_measure() {
     let companion = seam(&dir.tools(), json!({"file": lrv}));
     let uncalibrated = seam(&insvs, json!({"file": insv().uncalibrated}));
     let refused = seam(&insvs, json!({"file": refused_file()}));
+    let no_video = seam(&dir.tools(), json!({"file": audio}));
     let flat = seam(&dir.tools(), json!({"project": equirect}));
+    let refused_whole = seam(&dir.tools(), json!({"project": refused_project}));
+    let table_words =
+        Refusal::CameraRefused { why: why.clone() }.message(Path::new("the project's media 1"));
     let locked_out = seam(&dir.tools(), json!({"project": unlocked}));
     let lock_words =
         Refusal::LensesDontLock { field: "stss" }.message(Path::new("the project's media 1"));
@@ -2034,7 +2111,7 @@ fn look_seam_refuses_what_it_cannot_measure() {
     let three = seam(&insvs, small(json!({"times": ["0", "1f", "2f"]})));
     let untagged_words = "the file is 256x128, 2:1, but has no spherical metadata, so it may not \
                           be an equirect; seam measures where an Insta360 camera's two lenses meet";
-    let rows: [(&str, &_, &str, &str, String, Option<&str>); 10] = [
+    let rows: [(&str, &_, &str, &str, String, Option<&str>); 12] = [
         (
             "one stream",
             &one_stream,
@@ -2063,6 +2140,14 @@ fn look_seam_refuses_what_it_cannot_measure() {
             Some(AS_CODED),
         ),
         (
+            "no video stream",
+            &no_video,
+            codes::NO_VIDEO,
+            "file",
+            "has no video stream".to_owned(),
+            Some("probe it"),
+        ),
+        (
             "no calibration",
             &uncalibrated,
             codes::BAD_ARGUMENT,
@@ -2085,6 +2170,14 @@ fn look_seam_refuses_what_it_cannot_measure() {
             "mode",
             "the project's media is one equirect picture".to_owned(),
             Some("look at the project with mode view or sheet"),
+        ),
+        (
+            "a refused camera's project",
+            &refused_whole,
+            codes::NOT_EQUIRECT,
+            "project",
+            table_words.clone(),
+            Some("look at the project's media file to see its lenses"),
         ),
         (
             "a pair the lock refuses",
@@ -2133,6 +2226,7 @@ fn look_seam_refuses_what_it_cannot_measure() {
         ("one stream", &one_stream),
         ("an untagged file", &untagged),
         ("an LRV", &companion),
+        ("no video stream", &no_video),
     ] {
         valid_is(got, SEAM_VALID).unwrap_or_else(|e| panic!("{name}: {e}"));
     }
@@ -2201,12 +2295,15 @@ fn look_seam_refuses_what_it_cannot_measure() {
             r["tiles"].as_array().map_or(0, Vec::len)
         );
     }
+    let with_video = seam(&dir.tools(), json!({"file": with_audio}));
     let controls = [
         &valid,
         &one_stream,
         &lrv_master,
+        &with_video,
         &valid,
         &valid,
+        &rolled,
         &rolled,
         &unswitched,
         &valid,

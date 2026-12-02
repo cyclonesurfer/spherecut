@@ -2072,9 +2072,9 @@ fn pair_times(entry: &mut Value, pair: &StillPair<'_>, d: &DecodedPair) -> Resul
 /// modes that look at one; any other file is named in still's words for
 /// what it is and sent to mode raw, which shows a DJI or GoPro file's
 /// lenses and anything else as coded, since view, sphere and sheet refuse
-/// it too; and a file with no video stream gets look's words for one.
-/// Each says what is valid: an Insta360 camera's two-lens file, or a
-/// project of one. A camera's pair that doesn't stitch, for want of a
+/// it too; and a file with no video stream gets look's words for one, at
+/// `file`, as any mode's look does. Each says what is valid
+/// ([`SEAM_VALID`]). A camera's pair that doesn't stitch, for want of a
 /// calibration or because the table refuses its camera, is said in
 /// still's words for it ([`still::INSTA360_NO_CALIBRATION`],
 /// [`still::insta360_refused`] with the table's why) without their
@@ -2083,7 +2083,8 @@ fn seam_unmeasured(report: &ProbeReport, pair: bool) -> ToolError {
     if !pair {
         let videos = still::video_streams(report);
         let Some(first) = videos.first() else {
-            return file_failed(&still::failure("no_stream", "has no video stream"));
+            return file_failed(&still::failure("no_stream", "has no video stream"))
+                .valid(SEAM_VALID);
         };
         let (message, next) = match still::not_equirect_is(report, first) {
             None => {
@@ -2109,9 +2110,7 @@ fn seam_unmeasured(report: &ProbeReport, pair: bool) -> ToolError {
                 },
             ),
         };
-        return bad("mode", message)
-            .valid("an Insta360 camera's two-lens file, or a project of one")
-            .next(next);
+        return bad("mode", message).valid(SEAM_VALID).next(next);
     }
     let is = match still::pair_refused(report) {
         Some(why) => still::insta360_refused(why),
@@ -2128,6 +2127,10 @@ fn seam_unmeasured(report: &ProbeReport, pair: bool) -> ToolError {
 
 /// The tail of still's words for a camera's pair shown as its lenses.
 const SHOWN_AS_LENSES: &str = ": shown as its lenses";
+
+/// What mode seam's refusal of a file that is no Insta360 camera's pair
+/// says is valid.
+const SEAM_VALID: &str = "an Insta360 camera's two-lens file, or a project of one";
 
 /// The index of time `t`'s first tile in `tiles`, mode seam's, once its
 /// twelve are seen to follow it in [`seam_time`]'s order: place by place,
