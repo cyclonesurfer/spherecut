@@ -148,9 +148,10 @@ with its server; `spherecut render --json` is the same export.
    of lenses, and `geometry` how sure Spherecut's table of cameras is
    of its conventions. Without a calibration a stitch reads (`geometry`
    null) there is no stitch to tune. Neither says whether the table
-   stitches the camera: `look` with mode `seam` (step 3) refuses a pair
-   that doesn't stitch, at `mode`, with why, and in a terminal
-   `spherecut doctor --file` lists what is `missing`.
+   stitches the camera: `look` with mode `seam` refuses a pair that
+   doesn't stitch, with why (step 3's look at the project
+   `not_equirect` at `project`; a look at the file at `mode`), and in a
+   terminal `spherecut doctor --file` lists what is `missing`.
 2. `project` with a new `file` and `create: {"media": …}`. In its
    summary, `media[].id` is the id `set_stitch` names, and
    `media[].source.tune` the stitch's whole tune.
