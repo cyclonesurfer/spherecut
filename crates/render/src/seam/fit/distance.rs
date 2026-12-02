@@ -5,8 +5,10 @@
 //! measures depth as a still one does, and no frame is asked to be at
 //! rest. The strips are unwrapped at the project's q and then again at
 //! each answer, a few times at most, and an answer is taken only once it
-//! has settled with its bins in line; a scene past what that reaches is
-//! refused ([`DistanceError::PastReach`]), never answered with another q.
+//! has settled with its bins in line; a scene past what that reaches, or
+//! a seam that a turn of lens B leaves out of line whatever the distance,
+//! is refused ([`DistanceError::PastReach`]), never answered with another
+//! q.
 
 use spherecut_sphere::rig::Rig;
 
@@ -79,8 +81,8 @@ pub struct Distance {
     /// The strips' spec ([`crate::seam::tier_for`]'s tier).
     pub spec: StripSpec,
     /// Whether `q_per_m` is the fit's nearest, [`Q_BOUNDS`]' 3 m⁻¹
-    /// (about 0.33 m): at least half the measured sectors were held
-    /// there, and the scene may be nearer still.
+    /// (about 0.33 m): the median is 3, so more than half the measured
+    /// sectors were held there, and the scene may be nearer still.
     pub at_bound: bool,
     /// The median residual the answer's bins leave, each sector's q free
     /// above [`Q_BOUNDS`], in px at 3840² (`Stats::median_px`): within
@@ -114,13 +116,18 @@ pub enum DistanceError {
         from: f64,
     },
     /// No answer settled with its bins in line within [`MAX_ROUNDS`]
-    /// unwraps from the rig's q, or the bins that had texture matched
-    /// nothing: the scene lies past what this estimate measures from
-    /// the distance set now.
+    /// unwraps from the rig's q. Two causes look alike to the bins, and
+    /// the words name both and what to do about each: the scene lies
+    /// past what this estimate measures from the distance set now, or
+    /// the seam has a turn of lens B that no distance explains, which
+    /// leaves the answer's bins out of line along the seam whatever its
+    /// q (on the 1.5 m fixture from q 0.2, lens B rolled 0.06° or more,
+    /// or yawed or pitched 1°).
     #[error(
-        "no distance found within this estimate's reach of the q {from:.3}/m set now (about \
-         ±{REACH_PER_M:.0}/m): set the distance by hand, with Shift+Alt-drag or the Distance \
-         field, until the seam nearly lines up, and press again"
+        "no one distance lines the seam up within this estimate's reach of the q {from:.3}/m \
+         set now (about ±{REACH_PER_M:.0}/m): if Measure seam names a turn of lens B, Alt-drag \
+         lens B to take it out; if not, set the distance by hand, with Shift+Alt-drag or the \
+         Distance field, until the seam nearly lines up; then press again"
     )]
     PastReach {
         /// The rig's q, in m⁻¹.
@@ -188,6 +195,15 @@ pub struct DistanceTest {
 /// [`MIN_SECTORS`] sectors. What it is known to find from the rig's q is
 /// [`REACH_PER_M`]; a scene further off is found or refused, and on the
 /// near fixtures never answered with another q.
+///
+/// The rig is held whole, so the floor holds whatever else the seam
+/// shows: a turn of lens B that no q explains leaves its bins out of
+/// line along the seam at the right q, and the press is refused. So
+/// Estimate distance needs the seam otherwise lined up within about that
+/// floor: on the 1.5 m fixture from q 0.2, lens B rolled 0.05° was
+/// answered (1.495 px left) and 0.06° refused (1.789 px), and yawed or
+/// pitched 0.5° answered and 1° refused, each refused press settling on
+/// the right q. The refusal's words name the turn beside the reach.
 pub fn sector_q(
     input: &DistanceInput,
     stopped: &dyn Fn() -> bool,

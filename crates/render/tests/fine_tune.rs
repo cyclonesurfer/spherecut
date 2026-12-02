@@ -1293,11 +1293,23 @@ fn still(radius_m: f64) -> &'static Still {
 /// `sector_q` under `test` on the still at `radius_m`, from its rig
 /// ([`near`]'s) with the stitch distance at `rig_q` m⁻¹.
 fn pressed(radius_m: f64, rig_q: f64, test: DistanceTest) -> Result<Distance, DistanceError> {
+    pressed_turned(radius_m, rig_q, 0.0, test)
+}
+
+/// [`pressed`] with lens B's (block 1's) roll in the rig's tune raised by
+/// `roll_deg` from its truth.
+fn pressed_turned(
+    radius_m: f64,
+    rig_q: f64,
+    roll_deg: f64,
+    test: DistanceTest,
+) -> Result<Distance, DistanceError> {
     let s = still(radius_m);
-    let tune = Tune {
+    let mut tune = Tune {
         q_per_m: rig_q,
         ..truth_tune(&s.spec)
     };
+    tune.lenses[1].ypr_deg[2] += roll_deg;
     let rig = sphere_rig(&x5_like(), &s.spec.calib, &tune, FRONT_TRACK, SIDES).unwrap();
     sector_q_with(&input_of(&rig, &s.frames), &|| false, test)
 }
@@ -1461,6 +1473,78 @@ fn estimate_distance_says_when_it_is_at_its_bound() {
     eprintln!("1.5 m from q 1.6: {}", said(&near));
     let why = must_fail("the 1.5 m scene", at_the_bound(&near));
     eprintln!("the 1.5 m scene through the bound's check: {why}");
+}
+
+/// Lens B's roll in degrees that the turned press puts in the rig's tune:
+/// four times the most the 1.5 m scene was answered under from q 0.2,
+/// 0.05°, whose residual along the seam left 1.495 px against
+/// `judge::FLOOR_PX`' 1.5 (0.06° left 1.789 px and was refused).
+const TURNED_ROLL_DEG: f64 = 0.2;
+
+/// What a refusal says of a turn of lens B, the other cause of a seam no
+/// distance lines up: that Measure seam names it, and the Alt-drag that
+/// takes it out.
+const TURN_WORDS: [&str; 3] = ["Measure seam", "a turn of lens B", "Alt-drag lens B"];
+
+/// PastReach's words as 515c56b wrote them from q 0.2, which named the
+/// distance alone: the control of [`names_the_turn`].
+const REACH_WORDS_515C56B: &str = "no distance found within this estimate's reach of the q \
+    0.200/m set now (about ±1/m): set the distance by hand, with Shift+Alt-drag or the Distance \
+    field, until the seam nearly lines up, and press again";
+
+/// Whether `words` name a turn of lens B and what to do about it, in
+/// [`TURN_WORDS`].
+fn names_the_turn(words: &str) -> Result<(), String> {
+    let missing: Vec<&str> = TURN_WORDS
+        .into_iter()
+        .filter(|w| !words.contains(w))
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("without {missing:?}: {words}"))
+    }
+}
+
+/// Whether `got` gives `truth` m⁻¹ as [`truth_or_refusal`] takes it, or
+/// refuses past the reach in words that name a turn of lens B
+/// ([`names_the_turn`]). The answer's q, or `None` for the refusal.
+fn truth_or_the_turn(
+    truth: f64,
+    got: &Result<Distance, DistanceError>,
+) -> Result<Option<f64>, String> {
+    match got {
+        Ok(_) => truth_or_refusal(truth, got),
+        Err(e @ DistanceError::PastReach { .. }) => names_the_turn(&e.to_string()).map(|()| None),
+        Err(e) => Err(format!("refused otherwise: {e}")),
+    }
+}
+
+/// A seam with a turn no distance explains (the distance review of
+/// M3.13's fix round, 2026-12-02): the 1.5 m scene pressed from q 0.2
+/// with lens B rolled [`TURNED_ROLL_DEG`] from its truth in the rig's
+/// tune gives 1/1.5 within [`NEAR_Q_BOUND`], or refuses past the reach in
+/// words that name the turn of lens B and what to do about it beside the
+/// reach's own ([`past_reach`]). It prints what rounds that take an
+/// answer whatever it leaves ([`NO_FLOOR`]) give: the right q, the roll
+/// left along the seam. Control: PastReach's words as 515c56b wrote
+/// them, which named the distance alone.
+#[test]
+fn estimate_distance_names_a_turn_no_distance_explains() {
+    let _t = timed("estimate_distance_names_a_turn_no_distance_explains");
+    let truth = 1.0 / 1.5;
+    let got = pressed_turned(1.5, RIG_Q_PER_M, TURNED_ROLL_DEG, DistanceTest::default());
+    eprintln!(
+        "1.5 m from q {RIG_Q_PER_M}, lens B rolled {TURNED_ROLL_DEG}°: {}",
+        said(&got)
+    );
+    if truth_or_the_turn(truth, &got).unwrap().is_none() {
+        past_reach(RIG_Q_PER_M, &got).unwrap();
+    }
+    let free = pressed_turned(1.5, RIG_Q_PER_M, TURNED_ROLL_DEG, NO_FLOOR);
+    eprintln!("the same, settled whatever it leaves: {}", said(&free));
+    let why = must_fail("515c56b's words", names_the_turn(REACH_WORDS_515C56B));
+    eprintln!("515c56b's words: {why}");
 }
 
 /// A grid's presses: each scene's radius, the rig's q and what it gave.
