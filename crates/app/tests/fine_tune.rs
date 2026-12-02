@@ -57,8 +57,13 @@ use spherecut_testkit::control::must_fail;
 /// and 7.64 s), about 1 s more, since that test runs beside the end to
 /// end one, whose decoding slows it: the round's review ran it in 7.58
 /// s, the end to end taking 7.47 s, and three runs alone since took
-/// 7.27, 7.00 and 6.73 s (real 7.62, 7.30 and 7.00 s). The budget isn't
-/// raised: it is reached now, with none of its rule's 20 % left.
+/// 7.27, 7.00 and 6.73 s (real 7.62, 7.30 and 7.00 s). Once the end to
+/// end read its look at frame 4 and its one-step controls refused real
+/// steps (T18, T27), three runs alone took 7.14, 7.38 and 7.25 s by its
+/// clock (real 7.67 and 7.54 s for the last two; the first built the
+/// binary), the end to end taking 7.04, 7.34 and 7.25 s; one run just
+/// before took 7.03 s, its end to end 6.89 s. The budget isn't raised:
+/// it is reached now, with none of its rule's 20 % left.
 const BUDGET_S: f64 = 7.5;
 
 /// When the binary's first test began.
