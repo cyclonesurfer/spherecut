@@ -103,6 +103,24 @@ fn until(h: &mut H, what: &str, mut done: impl FnMut(&H) -> bool) {
     }
 }
 
+/// Step until `check` passes of the window, as [`until`] does, or fail
+/// after [`WAIT`] saying `what` and what `check` last found.
+fn until_ok(h: &mut H, what: &str, check: impl Fn(&H) -> Result<(), String>) {
+    let start = Instant::now();
+    loop {
+        h.step();
+        let last = match check(h) {
+            Ok(()) => return,
+            Err(e) => e,
+        };
+        assert!(
+            start.elapsed() < WAIT,
+            "{what}: not within {WAIT:?}: {last}"
+        );
+        common::pace(Duration::from_millis(5));
+    }
+}
+
 fn state(h: &H) -> &AppState {
     &h.state().state
 }
@@ -624,19 +642,8 @@ fn the_profile_line_saves_applies_and_marks_and_a_new_project_opens_with_the_def
     until(&mut h, "the distance set over the default", |h| {
         done(h) == 2
     });
-    // The tick that sees the new revision is the next frame's; a few
-    // frames, then what the notice shows.
-    let mut over = up_with_no_undo(&h);
-    for _ in 0..5 {
-        if over.is_ok() {
-            break;
-        }
-        h.step();
-        over = up_with_no_undo(&h);
-    }
-    if let Err(e) = over {
-        panic!("a step over the default: {e}");
-    }
+    // The tick that sees the new revision is a later frame's.
+    until_ok(&mut h, "the default's Undo taken away", up_with_no_undo);
     h.state_mut().state.undo();
     until(&mut h, "the default's step on top again", |h| {
         done(h) == 1 && h.query_by_role_and_label(Role::Button, UNDO).is_some()

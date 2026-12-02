@@ -2324,4 +2324,84 @@ mod tests {
         let answer = typed(idle, false);
         must_fail("typing with no save running", kept(&answer));
     }
+
+    /// The default's Undo follows its step and keeps what the user did
+    /// with its notice (the M3.16 review's P6, as its fix review asked):
+    /// a project opened with its default, the notice dismissed, then a
+    /// later step: [`offer_undo`] takes the button away and the notice
+    /// stays dismissed; undone back to the default's step, the button is
+    /// offered again, still dismissed. And the notice's Undo asked for
+    /// with a later step on top (as `AppState::end_look` makes one of a
+    /// look under way) undoes nothing and leaves the notice up; with the
+    /// default's step on top it takes the step back and the notice down.
+    ///
+    /// Controls: the "still dismissed" check on the notice put up again
+    /// through [`push_profile_notice`], as a re-push would; and the "left
+    /// up" check after the default's own Undo.
+    #[test]
+    fn the_defaults_undo_follows_its_step_and_keeps_the_notices_dismissal() {
+        use spherecut_core::project::Edit;
+        let mut chosen = store::of_source("chosen", source(), 0).unwrap();
+        chosen.tune = fixture_tune();
+        let chosen = loaded("chosen", chosen);
+        let mut app = applying(|_| {}, &[]);
+        let s = &mut app.state;
+        opened(s, Ok(Some(chosen)));
+        let profile = |notices: &Notices| {
+            notices
+                .get(&NoticeKind::Profile)
+                .map(|n| (n.dismissed, n.action))
+        };
+        let undo = Some(NoticeAction::UndoProfile);
+        assert_eq!(profile(&s.notices), Some((false, undo)), "opened");
+        s.notices.dismiss(&NoticeKind::Profile);
+        let cursor = |s: &AppState| s.reframe.doc.as_ref().unwrap().history.cursor();
+
+        // A later step, the made tune again: the button goes, dismissed.
+        let later = [Edit::SetStitch {
+            media: at_now(s).media,
+            tune: Some(source().tune),
+            gains: None,
+            profile: None,
+        }];
+        assert_ne!(camera_of(s).tune, source().tune, "the default's tune");
+        assert!(s.edit("A later step", &later), "recorded");
+        offer_undo(s);
+        assert_eq!(profile(&s.notices), Some((true, None)), "a later step");
+        // Undone back to the default's step: the button, dismissed.
+        s.undo();
+        offer_undo(s);
+        assert_eq!(cursor(s), 1, "the default's step on top");
+        assert_eq!(profile(&s.notices), Some((true, undo)), "on top again");
+        // The control: the default's notice made again and pushed, as
+        // a re-push with its button would make it.
+        let mut pushed = s.notices.clone();
+        let again = Notice::new(
+            NoticeKind::Profile,
+            Severity::Info,
+            format!("{OPENED_WITH} chosen"),
+        )
+        .impact(OPENED_IMPACT)
+        .action(NoticeAction::UndoProfile);
+        push_profile_notice(&mut pushed, again);
+        must_fail(
+            "the notice put up again, read as still dismissed",
+            profile(&pushed) == Some((true, undo)),
+        );
+
+        // Its Undo with the later step on top: nothing undone, left up.
+        s.redo();
+        offer_undo(s);
+        let up = |s: &AppState| s.notices.get(&NoticeKind::Profile).is_some();
+        s.notice_action(NoticeAction::UndoProfile);
+        assert_eq!(cursor(s), 2, "the later step left on top");
+        assert_eq!(camera_of(s).tune, source().tune, "the later step's tune");
+        assert!(up(s), "the notice left up when its Undo did nothing");
+        // With the default's step on top: undone, and the notice down.
+        s.undo();
+        offer_undo(s);
+        s.notice_action(NoticeAction::UndoProfile);
+        assert_eq!(cursor(s), 0, "the default undone");
+        must_fail("the notice after the default's Undo, read as up", up(s));
+    }
 }
