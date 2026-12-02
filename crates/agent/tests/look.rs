@@ -23,6 +23,7 @@ use spherecut_agent::rpc::{CallCx, Image, Tools};
 use spherecut_agent::still::{self, Options, PairOptions, Still};
 use spherecut_agent::tools::Spherecut;
 use spherecut_agent::{Roots, ToolError};
+use spherecut_boundary::sphere_rig;
 use spherecut_camera::insta360::known;
 use spherecut_core::cancel::StopSource;
 use spherecut_core::project::{Edit, Gains, Origin, file};
@@ -34,10 +35,10 @@ use spherecut_render::compare::sample_diff;
 use spherecut_render::{AdapterChoice, Depth, Filter, OutKind, Pixels, ViewParams};
 use spherecut_sphere::orient::Ypr;
 use spherecut_sphere::perspective::{Lens, Projection as LensProjection};
-use spherecut_sphere::rig::Tune;
-use spherecut_synth::insv::{Field, InsvFault, InsvSpec, write_insv};
+use spherecut_sphere::rig::{Rig, Tune};
+use spherecut_synth::insv::{Field, InsvFault, InsvSpec, LrvSpec, Quality, write_insv};
 use spherecut_synth::lens::{compose, x5_like, x5_like_planted};
-use spherecut_synth::media::{self, Codec, Spec};
+use spherecut_synth::media::{self, Audio, Codec, Spec};
 use spherecut_synth::project::{StitchFixture, stitch_fixture_with, truth_tune, x5_row_spec};
 use spherecut_synth::{AXIS_MARKERS, RgbImage, decode_frame_code};
 use spherecut_testkit::control::must_fail;
@@ -89,6 +90,51 @@ fn grid(dir: &Path, name: &str, size: (u32, u32), frames: u32, plain: bool) -> P
         ..Spec::default()
     };
     media::write(&spec, dir).unwrap()
+}
+
+/// A file in `dir` with one AAC stream and nothing else, and the clip it
+/// came from: synth's untagged clip of 6 frames with stereo audio, its
+/// audio remuxed alone into an MP4, as the CLI's `tests/doctor.rs` makes
+/// its audio-only file. Returns (the clip, the audio-only file).
+// Reads a file this test wrote and writes another with ffmpeg-next alone,
+// apart from Spherecut's confined open (D24).
+#[allow(clippy::disallowed_methods)]
+fn audio_only(dir: &Path) -> (PathBuf, PathBuf) {
+    use spherecut_media::ff;
+
+    let clip = media::write(
+        &Spec {
+            name: "with-audio".into(),
+            frames: 6,
+            audio: Audio::Stereo,
+            ..Spec::default()
+        },
+        &dir.join("with-audio"),
+    )
+    .unwrap();
+    let dst = dir.join("audio-only.m4a");
+    let mut ictx = ff::format::input(&clip).unwrap();
+    let mut octx = ff::format::output_as(&dst, "mp4").unwrap();
+    let st = ictx.streams().best(ff::media::Type::Audio).unwrap();
+    let (index, tb) = (st.index(), st.time_base());
+    let mut out = octx
+        .add_stream(ff::encoder::find(ff::codec::Id::None))
+        .unwrap();
+    out.set_parameters(st.parameters());
+    out.set_time_base(tb);
+    octx.write_header().unwrap();
+    for (st, mut pkt) in ictx.packets() {
+        if st.index() != index {
+            continue;
+        }
+        let out_tb = octx.stream(0).unwrap().time_base();
+        pkt.rescale_ts(tb, out_tb);
+        pkt.set_stream(0);
+        pkt.set_position(-1);
+        pkt.write_interleaved(&mut octx).unwrap();
+    }
+    octx.write_trailer().unwrap();
+    (clip, dst)
 }
 
 fn look(tools: &Spherecut, args: Value) -> Result<(Value, Vec<Image>), ToolError> {
@@ -1526,9 +1572,15 @@ fn differences_hold(img: &image::RgbImage, tiles: &[Value], gain: f64) -> Result
     Ok(())
 }
 
+/// The most of what either of a place's lens tiles lights that one may
+/// light: each lens sees about half of a 90° view on the seam (shares of
+/// 0.568 to 0.574 measured), so a tile lit wherever either lens sees,
+/// share 1, is no lens alone.
+const LIT_AT_MOST: f64 = 0.8;
+
 /// That `a` and `b`, two tiles' pictures, are each lit (a channel above
-/// [`DARK`]) on at least a quarter of the pixels where either is: their
-/// two shares.
+/// [`DARK`]) on at least a quarter of the pixels where either is, and on
+/// at most [`LIT_AT_MOST`] of them: their two shares.
 fn both_lit(a: &[u8], b: &[u8]) -> Result<(f64, f64), String> {
     let lit = |p: &[u8]| p.iter().any(|&c| c > DARK);
     let (mut either, mut on_a, mut on_b) = (0usize, 0usize, 0usize);
@@ -1540,20 +1592,148 @@ fn both_lit(a: &[u8], b: &[u8]) -> Result<(f64, f64), String> {
     }
     let share = |n: usize| n as f64 / either.max(1) as f64;
     let shares = (share(on_a), share(on_b));
-    if either > 0 && shares.0 >= 0.25 && shares.1 >= 0.25 {
+    let held = |s: f64| (0.25..=LIT_AT_MOST).contains(&s);
+    if either > 0 && held(shares.0) && held(shares.1) {
         Ok(shares)
     } else {
-        Err(format!("lit on {on_a} and {on_b} of {either}"))
+        Err(format!(
+            "lit on {on_a} and {on_b} of {either} (shares {:.3} and {:.3})",
+            shares.0, shares.1
+        ))
     }
+}
+
+/// The view a seam tile's `view` names, as look's face camera renders it:
+/// rectilinear, `fov` across, turned by its yaw, pitch and roll.
+fn tile_view(t: &Value) -> ViewParams {
+    let v = &t["view"];
+    assert_eq!(v["projection"], "rectilinear", "{t}");
+    let deg = |k: &str| v[k].as_f64().unwrap_or_else(|| panic!("no {k}: {t}"));
+    ViewParams::new(
+        Ypr::from_degrees(deg("yaw"), deg("pitch"), deg("roll")).to_quat(),
+        Lens::new(LensProjection::Rectilinear, deg("fov").to_radians()),
+    )
+}
+
+/// How far from a pixel's centre, in pixels, [`only_lens`] looks to each
+/// side: a tile's pixel is about 2.7 of the 768² lens's texels, and the
+/// render's mask, at the LOD its footprint gives, is a texel or two
+/// inside `Rig::covers` at LOD 0.
+const EDGE_PX: f64 = 1.5;
+
+/// Where in a `size` tile through `view` only one of `rig`'s lenses
+/// sees: each pixel's calibration block, 0 or 1, where that block's mask
+/// covers the pixel's centre and the other's doesn't (`Rig::covers` at
+/// LOD 0), and the same holds [`EDGE_PX`] to its left, right, top and
+/// bottom, so that no pixel within about a pixel of either mask's edge
+/// counts; `None` elsewhere. Row by row, as a tile's pictures are.
+fn only_lens(rig: &Rig, view: &ViewParams, (w, h): (u32, u32)) -> Vec<Option<usize>> {
+    let only = |x: f64, y: f64| {
+        let d = view.dir((w, h), x, y);
+        match (rig.covers(0, d, 0.0), rig.covers(1, d, 0.0)) {
+            (true, false) => Some(0),
+            (false, true) => Some(1),
+            _ => None,
+        }
+    };
+    let side = [
+        (EDGE_PX, 0.0),
+        (-EDGE_PX, 0.0),
+        (0.0, EDGE_PX),
+        (0.0, -EDGE_PX),
+    ];
+    (0..h)
+        .flat_map(|j| (0..w).map(move |i| (i, j)))
+        .map(|(i, j)| {
+            let (x, y) = (f64::from(i) + 0.5, f64::from(j) + 0.5);
+            let at = only(x, y)?;
+            side.iter()
+                .all(|&(dx, dy)| only(x + dx, y + dy) == Some(at))
+                .then_some(at)
+        })
+        .collect()
+}
+
+/// The least share of the pixels only its own block sees that a lens
+/// tile must light, and of those only the other block sees that it must
+/// leave dark.
+const OWNS: f64 = 0.95;
+
+/// The fewest pixels [`lens_owns`] takes as a block's own: a place on the
+/// seam has thousands of each.
+const OWN_PIXELS: usize = 1000;
+
+/// That `a`, lens A's tile, shows calibration block 0 and `b`, lens B's,
+/// block 1, by `only` ([`only_lens`] of the tiles' view): each lit (a
+/// channel above [`DARK`]) on at least [`OWNS`] of the pixels only its
+/// own block sees, and dark on at least [`OWNS`] of those only the other
+/// block sees, each block seeing at least [`OWN_PIXELS`] alone. Its four
+/// shares: A lit where block 0 alone sees, A dark where block 1 alone
+/// does, B lit where block 1 alone does and B dark where block 0 alone
+/// does.
+fn lens_owns(a: &[u8], b: &[u8], only: &[Option<usize>]) -> Result<[f64; 4], String> {
+    let lit = |p: &[u8], i: usize| p[3 * i..3 * i + 3].iter().any(|&c| c > DARK);
+    let alone = |block: usize| -> Vec<usize> {
+        only.iter()
+            .enumerate()
+            .filter(|&(_, o)| *o == Some(block))
+            .map(|(i, _)| i)
+            .collect()
+    };
+    let (zero, one) = (alone(0), alone(1));
+    if zero.len() < OWN_PIXELS || one.len() < OWN_PIXELS {
+        return Err(format!(
+            "block 0 alone sees {} pixels and block 1 alone {}, under {OWN_PIXELS}",
+            zero.len(),
+            one.len()
+        ));
+    }
+    let share = |px: &[usize], f: &dyn Fn(usize) -> bool| {
+        px.iter().filter(|&&i| f(i)).count() as f64 / px.len() as f64
+    };
+    let shares = [
+        share(&zero, &|i| lit(a, i)),
+        share(&one, &|i| !lit(a, i)),
+        share(&one, &|i| lit(b, i)),
+        share(&zero, &|i| !lit(b, i)),
+    ];
+    if shares.iter().all(|&s| s >= OWNS) {
+        Ok(shares)
+    } else {
+        Err(format!(
+            "lens A lit on {:.3} of block 0's own {} pixels and dark on {:.3} of block 1's own \
+             {}; lens B lit on {:.3} of block 1's and dark on {:.3} of block 0's, under {OWNS}",
+            shares[0],
+            zero.len(),
+            shares[1],
+            one.len(),
+            shares[2],
+            shares[3]
+        ))
+    }
+}
+
+/// `p` and `q`, two tiles' pictures, channel by channel the larger: lit
+/// wherever either is, as a tile of the whole stitch would be.
+fn lit_either(p: &[u8], q: &[u8]) -> Vec<u8> {
+    p.iter().zip(q).map(|(&x, &y)| x.max(y)).collect()
 }
 
 /// `look` with `project` in mode seam at two times, as PNG: 24 tiles in
 /// place and show order, each difference tile min(255, 4 × |A − B|) of
-/// its place's lens tiles pixel for pixel, and both lenses lit on at least
-/// a quarter of what either lights at each place (each sees about half of
-/// a 90° view on the seam). Controls: the same tiles at × 8 (mode 7's
-/// gain), which differs where a place's lenses differ by 1 to 63 codes;
-/// the tiles in reverse order; and a lens tile beside an all-black one.
+/// its place's lens tiles pixel for pixel, both lenses lit on a quarter to
+/// [`LIT_AT_MOST`] of what either lights at each place (each sees about
+/// half of a 90° view on the seam), and each lens tile its own block's
+/// ([`lens_owns`]): lens A lit where only block 0 sees and dark where
+/// only block 1 does, lens B the other way round, by `Rig::covers` of the
+/// reference rig (`sphere_rig` of synth's truth under the fixture's tune,
+/// never the project's) through each tile's own `view`. Controls: the
+/// same tiles at × 8 (mode 7's gain), which differs where a place's
+/// lenses differ by 1 to 63 codes; the tiles in reverse order; a lens
+/// tile beside an all-black one; the place's two lens tiles swapped,
+/// through [`lens_owns`]; and lens A beside a tile lit wherever either
+/// lens sees ([`lit_either`]), through [`lens_owns`] and the bounded
+/// [`both_lit`].
 #[test]
 fn look_seam_tiles_both_side_seams_and_both_poles() {
     let began = Instant::now();
@@ -1568,6 +1748,11 @@ fn look_seam_tiles_both_side_seams_and_both_poles() {
     assert_eq!(tiles.len(), 24, "{r}");
     in_seam_order(tiles, 2).unwrap();
     differences_hold(&img, tiles, DIFF_GAIN).unwrap();
+    let f = &files.fixture;
+    let rig = sphere_rig(&x5_like(), &f.spec.calib, &f.tune, f.front_track, f.sides).unwrap();
+    // Where one lens alone sees, by place: both times share each place's
+    // view.
+    let mut alone: Vec<(Value, Vec<Option<usize>>)> = Vec::new();
     for place in tiles.chunks(3) {
         let (a, b, d) = (
             picture_of(&img, &place[0]),
@@ -1578,6 +1763,16 @@ fn look_seam_tiles_both_side_seams_and_both_poles() {
         let lit = |x: &[u8]| x.iter().any(|&c| c > DARK);
         let saturated = |x: &[u8]| x.contains(&255);
         let shares = both_lit(&a, &b).unwrap();
+        let view = &place[0]["view"];
+        let only = match alone.iter().find(|(v, _)| v == view) {
+            Some((_, only)) => only,
+            None => {
+                let [_, _, w, h] = rect(&place[0]);
+                alone.push((view.clone(), only_lens(&rig, &tile_view(&place[0]), (w, h))));
+                &alone[alone.len() - 1].1
+            }
+        };
+        let owned = lens_owns(&a, &b, only).unwrap();
         eprintln!(
             "{} at {}: lens A lit on {}, lens B on {} of {} pixels (shares {:.3} and {:.3}); \
              the difference saturated on {}",
@@ -1590,10 +1785,26 @@ fn look_seam_tiles_both_side_seams_and_both_poles() {
             shares.1,
             count(&d, &saturated),
         );
+        eprintln!(
+            "  block 0 alone sees {} pixels and block 1 alone {}: lens A lit on {:.4} of block \
+             0's and dark on {:.4} of block 1's, lens B lit on {:.4} of block 1's and dark on \
+             {:.4} of block 0's",
+            only.iter().filter(|o| **o == Some(0)).count(),
+            only.iter().filter(|o| **o == Some(1)).count(),
+            owned[0],
+            owned[1],
+            owned[2],
+            owned[3],
+        );
         must_fail(
             "a lens beside a black tile",
             both_lit(&a, &vec![0; a.len()]),
         );
+        let swapped = must_fail("the lens tiles swapped", lens_owns(&b, &a, only));
+        let stitch = lit_either(&a, &b);
+        let wide = must_fail("lens A beside the stitch", lens_owns(&a, &stitch, only));
+        let wide_lit = must_fail("lens A beside the stitch, lit", both_lit(&a, &stitch));
+        eprintln!("  controls: swapped: {swapped}; beside the stitch: {wide}; lit: {wide_lit}");
     }
     let missed = must_fail("× 8", differences_hold(&img, tiles, 2.0 * DIFF_GAIN));
     eprintln!("control, × 8: {missed}");
@@ -1751,20 +1962,53 @@ fn names_no_file(e: &ToolError) -> Result<(), String> {
 /// raw mode, as `tests/project.rs` has it.
 const RAW_VIEW: &str = "look at the file itself with mode \"raw\"";
 
+/// What mode seam's refusal of a file that is no Insta360 camera's pair
+/// says is valid.
+const SEAM_VALID: &str = "an Insta360 camera's two-lens file, or a project of one";
+
+/// The `next` of mode seam's refusal of a file that isn't a tagged
+/// equirect and has no lenses to show: what mode raw shows.
+const AS_CODED: &str = "mode raw shows the picture as coded";
+
+/// The `next` mode seam's refusal of a tagged equirect gives: the modes
+/// that look at one.
+const LOOKS_AT_IT: &str = "mode view, sphere or sheet looks at it";
+
+/// That `got` is refused with `valid` as what is valid.
+fn valid_is(got: &Result<(Value, Vec<Image>), ToolError>, valid: &str) -> Result<(), String> {
+    match got {
+        Err(e) if e.valid.as_deref() == Some(valid) => Ok(()),
+        Err(e) => Err(format!("valid {:?}", e.valid)),
+        Ok(_) => Err("answered".to_owned()),
+    }
+}
+
 /// Mode seam refuses what it can't measure, each with its code, argument
-/// and words: a file of one stream, a pair with no calibration and a
-/// camera the table refuses (no stitch to measure, in still's words
-/// without "shown as its lenses"), all at `mode`; a project of one
-/// equirect at `mode`; a project of a pair whose lenses the frame lock
-/// refuses at `project`, in the export's words; and before any file
-/// opens, a view, `assume_equirect` and three times. Controls: each
-/// request made valid (`InsvSpec::small()`'s file for the file rows, at
-/// 384², whose call's time and reading are printed; the rolled project
-/// for the equirect one; the lock's row with the lock's comparison off on
-/// this thread; the view taken out, `assume_equirect` false and two
-/// times), each answering, through the same check. No refusal names a
-/// file (F051); its control is the lock's refusal worded by its file's
-/// path.
+/// and words: a tagged equirect file of one stream, sent to the modes
+/// that look at one; an untagged 2:1 file and an X5's LRV, each named in
+/// still's words for what it is and sent to mode raw, which shows the
+/// picture as coded, since view, sphere and sheet refuse them too
+/// (not_equirect); a pair with no calibration and a camera the table
+/// refuses (no stitch to measure, in still's words without "shown as its
+/// lenses"), all at `mode`; a file with no video stream (an AAC stream
+/// alone, as the CLI's `tests/doctor.rs` makes one) at `file`, in look's
+/// words for one (no_video), sent to probe; a project of one equirect at
+/// `mode`; a project of a camera the table refuses (SKILL.md's step 1)
+/// and one of a pair whose lenses the frame lock refuses, each at
+/// `project` in the export's words (not_equirect); and before any file
+/// opens, a view, `assume_equirect` and three times. The four files that
+/// are no Insta360 pair give [`SEAM_VALID`] as what is valid. Controls:
+/// each request made valid (`InsvSpec::small()`'s file for the file
+/// rows, at 384², whose call's time and reading are printed; the tagged
+/// file for the untagged one; the LRV's own master for the LRV; the clip
+/// the audio came from, its video stream kept, for the file with none;
+/// the rolled project for the equirect one and the refused camera's; the
+/// lock's row with the lock's comparison off on this thread; the view
+/// taken out, `assume_equirect` false and two times), each answering or
+/// refused otherwise, through the same check; the untagged row through
+/// the next it gave before (the tagged file's); and the uncalibrated
+/// pair's refusal through the valid check. No refusal names a file
+/// (F051); its control is the lock's refusal worded by its file's path.
 #[test]
 fn look_seam_refuses_what_it_cannot_measure() {
     use spherecut_export::source::switch;
@@ -1792,8 +2036,46 @@ fn look_seam_refuses_what_it_cannot_measure() {
         frames: 4,
         ..InsvSpec::small()
     };
-    let stss_file = write_insv(&stss, &dir.0.join("stss")).unwrap().master;
+    let with_lrv = InsvSpec {
+        frames: 2,
+        lrv: Some(LrvSpec {
+            side: 64,
+            quality: Quality::Lossless,
+        }),
+        ..InsvSpec::small()
+    };
+    // A camera the table refuses, as tests/project.rs writes one: made a
+    // project, it has the camera's dual-fisheye source (amendment 11).
+    let mut refused_spec = InsvSpec {
+        frames: 2,
+        ..InsvSpec::small()
+    };
+    let named = refused_spec
+        .records
+        .metadata
+        .iter_mut()
+        .find(|f| f.number == 2);
+    *named.unwrap() = Field::string(2, known::REFUSED_FIELD_2);
+    let (stss_file, with_lrv, refused_master, (with_audio, audio)) = std::thread::scope(|s| {
+        let stss = s.spawn(|| write_insv(&stss, &dir.0.join("stss")).unwrap().master);
+        let with_lrv = s.spawn(|| write_insv(&with_lrv, &dir.0.join("lrv")).unwrap());
+        let refused = s.spawn(|| {
+            write_insv(&refused_spec, &dir.0.join("refused"))
+                .unwrap()
+                .master
+        });
+        let audio = s.spawn(|| audio_only(&dir.0));
+        (
+            stss.join().unwrap(),
+            with_lrv.join().unwrap(),
+            refused.join().unwrap(),
+            audio.join().unwrap(),
+        )
+    });
+    let lrv = with_lrv.lrv.clone().expect("the spec asked for an LRV");
+    let plain = grid(&dir.0, "plain", (256, 128), 4, true);
     let unlocked = project("stss.spherecut", &stss_file);
+    let refused_project = project("refused.spherecut", &refused_master);
     let seam = |tools: &Spherecut, args: Value| {
         let mut args = args;
         args["mode"] = json!("seam");
@@ -1812,23 +2094,58 @@ fn look_seam_refuses_what_it_cannot_measure() {
     };
 
     let one_stream = seam(&dir.tools(), json!({"file": clip}));
+    let untagged = seam(&dir.tools(), json!({"file": plain}));
+    let companion = seam(&dir.tools(), json!({"file": lrv}));
     let uncalibrated = seam(&insvs, json!({"file": insv().uncalibrated}));
     let refused = seam(&insvs, json!({"file": refused_file()}));
+    let no_video = seam(&dir.tools(), json!({"file": audio}));
     let flat = seam(&dir.tools(), json!({"project": equirect}));
+    let refused_whole = seam(&dir.tools(), json!({"project": refused_project}));
+    let table_words =
+        Refusal::CameraRefused { why: why.clone() }.message(Path::new("the project's media 1"));
     let locked_out = seam(&dir.tools(), json!({"project": unlocked}));
     let lock_words =
         Refusal::LensesDontLock { field: "stss" }.message(Path::new("the project's media 1"));
     let viewed = seam(&insvs, small(json!({"view": {"yaw": 90}})));
     let assumed = seam(&insvs, small(json!({"assume_equirect": true})));
     let three = seam(&insvs, small(json!({"times": ["0", "1f", "2f"]})));
-    let rows: [(&str, &_, &str, &str, String, Option<&str>); 8] = [
+    let untagged_words = "the file is 256x128, 2:1, but has no spherical metadata, so it may not \
+                          be an equirect; seam measures where an Insta360 camera's two lenses meet";
+    let rows: [(&str, &_, &str, &str, String, Option<&str>); 12] = [
         (
             "one stream",
             &one_stream,
             codes::BAD_ARGUMENT,
             "mode",
             "isn't a camera's pair of lenses (it has 1 video stream)".to_owned(),
-            Some("mode view, sphere or sheet looks at it"),
+            Some(LOOKS_AT_IT),
+        ),
+        (
+            "an untagged file",
+            &untagged,
+            codes::BAD_ARGUMENT,
+            "mode",
+            untagged_words.to_owned(),
+            Some(AS_CODED),
+        ),
+        (
+            "an LRV",
+            &companion,
+            codes::BAD_ARGUMENT,
+            "mode",
+            "the file is Insta360 low-resolution companion (an LRV proxy), not a stitched \
+             equirect: M3 uses these as proxies; seam measures where an Insta360 camera's two \
+             lenses meet"
+                .to_owned(),
+            Some(AS_CODED),
+        ),
+        (
+            "no video stream",
+            &no_video,
+            codes::NO_VIDEO,
+            "file",
+            "has no video stream".to_owned(),
+            Some("probe it"),
         ),
         (
             "no calibration",
@@ -1853,6 +2170,14 @@ fn look_seam_refuses_what_it_cannot_measure() {
             "mode",
             "the project's media is one equirect picture".to_owned(),
             Some("look at the project with mode view or sheet"),
+        ),
+        (
+            "a refused camera's project",
+            &refused_whole,
+            codes::NOT_EQUIRECT,
+            "project",
+            table_words.clone(),
+            Some("look at the project's media file to see its lenses"),
         ),
         (
             "a pair the lock refuses",
@@ -1897,6 +2222,32 @@ fn look_seam_refuses_what_it_cannot_measure() {
         );
         names_no_file(e).unwrap_or_else(|m| panic!("{name}: {m}"));
     }
+    for (name, got) in [
+        ("one stream", &one_stream),
+        ("an untagged file", &untagged),
+        ("an LRV", &companion),
+        ("no video stream", &no_video),
+    ] {
+        valid_is(got, SEAM_VALID).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+    let missed = must_fail(
+        "the uncalibrated pair's refusal through the valid check",
+        valid_is(&uncalibrated, SEAM_VALID),
+    );
+    eprintln!("control, the uncalibrated pair's valid: {missed}");
+    // Control: the untagged file sent where the tagged one is, as it was
+    // before, to modes that refuse it.
+    let missed = must_fail(
+        "the untagged file sent to view, sphere or sheet",
+        refused_so(
+            &untagged,
+            codes::BAD_ARGUMENT,
+            "mode",
+            untagged_words,
+            Some(LOOKS_AT_IT),
+        ),
+    );
+    eprintln!("control, the untagged file's old next: {missed}");
     // Control: the lock's row worded by its file's path, as F051 forbids.
     let named = must_fail(
         "a refusal that names its file",
@@ -1924,6 +2275,7 @@ fn look_seam_refuses_what_it_cannot_measure() {
         );
     }
     let two = seam(&insvs, small(json!({"times": ["0", "1f"]})));
+    let lrv_master = seam(&dir.tools(), json!({"file": with_lrv.master}));
     let rolled = seam(&insvs, json!({"project": files.rolled_project}));
     let unswitched = {
         let _skipping = switch::skip(switch::ALL);
@@ -1931,6 +2283,7 @@ fn look_seam_refuses_what_it_cannot_measure() {
     };
     for (name, control) in [
         ("two times", &two),
+        ("the LRV's master", &lrv_master),
         ("the rolled project", &rolled),
         ("the lock's row with the lock's comparison off", &unswitched),
     ] {
@@ -1942,10 +2295,15 @@ fn look_seam_refuses_what_it_cannot_measure() {
             r["tiles"].as_array().map_or(0, Vec::len)
         );
     }
+    let with_video = seam(&dir.tools(), json!({"file": with_audio}));
     let controls = [
         &valid,
+        &one_stream,
+        &lrv_master,
+        &with_video,
         &valid,
         &valid,
+        &rolled,
         &rolled,
         &unswitched,
         &valid,

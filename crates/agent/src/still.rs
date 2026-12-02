@@ -341,47 +341,53 @@ pub fn pair_refused(report: &ProbeReport) -> Option<&str> {
 /// Whether the file is a stitched equirect: tagged so (Spherical Video
 /// V2's `equi` in an MP4 or MOV file, the `Projection` element FFmpeg
 /// exports from a Matroska or WebM file, or V1's `equirectangular`), or
-/// else `not_equirect`, naming what it is. The message says what the file
-/// is, and the caller how to render it anyway.
+/// else `not_equirect`, naming what it is ([`not_equirect_is`]). The
+/// message says what the file is, and the caller how to render it anyway.
 fn check_equirect(report: &ProbeReport, stream: &StreamInfo) -> Result<(), Failure> {
-    let file = report.path.display();
-    let refuse = |what: String| {
-        about(
-            failure(codes::NOT_EQUIRECT, format!("{file} is {what}")),
+    match not_equirect_is(report, stream) {
+        None => Ok(()),
+        Some(what) => Err(about(
+            failure(
+                codes::NOT_EQUIRECT,
+                format!("{} is {what}", report.path.display()),
+            ),
             &report.path,
-        )
-    };
+        )),
+    }
+}
+
+/// What the file `report` names is, by its video stream `stream`, when it
+/// isn't a stitched equirect: the words [`check_equirect`]'s
+/// `not_equirect` says after "{file} is ", which name no file, so that
+/// look's mode seam can say the same of it; `None` for a tagged equirect.
+pub(crate) fn not_equirect_is(report: &ProbeReport, stream: &StreamInfo) -> Option<String> {
     let sph = &stream.spherical;
     if let Some(v2) = &sph.v2 {
         return match &v2.projection {
-            Some(SvProjection::Equirect { .. }) => Ok(()),
-            Some(SvProjection::Cubemap { .. }) => Err(refuse(
+            Some(SvProjection::Equirect { .. }) => None,
+            Some(SvProjection::Cubemap { .. }) => Some(
                 "a cubemap (Spherical Video V2 cbmp), not an equirect: M1 renders only equirect"
                     .into(),
-            )),
-            Some(SvProjection::Mesh) => Err(refuse(
+            ),
+            Some(SvProjection::Mesh) => Some(
                 "a mesh projection (Spherical Video V2 mshp), not an equirect: M1 renders only \
                  equirect"
                     .into(),
-            )),
-            Some(SvProjection::Other { fourcc }) => Err(refuse(format!(
+            ),
+            Some(SvProjection::Other { fourcc }) => Some(format!(
                 "in a projection Spherecut doesn't know (Spherical Video V2 {fourcc}): M1 \
                  renders only equirect"
-            ))),
-            None => Err(refuse(
-                "tagged spherical (Spherical Video V2) with no projection".into(),
             )),
+            None => Some("tagged spherical (Spherical Video V2) with no projection".into()),
         };
     }
     if let Some(v1) = &sph.v1 {
         return match v1.projection_type.as_deref() {
-            Some("equirectangular") => Ok(()),
-            Some(other) => Err(refuse(format!(
+            Some("equirectangular") => None,
+            Some(other) => Some(format!(
                 "in the projection {other} (Spherical Video V1): M1 renders only equirect"
-            ))),
-            None => Err(refuse(
-                "tagged spherical (Spherical Video V1) with no projection".into(),
             )),
+            None => Some("tagged spherical (Spherical Video V1) with no projection".into()),
         };
     }
     let vendor = report
@@ -395,29 +401,27 @@ fn check_equirect(report: &ProbeReport, stream: &StreamInfo) -> Result<(), Failu
         .map(|v| format!("{}x{}", v.width, v.height))
         .unwrap_or_else(|| "of unknown size".into());
     match report.camera.as_ref().map(|c| c.layout) {
-        Some(Layout::Insta360DualFisheye) if pair_reads(report) => {
-            Err(refuse(INSTA360_PAIR.into()))
-        }
-        Some(Layout::Insta360DualFisheye) => Err(refuse(match pair_refused(report) {
+        Some(Layout::Insta360DualFisheye) if pair_reads(report) => Some(INSTA360_PAIR.into()),
+        Some(Layout::Insta360DualFisheye) => Some(match pair_refused(report) {
             Some(why) => insta360_refused(why),
             None => INSTA360_NO_CALIBRATION.into(),
-        })),
-        Some(Layout::DjiDualFisheye) => Err(refuse(
-            "DJI dual fisheye, one stream per lens: stitching arrives in M3".into(),
-        )),
-        Some(Layout::GoProEac) => Err(refuse(
-            "a GoPro equi-angular cubemap pair (EAC): stitching arrives in M3".into(),
-        )),
-        Some(Layout::LowResCompanion) => Err(refuse(format!(
+        }),
+        Some(Layout::DjiDualFisheye) => {
+            Some("DJI dual fisheye, one stream per lens: stitching arrives in M3".into())
+        }
+        Some(Layout::GoProEac) => {
+            Some("a GoPro equi-angular cubemap pair (EAC): stitching arrives in M3".into())
+        }
+        Some(Layout::LowResCompanion) => Some(format!(
             "{vendor} low-resolution companion (an LRV proxy), not a stitched equirect: M3 \
              uses these as proxies"
-        ))),
-        Some(Layout::EquirectLikely) => Err(refuse(format!(
+        )),
+        Some(Layout::EquirectLikely) => Some(format!(
             "{size}, 2:1, but has no spherical metadata, so it may not be an equirect"
-        ))),
-        _ => Err(refuse(format!(
+        )),
+        _ => Some(format!(
             "{size} with no spherical metadata, not a tagged equirect"
-        ))),
+        )),
     }
 }
 
@@ -1829,12 +1833,15 @@ impl<'g> StillPair<'g> {
     }
 
     /// The seam of `decoded` (M3 plan 13.4 and 14), as `look`'s mode seam
-    /// reports it and the window's Measure seam shows it (D65): the two
-    /// frames' strips at the spec of the tier `seam::tier_for` gives
-    /// [`Self::rig`] (Tier 1 at 768² a lens), their bins' shifts, and
-    /// `seam::read` of them under what the rig was built of, with
-    /// [`Self::gains`]: so the step is in EV less the frame's gains, a
-    /// project's at its clip time and unit ones for a file's pair.
+    /// reports it: the two frames' strips at the spec of the tier
+    /// `seam::tier_for` gives [`Self::rig`] (Tier 1 at 768² a lens), their
+    /// bins' shifts, and `seam::read` of them under what the rig was built
+    /// of, with [`Self::gains`]: so the step is in EV less the frame's
+    /// gains, a project's at its clip time and unit ones for a file's
+    /// pair. The window's Measure seam (D65) takes the same `seam::read`,
+    /// tier and rig build, but its strips come from the GPU (render's
+    /// `SlotStrips`); the app's `fine_tune` tests hold its c0 within
+    /// their `AGREE_DEG`, 0.01°, of this one's.
     ///
     /// The strips are sampled through the CPU reference
     /// (`seam::strips_of` of a `reference::LensPair`), never through the

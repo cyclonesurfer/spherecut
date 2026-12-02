@@ -144,21 +144,31 @@ without one, `edit`, `undo`, `render` and `job` aren't listed.
 `spherecut call` runs all but `render` and `job`, since a render ends
 with its server; `spherecut render --json` is the same export.
 
-1. `probe` the camera's `.insv`: its `lenses` and `geometry` say it is a
-   pair of lenses that stitches. Without them (no calibration, or a
-   camera Spherecut doesn't stitch) there is no stitch to tune.
+1. `probe` the camera's `.insv`: its `lenses` say it is a camera's pair
+   of lenses, and `geometry` how sure Spherecut's table of cameras is
+   of its conventions. Without a calibration a stitch reads (`geometry`
+   null) there is no stitch to tune. Neither says whether the table
+   stitches the camera: `look` with mode `seam` refuses a pair that
+   doesn't stitch, with why (step 3's look at the project
+   `not_equirect` at `project`; a look at the file at `mode`), and in a
+   terminal `spherecut doctor --file` lists what is `missing`.
 2. `project` with a new `file` and `create: {"media": …}`. In its
    summary, `media[].id` is the id `set_stitch` names, and
    `media[].source.tune` the stitch's whole tune.
 3. `look` with `project` and `mode: "seam"`. Its tiles show lens A,
-   lens B and their difference (× 4: dark where they agree) at both
-   side seams and both poles. Each time's `seams[i].seam` gives the
+   lens B and their difference (× 4: dark where they agree; outside the
+   band both lenses see, each lens tile is black where its lens doesn't
+   see, so the difference there is the other lens's picture × 4, mostly
+   white: judge only the band along the seam, and act on the numbers)
+   at both side seams and both poles. Each time's `seams[i].seam` gives the
    numbers: `line` says them in a sentence, `terms_deg` are a0, a1, b1,
-   a2, b2, c0, c1 and d1 in degrees, `dominant` names the largest (or
-   `rest`, what the terms leave, where that is larger) once it reaches
-   0.03°, null under it, and `hint` what undoes it: its `words`, the
-   tune `field` and the `change` to it; `hint_line` is the hint in a
-   sentence.
+   a2, b2, c0, c1 and d1 in degrees and `term_se_deg` their standard
+   errors. A term within twice its error of 0 is noise: `line` leaves
+   it out (and says so where no term stands clear), and `dominant`
+   names the largest of the rest (or `rest`, what the terms leave,
+   where that is larger) once it reaches 0.03°, null under it or with
+   none clear, and `hint` what undoes it: its `words`, the tune `field`
+   and the `change` to it; `hint_line` is the hint in a sentence.
 4. `edit` with `set_stitch`, the media's `id` and its whole `tune`,
    the summary's with `hint.field` changed by `hint.change` (add the
    change: `"lenses[1].ypr_deg[2]"` is the third of lens B's `ypr_deg`,

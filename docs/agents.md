@@ -308,18 +308,24 @@ when a call gives `output` and `project` when it gives `create`, as are
   stream side by side, for footage not yet stitched), `seam` (a
   camera's pair, or a project of one: lens A, lens B and their
   difference × 4 at both side seams and both poles, twelve tiles a
-  time, two times at most, with the seam's numbers). `times` up to 24,
+  time, two times at most, with the seam's numbers; each lens tile is
+  black where its lens doesn't see, so outside the band both lenses
+  see the difference is one lens's picture × 4, mostly white, where
+  the Stitch pane's Seam difference view, debug mode 7, is black). `times` up to 24,
   `size` 64 to 4096 (768 by default, 1568 at most inline), `format`
   `jpeg` or `png`, `seek` `exact` or `keyframe`, `output`,
   `assume_equirect`. In mode `seam` each tile also gives its `place`
   (`right`, `left`, `up` or `down`) and what it `shows` (`lens_a`,
   `lens_b` or `difference`), and `seams` gives each time's `time` and
   `seam`: the `tier` it is read at, `misregistration_px` (in the
-  source's pixels) and `misregistration_strip_px`,
+  source's pixels, over the bins with information, which the `line`
+  counts when fewer than the valid ones) and `misregistration_strip_px`,
   `source_px_per_deg`, `terms_deg` and `term_se_deg` (a0, a1, b1, a2,
   b2, c0, c1, d1, in degrees), `rest_rms_deg`, `valid_bins`,
   `informed_bins`, `median_ncc`, `log_gain`, `step_ev` and
-  `step_ev_luma`, `dominant` (the leading term's name, or null),
+  `step_ev_luma`, `dominant` (the name of the largest term that stands
+  clear of twice its standard error, or `rest` where what the terms
+  leave is larger, once it reaches 0.03°; null otherwise),
   `hint` (its `words`, the tune `field` that undoes it and the
   `change` to it, or null), and `line` and `hint_line`, the reading in
   words; a number that isn't finite is null. `view`, `views` and
@@ -336,7 +342,11 @@ when a call gives `output` and `project` when it gives `create`, as are
   camera the table of cameras refuses to stitch, with the
   `not_stitchable` warning, which gives the table's reason. Mode
   `seam` refuses both at `mode`, as it refuses a file that is no
-  camera's pair: there is no stitch to measure. `seek` `keyframe`
+  camera's pair: there is no stitch to measure. That refusal says what
+  such a file is, as `view` would, and sends it where it can be seen:
+  a tagged equirect to `view`, `sphere` or `sheet`, anything else (an
+  LRV, a file with no spherical metadata, a GoPro or DJI pair) to
+  `raw`. `seek` `keyframe`
   lands lens 0 on its keyframe and decodes lens 1 exactly to that
   time, so the two always show one time. With `project` in place of
   `file`, the tiles are the project's render: its frames at the

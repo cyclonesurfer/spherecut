@@ -1135,9 +1135,11 @@ a shorter run's drag starts before them. The seam's point must be in
 the view and seen by lens B, as it is with the view turned onto the
 seam by `--smoke-yaw 90`, which `gui_smoke`'s seam drag run asks. A
 drag the run can't make (the pair not shown stitched, no project, the
-seam's point out of the view or not seen by lens B, a number of the
-Stitch pane's being changed, the run ending before the press, the drag
-let go before its release, or a release that records no step) is a
+project's media no camera's pair of lenses, the view looking along the
+seam's axis, the seam's point out of the view or not seen by lens B, a
+number of the Stitch pane's being changed, the run ending before the
+press, the drag let go before its release, or a release that records
+no step) is a
 warning in `warnings` in the yaw's words
 (`--smoke-seam-drag <DEG>: not applied: <why>`), and the run goes on.
 The document's `seam_drag` says what was asked and what was done.

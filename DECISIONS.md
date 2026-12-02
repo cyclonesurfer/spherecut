@@ -12029,6 +12029,59 @@ term and its hint (`seam::reading`), is the one function the tests
 (`crates/render/tests/fine_tune.rs`), the window's Measure seam and
 agents' `look` in mode seam call.
 
+*Updated 2026-12-02 (M3.13's fix round, T2):* the misregistration, 13.4's
+"px rms" (`Reading.misregistration_px`) and the tests' own
+(`Seam.misregistration_px` in `tests/common/attribution.rs`), is the rms
+of the shifts over the bins with information (`BinShift::informed`),
+the bins the terms are fitted to, not over the valid bins as M3.13's
+design and brief had it after `Seam::of`. Plan amendment 5's three
+states let a valid bin with no information count only in `valid_bins`,
+`median_ncc` and `log_gain`: its shift is wherever its noise matched in
+the ±3° search. On clip 8 at 5 s the line read "49.8 px rms" over 34
+valid bins, 36.8 px over the 14 with information and 57.1 over the 20
+without; rung 1's true strips with a flat, noisy quarter read 3.87 px
+over 64 valid bins and 0.03 px over the 54 with information
+(`misregistration_reads_only_informed_bins`). Where fewer bins have
+information than matched, the line says so ("36.8 px rms on 14 of 34
+bins; …"), and with none it says "misregistration not measured". The
+attribution's gross controls move a little where they leave bins
+without information: the turn left out 16.1697 px to 16.1693,
+Kannala–Brandt lenses read as equisolid 12.9735 to 12.9697 and
+equidistant lenses 11.4953 to 11.4444, so the "16.2, 11.5 and 13.0 px"
+above is now 16.2, 11.4 and 13.0; the V6 camera under 6.1's D7
+reading 5.1642 to 5.1971, the dfish goldens' V6 reading control 5.4916
+to 5.6285 and V6 as rendered 0.0475 to 0.0476; the track showing
+another scene has no bin with information and no misregistration (it
+read 6.5054). The true rigs' numbers don't move. `instrument.json` and
+the dfish seam manifest, which a bless alone compares, still hold the
+old figures until the next bless.
+
+*Updated 2026-12-02 (M3.13's fix round, the terms' standard errors):*
+the reading names a term only where it stands at least twice its
+standard error (`Signature.term_se_deg`) from zero (`seam::reading`'s
+`CLEAR_SE` and `stands_clear`). `dominant` takes the largest such term,
+the rest where that is larger, from 0.03° as before; the line writes
+roll, scale or distance and tilt only where they stand clear, the tilt
+that of the ones of a1 and b1 that do, and says "no term stands clear
+of the noise" where none does, or "roll, scale or distance and tilt
+within the noise" where only another term does. On clip 8 the line had
+named terms within their errors: at 0.97 s, on 10 informed bins of 52,
+"roll -22.92°, scale or distance -279.13°, tilt 324.88°", every term
+within 1.2 errors of zero and a1 named at 0.53, which now reads "5.7 px
+rms on 10 of 52 bins; no term stands clear of the noise"; at 15.98 s
+the largest term, a0 at -2.56°, stood 0.90 of its error from zero and
+was named, where a1 (2.85 errors) now is, and the line reads "roll
+-0.63°, tilt 1.48°". The factor is clip 8's: read at 8 times from 0.97
+s to 28.0 s, the terms never twice clear (a2, c1) spread from −1.54 to
++1.85 errors, each term twice clear at some time kept its sign wherever
+it stood one error clear, and the terms' scatter over the times was
+0.57 to 1.48 of their errors. On synth's seams, whose errors are
+0.0004° to 0.0007°, a0's 0.0018° of bias stands clear and a1 and b1
+don't, so the planted roll reads "3.0 px rms; roll +0.50°, scale or
+distance +0.00°" and the truth "0.0 px rms; scale or distance +0.00°".
+The attribution matrix and the dual-fisheye goldens, which name terms
+through `dominant`, print and hold the same as before.
+
 ## D66. Stitching in the projection pass: an entry point per source kind, the rig in its own bind group, no intermediate equirect
 
 *2026-11-14, M3 slice M3.7. The M3 plan, `docs/design/m3-plan.md`

@@ -12,8 +12,11 @@
 //! one view (M3.7); one with no calibration is shown as its lenses, raw,
 //! with a `no_calibration` warning. Mode seam (M3 plan 14) takes a
 //! camera's pair alone, a file's or a project's: it tiles both side seams
-//! and both poles with lens A, lens B and their difference × 4, and
-//! returns the seam's numbers in the JSON (misregistration, terms, NCC,
+//! and both poles with lens A, lens B and their difference × 4 (each
+//! lens tile black where its lens doesn't see, so outside the band both
+//! see the difference is one lens's picture × 4, mostly white, where the
+//! window's Seam difference view, debug mode 7, is black), and returns
+//! the seam's numbers in the JSON (misregistration, terms, NCC,
 //! photometric step, the dominant term and its hint), read on the CPU
 //! reference's strips ([`StillPair::reading`]); what it can't measure it
 //! refuses, never falling back to raw.
@@ -2063,31 +2066,51 @@ fn pair_times(entry: &mut Value, pair: &StillPair<'_>, d: &DecodedPair) -> Resul
 
 /// Why mode seam can't measure a file that isn't a stitched camera's
 /// pair, at `mode` (M3 plan 14), never falling back to raw as the other
-/// modes do: a file that is no camera's `pair` says how many video
-/// streams it has; a camera's pair that doesn't stitch, for want of a
+/// modes do. A file that is no Insta360 camera's `pair` is judged by its
+/// first video stream as view judges it ([`still::not_equirect_is`]): a
+/// tagged equirect says how many video streams it has and is sent to the
+/// modes that look at one; any other file is named in still's words for
+/// what it is and sent to mode raw, which shows a DJI or GoPro file's
+/// lenses and anything else as coded, since view, sphere and sheet refuse
+/// it too; and a file with no video stream gets look's words for one, at
+/// `file`, as any mode's look does. Each says what is valid
+/// ([`SEAM_VALID`]). A camera's pair that doesn't stitch, for want of a
 /// calibration or because the table refuses its camera, is said in
 /// still's words for it ([`still::INSTA360_NO_CALIBRATION`],
 /// [`still::insta360_refused`] with the table's why) without their
 /// ": shown as its lenses", which a refusal makes untrue.
 fn seam_unmeasured(report: &ProbeReport, pair: bool) -> ToolError {
     if !pair {
-        let n = report
-            .streams
-            .iter()
-            .filter(|s| {
-                s.kind == StreamKind::Video && !s.disposition.iter().any(|d| d == "attached_pic")
-            })
-            .count();
-        let streams = if n == 1 { "stream" } else { "streams" };
-        return bad(
-            "mode",
-            format!(
-                "the file isn't a camera's pair of lenses (it has {n} video {streams}): seam \
-                 measures where a camera's two lenses meet"
+        let videos = still::video_streams(report);
+        let Some(first) = videos.first() else {
+            return file_failed(&still::failure("no_stream", "has no video stream"))
+                .valid(SEAM_VALID);
+        };
+        let (message, next) = match still::not_equirect_is(report, first) {
+            None => {
+                let n = videos.len();
+                let streams = if n == 1 { "stream" } else { "streams" };
+                (
+                    format!(
+                        "the file isn't a camera's pair of lenses (it has {n} video {streams}): \
+                         seam measures where a camera's two lenses meet"
+                    ),
+                    "mode view, sphere or sheet looks at it",
+                )
+            }
+            Some(is) => (
+                format!(
+                    "the file is {is}; seam measures where an Insta360 camera's two lenses meet"
+                ),
+                match report.camera.as_ref().map(|c| c.layout) {
+                    Some(CameraLayout::GoProEac | CameraLayout::DjiDualFisheye) => {
+                        "mode raw shows its lenses"
+                    }
+                    _ => "mode raw shows the picture as coded",
+                },
             ),
-        )
-        .valid("a camera's two-lens file, or a project of one")
-        .next("mode view, sphere or sheet looks at it");
+        };
+        return bad("mode", message).valid(SEAM_VALID).next(next);
     }
     let is = match still::pair_refused(report) {
         Some(why) => still::insta360_refused(why),
@@ -2104,6 +2127,10 @@ fn seam_unmeasured(report: &ProbeReport, pair: bool) -> ToolError {
 
 /// The tail of still's words for a camera's pair shown as its lenses.
 const SHOWN_AS_LENSES: &str = ": shown as its lenses";
+
+/// What mode seam's refusal of a file that is no Insta360 camera's pair
+/// says is valid.
+const SEAM_VALID: &str = "an Insta360 camera's two-lens file, or a project of one";
 
 /// The index of time `t`'s first tile in `tiles`, mode seam's, once its
 /// twelve are seen to follow it in [`seam_time`]'s order: place by place,
@@ -2236,7 +2263,11 @@ fn seam_lens(
 /// Mode seam's difference of lens A's tile `a` and lens B's `b`: each
 /// channel of each pixel min(255, [`DIFF_GAIN`] × |a − b|) on their 8-bit
 /// codes, which is compare's ((p − q).abs() × DIFF_GAIN).min(1.0) on the
-/// same values as fractions of 255.
+/// same values as fractions of 255. It is taken over the whole tile, so
+/// outside the band both lenses see, where one lens's tile is black, it
+/// is the other's picture × [`DIFF_GAIN`], mostly white; the window's
+/// Seam difference view (debug mode 7, [`RigDebug::SeamDiff`]) is black
+/// there. Q7 settled this formula; only the band along the seam is read.
 fn difference(a: &Image, b: &Image) -> Result<Image, ToolError> {
     match (&a.pixels, &b.pixels) {
         (Pixels::Rgb8(pa), Pixels::Rgb8(pb))

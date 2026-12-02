@@ -539,7 +539,11 @@ pub struct Seam {
     pub off_px: f64,
     /// The measured field by itself, over the bins the estimator holds:
     /// its signature, and the rms of its shifts in strip pixels, 4.2's
-    /// misregistration between the two lenses' strips.
+    /// misregistration between the two lenses' strips, over the bins with
+    /// information (`BinShift::informed`), as `seam::reading::read`
+    /// takes it: a valid bin with none matched at a shift its noise
+    /// picked (M3 plan amendment 5, a bin's three states). NaN with
+    /// none.
     pub own: Signature,
     pub misregistration_px: f64,
 }
@@ -574,7 +578,7 @@ impl Seam {
             .map(|(m, p)| (m.across_deg - p.across_deg, m.along_deg - p.along_deg)));
         let misregistration_px = rms(&mut measured
             .iter()
-            .filter(|m| m.valid)
+            .filter(|m| m.informed())
             .map(|m| (m.across_deg, m.along_deg)));
         let over_predicted: Vec<BinShift> = measured
             .iter()
@@ -614,9 +618,13 @@ pub const NCC: f64 = 0.5;
 /// The largest of a signature's terms, in degrees; NaN if one is. The
 /// term is the one the product names (`seam::reading::dominant`) where
 /// every term is finite and it names one of the eight; where it names the
-/// rest or nothing (every term under 0.03°), the largest |term| all the
-/// same, which is what 4.2's check holds under 0.03° and the manifests
-/// keep.
+/// rest or nothing (every term under 0.03°, or none clear of its
+/// standard error), the largest |term| all the same, which is what 4.2's
+/// check holds under 0.03° and the manifests keep. A larger term the
+/// product passes over as within its error leaves that check as it was,
+/// as the term it names then reaches 0.03° too; on the seams here none
+/// is passed over (the matrix and the goldens print as they did before
+/// the product weighed the errors).
 pub fn largest_term(s: &Signature) -> f64 {
     let t = terms(s);
     let largest = t.iter().map(|t| t.abs()).fold(0.0, worse);

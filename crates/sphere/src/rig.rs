@@ -992,17 +992,36 @@ impl Rig {
 
     /// The tune under which [`Rig::build`] gives block `b` a
     /// lens_from_rig of this tune's turned by `turn` in the rig frame
-    /// (lens_from_rig_b · turn⁻¹), so that what lens `b` showed along a
-    /// rig direction d it then shows along turn · d, before the centres
-    /// move with it under [`TranslationConv::CameraCentre`]: the seam
-    /// drag's turn of lens B (M3 plan 13.4). With the frames `build`
-    /// composes, E_b · F and T_b · S, the new rotation is view_b · turn ·
-    /// view_b⁻¹ · q_tune (the sign is the property's to prove, not this
-    /// line's), read back as yaw, pitch and roll by [`Ypr::from_quat`];
-    /// the other lens, the centres' numbers, the feather and q are kept.
-    /// An error where the calibration, the geometry or the tune give
-    /// `build` no frames to compose. Not clamped: the caller holds it to
-    /// the tune's bounds (`bounds::YPR_DEG`, 15°).
+    /// (lens_from_rig_b · turn⁻¹), so that lens `b`'s rays from its own
+    /// centre turn by `turn`: what it showed along a ray u from its centre
+    /// c_b it then shows along turn · u. The seam drag's turn of lens B
+    /// (M3 plan 13.4).
+    ///
+    /// Where c_b turns with the lens, the scene point 1/q along a rig
+    /// direction d moves exactly to turn · d. That is where c₁ reads lens
+    /// `b`'s frame: block 1 under stored extrinsics read as
+    /// [`TranslationConv::CameraCentre`], and block 0 under
+    /// [`TranslationConv::AsStored`] or fitted extrinsics, which read the
+    /// translation in lens 0's frame as it stands. There both centres,
+    /// ±c₁/2, turn by `turn`, so the other lens's point at q moves by the
+    /// parallax of its own centre's turn. Elsewhere neither centre moves,
+    /// and lens `b`'s point lands off turn · d by the parallax of
+    /// q · (turn · c_b − c_b): up to 0.28° for a 5° turn at q 3.34 m⁻¹ on
+    /// the X5's baseline, vanishing only at q = 0 or with c_b on the
+    /// turn's axis. Lens B is such a case under the X5's row, which reads
+    /// the translation as stored, and under fitted extrinsics, so a
+    /// caller that must keep the point at q where it was turns once more
+    /// through the rig built under this tune, as the seam drag does.
+    ///
+    /// With the frames `build` composes, E_b · F and T_b · S, the new
+    /// rotation is view_b · turn · view_b⁻¹ · q_tune (the sign is the
+    /// property's to prove, not this line's), read back as yaw, pitch and
+    /// roll by [`Ypr::from_quat`]; the other lens's tune, lens `b`'s other
+    /// numbers (its centre shift, radius scale, ξ delta and θ_max), the
+    /// feather and q are kept. An error where the calibration, the
+    /// geometry or the tune give `build` no frames to compose. Not
+    /// clamped: the caller holds it to the tune's bounds
+    /// (`bounds::YPR_DEG`, 15°).
     ///
     /// # Panics
     ///

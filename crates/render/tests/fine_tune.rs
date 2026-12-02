@@ -28,8 +28,8 @@ use spherecut_render::seam::fit::distance::{
 use spherecut_render::seam::fit::fine::Q_BOUNDS;
 use spherecut_render::seam::fit::{FramePair, SECTORS, nan};
 use spherecut_render::seam::reading::{
-    self, Dominant, LUMA, NO_MISREGISTRATION, NO_SHIFT, NO_STEP, Reading, RigBuild, TOO_FEW, Tier,
-    source_px_per_deg, tier_for,
+    self, Dominant, LUMA, NAMED_DEG, NO_MISREGISTRATION, NO_SHIFT, NO_STEP, NO_TERM, Reading,
+    RigBuild, TOO_FEW, Tier, WITHIN_NOISE, source_px_per_deg, tier_for,
 };
 use spherecut_render::seam::{
     BinShift, Signature, StripSpec, Strips, bin_shifts, signature, strip_coverage, strips_of,
@@ -47,7 +47,7 @@ use spherecut_synth::rung::{FRONT_TRACK, LensFrame, SIDES, far, track_through};
 use spherecut_testkit::control::{Comparison, at_most, must_fail};
 
 use common::Frame;
-use common::attribution::{Plant, SPEC};
+use common::attribution::{MISREGISTRATION_PX, Plant, SPEC, Seam};
 use common::budget::terms;
 use common::gpu;
 use common::predict::predict_bins;
@@ -378,10 +378,12 @@ fn the_reading_names_a_planted_roll() {
     let why = must_fail("the true rig's pair", reads_the_roll(&truth));
     assert!(why.starts_with("c0"), "{why}");
     // A roll, a scale and a step that round to nothing read +0.00° and
-    // +0.0 EV, never -0.00° or -0.0 EV.
+    // +0.0 EV, never -0.00° or -0.0 EV: measured with no error, so that
+    // each stands clear of it and is written.
     let mut faint = r.clone();
     faint.terms_deg[0] = -0.001;
     faint.terms_deg[5] = -0.004;
+    faint.term_se_deg = [0.0; 8];
     faint.step_ev_luma = -0.04;
     eprintln!("a roll of -0.004°: {}", faint.line());
     no_negative_zero(&faint.line()).unwrap();
@@ -392,6 +394,226 @@ fn the_reading_names_a_planted_roll() {
         no_negative_zero(&unguarded_line(&faint)),
     );
     eprintln!("unguarded: {why}");
+}
+
+/// A signature of the terms `deg` with the standard errors `se_deg`,
+/// what the fit leaves `rest_deg`, and `informed` bins with information
+/// of `valid`.
+fn seen(
+    deg: [f64; 8],
+    se_deg: [f64; 8],
+    rest_deg: f64,
+    valid: usize,
+    informed: usize,
+) -> Signature {
+    let [a0, a1, b1, a2, b2, c0, c1, d1] = deg;
+    Signature {
+        a0,
+        a1,
+        b1,
+        a2,
+        b2,
+        c0,
+        c1,
+        d1,
+        term_se_deg: se_deg,
+        rest_rms_deg: rest_deg,
+        valid_bins: valid,
+        informed_bins: informed,
+        median_ncc: 0.9,
+        log_gain: [0.0; 3],
+    }
+}
+
+/// `s` as a reading: the planted roll's, with `s`'s terms, standard
+/// errors, rest and bins, a misregistration of `px`, a step of `step_ev`,
+/// and the term `reading::dominant` names of `s` (no hint).
+fn reading_of(s: &Signature, px: f64, step_ev: f64) -> Reading {
+    let mut r = roll().clone();
+    r.terms_deg = terms(s);
+    r.term_se_deg = s.term_se_deg;
+    r.rest_rms_deg = s.rest_rms_deg;
+    r.valid_bins = s.valid_bins;
+    r.informed_bins = s.informed_bins;
+    r.misregistration_px = px;
+    r.step_ev_luma = step_ev;
+    r.dominant = reading::dominant(s);
+    r.hint = None;
+    r
+}
+
+/// `reading::dominant`'s first rule, kept as the control of the standard
+/// error's: the largest finite term, or the rest where it is larger, from
+/// 0.03°, whatever the term's standard error.
+fn unguarded_dominant(s: &Signature) -> Option<Dominant> {
+    use Dominant::{A0, A1, A2, B1, B2, C0, C1, D1};
+    let t = terms(s);
+    let largest = (0..8)
+        .filter(|&i| t[i].is_finite())
+        .max_by(|&a, &b| t[a].abs().total_cmp(&t[b].abs()))?;
+    let (named, size) = if s.rest_rms_deg > t[largest].abs() {
+        (Dominant::Rest, s.rest_rms_deg)
+    } else {
+        ([A0, A1, B1, A2, B2, C0, C1, D1][largest], t[largest].abs())
+    };
+    (size >= NAMED_DEG).then_some(named)
+}
+
+/// Whether `rule` names `want` of `s`.
+fn names(
+    rule: fn(&Signature) -> Option<Dominant>,
+    s: &Signature,
+    want: Option<Dominant>,
+) -> Result<(), String> {
+    let got = rule(s);
+    if got == want {
+        Ok(())
+    } else {
+        Err(format!("it names {got:?}, for {want:?}"))
+    }
+}
+
+/// Whether `line` writes `word` with a figure after it: "roll -0.63°",
+/// not "roll, scale or distance and tilt within the noise".
+fn writes(line: &str, word: &str) -> bool {
+    line.match_indices(&format!("{word} ")).any(|(i, w)| {
+        line[i + w.len()..]
+            .chars()
+            .next()
+            .is_some_and(|c| c == '+' || c == '-' || c.is_ascii_digit())
+    })
+}
+
+/// Whether `line` names roll (c0), scale or distance (a0) and tilt (a1
+/// and b1) only where they stand clear of twice their standard errors,
+/// the factor clip 8's readings give: each that does with its figure,
+/// the tilt that of the ones of a1 and b1 that do; each that doesn't
+/// left out; and with none of the three, [`NO_TERM`] where no term
+/// stands clear and [`WITHIN_NOISE`] where another does.
+fn names_only_clear(r: &Reading, line: &str) -> Result<(), String> {
+    let t = r.terms_deg;
+    let clear = |i: usize| t[i].abs() >= 2.0 * r.term_se_deg[i];
+    let tilt = [1, 2]
+        .into_iter()
+        .filter(|&i| clear(i))
+        .map(|i| t[i])
+        .fold(0.0, f64::hypot);
+    let said = [
+        ("roll", clear(5), format!("roll {:+.2}°", t[5])),
+        (
+            "scale or distance",
+            clear(0),
+            format!("scale or distance {:+.2}°", t[0]),
+        ),
+        ("tilt", clear(1) || clear(2), format!("tilt {tilt:.2}°")),
+    ];
+    for (word, owed, figure) in &said {
+        if *owed && !line.contains(figure.as_str()) {
+            return Err(format!("{line:?} doesn't say {figure:?}"));
+        }
+        if !*owed && writes(line, word) {
+            return Err(format!(
+                "{line:?} writes {word}, within twice its standard error"
+            ));
+        }
+    }
+    let none = if (0..8).any(clear) {
+        WITHIN_NOISE
+    } else {
+        NO_TERM
+    };
+    if said.iter().all(|(_, owed, _)| !owed) && !line.contains(none) {
+        return Err(format!("{line:?} doesn't say {none:?}"));
+    }
+    Ok(())
+}
+
+/// A term is named only where it stands clear of its standard error, by
+/// twice it: clip 8's seam under the X5 row (`spherecut call look` in mode
+/// seam, after M3.13's fix round), its terms rounded to a thousandth of
+/// a degree. At 0.97 s, on 10 of 52 bins, no term is within 1.2 standard
+/// errors of clear, so nothing is named and the line says so ([`NO_TERM`])
+/// where it said "roll -22.92°, scale or distance -279.13°, tilt 324.88°"
+/// and named a1 at 0.53 of its error. At 15.98 s, on 14 of 29, a0, the
+/// largest term (-2.561°), is at 0.90 of its error and is left out: a1
+/// (2.85 errors) is named and the line writes the roll (2.11) and the
+/// tilt of a1 alone. With only d1 clear (0.97 s's, d1 at 50°), d1 is
+/// named and the line says that roll, scale and tilt are within the
+/// noise ([`WITHIN_NOISE`]). The controls: the first rule, the largest
+/// finite term whatever its error, through the named-term check; and the
+/// line's first form, which writes the three figures, through the line's.
+#[test]
+fn a_term_is_named_only_clear_of_its_standard_error() {
+    let _t = timed("a_term_is_named_only_clear_of_its_standard_error");
+    let at_1 = seen(
+        [
+            -279.132, 302.936, 117.382, -53.333, -27.769, -22.918, 16.397, 13.972,
+        ],
+        [
+            473.035, 575.398, 208.153, 105.392, 83.842, 21.378, 18.683, 11.608,
+        ],
+        0.0126,
+        52,
+        10,
+    );
+    let at_16 = seen(
+        [-2.561, 1.477, 1.594, -0.221, -0.583, -0.632, 0.053, 0.613],
+        [2.835, 0.519, 3.096, 0.985, 0.476, 0.299, 0.146, 0.297],
+        0.0139,
+        29,
+        14,
+    );
+    let d1_alone = Signature { d1: 50.0, ..at_1 };
+    let cases = [
+        (
+            "clip 8 at 0.97 s",
+            at_1,
+            5.665,
+            0.086,
+            None,
+            format!("5.7 px rms on 10 of 52 bins; {NO_TERM}; photometric step +0.1 EV"),
+        ),
+        (
+            "clip 8 at 15.98 s",
+            at_16,
+            37.157,
+            0.018,
+            Some(Dominant::A1),
+            "37.2 px rms on 14 of 29 bins; roll -0.63°, tilt 1.48°; photometric step +0.0 EV"
+                .to_owned(),
+        ),
+        (
+            "d1 alone clear",
+            d1_alone,
+            5.665,
+            0.086,
+            Some(Dominant::D1),
+            format!("5.7 px rms on 10 of 52 bins; {WITHIN_NOISE}; photometric step +0.1 EV"),
+        ),
+    ];
+    for (name, s, px, step_ev, want, line) in &cases {
+        let r = reading_of(s, *px, *step_ev);
+        eprintln!(
+            "{name}: {:?}, named {:?}; by the first rule {:?}, {:?}",
+            r.line(),
+            r.dominant,
+            unguarded_dominant(s),
+            unguarded_line(&r)
+        );
+        names(reading::dominant, s, *want).unwrap_or_else(|e| panic!("{name}: {e}"));
+        names_only_clear(&r, &r.line()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(r.line(), *line, "{name}");
+        // Controls: the first rule, and the line's first form.
+        let why = must_fail(
+            &format!("{name}: the first rule"),
+            names(unguarded_dominant, s, *want),
+        );
+        let said = must_fail(
+            &format!("{name}: the line's first form"),
+            names_only_clear(&r, &unguarded_line(&r)),
+        );
+        eprintln!("    controls: {why}; {said}");
+    }
 }
 
 // SlotStrips against the CPU's strips.
@@ -602,6 +824,42 @@ fn the_tier_follows_the_sources_scale() {
     );
 }
 
+/// 72 valid bins with information, at φ 2.5° + 5° i as `bin_shifts`
+/// places Tier 1's, each shifted `across` and `along` degrees: a reading's
+/// input with no strips.
+fn shifted(across: f64, along: f64) -> Vec<BinShift> {
+    (0..72)
+        .map(|i| BinShift {
+            phi_deg: 2.5 + 5.0 * f64::from(i),
+            across_deg: across,
+            along_deg: along,
+            info: [[1.0, 0.0], [0.0, 1.0]],
+            ncc: 0.99,
+            contrast: [0.1; 2],
+            log_gain: [0.0; 3],
+            valid: true,
+        })
+        .collect()
+}
+
+/// The rms over the bins `keep` keeps of each shift in pixels of
+/// `[across, along]` a degree: the tests' own, which the controls give
+/// the rules the reading must not take.
+fn rms_px(bins: &[BinShift], scale: [f64; 2], keep: impl Fn(&BinShift) -> bool) -> f64 {
+    let (mut sum, mut n) = (0.0, 0.0);
+    for bin in bins.iter().filter(|b| keep(b)) {
+        sum += (bin.across_deg * scale[0]).powi(2) + (bin.along_deg * scale[1]).powi(2);
+        n += 1.0;
+    }
+    (sum / n).sqrt()
+}
+
+/// Whether `got` lies within a billionth of `want`, relative: the same
+/// sum, written two ways.
+fn same_px(got: f64, want: f64) -> Comparison<f64> {
+    at_most(((got - want) / want).abs(), 1e-9)
+}
+
 /// The misregistration is in the source's pixels: rung 1's camera has
 /// 3.4's 3.81 px/° across the seam and 6.0 along at 768² a lens, within
 /// 2 %, and both doubled at 1536²; and on the planted roll's reading,
@@ -609,6 +867,14 @@ fn the_tier_follows_the_sources_scale() {
 /// misregistration_strip_px times the source's along scale over the
 /// strip's own (its width over 360°), within 2 %. The control: the 768²
 /// scales given for the 1536² rig, through the doubling check.
+///
+/// Both scales, each by itself: bins shifted 0.2° across and nothing
+/// along read 0.2° times the source's scale across (and the strip's own,
+/// its height over the band's 16°), bins shifted 0.2° along read it times
+/// the scale along (and the strip's width over 360°), and bins shifted
+/// both ways read the two together, each within a billionth. The
+/// control: the scales swapped, the along scale on the across shift,
+/// through the across check (at 768² a lens, 1.20 px for 0.76).
 #[test]
 fn misregistration_is_in_the_sources_pixels() {
     let _t = timed("misregistration_is_in_the_sources_pixels");
@@ -621,7 +887,7 @@ fn misregistration_is_in_the_sources_pixels() {
     let doubled = |given: [f64; 2]| at_most(off_by(given, at_768.map(|s| 2.0 * s)), 0.02);
     holds("doubled at 1536²", doubled(at_1536));
     let r = roll();
-    let (width, _) = SPEC.size();
+    let (width, height) = SPEC.size();
     let want = r.misregistration_strip_px * r.source_px_per_deg[1] / (f64::from(width) / 360.0);
     eprintln!(
         "768²: {at_768:.4?} px/°, 1536²: {at_1536:.4?}; the roll: {:.4} strip px rms, {:.4} \
@@ -634,6 +900,180 @@ fn misregistration_is_in_the_sources_pixels() {
     );
     // Control: 768²'s scales for the 1536² rig.
     must_fail("the 768² scales given for the 1536² rig", doubled(at_768));
+    // Each scale by itself, and both.
+    let built = Built::planted(far());
+    let source = source_px_per_deg(&built.rig());
+    let strip = [
+        f64::from(height) / (2.0 * SPEC.half_band_deg),
+        f64::from(width) / 360.0,
+    ];
+    for (name, across, along) in [
+        ("across", 0.2, 0.0),
+        ("along", 0.0, 0.2),
+        ("both ways", 0.2, 0.1),
+    ] {
+        let read = reading::read(&shifted(across, along), &SPEC, &built.at(), UNIT);
+        let want = |s: [f64; 2]| (across * s[0]).hypot(along * s[1]);
+        eprintln!(
+            "{across}° across and {along}° along: {:.6} source px rms for {:.6}, {:.6} strip px \
+             rms for {:.6}",
+            read.misregistration_px,
+            want(source),
+            read.misregistration_strip_px,
+            want(strip)
+        );
+        holds(
+            &format!("{name} in the source's pixels"),
+            same_px(read.misregistration_px, want(source)),
+        );
+        holds(
+            &format!("{name} in the strip's pixels"),
+            same_px(read.misregistration_strip_px, want(strip)),
+        );
+    }
+    // Control: the scales swapped, through the across check.
+    let swapped = rms_px(&shifted(0.2, 0.0), [source[1], source[0]], |_| true);
+    eprintln!(
+        "0.2° across on the along scale: {swapped:.4} px, for {:.4}",
+        0.2 * source[0]
+    );
+    must_fail(
+        "the scales swapped, across",
+        same_px(swapped, 0.2 * source[0]),
+    );
+}
+
+/// `Plant::Truth`'s strips with a quarter of the ring, the columns from φ
+/// 90° to 180°, made flat and noisy in both lenses, the noise
+/// independent in each, as a sky under coded noise is: its bins there
+/// still match at whatever shift the noise favours, so stay valid, but
+/// carry no information ([`BinShift::informed`]). Made once a binary.
+fn flat_quarter() -> &'static Strips {
+    static STRIPS: OnceLock<Strips> = OnceLock::new();
+    STRIPS.get_or_init(|| {
+        let setup = Plant::Truth.setup();
+        let mut strips = strips_of(&ready(setup.frames), &setup.rig, &SPEC).unwrap();
+        let (width, height) = SPEC.size();
+        let w = width as usize;
+        let mut rng = common::Rng(0x9e37_79b9_7f4a_7c15);
+        for lens in &mut strips.lenses {
+            for y in 0..height as usize {
+                for x in w / 4..w / 2 {
+                    let unit = (rng.next() >> 11) as f64 / (1u64 << 53) as f64;
+                    lens.rgb[y * w + x] = [0.5 + 0.02 * (unit - 0.5); 3];
+                }
+            }
+        }
+        strips
+    })
+}
+
+/// Whether `r`'s line gives its misregistration's count of bins where
+/// fewer had information than matched, after the figure ("… px rms on
+/// 54 of 66 bins;"), unless the terms, short of rank, give it already,
+/// and gives none otherwise.
+fn counts_its_bins(r: &Reading, line: &str) -> Result<(), String> {
+    let count = format!(" px rms on {} of {} bins;", r.informed_bins, r.valid_bins);
+    let [a0, a1, b1, _, _, c0, _, _] = r.terms_deg;
+    let owed = r.misregistration_px.is_finite()
+        && r.informed_bins < r.valid_bins
+        && [a0, a1, b1, c0].iter().all(|t| t.is_finite());
+    match (owed, line.contains(&count)) {
+        (true, false) => Err(format!("{line:?} doesn't say {count:?}")),
+        (false, true) => Err(format!("{line:?} says {count:?}, which isn't owed")),
+        _ => Ok(()),
+    }
+}
+
+/// The misregistration is over the bins with information (M3 plan
+/// amendment 5, "a bin's three states": a valid bin with none keeps its
+/// shift but counts only in `valid_bins`, `median_ncc` and `log_gain`,
+/// and is fitted to by nothing). `Plant::Truth`'s strips with a flat,
+/// noisy quarter ([`flat_quarter`]), whose bins there are valid at
+/// shifts the noise picks, read 0.5 source px rms or less, and the line
+/// says on how many of the valid bins; a reading where every valid bin
+/// is informed (the planted roll's) gives no count. The tests'
+/// `Seam::of_strips`, 4.2's misregistration between the two lenses'
+/// strips, is the same number in the strip's pixels, and holds 4.2's 0.1
+/// px. The controls: the rule over every valid bin, which the reading
+/// and `Seam::of_strips` took first, through the 0.5 px and the 0.1 px
+/// checks, and the line's first form, which gave no count, through the
+/// count check.
+#[test]
+fn misregistration_reads_only_informed_bins() {
+    let _t = timed("misregistration_reads_only_informed_bins");
+    let setup = Plant::Truth.setup();
+    let strips = flat_quarter();
+    let bins = bin_shifts(strips, &SPEC);
+    let built = Built::planted(far());
+    assert_eq!(built.rig(), setup.rig);
+    let r = reading::read(&bins, &SPEC, &built.at(), UNIT);
+    let uninformed: Vec<String> = bins
+        .iter()
+        .filter(|b| b.valid && !b.informed())
+        .map(|b| {
+            format!(
+                "φ {:.1}° {:+.3}°/{:+.3}°",
+                b.phi_deg, b.across_deg, b.along_deg
+            )
+        })
+        .collect();
+    let valid_px = rms_px(&bins, r.source_px_per_deg, |b| b.valid);
+    eprintln!(
+        "a flat, noisy quarter: {}\n    {} valid bins, {} informed; {:.4} source px rms, {:.4} \
+         over every valid bin\n    the valid bins without information, across/along: {}",
+        r.line(),
+        r.valid_bins,
+        r.informed_bins,
+        r.misregistration_px,
+        valid_px,
+        uninformed.join(", ")
+    );
+    assert!(
+        r.informed_bins < r.valid_bins && r.informed_bins >= 36,
+        "the quarter leaves {} of {} valid bins informed",
+        r.informed_bins,
+        r.valid_bins
+    );
+    holds(
+        "over the informed bins, in the source's pixels",
+        at_most(r.misregistration_px, 0.5),
+    );
+    counts_its_bins(&r, &r.line()).unwrap();
+    counts_its_bins(roll(), &roll().line()).unwrap();
+    // 4.2's misregistration, by the tests' Seam::of_strips.
+    let seam = Seam::of_strips(&setup.truth, &setup.rig, strips);
+    eprintln!(
+        "Seam::of_strips: {:.4} strip px rms; the reading's {:.4}",
+        seam.misregistration_px, r.misregistration_strip_px
+    );
+    holds(
+        "Seam::of_strips is the reading's, in the strip's pixels",
+        same_px(seam.misregistration_px, r.misregistration_strip_px),
+    );
+    holds(
+        "4.2's misregistration between the strips",
+        at_most(seam.misregistration_px, MISREGISTRATION_PX),
+    );
+    // Controls: every valid bin, and the line's first form.
+    must_fail(
+        "every valid bin, in the source's pixels",
+        at_most(valid_px, 0.5),
+    );
+    let (width, height) = SPEC.size();
+    let strip = [
+        f64::from(height) / (2.0 * SPEC.half_band_deg),
+        f64::from(width) / 360.0,
+    ];
+    must_fail(
+        "every valid bin, 4.2's misregistration",
+        at_most(rms_px(&bins, strip, |b| b.valid), MISREGISTRATION_PX),
+    );
+    let why = must_fail(
+        "the line's first form",
+        counts_its_bins(&r, &unguarded_line(&r)),
+    );
+    eprintln!("the line's first form: {why}");
 }
 
 /// The photometric step is in EV less the frame's gains (amendment 5):
@@ -869,7 +1309,10 @@ fn written_as(json: &Value, floats: &Floats) -> Result<(), String> {
 /// (`BinShift::informed`), as how many had texture and [`TOO_FEW`]; and
 /// a misregistration or a step that isn't finite as
 /// [`NO_MISREGISTRATION`] and [`NO_STEP`]. Their control is the line's
-/// first form, which wrote "NaN".
+/// first form, which wrote "NaN". Those valid bins with no texture sit
+/// at shifts the noise picked, as such bins do, and with none informed
+/// the misregistration isn't measured: NaN, and "misregistration not
+/// measured" in the line, which a rule over every valid bin fails.
 #[test]
 fn a_reading_writes_nan_as_null() {
     let _t = timed("a_reading_writes_nan_as_null");
@@ -918,12 +1361,14 @@ fn a_reading_writes_nan_as_null() {
     // The line, in words.
     assert_eq!(empty.line(), NO_SHIFT);
     in_words(&empty, &empty.line()).unwrap();
-    // Valid bins with no texture: the fit is short of rank, every term NaN.
+    // Valid bins with no texture, each at a shift the noise picked: the
+    // fit is short of rank, every term NaN, and with no bin informed the
+    // misregistration isn't measured either.
     let flat: Vec<BinShift> = (0..72)
         .map(|i| BinShift {
             phi_deg: 2.5 + 5.0 * f64::from(i),
-            across_deg: 0.0,
-            along_deg: 0.0,
+            across_deg: if i % 2 == 0 { 1.5 } else { -0.75 },
+            along_deg: if i % 3 == 0 { -2.0 } else { 0.5 },
             info: [[0.0; 2]; 2],
             ncc: 0.9,
             contrast: [0.0; 2],
@@ -939,6 +1384,18 @@ fn a_reading_writes_nan_as_null() {
     );
     assert_eq!((short.valid_bins, short.informed_bins), (72, 0));
     assert!(short.terms_deg.iter().all(|t| t.is_nan()) && short.dominant.is_none());
+    assert!(
+        short.misregistration_px.is_nan() && short.misregistration_strip_px.is_nan(),
+        "no bin informed: {} source px, {} strip px",
+        short.misregistration_px,
+        short.misregistration_strip_px
+    );
+    assert_eq!(
+        short.line(),
+        format!(
+            "{NO_MISREGISTRATION}; 0 of 72 bins had texture, {TOO_FEW}; photometric step +0.0 EV"
+        )
+    );
     written_as(&serde_json::to_value(&short).unwrap(), &Floats::of(&short)).unwrap();
     in_words(&short, &short.line()).unwrap();
     // A misregistration and a step that aren't finite.
