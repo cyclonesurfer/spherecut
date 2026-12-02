@@ -1297,12 +1297,15 @@ fn drawable(h: &H, words: &str) -> Result<(), String> {
 /// refuses, 0.3 m typed with θ_max 90.5° on both lenses and a 0.5° seam,
 /// shows core's words with the glyphs egui's fonts have, the per-metre
 /// unit written "/m" (M3.13's fix round: the pane rendered; egui's fonts
-/// have no "⁻", which a kittest refuses to lay out). Controls: twice the
+/// have no "⁻", which a kittest refuses to lay out); and once the project
+/// is let go, a project file of it left with q = 5, past the bound,
+/// opened, gives "This project can't be opened" in the same glyphs, the
+/// bound on q named (the drag group's review). Controls: twice the
 /// feather given to the bands' check; h_0 + h_1 at both ends, the band as
 /// the pane showed it before R3, given to it on the yawed tune; the q a
 /// slider linear in metres from 1/3.34 m to 10 m would give at its
-/// middle; the seam view's check across a real edit; core's own words
-/// given the glyph check.
+/// middle; the seam view's check across a real edit; core's own words,
+/// the coverage rule's and the load's, given the glyph check.
 #[test]
 fn the_seam_width_distance_and_seam_view_are_the_rigs() {
     let _t = timed("the_seam_width_distance_and_seam_view_are_the_rigs");
@@ -1506,6 +1509,7 @@ fn the_seam_width_distance_and_seam_view_are_the_rigs() {
     assert!(shown.contains("/m"), "the per-metre unit in {shown:?}");
     let why = must_fail("core's own words", drawable(&h, &core_words));
     eprintln!("core's words: {why}");
+    let project = doc(&h).project.clone();
     let s = &mut h.state_mut().state;
     s.close_project();
     if s.reframe.confirm.is_some() {
@@ -1515,7 +1519,55 @@ fn the_seam_width_distance_and_seam_view_are_the_rigs() {
         state(h).reframe.doc.is_none()
     });
     assert_eq!(state(&h).reframe.stitch.seam, SeamView::Off);
+
+    // A project file whose q breaks the bound: the load's notice drawable.
+    let file = q_out_of_bounds(&project, 5.0);
+    let core_words = std::thread::scope(|s| {
+        s.spawn(|| match file::load(&file) {
+            Ok(_) => panic!("{} loaded with q = 5", file.display()),
+            Err(e) => e.to_string(),
+        })
+        .join()
+        .unwrap()
+    });
+    assert!(core_words.contains("m⁻¹"), "{core_words}");
+    h.state_mut().state.open(file);
+    until(&mut h, "the load's notice", |h| {
+        state(h).notices.get(&NoticeKind::Project).is_some()
+    });
+    let notice = state(&h).notices.get(&NoticeKind::Project).unwrap();
+    let (what, shown) = (notice.what.clone(), notice.impact.clone());
+    eprintln!("the load's notice: {what:?}, {shown:?}");
+    assert_eq!(what, "This project can't be opened");
+    assert!(shown.contains("q_per_m"), "the bound on q in {shown:?}");
+    drawable(&h, &shown).unwrap_or_else(|e| panic!("the load's notice: {e}"));
+    assert!(shown.contains("/m"), "the per-metre unit in {shown:?}");
+    let why = must_fail("core's own words at load", drawable(&h, &core_words));
+    eprintln!("core's words at load: {why}");
     finish(h);
+}
+
+/// `project` saved to a file of its own, on a thread off the UI's (a
+/// save waits through `may_block`, as a load does), then its first media's
+/// `source.tune.q_per_m` written `q` in the file's JSON, past the bound
+/// `validate` keeps: the file's path. A project file as a hand's edit or
+/// an older build might leave it.
+fn q_out_of_bounds(project: &spherecut_core::project::Project, q: f64) -> PathBuf {
+    let dir = common::tmp().join("q-out-of-bounds");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("q-{q}.spherecut"));
+    std::thread::scope(|s| {
+        s.spawn(|| file::save(project, &path).unwrap())
+            .join()
+            .unwrap();
+    });
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    *json
+        .pointer_mut("/project/media/0/source/tune/q_per_m")
+        .expect("the first media's q") = q.into();
+    std::fs::write(&path, serde_json::to_vec_pretty(&json).unwrap()).unwrap();
+    path
 }
 
 /// Whether the pane holds no number: no SpinButton, slider or switch.

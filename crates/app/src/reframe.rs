@@ -1073,13 +1073,15 @@ impl AppState {
             }
             Poll::Done(Ok(loaded)) => loaded,
             Poll::Done(Err(why)) => {
+                // A file whose q breaks a rule is refused in core's words,
+                // "m⁻¹" and all, which egui's fonts can't draw.
                 self.notices.push(
                     Notice::new(
                         NoticeKind::Project,
                         Severity::Error,
                         "This project can't be opened",
                     )
-                    .impact(why),
+                    .impact(crate::stitch::drawable(&why)),
                 );
                 return;
             }

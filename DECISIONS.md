@@ -13832,10 +13832,12 @@ release kept that as a step.
 numbers write a value that rounds to zero as "0.00", never "-0.00":
 lens B's pitch after an Alt drag up the seam, −1.8e-16°, read "-0.00°".
 And egui's own fonts have no glyph for the "⁻" of core's "m⁻¹", which
-the bound on q and the coverage rule write: the pane's refusal line and
-an edit's "not done" notice showed a box there. The window writes the
-unit "/m", as the estimate's line already did (`stitch::drawable`,
-`stitch::PER_METRE`); core's words are as they were. The Distance
+the bound on q and the coverage rule write: the pane's refusal line, an
+edit's "not done" notice and the "This project can't be opened" notice
+of a project file left with q past its bound showed a box there. The
+window writes the unit "/m", as the estimate's line already did
+(`stitch::drawable`, `stitch::PER_METRE`); core's words are as they
+were. The Distance
 slider draws no value or unit, so it showed none.
 
 ## D77. A slot's 8-bit planes can't be rendered to: RADV's DCC and odin's wrong luma blocks

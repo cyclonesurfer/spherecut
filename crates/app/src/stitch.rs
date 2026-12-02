@@ -297,8 +297,9 @@ pub const PER_METRE: &str = "/m";
 /// Words of core's, a `Problem`'s, as the window draws them: its
 /// per-metre unit, " m⁻¹", written [`PER_METRE`] ("at q = 3.34/m"), and
 /// the rest as written. The words of the bound on q and of the coverage
-/// rule carry it, which the pane's refusal line and an edit's "not done"
-/// notice show.
+/// rule carry it, which the pane's refusal line, an edit's "not done"
+/// notice and a project file's "This project can't be opened" notice
+/// show (a file a hand or an older build left with q past the bound).
 pub fn drawable(words: &str) -> String {
     words.replace(" m⁻¹", PER_METRE).replace("m⁻¹", PER_METRE)
 }
