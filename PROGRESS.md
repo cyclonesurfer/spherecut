@@ -6281,19 +6281,19 @@ run again in each group's own build):
   (hfov 1.9902 rad at morph 0.1754), each with a control. T20: an Alt
   drag back to its press records nothing (a turn under `LEAST_TURN_RAD`,
   1e-9 rad, previews the press's tune), where it recorded a step with
-  one of lens B's angles 1.77e-16° off. T10's app half: `fine_tune::turned`'s doc had the
-  parallax backwards; `turned` takes a `RigBuild` now, and a lib test
-  holds its second pass (under `AsStored` both passes keep lens B's
-  point to 5.68e-14 texels, the first alone 0.2228 off). T18: the end to
-  end seeks to frame 4 (1001/7500 s) before `look`, where it compared
-  frame 0 with frame 0 on a still scene; T27: its one-step controls are
-  given real steps. The pane, rendered under xvfb-run, which nobody had
-  looked at: a field read "-0.00°" after a drag
-  (`inspector::unsigned_zero`), and egui's fonts have no "⁻" for core's
-  "m⁻¹", which drew a box in the pane's refusal line, an edit's "not
-  done" notice and, from the group's review, the "This project can't be
-  opened" notice (`stitch::drawable`, `stitch::PER_METRE`, "/m"); the
-  Distance slider draws no value or unit.
+  one of lens B's angles 1.77e-16° off. T10's app half:
+  `fine_tune::turned`'s doc had the parallax backwards; `turned` takes a
+  `RigBuild` now, and a lib test holds its second pass (under `AsStored`
+  both passes keep lens B's point to 5.68e-14 texels, the first alone
+  0.2228 off). T18: the end to end seeks to frame 4 (1001/7500 s) before
+  `look`, where it compared frame 0 with frame 0 on a still scene; T27:
+  its one-step controls are given real steps. The pane, rendered under
+  xvfb-run, which nobody had looked at: a field read "-0.00°" after a
+  drag (`inspector::unsigned_zero`), and egui's fonts have no "⁻" for
+  core's "m⁻¹", which drew a box in the pane's refusal line, an edit's
+  "not done" notice and, from the group's review, the "This project
+  can't be opened" notice (`stitch::drawable`, `stitch::PER_METRE`,
+  "/m"); the Distance slider draws no value or unit.
 - **The sphere (e151d08 to 01f354f; T9, T10's sphere half).** T9:
   `turned_tune_turns_block_b_by_the_turn` draws q (0 to 3.34 m⁻¹), the
   feather (0 to 15°) and each lens's ξ delta (±0.15), and `turned_keeps`
