@@ -2346,9 +2346,10 @@ or find the symbol); an amendment's are at its own date.*
       and before each frame; its fit, after the decode, doesn't, and Cancel ends it before its next
       frame, decoded or fitted, or once the fit's solve in hand returns, not "at once" (T22). The
       cites are stale: 13.4's and 16's `export/src/pace.rs:131` now falls in `Pace::aside`, and
-      `Pace::stand_aside` is at pace.rs:140; `app.rs:402-404` is the player's opens, and the passes
-      are at `crates/app/src/app.rs:547-552` at 825a3de (524-529 at 2b9c23b), the export's, then
-      Estimate distance's. 13.4's kittest, `estimate_distance_stands_aside_while_playing`
+      `Pace::stand_aside` is at pace.rs:140; `app.rs:402-404` is the player's start at c6eff16 and
+      its opens at 2b9c23b (the opens are at app.rs:423-436 at 825a3de), and the passes are at
+      `crates/app/src/app.rs:547-552` at 825a3de (524-529 at 2b9c23b), the export's, then Estimate
+      distance's. 13.4's kittest, `estimate_distance_stands_aside_while_playing`
       (`crates/app/tests/estimate_pace.rs`), plays, then presses, then plays 20 steps (M3.13's
       reading of "presses it, plays 20 steps"), so it holds the stand-aside before track 0's decoder
       opens; `estimate_stands_aside_once_play_starts_mid_decode` (`crates/app/tests/fine_tune.rs`)
