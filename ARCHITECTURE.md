@@ -1137,17 +1137,27 @@ without waiting.
   the project through core's `Gesture`, the doc's `tune_preview` feeding
   the rig; released, it is one `set_stitch` of the whole tune. With no
   pair it says why in one line. Since M3.13 (`fine_tune`, D70) it has two
-  buttons under the seam view. Measure seam reads the seam of the frames
+  buttons under the seam view. Measure seam, disabled while the viewer
+  plays ("Pause to measure the seam"), reads the seam of the frames
   on screen on a worker (its own `SlotStrips` at `tier_for`'s strips, then
-  `seam::read`) and shows the reading's line and, under it, its hint
+  `seam::read`) and shows the reading's line, its px rms over the bins
+  with information and their count where some matched without it
+  ("36.8 px rms on 14 of 34 bins; …"), and, under it, its hint
   ("Mostly roll: drag lens B along the seam"), a reading dropped when the
   project, the rig or the frames on screen change. Estimate distance
   decodes about 2 s of the master around the playhead in software on a
-  worker, standing aside while the viewer plays ("Waiting while the
-  viewer plays") on `AppState.estimate_pace`, with a Cancel button, and
-  sets q in one `set_stitch` labelled "Estimate distance", its line
-  ("Distance 1.50 m (q 0.667/m) from 5 frames") saying where q was
-  clamped.
+  worker, standing aside before each frame while the viewer plays
+  ("Waiting while the viewer plays") on `AppState.estimate_pace` (its
+  fit, which follows, runs on), with a Cancel button, and sets q in one
+  `set_stitch` labelled "Estimate distance", its line ("Distance 1.50 m
+  (q 0.667/m) from 5 frames") saying where q was clamped, where the fit
+  stopped at its nearest, q 3 ("the fit's nearest: the scene may be
+  nearer"), and "(undone)" while its step is undone. It refuses a scene
+  past its reach, about 1 m⁻¹ from the q set now, or a seam a turn of
+  lens B leaves out of line (`PastReach`), and fewer than 8 of the 24
+  sectors measured (`TooFewSectors`), in the fit's words; an answer
+  that lands after the stitch changed is dropped ("The stitch changed
+  while it ran: press it again").
 * **Input.** A drag grabs the world direction under the pointer and
   keeps it there, level (Ctrl: free); on a stitched pair, since M3.13,
   an Alt-press within 8° of the seam where lens B sees the point turns
@@ -1156,7 +1166,9 @@ without waiting.
   0.005 m⁻¹ a point, each
   previewed and one `set_stitch` on release, cancelled by Escape, a lost
   drag, play, a seek or a step (an Alt-press elsewhere is the plain
-  drag); scrolling and `zoom_delta` zoom
+  drag), the view held still meanwhile (`AppState::view_held`: the view
+  keys, the wheel and a pinch do nothing) after a change of the view's
+  under way is kept as its own step; scrolling and `zoom_delta` zoom
   about the pointer; double-click plays or pauses; the keys of the Help
   menu step, jump, seek to the ends, reset the view, zoom and switch the
   projection. The pointer is mapped through the rect `prepare` draws

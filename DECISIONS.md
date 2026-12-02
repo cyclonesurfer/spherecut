@@ -9807,14 +9807,18 @@ VA-API's did.
 
 *Updated 2026-12-01 by D70 (M3.13):* Estimate distance, the Stitch
 pane's second job that decodes (D70's note of this date), stands aside
-as the export does: `Pace::stand_aside` runs before it opens its
-decoders and before each frame, so it starts nothing while the viewer
-plays, the frame in flight finishes, Cancel still ends it at once, and
-the pane says "Waiting while the viewer plays". It stands aside on a
-second `Pace` of its own, `AppState::estimate_pace`, which the UI passes
-each pass beside the export's, with the viewer's wish to play and
-neither held nor led, so that the export's counts and tests stay the
-export's (`crates/app/tests/estimate_pace.rs`). The exposure analysis
+as the export does while it decodes: `Pace::stand_aside` runs before
+it opens its decoders and before each frame, so it decodes nothing more
+while the viewer plays, the frame in flight finishes, Cancel still ends
+it there, and the pane says "Waiting while the viewer plays". Its fit,
+which follows the decode (`sector_q`), doesn't stand aside: play pressed
+while it fits shows that line while the fit runs on, and its answer is
+taken as it lands; Cancel then ends it before the fit's next frame, or
+once the solve in hand returns, since a solve can't be stopped. It
+stands aside on a second `Pace` of its own, `AppState::estimate_pace`,
+which the UI passes each pass beside the export's, with the viewer's
+wish to play and neither held nor led, so that the export's counts and
+tests stay the export's (`crates/app/tests/estimate_pace.rs`). The exposure analysis
 that would stand aside the same way is M3.15's.
 
 *Updated 2026-12-02 (M3.13's fix round):* which test holds which of the
@@ -13792,12 +13796,16 @@ t + 1 s, fits 5 of those frames (`seam::fit::distance::sector_q`), and
 ends in one `set_stitch` labelled "Estimate distance", q clamped to
 `bounds::Q_PER_M` with "clamped from" in its line where it was; a tune
 changed while it ran drops it ("The tune changed while it ran: press it
-again"), and Cancel ends it at once. 13.4's "1440×128" target and its
-"DEBUG 4 and 5" are superseded by amendment 5 and the tier: Measure seam
-draws `StripSpec`'s grid at Tier 1 or Tier 2 as the source's scale
-chooses, never a 1440 × 128 target or debug modes 4 and 5 (D65's note
-of this date). The Revisit's "M3.13 adds Alt-drag, Measure seam and
-Estimate distance" has come; `crates/app/tests/fine_tune.rs`'s
+again"), and Cancel ends it before its next frame, decoded or fitted,
+or once the fit's solve in hand returns: the decode stands aside while
+the viewer plays, the fit doesn't (D56's note of this date). 13.4's
+"1440×128" target and its "DEBUG 4 and 5" are superseded by amendment 5
+and the tier: Measure seam draws `StripSpec`'s grid at Tier 1 or Tier 2
+as the source's scale chooses, never a 1440 × 128 target, and not the
+view's debug modes 4 and 5: the strip pass takes `DebugMode::Lens0` and
+`Lens1` only to pick the block whose strip it draws, in linear light at
+unit gain (D65's note of this date). The Revisit's "M3.13 adds
+Alt-drag, Measure seam and Estimate distance" has come; `crates/app/tests/fine_tune.rs`'s
 `fine_tune_end_to_end_on_one_fixture` holds the three on one fixture,
 with look's mode seam reading the same roll.
 

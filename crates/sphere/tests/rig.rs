@@ -21,8 +21,10 @@
 //! as each case lists 2304 values and their twin groups (about 1 ms a
 //! case), and the edge scan a fortieth, as each scans every texel of
 //! eight edges (about 2.5 ms). The budget is wall time on the 4-core
-//! cloud box with nothing else running: the three files take about 66 s
-//! of CPU between them, this one 45 s, so builds beside them stretch it.
+//! cloud box with nothing else running: since M3.13's fix round the
+//! three files take about 95 to 96 s of CPU between them, this one 68 to
+//! 69 s, and 33.4 to 34.3 s of wall time quiet, over the 30 s; builds
+//! beside them stretch it.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

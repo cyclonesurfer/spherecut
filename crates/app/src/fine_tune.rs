@@ -3,8 +3,9 @@
 //! each, and the two jobs, which never make the UI wait. Measure seam
 //! draws its strips from the viewer's slots into targets of its own and
 //! reads them back on a worker; Estimate distance decodes on a worker and
-//! stands aside while the viewer plays, on a pace of its own beside the
-//! export's.
+//! stands aside while the viewer plays, before each frame it decodes, on
+//! a pace of its own beside the export's. Its fit, which follows, doesn't
+//! stand aside: play pressed then shows [`WAITING`] while the fit runs on.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -46,7 +47,8 @@ pub const ESTIMATE_STEP: &str = "Estimate distance";
 pub const MEASURE_SEAM: &str = "Measure seam";
 /// Estimate distance's button.
 pub const ESTIMATE_DISTANCE: &str = "Estimate distance";
-/// The button that ends Estimate distance at once.
+/// The button that ends Estimate distance: before its next frame,
+/// decoded or fitted, or once the fit's solve in hand returns.
 pub const CANCEL: &str = "Cancel";
 /// The pane's line while Measure seam runs.
 pub const MEASURING: &str = "Measuring the seam…";
@@ -595,7 +597,8 @@ pub(crate) fn rows(s: &mut AppState) -> Rows {
 
 /// The seam rows, under the seam view's switches: Measure seam and
 /// Estimate distance on one row, each disabled with [`NEEDS_PAIR`] as its
-/// hover text while the pass drew no stitched pair, and while it runs;
+/// hover text while the pass drew no stitched pair, and while it runs,
+/// and Measure seam with [`PAUSE_TO_MEASURE`] while the viewer plays;
 /// under them Measure seam's line while it runs ([`MEASURING`]), then the
 /// frame time it measured at and the reading's line and hint line in
 /// `spherecut_render`'s words, or why it couldn't; and Estimate
@@ -863,8 +866,9 @@ pub(crate) fn estimate_distance(s: &mut AppState) {
 }
 
 /// Cancel: Estimate distance's flag set, which interrupts its decoders'
-/// reads, ends its stand-aside at the UI's next pass and stops its fit;
-/// the job itself is polled away as it ends, showing nothing.
+/// reads, ends its stand-aside at the UI's next pass and stops its fit
+/// before the fit's next frame (a solve in hand runs to its end: it can't
+/// be stopped); the job itself is polled away as it ends, showing nothing.
 pub(crate) fn cancel_estimate(s: &mut AppState) {
     if let Some(e) = &s.reframe.stitch.estimating {
         e.cancelled.store(true, Ordering::Relaxed);

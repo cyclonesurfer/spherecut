@@ -838,8 +838,10 @@ fixes with a reviewer between them.
   260 s and 240 s of CPU.
 - 22.1's 30 s for `rig.rs`, `unified.rs` and `lens_against_sphere.rs`
   at 100k is wall time on an idle 4-core box; the three cost about 66 s
-  of CPU (38.4 s wall at a load of 12). Most of `rig.rs`'s is
-  `Rig::build`'s θ_frame search. 19.6 says "in release" where these run
+  of CPU (38.4 s wall at a load of 12). Since M3.13's fix round, whose
+  `turned_tune` property draws q, the feather and the ξ deltas too, they
+  cost about 95 to 96 s of CPU and 33.4 to 34.3 s quiet: over the 30 s.
+  Most of `rig.rs`'s is `Rig::build`'s θ_frame search. 19.6 says "in release" where these run
   in debug.
 - Joined with M3.1 at merge: `render_lens_coded` holds each truth it
   codes to `check_clear` (7.1's "synth asserts ... for every truth it
@@ -1517,7 +1519,9 @@ decision record and docs.
   0.974). The NCC check's control is track 1 showing another scene
   (0.0846). The gross controls are told by their predicted size (the
   turn left out 90°, equidistant 5.05°, KB as equisolid 18.16° apart), a
-  misregistration of 16.2, 11.5 and 13.0 px, and failing the ideal.
+  misregistration of 16.2, 11.5 and 13.0 px (16.2, 11.4 and 13.0 since
+  M3.13's fix round reads it over the bins with information, D65), and
+  failing the ideal.
   "NCC < 0.5" holds only as "implies gross", for 8.2, for 10.5's
   `dfish_rect_seam` controls, and for M3.6's stage G and 8.6's gross
   rule, which should not lean on a collapse until a scene that neither
@@ -1779,7 +1783,8 @@ the 16-sample floor), all taken.
   0.5° about +Y, PSNR and SSIM on SeamLines and Grid (29.58 and 24.09
   dB); a stitch that slips 1° already (1.107 dB); "{name}, the
   misregistration" over the 24 planted rows (0.353 to 9.923 px) and the
-  3 gross (11.50 to 16.17 px); the tracks swapped, a bin predicted for
+  3 gross (11.50 to 16.17 px; 11.44 to 16.17 since M3.13's fix round,
+  D65); the tracks swapped, a bin predicted for
   each (44 of 72); track 1 showing another scene, each predicted bin
   measured (13 of 72 unmeasured; the test's comment still says few are
   measured); the yaw's field against the pitch's prediction (1.904 px);
@@ -1840,7 +1845,8 @@ a0, a frame late a1 −0.3341° for −0.3336° (0.0194), V6 read as {D5D6, D7
 by axis} d1 −1.8129° for −1.8139° (0.0484, the largest), the tracks
 swapped 0.0358 over 44 bins (9.923 px, worst bin 0.0715 px); 24 rows in
 0.016 to 0.048 px against 0.05. Other scene 59 valid bins, none
-informed, 6.51 px rms.
+informed, 6.51 px rms (since M3.13's fix round, which reads it over the
+bins with information, no misregistration: D65).
 
 `cargo xtask check` gained 3 test binaries (`instrument`,
 `reference_rig` and `seam`, all render's) and about 13 s of tests
@@ -4401,7 +4407,8 @@ M3.10.
   ring as its control (0.70 to 0.79), and h = 0 shows as at least 4 LSB
   between neighbours on all four views and at least 8 two bins apart on
   −X, +Y and −Y (+X's 6.28 is recorded). Registration reads V6 at 384²
-  (0.0475 px as rendered, within 0.1; 5 and 20 of 72 bins unmeasured,
+  (0.0475 px as rendered, 0.0476 since M3.13's fix round, within 0.1; 5
+  and 20 of 72 bins unmeasured,
   recorded). Of the layouts, NV12 and I420 are identical and P010 is
   held by the CPU rule (55.18 dB). `lens_1_at` puts its gains on in
   linear light. `bench_stitch_pass` (P-SHADE) has a smoke run on
