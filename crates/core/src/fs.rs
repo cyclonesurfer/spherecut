@@ -638,9 +638,26 @@ pub fn free_space(path: &Path) -> io::Result<u64> {
 /// metadata and never by the path again. A caller still caps its read at
 /// `max`, since a file may grow after the check: the project file's load
 /// takes the cap and one byte more.
-#[expect(unused_variables, reason = "M3.16 unit (a) writes the body")]
 pub fn open_regular(path: &Path, max: u64) -> io::Result<File> {
-    todo!("M3.16 unit (a)")
+    may_block("opening a file");
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(OFlags::NONBLOCK.bits() as i32)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file (a folder, a pipe or a device, say)",
+        ));
+    }
+    if meta.len() > max {
+        return Err(io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            format!("larger than {max} bytes"),
+        ));
+    }
+    Ok(file)
 }
 
 impl Drop for TempFile {
@@ -1214,9 +1231,106 @@ mod tests {
         }
     }
 
+    /// `open_regular` (M3 plan 17's stitch profile load): a regular file
+    /// of at most `max` bytes opens, through a link too, and reads back;
+    /// one byte past `max` is refused `FileTooLarge`, a folder and a FIFO
+    /// with no writer `InvalidInput`, the FIFO at once on a thread held
+    /// to a deadline, and a missing name is `NotFound`; on the UI thread
+    /// it panics before it opens anything. Controls: the refusal check
+    /// run on a plain `File::open`, which opens the folder and the large
+    /// file, fails; so does the panic check on a thread not marked.
     #[test]
-    #[ignore = "M3.16 unit (a)"]
     fn open_regular_opens_a_file_and_refuses_a_fifo_a_folder_and_a_large_file_without_waiting() {
-        todo!()
+        use std::io::Read;
+        use std::sync::mpsc;
+
+        use rustix::fs::{CWD, FileType, Mode, mknodat};
+        use spherecut_testkit::control::must_fail;
+
+        use crate::blocking::{OnBlock, mark_ui_thread_with};
+
+        /// The check: `opened` is refused with `kind`.
+        fn refused(opened: io::Result<File>, kind: io::ErrorKind) -> Result<(), String> {
+            match opened {
+                Err(e) if e.kind() == kind => Ok(()),
+                Err(e) => Err(format!("refused otherwise: {e}")),
+                Ok(_) => Err("opened".into()),
+            }
+        }
+
+        const MAX: u64 = 64;
+        let dir = tmpdir("open-regular");
+        let exact = dir.join("exact");
+        std::fs::write(&exact, [7u8; 64]).unwrap();
+        let mut bytes = Vec::new();
+        open_regular(&exact, MAX)
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        assert_eq!(bytes, [7u8; 64]);
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&exact, &link).unwrap();
+        open_regular(&link, MAX).unwrap();
+
+        let large = dir.join("large");
+        std::fs::write(&large, [7u8; 65]).unwrap();
+        refused(open_regular(&large, MAX), io::ErrorKind::FileTooLarge).unwrap();
+        refused(open_regular(&dir, MAX), io::ErrorKind::InvalidInput).unwrap();
+        refused(
+            open_regular(&dir.join("missing"), MAX),
+            io::ErrorKind::NotFound,
+        )
+        .unwrap();
+        // The controls: Linux's plain open opens a folder, and a file of
+        // any size.
+        must_fail(
+            "File::open of a folder",
+            refused(File::open(&*dir), io::ErrorKind::InvalidInput),
+        );
+        must_fail(
+            "File::open of a file past the bound",
+            refused(File::open(&large), io::ErrorKind::FileTooLarge),
+        );
+
+        // A FIFO with no writer, refused at once.
+        let fifo = dir.join("fifo");
+        mknodat(CWD, &fifo, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let at = fifo.clone();
+        std::thread::spawn(move || {
+            tx.send(refused(open_regular(&at, MAX), io::ErrorKind::InvalidInput))
+                .ok();
+        });
+        match rx.recv_timeout(Duration::from_secs(1)) {
+            Ok(r) => r.unwrap(),
+            Err(_) => {
+                // Let the stuck open go before failing.
+                OpenOptions::new().write(true).open(&fifo).ok();
+                panic!("opening a FIFO waited for a writer for 1 s");
+            }
+        }
+
+        // On a thread marked as the UI thread, a panic first.
+        let on_thread = |marked: bool| {
+            let path = exact.clone();
+            std::thread::spawn(move || {
+                if marked {
+                    mark_ui_thread_with(OnBlock::Panic);
+                }
+                open_regular(&path, MAX).map(drop)
+            })
+            .join()
+        };
+        let e = on_thread(true).unwrap_err();
+        let message = e.downcast_ref::<String>().cloned().unwrap_or_default();
+        assert!(
+            message.starts_with("opening a file would block the UI thread"),
+            "{message}"
+        );
+        // The control: on a thread not marked, the same call returns.
+        must_fail(
+            "open_regular on a thread not marked",
+            on_thread(false).is_err(),
+        );
     }
 }
