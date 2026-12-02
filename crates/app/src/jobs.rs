@@ -78,6 +78,12 @@ impl<T: Send + 'static> Job<T> {
 }
 
 impl<T> Job<T> {
+    /// Whether the job's thread has ended, its result sent if it had one:
+    /// true with no thread. Never waits, and takes nothing.
+    pub fn finished(&self) -> bool {
+        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
     /// The job's thread, if it hasn't ended.
     pub fn into_thread(self) -> Option<JoinHandle<()>> {
         self.thread.filter(|h| !h.is_finished())

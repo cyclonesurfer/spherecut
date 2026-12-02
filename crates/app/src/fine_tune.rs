@@ -55,8 +55,11 @@ pub const ESTIMATING: &str = "Estimating the distance…";
 pub const WAITING: &str = "Waiting while the viewer plays";
 /// Why Measure seam can't measure: the viewer shows no stitched pair.
 pub const NEEDS_PAIR: &str = "Measure seam needs the pair stitched in the viewer";
-/// Why an answer was dropped: the tune changed while its job ran.
-pub const TUNE_CHANGED: &str = "The tune changed while it ran: press it again";
+/// Why an estimate was dropped: the stitch it was pressed on changed
+/// while it ran, by an edit, an undo or a redo of the source (its tune,
+/// gains or geometry), a number of the pane's being changed, or a rig
+/// built again.
+pub const STITCH_CHANGED: &str = "The stitch changed while it ran: press it again";
 
 /// An Alt-press turns lens B only within this many degrees of the seam's
 /// plane, the strips' band of ±8°, and where lens B sees the point;
@@ -154,8 +157,17 @@ pub struct Estimating {
     /// The frames the worker has decoded.
     decoded: Arc<AtomicU64>,
     /// What the estimate is taken of: its answer is taken while the
-    /// generation, the media and the rig's revision hold.
+    /// generation, the media and the rig's revision hold, and the source
+    /// and the tune being changed below.
     key: MeasureKey,
+    /// The source as stored at the press: an edit, an undo or a redo
+    /// since, of the source's tune, gains or geometry, drops the answer
+    /// in the pass it lands, before the rig is built again of it and its
+    /// revision moves.
+    source: DualFisheye,
+    /// The pane's number being changed at the press, if one was
+    /// (`Doc::tune_preview`).
+    preview: Option<Tune>,
 }
 
 /// Why [`estimate`] gave no distance. Its words are the pane's line.
@@ -699,6 +711,7 @@ pub(crate) fn estimate_distance(s: &mut AppState) {
         return;
     }
     let (path, tracks, rig) = (media.path.clone(), source.tracks, *rig);
+    let (source, preview) = (source.clone(), doc.tune_preview);
     let cancelled = Arc::new(AtomicBool::new(false));
     let decoded = Arc::new(AtomicU64::new(0));
     let (pace, stop, count) = (
@@ -716,6 +729,8 @@ pub(crate) fn estimate_distance(s: &mut AppState) {
         cancelled,
         decoded,
         key,
+        source,
+        preview,
     });
 }
 
@@ -729,13 +744,17 @@ pub(crate) fn cancel_estimate(s: &mut AppState) {
 }
 
 /// Estimate distance's answer taken once its job has one, if the
-/// generation, the media and the rig's revision it started on hold (the
-/// frames on screen may move meanwhile: the viewer may play): one
+/// generation, the media and the rig's revision it started on hold, and
+/// the source and the tune being changed are as they were at the press
+/// (the frames on screen may move meanwhile: the viewer may play): one
 /// `set_stitch` of the stored tune with q the estimate's, clamped to
 /// `bounds::Q_PER_M`, labelled [`ESTIMATE_STEP`], and the pane's line
-/// [`estimate_line`] of it. With the key moved, [`TUNE_CHANGED`] and no
-/// edit; an error's words; nothing for a run the person cancelled. A job
-/// that ended without an answer is logged.
+/// [`estimate_line`] of it. The source is compared itself, not only
+/// through the rig's revision, which moves only as the pass builds the
+/// rig again, after this poll: an edit or an undo in the pass before the
+/// answer lands would otherwise be written over. Otherwise
+/// [`STITCH_CHANGED`] and no edit; an error's words; nothing for a run
+/// the person cancelled. A job that ended without an answer is logged.
 pub(crate) fn poll_estimate(s: &mut AppState) {
     let Some(e) = s.reframe.stitch.estimating.take() else {
         return;
@@ -765,7 +784,9 @@ pub(crate) fn poll_estimate(s: &mut AppState) {
         let source = doc.camera()?;
         let holds = generation == e.key.generation
             && media == e.key.media
-            && doc.rig_rev() == e.key.rig_rev;
+            && doc.rig_rev() == e.key.rig_rev
+            && *source == e.source
+            && doc.tune_preview == e.preview;
         holds.then(|| {
             let (lo, hi) = bounds::Q_PER_M;
             let q = d.q_per_m.clamp(lo, hi);
@@ -785,7 +806,7 @@ pub(crate) fn poll_estimate(s: &mut AppState) {
         })
     });
     let Some((q, edit)) = edit else {
-        s.reframe.stitch.estimate_said = Some(TUNE_CHANGED.to_owned());
+        s.reframe.stitch.estimate_said = Some(STITCH_CHANGED.to_owned());
         return;
     };
     if s.edit(ESTIMATE_STEP, &[edit]) {
@@ -1021,6 +1042,18 @@ pub fn estimate_decoded(s: &AppState) -> Option<u64> {
         .estimating
         .as_ref()
         .map(|e| e.decoded.load(Ordering::Relaxed))
+}
+
+/// Whether the running estimate's worker has ended, its answer sent and
+/// not yet taken by a pass; `None` with none running: what a test waits
+/// on while it runs no pass.
+#[doc(hidden)]
+pub fn estimate_finished(s: &AppState) -> Option<bool> {
+    s.reframe
+        .stitch
+        .estimating
+        .as_ref()
+        .map(|e| e.job.finished())
 }
 
 #[cfg(test)]

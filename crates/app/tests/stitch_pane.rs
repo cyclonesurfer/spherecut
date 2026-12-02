@@ -15,6 +15,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use egui::accesskit::Toggled;
@@ -26,7 +27,8 @@ use glam::{DQuat, DVec3};
 use spherecut_app::doc::{Doc, with_angle};
 use spherecut_app::fine_tune::{
     DISTANCE_DRAG_STEP, ESTIMATE_DISTANCE, ESTIMATE_FRAMES, ESTIMATE_STEP, MEASURE_SEAM,
-    NEEDS_PAIR, Q_PER_POINT, SEAM_DRAG_STEP, SeamDragKind, estimate_line,
+    NEEDS_PAIR, Q_PER_POINT, SEAM_DRAG_STEP, STITCH_CHANGED, SeamDragKind, estimate_decoded,
+    estimate_finished, estimate_line,
 };
 use spherecut_app::inspector::{Editing, Field};
 use spherecut_app::notices::NoticeKind;
@@ -3181,5 +3183,173 @@ fn estimate_distance_finds_the_distance_at_1_5_m() {
         in_view(&mut h, Role::Button, MEASURE_SEAM),
     );
     eprintln!("narrowest: {why}");
+    finish(h);
+}
+
+// M3.13's fix round (the review's T12): an estimate that lands after the
+// person changed the stitch keeps their change, and a let-go with one
+// running ends it.
+
+/// The test's own step of the distance, made while an estimate runs.
+const USERS_DISTANCE: &str = "The test's own distance";
+
+/// The stored tune's q set to `q` m⁻¹ as the test's own step,
+/// [`USERS_DISTANCE`], as a person sets it, with no pass run.
+fn set_users_distance(h: &mut H, q: f64) {
+    let mut tune = camera(h).tune;
+    tune.q_per_m = q;
+    let edits = [Edit::SetStitch {
+        media: media(h),
+        tune: Some(tune),
+        gains: None,
+        profile: None,
+    }];
+    assert!(h.state_mut().state.edit(USERS_DISTANCE, &edits));
+}
+
+/// Whether an estimate that ran across the user's distance `q` m⁻¹ kept
+/// it: since `before`, one step, [`USERS_DISTANCE`], q `q`, and the
+/// pane's line [`STITCH_CHANGED`].
+fn kept_the_users(h: &H, before: usize, q: f64) -> Result<(), String> {
+    one_step(h, before, USERS_DISTANCE)?;
+    let now = camera(h).tune.q_per_m;
+    if now != q {
+        return Err(format!("q {now:.4}, not the user's {q}"));
+    }
+    match &state(h).reframe.stitch.estimate_said {
+        Some(said) if said == STITCH_CHANGED => Ok(()),
+        other => Err(format!("the pane says {other:?}, not {STITCH_CHANGED:?}")),
+    }
+}
+
+/// Estimate distance pressed, and stepped until its worker is up.
+fn press_estimate(h: &mut H) {
+    click(h, Role::Button, ESTIMATE_DISTANCE);
+    until(h, "Estimate distance running", |h| {
+        estimate_decoded(state(h)).is_some()
+    });
+}
+
+/// Estimate distance's worker among `threads`, by its thread's name.
+fn kept_estimate(threads: &[JoinHandle<()>]) -> Result<&JoinHandle<()>, String> {
+    threads
+        .iter()
+        .find(|t| t.thread().name() == Some("estimate-distance"))
+        .ok_or_else(|| {
+            let names: Vec<_> = threads.iter().map(|t| t.thread().name()).collect();
+            format!("no estimate-distance thread among {names:?}")
+        })
+}
+
+/// The gap between the test's own passes of the estimate's pace, well
+/// under `AT_MOST`.
+const PASS: Duration = Duration::from_millis(10);
+
+/// A late estimate keeps the user's distance (M3 plan 13.4: its answer is
+/// taken only while what it was pressed on holds; M3.13's fix round, the
+/// review's T12), on `near()`, a scene at 1.5 m stitched at q 0.2: (A)
+/// the user's q of 0.5, its own step, stored while the estimate runs,
+/// with passes between it and the answer; (B) the worker done with no
+/// pass run, the user's q of 0.4 stored, then one pass, where the answer
+/// is polled before the rig is built again; each leaves one step since
+/// the press, the user's, q the user's and the pane's line
+/// [`STITCH_CHANGED`]. Control: the user's q of 0.5 stored before the
+/// press, so that the estimate runs on it and lands, given the same
+/// check. Then a let-go with an estimate up (`let_jobs_go`, as the window
+/// lets go at exit, on a close and on a load): pressed while the viewer
+/// plays, so that its worker stands aside before its first frame, and
+/// held there by the test's own passes of the estimate's pace, 10 ms
+/// apart, as a playing viewer's would be; the window's threads taken as
+/// at exit: none running after, its worker among the threads kept for
+/// the join, and ended by its cancel within 2 s while the passes go on
+/// (unkept or uncancelled, it would stand aside as long as they do).
+/// Control: the threads taken again, with no estimate up, given the same
+/// kept check.
+#[test]
+fn a_late_estimate_keeps_the_users_distance_and_a_let_go_ends_it() {
+    let _t = timed("a_late_estimate_keeps_the_users_distance_and_a_let_go_ends_it");
+    let gpu = common::gpu();
+    let (_rs, mut h) = on_the_seam(&gpu, common::near(), "late");
+
+    // Control: the user's distance stored before the press.
+    let before = done(&h);
+    set_users_distance(&mut h, 0.5);
+    h.step();
+    press_estimate(&mut h);
+    common::until_fine_tune_answer(&mut h, WAIT);
+    let why = must_fail(
+        "the user's distance stored before the press",
+        kept_the_users(&h, before, 0.5),
+    );
+    eprintln!("stored before the press: {why}");
+
+    // (A) Stored while it runs, passes between it and the answer.
+    let before = done(&h);
+    press_estimate(&mut h);
+    set_users_distance(&mut h, 0.5);
+    h.step();
+    h.step();
+    common::until_fine_tune_answer(&mut h, WAIT);
+    kept_the_users(&h, before, 0.5).unwrap();
+    eprintln!("(A) stored while it ran: kept");
+
+    // (B) The worker done with no pass run, then the edit and one pass.
+    let before = done(&h);
+    press_estimate(&mut h);
+    let began = Instant::now();
+    while estimate_finished(state(&h)) != Some(true) {
+        assert!(
+            began.elapsed() < WAIT,
+            "the estimate's worker still running after {WAIT:?}"
+        );
+        common::pace(Duration::from_millis(5));
+    }
+    eprintln!(
+        "(B) the worker ended {:.3} s after its press's step, no pass run",
+        began.elapsed().as_secs_f64()
+    );
+    set_users_distance(&mut h, 0.4);
+    h.step();
+    kept_the_users(&h, before, 0.4).unwrap();
+    eprintln!("(B) stored in the pass before its poll: kept");
+
+    // A let-go with an estimate up, pressed while the viewer plays.
+    into_view(&mut h, Role::Button, ESTIMATE_DISTANCE);
+    h.state_mut().state.toggle_play();
+    until(&mut h, "the viewer playing", |h| {
+        state(h).snapshot.want_play
+    });
+    h.get_by_role_and_label(Role::Button, ESTIMATE_DISTANCE)
+        .click();
+    h.step();
+    let pace = Arc::clone(&state(&h).estimate_pace);
+    for _ in 0..5 {
+        pace.pass(false, false, true);
+        common::pace(PASS);
+    }
+    assert_eq!(
+        (estimate_decoded(state(&h)), estimate_finished(state(&h))),
+        (Some(0), Some(false)),
+        "a broken precondition: the estimate isn't standing aside before its first frame"
+    );
+    let threads = h.state_mut().take_threads();
+    assert_eq!(estimate_decoded(state(&h)), None, "an estimate still up");
+    let kept = kept_estimate(&threads).unwrap();
+    let began = Instant::now();
+    while !kept.is_finished() {
+        assert!(
+            began.elapsed() < Duration::from_secs(2),
+            "the estimate let go of still stands aside after 2 s"
+        );
+        pace.pass(false, false, true);
+        common::pace(PASS);
+    }
+    eprintln!(
+        "let go: its worker kept and ended {:.3} s after, the passes going on",
+        began.elapsed().as_secs_f64()
+    );
+    let again = h.state_mut().take_threads();
+    let why = must_fail("no estimate up", kept_estimate(&again).map(|_| ()));
+    eprintln!("no estimate up: {why}");
     finish(h);
 }
