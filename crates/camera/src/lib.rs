@@ -24,5 +24,6 @@
 mod error;
 pub mod insta360;
 pub mod pb;
+pub mod profile;
 
 pub use error::{CameraError, Part};

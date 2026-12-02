@@ -19,6 +19,8 @@ serde.workspace = true
 # The smoke run's JSON; the settings' tests.
 serde_json.workspace = true
 spherecut-audio.workspace = true
+# The stitch profiles: list, load and save on the profile jobs (M3 plan 17, 13.5).
+spherecut-camera.workspace = true
 spherecut-core.workspace = true
 # The export window runs its jobs (M2 plan section 10.6).
 spherecut-export.workspace = true
@@ -44,10 +46,6 @@ spherecut-agent.workspace = true
 # Rung 5's reference rig, built from synth's truth where synth's types and
 # sphere's meet, never from the project (M3 plan 4.1 rule 2, 11.5).
 spherecut-boundary.workspace = true
-# The field 2 of the table's refusing row of no camera, which a test's
-# file names to be refused (M3 plan 5.3); the window's own code reaches
-# the table through media alone.
-spherecut-camera.workspace = true
 spherecut-synth.workspace = true
 # Every check's control (DECISIONS D32).
 spherecut-testkit.workspace = true

@@ -3064,3 +3064,45 @@ fn a_pair_the_lock_refuses_is_refused_by_its_field_in_every_agent_renderer() {
         }
     }
 }
+
+#[test]
+#[ignore = "M3.16 unit (c)"]
+fn apply_profile_records_the_tune_with_its_profile_as_one_undo_step() {
+    let _t = timed("apply_profile_records_the_tune_with_its_profile_as_one_undo_step");
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.16 unit (c)"]
+fn apply_profile_with_a_geometry_sets_the_source_in_one_edit() {
+    let _t = timed("apply_profile_with_a_geometry_sets_the_source_in_one_edit");
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.16 unit (c)"]
+fn apply_profile_reads_only_beneath_a_root() {
+    let _t = timed("apply_profile_reads_only_beneath_a_root");
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.16 unit (c)"]
+fn a_corrupt_profile_is_refused_bad_profile_and_never_applied() {
+    let _t = timed("a_corrupt_profile_is_refused_bad_profile_and_never_applied");
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.16 unit (c)"]
+fn another_cameras_profile_is_refused_and_another_calibrations_warns() {
+    let _t = timed("another_cameras_profile_is_refused_and_another_calibrations_warns");
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.16 unit (c)"]
+fn apply_profile_names_the_media_by_id_and_no_file_text() {
+    let _t = timed("apply_profile_names_the_media_by_id_and_no_file_text");
+    todo!()
+}

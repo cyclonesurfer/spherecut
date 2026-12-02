@@ -3144,6 +3144,8 @@ name = "spherecut-camera"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "serde",
+ "serde_json",
  "spherecut-boundary",
  "spherecut-core",
  "spherecut-sphere",
@@ -3277,6 +3279,7 @@ dependencies = [
  "serde",
  "serde_json",
  "spherecut-boundary",
+ "spherecut-camera",
  "spherecut-core",
  "spherecut-media",
  "spherecut-sphere",

@@ -207,6 +207,13 @@ fn an_old_project_renders_the_same_bytes() {
     must_fail("this build's row", row == written);
 }
 
+#[test]
+#[ignore = "M3.16 unit (a)"]
+fn a_project_whose_profile_was_deleted_renders_the_same() {
+    let _time = timed("a_project_whose_profile_was_deleted_renders_the_same");
+    todo!()
+}
+
 /// An image's bytes, hashed: every value's, in order.
 fn hash(image: &ImageF64) -> u64 {
     let mut h = Fnv64::new();

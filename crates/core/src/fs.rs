@@ -22,6 +22,10 @@
 //! [`sweep_temp_files`] can tell one a killed writer left (whose lock the
 //! kernel let go) from one that is still being written: it removes only
 //! those whose lock it can take and that are more than [`SWEEP_AGE`] old.
+//!
+//! [`open_regular`], the one helper here for reading, opens a file without
+//! waiting on a pipe or a device, and only when it is a regular file of at
+//! most a given size.
 
 use std::fs::{File, OpenOptions, Permissions, TryLockError};
 use std::hash::{BuildHasher, RandomState};
@@ -620,6 +624,25 @@ pub fn free_space(path: &Path) -> io::Result<u64> {
     Ok(s.f_bavail.saturating_mul(s.f_frsize))
 }
 
+/// `path` opened to read, without waiting on what it names, and only when
+/// it is a regular file of at most `max` bytes (M3 plan 17: a stitch
+/// profile's load is its first caller, since camera has no rustix).
+///
+/// It calls [`may_block`] first, as [`free_space`] does, so that a call on
+/// the UI thread panics (DECISIONS D62, D34). It opens with `O_NONBLOCK`,
+/// as the project file's load does, so that a FIFO with no writer is
+/// refused at once and never waited on, and it follows a symbolic link as
+/// any open does. What isn't a regular file is refused with
+/// [`io::ErrorKind::InvalidInput`] and a file of more than `max` bytes with
+/// [`io::ErrorKind::FileTooLarge`], both judged on the opened file's
+/// metadata and never by the path again. A caller still caps its read at
+/// `max`, since a file may grow after the check: the project file's load
+/// takes the cap and one byte more.
+#[expect(unused_variables, reason = "M3.16 unit (a) writes the body")]
+pub fn open_regular(path: &Path, max: u64) -> io::Result<File> {
+    todo!("M3.16 unit (a)")
+}
+
 impl Drop for TempFile {
     fn drop(&mut self) {
         if !self.persisted
@@ -1189,5 +1212,11 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    #[ignore = "M3.16 unit (a)"]
+    fn open_regular_opens_a_file_and_refuses_a_fifo_a_folder_and_a_large_file_without_waiting() {
+        todo!()
     }
 }

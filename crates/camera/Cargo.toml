@@ -8,6 +8,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The stitch profile's JSON (M3 plan 17).
+serde.workspace = true
+serde_json.workspace = true
 spherecut-core.workspace = true
 # The types a file's calibration and the built-in geometry become
 # (insta360::to_calibration, insta360::known; D61's "from M3.5 on").

@@ -19,6 +19,7 @@ pub mod notices;
 pub mod overlay;
 pub mod overview;
 pub mod panes;
+pub mod profile;
 pub mod proto;
 pub mod reframe;
 pub mod run;
