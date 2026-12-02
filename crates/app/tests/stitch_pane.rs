@@ -2469,11 +2469,16 @@ fn off_in_pixels(h: &H, rig: &Rig, at: egui::Pos2, texel: glam::DVec2) -> Result
 }
 
 /// The seam drag keeps lens B's point under the cursor (M3 plan 13.4;
-/// 22.1's "within 0.5 px"), on `near()`, where q is 0.2 m⁻¹ and the
-/// centres move with lens B's turn: after an Alt drag of 20 points down
-/// the seam's line, lens B's texel under the cursor under the end rig is
-/// within 0.5 of the viewer's pixels of its texel under the press under
-/// the start rig. Control: the same distance read against the start rig
+/// 22.1's "within 0.5 px"), on `near()`, where q is 0.2 m⁻¹: after an Alt
+/// drag of 20 points down the seam's line, lens B's texel under the
+/// cursor under the end rig is within 0.5 of the viewer's pixels of its
+/// texel under the press under the start rig. It holds the turn's sign
+/// and size, not `fine_tune::turned`'s second pass: `near()` reads its
+/// translation as stored, so lens B's centre stays put as it turns, and
+/// the first pass alone is about 0.01 texels off at q 0.2, well within
+/// the bound (the review's T10; the app's lib test
+/// `the_second_pass_keeps_the_point_where_the_centre_stays` holds the
+/// second pass). Control: the same distance read against the start rig
 /// at the release point, which the cursor moved 20 points from.
 #[test]
 fn an_alt_drag_keeps_its_point_under_the_cursor() {

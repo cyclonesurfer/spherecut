@@ -341,25 +341,34 @@ fn sides_of(rig: &Rig) -> [u32; 2] {
     sides
 }
 
-/// `start` with lens B turned by `turn` in the rig frame so that what it
-/// showed along the press's direction `d0`, its ray `ray` there, it shows
-/// along `turn · d0`: [`Rig::turned_tune`] of the turn, then once more
-/// through the rig rebuilt under that tune, since lens B's centre turns
-/// with it (`TranslationConv::CameraCentre`) and moves the point by the
-/// parallax at q; lens B's angles held to ±`bounds::YPR_DEG` each. None
-/// where the source gives `Rig::build` nothing to turn.
-fn turned(
-    source: &DualFisheye,
-    start: &Tune,
-    sides: [u32; 2],
-    turn: DQuat,
-    d0: DVec3,
-    ray: DVec3,
-) -> Option<Tune> {
-    let cal = source.calibration.calibration();
-    let geo = &source.geometry;
-    let first = Rig::turned_tune(&cal, geo, start, source.front_track, 1, turn).ok()?;
-    let rig = Rig::build(&cal, geo, &first, source.front_track, sides).ok()?;
+/// `start`'s tune with lens B turned by `turn` in the rig frame so that
+/// what it showed along the press's direction `d0`, its ray `ray` there
+/// under `start`'s rig, it shows along `turn · d0`; lens B's angles held
+/// to ±`bounds::YPR_DEG` each, where the promise gives way. None where
+/// `start` gives `Rig::build` nothing to turn.
+///
+/// [`Rig::turned_tune`] turns lens B's rays from its own centre c_b by
+/// `turn`. That alone keeps the point at q where c_b turns with the lens:
+/// under stored extrinsics read as `TranslationConv::CameraCentre`, where
+/// both centres, ±c₁/2, turn, and lens A's point at q moves by the
+/// parallax of its own centre's turn. Elsewhere c_b stays put and lens
+/// B's point lands off `turn · d0` by the parallax of
+/// q · (turn · c_b − c_b): under `TranslationConv::AsStored`, which the
+/// X5's row and synth's fixtures read, and under fitted extrinsics, which
+/// read t₁ as stored. So a second pass builds the rig under the first
+/// tune and turns lens B once more, by the turn that carries the rig
+/// direction lens B now takes `ray` along onto the one from c_b towards
+/// the point along `turn · d0`. Where c_b stays put that lands lens B's
+/// ray along `turn · d0` on `ray` to rounding; where it turns with the
+/// lens the second turn is the identity. The lib test
+/// `the_second_pass_keeps_the_point_where_the_centre_stays` holds both on
+/// synth's X5-like camera for a 5° turn at q 3.34 m⁻¹: the two passes
+/// 6e-14 texels off where the first alone is 0.22 texels off, and lens
+/// A's point moved 0.24 texels under CameraCentre.
+fn turned(start: &RigBuild<'_>, turn: DQuat, d0: DVec3, ray: DVec3) -> Option<Tune> {
+    let (cal, geo, front) = (start.calibration, start.geometry, start.front_track);
+    let first = Rig::turned_tune(cal, geo, start.tune, front, 1, turn).ok()?;
+    let rig = Rig::build(cal, geo, &first, front, start.sides).ok()?;
     // The ray lens B now takes along the cursor's direction, against the
     // press's: the turn that brings the first onto the second.
     let b = &rig.lenses[1];
@@ -369,7 +378,7 @@ fn turned(
         Some(u) => DQuat::from_rotation_arc(want.normalize(), u),
         None => DQuat::IDENTITY,
     };
-    let mut tune = Rig::turned_tune(&cal, geo, start, source.front_track, 1, fix * turn).ok()?;
+    let mut tune = Rig::turned_tune(cal, geo, start.tune, front, 1, fix * turn).ok()?;
     let most = bounds::YPR_DEG;
     for a in &mut tune.lenses[1].ypr_deg {
         *a = a.clamp(-most, most);
@@ -416,15 +425,15 @@ pub(crate) fn seam_drag_to(s: &mut AppState, p: DVec2, y: f32) {
                 crate::stitch::preview(s, drag.start_tune, step_of(drag.kind));
                 return;
             }
-            let sides = sides_of(rig);
-            let Some(t) = turned(
-                source,
-                &drag.start_tune,
-                sides,
-                turn,
-                drag.grab.world,
-                drag.ray,
-            ) else {
+            let cal = source.calibration.calibration();
+            let start = RigBuild {
+                calibration: &cal,
+                geometry: &source.geometry,
+                tune: &drag.start_tune,
+                front_track: source.front_track,
+                sides: sides_of(rig),
+            };
+            let Some(t) = turned(&start, turn, drag.grab.world, drag.ray) else {
                 return;
             };
             t
@@ -1228,20 +1237,22 @@ mod tests {
     use std::sync::Arc;
 
     use glam::{DQuat, DVec3};
-    use spherecut_boundary::sphere_rig;
+    use spherecut_boundary::{calibration, geometry, sphere_rig};
+    use spherecut_core::project::bounds;
     use spherecut_media::backend::FfmpegBackend;
     use spherecut_playback::PlayerConfig;
     use spherecut_render::Gpu;
+    use spherecut_render::seam::RigBuild;
     use spherecut_sphere::grab;
     use spherecut_sphere::perspective::{Lens, Projection};
-    use spherecut_sphere::rig::{Rig, Tune};
+    use spherecut_sphere::rig::{Geometry, Rig, TranslationConv, Tune};
     use spherecut_synth::lens::{X5_LIKE_SIDE, x5_like, x5_like_planted};
     use spherecut_testkit::control::must_fail;
 
     use super::{
         ESTIMATE_STEP, Estimating, MAY_BE_NEARER, MeasureKey, STITCH_CHANGED, SeamDrag,
         SeamDragKind, UNDONE, estimate_line, hold_seam_drag_for_driver, near_seam, poll_estimate,
-        rows, seam_drag_cancel, seam_drag_release,
+        rows, seam_drag_cancel, seam_drag_release, turned,
     };
     use crate::app::{AppParts, AppState, DoctorRun, SpherecutApp};
     use crate::doc::Doc;
@@ -1306,6 +1317,118 @@ mod tests {
         assert_eq!(between, "Distance 1.50 m (q 0.667/m) from 1 frame");
         let why = must_fail("the answer at 1.5 m", says_nearer(&between));
         eprintln!("at 1.5 m: {why}");
+    }
+
+    /// Lens `b`'s texel along `d` under the rig `start` builds with `tune`
+    /// in place of its own.
+    fn texel(start: &RigBuild<'_>, tune: &Tune, b: usize, d: DVec3) -> glam::DVec2 {
+        let (cal, geo) = (start.calibration, start.geometry);
+        Rig::build(cal, geo, tune, start.front_track, start.sides)
+            .unwrap()
+            .texel(b, d)
+            .expect("the lens sees the direction")
+    }
+
+    /// Whether lens B shows along `turn · d0` under `tune` what it showed
+    /// along `d0` under `start`'s own tune, within 1e-6 texels: how far
+    /// off it is.
+    fn keeps_the_point(
+        start: &RigBuild<'_>,
+        tune: &Tune,
+        turn: DQuat,
+        d0: DVec3,
+    ) -> Result<f64, String> {
+        let off = (texel(start, tune, 1, turn * d0) - texel(start, start.tune, 1, d0)).length();
+        if off <= 1e-6 {
+            Ok(off)
+        } else {
+            Err(format!("lens B's point {off:.4} texels off"))
+        }
+    }
+
+    /// Whether the tunes `first` and `second` are one: lens B's angles
+    /// within 1e-9° each, and the rest the same.
+    fn one_turn(first: &Tune, second: &Tune) -> Result<(), String> {
+        let (a, b) = (first.lenses[1].ypr_deg, second.lenses[1].ypr_deg);
+        let mut rest = *second;
+        rest.lenses[1].ypr_deg = a;
+        if a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 1e-9) && rest == *first {
+            Ok(())
+        } else {
+            Err(format!("lens B's angles {b:?} against {a:?}"))
+        }
+    }
+
+    /// [`turned`]'s second pass (M3 plan 13.4; the review's T10), on
+    /// synth's X5-like camera with front track 0 at q 3.34 m⁻¹
+    /// (`bounds::Q_PER_M`'s top): a 5° turn about the seam's normal Z
+    /// of the press's direction X, on the seam.
+    /// - Under the camera's own `TranslationConv::AsStored`, where lens
+    ///   B's centre stays put as lens B turns, lens B shows along turn · X
+    ///   under [`turned`]'s tune what it showed along X under the start's,
+    ///   within 1e-6 texels. Control: `Rig::turned_tune` alone, the first
+    ///   pass, given the same check.
+    /// - Under `CameraCentre`, where lens B's centre turns with it, the
+    ///   second turn is the identity: [`turned`]'s tune is the first
+    ///   pass's within 1e-9°, and keeps the point. Control: the AsStored
+    ///   pair of tunes given that check. How far lens A's point moves
+    ///   there, its centre turning too, is printed.
+    #[test]
+    fn the_second_pass_keeps_the_point_where_the_centre_stays() {
+        let camera = x5_like();
+        let cal = calibration(&camera);
+        let stored = geometry(&x5_like_planted(), camera.generation());
+        assert_eq!(stored.tz, TranslationConv::AsStored, "synth's X5-like tz");
+        let centre = Geometry {
+            tz: TranslationConv::CameraCentre,
+            ..stored.clone()
+        };
+        let tune = Tune {
+            q_per_m: bounds::Q_PER_M.1,
+            ..Tune::default()
+        };
+        let (d0, turn) = (DVec3::X, DQuat::from_rotation_z(5f64.to_radians()));
+        let start = |geo| RigBuild {
+            calibration: &cal,
+            geometry: geo,
+            tune: &tune,
+            front_track: 0,
+            sides: [X5_LIKE_SIDE; 2],
+        };
+        // The first pass alone and both, from the press's ray.
+        let passes = |start: &RigBuild<'_>| {
+            let rig = Rig::build(&cal, start.geometry, &tune, 0, start.sides).unwrap();
+            let first = Rig::turned_tune(&cal, start.geometry, &tune, 0, 1, turn).unwrap();
+            let both = turned(start, turn, d0, rig.ray(1, d0)).expect("a tune");
+            (first, both)
+        };
+
+        let held = start(&stored);
+        let (first, both) = passes(&held);
+        let off = keeps_the_point(&held, &both, turn, d0).unwrap();
+        let why = must_fail(
+            "the first pass alone where lens B's centre stays",
+            keeps_the_point(&held, &first, turn, d0),
+        );
+        eprintln!(
+            "AsStored: both passes {off:.2e} texels off; the first alone: {why}; lens B's \
+             angles {:?} from the first pass's {:?}",
+            both.lenses[1].ypr_deg, first.lenses[1].ypr_deg
+        );
+
+        let turning = start(&centre);
+        let (first_c, both_c) = passes(&turning);
+        one_turn(&first_c, &both_c).unwrap();
+        let off = keeps_the_point(&turning, &both_c, turn, d0).unwrap();
+        let why = must_fail(
+            "the AsStored passes given the one-turn check",
+            one_turn(&first, &both),
+        );
+        let a = (texel(&turning, &both_c, 0, d0) - texel(&turning, &tune, 0, d0)).length();
+        eprintln!(
+            "CameraCentre: the second turn the identity, {off:.2e} texels off; AsStored: {why}; \
+             lens A's point moved {a:.4} texels"
+        );
     }
 
     /// Near the seam (M3 plan 13.4): within `NEAR_SEAM_DEG` of the seam's
