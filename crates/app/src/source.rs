@@ -4,8 +4,9 @@
 //! ("Stitch it", "Treat as equirect", Swap lenses and the table's
 //! geometry), each one undo step through [`crate::doc::Doc::record`].
 //!
-//! What the window knows of a camera's file comes through media's probe
-//! report and `media::project`: the app has no camera crate of its own.
+//! The window reads a camera's file through media's probe report and
+//! `media::project`, and its stitch profiles through `camera::profile` on
+//! the profile jobs ([`crate::profile`]).
 
 use std::path::Path;
 

@@ -371,6 +371,13 @@ pub struct Controls {
     /// changing through the drag and a second "Reframe" follows the
     /// drag's step. The app never sets it.
     pub seam_drag_switching: bool,
+    /// The tests' slow profile directory (M3 plan 13.5's "a slow profile
+    /// directory (M3.16)"): every job that touches `camera::profile`, the
+    /// making job's read of the camera's default among them, waits at it
+    /// first, on its own thread, while it is shut; a job clones the `Arc`
+    /// when it is spawned. A test releases it before its window is let
+    /// go. The app never sets it.
+    pub profile_hold: Option<Arc<crate::profile::ProfileHold>>,
 }
 
 /// The app.
@@ -1248,7 +1255,7 @@ impl AppState {
     }
 
     /// Repaint while anything moves: playback, a seek, a morph, a job.
-    fn request_repaint(&self, ctx: &egui::Context) {
+    pub(crate) fn request_repaint(&self, ctx: &egui::Context) {
         let s = &self.snapshot;
         let busy = matches!(
             s.state,
@@ -1262,6 +1269,7 @@ impl AppState {
             || self.files.pending()
             || self.info.pending()
             || self.reframe.pending()
+            || self.reframe.profile_pending()
             || matches!(self.reframe.look, Look::Editing { .. })
             || crate::fine_tune::pending(self)
         {

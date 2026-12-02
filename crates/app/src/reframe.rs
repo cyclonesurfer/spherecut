@@ -219,6 +219,10 @@ pub struct Reframe {
     pub overview: crate::overview::Overview,
     /// The Stitch pane's own state (M3 plan 13.3).
     pub stitch: crate::stitch::StitchPane,
+    /// The Profile line's jobs and what they left (M3 plan 13.3, 17): not
+    /// the pane's, so that the session's current profile outlives a
+    /// project let go.
+    pub profiles: crate::profile::Profiles,
     /// The viewer shows a 360 output as it exports, the whole sphere
     /// turned to its front (amendment 2 item 37).
     pub equirect_preview: bool,
@@ -241,6 +245,14 @@ impl Reframe {
     /// A load, a save or an untitled project's making is under way.
     pub fn pending(&self) -> bool {
         self.making.is_some() || self.loading.is_some() || self.saving.is_some()
+    }
+
+    /// A Profile-line job runs: a listing, a save or a mark of stitch
+    /// profiles (M3 plan 13.5). Apart from [`Reframe::pending`], which
+    /// says the camera's file is still opening or the project's file is
+    /// at work.
+    pub fn profile_pending(&self) -> bool {
+        self.profiles.pending()
     }
 
     pub fn saving(&self) -> bool {
@@ -315,6 +327,7 @@ impl Reframe {
             self.threads.keep(job);
         }
         crate::fine_tune::let_jobs_go(&mut self.stitch, &mut self.threads);
+        self.profiles.let_jobs_go(&mut self.threads);
     }
 
     /// The player was opened afresh, which drops its span.
@@ -660,6 +673,10 @@ impl AppState {
         self.poll_making();
         self.poll_loading();
         self.poll_stitching();
+        let media = self.reframe.doc.as_ref().and_then(Doc::media).map(|m| m.id);
+        for notice in self.reframe.profiles.poll(self.reframe.generation, media) {
+            crate::profile::push_profile_notice(&mut self.notices, notice);
+        }
         self.rig_tick();
         // The source's notices, set again when there is another project
         // or its revision has changed (an edit, an undo, a redo).
@@ -786,6 +803,19 @@ impl AppState {
         match action {
             NoticeAction::StitchIt => self.stitch_it(),
             NoticeAction::UseTableGeometry => self.use_table_geometry(),
+            NoticeAction::UndoProfile => {
+                // A look under way kept as key edits is then the step on
+                // top, and the default's is left as it is.
+                self.end_look();
+                let generation = self.reframe.generation;
+                let step = self.reframe.profiles.default_step().cloned();
+                if let (Some((asked, label)), Some(doc)) = (step, &mut self.reframe.doc)
+                    && asked == generation
+                {
+                    crate::profile::undo_default(doc, &label);
+                }
+                self.notices.retain(|k| *k != NoticeKind::Profile);
+            }
         }
     }
 
@@ -1504,6 +1534,14 @@ impl AppState {
     /// `edits` as one undo step labelled `label`; a refusal is a notice.
     /// Whether it was made.
     pub fn edit(&mut self, label: &str, edits: &[Edit]) -> bool {
+        self.edit_as(label, label, edits)
+    }
+
+    /// [`AppState::edit`], whose refusal's notice reads "<refused>: not
+    /// done" in place of the step's label: a stitch profile's apply
+    /// passes [`crate::profile::APPLY_PROFILE`], so that its warning names
+    /// no profile (M3 plan 17). Whether it was made.
+    pub(crate) fn edit_as(&mut self, label: &str, refused: &str, edits: &[Edit]) -> bool {
         let Some(doc) = &mut self.reframe.doc else {
             return false;
         };
@@ -1514,7 +1552,7 @@ impl AppState {
                     Notice::new(
                         NoticeKind::Edit,
                         Severity::Warning,
-                        format!("{label}: not done"),
+                        format!("{refused}: not done"),
                     )
                     .impact(crate::stitch::drawable(&e.problem.to_string())),
                 );

@@ -2,7 +2,8 @@
 //! one per kind, each dismissible, with the commands that fix it and a
 //! button that copies them, and since M3.10 (D70) for some kinds a button
 //! that makes the fix as one edit (`StitchIt`'s "Stitch it",
-//! `GeometrySuperseded`'s "Use it").
+//! `GeometrySuperseded`'s "Use it"), and since M3.16 `Profile`'s "Undo",
+//! which takes a new project's default stitch profile back.
 
 use spherecut_media::doctor::{Issue, Severity};
 
@@ -62,6 +63,10 @@ pub enum NoticeKind {
     StitchIt,
     /// A rig the builder or the packer refused.
     Rig,
+    /// A stitch profile applied, the camera's default a new project
+    /// opened with, or a profile job's error (M3 plan 17): one notice for
+    /// all, put up only through `crate::profile::push_profile_notice`.
+    Profile,
 }
 
 /// Why the Lenses notice's lenses aren't stitched: a file whose report
@@ -99,6 +104,9 @@ pub enum NoticeAction {
     StitchIt,
     /// The built-in table's geometry taken (M3 plan 11.4).
     UseTableGeometry,
+    /// A new project's default stitch profile undone while its step is on
+    /// top (M3 plan 17).
+    UndoProfile,
 }
 
 /// One banner.
@@ -409,9 +417,10 @@ impl Notices {
     /// Draw the banners up. A copy puts the notice's text on the
     /// clipboard (eframe's `clipboard` feature). A notice with an action
     /// has one more button, beside Dismiss and Copy, labelled
-    /// [`crate::source::STITCH_IT`] or [`USE_IT`]; what the one clicked
-    /// asks for is given back, for the caller to act on once the banners
-    /// are drawn. A notice without one draws as it always has.
+    /// [`crate::source::STITCH_IT`], [`USE_IT`] or [`crate::profile::UNDO`];
+    /// what the one clicked asks for is given back, for the caller to act
+    /// on once the banners are drawn. A notice without one draws as it
+    /// always has.
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<NoticeAction> {
         let mut dismiss = Vec::new();
         let mut asked = None;
@@ -449,6 +458,7 @@ impl Notices {
                                 let label = match a {
                                     NoticeAction::StitchIt => crate::source::STITCH_IT,
                                     NoticeAction::UseTableGeometry => USE_IT,
+                                    NoticeAction::UndoProfile => crate::profile::UNDO,
                                 };
                                 if ui.small_button(label).clicked() {
                                     asked = Some(a);
