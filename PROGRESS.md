@@ -6599,6 +6599,478 @@ render's `fine_tune`) unless named:
   stutters" 3,644 of 8,000, as the text has it (its table's 3,597 is
   stale). M3.13 didn't move them.
 
+### M3.16, stitch profiles (2026-12-02)
+
+Branch `m3/profiles`, stacked on `m3/tune` at 685ffa0 (M3.13's tip:
+gated, and waiting on odin's rows for M3.11 and M3.13; main is 63d6c3e),
+so M3.16 merges after M3.13, as M3.13 merges after M3.11. It owes no
+odin row of its own (its design's section 6: a profile is file I/O and
+core edits, apart from the GPU, the decoder and the picture, and what
+Pat's files differ in, the serial and the calibration hash, the
+synthetic tests vary). The build ran from 685ffa0 to cb0ec6e: 26 commits
+(2 of them merges), 34 files, 7,924 lines added and 93 removed. The
+types the units share came first (bebf9cb, fixed at 074d069), then unit
+(a) on the branch (4dca637 to c91d1d6, fixed at f798bf5), then (b) and
+(c) side by side on branches of their own (`m3/profiles-b` and
+`m3/profiles-c`, merged at ed68164 and 4f05c8b), then (d) on the merge
+(ad230f0 to cb0ec6e), each unit with a reviewer and a fixer; `cargo
+xtask check --merge` passed at 04ec8e9 and again at cb0ec6e. A fresh
+review of the slice at cb0ec6e, by six reviewers and their skeptics,
+left 26 standing findings once merged (P1 to P26): 2 major (P1 and P2),
+9 minor and 15 nits, with 6 more refuted; its skeptics lowered P5 from
+major to minor and P12 and P13 from minor to nit. A fix round answered
+every one in four groups on two lanes, each code group with a reviewer
+whose findings it fixed: on `m3/profiles`, the CLI (f066b59, 0fc5493)
+and the window (6e545b0 to 590f8eb); on `m3/profiles-x`, the store
+(616e9b1 to 35057d5) and the agents (1e8c67f to 46da2fc), merged at
+c928dde with no conflict: 13 commits (1 of them a merge), 19 files,
+1,710 lines added and 228 removed. The docs group then wrote the docs'
+words (97341e2), Pat's note, this note, plan amendment 15 and the Known
+issues, Status and Next. No `cargo xtask check`, compat or props has run
+since the fix round, as its briefs said; the orchestrator runs the push
+rule's gates after this note. D73 and its dated notes of 2026-12-02 (on
+D15, D22, D28, D45, D57, D62 and D70) hold what the profiles do, and
+amendment 15 what the slice settled and where it departed from the plan.
+
+What Pat sees: the Stitch tab of a camera's project ends, below Estimate
+distance, with a Profile line, "Profile: none" or "Profile: <name>",
+then Apply…, Save profile as… and Use for this camera. Save profile as…
+opens "Save stitch profile", which asks for a Profile name and keeps the
+media's tune (with its geometry only where that is fitted or the user's)
+as `<name>.json` in the camera's folder of
+`$XDG_CONFIG_HOME/spherecut/stitch`, else `~/.config/spherecut/stitch`;
+the X5's folder is `Insta360-Insta360 X5-<serial>`, the vendor named
+twice, and a taken name asks "A profile of that name exists. Replace
+it?". Apply… lists the camera's profiles by name, a damaged one greyed
+with its error as its hover text, and applies the one picked as one undo
+step, "Apply profile <name>". Use for this camera makes the profile last
+saved or applied the camera's default ("This camera's default stitch
+profile is now <name>"), and a new project of a later clip of that
+camera then opens with it as its first step, not asking to be saved,
+under "Opened with this camera's stitch profile <name> — the new
+project's first step, which Undo takes back", with an Undo while that
+step is the top one. A project keeps its own copy of what was applied,
+the profile's name and the hash of its bytes only as provenance, so
+editing or deleting the profile later changes no project and no render.
+Agents apply a profile by its path with edit's `apply_profile`, beneath
+a root. While the X5's geometry is provisional (until M3.12), a profile
+saved from Pat's clips holds the tune alone. None of it has run in a
+window on Pat's footage: what clips 8 and 9 do was checked through the
+agent's command (below), which applies the same file through the same
+`camera::profile::edits` as the window. The pictures are the window
+group's, drawn with kittest's `Harness::render` on lavapipe from a probe
+test at 920ed7b (`crates/app/tests/m316_stills_probe.rs`, run alone and
+removed; its source is kept in
+`/tmp/claude-0/-home-user/b62a71ae-d387-500f-9015-3903b9d4ab4c/scratchpad/m3/m316review/scratch-fix-window/`),
+on the synthetic X5 file in a 960 × 600 window with the Stitch tab open
+and two profiles saved in a scratch config home, x5-indoor and
+x5-outdoor-far, in
+`/tmp/claude-0/-home-user/b62a71ae-d387-500f-9015-3903b9d4ab4c/scratchpad/m3/m316-stills/`,
+not in the repo. Sent to Pat in
+`/mnt/project-files/spherecut/m316-stills/`: `1-no-profile.png` (a
+camera project with no profile: the line wraps in the 230 px pane into
+"Profile: none" and Apply…, then Save profile as…, then Use for this
+camera, greyed, its reason "Save or apply a profile first"),
+`2-apply-menu.png` (Apply… open, listing x5-indoor and x5-outdoor-far
+over the two buttons below it) and `3-second-clip-default.png`
+(x5-indoor applied and made the camera's default, then a copy of the
+file opened as a second clip: the Note banner "Opened with this camera's
+stitch profile x5-indoor — the new project's first step, which Undo
+takes back" with Undo, Copy and Dismiss, the line "Profile: x5-indoor"
+and Use for this camera no longer greyed), each with a `.txt` saying
+what made it and what AccessKit read, and `pat-note.md`: what a stitch
+profile is, where it is kept, the seven steps on clips 8 and 9 in the
+window, what each picture shows, the agent's command with both roots and
+what it did here, and the limits. Nothing on the Profile line is cut
+off, overlaps or misses a glyph; in all three the CPU adapter's warning
+draws its second line, "playback will be slow", under its own Copy and
+Dismiss buttons (older than the slice, and only a CPU-drawn window shows
+that warning).
+
+- **The types (bebf9cb, fixed at 074d069; 19 files, 1,021 lines added
+  and 7 removed).** `core::dirs` (`home`, `config_home` and `data_home`,
+  each over a pure `*_from` form that takes the environment as a
+  getter), `core::fs::open_regular`, `camera::profile`'s whole public
+  API (`FORMAT` "spherecut.stitch-profile", `SCHEMA` 1, `MAX_BYTES` 1
+  MiB, `MAX_NAME_BYTES` 100, `DEFAULT_FILE` "default"; seven types and
+  `ProfileError`'s 12 variants; 15 functions with `todo!()` bodies), the
+  app's `profile` module, five new test binaries and 38 stubs ((a) 22,
+  (b) 8, (c) 6, (d) 2). camera takes serde and serde_json from the
+  workspace, the app's camera edge becomes a normal dependency and
+  render takes camera as a dev-dependency; Cargo.lock gains 3 lines, so
+  props runs every crate's targets (TOUCH_ALL). 074d069 names the plan's
+  section in each new function's doc. `cargo xtask hw-test` stayed off
+  the branch until (d)'s tip, since it runs every ignored test and would
+  have run the stubs.
+- **(a) The store (4dca637 to c91d1d6, fixed at f798bf5; 8 files, 2,762
+  lines added and 137 removed).** `core::dirs` reads a relative or empty
+  `XDG_*` value as unset, and `install-skill`'s `Places::from_env` is on
+  it, its six dry runs under a cleared environment printing the same at
+  base and tip. `core::fs::open_regular` opens a regular file of at most
+  a given size with `O_NONBLOCK`, after `may_block`. `camera::profile`:
+  the format (every key present, none unknown, `geometry` null where
+  there is none, the name the file's stem), `check_name`, `of_source`,
+  `to_bytes`, `parse`, `read` and `edits` (one `SetStitch` with no
+  gains, or one `SetSource` for a profile with a geometry; another
+  camera refused by the part that differs; another calibration warned of
+  with both hashes), and the store beneath a root its caller gives:
+  `root`, `folder_name` (each part escaped one to one), `folder`,
+  `load`, `list`, `save` (D16's `TempFile`), `mark_default` and
+  `default_of`, each calling `may_block` first. Section 17's tests 1, 2,
+  3, 5 and 6 at the store's level in camera's `tests/profile.rs`, and
+  test 4 in render's `tests/project.rs`, every check with a control seen
+  failing. The fixer's f798bf5: save's refusals (a name with `/`, an
+  upper-case hash, a Settled geometry, a NaN tune, a camera with no
+  serial) and a schema below 1 held by tests, each failing under the
+  reviewer's mutation (without save's own parse, "../escape" was written
+  above its camera's folder).
+- **(b) The window (ba2385b to c0612af on `m3/profiles-b`, fixed at
+  f40dc44, merged at ed68164; 10 files, 2,614 lines added and 50
+  removed).** The window's stitch profile root (`root_for`: none under
+  `--smoke`); the Stitch pane's Profile line, each button's disabled
+  reason its AccessKit description (`NO_ROOT`, `NO_FOLDER`,
+  `NO_CURRENT`, held since f40dc44 by a lib test and the window test);
+  every store call on a profile job, guarded by generation and media and
+  kept for the join at exit, with `Reframe::profile_pending` keeping the
+  idle window repainting; a new camera project opening with its serial's
+  default as its first step, counted clean (`Doc::mark_clean`), under a
+  notice with Undo; refusals in "<label>: not done" through
+  `AppState::edit_as`; `Controls.profile_hold`, a slow profile directory
+  every profile job waits on; lib tests, the window test
+  `tests/profile.rs` and `tests/never_blocks_profile.rs`, a binary of
+  its own by amendment 14 (two phases of held jobs, every step within
+  250 ms). The window tests were written after the code and first run
+  after it; the lib tests were run failing first. A bisect should skip
+  9782880 and 8a28e9c: they draw "Apply ▾", a glyph egui's bundled fonts
+  lack, so every window test panics there; 848851f made it "Apply…".
+- **(c) Agents (d7b8edf to ea5abe3 on `m3/profiles-c`, fixed at 9e55fde,
+  merged at 4f05c8b; 5 files, 943 lines added and 53 removed).** edit's
+  `apply_profile {media, path}`, read strictly: the media checked first,
+  the file opened beneath the roots at `edits[i].path`, its size checked
+  against `MAX_BYTES` and its bytes read through the descriptor the
+  roots opened, then `camera::profile::read` and `edits` make one core
+  edit carrying a `ProfileRef` over the bytes read; one undo step,
+  "Apply profile"; `bad_profile` (last in `codes::ALL`) for a damaged
+  file, an `other_calibration` warning naming both hashes, another
+  camera's profile `bad_edit` naming the part, and a geometry profile
+  beside another edit of its media `bad_argument`; the reference's
+  `SERVER_OPS` after `Edit::OPS`; D57's test applies and undoes its
+  example; six tests; docs/agents.md. `tools/list` and every tool's
+  bytes are unchanged; the edits part went from 6,099 to 6,467
+  characters of 40,000. The fixer's 9e55fde: D57's control says it holds
+  only that the media is checked; the media 99 case of
+  `apply_profile_names_the_media_by_id_and_no_file_text` holds the
+  order.
+- **(d) Integration (ad230f0 to 04ec8e9, fixed at cb0ec6e; 6 files, 772
+  lines added and 34 removed).** Both merges were clean. cli's
+  `tests/profile.rs`: section 17's tests 3 and 4 through the binaries (a
+  profile saved, applied with `spherecut call edit`, then edited and
+  deleted, `frame --project` rendering after each) and the roots' reach;
+  the app's `tests/profile.rs` gains the second clip (a copy of the
+  file, opened after Use for this camera, opens with the default); Pat's
+  command on clips 8 and 9; D73, its dated notes, README, ARCHITECTURE
+  and docs/agents.md. cb0ec6e spelled out D73's two default cases (no
+  mark: no default and no notice; a mark that can't be applied: a
+  warning, nothing applied) and kept README's line breaks. `cargo xtask
+  check --merge` passed at 04ec8e9 (2294 passed, 0 failed, 81 ignored on
+  178 result lines; real 27m36.3s, the heavy set 308 s) and at cb0ec6e
+  (the same counts; real 23m30.4s with every build cached, the heavy set
+  293 s), against the base's 2254 / 0 / 81 on 173 (the heavy set 288 s);
+  `cargo xtask props --base 685ffa0` passed its 26 targets at 100,000
+  cases in 2175.4 s (the base's 25 in 2008.8 s), camera's profile target
+  10.5 s. The five new binaries compile and link in 4.2, 1.8, 1.4, 0.8
+  and 0.5 s. The ignored tests by crate are the base's again, so hw-test
+  can run on the branch.
+
+**The fix round** (P1 to P26; each finding checked against the code
+first, each code fix's test shown failing first or, for a test that
+guarded nothing, under a planted fault, and the reviewers' probes run
+again in each group's own build):
+- **The CLI (f066b59, 0fc5493; P1).** P1, a major: cli's
+  `tests/profile.rs` edited and deleted the profile in a store of its
+  own, while every binary ran with the runner's `XDG_CONFIG_HOME` and so
+  looked in the developer's `~/.config`, so its "renders the same after
+  the edit, after the delete" checks could not fail. Every binary now
+  runs with the test's `config/` as its `XDG_CONFIG_HOME` (HOME stays
+  the runner's: Mesa's shader cache lives under it, and a fresh one
+  costs about 0.8 s on a test's first frame), and `layout()` holds the
+  link through the very command the binaries run with, reading its
+  environment through core's own `dirs::config_home_from`; its control,
+  the same check on the runner's environment, names the runner's own
+  store. Under the review's planted fault (`frame --project` reading
+  each applied profile back from the store) the old test passed and the
+  fixed one fails at the edit check (285,171 against 278,924 bytes,
+  first apart at byte 35); the delete check alone doesn't catch that
+  fault, which skips a missing file. The fix review found that f066b59
+  checked a helper's list rather than the command; since 0fc5493
+  dropping the command's line fails both tests at `layout()`.
+- **The window (6e545b0 to 590f8eb; P4 to P9, P12, P17 to P19, and the
+  geometry apply the review didn't reach).**
+  - P5: Use for this camera marked the profile last applied even after
+    its step was undone, while the line named another. The session's
+    current profile is now `Current { name, applied }`, an applied one
+    standing only while the media's source still names its reference; a
+    successful mark raises the Info notice "This camera's default stitch
+    profile is now <name>" ("a new project of its clips opens with it"),
+    and a save raises none. Its lib test goes through undo and redo, and
+    failed first at "x undone", the line naming x where recal was due.
+  - P6: the default notice's Undo undid nothing once a step was above
+    it, and still took the notice down. `offer_undo`, run on every
+    revision change, offers it only while the default's step is the top
+    one, through `Notices::set_action`, which keeps the user's
+    dismissal: a later step takes the button away and leaves the notice
+    up, an undo back to the default's step brings it back, and a press
+    that can't act leaves the notice up. Held in the window test, whose
+    wait for the button to go is now `until_ok` rather than five frames,
+    and by a lib test (590f8eb) that failed under two planted faults.
+  - P7: the save window's Replace and its name refusal are tested (a
+    blank name shows `check_name`'s words, the window up and nothing
+    written; "mine" asks "Replace it?", and Replace writes over a
+    damaged file). P8: a refused Apply's "Apply profile: not done"
+    words, with core's reason and no profile name, are held by a lib
+    test on a feather of 40°. P9: the module docs say where each call
+    runs (the rest in the docs, below). P12: a loaded project's profile
+    that no listing has found yet leaves Use for this camera disabled
+    with UNCHECKED's reason, "Open Apply… to find this project's stitch
+    profile among the camera's" (the hover reason, not a listing started
+    by itself). P17: a listing whose job ended without an answer says so
+    ("The camera's stitch profiles weren't listed: its job ended without
+    an answer") rather than "Reading profiles…" for ever. P18: the name
+    is read-only, and Enter does nothing, while a save runs. P19: the
+    window's undo checks compare the open source whole and name the
+    fields that differ.
+  - P4: `run::configure(app, smoke, var)` sets the export device, the
+    profile root and the smoke driver; run.rs and the smoke tests' app
+    both go through it, and smoke's camera-file test, with a default
+    marked in a scratch config home, holds that a `--smoke` run applies
+    none (its control, the app configured with no smoke driver, applies
+    it). So unit (b)'s "run.rs sets it and tests hold it" is now true.
+  - A profile with a Fitted geometry applied through the menu's own
+    path, in a lib test: one step, "Apply profile fitted", whose one
+    edit is a `set_source`, the line naming it after and undo giving the
+    made source back bit for bit (control: a tune-only apply is a
+    `set_stitch`).
+  - The pictures for Pat, above.
+- **The store (616e9b1, 4c7b322, 35057d5; P3, P13 to P16, P23).** P3:
+  `list` sorted by file name, so ".json" took part ("Indoor 2" before
+  "Indoor"); it sorts by the stem. P16: `list` leaves out every name
+  that begins with a dot (an editor's `.#Indoor.json` lock link was
+  offered as a disabled entry), and `load` still refuses one by its
+  name. P13: a test that `read` takes at most one byte past `MAX_BYTES`,
+  through a tripwire reader. P14: the full-disk test's temporary-file
+  check gets its control, and the module doc's `NotFlushed` words are
+  corrected. P15: the camera crate's docs say what the store does with
+  links: a read follows one; a save replaces a link to a regular file or
+  a dangling one, never writing through it, and refuses one to
+  `/dev/null` or a pipe (`Io` with `InvalidInput`) or to a folder
+  (`IsADirectory`), leaving the link and no temporary file; a camera's
+  folder is inside the root by name, a linked folder followed. The link
+  test has a control for each of its nine checks and holds the folder
+  case. P23: `default_of`'s docs name the mark's own errors (`BadName`,
+  `NotAFile`, `Io`), and its test holds `NotAFile`.
+- **The agents (1e8c67f, f0a7fe7, 46da2fc; P2's docs/agents.md half,
+  P10, P20 to P22).** P21: a geometry profile was refused beside
+  `set_caps` of its media, though caps sit on the media, not in its
+  source; it now applies beside `set_caps` in either order, every other
+  refusal standing ("send it without other edits of media N but
+  set_caps"), held with a control. P20: the media-before-file order is
+  held for a media that isn't a camera pair too (its path outside the
+  roots). P10: docs/agents.md lists all of `apply_profile`'s refusals,
+  and the roots test gained three rows (`not_a_folder`, and
+  `bad_argument` for an empty and an overlong path). P22: a stitch
+  profile the agent may not read is `not_found`, not `io_error`. P2:
+  both docs/agents.md passages now say when a root holds the stitch
+  store and how to keep it out of reach (start `spherecut mcp` in the
+  project's folder, neither in the config folder nor above it, with a
+  write root that doesn't hold it either), checked by two probes in a
+  scratch HOME.
+- **The docs (97341e2; P2's DECISIONS half, P9, P15, P24 and P25, and
+  the other fixes in words).** D45's M3.16 note, D73's Agents bullet and
+  its Considered line: the store is reached whenever a root holds it,
+  the server's working directory being the default read root, which is
+  why `project create` reads no profile (P2). D73's window bullet, D70's
+  and D62's notes: list, save and mark on a profile job, a new project's
+  default on the making job (P9). D73's store bullet and D28's note:
+  `load` opens a path its caller gives, and a camera's folder is inside
+  the root by name only (P25, P15); its file bullet: a link replaced by
+  a save, never written through, with the refusals' kinds (P15), and the
+  order by the stem with dot-files left out (P3, P16). D73's default
+  bullet: the other calibration's Warning (P24), the Undo while its step
+  is the top one (P6), the mark's own errors (P23) and the making job;
+  D70's note: what Use for this camera marks and its Info notice (P5),
+  the UNCHECKED reason (P12), a lost listing (P17) and the name
+  read-only while saving (P18); D73 names `run::configure` (P4).
+  ARCHITECTURE's camera and app rows and its Stitch pane bullet, and
+  README's Profile line, say the same.
+- **P11 and P26** are this note's and amendment 15's: unit (c)'s time
+  and agent `tests/project.rs`'s against their rows (Measured), and the
+  cite for `validate` running after each edit,
+  `crates/core/src/project/edit.rs:398`, not the agent's `edit.rs`.
+- **Refuted** (6): test 1 can't tell the bytes read from re-serialised
+  ones (a gate catches that mutation); the round-trip property's names
+  (non-ASCII up to about 80 bytes; the 100- and 101-byte limits tested
+  apart); a Fitted geometry applied on other firmware stays Fitted (8.7;
+  the firmware is never compared); a hand geometry edit keeps the
+  reference (`ProfileRef` is the tune's provenance); folders made with
+  the default mode (D73 says so); `MAX_BYTES` from below
+  (`open_regular`'s test holds it).
+- **The fix reviews:** the CLI's 2 nits (0fc5493, and its report), the
+  store's 3 (4c7b322, 35057d5), the window's minor and 3 nits (590f8eb,
+  and its report) and the agents' 2 (46da2fc, and its report).
+
+**The agent's command on clips 8 and 9** (the docs group, at c928dde,
+with the binary built there, `XDG_CONFIG_HOME` and the projects in a
+scratch folder, deleted after; the serial written `<serial>`):
+- `spherecut probe` on clip 8 and on clip 9: "camera Insta360 X5
+  (firmware v1.1.22_build1), serial <serial>", the same serial.
+- `spherecut call project` with `create` for each clip (`--read-root`
+  the samples, `--allow-write --write-root` the projects' folder): exit
+  0 in 1.073 and 1.038 s, revision 0, no warnings, no profile, the
+  geometry provisional, the made tune a feather of 5° and q 0.5 m⁻¹.
+- `spherecut call edit` with `set_stitch` on clip 8's media 1: a feather
+  of 3° and q 0.25 m⁻¹ (4 m), revision 1, "Set stitch". The profile
+  `clip8.json`, that tune with clip 8's camera and calibration hash and
+  `geometry` null, was written by hand in the scratch config's camera
+  folder, since nothing outside the window saves one.
+- Control: the edit with the samples alone as a read root was refused,
+  exit 1, `outside_roots` at `edits[0].path`, nothing applied.
+- The note's command on clip 9's project, `--allow-write --write-root`
+  the projects' folder and `--read-root` the stitch folder: exit 0 in
+  0.035 s, revision 1, "Apply profile", no warnings. `spherecut call
+  project` on it then gave revision 1, profile "clip8", a feather of
+  3.0° and q 0.25 m⁻¹, one step "Apply profile". Unit (d) had run it
+  before the review, with the same result.
+
+**Open, and known limits** (amendment 15's Open; D73's notes hold the
+detail):
+- 19.6's "exposure and profiles ≤ 3 s each" doesn't hold for profiles:
+  about 8.4 to 9.8 s on this box (Measured), unit (b)'s two windows and
+  unit (d)'s renders through the binaries the cause, and cli's
+  `tests/skill.rs` over its own 0.1 s; the row stays at 3 s on paper
+  with the overrun named, looked at again when M3 is done, with M3's
+  other rows (Pat's question). No check was cut and no fixture shrunk.
+- Agent `tests/project.rs` against 19.6's M3.9 row, set on serial runs:
+  9.65 to 11.44 s serially against 6 s, over since before M3.16
+  (Measured).
+- D45 and the config home (P2, Pat's question): a server with no
+  `--read-root` started in the home folder, or a root at or above the
+  config folder, reaches the stitch store; the docs say when and how to
+  keep it out, and no code refuses it.
+- "Apply…" against 13.3's "Apply ▾" (Pat's question): egui's bundled
+  fonts have no ▾, and a window test panics on a missing glyph; a font
+  that has it would let the plan's word stand. The review didn't check
+  the fonts' claim; unit (b) saw every window test panic at 9782880 and
+  8a28e9c, which drew ▾.
+- Save accepts a tune outside the app's ranges (a feather of 40°, say);
+  the window refuses it when it is applied, "Apply profile: not done"
+  with core's reason ("media 1's source.tune.feather_deg of 40° is
+  outside 0° to 15°"), which P8's test holds. Whether save should check
+  the ranges is open.
+- Two tune-only `apply_profile` ops of one media in one call both apply
+  in order, in one undo step, the second winning; nothing refuses or
+  tests that by name.
+- The window and an agent on one project: whether the window's lock
+  refuses an agent's edit of a project it has open was not probed
+  (handed on).
+- Two app instances on one store: a mark racing a default's read, or two
+  windows saving one name, was not probed (handed on). Each write is a
+  `TempFile` persisted whole, and the review's files reviewer saw no
+  partial file and no temporary file left in 2 s of three threads saving
+  while lists ran (60,771 lists).
+- P12's other answer, a listing started by itself when a loaded project
+  names a profile, so Use for this camera can mark it without opening
+  Apply… (Pat's question). P6's: once a later step takes the notice's
+  Undo away, the default goes back only through Edit ▸ Undo, the button
+  returning with the step; whether the notice should say so, or go
+  (Pat's question).
+- The CPU adapter's warning draws its second line under its Copy and
+  Dismiss buttons (all three pictures); older than the slice, and only
+  lavapipe shows it.
+- A geometry profile through the window is held by a lib test on the
+  menu's own path, not by a window test. The older "broken chosen" step
+  in the app's `tests/profile.rs` still waits a count of five frames.
+  The pipe case of the store's link refusal is untested (it takes
+  `/dev/null`'s branch). P15's other answer, a save replacing every link
+  at its destination, wasn't taken; the link test would change with it.
+- core's project read cap (`crates/core/src/project/file.rs:301`) has no
+  test like P13's. P21's follow-on: `set_caps` is the only edit core has
+  that sits on the media; another would need the same exception. A mark
+  that is a folder or a pipe is `NotAFile`, whose words end "so not a
+  stitch profile".
+- The box's shell exports `RUST_BACKTRACE=1`, which adds about 75 ms to
+  the first panic of each binary whose test panics (camera's and core's
+  UI-thread tests), so rows measured in such a shell carry it.
+- For M4's merge: M4's branch rewrites README's status paragraph from an
+  older base, so whichever merges second resolves it by hand; in the
+  agents' reference M4's `set_stabilize` goes before `apply_profile`,
+  `the_stitch_examples_name_the_reference_camera` counts one more op,
+  and "Four ops change a source" in docs/agents.md becomes five.
+
+**Measured**, on the cloud box (4 cores, the dev profile, lavapipe),
+each binary alone with `RUST_BACKTRACE=1` as the shell has it, by the
+docs group at c928dde in three quiet runs (load 0.1 to 0.5) unless
+named:
+- 19.6's "exposure and profiles ≤ 3 s each": profiles' 3 s, shared out
+  by the types commit as (a) 1.0 s (camera's `tests/profile.rs` 0.7,
+  render's test 4 0.15, cli's `tests/skill.rs` 0.1 and core's four tests
+  0.05), (b) 1.3 s, (c) 0.5 s and (d) 0.2 s. The row comes to about 8.4
+  to 9.0 s here, counting (c) serially, and about 8.4 to 9.8 s over
+  every run of the round; P11 put it at 8.5 to 9.7 s before the round,
+  and the window group reckoned 9.1 to 10.5 s with its growth.
+  - (a) about 0.43 to 0.53 s against 1.0: camera's `tests/profile.rs`
+    (18 tests; 16 at cb0ec6e) 0.09 to 0.13 s against 0.7 (its printed
+    suite 0.090 to 0.096 s in the store group's runs); render's test 4
+    0.12 to 0.14 s against 0.15; cli's `tests/skill.rs` 0.14 to 0.16 s
+    against 0.1, over, since it starts the binary six times (0.12 to
+    0.17 s at unit (a)); core's four tests 0.08 to 0.10 s against 0.05,
+    all of it the first panic's backtrace (0.00 s with `RUST_BACKTRACE`
+    unset).
+  - (b) about 5.9 to 6.3 s against 1.3 (6.3 to 6.9 s in the window
+    group's runs): the lib's `profile::` tests (14) 0.30 to 0.36 s;
+    `tests/profile.rs` 2.37 to 2.59 s (2.61 to 2.95 s in the window
+    group's, 2.05 to 2.20 s before the round, whose steps added about
+    0.6 to 0.75 s); `never_blocks_profile.rs` 3.25 to 3.34 s against its
+    own `BUDGET_S` of 4.6 s (3.32 to 3.52 s in the window group's), its
+    slowest step 57.3 ms against 250 ms at the merge. Two windows on the
+    synthetic X5 pair, each opened and stitched, are the cost.
+  - (c) the six `apply_profile` tests, serially, 0.042 to 0.078 s each,
+    0.324 s together (0.403 s in the agent group's runs, the round
+    having added rows), against 0.5. P11's correction stands: on four
+    threads, with the shared `cam.insv` fixture's one write taken out,
+    they came to 0.50 to 0.87 s before the round, over the share in four
+    of five runs; with it in, they summed to 1.68 to 2.44 s in the agent
+    group's runs at the tip, most of it
+    `a_corrupt_profile_is_refused_bad_profile_and_never_applied` waiting
+    on that write (1.2 to 1.7 s; 0.042 s serially). D57's test, with its
+    new op, 0.344 s serially (0.365 s in the agent group's).
+  - (d) cli's `tests/profile.rs` 1.70 to 1.89 s against 0.2 (1.84 to
+    1.96 s in the CLI group's runs, 1.70 s at the merge): four `frame
+    --project` renders on lavapipe, 0.34 to 0.43 s each, and about a
+    dozen `spherecut call` runs.
+- Agent `tests/project.rs` (43 tests and 1 ignored) against 19.6's M3.9
+  row, "schema, edits and agents", 6 s since Pat's choice of 2026-11-13:
+  that row was set on the slice's suites run one thread at a time (5.45
+  to 5.75 s, this file 1.57 to 1.75 s of it), and this file alone now
+  takes 9.65 and 10.01 s serially (10.93 and 11.44 s in the agent
+  group's runs; 10.3 s at the base), so the row has been over since
+  before M3.16. On four threads, as the check runs it, 5.17 to 5.29 s
+  (4.78 to 5.16 s in the agent group's, 4.79 s at the merge); P11's 5.3
+  to 6.3 s at the tip (6.30 s, 6.535 s real, at 9e55fde) was before the
+  round. Neither is "just under" the row, which was set on serial runs.
+- Beside them, one run each: the app's `smoke.rs` (10 tests, its
+  camera-file test now holding that a smoke run applies no default)
+  55.05 s in the window group's run and 51.54 s at the merge;
+  `stitch_pane.rs` (19) 39.73 s, `stitch.rs` (23) 34.53 s and
+  `never_blocks.rs` (3) 5.41 s in the window group's; the app's lib, 112
+  tests, 2.13 s there and 3.16 s at the merge; the agent's lib, 114
+  tests; cli's `contract` (28) 15.05 s at the merge and 15.54 s in the
+  agent group's. Camera's property at 100,000 cases 10.88 s in the store
+  group's run (10.68 s at unit (a)).
+- Bytes: `tools/list` 12,282 of its 12,288 and A1's tools 7,156 of
+  7,168, edit's 937 of 950 and project's 986 of 1,000, all unchanged;
+  the project reference's edits part 6,504 of 40,000 characters (6,467
+  at cb0ec6e, 6,099 at the base).
+
 ## Agent integration (track A): how it got here
 
 Moved byte for byte from the Status table's track A row (F072).
