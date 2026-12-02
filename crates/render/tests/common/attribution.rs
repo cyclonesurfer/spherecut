@@ -539,7 +539,11 @@ pub struct Seam {
     pub off_px: f64,
     /// The measured field by itself, over the bins the estimator holds:
     /// its signature, and the rms of its shifts in strip pixels, 4.2's
-    /// misregistration between the two lenses' strips.
+    /// misregistration between the two lenses' strips, over the bins with
+    /// information (`BinShift::informed`), as `seam::reading::read`
+    /// takes it: a valid bin with none matched at a shift its noise
+    /// picked (M3 plan amendment 5, a bin's three states). NaN with
+    /// none.
     pub own: Signature,
     pub misregistration_px: f64,
 }
@@ -574,7 +578,7 @@ impl Seam {
             .map(|(m, p)| (m.across_deg - p.across_deg, m.along_deg - p.along_deg)));
         let misregistration_px = rms(&mut measured
             .iter()
-            .filter(|m| m.valid)
+            .filter(|m| m.informed())
             .map(|m| (m.across_deg, m.along_deg)));
         let over_predicted: Vec<BinShift> = measured
             .iter()

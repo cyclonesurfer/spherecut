@@ -44,7 +44,7 @@ use spherecut_synth::rung::{FRONT_TRACK, LensFrame, SIDES, far, track_through};
 use spherecut_testkit::control::{Comparison, at_most, must_fail};
 
 use common::Frame;
-use common::attribution::{Plant, SPEC};
+use common::attribution::{MISREGISTRATION_PX, Plant, SPEC, Seam};
 use common::budget::terms;
 use common::gpu;
 use common::predict::predict_bins;
@@ -718,6 +718,139 @@ fn misregistration_is_in_the_sources_pixels() {
     );
 }
 
+/// `Plant::Truth`'s strips with a quarter of the ring, the columns from φ
+/// 90° to 180°, made flat and noisy in both lenses, the noise
+/// independent in each, as a sky under coded noise is: its bins there
+/// still match at whatever shift the noise favours, so stay valid, but
+/// carry no information ([`BinShift::informed`]). Made once a binary.
+fn flat_quarter() -> &'static Strips {
+    static STRIPS: OnceLock<Strips> = OnceLock::new();
+    STRIPS.get_or_init(|| {
+        let setup = Plant::Truth.setup();
+        let mut strips = strips_of(&ready(setup.frames), &setup.rig, &SPEC).unwrap();
+        let (width, height) = SPEC.size();
+        let w = width as usize;
+        let mut rng = common::Rng(0x9e37_79b9_7f4a_7c15);
+        for lens in &mut strips.lenses {
+            for y in 0..height as usize {
+                for x in w / 4..w / 2 {
+                    let unit = (rng.next() >> 11) as f64 / (1u64 << 53) as f64;
+                    lens.rgb[y * w + x] = [0.5 + 0.02 * (unit - 0.5); 3];
+                }
+            }
+        }
+        strips
+    })
+}
+
+/// Whether `r`'s line gives its misregistration's count of bins where
+/// fewer had information than matched, after the figure ("… px rms on
+/// 54 of 66 bins;"), unless the terms, short of rank, give it already,
+/// and gives none otherwise.
+fn counts_its_bins(r: &Reading, line: &str) -> Result<(), String> {
+    let count = format!(" px rms on {} of {} bins;", r.informed_bins, r.valid_bins);
+    let [a0, a1, b1, _, _, c0, _, _] = r.terms_deg;
+    let owed = r.misregistration_px.is_finite()
+        && r.informed_bins < r.valid_bins
+        && [a0, a1, b1, c0].iter().all(|t| t.is_finite());
+    match (owed, line.contains(&count)) {
+        (true, false) => Err(format!("{line:?} doesn't say {count:?}")),
+        (false, true) => Err(format!("{line:?} says {count:?}, which isn't owed")),
+        _ => Ok(()),
+    }
+}
+
+/// The misregistration is over the bins with information (M3 plan
+/// amendment 5, "a bin's three states": a valid bin with none keeps its
+/// shift but counts only in `valid_bins`, `median_ncc` and `log_gain`,
+/// and is fitted to by nothing). `Plant::Truth`'s strips with a flat,
+/// noisy quarter ([`flat_quarter`]), whose bins there are valid at
+/// shifts the noise picks, read 0.5 source px rms or less, and the line
+/// says on how many of the valid bins; a reading where every valid bin
+/// is informed (the planted roll's) gives no count. The tests'
+/// `Seam::of_strips`, 4.2's misregistration between the two lenses'
+/// strips, is the same number in the strip's pixels, and holds 4.2's 0.1
+/// px. The controls: the rule over every valid bin, which the reading
+/// and `Seam::of_strips` took first, through the 0.5 px and the 0.1 px
+/// checks, and the line's first form, which gave no count, through the
+/// count check.
+#[test]
+fn misregistration_reads_only_informed_bins() {
+    let _t = timed("misregistration_reads_only_informed_bins");
+    let setup = Plant::Truth.setup();
+    let strips = flat_quarter();
+    let bins = bin_shifts(strips, &SPEC);
+    let built = Built::planted(far());
+    assert_eq!(built.rig(), setup.rig);
+    let r = reading::read(&bins, &SPEC, &built.at(), UNIT);
+    let uninformed: Vec<String> = bins
+        .iter()
+        .filter(|b| b.valid && !b.informed())
+        .map(|b| {
+            format!(
+                "φ {:.1}° {:+.3}°/{:+.3}°",
+                b.phi_deg, b.across_deg, b.along_deg
+            )
+        })
+        .collect();
+    let valid_px = rms_px(&bins, r.source_px_per_deg, |b| b.valid);
+    eprintln!(
+        "a flat, noisy quarter: {}\n    {} valid bins, {} informed; {:.4} source px rms, {:.4} \
+         over every valid bin\n    the valid bins without information, across/along: {}",
+        r.line(),
+        r.valid_bins,
+        r.informed_bins,
+        r.misregistration_px,
+        valid_px,
+        uninformed.join(", ")
+    );
+    assert!(
+        r.informed_bins < r.valid_bins && r.informed_bins >= 36,
+        "the quarter leaves {} of {} valid bins informed",
+        r.informed_bins,
+        r.valid_bins
+    );
+    holds(
+        "over the informed bins, in the source's pixels",
+        at_most(r.misregistration_px, 0.5),
+    );
+    counts_its_bins(&r, &r.line()).unwrap();
+    counts_its_bins(roll(), &roll().line()).unwrap();
+    // 4.2's misregistration, by the tests' Seam::of_strips.
+    let seam = Seam::of_strips(&setup.truth, &setup.rig, strips);
+    eprintln!(
+        "Seam::of_strips: {:.4} strip px rms; the reading's {:.4}",
+        seam.misregistration_px, r.misregistration_strip_px
+    );
+    holds(
+        "Seam::of_strips is the reading's, in the strip's pixels",
+        same_px(seam.misregistration_px, r.misregistration_strip_px),
+    );
+    holds(
+        "4.2's misregistration between the strips",
+        at_most(seam.misregistration_px, MISREGISTRATION_PX),
+    );
+    // Controls: every valid bin, and the line's first form.
+    must_fail(
+        "every valid bin, in the source's pixels",
+        at_most(valid_px, 0.5),
+    );
+    let (width, height) = SPEC.size();
+    let strip = [
+        f64::from(height) / (2.0 * SPEC.half_band_deg),
+        f64::from(width) / 360.0,
+    ];
+    must_fail(
+        "every valid bin, 4.2's misregistration",
+        at_most(rms_px(&bins, strip, |b| b.valid), MISREGISTRATION_PX),
+    );
+    let why = must_fail(
+        "the line's first form",
+        counts_its_bins(&r, &unguarded_line(&r)),
+    );
+    eprintln!("the line's first form: {why}");
+}
+
 /// The photometric step is in EV less the frame's gains (amendment 5):
 /// rung 1's pair with lens 1's gain [1.1; 3] drawn into its track 1,
 /// unwrapped by the true rig on the CPU's strips, reads ln 1.1 / ln 2
@@ -951,7 +1084,10 @@ fn written_as(json: &Value, floats: &Floats) -> Result<(), String> {
 /// (`BinShift::informed`), as how many had texture and [`TOO_FEW`]; and
 /// a misregistration or a step that isn't finite as
 /// [`NO_MISREGISTRATION`] and [`NO_STEP`]. Their control is the line's
-/// first form, which wrote "NaN".
+/// first form, which wrote "NaN". Those valid bins with no texture sit
+/// at shifts the noise picked, as such bins do, and with none informed
+/// the misregistration isn't measured: NaN, and "misregistration not
+/// measured" in the line, which a rule over every valid bin fails.
 #[test]
 fn a_reading_writes_nan_as_null() {
     let _t = timed("a_reading_writes_nan_as_null");
@@ -1000,12 +1136,14 @@ fn a_reading_writes_nan_as_null() {
     // The line, in words.
     assert_eq!(empty.line(), NO_SHIFT);
     in_words(&empty, &empty.line()).unwrap();
-    // Valid bins with no texture: the fit is short of rank, every term NaN.
+    // Valid bins with no texture, each at a shift the noise picked: the
+    // fit is short of rank, every term NaN, and with no bin informed the
+    // misregistration isn't measured either.
     let flat: Vec<BinShift> = (0..72)
         .map(|i| BinShift {
             phi_deg: 2.5 + 5.0 * f64::from(i),
-            across_deg: 0.0,
-            along_deg: 0.0,
+            across_deg: if i % 2 == 0 { 1.5 } else { -0.75 },
+            along_deg: if i % 3 == 0 { -2.0 } else { 0.5 },
             info: [[0.0; 2]; 2],
             ncc: 0.9,
             contrast: [0.0; 2],
@@ -1021,6 +1159,18 @@ fn a_reading_writes_nan_as_null() {
     );
     assert_eq!((short.valid_bins, short.informed_bins), (72, 0));
     assert!(short.terms_deg.iter().all(|t| t.is_nan()) && short.dominant.is_none());
+    assert!(
+        short.misregistration_px.is_nan() && short.misregistration_strip_px.is_nan(),
+        "no bin informed: {} source px, {} strip px",
+        short.misregistration_px,
+        short.misregistration_strip_px
+    );
+    assert_eq!(
+        short.line(),
+        format!(
+            "{NO_MISREGISTRATION}; 0 of 72 bins had texture, {TOO_FEW}; photometric step +0.0 EV"
+        )
+    );
     written_as(&serde_json::to_value(&short).unwrap(), &Floats::of(&short)).unwrap();
     in_words(&short, &short.line()).unwrap();
     // A misregistration and a step that aren't finite.

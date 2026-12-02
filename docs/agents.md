@@ -315,7 +315,8 @@ when a call gives `output` and `project` when it gives `create`, as are
   (`right`, `left`, `up` or `down`) and what it `shows` (`lens_a`,
   `lens_b` or `difference`), and `seams` gives each time's `time` and
   `seam`: the `tier` it is read at, `misregistration_px` (in the
-  source's pixels) and `misregistration_strip_px`,
+  source's pixels, over the bins with information, which the `line`
+  counts when fewer than the valid ones) and `misregistration_strip_px`,
   `source_px_per_deg`, `terms_deg` and `term_se_deg` (a0, a1, b1, a2,
   b2, c0, c1, d1, in degrees), `rest_rms_deg`, `valid_bins`,
   `informed_bins`, `median_ncc`, `log_gain`, `step_ev` and

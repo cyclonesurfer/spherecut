@@ -33,7 +33,8 @@ pub const NO_SHIFT: &str = "no bin measured a shift";
 pub const TOO_FEW: &str = "too few to read the terms";
 
 /// What [`Reading::line`] says in place of a misregistration that isn't
-/// finite, which a rig that builds no rig gives ([`read`]).
+/// finite, which no bin with information gives, or a rig that builds no
+/// rig ([`read`]).
 pub const NO_MISREGISTRATION: &str = "misregistration not measured";
 
 /// What [`Reading::line`] says in place of a photometric step that isn't
@@ -237,9 +238,13 @@ pub struct Hint {
 pub struct Reading {
     /// The strip the reading was taken on ([`tier_for`]).
     pub tier: Tier,
-    /// The rms over valid bins of the shifts in the source's pixels,
-    /// through [`source_px_per_deg`]: 13.4's "px rms". NaN, written
-    /// null, with no valid bin.
+    /// The rms of the shifts in the source's pixels, through
+    /// [`source_px_per_deg`], over the bins with information
+    /// ([`BinShift::informed`]), the bins the terms are fitted to: 13.4's
+    /// "px rms". A valid bin with none matched at a shift its noise
+    /// picked and counts only in `valid_bins`, `median_ncc` and
+    /// `log_gain` (M3 plan amendment 5, a bin's three states). NaN,
+    /// written null, with no bin informed.
     #[serde(with = "super::fit::nan")]
     pub misregistration_px: f64,
     /// The same in the strip's pixels: 4.2's unit, and the tests'.
@@ -296,27 +301,37 @@ impl Reading {
     /// +0.5° at 768² a lens, `tests/fine_tune.rs`) it is "3.0 px rms; roll
     /// +0.50°, scale or distance +0.00°, tilt 0.00°; photometric step
     /// +0.0 EV". A figure that rounds to zero is written with a plus sign.
+    /// Where fewer bins had information than matched, the misregistration
+    /// says over how many of the valid bins it was taken: "36.8 px rms on
+    /// 14 of 34 bins; …".
     ///
     /// Nothing that isn't finite is written as a number. With no valid
     /// bin there is nothing to read: [`NO_SHIFT`]. Where the bins leave
     /// the fit short of rank for c0, a0, a1 or b1 (valid bins with no
     /// texture, [`BinShift::informed`]), the terms are said to be
-    /// unread, after how many of the valid bins had texture: "0.0 px
-    /// rms; 0 of 72 bins had texture, too few to read the terms;
-    /// photometric step +0.0 EV" ([`TOO_FEW`]). A misregistration that
-    /// isn't finite is [`NO_MISREGISTRATION`], and a step
-    /// [`NO_STEP`].
+    /// unread, after how many of the valid bins had texture, which the
+    /// misregistration then doesn't repeat; with none, nothing measured a
+    /// misregistration either: "misregistration not measured; 0 of 72
+    /// bins had texture, too few to read the terms; photometric step
+    /// +0.0 EV" ([`NO_MISREGISTRATION`], [`TOO_FEW`]). A step that isn't
+    /// finite is [`NO_STEP`].
     pub fn line(&self) -> String {
         if self.valid_bins == 0 {
             return NO_SHIFT.to_owned();
         }
         let [a0, a1, b1, _, _, c0, _, _] = self.terms_deg;
-        let misregistration = if self.misregistration_px.is_finite() {
-            format!("{:.1} px rms", self.misregistration_px)
-        } else {
+        let read = [a0, a1, b1, c0].iter().all(|t| t.is_finite());
+        let misregistration = if !self.misregistration_px.is_finite() {
             NO_MISREGISTRATION.to_owned()
+        } else if read && self.informed_bins < self.valid_bins {
+            format!(
+                "{:.1} px rms on {} of {} bins",
+                self.misregistration_px, self.informed_bins, self.valid_bins
+            )
+        } else {
+            format!("{:.1} px rms", self.misregistration_px)
         };
-        let terms = if [a0, a1, b1, c0].iter().all(|t| t.is_finite()) {
+        let terms = if read {
             format!(
                 "roll {}°, scale or distance {}°, tilt {:.2}°",
                 signed(c0, 2),
@@ -412,11 +427,11 @@ pub fn read(bins: &[BinShift], spec: &StripSpec, rig: &RigBuild, gains: [[f64; 3
         f64::from(height) / (2.0 * spec.half_band_deg),
         f64::from(width) / 360.0,
     ];
-    // The rms over valid bins of each shift in pixels of `[across,
-    // along]` a degree: NaN with no valid bin.
+    // The rms over the bins with information of each shift in pixels of
+    // `[across, along]` a degree: NaN with none.
     let rms = |scale: [f64; 2]| {
         let (mut sum, mut n) = (0.0, 0.0);
-        for bin in bins.iter().filter(|b| b.valid) {
+        for bin in bins.iter().filter(|b| b.informed()) {
             sum += (bin.across_deg * scale[0]).powi(2) + (bin.along_deg * scale[1]).powi(2);
             n += 1.0;
         }
