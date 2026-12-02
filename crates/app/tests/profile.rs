@@ -1,8 +1,7 @@
 //! The Stitch pane's Profile line (M3 plan 13.3, 17): Save profile as…,
-//! Apply ▾ and Use for this camera, each stitch profile job off the UI
-//! thread, and a new project of the same camera opening with its default,
-//! with a notice and an undo. One window, on lavapipe. M3.16 unit (b)
-//! builds it.
+//! Apply… (13.3's "Apply ▾") and Use for this camera, each stitch profile
+//! job off the UI thread, and a new project of the same camera opening
+//! with its default, with a notice and an undo. One window, on lavapipe.
 //!
 //! Budget (4.1 rule 5, 19.6): unit (b)'s 1.3 s share of 19.6's "exposure
 //! and profiles ≤ 3 s each", for crates/app/src/profile.rs's unit tests,
@@ -15,8 +14,29 @@
 
 mod common;
 
-use std::sync::OnceLock;
-use std::time::Instant;
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use egui::Role;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use spherecut_app::doc::Doc;
+use spherecut_app::notices::{NoticeAction, NoticeKind};
+use spherecut_app::profile::{
+    APPLY_MENU, PROFILE_NAME, ProfileHold, READING, SAVE_AS, SAVE_BUTTON, SAVE_WINDOW, TAKEN, UNDO,
+    USE_FOR_CAMERA, apply_label,
+};
+use spherecut_app::stitch::{DISTANCE_STEP, StitchField};
+use spherecut_app::{AppState, SpherecutApp};
+use spherecut_camera::profile as store;
+use spherecut_core::blocking::{OnBlock, mark_ui_thread_with, unmark_ui_thread};
+use spherecut_core::project::DualFisheye;
+use spherecut_media::Source;
+use spherecut_media::backend::FfmpegBackend;
+use spherecut_media::doctor::Severity;
+use spherecut_synth::project::fixture_tune;
+use spherecut_testkit::control::must_fail;
 
 /// The binary's share, in seconds, of M3 plan 19.6's profiles row: printed
 /// against, never enforced.
@@ -53,10 +73,398 @@ impl Drop for Timed {
     }
 }
 
+type H = Harness<'static, SpherecutApp>;
+
+/// The longest a condition is waited on.
+const WAIT: Duration = Duration::from_secs(20);
+
+/// A factory recalibration's hash: 16 lowercase hex digits, not the small
+/// file's own.
+const RECALIBRATED: &str = "0123456789abcdef";
+
+/// Step until `done` holds of the window, its widgets among it, or fail
+/// after [`WAIT`] saying `what`.
+fn until(h: &mut H, what: &str, mut done: impl FnMut(&H) -> bool) {
+    let start = Instant::now();
+    loop {
+        h.step();
+        if done(h) {
+            return;
+        }
+        assert!(start.elapsed() < WAIT, "{what}: not within {WAIT:?}");
+        common::pace(Duration::from_millis(5));
+    }
+}
+
+fn state(h: &H) -> &AppState {
+    &h.state().state
+}
+
+fn doc(h: &H) -> &Doc {
+    state(h).reframe.doc.as_ref().expect("a project")
+}
+
+/// The open project's camera source, as it is stored.
+fn camera(h: &H) -> DualFisheye {
+    doc(h).camera().expect("a camera's source").clone()
+}
+
+/// The history's steps done.
+fn done(h: &H) -> usize {
+    doc(h).history.cursor()
+}
+
+/// The Profile line's control `label` pressed through AccessKit, as
+/// tests/reframe2.rs presses one: the line is the last of the pane's
+/// `ScrollArea`, and an AccessKit click needs no scroll.
+fn press(h: &mut H, label: &str) {
+    h.get_by_role_and_label(Role::Button, label)
+        .click_accesskit();
+}
+
+/// Whether the open project opened with the stitch profile `name` as its
+/// camera's default (M3 plan 17): its source naming it, one step,
+/// labelled as its apply, the project clean, and the Info notice naming
+/// it, with its Undo button.
+fn opened_with(h: &H, name: &str) -> Result<(), String> {
+    let doc = doc(h);
+    let named = camera(h).profile.map(|p| p.name);
+    if named.as_deref() != Some(name) {
+        return Err(format!("the source's profile is {named:?}"));
+    }
+    let (steps, label) = (doc.history.cursor(), doc.undo_label());
+    if steps != 1 || label != Some(apply_label(name)) {
+        return Err(format!("{steps} steps, the last {label:?}"));
+    }
+    if doc.dirty() {
+        return Err("the project is dirty".to_owned());
+    }
+    let words = format!("Opened with this camera's stitch profile {name}");
+    match state(h).notices.get(&NoticeKind::Profile) {
+        Some(n)
+            if n.severity == Severity::Info
+                && n.what == words
+                && n.action == Some(NoticeAction::UndoProfile)
+                && !n.dismissed => {}
+        other => return Err(format!("the profile notice is {other:?}")),
+    }
+    match h.query_by_role_and_label(Role::Button, UNDO) {
+        Some(_) => Ok(()),
+        None => Err("no Undo button".to_owned()),
+    }
+}
+
+/// Whether the open menu lists no stitch profile named `name`.
+fn not_listed(h: &H, name: &str) -> Result<(), String> {
+    match h.query_by_role_and_label(Role::Button, name) {
+        None => Ok(()),
+        Some(_) => Err(format!("{name} is listed")),
+    }
+}
+
+/// Whether the history is still at `steps` and the source `source`.
+fn unchanged(h: &H, steps: usize, source: &DualFisheye) -> Result<(), String> {
+    let now = done(h);
+    if now != steps {
+        return Err(format!("{now} steps, not {steps}"));
+    }
+    if camera(h) != *source {
+        return Err("the source changed".to_owned());
+    }
+    Ok(())
+}
+
+/// Whether the source names no stitch profile.
+fn cleared(h: &H) -> Result<(), String> {
+    match camera(h).profile {
+        None => Ok(()),
+        Some(p) => Err(format!("the source still names {}", p.name)),
+    }
+}
+
+/// Whether the save window asks [`TAKEN`].
+fn asks_replace(h: &H) -> bool {
+    h.query_by_label(TAKEN).is_some()
+}
+
+/// Whether the save window is up.
+fn save_window_up(h: &H) -> bool {
+    h.query_by_label(SAVE_WINDOW).is_some()
+}
+
+/// [`SAVE_AS`] pressed, `name` typed into the window's field and
+/// [`SAVE_BUTTON`] pressed.
+fn save_as(h: &mut H, name: &str) {
+    press(h, SAVE_AS);
+    until(h, "the save window", |h| {
+        save_window_up(h)
+            && h.query_by_role_and_label(Role::TextInput, PROFILE_NAME)
+                .is_some()
+    });
+    h.get_by_role_and_label(Role::TextInput, PROFILE_NAME)
+        .focus();
+    until(h, "the name's field focused", |h| {
+        h.get_by_role_and_label(Role::TextInput, PROFILE_NAME)
+            .is_focused()
+    });
+    h.get_by_role_and_label(Role::TextInput, PROFILE_NAME)
+        .type_text(name);
+    until(h, &format!("{name} typed"), |h| {
+        h.get_by_role_and_label(Role::TextInput, PROFILE_NAME)
+            .value()
+            .is_some_and(|v| v == name)
+    });
+    press(h, SAVE_BUTTON);
+}
+
+/// The Profile line in one window on the small camera file (M3 plan 13.3,
+/// 17; design 3.2's test; 17's tests 2 and 5 in the window), over a root
+/// of the test's own holding `recal` (a factory recalibration of the
+/// file's camera with synth's fixture tune), `other` (another serial's,
+/// in that serial's folder) and `broken.json` (not JSON). The first
+/// project opens with the made tune and no profile. Apply… reads the
+/// camera's folder, shown reading while its job is held at a hold of the
+/// test's: `recal` enabled, `broken` disabled with the store's words,
+/// `other` not listed. `broken` chosen changes nothing; `recal` chosen is
+/// one step, "Apply profile recal", with its tune and reference and the
+/// other calibration's warning naming both hashes and not the profile. A
+/// hand edit of the distance clears the profile, and undo gives it back.
+/// Save profile as… "mine" saves with no question; "mine" again asks
+/// Replace it?, and Cancel writes nothing. Use for this camera marks
+/// "mine"; the file opened again opens with it, one clean step and its
+/// notice, whose Undo takes it back. Let go, the store names "mine" the
+/// default and its file's reference is the one the project held.
+///
+/// Every Profile-line press goes through AccessKit ([`press`]).
+/// Controls: the first project's "opened with" check; the "not listed"
+/// check on `recal`; the "unchanged" check on recal's step; the
+/// "cleared" check on recal's step; the "Replace it?" check on the first
+/// save of "mine".
 #[test]
-#[ignore = "M3.16 unit (b)"]
 fn the_profile_line_saves_applies_and_marks_and_a_new_project_opens_with_the_default() {
     let _time =
         timed("the_profile_line_saves_applies_and_marks_and_a_new_project_opens_with_the_default");
-    todo!()
+
+    // Unmarked: the camera's source and the root's stitch profiles.
+    let small = common::insv_small();
+    let report = spherecut_media::probe::probe(small).unwrap();
+    let source = spherecut_media::project::camera_source(Source::path(small), &report)
+        .unwrap()
+        .expect("a source");
+    assert_ne!(source.calibration.hash, RECALIBRATED, "the file's own hash");
+    let root = common::tmp().join("profile-line");
+    if root.exists() {
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+    let mut recal = store::of_source("recal", &source, 0).unwrap();
+    recal.tune = fixture_tune();
+    recal.calibration_hash = RECALIBRATED.to_owned();
+    assert_ne!(recal.tune, source.tune, "another tune than the made one");
+    let recal_saved = store::save(&root, &recal).unwrap();
+    let mut theirs = source.clone();
+    theirs.camera.serial = Some("SYNTH00002".to_owned());
+    store::save(&root, &store::of_source("other", &theirs, 0).unwrap()).unwrap();
+    let folder = store::folder(&root, &source.camera).unwrap();
+    std::fs::write(folder.join("broken.json"), b"{ not a stitch profile").unwrap();
+    let damaged = store::list(&root, &source.camera)
+        .unwrap()
+        .into_iter()
+        .find(|l| l.name == "broken")
+        .expect("broken listed")
+        .read
+        .expect_err("broken unread")
+        .to_string();
+    let hold = Arc::new(ProfileHold::new());
+
+    // The window, on a thread now marked as the UI's.
+    let gpu = common::gpu();
+    let rs = common::render_state(&gpu);
+    let mut parts = common::parts(&gpu, Arc::new(FfmpegBackend::new()));
+    parts.open = vec![small.to_path_buf()];
+    mark_ui_thread_with(OnBlock::Panic);
+    let mut app = SpherecutApp::new(parts);
+    app.state.profile_root = Some(root.clone());
+    let mut h: H = common::harness(app, &rs, [960.0, 600.0], 1.0);
+
+    // The first project: the made tune, no profile, no profile notice.
+    common::until_stitched(&mut h);
+    let made = camera(&h);
+    assert_eq!(made.tune, source.tune, "the first project's tune");
+    assert_eq!(made.profile, None, "the first project's profile");
+    assert!(
+        state(&h).notices.get(&NoticeKind::Profile).is_none(),
+        "a profile notice on the first project"
+    );
+    must_fail(
+        "the first project opened with a profile, none marked",
+        opened_with(&h, "mine"),
+    );
+
+    // The Stitch tab, then Apply…, its listing held, then let go.
+    h.get_by_role_and_label(Role::Button, "Stitch").click();
+    h.step();
+    h.step();
+    h.state_mut().state.controls.profile_hold = Some(hold.clone());
+    press(&mut h, APPLY_MENU);
+    until(
+        &mut h,
+        "Reading profiles… while the listing is held",
+        |h| h.query_by_label(READING).is_some() && hold.waiting() == 1,
+    );
+    hold.release();
+    until(&mut h, "the listing", |h| {
+        h.query_by_role_and_label(Role::Button, "recal").is_some()
+    });
+    assert!(h.query_by_label(READING).is_none(), "reading, listed");
+    let recal_node = h.get_by_role_and_label(Role::Button, "recal");
+    assert!(!recal_node.accesskit_node().is_disabled(), "recal disabled");
+    let broken = h.get_by_role_and_label(Role::Button, "broken");
+    let node = broken.accesskit_node();
+    assert!(node.is_disabled(), "broken enabled");
+    assert_eq!(node.description(), Some(damaged.clone()), "broken's words");
+    if let Err(e) = not_listed(&h, "other") {
+        panic!("another serial's stitch profile: {e}");
+    }
+    must_fail("recal, which is listed", not_listed(&h, "recal"));
+
+    // broken chosen: nothing changes.
+    let before = done(&h);
+    press(&mut h, "broken");
+    for _ in 0..5 {
+        h.step();
+    }
+    if let Err(e) = unchanged(&h, before, &made) {
+        panic!("broken chosen: {e}");
+    }
+
+    // recal chosen: one step, its tune and reference, both hashes.
+    press(&mut h, "recal");
+    until(&mut h, "recal applied", |h| done(h) == before + 1);
+    let label = doc(&h).undo_label();
+    assert_eq!(
+        label.as_deref(),
+        Some("Apply profile recal"),
+        "recal's step"
+    );
+    let applied = camera(&h);
+    assert_eq!(applied.tune, recal.tune, "recal's tune");
+    assert_eq!(
+        applied.profile,
+        Some(recal_saved.reference.clone()),
+        "recal's reference"
+    );
+    let warning = state(&h)
+        .notices
+        .get(&NoticeKind::Profile)
+        .expect("the other calibration's warning")
+        .clone();
+    let words = format!("{} {}", warning.what, warning.impact);
+    assert_eq!(warning.severity, Severity::Warning, "{words}");
+    assert!(
+        words.contains(RECALIBRATED) && words.contains(&source.calibration.hash),
+        "both hashes: {words}"
+    );
+    assert!(!words.contains("recal"), "the profile named: {words}");
+    must_fail(
+        "recal's step taken as unchanged",
+        unchanged(&h, before, &made),
+    );
+
+    // A hand edit of the distance clears the profile; undo gives it back.
+    must_fail("recal's step taken as cleared", cleared(&h));
+    let q = 0.5;
+    assert_ne!(q, recal.tune.q_per_m);
+    h.get_by_role_and_label(Role::Slider, StitchField::Distance.label())
+        .set_value_accesskit(q);
+    until(&mut h, "the distance set", |h| done(h) == before + 2);
+    assert_eq!(doc(&h).undo_label().as_deref(), Some(DISTANCE_STEP));
+    if let Err(e) = cleared(&h) {
+        panic!("a hand edit after an apply: {e}");
+    }
+    let edited = camera(&h).tune;
+    assert_ne!(edited.q_per_m, recal.tune.q_per_m, "the distance");
+    assert_eq!(
+        spherecut_sphere::rig::Tune {
+            q_per_m: recal.tune.q_per_m,
+            ..edited
+        },
+        recal.tune,
+        "recal's tune but for the distance"
+    );
+    h.state_mut().state.undo();
+    until(&mut h, "the hand edit undone", |h| done(h) == before + 1);
+    assert_eq!(
+        camera(&h).profile,
+        Some(recal_saved.reference.clone()),
+        "recal's step back"
+    );
+
+    // Save profile as… "mine": no question on the way.
+    let mine = folder.join("mine.json");
+    save_as(&mut h, "mine");
+    let mut asked = false;
+    until(&mut h, "mine saved", |h| {
+        asked |= asks_replace(h);
+        !state(h).reframe.profile_pending() && !save_window_up(h)
+    });
+    must_fail("Replace it? on mine's first save", asked);
+    assert!(mine.exists(), "mine.json in the camera's folder");
+    let written = std::fs::metadata(&mine).unwrap().modified().unwrap();
+
+    // "mine" again: Replace it?, and Cancel writes nothing.
+    save_as(&mut h, "mine");
+    until(&mut h, "Replace it?", asks_replace);
+    h.get_by_role_and_label(Role::Button, "Cancel")
+        .click_accesskit();
+    until(&mut h, "the save window closed", |h| !save_window_up(h));
+    for _ in 0..5 {
+        h.step();
+    }
+    assert!(!state(&h).reframe.profile_pending(), "a job after Cancel");
+    let now = std::fs::metadata(&mine).unwrap().modified().unwrap();
+    assert_eq!(now, written, "mine.json written again after Cancel");
+
+    // Use for this camera: mine, the last saved, marked.
+    press(&mut h, USE_FOR_CAMERA);
+    h.step();
+    until(&mut h, "mine marked", |h| {
+        !state(h).reframe.profile_pending()
+    });
+
+    // The file opened again: the new project opens with mine.
+    let s = &mut h.state_mut().state;
+    s.open(small.to_path_buf());
+    if s.reframe.confirm.is_some() {
+        s.answer_confirm(false);
+    }
+    until(&mut h, "the second project", |h| {
+        state(h).reframe.doc.as_ref().is_some_and(|d| !d.dirty()) && state(h).stitched()
+    });
+    if let Err(e) = opened_with(&h, "mine") {
+        panic!("the second project: {e}");
+    }
+    let second = camera(&h);
+    assert_eq!(second.tune, recal.tune, "mine's tune, recal's");
+
+    // Its Undo: the made tune again, no profile, the project dirty.
+    press(&mut h, UNDO);
+    until(&mut h, "the default undone", |h| {
+        camera(h).tune == made.tune
+    });
+    assert_eq!(camera(&h).profile, None, "the profile after Undo");
+    assert!(doc(&h).dirty(), "the project after Undo");
+
+    // Let go; then, unmarked, the store's own answers.
+    drop(h);
+    unmark_ui_thread();
+    let marked = store::default_of(&root, &source.camera)
+        .unwrap()
+        .expect("a default");
+    assert_eq!(marked.profile.name, "mine", "the camera's default");
+    let loaded = store::load(Path::new(&mine)).unwrap();
+    assert_eq!(
+        Some(loaded.reference),
+        second.profile,
+        "the second project's reference"
+    );
 }
