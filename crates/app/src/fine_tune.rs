@@ -186,10 +186,11 @@ pub struct Estimating {
 /// Why [`estimate`] gave no distance. Its words are the pane's line.
 #[derive(Debug, thiserror::Error)]
 pub enum EstimateError {
-    /// The fit's own error ([`sector_q`]), once the frames were read: its
-    /// refusals ([`DistanceError::TooFewSectors`] and
-    /// [`DistanceError::PastReach`]) are the answers it gave of them; no
-    /// frames, a stop or the reference's refusal mean it gave none.
+    /// The fit's own error
+    /// ([`spherecut_render::seam::fit::distance::sector_q`]), once the
+    /// frames were read: its refusals ([`DistanceError::TooFewSectors`]
+    /// and [`DistanceError::PastReach`]) are the answers it gave of them;
+    /// no frames, a stop or the reference's refusal mean it gave none.
     #[error(transparent)]
     Fit(#[from] DistanceError),
     /// Cancel was pressed, or the project let go, before the fit.
