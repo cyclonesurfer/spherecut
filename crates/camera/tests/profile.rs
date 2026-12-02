@@ -13,30 +13,37 @@
 //!
 //! The suite's source is a `DualFisheye` built by hand, with camera
 //! strings of its own and never Pat's, and the suite writes no camera
-//! file. M3.16 unit (a) builds it.
+//! file: its stitch profiles go in folders of its own under the target's
+//! temporary folder, never under the user's config home.
 //!
 //! Budget (4.1 rule 5, 19.6): its 0.7 s share of 19.6's "exposure and
 //! profiles ≤ 3 s each", not camera's 1 s, which camera's other suites
-//! keep. The share is unmeasured: the unit measures it and reports what
-//! it takes, and never meets it by cutting a check, a control or a
-//! fixture. The property's 100,000-case run is apart, under
+//! keep. Each test prints its time and the suite's against the share,
+//! which is never met by cutting a check, a control or a fixture. The property's 100,000-case run is apart, under
 //! `cargo xtask props`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::io::Cursor;
-use std::path::Path;
-use std::sync::OnceLock;
-use std::time::Instant;
+use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::io::{self, Cursor, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, OnceLock, mpsc};
+use std::time::{Duration, Instant};
 
 use proptest::array::{uniform2, uniform3, uniform4};
 use proptest::prelude::*;
 use spherecut_camera::profile::{
-    self, Applying, CameraPart, Loaded, OtherCalibration, Profile, ProfileError,
+    self, Applying, CameraPart, Listed, Loaded, OtherCalibration, Profile, ProfileError, Saved,
 };
+use spherecut_core::blocking::{OnBlock, mark_ui_thread_with};
+use spherecut_core::brand::APP_SLUG;
+use spherecut_core::fs::is_temp_name;
 use spherecut_core::project::{
     CalibSnapshot, Camera, Caps, DualFisheye, Edit, EditError, Fingerprint, Gains, History,
-    INITIAL_VIEW, Media, MediaId, MediaVideo, Origin, Project, RawStrings, Source,
+    INITIAL_VIEW, Media, MediaId, MediaVideo, Origin, ProfileRef, Project, RawStrings, Source,
+    file,
 };
 use spherecut_core::{FrameRate, Time};
 use spherecut_sphere::DQuat;
@@ -222,18 +229,94 @@ fn record(project: &mut Project, edits: &[Edit]) -> Result<History, EditError> {
     Ok(history)
 }
 
+/// Section 17's test 1: three stitch profiles of the suite's source, one
+/// with a fitted geometry, one with the user's and one with none, each
+/// saved and loaded back equal, its reference the file's bytes as they
+/// are on disk, and the loaded profile writing those bytes again.
+/// Controls, each the same check: the file with one digit of a tune
+/// number changed by hand, and the profile saved again one second later.
 #[test]
-#[ignore = "M3.16 unit (a)"]
 fn save_then_load_is_identity() {
     let _time = timed("save_then_load_is_identity");
-    todo!()
+    let dir = Temp::new("identity");
+    let root = profile::root(&dir.0);
+    let mut fitted = suite_source();
+    fitted.geometry.canvas = CanvasMap::Fitted {
+        scale: FITTED_SCALE,
+    };
+    fitted.geometry.status = Status::Fitted;
+    fitted.geometry.evidence = "fitted by the suite".into();
+    fitted.tune.feather_deg = 2.0;
+    let mut user = suite_source();
+    user.geometry.status = Status::User;
+    user.geometry.evidence = "the suite's own".into();
+    user.tune.q_per_m = 0.8;
+    let mut plain = suite_source();
+    plain.tune.feather_deg = 3.25;
+    let saved_at = 1_700_000_000;
+    let profiles = [
+        profile::of_source("Fitted", &fitted, saved_at).unwrap(),
+        profile::of_source("Mine", &user, saved_at).unwrap(),
+        profile::of_source("Tune only", &plain, saved_at).unwrap(),
+    ];
+    let kept = profiles
+        .each_ref()
+        .map(|p| p.geometry.as_ref().map(|g| g.status));
+    assert_eq!(kept, [Some(Status::Fitted), Some(Status::User), None]);
+    let saved = profiles
+        .each_ref()
+        .map(|p| profile::save(&root, p).unwrap());
+    for (p, s) in profiles.iter().zip(&saved) {
+        loads_back(p, s).unwrap();
+    }
+
+    // The control: a digit of the feather changed by hand.
+    let (plain, at) = (&profiles[2], &saved[2]);
+    let text = std::fs::read_to_string(&at.path).unwrap();
+    assert_eq!(text.matches("\"feather_deg\": 3.25").count(), 1, "{text}");
+    std::fs::write(
+        &at.path,
+        text.replace("\"feather_deg\": 3.25", "\"feather_deg\": 3.35"),
+    )
+    .unwrap();
+    let e = must_fail("the file edited by hand", loads_back(plain, at));
+    eprintln!("control: {e}");
+    // The control: the same profile saved one second later.
+    let later = Profile {
+        saved: plain.saved + 1,
+        ..plain.clone()
+    };
+    let again = profile::save(&root, &later).unwrap();
+    let e = must_fail("the profile saved again later", loads_back(plain, &again));
+    eprintln!("control: {e}");
 }
 
+/// The store's root is `<config home>/spherecut/stitch`, built from
+/// core's `APP_SLUG`, and a save leaves exactly one file under the config
+/// home, at 17's place. Control: the same place check handed the place
+/// without `spherecut/stitch` fails.
 #[test]
-#[ignore = "M3.16 unit (a)"]
 fn the_store_is_the_config_homes_spherecut_stitch() {
     let _time = timed("the_store_is_the_config_homes_spherecut_stitch");
-    todo!()
+    let c = Temp::new("store");
+    let root = profile::root(&c.0);
+    assert_eq!(root, c.0.join(APP_SLUG).join("stitch"));
+    assert_eq!(root, c.0.join("spherecut/stitch"));
+    let p = profile::of_source("Indoor", &suite_source(), 1).unwrap();
+    let saved = profile::save(&root, &p).unwrap();
+    let folder = profile::folder_name(&p.camera).unwrap();
+    let place =
+        c.0.join("spherecut/stitch")
+            .join(&folder)
+            .join("Indoor.json");
+    assert_eq!(saved.path, place);
+    at_its_place(&c.0, &place).unwrap();
+    // The control: the place without spherecut/stitch.
+    let e = must_fail(
+        "the root without spherecut/stitch",
+        at_its_place(&c.0, &c.0.join(&folder).join("Indoor.json")),
+    );
+    eprintln!("control: {e}");
 }
 
 /// Any stitch profile reads back from its bytes as it was written, and
@@ -258,32 +341,348 @@ fn any_profile_reads_back_from_its_bytes() {
     any_profile_reads_back_from_its_bytes_cases();
 }
 
+/// Section 17's test 2: a stitch profile of the same make and model with
+/// another serial isn't offered, and its file copied by hand into this
+/// camera's folder is listed as another camera's by its serial, with
+/// nothing to apply. Control: the same check run on the list of the
+/// other serial, which offers it, fails.
 #[test]
-#[ignore = "M3.16 unit (a)"]
 fn another_serials_profile_isnt_offered() {
     let _time = timed("another_serials_profile_isnt_offered");
-    todo!()
+    let dir = Temp::new("serials");
+    let root = profile::root(&dir.0);
+    let own = profile::of_source("Indoor", &suite_source(), 1).unwrap();
+    let mut theirs = profile::of_source("Outdoor", &suite_source(), 1).unwrap();
+    theirs.camera.serial = Some("STITCHSUITE2".into());
+    let own_saved = profile::save(&root, &own).unwrap();
+    let their_saved = profile::save(&root, &theirs).unwrap();
+    let listed = profile::list(&root, &own.camera).unwrap();
+    assert_eq!(
+        offered(&listed),
+        [("Indoor", &own_saved.reference)],
+        "{listed:?}"
+    );
+    not_offered(&listed, "Outdoor").unwrap();
+    // Their file copied by hand into this camera's folder.
+    let copy = own_saved.path.with_file_name("Outdoor.json");
+    std::fs::copy(&their_saved.path, &copy).unwrap();
+    let listed = profile::list(&root, &own.camera).unwrap();
+    let names = listed.iter().map(|l| l.name.as_str()).collect::<Vec<_>>();
+    assert_eq!(names, ["Indoor", "Outdoor"]);
+    assert_eq!(listed[1].path, copy);
+    assert_eq!(
+        listed[1].read,
+        Err(ProfileError::OtherCamera {
+            part: CameraPart::Serial
+        })
+    );
+    not_offered(&listed, "Outdoor").unwrap();
+    // The control: the other serial's own list offers it.
+    let other = profile::list(&root, &theirs.camera).unwrap();
+    let e = must_fail(
+        "the other serial's own list",
+        not_offered(&other, "Outdoor"),
+    );
+    eprintln!("control: {e}");
 }
 
+/// Section 17's test 3: a project that applied a stitch profile keeps
+/// its reference and its tune when the file is saved again with another
+/// tune: the project file's bytes are as they were, it loads with the
+/// first reference and tune, and saves to the same bytes. Control: the
+/// same check run on the project with the edited stitch profile applied
+/// as a second step fails.
 #[test]
-#[ignore = "M3.16 unit (a)"]
 fn editing_a_profile_leaves_a_project_unchanged() {
     let _time = timed("editing_a_profile_leaves_a_project_unchanged");
-    todo!()
+    let dir = Temp::new("editing");
+    let root = profile::root(&dir.0);
+    let mut project = suite_project();
+    let (id, source) = fisheye(&project);
+    let mut own = source.clone();
+    own.tune.feather_deg = 3.0;
+    own.tune.q_per_m = 1.0;
+    let first = profile::of_source("Indoor", &own, 1).unwrap();
+    let saved = profile::save(&root, &first).unwrap();
+    let applied = profile::load(&saved.path).unwrap();
+    let edits = profile::edits(id, &source, &applied).unwrap().edits;
+    let mut history = record(&mut project, &edits).unwrap();
+    let path = dir.0.join("p.spherecut");
+    file::save(&project, &path).unwrap();
+    let was = std::fs::read(&path).unwrap();
+
+    // The stitch profile saved again under its name with another tune.
+    let edited = Profile {
+        tune: Tune {
+            feather_deg: 4.0,
+            ..first.tune
+        },
+        saved: 2,
+        ..first.clone()
+    };
+    let again = profile::save(&root, &edited).unwrap();
+    assert_eq!(again.path, saved.path);
+    assert_ne!(again.reference.hash, saved.reference.hash);
+    unchanged(&was, &path, &applied.reference, &first.tune).unwrap();
+
+    // The control: the edited stitch profile applied as a second step.
+    let reapplied = profile::load(&again.path).unwrap();
+    let edits = profile::edits(id, &source, &reapplied).unwrap().edits;
+    history
+        .record(&mut project, "Apply profile", Origin::User, &edits)
+        .unwrap();
+    let later = dir.0.join("later.spherecut");
+    file::save(&project, &later).unwrap();
+    let e = must_fail(
+        "the edited stitch profile applied again",
+        unchanged(&was, &later, &applied.reference, &first.tune),
+    );
+    eprintln!("control: {e}");
 }
 
+/// Section 17's test 5: beside one good stitch profile, one file of each
+/// corruption is listed with its error and nothing to apply, in the byte
+/// order of the names, the FIFO never waited on, and no error quoting the
+/// file's text. Controls: the "listed with its error" check run on the
+/// good entry fails (which applies as one set_stitch), and the no-text
+/// search run on serde_json's own words for an unknown key fails.
 #[test]
-#[ignore = "M3.16 unit (a)"]
 fn a_corrupt_profile_is_listed_with_its_error_never_applied() {
     let _time = timed("a_corrupt_profile_is_listed_with_its_error_never_applied");
-    todo!()
+    let dir = Temp::new("corrupt");
+    let root = profile::root(&dir.0);
+    let camera = suite_camera();
+    let good = profile::of_source("Good", &suite_source(), 1).unwrap();
+    let good_saved = profile::save(&root, &good).unwrap();
+    let folder = profile::folder(&root, &camera).unwrap();
+
+    // Each holds the planted model and a name equal to its stem, so that
+    // it reaches the check it is made for.
+    let planted = |stem: &str| {
+        let mut p = profile::of_source(stem, &suite_source(), 1).unwrap();
+        p.camera.model = Some("PLANTEDMODEL".into());
+        p
+    };
+    let edited = |stem: &str, change: &dyn Fn(&mut serde_json::Value)| {
+        let mut v: serde_json::Value =
+            serde_json::from_slice(&profile::to_bytes(&planted(stem))).unwrap();
+        change(&mut v);
+        serde_json::to_vec_pretty(&v).unwrap()
+    };
+    let half = {
+        let bytes = profile::to_bytes(&planted("damaged"));
+        bytes[..bytes.len() / 2].to_vec()
+    };
+    let mut settled = planted("settled");
+    let mut geometry = suite_source().geometry;
+    geometry.status = Status::Settled;
+    settled.geometry = Some(geometry);
+    let mut large = profile::to_bytes(&planted("too large"));
+    large.resize(profile::MAX_BYTES as usize + 1, b' ');
+    let files: Vec<(&str, Vec<u8>)> = vec![
+        ("damaged", half),
+        (
+            "format",
+            edited("format", &|v| v["format"] = "spherecut.other".into()),
+        ),
+        ("newer", edited("newer", &|v| v["schema"] = 2.into())),
+        (
+            "unknown key",
+            edited("unknown key", &|v| v["PLANTEDKEY"] = true.into()),
+        ),
+        (
+            "no geometry",
+            edited("no geometry", &|v| {
+                v.as_object_mut().unwrap().remove("geometry");
+            }),
+        ),
+        (
+            "name differs",
+            edited("name differs", &|v| v["name"] = "PLANTEDNAME".into()),
+        ),
+        (
+            "short hash",
+            edited("short hash", &|v| {
+                v["calibration_hash"] = "0123456789abcde".into()
+            }),
+        ),
+        (
+            "upper hash",
+            edited("upper hash", &|v| {
+                v["calibration_hash"] = "0123456789ABCDEF".into()
+            }),
+        ),
+        ("settled", profile::to_bytes(&settled)),
+        ("too large", large),
+        // Beyond the corruptions: a stem that check_name refuses, holding
+        // the good profile's bytes.
+        (".hidden", profile::to_bytes(&good)),
+    ];
+    for (stem, bytes) in &files {
+        if *stem != ".hidden" {
+            let text = String::from_utf8_lossy(bytes);
+            assert!(text.contains("PLANTEDMODEL"), "{stem}");
+        }
+        std::fs::write(folder.join(format!("{stem}.json")), bytes).unwrap();
+    }
+    let fifo = folder.join("x.json");
+    let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+    assert!(made.as_ref().is_ok_and(|s| s.success()), "mkfifo: {made:?}");
+    std::fs::create_dir(folder.join("y.json")).unwrap();
+    // A name that isn't UTF-8, holding the good profile's bytes: skipped.
+    let not_utf8 = folder.join(OsStr::from_bytes(b"\xff.json"));
+    std::fs::write(&not_utf8, profile::to_bytes(&good)).unwrap();
+
+    // The list runs on a thread of its own, so that a wait on the FIFO
+    // shows as a timeout.
+    let (tx, rx) = mpsc::channel();
+    let (r, c) = (root.clone(), camera.clone());
+    std::thread::spawn(move || {
+        tx.send(profile::list(&r, &c)).ok();
+    });
+    let listed = match rx.recv_timeout(Duration::from_secs(5)) {
+        Ok(listed) => listed.unwrap(),
+        Err(_) => {
+            // Let the stuck open go before failing.
+            std::fs::OpenOptions::new().write(true).open(&fifo).ok();
+            panic!("listing stitch profiles waited on a FIFO for 5 s");
+        }
+    };
+    let damaged = || Some(ProfileError::Damaged { line: 0, column: 0 });
+    let want = [
+        (".hidden", Some(ProfileError::BadName("begins with a dot"))),
+        ("Good", None),
+        ("damaged", damaged()),
+        ("format", Some(ProfileError::NotAProfile)),
+        ("name differs", Some(ProfileError::NameDiffers)),
+        ("newer", Some(ProfileError::Newer { schema: 2 })),
+        ("no geometry", damaged()),
+        ("settled", Some(ProfileError::GeometryNotOwn)),
+        ("short hash", Some(ProfileError::BadHash)),
+        ("too large", Some(ProfileError::TooLarge)),
+        ("unknown key", damaged()),
+        ("upper hash", Some(ProfileError::BadHash)),
+        ("x", Some(ProfileError::NotAFile)),
+        ("y", Some(ProfileError::NotAFile)),
+    ];
+    let names = listed.iter().map(|l| l.name.as_str()).collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        want.iter().map(|(name, _)| *name).collect::<Vec<_>>()
+    );
+    let good_loaded = profile::load(&good_saved.path).unwrap();
+    for (l, (name, error)) in listed.iter().zip(&want) {
+        assert_eq!(l.path, folder.join(format!("{name}.json")));
+        match (error, &l.read) {
+            (None, read) => assert_eq!(read, &Ok(good_loaded.clone())),
+            (Some(ProfileError::Damaged { .. }), Err(ProfileError::Damaged { .. })) => {}
+            (Some(error), read) => assert_eq!(read, &Err(error.clone()), "{name}"),
+        }
+        if error.is_some() {
+            listed_with_its_error(l).unwrap();
+            let words = l.read.as_ref().unwrap_err().to_string();
+            eprintln!("{name}: {words}");
+            quotes_no_file_text(&words).unwrap();
+        }
+    }
+    // The name that isn't UTF-8 is a stitch profile no list offers, which
+    // load refuses by its name.
+    assert_eq!(
+        profile::load(&not_utf8),
+        Err(ProfileError::BadName("isn't UTF-8"))
+    );
+
+    // The control: the good entry isn't listed with an error, and
+    // applies as one set_stitch.
+    let good_entry = &listed[1];
+    let e = must_fail("the good entry", listed_with_its_error(good_entry));
+    eprintln!("control: {e}");
+    let (id, source) = fisheye(&suite_project());
+    let applying = profile::edits(id, &source, good_entry.read.as_ref().unwrap()).unwrap();
+    assert!(
+        matches!(applying.edits.as_slice(), [Edit::SetStitch { .. }]),
+        "{applying:?}"
+    );
+    // The control: serde_json's own words name the unknown key.
+    let theirs = serde_json::from_str::<Camera>(
+        r#"{"make": null, "model": null, "firmware": null, "serial": null, "PLANTEDKEY": 1}"#,
+    )
+    .unwrap_err()
+    .to_string();
+    let e = must_fail("serde_json's own words", quotes_no_file_text(&theirs));
+    eprintln!("control: {e}");
 }
 
+/// Section 17's test 6 (D16): a save whose write fails halfway with
+/// ENOSPC leaves no stitch profile and no temporary file, and leaves an
+/// older stitch profile of that name as it was. Controls, each the same
+/// "no file" check: after a save whose writer writes every byte, and
+/// after the test writes the same half with a plain create.
 #[test]
-#[ignore = "M3.16 unit (a)"]
 fn an_atomic_write_under_a_full_disk_fake_leaves_no_file() {
     let _time = timed("an_atomic_write_under_a_full_disk_fake_leaves_no_file");
-    todo!()
+    let dir = Temp::new("full");
+    let root = profile::root(&dir.0);
+    let p = profile::of_source("Indoor", &suite_source(), 1).unwrap();
+    let folder = profile::folder(&root, &p.camera).unwrap();
+    let path = folder.join("Indoor.json");
+    let full = |f: &mut std::fs::File, bytes: &[u8]| -> io::Result<()> {
+        f.write_all(&bytes[..bytes.len() / 2])?;
+        Err(io::Error::from_raw_os_error(28))
+    };
+    let e = profile::save_with(&root, &p, full).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            ProfileError::Io {
+                kind: io::ErrorKind::StorageFull,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    eprintln!("{e}");
+    no_file(&folder, "Indoor").unwrap();
+
+    // The control: the same half written with a plain create.
+    let bytes = profile::to_bytes(&p);
+    std::fs::File::create(&path)
+        .unwrap()
+        .write_all(&bytes[..bytes.len() / 2])
+        .unwrap();
+    let e = must_fail("a plain create stopped halfway", no_file(&folder, "Indoor"));
+    eprintln!("control: {e}");
+    std::fs::remove_file(&path).unwrap();
+    // The control: a writer that writes every byte.
+    profile::save_with(&root, &p, |f, bytes| f.write_all(bytes)).unwrap();
+    let e = must_fail(
+        "a writer that writes every byte",
+        no_file(&folder, "Indoor"),
+    );
+    eprintln!("control: {e}");
+
+    // An older stitch profile of that name stays as it was.
+    let older = std::fs::read(&path).unwrap();
+    let newer = Profile {
+        tune: Tune {
+            feather_deg: 4.0,
+            ..p.tune
+        },
+        ..p.clone()
+    };
+    let e = profile::save_with(&root, &newer, full).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            ProfileError::Io {
+                kind: io::ErrorKind::StorageFull,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), older);
+    assert_eq!(names_in(&folder), ["Indoor.json"]);
 }
 
 /// A stitch profile holds the source's geometry, with its status and
@@ -548,11 +947,120 @@ fn another_cameras_profile_isnt_applied() {
     eprintln!("control: {e}");
 }
 
+/// A camera's folder is named one to one from its make, model and
+/// serial, each escaped, and is a child of the root; a missing or empty
+/// part, or a name past 255 bytes, gives none. Control: two cameras whose
+/// parts joined with '-' alone collide get two folders, and the same
+/// one-to-one check run on that plain join fails.
 #[test]
-#[ignore = "M3.16 unit (a)"]
 fn the_camera_folder_is_named_one_to_one_and_stays_inside_the_root() {
     let _time = timed("the_camera_folder_is_named_one_to_one_and_stays_inside_the_root");
-    todo!()
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("profile-root");
+    assert_eq!(
+        profile::folder_name(&suite_camera()).as_deref(),
+        Some("Insta360-Insta360 X5-STITCHSUITE1")
+    );
+    let camera = |make: Option<&str>, model: Option<&str>, serial: Option<&str>| Camera {
+        make: make.map(Into::into),
+        model: model.map(Into::into),
+        firmware: Some("v1".into()),
+        serial: serial.map(Into::into),
+    };
+    for (part, escaped) in [
+        ("a/b", "a%2Fb"),
+        ("a-b", "a%2Db"),
+        ("a%b", "a%25b"),
+        ("a\0b", "a%00b"),
+        ("a\nb", "a%0Ab"),
+        ("\u{1f}", "%1F"),
+        ("\u{7f}", "%7F"),
+        (".", "%2E"),
+        ("..", "%2E."),
+        (".x", "%2Ex"),
+        ("x.y", "x.y"),
+        ("é ½", "é ½"),
+        ("Insta360 X5", "Insta360 X5"),
+    ] {
+        for (c, want) in [
+            (
+                camera(Some(part), Some("m"), Some("s")),
+                format!("{escaped}-m-s"),
+            ),
+            (
+                camera(Some("k"), Some(part), Some("s")),
+                format!("k-{escaped}-s"),
+            ),
+            (
+                camera(Some("k"), Some("m"), Some(part)),
+                format!("k-m-{escaped}"),
+            ),
+        ] {
+            assert_eq!(profile::folder_name(&c), Some(want), "{part:?}");
+            inside(&root, &c).unwrap();
+        }
+    }
+    for missing in [None, Some("")] {
+        for c in [
+            camera(missing, Some("m"), Some("s")),
+            camera(Some("k"), missing, Some("s")),
+            camera(Some("k"), Some("m"), missing),
+        ] {
+            assert_eq!(profile::folder_name(&c), None, "{c:?}");
+            assert_eq!(profile::folder(&root, &c), None, "{c:?}");
+        }
+    }
+    // The bound is on the escaped name: 255 bytes kept, 256 none.
+    let a = "a".repeat(251);
+    let dashes = "-".repeat(83);
+    for (c, len) in [
+        (camera(Some(&*a), Some("m"), Some("s")), 255),
+        (camera(Some(&*dashes), Some("bc"), Some("de")), 255),
+    ] {
+        assert_eq!(profile::folder_name(&c).map(|n| n.len()), Some(len));
+        inside(&root, &c).unwrap();
+    }
+    let a = "a".repeat(252);
+    for c in [
+        camera(Some(&*a), Some("m"), Some("s")),
+        camera(Some(&*dashes), Some("bc"), Some("def")),
+    ] {
+        assert_eq!(profile::folder_name(&c), None);
+    }
+    // Every camera of the parts below, in each place, gets its own folder,
+    // inside the root.
+    let parts: &[&str] = &[
+        "a", "b", "c", "d", "a-b", "b-c", "a-b-c", "a/b", "a%2Fb", "a%b", "%", "%25", "%2D",
+        "a\0b", "a\nb", ".", "..", ".x", "%2Ex", "x.", "\u{7f}", "é",
+    ];
+    let cameras = parts
+        .iter()
+        .flat_map(|&make| {
+            parts.iter().flat_map(move |&model| {
+                parts
+                    .iter()
+                    .map(move |&serial| camera(Some(make), Some(model), Some(serial)))
+            })
+        })
+        .collect::<Vec<_>>();
+    one_to_one(&cameras, profile::folder_name).unwrap();
+    for c in &cameras {
+        inside(&root, c).unwrap();
+    }
+    // The control: two cameras the plain join can't tell apart.
+    let two = [
+        camera(Some("a-b"), Some("c"), Some("d")),
+        camera(Some("a"), Some("b-c"), Some("d")),
+    ];
+    one_to_one(&two, profile::folder_name).unwrap();
+    let plain = |c: &Camera| {
+        Some(
+            [&c.make, &c.model, &c.serial]
+                .map(|p| p.clone().unwrap_or_default())
+                .join("-"),
+        )
+    };
+    let e = must_fail("the parts joined with '-' alone", one_to_one(&two, plain));
+    eprintln!("control: {e}");
 }
 
 /// A stitch profile's name is 1 to 100 bytes with no `/`, NUL or other
@@ -593,18 +1101,243 @@ fn a_profile_name_is_checked() {
     eprintln!("control: {e}");
 }
 
+/// "Use for this camera" (M3 plan 17): the mark names the stitch profile
+/// a camera's new project applies, in a file that holds the name and a
+/// newline, which no list offers; another serial and a camera with no
+/// folder have none; a mark naming a deleted profile is that file's
+/// error, never none, as is one naming a corrupt or another camera's
+/// profile; a bad mark is a bad name. Control: the same "gives the
+/// marked profile" check run before any mark fails.
 #[test]
-#[ignore = "M3.16 unit (a)"]
 fn the_default_is_marked_and_read_per_camera() {
     let _time = timed("the_default_is_marked_and_read_per_camera");
-    todo!()
+    let dir = Temp::new("default");
+    let root = profile::root(&dir.0);
+    let camera = suite_camera();
+    let indoor = profile::save(
+        &root,
+        &profile::of_source("Indoor", &suite_source(), 1).unwrap(),
+    )
+    .unwrap();
+    let mut outdoor = suite_source();
+    outdoor.tune.feather_deg = 3.0;
+    let outdoor =
+        profile::save(&root, &profile::of_source("Outdoor", &outdoor, 1).unwrap()).unwrap();
+    let folder = profile::folder(&root, &camera).unwrap();
+    let mark = folder.join(profile::DEFAULT_FILE);
+
+    // The control: before any mark there is none.
+    assert_eq!(profile::default_of(&root, &camera), Ok(None));
+    let e = must_fail(
+        "default_of before any mark",
+        gives(profile::default_of(&root, &camera), &indoor.path),
+    );
+    eprintln!("control: {e}");
+
+    profile::mark_default(&root, &camera, "Indoor").unwrap();
+    gives(profile::default_of(&root, &camera), &indoor.path).unwrap();
+    assert_eq!(std::fs::read(&mark).unwrap(), b"Indoor\n");
+    let listed = profile::list(&root, &camera).unwrap();
+    let names = listed.iter().map(|l| l.name.as_str()).collect::<Vec<_>>();
+    assert_eq!(names, ["Indoor", "Outdoor"]);
+
+    // Another serial, its folder there, has no mark; a camera with no
+    // serial has no folder.
+    let mut other = camera.clone();
+    other.serial = Some("STITCHSUITE2".into());
+    let mut theirs = profile::of_source("Theirs", &suite_source(), 1).unwrap();
+    theirs.camera = other.clone();
+    let their_saved = profile::save(&root, &theirs).unwrap();
+    assert_eq!(profile::default_of(&root, &other), Ok(None));
+    let mut no_serial = camera.clone();
+    no_serial.serial = None;
+    assert_eq!(profile::default_of(&root, &no_serial), Ok(None));
+    assert_eq!(
+        profile::mark_default(&root, &no_serial, "Indoor"),
+        Err(ProfileError::NoFolder)
+    );
+
+    // Marking another name replaces the mark, and leaves no temporary
+    // file.
+    profile::mark_default(&root, &camera, "Outdoor").unwrap();
+    gives(profile::default_of(&root, &camera), &outdoor.path).unwrap();
+    assert_eq!(std::fs::read(&mark).unwrap(), b"Outdoor\n");
+    assert_eq!(
+        names_in(&folder),
+        ["Indoor.json", "Outdoor.json", profile::DEFAULT_FILE]
+    );
+
+    // A bad name is refused and writes nothing.
+    let before = listing(&dir.0);
+    for (name, why) in [
+        (".x", "begins with a dot"),
+        ("a/b", "holds a /"),
+        ("", "is empty"),
+    ] {
+        assert_eq!(
+            profile::mark_default(&root, &camera, name),
+            Err(ProfileError::BadName(why))
+        );
+    }
+    assert_eq!(listing(&dir.0), before);
+
+    // A mark whose stitch profile is gone is its file's error.
+    std::fs::remove_file(&outdoor.path).unwrap();
+    let gone = profile::default_of(&root, &camera);
+    assert!(
+        matches!(
+            gone,
+            Err(ProfileError::Io {
+                kind: io::ErrorKind::NotFound,
+                ..
+            })
+        ),
+        "{gone:?}"
+    );
+    // So is one naming a corrupt stitch profile, or another camera's.
+    let broken = folder.join("broken.json");
+    std::fs::write(&broken, b"{").unwrap();
+    profile::mark_default(&root, &camera, "broken").unwrap();
+    let corrupt = profile::default_of(&root, &camera);
+    assert_eq!(corrupt, Err(profile::load(&broken).unwrap_err()));
+    assert!(
+        matches!(corrupt, Err(ProfileError::Damaged { .. })),
+        "{corrupt:?}"
+    );
+    std::fs::copy(&their_saved.path, folder.join("Theirs.json")).unwrap();
+    profile::mark_default(&root, &camera, "Theirs").unwrap();
+    assert_eq!(
+        profile::default_of(&root, &camera),
+        Err(ProfileError::OtherCamera {
+            part: CameraPart::Serial
+        })
+    );
+
+    // A mark written by hand: its one newline is taken off, and what is
+    // left must be a name.
+    let hundred = "a".repeat(100);
+    let long = format!("{}\n", "a".repeat(101));
+    assert_eq!(long.len(), 102);
+    for (text, want) in [
+        (b"Indoor".to_vec(), Ok(())),
+        (format!("{hundred}\n").into_bytes(), Err(None)),
+        (b"a/b\n".to_vec(), Err(Some("holds a /"))),
+        (
+            b"Indoor\n\n".to_vec(),
+            Err(Some("holds a control character")),
+        ),
+        (b"\n".to_vec(), Err(Some("is empty"))),
+        (long.into_bytes(), Err(Some("is longer than 100 bytes"))),
+        (b"\xff\n".to_vec(), Err(Some("isn't UTF-8"))),
+    ] {
+        std::fs::write(&mark, &text).unwrap();
+        let got = profile::default_of(&root, &camera);
+        match want {
+            Ok(()) => gives(got, &indoor.path).unwrap(),
+            // A name of 100 bytes passes, and its file isn't there.
+            Err(None) => assert!(
+                matches!(
+                    got,
+                    Err(ProfileError::Io {
+                        kind: io::ErrorKind::NotFound,
+                        ..
+                    })
+                ),
+                "{got:?}"
+            ),
+            Err(Some(why)) => assert_eq!(got, Err(ProfileError::BadName(why))),
+        }
+    }
 }
 
+/// Every call that reads or writes the store calls `may_block` before
+/// anything else (M3 plan 5.1; D62): on a thread marked as the UI thread
+/// each of the seven panics with words of its own and writes nothing,
+/// while `edits`, which is pure, returns. Control: unmarked, each
+/// returns.
 #[test]
-#[ignore = "M3.16 unit (a)"]
 fn every_profile_call_panics_on_the_ui_thread() {
     let _time = timed("every_profile_call_panics_on_the_ui_thread");
-    todo!()
+    let dir = Temp::new("ui");
+    let root = profile::root(&dir.0);
+    let camera = suite_camera();
+    let p = profile::of_source("Indoor", &suite_source(), 1).unwrap();
+    let saved = profile::save(&root, &p).unwrap();
+    profile::mark_default(&root, &camera, "Indoor").unwrap();
+    let other = profile::of_source("Other", &suite_source(), 1).unwrap();
+    let bytes = profile::to_bytes(&p);
+    type Call = Arc<dyn Fn() + Send + Sync>;
+    let calls: [(&str, Call); 7] = [
+        ("listing stitch profiles", {
+            let (root, camera) = (root.clone(), camera.clone());
+            Arc::new(move || {
+                let _ = profile::list(&root, &camera);
+            })
+        }),
+        ("loading a stitch profile", {
+            let path = saved.path.clone();
+            Arc::new(move || {
+                let _ = profile::load(&path);
+            })
+        }),
+        ("reading a stitch profile", {
+            let bytes = bytes.clone();
+            Arc::new(move || {
+                let _ = profile::read(Cursor::new(bytes.clone()), None);
+            })
+        }),
+        ("saving a stitch profile", {
+            let (root, other) = (root.clone(), other.clone());
+            Arc::new(move || {
+                let _ = profile::save(&root, &other);
+            })
+        }),
+        ("saving a stitch profile", {
+            let (root, other) = (root.clone(), other.clone());
+            Arc::new(move || {
+                let _ = profile::save_with(&root, &other, |f, b| f.write_all(b));
+            })
+        }),
+        ("marking a camera's default stitch profile", {
+            let (root, camera) = (root.clone(), camera.clone());
+            Arc::new(move || {
+                let _ = profile::mark_default(&root, &camera, "Other");
+            })
+        }),
+        ("reading a camera's default stitch profile", {
+            let (root, camera) = (root.clone(), camera.clone());
+            Arc::new(move || {
+                let _ = profile::default_of(&root, &camera);
+            })
+        }),
+    ];
+    let before = listing(&dir.0);
+    for (words, call) in &calls {
+        let call = call.clone();
+        let said = panics_on(true, move || call()).expect("returned on the UI thread");
+        assert!(
+            said.starts_with(&format!("{words} would block the UI thread")),
+            "{said}"
+        );
+    }
+    assert_eq!(listing(&dir.0), before, "a call wrote on the UI thread");
+    // edits is pure.
+    let (id, source) = fisheye(&suite_project());
+    let l = loaded(&p);
+    assert_eq!(
+        panics_on(true, move || {
+            profile::edits(id, &source, &l).unwrap();
+        }),
+        None
+    );
+    // The control: unmarked, each returns.
+    for (words, call) in &calls {
+        let call = call.clone();
+        must_fail(
+            &format!("{words} on a thread not marked"),
+            panics_on(false, move || call()).is_some(),
+        );
+    }
 }
 
 /// The check of the round trip: `read` gave `p` back.
@@ -864,4 +1597,243 @@ fn refused_as(source: &DualFisheye, p: &Profile, part: CameraPart) -> Result<Str
         Err(e @ ProfileError::OtherCamera { part: p }) if p == part => Ok(e.to_string()),
         other => Err(format!("{other:?}")),
     }
+}
+
+/// A folder of the test's own under the target's temporary folder,
+/// removed when dropped.
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new(name: &str) -> Temp {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("profile-{}-{name}", std::process::id()));
+        // One a killed run left.
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        Temp(dir)
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+/// Everything under `dir`, by path relative to it, sorted: a folder with
+/// a trailing `/` and no bytes, a file with its bytes, anything else
+/// (a FIFO) with none read.
+fn listing(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let rel = path
+                .strip_prefix(base)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                out.push((format!("{rel}/"), Vec::new()));
+                walk(base, &path, out);
+            } else if kind.is_file() {
+                out.push((rel, std::fs::read(&path).unwrap()));
+            } else {
+                out.push((rel, b"(not a file)".to_vec()));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+/// The names in `folder`, sorted.
+fn names_in(folder: &Path) -> Vec<String> {
+    let mut names = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    names.sort();
+    names
+}
+
+/// Section 17's test 1's check: the file `saved` names loads back as `p`,
+/// with the reference to its bytes as they are on disk, which `saved`
+/// gave too, and the loaded profile writes those bytes again.
+fn loads_back(p: &Profile, saved: &Saved) -> Result<(), String> {
+    let bytes = std::fs::read(&saved.path).map_err(|e| e.to_string())?;
+    let l = profile::load(&saved.path).map_err(|e| e.to_string())?;
+    let reference = ProfileRef::of(&p.name, &bytes);
+    if l.profile != *p {
+        return Err(format!(
+            "it loads as another stitch profile: {:?}",
+            l.profile
+        ));
+    }
+    if l.reference != reference || saved.reference != reference {
+        return Err(format!(
+            "its reference isn't its bytes': {:?}, {:?}, {reference:?}",
+            l.reference, saved.reference
+        ));
+    }
+    if profile::to_bytes(&l.profile) != bytes {
+        return Err("the loaded stitch profile writes other bytes".into());
+    }
+    Ok(())
+}
+
+/// The store's check: the one file under the config home `c` is `place`,
+/// and the only folders are the ones above it.
+fn at_its_place(c: &Path, place: &Path) -> Result<(), String> {
+    let rel = place.strip_prefix(c).map_err(|e| e.to_string())?;
+    let mut want = rel
+        .ancestors()
+        .skip(1)
+        .filter(|a| !a.as_os_str().is_empty())
+        .map(|a| format!("{}/", a.display()))
+        .collect::<Vec<_>>();
+    want.push(rel.display().to_string());
+    want.sort();
+    let got = listing(c)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect::<Vec<_>>();
+    if got == want {
+        Ok(())
+    } else {
+        Err(format!("{got:?}, not {want:?}"))
+    }
+}
+
+/// The names `list` offers, each with its reference: the entries with a
+/// stitch profile to apply.
+fn offered(listed: &[Listed]) -> Vec<(&str, &ProfileRef)> {
+    listed
+        .iter()
+        .filter_map(|l| Some((l.name.as_str(), &l.read.as_ref().ok()?.reference)))
+        .collect()
+}
+
+/// Section 17's test 2's check: no entry named `name` has a stitch
+/// profile to apply.
+fn not_offered(listed: &[Listed], name: &str) -> Result<(), String> {
+    match listed.iter().find(|l| l.name == name && l.read.is_ok()) {
+        Some(l) => Err(format!("{} is offered", l.name)),
+        None => Ok(()),
+    }
+}
+
+/// Section 17's test 3's check: the project file at `path` holds `was`,
+/// loads with `reference` and `tune` on its media, and saves again to
+/// `was`.
+fn unchanged(was: &[u8], path: &Path, reference: &ProfileRef, tune: &Tune) -> Result<(), String> {
+    if std::fs::read(path).map_err(|e| e.to_string())? != was {
+        return Err("the project file's bytes differ".into());
+    }
+    let project = file::load(path).map_err(|e| e.to_string())?;
+    let (_, source) = fisheye(&project);
+    if source.profile.as_ref() != Some(reference) || source.tune != *tune {
+        return Err(format!(
+            "it loads with {:?} and {:?}",
+            source.profile, source.tune
+        ));
+    }
+    let again = path.with_extension("again");
+    file::save(&project, &again).map_err(|e| e.to_string())?;
+    if std::fs::read(&again).map_err(|e| e.to_string())? != was {
+        return Err("saved again, its bytes differ".into());
+    }
+    Ok(())
+}
+
+/// Section 17's test 5's check: `l` is listed with its error and no
+/// stitch profile to apply.
+fn listed_with_its_error(l: &Listed) -> Result<(), String> {
+    match &l.read {
+        Err(_) => Ok(()),
+        Ok(_) => Err(format!(
+            "{} is listed with a stitch profile to apply",
+            l.name
+        )),
+    }
+}
+
+/// The search for file text in an error's words: the planted name,
+/// model and key.
+fn quotes_no_file_text(words: &str) -> Result<(), String> {
+    match ["PLANTEDNAME", "PLANTEDMODEL", "PLANTEDKEY"]
+        .into_iter()
+        .find(|planted| words.contains(planted))
+    {
+        Some(planted) => Err(format!("{words:?} quotes {planted}")),
+        None => Ok(()),
+    }
+}
+
+/// Section 17's test 6's check: `folder` holds no `<name>.json` and no
+/// temporary file.
+fn no_file(folder: &Path, name: &str) -> Result<(), String> {
+    let left = names_in(folder)
+        .into_iter()
+        .filter(|n| *n == format!("{name}.json") || is_temp_name(n))
+        .collect::<Vec<_>>();
+    if left.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{left:?} left in the folder"))
+    }
+}
+
+/// The folder check: `camera`'s folder is one name below `root`.
+fn inside(root: &Path, camera: &Camera) -> Result<(), String> {
+    let folder = profile::folder(root, camera).ok_or("no folder")?;
+    let below = folder.strip_prefix(root).map_err(|e| e.to_string())?;
+    let parts = below.components().collect::<Vec<_>>();
+    if folder.parent() == Some(root) && matches!(parts.as_slice(), [Component::Normal(_)]) {
+        Ok(())
+    } else {
+        Err(format!("{folder:?} isn't one name below the root"))
+    }
+}
+
+/// The one-to-one check: `name` gives each of `cameras` a name, and no
+/// two cameras the same.
+fn one_to_one(cameras: &[Camera], name: impl Fn(&Camera) -> Option<String>) -> Result<(), String> {
+    let mut seen: HashMap<String, &Camera> = HashMap::new();
+    for c in cameras {
+        let n = name(c).ok_or_else(|| format!("{c:?} has no name"))?;
+        if let Some(other) = seen.insert(n.clone(), c)
+            && other != c
+        {
+            return Err(format!("{other:?} and {c:?} are both {n:?}"));
+        }
+    }
+    Ok(())
+}
+
+/// The default's check: `got` is the stitch profile at `path`, as `load`
+/// gives it.
+fn gives(got: Result<Option<Loaded>, ProfileError>, path: &Path) -> Result<(), String> {
+    let want = profile::load(path).map_err(|e| e.to_string())?;
+    match got {
+        Ok(Some(l)) if l == want => Ok(()),
+        other => Err(format!("{other:?}")),
+    }
+}
+
+/// What `f` panicked with, run on a thread of its own, marked as the UI
+/// thread when `marked`; `None` if it returned (as companions.rs has it).
+fn panics_on(marked: bool, f: impl FnOnce() + Send + 'static) -> Option<String> {
+    std::thread::spawn(move || {
+        if marked {
+            mark_ui_thread_with(OnBlock::Panic);
+        }
+        f();
+    })
+    .join()
+    .err()
+    .map(|e| e.downcast_ref::<String>().cloned().unwrap_or_default())
 }

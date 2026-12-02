@@ -16,6 +16,13 @@
 //! checked against its limit; every error ([`CameraError`]) says which
 //! part of the file it is in and at which byte.
 //!
+//! The stitch profile store ([`profile`]) is the one module that opens
+//! files by path: it opens and writes its own files beneath a root its
+//! caller gives, calling [`spherecut_core::may_block`] first and opening
+//! through core's [`open_regular`](spherecut_core::fs::open_regular), so
+//! that a pipe or a device is never waited on, and its errors
+//! ([`ProfileError`](profile::ProfileError)) quote no file text.
+//!
 //! media depends on this crate (probe, and a project's camera media), and
 //! this crate never on media (D61).
 

@@ -17,9 +17,9 @@
 //!   [`spherecut_core::may_block`] first, even where it would answer
 //!   without reading (M3 plan 5.1; D62), so that none runs on the UI
 //!   thread unseen: the app runs them only on its jobs (13.5).
-//! * A save is D16's atomic write through core's
-//!   [`TempFile`](spherecut_core::fs::TempFile) (`create`, `file_mut` and
-//!   `persist_replace`), so the file is the old one or the whole new one.
+//! * A save is D16's atomic write through core's [`TempFile`] (`create`,
+//!   `file_mut` and `persist_replace`), so the file is the old one or the
+//!   whole new one.
 //! * A corrupt file is listed with its error and never applied (17).
 //! * A camera's folder is named one to one from its make, model and serial
 //!   and never leaves the root, so another camera's stitch profiles are
@@ -29,19 +29,35 @@
 //! lists ([`LensProfiles`](crate::insta360::LensProfiles)): a stitch
 //! profile is Spherecut's own file.
 //!
+//! A camera's folder is its make, model and serial joined with `-`, each
+//! part escaped one to one: a `%` and two uppercase hex digits stand for
+//! each `%`, `-`, `/`, NUL and other control byte (below 0x20, and 0x7f),
+//! and for a `.` that begins the part, and every other byte is kept, so
+//! that `Insta360-Insta360 X5-<serial>` is the X5's, a part `.` is `%2E`
+//! and `..` is `%2E.`. A camera with a part missing or empty, or whose
+//! name would pass 255 bytes, has no folder ([`ProfileError::NoFolder`]).
+//!
+//! The camera's default stitch profile is the file [`DEFAULT_FILE`] in its
+//! folder, holding the stitch profile's name and one newline. A new
+//! project asks [`default_of`], which gives none when the camera has no
+//! folder or no mark, the stitch profile the mark names when it loads,
+//! and that file's error otherwise: `Io` with `NotFound` when it is gone,
+//! its own error when it is corrupt or another camera's, and `BadName`
+//! when the mark holds no name.
+//!
 //! The one failure D16 can't fake from a writer, the folder's flush failing
 //! after the rename (core's `PublishError::NotFlushed`, the file then in
 //! place), is named here and not tested.
-//!
-//! M3.16 unit (a) builds it: every function is a `todo!()` until then.
 
 use std::fmt;
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use spherecut_core::brand::APP_SLUG;
+use spherecut_core::fs::{TempFile, is_temp_name, open_regular};
 use spherecut_core::may_block;
 use spherecut_core::project::{Camera, DualFisheye, Edit, MediaId, ProfileRef, Source};
 use spherecut_sphere::rig::{Geometry, Status, Tune};
@@ -280,9 +296,8 @@ pub enum ProfileError {
 /// folder of their own; agents and the CLI never call it, since they apply
 /// a stitch profile by its path beneath a read root (D45) through
 /// [`read`]. Nothing here reads the environment.
-#[expect(unused_variables, reason = "M3.16 unit (a) writes the body")]
 pub fn root(config_home: &Path) -> PathBuf {
-    todo!("M3.16 unit (a)")
+    config_home.join(APP_SLUG).join("stitch")
 }
 
 /// The camera's folder's name, `<make>-<model>-<serial>` (M3 plan 17),
@@ -290,17 +305,33 @@ pub fn root(config_home: &Path) -> PathBuf {
 /// `/`, NUL, the other control bytes and a leading `.`); none when a part
 /// is missing or empty or the name would be longer than 255 bytes. The
 /// X5's is `Insta360-Insta360 X5-<serial>`. Pure.
-#[expect(unused_variables, reason = "M3.16 unit (a) writes the body")]
 pub fn folder_name(camera: &Camera) -> Option<String> {
-    todo!("M3.16 unit (a)")
+    let mut name = String::new();
+    for (i, part) in [&camera.make, &camera.model, &camera.serial]
+        .into_iter()
+        .enumerate()
+    {
+        let part = part.as_deref().filter(|p| !p.is_empty())?;
+        if i > 0 {
+            name.push('-');
+        }
+        for (at, c) in part.char_indices() {
+            if matches!(c, '%' | '-' | '/') || c.is_ascii_control() || (at == 0 && c == '.') {
+                // Each of these is one byte, below 0x80.
+                name.push_str(&format!("%{:02X}", u32::from(c)));
+            } else {
+                name.push(c);
+            }
+        }
+    }
+    (name.len() <= MAX_FOLDER_BYTES).then_some(name)
 }
 
 /// `root` joined with [`folder_name`]'s answer: a child of `root`, never
 /// outside it, so that only the camera's own stitch profiles are ever read
 /// (M3 plan 17). Pure.
-#[expect(unused_variables, reason = "M3.16 unit (a) writes the body")]
 pub fn folder(root: &Path, camera: &Camera) -> Option<PathBuf> {
-    todo!("M3.16 unit (a)")
+    Some(root.join(folder_name(camera)?))
 }
 
 /// Whether `name` may name a stitch profile (M3 plan 17's `<name>.json`):
@@ -456,37 +487,88 @@ pub fn read(r: impl Read, stem: Option<&str>) -> Result<Loaded, ProfileError> {
 /// [`spherecut_core::fs::open_regular`] with [`MAX_BYTES`] (its
 /// `InvalidInput` becoming [`NotAFile`](ProfileError::NotAFile) and its
 /// `FileTooLarge` [`TooLarge`](ProfileError::TooLarge)), then [`read`]s
-/// with the path's stem.
-#[expect(unused_variables, reason = "M3.16 unit (a) writes the body")]
+/// with the path's stem. A stem that [`check_name`] refuses, or that isn't
+/// UTF-8, is [`BadName`](ProfileError::BadName) before anything is
+/// opened.
 pub fn load(path: &Path) -> Result<Loaded, ProfileError> {
-    todo!("M3.16 unit (a)")
+    may_block("loading a stitch profile");
+    let stem = stem(path)?;
+    check_name(stem)?;
+    let file = open_regular(path, MAX_BYTES).map_err(|e| match e.kind() {
+        io::ErrorKind::InvalidInput => ProfileError::NotAFile,
+        io::ErrorKind::FileTooLarge => ProfileError::TooLarge,
+        kind => ProfileError::Io {
+            doing: "opening the stitch profile",
+            kind,
+        },
+    })?;
+    read(file, Some(stem))
 }
 
 /// Every `<name>.json` in `camera`'s folder under `root`, in the byte
 /// order of the names, each loaded: a corrupt one is listed with its
 /// error, and one whose camera differs in make, model or serial with
-/// [`OtherCamera`](ProfileError::OtherCamera). [`DEFAULT_FILE`] and every
-/// name [`spherecut_core::fs::is_temp_name`] matches are left out. It
-/// calls [`spherecut_core::may_block`] first (5.1; D62); it is empty when
-/// the folder doesn't exist, [`NoFolder`](ProfileError::NoFolder) when the
-/// camera has none and [`Io`](ProfileError::Io) when the folder can't be
-/// read.
-/// Another serial's stitch profiles are never offered, since only the
-/// camera's own folder is read (M3 plan 17).
-#[expect(unused_variables, reason = "M3.16 unit (a) writes the body")]
+/// [`OtherCamera`](ProfileError::OtherCamera). [`DEFAULT_FILE`], every
+/// name [`spherecut_core::fs::is_temp_name`] matches and every name that
+/// isn't UTF-8 are left out. It calls [`spherecut_core::may_block`] first
+/// (5.1; D62); it is empty when the folder doesn't exist,
+/// [`NoFolder`](ProfileError::NoFolder) when the camera has none and
+/// [`Io`](ProfileError::Io) when the folder can't be read. Another
+/// serial's stitch profiles are never offered, since only the camera's
+/// own folder is read (M3 plan 17).
 pub fn list(root: &Path, camera: &Camera) -> Result<Vec<Listed>, ProfileError> {
-    todo!("M3.16 unit (a)")
+    may_block("listing stitch profiles");
+    let folder = folder(root, camera).ok_or(ProfileError::NoFolder)?;
+    let unread = |e: io::Error| ProfileError::Io {
+        doing: "reading the camera's stitch profile folder",
+        kind: e.kind(),
+    };
+    let entries = match std::fs::read_dir(&folder) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(unread(e)),
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        // A name that isn't UTF-8 is no stitch profile's, and is skipped.
+        let Ok(name) = entry.map_err(unread)?.file_name().into_string() else {
+            continue;
+        };
+        if name == DEFAULT_FILE || is_temp_name(&name) || !name.ends_with(".json") {
+            continue;
+        }
+        found.push(folder.join(name));
+    }
+    // A String's order is its bytes'.
+    found.sort();
+    Ok(found
+        .into_iter()
+        .map(|path| {
+            let read = load(&path).and_then(|loaded| {
+                same_camera(&loaded.profile.camera, camera)?;
+                Ok(loaded)
+            });
+            Listed {
+                // The name is UTF-8 and ends ".json", so it has a stem.
+                name: stem(&path).unwrap_or_default().to_owned(),
+                path,
+                read,
+            }
+        })
+        .collect())
 }
 
 /// Write `profile` to `<name>.json` in its camera's folder under `root`,
 /// replacing a file of that name (M3 plan 17): it calls
-/// [`spherecut_core::may_block`] first (5.1; D62), then [`check_name`],
-/// makes the folder when it is missing, and writes [`to_bytes`]'s bytes
-/// through D16's [`TempFile`](spherecut_core::fs::TempFile).
-/// [`NoFolder`](ProfileError::NoFolder) when the camera has none.
-#[expect(unused_variables, reason = "M3.16 unit (a) writes the body")]
+/// [`spherecut_core::may_block`] first (5.1; D62), refuses with
+/// [`parse`]'s error what wouldn't read back (a bad name or hash, a
+/// geometry neither fitted nor the user's, a number that isn't finite)
+/// before anything is made, makes the folder when it is missing, with the
+/// default mode, and writes [`to_bytes`]'s bytes through D16's
+/// [`TempFile`]. [`NoFolder`](ProfileError::NoFolder) when the camera has
+/// none.
 pub fn save(root: &Path, profile: &Profile) -> Result<Saved, ProfileError> {
-    todo!("M3.16 unit (a)")
+    save_with(root, profile, |file, bytes| file.write_all(bytes))
 }
 
 /// [`save`] with `write` in place of the plain write of the bytes into the
@@ -494,23 +576,43 @@ pub fn save(root: &Path, profile: &Profile) -> Result<Saved, ProfileError> {
 /// since core's `persist_replace_with` is its own. [`save`] is this with a
 /// writer that writes every byte.
 #[doc(hidden)]
-#[expect(unused_variables, reason = "M3.16 unit (a) writes the body")]
 pub fn save_with(
     root: &Path,
     profile: &Profile,
     write: impl FnOnce(&mut File, &[u8]) -> io::Result<()>,
 ) -> Result<Saved, ProfileError> {
-    todo!("M3.16 unit (a)")
+    may_block("saving a stitch profile");
+    let bytes = to_bytes(profile);
+    // What wouldn't read back is refused before anything is made: a bad
+    // name or hash, a geometry neither fitted nor the user's, a number
+    // that isn't finite.
+    parse(&bytes, Some(&profile.name))?;
+    let path = made_folder(root, &profile.camera)?.join(format!("{}.json", profile.name));
+    write_through_temp(&path, &bytes, write, &PROFILE_STEPS)?;
+    Ok(Saved {
+        path,
+        reference: ProfileRef::of(&profile.name, &bytes),
+    })
 }
 
 /// Mark `name` as `camera`'s default stitch profile ("Use for this
 /// camera", M3 plan 17): it calls [`spherecut_core::may_block`] first
-/// (5.1; D62), then [`check_name`], and writes `name` to [`DEFAULT_FILE`]
-/// in the camera's folder through D16's
-/// [`TempFile`](spherecut_core::fs::TempFile).
-#[expect(unused_variables, reason = "M3.16 unit (a) writes the body")]
+/// (5.1; D62), then [`check_name`], and writes `name` and one newline to
+/// [`DEFAULT_FILE`] in the camera's folder through D16's [`TempFile`],
+/// making the folder as [`save`] does, whether or not the stitch profile
+/// is there ([`default_of`] reports a mark whose stitch profile is gone).
+/// [`NoFolder`](ProfileError::NoFolder) when the camera has none.
 pub fn mark_default(root: &Path, camera: &Camera, name: &str) -> Result<(), ProfileError> {
-    todo!("M3.16 unit (a)")
+    may_block("marking a camera's default stitch profile");
+    check_name(name)?;
+    let path = made_folder(root, camera)?.join(DEFAULT_FILE);
+    let mark = format!("{name}\n");
+    write_through_temp(
+        &path,
+        mark.as_bytes(),
+        |file, bytes| file.write_all(bytes),
+        &MARK_STEPS,
+    )
 }
 
 /// The stitch profile [`DEFAULT_FILE`] names in `camera`'s folder, loaded,
@@ -518,11 +620,47 @@ pub fn mark_default(root: &Path, camera: &Camera, name: &str) -> Result<(), Prof
 /// [`spherecut_core::may_block`] first (5.1; D62); none when the camera
 /// has no folder or there is no mark; the error of the file the mark names
 /// when that file is gone ([`Io`](ProfileError::Io) with
-/// [`io::ErrorKind::NotFound`]) or corrupt, never none, so that the window
-/// can say a missing default in a notice.
-#[expect(unused_variables, reason = "M3.16 unit (a) writes the body")]
+/// [`io::ErrorKind::NotFound`]), corrupt or another camera's, never none,
+/// so that the window can say a missing default in a notice; and
+/// [`BadName`](ProfileError::BadName) when the mark, its one trailing
+/// newline taken off, is no name: longer than [`MAX_NAME_BYTES`], not
+/// UTF-8, or one [`check_name`] refuses.
 pub fn default_of(root: &Path, camera: &Camera) -> Result<Option<Loaded>, ProfileError> {
-    todo!("M3.16 unit (a)")
+    may_block("reading a camera's default stitch profile");
+    let Some(folder) = folder(root, camera) else {
+        return Ok(None);
+    };
+    let unread = |kind| ProfileError::Io {
+        doing: "reading the default stitch profile's mark",
+        kind,
+    };
+    let too_long = ProfileError::BadName("is longer than 100 bytes");
+    // A name of MAX_NAME_BYTES and its newline.
+    let bound = MAX_NAME_BYTES as u64 + 1;
+    let file = match open_regular(&folder.join(DEFAULT_FILE), bound) {
+        Ok(file) => file,
+        Err(e) => {
+            return match e.kind() {
+                io::ErrorKind::NotFound => Ok(None),
+                io::ErrorKind::FileTooLarge => Err(too_long),
+                io::ErrorKind::InvalidInput => Err(ProfileError::NotAFile),
+                kind => Err(unread(kind)),
+            };
+        }
+    };
+    let mut mark = Vec::new();
+    file.take(bound + 1)
+        .read_to_end(&mut mark)
+        .map_err(|e| unread(e.kind()))?;
+    if mark.len() as u64 > bound {
+        return Err(too_long);
+    }
+    let name = mark.strip_suffix(b"\n").unwrap_or(&mark);
+    let name = std::str::from_utf8(name).map_err(|_| ProfileError::BadName(NOT_UTF8))?;
+    check_name(name)?;
+    let loaded = load(&folder.join(format!("{name}.json")))?;
+    same_camera(&loaded.profile.camera, camera)?;
+    Ok(Some(loaded))
 }
 
 /// The edits that apply `loaded` to `media`, whose source is `source`
@@ -580,6 +718,75 @@ pub fn edits(
 
 /// `check_name`'s words name the bound as a number.
 const _: () = assert!(MAX_NAME_BYTES == 100);
+
+/// The longest folder name, Linux's NAME_MAX.
+const MAX_FOLDER_BYTES: usize = 255;
+
+/// [`ProfileError::BadName`]'s words for a name that isn't UTF-8: a
+/// file's stem or a mark.
+const NOT_UTF8: &str = "isn't UTF-8";
+
+/// The stem of `path`, which names the stitch profile there;
+/// [`ProfileError::BadName`] when it has none or isn't UTF-8.
+fn stem(path: &Path) -> Result<&str, ProfileError> {
+    path.file_stem()
+        .ok_or(ProfileError::BadName("is empty"))?
+        .to_str()
+        .ok_or(ProfileError::BadName(NOT_UTF8))
+}
+
+/// The camera's folder under `root`, made when it is missing, with the
+/// default mode; [`ProfileError::NoFolder`] when the camera has none.
+fn made_folder(root: &Path, camera: &Camera) -> Result<PathBuf, ProfileError> {
+    let folder = folder(root, camera).ok_or(ProfileError::NoFolder)?;
+    std::fs::create_dir_all(&folder).map_err(|e| ProfileError::Io {
+        doing: "making the camera's stitch profile folder",
+        kind: e.kind(),
+    })?;
+    Ok(folder)
+}
+
+/// What [`ProfileError::Io`] says each step of a write was doing, in
+/// fixed words.
+struct Steps {
+    create: &'static str,
+    write: &'static str,
+    replace: &'static str,
+}
+
+/// A stitch profile's write.
+const PROFILE_STEPS: Steps = Steps {
+    create: "creating the stitch profile's temporary file",
+    write: "writing the stitch profile",
+    replace: "replacing the stitch profile",
+};
+
+/// A default mark's write.
+const MARK_STEPS: Steps = Steps {
+    create: "creating the default stitch profile mark's temporary file",
+    write: "writing the default stitch profile's mark",
+    replace: "replacing the default stitch profile's mark",
+};
+
+/// D16's write of `bytes` to `path` through core's [`TempFile`], `write`
+/// writing them into it: the file is the old one or the whole new one,
+/// and the temporary file is removed on any error, as dropping it does.
+fn write_through_temp(
+    path: &Path,
+    bytes: &[u8],
+    write: impl FnOnce(&mut File, &[u8]) -> io::Result<()>,
+    steps: &Steps,
+) -> Result<(), ProfileError> {
+    let failed = |doing| {
+        move |e: io::Error| ProfileError::Io {
+            doing,
+            kind: e.kind(),
+        }
+    };
+    let mut tmp = TempFile::create(path).map_err(failed(steps.create))?;
+    write(tmp.file_mut(), bytes).map_err(failed(steps.write))?;
+    tmp.persist_replace().map_err(failed(steps.replace))
+}
 
 /// Whether `hash` is 16 lowercase hex digits, as a calibration's hash is
 /// (core's `RawStrings::hash`), so that a warning can quote it raw.
