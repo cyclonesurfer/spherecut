@@ -6,8 +6,10 @@
 //! tests' synthetic master (synth's serial, never Pat's), in a folder of
 //! the test's own: `clip/` holds the master and the projects and is the
 //! read root and the write root of every call, and `config/`, beside it,
-//! holds the stitch profile store (`camera::profile::root`), which a
-//! call reaches only when it names it as a second read root.
+//! is every binary's `XDG_CONFIG_HOME`, so its stitch profile store
+//! (`camera::profile::root`) is the one any binary would find a stitch
+//! profile in; a call reaches it only when it names it as a second read
+//! root.
 //!
 //! Budget (4.1 rule 5, 19.6): its 0.2 s share of 19.6's "exposure and
 //! profiles ≤ 3 s each", which it overruns: each test runs the binary
@@ -18,7 +20,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -26,6 +28,7 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 use spherecut_camera::profile::{self, Saved};
+use spherecut_core::dirs;
 use spherecut_core::project::{DualFisheye, MediaId, Source, file};
 use spherecut_testkit::control::must_fail;
 
@@ -91,8 +94,9 @@ impl Drop for TempDir {
 
 /// A test's folders, each absolute: `clip`, the master's and the
 /// projects', every call's read root and write root; `config`, beside it
-/// and outside it, the config home whose stitch profile store is `root`;
-/// and `out`, the frames'.
+/// and outside it, every binary's config home (its `XDG_CONFIG_HOME`,
+/// [`spherecut`]), whose stitch profile store is `root`; and `out`, the
+/// frames'.
 struct Layout {
     dir: TempDir,
     clip: PathBuf,
@@ -111,8 +115,22 @@ fn layout(name: &str) -> Layout {
         std::fs::create_dir_all(d).unwrap();
     }
     let master = insv::master(&clip, insv::MASTER, None).path;
+    let root = profile::root(&config);
+    // The link: a binary run as `spherecut` runs it finds its stitch
+    // profile store at `root`, so editing or deleting a stitch profile
+    // there is what any binary would see. Control: the same check on the
+    // runner's own environment, which `spherecut` gave every binary
+    // before the M3.16 review's P1, names another store.
+    let set = binary_vars(&config);
+    store_at(|name| as_run(&set, name), &root).unwrap();
+    let e = must_fail(
+        "the runner's own environment, read as naming the test's store",
+        store_at(|name| std::env::var_os(name), &root),
+    );
+    assert!(e.starts_with("the binaries' store is "), "{e}");
+    eprintln!("  control: the runner's own environment: {e}");
     Layout {
-        root: profile::root(&config),
+        root,
         dir,
         clip,
         config,
@@ -121,15 +139,52 @@ fn layout(name: &str) -> Layout {
     }
 }
 
+/// The variables every binary's environment sets over the test's own
+/// ([`spherecut`]): `XDG_CONFIG_HOME` as `config`, so that the stitch
+/// profile store a binary would look in is the test's. `HOME` stays the
+/// runner's: `XDG_CONFIG_HOME`, absolute, is read first, and Mesa keeps
+/// its shader cache under `HOME`, so a fresh one would compile the first
+/// `frame`'s shaders cold.
+fn binary_vars(config: &Path) -> [(&'static str, OsString); 1] {
+    [("XDG_CONFIG_HOME", config.as_os_str().to_owned())]
+}
+
+/// The variable `name` as a binary given `set` over the test's own
+/// environment reads it.
+fn as_run(set: &[(&str, OsString)], name: &str) -> Option<OsString> {
+    match set.iter().find(|(n, _)| *n == name) {
+        Some((_, value)) => Some(value.clone()),
+        None => std::env::var_os(name),
+    }
+}
+
+/// Whether a binary whose environment `var` gives finds its stitch
+/// profile store at `root`, by core's own rule for the config home
+/// (`dirs::config_home_from`, which `dirs::config_home` reads the
+/// process's environment through).
+fn store_at(var: impl Fn(&str) -> Option<OsString>, root: &Path) -> Result<(), String> {
+    let found = dirs::config_home_from(var).map(|home| profile::root(&home));
+    if found.as_deref() == Some(root) {
+        Ok(())
+    } else {
+        Err(format!(
+            "the binaries' store is {found:?}, not {}",
+            root.display()
+        ))
+    }
+}
+
 /// The binary, with none of the variables that would change what it
-/// does, run in the test's folder (which is no root: a `--read-root`
-/// given replaces the working directory).
+/// does and `config/` its `XDG_CONFIG_HOME` ([`binary_vars`]), run in
+/// the test's folder (which is no root: a `--read-root` given replaces
+/// the working directory).
 fn spherecut(l: &Layout) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_spherecut"));
     cmd.env_remove("SPHERECUT_LOG")
         .env_remove("SPHERECUT_ADAPTER")
         .env_remove("SPHERECUT_DEBUG_PANIC")
         .env_remove(spherecut_export::source::switch::SKIP_LOCK_ENV)
+        .envs(binary_vars(&l.config))
         .current_dir(&l.dir.0)
         .stdin(Stdio::null());
     cmd
@@ -300,11 +355,14 @@ fn save(l: &Layout, profile: &profile::Profile) -> Saved {
 /// being the media's own); `p` then renders the same frame after `warm`
 /// is saved again with another tune (both lenses yawed −2°) and after the
 /// store is removed, and its summary still names `warm` at revision 1.
-/// Controls: the same byte check on `p`'s frame against twin project
-/// `q`'s, made the same way with the edited `warm` applied, fails, so the
-/// check sees the tune; and the "names `warm`" check on `q`'s summary
-/// before its apply fails, so it reads the stitch profile's name and not
-/// a default.
+/// `config/` is every binary's `XDG_CONFIG_HOME` ([`layout`] holds the
+/// link with its control), so the store edited and removed is the one any
+/// binary would look in, and the same frames show that no binary reads
+/// the store to render. Controls: the same byte check on `p`'s frame
+/// against twin project `q`'s, made the same way with the edited `warm`
+/// applied, fails, so the check sees the tune; and the "names `warm`"
+/// check on `q`'s summary before its apply fails, so it reads the stitch
+/// profile's name and not a default.
 #[test]
 fn a_profile_applied_through_the_cli_renders_the_same_after_its_file_is_deleted() {
     let _time =
