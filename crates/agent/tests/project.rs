@@ -493,8 +493,12 @@ fn every_op_of_the_reference_applies_and_undoes_to_what_was_there() {
     assert_eq!(e.code, codes::BAD_EDIT, "{e:?}");
     assert!(e.message.contains("not_found"), "{e:?}");
     // Control: apply_profile's example without media 12 is refused for
-    // the media, though profiles/indoor.json is there: the media is
-    // checked first.
+    // the media, not_found, though profiles/indoor.json is there and
+    // reads: the media is checked. The file opens beneath the root
+    // either way, so this can't tell the order; that the media comes
+    // before any file is opened is held by
+    // apply_profile_names_the_media_by_id_and_no_file_text's media 99,
+    // whose path is outside the roots.
     let apply = reference::OPS
         .iter()
         .find(|o| o.op == "apply_profile")
