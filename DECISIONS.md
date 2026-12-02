@@ -13810,6 +13810,21 @@ replaced by an edit stays undone. Its error is typed
 the frames couldn't be read), so that the timing of clip 8 records the
 fit's refusal there instead of failing on it.
 
+*Updated 2026-12-02 (M3.13's fix round, the seam drag):* a seam drag is
+one step of its own, after any change of the view's. A zoom (+, =, −,
+the wheel or a pinch) waits `reframe::SETTLE`, 400 ms, before it is
+kept as key edits, and a seam drag pressed in that time used to let it
+commit mid-drag, which let the drag go unkept: "+" then an Alt drag on
+the seam gave "Reframe" alone, lens B as it was. The press on the seam
+now stops a projection switch where it is and keeps a change under way
+at once, "Reframe", before the drag's step; and while a seam drag is up
+the view holds still (`AppState::view_held`), one rule for every input
+that changes it without a click: the view keys R, +, =, −, 1, 2 and 3
+and the wheel and a pinch over the viewer do nothing, since each move
+is solved under the view the press saw. A change under way isn't kept
+until the drag ends. Play, a seek, a step, an edit and Escape end the
+drag as before.
+
 ## D77. A slot's 8-bit planes can't be rendered to: RADV's DCC and odin's wrong luma blocks
 
 *2026-11-11, M3 slice M3.8's fix round. Updates D25 and D31. What it

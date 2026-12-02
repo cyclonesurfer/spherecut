@@ -33,6 +33,7 @@ use spherecut_app::fine_tune::{
 };
 use spherecut_app::inspector::{Editing, Field};
 use spherecut_app::notices::NoticeKind;
+use spherecut_app::reframe::{Look, SETTLE};
 use spherecut_app::source::{SWAP_LENSES, table_geometry_edit};
 use spherecut_app::stitch::{
     ADVANCED, BANDS, CANVAS, DISTANCE, DISTANCE_METRES, DISTANCE_STEP, EQUIRECT, EULER_AXES,
@@ -2826,6 +2827,213 @@ fn an_alt_drag_away_from_the_seam_turns_the_view() {
     }
     let why = must_fail("the same drag at the seam", looked(&h, before, &own, q));
     eprintln!("at the seam: {why}");
+    finish(h);
+}
+
+// M3.13's fix round (the review's T3): a seam drag pressed while a change
+// of the view waits for its commit, and the view held while it is up.
+
+/// The labels of the history's steps done since `from`, oldest first.
+fn labels_since(h: &H, from: usize) -> Vec<String> {
+    let history = &doc(h).history;
+    history.steps()[from..history.cursor()]
+        .iter()
+        .map(|s| s.label.clone())
+        .collect()
+}
+
+/// Whether the steps since `before` are the zoom's key edits, "Reframe",
+/// then the seam drag's, [`SEAM_DRAG_STEP`], the tune `own` with lens
+/// B's angles changed and nothing else.
+fn zoomed_then_turned(h: &H, before: usize, own: &Tune) -> Result<(), String> {
+    let labels = labels_since(h, before);
+    if labels != ["Reframe", SEAM_DRAG_STEP] {
+        return Err(format!(
+            "the steps since are {labels:?}, not [\"Reframe\", {SEAM_DRAG_STEP:?}]; lens B's \
+             angles {:?}",
+            camera(h).tune.lenses[1].ypr_deg
+        ));
+    }
+    let now = camera(h).tune;
+    let mut rest = now;
+    rest.lenses[1].ypr_deg = own.lenses[1].ypr_deg;
+    if now.lenses[1].ypr_deg == own.lenses[1].ypr_deg || rest != *own {
+        return Err(format!("the tune {now:?} from {own:?}"));
+    }
+    Ok(())
+}
+
+/// The press of an Alt drag at `from` and its moves towards `to`, held
+/// until twice `reframe::SETTLE` has passed since `since` (the pass that
+/// took a zoom), not let go: Alt, the press and a first move of 12
+/// points (past egui's click distance, so that the drag starts at once),
+/// then moves of the rest of the way, each a step and a pause of 50 ms.
+/// Whether the look was still a change under way in the pass before the
+/// seam drag came up, as the case needs: the press came while the zoom
+/// waited for its commit.
+fn held_past_settle(h: &mut H, from: egui::Pos2, to: egui::Pos2, since: Instant) -> bool {
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.step();
+    h.drag_at(from);
+    h.step();
+    let mut editing = matches!(state(h).reframe.look, Look::Editing { .. });
+    let first = from + egui::vec2(0.0, 12.0);
+    h.hover_at(first);
+    h.step();
+    let mut pressed_editing = None;
+    if state(h).reframe.stitch.seam_drag.is_some() {
+        pressed_editing = Some(editing);
+    }
+    let mut k = 0.0;
+    while since.elapsed() < SETTLE * 2 {
+        editing = matches!(state(h).reframe.look, Look::Editing { .. });
+        k = (k + 0.1f32).min(1.0);
+        h.hover_at(first + (to - first) * k);
+        h.step();
+        if pressed_editing.is_none() && state(h).reframe.stitch.seam_drag.is_some() {
+            pressed_editing = Some(editing);
+        }
+        common::pace(Duration::from_millis(50));
+    }
+    eprintln!(
+        "held {:.0} ms past the zoom; the look a change under way before the press: \
+         {pressed_editing:?}; a seam drag up {}",
+        since.elapsed().as_secs_f64() * 1e3,
+        state(h).reframe.stitch.seam_drag.is_some()
+    );
+    pressed_editing == Some(true)
+}
+
+/// The view's orientation, field of view, projection and morph.
+fn view_of(h: &H) -> (DQuat, f64, f64, bool) {
+    let v = &state(h).view;
+    (v.q, v.lens.hfov, v.lens.morph, v.animating())
+}
+
+/// A wheel's scroll up and a pinch over the viewer at `at`, and the view
+/// keys R, +, −, 2 and =, each followed by a step. The scroll is 6
+/// points, which egui takes whole in its pass where a scroll of 8 or
+/// more is spread over the passes after.
+fn view_inputs(h: &mut H, at: egui::Pos2) {
+    h.hover_at(at);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 6.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::ALT,
+    });
+    h.step();
+    h.event(egui::Event::Zoom(0.5));
+    h.step();
+    for key in [Key::R, Key::Plus, Key::Minus, Key::Num2, Key::Equals] {
+        h.key_press(key);
+        h.step();
+    }
+    h.step();
+}
+
+/// Whether the view is still `was` ([`view_of`]).
+fn held_still(h: &H, was: (DQuat, f64, f64, bool)) -> Result<(), String> {
+    let now = view_of(h);
+    if now == was {
+        Ok(())
+    } else {
+        Err(format!("the view {now:?}, from {was:?}"))
+    }
+}
+
+/// A seam drag pressed while a zoom waits for its commit (M3 plan 13.4's
+/// one step a drag; the review's T3), on `rolled()`, its output flat:
+/// "+" zooms, and an Alt drag pressed on the seam before
+/// `reframe::SETTLE` has passed and held past it gives two steps, the
+/// zoom's key edits, "Reframe", then [`SEAM_DRAG_STEP`], lens B turned;
+/// and while the drag is held a wheel's scroll, a pinch and the view keys
+/// R, +, −, 2 and = leave the view as it was and the drag up
+/// (`AppState::view_held`). Controls: the same zoom and drag under
+/// `Controls::seam_drag_unsettled`, the press keeping no change under
+/// way and its commit not held, given the two-step check (the zoom
+/// commits mid-drag, the drag is let go unkept); and the same scroll,
+/// pinch and keys with no seam drag up, given the held check.
+#[test]
+fn an_alt_drag_keeps_a_zoom_under_way_and_holds_the_view() {
+    let _t = timed("an_alt_drag_keeps_a_zoom_under_way_and_holds_the_view");
+    let gpu = common::gpu();
+    let (_rs, mut h) = on_the_seam(&gpu, common::rolled(), "zoom-then-drag");
+    let (from, to) = (seam_at(&h, -10.0), seam_at(&h, 10.0));
+
+    // Control first: neither kept at the press nor held.
+    h.state_mut().state.controls.seam_drag_unsettled = true;
+    let (before, own) = (done(&h), camera(&h).tune);
+    h.key_press(Key::Plus);
+    h.step();
+    let zoomed = Instant::now();
+    assert!(
+        matches!(state(&h).reframe.look, Look::Editing { .. }),
+        "the zoom under way: {:?}",
+        state(&h).reframe.look
+    );
+    assert!(
+        held_past_settle(&mut h, from, to, zoomed),
+        "the control's press came after the zoom's commit, not before it"
+    );
+    let_go(&mut h, to);
+    let why = must_fail(
+        "the drag after a zoom with the press keeping nothing",
+        zoomed_then_turned(&h, before, &own),
+    );
+    eprintln!("unsettled: {why}");
+    while done(&h) > before {
+        let at = done(&h);
+        h.state_mut().state.undo();
+        until(&mut h, "the control undone", |h| done(h) < at);
+    }
+    h.state_mut().state.controls.seam_drag_unsettled = false;
+    until(&mut h, "the keyed view back", |h| {
+        state(h).reframe.look == Look::Keyed && camera(h).tune == own
+    });
+
+    // The zoom kept at the press; the view held through the drag.
+    let (before, own) = (done(&h), camera(&h).tune);
+    h.key_press(Key::Plus);
+    h.step();
+    let zoomed = Instant::now();
+    assert!(
+        matches!(state(&h).reframe.look, Look::Editing { .. }),
+        "the zoom under way: {:?}",
+        state(&h).reframe.look
+    );
+    assert!(
+        held_past_settle(&mut h, from, to, zoomed),
+        "the press came after the zoom's commit, not before it"
+    );
+    let was = view_of(&h);
+    view_inputs(&mut h, to);
+    if let Err(e) = held_still(&h, was) {
+        panic!("the view through the drag: {e}");
+    }
+    assert!(
+        state(&h).reframe.stitch.seam_drag.is_some(),
+        "the seam drag still up after the scroll, the pinch and the keys"
+    );
+    let_go(&mut h, to);
+    if let Err(e) = zoomed_then_turned(&h, before, &own) {
+        panic!("a zoom, then an Alt drag: {e}");
+    }
+    eprintln!(
+        "the steps since: {:?}; lens B's angles {:?}",
+        labels_since(&h, before),
+        camera(&h).tune.lenses[1].ypr_deg
+    );
+
+    // Control: the same inputs with no seam drag up.
+    let was = view_of(&h);
+    view_inputs(&mut h, to);
+    let why = must_fail(
+        "the scroll, the pinch and the keys with no seam drag up",
+        held_still(&h, was),
+    );
+    eprintln!("no seam drag: {why}");
     finish(h);
 }
 

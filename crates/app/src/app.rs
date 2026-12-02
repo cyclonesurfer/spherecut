@@ -348,6 +348,13 @@ pub struct Controls {
     /// the second press, from above about 1.72 m⁻¹, measures none of the
     /// seam's sectors. The app never sets it.
     pub estimate_fit: spherecut_render::seam::fit::distance::DistanceTest,
+    /// A seam drag's press keeps no change of the view under way and
+    /// the change's commit isn't held while the drag is up, as before
+    /// M3.13's fix round (the review's T3): the control of stitch_pane.rs's
+    /// `an_alt_drag_keeps_a_zoom_under_way_and_holds_the_view`, under which
+    /// a zoom just before the press commits mid-drag and the drag is let
+    /// go unkept. The app never sets it.
+    pub seam_drag_unsettled: bool,
 }
 
 /// The app.
@@ -1462,6 +1469,22 @@ impl AppState {
         }
     }
 
+    /// Whether the view holds still: while a seam drag is up (M3 plan
+    /// 13.4, D70; the review's T3), since each of its moves is solved
+    /// under the view its press saw and turns lens B, never the view. One
+    /// rule for every input that changes the view without a click: the
+    /// view keys R, +, =, −, 1, 2 and 3 do nothing (they are still taken,
+    /// so nothing else reads them), nor do the wheel and a pinch over the
+    /// viewer; play, a seek, a step, an edit and Escape end the drag as
+    /// before. A change of the view under way at the press, a zoom still
+    /// waiting on `reframe::SETTLE` or a projection switch, was kept there
+    /// (`fine_tune::seam_drag_start`), and one under way isn't kept until
+    /// the drag ends (`watch_view`), so the drag's step is never between
+    /// a change's.
+    pub(crate) fn view_held(&self) -> bool {
+        self.reframe.stitch.seam_drag.is_some()
+    }
+
     /// The transport, view and project keys, while no text field has
     /// focus. egui matches a key without Shift or Alt whether they are
     /// held or not, so the chords go first. Alt held through a seam drag
@@ -1543,13 +1566,17 @@ impl AppState {
         if pressed(ui, Modifiers::NONE, Key::End) {
             self.seek_last();
         }
-        if pressed(ui, Modifiers::NONE, Key::R) {
+        // The view keys do nothing while the view is held.
+        let held = self.view_held();
+        if pressed(ui, Modifiers::NONE, Key::R) && !held {
             self.view.reset();
         }
-        if pressed(ui, Modifiers::NONE, Key::Plus) || pressed(ui, Modifiers::NONE, Key::Equals) {
+        if (pressed(ui, Modifiers::NONE, Key::Plus) || pressed(ui, Modifiers::NONE, Key::Equals))
+            && !held
+        {
             self.view.zoom(ZOOM_STEP, glam::DVec2::ZERO);
         }
-        if pressed(ui, Modifiers::NONE, Key::Minus) {
+        if pressed(ui, Modifiers::NONE, Key::Minus) && !held {
             self.view.zoom(1.0 / ZOOM_STEP, glam::DVec2::ZERO);
         }
         if pressed(ui, Modifiers::NONE, Key::F3) {
@@ -1560,7 +1587,7 @@ impl AppState {
             (Key::Num2, Preset::Fisheye),
             (Key::Num3, Preset::TinyPlanet),
         ] {
-            if pressed(ui, Modifiers::NONE, key) {
+            if pressed(ui, Modifiers::NONE, key) && !held {
                 self.view.switch_to(preset, t);
             }
         }
@@ -1839,8 +1866,10 @@ impl AppState {
     /// the press: Shift or Alt let go of mid-drag changes nothing, and
     /// Ctrl's free mode is the look drag's alone. Its moves preview the
     /// tune, Escape lets it go unkept and its release is one step; it
-    /// turns no view and sets no release of one. An Alt press away from
-    /// the seam, or with the window not stitched, is the look drag.
+    /// turns no view and sets no release of one, and the wheel and a
+    /// pinch zoom nothing while it is up ([`AppState::view_held`]). An Alt
+    /// press away from the seam, or with the window not stitched, is the
+    /// look drag.
     fn look_ui(
         &mut self,
         ui: &egui::Ui,
@@ -1900,6 +1929,7 @@ impl AppState {
             }
         }
         if response.hovered()
+            && !self.view_held()
             && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
         {
             let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));

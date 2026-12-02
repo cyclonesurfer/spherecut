@@ -1333,6 +1333,11 @@ impl AppState {
             .seen
             .is_some_and(|s| !s.changed(&vals).is_empty());
         let busy = self.drag.is_some() || self.view.animating();
+        // A seam drag holds a change of the view under way uncommitted
+        // until it ends (`AppState::view_held`): its step comes after
+        // the drag's, never amid it. It isn't `busy`, which would make a
+        // keyed view a change under way: the drag changes no view.
+        let held = self.view_held() && !self.controls.seam_drag_unsettled;
         self.reframe.seen = Some(vals);
         match self.reframe.look {
             Look::Keyed => {
@@ -1355,7 +1360,7 @@ impl AppState {
                 if moved {
                     self.follow_look(at, &vals);
                 }
-                if busy || (moved && !released) {
+                if busy || held || (moved && !released) {
                     self.reframe.look = Look::Editing { at, moved: now };
                 } else if released || now.duration_since(last) >= SETTLE {
                     self.commit_look();
@@ -1394,6 +1399,17 @@ impl AppState {
         self.reframe.seen = Some(vals);
     }
 
+    /// A change of the view under way kept now, as its settle would keep
+    /// it (`commit_look`); nothing with none under way. A seam
+    /// drag's press takes it ([`crate::fine_tune::seam_drag_start`]), so
+    /// that a zoom waiting on [`SETTLE`] is its own step, before the
+    /// drag's.
+    pub(crate) fn settle_look(&mut self) {
+        if matches!(self.reframe.look, Look::Editing { .. }) {
+            self.commit_look();
+        }
+    }
+
     /// The change under way into key edits, one undo step, when every
     /// lane it changed has a key to take it; else a look-around.
     fn commit_look(&mut self) {
@@ -1424,9 +1440,7 @@ impl AppState {
     /// if it can be, and the viewer goes back to the keyed view. A seam
     /// drag under way is let go, unkept.
     pub fn end_look(&mut self) {
-        if matches!(self.reframe.look, Look::Editing { .. }) {
-            self.commit_look();
-        }
+        self.settle_look();
         // The keys set the view again from the next frame; what the look
         // left is not a change of it.
         self.reframe.look = Look::Keyed;
@@ -1461,9 +1475,7 @@ impl AppState {
         if self.reframe.flat_output().is_none() {
             return;
         }
-        if matches!(self.reframe.look, Look::Editing { .. }) {
-            self.commit_look();
-        }
+        self.settle_look();
         self.view.cancel_morph();
         self.view.q = q;
         let vals = ViewValues::of(q, &self.view.lens);

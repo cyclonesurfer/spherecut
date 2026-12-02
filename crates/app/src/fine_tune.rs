@@ -253,6 +253,14 @@ fn near_seam(rig: &Rig, d: DVec3) -> bool {
 /// frame mapping only the point. Nothing is previewed until the first
 /// move. False too with a number of the Stitch pane's being changed, no
 /// camera source or no rig.
+///
+/// A press on the seam stops a projection switch where it is and keeps a
+/// change of the view under way at once (`AppState::settle_look`): a
+/// zoom still waiting on `reframe::SETTLE` is its own step, "Reframe",
+/// before the drag's, and the drag's press, revision and start tune are
+/// read after it. The view then holds still while the drag is up
+/// (`AppState::view_held`). `Controls::seam_drag_unsettled` keeps
+/// neither, as before the review's T3.
 pub(crate) fn seam_drag_start(s: &mut AppState, kind: SeamDragKind, p: DVec2, y: f32) -> bool {
     if s.reframe.stitch.editing.is_some() || !s.stitched() {
         return false;
@@ -260,13 +268,24 @@ pub(crate) fn seam_drag_start(s: &mut AppState, kind: SeamDragKind, p: DVec2, y:
     let Some(doc) = &s.reframe.doc else {
         return false;
     };
-    let (Some(source), Some((rig, _))) = (doc.camera(), doc.rig.as_ref()) else {
+    let (Some(_), Some((rig, _))) = (doc.camera(), doc.rig.as_ref()) else {
         return false;
     };
     let grab = grab::start(s.view.q, &s.view.lens, p);
     if !near_seam(rig, grab.world) {
         return false;
     }
+    if !s.controls.seam_drag_unsettled {
+        // Neither changes the view: the press's grab holds.
+        s.view.cancel_morph();
+        s.settle_look();
+    }
+    let Some(doc) = &s.reframe.doc else {
+        return false;
+    };
+    let (Some(source), Some((rig, _))) = (doc.camera(), doc.rig.as_ref()) else {
+        return false;
+    };
     let drag = SeamDrag {
         kind,
         start_tune: source.tune,
