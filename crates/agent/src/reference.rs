@@ -1,6 +1,7 @@
-//! The edit reference (a2-plan 4.2): every `Edit` op with what it does
-//! and one example, as `project`'s `edits` part gives them and the tests
-//! apply them.
+//! The edit reference (a2-plan 4.2): every `Edit` op, then the ops the
+//! server expands with no `Edit` of their own ([`SERVER_OPS`]), each with
+//! what it does and one example, as `project`'s `edits` part gives them
+//! and the tests apply them.
 //!
 //! The examples are written as an agent writes them (4.1: A1's times, ids
 //! left out of new things) and name the ids of [`project`], the untitled
@@ -32,7 +33,13 @@ pub const TIMES: &str = "A time (at, start, end) is the clip's file time, as loo
                          sequence's rate for add_clip's at), [num, den], or {\"exact\": \"25/2\"} \
                          as project gives them. A bare number is refused.";
 
-/// Every op, in `Edit`'s order.
+/// The ops the server expands with no `Edit` variant of their own, which
+/// [`OPS`] lists after `Edit`'s: `apply_profile` reads a stitch profile
+/// and records the `Edit` it stands for (M3 plan 14 and 17).
+pub const SERVER_OPS: &[&str] = &["apply_profile"];
+
+/// Every op: `Edit`'s, in its order, then the server's own
+/// ([`SERVER_OPS`]).
 pub const OPS: &[Op] = &[
     Op {
         op: "add_media",
@@ -170,6 +177,14 @@ pub const OPS: &[Op] = &[
         does: "A video's nadir and zenith caps: filled from the ring around the pole, or a \
                patch image.",
         example: r#"{"op": "set_caps", "media": 12, "caps": {"nadir": {"mode": {"kind": "fill", "ring_deg": 2}, "cap_deg": 20, "edge_deg": 2, "rotation_deg": 0}, "zenith": null}}"#,
+    },
+    Op {
+        op: "apply_profile",
+        does: "A camera video's tune, and its geometry if it has one (then in a call of its \
+               own), from the stitch profile at path beneath the roots, as one step that names \
+               the profile. The same camera's only (make, model, serial); another \
+               calibration's applies with a warning.",
+        example: r#"{"op": "apply_profile", "media": 12, "path": "profiles/indoor.json"}"#,
     },
 ];
 

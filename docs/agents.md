@@ -407,8 +407,12 @@ when a call gives `output` and `project` when it gives `create`, as are
   path to go on with.
 - **`edit`**: `edits` (up to 1000) applied in order to the project at
   `file`, all or none, as one undo step labelled `label` (by default the
-  first op's name, "Set trim", or "N edits"); the user's Edit menu shows
-  it as the agent's. Ops and fields are the project file's, ids are
+  first op's name, "Set trim" or "Apply profile", or "N edits"); the
+  user's Edit menu shows it as the agent's. Ops and fields are the
+  project file's but one, the server's own `apply_profile`, which takes
+  `media` and `path`: a stitch profile the server reads beneath the
+  roots and applies as one step, its tune, and its geometry if it has
+  one, with the profile named as provenance (Projects). Ids are
   `project`'s, and times are as above, frames at the clip's media's rate
   (a target's own media for its path, the sequence's for `add_clip`'s
   `at`). `add_media` takes only `path`, probed beneath the roots, as
@@ -417,7 +421,11 @@ when a call gives `output` and `project` when it gives `create`, as are
   the agent may undo it; `if_revision` refuses the edit
   (`stale_revision`) unless the project is still at that revision, and
   `dry_run` checks it all and saves nothing. A refused edit is
-  `bad_edit` at `edits[i]`, its op and rule in the message.
+  `bad_edit` at `edits[i]`, its op and rule in the message; a refused
+  `apply_profile` is that, or `bad_argument` at `edits[i]` for a
+  geometry beside another edit of its media, or `bad_profile`,
+  `io_error` or a roots code (`outside_roots`, `not_found`,
+  `not_a_file`) at `edits[i].path`.
 - **`undo`**: takes back the last step, or with `redo` puts back the
   last one undone, if the agent made it: a step of the user's is
   `not_top`, and a project written by something else since its history
@@ -519,7 +527,9 @@ the project's, as the window's save records it, so the folder moved
 with its clips keeps them. `project` with `part: "edits"` is the edit
 reference: every op, what it does, and an example that applies to the
 ids it names; the ops and their fields are the project file's (D47 and
-`docs/design/m2-plan.md` sections 3 to 5 have the format).
+`docs/design/m2-plan.md` sections 3 to 5 have the format) but the last,
+`apply_profile`, the server's own, which reads a stitch profile and
+records the edit it stands for.
 
 **The files beside a project.** `trip.spherecut` has two hidden files
 beside it that Spherecut makes and nothing else should touch:
@@ -586,9 +596,10 @@ table's words, its `next` to look at the project's media file to see
 its lenses); `check` and `look` of
 the file itself give the table's words for why it isn't stitched, and
 never that it has no calibration, nor that `frame` and `look` stitch
-it. Three ops change a source: `set_source`,
-`set_stitch` (the tune, the gains or both) and `set_caps` (the nadir
-and zenith caps). `set_source` takes `{"kind": "equirect"}`; the
+it. Four ops change a source: `set_source`,
+`set_stitch` (the tune, the gains or both), `set_caps` (the nadir
+and zenith caps) and `apply_profile` (a stitch profile). `set_source`
+takes `{"kind": "equirect"}`; the
 camera form `{"kind": "camera", "binding": "direct"}`, which the
 server makes whole from the media's file beneath the roots, as
 `create` would, with the geometry's binding the one given and its
@@ -601,7 +612,17 @@ client that can read it, whose `calibration`, `tracks` and `camera`
 (`calibration_mismatch`, at the part that differs, names what does)
 and whose `front_track`, `geometry`, `tune`, `gains` and `profile` are
 the client's to change. An agent never makes a calibration: the server
-reads it from the file, or checks the one sent against it. Since
+reads it from the file, or checks the one sent against it.
+`apply_profile` applies a stitch profile saved in Spherecut's window
+for that camera (its make, model and serial alike; the firmware isn't
+compared, and another camera's is `bad_edit`, naming the part that
+differs): its tune, the gains left as they are, and its geometry too
+when it holds one, as one `set_source` then, which comes in a call of
+its own. The profile's name and its file's hash are kept in the
+source's `profile` as provenance, so editing or deleting the file later
+changes nothing; a stitch profile saved for another calibration of the
+camera applies with `other_calibration`. `set_stitch` with a `tune`,
+and a whole `set_source`, still set the `profile` or clear it. Since
 M3.11 `look`, `compare`, `check` and `render` render a project whose
 clip's media is a camera's two fisheye lenses stitched by its stored
 source, as the window and `spherecut render` do, and refuse what the
@@ -622,6 +643,24 @@ decoders before any frame renders: `look` at its file with `mode`
 takes for one (`not_yet` until M3.18, in the EAC pair's words: `look`
 at its file with `mode` `raw`). Each is refused before any picture or
 job.
+
+**A stitch profile, by its path.** An agent reaches a stitch profile
+only by a path beneath a read root, or beneath the write root, which is
+read from too (D45), never through Spherecut's config folder unasked.
+The window keeps a camera's stitch profiles in
+`~/.config/spherecut/stitch/<make>-<model>-<serial>/<name>.json`
+(`$XDG_CONFIG_HOME/spherecut/stitch` when that is set), so to let an
+agent apply one, start `spherecut mcp` with
+`--read-root /home/you/.config/spherecut/stitch` (a folder that must
+exist: a root that isn't one stops the server) beside `--allow-write
+--write-root DIR` for the project's folder (`edit` opens its project
+beneath the write root), and give the profile's path absolute: a
+`--read-root` replaces the working directory as the default, and a
+relative path is read under the first read root. `project` with
+`create` applies no default stitch profile: the window marks its
+default in the camera's folder there, which no root holds unless you
+name it, and whose name has the camera's serial, which the summary
+never gives.
 
 **The window's actions that aren't edits**, and what an agent does
 instead:
@@ -698,7 +737,7 @@ the agent as fields do, as a backstop. The codes:
 | `not_project` | Not a Spherecut project; it was left as it was |
 | `bad_project` | A project that doesn't read: malformed, or breaking a rule |
 | `newer_schema` | A project saved by a newer Spherecut |
-| `io_error` | Reading or writing a project or a render's file failed partway (the disk, a permission); nothing was saved (a save that put the file in place but couldn't flush its folder succeeds, with `not_flushed`) |
+| `io_error` | Reading or writing a project, a stitch profile or a render's file failed partway (the disk, a permission); nothing was saved (a save that put the file in place but couldn't flush its folder succeeds, with `not_flushed`) |
 | `media_missing` | A project's media file isn't there, or isn't beneath the roots |
 | `media_changed` | A project's media file isn't the one it was made with: its size or first MiB differ |
 | `not_yet` | `look`, `compare`, `check` or `render` of a project whose clip's media is a GoPro EAC pair (`eac_pair`; or an `equirect` source on a file probe takes for one, `layout` `gopro_eac`, in the same words): stitched rendering of a GoPro EAC pair arrives in M3.18; `next` says to `look` at the file with `mode` `raw`. A camera's two fisheye lenses (`dual_fisheye`) render stitched since M3.11 |
@@ -709,6 +748,7 @@ the agent as fields do, as a backstop. The codes:
 | `hw_unavailable`, `hw_unsupported`, `hw_failed` | A render's hardware encoder isn't there, turned the job down, or failed, with nothing to fall back to |
 | `encode_failed`, `mux_failed`, `metadata_failed`, `check_failed` | A render's stage failed: the encoder, the muxer, the metadata boxes, the finished file's checks |
 | `lenses_apart` | A render of a camera's pair whose two lenses' frames weren't at one time where the render joins them; the message gives the pair and both times |
+| `bad_profile` | A stitch profile `apply_profile` can't apply, at `edits[i].path`: not JSON, another format, a newer profile schema, a key unknown or missing, a name that isn't its file's or that no stitch profile may have, a malformed calibration hash, a geometry neither fitted nor the user's, or over 1 MiB (camera's `MAX_BYTES`); the message says which, in words that quote nothing of the file; it is never applied, and a dry run refuses it too |
 
 How the codes of media and render (the CLI's `--json`, D27, and
 `docs/cli-json.md`) become these:
@@ -762,6 +802,7 @@ and says what it left out or doubts. The tools' own codes:
 | `history_not_saved` | `edit`, `undo` | The project was saved but its history wasn't: `undo` can't take the step back |
 | `not_flushed` | `project`, `edit`, `undo` | The project was saved, but its folder couldn't be flushed to disk after: the change stands, so don't make it again, though a crash before the disk catches up could lose it |
 | `outside_trim` | `edit` | Keys or markers the edits left outside the clip's trim, which no render shows |
+| `other_calibration` | `edit` | `apply_profile` of a stitch profile saved for another calibration of the same camera (a factory recalibration): applied all the same, the message naming both calibration hashes; in a dry run too |
 | `sheet_left_out` | `compare` | `sheet` was asked for, but the video's shape leaves its tiles too small to label |
 
 The others are the CLI's, with the meanings `docs/cli-json.md` gives

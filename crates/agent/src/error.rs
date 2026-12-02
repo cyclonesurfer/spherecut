@@ -83,8 +83,8 @@ pub mod codes {
     pub const BAD_PROJECT: &str = "bad_project";
     /// Saved by a newer Spherecut.
     pub const NEWER_SCHEMA: &str = "newer_schema";
-    /// Reading or writing a project failed partway: the disk, a
-    /// permission. Nothing was saved.
+    /// Reading or writing a project, a stitch profile or a render's file
+    /// failed partway: the disk, a permission. Nothing was saved.
     pub const IO_ERROR: &str = "io_error";
     /// A project's media file isn't there, or isn't beneath the roots.
     pub const MEDIA_MISSING: &str = "media_missing";
@@ -121,6 +121,9 @@ pub mod codes {
     /// time: the message gives the pair and both times (M3 plan section
     /// 12).
     pub const LENSES_APART: &str = "lenses_apart";
+    /// A stitch profile `apply_profile` can't apply, at the path its edit
+    /// gave: the message says why; it was never applied.
+    pub const BAD_PROFILE: &str = "bad_profile";
 
     /// Every code, for the docs and their test.
     pub const ALL: &[&str] = &[
@@ -173,6 +176,7 @@ pub mod codes {
         METADATA_FAILED,
         CHECK_FAILED,
         LENSES_APART,
+        BAD_PROFILE,
     ];
 }
 
