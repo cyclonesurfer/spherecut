@@ -4,10 +4,13 @@
 //! The line reads `Profile: <name>`, the name of the stitch profile the
 //! media's tune came from, then [`APPLY_MENU`], [`SAVE_AS`] and
 //! [`USE_FOR_CAMERA`]. Every `camera::profile` call that reads or writes
-//! a file runs on a job of [`Profiles`], never on the UI thread (13.5),
-//! on the root as it was when the job was spawned ([`root_for`]'s, none
-//! under `--smoke`), and each job's answer is taken only for the project
-//! and the media it was asked for. A stitch profile applied is one undo
+//! a file runs off the UI thread (13.5): list, save and mark on a job of
+//! [`Profiles`], and a new project's camera's default on the job that
+//! makes the project ([`default_for`]); each on the root as it was when
+//! its job was spawned ([`root_for`]'s, none under `--smoke`), and each
+//! answer taken only for the project and the media it was asked for. The
+//! pure calls (`edits`, `check_name`, `of_source`, `folder_name`) run on
+//! the UI thread. A stitch profile applied is one undo
 //! step, [`apply_label`], with a notice of its own kind
 //! (`push_profile_notice`) when there is one to give
 //! ([`applied_notice`]). A test slows the jobs down at a [`ProfileHold`].
@@ -74,12 +77,23 @@ pub const NO_FOLDER: &str = "This camera has no stitch profile folder: its make,
 /// Why [`USE_FOR_CAMERA`] can't be pressed with no current profile
 /// ([`current_profile`]).
 pub const NO_CURRENT: &str = "Save or apply a profile first";
+/// Why it can't be pressed for a media whose source names a stitch
+/// profile that no listing of the camera's folder has found unchanged
+/// yet, as a project loaded in a new session has.
+pub const UNCHECKED: &str = "Open Apply… to find this project's stitch profile among the camera's";
 /// [`APPLY_MENU`]'s line when the camera's folder holds none.
 pub const NO_PROFILES: &str = "No stitch profiles saved for this camera";
 /// A save's notice when it failed, its impact `ProfileError`'s words.
 pub const NOT_SAVED: &str = "The stitch profile wasn't saved";
 /// [`USE_FOR_CAMERA`]'s notice when the mark failed.
 pub const NOT_MARKED: &str = "The stitch profile wasn't made this camera's default";
+/// Its notice when the mark was made, before the profile's name.
+pub const MARKED: &str = "This camera's default stitch profile is now";
+/// That notice's impact.
+pub const MARKED_IMPACT: &str = "a new project of its clips opens with it";
+/// [`APPLY_MENU`]'s line when the listing's job ended without an answer,
+/// before [`LOST`].
+pub const NOT_LISTED: &str = "The camera's stitch profiles weren't listed";
 /// An apply's notice when the stitch profile is another camera's.
 pub const NOT_APPLIED: &str = "The stitch profile wasn't applied";
 /// A new project's notice when its camera's default stitch profile
@@ -235,24 +249,40 @@ struct SaveWindow {
     taken: Option<String>,
 }
 
+/// The session's current stitch profile of a media file: the last saved
+/// or applied, and for an apply the reference it wrote, by which it is
+/// current only while the media's source still names it (the M3.16
+/// review's P5: an undone apply isn't current).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Current {
+    name: String,
+    /// The reference an apply (the default's among them) wrote; none for
+    /// a save, which records nothing in the project.
+    applied: Option<ProfileRef>,
+}
+
 /// The Profile line's jobs and what they left (M3 plan 13.3, 13.5, 17):
 /// the listing of the open media's camera folder, its job and then its
 /// answer, the save job and the mark job, each with what it was asked
-/// for; the session's current profile of each media's file, the last
-/// saved or applied, so that a later project of the same file keeps it;
-/// the step a new project's default was recorded as, for its notice's
-/// Undo; and the [`SAVE_WINDOW`] window. `Reframe`'s own field, it
-/// outlives a project let go, and so does the session's current profile.
+/// for; the session's current profile of each media's file ([`Current`]),
+/// the last saved, or the last applied while the project still has it,
+/// so that a later project of the same file keeps a saved one; the step a
+/// new project's default was recorded as, for its notice's Undo, while
+/// that notice is up; and the [`SAVE_WINDOW`] window. `Reframe`'s own
+/// field, it outlives a project let go, and so does the session's current
+/// profile.
 #[derive(Debug, Default)]
 pub struct Profiles {
     listing: Option<Asked<Job<Listing>>>,
     listed: Option<Asked<Listing>>,
     saving: Option<Asked<SaveJob>>,
-    marking: Option<Asked<Job<Result<(), ProfileError>>>>,
+    /// The mark job, whose answer is the name it marked.
+    marking: Option<Asked<Job<Result<String, ProfileError>>>>,
     /// The session's current profile by media file.
-    current: HashMap<PathBuf, String>,
+    current: HashMap<PathBuf, Current>,
     /// The generation of the project a default was recorded in, and its
-    /// step's label.
+    /// step's label, while the default's notice is the Profile notice up:
+    /// another Profile notice put up in its place clears it.
     default_step: Option<(u64, String)>,
     save_window: Option<SaveWindow>,
 }
@@ -270,8 +300,11 @@ impl Profiles {
     /// is. A listing is kept for the menu; a save's `SaveAnswer::Saved`
     /// makes its name the session's current profile for the media's file
     /// and closes the window, and its `SaveAnswer::Taken` has the window
-    /// ask [`TAKEN`]. What is given back is the notices of the jobs that
-    /// failed, for `push_profile_notice`. Never waits.
+    /// ask [`TAKEN`]; a mark made is an Info notice naming the stitch
+    /// profile it marked ([`MARKED`]). What is given back is those
+    /// notices and the failed jobs', for `push_profile_notice`; any of
+    /// them takes the default's notice's place, so the default's step is
+    /// no longer offered for its Undo. Never waits.
     pub fn poll(&mut self, generation: u64, media: Option<MediaId>) -> Vec<Notice> {
         let ours = |at: &At| at.generation == generation && Some(at.media) == media;
         let mut notices = Vec::new();
@@ -306,6 +339,16 @@ impl Profiles {
         if let Some(asked) = self.marking.take() {
             match asked.what.poll() {
                 Poll::Pending => self.marking = Some(asked),
+                Poll::Done(Ok(name)) if ours(&asked.at) => {
+                    notices.push(
+                        Notice::new(
+                            NoticeKind::Profile,
+                            Severity::Info,
+                            format!("{MARKED} {name}"),
+                        )
+                        .impact(MARKED_IMPACT),
+                    );
+                }
                 Poll::Done(Err(e)) if ours(&asked.at) => {
                     notices.push(warning(NOT_MARKED, e.to_string()));
                 }
@@ -320,6 +363,9 @@ impl Profiles {
         if self.save_window.as_ref().is_some_and(|w| !ours(&w.at)) {
             self.save_window = None;
         }
+        if !notices.is_empty() {
+            self.default_step = None;
+        }
         notices
     }
 
@@ -333,7 +379,13 @@ impl Profiles {
         match answer {
             Ok(SaveAnswer::Saved(_)) => {
                 self.close_window(&at);
-                self.current.insert(at.path, name);
+                self.current.insert(
+                    at.path,
+                    Current {
+                        name,
+                        applied: None,
+                    },
+                );
                 None
             }
             Ok(SaveAnswer::Taken) => {
@@ -355,10 +407,15 @@ impl Profiles {
         }
     }
 
-    /// The session's current profile for the media file `path`: the last
-    /// saved or applied, the default's apply among them.
-    pub fn current(&self, path: &Path) -> Option<&str> {
-        self.current.get(path).map(String::as_str)
+    /// The session's current profile for the media file `path`, whose
+    /// source names `reference`: the last saved; or the last applied, the
+    /// default's apply among them, while `reference` is the one that apply
+    /// wrote, so not once it is undone or a hand edit has cleared it.
+    pub fn current(&self, path: &Path, reference: Option<&ProfileRef>) -> Option<&str> {
+        self.current
+            .get(path)
+            .filter(|c| c.applied.is_none() || c.applied.as_ref() == reference)
+            .map(|c| c.name.as_str())
     }
 
     /// The project generation a new project's default was recorded in,
@@ -447,7 +504,7 @@ impl Profiles {
         }
         let job = Job::spawn("profile mark", move || {
             held(hold.as_deref());
-            store::mark_default(&root, &camera, &name)
+            store::mark_default(&root, &camera, &name).map(|()| name)
         });
         self.marking = Some(Asked { at, what: job });
     }
@@ -464,10 +521,10 @@ pub fn apply_label(name: &str) -> String {
 }
 
 /// The stitch profile [`USE_FOR_CAMERA`] marks: `session`, the session's
-/// last saved or applied for the media, the default's apply among them;
-/// else the media's `reference`'s name when an entry of the last listing,
-/// `listed`, read Ok with that very reference, its name and its hash;
-/// else none.
+/// current profile for the media ([`Profiles::current`]: the last saved,
+/// or the last applied while the project still has it); else the media's
+/// `reference`'s name when an entry of the last listing, `listed`, read
+/// Ok with that very reference, its name and its hash; else none.
 pub fn current_profile(
     session: Option<&str>,
     reference: Option<&ProfileRef>,
@@ -537,6 +594,28 @@ pub fn applied_notice(name: &str, applying: &Applying, by: AppliedBy) -> Option<
 pub(crate) fn push_profile_notice(notices: &mut Notices, notice: Notice) {
     notices.retain(|k| *k != NoticeKind::Profile);
     notices.push(notice);
+}
+
+/// The default's notice's [`UNDO`] offered while it can act (the M3.16
+/// review's P6): while a new project's default was recorded in this
+/// project, its notice is the Profile notice up, and its step is the one
+/// on top, the history's cursor at 1 ([`undo_default`]'s rule); taken
+/// away once a later step is on top or the default is undone through the
+/// Edit menu, and offered again when undo or redo brings the step back
+/// on top. The notice's dismissal is kept either way. Run when the
+/// project's revision changes.
+pub(crate) fn offer_undo(s: &mut AppState) {
+    let Some((generation, label)) = s.reframe.profiles.default_step() else {
+        return;
+    };
+    let on_top = *generation == s.reframe.generation()
+        && s.reframe.doc.as_ref().is_some_and(|d| {
+            d.history.cursor() == 1 && d.undo_label().as_deref() == Some(label.as_str())
+        });
+    s.notices.set_action(
+        &NoticeKind::Profile,
+        on_top.then_some(NoticeAction::UndoProfile),
+    );
 }
 
 /// The top step undone when it is a new project's default: the history's
@@ -624,7 +703,7 @@ pub(crate) fn opened(s: &mut AppState, read: DefaultRead) {
         return;
     };
     let name = match &read {
-        Ok(Some(loaded)) => Some(loaded.profile.name.clone()),
+        Ok(Some(loaded)) => Some((loaded.profile.name.clone(), loaded.reference.clone())),
         Ok(None) | Err(_) => None,
     };
     let notice = record_default(doc, read);
@@ -632,9 +711,15 @@ pub(crate) fn opened(s: &mut AppState, read: DefaultRead) {
     let path = doc.media().map(|m| m.path.clone());
     let profiles = &mut s.reframe.profiles;
     profiles.default_step = None;
-    if let (Some(name), Some(path), true) = (name, path, recorded) {
+    if let (Some((name, applied)), Some(path), true) = (name, path, recorded) {
         profiles.default_step = Some((generation, apply_label(&name)));
-        profiles.current.insert(path, name);
+        profiles.current.insert(
+            path,
+            Current {
+                name,
+                applied: Some(applied),
+            },
+        );
     }
     if let Some(notice) = notice {
         push_profile_notice(&mut s.notices, notice);
@@ -671,12 +756,16 @@ pub(crate) struct Line {
     name: Option<String>,
     /// Why the buttons can't be pressed: [`NO_ROOT`] or [`NO_FOLDER`].
     off: Option<&'static str>,
-    /// A listing runs, or none is there to show.
+    /// A listing runs.
     reading: bool,
     /// The last listing's entries, or its error's words.
     listed: Option<Result<Vec<Entry>, String>>,
     /// What [`USE_FOR_CAMERA`] marks.
     current: Option<String>,
+    /// Why it can't be pressed when nothing is current: [`UNCHECKED`]
+    /// while the media's source names a stitch profile and no listing of
+    /// this project and media is in, else [`NO_CURRENT`].
+    no_current: &'static str,
 }
 
 /// The Profile line's state, from the open doc's media and source, the
@@ -704,11 +793,11 @@ pub(crate) fn line(s: &AppState) -> Line {
         Some(Ok(entries)) => entries,
         _ => &[],
     };
-    let session = media.and_then(|m| p.current(&m.path));
+    let session = media.and_then(|m| p.current(&m.path, reference));
     Line {
         name: reference.map(|r| r.name.clone()),
         off,
-        reading: p.listing.is_some() || listed.is_none(),
+        reading: p.listing.is_some(),
         listed: listed.map(|l| match l {
             Ok(entries) => Ok(entries
                 .iter()
@@ -720,6 +809,11 @@ pub(crate) fn line(s: &AppState) -> Line {
             Err(e) => Err(e.to_string()),
         }),
         current: current_profile(session, reference, entries),
+        no_current: if reference.is_some() && listed.is_none() {
+            UNCHECKED
+        } else {
+            NO_CURRENT
+        },
     }
 }
 
@@ -729,8 +823,11 @@ pub(crate) fn line(s: &AppState) -> Line {
 /// saying why ([`says_why`]), and a line under them says why once.
 /// [`APPLY_MENU`] lists the camera's folder each time it opens, showing
 /// [`READING`] while that runs, then each entry by its name, one that
-/// read with an error disabled and saying why in `ProfileError`'s words.
-/// What was asked for, if anything.
+/// read with an error disabled and saying why in `ProfileError`'s words,
+/// or, when the listing's job ended without an answer, [`NOT_LISTED`].
+/// [`USE_FOR_CAMERA`] with nothing current says [`NO_CURRENT`], or
+/// [`UNCHECKED`] for a media whose stitch profile no listing has looked
+/// for. What was asked for, if anything.
 pub(crate) fn line_ui(ui: &mut egui::Ui, line: &Line) -> Option<Ask> {
     let mut ask = None;
     ui.horizontal_wrapped(|ui| {
@@ -748,7 +845,9 @@ pub(crate) fn line_ui(ui: &mut egui::Ui, line: &Line) -> Option<Ask> {
                 return;
             }
             match &line.listed {
-                None => {}
+                None => {
+                    ui.label(format!("{NOT_LISTED}: {LOST}"));
+                }
                 Some(Err(words)) => {
                     ui.label(words);
                 }
@@ -776,7 +875,7 @@ pub(crate) fn line_ui(ui: &mut egui::Ui, line: &Line) -> Option<Ask> {
         }
         let why = line
             .off
-            .or_else(|| line.current.is_none().then_some(NO_CURRENT));
+            .or_else(|| line.current.is_none().then_some(line.no_current));
         let mark = ui.add_enabled(why.is_none(), egui::Button::new(USE_FOR_CAMERA));
         if says_why(ui, &mark, why).clicked()
             && let Some(name) = &line.current
@@ -852,9 +951,10 @@ fn act(s: &mut AppState, ask: Ask) {
 /// `Loaded` (the file is never read again here), recorded as one step
 /// [`apply_label`] through `AppState::edit_as`, whose refusal names
 /// [`APPLY_PROFILE`] and no profile; then the profile is the session's
-/// current one for the media's file, and its notice, if any, goes up in
-/// place of the Profile notice there. Another camera's stitch profile is
-/// a warning, nothing recorded.
+/// current one for the media's file while the project has it, and its
+/// notice, if any, goes up in place of the Profile notice there, the
+/// default's among them, whose step is then offered no more. Another
+/// camera's stitch profile is a warning, nothing recorded.
 fn apply(s: &mut AppState, at: At, source: &DualFisheye, name: &str) {
     let loaded = s
         .reframe
@@ -872,6 +972,7 @@ fn apply(s: &mut AppState, at: At, source: &DualFisheye, name: &str) {
     let applying = match store::edits(at.media, source, &loaded) {
         Ok(applying) => applying,
         Err(e) => {
+            s.reframe.profiles.default_step = None;
             push_profile_notice(&mut s.notices, warning(NOT_APPLIED, e.to_string()));
             return;
         }
@@ -879,7 +980,15 @@ fn apply(s: &mut AppState, at: At, source: &DualFisheye, name: &str) {
     if !s.edit_as(&apply_label(name), APPLY_PROFILE, &applying.edits) {
         return;
     }
-    s.reframe.profiles.current.insert(at.path, name.to_owned());
+    let profiles = &mut s.reframe.profiles;
+    profiles.default_step = None;
+    profiles.current.insert(
+        at.path,
+        Current {
+            name: name.to_owned(),
+            applied: Some(loaded.reference),
+        },
+    );
     match applied_notice(name, &applying, AppliedBy::Apply) {
         Some(notice) => push_profile_notice(&mut s.notices, notice),
         // A default's notice, whose Undo no longer has its step on top.
@@ -906,8 +1015,9 @@ fn unix_now() -> u64 {
 /// is said in the window in its words; one it takes is saved on the save
 /// job of `camera::profile::of_source`'s stitch profile of the media's
 /// source, and when that name is taken the window asks [`TAKEN`], with
-/// [`REPLACE`], which saves over it, and Cancel. It closes once saved, or
-/// on Cancel, and goes with its project or media.
+/// [`REPLACE`], which saves over it, and Cancel. While a save runs, the
+/// name can't be changed and neither Enter nor [`SAVE_BUTTON`] saves. It
+/// closes once saved, or on Cancel, and goes with its project or media.
 fn save_window(s: &mut AppState, ctx: &egui::Context) {
     let Some(mut w) = s.reframe.profiles.save_window.take() else {
         return;
@@ -936,10 +1046,18 @@ fn save_window(s: &mut AppState, ctx: &egui::Context) {
             }
             ui.horizontal(|ui| {
                 let label = ui.label(PROFILE_NAME);
+                // While a save runs the name stays as it was asked for, and
+                // Enter saves nothing, as Save profile is disabled: a
+                // second name would reach `Profiles::save`, which saves
+                // nothing while one runs.
                 let field = ui
-                    .add(egui::TextEdit::singleline(&mut w.name).desired_width(240.0))
+                    .add(
+                        egui::TextEdit::singleline(&mut w.name)
+                            .desired_width(240.0)
+                            .interactive(!saving),
+                    )
                     .labelled_by(label.id);
-                if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                if !saving && field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     done = Some(Done::Save);
                 }
             });
@@ -1141,7 +1259,13 @@ mod tests {
         // session's current profile of the clip "earlier".
         let asked = || {
             let mut p = Profiles::default();
-            p.current.insert(clip.clone(), "earlier".to_owned());
+            p.current.insert(
+                clip.clone(),
+                Current {
+                    name: "earlier".to_owned(),
+                    applied: None,
+                },
+            );
             p.listing = Some(Asked {
                 at: at(3, 1),
                 what: Job::done(Ok(entries.clone())),
@@ -1156,7 +1280,7 @@ mod tests {
             p
         };
         let dropped = |p: &Profiles| {
-            p.listed.is_none() && !p.pending() && p.current(&clip) == Some("earlier")
+            p.listed.is_none() && !p.pending() && p.current(&clip, None) == Some("earlier")
         };
         let mut p = asked();
         assert!(p.poll(4, Some(MediaId(1))).is_empty());
@@ -1178,7 +1302,11 @@ mod tests {
             Some(&Ok(entries.clone())),
             "the listing taken"
         );
-        assert_eq!(p.current(&clip), Some("mine"), "the saved name current");
+        assert_eq!(
+            p.current(&clip, None),
+            Some("mine"),
+            "the saved name current"
+        );
 
         // The join at exit: a listing still running when the project is
         // let go leaves its thread to take_threads.
@@ -1279,7 +1407,11 @@ mod tests {
             ..Profiles::default()
         };
         assert!(p.poll(0, Some(MediaId(1))).is_empty());
-        assert_eq!(p.current(&clip), Some("saved"), "a save's answer taken");
+        assert_eq!(
+            p.current(&clip, None),
+            Some("saved"),
+            "a save's answer taken"
+        );
 
         // An apply from the menu, on the fixture's project.
         let mut app = app();
@@ -1295,7 +1427,10 @@ mod tests {
         let doc = app.state.reframe.doc.as_ref().unwrap();
         assert_eq!(doc.undo_label().as_deref(), Some("Apply profile mine"));
         assert_eq!(
-            app.state.reframe.profiles.current(&at.path),
+            app.state
+                .reframe
+                .profiles
+                .current(&at.path, Some(&mine.reference)),
             Some("mine"),
             "an apply"
         );
@@ -1305,9 +1440,12 @@ mod tests {
         let doc = Doc::untitled(made().media.clone(), INITIAL_VIEW).unwrap();
         app.state.reframe.doc = Some(doc);
         let default = loaded("default", store::of_source("default", source, 0).unwrap());
-        opened(&mut app.state, Ok(Some(default)));
+        opened(&mut app.state, Ok(Some(default.clone())));
         assert_eq!(
-            app.state.reframe.profiles.current(&at.path),
+            app.state
+                .reframe
+                .profiles
+                .current(&at.path, Some(&default.reference)),
             Some("default"),
             "the default's apply"
         );
@@ -1339,11 +1477,14 @@ mod tests {
     /// no folder (no serial here), all three say [`NO_FOLDER`]; and the
     /// line says it once more under them. With a root and a folder,
     /// [`USE_FOR_CAMERA`] alone says [`NO_CURRENT`] while the media has no
-    /// current stitch profile.
+    /// current stitch profile, and [`UNCHECKED`] while its source names
+    /// one that no listing has looked for.
     ///
     /// Controls: the fixture's own camera, with a root, read by the
     /// [`NO_FOLDER`] check; the root given back, read by the [`NO_ROOT`]
-    /// check; and a current profile, read by the [`NO_CURRENT`] check.
+    /// check; a current profile, read by the [`NO_CURRENT`] check; and a
+    /// reference the listing hasn't, and no reference, each read by the
+    /// [`UNCHECKED`] check.
     #[test]
     fn the_profile_lines_buttons_say_why_they_cant_be_pressed() {
         use egui_kittest::Harness;
@@ -1416,12 +1557,49 @@ mod tests {
         if let Err(e) = says_use(&app.state, NO_CURRENT) {
             panic!("no current profile: {e}");
         }
+        // A media whose source names a stitch profile no listing has found
+        // yet, as a project loaded in a new session: Use for this camera
+        // says to open Apply… (the M3.16 review's P12); with a listing in
+        // that hasn't it unchanged, that there is none.
+        let mut referenced = made().media.clone();
+        match &mut referenced.source {
+            Source::DualFisheye(d) => {
+                d.profile = Some(ProfileRef {
+                    name: "x".to_owned(),
+                    hash: "0123456789abcdef".to_owned(),
+                });
+            }
+            other => panic!("the fixture's source is {other:?}"),
+        }
+        app.state.reframe.doc = Some(Doc::untitled(referenced, INITIAL_VIEW).unwrap());
+        if let Err(e) = says_use(&app.state, UNCHECKED) {
+            panic!("a reference no listing has found: {e}");
+        }
+        app.state.reframe.profiles.listed = Some(Asked {
+            at: at_now(&app.state),
+            what: Ok(Vec::new()),
+        });
+        if let Err(e) = says_use(&app.state, NO_CURRENT) {
+            panic!("a reference the listing hasn't: {e}");
+        }
+        must_fail(
+            "a reference the listing hasn't, read as unchecked",
+            says_use(&app.state, UNCHECKED),
+        );
+        app.state.reframe.profiles.listed = None;
+        app.state.reframe.doc = Some(own());
+        must_fail(
+            "no reference, read as unchecked",
+            says_use(&app.state, UNCHECKED),
+        );
         let path = at_now(&app.state).path;
-        app.state
-            .reframe
-            .profiles
-            .current
-            .insert(path, "mine".to_owned());
+        app.state.reframe.profiles.current.insert(
+            path,
+            Current {
+                name: "mine".to_owned(),
+                applied: None,
+            },
+        );
         must_fail(
             "Use for this camera with mine current",
             says_use(&app.state, NO_CURRENT),
@@ -1759,6 +1937,8 @@ mod tests {
     fn the_profile_line_s_words_are_drawn_with_egui_s_own_glyphs() {
         let label = apply_label("mine");
         let opened = format!("{OPENED_WITH} mine");
+        let marked = format!("{MARKED} mine");
+        let not_listed = format!("{NOT_LISTED}: {LOST}");
         let words = [
             APPLY_MENU,
             SAVE_AS,
@@ -1783,12 +1963,362 @@ mod tests {
             LOST,
             APPLIED_ANYWAY,
             OPENED_IMPACT,
+            UNCHECKED,
+            MARKED,
+            MARKED_IMPACT,
+            NOT_LISTED,
             &opened,
             &label,
+            &marked,
+            &not_listed,
         ];
         for w in words {
             drawable_by_egui(w).unwrap();
         }
         must_fail("the plan's Apply ▾", drawable_by_egui("Apply ▾"));
+    }
+
+    /// A doc of the fixture's media, its source as `edit` leaves it, in a
+    /// fresh app whose root is never read, with `entries` listed for it
+    /// as Apply… lists them.
+    fn applying(edit: impl FnOnce(&mut DualFisheye), entries: &[&Loaded]) -> SpherecutApp {
+        use spherecut_core::project::Source;
+        let mut media = made().media.clone();
+        match &mut media.source {
+            Source::DualFisheye(d) => edit(d),
+            other => panic!("the fixture's source is {other:?}"),
+        }
+        let mut app = app();
+        app.state.reframe.doc = Some(Doc::untitled(media, INITIAL_VIEW).unwrap());
+        app.state.profile_root = Some(PathBuf::from("/no/root/is/read"));
+        let at = at_now(&app.state);
+        app.state.reframe.profiles.listed = Some(Asked {
+            at,
+            what: Ok(entries.iter().map(|l| listed(l)).collect()),
+        });
+        app
+    }
+
+    /// The open media's camera source.
+    fn camera_of(s: &AppState) -> DualFisheye {
+        s.reframe.doc.as_ref().unwrap().camera().unwrap().clone()
+    }
+
+    /// Use for this camera marks the session's current stitch profile
+    /// only while the project still has it (the M3.16 review's P5): an
+    /// apply is current while the media's reference is the one it wrote,
+    /// so after Apply recal, Apply x and an undo the button marks recal,
+    /// the one the line names; after a second undo, none; and x again
+    /// once both are redone. A mark that was made is an Info notice
+    /// naming the stitch profile it marked.
+    ///
+    /// Controls: the "marks recal" check with x applied on top; and the
+    /// "names x" check on a mark that failed.
+    #[test]
+    fn use_for_this_camera_marks_what_the_project_still_has_through_undo_and_redo() {
+        let source = source();
+        let mut recal = store::of_source("recal", source, 0).unwrap();
+        recal.tune = fixture_tune();
+        let recal = loaded("recal", recal);
+        let x = loaded("x", store::of_source("x", source, 0).unwrap());
+        assert_ne!(recal.reference, x.reference);
+        let mut app = applying(|_| {}, &[&recal, &x]);
+        let s = &mut app.state;
+        let marks = |s: &AppState| line(s).current;
+        let names = |s: &AppState| line(s).name;
+        act(s, Ask::Apply("recal".to_owned()));
+        act(s, Ask::Apply("x".to_owned()));
+        assert_eq!(s.reframe.doc.as_ref().unwrap().history.cursor(), 2);
+        assert_eq!(names(s).as_deref(), Some("x"));
+        assert_eq!(marks(s).as_deref(), Some("x"), "x applied on top");
+        must_fail(
+            "x applied on top, read as marking recal",
+            marks(s).as_deref() == Some("recal"),
+        );
+        s.undo();
+        assert_eq!(names(s).as_deref(), Some("recal"), "the line, x undone");
+        assert_eq!(marks(s).as_deref(), Some("recal"), "x undone");
+        s.undo();
+        assert_eq!(names(s), None, "the line, both undone");
+        assert_eq!(marks(s), None, "both undone");
+        s.redo();
+        s.redo();
+        assert_eq!(marks(s).as_deref(), Some("x"), "both redone");
+
+        // The mark's answer, taken for its own project and media.
+        let at = at_now(s);
+        let answer = |marked: Result<String, ProfileError>| {
+            let mut p = Profiles {
+                marking: Some(Asked {
+                    at: at.clone(),
+                    what: Job::done(marked),
+                }),
+                ..Profiles::default()
+            };
+            p.poll(at.generation, Some(at.media))
+        };
+        let names_x = |notices: &[Notice]| {
+            matches!(notices, [n] if n.kind == NoticeKind::Profile
+                && n.severity == Severity::Info
+                && n.what == format!("{MARKED} x")
+                && n.impact == MARKED_IMPACT)
+        };
+        let made = answer(Ok("x".to_owned()));
+        assert!(names_x(&made), "{made:?}");
+        let failed = answer(Err(ProfileError::NotAFile));
+        must_fail("a mark that failed, read as made", names_x(&failed));
+    }
+
+    /// A stitch profile core refuses, chosen from Apply… (a feather of 40°,
+    /// which save and list take and validate doesn't), records nothing
+    /// and warns "Apply profile: not done" in core's words, naming no
+    /// profile: the words rule's one departure, `AppState::edit_as` with
+    /// [`APPLY_PROFILE`] (the M3.16 review's P8).
+    ///
+    /// Control: the regression's own path, `AppState::edit` with the
+    /// step's label, whose warning the same check reads as naming it.
+    #[test]
+    fn a_refused_apply_records_nothing_and_its_warning_names_no_profile() {
+        let name = "zqwide";
+        let mut wide = store::of_source(name, source(), 0).unwrap();
+        wide.tune = fixture_tune();
+        wide.tune.feather_deg = 40.0;
+        let wide = loaded(name, wide);
+        let warned = |s: &AppState| -> Result<(), String> {
+            let n = s.notices.get(&NoticeKind::Edit).ok_or("no Edit notice")?;
+            let words = format!("{} {}", n.what, n.impact);
+            if words.contains(name) {
+                Err(format!("the profile named: {words}"))
+            } else if n.severity != Severity::Warning
+                || n.what != format!("{APPLY_PROFILE}: not done")
+            {
+                Err(format!("{:?}: {words}", n.severity))
+            } else if !n.impact.contains("feather_deg of 40") {
+                Err(format!("not core's words: {words}"))
+            } else {
+                Ok(())
+            }
+        };
+        let mut app = applying(|_| {}, &[&wide]);
+        let s = &mut app.state;
+        let doc = s.reframe.doc.as_ref().unwrap();
+        let before = (
+            doc.project.revision(),
+            doc.history.cursor(),
+            doc.undo_label(),
+        );
+        let was = camera_of(s);
+        act(s, Ask::Apply(name.to_owned()));
+        let doc = s.reframe.doc.as_ref().unwrap();
+        let after = (
+            doc.project.revision(),
+            doc.history.cursor(),
+            doc.undo_label(),
+        );
+        assert_eq!(after, before, "nothing recorded");
+        assert_eq!(camera_of(s), was, "the source as it was");
+        assert_eq!(line(s).current, None, "no current profile");
+        assert!(s.notices.get(&NoticeKind::Profile).is_none());
+        if let Err(e) = warned(s) {
+            panic!("the refused apply: {e}");
+        }
+
+        let mut regressed = applying(|_| {}, &[&wide]);
+        let s = &mut regressed.state;
+        let media = at_now(s).media;
+        let edits = store::edits(media, source(), &wide).unwrap().edits;
+        assert!(!s.edit(&apply_label(name), &edits), "refused");
+        let e = must_fail(
+            "the step's label as the refusal's words",
+            warned(&regressed.state),
+        );
+        assert!(e.starts_with("the profile named"), "{e}");
+    }
+
+    /// A stitch profile with a fitted geometry, chosen from Apply… on a
+    /// project whose media takes it (the M3.16 review's "not reached";
+    /// the menu's entry asks `act` for exactly this, so this is the
+    /// window's path): one step, labelled as its apply, whose edit is one
+    /// set_source holding the geometry, Fitted, and the tune; the line
+    /// names it after; and undo, Ctrl+Z's, gives the source back bit for
+    /// bit, as its JSON's bytes.
+    ///
+    /// Controls: the "one set_source" check on a tune-only stitch
+    /// profile's apply, a set_stitch; and the "bit for bit" check on the
+    /// source as applied.
+    #[test]
+    fn a_profile_with_a_fitted_geometry_applies_from_the_menu_as_one_set_source_step() {
+        use spherecut_core::project::{Edit, Source};
+        use spherecut_sphere::rig::Status;
+        let source = source();
+        let mut fitted = source.clone();
+        fitted.geometry.status = Status::Fitted;
+        fitted.geometry.evidence = "fitted by the app's test".to_owned();
+        fitted.tune = fixture_tune();
+        let geometry = loaded("fitted", store::of_source("fitted", &fitted, 0).unwrap());
+        assert_eq!(geometry.profile.geometry.as_ref(), Some(&fitted.geometry));
+        let mut plain = store::of_source("plain", source, 0).unwrap();
+        plain.tune = fixture_tune();
+        let plain = loaded("plain", plain);
+        assert_eq!(plain.profile.geometry, None);
+        let one_set_source = |s: &AppState, name: &str| -> Result<(), String> {
+            let doc = s.reframe.doc.as_ref().unwrap();
+            let step = doc.history.undo_step().ok_or("no step")?;
+            if doc.history.cursor() != 1 || step.label != apply_label(name) {
+                return Err(format!("{} steps, {}", doc.history.cursor(), step.label));
+            }
+            match step.edits.as_slice() {
+                [
+                    Edit::SetSource {
+                        source: Source::DualFisheye(d),
+                        ..
+                    },
+                ] if d.geometry == fitted.geometry && d.tune == fitted.tune => Ok(()),
+                other => Err(format!("the step's edits: {other:?}")),
+            }
+        };
+        let bits = |d: &DualFisheye| serde_json::to_vec(d).unwrap();
+        let made_bits = bits(source);
+
+        let mut app = applying(|_| {}, &[&geometry, &plain]);
+        let s = &mut app.state;
+        act(s, Ask::Apply("fitted".to_owned()));
+        if let Err(e) = one_set_source(s, "fitted") {
+            panic!("the fitted geometry's apply: {e}");
+        }
+        let applied = camera_of(s);
+        assert_eq!(applied.geometry.status, Status::Fitted);
+        assert_eq!(applied.profile, Some(geometry.reference.clone()));
+        assert_eq!(line(s).name.as_deref(), Some("fitted"), "the line after");
+        must_fail(
+            "the source as applied, read as the made one",
+            bits(&applied) == made_bits,
+        );
+        s.undo();
+        assert_eq!(bits(&camera_of(s)), made_bits, "undone, bit for bit");
+        assert_eq!(line(s).name, None, "the line undone");
+
+        let mut tune_only = applying(|_| {}, &[&geometry, &plain]);
+        act(&mut tune_only.state, Ask::Apply("plain".to_owned()));
+        let e = must_fail(
+            "a tune-only profile's apply, read as one set_source",
+            one_set_source(&tune_only.state, "plain"),
+        );
+        assert!(e.contains("SetStitch"), "{e}");
+    }
+
+    /// A listing whose job ended without an answer leaves Apply… saying
+    /// so, not "Reading profiles…" with no job running (the M3.16
+    /// review's P17), the menu drawn as `line_ui` draws it.
+    ///
+    /// Control: the same check while the listing still runs.
+    #[test]
+    fn a_lost_listing_leaves_the_menu_saying_it_ended_without_one() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        let lost_words = format!("{NOT_LISTED}: {LOST}");
+        let says_lost = |s: &AppState| {
+            let line = line(s);
+            let mut h = Harness::new_ui(|ui| {
+                line_ui(ui, &line);
+            });
+            h.step();
+            h.get_by_role_and_label(egui::Role::Button, APPLY_MENU)
+                .click();
+            h.step();
+            h.step();
+            match (h.query_by_label(&lost_words), h.query_by_label(READING)) {
+                (Some(_), None) => Ok(()),
+                (lost, reading) => Err(format!(
+                    "lost said {}, reading said {}",
+                    lost.is_some(),
+                    reading.is_some()
+                )),
+            }
+        };
+        let mut app = applying(|_| {}, &[]);
+        let at = at_now(&app.state);
+        app.state.reframe.profiles.listed = None;
+        let (answer, rx) = mpsc::channel::<Listing>();
+        app.state.reframe.profiles.listing = Some(Asked {
+            at: at.clone(),
+            what: Job::from_receiver(rx),
+        });
+        let e = must_fail("a listing still running", says_lost(&app.state));
+        assert_eq!(e, "lost said false, reading said true");
+        drop(answer);
+        assert!(
+            app.state
+                .reframe
+                .profiles
+                .poll(at.generation, Some(at.media))
+                .is_empty()
+        );
+        assert!(!app.state.reframe.profile_pending(), "the job lost");
+        if let Err(e) = says_lost(&app.state) {
+            panic!("a lost listing: {e}");
+        }
+    }
+
+    /// The save window's name can't be changed, nor saved by Enter, while
+    /// a save runs (the M3.16 review's P18): a second name would reach
+    /// `Profiles::save`, which saves nothing while one runs, and the
+    /// window would close on the first's answer.
+    ///
+    /// Control: the same typing with no save running changes the name.
+    /// (Enter isn't pressed there: it would save under the root.)
+    #[test]
+    fn the_save_windows_name_waits_while_a_save_runs() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        let typed = |app: SpherecutApp, enter: bool| {
+            let mut h = Harness::new_ui_state(
+                |ui, app: &mut SpherecutApp| save_window(&mut app.state, &ui.ctx().clone()),
+                app,
+            );
+            h.step();
+            h.get_by_role_and_label(egui::Role::TextInput, PROFILE_NAME)
+                .focus();
+            h.step();
+            h.get_by_role_and_label(egui::Role::TextInput, PROFILE_NAME)
+                .type_text("second");
+            h.step();
+            if enter {
+                h.key_press(egui::Key::Enter);
+                h.step();
+            }
+            let p = &h.state().state.reframe.profiles;
+            let name = p.save_window.as_ref().map(|w| w.name.clone());
+            let saving = p.saving.as_ref().map(|a| a.what.name.clone());
+            (name, saving)
+        };
+        let window = |app: &mut SpherecutApp| {
+            let at = at_now(&app.state);
+            app.state.reframe.profiles.save_window = Some(SaveWindow {
+                at: at.clone(),
+                name: "first".to_owned(),
+                refusal: None,
+                taken: None,
+            });
+            at
+        };
+        let kept = |answer: &(Option<String>, Option<String>)| answer.0.as_deref() == Some("first");
+        let mut app = applying(|_| {}, &[]);
+        let at = window(&mut app);
+        let (_answer, rx) = mpsc::channel();
+        app.state.reframe.profiles.saving = Some(Asked {
+            at,
+            what: SaveJob {
+                name: "first".to_owned(),
+                job: Job::from_receiver(rx),
+            },
+        });
+        let answer = typed(app, true);
+        assert!(kept(&answer), "while a save runs: {answer:?}");
+        assert_eq!(answer.1.as_deref(), Some("first"), "the save running");
+        let mut idle = applying(|_| {}, &[]);
+        window(&mut idle);
+        let answer = typed(idle, false);
+        must_fail("typing with no save running", kept(&answer));
     }
 }

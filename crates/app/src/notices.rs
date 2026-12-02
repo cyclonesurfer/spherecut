@@ -399,6 +399,15 @@ impl Notices {
         }
     }
 
+    /// The button of the notice of `kind`, if one is up, set to ask for
+    /// `action`, or taken away with none; the rest of the notice, its
+    /// dismissal among it, kept as it is.
+    pub fn set_action(&mut self, kind: &NoticeKind, action: Option<NoticeAction>) {
+        if let Some(n) = self.items.iter_mut().find(|n| n.kind == *kind) {
+            n.action = action;
+        }
+    }
+
     /// The banners up, worst first, then oldest.
     pub fn shown(&self) -> Vec<&Notice> {
         let mut v: Vec<&Notice> = self.items.iter().filter(|n| !n.dismissed).collect();

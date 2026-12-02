@@ -692,6 +692,7 @@ impl AppState {
         if key != self.reframe.noticed {
             self.reframe.noticed = key;
             self.source_notices();
+            crate::profile::offer_undo(self);
         }
         self.poll_saving();
         self.sync_span();
@@ -809,16 +810,18 @@ impl AppState {
             NoticeAction::UseTableGeometry => self.use_table_geometry(),
             NoticeAction::UndoProfile => {
                 // A look under way kept as key edits is then the step on
-                // top, and the default's is left as it is.
+                // top, and the default's is left as it is, its notice up
+                // and its button taken away as the revision moves on
+                // (`crate::profile::offer_undo`).
                 self.end_look();
                 let generation = self.reframe.generation;
                 let step = self.reframe.profiles.default_step().cloned();
                 if let (Some((asked, label)), Some(doc)) = (step, &mut self.reframe.doc)
                     && asked == generation
+                    && crate::profile::undo_default(doc, &label)
                 {
-                    crate::profile::undo_default(doc, &label);
+                    self.notices.retain(|k| *k != NoticeKind::Profile);
                 }
-                self.notices.retain(|k| *k != NoticeKind::Profile);
             }
         }
     }

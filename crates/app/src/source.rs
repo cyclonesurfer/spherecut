@@ -5,8 +5,9 @@
 //! geometry), each one undo step through [`crate::doc::Doc::record`].
 //!
 //! The window reads a camera's file through media's probe report and
-//! `media::project`, and its stitch profiles through `camera::profile` on
-//! the profile jobs ([`crate::profile`]).
+//! `media::project`, and its stitch profiles through `camera::profile`:
+//! list, save and mark on the profile jobs, and a new project's camera's
+//! default on the making job ([`crate::profile`]).
 
 use std::path::Path;
 
