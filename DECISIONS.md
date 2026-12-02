@@ -13735,6 +13735,29 @@ Estimate distance" has come; `crates/app/tests/fine_tune.rs`'s
 `fine_tune_end_to_end_on_one_fixture` holds the three on one fixture,
 with look's mode seam reading the same roll.
 
+*Updated 2026-12-02 (M3.13's fix round):* `sector_q` measures about
+the q it unwraps at, not about 0: each sector's q is that q and its
+change against the field a scene at that q shows all round (`fine`'s
+`Scene::SectorsAbout`; stage F's `Scene::Sectors` is as it was), and it
+unwraps again at its own answer, 4 more times at most, asking `stopped`
+before each frame. It takes an answer only once it lies within 0.02
+m⁻¹ of the q it was unwrapped at and its bins' median residual is
+within 8.6's 1.5 px floor, and refuses otherwise: `PastReach` ("no
+distance found within this estimate's reach of the q 0.500/m set now
+(about ±1/m): set the distance by hand, with Shift+Alt-drag or the
+Distance field, until the seam nearly lines up, and press again"), or
+`TooFewSectors`, whose words now name that reach too. A press from a
+rig q above about 1.72 m⁻¹ no longer measures none of the sectors, and
+a scene far from the rig's q is refused rather than answered with a q
+between the two: on the near fixtures every scene less than 1 m⁻¹
+from the rig's q was found, and no cell of
+`crates/render/tests/fine_tune.rs`' grid of 30 answers wrongly, where
+one unwrap, as it was, answers 6 of them wrongly. Each sector stays
+within `Q_BOUNDS`' −1 to 3, so Estimate distance never sets q above
+3.0; `Distance::at_bound` says when it is at 3, which the Stitch
+pane's line doesn't yet show. Clip 8 gives 0.506 at 1 s and refuses at
+6, 8, 16.116, 24 and 26 s with 7 of 24 sectors, as it did.
+
 ## D77. A slot's 8-bit planes can't be rendered to: RADV's DCC and odin's wrong luma blocks
 
 *2026-11-11, M3 slice M3.8's fix round. Updates D25 and D31. What it
