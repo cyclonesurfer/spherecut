@@ -599,6 +599,42 @@ fn the_tier_follows_the_sources_scale() {
     );
 }
 
+/// 72 valid bins with information, at φ 2.5° + 5° i as `bin_shifts`
+/// places Tier 1's, each shifted `across` and `along` degrees: a reading's
+/// input with no strips.
+fn shifted(across: f64, along: f64) -> Vec<BinShift> {
+    (0..72)
+        .map(|i| BinShift {
+            phi_deg: 2.5 + 5.0 * f64::from(i),
+            across_deg: across,
+            along_deg: along,
+            info: [[1.0, 0.0], [0.0, 1.0]],
+            ncc: 0.99,
+            contrast: [0.1; 2],
+            log_gain: [0.0; 3],
+            valid: true,
+        })
+        .collect()
+}
+
+/// The rms over the bins `keep` keeps of each shift in pixels of
+/// `[across, along]` a degree: the tests' own, which the controls give
+/// the rules the reading must not take.
+fn rms_px(bins: &[BinShift], scale: [f64; 2], keep: impl Fn(&BinShift) -> bool) -> f64 {
+    let (mut sum, mut n) = (0.0, 0.0);
+    for bin in bins.iter().filter(|b| keep(b)) {
+        sum += (bin.across_deg * scale[0]).powi(2) + (bin.along_deg * scale[1]).powi(2);
+        n += 1.0;
+    }
+    (sum / n).sqrt()
+}
+
+/// Whether `got` lies within a billionth of `want`, relative: the same
+/// sum, written two ways.
+fn same_px(got: f64, want: f64) -> Comparison<f64> {
+    at_most(((got - want) / want).abs(), 1e-9)
+}
+
 /// The misregistration is in the source's pixels: rung 1's camera has
 /// 3.4's 3.81 px/° across the seam and 6.0 along at 768² a lens, within
 /// 2 %, and both doubled at 1536²; and on the planted roll's reading,
@@ -606,6 +642,14 @@ fn the_tier_follows_the_sources_scale() {
 /// misregistration_strip_px times the source's along scale over the
 /// strip's own (its width over 360°), within 2 %. The control: the 768²
 /// scales given for the 1536² rig, through the doubling check.
+///
+/// Both scales, each by itself: bins shifted 0.2° across and nothing
+/// along read 0.2° times the source's scale across (and the strip's own,
+/// its height over the band's 16°), bins shifted 0.2° along read it times
+/// the scale along (and the strip's width over 360°), and bins shifted
+/// both ways read the two together, each within a billionth. The
+/// control: the scales swapped, the along scale on the across shift,
+/// through the across check (at 768² a lens, 1.20 px for 0.76).
 #[test]
 fn misregistration_is_in_the_sources_pixels() {
     let _t = timed("misregistration_is_in_the_sources_pixels");
@@ -618,7 +662,7 @@ fn misregistration_is_in_the_sources_pixels() {
     let doubled = |given: [f64; 2]| at_most(off_by(given, at_768.map(|s| 2.0 * s)), 0.02);
     holds("doubled at 1536²", doubled(at_1536));
     let r = roll();
-    let (width, _) = SPEC.size();
+    let (width, height) = SPEC.size();
     let want = r.misregistration_strip_px * r.source_px_per_deg[1] / (f64::from(width) / 360.0);
     eprintln!(
         "768²: {at_768:.4?} px/°, 1536²: {at_1536:.4?}; the roll: {:.4} strip px rms, {:.4} \
@@ -631,6 +675,47 @@ fn misregistration_is_in_the_sources_pixels() {
     );
     // Control: 768²'s scales for the 1536² rig.
     must_fail("the 768² scales given for the 1536² rig", doubled(at_768));
+    // Each scale by itself, and both.
+    let built = Built::planted(far());
+    let source = source_px_per_deg(&built.rig());
+    let strip = [
+        f64::from(height) / (2.0 * SPEC.half_band_deg),
+        f64::from(width) / 360.0,
+    ];
+    for (name, across, along) in [
+        ("across", 0.2, 0.0),
+        ("along", 0.0, 0.2),
+        ("both ways", 0.2, 0.1),
+    ] {
+        let read = reading::read(&shifted(across, along), &SPEC, &built.at(), UNIT);
+        let want = |s: [f64; 2]| (across * s[0]).hypot(along * s[1]);
+        eprintln!(
+            "{across}° across and {along}° along: {:.6} source px rms for {:.6}, {:.6} strip px \
+             rms for {:.6}",
+            read.misregistration_px,
+            want(source),
+            read.misregistration_strip_px,
+            want(strip)
+        );
+        holds(
+            &format!("{name} in the source's pixels"),
+            same_px(read.misregistration_px, want(source)),
+        );
+        holds(
+            &format!("{name} in the strip's pixels"),
+            same_px(read.misregistration_strip_px, want(strip)),
+        );
+    }
+    // Control: the scales swapped, through the across check.
+    let swapped = rms_px(&shifted(0.2, 0.0), [source[1], source[0]], |_| true);
+    eprintln!(
+        "0.2° across on the along scale: {swapped:.4} px, for {:.4}",
+        0.2 * source[0]
+    );
+    must_fail(
+        "the scales swapped, across",
+        same_px(swapped, 0.2 * source[0]),
+    );
 }
 
 /// The photometric step is in EV less the frame's gains (amendment 5):
