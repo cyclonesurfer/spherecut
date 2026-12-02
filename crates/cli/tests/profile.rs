@@ -116,44 +116,39 @@ fn layout(name: &str) -> Layout {
     }
     let master = insv::master(&clip, insv::MASTER, None).path;
     let root = profile::root(&config);
-    // The link: a binary run as `spherecut` runs it finds its stitch
-    // profile store at `root`, so editing or deleting a stitch profile
-    // there is what any binary would see. Control: the same check on the
-    // runner's own environment, which `spherecut` gave every binary
-    // before the M3.16 review's P1, names another store.
-    let set = binary_vars(&config);
-    store_at(|name| as_run(&set, name), &root).unwrap();
-    let e = must_fail(
-        "the runner's own environment, read as naming the test's store",
-        store_at(|name| std::env::var_os(name), &root),
-    );
-    assert!(e.starts_with("the binaries' store is "), "{e}");
-    eprintln!("  control: the runner's own environment: {e}");
-    Layout {
+    let l = Layout {
         root,
         dir,
         clip,
         config,
         out,
         master,
-    }
+    };
+    // The link: the command `spherecut` builds, read for the environment
+    // its binary would run with, finds its stitch profile store at
+    // `root`, so editing or deleting a stitch profile there is what any
+    // binary would see, and dropping `config/` from that command fails
+    // here. Control: the same check on the runner's own environment,
+    // which `spherecut` gave every binary before the M3.16 review's P1,
+    // names another store.
+    let cmd = spherecut(&l);
+    store_at(|name| as_run(&cmd, name), &l.root).unwrap();
+    let e = must_fail(
+        "the runner's own environment, read as naming the test's store",
+        store_at(|name| std::env::var_os(name), &l.root),
+    );
+    assert!(e.starts_with("the binaries' store is "), "{e}");
+    eprintln!("  control: the runner's own environment: {e}");
+    l
 }
 
-/// The variables every binary's environment sets over the test's own
-/// ([`spherecut`]): `XDG_CONFIG_HOME` as `config`, so that the stitch
-/// profile store a binary would look in is the test's. `HOME` stays the
-/// runner's: `XDG_CONFIG_HOME`, absolute, is read first, and Mesa keeps
-/// its shader cache under `HOME`, so a fresh one would compile the first
-/// `frame`'s shaders cold.
-fn binary_vars(config: &Path) -> [(&'static str, OsString); 1] {
-    [("XDG_CONFIG_HOME", config.as_os_str().to_owned())]
-}
-
-/// The variable `name` as a binary given `set` over the test's own
-/// environment reads it.
-fn as_run(set: &[(&str, OsString)], name: &str) -> Option<OsString> {
-    match set.iter().find(|(n, _)| *n == name) {
-        Some((_, value)) => Some(value.clone()),
+/// The variable `name` as the binary `cmd` runs would read it: `cmd`'s
+/// own setting where it sets or removes it (a removed variable reads as
+/// unset), else the test's, since `cmd` inherits the test's environment
+/// ([`spherecut`] clears none of it).
+fn as_run(cmd: &Command, name: &str) -> Option<OsString> {
+    match cmd.get_envs().find(|(n, _)| *n == name) {
+        Some((_, value)) => value.map(OsStr::to_owned),
         None => std::env::var_os(name),
     }
 }
@@ -175,16 +170,19 @@ fn store_at(var: impl Fn(&str) -> Option<OsString>, root: &Path) -> Result<(), S
 }
 
 /// The binary, with none of the variables that would change what it
-/// does and `config/` its `XDG_CONFIG_HOME` ([`binary_vars`]), run in
-/// the test's folder (which is no root: a `--read-root` given replaces
-/// the working directory).
+/// does and `config/` its `XDG_CONFIG_HOME`, run in the test's folder
+/// (which is no root: a `--read-root` given replaces the working
+/// directory). `HOME` stays the runner's: `XDG_CONFIG_HOME`, absolute, is
+/// read first, and Mesa keeps its shader cache under `HOME`, so a fresh
+/// one would compile the first `frame`'s shaders cold. [`layout`] reads
+/// this command's environment to hold the link.
 fn spherecut(l: &Layout) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_spherecut"));
     cmd.env_remove("SPHERECUT_LOG")
         .env_remove("SPHERECUT_ADAPTER")
         .env_remove("SPHERECUT_DEBUG_PANIC")
         .env_remove(spherecut_export::source::switch::SKIP_LOCK_ENV)
-        .envs(binary_vars(&l.config))
+        .env("XDG_CONFIG_HOME", &l.config)
         .current_dir(&l.dir.0)
         .stdin(Stdio::null());
     cmd
