@@ -6,12 +6,14 @@
 //! Budget (4.1 rule 5, 19.6): unit (b)'s 1.3 s share of 19.6's "exposure
 //! and profiles ≤ 3 s each", for crates/app/src/profile.rs's unit tests,
 //! this binary's window and tests/never_blocks_profile.rs's, is past with
-//! this window alone: three runs of the binary alone printed 1.85, 1.95
-//! and 2.01 s (real 2.11 to 2.29 s; user 4.07 to 4.30 s, sys 0.44 to 0.46
+//! this window alone: three runs of the binary alone printed 2.20, 2.05
+//! and 2.16 s (real 2.32 to 2.49 s; user 4.44 to 4.71 s, sys 0.50 to 0.61
 //! s, on lavapipe, the machine otherwise quiet), since a window costs
 //! about 1.3 s here, its start building the rig's pipelines, and this one
-//! opens the camera's file twice. The overrun is reported, never met by
-//! cutting a check, a control, a fixture or a window.
+//! opens the camera's file three times: the second clip's open printed
+//! 0.19 to 0.20 s, against 1.91 to 2.02 s for the window without it. The
+//! overrun is reported, never met by cutting a check, a control, a
+//! fixture or a window.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -249,15 +251,19 @@ fn save_as(h: &mut H, name: &str) {
 /// Save profile as… "mine" saves with no question; "mine" again asks
 /// Replace it?, and Cancel writes nothing. Use for this camera marks
 /// "mine"; the file opened again opens with it, one clean step and its
-/// notice, whose Undo takes it back. Let go, the store names "mine" the
-/// default and its file's reference is the one the project held.
+/// notice, whose Undo takes it back; and another clip of the camera, the
+/// file copied under its own name into a folder of its own, opens with it
+/// too (the Summary's "later clips from the camera open with it"). Let
+/// go, the store names "mine" the default and its file's reference is the
+/// one the project held.
 ///
 /// Every Profile-line press goes through AccessKit ([`press`]).
 /// Controls: the first project's "opened with" check; the "no root"
 /// check with the root given back; the "not listed" check on `recal`;
 /// the "unchanged" check on recal's step; the "cleared" check on recal's
-/// step; the "Replace it?" check on the first save of "mine"; and the
-/// "no current profile" check once "mine" is saved.
+/// step; the "Replace it?" check on the first save of "mine"; the "no
+/// current profile" check once "mine" is saved; and the second clip's
+/// "media" check on the small file's reopened project.
 #[test]
 fn the_profile_line_saves_applies_and_marks_and_a_new_project_opens_with_the_default() {
     let _time =
@@ -293,6 +299,16 @@ fn the_profile_line_saves_applies_and_marks_and_a_new_project_opens_with_the_def
         .expect_err("broken unread")
         .to_string();
     let hold = Arc::new(ProfileHold::new());
+    // A second clip of the camera: the small file copied under its own
+    // name into a folder of its own, the same serial and calibration at
+    // another path.
+    let second_clip = {
+        let dir = common::tmp().join("profile-second-clip");
+        std::fs::create_dir_all(&dir).unwrap();
+        let to = dir.join(small.file_name().unwrap());
+        std::fs::copy(small, &to).unwrap();
+        to
+    };
 
     // The window, on a thread now marked as the UI's.
     let gpu = common::gpu();
@@ -494,6 +510,48 @@ fn the_profile_line_saves_applies_and_marks_and_a_new_project_opens_with_the_def
     });
     assert_eq!(camera(&h).profile, None, "the profile after Undo");
     assert!(doc(&h).dirty(), "the project after Undo");
+
+    // Another clip of the camera opens with mine too (the Summary's
+    // "later clips from the camera open with it"); its media is the
+    // copy's, which the "media" check tells from the small file's.
+    let media_is = |h: &H, path: &Path| -> Result<(), String> {
+        let at = doc(h).media().map(|m| m.path.clone());
+        match at {
+            Some(p) if p == path => Ok(()),
+            other => Err(format!("the media is at {other:?}, not {}", path.display())),
+        }
+    };
+    let e = must_fail(
+        "the reopened small file's project, read as the second clip's",
+        media_is(&h, &second_clip),
+    );
+    eprintln!("  control: {e}");
+    let began = Instant::now();
+    let s = &mut h.state_mut().state;
+    s.open(second_clip.clone());
+    if s.reframe.confirm.is_some() {
+        s.answer_confirm(false);
+    }
+    until(&mut h, "the second clip's project", |h| {
+        state(h).reframe.doc.as_ref().is_some_and(|d| !d.dirty()) && state(h).stitched()
+    });
+    common::until_stitched(&mut h);
+    eprintln!(
+        "the second clip opened in {:.3} s",
+        began.elapsed().as_secs_f64()
+    );
+    if let Err(e) = media_is(&h, &second_clip) {
+        panic!("the second clip: {e}");
+    }
+    if let Err(e) = opened_with(&h, "mine") {
+        panic!("the second clip: {e}");
+    }
+    assert_eq!(camera(&h).tune, recal.tune, "the second clip: mine's tune");
+    assert_eq!(
+        camera(&h).profile,
+        second.profile,
+        "the second clip: mine's reference"
+    );
 
     // Let go; then, unmarked, the store's own answers.
     drop(h);
