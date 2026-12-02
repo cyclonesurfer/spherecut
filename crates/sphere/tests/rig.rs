@@ -4556,3 +4556,173 @@ fn turned_tune_turns_block_b_by_the_turn() {
     );
     assert_eq!(moved, ["the ξ delta", "q", "the feather"]);
 }
+
+/// Whether [`Rig::build`]'s centres, ±c₁/2, turn with block `b`'s tune
+/// under `geo`: where c₁ reads that block's lens frame, block 1 under
+/// stored extrinsics read as [`TranslationConv::CameraCentre`], and block
+/// 0 under [`TranslationConv::AsStored`] or fitted extrinsics, which read
+/// the translation in lens 0's frame as it stands. Elsewhere they don't
+/// move.
+fn centres_turn_with(geo: &Geometry, b: usize) -> bool {
+    let reads = match geo.extrinsics {
+        Extrinsics::Fitted { .. } => TranslationConv::AsStored,
+        Extrinsics::Stored(_) => geo.tz,
+    };
+    match reads {
+        TranslationConv::AsStored => b == 0,
+        TranslationConv::CameraCentre => b == 1,
+    }
+}
+
+/// How far a tune turned by [`Rig::turned_tune`] misses an account of the
+/// scene point at the stitch distance, as [`turn_gaps`] measures it.
+#[derive(Debug, Clone, Copy, Default)]
+struct TurnGaps {
+    /// The most a centre lies from where the account puts it, over the
+    /// centre's length.
+    centre: f64,
+    /// The most a lens's ray to the scene point moved by other than the
+    /// parallax the account predicts, in radians.
+    ray: f64,
+    /// The most block b's ray to the scene point moved, in radians.
+    mine: f64,
+    /// The most the other block's ray to it moved, in radians.
+    other: f64,
+}
+
+impl TurnGaps {
+    fn max(self, o: TurnGaps) -> TurnGaps {
+        TurnGaps {
+            centre: self.centre.max(o.centre),
+            ray: self.ray.max(o.ray),
+            mine: self.mine.max(o.mine),
+            other: self.other.max(o.other),
+        }
+    }
+}
+
+/// Block `b` of the rig of `cal` and `geo` at the default tune with q
+/// `q`, turned by `turn` through [`Rig::turned_tune`], against the
+/// account that the centres turn by `turn` where `turn_with` is true
+/// and stay where it is false: for lens k and each of [`rays`], d, the
+/// ray to the scene point 1/q along R_k d (R_b the turn, the other
+/// lens's the identity) moves from its old ray to the point along d by
+/// the angle between R_k (d − q c_k) and R_k d − q c′_k, c′_k the
+/// centre where the account puts it: 0 for lens b where the centres
+/// turn with it, and the parallax q (turn · c_b − c_b) where they
+/// don't.
+fn turn_gaps(
+    cal: &Calibration,
+    geo: &Geometry,
+    front_track: u8,
+    q: f64,
+    b: usize,
+    turn: DQuat,
+    turn_with: bool,
+) -> TurnGaps {
+    let tune = tune_at(q);
+    let turned = Rig::turned_tune(cal, geo, &tune, front_track, b, turn).unwrap();
+    let old = Rig::build(cal, geo, &tune, front_track, [768; 2]).unwrap();
+    let new = Rig::build(cal, geo, &turned, front_track, [768; 2]).unwrap();
+    let mut gaps = TurnGaps::default();
+    for k in 0..2 {
+        let c = old.lenses[k].centre_m;
+        let moved = if turn_with { turn * c } else { c };
+        let gap = (new.lenses[k].centre_m - moved).length() / c.length();
+        gaps.centre = gaps.centre.max(gap);
+        let r = if k == b { turn } else { DQuat::IDENTITY };
+        for d in rays() {
+            let measured = angle_between(old.ray(k, d), new.ray(k, r * d));
+            let predicted = angle_between(r * (d - q * c), r * d - q * moved);
+            gaps.ray = gaps.ray.max((measured - predicted).abs());
+            if k == b {
+                gaps.mine = gaps.mine.max(measured);
+            } else {
+                gaps.other = gaps.other.max(measured);
+            }
+        }
+    }
+    gaps
+}
+
+/// Where [`Rig::turned_tune`]'s turn carries the scene point at the
+/// stitch distance (M3.13's review, T10): lens b's rays from its own
+/// centre turn by the turn, so the point 1/q along d moves exactly to
+/// turn · d where lens b's centre turns with it, which is where both
+/// centres do ([`centres_turn_with`]); there the other lens's point moves
+/// by the parallax of its own centre's turn. Elsewhere neither centre
+/// moves, and lens b's point lands off turn · d by the parallax of q
+/// (turn · c_b − c_b), which this test measures and prints at q 3.34
+/// m⁻¹. Swept over every value of the small enums, each with its stored
+/// extrinsics or fitted ones, a block, a q of 0, 0.5, 1.5 or 3.34 and a
+/// 5° turn about x, y, z or a diagonal drawn from a seeded generator:
+/// every centre where [`centres_turn_with`] puts it within [`SAME_TURN`]
+/// of its length, and every ray's move within [`SAME_DIR`] of
+/// [`turn_gaps`]' prediction. Two controls, on lens B of the X5's
+/// placeholder geometry (as stored) turned 5° about x at q 3.34, each an
+/// account the review found in the slice's docs (T10): its centre taken
+/// to turn with it, and its point held to turn · d. Each must miss by
+/// the parallax, which is printed and must be 0.2° or more.
+#[test]
+fn turned_tune_carries_the_point_where_the_centres_turn_with_the_lens() {
+    let _time = timed("turned_tune_carries_the_point_where_the_centres_turn_with_the_lens");
+    let cal = pats();
+    let qs = [0.0, 0.5, 1.5, 3.34];
+    let axes = [DVec3::X, DVec3::Y, DVec3::Z, DVec3::ONE.normalize()];
+    let fitted = Some((DVec3::Y, PI, DVec3::from(PATS_T1)));
+    let mut rng = Rng(0x7e57_7a12);
+    let mut all = TurnGaps::default();
+    // At q 3.34, where the centres stay and where they turn.
+    let mut far = [TurnGaps::default(); 2];
+    for (k, &small) in smalls().iter().enumerate() {
+        let fitted = fitted.filter(|_| rng.below(2) == 1);
+        let geo = turned_geometry(small, conv_for(k), fitted);
+        let b = rng.below(2);
+        let q = qs[rng.below(qs.len())];
+        let turn = DQuat::from_axis_angle(axes[rng.below(axes.len())], 5.0 * DEG);
+        let with = centres_turn_with(&geo, b);
+        let gaps = turn_gaps(&cal, &geo, small.front_track, q, b, turn, with);
+        all = all.max(gaps);
+        if q == 3.34 {
+            far[usize::from(with)] = far[usize::from(with)].max(gaps);
+        }
+    }
+    eprintln!(
+        "centres within {:e} of their length; rays within {:e} rad of the parallax; at q \
+         3.34 m⁻¹ and 5°, lens b's point off turn · d by up to {:.4}° where the centres \
+         stay ({:e} rad where they turn), and the other lens's moved by up to {:.4}° \
+         where they turn",
+        all.centre,
+        all.ray,
+        far[0].mine.to_degrees(),
+        far[1].mine,
+        far[1].other.to_degrees(),
+    );
+    assert!(all.centre <= SAME_TURN, "{all:?}");
+    assert!(all.ray <= SAME_DIR, "{all:?}");
+    // The X5's placeholder is as stored, so lens B's centre stays.
+    let geo = placeholder(CanvasMap::C, Generation::V3, V6Reading::RADIAL_ONLY);
+    let turn = DQuat::from_axis_angle(DVec3::X, 5.0 * DEG);
+    assert!(!centres_turn_with(&geo, 1));
+    let x5 = turn_gaps(&cal, &geo, 0, 3.34, 1, turn, false);
+    assert!(x5.ray <= SAME_DIR, "{x5:?}");
+    // Control: lens B's centre taken to turn with it.
+    let wrong = turn_gaps(&cal, &geo, 0, 3.34, 1, turn, true);
+    let off = must_fail(
+        "lens B's centre taken to turn with it, as stored",
+        at_most(wrong.ray, SAME_DIR),
+    );
+    // Control: lens B's point held to turn · d.
+    let parallax = must_fail(
+        "lens B's point at q 3.34 held to turn · d, as stored",
+        at_most(x5.mine, SAME_DIR),
+    );
+    eprintln!(
+        "as stored, lens B 5° about x at q 3.34 m⁻¹: its point off turn · d by {:.4}°, and \
+         the account of its centre turning with it off by {:.4}°",
+        parallax.to_degrees(),
+        off.to_degrees()
+    );
+    assert!(parallax.to_degrees() >= 0.2, "{parallax:e} rad");
+    assert!(off.to_degrees() >= 0.2, "{off:e} rad");
+}
