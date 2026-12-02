@@ -22,8 +22,10 @@ use serde_json::Value;
 use spherecut_core::video::VideoPlanes;
 use spherecut_render::compare::{View, psnr, sample_diff};
 use spherecut_render::seam::fit::distance::{
-    Distance, DistanceError, DistanceInput, MIN_SECTORS, sector_q,
+    Distance, DistanceError, DistanceInput, DistanceTest, MIN_SECTORS, REACH_PER_M, sector_q,
+    sector_q_with,
 };
+use spherecut_render::seam::fit::fine::Q_BOUNDS;
 use spherecut_render::seam::fit::{FramePair, SECTORS, nan};
 use spherecut_render::seam::reading::{
     self, Dominant, LUMA, NO_MISREGISTRATION, NO_SHIFT, NO_STEP, Reading, RigBuild, TOO_FEW, Tier,
@@ -38,6 +40,7 @@ use spherecut_render::{
 };
 use spherecut_sphere::rig::{Calibration, Geometry, Rig, Tune};
 use spherecut_synth::Pattern;
+use spherecut_synth::insv::InsvSpec;
 use spherecut_synth::lens::{RigTruth, x5_like};
 use spherecut_synth::project::{near_spec, truth_tune, x5_row_spec};
 use spherecut_synth::rung::{FRONT_TRACK, LensFrame, SIDES, far, track_through};
@@ -1016,9 +1019,9 @@ fn near_1_5() -> &'static Near {
 /// What `sector_q` gave, and its seconds a frame.
 type Sectors = (Result<Distance, DistanceError>, f64);
 
-/// `sector_q` on `frames` under `rig`, never stopped.
-fn distance_of(rig: &Rig, frames: &[[Frame; 2]]) -> Sectors {
-    let input = DistanceInput {
+/// What `sector_q` reads of `frames` under `rig`.
+fn input_of(rig: &Rig, frames: &[[Frame; 2]]) -> DistanceInput {
+    DistanceInput {
         rig: *rig,
         frames: frames
             .iter()
@@ -1029,7 +1032,12 @@ fn distance_of(rig: &Rig, frames: &[[Frame; 2]]) -> Sectors {
                 next: None,
             })
             .collect(),
-    };
+    }
+}
+
+/// `sector_q` on `frames` under `rig`, never stopped.
+fn distance_of(rig: &Rig, frames: &[[Frame; 2]]) -> Sectors {
+    let input = input_of(rig, frames);
     let began = Instant::now();
     let got = sector_q(&input, &|| false);
     (got, began.elapsed().as_secs_f64() / frames.len() as f64)
@@ -1151,14 +1159,29 @@ fn quarter_of(rig: &Rig, frames: &[[Frame; 2]]) -> Vec<[Frame; 2]> {
 }
 
 /// Whether `got` is the refusal of too few sectors: fewer measured than
-/// [`MIN_SECTORS`], which it needs, in the types commit's words.
+/// [`MIN_SECTORS`], which it needs, in its words: the types commit's,
+/// and since M3.13's fix round (the review's T1) both causes, the reach
+/// about the rig's q at [`RIG_Q_PER_M`] and too little texture.
 fn refuses(got: &Result<Distance, DistanceError>) -> Result<(usize, usize), String> {
     match got {
-        Err(e @ DistanceError::TooFewSectors { measured, need }) => {
+        Err(
+            e @ DistanceError::TooFewSectors {
+                measured,
+                need,
+                from,
+            },
+        ) => {
             let words = format!(
                 "only {measured} of the seam's {SECTORS} sectors measured a distance, and {need} \
-                 are needed"
+                 are needed: the others' bins matched nothing within this estimate's reach of \
+                 the q {RIG_Q_PER_M:.3}/m set now (about ±{REACH_PER_M:.0}/m), or had too little \
+                 texture"
             );
+            if *from != RIG_Q_PER_M {
+                return Err(format!(
+                    "refused from q {from}, not the rig's {RIG_Q_PER_M}"
+                ));
+            }
             if *need == MIN_SECTORS && *measured < *need && e.to_string() == words {
                 Ok((*measured, *need))
             } else {
@@ -1189,4 +1212,327 @@ fn sector_q_refuses_too_few_sectors() {
     // Control: the whole ring.
     let why = must_fail("the whole ring", refuses(&whole_1_5().0));
     eprintln!("the whole ring through the refusal check: {why}");
+}
+
+// Estimate distance's reach, rounds and bound (M3.13's fix round of
+// 2026-12-02, lane A: the review's T1, T6 and T7).
+
+/// The grid's scenes by their radius in metres, the far one first: q 0,
+/// 0.667, 1.0, 2.0, 2.778 and 3.34 m⁻¹.
+///
+/// The review's T1 asked for 0.2, 1.5 and 3.0 m⁻¹ too, and for rig q
+/// 3.34 beside [`GRID_RIG_Q`]'s. The whole grid of 54 cells, run once
+/// in this binary when these tests were written, took 22.9 s of the
+/// binary's 23.0 s against the fine-tune tests' [`BUDGET_S`] (19.6 has
+/// no row for them), so it was cut to the 30 cells kept: on that run
+/// each row and column cut gave what one kept gives, cell for cell (0.2
+/// as 0; 1.5 as 2.0; 3.0 as 3.34; rig q 3.34 as 3.0), its 31 answers
+/// right and its 23 refusals the same, and the fit as it was answered
+/// 9 cells wrongly, 6 of them in the cells kept.
+const GRID_RADII_M: [f64; 6] = [f64::INFINITY, 1.5, 1.0, 0.5, 0.36, 1.0 / 3.34];
+
+/// The rig q in m⁻¹ the grid presses from: far to the fit's nearest.
+const GRID_RIG_Q: [f64; 5] = [0.0, 0.5, 1.0, 2.0, 3.0];
+
+/// The radii in metres the other reach tests read beside the grid's.
+const OTHER_RADII_M: [f64; 2] = [0.4, 0.31];
+
+/// The fit as it was at 2b9c23b: one unwrap at the rig's q, each
+/// sector's q against the far field, its median taken whatever it is.
+const ONE_FROM_FAR: DistanceTest = DistanceTest {
+    one_pass_from_far: true,
+    one_pass: false,
+    no_floor: false,
+};
+
+/// One unwrap at the rig's q, its sectors about it, its median taken
+/// whatever it is.
+const ONE_ABOUT: DistanceTest = DistanceTest {
+    one_pass_from_far: false,
+    one_pass: true,
+    no_floor: false,
+};
+
+/// The rounds, with an answer taken once it settles, whatever residual
+/// it leaves.
+const NO_FLOOR: DistanceTest = DistanceTest {
+    one_pass_from_far: false,
+    one_pass: false,
+    no_floor: true,
+};
+
+/// A still scene's one frame, by track, as [`Near`]'s are made: rung 3's
+/// far file for an infinite radius, else `near_spec`'s. One frame, since
+/// the scene is still and a second adds no bin.
+struct Still {
+    spec: InsvSpec,
+    frames: Vec<[Frame; 2]>,
+}
+
+/// The still at `radius_m`, one of [`GRID_RADII_M`] or
+/// [`OTHER_RADII_M`], rendered once a binary.
+fn still(radius_m: f64) -> &'static Still {
+    static STILLS: [OnceLock<Still>; 8] = [const { OnceLock::new() }; 8];
+    let i = GRID_RADII_M
+        .iter()
+        .chain(&OTHER_RADII_M)
+        .position(|r| *r == radius_m)
+        .unwrap_or_else(|| panic!("no still at {radius_m} m"));
+    STILLS[i].get_or_init(|| {
+        let spec = if radius_m.is_finite() {
+            near_spec(radius_m)
+        } else {
+            InsvSpec::rung3()
+        };
+        let frames =
+            vec![[0, 1].map(|track| lens_frame(&spec.planes(track, 0).unwrap(), SIDES[track]))];
+        Still { spec, frames }
+    })
+}
+
+/// `sector_q` under `test` on the still at `radius_m`, from its rig
+/// ([`near`]'s) with the stitch distance at `rig_q` m⁻¹.
+fn pressed(radius_m: f64, rig_q: f64, test: DistanceTest) -> Result<Distance, DistanceError> {
+    let s = still(radius_m);
+    let tune = Tune {
+        q_per_m: rig_q,
+        ..truth_tune(&s.spec)
+    };
+    let rig = sphere_rig(&x5_like(), &s.spec.calib, &tune, FRONT_TRACK, SIDES).unwrap();
+    sector_q_with(&input_of(&rig, &s.frames), &|| false, test)
+}
+
+/// What a press gave, in a line.
+fn said(got: &Result<Distance, DistanceError>) -> String {
+    match got {
+        Ok(d) => format!(
+            "q {:.4} m⁻¹{} on {} sectors, {:.3} px left, unwrapped at {:.3?}",
+            d.q_per_m,
+            if d.at_bound { " (at the bound)" } else { "" },
+            d.measured,
+            d.residual_px,
+            d.unwrapped_at
+        ),
+        Err(DistanceError::PastReach { unwrapped_at, .. }) => {
+            format!("refused past the reach, unwrapped at {unwrapped_at:.3?}")
+        }
+        Err(e) => format!("refused: {e}"),
+    }
+}
+
+/// Whether `got` gives `truth` m⁻¹ within [`NEAR_Q_BOUND`] or refuses as
+/// `sector_q` refuses (past its reach, or too few sectors), never another
+/// answer. An answer at the fit's bound, [`Q_BOUNDS`]' 3, must say so
+/// (`at_bound`), and gives a scene at or past it; one under it must not.
+/// The answer's q, or `None` for a refusal.
+fn truth_or_refusal(
+    truth: f64,
+    got: &Result<Distance, DistanceError>,
+) -> Result<Option<f64>, String> {
+    match got {
+        Err(DistanceError::PastReach { .. } | DistanceError::TooFewSectors { .. }) => Ok(None),
+        Err(e) => Err(format!("failed: {e}")),
+        Ok(d) => {
+            let right = if d.q_per_m == Q_BOUNDS[1] {
+                d.at_bound && truth >= Q_BOUNDS[1] - NEAR_Q_BOUND
+            } else {
+                !d.at_bound && (d.q_per_m - truth).abs() <= NEAR_Q_BOUND
+            };
+            if right {
+                Ok(Some(d.q_per_m))
+            } else {
+                Err(format!("{} for a scene at q {truth:.4} m⁻¹", said(got)))
+            }
+        }
+    }
+}
+
+/// Whether `got` gives `truth` m⁻¹ as [`truth_or_refusal`] takes it,
+/// and refuses nothing.
+fn finds(truth: f64, got: &Result<Distance, DistanceError>) -> Result<f64, String> {
+    truth_or_refusal(truth, got)?.ok_or_else(|| said(got))
+}
+
+/// Whether `got` refuses past the reach in its words: they name the q
+/// set now, `from`, and the reach, say what to do, and say nothing of the
+/// footage (its sectors or texture).
+fn past_reach(from: f64, got: &Result<Distance, DistanceError>) -> Result<(), String> {
+    let Err(e @ DistanceError::PastReach { from: was, .. }) = got else {
+        return Err(said(got));
+    };
+    let words = e.to_string();
+    let wanted = [
+        format!("the q {from:.3}/m set now"),
+        format!("about ±{REACH_PER_M:.0}/m"),
+        "set the distance by hand".to_owned(),
+        "press again".to_owned(),
+    ];
+    let missing: Vec<&String> = wanted.iter().filter(|w| !words.contains(*w)).collect();
+    if *was != from || !missing.is_empty() {
+        return Err(format!("from q {was}, without {missing:?}: {words}"));
+    }
+    if ["sector", "texture", "footage"]
+        .iter()
+        .any(|w| words.contains(w))
+    {
+        return Err(format!("blames the footage: {words}"));
+    }
+    Ok(())
+}
+
+/// Estimate distance from a rig q above 1.72 m⁻¹ (the review's T1): the
+/// 0.5 m scene from rig q 2.0 finds 2.0 within [`NEAR_Q_BOUND`], and the
+/// 1.5 m scene from 2.0 finds 1/1.5 or refuses, never one unwrap's 1.739.
+/// Controls: the fit as it was ([`ONE_FROM_FAR`]), whose far field from
+/// q 2.0 lies past the search, so that it measured none of the 24
+/// sectors at 0.5 m; and one unwrap about the rig's q ([`ONE_ABOUT`]),
+/// which reads the checker's alias at 1.5 m.
+#[test]
+fn estimate_distance_reaches_from_a_near_rig_q() {
+    let _t = timed("estimate_distance_reaches_from_a_near_rig_q");
+    let got = pressed(0.5, 2.0, DistanceTest::default());
+    eprintln!("0.5 m from q 2.0: {}", said(&got));
+    finds(2.0, &got).unwrap();
+    let why = must_fail(
+        "0.5 m from q 2.0, one unwrap against the far field",
+        finds(2.0, &pressed(0.5, 2.0, ONE_FROM_FAR)),
+    );
+    eprintln!("0.5 m from q 2.0, one unwrap against the far field: {why}");
+    let got = pressed(1.5, 2.0, DistanceTest::default());
+    eprintln!("1.5 m from q 2.0: {}", said(&got));
+    truth_or_refusal(1.0 / 1.5, &got).unwrap();
+    let why = must_fail(
+        "1.5 m from q 2.0, one unwrap about it",
+        truth_or_refusal(1.0 / 1.5, &pressed(1.5, 2.0, ONE_ABOUT)),
+    );
+    eprintln!("1.5 m from q 2.0, one unwrap about it: {why}");
+}
+
+/// Scenes nearer than one unwrap reaches (the review's T6, and T1's
+/// 0.36 m): the 0.5 m scene from rig q 0, the 0.4 m one from 0.5 and the
+/// 0.36 m one from 0.5 each give their q within [`NEAR_Q_BOUND`] or
+/// refuse past the reach in its own words. Controls: the fit as it was
+/// ([`ONE_FROM_FAR`]) gives each a wrong q, all 24 sectors counted; and
+/// rounds that take an answer once it settles, whatever it leaves
+/// ([`NO_FLOOR`]), take the 0.36 m scene's 2.21.
+#[test]
+fn estimate_distance_never_answers_past_its_reach() {
+    let _t = timed("estimate_distance_never_answers_past_its_reach");
+    for (radius_m, from) in [(0.5, 0.0), (0.4, 0.5), (0.36, 0.5)] {
+        let truth = 1.0 / radius_m;
+        let got = pressed(radius_m, from, DistanceTest::default());
+        eprintln!("{radius_m} m from q {from}: {}", said(&got));
+        if truth_or_refusal(truth, &got).unwrap().is_none() {
+            past_reach(from, &got).unwrap();
+        }
+        let why = must_fail(
+            &format!("{radius_m} m from q {from}, one unwrap against the far field"),
+            truth_or_refusal(truth, &pressed(radius_m, from, ONE_FROM_FAR)),
+        );
+        eprintln!("{radius_m} m from q {from}, one unwrap against the far field: {why}");
+    }
+    let why = must_fail(
+        "0.36 m from q 0.5, settled whatever it leaves",
+        truth_or_refusal(1.0 / 0.36, &pressed(0.36, 0.5, NO_FLOOR)),
+    );
+    eprintln!("0.36 m from q 0.5, settled whatever it leaves: {why}");
+}
+
+/// Whether `got` is the fit's nearest, said so: [`Q_BOUNDS`]' 3 m⁻¹ on
+/// all [`SECTORS`] sectors with `at_bound` set.
+fn at_the_bound(got: &Result<Distance, DistanceError>) -> Result<(), String> {
+    match got {
+        Ok(d) if d.q_per_m == Q_BOUNDS[1] && d.at_bound && d.measured == SECTORS => Ok(()),
+        _ => Err(said(got)),
+    }
+}
+
+/// Estimate distance at its bound (the review's T7): the 0.31 m scene
+/// (q 3.226) from rig q 1.6 gives [`Q_BOUNDS`]' 3 on all 24 sectors and
+/// says it is the fit's nearest. Control: the 1.5 m scene from 1.6, which
+/// isn't at it.
+#[test]
+fn estimate_distance_says_when_it_is_at_its_bound() {
+    let _t = timed("estimate_distance_says_when_it_is_at_its_bound");
+    let got = pressed(0.31, 1.6, DistanceTest::default());
+    eprintln!("0.31 m from q 1.6: {}", said(&got));
+    at_the_bound(&got).unwrap();
+    let near = pressed(1.5, 1.6, DistanceTest::default());
+    eprintln!("1.5 m from q 1.6: {}", said(&near));
+    let why = must_fail("the 1.5 m scene", at_the_bound(&near));
+    eprintln!("the 1.5 m scene through the bound's check: {why}");
+}
+
+/// A grid's presses: each scene's radius, the rig's q and what it gave.
+type Cells = Vec<(f64, f64, Result<Distance, DistanceError>)>;
+
+/// Whether every cell of `cells` gives its scene's q or refuses
+/// ([`truth_or_refusal`]): how many answered and how many refused, or
+/// every cell that gave another answer.
+fn every_cell(cells: &Cells) -> Result<(usize, usize), String> {
+    let (mut answered, mut refused, mut wrong) = (0, 0, Vec::new());
+    for (radius_m, rig_q, got) in cells {
+        match truth_or_refusal(1.0 / radius_m, got) {
+            Ok(Some(_)) => answered += 1,
+            Ok(None) => refused += 1,
+            Err(why) => wrong.push(format!("{radius_m:.3} m from q {rig_q}: {why}")),
+        }
+    }
+    if wrong.is_empty() {
+        Ok((answered, refused))
+    } else {
+        Err(format!("{} cells: {}", wrong.len(), wrong.join("; ")))
+    }
+}
+
+/// Estimate distance's rule across its range (the review's T1 and T6):
+/// each of [`GRID_RADII_M`]'s scenes from each of [`GRID_RIG_Q`] gives
+/// its q within [`NEAR_Q_BOUND`] (at the bound, 3 with `at_bound` for a
+/// scene at or past it) or refuses, never another answer. Control: the
+/// fit as it was ([`ONE_FROM_FAR`]) on the same grid, which answers
+/// wrongly. Each scene renders and presses on a thread of its own.
+#[test]
+fn estimate_distance_gives_the_truth_or_refuses() {
+    let _t = timed("estimate_distance_gives_the_truth_or_refuses");
+    let began = Instant::now();
+    let (now, was): (Cells, Cells) = std::thread::scope(|s| {
+        let rows: Vec<_> = GRID_RADII_M
+            .iter()
+            .map(|&radius_m| {
+                s.spawn(move || {
+                    let mut row = (Vec::new(), Vec::new());
+                    for rig_q in GRID_RIG_Q {
+                        let press = |test| (radius_m, rig_q, pressed(radius_m, rig_q, test));
+                        row.0.push(press(DistanceTest::default()));
+                        row.1.push(press(ONE_FROM_FAR));
+                    }
+                    row
+                })
+            })
+            .collect();
+        rows.into_iter().map(|row| row.join().unwrap()).fold(
+            (Vec::new(), Vec::new()),
+            |(mut now, mut was), row| {
+                now.extend(row.0);
+                was.extend(row.1);
+                (now, was)
+            },
+        )
+    });
+    for ((radius_m, rig_q, got), (_, _, then)) in now.iter().zip(&was) {
+        eprintln!(
+            "q {:.3} m⁻¹ from q {rig_q}: {}; as it was, {}",
+            1.0 / radius_m,
+            said(got),
+            said(then)
+        );
+    }
+    let (answered, refused) = every_cell(&now).unwrap();
+    eprintln!(
+        "the grid: {answered} cells answered and {refused} refused of {}, in {:.3} s",
+        now.len(),
+        began.elapsed().as_secs_f64()
+    );
+    let why = must_fail("one unwrap against the far field", every_cell(&was));
+    eprintln!("one unwrap against the far field: {why}");
 }
