@@ -80,6 +80,17 @@ pub const MAY_BE_NEARER: &str = "the fit's nearest: the scene may be nearer";
 pub const NEAR_SEAM_DEG: f64 = 8.0;
 /// The q drag's change in m⁻¹ for each point dragged; up is nearer.
 pub const Q_PER_POINT: f64 = 0.005;
+/// The least turn of lens B a seam drag's move takes, in radians; a
+/// smaller one is none, and the move previews the press's tune. A move
+/// back to the press solves to the identity only within rounding, and
+/// `Rig::turned_tune` of that, through the Ypr round trip, left lens B's
+/// roll 6e-15° off the stored 0.5° on the window tests' `rolled()`,
+/// which the release then recorded as a step that changed nothing to be
+/// seen (the review's T20). 1e-9 rad
+/// is far under a texel (a lens image 4,000 texels across 190° spans
+/// about 1,200 texels a radian, so 1.2e-6 of one) and far over
+/// rounding's 1e-16.
+pub const LEAST_TURN_RAD: f64 = 1e-9;
 /// Estimate distance's reach either side of the current time, in
 /// seconds: 13.4's ±1 s.
 pub const ESTIMATE_REACH_S: f64 = 1.0;
@@ -366,6 +377,13 @@ fn turned(
     Some(tune)
 }
 
+/// The angle of the rotation `turn`, in radians, from 0 to π: from its
+/// vector part, which holds a turn of 1e-16 rad where the scalar part's
+/// `acos` rounds it to 0 or 1.5e-8.
+fn turn_angle(turn: DQuat) -> f64 {
+    2.0 * turn.xyz().length().atan2(turn.w.abs())
+}
+
 /// The seam drag's move to the frame point `p` and the pointer's height
 /// `y`, its tune previewed through the Stitch pane's preview: a turn of
 /// lens B ([`turned`]) by the rig-frame turn R = q · q′⁻¹ that carries the
@@ -394,6 +412,10 @@ pub(crate) fn seam_drag_to(s: &mut AppState, p: DVec2, y: f32) {
             };
             let (q, lens) = drag.view;
             let turn = q * grab::solve_free(q, &drag.grab, &lens, p).inverse();
+            if turn_angle(turn) < LEAST_TURN_RAD {
+                crate::stitch::preview(s, drag.start_tune, step_of(drag.kind));
+                return;
+            }
             let sides = sides_of(rig);
             let Some(t) = turned(
                 source,

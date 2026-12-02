@@ -2304,10 +2304,14 @@ fn let_go(h: &mut H, at: egui::Pos2) {
 ///
 /// Then two held seam drags end unkept, each let go of before its
 /// release: by Escape, which egui ends a drag on, and by Space, play,
-/// whose `end_look` drops it; after each, no new step, no tune previewed,
-/// no seam drag up and lens B's angles the stored tune's. Control: the
-/// same held drag released with neither key, given the same check (it
-/// records a step).
+/// whose `end_look` drops it; and an Alt drag down the seam and back
+/// to its press, released there, keeps nothing either (the review's
+/// T20: its turn solves to the identity only within rounding, which
+/// `Rig::turned_tune` and the Ypr round trip left 6e-15° off and
+/// recorded). After each, no new step, no tune previewed, no seam drag
+/// up and lens B's angles the stored tune's. Control: the same held
+/// drag released with neither key, given the same check (it records a
+/// step).
 #[test]
 fn an_alt_drag_turns_lens_b_in_one_undo_step() {
     let _t = timed("an_alt_drag_turns_lens_b_in_one_undo_step");
@@ -2390,6 +2394,15 @@ fn an_alt_drag_turns_lens_b_in_one_undo_step() {
     });
     if let Err(e) = unkept(&h, before, &own) {
         panic!("a seam drag let go of by play, once paused: {e}");
+    }
+
+    // Down the seam and back to the press, released there.
+    alt_drag_via(&mut h, from, to, from);
+    if let Err(e) = unkept(&h, before, &own) {
+        panic!(
+            "a seam drag back to its press: {e}; lens B's angles {:?}",
+            camera(&h).tune.lenses[1].ypr_deg
+        );
     }
 
     // Control: held, then released with neither key.
