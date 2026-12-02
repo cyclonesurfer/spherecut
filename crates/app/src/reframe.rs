@@ -148,11 +148,15 @@ enum Making {
     /// lens that failed to open ends the wait with no project.
     Opening(PathBuf),
     /// Its file's size and first MiB being read, and a camera's trailer
-    /// ([`crate::source::make`]).
-    Fingerprint(Job<Result<crate::source::Made, String>>),
-    /// Read, waiting for a drag or a projection switch to end: the
-    /// project starts with the view on screen.
-    Ready(Media),
+    /// ([`crate::source::make`]), then a stitched camera's default stitch
+    /// profile ([`crate::profile::default_for`]).
+    Fingerprint(Job<Result<(crate::source::Made, crate::profile::DefaultRead), String>>),
+    /// Read, with what was read of its camera's default stitch profile
+    /// (boxed: a stitch profile is large beside the other answers),
+    /// waiting for a drag or a projection switch to end: the project
+    /// starts with the view on screen, and then the default
+    /// ([`crate::profile::opened`]).
+    Ready(Media, Box<crate::profile::DefaultRead>),
 }
 
 /// "Stitch it"'s job (M3 plan 13.5): `crate::source::camera_of` of the
@@ -1023,40 +1027,50 @@ impl AppState {
                     }
                     return;
                 };
+                // The root and the hold as they are now: the default
+                // is read on the job's thread, never on this one.
+                let root = self.profile_root.clone();
+                let hold = self.controls.profile_hold.clone();
                 let job = Job::spawn("untitled project", move || {
-                    crate::source::make(&path, &info, report.as_deref())
+                    let made = crate::source::make(&path, &info, report.as_deref())?;
+                    let read = crate::profile::default_for(&made, root.as_deref(), hold.as_deref());
+                    Ok((made, read))
                 });
                 self.reframe.making = Some(Making::Fingerprint(job));
             }
             Some(Making::Fingerprint(job)) => match job.poll() {
                 Poll::Pending => self.reframe.making = Some(Making::Fingerprint(job)),
-                Poll::Done(Ok(made)) => self.made(made),
+                Poll::Done(Ok((made, read))) => self.made(made, read),
                 Poll::Done(Err(why)) => self.no_project(why),
                 Poll::Lost => tracing::error!("making the untitled project ended without one"),
             },
-            Some(Making::Ready(media)) => {
+            Some(Making::Ready(media, read)) => {
                 if self.drag.is_some() || self.view.animating() {
-                    self.reframe.making = Some(Making::Ready(media));
+                    self.reframe.making = Some(Making::Ready(media, read));
                     return;
                 }
                 match Doc::untitled(media, self.initial_view()) {
-                    Ok(doc) => self.set_doc(doc),
+                    Ok(doc) => {
+                        self.set_doc(doc);
+                        crate::profile::opened(self, *read);
+                    }
                     Err(p) => self.no_project(p.to_string()),
                 }
             }
         }
     }
 
-    /// The making job's answer: a stitched camera's media and any other
+    /// The making job's answer: a stitched camera's media, with `read`,
+    /// what was read of its camera's default stitch profile, and any other
     /// file's go on to be the untitled project; a camera's file that isn't
     /// stitched makes none, as no view of lenses does (D54), and says why,
     /// with the Lenses notice beside it.
-    fn made(&mut self, made: crate::source::Made) {
+    fn made(&mut self, made: crate::source::Made, read: crate::profile::DefaultRead) {
         use crate::notices as n;
         use crate::source::CameraSource as C;
         let (why, lenses) = match &made.camera {
             C::Stitched(_) | C::NotACamera => {
-                self.reframe.making = Some(Making::Ready(made.media));
+                self.reframe.making = Some(Making::Ready(made.media, Box::new(read)));
                 return;
             }
             C::NoCalibration => (Notice::no_calibration(None), n::LENSES_NO_CALIBRATION),

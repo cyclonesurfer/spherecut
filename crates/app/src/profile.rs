@@ -19,7 +19,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
-use spherecut_camera::profile::{self as store, Applying, Listed, Profile, ProfileError, Saved};
+use spherecut_camera::profile::{
+    self as store, Applying, Listed, Loaded, Profile, ProfileError, Saved,
+};
 use spherecut_core::project::{Camera, DualFisheye, MediaId, ProfileRef};
 use spherecut_media::doctor::Severity;
 
@@ -27,6 +29,7 @@ use crate::app::AppState;
 use crate::doc::Doc;
 use crate::jobs::{Job, Poll, Threads};
 use crate::notices::{Notice, NoticeAction, NoticeKind, Notices};
+use crate::source::{CameraSource, Made};
 
 /// The menu of the stitch profiles saved for the open media's camera.
 pub const APPLY_MENU: &str = "Apply ▾";
@@ -77,6 +80,10 @@ pub const NOT_SAVED: &str = "The stitch profile wasn't saved";
 pub const NOT_MARKED: &str = "The stitch profile wasn't made this camera's default";
 /// An apply's notice when the stitch profile is another camera's.
 pub const NOT_APPLIED: &str = "The stitch profile wasn't applied";
+/// A new project's notice when its camera's default stitch profile
+/// couldn't be read or applied, its impact `ProfileError`'s or core's
+/// words: the project opens as it was made.
+pub const DEFAULT_NOT_APPLIED: &str = "This camera's stitch profile wasn't applied";
 /// What a job that ended without an answer gives as a notice's impact.
 pub const LOST: &str = "its job ended without an answer";
 /// What the other calibration's warning adds.
@@ -546,6 +553,92 @@ pub(crate) fn undo_default(doc: &mut Doc, label: &str) -> bool {
     }
 }
 
+/// What the making job read of a new project's camera's default stitch
+/// profile: `camera::profile::default_of`'s answer, `Ok(None)` when it
+/// read none.
+pub(crate) type DefaultRead = Result<Option<Loaded>, ProfileError>;
+
+/// The making job's read of a new project's camera's default stitch
+/// profile (M3 plan 17, 4378-4380), on the job's thread after
+/// `crate::source::make`: for a stitched camera's file and a root, the
+/// hold's wait when there is one, then `camera::profile::default_of` on
+/// `root`, the root as it was when the job was spawned; `Ok(None)`, with
+/// nothing read, for any other file or with no root.
+pub(crate) fn default_for(
+    made: &Made,
+    root: Option<&Path>,
+    hold: Option<&ProfileHold>,
+) -> DefaultRead {
+    match (&made.camera, root) {
+        (CameraSource::Stitched(source), Some(root)) => {
+            held(hold);
+            store::default_of(root, &source.camera)
+        }
+        _ => Ok(None),
+    }
+}
+
+/// A new project's camera's default stitch profile, as its making job
+/// read it, recorded in `doc`, the new project, as its one first step,
+/// [`apply_label`] of its name, through `Doc::record`, and the project
+/// then counted as made ([`Doc::mark_clean`]): the notice is
+/// [`applied_notice`]'s for [`AppliedBy::Default`]. `Ok(None)` records
+/// nothing and gives none, as does a project with no camera's source. A
+/// read that failed, `camera::profile::edits`' refusal or core's records
+/// nothing, leaves the project at revision 0 and clean, and gives a
+/// [`DEFAULT_NOT_APPLIED`] warning in `ProfileError`'s words or core's
+/// (as `crate::stitch::drawable` draws them), naming no profile.
+pub(crate) fn record_default(doc: &mut Doc, read: DefaultRead) -> Option<Notice> {
+    let not_applied = |words: String| Some(warning(DEFAULT_NOT_APPLIED, words));
+    let loaded = match read {
+        Ok(None) => return None,
+        Ok(Some(loaded)) => loaded,
+        Err(e) => return not_applied(e.to_string()),
+    };
+    let (Some(media), Some(source)) = (doc.media().map(|m| m.id), doc.camera()) else {
+        return None;
+    };
+    let applying = match store::edits(media, source, &loaded) {
+        Ok(applying) => applying,
+        Err(e) => return not_applied(e.to_string()),
+    };
+    let name = &loaded.profile.name;
+    if let Err(e) = doc.record(&apply_label(name), &applying.edits) {
+        return not_applied(crate::stitch::drawable(&e.problem.to_string()));
+    }
+    doc.mark_clean();
+    applied_notice(name, &applying, AppliedBy::Default)
+}
+
+/// A new project opened, `read` being what its making job read of its
+/// camera's default stitch profile: [`record_default`] of it, and when
+/// that recorded its step, the stitch profile is the session's current
+/// one for the media's file and the step, with the project's generation,
+/// is what the notice's Undo takes back ([`undo_default`]). The notice,
+/// if any, goes up through [`push_profile_notice`].
+pub(crate) fn opened(s: &mut AppState, read: DefaultRead) {
+    let generation = s.reframe.generation();
+    let Some(doc) = &mut s.reframe.doc else {
+        return;
+    };
+    let name = match &read {
+        Ok(Some(loaded)) => Some(loaded.profile.name.clone()),
+        Ok(None) | Err(_) => None,
+    };
+    let notice = record_default(doc, read);
+    let recorded = doc.history.cursor() == 1;
+    let path = doc.media().map(|m| m.path.clone());
+    let profiles = &mut s.reframe.profiles;
+    profiles.default_step = None;
+    if let (Some(name), Some(path), true) = (name, path, recorded) {
+        profiles.default_step = Some((generation, apply_label(&name)));
+        profiles.current.insert(path, name);
+    }
+    if let Some(notice) = notice {
+        push_profile_notice(&mut s.notices, notice);
+    }
+}
+
 /// What the line asks for, handed on after the pane is drawn, as its
 /// seam rows' press is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -892,11 +985,12 @@ mod tests {
     use std::sync::{OnceLock, mpsc};
     use std::thread::JoinHandle;
 
-    use spherecut_camera::profile::Loaded;
     use spherecut_media::backend::{FfmpegBackend, MediaBackend, VideoRequest};
     use spherecut_playback::PlayerConfig;
     use spherecut_render::{AdapterChoice, Gpu};
+    use spherecut_sphere::rig::Tune;
     use spherecut_synth::insv::{InsvSpec, write_insv};
+    use spherecut_synth::project::fixture_tune;
     use spherecut_testkit::control::must_fail;
 
     use super::*;
@@ -904,7 +998,6 @@ mod tests {
     use crate::doc::INITIAL_VIEW;
     use crate::reframe::Reframe;
     use crate::settings::Settings;
-    use crate::source::{CameraSource, Made};
 
     /// A getter of the variables `pairs` sets, by name, as `run` passes
     /// `std::env::var_os`: no test sets the process's own.
@@ -1205,6 +1298,19 @@ mod tests {
             "an apply"
         );
         assert!(!app.state.reframe.profile_pending(), "an apply runs no job");
+
+        // The default's apply, on a new project of the same file.
+        let doc = Doc::untitled(made().media.clone(), INITIAL_VIEW).unwrap();
+        app.state.reframe.doc = Some(doc);
+        let default = loaded("default", store::of_source("default", source, 0).unwrap());
+        opened(&mut app.state, Ok(Some(default)));
+        assert_eq!(
+            app.state.reframe.profiles.current(&at.path),
+            Some("default"),
+            "the default's apply"
+        );
+        let step = (app.state.reframe.generation(), apply_label("default"));
+        assert_eq!(app.state.reframe.profiles.default_step(), Some(&step));
     }
 
     /// A list job running keeps the idle window asking for a pass every
@@ -1262,10 +1368,126 @@ mod tests {
         );
     }
 
+    /// A new project's default stitch profile (M3 plan 17, 4378-4380) is
+    /// its one first step, labelled as an apply, with the project still
+    /// clean and an Info notice naming it with Undo; that Undo takes it
+    /// back only while it is the step on top, and the project is then
+    /// dirty. A default validate refuses, and a mark whose stitch profile
+    /// is gone, record nothing, leave the project clean at revision 0 and
+    /// warn in core's or the store's words, naming no profile.
+    ///
+    /// Controls: Undo with the default's step on top undoes it, so the
+    /// "left" check sees the step above it; and the default's edits
+    /// recorded with no `mark_clean` leave the project dirty, so the
+    /// "opened clean" check sees `mark_clean`.
     #[test]
-    #[ignore = "M3.16 unit (b)"]
     fn a_new_projects_default_is_one_undo_step_and_leaves_it_clean() {
-        todo!()
+        // The fixture first: making it removes the folder the root is in.
+        let source = source();
+        let made_tune = source.tune;
+        let folder =
+            std::env::temp_dir().join(format!("spherecut-app-profile-{}", std::process::id()));
+        let root = folder.join("default");
+        let fresh = || Doc::untitled(made().media.clone(), INITIAL_VIEW).unwrap();
+        let tune_of = |doc: &Doc| doc.camera().unwrap().tune;
+        let opened_clean = |doc: &Doc| !doc.dirty() && doc.history.cursor() == 1;
+        let untouched = |doc: &Doc| doc.project.revision() == 0 && !doc.dirty();
+        // A default saved and marked, then read as the making job reads
+        // it, on this unmarked thread.
+        let mark = |name: &str, tune: Tune| {
+            let mut profile = store::of_source(name, source, 0).unwrap();
+            profile.tune = tune;
+            store::save(&root, &profile).unwrap();
+            store::mark_default(&root, &source.camera, name).unwrap();
+            store::default_of(&root, &source.camera)
+        };
+        let names_none = |n: &Notice| {
+            n.kind == NoticeKind::Profile
+                && n.severity == Severity::Warning
+                && n.what == DEFAULT_NOT_APPLIED
+                && !format!("{} {}", n.what, n.impact).contains("chosen")
+                && n.action.is_none()
+        };
+        assert_ne!(fixture_tune(), made_tune, "another tune than the made one");
+        let label = apply_label("chosen");
+
+        // Opened with it: one step, clean, its notice, and Undo.
+        let read = mark("chosen", fixture_tune());
+        let mut doc = fresh();
+        let notice = record_default(&mut doc, read.clone()).expect("a notice");
+        assert_eq!(
+            (notice.kind, notice.severity, notice.action),
+            (
+                NoticeKind::Profile,
+                Severity::Info,
+                Some(NoticeAction::UndoProfile)
+            )
+        );
+        assert_eq!(notice.what, format!("{OPENED_WITH} chosen"));
+        assert!(opened_clean(&doc), "one step, and clean");
+        assert_eq!(doc.undo_label(), Some(label.clone()));
+        assert_eq!(tune_of(&doc), fixture_tune(), "the default's tune");
+        assert!(undo_default(&mut doc, &label), "Undo takes it back");
+        assert_eq!(tune_of(&doc), made_tune, "the made tune");
+        assert!(doc.dirty(), "the undone project is dirty");
+
+        // Another step on top: the default's Undo leaves it.
+        let left = |doc: &mut Doc| {
+            let revision = doc.project.revision();
+            !undo_default(doc, &label) && doc.project.revision() == revision
+        };
+        let mut covered = fresh();
+        record_default(&mut covered, read.clone()).unwrap();
+        let loaded = read.clone().unwrap().unwrap();
+        let media = covered.media().unwrap().id;
+        let again = store::edits(media, covered.camera().unwrap(), &loaded).unwrap();
+        covered.record("Another step", &again.edits).unwrap();
+        assert_eq!(covered.history.cursor(), 2, "the same edits again");
+        assert!(left(&mut covered), "another step on top is left");
+        let mut on_top = fresh();
+        record_default(&mut on_top, read.clone()).unwrap();
+        must_fail("the default's step on top is left", left(&mut on_top));
+
+        // The control of mark_clean: the same step recorded alone.
+        let mut unmarked = fresh();
+        let applying = store::edits(media, unmarked.camera().unwrap(), &loaded).unwrap();
+        unmarked.record(&label, &applying.edits).unwrap();
+        must_fail(
+            "a default's step not counted clean",
+            opened_clean(&unmarked),
+        );
+
+        // A default validate refuses: nothing recorded, core's words.
+        let mut wide = fixture_tune();
+        wide.feather_deg = 40.0;
+        let mut doc = fresh();
+        let warned = record_default(&mut doc, mark("chosen", wide)).expect("a warning");
+        assert!(names_none(&warned), "{warned:?}");
+        assert!(
+            warned.impact.contains("feather"),
+            "core's words: {warned:?}"
+        );
+        assert!(untouched(&doc), "refused: revision 0 and clean");
+
+        // A mark whose stitch profile was deleted: default_of's error.
+        let file = store::folder(&root, &source.camera)
+            .unwrap()
+            .join("chosen.json");
+        std::fs::remove_file(&file).unwrap();
+        let gone = store::default_of(&root, &source.camera);
+        let words = gone.clone().unwrap_err().to_string();
+        let mut doc = fresh();
+        let warned = record_default(&mut doc, gone).expect("a warning");
+        assert!(names_none(&warned), "{warned:?}");
+        assert_eq!(warned.impact, words, "the store's words");
+        assert!(untouched(&doc), "unread: revision 0 and clean");
+        // Nothing read: nothing recorded and no notice.
+        let mut doc = fresh();
+        assert!(record_default(&mut doc, Ok(None)).is_none());
+        assert!(untouched(&doc));
+
+        std::fs::remove_dir_all(&root).unwrap();
+        let _ = std::fs::remove_dir(&folder);
     }
 
     /// Section 17's place, `$XDG_CONFIG_HOME/spherecut/stitch` or

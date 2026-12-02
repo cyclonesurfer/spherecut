@@ -133,6 +133,9 @@ pub struct Doc {
     pub path: Option<PathBuf>,
     /// The revision that file holds.
     saved: Option<u64>,
+    /// The revision an untitled project counts as made, unchanged: 0, or
+    /// its default stitch profile's step ([`Doc::mark_clean`]).
+    made: u64,
     /// That file as it was loaded or last saved: a save over anything
     /// else there is refused (a2-plan 3.4).
     pub identity: Option<Identity>,
@@ -209,6 +212,7 @@ impl Doc {
             history: History::new(),
             path,
             saved,
+            made: 0,
             identity: None,
             lock: None,
             selection: BTreeSet::new(),
@@ -231,8 +235,15 @@ impl Doc {
     pub fn dirty(&self) -> bool {
         match self.saved {
             Some(r) => r != self.project.revision(),
-            None => self.project.revision() != 0,
+            None => self.project.revision() != self.made,
         }
+    }
+
+    /// The project as it is now counted as made, unchanged, for an
+    /// untitled doc: a new project's default stitch profile (M3 plan 17)
+    /// is its first step and leaves it clean.
+    pub fn mark_clean(&mut self) {
+        self.made = self.project.revision();
     }
 
     /// Saved to `path` at `revision`, where it is now `identity`; `lock`
