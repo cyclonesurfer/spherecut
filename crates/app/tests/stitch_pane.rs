@@ -42,6 +42,7 @@ use spherecut_app::stitch::{
     SeamView, StitchField, TURN, TZ, UPRIGHT, UPRIGHT_STEP, USE_MEASURED, USE_TABLES, V6, V6_STEP,
     band_range, convention_lines, convention_word, lens_heading,
 };
+use spherecut_app::view::MORPH_SECONDS;
 use spherecut_app::viewer::{self, DrawKey};
 use spherecut_app::{AppState, SpherecutApp};
 use spherecut_boundary::sphere_rig;
@@ -2976,10 +2977,11 @@ fn labels_since(h: &H, from: usize) -> Vec<String> {
         .collect()
 }
 
-/// Whether the steps since `before` are the zoom's key edits, "Reframe",
-/// then the seam drag's, [`SEAM_DRAG_STEP`], the tune `own` with lens
-/// B's angles changed and nothing else.
-fn zoomed_then_turned(h: &H, before: usize, own: &Tune) -> Result<(), String> {
+/// Whether the steps since `before` are the key edits of the change of
+/// the view under way at the press (a zoom's or a projection switch's),
+/// "Reframe", then the seam drag's, [`SEAM_DRAG_STEP`], and nothing after,
+/// the tune `own` with lens B's angles changed and nothing else.
+fn kept_then_turned(h: &H, before: usize, own: &Tune) -> Result<(), String> {
     let labels = labels_since(h, before);
     if labels != ["Reframe", SEAM_DRAG_STEP] {
         return Err(format!(
@@ -2995,6 +2997,19 @@ fn zoomed_then_turned(h: &H, before: usize, own: &Tune) -> Result<(), String> {
         return Err(format!("the tune {now:?} from {own:?}"));
     }
     Ok(())
+}
+
+/// The history undone back to `before` steps, one at a time, then the
+/// keyed view and the tune `own` waited for.
+fn undo_to_keyed(h: &mut H, before: usize, own: &Tune) {
+    while done(h) > before {
+        let at = done(h);
+        h.state_mut().state.undo();
+        until(h, "a step undone", |h| done(h) < at);
+    }
+    until(h, "the keyed view back", |h| {
+        state(h).reframe.look == Look::Keyed && camera(h).tune == *own
+    });
 }
 
 /// The press of an Alt drag at `from` and its moves towards `to`, held
@@ -3067,6 +3082,84 @@ fn view_inputs(h: &mut H, at: egui::Pos2) {
     h.step();
 }
 
+/// The passes a projection switch takes on the window's 1/60 s clock,
+/// `view::MORPH_SECONDS` of the harness's time (the switch runs on
+/// egui's input time, which a kittest steps by 1/60 s a pass).
+fn switch_passes() -> usize {
+    (MORPH_SECONDS * 60.0).ceil() as usize
+}
+
+/// A projection switch, `2` (to the fisheye, its heading and pitch kept,
+/// so the side seam stays the viewer's middle line), and an Alt drag
+/// pressed on the seam at `from` while it is under way: Alt, the press
+/// and a first move of 12 points, a pass each, the press three passes
+/// into the switch's [`switch_passes`]. Then moves of the rest of the way
+/// to `to`, a pass and 20 ms each, held for twice the switch's passes and
+/// past twice `reframe::SETTLE` since the press, not let go. The view the
+/// pass the seam drag came up left ([`view_of`]), if the switch was under
+/// way in the pass before it; else why not.
+fn pressed_mid_switch(
+    h: &mut H,
+    from: egui::Pos2,
+    to: egui::Pos2,
+) -> Result<(DQuat, f64, f64, bool), String> {
+    h.key_press(Key::Num2);
+    h.step();
+    let mut switching = state(h).view.animating();
+    if !switching {
+        return Err(format!("no switch under way after 2: {:?}", state(h).view));
+    }
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.step();
+    h.drag_at(from);
+    h.step();
+    let first = from + egui::vec2(0.0, 12.0);
+    let mut pressed = None;
+    for k in 0..3 {
+        switching = state(h).view.animating();
+        h.hover_at(first + (to - first) * (k as f32 / 8.0));
+        h.step();
+        if state(h).reframe.stitch.seam_drag.is_some() {
+            pressed = Some((switching, view_of(h)));
+            break;
+        }
+    }
+    let Some((switching, at_press)) = pressed else {
+        return Err("no seam drag up after the press".into());
+    };
+    if !switching {
+        return Err(format!(
+            "the switch ended before the press: the view {at_press:?}"
+        ));
+    }
+    let began = Instant::now();
+    let mut k = 0;
+    while k < 2 * switch_passes() || began.elapsed() < SETTLE * 2 {
+        k += 1;
+        h.hover_at(first + (to - first) * (k as f32 / 8.0).min(1.0));
+        h.step();
+        common::pace(Duration::from_millis(20));
+    }
+    eprintln!(
+        "pressed mid-switch, the view {at_press:?}; held {k} passes, {:.0} ms; a seam drag up {}",
+        began.elapsed().as_secs_f64() * 1e3,
+        state(h).reframe.stitch.seam_drag.is_some()
+    );
+    Ok(at_press)
+}
+
+/// A held seam drag's release and its aftermath: [`let_go`], then
+/// passes 50 ms apart until twice `reframe::SETTLE` has passed, by which
+/// a change of the view held through the drag would have been kept.
+fn let_go_and_settle(h: &mut H, at: egui::Pos2) {
+    let_go(h, at);
+    let released = Instant::now();
+    while released.elapsed() < SETTLE * 2 {
+        h.step();
+        common::pace(Duration::from_millis(50));
+    }
+}
+
 /// Whether the view is still `was` ([`view_of`]).
 fn held_still(h: &H, was: (DQuat, f64, f64, bool)) -> Result<(), String> {
     let now = view_of(h);
@@ -3077,6 +3170,27 @@ fn held_still(h: &H, was: (DQuat, f64, f64, bool)) -> Result<(), String> {
     }
 }
 
+/// Whether the view is `was` ([`view_of`]) to 1e-9 rad in orientation
+/// and field of view and 1e-9 in morph, not switching as it wasn't: as
+/// the press left it, once its commit has sent it through the keys, which
+/// give it back to the last bit (a pass after the press, 1.990244218110861
+/// rad came back as 1.9902442181108613).
+fn held_near(h: &H, was: (DQuat, f64, f64, bool)) -> Result<(), String> {
+    let now = view_of(h);
+    let turned = spherecut_sphere::rotation_angle(now.0, was.0);
+    if turned <= 1e-9
+        && (now.1 - was.1).abs() <= 1e-9
+        && (now.2 - was.2).abs() <= 1e-9
+        && now.3 == was.3
+    {
+        Ok(())
+    } else {
+        Err(format!(
+            "the view {now:?}, from {was:?}: turned {turned:.3e} rad"
+        ))
+    }
+}
+
 /// A seam drag pressed while a zoom waits for its commit (M3 plan 13.4's
 /// one step a drag; the review's T3), on `rolled()`, its output flat:
 /// "+" zooms, and an Alt drag pressed on the seam before
@@ -3084,11 +3198,22 @@ fn held_still(h: &H, was: (DQuat, f64, f64, bool)) -> Result<(), String> {
 /// zoom's key edits, "Reframe", then [`SEAM_DRAG_STEP`], lens B turned;
 /// and while the drag is held a wheel's scroll, a pinch and the view keys
 /// R, +, −, 2 and = leave the view as it was and the drag up
-/// (`AppState::view_held`). Controls: the same zoom and drag under
+/// (`AppState::view_held`). Then a projection switch, "2", with an Alt
+/// drag pressed on the seam three passes into its quarter second (the
+/// drag group's review): the press stops the switch where it is, the
+/// view holds still from the press through twice the switch's passes
+/// (to the last bit the keys give it back by),
+/// and the steps once twice `SETTLE` has passed after the release are
+/// the switch's key edits, "Reframe", then [`SEAM_DRAG_STEP`], none
+/// after. Controls: the same zoom and drag under
 /// `Controls::seam_drag_unsettled`, the press keeping no change under
 /// way and its commit not held, given the two-step check (the zoom
-/// commits mid-drag, the drag is let go unkept); and the same scroll,
-/// pinch and keys with no seam drag up, given the held check.
+/// commits mid-drag, the drag is let go unkept); the same switch and
+/// drag under `Controls::seam_drag_switching`, the switch left running
+/// at the press, given the same held check and the two-step check (the view
+/// goes on to the fisheye through the drag, and a second "Reframe"
+/// follows its step); and the same scroll, pinch and keys with no seam
+/// drag up, given the held check.
 #[test]
 fn an_alt_drag_keeps_a_zoom_under_way_and_holds_the_view() {
     let _t = timed("an_alt_drag_keeps_a_zoom_under_way_and_holds_the_view");
@@ -3114,7 +3239,7 @@ fn an_alt_drag_keeps_a_zoom_under_way_and_holds_the_view() {
     let_go(&mut h, to);
     let why = must_fail(
         "the drag after a zoom with the press keeping nothing",
-        zoomed_then_turned(&h, before, &own),
+        kept_then_turned(&h, before, &own),
     );
     eprintln!("unsettled: {why}");
     while done(&h) > before {
@@ -3151,7 +3276,7 @@ fn an_alt_drag_keeps_a_zoom_under_way_and_holds_the_view() {
         "the seam drag still up after the scroll, the pinch and the keys"
     );
     let_go(&mut h, to);
-    if let Err(e) = zoomed_then_turned(&h, before, &own) {
+    if let Err(e) = kept_then_turned(&h, before, &own) {
         panic!("a zoom, then an Alt drag: {e}");
     }
     eprintln!(
@@ -3159,6 +3284,44 @@ fn an_alt_drag_keeps_a_zoom_under_way_and_holds_the_view() {
         labels_since(&h, before),
         camera(&h).tune.lenses[1].ypr_deg
     );
+
+    // A projection switch under way at the press: stopped where it is,
+    // kept as "Reframe" before the drag's step, and nothing after.
+    undo_to_keyed(&mut h, before, &own);
+    let (before, own) = (done(&h), camera(&h).tune);
+    let at_press =
+        pressed_mid_switch(&mut h, from, to).unwrap_or_else(|e| panic!("the switch: {e}"));
+    if let Err(e) = held_near(&h, at_press) {
+        panic!("the view through a drag pressed mid-switch: {e}");
+    }
+    let_go_and_settle(&mut h, to);
+    if let Err(e) = kept_then_turned(&h, before, &own) {
+        panic!("a projection switch, then an Alt drag: {e}");
+    }
+    eprintln!(
+        "mid-switch, the steps since: {:?}; lens B's angles {:?}",
+        labels_since(&h, before),
+        camera(&h).tune.lenses[1].ypr_deg
+    );
+
+    // Control: the same, the switch left running at the press.
+    undo_to_keyed(&mut h, before, &own);
+    h.state_mut().state.controls.seam_drag_switching = true;
+    let at_press = pressed_mid_switch(&mut h, from, to)
+        .unwrap_or_else(|e| panic!("the control's switch: {e}"));
+    let why = must_fail(
+        "the view through the drag with the switch left running",
+        held_near(&h, at_press),
+    );
+    eprintln!("the switch left running: {why}");
+    let_go_and_settle(&mut h, to);
+    let why = must_fail(
+        "the steps with the switch left running",
+        kept_then_turned(&h, before, &own),
+    );
+    eprintln!("the switch left running: {why}");
+    h.state_mut().state.controls.seam_drag_switching = false;
+    undo_to_keyed(&mut h, before, &own);
 
     // Control: the same inputs with no seam drag up.
     let was = view_of(&h);

@@ -355,6 +355,15 @@ pub struct Controls {
     /// a zoom just before the press commits mid-drag and the drag is let
     /// go unkept. The app never sets it.
     pub seam_drag_unsettled: bool,
+    /// A seam drag's press leaves a projection switch under way running,
+    /// where it stops it otherwise, and keeps the rest of its rule (the
+    /// change under way kept at the press, its commit held): the control
+    /// of the switch case of stitch_pane.rs's
+    /// `an_alt_drag_keeps_a_zoom_under_way_and_holds_the_view` (M3.13's
+    /// fix round, the drag group's review), under which the view goes on
+    /// changing through the drag and a second "Reframe" follows the
+    /// drag's step. The app never sets it.
+    pub seam_drag_switching: bool,
 }
 
 /// The app.

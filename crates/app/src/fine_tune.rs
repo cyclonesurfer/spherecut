@@ -271,7 +271,8 @@ fn near_seam(rig: &Rig, d: DVec3) -> bool {
 /// before the drag's, and the drag's press, revision and start tune are
 /// read after it. The view then holds still while the drag is up
 /// (`AppState::view_held`). `Controls::seam_drag_unsettled` keeps
-/// neither, as before the review's T3.
+/// neither, as before the review's T3; `Controls::seam_drag_switching`
+/// leaves the switch running and keeps the rest.
 pub(crate) fn seam_drag_start(s: &mut AppState, kind: SeamDragKind, p: DVec2, y: f32) -> bool {
     if s.reframe.stitch.editing.is_some() || !s.stitched() {
         return false;
@@ -288,7 +289,9 @@ pub(crate) fn seam_drag_start(s: &mut AppState, kind: SeamDragKind, p: DVec2, y:
     }
     if !s.controls.seam_drag_unsettled {
         // Neither changes the view: the press's grab holds.
-        s.view.cancel_morph();
+        if !s.controls.seam_drag_switching {
+            s.view.cancel_morph();
+        }
         s.settle_look();
     }
     let Some(doc) = &s.reframe.doc else {
