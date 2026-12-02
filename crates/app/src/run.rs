@@ -2,6 +2,7 @@
 //! persisted state and the shutdown.
 
 use std::cell::RefCell;
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -216,20 +217,14 @@ pub fn run(args: GuiArgs) -> Result<(), GuiError> {
                 open,
             });
             let mut app = app;
-            app.state.export.device = crate::export::ExportDevice::parse(
-                std::env::var(crate::export::ExportDevice::ENV)
-                    .ok()
-                    .as_deref(),
-            );
-            app.state.profile_root =
-                crate::profile::root_for(|n| std::env::var_os(n), args.smoke.is_some());
-            app.smoke = args.smoke.map(|a| {
+            let smoke = args.smoke.map(|a| {
                 let mut d = SmokeDriver::new(a, format!("{:?}", rs.target_format));
                 // The run's limits come in its UI passes, and a window the
                 // compositor doesn't draw has none.
                 d.watch(STALL, Box::new(|code| std::process::exit(code)));
                 d
             });
+            configure(&mut app, smoke, |n| std::env::var_os(n));
             Ok(Box::new(EframeApp { app, leftover }))
         }),
     );
@@ -249,6 +244,28 @@ pub fn run(args: GuiArgs) -> Result<(), GuiError> {
             ),
         }),
     }
+}
+
+/// What [`run`] sets on the app it has made, from the environment `var`
+/// reads, and the smoke run's `smoke` driver, if any, given to the app:
+/// the export's device ([`ExportDevice::ENV`](crate::export::ExportDevice::ENV)) and
+/// the stitch profile root ([`crate::profile::root_for`]'s: none under
+/// a smoke run, so that a smoke run reads and writes no stitch profile).
+/// The smoke tests' app is made through it too, with an environment of
+/// their own, so that they hold the root `run` gives (the M3.16
+/// review's P4).
+pub fn configure(
+    app: &mut SpherecutApp,
+    smoke: Option<SmokeDriver>,
+    var: impl Fn(&str) -> Option<OsString>,
+) {
+    app.state.export.device = crate::export::ExportDevice::parse(
+        var(crate::export::ExportDevice::ENV)
+            .and_then(|v| v.into_string().ok())
+            .as_deref(),
+    );
+    app.state.profile_root = crate::profile::root_for(&var, smoke.is_some());
+    app.smoke = smoke;
 }
 
 /// eframe's options: a window of 1280×800 points titled `title`, drawn

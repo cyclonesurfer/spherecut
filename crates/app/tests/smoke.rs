@@ -19,10 +19,11 @@ use common::{
     undocumented,
 };
 use egui_kittest::Harness;
-use spherecut_app::SpherecutApp;
+use spherecut_app::notices::NoticeKind;
 use spherecut_app::smoke::{
     EXPORT_SPAN, SCHEMA, SCREENSHOT_WIDTH, SmokeArgs, SmokeDriver, SmokeExport,
 };
+use spherecut_app::{SpherecutApp, profile};
 use spherecut_core::project::{
     AnyValue, Aspect, Edit, INITIAL_VIEW, Orient, Orientation, Project, Source, file,
 };
@@ -665,14 +666,65 @@ fn turned_by(q: glam::DQuat, from: Orientation, deg: f64) -> bool {
 /// run stitched at every pass, the M3.10 review's R20), and no raw view
 /// at the end, the lenses locked throughout.
 ///
+/// Each run's app is configured as `run` configures the window's
+/// (`spherecut_app::run::configure`), from an environment whose config
+/// home holds a stitch profile marked the camera's default
+/// (`common::mark_smoke_default`): a smoke run has no stitch profile
+/// root, so each project opens with no step of the default's and no
+/// notice of it (the M3.16 review's P4).
+///
 /// Controls: each document given to the other's checks, the first's to
-/// the third's too; the unturned first view given to the yaw's check;
-/// and a key the docs don't name given to the docs' check.
+/// the third's too; the unturned first view given to the yaw's check; a
+/// key the docs don't name given to the docs' check; and the third
+/// run's app configured again with no smoke run, which has the root and
+/// opens the small file again with its default, given to the "no
+/// default" check.
 #[test]
 fn the_smoke_run_plays_a_camera_file_stitched_and_as_raw_lenses() {
     let gpu = common::gpu();
     let dir = common::tmp().join("smoke-insv");
     std::fs::create_dir_all(&dir).unwrap();
+    // The camera's default, marked where the runs' apps would read it if
+    // a smoke run had a stitch profile root; the 3 s twin is the same
+    // camera.
+    let (root, made) = common::mark_smoke_default();
+    let marked = spherecut_camera::profile::default_of(root, &made.camera).unwrap();
+    assert_eq!(
+        marked.map(|l| l.profile.name),
+        Some(common::SMOKE_DEFAULT.to_owned()),
+        "the camera's default"
+    );
+    let long = common::insv_long();
+    let twin = spherecut_media::project::camera_source(
+        spherecut_media::Source::path(long),
+        &probe(long).unwrap(),
+    )
+    .unwrap()
+    .expect("a camera's source");
+    assert_eq!(twin.camera, made.camera, "the 3 s twin's camera");
+    // A project that opened with no default: no step of an apply, no
+    // "Opened with" notice, and as many edits as the run made.
+    let no_default = |project: &Project,
+                      labels: &[String],
+                      notice: Option<&str>,
+                      edits: u64|
+     -> Result<(), String> {
+        let applied: Vec<&String> = labels
+            .iter()
+            .filter(|l| l.starts_with(profile::APPLY_PROFILE))
+            .collect();
+        let opened_with = notice.is_some_and(|w| w.starts_with(profile::OPENED_WITH));
+        if !applied.is_empty() || opened_with {
+            Err(format!("the steps {applied:?}, the notice {notice:?}"))
+        } else if project.revision() != edits {
+            Err(format!(
+                "revision {}, not {edits}: {labels:?}",
+                project.revision()
+            ))
+        } else {
+            Ok(())
+        }
+    };
     let args = |name: &str, raw_lenses: bool, yaw: Option<f64>| SmokeArgs {
         clip: common::insv_small().to_path_buf(),
         // Of the clip's 1 s: the run's seconds end it, not the clip.
@@ -694,8 +746,17 @@ fn the_smoke_run_plays_a_camera_file_stitched_and_as_raw_lenses() {
     // Stitched, the view turned onto the seam.
     let yawed = args("smoke-stitched-yaw90", false, Some(90.0));
     let InsvRun {
-        doc, key, unturned, ..
+        doc,
+        key,
+        unturned,
+        project,
+        labels,
+        profile_notice,
+        ..
     } = insv_run(&gpu, &yawed);
+    if let Err(e) = no_default(&project, &labels, profile_notice.as_deref(), 1) {
+        panic!("the stitched run: {e}");
+    }
     eprintln!("{}", serde_json::to_string_pretty(&doc).unwrap());
     assert_eq!(doc["ok"], true, "{doc}");
     let r = &doc["result"];
@@ -751,9 +812,15 @@ fn the_smoke_run_plays_a_camera_file_stitched_and_as_raw_lenses() {
     let InsvRun {
         doc: lens_doc,
         unturned,
+        project,
+        labels,
+        profile_notice,
         ..
     } = insv_run(&gpu, &lensed);
     assert!(unturned.is_none(), "no yaw, no edit");
+    if let Err(e) = no_default(&project, &labels, profile_notice.as_deref(), 0) {
+        panic!("the raw lenses' run: {e}");
+    }
     assert_eq!(lens_doc["ok"], true, "{lens_doc}");
     let l = &lens_doc["result"];
     eprintln!(
@@ -826,6 +893,44 @@ fn the_smoke_run_plays_a_camera_file_stitched_and_as_raw_lenses() {
     lost_part_way(&lost_doc["result"]).unwrap();
     let why = must_fail("the run stitched throughout", lost_part_way(r));
     eprintln!("stitched throughout: {why}");
+    let ended = |h: &Harness<'_, SpherecutApp>| -> Result<(), String> {
+        let s = &h.state().state;
+        let doc = s.reframe.doc.as_ref().ok_or("no project")?;
+        let labels: Vec<String> = doc.history.steps()[..doc.history.cursor()]
+            .iter()
+            .map(|st| st.label.clone())
+            .collect();
+        let notice = s.notices.get(&NoticeKind::Profile).map(|n| n.what.as_str());
+        no_default(&doc.project, &labels, notice, 0)
+    };
+    if let Err(e) = ended(&h) {
+        panic!("the run stitched but for a few passes: {e}");
+    }
+
+    // The control: the same app configured with no smoke run has the
+    // root, and the small file opened again opens with its default.
+    spherecut_app::run::configure(h.state_mut(), None, common::smoke_vars);
+    assert_eq!(
+        h.state().state.profile_root.as_deref(),
+        Some(root.as_path()),
+        "the root with no smoke run"
+    );
+    let small = common::insv_small();
+    let s = &mut h.state_mut().state;
+    s.open(small.to_path_buf());
+    if s.reframe.confirm.is_some() {
+        s.answer_confirm(false);
+    }
+    common::step_until(&mut h, wait, "the small file opened again", |a| {
+        a.state.stitched()
+            && a.state
+                .reframe
+                .doc
+                .as_ref()
+                .is_some_and(|d| d.media().is_some_and(|m| m.path == small) && !d.dirty())
+    });
+    let e = must_fail("the small file opened with no smoke run", ended(&h));
+    eprintln!("  control: {e}");
 }
 
 /// The watchdog's exit, as a test sees it: the status, on a channel.

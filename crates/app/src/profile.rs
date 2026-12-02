@@ -6,7 +6,7 @@
 //! [`USE_FOR_CAMERA`]. Every `camera::profile` call that reads or writes
 //! a file runs off the UI thread (13.5): list, save and mark on a job of
 //! [`Profiles`], and a new project's camera's default on the job that
-//! makes the project ([`default_for`]); each on the root as it was when
+//! makes the project (`default_for`); each on the root as it was when
 //! its job was spawned ([`root_for`]'s, none under `--smoke`), and each
 //! answer taken only for the project and the media it was asked for. The
 //! pure calls (`edits`, `check_name`, `of_source`, `folder_name`) run on
@@ -264,7 +264,7 @@ struct Current {
 /// The Profile line's jobs and what they left (M3 plan 13.3, 13.5, 17):
 /// the listing of the open media's camera folder, its job and then its
 /// answer, the save job and the mark job, each with what it was asked
-/// for; the session's current profile of each media's file ([`Current`]),
+/// for; the session's current profile of each media's file (`Current`),
 /// the last saved, or the last applied while the project still has it,
 /// so that a later project of the same file keeps a saved one; the step a
 /// new project's default was recorded as, for its notice's Undo, while
@@ -1785,8 +1785,11 @@ mod tests {
 
     /// Section 17's place, `$XDG_CONFIG_HOME/spherecut/stitch` or
     /// `$HOME/.config/spherecut/stitch`, through `camera::profile::root`;
-    /// none under `--smoke` and none with no absolute home. `run` calls
-    /// [`root_for`] as it is, so this holds the window's root.
+    /// none under `--smoke` and none with no absolute home. `run` gives
+    /// the window this root through `crate::run::configure`, which the
+    /// smoke tests' app is made through too: tests/smoke.rs's camera-file
+    /// test holds that a smoke run applies no camera default, and that
+    /// the same app configured with no smoke run does.
     #[test]
     fn the_profile_root_is_the_config_homes_stitch_folder_and_none_under_smoke() {
         let both = [("XDG_CONFIG_HOME", "/cfg"), ("HOME", "/home/p")];

@@ -285,8 +285,9 @@ pub struct AppState {
     /// saved.
     pub raw_lenses: bool,
     /// Where the window keeps stitch profiles (M3 plan 17), which `run`
-    /// sets through [`crate::profile::root_for`]: none under `--smoke`,
-    /// and none in tests unless a test sets it. The making job reads it
+    /// sets through [`crate::run::configure`], as the smoke tests' app
+    /// has it too: none under `--smoke`, and none in other tests unless a
+    /// test sets it. The making job reads it
     /// as it is when it is spawned, and each profile job as it is when
     /// it is asked for. Nothing of it goes to or comes from eframe's
     /// storage.

@@ -946,6 +946,49 @@ pub fn until_fine_tune_answer(h: &mut Harness<'_, SpherecutApp>, limit: Duration
 // docs that name its keys, and a run on `insv_small` with what it left,
 // which `tests/smoke.rs` and `tests/smoke_seam_drag.rs` share.
 
+/// The config home the smoke runs' apps are configured from
+/// ([`smoke_vars`]): a folder of the binary's own, under [`tmp`], which
+/// [`mark_smoke_default`] fills.
+pub fn smoke_config_home() -> PathBuf {
+    tmp().join("smoke-config")
+}
+
+/// The environment the smoke runs' apps are configured from, as `run`
+/// configures the window's from the process's
+/// (`spherecut_app::run::configure`): `XDG_CONFIG_HOME` at
+/// [`smoke_config_home`], and nothing else set.
+pub fn smoke_vars(name: &str) -> Option<std::ffi::OsString> {
+    (name == "XDG_CONFIG_HOME").then(|| smoke_config_home().into_os_string())
+}
+
+/// The stitch profile [`mark_smoke_default`] marks.
+pub const SMOKE_DEFAULT: &str = "smoke-default";
+
+/// [`smoke_config_home`]'s stitch profile root, holding [`SMOKE_DEFAULT`]
+/// (synth's fixture tune) marked the default of [`insv_small`]'s camera,
+/// which [`insv_long`] is too: a store a smoke run's app would apply a
+/// default from if it were given the root. Made once a binary, off any
+/// marked UI thread; the camera's source made from the file is given back
+/// with the root.
+pub fn mark_smoke_default() -> &'static (PathBuf, spherecut_core::project::DualFisheye) {
+    static MADE: OnceLock<(PathBuf, spherecut_core::project::DualFisheye)> = OnceLock::new();
+    MADE.get_or_init(|| {
+        use spherecut_camera::profile as store;
+        let root = store::root(&smoke_config_home());
+        let small = insv_small();
+        let report = probe(small).unwrap();
+        let source =
+            spherecut_media::project::camera_source(spherecut_media::Source::path(small), &report)
+                .unwrap()
+                .expect("a camera's source");
+        let mut profile = store::of_source(SMOKE_DEFAULT, &source, 0).unwrap();
+        profile.tune = spherecut_synth::project::fixture_tune();
+        store::save(&root, &profile).unwrap();
+        store::mark_default(&root, &source.camera, SMOKE_DEFAULT).unwrap();
+        (root, source)
+    })
+}
+
 /// An app that runs the smoke driver on `args` on `gpu`, decoding through
 /// FFmpeg, with the overlay on and the VA-API drain as by default.
 pub fn smoke_app(
@@ -958,7 +1001,8 @@ pub fn smoke_app(
 }
 
 /// [`smoke_app`] with the VA-API drain `drain` and the gate probe every
-/// `probe`.
+/// `probe`. The app is configured as `run` configures the window's
+/// (`spherecut_app::run::configure`), from [`smoke_vars`].
 pub fn smoke_app_with(
     gpu: &spherecut_render::Gpu,
     rs: &egui_wgpu::RenderState,
@@ -976,7 +1020,7 @@ pub fn smoke_app_with(
     let mut app = SpherecutApp::new(parts);
     let mut driver = SmokeDriver::new(args, format!("{:?}", rs.target_format));
     driver.set_gate_probe(probe);
-    app.smoke = Some(driver);
+    spherecut_app::run::configure(&mut app, Some(driver), smoke_vars);
     app
 }
 
@@ -1033,6 +1077,8 @@ pub struct InsvRun {
     /// The passes a seam drag was up at their end, and the seconds from
     /// the first of them to the last: the drag as it ran.
     pub held: (usize, f64),
+    /// The words of the Profile notice up, or dismissed, at the end.
+    pub profile_notice: Option<String>,
 }
 
 /// The run `args` asks for on [`insv_small`], to its end in a
@@ -1076,6 +1122,12 @@ pub fn insv_run_within(gpu: &spherecut_render::Gpu, args: &SmokeArgs, wait: Dura
         ] => *o,
         other => panic!("the turn's undo is {other:?}"),
     });
+    let profile_notice = h
+        .state()
+        .state
+        .notices
+        .get(&spherecut_app::notices::NoticeKind::Profile)
+        .map(|n| n.what.clone());
     InsvRun {
         doc: read_json(&args.out),
         key: last_drawn(&rs),
@@ -1083,6 +1135,7 @@ pub fn insv_run_within(gpu: &spherecut_render::Gpu, args: &SmokeArgs, wait: Dura
         project: doc.project.clone(),
         labels,
         drag_undo,
+        profile_notice,
         held: (
             held.len(),
             match (held.first(), held.last()) {
