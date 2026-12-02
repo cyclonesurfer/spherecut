@@ -26,8 +26,8 @@ use spherecut_render::seam::fit::distance::{
 };
 use spherecut_render::seam::fit::{FramePair, SECTORS, nan};
 use spherecut_render::seam::reading::{
-    self, Dominant, LUMA, NO_MISREGISTRATION, NO_SHIFT, NO_STEP, Reading, RigBuild, TOO_FEW, Tier,
-    source_px_per_deg, tier_for,
+    self, Dominant, LUMA, NAMED_DEG, NO_MISREGISTRATION, NO_SHIFT, NO_STEP, NO_TERM, Reading,
+    RigBuild, TOO_FEW, Tier, WITHIN_NOISE, source_px_per_deg, tier_for,
 };
 use spherecut_render::seam::{
     BinShift, Signature, StripSpec, Strips, bin_shifts, signature, strip_coverage, strips_of,
@@ -375,10 +375,12 @@ fn the_reading_names_a_planted_roll() {
     let why = must_fail("the true rig's pair", reads_the_roll(&truth));
     assert!(why.starts_with("c0"), "{why}");
     // A roll, a scale and a step that round to nothing read +0.00° and
-    // +0.0 EV, never -0.00° or -0.0 EV.
+    // +0.0 EV, never -0.00° or -0.0 EV: measured with no error, so that
+    // each stands clear of it and is written.
     let mut faint = r.clone();
     faint.terms_deg[0] = -0.001;
     faint.terms_deg[5] = -0.004;
+    faint.term_se_deg = [0.0; 8];
     faint.step_ev_luma = -0.04;
     eprintln!("a roll of -0.004°: {}", faint.line());
     no_negative_zero(&faint.line()).unwrap();
@@ -389,6 +391,226 @@ fn the_reading_names_a_planted_roll() {
         no_negative_zero(&unguarded_line(&faint)),
     );
     eprintln!("unguarded: {why}");
+}
+
+/// A signature of the terms `deg` with the standard errors `se_deg`,
+/// what the fit leaves `rest_deg`, and `informed` bins with information
+/// of `valid`.
+fn seen(
+    deg: [f64; 8],
+    se_deg: [f64; 8],
+    rest_deg: f64,
+    valid: usize,
+    informed: usize,
+) -> Signature {
+    let [a0, a1, b1, a2, b2, c0, c1, d1] = deg;
+    Signature {
+        a0,
+        a1,
+        b1,
+        a2,
+        b2,
+        c0,
+        c1,
+        d1,
+        term_se_deg: se_deg,
+        rest_rms_deg: rest_deg,
+        valid_bins: valid,
+        informed_bins: informed,
+        median_ncc: 0.9,
+        log_gain: [0.0; 3],
+    }
+}
+
+/// `s` as a reading: the planted roll's, with `s`'s terms, standard
+/// errors, rest and bins, a misregistration of `px`, a step of `step_ev`,
+/// and the term `reading::dominant` names of `s` (no hint).
+fn reading_of(s: &Signature, px: f64, step_ev: f64) -> Reading {
+    let mut r = roll().clone();
+    r.terms_deg = terms(s);
+    r.term_se_deg = s.term_se_deg;
+    r.rest_rms_deg = s.rest_rms_deg;
+    r.valid_bins = s.valid_bins;
+    r.informed_bins = s.informed_bins;
+    r.misregistration_px = px;
+    r.step_ev_luma = step_ev;
+    r.dominant = reading::dominant(s);
+    r.hint = None;
+    r
+}
+
+/// `reading::dominant`'s first rule, kept as the control of the standard
+/// error's: the largest finite term, or the rest where it is larger, from
+/// 0.03°, whatever the term's standard error.
+fn unguarded_dominant(s: &Signature) -> Option<Dominant> {
+    use Dominant::{A0, A1, A2, B1, B2, C0, C1, D1};
+    let t = terms(s);
+    let largest = (0..8)
+        .filter(|&i| t[i].is_finite())
+        .max_by(|&a, &b| t[a].abs().total_cmp(&t[b].abs()))?;
+    let (named, size) = if s.rest_rms_deg > t[largest].abs() {
+        (Dominant::Rest, s.rest_rms_deg)
+    } else {
+        ([A0, A1, B1, A2, B2, C0, C1, D1][largest], t[largest].abs())
+    };
+    (size >= NAMED_DEG).then_some(named)
+}
+
+/// Whether `rule` names `want` of `s`.
+fn names(
+    rule: fn(&Signature) -> Option<Dominant>,
+    s: &Signature,
+    want: Option<Dominant>,
+) -> Result<(), String> {
+    let got = rule(s);
+    if got == want {
+        Ok(())
+    } else {
+        Err(format!("it names {got:?}, for {want:?}"))
+    }
+}
+
+/// Whether `line` writes `word` with a figure after it: "roll -0.63°",
+/// not "roll, scale or distance and tilt within the noise".
+fn writes(line: &str, word: &str) -> bool {
+    line.match_indices(&format!("{word} ")).any(|(i, w)| {
+        line[i + w.len()..]
+            .chars()
+            .next()
+            .is_some_and(|c| c == '+' || c == '-' || c.is_ascii_digit())
+    })
+}
+
+/// Whether `line` names roll (c0), scale or distance (a0) and tilt (a1
+/// and b1) only where they stand clear of twice their standard errors,
+/// the factor clip 8's readings give: each that does with its figure,
+/// the tilt that of the ones of a1 and b1 that do; each that doesn't
+/// left out; and with none of the three, [`NO_TERM`] where no term
+/// stands clear and [`WITHIN_NOISE`] where another does.
+fn names_only_clear(r: &Reading, line: &str) -> Result<(), String> {
+    let t = r.terms_deg;
+    let clear = |i: usize| t[i].abs() >= 2.0 * r.term_se_deg[i];
+    let tilt = [1, 2]
+        .into_iter()
+        .filter(|&i| clear(i))
+        .map(|i| t[i])
+        .fold(0.0, f64::hypot);
+    let said = [
+        ("roll", clear(5), format!("roll {:+.2}°", t[5])),
+        (
+            "scale or distance",
+            clear(0),
+            format!("scale or distance {:+.2}°", t[0]),
+        ),
+        ("tilt", clear(1) || clear(2), format!("tilt {tilt:.2}°")),
+    ];
+    for (word, owed, figure) in &said {
+        if *owed && !line.contains(figure.as_str()) {
+            return Err(format!("{line:?} doesn't say {figure:?}"));
+        }
+        if !*owed && writes(line, word) {
+            return Err(format!(
+                "{line:?} writes {word}, within twice its standard error"
+            ));
+        }
+    }
+    let none = if (0..8).any(clear) {
+        WITHIN_NOISE
+    } else {
+        NO_TERM
+    };
+    if said.iter().all(|(_, owed, _)| !owed) && !line.contains(none) {
+        return Err(format!("{line:?} doesn't say {none:?}"));
+    }
+    Ok(())
+}
+
+/// A term is named only where it stands clear of its standard error, by
+/// twice it: clip 8's seam under the X5 row (`spherecut call look` in mode
+/// seam, after M3.13's fix round), its terms rounded to a thousandth of
+/// a degree. At 0.97 s, on 10 of 52 bins, no term is within 1.2 standard
+/// errors of clear, so nothing is named and the line says so ([`NO_TERM`])
+/// where it said "roll -22.92°, scale or distance -279.13°, tilt 324.88°"
+/// and named a1 at 0.53 of its error. At 15.98 s, on 14 of 29, a0, the
+/// largest term (-2.561°), is at 0.90 of its error and is left out: a1
+/// (2.85 errors) is named and the line writes the roll (2.11) and the
+/// tilt of a1 alone. With only d1 clear (0.97 s's, d1 at 50°), d1 is
+/// named and the line says that roll, scale and tilt are within the
+/// noise ([`WITHIN_NOISE`]). The controls: the first rule, the largest
+/// finite term whatever its error, through the named-term check; and the
+/// line's first form, which writes the three figures, through the line's.
+#[test]
+fn a_term_is_named_only_clear_of_its_standard_error() {
+    let _t = timed("a_term_is_named_only_clear_of_its_standard_error");
+    let at_1 = seen(
+        [
+            -279.132, 302.936, 117.382, -53.333, -27.769, -22.918, 16.397, 13.972,
+        ],
+        [
+            473.035, 575.398, 208.153, 105.392, 83.842, 21.378, 18.683, 11.608,
+        ],
+        0.0126,
+        52,
+        10,
+    );
+    let at_16 = seen(
+        [-2.561, 1.477, 1.594, -0.221, -0.583, -0.632, 0.053, 0.613],
+        [2.835, 0.519, 3.096, 0.985, 0.476, 0.299, 0.146, 0.297],
+        0.0139,
+        29,
+        14,
+    );
+    let d1_alone = Signature { d1: 50.0, ..at_1 };
+    let cases = [
+        (
+            "clip 8 at 0.97 s",
+            at_1,
+            5.665,
+            0.086,
+            None,
+            format!("5.7 px rms on 10 of 52 bins; {NO_TERM}; photometric step +0.1 EV"),
+        ),
+        (
+            "clip 8 at 15.98 s",
+            at_16,
+            37.157,
+            0.018,
+            Some(Dominant::A1),
+            "37.2 px rms on 14 of 29 bins; roll -0.63°, tilt 1.48°; photometric step +0.0 EV"
+                .to_owned(),
+        ),
+        (
+            "d1 alone clear",
+            d1_alone,
+            5.665,
+            0.086,
+            Some(Dominant::D1),
+            format!("5.7 px rms on 10 of 52 bins; {WITHIN_NOISE}; photometric step +0.1 EV"),
+        ),
+    ];
+    for (name, s, px, step_ev, want, line) in &cases {
+        let r = reading_of(s, *px, *step_ev);
+        eprintln!(
+            "{name}: {:?}, named {:?}; by the first rule {:?}, {:?}",
+            r.line(),
+            r.dominant,
+            unguarded_dominant(s),
+            unguarded_line(&r)
+        );
+        names(reading::dominant, s, *want).unwrap_or_else(|e| panic!("{name}: {e}"));
+        names_only_clear(&r, &r.line()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(r.line(), *line, "{name}");
+        // Controls: the first rule, and the line's first form.
+        let why = must_fail(
+            &format!("{name}: the first rule"),
+            names(unguarded_dominant, s, *want),
+        );
+        let said = must_fail(
+            &format!("{name}: the line's first form"),
+            names_only_clear(&r, &unguarded_line(&r)),
+        );
+        eprintln!("    controls: {why}; {said}");
+    }
 }
 
 // SlotStrips against the CPU's strips.

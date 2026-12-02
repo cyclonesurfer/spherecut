@@ -320,7 +320,8 @@ when a call gives `output` and `project` when it gives `create`, as are
   `source_px_per_deg`, `terms_deg` and `term_se_deg` (a0, a1, b1, a2,
   b2, c0, c1, d1, in degrees), `rest_rms_deg`, `valid_bins`,
   `informed_bins`, `median_ncc`, `log_gain`, `step_ev` and
-  `step_ev_luma`, `dominant` (the leading term's name, or null),
+  `step_ev_luma`, `dominant` (the name of the largest term that stands
+  clear of twice its standard error, or null),
   `hint` (its `words`, the tune `field` that undoes it and the
   `change` to it, or null), and `line` and `hint_line`, the reading in
   words; a number that isn't finite is null. `view`, `views` and

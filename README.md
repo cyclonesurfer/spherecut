@@ -36,10 +36,10 @@ today:
   side, and the Stitch tab shows each lens's numbers and the seam's
   width and distance, every change one undo step, and a seam view of
   where the lenses blend, which edits nothing. Its Measure seam gives a
-  seam number with its biggest term and a hint ("Mostly roll: drag lens
-  B along the seam"), and Estimate distance sets the distance from about
-  2 s of the clip around the playhead, one undo step, waiting while the
-  viewer plays (M3.13). A
+  seam number with its biggest term clear of the noise and a hint
+  ("Mostly roll: drag lens B along the seam"), and Estimate distance sets
+  the distance from about 2 s of the clip around the playhead, one undo
+  step, waiting while the viewer plays (M3.13). A
   camera file without a calibration, a camera the built-in table doesn't
   stitch, or lenses that won't play as pairs show as lenses, with a
   notice that says why.

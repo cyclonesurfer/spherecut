@@ -154,11 +154,13 @@ with its server; `spherecut render --json` is the same export.
    lens B and their difference (× 4: dark where they agree) at both
    side seams and both poles. Each time's `seams[i].seam` gives the
    numbers: `line` says them in a sentence, `terms_deg` are a0, a1, b1,
-   a2, b2, c0, c1 and d1 in degrees, `dominant` names the largest (or
-   `rest`, what the terms leave, where that is larger) once it reaches
-   0.03°, null under it, and `hint` what undoes it: its `words`, the
-   tune `field` and the `change` to it; `hint_line` is the hint in a
-   sentence.
+   a2, b2, c0, c1 and d1 in degrees and `term_se_deg` their standard
+   errors. A term within twice its error of 0 is noise: `line` leaves
+   it out (and says so where no term stands clear), and `dominant`
+   names the largest of the rest (or `rest`, what the terms leave,
+   where that is larger) once it reaches 0.03°, null under it or with
+   none clear, and `hint` what undoes it: its `words`, the tune `field`
+   and the `change` to it; `hint_line` is the hint in a sentence.
 4. `edit` with `set_stitch`, the media's `id` and its whole `tune`,
    the summary's with `hint.field` changed by `hint.change` (add the
    change: `"lenses[1].ypr_deg[2]"` is the third of lens B's `ypr_deg`,

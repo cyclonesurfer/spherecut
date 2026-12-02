@@ -41,6 +41,31 @@ pub const NO_MISREGISTRATION: &str = "misregistration not measured";
 /// finite: no valid bin measured a log gain.
 pub const NO_STEP: &str = "photometric step not measured";
 
+/// How many of its standard errors a term must stand from zero to be
+/// named ([`stands_clear`]). Clip 8's seam under the X5 row, read at 8
+/// times from 0.97 s to 28.0 s, set it: the two terms never 2 errors
+/// clear (a2, c1) read from −1.54 to +1.85 errors, changing sign, and
+/// every term that stood 2 clear at some time (a0, a1, b1, b2, c0, d1)
+/// kept that sign wherever it stood 1 clear; each term's scatter over
+/// the seven times after 1 s was 0.57 to 1.48 times its median error,
+/// so the errors are about the noise's size.
+pub const CLEAR_SE: f64 = 2.0;
+
+/// What [`Reading::line`] says in place of the terms where none stands
+/// clear of its standard error ([`stands_clear`]).
+pub const NO_TERM: &str = "no term stands clear of the noise";
+
+/// What [`Reading::line`] says in place of the terms where some term
+/// stands clear of its standard error but not roll, scale or distance,
+/// or tilt.
+pub const WITHIN_NOISE: &str = "roll, scale or distance and tilt within the noise";
+
+/// Whether a term of `deg` with a standard error of `se_deg` stands
+/// clear of it: both finite and |term| at least [`CLEAR_SE`] times it.
+pub fn stands_clear(deg: f64, se_deg: f64) -> bool {
+    deg.is_finite() && se_deg.is_finite() && deg.abs() >= CLEAR_SE * se_deg
+}
+
 /// The strip a reading is taken on (M3 plan amendment 5: Measure seam
 /// takes a tier's size, and a spec gains no second scale).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -287,7 +312,8 @@ pub struct Reading {
     #[serde(with = "super::fit::nan")]
     pub step_ev_luma: f64,
     /// The term the reading names ([`dominant`]), `None` where none
-    /// reaches [`NAMED_DEG`].
+    /// that stands clear of its standard error ([`stands_clear`]), nor
+    /// the rest, reaches [`NAMED_DEG`].
     pub dominant: Option<Dominant>,
     /// What undoes it ([`hint`]), `None` with no dominant term.
     pub hint: Option<Hint>,
@@ -296,14 +322,23 @@ pub struct Reading {
 impl Reading {
     /// The reading in one line, as the window shows it and `look`
     /// returns it: the misregistration in the source's pixels, c0, a0,
-    /// and a1 and b1 together as one tilt, and the step in EV less the
+    /// and a1 and b1 together as one tilt, each where it stands clear of
+    /// its standard error ([`stands_clear`]), and the step in EV less the
     /// frame's gains, by [`LUMA`]. Of `Plant::Roll`'s pair (lens B rolled
     /// +0.5° at 768² a lens, `tests/fine_tune.rs`) it is "3.0 px rms; roll
-    /// +0.50°, scale or distance +0.00°, tilt 0.00°; photometric step
-    /// +0.0 EV". A figure that rounds to zero is written with a plus sign.
-    /// Where fewer bins had information than matched, the misregistration
-    /// says over how many of the valid bins it was taken: "36.8 px rms on
-    /// 14 of 34 bins; …".
+    /// +0.50°, scale or distance +0.00°; photometric step +0.0 EV": a0,
+    /// 0.0018°, stands clear of its 0.0004°, and a1 and b1 don't. A
+    /// figure that rounds to zero is written with a plus sign. Where
+    /// fewer bins had information than matched, the misregistration says
+    /// over how many of the valid bins it was taken: "36.8 px rms on 14
+    /// of 34 bins; …".
+    ///
+    /// The tilt is that of the ones of a1 and b1 that stand clear. Where
+    /// none of the three does, the line says [`WITHIN_NOISE`] if another
+    /// term stands clear and [`NO_TERM`] if none does: clip 8 at 0.97 s,
+    /// on 10 informed bins of 52, read a0 -279.13° with an error of
+    /// 473.04°, and its line is "5.7 px rms on 10 of 52 bins; no term
+    /// stands clear of the noise; photometric step +0.1 EV".
     ///
     /// Nothing that isn't finite is written as a number. With no valid
     /// bin there is nothing to read: [`NO_SHIFT`]. Where the bins leave
@@ -332,12 +367,26 @@ impl Reading {
             format!("{:.1} px rms", self.misregistration_px)
         };
         let terms = if read {
-            format!(
-                "roll {}°, scale or distance {}°, tilt {:.2}°",
-                signed(c0, 2),
-                signed(a0, 2),
-                a1.hypot(b1)
-            )
+            let clear = |i: usize| stands_clear(self.terms_deg[i], self.term_se_deg[i]);
+            let tilt = [(1, a1), (2, b1)]
+                .into_iter()
+                .filter(|&(i, _)| clear(i))
+                .fold(0.0, |tilt, (_, t)| f64::hypot(tilt, t));
+            let named: Vec<String> = [
+                clear(5).then(|| format!("roll {}°", signed(c0, 2))),
+                clear(0).then(|| format!("scale or distance {}°", signed(a0, 2))),
+                (clear(1) || clear(2)).then(|| format!("tilt {tilt:.2}°")),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            if !named.is_empty() {
+                named.join(", ")
+            } else if (0..TERMS).any(clear) {
+                WITHIN_NOISE.to_owned()
+            } else {
+                NO_TERM.to_owned()
+            }
         } else {
             format!(
                 "{} of {} bins had texture, {TOO_FEW}",
@@ -460,7 +509,8 @@ pub fn read(bins: &[BinShift], spec: &StripSpec, rig: &RigBuild, gains: [[f64; 3
     }
 }
 
-/// The term `s` names: the largest finite term by |term| in degrees,
+/// The term `s` names: the largest by |term| in degrees of the terms
+/// that stand clear of their standard errors ([`stands_clear`]),
 /// [`Dominant::Rest`] where `s.rest_rms_deg` exceeds it, `None` where it
 /// is under [`NAMED_DEG`] or every term is NaN. It is the rule
 /// `attribute_to` and `largest_term` (`tests/common/attribution.rs`) take
@@ -468,21 +518,32 @@ pub fn read(bins: &[BinShift], spec: &StripSpec, rig: &RigBuild, gains: [[f64; 3
 /// and the dual-fisheye goldens' seam rows, so that the matrix holds the
 /// product's rule.
 ///
-/// The rest is weighed first and the cut after: the larger of the
-/// largest term and the rest is named where it reaches [`NAMED_DEG`]. So
-/// a seam whose terms are all under 0.03° and whose rest is over them
-/// names [`Dominant::Rest`] where the rest reaches 0.03°, and nothing
-/// where it doesn't. Of two terms the same size, the later in
-/// [`Signature`]'s order is named.
+/// A term nearer zero than [`CLEAR_SE`] of its standard errors is the
+/// bins' noise as far as the fit can tell, whatever its size, and isn't
+/// named: on clip 8 at 0.97 s, on 10 informed bins of 52, a1 read
+/// 302.9° with an error of 575.4° and no term stood clear, and at 15.98
+/// s the largest term, a0 at -2.56°, stood 0.90 of its error from zero
+/// where a1 stood 2.85 (`tests/fine_tune.rs`,
+/// `a_term_is_named_only_clear_of_its_standard_error`). The rest is
+/// weighed first and the cut after: the larger of the largest clear term
+/// (0 with none) and the rest is named where it reaches [`NAMED_DEG`]. So
+/// a seam whose terms are all under 0.03°, or none clear, and whose rest
+/// is over them names [`Dominant::Rest`] where the rest reaches 0.03°,
+/// and nothing where it doesn't. Of two terms the same size, the later
+/// in [`Signature`]'s order is named.
 pub fn dominant(s: &Signature) -> Option<Dominant> {
     let t = terms(s);
+    if t.iter().all(|t| !t.is_finite()) {
+        return None;
+    }
     let largest = (0..TERMS)
-        .filter(|&i| t[i].is_finite())
-        .max_by(|&a, &b| t[a].abs().total_cmp(&t[b].abs()))?;
-    let (named, size) = if s.rest_rms_deg > t[largest].abs() {
-        (Dominant::Rest, s.rest_rms_deg)
-    } else {
-        (NAMED[largest], t[largest].abs())
+        .filter(|&i| stands_clear(t[i], s.term_se_deg[i]))
+        .max_by(|&a, &b| t[a].abs().total_cmp(&t[b].abs()));
+    let size = largest.map_or(0.0, |i| t[i].abs());
+    let (named, size) = match largest {
+        _ if s.rest_rms_deg > size => (Dominant::Rest, s.rest_rms_deg),
+        Some(i) => (NAMED[i], size),
+        None => return None,
     };
     (size >= NAMED_DEG).then_some(named)
 }

@@ -12043,6 +12043,32 @@ read 6.5054). The true rigs' numbers don't move. `instrument.json` and
 the dfish seam manifest, which a bless alone compares, still hold the
 old figures until the next bless.
 
+*Updated 2026-12-02 (M3.13's fix round, the terms' standard errors):*
+the reading names a term only where it stands at least twice its
+standard error (`Signature.term_se_deg`) from zero (`seam::reading`'s
+`CLEAR_SE` and `stands_clear`). `dominant` takes the largest such term,
+the rest where that is larger, from 0.03° as before; the line writes
+roll, scale or distance and tilt only where they stand clear, the tilt
+that of the ones of a1 and b1 that do, and says "no term stands clear
+of the noise" where none does, or "roll, scale or distance and tilt
+within the noise" where only another term does. On clip 8 the line had
+named terms within their errors: at 0.97 s, on 10 informed bins of 52,
+"roll -22.92°, scale or distance -279.13°, tilt 324.88°", every term
+within 1.2 errors of zero and a1 named at 0.53, which now reads "5.7 px
+rms on 10 of 52 bins; no term stands clear of the noise"; at 15.98 s
+the largest term, a0 at -2.56°, stood 0.90 of its error from zero and
+was named, where a1 (2.85 errors) now is, and the line reads "roll
+-0.63°, tilt 1.48°". The factor is clip 8's: read at 8 times from 0.97
+s to 28.0 s, the terms never twice clear (a2, c1) spread from −1.54 to
++1.85 errors, each term twice clear at some time kept its sign wherever
+it stood one error clear, and the terms' scatter over the times was
+0.57 to 1.48 of their errors. On synth's seams, whose errors are
+0.0004° to 0.0007°, a0's 0.0018° of bias stands clear and a1 and b1
+don't, so the planted roll reads "3.0 px rms; roll +0.50°, scale or
+distance +0.00°" and the truth "0.0 px rms; scale or distance +0.00°".
+The attribution matrix and the dual-fisheye goldens, which name terms
+through `dominant`, print and hold the same as before.
+
 ## D66. Stitching in the projection pass: an entry point per source kind, the rig in its own bind group, no intermediate equirect
 
 *2026-11-14, M3 slice M3.7. The M3 plan, `docs/design/m3-plan.md`
