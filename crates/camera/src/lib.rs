@@ -17,10 +17,14 @@
 //! part of the file it is in and at which byte.
 //!
 //! The stitch profile store ([`profile`]) is the one module that opens
-//! files by path: it opens and writes its own files beneath a root its
-//! caller gives, calling [`spherecut_core::may_block`] first and opening
-//! through core's [`open_regular`](spherecut_core::fs::open_regular), so
-//! that a pipe or a device is never waited on, and its errors
+//! files by path: it opens and writes its own files in a camera's folder
+//! one name below a root its caller gives (inside the root by name only,
+//! as a linked folder is followed), and [`load`](profile::load) opens a
+//! path its caller gives. Every call that reads or writes calls
+//! [`spherecut_core::may_block`] first, reads through core's
+//! [`open_regular`](spherecut_core::fs::open_regular), so that a pipe or a
+//! device is never waited on, and writes through core's
+//! [`TempFile`](spherecut_core::fs::TempFile) (D16); its errors
 //! ([`ProfileError`](profile::ProfileError)) quote no file text.
 //!
 //! media depends on this crate (probe, and a project's camera media), and

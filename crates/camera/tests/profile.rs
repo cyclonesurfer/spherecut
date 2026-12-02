@@ -6,10 +6,10 @@
 //! own rules: its place under a config home, the geometry kept only when
 //! fitted or the user's, the edits that apply a stitch profile as one
 //! undo step, another calibration's warning, another camera's refusal,
-//! the camera's folder and a stitch profile's name, the per-camera
-//! default, and every call's `may_block`. Section 17's test 4, a project
-//! whose stitch profile was deleted rendering the same, is render's
-//! (tests/project.rs).
+//! the camera's folder and a stitch profile's name, a link in the store,
+//! a read's cap, the per-camera default, and every call's `may_block`.
+//! Section 17's test 4, a project whose stitch profile was deleted
+//! rendering the same, is render's (tests/project.rs).
 //!
 //! The suite's source is a `DualFisheye` built by hand, with camera
 //! strings of its own and never Pat's, and the suite writes no camera
@@ -26,7 +26,7 @@
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::io::{self, Cursor, Write};
+use std::io::{self, Cursor, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock, mpsc};
@@ -510,9 +510,12 @@ fn editing_a_profile_leaves_a_project_unchanged() {
 /// corruption (a schema below 1 or not a whole number among them, never
 /// called newer) is listed with its error and nothing to apply, in the
 /// byte order of the names, the FIFO never waited on, and no error
-/// quoting the file's text. Controls: the "listed with its error" check
-/// run on the good entry fails (which applies as one set_stitch), and the
-/// no-text search run on serde_json's own words for an unknown key fails.
+/// quoting the file's text. A dot-file, whose name no stitch profile can
+/// have (an editor's lock link, say), isn't listed, and load refuses one
+/// by its name. Controls: the "listed with its error" check run on the
+/// good entry fails (which applies as one set_stitch), the "not listed"
+/// check run on the good entry's name fails, and the no-text search run
+/// on serde_json's own words for an unknown key fails.
 #[test]
 fn a_corrupt_profile_is_listed_with_its_error_never_applied() {
     let _time = timed("a_corrupt_profile_is_listed_with_its_error_never_applied");
@@ -592,8 +595,9 @@ fn a_corrupt_profile_is_listed_with_its_error_never_applied() {
         ),
         ("settled", profile::to_bytes(&settled)),
         ("too large", large),
-        // Beyond the corruptions: a stem that check_name refuses, holding
-        // the good profile's bytes.
+        // Beyond the corruptions: a dot-file, a stem that check_name
+        // refuses, holding the good profile's bytes, which list leaves out
+        // and load refuses.
         (".hidden", profile::to_bytes(&good)),
     ];
     for (stem, bytes) in &files {
@@ -610,6 +614,9 @@ fn a_corrupt_profile_is_listed_with_its_error_never_applied() {
     // A name that isn't UTF-8, holding the good profile's bytes: skipped.
     let not_utf8 = folder.join(OsStr::from_bytes(b"\xff.json"));
     std::fs::write(&not_utf8, profile::to_bytes(&good)).unwrap();
+    // The lock link Emacs makes while Good.json is open, dangling: a
+    // dot-file, skipped.
+    std::os::unix::fs::symlink("user@host.1234:1", folder.join(".#Good.json")).unwrap();
 
     // The list runs on a thread of its own, so that a wait on the FIFO
     // shows as a timeout.
@@ -628,7 +635,6 @@ fn a_corrupt_profile_is_listed_with_its_error_never_applied() {
     };
     let damaged = || Some(ProfileError::Damaged { line: 0, column: 0 });
     let want = [
-        (".hidden", Some(ProfileError::BadName("begins with a dot"))),
         ("Good", None),
         ("damaged", damaged()),
         ("format", Some(ProfileError::NotAProfile)),
@@ -646,6 +652,16 @@ fn a_corrupt_profile_is_listed_with_its_error_never_applied() {
         ("x", Some(ProfileError::NotAFile)),
         ("y", Some(ProfileError::NotAFile)),
     ];
+    // The dot-files aren't listed; load refuses one by its name.
+    not_listed(&listed, ".hidden").unwrap();
+    not_listed(&listed, ".#Good").unwrap();
+    assert_eq!(
+        profile::load(&folder.join(".hidden.json")),
+        Err(ProfileError::BadName("begins with a dot"))
+    );
+    // The control: the good entry is listed.
+    let e = must_fail("the good entry", not_listed(&listed, "Good"));
+    eprintln!("control: {e}");
     let names = listed.iter().map(|l| l.name.as_str()).collect::<Vec<_>>();
     assert_eq!(
         names,
@@ -675,7 +691,7 @@ fn a_corrupt_profile_is_listed_with_its_error_never_applied() {
 
     // The control: the good entry isn't listed with an error, and
     // applies as one set_stitch.
-    let good_entry = &listed[1];
+    let good_entry = listed.iter().find(|l| l.name == "Good").unwrap();
     let e = must_fail("the good entry", listed_with_its_error(good_entry));
     eprintln!("control: {e}");
     let (id, source) = fisheye(&suite_project());
@@ -694,11 +710,40 @@ fn a_corrupt_profile_is_listed_with_its_error_never_applied() {
     eprintln!("control: {e}");
 }
 
+/// A read takes at most `MAX_BYTES` and one byte more from its reader
+/// before it calls the stitch profile too large, so a file that grows
+/// after its size is checked, or a reader that never ends, is never read
+/// whole: the reader here fails any read past that byte. The cap on
+/// `default_of`'s mark is the same `take`, and this stands for it.
+/// Control: the same check run on a read with no cap fails at the
+/// tripwire.
+#[test]
+fn a_read_takes_at_most_one_byte_past_max_bytes() {
+    let _time = timed("a_read_takes_at_most_one_byte_past_max_bytes");
+    stops_at_the_cap(|r| profile::read(r, None).map(drop)).unwrap();
+    // The control: the same reader read whole, then parsed.
+    let e = must_fail(
+        "a read with no cap",
+        stops_at_the_cap(|mut r| {
+            let mut bytes = Vec::new();
+            r.read_to_end(&mut bytes).map_err(|e| ProfileError::Io {
+                doing: "reading with no cap",
+                kind: e.kind(),
+            })?;
+            profile::parse(&bytes, None).map(drop)
+        }),
+    );
+    eprintln!("control: {e}");
+}
+
 /// Section 17's test 6 (D16): a save whose write fails halfway with
 /// ENOSPC leaves no stitch profile and no temporary file, and leaves an
-/// older stitch profile of that name as it was. Controls, each the same
-/// "no file" check: after a save whose writer writes every byte, and
-/// after the test writes the same half with a plain create.
+/// older stitch profile of that name as it was. The fake is the writer,
+/// so the failing save stops before core's `persist_replace` and its
+/// temporary file goes with `TempFile`'s drop. Controls, each the same
+/// "no file" check: with a temporary file's name left in the folder,
+/// after the test writes the same half with a plain create, and after a
+/// save whose writer writes every byte.
 #[test]
 fn an_atomic_write_under_a_full_disk_fake_leaves_no_file() {
     let _time = timed("an_atomic_write_under_a_full_disk_fake_leaves_no_file");
@@ -725,6 +770,14 @@ fn an_atomic_write_under_a_full_disk_fake_leaves_no_file() {
     eprintln!("{e}");
     no_file(&folder, "Indoor").unwrap();
 
+    // The control: a temporary file's name, as core's TempFile makes
+    // one, left in the folder.
+    let left = folder.join(".spherecut-0123456789abcdef.tmp");
+    assert!(is_temp_name(".spherecut-0123456789abcdef.tmp"));
+    std::fs::write(&left, &profile::to_bytes(&p)[..10]).unwrap();
+    let e = must_fail("a temporary file left", no_file(&folder, "Indoor"));
+    eprintln!("control: {e}");
+    std::fs::remove_file(&left).unwrap();
     // The control: the same half written with a plain create.
     let bytes = profile::to_bytes(&p);
     std::fs::File::create(&path)
@@ -1144,6 +1197,108 @@ fn the_camera_folder_is_named_one_to_one_and_stays_inside_the_root() {
     eprintln!("control: {e}");
 }
 
+/// A link in the store: a stitch profile's file that is a symbolic link
+/// is read through it, and a save of that name replaces the link with the
+/// new file, never writing through it as D16 writes an output, so the
+/// link's target is left as it was and a save writes nothing outside the
+/// camera's folder; a dangling link is replaced the same way, its target
+/// never made, and a link to what isn't a regular file (`/dev/null`)
+/// refuses the save and stays. The camera's folder is inside the root by
+/// name only: one that is itself a link is followed. Control: the
+/// "replaced" check run on the link before the save fails.
+#[test]
+fn a_linked_profile_is_read_through_and_replaced_by_a_save() {
+    let _time = timed("a_linked_profile_is_read_through_and_replaced_by_a_save");
+    let dir = Temp::new("links");
+    let root = profile::root(&dir.0);
+    let camera = suite_camera();
+    let folder = profile::folder(&root, &camera).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    let outside = dir.0.join("outside");
+    std::fs::create_dir(&outside).unwrap();
+
+    // A stitch profile linked in from outside the folder is read through.
+    let p = profile::of_source("Linked", &suite_source(), 1).unwrap();
+    let target = outside.join("Linked.json");
+    let was = profile::to_bytes(&p);
+    std::fs::write(&target, &was).unwrap();
+    let link = folder.join("Linked.json");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let listed = profile::list(&root, &camera).unwrap();
+    assert_eq!(
+        offered(&listed),
+        [("Linked", &ProfileRef::of("Linked", &was))]
+    );
+    // The control: before the save, the link is there.
+    let e = must_fail("the link before the save", replaced(&link, &target, &was));
+    eprintln!("control: {e}");
+    // A save of its name replaces the link, not its target.
+    let later = Profile {
+        saved: 2,
+        ..p.clone()
+    };
+    let saved = profile::save(&root, &later).unwrap();
+    assert_eq!(saved.path, link);
+    replaced(&link, &target, &was).unwrap();
+    assert_eq!(std::fs::read(&link).unwrap(), profile::to_bytes(&later));
+
+    // A dangling link is replaced too, and its target never made.
+    let nowhere = outside.join("nowhere.json");
+    let dangling = folder.join("Dangling.json");
+    std::os::unix::fs::symlink(&nowhere, &dangling).unwrap();
+    let named = |name: &str| Profile {
+        name: name.into(),
+        ..p.clone()
+    };
+    profile::save(&root, &named("Dangling")).unwrap();
+    assert!(
+        std::fs::symlink_metadata(&dangling)
+            .unwrap()
+            .file_type()
+            .is_file()
+    );
+    assert!(!nowhere.exists());
+
+    // A link to what isn't a regular file refuses the save, and stays.
+    let null = folder.join("Null.json");
+    std::os::unix::fs::symlink("/dev/null", &null).unwrap();
+    let refused = profile::save(&root, &named("Null"));
+    assert!(
+        matches!(
+            refused,
+            Err(ProfileError::Io {
+                kind: io::ErrorKind::InvalidInput,
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    eprintln!("{}", refused.unwrap_err());
+    assert!(
+        std::fs::symlink_metadata(&null)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert!(names_in(&folder).iter().all(|n| !is_temp_name(n)));
+
+    // A camera's folder that is a link is followed out of the root.
+    let mut other = camera.clone();
+    other.serial = Some("STITCHSUITE3".into());
+    let away = dir.0.join("away");
+    std::fs::create_dir(&away).unwrap();
+    std::os::unix::fs::symlink(&away, profile::folder(&root, &other).unwrap()).unwrap();
+    let theirs = Profile {
+        camera: other,
+        ..p.clone()
+    };
+    profile::save(&root, &theirs).unwrap();
+    assert_eq!(
+        std::fs::read(away.join("Linked.json")).unwrap(),
+        profile::to_bytes(&theirs)
+    );
+}
+
 /// A stitch profile's name is 1 to 100 bytes with no `/`, NUL or other
 /// control character and no leading dot, each refusal in fixed words of
 /// its own, and of_source refuses a bad name the same way. Control: the
@@ -1187,8 +1342,13 @@ fn a_profile_name_is_checked() {
 /// newline, which no list offers; another serial and a camera with no
 /// folder have none; a mark naming a deleted profile is that file's
 /// error, never none, as is one naming a corrupt or another camera's
-/// profile; a bad mark is a bad name. Control: the same "gives the
-/// marked profile" check run before any mark fails.
+/// profile; a bad mark is a bad name, and a mark that isn't a regular
+/// file is no file. The list beside the mark is in the names' byte
+/// order, "Indoor" before "Indoor 2" though "Indoor 2.json" sorts before
+/// "Indoor.json". Controls: the same "gives the marked profile" check run
+/// before any mark, the name-order check run on the file names' order,
+/// and the no-file check run on a mark that is a regular file, each
+/// fails.
 #[test]
 fn the_default_is_marked_and_read_per_camera() {
     let _time = timed("the_default_is_marked_and_read_per_camera");
@@ -1204,6 +1364,15 @@ fn the_default_is_marked_and_read_per_camera() {
     outdoor.tune.feather_deg = 3.0;
     let outdoor =
         profile::save(&root, &profile::of_source("Outdoor", &outdoor, 1).unwrap()).unwrap();
+    // A name that "Indoor" begins, whose next byte sorts before the '.'
+    // of ".json".
+    let mut indoor_2 = suite_source();
+    indoor_2.tune.feather_deg = 2.5;
+    profile::save(
+        &root,
+        &profile::of_source("Indoor 2", &indoor_2, 1).unwrap(),
+    )
+    .unwrap();
     let folder = profile::folder(&root, &camera).unwrap();
     let mark = folder.join(profile::DEFAULT_FILE);
 
@@ -1220,7 +1389,17 @@ fn the_default_is_marked_and_read_per_camera() {
     assert_eq!(std::fs::read(&mark).unwrap(), b"Indoor\n");
     let listed = profile::list(&root, &camera).unwrap();
     let names = listed.iter().map(|l| l.name.as_str()).collect::<Vec<_>>();
-    assert_eq!(names, ["Indoor", "Outdoor"]);
+    in_name_order(&names).unwrap();
+    assert_eq!(names, ["Indoor", "Indoor 2", "Outdoor"]);
+    // The control: the file names' own order, ".json" and all.
+    let files = names_in(&folder);
+    let by_file = files
+        .iter()
+        .filter_map(|n| n.strip_suffix(".json"))
+        .collect::<Vec<_>>();
+    assert_eq!(by_file, ["Indoor 2", "Indoor", "Outdoor"]);
+    let e = must_fail("the file names' order", in_name_order(&by_file));
+    eprintln!("control: {e}");
 
     // Another serial, its folder there, has no mark; a camera with no
     // serial has no folder.
@@ -1245,7 +1424,12 @@ fn the_default_is_marked_and_read_per_camera() {
     assert_eq!(std::fs::read(&mark).unwrap(), b"Outdoor\n");
     assert_eq!(
         names_in(&folder),
-        ["Indoor.json", "Outdoor.json", profile::DEFAULT_FILE]
+        [
+            "Indoor 2.json",
+            "Indoor.json",
+            "Outdoor.json",
+            profile::DEFAULT_FILE
+        ]
     );
 
     // A bad name is refused and writes nothing.
@@ -1329,6 +1513,17 @@ fn the_default_is_marked_and_read_per_camera() {
             Err(Some(why)) => assert_eq!(got, Err(ProfileError::BadName(why))),
         }
     }
+
+    // A mark that isn't a regular file, a folder here, is no file. The
+    // control: the same check on the mark as it is, a regular file.
+    let e = must_fail(
+        "a mark that is a regular file",
+        not_a_file(profile::default_of(&root, &camera)),
+    );
+    eprintln!("control: {e}");
+    std::fs::remove_file(&mark).unwrap();
+    std::fs::create_dir(&mark).unwrap();
+    not_a_file(profile::default_of(&root, &camera)).unwrap();
 }
 
 /// Every call that reads or writes the store calls `may_block` before
@@ -1821,6 +2016,15 @@ fn not_offered(listed: &[Listed], name: &str) -> Result<(), String> {
     }
 }
 
+/// The dot-file check: no entry of `listed`, with or without a stitch
+/// profile to apply, is named `name`.
+fn not_listed(listed: &[Listed], name: &str) -> Result<(), String> {
+    match listed.iter().find(|l| l.name == name) {
+        Some(l) => Err(format!("{} is listed: {:?}", l.name, l.read)),
+        None => Ok(()),
+    }
+}
+
 /// Section 17's test 3's check: the project file at `path` holds `was`,
 /// loads with `reference` and `tune` on its media, and saves again to
 /// `was`.
@@ -1882,6 +2086,21 @@ fn no_file(folder: &Path, name: &str) -> Result<(), String> {
     }
 }
 
+/// The link check: `link` is a regular file now, and `target`, which it
+/// pointed to, still holds `was`.
+fn replaced(link: &Path, target: &Path, was: &[u8]) -> Result<(), String> {
+    let kind = std::fs::symlink_metadata(link)
+        .map_err(|e| e.to_string())?
+        .file_type();
+    if !kind.is_file() {
+        return Err(format!("{} isn't a regular file: {kind:?}", link.display()));
+    }
+    if std::fs::read(target).map_err(|e| e.to_string())? != was {
+        return Err(format!("{} was written", target.display()));
+    }
+    Ok(())
+}
+
 /// The folder check: `camera`'s folder is one name below `root`.
 fn inside(root: &Path, camera: &Camera) -> Result<(), String> {
     let folder = profile::folder(root, camera).ok_or("no folder")?;
@@ -1915,6 +2134,51 @@ fn gives(got: Result<Option<Loaded>, ProfileError>, path: &Path) -> Result<(), S
     let want = profile::load(path).map_err(|e| e.to_string())?;
     match got {
         Ok(Some(l)) if l == want => Ok(()),
+        other => Err(format!("{other:?}")),
+    }
+}
+
+/// A reader that fails any read: what follows [`past_the_cap`]'s bytes.
+struct Tripwire;
+
+impl Read for Tripwire {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        Err(io::Error::other("read past MAX_BYTES and one byte"))
+    }
+}
+
+/// `MAX_BYTES` and one spaces, then a [`Tripwire`].
+fn past_the_cap() -> impl Read {
+    Cursor::new(vec![b' '; profile::MAX_BYTES as usize + 1]).chain(Tripwire)
+}
+
+/// The cap's check: `read`, given [`past_the_cap`], calls it too large
+/// without reaching the tripwire.
+fn stops_at_the_cap(
+    read: impl FnOnce(Box<dyn Read>) -> Result<(), ProfileError>,
+) -> Result<(), String> {
+    match read(Box::new(past_the_cap())) {
+        Err(ProfileError::TooLarge) => Ok(()),
+        other => Err(format!("{other:?}")),
+    }
+}
+
+/// The list's order check: `names` are in their own byte order, as a
+/// String sorts.
+fn in_name_order(names: &[&str]) -> Result<(), String> {
+    let mut sorted = names.to_vec();
+    sorted.sort_unstable();
+    if sorted == names {
+        Ok(())
+    } else {
+        Err(format!("{names:?}, not {sorted:?}"))
+    }
+}
+
+/// The mark's check: `got` is [`ProfileError::NotAFile`].
+fn not_a_file(got: Result<Option<Loaded>, ProfileError>) -> Result<(), String> {
+    match got {
+        Err(ProfileError::NotAFile) => Ok(()),
         other => Err(format!("{other:?}")),
     }
 }

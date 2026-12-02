@@ -19,11 +19,20 @@
 //!   thread unseen: the app runs them only on its jobs (13.5).
 //! * A save is D16's atomic write through core's [`TempFile`] (`create`,
 //!   `file_mut` and `persist_replace`), so the file is the old one or the
-//!   whole new one.
+//!   whole new one. Unlike an output D16 writes, which goes through a
+//!   link, a stitch profile or mark that is a symbolic link is replaced
+//!   by the new file: the link's target is left as it was, so a save
+//!   writes nothing outside the camera's folder. A dangling link is
+//!   replaced the same way, its target never made, and a link to what
+//!   isn't a regular file (`/dev/null`, a pipe, a folder) refuses the
+//!   save, as core's `TempFile` refuses such a place. A read follows a
+//!   link wherever its target is.
 //! * A corrupt file is listed with its error and never applied (17).
-//! * A camera's folder is named one to one from its make, model and serial
-//!   and never leaves the root, so another camera's stitch profiles are
-//!   never offered.
+//! * A camera's folder is named one to one from its make, model and
+//!   serial, one name below the root, so another camera's stitch profiles
+//!   are never offered. It is inside the root by name only: the store is
+//!   the user's own config, not a boundary, and a camera's folder that is
+//!   itself a symbolic link is followed wherever it points.
 //!
 //! These are not the Insta360 lens profiles that the metadata's field 145
 //! lists ([`LensProfiles`](crate::insta360::LensProfiles)): a stitch
@@ -42,12 +51,18 @@
 //! project asks [`default_of`], which gives none when the camera has no
 //! folder or no mark, the stitch profile the mark names when it loads,
 //! and that file's error otherwise: `Io` with `NotFound` when it is gone,
-//! its own error when it is corrupt or another camera's, and `BadName`
-//! when the mark holds no name.
+//! and its own error when it is corrupt or another camera's. The mark's
+//! own errors are `BadName` when it holds no name or is over 101 bytes,
+//! `NotAFile` when it isn't a regular file, and `Io` when it can't be
+//! read.
 //!
-//! The one failure D16 can't fake from a writer, the folder's flush failing
-//! after the rename (core's `PublishError::NotFlushed`, the file then in
-//! place), is named here and not tested.
+//! The one failure that leaves the new file in place while a save reports
+//! an error is the folder's flush after the rename (core's
+//! `PublishError::NotFlushed`), which is named here and not tested.
+//! Section 17's full-disk fake fails the writer, before `persist_replace`;
+//! the file's own flush or the rename failing inside `persist_replace`,
+//! which no writer reaches, leaves no file, through `TempFile`'s drop, as
+//! the faked write does.
 
 use std::fmt;
 use std::fs::File;
@@ -461,10 +476,11 @@ pub fn parse(bytes: &[u8], stem: Option<&str>) -> Result<Profile, ProfileError> 
 /// The stitch profile `r` reads (M3 plan 17): it calls
 /// [`spherecut_core::may_block`] first (5.1; D62), reads at most
 /// [`MAX_BYTES`] and one byte more before anything else
-/// ([`ProfileError::TooLarge`] past it), parses with `stem`, and gives the
-/// reference [`ProfileRef::of`] its name and the exact bytes read. Agents
-/// read a descriptor opened beneath a read root through it (14's
-/// `apply_profile`; D45).
+/// ([`ProfileError::TooLarge`] past it, so a file that grows after its
+/// size is checked, or a reader that never ends, is never read whole),
+/// parses with `stem`, and gives the reference [`ProfileRef::of`] its
+/// name and the exact bytes read. Agents read a descriptor opened beneath
+/// a read root through it (14's `apply_profile`; D45).
 pub fn read(r: impl Read, stem: Option<&str>) -> Result<Loaded, ProfileError> {
     may_block("reading a stitch profile");
     let mut bytes = Vec::new();
@@ -506,11 +522,16 @@ pub fn load(path: &Path) -> Result<Loaded, ProfileError> {
 }
 
 /// Every `<name>.json` in `camera`'s folder under `root`, in the byte
-/// order of the names, each loaded: a corrupt one is listed with its
-/// error, and one whose camera differs in make, model or serial with
+/// order of the names (not of the file names, where ".json" would put
+/// "Indoor" after "Indoor 2"), each loaded: a corrupt one is listed with
+/// its error, and one whose camera differs in make, model or serial with
 /// [`OtherCamera`](ProfileError::OtherCamera). [`DEFAULT_FILE`], every
-/// name [`spherecut_core::fs::is_temp_name`] matches and every name that
-/// isn't UTF-8 are left out. It calls [`spherecut_core::may_block`] first
+/// name that begins with a dot (no stitch profile's, since [`check_name`]
+/// refuses one: an editor's lock link, say, or core's temporary files,
+/// which [`spherecut_core::fs::is_temp_name`] names) and every name that
+/// isn't UTF-8 are left out; [`load`] refuses a dot-file by its name. A
+/// file that is a symbolic link is read through it, wherever its target
+/// is. It calls [`spherecut_core::may_block`] first
 /// (5.1; D62); it is empty when the folder doesn't exist,
 /// [`NoFolder`](ProfileError::NoFolder) when the camera has none and
 /// [`Io`](ProfileError::Io) when the folder can't be read. Another
@@ -534,13 +555,22 @@ pub fn list(root: &Path, camera: &Camera) -> Result<Vec<Listed>, ProfileError> {
         let Ok(name) = entry.map_err(unread)?.file_name().into_string() else {
             continue;
         };
-        if name == DEFAULT_FILE || is_temp_name(&name) || !name.ends_with(".json") {
+        // A dot-file is no stitch profile's, since check_name refuses a
+        // leading dot: an editor's lock link, say, or core's temporary
+        // file, which is_temp_name names too.
+        if name == DEFAULT_FILE
+            || name.starts_with('.')
+            || is_temp_name(&name)
+            || !name.ends_with(".json")
+        {
             continue;
         }
         found.push(folder.join(name));
     }
-    // A String's order is its bytes'.
-    found.sort();
+    // By the stem, the stitch profile's name, not the file name:
+    // "Indoor.json" sorts after "Indoor 2.json". An OsStr's order is its
+    // bytes'.
+    found.sort_by(|a, b| a.file_stem().cmp(&b.file_stem()));
     Ok(found
         .into_iter()
         .map(|path| {
@@ -565,8 +595,9 @@ pub fn list(root: &Path, camera: &Camera) -> Result<Vec<Listed>, ProfileError> {
 /// geometry neither fitted nor the user's, a number that isn't finite)
 /// before anything is made, makes the folder when it is missing, with the
 /// default mode, and writes [`to_bytes`]'s bytes through D16's
-/// [`TempFile`]. [`NoFolder`](ProfileError::NoFolder) when the camera has
-/// none.
+/// [`TempFile`], replacing a symbolic link of that name rather than
+/// writing through it (the module's rules).
+/// [`NoFolder`](ProfileError::NoFolder) when the camera has none.
 pub fn save(root: &Path, profile: &Profile) -> Result<Saved, ProfileError> {
     save_with(root, profile, |file, bytes| file.write_all(bytes))
 }
@@ -599,8 +630,9 @@ pub fn save_with(
 /// camera", M3 plan 17): it calls [`spherecut_core::may_block`] first
 /// (5.1; D62), then [`check_name`], and writes `name` and one newline to
 /// [`DEFAULT_FILE`] in the camera's folder through D16's [`TempFile`],
-/// making the folder as [`save`] does, whether or not the stitch profile
-/// is there ([`default_of`] reports a mark whose stitch profile is gone).
+/// making the folder and replacing a link there as [`save`] does, whether
+/// or not the stitch profile is there ([`default_of`] reports a mark whose
+/// stitch profile is gone).
 /// [`NoFolder`](ProfileError::NoFolder) when the camera has none.
 pub fn mark_default(root: &Path, camera: &Camera, name: &str) -> Result<(), ProfileError> {
     may_block("marking a camera's default stitch profile");
@@ -621,10 +653,13 @@ pub fn mark_default(root: &Path, camera: &Camera, name: &str) -> Result<(), Prof
 /// has no folder or there is no mark; the error of the file the mark names
 /// when that file is gone ([`Io`](ProfileError::Io) with
 /// [`io::ErrorKind::NotFound`]), corrupt or another camera's, never none,
-/// so that the window can say a missing default in a notice; and
+/// so that the window can say a missing default in a notice;
 /// [`BadName`](ProfileError::BadName) when the mark, its one trailing
-/// newline taken off, is no name: longer than [`MAX_NAME_BYTES`], not
-/// UTF-8, or one [`check_name`] refuses.
+/// newline taken off, is no name (longer than [`MAX_NAME_BYTES`], not
+/// UTF-8, or one [`check_name`] refuses) or the mark is over
+/// [`MAX_NAME_BYTES`] and one bytes; [`NotAFile`](ProfileError::NotAFile)
+/// when the mark isn't a regular file; and [`Io`](ProfileError::Io) when
+/// it can't be opened or read.
 pub fn default_of(root: &Path, camera: &Camera) -> Result<Option<Loaded>, ProfileError> {
     may_block("reading a camera's default stitch profile");
     let Some(folder) = folder(root, camera) else {
@@ -648,6 +683,8 @@ pub fn default_of(root: &Path, camera: &Camera) -> Result<Option<Loaded>, Profil
             };
         }
     };
+    // Capped as `read` is, for a mark that grows after its size is
+    // checked; the test of read's cap stands for this one.
     let mut mark = Vec::new();
     file.take(bound + 1)
         .read_to_end(&mut mark)
