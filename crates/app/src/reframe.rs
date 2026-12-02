@@ -1514,7 +1514,7 @@ impl AppState {
                         Severity::Warning,
                         format!("{label}: not done"),
                     )
-                    .impact(e.problem.to_string()),
+                    .impact(crate::stitch::drawable(&e.problem.to_string())),
                 );
                 false
             }

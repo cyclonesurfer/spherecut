@@ -100,7 +100,7 @@ pub struct StitchPane {
 struct Refusal {
     /// The undo step it would have been, which names its control.
     at: &'static str,
-    /// The `Problem`'s words.
+    /// The `Problem`'s words, [`drawable`].
     words: String,
 }
 
@@ -281,13 +281,27 @@ impl StitchField {
                 2.0 * bounds::FEATHER_DEG.0..=2.0 * bounds::FEATHER_DEG.1,
                 "°",
             ),
-            Distance => (bounds::Q_PER_M.0..=bounds::Q_PER_M.1, " m⁻¹"),
+            Distance => (bounds::Q_PER_M.0..=bounds::Q_PER_M.1, PER_METRE),
         }
     }
 }
 
 /// The pane's region in the accessibility tree, which holds its controls.
 pub const PANE: &str = "Stitch pane";
+
+/// The distance's unit, q's, as the window writes it, "/m": egui's own
+/// fonts have no glyph for the "⁻" of "m⁻¹", and draw a box for it
+/// (M3.13's fix round, the pane rendered).
+pub const PER_METRE: &str = "/m";
+
+/// Words of core's, a `Problem`'s, as the window draws them: its
+/// per-metre unit, " m⁻¹", written [`PER_METRE`] ("at q = 3.34/m"), and
+/// the rest as written. The words of the bound on q and of the coverage
+/// rule carry it, which the pane's refusal line and an edit's "not done"
+/// notice show.
+pub fn drawable(words: &str) -> String {
+    words.replace(" m⁻¹", PER_METRE).replace("m⁻¹", PER_METRE)
+}
 
 /// The pane's line with no file open.
 pub const NO_FILE: &str = "No file: open a camera's file to stitch its lenses";
@@ -1178,7 +1192,7 @@ pub(crate) fn preview(s: &mut AppState, tune: Tune, step: &'static str) {
         Err(e) => {
             pane.refusal = Some(Refusal {
                 at: step,
-                words: e.problem.message,
+                words: drawable(&e.problem.message),
             });
         }
     }
@@ -1201,7 +1215,7 @@ pub(crate) fn record(s: &mut AppState, label: &'static str, edits: &[Edit]) {
         let words = doc.project.clone().apply(edits).err();
         r.stitch.refusal = words.map(|e| Refusal {
             at: label,
-            words: e.problem.message,
+            words: drawable(&e.problem.message),
         });
     }
     if let Some(doc) = &mut r.doc {
@@ -1438,9 +1452,54 @@ mod tests {
     use spherecut_testkit::control::must_fail;
 
     use super::{
-        BANDS, NO_BAND, NO_BAND_SOMEWHERE, band_line, band_range, convention_lines,
-        convention_word, ends, metres_of_q, q_of_metres,
+        BANDS, NO_BAND, NO_BAND_SOMEWHERE, PER_METRE, StitchField, band_line, band_range,
+        convention_lines, convention_word, drawable, ends, metres_of_q, q_of_metres,
     };
+
+    /// Whether egui's own fonts, as a window has them, hold a glyph for
+    /// each of `words`' characters in the body's font: those they lack.
+    fn drawable_by_egui(words: &str) -> Result<(), String> {
+        let ctx = egui::Context::default();
+        // One pass loads the fonts; its textures go nowhere.
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .textures_delta
+            .clear();
+        let id = egui::TextStyle::Body.resolve(&ctx.global_style());
+        let lacking: Vec<char> =
+            ctx.fonts_mut(|f| words.chars().filter(|c| !f.has_glyph(&id, *c)).collect());
+        if lacking.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("no glyph for {lacking:?} in {words:?}"))
+        }
+    }
+
+    /// The pane's units and core's words with q's unit are drawn with
+    /// glyphs egui's own fonts have (M3.13's fix round, the pane
+    /// rendered): every field's suffix, [`PER_METRE`] among them, and
+    /// the bound on q's words and the coverage rule's, [`drawable`],
+    /// "m⁻¹" written "/m". Control: core's words as written.
+    #[test]
+    fn the_units_and_refusals_are_drawn_with_egui_s_own_glyphs() {
+        let mut fields = vec![StitchField::SeamWidth, StitchField::Distance];
+        fields.extend(StitchField::of_lens(0));
+        fields.extend(StitchField::of_lens(1));
+        for f in fields {
+            drawable_by_egui(f.range().1).unwrap();
+        }
+        assert_eq!(StitchField::Distance.range().1, PER_METRE);
+        let bound = "media 1's source.tune.q_per_m of 5 m⁻¹ is outside 0 m⁻¹ to 3.34 m⁻¹";
+        let coverage = "media 1's source.tune leaves directions covered by neither lens at q = \
+                        3.3333333333333335 m⁻¹: the lenses' masks hold caps";
+        for words in [bound, coverage] {
+            let shown = drawable(words);
+            drawable_by_egui(&shown).unwrap();
+            assert!(!shown.contains('⁻'), "{shown}");
+            eprintln!("{shown}");
+        }
+        let why = must_fail("core's words as written", drawable_by_egui(coverage));
+        eprintln!("core's words: {why}");
+    }
 
     /// The distance's round trip over every q `validate` takes, through
     /// `to_metres` in place of [`metres_of_q`]: q back within 1e-12 for q

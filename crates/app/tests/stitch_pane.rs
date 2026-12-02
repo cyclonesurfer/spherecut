@@ -922,6 +922,33 @@ fn refused(h: &H, before: usize, width: f64) -> Result<(), String> {
     }
 }
 
+/// The pane's number labelled `label` as it reads, its AccessKit value:
+/// its text and unit.
+fn number_text(h: &H, label: &str) -> Option<String> {
+    pane(h)
+        .query_by_role_and_label(Role::SpinButton, label)
+        .and_then(|n| n.accesskit_node().value())
+}
+
+/// Whether the number labelled `label` reads `want`.
+fn reads(h: &H, label: &str, want: &str) -> Result<(), String> {
+    match number_text(h, label) {
+        Some(t) if t == want => Ok(()),
+        other => Err(format!("{label} reads {other:?}, not {want:?}")),
+    }
+}
+
+/// A `set_stitch` of `tune` on the open media, stored as one step.
+fn store_tune(h: &mut H, tune: Tune) {
+    let edits = [Edit::SetStitch {
+        media: media(h),
+        tune: Some(tune),
+        gains: None,
+        profile: None,
+    }];
+    store(h, &edits);
+}
+
 /// Each lens's number is the Inspector's number() on the pane's own
 /// form, one undo step that changes only its lens (13.5: "a yaw edit
 /// changes only its lens, in one undo step, and bumps rig_rev"), on
@@ -944,6 +971,11 @@ fn refused(h: &H, before: usize, width: f64) -> Result<(), String> {
 /// of there after one pass; the refused tune given to the held check as
 /// the preview taken, and the held check once 9° is taken; a seam width
 /// of 8°, which `validate` takes, given to the refusal's check.
+///
+/// Then lens B's pitch stored a hair under zero, −1.8e-16°, as an Alt
+/// drag up the seam on `rolled()` leaves it, reads "0.00°", not "-0.00°"
+/// (M3.13's fix round: the pane rendered after a seam drag). Control:
+/// −0.01° stored, which reads "-0.01°", given the same check.
 #[test]
 fn a_lens_number_edits_only_its_lens_in_one_undo_step() {
     let _t = timed("a_lens_number_edits_only_its_lens_in_one_undo_step");
@@ -1126,6 +1158,26 @@ fn a_lens_number_edits_only_its_lens_in_one_undo_step() {
     until(&mut h, "a seam width taken", |h| done(h) == before + 1);
     one_step(&h, before, SEAM_WIDTH_STEP).unwrap();
     must_fail("a seam width validate takes", refused(&h, before, taken));
+
+    // A pitch a hair under zero reads zero, unsigned.
+    let pitch = StitchField::Pitch(1).label();
+    let mut hair = camera(&h).tune;
+    hair.lenses[1].ypr_deg[1] = -1.772_894_570_213_159_2e-16;
+    store_tune(&mut h, hair);
+    until(&mut h, "the hair's pitch drawn", |h| {
+        number_text(h, pitch).is_some_and(|t| t.ends_with("0.00°"))
+    });
+    if let Err(e) = reads(&h, pitch, "0.00°") {
+        panic!("a pitch of {:e}°: {e}", hair.lenses[1].ypr_deg[1]);
+    }
+    let mut below = hair;
+    below.lenses[1].ypr_deg[1] = -0.01;
+    store_tune(&mut h, below);
+    until(&mut h, "-0.01° drawn", |h| {
+        number_text(h, pitch).is_some_and(|t| t.ends_with("0.01°"))
+    });
+    let why = must_fail("a pitch of -0.01°", reads(&h, pitch, "0.00°"));
+    eprintln!("-0.01°: {why}");
     finish(h);
 }
 
@@ -1212,6 +1264,21 @@ fn at_the_middle(q: f64, width: f32) -> Result<(), String> {
     }
 }
 
+/// Whether egui's fonts, as the window has them, hold a glyph for each
+/// of `words`' characters in the body's font: those they lack, which
+/// egui draws as a box (and a kittest refuses to lay out).
+fn drawable(h: &H, words: &str) -> Result<(), String> {
+    let id = egui::TextStyle::Body.resolve(&h.ctx.global_style());
+    let lacking: Vec<char> = h
+        .ctx
+        .fonts_mut(|f| words.chars().filter(|c| !f.has_glyph(&id, *c)).collect());
+    if lacking.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("no glyph for {lacking:?} in {words:?}"))
+    }
+}
+
 /// The seam's width, distance and view are the rig's (13.3; F025), on
 /// synth's small file: the seam width shown is twice the feather; at θ_max
 /// 95° on both lenses and q = 3.34 m⁻¹, where `feather_at` is under the
@@ -1225,11 +1292,16 @@ fn at_the_middle(q: f64, width: f32) -> Result<(), String> {
 /// typed become 1/m, and a distance under the bound comes back as 1/3.34
 /// m⁻¹, each one step; each seam view, chosen, sets the pane's view and
 /// leaves the project, its revision and its history as they were, and
-/// letting go of the project resets it. Controls: twice the feather given
-/// to the bands' check; h_0 + h_1 at both ends, the band as the pane
-/// showed it before R3, given to it on the yawed tune; the q a slider
-/// linear in metres from 1/3.34 m to 10 m would give at its middle; the
-/// seam view's check across a real edit.
+/// letting go of the project resets it. A distance the coverage rule
+/// refuses, 0.3 m typed with θ_max 90.5° on both lenses and a 0.5° seam,
+/// shows core's words with the glyphs egui's fonts have, the per-metre
+/// unit written "/m" (M3.13's fix round: the pane rendered; egui's fonts
+/// have no "⁻", which a kittest refuses to lay out). Controls: twice the
+/// feather given to the bands' check; h_0 + h_1 at both ends, the band as
+/// the pane showed it before R3, given to it on the yawed tune; the q a
+/// slider linear in metres from 1/3.34 m to 10 m would give at its
+/// middle; the seam view's check across a real edit; core's own words
+/// given the glyph check.
 #[test]
 fn the_seam_width_distance_and_seam_view_are_the_rigs() {
     let _t = timed("the_seam_width_distance_and_seam_view_are_the_rigs");
@@ -1389,6 +1461,50 @@ fn the_seam_width_distance_and_seam_view_are_the_rigs() {
     until(&mut h, "a real edit", |h| done(h) == before + 1);
     must_fail("the view's check across a real edit", unchanged(&h, was));
     assert_eq!(state(&h).reframe.stitch.seam, SeamView::Weights);
+
+    // A distance the coverage rule refuses: its words drawable.
+    let mut narrow = camera(&h).tune;
+    for lens in &mut narrow.lenses {
+        lens.theta_max_deg = 90.5;
+    }
+    narrow.feather_deg = 0.25;
+    store_tune(&mut h, narrow);
+    let near = Tune {
+        q_per_m: 1.0 / 0.3,
+        ..narrow
+    };
+    let edits = [Edit::SetStitch {
+        media: media(&h),
+        tune: Some(near),
+        gains: None,
+        profile: None,
+    }];
+    let core_words = match doc(&h).project.clone().apply(&edits) {
+        Ok(_) => panic!("the coverage rule took {near:?}"),
+        Err(e) => e.problem.message,
+    };
+    assert!(core_words.contains("m⁻¹"), "{core_words}");
+    let before = done(&h);
+    type_into(&mut h, DISTANCE_METRES, "0.3");
+    let covered = "covered by neither lens";
+    until(&mut h, "the coverage refusal shown", |h| {
+        pane(h).query_all_by_role(Role::Label).any(|n| {
+            n.accesskit_node()
+                .value()
+                .is_some_and(|v| v.contains(covered))
+        })
+    });
+    assert_eq!(done(&h), before, "a refused distance kept");
+    let shown = pane(&h)
+        .query_all_by_role(Role::Label)
+        .filter_map(|n| n.accesskit_node().value())
+        .find(|v| v.contains(covered))
+        .unwrap();
+    eprintln!("the refusal shown: {shown}");
+    drawable(&h, &shown).unwrap_or_else(|e| panic!("the refusal's words: {e}"));
+    assert!(shown.contains("/m"), "the per-metre unit in {shown:?}");
+    let why = must_fail("core's own words", drawable(&h, &core_words));
+    eprintln!("core's words: {why}");
     let s = &mut h.state_mut().state;
     s.close_project();
     if s.reframe.confirm.is_some() {

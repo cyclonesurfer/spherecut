@@ -13823,7 +13823,20 @@ that changes it without a click: the view keys R, +, =, −, 1, 2 and 3
 and the wheel and a pinch over the viewer do nothing, since each move
 is solved under the view the press saw. A change under way isn't kept
 until the drag ends. Play, a seek, a step, an edit and Escape end the
-drag as before.
+drag as before. A turn drag let go where it was pressed records nothing:
+a move whose turn is under 1e-9 rad previews the press's tune, where
+the turn's rounding had left lens B's angles some 1e-15° off and the
+release kept that as a step.
+
+*Updated 2026-12-02 (M3.13's fix round, the pane rendered):* the pane's
+numbers write a value that rounds to zero as "0.00", never "-0.00":
+lens B's pitch after an Alt drag up the seam, −1.8e-16°, read "-0.00°".
+And egui's own fonts have no glyph for the "⁻" of core's "m⁻¹", which
+the bound on q and the coverage rule write: the pane's refusal line and
+an edit's "not done" notice showed a box there. The window writes the
+unit "/m", as the estimate's line already did (`stitch::drawable`,
+`stitch::PER_METRE`); core's words are as they were. The Distance
+slider draws no value or unit, so it showed none.
 
 ## D77. A slot's 8-bit planes can't be rendered to: RADV's DCC and odin's wrong luma blocks
 
