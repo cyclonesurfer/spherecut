@@ -1547,26 +1547,32 @@ fn the_seam_width_distance_and_seam_view_are_the_rigs() {
     finish(h);
 }
 
-/// `project` saved to a file of its own, on a thread off the UI's (a
-/// save waits through `may_block`, as a load does), then its first media's
+/// `project` saved to a file of its own, then its first media's
 /// `source.tune.q_per_m` written `q` in the file's JSON, past the bound
-/// `validate` keeps: the file's path. A project file as a hand's edit or
-/// an older build might leave it.
+/// `validate` keeps, all on a thread off the UI's (a save waits through
+/// `may_block`, as a load does): the file's path. A project file as a
+/// hand's edit or an older build might leave it.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test writes its project file off the UI thread"
+)]
 fn q_out_of_bounds(project: &spherecut_core::project::Project, q: f64) -> PathBuf {
     let dir = common::tmp().join("q-out-of-bounds");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(format!("q-{q}.spherecut"));
     std::thread::scope(|s| {
-        s.spawn(|| file::save(project, &path).unwrap())
-            .join()
-            .unwrap();
+        s.spawn(|| {
+            file::save(project, &path).unwrap();
+            let mut json: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            *json
+                .pointer_mut("/project/media/0/source/tune/q_per_m")
+                .expect("the first media's q") = q.into();
+            std::fs::write(&path, serde_json::to_vec_pretty(&json).unwrap()).unwrap();
+        })
+        .join()
+        .unwrap();
     });
-    let mut json: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    *json
-        .pointer_mut("/project/media/0/source/tune/q_per_m")
-        .expect("the first media's q") = q.into();
-    std::fs::write(&path, serde_json::to_vec_pretty(&json).unwrap()).unwrap();
     path
 }
 
