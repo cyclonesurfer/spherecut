@@ -284,6 +284,13 @@ pub struct AppState {
     /// lenses. A view setting for the session, from file to file, never
     /// saved.
     pub raw_lenses: bool,
+    /// Where the window keeps stitch profiles (M3 plan 17), which `run`
+    /// sets through [`crate::profile::root_for`]: none under `--smoke`,
+    /// and none in tests unless a test sets it. The making job reads it
+    /// as it is when it is spawned, and each profile job as it is when
+    /// it is asked for. Nothing of it goes to or comes from eframe's
+    /// storage.
+    pub profile_root: Option<PathBuf>,
     /// The lock's events (LockRefused, LensShort) waiting for a fresh
     /// snapshot to judge them, each with the open the window held when it
     /// came (the snapshot's epoch): one that came with the copy from
@@ -364,6 +371,13 @@ pub struct Controls {
     /// changing through the drag and a second "Reframe" follows the
     /// drag's step. The app never sets it.
     pub seam_drag_switching: bool,
+    /// The tests' slow profile directory (M3 plan 13.5's "a slow profile
+    /// directory (M3.16)"): every job that touches `camera::profile`, the
+    /// making job's read of the camera's default among them, waits at it
+    /// first, on its own thread, while it is shut; a job clones the `Arc`
+    /// when it is spawned. A test releases it before its window is let
+    /// go. The app never sets it.
+    pub profile_hold: Option<Arc<crate::profile::ProfileHold>>,
 }
 
 /// The app.
@@ -499,6 +513,7 @@ impl SpherecutApp {
             export: crate::export::ExportUi::default(),
             estimate_pace: Arc::default(),
             raw_lenses: false,
+            profile_root: None,
             lock_events: Vec::new(),
             probed: None,
             paired: None,
@@ -1240,7 +1255,7 @@ impl AppState {
     }
 
     /// Repaint while anything moves: playback, a seek, a morph, a job.
-    fn request_repaint(&self, ctx: &egui::Context) {
+    pub(crate) fn request_repaint(&self, ctx: &egui::Context) {
         let s = &self.snapshot;
         let busy = matches!(
             s.state,
@@ -1254,6 +1269,7 @@ impl AppState {
             || self.files.pending()
             || self.info.pending()
             || self.reframe.pending()
+            || self.reframe.profile_pending()
             || matches!(self.reframe.look, Look::Editing { .. })
             || crate::fine_tune::pending(self)
         {

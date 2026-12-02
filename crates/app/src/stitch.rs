@@ -453,7 +453,9 @@ pub fn stitch_ui(s: &mut AppState, ui: &mut egui::Ui) {
     let mut advanced = s.reframe.stitch.advanced;
     let in_grid = s.controls.fitted_in_grid;
     let rows = crate::fine_tune::rows(s);
+    let line = crate::profile::line(s);
     let mut press = None;
+    let mut ask = None;
     let mut actions = Vec::new();
     ui.scope_builder(egui::UiBuilder::new().accessibility_label(PANE), |ui| {
         // The region's rect on screen, which egui gives a widget's node
@@ -508,6 +510,7 @@ pub fn stitch_ui(s: &mut AppState, ui: &mut egui::Ui) {
                 ui.separator();
                 seam_section(ui, &mut form, source, rig, refusal, &mut seam);
                 press = crate::fine_tune::rows_ui(ui, &rows);
+                ask = crate::profile::line_ui(ui, &line);
                 // A number that went away mid-change is let go, the
                 // project unchanged.
                 if form.editing.is_some() && !form.drawn {
@@ -525,6 +528,8 @@ pub fn stitch_ui(s: &mut AppState, ui: &mut egui::Ui) {
     if let Some(p) = press {
         crate::fine_tune::press(s, p);
     }
+    // The Profile line's ask, and its Save stitch profile window.
+    crate::profile::answer(s, ui.ctx(), ask);
 }
 
 /// A change of the pane's under way kept, as one `set_stitch` step of its

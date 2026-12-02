@@ -221,6 +221,8 @@ pub fn run(args: GuiArgs) -> Result<(), GuiError> {
                     .ok()
                     .as_deref(),
             );
+            app.state.profile_root =
+                crate::profile::root_for(|n| std::env::var_os(n), args.smoke.is_some());
             app.smoke = args.smoke.map(|a| {
                 let mut d = SmokeDriver::new(a, format!("{:?}", rs.target_format));
                 // The run's limits come in its UI passes, and a window the
