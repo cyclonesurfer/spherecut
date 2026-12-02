@@ -52,7 +52,8 @@ today:
   profile as…), applies a saved one (Apply…), one undo step, and makes
   one the camera's default (Use for this camera), which a later clip
   from that camera opens with, its first step, undone by the notice's
-  Undo (M3.16, DECISIONS D73). Profiles are files you keep: a folder
+  Undo while that step is the top one (M3.16, DECISIONS D73). Profiles
+  are files you keep: a folder
   for each camera, named by its make, model and serial, in
   `$XDG_CONFIG_HOME/spherecut/stitch`, else
   `~/.config/spherecut/stitch`. A

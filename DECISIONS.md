@@ -2714,7 +2714,8 @@ pure forms that take the environment as a getter), and `fs` gains
 `open_regular`, which opens a file only when it is a regular one of at
 most a given size, without waiting on what its path names. camera
 gains `profile`, the stitch profile store: the one module of camera
-that opens files by path, and only beneath a root its caller gives
+that opens files by path, its own in a camera's folder one name below a
+root its caller gives, and through `load` a path its caller gives
 (its trailer readers take `impl Read + Seek`, D62). The app depends on
 camera normally, beside app → media → camera, for the store's jobs
 (camera was only its tests' before), so ARCHITECTURE.md's crate map
@@ -8043,9 +8044,17 @@ read from too, and reads it through the descriptor the roots opened,
 never by its path again; a path outside them is `outside_roots` at
 `edits[i].path`. The window's stitch folder,
 `$XDG_CONFIG_HOME/spherecut/stitch` or `~/.config/spherecut/stitch`,
-lies beneath no root unless the user names it with `--read-root`, so
-an agent reaches the user's stitch profiles only when given them, and
-`project create` applies no default for the same reason.
+is reached only when a root holds it: a `--read-root` or
+`--write-root` at it or above it, or, with no `--read-root`, the
+working directory (the default read root) when the server starts in it
+or above it, as one started in the home folder does. To keep it out of
+reach, the server starts in a project's folder neither in the config
+folder nor above it, with a write root that doesn't hold it either, or
+is given roots that don't hold it (docs/agents.md). `project create`
+reads no stitch profile: a default would mean opening the store
+whether or not a root holds it, and the summary never gives the serial
+its folder is keyed by. Whether the roots should refuse the config
+folder even beneath a root is left open (M3.16's slice note).
 
 ## D46. A1's analyze and check: what each measures
 
@@ -10616,8 +10625,9 @@ stitch profile", "loading a stitch profile", "listing stitch
 profiles", "saving a stitch profile", "marking a camera's default
 stitch profile", "reading a camera's default stitch profile"), so one
 called on the UI thread panics in a debug build; `edits`, which reads
-nothing, calls none, and the window runs the others only on its
-profile jobs.
+nothing, calls none, and the window runs the others only off the UI
+thread: `default_of` on the job that makes a new project, the rest on
+its profile jobs.
 
 ## D63. The lens model: one canonical distortion under every reading, an inverse that repeats to 1e-12
 
@@ -14001,16 +14011,23 @@ last). Apply… lists the camera's stitch profiles on a job ("Reading
 profiles…"), a corrupt one disabled with its error as its hover, and
 applies one as one undo step, "Apply profile <name>"; Save profile as…
 opens "Save stitch profile", a taken name asking "A profile of that
-name exists. Replace it?"; Use for this camera, disabled until a
-profile is saved or applied ("Save or apply a profile first"), marks
-it the serial's default, which a new project of that camera's file
-opens with as its clean first step under the notice "Opened with this
-camera's stitch profile", whose Undo takes it back. Each disabled
-button says why in its AccessKit description, as M3.13's rows do: no
-configuration folder or a smoke run, or a camera with no stitch
-profile folder. Every profile read or write runs on a profile job; D73
-has the rest. M3.15's Exposure line is still to come, between Estimate
-distance and the Profile line.
+name exists. Replace it?", its name read-only while a save runs; Use
+for this camera marks the profile last saved or applied (an applied one
+while the project still has it) the serial's default, under an Info
+notice "This camera's default stitch profile is now <name>" (a save
+raises none), and is disabled with no such profile ("Save or apply a
+profile first", or "Open Apply… to find this project's stitch profile
+among the camera's" while the project names one no listing has found
+yet). A new project of that camera's file opens with the default as its
+clean first step under the notice "Opened with this camera's stitch
+profile <name>", whose Undo takes it back while that step is the top
+one (the Edit menu's Undo after later steps). A listing whose job ended
+without an answer says so in the menu. Each disabled button says why in
+its AccessKit description, as M3.13's rows do: no configuration folder
+or a smoke run, or a camera with no stitch profile folder. Every
+profile read or write runs on a job: a profile job, or the making job
+for a new project's default; D73 has the rest. M3.15's Exposure line is
+still to come, between Estimate distance and the Profile line.
 
 ## D73. Stitch profiles: a camera's tune kept by its serial in the XDG config, applied by copy with provenance, a default for its new clips
 
@@ -14034,7 +14051,10 @@ What, as `crates/core`, `crates/camera`, `crates/app` and
   `cli/src/skill.rs`'s `Places::from_env` is on them and reads no
   variable of its own, its words, output and three tests as they were.
 - **The store** (`camera::profile`, the one module of camera that opens
-  files by path, and only beneath a root its caller gives):
+  files by path: its own in a camera's folder one name below a root its
+  caller gives, inside the root by name only, since a camera's folder
+  that is a symbolic link is followed, and through `load` a path its
+  caller gives):
   `root(config_home)` is `<config home>/spherecut/stitch`, a camera's
   folder in it is `<make>-<model>-<serial>`, each part escaped one to
   one (`%` and two hex digits for `%`, `-`, `/`, a control byte and a
@@ -14062,8 +14082,18 @@ What, as `crates/core`, `crates/camera`, `crates/app` and
   exposure (11.1). `save` checks with `parse` that what it would write
   reads back, so a bad name, hash or number writes nothing, then writes
   through `TempFile::persist_replace` (D16); folders are made with the
-  default mode. `list` gives every `<name>.json` of the camera's folder
-  in the names' byte order, a corrupt one with its error, never applied.
+  default mode. Unlike an output D16 writes, a stitch profile or
+  `default` mark that is a symbolic link is replaced by the save, never
+  written through: its target is left as it was, a dangling link's
+  target is never made, and a link to what isn't a regular file refuses
+  the save ("creating the stitch profile's temporary file", `Io` with
+  `InvalidInput` for `/dev/null` or a pipe, `IsADirectory` for a
+  folder); a read follows a link. `list` gives every `<name>.json` of
+  the camera's folder in the names' byte order (by the stem, so
+  "Indoor" before "Indoor 2"), a corrupt one with its error, never
+  applied, and leaves out every name that begins with a dot, which no
+  stitch profile may have (an editor's lock link, core's temporary
+  file); `load` refuses such a file by its name (`BadName`).
 - **Applying** (`profile::edits`, which reads nothing): another
   camera's profile is refused by the part that differs (make, model or
   serial; the firmware is kept and never compared). A profile of the
@@ -14084,27 +14114,43 @@ What, as `crates/core`, `crates/camera`, `crates/app` and
   in the camera's folder, holding the profile's name and a newline,
   written atomically. The window applies it to its untitled project of
   a camera's file alone (not to "Stitch it", a loaded project or
-  agents' `create`), as the new project's first undo step with the doc
+  agents' `create`), read on the job that makes the project
+  (`default_for`), as the new project's first undo step with the doc
   counted clean (`Doc::mark_clean`), under an Info notice "Opened with
-  this camera's stitch profile" whose Undo takes it back. A camera with
-  no folder or no mark has no default, and its new project no notice;
-  a mark whose stitch profile is gone (`Io` with `NotFound`), corrupt,
-  another camera's or no name, or a default `edits` or core refuses,
-  is a warning, "This camera's stitch profile wasn't applied", with
-  nothing applied and the doc clean.
+  this camera's stitch profile <name>" (a Warning naming both hashes,
+  with the same Undo, when it was saved for another calibration) whose
+  Undo takes it back while its step is the top one: a later step takes
+  the button away and leaves the notice up, an undo back to the step
+  brings it back, the user's dismissal of the notice is kept either way,
+  and Edit ▸ Undo takes the default back after later steps. A camera
+  with no folder or no mark has no default, and its new project no
+  notice; a mark whose stitch profile is gone (`Io` with `NotFound`),
+  corrupt or another camera's, a mark with no name or over 101 bytes
+  (`BadName`), one that isn't a regular file (`NotAFile`) or can't be
+  read (`Io`), or a default `edits` or core refuses, is a warning,
+  "This camera's stitch profile wasn't applied", with nothing applied
+  and the doc clean.
 - **The window** (`crate::profile`): the Stitch pane's pair branch ends
   with "Profile: <name>" ("none" with no profile) and Apply… (13.3's
   "Apply ▾", which egui's bundled fonts can't draw), Save profile as…
   (its window "Save stitch profile", apart from the File menu's "Save
   as…") and Use for this camera, after Measure seam and Estimate
-  distance (D70's note of this date). Every store call runs on a
-  profile job, never the UI thread: `Reframe::profile_pending`, beside
-  `pending`, keeps the idle window repainting; the jobs are joined at
-  exit; and `Controls.profile_hold` is the tests' slow profile
-  directory (`never_blocks_profile.rs`). The root is `root_for`'s:
+  distance (D70's note of this date). Every store read or write runs
+  off the UI thread: list, save and mark on a profile job, a new
+  project's default on the making job, and only the pure calls
+  (`edits`, `check_name`, `of_source`, `folder_name`) on the UI thread;
+  `Reframe::profile_pending`, beside `pending`, keeps the idle window
+  repainting; the jobs are joined at exit; and `Controls.profile_hold`
+  is the tests' slow profile directory (`never_blocks_profile.rs`). Use
+  for this camera marks the profile the session last saved or applied
+  for the media (an applied one only while the project still has it,
+  by `Current`'s `applied` reference), else the media's own profile
+  once a listing has found it unchanged, and names what it marked in an
+  Info notice. The root is `root_for`'s:
   `$XDG_CONFIG_HOME/spherecut/stitch`, else
   `~/.config/spherecut/stitch`, none with neither and none under
-  `--smoke`; eframe's storage holds no profile. The app depends on
+  `--smoke`, set by `run::configure`, which the smoke tests' app goes
+  through too; eframe's storage holds no profile. The app depends on
   camera for the store.
 - **Agents** (`edit`'s `apply_profile {media, path}`, the server's own
   op, `reference::SERVER_OPS`): the media is checked first, then the
@@ -14117,9 +14163,9 @@ What, as `crates/core`, `crates/camera`, `crates/app` and
   value; a geometry profile beside another edit of its media but
   `set_caps` is `bad_argument`; another calibration's applies with the
   `other_calibration` warning naming both hashes. `project create`
-  applies no default: the store lies beneath no root unless the user
-  names one, and its folder's name holds the serial, which the summary
-  never gives.
+  applies no default: a default would read the store whether or not a
+  root holds it (D45's note of this date says when one does), and its
+  folder's name holds the serial, which the summary never gives.
 
 Why: a lens pair's calibration is the unit's own (section 17's [F]),
 so a tune made on one take fits the next takes of that body and of no
@@ -14143,12 +14189,13 @@ between the two; widening `damaged` (media's) or `bad_project` (a
 project's) for a corrupt profile, where `bad_profile` names what is
 wrong and where; counting the profile jobs in `Reframe::pending`, whose
 readers take it as the file still opening, loading or saving; a
-default on agents' `project create`, which would read a folder beneath
-no root by a serial the summary never gives; reaching the store
-through media rather than the app depending on camera, a pass-through
-with no other reason; a date crate for `saved` (section 20 forbids
-one); folders made 0700, left at the default mode as skill.rs makes
-its folder, since the XDG spec's word on modes couldn't be read here.
+default on agents' `project create`, which would read the store
+whether or not a root holds it, by a serial the summary never gives;
+reaching the store through media rather than the app depending on
+camera, a pass-through with no other reason; a date crate for `saved`
+(section 20 forbids one); folders made 0700, left at the default mode
+as skill.rs makes its folder, since the XDG spec's word on modes
+couldn't be read here.
 
 Revisit if: M3.12's takes 14 and 15 settle the X5's row (a profile may
 then carry a fitted geometry, and a tune saved over the provisional
