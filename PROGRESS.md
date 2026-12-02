@@ -6919,7 +6919,8 @@ again in each group's own build):
   (`open_regular`'s test holds it).
 - **The fix reviews:** the CLI's 2 nits (0fc5493, and its report), the
   store's 3 (4c7b322, 35057d5), the window's minor and 3 nits (590f8eb,
-  and its report) and the agents' 2 (46da2fc, and its report).
+  and its report), the agents' 2 (46da2fc, and its report) and the
+  docs' minor and 4 nits (f522eac, and Pat's note).
 
 **The agent's command on clips 8 and 9** (the docs group, at c928dde,
 with the binary built there, `XDG_CONFIG_HOME` and the projects in a
