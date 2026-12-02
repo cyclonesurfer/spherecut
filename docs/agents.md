@@ -698,7 +698,7 @@ the agent as fields do, as a backstop. The codes:
 | `not_project` | Not a Spherecut project; it was left as it was |
 | `bad_project` | A project that doesn't read: malformed, or breaking a rule |
 | `newer_schema` | A project saved by a newer Spherecut |
-| `io_error` | Reading or writing a project or a render's file failed partway (the disk, a permission); nothing was saved (a save that put the file in place but couldn't flush its folder succeeds, with `not_flushed`) |
+| `io_error` | Reading or writing a project, a stitch profile or a render's file failed partway (the disk, a permission); nothing was saved (a save that put the file in place but couldn't flush its folder succeeds, with `not_flushed`) |
 | `media_missing` | A project's media file isn't there, or isn't beneath the roots |
 | `media_changed` | A project's media file isn't the one it was made with: its size or first MiB differ |
 | `not_yet` | `look`, `compare`, `check` or `render` of a project whose clip's media is a GoPro EAC pair (`eac_pair`; or an `equirect` source on a file probe takes for one, `layout` `gopro_eac`, in the same words): stitched rendering of a GoPro EAC pair arrives in M3.18; `next` says to `look` at the file with `mode` `raw`. A camera's two fisheye lenses (`dual_fisheye`) render stitched since M3.11 |
@@ -709,6 +709,7 @@ the agent as fields do, as a backstop. The codes:
 | `hw_unavailable`, `hw_unsupported`, `hw_failed` | A render's hardware encoder isn't there, turned the job down, or failed, with nothing to fall back to |
 | `encode_failed`, `mux_failed`, `metadata_failed`, `check_failed` | A render's stage failed: the encoder, the muxer, the metadata boxes, the finished file's checks |
 | `lenses_apart` | A render of a camera's pair whose two lenses' frames weren't at one time where the render joins them; the message gives the pair and both times |
+| `bad_profile` | A stitch profile `apply_profile` can't apply, at `edits[i].path`: not JSON, another format, a newer profile schema, a key unknown or missing, a name that isn't its file's or that no stitch profile may have, a malformed calibration hash, a geometry neither fitted nor the user's, or over 1 MiB (camera's `MAX_BYTES`); the message says which, in words that quote nothing of the file; it is never applied, and a dry run refuses it too |
 
 How the codes of media and render (the CLI's `--json`, D27, and
 `docs/cli-json.md`) become these:
@@ -762,6 +763,7 @@ and says what it left out or doubts. The tools' own codes:
 | `history_not_saved` | `edit`, `undo` | The project was saved but its history wasn't: `undo` can't take the step back |
 | `not_flushed` | `project`, `edit`, `undo` | The project was saved, but its folder couldn't be flushed to disk after: the change stands, so don't make it again, though a crash before the disk catches up could lose it |
 | `outside_trim` | `edit` | Keys or markers the edits left outside the clip's trim, which no render shows |
+| `other_calibration` | `edit` | `apply_profile` of a stitch profile saved for another calibration of the same camera (a factory recalibration): applied all the same, the message naming both calibration hashes; in a dry run too |
 | `sheet_left_out` | `compare` | `sheet` was asked for, but the video's shape leaves its tiles too small to label |
 
 The others are the CLI's, with the meanings `docs/cli-json.md` gives
