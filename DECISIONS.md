@@ -9817,6 +9817,19 @@ neither held nor led, so that the export's counts and tests stay the
 export's (`crates/app/tests/estimate_pace.rs`). The exposure analysis
 that would stand aside the same way is M3.15's.
 
+*Updated 2026-12-02 (M3.13's fix round):* which test holds which of the
+estimate's stand-asides. `crates/app/tests/estimate_pace.rs` plays
+before it presses, so it holds the one before track 0's decoder opens,
+in the window, beside the export's pace. `crates/app/tests/fine_tune.rs`'s
+`estimate_stands_aside_once_play_starts_mid_decode` runs the worker
+with no window on a `Pace` of its own and starts play while it decodes:
+once on track 0's frames and once on track 1's, it decodes no more than
+the frame in hand over 20 passes 10 ms apart, and goes on once paused;
+with the passes 150 ms apart, past `AT_MOST`, it decodes on, as the
+control must. The one before track 1's decoder opens, between the two,
+is held by no test: nothing outside the worker can start play at that
+moment. M3.15's analysis is to start play mid-run the same way.
+
 ## D57. Projects for agents: the folder handle, the lock, the history file, and the project tools
 
 *2026-10-31, A2 slices A2.1 (core), A2.2 (the tools) and A2.3 (the

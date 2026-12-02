@@ -7,13 +7,16 @@
 //! into the pane shows in the seam as the distance's term; Estimate
 //! distance finds q within 0.05 m⁻¹ of the truth's; and three Ctrl+Z put
 //! the planted tune back. The window is drawn for Pat at three of its
-//! answers. One window on lavapipe, so one test.
+//! answers. One window on lavapipe, so one test of it; beside it, with
+//! no window, Estimate distance's worker held where play starts while it
+//! decodes (M3.13's fix round).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -25,13 +28,20 @@ use serde_json::{Value, json};
 use spherecut_agent::rpc::CallCx;
 use spherecut_agent::{Options, Roots, ToolError};
 use spherecut_app::doc::{Doc, with_angle};
-use spherecut_app::fine_tune::{ESTIMATE_DISTANCE, ESTIMATE_STEP, MEASURE_SEAM, SEAM_DRAG_STEP};
+use spherecut_app::fine_tune::{
+    self, ESTIMATE_DISTANCE, ESTIMATE_STEP, EstimateError, MEASURE_SEAM, SEAM_DRAG_STEP,
+};
 use spherecut_app::stitch::{DISTANCE_METRES, DISTANCE_STEP, PANE};
 use spherecut_app::viewer;
 use spherecut_app::{AppState, SpherecutApp};
 use spherecut_core::blocking::{OnBlock, mark_ui_thread_with, unmark_ui_thread};
-use spherecut_core::project::{AnyValue, DualFisheye, Edit, Orient};
+use spherecut_core::project::{AnyValue, DualFisheye, Edit, Orient, Source};
+use spherecut_core::{Rational, Time};
+use spherecut_export::Pace;
+use spherecut_export::pace::AT_MOST;
 use spherecut_media::backend::FfmpegBackend;
+use spherecut_media::probe::probe;
+use spherecut_render::seam::fit::distance::Distance;
 use spherecut_render::seam::{Dominant, Reading};
 use spherecut_sphere::rig::{Rig, Tune};
 use spherecut_testkit::control::must_fail;
@@ -803,4 +813,236 @@ fn fine_tune_end_to_end_on_one_fixture() {
     );
     drop(h);
     unmark_ui_thread();
+}
+
+// M3.13's fix round (the review's T11): Estimate distance's worker held
+// where play starts while it decodes, with no window.
+
+/// The gap between the test's passes that say the viewer plays, well
+/// under `AT_MOST`.
+const PLAYING_GAP: Duration = Duration::from_millis(10);
+
+/// The control's gap between such passes, past `AT_MOST`:
+/// tests/estimate_pace.rs's `LAG_GAP`.
+const LAG_GAP: Duration = Duration::from_millis(150);
+
+/// The gap between the passes that say the viewer is paused.
+const PAUSED_GAP: Duration = Duration::from_millis(2);
+
+/// The playing passes the worker is watched over, after the two that
+/// hold it.
+const HELD_PASSES: usize = 20;
+
+/// Where on `common::near_long()`, 10 s long, the estimate is taken.
+const MID_S: i64 = 5;
+
+/// One run of Estimate distance's worker under the test's passes.
+struct MidDecode {
+    /// The frames decoded by the second playing pass.
+    n: u64,
+    /// Whether, over [`HELD_PASSES`] more playing passes, it decoded no
+    /// more than `n` + 1 frames and still ran.
+    held: Result<(), String>,
+    /// The gaps between the playing passes.
+    gaps: Vec<Duration>,
+    /// The frames decoded in all.
+    decoded: u64,
+    got: Result<Distance, EstimateError>,
+}
+
+impl MidDecode {
+    /// Whether every playing pass came under `AT_MOST` after the one
+    /// before: a pass that late lets the worker go on.
+    fn under(&self) -> Result<(), String> {
+        match self.gaps.iter().position(|g| *g >= AT_MOST) {
+            None => Ok(()),
+            Some(i) => Err(format!(
+                "playing pass gap {i} took {:?}, at or past AT_MOST's {AT_MOST:?}",
+                self.gaps[i]
+            )),
+        }
+    }
+
+    /// Whether the worker decoded again once the passes said the viewer
+    /// was paused, so that play started mid-decode, not after it.
+    fn mid_decode(&self) -> Result<(), String> {
+        if self.decoded > self.n + 1 {
+            Ok(())
+        } else {
+            Err(format!(
+                "{} frames decoded in all, {} by play's second pass: play came after the decode",
+                self.decoded, self.n
+            ))
+        }
+    }
+
+    fn print(&self, what: &str) {
+        let largest = self.gaps.iter().max().copied().unwrap_or_default();
+        eprintln!(
+            "{what}: {} frames by the second playing pass, {} in all; {} playing gaps, largest \
+             {:.1} ms; held: {:?}; q {:?}",
+            self.n,
+            self.decoded,
+            self.gaps.len(),
+            largest.as_secs_f64() * 1e3,
+            self.held,
+            self.got.as_ref().map(|d| d.q_per_m),
+        );
+    }
+}
+
+/// `common::near_long()`'s rig as the window builds it, of its project's
+/// camera source for the sides its file's probe gives, and the file's
+/// lens tracks.
+fn near_long_rig() -> (Rig, [u32; 2]) {
+    let fx = common::near_long();
+    let project = &fx.f.fixed;
+    let source = match &project
+        .media_by_id(project.the_clip().media)
+        .expect("near_long()'s media")
+        .source
+    {
+        Source::DualFisheye(d) => d.clone(),
+        other => panic!("near_long()'s source is no camera's pair: {other:?}"),
+    };
+    let report = probe(&fx.f.files.master).expect("near_long()'s probe");
+    let side = |track: usize| {
+        report
+            .streams
+            .iter()
+            .find(|s| s.index == track)
+            .and_then(|s| s.video.as_ref())
+            .unwrap_or_else(|| panic!("near_long() has no video stream {track}"))
+            .width
+    };
+    let rig = source
+        .rig([side(fx.tracks[0]), side(fx.tracks[1])])
+        .expect("near_long()'s rig");
+    (rig, fx.tracks.map(|t| u32::try_from(t).unwrap()))
+}
+
+/// Estimate distance's worker (`fine_tune::estimate`) on
+/// `common::near_long()` at [`MID_S`] with a pace of the test's own, on a
+/// thread of its own, as the window's runs: passes saying the viewer is
+/// paused every [`PAUSED_GAP`] until it has decoded more than `after`
+/// frames; then passes saying it plays, `gap` apart, and after the
+/// second the frames decoded, `n`; then over [`HELD_PASSES`] more,
+/// whether it decoded no more than `n` + 1 and still ran, up to the first
+/// time it didn't (a pass that finds the pace's state held by the worker
+/// takes no effect, as `Pace::pass` never waits, so the count is taken
+/// at the second, and the one frame in hand at a pass may end); then
+/// paused passes until it answers.
+fn play_mid_decode(after: u64, gap: Duration) -> MidDecode {
+    let (rig, tracks) = near_long_rig();
+    let master = &common::near_long().f.files.master;
+    let at = Time::seconds(Rational::from_integer(MID_S));
+    let pace = Pace::default();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let decoded = AtomicU64::new(0);
+    std::thread::scope(|s| {
+        let worker =
+            s.spawn(|| fine_tune::estimate(master, tracks, rig, at, &pace, &cancelled, &decoded));
+        let count = || decoded.load(Ordering::Relaxed);
+        let began = Instant::now();
+        while count() <= after {
+            assert!(
+                !worker.is_finished(),
+                "a broken precondition: the worker ended with {} frames decoded, not past {after}",
+                count()
+            );
+            assert!(
+                began.elapsed() < WAIT,
+                "{after} frames not decoded in {WAIT:?}"
+            );
+            pace.pass(false, false, false);
+            common::pace(PAUSED_GAP);
+        }
+        let mut gaps = Vec::new();
+        let mut last = Instant::now();
+        pace.pass(false, false, true);
+        let mut playing = |gaps: &mut Vec<Duration>| {
+            common::pace(gap);
+            gaps.push(last.elapsed());
+            pace.pass(false, false, true);
+            last = Instant::now();
+        };
+        playing(&mut gaps);
+        let n = count();
+        let mut held = Ok(());
+        for k in 1..=HELD_PASSES {
+            playing(&mut gaps);
+            let now = count();
+            if worker.is_finished() {
+                held = Err(format!(
+                    "the worker ended by playing pass {k}, {now} frames decoded"
+                ));
+                break;
+            }
+            if now > n + 1 {
+                held = Err(format!(
+                    "{now} frames decoded by playing pass {k}, past the {n} + 1 of the second"
+                ));
+                break;
+            }
+        }
+        while !worker.is_finished() {
+            assert!(began.elapsed() < WAIT, "no answer in {WAIT:?}");
+            pace.pass(false, false, false);
+            common::pace(PAUSED_GAP);
+        }
+        MidDecode {
+            n,
+            held,
+            gaps,
+            decoded: count(),
+            got: worker.join().unwrap(),
+        }
+    })
+}
+
+/// Estimate distance stands aside once play starts while it decodes
+/// (M3 plan 13.4 and 22.1's "no frame decoded while the viewer plays";
+/// M3.13's fix round, the review's T11), its pace driven by the test
+/// with no window, on `common::near_long()` at 5 s: paused passes until
+/// it has decoded a frame of track 0, then passes saying the viewer
+/// plays, 10 ms apart; from the second, over 20 more, it decodes no more
+/// than one frame, the one in hand, and still runs; then, paused again,
+/// it finds q within 0.05 m⁻¹ of the truth's. Again with play started
+/// once it has decoded three quarters of the frames the first run
+/// decoded in all, past track 0's (track 1 decodes the frames track 0
+/// does but the one past the window, so track 0's are half the total
+/// and one more at most), so that the per-frame stand-aside is held on
+/// track 1 too. The open of track 1, between the
+/// two, can't be timed from outside and isn't held here. Each run's
+/// playing passes came under `AT_MOST` and decoding went on once paused,
+/// its preconditions. Control: the playing passes 150 ms apart, past
+/// `AT_MOST`, the same held check must fail.
+#[test]
+fn estimate_stands_aside_once_play_starts_mid_decode() {
+    let _t = timed("estimate_stands_aside_once_play_starts_mid_decode");
+    let first = play_mid_decode(0, PLAYING_GAP);
+    first.print("track 0");
+    first.under().expect("a broken precondition");
+    first.mid_decode().expect("a broken precondition");
+    first.held.as_ref().unwrap();
+    let d = first.got.as_ref().unwrap();
+    found_the_distance(d.q_per_m).unwrap();
+
+    let second = play_mid_decode(first.decoded * 3 / 4, PLAYING_GAP);
+    second.print("track 1");
+    second.under().expect("a broken precondition");
+    second.mid_decode().expect("a broken precondition");
+    assert!(
+        second.n > first.decoded / 2 + 1,
+        "a broken precondition: play came at {} frames, in track 0's",
+        second.n
+    );
+    second.held.as_ref().unwrap();
+    assert_eq!(second.decoded, first.decoded, "the two runs' frames");
+    found_the_distance(second.got.as_ref().unwrap().q_per_m).unwrap();
+
+    let control = play_mid_decode(0, LAG_GAP);
+    control.print("control");
+    let why = must_fail("playing passes 150 ms apart", control.held);
+    eprintln!("control, passes 150 ms apart: {why}");
 }
