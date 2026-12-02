@@ -52,6 +52,10 @@ use spherecut_testkit::control::must_fail;
 /// largest plus 20 %, rounded up. M3 plan 19.6's "app kittests ≤ 10 s"
 /// row has no share left for M3.13 (amendment 12), so the binary's time
 /// is reported as growth of M3's; it is printed against, never enforced.
+/// With the stand-aside test of M3.13's fix round (2026-12-02), three
+/// runs alone took 7.08, 7.14 and 7.28 s by its clock (real 9.14, 7.43
+/// and 7.64 s), about 1 s more, since that test runs beside the end to
+/// end one; the budget is kept.
 const BUDGET_S: f64 = 7.5;
 
 /// When the binary's first test began.
