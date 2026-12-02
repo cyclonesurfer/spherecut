@@ -342,9 +342,11 @@ pub fn folder_name(camera: &Camera) -> Option<String> {
     (name.len() <= MAX_FOLDER_BYTES).then_some(name)
 }
 
-/// `root` joined with [`folder_name`]'s answer: a child of `root`, never
-/// outside it, so that only the camera's own stitch profiles are ever read
-/// (M3 plan 17). Pure.
+/// `root` joined with [`folder_name`]'s answer: a child of `root` by
+/// name, never outside it lexically, though a folder there that is a
+/// symbolic link is followed wherever it points (the module's rules). The
+/// name is the camera's alone, so another camera's stitch profiles are
+/// never offered (M3 plan 17). Pure.
 pub fn folder(root: &Path, camera: &Camera) -> Option<PathBuf> {
     Some(root.join(folder_name(camera)?))
 }

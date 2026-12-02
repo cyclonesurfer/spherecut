@@ -1082,10 +1082,11 @@ fn another_cameras_profile_isnt_applied() {
 }
 
 /// A camera's folder is named one to one from its make, model and
-/// serial, each escaped, and is a child of the root; a missing or empty
-/// part, or a name past 255 bytes, gives none. Control: two cameras whose
-/// parts joined with '-' alone collide get two folders, and the same
-/// one-to-one check run on that plain join fails.
+/// serial, each escaped, and is a child of the root by name (a folder
+/// that is a link is followed, as the linked profile's test holds); a
+/// missing or empty part, or a name past 255 bytes, gives none. Control:
+/// two cameras whose parts joined with '-' alone collide get two folders,
+/// and the same one-to-one check run on that plain join fails.
 #[test]
 fn the_camera_folder_is_named_one_to_one_and_stays_inside_the_root() {
     let _time = timed("the_camera_folder_is_named_one_to_one_and_stays_inside_the_root");
@@ -1202,10 +1203,18 @@ fn the_camera_folder_is_named_one_to_one_and_stays_inside_the_root() {
 /// new file, never writing through it as D16 writes an output, so the
 /// link's target is left as it was and a save writes nothing outside the
 /// camera's folder; a dangling link is replaced the same way, its target
-/// never made, and a link to what isn't a regular file (`/dev/null`)
-/// refuses the save and stays. The camera's folder is inside the root by
-/// name only: one that is itself a link is followed. Control: the
-/// "replaced" check run on the link before the save fails.
+/// never made, and a link to what isn't a regular file refuses the save
+/// and stays, with no temporary file left: `Io` with `InvalidInput` for
+/// `/dev/null`, and with `IsADirectory` for a folder. The camera's folder
+/// is inside the root by name only: one that is itself a link is
+/// followed. Controls, each the same check: the listing check on the
+/// folder listed before the link was made; the "replaced" check and the
+/// new bytes' check on the link before the save; the dangling check on
+/// the dangling link before its save, and handed a target that is there;
+/// the refusal check on a save of a plain name, handed a regular file for
+/// the link, with a temporary file left in the folder, and handed the
+/// other refusal's kind; and the linked folder's check before that
+/// camera's save.
 #[test]
 fn a_linked_profile_is_read_through_and_replaced_by_a_save() {
     let _time = timed("a_linked_profile_is_read_through_and_replaced_by_a_save");
@@ -1223,64 +1232,95 @@ fn a_linked_profile_is_read_through_and_replaced_by_a_save() {
     let was = profile::to_bytes(&p);
     std::fs::write(&target, &was).unwrap();
     let link = folder.join("Linked.json");
+    let unlinked = profile::list(&root, &camera).unwrap();
     std::os::unix::fs::symlink(&target, &link).unwrap();
     let listed = profile::list(&root, &camera).unwrap();
-    assert_eq!(
-        offered(&listed),
-        [("Linked", &ProfileRef::of("Linked", &was))]
-    );
-    // The control: before the save, the link is there.
-    let e = must_fail("the link before the save", replaced(&link, &target, &was));
-    eprintln!("control: {e}");
+    let want = ProfileRef::of("Linked", &was);
+    let offers_the_link = |listed: &[Listed]| offered(listed) == [("Linked", &want)];
+    assert!(offers_the_link(&listed), "{:?}", offered(&listed));
+    // The control: the folder listed before the link was made.
+    must_fail("the folder before the link", offers_the_link(&unlinked));
+    eprintln!("control: {:?} offered", offered(&unlinked));
     // A save of its name replaces the link, not its target.
     let later = Profile {
         saved: 2,
         ..p.clone()
     };
+    // The controls: before the save, the link is there, and reads as the
+    // target's bytes.
+    let e = must_fail("the link before the save", replaced(&link, &target, &was));
+    eprintln!("control: {e}");
+    let e = must_fail("the link's bytes before the save", holds(&link, &later));
+    eprintln!("control: {e}");
     let saved = profile::save(&root, &later).unwrap();
     assert_eq!(saved.path, link);
     replaced(&link, &target, &was).unwrap();
-    assert_eq!(std::fs::read(&link).unwrap(), profile::to_bytes(&later));
+    holds(&link, &later).unwrap();
 
     // A dangling link is replaced too, and its target never made.
     let nowhere = outside.join("nowhere.json");
     let dangling = folder.join("Dangling.json");
     std::os::unix::fs::symlink(&nowhere, &dangling).unwrap();
+    // The control: the dangling link before its save.
+    let e = must_fail(
+        "the dangling link before its save",
+        replaced_unmade(&dangling, &nowhere),
+    );
+    eprintln!("control: {e}");
     let named = |name: &str| Profile {
         name: name.into(),
         ..p.clone()
     };
     profile::save(&root, &named("Dangling")).unwrap();
-    assert!(
-        std::fs::symlink_metadata(&dangling)
-            .unwrap()
-            .file_type()
-            .is_file()
+    replaced_unmade(&dangling, &nowhere).unwrap();
+    // The control: the same check handed a target that is there.
+    let e = must_fail(
+        "a target that is there",
+        replaced_unmade(&dangling, &target),
     );
-    assert!(!nowhere.exists());
+    eprintln!("control: {e}");
 
-    // A link to what isn't a regular file refuses the save, and stays.
+    // A link to what isn't a regular file refuses the save, and stays,
+    // with no temporary file left: a device, and a folder.
     let null = folder.join("Null.json");
     std::os::unix::fs::symlink("/dev/null", &null).unwrap();
     let refused = profile::save(&root, &named("Null"));
-    assert!(
-        matches!(
-            refused,
-            Err(ProfileError::Io {
-                kind: io::ErrorKind::InvalidInput,
-                ..
-            })
-        ),
-        "{refused:?}"
+    let device = io::ErrorKind::InvalidInput;
+    refused_and_left(&refused, device, &null, &folder).unwrap();
+    eprintln!("{}", refused.as_ref().unwrap_err());
+    let to_folder = folder.join("Folder.json");
+    std::os::unix::fs::symlink(&outside, &to_folder).unwrap();
+    let refused_folder = profile::save(&root, &named("Folder"));
+    let a_folder = io::ErrorKind::IsADirectory;
+    refused_and_left(&refused_folder, a_folder, &to_folder, &folder).unwrap();
+    eprintln!("{}", refused_folder.as_ref().unwrap_err());
+    // The controls: a save of a plain name, which is made; a regular file
+    // handed as the link; a temporary file left in the folder; and the
+    // device's refusal handed the folder's kind.
+    let plain = profile::save(&root, &named("Plain"));
+    let e = must_fail(
+        "a save of a plain name",
+        refused_and_left(&plain, device, &null, &folder),
     );
-    eprintln!("{}", refused.unwrap_err());
-    assert!(
-        std::fs::symlink_metadata(&null)
-            .unwrap()
-            .file_type()
-            .is_symlink()
+    eprintln!("control: {e}");
+    let e = must_fail(
+        "a regular file for the link",
+        refused_and_left(&refused, device, &dangling, &folder),
     );
-    assert!(names_in(&folder).iter().all(|n| !is_temp_name(n)));
+    eprintln!("control: {e}");
+    let left = folder.join(".spherecut-0123456789abcdef.tmp");
+    std::fs::write(&left, b"").unwrap();
+    let e = must_fail(
+        "a temporary file left",
+        refused_and_left(&refused, device, &null, &folder),
+    );
+    eprintln!("control: {e}");
+    std::fs::remove_file(&left).unwrap();
+    let e = must_fail(
+        "the device's refusal taken for the folder's",
+        refused_and_left(&refused, a_folder, &null, &folder),
+    );
+    eprintln!("control: {e}");
 
     // A camera's folder that is a link is followed out of the root.
     let mut other = camera.clone();
@@ -1292,11 +1332,14 @@ fn a_linked_profile_is_read_through_and_replaced_by_a_save() {
         camera: other,
         ..p.clone()
     };
-    profile::save(&root, &theirs).unwrap();
-    assert_eq!(
-        std::fs::read(away.join("Linked.json")).unwrap(),
-        profile::to_bytes(&theirs)
+    // The control: the folder it points to, before that camera's save.
+    let e = must_fail(
+        "the linked folder before its save",
+        holds(&away.join("Linked.json"), &theirs),
     );
+    eprintln!("control: {e}");
+    profile::save(&root, &theirs).unwrap();
+    holds(&away.join("Linked.json"), &theirs).unwrap();
 }
 
 /// A stitch profile's name is 1 to 100 bytes with no `/`, NUL or other
@@ -2097,6 +2140,60 @@ fn replaced(link: &Path, target: &Path, was: &[u8]) -> Result<(), String> {
     }
     if std::fs::read(target).map_err(|e| e.to_string())? != was {
         return Err(format!("{} was written", target.display()));
+    }
+    Ok(())
+}
+
+/// The bytes' check: `file`, read as a read follows links, holds `p`'s
+/// bytes.
+fn holds(file: &Path, p: &Profile) -> Result<(), String> {
+    let got = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    if got == profile::to_bytes(p) {
+        Ok(())
+    } else {
+        Err(format!("{} holds other bytes", file.display()))
+    }
+}
+
+/// The dangling link's check: `link` is a regular file now, and `target`,
+/// which it pointed to, isn't there.
+fn replaced_unmade(link: &Path, target: &Path) -> Result<(), String> {
+    let kind = std::fs::symlink_metadata(link)
+        .map_err(|e| e.to_string())?
+        .file_type();
+    if !kind.is_file() {
+        return Err(format!("{} isn't a regular file: {kind:?}", link.display()));
+    }
+    if std::fs::symlink_metadata(target).is_ok() {
+        return Err(format!("{} is there", target.display()));
+    }
+    Ok(())
+}
+
+/// The refusal check: `refused`, a save over `link`, a link to what isn't
+/// a regular file, is `Io` with `kind`; `link` is still a link; and no
+/// temporary file is left in `folder`.
+fn refused_and_left(
+    refused: &Result<Saved, ProfileError>,
+    kind: io::ErrorKind,
+    link: &Path,
+    folder: &Path,
+) -> Result<(), String> {
+    if !matches!(refused, Err(ProfileError::Io { kind: k, .. }) if *k == kind) {
+        return Err(format!("{refused:?}, not Io with {kind:?}"));
+    }
+    let kind = std::fs::symlink_metadata(link)
+        .map_err(|e| e.to_string())?
+        .file_type();
+    if !kind.is_symlink() {
+        return Err(format!("{} isn't a link: {kind:?}", link.display()));
+    }
+    let left = names_in(folder)
+        .into_iter()
+        .filter(|n| is_temp_name(n))
+        .collect::<Vec<_>>();
+    if !left.is_empty() {
+        return Err(format!("{left:?} left in the folder"));
     }
     Ok(())
 }
