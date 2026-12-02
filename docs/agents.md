@@ -339,7 +339,11 @@ when a call gives `output` and `project` when it gives `create`, as are
   camera the table of cameras refuses to stitch, with the
   `not_stitchable` warning, which gives the table's reason. Mode
   `seam` refuses both at `mode`, as it refuses a file that is no
-  camera's pair: there is no stitch to measure. `seek` `keyframe`
+  camera's pair: there is no stitch to measure. That refusal says what
+  such a file is, as `view` would, and sends it where it can be seen:
+  a tagged equirect to `view`, `sphere` or `sheet`, anything else (an
+  LRV, a file with no spherical metadata, a GoPro or DJI pair) to
+  `raw`. `seek` `keyframe`
   lands lens 0 on its keyframe and decodes lens 1 exactly to that
   time, so the two always show one time. With `project` in place of
   `file`, the tiles are the project's render: its frames at the

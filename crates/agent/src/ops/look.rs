@@ -2063,31 +2063,52 @@ fn pair_times(entry: &mut Value, pair: &StillPair<'_>, d: &DecodedPair) -> Resul
 
 /// Why mode seam can't measure a file that isn't a stitched camera's
 /// pair, at `mode` (M3 plan 14), never falling back to raw as the other
-/// modes do: a file that is no camera's `pair` says how many video
-/// streams it has; a camera's pair that doesn't stitch, for want of a
+/// modes do. A file that is no Insta360 camera's `pair` is judged by its
+/// first video stream as view judges it ([`still::not_equirect_is`]): a
+/// tagged equirect says how many video streams it has and is sent to the
+/// modes that look at one; any other file is named in still's words for
+/// what it is and sent to mode raw, which shows a DJI or GoPro file's
+/// lenses and anything else as coded, since view, sphere and sheet refuse
+/// it too; and a file with no video stream gets look's words for one.
+/// Each says what is valid: an Insta360 camera's two-lens file, or a
+/// project of one. A camera's pair that doesn't stitch, for want of a
 /// calibration or because the table refuses its camera, is said in
 /// still's words for it ([`still::INSTA360_NO_CALIBRATION`],
 /// [`still::insta360_refused`] with the table's why) without their
 /// ": shown as its lenses", which a refusal makes untrue.
 fn seam_unmeasured(report: &ProbeReport, pair: bool) -> ToolError {
     if !pair {
-        let n = report
-            .streams
-            .iter()
-            .filter(|s| {
-                s.kind == StreamKind::Video && !s.disposition.iter().any(|d| d == "attached_pic")
-            })
-            .count();
-        let streams = if n == 1 { "stream" } else { "streams" };
-        return bad(
-            "mode",
-            format!(
-                "the file isn't a camera's pair of lenses (it has {n} video {streams}): seam \
-                 measures where a camera's two lenses meet"
+        let videos = still::video_streams(report);
+        let Some(first) = videos.first() else {
+            return file_failed(&still::failure("no_stream", "has no video stream"));
+        };
+        let (message, next) = match still::not_equirect_is(report, first) {
+            None => {
+                let n = videos.len();
+                let streams = if n == 1 { "stream" } else { "streams" };
+                (
+                    format!(
+                        "the file isn't a camera's pair of lenses (it has {n} video {streams}): \
+                         seam measures where a camera's two lenses meet"
+                    ),
+                    "mode view, sphere or sheet looks at it",
+                )
+            }
+            Some(is) => (
+                format!(
+                    "the file is {is}; seam measures where an Insta360 camera's two lenses meet"
+                ),
+                match report.camera.as_ref().map(|c| c.layout) {
+                    Some(CameraLayout::GoProEac | CameraLayout::DjiDualFisheye) => {
+                        "mode raw shows its lenses"
+                    }
+                    _ => "mode raw shows the picture as coded",
+                },
             ),
-        )
-        .valid("a camera's two-lens file, or a project of one")
-        .next("mode view, sphere or sheet looks at it");
+        };
+        return bad("mode", message)
+            .valid("an Insta360 camera's two-lens file, or a project of one")
+            .next(next);
     }
     let is = match still::pair_refused(report) {
         Some(why) => still::insta360_refused(why),

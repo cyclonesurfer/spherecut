@@ -36,7 +36,7 @@ use spherecut_render::{AdapterChoice, Depth, Filter, OutKind, Pixels, ViewParams
 use spherecut_sphere::orient::Ypr;
 use spherecut_sphere::perspective::{Lens, Projection as LensProjection};
 use spherecut_sphere::rig::{Rig, Tune};
-use spherecut_synth::insv::{Field, InsvFault, InsvSpec, write_insv};
+use spherecut_synth::insv::{Field, InsvFault, InsvSpec, LrvSpec, Quality, write_insv};
 use spherecut_synth::lens::{compose, x5_like, x5_like_planted};
 use spherecut_synth::media::{self, Codec, Spec};
 use spherecut_synth::project::{StitchFixture, stitch_fixture_with, truth_tune, x5_row_spec};
@@ -1917,20 +1917,49 @@ fn names_no_file(e: &ToolError) -> Result<(), String> {
 /// raw mode, as `tests/project.rs` has it.
 const RAW_VIEW: &str = "look at the file itself with mode \"raw\"";
 
+/// What mode seam's refusal of a file that is no Insta360 camera's pair
+/// says is valid.
+const SEAM_VALID: &str = "an Insta360 camera's two-lens file, or a project of one";
+
+/// The `next` of mode seam's refusal of a file that isn't a tagged
+/// equirect and has no lenses to show: what mode raw shows.
+const AS_CODED: &str = "mode raw shows the picture as coded";
+
+/// The `next` mode seam's refusal of a tagged equirect gives: the modes
+/// that look at one.
+const LOOKS_AT_IT: &str = "mode view, sphere or sheet looks at it";
+
+/// That `got` is refused with `valid` as what is valid.
+fn valid_is(got: &Result<(Value, Vec<Image>), ToolError>, valid: &str) -> Result<(), String> {
+    match got {
+        Err(e) if e.valid.as_deref() == Some(valid) => Ok(()),
+        Err(e) => Err(format!("valid {:?}", e.valid)),
+        Ok(_) => Err("answered".to_owned()),
+    }
+}
+
 /// Mode seam refuses what it can't measure, each with its code, argument
-/// and words: a file of one stream, a pair with no calibration and a
-/// camera the table refuses (no stitch to measure, in still's words
-/// without "shown as its lenses"), all at `mode`; a project of one
-/// equirect at `mode`; a project of a pair whose lenses the frame lock
-/// refuses at `project`, in the export's words; and before any file
-/// opens, a view, `assume_equirect` and three times. Controls: each
+/// and words: a tagged equirect file of one stream, sent to the modes
+/// that look at one; an untagged 2:1 file and an X5's LRV, each named in
+/// still's words for what it is and sent to mode raw, which shows the
+/// picture as coded, since view, sphere and sheet refuse them too
+/// (not_equirect); a pair with no calibration and a camera the table
+/// refuses (no stitch to measure, in still's words without "shown as its
+/// lenses"), all at `mode`; a project of one equirect at `mode`; a
+/// project of a pair whose lenses the frame lock refuses at `project`, in
+/// the export's words; and before any file opens, a view,
+/// `assume_equirect` and three times. The three files that are no
+/// Insta360 pair give [`SEAM_VALID`] as what is valid. Controls: each
 /// request made valid (`InsvSpec::small()`'s file for the file rows, at
-/// 384², whose call's time and reading are printed; the rolled project
-/// for the equirect one; the lock's row with the lock's comparison off on
-/// this thread; the view taken out, `assume_equirect` false and two
-/// times), each answering, through the same check. No refusal names a
-/// file (F051); its control is the lock's refusal worded by its file's
-/// path.
+/// 384², whose call's time and reading are printed; the tagged file for
+/// the untagged one; the LRV's own master for the LRV; the rolled
+/// project for the equirect one; the lock's row with the lock's
+/// comparison off on this thread; the view taken out, `assume_equirect`
+/// false and two times), each answering or refused otherwise, through
+/// the same check; the untagged row through the next it gave before (the
+/// tagged file's); and the uncalibrated pair's refusal through the valid
+/// check. No refusal names a file (F051); its control is the lock's
+/// refusal worded by its file's path.
 #[test]
 fn look_seam_refuses_what_it_cannot_measure() {
     use spherecut_export::source::switch;
@@ -1958,7 +1987,21 @@ fn look_seam_refuses_what_it_cannot_measure() {
         frames: 4,
         ..InsvSpec::small()
     };
-    let stss_file = write_insv(&stss, &dir.0.join("stss")).unwrap().master;
+    let with_lrv = InsvSpec {
+        frames: 2,
+        lrv: Some(LrvSpec {
+            side: 64,
+            quality: Quality::Lossless,
+        }),
+        ..InsvSpec::small()
+    };
+    let (stss_file, with_lrv) = std::thread::scope(|s| {
+        let stss = s.spawn(|| write_insv(&stss, &dir.0.join("stss")).unwrap().master);
+        let with_lrv = s.spawn(|| write_insv(&with_lrv, &dir.0.join("lrv")).unwrap());
+        (stss.join().unwrap(), with_lrv.join().unwrap())
+    });
+    let lrv = with_lrv.lrv.clone().expect("the spec asked for an LRV");
+    let plain = grid(&dir.0, "plain", (256, 128), 4, true);
     let unlocked = project("stss.spherecut", &stss_file);
     let seam = |tools: &Spherecut, args: Value| {
         let mut args = args;
@@ -1978,6 +2021,8 @@ fn look_seam_refuses_what_it_cannot_measure() {
     };
 
     let one_stream = seam(&dir.tools(), json!({"file": clip}));
+    let untagged = seam(&dir.tools(), json!({"file": plain}));
+    let companion = seam(&dir.tools(), json!({"file": lrv}));
     let uncalibrated = seam(&insvs, json!({"file": insv().uncalibrated}));
     let refused = seam(&insvs, json!({"file": refused_file()}));
     let flat = seam(&dir.tools(), json!({"project": equirect}));
@@ -1987,14 +2032,35 @@ fn look_seam_refuses_what_it_cannot_measure() {
     let viewed = seam(&insvs, small(json!({"view": {"yaw": 90}})));
     let assumed = seam(&insvs, small(json!({"assume_equirect": true})));
     let three = seam(&insvs, small(json!({"times": ["0", "1f", "2f"]})));
-    let rows: [(&str, &_, &str, &str, String, Option<&str>); 8] = [
+    let untagged_words = "the file is 256x128, 2:1, but has no spherical metadata, so it may not \
+                          be an equirect; seam measures where an Insta360 camera's two lenses meet";
+    let rows: [(&str, &_, &str, &str, String, Option<&str>); 10] = [
         (
             "one stream",
             &one_stream,
             codes::BAD_ARGUMENT,
             "mode",
             "isn't a camera's pair of lenses (it has 1 video stream)".to_owned(),
-            Some("mode view, sphere or sheet looks at it"),
+            Some(LOOKS_AT_IT),
+        ),
+        (
+            "an untagged file",
+            &untagged,
+            codes::BAD_ARGUMENT,
+            "mode",
+            untagged_words.to_owned(),
+            Some(AS_CODED),
+        ),
+        (
+            "an LRV",
+            &companion,
+            codes::BAD_ARGUMENT,
+            "mode",
+            "the file is Insta360 low-resolution companion (an LRV proxy), not a stitched \
+             equirect: M3 uses these as proxies; seam measures where an Insta360 camera's two \
+             lenses meet"
+                .to_owned(),
+            Some(AS_CODED),
         ),
         (
             "no calibration",
@@ -2063,6 +2129,31 @@ fn look_seam_refuses_what_it_cannot_measure() {
         );
         names_no_file(e).unwrap_or_else(|m| panic!("{name}: {m}"));
     }
+    for (name, got) in [
+        ("one stream", &one_stream),
+        ("an untagged file", &untagged),
+        ("an LRV", &companion),
+    ] {
+        valid_is(got, SEAM_VALID).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+    let missed = must_fail(
+        "the uncalibrated pair's refusal through the valid check",
+        valid_is(&uncalibrated, SEAM_VALID),
+    );
+    eprintln!("control, the uncalibrated pair's valid: {missed}");
+    // Control: the untagged file sent where the tagged one is, as it was
+    // before, to modes that refuse it.
+    let missed = must_fail(
+        "the untagged file sent to view, sphere or sheet",
+        refused_so(
+            &untagged,
+            codes::BAD_ARGUMENT,
+            "mode",
+            untagged_words,
+            Some(LOOKS_AT_IT),
+        ),
+    );
+    eprintln!("control, the untagged file's old next: {missed}");
     // Control: the lock's row worded by its file's path, as F051 forbids.
     let named = must_fail(
         "a refusal that names its file",
@@ -2090,6 +2181,7 @@ fn look_seam_refuses_what_it_cannot_measure() {
         );
     }
     let two = seam(&insvs, small(json!({"times": ["0", "1f"]})));
+    let lrv_master = seam(&dir.tools(), json!({"file": with_lrv.master}));
     let rolled = seam(&insvs, json!({"project": files.rolled_project}));
     let unswitched = {
         let _skipping = switch::skip(switch::ALL);
@@ -2097,6 +2189,7 @@ fn look_seam_refuses_what_it_cannot_measure() {
     };
     for (name, control) in [
         ("two times", &two),
+        ("the LRV's master", &lrv_master),
         ("the rolled project", &rolled),
         ("the lock's row with the lock's comparison off", &unswitched),
     ] {
@@ -2110,6 +2203,8 @@ fn look_seam_refuses_what_it_cannot_measure() {
     }
     let controls = [
         &valid,
+        &one_stream,
+        &lrv_master,
         &valid,
         &valid,
         &rolled,
