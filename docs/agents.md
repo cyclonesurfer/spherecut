@@ -683,6 +683,9 @@ instead:
 | Shift+Alt with a vertical drag near the seam, which changes the distance | `set_stitch` with the whole `tune`, its `q_per_m` changed |
 | The Stitch pane's Measure seam | `look` with `mode: "seam"`: its `seams` give the numbers and the hint |
 | The Stitch pane's Estimate distance | No one tool: `look` with `mode: "seam"`, then `set_stitch` with the whole `tune` and `q_per_m` stepped, looking again while a0 ("scale or distance", whose hint's `field` is `q_per_m`, with no `change`) falls; or the window |
+| In the Stitch pane, the Profile line: Apply… (M3.16) | `edit` with `apply_profile` and the stitch profile's path beneath a read root |
+| The Profile line's Save profile as… and Use for this camera | None: they write the camera's stitch folder, not a project |
+| A camera's file opened as a new project with its camera's default stitch profile | None: `project` with `create` applies no profile; `edit` with `apply_profile` after it |
 | The overlay (F3), Settings (anisotropic filtering among them), the sphere overview, the equirect preview, View ▸ Raw lenses, the Stitch pane's seam view, loop (Ctrl+L), the panes' layout, Help, Quit | None: they change no project and no file |
 
 Each milestone's review checks this list against the window until M5's

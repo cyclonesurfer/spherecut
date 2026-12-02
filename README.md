@@ -10,14 +10,16 @@ with FFmpeg: in software, or on the GPU through Vulkan Video or VA-API.
 It runs offline: no accounts, no telemetry, no network access.
 
 **Status: early.** M3, stitching a camera's raw files, is under way:
-M3.0 to M3.11 and M3.13 are in: an Insta360 X5's file stitches, on the
-GPU, in the viewer and in its exports from the window,
+M3.0 to M3.11, M3.13 and M3.16 are in: an Insta360 X5's file stitches,
+on the GPU, in the viewer and in its exports from the window,
 `spherecut render` and agents, with a Stitch pane to tune it (a seam
 number with its biggest term and a hint, from Measure seam and from
 look's mode `seam` for agents; an Alt-drag that turns lens B on the
 seam; and Estimate distance, which sets the seam's distance or says why
-it can't) and the geometry M3.6's fit on two of Pat's clips left it,
-which is provisional until two more takes settle it (M3.12). M0
+it can't), a tune saved as a stitch profile for the camera's serial,
+which later clips from that camera open with (M3.16), and the geometry
+M3.6's fit on two of Pat's clips left it, which is provisional until
+two more takes settle it (M3.12). M0
 (foundations) is done. M1 (the viewer) is done, its last hardware rows
 waiting on huginn's run. M2 (reframing and export) has all its code in
 (M2.1 to M2.10); the project format (Pat's call), and huginn's 4K30
@@ -45,7 +47,15 @@ today:
   2 s of the clip around the playhead, one undo step, waiting while the
   viewer plays, or says why it can't: a scene more than about 1 m⁻¹ from
   the distance set now, or a seam a turn of lens B leaves out of line,
-  or fewer than 8 of the seam's 24 sectors measured (M3.13). A
+  or fewer than 8 of the seam's 24 sectors measured (M3.13). Its
+  Profile line saves the tune as a stitch profile for the camera (Save
+  profile as…), applies a saved one (Apply…), one undo step, and makes
+  one the camera's default (Use for this camera), which a later clip
+  from that camera opens with, its first step, undone by the notice's
+  Undo (M3.16, DECISIONS D73). Profiles are files you keep: a folder
+  for each camera, named by its make, model and serial, in
+  `$XDG_CONFIG_HOME/spherecut/stitch`, else
+  `~/.config/spherecut/stitch`. A
   camera file without a calibration, a camera the built-in table doesn't
   stitch, or lenses that won't play as pairs show as lenses, with a
   notice that says why.

@@ -7,8 +7,8 @@ questions last. M1's plan reserved D27 to D37 (`docs/design/m1-plan.md`,
 section 0), so each of those lands in its place with its slice, and D38
 came before some of them. M3's plan reserves D60 to D76 for M3's slices
 (`docs/design/m3-plan.md`, section 23), so a number there with no
-heading belongs to a slice not yet built (D71 to D76); D69 came from
-M3.11, D77 from M3.8, D78 from the review-fix slice and D79 from the
+heading belongs to a slice not yet built (D71, D72 and D74 to D76); D69 came from
+M3.11, D73 from M3.16, D77 from M3.8, D78 from the review-fix slice and D79 from the
 VA-API stall slice. M4's plan takes D100 upward (`docs/design/m4-plan.md`,
 section 13), while M3 keeps D80 to D99. Superseded
 entries stay and say so.
@@ -85,6 +85,7 @@ Index:
 - D68. Schema 2: each media's source, with the calibration, geometry, tune and gains its render reads
 - D69. Export from the pair
 - D70. The viewer and the Stitch pane: a camera's pair stitched by default, its lenses one toggle away, each change one undo step
+- D73. Stitch profiles: a camera's tune kept by its serial in the XDG config, applied by copy with provenance, a default for its new clips
 - D77. A slot's 8-bit planes can't be rendered to: RADV's DCC and odin's wrong luma blocks
 - D78. An independent check on GitHub's runner
 - D79. The VA-API copy path's stall: a shared VM's page-table gate, and draining VCN before each download
@@ -1156,6 +1157,22 @@ file a user hands it, so no hostile `moov` reaches it. Keeping the
 sample tables as ranges into the one buffer would bring probe's peak to
 the limit; nothing does that yet.
 
+*Updated 2026-12-02 by D73 (M3.16):* camera's stitch profile store
+(`camera::profile`) keeps the same rule, that a hostile file costs
+bounded time and memory, with limits of its own: a profile's file of at
+most 1 MiB (`MAX_BYTES`), opened through `core::fs::open_regular`,
+which never waits on what the path names (a FIFO, a folder or a device
+is `NotAFile`) and refuses a larger file by its size before anything is
+allocated for its bytes (`TooLarge`), and read to at most `MAX_BYTES`
+and one byte more where the caller opened it (`read`); a profile's
+name of 1 to 100 bytes (`MAX_NAME_BYTES`), its file's stem, and a
+`default` mark of at most 101 bytes, a name and its newline; and a camera
+folder's name of at most 255 bytes, Linux's `NAME_MAX`, escaped one to
+one from the camera's make, model and serial, strings of up to 4 KiB
+each by the trailer's `MAX_STRING` above, so a camera whose folder's
+name would be longer has no folder (`NoFolder`), never a cut one. Each
+refusal is a `ProfileError` whose words quote no file text.
+
 ## D16. `inject` and `Mp4Writer` write atomically
 
 *2026-10-23, M0. Updates D4.*
@@ -1583,8 +1600,8 @@ rest, with the versions in `Cargo.lock`:
 | libc 0.2.191 | cli, media | `sigaction(2)` for `spherecut frame`'s SIGINT handler, in `cli::interrupt`, one of the binary's two FFI modules (D28): the handler only stores to an atomic. `_exit(2)` in `cli::exit`, the other, for `spherecut mcp` when a call is stuck (D44). In media's `ffi`, `mmap`, `madvise` and `munmap` for the download pool's buffers on huge pages (D30). It was already in the tree through ffmpeg-sys-next, ffmpeg-next, wgpu-hal and parking_lot_core, so it adds no crate |
 | pollster 1.0.1 | render | Blocks on wgpu's few futures (enumerating adapters, the device, error scopes) in headless code, without an async runtime |
 | rustix 1.1.6 (std, fs, stdio) | agent, cli, core | `openat2` below a root, a directory read through its descriptor (A1's roots, D43), and `spherecut mcp`'s stdout guard: the protocol's copy of fd 1 (`fcntl_dupfd_cloexec`) and fd 1 pointed at stderr (`dup2_stdout`); in core (M2.4), the temporary-file sweep's `O_NOFOLLOW` and `O_NONBLOCK` and `statvfs` for an export's free space (D16), all without `unsafe`. Pinned with `=` to the version already in the tree through tempfile and the Wayland crates, so it adds no crate; 1.1.6 since 2026-11-11 (from 1.1.5), for RUSTSEC-2026-0486 in rustix's xattr functions, which nothing here calls |
-| serde 1.0.229 (derive) | core, sphere, media, render, cli, agent | Serializable time types, `Projection`, the probe and doctor reports, the CLI's JSON envelope (D27), and the agent's requests |
-| serde_json 1.0.154 (float_roundtrip) | cli, agent, core; render (dev) | `--json` output, through the `contract` module (D27), the MCP server's messages, schemas and results (D43, D44), and the project file (D47), whose floats `float_roundtrip` reads back bit for bit. core's tests round-trip `ColorInfo` through JSON as the CLI will write it, and render's goldens read and write their manifest (D32). xtask reads cargo's JSON with a small field reader instead |
+| serde 1.0.229 (derive) | core, sphere, media, render, cli, agent, camera | Serializable time types, `Projection`, the probe and doctor reports, the CLI's JSON envelope (D27), and the agent's requests |
+| serde_json 1.0.154 (float_roundtrip) | cli, agent, core, camera; render (dev) | `--json` output, through the `contract` module (D27), the MCP server's messages, schemas and results (D43, D44), and the project file (D47), whose floats `float_roundtrip` reads back bit for bit. core's tests round-trip `ColorInfo` through JSON as the CLI will write it, and render's goldens read and write their manifest (D32). xtask reads cargo's JSON with a small field reader instead |
 | thiserror 2.0.21 | core, media, synth, render, playback, audio, agent, camera, cli | Typed library errors without hand-written `Display` impls |
 | tracing 0.1.44 | core, media, cli, render, playback, audio, agent | Structured logging, and the target for FFmpeg's log (D12). core logs only what `fs::TempFile` can't clean up (M1 slice 4) |
 | tracing-core 0.1.36 | media | The `Subscriber` items (`span::Current`, `callsite::rebuild_interest_cache`) that the thread-local FFmpeg log capture of doctor and probe needs. It was already in the tree through `tracing` |
@@ -1679,6 +1696,13 @@ by its `--second`, with serde_json, which cli had. cli joins
 thiserror's: `rig-fit`'s library half, `cli::fit`, is a library module
 with a typed error, `FitCliError`, where the rest of cli reports
 through anyhow at the program's edge.
+
+*Updated 2026-12-02 by D73 (M3.16):* camera takes serde (derive) and
+serde_json from the workspace table, for the stitch profile's file
+(`camera::profile`'s `to_bytes` and `parse`), so their rows above name
+camera. No crate is new; `Cargo.lock` gains three lines, camera's two
+edges and render's dev-dependency on camera (D28), and the app's edge
+to camera moves from its dev-dependencies to its dependencies.
 
 ## D23. Agent integration: an MCP server and the JSON CLI
 
@@ -2683,6 +2707,20 @@ takes the row as printed (D64's note of 2026-11-29). The fit
 itself went where D61 put it, in render (`seam::fit`); cli decodes,
 calls it and writes what it found. The `fit` feature gates the
 `rig-fit` binary alone, and adds no dependency.
+
+*Updated 2026-12-02 by D73 (M3.16):* core gains `dirs`, the user's
+folders by the XDG rule (`home`, `config_home` and `data_home`, over
+pure forms that take the environment as a getter), and `fs` gains
+`open_regular`, which opens a file only when it is a regular one of at
+most a given size, without waiting on what its path names. camera
+gains `profile`, the stitch profile store: the one module of camera
+that opens files by path, and only beneath a root its caller gives
+(its trailer readers take `impl Read + Seek`, D62). The app depends on
+camera normally, beside app → media → camera, for the store's jobs
+(camera was only its tests' before), so ARCHITECTURE.md's crate map
+gives the app camera; render takes camera as a dev-dependency, for its
+test that a project renders the same once its profile is deleted. No
+crate is new and no `unsafe` comes in.
 
 ## D29. MediaBackend and frame-exact seek
 
@@ -7998,6 +8036,17 @@ guarantee.
 Revisit if: `/proc` can't be relied on (a sandbox without it), or M2's
 projects open media through the same path.
 
+*Updated 2026-12-02 by D73 (M3.16):* `edit`'s `apply_profile` opens a
+stitch profile by its path as every file is opened, through
+`Roots::open_file`, beneath a read root or the write root, which is
+read from too, and reads it through the descriptor the roots opened,
+never by its path again; a path outside them is `outside_roots` at
+`edits[i].path`. The window's stitch folder,
+`$XDG_CONFIG_HOME/spherecut/stitch` or `~/.config/spherecut/stitch`,
+lies beneath no root unless the user names it with `--read-root`, so
+an agent reaches the user's stitch profiles only when given them, and
+`project create` applies no default for the same reason.
+
 ## D46. A1's analyze and check: what each measures
 
 *2026-10-30, A1.5 (analyze) and A1.6 (check). From
@@ -10061,6 +10110,23 @@ file is tagged, and say "renders it ... all the same" only of one
 nothing refuses (the M3.11 review's R5). No tool's description or
 schema changed.
 
+*Updated 2026-12-02 by D73 (M3.16):* `edit` takes one op that is no
+core `Edit`: `apply_profile {media, path}`, the server's third expanded
+form after `add_media`'s path and `set_source`'s camera form, and the
+first with no `Edit` variant of its own. The server checks the media,
+opens the stitch profile beneath the roots by its path, as `add_media`
+takes a path probed beneath them, and records the one `Edit` it stands
+for (`set_stitch`, or `set_source` for a profile with a geometry) with
+the profile named as its provenance, labelled "Apply profile" when it
+is the call's only op. The edit reference lists `Edit`'s ops in
+`Edit`'s order and then the server's own, `reference::SERVER_OPS`, so
+"in `Edit`'s order" above now reads `Edit::OPS` then `SERVER_OPS`, and
+the reference test holds that order: `apply_profile` comes last, after
+`set_caps`, its example naming media 12 and `profiles/indoor.json`,
+which the tool tests write beside the fixture project, apply and take
+back as every op's. D73 has its refusals (`bad_profile` new, last in
+`codes::ALL`) and the `other_calibration` warning.
+
 ## D58. Render jobs: the job table, ids, the queue, cancel and the server's end, the output beneath the write root
 
 *2026-10-31, A2 slice A2.4. The A2 plan, `docs/design/a2-plan.md`
@@ -10534,6 +10600,24 @@ Insta360 bodies walk their records from the end) or without footers
 (the Antigravity A1), which the reader refuses, the first as
 `IndexFooter`, a footer at EOF − 78 that isn't an index's; or M4 takes
 telemetry-parser up for the IMU.
+
+*Updated 2026-12-02 by D73 (M3.16):* the stitch profiles came as
+M3.16's `camera::profile`, and not as `impl Read + Seek` readers.
+`read(r, stem)`, which takes an `impl Read` its caller opened, is the
+one reader form, and agents call it on what their roots opened (D45);
+the store's own calls take a path or a root their caller gives: `load`
+opens its file through `core::fs::open_regular`, `list` reads the
+camera's folder and loads each file in it, `save` writes through
+`TempFile::persist_replace` (D16), and `mark_default` and `default_of`
+write and read the `default` mark. What the Inputs bullet says of their
+`may_block` holds: `read`, `load`, `list`, `save`, `mark_default` and
+`default_of` each call it first, with words of their own ("reading a
+stitch profile", "loading a stitch profile", "listing stitch
+profiles", "saving a stitch profile", "marking a camera's default
+stitch profile", "reading a camera's default stitch profile"), so one
+called on the UI thread panics in a debug build; `edits`, which reads
+nothing, calls none, and the window runs the others only on its
+profile jobs.
 
 ## D63. The lens model: one canonical distortion under every reading, an inverse that repeats to 1e-12
 
@@ -13905,6 +13989,170 @@ window writes the unit "/m", as the estimate's line already did
 (`stitch::drawable`, `stitch::PER_METRE`); core's words are as they
 were. The Distance
 slider draws no value or unit, so it showed none.
+
+*Updated 2026-12-02 by D73 (M3.16):* "M3.16 the pane's ... Profile
+line" has come. In the pair branch, after the Seam line's Measure seam
+and Estimate distance (M3.13's `fine_tune::rows_ui`), the pane ends
+with "Profile: <name>" ("none" with no profile), Apply… (13.3's "Apply
+▾": egui's bundled fonts have no ▾, and kittest refuses a missing
+glyph), Save profile as… and Use for this camera, inside 960 × 600
+(`the_pane_fits_a_960_by_600_window` lists 39 controls, these three
+last). Apply… lists the camera's stitch profiles on a job ("Reading
+profiles…"), a corrupt one disabled with its error as its hover, and
+applies one as one undo step, "Apply profile <name>"; Save profile as…
+opens "Save stitch profile", a taken name asking "A profile of that
+name exists. Replace it?"; Use for this camera, disabled until a
+profile is saved or applied ("Save or apply a profile first"), marks
+it the serial's default, which a new project of that camera's file
+opens with as its clean first step under the notice "Opened with this
+camera's stitch profile", whose Undo takes it back. Each disabled
+button says why in its AccessKit description, as M3.13's rows do: no
+configuration folder or a smoke run, or a camera with no stitch
+profile folder. Every profile read or write runs on a profile job; D73
+has the rest. M3.15's Exposure line is still to come, between Estimate
+distance and the Profile line.
+
+## D73. Stitch profiles: a camera's tune kept by its serial in the XDG config, applied by copy with provenance, a default for its new clips
+
+*2026-12-02, M3.16. From `docs/design/m3-plan.md` section 17, its D73
+(section 23), 13.3's Profile line, 13.5's slow profile directory and
+14's `apply_profile` row. Updates D15, D22, D28, D45, D57, D62 and
+D70, whose notes of this date say what changed in each.*
+
+What, as `crates/core`, `crates/camera`, `crates/app` and
+`crates/agent` have it:
+
+- **The user's folders** (`core::dirs`): section 17's two,
+  `config_home` (an absolute `XDG_CONFIG_HOME`, else an absolute `HOME`
+  joined with `.config`, else none) and `data_home` (`XDG_DATA_HOME`,
+  else `.local/share` under `HOME`), and a third, `home`, for the CLI's
+  install-skill, whose two links are made under `HOME` and whose words
+  name it. Each sits over a pure `*_from` form that takes the
+  environment as a getter, since no test can set a variable (edition
+  2024's `set_var` is unsafe, and core forbids unsafe); a relative or
+  empty value counts as unset, as the XDG rule has it.
+  `cli/src/skill.rs`'s `Places::from_env` is on them and reads no
+  variable of its own, its words, output and three tests as they were.
+- **The store** (`camera::profile`, the one module of camera that opens
+  files by path, and only beneath a root its caller gives):
+  `root(config_home)` is `<config home>/spherecut/stitch`, a camera's
+  folder in it is `<make>-<model>-<serial>`, each part escaped one to
+  one (`%` and two hex digits for `%`, `-`, `/`, a control byte and a
+  leading `.`), so the X5's is `Insta360-Insta360 X5-<serial>`, the
+  vendor named twice, and each profile is `<name>.json` there. A camera
+  with a part missing or empty, or whose folder's name would be over
+  255 bytes, has no folder (`NoFolder`): the window offers it no
+  profile and says why, and an agent can still apply one by path.
+- **The file**, `spherecut.stitch-profile` schema 1: `format`,
+  `schema`, `name`, `camera`, `calibration_hash`, `geometry`, `tune`
+  and `saved`, every key present and none unknown, `geometry` null
+  where there is none as D68 writes every source key, pretty JSON
+  ending in a newline. The name is the file's stem (else
+  `NameDiffers`), so the window's list and an agent's path agree, and
+  1 to 100 bytes (`MAX_NAME_BYTES`) of UTF-8 with no `/`, control
+  character or leading `.`; the calibration hash is 16 lowercase hex
+  digits, so a warning can quote it raw; `saved` is whole Unix seconds
+  the caller gives, the workspace having no date crate. A file is at
+  most 1 MiB (`MAX_BYTES`), opened through `core::fs::open_regular`,
+  which never waits on what the path names and refuses a larger file by
+  its size. A newer schema is `Newer`, never damage; a schema below 1 or
+  not a whole number is `NotAProfile`. A geometry is kept only when it
+  is `Fitted` or the user's (8.7), so an X5 profile holds the tune alone
+  while the X5's row is provisional, and never the gains or a clip's
+  exposure (11.1). `save` checks with `parse` that what it would write
+  reads back, so a bad name, hash or number writes nothing, then writes
+  through `TempFile::persist_replace` (D16); folders are made with the
+  default mode. `list` gives every `<name>.json` of the camera's folder
+  in the names' byte order, a corrupt one with its error, never applied.
+- **Applying** (`profile::edits`, which reads nothing): another
+  camera's profile is refused by the part that differs (make, model or
+  serial; the firmware is kept and never compared). A profile of the
+  tune alone is one `set_stitch` with the tune and no gains, and one
+  with a geometry is one `set_source` carrying the geometry and the
+  tune, section 17's two edits' end state in one step, since
+  `validate` runs after each edit and could refuse between them. Either
+  carries `ProfileRef { name, hash }`, the hash FNV-1a of the file's
+  bytes as read: the project keeps its own copy, and the name only as
+  provenance, so a later edit of the profile, or its deletion, changes
+  no project and no render (section 17's tests 3 and 4, in camera's
+  and render's tests and through the binaries in cli's
+  `tests/profile.rs`), and a hand edit of the tune clears the
+  reference. A profile saved for another calibration hash (a factory
+  recalibration) applies all the same, with a warning naming both
+  hashes.
+- **The default** (`mark_default`, `default_of`): a file named `default`
+  in the camera's folder, holding the profile's name and a newline,
+  written atomically. The window applies it to its untitled project of
+  a camera's file alone (not to "Stitch it", a loaded project or
+  agents' `create`), as the new project's first undo step with the doc
+  counted clean (`Doc::mark_clean`), under an Info notice "Opened with
+  this camera's stitch profile" whose Undo takes it back; a missing,
+  corrupt or refused default is a warning, with nothing applied and the
+  doc clean.
+- **The window** (`crate::profile`): the Stitch pane's pair branch ends
+  with "Profile: <name>" ("none" with no profile) and Apply… (13.3's
+  "Apply ▾", which egui's bundled fonts can't draw), Save profile as…
+  (its window "Save stitch profile", apart from the File menu's "Save
+  as…") and Use for this camera, after Measure seam and Estimate
+  distance (D70's note of this date). Every store call runs on a
+  profile job, never the UI thread: `Reframe::profile_pending`, beside
+  `pending`, keeps the idle window repainting; the jobs are joined at
+  exit; and `Controls.profile_hold` is the tests' slow profile
+  directory (`never_blocks_profile.rs`). The root is `root_for`'s:
+  `$XDG_CONFIG_HOME/spherecut/stitch`, else
+  `~/.config/spherecut/stitch`, none with neither and none under
+  `--smoke`; eframe's storage holds no profile. The app depends on
+  camera for the store.
+- **Agents** (`edit`'s `apply_profile {media, path}`, the server's own
+  op, `reference::SERVER_OPS`): the media is checked first, then the
+  file is opened by its path beneath the roots (`Roots::open_file`, the
+  write root read from too, D45), held to `MAX_BYTES` and read through
+  the descriptor the roots opened, then `profile::read` and `edits`, as
+  one undo step labelled "Apply profile". A corrupt profile is the new
+  code `bad_profile` at `edits[i].path`, in camera's words, in dry runs
+  too; another camera's is `bad_edit` `invalid`, naming the part and no
+  value; a geometry profile beside another edit of its media is
+  `bad_argument`; another calibration's applies with the
+  `other_calibration` warning naming both hashes. `project create`
+  applies no default: the store lies beneath no root unless the user
+  names one, and its folder's name holds the serial, which the summary
+  never gives.
+
+Why: a lens pair's calibration is the unit's own (section 17's [F]),
+so a tune made on one take fits the next takes of that body and of no
+other: keying the folder by make, model and serial offers only that
+camera's profiles, and the calibration hash tells a factory
+recalibration from another camera. Applying by copy, the profile named
+and its bytes hashed, keeps a project whole: it renders the same
+without the profile, after the profile changes and in agents' hands,
+as D68's source holds all its render reads. eframe's storage
+(`run.rs`) is invisible to the CLI and agents, while a file in the
+XDG config is one a user can see, copy and delete. A default that
+opens a new clip with the camera's tune is the M3 Summary's "later
+clips from the camera open with it"; as the new project's first step,
+clean, with a notice and an Undo, it hides nothing and costs one press
+to refuse. Agents reach a profile as they reach every file, beneath a
+root (D45).
+
+Considered: eframe's storage (23's row); a profile with a geometry as
+a `set_source` and then a `set_stitch`, which `validate` could refuse
+between the two; widening `damaged` (media's) or `bad_project` (a
+project's) for a corrupt profile, where `bad_profile` names what is
+wrong and where; counting the profile jobs in `Reframe::pending`, whose
+readers take it as the file still opening, loading or saving; a
+default on agents' `project create`, which would read a folder beneath
+no root by a serial the summary never gives; reaching the store
+through media rather than the app depending on camera, a pass-through
+with no other reason; a date crate for `saved` (section 20 forbids
+one); folders made 0700, left at the default mode as skill.rs makes
+its folder, since the XDG spec's word on modes couldn't be read here.
+
+Revisit if: M3.12's takes 14 and 15 settle the X5's row (a profile may
+then carry a fitted geometry, and a tune saved over the provisional
+row may want saving again); a factory recalibration shows on Pat's
+camera; Pat wants profiles shared between machines or kept private;
+the file needs a schema 2; or M3.15's Exposure line puts gains in a
+profile's reach (11.1 keeps them out).
 
 ## D77. A slot's 8-bit planes can't be rendered to: RADV's DCC and odin's wrong luma blocks
 
