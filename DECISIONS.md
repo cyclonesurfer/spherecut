@@ -13785,6 +13785,28 @@ distance refuses there, where one unwrap set ∞ ("clamped from
 -0.010/m"), so the stand-aside test, which pressed on a 10 s file of
 its spec, now presses on a project of the 1.5 m scene at its size.
 
+*Updated 2026-12-02 (M3.13's fix round, the Stitch pane's jobs):*
+Estimate distance's answer is taken only while the source as stored
+and the tune being changed are as they were at the press, beside the
+generation, the media and the rig's revision. The rig's revision moves
+only when the pass builds the rig again, after the answer is polled, so
+an edit or a Ctrl+Z in the pass before the answer landed was written
+over. A dropped answer now says "The stitch changed while it ran: press
+it again", where the note of 2026-12-01 quotes "The tune changed…":
+gains, geometry or sides drop it too. Measure seam's button is
+disabled while the viewer plays, "Pause to measure the seam" its hover
+text and AccessKit description: it reads the two frames on screen, and
+its reading went as soon as they moved, with nothing said. Estimate
+distance stays pressable while the viewer plays, and waits. Neither
+disabled button's words name the other any more: both say "Needs the
+pair stitched in the viewer" where both said "Measure seam needs…".
+The estimate's line is marked "(undone)" while the step it made is
+undone, and shown as it was once that step is redone; it was shown
+unmarked until the next press. Its error is typed
+(`fine_tune::EstimateError`: the fit's `DistanceError`, Cancel, or why
+the frames couldn't be read), so that the timing of clip 8 records the
+fit's refusal there instead of failing on it.
+
 ## D77. A slot's 8-bit planes can't be rendered to: RADV's DCC and odin's wrong luma blocks
 
 *2026-11-11, M3 slice M3.8's fix round. Updates D25 and D31. What it

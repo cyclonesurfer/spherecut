@@ -86,8 +86,15 @@ pub struct StitchPane {
     /// Estimate distance's job while it runs.
     pub estimating: Option<Estimating>,
     /// The last estimate's line: the distance it set, or why it set none;
-    /// shown until the next press.
+    /// shown until the next press, marked undone while the step it made
+    /// is (M3.13's fix round, the review's T21).
     pub estimate_said: Option<String>,
+    /// The project's revision after the step the last estimate made, which
+    /// names that step in the history (`Step::after`; a revision is never
+    /// given twice): the pane marks [`Self::estimate_said`] undone while
+    /// no step below the history's cursor has it. `None` for a line of no
+    /// step.
+    pub estimate_step: Option<u64>,
 }
 
 /// A value `validate` refused, and where.

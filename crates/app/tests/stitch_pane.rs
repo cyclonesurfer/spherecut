@@ -26,9 +26,9 @@ use egui_kittest::kittest::{By, NodeT, Queryable};
 use glam::{DQuat, DVec3};
 use spherecut_app::doc::{Doc, with_angle};
 use spherecut_app::fine_tune::{
-    DISTANCE_DRAG_STEP, ESTIMATE_DISTANCE, ESTIMATE_FRAMES, ESTIMATE_STEP, MEASURE_SEAM,
-    NEEDS_PAIR, Q_PER_POINT, SEAM_DRAG_STEP, STITCH_CHANGED, SeamDragKind, estimate_decoded,
-    estimate_finished, estimate_line,
+    CANCEL, DISTANCE_DRAG_STEP, ESTIMATE_DISTANCE, ESTIMATE_FRAMES, ESTIMATE_STEP, MEASURE_SEAM,
+    MEASURING, NEEDS_PAIR, PAUSE_TO_MEASURE, Q_PER_POINT, SEAM_DRAG_STEP, STITCH_CHANGED,
+    SeamDragKind, UNDONE, WAITING, estimate_decoded, estimate_finished, estimate_line,
 };
 use spherecut_app::inspector::{Editing, Field};
 use spherecut_app::notices::NoticeKind;
@@ -2939,14 +2939,44 @@ fn measure_seam_reports_a_planted_roll() {
     finish(h);
 }
 
-/// Whether Measure seam's button is disabled, saying [`NEEDS_PAIR`] as
-/// its description, which its hover text gives it.
-fn needs_pair(h: &H) -> Result<(), String> {
-    let b = h.get_by_role_and_label(Role::Button, MEASURE_SEAM);
+/// Whether the button `label` is disabled, saying `words` as its
+/// description, which its hover text gives it.
+fn disabled_saying(h: &H, label: &str, words: &str) -> Result<(), String> {
+    let b = h.get_by_role_and_label(Role::Button, label);
     let node = b.accesskit_node();
     match (node.is_disabled(), node.description()) {
-        (true, Some(d)) if d == NEEDS_PAIR => Ok(()),
-        (off, d) => Err(format!("Measure seam disabled {off}, described {d:?}")),
+        (true, Some(d)) if d == words => Ok(()),
+        (off, d) => Err(format!("{label} disabled {off}, described {d:?}")),
+    }
+}
+
+/// Whether the button `label` is enabled, with no description.
+fn pressable(h: &H, label: &str) -> Result<(), String> {
+    let b = h.get_by_role_and_label(Role::Button, label);
+    let node = b.accesskit_node();
+    match (node.is_disabled(), node.description()) {
+        (false, None) => Ok(()),
+        (off, d) => Err(format!("{label} disabled {off}, described {d:?}")),
+    }
+}
+
+/// The button `label`'s description.
+fn described(h: &H, label: &str) -> Option<String> {
+    h.get_by_role_and_label(Role::Button, label)
+        .accesskit_node()
+        .description()
+}
+
+/// Whether the seam rows' button `label`, described `description`, is
+/// described without naming the other button (M3.13's fix round, the
+/// review's T19: Estimate distance's said "Measure seam needs…").
+fn names_no_other(label: &str, description: Option<&str>) -> Result<(), String> {
+    let other = [MEASURE_SEAM, ESTIMATE_DISTANCE]
+        .into_iter()
+        .find(|b| *b != label && description.is_some_and(|d| d.contains(b)));
+    match other {
+        None => Ok(()),
+        Some(b) => Err(format!("{label}'s description {description:?} names {b}")),
     }
 }
 
@@ -2989,17 +3019,26 @@ fn hover_says(h: &mut H, role: Role, label: &str, words: &str) -> Result<usize, 
 /// Measure seam says why it can't measure (M3 plan 13.4): with View ▸
 /// Raw lenses on, the viewer shows the lenses and no stitched pair, and
 /// the button is disabled with [`NEEDS_PAIR`] as its description and as
-/// the tooltip a pointer resting on it shows; off, it is enabled.
-/// Controls: the stitched window, before Raw lenses, given the disabled
-/// check and the tooltip check, its enabled button having no hover text.
+/// the tooltip a pointer resting on it shows; off, it is enabled. So is
+/// Estimate distance, by the same rule, and neither's words name the
+/// other button (M3.13's fix round, the review's T19). Controls: the
+/// stitched window, before Raw lenses, given the disabled checks and
+/// Measure seam's tooltip check, its enabled button having no hover text;
+/// Estimate distance described as it was before the fix round ("Measure
+/// seam needs the pair stitched in the viewer"), given the naming check.
 #[test]
 fn measure_seam_says_why_it_cannot_measure() {
     let _t = timed("measure_seam_says_why_it_cannot_measure");
     let gpu = common::gpu();
     let (_rs, mut h) = on_the_seam(&gpu, common::rolled(), "why");
     into_view(&mut h, Role::Button, MEASURE_SEAM);
-    let why = must_fail("the stitched window", needs_pair(&h));
-    eprintln!("stitched: {why}");
+    for button in [MEASURE_SEAM, ESTIMATE_DISTANCE] {
+        let why = must_fail(
+            &format!("the stitched window's {button}"),
+            disabled_saying(&h, button, NEEDS_PAIR),
+        );
+        eprintln!("stitched: {why}");
+    }
     let began = Instant::now();
     let why = must_fail(
         "the stitched window's tooltip",
@@ -3012,16 +3051,36 @@ fn measure_seam_says_why_it_cannot_measure() {
     h.step();
     h.state_mut().state.raw_lenses = true;
     until(&mut h, "Measure seam disabled under Raw lenses", |h| {
-        needs_pair(h).is_ok()
+        disabled_saying(h, MEASURE_SEAM, NEEDS_PAIR).is_ok()
     });
-    into_view(&mut h, Role::Button, MEASURE_SEAM);
-    let began = Instant::now();
-    let steps = hover_says(&mut h, Role::Button, MEASURE_SEAM, NEEDS_PAIR).unwrap();
-    eprintln!(
-        "raw lenses: Measure seam disabled, described {NEEDS_PAIR:?}, its tooltip \
-         shown {steps} steps after the pointer stopped, in {:.3} s",
-        began.elapsed().as_secs_f64()
+    disabled_saying(&h, ESTIMATE_DISTANCE, NEEDS_PAIR).unwrap();
+    for button in [MEASURE_SEAM, ESTIMATE_DISTANCE] {
+        names_no_other(button, described(&h, button).as_deref()).unwrap();
+    }
+    let why = must_fail(
+        "Estimate distance described as before the fix round",
+        names_no_other(
+            ESTIMATE_DISTANCE,
+            Some("Measure seam needs the pair stitched in the viewer"),
+        ),
     );
+    eprintln!("as before: {why}");
+    for button in [MEASURE_SEAM, ESTIMATE_DISTANCE] {
+        into_view(&mut h, Role::Button, button);
+        let began = Instant::now();
+        let steps = hover_says(&mut h, Role::Button, button, NEEDS_PAIR).unwrap();
+        eprintln!(
+            "raw lenses: {button} disabled, described {NEEDS_PAIR:?}, its tooltip shown \
+             {steps} steps after the pointer stopped, in {:.3} s",
+            began.elapsed().as_secs_f64()
+        );
+        // The pointer off the button and its tooltip gone, so that the
+        // next tooltip is the next rest's.
+        h.hover_at(away);
+        until(&mut h, "the tooltip gone", |h| {
+            h.query_by_label(NEEDS_PAIR).is_none()
+        });
+    }
     h.state_mut().state.raw_lenses = false;
     until(&mut h, "Measure seam enabled again", |h| {
         !h.get_by_role_and_label(Role::Button, MEASURE_SEAM)
@@ -3099,16 +3158,47 @@ fn content_height(h: &H) -> f64 {
     foot - top
 }
 
+/// The pane's line that holds Estimate distance's line `said`.
+fn estimate_shown(h: &H, said: &str) -> Result<String, String> {
+    label_holding(h, said)
+}
+
+/// Whether the pane shows Estimate distance's line `said` as it was.
+fn shown_as_it_was(h: &H, said: &str) -> Result<(), String> {
+    let shown = estimate_shown(h, said)?;
+    if shown == said {
+        Ok(())
+    } else {
+        Err(format!("the pane shows {shown:?}, not {said:?}"))
+    }
+}
+
+/// Whether the pane shows Estimate distance's line `said` marked
+/// [`UNDONE`].
+fn shown_undone(h: &H, said: &str) -> Result<(), String> {
+    let shown = estimate_shown(h, said)?;
+    let want = format!("{said} {UNDONE}");
+    if shown == want {
+        Ok(())
+    } else {
+        Err(format!("the pane shows {shown:?}, not {want:?}"))
+    }
+}
+
 /// Estimate distance finds the distance (M3 plan 13.4; 22.1), on
 /// `near()`, a scene at 1.5 m stitched at q 0.2 m⁻¹: one step labelled
 /// `ESTIMATE_STEP`, q within 0.05 m⁻¹ of 1/1.5, and the pane's line
 /// `estimate_line` of it, the estimate's time printed. Control: the same
-/// q check after Ctrl+Z of the step (q back to 0.2). Then the pane in the
+/// q check after Ctrl+Z of the step (q back to 0.2). The line is marked
+/// [`UNDONE`] while its step is undone, and as it was once redone
+/// (M3.13's fix round, the review's T21); controls: the undone check
+/// before the undo and after the redo. Then, undone again, the pane in the
 /// 960 × 600 window with every new row at once: Measure seam pressed at
 /// q 0.2, whose reading names the distance's term and so has a hint line
 /// (the reading at the found distance names no term and has none), and
 /// its two buttons, the reading's line and hint line and the estimate's
-/// line, which the undo leaves shown, each brought inside the pane.
+/// line, which the undo leaves shown, marked, each brought inside the
+/// pane.
 /// Control: the side column narrowed as the fit test narrows it, to
 /// egui_tiles' least tile, where Measure seam's button no longer fits
 /// inside the pane.
@@ -3143,12 +3233,25 @@ fn estimate_distance_finds_the_distance_at_1_5_m() {
         Some(estimate_line(q, q, ESTIMATE_FRAMES, false).as_str())
     );
     let said = said.unwrap();
+    let why = must_fail(
+        "the estimate's line before the undo",
+        shown_undone(&h, &said),
+    );
+    eprintln!("before the undo: {why}");
 
     // Control: the step undone.
     h.state_mut().state.undo();
     until(&mut h, "the estimate undone", |h| done(h) == before);
     let why = must_fail("the estimate undone", found(&h));
     eprintln!("undone: {why}");
+    shown_undone(&h, &said).unwrap();
+    h.state_mut().state.redo();
+    until(&mut h, "the estimate redone", |h| done(h) == before + 1);
+    shown_as_it_was(&h, &said).unwrap();
+    let why = must_fail("the estimate redone", shown_undone(&h, &said));
+    eprintln!("redone: {why}");
+    h.state_mut().state.undo();
+    until(&mut h, "the estimate undone again", |h| done(h) == before);
 
     // The new rows in the window, all at once: back at q 0.2, where the
     // reading names the distance's term and gives its hint (at the found
@@ -3492,5 +3595,101 @@ fn estimate_distance_pressed_again_from_its_own_answer() {
         refused_past_reach(&first, common::NEARER_Q),
     );
     eprintln!("the first press: {why}");
+    finish(h);
+}
+
+// M3.13's fix round (the review's T17): Measure seam waits for the
+// viewer to pause.
+
+/// Whether Measure seam neither runs nor shows a reading or its running
+/// line.
+fn measured_nothing(h: &H) -> Result<(), String> {
+    let pane = &state(h).reframe.stitch;
+    if pane.measuring.is_some() {
+        return Err("Measure seam runs".into());
+    }
+    if let Some((_, r)) = &pane.reading {
+        return Err(format!(
+            "a reading is shown: {:?}",
+            r.as_ref().map(Reading::line)
+        ));
+    }
+    if h.query_by_label(MEASURING).is_some() {
+        return Err(format!("the pane says {MEASURING:?}"));
+    }
+    Ok(())
+}
+
+/// Measure seam waits for the viewer to pause (M3.13's fix round, the
+/// review's T17: it reads the two frames on screen, and its reading went
+/// as soon as they moved, with nothing said), on `common::near_long()`,
+/// 10 s long: while the viewer plays, its button is disabled, saying
+/// [`PAUSE_TO_MEASURE`] as its description and as the tooltip a resting
+/// pointer shows, and a click on it measures nothing over 5 steps;
+/// Estimate distance stays pressable, and pressed, waits while the
+/// viewer plays ([`WAITING`]) until cancelled. Controls: paused, before
+/// play, Measure seam given the disabled check; paused again after, a
+/// click on it given the nothing-measured check once it has answered.
+#[test]
+fn measure_seam_waits_for_the_viewer_to_pause() {
+    let _t = timed("measure_seam_waits_for_the_viewer_to_pause");
+    let gpu = common::gpu();
+    let (_rs, mut h) = on_the_seam(&gpu, common::near_long(), "pause");
+    into_view(&mut h, Role::Button, MEASURE_SEAM);
+    pressable(&h, MEASURE_SEAM).unwrap();
+    let why = must_fail(
+        "Measure seam paused",
+        disabled_saying(&h, MEASURE_SEAM, PAUSE_TO_MEASURE),
+    );
+    eprintln!("paused: {why}");
+
+    h.state_mut().state.toggle_play();
+    until(
+        &mut h,
+        "Measure seam disabled while the viewer plays",
+        |h| {
+            state(h).snapshot.want_play
+                && disabled_saying(h, MEASURE_SEAM, PAUSE_TO_MEASURE).is_ok()
+        },
+    );
+    pressable(&h, ESTIMATE_DISTANCE).unwrap();
+    let began = Instant::now();
+    let steps = hover_says(&mut h, Role::Button, MEASURE_SEAM, PAUSE_TO_MEASURE).unwrap();
+    eprintln!(
+        "playing: Measure seam disabled, described {PAUSE_TO_MEASURE:?}, its tooltip shown \
+         {steps} steps after the pointer stopped, in {:.3} s",
+        began.elapsed().as_secs_f64()
+    );
+    h.get_by_role_and_label(Role::Button, MEASURE_SEAM).click();
+    for _ in 0..5 {
+        h.step();
+    }
+    measured_nothing(&h).unwrap();
+    assert!(
+        state(&h).snapshot.want_play,
+        "a broken precondition: the viewer stopped playing"
+    );
+
+    // Estimate distance, pressed while the viewer plays, waits.
+    click(&mut h, Role::Button, ESTIMATE_DISTANCE);
+    until(
+        &mut h,
+        "Estimate distance waiting while the viewer plays",
+        |h| pane(h).query_by_label(WAITING).is_some(),
+    );
+    click(&mut h, Role::Button, CANCEL);
+    until(&mut h, "Estimate distance cancelled", |h| {
+        estimate_decoded(state(h)).is_none()
+    });
+
+    // Paused again, a click measures.
+    h.state_mut().state.toggle_play();
+    until(&mut h, "Measure seam pressable once paused", |h| {
+        !state(h).snapshot.want_play && pressable(h, MEASURE_SEAM).is_ok()
+    });
+    click(&mut h, Role::Button, MEASURE_SEAM);
+    common::until_fine_tune_answer(&mut h, WAIT);
+    let why = must_fail("a click once paused", measured_nothing(&h));
+    eprintln!("paused again: {why}");
     finish(h);
 }

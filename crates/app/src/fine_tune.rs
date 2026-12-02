@@ -55,13 +55,20 @@ pub const ESTIMATING: &str = "Estimating the distance…";
 /// The pane's line while Estimate distance stands aside: 13.4's and
 /// section 16's words.
 pub const WAITING: &str = "Waiting while the viewer plays";
-/// Why Measure seam can't measure: the viewer shows no stitched pair.
-pub const NEEDS_PAIR: &str = "Measure seam needs the pair stitched in the viewer";
+/// Why Measure seam and Estimate distance can't be pressed: the viewer
+/// shows no stitched pair.
+pub const NEEDS_PAIR: &str = "Needs the pair stitched in the viewer";
 /// Why an estimate was dropped: the stitch it was pressed on changed
 /// while it ran, by an edit, an undo or a redo of the source (its tune,
 /// gains or geometry), a number of the pane's being changed, or a rig
 /// built again.
 pub const STITCH_CHANGED: &str = "The stitch changed while it ran: press it again";
+/// Why Measure seam can't measure while the viewer plays: it reads the
+/// two frames on screen, and its reading goes as soon as they move.
+pub const PAUSE_TO_MEASURE: &str = "Pause to measure the seam";
+/// What Estimate distance's line adds once its step is undone, until it
+/// is redone.
+pub const UNDONE: &str = "(undone)";
 /// What Estimate distance's line adds where its fit stopped at its bound,
 /// 3 m⁻¹ (`Distance::at_bound`): a scene nearer than about 0.33 m reads
 /// as 0.33 m.
@@ -404,6 +411,10 @@ pub(crate) struct Rows {
     /// The pass drew the stitched pair (`AppState::overview_frame` is a
     /// [`ViewerSource::Pair`]): both buttons need it ([`NEEDS_PAIR`]).
     pair: bool,
+    /// The viewer plays (`Snapshot::want_play`): Measure seam waits for it
+    /// to pause ([`PAUSE_TO_MEASURE`]), since the frames on screen it
+    /// would read move; Estimate distance stands aside instead.
+    playing: bool,
     /// The media has a file to read, which Estimate distance needs.
     path: bool,
     /// Measure seam runs.
@@ -414,7 +425,8 @@ pub(crate) struct Rows {
     /// The reading whose key still holds: the frame time it was measured
     /// at, and its line and hint line, or why it couldn't measure.
     reading: Option<(Time, Answer)>,
-    /// The last estimate's line.
+    /// The last estimate's line, marked [`UNDONE`] while its step is
+    /// undone.
     said: Option<String>,
 }
 
@@ -468,8 +480,16 @@ pub(crate) fn rows(s: &mut AppState) -> Rows {
         .and_then(|d| d.media())
         .is_some_and(|m| !m.path.as_os_str().is_empty());
     let pane = &s.reframe.stitch;
+    let undone = pane.estimate_step.is_some_and(|after| {
+        !s.reframe.doc.as_ref().is_some_and(|d| {
+            d.history.steps()[..d.history.cursor()]
+                .iter()
+                .any(|step| step.after == after)
+        })
+    });
     Rows {
         pair: now.is_some(),
+        playing: s.snapshot.want_play,
         path,
         measuring: pane.measuring.is_some(),
         estimating: pane.estimating.as_ref().map(|_| s.snapshot.want_play),
@@ -480,7 +500,13 @@ pub(crate) fn rows(s: &mut AppState) -> Rows {
                 .map_err(Clone::clone);
             (key.shown[0].1, answer)
         }),
-        said: pane.estimate_said.clone(),
+        said: pane.estimate_said.as_ref().map(|said| {
+            if undone {
+                format!("{said} {UNDONE}")
+            } else {
+                said.clone()
+            }
+        }),
     }
 }
 
@@ -497,15 +523,23 @@ pub(crate) fn rows_ui(ui: &mut egui::Ui, rows: &Rows) -> Option<Press> {
     let mut press = None;
     ui.horizontal_wrapped(|ui| {
         let measure = ui.add_enabled(
-            rows.pair && !rows.measuring,
+            rows.pair && !rows.measuring && !rows.playing,
             egui::Button::new(MEASURE_SEAM),
         );
-        if needs_pair(ui, &measure, rows.pair).clicked() {
+        let why = if !rows.pair {
+            Some(NEEDS_PAIR)
+        } else if rows.playing {
+            Some(PAUSE_TO_MEASURE)
+        } else {
+            None
+        };
+        if says_why(ui, &measure, why).clicked() {
             press = Some(Press::Measure);
         }
         let on = rows.pair && rows.path && rows.estimating.is_none();
         let estimate = ui.add_enabled(on, egui::Button::new(ESTIMATE_DISTANCE));
-        if needs_pair(ui, &estimate, rows.pair).clicked() {
+        let why = (!rows.pair).then_some(NEEDS_PAIR);
+        if says_why(ui, &estimate, why).clicked() {
             press = Some(Press::Estimate);
         }
     });
@@ -538,16 +572,17 @@ pub(crate) fn rows_ui(ui: &mut egui::Ui, rows: &Rows) -> Option<Press> {
     press
 }
 
-/// `button` with [`NEEDS_PAIR`] as its hover text, and as its AccessKit
-/// description (which egui gives only an enabled widget's hover text),
-/// while the pass drew no pair.
-fn needs_pair(ui: &egui::Ui, button: &egui::Response, pair: bool) -> egui::Response {
-    if pair {
+/// `button`, disabled, with `why` as its hover text and as its AccessKit
+/// description (which egui gives only an enabled widget's hover text):
+/// [`NEEDS_PAIR`] while the pass drew no pair, or [`PAUSE_TO_MEASURE`]
+/// on Measure seam while the viewer plays.
+fn says_why(ui: &egui::Ui, button: &egui::Response, why: Option<&str>) -> egui::Response {
+    let Some(why) = why else {
         return button.clone();
-    }
+    };
     ui.ctx()
-        .accesskit_node_builder(button.id, |node| node.set_description(NEEDS_PAIR));
-    button.clone().on_disabled_hover_text(NEEDS_PAIR)
+        .accesskit_node_builder(button.id, |node| node.set_description(why));
+    button.clone().on_disabled_hover_text(why)
 }
 
 /// A seam row's press acted on.
@@ -608,10 +643,12 @@ impl Built {
 /// the one `Doc::sync_rig` built it under: a tune being changed, else
 /// `Tune::default()` under rung 5's control, else the stored one. With
 /// `Controls.measure_on_the_ui_thread` the same runs here, on the UI
-/// thread, never_blocks' control. Nothing while one runs or with no pair
-/// on screen; the last reading goes.
+/// thread, never_blocks' control. Nothing while one runs, while the
+/// viewer plays (its button is disabled then, [`PAUSE_TO_MEASURE`]: the
+/// frames on screen move, and the reading would go as it landed) or with
+/// no pair on screen; the last reading goes.
 pub(crate) fn measure_seam(s: &mut AppState) {
-    if s.reframe.stitch.measuring.is_some() {
+    if s.reframe.stitch.measuring.is_some() || s.snapshot.want_play {
         return;
     }
     let Some(key) = key_now(s) else {
@@ -731,6 +768,7 @@ pub(crate) fn estimate_distance(s: &mut AppState) {
     });
     let pane = &mut s.reframe.stitch;
     pane.estimate_said = None;
+    pane.estimate_step = None;
     pane.estimating = Some(Estimating {
         job,
         cancelled,
@@ -782,6 +820,7 @@ pub(crate) fn poll_estimate(s: &mut AppState) {
         Ok(d) => d,
         Err(e) => {
             s.reframe.stitch.estimate_said = Some(e.to_string());
+            s.reframe.stitch.estimate_step = None;
             return;
         }
     };
@@ -814,9 +853,12 @@ pub(crate) fn poll_estimate(s: &mut AppState) {
     });
     let Some((q, edit)) = edit else {
         s.reframe.stitch.estimate_said = Some(STITCH_CHANGED.to_owned());
+        s.reframe.stitch.estimate_step = None;
         return;
     };
     if s.edit(ESTIMATE_STEP, &[edit]) {
+        let step = s.reframe.doc.as_ref().and_then(|d| d.history.undo_step());
+        s.reframe.stitch.estimate_step = step.map(|step| step.after);
         s.reframe.stitch.estimate_said = Some(estimate_line(d.q_per_m, q, d.frames, d.at_bound));
     }
 }
