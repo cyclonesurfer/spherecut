@@ -12079,10 +12079,15 @@ was named, where a1 (2.85 errors) now is, and the line reads "roll
 s to 28.0 s, the terms never twice clear (a2, c1) spread from −1.54 to
 +1.85 errors, each term twice clear at some time kept its sign wherever
 it stood one error clear, and the terms' scatter over the times was
-0.57 to 1.48 of their errors. On synth's seams, whose errors are
-0.0004° to 0.0007°, a0's 0.0018° of bias stands clear and a1 and b1
-don't, so the planted roll reads "3.0 px rms; roll +0.50°, scale or
-distance +0.00°" and the truth "0.0 px rms; scale or distance +0.00°".
+0.57 to 1.48 of their errors. On render's `Plant::Roll` pair (768² a
+lens), whose errors are 0.0004° to 0.0007°, a0's 0.0018° of bias stands
+clear and a1 and b1 don't, so the planted roll reads "3.0 px rms; roll
++0.50°, scale or distance +0.00°" and the truth "0.0 px rms; scale or
+distance +0.00°". The window's fixture in
+`fine_tune_end_to_end_on_one_fixture` is another seam: there a tilt
+that rounds to 0.00° stands clear too, and the rolled lens reads "3.0 px
+rms; roll +0.50°, scale or distance +0.00°, tilt 0.00°; photometric
+step -0.2 EV", the step its stored gain of 0.9 on lens B.
 The attribution matrix and the dual-fisheye goldens, which name terms
 through `dominant`, print and hold the same as before.
 
