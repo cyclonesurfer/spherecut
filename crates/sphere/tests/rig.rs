@@ -4658,11 +4658,15 @@ fn turn_gaps(
 /// 5° turn about x, y, z or a diagonal drawn from a seeded generator:
 /// every centre where [`centres_turn_with`] puts it within [`SAME_TURN`]
 /// of its length, and every ray's move within [`SAME_DIR`] of
-/// [`turn_gaps`]' prediction. Two controls, on lens B of the X5's
-/// placeholder geometry (as stored) turned 5° about x at q 3.34, each an
-/// account the review found in the slice's docs (T10): its centre taken
-/// to turn with it, and its point held to turn · d. Each must miss by
-/// the parallax, which is printed and must be 0.2° or more.
+/// [`turn_gaps`]' prediction; lens B of the X5's placeholder geometry
+/// (as stored) turned 5° about x at q 3.34 holds both too. Its controls,
+/// on that turn, are the two accounts the review found in the slice's
+/// docs (T10). Lens B's centre taken to turn with it must fail both
+/// checks: its centre off by the turn's chord, 0.08 of its length or
+/// more, and its rays by the parallax. Lens B's point held to turn · d,
+/// the ray check with no move predicted for lens B's ray, must miss by
+/// the parallax. Each miss is printed, and each parallax must be 0.2° or
+/// more.
 #[test]
 fn turned_tune_carries_the_point_where_the_centres_turn_with_the_lens() {
     let _time = timed("turned_tune_carries_the_point_where_the_centres_turn_with_the_lens");
@@ -4698,31 +4702,45 @@ fn turned_tune_carries_the_point_where_the_centres_turn_with_the_lens() {
         far[1].mine,
         far[1].other.to_degrees(),
     );
-    assert!(all.centre <= SAME_TURN, "{all:?}");
-    assert!(all.ray <= SAME_DIR, "{all:?}");
+    // The sweep's two checks, which the controls run too.
+    let centres_hold = |g: TurnGaps| at_most(g.centre, SAME_TURN);
+    let rays_hold = |g: TurnGaps| at_most(g.ray, SAME_DIR);
+    assert_eq!(centres_hold(all).passes(), Some(true), "{all:?}");
+    assert_eq!(rays_hold(all).passes(), Some(true), "{all:?}");
     // The X5's placeholder is as stored, so lens B's centre stays.
     let geo = placeholder(CanvasMap::C, Generation::V3, V6Reading::RADIAL_ONLY);
     let turn = DQuat::from_axis_angle(DVec3::X, 5.0 * DEG);
     assert!(!centres_turn_with(&geo, 1));
     let x5 = turn_gaps(&cal, &geo, 0, 3.34, 1, turn, false);
-    assert!(x5.ray <= SAME_DIR, "{x5:?}");
-    // Control: lens B's centre taken to turn with it.
+    assert_eq!(centres_hold(x5).passes(), Some(true), "{x5:?}");
+    assert_eq!(rays_hold(x5).passes(), Some(true), "{x5:?}");
+    // Control: lens B's centre taken to turn with it, which each check
+    // must catch.
     let wrong = turn_gaps(&cal, &geo, 0, 3.34, 1, turn, true);
-    let off = must_fail(
-        "lens B's centre taken to turn with it, as stored",
-        at_most(wrong.ray, SAME_DIR),
+    let moved = must_fail(
+        "lens B's centre taken to turn with it, as stored: the centres",
+        centres_hold(wrong),
     );
-    // Control: lens B's point held to turn · d.
+    let off = must_fail(
+        "lens B's centre taken to turn with it, as stored: the rays",
+        rays_hold(wrong),
+    );
+    // Control: lens B's point held to turn · d, the ray check with no move
+    // predicted for lens B's ray.
     let parallax = must_fail(
         "lens B's point at q 3.34 held to turn · d, as stored",
         at_most(x5.mine, SAME_DIR),
     );
     eprintln!(
         "as stored, lens B 5° about x at q 3.34 m⁻¹: its point off turn · d by {:.4}°, and \
-         the account of its centre turning with it off by {:.4}°",
+         the account of its centre turning with it off by {:.4}° and {moved:.4} of the \
+         centre's length",
         parallax.to_degrees(),
         off.to_degrees()
     );
     assert!(parallax.to_degrees() >= 0.2, "{parallax:e} rad");
     assert!(off.to_degrees() >= 0.2, "{off:e} rad");
+    // The chord of a 5° turn is 0.087 of the centre's length where the
+    // centre is square to the turn's axis.
+    assert!(moved >= 0.08, "{moved:e}");
 }
