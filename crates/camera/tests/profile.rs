@@ -19,8 +19,8 @@
 //! Budget (4.1 rule 5, 19.6): its 0.7 s share of 19.6's "exposure and
 //! profiles ≤ 3 s each", not camera's 1 s, which camera's other suites
 //! keep. Each test prints its time and the suite's against the share,
-//! which is never met by cutting a check, a control or a fixture. The property's 100,000-case run is apart, under
-//! `cargo xtask props`.
+//! which is never met by cutting a check, a control or a fixture. The
+//! property's 100,000-case run is apart, under `cargo xtask props`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -293,8 +293,12 @@ fn save_then_load_is_identity() {
 
 /// The store's root is `<config home>/spherecut/stitch`, built from
 /// core's `APP_SLUG`, and a save leaves exactly one file under the config
-/// home, at 17's place. Control: the same place check handed the place
-/// without `spherecut/stitch` fails.
+/// home, at 17's place. A save of what wouldn't read back (a name holding
+/// a `/`, a hash in upper case, a settled geometry, a number that isn't
+/// finite) or of a camera with no folder is refused, writing nothing.
+/// Controls: the same place check handed the place without
+/// `spherecut/stitch` fails, and the refusal check run on a good stitch
+/// profile, which the save writes, fails.
 #[test]
 fn the_store_is_the_config_homes_spherecut_stitch() {
     let _time = timed("the_store_is_the_config_homes_spherecut_stitch");
@@ -315,6 +319,68 @@ fn the_store_is_the_config_homes_spherecut_stitch() {
     let e = must_fail(
         "the root without spherecut/stitch",
         at_its_place(&c.0, &c.0.join(&folder).join("Indoor.json")),
+    );
+    eprintln!("control: {e}");
+
+    // What wouldn't read back is refused before anything is made, so a
+    // stitch profile built by hand writes nowhere outside its folder and
+    // leaves no file a list would refuse.
+    let escape = Profile {
+        name: "../escape".into(),
+        ..p.clone()
+    };
+    let upper = Profile {
+        calibration_hash: p.calibration_hash.to_uppercase(),
+        ..p.clone()
+    };
+    assert_ne!(upper.calibration_hash, p.calibration_hash);
+    let mut geometry = suite_source().geometry;
+    geometry.status = Status::Settled;
+    let settled = Profile {
+        geometry: Some(geometry),
+        ..p.clone()
+    };
+    let not_finite = Profile {
+        tune: Tune {
+            feather_deg: f64::NAN,
+            ..p.tune
+        },
+        ..p.clone()
+    };
+    let mut no_serial = p.clone();
+    no_serial.camera.serial = None;
+    let refusals = [
+        ("a name holding a /", &escape),
+        ("a hash in upper case", &upper),
+        ("a settled geometry", &settled),
+        ("a feather that isn't a number", &not_finite),
+        ("a camera with no serial", &no_serial),
+    ];
+    let refused = refusals.map(|(what, bad)| match refused_unwritten(&c.0, &root, bad) {
+        Ok(e) => {
+            eprintln!("{what}: {e}");
+            e
+        }
+        Err(e) => panic!("{what}: {e}"),
+    });
+    assert!(
+        matches!(
+            refused,
+            [
+                ProfileError::BadName("holds a /"),
+                ProfileError::BadHash,
+                ProfileError::GeometryNotOwn,
+                ProfileError::Damaged { .. },
+                ProfileError::NoFolder,
+            ]
+        ),
+        "{refused:?}"
+    );
+    // The control: a good stitch profile is saved, and writes.
+    let good = profile::of_source("Outdoor", &suite_source(), 1).unwrap();
+    let e = must_fail(
+        "a good stitch profile",
+        refused_unwritten(&c.0, &root, &good),
     );
     eprintln!("control: {e}");
 }
@@ -441,11 +507,12 @@ fn editing_a_profile_leaves_a_project_unchanged() {
 }
 
 /// Section 17's test 5: beside one good stitch profile, one file of each
-/// corruption is listed with its error and nothing to apply, in the byte
-/// order of the names, the FIFO never waited on, and no error quoting the
-/// file's text. Controls: the "listed with its error" check run on the
-/// good entry fails (which applies as one set_stitch), and the no-text
-/// search run on serde_json's own words for an unknown key fails.
+/// corruption (a schema below 1 or not a whole number among them, never
+/// called newer) is listed with its error and nothing to apply, in the
+/// byte order of the names, the FIFO never waited on, and no error
+/// quoting the file's text. Controls: the "listed with its error" check
+/// run on the good entry fails (which applies as one set_stitch), and the
+/// no-text search run on serde_json's own words for an unknown key fails.
 #[test]
 fn a_corrupt_profile_is_listed_with_its_error_never_applied() {
     let _time = timed("a_corrupt_profile_is_listed_with_its_error_never_applied");
@@ -486,6 +553,17 @@ fn a_corrupt_profile_is_listed_with_its_error_never_applied() {
             edited("format", &|v| v["format"] = "spherecut.other".into()),
         ),
         ("newer", edited("newer", &|v| v["schema"] = 2.into())),
+        // A schema below 1, or not a whole number, is no schema number,
+        // and never a newer one.
+        ("schema 0", edited("schema 0", &|v| v["schema"] = 0.into())),
+        (
+            "schema -1",
+            edited("schema -1", &|v| v["schema"] = (-1).into()),
+        ),
+        (
+            "schema 1.5",
+            edited("schema 1.5", &|v| v["schema"] = 1.5.into()),
+        ),
         (
             "unknown key",
             edited("unknown key", &|v| v["PLANTEDKEY"] = true.into()),
@@ -557,6 +635,9 @@ fn a_corrupt_profile_is_listed_with_its_error_never_applied() {
         ("name differs", Some(ProfileError::NameDiffers)),
         ("newer", Some(ProfileError::Newer { schema: 2 })),
         ("no geometry", damaged()),
+        ("schema -1", Some(ProfileError::NotAProfile)),
+        ("schema 0", Some(ProfileError::NotAProfile)),
+        ("schema 1.5", Some(ProfileError::NotAProfile)),
         ("settled", Some(ProfileError::GeometryNotOwn)),
         ("short hash", Some(ProfileError::BadHash)),
         ("too large", Some(ProfileError::TooLarge)),
@@ -1705,6 +1786,20 @@ fn at_its_place(c: &Path, place: &Path) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("{got:?}, not {want:?}"))
+    }
+}
+
+/// The refusal check: `save` refuses `p` and leaves everything under the
+/// config home `c` as it was; the error.
+fn refused_unwritten(c: &Path, root: &Path, p: &Profile) -> Result<ProfileError, String> {
+    let before = listing(c);
+    let saved = profile::save(root, p);
+    if listing(c) != before {
+        return Err(format!("{saved:?}, and it wrote under the config home"));
+    }
+    match saved {
+        Err(e) => Ok(e),
+        Ok(s) => Err(format!("it saved {:?}", s.path)),
     }
 }
 
