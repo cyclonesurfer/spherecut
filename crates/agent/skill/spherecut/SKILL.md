@@ -144,15 +144,22 @@ without one, `edit`, `undo`, `render` and `job` aren't listed.
 `spherecut call` runs all but `render` and `job`, since a render ends
 with its server; `spherecut render --json` is the same export.
 
-1. `probe` the camera's `.insv`: its `lenses` and `geometry` say it is a
-   pair of lenses that stitches. Without them (no calibration, or a
-   camera Spherecut doesn't stitch) there is no stitch to tune.
+1. `probe` the camera's `.insv`: its `lenses` say it is a camera's pair
+   of lenses, and `geometry` how sure Spherecut's table of cameras is
+   of its conventions. Without a calibration a stitch reads (`geometry`
+   null) there is no stitch to tune. Neither says whether the table
+   stitches the camera: `look` with mode `seam` (step 3) refuses a pair
+   that doesn't stitch, at `mode`, with why, and in a terminal
+   `spherecut doctor --file` lists what is `missing`.
 2. `project` with a new `file` and `create: {"media": …}`. In its
    summary, `media[].id` is the id `set_stitch` names, and
    `media[].source.tune` the stitch's whole tune.
 3. `look` with `project` and `mode: "seam"`. Its tiles show lens A,
-   lens B and their difference (× 4: dark where they agree) at both
-   side seams and both poles. Each time's `seams[i].seam` gives the
+   lens B and their difference (× 4: dark where they agree; outside the
+   band both lenses see, each lens tile is black where its lens doesn't
+   see, so the difference there is the other lens's picture × 4, mostly
+   white: judge only the band along the seam, and act on the numbers)
+   at both side seams and both poles. Each time's `seams[i].seam` gives the
    numbers: `line` says them in a sentence, `terms_deg` are a0, a1, b1,
    a2, b2, c0, c1 and d1 in degrees and `term_se_deg` their standard
    errors. A term within twice its error of 0 is noise: `line` leaves

@@ -1833,12 +1833,15 @@ impl<'g> StillPair<'g> {
     }
 
     /// The seam of `decoded` (M3 plan 13.4 and 14), as `look`'s mode seam
-    /// reports it and the window's Measure seam shows it (D65): the two
-    /// frames' strips at the spec of the tier `seam::tier_for` gives
-    /// [`Self::rig`] (Tier 1 at 768² a lens), their bins' shifts, and
-    /// `seam::read` of them under what the rig was built of, with
-    /// [`Self::gains`]: so the step is in EV less the frame's gains, a
-    /// project's at its clip time and unit ones for a file's pair.
+    /// reports it: the two frames' strips at the spec of the tier
+    /// `seam::tier_for` gives [`Self::rig`] (Tier 1 at 768² a lens), their
+    /// bins' shifts, and `seam::read` of them under what the rig was built
+    /// of, with [`Self::gains`]: so the step is in EV less the frame's
+    /// gains, a project's at its clip time and unit ones for a file's
+    /// pair. The window's Measure seam (D65) takes the same `seam::read`,
+    /// tier and rig build, but its strips come from the GPU (render's
+    /// `SlotStrips`); the app's `fine_tune` tests hold its c0 within
+    /// their `AGREE_DEG`, 0.01°, of this one's.
     ///
     /// The strips are sampled through the CPU reference
     /// (`seam::strips_of` of a `reference::LensPair`), never through the

@@ -308,7 +308,10 @@ when a call gives `output` and `project` when it gives `create`, as are
   stream side by side, for footage not yet stitched), `seam` (a
   camera's pair, or a project of one: lens A, lens B and their
   difference × 4 at both side seams and both poles, twelve tiles a
-  time, two times at most, with the seam's numbers). `times` up to 24,
+  time, two times at most, with the seam's numbers; each lens tile is
+  black where its lens doesn't see, so outside the band both lenses
+  see the difference is one lens's picture × 4, mostly white, where
+  the Stitch pane's Seam difference view, debug mode 7, is black). `times` up to 24,
   `size` 64 to 4096 (768 by default, 1568 at most inline), `format`
   `jpeg` or `png`, `seek` `exact` or `keyframe`, `output`,
   `assume_equirect`. In mode `seam` each tile also gives its `place`

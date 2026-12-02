@@ -611,14 +611,29 @@ fn fine_tune(agent: &mut Agent, file: &str, project: &str, sign: f64) -> (Value,
     (project, seam)
 }
 
+/// That `c`, a `compare` of a draft with its project, is above PLAN's
+/// least at every time: 40 dB and an SSIM of 0.98, as the reframe
+/// recipe's step 7 reads it.
+fn above_least(c: &Value) -> Result<(), String> {
+    let worst = &c["worst"];
+    let ssim = worst["ssim"]["ssim"].as_f64();
+    match worst["psnr"].get("psnr") {
+        Some(psnr) if db(psnr) > 40.0 && ssim.is_some_and(|s| s > 0.98) => Ok(()),
+        _ => Err(format!("worst {worst}")),
+    }
+}
+
 /// Recipe 5: the X5 row's own file (`x5_row_spec`) drawn with lens B
 /// rolled 0.5° about its axis, as a camera whose stitch is off by a
 /// roll. The project's first seam look names the roll, one `set_stitch`
 /// of the summary's tune with the hint's field changed by its change
 /// leaves c0 within 0.05°, and a draft of part of the clip passes its
-/// check, for 8,000. The same file unrolled reads clean first, in a
-/// session that isn't counted, or the replay would show the scene's own
-/// seam.
+/// check and, compared with the project (step 7), is above 40 dB and an
+/// SSIM of 0.98 at every time, for 8,000. The same file unrolled reads
+/// clean first, in a session that isn't counted, or the replay would
+/// show the scene's own seam. Controls: the nudge's sign flipped, which
+/// leaves c0 near 1°; and the draft compared with that flipped project,
+/// in a session that isn't counted, which falls under the least.
 #[test]
 fn recipe_fine_tunes_a_cameras_stitch() {
     assert!(SKILL.contains("## Fine-tune a camera's stitch"));
@@ -660,7 +675,8 @@ fn recipe_fine_tunes_a_cameras_stitch() {
 
     let began = Instant::now();
     let mut agent = Agent::writing(&d.0);
-    // 1. probe: a camera's two lenses, which stitch.
+    // 1. probe: a camera's two lenses, with a calibration a stitch
+    // reads (whether the table stitches the camera, step 3's look says).
     let (r, _) = agent.call("probe", json!({"files": [rolled]}));
     let f = &r["files"][0];
     assert!(f["lenses"].is_object() && f["geometry"].is_object(), "{r}");
@@ -677,12 +693,27 @@ fn recipe_fine_tunes_a_cameras_stitch() {
     );
     let job = agent.follow(&r);
     assert_eq!(job["check"]["pass"], true, "{job}");
+    let draft = r["output"].clone();
+    let (c, _) = agent.call(
+        "compare",
+        json!({"file": draft, "against_project": project, "from": "0"}),
+    );
+    above_least(&c).unwrap();
+    eprintln!("the draft against its project: worst {}", c["worst"]);
     eprintln!("the replay took {:.3} s", began.elapsed().as_secs_f64());
     agent.within(8_000);
 
     // Control: the nudge's sign flipped rolls lens B to about 1°.
     let mut flipped = Agent::writing(&d.0);
-    let (_, seam) = fine_tune(&mut flipped, &rolled, "flipped.spherecut", -1.0);
+    let (flipped_project, seam) = fine_tune(&mut flipped, &rolled, "flipped.spherecut", -1.0);
     eprintln!("flipped: c0 {}", seam["terms_deg"][5]);
     must_fail("the nudge's sign flipped", c0_undone(&seam));
+    // Control: the draft against the flipped project, lens B about 1.5°
+    // off the draft's.
+    let (c, _) = flipped.call(
+        "compare",
+        json!({"file": draft, "against_project": flipped_project, "from": "0"}),
+    );
+    let missed = must_fail("the draft against the flipped project", above_least(&c));
+    eprintln!("control, the draft against the flipped project: {missed}");
 }

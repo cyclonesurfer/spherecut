@@ -12,8 +12,11 @@
 //! one view (M3.7); one with no calibration is shown as its lenses, raw,
 //! with a `no_calibration` warning. Mode seam (M3 plan 14) takes a
 //! camera's pair alone, a file's or a project's: it tiles both side seams
-//! and both poles with lens A, lens B and their difference × 4, and
-//! returns the seam's numbers in the JSON (misregistration, terms, NCC,
+//! and both poles with lens A, lens B and their difference × 4 (each
+//! lens tile black where its lens doesn't see, so outside the band both
+//! see the difference is one lens's picture × 4, mostly white, where the
+//! window's Seam difference view, debug mode 7, is black), and returns
+//! the seam's numbers in the JSON (misregistration, terms, NCC,
 //! photometric step, the dominant term and its hint), read on the CPU
 //! reference's strips ([`StillPair::reading`]); what it can't measure it
 //! refuses, never falling back to raw.
@@ -2257,7 +2260,11 @@ fn seam_lens(
 /// Mode seam's difference of lens A's tile `a` and lens B's `b`: each
 /// channel of each pixel min(255, [`DIFF_GAIN`] × |a − b|) on their 8-bit
 /// codes, which is compare's ((p − q).abs() × DIFF_GAIN).min(1.0) on the
-/// same values as fractions of 255.
+/// same values as fractions of 255. It is taken over the whole tile, so
+/// outside the band both lenses see, where one lens's tile is black, it
+/// is the other's picture × [`DIFF_GAIN`], mostly white; the window's
+/// Seam difference view (debug mode 7, [`RigDebug::SeamDiff`]) is black
+/// there. Q7 settled this formula; only the band along the seam is read.
 fn difference(a: &Image, b: &Image) -> Result<Image, ToolError> {
     match (&a.pixels, &b.pixels) {
         (Pixels::Rgb8(pa), Pixels::Rgb8(pb))
