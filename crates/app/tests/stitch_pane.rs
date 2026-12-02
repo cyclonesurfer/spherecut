@@ -3400,7 +3400,11 @@ impl Drop for Passing<'_> {
 /// the join, and ended by its cancel within 2 s while the passes go on
 /// (unkept or uncancelled, it would stand aside as long as they do).
 /// Control: the threads taken again, with no estimate up, given the same
-/// kept check.
+/// kept check. The let-go is a timing leg: its precondition, the worker
+/// standing aside before its first frame, holds only while none of the
+/// passes is held to `AT_MOST` (100 ms) or past it (the largest gap seen
+/// was 12.7 ms), so a failure of it with another build beside it is run
+/// again alone before it counts, as estimate_pace.rs's is.
 #[test]
 fn a_late_estimate_keeps_the_users_distance_and_a_let_go_ends_it() {
     let _t = timed("a_late_estimate_keeps_the_users_distance_and_a_let_go_ends_it");

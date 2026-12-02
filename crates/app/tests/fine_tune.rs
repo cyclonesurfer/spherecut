@@ -55,7 +55,10 @@ use spherecut_testkit::control::must_fail;
 /// With the stand-aside test of M3.13's fix round (2026-12-02), three
 /// runs alone took 7.08, 7.14 and 7.28 s by its clock (real 9.14, 7.43
 /// and 7.64 s), about 1 s more, since that test runs beside the end to
-/// end one; the budget is kept.
+/// end one, whose decoding slows it: the round's review ran it in 7.58
+/// s, the end to end taking 7.47 s, and three runs alone since took
+/// 7.27, 7.00 and 6.73 s (real 7.62, 7.30 and 7.00 s). The budget isn't
+/// raised: it is reached now, with none of its rule's 20 % left.
 const BUDGET_S: f64 = 7.5;
 
 /// When the binary's first test began.
@@ -1019,8 +1022,12 @@ fn play_mid_decode(after: u64, gap: Duration) -> MidDecode {
 /// track 1 too. The open of track 1, between the
 /// two, can't be timed from outside and isn't held here. Each run's
 /// playing passes came under `AT_MOST` and decoding went on once paused,
-/// its preconditions. Control: the playing passes 150 ms apart, past
-/// `AT_MOST`, the same held check must fail.
+/// its preconditions. A timing test: a pass held to `AT_MOST` or past it,
+/// as a loaded machine can hold one, breaks the first (the largest gaps
+/// seen were 13.9 and 13.5 ms), so a failure with another build beside
+/// it is run again alone before it counts, as estimate_pace.rs's and
+/// never_blocks_seam.rs's are. Control: the playing passes 150 ms apart,
+/// past `AT_MOST`, the same held check must fail.
 #[test]
 fn estimate_stands_aside_once_play_starts_mid_decode() {
     let _t = timed("estimate_stands_aside_once_play_starts_mid_decode");
