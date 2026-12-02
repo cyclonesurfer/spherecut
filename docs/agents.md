@@ -655,8 +655,9 @@ holds it: a `--read-root` or `--write-root` you name in it or above
 it, or, with no `--read-root`, the working directory (the default read
 root) when the server starts in it or a folder above it, as one
 started in your home folder does. To keep the folder out of reach,
-start `spherecut mcp` in the project's folder, or name roots that
-don't hold it, the write root among them.
+start `spherecut mcp` in the project's folder, one neither in the
+config folder nor above it, with a write root that doesn't hold the
+config folder either, or name read and write roots that don't hold it.
 The window keeps a camera's stitch profiles in
 `~/.config/spherecut/stitch/<make>-<model>-<serial>/<name>.json`
 (`$XDG_CONFIG_HOME/spherecut/stitch` when that is set), so to let an
