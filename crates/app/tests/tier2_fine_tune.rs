@@ -5,8 +5,8 @@
 //! --samples <dir>`, never by a unit. hw-test sets `SPHERECUT_BENCH_OUT`,
 //! so each figure lands in its report's benchmark table and each note
 //! under it; elsewhere both go to stderr. Its one Tier 1 test,
-//! [`the_clip_8_timing_refuses_a_run_that_decoded_nothing`], checks the
-//! check on made-up numbers.
+//! [`the_clip_8_timing_refuses_a_run_whose_fit_never_ran`], checks the
+//! check on made-up answers.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -15,12 +15,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use spherecut_app::fine_tune;
+use spherecut_app::fine_tune::{self, EstimateError};
 use spherecut_core::{Rational, Time};
 use spherecut_export::Pace;
 use spherecut_media::doctor::{self, Options};
 use spherecut_media::probe::probe;
 use spherecut_media::project::camera_source;
+use spherecut_render::seam::StripSpec;
+use spherecut_render::seam::fit::SECTORS;
+use spherecut_render::seam::fit::distance::{Distance, DistanceError, MIN_SECTORS};
 use spherecut_testkit::bench;
 use spherecut_testkit::control::must_fail;
 use spherecut_testkit::samples;
@@ -35,38 +38,113 @@ const AGAINST: &str =
 /// to this.
 const WATCH: Duration = Duration::from_millis(10);
 
-/// Whether a timed Estimate distance ran: it decoded at least one frame
-/// and found a q, a number, in m⁻¹. `decoded` is the call's count of
-/// frames decoded; `q` its q, or why it gave none.
-fn ran(decoded: u64, q: Result<f64, &str>) -> Result<(), String> {
+/// Whether a timed Estimate distance's fit ran over the frames it read,
+/// so that its times are an estimate's: it decoded at least one frame,
+/// and it answered with a q, a number, in m⁻¹, or with one of the fit's
+/// refusals of what it read ([`DistanceError::TooFewSectors`], as clip 8
+/// gives at its middle, or [`DistanceError::PastReach`]), which the row
+/// records as its answer. It fails only where the fit never ran: no frame
+/// decoded, no frames to fit, a decode, seek or open that failed, Cancel,
+/// a stop, the reference's refusal, or a q that is no number.
+/// `decoded` is the call's count of frames decoded; `got` its answer.
+fn ran(decoded: u64, got: &Result<Distance, EstimateError>) -> Result<(), String> {
     if decoded == 0 {
         return Err(
             "Estimate distance decoded no frame of clip 8, so there is no time to keep".into(),
         );
     }
-    match q {
-        Ok(q) if q.is_finite() => Ok(()),
-        Ok(q) => Err(format!(
-            "Estimate distance decoded {decoded} frames of clip 8 and found a q of {q}, no number"
+    match got {
+        Ok(d) if d.q_per_m.is_finite() => Ok(()),
+        Ok(d) => Err(format!(
+            "Estimate distance decoded {decoded} frames of clip 8 and found a q of {}, no \
+             number",
+            d.q_per_m
         )),
+        Err(EstimateError::Fit(
+            DistanceError::TooFewSectors { .. } | DistanceError::PastReach { .. },
+        )) => Ok(()),
         Err(why) => Err(format!(
-            "Estimate distance decoded {decoded} frames of clip 8 and found no q: {why}"
+            "Estimate distance decoded {decoded} frames of clip 8 and its fit never ran: {why}"
         )),
     }
 }
 
+/// A made-up answer of q `q` m⁻¹ from 5 frames, as [`ran`] reads one.
+fn answer(q: f64) -> Result<Distance, EstimateError> {
+    Ok(Distance {
+        q_per_m: q,
+        sectors: [q; SECTORS],
+        measured: SECTORS,
+        frames: 5,
+        spec: StripSpec::TIER1,
+        at_bound: false,
+        residual_px: 0.1,
+        unwrapped_at: vec![0.0, q],
+    })
+}
+
+/// The check of H2's row, on made-up answers (M3.13's fix round, the
+/// review's T4): a q, and each of the fit's refusals of what it read,
+/// clip 8's 7 of 24 sectors among them, are answers the row records;
+/// controls, each through `must_fail`: no frame decoded, no frames to
+/// fit, a decode that failed, Cancel, a stop, the reference's refusal
+/// and a q that is no number, where the fit never ran or gave no
+/// number.
 #[test]
-fn the_clip_8_timing_refuses_a_run_that_decoded_nothing() {
+fn the_clip_8_timing_refuses_a_run_whose_fit_never_ran() {
     let began = Instant::now();
-    let why = must_fail("no frame decoded", ran(0, Ok(0.67)));
-    eprintln!("no frame decoded: {why}");
-    let why = must_fail("no q found", ran(5, Err("no sector")));
-    eprintln!("no q found: {why}");
-    let why = must_fail("a q that is no number", ran(5, Ok(f64::NAN)));
-    eprintln!("a q that is no number: {why}");
-    ran(5, Ok(0.67)).unwrap();
+    let refused = |e: DistanceError| Err(EstimateError::Fit(e));
+    let answers = [
+        ("a q", answer(0.67)),
+        (
+            "clip 8's 7 of 24 sectors",
+            refused(DistanceError::TooFewSectors {
+                measured: 7,
+                need: MIN_SECTORS,
+                from: 0.0,
+            }),
+        ),
+        (
+            "past the reach",
+            refused(DistanceError::PastReach {
+                from: 0.0,
+                unwrapped_at: vec![0.0, 1.4, 2.6],
+            }),
+        ),
+    ];
+    for (what, got) in &answers {
+        ran(187, got).unwrap_or_else(|e| panic!("{what}: {e}"));
+        eprintln!("{what}: recorded");
+    }
+    let controls = [
+        ("no frame decoded", 0, answer(0.67)),
+        ("no frames to fit", 187, refused(DistanceError::NoFrames)),
+        (
+            "a decode that failed",
+            187,
+            Err(EstimateError::Read(
+                "track 0 (stream 0) won't decode: end of file".into(),
+            )),
+        ),
+        ("Cancel", 187, Err(EstimateError::Cancelled)),
+        ("a stop", 187, refused(DistanceError::Stopped)),
+        (
+            "the reference's refusal",
+            187,
+            refused(DistanceError::Render(
+                spherecut_render::RenderError::Invalid(
+                    "a plane that doesn't match its layout".into(),
+                ),
+            )),
+        ),
+        ("a q that is no number", 187, answer(f64::NAN)),
+    ];
+    for (what, decoded, got) in &controls {
+        let why = must_fail(what, ran(*decoded, got));
+        eprintln!("{what}: {why}");
+    }
     eprintln!(
-        "the_clip_8_timing_refuses_a_run_that_decoded_nothing took {:.3} s",
+        "the_clip_8_timing_refuses_a_run_whose_fit_never_ran took {:.3} s",
         began.elapsed().as_secs_f64()
     );
 }
@@ -134,10 +212,7 @@ fn estimate_distance_times_clip_8() {
     let got = fine_tune::estimate(&path, tracks, rig, at, &pace, &cancelled, &decoded);
     let why = must_fail(
         "Estimate distance cancelled before it began",
-        ran(
-            decoded.load(Ordering::Relaxed),
-            got.as_ref().map(|d| d.q_per_m).map_err(String::as_str),
-        ),
+        ran(decoded.load(Ordering::Relaxed), &got),
     );
     eprintln!("cancelled before it began: {why}");
 
@@ -200,11 +275,7 @@ fn estimate_distance_times_clip_8() {
         }
         Err(why) => bench::not_measured("Estimate distance on clip 8: q", why),
     }
-    ran(
-        frames,
-        got.as_ref().map(|d| d.q_per_m).map_err(String::as_str),
-    )
-    .unwrap();
+    ran(frames, &got).unwrap();
 }
 
 /// When, from `began`, `decoded` last rose, read every [`WATCH`] until

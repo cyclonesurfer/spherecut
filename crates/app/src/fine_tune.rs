@@ -20,7 +20,7 @@ use spherecut_media::backend::{
 };
 use spherecut_media::seek::FfmpegVideo;
 use spherecut_render::seam::fit::FramePair;
-use spherecut_render::seam::fit::distance::{Distance, DistanceInput, sector_q};
+use spherecut_render::seam::fit::distance::{Distance, DistanceError, DistanceInput, sector_q};
 use spherecut_render::seam::{self, Reading, RigBuild, bin_shifts, tier_for};
 use spherecut_render::still::SlotStrips;
 use spherecut_render::{Gpu, GpuFrame};
@@ -148,7 +148,7 @@ pub struct MeasureKey {
 #[derive(Debug)]
 pub struct Estimating {
     /// The worker's run ([`estimate`]), or why it gave no distance.
-    job: Job<Result<Distance, String>>,
+    job: Job<Result<Distance, EstimateError>>,
     /// Set by Cancel: the decoders' interrupt and the fit's stop.
     cancelled: Arc<AtomicBool>,
     /// The frames the worker has decoded.
@@ -156,6 +156,24 @@ pub struct Estimating {
     /// What the estimate is taken of: its answer is taken while the
     /// generation, the media and the rig's revision hold.
     key: MeasureKey,
+}
+
+/// Why [`estimate`] gave no distance. Its words are the pane's line.
+#[derive(Debug, thiserror::Error)]
+pub enum EstimateError {
+    /// The fit's own error ([`sector_q`]), once the frames were read: its
+    /// refusals ([`DistanceError::TooFewSectors`] and
+    /// [`DistanceError::PastReach`]) are the answers it gave of them; no
+    /// frames, a stop or the reference's refusal mean it gave none.
+    #[error(transparent)]
+    Fit(#[from] DistanceError),
+    /// Cancel was pressed, or the project let go, before the fit.
+    #[error("Estimate distance was cancelled")]
+    Cancelled,
+    /// The frames couldn't be read: a track's decoder wouldn't open, seek
+    /// or decode, or the window's times couldn't be taken; in words.
+    #[error("{0}")]
+    Read(String),
 }
 
 /// Whether the rig direction `d` is near the seam: within
@@ -736,8 +754,8 @@ pub(crate) fn poll_estimate(s: &mut AppState) {
     };
     let d = match answer {
         Ok(d) => d,
-        Err(words) => {
-            s.reframe.stitch.estimate_said = Some(words);
+        Err(e) => {
+            s.reframe.stitch.estimate_said = Some(e.to_string());
             return;
         }
     };
@@ -875,8 +893,9 @@ impl Nearest {
 /// decoders open and before each frame, so that it starts nothing while
 /// the viewer plays; each frame counted in `decoded`; then
 /// [`spherecut_render::seam::fit::distance::sector_q`] under `rig`. The
-/// fit's error, or why a decode failed, in words. The app's
-/// `tests/tier2_fine_tune.rs` times it on clip 8.
+/// fit's error, Cancel, or why the frames couldn't be read
+/// ([`EstimateError`]). The app's `tests/tier2_fine_tune.rs` times it on
+/// clip 8.
 ///
 /// It keeps [`ESTIMATE_FRAMES`] pairs spread evenly over the window, the
 /// window clipped to the clip: track 0's decoded frame nearest each of as
@@ -893,16 +912,17 @@ pub fn estimate(
     pace: &Pace,
     cancelled: &Arc<AtomicBool>,
     decoded: &AtomicU64,
-) -> Result<Distance, String> {
+) -> Result<Distance, EstimateError> {
     let stopped = || cancelled.load(Ordering::Relaxed);
-    let cancel = || "Estimate distance was cancelled".to_owned();
+    let cancel = || EstimateError::Cancelled;
+    let read = |e: String| EstimateError::Read(e);
     let stop = StopToken::never();
     let reach = Rational::new((ESTIMATE_REACH_S * 1000.0).round() as i64, 1000)
         .map(Time::seconds)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| read(e.to_string()))?;
     let from = at
         .checked_sub(reach)
-        .map_err(|e| e.to_string())?
+        .map_err(|e| read(e.to_string()))?
         .max(Time::ZERO);
     let mut chosen: Vec<(Time, Arc<VideoFrame>)> = Vec::new();
     let mut pairs = Vec::new();
@@ -912,17 +932,17 @@ pub fn estimate(
             return Err(cancel());
         }
         let request = VideoRequest {
-            stream: Some(usize::try_from(track).map_err(|e| e.to_string())?),
+            stream: Some(usize::try_from(track).map_err(|e| read(e.to_string()))?),
             interrupt: Arc::clone(cancelled),
             ..VideoRequest::default()
         };
         let mut dec = FfmpegVideo::open(path, &request)
-            .map_err(|e| format!("track {k} (stream {track}) won't open: {e}"))?;
+            .map_err(|e| read(format!("track {k} (stream {track}) won't open: {e}")))?;
         let (time_base, rate, end) = {
             let info = dec.info();
             (info.time_base, info.frame_rate(), info.duration)
         };
-        let mut to = at.checked_add(reach).map_err(|e| e.to_string())?;
+        let mut to = at.checked_add(reach).map_err(|e| read(e.to_string()))?;
         if let Some(end) = end {
             to = to.min(end);
         }
@@ -959,7 +979,7 @@ pub fn estimate(
         };
         let mut more = match dec
             .seek(from, SeekMode::Keyframe, &stop)
-            .map_err(|e| format!("track {k} (stream {track}) won't seek: {e}"))?
+            .map_err(|e| read(format!("track {k} (stream {track}) won't seek: {e}")))?
         {
             SeekOutcome::Frame { frame, .. } => take(frame),
             SeekOutcome::Stopped => return Err(cancel()),
@@ -974,7 +994,11 @@ pub fn estimate(
                 Ok(NextFrame::End) => more = false,
                 Ok(NextFrame::Stopped) => return Err(cancel()),
                 Err(_) if stopped() => return Err(cancel()),
-                Err(e) => return Err(format!("track {k} (stream {track}) won't decode: {e}")),
+                Err(e) => {
+                    return Err(read(format!(
+                        "track {k} (stream {track}) won't decode: {e}"
+                    )));
+                }
             }
         }
         if k == 0 {
@@ -985,7 +1009,7 @@ pub fn estimate(
                 .collect();
         }
     }
-    sector_q(&DistanceInput { rig, frames: pairs }, &stopped).map_err(|e| e.to_string())
+    Ok(sector_q(&DistanceInput { rig, frames: pairs }, &stopped)?)
 }
 
 /// The frames the running estimate has decoded, `None` with none running:
