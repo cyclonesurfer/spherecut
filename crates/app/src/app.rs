@@ -284,6 +284,13 @@ pub struct AppState {
     /// lenses. A view setting for the session, from file to file, never
     /// saved.
     pub raw_lenses: bool,
+    /// Where the window keeps stitch profiles (M3 plan 17), which `run`
+    /// sets through [`crate::profile::root_for`]: none under `--smoke`,
+    /// and none in tests unless a test sets it. The making job reads it
+    /// as it is when it is spawned, and each profile job as it is when
+    /// it is asked for. Nothing of it goes to or comes from eframe's
+    /// storage.
+    pub profile_root: Option<PathBuf>,
     /// The lock's events (LockRefused, LensShort) waiting for a fresh
     /// snapshot to judge them, each with the open the window held when it
     /// came (the snapshot's epoch): one that came with the copy from
@@ -499,6 +506,7 @@ impl SpherecutApp {
             export: crate::export::ExportUi::default(),
             estimate_pace: Arc::default(),
             raw_lenses: false,
+            profile_root: None,
             lock_events: Vec::new(),
             probed: None,
             paired: None,
