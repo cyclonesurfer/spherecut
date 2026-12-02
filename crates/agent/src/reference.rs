@@ -180,10 +180,10 @@ pub const OPS: &[Op] = &[
     },
     Op {
         op: "apply_profile",
-        does: "A camera video's tune, and its geometry if it has one (then in a call of its \
-               own), from the stitch profile at path beneath the roots, as one step that names \
-               the profile. The same camera's only (make, model, serial); another \
-               calibration's applies with a warning.",
+        does: "A camera video's tune, and its geometry if it has one (then with no other edit \
+               of that media in the call but set_caps), from the stitch profile at path beneath \
+               the roots, as one step that names the profile. The same camera's only (make, \
+               model, serial); another calibration's applies with a warning.",
         example: r#"{"op": "apply_profile", "media": 12, "path": "profiles/indoor.json"}"#,
     },
 ];

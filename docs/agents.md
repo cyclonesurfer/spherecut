@@ -423,9 +423,9 @@ when a call gives `output` and `project` when it gives `create`, as are
   `dry_run` checks it all and saves nothing. A refused edit is
   `bad_edit` at `edits[i]`, its op and rule in the message; a refused
   `apply_profile` is that, or `bad_argument` at `edits[i]` for a
-  geometry beside another edit of its media, or `bad_profile`,
-  `io_error` or a roots code (`outside_roots`, `not_found`,
-  `not_a_file`) at `edits[i].path`.
+  geometry beside another edit of its media but `set_caps`, or
+  `bad_profile`, `io_error` or a roots code (`outside_roots`,
+  `not_found`, `not_a_file`) at `edits[i].path`.
 - **`undo`**: takes back the last step, or with `redo` puts back the
   last one undone, if the agent made it: a step of the user's is
   `not_top`, and a project written by something else since its history
@@ -617,11 +617,13 @@ reads it from the file, or checks the one sent against it.
 for that camera (its make, model and serial alike; the firmware isn't
 compared, and another camera's is `bad_edit`, naming the part that
 differs): its tune, the gains left as they are, and its geometry too
-when it holds one, as one `set_source` then, which comes in a call of
-its own. The profile's name and its file's hash are kept in the
-source's `profile` as provenance, so editing or deleting the file later
-changes nothing; a stitch profile saved for another calibration of the
-camera applies with `other_calibration`. `set_stitch` with a `tune`,
+when it holds one, as one `set_source` then, which comes with no other
+edit of that media in the call but `set_caps` (its caps sit on the
+media, not in the source). The profile's name and its file's hash are
+kept in the source's `profile` as provenance, so editing or deleting
+the file later changes nothing; a stitch profile saved for another
+calibration of the camera applies with `other_calibration`.
+`set_stitch` with a `tune`,
 and a whole `set_source`, still set the `profile` or clear it. Since
 M3.11 `look`, `compare`, `check` and `render` render a project whose
 clip's media is a camera's two fisheye lenses stitched by its stored

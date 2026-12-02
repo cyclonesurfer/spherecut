@@ -30,8 +30,8 @@ use spherecut_core::cancel::StopToken;
 use spherecut_core::project::ProfileRef;
 use spherecut_core::project::folder::ProjectFolder;
 use spherecut_core::project::{
-    AnyValue, Camera, DualFisheye, EacLayout, EacPair, Edit, History, Media, Orient, Orientation,
-    Origin, Project, Source, file, gains_basis,
+    AnyValue, Camera, Caps, DualFisheye, EacLayout, EacPair, Edit, History, Media, Orient,
+    Orientation, Origin, Project, Source, file, gains_basis,
 };
 use spherecut_export::source::Refusal;
 use spherecut_media::backend::{FfmpegBackend, MediaBackend, NextFrame, VideoRequest};
@@ -3294,8 +3294,10 @@ fn apply_profile_records_the_tune_with_its_profile_as_one_undo_step() {
 /// `set_source` of the media's own source with the profile's geometry,
 /// tune and reference (D73, open question 1), one undo step; beside
 /// another edit of its media in one call it is refused, since it is made
-/// from the project as loaded. Control: the same refusal check, beside
-/// an edit of another media, fails, and the call applies.
+/// from the project as loaded, but for `set_caps`, whose caps sit on the
+/// media and not in the source (the review's P21). Controls: the same
+/// refusal check, beside `set_caps` of its media and beside an edit of
+/// another media, fails, and the call applies.
 #[test]
 fn apply_profile_with_a_geometry_sets_the_source_in_one_edit() {
     let _t = timed("apply_profile_with_a_geometry_sets_the_source_in_one_edit");
@@ -3345,14 +3347,52 @@ fn apply_profile_with_a_geometry_sets_the_source_in_one_edit() {
         (json!([stitch, apply]), "edits[1]"),
     ] {
         let e = refused_as(&tools, edit(&p, edits), codes::BAD_ARGUMENT, at).unwrap();
-        assert!(e.message.contains("in a call of its own"), "{e:?}");
+        assert!(
+            e.message
+                .contains("send it without other edits of media 12 but set_caps"),
+            "{e:?}"
+        );
         assert_eq!(saved(&p), kept, "nothing saved");
     }
-    // Control: beside set_caps' example of media 1, another media, the
-    // same check fails: it applies.
+    // Control: beside set_caps' example, of media 12, in either order, the
+    // same check fails: both apply, the caps and the profile's source, and
+    // one undo takes both back.
     let caps = reference::OPS.iter().find(|o| o.op == "set_caps").unwrap();
-    let mut other = reference::example(caps);
-    other["media"] = json!(1);
+    let capped = reference::example(caps);
+    assert_eq!(capped["media"], 12, "{capped}");
+    let caps_of = |p: &Path| {
+        load(p)
+            .media()
+            .iter()
+            .find(|m| m.id.0 == 12)
+            .unwrap()
+            .caps
+            .clone()
+    };
+    let uncapped = caps_of(&p);
+    let want: Caps = serde_json::from_value(capped["caps"].clone()).unwrap();
+    assert_ne!(uncapped, want, "the example's caps are new to media 12");
+    for (edits, at) in [
+        (json!([apply, capped]), "edits[0]"),
+        (json!([capped, apply]), "edits[1]"),
+    ] {
+        let r = must_fail(
+            "apply_profile beside set_caps of its media",
+            refused_as(&tools, edit(&p, edits), codes::BAD_ARGUMENT, at),
+        )
+        .unwrap();
+        assert_eq!(r["label"], "2 edits", "{at}: {r}");
+        assert_eq!(caps_of(&p), want, "{at}: the caps");
+        let d = fisheye(&p, 12);
+        assert_eq!(Some(&d.geometry), geo.geometry.as_ref(), "{at}");
+        assert_eq!(d.profile, Some(ProfileRef::of("geo", &bytes)), "{at}");
+        ok(&tools, "undo", json!({"file": p}));
+        assert_eq!(fisheye(&p, 12), was, "{at}: undone");
+        assert_eq!(caps_of(&p), uncapped, "{at}: undone");
+    }
+    // Control: beside set_source of media 1, another media, an edit the
+    // rule counts, the same check fails: it applies.
+    let other = json!({"op": "set_source", "media": 1, "source": {"kind": "equirect"}});
     let r = must_fail(
         "apply_profile beside an edit of another media",
         refused_as(
@@ -3663,19 +3703,16 @@ fn apply_profile_names_the_media_by_id_and_no_file_text() {
     assert!(e.message.contains("there is no media 99"), "{e:?}");
     let e = refused(&tools, "edit", edit(&p, json!([apply_profile_op(12, far)])));
     assert_eq!(e.code, codes::OUTSIDE_ROOTS, "the path itself: {e:?}");
-    // Media 1, a.mp4, an equirect.
-    write_profile(&dir, "profiles/indoor.json", &indoor);
-    let e = refused(
-        &tools,
-        "edit",
-        edit(&p, json!([apply_profile_op(1, "profiles/indoor.json")])),
-    );
+    // Media 1, a.mp4, an equirect, refused before its path, outside the
+    // roots too, is opened (the review's P20).
+    let e = refused(&tools, "edit", edit(&p, json!([apply_profile_op(1, far)])));
     assert_eq!(e.code, codes::BAD_EDIT, "{e:?}");
     assert!(e.message.contains("invalid"), "{e:?}");
     assert!(e.message.contains("media 1 "), "{e:?}");
     assert_eq!(saved(&p), kept, "nothing saved");
 
     // F049: a good apply's result, and one that warns, carry warnings.
+    write_profile(&dir, "profiles/indoor.json", &indoor);
     let r = ok(
         &tools,
         "edit",
