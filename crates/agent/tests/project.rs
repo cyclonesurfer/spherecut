@@ -3409,9 +3409,11 @@ fn apply_profile_with_a_geometry_sets_the_source_in_one_edit() {
 
 /// D45: a stitch profile is read only beneath a root, as any file: one
 /// outside them, a symlink beneath a root to it, a path with nothing
-/// there and a folder are each refused at `edits[0].path` with the
-/// roots' own codes, nothing saved. Control: the same refusal check, on
-/// the same file copied beneath the root, fails, and it applies.
+/// there, a folder, a path through a file, an empty path and an overlong
+/// one are each refused at `edits[0].path` with the roots' own codes
+/// (docs/agents.md's edit entry names each, the review's P10), nothing
+/// saved. Control: the same refusal check, on the same file copied
+/// beneath the root, fails, and it applies.
 #[test]
 fn apply_profile_reads_only_beneath_a_root() {
     let _t = timed("apply_profile_reads_only_beneath_a_root");
@@ -3426,6 +3428,8 @@ fn apply_profile_reads_only_beneath_a_root() {
     std::fs::create_dir_all(dir.path("linked")).unwrap();
     std::os::unix::fs::symlink(outside.path("indoor.json"), dir.path("linked/indoor.json"))
         .unwrap();
+    put(&dir, "profiles/plain", b"a file, not a folder");
+    let overlong = format!("profiles/{}.json", "a".repeat(300));
     let kept = saved(&p);
     let far_path = outside.path("indoor.json");
     for (path, code) in [
@@ -3433,6 +3437,9 @@ fn apply_profile_reads_only_beneath_a_root() {
         ("linked/indoor.json", codes::OUTSIDE_ROOTS),
         ("profiles/none.json", codes::NOT_FOUND),
         ("profiles", codes::NOT_A_FILE),
+        ("profiles/plain/indoor.json", codes::NOT_A_FOLDER),
+        ("", codes::BAD_ARGUMENT),
+        (overlong.as_str(), codes::BAD_ARGUMENT),
     ] {
         refused_as(
             &tools,

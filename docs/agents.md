@@ -422,10 +422,12 @@ when a call gives `output` and `project` when it gives `create`, as are
   (`stale_revision`) unless the project is still at that revision, and
   `dry_run` checks it all and saves nothing. A refused edit is
   `bad_edit` at `edits[i]`, its op and rule in the message; a refused
-  `apply_profile` is that, or `bad_argument` at `edits[i]` for a
-  geometry beside another edit of its media but `set_caps`, or
-  `bad_profile`, `io_error` or a roots code (`outside_roots`,
-  `not_found`, `not_a_file`) at `edits[i].path`.
+  `apply_profile` is that, or `bad_argument` at `edits[i]` for one
+  that doesn't read as `{op, media, path}` or a geometry beside
+  another edit of its media but `set_caps`, or `bad_profile`,
+  `io_error` or a roots code at `edits[i].path` (`outside_roots`,
+  `not_found`, `not_a_file`, `not_a_folder` for a path through a
+  file, or `bad_argument` for an empty or overlong path).
 - **`undo`**: takes back the last step, or with `redo` puts back the
   last one undone, if the agent made it: a step of the user's is
   `not_top`, and a project written by something else since its history
@@ -648,7 +650,13 @@ job.
 
 **A stitch profile, by its path.** An agent reaches a stitch profile
 only by a path beneath a read root, or beneath the write root, which is
-read from too (D45), never through Spherecut's config folder unasked.
+read from too (D45), and Spherecut's config folder only when a root
+holds it: a `--read-root` or `--write-root` you name in it or above
+it, or, with no `--read-root`, the working directory (the default read
+root) when the server starts in it or a folder above it, as one
+started in your home folder does. To keep the folder out of reach,
+start `spherecut mcp` in the project's folder, or name roots that
+don't hold it, the write root among them.
 The window keeps a camera's stitch profiles in
 `~/.config/spherecut/stitch/<make>-<model>-<serial>/<name>.json`
 (`$XDG_CONFIG_HOME/spherecut/stitch` when that is set), so to let an
@@ -660,8 +668,11 @@ beneath the write root), and give the profile's path absolute: a
 `--read-root` replaces the working directory as the default, and a
 relative path is read under the first read root. `project` with
 `create` applies no default stitch profile: the window marks its
-default in the camera's folder there, which no root holds unless you
-name it, and whose name has the camera's serial, which the summary
+default in the camera's folder there, which a root holds only when you
+name it or a folder above it, or start the server with no
+`--read-root` in it or a folder above it (your home folder, say), and
+applying one would mean opening that folder whether or not a root
+holds it; the folder's name has the camera's serial, which the summary
 never gives.
 
 **The window's actions that aren't edits**, and what an agent does
@@ -742,7 +753,7 @@ the agent as fields do, as a backstop. The codes:
 | `not_project` | Not a Spherecut project; it was left as it was |
 | `bad_project` | A project that doesn't read: malformed, or breaking a rule |
 | `newer_schema` | A project saved by a newer Spherecut |
-| `io_error` | Reading or writing a project, a stitch profile or a render's file failed partway (the disk, a permission); nothing was saved (a save that put the file in place but couldn't flush its folder succeeds, with `not_flushed`) |
+| `io_error` | Reading or writing a project, a stitch profile or a render's file failed partway (the disk; for a project or a render's file, a permission too: a stitch profile the agent may not read is `not_found`, as the roots refuse it); nothing was saved (a save that put the file in place but couldn't flush its folder succeeds, with `not_flushed`) |
 | `media_missing` | A project's media file isn't there, or isn't beneath the roots |
 | `media_changed` | A project's media file isn't the one it was made with: its size or first MiB differ |
 | `not_yet` | `look`, `compare`, `check` or `render` of a project whose clip's media is a GoPro EAC pair (`eac_pair`; or an `equirect` source on a file probe takes for one, `layout` `gopro_eac`, in the same words): stitched rendering of a GoPro EAC pair arrives in M3.18; `next` says to `look` at the file with `mode` `raw`. A camera's two fisheye lenses (`dual_fisheye`) render stitched since M3.11 |

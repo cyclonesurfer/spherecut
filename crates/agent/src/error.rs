@@ -84,7 +84,9 @@ pub mod codes {
     /// Saved by a newer Spherecut.
     pub const NEWER_SCHEMA: &str = "newer_schema";
     /// Reading or writing a project, a stitch profile or a render's file
-    /// failed partway: the disk, a permission. Nothing was saved.
+    /// failed partway: the disk, or for a project or a render's file a
+    /// permission (a stitch profile the agent may not read is
+    /// [`NOT_FOUND`], as the roots refuse it). Nothing was saved.
     pub const IO_ERROR: &str = "io_error";
     /// A project's media file isn't there, or isn't beneath the roots.
     pub const MEDIA_MISSING: &str = "media_missing";
