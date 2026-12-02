@@ -10,7 +10,7 @@
 //! stabilised end to end tests, export's `stabilize` suite but its
 //! SHA-256 vector, the CLI's `frame --stabilize` and `frame --project`
 //! against `render` under Lock, and agents' locked `look`, some 21 s
-//! against M4.8's 13 s (m4-plan amendment 3 item 71: Pat's card pending,
+//! against M4.8's 13 s (m4-plan amendment 3 item 71: Pat chose this on 2026-12-02,
 //! the M3.6/M3.11 precedent taken); and so are six of M4.9's window tests
 //! of the Stabilize pane and export's Lock ambiX test, some 21 s alone
 //! against M4.9's 7 s for the kittests and 3 s for the export (m4-plan
@@ -684,7 +684,7 @@ mod tests {
     /// suite whole, and the window's, the CLI's and agents' rung 4 end to
     /// end tests by their names; and M4.8's stabilised end to end tests
     /// by their names (the orchestrator's choice on the M3.6/M3.11
-    /// precedent, Pat's card pending). [`HEAVY`] holds each of them and
+    /// precedent, Pat chose this on 2026-12-02). [`HEAVY`] holds each of them and
     /// may hold more: a line added to it needs nothing here.
     const CHOSEN: &[Heavy] = &[
         whole(Why::Fit, "spherecut-render", "fit_recovery"),

@@ -1579,7 +1579,7 @@ without waiting.
   end tests, by name too (export's `stabilize` but its SHA-256 vector,
   the CLI's `frame --stabilize` and Lock's `frame --project` against
   `render`, agents' locked `look`: m4-plan amendment 3 item 71, Pat's
-  card pending, the M3.6/M3.11 precedent taken), and M4.9's slow window
+  card answered 2026-12-02: run them before merges), and M4.9's slow window
   tests of the Stabilize pane and export's Lock ambiX test, by name
   (amendment 4 item 80, the same precedent). `cargo xtask check --merge`,
   the check before every push to main, runs it after the doc tests, each

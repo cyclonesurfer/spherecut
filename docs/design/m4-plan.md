@@ -586,7 +586,7 @@ the Sync rerun: 148a530, 4dbae30, 8d963c9, a83078c, 31fecf8, bf80301 and its fix
     `--size`, so render can't run as a draft), `frame_stabilize_lock_prints_its_object`
     2.6 s, `frame_stabilize_on_a_file_without_imu_is_no_imu` 1.5 s, agents'
     `look_of_a_locked_project_is_stabilised` 2.4 s. Over budget, so they run before merges:
-    Pat's card pending, the M3.6/M3.11 precedent taken (as M3.11's amendment 13 did), they
+    Pat chose this on 2026-12-02, as for M3.6 and M3.11 (as M3.11's amendment 13 did), they
     are `check --merge`'s heavy set's `Stabilize` lines (`xtask/src/heavy.rs`), by name:
     export's `stabilize` but `sha256_is_fips_180_4s`, which stays in Tier 1 (render has a
     Tier 1 `stabilize` binary, so the export's can't be left out whole), cli's two
@@ -728,7 +728,7 @@ D112 record the decisions.
     (`sync_stands_aside_while_playing_and_ends_in_one_edit` 6.6 s, the others 1.7 to 2.9
     s; the binary 14.5 s in parallel), `never_blocks_stabilize` 3.2 s, agents' telemetry
     2.0 s, export's ambiX 4.4 s (the Lock export 2.1 s). Over budget, so, on amendment 3
-    item 71's precedent (Pat's card on M4.8's Tier 1 pending), six window tests and
+    item 71's precedent (Pat chose it on 2026-12-02), six window tests and
     export's `ambix_turns_with_the_stabilised_picture` joined `check --merge`'s heavy set
     by name (`Why::Stabilize`): `the_smoothing_drag_is_one_gesture_and_previews`,
     `the_viewer_draws_through_s`, `lock_here_sets_the_reference_to_the_playhead`,

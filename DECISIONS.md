@@ -10416,7 +10416,7 @@ and `frame_stabilize_on_a_file_without_imu_is_no_imu` (`frame`) and
 `frame_project_and_render_agree_under_lock` (`render`), and agents'
 `look_of_a_locked_project_is_stabilised` (`look`): some 21 s (export
 7.9 to 8.4 s, cli 6.1 and 4.1 s, agents 2.4 s) against section 7's
-13 s for M4.8. Pat's card on M4.8's Tier 1 is pending; the orchestrator
+13 s for M4.8. Pat chose on 2026-12-02 to run them before merges; the orchestrator
 took the M3.6/M3.11 precedent, "Run the heavy ones before merges",
 meanwhile, for Pat to overrule.
 

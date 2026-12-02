@@ -779,7 +779,7 @@ stabilised end to end tests by their names (export's `stabilize` but
 its SHA-256 vector, the CLI's two `frame --stabilize` tests and
 `frame_project_and_render_agree_under_lock`, agents'
 `look_of_a_locked_project_is_stabilised`; m4-plan amendment 3 item 71,
-Pat's card pending, the M3.6/M3.11 precedent taken), and six of
+Pat chose this on 2026-12-02, as for M3.6 and M3.11), and six of
 M4.9's window tests of the Stabilize pane and export's
 `ambix_turns_with_the_stabilised_picture` by their names (amendment 4
 item 80, the same precedent). `cargo
