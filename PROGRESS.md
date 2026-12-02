@@ -6006,6 +6006,594 @@ named:
   31.8 ms): about two thirds of a warm `check`, which takes about 10 to
   15 ms without it. A probe of the file takes 3.3 ms.
 
+### M3.13, the stitch fine tune (2026-12-02)
+
+Branch `m3/tune`, stacked on `m3/export` at 56ee6f1 (M3.11's tip: gated,
+and waiting on odin's rows H1 to H8; main is 63d6c3e), so M3.13 merges
+after M3.11. The build ran from 56ee6f1 to 2b9c23b: 37 commits (2 of
+them merges), 49 files, 10,096 lines added and 462 removed. The types
+the units share came first (db4213a), then unit (a) on the branch
+(1b33c38 to 946965f), then (b) and (c) side by side on branches of their
+own (`m3/tune-b` and `m3/tune-c`, merged at 0141898 and 779cd2c), then
+(d) on the merge (b11f744 to 2b9c23b), each unit with a reviewer and a
+fixer; `cargo xtask check --merge` passed at b35243c and again at
+2b9c23b. A fresh review of the slice at 2b9c23b, by seven reviewers,
+filed 36 findings, which merged into 30 (T1 to T30): 5 major (T1 to T5),
+13 minor and 12 nits, with 3 more refuted (R1 to R3); its skeptic
+lowered T6 and T11 from major to minor and T19 from minor to nit. A fix
+round answered every one in six groups on two lanes, each code group
+with a reviewer whose findings it fixed: on `m3/tune`, the distance
+(960303b to acd3fc8), the jobs (2d88e7b to 7c130bd) and the drag
+(658c133 to 558bdbc); on `m3/tune-x`, the sphere (e151d08 to 01f354f),
+the reading (7494dfb to c5021bc) and the agents (4f0986c to c7de38b),
+merged at 76bd770 with no conflict, then 825a3de: 40 commits (1 of them
+a merge), 27 files, 5,092 lines added and 504 removed. The docs group
+then wrote the docs' words (c71cd3a, b240c75), Pat's note and stills,
+this note, plan amendment 14 and the Known issues, Status and Next. No
+`cargo xtask check`, compat or props has run since the fix round, as its
+briefs said; the orchestrator runs the push rule's gates after this
+note. D70's dated notes (of 2026-12-01, and four of 2026-12-02), D56's
+and D65's (of 2026-12-01 by D70, and of 2026-12-02) hold what the fine
+tune does, and amendment 14 what the slice settled and where it departed
+from the plan. What Pat sees: the Stitch tab gains Measure seam, which
+reads the two frames on screen, once paused, and gives a seam number
+with its biggest term and a hint (on clip 8 at 4.97 s, through agents'
+`look`, which reads the seam as it does: "36.8 px rms on 14 of 34 bins;
+roll -1.15°, scale or distance -5.85°, tilt 5.16°; photometric step +0.0
+EV", "Mostly scale or distance: Shift+Alt-drag, or Estimate distance");
+an Alt-drag on the seam that turns lens B, and a Shift+Alt one that sets
+the distance, each one undo step; and Estimate distance, which sets the
+distance from about 2 s of the clip around the playhead or says why it
+can't; agents get the reading through `look`'s mode `seam` and a fifth
+recipe. None of it has run in a window on Pat's footage: clip 8's
+figures come from `look` and from the fit's own code run without a
+window. The stills are the end to end's
+(`fine_tune_end_to_end_on_one_fixture`, on the merged branch, under
+xvfb-run) on `near_rolled()`, a synthetic file (the scene at 1.5 m, lens
+B rolled 0.5° and its gain stored as 0.9) in a 960 × 600 window at yaw
+90° on the seam, in
+`/tmp/claude-0/-home-user/b62a71ae-d387-500f-9015-3903b9d4ab4c/scratchpad/m3/m313-stills/`,
+not in the repo. Sent to Pat in
+`/mnt/project-files/spherecut/m313-stills/`: `measure-rolled.png`
+(Measure seam on the rolled lens, at 0.133 s: "3.0 px rms; roll +0.50°,
+scale or distance +0.00°, tilt 0.00°; photometric step -0.2 EV" and
+"Mostly roll: drag lens B along the seam"), `measure-dragged.png` (after
+one Alt-drag along the seam: "0.0 px rms; roll +0.00°, scale or distance
++0.00°, tilt 0.00°; photometric step -0.2 EV", no hint) and
+`estimate.png` (Estimate distance after 5 m, q 0.2 m⁻¹, was typed into
+"Distance in metres": "Distance 1.50 m (q 0.667/m) from 5 frames", the
+field then reading 1.498), each with its pane's text (`.txt`) and unit
+(d)'s first stills beside it (`*.before.png`, `*.before.txt`), and
+`pat-note.md`: what to press on clip 8 (pause first), what the number
+counts, what Estimate distance did on clip 8 and why, its limits, the 8
+sectors as a question, and H1 to H3. The round's stills differ from unit
+(d)'s in three ways: lens B's yaw and pitch after the drag read "0.00°"
+where they read "-0.00°", Measure seam reads frame 4 (0.133 s) where it
+read the first, and the distance field reads 1.498 where it read 1.500.
+The -0.2 EV is lens B's stored gain of 0.9, read as it should be. The
+drag group's renders of the pane are in
+`/tmp/claude-0/-home-user/b62a71ae-d387-500f-9015-3903b9d4ab4c/scratchpad/m3/m313fix-pane/`.
+
+- **The types (db4213a; 26 files, 7 of them new, 1,159 lines added and 2
+  removed).** render's `seam::reading` (`tier_for`, `Reading` with
+  `line` and `hint_line`, `read`, `dominant`, `hint`),
+  `seam::fit::distance` (`MIN_SECTORS`, `DistanceInput`, `Distance`,
+  `DistanceError`, `sector_q`) and `still::SlotStrips`; sphere's
+  `Rig::turned_tune`; synth's `truth_tune`, `near_spec`,
+  `stitch_fixture_with` and `x5_row_spec`; the app's `fine_tune` module,
+  the Stitch pane's new fields, `AppState.estimate_pace` and
+  `Controls.measure_on_the_ui_thread`; agent `look`'s `Mode::Seam` and
+  three `StillPair` methods; four new test binaries and 35 stubs (13 for
+  (a), 13 for (b), 5 for (c) and 4 for (d), one of them the Tier 2
+  `estimate_distance_times_clip_8`). No Cargo file changed, and
+  `tools/list` printed the same bytes.
+- **(a) The reading, the turn and the distance (1b33c38 to 9e3df27,
+  fixed at 6f161b1 and 946965f; 14 files, 2,304 lines added and 313
+  removed).** A manifest writes NaN as null and ±∞ as strings
+  (`manifest_num`, amendment 10's hand-on). synth's fine-tune fixtures.
+  `Rig::turned_tune` turns lens B in the rig frame.
+  `render::seam::reading` reads the strips at `tier_for`'s tier (Tier 2
+  where both lenses reach its 8 px/°, else Tier 1): the misregistration
+  in the source's pixels, the terms in degrees, the photometric step in
+  EV less the frames' gains, `dominant` from 0.03° (`NAMED_DEG`,
+  amendment 5's TERM_DEG), and the hint's sign from a 0.1° nudge
+  predicted under the rig at hand; `Seam::of_strips` replaces the render
+  tests' `seam_of` (amendment 10's other hand-on). `SlotStrips` draws a
+  frame's strips from its slots, bit for bit `StillRenderer::strips`.
+  `seam::fit::distance::sector_q` is stage F's sector profile with
+  nothing else free: on the 1.5 m fixture from q 0.2 it found 0.6666 on
+  24 of 24 sectors; `MIN_SECTORS` is 8. The fixer's 6f161b1:
+  `Reading::line` writes no NaN and no "-0.00" (`NO_SHIFT`, `TOO_FEW`,
+  `NO_MISREGISTRATION`, `NO_STEP`). The whole fit matrix passed (28
+  rows, 9 checks held, 14 controls failing as they must) in 1470 s and,
+  after the fix, 1447 s, against 1124 s.
+- **(b) The window (21af9b9 to 3733509 on `m3/tune-b`, fixed at bb254ce
+  and b259dcb, merged at 0141898; 10 files, 3,168 lines added and 169
+  removed).** The seam drag: an Alt-press within 8° of the seam's plane,
+  where lens B sees the point, turns lens B as `grab::solve_free` solves
+  the view under the pointer, through `Rig::turned_tune`; Shift+Alt
+  drags q at 0.005 m⁻¹ a point; each is one `set_stitch` step ("Drag
+  lens B at the seam", "Drag distance"), and Escape, play, a seek, a
+  step or a lost drag lets it go unkept. Measure seam is a `Job`: a
+  `SlotStrips` of its own draws the shown slots' strips and reads them
+  back on a worker, the answer kept under a `MeasureKey`. Estimate
+  distance is a `Job` that decodes the master's two tracks in software
+  from the keyframe before t − 1 s, fits 5 frames and ends in one
+  "Estimate distance" step, standing aside while the viewer plays on a
+  second `Pace` (`AppState::estimate_pace`), "Waiting while the viewer
+  plays". Tests: nine `stitch_pane` window tests; `estimate_pace.rs`'s
+  `estimate_distance_stands_aside_while_playing` (its control, the
+  stand-aside off, gaps of 216.0 to 242.0 ms against `AT_MOST`'s 100
+  ms); and `never_blocks_seam.rs`, a binary of its own, since as
+  `never_blocks.rs`'s fourth test it pushed M3.10's undo step past its
+  bound in 8 of 13 quiet runs. The fixer: `never_blocks_seam`'s 7.1 s
+  budget from three runs, the hint line held in the 960 × 600 window,
+  and `NEEDS_PAIR`'s tooltip checked.
+- **(c) Agents (b014503 to 8b6a52a on `m3/tune-c`, fixed at d6b11b3 and
+  966f161, merged at 779cd2c; 9 files, 1,665 lines added and 127
+  removed).** `look`'s mode `seam` on a camera's `.insv` or a project of
+  one: 12 tiles a time, at most 2 times (right, left, up and down, each
+  lens A, lens B and their difference × 4), and a `seams` entry with the
+  reading's `line` and `hint_line`, read on the CPU reference's strips
+  at `tier_for`'s tier; a project's pair carries its tune and gains as
+  the export opens it, and what seam can't measure is refused at `mode`.
+  The schema's 47 bytes take `tools/list` from 12,235 to 12,282 of
+  12,288 and A1's tools from 7,109 to 7,156 of 7,168; INSTRUCTIONS goes
+  from 1,359 to 1,445 of 1,500 characters; SKILL.md's fifth recipe,
+  "Fine-tune a camera's stitch", replayed on `x5_row_spec(0.5)` at 4,648
+  to 4,651 of its 8,000 (5,090 since T24), its control the nudge's sign
+  flipped (c0 1.000126°).
+- **(d) Integration (b11f744 to b35243c, fixed at 49f3cbe, 2094dbd and
+  2b9c23b).** Both merges were clean, and every suite passed on the
+  merged tree. `near_rolled()`; `fine_tune_end_to_end_on_one_fixture`
+  (`crates/app/tests/fine_tune.rs`): in one 960 × 600 window, Measure
+  seam, look's mode seam (the two agreeing within 0.000032°), an
+  Alt-drag, q typed, Estimate distance and three Ctrl+Z, with 11
+  controls, writing the stills on every run; the smoke run's hidden
+  `--smoke-seam-drag <DEG>`; `gui_smoke`'s "X5 seam drag" run on clip 8,
+  judged by `judge_seam_drag`, with a Tier 1 test of five cases;
+  `tier2_fine_tune.rs`, H2's `estimate_distance_times_clip_8` with a
+  Tier 1 control; D70's, D56's and D65's notes, README and ARCHITECTURE.
+  `cargo xtask check --merge` passed at b35243c (2233 passed, 0 failed,
+  81 ignored on 172 result lines; real 32m55.8s, the heavy set 377 s),
+  failed at 2094dbd, where smoke's
+  `the_smoke_run_plays_measures_shoots_and_writes` drew 4 UI passes in
+  its 1.5 s run against its bound of 5 beside the new seam drag test,
+  and passed at 2b9c23b once that test was a binary of its own
+  (`smoke_seam_drag.rs`): 2234 / 0 / 81 on 173, real 26m7.7s, the heavy
+  set 350 s, against the base's 2198 / 0 / 80 on 167. `cargo xtask props
+  --base 56ee6f1` passed its 25 targets at 100,000 cases (2481.7 s), and
+  `--base b35243c` its one (app's lib, 2.3 s); `fit-matrix --dev --only
+  push` took 171 s and then 162 s.
+
+**The fix round** (T1 to T30; each finding checked against the code
+first, each code fix's test shown failing first or, for a test that
+guarded nothing, under a planted fault, and the reviewers' probe numbers
+run again in each group's own build):
+- **The distance (960303b to acd3fc8; T1, T6 and T7's render half).** T1
+  and T6, a major and a minor: `sector_q` made one unwrap at the rig's q
+  and measured each sector against the far field, so from a rig q above
+  about 1.72 m⁻¹ every bin fell outside the coarse search's ±3° and it
+  refused with "0 of 24", and a scene far from the rig's q gave a q
+  between the two with every sector counted (0.5 m from q 0 gave 1.4632,
+  0.4 m from 0.5 gave 1.9525, 0.36 m from 0.5 gave 2.2233). Why the pass
+  was biased, looked into first: not `Q_STEP` (steps of 0.05, 0.2 and
+  0.5 left a worst error of 0.023°) nor the unwrap's sampling; the
+  coarse search's reach is T1's whole cause, and the bias is the near
+  fixtures' 1° checker (period 2°), since `bin_shifts`' tie rule takes
+  the alias nearest the unwrap's shift and so pulls the answer toward
+  the rig's q. `sector_q` now linearises about the q it unwraps at
+  (`fine`'s `Scene::SectorsAbout(q0)`; stage F's `Scene::Sectors` is
+  unchanged) and unwraps again at its own answer, `MAX_ROUNDS` (4) more
+  times at most, asking `stopped` before each frame; it takes an answer
+  only once it lies within `SETTLE` (0.02 m⁻¹) of the q it was unwrapped
+  at and its bins' median residual is within 8.6's 1.5 px floor at
+  3840², and refuses otherwise with `PastReach`, a new `DistanceError`,
+  or `TooFewSectors`, both naming the reach, `REACH_PER_M` 1.0 m⁻¹ as
+  measured on the near fixtures (1.84 m⁻¹ on a texture without a
+  period). Settling alone takes an alias (0.36 m from q 0.5 settles at
+  2.2111 with 26 px left), hence the floor. Now 0.5 m from q 0 and from
+  q 2.0 gives 2.0011, 1.5 m from 2.0 gives 0.6674, 0.4 m from 0.5 gives
+  2.5011, and 0.36 m from 0.5 is refused. The grid,
+  `estimate_distance_gives_the_truth_or_refuses`, presses from rig q 0,
+  0.5, 1.0, 2.0 and 3.0 on scenes at q 0, 0.667, 1.0, 2.0, 2.778 and
+  3.34: of its 30 cells 19 answer within 0.05 m⁻¹, 11 refuse and none
+  answers wrongly, where the fit as it was, its control, answers 6
+  wrongly. The brief's 54 cells took 22.9 s in the binary, so the grid
+  is the 30 kept, each cut row and column having given what a kept one
+  gives, cell for cell, on that run (`GRID_RADII_M`'s doc). T7:
+  `Distance::at_bound` (0.31 m from rig q 1.6 gives 3.0 on 24 sectors),
+  since each sector stays within `Q_BOUNDS`' −1 to 3 and Estimate
+  distance never sets q above 3.0. The group's review: `estimate_pace`'s
+  leg 2 failed at 515c56b, since it pressed on `common::long()`, a file
+  drawn under the placeholder conventions and opened under the X5 row,
+  whose seam no distance lines up (its rounds swung 0.5 → −0.0098 →
+  −0.838 → −1.0 → −0.422 → 0.282 with 19 to 39 px left), so it presses
+  now on `common::near_long()`, the 1.5 m scene at 2 × 384² and 300
+  frames, and sets 1/1.5 (3858253); and since the rig is held whole, a
+  turn of lens B that no q explains is refused at the right q (on the
+  1.5 m fixture from q 0.2, a roll of 0.05° answered with 1.495 px left
+  and 0.06° refused at 1.789 px; a yaw or pitch of 0.5° answered and 1°
+  refused), so `PastReach`'s words name the turn beside the reach
+  (0c60b7b, `estimate_distance_names_a_turn_no_distance_explains`): "no
+  one distance lines the seam up within this estimate's reach of the q
+  0.500/m set now (about ±1/m): if Measure seam names a turn of lens B,
+  Alt-drag lens B to take it out; if not, set the distance by hand, with
+  Shift+Alt-drag or the Distance field, until the seam nearly lines up;
+  then press again".
+- **The jobs (2d88e7b to 7c130bd; T4, T7's app half, T1's app step, T11,
+  T12, T17, T19, T21, T23).** T4, a major: H2 unwrapped Estimate
+  distance's answer, so it failed on clip 8, where the fit refuses.
+  `fine_tune::estimate` returns `Result<Distance, EstimateError>`
+  (`Fit(DistanceError)`, `Cancelled`, `Read(String)`), and H2 fails only
+  where the fit never ran (no frame decoded, `NoFrames`, a decode or
+  seek error, Cancel, `Stopped`, `Render`, a q that isn't a number);
+  `TooFewSectors` and `PastReach` are answers it records. Its Tier 1
+  test, `the_clip_8_timing_refuses_a_run_whose_fit_never_ran`, runs that
+  check on made-up answers, clip 8's 7 of 24 among them, which failed
+  before the fix. T7's app half: at the bound the line reads "Distance
+  0.33 m (q 3.000/m, the fit's nearest: the scene may be nearer) from 5
+  frames". T1's app step: on `common::nearer()` (0.5 m, stitched at q
+  1.0) a press set 2.00108 and a second press from that answer set it
+  again, where the fit as it was refused with "0 of 24". T11:
+  `estimate_stands_aside_once_play_starts_mid_decode` (in
+  `crates/app/tests/fine_tune.rs`, with no window) starts play while the
+  worker decodes track 0, and again on track 1, and holds it to the
+  frame in hand; with the per-frame stand-aside deleted it failed ("59
+  frames decoded by playing pass 1, past the 28 + 1 of the second"), and
+  its control, passes 150 ms apart, decodes on. The stand-aside before
+  track 1's decoder opens (k = 1) is pinned by no test: nothing outside
+  the worker can start play at that moment (D56's note of 2026-12-02).
+  T12: an edit or a Ctrl+Z in the pass the answer landed was written
+  over, since the rig's revision moves only when the pass builds the rig
+  again, after the poll; the press now keeps the stored source and
+  `Doc::tune_preview` beside its key, a smaller change than moving the
+  poll after `rig_tick`, and a dropped answer says "The stitch changed
+  while it ran: press it again" (`STITCH_CHANGED`, T23's words, where
+  `TUNE_CHANGED` blamed the tune), held by
+  `a_late_estimate_keeps_the_users_distance_and_a_let_go_ends_it` and a
+  lib test of each arm. T17: Measure seam is disabled while the viewer
+  plays ("Pause to measure the seam", its hover text and AccessKit
+  description), since its reading went as soon as the frames moved, with
+  nothing said; Estimate distance stays pressable and waits. T19: both
+  disabled buttons say "Needs the pair stitched in the viewer". T21: the
+  estimate's line is marked "(undone)" while its step is undone, each
+  pass following the step through the history (`EstimateStep`), so a
+  step let go from the history's bottom, past its 1,000, is still known
+  as done. T11's test and T12's let-go leg are timing tests, run again
+  alone before a failure counts, beside `estimate_pace`,
+  `never_blocks_seam` and the end to end's budget.
+- **The drag (658c133 to 558bdbc; T3, T10's app half, T18, T20, T27, and
+  the pane rendered).** T3, a major: a seam drag pressed within
+  `reframe::SETTLE` (400 ms) of a zoom let the zoom commit mid-drag,
+  which let the drag go unkept ("+" then an Alt drag on the seam gave
+  "Reframe" alone). The press now stops a projection switch where it is
+  and keeps a change of the view under way at once, "Reframe", before
+  the drag's step, and while the drag is up the view holds still
+  (`AppState::view_held`: R, +, =, −, 1, 2 and 3, the wheel and a pinch
+  do nothing); `an_alt_drag_keeps_a_zoom_under_way_and_holds_the_view`
+  holds a zoom and, from the group's review, a switch pressed part way
+  (hfov 1.9902 rad at morph 0.1754), each with a control. T20: an Alt
+  drag back to its press records nothing (a turn under `LEAST_TURN_RAD`,
+  1e-9 rad, previews the press's tune), where it recorded a step with
+  one of lens B's angles 1.77e-16° off. T10's app half: `fine_tune::turned`'s doc had the
+  parallax backwards; `turned` takes a `RigBuild` now, and a lib test
+  holds its second pass (under `AsStored` both passes keep lens B's
+  point to 5.68e-14 texels, the first alone 0.2228 off). T18: the end to
+  end seeks to frame 4 (1001/7500 s) before `look`, where it compared
+  frame 0 with frame 0 on a still scene; T27: its one-step controls are
+  given real steps. The pane, rendered under xvfb-run, which nobody had
+  looked at: a field read "-0.00°" after a drag
+  (`inspector::unsigned_zero`), and egui's fonts have no "⁻" for core's
+  "m⁻¹", which drew a box in the pane's refusal line, an edit's "not
+  done" notice and, from the group's review, the "This project can't be
+  opened" notice (`stitch::drawable`, `stitch::PER_METRE`, "/m"); the
+  Distance slider draws no value or unit.
+- **The sphere (e151d08 to 01f354f; T9, T10's sphere half).** T9:
+  `turned_tune_turns_block_b_by_the_turn` draws q (0 to 3.34 m⁻¹), the
+  feather (0 to 15°) and each lens's ξ delta (±0.15), and `turned_keeps`
+  names any number the turn failed to keep, the review's planted fault
+  its deterministic control (the property as it was passed that fault at
+  5,000 cases). T10: `Rig::turned_tune`'s doc says the point at q is
+  carried exactly where lens b's centre turns with it (block 1 under
+  stored `CameraCentre`, block 0 under `AsStored` or fitted) and
+  elsewhere is off by q·(turn·c_b − c_b), up to 0.28° for 5° at 3.34
+  m⁻¹, held over 4,224 cases by
+  `turned_tune_carries_the_point_where_the_centres_turn_with_the_lens`,
+  its centre and ray checks each with a control (the centre's from the
+  group's review).
+- **The reading (7494dfb to c5021bc; T2, T8, and the terms' standard
+  errors).** T2, a major: the px rms counted bins with no information,
+  so clip 8's headline at 4.97 s was 49.8 px, of which the informed bins
+  account for 36.8. `reading::read` keeps only the informed bins, as
+  amendment 5's three states give, the line saying "on N of M bins" when
+  fewer are informed than valid, and the render tests' `Seam::of_strips`
+  follows, being the same quantity (the figures it moves are in D65's
+  note and the history above). T8: the scale test holds both scales, the
+  scales swapped as its control. Then the review's "raised but not
+  filed", `term_se_deg`: after T2 the line still named terms within
+  twice their standard errors (at 0.97 s "roll -22.92°, scale or
+  distance -279.13°, tilt 324.88°", "Mostly tilt"), so a term is named
+  only when it stands clear of `CLEAR_SE` (2) of its standard errors,
+  set from clip 8's eight readings (noise-only terms reach 1.85 SE, and
+  every term that stood clear kept its sign), and the line says "no term
+  stands clear of the noise" (`NO_TERM`) or "roll, scale or distance and
+  tilt within the noise" (`WITHIN_NOISE`); planted factors of 1 and 3
+  each fail its test. agents.md's `dominant` follows (c5021bc).
+- **The agents (4f0986c to c7de38b; T13, T14, T15, T16, T24, T25,
+  T29).** T13: `look`'s lens tiles are held to their own blocks (lit on
+  at least 0.95 of the pixels only their block covers, dark on the
+  other's), and `both_lit` is bounded at 0.8, so a swapped pair, or a
+  full stitch posing as lens B, fails. T14: mode seam's refusal of a
+  file that is no Insta360 pair says what the file is and sends a tagged
+  equirect to view, sphere or sheet and anything else to raw; a file
+  with no video stream is `no_video` at `file`. T15: SKILL.md's step 1
+  no longer says probe tells whether a pair stitches; it names look
+  seam's refusal and `spherecut doctor --file`. T16, docs only: the
+  difference tile is mostly white outside the band, where the Stitch
+  pane's Seam difference view is black. T24: the fine-tune replay
+  compares its draft with the project (53.32 dB, SSIM 0.99731) and costs
+  5,090 of its 8,000. T25: `StillPair::reading`'s doc no longer says the
+  window shows this same reading (its GPU strips agree within 0.01° on
+  c0). T29: cli-json's `--smoke-seam-drag` refusals as the code has
+  them.
+- **The merge and the docs (76bd770 and 825a3de; c71cd3a, b240c75 and
+  this note's three commits; T5, T22, T26, T28, T30, and T4's and T17's
+  words).** The merge auto-merged DECISIONS.md and render's
+  `tests/fine_tune.rs`, changed on both sides in separate hunks, and
+  every named binary passed on its first run, alone; 825a3de gave
+  render's fine-tune budget doc the merged binary's time. T5, a major:
+  unit (d)'s note said Estimate distance "may well set about 2.8 m⁻¹" on
+  clip 8; 2.790 m⁻¹ was M3.6's research fit (its map-C sector profile,
+  `docs/research/m3/fit-clip8.md`), not this button's answer, which
+  refuses on clip 8 but at 1 s (Measured); Pat's note says so. T22:
+  Cancel ends Estimate distance before its next frame, decoded or
+  fitted, or once the fit's solve in hand returns, and the fit doesn't
+  stand aside (D56's and D70's notes, `fine_tune.rs`'s docs). T26: Pat's
+  note says 5 m (q 0.2 m⁻¹) was typed before `estimate.png`, and that
+  H1's drag clause lands under the run's own heading. T28: the strip
+  pass takes `DebugMode::Lens0` and `Lens1` only to pick the block whose
+  strip it draws (D70's note). T30: Measure seam answered in 0.29 to
+  0.44 s a press in the end to end (0.78 to 1.13 s in unit (b)'s window
+  run; look's mode seam 0.41 to 0.60 s), where unit (d)'s 0.31 to 0.60 s
+  held look's time, and "six rig pipelines, about 180 to 205 ms" is
+  M3.10's measure, not M3.13's. T4's and T17's words: Pat's note says to
+  pause first and what H2 records; README and ARCHITECTURE say the same.
+
+**Clip 8** (`VID_20261022_165829_00_008.insv`, read-only; 4 cores, the
+dev profile, FFmpeg 6.1.1, lavapipe). The reading, by agents' `look` in
+mode `seam` (from
+`/tmp/claude-0/-home-user/b62a71ae-d387-500f-9015-3903b9d4ab4c/scratchpad/m3/m313fix-reading/`,
+`./BIN call look '{"file":
+"/home/user/spherecut-samples/insta360-x5/VID_20261022_165829_00_008.insv",
+"mode": "seam", "times": ["5", "8"]}' --read-root
+/home/user/spherecut-samples/insta360-x5`, two times a call, 23 to 38 s
+a call): before the round, at 4.97 s, "49.8 px rms; roll -1.15°, scale
+or distance -5.85°, tilt 5.20°; photometric step +0.0 EV" and at 7.97 s
+"43.9 px rms; roll -1.26°, scale or distance -7.10°, tilt 6.54°"; after
+it, "36.8 px rms on 14 of 34 bins; roll -1.15°, scale or distance
+-5.85°, tilt 5.16°; photometric step +0.0 EV" and "36.4 px rms on 13 of
+28 bins; roll -1.26°, scale or distance -7.10°, tilt 6.52°", both
+"Mostly scale or distance" (a0 at 3.15 and 3.33 SE); at 0.97 s, "5.7 px
+rms on 10 of 52 bins; no term stands clear of the noise; photometric
+step +0.1 EV", no hint; at 11.98, 15.98, 19.99, 23.99 and 27.99 s, 37.2
+to 41.8 px rms on 14 or 15 of 28 to 32 bins, tilt named four times and
+scale or distance once. Estimate distance, run without a window on the
+window's rig for clip 8 (the X5 row, map C, the stored tune at q 0.5, 5
+frame pairs, through `fine_tune::estimate`): at 1 s it answered q 0.5056
+(about 1.98 m) from 9 of 24 sectors (at 0°, 15°, 30°, 45°, 120°, 135°,
+150°, 180° and 345°: five from −0.30 to 0.51 m⁻¹, four from 1.54 to
+1.91) with 0.413 px left, after one unwrap, in 24.97 s with 121 frames
+decoded; at 6, 8, 16.116, 24 and 26 s it refused with 7 of 24 (at 0°,
+15°, 30°, 45°, 120°, 135° and 345°), "only 7 of the seam's 24 sectors
+measured a distance, and 8 are needed: the others' bins matched nothing
+within this estimate's reach of the q 0.500/m set now (about ±1/m), or
+had too little texture", in 31.69 to 32.82 s with 181 to 187 frames. No
+bin was dropped by the NCC gate or the dark floor; those at 60° to 105°
+and 195° to 330° are mostly textured but invalid or uninformed. With
+`MIN_SECTORS` at 7 it would have answered 0.3877, 0.3822, 0.3831 and
+0.3824 at 8, 16.116, 24 and 26 s (about 2.6 m) and still refused at 6 s;
+at 6 it answers 0.4440 at 6 s. Each unwrap of clip 8's strips took 7.39
+to 7.93 s; the six presses 3m31.2s. H2 at 2d88e7b, once, in the debug
+build with the other lane's work beside it, passed at 16.116 s of 32.232
+s, recording the refusal: 28.53 s in all, 20.11 s decoding 187 frames
+and 8.42 s fitting.
+
+**What T11 left unpinned.** Estimate distance stands aside before each
+track's decoder opens and before each frame. `estimate_pace.rs` plays
+before it presses, so it holds the stand-aside before track 0's open, in
+the window, beside the export's pace;
+`estimate_stands_aside_once_play_starts_mid_decode` holds the per-frame
+one on track 0 and on track 1. The one before track 1's decoder opens (k
+= 1), between the two, is held by no test: nothing outside the worker
+can start play at that moment, and a test hook inside `estimate_with` to
+pause the worker there was left unbuilt (D56's note of 2026-12-02).
+
+**odin's rows, pending odin's run.** After M3.6's Tier 2 run, M3.10's
+rows and M3.11's H1 to H8 (the command in M3.11's note), in Pat's clone
+from M3.13's tip once pushed, `cargo xtask hw-test --list` first, then,
+under `gnome-session-inhibit`, with the GUI part at 125 %:
+
+```
+cargo xtask hw-test --no-tier1 --only gui_smoke --only estimate_distance_times_clip_8 --samples samples
+```
+
+or each `--only` alone. H1: `gui_smoke`'s "X5 seam drag" run on clip 8
+(`--smoke-yaw 90 --smoke-seam-drag 0.2`), its 20 s run pressing once
+SETTLE (1 s) has played and dragging lens B 0.2° along the seam over 2
+s: the first window run of that branch, which Tier 1's 0.6 s run doesn't
+take (a unit test holds its timing). `judge_stitched` judges the run and
+`judge_seam_drag` the drag: one undo step, "Drag lens B at the seam",
+lens B turned within 0.01° of 0.2°; the drag's clause ("; seam drag: 1
+step, 0.200° of 0.2°") lands under the run's own heading in the GUI
+section, its pass or fail in the table. The review ran it under xvfb-run
+at 2b9c23b: 1 step, 0.19998°. H2: `estimate_distance_times_clip_8`
+(`crates/app/tests/tier2_fine_tune.rs`) at clip 8's middle, 16.116 s:
+the wall, decode and fit seconds, the frames decoded and q, or why there
+is none, in the hw-test report's benchmark table, the machine, FFmpeg
+and 13.4's "5 to 10 s in software at 8K30 on odin" in its notes;
+recorded, not gated, failing only where the fit never ran; the cloud
+box's run above expects the 7-of-24 refusal. H3: Pat's eye: whether the
+desktop takes Alt+drag for its own windows (GNOME or KDE), and whether
+the reading's words fit what Pat sees on clip 8. huginn's rows read
+"pending huginn".
+
+**Open, and known limits** (D70's notes of 2026-12-02 hold the detail):
+- `MIN_SECTORS` against clip 8 (Pat's question; it stays 8): clip 8
+  refuses at five of six times with 7 of 24, and its sectors spread from
+  −0.34 to 1.91 m⁻¹, so one q fits its seam poorly whatever the count;
+  or a leave-out of the nadir and tripod, for the slice that takes
+  Estimate distance onto footage.
+- Estimate distance's reach: about 1 m⁻¹ either side of the q set now
+  (`REACH_PER_M`, measured on the near fixtures; 1.84 m⁻¹ on a texture
+  without a period), and the seam otherwise lined up within about 8.6's
+  floor (a roll of lens B of 0.05° answered, 0.06° refused). A rule that
+  answers a small uniform turn would rest on the bins' spread alone (a
+  checker alias left one sign in 61 of 68 bins, spread 3.19 px, against
+  a roll's 0.06 px), so none was built. Past the reach on a texture
+  without a period every bin is unmatched and the refusal is
+  `TooFewSectors`' "0 of 24", not `PastReach`'s words.
+- Its cost at 8K: each unwrap of clip 8's strips takes 7.4 to 7.9 s here
+  and a press up to 5 unwraps, beside about 20 to 25 s of decoding,
+  against 13.4's "5 to 10 s in software at 8K30 on odin [C]"; odin's H2
+  measures it, and Measure seam's and Estimate distance's GPU cost at 8K
+  are odin's too, Measure seam's row taken paused, since it now waits
+  for a pause.
+- Which tests join the heavy set (Pat's question): render's `fine_tune`
+  (12.7 to 12.9 s, its grid 11.4 to 11.9 s; the full 54-cell grid about
+  23 s), `estimate_pace` (11.2 to 15.3 s alone), the app's `fine_tune`
+  (at its 7.5 s budget) and `stitch_pane` (32 s). The kittests row
+  (19.6) and 19.6's 30 s for the sphere's three files are over
+  (Measured); no check was cut and no fixture shrunk.
+- The rendered pane: core's "m⁻¹" (`validate.rs`) is mapped to "/m" by
+  the window, and validate's words for a camera's source refused when
+  its project is made aren't mapped yet (no known file reaches them);
+  the Distance slider shows no value or unit.
+- A Measure seam reading dropped because play started mid-measure says
+  nothing (the button is disabled during play, T17's first option; words
+  for the drop are its second, open). The "(undone)" mark misses an undo
+  or redo of the step and its leaving the history in the same pass,
+  which only an agent's undo and edit together at the history's bottom
+  could cause; whether the line should vanish on undo instead is Pat's
+  to say. T12's fix keys the answer on the stored source and the tune
+  being changed; were a later slice to poll after `rig_tick`, the key
+  could shrink back to the rig's revision.
+- The reading: `CLEAR_SE` 2 rests on one take; at 4.97 and 7.97 s a0
+  stands 3.15 and 3.33 SE clear and is named, though it is extrapolated
+  from two arcs and the informed bins show about −1.8° across, so a
+  coverage test may yet gate a0, a1 and b1. A figure clear of a tiny SE
+  but rounding to zero is still written ("scale or distance +0.00°" on
+  rung 1's truth). `largest_term` follows `dominant`, so it can return a
+  clear term smaller than a larger unclear one (4.2's check comes out
+  the same). A bin informed across only still counts its along shift.
+- The seam drag's refinement (`turned`, a turn and then a fix through
+  the rebuilt rig) stays the app's, held by its lib test; moving it into
+  sphere as a public `Rig` method is open.
+- Agents: the doctor tool has no `stitchable` field (6 bytes of
+  `tools/list` left); no test ties cli-json's `--smoke-seam-drag`
+  refusals to smoke's strings (T29 could recur); T14's "mode raw shows
+  its lenses" arm for a GoPro EAC or DJI file has no fixture to test it
+  on. `cargo doc --document-private-items` for the agent crate fails on
+  `[4]` at `ops/check.rs:747`, as before the slice.
+- smoke's `the_smoke_run_plays_measures_shoots_and_writes` asserts at
+  least 5 UI passes in its 1.5 s run and draws 5 or 6 here, so a busier
+  neighbour takes it under (it failed the check at 2094dbd); the bound
+  stays.
+- 4fe86af alone fails app clippy (`std::fs::read` on the test thread),
+  fixed by 558bdbc; a bisect landing there would see it. c9403bc's and
+  dbc8c30's messages carry literal backslash-quotes.
+- From unit (d)'s open list: registration on V6 at 768², the rig
+  pipelines built lazily, `band_range`'s room term.
+
+**Measured**, on the cloud box (4 cores, the dev profile, FFmpeg 6.1.1,
+lavapipe on LLVM 20.1.2 and Mesa 25.2.8), each binary alone, by its own
+clock where it prints one, at the merge (one run each, three for
+render's `fine_tune`) unless named:
+- 19.6 has no row with a share for M3.13: "app kittests ≤ 10 s (M3.10,
+  M3.13)" left it none (amendment 12), so every figure here is growth of
+  M3's 137.5 s.
+  - render's `fine_tune` (new; 16 tests, 9 at 2b9c23b): 12.675, 12.947
+    and 12.664 s (real 12.84 to 13.14 s, user 49.3 to 50.5 s) against
+    the 5 s it prints, the grid 11.4 to 11.9 s and the reach test 8.8 to
+    9.2 s of it side by side; 4.08 to 4.16 s with its 9 tests at
+    2b9c23b, 4.16 to 4.64 s with the reading's 11.
+  - the app's `stitch_pane` (19 tests; 15 at 2b9c23b, 6 at 56ee6f1):
+    32.09 s (real 32.49 s, user 118.3 s) against the 1.5 s it prints
+    (M3.10's); 25.54 s real at 2b9c23b, 13.81 s in the base's check. The
+    T3 test is its second longest, 14.4 to 15.6 s inside the binary
+    (8.78 s alone), most of it the real-time holds SETTLE needs.
+  - `estimate_pace` (new): 11.152 s against its 17.5 s; 11.15 to 14.31 s
+    by its clock over the round, 13.7 to 15.3 s at unit (d) on `long()`.
+    Leg 1's largest played gaps on `near_long()` 49.0 to 52.5 ms quiet
+    (60.9 ms beside the other lane), under `AT_MOST`'s 100 ms.
+  - the app's `fine_tune` (new; 2 tests): 6.964 s against its 7.5 s;
+    6.73 to 7.38 s alone over the round and 7.58 s in the review's run
+    (the end to end 7.47 s with T11's test decoding beside it), 6.10 to
+    6.22 s before the round: the budget is reached, none of its rule's
+    20 % left, and not raised.
+  - `never_blocks_seam` (new): 6.314 s against its 7.1 s, the slowest
+    step 60.3 ms against 250 ms; 5.87 to 7.29 s over the round.
+  - `smoke_seam_drag` (new): 2.573 s against its 4.1 s.
+  - `tier2_fine_tune`'s Tier 1 test 0.28 s real; the app's lib 98 tests
+    in 2.02 s (91 at 2b9c23b, 88 at 56ee6f1).
+  - `smoke.rs` (10 tests, untouched by the round): 63.1 to 64.4 s at
+    2b9c23b against 61.2 to 62.2 s at 56ee6f1 (unit (d)).
+  - sphere's `rig` (30 tests; 28 at 56ee6f1): 2.07 s at the default
+    cases.
+  - agent's `look` (18 tests; 14 at 56ee6f1): 10.79 s (11.33 to 12.28 s
+    in the agent group's runs, lane A building at times), from 7.2 to
+    7.3 s at 56ee6f1; `recipes` (5 tests): 20.90 s, from 19.8 to 20.6 s;
+    the fine-tune replay costs 5,081 of its 8,000 in this target and
+    5,090 in lane B's, by the temp path's length.
+  - cli's `contract` (28 tests, none changed this round): 14.54 s,
+    against 9.9 to 10.8 s at unit (d).
+  - Together: the new binaries about 40 s, and the grown ones
+    (`stitch_pane` +18.3 s against the base's check, `look` +3.5 s,
+    `smoke` +0.9 to +3.2 s, synth's `project` +0.8 s and `recipes` +0.3
+    to +1.1 s) bring M3.13's growth to about 64 to 67 s, where unit (d)
+    reckoned about +53 s alone at 2b9c23b and about +47 s in its check;
+    the round's own growth is mostly render's `fine_tune` (+8.5 to +8.9
+    s, Estimate distance's grid and reach tests) and `stitch_pane` (+7.0
+    s real).
+- The kittests row ("app kittests ≤ 10 s (M3.10, M3.13)"): by M3.10's
+  count (`stitch.rs` without rung 4's heavy test, and `stitch_pane.rs`),
+  about 73 to 74 s with this `stitch_pane` and unit (d)'s `stitch.rs`,
+  41.1 to 42.2 s; by M3.11's (`stitch.rs`, `agents.rs`,
+  `never_blocks.rs`, `smoke.rs`), 122.6 to 125.7 s at 2b9c23b. The whole
+  app window set took 143.53 s in the base's check and 182.70 s in
+  2b9c23b's. Each window's start builds the viewer's six rig pipelines
+  (about 205 ms by M3.10's measure; not measured since); the rest is
+  played passes on lavapipe and the jobs' own work.
+- 19.6's "sphere's properties and rung 0 ≤ 30 s" (rig.rs, unified.rs and
+  synth's lens_against_sphere.rs together at 100,000 cases): 34.31,
+  33.41 and 33.89 s real in three quiet rounds at 01f354f (rig 19.65 to
+  20.57 s, unified 6.67 to 6.94 s, lens_against_sphere 6.81 to 6.90 s),
+  about 95 to 96 s of CPU; over before the round too (34.5 s in unit
+  (d)'s props run). T9's property takes 11.5 s alone at 100,000 cases,
+  from 10.3 s.
+- `sector_q`: an unwrap takes 0.12 to 0.19 s on a 768² fixture and 7.39
+  to 7.93 s on clip 8's 5 pairs at 3840²; a press 0.12 to 0.76 s on the
+  fixtures (1 to 5 unwraps, from 0.13 to 0.17 s with one) and 25.0 to
+  32.8 s on clip 8 with its decode (21.4 to 33.7 s before). Measure seam
+  in the end to end 0.290 to 0.379 s a press at the merged tip (0.306 to
+  0.441 s at unit (d)), look's mode seam 0.409 s (0.505 to 0.595 s),
+  Estimate distance 1.499 s (0.984 to 1.161 s).
+- The fit matrix (unit (a)): whole 1470 s and 1447 s, against 1124 s,
+  2099 MiB at its peak against 2298 MiB; `--only push` 166, 171 and 162
+  s, against the 130 to 145 s recorded before; every row, check and
+  control as before. The round changed `render::seam`'s fit (distance.rs
+  and fine.rs) and doc lines of `sphere::rig`, so the push rule's
+  `fit-matrix --dev` runs again.
+- `tools/list` 12,282 of its 12,288 bytes and A1's tools 7,156 of 7,168
+  (from 12,235 and 7,109); the reading server's list 9,049 (from 9,002);
+  INSTRUCTIONS 1,445 of 1,500 characters; SKILL.md's description 572 of
+  1,024.
+- The recipes' costs before M3.13's agent work, at 946965f: "Validate a
+  360 export" 1,266 of 4,000 and the reframe recipe 6,749 to 6,761 of
+  12,000, where A2.6's text gives 1,237 and 6,412; "Find why a file
+  stutters" 3,644 of 8,000, as the text has it (its table's 3,597 is
+  stale). M3.13 didn't move them.
+
 ## Agent integration (track A): how it got here
 
 Moved byte for byte from the Status table's track A row (F072).
