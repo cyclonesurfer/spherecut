@@ -6,14 +6,16 @@
 //! Budget (4.1 rule 5, 19.6): unit (b)'s 1.3 s share of 19.6's "exposure
 //! and profiles ≤ 3 s each", for crates/app/src/profile.rs's unit tests,
 //! this binary's window and tests/never_blocks_profile.rs's, is past with
-//! this window alone: three runs of the binary alone printed 2.20, 2.05
-//! and 2.16 s (real 2.32 to 2.49 s; user 4.44 to 4.71 s, sys 0.50 to 0.61
-//! s, on lavapipe, the machine otherwise quiet), since a window costs
-//! about 1.3 s here, its start building the rig's pipelines, and this one
-//! opens the camera's file three times: the second clip's open printed
-//! 0.19 to 0.20 s, against 1.91 to 2.02 s for the window without it. The
-//! overrun is reported, never met by cutting a check, a control, a
-//! fixture or a window.
+//! this window alone: three runs of the binary alone printed 2.95, 2.84
+//! and 2.95 s (real 3.23 to 3.37 s; user 5.96 to 6.28 s, sys 0.59 to 0.65
+//! s, on lavapipe, no other build running), since a window costs about
+//! 1.3 s here, its start building the rig's pipelines, and this one opens
+//! the camera's file three times: the second clip's open printed 0.20 to
+//! 0.23 s. The M3.16 review's steps (P19's undo and redo of recal's step,
+//! P7's refused name and Replace over a damaged file, P6's edit and undo
+//! over the default's step) took it from the 2.05 to 2.20 s it printed
+//! before them. The overrun is reported, never met by cutting a check, a
+//! control, a fixture or a window.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -29,8 +31,8 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use spherecut_app::doc::Doc;
 use spherecut_app::notices::{NoticeAction, NoticeKind};
 use spherecut_app::profile::{
-    APPLY_MENU, NO_CURRENT, NO_ROOT, PROFILE_NAME, ProfileHold, READING, SAVE_AS, SAVE_BUTTON,
-    SAVE_WINDOW, TAKEN, UNDO, USE_FOR_CAMERA, apply_label,
+    APPLY_MENU, NO_CURRENT, NO_ROOT, PROFILE_NAME, ProfileHold, READING, REPLACE, SAVE_AS,
+    SAVE_BUTTON, SAVE_WINDOW, TAKEN, UNDO, USE_FOR_CAMERA, apply_label,
 };
 use spherecut_app::stitch::{DISTANCE_STEP, StitchField};
 use spherecut_app::{AppState, SpherecutApp};
@@ -209,15 +211,9 @@ fn save_window_up(h: &H) -> bool {
     h.query_by_label(SAVE_WINDOW).is_some()
 }
 
-/// [`SAVE_AS`] pressed, `name` typed into the window's field and
-/// [`SAVE_BUTTON`] pressed.
-fn save_as(h: &mut H, name: &str) {
-    press(h, SAVE_AS);
-    until(h, "the save window", |h| {
-        save_window_up(h)
-            && h.query_by_role_and_label(Role::TextInput, PROFILE_NAME)
-                .is_some()
-    });
+/// `text` typed into the save window's name field, focused first, until
+/// the field's value is one `typed` takes.
+fn type_into(h: &mut H, text: &str, typed: impl Fn(&str) -> bool) {
     h.get_by_role_and_label(Role::TextInput, PROFILE_NAME)
         .focus();
     until(h, "the name's field focused", |h| {
@@ -225,13 +221,78 @@ fn save_as(h: &mut H, name: &str) {
             .is_focused()
     });
     h.get_by_role_and_label(Role::TextInput, PROFILE_NAME)
-        .type_text(name);
-    until(h, &format!("{name} typed"), |h| {
+        .type_text(text);
+    until(h, &format!("{text:?} typed"), |h| {
         h.get_by_role_and_label(Role::TextInput, PROFILE_NAME)
             .value()
-            .is_some_and(|v| v == name)
+            .is_some_and(|v| typed(&v))
     });
+}
+
+/// [`SAVE_AS`] pressed and `name` typed into the window's field.
+fn type_name(h: &mut H, name: &str) {
+    press(h, SAVE_AS);
+    until(h, "the save window", |h| {
+        save_window_up(h)
+            && h.query_by_role_and_label(Role::TextInput, PROFILE_NAME)
+                .is_some()
+    });
+    type_into(h, name, |v| v == name);
+}
+
+/// [`SAVE_AS`] pressed, `name` typed into the window's field and
+/// [`SAVE_BUTTON`] pressed.
+fn save_as(h: &mut H, name: &str) {
+    type_name(h, name);
     press(h, SAVE_BUTTON);
+}
+
+/// The names in the camera's folder `folder`, sorted.
+#[expect(clippy::disallowed_methods, reason = "a test lists a folder")]
+fn names_in(folder: &Path) -> Vec<std::ffi::OsString> {
+    let mut names: Vec<_> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The bytes of the file at `path`, read as they are: `camera::profile`'s
+/// own reads call `may_block`, which panics on the marked thread.
+#[expect(clippy::disallowed_methods, reason = "a test reads a file")]
+fn bytes_of(path: &Path) -> Vec<u8> {
+    std::fs::read(path).unwrap()
+}
+
+/// Whether the open project's source is `source`, whole; if not, the
+/// fields that differ, by their names in the project file.
+fn whole(h: &H, source: &DualFisheye) -> Result<(), String> {
+    let now = camera(h);
+    if now == *source {
+        return Ok(());
+    }
+    let fields = |d: &DualFisheye| match serde_json::to_value(d) {
+        Ok(serde_json::Value::Object(m)) => m,
+        other => panic!("a source as JSON: {other:?}"),
+    };
+    let (now, was) = (fields(&now), fields(source));
+    let differ: Vec<&String> = now.keys().filter(|k| now.get(*k) != was.get(*k)).collect();
+    Err(format!("the source differs in {differ:?}"))
+}
+
+/// Whether the Profile notice is up with no [`UNDO`] button: the
+/// default's notice once its step is no longer the one on top.
+fn up_with_no_undo(h: &H) -> Result<(), String> {
+    let up = state(h)
+        .notices
+        .get(&NoticeKind::Profile)
+        .is_some_and(|n| !n.dismissed);
+    let undo = h.query_by_role_and_label(Role::Button, UNDO).is_some();
+    match (up, undo) {
+        (true, false) => Ok(()),
+        _ => Err(format!("the notice up {up}, Undo shown {undo}")),
+    }
 }
 
 /// The Profile line in one window on the small camera file (M3 plan 13.3,
@@ -246,23 +307,32 @@ fn save_as(h: &mut H, name: &str) {
 /// enabled, `broken` disabled with the store's words, `other` not listed.
 /// `broken` chosen changes nothing; `recal` chosen is one step, "Apply
 /// profile recal", with its tune and reference and the other
-/// calibration's warning naming both hashes and not the profile. A hand
-/// edit of the distance clears the profile, and undo gives it back.
+/// calibration's warning naming both hashes and not the profile; undone,
+/// the made source comes back whole, and redone, recal's applied one. A
+/// hand edit of the distance clears the profile, and undo gives it back.
 /// Save profile as… "mine" saves with no question; "mine" again asks
-/// Replace it?, and Cancel writes nothing. Use for this camera marks
+/// Replace it?, and Cancel writes nothing. With mine.json damaged, a
+/// blank name is refused in check_name's words with the window up and no
+/// job; "mine" in the same field asks Replace it?, and Replace writes a
+/// stitch profile over the damaged file. Use for this camera marks
 /// "mine"; the file opened again opens with it, one clean step and its
-/// notice, whose Undo takes it back; and another clip of the camera, the
-/// file copied under its own name into a folder of its own, opens with it
-/// too (the Summary's "later clips from the camera open with it"). Let
-/// go, the store names "mine" the default and its file's reference is the
-/// one the project held.
+/// notice, whose Undo shows only while that step is on top (a distance
+/// edit over it takes the button away and leaves the notice; undone back
+/// to it, the button is there again) and takes the made source back
+/// whole; and another clip of the camera, the file copied under its own
+/// name into a folder of its own, opens with it too (the Summary's
+/// "later clips from the camera open with it"). Let go, the store names
+/// "mine" the default and its file's reference is the one the project
+/// held.
 ///
 /// Every Profile-line press goes through AccessKit ([`press`]).
 /// Controls: the first project's "opened with" check; the "no root"
 /// check with the root given back; the "not listed" check on `recal`;
-/// the "unchanged" check on recal's step; the "cleared" check on recal's
-/// step; the "Replace it?" check on the first save of "mine"; the "no
-/// current profile" check once "mine" is saved; and the second clip's
+/// the "unchanged" check on recal's step; the "whole" check on recal's
+/// step; the "cleared" check on recal's step; the "Replace it?" check on
+/// the first save of "mine"; the "no current profile" check once "mine"
+/// is saved; the refusal check before Save profile is pressed; the "no
+/// Undo" check with the default's step on top; and the second clip's
 /// "media" check on the small file's reopened project.
 #[test]
 fn the_profile_line_saves_applies_and_marks_and_a_new_project_opens_with_the_default() {
@@ -422,6 +492,19 @@ fn the_profile_line_saves_applies_and_marks_and_a_new_project_opens_with_the_def
         "recal's step taken as unchanged",
         unchanged(&h, before, &made),
     );
+    // Undo gives the made source back whole, and redo recal's (the M3.16
+    // review's P19).
+    must_fail("recal's step taken as the made source", whole(&h, &made));
+    h.state_mut().state.undo();
+    until(&mut h, "recal's step undone", |h| done(h) == before);
+    if let Err(e) = whole(&h, &made) {
+        panic!("recal's step undone: {e}");
+    }
+    h.state_mut().state.redo();
+    until(&mut h, "recal's step redone", |h| done(h) == before + 1);
+    if let Err(e) = whole(&h, &applied) {
+        panic!("recal's step redone: {e}");
+    }
 
     // A hand edit of the distance clears the profile; undo gives it back.
     must_fail("recal's step taken as cleared", cleared(&h));
@@ -481,6 +564,32 @@ fn the_profile_line_saves_applies_and_marks_and_a_new_project_opens_with_the_def
     let now = std::fs::metadata(&mine).unwrap().modified().unwrap();
     assert_eq!(now, written, "mine.json written again after Cancel");
 
+    // mine.json damaged, and a name check_name refuses: the window says
+    // so in check_name's words and saves nothing; then "mine" in the same
+    // field, Replace it?, and Replace writes over the damaged file (the
+    // M3.16 review's P7).
+    let damaged = b"{ not a stitch profile";
+    std::fs::write(&mine, damaged).unwrap();
+    let names = names_in(&folder);
+    let refused = store::check_name("").unwrap_err().to_string();
+    let says_refused = |h: &H| h.query_by_label(&refused).is_some();
+    type_name(&mut h, "  ");
+    must_fail("the refusal before Save profile", says_refused(&h));
+    press(&mut h, SAVE_BUTTON);
+    until(&mut h, "the name refused", says_refused);
+    assert!(save_window_up(&h), "the window gone on a refused name");
+    assert!(!state(&h).reframe.profile_pending(), "a job for it");
+    assert_eq!(names_in(&folder), names, "the folder after a refused name");
+    type_into(&mut h, "mine", |v| v.trim() == "mine");
+    press(&mut h, SAVE_BUTTON);
+    until(&mut h, "Replace it? over the damaged mine", asks_replace);
+    press(&mut h, REPLACE);
+    until(&mut h, "mine replaced", |h| {
+        !state(h).reframe.profile_pending() && !save_window_up(h)
+    });
+    assert_ne!(bytes_of(&mine), damaged, "mine.json after Replace");
+    store::parse(&bytes_of(&mine), Some("mine")).expect("mine.json parses");
+
     // Use for this camera: mine, the last saved, marked.
     press(&mut h, USE_FOR_CAMERA);
     h.step();
@@ -503,12 +612,45 @@ fn the_profile_line_saves_applies_and_marks_and_a_new_project_opens_with_the_def
     let second = camera(&h);
     assert_eq!(second.tune, recal.tune, "mine's tune, recal's");
 
-    // Its Undo: the made tune again, no profile, the project dirty.
+    // Its Undo only while its step is on top (the M3.16 review's P6): a
+    // hand edit over it takes the button away and leaves the notice;
+    // undone back to it, the button is there again.
+    must_fail(
+        "the default's step on top, read as offering no Undo",
+        up_with_no_undo(&h),
+    );
+    h.get_by_role_and_label(Role::Slider, StitchField::Distance.label())
+        .set_value_accesskit(q);
+    until(&mut h, "the distance set over the default", |h| {
+        done(h) == 2
+    });
+    // The tick that sees the new revision is the next frame's; a few
+    // frames, then what the notice shows.
+    let mut over = up_with_no_undo(&h);
+    for _ in 0..5 {
+        if over.is_ok() {
+            break;
+        }
+        h.step();
+        over = up_with_no_undo(&h);
+    }
+    if let Err(e) = over {
+        panic!("a step over the default: {e}");
+    }
+    h.state_mut().state.undo();
+    until(&mut h, "the default's step on top again", |h| {
+        done(h) == 1 && h.query_by_role_and_label(Role::Button, UNDO).is_some()
+    });
+
+    // Its Undo: the made source again, whole, the project dirty.
     press(&mut h, UNDO);
     until(&mut h, "the default undone", |h| {
         camera(h).tune == made.tune
     });
     assert_eq!(camera(&h).profile, None, "the profile after Undo");
+    if let Err(e) = whole(&h, &made) {
+        panic!("the default undone: {e}");
+    }
     assert!(doc(&h).dirty(), "the project after Undo");
 
     // Another clip of the camera opens with mine too (the Summary's
