@@ -39,7 +39,7 @@ use spherecut_core::project::{AnyValue, DualFisheye, Edit, Orient, Source};
 use spherecut_core::{Rational, Time};
 use spherecut_export::Pace;
 use spherecut_export::pace::AT_MOST;
-use spherecut_media::backend::FfmpegBackend;
+use spherecut_media::backend::{FfmpegBackend, SeekMode};
 use spherecut_media::probe::probe;
 use spherecut_render::seam::fit::distance::Distance;
 use spherecut_render::seam::{Dominant, Reading};
@@ -488,6 +488,26 @@ fn agrees(r: &Reading, seam: &Value) -> Result<f64, String> {
     }
 }
 
+/// Whether `look`'s seam `entry` was read at the window's frame time
+/// `shown`, a source time: its `source` and its render time, `time`,
+/// both `shown`, exactly and in seconds. The clip's In is 0 at speed 1,
+/// so the render time is the source time.
+fn at_the_windows_time(entry: &Value, shown: Time) -> Result<(), String> {
+    let exact = shown.as_rational().to_string();
+    let secs = shown.to_secs_f64();
+    for key in ["source", "time"] {
+        let t = &entry[key];
+        let same = t["exact"].as_str() == Some(exact.as_str())
+            && t["seconds"].as_f64().is_some_and(|s| (s - secs).abs() < 1e-9);
+        if !same {
+            return Err(format!(
+                "look's {key} {t}, not the window's {exact} ({secs} s)"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Whether `q` is the truth's, 1/1.5 m⁻¹, within [`Q_TOL`].
 fn found_the_distance(q: f64) -> Result<(), String> {
     let want = 1.0 / common::NEAR_R_M;
@@ -555,13 +575,18 @@ fn still(h: &mut H, dir: &Path, name: &str, line: &str) -> PathBuf {
 }
 
 /// 22.1's done-when end to end on `near_rolled()` (design 3.4 item 2),
-/// in one window turned 90° in yaw onto a side seam, each undo counted
-/// from the history's cursor after that turn:
+/// in one window turned 90° in yaw onto a side seam and moved to frame 4
+/// of its 8, each undo counted from the history's cursor after that
+/// turn:
 ///
 /// (a) Measure seam reads lens B's planted roll: c0 0.5° ± 0.05°, named
 /// c0 with a hint line saying roll. (b) `look seam` through an agent, on
-/// the saved project at the window's shown frame, reads it too and names
-/// it, its c0 within 0.01° of the window's. (c) An Alt-drag along the
+/// the saved project at the window's shown frame, reads at that frame's
+/// time, its source and render times both the window's (the clip's In is
+/// 0 at speed 1, so the window's source time is look's render time; the
+/// review's T18: at frame 0, look's default time, a seam read at no
+/// time would pass), and reads the roll too and names it, its c0 within
+/// 0.01° of the window's. (c) An Alt-drag along the
 /// seam to the point that turns lens B −0.5° about the seam's normal is
 /// one step, `SEAM_DRAG_STEP`; measured again, |c0| ≤ 0.05° and the
 /// misregistration smaller than (a)'s. (d) 5 m typed into the distance
@@ -574,8 +599,12 @@ fn still(h: &mut H, dir: &Path, name: &str, line: &str) -> PathBuf {
 /// Controls, each through `must_fail`: (a)'s naming check given (d)'s
 /// reading; (d)'s given (a)'s; the roll check given (c)'s reading; the
 /// agreement given (c)'s reading against look's; |c0| ≤ 0.05° given (g)'s
-/// reading; the misregistration check given (g)'s against (c)'s; each
-/// one-step check given the history before its step; the q check given q
+/// reading; the misregistration check given (g)'s against (c)'s; look's
+/// time check given `Time::ZERO` as the window's; each one-step check
+/// given the history before its step, and (c)'s and (d)'s also given a
+/// history of steps it must refuse (the review's T27): (c)'s given the
+/// typing's one step, `DISTANCE_STEP`, and (d)'s given the steps since the
+/// turn once typed, `SEAM_DRAG_STEP` then `DISTANCE_STEP`; the q check given q
 /// before Estimate distance's press; the history check given it before
 /// that press; the restored-tune check given the tune after the second
 /// Ctrl+Z. No Cancel is pressed. The window is drawn for Pat after (a),
@@ -599,6 +628,17 @@ fn fine_tune_end_to_end_on_one_fixture() {
     tab(&mut h, "Stitch");
     turn(&mut h, 90.0);
     common::until_shown(&mut h, &rs);
+    // Frame 4 of the 8, where look's default time, 0, is not.
+    let at = doc(&h).rate().frame_to_time(4).unwrap();
+    h.state_mut().state.seek(at, SeekMode::Exact);
+    common::step_until(&mut h, WAIT, "frame 4 drawn", |_| {
+        common::last_drawn(&rs).is_some_and(|k| k.frames[0].time == at)
+    });
+    common::until_shown(&mut h, &rs);
+    assert!(
+        state(&h).frame_time() != Time::ZERO,
+        "the window at frame 0 after the seek to {at:?}"
+    );
     restored(&camera(&h).tune, &planted).unwrap();
     let turned = done(&h);
 
@@ -631,12 +671,12 @@ fn fine_tune_end_to_end_on_one_fixture() {
         seam["line"],
         seam["hint_line"]
     );
-    let source_s = entry["source"]["seconds"].as_f64();
-    assert!(
-        source_s.is_some_and(|s| (s - shown.to_secs_f64()).abs() < 1e-9),
-        "(b) look read source {source_s:?}, not the window's {}",
-        shown.to_secs_f64()
+    at_the_windows_time(entry, shown).unwrap_or_else(|e| panic!("(b) {e}"));
+    let why = must_fail(
+        "(b)'s time check given Time::ZERO as the window's",
+        at_the_windows_time(entry, Time::ZERO),
     );
+    eprintln!("control, look against frame 0: {why}");
     look_reads_the_roll(seam).unwrap_or_else(|e| panic!("(b) look's roll: {e}"));
     let d = agrees(&a, seam).unwrap_or_else(|e| panic!("(b) look against the window: {e}"));
     eprintln!(
@@ -723,6 +763,23 @@ fn fine_tune_end_to_end_on_one_fixture() {
         one_step(&before_typed, DISTANCE_STEP),
     );
     eprintln!("control, before the typing: {why}");
+    let typed = labels_since(&h, before);
+    let why = must_fail(
+        "(c)'s step check given the typing's step",
+        one_step(&typed, SEAM_DRAG_STEP),
+    );
+    eprintln!("control, (c)'s check given {typed:?}: {why}");
+    let since_turn = labels_since(&h, turned);
+    assert_eq!(
+        since_turn,
+        [SEAM_DRAG_STEP, DISTANCE_STEP],
+        "(d) the steps since the turn"
+    );
+    let why = must_fail(
+        "(d)'s step check given the steps since the turn",
+        one_step(&since_turn, DISTANCE_STEP),
+    );
+    eprintln!("control, (d)'s check given {since_turn:?}: {why}");
     let typed_q = camera(&h).tune.q_per_m;
     assert!(
         (typed_q - TYPED_Q).abs() <= 1e-12,
