@@ -236,37 +236,39 @@ pub enum ProfileError {
     },
 }
 
-/// The store's root under a config home: `config_home/spherecut/stitch`,
-/// built from [`spherecut_core::brand::APP_SLUG`]. Pure: the window passes
-/// the config home `spherecut_core::dirs` gives, and tests a folder of
-/// their own; agents and the CLI never call it, since they apply a stitch
-/// profile by its path beneath a read root through [`read`]. Nothing here
-/// reads the environment.
+/// The store's root under a config home: `config_home/spherecut/stitch`
+/// (M3 plan 17), built from [`spherecut_core::brand::APP_SLUG`]. Pure: the
+/// window passes the config home `spherecut_core::dirs` gives, and tests a
+/// folder of their own; agents and the CLI never call it, since they apply
+/// a stitch profile by its path beneath a read root (D45) through
+/// [`read`]. Nothing here reads the environment.
 #[expect(unused_variables, reason = "M3.16 unit (a) writes the body")]
 pub fn root(config_home: &Path) -> PathBuf {
     todo!("M3.16 unit (a)")
 }
 
-/// The camera's folder's name, `<make>-<model>-<serial>`, each part
-/// escaped one to one (a `%` and two hex digits for `%`, `-`, `/`, NUL,
-/// the other control bytes and a leading `.`); none when a part is
-/// missing or empty or the name would be longer than 255 bytes. The X5's
-/// is `Insta360-Insta360 X5-<serial>`. Pure.
+/// The camera's folder's name, `<make>-<model>-<serial>` (M3 plan 17),
+/// each part escaped one to one (a `%` and two hex digits for `%`, `-`,
+/// `/`, NUL, the other control bytes and a leading `.`); none when a part
+/// is missing or empty or the name would be longer than 255 bytes. The
+/// X5's is `Insta360-Insta360 X5-<serial>`. Pure.
 #[expect(unused_variables, reason = "M3.16 unit (a) writes the body")]
 pub fn folder_name(camera: &Camera) -> Option<String> {
     todo!("M3.16 unit (a)")
 }
 
 /// `root` joined with [`folder_name`]'s answer: a child of `root`, never
-/// outside it. Pure.
+/// outside it, so that only the camera's own stitch profiles are ever read
+/// (M3 plan 17). Pure.
 #[expect(unused_variables, reason = "M3.16 unit (a) writes the body")]
 pub fn folder(root: &Path, camera: &Camera) -> Option<PathBuf> {
     todo!("M3.16 unit (a)")
 }
 
-/// Whether `name` may name a stitch profile: 1 to [`MAX_NAME_BYTES`] bytes
-/// of UTF-8 with no `/`, NUL or control character and no leading `.`;
-/// [`ProfileError::BadName`] with the reason otherwise. Pure.
+/// Whether `name` may name a stitch profile (M3 plan 17's `<name>.json`):
+/// 1 to [`MAX_NAME_BYTES`] bytes of UTF-8 with no `/`, NUL or control
+/// character and no leading `.`; [`ProfileError::BadName`] with the reason
+/// otherwise. Pure.
 #[expect(unused_variables, reason = "M3.16 unit (a) writes the body")]
 pub fn check_name(name: &str) -> Result<(), ProfileError> {
     todo!("M3.16 unit (a)")
@@ -274,22 +276,24 @@ pub fn check_name(name: &str) -> Result<(), ProfileError> {
 
 /// The stitch profile named `name` of a media's `source`: its camera, its
 /// calibration's hash and its tune, and its geometry only when that is
-/// fitted or the user's; [`check_name`]'s error for a bad name. Pure.
+/// fitted or the user's (M3 plan 17, 8.7); [`check_name`]'s error for a
+/// bad name. Pure.
 #[expect(unused_variables, reason = "M3.16 unit (a) writes the body")]
 pub fn of_source(name: &str, source: &DualFisheye, saved: u64) -> Result<Profile, ProfileError> {
     todo!("M3.16 unit (a)")
 }
 
-/// The file's bytes: `format` and `schema` first, then the stitch profile,
-/// as pretty JSON ending in a newline, as the project file is written.
-/// Pure.
+/// The file's bytes (M3 plan 17): `format` and `schema` first, then the
+/// stitch profile, as pretty JSON ending in a newline, as the project file
+/// is written. Pure.
 #[expect(unused_variables, reason = "M3.16 unit (a) writes the body")]
 pub fn to_bytes(profile: &Profile) -> Vec<u8> {
     todo!("M3.16 unit (a)")
 }
 
-/// The stitch profile in `bytes`: [`ProfileError::TooLarge`] past
-/// [`MAX_BYTES`], [`Damaged`](ProfileError::Damaged),
+/// The stitch profile in `bytes` (M3 plan 17):
+/// [`ProfileError::TooLarge`] past [`MAX_BYTES`],
+/// [`Damaged`](ProfileError::Damaged),
 /// [`NotAProfile`](ProfileError::NotAProfile),
 /// [`Newer`](ProfileError::Newer) (a newer schema is never called
 /// damaged), [`NameDiffers`](ProfileError::NameDiffers) when `stem` is
@@ -301,22 +305,24 @@ pub fn parse(bytes: &[u8], stem: Option<&str>) -> Result<Profile, ProfileError> 
     todo!("M3.16 unit (a)")
 }
 
-/// The stitch profile `r` reads: it calls [`spherecut_core::may_block`]
-/// first, reads at most [`MAX_BYTES`] and one byte more before anything
-/// else ([`ProfileError::TooLarge`] past it), parses with `stem`, and
-/// gives the reference [`ProfileRef::of`] its name and the exact bytes
-/// read. Agents read a descriptor opened beneath a read root through it.
+/// The stitch profile `r` reads (M3 plan 17): it calls
+/// [`spherecut_core::may_block`] first (5.1; D62), reads at most
+/// [`MAX_BYTES`] and one byte more before anything else
+/// ([`ProfileError::TooLarge`] past it), parses with `stem`, and gives the
+/// reference [`ProfileRef::of`] its name and the exact bytes read. Agents
+/// read a descriptor opened beneath a read root through it (14's
+/// `apply_profile`; D45).
 #[expect(unused_variables, reason = "M3.16 unit (a) writes the body")]
 pub fn read(r: impl Read, stem: Option<&str>) -> Result<Loaded, ProfileError> {
     todo!("M3.16 unit (a)")
 }
 
-/// The stitch profile at `path`: it calls [`spherecut_core::may_block`]
-/// first, opens through [`spherecut_core::fs::open_regular`] with
-/// [`MAX_BYTES`] (its `InvalidInput` becoming
-/// [`NotAFile`](ProfileError::NotAFile) and its `FileTooLarge`
-/// [`TooLarge`](ProfileError::TooLarge)), then [`read`]s with the path's
-/// stem.
+/// The stitch profile at `path` (M3 plan 17): it calls
+/// [`spherecut_core::may_block`] first (5.1; D62), opens through
+/// [`spherecut_core::fs::open_regular`] with [`MAX_BYTES`] (its
+/// `InvalidInput` becoming [`NotAFile`](ProfileError::NotAFile) and its
+/// `FileTooLarge` [`TooLarge`](ProfileError::TooLarge)), then [`read`]s
+/// with the path's stem.
 #[expect(unused_variables, reason = "M3.16 unit (a) writes the body")]
 pub fn load(path: &Path) -> Result<Loaded, ProfileError> {
     todo!("M3.16 unit (a)")
@@ -327,9 +333,10 @@ pub fn load(path: &Path) -> Result<Loaded, ProfileError> {
 /// error, and one whose camera differs in make, model or serial with
 /// [`OtherCamera`](ProfileError::OtherCamera). [`DEFAULT_FILE`] and every
 /// name [`spherecut_core::fs::is_temp_name`] matches are left out. It
-/// calls [`spherecut_core::may_block`] first; it is empty when the folder
-/// doesn't exist, [`NoFolder`](ProfileError::NoFolder) when the camera has
-/// none and [`Io`](ProfileError::Io) when the folder can't be read.
+/// calls [`spherecut_core::may_block`] first (5.1; D62); it is empty when
+/// the folder doesn't exist, [`NoFolder`](ProfileError::NoFolder) when the
+/// camera has none and [`Io`](ProfileError::Io) when the folder can't be
+/// read.
 /// Another serial's stitch profiles are never offered, since only the
 /// camera's own folder is read (M3 plan 17).
 #[expect(unused_variables, reason = "M3.16 unit (a) writes the body")]
@@ -338,10 +345,10 @@ pub fn list(root: &Path, camera: &Camera) -> Result<Vec<Listed>, ProfileError> {
 }
 
 /// Write `profile` to `<name>.json` in its camera's folder under `root`,
-/// replacing a file of that name: it calls [`spherecut_core::may_block`]
-/// first, then [`check_name`], makes the folder when it is missing, and
-/// writes [`to_bytes`]'s bytes through D16's
-/// [`TempFile`](spherecut_core::fs::TempFile).
+/// replacing a file of that name (M3 plan 17): it calls
+/// [`spherecut_core::may_block`] first (5.1; D62), then [`check_name`],
+/// makes the folder when it is missing, and writes [`to_bytes`]'s bytes
+/// through D16's [`TempFile`](spherecut_core::fs::TempFile).
 /// [`NoFolder`](ProfileError::NoFolder) when the camera has none.
 #[expect(unused_variables, reason = "M3.16 unit (a) writes the body")]
 pub fn save(root: &Path, profile: &Profile) -> Result<Saved, ProfileError> {
@@ -363,17 +370,19 @@ pub fn save_with(
 }
 
 /// Mark `name` as `camera`'s default stitch profile ("Use for this
-/// camera", M3 plan 17): it calls [`spherecut_core::may_block`] first,
-/// then [`check_name`], and writes `name` to [`DEFAULT_FILE`] in the
-/// camera's folder through [`TempFile`](spherecut_core::fs::TempFile).
+/// camera", M3 plan 17): it calls [`spherecut_core::may_block`] first
+/// (5.1; D62), then [`check_name`], and writes `name` to [`DEFAULT_FILE`]
+/// in the camera's folder through D16's
+/// [`TempFile`](spherecut_core::fs::TempFile).
 #[expect(unused_variables, reason = "M3.16 unit (a) writes the body")]
 pub fn mark_default(root: &Path, camera: &Camera, name: &str) -> Result<(), ProfileError> {
     todo!("M3.16 unit (a)")
 }
 
-/// The stitch profile [`DEFAULT_FILE`] names in `camera`'s folder, loaded:
-/// it calls [`spherecut_core::may_block`] first; none when the camera has
-/// no folder or there is no mark; the error of the file the mark names
+/// The stitch profile [`DEFAULT_FILE`] names in `camera`'s folder, loaded,
+/// which a new project applies (M3 plan 17): it calls
+/// [`spherecut_core::may_block`] first (5.1; D62); none when the camera
+/// has no folder or there is no mark; the error of the file the mark names
 /// when that file is gone ([`Io`](ProfileError::Io) with
 /// [`io::ErrorKind::NotFound`]) or corrupt, never none, so that the window
 /// can say a missing default in a notice.

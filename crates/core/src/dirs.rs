@@ -19,18 +19,22 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 /// The user's home folder: `HOME` when it is an absolute path, else none.
+/// M3 plan 17 names the two folders below; this third is for the CLI's
+/// `install-skill`, whose two links are made under it.
 pub fn home() -> Option<PathBuf> {
     todo!("M3.16 unit (a)")
 }
 
-/// The user's configuration folder: an absolute `XDG_CONFIG_HOME`, else an
-/// absolute `HOME` joined with `.config`, else none.
+/// The user's configuration folder (M3 plan 17): an absolute
+/// `XDG_CONFIG_HOME`, else an absolute `HOME` joined with `.config`, else
+/// none. The stitch profiles live under it.
 pub fn config_home() -> Option<PathBuf> {
     todo!("M3.16 unit (a)")
 }
 
-/// The user's data folder: an absolute `XDG_DATA_HOME`, else an absolute
-/// `HOME` joined with `.local/share`, else none.
+/// The user's data folder (M3 plan 17): an absolute `XDG_DATA_HOME`, else
+/// an absolute `HOME` joined with `.local/share`, else none. The CLI's
+/// `install-skill` writes the skill under it.
 pub fn data_home() -> Option<PathBuf> {
     todo!("M3.16 unit (a)")
 }
