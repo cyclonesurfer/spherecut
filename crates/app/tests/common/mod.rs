@@ -31,7 +31,7 @@ use spherecut_sphere::rig::Tune;
 use spherecut_synth::insv::{
     Field, InsvFault, InsvFiles, InsvSpec, Records, append_trailer, write_insv,
 };
-use spherecut_synth::lens::{x5_like, x5_like_v6};
+use spherecut_synth::lens::{RigTruth, x5_like, x5_like_v6};
 use spherecut_synth::media::{self, Codec, Spec};
 use spherecut_synth::project::{StitchFixture, near_spec, stitch_fixture_with, truth_tune};
 
@@ -798,15 +798,23 @@ pub fn near_rolled() -> &'static TuneFixture {
     })
 }
 
-/// [`insv_small`]'s spec at 300 frames, 10 s at 29.97 fps, its records
-/// of the same length, built as [`insv_long`] is: for the stand-aside
-/// test, whose legs each play 20 passes from the clip's start without
-/// reaching its end. Written once a binary into a folder of its own, the
-/// write's time printed.
-pub fn long() -> &'static Path {
-    static FILE: OnceLock<PathBuf> = OnceLock::new();
-    FILE.get_or_init(|| {
-        let began = Instant::now();
+/// [`near`]'s scene, a sphere at [`NEAR_R_M`] stitched at q [`NEAR_Q`],
+/// drawn at [`insv_small`]'s 2 × 384² and 300 frames, 10 s at 29.97 fps,
+/// its records of the same length, built as [`insv_long`] is: for the
+/// stand-aside test (tests/estimate_pace.rs), whose legs each play 20
+/// passes from the clip's start without reaching its end and whose
+/// second leg's estimate sets the distance. Its project as
+/// `stitch_fixture_with` makes it, under the planted geometry the file
+/// is drawn under, so that the window's rig lines its seam up but for
+/// the distance: `insv_small`'s own file, opened as a camera's under the
+/// X5 row, which it isn't drawn under, leaves its seam out of line
+/// whatever the distance (Measure seam reads a roll of 0.30° and a tilt
+/// of 2.53° there), and Estimate distance refuses there (M3.13's fix
+/// round). Written once a binary into a folder of its own, the write's
+/// time printed.
+pub fn near_long() -> &'static TuneFixture {
+    static FIXTURE: OnceLock<TuneFixture> = OnceLock::new();
+    FIXTURE.get_or_init(|| {
         let small = InsvSpec::small();
         let frames = 300;
         let records = Records::x5_like(
@@ -816,13 +824,19 @@ pub fn long() -> &'static Path {
             small.rate,
         );
         let spec = InsvSpec {
+            rig: RigTruth {
+                scene_radius_m: Some(NEAR_R_M),
+                ..small.rig
+            },
             frames,
             records,
             ..small
         };
-        let master = write_insv(&spec, &tmp().join("insv-300")).unwrap().master;
-        eprintln!("wrote long() in {:.3} s", began.elapsed().as_secs_f64());
-        master
+        let tune = Tune {
+            q_per_m: NEAR_Q,
+            ..truth_tune(&spec)
+        };
+        tune_fixture("near_long()", "tune-near-long", spec, tune)
     })
 }
 

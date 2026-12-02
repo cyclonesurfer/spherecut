@@ -7,8 +7,9 @@
 //! jobs keep theirs (tests/never_blocks_camera.rs,
 //! tests/never_blocks_refused.rs and tests/never_blocks_seam.rs).
 //!
-//! One window of [`WINDOW`] on a 10 s camera file, stitched, the Stitch
-//! pane forward, in legs that each start from the clip's start: Estimate
+//! One window of [`WINDOW`] on a 10 s camera file's project, a scene at
+//! 1.5 m stitched at 5 m (`common::near_long()`), the Stitch pane
+//! forward, in legs that each start from the clip's start: Estimate
 //! distance pressed while the viewer plays decodes nothing over 20
 //! played passes and shows that it waits, and Cancel ends it within two
 //! passes; pressed again and left, it starts once play stops and sets the
@@ -46,8 +47,12 @@ use spherecut_testkit::control::must_fail;
 /// no share left for M3.13 (amendment 12: "M3.13's share of the row is
 /// gone"), so the binary's time is reported as growth of M3's 137.5 s.
 /// Of it, control 3a's passes 150 ms apart take about 4.7 s and the
-/// long clip's fixture 3.0 to 3.9 s. It is printed against, never
-/// enforced.
+/// fixture 3.0 to 3.9 s. On `common::near_long()`, which took the
+/// camera file's place in M3.13's fix round (2026-12-02) so that leg 2's
+/// estimate has a distance to find, three runs alone took real 16.97,
+/// 13.95 and 14.19 s (user 25.9 to 26.5 s, sys 2.4 s; the other lane's
+/// work ran beside the first), the fixture 2.8 to 3.1 s. It is printed
+/// against, never enforced.
 const BUDGET_S: f64 = 17.5;
 
 /// When the binary's first test began.
@@ -87,7 +92,9 @@ type H = Harness<'static, SpherecutApp>;
 /// passes from play's start, unpaced, all came under `AT_MOST` on
 /// lavapipe in each of three runs of this binary on a quiet machine:
 /// the largest and median gaps of 24 passes (play, the press's three and
-/// 20 played), 48.3 and 39.6, 49.4 and 37.7, 43.4 and 36.2 ms. A
+/// 20 played), 48.3 and 39.6, 49.4 and 37.7, 43.4 and 36.2 ms; on
+/// `common::near_long()` (M3.13's fix round), 60.9 and 49.2 (the other
+/// lane's work beside it), 52.5 and 39.3, 49.0 and 38.2 ms. A
 /// `click()` and a step are three passes (`Harness::step` runs one for
 /// each queued event), so [`Passes::click`] gives each its own step:
 /// timed as one step they made a gap of 97.6 to 130.1 ms. Measured with
@@ -117,13 +124,13 @@ const WAIT: Duration = Duration::from_secs(30);
 /// The most passes a button is brought into the pane in.
 const BRING_IN: usize = 40;
 
-/// A window of [`WINDOW`] on `common::long()` opened through the app's
-/// parts, on a thread now marked as the UI's; stitched, the Stitch tab
-/// forward and the first frame shown.
+/// A window of [`WINDOW`] on `common::near_long()`'s project opened
+/// through the app's parts, on a thread now marked as the UI's;
+/// stitched, the Stitch tab forward and the first frame shown.
 fn window(gpu: &spherecut_render::Gpu) -> (egui_wgpu::RenderState, H) {
     let rs = common::render_state(gpu);
     let mut parts = common::parts(gpu, Arc::new(FfmpegBackend::new()));
-    parts.open = vec![common::long().to_path_buf()];
+    parts.open = vec![common::near_long().project.clone()];
     mark_ui_thread_with(OnBlock::Panic);
     let mut h = common::harness(SpherecutApp::new(parts), &rs, WINDOW, 1.0);
     common::until_stitched(&mut h);
@@ -421,8 +428,8 @@ fn done(h: &H) -> usize {
 }
 
 /// Estimate distance stands aside while the viewer plays (M3 plan 13.4,
-/// 16; 22.1), in a window of [`WINDOW`] on `common::long()`, each leg
-/// from the clip's start. 13.4's "presses it, plays 20 steps" is read as
+/// 16; 22.1), in a window of [`WINDOW`] on `common::near_long()`, each
+/// leg from the clip's start. 13.4's "presses it, plays 20 steps" is read as
 /// play first, then the press: pressed before any played pass, the
 /// worker could decode before the pace knows the viewer plays.
 ///
