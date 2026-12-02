@@ -3192,8 +3192,10 @@ fn shown_undone(h: &H, said: &str) -> Result<(), String> {
 /// `estimate_line` of it, the estimate's time printed. Control: the same
 /// q check after Ctrl+Z of the step (q back to 0.2). The line is marked
 /// [`UNDONE`] while its step is undone, and as it was once redone
-/// (M3.13's fix round, the review's T21); controls: the undone check
-/// before the undo and after the redo. Then, undone again, the pane in the
+/// (M3.13's fix round, the review's T21), and still as it was with a step
+/// of the test's own made after it (the review's review: a feather of 1°
+/// more); controls: the undone check before the undo and after the redo,
+/// and the as-it-was check once undone. Then, undone again, the pane in the
 /// 960 × 600 window with every new row at once: Measure seam pressed at
 /// q 0.2, whose reading names the distance's term and so has a hint line
 /// (the reading at the found distance names no term and has none), and
@@ -3246,11 +3248,28 @@ fn estimate_distance_finds_the_distance_at_1_5_m() {
     let why = must_fail("the estimate undone", found(&h));
     eprintln!("undone: {why}");
     shown_undone(&h, &said).unwrap();
+    let why = must_fail("the line undone", shown_as_it_was(&h, &said));
+    eprintln!("the line undone: {why}");
     h.state_mut().state.redo();
     until(&mut h, "the estimate redone", |h| done(h) == before + 1);
     shown_as_it_was(&h, &said).unwrap();
     let why = must_fail("the estimate redone", shown_undone(&h, &said));
     eprintln!("redone: {why}");
+    // A step of the test's own after it: the line stays as it was.
+    let mut tune = camera(&h).tune;
+    tune.feather_deg += 1.0;
+    let feather = [Edit::SetStitch {
+        media: media(&h),
+        tune: Some(tune),
+        gains: None,
+        profile: None,
+    }];
+    store(&mut h, &feather);
+    shown_as_it_was(&h, &said).unwrap();
+    h.state_mut().state.undo();
+    until(&mut h, "the test's own step undone", |h| {
+        done(h) == before + 1
+    });
     h.state_mut().state.undo();
     until(&mut h, "the estimate undone again", |h| done(h) == before);
 

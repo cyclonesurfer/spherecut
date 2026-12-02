@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use glam::{DQuat, DVec2, DVec3};
-use spherecut_core::project::{DualFisheye, Edit, MediaId, bounds};
+use spherecut_core::project::{DualFisheye, Edit, History, MediaId, bounds};
 use spherecut_core::video::{ColorInfo, PixelLayout, PlaneData, VideoPlanes};
 use spherecut_core::{Rational, Rounding, StopToken, Time};
 use spherecut_export::Pace;
@@ -200,6 +200,38 @@ pub enum EstimateError {
     /// or decode, or the window's times couldn't be taken; in words.
     #[error("{0}")]
     Read(String),
+}
+
+/// The step Estimate distance's last answer made, followed through the
+/// history so that the pane marks its line [`UNDONE`] only while the step
+/// is undone (M3.13's fix round, the review's T21, and its review).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EstimateStep {
+    /// The project's revision after the step (`Step::after`), which names
+    /// it in the history: a revision is never given twice.
+    after: u64,
+    /// Whether the step was done when a pass last found it in the
+    /// history ([`poll_estimate`] looks each pass).
+    done: bool,
+}
+
+impl EstimateStep {
+    /// Whether the step is done in `history`: below its cursor if the
+    /// history holds it. A step it no longer holds is undone where it
+    /// holds a step older than it, since steps leave its bottom only
+    /// oldest first (past its limit), so this one went as an edit took
+    /// its place once it was undone; with none older held, it is as a
+    /// pass last found it, since a done step leaves only from the bottom
+    /// and an undone one only as an edit takes its place. Only an undo or
+    /// a redo of it and its leaving in the one pass would be missed.
+    fn done_in(self, history: &History) -> bool {
+        let steps = history.steps();
+        match steps.iter().position(|s| s.after == self.after) {
+            Some(i) => i < history.cursor(),
+            None if steps.first().is_some_and(|s| s.after < self.after) => false,
+            None => self.done,
+        }
+    }
 }
 
 /// Whether the rig direction `d` is near the seam: within
@@ -481,13 +513,10 @@ pub(crate) fn rows(s: &mut AppState) -> Rows {
         .and_then(|d| d.media())
         .is_some_and(|m| !m.path.as_os_str().is_empty());
     let pane = &s.reframe.stitch;
-    let undone = pane.estimate_step.is_some_and(|after| {
-        !s.reframe.doc.as_ref().is_some_and(|d| {
-            d.history.steps()[..d.history.cursor()]
-                .iter()
-                .any(|step| step.after == after)
-        })
-    });
+    let undone = match (pane.estimate_step, &s.reframe.doc) {
+        (Some(step), Some(doc)) => !step.done_in(&doc.history),
+        _ => false,
+    };
     Rows {
         pair: now.is_some(),
         playing: s.snapshot.want_play,
@@ -801,7 +830,13 @@ pub(crate) fn cancel_estimate(s: &mut AppState) {
 /// answer lands would otherwise be written over. Otherwise
 /// [`STITCH_CHANGED`] and no edit; an error's words; nothing for a run
 /// the person cancelled. A job that ended without an answer is logged.
+/// First, each pass, the last answer's step is looked for in the history
+/// ([`EstimateStep::done_in`]), so that the pane still knows it as done
+/// or undone once the history lets it go.
 pub(crate) fn poll_estimate(s: &mut AppState) {
+    if let (Some(step), Some(doc)) = (&mut s.reframe.stitch.estimate_step, &s.reframe.doc) {
+        step.done = step.done_in(&doc.history);
+    }
     let Some(e) = s.reframe.stitch.estimating.take() else {
         return;
     };
@@ -859,7 +894,10 @@ pub(crate) fn poll_estimate(s: &mut AppState) {
     };
     if s.edit(ESTIMATE_STEP, &[edit]) {
         let step = s.reframe.doc.as_ref().and_then(|d| d.history.undo_step());
-        s.reframe.stitch.estimate_step = step.map(|step| step.after);
+        s.reframe.stitch.estimate_step = step.map(|step| EstimateStep {
+            after: step.after,
+            done: true,
+        });
         s.reframe.stitch.estimate_said = Some(estimate_line(d.q_per_m, q, d.frames, d.at_bound));
     }
 }
@@ -1160,10 +1198,13 @@ mod tests {
     use spherecut_testkit::control::must_fail;
 
     use super::{
-        MAY_BE_NEARER, SeamDrag, SeamDragKind, estimate_line, hold_seam_drag_for_driver, near_seam,
-        seam_drag_cancel, seam_drag_release,
+        ESTIMATE_STEP, Estimating, MAY_BE_NEARER, MeasureKey, STITCH_CHANGED, SeamDrag,
+        SeamDragKind, UNDONE, estimate_line, hold_seam_drag_for_driver, near_seam, poll_estimate,
+        rows, seam_drag_cancel, seam_drag_release,
     };
     use crate::app::{AppParts, AppState, DoctorRun, SpherecutApp};
+    use crate::doc::Doc;
+    use crate::jobs::Job;
     use crate::settings::Settings;
 
     /// synth's X5-like camera as the Stitch pane's lib tests build it:
@@ -1366,5 +1407,334 @@ mod tests {
         s.let_go_of_lost_drags(&egui::Context::default());
         let why = must_fail("an unmarked drag", survives(s));
         eprintln!("unmarked: {why}");
+    }
+
+    // M3.13's fix round's review: Estimate distance's answer as the window
+    // takes it, through `poll_estimate`, with no file decoded and no fit
+    // run, and its line as `rows` shows it.
+
+    /// A history's limit with room for every step a test here makes.
+    const ROOM: usize = 100;
+
+    /// An app whose project is a camera's pair, its source read from a
+    /// small synth file's trailer as export.rs's lock test reads one, in a
+    /// folder named after `name` (the file gone after; nothing here
+    /// decodes it), its history keeping at most `limit` steps.
+    fn camera_app(name: &str, limit: usize) -> SpherecutApp {
+        use spherecut_core::project::{
+            Caps, Fingerprint, History, Media, MediaId, MediaVideo, Source,
+        };
+        use spherecut_core::{FrameRate, Time};
+        use spherecut_media::project::camera_source;
+        use spherecut_synth::insv::{InsvSpec, write_insv};
+
+        let dir = std::env::temp_dir().join(format!(
+            "spherecut-app-fine-tune-{name}-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let spec = InsvSpec {
+            frames: 2,
+            ..InsvSpec::small()
+        };
+        let path = write_insv(&spec, &dir).unwrap().master;
+        let report = spherecut_media::probe::probe(&path).unwrap();
+        let camera = camera_source(spherecut_media::Source::path(&path), &report)
+            .unwrap()
+            .expect("a camera's source");
+        std::fs::remove_dir_all(&dir).ok();
+        let media = Media {
+            id: MediaId::NEW,
+            path: "/clips/VID_20250101_120000_00_002.insv".into(),
+            fingerprint: Fingerprint {
+                bytes: 1,
+                head: "0000000000000000".into(),
+            },
+            video: MediaVideo {
+                stream: 0,
+                width: 384,
+                height: 384,
+                rate: FrameRate::FPS_30,
+                duration: Time::from_secs(10),
+            },
+            source: Source::DualFisheye(Box::new(camera)),
+            caps: Caps::default(),
+        };
+        let mut doc = Doc::untitled(media, crate::doc::INITIAL_VIEW).unwrap();
+        doc.history = History::with_limit(limit);
+        let mut app = app();
+        app.state.reframe.doc = Some(doc);
+        app
+    }
+
+    /// The fit's answer of `q` m⁻¹ from 5 frames, at the fit's bound or
+    /// not: what `poll_estimate` reads of it.
+    fn answer(q: f64, at_bound: bool) -> spherecut_render::seam::fit::distance::Distance {
+        use spherecut_render::seam::StripSpec;
+        use spherecut_render::seam::fit::SECTORS;
+
+        spherecut_render::seam::fit::distance::Distance {
+            q_per_m: q,
+            sectors: [q; SECTORS],
+            measured: SECTORS,
+            frames: 5,
+            spec: StripSpec::TIER1,
+            at_bound,
+            residual_px: 0.1,
+            unwrapped_at: vec![q],
+        }
+    }
+
+    /// Estimate distance pressed on what `s` holds now, its job already
+    /// done with `answer`: the key, the source and the tune being changed
+    /// taken as the press takes them, the frames on screen none.
+    fn pressed(s: &mut AppState, d: spherecut_render::seam::fit::distance::Distance) {
+        use spherecut_core::Time;
+        use std::sync::atomic::{AtomicBool, AtomicU64};
+
+        let doc = s.reframe.doc.as_ref().unwrap();
+        let key = MeasureKey {
+            generation: s.reframe.generation(),
+            media: doc.media().unwrap().id,
+            rig_rev: doc.rig_rev(),
+            shown: [(0, Time::ZERO); 2],
+        };
+        let (source, preview) = (doc.camera().unwrap().clone(), doc.tune_preview);
+        s.reframe.stitch.estimating = Some(Estimating {
+            job: Job::done(Ok(d)),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            decoded: Arc::new(AtomicU64::new(0)),
+            key,
+            source,
+            preview,
+        });
+    }
+
+    /// How many steps are done.
+    fn done(s: &AppState) -> usize {
+        s.reframe.doc.as_ref().unwrap().history.cursor()
+    }
+
+    /// The stored tune.
+    fn stored(s: &AppState) -> Tune {
+        s.reframe.doc.as_ref().unwrap().camera().unwrap().tune
+    }
+
+    /// The stored tune with q `q`, as `label`'s own step.
+    fn store_q(s: &mut AppState, label: &str, q: f64) {
+        let doc = s.reframe.doc.as_ref().unwrap();
+        let media = doc.media().unwrap().id;
+        let tune = Tune {
+            q_per_m: q,
+            ..stored(s)
+        };
+        let edits = [spherecut_core::project::Edit::SetStitch {
+            media,
+            tune: Some(tune),
+            gains: None,
+            profile: None,
+        }];
+        assert!(s.edit(label, &edits), "{label}");
+    }
+
+    /// Whether the answer polled since `before` steps landed: one step,
+    /// [`ESTIMATE_STEP`], q `q` stored.
+    fn landed(s: &AppState, before: usize, q: f64) -> Result<(), String> {
+        let doc = s.reframe.doc.as_ref().unwrap();
+        let label = doc.history.undo_step().map(|step| step.label.clone());
+        if done(s) != before + 1 || label.as_deref() != Some(ESTIMATE_STEP) {
+            return Err(format!(
+                "{} steps after {before}, the last {label:?}",
+                done(s)
+            ));
+        }
+        match stored(s).q_per_m {
+            now if now == q => Ok(()),
+            now => Err(format!("q {now}, not the answer's {q}")),
+        }
+    }
+
+    /// Estimate distance's answer at the fit's bound, polled as the window
+    /// polls it (M3.13's fix round, the review's T7, and its review): one
+    /// step of q 3, and the pane's line says the scene may be nearer.
+    /// Control: the same answer not at the bound, given the same check.
+    #[test]
+    fn a_polled_answer_at_the_fits_bound_says_the_scene_may_be_nearer() {
+        let mut app = camera_app("bound", ROOM);
+        let s = &mut app.state;
+        let said = |s: &AppState| s.reframe.stitch.estimate_said.clone().unwrap_or_default();
+        for (at_bound, what) in [(true, "at the bound"), (false, "not at the bound")] {
+            let before = done(s);
+            pressed(s, answer(3.0, at_bound));
+            poll_estimate(s);
+            landed(s, before, 3.0).unwrap();
+            eprintln!("{what}: {:?}", said(s));
+            if at_bound {
+                says_nearer(&said(s)).unwrap();
+            } else {
+                let why = must_fail("the answer not at the bound", says_nearer(&said(s)));
+                eprintln!("not at the bound: {why}");
+            }
+        }
+    }
+
+    /// Whether a late answer kept what the person changed while it ran:
+    /// no step since `before`, q `q` stored, the tune being changed
+    /// `preview`, and the pane's line [`STITCH_CHANGED`].
+    fn kept(s: &AppState, before: usize, q: f64, preview: Option<Tune>) -> Result<(), String> {
+        let doc = s.reframe.doc.as_ref().unwrap();
+        if done(s) != before {
+            return Err(format!("{} steps after {before}", done(s)));
+        }
+        if stored(s).q_per_m != q {
+            return Err(format!("q {}, not the person's {q}", stored(s).q_per_m));
+        }
+        if doc.tune_preview != preview {
+            return Err(format!(
+                "the tune being changed {:?}, not {preview:?}",
+                doc.tune_preview
+            ));
+        }
+        match &s.reframe.stitch.estimate_said {
+            Some(said) if said == STITCH_CHANGED => Ok(()),
+            other => Err(format!("the pane says {other:?}, not {STITCH_CHANGED:?}")),
+        }
+    }
+
+    /// A late answer keeps what the person changed while it ran (M3.13's
+    /// fix round, the review's T12, and its review), each change made
+    /// with no pass between it and the poll, as the window's pass polls
+    /// before it builds the rig again: (source) the stored q set to 0.4,
+    /// its own step; (preview) the pane's number being changed to q 0.4
+    /// (`Doc::tune_preview`), which the answer's step would end. Each
+    /// leaves the person's change as it was, no step of the estimate's,
+    /// and the line [`STITCH_CHANGED`]. Control: the same preview already
+    /// set at the press, given the same check: the answer lands, as one
+    /// step, and the preview ends.
+    #[test]
+    fn a_late_answer_keeps_the_stored_tune_and_the_tune_being_changed() {
+        let mut app = camera_app("late", ROOM);
+        let s = &mut app.state;
+
+        // (source) The stored q changed after the press.
+        pressed(s, answer(2.0 / 3.0, false));
+        store_q(s, "The person's distance", 0.4);
+        let before = done(s);
+        poll_estimate(s);
+        kept(s, before, 0.4, None).unwrap();
+
+        // (preview) The tune being changed after the press.
+        let preview = Some(Tune {
+            q_per_m: 0.5,
+            ..stored(s)
+        });
+        pressed(s, answer(2.0 / 3.0, false));
+        s.reframe.doc.as_mut().unwrap().tune_preview = preview;
+        let before = done(s);
+        poll_estimate(s);
+        kept(s, before, 0.4, preview).unwrap();
+
+        // Control: the same preview at the press.
+        pressed(s, answer(2.0 / 3.0, false));
+        let before = done(s);
+        poll_estimate(s);
+        let why = must_fail("the preview at the press", kept(s, before, 0.4, preview));
+        eprintln!("the preview at the press: {why}");
+        landed(s, before, 2.0 / 3.0).unwrap();
+    }
+
+    /// Whether `rows` shows Estimate distance's line `said` as it was.
+    fn plain(s: &mut AppState, said: &str) -> Result<(), String> {
+        match rows(s).said {
+            Some(shown) if shown == said => Ok(()),
+            other => Err(format!("the pane shows {other:?}, not {said:?}")),
+        }
+    }
+
+    /// Whether `rows` shows `said` marked [`UNDONE`].
+    fn marked(s: &mut AppState, said: &str) -> Result<(), String> {
+        let want = format!("{said} {UNDONE}");
+        match rows(s).said {
+            Some(shown) if shown == want => Ok(()),
+            other => Err(format!("the pane shows {other:?}, not {want:?}")),
+        }
+    }
+
+    /// One pass's `poll_estimate`, with nothing to poll.
+    fn pass(s: &mut AppState) {
+        poll_estimate(s);
+    }
+
+    /// Estimate distance's line is marked [`UNDONE`] only while its step
+    /// is undone (M3.13's fix round, the review's T21, and its review),
+    /// on a history of at most 3 steps, a pass between each change: as it
+    /// was with another step made after it (the person's own), marked
+    /// once that step and its own are undone, as it was once redone, and
+    /// still as it was once 3 more steps let it go from the history's
+    /// bottom, done. Then, its step undone and an edit made in its place
+    /// at the history's bottom, it stays marked; and with a step older
+    /// than it below, undone and replaced with no pass between, so that no
+    /// pass found it undone, marked. Controls: those two, and the undone
+    /// line, given the as-it-was check.
+    #[test]
+    fn an_estimates_line_is_marked_undone_only_while_its_step_is() {
+        let mut app = camera_app("undone", 3);
+        let s = &mut app.state;
+        pressed(s, answer(2.0 / 3.0, false));
+        poll_estimate(s);
+        let said = s.reframe.stitch.estimate_said.clone().unwrap();
+        plain(s, &said).unwrap();
+
+        // A step after it.
+        store_q(s, "A step after it", 0.6);
+        pass(s);
+        plain(s, &said).unwrap();
+        // Both undone.
+        s.undo();
+        pass(s);
+        s.undo();
+        pass(s);
+        marked(s, &said).unwrap();
+        let why = must_fail("the estimate undone", plain(s, &said));
+        eprintln!("undone: {why}");
+        // Redone, then let go from the bottom while done.
+        s.redo();
+        pass(s);
+        plain(s, &said).unwrap();
+        for k in 0..3 {
+            store_q(s, "A step after", 1.0 + f64::from(k));
+            pass(s);
+        }
+        let held = s.reframe.doc.as_ref().unwrap().history.steps().len();
+        assert_eq!(held, 3, "the history's steps");
+        plain(s, &said).unwrap();
+
+        // Undone, and replaced at the history's bottom.
+        let mut app = camera_app("bottom", 3);
+        let s = &mut app.state;
+        pressed(s, answer(2.0 / 3.0, false));
+        poll_estimate(s);
+        let said = s.reframe.stitch.estimate_said.clone().unwrap();
+        s.undo();
+        pass(s);
+        store_q(s, "In its place", 0.3);
+        pass(s);
+        marked(s, &said).unwrap();
+        let why = must_fail("undone and replaced at the bottom", plain(s, &said));
+        eprintln!("replaced at the bottom: {why}");
+
+        // Undone and replaced, a step older than it below.
+        let mut app = camera_app("older", 3);
+        let s = &mut app.state;
+        store_q(s, "Before it", 0.3);
+        pressed(s, answer(2.0 / 3.0, false));
+        poll_estimate(s);
+        let said = s.reframe.stitch.estimate_said.clone().unwrap();
+        s.undo();
+        store_q(s, "In its place", 0.2);
+        pass(s);
+        marked(s, &said).unwrap();
+        let why = must_fail("undone and replaced above an older step", plain(s, &said));
+        eprintln!("replaced above an older step: {why}");
     }
 }

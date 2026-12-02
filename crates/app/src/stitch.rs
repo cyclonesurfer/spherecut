@@ -47,7 +47,7 @@ use spherecut_sphere::rig::{
 use crate::app::AppState;
 use crate::doc::Doc;
 use crate::fine_tune::{
-    DISTANCE_DRAG_STEP, Estimating, MeasureKey, Measuring, SEAM_DRAG_STEP, SeamDrag,
+    DISTANCE_DRAG_STEP, EstimateStep, Estimating, MeasureKey, Measuring, SEAM_DRAG_STEP, SeamDrag,
 };
 use crate::inspector::{Action, Field, Form, stitch_speed};
 use crate::notices::{Notice, NoticeKind};
@@ -89,12 +89,10 @@ pub struct StitchPane {
     /// shown until the next press, marked undone while the step it made
     /// is (M3.13's fix round, the review's T21).
     pub estimate_said: Option<String>,
-    /// The project's revision after the step the last estimate made, which
-    /// names that step in the history (`Step::after`; a revision is never
-    /// given twice): the pane marks [`Self::estimate_said`] undone while
-    /// no step below the history's cursor has it. `None` for a line of no
-    /// step.
-    pub estimate_step: Option<u64>,
+    /// The step the last estimate made, followed through the history: the
+    /// pane marks [`Self::estimate_said`] undone while it is undone
+    /// ([`EstimateStep`]). `None` for a line of no step.
+    pub estimate_step: Option<EstimateStep>,
 }
 
 /// A value `validate` refused, and where.

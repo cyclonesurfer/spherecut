@@ -13802,7 +13802,10 @@ disabled button's words name the other any more: both say "Needs the
 pair stitched in the viewer" where both said "Measure seam needs…".
 The estimate's line is marked "(undone)" while the step it made is
 undone, and shown as it was once that step is redone; it was shown
-unmarked until the next press. Its error is typed
+unmarked until the next press. Each pass looks for that step in the
+history, so that a step the history lets go from its bottom (past its
+1,000 steps, oldest first) is still known as done, and one undone and
+replaced by an edit stays undone. Its error is typed
 (`fine_tune::EstimateError`: the fit's `DistanceError`, Cancel, or why
 the frames couldn't be read), so that the timing of clip 8 records the
 fit's refusal there instead of failing on it.
