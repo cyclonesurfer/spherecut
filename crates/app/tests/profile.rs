@@ -5,10 +5,13 @@
 //!
 //! Budget (4.1 rule 5, 19.6): unit (b)'s 1.3 s share of 19.6's "exposure
 //! and profiles ≤ 3 s each", for crates/app/src/profile.rs's unit tests,
-//! this binary's window and tests/never_blocks_profile.rs's, likely
-//! overrun, since a window costs about 1.3 s here: unmeasured, measured
-//! by the unit and reported, and never met by cutting a check, a control,
-//! a fixture or a window.
+//! this binary's window and tests/never_blocks_profile.rs's, is past with
+//! this window alone: three runs of the binary alone printed 1.85, 1.95
+//! and 2.01 s (real 2.11 to 2.29 s; user 4.07 to 4.30 s, sys 0.44 to 0.46
+//! s, on lavapipe, the machine otherwise quiet), since a window costs
+//! about 1.3 s here, its start building the rig's pipelines, and this one
+//! opens the camera's file twice. The overrun is reported, never met by
+//! cutting a check, a control, a fixture or a window.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -24,8 +27,8 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use spherecut_app::doc::Doc;
 use spherecut_app::notices::{NoticeAction, NoticeKind};
 use spherecut_app::profile::{
-    APPLY_MENU, PROFILE_NAME, ProfileHold, READING, SAVE_AS, SAVE_BUTTON, SAVE_WINDOW, TAKEN, UNDO,
-    USE_FOR_CAMERA, apply_label,
+    APPLY_MENU, NO_CURRENT, NO_ROOT, PROFILE_NAME, ProfileHold, READING, SAVE_AS, SAVE_BUTTON,
+    SAVE_WINDOW, TAKEN, UNDO, USE_FOR_CAMERA, apply_label,
 };
 use spherecut_app::stitch::{DISTANCE_STEP, StitchField};
 use spherecut_app::{AppState, SpherecutApp};
@@ -154,6 +157,18 @@ fn opened_with(h: &H, name: &str) -> Result<(), String> {
     }
 }
 
+/// Whether the Profile line's button `label` is disabled and says `why`
+/// as its AccessKit description, read with no hover and no tooltip delay,
+/// as tests/stitch_pane.rs reads a seam row's reason.
+fn disabled_saying(h: &H, label: &str, why: &str) -> Result<(), String> {
+    let button = h.get_by_role_and_label(Role::Button, label);
+    let node = button.accesskit_node();
+    match (node.is_disabled(), node.description()) {
+        (true, Some(d)) if d == why => Ok(()),
+        (off, d) => Err(format!("{label} disabled {off}, described {d:?}")),
+    }
+}
+
 /// Whether the open menu lists no stitch profile named `name`.
 fn not_listed(h: &H, name: &str) -> Result<(), String> {
     match h.query_by_role_and_label(Role::Button, name) {
@@ -222,13 +237,15 @@ fn save_as(h: &mut H, name: &str) {
 /// of the test's own holding `recal` (a factory recalibration of the
 /// file's camera with synth's fixture tune), `other` (another serial's,
 /// in that serial's folder) and `broken.json` (not JSON). The first
-/// project opens with the made tune and no profile. Apply… reads the
-/// camera's folder, shown reading while its job is held at a hold of the
-/// test's: `recal` enabled, `broken` disabled with the store's words,
-/// `other` not listed. `broken` chosen changes nothing; `recal` chosen is
-/// one step, "Apply profile recal", with its tune and reference and the
-/// other calibration's warning naming both hashes and not the profile. A
-/// hand edit of the distance clears the profile, and undo gives it back.
+/// project opens with the made tune and no profile, and Use for this
+/// camera, disabled, says why; with no root for a pass, all three
+/// buttons say why instead. Apply… reads the camera's folder, shown
+/// reading while its job is held at a hold of the test's: `recal`
+/// enabled, `broken` disabled with the store's words, `other` not listed.
+/// `broken` chosen changes nothing; `recal` chosen is one step, "Apply
+/// profile recal", with its tune and reference and the other
+/// calibration's warning naming both hashes and not the profile. A hand
+/// edit of the distance clears the profile, and undo gives it back.
 /// Save profile as… "mine" saves with no question; "mine" again asks
 /// Replace it?, and Cancel writes nothing. Use for this camera marks
 /// "mine"; the file opened again opens with it, one clean step and its
@@ -236,10 +253,11 @@ fn save_as(h: &mut H, name: &str) {
 /// default and its file's reference is the one the project held.
 ///
 /// Every Profile-line press goes through AccessKit ([`press`]).
-/// Controls: the first project's "opened with" check; the "not listed"
-/// check on `recal`; the "unchanged" check on recal's step; the
-/// "cleared" check on recal's step; the "Replace it?" check on the first
-/// save of "mine".
+/// Controls: the first project's "opened with" check; the "no root"
+/// check with the root given back; the "not listed" check on `recal`;
+/// the "unchanged" check on recal's step; the "cleared" check on recal's
+/// step; the "Replace it?" check on the first save of "mine"; and the
+/// "no current profile" check once "mine" is saved.
 #[test]
 fn the_profile_line_saves_applies_and_marks_and_a_new_project_opens_with_the_default() {
     let _time =
@@ -300,10 +318,29 @@ fn the_profile_line_saves_applies_and_marks_and_a_new_project_opens_with_the_def
         opened_with(&h, "mine"),
     );
 
-    // The Stitch tab, then Apply…, its listing held, then let go.
+    // The Stitch tab. Nothing saved or applied: Use for this camera says
+    // why it can't be pressed; with no root for a pass, all three do.
     h.get_by_role_and_label(Role::Button, "Stitch").click();
     h.step();
     h.step();
+    if let Err(e) = disabled_saying(&h, USE_FOR_CAMERA, NO_CURRENT) {
+        panic!("no current profile: {e}");
+    }
+    h.state_mut().state.profile_root = None;
+    h.step();
+    for label in [APPLY_MENU, SAVE_AS, USE_FOR_CAMERA] {
+        if let Err(e) = disabled_saying(&h, label, NO_ROOT) {
+            panic!("no root: {e}");
+        }
+    }
+    h.state_mut().state.profile_root = Some(root.clone());
+    h.step();
+    must_fail(
+        "Apply… with the root given back, read as none",
+        disabled_saying(&h, APPLY_MENU, NO_ROOT),
+    );
+
+    // Apply…, its listing held, then let go.
     h.state_mut().state.controls.profile_hold = Some(hold.clone());
     press(&mut h, APPLY_MENU);
     until(
@@ -409,6 +446,10 @@ fn the_profile_line_saves_applies_and_marks_and_a_new_project_opens_with_the_def
     });
     must_fail("Replace it? on mine's first save", asked);
     assert!(mine.exists(), "mine.json in the camera's folder");
+    must_fail(
+        "Use for this camera with mine current, read as having none",
+        disabled_saying(&h, USE_FOR_CAMERA, NO_CURRENT),
+    );
     let written = std::fs::metadata(&mine).unwrap().modified().unwrap();
 
     // "mine" again: Replace it?, and Cancel writes nothing.

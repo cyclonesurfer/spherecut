@@ -1315,6 +1315,119 @@ mod tests {
         assert_eq!(app.state.reframe.profiles.default_step(), Some(&step));
     }
 
+    /// Whether the Profile line's button `label`, in the harness `h`, is
+    /// disabled and says `why` as its AccessKit description, read with no
+    /// hover and no tooltip delay, as the window's tests read a seam
+    /// row's reason.
+    fn disabled_saying(
+        h: &egui_kittest::Harness<'_>,
+        label: &str,
+        why: &str,
+    ) -> Result<(), String> {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let button = h.get_by_role_and_label(egui::Role::Button, label);
+        let node = button.accesskit_node();
+        match (node.is_disabled(), node.description()) {
+            (true, Some(d)) if d == why => Ok(()),
+            (off, d) => Err(format!("{label} disabled {off}, described {d:?}")),
+        }
+    }
+
+    /// Why the Profile line's buttons can't be pressed, as `line` reads it
+    /// from the app and `line_ui` draws it: with no root, all three say
+    /// [`NO_ROOT`], whatever the camera; with a root and a camera that has
+    /// no folder (no serial here), all three say [`NO_FOLDER`]; and the
+    /// line says it once more under them. With a root and a folder,
+    /// [`USE_FOR_CAMERA`] alone says [`NO_CURRENT`] while the media has no
+    /// current stitch profile.
+    ///
+    /// Controls: the fixture's own camera, with a root, read by the
+    /// [`NO_FOLDER`] check; the root given back, read by the [`NO_ROOT`]
+    /// check; and a current profile, read by the [`NO_CURRENT`] check.
+    #[test]
+    fn the_profile_lines_buttons_say_why_they_cant_be_pressed() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        use spherecut_core::project::Source;
+
+        let buttons = [APPLY_MENU, SAVE_AS, USE_FOR_CAMERA];
+        let mut app = app();
+        let root = PathBuf::from("/no/root/is/read");
+        let mut media = made().media.clone();
+        match &mut media.source {
+            Source::DualFisheye(d) => d.camera.serial = None,
+            other => panic!("the fixture's source is {other:?}"),
+        }
+        let no_serial = || Doc::untitled(media.clone(), INITIAL_VIEW).unwrap();
+        let own = || Doc::untitled(made().media.clone(), INITIAL_VIEW).unwrap();
+        // Each check reads one drawing of the line as `line` gives it now.
+        let says_all = |s: &AppState, why: &str| {
+            let line = line(s);
+            let mut h = Harness::new_ui(|ui| {
+                line_ui(ui, &line);
+            });
+            h.step();
+            for label in buttons {
+                disabled_saying(&h, label, why)?;
+            }
+            match h.query_all_by_label(why).count() {
+                1 => Ok(()),
+                n => Err(format!("the line says why {n} times")),
+            }
+        };
+        let says_use = |s: &AppState, why: &str| {
+            let line = line(s);
+            let mut h = Harness::new_ui(|ui| {
+                line_ui(ui, &line);
+            });
+            h.step();
+            disabled_saying(&h, USE_FOR_CAMERA, why)
+        };
+
+        // A camera with no folder, with a root.
+        app.state.reframe.doc = Some(no_serial());
+        app.state.profile_root = Some(root.clone());
+        if let Err(e) = says_all(&app.state, NO_FOLDER) {
+            panic!("a camera with no serial: {e}");
+        }
+        app.state.reframe.doc = Some(own());
+        must_fail(
+            "the fixture's own camera, with a root, read as having no folder",
+            says_all(&app.state, NO_FOLDER),
+        );
+
+        // No root, with each camera: the root's reason wins.
+        app.state.profile_root = None;
+        if let Err(e) = says_all(&app.state, NO_ROOT) {
+            panic!("no root, the fixture's camera: {e}");
+        }
+        app.state.reframe.doc = Some(no_serial());
+        if let Err(e) = says_all(&app.state, NO_ROOT) {
+            panic!("no root, a camera with no serial: {e}");
+        }
+        app.state.reframe.doc = Some(own());
+        app.state.profile_root = Some(root);
+        must_fail(
+            "the root given back, read as none",
+            says_all(&app.state, NO_ROOT),
+        );
+
+        // A root and a folder: Use for this camera waits for a profile.
+        if let Err(e) = says_use(&app.state, NO_CURRENT) {
+            panic!("no current profile: {e}");
+        }
+        let path = at_now(&app.state).path;
+        app.state
+            .reframe
+            .profiles
+            .current
+            .insert(path, "mine".to_owned());
+        must_fail(
+            "Use for this camera with mine current",
+            says_use(&app.state, NO_CURRENT),
+        );
+    }
+
     /// A list job running keeps the idle window asking for a pass every
     /// 50 ms, through `Reframe::profile_pending`, while `Reframe::pending`
     /// keeps its meaning (a load, a save or a making); taken, it doesn't.
