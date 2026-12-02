@@ -81,7 +81,9 @@ pub fn run(req: Request, cx: &Ctx) -> Result<Value, ToolError> {
     // What each wire edit was, before the expansion takes them: which were
     // apply_profile, whose core edit is a set_stitch or a set_source, for
     // the default label and a refusal's op, and the media each names, for
-    // a geometry profile's call of its own. One wire edit is one core
+    // a geometry profile's rule of no other edit of its media (`alone`),
+    // which set_caps doesn't name: its caps sit on the media, not in the
+    // source the profile's set_source replaces. One wire edit is one core
     // edit, so wire edit i is core edit i.
     let profiled: Vec<bool> = req
         .edits
@@ -91,7 +93,10 @@ pub fn run(req: Request, cx: &Ctx) -> Result<Value, ToolError> {
     let named: Vec<Option<u64>> = req
         .edits
         .iter()
-        .map(|v| v.get("media").and_then(Value::as_u64))
+        .map(|v| match v.get("op").and_then(Value::as_str) {
+            Some("set_caps") => None,
+            _ => v.get("media").and_then(Value::as_u64),
+        })
         .collect();
     let mut doubts = Vec::new();
     let edits = req
@@ -575,8 +580,10 @@ fn apply_profile_error(i: usize, code: Code, message: String) -> EditError {
 /// Refuses an `apply_profile` whose stitch profile has a geometry when
 /// another edit of the call names its media (M3 plan 17): its one
 /// `set_source` is made from the project as loaded, so it would undo that
-/// edit, or that edit it. `profiled` and `named` are the wire edits'
-/// (`apply_profile` or not, and the media each names), one for each edit.
+/// edit, or that edit it. `set_caps` names none here (its caps sit on the
+/// media, not in the source), so it comes beside one. `profiled` and
+/// `named` are the wire edits' (`apply_profile` or not, and the media each
+/// names), one for each edit.
 fn alone(edits: &[Edit], profiled: &[bool], named: &[Option<u64>]) -> Result<(), ToolError> {
     for (i, e) in edits.iter().enumerate() {
         let Edit::SetSource { media, .. } = e else {
@@ -594,7 +601,7 @@ fn alone(edits: &[Edit], profiled: &[bool], named: &[Option<u64>]) -> Result<(),
                 codes::BAD_ARGUMENT,
                 format!(
                     "apply_profile with a geometry replaces media {media}'s whole source: send it \
-                     in a call of its own"
+                     without other edits of media {media} but set_caps"
                 ),
             )
             .at(format!("edits[{i}]"))

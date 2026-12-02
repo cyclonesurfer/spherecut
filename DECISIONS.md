@@ -14114,8 +14114,8 @@ What, as `crates/core`, `crates/camera`, `crates/app` and
   one undo step labelled "Apply profile". A corrupt profile is the new
   code `bad_profile` at `edits[i].path`, in camera's words, in dry runs
   too; another camera's is `bad_edit` `invalid`, naming the part and no
-  value; a geometry profile beside another edit of its media is
-  `bad_argument`; another calibration's applies with the
+  value; a geometry profile beside another edit of its media but
+  `set_caps` is `bad_argument`; another calibration's applies with the
   `other_calibration` warning naming both hashes. `project create`
   applies no default: the store lies beneath no root unless the user
   names one, and its folder's name holds the serial, which the summary
