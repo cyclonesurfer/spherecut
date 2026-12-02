@@ -31,8 +31,10 @@ use crate::jobs::{Job, Poll, Threads};
 use crate::notices::{Notice, NoticeAction, NoticeKind, Notices};
 use crate::source::{CameraSource, Made};
 
-/// The menu of the stitch profiles saved for the open media's camera.
-pub const APPLY_MENU: &str = "Apply ▾";
+/// The menu of the stitch profiles saved for the open media's camera:
+/// 13.3's "Apply ▾", with an ellipsis for its arrow, since egui's own
+/// fonts have no down arrow to draw (a kittest window panics on it).
+pub const APPLY_MENU: &str = "Apply…";
 /// The button that saves the media's tune, and its geometry when that is
 /// fitted or the user's, as a stitch profile: 13.3's "Save as…", named
 /// apart from File ▸ Save as… and the project's "Save as" window.
@@ -1613,5 +1615,67 @@ mod tests {
             "a profile warning pushed over a dismissed profile notice",
             shown(&notices),
         );
+    }
+
+    /// Whether egui's own fonts, as a window has them, hold a glyph for
+    /// each of `words`' characters in the body's font, as stitch.rs's
+    /// test of the pane's units asks: those they lack. A kittest window
+    /// panics on a glyph its fonts lack, and eframe draws a box for it.
+    fn drawable_by_egui(words: &str) -> Result<(), String> {
+        let ctx = egui::Context::default();
+        // One pass loads the fonts; its textures go nowhere.
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .textures_delta
+            .clear();
+        let id = egui::TextStyle::Body.resolve(&ctx.global_style());
+        let lacking: Vec<char> =
+            ctx.fonts_mut(|f| words.chars().filter(|c| !f.has_glyph(&id, *c)).collect());
+        if lacking.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("no glyph for {lacking:?} in {words:?}"))
+        }
+    }
+
+    /// The Profile line's words, its window's and its notices' are drawn
+    /// with glyphs egui's own fonts have: 13.3's "Apply ▾" is not, since
+    /// they have no down arrow, so the menu is [`APPLY_MENU`].
+    ///
+    /// Control: the plan's "Apply ▾".
+    #[test]
+    fn the_profile_line_s_words_are_drawn_with_egui_s_own_glyphs() {
+        let label = apply_label("mine");
+        let opened = format!("{OPENED_WITH} mine");
+        let words = [
+            APPLY_MENU,
+            SAVE_AS,
+            USE_FOR_CAMERA,
+            READING,
+            SAVE_WINDOW,
+            SAVE_BUTTON,
+            PROFILE_NAME,
+            TAKEN,
+            REPLACE,
+            UNDO,
+            PROFILE,
+            NONE,
+            NO_ROOT,
+            NO_FOLDER,
+            NO_CURRENT,
+            NO_PROFILES,
+            NOT_SAVED,
+            NOT_MARKED,
+            NOT_APPLIED,
+            DEFAULT_NOT_APPLIED,
+            LOST,
+            APPLIED_ANYWAY,
+            OPENED_IMPACT,
+            &opened,
+            &label,
+        ];
+        for w in words {
+            drawable_by_egui(w).unwrap();
+        }
+        must_fail("the plan's Apply ▾", drawable_by_egui("Apply ▾"));
     }
 }
