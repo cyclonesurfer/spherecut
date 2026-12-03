@@ -7224,8 +7224,9 @@ the lenses' misregistration and parallax, which no gain takes out.
   wind-down started nothing), and the quiet rerun waits out a cancelled
   analysis whose key still holds; `exposure_pace`'s `BUDGET_S` 32.5 s
   from three runs. In the window, `Gpu::beside` on lavapipe opened in 9
-  to 17 ms, one analysis of the 118-frame twin took 1.03 to 1.23 s of
-  worker time and of `gained_long()` 4.57 s, and the quiet rerun landed
+  to 17 ms, one analysis of the 60-frame twin `gained()` (118 frames
+  decoded then, 116 since E18) took 1.03 to 1.23 s of worker time and
+  of `gained_long()` 4.57 s, and the quiet rerun landed
   2.9 to 3.0 s after its edit.
 - **(c) Agents (d1e6401 to a4a488f on `m3/exposure-c`, fixed at 645eb2b,
   7bc8977, 85cdfde and b1bfb7c).** `stale_basis`, a new code; the D58
@@ -7387,7 +7388,14 @@ the lenses' misregistration and parallax, which no gain takes out.
   encoder (`--enable-libvpx`), and perf.md the rerun at 61f08cc with the
   first runs as history. E28 and E29 are this note's and amendment 16's:
   check `--merge`'s growth against M3.15's own base (Measured), and line
-  cites at the tip or by heading.
+  cites at the tip or by heading. Its reviewer found 2 minor findings
+  and 3 nits, all fixed (1621d22 and the commit after it): this note
+  lacked P-GAIN's numbers on each take, which 22.1's What Pat sees asks
+  for (now its table, below, and amendment 16's 22.1 bullet); D65's note
+  said the re-blessed dfish figures had no threshold, where each has a
+  0.1 px bound; and the twin's frame count, Pat's note's test time and
+  the heavy set's candidates were each put right. The fix also moved the
+  slice's plan cites that amendment 16's lines had left short.
 - **Refuted (7).** R1: Rule B's skip came back only at the next
   catch-up, already open, and a re-arm on every packet is unsafe where
   frames reorder; its leftover words ("re-armed late", n packets, not n
@@ -7484,12 +7492,44 @@ window, the match lowers clip 9's step by a mean 0.853 LSB (sd 1.036, se
 9 at samples 47, 48, 52, 58, 59 and 64 (10.978 to 14.948 s), clip 10 at
 63, 69, 73, 109, 132 and 136 (14.715 to 31.765 s). Keyframes alone come
 within ln 1.005 of the 4 Hz track on no take (0.0122 to 0.2348 apart),
-so that track is offered to no one. P-GAIN gives Auto over the seven
-takes measured (004 to 010); take 17 has no file. Clip 9's master
-analysis took 381.862 s (strips about 197.757 s) and 374.239 s (194.908
-s) in the round's two runs, its LRV's 34.309 s and 31.982 s, with the
-strips on the CPU; `exposure_step_after_match` took 1291.881 s (peak
-1461156 KiB) and `p_gain_on_pats_takes` 1074.530 s (peak 1452164 KiB).
+so that track is offered to no one. Clip 9's master analysis took
+381.862 s (strips about 197.757 s) and 374.239 s (194.908 s) in the
+round's two runs, its LRV's 34.309 s and 31.982 s, with the strips on
+the CPU; `exposure_step_after_match` took 1291.881 s (peak 1461156 KiB)
+and `p_gain_on_pats_takes` 1074.530 s (peak 1452164 KiB).
+
+**P-GAIN on each take (22.1's What Pat sees, 4.3's rule).**
+`p_gain_on_pats_takes` at 61f08cc, alone, gives each take's ratio, the
+median of the raw per-sample L, and its moves, the standard deviation of
+the stored track over the take, for red, green and blue. The ratio is
+given by track, ln of track 1's lens over track 0's, as the fit reports
+its gain; the stored L, by calibration block, is its negative, since the
+X5's row binds its lenses reversed.
+
+| Take | Samples | Ratio by track: R, G, B | Moves: R, G, B |
+|---|---|---|---|
+| 004 | 17 | −0.0426, −0.0706, −0.0799 | 0.0062, 0.0069, 0.0080 |
+| 005 | 20 | −0.0473, −0.0856, −0.1078 | 0.0060, 0.0056, 0.0074 |
+| 006 | 13 | −0.0283, −0.0498, −0.0921 | 0.0103, 0.0128, 0.0187 |
+| 007 | 20 | −0.0297, −0.0541, −0.0844 | 0.0030, 0.0023, 0.0035 |
+| 008 | 138 | −0.0120, −0.0383, −0.0669 | 0.0058, 0.0058, 0.0083 |
+| 009 | 272 | +0.0186, +0.0164, +0.0100 | 0.0246, 0.0303, 0.0347 |
+| 010 | 139 | +0.0206, +0.0053, +0.0071 | 0.1576, 0.2094, 0.1652 |
+
+4.3's rule gives Off only where every channel of every take has a ratio
+under ln 1.01 (0.00995) and moves under ln 1.005 (0.00499), take 17
+included, and Auto otherwise. Every take's ratio passes ln 1.01 in at
+least one channel, and every take but 007 moves past ln 1.005 in every
+channel, so the test prints "the default over the 7 takes measured:
+Auto", and that is the default a new camera project takes. Take 17
+(`shade_to_sun`) has no file yet. The rule's controls ran first, on
+synth's planted twins of 60 frames (9 samples, 116 frames decoded
+each): the twin of gains 1 reads +0.0000, −0.0002 and −0.0004 by block
+and gives Off, the planted gain's twin +0.3948, +0.3454 and +0.3554 and
+gives Auto, and gains 1's twin with its red ratio moved ln 1.01 further
+from 0 reads "Auto, not Off". 004 to 007 hold 13 to 20 samples each, so
+their moves are weak evidence (`docs/research/m3/exposure.md` has the
+rest).
 
 **Open, and known limits** (amendment 16's Open; D72's notes hold the
 detail):
@@ -7499,10 +7539,14 @@ detail):
   (export's `tests/analysis.rs` 16.1 s and the app's `tests/exposure.rs`
   37.3 s); the row stays at 3 s on paper with the overrun named, looked
   at again when M3 is done with M3's other rows, and which binaries join
-  the heavy set is Pat's question (both pace binaries are over 10 s
-  alone, and the app's and agent's `tests/exposure.rs` over 15 s). No
-  check was cut and no fixture shrunk; raising a budget would loosen it,
-  so the values stay for the plan's owner.
+  the heavy set is Pat's question. The candidates, each alone at
+  cargo's default of four test threads on this box: export's
+  `tests/analysis.rs` 17.59 to 18.25 s and `tests/analysis_pace.rs`
+  28.89 to 29.97 s; the app's `tests/exposure.rs` real 38.0 to 42.9 s
+  and `exposure_pace.rs` 27.10 to 28.59 s; the agent's
+  `tests/exposure.rs` 11.36 to 13.03 s, and 25.28 s one test at a time.
+  No check was cut and no fixture shrunk; raising a budget would loosen
+  it, so the values stay for the plan's owner.
 - Rule B at 16 frame threads: 006 decodes 64.1 %, over the bound
   (above); whether the done-when is ticked on this box's condition,
   waits for a skip that knows the stride, or waits for odin's measured
