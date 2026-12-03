@@ -20,6 +20,7 @@
 mod common;
 
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -27,18 +28,36 @@ use egui::Role;
 use egui::accesskit::Toggled;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use serde_json::{Value, json};
+use spherecut_agent::error::codes;
+use spherecut_agent::rpc::{CallCx, Tools};
+use spherecut_agent::tools::Spherecut;
+use spherecut_agent::{Roots, ToolError};
 use spherecut_app::SpherecutApp;
 use spherecut_app::exposure::{
     ANALYSE, AUTO, EXPOSURE, EXPOSURE_STEP, FIXED, MATCH_NOW, MATCH_STEP, MODE_STEP, OFF, QUIET,
     STALE, analysis_decoded, pending,
 };
 use spherecut_app::fine_tune::UNDONE;
+use spherecut_app::notices::NoticeKind;
+use spherecut_app::viewer::DrawKey;
 use spherecut_core::Time;
 use spherecut_core::blocking::{OnBlock, mark_ui_thread_with, unmark_ui_thread};
-use spherecut_core::project::{Edit, Gains, gains_basis};
+use spherecut_core::project::folder::ProjectFolder;
+use spherecut_core::project::{
+    Analysed, AudioChoice, Codec, DualFisheye, Edit, EncoderChoice, ExportSettings, Gains, Media,
+    Orientation, Output, Project, Quality, Sampling, Source, gains_basis,
+};
+use spherecut_core::time::FrameRate;
+use spherecut_core::video::VideoPlanes;
+use spherecut_export::Decoder;
+use spherecut_export::analysis::{
+    self, AnalysisError, AnalysisFault, Frames, Progress, Request, StripsOn,
+};
 use spherecut_media::backend::{FfmpegBackend, SeekMode};
 use spherecut_playback::PlayState;
-use spherecut_sphere::rig::Tune;
+use spherecut_render::seam::{self, StripSpec, gain};
+use spherecut_sphere::rig::{Rig, Tune};
 use spherecut_testkit::control::must_fail;
 
 /// The binary's budget, in seconds: the largest of three runs of the
@@ -637,6 +656,434 @@ fn opened_quietly(h: &mut H, file: &Path) -> Result<(), String> {
     seen.map_or(Ok(()), Err)
 }
 
+// Pat's path in the window, end to end (M3 plan 22.1's done-when, "no
+// colour step at the seam, in preview and export"; section 16): the
+// steps after the new project's analysis lands, in
+// `a_new_camera_project_starts_its_analysis_once_asked`.
+
+/// ln 1.01: an analysed track of `common::gained()` keeps every sample
+/// within this of ln [`common::GAINED`], by channel.
+const WITHIN: f64 = 0.009950330853168092;
+
+/// The frames the window's export spans from the clip's start, (3.6):
+/// 8 of the twin's 60, at 3840 × 1920.
+const SPAN_FRAMES: i64 = 8;
+
+/// `f` run off the window's thread, as another program would: waits on
+/// the marked thread panic (tests/agents.rs's own).
+fn elsewhere<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|s| s.spawn(f).join().unwrap())
+}
+
+/// A check's outcome, said in its own words: `what` holds, or the test
+/// fails saying `what` and why.
+fn check(what: &str, outcome: Result<(), String>) {
+    match outcome {
+        Ok(()) => eprintln!("{what}: holds"),
+        Err(why) => panic!("{what}: {why}"),
+    }
+}
+
+/// Gains in a few words: a track by its samples' count and ends.
+fn brief(gains: &Gains) -> String {
+    match gains {
+        Gains::Auto {
+            rate_hz, log_ratio, ..
+        } => format!(
+            "Auto of {} samples at {rate_hz:.4} Hz, {:?} to {:?}",
+            log_ratio.len(),
+            log_ratio.first(),
+            log_ratio.last()
+        ),
+        other => format!("{other:?}"),
+    }
+}
+
+/// (3.1): the player stopped.
+fn paused(h: &H) -> Result<(), String> {
+    if h.state().state.snapshot.want_play {
+        Err("the player plays".into())
+    } else {
+        Ok(())
+    }
+}
+
+/// (3.2): `gains` an analysed track of `common::gained()` under `tune`:
+/// Auto, every sample within [`WITHIN`] of ln [`common::GAINED`] in every
+/// channel (L = ln(block 1 / block 0), lens B planted on block 1), its
+/// basis `tune`'s, read from the master every 7th frame at
+/// `gain::sample_rate_hz` of 29.97 and 7, by `gain::ESTIMATOR`.
+fn analysed_track(gains: &Gains, tune: &Tune) -> Result<(), String> {
+    let Gains::Auto {
+        rate_hz,
+        log_ratio,
+        basis,
+        input,
+        estimator,
+    } = gains
+    else {
+        return Err(format!("not Auto: {}", brief(gains)));
+    };
+    let want = common::GAINED.map(f64::ln);
+    let mut why = Vec::new();
+    if log_ratio.is_empty() {
+        why.push("no samples".to_owned());
+    }
+    for (k, s) in log_ratio.iter().enumerate() {
+        let off = [0, 1, 2].map(|c| (f64::from(s[c]) - want[c]).abs());
+        if off.iter().any(|o| *o > WITHIN) {
+            why.push(format!(
+                "sample {k}, {s:?}, off ln GAINED by {off:.4?}, past ln 1.01"
+            ));
+        }
+    }
+    if *basis != gains_basis(tune) {
+        why.push(format!("basis {basis}, not the stored tune's"));
+    }
+    if input.file != Analysed::Master {
+        why.push(format!("read {:?}", input.file));
+    }
+    if input.frames != (Sampling::Every { n: 7 }) {
+        why.push(format!("sampled {:?}", input.frames));
+    }
+    let rate = gain::sample_rate_hz(FrameRate::FPS_29_97, 7);
+    if (rate_hz - rate).abs() > 1e-9 {
+        why.push(format!("at {rate_hz} Hz, not {rate}"));
+    }
+    if *estimator != gain::ESTIMATOR {
+        why.push(format!("estimator {estimator}"));
+    }
+    if why.is_empty() {
+        Ok(())
+    } else {
+        Err(why.join("; "))
+    }
+}
+
+/// `gains`' track negated: the match turned the wrong way.
+fn negated(gains: &Gains) -> Gains {
+    let mut g = gains.clone();
+    if let Gains::Auto { log_ratio, .. } = &mut g {
+        for s in log_ratio.iter_mut() {
+            *s = s.map(|l| -l);
+        }
+    }
+    g
+}
+
+/// (3.3): the gains back as loaded, `Gains::Off {}`, and the line's
+/// answer `said` marked [`UNDONE`].
+fn back_as_loaded(h: &H, said: &str) -> Result<(), String> {
+    let gains = stored(h).0;
+    if gains != (Gains::Off {}) {
+        return Err(format!("the gains are {}", brief(&gains)));
+    }
+    let undone = format!("{said} {UNDONE}");
+    let line = words(h);
+    if line.contains(&undone) {
+        Ok(())
+    } else {
+        Err(format!("{undone:?} not in {line:?}"))
+    }
+}
+
+/// Whether `gains` are `want`, the track as it was.
+fn same_track(gains: &Gains, want: &Gains) -> Result<(), String> {
+    if gains == want {
+        Ok(())
+    } else {
+        Err(format!("{}, not {}", brief(gains), brief(want)))
+    }
+}
+
+/// (3.5): the viewer's last key once it has drawn under the doc's rig
+/// revision.
+fn drawn(h: &mut H, rs: &egui_wgpu::RenderState, what: &str) -> DrawKey {
+    let mut key = None;
+    until(h, what, |h| {
+        let rev = h
+            .state()
+            .state
+            .reframe
+            .doc
+            .as_ref()
+            .map_or(0, |d| d.rig_rev());
+        key = common::last_drawn(rs).filter(|k| k.rig_rev == rev);
+        key.is_some()
+    });
+    key.expect("drawn")
+}
+
+/// (3.5): whether `after` was drawn under a rig revision past `before`'s.
+fn past(after: &DrawKey, before: &DrawKey) -> Result<(), String> {
+    if after.rig_rev > before.rig_rev {
+        Ok(())
+    } else {
+        Err(format!(
+            "drawn under rig revision {}, not past {}",
+            after.rig_rev, before.rig_rev
+        ))
+    }
+}
+
+/// The worst channel's |step|, NaN for none measured.
+fn worst(step: [f64; 3]) -> f64 {
+    step.iter().map(|s| s.abs()).fold(f64::NAN, f64::max)
+}
+
+/// (3.8): the file's bytes, read off the marked thread, as
+/// `tests/agents.rs`'s `bytes` reads them.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test's read of a file, on a thread of its own"
+)]
+fn bytes_of(path: &Path) -> Vec<u8> {
+    elsewhere(|| std::fs::read(path).unwrap())
+}
+
+/// (3.4): the step across the seam at the stitch's rays, at frame 7k + 3
+/// for each k from 0 to the samples less 2 of `source`'s track (`media`
+/// the twin's), through `analysis::walk` on the master with CPU strips at
+/// `StripSpec::TIER2`, by `gain::seam_step`: each frame's clip time and
+/// the worst channel's step with gains off ("before") and with the
+/// track's `Gains::at` at that time ("after"), in 8-bit LSB. Off the
+/// marked thread.
+fn at_the_rays(media: &Media, source: &DualFisheye) -> Vec<(Time, f64, f64)> {
+    let Gains::Auto { log_ratio, .. } = &source.gains else {
+        panic!("(3.4): no track: {}", brief(&source.gains));
+    };
+    let targets: Vec<u64> = (0..log_ratio.len().saturating_sub(1) as u64)
+        .map(|k| k * 7 + 3)
+        .collect();
+    let request = Request {
+        path: &media.path,
+        fingerprint: media.fingerprint.clone(),
+        source,
+        frames: Frames::FourHz,
+        prefer_lrv: false,
+        strips_on: StripsOn::Cpu,
+        decoder: Decoder::Auto,
+        decode_checks: None,
+        pace: None,
+        cancel: Arc::new(AtomicBool::new(false)),
+        progress: Arc::new(Progress::default()),
+        at: None,
+        fault: AnalysisFault::default(),
+    };
+    let mut rig: Option<Rig> = None;
+    let mut out = Vec::with_capacity(targets.len());
+    analysis::walk(&request, &targets, &mut |_, [a, b]| {
+        if rig.is_none() {
+            let built = source.rig([a.size().0, b.size().0]);
+            rig = Some(built.map_err(|e| AnalysisError::Refused(e.to_string()))?);
+        }
+        let Some(rig) = rig.as_ref() else {
+            return Err(AnalysisError::Refused("no rig".into()));
+        };
+        let strips = seam::strips(rig, [a, b], &StripSpec::TIER2)
+            .map_err(|e| AnalysisError::Strips(e.to_string()))?;
+        let step = gain::seam_step(&strips, [[1.0; 3]; 2], source.gains.at(a.time));
+        out.push((a.time, worst(step.before), worst(step.after)));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(out.len(), targets.len(), "(3.4): a frame's pair never came");
+    out
+}
+
+/// (3.4): every step of `steps` measured and under rung 1's 1 LSB.
+fn under_one_lsb(steps: &[(Time, f64)]) -> Result<(), String> {
+    if steps.is_empty() {
+        return Err("no step measured".into());
+    }
+    let over: Vec<String> = steps
+        .iter()
+        .filter(|(_, s)| s.is_nan() || *s >= 1.0)
+        .map(|(t, s)| format!("{s:.3} LSB at {:.3} s", t.to_secs_f64()))
+        .collect();
+    if over.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} of {} at 1 LSB or more: {over:?}",
+            over.len(),
+            steps.len()
+        ))
+    }
+}
+
+/// (3.6): the open project's sequence set to export 360 at 3840 × 1920,
+/// the smallest equirect the export takes, in libx264 at High quality
+/// through the software encoder, without audio, as tests/stitch.rs's
+/// `set_cell` sets a rung 4 cell: two undo steps through `AppState::edit`.
+fn set_cell(h: &mut H) {
+    common::set_output(
+        h,
+        Output::Equirect {
+            width: 3840,
+            orientation: Orientation::IDENTITY,
+        },
+    );
+    let s = &mut h.state_mut().state;
+    let sequence = s.reframe.doc.as_ref().unwrap().project.the_sequence().id;
+    let export = ExportSettings {
+        codec: Codec::H264,
+        quality: Quality::High,
+        encoder: EncoderChoice::Software,
+        audio: AudioChoice::None,
+        motion_blur: false,
+    };
+    assert!(s.edit("Export", &[Edit::SetExport { sequence, export }]));
+    h.step();
+}
+
+/// (3.6): whether the export to `out` finished and was checked, as
+/// tests/stitch.rs's `exported` reads one: its report's checks the
+/// probe's, the frames' and the colour's, its file there, and the done
+/// notice listing its checks and its warnings.
+fn exported(h: &H, out: &Path) -> Result<(), String> {
+    let s = &h.state().state;
+    if s.export.running() {
+        return Err("the export runs".into());
+    }
+    let r = match &s.export.last {
+        Some(Ok(r)) => r,
+        other => return Err(format!("not finished: {other:?}")),
+    };
+    let names: Vec<&str> = r.checks.iter().map(|c| c.name).collect();
+    if !["probe", "frames", "color"]
+        .iter()
+        .all(|n| names.contains(n))
+    {
+        return Err(format!("checked {names:?}"));
+    }
+    if r.output != out || !out.exists() {
+        return Err(format!("{} isn't there", out.display()));
+    }
+    let said = s
+        .notices
+        .get(&NoticeKind::Export)
+        .map(|n| n.copy_text())
+        .ok_or("no export notice")?;
+    let checked = format!("Checked: {}", names.join(", "));
+    if !said.contains(&checked) || !r.warnings.iter().all(|w| said.contains(&w.message)) {
+        return Err(format!("the done notice is {said:?}"));
+    }
+    Ok(())
+}
+
+/// (3.6): whether the window's export is nearer the library's with the
+/// track (`near`, its worst frame's luma PSNR and SSIM against that) than
+/// the library's with gains Off (`far`): a higher worst-frame PSNR.
+fn nearer(near: (f64, f64), far: (f64, f64)) -> Result<(), String> {
+    if near.0 > far.0 {
+        Ok(())
+    } else {
+        Err(format!(
+            "worst frame {:.2} dB against the one export, not above {:.2} dB against the other",
+            near.0, far.0
+        ))
+    }
+}
+
+/// (3.7): whether `gains` are still `old`, the track before the step.
+fn still_old(gains: &Gains, old: &Gains) -> Result<(), String> {
+    same_track(gains, old)
+}
+
+/// (3.7): whether `gains` are fresh under the stored source: the stored
+/// source with `gains` in place of its own isn't stale
+/// (`analysis::track_is_stale`, whose basis is the stored tune's).
+fn fresh(h: &H, gains: &Gains) -> Result<(), String> {
+    let doc = h.state().state.reframe.doc.as_ref().expect("a project");
+    let mut source = doc.camera().expect("a camera's pair").clone();
+    source.gains = gains.clone();
+    if analysis::track_is_stale(&source) {
+        Err(format!(
+            "stale: its basis {:?} isn't the stored tune's {}",
+            basis_of(gains),
+            gains_basis(&source.tune)
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+/// (3.8): one call of an agent's on the server `tools`, as
+/// crates/agent/tests/render.rs makes one, off the marked thread.
+fn agent_call(tools: &Spherecut, tool: &str, args: Value) -> Result<Value, ToolError> {
+    elsewhere(|| {
+        let cx = CallCx::standalone(Instant::now() + Duration::from_secs(50));
+        tools.call(tool, args, &cx).map(|o| o.result)
+    })
+}
+
+/// (3.8): job `id` polled until it has ended (done, failed or
+/// cancelled), a few milliseconds between polls: its last answer.
+fn job_ended(tools: &Spherecut, id: &Value) -> Value {
+    let began = Instant::now();
+    loop {
+        let j = agent_call(tools, "job", json!({ "job": id }))
+            .unwrap_or_else(|e| panic!("(3.8): job {id}: {e:?}"));
+        if ["done", "failed", "cancelled"].contains(&j["state"].as_str().unwrap_or_default()) {
+            return j;
+        }
+        assert!(began.elapsed() < WAIT, "(3.8): job {id} not ended: {j}");
+        common::pace(Duration::from_millis(20));
+    }
+}
+
+/// (3.8): whether `e` is the window's lock refusing an agent's edit.
+fn locked(e: &ToolError) -> Result<(), String> {
+    if e.code == codes::PROJECT_LOCKED && e.message.contains("Spherecut's window") {
+        Ok(())
+    } else {
+        Err(format!("refused {}: {}", e.code, e.message))
+    }
+}
+
+/// (3.8): whether `agent`'s track agrees with `window`'s, sample by
+/// sample within 0.002 in every channel (unit (a)'s agreement test's
+/// bound for two GPU analyses), at the same rate, of the same length and
+/// under the same basis.
+fn agree(agent: &Gains, window: &Gains) -> Result<(), String> {
+    let (
+        Gains::Auto {
+            rate_hz: ra,
+            log_ratio: la,
+            basis: ba,
+            ..
+        },
+        Gains::Auto {
+            rate_hz: rw,
+            log_ratio: lw,
+            basis: bw,
+            ..
+        },
+    ) = (agent, window)
+    else {
+        return Err(format!("{} against {}", brief(agent), brief(window)));
+    };
+    if ra != rw || la.len() != lw.len() || ba != bw {
+        return Err(format!(
+            "{} samples at {ra} Hz under {ba} against {} at {rw} Hz under {bw}",
+            la.len(),
+            lw.len()
+        ));
+    }
+    let mut largest = 0.0f64;
+    for (a, w) in la.iter().zip(lw) {
+        for c in 0..3 {
+            largest = largest.max((f64::from(a[c]) - f64::from(w[c])).abs());
+        }
+    }
+    if largest <= 0.002 {
+        Ok(())
+    } else {
+        Err(format!("a sample {largest:.4} apart, past 0.002"))
+    }
+}
+
 /// A new camera project starts its analysis once the app is set to (M3
 /// plan 16's default; `AppState::exposure_on_open`, which `run` sets
 /// outside `--smoke`), in one window with no stitch profile root.
@@ -649,18 +1096,51 @@ fn opened_quietly(h: &mut H, file: &Path) -> Result<(), String> {
 /// the profile default's" is held by tests/smoke.rs's camera test, the
 /// one test with a root and a default.
 ///
-/// Control: the "none started" check given the second open, must fail.
+/// Then Pat's path, end to end, in the same window (M3 plan 22.1's
+/// done-when, "no colour step at the seam, in preview and export"; 16):
+/// (3.1) the player paused from the second open to the step; (3.2) the
+/// track Auto, every sample within ln 1.01 of ln `common::GAINED`, its
+/// basis the stored tune's, read from the master every 7th frame at
+/// `gain::sample_rate_hz` of 29.97 and 7; (3.3) one Undo puts the gains
+/// back as loaded, Off, the line's answer marked [`UNDONE`], and one
+/// Redo brings the track back; (3.4) the step across the seam at the
+/// stitch's rays, the quantity the viewer and the export both apply, on
+/// CPU strips at the frames halfway between samples, under rung 1's 1
+/// LSB at every one with the track; (3.5) the viewer drew under a rig
+/// revision past the one it drew with the step undone; (3.6) an export
+/// from the window, 360 at 3840 × 1920 over the clip's first
+/// [`SPAN_FRAMES`] frames, nearer the library's export of its project
+/// than the library's of that project with gains Off; (3.7) lens B's yaw
+/// stored: stale, the old track still stored, then an analysis [`QUIET`]
+/// or more after the step lands as one more step, fresh, within ln 1.01
+/// again; (3.8) Off chosen, the project saved to a folder of its own, an
+/// agent's Auto edit of it refused while the window holds it, and done
+/// as a job once the window has closed it: the file's last steps "Set
+/// stitch" (its gains Off) and "Exposure match", whose track is within
+/// 0.002 of (3.7)'s.
+///
+/// Controls, must fail: the "none started" check given the second open;
+/// (3.1) the paused check while playing; (3.2) the track check given the
+/// track negated; (3.3) "back as loaded" before the Undo; (3.4) "under 1
+/// LSB" with gains off; (3.5) "past" given the key drawn with the step
+/// undone, against itself; (3.6) "nearer" with the library's two files
+/// swapped; (3.7) "still the old track" given the rerun's, and "fresh"
+/// given (3.2)'s track; (3.8) "agrees" given the agent's track negated,
+/// and given the "Set stitch" revision's gains. The edit refused while
+/// the window holds the file is a check whose control is the same edit
+/// accepted once it is closed.
 #[test]
 fn a_new_camera_project_starts_its_analysis_once_asked() {
     let _t = timed("a_new_camera_project_starts_its_analysis_once_asked");
     let gpu = common::gpu();
     let file = common::gained();
-    let (_rs, mut h) = window(&gpu);
+    let (rs, mut h) = window(&gpu);
     assert!(!h.state().state.exposure_on_open, "unset in every test");
     assert!(h.state().state.profile_root.is_none(), "no profile root");
     opened_quietly(&mut h, file).unwrap_or_else(|e| panic!("unset: {e}"));
 
     // Set: the file opened again.
+    let paused_at_open = paused(&h);
     h.state_mut().state.exposure_on_open = true;
     let s = &mut h.state_mut().state;
     s.open(file.to_path_buf());
@@ -675,6 +1155,352 @@ fn a_new_camera_project_starts_its_analysis_once_asked() {
     assert_eq!(labels(&h), [EXPOSURE_STEP]);
     forward(&mut h);
     eprintln!("the second open's line: {:?}", words(&h));
+
+    // Pat's path, end to end, in the same window.
+    let path = Instant::now();
+
+    // (3.1) The player paused from the second open to the step.
+    let step = Instant::now();
+    check("(3.1) paused at the second open", paused_at_open);
+    check("(3.1) paused at the step", paused(&h));
+    h.state_mut().state.toggle_play();
+    until(&mut h, "(3.1)'s control playing", |h| {
+        h.state().state.snapshot.want_play
+    });
+    let why = must_fail("(3.1) the paused check while playing", paused(&h));
+    eprintln!("(3.1)'s control: {why}");
+    h.state_mut().state.toggle_play();
+    until(&mut h, "(3.1)'s control stopped", |h| {
+        !h.state().state.snapshot.want_play
+    });
+    eprintln!("(3.1): {:.3} s", step.elapsed().as_secs_f64());
+
+    // (3.2) The track.
+    let step = Instant::now();
+    let (track, tune) = stored(&h);
+    let why = must_fail(
+        "(3.2) the track negated",
+        analysed_track(&negated(&track), &tune),
+    );
+    eprintln!("(3.2)'s control: {why}");
+    check("(3.2) the analysed track", analysed_track(&track, &tune));
+    eprintln!(
+        "(3.2): {}; {:.3} s",
+        brief(&track),
+        step.elapsed().as_secs_f64()
+    );
+
+    // (3.3) One undo step; and (3.5)'s keys, drawn with the step undone
+    // and redone.
+    let step = Instant::now();
+    let line = words(&h);
+    let said = line
+        .iter()
+        .find(|w| w.starts_with("Analysed"))
+        .cloned()
+        .unwrap_or_else(|| panic!("(3.3): no answer's line: {line:?}"));
+    assert_eq!(
+        labels(&h).last().map(String::as_str),
+        Some(EXPOSURE_STEP),
+        "(3.3): the last step"
+    );
+    let why = must_fail(
+        "(3.3) back as loaded, before the Undo",
+        back_as_loaded(&h, &said),
+    );
+    eprintln!("(3.3)'s control: {why}");
+    h.state_mut().state.undo();
+    until(&mut h, "(3.3) the Undo's pass", |h| {
+        back_as_loaded(h, &said).is_ok()
+    });
+    check("(3.3) back as loaded", back_as_loaded(&h, &said));
+    let undone = drawn(&mut h, &rs, "(3.5) drawn with the step undone");
+    h.state_mut().state.redo();
+    until(&mut h, "(3.3) the Redo's pass", |h| stored(h).0 == track);
+    check(
+        "(3.3) the Redo brings the track back",
+        same_track(&stored(&h).0, &track),
+    );
+    let redone = drawn(&mut h, &rs, "(3.5) drawn with the step redone");
+    eprintln!("(3.3): {:.3} s", step.elapsed().as_secs_f64());
+
+    // (3.4) The step at the seam gone at the stitch's rays.
+    let step = Instant::now();
+    let (media, source) = {
+        let doc = h.state().state.reframe.doc.as_ref().expect("a project");
+        (
+            doc.media().expect("a media").clone(),
+            doc.camera().expect("a camera's pair").clone(),
+        )
+    };
+    let rays = elsewhere(|| at_the_rays(&media, &source));
+    for (t, before, after) in &rays {
+        eprintln!(
+            "(3.4) at {:.3} s: {before:.3} LSB with gains off, {after:.4} with the track",
+            t.to_secs_f64()
+        );
+    }
+    let befores: Vec<(Time, f64)> = rays.iter().map(|(t, b, _)| (*t, *b)).collect();
+    let afters: Vec<(Time, f64)> = rays.iter().map(|(t, _, a)| (*t, *a)).collect();
+    let why = must_fail("(3.4) under 1 LSB with gains off", under_one_lsb(&befores));
+    eprintln!("(3.4)'s control: {why}");
+    check("(3.4) under 1 LSB with the track", under_one_lsb(&afters));
+    eprintln!(
+        "(3.4): {} frames walked; {:.3} s",
+        rays.len(),
+        step.elapsed().as_secs_f64()
+    );
+
+    // (3.5) The preview drew with the new track.
+    let why = must_fail(
+        "(3.5) the key drawn before the step past itself",
+        past(&undone, &undone),
+    );
+    eprintln!("(3.5)'s control: {why}");
+    check("(3.5) drawn past the step undone", past(&redone, &undone));
+    eprintln!(
+        "(3.5): rig revisions {} with the step undone, {} redone",
+        undone.rig_rev, redone.rig_rev
+    );
+
+    // (3.6) An export from the window.
+    let step = Instant::now();
+    set_cell(&mut h);
+    let out = common::tmp().join("exposure-window.mp4");
+    let span = (
+        Time::ZERO,
+        FrameRate::FPS_29_97.frame_to_time(SPAN_FRAMES).unwrap(),
+    );
+    let s = &mut h.state_mut().state;
+    s.export.last = None;
+    s.export.device_used = None;
+    s.export_span(out.clone(), Some(span), true);
+    assert!(s.export.running(), "(3.6): the export started");
+    until(&mut h, "(3.6) the export's end", |h| {
+        !h.state().state.export.running()
+    });
+    check("(3.6) the window's export", exported(&h, &out));
+    let exporting = step.elapsed().as_secs_f64();
+    let project = h
+        .state()
+        .state
+        .reframe
+        .doc
+        .as_ref()
+        .expect("a project")
+        .project
+        .clone();
+    let mut with_track = project.clone();
+    let trim = Edit::SetTrim {
+        clip: project.the_clip().id,
+        start: Some(span.0),
+        end: Some(span.1),
+    };
+    with_track.apply(&[trim]).unwrap();
+    let mut gains_off = with_track.clone();
+    gains_off
+        .apply(&[Edit::SetStitch {
+            media: media.id,
+            tune: None,
+            gains: Some(Gains::Off {}),
+            profile: None,
+        }])
+        .unwrap();
+    let (track_lib, off_lib) = (
+        common::tmp().join("exposure-library-track.mp4"),
+        common::tmp().join("exposure-library-off.mp4"),
+    );
+    let libraries = Instant::now();
+    elsewhere(|| common::library_export(&with_track, &track_lib));
+    elsewhere(|| common::library_export(&gains_off, &off_lib));
+    let libraries = libraries.elapsed().as_secs_f64();
+    let measuring = Instant::now();
+    let near =
+        elsewhere(|| common::matches_library("(3.6) the track's", &out, &track_lib, (0.0, 0.0)))
+            .unwrap();
+    let far =
+        elsewhere(|| common::matches_library("(3.6) gains Off's", &out, &off_lib, (0.0, 0.0)))
+            .unwrap();
+    eprintln!(
+        "(3.6): the window's export against the library's with the track {:.2} dB, {:.5}; \
+         against the library's with gains Off {:.2} dB, {:.5}",
+        near.0, near.1, far.0, far.1
+    );
+    let why = must_fail(
+        "(3.6) nearer, the library's files swapped",
+        nearer(far, near),
+    );
+    eprintln!("(3.6)'s control: {why}");
+    check(
+        "(3.6) nearer the library's with the track",
+        nearer(near, far),
+    );
+    eprintln!(
+        "(3.6): {SPAN_FRAMES} frames at 3840 × 1920; the window's export {exporting:.3} s, the \
+         library's two {libraries:.3} s, measured in {:.3} s; {:.3} s",
+        measuring.elapsed().as_secs_f64(),
+        step.elapsed().as_secs_f64()
+    );
+
+    // (3.7) The stale track and its rerun.
+    let step = Instant::now();
+    let old = stored(&h).0;
+    let before = done(&h);
+    let edited = yaw(&mut h);
+    until(&mut h, "(3.7) the stale note", |h| stale(h).is_ok());
+    check("(3.7) stale: the note and Analyse", stale(&h));
+    check("(3.7) still the old track", still_old(&stored(&h).0, &old));
+    let (began, seen) = until_started(&mut h, edited, "(3.7) the rerun");
+    eprintln!(
+        "(3.7): the rerun seen in the pass from {:.3} s to {:.3} s after the yaw's step",
+        began.as_secs_f64(),
+        seen.as_secs_f64()
+    );
+    assert!(
+        seen >= QUIET,
+        "(3.7): the rerun started {seen:?} after the step"
+    );
+    let line = landed(&mut h, before + 1, 1, "(3.7) the rerun's answer");
+    let (rerun, tune) = stored(&h);
+    let why = must_fail(
+        "(3.7) still the old track, the rerun's",
+        still_old(&rerun, &old),
+    );
+    eprintln!("(3.7)'s control: {why}");
+    let why = must_fail("(3.7) fresh, (3.2)'s track", fresh(&h, &old));
+    eprintln!("(3.7)'s control: {why}");
+    check("(3.7) fresh, the rerun's track", fresh(&h, &rerun));
+    check(
+        "(3.7) the line current",
+        if current(&h) {
+            Ok(())
+        } else {
+            Err(format!("{line:?}"))
+        },
+    );
+    check("(3.7) the rerun's track", analysed_track(&rerun, &tune));
+    eprintln!(
+        "(3.7): {}; landed {:.3} s after the step; {:.3} s",
+        brief(&rerun),
+        edited.elapsed().as_secs_f64(),
+        step.elapsed().as_secs_f64()
+    );
+
+    // (3.8) An agent's Auto job on the same project.
+    let step = Instant::now();
+    let before = done(&h);
+    press(&mut h, Role::RadioButton, OFF);
+    until(&mut h, "(3.8) Off's step", |h| done(h) == before + 1);
+    assert_eq!(undo_label(&h).as_deref(), Some(MODE_STEP), "(3.8)");
+    assert_eq!(stored(&h).0, Gains::Off {}, "(3.8): Off stored");
+    let folder = common::tmp().join("exposure-agent");
+    elsewhere(|| {
+        std::fs::remove_dir_all(&folder).ok();
+        std::fs::create_dir_all(&folder).unwrap();
+    });
+    let p = folder.join("p.spherecut");
+    h.state_mut().state.save_to(p.clone(), false);
+    until(&mut h, "(3.8) saved to p, clean", |h| {
+        let s = &h.state().state;
+        !s.reframe.saving()
+            && s.reframe
+                .doc
+                .as_ref()
+                .is_some_and(|d| !d.dirty() && d.path.as_deref() == Some(p.as_path()))
+    });
+    let gained_dir = file.parent().expect("gained()'s folder").to_path_buf();
+    let tools = elsewhere(|| {
+        Spherecut::new(Roots::new(&[folder.clone(), gained_dir], Some(&folder)).unwrap())
+    });
+    let edit = json!({
+        "file": p,
+        "edits": [{"op": "set_stitch", "media": media.id.0, "gains": {"mode": "auto"}}],
+    });
+    let bytes = bytes_of(&p);
+    let refused = agent_call(&tools, "edit", edit.clone())
+        .expect_err("(3.8): the edit wasn't refused while the window holds p");
+    check("(3.8) refused, the window holding p", locked(&refused));
+    assert_eq!(bytes_of(&p), bytes, "(3.8): p's bytes changed");
+    h.state_mut().state.close_project();
+    until(&mut h, "(3.8) closed", |h| {
+        let s = &h.state().state;
+        s.reframe.doc.is_none() && !s.reframe.saving()
+    });
+    let r = agent_call(&tools, "edit", edit)
+        .unwrap_or_else(|e| panic!("(3.8): the edit after the close: {e:?}"));
+    eprintln!("(3.8): the edit after the close: {r}");
+    let analysing = Instant::now();
+    let j = job_ended(&tools, &r["job"]);
+    let analysis_s = analysing.elapsed().as_secs_f64();
+    eprintln!("(3.8): the job, ended in {analysis_s:.3} s: {j}");
+    assert_eq!(j["state"], "done", "(3.8): {j}");
+    assert_eq!(j["label"], analysis::STEP_LABEL, "(3.8): {j}");
+    let (at_edit, at_job) = (
+        r["revision"].as_u64().expect("the edit's revision"),
+        j["revision"].as_u64().expect("the job's revision"),
+    );
+    assert_eq!(at_job, at_edit + 1, "(3.8): the job's revision");
+    let (now, at_set_stitch, steps) = elsewhere(|| {
+        let now = spherecut_core::project::file::load(&p).unwrap();
+        let (dir, name) = ProjectFolder::of_file(&p).unwrap();
+        let loaded = dir.load(&name).unwrap();
+        let mut project = loaded.project;
+        let mut history = loaded.history.into_history();
+        let steps: Vec<(String, u64, u64)> = history.steps()[..history.cursor()]
+            .iter()
+            .map(|s| (s.label.clone(), s.before, s.after))
+            .collect();
+        history.undo(&mut project).unwrap();
+        (now, project, steps)
+    });
+    let labels_end: Vec<&str> = steps
+        .iter()
+        .rev()
+        .take(2)
+        .rev()
+        .map(|s| s.0.as_str())
+        .collect();
+    assert_eq!(
+        labels_end,
+        ["Set stitch", analysis::STEP_LABEL],
+        "(3.8): p's steps {steps:?}"
+    );
+    assert_eq!(
+        steps.last().map(|s| (s.1, s.2)),
+        Some((at_edit, at_job)),
+        "(3.8): the job's step"
+    );
+    let camera_of = |p: &Project| match &p.media_by_id(media.id).expect("the media").source {
+        Source::DualFisheye(d) => d.gains.clone(),
+        other => panic!("(3.8): not a camera's pair: {other:?}"),
+    };
+    let (agents, as_loaded) = (camera_of(&now), camera_of(&at_set_stitch));
+    assert_eq!(
+        as_loaded,
+        Gains::Off {},
+        "(3.8): the \"Set stitch\" revision's gains"
+    );
+    let why = must_fail(
+        "(3.8) agreeing, the agent's track negated",
+        agree(&negated(&agents), &rerun),
+    );
+    eprintln!("(3.8)'s control: {why}");
+    let why = must_fail(
+        "(3.8) agreeing, the gains as loaded",
+        agree(&as_loaded, &rerun),
+    );
+    eprintln!("(3.8)'s control: {why}");
+    check(
+        "(3.8) the agent's track agrees with the window's",
+        agree(&agents, &rerun),
+    );
+    elsewhere(|| tools.shutdown(Instant::now() + Duration::from_millis(1500)));
+    eprintln!(
+        "(3.8): {}; the agent's analysis {analysis_s:.3} s; {:.3} s",
+        brief(&agents),
+        step.elapsed().as_secs_f64()
+    );
+    eprintln!("Pat's path: {:.3} s", path.elapsed().as_secs_f64());
 
     drop(h);
     unmark_ui_thread();
