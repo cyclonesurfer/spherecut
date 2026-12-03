@@ -7075,6 +7075,563 @@ named:
   the project reference's edits part 6,504 of 40,000 characters (6,467
   at cb0ec6e, 6,099 at the base).
 
+### M3.15, the exposure match (2026-12-03)
+
+Branch `m3/exposure`, stacked on `m3/profiles` at f6718e7 (M3.16's tip:
+gated, and waiting on M3.13 and M3.11, which wait on odin's rows;
+f6718e7 merged `m3/tune` with main's eb96edb, M4's `free_is_continuous`
+fix; main is eb96edb), so M3.15 merges after M3.16, as M3.16 merges
+after M3.13. It owes no odin row of its own (22.1's HW column for it
+reads "none"); odin's decode of clip 9 for the analysis and the GPU
+strips at 8K stay unmeasured, and amendment 16 hands them on. The build
+ran from f6718e7 to 9b82b0a: 38 commits (2 of them merges), 50 files,
+14,240 lines added and 212 removed. The types the units share came first
+(297c313, fixed at 9b3c589), then unit (a) on the branch (3aae10a to
+bfb01cc, fixed at 20dae35), then (b) and (c) side by side on branches of
+their own (`m3/exposure-b` and `m3/exposure-c`, merged at 9bbcc11 and
+8b1f7c7), then (d) on the merge (882426e to f837216, fixed at 8a707c5,
+1f4ac8f and 9b82b0a), each unit with a reviewer and a fixer; `cargo
+xtask check --merge` passed at f837216, and its run on 9b82b0a was
+stopped before it finished, so nothing records a pass there. A fresh
+review of the slice at 9b82b0a, by six reviewers (the estimator, the
+driver, the window, the agents, the integration and the docs) and their
+skeptics, left 31 standing findings once merged (E1 to E31): 1 major, 12
+minor and 18 nits, the nits unverified, with 7 more refuted (R1 to R7);
+its skeptics lowered E3, E4 and E5 from major to minor. A fix round
+answered them in five groups on two lanes, each code group with a
+reviewer whose findings it fixed, and took four settled items beside
+them (Rule B's skip re-armed, the LRV's track measured beside the
+master's, the dfish_seam blessing and the pictures for Pat): on
+`m3/exposure`, the estimator (efb0bbc to c291db7), the driver (3f9e40f
+to 34a44eb) and the Tier 2c group (61f08cc to 33f5730); on
+`m3/exposure-x`, from 9b82b0a, the window (7378a0c to 6bc8d5c) and the
+agents (cf7bff5 to 950a491), merged at 62be3fe with no conflict and no
+fix after it: 26 commits (1 of them a merge), 28 files, 3,270 lines
+added and 559 removed. The docs group then wrote the docs' words
+(d79ec9d), Pat's note, this note, plan amendment 16 and the Known
+issues, Status and Next. No `cargo xtask check`, compat, props or
+fit-matrix has run since the fix round, as its briefs said; the
+orchestrator runs the push rule's gates after this note. D72 and its
+dated notes of 2026-12-03 (on D56, D58, D65, D68, D69, D70 and D73) hold
+what the match does, and amendment 16 what the slice settled and where
+it departed from the plan.
+
+What Pat sees: the Stitch tab of a camera's project has an Exposure line
+between Estimate distance's rows and the Profile line: "Exposure:" with
+Off, Fixed and Auto as three radio buttons, and the ratio the stored
+gains take out at the frame on screen ("lens B / lens A: red 1.050,
+green 0.998, blue 0.951" on the planted twin). Off stores no match.
+Fixed keeps the ratio at the frame on screen, so the picture doesn't
+jump, and offers Match now, which measures the two frames on screen and
+records one step, "Match now" (disabled with "Pause to match" or "Needs
+the pair stitched in the viewer"). Auto starts an analysis of the whole
+clip, "Analysing the exposure… d of t samples" with Cancel, which stands
+aside while the viewer is set to play ("Waiting while the viewer plays")
+and lands as one step, "Exposure match", with "Analysed n samples of the
+file" (or "of its LRV") and the exposure changes among them; Auto is
+selected once its track is stored, and Cancel leaves the mode as it was.
+A new camera project starts its analysis as it opens, since P-GAIN gives
+Auto on Pat's takes, and is dirty once that step lands; a tune edit that
+leaves the track stale shows "Measured under another stitch: used until
+it is analysed again" beside Analyse and reruns once the window has been
+quiet for 1 s; a saved project opened arms no rerun, and Analyse reruns
+its stale track. Agents ask for the match with `set_stitch`'s gains
+`{"mode": "auto"}`, which saves "Set stitch" and answers with a job that
+ends in "Exposure match"; `spherecut call` refuses it. None of it has
+run in a window on Pat's footage. The window's pictures are the window
+group's, drawn with kittest's `Harness::render` on lavapipe from a probe
+test at f4773f0 (`crates/app/tests/m315_stills_probe.rs`, run alone and
+not committed; its source is kept in
+`/tmp/claude-0/-home-user/b62a71ae-d387-500f-9015-3903b9d4ab4c/scratchpad/m3/m315review/scratch-fix-window/`),
+on `common::gained_long()` (two 384 px lenses, 300 frames at 29.97 fps,
+43 samples, lens B planted at 1.05, 1.0 and 0.95 over lens A) in a 960 ×
+600 window; clip 9's are the Tier 2c group's, rendered at 7680 × 3840 by
+`spherecut frame --project … --time 12` (frame 359, 11.979 s, on the CPU
+adapter in software) from a debug build at 0cf2711, from three projects
+made with `spherecut call` (the gains Off, the master's Auto track and
+the LRV's, as the Tier 2c run printed them), and cut with ffmpeg's crop
+alone. All are in
+`/tmp/claude-0/-home-user/b62a71ae-d387-500f-9015-3903b9d4ab4c/scratchpad/m3/m315-stills/`,
+not in the repo. Sent to Pat in
+`/mnt/project-files/spherecut/m315-stills/`: `1-off.png` (the Exposure
+line with Off selected; Match now isn't drawn under Off),
+`1b-fixed-match-now.png` (Fixed pressed, one step "Set the exposure
+mode", the ratio ones from Off and Match now offered),
+`2-auto-analysing.png` ("Analysing the exposure… 15 of 43 samples" with
+Cancel, Fixed still selected), `3-auto-applied.png` (one step "Exposure
+match", Auto selected, "red 1.050, green 0.998, blue 0.951", the planted
+gains read back, and "Analysed 43 samples of the file"),
+`4-clip9-where-the-crops-are.png` (clip 9's frame with the gains Off,
+scaled to 1920 × 960, boxes A and B where the crops are cut), `4a`, `4b`
+and `4c` (region A, a garage door, 1024 × 1024 at full size: Off, the
+master's track, the LRV's), `5a`, `5b` and `5c` (region B, a propane
+tank, the same three), and `4d` and `5d` (the master's track less Off,
+32 times larger: a diagnostic, not the edit), each with a `.txt` saying
+what made it and what it shows, and `pat-note.md`: what the match does,
+where Pat sees it, six steps on clip 9, what each picture shows, the
+numbers on the takes, the agent's edit, and the limits. In the Exposure
+line nothing is cut off, overlaps or misses a glyph ("…" draws). In the
+four window pictures the CPU adapter's warning draws its second line
+under its own Copy and Dismiss buttons, as in M3.16's, older than both
+slices. On clip 9 the three versions of each crop look the same to the
+eye: no pixel moves more than 2 LSB, the master's track changes 87.9 %
+of region A's pixels and 81.2 % of B's, and red moves opposite ways on
+the two sides of the seam by under 1 LSB on average (A −0.79 and +0.85,
+B +0.66 and −0.72), while the seam shows in all three as doubled edges,
+the lenses' misregistration and parallax, which no gain takes out.
+
+- **The types (297c313, fixed at 9b3c589; 20 files, 1,075 lines added
+  and 3 removed).** `render::seam::gain`'s API,
+  `media::camera::exposure_record`, `export::analysis`'s API, synth's
+  `gained_spec`, the app's `exposure` module, seven new test binaries
+  (export's `analysis`, `analysis_pace` and `tier2_exposure`; the app's
+  `exposure`, `exposure_pace` and `never_blocks_exposure`; the agent's
+  `exposure`) and 58 ignored stubs ((a) 28, (b) 13, (c) 12, (d) 5); no
+  manifest or Cargo.lock changed. The fix kept two doc lines to the unit
+  marks.
+- **(a) The estimator and the driver (3aae10a to bfb01cc, fixed at
+  20dae35).** `render::seam::gain` whole: the estimator, the 4 Hz rule
+  (`every_n`, `sample_rate_hz`), `hold`, the zero-phase `smooth`,
+  `restarts`, `to_f32` and `seam_step`, with 16 tests, 4 of them
+  properties. core's `validate` bounds an Auto ratio at ±ln 16, Fixed's
+  reach, which closes Q6. synth's `gained_spec`. export's
+  `pair_decode_mode`, taken out of `decode_choice` with no export's
+  choice moved. media's `exposure_record`, record 4's shutter.
+  `export::analysis`'s driver (`analyse`, `walk`, `targets`,
+  `still_holds`, `track_is_stale`; Rules A and B, the LRV by its halves,
+  keyframes, the stand-asides and the cancel), export's
+  `tests/analysis.rs` (eight tests then) and `tests/analysis_pace.rs`
+  (one test, eight legs and nine controls). render's goldens gained
+  `dfish_exposure_match`, with its swapped-split control, and
+  `the_estimators_ratio_agrees_on_gpu_and_cpu_strips` (on the 768 twin:
+  GPU 0.395183, 0.346133 and 0.354717, CPU 0.395183, 0.346272 and
+  0.354738). The dfish_seam blessing was held back, since values from
+  before the unit had moved on this box's Mesa (made in the fix round,
+  below). The planted LRV test's blue bound is ln 1.015, not the brief's
+  ln 1.01: the 4:2:0 coding carries the planted red excess into blue, by
+  +0.0102 on the 192² halves, and it waits on the orchestrator's
+  sign-off. The unit's fit matrix took 1310 s whole and 147 s `--only
+  push`, and its gain tests at 100,000 cases 753 s.
+- **(b) The window (1ffb50c to a377c90 on `m3/exposure-b`, fixed at
+  489706e and 0c1c99c).** The Exposure line, its analysis and Match now
+  as jobs on a pace of their own (`AppState::exposure_pace`), the quiet
+  rerun, the analysis a new camera project starts as it opens
+  (`AppState::exposure_on_open`, set by `run::configure` outside
+  `--smoke`), `exposure_pace.rs` (a window that plays across the
+  stand-aside legs) and `never_blocks_exposure.rs`. Its fix: an analysis
+  asked for while a cancelled one winds down starts on the pass that
+  drops it (before, Auto, then Off or Fixed, then Auto again inside the
+  wind-down started nothing), and the quiet rerun waits out a cancelled
+  analysis whose key still holds; `exposure_pace`'s `BUDGET_S` 32.5 s
+  from three runs. In the window, `Gpu::beside` on lavapipe opened in 9
+  to 17 ms, one analysis of the 118-frame twin took 1.03 to 1.23 s of
+  worker time and of `gained_long()` 4.57 s, and the quiet rerun landed
+  2.9 to 3.0 s after its edit.
+- **(c) Agents (d1e6401 to a4a488f on `m3/exposure-c`, fixed at 645eb2b,
+  7bc8977, 85cdfde and b1bfb7c).** `stale_basis`, a new code; the D58
+  job table's second kind, `exposure_match`, sharing render's queue and
+  its worker; `edit` starting one for a `set_stitch` whose gains are
+  `{"mode": "auto"}`, and refusing one it can't run before anything is
+  saved; the reference and docs/agents.md. Its fix: a job whose code
+  panics fails `internal` and the worker goes on; an Auto edit of a
+  media the project doesn't hold as the call found it is refused
+  `bad_argument`; an exposure match gives `history_reset` as `edit`
+  does. Bytes: `tools/list` 12,287 of 12,288, `job` 646 of 650, `edit`
+  937 of 950, `project` 986 of 1,000, A1's tools 7,156 of 7,168, the
+  project reference's edits part 6,741 of 40,000 characters.
+- **(d) Integration (the merges, then 882426e to f837216, fixed at
+  8a707c5, 1f4ac8f and 9b82b0a).** Section 16's parity,
+  `rung4_auto_twin_matches_its_zero_phase_track` in export's
+  `tests/stitched.rs` (the heavy set): an Auto export on 11.5's still
+  fixture held to its zero-phase track's reference at 47.31 dB against a
+  floor of 43.5 dB, while the same export against a causal filter's
+  track reads 38.70 dB. Pat's path, steps (3.1) to (3.8), in the app's
+  `a_new_camera_project_starts_its_analysis_once_asked` (the step at the
+  seam 0.1119 LSB against 2.582 with the gains off; the window's export
+  the library's byte for byte with the track, 49.56 dB from it with the
+  gains off; an agent's job on the same project within 0.002 of the
+  window's track). `tier2_exposure.rs`'s Tier 1 rules and its two Tier
+  2c tests, `exposure_step_after_match` and `p_gain_on_pats_takes`; D72
+  and the docs. Its fix made two controls real (p_gain's twin control
+  pushes a ratio past ln 1.01; (3.5)'s control reads the viewer after
+  idle passes) and corrected D56's, D69's and D72's words.
+
+**The fix round** (what each group did with each finding):
+- **The estimator (efb0bbc, 51540f8, 07ac356, c291db7).** E7:
+  `steepness` takes the larger of the two lenses' |∇ ln Y| from
+  `gradients`, no number moving, and a test of its own,
+  `the_gradient_is_the_larger_of_the_two_lenses`, fails under min, mean,
+  lens 0 alone and lens 1 alone; the steepest-fifth test runs frames
+  striped on one lens only, and its copy of the rules has a gradient
+  rule of its own. E15: `under()` records its bounds as the gate holds
+  them, so the exposure arm's miss bound reads 0.009950330853168092 (ln
+  1.01), not 0.01; `the_miss_bound_goes_into_the_manifest_as_held`
+  printed `{"miss_under": Number(0.01)}` with `under()` put back. The
+  blessing (07ac356, a commit of its own, on lavapipe with Mesa
+  25.2.8-0ubuntu0.24.04.5): `driver_info` .4 to .5, the three values
+  M3.13's 10ca861 moved (`dfish_seam_registration`'s
+  `control_v6_reading_misregistration_px` 5.4916 to 5.6285 and
+  `v6_as_rendered_misregistration_px` 0.0475 to 0.0476, both rect rows'
+  `control_no_turn_misregistration_px` 16.1697 to 16.1693), and the
+  exposure arm (its miss 0.0082, `estimator_step_lsb` 0.222 against 1.0,
+  the swapped split's control 44.477 against its 8.0); no floor, bound
+  or picture moved. E12: the goldens' cites name D72. The review's 2
+  nits: the agreement test's doc names the CPU fallback where no device
+  opens (c291db7), and the goldens' time is one run alone, 20.87 s.
+- **The driver (3f9e40f, 611a1b1, c22f433, a5723f5, 99242be, 44a8f7d,
+  34a44eb).** Rule B's skip re-armed (below). E2: an LRV's halves are
+  placed by the camera file's lens stream each shows among the source's
+  tracks (`lrv_places`), so a source with `tracks` [1, 0] no longer
+  measures each half through the other lens's calibration, and the LRV
+  is passed over, with words, where the tracks aren't the file's lens
+  streams
+  (`an_lrv_under_tracks_in_the_other_order_reads_as_its_master_does`).
+  E18: Rule A's first read is the decoder's next frame, not a seek back,
+  so `frames_decoded` counts frame 0 once
+  (`a_walk_to_the_streams_end_counts_no_frame_twice`: 114 of the
+  streams' 2 × 57, its control 116); Rule A's counts on the takes fall
+  by 2, an LRV's by 1, and keyframes still read frame 0 twice, by
+  design. E8:
+  `still_holds`' doc says the basis compares the lens angles and q, and
+  that the feather, each lens's centre, radius scale, ξ delta and θ_max,
+  the camera and the profile reference go uncompared; unit (a)'s
+  "feather, distance and the profile reference are not compared" was
+  false on the distance. E11: the strips' doc names the GPU by caller.
+  E31: the lift point's constraint is amendment 16's. The review's 2
+  minors and 3 nits: a seek or a catch-up back after a re-armed catch-up
+  finds its place again (99242be: before, "(30, 30, Exact, 30, [32,
+  33])"); the shares by frame thread count (44a8f7d); perf.md's quiet
+  run alone; `vp8_layers`' libvpx lookup an `expect` naming
+  `--enable-libvpx`; `tests/analysis.rs`' `BUDGET_S` doc dated, its
+  value left (34a44eb).
+- **Tier 2c (61f08cc, 0cf2711, 33f5730).** E4 (below). E5: clip 9's
+  floor prints as "Recorded, not gated", with the paired drop beside it.
+  E25: the twin's control can fail now (its first window pushed 2 LSB up
+  reads `Floor(5.3077)`, not `UnderTwo`; under a planted gate it printed
+  "did not fail"). E13: the starts print only restarts after sample 0,
+  six on each of clips 9 and 10, where unit (d)'s note said seven. E14:
+  `Spread::sigma` is unchanged (`se.max(sd)`, which is always sd), its
+  doc naming σ as the window spread (plan 16 and 4.1 rule 3) and take
+  17's choice of sd or se as Pat's. E12's and E18's halves in
+  `tier2_exposure.rs` and the research note, rewritten from two Tier 2c
+  runs at 61f08cc; the clip 9 pictures. The review's 2 nits: E4's rule
+  tested one-sided (33f5730), and perf.md's pointer to the research
+  note, taken by the docs group.
+- **The window (7378a0c, cb98bbe, da2988e, 0dfea6e, f4773f0, 6bc8d5c).**
+  E3: `exposure::loaded`, called from `poll_loading`, sets the quiet
+  count to the loaded project's revision unarmed, so a saved project
+  opened arms no rerun even with a step on top that left the track
+  stale; `a_saved_project_opened_again_arms_no_rerun`, with two
+  must_fail controls (the same step in session, and
+  `Controls::rerun_on_load`), and sub-case (iv) of the stale test in
+  `tests/exposure.rs`. E17: Match now's refusal past ln 16 is kept and
+  documented beside Auto's clamp;
+  `a_match_past_ln_16_records_nothing_and_shows_validates_words`, its
+  control at ln 16 − 0.01. E24: (3.6)'s control judges the library's
+  gains-Off export in the window's export's place through the same judge
+  (49.56 to 49.57 dB, SSIM 0.9963, against byte for byte). E19, its
+  first form: the docs of `Running::Waiting`, `running_words` and
+  `exposure_pace.rs` say that Waiting reads the viewer's state
+  (`want_play`) and that the analysis's count shows the stand-aside; the
+  code form is open. E12's app half: the cites name plan 13.3, 16 and
+  D72's window bullet. The review's nit: `tests/exposure.rs`' `BUDGET_S`
+  doc dates its numbers and gives the tip's (6bc8d5c).
+- **The agents (cf7bff5, 112b327, 6b16a39, 31ff4bb, 950a491).** E1, the
+  major: the cancel tests check `frames_decoded` 0 and `samples.done` 0
+  on the cancelled job, their control the same job released uncancelled
+  (18 frames); under a planted fault, a cancel flag apart from the job's
+  stop, the tests as at 9b82b0a passed and the new ones fail
+  ("frames_decoded 18, samples {"done":2,"total":2}"). E6: the job loads
+  the project unlocked before its analysis and checks it with `holds`,
+  which the locked check shares and which still decides, so a job stale
+  before it starts fails `stale_basis` at once, having decoded nothing,
+  its `next` by what changed; E6's third step, `Jobs::supersede`, wasn't
+  taken. E22: the stale test's Pair and media-gone legs, guards of paths
+  that were right, failing under planted faults. E23:
+  `lock_unless_stopped` reads the stop before each `LOCK_TRY` (100 ms)
+  within `LOCK_WAIT` (2 s), and `Analysis.revision` is gone: a cancel
+  while another call holds the lock ends the job cancelled in 3.1 to
+  101.3 ms over 8 runs, where at 9b82b0a it took 2.000 s and ended
+  `project_locked`. E10: the job table's words in
+  `crates/agent/src/limits.rs`, `jobs.rs`, `error.rs` and `tools.rs`,
+  cli's Call help and agents.md (cancelled, job_lost, lenses_apart) name
+  exposure matches; `job_lost` reads "is a job of a server that has
+  ended, and the job went with it", next "render again, or send the Auto
+  set_stitch again", built at run time (`crates/agent/src/jobs.rs:542`)
+  and counted against no listed bytes, so unit (d)'s reason for leaving
+  them, that new words would grow `job`'s 646 of 650 bytes, didn't hold;
+  of the agents.md rows unit (c) listed as untrue, busy and job_lost
+  unit (d) had made true, and decode_failed and render_failed read true.
+  E20: agents.md says "`dry_run` checks the edit, not the job queue, and
+  starts nothing". E21's docs half: the `not_equirect` row names an
+  exposure match's refusals "for now"; the typed kind is open. E30: the
+  job bullet names `ahead` while queued and `warnings` where the step's
+  save had any. E9's code half: the comments already said the job is
+  queued after the save. E12's agent half:
+  `crates/agent/tests/project.rs`' "(D73, open question 1)" is "(D73)".
+  The review's minor: E23's first test passed a weaker fix (the stop
+  read once, then the whole `LOCK_WAIT`) 3 runs of 4, so the test waits
+  `SETTLE` (300 ms) and holds the cancel under 600 ms, which that fix
+  fails 3 of 3 (950a491).
+- **The docs (d79ec9d; E3, E4, E5, E8, E9, E10, E11, E12, E13, E16, E17,
+  E19, E26, E27 and Rule B).** D72 states each reading inline, with no
+  "open question N"; names the 1372 × 61 grid (E16), the 4 Hz rule's
+  range at the X5's rates (E27), the 136 s as the design's estimate
+  beside the measured times (E26), the strips by caller (E11),
+  `still_holds`' words (E8), Match now beside Auto (E17), Waiting (E19)
+  and the reopen (E3); records clip 9 under "What is recorded, not
+  gated" (E5) with both tracks (E4); and gives Rule B's mechanism and
+  re-arm. ARCHITECTURE carries E9's sentence (the room reserved before
+  the save, the job queued once the step has saved and the lock is
+  dropped), README a saved project's stale track and libvpx's VP8
+  encoder (`--enable-libvpx`), and perf.md the rerun at 61f08cc with the
+  first runs as history. E28 and E29 are this note's and amendment 16's:
+  check `--merge`'s growth against M3.15's own base (Measured), and line
+  cites at the tip or by heading.
+- **Refuted (7).** R1: Rule B's skip came back only at the next
+  catch-up, already open, and a re-arm on every packet is unsafe where
+  frames reorder; its leftover words ("re-armed late", n packets, not n
+  − 1) are D72's and the research note's. R2 and R6: a new camera
+  project dirty once its analysis lands is deliberate, held by
+  `smoke.rs` with a control, and Pat's question; amendment 16 names
+  amendment 15's "counted clean" line it no longer fits, and an
+  unconditional `mark_clean` after the match would lose edits, since
+  `Key::holds` lets an answer land over keyframe or view edits. R3 and
+  R5: no finished check `--merge` on 9b82b0a, since the push rule's
+  gates run on the merged tip after the round; nothing claims one. R4:
+  Tier 2c on the CPU's strips was the design's choice; its leftover: the
+  agreement test can't run on RADV as written, since the goldens'
+  `gpu()` asserts a CPU device. R7: the stale figures were only in a
+  superseded report.
+
+**Rule B on 006 and 007.** Plan 22.1's done-when "Rule B's skip held on
+006 and 007", under 60 % of the frames up to the last target, missed at
+9b82b0a: 006 decoded 256 of 362 (70.7 %) and 007 688 of 1142 (60.2 %).
+The skip was lifted on time, at the first packet at or after the time
+caught up to, but re-armed late, only at the next target's catch-up, so
+n packets after each target's went in whole on n frame threads (n − 1
+for the threads' delay, and the one `fill_pending` decodes ahead of the
+frame it hands out), 5 on this box. A re-arm on every packet is unsafe
+where the stream reorders (a non-reference B target sent after a later P
+would be skipped and lost), and one frame thread is slower than Rule A.
+As built (3f9e40f, 611a1b1, 99242be): `VideoRequest::rearm_skip`, an
+`Option<RearmSkip>` (`crates/media/src/backend.rs`) that export and
+playback leave `None` and `export::analysis` sets under Rule B alone,
+sets `AVDISCARD_NONREF` again after each catch-up on every packet before
+the time caught up to plus a span, `rearm_span`, the fewest frames from
+one target to the next, so no target's own packet is skipped, and only
+where the opened decoder's `has_b_frames` and the stream's `video_delay`
+are both 0. The X5's masters read (0, 0) on 006 and 007, and ffprobe
+gives `has_b_frames=0` on both lens streams; their LRVs read (2, 2) and
+are read under Rule A. The export's and playback's tests pass unchanged
+(export's lib 61, `export` 5 and `stitched` 6; playback's lib 47).
+Tests, written first: on a VP8 stream at 59.94 fps whose every odd frame
+nothing refers to (libvpx's temporal layers, the nearest a stream
+without reordering that FFmpeg 6.1's encoders here make), Rule B reads
+every target as Rule A does and decodes 125 (55.3 %) at 5 frame threads
+where the skip as it was decodes 160 (70.8 %), and 143 at 16 against
+227; on x264 with B-frames, Rule B reads as Rule A does, and the control
+that forces the re-arm loses targets 15, 45, 75 and 105. On Pat's takes,
+the analysis alone, one run at each count, Rule B's ratios equal to Rule
+A's sample by sample in every run:
+
+| Take (gap between targets) | 5 frame threads (this box) | 9 | 16 | Not re-armed, 5 | Not re-armed, 16 |
+|---|---|---|---|---|---|
+| 006 (15 frames; 362 up to the last target) | 202 (55.8 %) | 206 (56.9 %) | 232 (64.1 %) | 256 (70.7 %) | 364 (100.6 %) |
+| 007 (30 frames; 1142) | 580 (50.8 %) | 584 (51.1 %) | 590 (51.7 %) | 688 (60.2 %) | 878 (76.9 %) |
+
+In the quiet run 006's analysis took 13.726 s (16.359 s before) and
+007's 16.743 s (19.198 s); Tier 2c's `p_gain_on_pats_takes` at 61f08cc
+read the same 202 and 580, and Rule A's control on 006 decoded 364
+frames (100.6 %) in 15.281 s. So the done-when holds at this box's 5
+frame threads, FFmpeg's pick on 4 cores. At 16, which FFmpeg picks for
+software decode on a box of 15 or more logical CPUs, 006 misses at 64.1
+%: the skip ends at the next target's time, and with more frame threads
+than 006's 15-frame gap the frame caught up to comes out only after the
+next target's packet has gone in, so the packets held ahead and the next
+catch-up's lifting packet go in whole; 007's 30-frame gap holds at 51.7
+%. A skip that knows the stride would close it and isn't built. Whether
+the done-when is ticked with that condition is the orchestrator's, and
+through it Pat's (Open). The hardware path, one thread, is unmeasured.
+
+**The LRV's track against the master's (E4).** The window reads a
+verified LRV in the master's place (`prefer_lrv`); agents and Tier 2c
+read the master. The LRV's track passes ln 1.005 of its master's on 009
+([0.0341, 0.0249, 0.0189]) and 010 ([0.0118, 0.0074, 0.0075]), and is
+within it on 004 to 008. The settled rule kept the window's preference
+if, on 009 and 010, the step's p95 after the LRV's track is at most 0.25
+LSB above the master's track's and under the gains-Off p95.
+`exposure_step_after_match` at 61f08cc measured both tracks in one walk:
+on 009, over 63 1 s windows, 10.135 LSB with the gains Off (sd 6.409),
+9.281 after the master's track (sd 6.061, se 0.764) and 9.256 after the
+LRV's (sd 6.127, se 0.772), −0.025, with 25 windows above the master's,
+by up to 1.031 (11 to 12 s: 40.579 against 39.548); on 010, over 32,
+25.416, 20.543 and 20.475, −0.068, 9 windows above, by up to 0.118. Both
+keep it, so the window's preference stood and nothing went to Pat. The
+rule is one-sided, an LRV track better by any margin kept; 33f5730's
+Tier 1 case 0.75 LSB under the master's holds that, which a planted
+two-sided rule fails. On the planted twin the step is 22.067 before,
+0.0650 after the master's track and 0.0353 after its LRV's.
+
+**Clip 9, recorded, not gated (E5).** 19.4's rule would set a floor at
+p95 + 3σ: 27.46397546170691 LSB with σ the window spread (sd), or 11.57
+with σ = se. Both lie above the gains-Off p95 of 10.135, so neither
+would fail with the match off, and the floor holds nothing on clip 9
+(clip 10's would be 52.43251810259086, over its 25.416). Paired by
+window, the match lowers clip 9's step by a mean 0.853 LSB (sd 1.036, se
+0.131), and 13 of 63 windows rose, by up to 1.449; clip 10's by 4.873
+(se 1.529), 7 of 32 rising by up to 10.341. Restarts, six on each: clip
+9 at samples 47, 48, 52, 58, 59 and 64 (10.978 to 14.948 s), clip 10 at
+63, 69, 73, 109, 132 and 136 (14.715 to 31.765 s). Keyframes alone come
+within ln 1.005 of the 4 Hz track on no take (0.0122 to 0.2348 apart),
+so that track is offered to no one. P-GAIN gives Auto over the seven
+takes measured (004 to 010); take 17 has no file. Clip 9's master
+analysis took 381.862 s (strips about 197.757 s) and 374.239 s (194.908
+s) in the round's two runs, its LRV's 34.309 s and 31.982 s, with the
+strips on the CPU; `exposure_step_after_match` took 1291.881 s (peak
+1461156 KiB) and `p_gain_on_pats_takes` 1074.530 s (peak 1452164 KiB).
+
+**Open, and known limits** (amendment 16's Open; D72's notes hold the
+detail):
+- 19.6's "exposure and profiles ≤ 3 s each" doesn't hold for exposure:
+  about 157 to 167 s summed alone on this box (Measured), against 3 s,
+  with each unit far past its share and two printed budgets now past
+  (export's `tests/analysis.rs` 16.1 s and the app's `tests/exposure.rs`
+  37.3 s); the row stays at 3 s on paper with the overrun named, looked
+  at again when M3 is done with M3's other rows, and which binaries join
+  the heavy set is Pat's question (both pace binaries are over 10 s
+  alone, and the app's and agent's `tests/exposure.rs` over 15 s). No
+  check was cut and no fixture shrunk; raising a budget would loosen it,
+  so the values stay for the plan's owner.
+- Rule B at 16 frame threads: 006 decodes 64.1 %, over the bound
+  (above); whether the done-when is ticked on this box's condition,
+  waits for a skip that knows the stride, or waits for odin's measured
+  decode is the orchestrator's and Pat's. `p_gain_on_pats_takes` doesn't
+  print the frame thread count beside the share.
+- σ for take 17's rule, sd or se (Pat's question); either way the rule
+  needs a control that can fail, since on clips 9 and 10 the floor lies
+  above the gains-Off p95.
+- A new camera project is dirty once its "Exposure match" lands, where
+  amendment 15 had a clip opened and closed untouched ask nothing (Pat's
+  question).
+- An analysis that measures nothing is `bad_edit` for an agent, and
+  every analysis refusal reaches the agent as `not_equirect` for now, a
+  master that can't be probed or whose timing tables can't be read,
+  tracks naming one stream twice, a source that makes no rig and
+  `rearm_span`'s overflow (`crates/export/src/analysis.rs:1203`,
+  unreachable in practice) among them; the last isn't named in
+  docs/agents.md's row. A typed refusal kind needs export's
+  `AnalysisError` (E21).
+- An agent's exposure job already running when its media changes
+  measures to its end, then fails `stale_basis`; only a job stale before
+  it starts fails at once.
+- Waiting reads the viewer's state, not the pace's (E19's code form, a
+  standing-aside flag in export's `Progress` or `Pace`, not built).
+- The keyframes-only track is offered to no one until take 17. The GPU
+  strips' cost at 8K on RADV, the agreement test on a real GPU (it can't
+  run on RADV as written), odin's decode of clip 9 (about 33 s on Vulkan
+  Video [C]) and the hardware path for the re-arm are unmeasured.
+- The LRV's track and the master's differ by up to 0.0341 on clip 9, so
+  the window's track and an agent's of the same take differ by that
+  much; the step after each agrees within 0.025 LSB there and 0.068 on
+  clip 10.
+- The window and an agent on one project, beyond step (3.8)'s agreement,
+  wasn't probed (handed to M3.21's review).
+- `tools/list` is 12,287 of 12,288 bytes: one byte left, to be counted
+  against M4's growth at its merge.
+- The planted LRV test's blue bound, ln 1.015, waits on the
+  orchestrator's sign-off.
+- Clip 9's sample 47 is a segment of one sample (restarts at 47 and 48),
+  its ratio (0.187, 0.213, 0.246) on the master's track against about
+  −0.035 on either side, in the windows where the step is largest;
+  whether it is real or a shutter step caught mid-interval is
+  unmeasured.
+- In the first runs clip 9's analysis took 330.929 s in one test and
+  447.121 s in the other, the strips 106 s apart, unexplained; the
+  round's two runs took 381.862 and 374.239 s.
+- The CPU adapter's warning draws its second line under its Copy and
+  Dismiss buttons at 960 points (the four window pictures, and M3.16's),
+  older than both slices.
+- `cargo doc --document-private-items` fails in four places that predate
+  the slice (`crates/agent/src/ops/check.rs`,
+  `crates/app/src/profile.rs`, `crates/app/src/reframe.rs` and
+  `crates/export/src/pipeline.rs`).
+
+**Measured**, on the cloud box (4 cores, the dev profile, lavapipe),
+each binary alone unless named, by the fix round's groups at their tips
+and by the merge at 62be3fe:
+- 19.6's "exposure and profiles ≤ 3 s each": exposure's 3 s, shared out
+  by the types commit as (a) 1.0 s, (b) 1.3 s, (c) 0.5 s and (d) 0.2 s.
+  The seven new binaries alone come to about 143 to 151 s (the agent's
+  run serially), and with what the slice grew in older binaries, by the
+  units' runs, to about 157 to 167 s; on four threads the agent's binary
+  takes about 12.5 s less.
+  - (a) about 59 to 62 s against 1.0: export's `tests/analysis.rs` (11
+    tests) real 17.59, 17.90 and 18.25 s, 16.90 s by its clock at the
+    merge, against its printed `BUDGET_S` of 16.1 s (13.28 to 13.74 s at
+    c291db7, before the driver group's three new tests);
+    `tests/analysis_pace.rs` 28.89 to 29.97 s, at loads of 3.3 to 5.7,
+    and 27.91 s (real 28.79 s) at the merge, against its 32.7 s (25.78
+    to 26.98 s before the round); render's `seam::gain` tests (17) 2.1
+    to 2.9 s and its lib (96) 2.4 to 2.8 s; the goldens binary 20.87 s
+    real at c291db7 (31 passed, 3 ignored) and 21.45 s at 07ac356,
+    against 16.71 to 17.23 s at the types commit (29 passed, 4 ignored),
+    about 4 s from units (a) and (d); and, by unit (a)'s and (d)'s runs
+    before the round, synth's `project` about 3.3 s more, export's lib
+    2.5 to 3 s more with no test added, its `export` binary 1.5 s more
+    and render's lib 1.7 s more. media's lib (191 tests, the catch-up's
+    new ones among them) took 1.79 s at the merge.
+  - (b) about 71 to 78 s against 1.3: the app's `tests/exposure.rs` (3
+    tests) real 38.0 to 42.9 s across the round (38.36, 40.76 and 39.14
+    s at f4773f0's code; 37.83 s by its clock, real 38.28 s, at the
+    merge), against its printed `BUDGET_S` of 37.3 s, up from 31.6 to
+    33.0 s with 9b82b0a's test file, E3's sub-case (iv) with its control
+    and E24's control, which measures the Off export in 3.8 to 5.4 s,
+    the growth; `exposure_pace.rs` 27.10 to 28.59 s (26.80 s at the
+    merge) against 32.5 s; `never_blocks_exposure.rs` 4.86 to 5.01 s
+    (4.86 s at the merge) against 6.0 s; the smoke run's camera test 1.2
+    to 1.4 s more (unit (b)). Beside them: the app's lib, 124 tests,
+    3.56 s at the merge; `smoke.rs` 60.06 s in the window group's run
+    and 63.20 s at the merge.
+  - (c) the agent's `tests/exposure.rs` (16 tests) 25.28 s one test at a
+    time, 12.55 to 13.03 s on four threads (11.36 s at the merge),
+    against 0.5 s and its own `BUDGET_S` of 15.6 s (10.6 s at 9b82b0a,
+    17.9 s at 31ff4bb); the review's two new tests and two new legs cost
+    about 7 s of it, the lock test 4.6 s alone.
+  - (d) export's `tests/tier2_exposure.rs`, its three Tier 1 tests, real
+    1.251 s, against 0.2 s. The parity cell, in the heavy set, 7.55 s
+    alone (unit (d)).
+- `cargo xtask check --merge` at f837216: real 28m44.9s, 2362 passed and
+  84 ignored, against about 25 min at f4e9122 (2302 passed, 81 ignored):
+  about 3.7 min, 60 tests, 3 ignored and 7 result lines more. f4e9122
+  isn't M3.15's base, though: M4's eb96edb came in at f6718e7 and brings
+  one ignored test (`free_continuity_margins`) and at least one passing
+  one (`free_is_continuous_on_a_coning_pan`), so the slice's own are at
+  most 59 tests and 2 ignored (`#[ignore]` attributes: 82 at f4e9122, 83
+  at f6718e7, 85 at 9b82b0a). The seven new binaries took 112.44 s of
+  that run and 12.2 s of linking, the goldens binary 3.6 s more, and the
+  heavy set 29 s less (292 s against 321 s; `stitched` 103.5 s against
+  106.1 s); about 120 s is unaccounted for, and the base's 25 min is
+  itself approximate. The fix round's growth (about 4.5 s in export's
+  `tests/analysis.rs`, about 5 to 10 s in the app's `tests/exposure.rs`,
+  and the agent's binary from 16.1 s to 25.3 s one test at a time) comes
+  after that run, and no check has measured it.
+- Unit (d)'s other gates, before the review: `cargo xtask props --base
+  f6718e7` 2940.0 s over 23 targets, render's lib 760.9 s of it at
+  100,000 cases with the three gain properties (33.0 s at M3.16); `cargo
+  xtask fit-matrix --dev --only push` real 274.7 s. The fix round
+  changed `render::seam::gain` (E7), so render's props run again under
+  the push rule.
+- Tier 2c at 61f08cc, one run each, alone: `exposure_step_after_match`
+  1291.881 s (real 1292.121 s, user 2304.596 s; the twin 6.917 s, clip 9
+  847.488 s, clip 10 437.476 s); `p_gain_on_pats_takes` 1074.530 s (real
+  1075.874 s; analyses 004 23.353 s, 005 25.224 s, 006 14.412 s, 007
+  18.049 s, 008 188.920 s, 009 374.239 s, 010 204.515 s). The first
+  runs, before the round: clip 9's analysis 330.929 and 447.121 s
+  (strips 174.623 and 280.787 s), the tests 745.160 and 1231.141 s.
+- Bytes: `tools/list` 12,287 of its 12,288 and `job` 646 of 650,
+  unchanged by the round.
+
 ## Agent integration (track A): how it got here
 
 Moved byte for byte from the Status table's track A row (F072).
