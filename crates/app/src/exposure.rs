@@ -508,7 +508,7 @@ pub(crate) fn press(s: &mut AppState, press: Press) {
     }
 }
 
-/// A mode chosen (M3 plan 13.3; design open questions 9 and 10). Off or
+/// A mode chosen (M3 plan 13.3; DECISIONS D72's window bullet). Off or
 /// Fixed cancels a running analysis first, whose answer would otherwise
 /// land on gains the choice left as they were, then records the mode as
 /// one [`MODE_STEP`] unless it is stored already: Off as `Gains::Off`,
@@ -968,8 +968,8 @@ pub(crate) fn analyse(s: &mut AppState) {
 /// nothing with no camera's pair or no file), keyed on the source as the
 /// default's step left it, so that its "Exposure match" lands as a step
 /// of its own after the default's and is undone on its own (M3 plan
-/// 16's default; open question 28). The profile's notice is left as it
-/// is.
+/// 16's default; DECISIONS D72's window bullet). The profile's notice is
+/// left as it is.
 pub(crate) fn opened(s: &mut AppState) {
     if s.exposure_on_open {
         analyse(s);
