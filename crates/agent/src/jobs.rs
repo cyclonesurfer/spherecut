@@ -113,8 +113,6 @@ pub struct Analysis {
     /// The media's source as the edit saved it: what is measured, and
     /// what the project must still hold when the track is recorded.
     pub then: DualFisheye,
-    /// The project's revision the edit saved.
-    pub revision: u64,
     /// The agent's name, for the step's origin.
     pub client: String,
 }

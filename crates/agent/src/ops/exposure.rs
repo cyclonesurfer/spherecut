@@ -5,12 +5,20 @@
 //! runs it inside the call): export's analysis of the media's master,
 //! with no pace and the job's stop flag as its cancel, then the project
 //! locked, loaded and checked against what the edit saved, and one more
-//! step, "Exposure match", by the agent, saved as `edit` saves.
+//! step, "Exposure match", by the agent, saved as `edit` saves. The
+//! project is checked once before the analysis too, unlocked, so that a
+//! job whose media changed while it waited fails at once, having decoded
+//! nothing; the check under the lock is the one that counts.
 
+use std::ffi::OsStr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
-use spherecut_core::project::{Edit, Origin, Source};
+use spherecut_core::project::{
+    By, DualFisheye, Edit, FolderError, MediaId, Origin, Project, ProjectFolder, ProjectLock,
+    Source,
+};
 use spherecut_export::Decoder;
 use spherecut_export::analysis::{
     self, AnalysisError, AnalysisFault, Frames, Point, Progress, Request, Stale, StripsOn,
@@ -23,6 +31,11 @@ use super::sequence::media_named;
 use crate::contract::Warning;
 use crate::error::{ToolError, codes};
 use crate::jobs::Analysis;
+use crate::limits::LOCK_WAIT;
+
+/// How long each try for the project's lock waits before the job reads
+/// its stop flag again, within [`LOCK_WAIT`] in all.
+const LOCK_TRY: Duration = Duration::from_millis(100);
 
 /// What a match that was recorded gives `job`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +74,13 @@ pub(crate) fn run(
         ..
     } = analysis;
     let named = media_named(media);
+    // A job whose media changed while it waited (a second Auto behind a
+    // first that recorded its track, a tune turned) fails before it
+    // decodes. The project read without the lock can be a moment old;
+    // one that can't be read is left to the check under the lock.
+    if let Ok(loaded) = folder.load(&name) {
+        holds(&loaded.project, media, &then, false).map_err(Some)?;
+    }
     // The process's one GPU takes the strips, as a render's; the CPU's
     // reference takes them where there is none.
     let strips_on = match look::gpu() {
@@ -89,7 +109,7 @@ pub(crate) fn run(
         Err(e) => return Err(Some(failed(&e, &named, &proc))),
     };
 
-    let lock = proj::lock(&folder, &name).map_err(Some)?;
+    let lock = lock_unless_stopped(&folder, &name, &stop)?;
     let loaded = folder
         .load(&name)
         .map_err(|e| Some(folder_error("file", e)))?;
@@ -97,30 +117,7 @@ pub(crate) fn run(
         return Err(None);
     }
     let mut project = loaded.project;
-    let now = match project.media_by_id(media).map(|m| &m.source) {
-        None => {
-            return Err(Some(stale(format!(
-                "media {media} isn't in the project any more"
-            ))));
-        }
-        Some(Source::DualFisheye(d)) => d,
-        Some(Source::Equirect {} | Source::EacPair(_)) => {
-            return Err(Some(stale(format!(
-                "media {media} isn't a camera's two lenses any more"
-            ))));
-        }
-    };
-    if let Err(s) = analysis::still_holds(&then, now) {
-        let what = match s {
-            Stale::Basis => "tune changed its lens angles or stitch distance",
-            Stale::Pair => "tracks, front track, calibration or geometry changed",
-            Stale::Gains => "gains changed",
-        };
-        return Err(Some(stale(format!(
-            "media {media}'s {what} while its exposure was matched: the track measured under the \
-             old one is stale"
-        ))));
-    }
+    holds(&project, media, &then, true).map_err(Some)?;
     let (mut history, history_reset) = history_of(loaded.history);
     history
         .record(
@@ -162,11 +159,88 @@ pub(crate) fn run(
     })
 }
 
-/// `stale_basis`, saying why.
-fn stale(why: String) -> ToolError {
-    ToolError::new(codes::STALE_BASIS, why).next(
-        "set_stitch with gains {\"mode\": \"auto\"} again measures it anew; nothing was recorded",
-    )
+/// The lock on `name`, another call's waited for in tries of
+/// [`LOCK_TRY`] up to [`LOCK_WAIT`] in all, the GUI's refused at once;
+/// `None` once `stop` is set, read before each try, so that a cancel
+/// while another call holds the lock ends the job within
+/// [`crate::limits::CANCEL_WAIT`].
+fn lock_unless_stopped(
+    folder: &ProjectFolder,
+    name: &OsStr,
+    stop: &AtomicBool,
+) -> Result<ProjectLock, Option<ToolError>> {
+    let until = Instant::now() + LOCK_WAIT;
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return Err(None);
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        match folder.lock(name, By::Mcp, left.min(LOCK_TRY)) {
+            Ok(lock) => return Ok(lock),
+            Err(FolderError::Locked { holder, .. })
+                if holder.as_ref().is_none_or(|h| h.by != By::Gui) && !left.is_zero() => {}
+            Err(_) if stop.load(Ordering::Relaxed) => return Err(None),
+            Err(e) => return Err(Some(folder_error("file", e))),
+        }
+    }
+}
+
+/// Whether `project` still holds media `media` as `then`, the source its
+/// edit saved, as far as its track goes: `stale_basis` saying why not,
+/// and whether a track was `measured` under the old one.
+fn holds(
+    project: &Project,
+    media: MediaId,
+    then: &DualFisheye,
+    measured: bool,
+) -> Result<(), ToolError> {
+    let now = match project.media_by_id(media).map(|m| &m.source) {
+        None => {
+            return Err(stale(
+                format!("media {media} isn't in the project any more"),
+                NOTHING,
+            ));
+        }
+        Some(Source::DualFisheye(d)) => d,
+        Some(Source::Equirect {} | Source::EacPair(_)) => {
+            return Err(stale(
+                format!("media {media} isn't a camera's two lenses any more"),
+                NOTHING,
+            ));
+        }
+    };
+    analysis::still_holds(then, now).map_err(|s| {
+        let (what, next) = match s {
+            Stale::Basis => ("tune changed its lens angles or stitch distance", ANEW),
+            Stale::Pair => ("tracks, front track, calibration or geometry changed", ANEW),
+            Stale::Gains => ("gains changed", SET_MEANWHILE),
+        };
+        let when = if measured {
+            "while its exposure was matched: the track measured under the old one is stale"
+        } else {
+            "since its Auto edit, before the job measured anything"
+        };
+        stale(format!("media {media}'s {what} {when}"), next)
+    })
+}
+
+/// `stale_basis`'s `next` where the media is gone or no longer a pair.
+const NOTHING: &str = "nothing was recorded";
+
+/// `stale_basis`'s `next` where the tune's basis or the pair moved: the
+/// track is to be measured again.
+const ANEW: &str =
+    "set_stitch with gains {\"mode\": \"auto\"} again measures it anew; nothing was recorded";
+
+/// `stale_basis`'s `next` where the gains were set meanwhile, which a
+/// second Auto behind a first one finds: they are as current as a new
+/// match would make them, so the agent isn't sent to measure again.
+const SET_MEANWHILE: &str = "the media's gains were set meanwhile, by another exposure match or \
+                             an edit; project shows them; nothing was recorded";
+
+/// `stale_basis`, saying why and what next.
+fn stale(why: String, next: &str) -> ToolError {
+    ToolError::new(codes::STALE_BASIS, why).next(next)
 }
 
 /// An analysis's failure as the agent gets it: its code, and its words
