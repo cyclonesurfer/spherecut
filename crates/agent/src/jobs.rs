@@ -89,7 +89,7 @@ pub struct Render {
 }
 
 /// An exposure match, checked and saved by the agent's `edit` and ready
-/// to run (D72): what [`crate::ops::exposure::run`] takes.
+/// to run (D72): what `ops::exposure::run` takes.
 #[derive(Debug)]
 pub struct Analysis {
     /// The project's folder, as the edit opened it (by descriptor), so
