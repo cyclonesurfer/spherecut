@@ -299,7 +299,9 @@ struct Seen {
     decoded: u64,
     /// Whether the analysis ended.
     ended: bool,
-    /// The passes on which the line showed no [`WAITING`].
+    /// The passes on which the line showed no [`WAITING`], which reads
+    /// the viewer's state: every played pass shows it while an analysis
+    /// runs, whether or not its job stands aside.
     not_waiting: usize,
     /// The passes on which the line showed no [`CANCEL`].
     no_cancel: usize,
@@ -330,7 +332,11 @@ fn played(h: &mut H, passes: &mut Passes, gap: Duration) -> Seen {
 }
 
 /// Leg 1's check of the played passes: the analysis decoded nothing, ran
-/// throughout, and the line said it waits, with Cancel, throughout.
+/// throughout, and the line said it waits, with Cancel, throughout. The
+/// count holds the stand-aside: [`WAITING`] reads the viewer's state
+/// (`want_play`, which [`played`] asserts each pass) while an analysis
+/// runs, not the pace's, so it adds nothing to the count's check (the
+/// review's E19); it is read for the words the line shows.
 fn stood_aside(seen: &Seen) -> Result<(), String> {
     if seen.decoded == 0 && !seen.ended && seen.not_waiting == 0 && seen.no_cancel == 0 {
         Ok(())
@@ -505,7 +511,9 @@ fn none_starts(h: &mut H, passes: usize) -> Result<(), String> {
 /// [`EXPOSURE`] region.
 ///
 /// Leg 1: Analyse pressed while playing: the analysis's count stays
-/// `Some(0)` and the line shows [`WAITING`] with Cancel throughout;
+/// `Some(0)`, which holds the stand-aside, and the line shows
+/// [`WAITING`] with Cancel throughout (the line's words, which read the
+/// viewer's state and not the pace's: the review's E19);
 /// Cancel and the line brought inside the pane and Cancel pressed: the
 /// job is gone within two passes, nothing decoded, no step recorded, the
 /// gains as they were. Leg 1b: Fixed chosen while paused (one
@@ -523,9 +531,9 @@ fn none_starts(h: &mut H, passes: usize) -> Result<(), String> {
 /// it arms the rerun and an analysis starts; 3a, the passes 150 ms
 /// apart, past `AT_MOST`, under which it decodes while playing; 3b,
 /// `Controls::exposure_unpaced`, under which it decodes while the line
-/// says it waits; 3c, leg 1's Cancel check where Cancel isn't pressed,
-/// under which it goes on. Each control's analysis is cancelled before
-/// the next leg.
+/// says it waits, so that 3b fails on the count alone; 3c, leg 1's
+/// Cancel check where Cancel isn't pressed, under which it goes on. Each
+/// control's analysis is cancelled before the next leg.
 #[test]
 fn analysis_stands_aside_while_playing() {
     let _t = timed("analysis_stands_aside_while_playing");

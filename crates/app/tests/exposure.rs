@@ -61,16 +61,25 @@ use spherecut_sphere::rig::{Rig, Tune};
 use spherecut_testkit::control::must_fail;
 
 /// The binary's budget, in seconds: the largest of three runs of the
-/// binary alone after a `--no-run` build (real 30.37, 30.06 and 31.07 s;
-/// user 94.1 to 95.7 s, sys 6.3 to 6.9 s, on lavapipe, nothing else on
-/// the machine) plus 20 %, rounded up. Its three tests run side by side,
-/// so the binary takes about as long as its longest: the new project's,
-/// 29.7 to 30.7 s, of which Pat's path, its steps (3.1) to (3.8), took
-/// 24.4 to 25.3 s, (3.6)'s exports 18.3 to 19.0 s of that. Beside it the
-/// quiet second's took 18.6 to 19.4 s, of three quiet seconds, two 2 s
-/// watches and four analyses (15.9 to 16.2 s before Pat's path ran
-/// beside it), Match now's 2.2 to 2.4 s, and the twin's write 0.65 to
-/// 0.80 s. It is printed against, never enforced.
+/// binary alone at 9b82b0a after a `--no-run` build (real 30.37, 30.06
+/// and 31.07 s; user 94.1 to 95.7 s, sys 6.3 to 6.9 s, on lavapipe,
+/// nothing else on the machine) plus 20 %, rounded up. Its three tests
+/// run side by side, so the binary takes about as long as its longest.
+/// At 9b82b0a that was the new project's, 29.7 to 30.7 s, of which Pat's
+/// path, its steps (3.1) to (3.8), took 24.4 to 25.3 s, (3.6)'s exports
+/// 18.3 to 19.0 s of that; beside it the quiet second's took 18.6 to
+/// 19.4 s, of three quiet seconds, two 2 s watches and four analyses
+/// (15.9 to 16.2 s before Pat's path ran beside it), Match now's 2.2 to
+/// 2.4 s, and the twin's write 0.65 to 0.80 s. M3.15's fix round (the
+/// review's E3 and E24) made both longer tests longer. The quiet
+/// second's is now four quiet seconds, three 2 s watches, two
+/// reopenings and five analyses, with sub-case (iv) and its control.
+/// (3.6) now also measures gains Off's export frame by frame, as its
+/// control, in 3.8 to 5.4 s. Three runs of the binary alone at f4773f0
+/// took real 38.36, 40.76 and 39.14 s, the quiet second's test 25.0 to
+/// 26.0 s and the new project's 37.9 to 40.3 s (three earlier runs
+/// alone there, real 41.4 to 42.9 s): past this budget until it is
+/// re-derived. It is printed against, never enforced.
 const BUDGET_S: f64 = 37.3;
 
 /// When the binary's first test began.
@@ -294,9 +303,12 @@ fn retune(h: &mut H, label: &str, change: impl FnOnce(&mut Tune)) -> Instant {
     Instant::now()
 }
 
+/// The label of [`yaw`]'s step.
+const YAW_STEP: &str = "Lens B's yaw";
+
 /// Lens B's yaw stored 1° further: the track's basis moves.
 fn yaw(h: &mut H) -> Instant {
-    retune(h, "Lens B's yaw", |t| t.lenses[1].ypr_deg[0] += 1.0)
+    retune(h, YAW_STEP, |t| t.lenses[1].ypr_deg[0] += 1.0)
 }
 
 /// Passes for `span`, a frame apart: none may show an analysis running.
@@ -379,14 +391,20 @@ fn to_the_start(h: &mut H) {
 /// "Exposure match" step undone: stale again, no analysis over 2 s (an
 /// undo arms no rerun), and the step the one a redo makes again. (ii) A
 /// feather-only step: the track still current, no analysis over 2 s.
+/// (iv) A yaw step on top, the project saved, closed and opened again
+/// through File ▸ Open's path (the review's E3; D72): its history back
+/// with the yaw on top and the track stale, no analysis over 2 s with
+/// the quiet second [`QUIET`] long, and the project as it was opened.
 ///
 /// Controls, must fail: (iii) redone and undone again under
 /// `Controls::rerun_on_undo`, under which the undo arms the rerun, given
 /// to its "no analysis over 2 s" check; a yaw step under
 /// `Controls::exposure_quiet` `Some(ZERO)`, under which the analysis
-/// starts at once, given to the "nothing for 0.8 s" check; and a track
+/// starts at once, given to the "nothing for 0.8 s" check; a track
 /// stored by hand under the edited tune, after a yaw step, given to the
-/// stale check.
+/// stale check; and (iv) opened again under `Controls::rerun_on_load`,
+/// under which the load leaves the quiet count as `Reframe::let_go` left
+/// it, given to its "no analysis over 2 s" check.
 #[test]
 fn a_stale_track_is_used_until_a_quiet_second_reruns_it() {
     let _t = timed("a_stale_track_is_used_until_a_quiet_second_reruns_it");
@@ -500,8 +518,77 @@ fn a_stale_track_is_used_until_a_quiet_second_reruns_it() {
     let why = must_fail("a track under the edited tune", stale(&h));
     eprintln!("the stale check's control: {why}");
 
+    // (iv) Saved with a yaw on top that left the track stale, closed and
+    // opened again: the history comes back, and nothing starts.
+    yaw(&mut h);
+    until(&mut h, "(iv): stale", |h| stale(h).is_ok());
+    let folder = common::tmp().join("exposure-reopen");
+    elsewhere(|| {
+        std::fs::remove_dir_all(&folder).ok();
+        std::fs::create_dir_all(&folder).unwrap();
+    });
+    let p = folder.join("reopen.spherecut");
+    h.state_mut().state.save_to(p.clone(), false);
+    until(&mut h, "(iv): saved, clean", |h| {
+        let s = &h.state().state;
+        !s.reframe.saving()
+            && s.reframe
+                .doc
+                .as_ref()
+                .is_some_and(|d| !d.dirty() && d.path.as_deref() == Some(p.as_path()))
+    });
+    let steps = done(&h);
+    reopened(&mut h, &p, steps);
+    nothing_for(&mut h, NONE_FOR).unwrap_or_else(|e| panic!("(iv): {e}"));
+    check("(iv) as it was opened", as_opened(&h, steps));
+    // Its control: opened again under rerun_on_load.
+    h.state_mut().state.controls.rerun_on_load = true;
+    reopened(&mut h, &p, steps);
+    let why = must_fail("(iv) under rerun_on_load", nothing_for(&mut h, NONE_FOR));
+    eprintln!("(iv)'s control: {why}");
+    landed(&mut h, steps, 1, "(iv)'s control's answer");
+
     drop(h);
     unmark_ui_thread();
+}
+
+/// The project at `p` closed and opened again through File ▸ Open's
+/// path, with the quiet count back at [`QUIET`], until it is stitched
+/// and its Exposure line shows the stale note, its history of `steps`
+/// steps kept, the yaw on top.
+fn reopened(h: &mut H, p: &Path, steps: usize) {
+    h.state_mut().state.close_project();
+    until(h, "closed", |h| {
+        let s = &h.state().state;
+        s.reframe.doc.is_none() && !s.reframe.saving()
+    });
+    h.state_mut().state.controls.exposure_quiet = None;
+    h.state_mut().state.open(p.to_path_buf());
+    until(h, "opened again", |h| {
+        let s = &h.state().state;
+        !s.reframe.loading() && s.reframe.doc.is_some()
+    });
+    assert_eq!(done(h), steps, "the history kept");
+    assert_eq!(undo_label(h).as_deref(), Some(YAW_STEP), "the yaw on top");
+    common::until_stitched(h);
+    until(h, "the stale note again", |h| stale(h).is_ok());
+}
+
+/// Whether the project is as it was opened: `steps` steps, the yaw on
+/// top, unchanged since the load.
+fn as_opened(h: &H, steps: usize) -> Result<(), String> {
+    let doc = h.state().state.reframe.doc.as_ref().expect("a project");
+    if done(h) != steps || undo_label(h).as_deref() != Some(YAW_STEP) {
+        return Err(format!(
+            "{} steps, {steps} opened; on top {:?}",
+            done(h),
+            undo_label(h)
+        ));
+    }
+    if doc.dirty() {
+        return Err(format!("changed since the load: {:?}", undo_label(h)));
+    }
+    Ok(())
 }
 
 /// The stored Fixed gains' ratio, lens A's over lens B's, within 1 % of
@@ -1127,7 +1214,8 @@ fn agree(agent: &Gains, window: &Gains) -> Result<(), String> {
 /// LSB" with gains off; (3.5) "past" given the viewer's key once passes
 /// with no step made have settled it, against the key drawn with the
 /// step redone, which a rig revision that moved by itself would pass;
-/// (3.6) "nearer" with the library's two files swapped; (3.7) "still the
+/// (3.6) "nearer" given the library's gains-Off export in the window's
+/// export's place, measured and judged as the window's is; (3.7) "still the
 /// old track" given the rerun's, and "fresh" given (3.2)'s track; (3.8)
 /// "agrees" given the agent's track negated, and given the "Set stitch"
 /// revision's gains. The edit refused while the window holds the file
@@ -1322,26 +1410,42 @@ fn a_new_camera_project_starts_its_analysis_once_asked() {
     elsewhere(|| common::library_export(&gains_off, &off_lib));
     let libraries = libraries.elapsed().as_secs_f64();
     let measuring = Instant::now();
-    let near =
-        elsewhere(|| common::matches_library("(3.6) the track's", &out, &track_lib, (0.0, 0.0)))
-            .unwrap();
-    let far =
-        elsewhere(|| common::matches_library("(3.6) gains Off's", &out, &off_lib, (0.0, 0.0)))
-            .unwrap();
+    // An export, the window's or another in its place, measured against
+    // the library's two and judged nearer the one with the track.
+    let judged = |what: &str, export: &Path| {
+        let near = elsewhere(|| {
+            common::matches_library(
+                &format!("{what} against the track's"),
+                export,
+                &track_lib,
+                (0.0, 0.0),
+            )
+        })
+        .unwrap();
+        let far = elsewhere(|| {
+            common::matches_library(
+                &format!("{what} against gains Off's"),
+                export,
+                &off_lib,
+                (0.0, 0.0),
+            )
+        })
+        .unwrap();
+        (near, far, nearer(near, far))
+    };
+    let (near, far, outcome) = judged("(3.6) the window's export", &out);
     eprintln!(
         "(3.6): the window's export against the library's with the track {:.2} dB, {:.5}; \
          against the library's with gains Off {:.2} dB, {:.5}",
         near.0, near.1, far.0, far.1
     );
+    let (_, _, wrong) = judged("(3.6)'s control, gains Off's export", &off_lib);
     let why = must_fail(
-        "(3.6) nearer, the library's files swapped",
-        nearer(far, near),
+        "(3.6) nearer, the library's gains-Off export in the window's export's place",
+        wrong,
     );
     eprintln!("(3.6)'s control: {why}");
-    check(
-        "(3.6) nearer the library's with the track",
-        nearer(near, far),
-    );
+    check("(3.6) nearer the library's with the track", outcome);
     eprintln!(
         "(3.6): {SPAN_FRAMES} frames at 3840 × 1920; the window's export {exporting:.3} s, the \
          library's two {libraries:.3} s, measured in {:.3} s; {:.3} s",

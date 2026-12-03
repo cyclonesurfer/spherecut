@@ -19,7 +19,9 @@
 //! `an_auto_edit_is_refused_before_anything_is_saved` and
 //! `the_summary_marks_a_stale_auto_track`. Unit (c)'s review added two:
 //! `a_panicking_analysis_fails_internal_and_the_queue_goes_on` and
-//! `an_analysis_over_a_reset_history_says_so`.
+//! `an_analysis_over_a_reset_history_says_so`. M3.15's review added two:
+//! `a_job_stale_before_it_starts_fails_at_once` and
+//! `a_cancel_while_the_project_is_locked_ends_the_job_cancelled`.
 //!
 //! Each test writes synth's stitch fixture (rung 3's 8-frame `.insv`,
 //! 768 on a side, and its Fixed project) into a directory of its own,
@@ -30,7 +32,7 @@
 mod common;
 
 use std::collections::BTreeSet;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -43,7 +45,7 @@ use spherecut_agent::rpc::{CallCx, Tools};
 use spherecut_agent::tools::Spherecut;
 use spherecut_agent::{Options, Roots, ToolError};
 use spherecut_core::project::{
-    Analysed, Gains, MediaId, Project, Sampling, Source, file, gains_basis,
+    Analysed, By, Gains, MediaId, Project, ProjectFolder, Sampling, Source, file, gains_basis,
 };
 use spherecut_render::seam::gain;
 use spherecut_synth::project::{StitchFixture, stitch_fixture};
@@ -52,14 +54,20 @@ use spherecut_testkit::control::must_fail;
 /// The binary's budget in seconds, printed beside each test's time and
 /// never enforced: the largest of three runs of the binary alone, plus
 /// 20 % (as crates/app/tests/estimate_pace.rs sets its own). With its
-/// fourteen tests, its three runs on four threads took 8.5, 8.4 and
-/// 8.8 s (the load average 3 to 5, another unit's work beside them),
-/// and 15.2 to 15.5 s one test at a time; its twelve took 11.1 to
-/// 12.9 s on four threads under a load of 4 to 8. M3 plan 19.6 gives
+/// sixteen tests and the lock test's SETTLE (2026-12-03), its three
+/// runs on four threads took 12.6, 12.7 and 13.0 s, nothing of the
+/// other lane's running beside them, and 25.3 s one test at a time (the
+/// lock test 4.6 s: its control waits out LOCK_WAIT, 2 s, and each leg
+/// SETTLE). Before SETTLE, three runs that the other lane may have
+/// slowed took 15.0, 12.0 and 11.2 s, and 23.3 s one at a time, and
+/// the budget was 17.9 s; M3.15's review's two new tests and two new
+/// legs took about 7 s of that. Its fourteen took 9.1 to 9.8 s on four
+/// threads and 16.1 s one at a time that day, before them, and 8.5 to
+/// 8.8 s on four threads when the budget was 10.6 s. M3 plan 19.6 gives
 /// exposure 3 s, of which this binary and `labels_and_their_defaults`'
 /// case are unit (c)'s 0.5 s share: the binary overruns it, each test
 /// writing its fixture and most of them measuring it.
-const BUDGET_S: f64 = 10.6;
+const BUDGET_S: f64 = 15.6;
 
 /// When the first timed test began.
 static BEGAN: OnceLock<Instant> = OnceLock::new();
@@ -242,6 +250,22 @@ fn is_job_id(id: &str) -> bool {
 
 fn by_an_agent(by: &Value) -> bool {
     by.get("agent").is_some_and(Value::is_string)
+}
+
+/// Whether job `j`, an analysis stopped at the tests' hold, decoded no
+/// frame and measured no sample: the job's stop flag reached the
+/// analysis as its cancel, which it reads before its first decode. With
+/// the flag not wired, the stop releases the hold and the analysis runs
+/// the fixture to its end (the review's E1).
+fn stopped_unread(j: &Value) -> Result<(), String> {
+    if j["frames_decoded"] == 0 && j["samples"]["done"] == 0 {
+        Ok(())
+    } else {
+        Err(format!(
+            "frames_decoded {}, samples {}",
+            j["frames_decoded"], j["samples"]
+        ))
+    }
 }
 
 /// The Auto edit answers within its call with a job, its step ("Set
@@ -500,16 +524,278 @@ fn a_tune_changed_meanwhile_fails_stale_basis() {
     assert_eq!(labels, ["Set stitch", "Set stitch"]);
     assert_eq!(gains_of(&on_disk(&dir).1, m), Some(Gains::Off {}));
 
+    // The pair changed meanwhile: the whole source set with the other
+    // lens in front, all else as it was (the review's E22).
+    let Some(Source::DualFisheye(mut pair)) =
+        on_disk(&dir).1.media_by_id(m).map(|x| x.source.clone())
+    else {
+        panic!("media {m} isn't a camera's pair");
+    };
+    pair.front_track = 1 - pair.front_track;
+    let source = serde_json::to_value(Source::DualFisheye(pair)).unwrap();
+    let (j, labels) = leg(json!({"op": "set_source", "media": m.0, "source": source}));
+    stale(&j, "tracks, front track, calibration or geometry changed").unwrap();
+    must_fail("the pair changed, as the gains", stale(&j, "gains changed"));
+    assert_eq!(labels, ["Set stitch", "Set source"]);
+    assert_eq!(gains_of(&on_disk(&dir).1, m), Some(Gains::Off {}));
+
     // The media's source made equirect meanwhile.
     let (j, labels) =
         leg(json!({"op": "set_source", "media": m.0, "source": {"kind": "equirect"}}));
     stale(&j, "isn't a camera's two lenses any more").unwrap();
     assert_eq!(labels, ["Set stitch", "Set source"]);
     assert_eq!(gains_of(&on_disk(&dir).1, m), None);
+
+    // The media gone meanwhile (the review's E22): no edit can take a
+    // project's one clip away, so the project is rewritten by hand, as
+    // something other than Spherecut might, with the media renumbered
+    // and its clip following it; the job records nothing over it.
+    let (gone_dir, gf) = camera("stale-gone");
+    let gm = gf.fixed.the_clip().media;
+    let gone_tools = gone_dir.tools();
+    gone_tools.jobs().hold(true);
+    let r = ok(&gone_tools, "edit", gone_dir.edit(json!([auto(gm.0)])));
+    until(&gone_tools, &r["job"], Duration::from_secs(30), running);
+    let gone = renumbered(&on_disk(&gone_dir).0, gm);
+    std::fs::write(gone_dir.project(), &gone).unwrap();
+    assert!(on_disk(&gone_dir).1.media_by_id(gm).is_none());
+    gone_tools.jobs().hold(false);
+    let j = until(&gone_tools, &r["job"], Duration::from_secs(60), ended);
+    eprintln!("the job after its media went: {j}");
+    stale(&j, "isn't in the project any more").unwrap();
+    must_fail(
+        "the media gone, as made equirect",
+        stale(&j, "isn't a camera's two lenses any more"),
+    );
+    assert_eq!(on_disk(&gone_dir).0, gone, "something was recorded");
 }
 
-/// `job` with `cancel` stops a running analysis within CANCEL_WAIT, and
-/// nothing is recorded.
+/// The project file `bytes` with media `m` given the next id, its clip
+/// following it, so that the project holds no media `m`.
+fn renumbered(bytes: &[u8], m: MediaId) -> Vec<u8> {
+    let mut v: Value = serde_json::from_slice(bytes).unwrap();
+    let p = &mut v["project"];
+    let new = p["next_id"].as_u64().unwrap();
+    p["next_id"] = json!(new + 1);
+    for media in p["media"].as_array_mut().unwrap() {
+        if media["id"] == m.0 {
+            media["id"] = json!(new);
+        }
+    }
+    for s in p["sequences"].as_array_mut().unwrap() {
+        for t in s["tracks"].as_array_mut().unwrap() {
+            for c in t["clips"].as_array_mut().unwrap() {
+                if c["media"] == m.0 {
+                    c["media"] = json!(new);
+                }
+            }
+        }
+    }
+    serde_json::to_vec_pretty(&v).unwrap()
+}
+
+/// A job whose media changed before it started fails `stale_basis` at
+/// once, having decoded nothing (the review's E6). A second Auto queued
+/// behind a first that records its track finds the gains set meanwhile,
+/// and its `next` sends the agent to the project, not to another Auto;
+/// one queued behind an analysis held while the tune turns finds the
+/// basis moved, and its `next` measures it anew. Control: the first
+/// cancelled instead, the second runs to its end, decoding.
+#[test]
+fn a_job_stale_before_it_starts_fails_at_once() {
+    let _t = timed("a_job_stale_before_it_starts_fails_at_once");
+    let (dir, f) = camera("stale-first");
+    let m = f.fixed.the_clip().media;
+    let tools = dir.tools();
+    // `j` failed stale_basis naming `naming`, having decoded no frame and
+    // counted no sample, and says it measured nothing.
+    let at_once = |j: &Value, naming: &str| -> Result<(), String> {
+        if j["state"] != "failed" || j["error"]["code"] != "stale_basis" {
+            return Err(format!("the job is {} with {}", j["state"], j["error"]));
+        }
+        let message = j["error"]["message"].as_str().unwrap_or_default();
+        if !message.contains(naming) || !message.contains("before the job measured anything") {
+            return Err(format!(
+                "{message:?} doesn't name {naming} before measuring"
+            ));
+        }
+        if j["frames_decoded"] != 0 || j["samples"]["total"] != 0 {
+            return Err(format!(
+                "it decoded {} frames and counted {} samples",
+                j["frames_decoded"], j["samples"]["total"]
+            ));
+        }
+        Ok(())
+    };
+    // `j`'s `next` doesn't send the agent to measure again.
+    let not_again = |j: &Value| -> Result<(), String> {
+        let next = j["error"]["next"].as_str().unwrap_or_default();
+        if next.contains(r#"{"mode": "auto"}"#) {
+            Err(format!("next says {next:?}"))
+        } else {
+            Ok(())
+        }
+    };
+    // Two Autos, the second sent while the first is held so that it
+    // queues behind it, then `between`, then the first cancelled when
+    // `cancel_first`, then the release: both jobs as they ended.
+    let two = |between: &dyn Fn(), cancel_first: bool| -> (Value, Value) {
+        tools.jobs().hold(true);
+        let first = ok(&tools, "edit", dir.edit(json!([auto(m.0)])));
+        until(&tools, &first["job"], Duration::from_secs(30), running);
+        let second = ok(&tools, "edit", dir.edit(json!([auto(m.0)])));
+        let queued = job(&tools, &second["job"]);
+        assert_eq!(queued["ahead"], 1, "{queued}");
+        between();
+        if cancel_first {
+            ok(&tools, "job", json!({"job": first["job"], "cancel": true}));
+        }
+        tools.jobs().hold(false);
+        let a = until(&tools, &first["job"], Duration::from_secs(60), ended);
+        let b = until(&tools, &second["job"], Duration::from_secs(60), ended);
+        eprintln!("the first: {a}\nthe second: {b}");
+        (a, b)
+    };
+
+    // The first records its track over the fixture's Fixed gains: the
+    // second finds the gains set. (A track recorded over the same track
+    // leaves them as they were, the analysis being deterministic.)
+    let before = steps(&tools, &dir).len();
+    let (a, b) = two(&|| {}, false);
+    assert_eq!(a["state"], "done", "{a}");
+    at_once(&b, "gains changed").unwrap();
+    not_again(&b).unwrap();
+    let labels: Vec<String> = steps(&tools, &dir)[before..]
+        .iter()
+        .map(|(l, _)| l.clone())
+        .collect();
+    assert_eq!(labels, ["Set stitch", "Set stitch", "Exposure match"]);
+
+    // Control: the same with the first cancelled, the second, whose media
+    // is as its edit saved it, runs to its end, decoding.
+    let (a, b) = two(&|| {}, true);
+    assert_eq!(a["state"], "cancelled", "{a}");
+    assert_eq!(b["state"], "done", "{b}");
+    assert!(b["frames_decoded"].as_u64().unwrap_or(0) > 0, "{b}");
+    let why = must_fail(
+        "the second Auto with the first cancelled",
+        at_once(&b, "gains changed"),
+    );
+    eprintln!("the control failed: {why}");
+
+    // The tune turned while the second waited, the first cancelled: the
+    // second finds the basis moved, and is sent to measure it anew.
+    let mut turned = f.tune;
+    turned.lenses[1].ypr_deg[0] += 0.5;
+    let tune =
+        json!({"op": "set_stitch", "media": m.0, "tune": serde_json::to_value(turned).unwrap()});
+    let (_, b) = two(
+        &|| {
+            ok(&tools, "edit", dir.edit(json!([tune.clone()])));
+        },
+        true,
+    );
+    at_once(&b, "tune changed its lens angles or stitch distance").unwrap();
+    must_fail("the second Auto after a tune turned", not_again(&b));
+}
+
+/// How long the lock test lets a job it has seen measured go on, into
+/// its wait for the project's lock, before it cancels: the analysis's
+/// end and the step to the lock take some milliseconds, the wait
+/// LOCK_WAIT (2 s).
+const SETTLE: Duration = Duration::from_millis(300);
+
+/// The most a cancel may take while the job waits for the lock: the
+/// job's try (LOCK_TRY, 100 ms, of tries of LOCK_POLL, 20 ms) with room
+/// for a busy box, far under the 1.7 s that a wait which hears the stop
+/// only once LOCK_WAIT has run out would take after SETTLE.
+const QUICK: Duration = Duration::from_millis(600);
+
+/// A cancel while the job waits for the project's lock, which another
+/// call holds, ends the job cancelled within QUICK, recording nothing,
+/// where before it waited out LOCK_WAIT and failed `project_locked`
+/// (the review's E23): the job reads its stop flag before it takes the
+/// lock and between short tries for it. The cancel comes SETTLE after
+/// the job was seen measured, so that it finds the job inside the wait
+/// (sent at once, it often came before the job reached the lock, and a
+/// stop read only then passed); a wait that heard the stop only when
+/// LOCK_WAIT ran out would take about 1.7 s. Controls: the same with no
+/// cancel fails `project_locked`, the wait reached, and the same time
+/// check on that leg, from the same point to its end, fails.
+#[test]
+fn a_cancel_while_the_project_is_locked_ends_the_job_cancelled() {
+    let _t = timed("a_cancel_while_the_project_is_locked_ends_the_job_cancelled");
+    // Measured, and past its analysis: every sample done.
+    let measured = |j: &Value| running(j) && j["samples"]["done"] == j["samples"]["total"];
+    let cancelled = |j: &Value| -> Result<(), String> {
+        if j["state"] == "cancelled" && j["recorded"] == "nothing" {
+            Ok(())
+        } else {
+            Err(format!("the job is {} with {}", j["state"], j["error"]))
+        }
+    };
+    let quick = |took: Duration| -> Result<(), String> {
+        if took < QUICK {
+            Ok(())
+        } else {
+            Err(format!("it took {took:?}, QUICK being {QUICK:?}"))
+        }
+    };
+    // An Auto edit's job, measured while another call (the test) holds
+    // the project's lock, which it keeps, and SETTLE on: the job and the
+    // lock.
+    let (dir, f) = camera("locked");
+    let tools = dir.tools();
+    let locked = || {
+        tools.jobs().hold(true);
+        let r = ok(
+            &tools,
+            "edit",
+            dir.edit(json!([auto(f.fixed.the_clip().media.0)])),
+        );
+        until(&tools, &r["job"], Duration::from_secs(30), running);
+        let lock = ProjectFolder::open(&dir.0)
+            .unwrap()
+            .lock(OsStr::new("trip.spherecut"), By::Mcp, Duration::ZERO)
+            .unwrap();
+        tools.jobs().hold(false);
+        until(&tools, &r["job"], Duration::from_secs(60), measured);
+        std::thread::sleep(SETTLE);
+        (r, lock)
+    };
+
+    let (r, lock) = locked();
+    let (bytes, _) = on_disk(&dir);
+    let asked = Instant::now();
+    let c = ok(&tools, "job", json!({"job": r["job"], "cancel": true}));
+    let took = asked.elapsed();
+    eprintln!("the cancel while the project was locked took {took:?}: {c}");
+    cancelled(&c).unwrap();
+    quick(took).unwrap();
+    drop(lock);
+    assert_eq!(on_disk(&dir).0, bytes, "nothing saved");
+
+    // Control: the same with no cancel, timed from the same point.
+    let (r, lock) = locked();
+    let settled = Instant::now();
+    let j = until(&tools, &r["job"], Duration::from_secs(30), ended);
+    let waited = settled.elapsed();
+    drop(lock);
+    eprintln!("the job not cancelled, {waited:?} on: {j}");
+    assert_eq!(j["error"]["code"], codes::PROJECT_LOCKED, "{j}");
+    must_fail("the job not cancelled", cancelled(&j));
+    let why = must_fail("the job not cancelled, its time", quick(waited));
+    eprintln!("the control failed: {why}");
+}
+
+/// `job` with `cancel` stops a running analysis, held at its probe,
+/// within CANCEL_WAIT, and nothing is recorded. What it proves of the
+/// cancel is that the job's stop flag is the analysis's cancel, heard
+/// before the first decode: the cancelled job decoded no frame and
+/// measured no sample (`stopped_unread`). The 8-frame fixture would be
+/// decoded whole well inside CANCEL_WAIT, so the time alone holds
+/// nothing; a cancel in the middle of a decode is export's
+/// `tests/analysis_pace.rs`'s to prove.
 #[test]
 fn a_cancelled_analysis_records_nothing() {
     let _t = timed("a_cancelled_analysis_records_nothing");
@@ -542,10 +828,12 @@ fn a_cancelled_analysis_records_nothing() {
     assert!(took < CANCEL_WAIT, "cancel took {took:?}");
     assert_eq!(c["state"], "cancelled", "{c}");
     assert_eq!(c["recorded"], "nothing", "{c}");
+    stopped_unread(&c).unwrap();
     tools.jobs().hold(false);
     records_nothing(&dir, &tools, &r).unwrap();
 
-    // Control: the same, released without the cancel.
+    // Control: the same, released without the cancel, through both
+    // checks.
     let (done_dir, df) = camera("cancel-not");
     let done = done_dir.tools();
     done.jobs().hold(true);
@@ -562,6 +850,11 @@ fn a_cancelled_analysis_records_nothing() {
         "the analysis released without a cancel",
         records_nothing(&done_dir, &done, &r),
     );
+    let why = must_fail(
+        "the analysis released without a cancel, its counts",
+        stopped_unread(&j),
+    );
+    eprintln!("the control's counts: {why}");
 }
 
 /// `spherecut call` refuses the Auto edit, whose analysis is a job and
@@ -720,8 +1013,13 @@ fn a_whole_or_partial_auto_is_wired_as_before() {
     tools.shutdown(Instant::now() + EXIT_GRACE);
 }
 
-/// The server's end cancels a running analysis within the grace, and
-/// nothing is recorded.
+/// The server's end cancels a running analysis, held at its probe,
+/// within the grace, and nothing is recorded. What it proves of the
+/// cancel is that the stop the server's end sets is the analysis's
+/// cancel, heard before the first decode: the cancelled job decoded no
+/// frame and measured no sample (`stopped_unread`), since the 8-frame
+/// fixture would be decoded whole well inside the grace; a cancel in the
+/// middle of a decode is export's `tests/analysis_pace.rs`'s to prove.
 #[test]
 fn the_input_closing_mid_analysis_ends_the_server_in_time_and_records_nothing() {
     let _t = timed("the_input_closing_mid_analysis_ends_the_server_in_time_and_records_nothing");
@@ -770,16 +1068,26 @@ fn the_input_closing_mid_analysis_ends_the_server_in_time_and_records_nothing() 
         "serve took {took:?}"
     );
     assert_eq!(end.stuck, 0);
-    assert_eq!(job(&tools, &r["job"])["state"], "cancelled");
+    let j = job(&tools, &r["job"]);
+    eprintln!("the job after the close: {j}");
+    assert_eq!(j["state"], "cancelled");
+    stopped_unread(&j).unwrap();
     records_nothing(&dir, &tools, &r).unwrap();
 
-    // Control: the analysis released and done before the close.
+    // Control: the analysis released and done before the close, through
+    // both checks.
     let (dir, tools, r, _, _) = close_mid("eof-done", true);
-    assert_eq!(job(&tools, &r["job"])["state"], "done");
+    let j = job(&tools, &r["job"]);
+    assert_eq!(j["state"], "done");
     must_fail(
         "the analysis done before the close",
         records_nothing(&dir, &tools, &r),
     );
+    let why = must_fail(
+        "the analysis done before the close, its counts",
+        stopped_unread(&j),
+    );
+    eprintln!("the control's counts: {why}");
 }
 
 /// With an analysis running and QUEUED_RENDERS renders waiting, an Auto

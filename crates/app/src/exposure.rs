@@ -132,7 +132,11 @@ pub fn ratio_words(log_ratio: [f64; 3]) -> String {
 /// An analysis under way, as the line shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Running {
-    /// Standing aside while the viewer plays.
+    /// The viewer playing (`want_play`): the line reads the viewer's
+    /// state, not the pace's, so it says the analysis waits whether or
+    /// not its job stands aside (under `Controls::exposure_unpaced` it
+    /// decodes meanwhile). The analysis's count is what shows it stood
+    /// aside (the review's E19).
     Waiting,
     /// Measuring: samples done of samples to do, none known before the
     /// clip is probed.
@@ -395,8 +399,9 @@ fn pair_on_screen(s: &AppState) -> bool {
     matches!(&s.overview_frame, Some((ViewerSource::Pair { .. }, _)))
 }
 
-/// The running row's words: [`WAITING`] while the analysis stands aside,
-/// else [`ANALYSING`] with its count once it is known.
+/// The running row's words: [`WAITING`] while the viewer plays, which
+/// the paced job stands aside for ([`Running::Waiting`]), else
+/// [`ANALYSING`] with its count once it is known.
 fn running_words(running: Running) -> String {
     match running {
         Running::Waiting => WAITING.to_owned(),
@@ -503,7 +508,7 @@ pub(crate) fn press(s: &mut AppState, press: Press) {
     }
 }
 
-/// A mode chosen (M3 plan 13.3; design open questions 9 and 10). Off or
+/// A mode chosen (M3 plan 13.3; DECISIONS D72's window bullet). Off or
 /// Fixed cancels a running analysis first, whose answer would otherwise
 /// land on gains the choice left as they were, then records the mode as
 /// one [`MODE_STEP`] unless it is stored already: Off as `Gains::Off`,
@@ -685,6 +690,15 @@ fn analysed_line(outcome: &Outcome) -> String {
 /// ([`matched_line`]); with a channel unmeasured, nothing and
 /// [`unmeasured_line`]; [`STITCH_CHANGED`] when the key no longer holds;
 /// a render error's words. A job that ended without an answer is logged.
+///
+/// L isn't clamped. Past ln 16 in a channel (|L| > `gain::LOG_RATIO_MAX`)
+/// the split is a gain past validate's 0.25 to 4, so the step is refused:
+/// nothing is recorded, the line shows no matched line, and the pane
+/// shows validate's words under the Exposure line, as for any refused
+/// edit (`crate::stitch::record`). The Auto analysis clamps a track's
+/// smoothed ratio there instead (`gain::to_f32`); Match now's one pair
+/// of gains, clamped, would be recorded as a match while leaving a step
+/// at the seam it was pressed to take out (the review's E17; D72).
 fn poll_matching(s: &mut AppState) {
     let held = changing(s);
     let pane = &mut s.reframe.stitch.exposure;
@@ -740,7 +754,8 @@ fn unmeasured_line(log_ratio: [Option<f64>; 3]) -> String {
 }
 
 /// The quiet rerun (M3 plan 16), each pass with a camera's pair: when the
-/// project's revision differs from the last pass's, the count starts
+/// project's revision differs from the last pass's (a saved project's
+/// load sets it as loaded, [`loaded`]), the count starts
 /// again, and the rerun is armed if the stored track is stale and the
 /// revision was made by a recorded step (`undo_step().after` is it; an
 /// undo and a redo each make a revision of their own, which it isn't),
@@ -953,12 +968,35 @@ pub(crate) fn analyse(s: &mut AppState) {
 /// nothing with no camera's pair or no file), keyed on the source as the
 /// default's step left it, so that its "Exposure match" lands as a step
 /// of its own after the default's and is undone on its own (M3 plan
-/// 16's default; open question 28). The profile's notice is left as it
-/// is.
+/// 16's default; DECISIONS D72's window bullet). The profile's notice is
+/// left as it is.
 pub(crate) fn opened(s: &mut AppState) {
     if s.exposure_on_open {
         analyse(s);
     }
+}
+
+/// A saved project opened (the load's arm, `poll_loading`, once its doc
+/// is set): the quiet count starts from the project's revision as
+/// loaded, not armed, so that its first pass sees no new revision and
+/// arms no rerun, even when its history comes back with a step on top
+/// that left the Auto track stale (the review's E3; D72): opening a
+/// saved project never arms the rerun, and Analyse reruns a stale track.
+/// The next recorded step arms it as any does. Under
+/// `Controls::rerun_on_load` the count is left as `Reframe::let_go` left
+/// it.
+pub(crate) fn loaded(s: &mut AppState) {
+    if s.controls.rerun_on_load {
+        return;
+    }
+    let Some(doc) = &s.reframe.doc else {
+        return;
+    };
+    let revision = doc.project.revision();
+    let q = &mut s.reframe.stitch.exposure.quiet;
+    q.revision = Some(revision);
+    q.since = None;
+    q.armed = false;
 }
 
 /// Cancel: the analysis's flag set, which its stand-aside and its
@@ -1623,6 +1661,92 @@ mod tests {
         hold.release();
     }
 
+    /// A test's own directory, removed with what it holds when dropped,
+    /// so also when the test fails.
+    struct TempDir(std::path::PathBuf);
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).ok();
+        }
+    }
+
+    /// The project's jobs polled, as the window's pass polls them, until
+    /// `done` holds, or 10 s, saying `what`.
+    fn until_ticked(s: &mut AppState, what: &str, done: impl Fn(&AppState) -> bool) {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            s.reframe_tick();
+            if done(s) {
+                return;
+            }
+            assert!(Instant::now() < end, "{what}: not within 10 s");
+            std::thread::yield_now();
+        }
+    }
+
+    /// The project saved at `path` opened again through the app's own
+    /// load, as File ▸ Open opens it, its jobs polled until it is open.
+    fn reopened(s: &mut AppState, path: &std::path::Path) {
+        s.open(path.to_path_buf());
+        until_ticked(s, "opened again", |s| {
+            !s.reframe.loading() && s.reframe.doc.is_some()
+        });
+    }
+
+    /// A saved project opened again arms no quiet rerun (the review's
+    /// E3; D72), though its history comes back with the yaw that left its
+    /// Auto track stale on top, which in the session arms it: saved
+    /// through `AppState::save_to` and opened through `AppState::open`,
+    /// the history kept, the track stale, one pass after the load, not
+    /// armed. Controls, each must fail: the same yaw in the session, not
+    /// armed; the file opened again under `Controls::rerun_on_load`,
+    /// which leaves the count as `Reframe::let_go` left it, not armed.
+    #[test]
+    fn a_saved_project_opened_again_arms_no_rerun() {
+        let mut app = camera_app("reopen", 100);
+        let s = &mut app.state;
+        let track = auto_track(s, &stored(s).tune);
+        store(s, "An Auto track", None, Some(track));
+        poll(s);
+        turn_lens_b(s, 1.0);
+        poll(s);
+        let why = must_fail("the yaw in the session", not_armed(s));
+        eprintln!("the yaw in the session: {why}");
+
+        let dir = std::env::temp_dir().join(format!(
+            "spherecut-app-exposure-reopen-{}",
+            std::process::id()
+        ));
+        let _guard = TempDir(dir.clone());
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!(
+            "reopen.{}",
+            spherecut_core::project::file::EXTENSION
+        ));
+        s.save_to(path.clone(), false);
+        until_ticked(s, "saved", |s| {
+            !s.reframe.saving() && s.reframe.doc.as_ref().is_some_and(|d| !d.dirty())
+        });
+        let steps = done(s);
+        let top = labels(s).last().cloned();
+
+        reopened(s, &path);
+        assert_eq!(done(s), steps, "the history kept");
+        assert_eq!(labels(s).last().cloned(), top, "the yaw on top");
+        assert!(line(s).stale, "the track stale");
+        poll(s);
+        not_armed(s).unwrap();
+        assert!(!s.reframe.doc.as_ref().unwrap().dirty(), "clean");
+
+        s.controls.rerun_on_load = true;
+        reopened(s, &path);
+        assert_eq!(done(s), steps, "the control: the history kept");
+        poll(s);
+        let why = must_fail("opened under rerun_on_load", not_armed(s));
+        eprintln!("rerun_on_load: {why}");
+    }
+
     /// Whether an analysis runs that isn't the one whose cancel flag is
     /// `was`, its own flag unset, alone at `hold`.
     fn fresh(s: &AppState, was: &Arc<AtomicBool>, hold: &Hold) -> Result<(), String> {
@@ -1915,6 +2039,100 @@ mod tests {
             enabled(fixed(true, true)),
         );
         eprintln!("enabled while playing: {why}");
+    }
+
+    /// Match now's job, already answered with `log_ratio` (L, lens B's
+    /// level over lens A's, by channel), keyed on what `s` stores now.
+    fn match_answered(s: &mut AppState, log_ratio: [Option<f64>; 3]) {
+        let key = key_of(s, stored(s));
+        s.reframe.stitch.exposure.matching = Some(Matching {
+            job: Job::done(Ok(log_ratio)),
+            key,
+            at: Time::ZERO,
+        });
+    }
+
+    /// Whether the Stitch pane, drawn in `h`, shows a label of `words`.
+    fn shown(h: &egui_kittest::Harness<'_, SpherecutApp>, words: &str) -> Result<(), String> {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        if h.query_by_label(words).is_some() {
+            return Ok(());
+        }
+        let labels: Vec<String> = h
+            .query_all_by_role(egui::Role::Label)
+            .filter_map(|n| n.accesskit_node().value())
+            .collect();
+        Err(format!("no label {words:?} among {labels:?}"))
+    }
+
+    /// Match now's answer past ln 16 records nothing and the pane shows
+    /// validate's words under the Exposure line (the review's E17; D72).
+    /// Match now keeps the refusal where the Auto analysis clamps a
+    /// track's ratio to ±ln 16 (`gain::LOG_RATIO_MAX`, through
+    /// `gain::to_f32`): the split e^(±L/2) of an L past ln 16 is a gain
+    /// past validate's 0.25 to 4, and a clamped one would be recorded as a
+    /// match it isn't. Stored Fixed gains of ones; the answer L = ln 16 +
+    /// 0.01 in red, nothing in green and blue; one pass: no step, the
+    /// source as it was, no matched line, and the pane, drawn, shows the
+    /// words `Project::apply` gives the same edit, naming
+    /// `source.gains.rgb[0][0]` and its bound. Control, must fail: L =
+    /// ln 16 − 0.01 in red records nothing, which it records as one
+    /// [`MATCH_STEP`].
+    #[test]
+    fn a_match_past_ln_16_records_nothing_and_shows_validates_words() {
+        use egui_kittest::Harness;
+
+        let mut app = camera_app("past", 100);
+        let s = &mut app.state;
+        let ones = Gains::Fixed { rgb: [[1.0; 3]; 2] };
+        store(s, MODE_STEP, None, Some(ones));
+        let was = stored(s);
+        let before = done(s);
+        let past = 16_f64.ln() + 0.01;
+        match_answered(s, [Some(past), Some(0.0), Some(0.0)]);
+        poll(s);
+        nothing_recorded(s, before, &was).unwrap();
+        assert_eq!(line(s).said, None, "no matched line");
+        let doc = s.reframe.doc.as_ref().unwrap();
+        let media = doc.media().unwrap().id;
+        let rgb = [
+            [(past / 2.0).exp(), 1.0, 1.0],
+            [(-past / 2.0).exp(), 1.0, 1.0],
+        ];
+        let edits = [Edit::SetStitch {
+            media,
+            tune: None,
+            gains: Some(Gains::Fixed { rgb }),
+            profile: None,
+        }];
+        let refused = doc.project.clone().apply(&edits).unwrap_err();
+        let words = crate::stitch::drawable(&refused.problem.message);
+        assert!(
+            words.contains("source.gains.rgb[0][0]") && words.contains("is outside 0.25 to 4"),
+            "validate's words: {words}"
+        );
+        // The rig the pane draws its sections with, of the small synth
+        // file's 384-pixel sides.
+        let doc = s.reframe.doc.as_mut().unwrap();
+        doc.sync_rig(Some([384, 384]), false).unwrap();
+        assert!(doc.rig.is_some(), "a rig to draw the pane with");
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(900.0, 2400.0))
+            .build_ui_state(
+                |ui, app: &mut SpherecutApp| crate::stitch::stitch_ui(&mut app.state, ui),
+                app,
+            );
+        h.step();
+        shown(&h, &words).unwrap();
+        eprintln!("past ln 16: {words}");
+
+        let s = &mut h.state_mut().state;
+        let inside = 16_f64.ln() - 0.01;
+        match_answered(s, [Some(inside), Some(0.0), Some(0.0)]);
+        poll(s);
+        let why = must_fail("just inside ln 16", nothing_recorded(s, before, &was));
+        eprintln!("just inside ln 16: {why}");
+        assert_eq!(labels(s).last().map(String::as_str), Some(MATCH_STEP));
     }
 
     /// Whether egui's own fonts, as a window has them, hold a glyph for

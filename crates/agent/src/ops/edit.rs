@@ -221,7 +221,6 @@ pub fn run(req: Request, cx: &Ctx, jobs: Option<&Jobs>) -> Result<Value, ToolErr
                         opened,
                         fingerprint: fingerprint.clone(),
                         then: (**then).clone(),
-                        revision: project.revision(),
                         client: cx.call.client().to_owned(),
                     },
                 );

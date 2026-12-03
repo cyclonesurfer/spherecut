@@ -684,11 +684,11 @@ fn turned_by(q: glam::DQuat, from: Orientation, deg: f64) -> bool {
 /// test's (`Controls::exposure_hold`) while the test reads the project
 /// with the default's step alone: clean, the Profile notice offering its
 /// Undo. Released, the analysis lands as one "Exposure match" step on
-/// top of the default's (M3 plan 16's default; open question 28): the
-/// steps the default's and "Exposure match", the project dirty, the
-/// notice's Undo gone. Undone, the default's step is on top again and
-/// its Undo offered. The "no default" check reads a project whose top
-/// step is "Exposure match" as it stood before that step.
+/// top of the default's (M3 plan 16's default; DECISIONS D72's window
+/// bullet): the steps the default's and "Exposure match", the project
+/// dirty, the notice's Undo gone. Undone, the default's step is on top
+/// again and its Undo offered. The "no default" check reads a project
+/// whose top step is "Exposure match" as it stood before that step.
 ///
 /// Controls: each document given to the other's checks, the first's to
 /// the third's too; the unturned first view given to the yaw's check; a

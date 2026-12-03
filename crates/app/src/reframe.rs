@@ -1190,6 +1190,7 @@ impl AppState {
             .and_then(|m| doc.project.media().iter().position(|x| x.id == m.id))
             .and_then(|i| status.get(i).cloned());
         self.set_doc(doc);
+        crate::exposure::loaded(self);
         let Some(m) = media else {
             return;
         };

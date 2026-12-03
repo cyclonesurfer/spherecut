@@ -113,8 +113,6 @@ pub struct Analysis {
     /// The media's source as the edit saved it: what is measured, and
     /// what the project must still hold when the track is recorded.
     pub then: DualFisheye,
-    /// The project's revision the edit saved.
-    pub revision: u64,
     /// The agent's name, for the step's origin.
     pub client: String,
 }
@@ -299,7 +297,7 @@ impl Shared {
     }
 }
 
-/// The server's render jobs.
+/// The server's jobs: renders and exposure matches.
 #[derive(Debug)]
 pub struct Jobs {
     /// This server's part of every id: 8 hex digits.
@@ -541,10 +539,10 @@ impl Jobs {
         if tag != self.tag {
             return Err(ToolError::new(
                 codes::JOB_LOST,
-                "is a job of a server that has ended, and its render went with it",
+                "is a job of a server that has ended, and the job went with it",
             )
             .at(arg)
-            .next("render again"));
+            .next("render again, or send the Auto set_stitch again"));
         }
         if self.shared.lock().jobs.contains_key(&n) {
             return Ok(n);
@@ -732,7 +730,7 @@ impl Jobs {
             worker.join().ok();
             0
         } else {
-            tracing::warn!("mcp: a render didn't stop in time; leaving it");
+            tracing::warn!("mcp: a job didn't stop in time; leaving it");
             1
         }
     }

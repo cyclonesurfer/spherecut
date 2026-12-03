@@ -238,7 +238,8 @@ enum Cmd {
     /// (docs/agents.md).
     Call {
         /// The tool: probe, look, analyze, check, doctor, project, edit,
-        /// undo or compare (docs/agents.md). render and job run only under
+        /// undo or compare (docs/agents.md). render and job, and edit's
+        /// set_stitch with gains {"mode": "auto"}, run only under
         /// `spherecut mcp`.
         tool: String,
         /// Its arguments, a JSON object, as an agent sends them, such as

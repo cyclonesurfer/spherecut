@@ -3292,7 +3292,7 @@ fn apply_profile_records_the_tune_with_its_profile_as_one_undo_step() {
 
 /// A stitch profile with a geometry (the user's or fitted) is one
 /// `set_source` of the media's own source with the profile's geometry,
-/// tune and reference (D73, open question 1), one undo step; beside
+/// tune and reference (D73), one undo step; beside
 /// another edit of its media in one call it is refused, since it is made
 /// from the project as loaded, but for `set_caps`, whose caps sit on the
 /// media and not in the source (the review's P21). Controls: the same
