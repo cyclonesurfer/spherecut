@@ -114,7 +114,7 @@ Above 30 fps the driver catches up past non-reference frames (Rule B): before ea
 asks the decoder to skip what nothing refers to until half a frame before it, and since M3.15's
 fix round it asks again after each catch-up's end (below). The bound the test holds is frames
 decoded under 60 % of the frames up to the last target, both lenses (every other frame of the
-5.7K60 and 4K120 masters is a non-reference TSA_N, `docs/design/m3-plan.md:122-124` and 3870).
+5.7K60 and 4K120 masters is a non-reference TSA_N, `docs/design/m3-plan.md:122-124` and 4117).
 Its control forces Rule A on 006 (`AnalysisFault::rule_a_always`), which must not decode under
 60 %.
 

@@ -14367,7 +14367,7 @@ and `crates/agent` have it:
 
 As built, the slice departs from a binding text in these places, each
 for amendment 16 to carry: plan 16's "about 64 × 512 samples per lens"
-(4524) is `StripSpec::TIER1`'s 1372 × 61 over the stitch's ±8° band,
+(4771) is `StripSpec::TIER1`'s 1372 × 61 over the stitch's ±8° band,
 the fit's own strips, so the estimator and the fit read one grid;
 amendment 14's T12 key (2388-2389) is read, for the analysis and Match
 now, as the basis, the tracks, front track, calibration, geometry and
@@ -14378,9 +14378,9 @@ is one target's catch-up; "at 4 Hz" is every n-th frame, n = round(fps
 / 4): 3.996 to 4.281 Hz at the X5's rates (29.97, 25, 59.94 and 119.88
 fps), 3.75 Hz at 30 fps; "record 4 marks restarts" is a shutter step
 past `STEP_LN` 0.05 in |Δ ln s|, a constant no text names; 5.1's and
-13.5's lists of the jobs that call camera's readers (3088-3090,
-4401-4403) gain the window's analysis and the agent's; 11.2's "an Auto
-track with a positive rate and finite ratios" (4209-4210) is now |L| ≤
+13.5's lists of the jobs that call camera's readers (3335-3337,
+4648-4650) gain the window's analysis and the agent's; 11.2's "an Auto
+track with a positive rate and finite ratios" (4456-4457) is now |L| ≤
 ln 16, Fixed's reach, which Auto clamps a track to and Match now
 refuses past; the LRV's clip time is taken as its master's, its
 samples placed at the master's clip times; σ in 19.4's rule is read as
