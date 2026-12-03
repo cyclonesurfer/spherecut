@@ -432,11 +432,11 @@ when a call gives `output` and `project` when it gives `create`, as are
   gains as they were (its step, "Set stitch", changes nothing else
   unless it sets a `tune` too) and gives `job`, the exposure match's
   id, which `job` follows to one more step, "Exposure match", or to
-  `stale_basis`; `dry_run` checks it and starts nothing; two in one
-  call, one beside another edit of that media's gains, or one of a
-  media the project doesn't hold yet (one an `add_media` of the same
-  call adds among them) are `bad_argument`, and a full queue `busy`,
-  before anything is saved.
+  `stale_basis`; `dry_run` checks the edit, not the job queue, and
+  starts nothing; two in one call, one beside another edit of that
+  media's gains, or one of a media the project doesn't hold yet (one
+  an `add_media` of the same call adds among them) are
+  `bad_argument`, and a full queue `busy`, before anything is saved.
 - **`undo`**: takes back the last step, or with `redo` puts back the
   last one undone, if the agent made it: a step of the user's is
   `not_top`, and a project written by something else since its history
@@ -487,8 +487,9 @@ when a call gives `output` and `project` when it gives `create`, as are
   folder.
   An exposure match's `job` is its `state`, `kind` `"exposure_match"`,
   its `file` and `media`, `samples: {done, total}` and
-  `frames_decoded`, with no `check`: once `done`, the project's
-  `revision` and the step's `label`, "Exposure match", and
+  `frames_decoded`, with no `check`: `ahead` while queued; once
+  `done`, the project's `revision` and the step's `label`, "Exposure
+  match", `warnings` where its step's save had any, and
   `history_reset: true` where the project's history no longer matched
   it, so that the step began a fresh one; once `failed`, its `error`
   (`stale_basis`, `decode_failed`, `lenses_apart`, `not_equirect`,
@@ -762,7 +763,7 @@ the agent as fields do, as a backstop. The codes:
 | `unsupported_container` | Empty, or not MP4, MOV, Matroska or WebM |
 | `no_video` | No video stream where one is needed |
 | `no_audio` | No audio stream, for `analyze audio` |
-| `not_equirect` | A view of a file that isn't a tagged equirect; `next` says `raw` or `assume_equirect`. Or `look`, `compare`, `check` or `render` of a project whose clip's media the export won't render as the project holds it, before any picture or job: an equirect source on a file of two or more video streams of one size, but one probe takes for a GoPro EAC pair (`not_yet`), said by what the file is (a camera's pair that stitches, the message naming the window's Stitch it and `set_source`; a pair with no calibration a stitch reads, or streams of no camera's pair, `next` saying to look at the file with `mode` `raw`); a camera Spherecut's table of cameras won't stitch (in the table's words), for which `next` says to look at the project's media file to see its lenses; or a camera's pair whose lenses the frame lock refuses, naming the field in which they differ, whose `next` says to look at the file with `mode` `raw` (`look` of the file itself stitches it) |
+| `not_equirect` | A view of a file that isn't a tagged equirect; `next` says `raw` or `assume_equirect`. Or `look`, `compare`, `check` or `render` of a project whose clip's media the export won't render as the project holds it, before any picture or job: an equirect source on a file of two or more video streams of one size, but one probe takes for a GoPro EAC pair (`not_yet`), said by what the file is (a camera's pair that stitches, the message naming the window's Stitch it and `set_source`; a pair with no calibration a stitch reads, or streams of no camera's pair, `next` saying to look at the file with `mode` `raw`); a camera Spherecut's table of cameras won't stitch (in the table's words), for which `next` says to look at the project's media file to see its lenses; or a camera's pair whose lenses the frame lock refuses, naming the field in which they differ, whose `next` says to look at the file with `mode` `raw` (`look` of the file itself stitches it). Or an exposure match's job (an Auto `set_stitch`) whose analysis refuses the media, in its words ("the pair can't be analysed: ..."): a camera's pair it won't measure, and for now also a master it can't probe or whose timing tables it can't read, tracks that name one stream twice, or a source that makes no rig |
 | `damaged` | Cut short or corrupt where the call needed it |
 | `decode_failed` | A frame or stream that won't decode, or no decoder for it here |
 | `render_failed` | The GPU failed to render, or ran out of memory |
@@ -773,7 +774,7 @@ the agent as fields do, as a backstop. The codes:
 | `cursor_stale` | The folder changed between pages; start again without `cursor` |
 | `timed_out` | The call ran past 50 s; `next` says how to ask for less |
 | `busy` | Too many calls waiting already, or 4 jobs, renders or exposure matches; call again |
-| `cancelled` | The call was cancelled; the client gets no response for it (a cancelled render's `state`, too) |
+| `cancelled` | The call was cancelled; the client gets no response for it (a cancelled job's `state`, a render's or an exposure match's, too) |
 | `internal` | Spherecut's fault, not the agent's |
 | `bad_edit` | An edit the project's rules refuse, at `edits[i]`: its op and the rule (`limit`, `in_use`, `not_found` and so on) are in the message; nothing was saved |
 | `calibration_mismatch` | A `set_source` whose whole `dual_fisheye` source has a calibration, lens tracks, or camera model or firmware other than its media's file holds, at `edits[i].source.calibration`, `.tracks` or `.camera`: what differs is in the message, and `next` names the camera form or the part as the project file holds it; for a file that holds no calibration a stitch reads, at `.calibration`, `next` says to keep it `equirect`; nothing was saved |
@@ -791,14 +792,14 @@ the agent as fields do, as a backstop. The codes:
 | `media_changed` | A project's media file isn't the one it was made with: its size or first MiB differ |
 | `not_yet` | `look`, `compare`, `check` or `render` of a project whose clip's media is a GoPro EAC pair (`eac_pair`; or an `equirect` source on a file probe takes for one, `layout` `gopro_eac`, in the same words): stitched rendering of a GoPro EAC pair arrives in M3.18; `next` says to `look` at the file with `mode` `raw`. A camera's two fisheye lenses (`dual_fisheye`) render stitched since M3.11 |
 | `no_space` | The output's disk hasn't room for the render, with both numbers |
-| `job_lost` | A job of another server (one that has ended, or another running), a render or an exposure match; render again, or send the Auto `set_stitch` again (the message and `next` speak of a render for either) |
+| `job_lost` | A job of another server (one that has ended, or another running), a render or an exposure match, which went with it; render again, or send the Auto `set_stitch` again |
 | `cannot_export` | A render the project can't make: its output isn't a preset, or its trim has no frames, or a camera's pair ends at or before the trim's start (naming the lens that ends it). The export's own refusal of a source it won't render is this code too (an equirect source on a file of two or more video streams of one size, a camera the table of cameras won't stitch, a camera's pair whose lenses the frame lock refuses, naming the field in which they differ, or a GoPro EAC pair); `render` refuses each of these first, before any job, as `not_equirect` (`not_yet` for the EAC pair, and for an equirect source on a file probe takes for one) in the same words, so a job's `cannot_export` carries them only where the export itself reaches them |
 | `no_encoder` | No encoder here for the project's codec |
 | `hw_unavailable`, `hw_unsupported`, `hw_failed` | A render's hardware encoder isn't there, turned the job down, or failed, with nothing to fall back to |
 | `encode_failed`, `mux_failed`, `metadata_failed`, `check_failed` | A render's stage failed: the encoder, the muxer, the metadata boxes, the finished file's checks |
-| `lenses_apart` | A render of a camera's pair whose two lenses' frames weren't at one time where the render joins them; the message gives the pair and both times |
+| `lenses_apart` | A render or an exposure match of a camera's pair whose two lenses' frames weren't at one time where it joins them: a render's message gives the pair and both times, an exposure match's the lens and its clip time |
 | `bad_profile` | A stitch profile `apply_profile` can't apply, at `edits[i].path`: not JSON, another format, a newer profile schema, a key unknown or missing, a name that isn't its file's or that no stitch profile may have, a malformed calibration hash, a geometry neither fitted nor the user's, or over 1 MiB (camera's `MAX_BYTES`); the message says which, in words that quote nothing of the file; it is never applied, and a dry run refuses it too |
-| `stale_basis` | An exposure match (`edit`'s `set_stitch` with `gains` `{"mode": "auto"}`) whose media changed while it ran: its tune's lens angles or stitch distance, its tracks, front track, calibration or geometry, or its gains, or the media is gone; the message says which; nothing was recorded, and the Auto edit again measures it anew |
+| `stale_basis` | An exposure match (`edit`'s `set_stitch` with `gains` `{"mode": "auto"}`) whose media changed after its edit: its tune's lens angles or stitch distance, its tracks, front track, calibration or geometry, or its gains, or the media is gone or no longer a camera's pair; the message says which; nothing was recorded. A job whose media changed while it waited (a second Auto queued behind a first that recorded its track, say) fails at once, having decoded nothing; one whose media changed while it measured fails once measured. `next` goes by what changed: gains set meanwhile, by another exposure match or an edit, are left as they are, and `project` shows them; for a tune or pair that changed, the Auto edit again measures it anew |
 
 How the codes of media and render (the CLI's `--json`, D27, and
 `docs/cli-json.md`) become these:

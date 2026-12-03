@@ -101,7 +101,7 @@ pub mod codes {
     /// The output's disk hasn't room for the render: both numbers are in
     /// the message.
     pub const NO_SPACE: &str = "no_space";
-    /// A job of a server that has ended: its render went with it.
+    /// A job of another server: its render or exposure match went with it.
     pub const JOB_LOST: &str = "job_lost";
     /// The project can't be exported as it is: its output isn't a preset,
     /// or its trim has no frames (D51).

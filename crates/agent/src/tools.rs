@@ -168,7 +168,8 @@ pub struct Spherecut {
     lists: [Value; 2],
     roots: Roots,
     image_budget: usize,
-    /// The renders this server runs (a2-plan 5.3).
+    /// The jobs this server runs: renders and exposure matches (a2-plan
+    /// 5.3; D72).
     jobs: Jobs,
     /// `spherecut call`'s: a call that ends with its call ([`Self::one_call`]).
     one_call: bool,
