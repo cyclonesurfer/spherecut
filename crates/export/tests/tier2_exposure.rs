@@ -10,8 +10,9 @@
 //! words of `crates/cli/tests/tier2_fit.rs`, so that `cargo xtask
 //! hw-test`'s list finds them. Each checks its controls on a planted
 //! twin (synth's `project::gained_spec`) before any footage, and fails
-//! only where a control passed or an analysis didn't run, never on a
-//! take's numbers.
+//! only where a control passed, an analysis didn't run, clip 9 measured
+//! fewer than two windows, or Rule B's skip missed its bound on 006 or
+//! 007, never on a ratio, a move or a step.
 //!
 //! They are run one at a time and alone, after the slice's merges:
 //! `cargo test -p spherecut-export --test tier2_exposure -- --ignored
@@ -1041,7 +1042,10 @@ fn frames_up_to_last(take: &Take, out: &Outcome) -> u64 {
 /// track, and the exposure default the rule gives over every take
 /// measured, with what sets it; on 006 and 007, Rule B's skip; where a
 /// take's LRV verifies, its track beside the master's; and the keyframes'
-/// track beside the 4 Hz one. Never failed on a take's numbers.
+/// track beside the 4 Hz one. Failed only where an analysis didn't run,
+/// a control passed, or Rule B's skip missed its bound, which is
+/// asserted once every take is measured, so that a miss on 006 still
+/// leaves every take's numbers; never on a ratio or a move.
 ///
 /// Controls: the twins of gains 1 and of `G` give Off and Auto, and the
 /// two verdicts swapped must fail; on 006, Rule A forced
@@ -1079,6 +1083,7 @@ fn p_gain_on_pats_takes() {
         ("shade_to_sun", "take 17"),
     ];
     let mut measured: Vec<(&str, PGain)> = Vec::new();
+    let mut rule_b_missed: Vec<String> = Vec::new();
     for (role, label) in roles {
         let name = format!("p_gain_on_pats_takes {label}");
         let entry = samples::entry(role);
@@ -1104,11 +1109,22 @@ fn p_gain_on_pats_takes() {
 
         // Rule B's skip, on the two takes past 30 fps.
         if matches!(label, "006" | "007") {
-            assert!(
-                below(share, 0.6).passes() == Some(true),
-                "{name}: Rule B decoded {:.1} % of the frames up to its last target",
-                100.0 * share
+            let held = below(share, 0.6).passes() == Some(true);
+            eprintln!(
+                "{name}: Rule B decoded {:.1} % of the frames up to its last target, {}",
+                100.0 * share,
+                if held {
+                    "under 60 %"
+                } else {
+                    "not under 60 %: the bound MISSED"
+                }
             );
+            if !held {
+                rule_b_missed.push(format!(
+                    "{name}: Rule B decoded {:.1} % of the frames up to its last target",
+                    100.0 * share
+                ));
+            }
             if label == "006" {
                 let a = analysed(&take, |r| {
                     r.fault = AnalysisFault {
@@ -1236,5 +1252,10 @@ fn p_gain_on_pats_takes() {
     eprintln!(
         "p_gain_on_pats_takes: {:.3} s",
         began.elapsed().as_secs_f64()
+    );
+    assert!(
+        rule_b_missed.is_empty(),
+        "Rule B's skip missed its bound of under 60 %: {}",
+        rule_b_missed.join("; ")
     );
 }
