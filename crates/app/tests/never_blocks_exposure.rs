@@ -54,7 +54,10 @@ const WAIT: Duration = Duration::from_secs(20);
 /// binary alone after a `--no-run` build (real 4.75, 4.85 and 4.58 s;
 /// user 7.8 to 8.4 s, sys 0.8 to 0.9 s, on lavapipe, other work on the
 /// machine beside them at a load of 2.0 to 2.7) plus 20 %, rounded up;
-/// the twin's write took 0.68 to 0.73 s of it. Printed against, never
+/// the twin's write took 0.68 to 0.73 s of it. Three runs at 489706e
+/// with `RUST_BACKTRACE` unset took 4.59 to 4.92 s, as those did; with
+/// it set, the three controls' caught panics print their backtraces,
+/// which took the binary to 4.98 to 5.35 s. Printed against, never
 /// enforced.
 const BUDGET_S: f64 = 6.0;
 

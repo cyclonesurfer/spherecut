@@ -48,13 +48,14 @@ use spherecut_playback::PlayState;
 use spherecut_testkit::control::must_fail;
 
 /// The binary's budget, in seconds: the largest of three runs of the
-/// binary alone after a `--no-run` build (real 24.71, 24.84 and 25.18 s;
-/// user 58.4 to 59.7 s, sys 2.7 to 2.9 s, on lavapipe, other work on
-/// the machine beside them at a load of 2.0 to 2.9) plus 20 %, rounded
-/// up. Of it, the twin's write takes 2.5 to 2.6 s, leg 2's analysis 4.4
-/// to 4.5 s from play's stop, and control 3a's passes 150 ms apart about
-/// 4.4 s. It is printed against, never enforced.
-const BUDGET_S: f64 = 30.5;
+/// binary alone after a `--no-run` build (real 26.40, 25.95 and 26.93 s;
+/// user 61.4 to 64.0 s, sys 3.0 to 3.3 s, on lavapipe, nothing else
+/// building or testing beside them, the load 1.6 to 2.6 the binary's
+/// own) plus 20 %, rounded up to half a second. Of it, the twin's write
+/// takes 2.5 to 2.9 s, leg 2's analysis 4.7 to 4.9 s from play's stop,
+/// and control 3a's 22 passes, 183 to 234 ms apart, about 4.4 s. It is
+/// printed against, never enforced.
+const BUDGET_S: f64 = 32.5;
 
 /// When the binary's first test began.
 static BEGAN: OnceLock<Instant> = OnceLock::new();
