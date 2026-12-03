@@ -93,6 +93,11 @@ pub struct VideoRequest {
     /// Set at shutdown only: FFmpeg stops reading inside a read, and the
     /// stream ends for good (D13). Seeks stop through [`StopToken`]s.
     pub interrupt: Arc<AtomicBool>,
+    /// Whether catching up goes on skipping after the frame it was for
+    /// ([`RearmSkip`]). `None`, the default, which export and playback
+    /// keep: the packet that ends a catch-up and every packet after it go
+    /// in whole, until the next [`catch_up`](VideoDecode::catch_up).
+    pub rearm_skip: Option<RearmSkip>,
     /// Tests only: fail a frame as the device would.
     #[cfg(feature = "fault-injection")]
     pub fault: Option<FaultPlan>,
@@ -108,10 +113,45 @@ impl Default for VideoRequest {
             output: HwOutput::Download,
             vaapi_drain: VaapiDrain::Off,
             interrupt: Arc::new(AtomicBool::new(false)),
+            rearm_skip: None,
             #[cfg(feature = "fault-injection")]
             fault: None,
         }
     }
+}
+
+/// For the exposure analysis's Rule B alone (M3 plan 16), which catches
+/// up to each frame it reads: once the packet that ends a catch-up has
+/// gone in (the first, in decode order, with a pts at or after its time),
+/// frames nothing refers to (`AVDISCARD_NONREF`) are skipped again in
+/// every packet after it whose pts is before that time plus
+/// [`span`](Self::span). Without it, the decoder's frame threads and the
+/// frame after the one caught up to take several packets in whole after
+/// each catch-up: what kept Rule B over its bound on the X5's masters.
+///
+/// Only in a stream that doesn't reorder its frames: one whose decoder
+/// holds back none (`has_b_frames`, read at each catch-up's end) and
+/// whose parameters say none (`video_delay`). There a packet after the
+/// one that ends the catch-up is shown after it. In one that reorders, a
+/// B-frame at the time caught up to can come after it in decode order,
+/// and skipping it would lose the frame caught up to; such a stream
+/// catches up as without this.
+///
+/// A frame after the one a catch-up handed out may have been skipped,
+/// so whatever comes next finds its place again where it has to: a
+/// [`next_frame`](VideoDecode::next_frame) without a catch-up, a seek,
+/// or a catch-up to a time not after every packet skipped so, seeks back
+/// to just after the frame handed out before decoding on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RearmSkip {
+    /// How far past the time caught up to the skip goes on: at most the
+    /// time from one frame the caller reads to the next, so that the next
+    /// one's own packet is never skipped, however many packets the
+    /// decoder's threads take in ahead of the frames coming out.
+    pub span: Time,
+    /// Tests only: skip again in a stream that reorders its frames too,
+    /// which loses B-frames caught up to.
+    pub even_reordered: bool,
 }
 
 /// What a device decoder hands frames out as (M1 plan slice 5b).
