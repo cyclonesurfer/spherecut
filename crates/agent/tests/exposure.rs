@@ -244,6 +244,22 @@ fn by_an_agent(by: &Value) -> bool {
     by.get("agent").is_some_and(Value::is_string)
 }
 
+/// Whether job `j`, an analysis stopped at the tests' hold, decoded no
+/// frame and measured no sample: the job's stop flag reached the
+/// analysis as its cancel, which it reads before its first decode. With
+/// the flag not wired, the stop releases the hold and the analysis runs
+/// the fixture to its end (the review's E1).
+fn stopped_unread(j: &Value) -> Result<(), String> {
+    if j["frames_decoded"] == 0 && j["samples"]["done"] == 0 {
+        Ok(())
+    } else {
+        Err(format!(
+            "frames_decoded {}, samples {}",
+            j["frames_decoded"], j["samples"]
+        ))
+    }
+}
+
 /// The Auto edit answers within its call with a job, its step ("Set
 /// stitch") keeping the gains as they were; the job hasn't decoded a
 /// frame or measured a sample.
@@ -508,8 +524,14 @@ fn a_tune_changed_meanwhile_fails_stale_basis() {
     assert_eq!(gains_of(&on_disk(&dir).1, m), None);
 }
 
-/// `job` with `cancel` stops a running analysis within CANCEL_WAIT, and
-/// nothing is recorded.
+/// `job` with `cancel` stops a running analysis, held at its probe,
+/// within CANCEL_WAIT, and nothing is recorded. What it proves of the
+/// cancel is that the job's stop flag is the analysis's cancel, heard
+/// before the first decode: the cancelled job decoded no frame and
+/// measured no sample (`stopped_unread`). The 8-frame fixture would be
+/// decoded whole well inside CANCEL_WAIT, so the time alone holds
+/// nothing; a cancel in the middle of a decode is export's
+/// `tests/analysis_pace.rs`'s to prove.
 #[test]
 fn a_cancelled_analysis_records_nothing() {
     let _t = timed("a_cancelled_analysis_records_nothing");
@@ -542,10 +564,12 @@ fn a_cancelled_analysis_records_nothing() {
     assert!(took < CANCEL_WAIT, "cancel took {took:?}");
     assert_eq!(c["state"], "cancelled", "{c}");
     assert_eq!(c["recorded"], "nothing", "{c}");
+    stopped_unread(&c).unwrap();
     tools.jobs().hold(false);
     records_nothing(&dir, &tools, &r).unwrap();
 
-    // Control: the same, released without the cancel.
+    // Control: the same, released without the cancel, through both
+    // checks.
     let (done_dir, df) = camera("cancel-not");
     let done = done_dir.tools();
     done.jobs().hold(true);
@@ -562,6 +586,11 @@ fn a_cancelled_analysis_records_nothing() {
         "the analysis released without a cancel",
         records_nothing(&done_dir, &done, &r),
     );
+    let why = must_fail(
+        "the analysis released without a cancel, its counts",
+        stopped_unread(&j),
+    );
+    eprintln!("the control's counts: {why}");
 }
 
 /// `spherecut call` refuses the Auto edit, whose analysis is a job and
@@ -720,8 +749,13 @@ fn a_whole_or_partial_auto_is_wired_as_before() {
     tools.shutdown(Instant::now() + EXIT_GRACE);
 }
 
-/// The server's end cancels a running analysis within the grace, and
-/// nothing is recorded.
+/// The server's end cancels a running analysis, held at its probe,
+/// within the grace, and nothing is recorded. What it proves of the
+/// cancel is that the stop the server's end sets is the analysis's
+/// cancel, heard before the first decode: the cancelled job decoded no
+/// frame and measured no sample (`stopped_unread`), since the 8-frame
+/// fixture would be decoded whole well inside the grace; a cancel in the
+/// middle of a decode is export's `tests/analysis_pace.rs`'s to prove.
 #[test]
 fn the_input_closing_mid_analysis_ends_the_server_in_time_and_records_nothing() {
     let _t = timed("the_input_closing_mid_analysis_ends_the_server_in_time_and_records_nothing");
@@ -770,16 +804,26 @@ fn the_input_closing_mid_analysis_ends_the_server_in_time_and_records_nothing() 
         "serve took {took:?}"
     );
     assert_eq!(end.stuck, 0);
-    assert_eq!(job(&tools, &r["job"])["state"], "cancelled");
+    let j = job(&tools, &r["job"]);
+    eprintln!("the job after the close: {j}");
+    assert_eq!(j["state"], "cancelled");
+    stopped_unread(&j).unwrap();
     records_nothing(&dir, &tools, &r).unwrap();
 
-    // Control: the analysis released and done before the close.
+    // Control: the analysis released and done before the close, through
+    // both checks.
     let (dir, tools, r, _, _) = close_mid("eof-done", true);
-    assert_eq!(job(&tools, &r["job"])["state"], "done");
+    let j = job(&tools, &r["job"]);
+    assert_eq!(j["state"], "done");
     must_fail(
         "the analysis done before the close",
         records_nothing(&dir, &tools, &r),
     );
+    let why = must_fail(
+        "the analysis done before the close, its counts",
+        stopped_unread(&j),
+    );
+    eprintln!("the control's counts: {why}");
 }
 
 /// With an analysis running and QUEUED_RENDERS renders waiting, an Auto
