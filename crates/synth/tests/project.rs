@@ -1213,9 +1213,83 @@ fn moves(steps: &[Vec<f64>; 2]) -> Result<(), String> {
     }
 }
 
+/// `gained_spec`'s twin (M3 plan 16) at 2 × 384², 60 frames at 29.97
+/// and a gain of 1.05·√2, √2, √2: track 0's lens, which block 1 reads
+/// under the X5 row's reversed binding, carries the gain and track 1's
+/// ones; record 4 holds an item a frame and the X5's 5 before and 3
+/// after, field 24's frame at item 5; and its master, and the 2 × 768²
+/// one of 60 frames the export's analysis tests write, are each under
+/// 50 MB. Control: the gain read on track 1, block 0's lens, fails.
 #[test]
-#[ignore = "M3.15 unit (a)"]
 fn a_gained_spec_plants_its_gain_on_block_1() {
     let _time = timed("a_gained_spec_plants_its_gain_on_block_1");
-    todo!()
+    use spherecut_core::FrameRate;
+    use spherecut_synth::lens::TruthBinding;
+    use spherecut_synth::project::gained_spec;
+    let g = [
+        1.05 * std::f64::consts::SQRT_2,
+        std::f64::consts::SQRT_2,
+        std::f64::consts::SQRT_2,
+    ];
+    let rate = FrameRate::FPS_29_97;
+    let spec = gained_spec(384, 60, rate, g);
+    let large = std::thread::spawn(move || {
+        let spec = gained_spec(768, 60, rate, g);
+        let files = write_insv(&spec, &tmp().join("gained-768")).unwrap();
+        std::fs::metadata(&files.master).unwrap().len()
+    });
+
+    // The gain, read on `track`: the planted one there and ones on the
+    // other.
+    let planted_on = |track: usize| -> Result<(), String> {
+        let [on, other] = [track, 1 - track].map(|t| spec.rig.lenses[t].gain);
+        if on != g {
+            return Err(format!("track {track}'s gain is {on:?}, not {g:?}"));
+        }
+        if other != [1.0; 3] {
+            return Err(format!("track {}'s gain is {other:?}, not ones", 1 - track));
+        }
+        Ok(())
+    };
+    planted_on(0).unwrap();
+    assert_eq!(
+        spec.calib.binding,
+        TruthBinding::Reversed,
+        "block 1 reads track 0"
+    );
+    assert_eq!(
+        (spec.frames, spec.rate, spec.rig.lenses.map(|l| l.side)),
+        (60, rate, [384; 2])
+    );
+    assert_eq!(spec.lrv, None);
+    assert_eq!(spec.name, "VID_20250101_120000_00_015.insv");
+
+    // Record 4: an item a frame, 5 before field 24's frame and 3 after
+    // the last.
+    let exposure = &spec.records.exposure;
+    assert_eq!(exposure.len(), 5 + 60 + 3);
+    let first_frame_us = spec
+        .records
+        .metadata
+        .iter()
+        .find_map(|f| match (f.number, &f.value) {
+            (24, Value::Varint(us)) => Some(*us),
+            _ => None,
+        })
+        .expect("field 24");
+    assert_eq!(exposure[5].t_us, first_frame_us);
+
+    let files = write_insv(&spec, &tmp().join("gained")).unwrap();
+    let small = std::fs::metadata(&files.master).unwrap().len();
+    let large = large.join().unwrap();
+    eprintln!(
+        "gained_spec(384, 60, 29.97): {small} bytes; gained_spec(768, 60, 29.97): {large} bytes"
+    );
+    for bytes in [small, large] {
+        assert!(bytes < 50_000_000, "{bytes} bytes");
+    }
+
+    // Control: the gain read on track 1, block 0's lens.
+    let off = must_fail("the gain read on track 1", planted_on(1));
+    eprintln!("control, the gain read on track 1: {off}");
 }

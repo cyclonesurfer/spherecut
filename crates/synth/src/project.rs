@@ -364,18 +364,38 @@ pub fn x5_row_spec(roll_deg: f64) -> InsvSpec {
 /// [`crate::lens::LensTruth::gain`], track 1's left at ones; no LRV; and
 /// a name of its own, `VID_20250101_120000_00_015.insv`, which a test
 /// writing two such files into one folder changes through
-/// [`InsvSpec::name`].
+/// [`InsvSpec::name`]. The scene is the row spec's, `SeamLines` on a
+/// sphere of 1 / [`Tune::default`]'s `q_per_m`, so that a project made
+/// of the file as `project create` makes one stitches it as drawn.
 ///
-/// A test plants the rest before [`write_insv`]: record 4's steps by
-/// editing `records.exposure[i].seconds` ([`Records::exposure`]), an LRV
-/// by setting `lrv: Some(LrvSpec { side, quality })`
-/// ([`crate::insv::LrvSpec`], at the master's rate rule), a keyframe
+/// A test plants the rest before [`write_insv`], changing this value
+/// (`let mut spec = gained_spec(..)` and then the field, or `InsvSpec {
+/// keyint: .., ..gained_spec(..) }`), never writing a spec of its own:
+/// record 4's steps by editing `records.exposure[i].seconds`
+/// ([`Records::exposure`], item i0 + n being frame n's, i0 the X5's
+/// margin before the first frame), an LRV by setting `lrv:
+/// Some(LrvSpec { side, quality })` ([`crate::insv::LrvSpec`], its rate
+/// and length following the master's by the X5's rule), a keyframe
 /// interval by [`InsvSpec::keyint`], and lens 1's late start by `fault:
 /// Some(InsvFault::StartPtsDiffer)`
 /// ([`crate::insv::InsvFault::StartPtsDiffer`]).
-#[expect(unused_variables, reason = "M3.15 unit (a) writes the body")]
 pub fn gained_spec(side: u32, frames: u32, rate: FrameRate, gain: [f64; 3]) -> InsvSpec {
-    todo!("M3.15 unit (a)")
+    let row = x5_row_spec(0.0);
+    let cal = x5_like();
+    let mut rig = compose(&cal, &row.calib, 0, [side; 2]);
+    rig.scene_radius_m = row.rig.scene_radius_m;
+    // Block 1 reads track 1 − 1 = 0 under the row's reversed binding, and
+    // compose leaves the lenses by track, each at unit gain.
+    rig.lenses[0].gain = gain;
+    InsvSpec {
+        name: "VID_20250101_120000_00_015.insv".to_owned(),
+        rig,
+        frames,
+        rate,
+        records: Records::x5_like(std::slice::from_ref(&cal), &row.calib, frames, rate),
+        lrv: None,
+        ..row
+    }
 }
 
 /// Rung 3's spec ([`InsvSpec::rung3`]) whose lens pictures move from
