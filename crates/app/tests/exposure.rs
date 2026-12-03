@@ -61,15 +61,17 @@ use spherecut_sphere::rig::{Rig, Tune};
 use spherecut_testkit::control::must_fail;
 
 /// The binary's budget, in seconds: the largest of three runs of the
-/// binary alone after a `--no-run` build (real 16.37, 16.22 and 16.53 s;
-/// user 35.7 to 36.5 s, sys 1.6 to 1.7 s, on lavapipe, other work on the
-/// machine beside them at a load of 2.6 to 2.9) plus 20 %, rounded up. Its
-/// three tests run side by side, so the binary takes about as long as its
-/// longest: the quiet second's, 15.9 to 16.2 s, of three quiet seconds,
-/// two 2 s watches and four analyses; the new project's took 5.5 to 5.6 s
-/// and Match now's 2.2 to 2.4 s, and the twin's write 0.73 to 0.77 s. It
-/// is printed against, never enforced.
-const BUDGET_S: f64 = 20.0;
+/// binary alone after a `--no-run` build (real 30.37, 30.06 and 31.07 s;
+/// user 94.1 to 95.7 s, sys 6.3 to 6.9 s, on lavapipe, nothing else on
+/// the machine) plus 20 %, rounded up. Its three tests run side by side,
+/// so the binary takes about as long as its longest: the new project's,
+/// 29.7 to 30.7 s, of which Pat's path, its steps (3.1) to (3.8), took
+/// 24.4 to 25.3 s, (3.6)'s exports 18.3 to 19.0 s of that. Beside it the
+/// quiet second's took 18.6 to 19.4 s, of three quiet seconds, two 2 s
+/// watches and four analyses (15.9 to 16.2 s before Pat's path ran
+/// beside it), Match now's 2.2 to 2.4 s, and the twin's write 0.65 to
+/// 0.80 s. It is printed against, never enforced.
+const BUDGET_S: f64 = 37.3;
 
 /// When the binary's first test began.
 static BEGAN: OnceLock<Instant> = OnceLock::new();
@@ -1122,13 +1124,14 @@ fn agree(agent: &Gains, window: &Gains) -> Result<(), String> {
 /// Controls, must fail: the "none started" check given the second open;
 /// (3.1) the paused check while playing; (3.2) the track check given the
 /// track negated; (3.3) "back as loaded" before the Undo; (3.4) "under 1
-/// LSB" with gains off; (3.5) "past" given the key drawn with the step
-/// undone, against itself; (3.6) "nearer" with the library's two files
-/// swapped; (3.7) "still the old track" given the rerun's, and "fresh"
-/// given (3.2)'s track; (3.8) "agrees" given the agent's track negated,
-/// and given the "Set stitch" revision's gains. The edit refused while
-/// the window holds the file is a check whose control is the same edit
-/// accepted once it is closed.
+/// LSB" with gains off; (3.5) "past" given the viewer's key once passes
+/// with no step made have settled it, against the key drawn with the
+/// step redone, which a rig revision that moved by itself would pass;
+/// (3.6) "nearer" with the library's two files swapped; (3.7) "still the
+/// old track" given the rerun's, and "fresh" given (3.2)'s track; (3.8)
+/// "agrees" given the agent's track negated, and given the "Set stitch"
+/// revision's gains. The edit refused while the window holds the file
+/// is a check whose control is the same edit accepted once it is closed.
 #[test]
 fn a_new_camera_project_starts_its_analysis_once_asked() {
     let _t = timed("a_new_camera_project_starts_its_analysis_once_asked");
@@ -1222,6 +1225,10 @@ fn a_new_camera_project_starts_its_analysis_once_asked() {
         same_track(&stored(&h).0, &track),
     );
     let redone = drawn(&mut h, &rs, "(3.5) drawn with the step redone");
+    // (3.5)'s control's key: the viewer's once passes with no step made
+    // have settled it.
+    common::until_shown(&mut h, &rs);
+    let idle = common::last_drawn(&rs).expect("(3.5): a key drawn");
     eprintln!("(3.3): {:.3} s", step.elapsed().as_secs_f64());
 
     // (3.4) The step at the seam gone at the stitch's rays.
@@ -1253,8 +1260,8 @@ fn a_new_camera_project_starts_its_analysis_once_asked() {
 
     // (3.5) The preview drew with the new track.
     let why = must_fail(
-        "(3.5) the key drawn before the step past itself",
-        past(&undone, &undone),
+        "(3.5) the key after passes with no step, past the step redone",
+        past(&idle, &redone),
     );
     eprintln!("(3.5)'s control: {why}");
     check("(3.5) drawn past the step undone", past(&redone, &undone));
