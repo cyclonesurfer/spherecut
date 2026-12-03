@@ -9,7 +9,8 @@
 //! video to a file or a project's render with `compare`: eleven, and
 //! docs/agents.md has them all. [`call`], which `spherecut call` runs,
 //! takes every tool but `render` and `job` ([`CALL_REFUSES`]), whose
-//! render would end with the call. Each is a
+//! render would end with the call, and refuses edit's `set_stitch` with
+//! gains `{"mode": "auto"}` alone, its exposure match a job too. Each is a
 //! schema in `docs/agents/schemas/` and an op in [`ops`]. [`rpc`] is the
 //! protocol, [`tools`] the table between the two. Nothing here touches
 //! the network: what a tool returns goes to the agent, and from there to
@@ -142,7 +143,9 @@ pub fn call(
         .at("tool")
         .next("spherecut render PROJECT -o OUT.mp4 --json is the same export, with its progress"));
     }
-    let tools = tools::Spherecut::new(options.roots).image_budget(options.image_budget);
+    let tools = tools::Spherecut::new(options.roots)
+        .image_budget(options.image_budget)
+        .one_call();
     if !tools.has(tool) {
         let names: Vec<&str> = tools::TOOLS
             .iter()

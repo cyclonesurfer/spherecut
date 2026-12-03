@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use spherecut_camera::profile::{self, OtherCalibration, ProfileError};
 use spherecut_core::FrameRate;
+use spherecut_core::project::Gains;
 use spherecut_core::project::{
     AnyKey, AnyKeys, ClipId, Code, DualFisheye, Edit, EditError, Kept, Key, MarkerId, MediaId,
     Origin, Problem, Project, Source, TargetId,
@@ -27,6 +28,8 @@ use super::project::{
 use super::sequence::media_file;
 use crate::contract::Warning;
 use crate::error::{ToolError, codes};
+use crate::jobs::Analysis;
+use crate::jobs::Jobs;
 use crate::limits::{EDITS_PER_CALL, LABEL_CHARS};
 use crate::{still, text};
 
@@ -53,7 +56,10 @@ pub struct UndoRequest {
 /// The most ids a result lists for one edit; past it, the count.
 const IDS_LISTED: usize = 50;
 
-pub fn run(req: Request, cx: &Ctx) -> Result<Value, ToolError> {
+/// `edit`: `jobs` is the server's, where an exposure match runs as a job
+/// (D72), and `None` for a call that ends with its call (`spherecut
+/// call`), which refuses one.
+pub fn run(req: Request, cx: &Ctx, jobs: Option<&Jobs>) -> Result<Value, ToolError> {
     cx.call.check()?;
     if req.edits.is_empty() {
         return Err(ToolError::new(codes::BAD_ARGUMENT, "is empty").at("edits"));
@@ -98,6 +104,20 @@ pub fn run(req: Request, cx: &Ctx) -> Result<Value, ToolError> {
             _ => v.get("media").and_then(Value::as_u64),
         })
         .collect();
+    // The wire edits whose set_stitch has gains {"mode": "auto"} alone:
+    // each an exposure match, measured as a job (D72) after the call has
+    // saved; refused here, in a dry run too, where a call can't run one.
+    let autos: Vec<usize> = req
+        .edits
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| {
+            v.get("op").and_then(Value::as_str) == Some("set_stitch")
+                && v.get("gains").is_some_and(bare_auto)
+        })
+        .map(|(i, _)| i)
+        .collect();
+    autos_refused(&req.edits, &autos, &named, jobs.is_some())?;
     let mut doubts = Vec::new();
     let edits = req
         .edits
@@ -106,6 +126,38 @@ pub fn run(req: Request, cx: &Ctx) -> Result<Value, ToolError> {
         .map(|(i, v)| edit(i, v, &project, folder.path(), cx, &mut doubts))
         .collect::<Result<Vec<_>, _>>()?;
     alone(&edits, &profiled, &named)?;
+    // The Auto edit's media file, opened and checked now, in a dry run
+    // too, and held for the job; and, unless a dry run, its place in the
+    // queue, given back if anything below refuses. Its media is one the
+    // project holds as the call found it: one an earlier edit of the call
+    // adds would take the step with no job.
+    let auto = autos
+        .first()
+        .and_then(|&i| Some((i, named.get(i).copied().flatten()?)));
+    let auto = match auto {
+        Some((i, m)) => match project.media_by_id(MediaId(m)) {
+            Some(media) => Some((m, media_file(cx, &format!("edits[{i}]"), media)?)),
+            None => {
+                return Err(ToolError::new(
+                    codes::BAD_ARGUMENT,
+                    format!(
+                        "media {m} isn't in the project as the call found it, and \
+                         {{\"mode\": \"auto\"}} measures a media the project holds already"
+                    ),
+                )
+                .at(format!("edits[{i}].gains"))
+                .next(
+                    "nothing was saved; add the media first, then match its exposure in a call \
+                     of its own",
+                ));
+            }
+        },
+        None => None,
+    };
+    let reservation = match (auto.is_some() && !req.dry_run, jobs) {
+        (true, Some(jobs)) => Some(jobs.reserve()?),
+        _ => None,
+    };
     cx.call.check()?;
     let (mut history, reset) = history_of(loaded.history);
     let before = project.clone();
@@ -151,6 +203,31 @@ pub fn run(req: Request, cx: &Ctx) -> Result<Value, ToolError> {
             warnings.push(proj::not_flushed(why));
         }
         drop(lock);
+        // The exposure match, measured on the server's worker from the
+        // project as saved, where the media is a camera's pair still, as
+        // core's record and the refusals above leave it.
+        if let (Some(jobs), Some(reservation), Some((m, opened))) = (jobs, reservation, auto) {
+            let media = project.media_by_id(MediaId(m));
+            if let Some((Source::DualFisheye(then), fingerprint)) =
+                media.map(|x| (&x.source, &x.fingerprint))
+            {
+                let id = jobs.submit_analysis(
+                    reservation,
+                    Analysis {
+                        folder,
+                        name,
+                        file: req.file.clone(),
+                        media: MediaId(m),
+                        opened,
+                        fingerprint: fingerprint.clone(),
+                        then: (**then).clone(),
+                        revision: project.revision(),
+                        client: cx.call.client().to_owned(),
+                    },
+                );
+                out["job"] = json!(id);
+            }
+        }
         out["undo"] = match saved.history_error {
             Some(e) => {
                 warnings.push(Warning::new(
@@ -298,7 +375,7 @@ fn default_label(ops: &[&str]) -> String {
     }
 }
 
-fn bad_edit(e: EditError) -> ToolError {
+pub(crate) fn bad_edit(e: EditError) -> ToolError {
     ToolError::new(
         codes::BAD_EDIT,
         format!(
@@ -360,6 +437,28 @@ fn edit(
             }
             _ => {}
         }
+    }
+    if v.get("op").and_then(Value::as_str) == Some("set_stitch")
+        && v.get("gains").is_some_and(bare_auto)
+    {
+        // Gains {"mode": "auto"} alone, which the job measures: the rest
+        // wired as it is, and the gains put back as the media has them,
+        // so that the edit is one core edit, which core takes (a
+        // set_stitch needs a tune or gains). Where the media isn't a
+        // camera's pair, Off: core refuses it by the media, and `run` one
+        // the project doesn't hold.
+        let mut v = v;
+        if let Some(o) = v.as_object_mut() {
+            o.remove("gains");
+        }
+        let mut e = wire(&arg, v, project)?;
+        if let Edit::SetStitch { media, gains, .. } = &mut e {
+            *gains = Some(match project.media_by_id(*media).map(|m| &m.source) {
+                Some(Source::DualFisheye(d)) => d.gains.clone(),
+                _ => Gains::Off {},
+            });
+        }
+        return Ok(e);
     }
     wire(&arg, v, project)
 }
@@ -611,6 +710,66 @@ fn alone(edits: &[Edit], profiled: &[bool], named: &[Option<u64>]) -> Result<(),
     Ok(())
 }
 
+/// Refuses an Auto edit (wire edit `autos[k]`, a set_stitch with gains
+/// `{"mode": "auto"}` alone) that this call can't measure: any where
+/// there are no jobs (`in_server` false: `spherecut call`, which ends
+/// with its call), a second in the call, and one beside another wire edit
+/// of its media's gains (a set_stitch carrying gains, a set_source or a
+/// remove_media), whose gains the job would measure or record over.
+/// `named` is the media each wire edit names.
+fn autos_refused(
+    edits: &[Value],
+    autos: &[usize],
+    named: &[Option<u64>],
+    in_server: bool,
+) -> Result<(), ToolError> {
+    let Some(&first) = autos.first() else {
+        return Ok(());
+    };
+    if !in_server {
+        return Err(ToolError::new(
+            codes::BAD_ARGUMENT,
+            "{\"mode\": \"auto\"} measures the match as a job, and jobs run only in a server: \
+             spherecut call ends with its call",
+        )
+        .at(format!("edits[{first}].gains"))
+        .next("send it through spherecut mcp, or set the gains off or fixed"));
+    }
+    if let Some(&second) = autos.get(1) {
+        return Err(ToolError::new(
+            codes::BAD_ARGUMENT,
+            "a call measures one media's exposure at a time",
+        )
+        .at(format!("edits[{second}].gains"))
+        .next("nothing was saved; send the other in a call of its own"));
+    }
+    let Some(media) = named.get(first).copied().flatten() else {
+        return Ok(());
+    };
+    for (j, v) in edits.iter().enumerate() {
+        if j == first || named.get(j).copied().flatten() != Some(media) {
+            continue;
+        }
+        let gains = match v.get("op").and_then(Value::as_str) {
+            Some("set_stitch") => v.get("gains").is_some(),
+            Some("set_source" | "remove_media") => true,
+            _ => false,
+        };
+        if gains {
+            return Err(ToolError::new(
+                codes::BAD_ARGUMENT,
+                format!(
+                    "{{\"mode\": \"auto\"}} measures media {media}'s gains as the call leaves \
+                     them, and edits[{j}] changes them too"
+                ),
+            )
+            .at(format!("edits[{first}].gains"))
+            .next("nothing was saved; send the Auto edit in a call of its own"));
+        }
+    }
+    Ok(())
+}
+
 /// The two-lens source of media `id`'s file, as `project create` would
 /// make it before checking it: the file opened beneath the roots and
 /// checked against what the project recorded of it, probed, and read by
@@ -805,6 +964,16 @@ pub(crate) fn wire(arg: &str, mut v: Value, project: &Project) -> Result<Edit, T
             .at(arg)
             .next("project with part \"edits\" gives every op with an example")
     })
+}
+
+/// Whether `gains` is `{"mode": "auto"}` alone, the form an exposure
+/// match measures (D72): an object whose one key is `mode`, `"auto"`.
+/// Any other, a whole Auto track or a partial one among them, goes
+/// through [`wire`] as it is.
+fn bare_auto(gains: &Value) -> bool {
+    gains
+        .as_object()
+        .is_some_and(|o| o.len() == 1 && o.get("mode").and_then(Value::as_str) == Some("auto"))
 }
 
 /// The rates an edit's times are counted at: its media's, and for
@@ -1247,6 +1416,16 @@ mod tests {
             )
             .unwrap();
         assert_eq!((step.label.as_str(), &step.origin), ("Set caps", &origin));
+        // The exposure match's step keeps to the label rule, and the Auto
+        // edit's own step is a set_stitch's (D72).
+        let matched = spherecut_export::analysis::STEP_LABEL;
+        assert_eq!(label(matched), Some("Exposure match".into()));
+        assert_eq!(default_label(&["set_stitch"]), "Set stitch");
+        // Control: the Auto edit's step isn't the job's.
+        must_fail(
+            "the Auto edit's step taken for the job's",
+            default_label(&["set_stitch"]) == matched,
+        );
     }
 
     #[test]

@@ -428,6 +428,15 @@ when a call gives `output` and `project` when it gives `create`, as are
   `io_error` or a roots code at `edits[i].path` (`outside_roots`,
   `not_found`, `not_a_file`, `not_a_folder` for a path through a
   file, or `bad_argument` for an empty or overlong path).
+  A `set_stitch` with `gains` `{"mode": "auto"}` alone keeps the
+  gains as they were (its step, "Set stitch", changes nothing else
+  unless it sets a `tune` too) and gives `job`, the exposure match's
+  id, which `job` follows to one more step, "Exposure match", or to
+  `stale_basis`; `dry_run` checks it and starts nothing; two in one
+  call, one beside another edit of that media's gains, or one of a
+  media the project doesn't hold yet (one an `add_media` of the same
+  call adds among them) are `bad_argument`, and a full queue `busy`,
+  before anything is saved.
 - **`undo`**: takes back the last step, or with `redo` puts back the
   last one undone, if the agent made it: a step of the user's is
   `not_top`, and a project written by something else since its history
@@ -449,6 +458,9 @@ when a call gives `output` and `project` when it gives `create`, as are
   followed, a link included. `spherecut call` refuses `render` and
   `job`: a render ends with its server, so it would end with the call;
   `spherecut render --json` is the same export.
+  It refuses an `edit`'s `set_stitch` with `gains` `{"mode": "auto"}`
+  alone too (`bad_argument` at `edits[i].gains`), whose exposure
+  match is a job.
 - **`job`**: a render's `state` (`queued`, `running`, `finishing`,
   `done`, `failed`, `cancelled`), `frames: {done, total}`, `fps`,
   `seconds_left`, the encoder and any `fallback`; once `done`, its
@@ -470,9 +482,23 @@ when a call gives `output` and `project` when it gives `create`, as are
   The last 16 finished jobs are kept. An id from another server (one
   that has ended, or another that is running) is `job_lost`; one of
   this server's that it no longer keeps, or never gave, is
-  `not_found`. When the server ends, its renders are cancelled;
+  `not_found`. When the server ends, its jobs are cancelled;
   a file a killed server left is removed by the next render in that
   folder.
+  An exposure match's `job` is its `state`, `kind` `"exposure_match"`,
+  its `file` and `media`, `samples: {done, total}` and
+  `frames_decoded`, with no `check`: once `done`, the project's
+  `revision` and the step's `label`, "Exposure match", and
+  `history_reset: true` where the project's history no longer matched
+  it, so that the step began a fresh one; once `failed`, its `error`
+  (`stale_basis`, `decode_failed`, `lenses_apart`, `not_equirect`,
+  `render_failed`, `bad_edit` where no frame gave enough samples to
+  measure, a code of the project's load or save, `project_locked`,
+  `changed_on_disk`, `not_found` and `io_error` among them, or
+  `internal`, which a job whose code panics gives too, the worker
+  going on to the next); once `cancelled`, `"recorded": "nothing"`.
+  One job runs at a time and 4 wait, renders and exposure matches
+  alike.
 - **`compare`**: how alike `file` is to `against_file` (a video of the
   same size) or to `against_project`'s render (rendered at `file`'s
   size, refused when its shape differs), at `times` (file time, up to
@@ -578,6 +604,10 @@ provisional and the table's is settled, or provisional on other
 evidence, which may be older than the project's; else null), the
 `tune`, the `gains`' `mode` (`off`, `fixed` or `auto`) and the
 `profile`'s name or null. The
+`gains` carry `"stale": true` beside an `auto` mode whose track was
+measured at lens angles or a stitch distance the tune no longer has;
+an agent gets an `auto` track by `edit`'s `set_stitch` with `gains`
+`{"mode": "auto"}` alone, and `create` keeps a camera's gains `off`. The
 calibration's raw strings and an `auto` gains' samples stay in the
 file, and the camera's words reach a result only as fields (Untrusted
 text). A camera's two EAC tracks (a GoPro MAX file) are
@@ -766,6 +796,7 @@ the agent as fields do, as a backstop. The codes:
 | `encode_failed`, `mux_failed`, `metadata_failed`, `check_failed` | A render's stage failed: the encoder, the muxer, the metadata boxes, the finished file's checks |
 | `lenses_apart` | A render of a camera's pair whose two lenses' frames weren't at one time where the render joins them; the message gives the pair and both times |
 | `bad_profile` | A stitch profile `apply_profile` can't apply, at `edits[i].path`: not JSON, another format, a newer profile schema, a key unknown or missing, a name that isn't its file's or that no stitch profile may have, a malformed calibration hash, a geometry neither fitted nor the user's, or over 1 MiB (camera's `MAX_BYTES`); the message says which, in words that quote nothing of the file; it is never applied, and a dry run refuses it too |
+| `stale_basis` | An exposure match (`edit`'s `set_stitch` with `gains` `{"mode": "auto"}`) whose media changed while it ran: its tune's lens angles or stitch distance, its tracks, front track, calibration or geometry, or its gains, or the media is gone; the message says which; nothing was recorded, and the Auto edit again measures it anew |
 
 How the codes of media and render (the CLI's `--json`, D27, and
 `docs/cli-json.md`) become these:
@@ -899,11 +930,11 @@ test; a test checks that each is listed here.
 | `HISTORY_STEPS` | 50 | the newest steps the `history` part gives |
 | `SUMMARY_MARKERS` | 20 | markers the summary lists |
 | `LOCK_WAIT` | 2 s | how long a call waits for another call's hold of a project; the window's is never waited for |
-| `QUEUED_RENDERS` | 4 | renders waiting behind the one running; one more is `busy` |
+| `QUEUED_RENDERS` | 4 | jobs, renders or exposure matches, waiting behind the one running; one more is `busy` |
 | `FINISHED_JOBS` | 16 | finished jobs `job` reports on |
 | `JOB_WAIT` | 45 s | the longest `job` `wait` |
 | `JOB_WAIT_MARGIN` | 2 s | a wait ends this long before its call's deadline |
-| `CANCEL_WAIT` | 2 s | how long `cancel` waits for the render and its file to go |
+| `CANCEL_WAIT` | 2 s | how long `cancel` waits for a job to stop (a render's file to go) |
 | `COMPARE_TIMES` | 24 | times in one `compare` |
 | `COMPARE_COUNT` | 8 | times `compare` spreads by default |
 | `SHEET_ROWS` | 4 | worst times `compare`'s `sheet` shows |

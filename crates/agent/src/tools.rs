@@ -111,7 +111,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "job",
-        title: "Follow or cancel a render",
+        title: "Follow or cancel a job",
         schema: include_str!("../../../docs/agents/schemas/job.json"),
         writes: Writes::Renders,
     },
@@ -170,6 +170,8 @@ pub struct Spherecut {
     image_budget: usize,
     /// The renders this server runs (a2-plan 5.3).
     jobs: Jobs,
+    /// `spherecut call`'s: a call that ends with its call ([`Self::one_call`]).
+    one_call: bool,
 }
 
 impl Spherecut {
@@ -191,6 +193,7 @@ impl Spherecut {
             roots,
             image_budget: INLINE_IMAGE_BYTES,
             jobs: Jobs::new(),
+            one_call: false,
         }
     }
 
@@ -200,9 +203,24 @@ impl Spherecut {
         self
     }
 
+    /// The same, as `spherecut call`'s: a call that ends with it, so that
+    /// `edit` refuses a `set_stitch` with gains `{"mode": "auto"}` alone,
+    /// whose exposure match is a job.
+    pub fn one_call(mut self) -> Self {
+        self.one_call = true;
+        self
+    }
+
     /// The roots the tools open files under.
     pub fn roots(&self) -> &Roots {
         &self.roots
+    }
+
+    /// The server's jobs, for the tests' hold and plant
+    /// ([`Jobs::hold`], [`Jobs::plant_in_call`]).
+    #[doc(hidden)]
+    pub fn jobs(&self) -> &Jobs {
+        &self.jobs
     }
 
     fn find(&self, name: &str) -> Option<&Parsed> {
@@ -330,7 +348,14 @@ impl Spherecut {
             "check" => (ops::check::run(ops::request(args)?, &cx)?, Vec::new()),
             "doctor" => (ops::doctor::run(ops::request(args)?, &cx)?, Vec::new()),
             "project" => (ops::project::run(ops::request(args)?, &cx)?, Vec::new()),
-            "edit" => (ops::edit::run(ops::request(args)?, &cx)?, Vec::new()),
+            "edit" => (
+                ops::edit::run(
+                    ops::request(args)?,
+                    &cx,
+                    (!self.one_call).then_some(&self.jobs),
+                )?,
+                Vec::new(),
+            ),
             "undo" => (ops::edit::undo(ops::request(args)?, &cx)?, Vec::new()),
             "render" => (
                 ops::render::run(ops::request(args)?, &cx, &self.jobs)?,

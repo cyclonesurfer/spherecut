@@ -101,6 +101,8 @@ This needs a server started with `--allow-write` and a `--write-root`:
 without one, `edit`, `undo`, `render` and `job` aren't listed.
 `spherecut call` runs all but `render` and `job`, since a render ends
 with its server; `spherecut render --json` is the same export.
+It refuses an `edit` whose `set_stitch` has gains `{"mode": "auto"}`
+alone too, whose exposure match is a job.
 
 1. Find the moments and directions as in the first recipe: `probe`,
    `look` with `mode: "sheet"`, then `mode: "sphere"` at the times that
@@ -143,6 +145,8 @@ This needs a server started with `--allow-write` and a `--write-root`:
 without one, `edit`, `undo`, `render` and `job` aren't listed.
 `spherecut call` runs all but `render` and `job`, since a render ends
 with its server; `spherecut render --json` is the same export.
+It refuses an `edit` whose `set_stitch` has gains `{"mode": "auto"}`
+alone too, whose exposure match is a job.
 
 1. `probe` the camera's `.insv`: its `lenses` say it is a camera's pair
    of lenses, and `geometry` how sure Spherecut's table of cameras is

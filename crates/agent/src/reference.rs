@@ -169,7 +169,10 @@ pub const OPS: &[Op] = &[
         op: "set_stitch",
         does: "A camera video's whole tune (each lens's ypr_deg, centre_px, radius_scale, \
                xi_delta and theta_max_deg, then feather_deg and q_per_m, 1 over the stitch \
-               distance in metres), its whole gains (off, fixed rgb by lens, or auto), or both.",
+               distance in metres), its whole gains (off, fixed rgb by lens, or auto), or both. \
+               Gains {\"mode\": \"auto\"} alone measure the match: the edit keeps the gains as \
+               they were and gives a job, which job follows; it ends in one \"Exposure match\" \
+               step, or fails stale_basis if the media's stitch or gains changed meanwhile.",
         example: r#"{"op": "set_stitch", "media": 12, "tune": {"lenses": [{"ypr_deg": [0, 0, 0], "centre_px": [0, 0], "radius_scale": 1, "xi_delta": 0, "theta_max_deg": 100}, {"ypr_deg": [0.5, 0, 0], "centre_px": [0, 0], "radius_scale": 1, "xi_delta": 0, "theta_max_deg": 100}], "feather_deg": 5, "q_per_m": 0.5}, "gains": {"mode": "fixed", "rgb": [[1, 1, 1], [0.9, 0.9, 0.9]]}}"#,
     },
     Op {

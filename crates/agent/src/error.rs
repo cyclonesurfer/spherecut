@@ -126,6 +126,10 @@ pub mod codes {
     /// A stitch profile `apply_profile` can't apply, at the path its edit
     /// gave: the message says why; it was never applied.
     pub const BAD_PROFILE: &str = "bad_profile";
+    /// An exposure match whose media's tune basis, pair or gains changed
+    /// while it ran, or whose media is gone: the message says which, and
+    /// nothing was recorded (M3 plan 16).
+    pub const STALE_BASIS: &str = "stale_basis";
 
     /// Every code, for the docs and their test.
     pub const ALL: &[&str] = &[
@@ -179,6 +183,7 @@ pub mod codes {
         CHECK_FAILED,
         LENSES_APART,
         BAD_PROFILE,
+        STALE_BASIS,
     ];
 }
 
