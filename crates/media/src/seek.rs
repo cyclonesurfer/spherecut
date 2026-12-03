@@ -1849,16 +1849,23 @@ impl FfmpegVideo {
     /// lies there or after it, decoding goes on from just after the last
     /// frame returned, found again; else the frame decoded ahead, which
     /// may not follow the last one returned, starts a run.
-    fn end_rearm(&mut self, next: Option<i64>) {
+    ///
+    /// `true` in that last case: frames after the last one returned may
+    /// be missing from where the decoder goes on, so a catch-up begun now
+    /// opens as moved ([`CatchUp::moved`]), and a seek or a catch-up back
+    /// to before `next` made before the next frame finds its place again.
+    fn end_rearm(&mut self, next: Option<i64>) -> bool {
         #[cfg(test)]
         if self.rearm_unguarded {
             self.dec.end_rearm();
-            return;
+            return false;
         }
+        let mut moved = false;
         if let Some(last) = self.dec.rearmed_to() {
             if next.is_none_or(|t| last >= t) {
                 self.position = Position::Lost;
             } else {
+                moved = true;
                 self.start_run();
                 if let Some(p) = &mut self.pending {
                     p.seq = self.seq;
@@ -1867,6 +1874,7 @@ impl FfmpegVideo {
             }
         }
         self.dec.end_rearm();
+        moved
     }
 
     /// Have the decoder skip frames nothing refers to while catching up,
@@ -2268,11 +2276,18 @@ impl VideoDecode for FfmpegVideo {
         let t = until
             .and_then(|t| t.to_pts(self.info.time_base, Rounding::Ceil).ok())
             .map(|t| self.info.origin_pts.saturating_add(t));
-        self.end_rearm(t);
+        // Frames the skip after the last catch-up passed over count as
+        // dropped: the decoder has gone past the frame after the last one
+        // returned before anything is decoded now.
+        let rearmed = self.end_rearm(t);
         let sent = self.dec.skipping_sent();
         self.catch_up = match (self.catch_up.take(), t) {
             // Further on: frames passed over are passed over still.
-            (Some(c), Some(until)) if until >= c.until => Some(CatchUp { until, ..c }),
+            (Some(c), Some(until)) if until >= c.until => Some(CatchUp {
+                until,
+                dropped: c.dropped || rearmed,
+                ..c
+            }),
             (old, t) => {
                 // Called off, or to before where it got to: decoding goes
                 // on from the frame after the last one returned.
@@ -2282,7 +2297,7 @@ impl VideoDecode for FfmpegVideo {
                 t.map(|until| CatchUp {
                     until,
                     sent,
-                    dropped: false,
+                    dropped: rearmed,
                 })
             }
         };
@@ -2972,7 +2987,8 @@ mod tests {
     /// to every P-frame, and FFmpeg 6.1's MP4 muxer takes no VP8.
     fn vp8_layers(name: &str, frames: u32) -> std::path::PathBuf {
         let path = temp_dir_for(name).join("layers.mkv");
-        let codec = ff::encoder::find_by_name("libvpx").unwrap();
+        let codec = ff::encoder::find_by_name("libvpx")
+            .expect("no libvpx encoder: the Tier 1 tests need FFmpeg built with --enable-libvpx");
         // Through our own handle, as `encode::remux_to_matroska` writes.
         let file = std::fs::File::create(&path).unwrap();
         let stream = ff::format::context::StreamIo::from_write_seek(file).unwrap();
@@ -3321,9 +3337,13 @@ mod tests {
     /// after frame 30 is frame 31, then 32, though 31's packet was
     /// skipped; an exact seek to frame 61 after frame 60 is frame 61;
     /// and frame 92, caught up to after 90 with a skip of two frames that
-    /// skipped 91, starts a run of its own. Control: the same reads with
+    /// skipped 91, starts a run of its own. After a catch-up to frame 60
+    /// that follows frame 30, with nothing decoded since, an exact seek
+    /// half way through frame 31 is frame 31, and a catch-up back to 31
+    /// reads 31 then 32. Control: the same reads with
     /// [`FfmpegVideo::end_rearm`] guarding nothing read 32 after 30, not
-    /// 61 for 61, and 92 as following 90.
+    /// 61 for 61, 92 as following 90, 30 for the seek to 31, and 32 then
+    /// 33 for the catch-up back to 31.
     #[test]
     fn a_frame_after_one_caught_up_to_is_found_again_where_it_may_have_been_skipped() {
         let frames = 120;
@@ -3367,6 +3387,42 @@ mod tests {
         reads(false).unwrap();
         let e = must_fail("guarding nothing", reads(true));
         eprintln!("control, guarding nothing: {e}");
+
+        // A catch-up to a later time ends the skip after frame 30, which
+        // skipped 31, with nothing decoded yet: what comes before the next
+        // frame may go back over 31. An exact seek half way through frame
+        // 31 is frame 31, and a catch-up back to frame 31 is frame 31,
+        // then 32.
+        let back = |unguarded: bool| -> Result<(), String> {
+            let span = frames_long(STRIDE as i64);
+            let mut v = opened(&path, 1, rearm(span, false), unguarded);
+            v.catch_up(Some(until(30)));
+            let a = seen(&next(&mut v)).0;
+            v.catch_up(Some(until(60)));
+            let (b, exactness) = match v.seek(until(32), SeekMode::Exact, &never).unwrap() {
+                SeekOutcome::Frame {
+                    frame, exactness, ..
+                } => (seen(&frame).0, exactness),
+                SeekOutcome::Stopped => panic!("stopped"),
+            };
+            let mut w = opened(&path, 1, rearm(span, false), unguarded);
+            w.catch_up(Some(until(30)));
+            let c = seen(&next(&mut w)).0;
+            w.catch_up(Some(until(60)));
+            w.catch_up(Some(until(31)));
+            let d = [next(&mut w), next(&mut w)].map(|f| seen(&f).0);
+            let read = (a, b, exactness, c, d);
+            match read {
+                (30, 31, Exactness::Exact, 30, [31, 32]) => Ok(()),
+                _ => Err(format!(
+                    "read (30; 31 sought after a catch-up to 60; 30; 31, 32 caught up to \
+                     after a catch-up to 60) as {read:?}"
+                )),
+            }
+        };
+        back(false).unwrap();
+        let e = must_fail("guarding nothing, back after a catch-up", back(true));
+        eprintln!("control, guarding nothing, back after a catch-up: {e}");
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

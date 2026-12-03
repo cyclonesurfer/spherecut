@@ -141,7 +141,9 @@ impl Default for VideoRequest {
 /// so whatever comes next finds its place again where it has to: a
 /// [`next_frame`](VideoDecode::next_frame) without a catch-up, a seek,
 /// or a catch-up to a time not after every packet skipped so, seeks back
-/// to just after the frame handed out before decoding on.
+/// to just after the frame handed out before decoding on. So do a seek,
+/// and a catch-up to an earlier time, made after a catch-up further on
+/// and before the next frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RearmSkip {
     /// How far past the time caught up to the skip goes on: at most the
