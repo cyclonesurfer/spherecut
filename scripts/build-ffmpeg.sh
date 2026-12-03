@@ -10,7 +10,8 @@
 #
 # The build has what Pat's Fedora FFmpeg uses (D2): VA-API and Vulkan
 # with libdrm, libx264, libx265, libdav1d, libsvtav1, libopus and
-# libvorbis, and libshaderc for the Vulkan filters where the tag's
+# libvorbis, plus libvpx, whose VP8 the media crate's Tier 1 seek tests
+# encode (Fedora's FFmpeg has it too), and libshaderc for the Vulkan filters where the tag's
 # configure lists --enable-libshaderc. FFmpeg 9 has none: it compiles
 # its Vulkan shaders at build time with glslc (configure's --glslc). The
 # n9.0.2 build was made without glslc, so its spirv_compiler is off and
@@ -26,7 +27,7 @@
 # On Ubuntu 24.04 it needs:
 #   sudo apt install build-essential git nasm pkg-config cmake libvulkan1 \
 #     libva-dev libdrm-dev libx264-dev libx265-dev libdav1d-dev \
-#     libsvtav1enc-dev libopus-dev libvorbis-dev libshaderc-dev
+#     libsvtav1enc-dev libopus-dev libvorbis-dev libvpx-dev libshaderc-dev
 # None of these changes what the system FFmpeg's bindings are built from.
 #
 # FFmpeg 8.1's Vulkan needs headers of 1.3.277 or later (Ubuntu 24.04 has
@@ -57,7 +58,7 @@ if [ -e "$prefix" ]; then
 fi
 
 missing=
-for lib in libva libva-drm libdrm x264 x265 dav1d SvtAv1Enc opus vorbis shaderc; do
+for lib in libva libva-drm libdrm x264 x265 dav1d SvtAv1Enc opus vorbis vpx shaderc; do
     pkg-config --exists "$lib" || missing="$missing $lib"
 done
 if [ -n "$missing" ]; then
@@ -103,7 +104,7 @@ git -c advice.detachedHead=false clone -q --depth 1 --branch "$tag" https://gith
 set -- --prefix="$prefix" --enable-shared --disable-static --disable-programs \
     --disable-doc --enable-gpl --enable-vaapi --enable-libx264 --enable-libx265 \
     --enable-libdav1d --enable-vulkan --enable-libdrm \
-    --enable-libopus --enable-libvorbis --enable-libsvtav1
+    --enable-libopus --enable-libvorbis --enable-libsvtav1 --enable-libvpx
 # FFmpeg 9 has no --enable-libshaderc (see the top), and its configure
 # refuses an option it doesn't know.
 if (cd "$src" && ./configure --help | grep -q -e --enable-libshaderc); then

@@ -10640,12 +10640,13 @@ each slice's merge sweeps the list.
   sample (restarts at 47 and 48), its ratio (0.187, 0.213, 0.246)
   against about −0.035 on either side, real or a shutter step caught
   mid-interval; the first runs' clip 9 analyses took 330.929 and 447.121
-  s, the strips 106 s apart, unexplained; `scripts/build-ffmpeg.sh`
-  configures FFmpeg without `--enable-libvpx`, so `cargo xtask compat
-  --test` against those builds would stop at media's `vp8_layers` tests
-  (`crates/media/src/seek.rs:2991`), while plain compat builds and
-  links; and `cargo doc --document-private-items` fails in four places
-  older than the slice. (as of 2026-12-03)
+  s, the strips 106 s apart, unexplained; an FFmpeg prefix that
+  `scripts/build-ffmpeg.sh` built before it took `--enable-libvpx`
+  (2026-12-03) has no VP8 encoder, so `cargo xtask compat --test`
+  against it stops at media's `vp8_layers` tests
+  (`crates/media/src/seek.rs:2991`): rebuild it with libvpx-dev
+  installed; and `cargo doc --document-private-items` fails in four
+  places older than the slice. (as of 2026-12-03)
 
 ## Next
 
@@ -10708,9 +10709,9 @@ each slice's merge sweeps the list.
    `m3/exposure`, stacked on M3.16 at f6718e7, its fix round's E1 to E31
    answered (its note above; D72, plan amendment 16). It merges after
    M3.16: its own gates, `cargo xtask check --merge`, compat against
-   FFmpeg 8.1.3 and 9.0.2 (plain compat builds and links; `--test`
-   against those builds would stop at media's `vp8_layers` tests, since
-   `scripts/build-ffmpeg.sh` leaves libvpx out, Known issues), and
+   FFmpeg 8.1.3 and 9.0.2 (`--test` on an 8.1.3 prefix built with
+   libvpx, which `scripts/build-ffmpeg.sh` now enables for media's
+   `vp8_layers` tests, Known issues), and
    `cargo xtask props --base f6718e7`, render's again since the round
    changed `render::seam::gain`; it owes no odin row, and M3.17 takes
    odin's decode of clip 9, the GPU strips at 8K on RADV and take 17's
