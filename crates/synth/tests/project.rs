@@ -1212,3 +1212,10 @@ fn moves(steps: &[Vec<f64>; 2]) -> Result<(), String> {
         ))
     }
 }
+
+#[test]
+#[ignore = "M3.15 unit (a)"]
+fn a_gained_spec_plants_its_gain_on_block_1() {
+    let _time = timed("a_gained_spec_plants_its_gain_on_block_1");
+    todo!()
+}

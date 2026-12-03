@@ -1375,3 +1375,10 @@ fn an_auto_ratio_whose_gains_arent_finite_is_refused() {
         );
     }
 }
+
+#[test]
+#[ignore = "M3.15 unit (a)"]
+fn an_auto_ratio_past_fixeds_reach_is_refused() {
+    let _time = timed("an_auto_ratio_past_fixeds_reach_is_refused");
+    todo!()
+}

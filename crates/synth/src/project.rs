@@ -19,6 +19,7 @@
 use std::path::Path;
 
 use glam::{DQuat, DVec3};
+use spherecut_core::FrameRate;
 use spherecut_core::project::{
     Analysed, AnalysisInput, DualFisheye, Edit, Gains, History, INITIAL_VIEW, Origin, Project,
     Sampling, Source, gains_basis,
@@ -352,6 +353,29 @@ pub fn x5_row_spec(roll_deg: f64) -> InsvSpec {
         calib: planted,
         ..rung3
     }
+}
+
+/// The exposure match's twin (M3 plan 16): [`x5_row_spec`]`(0.0)`'s
+/// camera, binding and pattern composed at `[side; 2]`, as
+/// `x5_like_spec` composes at its side; `frames` frames at `rate`;
+/// [`Records::x5_like`] of the same calibration at that count and rate,
+/// an exposure item a frame; block 1's lens, track 0's under the
+/// reversed binding, given the linear gain `gain` by channel through its
+/// [`crate::lens::LensTruth::gain`], track 1's left at ones; no LRV; and
+/// a name of its own, `VID_20250101_120000_00_015.insv`, which a test
+/// writing two such files into one folder changes through
+/// [`InsvSpec::name`].
+///
+/// A test plants the rest before [`write_insv`]: record 4's steps by
+/// editing `records.exposure[i].seconds` ([`Records::exposure`]), an LRV
+/// by setting `lrv: Some(LrvSpec { side, quality })`
+/// ([`crate::insv::LrvSpec`], at the master's rate rule), a keyframe
+/// interval by [`InsvSpec::keyint`], and lens 1's late start by `fault:
+/// Some(InsvFault::StartPtsDiffer)`
+/// ([`crate::insv::InsvFault::StartPtsDiffer`]).
+#[expect(unused_variables, reason = "M3.15 unit (a) writes the body")]
+pub fn gained_spec(side: u32, frames: u32, rate: FrameRate, gain: [f64; 3]) -> InsvSpec {
+    todo!("M3.15 unit (a)")
 }
 
 /// Rung 3's spec ([`InsvSpec::rung3`]) whose lens pictures move from

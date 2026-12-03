@@ -705,3 +705,10 @@ fn rung4_auto_twin_holds_its_gains_with_its_frame() {
         },
     );
 }
+
+#[test]
+#[ignore = "M3.15 unit (d)"]
+fn rung4_auto_twin_matches_its_zero_phase_track() {
+    let _time = timed("rung4_auto_twin_matches_its_zero_phase_track");
+    todo!()
+}

@@ -12,6 +12,7 @@ pub mod app;
 pub mod curves;
 pub mod doc;
 pub mod export;
+pub mod exposure;
 pub mod fine_tune;
 pub mod inspector;
 pub mod jobs;

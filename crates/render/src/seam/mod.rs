@@ -17,6 +17,7 @@
 //! shader it measures (4.1 rule 2).
 
 pub mod fit;
+pub mod gain;
 pub mod predict;
 pub mod reading;
 pub mod shifts;

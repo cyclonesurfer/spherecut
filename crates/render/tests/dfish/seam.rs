@@ -1230,3 +1230,9 @@ fn codings(kinds: &[Kind], color: ColorInfo) -> Vec<[Frame; 2]> {
             .collect()
     })
 }
+
+#[test]
+#[ignore = "M3.15 unit (a)"]
+fn the_estimators_ratio_agrees_on_gpu_and_cpu_strips() {
+    todo!()
+}
