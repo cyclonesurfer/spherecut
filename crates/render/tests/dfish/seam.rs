@@ -1401,8 +1401,9 @@ fn strips_agree(a: [Option<f64>; 3], b: [Option<f64>; 3]) -> Result<(), String> 
 
 /// The estimator reads the same ratio from the GPU's strips as from the
 /// CPU's (M3 plan 16, 4.1 rule 2; D72: the analyses take the GPU's
-/// strips in production and the estimator's tests the CPU's, the CPU in
-/// production being D72's Considered): the
+/// strips wherever a device opens and the CPU's only where none does,
+/// the estimator's tests take the CPU's, and the CPU as production's own
+/// path is D72's Considered): the
 /// exposure match's gained pair ([`gained_lens_1`] beside the far
 /// `SeamLines` pair's lens 0), its strips drawn on lavapipe by a
 /// `StillRenderer` of the test's own at `StripSpec::TIER1` and taken by
