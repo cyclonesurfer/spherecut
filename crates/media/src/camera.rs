@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use spherecut_camera::insta360::calib::{self, Generation};
+use spherecut_camera::insta360::frame_times;
 use spherecut_camera::insta360::known::Known;
 use spherecut_camera::insta360::limits::MAX_METADATA;
 use spherecut_camera::insta360::{
@@ -536,9 +537,50 @@ pub enum ExposureRecordError {
 /// camera's [`spherecut_camera::insta360::frame_times`], called and never
 /// copied. It decodes nothing, and runs on a job's thread, never the
 /// UI's.
-#[expect(unused_variables, reason = "M3.15 unit (a) writes the body")]
+///
+/// A file with no trailer is [`ExposureRecordError::NoTrailer`]; one
+/// whose trailer lists no record 4 or no record 1 is
+/// [`ExposureRecordError::NoRecord`]; a file, a trailer, a record or a
+/// parse that fails is [`ExposureRecordError::Unreadable`] with its
+/// error's words; and frames that can't be placed are
+/// [`ExposureRecordError::NotPlaced`]. No error names the path: the
+/// caller knows which file it asked about.
 pub fn exposure_record(path: &Path) -> Result<ExposureRecord, ExposureRecordError> {
-    todo!("M3.15 unit (a)")
+    spherecut_core::may_block("reading an Insta360 file's exposure record");
+    let unreadable = ExposureRecordError::Unreadable;
+    let mut f = File::open(path).map_err(|e| unreadable(format!("it can't be opened: {e}")))?;
+    let len = f
+        .metadata()
+        .map_err(|e| unreadable(format!("its length can't be read: {e}")))?
+        .len();
+    let trailer = match read_trailer(&mut f, len) {
+        Ok(Some(t)) => t,
+        Ok(None) => return Err(ExposureRecordError::NoTrailer),
+        Err(e) => return Err(unreadable(format!("its Insta360 trailer: {e}"))),
+    };
+    let mut record = |id: u8, max: usize| {
+        read_record(&mut f, &trailer, id, max)
+            .map_err(|e| unreadable(format!("its trailer's record {id}: {e}")))
+    };
+    let exposure = record(EXPOSURE, MAX_EXPOSURE)?;
+    let metadata = record(METADATA, MAX_METADATA)?;
+    let (Some(exposure), Some(metadata)) = (exposure, metadata) else {
+        return Err(ExposureRecordError::NoRecord);
+    };
+    let exposure = parse_exposure(&exposure)
+        .map_err(|e| unreadable(format!("its exposure record (4): {e}")))?;
+    let metadata = parse_metadata(&metadata)
+        .map_err(|e| unreadable(format!("its metadata (record 1): {e}")))?;
+    let clock = frame_times(&exposure, &metadata)
+        .map_err(|e| ExposureRecordError::NotPlaced(e.to_string()))?;
+    Ok(ExposureRecord {
+        shutter_s: exposure
+            .get(clock.i0..)
+            .unwrap_or_default()
+            .iter()
+            .map(|e| e.seconds)
+            .collect(),
+    })
 }
 
 /// The file at `open` with its trailer; why not, in words naming it as

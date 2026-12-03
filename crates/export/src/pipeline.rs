@@ -1323,9 +1323,9 @@ fn placement(info: &VideoStreamInfo) -> (Placement, Vec<Warning>) {
 /// Where the decode stage's frames were decoded: the last frame's path,
 /// and the first fallback to software (D3).
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Seen {
-    path: &'static str,
-    fallback: Option<Fallback>,
+pub(crate) struct Seen {
+    pub(crate) path: &'static str,
+    pub(crate) fallback: Option<Fallback>,
 }
 
 impl Default for Seen {
@@ -1345,7 +1345,7 @@ impl Seen {
     /// camera's pair's or an equirect source's one stream's, and the
     /// fallback the first of either lens, its reason led by the lens's
     /// `label` where it has one ([`lens_reason`]).
-    fn saw(&mut self, frame: &VideoFrame, lens: usize, label: Option<&str>) {
+    pub(crate) fn saw(&mut self, frame: &VideoFrame, lens: usize, label: Option<&str>) {
         let path = match &frame.decoded_on {
             DecodePath::Software { .. } => SOFTWARE,
             DecodePath::Hardware { kind } => kind.ffmpeg_name(),
