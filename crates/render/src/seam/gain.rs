@@ -22,10 +22,10 @@
 //! whose difference form passes a constant bit for bit. A segment
 //! restarts at each of record 4's shutter steps past [`STEP_LN`]
 //! ([`restarts`]). Every stored ratio keeps within [`LOG_RATIO_MAX`],
-//! ln 16, the bound core's validate gives an Auto track once M3.15 unit
-//! (a) sets it there, the stored f32 within [`LOG_RATIO_MAX_F32`]
-//! ([`to_f32`]). [`seam_step`] is rung 1's step across the seam before
-//! and after a pair of gains.
+//! ln 16, the bound core's validate gives an Auto track once
+//! M3.15 unit (a) sets it there, the stored f32 within
+//! [`LOG_RATIO_MAX_F32`] ([`to_f32`]). [`seam_step`] is rung 1's step
+//! across the seam before and after a pair of gains.
 //!
 //! Its tests sample hand-built [`Strips`] or the CPU reference, never the
 //! WGSL under test (4.1 rule 2).

@@ -16,7 +16,7 @@
 //! through `cargo xtask hw-test --no-tier1 --only <name>`. Their Tier 1
 //! halves, `the_step_gate_needs_two_windows` and
 //! `p_gains_numbers_are_read_by_block_and_by_track`, run in every
-//! `cargo test`.
+//! `cargo test` once M3.15 unit (d) fills them.
 //!
 //! M3.15 unit (d) builds it.
 
