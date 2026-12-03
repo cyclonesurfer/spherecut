@@ -57,8 +57,8 @@ use super::common::rung1::{
 use super::common::{Frame, Kind, color, frame};
 use super::{
     CPU_FLOOR_DB, CPU_MARGIN_DB, CPU_MAX_CHANNEL, IDEAL_MARGIN_DB, Mode, PairSource, Row, Run,
-    Stitched, UPDATE, bless, diff_dir_beside, eotf, gpu, max_diff, num, oetf, pair_geometry,
-    psnr_in, psnr_of, run_these, sides, unit, view_about,
+    Stitched, UPDATE, bless, diff_dir_beside, eotf, gpu, max_diff, oetf, pair_geometry, psnr_in,
+    psnr_of, run_these, sides, unit, view_about,
 };
 
 /// Where these rows' images and manifest live.
@@ -145,10 +145,14 @@ fn render(
 }
 
 /// `v` strictly below `bound`, as [`Run::over`] holds a value strictly
-/// above one: 10.5's "step < 1 LSB" and "under 1 LSB".
+/// above one: 10.5's "step < 1 LSB" and "under 1 LSB". The bound goes
+/// into the manifest as the code holds it, unrounded, since four places
+/// would write ln 1.01 (0.009950330853168092) as 0.01, a bound looser
+/// than the one held; every other bound here (1 LSB, 0.03°) is written
+/// the same at four places.
 fn under(run: &mut Run<'_>, key: &str, v: f64, bound: f64) -> bool {
     run.measure(key, v);
-    run.threshold(&format!("{key}_under"), num(bound));
+    run.threshold(&format!("{key}_under"), json!(bound));
     let ok = v < bound;
     if !ok {
         run.fail(format!("{key} is {v:.4}, not under {bound}"));
@@ -927,6 +931,35 @@ fn dfish_exposure_match(run: &mut Run<'_>) {
     );
 }
 
+/// The exposure arm's bound on the estimator's miss, ln 1.01, goes into
+/// the manifest as the bound held ([`under`]): a miss of 0.00997, past
+/// ln 1.01 (0.009950330853168092) and short of 0.01, fails, and the
+/// threshold recorded reads ln 1.01, never the 0.01 that four places make
+/// of it.
+///
+/// Control: the same check on a threshold recorded at four places, as
+/// the manifest keeps a measured value (`super::num`), fails.
+#[test]
+fn the_miss_bound_goes_into_the_manifest_as_held() {
+    let s = super::scratch("under");
+    let mut run = Run::at(gpu(), Mode::Golden { bless: false }, &s.dir, &s.diffs);
+    run.begin("a_row");
+    let bound = 1.01_f64.ln();
+    assert!(!under(&mut run, "miss", 0.00997, bound));
+    assert_eq!(run.failures.len(), 1, "{:?}", run.failures);
+    let as_held = |run: &Run<'_>, key: &str| run.thresholds[key] == json!(bound);
+    assert!(as_held(&run, "miss_under"), "{:?}", run.thresholds);
+    run.threshold("four_places_under", super::num(bound));
+    must_fail(
+        "the bound recorded at four places",
+        as_held(&run, "four_places_under"),
+    );
+    eprintln!(
+        "the miss bound: recorded {}; at four places {}",
+        run.thresholds["miss_under"], run.thresholds["four_places_under"]
+    );
+}
+
 /// The feather's bins of angle from the seam, in degrees: 10.5's 0.45°,
 /// a pixel's span at a 256² view's centre.
 const FEATHER_BIN_DEG: f64 = 0.45;
@@ -1342,7 +1375,8 @@ fn codings(kinds: &[Kind], color: ColorInfo) -> Vec<[Frame; 2]> {
 
 /// How far the GPU's strips may move the estimator's ratio from the
 /// CPU's, a channel: the GPU's strips hold f16, 2⁻¹¹ a value, under a
-/// median (`StillRenderer::strips`; M3.15 design open question 6).
+/// median (`StillRenderer::strips`, which the window's and the agent's
+/// analyses read wherever a device opens; D72).
 const STRIPS_AGREE: f64 = 0.002;
 
 /// Whether `a` and `b`, the estimator's ratios by channel, are both
@@ -1366,7 +1400,9 @@ fn strips_agree(a: [Option<f64>; 3], b: [Option<f64>; 3]) -> Result<(), String> 
 }
 
 /// The estimator reads the same ratio from the GPU's strips as from the
-/// CPU's (M3 plan 16, 4.1 rule 2; M3.15 design open question 6): the
+/// CPU's (M3 plan 16, 4.1 rule 2; D72: the analyses take the GPU's
+/// strips in production and the estimator's tests the CPU's, the CPU in
+/// production being D72's Considered): the
 /// exposure match's gained pair ([`gained_lens_1`] beside the far
 /// `SeamLines` pair's lens 0), its strips drawn on lavapipe by a
 /// `StillRenderer` of the test's own at `StripSpec::TIER1` and taken by
