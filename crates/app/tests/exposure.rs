@@ -294,9 +294,12 @@ fn retune(h: &mut H, label: &str, change: impl FnOnce(&mut Tune)) -> Instant {
     Instant::now()
 }
 
+/// The label of [`yaw`]'s step.
+const YAW_STEP: &str = "Lens B's yaw";
+
 /// Lens B's yaw stored 1° further: the track's basis moves.
 fn yaw(h: &mut H) -> Instant {
-    retune(h, "Lens B's yaw", |t| t.lenses[1].ypr_deg[0] += 1.0)
+    retune(h, YAW_STEP, |t| t.lenses[1].ypr_deg[0] += 1.0)
 }
 
 /// Passes for `span`, a frame apart: none may show an analysis running.
@@ -379,14 +382,20 @@ fn to_the_start(h: &mut H) {
 /// "Exposure match" step undone: stale again, no analysis over 2 s (an
 /// undo arms no rerun), and the step the one a redo makes again. (ii) A
 /// feather-only step: the track still current, no analysis over 2 s.
+/// (iv) A yaw step on top, the project saved, closed and opened again
+/// through File ▸ Open's path (the review's E3; D72): its history back
+/// with the yaw on top and the track stale, no analysis over 2 s with
+/// the quiet second [`QUIET`] long, and the project as it was opened.
 ///
 /// Controls, must fail: (iii) redone and undone again under
 /// `Controls::rerun_on_undo`, under which the undo arms the rerun, given
 /// to its "no analysis over 2 s" check; a yaw step under
 /// `Controls::exposure_quiet` `Some(ZERO)`, under which the analysis
-/// starts at once, given to the "nothing for 0.8 s" check; and a track
+/// starts at once, given to the "nothing for 0.8 s" check; a track
 /// stored by hand under the edited tune, after a yaw step, given to the
-/// stale check.
+/// stale check; and (iv) opened again under `Controls::rerun_on_load`,
+/// under which the load leaves the quiet count as `Reframe::let_go` left
+/// it, given to its "no analysis over 2 s" check.
 #[test]
 fn a_stale_track_is_used_until_a_quiet_second_reruns_it() {
     let _t = timed("a_stale_track_is_used_until_a_quiet_second_reruns_it");
@@ -500,8 +509,77 @@ fn a_stale_track_is_used_until_a_quiet_second_reruns_it() {
     let why = must_fail("a track under the edited tune", stale(&h));
     eprintln!("the stale check's control: {why}");
 
+    // (iv) Saved with a yaw on top that left the track stale, closed and
+    // opened again: the history comes back, and nothing starts.
+    yaw(&mut h);
+    until(&mut h, "(iv): stale", |h| stale(h).is_ok());
+    let folder = common::tmp().join("exposure-reopen");
+    elsewhere(|| {
+        std::fs::remove_dir_all(&folder).ok();
+        std::fs::create_dir_all(&folder).unwrap();
+    });
+    let p = folder.join("reopen.spherecut");
+    h.state_mut().state.save_to(p.clone(), false);
+    until(&mut h, "(iv): saved, clean", |h| {
+        let s = &h.state().state;
+        !s.reframe.saving()
+            && s.reframe
+                .doc
+                .as_ref()
+                .is_some_and(|d| !d.dirty() && d.path.as_deref() == Some(p.as_path()))
+    });
+    let steps = done(&h);
+    reopened(&mut h, &p, steps);
+    nothing_for(&mut h, NONE_FOR).unwrap_or_else(|e| panic!("(iv): {e}"));
+    check("(iv) as it was opened", as_opened(&h, steps));
+    // Its control: opened again under rerun_on_load.
+    h.state_mut().state.controls.rerun_on_load = true;
+    reopened(&mut h, &p, steps);
+    let why = must_fail("(iv) under rerun_on_load", nothing_for(&mut h, NONE_FOR));
+    eprintln!("(iv)'s control: {why}");
+    landed(&mut h, steps, 1, "(iv)'s control's answer");
+
     drop(h);
     unmark_ui_thread();
+}
+
+/// The project at `p` closed and opened again through File ▸ Open's
+/// path, with the quiet count back at [`QUIET`], until it is stitched
+/// and its Exposure line shows the stale note, its history of `steps`
+/// steps kept, the yaw on top.
+fn reopened(h: &mut H, p: &Path, steps: usize) {
+    h.state_mut().state.close_project();
+    until(h, "closed", |h| {
+        let s = &h.state().state;
+        s.reframe.doc.is_none() && !s.reframe.saving()
+    });
+    h.state_mut().state.controls.exposure_quiet = None;
+    h.state_mut().state.open(p.to_path_buf());
+    until(h, "opened again", |h| {
+        let s = &h.state().state;
+        !s.reframe.loading() && s.reframe.doc.is_some()
+    });
+    assert_eq!(done(h), steps, "the history kept");
+    assert_eq!(undo_label(h).as_deref(), Some(YAW_STEP), "the yaw on top");
+    common::until_stitched(h);
+    until(h, "the stale note again", |h| stale(h).is_ok());
+}
+
+/// Whether the project is as it was opened: `steps` steps, the yaw on
+/// top, unchanged since the load.
+fn as_opened(h: &H, steps: usize) -> Result<(), String> {
+    let doc = h.state().state.reframe.doc.as_ref().expect("a project");
+    if done(h) != steps || undo_label(h).as_deref() != Some(YAW_STEP) {
+        return Err(format!(
+            "{} steps, {steps} opened; on top {:?}",
+            done(h),
+            undo_label(h)
+        ));
+    }
+    if doc.dirty() {
+        return Err(format!("changed since the load: {:?}", undo_label(h)));
+    }
+    Ok(())
 }
 
 /// The stored Fixed gains' ratio, lens A's over lens B's, within 1 % of

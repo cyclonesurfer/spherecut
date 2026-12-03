@@ -406,6 +406,13 @@ pub struct Controls {
     /// track stale, as by an edit's step: the control of the tests that
     /// hold it armed by an edit alone. The app never sets it.
     pub rerun_on_undo: bool,
+    /// A saved project opened leaves the quiet rerun's count as
+    /// `Reframe::let_go` left it, as before M3.15's fix round (the
+    /// review's E3), so that the first pass arms the rerun when the
+    /// history comes back with a step on top that left the track stale:
+    /// the control of the tests that open a saved project and see no
+    /// rerun. The app never sets it.
+    pub rerun_on_load: bool,
     /// The Exposure line is laid out on one row, `ui.horizontal` in
     /// `horizontal_wrapped`'s place, where its words run past a narrow
     /// pane's edge: the control of stitch_pane.rs's

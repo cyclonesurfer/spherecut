@@ -740,7 +740,8 @@ fn unmeasured_line(log_ratio: [Option<f64>; 3]) -> String {
 }
 
 /// The quiet rerun (M3 plan 16), each pass with a camera's pair: when the
-/// project's revision differs from the last pass's, the count starts
+/// project's revision differs from the last pass's (a saved project's
+/// load sets it as loaded, [`loaded`]), the count starts
 /// again, and the rerun is armed if the stored track is stale and the
 /// revision was made by a recorded step (`undo_step().after` is it; an
 /// undo and a redo each make a revision of their own, which it isn't),
@@ -959,6 +960,29 @@ pub(crate) fn opened(s: &mut AppState) {
     if s.exposure_on_open {
         analyse(s);
     }
+}
+
+/// A saved project opened (the load's arm, `poll_loading`, once its doc
+/// is set): the quiet count starts from the project's revision as
+/// loaded, not armed, so that its first pass sees no new revision and
+/// arms no rerun, even when its history comes back with a step on top
+/// that left the Auto track stale (the review's E3; D72): opening a
+/// saved project never arms the rerun, and Analyse reruns a stale track.
+/// The next recorded step arms it as any does. Under
+/// `Controls::rerun_on_load` the count is left as `Reframe::let_go` left
+/// it.
+pub(crate) fn loaded(s: &mut AppState) {
+    if s.controls.rerun_on_load {
+        return;
+    }
+    let Some(doc) = &s.reframe.doc else {
+        return;
+    };
+    let revision = doc.project.revision();
+    let q = &mut s.reframe.stitch.exposure.quiet;
+    q.revision = Some(revision);
+    q.since = None;
+    q.armed = false;
 }
 
 /// Cancel: the analysis's flag set, which its stand-aside and its
@@ -1621,6 +1645,92 @@ mod tests {
         s.controls.exposure_quiet = Some(Duration::from_secs(3600));
         let_jobs_go(&mut s.reframe.stitch, &mut threads);
         hold.release();
+    }
+
+    /// A test's own directory, removed with what it holds when dropped,
+    /// so also when the test fails.
+    struct TempDir(std::path::PathBuf);
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).ok();
+        }
+    }
+
+    /// The project's jobs polled, as the window's pass polls them, until
+    /// `done` holds, or 10 s, saying `what`.
+    fn until_ticked(s: &mut AppState, what: &str, done: impl Fn(&AppState) -> bool) {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            s.reframe_tick();
+            if done(s) {
+                return;
+            }
+            assert!(Instant::now() < end, "{what}: not within 10 s");
+            std::thread::yield_now();
+        }
+    }
+
+    /// The project saved at `path` opened again through the app's own
+    /// load, as File ▸ Open opens it, its jobs polled until it is open.
+    fn reopened(s: &mut AppState, path: &std::path::Path) {
+        s.open(path.to_path_buf());
+        until_ticked(s, "opened again", |s| {
+            !s.reframe.loading() && s.reframe.doc.is_some()
+        });
+    }
+
+    /// A saved project opened again arms no quiet rerun (the review's
+    /// E3; D72), though its history comes back with the yaw that left its
+    /// Auto track stale on top, which in the session arms it: saved
+    /// through `AppState::save_to` and opened through `AppState::open`,
+    /// the history kept, the track stale, one pass after the load, not
+    /// armed. Controls, each must fail: the same yaw in the session, not
+    /// armed; the file opened again under `Controls::rerun_on_load`,
+    /// which leaves the count as `Reframe::let_go` left it, not armed.
+    #[test]
+    fn a_saved_project_opened_again_arms_no_rerun() {
+        let mut app = camera_app("reopen", 100);
+        let s = &mut app.state;
+        let track = auto_track(s, &stored(s).tune);
+        store(s, "An Auto track", None, Some(track));
+        poll(s);
+        turn_lens_b(s, 1.0);
+        poll(s);
+        let why = must_fail("the yaw in the session", not_armed(s));
+        eprintln!("the yaw in the session: {why}");
+
+        let dir = std::env::temp_dir().join(format!(
+            "spherecut-app-exposure-reopen-{}",
+            std::process::id()
+        ));
+        let _guard = TempDir(dir.clone());
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!(
+            "reopen.{}",
+            spherecut_core::project::file::EXTENSION
+        ));
+        s.save_to(path.clone(), false);
+        until_ticked(s, "saved", |s| {
+            !s.reframe.saving() && s.reframe.doc.as_ref().is_some_and(|d| !d.dirty())
+        });
+        let steps = done(s);
+        let top = labels(s).last().cloned();
+
+        reopened(s, &path);
+        assert_eq!(done(s), steps, "the history kept");
+        assert_eq!(labels(s).last().cloned(), top, "the yaw on top");
+        assert!(line(s).stale, "the track stale");
+        poll(s);
+        not_armed(s).unwrap();
+        assert!(!s.reframe.doc.as_ref().unwrap().dirty(), "clean");
+
+        s.controls.rerun_on_load = true;
+        reopened(s, &path);
+        assert_eq!(done(s), steps, "the control: the history kept");
+        poll(s);
+        let why = must_fail("opened under rerun_on_load", not_armed(s));
+        eprintln!("rerun_on_load: {why}");
     }
 
     /// Whether an analysis runs that isn't the one whose cancel flag is
