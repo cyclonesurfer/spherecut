@@ -250,7 +250,10 @@ pub fn run(args: GuiArgs) -> Result<(), GuiError> {
 /// reads, and the smoke run's `smoke` driver, if any, given to the app:
 /// the export's device ([`ExportDevice::ENV`](crate::export::ExportDevice::ENV)) and
 /// the stitch profile root ([`crate::profile::root_for`]'s: none under
-/// a smoke run, so that a smoke run reads and writes no stitch profile).
+/// a smoke run, so that a smoke run reads and writes no stitch profile),
+/// and whether a new camera project starts its exposure analysis
+/// (`AppState::exposure_on_open`: not under a smoke run, whose steps are
+/// its script's).
 /// The smoke tests' app is made through it too, with an environment of
 /// their own, so that they hold the root `run` gives (the M3.16
 /// review's P4).
@@ -265,6 +268,7 @@ pub fn configure(
             .as_deref(),
     );
     app.state.profile_root = crate::profile::root_for(&var, smoke.is_some());
+    app.state.exposure_on_open = smoke.is_none();
     app.smoke = smoke;
 }
 

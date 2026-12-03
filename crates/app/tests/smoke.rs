@@ -11,15 +11,18 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use common::{
     InsvRun, insv_run, insv_run_within, read_json, smoke_app, smoke_app_with, smoke_docs,
     undocumented,
 };
+use egui::Role;
 use egui_kittest::Harness;
-use spherecut_app::notices::NoticeKind;
+use egui_kittest::kittest::{NodeT, Queryable};
+use spherecut_app::exposure::{EXPOSURE, EXPOSURE_STEP, Hold, pending};
+use spherecut_app::notices::{NoticeAction, NoticeKind};
 use spherecut_app::smoke::{
     EXPORT_SPAN, SCHEMA, SCREENSHOT_WIDTH, SmokeArgs, SmokeDriver, SmokeExport,
 };
@@ -671,14 +674,31 @@ fn turned_by(q: glam::DQuat, from: Orientation, deg: f64) -> bool {
 /// home holds a stitch profile marked the camera's default
 /// (`common::mark_smoke_default`): a smoke run has no stitch profile
 /// root, so each project opens with no step of the default's and no
-/// notice of it (the M3.16 review's P4).
+/// notice of it (the M3.16 review's P4), and no exposure analysis
+/// (`AppState::exposure_on_open` unset).
+///
+/// Then the third run's app is configured again with no smoke run, as
+/// `run` configures a window: it has the root and the default analysis
+/// set, and the small file opened again opens with its default's step
+/// and starts its analysis, which waits at an exposure hold of the
+/// test's (`Controls::exposure_hold`) while the test reads the project
+/// with the default's step alone: clean, the Profile notice offering its
+/// Undo. Released, the analysis lands as one "Exposure match" step on
+/// top of the default's (M3 plan 16's default; open question 28): the
+/// steps the default's and "Exposure match", the project dirty, the
+/// notice's Undo gone. Undone, the default's step is on top again and
+/// its Undo offered. The "no default" check reads a project whose top
+/// step is "Exposure match" as it stood before that step.
 ///
 /// Controls: each document given to the other's checks, the first's to
 /// the third's too; the unturned first view given to the yaw's check; a
-/// key the docs don't name given to the docs' check; and the third
-/// run's app configured again with no smoke run, which has the root and
-/// opens the small file again with its default, given to the "no
-/// default" check.
+/// key the docs don't name given to the docs' check; the third run's
+/// app, before it is configured again, given to the "set with no smoke
+/// run" check; the held phase's one step and clean project given to the
+/// landed phase's checks of two steps and of a dirty project; and the
+/// third run's app configured again with no smoke run, which has the
+/// root and opens the small file again with its default, given to the
+/// "no default" check.
 #[test]
 fn the_smoke_run_plays_a_camera_file_stitched_and_as_raw_lenses() {
     let gpu = common::gpu();
@@ -703,8 +723,9 @@ fn the_smoke_run_plays_a_camera_file_stitched_and_as_raw_lenses() {
     .expect("a camera's source");
     assert_eq!(twin.camera, made.camera, "the 3 s twin's camera");
     // A project that opened with no default: no step of an apply, no
-    // "Opened with" notice, and as many edits as the run made.
-    let no_default = |project: &Project,
+    // "Opened with" notice, and as many edits as the run made, its
+    // project at `revision`.
+    let no_default = |revision: u64,
                       labels: &[String],
                       notice: Option<&str>,
                       edits: u64|
@@ -716,11 +737,8 @@ fn the_smoke_run_plays_a_camera_file_stitched_and_as_raw_lenses() {
         let opened_with = notice.is_some_and(|w| w.starts_with(profile::OPENED_WITH));
         if !applied.is_empty() || opened_with {
             Err(format!("the steps {applied:?}, the notice {notice:?}"))
-        } else if project.revision() != edits {
-            Err(format!(
-                "revision {}, not {edits}: {labels:?}",
-                project.revision()
-            ))
+        } else if revision != edits {
+            Err(format!("revision {revision}, not {edits}: {labels:?}"))
         } else {
             Ok(())
         }
@@ -754,7 +772,7 @@ fn the_smoke_run_plays_a_camera_file_stitched_and_as_raw_lenses() {
         profile_notice,
         ..
     } = insv_run(&gpu, &yawed);
-    if let Err(e) = no_default(&project, &labels, profile_notice.as_deref(), 1) {
+    if let Err(e) = no_default(project.revision(), &labels, profile_notice.as_deref(), 1) {
         panic!("the stitched run: {e}");
     }
     eprintln!("{}", serde_json::to_string_pretty(&doc).unwrap());
@@ -818,7 +836,7 @@ fn the_smoke_run_plays_a_camera_file_stitched_and_as_raw_lenses() {
         ..
     } = insv_run(&gpu, &lensed);
     assert!(unturned.is_none(), "no yaw, no edit");
-    if let Err(e) = no_default(&project, &labels, profile_notice.as_deref(), 0) {
+    if let Err(e) = no_default(project.revision(), &labels, profile_notice.as_deref(), 0) {
         panic!("the raw lenses' run: {e}");
     }
     assert_eq!(lens_doc["ok"], true, "{lens_doc}");
@@ -893,44 +911,159 @@ fn the_smoke_run_plays_a_camera_file_stitched_and_as_raw_lenses() {
     lost_part_way(&lost_doc["result"]).unwrap();
     let why = must_fail("the run stitched throughout", lost_part_way(r));
     eprintln!("stitched throughout: {why}");
-    let ended = |h: &Harness<'_, SpherecutApp>| -> Result<(), String> {
+    // The steps below the cursor, the project's revision, whether it is
+    // dirty and the Profile notice's action.
+    let history = |h: &Harness<'_, SpherecutApp>| {
         let s = &h.state().state;
-        let doc = s.reframe.doc.as_ref().ok_or("no project")?;
+        let doc = s.reframe.doc.as_ref().expect("a project");
         let labels: Vec<String> = doc.history.steps()[..doc.history.cursor()]
             .iter()
             .map(|st| st.label.clone())
             .collect();
-        let notice = s.notices.get(&NoticeKind::Profile).map(|n| n.what.as_str());
-        no_default(&doc.project, &labels, notice, 0)
+        let action = s.notices.get(&NoticeKind::Profile).and_then(|n| n.action);
+        (labels, doc.project.revision(), doc.dirty(), action)
+    };
+    // The "no default" check of the project as it stood before an
+    // "Exposure match" step on top, if any: a step is one revision.
+    let ended = |h: &Harness<'_, SpherecutApp>| -> Result<(), String> {
+        let (mut labels, mut revision, _, _) = history(h);
+        if labels.last().is_some_and(|l| l == EXPOSURE_STEP) {
+            labels.pop();
+            revision -= 1;
+        }
+        let notice = h
+            .state()
+            .state
+            .notices
+            .get(&NoticeKind::Profile)
+            .map(|n| n.what.as_str());
+        no_default(revision, &labels, notice, 0)
     };
     if let Err(e) = ended(&h) {
         panic!("the run stitched but for a few passes: {e}");
     }
 
+    // The default analysis: unset on the run's app, which `smoke_app`
+    // configures with its driver, and set once configured with none.
+    let set = |h: &Harness<'_, SpherecutApp>| -> Result<(), String> {
+        if h.state().state.exposure_on_open {
+            Ok(())
+        } else {
+            Err("exposure_on_open unset".into())
+        }
+    };
+    assert!(
+        !h.state().state.exposure_on_open,
+        "a smoke run's app starts no analysis on open"
+    );
+    let why = must_fail("the smoke run's app read as set with no smoke run", set(&h));
+    eprintln!("  control: the smoke run's app: {why}");
+
     // The control: the same app configured with no smoke run has the
-    // root, and the small file opened again opens with its default.
+    // root and the default analysis, and the small file opened again
+    // opens with its default, then starts its analysis, held at an
+    // exposure hold until the test has read the default's step alone.
     spherecut_app::run::configure(h.state_mut(), None, common::smoke_vars);
     assert_eq!(
         h.state().state.profile_root.as_deref(),
         Some(root.as_path()),
         "the root with no smoke run"
     );
+    set(&h).unwrap();
+    let hold = Arc::new(Hold::new());
+    h.state_mut().state.controls.exposure_hold = Some(Arc::clone(&hold));
     let small = common::insv_small();
     let s = &mut h.state_mut().state;
     s.open(small.to_path_buf());
     if s.reframe.confirm.is_some() {
         s.answer_confirm(false);
     }
-    common::step_until(&mut h, wait, "the small file opened again", |a| {
-        a.state.stitched()
-            && a.state
-                .reframe
-                .doc
-                .as_ref()
-                .is_some_and(|d| d.media().is_some_and(|m| m.path == small) && !d.dirty())
+    common::step_until(
+        &mut h,
+        wait,
+        "the small file opened again, its analysis held",
+        |a| {
+            a.state.stitched()
+                && a.state
+                    .reframe
+                    .doc
+                    .as_ref()
+                    .is_some_and(|d| d.media().is_some_and(|m| m.path == small))
+                && hold.waiting() == 1
+        },
+    );
+    let (first_labels, _, first_dirty, first_action) = history(&h);
+    assert!(
+        matches!(first_labels.as_slice(), [d] if d.starts_with(profile::APPLY_PROFILE)),
+        "the default's step alone: {first_labels:?}"
+    );
+    assert!(!first_dirty, "clean after the default's step");
+    assert_eq!(first_action, Some(NoticeAction::UndoProfile));
+
+    // Released: the analysis lands as a step of its own on top.
+    hold.release();
+    common::step_until(&mut h, wait, "the small file's analysis", |a| {
+        !pending(&a.state)
     });
+    // The line read through its words, the Stitch tab brought forward.
+    h.get_by_role_and_label(Role::Button, "Stitch")
+        .click_accesskit();
+    let began = Instant::now();
+    while h.query_by_label(EXPOSURE).is_none() {
+        assert!(began.elapsed() < wait, "no Exposure line within {wait:?}");
+        h.step();
+        common::pace(Duration::from_millis(5));
+    }
+    let line: Vec<String> = h
+        .get_by_label(EXPOSURE)
+        .query_all_by_role(Role::Label)
+        .filter_map(|n| n.accesskit_node().value())
+        .collect();
+    let (labels, _, dirty, action) = history(&h);
+    eprintln!("  insv_small's analysis: the line {line:?}; the steps {labels:?}");
+    let both = |labels: &[String]| -> Result<(), String> {
+        match labels {
+            [d, e] if d.starts_with(profile::APPLY_PROFILE) && e == EXPOSURE_STEP => Ok(()),
+            other => Err(format!("the steps {other:?}")),
+        }
+    };
+    let is_dirty = |dirty: bool| -> Result<(), String> {
+        if dirty {
+            Ok(())
+        } else {
+            Err("the project clean".into())
+        }
+    };
+    let top = h
+        .state()
+        .state
+        .reframe
+        .doc
+        .as_ref()
+        .and_then(|d| d.undo_label());
+    assert_eq!(top.as_deref(), Some(EXPOSURE_STEP), "{line:?}");
+    both(&labels).unwrap();
+    is_dirty(dirty).unwrap();
+    assert_eq!(action, None, "the notice's Undo gone");
+    let why = must_fail("the first phase's steps", both(&first_labels));
+    eprintln!("  control: {why}");
+    let why = must_fail("the first phase's dirty", is_dirty(first_dirty));
+    eprintln!("  control: {why}");
     let e = must_fail("the small file opened with no smoke run", ended(&h));
     eprintln!("  control: {e}");
+
+    // The analysis's step undone: the default's on top again, its Undo
+    // offered.
+    h.state_mut().state.undo();
+    common::step_until(&mut h, wait, "the default's step on top again", |a| {
+        let doc = a.state.reframe.doc.as_ref();
+        let action = a
+            .state
+            .notices
+            .get(&NoticeKind::Profile)
+            .and_then(|n| n.action);
+        doc.is_some_and(|d| d.history.cursor() == 1) && action == Some(NoticeAction::UndoProfile)
+    });
 }
 
 /// The watchdog's exit, as a test sees it: the status, on a channel.

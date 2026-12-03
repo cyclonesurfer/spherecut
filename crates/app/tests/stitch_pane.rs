@@ -26,6 +26,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{By, NodeT, Queryable};
 use glam::{DQuat, DVec3};
 use spherecut_app::doc::{Doc, with_angle};
+use spherecut_app::exposure::{ANALYSE, EXPOSURE, Hold, MATCH_NOW, STALE, pending};
 use spherecut_app::fine_tune::{
     CANCEL, DISTANCE_DRAG_STEP, ESTIMATE_DISTANCE, ESTIMATE_FRAMES, ESTIMATE_STEP, MEASURE_SEAM,
     MEASURING, NEEDS_PAIR, PAUSE_TO_MEASURE, Q_PER_POINT, SEAM_DRAG_STEP, STITCH_CHANGED,
@@ -47,7 +48,9 @@ use spherecut_app::viewer::{self, DrawKey};
 use spherecut_app::{AppState, SpherecutApp};
 use spherecut_boundary::sphere_rig;
 use spherecut_core::blocking::{OnBlock, mark_ui_thread_with, unmark_ui_thread};
-use spherecut_core::project::{AnyValue, DualFisheye, Edit, MediaId, Orient, Source, bounds, file};
+use spherecut_core::project::{
+    AnyValue, DualFisheye, Edit, Gains, MediaId, Orient, Source, bounds, file,
+};
 use spherecut_core::{StopToken, Time};
 use spherecut_media::backend::{FfmpegBackend, MediaBackend, NextFrame, VideoRequest};
 use spherecut_media::camera::status_word;
@@ -1688,19 +1691,32 @@ fn inside(rects: &[(String, Rect)], within: Rect) -> Result<(), String> {
 /// side column narrowed to a pane of about 100 points, and, at
 /// egui_tiles' least tile of 32 points, where they are taller than the
 /// pane, lie between its left and right edges ([`across_in_view`]).
+/// The Exposure line (M3.15) is held in each of its states, the quiet
+/// rerun's count an hour long so that none starts: Fixed, with Match
+/// now; a stale Auto track (`common::hand_auto`), with its note and
+/// Analyse; and its analysis running, held at an exposure hold of the
+/// test's, with Cancel. In each, the pane's controls are collected again
+/// and each brought into view, and the ratio's words and the stale note
+/// wrap inside the pane at full width and narrowed, and lie across it
+/// at the least tile. The analysis is cancelled and its hold released
+/// before the window goes.
+///
 /// Controls, each the same check on a layout that must fail: the fitted
 /// words as a row of Advanced's grid, as the pane drew them before R7
 /// (`AppState.controls.fitted_in_grid`), at 232 points and at 32; in the
 /// narrowed column, where a switch is wider than the pane (the M3.10
 /// review's R16), the upright's switch scrolled to, and the lower row's
-/// tabs, whose titles run past the window's edge; and at 32 points the
-/// fitted words judged whole.
+/// tabs, whose titles run past the window's edge; at 32 points the
+/// fitted words judged whole; and in the narrowed column the Exposure
+/// line laid on one row (`Controls::exposure_unwrapped`), its stale note
+/// judged.
 #[test]
 fn the_pane_fits_a_960_by_600_window() {
     let _t = timed("the_pane_fits_a_960_by_600_window");
     let gpu = common::gpu();
     let path = common::insv_small();
     let (_rs, mut h) = window(&gpu, Some(path));
+    h.state_mut().state.controls.exposure_quiet = Some(Duration::from_secs(3600));
     common::until_stitched(&mut h);
     tab(&mut h, "Stitch");
     h.state_mut().state.reframe.stitch.advanced = true;
@@ -1715,10 +1731,13 @@ fn the_pane_fits_a_960_by_600_window() {
         Role::RadioButton,
         Role::DisclosureTriangle,
     ];
-    let controls: Vec<(Role, String)> = pane(&h)
-        .query_all(By::new().predicate(move |n| roles.contains(&n.role())))
-        .filter_map(|n| Some((n.accesskit_node().role(), n.accesskit_node().label()?)))
-        .collect();
+    let collect = |h: &H| -> Vec<(Role, String)> {
+        pane(h)
+            .query_all(By::new().predicate(move |n| roles.contains(&n.role())))
+            .filter_map(|n| Some((n.accesskit_node().role(), n.accesskit_node().label()?)))
+            .collect()
+    };
+    let controls = collect(&h);
     eprintln!("{} controls: {controls:?}", controls.len());
     assert!(controls.len() >= 30, "{controls:?}");
     let window = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 600.0));
@@ -1751,6 +1770,54 @@ fn the_pane_fits_a_960_by_600_window() {
         pane(h).query_by_label(&word).is_none()
     });
 
+    // The Exposure line's states, each with its controls in view: Fixed,
+    // with Match now.
+    let line_has = |h: &H, role: Role, label: &str| {
+        h.get_by_label(EXPOSURE)
+            .query_by_role_and_label(role, label)
+            .is_some()
+    };
+    let in_view_all = |h: &mut H, state: &str| {
+        let controls = collect(h);
+        eprintln!("{state}: {} controls: {controls:?}", controls.len());
+        for (role, label) in &controls {
+            into_view(h, *role, label);
+        }
+    };
+    let fixed = [Edit::SetStitch {
+        media: media(&h),
+        tune: None,
+        gains: Some(Gains::Fixed { rgb: [[1.0; 3]; 2] }),
+        profile: None,
+    }];
+    store(&mut h, &fixed);
+    until(&mut h, "Fixed's Match now", |h| {
+        line_has(h, Role::Button, MATCH_NOW)
+    });
+    in_view_all(&mut h, "Fixed");
+    // A stale Auto track, with its note and Analyse.
+    common::hand_auto(&mut h, true);
+    until(&mut h, "the stale track's Analyse", |h| {
+        line_has(h, Role::Button, ANALYSE)
+    });
+    in_view_all(&mut h, "a stale track");
+    let ratio = "lens B / lens A:";
+    words_in_view(&mut h, ratio).unwrap();
+    words_in_view(&mut h, STALE).unwrap();
+    // Its analysis running, held, with Cancel.
+    let hold = Arc::new(Hold::new());
+    h.state_mut().state.controls.exposure_hold = Some(Arc::clone(&hold));
+    h.get_by_label(EXPOSURE)
+        .get_by_role_and_label(Role::Button, ANALYSE)
+        .click_accesskit();
+    until(&mut h, "the analysis held", |_| hold.waiting() == 1);
+    until(&mut h, "the analysis's Cancel", |h| {
+        line_has(h, Role::Button, CANCEL)
+    });
+    in_view_all(&mut h, "an analysis running");
+    words_in_view(&mut h, ratio).unwrap();
+    words_in_view(&mut h, STALE).unwrap();
+
     // The side column narrowed (R16): the pane narrower than a switch.
     let wide = pane(&h).rect().width();
     narrow_the_side(&mut h, wide - NARROW);
@@ -1763,6 +1830,20 @@ fn the_pane_fits_a_960_by_600_window() {
     );
     words_in_view(&mut h, &word).unwrap();
     words_in_view(&mut h, FITTED_UNREAD).unwrap();
+    words_in_view(&mut h, ratio).unwrap();
+    words_in_view(&mut h, STALE).unwrap();
+    h.state_mut().state.controls.exposure_unwrapped = true;
+    let why = must_fail(
+        "the Exposure line on one row in a narrow column",
+        words_in_view(&mut h, STALE),
+    );
+    eprintln!("narrowed: {why}");
+    h.state_mut().state.controls.exposure_unwrapped = false;
+    until(&mut h, "the Exposure line wrapped again", |h| {
+        let note = h.get_by_label(EXPOSURE).get_by_label(STALE).rect();
+        note.width() <= pane(h).rect().width()
+    });
+    words_in_view(&mut h, STALE).unwrap();
     let why = must_fail(
         "a pane narrower than its switches",
         in_view(&mut h, Role::ComboBox, UPRIGHT),
@@ -1786,6 +1867,8 @@ fn the_pane_fits_a_960_by_600_window() {
     );
     words_across(&mut h, &word).unwrap();
     words_across(&mut h, FITTED_UNREAD).unwrap();
+    words_across(&mut h, ratio).unwrap();
+    words_across(&mut h, STALE).unwrap();
     let why = must_fail("words taller than the pane", words_in_view(&mut h, &word));
     eprintln!("narrowest: {why}");
     h.state_mut().state.controls.fitted_in_grid = true;
@@ -1797,6 +1880,11 @@ fn the_pane_fits_a_960_by_600_window() {
         words_across(&mut h, &word),
     );
     eprintln!("narrowest: {why}");
+    h.get_by_label(EXPOSURE)
+        .get_by_role_and_label(Role::Button, CANCEL)
+        .click_accesskit();
+    hold.release();
+    until(&mut h, "the analysis cancelled", |h| !pending(state(h)));
     finish(h);
 }
 

@@ -224,11 +224,19 @@ pub struct EstimateStep {
     /// it in the history: a revision is never given twice.
     after: u64,
     /// Whether the step was done when a pass last found it in the
-    /// history ([`poll_estimate`] looks each pass).
-    done: bool,
+    /// history ([`poll_estimate`] looks each pass, and
+    /// `crate::exposure::poll` for the Exposure line's).
+    pub(crate) done: bool,
 }
 
 impl EstimateStep {
+    /// The step made at revision `after`, done: the Exposure line's
+    /// answer's step, followed through the history as Estimate
+    /// distance's is.
+    pub(crate) fn new(after: u64) -> EstimateStep {
+        EstimateStep { after, done: true }
+    }
+
     /// Whether the step is done in `history`: below its cursor if the
     /// history holds it. A step it no longer holds is undone where it
     /// holds a step older than it, since steps leave its bottom only
@@ -237,7 +245,7 @@ impl EstimateStep {
     /// pass last found it, since a done step leaves only from the bottom
     /// and an undone one only as an edit takes its place. Only an undo or
     /// a redo of it and its leaving in the one pass would be missed.
-    fn done_in(self, history: &History) -> bool {
+    pub(crate) fn done_in(self, history: &History) -> bool {
         let steps = history.steps();
         match steps.iter().position(|s| s.after == self.after) {
             Some(i) => i < history.cursor(),
@@ -662,7 +670,11 @@ pub(crate) fn rows_ui(ui: &mut egui::Ui, rows: &Rows) -> Option<Press> {
 /// description (which egui gives only an enabled widget's hover text):
 /// [`NEEDS_PAIR`] while the pass drew no pair, or [`PAUSE_TO_MEASURE`]
 /// on Measure seam while the viewer plays.
-fn says_why(ui: &egui::Ui, button: &egui::Response, why: Option<&str>) -> egui::Response {
+pub(crate) fn says_why(
+    ui: &egui::Ui,
+    button: &egui::Response,
+    why: Option<&str>,
+) -> egui::Response {
     let Some(why) = why else {
         return button.clone();
     };

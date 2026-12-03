@@ -332,6 +332,7 @@ impl Reframe {
         }
         crate::fine_tune::let_jobs_go(&mut self.stitch, &mut self.threads);
         self.profiles.let_jobs_go(&mut self.threads);
+        crate::exposure::let_jobs_go(&mut self.stitch, &mut self.threads);
     }
 
     /// The player was opened afresh, which drops its span.
@@ -1056,6 +1057,7 @@ impl AppState {
                     Ok(doc) => {
                         self.set_doc(doc);
                         crate::profile::opened(self, *read);
+                        crate::exposure::opened(self);
                     }
                     Err(p) => self.no_project(p.to_string()),
                 }

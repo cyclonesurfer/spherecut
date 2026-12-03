@@ -864,6 +864,95 @@ pub fn near_long() -> &'static TuneFixture {
     })
 }
 
+// M3.15's twins and track (M3 plan 13.3, 13.5 and 16): the Exposure
+// line in the window.
+
+/// Block 1's planted gain in [`gained`] and [`gained_long`], linear, by
+/// channel: lens B 5 % over lens A in red, level in green, 5 % under in
+/// blue, so that `gain::frame_log_ratio` (block 1's level over block
+/// 0's) reads ln of it.
+pub const GAINED: [f64; 3] = [1.05, 1.0, 0.95];
+
+/// `gained_spec(384, frames, FrameRate::FPS_29_97, GAINED)` written into
+/// `tmp()`'s `folder`, on a thread of its own, off any thread marked as
+/// the UI's; the write's time printed under `name`. Its master's path.
+fn gained_twin(name: &str, folder: &str, frames: u32) -> PathBuf {
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let began = Instant::now();
+            let spec = spherecut_synth::project::gained_spec(
+                384,
+                frames,
+                spherecut_core::FrameRate::FPS_29_97,
+                GAINED,
+            );
+            let files = write_insv(&spec, &tmp().join(folder)).unwrap();
+            eprintln!("wrote {name} in {:.3} s", began.elapsed().as_secs_f64());
+            files.master
+        })
+        .join()
+        .unwrap()
+    })
+}
+
+/// The exposure match's twin, `gained_spec(384, 60, FrameRate::FPS_29_97,
+/// GAINED)`: a camera's master of two 384² lenses and 60 frames, 2 s,
+/// lens B (block 1) at [`GAINED`] over lens A, its records of the same
+/// length, written once a binary into `tmp()`'s "exposure-gained" as
+/// [`near_long`] is written, the write's time printed. Its master's path.
+pub fn gained() -> &'static Path {
+    static FILE: OnceLock<PathBuf> = OnceLock::new();
+    FILE.get_or_init(|| gained_twin("gained()", "exposure-gained", 60))
+}
+
+/// [`gained`]'s twin at 300 frames, 10 s at 29.97 fps (43 samples at the
+/// 4 Hz instants, every 7th frame), for the stand-aside test
+/// (tests/exposure_pace.rs), whose legs each play 20 passes from the
+/// clip's start without reaching its end. Written once a binary into
+/// `tmp()`'s "exposure-gained-long".
+pub fn gained_long() -> &'static Path {
+    static FILE: OnceLock<PathBuf> = OnceLock::new();
+    FILE.get_or_init(|| gained_twin("gained_long()", "exposure-gained-long", 300))
+}
+
+/// An Auto track stored by hand as one step through `AppState::edit`, a
+/// set_stitch of the gains alone (the tune and the profile kept): 4
+/// samples a second, three samples of ln [`GAINED`] by channel, measured
+/// on the media's own file (`Analysed::Master`, its fingerprint, every
+/// 7th frame) under the stored tune's basis, or, when `stale`, under
+/// that tune with lens B's yaw (`lenses[1].ypr_deg[0]`) 1° over, so that
+/// the line reads the track as stale. A stale one arms the quiet rerun
+/// as any edit that leaves the track stale does, so a test that doesn't
+/// want the rerun sets `Controls::exposure_quiet` long first.
+pub fn hand_auto(h: &mut Harness<'_, SpherecutApp>, stale: bool) {
+    use spherecut_core::project::{Analysed, AnalysisInput, Gains, Sampling, gains_basis};
+    let s = &mut h.state_mut().state;
+    let doc = s.reframe.doc.as_ref().expect("a project");
+    let media = doc.media().expect("a media");
+    let mut tune = doc.camera().expect("a camera's pair").tune;
+    if stale {
+        tune.lenses[1].ypr_deg[0] += 1.0;
+    }
+    let gains = Gains::Auto {
+        rate_hz: 4.0,
+        log_ratio: vec![GAINED.map(|g| g.ln() as f32); 3],
+        basis: gains_basis(&tune),
+        input: AnalysisInput {
+            file: Analysed::Master,
+            fingerprint: media.fingerprint.clone(),
+            frames: Sampling::Every { n: 7 },
+        },
+        estimator: spherecut_render::seam::gain::ESTIMATOR,
+    };
+    let edits = [Edit::SetStitch {
+        media: media.id,
+        tune: None,
+        gains: Some(gains),
+        profile: None,
+    }];
+    assert!(s.edit("An Auto track by hand", &edits), "the track stored");
+}
+
 /// A drag in the window from `from` to `to` with Alt held, or Shift+Alt
 /// for [`SeamDragKind::Distance`]: the modifiers sent as egui's
 /// `ModifiersChanged`, then the press, `steps` moves on the line to `to`

@@ -280,6 +280,11 @@ pub struct AppState {
     /// estimate stands aside while the viewer plays and the export's
     /// counts and tests stay the export's.
     pub estimate_pace: Arc<spherecut_export::Pace>,
+    /// The Exposure line's analysis's own pace (M3 plan 13.5, 16), passed
+    /// each pass beside Estimate distance's with the viewer's wish to
+    /// play, so that the analysis stands aside while the viewer plays
+    /// and the export's and the estimate's counts and tests stay theirs.
+    pub exposure_pace: Arc<spherecut_export::Pace>,
     /// View ▸ Raw lenses (M3 plan 13.2): the open pair shown as its
     /// lenses. A view setting for the session, from file to file, never
     /// saved.
@@ -292,6 +297,12 @@ pub struct AppState {
     /// it is asked for. Nothing of it goes to or comes from eframe's
     /// storage.
     pub profile_root: Option<PathBuf>,
+    /// Whether a new camera project starts its exposure analysis as it
+    /// opens (M3 plan 16's default; `crate::exposure::opened`), which
+    /// `run` sets through [`crate::run::configure`] outside `--smoke`, so
+    /// that a smoke run starts none. Unset by default: no test sets it
+    /// unless it means to.
+    pub exposure_on_open: bool,
     /// The lock's events (LockRefused, LensShort) waiting for a fresh
     /// snapshot to judge them, each with the open the window held when it
     /// came (the snapshot's epoch): one that came with the copy from
@@ -379,6 +390,37 @@ pub struct Controls {
     /// when it is spawned. A test releases it before its window is let
     /// go. The app never sets it.
     pub profile_hold: Option<Arc<crate::profile::ProfileHold>>,
+    /// The tests' slow exposure analysis (M3 plan 13.5's M3.15 case): the
+    /// Exposure line's analysis and Match now's worker each wait at it
+    /// first, on their own threads, while it is shut; a job clones the
+    /// `Arc` when it is spawned. A test releases it before its window is
+    /// let go. The app never sets it.
+    pub exposure_hold: Option<Arc<crate::exposure::Hold>>,
+    /// The Exposure line's quiet count runs this long in
+    /// `exposure::QUIET`'s place: `Some(Duration::ZERO)` starts an armed
+    /// rerun in the first quiet pass, the control of the stale track's
+    /// tests, and a long one keeps an edit's armed rerun out of a test's
+    /// legs. The app never sets it.
+    pub exposure_quiet: Option<Duration>,
+    /// The quiet rerun is armed by an undo or a redo that leaves the
+    /// track stale, as by an edit's step: the control of the tests that
+    /// hold it armed by an edit alone. The app never sets it.
+    pub rerun_on_undo: bool,
+    /// The Exposure line is laid out on one row, `ui.horizontal` in
+    /// `horizontal_wrapped`'s place, where its words run past a narrow
+    /// pane's edge: the control of stitch_pane.rs's
+    /// `the_pane_fits_a_960_by_600_window`. The app never sets it.
+    pub exposure_unwrapped: bool,
+    /// Match now draws and reads its strips back on the UI thread, its
+    /// job done before it is polled, where `core::blocking`'s
+    /// `may_block` panics on the marked thread: the last control of
+    /// `the_app_never_waits_on_a_slow_exposure_analysis`. The app never
+    /// sets it.
+    pub match_on_the_ui_thread: bool,
+    /// The Exposure line's analysis is handed no pace, so that it never
+    /// stands aside: control 3b of `analysis_stands_aside_while_playing`.
+    /// The app never sets it.
+    pub exposure_unpaced: bool,
 }
 
 /// The app.
@@ -513,8 +555,10 @@ impl SpherecutApp {
             overview_frame: None,
             export: crate::export::ExportUi::default(),
             estimate_pace: Arc::default(),
+            exposure_pace: Arc::default(),
             raw_lenses: false,
             profile_root: None,
+            exposure_on_open: false,
             lock_events: Vec::new(),
             probed: None,
             paired: None,
@@ -566,6 +610,8 @@ impl SpherecutApp {
         // Estimate distance's own: it stands aside while the viewer plays,
         // and is never held to a frame a pass.
         s.estimate_pace.pass(false, false, s.snapshot.want_play);
+        // The Exposure line's analysis's own, likewise.
+        s.exposure_pace.pass(false, false, s.snapshot.want_play);
         s.request_repaint(ctx);
         s.logic_ran = true;
         if let Some(smoke) = &mut self.smoke {
@@ -791,6 +837,7 @@ impl AppState {
         self.export_tick();
         crate::fine_tune::poll_measure(self);
         crate::fine_tune::poll_estimate(self);
+        crate::exposure::poll(self);
         let Some(player) = &self.player else {
             return;
         };
@@ -1273,11 +1320,16 @@ impl AppState {
             || self.reframe.profile_pending()
             || matches!(self.reframe.look, Look::Editing { .. })
             || crate::fine_tune::pending(self)
+            || crate::exposure::pending(self)
         {
             ctx.request_repaint_after(Duration::from_millis(50));
         } else if self.export.running() {
             // The progress bar, and the end's notice.
             ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        // The pass that ends the Exposure line's quiet count.
+        if let Some(left) = crate::exposure::quiet_left(self) {
+            ctx.request_repaint_after(left);
         }
     }
 
