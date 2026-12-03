@@ -4,21 +4,26 @@
 //! which read the samples through `SPHERECUT_SAMPLES`:
 //! `exposure_step_after_match`, the step across the seam before and
 //! after the match, recorded on clip 9 and on take 17 if it comes, each
-//! p95 with its σ over disjoint 1 s windows (16; 19.4's row); and
-//! `p_gain_on_pats_takes`, P-GAIN's numbers on each take and the
+//! p95 with its σ over disjoint 1 s windows (16; 19.4's row), and, for
+//! the window's preference for a verified LRV, the step after the LRV's
+//! track beside the master's on clips 9 and 10 (M3.15's fix round, E4);
+//! and `p_gain_on_pats_takes`, P-GAIN's numbers on each take and the
 //! exposure default they set (4.3). Their ignore reason is the Tier 2c
 //! words of `crates/cli/tests/tier2_fit.rs`, so that `cargo xtask
 //! hw-test`'s list finds them. Each checks its controls on a planted
 //! twin (synth's `project::gained_spec`) before any footage, and fails
-//! only where a control passed, an analysis didn't run, clip 9 measured
-//! fewer than two windows, or Rule B's skip missed its bound on 006 or
-//! 007, never on a ratio, a move or a step.
+//! only where a control passed, an analysis didn't run, clip 9 or 10
+//! measured fewer than two windows, or Rule B's skip missed its bound on
+//! 006 or 007, never on a ratio, a move or a step: a take's step, the
+//! floor the rule would set from it and the LRV's step are recorded,
+//! not gated.
 //!
 //! They are run one at a time and alone, after the slice's merges:
 //! `cargo test -p spherecut-export --test tier2_exposure -- --ignored
 //! --exact <name> --nocapture` with `SPHERECUT_SAMPLES` set; and on odin
 //! through `cargo xtask hw-test --no-tier1 --only <name>`. Their Tier 1
-//! halves, `the_step_gate_needs_two_windows` and
+//! halves, `the_step_gate_needs_two_windows`,
+//! `the_lrv_track_is_kept_within_a_quarter_lsb_under_gains_off` and
 //! `p_gains_numbers_are_read_by_block_and_by_track`, the rules the Tier
 //! 2c tests read their numbers by, on made-up numbers, run in every
 //! `cargo test`, against the binary's clock.
@@ -42,7 +47,7 @@ use spherecut_media::probe::probe;
 use spherecut_media::project::{camera_source, project_media};
 use spherecut_render::seam::{self, StripSpec, gain};
 use spherecut_sphere::rig::{Binding, Rig};
-use spherecut_synth::insv::write_insv;
+use spherecut_synth::insv::{LrvSpec, Quality, write_insv};
 use spherecut_synth::project::gained_spec;
 use spherecut_testkit::control::{above, at_most, below, must_fail};
 use spherecut_testkit::{bench, memory, samples, tier2};
@@ -113,8 +118,14 @@ struct Spread {
 }
 
 impl Spread {
-    /// The σ a gate is set from: the larger of `se` and `sd` (8.4's rule,
-    /// M3 plan 3677-3678, as the design's open question 22 reads it).
+    /// The σ a gate is set from: the window spread, the sample standard
+    /// deviation of the windows' p95s, which M3 plan 16's "each p95 with
+    /// its σ over disjoint 1 s windows" and 4.1 rule 3's floors read. It
+    /// is written as the larger of `se` and `sd`, and since `se` is
+    /// sd / √windows it is always `sd` (`docs/research/m3/exposure.md`
+    /// gives the floor `se` would set on clip 9). Whether take 17's rule
+    /// takes `sd` or `se` is Pat's (M3.15's slice note), and until it is
+    /// answered this stays as it is.
     fn sigma(&self) -> f64 {
         self.se.max(self.sd)
     }
@@ -168,6 +179,33 @@ impl Gate {
             Gate::UnderTwo => p95 < 2.0,
             Gate::Floor(floor) => p95 <= floor,
         }
+    }
+}
+
+/// How far the step after the LRV's track may lie above the master
+/// track's, in LSB at p95, for the window to keep reading a verified LRV
+/// (M3.15's fix round, E4).
+const LRV_ABOVE: f64 = 0.25;
+
+/// Whether a take keeps the window's preference for its verified LRV
+/// (M3.15's fix round, E4): the step's p95 after the match with the
+/// LRV's track (`lrv`, LSB) no more than [`LRV_ABOVE`] above the master
+/// track's (`master`), and under the step's p95 with gains off (`off`);
+/// or why not. Each p95 is the mean of the take's window p95s, as
+/// [`Spread`]'s. It is recorded, never gated.
+fn lrv_kept(lrv: f64, master: f64, off: f64) -> Result<(), String> {
+    let above = lrv - master;
+    if above > LRV_ABOVE {
+        Err(format!(
+            "the LRV's track leaves p95 {lrv:.3} LSB, {above:+.3} on the master's {master:.3}, past \
+             {LRV_ABOVE}"
+        ))
+    } else if lrv >= off {
+        Err(format!(
+            "the LRV's track leaves p95 {lrv:.3} LSB, not under gains off's {off:.3}"
+        ))
+    } else {
+        Ok(())
     }
 }
 
@@ -314,12 +352,12 @@ fn past_bounds(takes: &[(&str, PGain)]) -> Vec<String> {
     out
 }
 
-/// The gate rule on made-up windows (M3 plan 16, 19.4; the design's
-/// open question 22): a spread with p95 0.6 and σ 0.1 is under 2 LSB;
-/// one with p95 1.9 and σ 0.2 sets a floor of 2.5, which 2.4 keeps and
-/// 2.6 doesn't; two windows or more give a spread whose σ is the larger
-/// of its se and sd. Control: one window alone read as gated, which must
-/// fail.
+/// The gate rule on made-up windows (M3 plan 16 and 19.4, with σ the
+/// window spread, [`Spread::sigma`]): a spread with p95 0.6 and σ 0.1 is
+/// under 2 LSB; one with p95 1.9 and σ 0.2 sets a floor of 2.5, which
+/// 2.4 keeps and 2.6 doesn't; two windows or more give a spread whose σ
+/// is written as the larger of its se and sd, and is its sd. Control:
+/// one window alone read as gated, which must fail.
 #[test]
 fn the_step_gate_needs_two_windows() {
     let _time = timed("the_step_gate_needs_two_windows");
@@ -368,6 +406,38 @@ fn the_step_gate_needs_two_windows() {
 
     must_fail("one window alone read as gated", spread(&[0.6]).is_some());
     eprintln!("one window alone: unmeasured, as it must be");
+}
+
+/// The rule the window's preference for a verified LRV is read by (M3.15's
+/// fix round, E4), on made-up p95s beside a master's step of 9.25 LSB and
+/// gains off's of 10.125: an LRV step 0.125 above the master's keeps it,
+/// as does one 0.25 above to the bit and one under the master's; one 0.32
+/// above doesn't, nor one within 0.25 of the master's that isn't under
+/// gains off's. Controls: the LRV's step 0.26 above the master's, and
+/// one 0.1 above the master's but at gains off's, each read as kept,
+/// which must fail.
+#[test]
+fn the_lrv_track_is_kept_within_a_quarter_lsb_under_gains_off() {
+    let _time = timed("the_lrv_track_is_kept_within_a_quarter_lsb_under_gains_off");
+    let (master, off) = (9.25, 10.125);
+    for lrv in [9.375, 9.5, 9.0] {
+        lrv_kept(lrv, master, off).unwrap_or_else(|e| panic!("{lrv} beside {master}: {e}"));
+    }
+    let past = lrv_kept(9.57, master, off).unwrap_err();
+    assert!(past.contains("past 0.25"), "{past}");
+    let not_under = lrv_kept(5.0, 4.9, 4.95).unwrap_err();
+    assert!(not_under.contains("not under gains off's"), "{not_under}");
+
+    let over = must_fail(
+        "the LRV's step 0.26 LSB above the master's read as kept",
+        lrv_kept(9.51, master, off),
+    );
+    eprintln!("control, 0.26 above: {over}");
+    let at_off = must_fail(
+        "the LRV's step at gains off's read as kept",
+        lrv_kept(4.1, 4.0, 4.1),
+    );
+    eprintln!("control, at gains off's: {at_off}");
 }
 
 /// P-GAIN's numbers read by block and by track (4.3; M3 plan amendment
@@ -506,16 +576,29 @@ impl Take {
     }
 
     /// The twin of `gain` on block 1, 2 × 384² and 60 frames at 29.97,
-    /// written under the run's folder in `dir`, its bytes printed.
-    fn twin(gain: [f64; 3], dir: &str) -> Take {
+    /// written under the run's folder in `dir`, its bytes printed; with
+    /// `lrv`, its LRV beside it, 2 × 192 by 192 and lossless, as
+    /// `tests/analysis.rs` writes its `l1`.
+    fn twin(gain: [f64; 3], dir: &str, lrv: bool) -> Take {
         let began = Instant::now();
         let dir = files_dir().join(dir);
         std::fs::remove_dir_all(&dir).ok();
-        let files = write_insv(&gained_spec(384, 60, FrameRate::FPS_29_97, gain), &dir).unwrap();
+        let mut spec = gained_spec(384, 60, FrameRate::FPS_29_97, gain);
+        if lrv {
+            spec.lrv = Some(LrvSpec {
+                side: 192,
+                quality: Quality::Lossless,
+            });
+        }
+        let files = write_insv(&spec, &dir).unwrap();
         let t = Take::of(&files.master);
         eprintln!(
-            "the twin of {gain:?}: {} bytes, written in {:.3} s",
+            "the twin of {gain:?}: {} bytes{}, written in {:.3} s",
             std::fs::metadata(&t.master).unwrap().len(),
+            files.lrv.as_ref().map_or(String::new(), |l| format!(
+                ", its LRV {} bytes",
+                std::fs::metadata(l).unwrap().len()
+            )),
             began.elapsed().as_secs_f64()
         );
         t
@@ -675,7 +758,7 @@ fn raw_of(out: &Outcome) -> Vec<[f64; 3]> {
 }
 
 /// The step across the seam at one frame out of sample.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct AtFrame {
     /// The frame's clip time.
     t: Time,
@@ -683,6 +766,9 @@ struct AtFrame {
     before: f64,
     /// The same with the stored track's gains at `t`.
     after: f64,
+    /// The same with each further track's gains at `t`, in the order
+    /// they were given (the LRV's, where it was read).
+    also: Vec<f64>,
     /// The same with the track negated.
     wrong_way: f64,
     pixels: usize,
@@ -695,11 +781,17 @@ fn worst(step: [f64; 3]) -> f64 {
 
 /// The step across `take`'s seam at the frames halfway between its
 /// samples, k · n + ⌊n / 2⌋ for k from 0 to the samples less 2 (whole
-/// frames out of sample, design row 105), through `analysis::walk` on
-/// CPU strips at `StripSpec::TIER2`, by `gain::seam_step`: with gains
-/// off, with `gains` at each frame's clip time, and with them negated.
-/// With the walk's time.
-fn steps(take: &Take, n_samples: usize, gains: &Gains) -> (Vec<AtFrame>, f64, &'static str) {
+/// frames out of sample: none is a frame the analysis measured), through
+/// `analysis::walk` on the master and CPU strips at `StripSpec::TIER2`,
+/// by `gain::seam_step`: with gains off, with `gains` at each frame's
+/// clip time, with each of `also` the same way, and with `gains`
+/// negated. With the walk's time.
+fn steps(
+    take: &Take,
+    n_samples: usize,
+    gains: &Gains,
+    also: &[&Gains],
+) -> (Vec<AtFrame>, f64, &'static str) {
     let n = take.n();
     let targets: Vec<u64> = (0..n_samples.saturating_sub(1) as u64)
         .map(|k| k * n + n / 2)
@@ -726,6 +818,10 @@ fn steps(take: &Take, n_samples: usize, gains: &Gains) -> (Vec<AtFrame>, f64, &'
             t: a.time,
             before: worst(matched.before),
             after: worst(matched.after),
+            also: also
+                .iter()
+                .map(|g| worst(gain::seam_step(&strips, off, g.at(a.time)).after))
+                .collect(),
             wrong_way: worst(turned.after),
             pixels: matched.pixels,
         });
@@ -752,19 +848,150 @@ fn p95_of(at: &[AtFrame], which: impl Fn(&AtFrame) -> f64) -> f64 {
     bench::percentile(&v, 95.0).unwrap_or(f64::NAN)
 }
 
-/// What a take's step measured: its windows' p95s before and after the
-/// match, and the spread after.
+/// Which LRV analyses [`step_of`] adds to the master's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WithLrv {
+    /// None: the take has no LRV.
+    No,
+    /// The LRV's, as the window's job asks it (`prefer_lrv`).
+    Read,
+    /// That, and the LRV read with its halves swapped
+    /// (`AnalysisFault::lrv_halves_swapped`), the twin's control.
+    AndSwapped,
+}
+
+/// What a take's step measured: its windows' p95s before the match, after
+/// it with the master's track and, where its LRV was read, with the
+/// LRV's, and the spread after the master's.
 struct StepReport {
     before: Vec<f64>,
     after: Vec<f64>,
     spread: Option<Spread>,
+    /// The LRV's analysis, where it read the LRV (`Analysed::Lrv`); its
+    /// step is each [`AtFrame::also`]'s first.
+    lrv: Option<Run>,
+    after_lrv: Option<Vec<f64>>,
+    /// The LRV read with its halves swapped, under
+    /// [`WithLrv::AndSwapped`]; its step is each [`AtFrame::also`]'s
+    /// second.
+    swapped: Option<Run>,
+    /// Whether the take keeps the window's preference for its LRV
+    /// ([`lrv_kept`]), where both spreads were measured.
+    kept: Option<Result<(), String>>,
+}
+
+/// The mean, sample standard deviation and standard error of `before`
+/// less `after`, window by window, with how many windows rose (`after`
+/// above `before`) and by how much at most; none under two windows.
+fn paired(before: &[f64], after: &[f64]) -> Option<(f64, f64, f64, usize, f64)> {
+    let d: Vec<f64> = before.iter().zip(after).map(|(b, a)| b - a).collect();
+    let n = d.len();
+    if n < 2 {
+        return None;
+    }
+    let count = n as f64;
+    let mean = d.iter().sum::<f64>() / count;
+    let sd = (d.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (count - 1.0)).sqrt();
+    let rose = d.iter().filter(|x| **x < 0.0).count();
+    let most = d.iter().map(|x| -x).fold(f64::NEG_INFINITY, f64::max);
+    Some((mean, sd, sd / count.sqrt(), rose, most))
+}
+
+/// The largest |ΔL| by channel between tracks `a` and `b` at a 4 Hz
+/// analysis's `samples` sample times of `take`.
+fn largest_dl(take: &Take, a: &Gains, b: &Gains, samples: usize) -> [f64; 3] {
+    let n = take.n();
+    let mut largest = [0.0f64; 3];
+    for k in 0..samples as u64 {
+        let t = take
+            .rate()
+            .frame_to_time(i64::try_from(k * n).unwrap())
+            .unwrap();
+        let (x, y) = (l_at(a, t), l_at(b, t));
+        for c in 0..3 {
+            largest[c] = largest[c].max((x[c] - y[c]).abs());
+        }
+    }
+    largest
+}
+
+/// The segment starts of `out`, the samples' indices with their clip
+/// times, and how many restarts they make: every start but the first
+/// segment's, sample 0.
+fn segment_starts(take: &Take, out: &Outcome) -> String {
+    format!(
+        "segment starts {:?} at {:?} s ({} restarts)",
+        out.starts,
+        restart_times(take, &out.starts),
+        out.starts.len().saturating_sub(1)
+    )
+}
+
+/// `take`'s analysis with `prefer_lrv`, as the window's job asks it, and
+/// `change` made besides, kept where it read the LRV (`Analysed::Lrv`) and
+/// printed as `name`'s with its largest |ΔL| from `master`'s track at its
+/// sample times; or none, with why.
+fn lrv_of(
+    take: &Take,
+    name: &str,
+    master: &Outcome,
+    change: impl FnOnce(&mut Request<'_>),
+) -> Option<Run> {
+    let run = match analysed(take, |r| {
+        r.prefer_lrv = true;
+        change(r);
+    }) {
+        Ok(run) => run,
+        Err(e) => {
+            eprintln!("{name}: the analysis failed: {e}");
+            return None;
+        }
+    };
+    let read = matches!(&run.out.gains, Gains::Auto { input, .. } if input.file == Analysed::Lrv);
+    if !read {
+        eprintln!(
+            "{name}: the LRV was passed over: {}",
+            run.out
+                .lrv_passed_over
+                .as_deref()
+                .unwrap_or("(no reason given)")
+        );
+        return None;
+    }
+    let largest = largest_dl(take, &run.out.gains, &master.gains, master.raw.len());
+    eprintln!(
+        "{name}: analysed in {:.3} s, {} samples, frames decoded {}, decode path {}, {}, lost \
+         {:?}; its track against the master's at the master's samples: largest |ΔL| \
+         {largest:.4?}",
+        run.secs,
+        run.out.raw.len(),
+        run.out.frames_decoded,
+        run.out.decode.path,
+        segment_starts(take, &run.out),
+        run.out.lost
+    );
+    eprintln!(
+        "{name}: its track, as stored: {}",
+        serde_json::to_string(&run.out.gains).unwrap()
+    );
+    bench::record(&format!("{name} analysis"), run.secs, "s");
+    bench::record(
+        &format!("{name} largest dL"),
+        largest.iter().copied().fold(0.0, f64::max),
+        "ln",
+    );
+    Some(run)
 }
 
 /// The step across `take`'s seam before and after its own analysis's
-/// match, each number printed and recorded as `name`'s: the analysis,
-/// the walk at the midpoints, each window's p95 before and after, and
-/// the spread and gate after.
-fn step_of(take: &Take, name: &str) -> (Run, Vec<AtFrame>, StepReport) {
+/// match, each number printed and recorded as `name`'s, never gated: the
+/// analysis, the walk at the midpoints, each window's p95 before and
+/// after, the spread after, the gate the rule would set from it beside
+/// the step with gains off, and the match's drop paired by window. With
+/// `lrv`, the LRV's analysis too, as the window's job reads it, and its
+/// step beside the master's window by window, with whether the take
+/// keeps the window's preference for its LRV ([`lrv_kept`]).
+fn step_of(take: &Take, name: &str, lrv: WithLrv) -> (Run, Vec<AtFrame>, StepReport) {
     let run = analysed(take, |_| {}).unwrap();
     let out = &run.out;
     let n_samples = out.raw.len();
@@ -773,7 +1000,7 @@ fn step_of(take: &Take, name: &str) -> (Run, Vec<AtFrame>, StepReport) {
     eprintln!(
         "{name}: analysed in {:.3} s (walk {:.3} s, strips about {:.3} s): {n_samples} samples \
          every {n} frames at {:?}, counts {:?} (frames decoded {} of the {} up to the last \
-         target, both lenses), decode path {}, restarts {:?} at {:?} s, lost {:?}{}",
+         target, both lenses), decode path {}, {}, lost {:?}{}",
         run.secs,
         run.walk_s,
         run.strips_s,
@@ -782,12 +1009,15 @@ fn step_of(take: &Take, name: &str) -> (Run, Vec<AtFrame>, StepReport) {
         out.frames_decoded,
         up_to,
         out.decode.path,
-        out.starts,
-        restart_times(take, &out.starts),
+        segment_starts(take, out),
         out.lost,
         out.one_segment
             .as_deref()
             .map_or(String::new(), |w| format!(", one segment: {w}"))
+    );
+    eprintln!(
+        "{name}: the master's track, as stored: {}",
+        serde_json::to_string(&out.gains).unwrap()
     );
     bench::record(&format!("{name} analysis"), run.secs, "s");
     bench::record(
@@ -795,7 +1025,25 @@ fn step_of(take: &Take, name: &str) -> (Run, Vec<AtFrame>, StepReport) {
         out.frames_decoded as f64,
         "frames",
     );
-    let (at, walk_s, path) = steps(take, n_samples, &out.gains);
+    let lrv_run = match lrv {
+        WithLrv::No => None,
+        WithLrv::Read | WithLrv::AndSwapped => lrv_of(take, &format!("{name} LRV"), out, |_| {}),
+    };
+    let swapped = match (lrv, &lrv_run) {
+        (WithLrv::AndSwapped, Some(_)) => lrv_of(
+            take,
+            &format!("{name} LRV with its halves swapped"),
+            out,
+            |r| r.fault.lrv_halves_swapped = true,
+        ),
+        _ => None,
+    };
+    let also: Vec<&Gains> = lrv_run
+        .iter()
+        .chain(&swapped)
+        .map(|r| &r.out.gains)
+        .collect();
+    let (at, walk_s, path) = steps(take, n_samples, &out.gains, &also);
     eprintln!(
         "{name}: the step at {} midpoints walked in {walk_s:.3} s ({path}), {} kept pixels at the first",
         at.len(),
@@ -805,33 +1053,112 @@ fn step_of(take: &Take, name: &str) -> (Run, Vec<AtFrame>, StepReport) {
     let end = take.media.video.duration;
     let before = window_p95s(&timed_steps(&at, |s| s.before), end);
     let after = window_p95s(&timed_steps(&at, |s| s.after), end);
+    let after_lrv = lrv_run
+        .as_ref()
+        .map(|_| window_p95s(&timed_steps(&at, |s| s.also[0]), end));
     for (w, (b, a)) in before.iter().zip(&after).enumerate() {
-        eprintln!("{name}: window {w}: p95 {b:.3} LSB before, {a:.3} after");
+        match after_lrv.as_ref().and_then(|l| l.get(w)) {
+            Some(l) => eprintln!(
+                "{name}: window {w}: p95 {b:.3} LSB before, {a:.3} after the master's track, \
+                 {l:.3} after the LRV's ({:+.3})",
+                l - a
+            ),
+            None => eprintln!("{name}: window {w}: p95 {b:.3} LSB before, {a:.3} after"),
+        }
     }
-    let spread = spread(&after);
-    match &spread {
+    let off = spread(&before);
+    let off_p95 = before.iter().sum::<f64>() / before.len().max(1) as f64;
+    bench::record(&format!("{name} p95 before"), off_p95, "LSB");
+    let measured = spread(&after);
+    match &measured {
         Some(s) => {
             let g = gate(s);
+            let holds_nothing = match g {
+                Gate::Floor(f) if f >= off_p95 => format!(
+                    ", a floor above the gains-off p95 of {off_p95:.3}: the step with the match \
+                     off keeps it too, so on this take it would hold nothing"
+                ),
+                _ => String::new(),
+            };
             eprintln!(
-                "{name}: after the match over {} windows: p95 {:.3} LSB, se {:.3}, sd {:.3}, σ \
-                 {:.3}; the gate the rule sets from these: {g:?}; before it, p95 {:.3}",
+                "{name}: after the match with the master's track over {} windows: p95 {:.3} LSB, \
+                 se {:.3}, sd {:.3}, σ (the window spread) {:.3}; with gains off, p95 {off_p95:.3}{}. \
+                 Recorded, not gated (M3 plan 16, 19.4): the rule would set {g:?}{holds_nothing}",
                 s.windows,
                 s.p95,
                 s.se,
                 s.sd,
                 s.sigma(),
-                before.iter().sum::<f64>() / before.len().max(1) as f64
+                off.map_or(String::new(), |o| format!(" (sd {:.3})", o.sd)),
             );
+            if let Some((mean, sd, se, rose, most)) = paired(&before, &after) {
+                eprintln!(
+                    "{name}: paired by window, the match lowers the step's p95 by a mean {mean:.3} \
+                     LSB (sd {sd:.3}, se {se:.3}); {}",
+                    if rose > 0 {
+                        format!("{rose} of {} windows rose, by up to {most:.3}", after.len())
+                    } else {
+                        format!("none of {} windows rose", after.len())
+                    }
+                );
+                bench::record(&format!("{name} paired drop"), mean, "LSB");
+            }
             bench::record(&format!("{name} p95 after"), s.p95, "LSB");
             bench::record(&format!("{name} sigma after"), s.sigma(), "LSB");
             if let Gate::Floor(f) = g {
-                bench::record(&format!("{name} gate floor"), f, "LSB");
+                bench::record(&format!("{name} floor the rule would set"), f, "LSB");
             }
         }
         None => eprintln!(
-            "{name}: {} windows after the match, too few to gate",
+            "{name}: {} windows after the match, too few for a spread",
             after.len()
         ),
+    }
+    let spread_lrv = after_lrv.as_deref().and_then(spread);
+    let mut kept = None;
+    if let (Some(l), Some(m), Some(windows)) = (&spread_lrv, &measured, &after_lrv) {
+        let less: Vec<f64> = windows.iter().zip(&after).map(|(l, a)| l - a).collect();
+        let mean = less.iter().sum::<f64>() / less.len() as f64;
+        let sd = (less.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (less.len() as f64 - 1.0))
+            .sqrt();
+        let (w_most, most) =
+            less.iter()
+                .copied()
+                .enumerate()
+                .fold(
+                    (0, f64::NEG_INFINITY),
+                    |(i, m), (j, x)| {
+                        if x > m { (j, x) } else { (i, m) }
+                    },
+                );
+        let above = less.iter().filter(|x| **x > 0.0).count();
+        eprintln!(
+            "{name}: after the match with the LRV's track over {} windows: p95 {:.3} LSB, se \
+             {:.3}, sd {:.3}, σ {:.3}; window by window, the LRV's track less the master's: mean \
+             {mean:+.3} LSB, sd {sd:.3}, most {most:+.3} (window {w_most}), {above} of {} \
+             windows above the master's",
+            l.windows,
+            l.p95,
+            l.se,
+            l.sd,
+            l.sigma(),
+            less.len()
+        );
+        let verdict = lrv_kept(l.p95, m.p95, off_p95);
+        eprintln!(
+            "{name}: the window's preference for its verified LRV (M3.15's fix round, E4: the \
+             LRV's p95 at most {LRV_ABOVE} LSB above the master's {:.3} and under gains off's \
+             {off_p95:.3}): {}; recorded, not gated",
+            m.p95,
+            match &verdict {
+                Ok(()) => format!("kept, at {:.3} ({:+.3})", l.p95, l.p95 - m.p95),
+                Err(why) => format!("not kept: {why}"),
+            }
+        );
+        bench::record(&format!("{name} LRV p95 after"), l.p95, "LSB");
+        bench::record(&format!("{name} LRV sigma after"), l.sigma(), "LSB");
+        bench::record(&format!("{name} LRV less master"), mean, "LSB");
+        kept = Some(verdict);
     }
     (
         run,
@@ -839,7 +1166,11 @@ fn step_of(take: &Take, name: &str) -> (Run, Vec<AtFrame>, StepReport) {
         StepReport {
             before,
             after,
-            spread,
+            spread: measured,
+            lrv: lrv_run,
+            after_lrv,
+            swapped,
+            kept,
         },
     )
 }
@@ -876,28 +1207,41 @@ fn peak(name: &str) {
 /// 4570-4571, 19.4 at 4701): on clip 9, and on take 17 when it has a
 /// file, the worst channel's step at the frames halfway between samples,
 /// with gains off and with the analysis's own track, each disjoint 1 s
-/// window's p95, and the spread and gate after the match, printed and
-/// recorded; never gated on the take's numbers.
+/// window's p95, and the spread after the match, printed and recorded
+/// with the gate the rule would set from it, beside the step with gains
+/// off, and the match's drop paired by window; never gated on the take's
+/// numbers (clip 9 is recorded; 19.4's gate is take 17's, set by a
+/// reviewed change). And, for the window's preference for a verified LRV
+/// (M3.15's fix round, E4), on clips 9 and 10: each take's LRV analysed
+/// as the window's job reads it (`prefer_lrv`, here with its strips on
+/// the CPU), the step after its track beside the master's window by
+/// window, and whether the take keeps the preference by [`lrv_kept`];
+/// recorded, never gated.
 ///
 /// Controls first, on the twin of `G` on block 1 (2 × 384², 60 frames at
-/// 29.97): its step with gains off under 2 LSB at p95, which must fail;
-/// its matched step under 1 LSB at p95 (rung 1's); its first window
-/// alone read as gated, which must fail; and its track negated making
-/// the step no larger than with gains off, which must fail.
+/// 29.97) with its LRV: its step with gains off under 2 LSB at p95, which
+/// must fail; its matched step under 1 LSB at p95 (rung 1's), by the
+/// master's track and by the LRV's; the gate its two windows set, under
+/// 2 LSB, which its windows with the first pushed 2 LSB up must not set;
+/// its track negated making the step no larger than with gains off,
+/// which must fail; and the step after the LRV read with its halves
+/// swapped under 1 LSB, which must fail.
 #[test]
 #[ignore = "tier2: Pat's X5 samples (Tier 2c: SPHERECUT_SAMPLES and the CPU only)"]
 fn exposure_step_after_match() {
     let dir = tier2::require_samples_cpu();
     let began = Instant::now();
 
-    let twin = Take::twin(G, "step-twin");
-    let (_, at, report) = step_of(&twin, "exposure_step_after_match twin");
+    let twin = Take::twin(G, "step-twin", true);
+    let (_, at, report) = step_of(&twin, "exposure_step_after_match twin", WithLrv::AndSwapped);
     for s in &at {
         eprintln!(
-            "twin at {:.3} s: before {:.3}, after {:.4}, the track negated {:.3} LSB, {} pixels",
+            "twin at {:.3} s: before {:.3}, after {:.4}, after the LRV's and the LRV's swapped \
+             {:.4?}, the track negated {:.3} LSB, {} pixels",
             s.t.to_secs_f64(),
             s.before,
             s.after,
+            s.also,
             s.wrong_way,
             s.pixels
         );
@@ -921,63 +1265,119 @@ fn exposure_step_after_match() {
         "the twin's two whole windows: {:?}",
         report.after
     );
-    assert!(report.spread.is_some());
+    let set = report.spread.map(|s| gate(&s));
+    assert_eq!(
+        set,
+        Some(Gate::UnderTwo),
+        "the twin's windows {:?} set {set:?}",
+        report.after
+    );
+    let mut pushed = report.after.clone();
+    pushed[0] += 2.0;
+    let pushed_set = spread(&pushed).map(|s| gate(&s));
     must_fail(
-        "the twin's first window alone read as gated",
-        spread(&report.after[..1]).is_some(),
+        "the twin's windows, the first pushed 2 LSB up, read as under 2 LSB",
+        pushed_set == Some(Gate::UnderTwo),
     );
     eprintln!(
-        "control: the twin's first window alone (p95 {:.4} LSB) is unmeasured",
-        report.after[0]
+        "the twin's windows {:.4?} set {set:?}; control: pushed to {pushed:.4?} they set \
+         {pushed_set:?}",
+        report.after
     );
     let turned = must_fail(
         "the twin's track negated, its step no larger than with gains off",
         at_most(wrong, before),
     );
     eprintln!("control: the track negated, p95 {turned:.3} LSB against {before:.3} with gains off");
+    assert!(report.lrv.is_some(), "the twin's LRV wasn't read");
+    assert!(
+        report.swapped.is_some(),
+        "the twin's LRV wasn't read with its halves swapped"
+    );
+    let lrv_after = p95_of(&at, |s| s.also[0]);
+    assert!(
+        below(lrv_after, 1.0).passes() == Some(true),
+        "the twin's step after its LRV's track, p95 {lrv_after:.4} LSB, isn't under 1"
+    );
+    eprintln!("the twin's step after its LRV's track: p95 {lrv_after:.4} LSB, under 1");
+    let swapped = must_fail(
+        "the twin's step after its LRV read with its halves swapped under 1 LSB",
+        below(p95_of(&at, |s| s.also[1]), 1.0),
+    );
+    eprintln!("control: the LRV read with its halves swapped leaves p95 {swapped:.3} LSB");
     peak("exposure_step_after_match twin");
     eprintln!("the twin's phase: {:.3} s", began.elapsed().as_secs_f64());
 
-    let clip9 = Instant::now();
-    let master = samples::master_in(&dir, samples::entry("handheld_flips"))
-        .unwrap_or_else(|why| panic!("clip 9: {why}"));
-    let take = Take::of(&master);
+    let mut preference = Vec::new();
+    for (role, label, must) in [
+        ("handheld_flips", "clip 9", true),
+        ("slow_turns", "clip 10", false),
+    ] {
+        let phase = Instant::now();
+        let entry = samples::entry(role);
+        let master = match samples::master_in(&dir, entry) {
+            Ok(m) => m,
+            Err(why) if must => panic!("{label}: {why}"),
+            Err(why) => {
+                bench::not_measured(&format!("exposure_step_after_match {label}"), why);
+                continue;
+            }
+        };
+        let take = Take::of(&master);
+        eprintln!(
+            "{label}: opened in {:.3} s, {:?} at {:?}",
+            phase.elapsed().as_secs_f64(),
+            take.media.video.duration,
+            take.rate()
+        );
+        let lrv = match samples::lrv_in(&dir, entry) {
+            Ok(_) => WithLrv::Read,
+            Err(why) => {
+                eprintln!("{label}: no LRV: {why}");
+                WithLrv::No
+            }
+        };
+        let name = format!("exposure_step_after_match {label}");
+        let (_, _, report) = step_of(&take, &name, lrv);
+        let windows = report.after.len();
+        assert!(
+            report.spread.is_some(),
+            "{label} measured {windows} windows after the match, fewer than two"
+        );
+        let two = |v: &[f64]| v.iter().map(|x| format!("{x:.2}")).collect::<Vec<_>>();
+        eprintln!(
+            "{label}: {windows} windows, before {:?}",
+            two(&report.before)
+        );
+        eprintln!("{label}: after {:?}", two(&report.after));
+        if let Some(l) = &report.after_lrv {
+            eprintln!("{label}: after the LRV's track {:?}", two(l));
+        }
+        preference.push(format!(
+            "{label} {}",
+            match &report.kept {
+                Some(Ok(())) => "kept".to_owned(),
+                Some(Err(why)) => format!("not kept ({why})"),
+                None => "unmeasured".to_owned(),
+            }
+        ));
+        eprintln!("{label}'s phase: {:.3} s", phase.elapsed().as_secs_f64());
+        peak(&name);
+    }
     eprintln!(
-        "clip 9: opened in {:.3} s, {:?} at {:?}",
-        clip9.elapsed().as_secs_f64(),
-        take.media.video.duration,
-        take.rate()
+        "exposure_step_after_match: the window's preference for a verified LRV (E4), recorded: {}",
+        preference.join("; ")
     );
-    let (_, _, report) = step_of(&take, "exposure_step_after_match clip 9");
-    let windows = report.after.len();
-    assert!(
-        report.spread.is_some(),
-        "clip 9 measured {windows} windows after the match, fewer than two"
-    );
-    eprintln!(
-        "clip 9: {windows} windows, before {:?}",
-        report
-            .before
-            .iter()
-            .map(|b| format!("{b:.2}"))
-            .collect::<Vec<_>>()
-    );
-    eprintln!(
-        "clip 9: after {:?}",
-        report
-            .after
-            .iter()
-            .map(|a| format!("{a:.2}"))
-            .collect::<Vec<_>>()
-    );
-    eprintln!("clip 9's phase: {:.3} s", clip9.elapsed().as_secs_f64());
-    peak("exposure_step_after_match clip 9");
+    bench::note(format!(
+        "exposure_step_after_match: the window's preference for a verified LRV: {}",
+        preference.join("; ")
+    ));
 
     match samples::master_in(&dir, samples::entry("shade_to_sun")) {
         Ok(master) => {
             let t17 = Instant::now();
             let take = Take::of(&master);
-            let (_, _, report) = step_of(&take, "exposure_step_after_match take 17");
+            let (_, _, report) = step_of(&take, "exposure_step_after_match take 17", WithLrv::No);
             assert!(
                 report.spread.is_some(),
                 "take 17 measured {} windows after the match, fewer than two",
@@ -1011,11 +1411,9 @@ fn p_gain_of(take: &Take, name: &str, run: &Run) -> PGain {
         p.moves
     );
     eprintln!(
-        "{name}: restarts {:?} at {:?} s, lost {:?}{}; frames out {} and decoded {} (counts \
-         {:?}), decode path {}; {:.3} s, the walk {:.3} s, its strips about {:.3} s and its \
-         decode about {:.3} s",
-        out.starts,
-        restart_times(take, &out.starts),
+        "{name}: {}, lost {:?}{}; frames out {} and decoded {} (counts {:?}), decode path {}; \
+         {:.3} s, the walk {:.3} s, its strips about {:.3} s and its decode about {:.3} s",
+        segment_starts(take, out),
         out.lost,
         out.one_segment
             .as_deref()
@@ -1075,7 +1473,7 @@ fn p_gain_on_pats_takes() {
 
     let mut twins = Vec::new();
     for (gain, what) in [([1.0; 3], "pgain-twin-1"), (G, "pgain-twin-g")] {
-        let twin = Take::twin(gain, what);
+        let twin = Take::twin(gain, what, false);
         let run = analysed(&twin, |_| {}).unwrap();
         twins.push(p_gain_of(
             &twin,
@@ -1181,18 +1579,8 @@ fn p_gain_on_pats_takes() {
                     if let Gains::Auto { input, .. } = &lrv.out.gains
                         && input.file == Analysed::Lrv
                     {
-                        let n = take.n();
-                        let mut largest = [0.0f64; 3];
-                        for k in 0..run.out.raw.len() as u64 {
-                            let t = take
-                                .rate()
-                                .frame_to_time(i64::try_from(k * n).unwrap())
-                                .unwrap();
-                            let (a, b) = (l_at(&lrv.out.gains, t), l_at(&run.out.gains, t));
-                            for c in 0..3 {
-                                largest[c] = largest[c].max((a[c] - b[c]).abs());
-                            }
-                        }
+                        let largest =
+                            largest_dl(&take, &lrv.out.gains, &run.out.gains, run.out.raw.len());
                         let worst = largest.iter().copied().fold(0.0, f64::max);
                         eprintln!(
                             "{name}: the LRV's track ({:.3} s, {} frames decoded) against the \
