@@ -1205,7 +1205,8 @@ fn agree(agent: &Gains, window: &Gains) -> Result<(), String> {
 /// LSB" with gains off; (3.5) "past" given the viewer's key once passes
 /// with no step made have settled it, against the key drawn with the
 /// step redone, which a rig revision that moved by itself would pass;
-/// (3.6) "nearer" with the library's two files swapped; (3.7) "still the
+/// (3.6) "nearer" given the library's gains-Off export in the window's
+/// export's place, measured and judged as the window's is; (3.7) "still the
 /// old track" given the rerun's, and "fresh" given (3.2)'s track; (3.8)
 /// "agrees" given the agent's track negated, and given the "Set stitch"
 /// revision's gains. The edit refused while the window holds the file
@@ -1400,26 +1401,42 @@ fn a_new_camera_project_starts_its_analysis_once_asked() {
     elsewhere(|| common::library_export(&gains_off, &off_lib));
     let libraries = libraries.elapsed().as_secs_f64();
     let measuring = Instant::now();
-    let near =
-        elsewhere(|| common::matches_library("(3.6) the track's", &out, &track_lib, (0.0, 0.0)))
-            .unwrap();
-    let far =
-        elsewhere(|| common::matches_library("(3.6) gains Off's", &out, &off_lib, (0.0, 0.0)))
-            .unwrap();
+    // An export, the window's or another in its place, measured against
+    // the library's two and judged nearer the one with the track.
+    let judged = |what: &str, export: &Path| {
+        let near = elsewhere(|| {
+            common::matches_library(
+                &format!("{what} against the track's"),
+                export,
+                &track_lib,
+                (0.0, 0.0),
+            )
+        })
+        .unwrap();
+        let far = elsewhere(|| {
+            common::matches_library(
+                &format!("{what} against gains Off's"),
+                export,
+                &off_lib,
+                (0.0, 0.0),
+            )
+        })
+        .unwrap();
+        (near, far, nearer(near, far))
+    };
+    let (near, far, outcome) = judged("(3.6) the window's export", &out);
     eprintln!(
         "(3.6): the window's export against the library's with the track {:.2} dB, {:.5}; \
          against the library's with gains Off {:.2} dB, {:.5}",
         near.0, near.1, far.0, far.1
     );
+    let (_, _, wrong) = judged("(3.6)'s control, gains Off's export", &off_lib);
     let why = must_fail(
-        "(3.6) nearer, the library's files swapped",
-        nearer(far, near),
+        "(3.6) nearer, the library's gains-Off export in the window's export's place",
+        wrong,
     );
     eprintln!("(3.6)'s control: {why}");
-    check(
-        "(3.6) nearer the library's with the track",
-        nearer(near, far),
-    );
+    check("(3.6) nearer the library's with the track", outcome);
     eprintln!(
         "(3.6): {SPAN_FRAMES} frames at 3840 × 1920; the window's export {exporting:.3} s, the \
          library's two {libraries:.3} s, measured in {:.3} s; {:.3} s",
