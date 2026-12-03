@@ -685,6 +685,15 @@ fn analysed_line(outcome: &Outcome) -> String {
 /// ([`matched_line`]); with a channel unmeasured, nothing and
 /// [`unmeasured_line`]; [`STITCH_CHANGED`] when the key no longer holds;
 /// a render error's words. A job that ended without an answer is logged.
+///
+/// L isn't clamped. Past ln 16 in a channel (|L| > `gain::LOG_RATIO_MAX`)
+/// the split is a gain past validate's 0.25 to 4, so the step is refused:
+/// nothing is recorded, the line shows no matched line, and the pane
+/// shows validate's words under the Exposure line, as for any refused
+/// edit (`crate::stitch::record`). The Auto analysis clamps a track's
+/// smoothed ratio there instead (`gain::to_f32`); Match now's one pair
+/// of gains, clamped, would be recorded as a match while leaving a step
+/// at the seam it was pressed to take out (the review's E17; D72).
 fn poll_matching(s: &mut AppState) {
     let held = changing(s);
     let pane = &mut s.reframe.stitch.exposure;
@@ -2025,6 +2034,100 @@ mod tests {
             enabled(fixed(true, true)),
         );
         eprintln!("enabled while playing: {why}");
+    }
+
+    /// Match now's job, already answered with `log_ratio` (L, lens B's
+    /// level over lens A's, by channel), keyed on what `s` stores now.
+    fn match_answered(s: &mut AppState, log_ratio: [Option<f64>; 3]) {
+        let key = key_of(s, stored(s));
+        s.reframe.stitch.exposure.matching = Some(Matching {
+            job: Job::done(Ok(log_ratio)),
+            key,
+            at: Time::ZERO,
+        });
+    }
+
+    /// Whether the Stitch pane, drawn in `h`, shows a label of `words`.
+    fn shown(h: &egui_kittest::Harness<'_, SpherecutApp>, words: &str) -> Result<(), String> {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        if h.query_by_label(words).is_some() {
+            return Ok(());
+        }
+        let labels: Vec<String> = h
+            .query_all_by_role(egui::Role::Label)
+            .filter_map(|n| n.accesskit_node().value())
+            .collect();
+        Err(format!("no label {words:?} among {labels:?}"))
+    }
+
+    /// Match now's answer past ln 16 records nothing and the pane shows
+    /// validate's words under the Exposure line (the review's E17; D72).
+    /// Match now keeps the refusal where the Auto analysis clamps a
+    /// track's ratio to ±ln 16 (`gain::LOG_RATIO_MAX`, through
+    /// `gain::to_f32`): the split e^(±L/2) of an L past ln 16 is a gain
+    /// past validate's 0.25 to 4, and a clamped one would be recorded as a
+    /// match it isn't. Stored Fixed gains of ones; the answer L = ln 16 +
+    /// 0.01 in red, nothing in green and blue; one pass: no step, the
+    /// source as it was, no matched line, and the pane, drawn, shows the
+    /// words `Project::apply` gives the same edit, naming
+    /// `source.gains.rgb[0][0]` and its bound. Control, must fail: L =
+    /// ln 16 − 0.01 in red records nothing, which it records as one
+    /// [`MATCH_STEP`].
+    #[test]
+    fn a_match_past_ln_16_records_nothing_and_shows_validates_words() {
+        use egui_kittest::Harness;
+
+        let mut app = camera_app("past", 100);
+        let s = &mut app.state;
+        let ones = Gains::Fixed { rgb: [[1.0; 3]; 2] };
+        store(s, MODE_STEP, None, Some(ones));
+        let was = stored(s);
+        let before = done(s);
+        let past = 16_f64.ln() + 0.01;
+        match_answered(s, [Some(past), Some(0.0), Some(0.0)]);
+        poll(s);
+        nothing_recorded(s, before, &was).unwrap();
+        assert_eq!(line(s).said, None, "no matched line");
+        let doc = s.reframe.doc.as_ref().unwrap();
+        let media = doc.media().unwrap().id;
+        let rgb = [
+            [(past / 2.0).exp(), 1.0, 1.0],
+            [(-past / 2.0).exp(), 1.0, 1.0],
+        ];
+        let edits = [Edit::SetStitch {
+            media,
+            tune: None,
+            gains: Some(Gains::Fixed { rgb }),
+            profile: None,
+        }];
+        let refused = doc.project.clone().apply(&edits).unwrap_err();
+        let words = crate::stitch::drawable(&refused.problem.message);
+        assert!(
+            words.contains("source.gains.rgb[0][0]") && words.contains("is outside 0.25 to 4"),
+            "validate's words: {words}"
+        );
+        // The rig the pane draws its sections with, of the small synth
+        // file's 384-pixel sides.
+        let doc = s.reframe.doc.as_mut().unwrap();
+        doc.sync_rig(Some([384, 384]), false).unwrap();
+        assert!(doc.rig.is_some(), "a rig to draw the pane with");
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(900.0, 2400.0))
+            .build_ui_state(
+                |ui, app: &mut SpherecutApp| crate::stitch::stitch_ui(&mut app.state, ui),
+                app,
+            );
+        h.step();
+        shown(&h, &words).unwrap();
+        eprintln!("past ln 16: {words}");
+
+        let s = &mut h.state_mut().state;
+        let inside = 16_f64.ln() - 0.01;
+        match_answered(s, [Some(inside), Some(0.0), Some(0.0)]);
+        poll(s);
+        let why = must_fail("just inside ln 16", nothing_recorded(s, before, &was));
+        eprintln!("just inside ln 16: {why}");
+        assert_eq!(labels(s).last().map(String::as_str), Some(MATCH_STEP));
     }
 
     /// Whether egui's own fonts, as a window has them, hold a glyph for
