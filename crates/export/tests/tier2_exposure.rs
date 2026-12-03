@@ -411,16 +411,18 @@ fn the_step_gate_needs_two_windows() {
 /// The rule the window's preference for a verified LRV is read by (M3.15's
 /// fix round, E4), on made-up p95s beside a master's step of 9.25 LSB and
 /// gains off's of 10.125: an LRV step 0.125 above the master's keeps it,
-/// as does one 0.25 above to the bit and one under the master's; one 0.32
-/// above doesn't, nor one within 0.25 of the master's that isn't under
-/// gains off's. Controls: the LRV's step 0.26 above the master's, and
+/// as do one 0.25 above to the bit, one 0.25 under and one 0.75 under (the
+/// rule is one-sided: an LRV track far better than the master's is kept,
+/// where a rule reading 0.25 either way would refuse it); one 0.32 above
+/// doesn't, nor one within 0.25 of the master's that isn't under gains
+/// off's. Controls: the LRV's step 0.26 above the master's, and
 /// one 0.1 above the master's but at gains off's, each read as kept,
 /// which must fail.
 #[test]
 fn the_lrv_track_is_kept_within_a_quarter_lsb_under_gains_off() {
     let _time = timed("the_lrv_track_is_kept_within_a_quarter_lsb_under_gains_off");
     let (master, off) = (9.25, 10.125);
-    for lrv in [9.375, 9.5, 9.0] {
+    for lrv in [9.375, 9.5, 9.0, 8.5] {
         lrv_kept(lrv, master, off).unwrap_or_else(|e| panic!("{lrv} beside {master}: {e}"));
     }
     let past = lrv_kept(9.57, master, off).unwrap_err();
