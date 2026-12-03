@@ -10,15 +10,19 @@ with FFmpeg: in software, or on the GPU through Vulkan Video or VA-API.
 It runs offline: no accounts, no telemetry, no network access.
 
 **Status: early.** M3, stitching a camera's raw files, is under way:
-M3.0 to M3.11, M3.13 and M3.16 are in: an Insta360 X5's file stitches, on the
+M3.0 to M3.11, M3.13, M3.15 and M3.16 are in: an Insta360 X5's file stitches, on the
 GPU, in the viewer and in its exports from the window,
 `spherecut render` and agents, with a Stitch pane to tune it (a seam
 number with its biggest term and a hint, from Measure seam and from
 look's mode `seam` for agents; an Alt-drag that turns lens B on the
 seam; and Estimate distance, which sets the seam's distance or says why
 it can't), a tune saved as a stitch profile for the camera's serial,
-which later clips from that camera open with (M3.16), and the
-geometry M3.6's fit on two of Pat's clips left it,
+which later clips from that camera open with (M3.16), the two lenses'
+exposure matched by the Stitch pane's Exposure line (Off, Fixed or
+Auto, whose analysis of the clip waits while the viewer plays, and
+which a new camera project starts by itself, since Pat's takes made
+Auto the default, M3.15), and the geometry M3.6's fit on two of Pat's
+clips left it,
 which is provisional until two more takes settle it (M3.12). M0
 (foundations) is done. M1 (the viewer) is done, its last hardware rows
 waiting on huginn's run. M2 (reframing and export) has all its code in
@@ -48,6 +52,12 @@ today:
   viewer plays, or says why it can't: a scene more than about 1 m⁻¹ from
   the distance set now, or a seam a turn of lens B leaves out of line,
   or fewer than 8 of the seam's 24 sectors measured (M3.13). Its
+  Exposure line matches the lenses' exposure and white balance: Off,
+  Fixed (Match now sets it from the two frames on screen) or Auto, a
+  track of the whole clip analysed on a job that waits while the viewer
+  plays and recorded as one undo step, "Exposure match", which a new
+  camera project starts by itself and an edit of the lenses' tune runs
+  again after a quiet second (M3.15, DECISIONS D72). Its
   Profile line saves the tune as a stitch profile for the camera (Save
   profile as…), applies a saved one (Apply…), one undo step, and makes
   one the camera's default (Use for this camera), which a later clip
@@ -581,7 +591,8 @@ client's setup line, every tool and its limits. `spherecut call` runs
 one tool with the same roots and limits and prints a
 `spherecut.call/1` document; it runs all but render and job, whose
 exports end with their server and so run only under `spherecut mcp`
-(`spherecut render` is the same export). `spherecut agents
+(`spherecut render` is the same export), and an `edit`'s Auto
+`set_stitch`, whose exposure match is a job too. `spherecut agents
 install-skill` installs the skill, the recipes agents follow, for
 Claude Code, Codex, Gemini CLI and Copilot CLI (`--dry-run` says what it
 would do).

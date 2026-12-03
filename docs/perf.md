@@ -1811,3 +1811,27 @@ before), and `--only rolling-shutter` 28 s on 2026-11-28 (the row took
 13.7 s in the whole matrix at `0510bea`). A still of clip 8 at 2048 × 1024 took
 5.2 to 7.2 s, on lavapipe or on the CPU reference, and 5.2 to 6.0 s
 when it was redrawn at `0510bea`, byte for byte the same.
+
+M3.15's exposure analysis there, for scale too (the dev profile, the
+CPU alone for its strips, software decode: `DecodeReport.path` was
+`software` in every run; on 2026-12-03, at `5b56568` and `f52c222`, one
+test at a time with nothing else running on the box; the numbers are
+`docs/research/m3/exposure.md`'s): clip 9's analysis, 272 samples of
+every 7th frame and 3800 frames decoded, took 330.929 s in
+`exposure_step_after_match` (its strips about 174.623 s, the rest of
+the walk, its decode, 155.640 s) and 447.121 s in
+`p_gain_on_pats_takes` (280.787 s and 165.407 s); clip 8's, 138
+samples, 226.538 s (138.474 s and 87.133 s); clip 10's, 139 samples,
+221.434 s (136.348 s and 84.005 s); the short takes 004 to 007, 13 to
+20 samples, 16.359 to 29.909 s. A verified LRV took 2.078 to 33.845 s,
+and a take's keyframes alone 2.861 to 52.761 s. The step's measure
+walked clip 9's 271 midpoints in 408.175 s. The two Tier 2c tests took
+745.160 s (real 745.412 s, user 1310.304 s, sys 103.064 s; peak
+1446220 KiB, 1.38 GiB) and 1231.141 s (real 1231.544 s, user 1897.960
+s, sys 138.623 s; peak 1449404 KiB, 1.38 GiB). Above 30 fps the
+analysis's catch-up decoded 70.7 % (006, 59.94 fps) and 60.2 % (007,
+119.88 fps) of the frames up to its last target, where every other
+frame is a non-reference one it may skip. On odin the plan costs the analysis as the
+full decode it is (MEDIA-11): clip 9's decode is about 33 s on Vulkan
+Video there [C], against 151 s in software, with the window's strips
+on its GPU; unmeasured.

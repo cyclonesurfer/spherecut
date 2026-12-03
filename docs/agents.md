@@ -730,6 +730,8 @@ instead:
 | In the Stitch pane, the Profile line: Apply… (M3.16) | `edit` with `apply_profile` and the stitch profile's path beneath a read root |
 | The Profile line's Save profile as… and Use for this camera | None: they write the camera's stitch folder, not a project |
 | A camera's file opened as a new project with its camera's default stitch profile | None: `project` with `create` applies no profile; `edit` with `apply_profile` after it |
+| The Stitch pane's Exposure line: Off, Fixed, Match now, Auto (M3.15) | `edit` with `set_stitch` and `gains` (Off, a whole Fixed, or a whole Auto track) |
+| The Exposure line's Analyse, the rerun after a quiet second, and a new camera project's analysis | `edit` with `set_stitch`'s `gains` `{"mode": "auto"}` alone in a server, which starts a `job`; `job` waits for it or cancels it (Cancel); `spherecut call` refuses the form; `project` with `create` keeps the gains `off` |
 | The overlay (F3), Settings (anisotropic filtering among them), the sphere overview, the equirect preview, View ▸ Raw lenses, the Stitch pane's seam view, loop (Ctrl+L), the panes' layout, Help, Quit | None: they change no project and no file |
 
 Each milestone's review checks this list against the window until M5's
@@ -770,7 +772,7 @@ the agent as fields do, as a backstop. The codes:
 | `output_exists` | Something is already at `output`; nothing is replaced |
 | `cursor_stale` | The folder changed between pages; start again without `cursor` |
 | `timed_out` | The call ran past 50 s; `next` says how to ask for less |
-| `busy` | Too many calls waiting already, or 4 renders; call again |
+| `busy` | Too many calls waiting already, or 4 jobs, renders or exposure matches; call again |
 | `cancelled` | The call was cancelled; the client gets no response for it (a cancelled render's `state`, too) |
 | `internal` | Spherecut's fault, not the agent's |
 | `bad_edit` | An edit the project's rules refuse, at `edits[i]`: its op and the rule (`limit`, `in_use`, `not_found` and so on) are in the message; nothing was saved |
@@ -789,7 +791,7 @@ the agent as fields do, as a backstop. The codes:
 | `media_changed` | A project's media file isn't the one it was made with: its size or first MiB differ |
 | `not_yet` | `look`, `compare`, `check` or `render` of a project whose clip's media is a GoPro EAC pair (`eac_pair`; or an `equirect` source on a file probe takes for one, `layout` `gopro_eac`, in the same words): stitched rendering of a GoPro EAC pair arrives in M3.18; `next` says to `look` at the file with `mode` `raw`. A camera's two fisheye lenses (`dual_fisheye`) render stitched since M3.11 |
 | `no_space` | The output's disk hasn't room for the render, with both numbers |
-| `job_lost` | A job of another server (one that has ended, or another running); render again |
+| `job_lost` | A job of another server (one that has ended, or another running), a render or an exposure match; render again, or send the Auto `set_stitch` again (the message and `next` speak of a render for either) |
 | `cannot_export` | A render the project can't make: its output isn't a preset, or its trim has no frames, or a camera's pair ends at or before the trim's start (naming the lens that ends it). The export's own refusal of a source it won't render is this code too (an equirect source on a file of two or more video streams of one size, a camera the table of cameras won't stitch, a camera's pair whose lenses the frame lock refuses, naming the field in which they differ, or a GoPro EAC pair); `render` refuses each of these first, before any job, as `not_equirect` (`not_yet` for the EAC pair, and for an equirect source on a file probe takes for one) in the same words, so a job's `cannot_export` carries them only where the export itself reaches them |
 | `no_encoder` | No encoder here for the project's codec |
 | `hw_unavailable`, `hw_unsupported`, `hw_failed` | A render's hardware encoder isn't there, turned the job down, or failed, with nothing to fall back to |
