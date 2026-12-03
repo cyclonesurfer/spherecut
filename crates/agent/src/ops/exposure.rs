@@ -1,0 +1,190 @@
+//! The exposure match an agent's `edit` starts (M3 plan 16; D72): a
+//! `set_stitch` whose gains are `{"mode": "auto"}` alone saves its step
+//! and gives a job, and this is the job's body. It runs on the jobs' one
+//! worker (never a call's thread, but in the tests' planted run, which
+//! runs it inside the call): export's analysis of the media's master,
+//! with no pace and the job's stop flag as its cancel, then the project
+//! locked, loaded and checked against what the edit saved, and one more
+//! step, "Exposure match", by the agent, saved as `edit` saves.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use spherecut_core::project::{Edit, Origin, Source};
+use spherecut_export::Decoder;
+use spherecut_export::analysis::{
+    self, AnalysisError, AnalysisFault, Frames, Point, Progress, Request, Stale, StripsOn,
+};
+
+use super::edit::bad_edit;
+use super::look;
+use super::project::{self as proj, folder_error, history_of};
+use super::sequence::media_named;
+use crate::contract::Warning;
+use crate::error::{ToolError, codes};
+use crate::jobs::Analysis;
+
+/// What a match that was recorded gives `job`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Matched {
+    /// The project's revision once the step was saved.
+    pub revision: u64,
+    /// The step's label: [`analysis::STEP_LABEL`].
+    pub label: String,
+    /// What the save warned of: a folder not flushed, a history not
+    /// saved.
+    pub warnings: Vec<Warning>,
+}
+
+/// The exposure match of `analysis`, on the calling thread: the track,
+/// recorded as one step, or why not (`None` when `stop` was set). `at`
+/// is the tests' hook, called at each of the analysis's points.
+pub(crate) fn run(
+    analysis: Analysis,
+    progress: Arc<Progress>,
+    stop: Arc<AtomicBool>,
+    at: Option<&(dyn Fn(Point) + Sync)>,
+) -> Result<Matched, Option<ToolError>> {
+    let Analysis {
+        folder,
+        name,
+        media,
+        opened,
+        fingerprint,
+        then,
+        client,
+        ..
+    } = analysis;
+    let named = media_named(media);
+    // The process's one GPU takes the strips, as a render's; the CPU's
+    // reference takes them where there is none.
+    let strips_on = match look::gpu() {
+        Ok(g) => StripsOn::Gpu((*g).clone()),
+        Err(_) => StripsOn::Cpu,
+    };
+    let proc = opened.proc_path().to_string_lossy().into_owned();
+    let measured = analysis::analyse(Request {
+        path: opened.proc_path(),
+        fingerprint,
+        source: &then,
+        frames: Frames::FourHz,
+        prefer_lrv: false,
+        strips_on,
+        decoder: Decoder::Auto,
+        decode_checks: None,
+        pace: None,
+        cancel: stop.clone(),
+        progress,
+        at,
+        fault: AnalysisFault::default(),
+    });
+    let outcome = match measured {
+        Ok(o) => o,
+        Err(AnalysisError::Cancelled) => return Err(None),
+        Err(e) => return Err(Some(failed(&e, &named, &proc))),
+    };
+    drop(opened);
+
+    let lock = proj::lock(&folder, &name).map_err(Some)?;
+    let loaded = folder
+        .load(&name)
+        .map_err(|e| Some(folder_error("file", e)))?;
+    if stop.load(Ordering::Relaxed) {
+        return Err(None);
+    }
+    let mut project = loaded.project;
+    let now = match project.media_by_id(media).map(|m| &m.source) {
+        None => {
+            return Err(Some(stale(format!(
+                "media {media} isn't in the project any more"
+            ))));
+        }
+        Some(Source::DualFisheye(d)) => d,
+        Some(Source::Equirect {} | Source::EacPair(_)) => {
+            return Err(Some(stale(format!(
+                "media {media} isn't a camera's two lenses any more"
+            ))));
+        }
+    };
+    if let Err(s) = analysis::still_holds(&then, now) {
+        let what = match s {
+            Stale::Basis => "tune changed its lens angles or stitch distance",
+            Stale::Pair => "tracks, front track, calibration or geometry changed",
+            Stale::Gains => "gains changed",
+        };
+        return Err(Some(stale(format!(
+            "media {media}'s {what} while its exposure was matched: the track measured under the \
+             old one is stale"
+        ))));
+    }
+    let (mut history, _) = history_of(loaded.history);
+    history
+        .record(
+            &mut project,
+            analysis::STEP_LABEL,
+            Origin::Agent { name: client },
+            &[Edit::SetStitch {
+                media,
+                tune: None,
+                gains: Some(outcome.gains),
+                profile: None,
+            }],
+        )
+        .map_err(|e| {
+            let mut e = bad_edit(e);
+            e.argument = None;
+            e.next = Some("nothing was recorded".into());
+            Some(e)
+        })?;
+    let saved = folder
+        .save(&name, &project, &history, Some(&loaded.identity))
+        .map_err(|e| Some(folder_error("file", e)))?;
+    drop(lock);
+    let mut warnings = Vec::new();
+    if let Some(why) = &saved.flush_error {
+        warnings.push(proj::not_flushed(why));
+    }
+    if let Some(e) = saved.history_error {
+        warnings.push(Warning::new(
+            "history_not_saved",
+            format!("the project was saved, its history wasn't ({e}): undo can't take it back"),
+        ));
+    }
+    Ok(Matched {
+        revision: project.revision(),
+        label: analysis::STEP_LABEL.to_owned(),
+        warnings,
+    })
+}
+
+/// `stale_basis`, saying why.
+fn stale(why: String) -> ToolError {
+    ToolError::new(codes::STALE_BASIS, why).next(
+        "set_stitch with gains {\"mode\": \"auto\"} again measures it anew; nothing was recorded",
+    )
+}
+
+/// An analysis's failure as the agent gets it: its code, and its words
+/// with the media's file named as the media (F051).
+fn failed(e: &AnalysisError, named: &str, proc: &str) -> ToolError {
+    let words = e.to_string().replace(proc, named);
+    let code = match e {
+        AnalysisError::Open { .. } | AnalysisError::Decode { .. } => codes::DECODE_FAILED,
+        AnalysisError::Apart { .. } => codes::LENSES_APART,
+        AnalysisError::Strips(_) => codes::RENDER_FAILED,
+        AnalysisError::Refused(_) => codes::NOT_EQUIRECT,
+        AnalysisError::Unmeasured => {
+            return ToolError::new(
+                codes::BAD_EDIT,
+                format!("set_stitch refused, unmeasured: {named}'s exposure: {words}"),
+            )
+            .next("nothing was recorded; set the gains off or fixed");
+        }
+        AnalysisError::Cancelled => codes::CANCELLED,
+    };
+    ToolError::new(
+        code,
+        format!("{named}'s exposure can't be matched: {words}"),
+    )
+    .next("nothing was recorded")
+}

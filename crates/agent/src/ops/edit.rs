@@ -298,7 +298,7 @@ fn default_label(ops: &[&str]) -> String {
     }
 }
 
-fn bad_edit(e: EditError) -> ToolError {
+pub(crate) fn bad_edit(e: EditError) -> ToolError {
     ToolError::new(
         codes::BAD_EDIT,
         format!(

@@ -111,7 +111,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "job",
-        title: "Follow or cancel a render",
+        title: "Follow or cancel a job",
         schema: include_str!("../../../docs/agents/schemas/job.json"),
         writes: Writes::Renders,
     },
