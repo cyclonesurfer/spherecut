@@ -1832,7 +1832,9 @@ walked clip 9's 271 midpoints in 408.175 s. The two Tier 2c tests took
 s, sys 138.623 s; peak 1449404 KiB, 1.38 GiB). Above 30 fps the
 analysis's catch-up decoded 70.7 % (006, 59.94 fps) and 60.2 % (007,
 119.88 fps) of the frames up to its last target, where every other
-frame is a non-reference one it may skip. On odin the plan costs the analysis as the
+frame is a non-reference one it may skip; with the skip re-armed after
+each target (M3.15's fix round, 3f9e40f), 55.8 % and 50.8 %, and
+006's analysis 13.726 to 18.785 s (the research note's runs). On odin the plan costs the analysis as the
 full decode it is (MEDIA-11): clip 9's decode is about 33 s on Vulkan
 Video there [C], against 151 s in software, with the window's strips
 on its GPU; unmeasured.
