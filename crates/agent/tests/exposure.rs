@@ -49,10 +49,14 @@ use spherecut_testkit::control::must_fail;
 
 /// The binary's budget in seconds, printed beside each test's time and
 /// never enforced: the largest of three runs of the binary alone, plus
-/// 20 % (as crates/app/tests/estimate_pace.rs sets its own). M3 plan
-/// 19.6 gives exposure 3 s, of which this binary and
-/// `labels_and_their_defaults`' case are unit (c)'s 0.5 s share.
-const BUDGET_S: f64 = 60.0;
+/// 20 % (as crates/app/tests/estimate_pace.rs sets its own). Its three
+/// runs on four cores took 11.8, 12.9 and 11.1 s (the load average 4 to
+/// 8, another build beside them), and 13.4 to 13.7 s one test at a time.
+/// M3 plan 19.6 gives exposure 3 s, of which this binary and
+/// `labels_and_their_defaults`' case are unit (c)'s 0.5 s share: the
+/// binary overruns it, each test writing its fixture and most of them
+/// measuring it.
+const BUDGET_S: f64 = 15.5;
 
 /// When the first timed test began.
 static BEGAN: OnceLock<Instant> = OnceLock::new();
