@@ -66,13 +66,20 @@ use spherecut_synth::project::gained_spec;
 use spherecut_testkit::control::{at_most, must_fail};
 
 /// The binary's budget, in seconds: the largest of its runs alone at
-/// this commit plus 20 %. Three runs took real 13.38, 12.50 and 13.21 s
-/// (user 42.8 to 45.6 s, sys 2.6 to 2.8 s) and three more, their clock
-/// lines printed, 12.53, 12.77 and 12.85 s, the machine otherwise quiet.
-/// M3 plan 19.6's exposure row gives the unit 1.0 s in all; the overrun
-/// is in the unit's report, test by test: the record test, its five
-/// twins written and read one at a time, takes 12.5 to 12.8 s of it,
-/// the others running beside it. It is printed against, never enforced.
+/// 9e360fa, where unit (a) wrote it, plus 20 %. There three runs took
+/// real 13.38, 12.50 and 13.21 s (user 42.8 to 45.6 s, sys 2.6 to
+/// 2.8 s) and three more, their clock lines printed, 12.53, 12.77 and
+/// 12.85 s, the machine otherwise quiet. M3 plan 19.6's exposure row
+/// gives the unit 1.0 s in all; the overrun is in the unit's report,
+/// test by test: the record test, its five twins written and read one
+/// at a time, takes 12.5 to 12.8 s of it, the others running beside it.
+///
+/// M3.15's fix round added three tests (611a1b1), and the binary now
+/// runs past this budget: with the tests as 611a1b1 has them, three
+/// runs alone took real 17.59, 17.90 and 18.25 s (user 57.6 to 60.9 s,
+/// sys 3.3 to 3.6 s), the other lane not building. The value is left as
+/// it was for the orchestrator to bless again or not, since raising it
+/// would loosen a bound. It is printed against, never enforced.
 const BUDGET_S: f64 = 16.1;
 
 /// When the binary's first test began.
