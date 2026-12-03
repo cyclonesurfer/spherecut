@@ -188,6 +188,11 @@ pub struct ExposurePane {
     /// The analysis under way, its answer held in its job while a number
     /// is being changed.
     analysing: Option<Analysing>,
+    /// An analysis asked for while a cancelled one still winds down, its
+    /// worker not yet at its next stand-aside or read: [`poll`] starts it
+    /// on the pass that drops that one, one job at a time. Cancel
+    /// forgets it.
+    again: bool,
     /// Match now under way, its answer held as the analysis's is.
     matching: Option<Matching>,
     /// The last answer's line: what it recorded, or why it recorded
@@ -505,7 +510,8 @@ pub(crate) fn press(s: &mut AppState, press: Press) {
 /// Fixed as the stored gains at the frame on screen (ones from Off, the
 /// track's value from Auto, so that the picture doesn't jump). Auto
 /// records nothing: it starts an analysis, unless Auto is stored or one
-/// runs, and the track is stored only by its answer's step, since
+/// runs (one cancelled and still winding down, it starts once that one
+/// has ended), and the track is stored only by its answer's step, since
 /// validate refuses an Auto track with no samples; Cancel leaves the
 /// stored mode. The line's last answer stays as it is.
 fn choose(s: &mut AppState, mode: Mode) {
@@ -565,13 +571,19 @@ fn take_answer(s: &mut AppState, label: &'static str, gains: Gains, said: String
 /// Each pass, from `tick`: the last answer's step looked for in the
 /// history (`EstimateStep::done_in`), so that the line still knows it as
 /// done or undone once the history lets it go; then the analysis's answer
-/// ([`poll_analysis`]), Match now's ([`poll_matching`]), and the quiet
-/// count ([`quiet`]).
+/// ([`poll_analysis`]), an analysis asked for while a cancelled one wound
+/// down started once that one is dropped ([`ExposurePane::again`]),
+/// Match now's answer ([`poll_matching`]), and the quiet count
+/// ([`quiet`]).
 pub(crate) fn poll(s: &mut AppState) {
     if let (Some(step), Some(doc)) = (&mut s.reframe.stitch.exposure.step, &s.reframe.doc) {
         step.done = step.done_in(&doc.history);
     }
     poll_analysis(s);
+    let pane = &mut s.reframe.stitch.exposure;
+    if pane.analysing.is_none() && std::mem::take(&mut pane.again) {
+        analyse(s);
+    }
     poll_matching(s);
     quiet(s);
 }
@@ -736,10 +748,11 @@ fn unmeasured_line(log_ratio: [Option<f64>; 3]) -> String {
 /// stale disarms. The count runs only while the window is quiet: the
 /// viewer stopped, no number being changed and no seam drag up, whatever
 /// tab is forward. [`QUIET`] (or `Controls::exposure_quiet`) after it
-/// began, an armed rerun: an analysis running whose key still holds is
-/// left to land and disarms it; one keyed on another source is cancelled,
-/// and the rerun waits for the pass that drops it; with none running,
-/// [`analyse`], which disarms it.
+/// began, an armed rerun: an analysis running, not cancelled, whose key
+/// still holds is left to land and disarms it; one keyed on another
+/// source is cancelled, and the rerun waits for the pass that drops it,
+/// as it waits out one already cancelled, which never lands; with none
+/// running, [`analyse`], which disarms it.
 fn quiet(s: &mut AppState) {
     let Some(doc) = &s.reframe.doc else {
         return;
@@ -778,7 +791,7 @@ fn quiet(s: &mut AppState) {
         return;
     }
     let running = s.reframe.stitch.exposure.analysing.as_ref().map(|a| {
-        let holds = a.key.holds(s);
+        let holds = !a.cancel.load(Ordering::Relaxed) && a.key.holds(s);
         if !holds {
             a.cancel.store(true, Ordering::Relaxed);
         }
@@ -831,9 +844,11 @@ pub fn analysis_decoded(s: &AppState) -> Option<u64> {
 /// Both jobs given up, as the project is let go or the window closes:
 /// the analysis's cancel set first, so that its worker stops at its next
 /// stand-aside or read, then each job's thread kept for the join at
-/// exit.
+/// exit; an analysis asked for while a cancelled one winds down
+/// ([`ExposurePane::again`]) is forgotten.
 pub(crate) fn let_jobs_go(pane: &mut StitchPane, threads: &mut Threads) {
     let pane = &mut pane.exposure;
+    pane.again = false;
     if let Some(a) = pane.analysing.take() {
         a.cancel.store(true, Ordering::Relaxed);
         threads.keep(a.job);
@@ -852,10 +867,14 @@ pub(crate) fn let_jobs_go(pane: &mut StitchPane, threads: &mut Threads) {
 /// one is set, then opens a GPU device of its own (`Gpu::beside`, on its
 /// own thread, never the window's), else takes its strips on the CPU,
 /// saying why in the log. Nothing while one runs, with no camera's pair
-/// or with no file. The last answer's line goes, and the quiet rerun is
-/// disarmed at this revision: the job does its work.
+/// or with no file; while a cancelled one still winds down, asked for
+/// again ([`ExposurePane::again`]), which [`poll`] starts on the pass
+/// that drops that one. The last answer's line goes, and the quiet rerun
+/// is disarmed at this revision: the job does its work.
 pub(crate) fn analyse(s: &mut AppState) {
-    if s.reframe.stitch.exposure.analysing.is_some() {
+    let pane = &mut s.reframe.stitch.exposure;
+    if let Some(a) = &pane.analysing {
+        pane.again |= a.cancel.load(Ordering::Relaxed);
         return;
     }
     let Some(key) = Key::now(s) else {
@@ -944,9 +963,12 @@ pub(crate) fn opened(s: &mut AppState) {
 
 /// Cancel: the analysis's flag set, which its stand-aside and its
 /// decoders' interrupt read; the job is polled away as it ends, recording
-/// nothing.
+/// nothing, and an analysis asked for while it winds down
+/// ([`ExposurePane::again`]) is forgotten.
 pub(crate) fn cancel(s: &mut AppState) {
-    if let Some(a) = &s.reframe.stitch.exposure.analysing {
+    let pane = &mut s.reframe.stitch.exposure;
+    pane.again = false;
+    if let Some(a) = &pane.analysing {
         a.cancel.store(true, Ordering::Relaxed);
     }
 }
@@ -1015,10 +1037,11 @@ fn matched(gpu: &Gpu, lenses: [Arc<GpuFrame>; 2], rig: &Rig) -> Result<[Option<f
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{Arc, mpsc};
     use std::time::{Duration, Instant};
 
+    use spherecut_core::Time;
     use spherecut_core::project::{
         Analysed, AnalysisInput, DualFisheye, Edit, Gains, Sampling, gains_basis,
     };
@@ -1033,11 +1056,11 @@ mod tests {
 
     use super::{
         ANALYSE, ANALYSING, AUTO, Analysing, EXPOSURE, EXPOSURE_STEP, FIXED, Hold, Key, Line,
-        MATCH_NOW, MATCH_STEP, MATCH_UNMEASURED, MATCHING, MODE_STEP, Mode, OFF, PAUSE_TO_MATCH,
-        Press, STALE, analysed_line, let_jobs_go, line, line_ui, matched_line, pending, poll,
-        press, ratio_words, running_words, take_track, unmeasured_line,
+        MATCH_NOW, MATCH_STEP, MATCH_UNMEASURED, MATCHING, MODE_STEP, Matching, Mode, OFF,
+        PAUSE_TO_MATCH, Press, STALE, analysed_line, let_jobs_go, line, line_ui, matched_line,
+        pending, poll, press, ratio_words, running_words, take_track, unmeasured_line,
     };
-    use crate::app::{AppParts, AppState, DoctorRun, SpherecutApp};
+    use crate::app::{AppParts, AppState, DoctorRun, DoctorState, SpherecutApp};
     use crate::doc::Doc;
     use crate::fine_tune::{CANCEL, NEEDS_PAIR, STITCH_CHANGED, UNDONE, WAITING};
     use crate::jobs::{Job, Threads};
@@ -1598,6 +1621,228 @@ mod tests {
         s.controls.exposure_quiet = Some(Duration::from_secs(3600));
         let_jobs_go(&mut s.reframe.stitch, &mut threads);
         hold.release();
+    }
+
+    /// Whether an analysis runs that isn't the one whose cancel flag is
+    /// `was`, its own flag unset, alone at `hold`.
+    fn fresh(s: &AppState, was: &Arc<AtomicBool>, hold: &Hold) -> Result<(), String> {
+        let Some(a) = &s.reframe.stitch.exposure.analysing else {
+            return Err("no analysis runs".into());
+        };
+        if Arc::ptr_eq(&a.cancel, was) {
+            return Err("the cancelled analysis still runs".into());
+        }
+        if a.cancel.load(Ordering::SeqCst) {
+            return Err("it was cancelled".into());
+        }
+        if hold.waiting() != 1 {
+            return Err(format!("{} jobs wait at the hold", hold.waiting()));
+        }
+        Ok(())
+    }
+
+    /// The running analysis's cancel flag.
+    fn flag(s: &AppState) -> Arc<AtomicBool> {
+        let a = s.reframe.stitch.exposure.analysing.as_ref();
+        Arc::clone(&a.expect("an analysis runs").cancel)
+    }
+
+    /// The cancelled analysis whose flag is `was`, held at `hold`, let go
+    /// past it, the hold shut again once it has left, and the passes run
+    /// until the pane drops it, or 10 s. How many passes that took.
+    fn let_out(s: &mut AppState, was: &Arc<AtomicBool>, hold: &Hold) -> usize {
+        assert!(
+            was.load(Ordering::SeqCst),
+            "the analysis let out is cancelled"
+        );
+        let end = Instant::now() + Duration::from_secs(10);
+        hold.release();
+        while hold.waiting() > 0 {
+            assert!(Instant::now() < end, "the analysis never left the hold");
+            std::thread::yield_now();
+        }
+        hold.close();
+        let mut passes = 0;
+        while s
+            .reframe
+            .stitch
+            .exposure
+            .analysing
+            .as_ref()
+            .is_some_and(|a| Arc::ptr_eq(&a.cancel, was))
+        {
+            assert!(Instant::now() < end, "the cancelled analysis never ended");
+            poll(s);
+            passes += 1;
+            std::thread::yield_now();
+        }
+        passes
+    }
+
+    /// An analysis asked for while a cancelled one still winds down (its
+    /// worker not yet at its next stand-aside or read) starts on the pass
+    /// that drops that one, one job at a time, rather than being lost:
+    /// Auto, then Fixed, which cancels its analysis, then Auto again; and
+    /// a quiet rerun armed by a step after a Cancel, at whose second the
+    /// cancelled analysis's key still holds, waits it out rather than
+    /// leaving it to land, since it never will. Cancel forgets an ask
+    /// still waiting. Control: the same check after Auto asked again and
+    /// Cancel pressed, the cancelled analysis dropped, must fail.
+    #[test]
+    fn an_analysis_asked_for_while_a_cancelled_one_ends_starts_after_it() {
+        let mut app = camera_app("again", 100);
+        let s = &mut app.state;
+        let hold = Arc::new(Hold::new());
+        s.controls.exposure_hold = Some(Arc::clone(&hold));
+
+        // Auto, Fixed, Auto.
+        press(s, Press::Mode(Mode::Auto));
+        let first = flag(s);
+        until_held(&hold, 1);
+        press(s, Press::Mode(Mode::Fixed));
+        assert_eq!(labels(s), [MODE_STEP], "Fixed recorded");
+        press(s, Press::Mode(Mode::Auto));
+        assert!(
+            Arc::ptr_eq(&flag(s), &first),
+            "one job at a time: the cancelled one still the pane's"
+        );
+        let passes = let_out(s, &first, &hold);
+        until_held(&hold, 1);
+        fresh(s, &first, &hold).unwrap();
+        eprintln!("Auto again: a fresh analysis {passes} passes after the release");
+
+        // Auto asked again while the second winds down, then Cancel.
+        let second = flag(s);
+        press(s, Press::Cancel);
+        press(s, Press::Mode(Mode::Auto));
+        press(s, Press::Cancel);
+        let passes = let_out(s, &second, &hold);
+        for _ in 0..5 {
+            poll(s);
+        }
+        assert!(
+            s.reframe.stitch.exposure.analysing.is_none(),
+            "Cancel forgets the ask: no analysis runs"
+        );
+        let why = must_fail("the ask Cancel forgot", fresh(s, &second, &hold));
+        eprintln!("Cancel after the ask, {passes} passes to the drop: {why}");
+
+        // The quiet rerun at a cancelled analysis whose key holds.
+        let track = auto_track(s, &stored(s).tune);
+        store(s, "An Auto track", None, Some(track));
+        turn_lens_b(s, 1.0);
+        poll(s);
+        armed(s).unwrap();
+        press(s, Press::Analyse);
+        let third = flag(s);
+        until_held(&hold, 1);
+        press(s, Press::Cancel);
+        let feathered = Tune {
+            feather_deg: 2.5,
+            ..stored(s).tune
+        };
+        store(s, SEAM_WIDTH_STEP, Some(feathered), None);
+        s.controls.exposure_quiet = Some(Duration::ZERO);
+        poll(s);
+        armed(s).unwrap();
+        let passes = let_out(s, &third, &hold);
+        until_held(&hold, 1);
+        fresh(s, &third, &hold).unwrap();
+        eprintln!("the quiet rerun: a fresh analysis {passes} passes after the release");
+
+        s.controls.exposure_quiet = Some(Duration::from_secs(3600));
+        let mut threads = Threads::default();
+        let_jobs_go(&mut s.reframe.stitch, &mut threads);
+        hold.release();
+    }
+
+    /// The delay of the repaint the idle window `s` asks for, if any: a
+    /// fresh context, whose repaint delay starts at `Duration::MAX`,
+    /// calls its callback for any shorter one asked for, as profile.rs's
+    /// lib test reads it.
+    fn repaint_asked(s: &AppState) -> Result<Duration, String> {
+        let ctx = egui::Context::default();
+        let delay = Arc::new(AtomicU64::new(u64::MAX));
+        let seen = Arc::clone(&delay);
+        ctx.set_request_repaint_callback(move |info| {
+            let ms = u64::try_from(info.delay.as_millis()).unwrap_or(u64::MAX - 1);
+            seen.store(ms, Ordering::SeqCst);
+        });
+        s.request_repaint(&ctx);
+        match delay.load(Ordering::SeqCst) {
+            u64::MAX => Err("no repaint asked for".into()),
+            ms => Ok(Duration::from_millis(ms)),
+        }
+    }
+
+    /// The idle window asks for the passes the line needs: every 50 ms
+    /// while an analysis or Match now runs (`exposure::pending` in
+    /// `AppState::request_repaint`'s idle arm), so that an answer lands
+    /// with no input; and, while the quiet rerun is armed and the window
+    /// quiet, one at the quiet count's end (`quiet_left`), which starts
+    /// the rerun. Controls: the idle window with neither, and with the
+    /// rerun armed but a number being changed, asks for nothing.
+    #[test]
+    fn the_idle_window_repaints_for_the_lines_jobs_and_its_quiet_second() {
+        let mut app = camera_app("repaint", 100);
+        let s = &mut app.state;
+        // `DoctorRun::Never`'s report never comes, which asks for a pass
+        // every 50 ms of its own: lost, as profile.rs's lib tests have it.
+        s.doctor = DoctorState::Lost;
+        let why = must_fail("a repaint with neither", repaint_asked(s));
+        eprintln!("the idle window with neither: {why}");
+
+        let key = Key::now(s).unwrap();
+        let (_answer, rx) = mpsc::channel();
+        s.reframe.stitch.exposure.analysing = Some(Analysing {
+            job: Job::from_receiver(rx),
+            cancel: Arc::new(AtomicBool::new(false)),
+            progress: Arc::new(Progress::default()),
+            key: key.clone(),
+        });
+        assert_eq!(
+            repaint_asked(s),
+            Ok(Duration::from_millis(50)),
+            "an analysis running"
+        );
+        s.reframe.stitch.exposure.analysing = None;
+        let (_answer, rx) = mpsc::channel();
+        s.reframe.stitch.exposure.matching = Some(Matching {
+            job: Job::from_receiver(rx),
+            key,
+            at: Time::ZERO,
+        });
+        assert_eq!(
+            repaint_asked(s),
+            Ok(Duration::from_millis(50)),
+            "Match now running"
+        );
+        s.reframe.stitch.exposure.matching = None;
+
+        // camera_app's quiet count, an hour long.
+        let length = Duration::from_secs(3600);
+        let track = auto_track(s, &stored(s).tune);
+        store(s, "An Auto track", None, Some(track));
+        turn_lens_b(s, 1.0);
+        let counted = Instant::now();
+        poll(s);
+        armed(s).unwrap();
+        let asked = repaint_asked(s).unwrap();
+        let elapsed = counted.elapsed();
+        assert!(
+            asked <= length && length.saturating_sub(elapsed) <= asked + Duration::from_millis(1),
+            "the quiet count's end asked for in {asked:?}, {elapsed:?} into {length:?}"
+        );
+        eprintln!("the quiet count: a repaint asked for in {asked:?}");
+
+        let mut previewed = stored(s).tune;
+        previewed.feather_deg = 2.5;
+        s.reframe.doc.as_mut().unwrap().tune_preview = Some(previewed);
+        poll(s);
+        armed(s).unwrap();
+        let why = must_fail("a repaint while a number is changed", repaint_asked(s));
+        eprintln!("armed, a number being changed: {why}");
+        s.reframe.doc.as_mut().unwrap().tune_preview = None;
     }
 
     /// Whether `label`'s button, in `h`'s [`EXPOSURE`] region, is disabled
