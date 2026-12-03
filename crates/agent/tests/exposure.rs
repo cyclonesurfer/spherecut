@@ -54,14 +54,18 @@ use spherecut_testkit::control::must_fail;
 /// The binary's budget in seconds, printed beside each test's time and
 /// never enforced: the largest of three runs of the binary alone, plus
 /// 20 % (as crates/app/tests/estimate_pace.rs sets its own). With its
-/// fourteen tests, its three runs on four threads took 8.5, 8.4 and
-/// 8.8 s (the load average 3 to 5, another unit's work beside them),
-/// and 15.2 to 15.5 s one test at a time; its twelve took 11.1 to
-/// 12.9 s on four threads under a load of 4 to 8. M3 plan 19.6 gives
-/// exposure 3 s, of which this binary and `labels_and_their_defaults`'
-/// case are unit (c)'s 0.5 s share: the binary overruns it, each test
-/// writing its fixture and most of them measuring it.
-const BUDGET_S: f64 = 10.6;
+/// sixteen tests (2026-12-03, M3.15's review), its three runs on four
+/// threads took 15.0, 12.0 and 11.2 s (the load average 2.4 to 6.2
+/// before each), and 23.3 s one test at a time, of which the review's
+/// two new tests and two new legs took about 7 s (the lock test's
+/// control waits out LOCK_WAIT, 2 s). Its fourteen took 9.1 to 9.8 s
+/// on four threads and 16.1 s one at a time that day, before them, and
+/// 8.5 to 8.8 s on four threads when the budget was 10.6 s. M3 plan
+/// 19.6 gives exposure 3 s, of which this binary and
+/// `labels_and_their_defaults`' case are unit (c)'s 0.5 s share: the
+/// binary overruns it, each test writing its fixture and most of them
+/// measuring it.
+const BUDGET_S: f64 = 17.9;
 
 /// When the first timed test began.
 static BEGAN: OnceLock<Instant> = OnceLock::new();
@@ -712,10 +716,10 @@ fn a_cancel_while_the_project_is_locked_ends_the_job_cancelled() {
         }
     };
     // An Auto edit's job, measured while another call (the test) holds
-    // the project's lock, which it keeps.
-    let locked = |name: &str| {
-        let (dir, f) = camera(name);
-        let tools = dir.tools();
+    // the project's lock, which it keeps: the job and the lock.
+    let (dir, f) = camera("locked");
+    let tools = dir.tools();
+    let locked = || {
         tools.jobs().hold(true);
         let r = ok(
             &tools,
@@ -729,10 +733,10 @@ fn a_cancel_while_the_project_is_locked_ends_the_job_cancelled() {
             .unwrap();
         tools.jobs().hold(false);
         until(&tools, &r["job"], Duration::from_secs(60), measured);
-        (dir, tools, r, lock)
+        (r, lock)
     };
 
-    let (dir, tools, r, lock) = locked("locked");
+    let (r, lock) = locked();
     let (bytes, _) = on_disk(&dir);
     let asked = Instant::now();
     let c = ok(&tools, "job", json!({"job": r["job"], "cancel": true}));
@@ -744,7 +748,7 @@ fn a_cancel_while_the_project_is_locked_ends_the_job_cancelled() {
     assert_eq!(on_disk(&dir).0, bytes, "nothing saved");
 
     // Control: the same with no cancel.
-    let (_dir, tools, r, lock) = locked("locked-not");
+    let (r, lock) = locked();
     let j = until(&tools, &r["job"], Duration::from_secs(30), ended);
     drop(lock);
     eprintln!("the job not cancelled: {j}");
