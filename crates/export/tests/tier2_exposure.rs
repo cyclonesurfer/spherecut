@@ -283,6 +283,20 @@ fn verdict(takes: &[PGain]) -> Verdict {
     if off { Verdict::Off } else { Verdict::Auto }
 }
 
+/// Whether one take's numbers `p` give the default `want`, or what they
+/// give instead and why.
+fn reads(want: Verdict, p: &PGain) -> Result<(), String> {
+    let got = verdict(&[*p]);
+    if got == want {
+        Ok(())
+    } else {
+        Err(format!(
+            "{got:?}, not {want:?}: ratio {:+.6?}, moves {:.6?}",
+            p.ratio, p.moves
+        ))
+    }
+}
+
 /// What sets a non-Off verdict, take by take: each channel past a
 /// bound, as `take: channel ratio|moves value`.
 fn past_bounds(takes: &[(&str, PGain)]) -> Vec<String> {
@@ -1047,10 +1061,12 @@ fn frames_up_to_last(take: &Take, out: &Outcome) -> u64 {
 /// asserted once every take is measured, so that a miss on 006 still
 /// leaves every take's numbers; never on a ratio or a move.
 ///
-/// Controls: the twins of gains 1 and of `G` give Off and Auto, and the
-/// two verdicts swapped must fail; on 006, Rule A forced
-/// (`AnalysisFault::rule_a_always`) must not decode under 60 % of the
-/// frames up to the last target.
+/// Controls: the twins of gains 1 and of `G` give Off and Auto, each
+/// the other's discriminator, since a rule that gave one default for
+/// every take would fail one of them; the twin of gains 1's own numbers,
+/// its red ratio moved ln 1.01 further from 0, must not read Off; on
+/// 006, Rule A forced (`AnalysisFault::rule_a_always`) must not decode
+/// under 60 % of the frames up to the last target.
 #[test]
 #[ignore = "tier2: Pat's X5 samples (Tier 2c: SPHERECUT_SAMPLES and the CPU only)"]
 fn p_gain_on_pats_takes() {
@@ -1061,14 +1077,25 @@ fn p_gain_on_pats_takes() {
     for (gain, what) in [([1.0; 3], "pgain-twin-1"), (G, "pgain-twin-g")] {
         let twin = Take::twin(gain, what);
         let run = analysed(&twin, |_| {}).unwrap();
-        let p = p_gain_of(&twin, &format!("p_gain_on_pats_takes {what}"), &run);
-        twins.push(verdict(&[p]));
+        twins.push(p_gain_of(
+            &twin,
+            &format!("p_gain_on_pats_takes {what}"),
+            &run,
+        ));
     }
-    eprintln!("the twins' verdicts: {twins:?}");
-    assert_eq!(twins, [Verdict::Off, Verdict::Auto]);
-    must_fail(
-        "the twins' verdicts swapped",
-        twins == [Verdict::Auto, Verdict::Off],
+    let verdicts: Vec<Verdict> = twins.iter().map(|p| verdict(&[*p])).collect();
+    eprintln!("the twins' verdicts: {verdicts:?}");
+    reads(Verdict::Off, &twins[0]).unwrap_or_else(|e| panic!("the twin of gains 1: {e}"));
+    reads(Verdict::Auto, &twins[1]).unwrap_or_else(|e| panic!("the twin of G: {e}"));
+    let mut pushed = twins[0];
+    pushed.ratio[0] += RATIO_OFF.copysign(pushed.ratio[0]);
+    let why = must_fail(
+        "the twin of gains 1 read as Off with its red ratio ln 1.01 further from 0",
+        reads(Verdict::Off, &pushed),
+    );
+    eprintln!(
+        "control: the twin of gains 1, its red ratio {:+.6} moved to {:+.6}: {why}",
+        twins[0].ratio[0], pushed.ratio[0]
     );
     eprintln!("the twins' phase: {:.3} s", began.elapsed().as_secs_f64());
 
