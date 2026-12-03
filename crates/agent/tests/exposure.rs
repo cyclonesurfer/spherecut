@@ -54,18 +54,20 @@ use spherecut_testkit::control::must_fail;
 /// The binary's budget in seconds, printed beside each test's time and
 /// never enforced: the largest of three runs of the binary alone, plus
 /// 20 % (as crates/app/tests/estimate_pace.rs sets its own). With its
-/// sixteen tests (2026-12-03, M3.15's review), its three runs on four
-/// threads took 15.0, 12.0 and 11.2 s (the load average 2.4 to 6.2
-/// before each), and 23.3 s one test at a time, of which the review's
-/// two new tests and two new legs took about 7 s (the lock test's
-/// control waits out LOCK_WAIT, 2 s). Its fourteen took 9.1 to 9.8 s
-/// on four threads and 16.1 s one at a time that day, before them, and
-/// 8.5 to 8.8 s on four threads when the budget was 10.6 s. M3 plan
-/// 19.6 gives exposure 3 s, of which this binary and
-/// `labels_and_their_defaults`' case are unit (c)'s 0.5 s share: the
-/// binary overruns it, each test writing its fixture and most of them
-/// measuring it.
-const BUDGET_S: f64 = 17.9;
+/// sixteen tests and the lock test's SETTLE (2026-12-03), its three
+/// runs on four threads took 12.6, 12.7 and 13.0 s, nothing of the
+/// other lane's running beside them, and 25.3 s one test at a time (the
+/// lock test 4.6 s: its control waits out LOCK_WAIT, 2 s, and each leg
+/// SETTLE). Before SETTLE, three runs that the other lane may have
+/// slowed took 15.0, 12.0 and 11.2 s, and 23.3 s one at a time, and
+/// the budget was 17.9 s; M3.15's review's two new tests and two new
+/// legs took about 7 s of that. Its fourteen took 9.1 to 9.8 s on four
+/// threads and 16.1 s one at a time that day, before them, and 8.5 to
+/// 8.8 s on four threads when the budget was 10.6 s. M3 plan 19.6 gives
+/// exposure 3 s, of which this binary and `labels_and_their_defaults`'
+/// case are unit (c)'s 0.5 s share: the binary overruns it, each test
+/// writing its fixture and most of them measuring it.
+const BUDGET_S: f64 = 15.6;
 
 /// When the first timed test began.
 static BEGAN: OnceLock<Instant> = OnceLock::new();
@@ -697,12 +699,29 @@ fn a_job_stale_before_it_starts_fails_at_once() {
     must_fail("the second Auto after a tune turned", not_again(&b));
 }
 
+/// How long the lock test lets a job it has seen measured go on, into
+/// its wait for the project's lock, before it cancels: the analysis's
+/// end and the step to the lock take some milliseconds, the wait
+/// LOCK_WAIT (2 s).
+const SETTLE: Duration = Duration::from_millis(300);
+
+/// The most a cancel may take while the job waits for the lock: the
+/// job's try (LOCK_TRY, 100 ms, of tries of LOCK_POLL, 20 ms) with room
+/// for a busy box, far under the 1.7 s that a wait which hears the stop
+/// only once LOCK_WAIT has run out would take after SETTLE.
+const QUICK: Duration = Duration::from_millis(600);
+
 /// A cancel while the job waits for the project's lock, which another
-/// call holds, ends the job cancelled within CANCEL_WAIT, recording
-/// nothing, where before it waited out LOCK_WAIT and failed
-/// `project_locked` (the review's E23): the job reads its stop flag
-/// before it takes the lock and between short tries for it. Control:
-/// the same with no cancel fails `project_locked`, the wait reached.
+/// call holds, ends the job cancelled within QUICK, recording nothing,
+/// where before it waited out LOCK_WAIT and failed `project_locked`
+/// (the review's E23): the job reads its stop flag before it takes the
+/// lock and between short tries for it. The cancel comes SETTLE after
+/// the job was seen measured, so that it finds the job inside the wait
+/// (sent at once, it often came before the job reached the lock, and a
+/// stop read only then passed); a wait that heard the stop only when
+/// LOCK_WAIT ran out would take about 1.7 s. Controls: the same with no
+/// cancel fails `project_locked`, the wait reached, and the same time
+/// check on that leg, from the same point to its end, fails.
 #[test]
 fn a_cancel_while_the_project_is_locked_ends_the_job_cancelled() {
     let _t = timed("a_cancel_while_the_project_is_locked_ends_the_job_cancelled");
@@ -715,8 +734,16 @@ fn a_cancel_while_the_project_is_locked_ends_the_job_cancelled() {
             Err(format!("the job is {} with {}", j["state"], j["error"]))
         }
     };
+    let quick = |took: Duration| -> Result<(), String> {
+        if took < QUICK {
+            Ok(())
+        } else {
+            Err(format!("it took {took:?}, QUICK being {QUICK:?}"))
+        }
+    };
     // An Auto edit's job, measured while another call (the test) holds
-    // the project's lock, which it keeps: the job and the lock.
+    // the project's lock, which it keeps, and SETTLE on: the job and the
+    // lock.
     let (dir, f) = camera("locked");
     let tools = dir.tools();
     let locked = || {
@@ -733,6 +760,7 @@ fn a_cancel_while_the_project_is_locked_ends_the_job_cancelled() {
             .unwrap();
         tools.jobs().hold(false);
         until(&tools, &r["job"], Duration::from_secs(60), measured);
+        std::thread::sleep(SETTLE);
         (r, lock)
     };
 
@@ -743,17 +771,21 @@ fn a_cancel_while_the_project_is_locked_ends_the_job_cancelled() {
     let took = asked.elapsed();
     eprintln!("the cancel while the project was locked took {took:?}: {c}");
     cancelled(&c).unwrap();
-    assert!(took < CANCEL_WAIT, "cancel took {took:?}");
+    quick(took).unwrap();
     drop(lock);
     assert_eq!(on_disk(&dir).0, bytes, "nothing saved");
 
-    // Control: the same with no cancel.
+    // Control: the same with no cancel, timed from the same point.
     let (r, lock) = locked();
+    let settled = Instant::now();
     let j = until(&tools, &r["job"], Duration::from_secs(30), ended);
+    let waited = settled.elapsed();
     drop(lock);
-    eprintln!("the job not cancelled: {j}");
+    eprintln!("the job not cancelled, {waited:?} on: {j}");
     assert_eq!(j["error"]["code"], codes::PROJECT_LOCKED, "{j}");
     must_fail("the job not cancelled", cancelled(&j));
+    let why = must_fail("the job not cancelled, its time", quick(waited));
+    eprintln!("the control failed: {why}");
 }
 
 /// `job` with `cancel` stops a running analysis, held at its probe,

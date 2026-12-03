@@ -162,8 +162,10 @@ pub(crate) fn run(
 /// The lock on `name`, another call's waited for in tries of
 /// [`LOCK_TRY`] up to [`LOCK_WAIT`] in all, the GUI's refused at once;
 /// `None` once `stop` is set, read before each try, so that a cancel
-/// while another call holds the lock ends the job within
-/// [`crate::limits::CANCEL_WAIT`].
+/// while another call holds the lock ends the job within one try, well
+/// inside [`crate::limits::CANCEL_WAIT`] (tests/exposure.rs holds it
+/// under 600 ms, where a wait that heard the stop only at LOCK_WAIT's
+/// end took 1.7 s).
 fn lock_unless_stopped(
     folder: &ProjectFolder,
     name: &OsStr,
