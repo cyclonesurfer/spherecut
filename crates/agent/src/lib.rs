@@ -142,7 +142,9 @@ pub fn call(
         .at("tool")
         .next("spherecut render PROJECT -o OUT.mp4 --json is the same export, with its progress"));
     }
-    let tools = tools::Spherecut::new(options.roots).image_budget(options.image_budget);
+    let tools = tools::Spherecut::new(options.roots)
+        .image_budget(options.image_budget)
+        .one_call();
     if !tools.has(tool) {
         let names: Vec<&str> = tools::TOOLS
             .iter()

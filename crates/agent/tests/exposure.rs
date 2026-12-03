@@ -19,78 +19,908 @@
 //! `an_auto_edit_is_refused_before_anything_is_saved` and
 //! `the_summary_marks_a_stale_auto_track`.
 //!
-//! M3.15 unit (c) builds it.
+//! Each test writes synth's stitch fixture (rung 3's 8-frame `.insv`,
+//! 768 on a side, and its Fixed project) into a directory of its own,
+//! and prints its time and the binary's so far against [`BUDGET_S`].
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod common;
+
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use common::Session;
+use serde_json::{Value, json};
+use spherecut_agent::error::codes;
+use spherecut_agent::limits::{CANCEL_WAIT, EXIT_GRACE, QUEUED_RENDERS};
+use spherecut_agent::rpc::{CallCx, Tools};
+use spherecut_agent::tools::Spherecut;
+use spherecut_agent::{Options, Roots, ToolError};
+use spherecut_core::project::{
+    Analysed, Gains, MediaId, Project, Sampling, Source, file, gains_basis,
+};
+use spherecut_render::seam::gain;
+use spherecut_synth::project::{StitchFixture, stitch_fixture};
+use spherecut_testkit::control::must_fail;
+
+/// The binary's budget in seconds, printed beside each test's time and
+/// never enforced: the largest of three runs of the binary alone, plus
+/// 20 % (as crates/app/tests/estimate_pace.rs sets its own). M3 plan
+/// 19.6 gives exposure 3 s, of which this binary and
+/// `labels_and_their_defaults`' case are unit (c)'s 0.5 s share.
+const BUDGET_S: f64 = 60.0;
+
+/// When the first timed test began.
+static BEGAN: OnceLock<Instant> = OnceLock::new();
+
+/// Prints a test's wall time when dropped, and the binary's so far.
+struct Timed {
+    name: &'static str,
+    began: Instant,
+}
+
+fn timed(name: &'static str) -> Timed {
+    BEGAN.get_or_init(Instant::now);
+    Timed {
+        name,
+        began: Instant::now(),
+    }
+}
+
+impl Drop for Timed {
+    fn drop(&mut self) {
+        let suite = BEGAN.get_or_init(Instant::now).elapsed().as_secs_f64();
+        eprintln!(
+            "{}: {:.3} s; the suite {suite:.3} s so far, of its {BUDGET_S} s budget",
+            self.name,
+            self.began.elapsed().as_secs_f64()
+        );
+    }
+}
+
+/// The test's own directory, removed with what it holds when dropped.
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+impl TempDir {
+    fn path(&self, rel: &str) -> PathBuf {
+        self.0.join(rel)
+    }
+
+    fn project(&self) -> PathBuf {
+        self.path("trip.spherecut")
+    }
+
+    /// Spherecut reading and writing beneath the directory.
+    fn tools(&self) -> Spherecut {
+        Spherecut::new(self.roots())
+    }
+
+    fn roots(&self) -> Roots {
+        Roots::new(std::slice::from_ref(&self.0), Some(&self.0)).unwrap()
+    }
+
+    /// Every name in the directory, hidden ones included.
+    fn names(&self) -> BTreeSet<OsString> {
+        std::fs::read_dir(&self.0)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect()
+    }
+
+    /// `edit`'s arguments for `edits` on the project.
+    fn edit(&self, edits: Value) -> Value {
+        json!({"file": self.project(), "edits": edits})
+    }
+
+    fn render(&self, output: &str) -> Value {
+        json!({"project": self.project(), "output": self.path(output)})
+    }
+}
+
+/// A directory of its own, `exposure-<name>-<pid>`, holding synth's
+/// stitch fixture (rung 3's 8-frame `.insv`, 768 on a side) and its
+/// Fixed project (gains `[[1; 3], [0.9; 3]]`) saved as `trip.spherecut`.
+fn camera(name: &str) -> (TempDir, StitchFixture) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("exposure-{name}-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = stitch_fixture(&dir).unwrap();
+    file::save(&f.fixed, &dir.join("trip.spherecut")).unwrap();
+    (TempDir(dir), f)
+}
+
+fn call(tools: &Spherecut, tool: &str, args: Value) -> Result<Value, ToolError> {
+    let cx = CallCx::standalone(Instant::now() + Duration::from_secs(50));
+    tools.call(tool, args, &cx).map(|o| o.result)
+}
+
+fn ok(tools: &Spherecut, tool: &str, args: Value) -> Value {
+    call(tools, tool, args.clone()).unwrap_or_else(|e| panic!("{tool} {args}: {e:?}"))
+}
+
+fn refused(tools: &Spherecut, tool: &str, args: Value) -> ToolError {
+    match call(tools, tool, args.clone()) {
+        Ok(v) => panic!("{tool} {args} wasn't refused: {v}"),
+        Err(e) => e,
+    }
+}
+
+fn job(tools: &Spherecut, id: &Value) -> Value {
+    ok(tools, "job", json!({"job": id}))
+}
+
+/// Poll job `id` until `done` says so, or panic after `within`.
+fn until(tools: &Spherecut, id: &Value, within: Duration, done: impl Fn(&Value) -> bool) -> Value {
+    let end = Instant::now() + within;
+    loop {
+        let j = job(tools, id);
+        if done(&j) {
+            return j;
+        }
+        assert!(Instant::now() < end, "timed out: {j}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Running, and past the master's probe, where the samples are counted:
+/// at the hold, when the analyses are held.
+fn running(j: &Value) -> bool {
+    j["state"] == "running" && j["samples"]["total"].as_u64().unwrap_or(0) > 0
+}
+
+fn ended(j: &Value) -> bool {
+    ["done", "failed", "cancelled"].contains(&j["state"].as_str().unwrap_or_default())
+}
+
+/// The Auto edit of media `media`: gains `{"mode": "auto"}` alone.
+fn auto(media: u64) -> Value {
+    json!({"op": "set_stitch", "media": media, "gains": {"mode": "auto"}})
+}
+
+/// The project file's bytes, and the project they load as.
+fn on_disk(dir: &TempDir) -> (Vec<u8>, Project) {
+    (
+        std::fs::read(dir.project()).unwrap(),
+        file::load(&dir.project()).unwrap(),
+    )
+}
+
+/// Each step of the project's history, oldest first: its label and its
+/// `by` (`"user"`, or `{"agent": name}`), as `project`'s history part
+/// gives them.
+fn steps(tools: &Spherecut, dir: &TempDir) -> Vec<(String, Value)> {
+    let h = ok(
+        tools,
+        "project",
+        json!({"file": dir.project(), "part": "history"}),
+    );
+    h["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["label"].as_str().unwrap().to_owned(), s["by"].clone()))
+        .collect()
+}
+
+/// Media `m`'s gains in `p`, where it is a camera's two lenses.
+fn gains_of(p: &Project, m: MediaId) -> Option<Gains> {
+    match &p.media_by_id(m)?.source {
+        Source::DualFisheye(d) => Some(d.gains.clone()),
+        Source::Equirect {} | Source::EacPair(_) => None,
+    }
+}
+
+/// Whether `id` is a job's id: `j`, 8 hex digits, `-`, a number.
+fn is_job_id(id: &str) -> bool {
+    id.strip_prefix('j')
+        .and_then(|rest| rest.split_once('-'))
+        .is_some_and(|(tag, n)| {
+            tag.len() == 8
+                && tag.bytes().all(|b| b.is_ascii_hexdigit())
+                && !n.is_empty()
+                && n.bytes().all(|b| b.is_ascii_digit())
+        })
+}
+
+fn by_an_agent(by: &Value) -> bool {
+    by.get("agent").is_some_and(Value::is_string)
+}
+
+/// The Auto edit answers within its call with a job, its step ("Set
+/// stitch") keeping the gains as they were; the job hasn't decoded a
+/// frame or measured a sample.
 #[test]
-#[ignore = "M3.15 unit (c)"]
 fn an_auto_set_stitch_answers_with_a_job_and_decodes_nothing() {
-    todo!()
+    let _t = timed("an_auto_set_stitch_answers_with_a_job_and_decodes_nothing");
+    let (dir, f) = camera("answers");
+    let m = f.fixed.the_clip().media;
+    let tools = dir.tools();
+    tools.jobs().hold(true);
+    let (_, before) = on_disk(&dir);
+    assert!(steps(&tools, &dir).is_empty());
+    let r = ok(&tools, "edit", dir.edit(json!([auto(m.0)])));
+    let id = r["job"].as_str().unwrap_or_default();
+    assert!(is_job_id(id), "{r}");
+    assert_eq!(r["revision"], before.revision() + 1, "{r}");
+    assert_eq!(r["label"], "Set stitch", "{r}");
+    let s = steps(&tools, &dir);
+    assert_eq!(s.len(), 1, "{s:?}");
+    assert_eq!(s[0].0, "Set stitch", "{s:?}");
+    assert!(by_an_agent(&s[0].1), "{s:?}");
+
+    // What the answer came before: the gains on disk still the fixture's
+    // Fixed ones, and the job yet to measure or decode anything.
+    let decodes_nothing = |j: &Value, p: &Project, m: MediaId| -> Result<(), String> {
+        let mut why = Vec::new();
+        if gains_of(p, m).as_ref() != Some(&f.fixed_gains) {
+            why.push(format!("the gains on disk are {:?}", gains_of(p, m)));
+        }
+        if j["samples"]["done"] != 0 {
+            why.push(format!("samples done {}", j["samples"]["done"]));
+        }
+        if j["frames_decoded"] != 0 {
+            why.push(format!("frames_decoded {}", j["frames_decoded"]));
+        }
+        if !["queued", "running"].contains(&j["state"].as_str().unwrap_or_default()) {
+            why.push(format!("the job is {}", j["state"]));
+        }
+        if why.is_empty() {
+            Ok(())
+        } else {
+            Err(why.join("; "))
+        }
+    };
+    let j = job(&tools, &r["job"]);
+    decodes_nothing(&j, &on_disk(&dir).1, m).unwrap();
+    tools.shutdown(Instant::now() + EXIT_GRACE);
+
+    // Control: the analysis planted inside the call, so that the answer
+    // comes after it ran.
+    let (planted_dir, pf) = camera("answers-planted");
+    let pm = pf.fixed.the_clip().media;
+    let planted = planted_dir.tools();
+    planted.jobs().plant_in_call(true);
+    let r = ok(&planted, "edit", planted_dir.edit(json!([auto(pm.0)])));
+    let j = job(&planted, &r["job"]);
+    eprintln!("the planted analysis's job: {j}");
+    let why = must_fail(
+        "the analysis planted inside the call",
+        decodes_nothing(&j, &on_disk(&planted_dir).1, pm),
+    );
+    for named in ["the gains on disk", "samples done", "frames_decoded"] {
+        assert!(why.contains(named), "{why}");
+    }
 }
 
+/// Released, the job ends in one more step, "Exposure match", by the
+/// agent, storing the Auto track measured from the master under the
+/// saved tune; undo takes it back.
 #[test]
-#[ignore = "M3.15 unit (c)"]
 fn an_auto_analysis_ends_in_one_exposure_match_step() {
-    todo!()
+    let _t = timed("an_auto_analysis_ends_in_one_exposure_match_step");
+    let (dir, f) = camera("matched");
+    let m = f.fixed.the_clip().media;
+    let tools = dir.tools();
+    let r = ok(&tools, "edit", dir.edit(json!([auto(m.0)])));
+    let j = until(&tools, &r["job"], Duration::from_secs(60), ended);
+    eprintln!("the analysis's job: {j}");
+    assert_eq!(j["state"], "done", "{j}");
+    assert_eq!(j["label"], "Exposure match", "{j}");
+    assert_eq!(
+        j["revision"].as_u64(),
+        r["revision"].as_u64().map(|v| v + 1),
+        "{j}"
+    );
+    let total = j["samples"]["total"].as_u64().unwrap();
+
+    // The track as stored: measured from the master under the saved
+    // tune, at the 4 Hz instants of the file's rate.
+    let media = f.fixed.media_by_id(m).unwrap();
+    let rate = media.video.rate;
+    let n = gain::every_n(rate);
+    let stored = |p: &Project| -> Result<(), String> {
+        let g = gains_of(p, m).ok_or("not a camera's pair")?;
+        let Gains::Auto {
+            rate_hz,
+            log_ratio,
+            basis,
+            input,
+            estimator,
+        } = g
+        else {
+            return Err(format!("the gains are {g:?}"));
+        };
+        let mut why = Vec::new();
+        if basis != gains_basis(&f.tune) {
+            why.push(format!("basis {basis}"));
+        }
+        if input.file != Analysed::Master {
+            why.push(format!("read {:?}", input.file));
+        }
+        if input.fingerprint != media.fingerprint {
+            why.push(format!("fingerprint {:?}", input.fingerprint));
+        }
+        if input.frames != (Sampling::Every { n }) {
+            why.push(format!("sampled {:?}, not every {n}", input.frames));
+        }
+        if (rate_hz - rate.to_f64() / f64::from(n)).abs() > 1e-9 {
+            why.push(format!("rate {rate_hz} Hz"));
+        }
+        if log_ratio.len() as u64 != total {
+            why.push(format!("{} samples of {total}", log_ratio.len()));
+        }
+        if estimator != gain::ESTIMATOR {
+            why.push(format!("estimator {estimator}"));
+        }
+        if why.is_empty() {
+            Ok(())
+        } else {
+            Err(why.join("; "))
+        }
+    };
+    // One step for the edit and one for the job, each the agent's, and
+    // no step more.
+    let one_match = |s: &[(String, Value)]| -> Result<(), String> {
+        let labels: Vec<&str> = s.iter().map(|(l, _)| l.as_str()).collect();
+        if labels != ["Set stitch", "Exposure match"] {
+            return Err(format!("the steps are {labels:?}"));
+        }
+        if !s.iter().all(|(_, by)| by_an_agent(by)) {
+            return Err(format!("not every step is the agent's: {s:?}"));
+        }
+        Ok(())
+    };
+    let (_, p) = on_disk(&dir);
+    stored(&p).unwrap();
+    let s = steps(&tools, &dir);
+    one_match(&s).unwrap();
+    eprintln!("{total} samples at n {n}: {:?}", gains_of(&p, m));
+
+    let u = ok(&tools, "undo", json!({"file": dir.project()}));
+    assert_eq!(u["undone"], "Exposure match", "{u}");
+    assert_eq!(gains_of(&on_disk(&dir).1, m), Some(f.fixed_gains.clone()));
+
+    // Controls: the same checks on a project whose analysis is held (one
+    // "Set stitch" step, the gains Fixed), and the step check on the
+    // track recorded twice and without history.
+    let (held_dir, hf) = camera("matched-held");
+    // The same fixture, so the same media: `stored` reads it by `m`.
+    assert_eq!(hf.fixed.the_clip().media, m);
+    let held = held_dir.tools();
+    held.jobs().hold(true);
+    ok(
+        &held,
+        "edit",
+        held_dir.edit(json!([auto(hf.fixed.the_clip().media.0)])),
+    );
+    must_fail(
+        "the track checked while its analysis is held",
+        stored(&on_disk(&held_dir).1),
+    );
+    must_fail(
+        "the steps checked while the analysis is held",
+        one_match(&steps(&held, &held_dir)),
+    );
+    held.shutdown(Instant::now() + EXIT_GRACE);
+    let agent = json!({"agent": "spherecut call"});
+    let step = |label: &str| (label.to_owned(), agent.clone());
+    must_fail(
+        "the track recorded twice",
+        one_match(&[
+            step("Set stitch"),
+            step("Exposure match"),
+            step("Exposure match"),
+        ]),
+    );
+    must_fail(
+        "the track recorded without history",
+        one_match(&[step("Set stitch")]),
+    );
 }
 
+/// A tune whose basis changed while the analysis ran fails `stale_basis`
+/// and records nothing; so do the gains changed meanwhile, and the
+/// media's source.
 #[test]
-#[ignore = "M3.15 unit (c)"]
 fn a_tune_changed_meanwhile_fails_stale_basis() {
-    todo!()
+    let _t = timed("a_tune_changed_meanwhile_fails_stale_basis");
+    let (dir, f) = camera("stale");
+    let m = f.fixed.the_clip().media;
+    let tools = dir.tools();
+    // An Auto edit held while `meanwhile` is applied, then released: the
+    // job as it ended, and the labels of the steps after the ones before
+    // the Auto edit.
+    let leg = |meanwhile: Value| -> (Value, Vec<String>) {
+        let before = steps(&tools, &dir).len();
+        tools.jobs().hold(true);
+        let r = ok(&tools, "edit", dir.edit(json!([auto(m.0)])));
+        until(&tools, &r["job"], Duration::from_secs(30), running);
+        ok(&tools, "edit", dir.edit(json!([meanwhile])));
+        tools.jobs().hold(false);
+        let j = until(&tools, &r["job"], Duration::from_secs(60), ended);
+        eprintln!("the job after {meanwhile}: {j}");
+        let labels = steps(&tools, &dir)[before..]
+            .iter()
+            .map(|(l, _)| l.clone())
+            .collect();
+        (j, labels)
+    };
+    let stale = |j: &Value, naming: &str| -> Result<(), String> {
+        if j["state"] != "failed" || j["error"]["code"] != "stale_basis" {
+            return Err(format!("the job is {} with {}", j["state"], j["error"]));
+        }
+        let message = j["error"]["message"].as_str().unwrap_or_default();
+        if !message.contains(naming) {
+            return Err(format!("{message:?} doesn't name {naming}"));
+        }
+        Ok(())
+    };
+    let tune = |t: &spherecut_sphere::rig::Tune| json!({"op": "set_stitch", "media": m.0, "tune": serde_json::to_value(t).unwrap()});
+
+    // Control, first: only the feather changed, which the basis doesn't
+    // hash, so the job ends done, with its step.
+    let mut feathered = f.tune;
+    feathered.feather_deg -= 1.0;
+    let (j, labels) = leg(tune(&feathered));
+    assert_eq!(j["state"], "done", "{j}");
+    assert_eq!(labels, ["Set stitch", "Set stitch", "Exposure match"]);
+    must_fail("only the feather changed", stale(&j, "lens angles"));
+
+    // Lens 1 turned meanwhile: the basis moved, and nothing is recorded
+    // after the two edits' steps.
+    let mut turned = feathered;
+    turned.lenses[1].ypr_deg[0] += 0.5;
+    let gains_before = gains_of(&on_disk(&dir).1, m);
+    let (j, labels) = leg(tune(&turned));
+    stale(&j, "tune changed its lens angles or stitch distance").unwrap();
+    assert_eq!(labels, ["Set stitch", "Set stitch"]);
+    assert_eq!(gains_of(&on_disk(&dir).1, m), gains_before);
+
+    // The gains set off meanwhile.
+    let (j, labels) = leg(json!({"op": "set_stitch", "media": m.0, "gains": {"mode": "off"}}));
+    stale(&j, "gains changed").unwrap();
+    assert_eq!(labels, ["Set stitch", "Set stitch"]);
+    assert_eq!(gains_of(&on_disk(&dir).1, m), Some(Gains::Off {}));
+
+    // The media's source made equirect meanwhile.
+    let (j, labels) =
+        leg(json!({"op": "set_source", "media": m.0, "source": {"kind": "equirect"}}));
+    stale(&j, "isn't a camera's two lenses any more").unwrap();
+    assert_eq!(labels, ["Set stitch", "Set source"]);
+    assert_eq!(gains_of(&on_disk(&dir).1, m), None);
 }
 
+/// `job` with `cancel` stops a running analysis within CANCEL_WAIT, and
+/// nothing is recorded.
 #[test]
-#[ignore = "M3.15 unit (c)"]
 fn a_cancelled_analysis_records_nothing() {
-    todo!()
+    let _t = timed("a_cancelled_analysis_records_nothing");
+    // The project on disk as the Auto edit `r` left it.
+    let records_nothing = |dir: &TempDir, tools: &Spherecut, r: &Value| -> Result<(), String> {
+        let (_, p) = on_disk(dir);
+        if Some(p.revision()) != r["revision"].as_u64() {
+            return Err(format!(
+                "the project is at revision {}, the edit's {}",
+                p.revision(),
+                r["revision"]
+            ));
+        }
+        let s = steps(tools, dir);
+        match s.last() {
+            Some((l, _)) if l == "Set stitch" => Ok(()),
+            last => Err(format!("the last step is {last:?}")),
+        }
+    };
+    let (dir, f) = camera("cancel");
+    let m = f.fixed.the_clip().media;
+    let tools = dir.tools();
+    tools.jobs().hold(true);
+    let r = ok(&tools, "edit", dir.edit(json!([auto(m.0)])));
+    until(&tools, &r["job"], Duration::from_secs(30), running);
+    let asked = Instant::now();
+    let c = ok(&tools, "job", json!({"job": r["job"], "cancel": true}));
+    let took = asked.elapsed();
+    eprintln!("cancel took {took:?}: {c}");
+    assert!(took < CANCEL_WAIT, "cancel took {took:?}");
+    assert_eq!(c["state"], "cancelled", "{c}");
+    assert_eq!(c["recorded"], "nothing", "{c}");
+    tools.jobs().hold(false);
+    records_nothing(&dir, &tools, &r).unwrap();
+
+    // Control: the same, released without the cancel.
+    let (done_dir, df) = camera("cancel-not");
+    let done = done_dir.tools();
+    done.jobs().hold(true);
+    let r = ok(
+        &done,
+        "edit",
+        done_dir.edit(json!([auto(df.fixed.the_clip().media.0)])),
+    );
+    until(&done, &r["job"], Duration::from_secs(30), running);
+    done.jobs().hold(false);
+    let j = until(&done, &r["job"], Duration::from_secs(60), ended);
+    assert_eq!(j["state"], "done", "{j}");
+    must_fail(
+        "the analysis released without a cancel",
+        records_nothing(&done_dir, &done, &r),
+    );
 }
 
+/// `spherecut call` refuses the Auto edit, whose analysis is a job and
+/// would end with the call, before anything is saved.
 #[test]
-#[ignore = "M3.15 unit (c)"]
 fn spherecut_call_refuses_an_auto_set_stitch() {
-    todo!()
+    let _t = timed("spherecut_call_refuses_an_auto_set_stitch");
+    let (dir, f) = camera("call");
+    let m = f.fixed.the_clip().media;
+    let (bytes, _) = on_disk(&dir);
+    let refusal = |r: Result<Value, ToolError>| -> Result<(), String> {
+        match r {
+            Err(e)
+                if e.code == codes::BAD_ARGUMENT
+                    && e.argument.as_deref() == Some("edits[0].gains")
+                    && e.message.contains("spherecut call") =>
+            {
+                Ok(())
+            }
+            other => Err(format!("{other:?}")),
+        }
+    };
+    let cx = CallCx::standalone(Instant::now() + Duration::from_secs(50));
+    let r = spherecut_agent::call(
+        "edit",
+        dir.edit(json!([auto(m.0)])),
+        Options::new(dir.roots()),
+        &cx,
+    )
+    .map(|o| o.result);
+    eprintln!("spherecut call: {r:?}");
+    refusal(r).unwrap();
+    assert_eq!(on_disk(&dir).0, bytes, "nothing saved");
+
+    // Control: a server's Spherecut takes it, with a job.
+    let tools = dir.tools();
+    tools.jobs().hold(true);
+    let r = call(&tools, "edit", dir.edit(json!([auto(m.0)])));
+    let taken = r.clone().unwrap();
+    assert!(
+        is_job_id(taken["job"].as_str().unwrap_or_default()),
+        "{taken}"
+    );
+    must_fail("the Auto edit through a server", refusal(r));
+    tools.shutdown(Instant::now() + EXIT_GRACE);
 }
 
+/// A dry run checks the Auto edit and starts nothing: no job, no id
+/// drawn, nothing saved.
 #[test]
-#[ignore = "M3.15 unit (c)"]
 fn a_dry_run_auto_starts_nothing() {
-    todo!()
+    let _t = timed("a_dry_run_auto_starts_nothing");
+    let (dir, f) = camera("dry");
+    let m = f.fixed.the_clip().media;
+    let tools = dir.tools();
+    tools.jobs().hold(true);
+    let (bytes, _) = on_disk(&dir);
+    let no_job = |r: &Value| -> Result<(), String> {
+        match r.get("job") {
+            Some(j) => Err(format!("a job: {j}")),
+            None => Ok(()),
+        }
+    };
+    let mut args = dir.edit(json!([auto(m.0)]));
+    args["dry_run"] = json!(true);
+    let r = ok(&tools, "edit", args);
+    assert_eq!(r["dry_run"], true, "{r}");
+    no_job(&r).unwrap();
+    assert_eq!(on_disk(&dir).0, bytes, "nothing saved");
+
+    // Control: without dry_run the answer has a job, the first id drawn.
+    let r = ok(&tools, "edit", dir.edit(json!([auto(m.0)])));
+    must_fail("the Auto edit without dry_run", no_job(&r));
+    assert!(r["job"].as_str().unwrap().ends_with("-1"), "{r}");
+    tools.shutdown(Instant::now() + EXIT_GRACE);
 }
 
+/// `job` of a done analysis gives its kind, file, media, samples,
+/// revision and label, and no `check`, which is a render's file's.
 #[test]
-#[ignore = "M3.15 unit (c)"]
 fn job_reports_an_analysis_without_a_check() {
-    todo!()
+    let _t = timed("job_reports_an_analysis_without_a_check");
+    let (dir, f) = camera("report");
+    let m = f.fixed.the_clip().media;
+    let tools = dir.tools();
+    let no_check = |j: &Value| -> Result<(), String> {
+        match j.get("check") {
+            Some(c) => Err(format!("a check: {c}")),
+            None => Ok(()),
+        }
+    };
+    let r = ok(&tools, "edit", dir.edit(json!([auto(m.0)])));
+    let j = until(&tools, &r["job"], Duration::from_secs(60), ended);
+    eprintln!("the analysis's job: {j}");
+    assert_eq!(j["state"], "done", "{j}");
+    no_check(&j).unwrap();
+    assert_eq!(j["kind"], "exposure_match", "{j}");
+    assert_eq!(j["file"], dir.project().to_string_lossy().as_ref(), "{j}");
+    assert_eq!(j["media"], m.0, "{j}");
+    assert!(j["samples"]["total"].as_u64().unwrap() > 0, "{j}");
+    assert_eq!(j["samples"]["done"], j["samples"]["total"], "{j}");
+    assert!(j["frames_decoded"].as_u64().unwrap() > 0, "{j}");
+    assert_eq!(
+        j["revision"].as_u64(),
+        r["revision"].as_u64().map(|v| v + 1),
+        "{j}"
+    );
+    assert_eq!(j["label"], "Exposure match", "{j}");
+
+    // Control: a done render of the same project has its check.
+    let mut a = dir.render("out.mp4");
+    a["draft"] = json!(true);
+    a["range"] = json!({"to": "3f"});
+    let rendered = ok(&tools, "render", a);
+    let j = until(&tools, &rendered["job"], Duration::from_secs(60), ended);
+    assert_eq!(j["state"], "done", "{j}");
+    must_fail("a done render's job", no_check(&j));
 }
 
+/// A whole Auto track is stored as sent, and a partial one refused, as
+/// before: only `{"mode": "auto"}` alone starts an analysis.
 #[test]
-#[ignore = "M3.15 unit (c)"]
 fn a_whole_or_partial_auto_is_wired_as_before() {
-    todo!()
+    let _t = timed("a_whole_or_partial_auto_is_wired_as_before");
+    let (dir, f) = camera("wired");
+    let m = f.fixed.the_clip().media;
+    let tools = dir.tools();
+    tools.jobs().hold(true);
+    let no_job = |r: &Value| -> Result<(), String> {
+        match r.get("job") {
+            Some(j) => Err(format!("a job: {j}")),
+            None => Ok(()),
+        }
+    };
+    let whole = json!({
+        "op": "set_stitch",
+        "media": m.0,
+        "gains": serde_json::to_value(&f.auto_gains).unwrap(),
+    });
+    let r = ok(&tools, "edit", dir.edit(json!([whole])));
+    no_job(&r).unwrap();
+    assert_eq!(gains_of(&on_disk(&dir).1, m), Some(f.auto_gains.clone()));
+
+    let (bytes, _) = on_disk(&dir);
+    let partial =
+        json!({"op": "set_stitch", "media": m.0, "gains": {"mode": "auto", "rate_hz": 4}});
+    let e = refused(&tools, "edit", dir.edit(json!([partial])));
+    assert_eq!(e.code, codes::BAD_ARGUMENT, "{e:?}");
+    assert_eq!(e.argument.as_deref(), Some("edits[0]"), "{e:?}");
+    assert!(e.message.starts_with("doesn't read as an edit: "), "{e:?}");
+    assert_eq!(on_disk(&dir).0, bytes, "nothing saved");
+
+    // Control: the exact {"mode": "auto"} is taken by the new branch.
+    let r = ok(&tools, "edit", dir.edit(json!([auto(m.0)])));
+    must_fail("the exact {\"mode\": \"auto\"}", no_job(&r));
+    tools.shutdown(Instant::now() + EXIT_GRACE);
 }
 
+/// The server's end cancels a running analysis within the grace, and
+/// nothing is recorded.
 #[test]
-#[ignore = "M3.15 unit (c)"]
 fn the_input_closing_mid_analysis_ends_the_server_in_time_and_records_nothing() {
-    todo!()
+    let _t = timed("the_input_closing_mid_analysis_ends_the_server_in_time_and_records_nothing");
+    // The project on disk as the Auto edit `r` left it.
+    let records_nothing = |dir: &TempDir, tools: &Spherecut, r: &Value| -> Result<(), String> {
+        let (_, p) = on_disk(dir);
+        let s = steps(tools, dir);
+        let labels: Vec<&str> = s.iter().map(|(l, _)| l.as_str()).collect();
+        if Some(p.revision()) == r["revision"].as_u64() && labels == ["Set stitch"] {
+            Ok(())
+        } else {
+            Err(format!(
+                "revision {} (the edit's {}), steps {labels:?}",
+                p.revision(),
+                r["revision"]
+            ))
+        }
+    };
+    // A session on the directory's tools, the Auto edit sent through it
+    // and its analysis running; `finish` lets it end before the close.
+    let close_mid = |name: &str, finish: bool| {
+        let (dir, f) = camera(name);
+        let m = f.fixed.the_clip().media;
+        let tools = Arc::new(dir.tools());
+        tools.jobs().hold(true);
+        let mut s = Session::start(tools.clone());
+        s.initialize("2025-11-25");
+        let r = s.call_tool(1, "edit", dir.edit(json!([auto(m.0)])));
+        let r = r["result"]["structuredContent"].clone();
+        assert!(r["job"].is_string(), "{r}");
+        until(&tools, &r["job"], Duration::from_secs(30), running);
+        if finish {
+            tools.jobs().hold(false);
+            until(&tools, &r["job"], Duration::from_secs(60), ended);
+        }
+        let closed = Instant::now();
+        let end = s.close();
+        let took = closed.elapsed();
+        (dir, tools, r, end, took)
+    };
+
+    let (dir, tools, r, end, took) = close_mid("eof", false);
+    eprintln!("the server ended in {took:?}");
+    assert!(
+        took < EXIT_GRACE + Duration::from_millis(400),
+        "serve took {took:?}"
+    );
+    assert_eq!(end.stuck, 0);
+    assert_eq!(job(&tools, &r["job"])["state"], "cancelled");
+    records_nothing(&dir, &tools, &r).unwrap();
+
+    // Control: the analysis released and done before the close.
+    let (dir, tools, r, _, _) = close_mid("eof-done", true);
+    assert_eq!(job(&tools, &r["job"])["state"], "done");
+    must_fail(
+        "the analysis done before the close",
+        records_nothing(&dir, &tools, &r),
+    );
 }
 
+/// With an analysis running and QUEUED_RENDERS renders waiting, an Auto
+/// edit is `busy` and saves nothing; with one fewer waiting it is taken.
 #[test]
-#[ignore = "M3.15 unit (c)"]
 fn a_full_queue_refuses_an_auto_edit_busy_and_saves_nothing() {
-    todo!()
+    let _t = timed("a_full_queue_refuses_an_auto_edit_busy_and_saves_nothing");
+    let (dir, f) = camera("busy");
+    let m = f.fixed.the_clip().media;
+    let tools = dir.tools();
+    tools.jobs().hold(true);
+    let first = ok(&tools, "edit", dir.edit(json!([auto(m.0)])));
+    until(&tools, &first["job"], Duration::from_secs(30), running);
+    let names = dir.names();
+    let busy = |r: Result<Value, ToolError>| -> Result<(), String> {
+        match r {
+            Err(e) if e.code == codes::BUSY => Ok(()),
+            other => Err(format!("{other:?}")),
+        }
+    };
+    let queue = |i: usize| {
+        let r = ok(&tools, "render", dir.render(&format!("r{i}.mp4")));
+        assert_eq!(job(&tools, &r["job"])["state"], "queued", "{r}");
+    };
+    for i in 1..QUEUED_RENDERS {
+        queue(i);
+    }
+    // Control: with one fewer waiting the Auto edit is taken; its job,
+    // queued, is cancelled at once.
+    let taken = call(&tools, "edit", dir.edit(json!([auto(m.0)])));
+    let id = taken.clone().unwrap()["job"].clone();
+    must_fail("an Auto edit with one fewer waiting", busy(taken));
+    let c = ok(&tools, "job", json!({"job": id, "cancel": true}));
+    assert_eq!(c["state"], "cancelled", "{c}");
+
+    queue(QUEUED_RENDERS);
+    let (bytes, _) = on_disk(&dir);
+    let r = call(&tools, "edit", dir.edit(json!([auto(m.0)])));
+    eprintln!("with {QUEUED_RENDERS} waiting: {r:?}");
+    busy(r).unwrap();
+    assert_eq!(on_disk(&dir).0, bytes, "nothing saved");
+    // The server's end takes them all, leaving no file.
+    tools.shutdown(Instant::now() + Duration::from_secs(5));
+    assert_eq!(dir.names(), names);
 }
 
+/// Two Autos in one call, an Auto beside another edit of its media's
+/// gains, and an Auto whose media file is gone are each refused before
+/// anything is saved, and draw no job's id.
 #[test]
-#[ignore = "M3.15 unit (c)"]
 fn an_auto_edit_is_refused_before_anything_is_saved() {
-    todo!()
+    let _t = timed("an_auto_edit_is_refused_before_anything_is_saved");
+    let (dir, f) = camera("refused");
+    let m = f.fixed.the_clip().media;
+    let tools = dir.tools();
+    tools.jobs().hold(true);
+    let (bytes, _) = on_disk(&dir);
+    // The refusal `code` at `argument`, naming `naming`, with nothing
+    // saved.
+    let refused_at = |r: Result<Value, ToolError>,
+                      code: &str,
+                      argument: &str,
+                      naming: &str|
+     -> Result<(), String> {
+        let e = match r {
+            Ok(v) => return Err(format!("taken: {v}")),
+            Err(e) => e,
+        };
+        if e.code != code || e.argument.as_deref() != Some(argument) || !e.message.contains(naming)
+        {
+            return Err(format!("{e:?}"));
+        }
+        if on_disk(&dir).0 != bytes {
+            return Err("the project was saved".into());
+        }
+        Ok(())
+    };
+
+    let r = call(&tools, "edit", dir.edit(json!([auto(m.0), auto(m.0)])));
+    eprintln!("two Autos: {r:?}");
+    refused_at(r, codes::BAD_ARGUMENT, "edits[1].gains", "one media").unwrap();
+
+    let off = json!({"op": "set_stitch", "media": m.0, "gains": {"mode": "off"}});
+    let r = call(&tools, "edit", dir.edit(json!([auto(m.0), off])));
+    eprintln!("an Auto beside gains off: {r:?}");
+    refused_at(r, codes::BAD_ARGUMENT, "edits[0].gains", "edits[1]").unwrap();
+
+    let gone = f.files.master.with_extension("gone");
+    std::fs::rename(&f.files.master, &gone).unwrap();
+    let r = call(&tools, "edit", dir.edit(json!([auto(m.0)])));
+    eprintln!("its media file gone: {r:?}");
+    refused_at(
+        r,
+        codes::MEDIA_MISSING,
+        "edits[0]",
+        &format!("the project's media {m} isn't there"),
+    )
+    .unwrap();
+    std::fs::rename(&gone, &f.files.master).unwrap();
+
+    // Control: the lone Auto edit is taken, with the first id drawn.
+    let r = call(&tools, "edit", dir.edit(json!([auto(m.0)])));
+    let id = r.clone().unwrap()["job"].clone();
+    assert!(id.as_str().unwrap().ends_with("-1"), "{id}");
+    must_fail(
+        "the lone Auto edit",
+        refused_at(r, codes::BAD_ARGUMENT, "edits[0].gains", ""),
+    );
+    tools.shutdown(Instant::now() + EXIT_GRACE);
 }
 
+/// `project`'s summary marks an Auto track whose basis isn't its tune's
+/// stale, and no other.
 #[test]
-#[ignore = "M3.15 unit (c)"]
 fn the_summary_marks_a_stale_auto_track() {
-    todo!()
+    let _t = timed("the_summary_marks_a_stale_auto_track");
+    let (dir, f) = camera("summary");
+    let m = f.fixed.the_clip().media;
+    file::save(&f.auto, &dir.project()).unwrap();
+    file::save(&f.fixed, &dir.path("fixed.spherecut")).unwrap();
+    let tools = dir.tools();
+    let gains = |file: PathBuf| {
+        let s = ok(&tools, "project", json!({"file": file}));
+        let media = s["media"].as_array().unwrap();
+        let ours = media.iter().find(|v| v["id"] == m.0).unwrap();
+        ours["source"]["gains"].clone()
+    };
+    let stale = |g: &Value| -> Result<(), String> {
+        if g["mode"] == "auto" && g["stale"] == true {
+            Ok(())
+        } else {
+            Err(format!("{g} isn't marked stale"))
+        }
+    };
+    let current = gains(dir.project());
+    assert_eq!(current, json!({"mode": "auto"}));
+    // Control: the check on the summary before the tune moved.
+    must_fail("the Auto track under its own tune", stale(&current));
+
+    let mut turned = f.tune;
+    turned.lenses[1].ypr_deg[0] += 0.5;
+    ok(
+        &tools,
+        "edit",
+        dir.edit(json!([{"op": "set_stitch", "media": m.0, "tune": serde_json::to_value(turned).unwrap()}])),
+    );
+    let after = gains(dir.project());
+    stale(&after).unwrap();
+    assert_eq!(after, json!({"mode": "auto", "stale": true}));
+    assert_eq!(gains(dir.path("fixed.spherecut")), json!({"mode": "fixed"}));
 }
