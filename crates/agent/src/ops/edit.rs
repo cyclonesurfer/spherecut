@@ -1400,6 +1400,16 @@ mod tests {
             )
             .unwrap();
         assert_eq!((step.label.as_str(), &step.origin), ("Set caps", &origin));
+        // The exposure match's step keeps to the label rule, and the Auto
+        // edit's own step is a set_stitch's (D72).
+        let matched = spherecut_export::analysis::STEP_LABEL;
+        assert_eq!(label(matched), Some("Exposure match".into()));
+        assert_eq!(default_label(&["set_stitch"]), "Set stitch");
+        // Control: the Auto edit's step isn't the job's.
+        must_fail(
+            "the Auto edit's step taken for the job's",
+            default_label(&["set_stitch"]) == matched,
+        );
     }
 
     #[test]
