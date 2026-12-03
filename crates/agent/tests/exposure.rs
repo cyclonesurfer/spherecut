@@ -824,8 +824,9 @@ fn a_full_queue_refuses_an_auto_edit_busy_and_saves_nothing() {
 }
 
 /// Two Autos in one call, an Auto beside another edit of its media's
-/// gains, and an Auto whose media file is gone are each refused before
-/// anything is saved, and draw no job's id.
+/// gains, an Auto whose media file is gone, and an Auto of a media the
+/// project doesn't hold yet (one the call adds, or one it never held)
+/// are each refused before anything is saved, and draw no job's id.
 #[test]
 fn an_auto_edit_is_refused_before_anything_is_saved() {
     let _t = timed("an_auto_edit_is_refused_before_anything_is_saved");
@@ -876,6 +877,30 @@ fn an_auto_edit_is_refused_before_anything_is_saved() {
     )
     .unwrap();
     std::fs::rename(&gone, &f.files.master).unwrap();
+
+    // A media the call adds before its Auto, and one the project never
+    // held: the Auto measures a media the project holds already.
+    let next = on_disk(&dir).1.next_id();
+    std::fs::copy(&f.files.master, dir.path("b.insv")).unwrap();
+    let added = json!({"op": "add_media", "path": dir.path("b.insv")});
+    let r = call(&tools, "edit", dir.edit(json!([added, auto(next)])));
+    eprintln!("an Auto of the media the call adds, {next}: {r:?}");
+    refused_at(
+        r,
+        codes::BAD_ARGUMENT,
+        "edits[1].gains",
+        &format!("media {next} isn't in the project"),
+    )
+    .unwrap();
+    let r = call(&tools, "edit", dir.edit(json!([auto(next + 90)])));
+    eprintln!("an Auto of a media never held: {r:?}");
+    refused_at(
+        r,
+        codes::BAD_ARGUMENT,
+        "edits[0].gains",
+        &format!("media {} isn't in the project", next + 90),
+    )
+    .unwrap();
 
     // Control: the lone Auto edit is taken, with the first id drawn.
     let r = call(&tools, "edit", dir.edit(json!([auto(m.0)])));

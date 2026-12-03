@@ -128,14 +128,29 @@ pub fn run(req: Request, cx: &Ctx, jobs: Option<&Jobs>) -> Result<Value, ToolErr
     alone(&edits, &profiled, &named)?;
     // The Auto edit's media file, opened and checked now, in a dry run
     // too, and held for the job; and, unless a dry run, its place in the
-    // queue, given back if anything below refuses.
+    // queue, given back if anything below refuses. Its media is one the
+    // project holds as the call found it: one an earlier edit of the call
+    // adds would take the step with no job.
     let auto = autos
         .first()
         .and_then(|&i| Some((i, named.get(i).copied().flatten()?)));
     let auto = match auto {
         Some((i, m)) => match project.media_by_id(MediaId(m)) {
-            Some(media) => Some((m, Some(media_file(cx, &format!("edits[{i}]"), media)?))),
-            None => Some((m, None)),
+            Some(media) => Some((m, media_file(cx, &format!("edits[{i}]"), media)?)),
+            None => {
+                return Err(ToolError::new(
+                    codes::BAD_ARGUMENT,
+                    format!(
+                        "media {m} isn't in the project as the call found it, and \
+                         {{\"mode\": \"auto\"}} measures a media the project holds already"
+                    ),
+                )
+                .at(format!("edits[{i}].gains"))
+                .next(
+                    "nothing was saved; add the media first, then match its exposure in a call \
+                     of its own",
+                ));
+            }
         },
         None => None,
     };
@@ -189,9 +204,9 @@ pub fn run(req: Request, cx: &Ctx, jobs: Option<&Jobs>) -> Result<Value, ToolErr
         }
         drop(lock);
         // The exposure match, measured on the server's worker from the
-        // project as saved.
-        if let (Some(jobs), Some(reservation), Some((m, Some(opened)))) = (jobs, reservation, auto)
-        {
+        // project as saved, where the media is a camera's pair still, as
+        // core's record and the refusals above leave it.
+        if let (Some(jobs), Some(reservation), Some((m, opened))) = (jobs, reservation, auto) {
             let media = project.media_by_id(MediaId(m));
             if let Some((Source::DualFisheye(then), fingerprint)) =
                 media.map(|x| (&x.source, &x.fingerprint))
@@ -430,7 +445,8 @@ fn edit(
         // wired as it is, and the gains put back as the media has them,
         // so that the edit is one core edit, which core takes (a
         // set_stitch needs a tune or gains). Where the media isn't a
-        // camera's pair, Off, which core refuses by the media.
+        // camera's pair, Off: core refuses it by the media, and `run` one
+        // the project doesn't hold.
         let mut v = v;
         if let Some(o) = v.as_object_mut() {
             o.remove("gains");
