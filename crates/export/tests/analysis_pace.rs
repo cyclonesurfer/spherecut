@@ -597,8 +597,9 @@ fn moved(run: &Run, what: &str, check: Result<(), String>) {
 /// and the worker not done at the second playing pass. Every leg but the
 /// fourth is cancelled after and answers `Cancelled`. A timing test: a
 /// pass held to `AT_MOST` or past it, as a loaded machine can hold one,
-/// breaks the first precondition (the largest playing gaps seen were
-/// 13.5 to 14.6 ms), so a failure with another build beside it is run
+/// breaks the first precondition (a leg's largest playing gap, the
+/// [`LAG_GAP`] control's aside, was 10.1 to 22.8 ms in eight runs, each
+/// printed leg by leg), so a failure with another build beside it is run
 /// again alone before it counts.
 ///
 /// 1. At the probe ([`Point::Probed`]): the stand-aside before lens 0's
