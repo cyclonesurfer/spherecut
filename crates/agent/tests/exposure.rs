@@ -17,7 +17,9 @@
 //! `the_input_closing_mid_analysis_ends_the_server_in_time_and_records_nothing`,
 //! `a_full_queue_refuses_an_auto_edit_busy_and_saves_nothing`,
 //! `an_auto_edit_is_refused_before_anything_is_saved` and
-//! `the_summary_marks_a_stale_auto_track`.
+//! `the_summary_marks_a_stale_auto_track`. Unit (c)'s review added two:
+//! `a_panicking_analysis_fails_internal_and_the_queue_goes_on` and
+//! `an_analysis_over_a_reset_history_says_so`.
 //!
 //! Each test writes synth's stitch fixture (rung 3's 8-frame `.insv`,
 //! 768 on a side, and its Fixed project) into a directory of its own,
@@ -49,14 +51,15 @@ use spherecut_testkit::control::must_fail;
 
 /// The binary's budget in seconds, printed beside each test's time and
 /// never enforced: the largest of three runs of the binary alone, plus
-/// 20 % (as crates/app/tests/estimate_pace.rs sets its own). Its three
-/// runs on four cores took 11.8, 12.9 and 11.1 s (the load average 4 to
-/// 8, another build beside them), and 13.4 to 13.7 s one test at a time.
-/// M3 plan 19.6 gives exposure 3 s, of which this binary and
-/// `labels_and_their_defaults`' case are unit (c)'s 0.5 s share: the
-/// binary overruns it, each test writing its fixture and most of them
-/// measuring it.
-const BUDGET_S: f64 = 15.5;
+/// 20 % (as crates/app/tests/estimate_pace.rs sets its own). With its
+/// fourteen tests, its three runs on four threads took 8.5, 8.4 and
+/// 8.8 s (the load average 3 to 5, another unit's work beside them),
+/// and 15.2 to 15.5 s one test at a time; its twelve took 11.1 to
+/// 12.9 s on four threads under a load of 4 to 8. M3 plan 19.6 gives
+/// exposure 3 s, of which this binary and `labels_and_their_defaults`'
+/// case are unit (c)'s 0.5 s share: the binary overruns it, each test
+/// writing its fixture and most of them measuring it.
+const BUDGET_S: f64 = 10.6;
 
 /// When the first timed test began.
 static BEGAN: OnceLock<Instant> = OnceLock::new();
@@ -1007,3 +1010,39 @@ fn a_panicking_analysis_fails_internal_and_the_queue_goes_on() {
     eprintln!("the control failed: {why}");
 }
 
+/// An analysis whose project's history was rewritten while it ran
+/// records its step in a fresh history, as `edit` does, and its `job`
+/// says so with `history_reset: true` (unit (c)'s review).
+#[test]
+fn an_analysis_over_a_reset_history_says_so() {
+    let _t = timed("an_analysis_over_a_reset_history_says_so");
+    let (dir, f) = camera("reset");
+    let m = f.fixed.the_clip().media;
+    let tools = dir.tools();
+    let said = |j: &Value| -> Result<(), String> {
+        if j["state"] == "done" && j["history_reset"] == true {
+            Ok(())
+        } else {
+            Err(format!("{j}"))
+        }
+    };
+    // Control: with the history as the edit left it, the job is done
+    // and says nothing of a reset.
+    let e = ok(&tools, "edit", dir.edit(json!([auto(m.0)])));
+    let j = until(&tools, &e["job"], Duration::from_secs(60), ended);
+    assert_eq!(j["state"], "done", "{j}");
+    let why = must_fail("the history as the edit left it", said(&j));
+    eprintln!("the control failed: {why}");
+
+    tools.jobs().hold(true);
+    let e = ok(&tools, "edit", dir.edit(json!([auto(m.0)])));
+    until(&tools, &e["job"], Duration::from_secs(30), running);
+    std::fs::write(dir.path(".trip.spherecut.history"), b"not a history").unwrap();
+    tools.jobs().hold(false);
+    let j = until(&tools, &e["job"], Duration::from_secs(60), ended);
+    eprintln!("over a rewritten history: {j}");
+    said(&j).unwrap();
+    let s = steps(&tools, &dir);
+    let labels: Vec<&str> = s.iter().map(|(l, _)| l.as_str()).collect();
+    assert_eq!(labels, ["Exposure match"], "{s:?}");
+}

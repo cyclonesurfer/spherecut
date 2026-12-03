@@ -34,11 +34,16 @@ pub struct Matched {
     /// What the save warned of: a folder not flushed, a history not
     /// saved.
     pub warnings: Vec<Warning>,
+    /// The project's history no longer matched it (written by something
+    /// else since the edit), so the step began a fresh one, as `edit`'s
+    /// does (`history_reset`).
+    pub history_reset: bool,
 }
 
 /// The exposure match of `analysis`, on the calling thread: the track,
 /// recorded as one step, or why not (`None` when `stop` was set). `at`
-/// is the tests' hook, called at each of the analysis's points.
+/// is the tests' hook, called at each of the analysis's points. The
+/// media's file, as the edit opened it, is held until it returns.
 pub(crate) fn run(
     analysis: Analysis,
     progress: Arc<Progress>,
@@ -83,7 +88,6 @@ pub(crate) fn run(
         Err(AnalysisError::Cancelled) => return Err(None),
         Err(e) => return Err(Some(failed(&e, &named, &proc))),
     };
-    drop(opened);
 
     let lock = proj::lock(&folder, &name).map_err(Some)?;
     let loaded = folder
@@ -117,7 +121,7 @@ pub(crate) fn run(
              old one is stale"
         ))));
     }
-    let (mut history, _) = history_of(loaded.history);
+    let (mut history, history_reset) = history_of(loaded.history);
     history
         .record(
             &mut project,
@@ -154,6 +158,7 @@ pub(crate) fn run(
         revision: project.revision(),
         label: analysis::STEP_LABEL.to_owned(),
         warnings,
+        history_reset,
     })
 }
 

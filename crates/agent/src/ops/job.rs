@@ -190,6 +190,9 @@ fn analysis(s: &Status, a: &AnalysisStatus) -> Value {
             if let Some(m) = &a.matched {
                 v["revision"] = json!(m.revision);
                 v["label"] = json!(text::field(&m.label));
+                if m.history_reset {
+                    v["history_reset"] = json!(true);
+                }
                 if !m.warnings.is_empty() {
                     v["warnings"] = json!(m.warnings);
                 }
