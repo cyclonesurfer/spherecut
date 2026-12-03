@@ -16,11 +16,15 @@
 //! `set_stitch` has gains `{"mode": "auto"}` alone gives an [`Analysis`],
 //! which shares the renders' queue, their ids and their one worker, and
 //! stops on its job's stop flag, which the analysis reads before each
-//! frame.
+//! frame it decodes at 30 fps or less and before each target above it
+//! (export's Rule A and Rule B), so that a cancel while it decodes waits
+//! for at most the frame or the target in flight. A job whose code
+//! panics fails `internal`, and the worker goes on to the next.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
 use std::hash::{BuildHasher, RandomState};
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -187,7 +191,8 @@ struct Job {
     target: Option<Target>,
     check: Option<Value>,
     /// Set to stop it while it runs, beside `cancel`: an analysis's
-    /// cancel flag, which it reads before each frame.
+    /// cancel flag, which it reads before each frame it decodes at 30
+    /// fps or less and before each target above it.
     stop: Arc<AtomicBool>,
     /// An analysis's counts, read while it runs.
     samples: Option<Arc<analysis::Progress>>,
@@ -219,6 +224,9 @@ struct Table {
     /// The tests' plant: an analysis runs inside its edit's call
     /// ([`Jobs::plant_in_call`]).
     in_call: bool,
+    /// The tests' fault: an analysis panics at [`Point::Probed`] while it
+    /// is on ([`Jobs::panic_in_analysis`]).
+    panic: bool,
 }
 
 impl Table {
@@ -507,6 +515,15 @@ impl Jobs {
         self.shared.lock().in_call = on;
     }
 
+    /// The tests' fault, on or off: while on, an analysis on the worker
+    /// that reaches [`Point::Probed`] panics there, past the hold, as a
+    /// fault in a job's code would, so that a test sees how the job and
+    /// the worker end. Off, it is never reached.
+    #[doc(hidden)]
+    pub fn panic_in_analysis(&self, on: bool) {
+        self.shared.lock().panic = on;
+    }
+
     /// The job of `id`, the argument `arg`: `job_lost` for another
     /// server's, `not_found` for one this server doesn't have or no
     /// longer keeps.
@@ -767,12 +784,25 @@ enum Ended {
 }
 
 /// Run job `n`'s `work` to its end, and keep how it ended. `held` is
-/// whether the tests' hold applies (not to a plant).
+/// whether the tests' hold applies (not to a plant). A panic in the work
+/// fails the job `internal`, the log saying why, so that the worker goes
+/// on to the next job, as a call's panic is answered (`rpc`).
 fn finish(shared: &Shared, n: u64, work: Work, held: bool) {
-    let outcome = match work {
+    let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| match work {
         Work::Render(render) => run(shared, n, render).map(Ended::Rendered),
         Work::Analysis(a) => analyse(shared, n, a, held).map(Ended::Matched),
-    };
+    }))
+    .unwrap_or_else(|panic| {
+        let why = panic
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| panic.downcast_ref::<&str>().copied())
+            .unwrap_or("?");
+        tracing::error!("mcp: job {n} panicked: {why}");
+        Err(Some(ToolError::internal(
+            "the job failed unexpectedly; the server's log says why",
+        )))
+    });
     let mut t = shared.lock();
     if let Some(j) = t.jobs.get_mut(&n) {
         match outcome {
@@ -798,7 +828,8 @@ fn finish(shared: &Shared, n: u64, work: Work, held: bool) {
 
 /// Run one exposure match ([`exposure::run`]) with job `n`'s counts and
 /// stop flag, waiting at [`Point::Probed`] while the tests hold it when
-/// `held`.
+/// `held`, and panicking there past the hold while the tests' fault is
+/// on.
 fn analyse(shared: &Shared, n: u64, a: Analysis, held: bool) -> Result<Matched, Option<ToolError>> {
     let (samples, stop) = match shared.lock().jobs.get(&n) {
         Some(j) => (j.samples.clone().unwrap_or_default(), j.stop.clone()),
@@ -811,6 +842,11 @@ fn analyse(shared: &Shared, n: u64, a: Analysis, held: bool) -> Result<Matched, 
         let mut t = shared.lock();
         while t.held && !stop.load(Ordering::Relaxed) {
             t = shared.wait(t, POLL);
+        }
+        let panic = t.panic;
+        drop(t);
+        if panic {
+            panic!("the tests' fault: a panic in job {n}'s exposure match");
         }
     };
     let at: Option<&(dyn Fn(Point) + Sync)> = if held { Some(&hold) } else { None };

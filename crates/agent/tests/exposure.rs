@@ -928,3 +928,57 @@ fn the_summary_marks_a_stale_auto_track() {
     assert_eq!(after, json!({"mode": "auto", "stale": true}));
     assert_eq!(gains(dir.path("fixed.spherecut")), json!({"mode": "fixed"}));
 }
+
+/// A job whose code panics fails `internal`, records nothing, and the
+/// worker goes on: a render queued behind it runs (unit (c)'s review).
+/// The panic is the tests' fault, `Jobs::panic_in_analysis`, at the
+/// analysis's first point past the hold.
+#[test]
+fn a_panicking_analysis_fails_internal_and_the_queue_goes_on() {
+    let _t = timed("a_panicking_analysis_fails_internal_and_the_queue_goes_on");
+    let (dir, f) = camera("panic");
+    let m = f.fixed.the_clip().media;
+    let tools = dir.tools();
+    // The analysis `a` failed `internal` and the render `r` queued
+    // behind it is done.
+    let went_on = |a: &Value, r: &Value| -> Result<(), String> {
+        if a["state"] != "failed" || a["error"]["code"] != codes::INTERNAL {
+            return Err(format!("the analysis: {a}"));
+        }
+        if r["state"] != "done" {
+            return Err(format!("the render behind it: {r}"));
+        }
+        Ok(())
+    };
+    tools.jobs().hold(true);
+    tools.jobs().panic_in_analysis(true);
+    let e = ok(&tools, "edit", dir.edit(json!([auto(m.0)])));
+    until(&tools, &e["job"], Duration::from_secs(30), running);
+    let mut d = dir.render("out.mp4");
+    d["draft"] = json!(true);
+    d["range"] = json!({"to": "3f"});
+    let queued = ok(&tools, "render", d);
+    assert_eq!(queued["ahead"], 1, "{queued}");
+    tools.jobs().hold(false);
+    let a = until(&tools, &e["job"], Duration::from_secs(60), ended);
+    let r = until(&tools, &queued["job"], Duration::from_secs(60), ended);
+    eprintln!("the panicked analysis: {a}\nthe render behind it: {r}");
+    went_on(&a, &r).unwrap();
+    let (_, p) = on_disk(&dir);
+    assert_eq!(Some(p.revision()), e["revision"].as_u64());
+    assert_eq!(gains_of(&p, m), Some(f.fixed_gains.clone()));
+    let s = steps(&tools, &dir);
+    assert_eq!(
+        s.last().map(|(l, _)| l.as_str()),
+        Some("Set stitch"),
+        "{s:?}"
+    );
+
+    // Control: the fault off, the next analysis is done.
+    tools.jobs().panic_in_analysis(false);
+    let e = ok(&tools, "edit", dir.edit(json!([auto(m.0)])));
+    let a = until(&tools, &e["job"], Duration::from_secs(60), ended);
+    let why = must_fail("the fault off", went_on(&a, &r));
+    eprintln!("the control failed: {why}");
+}
+
