@@ -61,16 +61,25 @@ use spherecut_sphere::rig::{Rig, Tune};
 use spherecut_testkit::control::must_fail;
 
 /// The binary's budget, in seconds: the largest of three runs of the
-/// binary alone after a `--no-run` build (real 30.37, 30.06 and 31.07 s;
-/// user 94.1 to 95.7 s, sys 6.3 to 6.9 s, on lavapipe, nothing else on
-/// the machine) plus 20 %, rounded up. Its three tests run side by side,
-/// so the binary takes about as long as its longest: the new project's,
-/// 29.7 to 30.7 s, of which Pat's path, its steps (3.1) to (3.8), took
-/// 24.4 to 25.3 s, (3.6)'s exports 18.3 to 19.0 s of that. Beside it the
-/// quiet second's took 18.6 to 19.4 s, of three quiet seconds, two 2 s
-/// watches and four analyses (15.9 to 16.2 s before Pat's path ran
-/// beside it), Match now's 2.2 to 2.4 s, and the twin's write 0.65 to
-/// 0.80 s. It is printed against, never enforced.
+/// binary alone at 9b82b0a after a `--no-run` build (real 30.37, 30.06
+/// and 31.07 s; user 94.1 to 95.7 s, sys 6.3 to 6.9 s, on lavapipe,
+/// nothing else on the machine) plus 20 %, rounded up. Its three tests
+/// run side by side, so the binary takes about as long as its longest.
+/// At 9b82b0a that was the new project's, 29.7 to 30.7 s, of which Pat's
+/// path, its steps (3.1) to (3.8), took 24.4 to 25.3 s, (3.6)'s exports
+/// 18.3 to 19.0 s of that; beside it the quiet second's took 18.6 to
+/// 19.4 s, of three quiet seconds, two 2 s watches and four analyses
+/// (15.9 to 16.2 s before Pat's path ran beside it), Match now's 2.2 to
+/// 2.4 s, and the twin's write 0.65 to 0.80 s. M3.15's fix round (the
+/// review's E3 and E24) made both longer tests longer. The quiet
+/// second's is now four quiet seconds, three 2 s watches, two
+/// reopenings and five analyses, with sub-case (iv) and its control.
+/// (3.6) now also measures gains Off's export frame by frame, as its
+/// control, in 3.8 to 5.4 s. Three runs of the binary alone at f4773f0
+/// took real 38.36, 40.76 and 39.14 s, the quiet second's test 25.0 to
+/// 26.0 s and the new project's 37.9 to 40.3 s (three earlier runs
+/// alone there, real 41.4 to 42.9 s): past this budget until it is
+/// re-derived. It is printed against, never enforced.
 const BUDGET_S: f64 = 37.3;
 
 /// When the binary's first test began.
