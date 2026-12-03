@@ -14,7 +14,11 @@ reported: on the file as `f52c222` has it, which holds the bound until every tak
 and changes nothing else, a run that began about two minutes before that commit was made, on
 the text it commits (it panics at that commit's line 1256). Each analysis's `DecodeReport.path`
 was `software` throughout. Every number below is as the two logs print it, but for a few
-differences and counts, said as such.
+differences and counts, said as such. Each count of frames decoded under Rule A (the takes at
+29.97 and the twins) holds frame 0 twice: the analysis's first read sought back to its open's
+frame and decoded it again. From M3.15's fix round it reads on from the open, and each such
+count is 2 fewer (an LRV's, one decoder's, 1 fewer); the tables keep the counts the logs
+printed.
 
 The X5's row binds its lenses reversed (`Binding::Reversed`): calibration block 0 is the lens
 of track 1, and block 1 the lens of track 0. The analysis stores L, ln of block 1's level over
@@ -112,26 +116,59 @@ control forces Rule A on 006 (`AnalysisFault::rule_a_always`), which must not de
 | 007 | 119.88 | 30 | 1142 | 688 | 60.2 % | missed |
 | 006 under Rule A (control) | 59.94 | 15 | 362 | 366 | 101.1 % | fails, as it must |
 
-Rule B misses its bound on both takes, and the test fails on that alone, as it should: "Rule
-B's skip missed its bound of under 60 %". The skip saves 110 of the 366 frames 006 decodes
-under Rule A (a difference), and its analysis took 16.359 s against the control's 16.555 s. Why the skip falls short is not
-measured here. The decoder decodes in software on frame threads, and a guess, unchecked, is
-that the frames it has in flight past each target are decoded before the next catch-up can
-skip them, which would cost a fixed few frames a target: more of 006's 15-frame gaps than of
-007's 30-frame ones, as the shares are. The bound is the slice's, and it stays as it is.
+Rule B missed its bound on both takes, and the test failed on that alone, as it should: "Rule
+B's skip missed its bound of under 60 %". The skip saved 110 of the 366 frames 006 decoded
+under Rule A (a difference), and its analysis took 16.359 s against the control's 16.555 s.
 
-The review read the code behind that guess, which no run here has checked. Media's decoder
-lifts the skip once a packet at or after the target is sent (`skip_nonref_before`'s doc,
-`crates/media/src/decode.rs:1043-1046`), while on n frame threads FFmpeg hands out packet p's
-frame only as packet p + n − 1 is sent (the same file's doc at 298-299), so the packets sent
-after the target's, until its frame comes out, go in unskipped. The counts fit it: taking half
-of each take's frames up to the last target as references (an estimate, since which frames are
-TSA_N wasn't read, nor so whether a target is one), each lens decoded about 2 to 3 frames a
-target past what the skip alone would leave, on both takes (006: 128 of 181 frames a lens over
-13 targets; 007: 344 of 571 over 20). Software decoding is the one that runs on frame threads
-(the decoder's `open_codec`, which gives a hardware decoder libavcodec's one thread), so on
-odin's hardware path the skip may meet the bound; that is unmeasured. Whether the fix lies in
-the driver's catch-up or in media's skip is not this note's to say.
+Why it fell short, as the review read the code: media's decoder lifted the skip once a packet
+at or after the target was sent (`skip_nonref_before`'s doc, `crates/media/src/decode.rs`),
+and nothing re-armed it until the next catch-up. On n frame threads FFmpeg hands out packet
+p's frame only as packet p + n − 1 is sent (`ErrorPlace`'s doc in the same file), so the n − 1
+packets after the target's went in unskipped until its frame came out, and one more after
+them, which the reader sends to hold the frame after the one it hands out (`fill_pending`,
+`crates/media/src/seek.rs`): n packets in all after each target's, 5 on this box's 4 cores.
+The skip was re-armed late: at the next target's catch-up.
+
+### Re-armed after each target (M3.15's fix round)
+
+The analysis now asks the decoder to skip again after each catch-up's end
+(`spherecut_media::backend::RearmSkip`, set on `VideoRequest::rearm_skip` by
+`export::analysis` under Rule B alone; the export's and playback's requests leave it off).
+Every packet after the one that ends the catch-up is sent with `AVDISCARD_NONREF` until one
+whose pts reaches the catch-up's time plus the least gap between targets, so that the next
+target's own packet is never skipped so. It does so only in a stream that doesn't reorder its
+frames, one whose decoder holds back none (`has_b_frames`, read at each catch-up's end) and
+whose parameters say none (`video_delay`): in one that reorders, a non-reference B-frame at
+the target can come after a later frame in decode order and would be skipped, and the frame
+lost. Such a stream catches up as before. A frame after the one handed out may have been
+skipped, so a read that isn't the next catch-up, or one to a time not past every packet
+skipped so, seeks back to just after the frame handed out before decoding on.
+
+The X5's masters don't reorder: the decoder gave (0, 0) for `has_b_frames` and `video_delay`
+on 006's and 007's, at the open and after a catch-up (`ffprobe` gives `has_b_frames=0` for
+both lenses' streams). Their LRVs, H.264 at 29.97 and read under Rule A, give (2, 2).
+
+Run on 006 and 007 by a probe of the analysis alone, as `p_gain_on_pats_takes` counts it (the
+dev profile, `Decoder::Auto`, whose path the probe didn't print and which was software in
+every earlier run on this box, strips on the CPU, timed around `analysis::analyse`), on the
+code of the fix round's 3f9e40f and 611a1b1:
+
+| Take | Frames up to the last target | Decoded | Share | The bound | Analysis (three runs) |
+|---|---|---|---|---|---|
+| 006 | 362 | 202 | 55.8 % | held | 15.558, 18.785 and 13.726 s |
+| 007 | 1142 | 580 | 50.8 % | held | 21.040, 17.450 and 16.743 s |
+| 006 under Rule A (control) | 362 | 364 | 100.6 % | fails, as it must | 15.384 and 13.816 s |
+| 007 under Rule A | 1142 | 1144 | 100.2 % |  | 18.362 and 18.149 s |
+
+In the second and third runs, which read both rules, the ratios Rule B read equal Rule A's,
+sample by sample, on both takes: the re-armed skip lost no target and read no other frame. The
+decode's CPU fell where the wall time didn't: in the third run 006's analysis took 19.95 s of
+user CPU (1.49 s sys) under Rule B against 28.05 s (1.44 s) under Rule A, at 13.726 against
+13.816 s, and 007's 23.55 s (0.80 s) against 35.42 s (0.98 s), at 16.743 against 18.149 s. The
+box ran other work beside the first two runs (a load of about 4 before the second), so their
+times spread by 5 s. Rule A's counts are two fewer than before (364, not 366): frame 0 is no
+longer decoded twice (the note's opening). On odin's hardware path, where the decoder runs one
+thread, neither the miss nor the re-arm's gain is measured.
 
 ## The LRV against its master
 
@@ -271,7 +308,8 @@ The dev profile, the CPU alone, software decode, one test at a time with nothing
 running. An analysis's time is the driver's whole run; the walk is its decoding and its
 strips. The test estimates the strips' share from the times of the decoders' frames (after
 each pair, the gap to lens 0's next frame less the gap lens 1 takes for its own next one),
-and calls the rest of the walk the decode. Frames decoded count both lenses.
+and calls the rest of the walk the decode. Frames decoded count both lenses. 006's and 007's
+rows are Rule B's before it was re-armed after each target (above).
 
 | Take | Analysis | Walk | Strips (about) | Decode (about) | Frames decoded | The take's phase |
 |---|---|---|---|---|---|---|
