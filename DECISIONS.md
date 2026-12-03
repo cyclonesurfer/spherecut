@@ -9903,11 +9903,12 @@ estimate, is held for the analysis: export's
 `analysis_stands_aside_once_play_starts_mid_decode`
 (`crates/export/tests/analysis_pace.rs`) reaches each stand-aside
 through the driver's hook, `Request.at`, and has `AnalysisFault`'s
-`no_aside_before_open` and `aside_per_target` as its controls, and in
-the window `analysis_stands_aside_while_playing`
-(`crates/app/tests/exposure_pace.rs`) plays before the analysis starts
-and while it runs, its count on the exposure's pace and the export's
-and Estimate distance's counts their own.
+`no_aside_before_open` and `aside_per_target` as its controls. In the
+window, `analysis_stands_aside_while_playing`
+(`crates/app/tests/exposure_pace.rs`) holds the driver's first
+stand-aside alone: its analysis is pressed while the viewer already
+plays, so 20 played passes decode no analysis frame; every later
+stand-aside, where play starts mid-decode, is the export test's.
 
 ## D57. Projects for agents: the folder handle, the lock, the history file, and the project tools
 
@@ -13556,10 +13557,10 @@ at 4.5/255, as the export's does.
 *Updated 2026-12-03 by D72 (M3.15):* "Auto's bounds and Auto's parity
 (M3.15)" and "M3.15's Auto parity" (above) have come. The parity is held
 by `rung4_auto_twin_matches_its_zero_phase_track` in export's
-`tests/stitched.rs`: an export of a zero-phase Auto track over the
-moving twin against that track's reference, 3.81 dB and 0.00338 above
-its floor, with a causal filter's track as its control, which misses
-by 4.80 dB. The bound is ln 16 in `validate`, so the f32 window of
+`tests/stitched.rs`: an export of a zero-phase Auto track on 11.5's
+still fixture against that track's reference, 3.81 dB and 0.00338
+above its floor, with a causal filter's track as its control, which
+misses by 4.80 dB. The bound is ln 16 in `validate`, so the f32 window of
 Auto's gains (Q6, above) is closed: a stored track's gains stay within
 0.25 to 4, and no gain reaches the shader as infinite (the NaN path on
 RADV is unreached and untested). What the export reads of a source is
@@ -14254,9 +14255,9 @@ and `crates/agent` have it:
   isn't the tune's, and `project create` keeps a camera's gains Off.
 - **What holds it.** Section 16's parity:
   `rung4_auto_twin_matches_its_zero_phase_track` (export's
-  `tests/stitched.rs`) exports a zero-phase Auto track over the moving
-  twin and holds it to that track's reference, the one rung 5 holds the
-  viewer to, 3.81 dB and 0.00338 above its floor (43.5 dB, 0.9932),
+  `tests/stitched.rs`) exports a zero-phase Auto track on 11.5's still
+  fixture and holds it to that track's reference, the one rung 5 holds
+  the viewer to, 3.81 dB and 0.00338 above its floor (43.5 dB, 0.9932),
   while the same export against a causal filter's track misses by 4.80
   dB: a viewer with a causal filter would fail. The window's path end to
   end, on synth's planted twin, is unit (b)'s

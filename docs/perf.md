@@ -1814,8 +1814,9 @@ when it was redrawn at `0510bea`, byte for byte the same.
 
 M3.15's exposure analysis there, for scale too (the dev profile, the
 CPU alone for its strips, software decode: `DecodeReport.path` was
-`software` in every run; on 2026-12-03, at `5b56568` and `f52c222`, one
-test at a time with nothing else running on the box; the numbers are
+`software` in every run; on 2026-12-03, on `tests/tier2_exposure.rs` as
+`0f11ef6` and then `f52c222` have it, one test at a time with nothing
+else running on the box; the numbers are
 `docs/research/m3/exposure.md`'s): clip 9's analysis, 272 samples of
 every 7th frame and 3800 frames decoded, took 330.929 s in
 `exposure_step_after_match` (its strips about 174.623 s, the rest of

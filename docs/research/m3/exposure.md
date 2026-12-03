@@ -6,11 +6,15 @@ exposure analysis (`export::analysis::analyse`) as the window runs it, on each t
 with the strips on the CPU (`StripsOn::Cpu`, `Decoder::Auto`, `Frames::FourHz`): what P-GAIN
 (plan 4.3) reads of every take, and so the exposure default; and the step across the seam
 before and after the match on clip 9 (19.4's row). They ran one at a time, with nothing else
-running on the box: `exposure_step_after_match` at `5b56568`, and then `p_gain_on_pats_takes`
-at `f52c222` (its first run, at `5b56568`, stopped at 006 on Rule B's bound, below, before 007
-to 010 were measured; `f52c222` holds the bound until every take is measured, and changes
-nothing else). Each analysis's `DecodeReport.path` was `software` throughout. Every number
-below is as the two logs print it, but for a few differences and counts, said as such.
+running on the box, on `tests/tier2_exposure.rs` as `0f11ef6` has it (`5b56568`, the next
+commit, changes the app's tests alone): `exposure_step_after_match`, which began before
+`5b56568` was made, and then `p_gain_on_pats_takes`, whose first run, at `5b56568`, stopped at
+006 on Rule B's bound, below, before 007 to 010 were measured. Its second run is the one
+reported: on the file as `f52c222` has it, which holds the bound until every take is measured
+and changes nothing else, a run that began about two minutes before that commit was made, on
+the text it commits (it panics at that commit's line 1256). Each analysis's `DecodeReport.path`
+was `software` throughout. Every number below is as the two logs print it, but for a few
+differences and counts, said as such.
 
 The X5's row binds its lenses reversed (`Binding::Reversed`): calibration block 0 is the lens
 of track 1, and block 1 the lens of track 0. The analysis stores L, ln of block 1's level over
@@ -33,8 +37,15 @@ otherwise.
 The rule's controls run first, on synth's planted twins (60 frames at 29.97, 9 samples each):
 the twin of gains 1 reads a ratio by block of +0.0000, −0.0002 and −0.0004 and moves 0.0000,
 and gives Off; the twin of block 1's gain 1.4849, 1.4142 and 1.4142 reads +0.3948, +0.3454 and
-+0.3554 by block (−0.3948, −0.3454 and −0.3554 by track), moves 0.0000, and gives Auto. The two
-verdicts swapped fail, as they must. The twins' phase took 3.189 s.
++0.3554 by block (−0.3948, −0.3454 and −0.3554 by track), moves 0.0000, and gives Auto. The
+twins' phase took 3.189 s. In these runs the control was the two verdicts swapped, which no
+code could pass; the review replaced it with a perturbation of the twin of gains 1's own
+numbers, its red ratio moved ln 1.01 further from 0, which must not read Off. Run on the twins
+alone after the review (`SPHERECUT_SAMPLES` an empty folder, so that no take is measured and
+the test ends at "no take measured"), the twins read as above and the control fed "+0.000000
+moved to +0.009950" read "Auto, not Off", as it must, in a twins' phase of 2.824 s; with the
+push taken out, the control passed and failed the test, "control ... did not fail (it passed,
+with ())".
 
 | Take | Rate (fps) | Samples (every n) | Ratio by block: R, G, B | By track: R, G, B | Moves: R, G, B |
 |---|---|---|---|---|---|
@@ -108,6 +119,19 @@ measured here. The decoder decodes in software on frame threads, and a guess, un
 that the frames it has in flight past each target are decoded before the next catch-up can
 skip them, which would cost a fixed few frames a target: more of 006's 15-frame gaps than of
 007's 30-frame ones, as the shares are. The bound is the slice's, and it stays as it is.
+
+The review read the code behind that guess, which no run here has checked. Media's decoder
+lifts the skip once a packet at or after the target is sent (`skip_nonref_before`'s doc,
+`crates/media/src/decode.rs:1043-1046`), while on n frame threads FFmpeg hands out packet p's
+frame only as packet p + n − 1 is sent (the same file's doc at 298-299), so the packets sent
+after the target's, until its frame comes out, go in unskipped. The counts fit it: taking half
+of each take's frames up to the last target as references (an estimate, since which frames are
+TSA_N wasn't read, nor so whether a target is one), each lens decoded about 2 to 3 frames a
+target past what the skip alone would leave, on both takes (006: 128 of 181 frames a lens over
+13 targets; 007: 344 of 571 over 20). Software decoding is the one that runs on frame threads
+(the decoder's `open_codec`, which gives a hardware decoder libavcodec's one thread), so on
+odin's hardware path the skip may meet the bound; that is unmeasured. Whether the fix lies in
+the driver's catch-up or in media's skip is not this note's to say.
 
 ## The LRV against its master
 
