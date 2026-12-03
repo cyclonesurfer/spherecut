@@ -349,14 +349,27 @@ fn kept(strips: &Strips) -> Kept {
     kept
 }
 
-/// Each sample's gradient, the larger of the two lenses' |∇ ln Y| with
-/// Y = [`LUMA`] · rgb, where both lenses cover it with a luma above 0;
-/// none elsewhere. Each lens's gradient is by central differences over
-/// its neighbours that are covered with a luma above 0, one-sided where
-/// only one of a pair is, and 0 along an axis where neither is; along the
-/// strip, which runs the whole turn of φ, the first and last columns are
-/// neighbours. The strips are of one size ([`same_size`]).
+/// Each sample's gradient, the larger of the two lenses' |∇ ln Y|
+/// ([`gradients`]), where both lenses cover it with a luma above 0; none
+/// elsewhere. The larger, so that an edge one lens sees and the other
+/// doesn't (a misregistered edge, or parallax) is as steep as the lens
+/// that sees it makes it. The strips are of one size ([`same_size`]).
 fn steepness(strips: &Strips) -> Vec<Option<f64>> {
+    let [a, b] = gradients(strips);
+    a.into_iter()
+        .zip(b)
+        .map(|(a, b)| Some(a?.max(b?)))
+        .collect()
+}
+
+/// Each lens's |∇ ln Y| at each sample, with Y = [`LUMA`] · rgb, where
+/// that lens covers it with a luma above 0; none elsewhere. By central
+/// differences over its neighbours that are covered with a luma above 0,
+/// one-sided where only one of a pair is, and 0 along an axis where
+/// neither is; along the strip, which runs the whole turn of φ, the first
+/// and last columns are neighbours. The strips are of one size
+/// ([`same_size`]).
+fn gradients(strips: &Strips) -> [Vec<Option<f64>>; 2] {
     let (w, h) = (
         strips.lenses[0].width as usize,
         strips.lenses[0].height as usize,
@@ -393,11 +406,7 @@ fn steepness(strips: &Strips) -> Vec<Option<f64>> {
             })
             .collect()
     };
-    let [a, b] = [lens(&strips.lenses[0]), lens(&strips.lenses[1])];
-    a.into_iter()
-        .zip(b)
-        .map(|(a, b)| Some(a?.max(b?)))
-        .collect()
+    [lens(&strips.lenses[0]), lens(&strips.lenses[1])]
 }
 
 /// The derivative at a sample of value `here` from its two neighbours'
@@ -658,6 +667,10 @@ mod tests {
         /// A channel under [`DARK`] leaving out the whole sample, where
         /// the estimator leaves out that channel alone.
         dark_whole: bool,
+        /// How a sample's gradient comes from its two lenses' (lens 0's,
+        /// then lens 1's, by [`gradients`]): the estimator takes the
+        /// larger.
+        gradient: fn(f64, f64) -> f64,
     }
 
     /// The estimator's own rules.
@@ -665,14 +678,35 @@ mod tests {
         clip: true,
         steepest: true,
         dark_whole: false,
+        gradient: f64::max,
     };
 
+    /// The rules a control combines a sample's two gradients by in place
+    /// of the larger, each with its name.
+    const SMALLER: (&str, fn(f64, f64) -> f64) = ("the smaller of the two", f64::min);
+    const MEAN: (&str, fn(f64, f64) -> f64) = ("the mean of the two", |a, b| (a + b) / 2.0);
+    const LENS_0: (&str, fn(f64, f64) -> f64) = ("lens 0's alone", |a, _| a);
+    const LENS_1: (&str, fn(f64, f64) -> f64) = ("lens 1's alone", |_, b| b);
+
+    /// Each sample's gradient with its two lenses' combined by `rule`,
+    /// where both lenses cover it with a luma above 0, as [`steepness`]
+    /// takes it; none elsewhere.
+    fn gradient_by(strips: &Strips, rule: fn(f64, f64) -> f64) -> Vec<Option<f64>> {
+        let [a, b] = gradients(strips);
+        a.into_iter()
+            .zip(b)
+            .map(|(a, b)| Some(rule(a?, b?)))
+            .collect()
+    }
+
     /// The samples a test-local copy of [`kept`] leaves under `rules`
-    /// before the cut at [`DARK`]: the controls' estimator, which takes
-    /// the gradient from [`steepness`] and changes only a cut.
+    /// before the cut at [`DARK`]: the controls' estimator, whose
+    /// gradient is a gradient of its own, the two lenses' combined by
+    /// `rules.gradient` ([`gradient_by`]), never [`steepness`]'s, so that
+    /// a control can change how the steepest are found as well as a cut.
     fn left_by(strips: &Strips, rules: Rules) -> Vec<usize> {
         let [l0, l1] = &strips.lenses;
-        let grad = steepness(strips);
+        let grad = gradient_by(strips, rules.gradient);
         let mut left: Vec<usize> = (0..l0.rgb.len())
             .filter(|&i| grad[i].is_some())
             .filter(|&i| !rules.clip || l0.rgb[i].iter().chain(&l1.rgb[i]).all(|&v| v <= CLIP))
@@ -708,7 +742,8 @@ mod tests {
         })
     }
 
-    /// [`kept`]'s ratios, sorted, to hold [`cuts_by`] to under [`RULES`].
+    /// [`kept`]'s ratios, sorted, to hold [`cuts_by`] to under [`RULES`],
+    /// which ties the test-local copy to the estimator.
     fn sorted(kept: Kept) -> [Vec<f64>; 3] {
         kept.ratios.map(|mut r| {
             r.sort_by(f64::total_cmp);
@@ -1318,13 +1353,95 @@ mod tests {
         );
     }
 
-    /// The steepest fifth is left out: stripes on 15 % of the samples, of
-    /// a gradient no other sample reaches, carry a ratio biased by ×1.5
-    /// (as an edge misregistered by a few pixels carries one way), and
-    /// the rest a noise of 8 %, enough for a median to see the stripes:
-    /// within 1 %.
+    /// A sample's gradient is the larger of its two lenses' |∇ ln Y|
+    /// (the module doc), read straight from [`steepness`]: on 8 × 3
+    /// strips whose one lens is flat (0.3) and whose other steps along
+    /// the strip, 0.2 in columns 0 to 3 and 0.4 in 4 to 7, every sample's
+    /// gradient is exactly the stepped lens's own central difference,
+    /// |ln Y[x+1] − ln Y[x−1]| / 2: (ln Y(0.4) − ln Y(0.2)) / 2 in
+    /// columns 3 and 4 and in 0 and 7, where the strip, which runs the
+    /// whole turn, wraps, and 0 in the rest. Lens 1 steps in one pair and
+    /// lens 0 in the other, so that no rule but the larger holds both.
     ///
-    /// Control: a test-local copy with no gradient cut misses.
+    /// Controls: the same check with the two gradients combined by a rule
+    /// of the test's own ([`gradient_by`]) in place of the larger: the
+    /// smaller, the mean, lens 0's alone and lens 1's alone each fail it.
+    #[test]
+    fn the_gradient_is_the_larger_of_the_two_lenses() {
+        let (w, h) = (8, 3);
+        let luma = |v: f64| LUMA.iter().map(|w| v * w).sum::<f64>();
+        let step = (luma(0.4).ln() - luma(0.2).ln()) / 2.0;
+        let expected: Vec<f64> = (0..w * h)
+            .map(|i| {
+                if [0, 3, 4, 7].contains(&(i % w)) {
+                    step
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let pair = |stepped: usize| {
+            built(w, h, |i| {
+                let mut pair = [[0.3; 3]; 2];
+                pair[stepped] = [if i as u32 % w < 4 { 0.2 } else { 0.4 }; 3];
+                pair
+            })
+        };
+        let pairs = [pair(1), pair(0)];
+        let holds = |grad: &dyn Fn(&Strips) -> Vec<Option<f64>>| {
+            pairs.iter().all(|strips| {
+                grad(strips)
+                    .iter()
+                    .zip(&expected)
+                    .all(|(g, e)| *g == Some(*e))
+            })
+        };
+        assert!(
+            holds(&steepness),
+            "{:?} and {:?} against {expected:?}",
+            steepness(&pairs[0]),
+            steepness(&pairs[1])
+        );
+        assert!(holds(&|strips: &Strips| gradient_by(
+            strips,
+            RULES.gradient
+        )));
+        for (name, rule) in [SMALLER, MEAN, LENS_0, LENS_1] {
+            must_fail(
+                &format!("the gradient {name}"),
+                holds(&|strips: &Strips| gradient_by(strips, rule)),
+            );
+        }
+        eprintln!(
+            "the larger lens's gradient: {step:.6} at the step on either lens; the smaller reads \
+             {:?}",
+            gradient_by(&pairs[0], SMALLER.1)[3]
+        );
+    }
+
+    /// The steepest fifth is left out, a sample's gradient being the
+    /// larger of its two lenses' (the module doc). Three frames of 80 × 60
+    /// samples, ln g 0.2, −0.1 and 0.3, each within 1 %:
+    ///
+    /// - stripes on both lenses (rows 0 to 2 of each 20, 15 % of the
+    ///   samples), of a gradient no other sample reaches, carry a ratio
+    ///   biased by ×1.5, and the rest a noise of 8 %, enough for a median
+    ///   to see the stripes. Control: a test-local copy with no gradient
+    ///   cut misses.
+    /// - the stripes on lens 1 alone, 0.25 and 0.9 in the same rows over
+    ///   lens 0's gentle field, an edge one lens sees and the other
+    ///   doesn't (misregistered by a few pixels, or by parallax), whose
+    ///   ratio runs one way. Controls: copies whose gradient is lens 0's
+    ///   alone, or the smaller of the two, miss.
+    /// - the same stripes on lens 0 alone. Control: a copy whose gradient
+    ///   is lens 1's alone misses. The smaller of the two is no control
+    ///   here: lens 0's gentle field is gentler than lens 1's noise, so
+    ///   that the smaller still ranks these stripes first.
+    ///
+    /// Neither one-lens frame tells the larger from the mean, which
+    /// [`the_gradient_is_the_larger_of_the_two_lenses`] does. Each frame's
+    /// cuts are held to the test-local copy's under [`RULES`], whose
+    /// gradient is its own ([`left_by`]).
     #[test]
     fn the_steepest_fifth_is_left_out() {
         let (w, h) = (80, 60);
@@ -1333,45 +1450,83 @@ mod tests {
             .map(|_| [0, 1, 2].map(|_| (0.08 * rng.gauss()).exp()))
             .collect();
         let ln_g: [f64; 3] = [0.2, -0.1, 0.3];
+        // Rows 0 to 2 of each 20: 9 of 60.
+        let stripe = |i: usize| (i as u32 / w) % 20 < 3;
         let strips = built(w, h, |i| {
             let (x, y) = (i as u32 % w, i as u32 / w);
-            // Rows 0 to 2 of each 20: 9 of 60.
-            let stripe = y % 20 < 3;
-            let lens0 = striped(x, y, stripe);
+            let lens0 = striped(x, y, stripe(i));
             let lens1 = [0, 1, 2]
-                .map(|c| lens0[c] * ln_g[c].exp() * if stripe { 1.5 } else { spread[i][c] });
+                .map(|c| lens0[c] * ln_g[c].exp() * if stripe(i) { 1.5 } else { spread[i][c] });
             [lens0, lens1]
         });
-        let stripes = strips.lenses[0]
-            .rgb
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| (*i as u32 / w) % 20 < 3)
-            .count();
+        let stripes = (0..(w * h) as usize).filter(|&i| stripe(i)).count();
         assert_eq!(stripes, (w * h) as usize * 15 / 100);
+        // The largest |L − ln g| over the channels, ∞ for one unmeasured.
+        let miss_of = |l: [Option<f64>; 3]| {
+            (0..3)
+                .map(|c| l[c].map_or(f64::INFINITY, |l| (l - ln_g[c]).abs()))
+                .fold(0.0, f64::max)
+        };
+        // The same through the test-local copy under `rules`.
+        let miss_by = |strips: &Strips, rules: Rules| {
+            let cut = cuts_by(strips, rules);
+            miss_of([0, 1, 2].map(|c| Some(median_of(&cut[c]))))
+        };
         let got = frame_log_ratio(&strips);
-        for c in 0..3 {
-            assert!(
-                got[c].is_some_and(|l| (l - ln_g[c]).abs() <= one_percent()),
-                "{c}: {got:?}"
-            );
-        }
-        assert_eq!(sorted(kept(&strips)), cuts_by(&strips, RULES));
-
-        let uncut = cuts_by(
-            &strips,
-            Rules {
-                steepest: false,
-                ..RULES
-            },
+        assert!(
+            miss_of(got) <= one_percent(),
+            "stripes on both lenses: {got:?} for {ln_g:?}"
         );
-        let miss = (0..3)
-            .map(|c| (median_of(&uncut[c]) - ln_g[c]).abs())
-            .fold(0.0, f64::max);
-        let miss = must_fail("no gradient cut", at_most(miss, one_percent()));
+        assert_eq!(sorted(kept(&strips)), cuts_by(&strips, RULES));
+        let uncut = Rules {
+            steepest: false,
+            ..RULES
+        };
+        let miss = must_fail(
+            "no gradient cut",
+            at_most(miss_by(&strips, uncut), one_percent()),
+        );
         eprintln!(
             "the steepest fifth: {got:?} for {ln_g:?}; with no gradient cut it misses by {miss:.4}"
         );
+
+        // One lens alone sees the stripes, the other its gentle field.
+        let one_lens = |on: usize| {
+            built(w, h, |i| {
+                let (x, y) = (i as u32 % w, i as u32 / w);
+                let lens0 = striped(x, y, false);
+                let lens1 = [0, 1, 2].map(|c| lens0[c] * ln_g[c].exp() * spread[i][c]);
+                let mut pair = [lens0, lens1];
+                if stripe(i) {
+                    pair[on] = [if x % 4 < 2 { 0.25 } else { 0.9 }; 3];
+                }
+                pair
+            })
+        };
+        for (on, controls) in [(1, vec![LENS_0, SMALLER]), (0, vec![LENS_1])] {
+            let strips = one_lens(on);
+            let got = frame_log_ratio(&strips);
+            let miss = miss_of(got);
+            assert!(
+                miss <= one_percent(),
+                "stripes on lens {on} alone: {got:?} for {ln_g:?}, {miss:.4} off"
+            );
+            assert_eq!(sorted(kept(&strips)), cuts_by(&strips, RULES));
+            for (name, rule) in controls {
+                let rules = Rules {
+                    gradient: rule,
+                    ..RULES
+                };
+                let off = must_fail(
+                    &format!("stripes on lens {on} alone, the gradient {name}"),
+                    at_most(miss_by(&strips, rules), one_percent()),
+                );
+                eprintln!(
+                    "stripes on lens {on} alone: {miss:.4} off; with the gradient {name}, \
+                     {off:.4}"
+                );
+            }
+        }
     }
 
     /// The ratio is block 1's over block 0's: lens 1 (`strips.lenses[1]`)
