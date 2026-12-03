@@ -9909,6 +9909,13 @@ window, `analysis_stands_aside_while_playing`
 stand-aside alone: its analysis is pressed while the viewer already
 plays, so 20 played passes decode no analysis frame; every later
 stand-aside, where play starts mid-decode, is the export test's.
+In M3.15's fix round the line's "Waiting while the viewer plays" is
+said to read the viewer's state, not the pace's: it shows while the
+viewer is set to play and an analysis runs, and the analysis's count,
+which stands still while the job stands aside, is what holds the
+stand-aside (`exposure_pace`'s control under
+`Controls::exposure_unpaced` decodes while the line still says it
+waits, and fails on the count alone).
 
 ## D57. Projects for agents: the folder handle, the lock, the history file, and the project tools
 
@@ -10303,6 +10310,15 @@ analysis is cancelled with the renders and the server ends within
 `spherecut call` refuses `render` and `job` as above and now an Auto
 `set_stitch` too (`bad_argument` at `edits[i].gains`), since its job
 would end with the call. D72 has the rest.
+In M3.15's fix round a job stale before it starts fails `stale_basis`
+at once, having decoded nothing; a cancel sent while a job waits for
+the project's lock after its analysis ends it within one try of that
+wait (`LOCK_TRY`, 100 ms, within `LOCK_WAIT`), in 3 to 101 ms where it
+took 2.0 s and ended `project_locked`; `Analysis.revision`, never read,
+is gone; a job of a server that has ended says "... and the job went
+with it", with `next` "render again, or send the Auto set_stitch
+again"; and docs/agents.md says that `dry_run` checks the edit, not
+the job queue, and starts nothing.
 
 ## D59. Compare, and projects in look and check: a sequence's frames one way, the render's times
 
@@ -12229,6 +12245,14 @@ none and 16, 32 and 64 within a median's error, with no gain as its
 control. M3.15 writes no new test for it (amendment 5's 16 samples). The
 exposure match's own minimum, 200 samples a channel, is render's
 `seam::gain::MIN_SAMPLES` (D72).
+The dfish seam manifest now holds the figures M3.13's fix round
+moved (above): M3.15's fix round blessed `dfish_seam` with its
+exposure arm (07ac356), and the V6 reading control went 5.4916 to
+5.6285, V6 as rendered 0.0475 to 0.0476 and the turn left out 16.1697
+to 16.1693 on both rect seams, each a measured value with no threshold
+on it; every entry's `driver_info` went from Mesa
+25.2.8-0ubuntu0.24.04.4 to 24.04.5, the box's Mesa update. No bound
+moved. That blessing touched the dfish seam manifest alone.
 
 ## D66. Stitching in the projection pass: an entry point per source kind, the rig in its own bind group, no intermediate equirect
 
@@ -13314,6 +13338,9 @@ round(fps / 4), with `rate_hz` fps / n, and its file as
 `Analysed::Master` or `Analysed::Lrv`. `validate` now bounds an Auto
 track's every ratio within ±ln 16, Fixed's reach, and still refuses an
 Auto with no samples.
+Match now's Fixed pair is held to Fixed's 0.25 to 4 as any is: an
+answer past ln 16 in a channel records nothing and shows validate's
+words, where the analysis clamps an Auto track to ±ln 16 (D72).
 
 ## D69. Export from the pair
 
@@ -13565,6 +13592,10 @@ Auto's gains (Q6, above) is closed: a stored track's gains stay within
 0.25 to 4, and no gain reaches the shader as infinite (the NaN path on
 RADV is unreached and untested). What the export reads of a source is
 unchanged.
+The analysis's Rule B skip, asked for again after each target since
+M3.15's fix round (`VideoRequest::rearm_skip`), is the analysis's
+alone: the export's and playback's requests leave it `None`, the
+default, so what the export decodes is as before.
 
 ## D70. The viewer and the Stitch pane: a camera's pair stitched by default, its lenses one toggle away, each change one undo step
 
@@ -14105,6 +14136,12 @@ is analysed again" and Analyse, and a running analysis "Analysing the
 exposure… d of t samples" (or "Waiting while the viewer plays") with
 Cancel, then one step, "Exposure match". Each change is one undo step,
 as this entry has every change of the pane. D72 has the rest.
+In M3.15's fix round: opening a saved project arms no quiet rerun,
+so a stale track there is used until Analyse is pressed
+(`exposure::loaded`, from `poll_loading`); Match now's answer past ln
+16 records nothing and the pane shows validate's words under the
+Exposure line; and "Waiting while the viewer plays" reads the viewer's
+state, not the pace's (D56's note of this date).
 
 ## D72. Exposure and white balance: the overlap's ratio split between the lenses, one zero-phase track per clip analysed as a job, a new camera project analysed as it opens
 
@@ -14162,32 +14199,51 @@ and `crates/agent` have it:
   callback, the tests' and Tier 2c's step measure. It reads the
   master's LRV in its place when the caller asks (`prefer_lrv`, the
   window's job alone) and `verify_companion` verifies it, split on the
-  CPU into its halves by the row's `lrv_half_track` and stored as
-  `Analysed::Lrv` with the LRV's fingerprint, its samples placed at
-  the master's clip times; the master otherwise, `lrv_passed_over`
-  saying why, and always for agents and Tier 2c (D71). Both lenses open
+  CPU into its halves by the row's `lrv_half_track`, each half placed
+  by the camera file's lens stream it shows among the source's
+  `tracks` (`lrv_places`), and stored as `Analysed::Lrv` with the
+  LRV's fingerprint, its samples placed at the master's clip times;
+  the master otherwise, `lrv_passed_over` saying why (a source whose
+  tracks aren't its file's lens streams among the reasons), and always
+  for agents and Tier 2c (D71). Both lenses open
   by the export's own pair arm (`pair_decode_mode`, K1's choice) and
   are read in lockstep on the job's one thread: frame by frame at 30
   fps or less (Rule A), catching up past non-reference frames above it
-  (Rule B). While the viewer plays it stands aside (`Pace::stand_aside`,
-  D56) before the master's probe, before each open and before each
-  decoder call: each frame under Rule A, and under Rule B each
-  target's catch-up and each frame it then reads. Its
-  cancel flag, also each decoder's interrupt and the stand-asides'
+  (Rule B), the skip asked for again after each target's catch-up, up
+  to the least gap between targets (`VideoRequest::rearm_skip`, media's
+  `RearmSkip`, which export and playback leave off), and only in a
+  stream that doesn't reorder its frames: the X5's masters read so far
+  don't (006's and 007's decoders give 0 for `has_b_frames` and
+  `video_delay`), and their LRVs, read under Rule A, do.
+  `frames_decoded` counts frame 0 once. While the viewer plays it
+  stands aside (`Pace::stand_aside`, D56) before the master's probe,
+  before each open and before each decoder call: each frame under Rule
+  A, and under Rule B each target's catch-up and each frame it then
+  reads. Its cancel flag, also each decoder's interrupt and the stand-asides'
   stop, ends a decoding worker within the frame (Rule A) or the target
   (Rule B) in flight, and a waiting one at its next pass. A
   target frame that never comes is held and listed; a run fails only
   when nothing is measured (`Unmeasured`) or the lenses are apart.
-  Production takes the strips on the GPU (the window's job's own
-  `Gpu::beside`, the agent's headless device), every test and Tier 2c
-  on the CPU, the two held within 0.002 by
+  The window's and the agent's analyses take the strips on a GPU, in
+  production and in their tests alike: the window's job on its own
+  `Gpu::beside`, which is lavapipe in the window's tests, and the agent
+  on its one headless device, `SPHERECUT_ADAPTER`'s choice else the
+  adapter Auto picks (lavapipe on a box with no GPU); each falls back
+  to `StripsOn::Cpu` only when no device opens. The estimator's own
+  tests (hand-built strips), export's analysis tests
+  (`tests/analysis.rs`, `tests/analysis_pace.rs`) and Tier 2c take the
+  CPU reference's strips (`StripsOn::Cpu`, plan 4.1 rule 2). GPU and
+  CPU are held within 0.002 by
   `the_estimators_ratio_agrees_on_gpu_and_cpu_strips`. `still_holds`
   says whether an answer still fits the source it was asked on (the
   basis, then the pair's tracks, front track, calibration and geometry,
-  then the gains: `Stale::Basis`, `Pair`, `Gains`), and
-  `track_is_stale` whether a stored Auto track's basis is no longer its
-  tune's. `STEP_LABEL`, "Exposure match", is the one undo step either
-  caller records.
+  then the gains: `Stale::Basis`, `Pair`, `Gains`): the tune's lens
+  angles and stitch distance are compared through its basis, and what
+  the basis leaves out is not compared (the feather, each lens's
+  centre, radius scale, ξ delta and θ_max, the camera and the profile
+  reference). `track_is_stale` says whether a stored Auto track's
+  basis is no longer its tune's. `STEP_LABEL`, "Exposure match", is
+  the one undo step either caller records.
 - **The bound** (core's `validate`): an Auto track's every ratio within
   ±ln 16 (2.772588722239781), so that each block's gain, exp(±L/2),
   reaches Fixed's 0.25 to 4 exactly and no further, which closes Q6: no
@@ -14205,11 +14261,17 @@ and `crates/agent` have it:
   now, which measures the ratio from the two frames on screen and
   records it as one step, "Match now" (disabled with "Needs the pair
   stitched in the viewer" or "Pause to match"; "Nothing set: too few
-  samples at the seam" names the channels it couldn't measure). Auto
+  samples at the seam" names the channels it couldn't measure); a
+  ratio past ln 16 in a channel records nothing and shows validate's
+  words ("media 1's source.gains.rgb[0][0] of 4.020050083437604 is
+  outside 0.25 to 4"), where Auto clamps its track there, since a
+  clamped pair of gains would be recorded as a match it isn't. Auto
   records nothing until its analysis answers: "Analysing the exposure…
-  d of t samples" with Cancel, or "Waiting while the viewer plays",
-  then one step, "Exposure match", and "Analysed n samples of the
-  file" (or "of its LRV"), with ", k exposure changes among them" and
+  d of t samples" with Cancel, or "Waiting while the viewer plays"
+  (shown while the viewer is set to play, which the job stands aside
+  for; the analysis's count shows that it did), then one step,
+  "Exposure match", and "Analysed n samples of the file" (or "of its
+  LRV"), with ", k exposure changes among them" and
   ", m held over a frame that never came" where there were any; Cancel
   leaves the mode as it was. A stale track says "Measured under another
   stitch: used until it is analysed again" beside Analyse, and the
@@ -14224,13 +14286,17 @@ and `crates/agent` have it:
   that leaves the track stale arms the quiet rerun, never an undo or a
   redo (undoing "Exposure match" keeps its redo); it starts once the
   window has been quiet for `QUIET`, 1 s: the viewer stopped, no number
-  being changed and no seam drag up. A new camera project starts its
-  analysis as it opens (`AppState::exposure_on_open`, set by
+  being changed and no seam drag up. Opening a saved project never
+  arms it, even with a step on top that left the track stale
+  (`exposure::loaded`, from `poll_loading`): Analyse reruns a stale
+  track there. A new camera project starts its analysis as it opens
+  (`AppState::exposure_on_open`, set by
   `run::configure` outside `--smoke`, so a smoke run starts none),
   keyed on the source as the profile default's step left it, so that
   its "Exposure match" lands as a step of its own after that one and is
-  undone on its own; `media::project` still makes `Gains::Off {}`, since
-  an Auto with no samples can't be stored.
+  undone on its own, and the project is dirty once that step lands;
+  `media::project` still makes `Gains::Off {}`, since an Auto with no
+  samples can't be stored.
 - **Agents** (`agent::ops::exposure`, the D58 table's second kind of
   job). An `edit` whose `set_stitch` has `gains` `{"mode": "auto"}`
   alone saves one step, "Set stitch", that puts back the gains as
@@ -14246,8 +14312,17 @@ and `crates/agent` have it:
   once failed, `stale_basis` where the media's tune, tracks, front
   track, calibration, geometry or gains changed meanwhile or it is gone,
   among the others docs/agents.md lists; once cancelled, `"recorded":
-  "nothing"`. Two in one call, one beside another edit of that media's
-  gains, or one of a media the call adds are `bad_argument` before
+  "nothing"`. A job stale before it starts fails `stale_basis` at once,
+  having decoded nothing ("... since its Auto edit, before the job
+  measured anything"), its `next` sending the agent to measure anew
+  where the tune or the pair moved and to `project` where the gains
+  were set meanwhile. An analysis that measures nothing is `bad_edit`,
+  and an analysis's refusal `not_equirect` for now. A cancel sent while
+  the job waits for the project's lock after its analysis ends it
+  within one try of that wait (`LOCK_TRY`, 100 ms, within `LOCK_WAIT`'s
+  2 s), where before the fix round it ended `project_locked` after 2 s.
+  Two in one call, one beside another edit of that media's gains, or
+  one of a media the call adds are `bad_argument` before
   anything is saved, and a full queue `busy`, its room reserved before
   the save (`Jobs::reserve`). `spherecut call` refuses it (`bad_argument`
   at `edits[i].gains`), as it refuses `render` and `job`. The summary
@@ -14267,43 +14342,79 @@ and `crates/agent` have it:
   rays, the preview's key moved, an export from the window nearer the
   library's export with the track than without, the stale track's
   rerun, and an agent's job on the same project agreeing with the
-  window's track within 0.002). On Pat's clip 9 (Tier 2c,
-  `exposure_step_after_match`), the match lowers the step's p95 over
-  63 1 s windows from 10.135 to 9.281 LSB (σ 6.061: se 0.764, sd
-  6.061), so the rule sets a floor at 27.46 LSB, not 2 LSB: on a
-  handheld clip the step holds the seam's misregistration and
-  parallax, which no gain takes out, while on the planted twin the
-  match leaves 0.065 LSB of 22.067; take 17, which 19.4 names, has no
-  file yet (`docs/research/m3/exposure.md`). P-GAIN (`p_gain_on_pats_takes`)
+  window's track within 0.002). P-GAIN (`p_gain_on_pats_takes`)
   gives Auto over the seven takes measured (004 to 010; take 17 has no
   file): every take's ratio passes ln 1.01 in some channel, by track
   from −0.1078 (005, blue) to +0.0206 (010, red), and every take but 007
   moves past ln 1.005, 010 most (0.1576 to 0.2094); 008's by track,
   −0.0120, −0.0383 and −0.0669, sits beside the fit's −0.0120, −0.0365
   and −0.0602 (`docs/research/m3/fit-clip8.md`).
+- **What is recorded, not gated.** Pat's clip 9 (Tier 2c,
+  `exposure_step_after_match`, 19.4's row), analysed on the master as
+  an agent's analysis reads it: the match by the master's track lowers
+  the step's p95 over 63 1 s windows from 10.135 to 9.281 LSB (σ, the
+  window spread, 6.061; se 0.764), and by the LRV's track, which the
+  window stores on clip 9, to 9.256 (σ 6.127). The rule would set a
+  floor at 27.46 LSB with σ the window spread, or 11.57 with σ = se;
+  both lie above the gains-off p95 of 10.135, so neither would fail
+  with the match off, and the floor holds nothing on clip 9. Paired by
+  window the match lowers the step by a mean 0.853 LSB (se 0.131), and
+  13 of 63 windows rose, by up to 1.449. On a handheld clip the step
+  holds the seam's misregistration and parallax, which no gain takes
+  out, while on the planted twin the match leaves 0.065 LSB of 22.067
+  (0.035 by its LRV's track); take 17, which 19.4 names, has no file
+  yet (`docs/research/m3/exposure.md`).
 
 As built, the slice departs from a binding text in these places, each
-for amendment 16 to carry: amendment 14's T12 key (2388-2389) is read,
-for the analysis and Match now, as the basis, the tracks, front track,
-calibration, geometry and gains as at the press, without `rig_rev`,
-and held while a number is being changed; D72's "before each frame" is
-kept under Rule A and read as before each target under Rule B, so what
-finishes after play starts is one target's catch-up (design open
-question 27); "at 4 Hz" is every n-th frame, 3.996 to 4.281 Hz (open
-question 2); "record 4 marks restarts" is a step past `STEP_LN` 0.05, a
-constant no text names (open question 3); 5.1's and 13.5's lists of the
-jobs that call camera's readers (3088-3090, 4401-4403) gain the
-window's analysis and the agent's; 11.2's "an Auto track with a
-positive rate and finite ratios" (4209-4210) is now |L| ≤ ln 16 (open
-question 4); and the LRV's clip time is taken as its master's (open
-question 31). Two findings go to review with them, measured against
-the slice's own bounds and not changed here: Rule B's skip decodes
-70.7 % of the frames up to the last target on 006 and 60.2 % on 007,
-not under 60 %, so `p_gain_on_pats_takes` fails on that alone; and the
-LRV's track passes ln 1.005 of its master's on clips 9 (0.0341) and 10
-(0.0118), so the window's preference for a verified LRV, which an
-agent's master-read track would then differ from, is put to review
-before the merge (`docs/research/m3/exposure.md`).
+for amendment 16 to carry: plan 16's "about 64 × 512 samples per lens"
+(4524) is `StripSpec::TIER1`'s 1372 × 61 over the stitch's ±8° band,
+the fit's own strips, so the estimator and the fit read one grid;
+amendment 14's T12 key (2388-2389) is read, for the analysis and Match
+now, as the basis, the tracks, front track, calibration, geometry and
+gains as at the press, without `rig_rev`, and held while a number is
+being changed; D72's "before each frame" is kept under Rule A and read
+as before each target under Rule B, so what finishes after play starts
+is one target's catch-up; "at 4 Hz" is every n-th frame, n = round(fps
+/ 4): 3.996 to 4.281 Hz at the X5's rates (29.97, 25, 59.94 and 119.88
+fps), 3.75 Hz at 30 fps; "record 4 marks restarts" is a shutter step
+past `STEP_LN` 0.05 in |Δ ln s|, a constant no text names; 5.1's and
+13.5's lists of the jobs that call camera's readers (3088-3090,
+4401-4403) gain the window's analysis and the agent's; 11.2's "an Auto
+track with a positive rate and finite ratios" (4209-4210) is now |L| ≤
+ln 16, Fixed's reach, which Auto clamps a track to and Match now
+refuses past; the LRV's clip time is taken as its master's, its
+samples placed at the master's clip times; σ in 19.4's rule is read as
+the window spread, the sample sd of the windows' p95s; an analysis
+that measures nothing is `bad_edit`, and a source changed under the
+agent's job `stale_basis`, a new code; the strips are taken on the
+caller's GPU where a device opens and on the CPU where none does; and
+a new camera project is dirty once its "Exposure match" lands, which
+amendment 15's "counted clean (`Doc::mark_clean`)" (2499-2500) no
+longer covers.
+
+The review's two findings on the slice's own bounds came back so.
+Rule B's skip decoded 70.7 % of the frames up to the last target on
+006 and 60.2 % on 007, not under 60 %: lifted once a target's packet
+went in, it was re-armed late, only at the next catch-up, so n packets
+after each target's went in whole on n frame threads (n − 1 until its
+frame came out, and the one the reader decodes ahead of the frame it
+hands out), 5 on this box's 4 cores. Re-armed after each target's
+catch-up (above), it decodes 55.8 % on 006 and 50.8 % on 007 at this
+box's 5 frame threads, and `p_gain_on_pats_takes` holds it there; at
+16 frame threads, which FFmpeg picks on a box of 15 or more logical
+CPUs, 006's share is 64.1 %, over the bound, since its gap of 15
+frames is shorter than the threads' reach (007's, 30 frames, holds at
+51.7 %). The LRV's track passes ln 1.005 of its master's on clips 9
+(0.0341) and 10 (0.0118), so the fix round measured the step after
+both: on clip 9 the master's track leaves a p95 of 9.281 LSB and the
+LRV's 9.256 (−0.025; 25 of 63 windows above the master's, by up to
+1.031 in 11 to 12 s), on clip 10 20.543 and 20.475 (−0.068), against
+10.135 and 25.416 with the gains off. The rule it set keeps the
+window's preference for a verified LRV where, on 009 and on 010, the
+LRV's p95 is at most 0.25 LSB above the master's and under the
+gains-off p95; both keep it, so the window reads the LRV and stores
+its track, from which an agent's master-read track differs by up to
+0.0341 (`docs/research/m3/exposure.md`).
 
 Why: the X5 records no per-lens exposure or white balance, so the two
 lenses' levels can only be compared where both see the same rays, in
@@ -14325,22 +14436,26 @@ analysis because P-GAIN gives Auto as the default, and an Auto can't
 be stored before it is measured.
 
 Considered: a causal filter in the viewer (the parity's control);
-the CPU in production (about 136 s of CPU on clip 9 beyond its decode,
-open question 6); keyframes alone (built and measured, refused until
-16's condition holds on every take, take 17 among them, open question
-20); an Auto stored as the default (validate refuses one with no
-samples); a new `Sampling` variant for 4 Hz (a schema change, D68);
-`rig_rev` in the job's key, which a gains-only or feather edit moves;
-decoding inside `edit` (16 forbids it); the analysis on the export's
-pace or Estimate distance's, whose counts are their own (open question
-8).
+the CPU in production (its strips on clip 9 beyond the decode: about
+136 s by the design's estimate [est], measured at 174.6 and 280.8 s in
+M3.15's first runs and 194.9 and 197.8 s in its fix round's, on this
+box's 4 cores); keyframes alone (built and measured, offered to no one
+until every take, take 17 among them, is within ln 1.005 of its 4 Hz
+track, plan 16 and 4.3; none is, at 0.0122 to 0.2348); an Auto stored
+as the default (validate refuses one with no samples); a new
+`Sampling` variant for 4 Hz (a schema change, D68); `rig_rev` in the
+job's key, which a gains-only or feather edit moves; decoding inside
+`edit` (16 forbids it); the analysis on the export's pace or Estimate
+distance's, whose counts are their own.
 
 Revisit if: take 17 sets the gate or moves the default; odin's decode
 (about 33 s on clip 9 on Vulkan Video [C], unmeasured) or the GPU
 strips at 8K on RADV change what the window should read; M3.14's proxy
-changes which file the window analyses; the review of the LRV's
-difference on clips 9 and 10, or of Rule B's share, changes which file
-or which frames the analysis reads; or a profile is to carry gains
+changes which file the window analyses; a take where the LRV's track
+leaves the step more than 0.25 LSB above the master's, or a box that
+decodes in software on 15 or more frame threads, where 006's share
+passes Rule B's bound (64.1 % at 16), changes which file or which
+frames the analysis reads; or a profile is to carry gains
 (11.1 keeps them out, D73's Revisit).
 
 ## D73. Stitch profiles: a camera's tune kept by its serial in the XDG config, applied by copy with provenance, a default for its new clips
@@ -14528,6 +14643,12 @@ Undo only while the default's step is on top (`profile::offer_undo`),
 so once the match has landed that Undo is taken away: Edit ▸ Undo takes
 back the match, which offers the notice's Undo again, and then the
 default.
+The default's step is counted clean (`Doc::mark_clean`) and the
+match's isn't, so a new camera project is dirty once its "Exposure
+match" lands, which amendment 15's "counted clean" line no longer
+covers: a clip opened and closed after its match has landed is not
+untouched. Whether the match is to count clean too is Pat's (PROGRESS.md,
+Waiting on Pat).
 
 ## D77. A slot's 8-bit planes can't be rendered to: RADV's DCC and odin's wrong luma blocks
 

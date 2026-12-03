@@ -57,7 +57,8 @@ today:
   track of the whole clip analysed on a job that waits while the viewer
   plays and recorded as one undo step, "Exposure match", which a new
   camera project starts by itself and an edit of the lenses' tune runs
-  again after a quiet second (M3.15, DECISIONS D72). Its
+  again after a quiet second; a saved project opened with a stale
+  track keeps it until you press Analyse (M3.15, DECISIONS D72). Its
   Profile line saves the tune as a stitch profile for the camera (Save
   profile as…), applies a saved one (Apply…), one undo step, and makes
   one the camera's default (Use for this camera), which a later clip
@@ -136,7 +137,9 @@ See `PLAN.md` for the milestones and `PROGRESS.md` for where things stand.
 - FFmpeg 6.1 or newer, with its development files, H.264/HEVC decoders,
   an AV1 software decoder (libdav1d), and libx264/libx265, built with
   Vulkan support (the Tier 1 doctor and hardware-refusal tests need
-  FFmpeg's Vulkan device).
+  FFmpeg's Vulkan device). The Tier 1 tests also need libvpx's VP8
+  encoder (`--enable-libvpx`): media's catch-up tests code a stream
+  that reorders no frames with it.
 - Rust 1.95 or newer, with rustfmt and clippy for development.
 - clang, for generating the FFmpeg bindings at build time.
 - The ALSA library's development files (libasound) and pkg-config, which

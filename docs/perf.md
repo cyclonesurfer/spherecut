@@ -1814,26 +1814,36 @@ when it was redrawn at `0510bea`, byte for byte the same.
 
 M3.15's exposure analysis there, for scale too (the dev profile, the
 CPU alone for its strips, software decode: `DecodeReport.path` was
-`software` in every run; on 2026-12-03, on `tests/tier2_exposure.rs` as
-`0f11ef6` and then `f52c222` have it, one test at a time with nothing
-else running on the box; the numbers are
+`software` in every run; on 2026-12-03, in M3.15's fix round, on
+`tests/tier2_exposure.rs` as `61f08cc` has it, one test at a time with
+nothing else running on the box; the numbers are
 `docs/research/m3/exposure.md`'s): clip 9's analysis, 272 samples of
-every 7th frame and 3800 frames decoded, took 330.929 s in
-`exposure_step_after_match` (its strips about 174.623 s, the rest of
-the walk, its decode, 155.640 s) and 447.121 s in
-`p_gain_on_pats_takes` (280.787 s and 165.407 s); clip 8's, 138
-samples, 226.538 s (138.474 s and 87.133 s); clip 10's, 139 samples,
-221.434 s (136.348 s and 84.005 s); the short takes 004 to 007, 13 to
-20 samples, 16.359 to 29.909 s. A verified LRV took 2.078 to 33.845 s,
-and a take's keyframes alone 2.861 to 52.761 s. The step's measure
-walked clip 9's 271 midpoints in 408.175 s. The two Tier 2c tests took
-745.160 s (real 745.412 s, user 1310.304 s, sys 103.064 s; peak
-1446220 KiB, 1.38 GiB) and 1231.141 s (real 1231.544 s, user 1897.960
-s, sys 138.623 s; peak 1449404 KiB, 1.38 GiB). Above 30 fps the
+every 7th frame and 3798 frames decoded, took 381.862 s in
+`exposure_step_after_match` (its strips about 197.757 s, the rest of
+the walk, its decode, 183.350 s) and 374.239 s in
+`p_gain_on_pats_takes` (194.908 s and 178.557 s), within 2 %; clip 8's,
+138 samples, 188.920 s (97.302 s and 90.865 s); clip 10's, 139 samples,
+204.515 s (106.783 s and 96.960 s), and 186.126 s in the step's test;
+the short takes 004 to 007, 13 to 20 samples, 14.412 to 25.224 s. A
+verified LRV took 2.093 to 34.309 s, and a take's keyframes alone 2.727
+to 48.112 s. The step's measure walked clip 9's 271 midpoints in
+429.178 s. The two Tier 2c tests took 1291.881 s (real 1292.121 s, user
+2304.596 s, sys 142.158 s; peak 1461156 KiB, 1.39 GiB), clip 10 and
+both takes' LRVs among them, and 1074.530 s (real 1075.874 s, user
+1825.535 s, sys 118.731 s; peak 1452164 KiB, 1.38 GiB). M3.15's first
+runs, on the file as `0f11ef6` and `f52c222` had it, read clip 9 in
+330.929 s and 447.121 s (its strips about 174.623 and 280.787 s), and
+took 745.160 s for the step's test, clip 9 alone, and 1231.141 s for
+P-GAIN's. In the first run the
 analysis's catch-up decoded 70.7 % (006, 59.94 fps) and 60.2 % (007,
 119.88 fps) of the frames up to its last target, where every other
-frame is a non-reference one it may skip; with the skip re-armed after
-each target (M3.15's fix round, 3f9e40f), 55.8 % and 50.8 % on this
+frame is a non-reference one it may skip: the skip, lifted once a
+target's packet went in, was re-armed late, at the next catch-up, so
+n packets after each target's went in whole on n frame threads (n − 1
+until its frame came out, and the one the reader decodes ahead), 5
+here; with the skip re-armed after each target (M3.15's fix round,
+3f9e40f, in a stream that doesn't reorder its frames, up to the next
+target's time), 55.8 % and 50.8 % on this
 box's 5 frame threads (FFmpeg's pick, its cores plus one), and in the
 one run of three with nothing else on the box 006's analysis took
 13.726 s and 007's 16.743 s; on 16 frame threads, which FFmpeg picks
