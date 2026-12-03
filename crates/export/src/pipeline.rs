@@ -605,7 +605,16 @@ fn decode_choice(
     if switch::d39_for_pairs() {
         return decode_mode(job.decoder, node);
     }
-    if job.decoder != Decoder::Auto || !(pair || SINGLE_STREAM_FOLLOWS_K1) {
+    if pair {
+        return crate::analysis::pair_decode_mode(
+            job.decoder,
+            report,
+            stream,
+            job.decode_checks.clone(),
+            node,
+        );
+    }
+    if job.decoder != Decoder::Auto || !SINGLE_STREAM_FOLLOWS_K1 {
         return decode_mode(job.decoder, node);
     }
     let format = stream_format(report, stream);
@@ -621,16 +630,12 @@ fn decode_choice(
             checks.into()
         }
     };
-    if pair {
-        pair_decode(job.decoder, format, &checks, node)
-    } else {
-        stream_decode(job.decoder, SINGLE_STREAM_FOLLOWS_K1, format, &checks, node)
-    }
+    stream_decode(job.decoder, SINGLE_STREAM_FOLLOWS_K1, format, &checks, node)
 }
 
 /// Doctor's format of the probed video `stream` ([`doctor::check_format`]),
 /// or the stream in words when no check covers it.
-fn stream_format(report: &ProbeReport, stream: u32) -> Result<&'static str, String> {
+pub(crate) fn stream_format(report: &ProbeReport, stream: u32) -> Result<&'static str, String> {
     let s = report
         .streams
         .iter()
@@ -660,7 +665,7 @@ fn stream_format(report: &ProbeReport, stream: u32) -> Result<&'static str, Stri
 /// goes on in software if it can't. `Vulkan` asks for Vulkan Video
 /// whatever the checks say, and `Software` decodes in software. Both
 /// lenses' decoders run on the one decode thread.
-fn pair_decode(
+pub(crate) fn pair_decode(
     decoder: Decoder,
     format: Result<&'static str, String>,
     checks: &[Check],

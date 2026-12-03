@@ -30,16 +30,18 @@ use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::time::Instant;
 
 use spherecut_core::project::{DualFisheye, Fingerprint, Gains};
 use spherecut_core::time::{FrameRate, Time};
 use spherecut_media::backend::{DecodeMode, VideoFrame};
-use spherecut_media::doctor::Check;
+use spherecut_media::doctor::{self, Check};
 use spherecut_media::hw::RenderNode;
 use spherecut_media::probe::ProbeReport;
 
 use crate::job::{DecodeReport, Decoder, Fallback};
 use crate::pace::Pace;
+use crate::pipeline;
 
 /// The label of the one undo step an analysed track is recorded as (16;
 /// D72), which the window's step and the agent's job both name, so that
@@ -308,11 +310,6 @@ pub fn track_is_stale(source: &DualFisheye) -> bool {
 /// `spherecut_media::doctor::decode_checks` run once on the caller's
 /// thread, then `pair_decode`; D39's choice otherwise, as
 /// `decode_choice`'s first branch.
-#[expect(
-    dead_code,
-    reason = "M3.15 unit (a) calls it from decode_choice and analyse"
-)]
-#[expect(unused_variables, reason = "M3.15 unit (a) writes the body")]
 pub(crate) fn pair_decode_mode(
     decoder: Decoder,
     report: &ProbeReport,
@@ -320,5 +317,19 @@ pub(crate) fn pair_decode_mode(
     checks: Option<Arc<[Check]>>,
     node: &RenderNode,
 ) -> (DecodeMode, Option<Fallback>) {
-    todo!("M3.15 unit (a)")
+    let format = pipeline::stream_format(report, stream);
+    if decoder != Decoder::Auto {
+        // `pair_decode`'s first branch: D39's choice, which reads no check.
+        return pipeline::pair_decode(decoder, format, &[], node);
+    }
+    let checks: Arc<[Check]> = checks.unwrap_or_else(|| {
+        let since = Instant::now();
+        let checks = doctor::decode_checks(&node.path);
+        tracing::info!(
+            "doctor's decode checks for the export's decode path took {:.3} s",
+            since.elapsed().as_secs_f64()
+        );
+        checks.into()
+    });
+    pipeline::pair_decode(decoder, format, &checks, node)
 }
