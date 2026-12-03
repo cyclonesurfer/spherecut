@@ -93,6 +93,9 @@ pub struct StitchPane {
     /// pane marks [`Self::estimate_said`] undone while it is undone
     /// ([`EstimateStep`]). `None` for a line of no step.
     pub estimate_step: Option<EstimateStep>,
+    /// The Exposure line's own state (M3 plan 13.3, 16): its jobs, its
+    /// last answer and the quiet count ([`crate::exposure`]).
+    pub exposure: crate::exposure::ExposurePane,
 }
 
 /// A value `validate` refused, and where.
@@ -454,7 +457,9 @@ pub fn stitch_ui(s: &mut AppState, ui: &mut egui::Ui) {
     let in_grid = s.controls.fitted_in_grid;
     let rows = crate::fine_tune::rows(s);
     let line = crate::profile::line(s);
+    let exposure = crate::exposure::line(s);
     let mut press = None;
+    let mut exposed = None;
     let mut ask = None;
     let mut actions = Vec::new();
     ui.scope_builder(egui::UiBuilder::new().accessibility_label(PANE), |ui| {
@@ -510,6 +515,16 @@ pub fn stitch_ui(s: &mut AppState, ui: &mut egui::Ui) {
                 ui.separator();
                 seam_section(ui, &mut form, source, rig, refusal, &mut seam);
                 press = crate::fine_tune::rows_ui(ui, &rows);
+                exposed = crate::exposure::line_ui(ui, &exposure, s.controls.exposure_unwrapped);
+                refusal_line(
+                    ui,
+                    refusal,
+                    &[
+                        crate::exposure::EXPOSURE_STEP,
+                        crate::exposure::MATCH_STEP,
+                        crate::exposure::MODE_STEP,
+                    ],
+                );
                 ask = crate::profile::line_ui(ui, &line);
                 // A number that went away mid-change is let go, the
                 // project unchanged.
@@ -527,6 +542,10 @@ pub fn stitch_ui(s: &mut AppState, ui: &mut egui::Ui) {
     // form has let go of the doc.
     if let Some(p) = press {
         crate::fine_tune::press(s, p);
+    }
+    // The Exposure line's press, likewise.
+    if let Some(e) = exposed {
+        crate::exposure::press(s, e);
     }
     // The Profile line's ask, and its Save stitch profile window.
     crate::profile::answer(s, ui.ctx(), ask);

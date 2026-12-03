@@ -473,7 +473,9 @@ impl AppState {
 /// camera's pair's decode path; none while the doctor is pending or once
 /// it is lost, when the export runs `doctor::decode_checks` itself, once,
 /// where its choice needs them.
-fn doctor_decode_checks(doctor: &DoctorState) -> Option<Arc<[spherecut_media::doctor::Check]>> {
+pub(crate) fn doctor_decode_checks(
+    doctor: &DoctorState,
+) -> Option<Arc<[spherecut_media::doctor::Check]>> {
     match doctor {
         DoctorState::Done(report) => Some(Arc::from(report.decode_checks.as_slice())),
         DoctorState::Pending(_) | DoctorState::Lost => None,
