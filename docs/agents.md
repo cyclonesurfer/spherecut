@@ -429,11 +429,13 @@ when a call gives `output` and `project` when it gives `create`, as are
   `not_found`, `not_a_file`, `not_a_folder` for a path through a
   file, or `bad_argument` for an empty or overlong path).
   A `set_stitch` with `gains` `{"mode": "auto"}` alone keeps the
-  gains as they were (its step, "Set stitch", changes nothing) and
-  gives `job`, the exposure match's id, which `job` follows to one
-  more step, "Exposure match", or to `stale_basis`; `dry_run` checks
-  it and starts nothing; two in one call, or one beside another edit
-  of that media's gains, are `bad_argument`, and a full queue `busy`,
+  gains as they were (its step, "Set stitch", changes nothing else
+  unless it sets a `tune` too) and gives `job`, the exposure match's
+  id, which `job` follows to one more step, "Exposure match", or to
+  `stale_basis`; `dry_run` checks it and starts nothing; two in one
+  call, one beside another edit of that media's gains, or one of a
+  media the project doesn't hold yet (one an `add_media` of the same
+  call adds among them) are `bad_argument`, and a full queue `busy`,
   before anything is saved.
 - **`undo`**: takes back the last step, or with `redo` puts back the
   last one undone, if the agent made it: a step of the user's is
@@ -486,12 +488,17 @@ when a call gives `output` and `project` when it gives `create`, as are
   An exposure match's `job` is its `state`, `kind` `"exposure_match"`,
   its `file` and `media`, `samples: {done, total}` and
   `frames_decoded`, with no `check`: once `done`, the project's
-  `revision` and the step's `label`, "Exposure match"; once `failed`,
-  its `error` (`stale_basis`, `decode_failed`, `lenses_apart`,
-  `not_equirect`, `render_failed`, `project_locked`,
-  `changed_on_disk`, or `bad_edit` where no frame gave enough samples
-  to measure); once `cancelled`, `"recorded": "nothing"`. One job
-  runs at a time and 4 wait, renders and exposure matches alike.
+  `revision` and the step's `label`, "Exposure match", and
+  `history_reset: true` where the project's history no longer matched
+  it, so that the step began a fresh one; once `failed`, its `error`
+  (`stale_basis`, `decode_failed`, `lenses_apart`, `not_equirect`,
+  `render_failed`, `bad_edit` where no frame gave enough samples to
+  measure, a code of the project's load or save, `project_locked`,
+  `changed_on_disk`, `not_found` and `io_error` among them, or
+  `internal`, which a job whose code panics gives too, the worker
+  going on to the next); once `cancelled`, `"recorded": "nothing"`.
+  One job runs at a time and 4 wait, renders and exposure matches
+  alike.
 - **`compare`**: how alike `file` is to `against_file` (a video of the
   same size) or to `against_project`'s render (rendered at `file`'s
   size, refused when its shape differs), at `times` (file time, up to
