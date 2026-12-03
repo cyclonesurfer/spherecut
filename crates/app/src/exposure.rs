@@ -132,7 +132,11 @@ pub fn ratio_words(log_ratio: [f64; 3]) -> String {
 /// An analysis under way, as the line shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Running {
-    /// Standing aside while the viewer plays.
+    /// The viewer playing (`want_play`): the line reads the viewer's
+    /// state, not the pace's, so it says the analysis waits whether or
+    /// not its job stands aside (under `Controls::exposure_unpaced` it
+    /// decodes meanwhile). The analysis's count is what shows it stood
+    /// aside (the review's E19).
     Waiting,
     /// Measuring: samples done of samples to do, none known before the
     /// clip is probed.
@@ -395,8 +399,9 @@ fn pair_on_screen(s: &AppState) -> bool {
     matches!(&s.overview_frame, Some((ViewerSource::Pair { .. }, _)))
 }
 
-/// The running row's words: [`WAITING`] while the analysis stands aside,
-/// else [`ANALYSING`] with its count once it is known.
+/// The running row's words: [`WAITING`] while the viewer plays, which
+/// the paced job stands aside for ([`Running::Waiting`]), else
+/// [`ANALYSING`] with its count once it is known.
 fn running_words(running: Running) -> String {
     match running {
         Running::Waiting => WAITING.to_owned(),
