@@ -2810,8 +2810,11 @@ or find the symbol); an amendment's are at its own date.*
       (c) 25 s and (d) 1.3 s. The row stays at 3 s on paper with the overrun named, looked at again
       when M3 is done with the kittests row; no check was cut and no fixture shrunk, and the two
       printed budgets now past are left for the plan's owner, since raising one loosens it. Which
-      binaries join the heavy set is Pat's question (both pace binaries are over 10 s alone, the
-      app's and the agent's `tests/exposure.rs` over 15 s). `cargo xtask check --merge` at f837216
+      binaries join the heavy set is Pat's question; the candidates, each alone at cargo's default
+      of four test threads on this box, are export's `tests/analysis.rs` (17.59 to 18.25 s) and
+      `tests/analysis_pace.rs` (28.89 to 29.97 s), the app's `tests/exposure.rs` (real 38.0 to 42.9
+      s) and `exposure_pace.rs` (27.10 to 28.59 s), and the agent's `tests/exposure.rs` (11.36 to
+      13.03 s, and 25.28 s one test at a time). `cargo xtask check --merge` at f837216
       took 28m44.9s, 2362 passed and 84 ignored, against about 25 min at f4e9122 (2302 and 81);
       f4e9122 isn't the slice's base, and M4's eb96edb, which came in at f6718e7, brings one ignored
       test and at least one passing one, so the slice's own are at most 59 tests and 2 ignored
@@ -2832,11 +2835,19 @@ or find the symbol); an amendment's are at its own date.*
       `a_job_stale_before_it_starts_fails_at_once`); `analysis_stands_aside_while_playing` in the
       app's `exposure_pace.rs`, beside export's `analysis_pace.rs`; the agent's
       `an_auto_analysis_ends_in_one_exposure_match_step`; `exposure_step_after_match` recorded on
-      clip 9 (above; take 17 has no file); P-GAIN's default, Auto. Rule B's bound on 006 and 007,
-      the slice's own, holds at 5 and 9 frame threads, not at 16 (above). What Pat sees, "no colour
-      step at the seam, in preview and export", was checked on clip 9 through `spherecut frame
-      --project`'s stills (the gains off, the master's track and the LRV's) and on the synthetic
-      twins in the window, not yet in a window on Pat's footage.
+      clip 9 (above; take 17 has no file); P-GAIN's default, Auto, from `p_gain_on_pats_takes` at
+      61f08cc over the seven takes measured, each take's ratio by track (ln of track 1's lens over
+      track 0's) and moves for R, G and B, which M3.15's slice note gives as a table, as 4.3 and
+      the row's What Pat sees ask: 004 −0.0426, −0.0706, −0.0799 and 0.0062, 0.0069, 0.0080; 005
+      −0.0473, −0.0856, −0.1078 and 0.0060, 0.0056, 0.0074; 006 −0.0283, −0.0498, −0.0921 and
+      0.0103, 0.0128, 0.0187; 007 −0.0297, −0.0541, −0.0844 and 0.0030, 0.0023, 0.0035; 008
+      −0.0120, −0.0383, −0.0669 and 0.0058, 0.0058, 0.0083; 009 +0.0186, +0.0164, +0.0100 and
+      0.0246, 0.0303, 0.0347; 010 +0.0206, +0.0053, +0.0071 and 0.1576, 0.2094, 0.1652 (every
+      take past ln 1.01 in a ratio, every take but 007 past ln 1.005 in its moves). Rule B's bound
+      on 006 and 007, the slice's own, holds at 5 and 9 frame threads, not at 16 (above). What Pat
+      sees, "no colour step at the seam, in preview and export", was checked on clip 9 through
+      `spherecut frame --project`'s stills (the gains off, the master's track and the LRV's) and on
+      the synthetic twins in the window, not yet in a window on Pat's footage.
     - **Handed on.** To M3.17: take 17's gate by 16's rule (`UnderTwo` where p95 + 3σ ≤ 2 LSB, else
       `Floor(p95 + 3σ)`), with σ as Pat chooses and a control that can fail, since on clips 9 and 10
       the floor lies above the gains-Off p95; the keyframes-only track, offered to no one until each

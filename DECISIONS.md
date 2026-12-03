@@ -12249,8 +12249,9 @@ The dfish seam manifest now holds the figures M3.13's fix round
 moved (above): M3.15's fix round blessed `dfish_seam` with its
 exposure arm (07ac356), and the V6 reading control went 5.4916 to
 5.6285, V6 as rendered 0.0475 to 0.0476 and the turn left out 16.1697
-to 16.1693 on both rect seams, each a measured value with no threshold
-on it; every entry's `driver_info` went from Mesa
+to 16.1693 on both rect seams, each on the same side of its 0.1 px
+bound as before (the two controls over it, V6 as rendered under it);
+every entry's `driver_info` went from Mesa
 25.2.8-0ubuntu0.24.04.4 to 24.04.5, the box's Mesa update. No bound
 moved. That blessing touched the dfish seam manifest alone.
 
@@ -14367,7 +14368,7 @@ and `crates/agent` have it:
 
 As built, the slice departs from a binding text in these places, each
 for amendment 16 to carry: plan 16's "about 64 × 512 samples per lens"
-(4771) is `StripSpec::TIER1`'s 1372 × 61 over the stitch's ±8° band,
+(4782) is `StripSpec::TIER1`'s 1372 × 61 over the stitch's ±8° band,
 the fit's own strips, so the estimator and the fit read one grid;
 amendment 14's T12 key (2388-2389) is read, for the analysis and Match
 now, as the basis, the tracks, front track, calibration, geometry and
@@ -14378,9 +14379,9 @@ is one target's catch-up; "at 4 Hz" is every n-th frame, n = round(fps
 / 4): 3.996 to 4.281 Hz at the X5's rates (29.97, 25, 59.94 and 119.88
 fps), 3.75 Hz at 30 fps; "record 4 marks restarts" is a shutter step
 past `STEP_LN` 0.05 in |Δ ln s|, a constant no text names; 5.1's and
-13.5's lists of the jobs that call camera's readers (3335-3337,
-4648-4650) gain the window's analysis and the agent's; 11.2's "an Auto
-track with a positive rate and finite ratios" (4456-4457) is now |L| ≤
+13.5's lists of the jobs that call camera's readers (3346-3348,
+4659-4661) gain the window's analysis and the agent's; 11.2's "an Auto
+track with a positive rate and finite ratios" (4467-4468) is now |L| ≤
 ln 16, Fixed's reach, which Auto clamps a track to and Match now
 refuses past; the LRV's clip time is taken as its master's, its
 samples placed at the master's clip times; σ in 19.4's rule is read as

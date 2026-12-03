@@ -42,7 +42,7 @@ SPHERECUT_TIER2=1 SPHERECUT_SAMPLES=/home/user/spherecut-samples/insta360-x5 \
 ```
 
 For each take and channel the ratio is the median of the raw per-sample L, and the moves the
-standard deviation of the stored (smoothed) track over the take. 4.3's rule (3049-3052) sets
+standard deviation of the stored (smoothed) track over the take. 4.3's rule (3307-3310) sets
 the default Off only where every channel of every take has a ratio under 1 % (|ratio| under
 ln 1.01, 0.00995) and moves under 0.5 % (under ln 1.005, 0.00499), take 17 included; Auto
 otherwise.
@@ -114,7 +114,7 @@ Above 30 fps the driver catches up past non-reference frames (Rule B): before ea
 asks the decoder to skip what nothing refers to until half a frame before it, and since M3.15's
 fix round it asks again after each catch-up's end (below). The bound the test holds is frames
 decoded under 60 % of the frames up to the last target, both lenses (every other frame of the
-5.7K60 and 4K120 masters is a non-reference TSA_N, `docs/design/m3-plan.md:122-124` and 4117).
+5.7K60 and 4K120 masters is a non-reference TSA_N, `docs/design/m3-plan.md:122-124` and 4128).
 Its control forces Rule A on 006 (`AnalysisFault::rule_a_always`), which must not decode under
 60 %.
 
@@ -267,7 +267,7 @@ over it, and in 14 to 15 s and 15 to 16 s 0.319 and 0.372 under it; elsewhere on
 
 The keyframes' track (`Frames::Keyframes`) beside the 4 Hz one at the keyframes' times. The
 design offers keyframes alone to no one until every take, take 17 among them, is within ln
-1.005 of its 4 Hz track (plan 16 (4541-4543) and 4.3 (3049)); no take is, so they stay offered
+1.005 of its 4 Hz track (plan 16 (4799-4801) and 4.3 (3307)); no take is, so they stay offered
 to no one.
 
 | Take | Keyframes | Apart (frames) | Time | Frames decoded | Largest \|ΔL\| |
@@ -294,7 +294,7 @@ rays, in 8-bit display LSB, the worst channel taken) at the midpoints between th
 samples, before the match (gains off) and after it (the stored track at that time). It takes
 each disjoint 1 s window's p95 of those steps, from the clip's start, and their mean, standard
 deviation (sd) and standard error (se = sd / √n). σ is the window spread, plan 16's "each p95
-with its σ over disjoint 1 s windows" (4570-4571) and 4.1 rule 3's floor: the test writes it as
+with its σ over disjoint 1 s windows" (4828-4829) and 4.1 rule 3's floor: the test writes it as
 the larger of se and sd, which with se = sd / √n is always sd. The gate the rule would set is
 "under 2 LSB" where p95 + 3σ is 2 or less, else a floor at p95 + 3σ. It records every number
 on Pat's takes and gates none: it fails only where a control passes, an analysis doesn't run,
@@ -456,7 +456,7 @@ Clip 9 was analysed twice the same way from the same commit, in 381.862 s by
 374.239 s here (194.908 s and 178.557 s), within 2 %. M3.15's first runs read it in 330.929 s
 and 447.121 s (the strips about 174.623 and 280.787 s); nothing else ran beside any of the
 four, and this note doesn't say why those two differ. The decode alone, 178.557 and 183.350 s
-here, is near the 151 s the plan costs clip 9's decode at in software (MEDIA-11, plan 5046);
+here, is near the 151 s the plan costs clip 9's decode at in software (MEDIA-11, plan 5304);
 the strips, made here on the CPU for every 7th frame, are about as long again.
 
 ## What odin is expected to show (unmeasured)

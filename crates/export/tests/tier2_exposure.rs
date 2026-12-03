@@ -95,7 +95,7 @@ impl Drop for Timed {
 
 // The rules, Tier 1.
 
-/// ln 1.01, the ratio's bound in 4.3's P-GAIN rule (M3 plan 3049-3052):
+/// ln 1.01, the ratio's bound in 4.3's P-GAIN rule (M3 plan 3307-3310):
 /// "Matching is off by default if the ratio stays under 1 % and moves
 /// under 0.5 % on every take, take 17 included; Auto otherwise". A
 /// take's ratio, by channel, is under 1 % when its |L| is under this.
@@ -151,7 +151,7 @@ fn spread(window_p95s: &[f64]) -> Option<Spread> {
 }
 
 /// The gate a take's spread sets on its step after the match (M3 plan 16
-/// at 4570-4571 and 19.4 at 4701).
+/// at 4828-4829 and 19.4 at 4959).
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Gate {
     /// "< 2 LSB at p95": p95 + 3σ is 2 LSB or less.
@@ -1206,7 +1206,7 @@ fn peak(name: &str) {
 }
 
 /// The step across the seam before and after the match (M3 plan 16 at
-/// 4570-4571, 19.4 at 4701): on clip 9, and on take 17 when it has a
+/// 4828-4829, 19.4 at 4959): on clip 9, and on take 17 when it has a
 /// file, the worst channel's step at the frames halfway between samples,
 /// with gains off and with the analysis's own track, each disjoint 1 s
 /// window's p95, and the spread after the match, printed and recorded
@@ -1451,7 +1451,7 @@ fn frames_up_to_last(take: &Take, out: &Outcome) -> u64 {
     2 * ((out.raw.len() as u64 - 1) * take.n() + 1)
 }
 
-/// P-GAIN on Pat's takes (4.3 at 2948 and 3049-3052; M3 plan amendment
+/// P-GAIN on Pat's takes (4.3 at 3206 and 3307-3310; M3 plan amendment
 /// 11): each take's ratio and how far its track moves, by block and by
 /// track, and the exposure default the rule gives over every take
 /// measured, with what sets it; on 006 and 007, Rule B's skip; where a
