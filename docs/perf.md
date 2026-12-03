@@ -1833,8 +1833,13 @@ s, sys 138.623 s; peak 1449404 KiB, 1.38 GiB). Above 30 fps the
 analysis's catch-up decoded 70.7 % (006, 59.94 fps) and 60.2 % (007,
 119.88 fps) of the frames up to its last target, where every other
 frame is a non-reference one it may skip; with the skip re-armed after
-each target (M3.15's fix round, 3f9e40f), 55.8 % and 50.8 %, and
-006's analysis 13.726 to 18.785 s (the research note's runs). On odin the plan costs the analysis as the
+each target (M3.15's fix round, 3f9e40f), 55.8 % and 50.8 % on this
+box's 5 frame threads (FFmpeg's pick, its cores plus one), and in the
+one run of three with nothing else on the box 006's analysis took
+13.726 s and 007's 16.743 s; on 16 frame threads, which FFmpeg picks
+on a box of 15 or more logical CPUs, 006's share is 64.1 %, over the
+bound, and 007's 51.7 % (the research note's runs and its table by
+frame threads). On odin the plan costs the analysis as the
 full decode it is (MEDIA-11): clip 9's decode is about 33 s on Vulkan
 Video there [C], against 151 s in software, with the window's strips
 on its GPU; unmeasured.

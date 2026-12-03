@@ -151,7 +151,8 @@ both lenses' streams). Their LRVs, H.264 at 29.97 and read under Rule A, give (2
 Run on 006 and 007 by a probe of the analysis alone, as `p_gain_on_pats_takes` counts it (the
 dev profile, `Decoder::Auto`, whose path the probe didn't print and which was software in
 every earlier run on this box, strips on the CPU, timed around `analysis::analyse`), on the
-code of the fix round's 3f9e40f and 611a1b1:
+code of the fix round's 3f9e40f and 611a1b1, with the frame threads FFmpeg picks on this box: 5,
+its 4 cores plus one (by thread count below):
 
 | Take | Frames up to the last target | Decoded | Share | The bound | Analysis (three runs) |
 |---|---|---|---|---|---|
@@ -169,6 +170,36 @@ box ran other work beside the first two runs (a load of about 4 before the secon
 times spread by 5 s. Rule A's counts are two fewer than before (364, not 366): frame 0 is no
 longer decoded twice (the note's opening). On odin's hardware path, where the decoder runs one
 thread, neither the miss nor the re-arm's gain is measured.
+
+#### By frame threads
+
+The shares above hold at this box's 5 frame threads, not at every count. FFmpeg picks its
+cores plus one, at most 16. A later probe of the same analysis read both takes with the
+decoder's threads set (`VideoRequest::threads`, through a switch the probe added to
+`export::analysis` and took out again; the code of the driver group's review fix, whose
+change to `FfmpegVideo::catch_up` leaves Rule B's reads as they were), one run each, the
+ratios equal to Rule A's sample by sample in every run:
+
+| Take (gap between targets) | Frame threads | Decoded, re-armed | Share | Decoded, not re-armed | Share |
+|---|---|---|---|---|---|
+| 006 (15 frames), 362 up to the last target | 5 | 202 | 55.8 % | 256 | 70.7 % |
+| | 9 | 206 | 56.9 % | | |
+| | 16 | 232 | 64.1 % | 364 | 100.6 % |
+| 007 (30 frames), 1142 up to the last target | 5 | 580 | 50.8 % | 688 | 60.2 % |
+| | 9 | 584 | 51.1 % | | |
+| | 16 | 590 | 51.7 % | 878 | 76.9 % |
+
+At 16 threads 006 misses the bound again, at 64.1 %. The skip ends at the next target's time
+(its span, the least gap between targets), and with more frame threads than 006's gap of 15
+frames the frame caught up to comes out only after the next target's packet has gone in, which
+ends the skip. The packets sent after it to hold the frame after the one handed out, and the
+next catch-up's first packet, which lifts that catch-up's skip, then all go in whole before the
+next catch-up arms the skip again. 007's gap of 30 frames is wider than 16 threads, so it holds
+at every count read. A box with 15 or more logical CPUs decodes in software on 16 threads:
+odin, whose lens renderer runs on 16 (`docs/perf.md`'s `bench_render_lens_x5_like_pair`),
+would, on any take that falls to software decode. A skip that knows the stride, one that
+skips on past the next catch-up's first packet and spares the next target's own packet alone,
+would close it; it isn't built.
 
 ## The LRV against its master
 
