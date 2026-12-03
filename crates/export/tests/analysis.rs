@@ -1,17 +1,23 @@
 //! The exposure match's analysis on synth's twins (M3 plan 16; D72),
 //! Tier 1: `export::analysis`'s driver over files written by synth's
 //! `project::gained_spec`, its strips on the CPU reference (4.1 rule 2)
-//! and no pace. Its eight tests: the planted gain recovered on the twin
+//! and no pace. Its eleven tests: the planted gain recovered on the twin
 //! (`the_analysis_recovers_a_planted_gain_on_the_twin`), Rule B's
 //! targets reached past the frames it skips
-//! (`rule_b_reaches_each_target_past_frames_it_skips`), record 4's steps
-//! restarting the track and a file without one read as one segment
+//! (`rule_b_reaches_each_target_past_frames_it_skips`), Rule B reading a
+//! stream that reorders as Rule A does
+//! (`rule_b_reads_a_stream_that_reorders_as_rule_a_does`), record 4's
+//! steps restarting the track and a file without one read as one segment
 //! (`record_4s_steps_restart_the_track_and_a_file_without_one_is_one_segment`),
 //! the pair opened as the export opens it
 //! (`the_analysis_opens_the_pair_as_the_export_does`), a lens read a
 //! frame late failing apart and naming it
-//! (`a_lens_read_a_frame_late_fails_apart_naming_it`), a verified LRV
+//! (`a_lens_read_a_frame_late_fails_apart_naming_it`), a walk to its
+//! stream's end counting no frame twice
+//! (`a_walk_to_the_streams_end_counts_no_frame_twice`), a verified LRV
 //! read by its halves (`the_analysis_reads_a_verified_lrv_by_its_halves`),
+//! an LRV under tracks named in the other order read as its master is
+//! (`an_lrv_under_tracks_in_the_other_order_reads_as_its_master_does`),
 //! an LRV that isn't verified passed over for the master
 //! (`an_lrv_that_isnt_verified_is_passed_over_for_the_master`), and the
 //! keyframes alone (`keyframes_alone_reads_each_keyframe_and_no_other_frame`).
@@ -38,6 +44,7 @@ use spherecut_core::project::{
     Project, Range, Sampling, Source, gains_basis,
 };
 use spherecut_core::time::{FrameRate, Rounding, Time};
+use spherecut_core::video::VideoPlanes;
 use spherecut_export::DecodeReport;
 use spherecut_export::Decoder;
 use spherecut_export::analysis::{
@@ -45,6 +52,9 @@ use spherecut_export::analysis::{
 };
 use spherecut_media::backend::{FfmpegBackend, MediaBackend, VideoFrame, VideoRequest};
 use spherecut_media::camera::{ExposureRecordError, exposure_record, verify_companion};
+use spherecut_media::encode::{
+    ColorTags, Mp4Writer, PixelLayout, VideoSettings, YuvPlanes, mux_video_streams,
+};
 use spherecut_media::probe::probe;
 use spherecut_media::project::{camera_source, project_media};
 use spherecut_render::seam::gain;
@@ -53,7 +63,7 @@ use spherecut_synth::insv::{
     ExposureItem, InsvFault, InsvSpec, LrvSpec, Quality, Value, write_insv,
 };
 use spherecut_synth::project::gained_spec;
-use spherecut_testkit::control::must_fail;
+use spherecut_testkit::control::{at_most, must_fail};
 
 /// The binary's budget, in seconds: the largest of its runs alone at
 /// this commit plus 20 %. Three runs took real 13.38, 12.50 and 13.21 s
@@ -252,7 +262,7 @@ fn fingerprint_of(path: &Path) -> Fingerprint {
 }
 
 /// The 2 × 768² twin of 60 frames at 29.97 with [`G`] on block 1, which
-/// the first, fourth and fifth tests share.
+/// the first, fifth and sixth tests share.
 fn t768() -> &'static Twin {
     static T: OnceLock<Twin> = OnceLock::new();
     T.get_or_init(|| {
@@ -275,6 +285,19 @@ fn counts(p: &Progress) -> [u64; 4] {
     ]
 }
 
+/// The 2 × 384² twin of 120 frames at 59.94 with [`G`] on block 1,
+/// which the two Rule B tests share.
+fn b384() -> &'static Twin {
+    static T: OnceLock<Twin> = OnceLock::new();
+    T.get_or_init(|| {
+        Twin::write(
+            &gained_spec(384, 120, FrameRate::FPS_59_94, G),
+            "rule-b",
+            "gained_spec(384, 120, 59.94)",
+        )
+    })
+}
+
 /// [`t768`]'s default analysis, run once a binary, with its counts.
 fn t768_outcome() -> &'static (Result<Outcome, AnalysisError>, [u64; 4]) {
     static O: OnceLock<(Result<Outcome, AnalysisError>, [u64; 4])> = OnceLock::new();
@@ -294,8 +317,8 @@ fn t768_outcome() -> &'static (Result<Outcome, AnalysisError>, [u64; 4]) {
 }
 
 /// The 2 × 384² twin of 60 frames at 29.97 with [`G`] on block 1 and its
-/// LRV, 2 × 192 by 192, lossless, which the sixth and seventh tests
-/// share.
+/// LRV, 2 × 192 by 192, lossless, which the eighth, ninth and tenth
+/// tests share.
 fn l1() -> &'static Twin {
     static T: OnceLock<Twin> = OnceLock::new();
     T.get_or_init(|| {
@@ -380,6 +403,23 @@ fn index(rate: FrameRate, frame: &VideoFrame) -> u64 {
     rate.time_to_frame(frame.time, Rounding::Nearest).unwrap() as u64
 }
 
+/// `frame`'s index at `rate` and a hash of its planes' pictures.
+fn picture(rate: FrameRate, frame: &VideoFrame) -> (u64, u64) {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for k in 0..3 {
+        let p = frame.plane(k).unwrap();
+        for y in 0..p.height as usize {
+            p.bytes[y * p.stride..y * p.stride + p.width as usize].hash(&mut h);
+        }
+    }
+    (index(rate, frame), h.finish())
+}
+
+/// A sample's pair as a walk hands it over: the sample and each lens's
+/// [`picture`].
+type Handed = (usize, (u64, u64), (u64, u64));
+
 /// Each lens's frames named in `points`' `Decoded` points, in order.
 fn decoded(points: &[Point]) -> [Vec<u64>; 2] {
     let mut out = [Vec::new(), Vec::new()];
@@ -456,6 +496,13 @@ fn the_analysis_recovers_a_planted_gain_on_the_twin() {
          frame included), against 2 × 57 up to the last target"
     );
     assert!(frames_decoded >= 2 * 57, "{frames_decoded}");
+    // Each frame is decoded at most once: the walk reads each stream from
+    // its open on, so no frame is counted twice (frame 0 was, under Rule
+    // A, when its first read sought back to the open's frame).
+    assert!(
+        frames_decoded <= 2 * 60,
+        "{frames_decoded} decoded of the two streams' 2 × 60 frames"
+    );
 
     // Control: block 1 read on track 1, the binding taken as Direct.
     let direct = DualFisheye {
@@ -488,11 +535,7 @@ fn the_analysis_recovers_a_planted_gain_on_the_twin() {
 fn rule_b_reaches_each_target_past_frames_it_skips() {
     let _t = timed("rule_b_reaches_each_target_past_frames_it_skips");
     let rate = FrameRate::FPS_59_94;
-    let t = Twin::write(
-        &gained_spec(384, 120, rate, G),
-        "rule-b",
-        "gained_spec(384, 120, 59.94)",
-    );
+    let t = b384();
     let targets = analysis::targets(rate, 120, Frames::FourHz, &[]).unwrap();
     assert_eq!(targets, (0..8).map(|k| 15 * k).collect::<Vec<u64>>());
 
@@ -551,6 +594,126 @@ fn rule_b_reaches_each_target_past_frames_it_skips() {
     let e = must_fail("Rule A at 59.94", alone(&every));
     assert!(every.iter().all(|s| *s == (0..=105).collect::<Vec<u64>>()));
     eprintln!("control, Rule A at 59.94: {e}; frames decoded {}", c[3]);
+}
+
+/// M3 plan 16's Rule B in a stream that reorders: two 384² tracks of
+/// x264 at 59.94 with a B-frame between each two P-frames (`bf=1`, no
+/// B-pyramid) that nothing refers to, so that frame 15's B-frame comes
+/// after frame 16's P-frame, muxed into one MP4 read under [`b384`]'s
+/// source. The walk asks the decoder to skip again after each target's
+/// catch-up (`RearmSkip`), and hands over at every target the frames
+/// Rule A (`AnalysisFault::rule_a_always`) hands over, picture for
+/// picture: the decoder holds frames back to reorder them, so it skips
+/// nothing after the packet that ends a catch-up. Control: skipping
+/// again regardless (`AnalysisFault::rearm_reordered`) skips the
+/// B-frames of targets 15, 45, 75 and 105, which come after the P-frames
+/// that end their catch-ups, and loses those targets.
+#[test]
+fn rule_b_reads_a_stream_that_reorders_as_rule_a_does() {
+    let _t = timed("rule_b_reads_a_stream_that_reorders_as_rule_a_does");
+    let began = Instant::now();
+    let rate = FrameRate::FPS_59_94;
+    let t = b384();
+    let dir = files_dir().join("rule-b-bframes");
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    let settings = VideoSettings {
+        encoder: "libx264".into(),
+        width: 384,
+        height: 384,
+        rate,
+        layout: PixelLayout::Yuv420p,
+        options: [
+            ("bf", "1"),
+            ("g", "121"),
+            ("preset", "ultrafast"),
+            (
+                "x264-params",
+                "b-adapt=0:b-pyramid=none:scenecut=0:log-level=error",
+            ),
+        ]
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .to_vec(),
+        color: ColorTags::BT709_LIMITED,
+        edit_start: 0,
+        time_base: None,
+        crop_left: 0,
+        device: None,
+    };
+    let lenses: Vec<PathBuf> = (0..2_usize)
+        .map(|k| {
+            let path = dir.join(format!("lens{k}.mp4"));
+            let mut w = Mp4Writer::create(&path, &settings, None).unwrap();
+            for i in 0..120_usize {
+                let luma = (0..384 * 384)
+                    .map(|p| (16 + (p % 384 + p / 384 + 2 * i + 40 * k) % 200) as u8)
+                    .collect();
+                let chroma = vec![(100 + i % 50) as u8; 192 * 192];
+                w.push_video(&YuvPlanes::U8([luma, chroma.clone(), chroma]))
+                    .unwrap();
+            }
+            w.finish().unwrap()
+        })
+        .collect();
+    let muxed = mux_video_streams(&[&lenses[0], &lenses[1]], &dir.join("bframes.mp4")).unwrap();
+    eprintln!(
+        "two tracks of 120 frames with B-frames: {} bytes, written in {:.3} s",
+        std::fs::metadata(&muxed).unwrap().len(),
+        began.elapsed().as_secs_f64()
+    );
+    let source = DualFisheye {
+        tracks: [0, 1],
+        ..t.source.clone()
+    };
+    let targets = analysis::targets(rate, 120, Frames::FourHz, &[]).unwrap();
+
+    // Each target's pair handed over: its sample and each lens's picture.
+    let run = |fault: AnalysisFault| {
+        let mut r = t.request(&source);
+        r.path = &muxed;
+        r.fingerprint = fingerprint_of(&muxed);
+        r.fault = fault;
+        let mut handed = Vec::new();
+        analysis::walk(&r, &targets, &mut |s, [a, b]| {
+            handed.push((s, picture(rate, a), picture(rate, b)));
+            Ok(())
+        })
+        .unwrap();
+        handed
+    };
+    let rule_a = run(AnalysisFault {
+        rule_a_always: true,
+        ..AnalysisFault::default()
+    });
+    assert_eq!(
+        rule_a.iter().map(|h| h.1.0).collect::<Vec<u64>>(),
+        targets,
+        "Rule A's frames"
+    );
+    // The targets not handed over as Rule A hands them over.
+    let alike = |got: &[Handed]| -> Result<(), Vec<u64>> {
+        let wrong: Vec<u64> = rule_a
+            .iter()
+            .filter(|a| !got.contains(a))
+            .map(|a| targets[a.0])
+            .collect();
+        if wrong.is_empty() && got.len() == rule_a.len() {
+            Ok(())
+        } else {
+            Err(wrong)
+        }
+    };
+    alike(&run(AnalysisFault::default())).unwrap();
+    let lost = must_fail(
+        "skipping again regardless",
+        alike(&run(AnalysisFault {
+            rearm_reordered: true,
+            ..AnalysisFault::default()
+        })),
+    );
+    eprintln!("control, skipping again regardless: targets {lost:?} not read as Rule A reads them");
+    assert!(lost.iter().all(|m| m % 2 == 1), "{lost:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// M3 plan 16's restarts "at each of record 4's exposure steps", on
@@ -806,6 +969,44 @@ fn a_lens_read_a_frame_late_fails_apart_naming_it() {
     must_fail("the fault off", apart(out));
 }
 
+/// A twin read to its stream's end counts no frame twice: the 2 × 384²
+/// twin of 57 frames at 29.97, whose last target, frame 56, is its last
+/// frame, decodes at most its two streams' 2 × 57 frames, each open's
+/// first frame included. Control: Rule A's first read made by a seek to
+/// the start, which decodes frame 0 again (`reread_first`), counts more.
+#[test]
+fn a_walk_to_the_streams_end_counts_no_frame_twice() {
+    let _t = timed("a_walk_to_the_streams_end_counts_no_frame_twice");
+    let t = Twin::write(
+        &gained_spec(384, 57, FrameRate::FPS_29_97, G),
+        "end",
+        "gained_spec(384, 57, 29.97)",
+    );
+    let run = |fault: AnalysisFault| {
+        let mut r = t.request(&t.source);
+        r.fault = fault;
+        let progress = Arc::clone(&r.progress);
+        let out = analysis::analyse(r).unwrap();
+        let c = counts(&progress);
+        assert_eq!(out.frames_decoded, c[3]);
+        (out, c)
+    };
+    let (out, [done, total, frames_out, frames_decoded]) = run(AnalysisFault::default());
+    assert_eq!((done, total, frames_out), (9, 9, 18));
+    reads(&out.gains, 1.0).unwrap();
+    eprintln!("frames decoded: {frames_decoded}, of the two streams' 2 × 57 frames");
+    assert!(frames_decoded <= 2 * 57, "{frames_decoded}");
+
+    // Control: frame 0 decoded again by a seek back to it.
+    let (_, [.., again]) = run(AnalysisFault {
+        reread_first: true,
+        ..AnalysisFault::default()
+    });
+    eprintln!("control, Rule A's first read a seek to the start: {again} decoded");
+    must_fail("frame 0 read again by a seek", at_most(again, 2 * 57));
+    std::fs::remove_dir_all(&t.dir).unwrap();
+}
+
 /// M3 plan 16's "on the LRV when verified": the 384² twin's LRV (2 ×
 /// 192 by 192, r 1) read by its halves, the left track 1's and the right
 /// track 0's, gives the planted gain with the LRV's own fingerprint and
@@ -876,6 +1077,61 @@ fn the_analysis_reads_a_verified_lrv_by_its_halves() {
         reads_within(&swapped.gains, 1.0, lrv_tol()),
     );
     reads_within(&swapped.gains, -1.0, lrv_tol()).unwrap();
+}
+
+/// A source naming its lenses in the other order, tracks [1, 0], reads
+/// on the LRV as on the master: [`l1`] with `prefer_lrv` stores
+/// `Analysed::Lrv`, each half at the place of the stream it shows (the
+/// left, stream 1's, at place 0), so that both read about −ln g, block
+/// 1's lens now at place 0: the master within ln 1.01, the LRV within
+/// [`lrv_tol`]. Control: the halves placed by the file's tracks whatever
+/// the source's order, as the walk placed them before, which on this
+/// source is `lrv_halves_swapped`'s placing, read +ln g.
+#[test]
+fn an_lrv_under_tracks_in_the_other_order_reads_as_its_master_does() {
+    let _t = timed("an_lrv_under_tracks_in_the_other_order_reads_as_its_master_does");
+    let t = l1();
+    let [t0, t1] = t.source.tracks;
+    let reversed = DualFisheye {
+        tracks: [t1, t0],
+        ..t.source.clone()
+    };
+    let read = |prefer_lrv: bool, fault: AnalysisFault| {
+        let mut r = t.request(&reversed);
+        r.prefer_lrv = prefer_lrv;
+        r.fault = fault;
+        analysis::analyse(r).unwrap()
+    };
+    let master = read(false, AnalysisFault::default());
+    let lrv = read(true, AnalysisFault::default());
+    eprintln!(
+        "tracks {:?}: the master's L {:?}, the LRV's {:?}",
+        reversed.tracks,
+        auto(&master.gains).1.first(),
+        auto(&lrv.gains).1.first()
+    );
+    assert_eq!(auto(&master.gains).2.file, Analysed::Master);
+    assert_eq!(auto(&lrv.gains).2.file, Analysed::Lrv);
+    assert_eq!(lrv.lrv_passed_over, None);
+    reads(&master.gains, -1.0).unwrap();
+    reads_within(&lrv.gains, -1.0, lrv_tol()).unwrap();
+
+    // Control: the halves placed by the file's tracks, as before.
+    let by_track = read(
+        true,
+        AnalysisFault {
+            lrv_halves_swapped: true,
+            ..AnalysisFault::default()
+        },
+    );
+    eprintln!(
+        "control, the halves placed by the file's tracks: L {:?}",
+        auto(&by_track.gains).1.first()
+    );
+    must_fail(
+        "the halves placed by the file's tracks",
+        reads_within(&by_track.gains, -1.0, lrv_tol()),
+    );
 }
 
 /// M3 plan 16's "else on the master": the 384² twin's master beside the

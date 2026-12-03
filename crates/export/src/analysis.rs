@@ -40,8 +40,8 @@ use spherecut_core::project::{
 use spherecut_core::time::{FrameRate, Rational, Rounding, Time};
 use spherecut_core::video::VideoPlanes;
 use spherecut_media::backend::{
-    DecodeMode, FfmpegBackend, MediaBackend, NextFrame, SeekMode, SeekOutcome, VideoDecode,
-    VideoFrame, VideoRequest,
+    DecodeMode, FfmpegBackend, MediaBackend, NextFrame, RearmSkip, SeekMode, SeekOutcome,
+    VideoDecode, VideoFrame, VideoRequest,
 };
 use spherecut_media::camera::{companion_path, exposure_record, verify_companion};
 use spherecut_media::doctor::{self, Check};
@@ -80,7 +80,9 @@ pub enum Frames {
     reason = "a request holds one, moved once into its job"
 )]
 pub enum StripsOn {
-    /// On the CPU reference: the tests and Tier 2c (4.1 rule 2).
+    /// On the CPU reference: the estimator's and this crate's analysis
+    /// tests and Tier 2c (4.1 rule 2), and the window's or agent's job
+    /// when no GPU device opens.
     Cpu,
     /// On the caller's device: the window's job's own (`Gpu::beside`) or
     /// the agent's headless one.
@@ -131,8 +133,15 @@ pub struct AnalysisFault {
     pub rule_a_always: bool,
     /// Lens k read a frame late from sample s on, given as `(k, s)`.
     pub late: Option<(usize, usize)>,
-    /// The LRV's halves given to the other tracks.
+    /// The LRV's halves given to the other places: each at the place of
+    /// the stream the other shows.
     pub lrv_halves_swapped: bool,
+    /// Rule B's skip after each target goes on in a stream that reorders
+    /// its frames too (`RearmSkip::even_reordered`).
+    pub rearm_reordered: bool,
+    /// Rule A's first read made by a seek to the start, which decodes
+    /// the open's frame a second time and counts it twice.
+    pub reread_first: bool,
 }
 
 /// One analysis. Lens k is by its place in `DualFisheye.tracks`.
@@ -263,9 +272,9 @@ pub enum Stale {
 /// In order: a stand-aside and the cancel check; the master probed and
 /// both lenses' timing tables read (the rate from lens 0's, the frames
 /// the fewer of the two lenses' samples from the first shown); with
-/// [`Request::prefer_lrv`], the LRV chosen when it is there, verified
-/// and of the X5's rate and length, else [`Outcome::lrv_passed_over`]
-/// saying why; the targets ([`targets`]) and
+/// [`Request::prefer_lrv`], the LRV chosen when it is there, verified,
+/// of the X5's rate and length, and its halves' streams among the
+/// source's tracks, else [`Outcome::lrv_passed_over`] saying why; the targets ([`targets`]) and
 /// [`Progress::samples_total`]; [`Point::Probed`]; the walk ([`walk`]'s
 /// own, on the file chosen), each pair's strips taken and its three
 /// ratios kept; record 4's restarts (`exposure_record` of the master,
@@ -465,9 +474,11 @@ pub fn walk(
 /// [`Stale::Basis`] when the tunes' bases differ, whatever else does;
 /// else [`Stale::Pair`] when the tracks, the front track, the
 /// calibration or the geometry differ; else [`Stale::Gains`] when the
-/// gains differ; else `Ok`. A tune changed in what its basis doesn't
-/// hash (its feather or its distance) and the profile reference are not
-/// compared.
+/// gains differ; else `Ok`. The tune's lens angles and stitch distance
+/// are compared through its basis. What the basis leaves out is not
+/// compared: the feather, each lens's centre, radius scale, ξ delta and
+/// θ_max, the camera and the profile reference (M3 plan 16: the basis
+/// hashes the rotations and q).
 pub fn still_holds(then: &DualFisheye, now: &DualFisheye) -> Result<(), Stale> {
     if gains_basis(&then.tune) != gains_basis(&now.tune) {
         return Err(Stale::Basis);
@@ -497,12 +508,26 @@ pub fn track_is_stale(source: &DualFisheye) -> bool {
 
 // The walk.
 
-/// The LRV's halves by track: the left half (0) is track 1's and the
-/// right (1) track 0's, as the X5 row of camera's table of cameras says
-/// (`lrv_half_track`, `[1, 0]`), which the export can't read, since it
-/// doesn't depend on camera; synth's LRV is laid out the same
-/// (`LrvSpec`).
+/// The LRV's halves by the camera file's lens track: the left half (0)
+/// is track 1's and the right (1) track 0's, as the X5 row of camera's
+/// table of cameras says (`lrv_half_track`, `[1, 0]`), which the export
+/// can't read, since it doesn't depend on camera; synth's LRV is laid
+/// out the same (`LrvSpec`).
 const LRV_HALF_TRACK: [usize; 2] = [1, 0];
+
+/// Each of the LRV's halves' place in `tracks`, the source's: half h
+/// shows the file's lens stream `file[LRV_HALF_TRACK[h]]` (`file` the
+/// camera file's lens streams, by file track), and goes where `tracks`
+/// names that stream. None when the file names no lens streams, or
+/// either half's stream isn't among `tracks`. Pure.
+fn lrv_places(tracks: [u32; 2], file: Option<[usize; 2]>) -> Option<[usize; 2]> {
+    let file = file?;
+    let place = |h: usize| {
+        let stream = file[LRV_HALF_TRACK[h]];
+        tracks.iter().position(|&t| t as usize == stream)
+    };
+    Some([place(0)?, place(1)?])
+}
 
 /// What a walk reads of its file before opening it.
 struct Read {
@@ -518,9 +543,10 @@ struct Read {
     /// Lens 0's keyframes (the LRV's), as frame indices from the first
     /// shown, below `frames`.
     sync: Vec<u64>,
-    /// The LRV's one stream, which holds both lenses side by side, or
+    /// The LRV's one stream, which holds both lenses side by side, and
+    /// each half's place in `DualFisheye.tracks` ([`lrv_places`]), or
     /// none for the master's pair.
-    lrv: Option<usize>,
+    lrv: Option<(usize, [usize; 2])>,
 }
 
 /// A verified LRV, as [`analyse`] reads it.
@@ -604,7 +630,9 @@ fn read_master(request: &Request<'_>) -> Result<Read, AnalysisError> {
 
 /// The master's LRV, when it is there, verified as its copy, and of the
 /// X5's rate and length: the master's rate over r of 1, 2 or 4, and ⌈the
-/// master's frames / r⌉ frames. Why not, in words, otherwise.
+/// master's frames / r⌉ frames; and each of its halves placed where the
+/// source names the stream it shows ([`lrv_places`]). Why not, in
+/// words, otherwise.
 fn lrv_of(request: &Request<'_>, master: &Read) -> Result<Lrv, String> {
     let Some(path) = companion_path(&master.report) else {
         return Err("there is no LRV: the master's name implies none".into());
@@ -657,6 +685,14 @@ fn lrv_of(request: &Request<'_>, master: &Read) -> Result<Lrv, String> {
             master.frames
         ));
     }
+    let tracks = request.source.tracks;
+    let file = master.report.camera_file.lenses.as_ref().map(|l| l.tracks);
+    let Some(place) = lrv_places(tracks, file) else {
+        return Err(format!(
+            "the source's tracks {tracks:?} aren't its file's lens streams, which its LRV's \
+             halves show"
+        ));
+    };
     let fingerprint = std::fs::metadata(&path)
         .and_then(|m| {
             Ok(Fingerprint {
@@ -672,7 +708,7 @@ fn lrv_of(request: &Request<'_>, master: &Read) -> Result<Lrv, String> {
             rate,
             frames,
             sync,
-            lrv: Some(stream),
+            lrv: Some((stream, place)),
         },
         r,
         fingerprint,
@@ -720,7 +756,7 @@ struct Lens {
     dec: Box<dyn VideoDecode>,
     /// The decoder's count as last raised into [`Progress::frames_decoded`].
     counted: u64,
-    /// Its first read was made: Rule A seeks to the start first.
+    /// Its first read was made, for [`AnalysisFault::reread_first`].
     started: bool,
     /// A frame read past the target it was read for, kept for the next.
     ahead: Option<Arc<VideoFrame>>,
@@ -752,6 +788,9 @@ struct Walker<'w, 'a> {
     /// This target's first decoder call has stood aside, for
     /// [`AnalysisFault::aside_per_target`].
     stood: bool,
+    /// Under Rule B, the skip that goes on after each target's catch-up
+    /// ([`RearmSkip`]): to the next target's time.
+    rearm: Option<RearmSkip>,
 }
 
 impl Walker<'_, '_> {
@@ -826,6 +865,7 @@ impl Walker<'_, '_> {
             stream: Some(stream),
             decode,
             interrupt: Arc::clone(&self.request.cancel),
+            rearm_skip: self.rearm,
             ..VideoRequest::default()
         };
         let dec = backend.open_video(path, &req).map_err(|e| {
@@ -932,7 +972,9 @@ impl Walker<'_, '_> {
                         self.before_call()?;
                         self.next(lens, k)?
                     }
-                    _ if !lens.started => {
+                    // The open's frame is the decoder's next: no seek
+                    // back to it, which would decode it again.
+                    _ if self.request.fault.reread_first && !lens.started => {
                         self.before_call()?;
                         lens.started = true;
                         Some(self.seek(lens, k, Time::ZERO)?)
@@ -1025,12 +1067,19 @@ fn walk_from(
         seen: pipeline::Seen::default(),
         labels: [None, None],
         stood: false,
+        rearm: match rule {
+            Rule::B => Some(RearmSkip {
+                span: rearm_span(read.rate, targets)?,
+                even_reordered: request.fault.rearm_reordered,
+            }),
+            _ => None,
+        },
     };
     let progress = &request.progress;
     let mut lost = Vec::new();
 
     // The LRV: one decoder, each frame split into its halves.
-    if let Some(stream) = read.lrv {
+    if let Some((stream, place)) = read.lrv {
         stand_aside(request);
         cancelled(request)?;
         let mut lens = w.open(&backend, path, stream, DecodeMode::Software, 0)?;
@@ -1041,16 +1090,16 @@ fn walk_from(
                 continue;
             };
             let halves = halves(&f).map_err(|why| AnalysisError::Decode { lens: 0, why })?;
-            let mut by_track: [Option<VideoFrame>; 2] = [None, None];
+            let mut by_place: [Option<VideoFrame>; 2] = [None, None];
             for (h, half) in halves.into_iter().enumerate() {
-                let track = if request.fault.lrv_halves_swapped {
-                    1 - LRV_HALF_TRACK[h]
+                let k = if request.fault.lrv_halves_swapped {
+                    1 - place[h]
                 } else {
-                    LRV_HALF_TRACK[h]
+                    place[h]
                 };
-                by_track[track] = Some(half);
+                by_place[k] = Some(half);
             }
-            let [Some(a), Some(b)] = &by_track else {
+            let [Some(a), Some(b)] = &by_place else {
                 return Err(AnalysisError::Decode {
                     lens: 0,
                     why: "the LRV's halves don't make a lens each".into(),
@@ -1147,6 +1196,22 @@ fn walk_from(
     })
 }
 
+/// How far Rule B's skip goes on after each target's catch-up
+/// ([`RearmSkip::span`]): the fewest frames from one target to the next,
+/// so that the skip ends before any target's own packet. One frame for a
+/// single target.
+fn rearm_span(rate: FrameRate, targets: &[u64]) -> Result<Time, AnalysisError> {
+    let gap = targets
+        .windows(2)
+        .filter_map(|w| w[1].checked_sub(w[0]).filter(|&g| g > 0))
+        .min()
+        .unwrap_or(1);
+    i64::try_from(gap)
+        .map_err(|e| e.to_string())
+        .and_then(|g| rate.frame_to_time(g).map_err(|e| e.to_string()))
+        .map_err(|e| AnalysisError::Refused(format!("{gap} frames' time: {e}")))
+}
+
 /// The LRV's `frame` split into its two halves, left then right, each an
 /// owned frame of its own at the frame's times: the LRV is 2 · side wide
 /// and side high, both lenses side by side at one scale
@@ -1232,4 +1297,60 @@ pub(crate) fn pair_decode_mode(
         checks.into()
     });
     pipeline::pair_decode(decoder, format, &checks, node)
+}
+
+#[cfg(test)]
+mod tests {
+    use spherecut_testkit::control::must_fail;
+
+    use super::*;
+
+    /// Each half goes where the source names the stream it shows: under
+    /// the file's order [0, 1] the left half (stream 1's) at place 1,
+    /// under [1, 0] at place 0, and the same by stream, not by file track,
+    /// for a file whose lens streams are 1 and 2. Control: the halves
+    /// placed by file track whatever the source's order, as the walk
+    /// placed them before, misplace them under [1, 0].
+    #[test]
+    fn the_lrv_halves_go_where_the_source_names_their_streams() {
+        let cases = [
+            ([0, 1], Some([0, 1]), Some([1, 0])),
+            ([1, 0], Some([0, 1]), Some([0, 1])),
+            ([1, 2], Some([1, 2]), Some([1, 0])),
+            ([2, 1], Some([1, 2]), Some([0, 1])),
+        ];
+        let placed = |by: &dyn Fn([u32; 2], Option<[usize; 2]>) -> Option<[usize; 2]>| {
+            let wrong: Vec<_> = cases
+                .iter()
+                .filter(|&&(tracks, file, want)| by(tracks, file) != want)
+                .map(|&(tracks, file, _)| (tracks, file, by(tracks, file)))
+                .collect();
+            if wrong.is_empty() { Ok(()) } else { Err(wrong) }
+        };
+        placed(&lrv_places).unwrap();
+
+        // Control: by file track, whatever the source's order.
+        let by_track = |_: [u32; 2], _: Option<[usize; 2]>| Some(LRV_HALF_TRACK);
+        let e = must_fail("by file track", placed(&by_track));
+        assert_eq!(e.len(), 2, "{e:?}");
+    }
+
+    /// A source whose tracks aren't the file's lens streams in either
+    /// order, or a file that names none, gives the halves no place, so
+    /// that `lrv_of` passes the LRV over for the master. Control: the
+    /// file's own order places them.
+    #[test]
+    fn the_lrv_halves_have_no_place_under_tracks_that_arent_the_files_lenses() {
+        let none = |tracks: [u32; 2], file: Option<[usize; 2]>| match lrv_places(tracks, file) {
+            None => Ok(()),
+            Some(p) => Err(format!("{tracks:?} of a file of {file:?} placed {p:?}")),
+        };
+        none([0, 2], Some([0, 1])).unwrap();
+        none([2, 3], Some([0, 1])).unwrap();
+        none([0, 1], None).unwrap();
+
+        // Control: the file's own order.
+        let e = must_fail("the file's own order", none([0, 1], Some([0, 1])));
+        assert!(e.contains("[1, 0]"), "{e}");
+    }
 }
