@@ -407,14 +407,20 @@ fn running_words(running: Running) -> String {
 /// [`MATCH_NOW`], disabled with its reason ([`NEEDS_PAIR`] with no pair
 /// on screen, [`PAUSE_TO_MATCH`] while the viewer plays, none while it
 /// runs), or a stale track's [`STALE`] note and [`ANALYSE`], disabled
-/// while an analysis runs; wrapping inside the pane, or on one row when
-/// `unwrapped` (`Controls::exposure_unwrapped`, a test's control). Under
-/// them, while an analysis runs, its row ([`running_words`]) with
-/// [`CANCEL`]; while Match now runs, [`MATCHING`]; then the last answer's
-/// line. The press, if any.
+/// while an analysis runs; wrapping at the pane's width on screen, or on
+/// one row when `unwrapped` (`Controls::exposure_unwrapped`, a test's
+/// control). Under them, while an analysis runs, its row
+/// ([`running_words`]) with [`CANCEL`]; while Match now runs,
+/// [`MATCHING`]; then the last answer's line. The press, if any.
 pub(crate) fn line_ui(ui: &mut egui::Ui, line: &Line, unwrapped: bool) -> Option<Press> {
     let mut press = None;
     ui.scope_builder(egui::UiBuilder::new().accessibility_label(EXPOSURE), |ui| {
+        // The pane's own width, what of it is on screen, as Advanced's
+        // lines under its grid take it (`stitch::geometry_section`): the
+        // grid, in a column narrowed past its switches, has widened the
+        // pane's ui past it. Never less than a point.
+        let width = (ui.clip_rect().right() - ui.cursor().left()).max(1.0);
+        ui.set_max_width(width);
         let row = |ui: &mut egui::Ui| {
             ui.label(format!("{EXPOSURE}:"));
             for mode in [Mode::Off, Mode::Fixed, Mode::Auto] {
