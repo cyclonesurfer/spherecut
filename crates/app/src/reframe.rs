@@ -1057,6 +1057,7 @@ impl AppState {
                     Ok(doc) => {
                         self.set_doc(doc);
                         crate::profile::opened(self, *read);
+                        crate::exposure::opened(self);
                     }
                     Err(p) => self.no_project(p.to_string()),
                 }

@@ -297,6 +297,12 @@ pub struct AppState {
     /// it is asked for. Nothing of it goes to or comes from eframe's
     /// storage.
     pub profile_root: Option<PathBuf>,
+    /// Whether a new camera project starts its exposure analysis as it
+    /// opens (M3 plan 16's default; `crate::exposure::opened`), which
+    /// `run` sets through [`crate::run::configure`] outside `--smoke`, so
+    /// that a smoke run starts none. Unset by default: no test sets it
+    /// unless it means to.
+    pub exposure_on_open: bool,
     /// The lock's events (LockRefused, LensShort) waiting for a fresh
     /// snapshot to judge them, each with the open the window held when it
     /// came (the snapshot's epoch): one that came with the copy from
@@ -552,6 +558,7 @@ impl SpherecutApp {
             exposure_pace: Arc::default(),
             raw_lenses: false,
             profile_root: None,
+            exposure_on_open: false,
             lock_events: Vec::new(),
             probed: None,
             paired: None,

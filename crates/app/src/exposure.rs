@@ -922,6 +922,20 @@ pub(crate) fn analyse(s: &mut AppState) {
     });
 }
 
+/// A new project made and opened (the making job's Ready arm, after the
+/// stitch profile's default, `crate::profile::opened`): with
+/// `AppState::exposure_on_open` set, its analysis started ([`analyse`],
+/// nothing with no camera's pair or no file), keyed on the source as the
+/// default's step left it, so that its "Exposure match" lands as a step
+/// of its own after the default's and is undone on its own (M3 plan
+/// 16's default; open question 28). The profile's notice is left as it
+/// is.
+pub(crate) fn opened(s: &mut AppState) {
+    if s.exposure_on_open {
+        analyse(s);
+    }
+}
+
 /// Cancel: the analysis's flag set, which its stand-aside and its
 /// decoders' interrupt read; the job is polled away as it ends, recording
 /// nothing.
