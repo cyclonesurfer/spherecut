@@ -20,13 +20,19 @@
 //! ([`lens_1_at`]), not a render of its own.
 
 use std::sync::OnceLock;
+use std::time::Instant;
 
 use glam::DVec3;
 use serde_json::{Value, json};
+use spherecut_core::project::{Analysed, AnalysisInput, Fingerprint, Gains, Sampling};
+use spherecut_core::time::Time;
 use spherecut_core::video::{
     ChromaSiting, ColorInfo, Matrix, PixelLayout, PlaneData, Range, VideoPlanes,
 };
+use spherecut_render::StillRenderer;
 use spherecut_render::reference::{ImageF64, RigDebug, srgb_oetf};
+use spherecut_render::seam::StripSpec;
+use spherecut_render::seam::gain;
 use spherecut_render::seam::strips_of;
 use spherecut_render::{DebugMode, Image, LensFrame, PlaneSource, StillOptions};
 use spherecut_sphere::rig::{Rig, Tune};
@@ -36,6 +42,7 @@ use spherecut_synth::lens::{
 };
 use spherecut_synth::rung::{self, FRONT_TRACK, SS, VIEW_SIDE, far, pair_through};
 use spherecut_synth::{Pattern, RgbImage};
+use spherecut_testkit::control::must_fail;
 
 use super::common::attribution::{
     Lands, MISREGISTRATION_PX, NCC, Plant, SPEC, Seam, TERM_DEG, apart_deg, attribute_to, gained,
@@ -758,6 +765,18 @@ fn gained_lens_1() -> &'static rung::LensFrame {
 /// mean step across the seam over the pixels both lenses cover and
 /// neither clips, under 1 LSB in every channel. Control: the gains off, a
 /// step of at least 8 LSB.
+///
+/// The estimator's arm (M3.15; D72): the ratio L that
+/// `gain::frame_log_ratio` reads from the CPU's strips of the row's own
+/// two frames (4.1 rule 2), within ln 1.01 of the planted gain in every
+/// channel, stored as a one-sample `Gains::Auto` and split by core
+/// (`Gains::at`: block 0 at e^{+L/2}, block 1 at e^{−L/2}; rung 1's
+/// binding is Direct, so block k is track k), the pair rendered under
+/// that split in modes 4 and 5: the mean step across the seam over the
+/// row's pixels less those where lens 0, now under a gain above 1,
+/// passes 95 % of the display's light, under 1 LSB in every channel.
+/// Control: the split's signs swapped (Appendix B's "the other signs
+/// double the mismatch"), a step of at least 8 LSB over the same pixels.
 fn dfish_exposure_match(run: &mut Run<'_>) {
     let x5 = x5();
     let planted = gained().lenses[1].gain;
@@ -809,11 +828,101 @@ fn dfish_exposure_match(run: &mut Run<'_>) {
         worst(off_step),
         CONTROL_STEP_LSB,
     );
+
+    // The estimator's arm: L from the CPU's strips of the row's own two
+    // frames, never the GPU's (4.1 rule 2), split by core.
+    let strips = match spherecut_render::seam::strips(&x5.rig, frames, &StripSpec::TIER1) {
+        Ok(strips) => strips,
+        Err(e) => {
+            run.fail(format!("the CPU's strips: {e} ({})", e.code()));
+            return;
+        }
+    };
+    let estimated = gain::frame_log_ratio(&strips);
+    let ln_g = planted.map(f64::ln);
+    for (c, channel) in ["r", "g", "b"].iter().enumerate() {
+        if let Some(l) = estimated[c] {
+            run.measure(&format!("estimated_log_ratio_{channel}"), l);
+        }
+    }
+    let [Some(r), Some(g), Some(b)] = estimated else {
+        run.fail(format!(
+            "the estimator measured no ratio in a channel: {estimated:?}"
+        ));
+        return;
+    };
+    let l = [r, g, b];
+    let miss = (0..3).map(|c| (l[c] - ln_g[c]).abs()).fold(0.0, worse);
+    under(run, "estimated_log_ratio_miss", miss, 1.01_f64.ln());
+    let track = Gains::Auto {
+        rate_hz: 1.0,
+        log_ratio: vec![l.map(gain::to_f32)],
+        basis: "the row's far tune".into(),
+        input: AnalysisInput {
+            file: Analysed::Master,
+            fingerprint: Fingerprint {
+                bytes: 0,
+                head: "0".repeat(16),
+            },
+            frames: Sampling::Every { n: 1 },
+        },
+        estimator: gain::ESTIMATOR,
+    };
+    let split = track.at(Time::ZERO);
+    let by_estimator = x5_source(name, frames, &far(), f64::INFINITY, split);
+    let swapped = x5_source(name, frames, &far(), f64::INFINITY, [split[1], split[0]]);
+    let (Some(est_0), Some(est_1), Some(swap_0), Some(swap_1)) = (
+        render(run, &by_estimator, &x5.rig, &shot, DebugMode::Lens0),
+        render(run, &by_estimator, &x5.rig, &shot, DebugMode::Lens1),
+        render(run, &swapped, &x5.rig, &shot, DebugMode::Lens0),
+        render(run, &swapped, &x5.rig, &shot, DebugMode::Lens1),
+    ) else {
+        return;
+    };
+    let [est_0, est_1, swap_0, swap_1] = [&*est_0, &*est_1, &*swap_0, &*swap_1].map(unit);
+    // The row's pixels, less those that lens 0, under a gain above 1 now,
+    // carries past 95 % of the display's light.
+    let kept_by_estimator: Vec<usize> = kept
+        .iter()
+        .copied()
+        .filter(|&n| !clips(&est_0, n))
+        .collect();
+    run.at_least(
+        "estimator_step_pixels",
+        kept_by_estimator.len() as f64,
+        10_000.0,
+    );
+    let step_over = |lens_0: &[f64], lens_1: &[f64]| -> [f64; 3] {
+        let mut sum = [0.0; 3];
+        for &n in &kept_by_estimator {
+            for (c, sum) in sum.iter_mut().enumerate() {
+                *sum += lens_1[3 * n + c] - lens_0[3 * n + c];
+            }
+        }
+        sum.map(|s| s / kept_by_estimator.len() as f64 * 255.0)
+    };
+    let (estimator_step, swapped_step) = (step_over(&est_0, &est_1), step_over(&swap_0, &swap_1));
+    for (c, channel) in ["r", "g", "b"].iter().enumerate() {
+        run.measure(&format!("estimator_step_{channel}_lsb"), estimator_step[c]);
+        run.measure(
+            &format!("control_swapped_split_step_{channel}_lsb"),
+            swapped_step[c],
+        );
+    }
+    under(run, "estimator_step_lsb", worst(estimator_step), STEP_LSB);
+    run.at_least(
+        "control_swapped_split_step_lsb",
+        worst(swapped_step),
+        CONTROL_STEP_LSB,
+    );
     run.end_pair_check(
         "lens 1 at +0.5 EV and +5 % red matched by the frame's gains, each lens alone (modes 4 \
          and 5) on the equirect: the mean step across the seam where both cover, under 1 LSB a \
-         channel; control: the gains off, at least 8 LSB",
-        &[&matched, &off],
+         channel; control: the gains off, at least 8 LSB. The estimator's arm: L read from the \
+         CPU's strips of the pair within ln 1.01 of the planted gain, split by core as \
+         e^{+L/2} and e^{-L/2}, the step under 1 LSB a channel where neither lens clips; \
+         control: the split's signs swapped, at least 8 LSB",
+        &[&matched, &off, &by_estimator, &swapped],
         vec![view_about(&shot.0, shot.1)],
     );
 }
@@ -1231,8 +1340,92 @@ fn codings(kinds: &[Kind], color: ColorInfo) -> Vec<[Frame; 2]> {
     })
 }
 
+/// How far the GPU's strips may move the estimator's ratio from the
+/// CPU's, a channel: the GPU's strips hold f16, 2⁻¹¹ a value, under a
+/// median (`StillRenderer::strips`; M3.15 design open question 6).
+const STRIPS_AGREE: f64 = 0.002;
+
+/// Whether `a` and `b`, the estimator's ratios by channel, are both
+/// measured and within [`STRIPS_AGREE`] of each other in every channel,
+/// saying where not.
+fn strips_agree(a: [Option<f64>; 3], b: [Option<f64>; 3]) -> Result<(), String> {
+    let off: Vec<(usize, Option<f64>, Option<f64>)> = (0..3)
+        .filter(|&c| match (a[c], b[c]) {
+            (Some(x), Some(y)) => (x - y).abs() > STRIPS_AGREE,
+            _ => true,
+        })
+        .map(|c| (c, a[c], b[c]))
+        .collect();
+    if off.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "(channel, one, the other) farther apart than {STRIPS_AGREE}: {off:?}"
+        ))
+    }
+}
+
+/// The estimator reads the same ratio from the GPU's strips as from the
+/// CPU's (M3 plan 16, 4.1 rule 2; M3.15 design open question 6): the
+/// exposure match's gained pair ([`gained_lens_1`] beside the far
+/// `SeamLines` pair's lens 0), its strips drawn on lavapipe by a
+/// `StillRenderer` of the test's own at `StripSpec::TIER1` and taken by
+/// `seam::strips` on the CPU, `gain::frame_log_ratio` of each within
+/// [`STRIPS_AGREE`] in every channel, both printed with the test's own
+/// time (the goldens binary has no clock). Control: the GPU's strips of
+/// the pair with no gain read more than 0.3 from the CPU's gained ratio
+/// in every channel.
 #[test]
-#[ignore = "M3.15 unit (a)"]
 fn the_estimators_ratio_agrees_on_gpu_and_cpu_strips() {
-    todo!()
+    let began = Instant::now();
+    let gpu = gpu();
+    assert_eq!(gpu.caps.info.device_type, wgpu::DeviceType::Cpu);
+    let rig = &x5().rig;
+    let gained: [&dyn VideoPlanes; 2] = [&lines()[0], gained_lens_1()];
+    let mut renderer = StillRenderer::new(gpu);
+    let mut on_gpu = |frames: [&dyn VideoPlanes; 2]| {
+        let lenses = frames.map(|frame| LensFrame {
+            frame,
+            from: PlaneSource::Bytes,
+        });
+        let strips = renderer
+            .strips(gpu, lenses, rig, &StripSpec::TIER1)
+            .unwrap();
+        gain::frame_log_ratio(&strips)
+    };
+    let by_gpu = on_gpu(gained);
+    let cpu_strips = spherecut_render::seam::strips(rig, gained, &StripSpec::TIER1).unwrap();
+    let by_cpu = gain::frame_log_ratio(&cpu_strips);
+    let ln_g = gained_truth_ln();
+    eprintln!(
+        "the estimator's L on the GPU's strips {by_gpu:?}, on the CPU's {by_cpu:?}, the planted \
+         {ln_g:.5?}"
+    );
+    strips_agree(by_gpu, by_cpu).unwrap();
+
+    // Control: the GPU's strips of the pair with no gain.
+    let ungained = on_gpu(planes(both(lines())));
+    let why = must_fail(
+        "the GPU's strips of the ungained pair",
+        strips_agree(ungained, by_cpu),
+    );
+    eprintln!("control, the ungained pair's L on the GPU's strips {ungained:?}: {why}");
+    for c in 0..3 {
+        let (Some(u), Some(g)) = (ungained[c], by_cpu[c]) else {
+            panic!("channel {c} unmeasured: {ungained:?} against {by_cpu:?}");
+        };
+        assert!(
+            (u - g).abs() > 0.3,
+            "channel {c}: the ungained {u} within 0.3 of the gained {g}"
+        );
+    }
+    eprintln!(
+        "the_estimators_ratio_agrees_on_gpu_and_cpu_strips: {:.3} s",
+        began.elapsed().as_secs_f64()
+    );
+}
+
+/// ln of the exposure match's planted gain, block 1's over block 0's.
+fn gained_truth_ln() -> [f64; 3] {
+    gained().lenses[1].gain.map(f64::ln)
 }
