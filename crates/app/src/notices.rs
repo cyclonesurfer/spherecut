@@ -483,7 +483,13 @@ impl Notices {
                 Severity::Warning => (ui.visuals().warn_fg_color, "Warning"),
                 Severity::Info => (ui.visuals().weak_text_color(), "Note"),
             };
+            // Four points above and below the words, not the group's six:
+            // the row a banner's words can take now that they wrap beside
+            // its buttons is paid for in the banners' margins, so that the
+            // lock's notices still leave the viewer its 200 points at 960
+            // by 600 (tests/stitch.rs).
             egui::Frame::group(ui.style())
+                .inner_margin(egui::Margin::symmetric(6, 4))
                 .stroke(egui::Stroke::new(1.0, fill))
                 .show(ui, |ui| {
                     // The buttons first, right to left from the banner's
