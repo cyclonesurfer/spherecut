@@ -1353,4 +1353,10 @@ mod tests {
         let e = must_fail("the file's own order", none([0, 1], Some([0, 1])));
         assert!(e.contains("[1, 0]"), "{e}");
     }
+
+    #[test]
+    #[ignore = "M3.14 unit (a)"]
+    fn lrv_places_agrees_with_medias_columns() {
+        todo!()
+    }
 }

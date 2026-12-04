@@ -338,4 +338,10 @@ mod tests {
         s.apply(&mut c, false);
         assert_eq!(c.cache, CacheBudget::Bytes(300 * MIB));
     }
+
+    #[test]
+    #[ignore = "M3.14 unit (b)"]
+    fn the_proxies_setting_is_stored_and_old_copies_load() {
+        todo!()
+    }
 }

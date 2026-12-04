@@ -1271,3 +1271,12 @@ impl Worker {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    #[ignore = "M3.14 unit (a)"]
+    fn a_vaapi_member_with_columns_is_downloaded() {
+        todo!()
+    }
+}

@@ -1920,4 +1920,10 @@ mod tests {
         let why = must_fail("undone and replaced above an older step", plain(s, &said));
         eprintln!("replaced above an older step: {why}");
     }
+
+    #[test]
+    #[ignore = "M3.14 unit (b)"]
+    fn measure_seam_says_turn_proxies_off() {
+        todo!()
+    }
 }

@@ -112,6 +112,11 @@ Current benchmarks:
   one frame. Hardware rows include the copy of the one frame returned to
   system memory: frames decoded on the way stay on the device. The
   target above is the LRV's exact p95.
+- **`bench_seek_lrv_stitched`** (M3.14, M3 plan 15 and 19.5's LRV seek
+  row, F096, `crates/playback/tests/tier2_playback.rs`): the stitched
+  LRV seek through the `Player`, timed from the seek to the first
+  present holding both halves at the target, on path B. Not yet built:
+  its paragraph is M3.14 unit (d)'s.
 - **`bench_upload_5k7`** (M1 slice 3b, DECISIONS D31): what putting a
   decoded frame on the GPU costs, on the GPU `SPHERECUT_ADAPTER` names or
   the first one Vulkan lists, for 8- and 10-bit 5760×2880 frames (NV12

@@ -782,6 +782,12 @@ fn both_upload_paths_fill_a_slot_alike() {
     }
 }
 
+#[test]
+#[ignore = "M3.14 unit (a)"]
+fn a_columns_upload_is_its_cut_outs_byte_for_byte() {
+    todo!()
+}
+
 /// What the projection makes of `slot`, read back from the linear target.
 fn project(slot: &GpuFrame) -> Vec<u8> {
     let gpu = gpu();
@@ -1990,6 +1996,12 @@ fn planes_in_a_buffer_fill_a_slot_as_their_bytes_do() {
             }
         }
     }
+}
+
+#[test]
+#[ignore = "M3.14 unit (a)"]
+fn a_columns_buffer_fills_a_slot_as_its_bytes_do() {
+    todo!()
 }
 
 #[test]

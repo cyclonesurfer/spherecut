@@ -278,3 +278,10 @@ fn per_stream_opens_the_stream_asked_for() {
     must_fail("a bare SyntheticBackend", opens_lens_1(&bare));
     assert_eq!(opened(&bare, 1), opened(&bare, 0));
 }
+
+#[test]
+#[ignore = "M3.14 unit (a)"]
+fn per_stream_slows_the_place_asked_for() {
+    let _time = timed("per_stream_slows_the_place_asked_for");
+    todo!()
+}

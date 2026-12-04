@@ -600,6 +600,13 @@ fn a_locked_pair_never_shows_mismatched_frames() {
     assert!(e.contains(&stood), "{e}");
 }
 
+#[test]
+#[ignore = "M3.14 unit (a)"]
+fn a_packed_proxy_never_shows_its_halves_apart() {
+    let _time = timed("a_packed_proxy_never_shows_its_halves_apart");
+    todo!()
+}
+
 /// A case of the pacing test: its lenses, its clock, and its cache of
 /// `budget` frames (a window of a quarter of them a lens: half of it,
 /// shared by the two), halved once the clock passes the clip's middle if

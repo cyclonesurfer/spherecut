@@ -4159,6 +4159,12 @@ fn shared_vulkan_matches_copy_path() {
     compare_clips(&rig, &OnDevice::Shared(Arc::new(device)));
 }
 
+#[test]
+#[ignore = "M3.14 unit (c)"]
+fn zero_copy_lrv_matches_copy() {
+    todo!()
+}
+
 /// A run's real-time upload stages, p50 and p99.
 fn record_uploads(clip: &str, run: &Run, r: &Pass) {
     let name = format!("{clip}, {}", run.label);
@@ -5516,6 +5522,12 @@ fn the_bench_harness_plays_a_stitched_pair() {
     );
 }
 
+#[test]
+#[ignore = "M3.14 unit (c)"]
+fn the_bench_harness_plays_a_packed_proxy() {
+    todo!()
+}
+
 /// A file a locked check plays: its name, its path, and the rate its
 /// corner codes count at and its frames a lens, where it has them.
 type LockedFile = (String, PathBuf, Option<(FrameRate, i64)>);
@@ -5697,6 +5709,18 @@ fn seek_landings(
     let landings = landings?;
     joined?;
     Ok(landings)
+}
+
+#[test]
+#[ignore = "M3.14 unit (c)"]
+fn bench_seek_lrv_stitched() {
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.14 unit (c)"]
+fn the_seek_bench_times_to_the_first_pair_shown() {
+    todo!()
 }
 
 /// Each X5 sample's two lenses opened locked, as the app plays them by
@@ -7522,6 +7546,12 @@ fn a_zero_copy_mismatch_names_the_stage_that_parts_from_the_download() {
             && at_slot.ends_with("not odin's GFX11 R8 signature: Y right"),
         "{at_slot}"
     );
+}
+
+#[test]
+#[ignore = "M3.14 unit (c)"]
+fn the_lrv_truth_judges_each_member_by_its_half() {
+    todo!()
 }
 
 /// Whether two passes' slots, `got` and `want` by lens and pts, hold the

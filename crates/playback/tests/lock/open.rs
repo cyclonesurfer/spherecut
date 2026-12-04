@@ -616,3 +616,17 @@ fn timing_is_read_whatever_the_decoder() {
     assert_eq!(read, [0, 0]);
     common::join(player);
 }
+
+#[test]
+#[ignore = "M3.14 unit (a)"]
+fn two_members_over_one_stream_lock_and_show_their_columns() {
+    let _time = timed("two_members_over_one_stream_lock_and_show_their_columns");
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.14 unit (a)"]
+fn columns_past_the_picture_fail_each_frame_of_their_member() {
+    let _time = timed("columns_past_the_picture_fail_each_frame_of_their_member");
+    todo!()
+}

@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
-use spherecut_core::video::{PlaneData, VideoPlanes};
+use spherecut_core::video::{ColorInfo, PixelLayout, PlaneData, VideoPlanes};
 
 use crate::color::Placement;
 use crate::error::RenderError;
@@ -890,6 +890,84 @@ pub fn shown_regions(
         .collect())
 }
 
+/// A view of a frame's columns `x0` to `x0 + width`, as a frame of its
+/// own: the packed LRV's half (M3 plan 15, D71). Each plane starts at its
+/// first column (`x0` shifted by the plane's subsampling, times its bytes
+/// per sample position), with the frame's stride; `dmabuf` and `vulkan`
+/// are `None`.
+#[derive(Debug, Clone, Copy)]
+pub struct Columns<'a> {
+    /// The frame viewed.
+    frame: &'a dyn VideoPlanes,
+    /// The first column, in pixels.
+    x0: u32,
+    /// The width, in pixels.
+    width: u32,
+}
+
+impl<'a> Columns<'a> {
+    /// The view of `frame`'s columns `x0` to `x0 + width` (M3 plan 15,
+    /// D71): [`RenderError::Invalid`] ("invalid_input") for a width of 0,
+    /// `x0 + width` past the picture, or `x0` or `width` not a multiple of
+    /// the layout's largest horizontal subsampling (2 under 4:2:0 and
+    /// 4:2:2). It reads only [`VideoPlanes::layout`] and
+    /// [`VideoPlanes::size`], so that a picture still on the device is
+    /// viewed the same way.
+    #[expect(unused_variables, reason = "M3.14 unit (a) writes the body")]
+    pub fn new(
+        frame: &'a dyn VideoPlanes,
+        x0: u32,
+        width: u32,
+    ) -> Result<Columns<'a>, RenderError> {
+        todo!("M3.14 unit (a)")
+    }
+
+    /// The frame viewed.
+    pub fn frame(&self) -> &'a dyn VideoPlanes {
+        self.frame
+    }
+
+    /// The view's first column, in pixels.
+    pub fn x0(&self) -> u32 {
+        self.x0
+    }
+
+    /// The view's width, in pixels.
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// The Copier's planes of the whole picture (`copied.planes`), moved
+    /// to the view's first column and cut to its size: path B's planes
+    /// for [`Uploader::upload_from_buffer`] (M3 plan 15, D71). It reads no
+    /// buffer and touches no device.
+    #[expect(unused_variables, reason = "M3.14 unit (a) writes the body")]
+    pub fn buffer_planes(&self, planes: &[BufferPlane]) -> Result<Vec<BufferPlane>, RenderError> {
+        todo!("M3.14 unit (a)")
+    }
+}
+
+/// The frame's layout and color, the view's size, and each plane's bytes
+/// from the view's first column at the frame's stride.
+impl VideoPlanes for Columns<'_> {
+    fn layout(&self) -> &PixelLayout {
+        todo!("M3.14 unit (a)")
+    }
+
+    fn size(&self) -> (u32, u32) {
+        todo!("M3.14 unit (a)")
+    }
+
+    #[expect(unused_variables, reason = "M3.14 unit (a) writes the body")]
+    fn plane(&self, index: usize) -> Option<PlaneData<'_>> {
+        todo!("M3.14 unit (a)")
+    }
+
+    fn color(&self) -> &ColorInfo {
+        todo!("M3.14 unit (a)")
+    }
+}
+
 fn shapes(
     gpu: &Gpu,
     frame: &dyn VideoPlanes,
@@ -939,4 +1017,31 @@ fn check_plane(
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    #[ignore = "M3.14 unit (a)"]
+    fn columns_are_their_cut_outs_row_for_row() {
+        todo!()
+    }
+
+    #[test]
+    #[ignore = "M3.14 unit (a)"]
+    fn a_view_two_columns_off_is_not_its_cut_out() {
+        todo!()
+    }
+
+    #[test]
+    #[ignore = "M3.14 unit (a)"]
+    fn buffer_planes_left_unshifted_are_not_the_halfs() {
+        todo!()
+    }
+
+    #[test]
+    #[ignore = "M3.14 unit (a)"]
+    fn the_lrvs_right_half_ends_inside_the_copiers_buffer() {
+        todo!()
+    }
 }

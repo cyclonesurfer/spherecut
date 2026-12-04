@@ -98,6 +98,12 @@ pub struct VideoRequest {
     /// keep: the packet that ends a catch-up and every packet after it go
     /// in whole, until the next [`catch_up`](VideoDecode::catch_up).
     pub rearm_skip: Option<RearmSkip>,
+    /// The player stream that asks, by its place in what was opened (the
+    /// frame cache's key for it), or `None` outside the player. Decoders
+    /// ignore it; a test backend may key a member's cost on it, since two
+    /// members over one stream ask for the same `stream` (M3 plan 22.3,
+    /// amendment 6).
+    pub place: Option<usize>,
     /// Tests only: fail a frame as the device would.
     #[cfg(feature = "fault-injection")]
     pub fault: Option<FaultPlan>,
@@ -114,6 +120,7 @@ impl Default for VideoRequest {
             vaapi_drain: VaapiDrain::Off,
             interrupt: Arc::new(AtomicBool::new(false)),
             rearm_skip: None,
+            place: None,
             #[cfg(feature = "fault-injection")]
             fault: None,
         }
