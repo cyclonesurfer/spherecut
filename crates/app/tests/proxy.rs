@@ -2,9 +2,10 @@
 //! an export with proxies on reads the master; the viewer's proxy is the
 //! master downscaled; the toggle reopens at the same time and edits
 //! nothing; the proxy's steps, marks and media are the master's; an LRV
-//! opened alone is shown flat and offers its master; and the lookup finds
-//! an LRV missing, paired by name only, unfit or verified, the one test
-//! here that writes its synth files in this binary rather than in the
+//! opened alone is shown flat and offers its master; a master whose
+//! lenses don't lock stays its lenses; and the lookup finds an LRV
+//! missing, paired by name only, unfit or verified, the one test here
+//! that writes its synth files in this binary rather than in the
 //! library's tests.
 //!
 //! `an_export_with_proxies_on_decodes_the_master` comes first, so that it
@@ -42,6 +43,7 @@ use spherecut_core::project::{
 };
 use spherecut_core::video::VideoPlanes;
 use spherecut_core::{FrameRate, StopToken, Time};
+use spherecut_export::source::Refusal;
 use spherecut_media::backend::{
     FallbackReason, FfmpegBackend, HwKind, MediaBackend, NextFrame, SeekMode, VideoFrame,
     VideoRequest,
@@ -767,6 +769,60 @@ fn an_lrv_opened_alone_is_flat_and_offers_its_master() {
     );
     let why = must_fail("an LRV with no master offers it", offers_master(&h));
     eprintln!("an LRV with no master: {why}");
+    finish(h);
+}
+
+/// A master whose lenses don't lock isn't switched to its LRV (M3 plan
+/// 13.2 and 13.5; plan 15, D71): `insv_lrv_stss()`'s master, its lens
+/// 1's keyframes on other frames than lens 0's, beside an LRV verified
+/// as its copy and fit, opened with proxies on until the lookup has
+/// verified its LRV, its lock has answered and its project is made, and
+/// [`MAKING_STEPS`] further steps: no proxy is in force, the player
+/// holds the master with its lock refused on "stss", the LockRefused
+/// notice is up, the view is raw (its lenses, not stitched), and the
+/// export window shows the export's refusal of the pair in its words for
+/// "stss" with Start off.
+///
+/// Control: `insv_lrv()`'s master, whose lenses lock, opened in the same
+/// window plays its LRV, and the same check of it fails.
+#[test]
+fn a_master_whose_lenses_dont_lock_stays_its_lenses() {
+    let _t = timed("a_master_whose_lenses_dont_lock_stays_its_lenses");
+    let refused = common::insv_lrv_stss();
+    let master = refused.master.as_path();
+    let lrv = refused.lrv.as_deref().unwrap();
+    let files = common::insv_lrv();
+    let gpu = common::gpu();
+    let (_rs, mut h) = window(&gpu, master);
+    let what = "its LRV verified, its lock answered and its project made";
+    until(&mut h, what, |s| {
+        let verified = matches!(
+            &s.proxy_found,
+            Some((p, Found::Verified(l))) if p == master && l.path == lrv
+        );
+        let answered = s
+            .snapshot
+            .lock
+            .is_some_and(|l| l.status != LockStatus::Pending);
+        verified && answered && s.reframe.doc.is_some()
+    });
+    for _ in 0..MAKING_STEPS {
+        h.step();
+        common::pace(Duration::from_millis(5));
+    }
+    as_its_lenses(&h.state().state, master, "stss").unwrap();
+    let words = Refusal::LensesDontLock { field: "stss" }.message(master);
+    export_refuses(&mut h, &words).unwrap();
+    eprintln!("the export window: {words}");
+
+    // Control: a master whose lenses lock plays its LRV.
+    open_another(&mut h, &files.master);
+    common::until_proxied(&mut h);
+    let why = must_fail(
+        "insv_lrv()'s master shown as its lenses",
+        as_its_lenses(&h.state().state, &files.master, "stss"),
+    );
+    eprintln!("a master whose lenses lock: {why}");
     finish(h);
 }
 
@@ -1653,6 +1709,63 @@ fn no_project(s: &AppState) -> Result<(), String> {
         format!("{} as {what}", m.path.display())
     });
     Err(format!("a project is open, of {of:?}"))
+}
+
+/// Whether `s` shows `master` as its lenses for a lock refused on
+/// `field`: no proxy in force, the player on the master with its lock
+/// refused on `field`, the LockRefused notice up, and the raw view, not
+/// stitched.
+fn as_its_lenses(s: &AppState, master: &Path, field: &str) -> Result<(), String> {
+    if let Some(p) = &s.proxy {
+        return Err(format!(
+            "a proxy is in force, {} (failed {})",
+            p.lrv.path.display(),
+            p.failed
+        ));
+    }
+    if s.snapshot.path.as_deref() != Some(master) {
+        return Err(format!("the player holds {:?}", s.snapshot.path));
+    }
+    match s.snapshot.lock.map(|l| l.status) {
+        Some(LockStatus::Refused { field: f }) if f == field => {}
+        other => return Err(format!("the lock is {other:?}, not refused on {field}")),
+    }
+    if s.notices.get(&NoticeKind::LockRefused).is_none() {
+        return Err("no LockRefused notice".to_owned());
+    }
+    if !s.raw_view() || s.stitched() {
+        return Err(format!(
+            "raw view {}, stitched {}",
+            s.raw_view(),
+            s.stitched()
+        ));
+    }
+    Ok(())
+}
+
+/// Whether the export window, opened and closed again, shows `words`
+/// with Start off, and its Start, clicked while off, starts nothing, as
+/// `tests/stitch.rs` asks of a refused lock.
+fn export_refuses(h: &mut H, words: &str) -> Result<(), String> {
+    h.key_press_modifiers(Modifiers::COMMAND, Key::E);
+    h.step();
+    assert!(h.state().state.export.open);
+    let shown = h.query_by_label(words).is_some();
+    let start = h.get_by_label("Start");
+    let off = start.accesskit_node().is_disabled();
+    if off {
+        start.click();
+        h.step();
+    }
+    let ran = h.state().state.export.running();
+    h.get_by_label("Close").click();
+    h.step();
+    match (shown, off, ran) {
+        (true, true, false) => Ok(()),
+        _ => Err(format!(
+            "the words shown {shown}, Start off {off}, ran {ran}"
+        )),
+    }
 }
 
 /// The Lenses notice of an LRV opened alone beside its verified master:

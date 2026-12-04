@@ -223,6 +223,22 @@ pub fn insv_lrv_unfit() -> &'static InsvFiles {
     })
 }
 
+/// [`insv_lrv`]'s spec with synth's `InsvFault::StssDiffer` in its
+/// master: lens 1's keyframes fall on other frames than lens 0's, so
+/// that the pair's lock is refused on "stss", beside an LRV of the same
+/// records and length, verified as its copy and fit (M3 plan 13.2, 13.5
+/// and 15). Written once a binary, into a folder of its own.
+pub fn insv_lrv_stss() -> &'static InsvFiles {
+    static FILES: OnceLock<InsvFiles> = OnceLock::new();
+    FILES.get_or_init(|| {
+        let spec = InsvSpec {
+            fault: Some(InsvFault::StssDiffer),
+            ..lrv_spec()
+        };
+        written("insv_lrv_stss()", &spec, "insv-lrv-stss")
+    })
+}
+
 /// [`insv_lrv`]'s LRV alone: the spec written again into a folder of its
 /// own and its master removed, so that the LRV's name implies a master
 /// that isn't there (D80). Written once a binary.

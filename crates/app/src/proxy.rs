@@ -1,16 +1,18 @@
 //! The LRV proxy in the window (M3 plan 15, D71 and D80): the lookup in
 //! the Info pane's probe job, which finds the LRV beside a camera's master
 //! by name and has camera's `verify_companion` check its record 4; the
-//! switch to the proxy once the master pair has opened, both lenses'
-//! infos are in and the making has read the first, which can be before
-//! the project exists (the project is made on the master's info either
-//! way), as a lock group of two members over the LRV's one stream, each
-//! showing its half by media's half rule on camera's table
+//! switch to the proxy, as a lock group of two members over the LRV's one
+//! stream, each showing its half by media's half rule on camera's table
 //! (`media::lrv::columns_of`, on the camera the master's probe read and
-//! the order the pair opened in, before the project is made and after);
-//! every reading Pat steps, marks or sees on the master's frame grid; the
-//! proxies setting and the View menu's toggle, which reopen the player at
-//! the same time with no edit; the notices; and an LRV opened alone.
+//! the order the pair opened in, before the project is made and after),
+//! once the master pair has opened and locked, both lenses' infos are in
+//! and the making has read the first, which can be before the project
+//! exists (the project is made on the master's info either way), and
+//! never for a master whose lenses don't lock, which stays its lenses
+//! with the lock's notice; every reading Pat steps, marks or sees on the
+//! master's frame grid; the proxies setting and the View menu's toggle,
+//! which reopen the player at the same time with no edit; the notices;
+//! and an LRV opened alone.
 //!
 //! What the module holds, by M3 plan 15 and D71: what the lookup found of
 //! a file's LRV ([`Found`]) and the fit's rule that an LRV must keep to
@@ -704,11 +706,20 @@ fn failed(s: &mut AppState) -> bool {
 /// The switch to the file's verified LRV, with proxies on: when the
 /// player holds the camera pair the window opened last, the lookup
 /// verified an LRV for that file, no proxy is in force or failed for it,
-/// and the making has read the master's info (both lenses' infos in and
-/// the making past its wait; `Controls::make_from_the_proxy` skips
-/// both). The LRV opens as a group of two members over its one stream,
-/// each showing its half's columns in the source's order, at the time
-/// the master was at, playing if it played.
+/// the pair's lenses have locked, and the making has read the master's
+/// info (both lenses' infos in and the making past its wait). A lock
+/// still pending waits; a refused one never switches, so the master
+/// stays shown as its lenses with the lock's notice, and the export
+/// window's refusal stands (M3 plan 13.2, 13.5), where the LRV's group,
+/// whose members share one stream, would always lock and hide both.
+/// `Controls::make_from_the_proxy` skips both waits, the lock's and the
+/// making's, never a refusal: the control (b) it serves
+/// (`the_proxys_steps_marks_and_media_are_the_masters`) passed when it
+/// waited for the lock, its switch then coming after the making's read.
+/// The
+/// LRV opens as a group of two members over its one stream, each showing
+/// its half's columns in the source's order, at the time the master was
+/// at, playing if it played.
 fn to_proxy(s: &mut AppState) {
     let Some((master, tracks)) = s.camera_pair.clone() else {
         return;
@@ -726,6 +737,12 @@ fn to_proxy(s: &mut AppState) {
     let master_info = info(tracks[0]).cloned();
     let side = |track: usize| info(track).map(|i| i.size.0);
     let master_sides = side(tracks[0]).zip(side(tracks[1])).map(|(a, b)| [a, b]);
+    let lock = s.snapshot.lock.as_ref().map(|l| l.status);
+    let refused = matches!(lock, Some(LockStatus::Refused { .. }));
+    let locked = lock == Some(LockStatus::Locked);
+    if refused || !(locked || s.controls.make_from_the_proxy) {
+        return;
+    }
     let read = master_info.is_some() && info(tracks[1]).is_some() && !s.reframe.making_opening();
     if !read && !s.controls.make_from_the_proxy {
         return;
