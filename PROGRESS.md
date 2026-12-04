@@ -7750,8 +7750,9 @@ Picture 7 is unit (c)'s golden row. All are in
 not in the repo. Sent to Pat in
 `/mnt/project-files/spherecut/m314-stills/`: `1-clip8-on-its-lrv.png`
 (clip 8 on its LRV, paused at master frame #60, 00:00:02.002, the
-overlay's first line "h264 1664×832 yuvj420p full/709 · proxy · 29.97
-fps · Paused"), `2-view-menu.png` (the View menu over the same frame,
+overlay's first line, as its `.txt` gives it, "h264 1664×832 yuvj420p
+full/709 · proxy · 29.97 fps · Paused", cut at "29.97 f" in the PNG),
+`2-view-menu.png` (the View menu over the same frame,
 "Proxies (LRV)" ticked under "Raw lenses"), `3-clip8-on-the-master.png`
 (unticked: the master at #60, "hevc 3840×3840", no "proxy", nothing in
 Edit's history), `4-settings-row.png` (File ▸ Settings, "Play the LRV
@@ -7778,14 +7779,22 @@ now wrap left of their buttons, clear of them: the CPU adapter's
 warning, "playback will be slow", which M3.15's and M3.16's pictures
 show under its Copy and Dismiss buttons, reads clear from 2026-12-04
 (L17), and so does picture 5's offer. What is still cut off or
-overlaps, older than the slice: the overlay's first line runs past the
-viewer's right edge (it ends "29.97 f" in picture 1); the Info pane's
-last line is half hidden at the pane's edge; the mouse pointer is drawn
-over the overlay or the banners where the probe last clicked; the
-Curves pane's "Projection" row's "Rect" label overlaps its lane's
-start. No glyph is missing ("×" and "·" draw). In the window here the
-master's 8K frame took 3.400 to 3.974 s to show after a toggle, in
-software, and the LRV's 0.451 to 0.456 s.
+overlaps, older than the slice: the overlay's first line, its decode
+line and its render line run past the viewer's right edge (in picture
+1 they end "29.97 f", "decoded 0.0 fps (0.0" and "skipped 29/2";
+picture 6's one-track decode line fits), so a decoded rate's share of
+what playing needs ("1.13× needed" in picture 4, "0.25×" in picture 5)
+is read from the picture's `.txt`, AccessKit's words, not from the PNG,
+which ends at "fps ("; the Info pane's last line is half hidden at the
+pane's edge; the mouse pointer is drawn over the overlay or the banners
+where the probe last clicked; the Curves pane's "Projection" row's
+"Rect" label overlaps its lane's start. No glyph is missing ("×" and
+"·" draw). In the window here, in software, the master's 8K frame
+showed 3.400 to 3.974 s after a toggle and the LRV's 0.451 to 0.456 s,
+each timed by the probe from the step after the click to the frame
+shown; from the click itself, the first toggle off took 4.196 s to the
+master's frame, and the toggle on 0.926 s to the LRV's, the View menu's
+opening with it.
 
 - **The types (fb37849; 22 files, 545 lines added and 2 removed).**
   playback's `LockSpec.columns`, media's `VideoRequest.place` and
@@ -8122,9 +8131,14 @@ round's groups at their tips and by the merge at 3e4857b:
     (real 8.361 s) before the round's comment change, 7.71 to 8.49 s in
     ten earlier runs, 7.85 s at the merge, against its 10.0 s; the
     packed and mismatched tests 20 times each, 0 failures (41.7 s and
-    41.2 s); render's `tests/upload.rs` 20.23 s once, with L23's I422
-    cases (9.55 to 10.29 s in unit (d)'s runs; not measured against a
-    before in one session).
+    41.2 s); render's `tests/upload.rs`, with L23's I422 cases, 9.40
+    to 9.83 s in three runs alone at e4b813b against 8.96 to 9.85 s at
+    f5a2a5e, the two taken in turn in one session by the docs review's
+    fix, so the cases cost nothing measurable (9.15 s at the merge,
+    9.81 to 10.42 s in four more runs at e4b813b, 9.55 to 10.29 s in
+    unit (d)'s runs; the engine group's one 20.23 s, real 60.1 s with
+    its build, ran while the other lane timed its window tests on the
+    same four cores).
   - (b) `tests/proxy.rs`, 8 tests (6 in unit (d)'s): 24.93, 25.11 and
     25.69 s (real 25.44 to 26.15 s) with a process sampler showing
     nothing else running, 26.24 to 27.33 s in three unsampled runs the
@@ -8135,11 +8149,12 @@ round's groups at their tips and by the merge at 3e4857b:
     (slowest steps 51.82 to 57.64, 79.97 to 86.66 and 79.97 to 90.46 ms
     by leg against 250 ms), 6.721 s at ef32dd5 and 6.737 s at the merge,
     against its 7.9 s. The app's lib, 137 tests.
-  - (c) `tier2_lrv`'s Tier 1 1.25 s (real 1.498 s) at 6578979 and 1.18 s
-    at the merge, against its 1.7 s; `tier2_playback`'s 11.56 s (real
-    11.921 s; 14 passed, 14 ignored) at d277a6e and 11.99 s at the
-    merge, its halves alone seek 2.92 s, packed proxy 2.63 s and truth
-    1.83 s.
+  - (c) `tier2_lrv`'s Tier 1 1.25 s (real 1.498 s) at 6578979, 1.37 s in
+    the run before it that rebuilt the binary, 1.16 s at d277a6e, 1.18 s
+    at the merge and 1.22 to 1.30 s in three runs at e4b813b, against
+    its 1.7 s; `tier2_playback`'s 11.56 s (real 11.921 s; 14 passed, 14
+    ignored) at d277a6e and 11.99 s at the merge, its halves alone seek
+    2.92 s, packed proxy 2.63 s and truth 1.83 s.
   - Beside them at the merge: tests/stitch.rs 68.94 s, stitch_pane.rs
     45.73 s and smoke.rs 64.59 s, one run each.
 - `cargo xtask check --merge` at 48bf48f: real 34m56.9s, 188 result
@@ -11142,10 +11157,8 @@ each slice's merge sweeps the list.
   24.93 to 27.33 s alone against its printed `BUDGET_S` of 31, its time
   W4's (`an_export_with_proxies_on_decodes_the_master`), L1's legs about
   1.6 s of the growth, and `never_blocks_proxy` 6.40 to 6.74 s against
-  its 7.9 s; render's `tests/upload.rs` took 20.23 s once with L23's
-  I422 cases, against 9.55 to 10.29 s in unit (d)'s runs, never compared
-  in one session. No one-session total was taken after the round. The
-  row stays at 5 s on paper with the overrun named, for the card at M3's
+  its 7.9 s. No one-session total was taken after the round. The row
+  stays at 5 s on paper with the overrun named, for the card at M3's
   end, and whether W4 joins the heavy set is Pat's question (plan
   amendment 17). No check was cut and no fixture shrunk. (as of
   2026-12-04)

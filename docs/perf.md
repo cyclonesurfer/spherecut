@@ -1906,5 +1906,7 @@ row at `GATE` 0.7836 (the lowest median less 3 times the largest σ,
 0.7835504, rounded up), each pair's median at least it and clip 9's two
 controls judged at the gate in force, `GATE` once set, so that a gated
 run that measures no control fails. The binary's three Tier 1 tests
-finished in 1.13 to 1.35 s over the slice's runs (1.25 s and 1.18 s at
-the fix round's tips), under its printed 1.7 s.
+finished in 1.13 to 1.37 s over the slice's runs and its fix round's
+(1.16 s at d277a6e; 1.37 s and 1.25 s at 6578979, the first of them
+the run that rebuilt the binary; 1.18 s at the merge; 1.22 to 1.30 s
+in three runs at e4b813b), under its printed 1.7 s.

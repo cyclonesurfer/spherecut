@@ -3105,23 +3105,24 @@ or find the symbol); an amendment's are at its own date.*
       test by test; its first 43.0 s, which took the base's times from another day's check log, is
       withdrawn. No one-session total was taken after the fix round; its binaries: the lock suite
       (38 tests) 8.37 s against 8.01 s before L25's change to its words, and its 10.0 s; render's
-      `tests/upload.rs` 20.23 s once, with L23's I422 cases (9.55 to 10.29 s in unit (d)'s runs,
-      never measured against a before in one session); the app's `tests/proxy.rs` (8 tests) 24.93 to
-      25.69 s with nothing else running, 26.24 to 27.33 s in three runs the same hour and 25.97 s at
-      the merge, against its printed `BUDGET_S` of 31, its time in each run W4's (25.690 s in one),
-      L1's legs about 1.6 s of it; `never_blocks_proxy` 6.397 to 6.551 s and 6.737 s at the merge,
-      against its 7.9 s (8.1 before the round); `tier2_lrv`'s Tier 1 1.18 to 1.25 s against its 1.7
-      s; `tier2_playback` 11.56 s at d277a6e and 11.99 s at the merge, its LRV halves the seek 2.92
-      s, the packed proxy 2.63 s and the truth 1.83 s. The row stays at 5 s on paper with the
-      overrun named, looked at again when M3 is done, beside amendments 12 to 16's; M3's sum on
-      paper is unchanged, no check was cut and no fixture shrunk. Whether W4 joins the heavy set is
-      Pat's question. `cargo xtask check --merge` at 48bf48f took 34m56.9s, 2417 passed and 87
-      ignored, against 29m46s at eb8f8cb (2377 and 84): 311 s more, the three new binaries 34.3 s of
-      it (`proxy` 25.84 s, `never_blocks_proxy` 7.25 s, `tier2_lrv` 1.20 s) and about 6.5 s their
-      build, the heavy set 426 s against 355 s (41 s of it `rig_fit_e2e`'s line rebuilding nine
-      crates), and most of the rest in binaries the slice didn't touch, read as the box's speed.
-      `cargo xtask props --base eb8f8cb` at 48bf48f: 17 targets at 100,000 cases, 0 failed, 1688.4
-      s. The fix round's growth came after both runs, and neither has measured it.
+      `tests/upload.rs`, with L23's I422 cases, 9.40 to 9.83 s against 8.96 to 9.85 s at f5a2a5e,
+      the two taken in turn in one session (9.15 s at the merge, 9.55 to 10.29 s in unit (d)'s runs;
+      one run of 20.23 s beside the other lane's window tests); the app's `tests/proxy.rs` (8 tests)
+      24.93 to 25.69 s with nothing else running, 26.24 to 27.33 s in three runs the same hour and
+      25.97 s at the merge, against its printed `BUDGET_S` of 31, its time in each run W4's (25.690
+      s in one), L1's legs about 1.6 s of it; `never_blocks_proxy` 6.397 to 6.551 s and 6.737 s at
+      the merge, against its 7.9 s (8.1 before the round); `tier2_lrv`'s Tier 1 1.16 to 1.37 s
+      against its 1.7 s; `tier2_playback` 11.56 s at d277a6e and 11.99 s at the merge, its LRV
+      halves the seek 2.92 s, the packed proxy 2.63 s and the truth 1.83 s. The row stays at 5 s on
+      paper with the overrun named, looked at again when M3 is done, beside amendments 12 to 16's;
+      M3's sum on paper is unchanged, no check was cut and no fixture shrunk. Whether W4 joins the
+      heavy set is Pat's question. `cargo xtask check --merge` at 48bf48f took 34m56.9s, 2417 passed
+      and 87 ignored, against 29m46s at eb8f8cb (2377 and 84): 311 s more, the three new binaries
+      34.3 s of it (`proxy` 25.84 s, `never_blocks_proxy` 7.25 s, `tier2_lrv` 1.20 s) and about 6.5
+      s their build, the heavy set 426 s against 355 s (41 s of it `rig_fit_e2e`'s line rebuilding
+      nine crates), and most of the rest in binaries the slice didn't touch, read as the box's
+      speed. `cargo xtask props --base eb8f8cb` at 48bf48f: 17 targets at 100,000 cases, 0 failed,
+      1688.4 s. The fix round's growth came after both runs, and neither has measured it.
     - **22.1's M3.14 row.** It depends on M3.10, but was built on M3.15's tip, so it merges after
       M3.15. Its done-when, as held: rung 6 through the app's viewer with its control (above);
       `lrv_packed_vs_pair` with its control; the frame-map and `Columns` properties at 100,000 cases
@@ -3135,10 +3136,11 @@ or find the symbol); an amendment's are at its own date.*
       reviewed change of its own (above); and on odin, pending, `zero_copy_lrv_matches_copy`, the
       stitched LRV seek p95 < 150 ms, clip 8's LRV at 0 dropped, and `lrv_packed_vs_pair` on RADV.
       What Pat sees, "8K clips scrub on the LRV; a proxy toggle", was shown in a kittest window on
-      clip 8 with software decode (the overlay read 67.6 decoded fps, 1.13 times what it needs, on
-      the LRV, against 14.9 to 15.8 fps, 0.25 to 0.26 times, on the master; after a toggle the LRV
-      showed in 0.451 to 0.456 s and the master in 3.400 to 3.974 s), not yet in a window on Pat's
-      desktop.
+      clip 8 with software decode (the overlay read, by AccessKit, 67.6 decoded fps, 1.13 times what
+      it needs, on the LRV, against 14.9 to 15.8 fps, 0.25 to 0.26 times, on the master; after a
+      toggle the LRV showed in 0.451 to 0.456 s and the master in 3.400 to 3.974 s, timed from the
+      step after the click, and from the click itself the first toggle off took 4.196 s and a toggle
+      on, with the View menu's opening, 0.926 s), not yet in a window on Pat's desktop.
     - **Handed on.** To odin, with M3.11's run: four rows, `zero_copy_lrv_matches_copy`, clip 8's
       LRV in `bench_playback_x5_stitched`, `bench_seek_lrv_stitched` and `lrv_packed_vs_pair` on
       RADV (D32's other-driver rule), the drop and seek benches on path B with their frames counted
@@ -3173,18 +3175,17 @@ or find the symbol); an amendment's are at its own date.*
       under another source is held by code reading only. No Tier 1 playback test reaches
       `copy_out`'s columns branch, `upload_on_device`'s download for a member with columns or
       import's guard. `bench_playback_x5_stitched`'s twin arm has no path B check, and a gated
-      `lrv_matches_master` run missing some pairs but holding clip 9 passes. render's
-      `tests/upload.rs` took 20.23 s once in the round, against 9.55 to 10.29 s in unit (d)'s runs,
-      never compared in one session. The banners' 4-point margins and the offer's shorter words, for
-      Pat to look at; every window test on lavapipe now shows the CPU adapter's banner on two rows,
-      which a future layout floor at 960 × 600 should count. A rule for how many runs, on a box
-      checked quiet, set a printed budget (`tests/proxy.rs` ran 24.7 to 27.3 s in the round's runs
-      alone, about 10 %). The goldens' driver drift: 34 render and 5 cli golden entries were blessed
-      on Mesa 25.2.8-0ubuntu0.24.04.4 and the box runs .5, so their same-driver holds don't run
-      here; re-blessing them in a commit of their own or recording the strict holds off until then
-      is the choice. `docs/research/m3/lrv.md:29-31` names `media::lrv::columns`, true, where
-      `columns_of` is the one path. An unknown proxies word in the settings file drops every stored
-      setting, as for every setting (H9).
+      `lrv_matches_master` run missing some pairs but holding clip 9 passes. The banners' 4-point
+      margins and the offer's shorter words, for Pat to look at; every window test on lavapipe now
+      shows the CPU adapter's banner on two rows, which a future layout floor at 960 × 600 should
+      count. A rule for how many runs, on a box checked quiet, set a printed budget
+      (`tests/proxy.rs` ran 24.7 to 27.3 s in the round's runs alone, about 10 %). The goldens'
+      driver drift: 34 render and 5 cli golden entries were blessed on Mesa 25.2.8-0ubuntu0.24.04.4
+      and the box runs .5, so their same-driver holds don't run here; re-blessing them in a commit
+      of their own or recording the strict holds off until then is the choice.
+      `docs/research/m3/lrv.md:29-31` names `media::lrv::columns`, true, where `columns_of` is the
+      one path. An unknown proxies word in the settings file drops every stored setting, as for
+      every setting (H9).
     - **Changed in place.** The header's paragraph on section 0 (the items run 1 to 17); 2's samples
       line and 4.4's cloud command (the path); 4.2's rung 6 (its reading and floor); 4.3's P-TRK LRV
       clause (offset 0); 5.1's callers of camera's readers; 11.1's "No proxy field"; 13.5's callers;
