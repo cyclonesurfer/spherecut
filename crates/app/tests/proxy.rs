@@ -25,11 +25,13 @@ use egui::{Key, Modifiers, Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use image::RgbaImage;
-use spherecut_app::notices::{Notice, NoticeAction, NoticeKind, PLAY_LRV};
+use spherecut_app::notices::{
+    LENSES_PROXY, Notice, NoticeAction, NoticeKind, OPEN_MASTER, PLAY_LRV,
+};
 use spherecut_app::proxy::{self, Found};
 use spherecut_app::settings::Proxies;
 use spherecut_app::transport::frame_number;
-use spherecut_app::viewer::DrawKey;
+use spherecut_app::viewer::{DrawKey, ViewerResources};
 use spherecut_app::{AppState, SpherecutApp};
 use spherecut_core::blocking::{OnBlock, mark_ui_thread_with, unmark_ui_thread};
 use spherecut_core::project::{
@@ -59,10 +61,10 @@ use spherecut_testkit::control::must_fail;
 /// The binary's budget, in seconds: its share of M3 plan 19.6's "LRV
 /// ≤ 5 s" row is 2.5 s, which its windows can't meet on lavapipe. Set
 /// from three runs of the binary alone on the cloud machine (4 cores,
-/// lavapipe), its tests side by side: 19.34, 19.92 and 19.87 s (real
-/// 19.69, 20.35 and 20.31 s), the largest plus 20 %, rounded up. It is
+/// lavapipe), its tests side by side: 23.80, 21.09 and 21.86 s (real
+/// 24.18, 21.49 and 22.26 s), the largest plus 20 %, rounded up. It is
 /// printed against, never enforced.
-const BUDGET_S: f64 = 24.0;
+const BUDGET_S: f64 = 29.0;
 
 /// When the binary's first test began.
 static BEGAN: OnceLock<Instant> = OnceLock::new();
@@ -229,6 +231,9 @@ fn an_export_with_proxies_on_decodes_the_master() {
 /// `Controls::proxy_halves_swapped` set and the proxy opened again (the
 /// proxies turned off and on): the window's picture must miss step 1 and
 /// step 2, and step 3 reads lens 1 for member 0.
+///
+/// It prints the steps the master's making takes from its open, which
+/// W5 waits as [`MAKING_STEPS`].
 #[test]
 fn rung6_the_viewers_proxy_is_the_master_downscaled() {
     let _t = timed("rung6_the_viewers_proxy_is_the_master_downscaled");
@@ -237,6 +242,8 @@ fn rung6_the_viewers_proxy_is_the_master_downscaled() {
     let at = FrameRate::FPS_29_97.frame_to_time(7).unwrap();
     let gpu = common::gpu();
     let (rs, mut h) = window(&gpu, master);
+    let making = made(&mut h);
+    eprintln!("the master's making took {making} steps from its open");
     common::until_proxied(&mut h);
     let (key, image, vp) = shown_at(&mut h, &rs, at);
     let s = &h.state().state;
@@ -654,10 +661,67 @@ fn the_proxys_steps_marks_and_media_are_the_masters() {
     finish(h);
 }
 
+/// W1's master's making, in the steps it printed from its open in three
+/// runs alone, the window's first pass among them: W5 steps as many past
+/// a lone LRV's first picture, by when a master's project is made.
+const MAKING_STEPS: u64 = 6;
+
+/// W5 (M3 plan 15, D80; app map 2.11): an LRV opened alone is shown flat
+/// and offers its master. `insv_lrv()`'s LRV opened by itself, beside its
+/// master: once a picture shows and [`MAKING_STEPS`] further steps, no
+/// project is made, the view is raw (its two halves side by side, flat),
+/// and the Lenses notice says [`LENSES_PROXY`] with the button
+/// [`OPEN_MASTER`]; the button opens the master, whose project is made
+/// and whose LRV then plays in its place.
+///
+/// Controls: (a) the master opened directly in this window has a project
+/// by the same wait, so the no-project check fails; (b) `lone_lrv()`, an
+/// LRV with no master beside it, gives the notice with
+/// [`proxy::LONE_NO_MASTER`] and no button, so the offer's check fails.
 #[test]
-#[ignore = "M3.14 unit (b)"]
 fn an_lrv_opened_alone_is_flat_and_offers_its_master() {
-    todo!()
+    let _t = timed("an_lrv_opened_alone_is_flat_and_offers_its_master");
+    let files = common::insv_lrv();
+    let (master, lrv) = (files.master.as_path(), files.lrv.as_deref().unwrap());
+    let lone = common::lone_lrv();
+    let gpu = common::gpu();
+    let (rs, mut h) = window(&gpu, lrv);
+    until_alone(&mut h, &rs, lrv);
+    no_project(&h.state().state).unwrap();
+    assert!(h.state().state.raw_view(), "the LRV shown flat");
+    offers_master(&h).unwrap();
+    // The button opens the master, and its LRV plays in its place.
+    h.get_by_label(OPEN_MASTER).click();
+    h.step();
+    until(&mut h, "the master's open", |s| {
+        s.snapshot.path.as_deref() == Some(master)
+    });
+    common::until_project(&mut h);
+    common::until_proxied(&mut h);
+    assert_eq!(h.state().state.player_file(), Some(master));
+
+    // Control (a): the master opened directly makes its project.
+    open_another(&mut h, master);
+    until_alone(&mut h, &rs, master);
+    let why = must_fail(
+        "the master opened directly makes no project",
+        no_project(&h.state().state),
+    );
+    eprintln!("the master opened directly: {why}");
+
+    // Control (b): an LRV with no master beside it.
+    open_another(&mut h, lone);
+    until_alone(&mut h, &rs, lone);
+    no_project(&h.state().state).unwrap();
+    let n = h.state().state.notices.get(&NoticeKind::Lenses).cloned();
+    let n = n.expect("the lone LRV's Lenses notice");
+    assert_eq!(
+        n.impact,
+        format!("{LENSES_PROXY}; {}", proxy::LONE_NO_MASTER)
+    );
+    let why = must_fail("an LRV with no master offers it", offers_master(&h));
+    eprintln!("an LRV with no master: {why}");
+    finish(h);
 }
 
 /// The lookup (M3 plan 15, D71, D80), on the binary's own fixtures and
@@ -1471,4 +1535,87 @@ fn trusted(path: &Path) -> Found {
         frames,
         offset: Time::ZERO,
     })
+}
+
+/// Step until the window's open master has its project, counting the
+/// steps from its open: the context's passes, since the open is the
+/// window's first pass and the harness's build runs more.
+fn made(h: &mut H) -> u64 {
+    while h.state().state.reframe.doc.is_none() {
+        h.step();
+        assert!(h.ctx.cumulative_pass_nr() < 2000, "no project");
+        common::pace(Duration::from_millis(5));
+    }
+    h.ctx.cumulative_pass_nr()
+}
+
+/// `file`'s probe answered, a picture of it drawn, and [`MAKING_STEPS`]
+/// further steps: by then a master's project is made. The picture is
+/// the raw view's, flat, while the window shows one, which
+/// `common::until_shown` never sees, since it waits for a projection;
+/// otherwise as `until_shown` waits for it.
+fn until_alone(h: &mut H, rs: &egui_wgpu::RenderState, file: &Path) {
+    until(h, "the probe's answer", |s| {
+        s.probed.as_ref().is_some_and(|(p, _)| p == file)
+    });
+    if h.state().state.raw_view() {
+        common::step_until(h, WAIT, "the raw view drawn", |_| raw_drawn(rs));
+    } else {
+        common::until_shown(h, rs);
+    }
+    for _ in 0..MAKING_STEPS {
+        h.step();
+        common::pace(Duration::from_millis(5));
+    }
+}
+
+/// Whether no project is open.
+fn no_project(s: &AppState) -> Result<(), String> {
+    use spherecut_core::project::Source;
+    let Some(doc) = &s.reframe.doc else {
+        return Ok(());
+    };
+    let of = doc.media().map(|m| {
+        let what = match &m.source {
+            Source::DualFisheye(_) => "a camera's pair",
+            Source::EacPair(_) => "a camera's EAC tracks",
+            Source::Equirect {} => "one equirect picture",
+        };
+        format!("{} as {what}", m.path.display())
+    });
+    Err(format!("a project is open, of {of:?}"))
+}
+
+/// The Lenses notice of an LRV opened alone beside its verified master:
+/// [`LENSES_PROXY`]'s words and the button [`OPEN_MASTER`], shown.
+fn offers_master(h: &H) -> Result<(), String> {
+    let s = &h.state().state;
+    let n = s
+        .notices
+        .get(&NoticeKind::Lenses)
+        .ok_or("no Lenses notice")?;
+    if n.impact != LENSES_PROXY {
+        return Err(format!("the Lenses notice says {:?}", n.impact));
+    }
+    if n.action != Some(NoticeAction::OpenMaster) {
+        return Err(format!("its button is {:?}", n.action));
+    }
+    if h.query_by_label(OPEN_MASTER).is_none() {
+        return Err(format!("no {OPEN_MASTER:?} button shows"));
+    }
+    Ok(())
+}
+
+/// Whether the raw view has drawn a picture in each of its columns.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test's read of the renderer lock, between frames"
+)]
+fn raw_drawn(rs: &egui_wgpu::RenderState) -> bool {
+    let r = rs.renderer.read();
+    let last = r
+        .callback_resources
+        .get::<ViewerResources>()
+        .map_or_else(Vec::new, ViewerResources::raw_last);
+    !last.is_empty() && last.iter().all(Option::is_some)
 }

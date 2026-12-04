@@ -452,16 +452,44 @@ fn file_name(path: &Path) -> String {
     )
 }
 
+/// What the Lenses notice of an LRV opened alone adds to
+/// [`crate::notices::LENSES_PROXY`] when it can't offer the master: its
+/// master isn't beside it, or the one there isn't verified as the file
+/// it was made from ([`Found::Lone`] unverified).
+pub const LONE_NO_MASTER: &str =
+    "its master isn't beside it, or isn't verified as the file it was made from";
+
 /// The notice the probe's answer raises for the file the player holds,
 /// `found` its LRV, on a plain open with proxies on: one not verified or
 /// unfit ([`missing_notice`], not toggled). Run from the tick beside
 /// [`AppState::proxy_found`].
+///
+/// An LRV opened alone ([`Found::Lone`]) gets the Lenses notice instead,
+/// whatever the setting, from here rather than from `source_notices`,
+/// which says nothing with no project: [`lone_notice`].
 pub(crate) fn found_notice(s: &mut AppState, found: &Found) {
+    if let Found::Lone { verified, .. } = found {
+        s.notices.push(lone_notice(*verified));
+        return;
+    }
     if s.settings.proxies != Proxies::WhenPresent {
         return;
     }
     if let Some(n) = missing_notice(found, false) {
         s.notices.push(n);
+    }
+}
+
+/// The Lenses notice of an LRV opened alone (M3 plan 15, D80; app map
+/// 2.11): [`crate::notices::LENSES_PROXY`], with the button that opens
+/// its master when the master is beside it and `verified` as its copy's,
+/// and otherwise no button and [`LONE_NO_MASTER`] after it.
+pub(crate) fn lone_notice(verified: bool) -> Notice {
+    use crate::notices::LENSES_PROXY;
+    if verified {
+        Notice::lenses(2, LENSES_PROXY).action(NoticeAction::OpenMaster)
+    } else {
+        Notice::lenses(2, &format!("{LENSES_PROXY}; {LONE_NO_MASTER}"))
     }
 }
 

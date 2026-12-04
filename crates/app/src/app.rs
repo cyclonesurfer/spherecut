@@ -1080,6 +1080,11 @@ impl AppState {
         if self.stitched() {
             return false;
         }
+        // An Insta360 LRV opened alone, with no project: flat, both
+        // halves of its one picture side by side (M3 plan 15, D80).
+        if self.reframe.doc.is_none() && self.player_file().is_some_and(crate::proxy::lrv_by_name) {
+            return true;
+        }
         self.columns() > 1
             || self.streams.iter().flatten().any(|i| {
                 !matches!(

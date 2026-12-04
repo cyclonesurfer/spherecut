@@ -96,6 +96,11 @@ pub(crate) const LENSES_UNSTITCHABLE: &str =
     "the table of cameras doesn't stitch this camera's files";
 /// A rig the builder or the packer refused.
 pub(crate) const LENSES_RIG: &str = "the rig they would be stitched through can't be built";
+/// An Insta360 LRV opened alone (M3 plan 15, D80): shown flat, both
+/// halves of its one picture, and no project made. Public, as the
+/// window's test reads it.
+pub const LENSES_PROXY: &str =
+    "an LRV: a recording's low-resolution copy, its two lenses side by side";
 
 /// The label of the button that takes the built-in table's geometry
 /// (M3 plan 11.4's "Use it?").

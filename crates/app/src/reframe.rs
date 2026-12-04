@@ -558,7 +558,13 @@ impl AppState {
             Pending::Open(path) => {
                 self.drop_doc();
                 self.open_media(path.clone(), vec![None]);
-                self.reframe.making = Some(Making::Opening(path));
+                // An Insta360 LRV opened alone makes no project (M3 plan
+                // 15, D80): it shows flat, its halves side by side, and
+                // its Lenses notice says so (`proxy::found_notice`),
+                // offering its master when the master is verified.
+                if !crate::proxy::lrv_by_name(&path) {
+                    self.reframe.making = Some(Making::Opening(path));
+                }
             }
             Pending::Close => {
                 self.drop_doc();
