@@ -12,7 +12,7 @@ reference, at the end.
 |---|---|
 | The UI stays at display refresh even when decode falls behind | `gui_decode_behind` (D40): with decode held to 20 fps on the default path, and with VA-API's frames copied on the noisy 5.7K 10-bit clip, the UI must present 90% of its frames with a p99 of at most 1.5 refresh periods and no blocking call on the UI thread, and its control, a UI that waits for each decoded frame, must fail those gates (on odin at 0b3ab9b, in three samples, run 0 passed and the control failed as it must, and run 1 failed each time, presenting 74 to 78% of the UI frames at a UI p99 of 92.7 to 122.3 ms: [`odin-0b3ab9b4d0.md`](../hw-reports/odin-0b3ab9b4d0.md):1752-1754, [`odin-0b3ab9b-behind-2.md`](../hw-reports/odin-0b3ab9b-behind-2.md):232-234 and [`odin-0b3ab9b-125.md`](../hw-reports/odin-0b3ab9b-125.md):232-234; with the VA-API drain (D79) at 6675318 run 1 passed, presenting 0.995 at a UI p99 of 18.4 ms against 0.75 and 110.3 ms with it off in the same session, [`stall-followup-2026-11-12/report.md`](../hw-reports/stall-followup-2026-11-12/report.md):31-38, and then 3 of 3, presenting 0.994 to 0.995 at 18.1 to 18.5 ms, [`stall-tier2-2026-11-12/report.md`](../hw-reports/stall-tier2-2026-11-12/report.md):18-20; odin's results below); beside it the GUI smoke run's frame times (`gui_smoke`, from M1), decode keeping up; and since M3.10 `gui_smoke`'s stitched run of the X5's clip 8 (8K30, the view turned 90° onto the seam), which must present 99% of the UI frames expected after its first second with each pass's own work at a p99 under one refresh period and the interval's p99 at most 1.5 periods (D53's reading of "UI p99 within refresh"), stitched at every pass: pending odin |
 | 5.7K30 raw or stitched footage plays in real time with hardware decode on odin and huginn | `bench_playback_realtime_5k7_8bit` and `bench_playback_realtime_5k7_10bit` (the gate, M1 slice 5), `bench_playback_stitched_samples`, `bench_samples_realtime_decode`, `bench_decode_hevc_4k_and_5k7`; the GUI smoke run from M1 slice 8; and since M3.10 `bench_playback_x5_stitched` (M3 plan 19.4), gated on the synthetic 2×2880² `.insv` at 29.97 played locked and stitched into 1920×1080 and 3840×2160 (both lenses on `Auto`'s hardware throughout, 0 dropped after the first second of 60 s in real time, and the GPU finishing 1.2 × 29.97 stitches or more in every full second of the unthrottled pass, one in flight, with no stall), with clip 3's 5.7K60 stitched rows recorded: pending odin |
-| 8K30 plays in real time, at least on proxies | `bench_playback_x5_raw`'s `Vulkan (Auto, zero copy)` rows (the app's path on odin); its copy rows and `bench_playback_realtime_8k_8bit` (copy path only) are recorded; and the decode rows on 8K samples and their LRV proxies (`bench_samples_realtime_decode`); and since M3.10 `gui_smoke`'s stitched run of clip 8 at 8K30 (above) and `bench_playback_x5_stitched`'s recorded 8K30 rows of clip 1 stitched at both sizes; and since M3.14 `bench_playback_x5_stitched`'s clip 8 LRV case, the X5's 8K30 take played on its LRV as the app's proxy, stitched and gated at 0 dropped on path B: pending odin |
+| 8K30 plays in real time, at least on proxies | `bench_playback_x5_raw`'s `Vulkan (Auto, zero copy)` rows (the app's path on odin); its copy rows and `bench_playback_realtime_8k_8bit` (copy path only) are recorded; and the decode rows on 8K samples and their LRV proxies (`bench_samples_realtime_decode`); and since M3.10 `gui_smoke`'s stitched run of clip 8 at 8K30 (above) and `bench_playback_x5_stitched`'s recorded 8K30 rows of clip 1 stitched at both sizes; and since M3.14 `bench_playback_x5_stitched`'s clip 8 LRV case, the X5's 8K30 take played on its LRV as the app's proxy, stitched and gated at 0 dropped on `Auto`'s hardware kind (path B on odin, D42; VA-API's copy on huginn): pending odin |
 | A random seek shows a frame in under ~150 ms on proxies | `bench_seek_latency` (M1 slice 2b), on the X5's LRV proxy among others; and since M3.14 `bench_seek_lrv_stitched`, clips 8's and 9's LRVs seeked as the app's proxy and stitched, gated at a p95 under 150 ms on path B: pending odin |
 | Reframed 4K30 exports at or above real time with hardware encode on odin and huginn | `bench_export_4k30_vaapi` (the gate, M2.5: H.264 at High from the 5.7K clip at 30 fps or more; HEVC, the draft and the LRV's recorded) and `bench_export_vaapi_levels` (recorded); `gui_smoke`'s export while it plays (runs 0 to 2, D56); and since M3.11 `bench_export_4k30_from_insv`, the stitched export from a camera's pair at 5.7K30 and at 8K30 (the whole 5.7K30 twin of the perf pair and all of the X5's clip 8, flat 3840×2160 in H.264 at High through VA-API), gated at 30 fps or more over the whole export on each, huginn's rows pending huginn: pending odin |
 | Frame caches are bounded, sized from available memory, configurable | the cache tests (M1, D34: `crates/playback/tests/cache.rs` and the unit tests in `crates/playback/src/budget.rs`) on any machine; on the hardware every playback benchmark plays under `Auto`'s budget, a quarter of `MemAvailable` within 512 MiB to 8 GiB, which `bench_playback_x5_raw` notes as each pass begins, and since M3.10 `bench_playback_x5_stitched` the same way, at each stitched pass (pending odin) |
@@ -126,9 +126,11 @@ Current benchmarks:
   <decoder>: to the first pair shown` with its `p50` and `p95`, and that
   pair's stitch into the 1920×1080 view, drawn and settled, as `…: the
   pair stitched and settled after`. It is gated where the run is on
-  Vulkan Video (path B, D42) with both members decoding there at every
-  landing: the p95 under 150 ms. A hardware run off Vulkan Video fails
-  it; in software each file is recorded and the bench skips. Its Tier 1
+  Vulkan Video's path B (D42), with both members decoding there at every
+  landing and its frames kept on the GPU over the seeks (at least one
+  taken there, none refused): the p95 under 150 ms. A hardware run off
+  Vulkan Video, or one on it that copies its frames, fails it; in
+  software each file is recorded and the bench skips. Its Tier 1
   half, `the_seek_bench_times_to_the_first_pair_shown`, seeks synth's
   packed LRV on lavapipe through the same timer and rule. Pending odin.
 - **`bench_upload_5k7`** (M1 slice 3b, DECISIONS D31): what putting a
@@ -267,12 +269,17 @@ Current benchmarks:
     LRV's side, and two members of a locked group over the LRV's one
     stream, each shown its own half), as `<role> LRV, stitched <w>×<h>,
     <decoder>: …`. Clip 8's (`tripod_seam`, 32.2 s, looped to 60 s in
-    real time) is gated at both sizes as the twin is, on Vulkan Video
-    (path B, D42): both members on it throughout, 0 dropped after the
-    first second, and 35.96 stitches or more in every full second
-    unthrottled, with no stall; the other six are recorded at both
-    sizes for 20 s. Where `Auto` decodes clip 8's LRV in software, its
-    rows are recorded in software and the bench skips. Its Tier 1 half,
+    real time) is gated at both sizes as the twin is, on `Auto`'s
+    hardware kind (Vulkan Video's path B on odin, D42, with its frames
+    kept on the GPU: at least one taken there and none refused, so that
+    a Vulkan Video run that copies them fails; VA-API's copy on huginn):
+    both members on it throughout, 0 dropped after the first second, and
+    35.96 stitches or more in every full second unthrottled, with no
+    stall; the other six are recorded at both sizes for 20 s. Where
+    `Auto` decodes clip 8's LRV in software, its rows are recorded in
+    software and the bench skips; where clip 8's take or the samples
+    folder isn't there, the bench skips too, after its failures, so that
+    it never passes with its gated LRV unrun. Its Tier 1 half,
     `the_bench_harness_plays_a_packed_proxy`, plays synth's packed LRV as
     the proxy through the same passes on lavapipe. Pending odin.
   - `bench_x5_8k30_zero_copy_vs_copy` (slice 5b, D25): each X5 mode

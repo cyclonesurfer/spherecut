@@ -101,19 +101,24 @@
 //!   master's source, the rig at the LRV's side, and the two members of a
 //!   locked group over its one stream, each shown its own half by
 //!   `columns_for`'s columns): clip 8's (`tripod_seam`, 32.2 s, looped to
-//!   60 s in real time) gated at both sizes as the twin is, on Vulkan
-//!   Video (path B, D42), and the other six recorded at both sizes for
-//!   20 s. Where `Auto` decodes the twin or clip 8's LRV in software,
-//!   its rows are recorded in software and the bench skips.
+//!   60 s in real time) gated at both sizes as the twin is, on `Auto`'s
+//!   hardware kind (Vulkan Video's path B on odin, D42, its frames kept
+//!   on the GPU, so that a Vulkan Video run that copies them fails;
+//!   VA-API's copy on huginn), and the other six recorded at both sizes
+//!   for 20 s. Where `Auto` decodes the twin or clip 8's LRV in software,
+//!   its rows are recorded in software and the bench skips; where clip
+//!   8's take or the samples folder isn't there, the bench skips too,
+//!   after its failures, never passing with its gated LRV unrun.
 //! - `bench_seek_lrv_stitched` (F096): clip 8's and clip 9's LRVs opened
 //!   as the app's proxy, 100 exact seeks each, every one landing both
 //!   halves on the frame that holds its target; the time from just
 //!   before the seek to the first present that shows both halves there
 //!   is recorded (each seek, p50 and p95), and that pair's stitch into
 //!   the 1920×1080 view, drawn and settled, beside it. Gated on Vulkan
-//!   Video (path B) with both members decoding there at every landing:
-//!   the p95 under 150 ms. A hardware run off Vulkan Video fails; in
-//!   software it is recorded and the bench skips.
+//!   Video's path B, with both members decoding there at every landing
+//!   and its frames kept on the GPU over the seeks: the p95 under 150 ms.
+//!   A hardware run off Vulkan Video, or one on it that copies its
+//!   frames, fails; in software it is recorded and the bench skips.
 //! - `bench_playback_stitched_samples`: each stitched equirect among the
 //!   samples, gated as the perf clips are when it is within the criterion
 //!   (5.7K at 30 fps or less) and recorded otherwise; a skip saying so
@@ -181,8 +186,8 @@ use spherecut_core::{
 };
 use spherecut_media::HwDevice;
 use spherecut_media::backend::{
-    DecodeMode, DecodePath, Fallback, FfmpegBackend, HwKind, HwOutput, MediaBackend, NextFrame,
-    SeekMode, Transfer, VideoFrame, VideoRequest,
+    DecodeMode, DecodePath, Fallback, FallbackReason, FfmpegBackend, HwKind, HwOutput,
+    MediaBackend, NextFrame, SeekMode, Transfer, VideoFrame, VideoRequest,
 };
 use spherecut_media::decode::VideoDecoder;
 use spherecut_media::detect::Layout;
@@ -2174,6 +2179,57 @@ fn stitched_gates(drawn: &Pass, r: &Pass, kind: HwKind, length: Duration) -> Vec
     failed
 }
 
+/// What fails the gated LRV ([`GATED_LRV`]) on a view size's passes
+/// `drawn` and `r` of `run`, Auto's run as the app plays it
+/// ([`locked_run`]): [`stitched_gates`] on the run's own hardware kind,
+/// Auto's (Vulkan Video's path B on odin, VA-API's copy on huginn), and
+/// [`on_default_path`] on the frames both passes took on the GPU. Empty
+/// where both hold.
+fn lrv_gates(run: &Run, drawn: &Pass, r: &Pass, length: Duration) -> Vec<String> {
+    let Some(kind) = run.kind else {
+        return vec![format!("{} isn't on hardware", run.label)];
+    };
+    let mut failed = stitched_gates(drawn, r, kind, length);
+    let (taken, refused, why) = on_gpu(drawn, r);
+    if let Err(why) = on_default_path(run, taken, refused, why) {
+        failed.push(why);
+    }
+    failed
+}
+
+/// Whether a gated `run` is on the app's default path (D25, D42) as a
+/// path B row claims it: where it decodes on Vulkan Video, on path B
+/// ([`Run::path_b`]: its frames decoded on the renderer's own device and
+/// kept there), with `taken`, the frames it took on the GPU, at least one
+/// and `refused`, those the GPU refused, none (`why`, the first refusal's
+/// words), as [`gate`] holds a kept run. A Vulkan Video run that copies,
+/// where the device can't be shared, isn't path B and fails. A run on
+/// another kind, VA-API, whose frames the app copies, holds on its kind
+/// alone.
+fn on_default_path(
+    run: &Run,
+    taken: u64,
+    refused: u64,
+    why: Option<&String>,
+) -> Result<(), String> {
+    if run.kind != Some(HwKind::Vulkan) {
+        return Ok(());
+    }
+    if !run.path_b() {
+        return Err(format!(
+            "{} copies Vulkan Video's frames: not path B (D42)",
+            run.label
+        ));
+    }
+    if taken == 0 || refused > 0 {
+        return Err(format!(
+            "not kept on the GPU throughout: {taken} frames taken there, {refused} refused{}",
+            because(why)
+        ));
+    }
+    Ok(())
+}
+
 /// A recorded run whose unthrottled pass stalled: the engine stopped
 /// bringing frames up, which no speed of decoder explains.
 fn stall(clip: &str, run: &Run, passes: &Option<(Pass, Pass)>) -> Option<String> {
@@ -3276,6 +3332,20 @@ const STITCHED_SAMPLES: [&str; 2] = ["clip1_8k30", "clip3_5k7_60"];
 /// [`LRV_ROLES`] are recorded.
 const GATED_LRV: &str = "tripod_seam";
 
+/// Why the gated LRV ([`GATED_LRV`]) isn't among `roles`, the takes
+/// [`lrv_files`] found, with `missing`, its reasons for the rest (clip
+/// 8's take, or the samples folder, not there); `None` where it is. The
+/// stitched bench skips on it after its failures are asserted, so that
+/// it never passes with its gated LRV unrun (M3 plan 15).
+fn gated_lrv_absent(roles: &[&str], missing: &[String]) -> Option<String> {
+    (!roles.contains(&GATED_LRV)).then(|| {
+        format!(
+            "{GATED_LRV} LRV, the gated proxy, isn't there: {}",
+            missing.join("; ")
+        )
+    })
+}
+
 /// One view size's stitched passes of `file` at `path` on `run`, on
 /// `on`: the unthrottled pass of up to `limit` with every new pair
 /// stitched into a `size` view in its loop, through the `each` hook (off
@@ -3473,13 +3543,16 @@ fn bench_playback_x5_stitched() {
             }
         }
     }
-    // Each take's LRV as the app's proxy plays it: clip 8's gated, the
-    // rest recorded.
+    // Each take's LRV as the app's proxy plays it: clip 8's gated on
+    // Auto's hardware kind (path B on odin, D42; VA-API's copy on
+    // huginn), the rest recorded.
     let mut lrv_software = None;
     let (lrvs, missing) = lrv_files();
-    for why in missing {
+    for why in &missing {
         bench::not_measured("X5 stitched LRVs", why);
     }
+    let roles: Vec<&str> = lrvs.iter().map(|(role, ..)| *role).collect();
+    let gated_absent = gated_lrv_absent(&roles, &missing);
     for (role, _, master, lrv) in &lrvs {
         let clip = format!("{role} LRV");
         let gated = *role == GATED_LRV;
@@ -3515,7 +3588,7 @@ fn bench_playback_x5_stitched() {
                     broken.extend(broken_lines(&name, &[&u, &r]));
                     if judged {
                         failed.extend(
-                            stitched_gates(&u, &r, HwKind::Vulkan, GATED)
+                            lrv_gates(&run, &u, &r, GATED)
                                 .into_iter()
                                 .map(|why| format!("{name}: {why}")),
                         );
@@ -3532,6 +3605,7 @@ fn bench_playback_x5_stitched() {
         .map(|why| format!("{clip}: Auto decodes it in software here: {why}"))
         .into_iter()
         .chain(lrv_software)
+        .chain(gated_absent)
         .collect();
     if !software.is_empty() {
         tier2::skip(software.join("; "));
@@ -6045,7 +6119,14 @@ fn packed_twin() -> &'static InsvFiles {
 /// [`two_software_paths`]; the proxy opened without columns, its slots
 /// 384 wide, against [`halves_of`]; and, against [`stitched_gates`], a
 /// made-up run with a pass off the kind (on software) and one with a
-/// pair dropped after the first second.
+/// pair dropped after the first second. The bench's skip where clip 8's
+/// take or the samples folder isn't there ([`gated_lrv_absent`]; its
+/// control, clip 8's take there, another's not). Clip 8's LRV judged on
+/// Auto's run ([`lrv_gates`]) on made-up passes: path B on Vulkan
+/// Video, its frames taken on the GPU, and VA-API's copy each pass;
+/// controls, VA-API's run decoding on Vulkan Video, Vulkan Video's
+/// frames copied, a path B frame refused and path B with none taken on
+/// the GPU.
 #[test]
 fn the_bench_harness_plays_a_packed_proxy() {
     let files = packed_twin();
@@ -6185,6 +6266,89 @@ fn the_bench_harness_plays_a_packed_proxy() {
         gated(&clean.0, &dropped),
     );
     assert!(one_line_saying(&lines, "dropped after"), "{lines:?}");
+
+    // Clip 8's LRV, the gated proxy, not there: the bench skips, where
+    // it would pass with its gate unrun (L7).
+    let roles: Vec<&str> = LRV_ROLES.iter().map(|(role, _)| *role).collect();
+    assert_eq!(gated_lrv_absent(&roles, &[]), None);
+    let take_9 = "take 9 (handheld_flips): no file ending in _00_009.insv".to_string();
+    assert_eq!(gated_lrv_absent(&[GATED_LRV], &[take_9]), None);
+    let take_8 = "take 8 (tripod_seam): no file ending in _00_008.insv".to_string();
+    let others: Vec<&str> = roles.iter().copied().filter(|r| *r != GATED_LRV).collect();
+    let why = gated_lrv_absent(&others, std::slice::from_ref(&take_8))
+        .unwrap_or_else(|| panic!("clip 8's take isn't there, and the bench doesn't skip"));
+    eprintln!("clip 8's take not there: {why}");
+    assert!(why.contains(&take_8), "{why}");
+    let no_dir = "no samples directory (SPHERECUT_SAMPLES)".to_string();
+    let why = gated_lrv_absent(&[], std::slice::from_ref(&no_dir))
+        .unwrap_or_else(|| panic!("no samples folder, and the bench doesn't skip"));
+    assert!(why.contains(&no_dir), "{why}");
+
+    // Clip 8's LRV judged on Auto's run as the app plays it (L8): on the
+    // run's own hardware kind, VA-API's copy on huginn as Vulkan Video's
+    // path B on odin; on Vulkan Video only as path B, its frames kept on
+    // the GPU. Each pass of a kept run takes both members' frames there.
+    let judged = |run: &Run, d: &Pass, r: &Pass| -> Result<(), Vec<String>> {
+        let lines = lrv_gates(run, d, r, GATED);
+        if lines.is_empty() { Ok(()) } else { Err(lines) }
+    };
+    let columns = proxy.columns;
+    let path_b = Run {
+        zero_copy: ZeroCopy::Vulkan,
+        ..Run::only(HwKind::Vulkan)
+    }
+    .locked()
+    .proxy(columns);
+    assert!(path_b.path_b(), "{path_b:?}");
+    let on = |kind: HwKind, taken: u64, refused: u64, (seconds, shown): (usize, u64)| Pass {
+        paths: vec![Some(DecodePath::Hardware { kind }); 2],
+        imported: taken,
+        refused,
+        refusal: (refused > 0).then(|| "made up".to_string()),
+        ..made_up(seconds, shown)
+    };
+    // The made-up passes' full seconds and new pairs a second, as
+    // `clean`'s.
+    let (fast, real_time) = ((29, 36), (59, 30));
+    let kept = |taken, refused| {
+        (
+            on(HwKind::Vulkan, taken, refused, fast),
+            on(HwKind::Vulkan, taken, refused, real_time),
+        )
+    };
+    let b = kept(2 * 29 * 36, 0);
+    judged(&path_b, &b.0, &b.1).unwrap();
+    let vaapi = Run::only(HwKind::VaApi).locked().proxy(columns);
+    let a = (
+        on(HwKind::VaApi, 0, 0, fast),
+        on(HwKind::VaApi, 0, 0, real_time),
+    );
+    if let Err(lines) = judged(&vaapi, &a.0, &a.1) {
+        panic!("VA-API's copy, Auto's on huginn, fails clip 8's LRV: {lines:?}");
+    }
+    let lines = must_fail(
+        "VA-API's run decoding on Vulkan Video",
+        judged(&vaapi, &b.0, &b.1),
+    );
+    assert!(one_line_saying(&lines, "not on VA-API"), "{lines:?}");
+    let copied = Run::only(HwKind::Vulkan).locked().proxy(columns);
+    let c = kept(0, 0);
+    let lines = must_fail(
+        "Vulkan Video's frames copied, not path B",
+        judged(&copied, &c.0, &c.1),
+    );
+    assert!(one_line_saying(&lines, "not path B"), "{lines:?}");
+    let refused = kept(2 * 29 * 36, 1);
+    let lines = must_fail(
+        "path B with a frame refused",
+        judged(&path_b, &refused.0, &refused.1),
+    );
+    assert!(one_line_saying(&lines, "not kept on the GPU"), "{lines:?}");
+    let lines = must_fail(
+        "path B with no frame taken on the GPU",
+        judged(&path_b, &c.0, &c.1),
+    );
+    assert!(one_line_saying(&lines, "not kept on the GPU"), "{lines:?}");
 }
 
 /// A file a locked check plays: its name, its path, and the rate its
@@ -6414,6 +6578,13 @@ struct SeekTime {
     /// Where each member decoded once it landed, as the snapshot gives
     /// it ([`finish_pass`] reads a pass's so).
     paths: Vec<Option<DecodePath>>,
+    /// Frames taken on the GPU (zero copy: imported, or copied out of
+    /// FFmpeg's Vulkan images) and frames the GPU refused, from just
+    /// before the seek to its pair drawn, by the player's counters as a
+    /// pass's [`Meter`] reads them; and why the player says the GPU
+    /// refused one, where it has.
+    on_gpu: [u64; 2],
+    refusal: Option<String>,
 }
 
 /// A wait planted in [`proxy_seeks`]' timing, its controls' alone.
@@ -6459,8 +6630,16 @@ fn proxy_seeks(
                     .iter()
                     .all(|f| f.frame.time <= target && ends(&f.frame, Some(rate)) > Some(target))
         };
+        let on_gpu = || {
+            let perf = player.perf();
+            [
+                perf.count(Counter::FramesImported) + perf.count(Counter::VulkanCopies),
+                perf.count(Counter::ImportsRefused),
+            ]
+        };
         let mut times = Vec::with_capacity(seeks);
         for target in targets {
+            let counted = on_gpu();
             let start = Instant::now();
             player.seek(target, SeekMode::Exact);
             if let Some((SeekPlant::BeforeFirstPoll, wait)) = plant {
@@ -6496,17 +6675,17 @@ fn proxy_seeks(
             screen.settle(STALL)?;
             let drawn = start.elapsed();
             drop(p);
-            let paths = common::snapshot(&player)
-                .streams
-                .iter()
-                .map(|s| s.decode.clone())
-                .collect();
+            let snap = common::snapshot(&player);
+            let paths = snap.streams.iter().map(|s| s.decode.clone()).collect();
+            let now = on_gpu();
             times.push(SeekTime {
                 landing,
                 shown,
                 polling,
                 drawn,
                 paths,
+                on_gpu: [now[0] - counted[0], now[1] - counted[1]],
+                refusal: snap.import_refused,
             });
         }
         Ok(times)
@@ -6597,6 +6776,24 @@ fn seeks_on(times: &[SeekTime], kind: HwKind) -> Result<(), String> {
     }
 }
 
+/// The seek bench's gate on `run`'s seeks `times`, whose times to the
+/// first pair shown are `shown`, in ms: `run` on Vulkan Video, both
+/// members decoding there at every landing ([`seeks_on`]), on path B
+/// with its frames kept on the GPU over the seeks ([`on_default_path`]
+/// on their counts), then [`seek_rule`]. A run on another kind, or on
+/// Vulkan Video with its frames copied, fails: the row is path B's.
+fn seek_gate(run: &Run, times: &[SeekTime], shown: &[f64]) -> Result<(), String> {
+    if run.kind != Some(HwKind::Vulkan) {
+        return Err(format!("{} isn't Vulkan Video's path B", run.label));
+    }
+    seeks_on(times, HwKind::Vulkan)?;
+    let taken = times.iter().map(|t| t.on_gpu[0]).sum();
+    let refused = times.iter().map(|t| t.on_gpu[1]).sum();
+    let why = times.iter().find_map(|t| t.refusal.as_ref());
+    on_default_path(run, taken, refused, why)?;
+    seek_rule(shown)
+}
+
 /// A duration in ms.
 fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.0
@@ -6610,11 +6807,12 @@ fn ms(d: Duration) -> f64 {
 /// ([`landed_together`]; control: lens 1 landed a frame off). The time
 /// from just before the seek to the first present holding both halves is
 /// recorded, its p50 and p95 beside it, and the draw and settle of that
-/// pair stitched recorded apart. Gated where the run is on Vulkan Video
-/// (path B, D42) and both members decoded there at every landing:
-/// [`seek_rule`], the p95 under [`SEEK_P95_MS`]. A hardware run off
-/// Vulkan Video fails; in software each file is recorded and the bench
-/// skips, as it does where a take isn't there.
+/// pair stitched recorded apart. Gated by [`seek_gate`]: on Vulkan
+/// Video's path B (D42), both members decoded there at every landing
+/// and its frames kept on the GPU over the seeks, [`seek_rule`], the p95
+/// under [`SEEK_P95_MS`]. A hardware run off Vulkan Video, or one on it
+/// that copies its frames, fails; in software each file is recorded and
+/// the bench skips, as it does where a take isn't there.
 #[test]
 #[ignore = "tier2: the stitched LRV seek benchmark"]
 fn bench_seek_lrv_stitched() {
@@ -6703,12 +6901,7 @@ fn bench_seek_lrv_stitched() {
         match software {
             Some(why) => left_out.push(format!("{clip}: Auto decodes it in software here: {why}")),
             None => {
-                let gate = if run.kind == Some(HwKind::Vulkan) {
-                    seeks_on(&times, HwKind::Vulkan).and_then(|()| seek_rule(&shown))
-                } else {
-                    Err(format!("{} isn't Vulkan Video's path B", run.label))
-                };
-                if let Err(why) = gate {
+                if let Err(why) = seek_gate(&run, &times, &shown) {
                     failed.push(format!("{name}: {why}"));
                 }
             }
@@ -6740,7 +6933,15 @@ fn bench_seek_lrv_stitched() {
 /// slept between each present and its draw, it moves each drawn time to
 /// its shown time and the plant or more (the timer stops at the present,
 /// not after the draw and settle: [`ends_at_present`]), whose control,
-/// made-up times whose shown time is their drawn time, must fail.
+/// made-up times whose shown time is their drawn time, must fail. The
+/// gate's other parts on the landings given made-up paths and counts
+/// (the software seeks took no frame on the GPU): [`seeks_on`], both
+/// members on Vulkan Video at every landing, whose controls are the
+/// software landings, no seek, one member's path only, and lens 1 fallen
+/// back, on VA-API or without a path; and [`seek_gate`], path B with its
+/// frames taken on the GPU passing at a p95 of 149 ms, whose controls
+/// are Vulkan Video's frames copied, a frame refused, none taken on the
+/// GPU, VA-API's copy and a p95 of 150 ms.
 #[test]
 fn the_seek_bench_times_to_the_first_pair_shown() {
     let files = packed_twin();
@@ -6870,6 +7071,93 @@ fn the_seek_bench_times_to_the_first_pair_shown() {
         ends_at_present(&held, plant),
     );
     eprintln!("timed to the draw: {why}");
+
+    // Both members on Vulkan Video at every landing (seeks_on, L9), on
+    // the unplanted landings given made-up paths and counts.
+    assert!(
+        times
+            .iter()
+            .all(|t| t.on_gpu == [0, 0] && t.refusal.is_none()),
+        "software seeks took frames on the GPU: {:?}",
+        times.iter().map(|t| t.on_gpu).collect::<Vec<_>>()
+    );
+    let hw = Some(DecodePath::Hardware {
+        kind: HwKind::Vulkan,
+    });
+    let with = |paths: Vec<Option<DecodePath>>, on_gpu: [u64; 2]| -> Vec<SeekTime> {
+        times
+            .iter()
+            .map(|t| SeekTime {
+                paths: paths.clone(),
+                on_gpu,
+                refusal: (on_gpu[1] > 0).then(|| "made up".to_string()),
+                ..t.clone()
+            })
+            .collect()
+    };
+    let landed = with(vec![hw.clone(); 2], [2, 0]);
+    seeks_on(&landed, HwKind::Vulkan).unwrap();
+    let why = must_fail(
+        "lavapipe's software landings",
+        seeks_on(&times, HwKind::Vulkan),
+    );
+    eprintln!("in software: {why}");
+    must_fail("no seek", seeks_on(&[], HwKind::Vulkan));
+    must_fail(
+        "one member's path only",
+        seeks_on(&with(vec![hw.clone()], [1, 0]), HwKind::Vulkan),
+    );
+    let fell_back = Some(DecodePath::FellBack {
+        from: HwKind::Vulkan,
+        reason: FallbackReason::DeviceUnavailable("made up".into()),
+    });
+    let vaapi = Some(DecodePath::Hardware {
+        kind: HwKind::VaApi,
+    });
+    for (name, lens_1) in [
+        ("lens 1 fell back", fell_back),
+        ("lens 1 on VA-API", vaapi.clone()),
+        ("lens 1 without a path", None),
+    ] {
+        must_fail(
+            name,
+            seeks_on(&with(vec![hw.clone(), lens_1], [2, 0]), HwKind::Vulkan),
+        );
+    }
+
+    // The gate (L8): Vulkan Video's path B only, its frames kept on the
+    // GPU over the seeks, then the rule.
+    let path_b = Run {
+        zero_copy: ZeroCopy::Vulkan,
+        ..Run::only(HwKind::Vulkan)
+    }
+    .locked()
+    .proxy(proxy.columns);
+    let fast = [149.0; 20];
+    seek_gate(&path_b, &landed, &fast).unwrap();
+    let copied = Run::only(HwKind::Vulkan).locked().proxy(proxy.columns);
+    let why = must_fail(
+        "Vulkan Video's frames copied, not path B",
+        seek_gate(&copied, &with(vec![hw.clone(); 2], [0, 0]), &fast),
+    );
+    eprintln!("copied: {why}");
+    must_fail(
+        "path B with a frame refused",
+        seek_gate(&path_b, &with(vec![hw.clone(); 2], [2, 1]), &fast),
+    );
+    must_fail(
+        "path B with no frame taken on the GPU",
+        seek_gate(&path_b, &with(vec![hw.clone(); 2], [0, 0]), &fast),
+    );
+    let on_vaapi = Run::only(HwKind::VaApi).locked().proxy(proxy.columns);
+    must_fail(
+        "VA-API's copy",
+        seek_gate(&on_vaapi, &with(vec![vaapi; 2], [0, 0]), &fast),
+    );
+    must_fail(
+        "path B at a p95 of 150 ms",
+        seek_gate(&path_b, &landed, &[150.0; 20]),
+    );
 }
 
 /// Each X5 sample's two lenses opened locked, as the app plays them by

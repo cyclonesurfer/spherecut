@@ -1166,12 +1166,33 @@ mod tests {
         }
     }
 
-    /// The three layouts the property draws: NV12, I420 and P010.
-    fn layouts() -> [PixelLayout; 3] {
+    /// I422: a luma plane and two chroma planes of one byte a sample,
+    /// each half its width and its whole height, so that its subsampling
+    /// across (2) and down (1) differ.
+    fn four_two_two() -> PixelLayout {
+        let plane = |log2_sub| PlaneDesc {
+            components: 1,
+            bytes: SampleBytes::One,
+            log2_sub,
+        };
+        PixelLayout {
+            name: "yuv422p".into(),
+            planes: vec![plane((0, 0)), plane((1, 0)), plane((1, 0))],
+            family: ColorFamily::Yuv,
+            bit_depth: 8,
+            msb_aligned: false,
+        }
+    }
+
+    /// The four layouts the property draws: NV12, I420 and P010, and
+    /// I422, the one whose subsampling across and down differ, so that a
+    /// step or a first column taken from the subsampling down fails.
+    fn layouts() -> [PixelLayout; 4] {
         [
             four_two_zero("nv12", true, SampleBytes::One, 8),
             four_two_zero("yuv420p", false, SampleBytes::One, 8),
             four_two_zero("p010le", true, SampleBytes::Two, 10),
+            four_two_two(),
         ]
     }
 
@@ -1454,7 +1475,7 @@ mod tests {
             1 => Just(Perturb::Overflow),
         ];
         (
-            0usize..3,
+            0..layouts().len(),
             (1u32..=200, 1u32..=24),
             0usize..=40,
             any::<u64>(),
@@ -1493,7 +1514,8 @@ mod tests {
 
         /// Truth (a): `Columns::new` is Ok exactly when the width isn't 0,
         /// the view ends inside the picture and its first column and width
-        /// are even (all three layouts are 4:2:0), else invalid_input; and,
+        /// are even (the largest subsampling across is 2 in all four
+        /// layouts, 4:2:0 and 4:2:2 alike), else invalid_input; and,
         /// when it is, truth (b), [`rows_truth`], its planes against the
         /// cut-out, and truth (c), [`buffer_truth`], path B's planes from
         /// `buffer_planes` against it. Controls:
@@ -1590,10 +1612,12 @@ mod tests {
     /// 2,236,416 bytes, planes at 0 and 1,490,944 with rows of 1792. The
     /// right half's planes are at 832 and 1,491,776, (832, 832) and
     /// (416, 416), and `buffer_plane_fits` takes both: the chroma plane
-    /// ends at 2,236,288 by wgpu's rule, 128 bytes inside. Control: the
-    /// end as bytes per row × height gives 2,237,248, past the buffer, and
-    /// must refuse it; a buffer one byte short of wgpu's end, and an offset
-    /// that isn't a multiple of the bytes per texel, are refused too.
+    /// ends at 2,236,288 by wgpu's rule, 128 bytes inside, where its end
+    /// as bytes per row × height, the check's end before D71, is
+    /// 2,237,248, past the buffer; so taking it shows the check keeps
+    /// wgpu's rule. Controls: a buffer one byte short of wgpu's end, an
+    /// offset that isn't a multiple of the bytes per texel and a plane of
+    /// no rows are refused.
     #[test]
     fn the_lrvs_right_half_ends_inside_the_copiers_buffer() {
         let frame = TestFrame {
@@ -1629,25 +1653,21 @@ mod tests {
                 + u64::from(b.size.0 * b.bytes_per_texel)
         };
         assert_eq!(wgpu_end(&right[1]), 2_236_288);
+        // The chroma plane's end as bytes per row × height, the end before
+        // D71, is past the buffer: the accept below is one that end refused.
+        let chroma = right[1];
+        let by_rows = chroma.offset + u64::from(chroma.bytes_per_row) * u64::from(chroma.size.1);
+        assert!(
+            by_rows > size,
+            "the chroma plane ends at {by_rows} by rows, inside the buffer's {size}"
+        );
         for b in &right {
             assert!(wgpu_end(b) <= size, "{b:?}");
             assert!(buffer_plane_fits(b, size), "{b:?} refused in {size} bytes");
         }
 
-        // Control: bytes per row × height, today's end, is past the buffer.
-        let today = |b: &BufferPlane| {
-            let end = b.offset + u64::from(b.bytes_per_row) * u64::from(b.size.1);
-            if end <= size {
-                Ok(end)
-            } else {
-                Err(format!("today's end {end} is past the buffer's {size}"))
-            }
-        };
-        let e = must_fail("the end as bytes per row × height", today(&right[1]));
-        eprintln!("{e}");
-        assert_eq!(e, "today's end 2237248 is past the buffer's 2236416");
-        // One byte short of wgpu's end, and an offset off the texels.
-        let chroma = right[1];
+        // Controls: one byte short of wgpu's end, an offset off the texels
+        // and no rows.
         assert!(buffer_plane_fits(&chroma, wgpu_end(&chroma)));
         must_fail(
             "a buffer one byte short",
