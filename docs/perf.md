@@ -1893,3 +1893,18 @@ frame threads). On odin the plan costs the analysis as the
 full decode it is (MEDIA-11): clip 9's decode is about 33 s on Vulkan
 Video there [C], against 151 s in software, with the window's strips
 on its GPU; unmeasured.
+
+M3.14's `lrv_matches_master` there (render's `tests/tier2_lrv.rs`, Tier
+2c, DECISIONS D71; the numbers are `docs/research/m3/lrv.md`'s): each of
+Pat's seven pairs, its LRV's halves and its master stitched on lavapipe
+at 1664 × 832 and compared at 20 instants, every frame decoded in
+software by an exact seek, took 740.62 s in one run alone at `cda25c1`
+on 2026-12-04 (real 12m20.922s, user 20m51.657s, sys 0m11.418s; peak
+1,705,604 KiB, 1.63 GiB), from 45.8 s a pair (006, 007) to 206.1 s
+(009). That run recorded with `GATE` at `None`; the fix round gated the
+row at `GATE` 0.7836 (the lowest median less 3 times the largest σ,
+0.7835504, rounded up), each pair's median at least it and clip 9's two
+controls judged at the gate in force, `GATE` once set, so that a gated
+run that measures no control fails. The binary's three Tier 1 tests
+finished in 1.13 to 1.35 s over the slice's runs (1.25 s and 1.18 s at
+the fix round's tips), under its printed 1.7 s.

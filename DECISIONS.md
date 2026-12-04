@@ -2254,9 +2254,12 @@ the default where Vulkan Video can't decode); or the GUI on odin misses
 frames with path B where the belt doesn't.
 
 *Updated 2026-12-04 by D71 (M3.14):* the LRV proxy's halves take these
-paths with no exception. Where the device is shared, path B copies the
-LRV's whole picture once and fills each half's slot from that copy
-through `Columns::buffer_planes` and `upload_from_buffer`; elsewhere the
+paths with no exception. Where the device is shared, path B has each
+member's Copier copy that member's whole decoded picture (`copy_out`,
+`shown_regions` at `Placement::FULL`, unchanged), so an LRV frame costs
+two decodes and two whole-picture copies, each serving one half, and
+fills the member's slot from its half of its own copy through
+`Columns::buffer_planes` and `upload_from_buffer`; elsewhere the
 copy path fills each slot from the half's bytes (`upload_placed`'s
 copies); and a member with columns is downloaded under VA-API's opt-in
 import rather than imported, since the copies can't cut an imported
@@ -2265,10 +2268,14 @@ DMA-BUF. Held on lavapipe by
 `a_columns_buffer_fills_a_slot_as_its_bytes_do` (render's
 `tests/upload.rs`), `shared_vulkan.rs`'s packed case (in
 `ffmpegs_vulkan_frames_fill_a_slot_as_their_bytes_do`, on lavapipe's
-shared Vulkan device), each byte for byte, and by playback's
-`a_vaapi_member_with_columns_is_downloaded`; on hardware,
+shared Vulkan device, which fills both halves from one copy, the test's
+shortcut, not the player's), each byte for byte, and by playback's
+`a_vaapi_member_with_columns_is_downloaded`; no Tier 1 playback test
+reaches `copy_out`'s columns branch, `upload_on_device`'s download for
+a member with columns or `import`'s guard. On hardware,
 `zero_copy_lrv_matches_copy` is pending odin, and any VA-API path A row
-pending huginn.
+pending huginn (corrected 2026-12-04 in M3.14's fix round, L11: this
+note said path B copied the LRV's picture once for both halves).
 
 ## D26. egui stays, checked against a timeline prototype at the end of M2
 
@@ -4348,8 +4355,12 @@ row's texels, with the offset a multiple of the plane's bytes per
 texel), where it was bytes per row times the height: the LRV's right
 half's chroma plane ends at 2,236,288 bytes in the Copier buffer's
 2,236,416, and the old formula gave 2,237,248 and refused it
-(`the_lrvs_right_half_ends_inside_the_copiers_buffer`; property
-`columns_are_their_cut_outs_row_for_row`). Each half goes into a slot
+(`the_lrvs_right_half_ends_inside_the_copiers_buffer`, which since the
+fix round reads the end by rows from the crate's own chroma plane
+beside `buffer_plane_fits`' accepts; property
+`columns_are_their_cut_outs_row_for_row`, whose layouts gained a planar
+4:2:2 one in the fix round, so that a column step taken from the
+vertical subsampling fails it, as the GPU test's I422 views do). Each half goes into a slot
 of its own, so this entry's bleed can't cross the halves:
 `lrv_packed_vs_pair` (the goldens' `dfish_view_rows`) draws the packed
 picture's halves as the unpacked pair bit for bit, and its control, one
@@ -7613,7 +7624,10 @@ project's, a stored copy without it loading as `WhenPresent`
 (`the_proxies_setting_is_stored_and_old_copies_load`). View ▸ "Proxies
 (LRV)" sits beside Raw lenses and the Settings window has "Play the LRV
 when present"; either reopens the player at the same time with nothing
-in Edit's history (`the_proxy_toggle_reopens_at_the_same_time_and_edits_nothing`).
+in Edit's history (`the_proxy_toggle_reopens_at_the_same_time_and_edits_nothing`),
+and Restore defaults, turning proxies on from `Off`, asks for the
+lookup and says what it found as they do
+(`restore_defaults_says_what_the_lookup_found`, the fix round's L15).
 The overlay's first line says "proxy" while the LRV plays
 (`the_overlay_says_proxy`), and the smoke runs keep proxies `Off`
 (`run.rs`'s smoke settings), so a smoke run measures the master.
@@ -13053,9 +13067,12 @@ for M3.14") is built, and the Revisit's "M3.14's LRV proxy needs the
 group's members over one stream" is answered as the code answers it:
 the proxy opens `open_locked(lrv, [stream, stream], LockSpec { columns
 })`, two members over the LRV's one stream, each decoding it and
-keeping its columns, its frames going to the slot of its place
-(`VideoRequest.place`). The upload pass reads each member's columns by
-its place whatever the group's status, so a refused group's members
+keeping its columns, its frames going to the slot of its place, the
+player stream it is; `VideoRequest.place` carries that index to the
+backend only so that a test backend (`PerStream`) can key a member's
+cost or hold (decoders ignore it). The upload pass reads each member's
+columns by its place (`members[k]` takes `columns[k]`) whatever the
+group's status, so a refused group's members
 still show their halves. Held by
 `two_members_over_one_stream_lock_and_show_their_columns`,
 `a_packed_proxy_never_shows_its_halves_apart` (0 presents apart over
@@ -14235,13 +14252,24 @@ What, as `crates/media`, `crates/render`, `crates/playback` and
   `lrv_of` requires of the LRV it analyses): a `ProxyMissing` notice,
   "No proxy for this file", says "{name} isn't verified as its copy:
   {why}; the master plays", and the master plays. One missing ("isn't
-  beside it") or unfit (`proxy::fit`: its picture not two halves side
-  by side, its half odd, its rate not the master's over 1, 2 or 4, or
-  its count not that rule's, read from the tracks' tables) says so in
-  words of its own. `look_finds_missing_name_only_unfit_and_verified`
-  holds each answer on synth's fixtures (Missing, NameOnly, Unfit,
-  Verified at r 1 and r 2, Lone verified and not), with the verified
-  and fitting fixtures as its controls.
+  beside it") says so, as a note, only when the proxies are turned on
+  (`proxy::asked`, from the View toggle, the Settings row or Restore
+  defaults turning them on from Off); one unfit (`proxy::fit`: its
+  picture not two halves side by side, its half odd, its rate not the
+  master's over 1, 2 or 4, its count not that rule's, read from the
+  tracks' tables, or "its master has no frames") warns either way, in
+  words of its own. The master's count is the fewer of its two lenses'
+  (`media::lrv::master_frames`, as M3.15's `read_master` takes it,
+  held at 966 and 965 both ways round by
+  `a_masters_frames_are_its_fewer_lenses`).
+  `look_finds_missing_name_only_unfit_and_verified` holds each answer
+  on synth's fixtures (Missing, NameOnly, Unfit at 89.91 against 29.97
+  and for a master whose lens 1 is a frame short, Verified at r 1 and
+  r 2, Lone verified and not), with the verified and fitting fixtures
+  as its controls; the lens-short row rules out a count read from lens
+  0 alone. Restore defaults asks for the lookup when it turns the
+  proxies on, as the row and the toggle do
+  (`restore_defaults_says_what_the_lookup_found`).
 - **Found in the Info pane's probe job.** `proxy::look` runs on the
   Info pane's probe job (`panes.rs`), between the probe and its text,
   which already runs off the UI thread and already reads the trailer
@@ -14257,9 +14285,17 @@ What, as `crates/media`, `crates/render`, `crates/playback` and
   first; `never_blocks_proxy.rs`'s
   `the_app_never_waits_with_an_insv_beside_its_lrv_and_the_proxy_toggled`
   opens an `.insv` beside its LRV and toggles the proxy off and on with
-  the backend gated and the harness thread marked, its slowest step 51
-  to 88 ms in three legs on 2026-12-04, and its controls, camera's
-  `read_trailer` and `proxy::look` on the marked thread, each panic.
+  the backend gated and the harness thread marked, its controls,
+  camera's `read_trailer` and `proxy::look` on the marked thread, each
+  panicking. Its slowest step of a leg, against the test's 250 ms, was
+  52 to 95 ms in five runs alone on 2026-12-04 at the fix round's code
+  (leg 1 52 to 58 ms, leg 2 80 to 95, leg 3 80 to 93; four at lane B's
+  tip, one at the merge, 3e4857b), up to 139 ms in two earlier runs of
+  the round and 51 to 119 ms in eight runs at f5a2a5e; one more run at
+  f5a2a5e, in a first pass of every suite and starved of CPU (real
+  13.7 s, user 5.0 s), failed at 300 ms on leg 1's step 32 and passed
+  when rerun alone, a Known issue with the other `never_blocks`
+  binaries' first-pass failures.
 - **A lock group of two members over the LRV's one stream.** The switch
   (`proxy::tick`, once the master pair has opened and its lenses have
   locked, both lenses' infos are in and the making isn't still waiting
@@ -14286,7 +14322,14 @@ What, as `crates/media`, `crates/render`, `crates/playback` and
   probe's camera, looked up in the table (`known::lookup`), and the
   tracks in the order the pair opened in, at the first switch and at a
   reopen (the toggle, the Settings row) alike; `columns_for` is
-  `columns_of` on a project's camera source, for the Tier 2 rows. W1
+  `columns_of` on a project's camera source, for the Tier 2 rows. For a
+  project of the file under another source (Treat as equirect, an EAC
+  pair, a camera source naming other tracks) the pair opens in the
+  file's own order, so the halves are cut for that order and the LRV
+  plays shown raw, as the lenses were (`AppState::stitched` stitches a
+  proxy only where its tracks are a camera source's); before the one
+  path that case waited with no word or raised the halves' Unfit
+  notice. Code reading holds it, no window test. W1
   holds the first switch's columns by the lens each member shows (its
   step 3, on the fixture's corner codes) and a reopen's against them
   (its control (b)); with `columns_of`'s halves swapped by hand, W1
@@ -14296,8 +14339,8 @@ What, as `crates/media`, `crates/render`, `crates/playback` and
   member's half goes into a slot of its own through
   `render::upload::Columns`, a view of the frame's columns, and the two
   show all or none by `pick_pair`. The upload pass reads each member's
-  columns by its place (`VideoRequest.place`), whatever the group's
-  status (`a_members_columns_hold_whatever_the_groups_status`), so a
+  columns by its place, the player stream it is (`members[k]` takes
+  `columns[k]`), whatever the group's status (`a_members_columns_hold_whatever_the_groups_status`), so a
   refused group's members still show their halves.
   `two_members_over_one_stream_lock_and_show_their_columns` holds the
   group locked with 64-wide slots, and
@@ -14309,18 +14352,27 @@ What, as `crates/media`, `crates/render`, `crates/playback` and
   (`invalid_input`), never `GpuFailed`
   (`columns_past_the_picture_fail_each_frame_of_their_member`).
 - **D25's paths with no exception.** Path B, where the device is shared,
-  copies the whole picture once and fills each half's slot from the
-  copy through `Columns::buffer_planes` and `upload_from_buffer`, whose
-  end check is wgpu's rule for a buffer-to-texture copy (D31's note);
-  the copy path elsewhere fills each slot by `upload_placed`'s copies of
-  the half's bytes; and a member with columns is downloaded under
-  VA-API's opt-in import rather than imported
-  (`a_vaapi_member_with_columns_is_downloaded`). Held on lavapipe by
-  `a_columns_upload_is_its_cut_outs_byte_for_byte`,
-  `a_columns_buffer_fills_a_slot_as_its_bytes_do` and
-  `shared_vulkan.rs`'s packed case, byte for byte; on hardware
-  `zero_copy_lrv_matches_copy` is pending odin and VA-API's download at
-  run time pending huginn.
+  has each member's Copier copy that member's whole decoded picture
+  (`copy_out`, `shown_regions` at `Placement::FULL`, unchanged), so an
+  LRV frame costs two decodes and two whole-picture copies, each
+  serving one half, and fills the member's slot from its half of its
+  own copy through `Columns::buffer_planes` and `upload_from_buffer`,
+  whose end check is wgpu's rule for a buffer-to-texture copy (D31's
+  note); the copy path elsewhere fills each slot by `upload_placed`'s
+  copies of the half's bytes; and a member with columns is downloaded
+  under VA-API's opt-in import rather than imported
+  (`a_vaapi_member_with_columns_is_downloaded`). `Columns` refuses an
+  odd first column or width under 4:2:0 and 4:2:2. Held on lavapipe by
+  `a_columns_upload_is_its_cut_outs_byte_for_byte` (NV12, I420, P010,
+  I422 and Gbrp), `a_columns_buffer_fills_a_slot_as_its_bytes_do` and
+  `shared_vulkan.rs`'s packed case (which fills both halves from one
+  copy, the test's shortcut, not the player's), byte for byte, and on
+  the CPU by `columns_are_their_cut_outs_row_for_row` over four layouts,
+  one of them 4:2:2. No Tier 1 playback test reaches `copy_out`'s
+  columns branch, `upload_on_device`'s download for a member with
+  columns, or `import`'s guard; on hardware `zero_copy_lrv_matches_copy`
+  is pending odin, and VA-API's download and the guard at run time
+  pending huginn.
 - **On the master's frames.** Every reading Pat steps, marks or sees is
   on the master's grid (`AppState::clock_info`: the player's clock plus
   the LRV's offset, with the master's stream info held from before the
@@ -14329,24 +14381,51 @@ What, as `crates/media`, `crates/render`, `crates/playback` and
   holds a half and a quarter of the frames
   (`a_proxy_frame_floors_to_the_masters_grid`, and W3,
   `the_proxys_steps_marks_and_media_are_the_masters`, at 59.94, each
-  with the LRV's own grid as its control). The LRV frame shown at a
-  master clip time is the one with the greatest pts at or before it
-  less the LRV's lateness (`media::lrv::lrv_frame_at`), never by index.
-  007's LRV runs two master frames past its master, clamped by the
-  doc's trim (H5, W3), and not when the file plays with no doc, a Known
-  issue. Offset 0 is best on every pair, by pixels
-  (`lrv_matches_master`, the Tier 2c record in
+  with the LRV's own grid as its control). The window seeks the player
+  exactly to a master clip time less the LRV's lateness
+  (`proxy::to_player`), and media's exact seek shows the LRV frame
+  with the greatest pts at or before it, never by index; every reading
+  comes back on the master's grid through `AppState::clock_info`,
+  `proxy::master_frame_at` and `proxy::frame_time`. W3 and
+  `lrv_matches_master` hold that frame to `media::lrv::lrv_frame_at`,
+  the same rule on the LRV's nominal grid, its frames taken at j / rate
+  from 0, as the X5's are (006's 95 packets and 007's 147 start at pts
+  0, each 1001 at 1/30000 after the last); a file with gaps or a late
+  first pts is outside that rule, and `fit` doesn't look for one. The
+  offset's sign is written in six places (`to_player`, `to_proxy`'s
+  seek, `clock_info`, `master_frame_at`, `frame_time` and
+  `lrv_frame_at`), and a change to it changes all six. The play span
+  (`AppState::sync_span`) and the scrub bar's cache shading
+  (`transport::scrub_row`) don't go through `to_player`, so they are
+  right only at offset zero, which every pair has; duty 118's change
+  must map both (`Lrv::offset`'s doc). 007's LRV runs two master
+  frames past its master, clamped by the doc's trim (H5, W3), and not
+  when the file plays with no doc, a Known issue. Offset 0 is best on
+  every pair, by pixels (`lrv_matches_master`, the Tier 2c record in
   `docs/research/m3/lrv.md`, run alone in the cloud on 2026-12-04): the
   medians at the master frame before and after fall below offset 0's on
   all seven, by 0.325292 (009), 0.172423 (004), 0.180525 (005), 0.164410
   (006), 0.013591 (007, where a master frame is a quarter of an LRV
   frame), 0.002929 (008, on a tripod) and 0.172663 (010), so
   `proxy::Lrv.offset` stays `Time::ZERO`. The pairs' median SSIMs, each
-  stitched against its master at the LRV's scale, run 0.8568 to 0.9110,
-  the would-be gate (the lowest median less 3σ) is 0.783550, and clip
-  9's controls, the halves swapped (0.336481) and one frame late
-  (0.539269), fall below it; `GATE` stays `None` until a reviewed change
-  sets it.
+  stitched against its master at the LRV's scale, run 0.8568 to 0.9110.
+  The row is gated (open question 15, the fix round's reviewed change,
+  a02aa61) at `GATE` 0.7836: the rule's gate, the lowest median less 3
+  times the largest σ, is 0.856764 (008) − 3 × 0.024405 (010) =
+  0.7835504, rounded up so that it is never looser. Every pair's median
+  clears it by 0.073164 to 0.127379. The controls are judged at the gate
+  in force, `GATE` once it is set: clip 9's halves swapped (0.336481) and
+  one frame late (0.539269) fall 0.447119 and 0.244331 below it, and a
+  gated run that measures no control fails (on an empty samples folder
+  it fails "no control measured", where at f5a2a5e it passed with
+  nothing said). The synthetic twin is held at `TWIN_FLOOR` 0.99 at
+  every instant (0.998088; its halves swapped, 0.519843, must fail it),
+  where a check that couldn't fail stood. The gate would catch a
+  one-frame slip on five pairs, whose medians one master frame off run
+  0.5393 to 0.7458, and none on 007 or 008 (0.8518 to 0.8974): there
+  clip 9's one-frame-late control is the slip made on purpose, which a
+  gated run must measure, and the sweep's margins (0.013591, 0.002929)
+  are printed, never asserted.
 - **A per-viewer setting.** `Settings.proxies`, `Off` or `WhenPresent`,
   is the viewer's, kept with the other settings and never in the
   project (`the_proxies_setting_is_stored_and_old_copies_load`, a stored
@@ -14360,8 +14439,9 @@ What, as `crates/media`, `crates/render`, `crates/playback` and
   `WhenPresent` is the working default until Pat answers question 3
   (plan 24, 5175-5183; the open questions' card at this file's end),
   and the smoke runs keep it `Off` (`run.rs`'s smoke settings).
-- **The fallback's offer.** With proxies off, a decoder's fallback to
-  software on a master whose LRV is verified offers it: the notice adds
+- **The fallback's offer.** With proxies off, any decoder's fallback to
+  software on a master whose LRV is verified offers it, whatever the
+  playback's pace: the notice, "{reason}; playback may be slow", adds
   "its LRV, {name}, plays in real time" and a "Play the LRV" button
   that turns the setting on
   (`the_fallback_notice_offers_the_lrv_only_when_one_is_verified`, and
@@ -14375,7 +14455,33 @@ What, as `crates/media`, `crates/render`, `crates/playback` and
   said again with no offer and no button
   (`a_refused_lock_offers_no_lrv_and_takes_its_offer_back`, and
   `a_master_whose_lenses_dont_lock_stays_its_lenses`, whose control,
-  `insv_lrv`'s master, keeps both offers).
+  `insv_lrv`'s master, keeps both offers). Once a proxy for the file is
+  in force or has failed, `proxy::offer` gives none and the tick takes
+  any offer back the same way (`a_failed_lrv_is_offered_no_more`, whose
+  control, a file with no proxy, still offers): `proxy::barred` and
+  `offer` are the one gate, so the button is up only where a press
+  would switch. Each banner lays its buttons out first, right to left,
+  and wraps its words in the width left of them
+  (`a_banners_words_are_clear_of_its_buttons` at 960 × 600, with the
+  old layout as its control), in frames of 6 points' margin across and
+  4 down.
+- **A failed LRV gives way to the master.** An LRV that verifies and
+  fits but fails to open or decode raises the `ProxyMissing` notice
+  "{name} couldn't be opened: {why}; the master plays", the master
+  playing, and `proxy::failure_reason` gives the why in the player's
+  words: for the lock's `open` field the error the member failed with
+  (its stream's error, set under the lock that refuses the group, so
+  it is there before the `DecodeFailed` event is read), else an
+  `OpenFailed` or `DecodeFailed` notice's impact, else the lock's own
+  words (`lock_words`, shared with `Notice::lock_refused`); for `slots`,
+  `timing` and every other field, the lock's words. The field's name
+  is never the reason. `a_failed_lrv_says_why_in_the_players_words`
+  holds the order over 13 rows, with HEAD's rule (the field's name), the
+  stream arm removed and the notices read first as its controls;
+  `an_lrv_that_cant_be_decoded_gives_way_to_the_master` holds it in the
+  window on `insv_lrv_broken`, whose LRV's media payload is overwritten
+  in place (its length and trailer kept): "cannot decode {path}:
+  decoding: Invalid data found when processing input".
 - **The seam's tools.** Measure seam is off under a proxy, its reason
   "Turn proxies off to measure the seam" (`PROXY_MEASURE`,
   `measure_seam_says_turn_proxies_off`); Estimate distance stays, since
@@ -14407,6 +14513,17 @@ What, as `crates/media`, `crates/render`, `crates/playback` and
   unpacked pair bit for bit (0 samples differing), its controls the
   halves swapped (47,016 samples differing) and one slot with rects,
   whose mips bleed across the halves (101.50 LSB).
+- **The rows on hardware**, each with a Tier 1 half: clip 8's LRV in
+  `bench_playback_x5_stitched`, gated at 0 dropped on `Auto`'s hardware
+  kind (path B on odin with its frames kept on the GPU, a Vulkan run
+  that copies failing; VA-API's copy on huginn), skipping with the
+  reason named when clip 8's take or the samples are missing;
+  `bench_seek_lrv_stitched`, from `player.seek` to the first present of
+  both halves, p95 under 150 ms, both members on path B (`seeks_on`,
+  which a Tier 1 run now reaches with its controls); and
+  `zero_copy_lrv_matches_copy`, clip 9's LRV on path B every locked way
+  the pair check plays clip 9. All three, and `lrv_packed_vs_pair` on
+  RADV, are pending odin.
 
 Why: the LRV is its master scaled by exactly 1.000. Separate slots
 avoid D31's bleed, which the one-slot control above measures. Slots,
@@ -14426,9 +14543,10 @@ is the record); the LRV's frames by index.
 
 Revisit if: odin's rows show the second decode or the crop costing what
 the row says it doesn't (`bench_playback_x5_stitched`'s clip 8 LRV case
-dropping frames, `bench_seek_lrv_stitched` past 150 ms); a camera's LRV
-isn't its master scaled by exactly 1.000; the offset sweep finds a
-nonzero offset on a later take.
+dropping frames, `bench_seek_lrv_stitched` past 150 ms), when path B's
+Copier could copy only its member's columns; a camera's LRV isn't its
+master scaled by exactly 1.000; the offset sweep finds a nonzero offset
+on a later take; an LRV with gaps in its pts or a late first one.
 
 ## D72. Exposure and white balance: the overlap's ratio split between the lenses, one zero-phase track per clip analysed as a job, a new camera project analysed as it opens
 
@@ -14747,7 +14865,11 @@ frames the analysis reads; or a profile is to carry gains
 
 *Updated 2026-12-04 by D71 (M3.14):* the window's analysis keeps its
 own LRV rule (`prefer_lrv`, M3.15's `lrv_of` and its CPU split, held to
-media's half rule by export's `lrv_places_agrees_with_medias_columns`),
+media's half rule by export's `lrv_places_agrees_with_medias_columns`,
+which since M3.14's fix round calls `media::lrv::columns_of` with synth's
+X5 model and firmware, so it reaches camera's table; `read_master` takes
+the fewer of the lenses' frames itself, the rule `media::lrv::master_frames`
+gives the window, and doesn't call it yet),
 and the proxies setting doesn't change which file it analyses, which
 answers the Revisit's "M3.14's proxy changes which file the window
 analyses": it doesn't.
@@ -15628,7 +15750,7 @@ whether to accept the cost.
 
 ## D80. An LRV opened alone: shown flat, no project, its master offered
 
-*2026-12-04, M3.14. New scope: the plan's LRV lines (3012-3013, 1031,
+*2026-12-04, M3.14. New scope: the plan's LRV lines (3012-3014, 1031,
 4443-4445, 5225, 2897 and 4748-4749) say what an LRV holds and that
 export and agents read the master, and give no rule for an LRV opened
 by itself (M3.14's design, question 3). Beside D71.*
@@ -15642,19 +15764,23 @@ What, as `crates/app` has it:
   (`AppState::raw_view`'s arm for an LRV with no project).
 - No project is made of it: `take_step`'s `Pending::Open` starts no
   making for an LRV's name.
-- A Lenses notice says why: "an LRV: a recording's low-resolution copy,
-  its two lenses side by side" (`LENSES_PROXY`), raised from the probe
+- A Lenses notice, headed "A camera's LRV: its two lenses side by side"
+  (`Notice::lrv_lenses`, since the fix round; it read "A camera's raw
+  file: its 2 lenses side by side" before), says why: "an LRV: a
+  recording's low-resolution copy, its two lenses side by side"
+  (`LENSES_PROXY`), raised from the probe
   job's answer (`proxy::found_notice`, `Found::Lone`) whatever the
   proxies setting. With its master beside it and verified as the file
   it was made from, the notice has an "Open the master" button
   (`OPEN_MASTER`, `NoticeAction::OpenMaster`), which opens the master
-  as the command line would, a new project of the master's, with the
-  proxy as D71 has it; otherwise no button, and the words add "its
+  as File ▸ Open does (`AppState::open`), a new project of the
+  master's, with the proxy as D71 has it; otherwise no button, and the words add "its
   master isn't beside it, or isn't verified as the file it was made
   from" (`LONE_NO_MASTER`).
 - Held by W5, `an_lrv_opened_alone_is_flat_and_offers_its_master` in
   `crates/app/tests/proxy.rs`: the LRV beside its master shown flat
-  with no project and the button, which opens the master; `lone_lrv()`,
+  with no project, the LRV's head and the button, which opens the
+  master; `lone_lrv()`,
   an LRV with no master, with the longer words and no button; its
   control, the master opened directly, makes a project. Its planted
   fault, `take_step` making a project of an LRV's name too (`if true`
@@ -15672,7 +15798,12 @@ it is, and the button takes Pat to the file that should be opened.
 
 Considered: the narrower form, flat with the notice and no button (no
 `OpenMaster`, `OPEN_MASTER` or W5's button legs), which M3.14's review
-may take instead and which Pat may choose; a project of the LRV
+weighed and did not take (its settlement S2: the button appears only
+for a master `look` verified, opens it off the UI thread, and W5 holds
+it with a control each way), and which Pat may still choose: the change
+is the action, its words and its arm in notices.rs, the arm in
+reframe.rs, `lone_notice` with no action, look's companion check for a
+lone LRV, and W5's button legs; a project of the LRV
 stitched through the master's table geometry; refusing the file.
 
 Revisit if: Pat wants the lone LRV handled otherwise; another camera's

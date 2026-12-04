@@ -50,7 +50,8 @@ today:
   step the master's, while View ▸ "Proxies (LRV)" is on, as it is at
   first (M3.14, DECISIONS D71); an LRV opened alone shows flat, its
   halves side by side, with "Open the master" when its master is beside
-  it (D80); an export, `spherecut render` and agents read the master.
+  it and verified (D80); an export, `spherecut render` and agents read
+  the master.
   View ▸ Raw lenses shows its lenses flat, side by
   side, and the Stitch tab shows each lens's numbers and the seam's
   width and distance, every change one undo step, and a seam view of
