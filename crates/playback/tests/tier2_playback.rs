@@ -6730,15 +6730,17 @@ fn bench_seek_lrv_stitched() {
 /// failing. The unplanted times are printed against the rule, never
 /// gated: the rule is Vulkan Video's, and in software, with the binary's
 /// other tests beside it, a seek here has taken over 250 ms. Controls of
-/// the timer, through `proxy_seeks`' plants: 200 ms slept between each
-/// seek and its first poll puts every shown time at 200 ms or more (the
-/// timer starts no later than the seek), which `seek_rule` must fail;
-/// and a wait slept between each present and its draw, 200 ms or thrice
-/// the largest unplanted shown time where that is more, leaves every
-/// shown time under the wait and moves each drawn time to its shown time
-/// and the wait or more (the timer stops at the present, not after the
-/// draw: [`ends_at_present`]), whose control, made-up times whose shown
-/// times hold the wait, must fail.
+/// the timer, through `proxy_seeks`' plants, each [`SEEK_PLANT`] (200
+/// ms) and judged against the seeks' own parts, so that no seek's length
+/// decides: slept between each seek and its first poll, it puts every
+/// shown time at 200 ms or more, which `seek_rule` must fail, and every
+/// shown time at its polling and the plant or more (the timer starts no
+/// later than the seek: [`starts_at_seek`]), whose controls, made-up
+/// times timed from the first poll and the unplanted seeks, must fail;
+/// slept between each present and its draw, it moves each drawn time to
+/// its shown time and the plant or more (the timer stops at the present,
+/// not after the draw and settle: [`ends_at_present`]), whose control,
+/// made-up times whose shown time is their drawn time, must fail.
 #[test]
 fn the_seek_bench_times_to_the_first_pair_shown() {
     let files = packed_twin();
