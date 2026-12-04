@@ -7,8 +7,8 @@ questions last. M1's plan reserved D27 to D37 (`docs/design/m1-plan.md`,
 section 0), so each of those lands in its place with its slice, and D38
 came before some of them. M3's plan reserves D60 to D76 for M3's slices
 (`docs/design/m3-plan.md`, section 23), so a number there with no
-heading belongs to a slice not yet built (D71 and D74 to D76); D69 came from
-M3.11, D72 from M3.15, D73 from M3.16, D77 from M3.8, D78 from the review-fix slice and D79 from the
+heading belongs to a slice not yet built (D74 to D76); D69 came from
+M3.11, D71 and D80 from M3.14, D72 from M3.15, D73 from M3.16, D77 from M3.8, D78 from the review-fix slice and D79 from the
 VA-API stall slice. M4's plan takes D100 upward (`docs/design/m4-plan.md`,
 section 13), while M3 keeps D80 to D99. Superseded
 entries stay and say so.
@@ -85,11 +85,13 @@ Index:
 - D68. Schema 2: each media's source, with the calibration, geometry, tune and gains its render reads
 - D69. Export from the pair
 - D70. The viewer and the Stitch pane: a camera's pair stitched by default, its lenses one toggle away, each change one undo step
+- D71. LRV proxies: a camera's LRV played as two halves of its one stream, on the master's frames, never for export or agents
 - D72. Exposure and white balance: the overlap's ratio split between the lenses, one zero-phase track per clip analysed as a job, a new camera project analysed as it opens
 - D73. Stitch profiles: a camera's tune kept by its serial in the XDG config, applied by copy with provenance, a default for its new clips
 - D77. A slot's 8-bit planes can't be rendered to: RADV's DCC and odin's wrong luma blocks
 - D78. An independent check on GitHub's runner
 - D79. The VA-API copy path's stall: a shared VM's page-table gate, and draining VCN before each download
+- D80. An LRV opened alone: shown flat, no project, its master offered
 - D100. M4's maths in a crate of its own, and the IMU read by our own code
 - D101. Frames: body, rig, world and display, and the stabilisation rotation
 - D102. Gravity fusion: forward and backward, tilt only, trusted adaptively
@@ -2251,6 +2253,23 @@ numbers favour VA-API imported over the copy there (then path A becomes
 the default where Vulkan Video can't decode); or the GUI on odin misses
 frames with path B where the belt doesn't.
 
+*Updated 2026-12-04 by D71 (M3.14):* the LRV proxy's halves take these
+paths with no exception. Where the device is shared, path B copies the
+LRV's whole picture once and fills each half's slot from that copy
+through `Columns::buffer_planes` and `upload_from_buffer`; elsewhere the
+copy path fills each slot from the half's bytes (`upload_placed`'s
+copies); and a member with columns is downloaded under VA-API's opt-in
+import rather than imported, since the copies can't cut an imported
+DMA-BUF. Held on lavapipe by
+`a_columns_upload_is_its_cut_outs_byte_for_byte` and
+`a_columns_buffer_fills_a_slot_as_its_bytes_do` (render's
+`tests/upload.rs`), `shared_vulkan.rs`'s packed case (in
+`ffmpegs_vulkan_frames_fill_a_slot_as_their_bytes_do`, on lavapipe's
+shared Vulkan device), each byte for byte, and by playback's
+`a_vaapi_member_with_columns_is_downloaded`; on hardware,
+`zero_copy_lrv_matches_copy` is pending odin, and any VA-API path A row
+pending huginn.
+
 ## D26. egui stays, checked against a timeline prototype at the end of M2
 
 *2026-10-24, before M1's code. Pat approved it from the stack review.
@@ -4316,6 +4335,25 @@ don't change. `StillRenderer`'s `render_blurred` and `render_yuv` take
 one-frame wrappers. A pair's lenses go into a slot each, by track, with
 D77's mips, so nothing renders into a slot's 8-bit planes. D66 has the
 rest.
+
+*Updated 2026-12-04 by D71 (M3.14):* `render::upload::Columns` is a
+`VideoPlanes` view of a frame's columns, `x0` to `x0 + width`, each
+plane starting at its first column with the frame's stride: the crop of
+a packed proxy's half, on the copy path as a frame of its own and on
+path B through `Columns::buffer_planes`, which shifts the buffer's
+planes to the half's first column. `upload_from_buffer`'s end check is
+now wgpu's rule for a buffer-to-texture copy (`buffer_plane_fits`: the
+offset plus bytes per row times one row fewer than the height, plus one
+row's texels, with the offset a multiple of the plane's bytes per
+texel), where it was bytes per row times the height: the LRV's right
+half's chroma plane ends at 2,236,288 bytes in the Copier buffer's
+2,236,416, and the old formula gave 2,237,248 and refused it
+(`the_lrvs_right_half_ends_inside_the_copiers_buffer`; property
+`columns_are_their_cut_outs_row_for_row`). Each half goes into a slot
+of its own, so this entry's bleed can't cross the halves:
+`lrv_packed_vs_pair` (the goldens' `dfish_view_rows`) draws the packed
+picture's halves as the unpacked pair bit for bit, and its control, one
+slot with rects, bleeds 101.50 LSB across them.
 
 ## D32. Golden images
 
@@ -7568,6 +7606,17 @@ flat as before.
   D70). hw-test's GUI report counts a locked pair's frames shown
   in pairs, saying so in the cell, and says of each run whether it was
   stitched, with each lens's decode p50 beside `render_gpu`'s.
+
+*Updated 2026-12-04 by D71 (M3.14):* the settings gain
+`Settings.proxies`, `Off` or `WhenPresent`, the viewer's and never the
+project's, a stored copy without it loading as `WhenPresent`
+(`the_proxies_setting_is_stored_and_old_copies_load`). View ▸ "Proxies
+(LRV)" sits beside Raw lenses and the Settings window has "Play the LRV
+when present"; either reopens the player at the same time with nothing
+in Edit's history (`the_proxy_toggle_reopens_at_the_same_time_and_edits_nothing`).
+The overlay's first line says "proxy" while the LRV plays
+(`the_overlay_says_proxy`), and the smoke runs keep proxies `Off`
+(`run.rs`'s smoke settings), so a smoke run measures the master.
 
 ## D41. The submit gate
 
@@ -12999,6 +13048,22 @@ all the same. A locked pair
 is stitched through the project's rig (D70), and a refused one shows as
 its lenses with the notice.
 
+*Updated 2026-12-04 by D71 (M3.14):* `LockSpec.columns` (above, "waits
+for M3.14") is built, and the Revisit's "M3.14's LRV proxy needs the
+group's members over one stream" is answered as the code answers it:
+the proxy opens `open_locked(lrv, [stream, stream], LockSpec { columns
+})`, two members over the LRV's one stream, each decoding it and
+keeping its columns, its frames going to the slot of its place
+(`VideoRequest.place`). The upload pass reads each member's columns by
+its place whatever the group's status, so a refused group's members
+still show their halves. Held by
+`two_members_over_one_stream_lock_and_show_their_columns`,
+`a_packed_proxy_never_shows_its_halves_apart` (0 presents apart over
+its seeds, every slot a half wide; its lock-off control, the lock
+refused by a one-frame offset, above 0),
+`per_stream_slows_the_place_asked_for` and
+`a_members_columns_hold_whatever_the_groups_status`.
+
 ## D68. Schema 2: each media's source, with the calibration, geometry, tune and gains its render reads
 
 *2026-11-13, M3.9. From `docs/design/m3-plan.md` section 11, its D68
@@ -13598,6 +13663,14 @@ M3.15's fix round (`VideoRequest::rearm_skip`), is the analysis's
 alone: the export's and playback's requests leave it `None`, the
 default, so what the export decodes is as before.
 
+*Updated 2026-12-04 by D71 (M3.14):* an export with proxies on reads the
+master: `an_export_with_proxies_on_decodes_the_master` (the app's
+`tests/proxy.rs`, W4) holds the window's export under the proxy to the
+library's luma byte for byte on 30 frames, with a master at the LRV's
+side as its control, 38.93 dB and 0.98403 against the 45 dB and 0.9937
+floor. So "never its LRV (D71: never for export)" and "proxies (M3.14)"
+above hold, and what the export reads of a source is unchanged.
+
 ## D70. The viewer and the Stitch pane: a camera's pair stitched by default, its lenses one toggle away, each change one undo step
 
 *2026-11-29, M3.10, with its fix round's changes of 2026-11-30 (the
@@ -14144,6 +14217,189 @@ so a stale track there is used until Analyse is pressed
 Exposure line; and "Waiting while the viewer plays" reads the viewer's
 state, not the pace's (D56's note of this date).
 
+## D71. LRV proxies: a camera's LRV played as two halves of its one stream, on the master's frames, never for export or agents
+
+*2026-12-04, M3.14. From `docs/design/m3-plan.md` section 15, its D71
+(section 23), 5.4's companions, 9's fallback offer and 13.5's jobs.
+Updates D25, D31, D40, D67, D69, D72 and D77, whose notes of this date
+say what changed in each; builds on D67.*
+
+What, as `crates/media`, `crates/render`, `crates/playback` and
+`crates/app` have it:
+
+- **Paired by name and record 4's bytes.** The LRV is the file media's
+  `camera::companion_path` names beside a master, and it plays only
+  when `camera::verify_companion` finds the two files' exposure records
+  alike (`proxy::Found::Verified`). An LRV paired by name only
+  (`Found::NameOnly`) is not played (open question 2, as M3.15's
+  `lrv_of` requires of the LRV it analyses): a `ProxyMissing` notice,
+  "No proxy for this file", says "{name} isn't verified as its copy:
+  {why}; the master plays", and the master plays. One missing ("isn't
+  beside it") or unfit (`proxy::fit`: its picture not two halves side
+  by side, its half odd, its rate not the master's over 1, 2 or 4, or
+  its count not that rule's, read from the tracks' tables) says so in
+  words of its own. `look_finds_missing_name_only_unfit_and_verified`
+  holds each answer on synth's fixtures (Missing, NameOnly, Unfit,
+  Verified at r 1 and r 2, Lone verified and not), with the verified
+  and fitting fixtures as its controls.
+- **Found in the Info pane's probe job.** `proxy::look` runs on the
+  Info pane's probe job (`panes.rs`), between the probe and its text,
+  which already runs off the UI thread and already reads the trailer
+  (media's `probe.rs`, `camera::read`), so the toggle's reopen reads
+  nothing. This departs from the five passages of the plan that name
+  the player's `OpenJob` or open job (15 at 4704-4706, 5.1 at
+  3345-3348, 11.1 at 4443-4445, 13.5 at 4658-4661 and Appendix B at
+  5225): the player's open would read the trailer again at each open
+  and each toggle, and record 4's read would enter playback, which
+  needs nothing of it but `LockSpec.columns` (open question 1). The
+  probe job joins the callers of camera's readers (5.1 at 3347-3349,
+  13.5 at 4659-4660, SCOPE-11 at 5292). `look` calls `may_block`
+  first; `never_blocks_proxy.rs`'s
+  `the_app_never_waits_with_an_insv_beside_its_lrv_and_the_proxy_toggled`
+  opens an `.insv` beside its LRV and toggles the proxy off and on with
+  the backend gated and the harness thread marked, its slowest step 51
+  to 88 ms in three legs on 2026-12-04, and its controls, camera's
+  `read_trailer` and `proxy::look` on the marked thread, each panic.
+- **A lock group of two members over the LRV's one stream.** The switch
+  (`proxy::tick`, once the making has read the master pair's infos)
+  opens `open_locked(lrv, [stream, stream], LockSpec { columns })`, the
+  plan's `[0, 0]`, each member decoding the stream and keeping its half:
+  `media::lrv::columns_for` gives each member's columns from the
+  source's tracks, the camera file's lens streams and the table's
+  `lrv_half_track`, the X5 row's `[1, 0]` putting track 1 on the left
+  and track 0 on the right (`[(832, 832), (0, 832)]` for tracks `[0,
+  1]` at side 832, held by
+  `columns_follow_the_x5_rows_half_order_in_both_source_orders`). Each
+  member's half goes into a slot of its own through
+  `render::upload::Columns`, a view of the frame's columns, and the two
+  show all or none by `pick_pair`. The upload pass reads each member's
+  columns by its place (`VideoRequest.place`), whatever the group's
+  status (`a_members_columns_hold_whatever_the_groups_status`), so a
+  refused group's members still show their halves.
+  `two_members_over_one_stream_lock_and_show_their_columns` holds the
+  group locked with 64-wide slots, and
+  `a_packed_proxy_never_shows_its_halves_apart` holds 0 presents apart
+  over its seeds, every slot a half wide, with its lock-off control
+  (the lock refused by a one-frame offset, each member picked on its
+  own) above 0. A spec past the
+  picture fails each frame of its member with `UploadFailed`
+  (`invalid_input`), never `GpuFailed`
+  (`columns_past_the_picture_fail_each_frame_of_their_member`).
+- **D25's paths with no exception.** Path B, where the device is shared,
+  copies the whole picture once and fills each half's slot from the
+  copy through `Columns::buffer_planes` and `upload_from_buffer`, whose
+  end check is wgpu's rule for a buffer-to-texture copy (D31's note);
+  the copy path elsewhere fills each slot by `upload_placed`'s copies of
+  the half's bytes; and a member with columns is downloaded under
+  VA-API's opt-in import rather than imported
+  (`a_vaapi_member_with_columns_is_downloaded`). Held on lavapipe by
+  `a_columns_upload_is_its_cut_outs_byte_for_byte`,
+  `a_columns_buffer_fills_a_slot_as_its_bytes_do` and
+  `shared_vulkan.rs`'s packed case, byte for byte; on hardware
+  `zero_copy_lrv_matches_copy` is pending odin and VA-API's download at
+  run time pending huginn.
+- **On the master's frames.** Every reading Pat steps, marks or sees is
+  on the master's grid (`AppState::clock_info`: the player's clock plus
+  the LRV's offset, with the master's stream info held from before the
+  switch): frame numbers, marks, In and Out, steps and the bar's end are
+  the master's, at 59.94 and 119.88 too, where r is 2 and 4 and the LRV
+  holds a half and a quarter of the frames
+  (`a_proxy_frame_floors_to_the_masters_grid`, and W3,
+  `the_proxys_steps_marks_and_media_are_the_masters`, at 59.94, each
+  with the LRV's own grid as its control). The LRV frame shown at a
+  master clip time is the one with the greatest pts at or before it
+  less the LRV's lateness (`media::lrv::lrv_frame_at`), never by index.
+  007's LRV runs two master frames past its master, clamped by the
+  doc's trim (H5, W3), and not when the file plays with no doc, a Known
+  issue. Offset 0 is best on every pair, by pixels
+  (`lrv_matches_master`, the Tier 2c record in
+  `docs/research/m3/lrv.md`, run alone in the cloud on 2026-12-04): the
+  medians at the master frame before and after fall below offset 0's on
+  all seven, by 0.325292 (009), 0.172423 (004), 0.180525 (005), 0.164410
+  (006), 0.013591 (007, where a master frame is a quarter of an LRV
+  frame), 0.002929 (008, on a tripod) and 0.172663 (010), so
+  `proxy::Lrv.offset` stays `Time::ZERO`. The pairs' median SSIMs, each
+  stitched against its master at the LRV's scale, run 0.8568 to 0.9110,
+  the would-be gate (the lowest median less 3σ) is 0.783550, and clip
+  9's controls, the halves swapped (0.336481) and one frame late
+  (0.539269), fall below it; `GATE` stays `None` until a reviewed change
+  sets it.
+- **A per-viewer setting.** `Settings.proxies`, `Off` or `WhenPresent`,
+  is the viewer's, kept with the other settings and never in the
+  project (`the_proxies_setting_is_stored_and_old_copies_load`, a stored
+  copy without the field loading as `WhenPresent`). View ▸ "Proxies
+  (LRV)" and the Settings window's "Play the LRV when present" turn it;
+  either reopens the player at the same time, playing if it played,
+  with nothing in Edit's history (W2,
+  `the_proxy_toggle_reopens_at_the_same_time_and_edits_nothing`, with an
+  ordinary open at the same moment as its control). The overlay's first
+  line says "proxy" while the LRV plays (`the_overlay_says_proxy`).
+  `WhenPresent` is the working default until Pat answers question 3
+  (plan 24, 5175-5183; the open questions' card at this file's end),
+  and the smoke runs keep it `Off` (`run.rs`'s smoke settings).
+- **The fallback's offer.** With proxies off, a decoder's fallback to
+  software on a master whose LRV is verified offers it: the notice adds
+  "its LRV, {name}, would play in real time" and a "Play the LRV" button
+  that turns the setting on
+  (`the_fallback_notice_offers_the_lrv_only_when_one_is_verified`, and
+  W2's part 2, which hands `PlayerEvent::FellBack` to `AppState::event`,
+  since this box has no hardware decoder to fall back from; its control,
+  a fallback on a master with no LRV, gives the words it always gave and
+  no button).
+- **The seam's tools.** Measure seam is off under a proxy, its reason
+  "Turn proxies off to measure the seam" (`PROXY_MEASURE`,
+  `measure_seam_says_turn_proxies_off`); Estimate distance stays, since
+  it decodes the master's own frames, through a rig at the master's
+  sides (`proxy::master_rig`, held in W3 with the viewer's rig at the
+  LRV's sides as its control).
+- **Not in the project, never for export or agents.** A project made
+  with proxies on is the master's (D68's "No proxy field" holds); an
+  export reads the master (W4,
+  `an_export_with_proxies_on_decodes_the_master`: the window's export
+  under the proxy the library's luma byte for byte on 30 frames, its
+  control a master at the LRV's side, 38.93 dB and 0.98403 against the
+  45 dB and 0.9937 floor); `spherecut render` and every agent tool read
+  the master, and tools/list is unchanged by this slice (12,287 of
+  12,288 bytes). The window's exposure analysis keeps its own LRV rule
+  (D72's note).
+- **The sound** under a proxy is the LRV's own AAC, of another length
+  (145 against 146 frames on 006, 228 against 226 on 007), a Known
+  issue.
+- **Rung 6** (4.2): the viewer's proxy is the master downscaled. W1,
+  `rung6_the_viewers_proxy_is_the_master_downscaled`, holds the
+  window's picture within 1 LSB of the still renderer's on the test's
+  own cut of LRV frame 7, and against the master's own lenses through
+  the rig at 384 at `RUNG6_FLOOR` (35.0 dB, 0.971; 37.926 dB and
+  0.97411 on 2026-12-04); its controls, the references' halves and
+  lenses swapped and the app's columns swapped
+  (`Controls::proxy_halves_swapped`), miss both. `lrv_packed_vs_pair`
+  (`dfish_view_rows`) draws the packed picture's halves as the
+  unpacked pair bit for bit (0 samples differing), its controls the
+  halves swapped (47,016 samples differing) and one slot with rects,
+  whose mips bleed across the halves (101.50 LSB).
+
+Why: the LRV is its master scaled by exactly 1.000. Separate slots
+avoid D31's bleed, which the one-slot control above measures. Slots,
+uploads and the presenter go by stream and time, so two halves of one
+frame show together only through the lock; a second 1664 × 832 decode
+costs little (at worst 15 to 17× real time on odin) and reuses the lock
+whole, where a part index would change every (stream, time) match in
+playback. Path B is D25's default, Pat's choice, and the crop costs it
+one check. LRV counts differ at 59.94 and 119.88, so the time map reads
+pts.
+
+Considered: a part index on each frame (every match in playback
+changes); one slot with rects (D31's bleed); the player's open job for
+the lookup (above); playing a NameOnly LRV with a warning; a proxy
+field in the project (D68); the LRV for export or agents (the master
+is the record); the LRV's frames by index.
+
+Revisit if: odin's rows show the second decode or the crop costing what
+the row says it doesn't (`bench_playback_x5_stitched`'s clip 8 LRV case
+dropping frames, `bench_seek_lrv_stitched` past 150 ms); a camera's LRV
+isn't its master scaled by exactly 1.000; the offset sweep finds a
+nonzero offset on a later take.
+
 ## D72. Exposure and white balance: the overlap's ratio split between the lenses, one zero-phase track per clip analysed as a job, a new camera project analysed as it opens
 
 *2026-12-03, M3.15. From `docs/design/m3-plan.md` section 16, its D72
@@ -14458,6 +14714,13 @@ decodes in software on 15 or more frame threads, where 006's share
 passes Rule B's bound (64.1 % at 16), changes which file or which
 frames the analysis reads; or a profile is to carry gains
 (11.1 keeps them out, D73's Revisit).
+
+*Updated 2026-12-04 by D71 (M3.14):* the window's analysis keeps its
+own LRV rule (`prefer_lrv`, M3.15's `lrv_of` and its CPU split, held to
+media's half rule by export's `lrv_places_agrees_with_medias_columns`),
+and the proxies setting doesn't change which file it analyses, which
+answers the Revisit's "M3.14's proxy changes which file the window
+analyses": it doesn't.
 
 ## D73. Stitch profiles: a camera's tune kept by its serial in the XDG config, applied by copy with provenance, a default for its new clips
 
@@ -14877,6 +15140,13 @@ run. The project rows, sampling planes made without
 `RENDER_ATTACHMENT`, read 0.22 and 0.77 ms at 1920×1080 and 3840×2160
 rectilinear, within the 0.19 to 0.22 and 0.73 to 0.81 odin measured
 from 43abcda to 0663e05 (10.6's 0.20 and 0.74 among them).
+
+*Updated 2026-12-04 by D71 (M3.14):* `Columns` writes a slot's planes
+only by copies, `upload_placed`'s on the copy path and
+`upload_from_buffer`'s buffer copy on path B, never by a render to an
+8-bit slot plane (`eight_bit_slot_planes_cant_be_rendered_to`
+unchanged). Its RADV half, `zero_copy_lrv_matches_copy`, is pending
+odin.
 
 ## D78. An independent check on GitHub's runner
 
@@ -15325,6 +15595,59 @@ shows. A follow-up could skip the drain on a seek's landing download,
 which would leave that one download to the gate; it is neither built nor
 measured. The choice is Pat's, with the card of 2026-11-13, which asks
 whether to accept the cost.
+
+## D80. An LRV opened alone: shown flat, no project, its master offered
+
+*2026-12-04, M3.14. New scope: the plan's LRV lines (3012-3013, 1031,
+4443-4445, 5225, 2897 and 4748-4749) say what an LRV holds and that
+export and agents read the master, and give no rule for an LRV opened
+by itself (M3.14's design, question 3). Beside D71.*
+
+What, as `crates/app` has it:
+
+- An Insta360 LRV opened alone, known by its name alone
+  (`proxy::lrv_by_name`, `LRV_…_01_NNN.lrv`, with no read, so the UI
+  thread may ask), is shown flat with both halves of its one picture
+  side by side, as the raw view shows a file it can't stitch
+  (`AppState::raw_view`'s arm for an LRV with no project).
+- No project is made of it: `take_step`'s `Pending::Open` starts no
+  making for an LRV's name.
+- A Lenses notice says why: "an LRV: a recording's low-resolution copy,
+  its two lenses side by side" (`LENSES_PROXY`), raised from the probe
+  job's answer (`proxy::found_notice`, `Found::Lone`) whatever the
+  proxies setting. With its master beside it and verified as the file
+  it was made from, the notice has an "Open the master" button
+  (`OPEN_MASTER`, `NoticeAction::OpenMaster`), which opens the master
+  as the command line would, a new project of the master's, with the
+  proxy as D71 has it; otherwise no button, and the words add "its
+  master isn't beside it, or isn't verified as the file it was made
+  from" (`LONE_NO_MASTER`).
+- Held by W5, `an_lrv_opened_alone_is_flat_and_offers_its_master` in
+  `crates/app/tests/proxy.rs`: the LRV beside its master shown flat
+  with no project and the button, which opens the master; `lone_lrv()`,
+  an LRV with no master, with the longer words and no button; its
+  control, the master opened directly, makes a project. Its planted
+  fault, `take_step` making a project of an LRV's name too (`if true`
+  for `if !crate::proxy::lrv_by_name(&path)`, M3.14's unit (d)), fails
+  it at its first check: "a project is open, of … as one equirect
+  picture".
+- A project saved before M3.14 whose media is an LRV opens as it did,
+  not as this entry shows a lone LRV, a Known issue.
+
+Why: an LRV is a copy of its master's lenses at 832 a lens, so a
+project of it would stitch and export the copy where the master is the
+record (D71: never for export or agents), and the window has no rule to
+make a project of one side by side picture. Showing it flat says what
+it is, and the button takes Pat to the file that should be opened.
+
+Considered: the narrower form, flat with the notice and no button (no
+`OpenMaster`, `OPEN_MASTER` or W5's button legs), which M3.14's review
+may take instead and which Pat may choose; a project of the LRV
+stitched through the master's table geometry; refusing the file.
+
+Revisit if: Pat wants the lone LRV handled otherwise; another camera's
+proxy (M3.18's, M3.19's) is a file that can be opened alone; or a
+project of an LRV is wanted, for a take whose master is lost.
 
 ## D100. M4's maths in a crate of its own, and the IMU read by our own code
 
