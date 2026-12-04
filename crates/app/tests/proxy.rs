@@ -2,9 +2,11 @@
 //! an export with proxies on reads the master; the viewer's proxy is the
 //! master downscaled; the toggle reopens at the same time and edits
 //! nothing; the proxy's steps, marks and media are the master's; an LRV
-//! opened alone is shown flat and offers its master; and the lookup finds
-//! an LRV missing, paired by name only, unfit or verified, the one test
-//! here that writes its synth files in this binary rather than in the
+//! opened alone is shown flat and offers its master; a master whose
+//! lenses don't lock stays its lenses; an LRV that can't be decoded
+//! gives way to its master; and the lookup finds an LRV
+//! missing, paired by name only, unfit or verified, the one test here
+//! that writes its synth files in this binary rather than in the
 //! library's tests.
 //!
 //! `an_export_with_proxies_on_decodes_the_master` comes first, so that it
@@ -30,7 +32,7 @@ use spherecut_app::notices::{
     LENSES_PROXY, Notice, NoticeAction, NoticeKind, OPEN_MASTER, PLAY_LRV,
 };
 use spherecut_app::proxy::{self, Found};
-use spherecut_app::settings::Proxies;
+use spherecut_app::settings::{Proxies, Settings};
 use spherecut_app::stitch::PANE;
 use spherecut_app::transport::frame_number;
 use spherecut_app::viewer::{DrawKey, ViewerResources};
@@ -42,6 +44,7 @@ use spherecut_core::project::{
 };
 use spherecut_core::video::VideoPlanes;
 use spherecut_core::{FrameRate, StopToken, Time};
+use spherecut_export::source::Refusal;
 use spherecut_media::backend::{
     FallbackReason, FfmpegBackend, HwKind, MediaBackend, NextFrame, SeekMode, VideoFrame,
     VideoRequest,
@@ -62,11 +65,14 @@ use spherecut_testkit::control::must_fail;
 
 /// The binary's budget, in seconds: its share of M3 plan 19.6's "LRV
 /// ≤ 5 s" row is 2.5 s, which its windows can't meet on lavapipe. Set
-/// from three runs of the binary alone on the cloud machine (4 cores,
-/// lavapipe), its tests side by side, since W3 presses Estimate distance
-/// and the lookup writes its unfit fixture: 25.70, 24.50 and 24.82 s
-/// (real 26.19, 24.91 and 25.28 s), the largest plus 20 %, rounded up.
-/// It is printed against, never enforced.
+/// from three runs of the binary alone, its eight tests side by side, on
+/// the cloud machine (4 cores, lavapipe) in M3.14's fix round, a process
+/// sampler showing nothing else running: 24.93, 25.11 and 25.69 s (real
+/// 25.44, 25.59 and 26.15 s), the largest plus 20 %, rounded up. Three
+/// runs the same hour before the sampler took 26.24 to 27.33 s, inside
+/// it. The binary's time is its export test's, the slowest; W3 presses
+/// Estimate distance and the lookup writes its unfit fixture. It is
+/// printed against, never enforced.
 const BUDGET_S: f64 = 31.0;
 
 /// When the binary's first test began.
@@ -716,14 +722,16 @@ const MAKING_STEPS: u64 = 6;
 /// and offers its master. `insv_lrv()`'s LRV opened by itself, beside its
 /// master: once a picture shows and [`MAKING_STEPS`] further steps, no
 /// project is made, the view is raw (its two halves side by side, flat),
-/// and the Lenses notice says [`LENSES_PROXY`] with the button
-/// [`OPEN_MASTER`]; the button opens the master, whose project is made
-/// and whose LRV then plays in its place.
+/// and the Lenses notice, headed as an LRV ([`LRV_HEAD`], not the raw
+/// file's head), says [`LENSES_PROXY`] with the button [`OPEN_MASTER`];
+/// the button opens the master, whose project is made and whose LRV then
+/// plays in its place.
 ///
 /// Controls: (a) the master opened directly in this window has a project
 /// by the same wait, so the no-project check fails; (b) `lone_lrv()`, an
 /// LRV with no master beside it, gives the notice with
-/// [`proxy::LONE_NO_MASTER`] and no button, so the offer's check fails.
+/// [`proxy::LONE_NO_MASTER`], under the same head, and no button, so the
+/// offer's check fails.
 #[test]
 fn an_lrv_opened_alone_is_flat_and_offers_its_master() {
     let _t = timed("an_lrv_opened_alone_is_flat_and_offers_its_master");
@@ -761,6 +769,7 @@ fn an_lrv_opened_alone_is_flat_and_offers_its_master() {
     no_project(&h.state().state).unwrap();
     let n = h.state().state.notices.get(&NoticeKind::Lenses).cloned();
     let n = n.expect("the lone LRV's Lenses notice");
+    assert_eq!(n.what, LRV_HEAD);
     assert_eq!(
         n.impact,
         format!("{LENSES_PROXY}; {}", proxy::LONE_NO_MASTER)
@@ -770,12 +779,237 @@ fn an_lrv_opened_alone_is_flat_and_offers_its_master() {
     finish(h);
 }
 
+/// A master whose lenses don't lock isn't switched to its LRV (M3 plan
+/// 13.2 and 13.5; plan 15, D71): `insv_lrv_stss()`'s master, its lens
+/// 1's keyframes on other frames than lens 0's, beside an LRV verified
+/// as its copy and fit, opened with proxies on until the lookup has
+/// verified its LRV, its lock has answered and its project is made, and
+/// [`MAKING_STEPS`] further steps: no proxy is in force, the player
+/// holds the master with its lock refused on "stss", the LockRefused
+/// notice is up, the view is raw (its lenses, not stitched), and the
+/// export window shows the export's refusal of the pair in its words for
+/// "stss" with Start off. With proxies then off, a decoder's fallback
+/// offers no LRV, and lens 1's notice offering it, as one raised while
+/// the lock was pending says it, is said again with no offer and no
+/// button a step later: no "Play the LRV" is left up that a press would
+/// leave playing nothing (the fix round's review of L1's fix).
+///
+/// Controls: `insv_lrv()`'s master, whose lenses lock, opened in the same
+/// window with proxies off: its fallback offers the LRV and lens 1's
+/// offer stands a step later, so the check that neither offers fails;
+/// then, proxies on, it plays its LRV, and the check that it is shown as
+/// its lenses and the export window's refusal both fail.
+#[test]
+fn a_master_whose_lenses_dont_lock_stays_its_lenses() {
+    let _t = timed("a_master_whose_lenses_dont_lock_stays_its_lenses");
+    let refused = common::insv_lrv_stss();
+    let master = refused.master.as_path();
+    let lrv = refused.lrv.as_deref().unwrap();
+    let files = common::insv_lrv();
+    let gpu = common::gpu();
+    let (_rs, mut h) = window(&gpu, master);
+    let what = "its LRV verified, its lock answered and its project made";
+    until(&mut h, what, |s| {
+        let verified = matches!(
+            &s.proxy_found,
+            Some((p, Found::Verified(l))) if p == master && l.path == lrv
+        );
+        let answered = s
+            .snapshot
+            .lock
+            .is_some_and(|l| l.status != LockStatus::Pending);
+        verified && answered && s.reframe.doc.is_some()
+    });
+    for _ in 0..MAKING_STEPS {
+        h.step();
+        common::pace(Duration::from_millis(5));
+    }
+    as_its_lenses(&h.state().state, master, "stss").unwrap();
+    let words = Refusal::LensesDontLock { field: "stss" }.message(master);
+    export_refuses(&mut h, &words).unwrap();
+    eprintln!("the export window: {words}");
+    // With proxies off, no fallback offers the LRV, which a press would
+    // leave playing nothing: neither one raised now, nor one raised
+    // while the lock was pending, which a step takes back.
+    let name = file_name(lrv);
+    toggle(&mut h, false);
+    let now = fell_back(&mut h);
+    says_offer(&now, None).unwrap();
+    let pending = fell_back_while_pending(&mut h, &name);
+    says_offer(&pending, None).unwrap();
+    let why = must_fail(
+        "a refused lock's fallbacks offer the LRV",
+        says_offer(&now, Some(&name)).or_else(|_| says_offer(&pending, Some(&name))),
+    );
+    eprintln!("a refused lock's fallbacks: {why}");
+
+    // Control: a master whose lenses lock, opened with proxies off,
+    // offers its LRV on a fallback and keeps an offer raised while its
+    // lock was pending; turned on, it plays its LRV.
+    let name = file_name(files.lrv.as_deref().unwrap());
+    open_another(&mut h, &files.master);
+    until_master(&mut h, &files.master);
+    until(
+        &mut h,
+        "insv_lrv()'s LRV verified",
+        |s| matches!(&s.proxy_found, Some((p, Found::Verified(_))) if *p == files.master),
+    );
+    let now = fell_back(&mut h);
+    says_offer(&now, Some(&name)).unwrap();
+    let pending = fell_back_while_pending(&mut h, &name);
+    says_offer(&pending, Some(&name)).unwrap();
+    let why = must_fail(
+        "a lock's fallbacks offer no LRV",
+        says_offer(&now, None).or_else(|_| says_offer(&pending, None)),
+    );
+    eprintln!("a lock's fallbacks: {why}");
+    toggle(&mut h, true);
+    common::until_proxied(&mut h);
+    let why = must_fail(
+        "insv_lrv()'s master shown as its lenses",
+        as_its_lenses(&h.state().state, &files.master, "stss"),
+    );
+    eprintln!("a master whose lenses lock: {why}");
+    let why = must_fail(
+        "a master whose lenses lock: the export window's refusal",
+        export_refuses(
+            &mut h,
+            &Refusal::LensesDontLock { field: "stss" }.message(&files.master),
+        ),
+    );
+    eprintln!("a master whose lenses lock, the export window: {why}");
+    finish(h);
+}
+
+/// An LRV the player can't decode gives way to its master (the M3.14 fix
+/// round's L2 and L3; M3 plan 15, D71), the first window test to reach
+/// `proxy::failed`: `insv_lrv_broken()`'s master, its LRV verified and fit
+/// by the lookup (`proxy::look`, printed) though its `mdat` can't be
+/// decoded, opened with proxies off, its fallback offering the LRV, and
+/// paused at master frame 10; proxies then on, the switch opens the LRV,
+/// its members fail before their first frame and its group refuses with
+/// "open", and in that tick the window plays the master again: the
+/// ProxyMissing notice says why in the player's words, the error a member
+/// failed with (the test's own decoder of the LRV stops with the same
+/// text), and never the field's name; the player is back on the master
+/// at frame 10's clip time, stitched, two opens since the master's first
+/// (the LRV's and its own); for 30 steps the proxy stays failed and no
+/// open is made; and with proxies off again, a fallback offers no LRV,
+/// since a press would play nothing.
+///
+/// Controls: the notice's check given the field's name as the reason, as
+/// at f5a2a5e; the master's check given the LRV's path, and the master a
+/// frame later; the steps' check given the master's first open; and the
+/// offer's check given the fallback offered before the switch.
+#[test]
+fn an_lrv_that_cant_be_decoded_gives_way_to_the_master() {
+    let _t = timed("an_lrv_that_cant_be_decoded_gives_way_to_the_master");
+    let broken = common::insv_lrv_broken();
+    let (master, lrv) = (broken.master.as_path(), broken.lrv.as_deref().unwrap());
+    let name = file_name(lrv);
+    let found = elsewhere(|| {
+        let mut report = probe(master).unwrap();
+        proxy::look(&mut report, master)
+    });
+    eprintln!("the lookup of the broken LRV: {found:?}");
+    assert!(
+        matches!(&found, Found::Verified(l) if l.path == lrv),
+        "{found:?}"
+    );
+    let gpu = common::gpu();
+    let off = Settings {
+        proxies: Proxies::Off,
+        ..Settings::default()
+    };
+    let (_rs, mut h) = window_with(&gpu, master, off);
+    until_master(&mut h, master);
+    until(
+        &mut h,
+        "the broken LRV verified",
+        |s| matches!(&s.proxy_found, Some((p, Found::Verified(_))) if p == master),
+    );
+    assert!(
+        h.state().state.proxy.is_none(),
+        "a switch before proxies on"
+    );
+    let before = fell_back(&mut h);
+    says_offer(&before, Some(&name)).unwrap();
+    let at = FrameRate::FPS_29_97.frame_to_time(10).unwrap();
+    h.state_mut().state.seek(at, SeekMode::Exact);
+    until(&mut h, "frame 10 shown", |s| {
+        s.snapshot.state == PlayState::Paused && s.clock_info().0 == at
+    });
+
+    // Proxies on: the switch, the LRV's open, its failure and the master
+    // opened again, two opens.
+    let first = h.state().state.snapshot.epoch;
+    toggle(&mut h, true);
+    until(&mut h, "the LRV's failure", |s| {
+        s.proxy.as_ref().is_some_and(|p| p.failed)
+    });
+    let error = decode_error(lrv, 0);
+    eprintln!("the decoder's error: {error}");
+    let said = missing_said(&h.state().state)
+        .expect("the failed LRV's notice")
+        .3;
+    eprintln!("the notice: {said}");
+    says_failed(&said, &name, &error).unwrap();
+    let why = must_fail(
+        "the field's name as the reason",
+        says_failed(
+            &format!("{name} couldn't be opened: open; the master plays"),
+            &name,
+            &error,
+        ),
+    );
+    eprintln!("the field's name: {why}");
+
+    // The master again, at frame 10's clip time.
+    until_master(&mut h, master);
+    until(&mut h, "the master's seek landed", |s| {
+        s.snapshot.state == PlayState::Paused
+    });
+    let s = &h.state().state;
+    let (path, clock, epoch) = (s.snapshot.path.clone(), s.clock_info().0, s.snapshot.epoch);
+    on_master_at(path.as_deref(), clock, master, at).unwrap();
+    let why = must_fail("the LRV's path", on_master_at(Some(lrv), clock, master, at));
+    eprintln!("the LRV's path: {why}");
+    let later = at.checked_add(one_frame()).unwrap();
+    let why = must_fail(
+        "a frame later",
+        on_master_at(path.as_deref(), later, master, at),
+    );
+    eprintln!("a frame later: {why}");
+    assert_eq!(epoch, first + 2, "the LRV's open and the master's since");
+    let why = must_fail(
+        "the steps checked against the master's first open",
+        stays_failed(&mut h, first, 1),
+    );
+    eprintln!("the master's first open: {why}");
+    stays_failed(&mut h, epoch, 30).unwrap();
+
+    // Proxies off again: no offer, since a press would play nothing.
+    toggle(&mut h, false);
+    let after = fell_back(&mut h);
+    says_offer(&after, None).unwrap();
+    let why = must_fail(
+        "the fallback before the switch offers no LRV",
+        says_offer(&before, None),
+    );
+    eprintln!("the fallback before the switch: {why}");
+    finish(h);
+}
+
 /// The lookup (M3 plan 15, D71, D80), on the binary's own fixtures and
 /// with no window: an LRV that isn't beside its master, one paired by
-/// name only, one verified but unfit (its master at 89.91, 3 × its
-/// 29.97, in `fit`'s words), two verified (at r 1 and r 2), an LRV
-/// beside its master and one alone, each with the words
-/// `missing_notice` gives it toggled.
+/// name only, two verified but unfit (one's master at 89.91, 3 × its
+/// 29.97; the other's of 30 frames beside a master whose lens 1 holds
+/// 29, the fewer of its lenses' as M3.15's `read_master` takes them, a
+/// row that rules out lens 0's count alone, the fewer itself held by
+/// media's `a_masters_frames_are_its_fewer_lenses`; each in `fit`'s
+/// words), two verified (at r 1 and r 2), an LRV beside
+/// its master and one alone, each with the words `missing_notice` gives
+/// it toggled.
 ///
 /// Controls: test-side looks that take an LRV paired by name only as
 /// verified, and the unfit one as playing in its master's place, must
@@ -788,6 +1022,7 @@ fn look_finds_missing_name_only_unfit_and_verified() {
     let fast = common::insv_lrv_5994();
     let name_only = common::name_only_lrv();
     let unfit = common::insv_lrv_unfit();
+    let short = common::insv_lrv_lens_short();
     let lone = common::lone_lrv();
     let small = common::insv_small();
     let lrv_name = "LRV_20250101_120000_01_002.lrv";
@@ -822,6 +1057,13 @@ fn look_finds_missing_name_only_unfit_and_verified() {
             Found::Unfit {
                 name: lrv_name.into(),
                 why: "its rate, 29.97 fps, isn't the master's 89.91 fps over 1, 2 or 4".into(),
+            },
+        ),
+        (
+            short.master.clone(),
+            Found::Unfit {
+                name: lrv_name.into(),
+                why: "it holds 30 frames, where the master's 29 at r 1 make 29".into(),
             },
         ),
         (
@@ -912,10 +1154,22 @@ fn elsewhere<T: Send>(f: impl FnOnce() -> T + Send) -> T {
 /// A window on FfmpegBackend with `path` opened through the app's parts,
 /// as the command line opens it, on a thread now marked as the UI's.
 fn window(gpu: &spherecut_render::Gpu, path: &Path) -> (egui_wgpu::RenderState, H) {
+    window_with(gpu, path, Settings::default())
+}
+
+/// [`window`] started with `settings`, as a stored settings file starts
+/// it: proxies off from the first tick, so no switch is made before the
+/// test asks for one.
+fn window_with(
+    gpu: &spherecut_render::Gpu,
+    path: &Path,
+    settings: Settings,
+) -> (egui_wgpu::RenderState, H) {
     let rs = common::render_state(gpu);
     let backend: Arc<dyn MediaBackend> = Arc::new(FfmpegBackend::new());
     let mut parts = common::parts(gpu, backend);
     parts.open = vec![path.to_path_buf()];
+    parts.settings = settings;
     mark_ui_thread_with(OnBlock::Panic);
     let h = common::harness(SpherecutApp::new(parts), &rs, [960.0, 600.0], 1.0);
     (rs, h)
@@ -1415,7 +1669,7 @@ fn fell_back(h: &mut H) -> Notice {
     s.event(PlayerEvent::FellBack {
         stream: 0,
         from: HwKind::VaApi,
-        reason: FallbackReason::DeviceUnavailable("the test's device".into()),
+        reason: fallen_for(),
     });
     h.step();
     h.state()
@@ -1424,6 +1678,53 @@ fn fell_back(h: &mut H) -> Notice {
         .get(&NoticeKind::Fallback(0))
         .expect("the fallback's notice")
         .clone()
+}
+
+/// The test's fallbacks' reason.
+fn fallen_for() -> FallbackReason {
+    FallbackReason::DeviceUnavailable("the test's device".into())
+}
+
+/// Lens 1's fallback notice offering the LRV `name`, put up as
+/// `AppState::event` raises it while the lenses' lock is pending (the
+/// player sends a lens's fallback at its open, before it settles the
+/// lock), and the notice one step later.
+fn fell_back_while_pending(h: &mut H, name: &str) -> Notice {
+    let n = proxy::fallback_notice(
+        1,
+        &HwKind::VaApi.to_string(),
+        &fallen_for().to_string(),
+        Some(name),
+    );
+    h.state_mut().state.notices.push(n);
+    h.step();
+    h.state()
+        .state
+        .notices
+        .get(&NoticeKind::Fallback(1))
+        .expect("lens 1's fallback notice")
+        .clone()
+}
+
+/// Whether `n`, a fallback notice of the test's reason, says what
+/// [`proxy::fallback_notice`] says with `offer`: the LRV's words and its
+/// button, or neither.
+fn says_offer(n: &Notice, offer: Option<&str>) -> Result<(), String> {
+    let NoticeKind::Fallback(stream) = n.kind else {
+        return Err(format!("a {:?} notice", n.kind));
+    };
+    let from = HwKind::VaApi.to_string();
+    let want = proxy::fallback_notice(stream, &from, &fallen_for().to_string(), offer);
+    if said(n) == said(&want) {
+        Ok(())
+    } else {
+        Err(format!("{:?}, not {:?}", said(n), said(&want)))
+    }
+}
+
+/// A path's file name.
+fn file_name(path: &Path) -> String {
+    path.file_name().unwrap().to_string_lossy().into_owned()
 }
 
 /// What a notice says: its kind, severity, words and button.
@@ -1490,8 +1791,9 @@ fn step_by(h: &mut H, rs: &egui_wgpu::RenderState, frames: i32) {
 }
 
 /// Whether the window stands at master clip time `clock`, frame `number`
-/// on the clock's grid, showing LRV frame `lrv_frame`: `lrv_frame_at`
-/// of the player's clock and the shown frame's time both.
+/// on the clock's grid, showing LRV frame `lrv_frame`: `lrv_frame_at` of
+/// the master clip time the window reads (`clock_info`), which takes the
+/// LRV's lateness off itself, and the shown frame's time both.
 fn lands(s: &AppState, clock: Time, number: i64, lrv_frame: u64) -> Result<(), String> {
     let lrv = &s.proxy.as_ref().ok_or("no proxy")?.lrv;
     let (at, info) = s.clock_info();
@@ -1499,7 +1801,7 @@ fn lands(s: &AppState, clock: Time, number: i64, lrv_frame: u64) -> Result<(), S
     let got = (
         at,
         frame_number(at, info),
-        lrv_frame_at(s.snapshot.clock, lrv.rate, lrv.frames.count, lrv.offset),
+        lrv_frame_at(at, lrv.rate, lrv.frames.count, lrv.offset),
         shown,
     );
     let want = (
@@ -1655,14 +1957,153 @@ fn no_project(s: &AppState) -> Result<(), String> {
     Err(format!("a project is open, of {of:?}"))
 }
 
+/// The error a decoder of `path`'s stream `stream` stops with, through the
+/// test's own backend off the window's thread: what a player's member
+/// that fails on it reports (`PlayerError`'s message is the error's
+/// text).
+fn decode_error(path: &Path, stream: usize) -> String {
+    elsewhere(|| {
+        let request = VideoRequest {
+            stream: Some(stream),
+            ..VideoRequest::default()
+        };
+        let mut d = match FfmpegBackend::new().open_video(path, &request) {
+            Ok(d) => d,
+            Err(e) => return e.to_string(),
+        };
+        let stop = StopToken::never();
+        loop {
+            match d.next_frame(&stop) {
+                Ok(NextFrame::Frame(_)) => {}
+                Ok(_) => panic!("{} ended with no error", path.display()),
+                Err(e) => return e.to_string(),
+            }
+        }
+    })
+}
+
+/// Whether `said`, the ProxyMissing notice's words for the LRV `name`,
+/// says it couldn't be opened for `error`, the member's, in its words
+/// and with no lock field's name as the reason.
+fn says_failed(said: &str, name: &str, error: &str) -> Result<(), String> {
+    use spherecut_playback::lock::field;
+    let want = format!("{name} couldn't be opened: {error}; the master plays");
+    if let Some(f) = field::ALL
+        .iter()
+        .find(|f| said.contains(&format!(": {f};")))
+    {
+        return Err(format!("{said:?} gives the field {f:?} as the reason"));
+    }
+    if said != want {
+        return Err(format!("{said:?}, not {want:?}"));
+    }
+    Ok(())
+}
+
+/// Whether the player holds `path`, which is `master`, at master clip
+/// time `clock`, which is `at`.
+fn on_master_at(path: Option<&Path>, clock: Time, master: &Path, at: Time) -> Result<(), String> {
+    if path != Some(master) {
+        return Err(format!("the player holds {path:?}"));
+    }
+    if clock != at {
+        return Err(format!("at {clock:?}, not {at:?}"));
+    }
+    Ok(())
+}
+
+/// Whether for `steps` steps the proxy stays failed, the player holds the
+/// master, and its open is `epoch`'s, with no other made.
+fn stays_failed(h: &mut H, epoch: u64, steps: u32) -> Result<(), String> {
+    for step in 0..steps {
+        h.step();
+        let s = &h.state().state;
+        let failed = s.proxy.as_ref().is_some_and(|p| p.failed);
+        if !failed || s.proxy_open() || s.snapshot.epoch != epoch {
+            return Err(format!(
+                "step {step}: failed {failed}, proxy_open {}, epoch {} not {epoch}",
+                s.proxy_open(),
+                s.snapshot.epoch
+            ));
+        }
+        common::pace(Duration::from_millis(5));
+    }
+    Ok(())
+}
+
+/// Whether `s` shows `master` as its lenses for a lock refused on
+/// `field`: no proxy in force, the player on the master with its lock
+/// refused on `field`, the LockRefused notice up, and the raw view, not
+/// stitched.
+fn as_its_lenses(s: &AppState, master: &Path, field: &str) -> Result<(), String> {
+    if let Some(p) = &s.proxy {
+        return Err(format!(
+            "a proxy is in force, {} (failed {})",
+            p.lrv.path.display(),
+            p.failed
+        ));
+    }
+    if s.snapshot.path.as_deref() != Some(master) {
+        return Err(format!("the player holds {:?}", s.snapshot.path));
+    }
+    match s.snapshot.lock.map(|l| l.status) {
+        Some(LockStatus::Refused { field: f }) if f == field => {}
+        other => return Err(format!("the lock is {other:?}, not refused on {field}")),
+    }
+    if s.notices.get(&NoticeKind::LockRefused).is_none() {
+        return Err("no LockRefused notice".to_owned());
+    }
+    if !s.raw_view() || s.stitched() {
+        return Err(format!(
+            "raw view {}, stitched {}",
+            s.raw_view(),
+            s.stitched()
+        ));
+    }
+    Ok(())
+}
+
+/// Whether the export window, opened and closed again, shows `words`
+/// with Start off, and its Start, clicked while off, starts nothing, as
+/// `tests/stitch.rs` asks of a refused lock.
+fn export_refuses(h: &mut H, words: &str) -> Result<(), String> {
+    h.key_press_modifiers(Modifiers::COMMAND, Key::E);
+    h.step();
+    assert!(h.state().state.export.open);
+    let shown = h.query_by_label(words).is_some();
+    let start = h.get_by_label("Start");
+    let off = start.accesskit_node().is_disabled();
+    if off {
+        start.click();
+        h.step();
+    }
+    let ran = h.state().state.export.running();
+    h.get_by_label("Close").click();
+    h.step();
+    match (shown, off, ran) {
+        (true, true, false) => Ok(()),
+        _ => Err(format!(
+            "the words shown {shown}, Start off {off}, ran {ran}"
+        )),
+    }
+}
+
+/// The head of an LRV opened alone's Lenses notice (the M3.14 fix
+/// round's L16): an LRV's, not the camera's raw file's.
+const LRV_HEAD: &str = "A camera's LRV: its two lenses side by side";
+
 /// The Lenses notice of an LRV opened alone beside its verified master:
-/// [`LENSES_PROXY`]'s words and the button [`OPEN_MASTER`], shown.
+/// headed [`LRV_HEAD`], [`LENSES_PROXY`]'s words and the button
+/// [`OPEN_MASTER`], shown.
 fn offers_master(h: &H) -> Result<(), String> {
     let s = &h.state().state;
     let n = s
         .notices
         .get(&NoticeKind::Lenses)
         .ok_or("no Lenses notice")?;
+    if n.what != LRV_HEAD {
+        return Err(format!("the Lenses notice is headed {:?}", n.what));
+    }
     if n.impact != LENSES_PROXY {
         return Err(format!("the Lenses notice says {:?}", n.impact));
     }

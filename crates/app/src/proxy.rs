@@ -1,12 +1,18 @@
 //! The LRV proxy in the window (M3 plan 15, D71 and D80): the lookup in
 //! the Info pane's probe job, which finds the LRV beside a camera's master
 //! by name and has camera's `verify_companion` check its record 4; the
-//! switch to the proxy once the master pair has opened and the project is
-//! made on the master's info, as a lock group of two members over the
-//! LRV's one stream, each showing its half; every reading Pat steps, marks
-//! or sees on the master's frame grid; the proxies setting and the View
-//! menu's toggle, which reopen the player at the same time with no edit;
-//! the notices; and an LRV opened alone.
+//! switch to the proxy, as a lock group of two members over the LRV's one
+//! stream, each showing its half by media's half rule on camera's table
+//! (`media::lrv::columns_of`, on the camera the master's probe read and
+//! the order the pair opened in, before the project is made and after),
+//! once the master pair has opened and locked, both lenses' infos are in
+//! and the making has read the first, which can be before the project
+//! exists (the project is made on the master's info either way), and
+//! never for a master whose lenses don't lock, which stays its lenses
+//! with the lock's notice; every reading Pat steps, marks or sees on the
+//! master's frame grid; the proxies setting and the View menu's toggle,
+//! which reopen the player at the same time with no edit; the notices;
+//! and an LRV opened alone.
 //!
 //! What the module holds, by M3 plan 15 and D71: what the lookup found of
 //! a file's LRV ([`Found`]) and the fit's rule that an LRV must keep to
@@ -22,20 +28,20 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use spherecut_camera::insta360::{NameRole, companions, known};
+use spherecut_camera::insta360::{NameRole, companions};
 use spherecut_core::{FrameRate, Rational, Rounding, Time};
 use spherecut_media::Source;
 use spherecut_media::backend::{SeekMode, VideoStreamInfo};
 use spherecut_media::camera::{companion_path, verify_companion};
 use spherecut_media::doctor::Severity;
-use spherecut_media::lrv::{LrvFrames, lrv_frames};
+use spherecut_media::lrv::{LrvFrames, columns_of, lrv_frames, master_frames};
 use spherecut_media::mp4::track_timing;
 use spherecut_media::probe::{ProbeReport, StreamKind, probe};
-use spherecut_playback::{LockSpec, LockStatus};
+use spherecut_playback::{LockSnapshot, LockSpec, LockStatus, StreamStatus};
 use spherecut_sphere::rig::{Rig, Tune};
 
 use crate::app::AppState;
-use crate::notices::{Notice, NoticeAction, NoticeKind};
+use crate::notices::{Notice, NoticeAction, NoticeKind, lock_words};
 use crate::settings::Proxies;
 
 /// The title of every notice of a file's LRV that doesn't play
@@ -95,7 +101,14 @@ pub struct Lrv {
     /// P-TRK, its LRV clause; PROGRESS.md's LRV sentence), which
     /// `lrv_matches_master`'s record settles by the pixels; a constant
     /// other than 0 enters only by a reviewed change with a test (duty
-    /// 118), and never by pair.
+    /// 118), and never by pair. Two readers take it as zero and are right
+    /// only at offset zero, which every pair has: the play span, which
+    /// `AppState::sync_span` hands the player as the trim's master clip
+    /// times, and the scrub bar's shading of the cache, which
+    /// `transport::scrub_row` draws from the player's cached times on the
+    /// master's bar. Duty 118's change must map both, the span's ends
+    /// through `to_player` and the cached times back by the offset (the
+    /// M3.14 fix round's L19).
     pub offset: Time,
 }
 
@@ -135,11 +148,14 @@ pub struct Open {
 /// Whether an LRV of `size` (width, height), at `rate` with `frames`
 /// frames, plays in the place of a master at `master_rate` with
 /// `master_frames` (M3 plan 15, D71): its width twice its height, its
-/// half (the height) even, the master's rate its own times 1, 2 or 4
-/// ([`lrv_frames`]), and its frames that rule's count. The counts come
-/// from the tracks' tables, never from the trailer (M3 plan amendment 4).
-/// Why not, in words after M3.15's `lrv_of`, otherwise; the rates are
-/// printed to two places.
+/// half (the height) even, a master with frames, the master's rate its
+/// own times 1, 2 or 4 ([`lrv_frames`]), and its frames that rule's
+/// count. The counts come from the tracks' tables, never from the
+/// trailer (M3 plan amendment 4). Why not, in words after M3.15's
+/// `lrv_of`, otherwise; the rates are printed to two places. A master of
+/// no frames is refused in words of its own, before the rule, which has
+/// no pair for it and would otherwise be read as a rate that doesn't
+/// divide (the M3.14 fix round's L18).
 pub fn fit(
     master_rate: FrameRate,
     master_frames: u64,
@@ -155,6 +171,9 @@ pub fn fit(
     }
     if h % 2 != 0 {
         return Err(format!("its half, {h}, is odd"));
+    }
+    if master_frames == 0 {
+        return Err("its master has no frames".to_owned());
     }
     let Some(f) = lrv_frames(master_rate, master_frames, rate) else {
         return Err(format!(
@@ -200,11 +219,15 @@ pub fn fallback_notice(stream: usize, from: &str, reason: &str, offer: Option<&s
         None => n.impact(format!("{reason}; playback may be slow")),
         Some(name) => n
             .impact(format!(
-                "{reason}; playback may be slow; its LRV, {name}, would play in real time"
+                "{reason}; playback may be slow{OFFER_HEAD}{name}, plays in real time"
             ))
             .action(NoticeAction::PlayProxy),
     }
 }
+
+/// Where [`fallback_notice`]'s offer begins in its impact, which the
+/// offer's taking back cuts it at.
+const OFFER_HEAD: &str = "; its LRV, ";
 
 /// Whether a notice of `kind` is the player's, raised by an open and gone
 /// with it, so that the switch to or from the proxy takes it down before
@@ -259,11 +282,11 @@ pub fn missing_notice(found: &Found, toggled: bool) -> Option<Notice> {
     }
 }
 
-/// The notice of an LRV, `name`, that couldn't be opened for `error`:
-/// the master plays in its place.
-pub fn failed_notice(name: &str, error: &str) -> Notice {
+/// The notice of an LRV, `name`, whose open failed `how`, for `why`
+/// ([`failure_reason`]): the master plays in its place.
+pub fn failed_notice(name: &str, how: Failed, why: &str) -> Notice {
     Notice::new(NoticeKind::ProxyMissing, Severity::Warning, NO_PROXY)
-        .impact(failed_words(name, error))
+        .impact(failed_words(name, how, why))
 }
 
 /// [`Found::Missing`]'s words.
@@ -282,8 +305,76 @@ pub fn unfit_words(name: &str, why: &str) -> String {
 }
 
 /// [`failed_notice`]'s words.
-pub fn failed_words(name: &str, error: &str) -> String {
-    format!("{name} couldn't be opened: {error}; the master plays")
+pub fn failed_words(name: &str, how: Failed, why: &str) -> String {
+    match how {
+        Failed::Open => format!("{name} couldn't be opened: {why}; the master plays"),
+        Failed::Slots => format!("{name} stopped playing: {why}; the master plays"),
+        Failed::Unpaired => {
+            format!("{name} couldn't be played in its master's place: {why}; the master plays")
+        }
+    }
+}
+
+/// How an LRV's open failed, which its notice's words follow
+/// ([`failed_notice`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failed {
+    /// It couldn't be opened, or a member failed before its first frame:
+    /// the lock's "open", or an OpenFailed notice.
+    Open,
+    /// The GPU's memory ran short of the frames its pair needs: the
+    /// lock's "slots", which the player gives only a group that has
+    /// locked, so the LRV played first.
+    Slots,
+    /// The player wouldn't take its two members as a pair, for another of
+    /// the lock's fields ("timing" among them).
+    Unpaired,
+}
+
+/// Why the LRV's open failed, from what the pass holds, or `None` while
+/// it hasn't (M3 plan 15, D71): `lock` the player's group, `on_lrv`
+/// whether the player holds the LRV, `streams` its streams' status and
+/// `notices` the window's. It failed when the group refused while the
+/// player holds the LRV, or an OpenFailed notice is up. Why, in the
+/// player's words and never the lock field's name: for "open", the error
+/// a member failed with ([`StreamStatus::error`], which the player sets
+/// under the lock that refuses the group, so it is there whenever the
+/// refusal is), else the impact of an OpenFailed or a DecodeFailed
+/// notice, else the lock's words for "open"; for "slots" and every other
+/// field, the lock's words (`crate::notices::lock_words`); and with no
+/// refusal, the OpenFailed notice's impact.
+pub fn failure_reason(
+    lock: Option<&LockSnapshot>,
+    on_lrv: bool,
+    streams: &[StreamStatus],
+    notices: &[Notice],
+) -> Option<(Failed, String)> {
+    use spherecut_playback::lock::field;
+    let impact = |open_only: bool| {
+        notices
+            .iter()
+            .find(|n| match n.kind {
+                NoticeKind::OpenFailed(_) => true,
+                NoticeKind::DecodeFailed(_) => !open_only,
+                _ => false,
+            })
+            .map(|n| n.impact.clone())
+    };
+    match lock.map(|l| l.status) {
+        Some(LockStatus::Refused { field }) if on_lrv => Some(match field {
+            field::OPEN => {
+                let why = streams
+                    .iter()
+                    .find_map(|s| s.error.as_ref().map(|e| e.message.clone()))
+                    .or_else(|| impact(false))
+                    .unwrap_or_else(|| lock_words(field).to_owned());
+                (Failed::Open, why)
+            }
+            field::SLOTS => (Failed::Slots, lock_words(field).to_owned()),
+            _ => (Failed::Unpaired, lock_words(field).to_owned()),
+        }),
+        _ => impact(true).map(|why| (Failed::Open, why)),
+    }
 }
 
 impl AppState {
@@ -343,7 +434,8 @@ pub const HALVES: &str = "its halves aren't the source's tracks";
 /// file ([`Found::Missing`] if not); camera's [`verify_companion`] of
 /// the two files' exposure records ([`Found::NameOnly`] if they differ);
 /// then the LRV's probe, its first video stream, and its tables and the
-/// master's lens 0's against [`fit`] ([`Found::Unfit`] with why, or
+/// master's lens tracks' (lens 0's rate and the fewer of the two's
+/// frames) against [`fit`] ([`Found::Unfit`] with why, or
 /// [`Found::Verified`]). An LRV opened alone departs from that order
 /// only in answering [`Found::Lone`], unverified and with no read, when
 /// its master isn't there, where the CLI's order stops at the check and
@@ -388,16 +480,24 @@ pub fn look(report: &mut ProbeReport, path: &Path) -> Found {
 /// The verified LRV at `lrv` of the master at `master`, `report` the
 /// master's, if it plays in its place ([`fit`]): the LRV's first video
 /// stream, as M3.15's `lrv_of` finds it, its picture's size, and the
-/// rates and counts of its tables and of the master's lens 0's track.
+/// rates and counts of its tables and of the master's lens tracks': the
+/// rate of lens 0's (the pair's lock refuses lenses whose rates differ)
+/// and the fewer of the two lens tracks' frames, as M3.15's `read_master`
+/// takes them ([`spherecut_media::lrv::master_frames`]).
 fn lrv_of(report: &ProbeReport, master: &Path, lrv: PathBuf) -> Result<Lrv, String> {
-    let lens = report
+    let lenses = report
         .camera_file
         .lenses
         .as_ref()
-        .map(|l| l.tracks[0])
+        .map(|l| l.tracks)
         .ok_or_else(|| "its master's lenses aren't named".to_owned())?;
-    let (master_rate, master_frames) = timing_of(master, lens)
-        .map_err(|e| format!("its master's timing tables can't be read: {e}"))?;
+    let read = |lens: usize| {
+        timing_of(master, lens)
+            .map_err(|e| format!("its master's timing tables can't be read: {e}"))
+    };
+    let (master_rate, frames0) = read(lenses[0])?;
+    let (_, frames1) = read(lenses[1])?;
+    let fewer = master_frames([frames0, frames1]);
     let probed = probe(&lrv).map_err(|e| format!("it can't be probed: {}", e.error))?;
     let video = probed
         .streams
@@ -411,7 +511,7 @@ fn lrv_of(report: &ProbeReport, master: &Path, lrv: PathBuf) -> Result<Lrv, Stri
         .ok_or_else(|| "its video stream has no picture size".to_owned())?;
     let (rate, frames) = timing_of(&lrv, video.index)
         .map_err(|e| format!("its timing tables can't be read: {e}"))?;
-    let frames = fit(master_rate, master_frames, size, rate, frames)?;
+    let frames = fit(master_rate, fewer, size, rate, frames)?;
     Ok(Lrv {
         path: lrv,
         stream: video.index,
@@ -490,15 +590,16 @@ pub(crate) fn found_notice(s: &mut AppState, found: &Found) {
 }
 
 /// The Lenses notice of an LRV opened alone (M3 plan 15, D80; app map
-/// 2.11): [`crate::notices::LENSES_PROXY`], with the button that opens
-/// its master when the master is beside it and `verified` as its copy's,
-/// and otherwise no button and [`LONE_NO_MASTER`] after it.
+/// 2.11): headed as an LRV ([`Notice::lrv_lenses`]),
+/// [`crate::notices::LENSES_PROXY`], with the button that opens its
+/// master when the master is beside it and `verified` as its copy's, and
+/// otherwise no button and [`LONE_NO_MASTER`] after it.
 pub(crate) fn lone_notice(verified: bool) -> Notice {
     use crate::notices::LENSES_PROXY;
     if verified {
-        Notice::lenses(2, LENSES_PROXY).action(NoticeAction::OpenMaster)
+        Notice::lrv_lenses(LENSES_PROXY).action(NoticeAction::OpenMaster)
     } else {
-        Notice::lenses(2, &format!("{LENSES_PROXY}; {LONE_NO_MASTER}"))
+        Notice::lrv_lenses(&format!("{LENSES_PROXY}; {LONE_NO_MASTER}"))
     }
 }
 
@@ -517,16 +618,63 @@ pub(crate) fn ask(s: &mut AppState) {
 }
 
 /// The LRV a fallback's notice offers (M3 plan 9): the verified LRV's
-/// file name, while proxies are off and the lookup verified one for the
-/// file played. None under a proxy, since there is no smaller one.
+/// file name, while proxies are off, the lookup verified one for the
+/// file played, no switch to it is barred ([`barred`]), and no proxy for
+/// it is in force or failed, so that the offer's button is up only where
+/// a press would switch. None under a proxy, since there is no smaller
+/// one, and none once the LRV's open has failed for the file, since
+/// [`to_proxy`] makes no switch to it again (the M3.14 fix round's L3).
 pub(crate) fn offer(s: &AppState) -> Option<String> {
-    if s.settings.proxies != Proxies::Off {
+    if s.settings.proxies != Proxies::Off || barred(s) {
         return None;
     }
     let file = s.player_file()?;
+    if s.proxy.as_ref().is_some_and(|p| p.master.as_path() == file) {
+        return None;
+    }
     match &s.proxy_found {
         Some((p, Found::Verified(lrv))) if p == file => Some(file_name(&lrv.path)),
         _ => None,
+    }
+}
+
+/// Whether the switch to the LRV of the file the player holds never
+/// comes, whatever the setting: its lenses' lock refused, the master
+/// then staying shown as its lenses with the lock's notice and the
+/// export window's refusal (M3 plan 13.2, 13.5). [`to_proxy`] makes no
+/// switch then, and [`offer`] offers no LRV.
+fn barred(s: &AppState) -> bool {
+    matches!(
+        s.snapshot.lock.as_ref().map(|l| l.status),
+        Some(LockStatus::Refused { .. })
+    )
+}
+
+/// The fallback notices' offers taken back once [`offer`] gives none:
+/// each notice with the offer's button ([`NoticeAction::PlayProxy`])
+/// said again as [`fallback_notice`] says it with no offer, dismissed or
+/// not as it was. The player sends a lens's fallback at its open, before
+/// it settles the pair's lock, so a fallback's notice can offer the LRV
+/// while the lock is pending; once it refuses, or the LRV's open fails
+/// for the file, this takes the offer back, and no button is left up
+/// that a press would leave playing nothing.
+fn take_back_offers(s: &mut AppState) {
+    if offer(s).is_some() {
+        return;
+    }
+    let offered: Vec<Notice> = s
+        .notices
+        .all()
+        .iter()
+        .filter(|n| n.action == Some(NoticeAction::PlayProxy))
+        .cloned()
+        .collect();
+    for mut n in offered {
+        if let Some(at) = n.impact.rfind(OFFER_HEAD) {
+            n.impact.truncate(at);
+        }
+        n.action = None;
+        s.notices.push(n);
     }
 }
 
@@ -542,7 +690,10 @@ fn mapped(s: &AppState) -> Option<&Open> {
 
 /// Master clip time `t` as the player's time on the LRV: less the
 /// offset, never before 0, while a proxy plays ([`Lrv::offset`]), and
-/// `t` itself otherwise. Every seek and the scrub's drag go through it.
+/// `t` itself otherwise. Every seek and the scrub's drag go through it;
+/// the play span's ends and the scrub bar's cache shading don't, which
+/// is right only at offset zero, as every pair has ([`Lrv::offset`]
+/// says what duty 118's change must map).
 pub(crate) fn to_player(s: &AppState, t: Time) -> Time {
     match mapped(s) {
         Some(p) => t
@@ -641,13 +792,16 @@ pub(crate) fn sides(s: &AppState) -> Option<[u32; 2]> {
 }
 
 /// The switch to the LRV and back (M3 plan 15, D71), the last step of
-/// the app's tick. An LRV that failed to open first: the master again,
-/// with a notice. Then with proxies on, the switch to the file's verified
-/// LRV once the master pair is what the making read ([`to_proxy`]); with
-/// them off, the master again in the place of a proxy in force. Neither
-/// forgets the file, resets the view, lets the project go or makes an
-/// edit: the project is the master's, made on its info.
+/// the app's tick. First a fallback's offer of the LRV is taken back
+/// where a press would no longer switch ([`take_back_offers`]). Then an
+/// LRV that failed to open: the master again, with a notice. Then with
+/// proxies on, the switch to the file's verified LRV once the master
+/// pair is what the making read ([`to_proxy`]); with them off, the
+/// master again in the place of a proxy in force. Neither forgets the
+/// file, resets the view, lets the project go or makes an edit: the
+/// project is the master's, made on its info.
 pub(crate) fn tick(s: &mut AppState) {
+    take_back_offers(s);
     if failed(s) {
         return;
     }
@@ -665,27 +819,21 @@ pub(crate) fn tick(s: &mut AppState) {
 
 /// Whether the LRV's open failed, read from what the pass holds: the
 /// group refused while the player holds the LRV, or an OpenFailed notice
-/// up while the proxy is in force. Then the master plays again, as Off
-/// reopens it, the proxy is marked failed, so no switch is made again
-/// for the file, and a notice says why: the refusal's field, or the
-/// open's error.
+/// up while the proxy is in force ([`failure_reason`]). Then the master
+/// plays again, as Off reopens it, the proxy is marked failed, so no
+/// switch is made again for the file, and a notice says why in the
+/// player's words, never the lock field's name.
 fn failed(s: &mut AppState) -> bool {
     let Some(p) = s.proxy.as_ref().filter(|p| !p.failed) else {
         return false;
     };
     let on_lrv = s.snapshot.path.as_deref() == Some(p.lrv.path.as_path());
-    let refused = match s.snapshot.lock.as_ref().map(|l| l.status) {
-        Some(LockStatus::Refused { field }) if on_lrv => Some(field.to_owned()),
-        _ => None,
-    };
-    let error = refused.or_else(|| {
-        s.notices
-            .all()
-            .iter()
-            .find(|n| matches!(n.kind, NoticeKind::OpenFailed(_)))
-            .map(|n| n.impact.clone())
-    });
-    let Some(error) = error else {
+    let Some((how, why)) = failure_reason(
+        s.snapshot.lock.as_ref(),
+        on_lrv,
+        &s.snapshot.streams,
+        s.notices.all(),
+    ) else {
         return false;
     };
     let (master, tracks, name) = (p.master.clone(), p.tracks, file_name(&p.lrv.path));
@@ -693,18 +841,26 @@ fn failed(s: &mut AppState) -> bool {
     if let Some(p) = &mut s.proxy {
         p.failed = true;
     }
-    s.notices.push(failed_notice(&name, &error));
+    s.notices.push(failed_notice(&name, how, &why));
     true
 }
 
 /// The switch to the file's verified LRV, with proxies on: when the
 /// player holds the camera pair the window opened last, the lookup
 /// verified an LRV for that file, no proxy is in force or failed for it,
-/// and the making has read the master's info (both lenses' infos in and
-/// the making past its wait; `Controls::make_from_the_proxy` skips
-/// both). The LRV opens as a group of two members over its one stream,
-/// each showing its half's columns in the source's order, at the time
-/// the master was at, playing if it played.
+/// the pair's lenses have locked, and the making has read the master's
+/// info (both lenses' infos in and the making past its wait). A lock
+/// still pending waits; a refused one never switches ([`barred`]), so
+/// the master stays shown as its lenses with the lock's notice, and the
+/// export window's refusal stands (M3 plan 13.2, 13.5), where the LRV's
+/// group, whose members share one stream, would always lock and hide
+/// both. `Controls::make_from_the_proxy` skips both waits, the lock's
+/// and the making's, never a refusal: the control (b) it serves
+/// (`the_proxys_steps_marks_and_media_are_the_masters`) passed when it
+/// waited for the lock, its switch then coming after the making's read.
+/// The LRV opens as a group of two members over its one stream, each
+/// showing its half's columns in the source's order, at the time the
+/// master was at, playing if it played.
 fn to_proxy(s: &mut AppState) {
     let Some((master, tracks)) = s.camera_pair.clone() else {
         return;
@@ -722,6 +878,10 @@ fn to_proxy(s: &mut AppState) {
     let master_info = info(tracks[0]).cloned();
     let side = |track: usize| info(track).map(|i| i.size.0);
     let master_sides = side(tracks[0]).zip(side(tracks[1])).map(|(a, b)| [a, b]);
+    let locked = s.snapshot.lock.as_ref().map(|l| l.status) == Some(LockStatus::Locked);
+    if barred(s) || !(locked || s.controls.make_from_the_proxy) {
+        return;
+    }
     let read = master_info.is_some() && info(tracks[1]).is_some() && !s.reframe.making_opening();
     if !read && !s.controls.make_from_the_proxy {
         return;
@@ -814,12 +974,23 @@ pub(crate) fn master_rig(s: &AppState) -> Option<Rig> {
 }
 
 /// Each member's columns of the LRV's picture for the pair `tracks` of
-/// `master`, by unit (a)'s rule from the source's tracks, the file's
-/// lens streams and the camera's `lrv_half_track`: the doc's camera
-/// source's while it has one, and with no doc the probe's camera and
-/// `tracks`, the order the pair opened in. `None` while there is nothing
-/// to cut them by (no report, or a doc whose media isn't a camera's
-/// source), `Some(None)` when the rule gives none.
+/// `master`, in the order the pair opened in, by media's half rule on
+/// camera's table ([`columns_of`]): the camera the master's probe read
+/// (its model and firmware, the trailer's fields 2 and 3, which a
+/// project made of it copies into its source) and the file's lens
+/// streams. The one path, before the project is made and after. Where
+/// the project's source is the file's camera source, or there is no
+/// project yet, the order the pair opened in is the source's (a new
+/// pair's lenses, which its source takes, or a project's `tracks`, which
+/// its reopen opens in); for a project of the file under another source
+/// (Treat as equirect, an EAC pair, a camera source naming other
+/// tracks), the window opens the file's lens streams in the file's
+/// order, the halves are cut for them, and the LRV plays shown raw, as
+/// the lenses were (`AppState::stitched` stitches a proxy only when the
+/// tracks it was opened for are a camera source's).
+/// `None` while there is nothing to cut them by (the probe hasn't
+/// answered for `master`, or named no lens streams, as no camera pair
+/// opens without them), `Some(None)` when the rule gives none.
 fn halves(
     s: &AppState,
     master: &Path,
@@ -832,28 +1003,13 @@ fn halves(
         .filter(|(p, _)| p == master)
         .map(|(_, r)| r)?;
     let file = report.camera_file.lenses.as_ref()?.tracks;
-    match &s.reframe.doc {
-        Some(doc) => {
-            let source = doc.camera()?;
-            Some(spherecut_media::lrv::columns_for(source, file, side))
-        }
-        None => {
-            let camera = report.camera.as_ref();
-            let entry = known::lookup(
-                camera.and_then(|c| c.model.as_deref()).unwrap_or_default(),
-                camera
-                    .and_then(|c| c.firmware.as_deref())
-                    .unwrap_or_default(),
-            );
-            let tracks = tracks.map(|t| u32::try_from(t).unwrap_or(u32::MAX));
-            Some(spherecut_media::lrv::columns(
-                tracks,
-                file,
-                entry.lrv_half_track,
-                side,
-            ))
-        }
-    }
+    let camera = report.camera.as_ref();
+    let model = camera.and_then(|c| c.model.as_deref()).unwrap_or_default();
+    let firmware = camera
+        .and_then(|c| c.firmware.as_deref())
+        .unwrap_or_default();
+    let tracks = tracks.map(|t| u32::try_from(t).unwrap_or(u32::MAX));
+    Some(columns_of(model, firmware, tracks, file, side))
 }
 
 /// The master pair at `master` opened again in the LRV's place, its
@@ -890,17 +1046,24 @@ fn let_go_of_the_open(s: &mut AppState) {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    use std::sync::{Arc, OnceLock};
 
     use spherecut_core::{FrameRate, Rational, Rounding, Time};
+    use spherecut_media::backend::FfmpegBackend;
     use spherecut_media::doctor::Severity;
     use spherecut_media::lrv::LrvFrames;
+    use spherecut_playback::lock::field;
+    use spherecut_playback::{LockSnapshot, LockStatus, PlayerConfig, PlayerError, StreamStatus};
+    use spherecut_render::{AdapterChoice, Gpu};
     use spherecut_testkit::control::must_fail;
 
     use super::{
-        Found, Lrv, NO_LRV, NO_PROXY, failed_notice, fallback_notice, fit, master_frame_at,
-        missing_notice, per_open,
+        Failed, Found, LONE_NO_MASTER, Lrv, NO_LRV, NO_PROXY, Open, failed_notice, failure_reason,
+        fallback_notice, fit, lone_notice, master_frame_at, missing_notice, offer, per_open, tick,
     };
-    use crate::notices::{Notice, NoticeAction, NoticeKind};
+    use crate::app::{AppParts, AppState, DoctorRun, DoctorState, SpherecutApp};
+    use crate::notices::{Notice, NoticeAction, NoticeKind, lock_words};
+    use crate::settings::{Proxies, Settings};
 
     /// A frame-of-time rule: the master frame at the player's `clock`
     /// with the LRV's lateness `offset`, at `rate`.
@@ -1006,7 +1169,7 @@ mod tests {
 
     /// Whether `n` offers the LRV `name`: its words and its button.
     fn offers(n: &Notice, name: &str) -> Result<(), String> {
-        let words = format!("; its LRV, {name}, would play in real time");
+        let words = format!("; its LRV, {name}, plays in real time");
         if !n.impact.ends_with(&words) {
             return Err(format!("the impact {:?} doesn't offer {name}", n.impact));
         }
@@ -1041,7 +1204,7 @@ mod tests {
             assert_eq!(
                 n.impact,
                 "the decoder failed; playback may be slow; its LRV, \
-                 LRV_20250101_120000_01_002.lrv, would play in real time"
+                 LRV_20250101_120000_01_002.lrv, plays in real time"
             );
         }
     }
@@ -1201,9 +1364,10 @@ mod tests {
     }
 
     /// Whether `rule` refuses and takes as the fit's table says: a
-    /// picture not two halves, an odd half, a ratio of 3 and a count off
-    /// the rule refused, each in its words, and two LRVs at r 1 and 2
-    /// taken.
+    /// picture not two halves, an odd half, a ratio of 3, a count off the
+    /// rule and a master with no frames (beside an LRV of none, at the
+    /// master's own rate) refused, each in its words, and two LRVs at r 1
+    /// and 2 taken.
     fn fits(rule: FitRule<'_>) -> Result<(), String> {
         let (m, l) = (FrameRate::FPS_29_97, FrameRate::FPS_29_97);
         let refused = |why: &str| Err(why.to_owned());
@@ -1225,6 +1389,10 @@ mod tests {
                 refused("it holds 30 frames, where the master's 29 at r 1 make 29"),
             ),
             (
+                rule(m, 0, (384, 192), l, 0),
+                refused("its master has no frames"),
+            ),
+            (
                 rule(m, 30, (384, 192), l, 30),
                 Ok(LrvFrames { r: 1, count: 30 }),
             ),
@@ -1241,11 +1409,18 @@ mod tests {
         Ok(())
     }
 
-    /// A test-side copy of [`fit`] with one change: its ratio check
-    /// widened to 1 to 4.
-    fn fit_widened(
-        master_rate: FrameRate,
-        master_frames: u64,
+    /// A rule of an LRV's frames, as media's [`super::lrv_frames`]: the
+    /// master's rate and frames, and the LRV's rate.
+    type FramesRule<'a> = &'a dyn Fn(FrameRate, u64, FrameRate) -> Option<LrvFrames>;
+
+    /// A test-side copy of [`fit`] with its frames rule `rule` and its
+    /// refusal of a master with no frames only where `guarded`: [`fit`]
+    /// is the copy with media's [`super::lrv_frames`], guarded, and the
+    /// fit at f5a2a5e the same copy unguarded.
+    fn fit_copy(
+        rule: FramesRule<'_>,
+        guarded: bool,
+        (master_rate, master_frames): (FrameRate, u64),
         size: (u32, u32),
         rate: FrameRate,
         frames: u64,
@@ -1259,24 +1434,41 @@ mod tests {
         if h % 2 != 0 {
             return Err(format!("its half, {h}, is odd"));
         }
-        let over = master_rate
-            .as_rational()
-            .checked_div(rate.as_rational())
-            .map_err(|e| e.to_string())?;
-        let Some(r) = (1u32..=4).find(|&r| over == Rational::from_integer(i64::from(r))) else {
+        if guarded && master_frames == 0 {
+            return Err("its master has no frames".to_owned());
+        }
+        let Some(f) = rule(master_rate, master_frames, rate) else {
             return Err(format!(
                 "its rate, {:.2} fps, isn't the master's {:.2} fps over 1, 2 or 4",
                 rate.to_f64(),
                 master_rate.to_f64()
             ));
         };
-        let count = master_frames.div_ceil(u64::from(r));
-        if frames != count {
+        if frames != f.count {
             return Err(format!(
-                "it holds {frames} frames, where the master's {master_frames} at r {r} make {count}"
+                "it holds {frames} frames, where the master's {master_frames} at r {} make {}",
+                f.r, f.count
             ));
         }
-        Ok(LrvFrames { r, count })
+        Ok(f)
+    }
+
+    /// Media's frames rule widened to ratios 1 to 4, each one's count the
+    /// master's frames over it, rounded up.
+    fn widened_frames(
+        master_rate: FrameRate,
+        master_frames: u64,
+        rate: FrameRate,
+    ) -> Option<LrvFrames> {
+        let over = master_rate
+            .as_rational()
+            .checked_div(rate.as_rational())
+            .ok()?;
+        let r = (1u32..=4).find(|&r| over == Rational::from_integer(i64::from(r)))?;
+        Some(LrvFrames {
+            r,
+            count: master_frames.div_ceil(u64::from(r)),
+        })
     }
 
     /// Reaches [`missing_notice`], [`failed_notice`] and [`fit`].
@@ -1300,11 +1492,25 @@ mod tests {
         );
         println!("NameOnly as Missing: {why}");
         // A fit that takes a ratio of 3.
-        let why = must_fail("a fit that takes a ratio of 3", fits(&fit_widened));
+        let widened = |m, mf, size, r, f| fit_copy(&widened_frames, true, (m, mf), size, r, f);
+        let why = must_fail("a fit that takes a ratio of 3", fits(&widened));
         println!("ratio 3 taken: {why}");
+        // The fit at f5a2a5e, which refused a master with no frames in
+        // the rate's words, its rate the master's own (L18).
+        let unguarded =
+            |m, mf, size, r, f| fit_copy(&super::lrv_frames, false, (m, mf), size, r, f);
+        let why = must_fail(
+            "a master with no frames in the rate's words",
+            fits(&unguarded),
+        );
+        println!("no master frames, the fit at f5a2a5e: {why}");
 
         says(&rows, &missing_notice).unwrap();
-        let failed = failed_notice("LRV_20250101_120000_01_002.lrv", "no decoder for h264");
+        let failed = failed_notice(
+            "LRV_20250101_120000_01_002.lrv",
+            Failed::Open,
+            "no decoder for h264",
+        );
         assert_eq!(
             (
                 failed.kind,
@@ -1321,5 +1527,470 @@ mod tests {
             )
         );
         fits(&fit).unwrap();
+    }
+
+    /// A rule with [`failure_reason`]'s arguments.
+    type FailRule<'a> = &'a dyn Fn(
+        Option<&LockSnapshot>,
+        bool,
+        &[StreamStatus],
+        &[Notice],
+    ) -> Option<(Failed, String)>;
+
+    /// One row of the failure table: the group's lock, whether the player
+    /// holds the LRV, its streams, the notices up, and what the rule
+    /// gives.
+    type FailRow = (
+        Option<LockSnapshot>,
+        bool,
+        Vec<StreamStatus>,
+        Vec<Notice>,
+        Option<(Failed, String)>,
+    );
+
+    /// The failure table: an LRV group refused on "open" with lens 1's
+    /// error and a DecodeFailed notice of the same words, with the error
+    /// and no notice (its event not yet drained), with the error and an
+    /// OpenFailed notice of other words (the error first), with an
+    /// OpenFailed or a DecodeFailed notice's alone and with neither;
+    /// refused on "slots", "timing" and "rate"; locked; no group with an
+    /// OpenFailed notice and with none; and the master's own group refused
+    /// while the player holds it.
+    fn failure_rows() -> Vec<FailRow> {
+        let lock = |status| {
+            Some(LockSnapshot {
+                status,
+                base: None,
+                until: None,
+            })
+        };
+        let refused = |field| lock(LockStatus::Refused { field });
+        let error = "/clips/LRV_20250101_120000_01_002.lrv: decoding: Invalid data found when \
+                     processing input";
+        let errored = vec![
+            StreamStatus::default(),
+            StreamStatus {
+                error: Some(PlayerError::new("decode_failed", error)),
+                ..StreamStatus::default()
+            },
+        ];
+        let notice = |kind, what: &str, impact: &str| {
+            Notice::new(kind, Severity::Error, what).impact(impact)
+        };
+        let decode_failed = notice(NoticeKind::DecodeFailed(1), "Decoding stopped", error);
+        let open_failed = notice(
+            NoticeKind::OpenFailed(0),
+            "This file can't be opened",
+            "no decoder for h264",
+        );
+        let open = |why: &str| Some((Failed::Open, why.to_owned()));
+        vec![
+            (
+                refused(field::OPEN),
+                true,
+                errored.clone(),
+                vec![decode_failed.clone()],
+                open(error),
+            ),
+            (
+                refused(field::OPEN),
+                true,
+                errored.clone(),
+                Vec::new(),
+                open(error),
+            ),
+            (
+                refused(field::OPEN),
+                true,
+                errored.clone(),
+                vec![open_failed.clone()],
+                open(error),
+            ),
+            (
+                refused(field::OPEN),
+                true,
+                Vec::new(),
+                vec![open_failed.clone()],
+                open("no decoder for h264"),
+            ),
+            (
+                refused(field::OPEN),
+                true,
+                Vec::new(),
+                vec![decode_failed],
+                open(error),
+            ),
+            (
+                refused(field::OPEN),
+                true,
+                Vec::new(),
+                Vec::new(),
+                open(lock_words(field::OPEN)),
+            ),
+            (
+                refused(field::SLOTS),
+                true,
+                Vec::new(),
+                Vec::new(),
+                Some((Failed::Slots, lock_words(field::SLOTS).to_owned())),
+            ),
+            (
+                refused(field::TIMING),
+                true,
+                Vec::new(),
+                Vec::new(),
+                Some((Failed::Unpaired, lock_words(field::TIMING).to_owned())),
+            ),
+            (
+                refused(field::RATE),
+                true,
+                Vec::new(),
+                Vec::new(),
+                Some((Failed::Unpaired, lock_words(field::RATE).to_owned())),
+            ),
+            (lock(LockStatus::Locked), true, Vec::new(), Vec::new(), None),
+            (
+                None,
+                true,
+                Vec::new(),
+                vec![open_failed],
+                open("no decoder for h264"),
+            ),
+            (None, true, Vec::new(), Vec::new(), None),
+            (refused(field::STSS), false, errored, Vec::new(), None),
+        ]
+    }
+
+    /// Whether `rule` gives each of [`failure_rows`] its answer, and the
+    /// notice it makes says why in words, never the lock's field's name.
+    fn says_why(rule: FailRule<'_>) -> Result<(), String> {
+        let name = "LRV_20250101_120000_01_002.lrv";
+        for (row, (lock, on_lrv, streams, notices, want)) in failure_rows().into_iter().enumerate()
+        {
+            let got = rule(lock.as_ref(), on_lrv, &streams, &notices);
+            if got != want {
+                let errored = streams.iter().filter(|s| s.error.is_some()).count();
+                let up: Vec<_> = notices.iter().map(|n| n.kind.clone()).collect();
+                return Err(format!(
+                    "row {row}, {lock:?} on the LRV {on_lrv} with {errored} errored streams and \
+                     {up:?} up: {got:?}, not {want:?}"
+                ));
+            }
+            let (Some((how, why)), Some(LockStatus::Refused { field })) =
+                (got, lock.map(|l| l.status))
+            else {
+                continue;
+            };
+            let said = failed_notice(name, how, &why).impact;
+            if said.contains(&format!(": {field};")) {
+                return Err(format!("refused on {field}, it says {said:?}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// The rule at f5a2a5e (the M3.14 fix round's L2): a refusal's field
+    /// by its name, else an OpenFailed notice's impact, always as an open
+    /// that failed.
+    fn named_by_field(
+        lock: Option<&LockSnapshot>,
+        on_lrv: bool,
+        _: &[StreamStatus],
+        notices: &[Notice],
+    ) -> Option<(Failed, String)> {
+        let refused = match lock.map(|l| l.status) {
+            Some(LockStatus::Refused { field }) if on_lrv => Some(field.to_owned()),
+            _ => None,
+        };
+        refused
+            .or_else(|| {
+                notices
+                    .iter()
+                    .find(|n| matches!(n.kind, NoticeKind::OpenFailed(_)))
+                    .map(|n| n.impact.clone())
+            })
+            .map(|why| (Failed::Open, why))
+    }
+
+    /// [`failure_reason`] with its streams arm removed, the M3.14 review's
+    /// first draft of L2: for "open", an OpenFailed or a DecodeFailed
+    /// notice's impact, else the lock's words.
+    fn streams_ignored(
+        lock: Option<&LockSnapshot>,
+        on_lrv: bool,
+        _: &[StreamStatus],
+        notices: &[Notice],
+    ) -> Option<(Failed, String)> {
+        failure_reason(lock, on_lrv, &[], notices)
+    }
+
+    /// [`failure_reason`] reading the notices before the streams: for
+    /// "open", an OpenFailed or a DecodeFailed notice's impact, else the
+    /// error a member failed with, else the lock's words.
+    fn notices_first(
+        lock: Option<&LockSnapshot>,
+        on_lrv: bool,
+        streams: &[StreamStatus],
+        notices: &[Notice],
+    ) -> Option<(Failed, String)> {
+        let open = Some(LockStatus::Refused { field: field::OPEN });
+        match failure_reason(lock, on_lrv, &[], notices) {
+            Some((Failed::Open, why))
+                if lock.map(|l| l.status) == open && why != lock_words(field::OPEN) =>
+            {
+                Some((Failed::Open, why))
+            }
+            _ => failure_reason(lock, on_lrv, streams, notices),
+        }
+    }
+
+    /// Reaches [`failure_reason`] and [`failed_notice`] (the M3.14 fix
+    /// round's L2): a failed LRV's notice says why in the player's words,
+    /// for "open" the error a member failed with, else an OpenFailed or a
+    /// DecodeFailed notice's, else the lock's words for it; "slots" and
+    /// the other fields in the lock's words ([`lock_words`]), "slots" as
+    /// an LRV that stopped playing and the rest as one that couldn't be
+    /// played in its master's place; and no row's notice names the field.
+    ///
+    /// Controls: the rule at f5a2a5e, which gave the field's name; the
+    /// rule with its streams arm removed, which fails at the row whose
+    /// error has no notice yet; and the notices read before the streams,
+    /// which fails at the row whose OpenFailed notice says other words.
+    #[test]
+    fn a_failed_lrv_says_why_in_the_players_words() {
+        let why = must_fail("the field's name as the reason", says_why(&named_by_field));
+        println!("the rule at f5a2a5e: {why}");
+        let why = must_fail("the streams arm removed", says_why(&streams_ignored));
+        println!("the streams arm removed: {why}");
+        let why = must_fail("the notices read first", says_why(&notices_first));
+        println!("the notices read first: {why}");
+
+        says_why(&failure_reason).unwrap();
+        let name = "LRV_20250101_120000_01_002.lrv";
+        let words = |how| failed_notice(name, how, "why").impact;
+        assert_eq!(
+            [
+                words(Failed::Open),
+                words(Failed::Slots),
+                words(Failed::Unpaired)
+            ],
+            [
+                "LRV_20250101_120000_01_002.lrv couldn't be opened: why; the master plays",
+                "LRV_20250101_120000_01_002.lrv stopped playing: why; the master plays",
+                "LRV_20250101_120000_01_002.lrv couldn't be played in its master's place: why; \
+                 the master plays",
+            ]
+        );
+    }
+
+    /// An app on lavapipe with no file, as profile.rs's tests build one,
+    /// its doctor's check taken as lost.
+    fn app() -> SpherecutApp {
+        static GPU: OnceLock<Gpu> = OnceLock::new();
+        let gpu = GPU.get_or_init(|| Gpu::headless(&AdapterChoice::Cpu).expect("lavapipe"));
+        let mut app = SpherecutApp::new(AppParts {
+            gpu: gpu.clone(),
+            backend: Arc::new(FfmpegBackend::new()),
+            clock: Arc::new(spherecut_core::SystemClock::new()),
+            audio: None,
+            repaint: None,
+            config: PlayerConfig::default(),
+            doctor: DoctorRun::Never,
+            list_dirs: false,
+            settings: Settings::default(),
+            cache_override: None,
+            tree: None,
+            open: Vec::new(),
+        });
+        app.state.doctor = DoctorState::Lost;
+        app
+    }
+
+    /// Each lens's Fallback notice as [`fallback_notice`] gives it, with
+    /// the LRV `offer`'s offer or none; lens 1's dismissed.
+    fn lenses_fell_back(offer: Option<&str>) -> [Notice; 2] {
+        [0, 1].map(|stream| {
+            let mut n = fallback_notice(stream, "VA-API", "the decoder failed", offer);
+            n.dismissed = stream == 1;
+            n
+        })
+    }
+
+    /// Whether the app's Fallback notices are `want`'s, each as said and
+    /// dismissed or not.
+    fn fallbacks_are(s: &AppState, want: &[Notice; 2]) -> Result<(), String> {
+        for w in want {
+            match s.notices.get(&w.kind) {
+                Some(n) if n == w => {}
+                other => return Err(format!("{:?} is {other:?}, not {w:?}", w.kind)),
+            }
+        }
+        Ok(())
+    }
+
+    /// [`offer`] and [`tick`]'s taking back of an offer (the M3.14 fix
+    /// round's review of L1's fix, which made a refused lock's master
+    /// never switch): with proxies off and an LRV verified for the master
+    /// the player holds, a lock still pending or locked offers the LRV
+    /// and leaves each lens's offer up through a tick; a lock refused
+    /// offers none, and the tick takes back each lens's offer raised
+    /// while it was pending, the notice said as it is with no offer and
+    /// no button, dismissed or not as it was, so no "Play the LRV" is
+    /// left up that a press would leave playing nothing.
+    ///
+    /// Controls: the pending and locked rows' notices fail the check that
+    /// the offers were taken back, and the refused row's fail the check
+    /// that they stand.
+    #[test]
+    fn a_refused_lock_offers_no_lrv_and_takes_its_offer_back() {
+        let name = "LRV_20250101_120000_01_002.lrv";
+        let master = PathBuf::from("/clips/VID_20250101_120000_00_002.insv");
+        let mut app = app();
+        let s = &mut app.state;
+        s.settings.proxies = Proxies::Off;
+        s.proxy_found = Some((master.clone(), verified()));
+        s.snapshot.path = Some(master);
+        let (offered, plain) = (lenses_fell_back(Some(name)), lenses_fell_back(None));
+        for (status, offers) in [
+            (LockStatus::Pending, true),
+            (LockStatus::Locked, true),
+            (LockStatus::Refused { field: "stss" }, false),
+        ] {
+            s.snapshot.lock = Some(LockSnapshot {
+                status,
+                base: None,
+                until: None,
+            });
+            assert_eq!(offer(s), offers.then(|| name.to_owned()), "{status:?}");
+            for n in offered.clone() {
+                s.notices.push(n);
+            }
+            tick(s);
+            let (stand, gone) = if offers {
+                (&offered, &plain)
+            } else {
+                (&plain, &offered)
+            };
+            fallbacks_are(s, stand).unwrap_or_else(|e| panic!("{status:?}: {e}"));
+            let why = must_fail(
+                &format!("{status:?}'s notices read the other way"),
+                fallbacks_are(s, gone),
+            );
+            println!("{status:?}: {why}");
+        }
+    }
+
+    /// The proxy for `master` playing `lrv` (`verified()`'s), its open
+    /// failed or not.
+    fn open_for(master: &std::path::Path, failed: bool) -> Open {
+        let Found::Verified(lrv) = verified() else {
+            unreachable!()
+        };
+        Open {
+            master: master.to_path_buf(),
+            lrv,
+            tracks: [0, 1],
+            columns: [(0, 192), (192, 192)],
+            master_info: None,
+            master_sides: None,
+            failed,
+        }
+    }
+
+    /// [`offer`] and [`tick`]'s taking back of an offer for a failed LRV
+    /// (the M3.14 fix round's L3): with proxies off, the master the
+    /// player holds locked and its LRV verified, an LRV whose open failed
+    /// for the file is offered no more, nor one in force for it, and the
+    /// tick takes back each lens's offer, said as it is with no offer and
+    /// no button, dismissed or not as it was, since a press would switch
+    /// to nothing; a proxy for another file leaves the offer.
+    ///
+    /// Control: no proxy for the file, as at f5a2a5e's rule, offers the
+    /// LRV, and the check that none is offered fails on it.
+    #[test]
+    fn a_failed_lrv_is_offered_no_more() {
+        let name = "LRV_20250101_120000_01_002.lrv";
+        let master = PathBuf::from("/clips/VID_20250101_120000_00_002.insv");
+        let other = PathBuf::from("/clips/VID_20250101_130000_00_003.insv");
+        let mut app = app();
+        let s = &mut app.state;
+        s.settings.proxies = Proxies::Off;
+        s.proxy_found = Some((master.clone(), verified()));
+        s.snapshot.path = Some(master.clone());
+        s.snapshot.lock = Some(LockSnapshot {
+            status: LockStatus::Locked,
+            base: None,
+            until: None,
+        });
+        let none = |s: &AppState| match offer(s) {
+            None => Ok(()),
+            Some(n) => Err(format!("{n} offered")),
+        };
+        s.proxy = None;
+        assert_eq!(offer(s).as_deref(), Some(name), "no proxy");
+        let why = must_fail("no proxy for the file", none(s));
+        println!("no proxy: {why}");
+        s.proxy = Some(open_for(&other, true));
+        assert_eq!(offer(s).as_deref(), Some(name), "another file's proxy");
+        s.proxy = Some(open_for(&master, true));
+        none(s).unwrap_or_else(|e| panic!("the failed LRV: {e}"));
+        s.proxy = Some(open_for(&master, false));
+        none(s).unwrap_or_else(|e| panic!("the proxy in force: {e}"));
+        s.proxy = Some(open_for(&master, true));
+        let (offered, plain) = (lenses_fell_back(Some(name)), lenses_fell_back(None));
+        for n in offered.clone() {
+            s.notices.push(n);
+        }
+        tick(s);
+        fallbacks_are(s, &plain).unwrap();
+        let why = must_fail("the offers left up", fallbacks_are(s, &offered));
+        println!("the failed LRV's notices: {why}");
+        assert!(s.proxy.as_ref().is_some_and(|p| p.failed), "{:?}", s.proxy);
+    }
+
+    /// The Lenses notice of an LRV opened alone (the M3.14 fix round's
+    /// L16; M3 plan 15, D80): `lone_notice`, its master beside it and
+    /// verified or not, heads it "A camera's LRV: its two lenses side by
+    /// side", a note of the Lenses kind as the raw file's is, with
+    /// `LENSES_PROXY`'s words, the master's button where it is verified
+    /// and `LONE_NO_MASTER` after the words where it isn't.
+    ///
+    /// Control: the raw file's notice, as f5a2a5e's `lone_notice` gave
+    /// it, "A camera's raw file: its 2 lenses side by side", fails the
+    /// head's check.
+    #[test]
+    fn a_lone_lrvs_notice_says_it_is_an_lrv() {
+        use crate::notices::LENSES_PROXY;
+
+        let head = "A camera's LRV: its two lenses side by side";
+        let says = |n: &Notice, impact: &str, action| {
+            let got = (
+                &n.kind,
+                n.severity,
+                n.what.as_str(),
+                n.impact.as_str(),
+                n.action,
+            );
+            let want = (&NoticeKind::Lenses, Severity::Info, head, impact, action);
+            if got == want {
+                Ok(())
+            } else {
+                Err(format!("{got:?}, not {want:?}"))
+            }
+        };
+        let alone = format!("{LENSES_PROXY}; {LONE_NO_MASTER}");
+        says(
+            &lone_notice(true),
+            LENSES_PROXY,
+            Some(NoticeAction::OpenMaster),
+        )
+        .unwrap();
+        says(&lone_notice(false), &alone, None).unwrap();
+        let raw = Notice::lenses(2, LENSES_PROXY).action(NoticeAction::OpenMaster);
+        let why = must_fail(
+            "the raw file's head",
+            says(&raw, LENSES_PROXY, Some(NoticeAction::OpenMaster)),
+        );
+        println!("the raw file's head: {why}");
     }
 }

@@ -1354,32 +1354,54 @@ mod tests {
         assert!(e.contains("[1, 0]"), "{e}");
     }
 
+    /// A field of synth's X5 master's metadata, `InsvSpec::small()`'s
+    /// record 1, as the string it writes: field 2, the model, and 3, the
+    /// firmware, are the strings the X5's files name, by which camera's
+    /// table finds its X5 row.
+    fn synth_x5_field(number: u32) -> String {
+        use spherecut_synth::insv::{InsvSpec, Value};
+        let records = InsvSpec::small().records;
+        let field = records.metadata.iter().find(|f| f.number == number);
+        match field.map(|f| &f.value) {
+            Some(Value::Bytes(b)) => String::from_utf8(b.clone()).unwrap(),
+            other => panic!("synth's field {number} is {other:?}, not a string"),
+        }
+    }
+
     /// Export's LRV rule, `lrv_places` with its `LRV_HALF_TRACK`, and
-    /// media's half rule, `spherecut_media::lrv::columns`, agree for every
-    /// source and file of two distinct lens streams of three: wherever
-    /// `lrv_places` puts half h, media gives that member `(h × side,
-    /// side)`, and neither places the halves where the other doesn't. The
-    /// `[1, 0]` typed here is the half order of camera's X5 row, which
-    /// export can't read, having no camera edge; media's
-    /// `columns_follow_the_x5_rows_half_order_in_both_source_orders` holds
-    /// media's reading to that row, so between them the two tests hold
-    /// `LRV_HALF_TRACK` to it. Control: the half order `[0, 1]` disagrees.
+    /// media's half rule on camera's table,
+    /// `spherecut_media::lrv::columns_of`, agree for every source and file
+    /// of two distinct lens streams of three: wherever `lrv_places` puts
+    /// half h, media gives that member `(h × side, side)`, and neither
+    /// places the halves where the other doesn't. The camera is synth's
+    /// X5 master's, its model and firmware ([`synth_x5_field`]), typed
+    /// nowhere here, so media reads the half order from camera's X5 row
+    /// (`known::lookup`, `lrv_half_track`), which export can't read,
+    /// having no camera edge: the test holds `LRV_HALF_TRACK` to that
+    /// row (a model the table didn't know would get that row too, with
+    /// its notice). Media's test of the row's half order
+    /// (`columns_follow_the_x5_rows_half_order_in_both_source_orders`)
+    /// holds the X5's model to the row itself, model "X5" and no notice.
+    /// Control: media's `columns` with the half order `[0, 1]`
+    /// disagrees.
     #[test]
     fn lrv_places_agrees_with_medias_columns() {
+        type Rule<'a> = &'a dyn Fn([u32; 2], [usize; 2]) -> Option<[(u32, u32); 2]>;
         let side = 832;
+        let (model, firmware) = (synth_x5_field(2), synth_x5_field(3));
         let pairs: Vec<[u32; 2]> = (0..3)
             .flat_map(|a| (0..3).filter(move |&b| b != a).map(move |b| [a, b]))
             .collect();
         assert_eq!(pairs.len(), 6);
-        // The check: every source and file under media's rule with
-        // `half_order`. The cases that placed the halves.
-        let agree = |half_order: [u8; 2]| -> Result<usize, String> {
+        // The check: every source and file under `rule`. The cases that
+        // placed the halves.
+        let agree = |rule: Rule<'_>| -> Result<usize, String> {
             let mut placed = 0;
             for &tracks in &pairs {
                 for f in &pairs {
                     let file = f.map(|s| s as usize);
                     let places = lrv_places(tracks, Some(file));
-                    let columns = spherecut_media::lrv::columns(tracks, file, half_order, side);
+                    let columns = rule(tracks, file);
                     match (places, columns) {
                         (None, None) => {}
                         (Some(p), Some(c))
@@ -1399,10 +1421,16 @@ mod tests {
         };
         // Placed exactly where the source's tracks are the file's two
         // lens streams, in either order.
-        assert_eq!(agree([1, 0]), Ok(12));
+        let table = |tracks: [u32; 2], file: [usize; 2]| {
+            spherecut_media::lrv::columns_of(&model, &firmware, tracks, file, side)
+        };
+        assert_eq!(agree(&table), Ok(12));
 
         // Control: the half order the other way.
-        let e = must_fail("the half order [0, 1]", agree([0, 1]));
+        let other = |tracks: [u32; 2], file: [usize; 2]| {
+            spherecut_media::lrv::columns(tracks, file, [0, 1], side)
+        };
+        let e = must_fail("the half order [0, 1]", agree(&other));
         assert_eq!(
             e,
             "tracks [0, 1] of a file of [0, 1]: places Some([1, 0]), \

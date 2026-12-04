@@ -10535,20 +10535,19 @@ each slice's merge sweeps the list.
   saving one name; each write is atomic), all handed to M3.21's review;
   P12's listing started by itself for a loaded project that names a
   profile, and what the default's notice says once its Undo goes (P6),
-  are Pat's questions; the CPU adapter's warning draws its second line
-  under its Copy and Dismiss buttons, older than the slice; a geometry
-  profile through the window is held by a lib test on the menu's own
-  path, not a window test, the window test's older "broken chosen" step
-  waits a count of five frames, and the pipe case of the store's link
-  refusal is untested; P15's other answer, a save replacing every link
-  alike, wasn't taken; core's project read cap
-  (`crates/core/src/project/file.rs:301`) has no test like P13's;
-  `set_caps` is the one edit that may stand beside a geometry profile,
-  and another edit that sits on the media would need the same exception;
-  a mark that is a folder or a pipe is `NotAFile`, whose words end "so
-  not a stitch profile"; and `RUST_BACKTRACE=1`, as the cloud box's
-  shell exports it, adds about 75 ms to each binary whose test panics,
-  which rows measured in such a shell carry. (as of 2026-12-02)
+  are Pat's questions; a geometry profile through the window is held by
+  a lib test on the menu's own path, not a window test, the window
+  test's older "broken chosen" step waits a count of five frames, and
+  the pipe case of the store's link refusal is untested; P15's other
+  answer, a save replacing every link alike, wasn't taken; core's
+  project read cap (`crates/core/src/project/file.rs:301`) has no test
+  like P13's; `set_caps` is the one edit that may stand beside a
+  geometry profile, and another edit that sits on the media would need
+  the same exception; a mark that is a folder or a pipe is `NotAFile`,
+  whose words end "so not a stitch profile"; and `RUST_BACKTRACE=1`, as
+  the cloud box's shell exports it, adds about 75 ms to each binary
+  whose test panics, which rows measured in such a shell carry. (as of
+  2026-12-04)
 - Plan 19.6's "exposure and profiles ≤ 3 s each" isn't met for exposure
   on the 4-core cloud box: M3.15's tests take about 157 to 167 s, each
   binary alone, against the 3 s the types commit shared as unit (a) 1.0
@@ -10600,11 +10599,6 @@ each slice's merge sweeps the list.
   that measures nothing is `bad_edit`. A typed kind needs export's
   `AnalysisError` to carry one (E21; plan amendment 16). (as of
   2026-12-03)
-- The CPU adapter's warning draws its second line, "playback will be
-  slow", under its own Copy and Dismiss buttons at 960 points wide, so
-  it reads "playb [Copy] b [Dismiss]": the four pictures of M3.15's
-  Exposure line show it, as M3.16's `1-no-profile.png` does. It is older
-  than both slices. (as of 2026-12-03)
 - A new camera project is dirty once its "Exposure match" lands: the
   analysis it starts as it opens lands as a step of its own, so the
   project is dirty though the user changed nothing, where amendment 15

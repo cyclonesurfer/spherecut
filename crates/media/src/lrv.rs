@@ -1,15 +1,26 @@
 //! The LRV proxy's pure parts (M3 plan 15; 3.1's half order; 4.3's P-TRK
-//! LRV offset; D71), shared by the window, the Tier 2 rows and their
-//! properties, so that each reads one rule: the frame-count rule (an LRV
-//! pairs with its master only when the master's rate is the LRV's times
-//! 1, 2 or 4 exactly, as M3.15's analysis requires of the LRV it reads);
-//! the frame map (master frame i shows LRV frame ⌊i / r⌋) and its
-//! inverse; the time map (at a master clip time, the LRV frame with the
-//! greatest pts at or before it less the LRV's lateness, never by index);
-//! and the half rule (each member's columns of the packed picture, from
-//! the source's tracks, the camera file's lens streams and camera's
-//! table's `lrv_half_track`, the X5's `[1, 0]`). They decode nothing and
-//! read no file.
+//! LRV offset; D71). The window reads two of its rules: the frame-count
+//! rule (an LRV pairs with its master only when the master's rate is the
+//! LRV's times 1, 2 or 4 exactly and it holds ⌈the master's frames / r⌉,
+//! the master's frames the fewer of its two lenses' ([`master_frames`]),
+//! as M3.15's analysis requires of the LRV it reads), in its lookup; and
+//! the half rule (each member's columns of the packed picture, by one
+//! path, [`columns_of`]: from the order the master's pair opened in, the
+//! camera file's lens streams and the `lrv_half_track` of camera's table's
+//! entry for the camera the files name, the X5's `[1, 0]`), in its switch,
+//! on the master's probe ([`columns_for`] takes it to a project's source,
+//! for the Tier 2 rows). The Tier 2 rows and the properties read those
+//! and the two maps: the frame map (master frame i shows LRV frame
+//! ⌊i / r⌋) and its inverse; and the time map (at a master clip time less
+//! the LRV's lateness, the LRV frame at or before it, never by index),
+//! which takes the LRV's frames to sit at j / rate from 0, as the X5's
+//! do. The window keeps to the time map without calling it: it seeks the
+//! player exactly to the master clip time less the lateness
+//! (`proxy::to_player`), where media's exact seek shows the frame with
+//! the greatest pts at or before it, and reads every time back on the
+//! master's grid (`AppState::clock_info`, `proxy::master_frame_at`,
+//! `proxy::frame_time`); W3 holds the frame it shows to
+//! [`lrv_frame_at`]. They decode nothing and read no file.
 
 use spherecut_camera::insta360::known;
 use spherecut_core::project::DualFisheye;
@@ -52,6 +63,16 @@ pub fn lrv_frames(master: FrameRate, master_frames: u64, lrv: FrameRate) -> Opti
     })
 }
 
+/// The master's frames for the frame-count rule (M3 plan 15, D71): the
+/// fewer of its two lens tracks' frames, `lenses` by lens, as M3.15's
+/// private `read_master` in `crates/export/src/analysis.rs` takes them,
+/// since the pair shows a frame only where both lenses hold it. The
+/// window's lookup (`proxy::lrv_of`) gives it the counts of the master's
+/// lens tracks' tables, as [`lrv_frames`]'s `master_frames`.
+pub fn master_frames(lenses: [u64; 2]) -> u64 {
+    lenses[0].min(lenses[1])
+}
+
 /// The frame map (M3 plan 15, D71): master frame `i` shows LRV frame
 /// ⌊i / r⌋, clamped to the LRV's last (`count` − 1). An `f` the rule
 /// didn't give never panics: r 0 is taken as 1 and count 0 as 1.
@@ -67,16 +88,23 @@ pub fn master_frame_of(j: u64, f: LrvFrames) -> u64 {
 }
 
 /// The time map (M3 plan 15, D71): at master clip time `t`, the LRV
-/// frame with the greatest pts at or before `t` − `offset`, of an LRV of
-/// `count` frames at `lrv`. `offset` is P-TRK's LRV offset (M3 plan 4.3),
-/// written as the LRV's lateness: how much later than its master's lens 0
-/// the LRV's first frame is shown, 0 by the tables and, by the pixels,
-/// what `lrv_matches_master`'s record says. The sign is written once,
-/// here. `None` before the LRV's first frame; its last frame at and after
-/// that frame's time. Never by index: at 59.94 and 119.88 the LRV holds a
-/// half and a quarter of its master's frames. `None` too for an LRV of
-/// no frames, and when `t` − `offset` or its frame doesn't fit in core's
-/// exact time (an overflow, which no clip's times reach).
+/// frame at or before `t` − `offset`, of an LRV of `count` frames at
+/// `lrv`, its frames taken to sit at j / `lrv` from 0, as the X5's LRVs'
+/// pts do: on such a file, the frame with the greatest pts at or before
+/// `t` − `offset`. It reads no pts, so a file with gaps or a late first
+/// pts is outside the rule, and the window's `proxy::fit` doesn't check
+/// for one. `offset` is P-TRK's LRV offset (M3 plan 4.3), written as the
+/// LRV's lateness: how much later than its master's lens 0 the LRV's
+/// first frame is shown, 0 by the tables and, by the pixels, what
+/// `lrv_matches_master`'s record says. The sign is the one the window
+/// writes in `proxy::to_player`, `proxy::to_proxy`'s seek,
+/// `AppState::clock_info`, `proxy::master_frame_at` and
+/// `proxy::frame_time`; a change to it changes all six. `None` before
+/// the LRV's first frame; its last frame at and after that frame's time.
+/// Never by index: at 59.94 and 119.88 the LRV holds a half and a
+/// quarter of its master's frames. `None` too for an LRV of no frames,
+/// and when `t` − `offset` or its frame doesn't fit in core's exact time
+/// (an overflow, which no clip's times reach).
 pub fn lrv_frame_at(t: Time, lrv: FrameRate, count: u64, offset: Time) -> Option<u64> {
     let last = count.checked_sub(1)?;
     let since = t.checked_sub(offset).ok()?;
@@ -95,18 +123,15 @@ pub fn lrv_frame_at(t: Time, lrv: FrameRate, count: u64, offset: Time) -> Option
 /// of the halves' (see below). For the X5's source, tracks `[0, 1]`
 /// over the file's lens streams `[0, 1]` and half order `[1, 0]` give
 /// `[(832, 832), (0, 832)]` at side 832, and tracks `[1, 0]` swap them.
-/// `None` too when the file names one stream for both halves, a half's
-/// track isn't 0 or 1, or both members would show one half: the halves
-/// are then not the source's two lenses.
+/// `None` too when a half's track isn't 0 or 1, or both members would
+/// show one half, which a file naming one stream for both halves comes
+/// to: the halves are then not the source's two lenses.
 pub fn columns(
     tracks: [u32; 2],
     file: [usize; 2],
     half_track: [u8; 2],
     side: u32,
 ) -> Option<[(u32, u32); 2]> {
-    if file[0] == file[1] {
-        return None;
-    }
     // The stream each half shows, left half first.
     let shows = [
         *file.get(usize::from(half_track[0]))?,
@@ -123,18 +148,39 @@ pub fn columns(
     Some([(h0 * side, side), (h1 * side, side)])
 }
 
-/// [`columns`] with `source`'s tracks and the half order of its camera
-/// from camera's table: `known::lookup` on its model and firmware, as
-/// [`table_geometry`](crate::project::table_geometry) reads it, and that
-/// entry's `lrv_half_track` (M3 plan 15, D71). A model with no entry
-/// gets the X5's half order, as `lookup` gives every such model the
-/// X5's entry with the notice `geometry assumed from the X5`.
+/// The half rule on camera's table (M3 plan 15, D71): [`columns`] with
+/// the half order of the camera whose files name `model` and `firmware`
+/// (their fields 2 and 3), the `lrv_half_track` of `known::lookup`'s
+/// entry for them, as [`table_geometry`](crate::project::table_geometry)
+/// looks that entry up. A model with no entry gets the X5's half order,
+/// as `lookup` gives every such model the X5's entry with the notice
+/// `geometry assumed from the X5`. Pure: it reads camera's built-in table
+/// and no file, so the window's tick calls it (`proxy::halves`, on the
+/// probe's camera and the order the master pair opened in), as do
+/// [`columns_for`] and export's agreement test.
+pub fn columns_of(
+    model: &str,
+    firmware: &str,
+    tracks: [u32; 2],
+    file: [usize; 2],
+    side: u32,
+) -> Option<[(u32, u32); 2]> {
+    let entry = known::lookup(model, firmware);
+    columns(tracks, file, entry.lrv_half_track, side)
+}
+
+/// [`columns_of`] on `source`'s camera and tracks (M3 plan 15, D71): its
+/// model and firmware as the file named them, one it didn't taken as
+/// empty, as [`table_geometry`](crate::project::table_geometry) takes
+/// them.
 pub fn columns_for(source: &DualFisheye, file: [usize; 2], side: u32) -> Option<[(u32, u32); 2]> {
-    let entry = known::lookup(
+    columns_of(
         source.camera.model.as_deref().unwrap_or_default(),
         source.camera.firmware.as_deref().unwrap_or_default(),
-    );
-    columns(source.tracks, file, entry.lrv_half_track, side)
+        source.tracks,
+        file,
+        side,
+    )
 }
 
 #[cfg(test)]
@@ -513,10 +559,11 @@ mod tests {
         }
 
         /// The time map is the scan's last LRV frame shown at or before
-        /// t ([`time_map_truth`]), so `None` exactly before the LRV's
-        /// first frame and its last at and after that frame's time; with
-        /// no lateness, at master frame k's own time it is the frame
-        /// map's LRV frame of k. Control:
+        /// t ([`time_map_truth`], on the LRV's grid of j / rate from 0,
+        /// as [`lrv_frame_at`] takes it), so `None` exactly before the
+        /// LRV's first frame and its last at and after that frame's
+        /// time; with no lateness, at master frame k's own time it is
+        /// the frame map's LRV frame of k. Control:
         /// `the_maps_planted_faults_fail_their_truths`.
         #[test]
         fn the_time_map_is_the_greatest_pts_at_or_before_t(c in time_cases()) {
@@ -560,11 +607,13 @@ mod tests {
     /// 147), as the master's frames, from the rounded float ratio (30/25
     /// taken for 1), and with the refusal dropped (3 taken), each
     /// refusing a master of no frames as the rule does, so that it fails
-    /// by its fault; the frame map by index, by nearest and unclamped;
-    /// the time map by index, with `<` for `≤`, with the rate as the
-    /// decimal 29.97 and with the lateness's sign flipped. It is the
-    /// control of the three properties: each planted map passing its
-    /// truth is the failure the truth guards against.
+    /// by its fault; the frame map by index, by nearest and unclamped,
+    /// and its inverse giving LRV frame j's last master frame,
+    /// `j × r + r − 1` (at r 2 and 4 a frame or three late), under the
+    /// right frame map; the time map by index, with `<` for `≤`, with
+    /// the rate as the decimal 29.97 and with the lateness's sign
+    /// flipped. It is the control of the three properties: each planted
+    /// map passing its truth is the failure the truth guards against.
     #[test]
     fn the_maps_planted_faults_fail_their_truths() {
         type Rule = fn(FrameRate, u64, FrameRate) -> Option<LrvFrames>;
@@ -665,25 +714,34 @@ mod tests {
                 i,
             }
         };
-        let maps: [(&str, Map, MapCase); 3] = [
+        let inverse: Map = |j, f| j * u64::from(f.r);
+        let maps: [(&str, Map, Map, MapCase); 4] = [
             (
                 "the frame map by index",
                 |i, f| i.min(f.count - 1),
+                inverse,
                 case(FrameRate::FPS_59_94, 190, 3),
             ),
             (
                 "the frame map by nearest",
                 |i, f| ((i + u64::from(f.r) / 2) / u64::from(f.r)).min(f.count - 1),
+                inverse,
                 case(FrameRate::FPS_59_94, 190, 1),
             ),
             (
                 "the frame map unclamped",
                 |i, f| i / u64::from(f.r),
+                inverse,
                 case(fps_119_88(), 586, 588),
             ),
+            (
+                "the inverse at the LRV frame's last master frame",
+                lrv_frame_of,
+                |j, f| j * u64::from(f.r) + u64::from(f.r) - 1,
+                case(FrameRate::FPS_59_94, 190, 3),
+            ),
         ];
-        let inverse: Map = |j, f| j * u64::from(f.r);
-        for (name, map, fixed) in maps {
+        for (name, map, inverse, fixed) in maps {
             let e = must_fail(name, frame_map_truth(map, inverse, fixed));
             eprintln!("{name}, fixed: {e}");
             let e = must_fail(
@@ -842,6 +900,41 @@ mod tests {
         );
     }
 
+    /// Whether `rule` takes a master's frames as the pair shows them:
+    /// lenses of 966 and 965 frames, either way round, make 965, which at
+    /// 29.97 pairs with an LRV of 965 frames and not one of 966, and
+    /// lenses of equal counts make that count (008's 966).
+    fn fewer_hold(rule: impl Fn([u64; 2]) -> u64) -> Result<(), String> {
+        let ntsc = FrameRate::FPS_29_97;
+        for (lenses, want) in [([966, 965], 965), ([965, 966], 965), ([966, 966], 966)] {
+            let got = rule(lenses);
+            let pairs = lrv_frames(ntsc, got, ntsc).map(|f| f.count);
+            if got != want || pairs != Some(want) {
+                return Err(format!(
+                    "lenses {lenses:?}: {got} master frames, pairing an LRV of {pairs:?}, \
+                     not {want}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// A master's frames for the frame-count rule are the fewer of its
+    /// lenses' (M3 plan 15; M3.15's `read_master`): what [`fewer_hold`]
+    /// holds, at 966 and 965 frames, 008's master with lens 1 one frame
+    /// short, as P-TRK (M3 plan 4.3) expects of counts that differ at the
+    /// end. Control: lens 0's count alone, the window's lookup before
+    /// M3.14's fix round, takes 966 and pairs an LRV of 966.
+    #[test]
+    fn a_masters_frames_are_its_fewer_lenses() {
+        fewer_hold(master_frames).unwrap();
+        let e = must_fail("lens 0's count alone", fewer_hold(|l: [u64; 2]| l[0]));
+        assert_eq!(
+            e,
+            "lenses [966, 965]: 966 master frames, pairing an LRV of Some(966), not 965"
+        );
+    }
+
     /// A source in the X5's shape, as core's tests make one (its
     /// `x5_like`), but with camera `model` on the firmware the table's
     /// row was measured on, no serial, and `tracks`.
@@ -895,16 +988,18 @@ mod tests {
     /// track 0's member the right half and track 1's the left, in the
     /// source's order either way: `[(832, 832), (0, 832)]` for tracks
     /// `[0, 1]`, the plan's (M3 plan 15), and the two swapped for
-    /// `[1, 0]`; and `columns_for` reads that order from camera's table
-    /// for a source whose camera names the X5 as its files do. The
-    /// table's row is camera's own and private, so the model is typed
-    /// here once and held to the row by `lookup`'s answer, model "X5"
-    /// and no notice, and the half order given `columns` is `lookup`'s.
+    /// `[1, 0]`; and `columns_of` reads that order from camera's table
+    /// for the X5's model and firmware as its files name them, and
+    /// `columns_for` for a source whose camera names them. The table's
+    /// row is camera's own and private, so the model is typed here once
+    /// and held to the row by `lookup`'s answer, model "X5" and no
+    /// notice, and the half order given `columns` is `lookup`'s.
     /// Control: the halves swapped (`[0, 1]`).
     #[test]
     fn columns_follow_the_x5_rows_half_order_in_both_source_orders() {
         let model = "Insta360 X5";
-        let row = known::lookup(model, known::lookup(model, "").measured_on[0]);
+        let firmware = known::lookup(model, "").measured_on[0];
+        let row = known::lookup(model, firmware);
         assert_eq!((row.model.as_str(), row.notice), ("X5", None));
         let half = row.lrv_half_track;
         let file = [0, 1];
@@ -917,9 +1012,15 @@ mod tests {
             Some([(0, 832), (832, 832)])
         );
         for tracks in [[0, 1], [1, 0]] {
+            let want = columns(tracks, file, half, 832);
+            assert_eq!(
+                columns_of(model, firmware, tracks, file, 832),
+                want,
+                "{tracks:?}"
+            );
             assert_eq!(
                 columns_for(&x5_source(model, tracks), file, 832),
-                columns(tracks, file, half, 832),
+                want,
                 "{tracks:?}"
             );
         }
@@ -960,5 +1061,34 @@ mod tests {
         };
         let e = must_fail("the members' order", none(&fallback));
         assert!(e.starts_with("[2, 3] gave"), "{e}");
+    }
+
+    /// The half rule's other two refusals, each beside a case one input
+    /// away that it places: tracks `[0, 0]`, both members on one stream,
+    /// would show one half twice (control: tracks `[0, 1]`); and a half
+    /// order naming track 2, which isn't one of the file's two lens
+    /// streams, for tracks `[1, 0]` (control: the X5's `[1, 0]`). A file
+    /// naming one stream for both halves comes to the first refusal or to
+    /// a member in no half (the `[0, 0]` file of
+    /// `columns_refuse_a_file_whose_halves_arent_the_sources`).
+    #[test]
+    fn columns_refuse_one_half_twice_and_a_half_track_out_of_range() {
+        let file = [0, 1];
+        let refuses = |tracks: [u32; 2], half: [u8; 2]| match columns(tracks, file, half, 832) {
+            None => Ok(()),
+            Some(c) => Err(format!("tracks {tracks:?}, half order {half:?}: {c:?}")),
+        };
+        refuses([0, 0], [1, 0]).unwrap();
+        let e = must_fail("tracks [0, 1]", refuses([0, 1], [1, 0]));
+        assert_eq!(
+            e,
+            "tracks [0, 1], half order [1, 0]: [(832, 832), (0, 832)]"
+        );
+        refuses([1, 0], [2, 0]).unwrap();
+        let e = must_fail("the half order [1, 0]", refuses([1, 0], [1, 0]));
+        assert_eq!(
+            e,
+            "tracks [1, 0], half order [1, 0]: [(0, 832), (832, 832)]"
+        );
     }
 }
