@@ -1556,8 +1556,9 @@ fn step_by(h: &mut H, rs: &egui_wgpu::RenderState, frames: i32) {
 }
 
 /// Whether the window stands at master clip time `clock`, frame `number`
-/// on the clock's grid, showing LRV frame `lrv_frame`: `lrv_frame_at`
-/// of the player's clock and the shown frame's time both.
+/// on the clock's grid, showing LRV frame `lrv_frame`: `lrv_frame_at` of
+/// the master clip time the window reads (`clock_info`), which takes the
+/// LRV's lateness off itself, and the shown frame's time both.
 fn lands(s: &AppState, clock: Time, number: i64, lrv_frame: u64) -> Result<(), String> {
     let lrv = &s.proxy.as_ref().ok_or("no proxy")?.lrv;
     let (at, info) = s.clock_info();
@@ -1565,7 +1566,7 @@ fn lands(s: &AppState, clock: Time, number: i64, lrv_frame: u64) -> Result<(), S
     let got = (
         at,
         frame_number(at, info),
-        lrv_frame_at(s.snapshot.clock, lrv.rate, lrv.frames.count, lrv.offset),
+        lrv_frame_at(at, lrv.rate, lrv.frames.count, lrv.offset),
         shown,
     );
     let want = (

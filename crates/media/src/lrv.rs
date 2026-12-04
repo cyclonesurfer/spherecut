@@ -1,19 +1,26 @@
 //! The LRV proxy's pure parts (M3 plan 15; 3.1's half order; 4.3's P-TRK
-//! LRV offset; D71), shared by the window, the Tier 2 rows and their
-//! properties, so that each reads one rule: the frame-count rule (an LRV
-//! pairs with its master only when the master's rate is the LRV's times
-//! 1, 2 or 4 exactly and it holds ⌈the master's frames / r⌉, the master's
-//! frames the fewer of its two lenses' ([`master_frames`]), as M3.15's
-//! analysis requires of the LRV it reads);
-//! the frame map (master frame i shows LRV frame ⌊i / r⌋) and its
-//! inverse; the time map (at a master clip time, the LRV frame with the
-//! greatest pts at or before it less the LRV's lateness, never by index);
-//! and the half rule (each member's columns of the packed picture, by one
+//! LRV offset; D71). The window reads two of its rules: the frame-count
+//! rule (an LRV pairs with its master only when the master's rate is the
+//! LRV's times 1, 2 or 4 exactly and it holds ⌈the master's frames / r⌉,
+//! the master's frames the fewer of its two lenses' ([`master_frames`]),
+//! as M3.15's analysis requires of the LRV it reads), in its lookup; and
+//! the half rule (each member's columns of the packed picture, by one
 //! path, [`columns_of`]: from the order the master's pair opened in, the
 //! camera file's lens streams and the `lrv_half_track` of camera's table's
-//! entry for the camera the files name, the X5's `[1, 0]`; the window's
-//! switch calls it on the master's probe, and [`columns_for`] on a
-//! project's source). They decode nothing and read no file.
+//! entry for the camera the files name, the X5's `[1, 0]`), in its switch,
+//! on the master's probe ([`columns_for`] takes it to a project's source,
+//! for the Tier 2 rows). The Tier 2 rows and the properties read those
+//! and the two maps: the frame map (master frame i shows LRV frame
+//! ⌊i / r⌋) and its inverse; and the time map (at a master clip time less
+//! the LRV's lateness, the LRV frame at or before it, never by index),
+//! which takes the LRV's frames to sit at j / rate from 0, as the X5's
+//! do. The window keeps to the time map without calling it: it seeks the
+//! player exactly to the master clip time less the lateness
+//! (`proxy::to_player`), where media's exact seek shows the frame with
+//! the greatest pts at or before it, and reads every time back on the
+//! master's grid (`AppState::clock_info`, `proxy::master_frame_at`); W3
+//! holds the frame it shows to [`lrv_frame_at`]. They decode nothing and
+//! read no file.
 
 use spherecut_camera::insta360::known;
 use spherecut_core::project::DualFisheye;
@@ -81,16 +88,22 @@ pub fn master_frame_of(j: u64, f: LrvFrames) -> u64 {
 }
 
 /// The time map (M3 plan 15, D71): at master clip time `t`, the LRV
-/// frame with the greatest pts at or before `t` − `offset`, of an LRV of
-/// `count` frames at `lrv`. `offset` is P-TRK's LRV offset (M3 plan 4.3),
-/// written as the LRV's lateness: how much later than its master's lens 0
-/// the LRV's first frame is shown, 0 by the tables and, by the pixels,
-/// what `lrv_matches_master`'s record says. The sign is written once,
-/// here. `None` before the LRV's first frame; its last frame at and after
-/// that frame's time. Never by index: at 59.94 and 119.88 the LRV holds a
-/// half and a quarter of its master's frames. `None` too for an LRV of
-/// no frames, and when `t` − `offset` or its frame doesn't fit in core's
-/// exact time (an overflow, which no clip's times reach).
+/// frame at or before `t` − `offset`, of an LRV of `count` frames at
+/// `lrv`, its frames taken to sit at j / `lrv` from 0, as the X5's LRVs'
+/// pts do: on such a file, the frame with the greatest pts at or before
+/// `t` − `offset`. It reads no pts, so a file with gaps or a late first
+/// pts is outside the rule, and the window's `proxy::fit` doesn't check
+/// for one. `offset` is P-TRK's LRV offset (M3 plan 4.3), written as the
+/// LRV's lateness: how much later than its master's lens 0 the LRV's
+/// first frame is shown, 0 by the tables and, by the pixels, what
+/// `lrv_matches_master`'s record says. The sign is the one the window
+/// writes in `proxy::to_player`, `proxy::to_proxy`'s seek,
+/// `AppState::clock_info` and `proxy::master_frame_at`; a change to it
+/// changes all five. `None` before the LRV's first frame; its last frame
+/// at and after that frame's time. Never by index: at 59.94 and 119.88
+/// the LRV holds a half and a quarter of its master's frames. `None` too
+/// for an LRV of no frames, and when `t` − `offset` or its frame doesn't
+/// fit in core's exact time (an overflow, which no clip's times reach).
 pub fn lrv_frame_at(t: Time, lrv: FrameRate, count: u64, offset: Time) -> Option<u64> {
     let last = count.checked_sub(1)?;
     let since = t.checked_sub(offset).ok()?;
@@ -548,10 +561,11 @@ mod tests {
         }
 
         /// The time map is the scan's last LRV frame shown at or before
-        /// t ([`time_map_truth`]), so `None` exactly before the LRV's
-        /// first frame and its last at and after that frame's time; with
-        /// no lateness, at master frame k's own time it is the frame
-        /// map's LRV frame of k. Control:
+        /// t ([`time_map_truth`], on the LRV's grid of j / rate from 0,
+        /// as [`lrv_frame_at`] takes it), so `None` exactly before the
+        /// LRV's first frame and its last at and after that frame's
+        /// time; with no lateness, at master frame k's own time it is
+        /// the frame map's LRV frame of k. Control:
         /// `the_maps_planted_faults_fail_their_truths`.
         #[test]
         fn the_time_map_is_the_greatest_pts_at_or_before_t(c in time_cases()) {
