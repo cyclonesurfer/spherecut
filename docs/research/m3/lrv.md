@@ -60,18 +60,28 @@ the master's count at 25 and 29.97 fps, half at 59.94 and a quarter rounded up a
 | 010 (`slow_turns`) | 968 at 29.970 | 968 at 29.970 | 0.8857 | 0.0244 | 0.7015 | 0.8857 | 0.7131 | +0 | 0.172663 | [1, 0, 0] | 1307 | 171.7 |
 
 The would-be gate, the lowest median less 3 times the largest σ, is 0.856764 (008) − 3 ×
-0.024405 (010) = **0.783550**. It is printed and never asserted: `GATE` stays `None` until a
-reviewed change in M3.14's review-fix round sets it (open question 15), never in this record's
-commit.
+0.024405 (010) = **0.783550** (0.7835504029496967 unrounded). In this record's run it was printed
+and never asserted, with `GATE` at `None`. M3.14's review-fix round (open question 15) then set
+`GATE` to **0.7836**, the rule rounded up to four places so that it is never looser than the
+rule, and the row is gated: each pair's median must be at least 0.7836 and each control below
+it, and a gated run with no take measured fails. Every median above is at least it, by 0.073164
+(008) to 0.127379 (007).
+
+The gate catches no one-frame slip on 007 or 008: their medians one master frame off (007's
+0.8974 and 0.8745, 008's 0.8518 and 0.8538; 0.8518 to 0.8974) sit above 0.7836, so a picker one
+master frame out on either would pass it. Only 009's one-frame-late control, below, holds the time
+map.
 
 ## The controls, on 009 (`handheld_flips`)
 
-Each control must fall below the would-be gate, or the test fails:
+Each control must fall below the gate in force, `GATE` when it is set, else the run's would-be
+gate, or the test fails. This record judged them at its would-be gate, 0.783550; the row now
+judges them at `GATE`, 0.7836:
 
-| Control | Median SSIM | Below the gate by |
-|---|---|---|
-| The halves swapped (each member given the other's columns) | 0.336481 | 0.447069 |
-| One frame late (each LRV frame against the master frame of the next LRV frame) | 0.539269 | 0.244281 |
+| Control | Median SSIM | Below the would-be gate (0.783550) by | Below `GATE` (0.7836) by |
+|---|---|---|---|
+| The halves swapped (each member given the other's columns) | 0.336481 | 0.447070 | 0.447119 |
+| One frame late (each LRV frame against the master frame of the next LRV frame) | 0.539269 | 0.244281 | 0.244331 |
 
 At 29.97 one LRV frame is one master frame, so the one-frame-late control is the sweep's +1 on
 009, and gives the same median.

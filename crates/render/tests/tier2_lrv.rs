@@ -1,8 +1,8 @@
 //! The LRV against its master (M3 plan 15, 19.4's row, VERIFY-13).
 //!
-//! `lrv_matches_master` is a Tier 2c record on Pat's seven X5 pairs,
-//! gated first on testkit's `tier2::require_samples_cpu` and reading the
-//! samples through `SPHERECUT_SAMPLES`. Each pair is a master and its LRV,
+//! `lrv_matches_master` is a Tier 2c row on Pat's seven X5 pairs, gated
+//! at [`GATE`], run only where testkit's `tier2::require_samples_cpu`
+//! lets it and reading the samples through `SPHERECUT_SAMPLES`. Each pair is a master and its LRV,
 //! opened as the proxy plays them: the master's source by
 //! `camera_source`, its rig at the master's sides and the LRV's at
 //! [832, 832], and each member's half of the packed LRV by
@@ -21,21 +21,28 @@
 //! downscale, and compared by `compare::ssim_weighted` under
 //! `equirect_coslat`. Per pair it records the 20 SSIMs, their median and
 //! σ (their standard deviation), and the would-be gate: the lowest median
-//! less 3 × the largest σ. Its two controls, on clip 9 (`handheld_flips`,
-//! handheld with fast turns), are the halves swapped (each member given
-//! the other's columns) and a one-frame offset (each LRV frame against
-//! the master frame of the next LRV frame), and each must fall below the
-//! would-be gate or the test fails. P-TRK's LRV offset is swept on every
-//! pair: the median at the master one master frame before and after, the
-//! best offset and its margin printed and never asserted, which settles
-//! from the pixels what `crates/media/tests/tier2_tracks.rs` can't from
-//! the tables, whether the two movies began together. The record is
-//! never gated: [`GATE`] is `None` until a reviewed change sets it at the
-//! lowest median less 3σ. The test fails only where a control isn't below
-//! the would-be gate, a pair measured fewer than 20 frames, a matched
-//! master frame was missing, or a file wouldn't open. Where clip 9's take
-//! isn't there, its controls are a "not measured" line, never a quiet
-//! pass, and a gated row fails ([`judge_controls`]).
+//! less 3 × the largest σ, the rule [`GATE`] was set by. Its two
+//! controls, on clip 9 (`handheld_flips`, handheld with fast turns), are
+//! the halves swapped (each member given the other's columns) and a
+//! one-frame offset (each LRV frame against the master frame of the next
+//! LRV frame), and each must fall below the gate in force, [`GATE`] when
+//! it is set, else the would-be gate ([`controls_gate`]), or the test
+//! fails. P-TRK's LRV offset is swept on every pair: the median at the
+//! master one master frame before and after, the best offset and its
+//! margin printed and never asserted, which settles from the pixels what
+//! `crates/media/tests/tier2_tracks.rs` can't from the tables, whether
+//! the two movies began together. The row is gated: [`GATE`] is 0.7836,
+//! unit (d)'s record's rule (0.856764 less 3 × 0.024405, 0.7835504)
+//! rounded up, set by M3.14's review-fix round, and each pair's median
+//! must be at least it. It catches no one-frame slip on 007 or 008, whose
+//! medians one master frame off (0.8518 to 0.8974) sit above it: only
+//! clip 9's one-frame-late control holds the time map. The test fails
+//! where a pair's median is below [`GATE`], a control isn't below the
+//! gate in force, a pair measured fewer than 20 frames, a matched master
+//! frame was missing, or a file wouldn't open. Where a take isn't there,
+//! its pair is a "not measured" line; where clip 9's isn't, so are its
+//! controls, and the gated row fails ([`judge_controls`]), so that a run
+//! with no take measured never passes.
 //!
 //! M3.14's unit (d) runs it here alone, one test at a time, with the
 //! samples at `/home/user/spherecut-samples/insta360-x5`:
@@ -47,12 +54,14 @@
 //!
 //! Its three Tier 1 halves run in every `cargo test`:
 //! `the_lrv_gate_is_the_lowest_median_less_three_sigma` (the gate's rule,
-//! strict, and "unmeasured" under 20 frames), the instants' rule and their
-//! match by pts in `twenty_instants_a_pair_meet_their_master_frames_by_pts`,
-//! and `the_lrv_comparison_runs_on_a_synthetic_pair`, which reaches on
+//! strict, "unmeasured" under 20 frames or on a NaN, the controls judged
+//! at the gate in force, and [`GATE`] the record's rule rounded up), the
+//! instants' rule and their match by pts in
+//! `twenty_instants_a_pair_meet_their_master_frames_by_pts`, and
+//! `the_lrv_comparison_runs_on_a_synthetic_pair`, which reaches on
 //! synth's twin of a master and its LRV the decode, the cut by `Columns`,
 //! the stitch and the SSIM that the row runs, through the same
-//! functions.
+//! functions, each instant at least [`TWIN_FLOOR`].
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -95,11 +104,52 @@ use spherecut_testkit::{bench, memory, samples, tier2};
 const BUDGET_S: f64 = 1.7;
 
 /// The gate on each pair's median SSIM (M3 plan 15: the lowest median
-/// less 3σ), `None` while the row only records. It is set only by the
-/// reviewed change that follows unit (d)'s record, with each control
-/// below it (design question 15); with `Some`, a pair whose median is
-/// below it fails the test.
-const GATE: Option<f64> = None;
+/// less 3 × the largest σ), set by the reviewed change that followed
+/// unit (d)'s record (design question 15, M3.14's review-fix round):
+/// 0.856764 (008) − 3 × 0.024405 (010) = 0.7835504 on the record
+/// ([`RECORD_MEDIANS`]), rounded up to four places, so that it is never
+/// looser than the rule ([`never_looser`]); each recorded control is
+/// below it. A pair whose median isn't at least it fails the test
+/// ([`at_least`]), and the controls are judged at it ([`controls_gate`]).
+const GATE: Option<f64> = Some(0.7836);
+
+/// Unit (d)'s record of the row on Pat's seven pairs, the run at
+/// `cda25c1` (docs/research/m3/lrv.md, which gives each to six places):
+/// each pair's median SSIM, by role; the largest σ, 010's
+/// (`slow_turns`); and the controls' medians on clip 9. [`GATE`] is the
+/// gate's rule on it, the lowest median less 3 × the largest σ, rounded
+/// up to four places ([`never_looser`]).
+const RECORD_MEDIANS: [(&str, f64); 7] = [
+    ("clip1_8k30", 0.881_751_598_446_041_8),
+    ("clip2_8k25", 0.879_532_680_926_101),
+    ("clip3_5k7_60", 0.910_246_798_841_856_1),
+    ("clip4_4k120", 0.910_979_154_876_958_8),
+    ("tripod_seam", RECORD_LOWEST_MEDIAN),
+    ("handheld_flips", 0.870_333_220_301_961_7),
+    ("slow_turns", 0.885_721_529_568_443_5),
+];
+/// The record's lowest median, 008's (`tripod_seam`).
+const RECORD_LOWEST_MEDIAN: f64 = 0.856_764_494_643_981;
+/// The record's largest σ, 010's (`slow_turns`).
+const RECORD_LARGEST_SIGMA: f64 = 0.024_404_697_231_428_09;
+/// The record's controls on clip 9, each its median SSIM.
+const RECORD_CONTROLS: [(&str, f64); 2] = [
+    ("halves swapped", 0.336_480_595_188_43),
+    ("one frame late", 0.539_269_231_743_142),
+];
+
+/// Whether `set`, a gate set from the gate's `rule` (its number on a
+/// record), is that number rounded up to four places: at least it, so
+/// never looser, and less than 0.0001 above it.
+fn never_looser(set: f64, rule: f64) -> Result<(), String> {
+    if set >= rule && set - rule < 1e-4 {
+        Ok(())
+    } else {
+        Err(format!(
+            "a gate of {set} isn't the rule's {rule} rounded up to four places"
+        ))
+    }
+}
 
 /// The instants a pair is compared at (M3 plan 15), and the frames a
 /// pair must measure for the would-be gate to be a number.
@@ -199,7 +249,8 @@ fn pair_stats(role: &str, ssims: &[f64]) -> PairStats {
 
 /// The gate the pairs would set (M3 plan 15): the lowest median less 3 ×
 /// the largest σ. "Unmeasured", an error naming the pair, where a pair
-/// holds fewer than `least` frames ([`INSTANTS`] for the row), and where
+/// holds fewer than `least` frames ([`INSTANTS`] for the row) or a median
+/// or σ that isn't a number (which the folds below would drop), and where
 /// there is no pair: never a number.
 fn would_be_gate(pairs: &[PairStats], least: usize) -> Result<f64, String> {
     if pairs.is_empty() {
@@ -209,6 +260,12 @@ fn would_be_gate(pairs: &[PairStats], least: usize) -> Result<f64, String> {
         return Err(format!(
             "unmeasured: {} measured {} frames, fewer than its {least}",
             p.role, p.frames
+        ));
+    }
+    if let Some(p) = pairs.iter().find(|p| p.median.is_nan() || p.sigma.is_nan()) {
+        return Err(format!(
+            "unmeasured: {}'s median {} or σ {} isn't a number",
+            p.role, p.median, p.sigma
         ));
     }
     let lowest = pairs.iter().map(|p| p.median).fold(f64::INFINITY, f64::min);
@@ -229,12 +286,30 @@ fn holds(median: f64, gate: f64) -> Result<(), String> {
     }
 }
 
-/// The controls' verdict at the would-be `gate` (4.1 rule 1): each
-/// control's median must fall below it, through `must_fail`, which panics
-/// where one holds, each control's line returned; none measured (the
-/// controls' take, [`CONTROL_ROLE`], not there) is an error, which a
-/// gated row fails on and a recorded one notes as not measured, so that
-/// no run passes with its controls unjudged unseen.
+/// Whether an SSIM is at least `floor`: strictly as [`holds`] at the
+/// floor itself, but a NaN, which measured nothing, is not, so that a
+/// pair or an instant that measured nothing never passes as above.
+fn at_least(ssim: f64, floor: f64) -> Result<(), String> {
+    if ssim >= floor {
+        Ok(())
+    } else {
+        Err(format!("an SSIM of {ssim:.6} is not at least {floor:.6}"))
+    }
+}
+
+/// The gate the controls are judged at: the gate in force, [`GATE`] when
+/// it is set (`set`), else the gate this run would set (`would_be`).
+fn controls_gate(set: Option<f64>, would_be: Option<f64>) -> Option<f64> {
+    set.or(would_be)
+}
+
+/// The controls' verdict at `gate`, the gate in force ([`controls_gate`];
+/// 4.1 rule 1): each control's median must fall below it, through
+/// `must_fail`, which panics where one holds, each control's line
+/// returned; none measured (the controls' take, [`CONTROL_ROLE`], not
+/// there) is an error, which a gated row fails on and an ungated one
+/// notes as not measured, so that no run passes with its controls
+/// unjudged unseen.
 fn judge_controls(gate: f64, controls: &[PairStats]) -> Result<Vec<String>, String> {
     if controls.is_empty() {
         return Err(format!(
@@ -976,17 +1051,25 @@ fn lrv_matches_master() {
         "{name}: {:.1} s in all",
         began.elapsed().as_secs_f64()
     ));
-    if let Some(gate) = GATE {
+    if let Some(set) = GATE {
+        if let Some(gate) = gate {
+            bench::note(format!(
+                "{name}: GATE {set} less this run's would-be gate {gate:.6}: {:+.6}",
+                set - gate
+            ));
+        }
         for p in &pairs {
-            if let Err(e) = holds(p.median, gate) {
+            if let Err(e) = at_least(p.median, set) {
                 failed.push(format!("{}: {e}", p.role));
             }
         }
     }
     assert!(failed.is_empty(), "{name}: {}", failed.join("; "));
-    // Each control falls below the gate this run would set (4.1 rule 1);
-    // none measured fails a gated row and is noted in a recorded one.
-    match gate.map(|gate| judge_controls(gate, &controls)) {
+    // Each control falls below the gate in force (4.1 rule 1): GATE when
+    // set, else the gate this run would set. None measured fails a gated
+    // row, so a gated run with no take there fails, and is noted in an
+    // ungated one.
+    match controls_gate(GATE, gate).map(|gate| judge_controls(gate, &controls)) {
         Some(Ok(lines)) => {
             for line in lines {
                 eprintln!("{name}, control {line}");
@@ -1086,6 +1169,84 @@ fn the_lrv_gate_is_the_lowest_median_less_three_sigma() {
     let e = must_fail("no control measured", judge_controls(gate, &[]));
     assert!(e.contains(CONTROL_ROLE), "{e}");
     eprintln!("no control: {e}");
+    // The gate the controls are judged at is the gate in force: GATE when
+    // set, though this run's would-be gate is above it, and the would-be
+    // gate only while GATE isn't set. A control between the two holds
+    // against the gate in force, which must fail it; at the would-be gate,
+    // the control of this check, it passes.
+    let (set, would_be) = (0.78, 0.85);
+    let between = |median| PairStats {
+        role: format!("{CONTROL_ROLE}, between the gates"),
+        median,
+        ..pairs[0].clone()
+    };
+    let at = controls_gate(Some(set), Some(would_be));
+    eprintln!("the gate in force with GATE at {set} and a would-be {would_be}: {at:?}");
+    assert_eq!(at, Some(set));
+    eprintln!(
+        "a control at 0.80 judged at {set}, which judge_controls refuses through must_fail; \
+         its panic, caught here, is the next line:"
+    );
+    let e = must_fail(
+        "a control at 0.80, at the gate in force",
+        std::panic::catch_unwind(|| judge_controls(set, &[between(0.80)]))
+            .map_err(|p| p.downcast_ref::<String>().cloned().unwrap_or_default()),
+    );
+    eprintln!("a control at 0.80 judged at {set}: {e}");
+    judge_controls(would_be, &[between(0.80)]).unwrap();
+    assert_eq!(controls_gate(None, Some(would_be)), Some(would_be));
+    assert_eq!(controls_gate(Some(set), None), Some(set));
+    assert_eq!(controls_gate(None, None), None);
+    // A pair or an instant that measured nothing (a NaN) is never at
+    // least a gate or a floor, where `holds` lets it through.
+    at_least(gate, gate).unwrap();
+    at_least(gate + 1e-9, gate).unwrap();
+    must_fail("a hair under the gate", at_least(gate - 1e-9, gate));
+    let e = must_fail("a NaN against the gate", at_least(f64::NAN, gate));
+    eprintln!("NaN: {e}");
+    holds(f64::NAN, gate).unwrap();
+    // A pair whose median or σ isn't a number leaves the would-be gate
+    // unmeasured, never a number that its fold dropped the NaN from.
+    let mut nan = pairs.clone();
+    nan[2].median = f64::NAN;
+    let e = would_be_gate(&nan, INSTANTS).unwrap_err();
+    assert!(e.contains(LRV_ROLES[2]) && e.contains("unmeasured"), "{e}");
+    let mut nan = pairs.clone();
+    nan[4].sigma = f64::NAN;
+    let e = would_be_gate(&nan, INSTANTS).unwrap_err();
+    assert!(e.contains(LRV_ROLES[4]) && e.contains("unmeasured"), "{e}");
+    // GATE, set by the reviewed change from unit (d)'s record: the
+    // record's rule rounded up to four places, never down, every recorded
+    // median at least it and both recorded controls below it.
+    let lowest = RECORD_MEDIANS
+        .iter()
+        .map(|m| m.1)
+        .fold(f64::INFINITY, f64::min);
+    assert_eq!(lowest, RECORD_LOWEST_MEDIAN);
+    let rule = RECORD_LOWEST_MEDIAN - 3.0 * RECORD_LARGEST_SIGMA;
+    eprintln!("the record's rule: {rule}; GATE: {GATE:?}");
+    let set = GATE.expect("GATE is set from unit (d)'s record");
+    never_looser(set, rule).unwrap();
+    let e = must_fail("0.7835, the rule rounded down", never_looser(0.7835, rule));
+    eprintln!("rounded down: {e}");
+    must_fail(
+        "0.7837, past the rule's rounding",
+        never_looser(0.7837, rule),
+    );
+    for (role, median) in RECORD_MEDIANS {
+        at_least(median, set).unwrap_or_else(|e| panic!("{role}: {e}"));
+    }
+    let recorded: Vec<PairStats> = RECORD_CONTROLS
+        .iter()
+        .map(|&(what, median)| PairStats {
+            role: format!("{CONTROL_ROLE}, {what}"),
+            median,
+            ..pairs[0].clone()
+        })
+        .collect();
+    for line in judge_controls(set, &recorded).unwrap() {
+        eprintln!("the record's control at GATE: {line}");
+    }
     // The offset sweep on made-up medians: the best offset and its margin
     // over the next best.
     let sweep = offset_sweep(&[made_up(1, 5), made_up(6, 5), made_up(3, 5)]).unwrap();
@@ -1185,6 +1346,11 @@ fn twenty_instants_a_pair_meet_their_master_frames_by_pts() {
 /// The twin's LRV frames compared, one in each quarter of its 30.
 const TWIN_INSTANTS: [u64; 4] = [0, 9, 19, 29];
 
+/// The lossless twin's floor: every instant measured 0.998088 on
+/// lavapipe, software decode (M3.14 unit c), less margin for another
+/// adapter.
+const TWIN_FLOOR: f64 = 0.99;
+
 /// A folder of the test's own under the target's temporary folder,
 /// removed when dropped.
 struct TempDir(PathBuf);
@@ -1209,8 +1375,10 @@ impl Drop for TempDir {
 /// (2 × 384², 30 frames, its LRV 384 × 192, lossless): opened by
 /// [`LrvPair::open`], read at four instants by pts, the LRV cut by
 /// `Columns`, both stitched to a 384 × 192 equirect, the LRV's own size,
-/// and compared by [`instant_ssim`]; the twin's own would-be gate set
-/// from its SSIMs. Control: the halves swapped fall below it.
+/// and compared by [`instant_ssim`]. Each instant is at least
+/// [`TWIN_FLOOR`] ([`at_least`], so an instant that measured nothing
+/// fails). Controls: the halves swapped fall below the floor, and below
+/// the twin's own would-be gate set from its SSIMs.
 #[test]
 fn the_lrv_comparison_runs_on_a_synthetic_pair() {
     let _t = timed("the_lrv_comparison_runs_on_a_synthetic_pair");
@@ -1260,14 +1428,26 @@ fn the_lrv_comparison_runs_on_a_synthetic_pair() {
         right.push(ssim);
         wrong.push(other);
     }
+    for (m, s) in matched.iter().zip(&right) {
+        if let Err(e) = at_least(*s, TWIN_FLOOR) {
+            panic!(
+                "the twin's LRV frame {} against master frame {}, below its floor: {e}",
+                m.lrv, m.master
+            );
+        }
+    }
     let twin = pair_stats("twin", &right);
     let gate = would_be_gate(std::slice::from_ref(&twin), TWIN_INSTANTS.len()).unwrap();
     eprintln!(
-        "the twin: median {:.6}, σ {:.6}, its would-be gate {gate:.6}",
+        "the twin: median {:.6}, σ {:.6}, its would-be gate {gate:.6}, its floor {TWIN_FLOOR}",
         twin.median, twin.sigma
     );
-    holds(twin.median, gate).unwrap();
     let swapped = pair_stats("twin, halves swapped", &wrong);
+    let e = must_fail(
+        "the twin's halves swapped, against the floor",
+        at_least(swapped.median, TWIN_FLOOR),
+    );
+    eprintln!("control: {e}");
     let e = must_fail("the twin's halves swapped", holds(swapped.median, gate));
     eprintln!("control: {e}");
     eprintln!(
