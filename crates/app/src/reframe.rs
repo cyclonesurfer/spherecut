@@ -805,6 +805,9 @@ impl AppState {
 
     /// A notice's button clicked (M3 plan 13.5): the edit the Edit menu
     /// or a pane makes, and nothing else.
+    /// "Play the LRV" and "Open the master" make no edit (M3 plan 15):
+    /// the one turns the proxies setting on, the other opens an LRV's
+    /// master as File ▸ Open does.
     pub(crate) fn notice_action(&mut self, action: NoticeAction) {
         match action {
             NoticeAction::StitchIt => self.stitch_it(),
@@ -822,6 +825,16 @@ impl AppState {
                     && crate::profile::undo_default(doc, &label)
                 {
                     self.notices.retain(|k| *k != NoticeKind::Profile);
+                }
+            }
+            NoticeAction::PlayProxy => {
+                self.settings.proxies = crate::settings::Proxies::WhenPresent;
+                self.apply_settings();
+            }
+            NoticeAction::OpenMaster => {
+                if let Some((_, crate::proxy::Found::Lone { master, .. })) = &self.proxy_found {
+                    let master = master.clone();
+                    self.open(master);
                 }
             }
         }

@@ -319,6 +319,15 @@ pub struct AppState {
     /// reopen of those very lenses is skipped. Set after its
     /// `forget_file`, cleared by the next, so it never outlives its open.
     paired: Option<(PathBuf, [usize; 2])>,
+    /// What the Info pane's probe job found of the open file's LRV, with
+    /// the file's path (`crate::proxy::look`): set beside
+    /// [`AppState::probed`], and dropped with it when another file opens
+    /// or the file closes.
+    pub proxy_found: Option<(PathBuf, crate::proxy::Found)>,
+    /// The LRV playing in its master's place, or the one that failed to
+    /// open for it (M3 plan 15, `crate::proxy`): dropped with the master's
+    /// file, so it never outlives it.
+    pub proxy: Option<crate::proxy::Open>,
     /// The tests' switches.
     #[doc(hidden)]
     pub controls: Controls,
@@ -569,6 +578,8 @@ impl SpherecutApp {
             lock_events: Vec::new(),
             probed: None,
             paired: None,
+            proxy_found: None,
+            proxy: None,
             controls: Controls::default(),
         };
         if let Some(path) = open.into_iter().next() {
@@ -816,6 +827,8 @@ impl AppState {
         self.streams.clear();
         self.probed = None;
         self.paired = None;
+        self.proxy_found = None;
+        self.proxy = None;
         self.reframe.forget_dismissed();
     }
 
