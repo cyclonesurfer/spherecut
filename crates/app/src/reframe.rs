@@ -320,6 +320,13 @@ impl Reframe {
         self.making = Some(Making::Opening(path));
     }
 
+    /// Whether a project's making waits for its first stream to open
+    /// ([`Making::Opening`]): the proxy's switch waits until it doesn't,
+    /// so that the making reads the master's info (M3 plan 15).
+    pub(crate) fn making_opening(&self) -> bool {
+        matches!(self.making, Some(Making::Opening(_)))
+    }
+
     fn keep_jobs(&mut self) {
         if let Some(Making::Fingerprint(job)) = self.making.take() {
             self.threads.keep(job);
@@ -551,7 +558,13 @@ impl AppState {
             Pending::Open(path) => {
                 self.drop_doc();
                 self.open_media(path.clone(), vec![None]);
-                self.reframe.making = Some(Making::Opening(path));
+                // An Insta360 LRV opened alone makes no project (M3 plan
+                // 15, D80): it shows flat, its halves side by side, and
+                // its Lenses notice says so (`proxy::found_notice`),
+                // offering its master when the master is verified.
+                if !crate::proxy::lrv_by_name(&path) {
+                    self.reframe.making = Some(Making::Opening(path));
+                }
             }
             Pending::Close => {
                 self.drop_doc();
@@ -805,6 +818,9 @@ impl AppState {
 
     /// A notice's button clicked (M3 plan 13.5): the edit the Edit menu
     /// or a pane makes, and nothing else.
+    /// "Play the LRV" and "Open the master" make no edit (M3 plan 15):
+    /// the one turns the proxies setting on, the other opens an LRV's
+    /// master as File ▸ Open does.
     pub(crate) fn notice_action(&mut self, action: NoticeAction) {
         match action {
             NoticeAction::StitchIt => self.stitch_it(),
@@ -822,6 +838,16 @@ impl AppState {
                     && crate::profile::undo_default(doc, &label)
                 {
                     self.notices.retain(|k| *k != NoticeKind::Profile);
+                }
+            }
+            NoticeAction::PlayProxy => {
+                self.settings.proxies = crate::settings::Proxies::WhenPresent;
+                self.apply_settings();
+            }
+            NoticeAction::OpenMaster => {
+                if let Some((_, crate::proxy::Found::Lone { master, .. })) = &self.proxy_found {
+                    let master = master.clone();
+                    self.open(master);
                 }
             }
         }
@@ -956,9 +982,13 @@ impl AppState {
     }
 
     /// The sides of the project's camera pair, by track, from the opened
-    /// streams' infos, once both are in.
+    /// streams' infos, once both are in. Under a proxy, each member's
+    /// columns' width (`proxy::sides`), the LRV's side.
     fn pair_sides(&self) -> Option<[u32; 2]> {
         let d = self.reframe.doc.as_ref()?.camera()?;
+        if self.proxy_open() {
+            return crate::proxy::sides(self);
+        }
         let side = |track: u32| {
             self.streams
                 .iter()
@@ -1328,8 +1358,12 @@ impl AppState {
     }
 
     /// The source time of the frame on screen: what the keyed view and
-    /// the keys' edits are at.
+    /// the keys' edits are at. Under a proxy, on the master's grid
+    /// (`proxy::frame_time`).
     pub fn frame_time(&self) -> Time {
+        if let Some(t) = crate::proxy::frame_time(self) {
+            return t;
+        }
         self.presented
             .as_ref()
             .and_then(|p| p.frames.first())
@@ -1345,8 +1379,12 @@ impl AppState {
             .unwrap_or(self.snapshot.clock)
     }
 
-    /// The end of the frame on screen, where `O` puts out.
+    /// The end of the frame on screen, where `O` puts out. Under a proxy,
+    /// the master frame's end (`proxy::frame_end`).
     pub fn frame_end(&self) -> Time {
+        if let Some(t) = crate::proxy::frame_end(self) {
+            return t;
+        }
         let t = self.frame_time();
         let d = self
             .snapshot

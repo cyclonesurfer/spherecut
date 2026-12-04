@@ -319,6 +319,21 @@ pub struct AppState {
     /// reopen of those very lenses is skipped. Set after its
     /// `forget_file`, cleared by the next, so it never outlives its open.
     paired: Option<(PathBuf, [usize; 2])>,
+    /// The file and the tracks, in the order opened, of the window's last
+    /// frame-locked open of a camera's two lenses
+    /// ([`AppState::open_camera_pair`]): the pair the proxy plays in the
+    /// place of (M3 plan 15). Cleared by `forget_file`, so it never
+    /// outlives its file.
+    pub(crate) camera_pair: Option<(PathBuf, [usize; 2])>,
+    /// What the Info pane's probe job found of the open file's LRV, with
+    /// the file's path (`crate::proxy::look`): set beside
+    /// [`AppState::probed`], and dropped with it when another file opens
+    /// or the file closes.
+    pub proxy_found: Option<(PathBuf, crate::proxy::Found)>,
+    /// The LRV playing in its master's place, or the one that failed to
+    /// open for it (M3 plan 15, `crate::proxy`): dropped with the master's
+    /// file, so it never outlives it.
+    pub proxy: Option<crate::proxy::Open>,
     /// The tests' switches.
     #[doc(hidden)]
     pub controls: Controls,
@@ -428,6 +443,22 @@ pub struct Controls {
     /// stands aside: control 3b of `analysis_stands_aside_while_playing`.
     /// The app never sets it.
     pub exposure_unpaced: bool,
+    /// The proxy's group opens with its members' columns swapped, each
+    /// member showing the other lens's half: control (b) of tests/proxy.rs's
+    /// `rung6_the_viewers_proxy_is_the_master_downscaled`. The app never
+    /// sets it.
+    pub proxy_halves_swapped: bool,
+    /// Under a proxy, step, the clock, the frame's time and end and the
+    /// duration read the LRV's stream and the player's own step, as the
+    /// window read them before M3.14: control (a) of
+    /// `the_proxys_steps_marks_and_media_are_the_masters`. The app never
+    /// sets it.
+    pub proxy_times_by_lrv: bool,
+    /// The switch to the proxy skips its wait for the making to read the
+    /// master's lens infos, switching as soon as the lookup answers:
+    /// control (b) of `the_proxys_steps_marks_and_media_are_the_masters`.
+    /// The app never sets it.
+    pub make_from_the_proxy: bool,
 }
 
 /// The app.
@@ -569,6 +600,9 @@ impl SpherecutApp {
             lock_events: Vec::new(),
             probed: None,
             paired: None,
+            camera_pair: None,
+            proxy_found: None,
+            proxy: None,
             controls: Controls::default(),
         };
         if let Some(path) = open.into_iter().next() {
@@ -777,10 +811,21 @@ impl AppState {
         self.paired = Some((path.clone(), tracks));
         self.info.open(&path);
         self.view.reset();
+        self.open_camera_pair(path, tracks);
+        self.reframe.span_reset();
+    }
+
+    /// A camera's two lenses at `path` opened in the player as a
+    /// frame-locked pair, `tracks` in the order asked, with no offset and
+    /// no columns, and [`AppState::camera_pair`] set to them: the open of
+    /// [`AppState::open_pair`], and the proxy's way back to its master
+    /// (M3 plan 15). `open_lenses` sets the pair itself, its two opens
+    /// inside its borrow of the player.
+    pub(crate) fn open_camera_pair(&mut self, path: PathBuf, tracks: [usize; 2]) {
+        self.camera_pair = Some((path.clone(), tracks));
         if let Some(player) = &self.player {
             player.open_locked(path, tracks, LockSpec::default());
         }
-        self.reframe.span_reset();
     }
 
     /// The last file's notices, streams, report and pair forgotten. The
@@ -816,6 +861,9 @@ impl AppState {
         self.streams.clear();
         self.probed = None;
         self.paired = None;
+        self.camera_pair = None;
+        self.proxy_found = None;
+        self.proxy = None;
         self.reframe.forget_dismissed();
     }
 
@@ -855,10 +903,12 @@ impl AppState {
             self.event(e);
         }
         self.reframe_tick();
-        if let Some((path, lenses, report)) = self.info.take_lenses()
+        if let Some((path, lenses, report, found)) = self.info.take_lenses()
             && self.snapshot.path.as_ref() == Some(&path)
         {
             self.probed = Some((path.clone(), report.clone()));
+            crate::proxy::found_notice(self, &found);
+            self.proxy_found = Some((path.clone(), found));
             // Opened already, by `open_pair`, as these very lenses, in the
             // order its source names them, which may be either.
             let paired = self
@@ -870,6 +920,7 @@ impl AppState {
             }
             self.source_notices();
         }
+        crate::proxy::tick(self);
     }
 
     /// The open file again, with each of its lenses' streams: a camera's
@@ -933,6 +984,11 @@ impl AppState {
                 Some(LENSES_NO_CAMERA)
             }
         };
+        // The pair the two locked opens below ask for, as
+        // `open_camera_pair` sets it: the proxy plays in its place.
+        if let Some(pair) = order.or_else(|| <[usize; 2]>::try_from(&lenses[..]).ok()) {
+            self.camera_pair = Some((path.clone(), pair));
+        }
         let Some(player) = &self.player else {
             return;
         };
@@ -983,6 +1039,16 @@ impl AppState {
             .iter()
             .map(|s| s.asked)
             .eq(camera.tracks.iter().map(|t| Some(*t as usize)));
+        // Under a proxy both members ask for the LRV's one stream, each
+        // showing its track's half: the tracks it was opened for.
+        let in_order = match &self.proxy {
+            Some(p) if self.proxy_open() => p
+                .tracks
+                .iter()
+                .copied()
+                .eq(camera.tracks.iter().map(|t| *t as usize)),
+            _ => in_order,
+        };
         if !in_order {
             return false;
         }
@@ -990,7 +1056,7 @@ impl AppState {
         // and the table stitches its camera.
         let probed = self.probed.as_ref().is_some_and(|(path, report)| {
             *path == media.path
-                && self.snapshot.path.as_ref() == Some(path)
+                && self.player_file() == Some(path.as_path())
                 && report.camera_file.table_refusal.is_none()
         });
         let locked = self
@@ -1013,6 +1079,11 @@ impl AppState {
         use spherecut_media::spherical::Projection;
         if self.stitched() {
             return false;
+        }
+        // An Insta360 LRV opened alone, with no project: flat, both
+        // halves of its one picture side by side (M3 plan 15, D80).
+        if self.reframe.doc.is_none() && self.player_file().is_some_and(crate::proxy::lrv_by_name) {
+            return true;
         }
         self.columns() > 1
             || self.streams.iter().flatten().any(|i| {
@@ -1039,7 +1110,8 @@ impl AppState {
     /// replaced: `Doc::sync_rig` builds again only when the source, the
     /// tune used or the lenses' sides change. The notices come after the
     /// banners were drawn, so it asks `ctx` for one more pass, which shows
-    /// them.
+    /// them. Under a proxy the pair it passes is the LRV's two halves,
+    /// each member's columns, in the source's order (M3 plan 15).
     fn pass_picture(
         &mut self,
         ctx: &egui::Context,
@@ -1220,14 +1292,15 @@ impl AppState {
                 stream,
                 from,
                 reason,
-            } => self.notices.push(
-                Notice::new(
-                    K::Fallback(stream),
-                    Severity::Warning,
-                    format!("{from} decoding went on in software"),
-                )
-                .impact(format!("{reason}; playback may be slow")),
-            ),
+            } => {
+                let offer = crate::proxy::offer(self);
+                self.notices.push(crate::proxy::fallback_notice(
+                    stream,
+                    &from.to_string(),
+                    &reason.to_string(),
+                    offer.as_deref(),
+                ));
+            }
             PlayerEvent::DecodeFailed { stream, error } => self.notices.push(
                 Notice::new(K::DecodeFailed(stream), Severity::Error, "Decoding stopped")
                     .impact(error.message),
@@ -1449,6 +1522,20 @@ impl AppState {
                 // edit, no notice, and no settings key (M3 plan 13.2).
                 if self.snapshot.lock.is_some() {
                     ui.checkbox(&mut self.raw_lenses, "Raw lenses");
+                }
+                // The proxies setting, whatever the lock (M3 plan 15): the
+                // switch itself is `proxy::tick`'s.
+                let mut proxies = self.settings.proxies == crate::settings::Proxies::WhenPresent;
+                if ui.checkbox(&mut proxies, "Proxies (LRV)").changed() {
+                    self.settings.proxies = if proxies {
+                        crate::settings::Proxies::WhenPresent
+                    } else {
+                        crate::settings::Proxies::Off
+                    };
+                    self.apply_settings();
+                    if proxies {
+                        crate::proxy::ask(self);
+                    }
                 }
                 let sphere = self.reframe.doc.as_ref().is_some_and(|d| {
                     matches!(
@@ -1707,6 +1794,14 @@ impl AppState {
 
     pub fn step(&mut self, frames: i32) {
         self.end_look();
+        // Under a proxy, a step of the master's frames, not the LRV's.
+        if let Some(at) = crate::proxy::step_to(self, frames) {
+            if let Some(p) = &self.player {
+                p.pause();
+            }
+            self.seek(at, SeekMode::Exact);
+            return;
+        }
         if let Some(p) = &self.player {
             p.step(frames);
         }
@@ -1714,13 +1809,14 @@ impl AppState {
 
     pub fn seek(&mut self, at: Time, mode: SeekMode) {
         self.end_look();
+        let at = crate::proxy::to_player(self, at);
         if let Some(p) = &self.player {
             p.seek(at, mode);
         }
     }
 
     fn jump(&mut self, secs: i64) {
-        let at = self.snapshot.clock;
+        let at = self.clock_info().0;
         let to = if secs >= 0 {
             at.checked_add(Time::from_secs(secs))
         } else {
@@ -1728,7 +1824,7 @@ impl AppState {
         };
         let to = to.unwrap_or(Time::ZERO).max(Time::ZERO);
         let to = match self.duration() {
-            Some(d) => to.min(transport::last_frame_time(d, self.stream0())),
+            Some(d) => to.min(transport::last_frame_time(d, self.clock_info().1)),
             None => to,
         };
         self.seek(to, SeekMode::Exact);
@@ -1736,7 +1832,7 @@ impl AppState {
 
     fn seek_last(&mut self) {
         if let Some(d) = self.duration() {
-            let at = transport::last_frame_time(d, self.stream0());
+            let at = transport::last_frame_time(d, self.clock_info().1);
             self.seek(at, SeekMode::Exact);
         }
     }
@@ -1746,8 +1842,10 @@ impl AppState {
     }
 
     /// The clip's duration: the first stream's, else its end once decoded.
+    /// Under a proxy, the master's ([`AppState::clock_info`]).
     pub fn duration(&self) -> Option<Time> {
-        self.stream0()
+        self.clock_info()
+            .1
             .and_then(|i| i.duration)
             .or_else(|| self.snapshot.streams.first().and_then(|s| s.end))
     }

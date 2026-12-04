@@ -11,12 +11,14 @@ use std::time::{Duration, Instant};
 use egui_kittest::Harness;
 use egui_kittest::wgpu::WgpuTestRenderer;
 use spherecut_app::fine_tune::{SEAM_DRAG_STEP, SeamDragKind};
+use spherecut_app::settings::Proxies;
 use spherecut_app::smoke::{SmokeArgs, SmokeDriver};
 use spherecut_app::viewer::{DrawKey, ViewerResources};
 use spherecut_app::{AppParts, DoctorRun, Settings, SpherecutApp};
 use spherecut_camera::insta360::known;
 use spherecut_core::project::{AnyValue, Edit, Orient, Orientation, Project, file};
 use spherecut_core::video::VideoPlanes;
+use spherecut_core::{FrameRate, Rational};
 use spherecut_core::{StopToken, SystemClock, Time};
 use spherecut_export::{Decoder, Export, ExportJob, Report};
 use spherecut_media::backend::{
@@ -24,6 +26,7 @@ use spherecut_media::backend::{
 };
 use spherecut_media::doctor::{self, DoctorReport, Issue, Severity};
 use spherecut_media::probe::probe;
+use spherecut_playback::LockStatus;
 use spherecut_playback::{CacheBudget, PlayerConfig, VaapiDrain, vaapi_drain_from_env};
 use spherecut_render::compare::{Plane, psnr_plane, ssim_plane};
 use spherecut_render::{AdapterChoice, Gpu};
@@ -31,6 +34,8 @@ use spherecut_sphere::rig::Tune;
 use spherecut_synth::insv::{
     Field, InsvFault, InsvFiles, InsvSpec, Records, append_trailer, write_insv,
 };
+use spherecut_synth::insv::{LrvSpec, Quality};
+use spherecut_synth::lens::compose;
 use spherecut_synth::lens::{RigTruth, x5_like, x5_like_v6};
 use spherecut_synth::media::{self, Codec, Spec};
 use spherecut_synth::project::{StitchFixture, near_spec, stitch_fixture_with, truth_tune};
@@ -134,6 +139,149 @@ pub fn insv_long() -> &'static Path {
             ..small
         };
         write_insv(&spec, &tmp().join("insv-long")).unwrap().master
+    })
+}
+
+/// [`insv_small`]'s spec with an LRV beside its master (M3 plan 15, D71):
+/// a 384 × 192 track at 29.97, track 1's half on the left and track 0's
+/// on the right, coded lossless, its frames the master's at r 1.
+fn lrv_spec() -> InsvSpec {
+    InsvSpec {
+        lrv: Some(LrvSpec {
+            side: 192,
+            quality: Quality::Lossless,
+        }),
+        ..InsvSpec::small()
+    }
+}
+
+/// `spec`'s files written into `folder` under [`tmp`], the time the write
+/// took and each file's size printed under `what`.
+fn written(what: &str, spec: &InsvSpec, folder: &str) -> InsvFiles {
+    let began = Instant::now();
+    let files = write_insv(spec, &tmp().join(folder)).unwrap();
+    let size = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.len());
+    eprintln!(
+        "wrote {what} in {:.3} s: the master {} bytes, the LRV {} bytes",
+        began.elapsed().as_secs_f64(),
+        size(&files.master),
+        files.lrv.as_deref().map_or(0, size)
+    );
+    files
+}
+
+/// A 384² master of 30 frames at 29.97 beside its LRV, 384 × 192 and 30
+/// frames at r 1 ([`lrv_spec`]): the proxy's file (M3 plan 15). Written
+/// once a binary, into a folder of its own.
+pub fn insv_lrv() -> &'static InsvFiles {
+    static FILES: OnceLock<InsvFiles> = OnceLock::new();
+    FILES.get_or_init(|| written("insv_lrv()", &lrv_spec(), "insv-lrv"))
+}
+
+/// [`insv_lrv`]'s at 59.94: a master of 13 frames, its records of the
+/// same length, beside its LRV of 7 frames at 29.97, ⌈13 / 2⌉, one master
+/// frame longer than its master, as 007's tail is. For the time map's
+/// steps and marks (M3 plan 15). Written once a binary, into a folder of
+/// its own.
+pub fn insv_lrv_5994() -> &'static InsvFiles {
+    static FILES: OnceLock<InsvFiles> = OnceLock::new();
+    FILES.get_or_init(|| {
+        let small = InsvSpec::small();
+        let (frames, rate) = (13, FrameRate::FPS_59_94);
+        let records =
+            Records::x5_like(std::slice::from_ref(&x5_like()), &small.calib, frames, rate);
+        let spec = InsvSpec {
+            rate,
+            frames,
+            records,
+            ..lrv_spec()
+        };
+        written("insv_lrv_5994()", &spec, "insv-lrv-5994")
+    })
+}
+
+/// [`insv_lrv`]'s at 89.91: a master of 7 frames, its records of the
+/// same length, beside its LRV of 3 frames at 29.97, ⌈7 / 3⌉, verified as
+/// made from its master but unfit, since 3 isn't a ratio the proxy plays
+/// (1, 2 or 4, `proxy::fit`). For the lookup's unfit row (M3 plan 15).
+/// Written once a binary, into a folder of its own.
+pub fn insv_lrv_unfit() -> &'static InsvFiles {
+    static FILES: OnceLock<InsvFiles> = OnceLock::new();
+    FILES.get_or_init(|| {
+        let small = InsvSpec::small();
+        let rate = FrameRate::new(Rational::new(90_000, 1001).unwrap()).unwrap();
+        let frames = 7;
+        let records =
+            Records::x5_like(std::slice::from_ref(&x5_like()), &small.calib, frames, rate);
+        let spec = InsvSpec {
+            rate,
+            frames,
+            records,
+            ..lrv_spec()
+        };
+        written("insv_lrv_unfit()", &spec, "insv-lrv-unfit")
+    })
+}
+
+/// [`insv_lrv`]'s LRV alone: the spec written again into a folder of its
+/// own and its master removed, so that the LRV's name implies a master
+/// that isn't there (D80). Written once a binary.
+pub fn lone_lrv() -> &'static Path {
+    static FILE: OnceLock<PathBuf> = OnceLock::new();
+    FILE.get_or_init(|| {
+        let files = written("lone_lrv()", &lrv_spec(), "insv-lrv-lone");
+        std::fs::remove_file(&files.master).unwrap();
+        files.lrv.unwrap()
+    })
+}
+
+/// [`insv_lrv`]'s files with an LRV paired by name only: the spec written
+/// into a folder of its own, its LRV cut before its trailer and given
+/// `Records::x5_lrv` of the master's records with one exposure entry
+/// popped, as cli's `lrv_with` writes one, so that record 4 differs from
+/// the master's and camera's `verify_companion` says why (M3 plan 5.4).
+/// Written once a binary.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a fixture reads the LRV it wrote, off the window's thread, to cut its trailer"
+)]
+pub fn name_only_lrv() -> &'static InsvFiles {
+    static FILES: OnceLock<InsvFiles> = OnceLock::new();
+    FILES.get_or_init(|| {
+        let spec = lrv_spec();
+        let files = written("name_only_lrv()", &spec, "insv-lrv-name-only");
+        let lrv = files.lrv.clone().unwrap();
+        let bytes = std::fs::read(&lrv).unwrap();
+        // The `inst` box starts 8 bytes before its size E, which the
+        // trailer's tail holds at EOF − 40 (cli's `trailer_start`).
+        let at = bytes.len() - 40;
+        let e = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        let start = bytes.len() - e as usize - 8;
+        let cut = tmp().join("insv-lrv-name-only-cut");
+        std::fs::create_dir_all(&cut).unwrap();
+        let mp4 = cut.join("lrv.mp4");
+        std::fs::write(&mp4, &bytes[..start]).unwrap();
+        let mut records = Records::x5_lrv(&spec.records, spec.frames);
+        records.exposure.pop().unwrap();
+        append_trailer(&mp4, &lrv, &records, None).unwrap();
+        files
+    })
+}
+
+/// W4's control: a master with no LRV whose lenses are 192² pictures of
+/// the master's scene under [`insv_small`]'s records, as an LRV keeps its
+/// master's strings, named `VID_20250101_120000_00_003.insv`. Written
+/// once a binary, into a folder of its own.
+pub fn insv_at_lrv_side() -> &'static Path {
+    static FILE: OnceLock<PathBuf> = OnceLock::new();
+    FILE.get_or_init(|| {
+        let small = InsvSpec::small();
+        let spec = InsvSpec {
+            name: "VID_20250101_120000_00_003.insv".into(),
+            rig: compose(&x5_like(), &small.calib, 0, [192; 2]),
+            ..small
+        };
+        written("insv_at_lrv_side()", &spec, "insv-at-lrv-side").master
     })
 }
 
@@ -481,6 +629,33 @@ pub fn until_project(h: &mut Harness<'_, SpherecutApp>) {
     step_until(h, Duration::from_secs(20), "the untitled project", |a| {
         a.state.reframe.doc.is_some()
     });
+}
+
+/// Step until the window plays the open master's LRV in its place
+/// (`AppState::proxy_open`, M3 plan 15): the group locked, a frame of it
+/// shown by both members and the viewer showing one, within 20 s, as
+/// [`until_stitched`] waits, or fail with the notices' texts, what the
+/// lookup found and the lock.
+pub fn until_proxied(h: &mut Harness<'_, SpherecutApp>) {
+    let limit = Duration::from_secs(20);
+    let start = Instant::now();
+    loop {
+        h.step();
+        let s = &h.state().state;
+        let locked = s.snapshot.lock.map(|l| l.status) == Some(LockStatus::Locked);
+        let shown = !s.snapshot.shown.is_empty() && s.snapshot.shown.iter().all(Option::is_some);
+        if s.proxy_open() && locked && shown && s.shown.is_some() {
+            return;
+        }
+        if start.elapsed() >= limit {
+            let notices: Vec<String> = s.notices.all().iter().map(|n| n.copy_text()).collect();
+            panic!(
+                "no proxy within {limit:?}: notices {notices:#?}; found {:?}; lock {:?}",
+                s.proxy_found, s.snapshot.lock
+            );
+        }
+        pace(Duration::from_millis(5));
+    }
 }
 
 /// The project's sequence set to `output`, one undo step.
@@ -1102,6 +1277,7 @@ pub fn smoke_app_with(
     let mut parts = parts(gpu, Arc::new(FfmpegBackend::new()));
     parts.settings = Settings {
         overlay: true,
+        proxies: Proxies::Off,
         ..Settings::default()
     };
     parts.config.vaapi_drain = drain;

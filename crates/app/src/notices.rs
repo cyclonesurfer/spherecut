@@ -67,6 +67,10 @@ pub enum NoticeKind {
     /// opened with, or a profile job's error (M3 plan 17): one notice for
     /// all, put up only through `crate::profile::push_profile_notice`.
     Profile,
+    /// A master's LRV that doesn't play in its place: not verified as its
+    /// copy, unfit, or failed to open, and, when the proxies were just
+    /// turned on, none or not beside it (M3 plan 15, `crate::proxy`).
+    ProxyMissing,
 }
 
 /// Why the Lenses notice's lenses aren't stitched: a file whose report
@@ -92,10 +96,23 @@ pub(crate) const LENSES_UNSTITCHABLE: &str =
     "the table of cameras doesn't stitch this camera's files";
 /// A rig the builder or the packer refused.
 pub(crate) const LENSES_RIG: &str = "the rig they would be stitched through can't be built";
+/// An Insta360 LRV opened alone (M3 plan 15, D80): shown flat, both
+/// halves of its one picture, and no project made. Public, as the
+/// window's test reads it.
+pub const LENSES_PROXY: &str =
+    "an LRV: a recording's low-resolution copy, its two lenses side by side";
 
 /// The label of the button that takes the built-in table's geometry
 /// (M3 plan 11.4's "Use it?").
 pub const USE_IT: &str = "Use it";
+
+/// The label of the button that plays a verified LRV in its master's
+/// place, on the fallback's notice (M3 plan 9's offer).
+pub const PLAY_LRV: &str = "Play the LRV";
+
+/// The label of the button that opens an LRV's master, on the Lenses
+/// notice of an LRV opened alone (M3 plan 15).
+pub const OPEN_MASTER: &str = "Open the master";
 
 /// What a notice's button asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +124,11 @@ pub enum NoticeAction {
     /// A new project's default stitch profile undone while its step is on
     /// top (M3 plan 17).
     UndoProfile,
+    /// The proxies setting turned on, so that a verified LRV plays in its
+    /// master's place (M3 plan 9's offer, plan 15).
+    PlayProxy,
+    /// An LRV opened alone: its master opened in its place (M3 plan 15).
+    OpenMaster,
 }
 
 /// One banner.
@@ -468,6 +490,8 @@ impl Notices {
                                     NoticeAction::StitchIt => crate::source::STITCH_IT,
                                     NoticeAction::UseTableGeometry => USE_IT,
                                     NoticeAction::UndoProfile => crate::profile::UNDO,
+                                    NoticeAction::PlayProxy => PLAY_LRV,
+                                    NoticeAction::OpenMaster => OPEN_MASTER,
                                 };
                                 if ui.small_button(label).clicked() {
                                     asked = Some(a);

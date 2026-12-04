@@ -68,6 +68,10 @@ pub const STITCH_CHANGED: &str = "The stitch changed while it ran: press it agai
 /// Why Measure seam can't measure while the viewer plays: it reads the
 /// two frames on screen, and its reading goes as soon as they move.
 pub const PAUSE_TO_MEASURE: &str = "Pause to measure the seam";
+/// Why Measure seam can't measure while the LRV plays in its master's
+/// place (M3 plan 15): it would measure the LRV's slots, each half 832
+/// pixels a side on the X5, not the master's.
+pub const PROXY_MEASURE: &str = "Turn proxies off to measure the seam";
 /// What Estimate distance's line adds once its step is undone, until it
 /// is redone.
 pub const UNDONE: &str = "(undone)";
@@ -194,6 +198,10 @@ pub struct Estimating {
     /// The pane's number being changed at the press, if one was
     /// (`Doc::tune_preview`).
     preview: Option<Tune>,
+    /// The rig the worker unwraps the master's own frames through: the
+    /// doc's, or while the LRV plays in its master's place the same rig
+    /// at the master's sides ([`crate::proxy::master_rig`]).
+    rig: Rig,
 }
 
 /// Why [`estimate`] gave no distance. Its words are the pane's line.
@@ -511,6 +519,14 @@ pub(crate) struct Rows {
     /// to pause ([`PAUSE_TO_MEASURE`]), since the frames on screen it
     /// would read move; Estimate distance stands aside instead.
     playing: bool,
+    /// The LRV plays in its master's place (`AppState::proxy_open`):
+    /// Measure seam waits for the proxies to be turned off
+    /// ([`PROXY_MEASURE`]), since it would read the LRV's frames; Estimate
+    /// distance decodes the master and stays.
+    /// It unwraps the master's frames through the doc's rig at the
+    /// master's sides ([`crate::proxy::master_rig`]), not the viewer's at
+    /// the LRV halves'.
+    proxy: bool,
     /// The media has a file to read, which Estimate distance needs.
     path: bool,
     /// Measure seam runs.
@@ -583,6 +599,7 @@ pub(crate) fn rows(s: &mut AppState) -> Rows {
     Rows {
         pair: now.is_some(),
         playing: s.snapshot.want_play,
+        proxy: s.proxy_open(),
         path,
         measuring: pane.measuring.is_some(),
         estimating: pane.estimating.as_ref().map(|_| s.snapshot.want_play),
@@ -607,6 +624,7 @@ pub(crate) fn rows(s: &mut AppState) -> Rows {
 /// Estimate distance on one row, each disabled with [`NEEDS_PAIR`] as its
 /// hover text while the pass drew no stitched pair, and while it runs,
 /// and Measure seam with [`PAUSE_TO_MEASURE`] while the viewer plays;
+/// and with [`PROXY_MEASURE`] while the LRV plays in its master's place;
 /// under them Measure seam's line while it runs ([`MEASURING`]), then the
 /// frame time it measured at and the reading's line and hint line in
 /// `spherecut_render`'s words, or why it couldn't; and Estimate
@@ -617,11 +635,13 @@ pub(crate) fn rows_ui(ui: &mut egui::Ui, rows: &Rows) -> Option<Press> {
     let mut press = None;
     ui.horizontal_wrapped(|ui| {
         let measure = ui.add_enabled(
-            rows.pair && !rows.measuring && !rows.playing,
+            rows.pair && !rows.measuring && !rows.playing && !rows.proxy,
             egui::Button::new(MEASURE_SEAM),
         );
         let why = if !rows.pair {
             Some(NEEDS_PAIR)
+        } else if rows.proxy {
+            Some(PROXY_MEASURE)
         } else if rows.playing {
             Some(PAUSE_TO_MEASURE)
         } else {
@@ -670,6 +690,8 @@ pub(crate) fn rows_ui(ui: &mut egui::Ui, rows: &Rows) -> Option<Press> {
 /// description (which egui gives only an enabled widget's hover text):
 /// [`NEEDS_PAIR`] while the pass drew no pair, or [`PAUSE_TO_MEASURE`]
 /// on Measure seam while the viewer plays.
+/// Measure seam says [`PROXY_MEASURE`] while the LRV plays in its
+/// master's place, ahead of [`PAUSE_TO_MEASURE`].
 pub(crate) fn says_why(
     ui: &egui::Ui,
     button: &egui::Response,
@@ -833,6 +855,9 @@ pub(crate) fn poll_measure(s: &mut AppState) {
 /// source's tracks, under the doc's rig, on the window's
 /// [`AppState::estimate_pace`]. Nothing while one runs, with no pair on
 /// screen or with no file; the last estimate's line goes.
+/// While the LRV plays in its master's place, the doc's rig is taken at
+/// the master's sides ([`crate::proxy::master_rig`]), since the viewer's
+/// is at the LRV halves'.
 pub(crate) fn estimate_distance(s: &mut AppState) {
     if s.reframe.stitch.estimating.is_some() {
         return;
@@ -852,6 +877,17 @@ pub(crate) fn estimate_distance(s: &mut AppState) {
         return;
     }
     let (path, tracks, rig) = (media.path.clone(), source.tracks, *rig);
+    // While the LRV plays in its master's place the doc's rig is at the
+    // LRV halves' sides, as the viewer draws them; the worker decodes the
+    // master, so it takes the same rig at the master's sides.
+    let rig = if s.proxy_open() {
+        let Some(master) = crate::proxy::master_rig(s) else {
+            return;
+        };
+        master
+    } else {
+        rig
+    };
     let (source, preview) = (source.clone(), doc.tune_preview);
     let fit = s.controls.estimate_fit;
     let cancelled = Arc::new(AtomicBool::new(false));
@@ -874,6 +910,7 @@ pub(crate) fn estimate_distance(s: &mut AppState) {
         key,
         source,
         preview,
+        rig,
     });
 }
 
@@ -1251,6 +1288,13 @@ pub fn estimate_finished(s: &AppState) -> Option<bool> {
         .map(|e| e.job.finished())
 }
 
+/// The rig the running estimate's worker was handed, `None` with none
+/// running: what the proxy's window test reads of a press under the LRV.
+#[doc(hidden)]
+pub fn estimate_rig(s: &AppState) -> Option<Rig> {
+    s.reframe.stitch.estimating.as_ref().map(|e| e.rig)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -1273,6 +1317,7 @@ mod tests {
         SeamDragKind, UNDONE, estimate_line, hold_seam_drag_for_driver, near_seam, poll_estimate,
         rows, seam_drag_cancel, seam_drag_release, turned,
     };
+    use super::{MEASURE_SEAM, PROXY_MEASURE, Rows, rows_ui};
     use crate::app::{AppParts, AppState, DoctorRun, SpherecutApp};
     use crate::doc::Doc;
     use crate::jobs::Job;
@@ -1683,6 +1728,7 @@ mod tests {
             shown: [(0, Time::ZERO); 2],
         };
         let (source, preview) = (doc.camera().unwrap().clone(), doc.tune_preview);
+        let rig = source.rig([384, 384]).unwrap();
         s.reframe.stitch.estimating = Some(Estimating {
             job: Job::done(Ok(d)),
             cancelled: Arc::new(AtomicBool::new(false)),
@@ -1690,6 +1736,7 @@ mod tests {
             key,
             source,
             preview,
+            rig,
         });
     }
 
@@ -1921,9 +1968,48 @@ mod tests {
         eprintln!("replaced above an older step: {why}");
     }
 
+    /// The seam rows of a stitched pair on screen, paused, with nothing
+    /// running, `proxy` whether the LRV plays.
+    fn paused_rows(proxy: bool) -> Rows {
+        Rows {
+            pair: true,
+            playing: false,
+            proxy,
+            path: true,
+            measuring: false,
+            estimating: None,
+            reading: None,
+            said: None,
+        }
+    }
+
+    /// Whether Measure seam's button, as [`rows_ui`] draws `rows`, is
+    /// disabled with [`PROXY_MEASURE`] as its AccessKit description, read
+    /// as exposure.rs's lib tests read a disabled button's.
+    fn says_proxies_off(rows: &Rows) -> Result<(), String> {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut h = egui_kittest::Harness::new_ui(|ui| {
+            rows_ui(ui, rows);
+        });
+        h.run();
+        let button = h.get_by_role_and_label(egui::Role::Button, MEASURE_SEAM);
+        let node = button.accesskit_node();
+        match (node.is_disabled(), node.description()) {
+            (true, Some(d)) if d == PROXY_MEASURE => Ok(()),
+            (off, d) => Err(format!("{MEASURE_SEAM} disabled {off}, described {d:?}")),
+        }
+    }
+
+    /// Reaches [`rows_ui`]'s rule and its `why` under a proxy.
     #[test]
-    #[ignore = "M3.14 unit (b)"]
     fn measure_seam_says_turn_proxies_off() {
-        todo!()
+        // Control first: the same rows with no proxy.
+        let why = must_fail(
+            "the rows with no proxy",
+            says_proxies_off(&paused_rows(false)),
+        );
+        println!("no proxy: {why}");
+
+        says_proxies_off(&paused_rows(true)).unwrap();
     }
 }
