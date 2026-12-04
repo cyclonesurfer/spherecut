@@ -163,6 +163,8 @@ pub fn bar_ui(s: &mut AppState, ui: &mut egui::Ui, now: Instant) {
     } else {
         shown.unwrap_or(s.snapshot.clock)
     };
+    // Under a proxy, on the master's grid (M3 plan 15's time map).
+    let at = crate::proxy::transport_at(s).unwrap_or(at);
     let duration = s.duration();
     ui.horizontal(|ui| {
         let label = if s.snapshot.want_play {
@@ -196,7 +198,7 @@ pub fn bar_ui(s: &mut AppState, ui: &mut egui::Ui, now: Instant) {
             format_time(at),
             duration.map_or_else(|| "--:--:--.---".to_owned(), format_time)
         ));
-        if let Some(n) = frame_number(at, s.stream0()) {
+        if let Some(n) = frame_number(at, s.clock_info().1) {
             ui.monospace(format!("#{n}"));
         }
         if let Some(doc) = &s.reframe.doc {
@@ -293,7 +295,7 @@ pub(crate) fn scrub_row(
         [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
         egui::Stroke::new(2.0, visuals.strong_text_color()),
     );
-    let last = last_frame_time(d, s.stream0());
+    let last = last_frame_time(d, s.clock_info().1);
     let time_at = |pos: egui::Pos2| {
         let f = f64::from(((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0));
         time_of_fraction(f, d).min(last)
@@ -305,8 +307,9 @@ pub(crate) fn scrub_row(
     if response.dragged()
         && let Some(pos) = response.interact_pointer_pos()
     {
-        s.scrub
-            .move_to(s.player.as_ref(), time_at(pos), playing, now);
+        // A drag seeks without `AppState::seek`: the proxy's offset off.
+        let to = crate::proxy::to_player(s, time_at(pos));
+        s.scrub.move_to(s.player.as_ref(), to, playing, now);
     }
     if response.drag_stopped() {
         s.scrub.release(s.player.as_ref(), now);

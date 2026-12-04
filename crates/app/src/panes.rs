@@ -215,8 +215,9 @@ impl FilesPane {
     }
 }
 
-/// What a probe found: its text, the file's lens streams, and the report.
-type Probed = Result<(String, Vec<usize>, Arc<ProbeReport>), String>;
+/// What a probe found: its text, the file's lens streams, the report,
+/// and what the lookup found of the file's LRV (`crate::proxy::look`).
+type Probed = Result<(String, Vec<usize>, Arc<ProbeReport>, crate::proxy::Found), String>;
 
 /// The Info pane's probe of the open file. It also finds a camera's raw
 /// file's lenses, which the app opens together (the raw view).
@@ -227,8 +228,9 @@ pub struct InfoPane {
     /// Probes given up for a newer file's.
     threads: Threads,
     text: Option<Result<String, String>>,
-    /// The lens streams of the last probe, with its report, until taken.
-    lenses: Option<(PathBuf, Vec<usize>, Arc<ProbeReport>)>,
+    /// The lens streams of the last probe, with its report and its LRV,
+    /// until taken.
+    lenses: Option<(PathBuf, Vec<usize>, Arc<ProbeReport>, crate::proxy::Found)>,
 }
 
 /// A camera's raw file's lenses: its video streams, two or more, all of
@@ -254,7 +256,8 @@ pub fn lenses(report: &ProbeReport) -> Vec<usize> {
 }
 
 impl InfoPane {
-    /// Probe `path`, on a worker.
+    /// Probe `path`, on a worker, and look for its LRV there, which the
+    /// report then names as `spherecut probe` does (M3 plan 15).
     pub fn open(&mut self, path: &Path) {
         let p = path.to_path_buf();
         self.path = Some(p.clone());
@@ -262,10 +265,11 @@ impl InfoPane {
         self.lenses = None;
         let job = Job::spawn("probe", move || {
             spherecut_media::probe::probe(&p)
-                .map(|r| {
+                .map(|mut r| {
+                    let found = crate::proxy::look(&mut r, &p);
                     let text = spherecut_media::probe::render_text(&r);
                     let lenses = lenses(&r);
-                    (text, lenses, Arc::new(r))
+                    (text, lenses, Arc::new(r), found)
                 })
                 .map_err(|e| e.error.to_string())
         });
@@ -301,9 +305,9 @@ impl InfoPane {
         match job.poll() {
             Poll::Pending => {}
             Poll::Done(t) => {
-                self.text = Some(t.map(|(text, lenses, report)| {
+                self.text = Some(t.map(|(text, lenses, report, found)| {
                     if let Some(p) = &self.path {
-                        self.lenses = Some((p.clone(), lenses, report));
+                        self.lenses = Some((p.clone(), lenses, report, found));
                     }
                     text
                 }));
@@ -316,9 +320,11 @@ impl InfoPane {
         }
     }
 
-    /// The lens streams the last probe found, its file and its report,
-    /// once.
-    pub fn take_lenses(&mut self) -> Option<(PathBuf, Vec<usize>, Arc<ProbeReport>)> {
+    /// The lens streams the last probe found, its file, its report and
+    /// its LRV, once.
+    pub fn take_lenses(
+        &mut self,
+    ) -> Option<(PathBuf, Vec<usize>, Arc<ProbeReport>, crate::proxy::Found)> {
         self.lenses.take()
     }
 }

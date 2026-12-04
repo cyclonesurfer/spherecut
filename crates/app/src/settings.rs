@@ -291,6 +291,10 @@ fn rows(s: &mut AppState, ui: &mut egui::Ui) -> bool {
         };
     }
     changed |= asked;
+    // Turned on, the toggle says what it found of the file's LRV.
+    if asked && proxies {
+        crate::proxy::ask(s);
+    }
     ui.end_row();
     changed
 }

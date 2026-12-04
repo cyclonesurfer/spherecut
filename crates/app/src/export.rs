@@ -509,7 +509,10 @@ fn known_refusal(s: &AppState) -> Option<String> {
 /// would refuse the export in these words), never `open` or `slots`,
 /// which say a member failed rather than that the lenses differ. Read
 /// from the pass's `snapshot` alone: the UI thread never reads a track's
-/// tables.
+/// tables. It reads the snapshot's own path, never
+/// `AppState::player_file`: while the LRV plays in the master's place
+/// (M3 plan 15) the snapshot's lock is the proxy's group's, one stream's
+/// halves, never a refusal of the master's lenses.
 fn lock_refusal(
     snapshot: &PlayerSnapshot,
     media: &spherecut_core::project::Media,
@@ -1127,8 +1130,11 @@ mod tests {
     ///
     /// Control: a rule that takes every refusal for the lenses' refuses
     /// `open` and `slots` in words that say the lenses don't lock.
+    /// Control: a rule that reads an LRV's snapshot as its master's
+    /// refuses the master on the proxy's group's field (M3 plan 15).
     #[test]
     fn the_windows_lock_refusal_is_the_lenses_differing_never_a_failed_member() {
+        use spherecut_camera::insta360::{NameRole, companions};
         use spherecut_core::project::{Media, Source};
         use spherecut_media::project::camera_source;
         use spherecut_playback::LockSnapshot;
@@ -1155,6 +1161,14 @@ mod tests {
             source: Source::DualFisheye(Box::new(camera)),
             ..flat.clone()
         };
+        // The pair under an Insta360 master's name, whose LRV it implies.
+        let master = Media {
+            path: "/clips/VID_20250101_120000_00_002.insv".into(),
+            ..pair.clone()
+        };
+        let lrv = companions(&master.path)
+            .lrv
+            .expect("an Insta360 master's name implies its LRV");
         // The lock's fields: the export's seven comparisons, then the two
         // that say a member failed.
         assert_eq!(field::ALL[..7], lock_field::ALL);
@@ -1205,6 +1219,11 @@ mod tests {
                 snapshot(&flat.path, refused(field::STSS)),
                 &flat,
             ),
+            (
+                "refused on stss, the snapshot the media's LRV",
+                snapshot(&lrv, refused(field::STSS)),
+                &master,
+            ),
         ] {
             cases.push((what.to_owned(), snap, media, None));
         }
@@ -1232,6 +1251,30 @@ mod tests {
         };
         let why = must_fail("every refusal taken for the lenses'", holds(&every));
         eprintln!("every refusal taken for the lenses': {why}");
+
+        // An LRV's snapshot read as its master's, as a reader keyed on
+        // the file played would read it under a proxy (M3 plan 15).
+        let played = |snap: &PlayerSnapshot, media: &Media| {
+            let master = snap.path.as_deref().and_then(|p| {
+                let c = companions(p);
+                c.name
+                    .is_some_and(|n| n.role == NameRole::Proxy)
+                    .then_some(c.master)
+                    .flatten()
+            });
+            match master {
+                Some(m) => lock_refusal(
+                    &PlayerSnapshot {
+                        path: Some(m),
+                        ..snap.clone()
+                    },
+                    media,
+                ),
+                None => lock_refusal(snap, media),
+            }
+        };
+        let why = must_fail("an LRV's refusal taken for its master's", holds(&played));
+        eprintln!("an LRV's refusal taken for its master's: {why}");
     }
 
     /// The window's export decodes with the player's VA-API drain, which

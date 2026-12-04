@@ -19,15 +19,23 @@
 //! project made with proxies on is the master's, and the export decodes
 //! the master (D68, D69).
 
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
-use spherecut_core::{FrameRate, Rounding, Time};
-use spherecut_media::backend::VideoStreamInfo;
+use spherecut_camera::insta360::{NameRole, companions, known};
+use spherecut_core::{FrameRate, Rational, Rounding, Time};
+use spherecut_media::Source;
+use spherecut_media::backend::{SeekMode, VideoStreamInfo};
+use spherecut_media::camera::{companion_path, verify_companion};
 use spherecut_media::doctor::Severity;
 use spherecut_media::lrv::{LrvFrames, lrv_frames};
+use spherecut_media::mp4::track_timing;
+use spherecut_media::probe::{ProbeReport, StreamKind, probe};
+use spherecut_playback::{LockSpec, LockStatus};
 
 use crate::app::AppState;
 use crate::notices::{Notice, NoticeAction, NoticeKind};
+use crate::settings::Proxies;
 
 /// The title of every notice of a file's LRV that doesn't play
 /// ([`NoticeKind::ProxyMissing`]).
@@ -278,6 +286,537 @@ impl AppState {
             !p.failed && self.snapshot.path.as_deref() == Some(p.lrv.path.as_path())
         })
     }
+
+    /// The file the player plays for: the file it holds, and the master
+    /// in its LRV's place while [`AppState::proxy_open`]. Every reader
+    /// keyed on the open file that means the recording, not the decoder's
+    /// file, reads this (M3 plan 15; app map 2.7).
+    pub fn player_file(&self) -> Option<&Path> {
+        match &self.proxy {
+            Some(p) if self.proxy_open() => Some(p.master.as_path()),
+            _ => self.snapshot.path.as_deref(),
+        }
+    }
+
+    /// The clock in master clip time, with the info whose grid it keeps:
+    /// under a proxy the player's clock plus the LRV's offset and the
+    /// master's info ([`Open::master_info`]), and otherwise the clock and
+    /// the first stream's, as they are with no proxy. The first stream's
+    /// stands in too while the master's info is none
+    /// (`Controls::make_from_the_proxy`), and under
+    /// `Controls::proxy_times_by_lrv` the LRV's clock and stream are read
+    /// as they are (M3 plan 15's time map).
+    pub fn clock_info(&self) -> (Time, Option<&VideoStreamInfo>) {
+        let clock = self.snapshot.clock;
+        match mapped(self) {
+            Some(p) => (
+                clock.checked_add(p.lrv.offset).unwrap_or(clock),
+                p.master_info.as_ref().or_else(|| self.stream0()),
+            ),
+            None => (clock, self.stream0()),
+        }
+    }
+}
+
+/// The words of an LRV whose halves can't be cut by the source's tracks
+/// ([`Found::Unfit`]'s, raised by the switch).
+pub const HALVES: &str = "its halves aren't the source's tracks";
+
+/// What `path`'s LRV is (M3 plan 15, D71, D80), `report` its probe's
+/// report, which gains the companion that `spherecut probe` prints
+/// (`camera_file.companion`) when the other file is there. Run by the
+/// Info pane's probe job between the probe and its text: it reads files,
+/// so it runs where probe does, never on the UI thread (D34), and calls
+/// [`spherecut_core::may_block`] first.
+///
+/// In the CLI's order (`spherecut probe`'s companion): the name's other
+/// file ([`companion_path`], none for [`Found::None`]); whether it is a
+/// file ([`Found::Missing`] if not); camera's [`verify_companion`] of
+/// the two files' exposure records ([`Found::NameOnly`] if they differ);
+/// then the LRV's probe, its first video stream, and its tables and the
+/// master's lens 0's against [`fit`] ([`Found::Unfit`] with why, or
+/// [`Found::Verified`]). An LRV opened alone departs from that order
+/// only in answering [`Found::Lone`], unverified and with no read, when
+/// its master isn't there, where the CLI's order stops at the check and
+/// a look that followed it would answer [`Found::Missing`].
+pub fn look(report: &mut ProbeReport, path: &Path) -> Found {
+    spherecut_core::may_block("looking for an Insta360 file's LRV");
+    let Some(other) = companion_path(report) else {
+        return Found::None;
+    };
+    let lone = lrv_by_name(path);
+    if !other.is_file() {
+        if lone {
+            return Found::Lone {
+                master: other,
+                verified: false,
+            };
+        }
+        return Found::Missing {
+            name: file_name(&other),
+        };
+    }
+    let companion = verify_companion(report, path, Source::path(&other));
+    let (verified, why) = (companion.verified, companion.why.clone());
+    report.camera_file.companion = Some(companion);
+    if lone {
+        return Found::Lone {
+            master: other,
+            verified,
+        };
+    }
+    let name = file_name(&other);
+    if !verified {
+        let why = why.unwrap_or_else(|| "paired by name only".to_owned());
+        return Found::NameOnly { name, why };
+    }
+    match lrv_of(report, path, other) {
+        Ok(lrv) => Found::Verified(lrv),
+        Err(why) => Found::Unfit { name, why },
+    }
+}
+
+/// The verified LRV at `lrv` of the master at `master`, `report` the
+/// master's, if it plays in its place ([`fit`]): the LRV's first video
+/// stream, as M3.15's `lrv_of` finds it, its picture's size, and the
+/// rates and counts of its tables and of the master's lens 0's track.
+fn lrv_of(report: &ProbeReport, master: &Path, lrv: PathBuf) -> Result<Lrv, String> {
+    let lens = report
+        .camera_file
+        .lenses
+        .as_ref()
+        .map(|l| l.tracks[0])
+        .ok_or_else(|| "its master's lenses aren't named".to_owned())?;
+    let (master_rate, master_frames) = timing_of(master, lens)
+        .map_err(|e| format!("its master's timing tables can't be read: {e}"))?;
+    let probed = probe(&lrv).map_err(|e| format!("it can't be probed: {}", e.error))?;
+    let video = probed
+        .streams
+        .iter()
+        .find(|s| s.kind == StreamKind::Video)
+        .ok_or_else(|| "it holds no video stream".to_owned())?;
+    let size = video
+        .video
+        .as_ref()
+        .map(|v| (v.width, v.height))
+        .ok_or_else(|| "its video stream has no picture size".to_owned())?;
+    let (rate, frames) = timing_of(&lrv, video.index)
+        .map_err(|e| format!("its timing tables can't be read: {e}"))?;
+    let frames = fit(master_rate, master_frames, size, rate, frames)?;
+    Ok(Lrv {
+        path: lrv,
+        stream: video.index,
+        side: size.1,
+        rate,
+        frames,
+        offset: Time::ZERO,
+    })
+}
+
+/// Track `stream` of `path`'s rate and frames, from its timing tables as
+/// export's analysis reads them: the frames from the first shown
+/// (`TrackTiming::from_first_shown`) and the rate from the frame duration
+/// most of its samples have. It reads the file
+/// ([`spherecut_media::mp4::track_timing`] calls may_block).
+fn timing_of(path: &Path, stream: usize) -> Result<(FrameRate, u64), String> {
+    let t = track_timing(path, stream).map_err(|e| e.to_string())?;
+    let mut by_delta: BTreeMap<u32, u64> = BTreeMap::new();
+    for &(n, d) in &t.stts {
+        *by_delta.entry(d).or_default() += u64::from(n);
+    }
+    let delta = by_delta
+        .into_iter()
+        .filter(|&(d, _)| d > 0)
+        .max_by_key(|&(_, n)| n)
+        .map(|(d, _)| d)
+        .ok_or_else(|| "its timing tables give its frames no duration".to_owned())?;
+    let rate = Rational::new(i64::from(t.timescale), i64::from(delta))
+        .and_then(FrameRate::new)
+        .map_err(|e| e.to_string())?;
+    Ok((rate, t.from_first_shown()))
+}
+
+/// Whether `path`'s name is an Insta360 LRV's, `LRV_…_01_NNN.lrv` (D80):
+/// names only, with no read, so the UI thread may ask.
+pub fn lrv_by_name(path: &Path) -> bool {
+    companions(path)
+        .name
+        .is_some_and(|n| n.role == NameRole::Proxy)
+}
+
+/// `path`'s file name, for the notices' words.
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+/// The notice the probe's answer raises for the file the player holds,
+/// `found` its LRV, on a plain open with proxies on: one not verified or
+/// unfit ([`missing_notice`], not toggled). Run from the tick beside
+/// [`AppState::proxy_found`].
+pub(crate) fn found_notice(s: &mut AppState, found: &Found) {
+    if s.settings.proxies != Proxies::WhenPresent {
+        return;
+    }
+    if let Some(n) = missing_notice(found, false) {
+        s.notices.push(n);
+    }
+}
+
+/// The proxies just turned on, from the View menu or the Settings
+/// window: [`asked`] of the LRV the lookup found for the file played.
+pub(crate) fn ask(s: &mut AppState) {
+    let file = s.player_file().map(Path::to_path_buf);
+    let found = s
+        .proxy_found
+        .as_ref()
+        .filter(|(p, _)| Some(p) == file.as_ref())
+        .map(|(_, f)| f);
+    if let Some(n) = asked(found) {
+        s.notices.push(n);
+    }
+}
+
+/// The LRV a fallback's notice offers (M3 plan 9): the verified LRV's
+/// file name, while proxies are off and the lookup verified one for the
+/// file played. None under a proxy, since there is no smaller one.
+pub(crate) fn offer(s: &AppState) -> Option<String> {
+    if s.settings.proxies != Proxies::Off {
+        return None;
+    }
+    let file = s.player_file()?;
+    match &s.proxy_found {
+        Some((p, Found::Verified(lrv))) if p == file => Some(file_name(&lrv.path)),
+        _ => None,
+    }
+}
+
+/// The proxy in force whose readings the time map takes to the master's
+/// grid: none while none plays, and none under
+/// `Controls::proxy_times_by_lrv`, which reads the LRV as eb8f8cb's code
+/// would.
+fn mapped(s: &AppState) -> Option<&Open> {
+    s.proxy
+        .as_ref()
+        .filter(|_| s.proxy_open() && !s.controls.proxy_times_by_lrv)
+}
+
+/// Master clip time `t` as the player's time on the LRV: less the
+/// offset, never before 0, while a proxy plays ([`Lrv::offset`]), and
+/// `t` itself otherwise. Every seek and the scrub's drag go through it.
+pub(crate) fn to_player(s: &AppState, t: Time) -> Time {
+    match mapped(s) {
+        Some(p) => t
+            .checked_sub(p.lrv.offset)
+            .unwrap_or(Time::ZERO)
+            .max(Time::ZERO),
+        None => t,
+    }
+}
+
+/// The master's rate and the LRV's offset, while a proxy plays and the
+/// master's info has a constant rate.
+fn grid(s: &AppState) -> Option<(FrameRate, Time)> {
+    let p = mapped(s)?;
+    let rate = s.clock_info().1?.frame_rate()?;
+    Some((rate, p.lrv.offset))
+}
+
+/// The master frame the paused clock is in, its time on the master's
+/// grid ([`master_frame_at`]).
+fn paused_frame(s: &AppState) -> Option<Time> {
+    let (rate, offset) = grid(s)?;
+    let n = master_frame_at(s.snapshot.clock, rate, offset)?;
+    rate.frame_to_time(n).ok()
+}
+
+/// The time the transport shows, frame number and playhead, while a
+/// proxy plays: the clock in master clip time while it plays or nothing
+/// is shown, and otherwise the master frame the clock is in.
+pub(crate) fn transport_at(s: &AppState) -> Option<Time> {
+    mapped(s)?;
+    let shown = s.snapshot.shown.first().copied().flatten().is_some();
+    if s.snapshot.playing || !shown {
+        return Some(s.clock_info().0);
+    }
+    paused_frame(s)
+}
+
+/// The source time of the frame on screen while a proxy plays: paused,
+/// the master frame the clock is in; playing, the presented frame's time
+/// plus the offset. What the keyed view, I and the markers are at.
+pub(crate) fn frame_time(s: &AppState) -> Option<Time> {
+    let (_, offset) = grid(s)?;
+    if !s.snapshot.playing {
+        return paused_frame(s);
+    }
+    let shown = s
+        .presented
+        .as_ref()
+        .and_then(|p| p.frames.first())
+        .map(|f| f.frame.time)
+        .or_else(|| s.snapshot.shown.first().copied().flatten().map(|f| f.time))?;
+    shown.checked_add(offset).ok()
+}
+
+/// The end of the frame on screen while a proxy plays, where O puts out:
+/// [`frame_time`] plus one master frame.
+pub(crate) fn frame_end(s: &AppState) -> Option<Time> {
+    let (rate, _) = grid(s)?;
+    let t = frame_time(s)?;
+    t.checked_add(rate.frame_duration()).ok()
+}
+
+/// Where a step of `frames` lands while a proxy plays, in master clip
+/// time: master frame n ± `frames`, n the frame the clock is in, held to
+/// the master's first and last frames. The player's own step would move
+/// by the LRV's frames, r master frames each.
+pub(crate) fn step_to(s: &AppState, frames: i32) -> Option<Time> {
+    let (rate, offset) = grid(s)?;
+    let info = s.clock_info().1?;
+    let n = master_frame_at(s.snapshot.clock, rate, offset)?;
+    let last = match info.frame_count {
+        Some(count) => i64::try_from(count).ok()?.checked_sub(1)?,
+        None => {
+            let end = crate::transport::last_frame_time(info.duration?, Some(info));
+            rate.time_to_frame(end, Rounding::Floor).ok()?
+        }
+    };
+    let to = n.saturating_add(i64::from(frames)).clamp(0, last.max(0));
+    rate.frame_to_time(to).ok()
+}
+
+/// The sides of the project's pair, by track, while a proxy plays: each
+/// member's columns' width, once both members have opened. `pair_sides`
+/// reads it in place of the streams' sizes, so the rig is built at the
+/// LRV's side, and at the master's again once it plays.
+pub(crate) fn sides(s: &AppState) -> Option<[u32; 2]> {
+    let p = s.proxy.as_ref()?;
+    let opened = s
+        .streams
+        .iter()
+        .flatten()
+        .filter(|i| i.index == p.lrv.stream)
+        .count();
+    (opened >= 2).then_some([p.columns[0].1, p.columns[1].1])
+}
+
+/// The switch to the LRV and back (M3 plan 15, D71), the last step of
+/// the app's tick. An LRV that failed to open first: the master again,
+/// with a notice. Then with proxies on, the switch to the file's verified
+/// LRV once the master pair is what the making read ([`to_proxy`]); with
+/// them off, the master again in the place of a proxy in force. Neither
+/// forgets the file, resets the view, lets the project go or makes an
+/// edit: the project is the master's, made on its info.
+pub(crate) fn tick(s: &mut AppState) {
+    if failed(s) {
+        return;
+    }
+    match s.settings.proxies {
+        Proxies::WhenPresent => to_proxy(s),
+        Proxies::Off => {
+            if let Some(p) = s.proxy.as_ref().filter(|p| !p.failed) {
+                let (master, tracks) = (p.master.clone(), p.tracks);
+                back(s, master, tracks);
+                s.proxy = None;
+            }
+        }
+    }
+}
+
+/// Whether the LRV's open failed, read from what the pass holds: the
+/// group refused while the player holds the LRV, or an OpenFailed notice
+/// up while the proxy is in force. Then the master plays again, as Off
+/// reopens it, the proxy is marked failed, so no switch is made again
+/// for the file, and a notice says why: the refusal's field, or the
+/// open's error.
+fn failed(s: &mut AppState) -> bool {
+    let Some(p) = s.proxy.as_ref().filter(|p| !p.failed) else {
+        return false;
+    };
+    let on_lrv = s.snapshot.path.as_deref() == Some(p.lrv.path.as_path());
+    let refused = match s.snapshot.lock.as_ref().map(|l| l.status) {
+        Some(LockStatus::Refused { field }) if on_lrv => Some(field.to_owned()),
+        _ => None,
+    };
+    let error = refused.or_else(|| {
+        s.notices
+            .all()
+            .iter()
+            .find(|n| matches!(n.kind, NoticeKind::OpenFailed(_)))
+            .map(|n| n.impact.clone())
+    });
+    let Some(error) = error else {
+        return false;
+    };
+    let (master, tracks, name) = (p.master.clone(), p.tracks, file_name(&p.lrv.path));
+    back(s, master, tracks);
+    if let Some(p) = &mut s.proxy {
+        p.failed = true;
+    }
+    s.notices.push(failed_notice(&name, &error));
+    true
+}
+
+/// The switch to the file's verified LRV, with proxies on: when the
+/// player holds the camera pair the window opened last, the lookup
+/// verified an LRV for that file, no proxy is in force or failed for it,
+/// and the making has read the master's info (both lenses' infos in and
+/// the making past its wait; `Controls::make_from_the_proxy` skips
+/// both). The LRV opens as a group of two members over its one stream,
+/// each showing its half's columns in the source's order, at the time
+/// the master was at, playing if it played.
+fn to_proxy(s: &mut AppState) {
+    let Some((master, tracks)) = s.camera_pair.clone() else {
+        return;
+    };
+    if s.snapshot.path.as_ref() != Some(&master)
+        || s.proxy.as_ref().is_some_and(|p| p.master == master)
+    {
+        return;
+    }
+    let lrv = match &s.proxy_found {
+        Some((p, Found::Verified(lrv))) if *p == master => lrv.clone(),
+        _ => return,
+    };
+    let info = |track: usize| s.streams.iter().flatten().find(|i| i.index == track);
+    let master_info = info(tracks[0]).cloned();
+    let read = master_info.is_some() && info(tracks[1]).is_some() && !s.reframe.making_opening();
+    if !read && !s.controls.make_from_the_proxy {
+        return;
+    }
+    let Some(cut) = halves(s, &master, tracks, lrv.side) else {
+        return;
+    };
+    let Some(columns) = cut else {
+        let name = file_name(&lrv.path);
+        let unfit = Found::Unfit {
+            name,
+            why: HALVES.to_owned(),
+        };
+        if let Some(n) = missing_notice(&unfit, false) {
+            s.notices.push(n);
+        }
+        s.proxy = Some(Open {
+            master,
+            lrv,
+            tracks,
+            columns: [(0, 0); 2],
+            master_info,
+            failed: true,
+        });
+        return;
+    };
+    let columns = if s.controls.proxy_halves_swapped {
+        [columns[1], columns[0]]
+    } else {
+        columns
+    };
+    let (at, play) = (s.clock_info().0, s.snapshot.want_play);
+    let_go_of_the_open(s);
+    let Some(player) = &s.player else {
+        return;
+    };
+    player.open_locked(
+        lrv.path.clone(),
+        [lrv.stream; 2],
+        LockSpec {
+            columns: Some(columns),
+            ..LockSpec::default()
+        },
+    );
+    s.reframe.span_reset();
+    let u = at.checked_sub(lrv.offset).unwrap_or(Time::ZERO);
+    if u > Time::ZERO {
+        player.seek(u, SeekMode::Exact);
+    }
+    if play {
+        player.play();
+    }
+    s.proxy = Some(Open {
+        master,
+        lrv,
+        tracks,
+        columns,
+        master_info,
+        failed: false,
+    });
+}
+
+/// Each member's columns of the LRV's picture for the pair `tracks` of
+/// `master`, by unit (a)'s rule from the source's tracks, the file's
+/// lens streams and the camera's `lrv_half_track`: the doc's camera
+/// source's while it has one, and with no doc the probe's camera and
+/// `tracks`, the order the pair opened in. `None` while there is nothing
+/// to cut them by (no report, or a doc whose media isn't a camera's
+/// source), `Some(None)` when the rule gives none.
+fn halves(
+    s: &AppState,
+    master: &Path,
+    tracks: [usize; 2],
+    side: u32,
+) -> Option<Option<[(u32, u32); 2]>> {
+    let report = s
+        .probed
+        .as_ref()
+        .filter(|(p, _)| p == master)
+        .map(|(_, r)| r)?;
+    let file = report.camera_file.lenses.as_ref()?.tracks;
+    match &s.reframe.doc {
+        Some(doc) => {
+            let source = doc.camera()?;
+            Some(spherecut_media::lrv::columns_for(source, file, side))
+        }
+        None => {
+            let camera = report.camera.as_ref();
+            let entry = known::lookup(
+                camera.and_then(|c| c.model.as_deref()).unwrap_or_default(),
+                camera
+                    .and_then(|c| c.firmware.as_deref())
+                    .unwrap_or_default(),
+            );
+            let tracks = tracks.map(|t| u32::try_from(t).unwrap_or(u32::MAX));
+            Some(spherecut_media::lrv::columns(
+                tracks,
+                file,
+                entry.lrv_half_track,
+                side,
+            ))
+        }
+    }
+}
+
+/// The master pair at `master` opened again in the LRV's place, its
+/// `tracks` in the order they were, at the time the LRV was at in master
+/// clip time, playing if it played: Off's way back, and a failed LRV's.
+fn back(s: &mut AppState, master: PathBuf, tracks: [usize; 2]) {
+    let (at, play) = (s.clock_info().0, s.snapshot.want_play);
+    let_go_of_the_open(s);
+    s.open_camera_pair(master, tracks);
+    s.reframe.span_reset();
+    if let Some(player) = &s.player {
+        if at > Time::ZERO {
+            player.seek(at, SeekMode::Exact);
+        }
+        if play {
+            player.play();
+        }
+    }
+}
+
+/// The open the switch replaces let go: its events judged, as
+/// `forget_file` judges them, its notices taken down ([`per_open`]), and
+/// its streams' infos dropped, which the new open sends again.
+fn let_go_of_the_open(s: &mut AppState) {
+    if let Some(player) = &s.player {
+        for e in player.events() {
+            s.event(e);
+        }
+    }
+    s.notices.retain(|k| !per_open(k));
+    s.streams.clear();
 }
 
 #[cfg(test)]
