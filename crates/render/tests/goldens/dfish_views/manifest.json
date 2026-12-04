@@ -1672,6 +1672,144 @@
       },
       "wgpu": "30.0.1",
       "what": "the X5-like camera's HighFrequency pair at 384², tiny planet (stereographic 300°, pitch −90)"
+    },
+    "lrv_packed_vs_pair": {
+      "adapter": "llvmpipe (LLVM 20.1.2, 256 bits)",
+      "commit": "e9f65ddb48",
+      "date": "2026-12-04",
+      "driver": "llvmpipe",
+      "driver_info": "Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2)",
+      "llvm": "20.1.2",
+      "measured": {
+        "control_swapped_cpu_planet_max_channel": 0.7649,
+        "control_swapped_gpu_planet_samples_differing": 47016.0,
+        "cpu_planet_max_channel": 0.0,
+        "cut_after_build_largest_lsb": 0.0,
+        "gpu_equirect_samples_differing": 0.0,
+        "gpu_planet_samples_differing": 0.0,
+        "one_slot_rects_bleed_lsb": 101.5,
+        "tracks_hashing_otherwise": 0.0
+      },
+      "pictures_fnv64": "53c8f9a2c7199c98",
+      "png": "lrv_packed_vs_pair.png",
+      "png_fnv64": "763342e96174fe6d",
+      "regenerate": "SPHERECUT_UPDATE_GOLDENS=1 cargo test -p spherecut-render --test goldens",
+      "source": {
+        "calibration_fnv64": "71b8ca38f07272d7",
+        "gains": [
+          [
+            1.0,
+            1.0,
+            1.0
+          ],
+          [
+            1.0,
+            1.0,
+            1.0
+          ]
+        ],
+        "geometry": {
+          "planted": "Planted { binding: Direct, canvas: C, euler: TruthEuler { axes: [Y, X, Z], order: [Yaw, Pitch, Roll], signs: [Plus, Plus, Plus], roll_offset: Minus90 }, turn: Y, upright: Zero, tz: AsStored, v6: TruthV6 { tangential: None, prism: None } }",
+          "r_m": "inf",
+          "tune": {
+            "feather_deg": 5.0,
+            "lenses": [
+              {
+                "centre_px": [
+                  0.0,
+                  0.0
+                ],
+                "radius_scale": 1.0,
+                "theta_max_deg": 100.0,
+                "xi_delta": 0.0,
+                "ypr_deg": [
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              },
+              {
+                "centre_px": [
+                  0.0,
+                  0.0
+                ],
+                "radius_scale": 1.0,
+                "theta_max_deg": 100.0,
+                "xi_delta": 0.0,
+                "ypr_deg": [
+                  0.0,
+                  0.0,
+                  0.0
+                ]
+              }
+            ],
+            "q_per_m": 0.0
+          }
+        },
+        "scene": "x5_hifreq_384_lrv_packed",
+        "tracks": [
+          {
+            "layout": "yuv420p",
+            "matrix": "bt709",
+            "range": "full",
+            "siting": "left",
+            "size": [
+              384,
+              384
+            ]
+          },
+          {
+            "layout": "yuv420p",
+            "matrix": "bt709",
+            "range": "full",
+            "siting": "left",
+            "size": [
+              384,
+              384
+            ]
+          }
+        ]
+      },
+      "source_fnv64": [
+        "fc623c98d68606cc",
+        "bd90f4141a3fd73c"
+      ],
+      "thresholds": {
+        "control_swapped_cpu_planet_max_channel_over": 0.0,
+        "control_swapped_gpu_planet_samples_differing_over": 0.0,
+        "cpu_planet_max_channel_max": 0.0,
+        "gpu_equirect_samples_differing_max": 0.0,
+        "gpu_planet_samples_differing_max": 0.0,
+        "one_slot_rects_bleed_lsb_over": 4.0,
+        "other_driver": {
+          "max_lsb": 8.0,
+          "pixels_past_4_lsb_max": 4.0,
+          "psnr_db_min": 48.0,
+          "ssim_min": 0.995
+        },
+        "same_driver": "identical pixels",
+        "tracks_hashing_otherwise_max": 0.0
+      },
+      "view": {
+        "filter": "isotropic",
+        "hfov_deg": 300.0,
+        "pitch_deg": -90.0,
+        "projection": "stereographic",
+        "quaternion_xyzw": [
+          -0.7071067811865475,
+          0.0,
+          0.0,
+          0.7071067811865476
+        ],
+        "roll_deg": 0.0,
+        "size": [
+          128,
+          128
+        ],
+        "yaw_deg": 0.0
+      },
+      "wgpu": "30.0.1",
+      "what": "the X5-like camera's HighFrequency pair at 384² packed side by side as the LRV packs its lenses (768 × 384) and cut back by Columns, tiny planet (stereographic 300°, pitch −90)"
     }
   },
   "regenerate": "SPHERECUT_UPDATE_GOLDENS=1 cargo test -p spherecut-render --test goldens",

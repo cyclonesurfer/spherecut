@@ -15,9 +15,11 @@
 //! is black past the rig's θ_max, so that the black sits where the mask
 //! must hold the mips' bleed off. The Kannala–Brandt row renders
 //! `kb_like`'s camera on each of the four bases at 256², each its own pair.
-//! The CPU's share of the rows (the pairs, the ideals, the true rig's
-//! masks and the CPU reference's pictures) is made on threads beside the
-//! GPU's draws ([`MADE_BESIDE`]).
+//! The LRV's row packs the 384² `HighFrequency` pair side by side as the
+//! LRV packs its lenses and cuts it back by `Columns`, against the pair
+//! unpacked. The CPU's share of the rows (the pairs, the ideals, the true
+//! rig's masks and the CPU reference's pictures) is made on threads
+//! beside the GPU's draws ([`MADE_BESIDE`]).
 
 use std::f64::consts::PI;
 use std::sync::OnceLock;
@@ -26,10 +28,11 @@ use glam::DQuat;
 use serde_json::{Value, json};
 use spherecut_core::video::VideoPlanes;
 use spherecut_render::compare::sample_diff;
-use spherecut_render::plane::mip_levels;
+use spherecut_render::plane::{full_chain, mip_levels};
 use spherecut_render::readback::round_f16;
-use spherecut_render::reference::{self, ImageF64, RigDebug, lens_footprint};
+use spherecut_render::reference::{self, ImageF64, LensPair, RigDebug, RigOptions, lens_footprint};
 use spherecut_render::seam::lens_coverage;
+use spherecut_render::upload::Columns;
 use spherecut_render::{DebugMode, Depth, Image, StillOptions, ViewParams};
 use spherecut_sphere::orient::Ypr;
 use spherecut_sphere::perspective::Projection;
@@ -39,6 +42,7 @@ use spherecut_synth::lens::{IMAGE_CIRCLE_DEG, KB_LIKE_K, KbBase, TruthModel, com
 use spherecut_synth::rung::{FRONT_TRACK, LensFrame, far, pair_through};
 use spherecut_synth::{Pattern, render_view_ideal};
 
+use super::common::Frame;
 use super::common::attribution::{equidistant_for, equisolid_for};
 use super::common::rig::{rig_of_truth, sphere_rig};
 use super::common::rung1::{
@@ -72,6 +76,7 @@ pub(super) const ROWS: &[(&str, Row)] = &[
     ("dfish_lod_heatmap", dfish_lod_heatmap),
     ("dfish_mask_margin", dfish_mask_margin),
     ("dfish_kb_rig", dfish_kb_rig),
+    ("lrv_packed_vs_pair", lrv_packed_vs_pair),
 ];
 
 #[test]
@@ -297,6 +302,9 @@ const MADE_BESIDE: &[fn()] = &[
         for k in 0..KB_BASES.len() {
             cpu_kb_equirect(k);
         }
+    },
+    || {
+        packed_cpu();
     },
 ];
 
@@ -1167,4 +1175,450 @@ fn dfish_kb_rig(run: &mut Run<'_>) {
         &sources,
         vec![view_about(&shot.0, shot.1)],
     );
+}
+
+// The LRV's packing.
+
+/// Where [`pack_side_by_side`] puts each track's lens, by track, in
+/// pixels from the packed picture's left: track 0 right and track 1 left,
+/// as the LRV packs its lenses (`LrvSpec`'s order, the X5's
+/// `lrv_half_track` [1, 0]).
+const PACKED_X0: [u32; 2] = [HIFREQ_SIDE, 0];
+
+/// The halves swapped: each track cut where the other's lens lies.
+const SWAPPED_X0: [u32; 2] = [0, HIFREQ_SIDE];
+
+/// The least the one-slot control's largest difference must exceed, in
+/// codes of an 8-bit plane (LSB): design 3.3's "one slot with rects"
+/// bound.
+const ONE_SLOT_BLEED_LSB: f64 = 4.0;
+
+/// The `HighFrequency` pair at 384² as the LRV packs its lenses, one
+/// 768 × 384 picture: each plane's rows of track 1's lens in the left
+/// half and track 0's in the right, copied row by row (luma 384 bytes a
+/// half, each chroma plane 192), by hand rather than through `Columns`,
+/// so that the picture is an instrument of its own.
+fn pack_side_by_side(frames: &[LensFrame; 2]) -> Frame {
+    let layout = frames[0].layout().clone();
+    let (w, h) = frames[0].size();
+    assert_eq!(frames[1].size(), (w, h), "the lenses differ in size");
+    let planes = layout
+        .planes
+        .iter()
+        .enumerate()
+        .map(|(i, desc)| {
+            let [right, left] = [0, 1].map(|t| frames[t].plane(i).unwrap());
+            let row = desc.row_bytes(left.width);
+            let mut bytes = Vec::with_capacity(2 * row * left.height as usize);
+            for y in 0..left.height {
+                bytes.extend_from_slice(left.row(y, row).unwrap());
+                bytes.extend_from_slice(right.row(y, row).unwrap());
+            }
+            (bytes, 2 * row, (2 * left.width, left.height))
+        })
+        .collect();
+    Frame {
+        layout,
+        size: (2 * w, h),
+        planes,
+        color: *frames[0].color(),
+    }
+}
+
+/// [`pack_side_by_side`]'s picture of the `HighFrequency` pair, made once
+/// for the binary.
+fn packed_hifreq() -> &'static Frame {
+    static PICTURE: OnceLock<Frame> = OnceLock::new();
+    PICTURE.get_or_init(|| pack_side_by_side(&hifreq(Content::ToTheCircle).frames))
+}
+
+/// The packed picture's halves by track, each [`HIFREQ_SIDE`] wide from
+/// `x0` (by track), viewed by `Columns`.
+fn halves(packed: &Frame, x0: [u32; 2]) -> Result<[Columns<'_>; 2], String> {
+    let cut = |t: usize| {
+        Columns::new(packed, x0[t], HIFREQ_SIDE)
+            .map_err(|e| format!("track {t}'s half from x0 {}: {e}", x0[t]))
+    };
+    Ok([cut(0)?, cut(1)?])
+}
+
+/// One mip level of an 8-bit plane: its size and its codes, rows top to
+/// bottom.
+#[derive(Debug, Clone)]
+struct Codes {
+    w: u32,
+    h: u32,
+    codes: Vec<u8>,
+}
+
+/// Each plane's chain of the packed picture and of each lens's own
+/// frame, each level made from the one before by
+/// `reference::halve_codes` (the mip pass's 8-bit rule, as the
+/// reference's `Level::halve` makes its levels), as deep as the lens's
+/// plane's full chain (`plane::full_chain`: luma 9 levels at 384², chroma
+/// 8 at 192²), past the renderer's own chains, which stop near 64 texels
+/// (`plane::mip_levels`: luma 3 levels and chroma 2 here).
+struct Chains {
+    /// By plane: each track's own chain, by track, and the packed one.
+    planes: Vec<([Vec<Codes>; 2], Vec<Codes>)>,
+}
+
+/// One level's largest difference between a half of the packed
+/// picture's chain and its lens's own chain, and where it lies.
+#[derive(Debug, Clone, Copy)]
+struct LevelDiff {
+    /// The plane: 0 luma, 1 and 2 chroma.
+    plane: usize,
+    /// The level, or halfway between two for a trilinear sample.
+    level: f64,
+    /// The largest difference in codes, `None` where the level can't be
+    /// cut on a texel boundary.
+    lsb: Option<f64>,
+    /// Where: the track whose half, and the level's row.
+    track: usize,
+    row: u32,
+}
+
+impl LevelDiff {
+    fn line(&self) -> String {
+        let plane = ["luma", "chroma U", "chroma V"][self.plane];
+        match self.lsb {
+            Some(lsb) => format!(
+                "{plane} level {}: {lsb:.2} LSB, track {}'s half, row {}",
+                self.level, self.track, self.row
+            ),
+            None => format!("{plane} level {}: no cut on a texel boundary", self.level),
+        }
+    }
+}
+
+/// The largest of `diffs`, if any was measured.
+fn largest(diffs: &[LevelDiff]) -> Option<LevelDiff> {
+    diffs
+        .iter()
+        .filter(|d| d.lsb.is_some())
+        .copied()
+        .max_by(|a, b| {
+            a.lsb
+                .partial_cmp(&b.lsb)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+}
+
+/// The design's emulation, the levels cut after building: at each level
+/// of [`Chains`], each track's half of the packed level cut at its
+/// column (half the level's width) against the lens's own level, codes
+/// against codes, where the level halves the packed width into two of
+/// the lens's (none where it doesn't: the cut would fall inside a
+/// texel). Equal codes make the reference's pictures of them equal, so
+/// no picture is rendered.
+fn cut_after_build(chains: &Chains) -> Vec<LevelDiff> {
+    let mut out = Vec::new();
+    for (plane, (own, packed)) in chains.planes.iter().enumerate() {
+        for (level, p) in packed.iter().enumerate() {
+            let mut worst = LevelDiff {
+                plane,
+                level: level as f64,
+                lsb: None,
+                track: 0,
+                row: 0,
+            };
+            for (track, own) in own.iter().enumerate() {
+                let o = &own[level];
+                if p.w != 2 * o.w || p.h != o.h {
+                    continue;
+                }
+                // The track's half starts at half the level's width
+                // where its lens is the right one.
+                let x0 = if PACKED_X0[track] == 0 { 0 } else { o.w };
+                for y in 0..o.h {
+                    for x in 0..o.w {
+                        let a = p.codes[(y * p.w + x0 + x) as usize];
+                        let b = o.codes[(y * o.w + x) as usize];
+                        let d = f64::from(a.abs_diff(b));
+                        if worst.lsb.is_none_or(|lsb| d > lsb) {
+                            (worst.lsb, worst.track, worst.row) = (Some(d), track, y);
+                        }
+                    }
+                }
+            }
+            out.push(worst);
+        }
+    }
+    out
+}
+
+/// The one-slot instrument: each track's slot sampled by a rect in the
+/// packed picture's levels, as a renderer with rects would sample it,
+/// against the lens's own chain sampled the same way, at the slot's edge
+/// on the cut (track 0's u = 0, track 1's u = 1), at every row's centre,
+/// on the levels the renderer builds for a lens of this size
+/// (`plane::mip_levels`: luma 0 to 2, chroma 0 and 1). Bilinear at each
+/// level and trilinear halfway between two; each tap clamped at its
+/// level's edges, the whole packed level's for the rect, so that the
+/// rect's taps at the cut, half a texel either side of it, reach into
+/// the other lens.
+fn one_slot_bleed(chains: &Chains) -> Vec<LevelDiff> {
+    let mut out = Vec::new();
+    for (plane, (own, packed)) in chains.planes.iter().enumerate() {
+        let n = mip_levels(own[0][0].w, own[0][0].h) as usize;
+        // Each level alone, and halfway to the next.
+        for step in 0..2 * n - 1 {
+            let (level, trilinear) = (step / 2, step % 2 == 1);
+            let mut worst = LevelDiff {
+                plane,
+                level: step as f64 / 2.0,
+                lsb: Some(0.0),
+                track: 0,
+                row: 0,
+            };
+            for (track, own) in own.iter().enumerate() {
+                // The slot's left edge in the packed picture, as a share
+                // of its width, and its edge on the cut.
+                let x0 = f64::from(PACKED_X0[track]) / f64::from(2 * HIFREQ_SIDE);
+                let u = if x0 == 0.0 { 1.0 } else { 0.0 };
+                let rows = own[level].h;
+                for row in 0..rows {
+                    let v = (f64::from(row) + 0.5) / f64::from(rows);
+                    let at = |k: usize| {
+                        let (p, o) = (&packed[k], &own[k]);
+                        let rect = bilinear(p, (x0 + u / 2.0) * f64::from(p.w), v * f64::from(p.h));
+                        let alone = bilinear(o, u * f64::from(o.w), v * f64::from(o.h));
+                        (rect, alone)
+                    };
+                    let (mut rect, mut alone) = at(level);
+                    if trilinear {
+                        let (r1, a1) = at(level + 1);
+                        (rect, alone) = ((rect + r1) / 2.0, (alone + a1) / 2.0);
+                    }
+                    let d = (rect - alone).abs();
+                    if worst.lsb.is_some_and(|lsb| d > lsb) {
+                        (worst.lsb, worst.track, worst.row) = (Some(d), track, row);
+                    }
+                }
+            }
+            out.push(worst);
+        }
+    }
+    out
+}
+
+/// A level's bilinear sample at `(x, y)`, in texels from its top left
+/// corner, texel centres at `i + 0.5`: the four nearest texels' blend,
+/// each tap clamped at the level's edges, in codes.
+fn bilinear(level: &Codes, x: f64, y: f64) -> f64 {
+    let (x, y) = (x - 0.5, y - 0.5);
+    let (i, j) = (x.floor(), y.floor());
+    let (a, b) = (x - i, y - j);
+    let tap = |i: f64, j: f64| {
+        let i = (i as i64).clamp(0, i64::from(level.w) - 1) as usize;
+        let j = (j as i64).clamp(0, i64::from(level.h) - 1) as usize;
+        f64::from(level.codes[j * level.w as usize + i])
+    };
+    let top = tap(i, j) * (1.0 - a) + tap(i + 1.0, j) * a;
+    let bottom = tap(i, j + 1.0) * (1.0 - a) + tap(i + 1.0, j + 1.0) * a;
+    top * (1.0 - b) + bottom * b
+}
+
+/// The chains of the `HighFrequency` pair and of its packed picture.
+fn chains_of(frames: &[LensFrame; 2], packed: &Frame) -> Chains {
+    let planes = (0..packed.layout.planes.len())
+        .map(|i| {
+            let own = [0, 1].map(|t| codes_of(&frames[t], i));
+            let n = full_chain(own[0].w, own[0].h) as usize;
+            (own.map(|c| chain(c, n)), chain(codes_of(packed, i), n))
+        })
+        .collect();
+    Chains { planes }
+}
+
+/// Plane `i` of `frame` as an 8-bit level 0, its rows without padding.
+fn codes_of(frame: &dyn VideoPlanes, i: usize) -> Codes {
+    let p = frame.plane(i).unwrap();
+    let codes = (0..p.height)
+        .flat_map(|y| p.row(y, p.width as usize).unwrap())
+        .copied()
+        .collect();
+    Codes {
+        w: p.width,
+        h: p.height,
+        codes,
+    }
+}
+
+/// `level0` and the `n − 1` levels after it, each by `halve_codes`.
+fn chain(level0: Codes, n: usize) -> Vec<Codes> {
+    let mut levels = vec![level0];
+    while levels.len() < n {
+        let last = levels.last().unwrap();
+        let (w, h, codes) = reference::halve_codes(&last.codes, (last.w, last.h), 1);
+        levels.push(Codes { w, h, codes });
+    }
+    levels
+}
+
+/// What the CPU makes for `lrv_packed_vs_pair`: the reference's tiny
+/// planet of the packed pair's halves cut as the LRV cuts them and cut
+/// swapped, and the levels' numbers of [`cut_after_build`] and
+/// [`one_slot_bleed`].
+struct PackedCpu {
+    planet: Result<ImageF64, String>,
+    swapped: Result<ImageF64, String>,
+    cut_after_build: Vec<LevelDiff>,
+    one_slot: Vec<LevelDiff>,
+}
+
+/// [`PackedCpu`], made once for the binary.
+fn packed_cpu() -> &'static PackedCpu {
+    static CPU: OnceLock<PackedCpu> = OnceLock::new();
+    CPU.get_or_init(|| {
+        let h = hifreq(Content::ToTheCircle);
+        let packed = packed_hifreq();
+        let shot = (tinyplanet_view(), HIFREQ_PLANET);
+        let planet = |x0: [u32; 2]| {
+            let halves = halves(packed, x0)?;
+            let lenses = LensPair::new([&halves[0], &halves[1]]).map_err(|e| e.to_string())?;
+            reference::render_rig_of(
+                &lenses,
+                &h.rig,
+                UNIT,
+                &shot.0,
+                shot.1,
+                &RigOptions::default(),
+            )
+            .map_err(|e| e.to_string())
+        };
+        let chains = chains_of(&h.frames, packed);
+        PackedCpu {
+            planet: planet(PACKED_X0),
+            swapped: planet(SWAPPED_X0),
+            cut_after_build: cut_after_build(&chains),
+            one_slot: one_slot_bleed(&chains),
+        }
+    })
+}
+
+/// How many samples two pictures differ in at all (every one, if their
+/// sizes differ).
+fn samples_differing(a: &Image, b: &Image) -> f64 {
+    let (a, b) = (unit(a), unit(b));
+    if a.len() != b.len() {
+        return a.len().max(b.len()) as f64;
+    }
+    a.iter()
+        .zip(&b)
+        .filter(|(x, y)| sample_diff(**x, **y) > 0.0)
+        .count() as f64
+}
+
+/// The `HighFrequency` pair at 384² packed as the LRV packs its lenses
+/// (M3 plan 15, D71; design 3.3's first row), stored: one 768 × 384
+/// picture by [`pack_side_by_side`], each half cut back out by `Columns`
+/// (track 0 from x0 384, track 1 from x0 0) and stitched as the pair,
+/// against the pair unpacked. The halves are the lenses' bytes: the
+/// packed pair's planes hash as the unpacked pair's; the shader's
+/// pictures of the two through rung 1's 512 × 256 equirect and the
+/// 128² tiny planet differ in no sample; and the CPU reference's tiny
+/// planet of the halves (`render_rig_of` on a `LensPair` of the two
+/// `Columns`) differs in no sample from rung 1's stitch of the pair.
+/// Their control: the halves swapped (track 0 from x0 0, track 1 from
+/// 384) differ from the unpacked pair's tiny planet on the GPU and on
+/// the CPU. The cut's control, "one slot with rects" (design question
+/// 9): each half is a texture of its own, whose levels hold none of the
+/// other lens, which a slot sampled by a rect in the packed picture's
+/// levels doesn't have: [`one_slot_bleed`]'s rects must read more than
+/// [`ONE_SLOT_BLEED_LSB`] off each lens's own chain at the cut, where the
+/// levels cut after building ([`cut_after_build`], recorded) read none.
+/// Thresholds: 0 tracks hashing otherwise, 0 samples differing and a
+/// largest difference of 0 for the equalities; over 0 for the swapped
+/// control; over 4 LSB for the one-slot control.
+fn lrv_packed_vs_pair(run: &mut Run<'_>) {
+    if let Err(e) = packed_vs_pair(run) {
+        run.fail(e);
+    }
+}
+
+/// [`lrv_packed_vs_pair`]'s body: a failure it can't go on past is its
+/// `Err`.
+fn packed_vs_pair(run: &mut Run<'_>) -> Result<(), String> {
+    let h = hifreq(Content::ToTheCircle);
+    let packed = packed_hifreq();
+    let cut = halves(packed, PACKED_X0)?;
+    let pair = x5_source("x5_hifreq_384_lrv_packed", [&cut[0], &cut[1]], &far());
+    let unpacked = h.source("x5_hifreq_384", &far());
+    let otherwise = pair
+        .hash()
+        .iter()
+        .zip(unpacked.hash())
+        .filter(|(a, b)| **a != *b)
+        .count();
+    run.at_most("tracks_hashing_otherwise", otherwise as f64, 0.0);
+    let (wide, shot) = (equirect(), (tinyplanet_view(), HIFREQ_PLANET));
+    let (Some(got_wide), Some(want_wide), Some(got), Some(want)) = (
+        render(run, &pair, &h.rig, &wide, DebugMode::Off),
+        render(run, &unpacked, &h.rig, &wide, DebugMode::Off),
+        render(run, &pair, &h.rig, &shot, DebugMode::Off),
+        render(run, &unpacked, &h.rig, &shot, DebugMode::Off),
+    ) else {
+        return Ok(());
+    };
+    let differing = samples_differing(&got_wide, &want_wide);
+    run.at_most("gpu_equirect_samples_differing", differing, 0.0);
+    run.at_most(
+        "gpu_planet_samples_differing",
+        samples_differing(&got, &want),
+        0.0,
+    );
+    let cpu = packed_cpu();
+    let unpacked_cpu = cpu_hifreq_planet();
+    let planet = cpu.planet.as_ref().map_err(Clone::clone)?;
+    let m = max_diff(&planet.data, &unpacked_cpu.data);
+    run.at_most("cpu_planet_max_channel", m, 0.0);
+    let swapped = halves(packed, SWAPPED_X0)?;
+    let crossed = x5_source(
+        "x5_hifreq_384_lrv_swapped",
+        [&swapped[0], &swapped[1]],
+        &far(),
+    );
+    let Some(crossed_gpu) = render(run, &crossed, &h.rig, &shot, DebugMode::Off) else {
+        return Ok(());
+    };
+    run.over(
+        "control_swapped_gpu_planet_samples_differing",
+        samples_differing(&crossed_gpu, &want),
+        0.0,
+    );
+    let crossed_cpu = cpu.swapped.as_ref().map_err(Clone::clone)?;
+    run.over(
+        "control_swapped_cpu_planet_max_channel",
+        max_diff(&crossed_cpu.data, &unpacked_cpu.data),
+        0.0,
+    );
+    for d in &cpu.cut_after_build {
+        eprintln!("cut after building, {}", d.line());
+    }
+    let emulated = largest(&cpu.cut_after_build).ok_or("the emulation cut no level")?;
+    run.measure(
+        "cut_after_build_largest_lsb",
+        emulated.lsb.unwrap_or(f64::NAN),
+    );
+    for d in &cpu.one_slot {
+        eprintln!("one slot with rects, {}", d.line());
+    }
+    let bleed = largest(&cpu.one_slot).ok_or("the instrument sampled no level")?;
+    eprintln!("one slot with rects, the largest: {}", bleed.line());
+    run.over(
+        "one_slot_rects_bleed_lsb",
+        bleed.lsb.unwrap_or(f64::NAN),
+        ONE_SLOT_BLEED_LSB,
+    );
+    run.stored_pair(
+        "the X5-like camera's HighFrequency pair at 384² packed side by side as the LRV packs \
+         its lenses (768 × 384) and cut back by Columns, tiny planet (stereographic 300°, pitch \
+         −90)",
+        &got,
+        &pair,
+        view_about(&shot.0, shot.1),
+    );
+    Ok(())
 }
