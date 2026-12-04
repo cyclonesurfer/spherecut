@@ -7676,6 +7676,495 @@ and by the merge at 62be3fe:
 - Bytes: `tools/list` 12,287 of its 12,288 and `job` 646 of 650,
   unchanged by the round.
 
+### M3.14, the LRV proxies (2026-12-04)
+
+Branch `m3/lrv`, stacked on `m3/exposure` at eb8f8cb (M3.15's tip:
+gated, and waiting on M3.16, M3.13 and M3.11, which wait on odin's rows;
+main is eb96edb), so M3.14 merges after M3.15, as M3.15 merges after
+M3.16. It owes odin four rows: `zero_copy_lrv_matches_copy`, clip 8's
+LRV in `bench_playback_x5_stitched`, `bench_seek_lrv_stitched` and
+`lrv_packed_vs_pair` on RADV (D32's other-driver rule); amendment 17
+hands them on. The build ran from eb8f8cb to f5a2a5e: 28 commits (2 of
+them merges), 43 files, 11,239 lines added and 204 removed. The types
+the units share came first (fb37849), then unit (a) on the branch
+(1be4fae to aa7d06b, fixed at 46fecd5), then (b) and (c) side by side on
+branches of their own (`m3/lrv-b` and `m3/lrv-c`, merged at 669a04e and
+cda25c1), then (d) on the merge (278b2e7 to 48bf48f, fixed at f5a2a5e),
+each unit with a reviewer and a fixer; `cargo xtask check --merge`
+passed at 48bf48f. A fresh review of the slice at f5a2a5e, by seven
+reviewers (the upload, the lock, the maps, the switch, the grid, the
+rows and the docs) and their skeptics, left 33 standing findings once
+merged (L1 to L33): 0 major, 13 minor and 20 nits, the nits unverified,
+with 11 more refuted, and recommended three settlements (S1 to S3). A
+fix round answered them in four groups on two lanes, the rows, the
+switch and the notices each with a reviewer whose findings it fixed
+(the engine group's report names none): on `m3/lrv-fa`,
+from f5a2a5e, the rows (a02aa61 to 6578979) and the engine (de18fd6 and
+4a526ef), merged at f0567a5; on `m3/lrv-fb`, the switch (a78b5bf to
+3562829) and the notices (3381082 to ef32dd5), merged at 3e4857b; no
+conflict and no fix after the merges: 27 commits (2 of them merges), 19
+files, 2,606 lines added and 457 removed. The docs group then wrote the
+docs' words (6621785), Pat's pictures and note, this note, plan
+amendment 17 and the Known issues, Status and Next. No `cargo xtask
+check`, compat, props, fit-matrix or hw-test has run since the fix
+round, as its briefs said; the orchestrator runs the push rule's gates
+after this note. D71 and D80, with their dated notes of 2026-12-04 (on
+D25, D31, D40, D67, D69, D72 and D77), hold what the proxy does, and
+amendment 17 what the slice settled and where it departed from the
+plan.
+
+What Pat sees: an X5 take opened with its LRV beside it (the camera's
+small copy, one 1664 × 832 H.264 picture holding both lenses at 832 a
+lens) plays on the LRV in the 8K master's place once the master's two
+lenses have opened and locked and the making has read their infos. The
+LRV's one stream opens as a locked group of two members, each cut to
+its half by media's half rule, so both halves stay locked and stitch
+through the master's rig; every reading (the frame, marks, In and Out,
+a step, the bar's end) stays on the master's frames, at 59.94 and
+119.88 fps too, where the LRV holds every second or fourth of them; the
+project, the export, `spherecut render` and every agent tool keep the
+master, which the window's export under the proxy matches byte for byte
+in luma over 30 frames. View ▸ "Proxies (LRV)" and File ▸ Settings'
+"Play the LRV when present" turn it off and on, reopening at the same
+time with nothing in Edit's history; the overlay's first line says
+"proxy"; a missing LRV says so when proxies are turned on, one not
+verified or unfit warns, and one that fails to open says why and gives
+way to the master; with proxies off, a lens's fallback to software
+offers "Play the LRV"; a master whose lenses don't lock is never
+switched; Measure seam is off under a proxy ("Turn proxies off to
+measure the seam") and Estimate distance reads the master at its
+sides; an LRV opened alone shows flat, no project made, with "Open the
+master" when its verified master is beside it (D80). None of it has
+run in a window on Pat's desktop. The window's six pictures were drawn
+again on the fixed code at 3e4857b, with kittest's `Harness::render` on
+lavapipe in a 960 × 600 window, from a probe test
+(`crates/app/tests/m314_stills_probe.rs`, unit (d)'s probe with its
+words for this round's switch, run alone and not committed; its source
+is kept in
+`/tmp/claude-0/-home-user/b62a71ae-d387-500f-9015-3903b9d4ab4c/scratchpad/m3/m314review/scratch-fix-docs/`),
+over FFmpeg and software decode, on Pat's clip 8
+(`VID_20261022_165829_00_008.insv` with `LRV_20261022_165829_01_008.lrv`
+beside it, read in place); the probe passed in 22.44 s (real 24.314 s).
+Picture 7 is unit (c)'s golden row. All are in
+`/tmp/claude-0/-home-user/b62a71ae-d387-500f-9015-3903b9d4ab4c/scratchpad/m3/m314-stills/`,
+not in the repo. Sent to Pat in
+`/mnt/project-files/spherecut/m314-stills/`: `1-clip8-on-its-lrv.png`
+(clip 8 on its LRV, paused at master frame #60, 00:00:02.002, the
+overlay's first line "h264 1664×832 yuvj420p full/709 · proxy · 29.97
+fps · Paused"), `2-view-menu.png` (the View menu over the same frame,
+"Proxies (LRV)" ticked under "Raw lenses"), `3-clip8-on-the-master.png`
+(unticked: the master at #60, "hevc 3840×3840", no "proxy", nothing in
+Edit's history), `4-settings-row.png` (File ▸ Settings, "Play the LRV
+when present" ticked, the LRV at #61 behind it; the probe had stepped
+to #61 and added a marker, Edit's history's one entry, "Add marker",
+which the toggles left alone), `5-fallback-offer.png` (proxies off, the
+master at #61, the notice "VA-API decoding went on in software", "the
+test's device; playback may be slow; its LRV,
+LRV_20261022_165829_01_008.lrv, plays in real time", with Play the LRV,
+Copy and Dismiss; the probe handed the app the fallback event, as W2
+does, since this box has no hardware decoder), `6-lone-lrv.png` (the
+LRV opened alone: flat, its two fisheye circles side by side, no
+project, the notice "A camera's LRV: its two lenses side by side", "an
+LRV: a recording's low-resolution copy, its two lenses side by side",
+with Open the master), `7-lrv-packed-vs-pair.png` and
+`7-lrv-packed-vs-pair-beside-the-pair.png` (the packed halves stitched
+and the unpacked pair, the same bytes, png_fnv64 763342e96174fe6d),
+each with a `.txt` saying what made it and what the app said, and
+`pat-note.md`: what the proxy does, where Pat sees it, five steps on
+clip 8, each picture, the lone LRV and its narrower form, Measure seam,
+the LRV against its master on the seven takes, the limits and the two
+questions on Pat's card. In the six window pictures the notices' words
+now wrap left of their buttons, clear of them: the CPU adapter's
+warning, "playback will be slow", which M3.15's and M3.16's pictures
+show under its Copy and Dismiss buttons, reads clear from 2026-12-04
+(L17), and so does picture 5's offer. What is still cut off or
+overlaps, older than the slice: the overlay's first line runs past the
+viewer's right edge (it ends "29.97 f" in picture 1); the Info pane's
+last line is half hidden at the pane's edge; the mouse pointer is drawn
+over the overlay or the banners where the probe last clicked; the
+Curves pane's "Projection" row's "Rect" label overlaps its lane's
+start. No glyph is missing ("×" and "·" draw). In the window here the
+master's 8K frame took 3.400 to 3.974 s to show after a toggle, in
+software, and the LRV's 0.451 to 0.456 s.
+
+- **The types (fb37849; 22 files, 545 lines added and 2 removed).**
+  playback's `LockSpec.columns`, media's `VideoRequest.place` and
+  `media::lrv`, render's `upload::Columns`, the app's `proxy` module (a
+  doc and stubs), three new test binaries (render's `tier2_lrv`, the
+  app's `proxy` and `never_blocks_proxy`) and 43 ignored stubs ((a) 20,
+  (b) 14, (c) 9); no manifest, Cargo.lock or deny.toml changed; the
+  ignored list went from 84 to 127. Its review's 3 nits were about the
+  report, which was reissued with no commit.
+- **(a) The plumbing (1be4fae, 80d918b, a383649 and aa7d06b, fixed at
+  46fecd5; 12 files, 2,879 lines added and 163 removed).**
+  `media::lrv`: the frame-count rule (`lrv_frames`, ⌈n / r⌉ in whole
+  numbers), the frame map ⌊i / r⌋ and its inverse, the time map in
+  exact rationals with the offset as the LRV's lateness, and the half
+  rule (`columns`, and `columns_for` over a camera source: [(832, 832),
+  (0, 832)] for the X5 row's `lrv_half_track` [1, 0]). render's
+  `Columns`, a checked view of a frame's columns (refusing width 0, a
+  view past the picture and an odd edge under 4:2:0 and 4:2:2), its
+  `buffer_planes`, and `upload_from_buffer`'s end check at wgpu's
+  buffer-to-texture rule (`buffer_plane_fits`): the LRV's right-half
+  chroma ends 128 B inside its 2,236,416 B buffer, where the old check
+  put it 832 B past. playback: two members of one locked group over
+  the LRV's one stream, each showing its half, a member's columns held
+  whatever the group's status, a VA-API member with columns downloaded
+  (`member_on_device`), a bad columns spec failing each frame of its
+  member with `UploadFailed`, and `PerStream` slowed by place. export:
+  `lrv_places` checked against media's half rule. Its review's minor
+  and 3 nits were the report's twelve missing items, `Columns`' paths
+  named in upload.rs's module doc, the lookup's notice and wraps
+  (46fecd5). Unit (a)'s gap, which the review's refuted finding 1 asked
+  this note to carry: no Tier 1 playback test reaches `copy_out`'s
+  columns branch, `upload_on_device`'s download fallback for a member
+  with columns, or import's guard; their render halves are held by
+  `shared_vulkan`'s packed case and
+  `a_columns_buffer_fills_a_slot_as_its_bytes_do`, the runtime path is
+  odin's `zero_copy_lrv_matches_copy`, and VA-API's is pending huginn.
+- **(b) The window (672e742 to 410494f on `m3/lrv-b`, fixed at 2ac646e
+  and f1186fc; 15 files, 3,927 lines added and 75 removed).** The
+  Proxies setting (WhenPresent by default, the smoke run and the tests'
+  settings Off) and its row; `proxy::look` on the Info pane's probe job
+  (the name rule, `verify_companion`, the fit by the timing tables);
+  `proxy::tick`'s switch and its way back through `open_camera_pair`;
+  the time map's read-backs on the master's grid; the toggle; the
+  notices, the fallback's offer and the overlay's "proxy"; Measure seam
+  off under a proxy; D80's lone LRV; W1 to W5, the look test and
+  `never_blocks_proxy.rs`. Its review's major: under the proxy,
+  Estimate distance unwrapped the master's full-size frames through the
+  viewer's rig at the LRV halves' sides (192 against 384 on the
+  fixture); the press now builds the doc's rig at the master pair's
+  sides (`proxy::master_rig` from `Open.master_sides`), W3 holding it
+  with a control that hands over the viewer's rig (2ac646e). Its 2
+  nits: the look test's Unfit row, a master at 89.91 fps beside an LRV
+  at 29.97 (f1186fc), and never_blocks.rs's doc.
+- **(c) The rows off the window (e9f65dd, 72daa52, cd8b986, 7b488ed and
+  39540ba on `m3/lrv-c`, fixed at 0a4b114, 32a3840, fc06599 and
+  918fedc).** `lrv_packed_vs_pair` in `dfish_view_rows`, with its
+  one-slot-with-rects control (101.5 LSB against 4); `tier2_lrv.rs`'s
+  `lrv_matches_master` and three Tier 1 halves; `tier2_playback.rs`'s
+  clip 8 LRV case in `bench_playback_x5_stitched`,
+  `zero_copy_lrv_matches_copy` and `bench_seek_lrv_stitched` (F096),
+  each with a Tier 1 half; `tier2_tracks.rs`' doc naming the samples'
+  path on this box. Its review's 4 minors and 3 nits: the zero-copy
+  row plays clip 9's LRV on path B every locked way the pair check
+  plays (`lrv_variants`; an unlocked or alone way can't carry a
+  proxy's columns, and open refuses it), the twin written once a
+  binary (`packed_twin`), the seek half's two plants a fixed 200 ms
+  each, checked against the seek's own times (`SEEK_PLANT`), and
+  `judge_controls` saying when no control was measured; the facts the
+  others asked for. Two of its first report's open questions are stale
+  since: the zero-copy row runs every locked way, not `VARIANTS[0]`
+  only (0a4b114), and the seek half's wait is the fixed plant, not 3 ×
+  the largest unplanted time (fc06599). Unit (c) also found the
+  goldens' driver drift (Open).
+- **(d) Integration (the merges, then 278b2e7, 803530c and 48bf48f,
+  fixed at f5a2a5e).** Every suite of its item 1 passed whole at the
+  tip (48 runs, 847 tests); the first pass failed five never_blocks
+  binaries on wall-clock steps under low CPU (playback's `never_blocks`
+  and the app's `never_blocks_exposure`, `_profile`, `_proxy` and
+  `_refused`), each of which passed alone and in the final run. Three
+  cross-unit planted faults, each caught by more than one unit's tests:
+  (i) `columns_for` swapped (media's columns test, W1's control (b),
+  `tier2_lrv`'s twin, the packed harness), (ii) the upload's status
+  filter (the members' columns test and the lock's packed test), (iii)
+  the old end check (the right-half test, the columns buffer test and
+  `shared_vulkan`'s packed case); and D80's guard, caught by W5. The
+  Tier 2c record on Pat's seven pairs (below; `docs/research/m3/lrv.md`,
+  278b2e7), D71 and D80 with their notes, README, ARCHITECTURE, perf.md
+  and insta360.md, and the first pictures for Pat. Its review's 2
+  minors and 2 nits: the switch's columns came by two callers, the first
+  switch before the project through `media::lrv::columns` on the probe's
+  camera, a reopen through `columns_for`, which the docs now said
+  (f5a2a5e) and the fix round's S1 made one; the LRV row totalled in one
+  session, about 37.7 s, its first 43.0 s withdrawn (Measured); lrv.md's
+  stray line; and the props run's attribution.
+
+**The fix round** (what each group did with each finding and
+settlement):
+- **The rows (a02aa61, 2ee90e0, d277a6e and 6578979).** S3 with L5 and
+  L6: `GATE = Some(0.7836)` (below), the controls judged at the gate in
+  force (`controls_gate`, GATE before the run's would-be gate), a gated
+  run with no control measured failing (on an empty samples folder the
+  row passed silently at f5a2a5e and now fails "no control measured"),
+  `would_be_gate` refusing NaN, and the twin's `TWIN_FLOOR` 0.99
+  (0.998088; a 2-pixel cut in the twin's LRV, 0.897995, passed the old
+  check and fails this one; the twin's halves swapped read 0.519843)
+  in place of `holds(twin.median, gate)`, which could not fail. L10's
+  halves in `tier2_lrv` and lrv.md: the time map is `lrv_frame_at` on
+  the LRV's nominal grid (j / rate from 0), read by an exact seek to
+  the master frame's pts. L7: `bench_playback_x5_stitched` names clip
+  8's take when it is absent and skips after its failures. L8: the LRV
+  drop gate is on `Auto`'s hardware kind (path B on odin, VA-API's copy
+  on huginn), and `on_default_path` fails a Vulkan run that copied its
+  frames, kept none on the GPU or had one refused, in the drop and seek
+  benches both (each control "did not fail" before). L9: the seek
+  half runs `seeks_on`, its plant on the first member's path alone
+  failing it. Its reviewer's 3 nits: perf.md's 8K30 row said "on path
+  B" (6578979); lrv.md's and `tier2_lrv`'s "only clip 9's one-frame-late
+  control holds the time map" narrowed, since the gate itself would
+  catch a one-frame slip on five pairs; and its report's pointer to a
+  perf.md line that doesn't exist.
+- **The engine (de18fd6 and 4a526ef).** L23: the `Columns` property and
+  the GPU byte-for-byte test take I422 (planar 4:2:2, whose
+  subsampling across and down differ); a step or a first column taken
+  from the vertical subsampling passed HEAD's tests and fails these.
+  L24: the right-half test's self-asserting "today" control is gone;
+  beside the accepts, a check reads the crate's own chroma plane ending
+  past the buffer by rows (2,237,248 against 2,236,416). L25: the packed
+  lock test's words say both members are jittered, member 1 1.7 to 3
+  times slower. The start-wait flake, below.
+- **The switch (a78b5bf, 1b5fb2d, 71132a1, 9a21486, fdd6758, 197a4cc,
+  b049433 and 3562829).** S1 with L14 and L12: one half-rule path,
+  `media::lrv::columns_of(model, firmware, tracks, file, side)`, pure,
+  which `proxy::halves` calls at every switch and `columns_for` wraps;
+  planted fault (i) moved there fails media's row test, export's
+  agreement test and W1 at step 1 (197,654 of 693 × 286 pixels more
+  than 1 LSB off), where before only W1's control (b) caught it; a
+  project of the file under another source (Treat as equirect, an EAC
+  pair, a camera source naming other tracks) now plays its LRV cut for
+  the file's own lens order, shown raw (code reading only). L1: the
+  switch waits for the master's group to lock and never comes for a
+  refused lock (failed at tests/proxy.rs:813 before), shown as its
+  lenses with the lock's notice and the export window's refusal, whose
+  control runs on `insv_lrv`'s master. L4: `media::lrv::master_frames`,
+  the fewer of the two lenses' frames, held at 966/965 both ways round.
+  L10 and L20: who reads the time map, and W3's oracle on the master
+  clock (a −1/100 s plant failed it at :578 before). L21 and L22: the
+  half rule's dead arm gone and its two refusal arms tested; the maps'
+  planted faults gain a broken inverse. Its reviewer's 2 minors and 4
+  nits: L1's offer, wider than filed, since the player sends a lens's
+  fallback at its open, before it settles the lock: one predicate,
+  `proxy::barred`, shared by `to_proxy` and `offer`, and a take-back in
+  the tick that says an offered notice again with no offer and no button
+  (b049433); L10's sign is written in six places, `to_player`,
+  `to_proxy`'s seek, `clock_info`, `master_frame_at`, `frame_time` and
+  `lrv_frame_at`, each named (3562829); the export refusal's control,
+  `halves`' doc, `make_from_the_proxy`'s doc and the look row's claim
+  (the row rules out lens 0's count alone; the fewer is held by media's
+  `a_masters_frames_are_its_fewer_lenses`).
+- **The notices (3381082, 7e8a7e2, 44e2a86, c5d9f49, 051614b, 8f320bb,
+  5d57198, 7cca6f0, 16d1d2d, 8906830 and ef32dd5).** L2: a failed LRV's
+  notice says why in the player's words (`proxy::failure_reason`: the
+  member's error first, then an OpenFailed or DecodeFailed notice, then
+  `lock_words`, never the field's name); its table grew from 11 rows to
+  13, with three controls, and `an_lrv_that_cant_be_decoded_gives_way_to_the_master`
+  (fixture `insv_lrv_broken`, the LRV's mdat overwritten) reads "cannot
+  decode {path}: decoding: Invalid data found when processing input".
+  L3: `offer` gives no LRV once a proxy for the file is in force or has
+  failed (`a_failed_lrv_is_offered_no_more`). L15: Restore defaults
+  turning proxies on says what the lookup found. L16: the lone LRV's
+  head, "A camera's LRV: its two lenses side by side" (it read "A
+  camera's raw file: its 2 lenses side by side"). L17: the offer's
+  clause "{reason}; playback may be slow; its LRV, {name}, plays in real
+  time"; a banner lays its buttons out right to left and wraps its words
+  left of them (`a_banners_words_are_clear_of_its_buttons`; at HEAD the
+  impact ran under Dismiss), with margins of 6 points across and 4 down
+  so tests/stitch.rs's viewer keeps its 200-point floor (213 points;
+  197 with the layout alone); PROGRESS.md's Known issue on the CPU
+  adapter's words removed (8906830). L18: fit's "its master has no
+  frames". L19, words only: `Lrv::offset`'s doc names
+  `AppState::sync_span` and `transport::scrub_row`, right only at offset
+  zero, which every pair has. Its reviewer's 2 minors and nit: two rows
+  that reach the stream-error arm, whose controls passed the table
+  before (16d1d2d); the Known issue L17 made false (8906830); the
+  budgets from runs at the tip (ef32dd5: `tests/proxy.rs` 31 s,
+  `never_blocks_proxy` 7.9 s from 8.1). Two read-only questions needed
+  no change: the LRV's own AAC plays under the proxy and the master's
+  after the switch back (on clip 8 both AAC 48 kHz stereo from 0, the
+  LRV's ending 21 ms earlier), and the CLI and agents read the saved
+  project, which holds the master's media.
+- **The docs (6621785; S1, S2, S3, L1 to L4, L10, L11, L13, L15 to L19,
+  L23, L26 to L31).** D71: the lookup's words (L28, L18, L4, L15),
+  `never_blocks_proxy`'s steps from this round's runs (L13), S1's half
+  rule and its effect on another source, each member's columns by its
+  place (L26), path B's two copies (L11), the time map's six places
+  (L10, L19), the gate (S3, L27), the offer and the banners, a failed
+  LRV's words (L2), the rows on hardware (L7 to L9); D80's lines 3012 to
+  3014 (L31), its head (L16), File ▸ Open's path (L29) and S2; dated
+  notes on D25, D31, D40, D67 and D72; ARCHITECTURE.md:98 (L10),
+  README (L30) and perf.md (S3). L32 and L33 were Pat's note's and the
+  pictures' (above).
+- **Settlements.** S1: one half-rule path, `columns_of` (above). S2:
+  D80 keeps "Open the master" (it appears only for a master `look`
+  verified, opens it off the UI thread, and W5 holds it with a control
+  each way); the narrower form, flat with the notice and no button, is
+  Pat's to choose, and D80 lists the change. S3: the gate, set this
+  round in its own commit, apart from the record's.
+- **Refuted (11).** Their residues: this note carries unit (a)'s
+  `copy_out` line (above); the review's own open list repeated two
+  items stale since unit (c)'s fix ("`VARIANTS[0]` only" and the "3 ×"
+  wait); amendment 17 takes design 7.5 item 7's Settings cite, which d's
+  shorthand would have dropped.
+
+**`lrv_matches_master` on the seven pairs, and the gate S3 set.** Unit
+(d)'s run at cda25c1, alone on the cloud box (lavapipe, software
+decode), 2026-12-04, recorded with `GATE` still `None`: each pair's LRV
+halves and its master stitched the same way at the LRV's size, at 20
+moments matched by time, SSIM by take, with the match one master frame
+early and late beside it.
+
+| Take | Median | σ | One frame early / late |
+|---|---|---|---|
+| 004 | 0.8818 | 0.0085 | 0.7093 / 0.7025 |
+| 005 | 0.8795 | 0.0082 | 0.6783 / 0.6990 |
+| 006 | 0.9102 | 0.0054 | 0.7458 / 0.7359 |
+| 007 | 0.9110 | 0.0054 | 0.8974 / 0.8745 |
+| 008 | 0.8568 | 0.0030 | 0.8518 / 0.8538 |
+| 009 | 0.8703 | 0.0155 | 0.5450 / 0.5393 |
+| 010 | 0.8857 | 0.0244 | 0.7015 / 0.7131 |
+
+Offset 0 is best on all seven, by 0.0029 on 008 and 0.0136 on 007 and
+0.16 to 0.33 on the rest, so `Lrv.offset` stays zero. The gate the fix
+round set (a02aa61) is the lowest median less 3 × the largest σ,
+0.856764 − 3 × 0.024405 = 0.7835504, rounded up to 0.7836, which holds
+the pairs at least as strictly; every pair clears it by 0.073164 to
+0.127379, and clip 9's controls, its halves swapped (0.336481) and its
+LRV one frame late (0.539269), sit 0.447119 and 0.244331 under it. The
+gate would catch a one-frame slip on five pairs (their shifted medians
+0.5393 to 0.7458) and on none of 007 and 008 (0.8518 to 0.8974), where
+the sweep is printed and never asserted; clip 9's one-frame-late
+control is the slip made on purpose, which a gated run must measure.
+The run took 740.62 s (real 12m20.922s; peak 1,705,604 KiB); the fix
+round didn't run it again.
+
+**The start-wait flake.** "a play's clock never started in 500ms", at
+the packed test's seed 56 alone (1 of unit (a)'s 20 runs) and the
+mismatched test's seed 5 beside busy loops, the shape of M3.8's seeds
+37 and 44. The engine group traced it for about 90 minutes and didn't
+find it, so nothing changed. Both snapshots hold the same state:
+Seeking, not playing, `want_play` set; slots 6 active, 0 free, 0
+writing, 4 ready, 2 shown; the cache waiting 2, its base the shown
+frame; the presenter ran through the wait (mean 1.60 to 1.62 ms a
+present over the last 256). The upload pass's quota (3 for 6 slots and
+2 members) and its wanted chain agree with `video_ready`'s 2 Ready
+frames a member whenever the group's base is the shown frame, which
+both snapshots show and which passes every 20 ms would restore, so the
+signature needs a base off the shown frame when the slots filled, or a
+chain disagreement no one found. No failure in 20 packed runs alone, 20
+mismatched beside busy loops, 20 suite runs or a stress harness over
+800 to 1600 seeds on 4 players (its diagnostics and the harness are
+kept, not committed, as
+`/tmp/claude-0/-home-user/b62a71ae-d387-500f-9015-3903b9d4ab4c/scratchpad/m3/m314review/scratch-fix-engine/start-wait-diagnostics-and-stress.patch`).
+The harness found something else: under load, packed seeds 1381, 588
+and 1149 fail "never landed" when a step is issued while a step or seek
+is still in flight, because the player sums the deltas from the first
+step's start and the runner's `Mixed::lands` returns at the first
+present of the wanted pts; which side is right needs a ruling (Open).
+
+**Open, and known limits** (amendment 17's Open; D71's and D80's notes
+hold the detail):
+- 19.6's "LRV ≤ 5 s" doesn't hold: about 37.7 s in one session before
+  the review (Measured), and `tests/proxy.rs` alone grew by about 1.6 s
+  of L1's legs this round; the row stays at 5 s on paper with the
+  overrun named, for the card at M3's end, and whether W4,
+  `an_export_with_proxies_on_decodes_the_master`, joins the heavy set
+  is Pat's question.
+- odin's four rows (above); VA-API's download for a member with columns
+  and import's guard, pending huginn; no Tier 1 playback test reaches
+  `copy_out`'s columns branch, `upload_on_device`'s download fallback
+  for a member with columns, or import's guard.
+- The start-wait flake, and the steps in flight that "never landed"
+  (above).
+- The never_blocks binaries' first-pass failures (five in unit (d)'s
+  first pass; one `never_blocks_proxy` run at f5a2a5e, starved of CPU,
+  failed at 300 ms on leg 1's step 32 and passed alone), untraced.
+- The play span and the scrub bar's cache shading are right only at
+  offset zero, which every pair has; duty 118's offset change must map
+  both and move the sign in all six places.
+- A project saved before M3.14 whose media is an LRV opens as it did, as
+  an equirect project of its packed halves.
+- 007's LRV runs two master frames past its master (147 × 4 = 588
+  against 586), and with no project nothing clamps it.
+- The sound under a proxy is the LRV's own AAC (145 against 146 audio
+  frames on 006, 228 against 226 on 007).
+- export's `read_master` takes the fewer of the lenses' frames itself,
+  not through `media::lrv::master_frames`; export's agreement test reads
+  synth's X5 model and firmware, not known.rs's row, whose fields are
+  private; synth's `LrvSpec` has no frame count of its own and no
+  lens-0-short fault, so no window row holds L4's Verified side.
+- S1's LRV for a project under another source is held by code reading
+  only.
+- `bench_playback_x5_stitched`'s twin arm has no path B check;
+  `bench_seek_lrv_stitched` fails any hardware run off Vulkan Video, so
+  it fails on huginn's VA-API; a gated `lrv_matches_master` run missing
+  some pairs but holding clip 9 passes.
+- The banners' 4-point margins and the offer's shortened words, for Pat
+  to look at; `tests/proxy.rs`'s `BUDGET_S` of 31 is set from its three
+  sampled runs, the three unsampled ones the same hour (26.24 to 27.33
+  s) inside it.
+- The goldens' driver drift: 34 render and 5 cli golden entries were
+  blessed on Mesa 25.2.8-0ubuntu0.24.04.4 and the box runs .5, so their
+  same-driver holds don't run here; `lrv_packed_vs_pair`'s blessing
+  restamped 9 `dfish_views` neighbours, put back by hand (72daa52).
+- docs/research/m3/lrv.md:29-31 names `media::lrv::columns`, true,
+  where `columns_of` is the one path since a78b5bf.
+- An unknown proxies word in the settings file drops every stored
+  setting, as for every setting (H9).
+- Question 3's default, WhenPresent, and D80's form wait on Pat.
+
+**Measured**, on the cloud box (4 cores, the dev profile, lavapipe),
+each binary alone unless named, by unit (d) at 48bf48f, by the fix
+round's groups at their tips and by the merge at 3e4857b:
+- 19.6's "LRV ≤ 5 s", shared out by the types commit as (a) 1.5 s, (b)
+  2.5 s, (c) 0.8 s and (d) 0.2 s. Unit (d) totalled it in one session,
+  each grown binary run whole with the slice's new tests skipped and
+  with only them: about 37.7 s, 32.7 s over ((a) 2.39: lock +1.65,
+  upload +0.45, `shared_vulkan` +0.19, media +0.07, playback's lib
+  +0.03; (b) 30.93: `tests/proxy.rs` 23.98, `never_blocks_proxy` 6.83,
+  the app's lib +0.12; (c) 4.35: `tier2_playback` +2.92, `tier2_lrv`
+  1.28, the goldens' row +0.15; (d) 0), and about 39.6 s test by test;
+  its first figure, 43.0 s, subtracted the base check log's times from
+  another day and is withdrawn. No one-session total was taken after
+  the fix round. Its binaries:
+  - (a) the lock suite (38 tests) 8.37 s (real 8.749 s) against 8.01 s
+    (real 8.361 s) before the round's comment change, 7.71 to 8.49 s in
+    ten earlier runs, 7.85 s at the merge, against its 10.0 s; the
+    packed and mismatched tests 20 times each, 0 failures (41.7 s and
+    41.2 s); render's `tests/upload.rs` 20.23 s once, with L23's I422
+    cases (9.55 to 10.29 s in unit (d)'s runs; not measured against a
+    before in one session).
+  - (b) `tests/proxy.rs`, 8 tests (6 in unit (d)'s): 24.93, 25.11 and
+    25.69 s (real 25.44 to 26.15 s) with a process sampler showing
+    nothing else running, 26.24 to 27.33 s in three unsampled runs the
+    same hour, 26.40 s at ef32dd5 and 25.97 s at the merge, against
+    22.79 to 23.79 s in unit (d)'s and its `BUDGET_S` of 31; in each run
+    the binary's time is W4's (25.690 s in the sixth), and the L1 test's
+    legs add about 1.6 s. `never_blocks_proxy` 6.551, 6.397 and 6.542 s
+    (slowest steps 51.82 to 57.64, 79.97 to 86.66 and 79.97 to 90.46 ms
+    by leg against 250 ms), 6.721 s at ef32dd5 and 6.737 s at the merge,
+    against its 7.9 s. The app's lib, 137 tests.
+  - (c) `tier2_lrv`'s Tier 1 1.25 s (real 1.498 s) at 6578979 and 1.18 s
+    at the merge, against its 1.7 s; `tier2_playback`'s 11.56 s (real
+    11.921 s; 14 passed, 14 ignored) at d277a6e and 11.99 s at the
+    merge, its halves alone seek 2.92 s, packed proxy 2.63 s and truth
+    1.83 s.
+  - Beside them at the merge: tests/stitch.rs 68.94 s, stitch_pane.rs
+    45.73 s and smoke.rs 64.59 s, one run each.
+- `cargo xtask check --merge` at 48bf48f: real 34m56.9s, 188 result
+  lines, 2417 passed and 87 ignored, against the base eb8f8cb's 29m46s
+  (185, 2377 and 84): 311 s, 3 lines, 40 tests and 3 ignored more. The
+  three new binaries took 34.3 s of it (`proxy` 25.84 s,
+  `never_blocks_proxy` 7.25 s, `tier2_lrv` 1.20 s) and about 6.5 s to
+  compile and link; the heavy set 426 s against 355 s, 41 s of that
+  `rig_fit_e2e`'s line rebuilding nine crates; Tier 1's summed times
+  1509.8 s against 1339.1 s, most of the rest in binaries the slice
+  didn't touch (cli's `analyze` +14.9 s, render +12.4 s, `compare` +9.9
+  s), which unit (d) read as the box's speed against the base's run.
+  The fix round's growth comes after that run, and no check has
+  measured it.
+- `cargo xtask props --base eb8f8cb` at 48bf48f: 17 targets at 100,000
+  cases, 0 failed, 1688.4 s (media's lib 141.0 s against 128.8 s, its
+  three new properties 12.59 s alone; render's lib 1026.7 s against
+  856.8 s, the `Columns` property about 1.2 s of it). The fix round
+  changed `media::lrv` (`columns_of`, `master_frames`) and render's
+  upload property (I422), so props runs again under the push rule.
+- `lrv_matches_master`, above. The stills probe at 3e4857b: 22.44 s
+  (real 24.314 s).
+- Bytes: `tools/list` 12,287 of its 12,288 and `job` 646 of 650,
+  unchanged by the slice.
+
 ## Agent integration (track A): how it got here
 
 Moved byte for byte from the Status table's track A row (F072).
