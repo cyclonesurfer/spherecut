@@ -131,7 +131,8 @@
 //!   seven LRVs to the same, opened as the app's proxy: each member's
 //!   slot on path B, the copy path and VA-API's download byte for byte
 //!   its own half of the software decode, and the download's frames every
-//!   one downloaded.
+//!   one downloaded; clip 9's LRV on path B is played every locked way
+//!   the pair check plays clip 9.
 //!
 //! Where the GPU, hardware decode of the format, the perf clips or the
 //! samples aren't there, a benchmark records what it can and skips with
@@ -166,7 +167,7 @@ mod common;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use spherecut_core::blocking::{OnBlock, mark_ui_thread_with, unmark_ui_thread};
@@ -209,7 +210,7 @@ use spherecut_sphere::orient::Ypr;
 use spherecut_sphere::perspective::{Lens, Projection};
 use spherecut_sphere::rig::Rig as SphereRig;
 use spherecut_synth::code::{self as corner, CornerCode, Luma, Samples};
-use spherecut_synth::insv::{InsvSpec, LrvSpec, Quality, write_insv};
+use spherecut_synth::insv::{InsvFiles, InsvSpec, LrvSpec, Quality, write_insv};
 use spherecut_synth::media::{self as synth_media, Codec, Spec};
 use spherecut_testkit::control::must_fail;
 use spherecut_testkit::memory::{self, MemoryRecord};
@@ -4387,6 +4388,28 @@ fn lrv_files() -> (Vec<LrvFile>, Vec<String>) {
     (files, missing)
 }
 
+/// The take whose LRV [`zero_copy_lrv_matches_copy`] plays every locked
+/// way on path B, as [`zero_copy_pair_matches_copy`] plays clip 9: clip
+/// 9's.
+const LRV_VARIANTS_ROLE: &str = "handheld_flips";
+
+/// The ways [`zero_copy_lrv_matches_copy`] plays `role`'s LRV on `kind`:
+/// on clip 9's on path B ([`LRV_VARIANTS_ROLE`], Vulkan Video), every
+/// locked way of [`VARIANTS`] (locked, read idle, read quiet, pool
+/// watched), as the pair check plays clip 9 there; elsewhere the first.
+/// The unlocked ways and each lens alone are left out: a member's columns
+/// are its lock group's (`LockSpec::columns`), so a member shows its half
+/// only in a locked group of two, and [`open`] refuses columns on a run
+/// that isn't locked (`the_lrv_truth_judges_each_member_by_its_half`
+/// shows it).
+fn lrv_variants(role: &str, kind: HwKind) -> Vec<&'static Variant> {
+    if role == LRV_VARIANTS_ROLE && kind == HwKind::Vulkan {
+        VARIANTS.iter().filter(|v| v.locked).collect()
+    } else {
+        VARIANTS[..1].iter().collect()
+    }
+}
+
 /// Every slot each member of a packed LRV's group shows (the app's proxy,
 /// M3 plan 15 and D71: two members over the LRV's one stream, each shown
 /// its own half), kept on the GPU (path B where the device can be
@@ -4397,9 +4420,13 @@ fn lrv_files() -> (Vec<LrvFile>, Vec<String>) {
 /// member's columns by hand ([`Truth::of_members`]): every frame of the
 /// LRVs of 004 to 007 and the first [`ZERO_COPY_FRAMES`] of 008 to 010
 /// ([`LRV_ROLES`]). Each path runs a copied pass, a kept one, and each
-/// again, so that each side's steadiness shows, locked as the proxy plays
-/// ([`VARIANTS`]' first: the others open the lenses unlocked or alone,
-/// which a proxy's members over one stream can't be). A wrong slot is
+/// again, so that each side's steadiness shows, locked as the proxy
+/// plays; clip 9's LRV on path B also plays locked three more ways, as
+/// the pair check plays clip 9 ([`lrv_variants`]): each read after the
+/// GPU idles, each read while the slots stand still, and with a
+/// [`PoolWatch`]. The pair check's unlocked ways and its lenses alone are
+/// left out, since a member keeps its half only in its locked group of
+/// two (`LockSpec::columns`). A wrong slot is
 /// told apart as [`zero_copy_pair_matches_copy`] tells one apart, and the
 /// report is its ([`pair_report`]), each wrong line labelled on odin's
 /// GFX11 R8 signature or off it ([`gfx11_r8`]). Each pass plants
@@ -4489,7 +4516,6 @@ fn zero_copy_lrv_matches_copy() {
             decoding.elapsed().as_secs_f64()
         ));
         for (label, on, kind, zero_copy, downloads) in paths {
-            let v = &VARIANTS[0];
             let kept = Run {
                 label: format!("{kind}, {label}"),
                 zero_copy,
@@ -4498,37 +4524,40 @@ fn zero_copy_lrv_matches_copy() {
             .locked()
             .proxy(proxy.columns);
             let copy = Run::only(kind).locked().proxy(proxy.columns);
-            let mut g = Played {
-                file: name.clone(),
-                path: label,
-                variant: v.name,
-                passes: Vec::new(),
-            };
-            for (pass, is_kept) in [
-                ("copy 1", false),
-                ("kept 1", true),
-                ("copy 2", false),
-                ("kept 2", true),
-            ] {
-                let (on, run) = if is_kept { (on, &kept) } else { (&rig, &copy) };
-                let p = slot_pass(on, lrv, &proxy.file.streams, run, *frames, v.reads, &truth);
-                if is_kept && downloads {
-                    if let Err(why) = download_rule(&p.counts) {
-                        failed.push(format!("{name}, {}, {pass}: {why}", kept.label));
+            for v in lrv_variants(role, kind) {
+                let mut g = Played {
+                    file: name.clone(),
+                    path: label,
+                    variant: v.name,
+                    passes: Vec::new(),
+                };
+                for (pass, is_kept) in [
+                    ("copy 1", false),
+                    ("kept 1", true),
+                    ("copy 2", false),
+                    ("kept 2", true),
+                ] {
+                    let (on, run) = if is_kept { (on, &kept) } else { (&rig, &copy) };
+                    let p = slot_pass(on, lrv, &proxy.file.streams, run, *frames, v.reads, &truth);
+                    if is_kept && downloads {
+                        if let Err(why) = download_rule(&p.counts) {
+                            failed
+                                .push(format!("{name}, {}, {}, {pass}: {why}", kept.label, v.name));
+                        }
+                    } else if let Some(why) = p.not_kept.as_ref().filter(|_| is_kept) {
+                        let why = format!("{name}, {}: {why}", kept.label);
+                        if !missing.contains(&why) {
+                            missing.push(why);
+                        }
                     }
-                } else if let Some(why) = p.not_kept.as_ref().filter(|_| is_kept) {
-                    let why = format!("{name}, {}: {why}", kept.label);
-                    if !missing.contains(&why) {
-                        missing.push(why);
+                    g.passes.push((pass, is_kept, p));
+                    // As it goes, should a later pass never end.
+                    if let Some((pass, _, p)) = g.passes.last() {
+                        eprintln!("{}", g.row(pass, p));
                     }
                 }
-                g.passes.push((pass, is_kept, p));
-                // As it goes, should a later pass never end.
-                if let Some((pass, _, p)) = g.passes.last() {
-                    eprintln!("{}", g.row(pass, p));
-                }
+                played.push(g);
             }
-            played.push(g);
         }
     }
     failed.extend(pair_report(&played));
@@ -5961,11 +5990,49 @@ fn halves_of(presents: &SlotSizes, side: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// Synth's small `.insv` with its LRV (2 × 384², 30 frames; its LRV
+/// 384 × 192, lossless: `InsvSpec::small()` with an `LrvSpec` of side
+/// 192), the packed twin this binary's three LRV halves play, written
+/// once a binary under the target's temporary directory into a folder
+/// named by the process and kept for the run, the time the write took
+/// printed. A folder a run before left there, whose process is gone, is
+/// removed first.
+fn packed_twin() -> &'static InsvFiles {
+    static TWIN: OnceLock<InsvFiles> = OnceLock::new();
+    TWIN.get_or_init(|| {
+        let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
+        let prefix = "tier2-playback-twin-";
+        for entry in std::fs::read_dir(tmp).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            let Some(pid) = name.to_str().and_then(|n| n.strip_prefix(prefix)) else {
+                continue;
+            };
+            if !Path::new("/proc").join(pid).exists() {
+                std::fs::remove_dir_all(entry.path()).ok();
+            }
+        }
+        let spec = InsvSpec {
+            lrv: Some(LrvSpec {
+                side: 192,
+                quality: Quality::Lossless,
+            }),
+            ..InsvSpec::small()
+        };
+        let began = Instant::now();
+        let dir = tmp.join(format!("{prefix}{}", std::process::id()));
+        let files = write_insv(&spec, &dir).unwrap();
+        eprintln!(
+            "the packed twin written in {:.3} s",
+            began.elapsed().as_secs_f64()
+        );
+        files
+    })
+}
+
 /// The stitched bench's harness on a proxy in Tier 1 (M3 plan 15 and
 /// 19.4's LRV row, its Tier 1 twin), on lavapipe in software, locked:
-/// synth's small `.insv` with its LRV (2 × 384², 30 frames; its LRV
-/// 384 × 192, lossless), written under the target's temporary directory
-/// and removed at the end; the LRV refused by [`stitched_file`] (its
+/// synth's small `.insv` with its LRV, the binary's [`packed_twin`]; the
+/// LRV refused by [`stitched_file`] (its
 /// probe names no two lens streams) and opened by [`proxy_file`] (the
 /// source the master gives, the rig at the LRV's side, 192, and the
 /// columns `columns_for` gives) and played as the proxy's group,
@@ -5981,18 +6048,7 @@ fn halves_of(presents: &SlotSizes, side: u32) -> Result<(), String> {
 /// pair dropped after the first second.
 #[test]
 fn the_bench_harness_plays_a_packed_proxy() {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("tier2-playback-proxy-{}", std::process::id()));
-    let began = Instant::now();
-    let spec = InsvSpec {
-        lrv: Some(LrvSpec {
-            side: 192,
-            quality: Quality::Lossless,
-        }),
-        ..InsvSpec::small()
-    };
-    let files = write_insv(&spec, &dir).unwrap();
-    let written = began.elapsed();
+    let files = packed_twin();
     let lrv = files.lrv.clone().expect("the twin's LRV");
     let rig = Rig {
         gpu: common::gpu().clone(),
@@ -6099,12 +6155,7 @@ fn the_bench_harness_plays_a_packed_proxy() {
     )
     .unwrap();
     let whole = sizes(&Run::software().locked());
-    std::fs::remove_dir_all(&dir).ok();
-    eprintln!(
-        "the twin written in {:.3} s; the stitched passes {:.3} s",
-        written.as_secs_f64(),
-        passes.as_secs_f64()
-    );
+    eprintln!("the stitched passes {:.3} s", passes.as_secs_f64());
 
     // Controls.
     let why = must_fail(
@@ -6340,6 +6391,11 @@ const SEEK_P95_MS: f64 = 150.0;
 /// tripod) and clip 9's (handheld, 64 GOPs).
 const SEEK_FILES: [&str; 2] = ["tripod_seam", "handheld_flips"];
 
+/// The wait the seek bench's Tier 1 half plants in [`proxy_seeks`]'
+/// timing, before the first poll and after the present alike: past
+/// [`SEEK_P95_MS`], so that a timer holding it fails the bench's rule.
+const SEEK_PLANT: Duration = Duration::from_millis(200);
+
 /// One exact seek of a proxy, timed ([`proxy_seeks`]).
 #[derive(Debug, Clone)]
 struct SeekTime {
@@ -6348,6 +6404,10 @@ struct SeekTime {
     /// From just before `player.seek` to the first present holding both
     /// halves at the target.
     shown: Duration,
+    /// From the first poll for that present to the present: the part of
+    /// `shown` after the seek's call and anything slept before the first
+    /// poll ([`starts_at_seek`]).
+    polling: Duration,
     /// From the same start to that present stitched and the GPU done
     /// with it.
     drawn: Duration,
@@ -6406,6 +6466,7 @@ fn proxy_seeks(
             if let Some((SeekPlant::BeforeFirstPoll, wait)) = plant {
                 std::thread::sleep(wait);
             }
+            let polled = Instant::now();
             let p = loop {
                 match player.present(Instant::now()) {
                     Some(p) if holds(&p, target) || start.elapsed() > FIRST_FRAME => break Some(p),
@@ -6415,7 +6476,8 @@ fn proxy_seeks(
                 stream_error(&player)?;
                 std::thread::sleep(Duration::from_micros(250));
             };
-            let shown = start.elapsed();
+            let found = Instant::now();
+            let (shown, polling) = (found - start, found - polled);
             let lens = |m: usize| {
                 let f = p.as_ref()?.frames.iter().find(|f| f.stream == m)?;
                 Some((f.frame.pts, f.frame.time, ends(&f.frame, Some(rate))))
@@ -6442,6 +6504,7 @@ fn proxy_seeks(
             times.push(SeekTime {
                 landing,
                 shown,
+                polling,
                 drawn,
                 paths,
             });
@@ -6468,27 +6531,45 @@ fn seek_rule(shown_ms: &[f64]) -> Result<(), String> {
     }
 }
 
+/// Whether `times`, of seeks with `plant` slept between each seek and its
+/// first poll ([`SeekPlant::BeforeFirstPoll`]), were timed from no later
+/// than the seek: every shown time holds the plant before its polling, at
+/// least its polling and the plant. It reads no seek's own length, so a
+/// slow seek can't pass for the plant.
+fn starts_at_seek(times: &[SeekTime], plant: Duration) -> Result<(), String> {
+    if times.is_empty() {
+        return Err("no seek timed".into());
+    }
+    for (n, t) in times.iter().enumerate() {
+        if t.shown < t.polling + plant {
+            return Err(format!(
+                "seek {n}'s shown time, {:.1} ms, holds {:.1} ms before its polling, not the \
+                 {:.0} ms planted before the first poll",
+                ms(t.shown),
+                ms(t.shown.saturating_sub(t.polling)),
+                ms(plant)
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Whether `times`, of seeks with `plant` slept between each present and
-/// its draw ([`SeekPlant::AfterPresent`]), were timed to the present:
-/// every shown time below the plant, and every drawn time at least its
-/// shown time and the plant.
+/// its draw ([`SeekPlant::AfterPresent`]), were timed to the present and
+/// not after the draw and settle: every drawn time at least its shown
+/// time and the plant. It reads no seek's own length, so a slow seek
+/// can't pass for the plant.
 fn ends_at_present(times: &[SeekTime], plant: Duration) -> Result<(), String> {
     if times.is_empty() {
         return Err("no seek timed".into());
     }
     for (n, t) in times.iter().enumerate() {
-        if t.shown >= plant {
-            return Err(format!(
-                "seek {n}'s shown time, {:.1} ms, holds the {:.0} ms planted after the present",
-                ms(t.shown),
-                ms(plant)
-            ));
-        }
         if t.drawn < t.shown + plant {
             return Err(format!(
-                "seek {n} drawn at {:.1} ms, sooner than its shown time, {:.1} ms, and the \
-                 {:.0} ms planted",
+                "seek {n} drawn at {:.1} ms, {:.1} ms after its shown time, {:.1} ms: less \
+                 than the {:.0} ms planted after the present",
                 ms(t.drawn),
+                ms(t.drawn.saturating_sub(t.shown)),
                 ms(t.shown),
                 ms(plant)
             ));
@@ -6640,9 +6721,8 @@ fn bench_seek_lrv_stitched() {
 }
 
 /// The seek bench's harness in Tier 1 (F096's row, its Tier 1 twin), on
-/// lavapipe in software: synth's small `.insv` with its LRV (384 × 192,
-/// lossless, 30 frames), written under the target's temporary directory
-/// and removed at the end, opened by [`proxy_file`] and sought 4 times by
+/// lavapipe in software: synth's small `.insv` with its LRV, the
+/// binary's [`packed_twin`], opened by [`proxy_file`] and sought 4 times by
 /// [`proxy_seeks`] (and twice with each plant below), each landing both
 /// halves together ([`landed_together`]; its control, lens 1 landed a
 /// frame off, as the bench's), both members in software; and
@@ -6661,16 +6741,7 @@ fn bench_seek_lrv_stitched() {
 /// times hold the wait, must fail.
 #[test]
 fn the_seek_bench_times_to_the_first_pair_shown() {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("tier2-playback-seeks-{}", std::process::id()));
-    let spec = InsvSpec {
-        lrv: Some(LrvSpec {
-            side: 192,
-            quality: Quality::Lossless,
-        }),
-        ..InsvSpec::small()
-    };
-    let files = write_insv(&spec, &dir).unwrap();
+    let files = packed_twin();
     let lrv = files.lrv.clone().expect("the twin's LRV");
     let proxy = proxy_file(&files.master, &lrv).unwrap();
     let rig = Rig {
@@ -6682,15 +6753,11 @@ fn the_seek_bench_times_to_the_first_pair_shown() {
     // Four seeks unplanted, and two with each plant, which every seek
     // holds.
     let (seeks, planted) = (4, 2);
-    let plant = Duration::from_millis(200);
+    let plant = SEEK_PLANT;
     let began = Instant::now();
     let times = proxy_seeks(&rig, &proxy, &run, seeks, None).unwrap();
     let unplanted = began.elapsed();
     let largest = times.iter().map(|t| t.shown).max().expect("a seek");
-    // Past every shown time, so that a timer stopping at the present
-    // shows under it: thrice the largest unplanted one, where that is
-    // more than the plant.
-    let wait = plant.max(largest * 3);
     let before = proxy_seeks(
         &rig,
         &proxy,
@@ -6704,29 +6771,28 @@ fn the_seek_bench_times_to_the_first_pair_shown() {
         &proxy,
         &run,
         planted,
-        Some((SeekPlant::AfterPresent, wait)),
+        Some((SeekPlant::AfterPresent, plant)),
     )
     .unwrap();
-    std::fs::remove_dir_all(&dir).ok();
     let line = |times: &[SeekTime]| {
         times
             .iter()
-            .map(|t| format!("{:.1}/{:.1}", ms(t.shown), ms(t.drawn)))
+            .map(|t| format!("{:.1}/{:.1}/{:.1}", ms(t.shown), ms(t.polling), ms(t.drawn)))
             .collect::<Vec<_>>()
             .join(", ")
     };
     eprintln!(
-        "{seeks} seeks in {:.3} s, shown/drawn ms: {}; planted before the first poll: {}; \
-         after the present: {}",
+        "{seeks} seeks in {:.3} s, shown/polling/drawn ms: {}; planted before the first \
+         poll: {}; after the present: {}",
         unplanted.as_secs_f64(),
         line(&times),
         line(&before),
         line(&after)
     );
     eprintln!(
-        "the largest unplanted shown time: {:.1} ms; the wait after the present {:.0} ms",
+        "the largest unplanted shown time: {:.1} ms; each plant {:.0} ms",
         ms(largest),
-        ms(wait)
+        ms(plant)
     );
     assert_eq!(
         [times.len(), before.len(), after.len()],
@@ -6764,26 +6830,44 @@ fn the_seek_bench_times_to_the_first_pair_shown() {
         seek_rule(&shown(&times))
     );
 
-    // The timer's controls.
+    // The timer's controls: where each plant falls in the times, read
+    // against the seeks' own parts, so that no seek's length decides.
     assert!(before.iter().all(|t| t.shown >= plant), "{}", line(&before));
     let why = must_fail(
         "200 ms planted between the seek and its first poll",
         seek_rule(&shown(&before)),
     );
     eprintln!("planted before the first poll: {why}");
-    ends_at_present(&after, wait).unwrap();
-    let held: Vec<SeekTime> = after
+    starts_at_seek(&before, plant).unwrap();
+    let late: Vec<SeekTime> = before
         .iter()
         .map(|t| SeekTime {
-            shown: t.shown + wait,
+            shown: t.polling,
             ..t.clone()
         })
         .collect();
     let why = must_fail(
-        "shown times that hold the planted wait",
-        ends_at_present(&held, wait),
+        "a timer started at the first poll, after the plant",
+        starts_at_seek(&late, plant),
     );
-    eprintln!("shown times holding the plant: {why}");
+    eprintln!("timed from the first poll: {why}");
+    must_fail(
+        "unplanted seeks against the plant before the first poll",
+        starts_at_seek(&times, plant),
+    );
+    ends_at_present(&after, plant).unwrap();
+    let held: Vec<SeekTime> = after
+        .iter()
+        .map(|t| SeekTime {
+            shown: t.drawn,
+            ..t.clone()
+        })
+        .collect();
+    let why = must_fail(
+        "a timer stopped after the draw and settle",
+        ends_at_present(&held, plant),
+    );
+    eprintln!("timed to the draw: {why}");
 }
 
 /// Each X5 sample's two lenses opened locked, as the app plays them by
@@ -8726,9 +8810,8 @@ fn a_zero_copy_mismatch_names_the_stage_that_parts_from_the_download() {
 
 /// The member-keyed truth (M3 plan 15, D71: [`Truth::of_members`]) and
 /// its cut in Tier 1, on lavapipe in software: synth's small `.insv` with
-/// its LRV (its LRV 384 × 192, lossless, 30 frames), written under the
-/// target's temporary directory and removed at the end, opened by
-/// [`proxy_file`] and played as the proxy's group through the copy path
+/// its LRV, the binary's [`packed_twin`], opened by [`proxy_file`] and
+/// played as the proxy's group through the copy path
 /// by [`slot_pass`], every one of its 30 frames, as the zero-copy LRV
 /// check plays a short take's: each member's slot is its own half of the
 /// software decode, byte for byte, by [`pair_report`], and the pass's
@@ -8740,19 +8823,17 @@ fn a_zero_copy_mismatch_names_the_stage_that_parts_from_the_download() {
 /// stream ([`Truth::decode`]) judges both members as its one lens, uncut,
 /// and [`pair_report`] must fail the pass. Beside it, [`download_rule`]
 /// on made-up counts: every frame uploaded downloaded passes; its
-/// control, one frame imported, must fail.
+/// control, one frame imported, must fail. And the ways the zero-copy
+/// LRV check plays a proxy ([`lrv_variants`]): every locked way of
+/// [`VARIANTS`] on clip 9's path B and the first elsewhere, the three
+/// past the first played here on the copy path, 4 frames each, each read
+/// as its way says (the pool watched only on path B), every slot its
+/// member's half by [`pair_report`]; control: the ways left out,
+/// unlocked and each lens alone, can't play a member, [`open`] refusing
+/// its columns on a run that isn't locked.
 #[test]
 fn the_lrv_truth_judges_each_member_by_its_half() {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("tier2-playback-truth-{}", std::process::id()));
-    let spec = InsvSpec {
-        lrv: Some(LrvSpec {
-            side: 192,
-            quality: Quality::Lossless,
-        }),
-        ..InsvSpec::small()
-    };
-    let files = write_insv(&spec, &dir).unwrap();
+    let files = packed_twin();
     let lrv = files.lrv.clone().expect("the twin's LRV");
     let proxy = proxy_file(&files.master, &lrv).unwrap();
     let [Some(s), _] = proxy.file.streams else {
@@ -8849,7 +8930,6 @@ fn the_lrv_truth_judges_each_member_by_its_half() {
         Reads::NOW,
         &by_stream,
     );
-    std::fs::remove_dir_all(&dir).ok();
     let as_one = played(q);
     let report = pair_report(std::slice::from_ref(&as_one));
     let why = must_fail(
@@ -8876,6 +8956,50 @@ fn the_lrv_truth_judges_each_member_by_its_half() {
         }),
     );
     eprintln!("one frame imported: {why}");
+
+    // The ways the zero-copy LRV check plays a proxy: every locked one on
+    // clip 9's path B, each read as its way says, four frames each.
+    let names = |vs: &[&Variant]| vs.iter().map(|v| v.name).collect::<Vec<_>>();
+    let ways = lrv_variants(LRV_VARIANTS_ROLE, HwKind::Vulkan);
+    assert_eq!(
+        names(&ways),
+        [
+            "locked",
+            "locked, read idle",
+            "locked, read quiet",
+            "locked, pool watched"
+        ]
+    );
+    for (role, kind) in [
+        (LRV_VARIANTS_ROLE, HwKind::VaApi),
+        ("tripod_seam", HwKind::Vulkan),
+    ] {
+        assert_eq!(
+            names(&lrv_variants(role, kind)),
+            ["locked"],
+            "{role}, {kind}"
+        );
+    }
+    for v in &ways[1..] {
+        let p = slot_pass(&rig, &lrv, &proxy.file.streams, &run, 4, v.reads, &truth);
+        eprintln!("{}: {} frames, broken {:?}", v.name, p.keys.len(), p.broken);
+        assert_eq!(p.keys.len(), 8, "{}", v.name);
+        let report = pair_report(&[Played {
+            variant: v.name,
+            ..played(p)
+        }]);
+        assert!(report.is_empty(), "{}: {report:?}", v.name);
+    }
+    // Control: the ways left out, unlocked and a lens alone, can't play a
+    // proxy's member: its columns are the lock group's.
+    for v in VARIANTS.iter().filter(|v| !v.locked) {
+        let streams: Vec<Option<usize>> = v.lenses.iter().map(|&l| proxy.file.streams[l]).collect();
+        let unlocked = Run::software().proxy(proxy.columns);
+        let p = slot_pass(&rig, &lrv, &streams, &unlocked, 4, v.reads, &truth);
+        let why = must_fail(v.name, p.broken.map_or(Ok(()), Err));
+        eprintln!("{}: {why}", v.name);
+        assert!(why.contains("columns are a locked pair's"), "{why}");
+    }
 }
 
 /// Whether two passes' slots, `got` and `want` by lens and pts, hold the
