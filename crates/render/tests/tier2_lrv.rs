@@ -1015,9 +1015,11 @@ fn made_up(k: usize, frames: usize) -> Vec<f64> {
 
 /// The gate's rule on made-up SSIMs (gates.md 4.5): each pair's median
 /// and σ, the lowest median less 3 × the largest σ, strict at the gate,
-/// "unmeasured" for a pair of fewer than 20 frames; with the offset
-/// sweep's best and margin. Control: σ taken as the median's standard
-/// error gives another gate.
+/// "unmeasured" for a pair of fewer than 20 frames; the controls judged
+/// at the gate ([`judge_controls`]: two below it each a line, none
+/// measured an error naming the controls' take); with the offset sweep's
+/// best and margin. Control: σ taken as the median's standard error gives
+/// another gate.
 #[test]
 fn the_lrv_gate_is_the_lowest_median_less_three_sigma() {
     let _t = timed("the_lrv_gate_is_the_lowest_median_less_three_sigma");
