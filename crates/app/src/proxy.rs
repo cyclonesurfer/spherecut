@@ -219,7 +219,7 @@ pub fn fallback_notice(stream: usize, from: &str, reason: &str, offer: Option<&s
         None => n.impact(format!("{reason}; playback may be slow")),
         Some(name) => n
             .impact(format!(
-                "{reason}; playback may be slow{OFFER_HEAD}{name}, would play in real time"
+                "{reason}; playback may be slow{OFFER_HEAD}{name}, plays in real time"
             ))
             .action(NoticeAction::PlayProxy),
     }
@@ -1169,7 +1169,7 @@ mod tests {
 
     /// Whether `n` offers the LRV `name`: its words and its button.
     fn offers(n: &Notice, name: &str) -> Result<(), String> {
-        let words = format!("; its LRV, {name}, would play in real time");
+        let words = format!("; its LRV, {name}, plays in real time");
         if !n.impact.ends_with(&words) {
             return Err(format!("the impact {:?} doesn't offer {name}", n.impact));
         }
@@ -1204,7 +1204,7 @@ mod tests {
             assert_eq!(
                 n.impact,
                 "the decoder failed; playback may be slow; its LRV, \
-                 LRV_20250101_120000_01_002.lrv, would play in real time"
+                 LRV_20250101_120000_01_002.lrv, plays in real time"
             );
         }
     }

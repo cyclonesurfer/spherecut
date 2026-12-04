@@ -14362,7 +14362,7 @@ What, as `crates/media`, `crates/render`, `crates/playback` and
   and the smoke runs keep it `Off` (`run.rs`'s smoke settings).
 - **The fallback's offer.** With proxies off, a decoder's fallback to
   software on a master whose LRV is verified offers it: the notice adds
-  "its LRV, {name}, would play in real time" and a "Play the LRV" button
+  "its LRV, {name}, plays in real time" and a "Play the LRV" button
   that turns the setting on
   (`the_fallback_notice_offers_the_lrv_only_when_one_is_verified`, and
   W2's part 2, which hands `PlayerEvent::FellBack` to `AppState::event`,
