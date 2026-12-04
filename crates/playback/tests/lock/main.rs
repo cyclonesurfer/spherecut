@@ -36,19 +36,21 @@ mod resume;
 mod wait;
 
 use std::path::Path;
-use std::sync::{OnceLock, mpsc};
+use std::sync::{Arc, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
-use spherecut_core::{StopToken, Time};
+use spherecut_core::{FrameRate, ManualClock, StopToken, Time};
 use spherecut_media::MediaError;
 use spherecut_media::backend::{
     MediaBackend, NextFrame, SeekMode, SeekOutcome, VideoDecode, VideoRequest,
 };
-use spherecut_playback::{Landed, Player, PlayerSnapshot};
+use spherecut_playback::{
+    CacheBudget, DecoderPreference, Landed, LockSpec, Player, PlayerConfig, PlayerSnapshot,
+};
 use spherecut_synth::fake::{Gate, SyntheticBackend, frame_index};
 use spherecut_testkit::control::must_fail;
 
-use common::per_stream::{Lens, PerStream};
+use common::per_stream::{Charge, Hold, Lens, PerStream};
 
 const BUDGET_S: f64 = 10.0;
 
@@ -279,9 +281,147 @@ fn per_stream_opens_the_stream_asked_for() {
     assert_eq!(opened(&bare, 1), opened(&bare, 0));
 }
 
+/// A player of `backend` on a paused `ManualClock`, decoding in
+/// software.
+fn lens_player(backend: PerStream) -> Player {
+    let clock = Arc::new(ManualClock::new(FrameRate::FPS_30.frame_duration()));
+    common::player(
+        backend,
+        clock,
+        PlayerConfig {
+            cache: CacheBudget::Bytes(64 << 20),
+            decoder: DecoderPreference::Software,
+            ..PlayerConfig::default()
+        },
+    )
+}
+
+/// The check of a hold on place 1 at frame 1, by the place's newest frame
+/// handed out: place 0 goes past frame 8 while place 1 stands at frame 1,
+/// and once `hold` lets go both go past it.
+fn held_apart(player: &Player, hold: &Hold) -> Result<(), String> {
+    let frame = |k: i64| FrameRate::FPS_30.frame_to_time(k).unwrap();
+    let newest = || {
+        let s = common::snapshot(player);
+        [0, 1].map(|p| s.streams.get(p).and_then(|x| x.newest))
+    };
+    let [n0, n1] = common::until(WAIT, || {
+        let [n0, n1] = newest();
+        (n0 >= Some(frame(8)) && n1 >= Some(frame(1))).then_some([n0, n1])
+    })
+    .ok_or_else(|| {
+        format!(
+            "place 0 never passed frame 8 with place 1 at 1: {:?}",
+            newest()
+        )
+    })?;
+    if n1 != Some(frame(1)) {
+        return Err(format!(
+            "place 1 handed out {n1:?} with place 0 at {n0:?}, its hold at frame 1"
+        ));
+    }
+    hold.release(i64::MAX);
+    common::until(WAIT, || {
+        let [n0, n1] = newest();
+        (n0 > Some(frame(1)) && n1 > Some(frame(1))).then_some(())
+    })
+    .ok_or_else(|| {
+        format!(
+            "released, the places never both passed frame 1: {:?}",
+            newest()
+        )
+    })
+}
+
+/// Two members over one stream, `[0, 0]` opened locked, ask for it by
+/// their places, which `PerStream` keys a lens's cost and hold by: over 8
+/// opens in a row every decoder opened for place 1 charges its cost, and
+/// no other does; and its hold holds place 1's decoder alone. Controls:
+/// the same through `PerStream::ignoring_place` slows and holds neither
+/// place.
 #[test]
-#[ignore = "M3.14 unit (a)"]
 fn per_stream_slows_the_place_asked_for() {
     let _time = timed("per_stream_slows_the_place_asked_for");
-    todo!()
+    let path = Path::new("lenses.synthetic");
+    // Place 1 2.75 times slower than place 0.
+    let (c0, c1) = (Duration::from_micros(200), Duration::from_micros(550));
+    let backend = |lens: Lens, ignore: bool| {
+        let b = PerStream::new(vec![lens]);
+        if ignore { b.ignoring_place() } else { b }
+    };
+    // The decoders each of 8 opens in a row opened, once it has opened
+    // its two.
+    let opens = |ignore: bool| {
+        let backend = backend(Lens::default().cost(c0).cost_at_place(1, c1), ignore);
+        let log = backend.clone();
+        let player = lens_player(backend);
+        let mut opens = Vec::new();
+        for _ in 0..8 {
+            let mark = log.charged().len();
+            player.open_locked(path.to_path_buf(), [0, 0], LockSpec::default());
+            let since = || log.charged()[mark..].to_vec();
+            let two = common::until(WAIT, || Some(since()).filter(|c| c.len() >= 2));
+            opens.push(two.unwrap_or_else(since));
+        }
+        common::join(player);
+        opens
+    };
+    // The check: each open's two places charged, place 1's at c1 and
+    // every other at c0. The decoders charged.
+    let by_place = |opens: &[Vec<Charge>]| -> Result<usize, String> {
+        for (k, open) in opens.iter().enumerate() {
+            if let Some(p) = [0, 1]
+                .into_iter()
+                .find(|&p| !open.iter().any(|c| c.place == Some(p)))
+            {
+                return Err(format!("open {k} has no decoder for place {p}: {open:?}"));
+            }
+            if let Some(c) = open
+                .iter()
+                .find(|c| c.stream != 0 || (c.cost == c1) != (c.place == Some(1)))
+            {
+                return Err(format!(
+                    "open {k}'s decoder for place {:?} charged {:?}: {open:?}",
+                    c.place, c.cost
+                ));
+            }
+        }
+        Ok(opens.iter().map(Vec::len).sum())
+    };
+    let charged = by_place(&opens(false)).unwrap();
+    assert!(charged >= 16, "{charged}");
+
+    // The hold by place: place 1's decoder held at frame 1, place 0's not.
+    let held = |ignore: bool| {
+        let hold = Hold::at(1);
+        let player = lens_player(backend(Lens::default().hold_at_place(1, &hold), ignore));
+        player.open_locked(path.to_path_buf(), [0, 0], LockSpec::default());
+        if ignore {
+            // Nothing holds place 1: it goes past frame 1 first, so that
+            // the check sees it there.
+            let past = common::until(WAIT, || {
+                let s = common::snapshot(&player);
+                s.streams
+                    .get(1)?
+                    .newest
+                    .filter(|&t| t > FrameRate::FPS_30.frame_to_time(1).unwrap())
+            });
+            assert!(past.is_some(), "place 1 never passed frame 1 unheld");
+        }
+        let got = held_apart(&player, &hold);
+        hold.release(i64::MAX);
+        common::join(player);
+        got
+    };
+    held(false).unwrap();
+
+    // Controls: the place ignored, no decoder charges c1, and the hold
+    // holds neither place.
+    let why = must_fail("the place ignored", by_place(&opens(true)));
+    assert!(
+        why.starts_with("open 0's decoder for place Some(1) charged 200"),
+        "{why}"
+    );
+    let why = must_fail("the place ignored", held(true));
+    assert!(why.starts_with("place 1 handed out"), "{why}");
 }

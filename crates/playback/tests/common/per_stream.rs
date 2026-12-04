@@ -13,10 +13,24 @@
 //! replayed. A lens behind a [`Hold`] hands out no frame past the one it
 //! lets go, so that it lags the other by as much as a test says, whatever
 //! the machine's load.
+//!
+//! Two members over one stream (a packed LRV's halves, M3 plan 15) open
+//! the same lens, told apart by `req.place`, the player stream that
+//! asks. A lens's cost and hold can be keyed by it
+//! ([`Lens::cost_at_place`], [`Lens::hold_at_place`]), so that one member
+//! decodes slower or lags the other; its jitter is drawn from its seed,
+//! the place, and that place's own count of opens, so that each member's
+//! is its own however their opens race, and differs from one reopen to
+//! the next. Every decoder opened is logged with its stream, the place
+//! asked and its frame cost ([`PerStream::charged`]). Under
+//! [`PerStream::ignoring_place`], a control's switch, the place is
+//! dropped before any of it is keyed, as a backend that never read it
+//! would, though the log still names the place asked.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use spherecut_core::{FrameRate, StopToken, Time};
@@ -36,12 +50,15 @@ use spherecut_synth::fake::{Gate, SyntheticBackend, SyntheticClip};
 pub struct Lens {
     /// The frames the lens decodes, at `frame_cost` each.
     pub clip: SyntheticClip,
-    /// The frame cost of the lens's opens by their order, from 0, where
-    /// it isn't the clip's: a decoder reopened slower or faster.
-    pub cost_at_open: Vec<(usize, Duration)>,
+    /// The frame cost of the decoders opened for a place (the request's
+    /// `place`), where it isn't the clip's: one member of two over the
+    /// lens decoding slower or faster.
+    pub cost_at_place: Vec<(usize, Duration)>,
     /// A seed, and the most a frame decoded costs beyond the clip's
     /// frame cost: each frame adds a duration up to it, in
-    /// microseconds, drawn from the seed and the open's order.
+    /// microseconds, drawn from the seed and the open: for a request
+    /// with a place, that place and its own count of opens, else the
+    /// lens's count of opens.
     pub jitter: Option<(u64, Duration)>,
     /// A read error from this frame on: every frame at or after it fails
     /// to come out, as from a file cut off there, while a seek before it
@@ -54,6 +71,9 @@ pub struct Lens {
     pub held_by: Option<Gate>,
     /// The lens hands out no frame past the one this lets go.
     pub hold: Option<Hold>,
+    /// The decoders opened for a place hand out no frame past the one
+    /// its hold lets go, in place of [`Lens::hold`].
+    pub hold_at_place: Vec<(usize, Hold)>,
     /// What [`MediaBackend::track_timing`] answers.
     pub tables: Tables,
 }
@@ -111,12 +131,13 @@ impl Lens {
     pub fn new(clip: SyntheticClip) -> Self {
         Lens {
             clip,
-            cost_at_open: Vec::new(),
+            cost_at_place: Vec::new(),
             jitter: None,
             read_error_at: None,
             open_fails: false,
             held_by: None,
             hold: None,
+            hold_at_place: Vec::new(),
             tables: Tables::Derived,
         }
     }
@@ -147,9 +168,9 @@ impl Lens {
         self
     }
 
-    /// The lens's `open`th open (from 0) decodes at `cost` a frame.
-    pub fn cost_at_open(mut self, open: usize, cost: Duration) -> Self {
-        self.cost_at_open.push((open, cost));
+    /// Each decoder opened for `place` decodes at `cost` a frame.
+    pub fn cost_at_place(mut self, place: usize, cost: Duration) -> Self {
+        self.cost_at_place.push((place, cost));
         self
     }
 
@@ -180,6 +201,13 @@ impl Lens {
     /// The lens hands out no frame past the one `hold` lets go.
     pub fn hold(mut self, hold: &Hold) -> Self {
         self.hold = Some(hold.clone());
+        self
+    }
+
+    /// The decoders opened for `place` hand out no frame past the one
+    /// `hold` lets go, whatever [`Lens::hold`] says.
+    pub fn hold_at_place(mut self, place: usize, hold: &Hold) -> Self {
+        self.hold_at_place.push((place, hold.clone()));
         self
     }
 
@@ -214,13 +242,31 @@ impl Lens {
 pub struct PerStream {
     lenses: Arc<[Lens]>,
     counts: Arc<Counts>,
+    /// The control's switch: `req.place` dropped before anything is
+    /// keyed by it.
+    ignore_place: bool,
 }
 
-/// A count a stream, of every call, failed ones included.
+/// A count a stream, of every call, failed ones included, and the
+/// decoders opened.
 #[derive(Debug)]
 struct Counts {
     opens: Vec<AtomicUsize>,
     timing: Vec<AtomicUsize>,
+    /// The opens of each place a stream was opened for, by the stream
+    /// and the place.
+    place_opens: Mutex<HashMap<(usize, usize), usize>>,
+    /// Each decoder opened, in order.
+    charged: Mutex<Vec<Charge>>,
+}
+
+/// A decoder [`PerStream`] opened: its stream, the place its request
+/// asked for, and the frame cost it decodes at (before its jitter).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Charge {
+    pub stream: usize,
+    pub place: Option<usize>,
+    pub cost: Duration,
 }
 
 impl PerStream {
@@ -229,11 +275,27 @@ impl PerStream {
         let counts = Counts {
             opens: lenses.iter().map(|_| AtomicUsize::new(0)).collect(),
             timing: lenses.iter().map(|_| AtomicUsize::new(0)).collect(),
+            place_opens: Mutex::new(HashMap::new()),
+            charged: Mutex::new(Vec::new()),
         };
         PerStream {
             lenses: lenses.into(),
             counts: Arc::new(counts),
+            ignore_place: false,
         }
+    }
+
+    /// The control's backend: `req.place` dropped before the cost, the
+    /// jitter and the hold are keyed, as by a backend that never read it.
+    /// The charge log still names the place asked.
+    pub fn ignoring_place(mut self) -> Self {
+        self.ignore_place = true;
+        self
+    }
+
+    /// Every decoder opened so far, in order.
+    pub fn charged(&self) -> Vec<Charge> {
+        lock(&self.counts.charged).clone()
     }
 
     /// A camera's two lenses, as streams 0 and 1.
@@ -279,8 +341,16 @@ impl MediaBackend for PerStream {
         req: &VideoRequest,
     ) -> Result<Box<dyn VideoDecode>, MediaError> {
         let stream = req.stream.unwrap_or(0);
+        let place = req.place.filter(|_| !self.ignore_place);
         let lens = self.get(path, stream)?;
         let open = self.counts.opens[stream].fetch_add(1, Ordering::AcqRel);
+        // That place's own count of opens, from 0.
+        let at_place = place.map(|p| {
+            let mut opens = lock(&self.counts.place_opens);
+            let k = opens.entry((stream, p)).or_insert(0);
+            *k += 1;
+            (p, *k - 1)
+        });
         let planted = |what: &str| MediaError::Decode {
             path: path.to_path_buf(),
             reason: format!("stream {stream}: {what}"),
@@ -298,23 +368,40 @@ impl MediaBackend for PerStream {
             return Err(planted("a planted open failure"));
         }
         let mut clip = lens.clip.clone();
-        if let Some(&(_, cost)) = lens.cost_at_open.iter().find(|(k, _)| *k == open) {
+        if let Some(&(_, cost)) =
+            place.and_then(|p| lens.cost_at_place.iter().find(|(k, _)| *k == p))
+        {
             clip.frame_cost = cost;
         }
+        let cost = clip.frame_cost;
         let inner = SyntheticBackend::new(clip).open_video(path, req)?;
         let mut info = inner.info().clone();
         info.index = stream;
+        let hold = match place.and_then(|p| lens.hold_at_place.iter().find(|(k, _)| *k == p)) {
+            Some((_, hold)) => Some(hold.clone()),
+            None => lens.hold.clone(),
+        };
+        lock(&self.counts.charged).push(Charge {
+            stream,
+            place: req.place,
+            cost,
+        });
         Ok(Box::new(LensVideo {
             inner,
             info,
             path: path.to_path_buf(),
             jitter: lens.jitter.map(|(seed, max)| Jitter {
-                state: seed ^ (open as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15),
+                state: match at_place {
+                    Some((p, k)) => {
+                        seed ^ ((p as u64) << 48) ^ (k as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                    }
+                    None => seed ^ (open as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15),
+                },
                 max_us: max.as_micros() as u64,
             }),
             read_error_at: lens.read_error_at,
             decoded: 0,
-            hold: lens.hold.clone(),
+            hold,
             pending: None,
         }))
     }
@@ -337,6 +424,11 @@ impl MediaBackend for PerStream {
             Tables::None => Ok(None),
         }
     }
+}
+
+/// `m` locked, whatever a test that panicked holding it left.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A seeded stream of a frame's extra cost (SplitMix64).

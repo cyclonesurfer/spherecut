@@ -13,13 +13,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use spherecut_core::{Clock, FrameRate, ManualClock};
-use spherecut_media::backend::{FfmpegBackend, HwKind, MediaBackend};
+use spherecut_core::{Clock, FrameRate, ManualClock, Time};
+use spherecut_media::backend::{FfmpegBackend, HwKind, MediaBackend, SeekMode};
 use spherecut_playback::lock::field;
 use spherecut_playback::{
-    CacheBudget, DecoderPreference, LockSpec, LockStatus, LockTest, Player, PlayerConfig,
-    PlayerEvent,
+    CacheBudget, Counter, DecoderPreference, LockSpec, LockStatus, LockTest, Player, PlayerConfig,
+    PlayerEvent, Presented,
 };
+use spherecut_render::readback::{Texels, read_texture};
 use spherecut_synth::fake::Gate;
 use spherecut_synth::media::{PAIR_64_GOP_FAULT, PAIR_64_MATCHED, pairs_64, write_pair};
 use spherecut_testkit::control::must_fail;
@@ -617,16 +618,237 @@ fn timing_is_read_whatever_the_decoder() {
     common::join(player);
 }
 
-#[test]
-#[ignore = "M3.14 unit (a)"]
-fn two_members_over_one_stream_lock_and_show_their_columns() {
-    let _time = timed("two_members_over_one_stream_lock_and_show_their_columns");
-    todo!()
+/// A packed proxy's halves of a 128-wide picture, by member: member 1
+/// the left, member 0 the right, as the X5's LRV packs its lenses.
+const HALVES: [(u32, u32); 2] = [(64, 64), (0, 64)];
+
+/// A lens whose picture packs two: 128 x 32.
+fn packed() -> PerStream {
+    PerStream::new(vec![Lens::default().size(128, 32)])
 }
 
+/// The time of the lens's frame `k`.
+fn frame(k: i64) -> Time {
+    FrameRate::FPS_30.frame_to_time(k).unwrap()
+}
+
+/// Each member's slot on screen, read back: plane 0's texels, by member.
+fn slots(p: &Presented) -> Vec<(usize, Texels)> {
+    p.frames
+        .iter()
+        .map(|f| {
+            let texture = f.gpu.plane_texture(0).unwrap();
+            (f.stream, read_texture(common::gpu(), texture, 0).unwrap())
+        })
+        .collect()
+}
+
+/// The check: each member's slot holds frame `n`'s luma in its columns
+/// `HALVES[k]`, 64 wide: member 1's the left half, with `n` in row 0's
+/// first 8 bytes, little-endian, and member 0's the fill, 16 + (37n mod
+/// 220), as `SyntheticBackend` writes them.
+fn shows_halves(slots: &[(usize, Texels)], n: u64) -> Result<(), String> {
+    let luma = |x: u32, y: u32| match (x, y) {
+        (0..8, 0) => n.to_le_bytes()[x as usize],
+        _ => 16 + (n * 37 % 220) as u8,
+    };
+    for (k, t) in slots {
+        let (x0, w) = HALVES[*k];
+        if (t.width, t.height) != (w, 32) {
+            return Err(format!(
+                "member {k}'s slot is {}x{}, not {w}x32",
+                t.width, t.height
+            ));
+        }
+        let want: Vec<u8> = (0..32)
+            .flat_map(|y| (x0..x0 + w).map(move |x| (x, y)))
+            .map(|(x, y)| luma(x, y))
+            .collect();
+        if let Some(at) = (0..want.len()).find(|&i| t.data.get(i) != Some(&want[i])) {
+            return Err(format!(
+                "member {k}'s slot at byte {at} holds {:?}, not frame {n}'s {}",
+                t.data.get(at),
+                want[at]
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Two members over one stream, `[0, 0]` opened locked with a packed
+/// proxy's halves as columns, lock, and each member's slot holds its
+/// half of the frame on screen, 64 wide, at the open's frame and after a
+/// seek. Control: without columns, both slots hold the whole picture,
+/// 128 wide and alike.
 #[test]
-#[ignore = "M3.14 unit (a)"]
+fn two_members_over_one_stream_lock_and_show_their_columns() {
+    let _time = timed("two_members_over_one_stream_lock_and_show_their_columns");
+    let player = player(packed(), DecoderPreference::Software);
+    let path = Path::new(LENSES);
+    // An open of [0, 0] by `columns`: how it settled, what the player
+    // said of its lock, and what the members' slots held at the open's
+    // frame and at frame 7, sought.
+    let open = |columns| {
+        let spec = LockSpec {
+            columns,
+            ..LockSpec::default()
+        };
+        let (status, said) = opened(&player, path, [0, 0], spec, 2);
+        let on_screen = player.present(Instant::now()).expect("the pair on screen");
+        let mut read = vec![(0, slots(&on_screen))];
+        player.seek(frame(7), SeekMode::Exact);
+        let sought = until(WAIT, || {
+            player.present(Instant::now()).filter(|p| pts(p) == [7, 7])
+        })
+        .unwrap_or_else(|| panic!("the seek to 7 never showed: {:?}", snapshot(&player)));
+        read.push((7, slots(&sought)));
+        (status, said, read)
+    };
+    let check = |read: &[(u64, Vec<(usize, Texels)>)]| {
+        read.iter()
+            .try_for_each(|(n, slots)| shows_halves(slots, *n))
+    };
+    let (status, said, read) = open(Some(HALVES));
+    assert_eq!((status, said), (LockStatus::Locked, Vec::new()));
+    check(&read).unwrap();
+
+    // Control: no columns.
+    let (status, said, read) = open(None);
+    assert_eq!((status, said), (LockStatus::Locked, Vec::new()));
+    let why = must_fail("no columns", check(&read));
+    assert_eq!(why, "member 0's slot is 128x32, not 64x32");
+    for (_, slots) in &read {
+        let [(_, a), (_, b)] = &slots[..] else {
+            panic!("{} slots", slots.len())
+        };
+        assert_eq!((a.width, b.width), (128, 128));
+        assert_eq!(a.data, b.data);
+    }
+    common::join(player);
+}
+
+/// What a run of seeks brought, seek by seek: the frame sought, the
+/// events read until it landed, and the frames uploaded by then.
+type Seeks = Vec<(i64, Vec<PlayerEvent>, u64)>;
+
+/// The check of a member's columns past its picture: each seek's frame
+/// failed its upload for member 0 with `"invalid_input"`, none of member
+/// 1's failed and the GPU didn't, and member 1's frames went up, the
+/// frames uploaded rising from `before` with every seek.
+fn each_failed(seeks: &Seeks, before: u64) -> Result<(), String> {
+    let mut last = before;
+    for (k, events, uploaded) in seeks {
+        let failed = events.iter().find_map(|e| match e {
+            PlayerEvent::UploadFailed {
+                stream: 0,
+                time,
+                error,
+            } if *time == frame(*k) => Some(error),
+            _ => None,
+        });
+        match failed {
+            None => {
+                return Err(format!(
+                    "the seek to {k} brought no UploadFailed for member 0"
+                ));
+            }
+            Some(e) if e.code != "invalid_input" => {
+                return Err(format!("member 0's frame {k} failed with {e:?}"));
+            }
+            Some(_) => {}
+        }
+        if let Some(e) = events.iter().find(|e| {
+            matches!(e, PlayerEvent::UploadFailed { stream, .. } if *stream != 0)
+                || matches!(e, PlayerEvent::GpuFailed { .. })
+        }) {
+            return Err(format!("the seek to {k} brought {e:?}"));
+        }
+        if *uploaded <= last {
+            return Err(format!(
+                "the frames uploaded stood at {last} over the seek to {k}"
+            ));
+        }
+        last = *uploaded;
+    }
+    Ok(())
+}
+
+/// A member's columns past its picture, `(100, 64)` of a 128-wide one,
+/// fail each of its frames that comes up, with `UploadFailed` and
+/// `"invalid_input"`, while the other member's go up: over 8 seeks on the
+/// paused clock to 8 frames other than the open's, since the upload pass
+/// tries a stream's few frames about the playhead once each, and the pair,
+/// never shown, can't play. Control: the halves inside the picture, each
+/// seek waited for until the pair shows its frame, bring no failure.
+#[test]
 fn columns_past_the_picture_fail_each_frame_of_their_member() {
     let _time = timed("columns_past_the_picture_fail_each_frame_of_their_member");
-    todo!()
+    let player = player(packed(), DecoderPreference::Software);
+    let path = Path::new(LENSES);
+    let uploaded = || player.perf().count(Counter::FramesUploaded);
+    // An open of [0, 0] with `columns`, then a seek to each of 8 frames:
+    // how the lock settled, what the player said of it, the frames
+    // uploaded once the open landed, and what each seek brought, each
+    // waited for until `landed` says it has, given the frame sought and
+    // the events it brought, or failing after `WAIT`.
+    let run = |columns: [(u32, u32); 2], landed: &dyn Fn(i64, &[PlayerEvent]) -> bool| {
+        said(&player);
+        let spec = LockSpec {
+            columns: Some(columns),
+            ..LockSpec::default()
+        };
+        let mut last = uploaded();
+        player.open_locked(path.to_path_buf(), [0, 0], spec);
+        let status = settled(&player);
+        let mut told = Vec::new();
+        let mut seeks: Seeks = Vec::new();
+        for k in [0, 3, 7, 11, 15, 19, 23, 26, 29] {
+            if k > 0 {
+                player.seek(frame(k), SeekMode::Exact);
+            }
+            let mut events = Vec::new();
+            let got = until(WAIT, || {
+                events.extend(player.events());
+                (landed(k, &events) && uploaded() > last).then(uploaded)
+            });
+            let up = got.unwrap_or_else(|| {
+                panic!(
+                    "the seek to {k} never landed: {events:?}, {:?}",
+                    snapshot(&player)
+                )
+            });
+            events.extend(player.events());
+            told.extend(of_lock(events.clone()));
+            seeks.push((k, events, up));
+            last = up;
+        }
+        let (open, seeks) = seeks.split_first().map(|(o, s)| (o.2, s.to_vec())).unwrap();
+        (status, told, open, seeks)
+    };
+    // Member 0's frame `k` failed its upload.
+    let failed = |k: i64, events: &[PlayerEvent]| {
+        events.iter().any(
+            |e| matches!(e, PlayerEvent::UploadFailed { stream: 0, time, .. } if *time == frame(k)),
+        )
+    };
+    let (status, said, before, seeks) = run([(100, 64), (0, 64)], &failed);
+    assert_eq!((status, said), (LockStatus::Locked, Vec::new()));
+    assert_eq!(seeks.len(), 8);
+    each_failed(&seeks, before).unwrap();
+
+    // Control: the halves inside the picture, each seek waited for until
+    // the pair shows its frame.
+    let shows = |k: i64, _: &[PlayerEvent]| {
+        player
+            .present(Instant::now())
+            .is_some_and(|p| pts(&p) == [k, k])
+    };
+    let (status, said, before, seeks) = run(HALVES, &shows);
+    assert_eq!((status, said), (LockStatus::Locked, Vec::new()));
+    let why = must_fail(
+        "the columns inside the picture",
+        each_failed(&seeks, before),
+    );
+    assert_eq!(why, "the seek to 3 brought no UploadFailed for member 0");
+    common::join(player);
 }
