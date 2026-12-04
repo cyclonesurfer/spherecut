@@ -63,10 +63,11 @@ use spherecut_testkit::control::must_fail;
 /// The binary's budget, in seconds: its share of M3 plan 19.6's "LRV
 /// ≤ 5 s" row is 2.5 s, which its windows can't meet on lavapipe. Set
 /// from three runs of the binary alone on the cloud machine (4 cores,
-/// lavapipe), its tests side by side: 23.80, 21.09 and 21.86 s (real
-/// 24.18, 21.49 and 22.26 s), the largest plus 20 %, rounded up. It is
-/// printed against, never enforced.
-const BUDGET_S: f64 = 29.0;
+/// lavapipe), its tests side by side, since W3 presses Estimate distance
+/// and the lookup writes its unfit fixture: 25.70, 24.50 and 24.82 s
+/// (real 26.19, 24.91 and 25.28 s), the largest plus 20 %, rounded up.
+/// It is printed against, never enforced.
+const BUDGET_S: f64 = 31.0;
 
 /// When the binary's first test began.
 static BEGAN: OnceLock<Instant> = OnceLock::new();
@@ -771,11 +772,14 @@ fn an_lrv_opened_alone_is_flat_and_offers_its_master() {
 
 /// The lookup (M3 plan 15, D71, D80), on the binary's own fixtures and
 /// with no window: an LRV that isn't beside its master, one paired by
-/// name only, two verified (at r 1 and r 2), an LRV beside its master
-/// and one alone, each with the words `missing_notice` gives it toggled.
+/// name only, one verified but unfit (its master at 89.91, 3 × its
+/// 29.97, in `fit`'s words), two verified (at r 1 and r 2), an LRV
+/// beside its master and one alone, each with the words
+/// `missing_notice` gives it toggled.
 ///
-/// Control: a test-side look that takes an LRV paired by name only as
-/// verified must fail the table.
+/// Controls: test-side looks that take an LRV paired by name only as
+/// verified, and the unfit one as playing in its master's place, must
+/// each fail the table.
 #[test]
 fn look_finds_missing_name_only_unfit_and_verified() {
     let _t = timed("look_finds_missing_name_only_unfit_and_verified");
@@ -783,6 +787,7 @@ fn look_finds_missing_name_only_unfit_and_verified() {
     let (master, lrv) = (files.master.clone(), files.lrv.clone().unwrap());
     let fast = common::insv_lrv_5994();
     let name_only = common::name_only_lrv();
+    let unfit = common::insv_lrv_unfit();
     let lone = common::lone_lrv();
     let small = common::insv_small();
     let lrv_name = "LRV_20250101_120000_01_002.lrv";
@@ -810,6 +815,13 @@ fn look_finds_missing_name_only_unfit_and_verified() {
             Found::NameOnly {
                 name: lrv_name.into(),
                 why,
+            },
+        ),
+        (
+            unfit.master.clone(),
+            Found::Unfit {
+                name: lrv_name.into(),
+                why: "its rate, 29.97 fps, isn't the master's 89.91 fps over 1, 2 or 4".into(),
             },
         ),
         (
@@ -876,6 +888,17 @@ fn look_finds_missing_name_only_unfit_and_verified() {
         finds(&trusting, &rows),
     );
     eprintln!("the verified check skipped: {why}");
+
+    // Control: a look that skips the fit.
+    let unfitted = |report: &mut ProbeReport, path: &Path| match proxy::look(report, path) {
+        Found::Unfit { .. } => trusted(path),
+        found => found,
+    };
+    let why = must_fail(
+        "a look that takes an unfit LRV as playing in its master's place",
+        finds(&unfitted, &rows),
+    );
+    eprintln!("the fit skipped: {why}");
 }
 
 // The tests' own helpers.
@@ -1556,9 +1579,10 @@ fn finds(
     Ok(())
 }
 
-/// The LRV beside the master at `path` taken as verified, its picture
-/// and frames read by the test's own probe and `proxy::fit`, with no
-/// check of its records: the control's look.
+/// The LRV beside the master at `path` taken as verified and fit, its
+/// picture read by the test's own probe and its frames `proxy::fit`'s at
+/// 29.97 and 30 frames on both sides, with no check of its records or of
+/// its rate against its master's: the controls' look.
 fn trusted(path: &Path) -> Found {
     let lrv = spherecut_camera::insta360::companions(path)
         .lrv

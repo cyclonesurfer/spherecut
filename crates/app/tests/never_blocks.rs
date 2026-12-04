@@ -22,9 +22,9 @@
 //! directory (M3.16, tests/never_blocks_profile.rs), which M3 plan
 //! amendment 14 put in a binary of its own for that cause; and the Stitch
 //! pane's Exposure line over a slow exposure analysis (M3.15,
-//! tests/never_blocks_exposure.rs), for the same cause; and an .insv
-//! beside its LRV with the proxy toggled off and on (M3.14,
-//! tests/never_blocks_proxy.rs), for the same cause.
+//! tests/never_blocks_exposure.rs) and an .insv beside its LRV with the
+//! proxy toggled off and on (M3.14, tests/never_blocks_proxy.rs), both
+//! for the same cause.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

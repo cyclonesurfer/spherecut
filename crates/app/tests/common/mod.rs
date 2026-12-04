@@ -16,9 +16,9 @@ use spherecut_app::smoke::{SmokeArgs, SmokeDriver};
 use spherecut_app::viewer::{DrawKey, ViewerResources};
 use spherecut_app::{AppParts, DoctorRun, Settings, SpherecutApp};
 use spherecut_camera::insta360::known;
-use spherecut_core::FrameRate;
 use spherecut_core::project::{AnyValue, Edit, Orient, Orientation, Project, file};
 use spherecut_core::video::VideoPlanes;
+use spherecut_core::{FrameRate, Rational};
 use spherecut_core::{StopToken, SystemClock, Time};
 use spherecut_export::{Decoder, Export, ExportJob, Report};
 use spherecut_media::backend::{
@@ -197,6 +197,29 @@ pub fn insv_lrv_5994() -> &'static InsvFiles {
             ..lrv_spec()
         };
         written("insv_lrv_5994()", &spec, "insv-lrv-5994")
+    })
+}
+
+/// [`insv_lrv`]'s at 89.91: a master of 7 frames, its records of the
+/// same length, beside its LRV of 3 frames at 29.97, ⌈7 / 3⌉, verified as
+/// made from its master but unfit, since 3 isn't a ratio the proxy plays
+/// (1, 2 or 4, `proxy::fit`). For the lookup's unfit row (M3 plan 15).
+/// Written once a binary, into a folder of its own.
+pub fn insv_lrv_unfit() -> &'static InsvFiles {
+    static FILES: OnceLock<InsvFiles> = OnceLock::new();
+    FILES.get_or_init(|| {
+        let small = InsvSpec::small();
+        let rate = FrameRate::new(Rational::new(90_000, 1001).unwrap()).unwrap();
+        let frames = 7;
+        let records =
+            Records::x5_like(std::slice::from_ref(&x5_like()), &small.calib, frames, rate);
+        let spec = InsvSpec {
+            rate,
+            frames,
+            records,
+            ..lrv_spec()
+        };
+        written("insv_lrv_unfit()", &spec, "insv-lrv-unfit")
     })
 }
 
