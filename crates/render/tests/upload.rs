@@ -786,13 +786,15 @@ fn both_upload_paths_fill_a_slot_alike() {
 fn a_columns_upload_is_its_cut_outs_byte_for_byte() {
     // M3 plan 15's crop: a Columns view of a frame uploads, through both
     // paths, as a frame holding only its columns does, every level of
-    // every plane, for 4:2:0 layouts of 8 and 10 bits and planar RGB (whose
-    // views may start on an odd column); at a size whose rows the belt
-    // copies one by one and at one whose rows it copies at once.
+    // every plane, for 4:2:0 layouts of 8 and 10 bits, I422 (whose chroma
+    // is halved across but not down, so its views' first columns and
+    // widths go by the subsampling across) and planar RGB (whose views may
+    // start on an odd column); at a size whose rows the belt copies one by
+    // one and at one whose rows it copies at once.
     let gpu = gpu();
     let mut uploaders = [UploadPath::WriteTexture, UploadPath::StagingBelt]
         .map(|path| (path, Uploader::with_path(gpu, path)));
-    for kind in [Kind::Nv12, Kind::I420, Kind::P010, Kind::Gbrp] {
+    for kind in [Kind::Nv12, Kind::I420, Kind::I422, Kind::P010, Kind::Gbrp] {
         for (size, pad) in [((140u32, 34u32), 34usize), ((512, 33), 0)] {
             let frame = noise(kind, size, pad, 61);
             let half = size.0 / 2;
@@ -821,9 +823,10 @@ fn a_columns_upload_is_its_cut_outs_byte_for_byte() {
         }
     }
 
-    // The refusals: an odd first column or width under 4:2:0, a width of
-    // 0 and a view past the picture.
-    for kind in [Kind::Nv12, Kind::I420, Kind::P010] {
+    // The refusals: an odd first column or width under 4:2:0 and I422
+    // (whose view from column 2 is taken above, at 512 wide), a width of 0
+    // and a view past the picture.
+    for kind in [Kind::Nv12, Kind::I420, Kind::I422, Kind::P010] {
         let frame = noise(kind, (140, 34), 34, 61);
         for (x0, width) in [(1, 68), (2, 67), (0, 0), (70, 72), (u32::MAX - 1, 4)] {
             let e = upload::Columns::new(&frame, x0, width).unwrap_err();
