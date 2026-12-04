@@ -18,9 +18,9 @@
 //! player exactly to the master clip time less the lateness
 //! (`proxy::to_player`), where media's exact seek shows the frame with
 //! the greatest pts at or before it, and reads every time back on the
-//! master's grid (`AppState::clock_info`, `proxy::master_frame_at`); W3
-//! holds the frame it shows to [`lrv_frame_at`]. They decode nothing and
-//! read no file.
+//! master's grid (`AppState::clock_info`, `proxy::master_frame_at`,
+//! `proxy::frame_time`); W3 holds the frame it shows to
+//! [`lrv_frame_at`]. They decode nothing and read no file.
 
 use spherecut_camera::insta360::known;
 use spherecut_core::project::DualFisheye;
@@ -98,12 +98,13 @@ pub fn master_frame_of(j: u64, f: LrvFrames) -> u64 {
 /// first frame is shown, 0 by the tables and, by the pixels, what
 /// `lrv_matches_master`'s record says. The sign is the one the window
 /// writes in `proxy::to_player`, `proxy::to_proxy`'s seek,
-/// `AppState::clock_info` and `proxy::master_frame_at`; a change to it
-/// changes all five. `None` before the LRV's first frame; its last frame
-/// at and after that frame's time. Never by index: at 59.94 and 119.88
-/// the LRV holds a half and a quarter of its master's frames. `None` too
-/// for an LRV of no frames, and when `t` − `offset` or its frame doesn't
-/// fit in core's exact time (an overflow, which no clip's times reach).
+/// `AppState::clock_info`, `proxy::master_frame_at` and
+/// `proxy::frame_time`; a change to it changes all six. `None` before
+/// the LRV's first frame; its last frame at and after that frame's time.
+/// Never by index: at 59.94 and 119.88 the LRV holds a half and a
+/// quarter of its master's frames. `None` too for an LRV of no frames,
+/// and when `t` − `offset` or its frame doesn't fit in core's exact time
+/// (an overflow, which no clip's times reach).
 pub fn lrv_frame_at(t: Time, lrv: FrameRate, count: u64, offset: Time) -> Option<u64> {
     let last = count.checked_sub(1)?;
     let since = t.checked_sub(offset).ok()?;
