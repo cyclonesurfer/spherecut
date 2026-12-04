@@ -27,7 +27,9 @@ opens each of Pat's seven pairs, `VID_20261022_*_00_004.insv` to `_010.insv` wit
 `samples::master_in` and `samples::lrv_in`, as the window's proxy opens them: the master's source
 by `camera_source`, its rig at the master's sides and the LRV's at [832, 832], and each half of
 the packed LRV by `media::lrv::columns_for`, which gave `[(832, 832), (0, 832)]` on every pair
-(the X5 row's `lrv_half_track` `[1, 0]`: track 1 on the left). At 20 instants a pair
+(the X5 row's `lrv_half_track` `[1, 0]`: track 1 on the left; the window's reopen takes its
+columns the same way, and its first switch, which can come before the project exists, from the same
+half rule, `media::lrv::columns`, on the probe's camera). At 20 instants a pair
 (`twenty_instants`: on 004 to 007 each group of pictures its share of the twenty by its length,
 its keyframe first and the rest spread over it; on 008 to 010 ten whole groups of pictures
 spread from the first to the last, each its keyframe and frame 15), each LRV frame is matched to its master
@@ -271,5 +273,3 @@ two stitched, at offset 0.
 | 18 | 825 | 27.527500 | 825 | 27.527500 | 0.889175 |
 | 19 | 930 | 31.031000 | 930 | 31.031000 | 0.842209 |
 | 20 | 945 | 31.531500 | 945 | 31.531500 | 0.850418 |
-
-20 instants; columns [(832, 832), (0, 832)]

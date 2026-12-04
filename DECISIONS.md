@@ -14261,15 +14261,27 @@ What, as `crates/media`, `crates/render`, `crates/playback` and
   to 88 ms in three legs on 2026-12-04, and its controls, camera's
   `read_trailer` and `proxy::look` on the marked thread, each panic.
 - **A lock group of two members over the LRV's one stream.** The switch
-  (`proxy::tick`, once the making has read the master pair's infos)
-  opens `open_locked(lrv, [stream, stream], LockSpec { columns })`, the
-  plan's `[0, 0]`, each member decoding the stream and keeping its half:
-  `media::lrv::columns_for` gives each member's columns from the
-  source's tracks, the camera file's lens streams and the table's
-  `lrv_half_track`, the X5 row's `[1, 0]` putting track 1 on the left
-  and track 0 on the right (`[(832, 832), (0, 832)]` for tracks `[0,
-  1]` at side 832, held by
-  `columns_follow_the_x5_rows_half_order_in_both_source_orders`). Each
+  (`proxy::tick`, once the master pair has opened, both lenses' infos
+  are in and the making isn't still waiting for its first lens, which
+  can be before the project exists: on W1's fixture it is) opens
+  `open_locked(lrv, [stream, stream], LockSpec { columns })`, the
+  plan's `[0, 0]`, each member decoding the stream and keeping its half.
+  Each member's columns come from media's half rule,
+  `media::lrv::columns`, over the camera file's lens streams and the
+  camera table's `lrv_half_track`, the X5 row's `[1, 0]` putting track 1
+  on the left and track 0 on the right (`[(832, 832), (0, 832)]` for
+  tracks `[0, 1]` at side 832, held by
+  `columns_follow_the_x5_rows_half_order_in_both_source_orders`), by
+  one of two callers in `proxy::halves`: with no project yet, the first
+  switch's, the probe's camera looked up in the table (`known::lookup`)
+  and the tracks taken in the order the pair opened in; with the
+  project, a reopen's (the toggle, the Settings row), through
+  `media::lrv::columns_for` on the project's camera source. W1 holds
+  the first switch's columns by the lens each member shows (its step 3,
+  on the fixture's corner codes) and a reopen's against them (its
+  control (b)); with `columns_for`'s halves swapped by hand, W1 failed
+  only at control (b), its rung and steps 1 and 3 passing, since the
+  first switch doesn't call `columns_for`. Each
   member's half goes into a slot of its own through
   `render::upload::Columns`, a view of the frame's columns, and the two
   show all or none by `pick_pair`. The upload pass reads each member's
