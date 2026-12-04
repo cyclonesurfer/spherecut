@@ -10,7 +10,7 @@ with FFmpeg: in software, or on the GPU through Vulkan Video or VA-API.
 It runs offline: no accounts, no telemetry, no network access.
 
 **Status: early.** M3, stitching a camera's raw files, is under way:
-M3.0 to M3.11, M3.13, M3.15 and M3.16 are in: an Insta360 X5's file stitches, on the
+M3.0 to M3.11 and M3.13 to M3.16 are in: an Insta360 X5's file stitches, on the
 GPU, in the viewer and in its exports from the window,
 `spherecut render` and agents, with a Stitch pane to tune it (a seam
 number with its biggest term and a hint, from Measure seam and from
@@ -23,7 +23,10 @@ Auto, whose analysis of the clip waits while the viewer plays, and
 which a new camera project starts by itself, since Pat's takes made
 Auto the default, M3.15), and the geometry M3.6's fit on two of Pat's
 clips left it,
-which is provisional until two more takes settle it (M3.12). M0
+which is provisional until two more takes settle it (M3.12). An X5's
+8K take scrubs and seeks on its LRV, the camera's low-resolution copy
+beside it: the same stitch at 832 a lens, every frame number the
+master's (M3.14, DECISIONS D71). M0
 (foundations) is done. M1 (the viewer) is done, its last hardware rows
 waiting on huginn's run. M2 (reframing and export) has all its code in
 (M2.1 to M2.10); the project format (Pat's call), and huginn's 4K30
@@ -37,11 +40,18 @@ today:
   fisheye or as a tiny planet, stepped frame by frame and scrubbed. It
   checks your codecs and GPU at startup and shows the fixes it finds.
   F3 shows the performance overlay, and File ▸ Settings keeps the cache,
-  decoder, filter, slots and A/V offset. An Insta360 X5's raw file plays
+  decoder, filter, slots, A/V offset and whether to play the LRV ("Play
+  the LRV when present"). An Insta360 X5's raw file plays
   stitched, its two lenses always at the same moment of the clip (M3.8,
   DECISIONS D67), with the geometry M3.6's fit left the camera, which is
   provisional until two more takes settle it (M3.12), so seams may show
-  (M3.10, DECISIONS D70). View ▸ Raw lenses shows its lenses flat, side by
+  (M3.10, DECISIONS D70). With its LRV beside it, verified as its copy,
+  it plays the LRV, stitched the same way, every frame number, mark and
+  step the master's, while View ▸ "Proxies (LRV)" is on, as it is at
+  first (M3.14, DECISIONS D71); an LRV opened alone shows flat, its
+  halves side by side, with "Open the master" when its master is beside
+  it (D80); an export, `spherecut render` and agents read the master.
+  View ▸ Raw lenses shows its lenses flat, side by
   side, and the Stitch tab shows each lens's numbers and the seam's
   width and distance, every change one undo step, and a seam view of
   where the lenses blend, which edits nothing. Its Measure seam, once
@@ -345,7 +355,8 @@ dragging the bar under the picture scrubs. F3 shows the overlay: the
 decode path, each stage's time on the CPU and the GPU, frames shown
 and dropped, the A/V offset, the cache, the slots, memory and the
 audio output. File ▸ Settings changes the cache's budget, the decoder,
-the filter, the GPU slots and the A/V offset at once, and keeps them;
+the filter, the GPU slots, the A/V offset and whether to play the LRV
+at once, and keeps them;
 `--cache-mb` and `SPHERECUT_FRAME_CACHE_MIB` win over the setting. The
 Files pane opens videos (there is no file dialog, and files can't be
 dropped on the window under Wayland). The Info pane shows the file's
