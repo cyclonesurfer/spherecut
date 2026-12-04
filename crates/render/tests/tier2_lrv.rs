@@ -11,7 +11,11 @@
 //! through `lrv::master_frame_of` and read by the master frame's pts
 //! through `lrv::lrv_frame_at` (never by index: at 59.94 and 119.88 the
 //! LRV holds a half and a quarter of the master's frames); both are
-//! decoded in software, the LRV cut into its halves by render's
+//! decoded in software, each frame read by an exact seek to its time
+//! (media's seek decoding forward from where it is when the frame lies in
+//! the group of pictures it is decoding, and seeking otherwise; the
+//! frames each pair's seeks decoded are printed), the LRV cut into its
+//! halves by render's
 //! `Columns`, each pair stitched on lavapipe at unit gains to an equirect
 //! of 1664 × 832, the LRV's own size, so that the master's mips do the
 //! downscale, and compared by `compare::ssim_weighted` under
@@ -29,7 +33,9 @@
 //! never gated: [`GATE`] is `None` until a reviewed change sets it at the
 //! lowest median less 3σ. The test fails only where a control isn't below
 //! the would-be gate, a pair measured fewer than 20 frames, a matched
-//! master frame was missing, or a file wouldn't open.
+//! master frame was missing, or a file wouldn't open. Where clip 9's take
+//! isn't there, its controls are a "not measured" line, never a quiet
+//! pass, and a gated row fails ([`judge_controls`]).
 //!
 //! M3.14's unit (d) runs it here alone, one test at a time, with the
 //! samples at `/home/user/spherecut-samples/insta360-x5`:
@@ -221,6 +227,24 @@ fn holds(median: f64, gate: f64) -> Result<(), String> {
     } else {
         Ok(())
     }
+}
+
+/// The controls' verdict at the would-be `gate` (4.1 rule 1): each
+/// control's median must fall below it, through `must_fail`, which panics
+/// where one holds, each control's line returned; none measured (the
+/// controls' take, [`CONTROL_ROLE`], not there) is an error, which a
+/// gated row fails on and a recorded one notes as not measured, so that
+/// no run passes with its controls unjudged unseen.
+fn judge_controls(gate: f64, controls: &[PairStats]) -> Result<Vec<String>, String> {
+    if controls.is_empty() {
+        return Err(format!(
+            "no control measured: {CONTROL_ROLE}'s take, the controls', wasn't"
+        ));
+    }
+    Ok(controls
+        .iter()
+        .map(|c| format!("{}: {}", c.role, must_fail(&c.role, holds(c.median, gate))))
+        .collect())
 }
 
 /// P-TRK's offset swept on a pair (M3 plan 4.3): the median at each of
@@ -960,14 +984,16 @@ fn lrv_matches_master() {
         }
     }
     assert!(failed.is_empty(), "{name}: {}", failed.join("; "));
-    // Each control falls below the gate this run would set (4.1 rule 1).
-    match gate {
-        Some(gate) => {
-            for c in &controls {
-                let e = must_fail(&c.role, holds(c.median, gate));
-                eprintln!("{name}, control {}: {e}", c.role);
+    // Each control falls below the gate this run would set (4.1 rule 1);
+    // none measured fails a gated row and is noted in a recorded one.
+    match gate.map(|gate| judge_controls(gate, &controls)) {
+        Some(Ok(lines)) => {
+            for line in lines {
+                eprintln!("{name}, control {line}");
             }
         }
+        Some(Err(e)) if GATE.is_some() => panic!("{name}: {e}"),
+        Some(Err(e)) => bench::not_measured(&format!("{name}: controls"), e),
         None => bench::not_measured(&format!("{name}: controls"), "no gate to judge them by"),
     }
 }
@@ -1043,6 +1069,21 @@ fn the_lrv_gate_is_the_lowest_median_less_three_sigma() {
     let wrong = would_be_gate(&as_error, INSTANTS).unwrap();
     let e = must_fail("σ as the median's standard error", the_gate_is(wrong));
     eprintln!("control: {e}");
+    // The controls judged at the gate: two below it are each a line; none
+    // measured is an error naming the controls' take, never a pass.
+    let below: Vec<PairStats> = ["halves swapped", "one frame late"]
+        .iter()
+        .map(|what| PairStats {
+            role: format!("{CONTROL_ROLE}, {what}"),
+            median: gate - 0.1,
+            ..pairs[0].clone()
+        })
+        .collect();
+    let lines = judge_controls(gate, &below).unwrap();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    let e = must_fail("no control measured", judge_controls(gate, &[]));
+    assert!(e.contains(CONTROL_ROLE), "{e}");
+    eprintln!("no control: {e}");
     // The offset sweep on made-up medians: the best offset and its margin
     // over the next best.
     let sweep = offset_sweep(&[made_up(1, 5), made_up(6, 5), made_up(3, 5)]).unwrap();
@@ -1227,4 +1268,9 @@ fn the_lrv_comparison_runs_on_a_synthetic_pair() {
     let swapped = pair_stats("twin, halves swapped", &wrong);
     let e = must_fail("the twin's halves swapped", holds(swapped.median, gate));
     eprintln!("control: {e}");
+    eprintln!(
+        "the twin's exact seeks decoded {} frames for {} instants of three streams",
+        pair.decoded,
+        matched.len()
+    );
 }
