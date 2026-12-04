@@ -206,11 +206,15 @@ pub fn fallback_notice(stream: usize, from: &str, reason: &str, offer: Option<&s
         None => n.impact(format!("{reason}; playback may be slow")),
         Some(name) => n
             .impact(format!(
-                "{reason}; playback may be slow; its LRV, {name}, would play in real time"
+                "{reason}; playback may be slow{OFFER_HEAD}{name}, would play in real time"
             ))
             .action(NoticeAction::PlayProxy),
     }
 }
+
+/// Where [`fallback_notice`]'s offer begins in its impact, which the
+/// offer's taking back cuts it at.
+const OFFER_HEAD: &str = "; its LRV, ";
 
 /// Whether a notice of `kind` is the player's, raised by an open and gone
 /// with it, so that the switch to or from the proxy takes it down before
@@ -532,16 +536,57 @@ pub(crate) fn ask(s: &mut AppState) {
 }
 
 /// The LRV a fallback's notice offers (M3 plan 9): the verified LRV's
-/// file name, while proxies are off and the lookup verified one for the
-/// file played. None under a proxy, since there is no smaller one.
+/// file name, while proxies are off, the lookup verified one for the
+/// file played and no switch to it is barred ([`barred`]), so that the
+/// offer's button is up only where a press would switch. None under a
+/// proxy, since there is no smaller one.
 pub(crate) fn offer(s: &AppState) -> Option<String> {
-    if s.settings.proxies != Proxies::Off {
+    if s.settings.proxies != Proxies::Off || barred(s) {
         return None;
     }
     let file = s.player_file()?;
     match &s.proxy_found {
         Some((p, Found::Verified(lrv))) if p == file => Some(file_name(&lrv.path)),
         _ => None,
+    }
+}
+
+/// Whether the switch to the LRV of the file the player holds never
+/// comes, whatever the setting: its lenses' lock refused, the master
+/// then staying shown as its lenses with the lock's notice and the
+/// export window's refusal (M3 plan 13.2, 13.5). [`to_proxy`] makes no
+/// switch then, and [`offer`] offers no LRV.
+fn barred(s: &AppState) -> bool {
+    matches!(
+        s.snapshot.lock.as_ref().map(|l| l.status),
+        Some(LockStatus::Refused { .. })
+    )
+}
+
+/// The fallback notices' offers taken back once [`offer`] gives none:
+/// each notice with the offer's button ([`NoticeAction::PlayProxy`])
+/// said again as [`fallback_notice`] says it with no offer, dismissed or
+/// not as it was. The player sends a lens's fallback at its open, before
+/// it settles the pair's lock, so a fallback's notice can offer the LRV
+/// while the lock is pending; once it refuses, this takes the offer back,
+/// and no button is left up that a press would leave playing nothing.
+fn take_back_offers(s: &mut AppState) {
+    if offer(s).is_some() {
+        return;
+    }
+    let offered: Vec<Notice> = s
+        .notices
+        .all()
+        .iter()
+        .filter(|n| n.action == Some(NoticeAction::PlayProxy))
+        .cloned()
+        .collect();
+    for mut n in offered {
+        if let Some(at) = n.impact.rfind(OFFER_HEAD) {
+            n.impact.truncate(at);
+        }
+        n.action = None;
+        s.notices.push(n);
     }
 }
 
@@ -656,13 +701,16 @@ pub(crate) fn sides(s: &AppState) -> Option<[u32; 2]> {
 }
 
 /// The switch to the LRV and back (M3 plan 15, D71), the last step of
-/// the app's tick. An LRV that failed to open first: the master again,
-/// with a notice. Then with proxies on, the switch to the file's verified
-/// LRV once the master pair is what the making read ([`to_proxy`]); with
-/// them off, the master again in the place of a proxy in force. Neither
-/// forgets the file, resets the view, lets the project go or makes an
-/// edit: the project is the master's, made on its info.
+/// the app's tick. First a fallback's offer of the LRV is taken back
+/// where a press would no longer switch ([`take_back_offers`]). Then an
+/// LRV that failed to open: the master again, with a notice. Then with
+/// proxies on, the switch to the file's verified LRV once the master
+/// pair is what the making read ([`to_proxy`]); with them off, the
+/// master again in the place of a proxy in force. Neither forgets the
+/// file, resets the view, lets the project go or makes an edit: the
+/// project is the master's, made on its info.
 pub(crate) fn tick(s: &mut AppState) {
+    take_back_offers(s);
     if failed(s) {
         return;
     }
@@ -717,18 +765,17 @@ fn failed(s: &mut AppState) -> bool {
 /// verified an LRV for that file, no proxy is in force or failed for it,
 /// the pair's lenses have locked, and the making has read the master's
 /// info (both lenses' infos in and the making past its wait). A lock
-/// still pending waits; a refused one never switches, so the master
-/// stays shown as its lenses with the lock's notice, and the export
-/// window's refusal stands (M3 plan 13.2, 13.5), where the LRV's group,
-/// whose members share one stream, would always lock and hide both.
-/// `Controls::make_from_the_proxy` skips both waits, the lock's and the
-/// making's, never a refusal: the control (b) it serves
+/// still pending waits; a refused one never switches ([`barred`]), so
+/// the master stays shown as its lenses with the lock's notice, and the
+/// export window's refusal stands (M3 plan 13.2, 13.5), where the LRV's
+/// group, whose members share one stream, would always lock and hide
+/// both. `Controls::make_from_the_proxy` skips both waits, the lock's
+/// and the making's, never a refusal: the control (b) it serves
 /// (`the_proxys_steps_marks_and_media_are_the_masters`) passed when it
 /// waited for the lock, its switch then coming after the making's read.
-/// The
-/// LRV opens as a group of two members over its one stream, each showing
-/// its half's columns in the source's order, at the time the master was
-/// at, playing if it played.
+/// The LRV opens as a group of two members over its one stream, each
+/// showing its half's columns in the source's order, at the time the
+/// master was at, playing if it played.
 fn to_proxy(s: &mut AppState) {
     let Some((master, tracks)) = s.camera_pair.clone() else {
         return;
@@ -746,10 +793,8 @@ fn to_proxy(s: &mut AppState) {
     let master_info = info(tracks[0]).cloned();
     let side = |track: usize| info(track).map(|i| i.size.0);
     let master_sides = side(tracks[0]).zip(side(tracks[1])).map(|(a, b)| [a, b]);
-    let lock = s.snapshot.lock.as_ref().map(|l| l.status);
-    let refused = matches!(lock, Some(LockStatus::Refused { .. }));
-    let locked = lock == Some(LockStatus::Locked);
-    if refused || !(locked || s.controls.make_from_the_proxy) {
+    let locked = s.snapshot.lock.as_ref().map(|l| l.status) == Some(LockStatus::Locked);
+    if barred(s) || !(locked || s.controls.make_from_the_proxy) {
         return;
     }
     let read = master_info.is_some() && info(tracks[1]).is_some() && !s.reframe.making_opening();
@@ -848,10 +893,17 @@ pub(crate) fn master_rig(s: &AppState) -> Option<Rig> {
 /// camera's table ([`columns_of`]): the camera the master's probe read
 /// (its model and firmware, the trailer's fields 2 and 3, which a
 /// project made of it copies into its source) and the file's lens
-/// streams. The one path, before the project is made and after: the
-/// order the pair opened in is the source's (a new pair's lenses, which
-/// its source takes, or a project's `tracks`, which its reopen opens
-/// in). `None` while there is nothing to cut them by (the probe hasn't
+/// streams. The one path, before the project is made and after. Where
+/// the project's source is the file's camera source, or there is no
+/// project yet, the order the pair opened in is the source's (a new
+/// pair's lenses, which its source takes, or a project's `tracks`, which
+/// its reopen opens in); for a project of the file under another source
+/// (Treat as equirect, an EAC pair, a camera source naming other
+/// tracks), the window opens the file's lens streams in the file's
+/// order, the halves are cut for them, and the LRV plays shown raw, as
+/// the lenses were (`AppState::stitched` stitches a proxy only when the
+/// tracks it was opened for are a camera source's).
+/// `None` while there is nothing to cut them by (the probe hasn't
 /// answered for `master`, or named no lens streams, as no camera pair
 /// opens without them), `Some(None)` when the rule gives none.
 fn halves(
@@ -909,17 +961,23 @@ fn let_go_of_the_open(s: &mut AppState) {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    use std::sync::{Arc, OnceLock};
 
     use spherecut_core::{FrameRate, Rational, Rounding, Time};
+    use spherecut_media::backend::FfmpegBackend;
     use spherecut_media::doctor::Severity;
     use spherecut_media::lrv::LrvFrames;
+    use spherecut_playback::{LockSnapshot, LockStatus, PlayerConfig};
+    use spherecut_render::{AdapterChoice, Gpu};
     use spherecut_testkit::control::must_fail;
 
     use super::{
         Found, Lrv, NO_LRV, NO_PROXY, failed_notice, fallback_notice, fit, master_frame_at,
-        missing_notice, per_open,
+        missing_notice, offer, per_open, tick,
     };
+    use crate::app::{AppParts, AppState, DoctorRun, DoctorState, SpherecutApp};
     use crate::notices::{Notice, NoticeAction, NoticeKind};
+    use crate::settings::{Proxies, Settings};
 
     /// A frame-of-time rule: the master frame at the player's `clock`
     /// with the LRV's lateness `offset`, at `rate`.
@@ -1340,5 +1398,102 @@ mod tests {
             )
         );
         fits(&fit).unwrap();
+    }
+
+    /// An app on lavapipe with no file, as profile.rs's tests build one,
+    /// its doctor's check taken as lost.
+    fn app() -> SpherecutApp {
+        static GPU: OnceLock<Gpu> = OnceLock::new();
+        let gpu = GPU.get_or_init(|| Gpu::headless(&AdapterChoice::Cpu).expect("lavapipe"));
+        let mut app = SpherecutApp::new(AppParts {
+            gpu: gpu.clone(),
+            backend: Arc::new(FfmpegBackend::new()),
+            clock: Arc::new(spherecut_core::SystemClock::new()),
+            audio: None,
+            repaint: None,
+            config: PlayerConfig::default(),
+            doctor: DoctorRun::Never,
+            list_dirs: false,
+            settings: Settings::default(),
+            cache_override: None,
+            tree: None,
+            open: Vec::new(),
+        });
+        app.state.doctor = DoctorState::Lost;
+        app
+    }
+
+    /// Each lens's Fallback notice as [`fallback_notice`] gives it, with
+    /// the LRV `offer`'s offer or none; lens 1's dismissed.
+    fn lenses_fell_back(offer: Option<&str>) -> [Notice; 2] {
+        [0, 1].map(|stream| {
+            let mut n = fallback_notice(stream, "VA-API", "the decoder failed", offer);
+            n.dismissed = stream == 1;
+            n
+        })
+    }
+
+    /// Whether the app's Fallback notices are `want`'s, each as said and
+    /// dismissed or not.
+    fn fallbacks_are(s: &AppState, want: &[Notice; 2]) -> Result<(), String> {
+        for w in want {
+            match s.notices.get(&w.kind) {
+                Some(n) if n == w => {}
+                other => return Err(format!("{:?} is {other:?}, not {w:?}", w.kind)),
+            }
+        }
+        Ok(())
+    }
+
+    /// [`offer`] and [`tick`]'s taking back of an offer (the M3.14 fix
+    /// round's review of L1's fix, which made a refused lock's master
+    /// never switch): with proxies off and an LRV verified for the master
+    /// the player holds, a lock still pending or locked offers the LRV
+    /// and leaves each lens's offer up through a tick; a lock refused
+    /// offers none, and the tick takes back each lens's offer raised
+    /// while it was pending, the notice said as it is with no offer and
+    /// no button, dismissed or not as it was, so no "Play the LRV" is
+    /// left up that a press would leave playing nothing.
+    ///
+    /// Controls: the pending and locked rows' notices fail the check that
+    /// the offers were taken back, and the refused row's fail the check
+    /// that they stand.
+    #[test]
+    fn a_refused_lock_offers_no_lrv_and_takes_its_offer_back() {
+        let name = "LRV_20250101_120000_01_002.lrv";
+        let master = PathBuf::from("/clips/VID_20250101_120000_00_002.insv");
+        let mut app = app();
+        let s = &mut app.state;
+        s.settings.proxies = Proxies::Off;
+        s.proxy_found = Some((master.clone(), verified()));
+        s.snapshot.path = Some(master);
+        let (offered, plain) = (lenses_fell_back(Some(name)), lenses_fell_back(None));
+        for (status, offers) in [
+            (LockStatus::Pending, true),
+            (LockStatus::Locked, true),
+            (LockStatus::Refused { field: "stss" }, false),
+        ] {
+            s.snapshot.lock = Some(LockSnapshot {
+                status,
+                base: None,
+                until: None,
+            });
+            assert_eq!(offer(s), offers.then(|| name.to_owned()), "{status:?}");
+            for n in offered.clone() {
+                s.notices.push(n);
+            }
+            tick(s);
+            let (stand, gone) = if offers {
+                (&offered, &plain)
+            } else {
+                (&plain, &offered)
+            };
+            fallbacks_are(s, stand).unwrap_or_else(|e| panic!("{status:?}: {e}"));
+            let why = must_fail(
+                &format!("{status:?}'s notices read the other way"),
+                fallbacks_are(s, gone),
+            );
+            println!("{status:?}: {why}");
+        }
     }
 }

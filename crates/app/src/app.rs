@@ -454,10 +454,11 @@ pub struct Controls {
     /// `the_proxys_steps_marks_and_media_are_the_masters`. The app never
     /// sets it.
     pub proxy_times_by_lrv: bool,
-    /// The switch to the proxy skips its wait for the making to read the
-    /// master's lens infos, switching as soon as the lookup answers:
-    /// control (b) of `the_proxys_steps_marks_and_media_are_the_masters`.
-    /// The app never sets it.
+    /// The switch to the proxy skips its waits for the master's lenses
+    /// to lock and for the making to read their infos, switching as soon
+    /// as the lookup answers, but never on a refused lock: control (b)
+    /// of `the_proxys_steps_marks_and_media_are_the_masters`. The app
+    /// never sets it.
     pub make_from_the_proxy: bool,
 }
 

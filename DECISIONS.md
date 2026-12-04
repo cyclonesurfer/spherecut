@@ -14368,7 +14368,14 @@ What, as `crates/media`, `crates/render`, `crates/playback` and
   W2's part 2, which hands `PlayerEvent::FellBack` to `AppState::event`,
   since this box has no hardware decoder to fall back from; its control,
   a fallback on a master with no LRV, gives the words it always gave and
-  no button).
+  no button). A master whose lenses' lock is refused is never switched,
+  so its fallback offers nothing; and since the player sends a lens's
+  fallback at its open, before it settles the lock, an offer raised
+  while the lock was pending is taken back once it refuses, the notice
+  said again with no offer and no button
+  (`a_refused_lock_offers_no_lrv_and_takes_its_offer_back`, and
+  `a_master_whose_lenses_dont_lock_stays_its_lenses`, whose control,
+  `insv_lrv`'s master, keeps both offers).
 - **The seam's tools.** Measure seam is off under a proxy, its reason
   "Turn proxies off to measure the seam" (`PROXY_MEASURE`,
   `measure_seam_says_turn_proxies_off`); Estimate distance stays, since

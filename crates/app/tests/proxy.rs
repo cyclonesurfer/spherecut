@@ -781,10 +781,17 @@ fn an_lrv_opened_alone_is_flat_and_offers_its_master() {
 /// holds the master with its lock refused on "stss", the LockRefused
 /// notice is up, the view is raw (its lenses, not stitched), and the
 /// export window shows the export's refusal of the pair in its words for
-/// "stss" with Start off.
+/// "stss" with Start off. With proxies then off, a decoder's fallback
+/// offers no LRV, and lens 1's notice offering it, as one raised while
+/// the lock was pending says it, is said again with no offer and no
+/// button a step later: no "Play the LRV" is left up that a press would
+/// leave playing nothing (the fix round's review of L1's fix).
 ///
-/// Control: `insv_lrv()`'s master, whose lenses lock, opened in the same
-/// window plays its LRV, and the same check of it fails.
+/// Controls: `insv_lrv()`'s master, whose lenses lock, opened in the same
+/// window with proxies off: its fallback offers the LRV and lens 1's
+/// offer stands a step later, so the check that neither offers fails;
+/// then, proxies on, it plays its LRV, and the check that it is shown as
+/// its lenses and the export window's refusal both fail.
 #[test]
 fn a_master_whose_lenses_dont_lock_stays_its_lenses() {
     let _t = timed("a_master_whose_lenses_dont_lock_stays_its_lenses");
@@ -814,15 +821,56 @@ fn a_master_whose_lenses_dont_lock_stays_its_lenses() {
     let words = Refusal::LensesDontLock { field: "stss" }.message(master);
     export_refuses(&mut h, &words).unwrap();
     eprintln!("the export window: {words}");
+    // With proxies off, no fallback offers the LRV, which a press would
+    // leave playing nothing: neither one raised now, nor one raised
+    // while the lock was pending, which a step takes back.
+    let name = file_name(lrv);
+    toggle(&mut h, false);
+    let now = fell_back(&mut h);
+    says_offer(&now, None).unwrap();
+    let pending = fell_back_while_pending(&mut h, &name);
+    says_offer(&pending, None).unwrap();
+    let why = must_fail(
+        "a refused lock's fallbacks offer the LRV",
+        says_offer(&now, Some(&name)).or_else(|_| says_offer(&pending, Some(&name))),
+    );
+    eprintln!("a refused lock's fallbacks: {why}");
 
-    // Control: a master whose lenses lock plays its LRV.
+    // Control: a master whose lenses lock, opened with proxies off,
+    // offers its LRV on a fallback and keeps an offer raised while its
+    // lock was pending; turned on, it plays its LRV.
+    let name = file_name(files.lrv.as_deref().unwrap());
     open_another(&mut h, &files.master);
+    until_master(&mut h, &files.master);
+    until(
+        &mut h,
+        "insv_lrv()'s LRV verified",
+        |s| matches!(&s.proxy_found, Some((p, Found::Verified(_))) if *p == files.master),
+    );
+    let now = fell_back(&mut h);
+    says_offer(&now, Some(&name)).unwrap();
+    let pending = fell_back_while_pending(&mut h, &name);
+    says_offer(&pending, Some(&name)).unwrap();
+    let why = must_fail(
+        "a lock's fallbacks offer no LRV",
+        says_offer(&now, None).or_else(|_| says_offer(&pending, None)),
+    );
+    eprintln!("a lock's fallbacks: {why}");
+    toggle(&mut h, true);
     common::until_proxied(&mut h);
     let why = must_fail(
         "insv_lrv()'s master shown as its lenses",
         as_its_lenses(&h.state().state, &files.master, "stss"),
     );
     eprintln!("a master whose lenses lock: {why}");
+    let why = must_fail(
+        "a master whose lenses lock: the export window's refusal",
+        export_refuses(
+            &mut h,
+            &Refusal::LensesDontLock { field: "stss" }.message(&files.master),
+        ),
+    );
+    eprintln!("a master whose lenses lock, the export window: {why}");
     finish(h);
 }
 
@@ -830,8 +878,10 @@ fn a_master_whose_lenses_dont_lock_stays_its_lenses() {
 /// with no window: an LRV that isn't beside its master, one paired by
 /// name only, two verified but unfit (one's master at 89.91, 3 × its
 /// 29.97; the other's of 30 frames beside a master whose lens 1 holds
-/// 29, the fewer of its lenses' as M3.15's `read_master` takes them;
-/// each in `fit`'s words), two verified (at r 1 and r 2), an LRV beside
+/// 29, the fewer of its lenses' as M3.15's `read_master` takes them, a
+/// row that rules out lens 0's count alone, the fewer itself held by
+/// media's `a_masters_frames_are_its_fewer_lenses`; each in `fit`'s
+/// words), two verified (at r 1 and r 2), an LRV beside
 /// its master and one alone, each with the words `missing_notice` gives
 /// it toggled.
 ///
@@ -1481,7 +1531,7 @@ fn fell_back(h: &mut H) -> Notice {
     s.event(PlayerEvent::FellBack {
         stream: 0,
         from: HwKind::VaApi,
-        reason: FallbackReason::DeviceUnavailable("the test's device".into()),
+        reason: fallen_for(),
     });
     h.step();
     h.state()
@@ -1490,6 +1540,53 @@ fn fell_back(h: &mut H) -> Notice {
         .get(&NoticeKind::Fallback(0))
         .expect("the fallback's notice")
         .clone()
+}
+
+/// The test's fallbacks' reason.
+fn fallen_for() -> FallbackReason {
+    FallbackReason::DeviceUnavailable("the test's device".into())
+}
+
+/// Lens 1's fallback notice offering the LRV `name`, put up as
+/// `AppState::event` raises it while the lenses' lock is pending (the
+/// player sends a lens's fallback at its open, before it settles the
+/// lock), and the notice one step later.
+fn fell_back_while_pending(h: &mut H, name: &str) -> Notice {
+    let n = proxy::fallback_notice(
+        1,
+        &HwKind::VaApi.to_string(),
+        &fallen_for().to_string(),
+        Some(name),
+    );
+    h.state_mut().state.notices.push(n);
+    h.step();
+    h.state()
+        .state
+        .notices
+        .get(&NoticeKind::Fallback(1))
+        .expect("lens 1's fallback notice")
+        .clone()
+}
+
+/// Whether `n`, a fallback notice of the test's reason, says what
+/// [`proxy::fallback_notice`] says with `offer`: the LRV's words and its
+/// button, or neither.
+fn says_offer(n: &Notice, offer: Option<&str>) -> Result<(), String> {
+    let NoticeKind::Fallback(stream) = n.kind else {
+        return Err(format!("a {:?} notice", n.kind));
+    };
+    let from = HwKind::VaApi.to_string();
+    let want = proxy::fallback_notice(stream, &from, &fallen_for().to_string(), offer);
+    if said(n) == said(&want) {
+        Ok(())
+    } else {
+        Err(format!("{:?}, not {:?}", said(n), said(&want)))
+    }
+}
+
+/// A path's file name.
+fn file_name(path: &Path) -> String {
+    path.file_name().unwrap().to_string_lossy().into_owned()
 }
 
 /// What a notice says: its kind, severity, words and button.
