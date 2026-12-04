@@ -7992,9 +7992,17 @@ settlement):
   (L10, L19), the gate (S3, L27), the offer and the banners, a failed
   LRV's words (L2), the rows on hardware (L7 to L9); D80's lines 3012 to
   3014 (L31), its head (L16), File ▸ Open's path (L29) and S2; dated
-  notes on D25, D31, D40, D67 and D72; ARCHITECTURE.md:98 (L10),
-  README (L30) and perf.md (S3). L32 and L33 were Pat's note's and the
-  pictures' (above).
+  notes on D25, D31, D40, D67 and D72; ARCHITECTURE.md:98 (L10), README
+  (L30) and perf.md (S3). L32 and L33 were Pat's note's and the
+  pictures' (above). Its reviewer's minor and 4 nits (78d7f2f): render's
+  `tests/upload.rs`, called slow from the engine group's one 20.23 s run
+  beside the other lane, measured in turn against f5a2a5e and found
+  unchanged (Measured); the overlay's decode and render lines named as
+  cut too, the "× needed" figures credited to each picture's `.txt`; the
+  toggle times said as the probe's, from the step after the click,
+  beside the click's own; Marker 1 under the Settings window in picture
+  4, shown in picture 5 (Pat's note); and `tier2_lrv`'s range, 1.13 to
+  1.37 s.
 - **Settlements.** S1: one half-rule path, `columns_of` (above). S2:
   D80 keeps "Open the master" (it appears only for a master `look`
   verified, opens it off the UI thread, and W5 holds it with a control
