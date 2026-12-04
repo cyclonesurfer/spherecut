@@ -8,15 +8,18 @@
 //! [832, 832], and each member's half of the packed LRV by
 //! `spherecut_media::lrv::columns_for`. At 20 instants a pair
 //! ([`twenty_instants`]), each LRV frame is matched to its master frame
-//! through `lrv::master_frame_of` and read by the master frame's pts
-//! through `lrv::lrv_frame_at` (never by index: at 59.94 and 119.88 the
-//! LRV holds a half and a quarter of the master's frames); both are
-//! decoded in software, each frame read by an exact seek to its time
-//! (media's seek decoding forward from where it is when the frame lies in
-//! the group of pictures it is decoding, and seeking otherwise; the
-//! frames each pair's seeks decoded are printed), the LRV cut into its
-//! halves by render's
-//! `Columns`, each pair stitched on lavapipe at unit gains to an equirect
+//! through `lrv::master_frame_of` and held to `lrv::lrv_frame_at` at the
+//! master frame's time, the time map on the LRV's nominal grid (its
+//! frames taken to sit at j / rate from 0, as the X5's do), never by
+//! index (at 59.94 and 119.88 the LRV holds a half and a quarter of the
+//! master's frames). Both are decoded in software, each frame read by an
+//! exact seek (media's seek decoding forward from where it is when the
+//! frame lies in the group of pictures it is decoding, and seeking
+//! otherwise; the frames each pair's seeks decoded are printed): the
+//! master's to the middle of its frame, the LRV's to the master frame's
+//! pts, which shows the LRV frame with the greatest pts at or before it,
+//! as the window's player shows it, and must be the matched one. The LRV
+//! is cut into its halves by render's `Columns`, each pair stitched on lavapipe at unit gains to an equirect
 //! of 1664 × 832, the LRV's own size, so that the master's mips do the
 //! downscale, and compared by `compare::ssim_weighted` under
 //! `equirect_coslat`. Per pair it records the 20 SSIMs, their median and
@@ -56,7 +59,7 @@
 //! `the_lrv_gate_is_the_lowest_median_less_three_sigma` (the gate's rule,
 //! strict, "unmeasured" under 20 frames or on a NaN, the controls judged
 //! at the gate in force, and [`GATE`] the record's rule rounded up), the
-//! instants' rule and their match by pts in
+//! instants' rule and their match at the master frame's time in
 //! `twenty_instants_a_pair_meet_their_master_frames_by_pts`, and
 //! `the_lrv_comparison_runs_on_a_synthetic_pair`, which reaches on
 //! synth's twin of a master and its LRV the decode, the cut by `Columns`,
@@ -444,8 +447,9 @@ fn twenty_instants(count: u64, gop: u64) -> Result<Vec<u64>, String> {
 
 /// A take's instants: [`twenty_instants`] of its LRV, each matched to the
 /// master frame `lrv::master_frame_of` gives under `lrv::lrv_frames`'
-/// rule, and checked by pts ([`check_matched`]). An error where the
-/// rates break the frame-count rule or the LRV's count isn't the rule's.
+/// rule, and checked on the time map ([`check_matched`]). An error where
+/// the rates break the frame-count rule or the LRV's count isn't the
+/// rule's.
 fn instants(take: &Take, gop: u64) -> Result<Vec<Matched>, String> {
     let frames = lrv::lrv_frames(take.master_rate, take.master_count, take.lrv_rate)
         .ok_or("the master's rate isn't the LRV's times 1, 2 or 4")?;
@@ -467,9 +471,11 @@ fn instants(take: &Take, gop: u64) -> Result<Vec<Matched>, String> {
 }
 
 /// That each instant's master frame is inside the master and that, at
-/// that frame's time, the time map (`lrv::lrv_frame_at`, the greatest LRV
-/// pts at or before it, offset 0) shows the instant's LRV frame: the
-/// match by pts that a match by index breaks at 59.94 and 119.88.
+/// that frame's time, the time map (`lrv::lrv_frame_at` at offset 0, on
+/// the LRV's nominal grid: its frames taken to sit at j / rate from 0, as
+/// the X5's do) shows the instant's LRV frame: the match by time that a
+/// match by index breaks at 59.94 and 119.88. The LRV's own pts are read
+/// in [`LrvPair::lrv_frame`].
 fn check_matched(take: &Take, matched: &[Matched]) -> Result<(), String> {
     for m in matched {
         if m.master >= take.master_count {
@@ -814,8 +820,9 @@ struct Measured {
 }
 
 /// One pair's twenty instants (M3 plan 15): each LRV frame of
-/// [`instants`] read by its pts at its master frame's time, both decoded
-/// in software, stitched by [`lrv_picture`] and compared by
+/// [`instants`] held to the time map at its master frame's pts and read
+/// by an exact seek there, the greatest LRV pts at or before it, both
+/// decoded in software, stitched by [`lrv_picture`] and compared by
 /// [`instant_ssim`]; the master one master frame either side of it for
 /// [`offset_sweep`]; and, with `controls`, the halves swapped and the
 /// master frame of the next LRV frame. Each master frame is decoded once
@@ -864,8 +871,9 @@ fn measure_pair(
                 .map(|(_, f)| [&*f[0] as &dyn VideoPlanes, &*f[1]])
                 .ok_or(format!("{role}: master frame {i} wasn't decoded"))
         };
-        // The time map: the LRV frame shown at the matched master frame's
-        // time, by its pts.
+        // The time map on the LRV's nominal grid at the matched master
+        // frame's pts; the exact seek below then reads the LRV frame with
+        // the greatest pts at or before it, which must be the same frame.
         let t = decoded
             .iter()
             .find(|(k, _)| *k == m.master)
@@ -873,7 +881,7 @@ fn measure_pair(
             .ok_or(format!("{role}: master frame {} missing", m.master))?;
         if lrv::lrv_frame_at(t, take.lrv_rate, take.lrv_count, Time::ZERO) != Some(m.lrv) {
             return Err(format!(
-                "{role}: master frame {} at {:.6} s isn't matched to LRV frame {} by its pts",
+                "{role}: master frame {} at {:.6} s isn't matched to LRV frame {} by the time map",
                 m.master,
                 t.to_secs_f64(),
                 m.lrv
@@ -1373,9 +1381,10 @@ impl Drop for TempDir {
 
 /// The row's comparison on synth's twin of a master and its LRV
 /// (2 × 384², 30 frames, its LRV 384 × 192, lossless): opened by
-/// [`LrvPair::open`], read at four instants by pts, the LRV cut by
-/// `Columns`, both stitched to a 384 × 192 equirect, the LRV's own size,
-/// and compared by [`instant_ssim`]. Each instant is at least
+/// [`LrvPair::open`], read at four instants, each LRV frame by an exact
+/// seek to its master frame's pts, the LRV cut by `Columns`, both
+/// stitched to a 384 × 192 equirect, the LRV's own size, and compared by
+/// [`instant_ssim`]. Each instant is at least
 /// [`TWIN_FLOOR`] ([`at_least`], so an instant that measured nothing
 /// fails). Controls: the halves swapped fall below the floor, and below
 /// the twin's own would-be gate set from its SSIMs.

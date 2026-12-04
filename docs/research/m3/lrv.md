@@ -27,16 +27,19 @@ opens each of Pat's seven pairs, `VID_20261022_*_00_004.insv` to `_010.insv` wit
 `samples::master_in` and `samples::lrv_in`, as the window's proxy opens them: the master's source
 by `camera_source`, its rig at the master's sides and the LRV's at [832, 832], and each half of
 the packed LRV by `media::lrv::columns_for`, which gave `[(832, 832), (0, 832)]` on every pair
-(the X5 row's `lrv_half_track` `[1, 0]`: track 1 on the left; the window's reopen takes its
-columns the same way, and its first switch, which can come before the project exists, from the same
-half rule, `media::lrv::columns`, on the probe's camera). At 20 instants a pair
-(`twenty_instants`: on 004 to 007 each group of pictures its share of the twenty by its length,
-its keyframe first and the rest spread over it; on 008 to 010 ten whole groups of pictures
-spread from the first to the last, each its keyframe and frame 15), each LRV frame is matched to its master
-frame through `lrv::master_frame_of` and read by the master frame's pts through
-`lrv::lrv_frame_at`, never by index. Both are decoded in software, each frame by an exact seek;
-the LRV is cut into its halves by render's `Columns`; each is stitched on lavapipe at unit
-gains to an equirect of 1664 × 832, the LRV's own size, so that the master's mips do the
+(the X5 row's `lrv_half_track` `[1, 0]`: track 1 on the left; the window takes its columns from
+the same row of camera's table through `media::lrv`'s half rule, `media::lrv::columns`). At 20
+instants a pair (`twenty_instants`: on 004 to 007 each group of pictures its share of the twenty
+by its length, its keyframe first and the rest spread over it; on 008 to 010 ten whole groups of
+pictures spread from the first to the last, each its keyframe and frame 15), each LRV frame is
+matched to its master frame through `lrv::master_frame_of` and held to `lrv::lrv_frame_at` at the
+master frame's time, the time map on the LRV's nominal grid (its frames taken to sit at j / rate
+from 0; all seven LRVs do, their first pts 0 and every step one frame, 1001 at 1/30000 and 005's
+1000 at 1/25000), never by index. Both are decoded in software, each frame by an exact seek: the
+master's to the middle of its frame, the LRV's to the master frame's pts, which shows the LRV
+frame with the greatest pts at or before it, as the window's player shows it, and must be the
+matched one. The LRV is cut into its halves by render's `Columns`; each is stitched on lavapipe
+at unit gains to an equirect of 1664 × 832, the LRV's own size, so that the master's mips do the
 downscale; and the two are compared by `compare::ssim_weighted` under `equirect_coslat`. The
 test reads the seven roles of `LRV_ROLES`, these takes; the roles with no file yet
 (`open_field`, `lens_cover`, `mode_5k7_30` and `shade_to_sun`) aren't among them.
