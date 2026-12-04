@@ -198,6 +198,10 @@ pub struct Estimating {
     /// The pane's number being changed at the press, if one was
     /// (`Doc::tune_preview`).
     preview: Option<Tune>,
+    /// The rig the worker unwraps the master's own frames through: the
+    /// doc's, or while the LRV plays in its master's place the same rig
+    /// at the master's sides ([`crate::proxy::master_rig`]).
+    rig: Rig,
 }
 
 /// Why [`estimate`] gave no distance. Its words are the pane's line.
@@ -519,6 +523,9 @@ pub(crate) struct Rows {
     /// Measure seam waits for the proxies to be turned off
     /// ([`PROXY_MEASURE`]), since it would read the LRV's frames; Estimate
     /// distance decodes the master and stays.
+    /// It unwraps the master's frames through the doc's rig at the
+    /// master's sides ([`crate::proxy::master_rig`]), not the viewer's at
+    /// the LRV halves'.
     proxy: bool,
     /// The media has a file to read, which Estimate distance needs.
     path: bool,
@@ -848,6 +855,9 @@ pub(crate) fn poll_measure(s: &mut AppState) {
 /// source's tracks, under the doc's rig, on the window's
 /// [`AppState::estimate_pace`]. Nothing while one runs, with no pair on
 /// screen or with no file; the last estimate's line goes.
+/// While the LRV plays in its master's place, the doc's rig is taken at
+/// the master's sides ([`crate::proxy::master_rig`]), since the viewer's
+/// is at the LRV halves'.
 pub(crate) fn estimate_distance(s: &mut AppState) {
     if s.reframe.stitch.estimating.is_some() {
         return;
@@ -867,6 +877,17 @@ pub(crate) fn estimate_distance(s: &mut AppState) {
         return;
     }
     let (path, tracks, rig) = (media.path.clone(), source.tracks, *rig);
+    // While the LRV plays in its master's place the doc's rig is at the
+    // LRV halves' sides, as the viewer draws them; the worker decodes the
+    // master, so it takes the same rig at the master's sides.
+    let rig = if s.proxy_open() {
+        let Some(master) = crate::proxy::master_rig(s) else {
+            return;
+        };
+        master
+    } else {
+        rig
+    };
     let (source, preview) = (source.clone(), doc.tune_preview);
     let fit = s.controls.estimate_fit;
     let cancelled = Arc::new(AtomicBool::new(false));
@@ -889,6 +910,7 @@ pub(crate) fn estimate_distance(s: &mut AppState) {
         key,
         source,
         preview,
+        rig,
     });
 }
 
@@ -1264,6 +1286,13 @@ pub fn estimate_finished(s: &AppState) -> Option<bool> {
         .estimating
         .as_ref()
         .map(|e| e.job.finished())
+}
+
+/// The rig the running estimate's worker was handed, `None` with none
+/// running: what the proxy's window test reads of a press under the LRV.
+#[doc(hidden)]
+pub fn estimate_rig(s: &AppState) -> Option<Rig> {
+    s.reframe.stitch.estimating.as_ref().map(|e| e.rig)
 }
 
 #[cfg(test)]
@@ -1699,6 +1728,7 @@ mod tests {
             shown: [(0, Time::ZERO); 2],
         };
         let (source, preview) = (doc.camera().unwrap().clone(), doc.tune_preview);
+        let rig = source.rig([384, 384]).unwrap();
         s.reframe.stitch.estimating = Some(Estimating {
             job: Job::done(Ok(d)),
             cancelled: Arc::new(AtomicBool::new(false)),
@@ -1706,6 +1736,7 @@ mod tests {
             key,
             source,
             preview,
+            rig,
         });
     }
 

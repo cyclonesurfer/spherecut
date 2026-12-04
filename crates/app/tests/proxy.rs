@@ -23,13 +23,15 @@ use std::time::{Duration, Instant};
 use egui::epaint::ViewportInPixels;
 use egui::{Key, Modifiers, Role};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use image::RgbaImage;
+use spherecut_app::fine_tune::{CANCEL, ESTIMATE_DISTANCE, estimate_decoded, estimate_rig};
 use spherecut_app::notices::{
     LENSES_PROXY, Notice, NoticeAction, NoticeKind, OPEN_MASTER, PLAY_LRV,
 };
 use spherecut_app::proxy::{self, Found};
 use spherecut_app::settings::Proxies;
+use spherecut_app::stitch::PANE;
 use spherecut_app::transport::frame_number;
 use spherecut_app::viewer::{DrawKey, ViewerResources};
 use spherecut_app::{AppState, SpherecutApp};
@@ -529,6 +531,12 @@ fn the_proxy_toggle_reopens_at_the_same_time_and_edits_nothing() {
 /// the passes read is printed, not held: beside the binary's other
 /// tests it ran up to 54 ms past the end.
 ///
+/// Pressed after control (a), Estimate distance, which decodes the
+/// master's own frames (`fine_tune::estimate_distance`), hands its
+/// worker the doc's rig at the master's 384² sides, as the doc's source
+/// builds it on the test's side, and not the viewer's at the LRV halves'
+/// 192: the viewer's rig given the same check must fail.
+///
 /// Controls: (a) `Controls::proxy_times_by_lrv`: a step moves two master
 /// frames, in and out land on the LRV's frames and the duration is the
 /// LRV's; (b) `Controls::make_from_the_proxy` and the master opened again
@@ -644,6 +652,43 @@ fn the_proxys_steps_marks_and_media_are_the_masters() {
     undo(&mut h);
     undo(&mut h);
     h.state_mut().state.controls.proxy_times_by_lrv = false;
+
+    // Estimate distance pressed under the proxy: it decodes the master,
+    // so its worker takes the doc's rig at the master's sides, which the
+    // doc's source builds on the test's side, and not the viewer's, at
+    // the LRV halves'.
+    let doc = h.state().state.reframe.doc.as_ref().unwrap();
+    let want = doc.camera().unwrap().rig([384, 384]).unwrap();
+    let viewers = doc.rig.unwrap().0;
+    assert_eq!(sides(&viewers), [192, 192], "the viewer's rig");
+    tab(&mut h, "Stitch");
+    pane_click(&mut h, ESTIMATE_DISTANCE);
+    until(&mut h, "Estimate distance under way", |s| {
+        estimate_rig(s).is_some()
+    });
+    let handed = estimate_rig(&h.state().state).unwrap();
+    eprintln!(
+        "Estimate distance's rig: sides {:?}, the viewer's {:?}",
+        sides(&handed),
+        sides(&viewers)
+    );
+    the_masters_rig(&handed, &want).unwrap_or_else(|e| panic!("Estimate distance's rig: {e}"));
+    let why = must_fail(
+        "the viewer's rig, at the LRV halves' sides, taken for the master's",
+        the_masters_rig(&viewers, &want),
+    );
+    eprintln!("the viewer's rig handed to the estimate: {why}");
+    let running = h.query_by_role_and_label(Role::Button, CANCEL).is_some();
+    if running {
+        pane_click(&mut h, CANCEL);
+    }
+    until(&mut h, "the estimate gone", |s| {
+        estimate_decoded(s).is_none()
+    });
+    eprintln!(
+        "the estimate {}",
+        if running { "cancelled" } else { "had answered" }
+    );
 
     // Control (b): the switch before the making read the master.
     h.state_mut().state.controls.make_from_the_proxy = true;
@@ -1604,6 +1649,66 @@ fn offers_master(h: &H) -> Result<(), String> {
         return Err(format!("no {OPEN_MASTER:?} button shows"));
     }
     Ok(())
+}
+
+/// Each track's side, by track, as `rig` was built for them.
+fn sides(rig: &Rig) -> [u32; 2] {
+    let mut sides = [0; 2];
+    for lens in rig.lenses {
+        sides[lens.track] = lens.side;
+    }
+    sides
+}
+
+/// Whether `rig` is `want`, the doc's source's rig at the master's 384²
+/// sides.
+fn the_masters_rig(rig: &Rig, want: &Rig) -> Result<(), String> {
+    if sides(rig) != [384, 384] {
+        return Err(format!("its sides are {:?}, not the master's", sides(rig)));
+    }
+    if rig != want {
+        return Err("it isn't the source's rig at the master's sides".to_owned());
+    }
+    Ok(())
+}
+
+/// A side pane's tab brought forward by a click, and the steps until it
+/// is.
+fn tab(h: &mut H, title: &str) {
+    h.get_by_role_and_label(Role::Button, title).click();
+    let start = Instant::now();
+    loop {
+        h.step();
+        let forward = h
+            .query_by_role_and_label(Role::Button, title)
+            .is_some_and(|b| b.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True));
+        if forward {
+            return;
+        }
+        assert!(start.elapsed() < WAIT, "the {title} tab not forward");
+        common::pace(Duration::from_millis(5));
+    }
+}
+
+/// The Stitch pane's button `label` scrolled into the pane, as
+/// `tests/fine_tune.rs` brings one in, and clicked.
+fn pane_click(h: &mut H, label: &str) {
+    h.get_by_role_and_label(Role::Button, label).scroll_to_me();
+    let start = Instant::now();
+    loop {
+        h.step();
+        let r = h.get_by_role_and_label(Role::Button, label).rect();
+        let within = h.get_by_label(PANE).rect();
+        if within.expand(0.5).contains_rect(r) {
+            break;
+        }
+        assert!(
+            start.elapsed() < WAIT,
+            "{label} at {r:?}, not in {within:?}"
+        );
+        common::pace(Duration::from_millis(5));
+    }
+    h.get_by_role_and_label(Role::Button, label).click();
 }
 
 /// Whether the raw view has drawn a picture in each of its columns.

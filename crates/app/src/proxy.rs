@@ -32,6 +32,7 @@ use spherecut_media::lrv::{LrvFrames, lrv_frames};
 use spherecut_media::mp4::track_timing;
 use spherecut_media::probe::{ProbeReport, StreamKind, probe};
 use spherecut_playback::{LockSpec, LockStatus};
+use spherecut_sphere::rig::{Rig, Tune};
 
 use crate::app::AppState;
 use crate::notices::{Notice, NoticeAction, NoticeKind};
@@ -118,6 +119,14 @@ pub struct Open {
     /// master's infos land; every reader then takes the first stream's,
     /// as it does with no proxy.
     pub master_info: Option<VideoStreamInfo>,
+    /// The master pair's sides, by `tracks`, from the master's stream
+    /// infos before the switch, as `pair_sides` reads them while the
+    /// master plays: what Estimate distance's rig is built at while the
+    /// LRV plays (`master_rig`), since it decodes the master's own
+    /// frames and the viewer's rig is at the LRV halves'. `None` only
+    /// under `Controls::make_from_the_proxy`, which switches before the
+    /// master's infos land.
+    pub master_sides: Option<[u32; 2]>,
     /// The LRV's open failed: the master plays, and no switch to the LRV
     /// is made again for this file.
     pub failed: bool,
@@ -711,6 +720,8 @@ fn to_proxy(s: &mut AppState) {
     };
     let info = |track: usize| s.streams.iter().flatten().find(|i| i.index == track);
     let master_info = info(tracks[0]).cloned();
+    let side = |track: usize| info(track).map(|i| i.size.0);
+    let master_sides = side(tracks[0]).zip(side(tracks[1])).map(|(a, b)| [a, b]);
     let read = master_info.is_some() && info(tracks[1]).is_some() && !s.reframe.making_opening();
     if !read && !s.controls.make_from_the_proxy {
         return;
@@ -733,6 +744,7 @@ fn to_proxy(s: &mut AppState) {
             tracks,
             columns: [(0, 0); 2],
             master_info,
+            master_sides,
             failed: true,
         });
         return;
@@ -769,8 +781,36 @@ fn to_proxy(s: &mut AppState) {
         tracks,
         columns,
         master_info,
+        master_sides,
         failed: false,
     });
+}
+
+/// The rig Estimate distance unwraps the master's own frames through
+/// while the LRV plays in its master's place (M3 plan 13.4 and 15): the
+/// doc's rig as `Doc::sync_rig` builds it, but at the master pair's sides
+/// ([`Open::master_sides`]) in place of the LRV halves' that the viewer's
+/// rig is built at (`pair_sides`), its tune the one being changed, else
+/// `Tune::default()` under rung 5's control, else the stored one, as
+/// Measure seam takes it. `None` with no proxy playing, no doc's camera
+/// source, no master sides known or the rig refused.
+pub(crate) fn master_rig(s: &AppState) -> Option<Rig> {
+    let sides = s.proxy.as_ref().filter(|_| s.proxy_open())?.master_sides?;
+    let doc = s.reframe.doc.as_ref()?;
+    let source = doc.camera()?;
+    let tune = match (doc.tune_preview, s.controls.default_tune) {
+        (Some(t), _) => t,
+        (None, true) => Tune::default(),
+        (None, false) => source.tune,
+    };
+    Rig::build(
+        &source.calibration.calibration(),
+        &source.geometry,
+        &tune,
+        source.front_track,
+        sides,
+    )
+    .ok()
 }
 
 /// Each member's columns of the LRV's picture for the pair `tracks` of
