@@ -166,16 +166,28 @@ pub fn window(s: &mut AppState, ctx: &egui::Context) {
                 .show(ui, |ui| changed |= rows(s, ui));
             ui.separator();
             if ui.button("Restore defaults").clicked() {
-                s.settings = Settings {
-                    last_dir: s.settings.last_dir.clone(),
-                    ..Settings::default()
-                };
+                restore_defaults(s);
                 changed = true;
             }
         });
     s.settings_open = open;
     if changed {
         s.apply_settings();
+    }
+}
+
+/// Restore defaults: every setting back to its default but the last
+/// folder; where that turns proxies on, what the lookup found of the
+/// file's LRV is said, as the Proxies row and the View menu's toggle say
+/// it (`proxy::ask`; the M3.14 fix round's L15).
+pub(crate) fn restore_defaults(s: &mut AppState) {
+    let was = s.settings.proxies;
+    s.settings = Settings {
+        last_dir: s.settings.last_dir.clone(),
+        ..Settings::default()
+    };
+    if was == Proxies::Off && s.settings.proxies == Proxies::WhenPresent {
+        crate::proxy::ask(s);
     }
 }
 
@@ -376,6 +388,97 @@ mod tests {
         assert_eq!((c.gpu_slots, c.av_offset_ms), (6, 25));
         s.apply(&mut c, false);
         assert_eq!(c.cache, CacheBudget::Bytes(300 * MIB));
+    }
+
+    /// The app on lavapipe with no file open, as `proxy`'s lib tests make
+    /// it.
+    fn app() -> crate::app::SpherecutApp {
+        use std::sync::{Arc, OnceLock};
+
+        use spherecut_media::backend::FfmpegBackend;
+        use spherecut_render::{AdapterChoice, Gpu};
+
+        use crate::app::{AppParts, DoctorRun, DoctorState, SpherecutApp};
+
+        static GPU: OnceLock<Gpu> = OnceLock::new();
+        let gpu = GPU.get_or_init(|| Gpu::headless(&AdapterChoice::Cpu).expect("lavapipe"));
+        let mut app = SpherecutApp::new(AppParts {
+            gpu: gpu.clone(),
+            backend: Arc::new(FfmpegBackend::new()),
+            clock: Arc::new(spherecut_core::SystemClock::new()),
+            audio: None,
+            repaint: None,
+            config: PlayerConfig::default(),
+            doctor: DoctorRun::Never,
+            list_dirs: false,
+            settings: Settings::default(),
+            cache_override: None,
+            tree: None,
+            open: Vec::new(),
+        });
+        app.state.doctor = DoctorState::Lost;
+        app
+    }
+
+    /// [`restore_defaults`] (the M3.14 fix round's L15), reaching
+    /// `proxy::ask`: with proxies off, the player on a master and the
+    /// lookup's LRV for it missing, Restore defaults turns them on, keeps
+    /// the last folder and says what the lookup found, the ProxyMissing
+    /// note the row's and the View menu's toggle give; with proxies on
+    /// already it says nothing, as the row turned on again says nothing.
+    ///
+    /// Control: the reset at f5a2a5e, the settings back to the defaults
+    /// alone, says nothing, and the check that the note is up fails on
+    /// it.
+    #[test]
+    fn restore_defaults_says_what_the_lookup_found() {
+        use spherecut_media::doctor::Severity;
+        use spherecut_testkit::control::must_fail;
+
+        use crate::notices::NoticeKind;
+        use crate::proxy::{Found, missing_words};
+
+        let name = "LRV_20250101_120000_01_002.lrv";
+        let master = PathBuf::from("/clips/VID_20250101_120000_00_002.insv");
+        let set = |app: &mut crate::app::SpherecutApp, proxies: Proxies| {
+            let s = &mut app.state;
+            s.settings.proxies = proxies;
+            s.settings.last_dir = Some("/v".into());
+            s.snapshot.path = Some(master.clone());
+            s.proxy_found = Some((
+                master.clone(),
+                Found::Missing {
+                    name: name.to_owned(),
+                },
+            ));
+        };
+        let said = |s: &AppState| match s.notices.get(&NoticeKind::ProxyMissing) {
+            Some(n) if n.severity == Severity::Info && n.impact == missing_words(name) => Ok(()),
+            other => Err(format!("the ProxyMissing notice is {other:?}")),
+        };
+
+        let mut head = app();
+        set(&mut head, Proxies::Off);
+        head.state.settings = Settings {
+            last_dir: head.state.settings.last_dir.clone(),
+            ..Settings::default()
+        };
+        let why = must_fail("the reset at f5a2a5e", said(&head.state));
+        println!("the reset alone: {why}");
+
+        let mut off = app();
+        set(&mut off, Proxies::Off);
+        restore_defaults(&mut off.state);
+        let s = &off.state;
+        assert_eq!(s.settings.proxies, Proxies::WhenPresent);
+        assert_eq!(s.settings.last_dir, Some(PathBuf::from("/v")));
+        said(s).unwrap();
+
+        let mut on = app();
+        set(&mut on, Proxies::WhenPresent);
+        restore_defaults(&mut on.state);
+        let s = &on.state;
+        assert_eq!(s.notices.get(&NoticeKind::ProxyMissing), None);
     }
 
     /// The proxies setting (M3 plan 15, question 3), reaching [`Proxies`]'
