@@ -53,18 +53,18 @@ const WAIT: Duration = Duration::from_secs(20);
 const GATED: usize = 30;
 
 /// The binary's budget, in seconds: the largest of three runs of the
-/// binary alone after a `--no-run` build (6.735, 6.650 and 6.694 s as the
-/// test printed them; real 7.09, 6.99 and 7.03 s, user 10.9 to 11.2 s,
-/// sys 0.72 s, on lavapipe, the machine otherwise quiet at a load of 1.0)
-/// plus 20 %, rounded up to a tenth; insv_lrv()'s write took 0.56 to
-/// 0.66 s of it. Those ran with `RUST_BACKTRACE=1`, as the cloud
+/// binary alone after a `--no-run` build in M3.14's fix round (6.551,
+/// 6.397 and 6.542 s as the test printed them; real 7.03, 6.76 and
+/// 6.93 s, on lavapipe, a process sampler showing nothing else running)
+/// plus 20 %, rounded up to a tenth; insv_lrv()'s write took 0.53 to
+/// 0.59 s of it. Those ran with `RUST_BACKTRACE=1`, as the cloud
 /// machine's shell sets it, so that the controls' three caught panics
-/// print their backtraces; a run with it unset took 6.293 s (real
-/// 6.62 s). The three legs' steps take most of it: 108 or 109, each
+/// print their backtraces; a run with it unset took 6.346 s (real
+/// 6.74 s). The three legs' steps take most of it: 108 or 109, each
 /// paced by [`FRAME`]. Unit (b)'s 2.5 s share of M3 plan 19.6's "LRV ≤
 /// 5 s" row, for this binary, tests/proxy.rs and proxy.rs's unit tests,
 /// is past with this binary alone. Printed against, never enforced.
-const BUDGET_S: f64 = 8.1;
+const BUDGET_S: f64 = 7.9;
 
 /// The test's clock, which prints as it ends how long it took, against
 /// [`BUDGET_S`]: the binary's one test, its time is the binary's.

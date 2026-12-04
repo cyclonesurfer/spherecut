@@ -65,11 +65,14 @@ use spherecut_testkit::control::must_fail;
 
 /// The binary's budget, in seconds: its share of M3 plan 19.6's "LRV
 /// ≤ 5 s" row is 2.5 s, which its windows can't meet on lavapipe. Set
-/// from three runs of the binary alone on the cloud machine (4 cores,
-/// lavapipe), its tests side by side, since W3 presses Estimate distance
-/// and the lookup writes its unfit fixture: 25.70, 24.50 and 24.82 s
-/// (real 26.19, 24.91 and 25.28 s), the largest plus 20 %, rounded up.
-/// It is printed against, never enforced.
+/// from three runs of the binary alone, its eight tests side by side, on
+/// the cloud machine (4 cores, lavapipe) in M3.14's fix round, a process
+/// sampler showing nothing else running: 24.93, 25.11 and 25.69 s (real
+/// 25.44, 25.59 and 26.15 s), the largest plus 20 %, rounded up. Three
+/// runs the same hour before the sampler took 26.24 to 27.33 s, inside
+/// it. The binary's time is its export test's, the slowest; W3 presses
+/// Estimate distance and the lookup writes its unfit fixture. It is
+/// printed against, never enforced.
 const BUDGET_S: f64 = 31.0;
 
 /// When the binary's first test began.
