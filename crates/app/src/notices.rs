@@ -310,39 +310,16 @@ impl Notice {
 
     /// A pair's lock refused, by the player's `LockRefused` `field`
     /// (`playback::lock::field`'s names, the slot floor's "slots" and a
-    /// failed member's "open" among them), each in words of its own: its
-    /// streams show unlocked, as raw lenses (M3 plan amendment 6). A
-    /// warning, never an error: the file plays. "slots" gives the advice
-    /// the GPU's memory notice gives ([`Notice::slot_dropped`]), in the
-    /// same words, since the player keeps its dead slots for the session.
-    /// A name the player doesn't give gets general words.
+    /// failed member's "open" among them), each in words of its own
+    /// ([`lock_words`]): its streams show unlocked, as raw lenses (M3
+    /// plan amendment 6). A warning, never an error: the file plays.
     pub fn lock_refused(field: &str) -> Notice {
-        use spherecut_playback::lock::field as f;
-        let why = match field {
-            f::TIMING => {
-                "a lens's track has no timing tables to compare, as in any file but an MP4 or a \
-                 MOV and in a fragmented MP4, or its tables couldn't be read"
-            }
-            f::TIME_BASE => "the lenses' tracks count time in different units",
-            f::START => "the lenses' first frames aren't at the same time",
-            f::RATE => "the lenses' frame rates differ, or one of them varies",
-            f::SIZE => "the lenses' pictures differ in size",
-            f::STTS => "the lenses' frames are timed differently",
-            f::STSS => "the lenses' keyframes fall on different frames",
-            f::OPEN => "a lens couldn't be opened, or failed before its first frame",
-            f::SLOTS => {
-                "the GPU's memory ran short of the frames a pair needs, and every later pair \
-                 this session opens the same way: close programs using the GPU and restart \
-                 Spherecut"
-            }
-            _ => "the player found the two lenses unlike each other",
-        };
         Notice::new(
             NoticeKind::LockRefused,
             Severity::Warning,
             "The lenses can't be played as pairs",
         )
-        .impact(format!("{why}; shown as its lenses"))
+        .impact(format!("{}; shown as its lenses", lock_words(field)))
     }
 
     /// A locked pair's `lens` has `frames` fewer frames than the other,
@@ -389,6 +366,37 @@ impl Notice {
             }
         }
         s
+    }
+}
+
+/// Why a pair's lock refused on `field`, the player's `LockRefused`
+/// name (`playback::lock::field`'s, the slot floor's "slots" and a failed
+/// member's "open" among them), in words of its own for each, without
+/// what the window does about it: what [`Notice::lock_refused`] says, and
+/// what `crate::proxy::failed_notice` says of an LRV whose group refused.
+/// "slots" gives the advice the GPU's memory notice gives
+/// ([`Notice::slot_dropped`]), in the same words, since the player keeps
+/// its dead slots for the session. A name the player doesn't give gets
+/// general words.
+pub(crate) fn lock_words(field: &str) -> &'static str {
+    use spherecut_playback::lock::field as f;
+    match field {
+        f::TIMING => {
+            "a lens's track has no timing tables to compare, as in any file but an MP4 or a MOV \
+             and in a fragmented MP4, or its tables couldn't be read"
+        }
+        f::TIME_BASE => "the lenses' tracks count time in different units",
+        f::START => "the lenses' first frames aren't at the same time",
+        f::RATE => "the lenses' frame rates differ, or one of them varies",
+        f::SIZE => "the lenses' pictures differ in size",
+        f::STTS => "the lenses' frames are timed differently",
+        f::STSS => "the lenses' keyframes fall on different frames",
+        f::OPEN => "a lens couldn't be opened, or failed before its first frame",
+        f::SLOTS => {
+            "the GPU's memory ran short of the frames a pair needs, and every later pair this \
+             session opens the same way: close programs using the GPU and restart Spherecut"
+        }
+        _ => "the player found the two lenses unlike each other",
     }
 }
 

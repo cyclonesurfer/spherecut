@@ -37,11 +37,11 @@ use spherecut_media::doctor::Severity;
 use spherecut_media::lrv::{LrvFrames, columns_of, lrv_frames, master_frames};
 use spherecut_media::mp4::track_timing;
 use spherecut_media::probe::{ProbeReport, StreamKind, probe};
-use spherecut_playback::{LockSpec, LockStatus};
+use spherecut_playback::{LockSnapshot, LockSpec, LockStatus, StreamStatus};
 use spherecut_sphere::rig::{Rig, Tune};
 
 use crate::app::AppState;
-use crate::notices::{Notice, NoticeAction, NoticeKind};
+use crate::notices::{Notice, NoticeAction, NoticeKind, lock_words};
 use crate::settings::Proxies;
 
 /// The title of every notice of a file's LRV that doesn't play
@@ -269,11 +269,11 @@ pub fn missing_notice(found: &Found, toggled: bool) -> Option<Notice> {
     }
 }
 
-/// The notice of an LRV, `name`, that couldn't be opened for `error`:
-/// the master plays in its place.
-pub fn failed_notice(name: &str, error: &str) -> Notice {
+/// The notice of an LRV, `name`, whose open failed `how`, for `why`
+/// ([`failure_reason`]): the master plays in its place.
+pub fn failed_notice(name: &str, how: Failed, why: &str) -> Notice {
     Notice::new(NoticeKind::ProxyMissing, Severity::Warning, NO_PROXY)
-        .impact(failed_words(name, error))
+        .impact(failed_words(name, how, why))
 }
 
 /// [`Found::Missing`]'s words.
@@ -292,8 +292,76 @@ pub fn unfit_words(name: &str, why: &str) -> String {
 }
 
 /// [`failed_notice`]'s words.
-pub fn failed_words(name: &str, error: &str) -> String {
-    format!("{name} couldn't be opened: {error}; the master plays")
+pub fn failed_words(name: &str, how: Failed, why: &str) -> String {
+    match how {
+        Failed::Open => format!("{name} couldn't be opened: {why}; the master plays"),
+        Failed::Slots => format!("{name} stopped playing: {why}; the master plays"),
+        Failed::Unpaired => {
+            format!("{name} couldn't be played in its master's place: {why}; the master plays")
+        }
+    }
+}
+
+/// How an LRV's open failed, which its notice's words follow
+/// ([`failed_notice`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failed {
+    /// It couldn't be opened, or a member failed before its first frame:
+    /// the lock's "open", or an OpenFailed notice.
+    Open,
+    /// The GPU's memory ran short of the frames its pair needs: the
+    /// lock's "slots", which the player gives only a group that has
+    /// locked, so the LRV played first.
+    Slots,
+    /// The player wouldn't take its two members as a pair, for another of
+    /// the lock's fields ("timing" among them).
+    Unpaired,
+}
+
+/// Why the LRV's open failed, from what the pass holds, or `None` while
+/// it hasn't (M3 plan 15, D71): `lock` the player's group, `on_lrv`
+/// whether the player holds the LRV, `streams` its streams' status and
+/// `notices` the window's. It failed when the group refused while the
+/// player holds the LRV, or an OpenFailed notice is up. Why, in the
+/// player's words and never the lock field's name: for "open", the error
+/// a member failed with ([`StreamStatus::error`], which the player sets
+/// under the lock that refuses the group, so it is there whenever the
+/// refusal is), else the impact of an OpenFailed or a DecodeFailed
+/// notice, else the lock's words for "open"; for "slots" and every other
+/// field, the lock's words ([`crate::notices::lock_words`]); and with no
+/// refusal, the OpenFailed notice's impact.
+pub fn failure_reason(
+    lock: Option<&LockSnapshot>,
+    on_lrv: bool,
+    streams: &[StreamStatus],
+    notices: &[Notice],
+) -> Option<(Failed, String)> {
+    use spherecut_playback::lock::field;
+    let impact = |open_only: bool| {
+        notices
+            .iter()
+            .find(|n| match n.kind {
+                NoticeKind::OpenFailed(_) => true,
+                NoticeKind::DecodeFailed(_) => !open_only,
+                _ => false,
+            })
+            .map(|n| n.impact.clone())
+    };
+    match lock.map(|l| l.status) {
+        Some(LockStatus::Refused { field }) if on_lrv => Some(match field {
+            field::OPEN => {
+                let why = streams
+                    .iter()
+                    .find_map(|s| s.error.as_ref().map(|e| e.message.clone()))
+                    .or_else(|| impact(false))
+                    .unwrap_or_else(|| lock_words(field).to_owned());
+                (Failed::Open, why)
+            }
+            field::SLOTS => (Failed::Slots, lock_words(field).to_owned()),
+            _ => (Failed::Unpaired, lock_words(field).to_owned()),
+        }),
+        _ => impact(true).map(|why| (Failed::Open, why)),
+    }
 }
 
 impl AppState {
@@ -537,14 +605,19 @@ pub(crate) fn ask(s: &mut AppState) {
 
 /// The LRV a fallback's notice offers (M3 plan 9): the verified LRV's
 /// file name, while proxies are off, the lookup verified one for the
-/// file played and no switch to it is barred ([`barred`]), so that the
-/// offer's button is up only where a press would switch. None under a
-/// proxy, since there is no smaller one.
+/// file played, no switch to it is barred ([`barred`]), and no proxy for
+/// it is in force or failed, so that the offer's button is up only where
+/// a press would switch. None under a proxy, since there is no smaller
+/// one, and none once the LRV's open has failed for the file, since
+/// [`to_proxy`] makes no switch to it again (the M3.14 fix round's L3).
 pub(crate) fn offer(s: &AppState) -> Option<String> {
     if s.settings.proxies != Proxies::Off || barred(s) {
         return None;
     }
     let file = s.player_file()?;
+    if s.proxy.as_ref().is_some_and(|p| p.master.as_path() == file) {
+        return None;
+    }
     match &s.proxy_found {
         Some((p, Found::Verified(lrv))) if p == file => Some(file_name(&lrv.path)),
         _ => None,
@@ -568,8 +641,9 @@ fn barred(s: &AppState) -> bool {
 /// said again as [`fallback_notice`] says it with no offer, dismissed or
 /// not as it was. The player sends a lens's fallback at its open, before
 /// it settles the pair's lock, so a fallback's notice can offer the LRV
-/// while the lock is pending; once it refuses, this takes the offer back,
-/// and no button is left up that a press would leave playing nothing.
+/// while the lock is pending; once it refuses, or the LRV's open fails
+/// for the file, this takes the offer back, and no button is left up
+/// that a press would leave playing nothing.
 fn take_back_offers(s: &mut AppState) {
     if offer(s).is_some() {
         return;
@@ -728,27 +802,21 @@ pub(crate) fn tick(s: &mut AppState) {
 
 /// Whether the LRV's open failed, read from what the pass holds: the
 /// group refused while the player holds the LRV, or an OpenFailed notice
-/// up while the proxy is in force. Then the master plays again, as Off
-/// reopens it, the proxy is marked failed, so no switch is made again
-/// for the file, and a notice says why: the refusal's field, or the
-/// open's error.
+/// up while the proxy is in force ([`failure_reason`]). Then the master
+/// plays again, as Off reopens it, the proxy is marked failed, so no
+/// switch is made again for the file, and a notice says why in the
+/// player's words, never the lock field's name.
 fn failed(s: &mut AppState) -> bool {
     let Some(p) = s.proxy.as_ref().filter(|p| !p.failed) else {
         return false;
     };
     let on_lrv = s.snapshot.path.as_deref() == Some(p.lrv.path.as_path());
-    let refused = match s.snapshot.lock.as_ref().map(|l| l.status) {
-        Some(LockStatus::Refused { field }) if on_lrv => Some(field.to_owned()),
-        _ => None,
-    };
-    let error = refused.or_else(|| {
-        s.notices
-            .all()
-            .iter()
-            .find(|n| matches!(n.kind, NoticeKind::OpenFailed(_)))
-            .map(|n| n.impact.clone())
-    });
-    let Some(error) = error else {
+    let Some((how, why)) = failure_reason(
+        s.snapshot.lock.as_ref(),
+        on_lrv,
+        &s.snapshot.streams,
+        s.notices.all(),
+    ) else {
         return false;
     };
     let (master, tracks, name) = (p.master.clone(), p.tracks, file_name(&p.lrv.path));
@@ -756,7 +824,7 @@ fn failed(s: &mut AppState) -> bool {
     if let Some(p) = &mut s.proxy {
         p.failed = true;
     }
-    s.notices.push(failed_notice(&name, &error));
+    s.notices.push(failed_notice(&name, how, &why));
     true
 }
 
@@ -967,16 +1035,17 @@ mod tests {
     use spherecut_media::backend::FfmpegBackend;
     use spherecut_media::doctor::Severity;
     use spherecut_media::lrv::LrvFrames;
-    use spherecut_playback::{LockSnapshot, LockStatus, PlayerConfig};
+    use spherecut_playback::lock::field;
+    use spherecut_playback::{LockSnapshot, LockStatus, PlayerConfig, PlayerError, StreamStatus};
     use spherecut_render::{AdapterChoice, Gpu};
     use spherecut_testkit::control::must_fail;
 
     use super::{
-        Found, Lrv, NO_LRV, NO_PROXY, failed_notice, fallback_notice, fit, master_frame_at,
-        missing_notice, offer, per_open, tick,
+        Failed, Found, Lrv, NO_LRV, NO_PROXY, Open, failed_notice, failure_reason, fallback_notice,
+        fit, master_frame_at, missing_notice, offer, per_open, tick,
     };
     use crate::app::{AppParts, AppState, DoctorRun, DoctorState, SpherecutApp};
-    use crate::notices::{Notice, NoticeAction, NoticeKind};
+    use crate::notices::{Notice, NoticeAction, NoticeKind, lock_words};
     use crate::settings::{Proxies, Settings};
 
     /// A frame-of-time rule: the master frame at the player's `clock`
@@ -1381,7 +1450,11 @@ mod tests {
         println!("ratio 3 taken: {why}");
 
         says(&rows, &missing_notice).unwrap();
-        let failed = failed_notice("LRV_20250101_120000_01_002.lrv", "no decoder for h264");
+        let failed = failed_notice(
+            "LRV_20250101_120000_01_002.lrv",
+            Failed::Open,
+            "no decoder for h264",
+        );
         assert_eq!(
             (
                 failed.kind,
@@ -1398,6 +1471,200 @@ mod tests {
             )
         );
         fits(&fit).unwrap();
+    }
+
+    /// A rule with [`failure_reason`]'s arguments.
+    type FailRule<'a> = &'a dyn Fn(
+        Option<&LockSnapshot>,
+        bool,
+        &[StreamStatus],
+        &[Notice],
+    ) -> Option<(Failed, String)>;
+
+    /// One row of the failure table: the group's lock, whether the player
+    /// holds the LRV, its streams, the notices up, and what the rule
+    /// gives.
+    type FailRow = (
+        Option<LockSnapshot>,
+        bool,
+        Vec<StreamStatus>,
+        Vec<Notice>,
+        Option<(Failed, String)>,
+    );
+
+    /// The failure table: an LRV group refused on "open" with lens 1's
+    /// error, with an OpenFailed or a DecodeFailed notice's alone and with
+    /// neither; refused on "slots", "timing" and "rate"; locked; no group
+    /// with an OpenFailed notice and with none; and the master's own group
+    /// refused while the player holds it.
+    fn failure_rows() -> Vec<FailRow> {
+        let lock = |status| {
+            Some(LockSnapshot {
+                status,
+                base: None,
+                until: None,
+            })
+        };
+        let refused = |field| lock(LockStatus::Refused { field });
+        let error = "/clips/LRV_20250101_120000_01_002.lrv: decoding: Invalid data found when \
+                     processing input";
+        let errored = vec![
+            StreamStatus::default(),
+            StreamStatus {
+                error: Some(PlayerError::new("decode_failed", error)),
+                ..StreamStatus::default()
+            },
+        ];
+        let notice = |kind, what: &str, impact: &str| {
+            Notice::new(kind, Severity::Error, what).impact(impact)
+        };
+        let decode_failed = notice(NoticeKind::DecodeFailed(1), "Decoding stopped", error);
+        let open_failed = notice(
+            NoticeKind::OpenFailed(0),
+            "This file can't be opened",
+            "no decoder for h264",
+        );
+        let open = |why: &str| Some((Failed::Open, why.to_owned()));
+        vec![
+            (
+                refused(field::OPEN),
+                true,
+                errored.clone(),
+                vec![decode_failed.clone()],
+                open(error),
+            ),
+            (
+                refused(field::OPEN),
+                true,
+                Vec::new(),
+                vec![open_failed.clone()],
+                open("no decoder for h264"),
+            ),
+            (
+                refused(field::OPEN),
+                true,
+                Vec::new(),
+                vec![decode_failed],
+                open(error),
+            ),
+            (
+                refused(field::OPEN),
+                true,
+                Vec::new(),
+                Vec::new(),
+                open(lock_words(field::OPEN)),
+            ),
+            (
+                refused(field::SLOTS),
+                true,
+                Vec::new(),
+                Vec::new(),
+                Some((Failed::Slots, lock_words(field::SLOTS).to_owned())),
+            ),
+            (
+                refused(field::TIMING),
+                true,
+                Vec::new(),
+                Vec::new(),
+                Some((Failed::Unpaired, lock_words(field::TIMING).to_owned())),
+            ),
+            (
+                refused(field::RATE),
+                true,
+                Vec::new(),
+                Vec::new(),
+                Some((Failed::Unpaired, lock_words(field::RATE).to_owned())),
+            ),
+            (lock(LockStatus::Locked), true, Vec::new(), Vec::new(), None),
+            (
+                None,
+                true,
+                Vec::new(),
+                vec![open_failed],
+                open("no decoder for h264"),
+            ),
+            (None, true, Vec::new(), Vec::new(), None),
+            (refused(field::STSS), false, errored, Vec::new(), None),
+        ]
+    }
+
+    /// Whether `rule` gives each of [`failure_rows`] its answer, and the
+    /// notice it makes says why in words, never the lock's field's name.
+    fn says_why(rule: FailRule<'_>) -> Result<(), String> {
+        let name = "LRV_20250101_120000_01_002.lrv";
+        for (lock, on_lrv, streams, notices, want) in failure_rows() {
+            let got = rule(lock.as_ref(), on_lrv, &streams, &notices);
+            if got != want {
+                return Err(format!(
+                    "{lock:?} on the LRV {on_lrv}: {got:?}, not {want:?}"
+                ));
+            }
+            let (Some((how, why)), Some(LockStatus::Refused { field })) =
+                (got, lock.map(|l| l.status))
+            else {
+                continue;
+            };
+            let said = failed_notice(name, how, &why).impact;
+            if said.contains(&format!(": {field};")) {
+                return Err(format!("refused on {field}, it says {said:?}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// The rule at f5a2a5e (the M3.14 fix round's L2): a refusal's field
+    /// by its name, else an OpenFailed notice's impact, always as an open
+    /// that failed.
+    fn named_by_field(
+        lock: Option<&LockSnapshot>,
+        on_lrv: bool,
+        _: &[StreamStatus],
+        notices: &[Notice],
+    ) -> Option<(Failed, String)> {
+        let refused = match lock.map(|l| l.status) {
+            Some(LockStatus::Refused { field }) if on_lrv => Some(field.to_owned()),
+            _ => None,
+        };
+        refused
+            .or_else(|| {
+                notices
+                    .iter()
+                    .find(|n| matches!(n.kind, NoticeKind::OpenFailed(_)))
+                    .map(|n| n.impact.clone())
+            })
+            .map(|why| (Failed::Open, why))
+    }
+
+    /// Reaches [`failure_reason`] and [`failed_notice`] (the M3.14 fix
+    /// round's L2): a failed LRV's notice says why in the player's words,
+    /// for "open" the error a member failed with, else an OpenFailed or a
+    /// DecodeFailed notice's, else the lock's words for it; "slots" and
+    /// the other fields in the lock's words ([`lock_words`]), "slots" as
+    /// an LRV that stopped playing and the rest as one that couldn't be
+    /// played in its master's place; and no row's notice names the field.
+    ///
+    /// Control: the rule at f5a2a5e, which gave the field's name.
+    #[test]
+    fn a_failed_lrv_says_why_in_the_players_words() {
+        let why = must_fail("the field's name as the reason", says_why(&named_by_field));
+        println!("the rule at f5a2a5e: {why}");
+
+        says_why(&failure_reason).unwrap();
+        let name = "LRV_20250101_120000_01_002.lrv";
+        let words = |how| failed_notice(name, how, "why").impact;
+        assert_eq!(
+            [
+                words(Failed::Open),
+                words(Failed::Slots),
+                words(Failed::Unpaired)
+            ],
+            [
+                "LRV_20250101_120000_01_002.lrv couldn't be opened: why; the master plays",
+                "LRV_20250101_120000_01_002.lrv stopped playing: why; the master plays",
+                "LRV_20250101_120000_01_002.lrv couldn't be played in its master's place: why; \
+                 the master plays",
+            ]
+        );
     }
 
     /// An app on lavapipe with no file, as profile.rs's tests build one,
@@ -1495,5 +1762,73 @@ mod tests {
             );
             println!("{status:?}: {why}");
         }
+    }
+
+    /// The proxy for `master` playing `lrv` (`verified()`'s), its open
+    /// failed or not.
+    fn open_for(master: &std::path::Path, failed: bool) -> Open {
+        let Found::Verified(lrv) = verified() else {
+            unreachable!()
+        };
+        Open {
+            master: master.to_path_buf(),
+            lrv,
+            tracks: [0, 1],
+            columns: [(0, 192), (192, 192)],
+            master_info: None,
+            master_sides: None,
+            failed,
+        }
+    }
+
+    /// [`offer`] and [`tick`]'s taking back of an offer for a failed LRV
+    /// (the M3.14 fix round's L3): with proxies off, the master the
+    /// player holds locked and its LRV verified, an LRV whose open failed
+    /// for the file is offered no more, nor one in force for it, and the
+    /// tick takes back each lens's offer, said as it is with no offer and
+    /// no button, dismissed or not as it was, since a press would switch
+    /// to nothing; a proxy for another file leaves the offer.
+    ///
+    /// Control: no proxy for the file, as at f5a2a5e's rule, offers the
+    /// LRV, and the check that none is offered fails on it.
+    #[test]
+    fn a_failed_lrv_is_offered_no_more() {
+        let name = "LRV_20250101_120000_01_002.lrv";
+        let master = PathBuf::from("/clips/VID_20250101_120000_00_002.insv");
+        let other = PathBuf::from("/clips/VID_20250101_130000_00_003.insv");
+        let mut app = app();
+        let s = &mut app.state;
+        s.settings.proxies = Proxies::Off;
+        s.proxy_found = Some((master.clone(), verified()));
+        s.snapshot.path = Some(master.clone());
+        s.snapshot.lock = Some(LockSnapshot {
+            status: LockStatus::Locked,
+            base: None,
+            until: None,
+        });
+        let none = |s: &AppState| match offer(s) {
+            None => Ok(()),
+            Some(n) => Err(format!("{n} offered")),
+        };
+        s.proxy = None;
+        assert_eq!(offer(s).as_deref(), Some(name), "no proxy");
+        let why = must_fail("no proxy for the file", none(s));
+        println!("no proxy: {why}");
+        s.proxy = Some(open_for(&other, true));
+        assert_eq!(offer(s).as_deref(), Some(name), "another file's proxy");
+        s.proxy = Some(open_for(&master, true));
+        none(s).unwrap_or_else(|e| panic!("the failed LRV: {e}"));
+        s.proxy = Some(open_for(&master, false));
+        none(s).unwrap_or_else(|e| panic!("the proxy in force: {e}"));
+        s.proxy = Some(open_for(&master, true));
+        let (offered, plain) = (lenses_fell_back(Some(name)), lenses_fell_back(None));
+        for n in offered.clone() {
+            s.notices.push(n);
+        }
+        tick(s);
+        fallbacks_are(s, &plain).unwrap();
+        let why = must_fail("the offers left up", fallbacks_are(s, &offered));
+        println!("the failed LRV's notices: {why}");
+        assert!(s.proxy.as_ref().is_some_and(|p| p.failed), "{:?}", s.proxy);
     }
 }

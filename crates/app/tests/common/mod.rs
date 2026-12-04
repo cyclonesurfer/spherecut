@@ -255,6 +255,60 @@ pub fn insv_lrv_lens_short() -> &'static InsvFiles {
     })
 }
 
+/// [`insv_lrv`]'s files with an LRV whose frames can't be decoded (the
+/// M3.14 fix round's L2): the spec written into a folder of its own and
+/// its LRV's `mdat` payload overwritten in place with 0x7F bytes, its
+/// length, its tables and its trailer kept, so that camera's
+/// `verify_companion` still verifies it and `proxy::fit` still fits it,
+/// while each sample's NAL length, 0x7F7F7F7F, runs past its packet, so
+/// that FFmpeg's H.264 decoder refuses the LRV's first packet. Written
+/// once a binary.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a fixture reads the LRV it wrote, off the window's thread, to overwrite its mdat"
+)]
+pub fn insv_lrv_broken() -> &'static InsvFiles {
+    static FILES: OnceLock<InsvFiles> = OnceLock::new();
+    FILES.get_or_init(|| {
+        let files = written("insv_lrv_broken()", &lrv_spec(), "insv-lrv-broken");
+        let lrv = files.lrv.clone().unwrap();
+        let mut bytes = std::fs::read(&lrv).unwrap();
+        let (at, end) = mdat_payload(&bytes);
+        let len = bytes.len();
+        bytes[at..end].fill(0x7F);
+        assert_eq!(bytes.len(), len);
+        std::fs::write(&lrv, &bytes).unwrap();
+        eprintln!(
+            "insv_lrv_broken(): the LRV's mdat payload, bytes {at} to {end} of {len}, overwritten"
+        );
+        files
+    })
+}
+
+/// Where the payload of the first top-level `mdat` box of an MP4's
+/// `bytes` begins and ends (ISO/IEC 14496-12's box header: a 32-bit size,
+/// or 1 and a 64-bit size after the type, or 0 to the file's end).
+fn mdat_payload(bytes: &[u8]) -> (usize, usize) {
+    let mut at = 0;
+    while at + 8 <= bytes.len() {
+        let size = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+        let (head, size) = match size {
+            0 => (8, bytes.len() - at),
+            1 => {
+                let wide = u64::from_be_bytes(bytes[at + 8..at + 16].try_into().unwrap());
+                (16, usize::try_from(wide).unwrap())
+            }
+            n => (8, n as usize),
+        };
+        assert!(size >= head, "a box of {size} bytes at {at}");
+        if &bytes[at + 4..at + 8] == b"mdat" {
+            return (at + head, at + size);
+        }
+        at += size;
+    }
+    panic!("no mdat box");
+}
+
 /// [`insv_lrv`]'s LRV alone: the spec written again into a folder of its
 /// own and its master removed, so that the LRV's name implies a master
 /// that isn't there (D80). Written once a binary.
