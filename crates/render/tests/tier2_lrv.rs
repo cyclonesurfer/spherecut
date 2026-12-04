@@ -38,14 +38,17 @@
 //! unit (d)'s record's rule (0.856764 less 3 × 0.024405, 0.7835504)
 //! rounded up, set by M3.14's review-fix round, and each pair's median
 //! must be at least it. It catches no one-frame slip on 007 or 008, whose
-//! medians one master frame off (0.8518 to 0.8974) sit above it: only
-//! clip 9's one-frame-late control holds the time map. The test fails
-//! where a pair's median is below [`GATE`], a control isn't below the
-//! gate in force, a pair measured fewer than 20 frames, a matched master
-//! frame was missing, or a file wouldn't open. Where a take isn't there,
-//! its pair is a "not measured" line; where clip 9's isn't, so are its
-//! controls, and the gated row fails ([`judge_controls`]), so that a run
-//! with no take measured never passes.
+//! medians one master frame off (0.8518 to 0.8974) sit above it; on the
+//! other five pairs theirs (0.5393 to 0.7458) sit under it, so it would
+//! catch one there. Clip 9's one-frame-late control, which a gated run
+//! must measure, is the slip made on purpose, and on 007 and 008 no pixel
+//! check would fail one (the sweep is printed, never asserted). The test
+//! fails where a pair's median is below [`GATE`], a control isn't below
+//! the gate in force, a pair measured fewer than 20 frames, a matched
+//! master frame was missing, or a file wouldn't open. Where a take isn't
+//! there, its pair is a "not measured" line; where clip 9's isn't, so are
+//! its controls, and the gated row fails ([`judge_controls`]), so that a
+//! run with no take measured never passes.
 //!
 //! M3.14's unit (d) runs it here alone, one test at a time, with the
 //! samples at `/home/user/spherecut-samples/insta360-x5`:

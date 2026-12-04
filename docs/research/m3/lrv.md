@@ -72,8 +72,12 @@ it, and a gated run with no take measured fails. Every median above is at least 
 
 The gate catches no one-frame slip on 007 or 008: their medians one master frame off (007's
 0.8974 and 0.8745, 008's 0.8518 and 0.8538; 0.8518 to 0.8974) sit above 0.7836, so a picker one
-master frame out on either would pass it. Only 009's one-frame-late control, below, holds the time
-map.
+master frame out on either would pass it. On the other five pairs it would catch one: their
+medians one master frame off (004's 0.7093 and 0.7025, 005's 0.6783 and 0.6990, 006's 0.7458 and
+0.7359, 009's 0.5450 and 0.5393, 010's 0.7015 and 0.7131; 0.5393 to 0.7458) sit under it. 009's
+one-frame-late control, below, is the slip made on purpose, and a gated run must measure it; on
+007 and 008 no pixel check would fail a slip (the sweep's margins there, 0.013591 and 0.002929,
+are printed and never asserted).
 
 ## The controls, on 009 (`handheld_flips`)
 
