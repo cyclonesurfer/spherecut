@@ -17,12 +17,14 @@
 //! reported for the proxy's time map (section 15). The tables time each
 //! file from the start of its own movie, so they can't show whether the
 //! LRV and the master began recording together: M3.14's
-//! `lrv_matches_master` settles that from the pixels. FFmpeg's demuxer
+//! `lrv_matches_master`, in `crates/render/tests/tier2_lrv.rs`, settles
+//! that from the pixels, by its sweep of offsets −1, 0 and +1 on every
+//! one of the seven pairs, each LRV with its master. FFmpeg's demuxer
 //! gives the first packets of every track the time base, first pts and
 //! keyframes its tables say.
 //!
 //! Run in the cloud, with `SPHERECUT_TIER2` unset, by
-//! `SPHERECUT_SAMPLES=/home/claude/spherecut-samples/insta360-x5 cargo test
+//! `SPHERECUT_SAMPLES=/home/user/spherecut-samples/insta360-x5 cargo test
 //! -p spherecut-media --test tier2_tracks -- --ignored samples_x5_tracks_equal`;
 //! hw-test runs it with the rest.
 
@@ -518,9 +520,10 @@ fn print_table(title: &str, fields: &[Field]) {
 /// time 0 is its first frame, shown `first_pts` after the start of its
 /// movie, so this takes the two movies to have started together, which
 /// their tables can't show: each times its own recording. M3.14's
-/// `lrv_matches_master`, with its one-frame-offset control, settles it
-/// from the pixels. The offset is taken in whole ticks of both
-/// timescales, so that a frame late is exactly 1.
+/// `lrv_matches_master`, in `crates/render/tests/tier2_lrv.rs`, settles
+/// it from the pixels, by its sweep of offsets −1, 0 and +1 on every
+/// pair. The offset is taken in whole ticks of both timescales, so that
+/// a frame late is exactly 1.
 fn lrv_offset(master: &TrackTiming, lrv: &TrackTiming) -> (f64, f64) {
     let (tm, tl) = (i128::from(master.timescale), i128::from(lrv.timescale));
     // tm × tl of these a second.
