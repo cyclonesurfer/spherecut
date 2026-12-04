@@ -719,14 +719,16 @@ const MAKING_STEPS: u64 = 6;
 /// and offers its master. `insv_lrv()`'s LRV opened by itself, beside its
 /// master: once a picture shows and [`MAKING_STEPS`] further steps, no
 /// project is made, the view is raw (its two halves side by side, flat),
-/// and the Lenses notice says [`LENSES_PROXY`] with the button
-/// [`OPEN_MASTER`]; the button opens the master, whose project is made
-/// and whose LRV then plays in its place.
+/// and the Lenses notice, headed as an LRV ([`LRV_HEAD`], not the raw
+/// file's head), says [`LENSES_PROXY`] with the button [`OPEN_MASTER`];
+/// the button opens the master, whose project is made and whose LRV then
+/// plays in its place.
 ///
 /// Controls: (a) the master opened directly in this window has a project
 /// by the same wait, so the no-project check fails; (b) `lone_lrv()`, an
 /// LRV with no master beside it, gives the notice with
-/// [`proxy::LONE_NO_MASTER`] and no button, so the offer's check fails.
+/// [`proxy::LONE_NO_MASTER`], under the same head, and no button, so the
+/// offer's check fails.
 #[test]
 fn an_lrv_opened_alone_is_flat_and_offers_its_master() {
     let _t = timed("an_lrv_opened_alone_is_flat_and_offers_its_master");
@@ -764,6 +766,7 @@ fn an_lrv_opened_alone_is_flat_and_offers_its_master() {
     no_project(&h.state().state).unwrap();
     let n = h.state().state.notices.get(&NoticeKind::Lenses).cloned();
     let n = n.expect("the lone LRV's Lenses notice");
+    assert_eq!(n.what, LRV_HEAD);
     assert_eq!(
         n.impact,
         format!("{LENSES_PROXY}; {}", proxy::LONE_NO_MASTER)
@@ -2082,14 +2085,22 @@ fn export_refuses(h: &mut H, words: &str) -> Result<(), String> {
     }
 }
 
+/// The head of an LRV opened alone's Lenses notice (the M3.14 fix
+/// round's L16): an LRV's, not the camera's raw file's.
+const LRV_HEAD: &str = "A camera's LRV: its two lenses side by side";
+
 /// The Lenses notice of an LRV opened alone beside its verified master:
-/// [`LENSES_PROXY`]'s words and the button [`OPEN_MASTER`], shown.
+/// headed [`LRV_HEAD`], [`LENSES_PROXY`]'s words and the button
+/// [`OPEN_MASTER`], shown.
 fn offers_master(h: &H) -> Result<(), String> {
     let s = &h.state().state;
     let n = s
         .notices
         .get(&NoticeKind::Lenses)
         .ok_or("no Lenses notice")?;
+    if n.what != LRV_HEAD {
+        return Err(format!("the Lenses notice is headed {:?}", n.what));
+    }
     if n.impact != LENSES_PROXY {
         return Err(format!("the Lenses notice says {:?}", n.impact));
     }

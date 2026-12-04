@@ -240,6 +240,19 @@ impl Notice {
         .impact(why)
     }
 
+    /// A camera's LRV opened alone, shown flat as its two lenses side by
+    /// side (M3 plan 15, D80), and `why`: [`Notice::lenses`]' kind and
+    /// severity, headed as an LRV, not as the camera's raw file (the M3.14
+    /// fix round's L16).
+    pub(crate) fn lrv_lenses(why: &str) -> Notice {
+        Notice::new(
+            NoticeKind::Lenses,
+            Severity::Info,
+            "A camera's LRV: its two lenses side by side",
+        )
+        .impact(why)
+    }
+
     /// 13.5's "geometry provisional", once a media, with the geometry's
     /// `evidence` as the source holds it: a note, since the pair stitches
     /// through it all the same.

@@ -577,15 +577,16 @@ pub(crate) fn found_notice(s: &mut AppState, found: &Found) {
 }
 
 /// The Lenses notice of an LRV opened alone (M3 plan 15, D80; app map
-/// 2.11): [`crate::notices::LENSES_PROXY`], with the button that opens
-/// its master when the master is beside it and `verified` as its copy's,
-/// and otherwise no button and [`LONE_NO_MASTER`] after it.
+/// 2.11): headed as an LRV ([`Notice::lrv_lenses`]),
+/// [`crate::notices::LENSES_PROXY`], with the button that opens its
+/// master when the master is beside it and `verified` as its copy's, and
+/// otherwise no button and [`LONE_NO_MASTER`] after it.
 pub(crate) fn lone_notice(verified: bool) -> Notice {
     use crate::notices::LENSES_PROXY;
     if verified {
-        Notice::lenses(2, LENSES_PROXY).action(NoticeAction::OpenMaster)
+        Notice::lrv_lenses(LENSES_PROXY).action(NoticeAction::OpenMaster)
     } else {
-        Notice::lenses(2, &format!("{LENSES_PROXY}; {LONE_NO_MASTER}"))
+        Notice::lrv_lenses(&format!("{LENSES_PROXY}; {LONE_NO_MASTER}"))
     }
 }
 
@@ -1041,8 +1042,8 @@ mod tests {
     use spherecut_testkit::control::must_fail;
 
     use super::{
-        Failed, Found, Lrv, NO_LRV, NO_PROXY, Open, failed_notice, failure_reason, fallback_notice,
-        fit, master_frame_at, missing_notice, offer, per_open, tick,
+        Failed, Found, LONE_NO_MASTER, Lrv, NO_LRV, NO_PROXY, Open, failed_notice, failure_reason,
+        fallback_notice, fit, lone_notice, master_frame_at, missing_notice, offer, per_open, tick,
     };
     use crate::app::{AppParts, AppState, DoctorRun, DoctorState, SpherecutApp};
     use crate::notices::{Notice, NoticeAction, NoticeKind, lock_words};
@@ -1830,5 +1831,51 @@ mod tests {
         let why = must_fail("the offers left up", fallbacks_are(s, &offered));
         println!("the failed LRV's notices: {why}");
         assert!(s.proxy.as_ref().is_some_and(|p| p.failed), "{:?}", s.proxy);
+    }
+
+    /// The Lenses notice of an LRV opened alone (the M3.14 fix round's
+    /// L16; M3 plan 15, D80): `lone_notice`, its master beside it and
+    /// verified or not, heads it "A camera's LRV: its two lenses side by
+    /// side", a note of the Lenses kind as the raw file's is, with
+    /// `LENSES_PROXY`'s words, the master's button where it is verified
+    /// and `LONE_NO_MASTER` after the words where it isn't.
+    ///
+    /// Control: the raw file's notice, as f5a2a5e's `lone_notice` gave
+    /// it, "A camera's raw file: its 2 lenses side by side", fails the
+    /// head's check.
+    #[test]
+    fn a_lone_lrvs_notice_says_it_is_an_lrv() {
+        use crate::notices::LENSES_PROXY;
+
+        let head = "A camera's LRV: its two lenses side by side";
+        let says = |n: &Notice, impact: &str, action| {
+            let got = (
+                &n.kind,
+                n.severity,
+                n.what.as_str(),
+                n.impact.as_str(),
+                n.action,
+            );
+            let want = (&NoticeKind::Lenses, Severity::Info, head, impact, action);
+            if got == want {
+                Ok(())
+            } else {
+                Err(format!("{got:?}, not {want:?}"))
+            }
+        };
+        let alone = format!("{LENSES_PROXY}; {LONE_NO_MASTER}");
+        says(
+            &lone_notice(true),
+            LENSES_PROXY,
+            Some(NoticeAction::OpenMaster),
+        )
+        .unwrap();
+        says(&lone_notice(false), &alone, None).unwrap();
+        let raw = Notice::lenses(2, LENSES_PROXY).action(NoticeAction::OpenMaster);
+        let why = must_fail(
+            "the raw file's head",
+            says(&raw, LENSES_PROXY, Some(NoticeAction::OpenMaster)),
+        );
+        println!("the raw file's head: {why}");
     }
 }
