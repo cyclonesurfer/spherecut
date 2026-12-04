@@ -1,12 +1,16 @@
 //! The LRV proxy in the window (M3 plan 15, D71 and D80): the lookup in
 //! the Info pane's probe job, which finds the LRV beside a camera's master
 //! by name and has camera's `verify_companion` check its record 4; the
-//! switch to the proxy once the master pair has opened and the project is
-//! made on the master's info, as a lock group of two members over the
-//! LRV's one stream, each showing its half; every reading Pat steps, marks
-//! or sees on the master's frame grid; the proxies setting and the View
-//! menu's toggle, which reopen the player at the same time with no edit;
-//! the notices; and an LRV opened alone.
+//! switch to the proxy once the master pair has opened, both lenses'
+//! infos are in and the making has read the first, which can be before
+//! the project exists (the project is made on the master's info either
+//! way), as a lock group of two members over the LRV's one stream, each
+//! showing its half by media's half rule on camera's table
+//! (`media::lrv::columns_of`, on the camera the master's probe read and
+//! the order the pair opened in, before the project is made and after);
+//! every reading Pat steps, marks or sees on the master's frame grid; the
+//! proxies setting and the View menu's toggle, which reopen the player at
+//! the same time with no edit; the notices; and an LRV opened alone.
 //!
 //! What the module holds, by M3 plan 15 and D71: what the lookup found of
 //! a file's LRV ([`Found`]) and the fit's rule that an LRV must keep to
@@ -22,13 +26,13 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use spherecut_camera::insta360::{NameRole, companions, known};
+use spherecut_camera::insta360::{NameRole, companions};
 use spherecut_core::{FrameRate, Rational, Rounding, Time};
 use spherecut_media::Source;
 use spherecut_media::backend::{SeekMode, VideoStreamInfo};
 use spherecut_media::camera::{companion_path, verify_companion};
 use spherecut_media::doctor::Severity;
-use spherecut_media::lrv::{LrvFrames, lrv_frames};
+use spherecut_media::lrv::{LrvFrames, columns_of, lrv_frames};
 use spherecut_media::mp4::track_timing;
 use spherecut_media::probe::{ProbeReport, StreamKind, probe};
 use spherecut_playback::{LockSpec, LockStatus};
@@ -814,12 +818,16 @@ pub(crate) fn master_rig(s: &AppState) -> Option<Rig> {
 }
 
 /// Each member's columns of the LRV's picture for the pair `tracks` of
-/// `master`, by unit (a)'s rule from the source's tracks, the file's
-/// lens streams and the camera's `lrv_half_track`: the doc's camera
-/// source's while it has one, and with no doc the probe's camera and
-/// `tracks`, the order the pair opened in. `None` while there is nothing
-/// to cut them by (no report, or a doc whose media isn't a camera's
-/// source), `Some(None)` when the rule gives none.
+/// `master`, in the order the pair opened in, by media's half rule on
+/// camera's table ([`columns_of`]): the camera the master's probe read
+/// (its model and firmware, the trailer's fields 2 and 3, which a
+/// project made of it copies into its source) and the file's lens
+/// streams. The one path, before the project is made and after: the
+/// order the pair opened in is the source's (a new pair's lenses, which
+/// its source takes, or a project's `tracks`, which its reopen opens
+/// in). `None` while there is nothing to cut them by (the probe hasn't
+/// answered for `master`, or named no lens streams, as no camera pair
+/// opens without them), `Some(None)` when the rule gives none.
 fn halves(
     s: &AppState,
     master: &Path,
@@ -832,28 +840,13 @@ fn halves(
         .filter(|(p, _)| p == master)
         .map(|(_, r)| r)?;
     let file = report.camera_file.lenses.as_ref()?.tracks;
-    match &s.reframe.doc {
-        Some(doc) => {
-            let source = doc.camera()?;
-            Some(spherecut_media::lrv::columns_for(source, file, side))
-        }
-        None => {
-            let camera = report.camera.as_ref();
-            let entry = known::lookup(
-                camera.and_then(|c| c.model.as_deref()).unwrap_or_default(),
-                camera
-                    .and_then(|c| c.firmware.as_deref())
-                    .unwrap_or_default(),
-            );
-            let tracks = tracks.map(|t| u32::try_from(t).unwrap_or(u32::MAX));
-            Some(spherecut_media::lrv::columns(
-                tracks,
-                file,
-                entry.lrv_half_track,
-                side,
-            ))
-        }
-    }
+    let camera = report.camera.as_ref();
+    let model = camera.and_then(|c| c.model.as_deref()).unwrap_or_default();
+    let firmware = camera
+        .and_then(|c| c.firmware.as_deref())
+        .unwrap_or_default();
+    let tracks = tracks.map(|t| u32::try_from(t).unwrap_or(u32::MAX));
+    Some(columns_of(model, firmware, tracks, file, side))
 }
 
 /// The master pair at `master` opened again in the LRV's place, its

@@ -6,10 +6,12 @@
 //! the frame map (master frame i shows LRV frame ⌊i / r⌋) and its
 //! inverse; the time map (at a master clip time, the LRV frame with the
 //! greatest pts at or before it less the LRV's lateness, never by index);
-//! and the half rule (each member's columns of the packed picture, from
-//! the source's tracks, the camera file's lens streams and camera's
-//! table's `lrv_half_track`, the X5's `[1, 0]`). They decode nothing and
-//! read no file.
+//! and the half rule (each member's columns of the packed picture, by one
+//! path, [`columns_of`]: from the order the master's pair opened in, the
+//! camera file's lens streams and the `lrv_half_track` of camera's table's
+//! entry for the camera the files name, the X5's `[1, 0]`; the window's
+//! switch calls it on the master's probe, and [`columns_for`] on a
+//! project's source). They decode nothing and read no file.
 
 use spherecut_camera::insta360::known;
 use spherecut_core::project::DualFisheye;
@@ -123,18 +125,39 @@ pub fn columns(
     Some([(h0 * side, side), (h1 * side, side)])
 }
 
-/// [`columns`] with `source`'s tracks and the half order of its camera
-/// from camera's table: `known::lookup` on its model and firmware, as
-/// [`table_geometry`](crate::project::table_geometry) reads it, and that
-/// entry's `lrv_half_track` (M3 plan 15, D71). A model with no entry
-/// gets the X5's half order, as `lookup` gives every such model the
-/// X5's entry with the notice `geometry assumed from the X5`.
+/// The half rule on camera's table (M3 plan 15, D71): [`columns`] with
+/// the half order of the camera whose files name `model` and `firmware`
+/// (their fields 2 and 3), the `lrv_half_track` of `known::lookup`'s
+/// entry for them, as [`table_geometry`](crate::project::table_geometry)
+/// looks that entry up. A model with no entry gets the X5's half order,
+/// as `lookup` gives every such model the X5's entry with the notice
+/// `geometry assumed from the X5`. Pure: it reads camera's built-in table
+/// and no file, so the window's tick calls it (`proxy::halves`, on the
+/// probe's camera and the order the master pair opened in), as do
+/// [`columns_for`] and export's agreement test.
+pub fn columns_of(
+    model: &str,
+    firmware: &str,
+    tracks: [u32; 2],
+    file: [usize; 2],
+    side: u32,
+) -> Option<[(u32, u32); 2]> {
+    let entry = known::lookup(model, firmware);
+    columns(tracks, file, entry.lrv_half_track, side)
+}
+
+/// [`columns_of`] on `source`'s camera and tracks (M3 plan 15, D71): its
+/// model and firmware as the file named them, one it didn't taken as
+/// empty, as [`table_geometry`](crate::project::table_geometry) takes
+/// them.
 pub fn columns_for(source: &DualFisheye, file: [usize; 2], side: u32) -> Option<[(u32, u32); 2]> {
-    let entry = known::lookup(
+    columns_of(
         source.camera.model.as_deref().unwrap_or_default(),
         source.camera.firmware.as_deref().unwrap_or_default(),
-    );
-    columns(source.tracks, file, entry.lrv_half_track, side)
+        source.tracks,
+        file,
+        side,
+    )
 }
 
 #[cfg(test)]
@@ -895,16 +918,18 @@ mod tests {
     /// track 0's member the right half and track 1's the left, in the
     /// source's order either way: `[(832, 832), (0, 832)]` for tracks
     /// `[0, 1]`, the plan's (M3 plan 15), and the two swapped for
-    /// `[1, 0]`; and `columns_for` reads that order from camera's table
-    /// for a source whose camera names the X5 as its files do. The
-    /// table's row is camera's own and private, so the model is typed
-    /// here once and held to the row by `lookup`'s answer, model "X5"
-    /// and no notice, and the half order given `columns` is `lookup`'s.
+    /// `[1, 0]`; and `columns_of` reads that order from camera's table
+    /// for the X5's model and firmware as its files name them, and
+    /// `columns_for` for a source whose camera names them. The table's
+    /// row is camera's own and private, so the model is typed here once
+    /// and held to the row by `lookup`'s answer, model "X5" and no
+    /// notice, and the half order given `columns` is `lookup`'s.
     /// Control: the halves swapped (`[0, 1]`).
     #[test]
     fn columns_follow_the_x5_rows_half_order_in_both_source_orders() {
         let model = "Insta360 X5";
-        let row = known::lookup(model, known::lookup(model, "").measured_on[0]);
+        let firmware = known::lookup(model, "").measured_on[0];
+        let row = known::lookup(model, firmware);
         assert_eq!((row.model.as_str(), row.notice), ("X5", None));
         let half = row.lrv_half_track;
         let file = [0, 1];
@@ -917,9 +942,15 @@ mod tests {
             Some([(0, 832), (832, 832)])
         );
         for tracks in [[0, 1], [1, 0]] {
+            let want = columns(tracks, file, half, 832);
+            assert_eq!(
+                columns_of(model, firmware, tracks, file, 832),
+                want,
+                "{tracks:?}"
+            );
             assert_eq!(
                 columns_for(&x5_source(model, tracks), file, 832),
-                columns(tracks, file, half, 832),
+                want,
                 "{tracks:?}"
             );
         }
