@@ -174,6 +174,7 @@ pub fn run(args: GuiArgs) -> Result<(), GuiError> {
             let mut open = args.files;
             if let Some(smoke) = &args.smoke {
                 settings.overlay = true;
+                settings.proxies = crate::settings::Proxies::Off;
                 if let Some(d) = smoke.decoder {
                     settings.decoder = d;
                 }

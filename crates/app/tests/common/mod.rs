@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use egui_kittest::Harness;
 use egui_kittest::wgpu::WgpuTestRenderer;
 use spherecut_app::fine_tune::{SEAM_DRAG_STEP, SeamDragKind};
+use spherecut_app::settings::Proxies;
 use spherecut_app::smoke::{SmokeArgs, SmokeDriver};
 use spherecut_app::viewer::{DrawKey, ViewerResources};
 use spherecut_app::{AppParts, DoctorRun, Settings, SpherecutApp};
@@ -1102,6 +1103,7 @@ pub fn smoke_app_with(
     let mut parts = parts(gpu, Arc::new(FfmpegBackend::new()));
     parts.settings = Settings {
         overlay: true,
+        proxies: Proxies::Off,
         ..Settings::default()
     };
     parts.config.vaapi_drain = drain;

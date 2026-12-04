@@ -63,6 +63,22 @@ impl DecoderSetting {
     }
 }
 
+/// The proxies setting (M3 plan 15): whether an Insta360 master plays its
+/// LRV in its place. [`Proxies::WhenPresent`] is question 3's working
+/// default until Pat answers it. The setting is the viewer's, kept with
+/// the other settings, and never the project's (D68): a project made with
+/// proxies on is the master's.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Proxies {
+    /// The master always plays.
+    Off,
+    /// A master's LRV plays in its place when one is beside it and
+    /// verified as its copy.
+    #[default]
+    WhenPresent,
+}
+
 /// What the app keeps between runs (eframe persistence). A field a
 /// stored copy lacks takes its default, and one out of range is brought
 /// into it ([`Settings::sanitized`]).
@@ -83,6 +99,9 @@ pub struct Settings {
     /// Video this much ahead of the audio, behind it when negative
     /// ([`PlayerConfig::av_offset_ms`]).
     pub av_offset_ms: i32,
+    /// Plays an Insta360 master's LRV in its place when one is beside it
+    /// and verified (M3 plan 15).
+    pub proxies: Proxies,
 }
 
 impl Default for Settings {
@@ -96,6 +115,7 @@ impl Default for Settings {
             decoder: DecoderSetting::Auto,
             gpu_slots: config.gpu_slots,
             av_offset_ms: config.av_offset_ms,
+            proxies: Proxies::WhenPresent,
         }
     }
 }
@@ -257,6 +277,21 @@ fn rows(s: &mut AppState, ui: &mut egui::Ui) -> bool {
     ui.label("Overlay");
     changed |= ui.checkbox(&mut set.overlay, "Shown (F3)").changed();
     ui.end_row();
+
+    ui.label("Proxies");
+    let mut proxies = set.proxies == Proxies::WhenPresent;
+    let asked = ui
+        .checkbox(&mut proxies, "Play the LRV when present")
+        .changed();
+    if asked {
+        set.proxies = if proxies {
+            Proxies::WhenPresent
+        } else {
+            Proxies::Off
+        };
+    }
+    changed |= asked;
+    ui.end_row();
     changed
 }
 
@@ -339,9 +374,62 @@ mod tests {
         assert_eq!(c.cache, CacheBudget::Bytes(300 * MIB));
     }
 
+    /// The proxies setting (M3 plan 15, question 3), reaching [`Proxies`]'
+    /// serde words and [`Settings`]' `#[serde(default)]`: each value is
+    /// stored as its word and read back; a copy stored before the setting
+    /// loads [`Proxies::WhenPresent`], and so does Restore defaults'
+    /// expression. An unknown word drops the whole copy to its defaults,
+    /// as for every setting (H9): printed, not held.
     #[test]
-    #[ignore = "M3.14 unit (b)"]
     fn the_proxies_setting_is_stored_and_old_copies_load() {
-        todo!()
+        use spherecut_testkit::control::must_fail;
+
+        let stored = |proxies: Proxies| {
+            serde_json::to_string(&Settings {
+                proxies,
+                ..Settings::default()
+            })
+            .unwrap()
+        };
+        let holds = |json: &str, word: &str| {
+            let want = format!(r#""proxies":"{word}""#);
+            if json.contains(&want) {
+                Ok(())
+            } else {
+                Err(format!("{json} doesn't hold {want}"))
+            }
+        };
+        // Control: serde's word without the rename.
+        let why = must_fail(
+            "the word without the rename",
+            holds(&stored(Proxies::WhenPresent), "WhenPresent"),
+        );
+        println!("control: {why}");
+
+        for (proxies, word) in [
+            (Proxies::Off, "off"),
+            (Proxies::WhenPresent, "when_present"),
+        ] {
+            let json = stored(proxies);
+            holds(&json, word).unwrap();
+            let back: Settings = serde_json::from_str(&json).unwrap();
+            assert_eq!(back.proxies, proxies, "{json}");
+        }
+        // As a copy stored before the setting.
+        let old: Settings = serde_json::from_str(r#"{"last_dir":"/v","overlay":true}"#).unwrap();
+        assert_eq!(old.proxies, Proxies::WhenPresent);
+        // Restore defaults' expression.
+        let restored = Settings {
+            last_dir: Some("/v".into()),
+            ..Settings::default()
+        };
+        assert_eq!(restored.proxies, Proxies::WhenPresent);
+
+        let unknown = serde_json::from_str::<Settings>(r#"{"overlay":true,"proxies":"always"}"#);
+        println!(
+            "an unknown word: {:?}; the copy then loads as the defaults, overlay {}",
+            unknown.as_ref().err().map(ToString::to_string),
+            unknown.unwrap_or_default().overlay
+        );
     }
 }
