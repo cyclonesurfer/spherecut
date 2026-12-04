@@ -126,9 +126,11 @@ Current benchmarks:
   <decoder>: to the first pair shown` with its `p50` and `p95`, and that
   pair's stitch into the 1920×1080 view, drawn and settled, as `…: the
   pair stitched and settled after`. It is gated where the run is on
-  Vulkan Video (path B, D42) with both members decoding there at every
-  landing: the p95 under 150 ms. A hardware run off Vulkan Video fails
-  it; in software each file is recorded and the bench skips. Its Tier 1
+  Vulkan Video's path B (D42), with both members decoding there at every
+  landing and its frames kept on the GPU over the seeks (at least one
+  taken there, none refused): the p95 under 150 ms. A hardware run off
+  Vulkan Video, or one on it that copies its frames, fails it; in
+  software each file is recorded and the bench skips. Its Tier 1
   half, `the_seek_bench_times_to_the_first_pair_shown`, seeks synth's
   packed LRV on lavapipe through the same timer and rule. Pending odin.
 - **`bench_upload_5k7`** (M1 slice 3b, DECISIONS D31): what putting a
@@ -267,12 +269,17 @@ Current benchmarks:
     LRV's side, and two members of a locked group over the LRV's one
     stream, each shown its own half), as `<role> LRV, stitched <w>×<h>,
     <decoder>: …`. Clip 8's (`tripod_seam`, 32.2 s, looped to 60 s in
-    real time) is gated at both sizes as the twin is, on Vulkan Video
-    (path B, D42): both members on it throughout, 0 dropped after the
-    first second, and 35.96 stitches or more in every full second
-    unthrottled, with no stall; the other six are recorded at both
-    sizes for 20 s. Where `Auto` decodes clip 8's LRV in software, its
-    rows are recorded in software and the bench skips. Its Tier 1 half,
+    real time) is gated at both sizes as the twin is, on `Auto`'s
+    hardware kind (Vulkan Video's path B on odin, D42, with its frames
+    kept on the GPU: at least one taken there and none refused, so that
+    a Vulkan Video run that copies them fails; VA-API's copy on huginn):
+    both members on it throughout, 0 dropped after the first second, and
+    35.96 stitches or more in every full second unthrottled, with no
+    stall; the other six are recorded at both sizes for 20 s. Where
+    `Auto` decodes clip 8's LRV in software, its rows are recorded in
+    software and the bench skips; where clip 8's take or the samples
+    folder isn't there, the bench skips too, after its failures, so that
+    it never passes with its gated LRV unrun. Its Tier 1 half,
     `the_bench_harness_plays_a_packed_proxy`, plays synth's packed LRV as
     the proxy through the same passes on lavapipe. Pending odin.
   - `bench_x5_8k30_zero_copy_vs_copy` (slice 5b, D25): each X5 mode
