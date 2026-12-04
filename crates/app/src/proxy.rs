@@ -101,7 +101,14 @@ pub struct Lrv {
     /// P-TRK, its LRV clause; PROGRESS.md's LRV sentence), which
     /// `lrv_matches_master`'s record settles by the pixels; a constant
     /// other than 0 enters only by a reviewed change with a test (duty
-    /// 118), and never by pair.
+    /// 118), and never by pair. Two readers take it as zero and are right
+    /// only at offset zero, which every pair has: the play span, which
+    /// `AppState::sync_span` hands the player as the trim's master clip
+    /// times, and the scrub bar's shading of the cache, which
+    /// `transport::scrub_row` draws from the player's cached times on the
+    /// master's bar. Duty 118's change must map both, the span's ends
+    /// through `to_player` and the cached times back by the offset (the
+    /// M3.14 fix round's L19).
     pub offset: Time,
 }
 
@@ -683,7 +690,10 @@ fn mapped(s: &AppState) -> Option<&Open> {
 
 /// Master clip time `t` as the player's time on the LRV: less the
 /// offset, never before 0, while a proxy plays ([`Lrv::offset`]), and
-/// `t` itself otherwise. Every seek and the scrub's drag go through it.
+/// `t` itself otherwise. Every seek and the scrub's drag go through it;
+/// the play span's ends and the scrub bar's cache shading don't, which
+/// is right only at offset zero, as every pair has ([`Lrv::offset`]
+/// says what duty 118's change must map).
 pub(crate) fn to_player(s: &AppState, t: Time) -> Time {
     match mapped(s) {
         Some(p) => t
