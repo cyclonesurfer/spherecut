@@ -2,7 +2,9 @@
 //! LRV offset; D71), shared by the window, the Tier 2 rows and their
 //! properties, so that each reads one rule: the frame-count rule (an LRV
 //! pairs with its master only when the master's rate is the LRV's times
-//! 1, 2 or 4 exactly, as M3.15's analysis requires of the LRV it reads);
+//! 1, 2 or 4 exactly and it holds ⌈the master's frames / r⌉, the master's
+//! frames the fewer of its two lenses' ([`master_frames`]), as M3.15's
+//! analysis requires of the LRV it reads);
 //! the frame map (master frame i shows LRV frame ⌊i / r⌋) and its
 //! inverse; the time map (at a master clip time, the LRV frame with the
 //! greatest pts at or before it less the LRV's lateness, never by index);
@@ -52,6 +54,16 @@ pub fn lrv_frames(master: FrameRate, master_frames: u64, lrv: FrameRate) -> Opti
         r,
         count: master_frames.div_ceil(u64::from(r)),
     })
+}
+
+/// The master's frames for the frame-count rule (M3 plan 15, D71): the
+/// fewer of its two lens tracks' frames, `lenses` by lens, as M3.15's
+/// private `read_master` in `crates/export/src/analysis.rs` takes them,
+/// since the pair shows a frame only where both lenses hold it. The
+/// window's lookup (`proxy::lrv_of`) gives it the counts of the master's
+/// lens tracks' tables, as [`lrv_frames`]'s `master_frames`.
+pub fn master_frames(lenses: [u64; 2]) -> u64 {
+    lenses[0].min(lenses[1])
 }
 
 /// The frame map (M3 plan 15, D71): master frame `i` shows LRV frame
@@ -862,6 +874,41 @@ mod tests {
         assert!(
             e.starts_with("007: Some(LrvFrames { r: 4, count: 146 })"),
             "{e}"
+        );
+    }
+
+    /// Whether `rule` takes a master's frames as the pair shows them:
+    /// lenses of 966 and 965 frames, either way round, make 965, which at
+    /// 29.97 pairs with an LRV of 965 frames and not one of 966, and
+    /// lenses of equal counts make that count (008's 966).
+    fn fewer_hold(rule: impl Fn([u64; 2]) -> u64) -> Result<(), String> {
+        let ntsc = FrameRate::FPS_29_97;
+        for (lenses, want) in [([966, 965], 965), ([965, 966], 965), ([966, 966], 966)] {
+            let got = rule(lenses);
+            let pairs = lrv_frames(ntsc, got, ntsc).map(|f| f.count);
+            if got != want || pairs != Some(want) {
+                return Err(format!(
+                    "lenses {lenses:?}: {got} master frames, pairing an LRV of {pairs:?}, \
+                     not {want}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// A master's frames for the frame-count rule are the fewer of its
+    /// lenses' (M3 plan 15; M3.15's `read_master`): what [`fewer_hold`]
+    /// holds, at 966 and 965 frames, 008's master with lens 1 one frame
+    /// short, as P-TRK (M3 plan 4.3) expects of counts that differ at the
+    /// end. Control: lens 0's count alone, the window's lookup before
+    /// M3.14's fix round, takes 966 and pairs an LRV of 966.
+    #[test]
+    fn a_masters_frames_are_its_fewer_lenses() {
+        fewer_hold(master_frames).unwrap();
+        let e = must_fail("lens 0's count alone", fewer_hold(|l: [u64; 2]| l[0]));
+        assert_eq!(
+            e,
+            "lenses [966, 965]: 966 master frames, pairing an LRV of Some(966), not 965"
         );
     }
 

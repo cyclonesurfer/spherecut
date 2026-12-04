@@ -828,10 +828,12 @@ fn a_master_whose_lenses_dont_lock_stays_its_lenses() {
 
 /// The lookup (M3 plan 15, D71, D80), on the binary's own fixtures and
 /// with no window: an LRV that isn't beside its master, one paired by
-/// name only, one verified but unfit (its master at 89.91, 3 × its
-/// 29.97, in `fit`'s words), two verified (at r 1 and r 2), an LRV
-/// beside its master and one alone, each with the words
-/// `missing_notice` gives it toggled.
+/// name only, two verified but unfit (one's master at 89.91, 3 × its
+/// 29.97; the other's of 30 frames beside a master whose lens 1 holds
+/// 29, the fewer of its lenses' as M3.15's `read_master` takes them;
+/// each in `fit`'s words), two verified (at r 1 and r 2), an LRV beside
+/// its master and one alone, each with the words `missing_notice` gives
+/// it toggled.
 ///
 /// Controls: test-side looks that take an LRV paired by name only as
 /// verified, and the unfit one as playing in its master's place, must
@@ -844,6 +846,7 @@ fn look_finds_missing_name_only_unfit_and_verified() {
     let fast = common::insv_lrv_5994();
     let name_only = common::name_only_lrv();
     let unfit = common::insv_lrv_unfit();
+    let short = common::insv_lrv_lens_short();
     let lone = common::lone_lrv();
     let small = common::insv_small();
     let lrv_name = "LRV_20250101_120000_01_002.lrv";
@@ -878,6 +881,13 @@ fn look_finds_missing_name_only_unfit_and_verified() {
             Found::Unfit {
                 name: lrv_name.into(),
                 why: "its rate, 29.97 fps, isn't the master's 89.91 fps over 1, 2 or 4".into(),
+            },
+        ),
+        (
+            short.master.clone(),
+            Found::Unfit {
+                name: lrv_name.into(),
+                why: "it holds 30 frames, where the master's 29 at r 1 make 29".into(),
             },
         ),
         (

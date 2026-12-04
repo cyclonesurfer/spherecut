@@ -34,7 +34,7 @@ use spherecut_media::Source;
 use spherecut_media::backend::{SeekMode, VideoStreamInfo};
 use spherecut_media::camera::{companion_path, verify_companion};
 use spherecut_media::doctor::Severity;
-use spherecut_media::lrv::{LrvFrames, columns_of, lrv_frames};
+use spherecut_media::lrv::{LrvFrames, columns_of, lrv_frames, master_frames};
 use spherecut_media::mp4::track_timing;
 use spherecut_media::probe::{ProbeReport, StreamKind, probe};
 use spherecut_playback::{LockSpec, LockStatus};
@@ -349,7 +349,8 @@ pub const HALVES: &str = "its halves aren't the source's tracks";
 /// file ([`Found::Missing`] if not); camera's [`verify_companion`] of
 /// the two files' exposure records ([`Found::NameOnly`] if they differ);
 /// then the LRV's probe, its first video stream, and its tables and the
-/// master's lens 0's against [`fit`] ([`Found::Unfit`] with why, or
+/// master's lens tracks' (lens 0's rate and the fewer of the two's
+/// frames) against [`fit`] ([`Found::Unfit`] with why, or
 /// [`Found::Verified`]). An LRV opened alone departs from that order
 /// only in answering [`Found::Lone`], unverified and with no read, when
 /// its master isn't there, where the CLI's order stops at the check and
@@ -394,16 +395,24 @@ pub fn look(report: &mut ProbeReport, path: &Path) -> Found {
 /// The verified LRV at `lrv` of the master at `master`, `report` the
 /// master's, if it plays in its place ([`fit`]): the LRV's first video
 /// stream, as M3.15's `lrv_of` finds it, its picture's size, and the
-/// rates and counts of its tables and of the master's lens 0's track.
+/// rates and counts of its tables and of the master's lens tracks': the
+/// rate of lens 0's (the pair's lock refuses lenses whose rates differ)
+/// and the fewer of the two lens tracks' frames, as M3.15's `read_master`
+/// takes them ([`spherecut_media::lrv::master_frames`]).
 fn lrv_of(report: &ProbeReport, master: &Path, lrv: PathBuf) -> Result<Lrv, String> {
-    let lens = report
+    let lenses = report
         .camera_file
         .lenses
         .as_ref()
-        .map(|l| l.tracks[0])
+        .map(|l| l.tracks)
         .ok_or_else(|| "its master's lenses aren't named".to_owned())?;
-    let (master_rate, master_frames) = timing_of(master, lens)
-        .map_err(|e| format!("its master's timing tables can't be read: {e}"))?;
+    let read = |lens: usize| {
+        timing_of(master, lens)
+            .map_err(|e| format!("its master's timing tables can't be read: {e}"))
+    };
+    let (master_rate, frames0) = read(lenses[0])?;
+    let (_, frames1) = read(lenses[1])?;
+    let fewer = master_frames([frames0, frames1]);
     let probed = probe(&lrv).map_err(|e| format!("it can't be probed: {}", e.error))?;
     let video = probed
         .streams
@@ -417,7 +426,7 @@ fn lrv_of(report: &ProbeReport, master: &Path, lrv: PathBuf) -> Result<Lrv, Stri
         .ok_or_else(|| "its video stream has no picture size".to_owned())?;
     let (rate, frames) = timing_of(&lrv, video.index)
         .map_err(|e| format!("its timing tables can't be read: {e}"))?;
-    let frames = fit(master_rate, master_frames, size, rate, frames)?;
+    let frames = fit(master_rate, fewer, size, rate, frames)?;
     Ok(Lrv {
         path: lrv,
         stream: video.index,

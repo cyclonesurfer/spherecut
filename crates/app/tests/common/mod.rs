@@ -239,6 +239,22 @@ pub fn insv_lrv_stss() -> &'static InsvFiles {
     })
 }
 
+/// [`insv_lrv`]'s spec with synth's `InsvFault::LensOneFrameShort` in its
+/// master: lens 0 of 30 frames and lens 1 of 29, beside an LRV of 30 at
+/// r 1, verified as its copy, one frame longer than the 29 the pair
+/// shows (M3 plan 15; M3.15's `read_master` takes the fewer). Written
+/// once a binary, into a folder of its own.
+pub fn insv_lrv_lens_short() -> &'static InsvFiles {
+    static FILES: OnceLock<InsvFiles> = OnceLock::new();
+    FILES.get_or_init(|| {
+        let spec = InsvSpec {
+            fault: Some(InsvFault::LensOneFrameShort),
+            ..lrv_spec()
+        };
+        written("insv_lrv_lens_short()", &spec, "insv-lrv-lens-short")
+    })
+}
+
 /// [`insv_lrv`]'s LRV alone: the spec written again into a folder of its
 /// own and its master removed, so that the LRV's name implies a master
 /// that isn't there (D80). Written once a binary.
