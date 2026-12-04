@@ -683,12 +683,13 @@ fn a_locked_pair_never_shows_mismatched_frames() {
 const HALVES: [(u32, u32); 2] = [(64, 64), (0, 64)];
 
 /// A packed proxy, one 128 x 32 lens opened `[0, 0]` locked with each
-/// member a half of it, member 1 2.5 times slower than member 0 and
-/// jittered, 64 seeds of random seeks, plays, steps, pauses and rates as
-/// the mixed run: at every present both slots are read back, member 0's
-/// by its fill and member 1's by its index, and hold the same frame, the
-/// one their tags name, every slot is a half's 64 wide, and no present
-/// is counted unpaired. Each member is a slot a half, shown all or none.
+/// member a half of it, member 1 about 2.5 times slower than member 0
+/// and both jittered, 64 seeds of random seeks, plays, steps, pauses and
+/// rates as the mixed run: at every present both slots are read back,
+/// member 0's by its fill and member 1's by its index, and hold the same
+/// frame, the one their tags name, every slot is a half's 64 wide, and no
+/// present is counted unpaired. Each member is a slot a half, shown all
+/// or none.
 /// Controls: the lock refused by a one-frame offset, each member then
 /// shown on its own, shows them apart by tag, by content and unpaired,
 /// every slot still 64 wide, so that columns survive a refusal; without
@@ -701,9 +702,10 @@ fn a_packed_proxy_never_shows_its_halves_apart() {
     // What the runs of `seeds` showed, opened locked by `spec` and
     // expecting `status`, on a player of their own, the presents it
     // counted unpaired, and the seeds run: all of them, or until
-    // `enough`. Member 0 at 0.2 ms a frame, and member 1 at 0.5 ms with up
-    // to 0.1 ms more drawn for each frame from the seed, its place and its
-    // open, behind a hold until each seed's lead.
+    // `enough`. Member 0 at 0.2 ms a frame and member 1 at 0.5 ms, both
+    // jittered by up to 0.1 ms more drawn for each frame from the seed, its
+    // place and its open, so that member 1 is 1.7 to 3 times slower; member
+    // 1 behind a hold until each seed's lead.
     let runs =
         |spec: LockSpec, status: LockStatus, seeds: Range<u64>, enough: fn(&Mismatches) -> bool| {
             let hold = Hold::at(i64::MAX);
