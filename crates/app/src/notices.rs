@@ -324,7 +324,7 @@ impl Notice {
     /// A pair's lock refused, by the player's `LockRefused` `field`
     /// (`playback::lock::field`'s names, the slot floor's "slots" and a
     /// failed member's "open" among them), each in words of its own
-    /// ([`lock_words`]): its streams show unlocked, as raw lenses (M3
+    /// (`lock_words`): its streams show unlocked, as raw lenses (M3
     /// plan amendment 6). A warning, never an error: the file plays.
     pub fn lock_refused(field: &str) -> Notice {
         Notice::new(

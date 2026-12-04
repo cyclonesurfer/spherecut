@@ -341,7 +341,7 @@ pub enum Failed {
 /// under the lock that refuses the group, so it is there whenever the
 /// refusal is), else the impact of an OpenFailed or a DecodeFailed
 /// notice, else the lock's words for "open"; for "slots" and every other
-/// field, the lock's words ([`crate::notices::lock_words`]); and with no
+/// field, the lock's words (`crate::notices::lock_words`); and with no
 /// refusal, the OpenFailed notice's impact.
 pub fn failure_reason(
     lock: Option<&LockSnapshot>,
