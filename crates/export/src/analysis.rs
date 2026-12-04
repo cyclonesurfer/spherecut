@@ -1354,9 +1354,59 @@ mod tests {
         assert!(e.contains("[1, 0]"), "{e}");
     }
 
+    /// Export's LRV rule, `lrv_places` with its `LRV_HALF_TRACK`, and
+    /// media's half rule, `spherecut_media::lrv::columns`, agree for every
+    /// source and file of two distinct lens streams of three: wherever
+    /// `lrv_places` puts half h, media gives that member `(h × side,
+    /// side)`, and neither places the halves where the other doesn't. The
+    /// `[1, 0]` typed here is the half order of camera's X5 row, which
+    /// export can't read, having no camera edge; media's
+    /// `columns_follow_the_x5_rows_half_order_in_both_source_orders` holds
+    /// media's reading to that row, so between them the two tests hold
+    /// `LRV_HALF_TRACK` to it. Control: the half order `[0, 1]` disagrees.
     #[test]
-    #[ignore = "M3.14 unit (a)"]
     fn lrv_places_agrees_with_medias_columns() {
-        todo!()
+        let side = 832;
+        let pairs: Vec<[u32; 2]> = (0..3)
+            .flat_map(|a| (0..3).filter(move |&b| b != a).map(move |b| [a, b]))
+            .collect();
+        assert_eq!(pairs.len(), 6);
+        // The check: every source and file under media's rule with
+        // `half_order`. The cases that placed the halves.
+        let agree = |half_order: [u8; 2]| -> Result<usize, String> {
+            let mut placed = 0;
+            for &tracks in &pairs {
+                for f in &pairs {
+                    let file = f.map(|s| s as usize);
+                    let places = lrv_places(tracks, Some(file));
+                    let columns = spherecut_media::lrv::columns(tracks, file, half_order, side);
+                    match (places, columns) {
+                        (None, None) => {}
+                        (Some(p), Some(c))
+                            if (0..2u32).all(|h| c[p[h as usize]] == (h * side, side)) =>
+                        {
+                            placed += 1;
+                        }
+                        (p, c) => {
+                            return Err(format!(
+                                "tracks {tracks:?} of a file of {file:?}: places {p:?}, columns {c:?}"
+                            ));
+                        }
+                    }
+                }
+            }
+            Ok(placed)
+        };
+        // Placed exactly where the source's tracks are the file's two
+        // lens streams, in either order.
+        assert_eq!(agree([1, 0]), Ok(12));
+
+        // Control: the half order the other way.
+        let e = must_fail("the half order [0, 1]", agree([0, 1]));
+        assert_eq!(
+            e,
+            "tracks [0, 1] of a file of [0, 1]: places Some([1, 0]), \
+             columns Some([(0, 832), (832, 832)])"
+        );
     }
 }
