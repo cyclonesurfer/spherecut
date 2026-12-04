@@ -6,7 +6,11 @@
 //! frame's bytes. FFmpeg then downloads the frame again, after the copy
 //! (its next use waits for the copier's signal), and gets the bytes back.
 //! FFmpeg's queue locks, the copier and the uploader each wait at the
-//! device's submit gate while it is closed (DECISIONS D41).
+//! device's submit gate while it is closed (DECISIONS D41). The packed
+//! case, an LRV's two halves side by side (M3 plan 15), fills each half's
+//! slot from one copy of the whole picture through `Columns::buffer_planes`,
+//! byte for byte as the copy path fills it from that half's bytes, inside
+//! the same test on the same queue.
 //!
 //! lavapipe has one queue, so FFmpeg, the copier and wgpu share it, which
 //! `vkshare::single_queue_gpu` allows only one thing at a time from one
@@ -34,6 +38,7 @@ use spherecut_render::readback::read_texture;
 use spherecut_render::{
     AdapterChoice, Gpu, GpuFrame, Placement, SlotShape, Uploader, upload, vkshare,
 };
+use spherecut_testkit::control::must_fail;
 
 /// A `kind` frame of `size` with every sample from a hash of its place,
 /// rows `pad` bytes longer than they need be.
@@ -157,6 +162,81 @@ fn ffmpegs_vulkan_frames_fill_a_slot_as_their_bytes_do() {
                 rows(&back),
                 rows(&frame),
                 "{kind:?} {size:?} downloaded again"
+            );
+        }
+    }
+
+    // The packed case (M3 plan 15): one copy of the whole picture, and
+    // each half's slot filled from it through Columns::buffer_planes, as
+    // the copy path fills one from that half's bytes. (70, 34)'s halves
+    // are 35 wide, which 4:2:0 refuses, so the sizes are the halves' own.
+    for kind in [Kind::Nv12, Kind::P010] {
+        for (size, pad) in [((192u32, 48u32), 0usize), ((140, 34), 34)] {
+            let frame = frame(kind, size, pad);
+            let vk = frame.uploaded_to_vulkan(&device).unwrap();
+            let regions = upload::shown_regions(&vk, &Placement::FULL).unwrap();
+            let copied = shared.copier.copy(vk.vulkan().unwrap(), &regions).unwrap();
+            shared.copier.wait(&copied).unwrap();
+            shared.copier.order_before(&gpu.queue, &copied);
+            let half = size.0 / 2;
+            let shape = SlotShape::of(&frame.layout_arc().as_ref().clone(), (half, size.1))
+                .unwrap()
+                .with_levels(4);
+            for x0 in [0, half] {
+                let what = format!("{kind:?} {size:?}, columns {x0} + {half}");
+                let uploaded = GpuFrame::new(&gpu, &shape).unwrap();
+                let bytes = upload::Columns::new(&frame, x0, half).unwrap();
+                uploader
+                    .upload_placed(&gpu, &bytes, &Placement::FULL, &uploaded)
+                    .unwrap();
+                let cols = upload::Columns::new(&vk, x0, half).unwrap();
+                let moved = cols.buffer_planes(&copied.planes).unwrap();
+                let slot = GpuFrame::new(&gpu, &shape).unwrap();
+                uploader
+                    .upload_from_buffer(
+                        &gpu,
+                        &cols,
+                        &copied.buffer,
+                        &moved,
+                        &Placement::FULL,
+                        &slot,
+                    )
+                    .unwrap();
+                assert_eq!(levels(&gpu, &slot), levels(&gpu, &uploaded), "{what}");
+                if x0 == half {
+                    // Control: the right half's planes cut from the copy
+                    // but left at the whole picture's offsets.
+                    let unshifted: Vec<_> = copied
+                        .planes
+                        .iter()
+                        .zip(&moved)
+                        .map(|(whole, cut)| vkshare::BufferPlane {
+                            offset: whole.offset,
+                            ..*cut
+                        })
+                        .collect();
+                    let left = GpuFrame::new(&gpu, &shape).unwrap();
+                    uploader
+                        .upload_from_buffer(
+                            &gpu,
+                            &cols,
+                            &copied.buffer,
+                            &unshifted,
+                            &Placement::FULL,
+                            &left,
+                        )
+                        .unwrap();
+                    must_fail(
+                        "the right half's planes left unshifted",
+                        levels(&gpu, &left) == levels(&gpu, &uploaded),
+                    );
+                }
+            }
+            let back = vk.to_system().unwrap().unwrap();
+            assert_eq!(
+                rows(&back),
+                rows(&frame),
+                "{kind:?} {size:?} downloaded again after its halves"
             );
         }
     }

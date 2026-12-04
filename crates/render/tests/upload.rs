@@ -783,9 +783,64 @@ fn both_upload_paths_fill_a_slot_alike() {
 }
 
 #[test]
-#[ignore = "M3.14 unit (a)"]
 fn a_columns_upload_is_its_cut_outs_byte_for_byte() {
-    todo!()
+    // M3 plan 15's crop: a Columns view of a frame uploads, through both
+    // paths, as a frame holding only its columns does, every level of
+    // every plane, for 4:2:0 layouts of 8 and 10 bits and planar RGB (whose
+    // views may start on an odd column); at a size whose rows the belt
+    // copies one by one and at one whose rows it copies at once.
+    let gpu = gpu();
+    let mut uploaders = [UploadPath::WriteTexture, UploadPath::StagingBelt]
+        .map(|path| (path, Uploader::with_path(gpu, path)));
+    for kind in [Kind::Nv12, Kind::I420, Kind::P010, Kind::Gbrp] {
+        for (size, pad) in [((140u32, 34u32), 34usize), ((512, 33), 0)] {
+            let frame = noise(kind, size, pad, 61);
+            let half = size.0 / 2;
+            let mut views = vec![(0, half), (half, half)];
+            if size.0 == 512 {
+                views.extend([(2, 300), (6, 64)]);
+            }
+            if kind == Kind::Gbrp {
+                views.push((1, 69));
+            }
+            for (x0, width) in views {
+                let cols = upload::Columns::new(&frame, x0, width).unwrap();
+                let cut = cut_out(&frame, x0, width);
+                for (path, uploader) in &mut uploaders {
+                    let viewed = slot_for(&cut, 4);
+                    uploader.upload(gpu, &cols, &viewed).unwrap();
+                    let copied = slot_for(&cut, 4);
+                    uploader.upload(gpu, &cut, &copied).unwrap();
+                    assert_eq!(
+                        levels(&viewed),
+                        levels(&copied),
+                        "{kind:?} {size:?} pad {pad}, columns {x0} + {width}, {path:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    // The refusals: an odd first column or width under 4:2:0, a width of
+    // 0 and a view past the picture.
+    for kind in [Kind::Nv12, Kind::I420, Kind::P010] {
+        let frame = noise(kind, (140, 34), 34, 61);
+        for (x0, width) in [(1, 68), (2, 67), (0, 0), (70, 72), (u32::MAX - 1, 4)] {
+            let e = upload::Columns::new(&frame, x0, width).unwrap_err();
+            assert_eq!(e.code(), "invalid_input", "{kind:?} ({x0}, {width}): {e}");
+        }
+    }
+
+    // Control: the view two columns right of the cut-out it is held to.
+    let frame = noise(Kind::Nv12, (140, 34), 34, 61);
+    let mut uploader = Uploader::new(gpu);
+    let cut = cut_out(&frame, 70, 64);
+    let copied = slot_for(&cut, 4);
+    uploader.upload(gpu, &cut, &copied).unwrap();
+    let off = slot_for(&cut, 4);
+    let cols = upload::Columns::new(&frame, 72, 64).unwrap();
+    uploader.upload(gpu, &cols, &off).unwrap();
+    must_fail("a Columns two columns off", levels(&off) == levels(&copied));
 }
 
 /// What the projection makes of `slot`, read back from the linear target.
@@ -1936,6 +1991,37 @@ fn formats_without_mips_still_upload() {
     }
 }
 
+/// `frame`'s columns `x0` to `x0 + width` as a frame of their own, built
+/// sample by sample: a plane's sample position c′ is the frame's at
+/// `(x0 + (c′ << sx)) >> sx` for the plane's horizontal subsampling `sx`.
+fn cut_out(frame: &Frame, x0: u32, width: u32) -> Frame {
+    let planes = frame
+        .layout
+        .planes
+        .iter()
+        .zip(&frame.planes)
+        .map(|(desc, (bytes, stride, _))| {
+            let sx = u32::from(desc.log2_sub.0);
+            let (w, h) = desc.size(width, frame.size.1);
+            let sample = usize::from(desc.components) * desc.bytes.get();
+            let mut out = Vec::new();
+            for y in 0..h as usize {
+                for c in 0..w {
+                    let at = y * stride + ((x0 + (c << sx)) >> sx) as usize * sample;
+                    out.extend_from_slice(&bytes[at..at + sample]);
+                }
+            }
+            (out, w as usize * sample, (w, h))
+        })
+        .collect();
+    Frame {
+        layout: frame.layout.clone(),
+        size: (width, frame.size.1),
+        planes,
+        color: frame.color,
+    }
+}
+
 /// `frame`'s shown planes in a GPU buffer, laid out as a
 /// `vkshare::Copier` lays its copies out: what path B hands the uploader.
 fn in_buffer(frame: &Frame, placement: &Placement) -> (wgpu::Buffer, Vec<vkshare::BufferPlane>) {
@@ -1999,9 +2085,102 @@ fn planes_in_a_buffer_fill_a_slot_as_their_bytes_do() {
 }
 
 #[test]
-#[ignore = "M3.14 unit (a)"]
 fn a_columns_buffer_fills_a_slot_as_its_bytes_do() {
-    todo!()
+    // M3 plan 15's path B for a packed LRV: a Copier's copy of the whole
+    // picture (here written by in_buffer), each half's slot filled from it
+    // through Columns::buffer_planes, equal to the copy path's upload of
+    // the same view; at (140, 34), whose halves' rows the copy path pads,
+    // and (192, 48). Each right half's last plane ends inside the buffer
+    // only by wgpu's own rule, offset + bytes per row × (height − 1) + one
+    // row of texels.
+    let gpu = gpu();
+    let mut uploader = Uploader::new(gpu);
+    let mut refused = Vec::new();
+    for kind in [Kind::Nv12, Kind::P010] {
+        for (size, pad) in [((140u32, 34u32), 34usize), ((192, 48), 0)] {
+            let frame = noise(kind, size, pad, 43);
+            let (buffer, planes) = in_buffer(&frame, &Placement::FULL);
+            let half = size.0 / 2;
+            let shape = SlotShape::of(&frame.layout, (half, size.1))
+                .unwrap()
+                .with_levels(4);
+            for x0 in [0, half] {
+                let what = format!("{kind:?} {size:?} pad {pad}, columns {x0} + {half}");
+                let cols = upload::Columns::new(&frame, x0, half).unwrap();
+                let moved = cols.buffer_planes(&planes).unwrap();
+                let filled = GpuFrame::new(gpu, &shape).unwrap();
+                match uploader.upload_from_buffer(
+                    gpu,
+                    &cols,
+                    &buffer,
+                    &moved,
+                    &Placement::FULL,
+                    &filled,
+                ) {
+                    Ok(stats) => assert_eq!(stats.bytes, 0, "{what}"),
+                    Err(e) => {
+                        let last = moved.last().unwrap();
+                        refused.push(format!(
+                            "{what}: {} ({e}); its last plane at {} with {}-byte rows, {} \
+                             rows, in {} bytes",
+                            e.code(),
+                            last.offset,
+                            last.bytes_per_row,
+                            last.size.1,
+                            buffer.size()
+                        ));
+                        continue;
+                    }
+                }
+                gpu.check().unwrap();
+                let uploaded = GpuFrame::new(gpu, &shape).unwrap();
+                uploader
+                    .upload_placed(gpu, &cols, &Placement::FULL, &uploaded)
+                    .unwrap();
+                assert_eq!(levels(&filled), levels(&uploaded), "{what}");
+                if x0 == 0 {
+                    continue;
+                }
+
+                // Control: the right half's planes cut to its size but
+                // left at the whole picture's offsets.
+                let unshifted: Vec<_> = planes
+                    .iter()
+                    .zip(&moved)
+                    .map(|(whole, half)| vkshare::BufferPlane {
+                        offset: whole.offset,
+                        ..*half
+                    })
+                    .collect();
+                let left = GpuFrame::new(gpu, &shape).unwrap();
+                uploader
+                    .upload_from_buffer(gpu, &cols, &buffer, &unshifted, &Placement::FULL, &left)
+                    .unwrap();
+                must_fail(
+                    "the right half's planes left unshifted",
+                    levels(&left) == levels(&uploaded),
+                );
+                // Control: a buffer one byte short of the last plane's end
+                // by wgpu's rule.
+                let last = moved.last().unwrap();
+                let end = last.offset
+                    + u64::from(last.bytes_per_row) * u64::from(last.size.1 - 1)
+                    + u64::from(last.size.0 * last.bytes_per_texel);
+                let short = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("one byte short"),
+                    size: end - 1,
+                    usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let e = uploader
+                    .upload_from_buffer(gpu, &cols, &short, &moved, &Placement::FULL, &left)
+                    .unwrap_err();
+                assert_eq!(e.code(), "invalid_input", "{what}: {e}");
+                gpu.check().unwrap();
+            }
+        }
+    }
+    assert!(refused.is_empty(), "refused:\n{}", refused.join("\n"));
 }
 
 #[test]
