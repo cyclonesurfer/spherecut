@@ -141,11 +141,14 @@ pub struct Open {
 /// Whether an LRV of `size` (width, height), at `rate` with `frames`
 /// frames, plays in the place of a master at `master_rate` with
 /// `master_frames` (M3 plan 15, D71): its width twice its height, its
-/// half (the height) even, the master's rate its own times 1, 2 or 4
-/// ([`lrv_frames`]), and its frames that rule's count. The counts come
-/// from the tracks' tables, never from the trailer (M3 plan amendment 4).
-/// Why not, in words after M3.15's `lrv_of`, otherwise; the rates are
-/// printed to two places.
+/// half (the height) even, a master with frames, the master's rate its
+/// own times 1, 2 or 4 ([`lrv_frames`]), and its frames that rule's
+/// count. The counts come from the tracks' tables, never from the
+/// trailer (M3 plan amendment 4). Why not, in words after M3.15's
+/// `lrv_of`, otherwise; the rates are printed to two places. A master of
+/// no frames is refused in words of its own, before the rule, which has
+/// no pair for it and would otherwise be read as a rate that doesn't
+/// divide (the M3.14 fix round's L18).
 pub fn fit(
     master_rate: FrameRate,
     master_frames: u64,
@@ -161,6 +164,9 @@ pub fn fit(
     }
     if h % 2 != 0 {
         return Err(format!("its half, {h}, is odd"));
+    }
+    if master_frames == 0 {
+        return Err("its master has no frames".to_owned());
     }
     let Some(f) = lrv_frames(master_rate, master_frames, rate) else {
         return Err(format!(
@@ -1348,9 +1354,10 @@ mod tests {
     }
 
     /// Whether `rule` refuses and takes as the fit's table says: a
-    /// picture not two halves, an odd half, a ratio of 3 and a count off
-    /// the rule refused, each in its words, and two LRVs at r 1 and 2
-    /// taken.
+    /// picture not two halves, an odd half, a ratio of 3, a count off the
+    /// rule and a master with no frames (beside an LRV of none, at the
+    /// master's own rate) refused, each in its words, and two LRVs at r 1
+    /// and 2 taken.
     fn fits(rule: FitRule<'_>) -> Result<(), String> {
         let (m, l) = (FrameRate::FPS_29_97, FrameRate::FPS_29_97);
         let refused = |why: &str| Err(why.to_owned());
@@ -1372,6 +1379,10 @@ mod tests {
                 refused("it holds 30 frames, where the master's 29 at r 1 make 29"),
             ),
             (
+                rule(m, 0, (384, 192), l, 0),
+                refused("its master has no frames"),
+            ),
+            (
                 rule(m, 30, (384, 192), l, 30),
                 Ok(LrvFrames { r: 1, count: 30 }),
             ),
@@ -1388,11 +1399,18 @@ mod tests {
         Ok(())
     }
 
-    /// A test-side copy of [`fit`] with one change: its ratio check
-    /// widened to 1 to 4.
-    fn fit_widened(
-        master_rate: FrameRate,
-        master_frames: u64,
+    /// A rule of an LRV's frames, as media's [`super::lrv_frames`]: the
+    /// master's rate and frames, and the LRV's rate.
+    type FramesRule<'a> = &'a dyn Fn(FrameRate, u64, FrameRate) -> Option<LrvFrames>;
+
+    /// A test-side copy of [`fit`] with its frames rule `rule` and its
+    /// refusal of a master with no frames only where `guarded`: [`fit`]
+    /// is the copy with media's [`super::lrv_frames`], guarded, and the
+    /// fit at f5a2a5e the same copy unguarded.
+    fn fit_copy(
+        rule: FramesRule<'_>,
+        guarded: bool,
+        (master_rate, master_frames): (FrameRate, u64),
         size: (u32, u32),
         rate: FrameRate,
         frames: u64,
@@ -1406,24 +1424,41 @@ mod tests {
         if h % 2 != 0 {
             return Err(format!("its half, {h}, is odd"));
         }
-        let over = master_rate
-            .as_rational()
-            .checked_div(rate.as_rational())
-            .map_err(|e| e.to_string())?;
-        let Some(r) = (1u32..=4).find(|&r| over == Rational::from_integer(i64::from(r))) else {
+        if guarded && master_frames == 0 {
+            return Err("its master has no frames".to_owned());
+        }
+        let Some(f) = rule(master_rate, master_frames, rate) else {
             return Err(format!(
                 "its rate, {:.2} fps, isn't the master's {:.2} fps over 1, 2 or 4",
                 rate.to_f64(),
                 master_rate.to_f64()
             ));
         };
-        let count = master_frames.div_ceil(u64::from(r));
-        if frames != count {
+        if frames != f.count {
             return Err(format!(
-                "it holds {frames} frames, where the master's {master_frames} at r {r} make {count}"
+                "it holds {frames} frames, where the master's {master_frames} at r {} make {}",
+                f.r, f.count
             ));
         }
-        Ok(LrvFrames { r, count })
+        Ok(f)
+    }
+
+    /// Media's frames rule widened to ratios 1 to 4, each one's count the
+    /// master's frames over it, rounded up.
+    fn widened_frames(
+        master_rate: FrameRate,
+        master_frames: u64,
+        rate: FrameRate,
+    ) -> Option<LrvFrames> {
+        let over = master_rate
+            .as_rational()
+            .checked_div(rate.as_rational())
+            .ok()?;
+        let r = (1u32..=4).find(|&r| over == Rational::from_integer(i64::from(r)))?;
+        Some(LrvFrames {
+            r,
+            count: master_frames.div_ceil(u64::from(r)),
+        })
     }
 
     /// Reaches [`missing_notice`], [`failed_notice`] and [`fit`].
@@ -1447,8 +1482,18 @@ mod tests {
         );
         println!("NameOnly as Missing: {why}");
         // A fit that takes a ratio of 3.
-        let why = must_fail("a fit that takes a ratio of 3", fits(&fit_widened));
+        let widened = |m, mf, size, r, f| fit_copy(&widened_frames, true, (m, mf), size, r, f);
+        let why = must_fail("a fit that takes a ratio of 3", fits(&widened));
         println!("ratio 3 taken: {why}");
+        // The fit at f5a2a5e, which refused a master with no frames in
+        // the rate's words, its rate the master's own (L18).
+        let unguarded =
+            |m, mf, size, r, f| fit_copy(&super::lrv_frames, false, (m, mf), size, r, f);
+        let why = must_fail(
+            "a master with no frames in the rate's words",
+            fits(&unguarded),
+        );
+        println!("no master frames, the fit at f5a2a5e: {why}");
 
         says(&rows, &missing_notice).unwrap();
         let failed = failed_notice(
