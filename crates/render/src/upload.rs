@@ -6,8 +6,11 @@
 //! plane's mips are a compute pass a level into a buffer and a copy, so
 //! that nothing renders to it (DECISIONS D77); a deep plane's are a
 //! render pass a level. A [`Columns`] view of a frame's columns, such as
-//! a packed LRV's half, goes up through every path as a frame of those
-//! columns alone would, by copies only.
+//! a packed LRV's half, goes up as a frame of those columns alone would,
+//! by copies only: through [`Uploader::upload_placed`]'s texture writes
+//! or staging belt, and through [`Uploader::upload_from_buffer`] with
+//! [`Columns::buffer_planes`]. [`Uploader::upload_imported`] refuses it,
+//! its textures being the whole picture's.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};

@@ -92,8 +92,8 @@ pub fn lrv_frame_at(t: Time, lrv: FrameRate, count: u64, offset: Time) -> Option
 /// `file[half_track[h]] == tracks[k]`, at `(h × side, side)`; `file` is
 /// the camera file's lens streams and `half_track` the track each half
 /// shows, left half first. `None` when either member's stream isn't one
-/// of the halves' (see below). For the X5's source, tracks `[0, 1]` over the file's
-/// lens streams `[0, 1]` and half order `[1, 0]` give
+/// of the halves' (see below). For the X5's source, tracks `[0, 1]`
+/// over the file's lens streams `[0, 1]` and half order `[1, 0]` give
 /// `[(832, 832), (0, 832)]` at side 832, and tracks `[1, 0]` swap them.
 /// `None` too when the file names one stream for both halves, a half's
 /// track isn't 0 or 1, or both members would show one half: the halves
@@ -127,8 +127,8 @@ pub fn columns(
 /// from camera's table: `known::lookup` on its model and firmware, as
 /// [`table_geometry`](crate::project::table_geometry) reads it, and that
 /// entry's `lrv_half_track` (M3 plan 15, D71). A model with no entry
-/// gets the X5's order, as `lookup` gives every such model the X5's
-/// entry.
+/// gets the X5's half order, as `lookup` gives every such model the
+/// X5's entry with the notice `geometry assumed from the X5`.
 pub fn columns_for(source: &DualFisheye, file: [usize; 2], side: u32) -> Option<[(u32, u32); 2]> {
     let entry = known::lookup(
         source.camera.model.as_deref().unwrap_or_default(),
@@ -420,7 +420,10 @@ mod tests {
     fn time_cases() -> impl Strategy<Value = TimeCase> {
         let n = prop_oneof![1 => Just(0u64), 12 => 1u64..256, 4 => 256u64..=4096];
         let q = prop_oneof![Just(1i64), Just(2), Just(3), Just(1001), Just(7919)];
-        let u = prop_oneof![2 => Just((0i64, 1i64)), 1 => (q.clone(), any::<u16>()).prop_map(|(q, p)| (i64::from(p) % q, q))];
+        let u = prop_oneof![
+            2 => Just((0i64, 1i64)),
+            1 => (q.clone(), any::<u16>()).prop_map(|(q, p)| (i64::from(p) % q, q)),
+        ];
         let offset = prop_oneof![
             3 => Just((0i64, 0i64, 1i64)),
             2 => (-3i64..=3, q, any::<u16>()).prop_map(|(m, q, p)| (m, i64::from(p) % q, q)),
@@ -520,7 +523,8 @@ mod tests {
             time_map_truth(time_map, &c).map_err(TestCaseError::fail)?;
             prop_assert_eq!(time_map(&c).is_none(), c.t < c.offset || c.count == 0);
             if c.offset == Time::ZERO && c.u == Rational::ZERO && c.k < c.n {
-                let r = u32::try_from(c.master.as_rational().checked_div(c.lrv.as_rational()).unwrap().num()).unwrap();
+                let ratio = c.master.as_rational().checked_div(c.lrv.as_rational()).unwrap();
+                let r = u32::try_from(ratio.num()).unwrap();
                 let f = LrvFrames { r, count: c.count };
                 prop_assert_eq!(time_map(&c), Some(lrv_frame_of(c.k, f)));
             }

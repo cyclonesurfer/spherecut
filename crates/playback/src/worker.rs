@@ -1338,7 +1338,7 @@ mod tests {
             HwDevice::open("vulkan", Some("llvmpipe")).unwrap_or_else(|e| {
                 panic!(
                     "{e}; Tier 1 needs FFmpeg's Vulkan device on Mesa's lavapipe \
-                 (mesa-vulkan-drivers on Fedora and Ubuntu, vulkan-swrast on Arch)"
+                     (mesa-vulkan-drivers on Fedora and Ubuntu, vulkan-swrast on Arch)"
                 )
             }),
         );
