@@ -122,18 +122,15 @@ pub fn lrv_frame_at(t: Time, lrv: FrameRate, count: u64, offset: Time) -> Option
 /// of the halves' (see below). For the X5's source, tracks `[0, 1]`
 /// over the file's lens streams `[0, 1]` and half order `[1, 0]` give
 /// `[(832, 832), (0, 832)]` at side 832, and tracks `[1, 0]` swap them.
-/// `None` too when the file names one stream for both halves, a half's
-/// track isn't 0 or 1, or both members would show one half: the halves
-/// are then not the source's two lenses.
+/// `None` too when a half's track isn't 0 or 1, or both members would
+/// show one half, which a file naming one stream for both halves comes
+/// to: the halves are then not the source's two lenses.
 pub fn columns(
     tracks: [u32; 2],
     file: [usize; 2],
     half_track: [u8; 2],
     side: u32,
 ) -> Option<[(u32, u32); 2]> {
-    if file[0] == file[1] {
-        return None;
-    }
     // The stream each half shows, left half first.
     let shows = [
         *file.get(usize::from(half_track[0]))?,
@@ -609,11 +606,13 @@ mod tests {
     /// 147), as the master's frames, from the rounded float ratio (30/25
     /// taken for 1), and with the refusal dropped (3 taken), each
     /// refusing a master of no frames as the rule does, so that it fails
-    /// by its fault; the frame map by index, by nearest and unclamped;
-    /// the time map by index, with `<` for `≤`, with the rate as the
-    /// decimal 29.97 and with the lateness's sign flipped. It is the
-    /// control of the three properties: each planted map passing its
-    /// truth is the failure the truth guards against.
+    /// by its fault; the frame map by index, by nearest and unclamped,
+    /// and its inverse giving LRV frame j's last master frame,
+    /// `j × r + r − 1` (at r 2 and 4 a frame or three late), under the
+    /// right frame map; the time map by index, with `<` for `≤`, with
+    /// the rate as the decimal 29.97 and with the lateness's sign
+    /// flipped. It is the control of the three properties: each planted
+    /// map passing its truth is the failure the truth guards against.
     #[test]
     fn the_maps_planted_faults_fail_their_truths() {
         type Rule = fn(FrameRate, u64, FrameRate) -> Option<LrvFrames>;
@@ -714,25 +713,34 @@ mod tests {
                 i,
             }
         };
-        let maps: [(&str, Map, MapCase); 3] = [
+        let inverse: Map = |j, f| j * u64::from(f.r);
+        let maps: [(&str, Map, Map, MapCase); 4] = [
             (
                 "the frame map by index",
                 |i, f| i.min(f.count - 1),
+                inverse,
                 case(FrameRate::FPS_59_94, 190, 3),
             ),
             (
                 "the frame map by nearest",
                 |i, f| ((i + u64::from(f.r) / 2) / u64::from(f.r)).min(f.count - 1),
+                inverse,
                 case(FrameRate::FPS_59_94, 190, 1),
             ),
             (
                 "the frame map unclamped",
                 |i, f| i / u64::from(f.r),
+                inverse,
                 case(fps_119_88(), 586, 588),
             ),
+            (
+                "the inverse at the LRV frame's last master frame",
+                lrv_frame_of,
+                |j, f| j * u64::from(f.r) + u64::from(f.r) - 1,
+                case(FrameRate::FPS_59_94, 190, 3),
+            ),
         ];
-        let inverse: Map = |j, f| j * u64::from(f.r);
-        for (name, map, fixed) in maps {
+        for (name, map, inverse, fixed) in maps {
             let e = must_fail(name, frame_map_truth(map, inverse, fixed));
             eprintln!("{name}, fixed: {e}");
             let e = must_fail(
@@ -1052,5 +1060,34 @@ mod tests {
         };
         let e = must_fail("the members' order", none(&fallback));
         assert!(e.starts_with("[2, 3] gave"), "{e}");
+    }
+
+    /// The half rule's other two refusals, each beside a case one input
+    /// away that it places: tracks `[0, 0]`, both members on one stream,
+    /// would show one half twice (control: tracks `[0, 1]`); and a half
+    /// order naming track 2, which isn't one of the file's two lens
+    /// streams, for tracks `[1, 0]` (control: the X5's `[1, 0]`). A file
+    /// naming one stream for both halves comes to the first refusal or to
+    /// a member in no half (the `[0, 0]` file of
+    /// `columns_refuse_a_file_whose_halves_arent_the_sources`).
+    #[test]
+    fn columns_refuse_one_half_twice_and_a_half_track_out_of_range() {
+        let file = [0, 1];
+        let refuses = |tracks: [u32; 2], half: [u8; 2]| match columns(tracks, file, half, 832) {
+            None => Ok(()),
+            Some(c) => Err(format!("tracks {tracks:?}, half order {half:?}: {c:?}")),
+        };
+        refuses([0, 0], [1, 0]).unwrap();
+        let e = must_fail("tracks [0, 1]", refuses([0, 1], [1, 0]));
+        assert_eq!(
+            e,
+            "tracks [0, 1], half order [1, 0]: [(832, 832), (0, 832)]"
+        );
+        refuses([1, 0], [2, 0]).unwrap();
+        let e = must_fail("the half order [1, 0]", refuses([1, 0], [1, 0]));
+        assert_eq!(
+            e,
+            "tracks [1, 0], half order [1, 0]: [(0, 832), (832, 832)]"
+        );
     }
 }
