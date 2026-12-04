@@ -1549,10 +1549,13 @@ mod tests {
     );
 
     /// The failure table: an LRV group refused on "open" with lens 1's
-    /// error, with an OpenFailed or a DecodeFailed notice's alone and with
-    /// neither; refused on "slots", "timing" and "rate"; locked; no group
-    /// with an OpenFailed notice and with none; and the master's own group
-    /// refused while the player holds it.
+    /// error and a DecodeFailed notice of the same words, with the error
+    /// and no notice (its event not yet drained), with the error and an
+    /// OpenFailed notice of other words (the error first), with an
+    /// OpenFailed or a DecodeFailed notice's alone and with neither;
+    /// refused on "slots", "timing" and "rate"; locked; no group with an
+    /// OpenFailed notice and with none; and the master's own group refused
+    /// while the player holds it.
     fn failure_rows() -> Vec<FailRow> {
         let lock = |status| {
             Some(LockSnapshot {
@@ -1587,6 +1590,20 @@ mod tests {
                 true,
                 errored.clone(),
                 vec![decode_failed.clone()],
+                open(error),
+            ),
+            (
+                refused(field::OPEN),
+                true,
+                errored.clone(),
+                Vec::new(),
+                open(error),
+            ),
+            (
+                refused(field::OPEN),
+                true,
+                errored.clone(),
+                vec![open_failed.clone()],
                 open(error),
             ),
             (
@@ -1648,11 +1665,15 @@ mod tests {
     /// notice it makes says why in words, never the lock's field's name.
     fn says_why(rule: FailRule<'_>) -> Result<(), String> {
         let name = "LRV_20250101_120000_01_002.lrv";
-        for (lock, on_lrv, streams, notices, want) in failure_rows() {
+        for (row, (lock, on_lrv, streams, notices, want)) in failure_rows().into_iter().enumerate()
+        {
             let got = rule(lock.as_ref(), on_lrv, &streams, &notices);
             if got != want {
+                let errored = streams.iter().filter(|s| s.error.is_some()).count();
+                let up: Vec<_> = notices.iter().map(|n| n.kind.clone()).collect();
                 return Err(format!(
-                    "{lock:?} on the LRV {on_lrv}: {got:?}, not {want:?}"
+                    "row {row}, {lock:?} on the LRV {on_lrv} with {errored} errored streams and \
+                     {up:?} up: {got:?}, not {want:?}"
                 ));
             }
             let (Some((how, why)), Some(LockStatus::Refused { field })) =
@@ -1691,6 +1712,38 @@ mod tests {
             .map(|why| (Failed::Open, why))
     }
 
+    /// [`failure_reason`] with its streams arm removed, the M3.14 review's
+    /// first draft of L2: for "open", an OpenFailed or a DecodeFailed
+    /// notice's impact, else the lock's words.
+    fn streams_ignored(
+        lock: Option<&LockSnapshot>,
+        on_lrv: bool,
+        _: &[StreamStatus],
+        notices: &[Notice],
+    ) -> Option<(Failed, String)> {
+        failure_reason(lock, on_lrv, &[], notices)
+    }
+
+    /// [`failure_reason`] reading the notices before the streams: for
+    /// "open", an OpenFailed or a DecodeFailed notice's impact, else the
+    /// error a member failed with, else the lock's words.
+    fn notices_first(
+        lock: Option<&LockSnapshot>,
+        on_lrv: bool,
+        streams: &[StreamStatus],
+        notices: &[Notice],
+    ) -> Option<(Failed, String)> {
+        let open = Some(LockStatus::Refused { field: field::OPEN });
+        match failure_reason(lock, on_lrv, &[], notices) {
+            Some((Failed::Open, why))
+                if lock.map(|l| l.status) == open && why != lock_words(field::OPEN) =>
+            {
+                Some((Failed::Open, why))
+            }
+            _ => failure_reason(lock, on_lrv, streams, notices),
+        }
+    }
+
     /// Reaches [`failure_reason`] and [`failed_notice`] (the M3.14 fix
     /// round's L2): a failed LRV's notice says why in the player's words,
     /// for "open" the error a member failed with, else an OpenFailed or a
@@ -1699,11 +1752,18 @@ mod tests {
     /// an LRV that stopped playing and the rest as one that couldn't be
     /// played in its master's place; and no row's notice names the field.
     ///
-    /// Control: the rule at f5a2a5e, which gave the field's name.
+    /// Controls: the rule at f5a2a5e, which gave the field's name; the
+    /// rule with its streams arm removed, which fails at the row whose
+    /// error has no notice yet; and the notices read before the streams,
+    /// which fails at the row whose OpenFailed notice says other words.
     #[test]
     fn a_failed_lrv_says_why_in_the_players_words() {
         let why = must_fail("the field's name as the reason", says_why(&named_by_field));
         println!("the rule at f5a2a5e: {why}");
+        let why = must_fail("the streams arm removed", says_why(&streams_ignored));
+        println!("the streams arm removed: {why}");
+        let why = must_fail("the notices read first", says_why(&notices_first));
+        println!("the notices read first: {why}");
 
         says_why(&failure_reason).unwrap();
         let name = "LRV_20250101_120000_01_002.lrv";
