@@ -1556,7 +1556,9 @@ fn seeked_again(h: &mut H, at: Time) {
 }
 
 /// What a reopen keeps: the clock, in master clip time, the project, its
-/// history's cursor, whether it is dirty, and the view drawn.
+/// history's cursor, whether it is dirty, and the view drawn; with the
+/// viewer's rectangle and the notices shown, for a mismatch's message
+/// (the view's output frame is drawn in the viewer's pixels).
 #[derive(Clone)]
 struct Kept {
     at: Time,
@@ -1564,6 +1566,7 @@ struct Kept {
     cursor: usize,
     dirty: bool,
     view: ViewParams,
+    layout: String,
 }
 
 /// What `s` holds now that a reopen keeps.
@@ -1575,7 +1578,22 @@ fn keep(s: &AppState) -> Kept {
         cursor: doc.history.cursor(),
         dirty: doc.dirty(),
         view: s.shown.as_ref().unwrap().view,
+        layout: layout(s),
     }
+}
+
+/// The viewer's rectangle and the notices shown, in words.
+fn layout(s: &AppState) -> String {
+    let notices: Vec<String> = s
+        .notices
+        .shown()
+        .iter()
+        .map(|n| format!("{:?}: {}", n.kind, n.what))
+        .collect();
+    format!(
+        "the viewer {:?}, settings open {}, notices {notices:?}",
+        s.viewer_rect, s.settings_open
+    )
 }
 
 /// Step until the switch to the proxy (`proxied`) or back to the master
@@ -1649,7 +1667,12 @@ fn reopened(
     }
     let view = s.shown.as_ref().map(|k| k.view);
     if view != Some(kept.view) {
-        return Err(format!("the view is {view:?}, not {:?}", kept.view));
+        return Err(format!(
+            "the view is {view:?}, not {:?}; now {}, then {}",
+            kept.view,
+            layout(s),
+            kept.layout
+        ));
     }
     let rig = doc.rig.as_ref().map(|(r, _)| r.lenses.map(|l| l.side));
     if rig != Some(sides) {
