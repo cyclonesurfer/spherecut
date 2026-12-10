@@ -8269,7 +8269,14 @@ the Settings window's first change, the proxies row, put odin's VA-API
 decoder to work on the LRV; it fell back, and the two notices that said
 so moved the viewer and the view's framing with it. The harness's
 settings say software too now, and the test checks the decoder after
-the change. Props passed on odin at the first tip: 26 targets at 100,000 cases, 0 failed,
+the change. Past them, two of export's analysis tests had assumed a
+machine that can't decode HEVC in hardware; odin's Vulkan Video can,
+so one now walks in software and the other takes either path, a
+fallback with its reason or hardware with none. odin's own run of the
+whole of Tier 1 then went no further: its GPU went down as the screen
+blanked mid-run (amdgpu's display engine timed out, then its resume
+failed until a hard restart), so the rest of the gates ran in the cloud
+by D82's rule. Props passed on odin at the first tip: 26 targets at 100,000 cases, 0 failed,
 2,947 s.
 
 **Merged** on 2026-12-10, after the push rule's gates at the stack's

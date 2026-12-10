@@ -614,7 +614,10 @@ fn rule_b_reaches_each_target_past_frames_it_skips() {
 /// nothing after the packet that ends a catch-up. Control: skipping
 /// again regardless (`AnalysisFault::rearm_reordered`) skips the
 /// B-frames of targets 15, 45, 75 and 105, which come after the P-frames
-/// that end their catch-ups, and loses those targets.
+/// that end their catch-ups, and loses those targets. The walks decode
+/// in software, so that their pictures are in memory on every machine:
+/// where `Auto` decodes in hardware, as Vulkan does on odin, a frame
+/// stays on the GPU and has no planes to compare.
 #[test]
 fn rule_b_reads_a_stream_that_reorders_as_rule_a_does() {
     let _t = timed("rule_b_reads_a_stream_that_reorders_as_rule_a_does");
@@ -679,6 +682,7 @@ fn rule_b_reads_a_stream_that_reorders_as_rule_a_does() {
         let mut r = t.request(&source);
         r.path = &muxed;
         r.fingerprint = fingerprint_of(&muxed);
+        r.decoder = Decoder::Software;
         r.fault = fault;
         let mut handed = Vec::new();
         analysis::walk(&r, &targets, &mut |s, [a, b]| {
@@ -838,10 +842,11 @@ fn record_4s_steps_restart_the_track_and_a_file_without_one_is_one_segment() {
 
 /// M3 plan 16's "on the export's path (K1's choice ...)": the analysis
 /// of the 768² twin reports its decode as an export of the same twin
-/// does on this machine: software, with the fallback that says why (on
-/// this box `hw_unsupported` from Vulkan, the doctor's checks finding
-/// lavapipe unable to decode HEVC and no VA-API device, its words
-/// printed); a source naming
+/// does on this machine: in hardware where the machine decodes HEVC
+/// (Vulkan on odin), or in software with the fallback that says why
+/// (on the cloud box `hw_unsupported` from Vulkan, the doctor's checks
+/// finding lavapipe unable to decode HEVC and no VA-API device, its
+/// words printed), and never in software without one; a source naming
 /// one stream for both lenses is refused before any open, in
 /// `check_tracks`'s words; and a pair whose lens 1 starts a frame late
 /// (`InsvFault::StartPtsDiffer`, at 2 × 384² to keep the binary short)
@@ -876,12 +881,16 @@ fn the_analysis_opens_the_pair_as_the_export_does() {
     eprintln!("the analysis's decode: {:?}", out.decode);
     eprintln!("the export's decode: {exported:?}");
     assert_eq!(out.decode, exported);
-    let f = exported
-        .fallback
-        .as_ref()
-        .expect("Auto says why it decodes in software on this machine");
-    eprintln!("the fallback: {} from {}: {}", f.code, f.from, f.reason);
-    assert_eq!(exported.path, "software");
+    match &exported.fallback {
+        Some(f) => {
+            eprintln!("the fallback: {} from {}: {}", f.code, f.from, f.reason);
+            assert_eq!(exported.path, "software");
+        }
+        None => assert_ne!(
+            exported.path, "software",
+            "Auto decoded in software without saying why"
+        ),
+    }
 
     // One stream named for both lenses.
     let points = Mutex::new(Vec::new());
