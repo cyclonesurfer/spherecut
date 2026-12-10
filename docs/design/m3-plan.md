@@ -2912,7 +2912,7 @@ or find the symbol); an amendment's are at its own date.*
       first line says "proxy"; export, the CLI and agents read the master, which the project holds
       (W4, `an_export_with_proxies_on_decodes_the_master`: the window's export under the proxy
       equals the master's byte for byte in luma over 30 frames). Question 3's default is
-      `WhenPresent` until Pat answers it; the smoke run and the tests' settings take `Off`. 22.3's
+      `WhenPresent`, Pat's answer of 2026-12-04; the smoke run and the tests' settings take `Off`. 22.3's
       one clause on the types ("M3.14 adds `LockSpec.columns`") also took `VideoRequest.place`,
       `media::lrv`, `Columns` and the `proxy` module's shell (fb37849).
     - **The lookup on the Info pane's probe job (5.1, 11.1, 13.5, 15, Appendixes B and C; D71).**
@@ -3152,8 +3152,9 @@ or find the symbol); an amendment's are at its own date.*
       `transport::scrub_row` mapped and the sign moved in all six places. To M3.21's review: unit
       (b)'s window actions (View ▸ "Proxies (LRV)", the Settings row, "Play the LRV", "Open the
       master") for docs/agents.md's table; none is an edit, and none has an agent counterpart (D71).
-    - **Open.** The LRV row (above; W4 and the heavy set are Pat's question). Question 3's default,
-      `WhenPresent`, and D80's form (Pat's). The start-wait flake, "a play's clock never started in
+    - **Open.** The LRV row (above; W4 joined the heavy set by Pat's choice of 2026-12-04, and
+      question 3's default is `WhenPresent` by Pat's answer that day; D80's form stands at its
+      working default by Pat's choice of 2026-12-10). The start-wait flake, "a play's clock never started in
       500ms" at the packed test's seed 56 alone and the mismatched test's seed 5 beside busy loops,
       traced for about 90 minutes and not found; its next tries, in order: the held-by diagnostics
       in the lock tests' failure messages, the group base and the playhead logged beside each upload
@@ -5054,7 +5055,7 @@ with columns asks VA-API for downloaded frames (`on_device`, `worker.rs:276-306`
 t the proxy shows the LRV frame with the greatest pts ≤ t (never by index: at 59.94 and 119.88 the
 LRV holds a half and a quarter of the frames), plus P-TRK's LRV offset if any [amendment 17: offset 0 on every pair]. Settings
 (`settings.rs:69-87`) gain `proxies: Off | WhenPresent`, a per-viewer toggle that reopens the
-player at the same time; the overlay says "proxy"; the default is question 3's. Export and agents
+player at the same time; the overlay says "proxy"; the default is question 3's (`WhenPresent`, Pat's answer of 2026-12-04). Export and agents
 always read the master.
 
 **Tests.** Tier 1: the LRV frame-count rule as a property over rates and lengths;
@@ -5489,7 +5490,8 @@ whose diff passes about 3,000 lines gets a fresh review before it merges.
      single value; ∞ is right only for far scenes;
    - seam width 10° (a feather of ±5°);
    - proxies WhenPresent, since PROMPT.md:77 asks for the `.lrv` "instantly when present"; Off
-     plays the master unless you toggle.
+     plays the master unless you toggle. **Answered:** on 2026-12-04 Pat said "Yes, play it by
+     default" (amendment 17's question).
 4. **GoPro MAX or MAX 2, and DJI Osmo 360**: which do you own? Clips 1, 3, 6, 8, 9 and 12 of the
    short set when you can.
 

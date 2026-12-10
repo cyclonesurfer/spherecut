@@ -64,10 +64,10 @@ impl DecoderSetting {
 }
 
 /// The proxies setting (M3 plan 15): whether an Insta360 master plays its
-/// LRV in its place. [`Proxies::WhenPresent`] is question 3's working
-/// default until Pat answers it. The setting is the viewer's, kept with
-/// the other settings, and never the project's (D68): a project made with
-/// proxies on is the master's.
+/// LRV in its place. [`Proxies::WhenPresent`] is the default, Pat's
+/// answer to the plan's question 3 (2026-12-04). The setting is the
+/// viewer's, kept with the other settings, and never the project's (D68):
+/// a project made with proxies on is the master's.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Proxies {

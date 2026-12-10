@@ -6,7 +6,9 @@
 //! plan's 19.6 allows 15 s, and `cargo xtask fit-matrix` runs them too;
 //! so are M3.11's rung 4 export comparisons, export's `stitched` binary
 //! and the window's, the CLI's and agents' rung 4 end to end tests, some
-//! three minutes in all against M3.11's 15 s.
+//! three minutes in all against M3.11's 15 s, and M3.14's W4, the
+//! window's export under the proxy, about 26 s against the LRV row's 5 s
+//! (Pat's choice of 2026-12-04).
 //!
 //! A heavy test is an ordinary `#[test]`, so plain `cargo test` runs it
 //! as it runs any other, and a Tier 2 run (`--ignored`, as `cargo xtask
@@ -61,7 +63,8 @@ pub struct Args {
 pub(crate) enum Why {
     /// M3.6's fit, which `cargo xtask fit-matrix` runs too.
     Fit,
-    /// M3.11's rung 4 export comparisons.
+    /// M3.11's rung 4 export comparisons, and M3.14's W4, which holds an
+    /// export under the proxy to rung 4's flat floor.
     Rung4,
 }
 
@@ -115,8 +118,10 @@ pub(crate) const fn named(
 
 /// The heavy set, a line a test binary: render's fit recovery and cli's
 /// `rig-fit` end to end (M3.6), whole; export's rung 4 suite (M3.11),
-/// whole; and the rung 4 end to end tests of the window, the CLI and
-/// agents (M3.11), by their names.
+/// whole; the rung 4 end to end tests of the window, the CLI and agents
+/// (M3.11), by their names; and M3.14's W4, the window's export under the
+/// proxy held to rung 4's flat floor, by its name (Pat's choice of
+/// 2026-12-04).
 #[rustfmt::skip]
 pub(crate) const HEAVY: &[Heavy] = &[
     whole(Why::Fit, "spherecut-render", "fit_recovery"),
@@ -125,6 +130,7 @@ pub(crate) const HEAVY: &[Heavy] = &[
     named(Why::Rung4, "spherecut-app", "stitch", &["rung4_from_the_window_matches_the_library_export"]),
     named(Why::Rung4, "spherecut-cli", "render", &["rung4_from_spherecut_render_matches_the_library_export"]),
     named(Why::Rung4, "spherecut-agent", "render", &["rung4_from_an_agents_render_matches_the_library_export"]),
+    named(Why::Rung4, "spherecut-app", "proxy", &["an_export_with_proxies_on_decodes_the_master"]),
 ];
 
 /// The lines of [`HEAVY`] for `why`.
@@ -630,11 +636,12 @@ mod tests {
         assert_eq!(found, [PathBuf::from("crates/app/tests/viewer.rs")]);
     }
 
-    /// The lines Pat's choices of 2026-12-01 put in the set: the fit's
-    /// two binaries whole, which `fit-matrix` runs too, export's rung 4
-    /// suite whole, and the window's, the CLI's and agents' rung 4 end to
-    /// end tests by their names. [`HEAVY`] holds each of them and may
-    /// hold more: a line added to it needs nothing here.
+    /// The lines Pat's choices of 2026-12-01 and 2026-12-04 put in the
+    /// set: the fit's two binaries whole, which `fit-matrix` runs too,
+    /// export's rung 4 suite whole, the window's, the CLI's and agents'
+    /// rung 4 end to end tests by their names, and M3.14's W4 by its
+    /// name. [`HEAVY`] holds each of them and may hold more: a line added
+    /// to it needs nothing here.
     const CHOSEN: &[Heavy] = &[
         whole(Why::Fit, "spherecut-render", "fit_recovery"),
         whole(Why::Fit, "spherecut-cli", "rig_fit_e2e"),
@@ -656,6 +663,14 @@ mod tests {
             "spherecut-agent",
             "render",
             &["rung4_from_an_agents_render_matches_the_library_export"],
+        ),
+        // Pat's choice of 2026-12-04: M3.14's W4, the window's export
+        // under the proxy held to rung 4's flat floor, before merges only.
+        named(
+            Why::Rung4,
+            "spherecut-app",
+            "proxy",
+            &["an_export_with_proxies_on_decodes_the_master"],
         ),
     ];
 

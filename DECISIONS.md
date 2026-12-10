@@ -13687,6 +13687,9 @@ library's luma byte for byte on 30 frames, with a master at the LRV's
 side as its control, 38.93 dB and 0.98403 against the 45 dB and 0.9937
 floor. So "never its LRV (D71: never for export)" and "proxies (M3.14)"
 above hold, and what the export reads of a source is unchanged.
+Since 2026-12-10 the test runs in xtask's heavy set (D60), before
+merges only, by Pat's choice of 2026-12-04 ("Yes, run it before merges
+only"): `tests/proxy.rs` takes about 26 s against the LRV row's 5 s.
 
 ## D70. The viewer and the Stitch pane: a camera's pair stitched by default, its lenses one toggle away, each change one undo step
 
@@ -14436,9 +14439,9 @@ What, as `crates/media`, `crates/render`, `crates/playback` and
   `the_proxy_toggle_reopens_at_the_same_time_and_edits_nothing`, with an
   ordinary open at the same moment as its control). The overlay's first
   line says "proxy" while the LRV plays (`the_overlay_says_proxy`).
-  `WhenPresent` is the working default until Pat answers question 3
-  (plan 24, 5175-5183; the open questions' card at this file's end),
-  and the smoke runs keep it `Off` (`run.rs`'s smoke settings).
+  `WhenPresent` is the default, Pat's answer to question 3 (plan 24;
+  "Yes, play it by default", 2026-12-04), and the smoke runs keep it
+  `Off` (`run.rs`'s smoke settings).
 - **The fallback's offer.** With proxies off, any decoder's fallback to
   software on a master whose LRV is verified offers it, whatever the
   playback's pace: the notice, "{reason}; playback may be slow", adds
