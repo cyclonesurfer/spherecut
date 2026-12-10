@@ -8,8 +8,8 @@ section 0), so each of those lands in its place with its slice, and D38
 came before some of them. M3's plan reserves D60 to D76 for M3's slices
 (`docs/design/m3-plan.md`, section 23), so a number there with no
 heading belongs to a slice not yet built (D74 to D76); D69 came from
-M3.11, D71 and D80 from M3.14, D72 from M3.15, D73 from M3.16, D77 from M3.8, D78 from the review-fix slice and D79 from the
-VA-API stall slice. M4's plan takes D100 upward (`docs/design/m4-plan.md`,
+M3.11, D71 and D80 from M3.14, D72 from M3.15, D73 from M3.16, D77 from M3.8, D78 from the review-fix slice, D79 from the
+VA-API stall slice, and D81 and D82 from the restart of 2026-12-10. M4's plan takes D100 upward (`docs/design/m4-plan.md`,
 section 13), while M3 keeps D80 to D99. Superseded
 entries stay and say so.
 
@@ -92,6 +92,8 @@ Index:
 - D78. An independent check on GitHub's runner
 - D79. The VA-API copy path's stall: a shared VM's page-table gate, and draining VCN before each download
 - D80. An LRV opened alone: shown flat, no project, its master offered
+- D81. AMD's VA-API encoders left alone: exports encode in software there
+- D82. Pat's choices of 2026-12-10: a personal 0.1, CI on push, Tier 1 by cost, merges with odin's rows owed, the working defaults kept
 - D100. M4's maths in a crate of its own, and the IMU read by our own code
 - D101. Frames: body, rig, world and display, and the stabilisation rotation
 - D102. Gravity fusion: forward and backward, tilt only, trusted adaptively
@@ -15903,6 +15905,79 @@ each); an upstream report is answered; or
 another AMD GPU (huginn's 8060S) runs them clean, which would narrow the
 rule to VCN 4.
 
+## D82. Pat's choices of 2026-12-10: a personal 0.1, CI on push, Tier 1 by cost, merges with odin's rows owed, the working defaults kept
+
+*2026-12-10, at the restart. Pat's answers to five cards sent after an
+outside review of the project's direction. New scope: `PLAN.md` names
+no release, and no rule says whether a gated slice waits for a hardware
+run. Beside D37, D47, D50, D53, D60, D78 and D79.*
+
+What:
+
+- **0.1 is a personal milestone.** Spherecut is Pat's own tool, as
+  `docs/PROMPT.md` has it. 0.1 is a tag on main on the day Pat takes one
+  real X5 clip from the camera through Spherecut to a private YouTube
+  upload that plays as 360. No install script, no announcement and no
+  public release come with it.
+- **CI runs on every push to main** (D78). Pat turns the push trigger
+  on in `.github/workflows/check.yml` (its lines 24 to 26) on GitHub,
+  since the building agent's token can't change a workflow.
+- **Tier 1 is tiered by cost.** The everyday check, `cargo xtask
+  check`, gets a hard total; suites too slow for it run before merges
+  only, in D60's heavy set (`cargo xtask check --merge`); no test is
+  deleted to make room. A slice of its own builds the tiers, and its
+  decision sets the total and which suites move. Until then plan 19.6's
+  rows stand with their overruns named (PROGRESS, Known issues).
+- **A gated slice merges without waiting for odin.** Once its gates
+  pass (`cargo xtask check --merge`, `cargo xtask props` and `cargo
+  xtask compat`, the push rule's three), a slice merges with its odin
+  rows owed and written in PROGRESS's Known issues; odin runs them when
+  it is on, and what they find is follow-up work. M3.11, M3.13, M3.16,
+  M3.15 and M3.14 merged under this rule, with D81 on top, after odin
+  had in fact run their rows that day (PR #42; PROGRESS, "The restart").
+- **A standing question with a working default is closed at it:** the
+  project file's JSON (D47); Level interpolation (D50); the VA-API drain
+  by default and its keyframe seek cost (D79); the LOD margin as M3.7
+  built it (`validate` doesn't add LOD 0's margin, and the mask still
+  takes it off); D53's reading of "UI p99 within refresh"; the plan's
+  question 3's defaults (the lens away from the screen at the centre
+  once take 15 says which it is, stitch distance 2 m, seam width 10°;
+  proxies `WhenPresent`, which Pat answered on 2026-12-04); M3.6's
+  questions at amendment 11's answers; the orchestrator's settlements
+  of 2026-12-01 (plan amendment 13); `xi_delta`'s ±0.15 (M3.9);
+  frame's `--stream` hint for a pair left unbuilt (M3.7's N9); M3.13's
+  `MIN_SECTORS` at 8; M3.15's new camera project dirty once its match
+  lands; M3.16's "Apply…", D45 as written for the config home, P12's
+  listing, the default's notice and `save` as built; and D80's form.
+  huginn's rows gate nothing: they run when Pat is next at huginn
+  (`hw-run-8.md`), and their numbers still decide D25 there.
+
+Still open, with no working default: σ for take 17's rule (M3.15, which
+waits for take 17), F026's handedness on clip 8, which GoPro and DJI
+cameras Pat owns (plan question 4), whether to file the Mesa reports
+(D77, D81), and A3's attach socket (below, "Open").
+
+Why: the project's audience on record is Pat alone, so a release would
+be work for no reader, and the milestone that matters is Pat editing a
+real clip. CI had never run (0 runs on GitHub on 2026-12-10), so the
+push rule rested on the building agent's word alone. Tier 1 had grown
+to about 1,510 s summed at M3.14 against the 137.5 s planned for M3,
+and the everyday check to some 35 minutes before a merge. Five slices,
+about 78,000 lines, had waited behind odin since 2026-11-30, each new
+slice stacked on the last. And no question had been answered since
+2026-11-12; each had a default that the code already used.
+
+Considered: a public 0.1 with an install script and packages (rejected:
+no reader but Pat); leaving CI by hand; cutting tests or fixtures to
+meet 19.6's rows (rejected: no test deleted); holding every merge for
+odin's run (the stack had grown for ten days); asking each open
+question again.
+
+Revisit if: Pat wants a public release, or a second user; CI's runs
+cost more than they find; odin's rows on merged code turn up a fault
+that a pre-merge run would have kept off main; or a closed default
+shows up as wrong on Pat's own footage.
+
 ## D100. M4's maths in a crate of its own, and the IMU read by our own code
 
 *2026-12-01, M4.0 (`docs/design/m4-plan.md` sections 1, 10 and 13). Numbering:
@@ -16114,20 +16189,31 @@ gravity spread through M4.1's reader is 8.29° at the median, not 7.3°.
   before it launched (the M3 plan's risk 15) and built schema 2 (D68) on
   JSON, the working choice; another answer reworks schema 2's file, its
   migration from schema 1 and both checked-in fixtures with the rest.
+
+  *Updated 2026-12-10 (D82):* **closed: JSON.** Pat kept every working
+  default on 2026-12-10.
 - **The interpolation default** (D50): Level, which interpolates yaw,
   pitch and roll each as an angle, or Free, which interpolates on
   SO(3) as `docs/PROMPT.md` asks. Pat was asked on 2026-10-31, with
   Level recommended; Level is the working choice, and another answer
   changes only the default `OrientMode`, not the file.
+
+  *Updated 2026-12-10 (D82):* **closed: Level.**
 - **M3's defaults that change what Pat sees** (`docs/design/m3-plan.md`
   section 24, question 3): the lens at the centre of the default view
   (the one away from the screen, once take 15 says which), stitch
   distance 2 m, seam width 10°, proxies WhenPresent. They are the
   working defaults until Pat answers.
+
+  *Updated 2026-12-10 (D82):* **closed at those defaults.** Pat answered
+  the proxies' on 2026-12-04 ("Yes, play it by default") and kept the
+  rest on 2026-12-10; the centre lens still waits for take 15 to say
+  which track is the screen-side one.
 - **Which GoPro and DJI cameras Pat owns** (m3-plan question 4): the
   MAX or MAX 2, and the Osmo 360, for M3.18 and M3.19's clips.
-- **D77's Mesa report**: drafted in D77; filing it upstream, or not, is
-  Pat's call.
+- **The Mesa reports**: D77's, drafted in D77, and D81's, with PR #42's
+  plain-FFmpeg reproducers; filing them upstream, or not, is Pat's
+  call.
 - **Attach socket** (A3): Pat to confirm that a local socket the GUI
   opens only when Pat turns attach on (mode 0600, Pat's user only) is
   IPC, not the network access Pat's rule forbids. Before A3 (D23).
