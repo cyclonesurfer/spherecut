@@ -8252,7 +8252,7 @@ not merged; `hw-reports/m3stack-70bf6c3d/` there).
   render repeat exactly: `spherecut frame --project` gave the same
   pictures three times, software decode equal to Vulkan's.
 
-**Two fixes the gates asked for.** odin's toolchain is Rust 1.99, two
+**Three fixes the gates asked for.** odin's toolchain is Rust 1.99, two
 releases past CI's pin, and its clippy has two lints 1.97's hasn't
 (`chunks_exact_to_as_chunks`, `map_or_identity`): the check stopped there
 at the first tip, and 29 files took `as_chunks` in code that passes
@@ -8262,8 +8262,14 @@ when wgpu named an object while another test made or dropped a device:
 the app's tests. Our instances no longer enable the names' extension
 and keep wgpu's flags (D83): taking the debug flag away instead also
 stopped the crash, but cost odin's lavapipe about 550 ms over a first
-stitched frame, past `never_blocks`' 250 ms a step. Props
-passed on odin at the first tip: 26 targets at 100,000 cases, 0 failed,
+stitched frame, past `never_blocks`' 250 ms a step. Last, the proxy
+toggle's window test failed on odin every time: the app tests' harness
+started the player decoding in software but its settings said Auto, so
+the Settings window's first change, the proxies row, put odin's VA-API
+decoder to work on the LRV; it fell back, and the two notices that said
+so moved the viewer and the view's framing with it. The harness's
+settings say software too now, and the test checks the decoder after
+the change. Props passed on odin at the first tip: 26 targets at 100,000 cases, 0 failed,
 2,947 s.
 
 **Merged** on 2026-12-10, after the push rule's gates at the stack's

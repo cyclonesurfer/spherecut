@@ -92,7 +92,7 @@ fn run(gpu: &spherecut_render::Gpu, waits: bool) -> (Value, u64) {
     let mut parts = common::parts(gpu, backend);
     parts.settings = Settings {
         overlay: true,
-        ..Settings::default()
+        ..common::settings()
     };
     parts.open = vec![args.clip.clone()];
     let before = blocked_on_ui_thread();

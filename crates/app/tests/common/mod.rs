@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use egui_kittest::Harness;
 use egui_kittest::wgpu::WgpuTestRenderer;
 use spherecut_app::fine_tune::{SEAM_DRAG_STEP, SeamDragKind};
-use spherecut_app::settings::Proxies;
+use spherecut_app::settings::{DecoderSetting, Proxies};
 use spherecut_app::smoke::{SmokeArgs, SmokeDriver};
 use spherecut_app::viewer::{DrawKey, ViewerResources};
 use spherecut_app::{AppParts, DoctorRun, Settings, SpherecutApp};
@@ -563,8 +563,23 @@ pub fn issue(severity: Severity, what: &str) -> Issue {
     }
 }
 
-/// An app's parts on `gpu` and `backend`: software decoding, a 256 MiB
-/// cache, no audio, no doctor report yet, no file system.
+/// The settings that say what [`parts`]' config says: software decoding.
+/// A change in the Settings window applies every setting to the player
+/// (`AppState::apply_settings`), as `run` applies them at the start, so
+/// settings that said otherwise would change the decoder at the first
+/// change: with the defaults' Auto, odin's VA-API decoded the LRV after
+/// the proxies row's toggle and fell back, and the two notices that said
+/// so moved the viewer (2026-12-10). Build a test's own settings on these.
+pub fn settings() -> Settings {
+    Settings {
+        decoder: DecoderSetting::Software,
+        ..Settings::default()
+    }
+}
+
+/// An app's parts on `gpu` and `backend`: software decoding, in the
+/// player's config and in the settings ([`settings`]), a 256 MiB cache,
+/// no audio, no doctor report yet, no file system.
 pub fn parts(gpu: &Gpu, backend: Arc<dyn MediaBackend>) -> AppParts {
     AppParts {
         gpu: gpu.clone(),
@@ -579,7 +594,7 @@ pub fn parts(gpu: &Gpu, backend: Arc<dyn MediaBackend>) -> AppParts {
         },
         doctor: DoctorRun::Never,
         list_dirs: false,
-        settings: Settings::default(),
+        settings: settings(),
         cache_override: None,
         tree: None,
         open: Vec::new(),
@@ -1366,7 +1381,7 @@ pub fn smoke_app_with(
     parts.settings = Settings {
         overlay: true,
         proxies: Proxies::Off,
-        ..Settings::default()
+        ..settings()
     };
     parts.config.vaapi_drain = drain;
     parts.open = vec![args.clip.clone()];

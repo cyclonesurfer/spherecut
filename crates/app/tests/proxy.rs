@@ -53,7 +53,7 @@ use spherecut_media::camera::verify_companion;
 use spherecut_media::doctor::Severity;
 use spherecut_media::lrv::{LrvFrames, lrv_frame_at};
 use spherecut_media::probe::{ProbeReport, StreamKind, probe};
-use spherecut_playback::{LockStatus, PlayState, PlayerEvent};
+use spherecut_playback::{DecoderPreference, LockStatus, PlayState, PlayerEvent};
 use spherecut_render::compare::{Plane, psnr_plane, ssim_plane};
 use spherecut_render::upload::Columns;
 use spherecut_render::{
@@ -411,6 +411,11 @@ fn the_proxy_toggle_reopens_at_the_same_time_and_edits_nothing() {
     seeked_again(&mut h, at12);
     h.get_by_label(PLAY_ROW).click();
     let at = switched(&mut h, true);
+    // The window's change applied every setting to the player, the
+    // decoder too: the harness's say software (`common::settings`), so
+    // no machine's hardware decoder raises notices that move the viewer.
+    let decoder = h.state().state.player.as_ref().map(|p| p.config().decoder);
+    assert_eq!(decoder, Some(DecoderPreference::Software));
     reopened(&mut h, &Kept { at, ..kept.clone() }, lrv, [192, 192], true).unwrap();
     close_settings(&mut h);
     // Control: an ordinary open of the master at the same moment.
@@ -919,7 +924,7 @@ fn an_lrv_that_cant_be_decoded_gives_way_to_the_master() {
     let gpu = common::gpu();
     let off = Settings {
         proxies: Proxies::Off,
-        ..Settings::default()
+        ..common::settings()
     };
     let (_rs, mut h) = window_with(&gpu, master, off);
     until_master(&mut h, master);
@@ -1154,7 +1159,7 @@ fn elsewhere<T: Send>(f: impl FnOnce() -> T + Send) -> T {
 /// A window on FfmpegBackend with `path` opened through the app's parts,
 /// as the command line opens it, on a thread now marked as the UI's.
 fn window(gpu: &spherecut_render::Gpu, path: &Path) -> (egui_wgpu::RenderState, H) {
-    window_with(gpu, path, Settings::default())
+    window_with(gpu, path, common::settings())
 }
 
 /// [`window`] started with `settings`, as a stored settings file starts
