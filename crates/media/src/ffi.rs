@@ -649,7 +649,9 @@ fn side_data(par: *const sys::AVCodecParameters, t: sys::AVPacketSideDataType) -
 /// The first `n` native-endian 32-bit words of `bytes`, if it has them.
 fn words(bytes: &[u8], n: usize) -> Option<Vec<u32>> {
     let words: Vec<u32> = bytes
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .take(n)
         .map(|w| u32::from_ne_bytes([w[0], w[1], w[2], w[3]]))
         .collect();
@@ -2751,7 +2753,9 @@ pub(crate) fn swscale_rgb48(
             .get(y * stride..y * stride + 6 * w)
             .ok_or_else(refused)?;
         out.extend(
-            row.chunks_exact(2)
+            row.as_chunks::<2>()
+                .0
+                .iter()
                 .map(|b| u16::from_le_bytes([b[0], b[1]])),
         );
     }

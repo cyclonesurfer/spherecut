@@ -3265,8 +3265,8 @@ impl Chain {
         for y in 0..p.size.1 {
             let row = data.row(y, row_bytes).unwrap();
             if p.format.is_deep() {
-                texels.extend(row.chunks_exact(2).map(|b| {
-                    let code = (u32::from(u16::from_le_bytes([b[0], b[1]])) >> shift).min(max);
+                texels.extend(row.as_chunks::<2>().0.iter().map(|&b| {
+                    let code = (u32::from(u16::from_le_bytes(b)) >> shift).min(max);
                     round_f16(f64::from(code) / f64::from(max))
                 }));
             } else {

@@ -826,7 +826,9 @@ fn the_windows_lie_inside(row: &mut Row, scene: Scene) {
     for b in 0..2 {
         let cover = &masks.alone[b];
         let blacked: Vec<f64> = want
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .zip(cover)
             .flat_map(|(px, w)| px.iter().map(move |v| if *w > 0.0 { *v } else { 0.0 }))
             .collect();

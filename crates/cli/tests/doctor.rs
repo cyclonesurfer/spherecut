@@ -580,8 +580,10 @@ fn blank_track(path: &Path, track: usize) {
     // and flags, the count, and in `stsz` the size all samples share.
     let words = |t: &[u8; 4], skip: usize| -> Vec<usize> {
         stbl.child(t).unwrap().payload[skip..]
-            .chunks_exact(4)
-            .map(|w| u32::from_be_bytes(w.try_into().unwrap()) as usize)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&w| u32::from_be_bytes(w) as usize)
             .collect()
     };
     assert_eq!(words(b"stsz", 4)[0], 0, "the samples' sizes differ");
@@ -589,7 +591,7 @@ fn blank_track(path: &Path, track: usize) {
     let chunks = words(b"stco", 8);
     // `stsc`'s runs: first chunk (from 1), samples a chunk, description.
     let stsc = words(b"stsc", 8);
-    let runs: Vec<&[usize]> = stsc.chunks_exact(3).collect();
+    let runs: Vec<&[usize; 3]> = stsc.as_chunks::<3>().0.iter().collect();
     let mut sample = 0;
     for (k, &start) in chunks.iter().enumerate() {
         let run = runs.iter().rfind(|r| r[0] <= k + 1).unwrap();

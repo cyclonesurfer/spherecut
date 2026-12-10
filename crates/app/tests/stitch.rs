@@ -2607,7 +2607,9 @@ fn uncovered(still: &Image) -> usize {
     let Pixels::LinearF32(v) = &still.pixels else {
         panic!("a linear still")
     };
-    v.chunks_exact(3)
+    v.as_chunks::<3>()
+        .0
+        .iter()
         .filter(|w| w[0] == 0.0 && w[2] == 0.0)
         .count()
 }
@@ -3945,7 +3947,7 @@ fn moved_up(pic: &Pic, which: std::ops::Range<usize>, lsb: u8) -> Pic {
 /// no pixel past 1 LSB, and on [`ramp`] an SSIM of about 0.9924.
 fn one_lsb_by_turns(pic: &Pic) -> Pic {
     let mut rgb = pic.rgb.clone();
-    for (i, px) in rgb.chunks_exact_mut(3).enumerate() {
+    for (i, px) in rgb.as_chunks_mut::<3>().0.iter_mut().enumerate() {
         for c in px {
             *c = if i % 2 == 0 { *c + 1 } else { *c - 1 };
         }

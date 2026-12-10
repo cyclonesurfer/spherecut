@@ -46,7 +46,9 @@ pub fn parse_exposure(bytes: &[u8]) -> Result<Vec<Exposure>, CameraError> {
         return Err(e);
     }
     Ok(bytes
-        .chunks_exact(EXPOSURE_ITEM)
+        .as_chunks::<EXPOSURE_ITEM>()
+        .0
+        .iter()
         .map(|item| Exposure {
             t_us: le64(item, 0),
             seconds: f64::from_bits(le64(item, 8)),

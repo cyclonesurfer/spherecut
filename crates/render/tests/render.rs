@@ -767,8 +767,10 @@ fn the_encode_pass_writes_every_code() {
     for k in 0..1024 {
         let t = got.texel(k, 0).unwrap();
         let stored: Vec<u16> = t
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_le_bytes(c))
             .collect();
         let oetf = srgb_oetf(lin(k) as f32);
         // The shader's pow and the CPU's may differ by an ulp or two.

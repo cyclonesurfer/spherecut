@@ -463,7 +463,7 @@ fn mono_is_duplicated() {
     let mut dec = open(&path, STEREO_48K, None);
     assert_eq!(dec.info().channels, 1);
     let (_, data) = drain(dec.as_mut(), None);
-    assert!(data.chunks_exact(2).all(|f| f[0] == f[1]));
+    assert!(data.as_chunks::<2>().0.iter().all(|f| f[0] == f[1]));
     let l = channel(&data[9600..86_400], 2, 0);
     assert!((pitch(&l, 48_000) - 440.0).abs() < 2.0);
 }
@@ -623,7 +623,7 @@ fn the_output_has_the_devices_channels() {
     };
     let (_, mono) = drain(open(&path, one, None).as_mut(), None);
     assert_eq!(mono.len() * 2, stereo.len());
-    for (m, s) in mono.iter().zip(stereo.chunks_exact(2)) {
+    for (m, s) in mono.iter().zip(stereo.as_chunks::<2>().0) {
         assert!((m - 0.5 * (s[0] + s[1])).abs() <= 1e-7);
     }
     let six = AudioOutFormat {
@@ -632,7 +632,12 @@ fn the_output_has_the_devices_channels() {
     };
     let (_, wide) = drain(open(&path, six, None).as_mut(), None);
     assert_eq!(wide.len(), stereo.len() * 3);
-    for (w, s) in wide.chunks_exact(6).zip(stereo.chunks_exact(2)) {
+    for (w, s) in wide
+        .as_chunks::<6>()
+        .0
+        .iter()
+        .zip(stereo.as_chunks::<2>().0)
+    {
         assert_eq!(&w[..2], s);
         assert!(w[2..].iter().all(|&x| x == 0.0));
     }

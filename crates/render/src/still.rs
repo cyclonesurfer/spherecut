@@ -715,7 +715,11 @@ impl StillRenderer {
                 self.pacing.submit(gpu, enc)?;
                 let texels = readback::read_region(gpu, target.texture(), 0, size)?;
                 let linear = texels.f16_values();
-                let rgb = linear.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]);
+                let rgb = linear
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .flat_map(|p| [p[0], p[1], p[2]]);
                 let pixels = if opts.depth == Depth::Linear {
                     Pixels::LinearF32(rgb.collect())
                 } else {
@@ -867,7 +871,9 @@ fn masked_strips(size: (u32, u32), texels: [Texels; 2], valid: [Vec<bool>; 2]) -
     let strip = |texels: Texels, valid: Vec<bool>| {
         let rgb = texels
             .f16_values()
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .zip(&valid)
             .map(|(p, valid)| {
                 if *valid {
@@ -1096,7 +1102,9 @@ fn rgb8(texels: &Texels) -> Image {
         pixels: Pixels::Rgb8(
             texels
                 .data
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .flat_map(|p| [p[0], p[1], p[2]])
                 .collect(),
         ),

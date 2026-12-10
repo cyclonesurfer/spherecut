@@ -1003,8 +1003,8 @@ impl Level {
                 RenderError::Invalid(format!("plane {i} is shorter than {w}x{h}"))
             })?;
             if format.is_deep() {
-                out.extend(row.chunks_exact(2).map(|b| {
-                    let code = (u32::from(u16::from_le_bytes([b[0], b[1]])) >> shift).min(max);
+                out.extend(row.as_chunks::<2>().0.iter().map(|&b| {
+                    let code = (u32::from(u16::from_le_bytes(b)) >> shift).min(max);
                     round_f16(f64::from(code) / f64::from(max))
                 }));
             } else {

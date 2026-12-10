@@ -993,7 +993,9 @@ impl Stitched {
         let texels = readback::read_texture(&self.gpu, &self.output, 0)?;
         let rgb = texels
             .data
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .flat_map(|p| [p[0], p[1], p[2]])
             .collect();
         Ok(Image {
@@ -7419,12 +7421,9 @@ impl Yuv {
 /// and their length.
 fn words_hash(h: u64, bytes: &[u8]) -> u64 {
     let mix = |h: u64, w: u64| (h.rotate_left(5) ^ w).wrapping_mul(0x517c_c1b7_2722_0a95);
-    let words = bytes.chunks_exact(8);
-    let tail = words
-        .remainder()
-        .iter()
-        .fold(0u64, |w, &b| w << 8 | u64::from(b));
-    let h = words.fold(h, |h, w| mix(h, u64::from_le_bytes(w.try_into().unwrap())));
+    let (words, rest) = bytes.as_chunks::<8>();
+    let tail = rest.iter().fold(0u64, |w, &b| w << 8 | u64::from(b));
+    let h = words.iter().fold(h, |h, &w| mix(h, u64::from_le_bytes(w)));
     mix(mix(h, tail), bytes.len() as u64)
 }
 
@@ -7443,7 +7442,12 @@ fn split(
             samples,
         }]),
         2 => {
-            let (u, v): (Vec<u8>, Vec<u8>) = samples.chunks_exact(2).map(|c| (c[0], c[1])).unzip();
+            let (u, v): (Vec<u8>, Vec<u8>) = samples
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| (c[0], c[1]))
+                .unzip();
             Ok(vec![
                 Plane {
                     width,

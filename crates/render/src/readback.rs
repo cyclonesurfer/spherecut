@@ -29,8 +29,10 @@ impl Texels {
     /// `Rgba16Float` texels.
     pub fn f16_values(&self) -> Vec<f32> {
         self.data
-            .chunks_exact(2)
-            .map(|c| f16_to_f32(u16::from_le_bytes([c[0], c[1]])))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| f16_to_f32(u16::from_le_bytes(c)))
             .collect()
     }
 }

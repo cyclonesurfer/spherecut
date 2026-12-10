@@ -934,7 +934,9 @@ fn png_luma(path: &Path) -> (usize, usize, Vec<f64>) {
         panic!("an 8-bit PNG");
     };
     let luma = rgb
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .map(|c| {
             let [r, g, b] = [c[0], c[1], c[2]].map(|v| f64::from(v) / 255.0);
             (16.0 + 219.0 * (0.2126 * r + 0.7152 * g + 0.0722 * b)) / 255.0
@@ -2230,7 +2232,9 @@ impl Luma {
             8 => self.bytes.iter().map(|&v| f64::from(v) / max).collect(),
             _ => self
                 .bytes
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|v| f64::from(u16::from_le_bytes([v[0], v[1]])) / max)
                 .collect(),
         }

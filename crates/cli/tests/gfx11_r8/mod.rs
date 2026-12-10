@@ -42,7 +42,12 @@ fn split(
             samples,
         }]),
         2 => {
-            let (u, v): (Vec<u8>, Vec<u8>) = samples.chunks_exact(2).map(|c| (c[0], c[1])).unzip();
+            let (u, v): (Vec<u8>, Vec<u8>) = samples
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| (c[0], c[1]))
+                .unzip();
             Ok(vec![
                 Plane {
                     width,

@@ -557,8 +557,14 @@ impl Scene {
                 &view(k),
                 RigDebug::Weights,
             );
-            let in_band = |px: &[f64]| if px[0] > 0.0 && px[2] > 0.0 { 1.0 } else { 0.0 };
-            let band: Vec<f64> = weights.data.chunks_exact(3).map(in_band).collect();
+            let in_band = |px: &[f64; 3]| if px[0] > 0.0 && px[2] > 0.0 { 1.0 } else { 0.0 };
+            let band: Vec<f64> = weights
+                .data
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(in_band)
+                .collect();
             let (width, height) = (weights.width as usize, weights.height as usize);
             let outer = |n: usize| {
                 let (x, y) = (n % width, n / width);

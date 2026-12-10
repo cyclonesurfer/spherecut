@@ -1033,7 +1033,9 @@ fn check_track(trak: &Mp4Box, mdats: &[(u64, u64)], file_size: u64) -> Result<()
     let samples = sizes.as_ref().map_or(0, |s| s.0);
     let timed: u64 = match &stts {
         Some(Ok((_, e))) => e
-            .chunks_exact(8)
+            .as_chunks::<8>()
+            .0
+            .iter()
             .filter_map(|e| be_u32(e, 0))
             .map(u64::from)
             .sum(),
@@ -1136,7 +1138,7 @@ impl<'a> ChunkRuns<'a> {
     /// `descriptions` sample descriptions.
     fn new(entries: &'a [u8], chunk_count: u64, descriptions: u64) -> Result<Self, String> {
         let mut prev = 0;
-        for (k, e) in entries.chunks_exact(12).enumerate() {
+        for (k, e) in entries.as_chunks::<12>().0.iter().enumerate() {
             let [first, per_chunk, description] = stsc_entry(e);
             if first == 0 {
                 return Err(format!(
@@ -1172,13 +1174,13 @@ impl<'a> ChunkRuns<'a> {
     /// Each run ends where the next one starts, the last one at the last
     /// chunk.
     fn iter(&self) -> impl Iterator<Item = ChunkRun> + '_ {
-        let entries = self.entries.chunks_exact(12);
+        let entries = self.entries.as_chunks::<12>().0;
         let ends = entries
-            .clone()
+            .iter()
             .skip(1)
             .map(|e| stsc_entry(e)[0])
             .chain(std::iter::once(self.chunk_count + 1));
-        entries.zip(ends).enumerate().map(|(k, (e, end))| {
+        entries.iter().zip(ends).enumerate().map(|(k, (e, end))| {
             let [first, per_chunk, _] = stsc_entry(e);
             // Like FFmpeg, let the first run cover any chunks before it.
             let first = if k == 0 { 1 } else { first };
@@ -1291,7 +1293,9 @@ fn shown_evenly(stbl: &Mp4Box, samples: u64, d: u32) -> bool {
     // Offsets are signed in version 1 and, as FFmpeg reads them, in
     // version 0 too.
     let runs: Vec<(u64, i64)> = entries
-        .chunks_exact(8)
+        .as_chunks::<8>()
+        .0
+        .iter()
         .filter_map(|e| Some((u64::from(be_u32(e, 0)?), i64::from(be_u32(e, 4)? as i32))))
         .collect();
     if runs.iter().map(|r| r.0).sum::<u64>() != samples {
@@ -1434,7 +1438,9 @@ pub fn sample_timing(trak: &Mp4Box) -> Option<SampleTiming> {
     let stts = stbl.child(b"stts")?;
     let (_, entries) = table_entries(stts, 4, 8).ok()?;
     let mut runs: Vec<(u64, u32)> = entries
-        .chunks_exact(8)
+        .as_chunks::<8>()
+        .0
+        .iter()
         .filter_map(|e| Some((u64::from(be_u32(e, 0)?), be_u32(e, 4)?)))
         .filter(|&(n, _)| n > 0)
         .collect();
@@ -1759,7 +1765,9 @@ pub fn track_timing_in(tree: &Mp4Tree, stream: usize) -> Result<TrackTiming, Mp4
 
     let stts_box = need(stbl, b"stts")?;
     let stts: Vec<(u32, u32)> = entries_of(stts_box, 8)?
-        .chunks_exact(8)
+        .as_chunks::<8>()
+        .0
+        .iter()
         .map(|e| (word(e, 0), word(e, 1)))
         .collect();
     // At most 2^25 entries fit in a `moov`, so the sum fits in a u64.
@@ -1781,7 +1789,9 @@ pub fn track_timing_in(tree: &Mp4Tree, stream: usize) -> Result<TrackTiming, Mp4
             // Signed in version 1 and, as FFmpeg reads them, in version
             // 0 too.
             let runs: Vec<(u32, i32)> = data
-                .chunks_exact(8)
+                .as_chunks::<8>()
+                .0
+                .iter()
                 .map(|e| (word(e, 0), word(e, 1) as i32))
                 .collect();
             let offset: u64 = runs.iter().map(|&(n, _)| u64::from(n)).sum();
@@ -1944,7 +1954,9 @@ fn adds_streams(b: &Mp4Box) -> Option<String> {
 /// `count` in increasing order.
 fn sync_samples(stss: &Mp4Box, count: u64) -> Result<Vec<u32>, Mp4Error> {
     let samples: Vec<u32> = entries_of(stss, 4)?
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|e| word(e, 0))
         .collect();
     let mut prev = 0;
