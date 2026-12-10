@@ -15984,14 +15984,18 @@ shows up as wrong on Pat's own footage.
 *2026-12-10, at the restart, from odin's `cargo xtask check --merge` at
 cc28778. Beside D31 (the render pipeline) and D41.*
 
-What: every wgpu instance of ours (`Gpu::instance_descriptor`) takes
-wgpu's flags for the build without `InstanceFlags::DEBUG`
-(`Gpu::instance_flags`), and then wgpu's `WGPU_*` variables. `DEBUG`
-asks for `VK_EXT_debug_utils`, and with it wgpu names each object it
-makes through `vkSetDebugUtilsObjectNameEXT`. Release builds never had
-the flag; debug builds, the tests among them, did. Validation stays as
-the build has it. `WGPU_DEBUG=1` gives the names back for a capture
-tool.
+What: every wgpu instance of ours (`Gpu::instance`) is made by
+wgpu-hal with wgpu's flags for the build and its `WGPU_*` variables, but
+with `VK_EXT_debug_utils` taken out of its extensions
+(`vkshare::instance`) unless `WGPU_DEBUG=1` asks for it
+(`Gpu::names_objects`). With that extension wgpu names each object it
+makes through `vkSetDebugUtilsObjectNameEXT`; without it, none. The
+flags stay, so in debug builds shaders keep their debug information and
+validation is as the build has it; release builds have neither the
+flag nor the extension. wgpu-hal's docs ask its instance callback not to
+take extensions out; wgpu-hal 30.0.1 looks for this one in the list
+before each use, and `our_instances_name_no_objects` checks the list,
+with wgpu's own instance from the same flags as its control.
 
 Why: on odin (Fedora 44, vulkan-loader 1.4.341, Mesa 26.2.7's lavapipe)
 the app's tests crashed inside the loader, in `loader_get_icd_and_device`,
@@ -16005,14 +16009,26 @@ device or an instance at that moment: the tests make a device each and
 run in parallel. No test of ours failed; the process died. The cloud
 box's loader (1.3.275) never showed it.
 
-Considered: one test thread on odin (slower everywhere, and it hides
-the race rather than avoiding it); a newer loader (not ours to change on
-Pat's machine); keeping the names and rerunning failed checks (a check
-that dies 1 run in 10 isn't one).
+Considered: taking `InstanceFlags::DEBUG` away (this decision's first
+form, at 901eea0). It stopped the crash too (0 in 20 runs of `agents`,
+against 2 in 20 with `WGPU_DEBUG=1`), but the flag also gives shaders
+their debug information, and without it odin's lavapipe took about
+550 ms more over the first stitched frame of `never_blocks`' Stitch pane
+test (its step 36: median 639 ms against 83 ms, 10 runs of each,
+interleaved), past the test's 250 ms, and about 0.9 s more over each
+run of `agents`. With Mesa's shader cache off both forms took about
+750 ms there, so odin's cache saved that time only with the flag; the
+cloud box's lavapipe (Mesa 25.2.8) showed no difference. One test
+thread on odin (slower everywhere, and it hides the race rather than
+avoiding it); a newer loader (not ours to change on Pat's machine);
+keeping the names and rerunning failed checks (a check that dies 1 run
+in 10 isn't one).
 
 Revisit if: a later vulkan-loader takes the lookup's race out (run the
-`agents` binary 20 times with `WGPU_DEBUG=1`), or someone needs object
-names in a capture often enough to want them by default.
+`agents` binary 20 times with `WGPU_DEBUG=1`); a wgpu update (read
+wgpu-hal's `Instance::from_raw` and `Adapter::open` again for the one
+extension the callback takes out); or someone needs object names in a
+capture often enough to want them by default.
 
 ## D100. M4's maths in a crate of its own, and the IMU read by our own code
 

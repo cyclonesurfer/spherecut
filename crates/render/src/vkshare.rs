@@ -12,8 +12,9 @@
 //! buffer into the slot as the copy path does from its staging belt.
 //!
 //! The render crate's second `unsafe` module, after [`crate::dmabuf`]:
-//! wgpu-hal's device creation with a callback (for every device on
-//! Vulkan, path B's and `open_plain`'s), raw Vulkan through ash on the
+//! wgpu-hal's instance creation with a callback (every instance of ours,
+//! `instance`), its device creation with a callback (for every device
+//! on Vulkan, path B's and `open_plain`'s), raw Vulkan through ash on the
 //! queue wgpu doesn't know, and buffers handed to wgpu.
 
 use std::ffi::CStr;
@@ -28,6 +29,55 @@ use spherecut_core::video::{VkDeviceHandles, VkImageState, VkPicture, VkQueueGra
 use crate::error::RenderError;
 
 type Vulkan = wgpu::hal::api::Vulkan;
+
+/// An instance from `desc`, made by wgpu-hal with `VK_EXT_debug_utils`
+/// taken out of its extensions unless `names` (D83, [`Gpu::instance`]):
+/// without it wgpu names no object, and the flags, with them the shaders'
+/// debug information, stay as `desc` has them. If wgpu-hal can't start
+/// Vulkan, wgpu's own instance without [`wgpu::InstanceFlags::DEBUG`],
+/// which has no adapters either.
+///
+/// [`Gpu::instance`]: crate::Gpu::instance
+pub(crate) fn instance(desc: wgpu::InstanceDescriptor, names: bool) -> wgpu::Instance {
+    let hal_desc = wgpu::hal::InstanceDescriptor {
+        name: "spherecut",
+        flags: desc.flags,
+        memory_budget_thresholds: desc.memory_budget_thresholds,
+        backend_options: desc.backend_options.clone(),
+        telemetry: None,
+        display: None,
+    };
+    let no_names: Box<wgpu::hal::vulkan::CreateInstanceCallback<'_>> = Box::new(move |args| {
+        if !names {
+            args.extensions
+                .retain(|e| *e != ash::ext::debug_utils::NAME);
+        }
+    });
+    // SAFETY: the callback takes out only VK_EXT_debug_utils, which
+    // wgpu-hal 30.0.1 uses only when the instance's extension list holds
+    // it (`Instance::from_raw`'s messenger and names, `Adapter::open`'s
+    // device functions); wgpu-hal's docs ask callbacks not to take
+    // extensions out, so a wgpu update looks at this again (D83).
+    match unsafe { wgpu::hal::vulkan::Instance::init_with_callback(&hal_desc, Some(no_names)) } {
+        // SAFETY: the instance is wgpu-hal's own, just made.
+        Ok(hal) => unsafe { wgpu::Instance::from_hal::<Vulkan>(hal) },
+        Err(e) => {
+            tracing::warn!(error = %e, "wgpu-hal's Vulkan instance failed; wgpu's own instead");
+            wgpu::Instance::new(wgpu::InstanceDescriptor {
+                flags: desc.flags - wgpu::InstanceFlags::DEBUG,
+                ..desc
+            })
+        }
+    }
+}
+
+/// The Vulkan extensions `instance` was made with.
+#[cfg(test)]
+pub(crate) fn instance_extensions(instance: &wgpu::Instance) -> Vec<&'static CStr> {
+    // SAFETY: only the instance's extension list is read.
+    let hal = unsafe { instance.as_hal::<Vulkan>() }.expect("a Vulkan instance");
+    hal.shared_instance().extensions().to_vec()
+}
 
 /// How long a copy may take before the GPU is taken to be hung.
 const COPY_TIMEOUT_NS: u64 = 5_000_000_000;

@@ -45,7 +45,7 @@ pub fn gpu() -> &'static Gpu {
 /// a CPU: what the Tier 2 render tests run on. A GPU that won't open a
 /// device fails the test.
 pub fn hardware_gpus() -> (Vec<Gpu>, Vec<String>) {
-    let instance = wgpu::Instance::new(Gpu::instance_descriptor());
+    let instance = Gpu::instance();
     let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
     let mut gpus = Vec::new();
     let mut seen = Vec::new();

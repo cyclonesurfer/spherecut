@@ -8259,7 +8259,10 @@ at the first tip, and 29 files took `as_chunks` in code that passes
 both. Then the app's tests crashed inside odin's Vulkan loader (1.4.341)
 when wgpu named an object while another test made or dropped a device:
 2 runs in 20 of the `agents` binary, and 2 more binaries in one run of
-the app's tests. Our instances no longer ask for the names (D83). Props
+the app's tests. Our instances no longer enable the names' extension
+and keep wgpu's flags (D83): taking the debug flag away instead also
+stopped the crash, but cost odin's lavapipe about 550 ms over a first
+stitched frame, past `never_blocks`' 250 ms a step. Props
 passed on odin at the first tip: 26 targets at 100,000 cases, 0 failed,
 2,947 s.
 
