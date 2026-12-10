@@ -9873,6 +9873,14 @@ Last reviewed 2026-11-30, in M3.10's fix round. Each entry's date is the
 day its text last changed, or the review's for the entries it rewrote;
 each slice's merge sweeps the list.
 
+- AV1 isn't encoded on AMD GPUs' VA-API (D81): odin's VCN 4 hung in
+  doctor's one-frame AV1 encode on Linux 7.3.4 and Mesa 26.2.7, three of
+  five times with a whole-GPU reset, twice ending the desktop session,
+  so AV1 exports there go to libsvtav1, slower than the GPU, and doctor
+  doesn't try it. `SPHERECUT_AV1_VAAPI=1` turns it back on, at that
+  risk. Why doctor's process hangs where plain `ffmpeg`'s didn't isn't
+  known; an upstream report waits on a reproducer outside Spherecut. (as
+  of 2026-12-10)
 - With the VA-API drain on by default (D79), VA-API's copied decode
   shows fewer frames where it falls behind, since VCN no longer decodes
   while a frame is copied. On odin the headless VA-API row of

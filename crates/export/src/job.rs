@@ -458,6 +458,9 @@ pub fn prepare(job: &ExportJob) -> Result<Prepared, ExportError> {
     } else {
         preset.size()
     };
+    let av1_off = (job.settings.codec == Codec::Av1)
+        .then(|| hw::av1_vaapi_off(&node.path))
+        .flatten();
     let encoders = Encoders::choose(
         &job.settings,
         preset,
@@ -465,6 +468,7 @@ pub fn prepare(job: &ExportJob) -> Result<Prepared, ExportError> {
         sequence.rate,
         &node,
         &has_encoder,
+        av1_off,
     )?;
     Ok(Prepared {
         preset,
@@ -774,10 +778,12 @@ pub(crate) fn av1_vaapi_pads(size: (u32, u32)) -> Option<String> {
 impl Encoders {
     /// The list for `settings` at the encoded `size`: `vaapi` and
     /// `software` the one each (an error for a missing one, or for AV1 at
-    /// a size VA-API pads, which the CLI's exit 3 says), and `auto`
-    /// VA-API where there is a render node, this FFmpeg has its encoder
-    /// and it needn't pad, then software. `has` says whether FFmpeg has
-    /// an encoder.
+    /// a size VA-API pads or where `av1_off` says why, which the CLI's
+    /// exit 3 says), and `auto` VA-API where there is a render node, this
+    /// FFmpeg has its encoder and, for AV1, it is on (`av1_off` is `None`)
+    /// and needn't pad, then software. `has` says whether FFmpeg has an
+    /// encoder; `av1_off` is `hw::av1_vaapi_off`'s for the render node
+    /// (D81: off on AMD's GPUs).
     pub(crate) fn choose(
         settings: &ExportSettings,
         preset: Preset,
@@ -785,6 +791,7 @@ impl Encoders {
         rate: FrameRate,
         node: &RenderNode,
         has: &dyn Fn(&str) -> bool,
+        av1_off: Option<String>,
     ) -> Result<Encoders, ExportError> {
         // The names don't depend on the bit depth, which the source sets.
         let name = |kind| {
@@ -802,8 +809,9 @@ impl Encoders {
             })
         };
         let missing = |name: &str| format!("this FFmpeg has no {name}, which exports {codec:?}");
-        let pads = (codec == Codec::Av1)
-            .then(|| av1_vaapi_pads(size))
+        // Off on this GPU (D81) before any padding: no size would do.
+        let refused = (codec == Codec::Av1)
+            .then(|| av1_off.or_else(|| av1_vaapi_pads(size)))
             .flatten();
         let (kinds, skipped) = match settings.encoder {
             EncoderChoice::Vaapi => {
@@ -813,7 +821,7 @@ impl Encoders {
                 if let Some(why) = no_device() {
                     return Err(ExportError::NoEncoder(format!("{vaapi}: {why}")));
                 }
-                if let Some(message) = pads {
+                if let Some(message) = refused {
                     return Err(ExportError::Hardware {
                         encoder: vaapi,
                         code: "hw_unsupported",
@@ -828,7 +836,7 @@ impl Encoders {
                 let why_not = if has(vaapi) {
                     no_device()
                         .map(|why| ("hw_unavailable", why))
-                        .or_else(|| pads.map(|why| ("hw_unsupported", why)))
+                        .or_else(|| refused.map(|why| ("hw_unsupported", why)))
                 } else {
                     Some(("hw_unavailable", missing(vaapi)))
                 };
@@ -918,7 +926,15 @@ mod tests {
         let gone = node(std::path::Path::new("/nonexistent/renderD128"));
         let all = |_: &str| true;
         let choose = |codec, choice, node: &RenderNode, has: &dyn Fn(&str) -> bool| {
-            Encoders::choose(&settings(codec, choice), WIDE, WIDE.size(), rate, node, has)
+            Encoders::choose(
+                &settings(codec, choice),
+                WIDE,
+                WIDE.size(),
+                rate,
+                node,
+                has,
+                None,
+            )
         };
 
         let e = choose(Codec::Hevc, EncoderChoice::Auto, &there, &all).unwrap();
@@ -974,6 +990,7 @@ mod tests {
                 rate,
                 node,
                 has,
+                None,
             )
         };
         let e = choose(EncoderChoice::Vaapi, &there, &all).unwrap();
@@ -1025,6 +1042,7 @@ mod tests {
                 FrameRate::FPS_30,
                 &there,
                 &all,
+                None,
             )
         };
         // Auto: software, saying why.
@@ -1052,6 +1070,63 @@ mod tests {
         for codec in [Codec::H264, Codec::Hevc] {
             let e = choose(codec, EncoderChoice::Vaapi, (1080, 1080)).unwrap();
             assert_eq!(e.kinds, [EncoderKind::Vaapi], "{codec:?}");
+        }
+    }
+
+    #[test]
+    fn av1_never_goes_to_vaapi_where_it_is_off() {
+        // As on an AMD GPU (D81): hw::av1_vaapi_off's words.
+        let off = hw::AV1_VAAPI_OFF;
+        let there = node(std::path::Path::new(env!("CARGO_MANIFEST_PATH")));
+        let all = |_: &str| true;
+        let choose = |codec, choice, size, av1_off: Option<&str>| {
+            Encoders::choose(
+                &settings(codec, choice),
+                WIDE,
+                size,
+                FrameRate::FPS_30,
+                &there,
+                &all,
+                av1_off.map(str::to_owned),
+            )
+        };
+        // Auto, at a size VA-API needn't pad and at one it would: software,
+        // saying why, the GPU's reason before the size's.
+        for size in [(3840, 2160), (1920, 1080)] {
+            let e = choose(Codec::Av1, EncoderChoice::Auto, size, Some(off)).unwrap();
+            assert_eq!(e.kinds, [EncoderKind::Software], "{size:?}");
+            assert_eq!(e.first_name(), "libsvtav1");
+            let f = e.skipped.unwrap();
+            assert_eq!(
+                (f.from, f.code, f.reason.as_str()),
+                ("av1_vaapi", "hw_unsupported", off),
+                "{size:?}"
+            );
+        }
+        let on = choose(Codec::Av1, EncoderChoice::Auto, (3840, 2160), None).unwrap();
+        must_fail(
+            "with av1_vaapi on, auto passes it over at 3840x2160",
+            on.kinds == [EncoderKind::Software],
+        );
+        // Asked for: refused as the hardware's (exit 3).
+        match choose(Codec::Av1, EncoderChoice::Vaapi, (3840, 2160), Some(off)) {
+            Err(ExportError::Hardware {
+                encoder: "av1_vaapi",
+                code: "hw_unsupported",
+                message,
+            }) => assert_eq!(message, off),
+            other => panic!("{other:?}"),
+        }
+        // Software as asked, and H.264 and HEVC on VA-API, whatever it says.
+        let e = choose(Codec::Av1, EncoderChoice::Software, (3840, 2160), Some(off)).unwrap();
+        assert_eq!((e.kinds, e.skipped), (vec![EncoderKind::Software], None));
+        for codec in [Codec::H264, Codec::Hevc] {
+            let e = choose(codec, EncoderChoice::Auto, (3840, 2160), Some(off)).unwrap();
+            assert_eq!(
+                (e.kinds, e.skipped),
+                (vec![EncoderKind::Vaapi, EncoderKind::Software], None),
+                "{codec:?}"
+            );
         }
     }
 

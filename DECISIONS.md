@@ -15810,6 +15810,73 @@ Revisit if: Pat wants the lone LRV handled otherwise; another camera's
 proxy (M3.18's, M3.19's) is a file that can be opened alone; or a
 project of an LRV is wanted, for a take whose master is lost.
 
+## D81. AMD's AV1 VA-API encoder left alone: AV1 encodes in software there
+
+*2026-12-10, odin's owed hardware rows (the M3 stack at 70bf6c3). New
+scope: no plan line covers a driver that hangs the GPU. Beside D30 and
+the M2 plan's section 8.3.*
+
+What, as `crates/media` and `crates/export` have it:
+
+- On a render node whose GPU sysfs names as AMD's (`hw::Sysfs::vendor_of`,
+  PCI vendor 0x1002, read from `class/drm/renderD<n>/device/vendor`, a
+  link to the node followed), AV1 isn't encoded on VA-API
+  (`hw::av1_vaapi_off`, its words `hw::AV1_VAAPI_OFF`) unless
+  `SPHERECUT_AV1_VAAPI` is `1`. A GPU sysfs doesn't name, and other
+  vendors' GPUs, are left to the encoder as before. H.264 and HEVC are
+  unaffected.
+- Doctor doesn't run the AV1 encode check there: the check is
+  `not_tested` with those words (`doctor::left_alone`), so export's
+  `auto` names libsvtav1 for AV1 (`export_encoders`), and hw-test's
+  doctor after each group no longer touches the encoder.
+- Export's `auto` passes av1_vaapi over with `fallback` `hw_unsupported`
+  and those words, before any padding (`Encoders::choose`, from
+  `prepare`); `--encoder vaapi` with AV1 is refused as the hardware's,
+  `hw_unsupported`, exit 3. The window and agents' renders go through
+  the same `prepare`.
+- Held by `hw::tests::av1_vaapi_is_off_on_amd_gpus_unless_asked_for`
+  (the fake sysfs's AMD, Intel and unknown nodes, the link, the
+  variable's values; its control, Intel's node taken for AMD's),
+  `doctor::tests::av1_is_left_alone_where_its_vaapi_encoder_is_off_and_export_takes_software`
+  (its control, AV1 on libsvtav1 with the encoder on) and
+  `job::tests::av1_never_goes_to_vaapi_where_it_is_off` (its control,
+  auto passing av1_vaapi over with it on). That `encode` calls
+  `left_alone` once the device has opened is checked only on hardware:
+  odin's doctor shows AV1's VA-API cell `-` with the words.
+
+Why: on 2026-12-10 odin (RX 7600, VCN 4; Linux 7.3.4, Mesa 26.2.7 from
+RPM Fusion, VCN firmware revision 55) hung its video engine four times
+in doctor's VA-API checks, and on 2026-11-29 once in `tier2_gui`'s
+doctor probe (with a VCN page fault). Three of the five ended in a
+whole-GPU reset, two of them taking the desktop session with it. Each
+core dump read (four: three of 2026-12-10's and 2026-11-29's) has the
+main thread in `vaDestroyContext` under `avcodec_free_context` of
+av1_vaapi, dropped by `hwprobe::encode_one`, and radeonsi's submit
+thread aborting on the lost context; one had Vulkan hidden, so VA-API
+alone hangs. The same one-frame encodes in
+plain `ffmpeg`, one process each, ran 480 times without a hang, and
+doctor's AV1 row read "works" 13 times that night: the hang is
+intermittent, and what in doctor's process makes the difference (the
+decodes and three encodes before it, in one process) isn't known. odin's
+runs before its update of 2026-11-27 (Linux 7.2.9, Mesa 26.2.5, firmware
+revision 34) had none. Pat chose to stay on current kernels and have
+Spherecut work on them. A slower AV1 export is better than a GPU reset
+that takes the session with it, and libsvtav1 is there wherever AV1 is
+exported.
+
+Considered: blocking only the versions seen (no fixed version is known,
+and the cause isn't pinned to one); running doctor's encode checks in a
+child process (it would survive Mesa's abort, not a GPU reset that ends
+the session); leaving all VA-API encoding off on AMD (H.264 and HEVC ran
+hundreds of times without a hang); odin back on Linux 7.2.9 (Pat's
+choice was against it).
+
+Revisit if: a Mesa, kernel or firmware change is shown to fix it (doctor
+40 times in a row with `SPHERECUT_AV1_VAAPI=1` on odin, the repro that
+hung on its second run); an upstream report is answered; or another
+AMD GPU (huginn's 8060S) runs it clean under the same repro, which
+would narrow the rule to VCN 4.
+
 ## D100. M4's maths in a crate of its own, and the IMU read by our own code
 
 *2026-12-01, M4.0 (`docs/design/m4-plan.md` sections 1, 10 and 13). Numbering:

@@ -29,7 +29,7 @@ use serde::Serialize;
 use crate::backend::ZeroCopy;
 use crate::decode::DecodedFrame;
 use crate::hwprobe::{self, ENCODE_SIZE, HwProbeError, device_label, vk_device_type};
-use crate::{HwDevice, HwError, ff, ffi, init};
+use crate::{HwDevice, HwError, ff, ffi, hw, init};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -185,7 +185,9 @@ impl From<hwprobe::VkDevice> for VulkanDevice {
 pub enum CheckResult {
     Works,
     Fails,
-    /// The device isn't there to test.
+    /// The device isn't there to test, or Spherecut leaves the encoder
+    /// alone on this GPU: AV1 on AMD's VA-API (D81), which export's
+    /// `auto` gives to the software encoder.
     NotTested,
 }
 
@@ -642,9 +644,10 @@ pub fn run_with(render_node: &Path, options: Options) -> DoctorReport {
         ("vulkan", vulkan.as_ref(), &vulkan_status),
     ];
     let decode_checks = SAMPLES.iter().flat_map(|s| decode(s, &paths)).collect();
+    let av1_off = hw::av1_vaapi_off(render_node);
     let encode_checks: Vec<Check> = ENCODE_TARGETS
         .iter()
-        .map(|t| encode(t, vaapi.as_ref(), &vaapi_status))
+        .map(|t| encode(t, vaapi.as_ref(), &vaapi_status, av1_off.as_deref()))
         .collect();
     let export_encoders = export_encoders(&encode_checks, &encoders);
     let gpu = Gpu {
@@ -885,11 +888,19 @@ fn compare(want: &[Vec<u16>; 3], got: &[Vec<u16>; 3]) -> Result<Option<String>, 
 
 /// Encode one frame with `t` on the VA-API device, then decode it in
 /// software: the encoder must produce a real stream of the right size and
-/// bit depth.
-fn encode(t: &EncodeTarget, dev: Option<&HwDevice>, status: &DeviceStatus) -> Check {
+/// bit depth. AV1 isn't encoded where `av1_off` says why (D81).
+fn encode(
+    t: &EncodeTarget,
+    dev: Option<&HwDevice>,
+    status: &DeviceStatus,
+    av1_off: Option<&str>,
+) -> Check {
     let Some(dev) = dev else {
         return Check::not_tested(t.format, "vaapi", t.encoder, status);
     };
+    if let Some(check) = left_alone(t, av1_off) {
+        return check;
+    }
     let check = Check::new(t.format, "vaapi", t.encoder, CheckResult::Works);
     let (r, mut log) =
         hwprobe::capture_ffmpeg_log(|| hwprobe::encode_one(t.encoder, dev, t.ten_bit));
@@ -928,6 +939,17 @@ fn encode(t: &EncodeTarget, dev: Option<&HwDevice>, status: &DeviceStatus) -> Ch
         }
     };
     check.outcome(r, log)
+}
+
+/// The check of `t` when it isn't run: AV1 where `av1_off` says why
+/// (`hw::av1_vaapi_off`, D81: on an AMD GPU, whose VCN its one-frame
+/// encode hung), not tested, so that export's `auto` takes the software
+/// encoder for it.
+fn left_alone(t: &EncodeTarget, av1_off: Option<&str>) -> Option<Check> {
+    let why = av1_off.filter(|_| t.encoder == "av1_vaapi")?;
+    let mut c = Check::new(t.format, "vaapi", t.encoder, CheckResult::NotTested);
+    c.reason = Some(why.to_owned());
+    Some(c)
 }
 
 /// The render node's vendor from sysfs, else the first Vulkan GPU's.
@@ -3109,5 +3131,61 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("  HEVC Main 10  libx265"), "{text}");
+    }
+
+    #[test]
+    fn av1_is_left_alone_where_its_vaapi_encoder_is_off_and_export_takes_software() {
+        let why = "av1_vaapi is off here";
+        for t in ENCODE_TARGETS {
+            assert!(left_alone(t, None).is_none(), "{}", t.format);
+            let c = left_alone(t, Some(why));
+            if t.encoder != "av1_vaapi" {
+                assert!(c.is_none(), "{}", t.format);
+                continue;
+            }
+            let c = c.unwrap();
+            assert_eq!(
+                (c.format.as_str(), c.path.as_str(), c.codec.as_str()),
+                ("AV1", "vaapi", "av1_vaapi")
+            );
+            assert_eq!(
+                (c.result, c.reason.as_deref()),
+                (CheckResult::NotTested, Some(why))
+            );
+            assert_eq!(c.fault, None);
+        }
+        // With the others working, export's auto gives AV1 to libsvtav1.
+        let encoders = ["libx264", "libx265", "libsvtav1"].map(|n| CodecStatus {
+            name: n.into(),
+            available: true,
+            hw: Vec::new(),
+        });
+        let checks = |off: Option<&str>| -> Vec<Check> {
+            ENCODE_TARGETS
+                .iter()
+                .map(|t| {
+                    left_alone(t, off).unwrap_or_else(|| {
+                        Check::new(t.format, "vaapi", t.encoder, CheckResult::Works)
+                    })
+                })
+                .collect()
+        };
+        let av1 = |off| {
+            export_encoders(&checks(off), &encoders)
+                .into_iter()
+                .find(|e| e.format == "AV1")
+                .and_then(|e| e.encoder)
+        };
+        assert_eq!(av1(Some(why)).as_deref(), Some("libsvtav1"));
+        must_fail(
+            "with av1_vaapi on, AV1 exports in software",
+            av1(None).as_deref() == Some("libsvtav1"),
+        );
+        let mut r = healthy(Distro::Fedora);
+        r.encode_checks = checks(Some(why));
+        r.export_encoders = export_encoders(&r.encode_checks, &encoders);
+        let text = render_text(&r);
+        assert!(text.contains("  AV1           libsvtav1"), "{text}");
+        assert!(text.contains(why), "{text}");
     }
 }

@@ -162,6 +162,54 @@ pub fn render_node(gpu: Option<&GpuIds>, given: Option<&Path>) -> RenderNode {
     Sysfs::system().render_node(gpu, given)
 }
 
+/// AMD's PCI vendor id.
+pub const AMD_VENDOR: u32 = 0x1002;
+
+/// Set to `1`, lets AV1 be encoded on an AMD GPU's VA-API again (D81).
+pub const AV1_VAAPI_ENV: &str = "SPHERECUT_AV1_VAAPI";
+
+/// Why AV1 isn't encoded on an AMD GPU's VA-API (D81), in doctor's check
+/// and export's fallback alike.
+pub const AV1_VAAPI_OFF: &str = "av1_vaapi is off on AMD GPUs, where encoding with it has hung \
+                                 the video engine (VCN 4 on Mesa 26.2.7 and Linux 7.3.4, D81); \
+                                 SPHERECUT_AV1_VAAPI=1 turns it on";
+
+impl Sysfs {
+    /// The PCI vendor id of the GPU behind render node `node`, from
+    /// `<sys>/class/drm/renderD<n>/device/vendor`: `node`'s own name, or
+    /// that of the node a link to it names (`/dev/dri/by-path/…-render`).
+    /// `None` when sysfs doesn't say.
+    pub fn vendor_of(&self, node: &Path) -> Option<u32> {
+        spherecut_core::may_block("reading a render node's vendor in sysfs");
+        let name = |p: &Path| {
+            let n = p.file_name()?.to_str()?;
+            n.strip_prefix("renderD")?.parse::<u32>().ok()?;
+            Some(n.to_owned())
+        };
+        let name = name(node).or_else(|| name(&std::fs::canonicalize(node).ok()?))?;
+        read_id(&self.sys.join("class/drm").join(name).join("device/vendor"))
+    }
+
+    /// Why AV1 isn't encoded on VA-API on render node `node`, or `None`
+    /// where it may be (D81): an AMD GPU's is left alone, since its
+    /// one-frame AV1 encode hung odin's VCN 4, unless `allow`, the value
+    /// of [`AV1_VAAPI_ENV`], is `1`. A GPU sysfs doesn't name is left to
+    /// the encoder.
+    pub fn av1_vaapi_off(&self, node: &Path, allow: Option<&str>) -> Option<String> {
+        if allow.map(str::trim) == Some("1") {
+            return None;
+        }
+        (self.vendor_of(node) == Some(AMD_VENDOR)).then(|| AV1_VAAPI_OFF.to_owned())
+    }
+}
+
+/// [`Sysfs::av1_vaapi_off`] on this machine's sysfs, with
+/// `SPHERECUT_AV1_VAAPI` from the environment.
+pub fn av1_vaapi_off(node: &Path) -> Option<String> {
+    let allow = std::env::var(AV1_VAAPI_ENV).ok();
+    Sysfs::system().av1_vaapi_off(node, allow.as_deref())
+}
+
 /// The `renderD<n>` entries of `dir`, by number.
 fn render_nodes(dir: &Path) -> Vec<(u32, String)> {
     let mut nodes: Vec<(u32, String)> = std::fs::read_dir(dir)
@@ -189,6 +237,8 @@ fn read_id(path: &Path) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
+
+    use spherecut_testkit::control::must_fail;
 
     use super::*;
 
@@ -293,6 +343,51 @@ mod tests {
         let fs = Sysfs::at("/nonexistent/sys", "/dev/dri");
         let n = fs.render_node(Some(&gpu("0000:03:00.0", 0x1002, 0x7480)), None);
         assert_eq!(n.chosen, NodeChoice::Default);
+    }
+
+    #[test]
+    fn av1_vaapi_is_off_on_amd_gpus_unless_asked_for() {
+        let t = Tree::new("av1");
+        let fs = t.sysfs();
+        let amd = Path::new("/dev/dri/renderD129");
+        let intel = Path::new("/dev/dri/renderD130");
+        assert_eq!(fs.vendor_of(amd), Some(AMD_VENDOR));
+        assert_eq!(fs.vendor_of(intel), Some(0x8086));
+        // A node sysfs doesn't have, and a card node, have no vendor.
+        for p in ["/dev/dri/renderD131", "/dev/dri/card1", "/dev/dri/renderDx"] {
+            assert_eq!(fs.vendor_of(Path::new(p)), None, "{p}");
+        }
+        // A link to the node, as /dev/dri/by-path has.
+        let dev = t.0.join("dev");
+        std::fs::create_dir_all(&dev).unwrap();
+        std::fs::write(dev.join("renderD129"), "").unwrap();
+        let link = dev.join("pci-0000:03:00.0-render");
+        std::os::unix::fs::symlink(dev.join("renderD129"), &link).unwrap();
+        assert_eq!(fs.vendor_of(&link), Some(AMD_VENDOR));
+
+        let why = fs.av1_vaapi_off(amd, None).unwrap();
+        assert_eq!(why, AV1_VAAPI_OFF);
+        assert!(why.contains("SPHERECUT_AV1_VAAPI=1") && why.contains("D81"));
+        assert_eq!(
+            fs.av1_vaapi_off(&link, None).as_deref(),
+            Some(AV1_VAAPI_OFF)
+        );
+        // Only `1` turns it on.
+        for allow in ["", "0", "yes", "true", "on"] {
+            assert!(fs.av1_vaapi_off(amd, Some(allow)).is_some(), "{allow:?}");
+        }
+        for allow in ["1", " 1\n"] {
+            assert_eq!(fs.av1_vaapi_off(amd, Some(allow)), None, "{allow:?}");
+        }
+        // Another vendor's GPU, and one sysfs doesn't name, are left on.
+        assert_eq!(
+            fs.av1_vaapi_off(Path::new("/dev/dri/renderD131"), None),
+            None
+        );
+        must_fail(
+            "Intel's node taken for AMD's",
+            fs.av1_vaapi_off(intel, None).is_some(),
+        );
     }
 
     #[test]
