@@ -8252,10 +8252,21 @@ not merged; `hw-reports/m3stack-70bf6c3d/` there).
   render repeat exactly: `spherecut frame --project` gave the same
   pictures three times, software decode equal to Vulkan's.
 
+**Two fixes the gates asked for.** odin's toolchain is Rust 1.99, two
+releases past CI's pin, and its clippy has two lints 1.97's hasn't
+(`chunks_exact_to_as_chunks`, `map_or_identity`): the check stopped there
+at the first tip, and 29 files took `as_chunks` in code that passes
+both. Then the app's tests crashed inside odin's Vulkan loader (1.4.341)
+when wgpu named an object while another test made or dropped a device:
+2 runs in 20 of the `agents` binary, and 2 more binaries in one run of
+the app's tests. Our instances no longer ask for the names (D83). Props
+passed on odin at the first tip: 26 targets at 100,000 cases, 0 failed,
+2,947 s.
+
 **Merged** on 2026-12-10, after the push rule's gates at the stack's
-tip: M3.11, M3.13, M3.16, M3.15 and M3.14, with D81 on top, by D82's
-rule; what odin's rows couldn't measure, and the two follow-ups above,
-are in Known issues.
+tip: M3.11, M3.13, M3.16, M3.15 and M3.14, with D81 and D83 on top, by
+D82's rule; what odin's rows couldn't measure, and the two follow-ups
+above, are in Known issues.
 
 ## Agent integration (track A): how it got here
 

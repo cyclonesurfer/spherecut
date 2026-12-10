@@ -9,7 +9,7 @@ came before some of them. M3's plan reserves D60 to D76 for M3's slices
 (`docs/design/m3-plan.md`, section 23), so a number there with no
 heading belongs to a slice not yet built (D74 to D76); D69 came from
 M3.11, D71 and D80 from M3.14, D72 from M3.15, D73 from M3.16, D77 from M3.8, D78 from the review-fix slice, D79 from the
-VA-API stall slice, and D81 and D82 from the restart of 2026-12-10. M4's plan takes D100 upward (`docs/design/m4-plan.md`,
+VA-API stall slice, and D81 to D83 from the restart of 2026-12-10. M4's plan takes D100 upward (`docs/design/m4-plan.md`,
 section 13), while M3 keeps D80 to D99. Superseded
 entries stay and say so.
 
@@ -94,6 +94,7 @@ Index:
 - D80. An LRV opened alone: shown flat, no project, its master offered
 - D81. AMD's VA-API encoders left alone: exports encode in software there
 - D82. Pat's choices of 2026-12-10: a personal 0.1, CI on push, Tier 1 by cost, merges with odin's rows owed, the working defaults kept
+- D83. wgpu names no objects: the Vulkan loader's lookup raced on odin
 - D100. M4's maths in a crate of its own, and the IMU read by our own code
 - D101. Frames: body, rig, world and display, and the stabilisation rotation
 - D102. Gravity fusion: forward and backward, tilt only, trusted adaptively
@@ -15977,6 +15978,41 @@ Revisit if: Pat wants a public release, or a second user; CI's runs
 cost more than they find; odin's rows on merged code turn up a fault
 that a pre-merge run would have kept off main; or a closed default
 shows up as wrong on Pat's own footage.
+
+## D83. wgpu names no objects: the Vulkan loader's lookup raced on odin
+
+*2026-12-10, at the restart, from odin's `cargo xtask check --merge` at
+cc28778. Beside D31 (the render pipeline) and D41.*
+
+What: every wgpu instance of ours (`Gpu::instance_descriptor`) takes
+wgpu's flags for the build without `InstanceFlags::DEBUG`
+(`Gpu::instance_flags`), and then wgpu's `WGPU_*` variables. `DEBUG`
+asks for `VK_EXT_debug_utils`, and with it wgpu names each object it
+makes through `vkSetDebugUtilsObjectNameEXT`. Release builds never had
+the flag; debug builds, the tests among them, did. Validation stays as
+the build has it. `WGPU_DEBUG=1` gives the names back for a capture
+tool.
+
+Why: on odin (Fedora 44, vulkan-loader 1.4.341, Mesa 26.2.7's lavapipe)
+the app's tests crashed inside the loader, in `loader_get_icd_and_device`,
+which the naming call's trampoline uses to find the object's device
+among every instance's devices. The check died in the `agents` binary;
+20 runs of that binary alone crashed 2 times; one run of the app's tests
+crashed 2 more binaries (`--lib` and `stitch`). Each of the 4 cores
+faults at the same place, from a naming call (a command buffer or a
+pipeline), and in 2 of them another thread was making or dropping a
+device or an instance at that moment: the tests make a device each and
+run in parallel. No test of ours failed; the process died. The cloud
+box's loader (1.3.275) never showed it.
+
+Considered: one test thread on odin (slower everywhere, and it hides
+the race rather than avoiding it); a newer loader (not ours to change on
+Pat's machine); keeping the names and rerunning failed checks (a check
+that dies 1 run in 10 isn't one).
+
+Revisit if: a later vulkan-loader takes the lookup's race out (run the
+`agents` binary 20 times with `WGPU_DEBUG=1`), or someone needs object
+names in a capture often enough to want them by default.
 
 ## D100. M4's maths in a crate of its own, and the IMU read by our own code
 

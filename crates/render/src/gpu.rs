@@ -417,12 +417,29 @@ impl Gpu {
     }
 
     /// The Vulkan backend only, with wgpu's default flags (validation in
-    /// debug builds, when the layers are installed).
+    /// debug builds, when the layers are installed) but
+    /// [`wgpu::InstanceFlags::DEBUG`] ([`Gpu::instance_flags`]), and then
+    /// wgpu's `WGPU_*` variables.
     pub fn instance_descriptor() -> wgpu::InstanceDescriptor {
         wgpu::InstanceDescriptor {
             backends: wgpu::Backends::VULKAN,
+            flags: Self::instance_flags(wgpu::InstanceFlags::from_build_config()).with_env(),
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         }
+    }
+
+    /// `build`'s flags but [`wgpu::InstanceFlags::DEBUG`] (D83). That flag
+    /// asks for `VK_EXT_debug_utils`, and with it wgpu names every object
+    /// it makes through `vkSetDebugUtilsObjectNameEXT`, whose loader
+    /// trampoline looks the object's device up among every instance's
+    /// devices. On odin (vulkan-loader 1.4.341) that lookup crashed when
+    /// another thread made or dropped a device or an instance at the same
+    /// time, as the tests do: 2 runs in 20 of the app's `agents` binary,
+    /// and 2 more binaries in one run of the app's tests (2026-12-10).
+    /// Release builds never had the flag; `WGPU_DEBUG=1` gives the names
+    /// back for a capture tool.
+    pub fn instance_flags(build: wgpu::InstanceFlags) -> wgpu::InstanceFlags {
+        build - wgpu::InstanceFlags::DEBUG
     }
 
     /// The adapter `choice` names among `adapters`.
@@ -545,6 +562,34 @@ fn pick(infos: &[wgpu::AdapterInfo], choice: &AdapterChoice) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// D83: no instance of ours asks for `VK_EXT_debug_utils`, so wgpu
+    /// never names an object through the Vulkan loader, whose lookup of
+    /// the object's device raced other threads' devices on odin
+    /// (vulkan-loader 1.4.341). Validation stays as the build has it, and
+    /// `WGPU_DEBUG=1` still turns the names on.
+    #[test]
+    fn our_instances_name_no_objects() {
+        use wgpu::InstanceFlags as F;
+        let debugging = F::debugging();
+        assert!(debugging.contains(F::DEBUG), "the control has the flag");
+        let ours = Gpu::instance_flags(debugging);
+        assert!(!ours.contains(F::DEBUG));
+        assert_eq!(ours | F::DEBUG, debugging, "only DEBUG goes");
+        assert_eq!(Gpu::instance_flags(F::empty()), F::empty());
+        // The descriptor every instance of ours takes, unless whoever runs
+        // the tests set wgpu's variables.
+        if std::env::var_os("WGPU_DEBUG").is_none() && std::env::var_os("WGPU_VALIDATION").is_none()
+        {
+            let flags = Gpu::instance_descriptor().flags;
+            assert!(!flags.contains(F::DEBUG), "{flags:?}");
+            assert_eq!(
+                flags.contains(F::VALIDATION),
+                F::from_build_config().contains(F::VALIDATION),
+                "{flags:?}"
+            );
+        }
+    }
 
     /// Opening a device blocks on the driver, so the UI thread may not
     /// (M1 plan section 8.6): it panics before asking Vulkan for anything.
