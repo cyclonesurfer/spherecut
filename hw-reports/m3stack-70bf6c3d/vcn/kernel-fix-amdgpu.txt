@@ -1,0 +1,112 @@
+2026-12-09T22:34:36.875645-08:00 odin kernel: amdgpu 0000:0c:00.0: [mmhub] page fault (src_id:0 ring:56 vmid:14 pasid:1716)
+2026-12-09T22:34:36.876209-08:00 odin kernel: amdgpu 0000:0c:00.0:  Process tier2_export-33 pid 99285 thread export-decode pid 99299
+2026-12-09T22:34:36.876471-08:00 odin kernel: amdgpu 0000:0c:00.0:   in page starting at address 0x0000808080808000 from client 18
+2026-12-09T22:34:36.876704-08:00 odin kernel: amdgpu 0000:0c:00.0: MMVM_L2_PROTECTION_FAULT_STATUS:0x00EC2870
+2026-12-09T22:34:36.876926-08:00 odin kernel: amdgpu 0000:0c:00.0:          Faulty UTCL2 client ID: VCN0 (0x14)
+2026-12-09T22:34:36.877149-08:00 odin kernel: amdgpu 0000:0c:00.0:          MORE_FAULTS: 0x0
+2026-12-09T22:34:36.877372-08:00 odin kernel: amdgpu 0000:0c:00.0:          WALKER_ERROR: 0x0
+2026-12-09T22:34:36.877600-08:00 odin kernel: amdgpu 0000:0c:00.0:          PERMISSION_FAULTS: 0x7
+2026-12-09T22:34:36.877823-08:00 odin kernel: amdgpu 0000:0c:00.0:          MAPPING_ERROR: 0x0
+2026-12-09T22:34:36.878041-08:00 odin kernel: amdgpu 0000:0c:00.0:          RW: 0x1
+2026-12-09T22:34:36.878260-08:00 odin kernel: amdgpu 0000:0c:00.0: [mmhub] page fault (src_id:0 ring:56 vmid:14 pasid:1716)
+2026-12-09T22:34:36.878482-08:00 odin kernel: amdgpu 0000:0c:00.0:  Process tier2_export-33 pid 99285 thread export-decode pid 99299
+2026-12-09T22:34:36.878755-08:00 odin kernel: amdgpu 0000:0c:00.0:   in page starting at address 0x0000808080808000 from client 18
+2026-12-09T22:34:36.878979-08:00 odin kernel: amdgpu 0000:0c:00.0: MMVM_L2_PROTECTION_FAULT_STATUS:0x00EC2870
+2026-12-09T22:34:36.879196-08:00 odin kernel: amdgpu 0000:0c:00.0:          Faulty UTCL2 client ID: VCN0 (0x14)
+2026-12-09T22:34:36.879413-08:00 odin kernel: amdgpu 0000:0c:00.0:          MORE_FAULTS: 0x0
+2026-12-09T22:34:36.879689-08:00 odin kernel: amdgpu 0000:0c:00.0:          WALKER_ERROR: 0x0
+2026-12-09T22:34:36.879918-08:00 odin kernel: amdgpu 0000:0c:00.0:          PERMISSION_FAULTS: 0x7
+2026-12-09T22:34:36.880154-08:00 odin kernel: amdgpu 0000:0c:00.0:          MAPPING_ERROR: 0x0
+2026-12-09T22:34:36.880372-08:00 odin kernel: amdgpu 0000:0c:00.0:          RW: 0x1
+2026-12-09T22:34:36.880601-08:00 odin kernel: amdgpu 0000:0c:00.0: [mmhub] page fault (src_id:0 ring:56 vmid:14 pasid:1716)
+2026-12-09T22:34:36.880821-08:00 odin kernel: amdgpu 0000:0c:00.0:  Process tier2_export-33 pid 99285 thread export-decode pid 99299
+2026-12-09T22:34:36.881037-08:00 odin kernel: amdgpu 0000:0c:00.0:   in page starting at address 0x0000808080808000 from client 18
+2026-12-09T22:34:36.881254-08:00 odin kernel: amdgpu 0000:0c:00.0: MMVM_L2_PROTECTION_FAULT_STATUS:0x00EC2870
+2026-12-09T22:34:36.881471-08:00 odin kernel: amdgpu 0000:0c:00.0:          Faulty UTCL2 client ID: VCN0 (0x14)
+2026-12-09T22:34:36.881697-08:00 odin kernel: amdgpu 0000:0c:00.0:          MORE_FAULTS: 0x0
+2026-12-09T22:34:36.881914-08:00 odin kernel: amdgpu 0000:0c:00.0:          WALKER_ERROR: 0x0
+2026-12-09T22:34:36.882135-08:00 odin kernel: amdgpu 0000:0c:00.0:          PERMISSION_FAULTS: 0x7
+2026-12-09T22:34:36.882353-08:00 odin kernel: amdgpu 0000:0c:00.0:          MAPPING_ERROR: 0x0
+2026-12-09T22:34:36.882579-08:00 odin kernel: amdgpu 0000:0c:00.0:          RW: 0x1
+2026-12-09T22:34:36.882796-08:00 odin kernel: amdgpu 0000:0c:00.0: [mmhub] page fault (src_id:0 ring:56 vmid:14 pasid:1716)
+2026-12-09T22:34:36.883011-08:00 odin kernel: amdgpu 0000:0c:00.0:  Process tier2_export-33 pid 99285 thread export-decode pid 99299
+2026-12-09T22:34:36.883225-08:00 odin kernel: amdgpu 0000:0c:00.0:   in page starting at address 0x0000808080808000 from client 18
+2026-12-09T22:34:36.883447-08:00 odin kernel: amdgpu 0000:0c:00.0: MMVM_L2_PROTECTION_FAULT_STATUS:0x00EC2870
+2026-12-09T22:34:36.883676-08:00 odin kernel: amdgpu 0000:0c:00.0:          Faulty UTCL2 client ID: VCN0 (0x14)
+2026-12-09T22:34:36.883895-08:00 odin kernel: amdgpu 0000:0c:00.0:          MORE_FAULTS: 0x0
+2026-12-09T22:34:36.884111-08:00 odin kernel: amdgpu 0000:0c:00.0:          WALKER_ERROR: 0x0
+2026-12-09T22:34:36.884330-08:00 odin kernel: amdgpu 0000:0c:00.0:          PERMISSION_FAULTS: 0x7
+2026-12-09T22:34:36.884554-08:00 odin kernel: amdgpu 0000:0c:00.0:          MAPPING_ERROR: 0x0
+2026-12-09T22:34:36.884768-08:00 odin kernel: amdgpu 0000:0c:00.0:          RW: 0x1
+2026-12-09T22:34:36.884985-08:00 odin kernel: amdgpu 0000:0c:00.0: [mmhub] page fault (src_id:0 ring:56 vmid:14 pasid:1716)
+2026-12-09T22:34:36.885203-08:00 odin kernel: amdgpu 0000:0c:00.0:  Process tier2_export-33 pid 99285 thread export-decode pid 99299
+2026-12-09T22:34:36.885423-08:00 odin kernel: amdgpu 0000:0c:00.0:   in page starting at address 0x0000808080808000 from client 18
+2026-12-09T22:34:36.885658-08:00 odin kernel: amdgpu 0000:0c:00.0: MMVM_L2_PROTECTION_FAULT_STATUS:0x00EC2870
+2026-12-09T22:34:36.885872-08:00 odin kernel: amdgpu 0000:0c:00.0:          Faulty UTCL2 client ID: VCN0 (0x14)
+2026-12-09T22:34:36.886087-08:00 odin kernel: amdgpu 0000:0c:00.0:          MORE_FAULTS: 0x0
+2026-12-09T22:34:36.886298-08:00 odin kernel: amdgpu 0000:0c:00.0:          WALKER_ERROR: 0x0
+2026-12-09T22:34:36.886517-08:00 odin kernel: amdgpu 0000:0c:00.0:          PERMISSION_FAULTS: 0x7
+2026-12-09T22:34:36.886740-08:00 odin kernel: amdgpu 0000:0c:00.0:          MAPPING_ERROR: 0x0
+2026-12-09T22:34:36.886953-08:00 odin kernel: amdgpu 0000:0c:00.0:          RW: 0x1
+2026-12-09T22:34:36.887170-08:00 odin kernel: amdgpu 0000:0c:00.0: [mmhub] page fault (src_id:0 ring:56 vmid:14 pasid:1716)
+2026-12-09T22:34:36.887383-08:00 odin kernel: amdgpu 0000:0c:00.0:  Process tier2_export-33 pid 99285 thread export-decode pid 99299
+2026-12-09T22:34:36.887610-08:00 odin kernel: amdgpu 0000:0c:00.0:   in page starting at address 0x0000808080808000 from client 18
+2026-12-09T22:34:36.887816-08:00 odin kernel: amdgpu 0000:0c:00.0: MMVM_L2_PROTECTION_FAULT_STATUS:0x00EC2870
+2026-12-09T22:34:36.888028-08:00 odin kernel: amdgpu 0000:0c:00.0:          Faulty UTCL2 client ID: VCN0 (0x14)
+2026-12-09T22:34:36.888246-08:00 odin kernel: amdgpu 0000:0c:00.0:          MORE_FAULTS: 0x0
+2026-12-09T22:34:36.888459-08:00 odin kernel: amdgpu 0000:0c:00.0:          WALKER_ERROR: 0x0
+2026-12-09T22:34:36.888683-08:00 odin kernel: amdgpu 0000:0c:00.0:          PERMISSION_FAULTS: 0x7
+2026-12-09T22:34:36.888898-08:00 odin kernel: amdgpu 0000:0c:00.0:          MAPPING_ERROR: 0x0
+2026-12-09T22:34:36.889108-08:00 odin kernel: amdgpu 0000:0c:00.0:          RW: 0x1
+2026-12-09T22:34:36.889321-08:00 odin kernel: amdgpu 0000:0c:00.0: [mmhub] page fault (src_id:0 ring:56 vmid:14 pasid:1716)
+2026-12-09T22:34:36.889551-08:00 odin kernel: amdgpu 0000:0c:00.0:  Process tier2_export-33 pid 99285 thread export-decode pid 99299
+2026-12-09T22:34:36.889768-08:00 odin kernel: amdgpu 0000:0c:00.0:   in page starting at address 0x0000800080008000 from client 18
+2026-12-09T22:34:36.889987-08:00 odin kernel: amdgpu 0000:0c:00.0: MMVM_L2_PROTECTION_FAULT_STATUS:0x00EC2870
+2026-12-09T22:34:36.890202-08:00 odin kernel: amdgpu 0000:0c:00.0:          Faulty UTCL2 client ID: VCN0 (0x14)
+2026-12-09T22:34:36.890427-08:00 odin kernel: amdgpu 0000:0c:00.0:          MORE_FAULTS: 0x0
+2026-12-09T22:34:36.890647-08:00 odin kernel: amdgpu 0000:0c:00.0:          WALKER_ERROR: 0x0
+2026-12-09T22:34:36.890860-08:00 odin kernel: amdgpu 0000:0c:00.0:          PERMISSION_FAULTS: 0x7
+2026-12-09T22:34:36.891065-08:00 odin kernel: amdgpu 0000:0c:00.0:          MAPPING_ERROR: 0x0
+2026-12-09T22:34:36.891277-08:00 odin kernel: amdgpu 0000:0c:00.0:          RW: 0x1
+2026-12-09T22:34:36.891490-08:00 odin kernel: amdgpu 0000:0c:00.0: [mmhub] page fault (src_id:0 ring:56 vmid:14 pasid:1716)
+2026-12-09T22:34:36.891724-08:00 odin kernel: amdgpu 0000:0c:00.0:  Process tier2_export-33 pid 99285 thread export-decode pid 99299
+2026-12-09T22:34:36.891939-08:00 odin kernel: amdgpu 0000:0c:00.0:   in page starting at address 0x0000800080008000 from client 18
+2026-12-09T22:34:36.892152-08:00 odin kernel: amdgpu 0000:0c:00.0: MMVM_L2_PROTECTION_FAULT_STATUS:0x00EC2870
+2026-12-09T22:34:36.892367-08:00 odin kernel: amdgpu 0000:0c:00.0:          Faulty UTCL2 client ID: VCN0 (0x14)
+2026-12-09T22:34:36.892586-08:00 odin kernel: amdgpu 0000:0c:00.0:          MORE_FAULTS: 0x0
+2026-12-09T22:34:36.892797-08:00 odin kernel: amdgpu 0000:0c:00.0:          WALKER_ERROR: 0x0
+2026-12-09T22:34:36.893014-08:00 odin kernel: amdgpu 0000:0c:00.0:          PERMISSION_FAULTS: 0x7
+2026-12-09T22:34:36.893228-08:00 odin kernel: amdgpu 0000:0c:00.0:          MAPPING_ERROR: 0x0
+2026-12-09T22:34:36.893446-08:00 odin kernel: amdgpu 0000:0c:00.0:          RW: 0x1
+2026-12-09T22:34:36.893671-08:00 odin kernel: amdgpu 0000:0c:00.0: [mmhub] page fault (src_id:0 ring:56 vmid:14 pasid:1716)
+2026-12-09T22:34:36.893881-08:00 odin kernel: amdgpu 0000:0c:00.0:  Process tier2_export-33 pid 99285 thread export-decode pid 99299
+2026-12-09T22:34:36.894094-08:00 odin kernel: amdgpu 0000:0c:00.0:   in page starting at address 0x0000800080008000 from client 18
+2026-12-09T22:34:36.894307-08:00 odin kernel: amdgpu 0000:0c:00.0: MMVM_L2_PROTECTION_FAULT_STATUS:0x00EC2870
+2026-12-09T22:34:36.894512-08:00 odin kernel: amdgpu 0000:0c:00.0:          Faulty UTCL2 client ID: VCN0 (0x14)
+2026-12-09T22:34:36.894735-08:00 odin kernel: amdgpu 0000:0c:00.0:          MORE_FAULTS: 0x0
+2026-12-09T22:34:36.894944-08:00 odin kernel: amdgpu 0000:0c:00.0:          WALKER_ERROR: 0x0
+2026-12-09T22:34:36.895158-08:00 odin kernel: amdgpu 0000:0c:00.0:          PERMISSION_FAULTS: 0x7
+2026-12-09T22:34:36.895372-08:00 odin kernel: amdgpu 0000:0c:00.0:          MAPPING_ERROR: 0x0
+2026-12-09T22:34:36.895598-08:00 odin kernel: amdgpu 0000:0c:00.0:          RW: 0x1
+2026-12-09T22:34:36.895813-08:00 odin kernel: amdgpu 0000:0c:00.0: [mmhub] page fault (src_id:0 ring:56 vmid:14 pasid:1716)
+2026-12-09T22:34:36.896023-08:00 odin kernel: amdgpu 0000:0c:00.0:  Process tier2_export-33 pid 99285 thread export-decode pid 99299
+2026-12-09T22:34:36.896235-08:00 odin kernel: amdgpu 0000:0c:00.0:   in page starting at address 0x0000800080008000 from client 18
+2026-12-09T22:34:36.896454-08:00 odin kernel: amdgpu 0000:0c:00.0: MMVM_L2_PROTECTION_FAULT_STATUS:0x00EC2870
+2026-12-09T22:34:36.896677-08:00 odin kernel: amdgpu 0000:0c:00.0:          Faulty UTCL2 client ID: VCN0 (0x14)
+2026-12-09T22:34:36.896890-08:00 odin kernel: amdgpu 0000:0c:00.0:          MORE_FAULTS: 0x0
+2026-12-09T22:34:36.897101-08:00 odin kernel: amdgpu 0000:0c:00.0:          WALKER_ERROR: 0x0
+2026-12-09T22:34:36.897311-08:00 odin kernel: amdgpu 0000:0c:00.0:          PERMISSION_FAULTS: 0x7
+2026-12-09T22:34:36.897535-08:00 odin kernel: amdgpu 0000:0c:00.0:          MAPPING_ERROR: 0x0
+2026-12-09T22:34:36.897751-08:00 odin kernel: amdgpu 0000:0c:00.0:          RW: 0x1
+2026-12-09T22:34:38.857796-08:00 odin kernel: amdgpu 0000:0c:00.0: Dumping IP State
+2026-12-09T22:34:38.861530-08:00 odin kernel: amdgpu 0000:0c:00.0: Dumping IP State Completed
+2026-12-09T22:34:38.861782-08:00 odin kernel: amdgpu 0000:0c:00.0: [drm] AMDGPU device coredump file has been created
+2026-12-09T22:34:38.862014-08:00 odin kernel: amdgpu 0000:0c:00.0: [drm] Check your /sys/class/drm/card0/device/devcoredump/data
+2026-12-09T22:34:38.862233-08:00 odin kernel: amdgpu 0000:0c:00.0: ring vcn_unified_0 timeout, signaled seq=191342, emitted seq=191343
+2026-12-09T22:34:38.862455-08:00 odin kernel: amdgpu 0000:0c:00.0:  Process tier2_export-33 pid 99285 thread tier2_expo:cs0 pid 99294
+2026-12-09T22:34:38.862683-08:00 odin kernel: amdgpu 0000:0c:00.0: Starting vcn_unified_0 ring reset
+2026-12-09T22:34:39.107541-08:00 odin kernel: amdgpu 0000:0c:00.0: Register(0) [regUVD_POWER_STATUS] failed to reach value 0x00000001 != 0x00000000n
+2026-12-09T22:34:39.354533-08:00 odin kernel: amdgpu 0000:0c:00.0: Register(0) [regUVD_RB_RPTR] failed to reach value 0x00000140 != 0x00000100n
+2026-12-09T22:34:39.601533-08:00 odin kernel: amdgpu 0000:0c:00.0: Register(0) [regUVD_POWER_STATUS] failed to reach value 0x00000001 != 0x00000000n
+2026-12-09T22:34:39.603532-08:00 odin kernel: amdgpu 0000:0c:00.0: Ring vcn_unified_0 reset succeeded
+2026-12-09T22:34:39.603830-08:00 odin kernel: amdgpu 0000:0c:00.0: [drm] device wedged, but no recovery needed

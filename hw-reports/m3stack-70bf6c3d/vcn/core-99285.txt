@@ -1,0 +1,482 @@
+           PID: 99285 (tier2_export-33)
+           UID: 1000 (pat)
+           GID: 1000 (pat)
+        Signal: 6 (ABRT)
+     Timestamp: Wed 2026-12-09 22:34:39 PST (14s ago)
+  Command Line: /home/pat/spherecut/target/release/deps/tier2_export-337a3b93661534e2 --exact export_insv_child --nocapture
+    Executable: /home/pat/spherecut/target/release/deps/tier2_export-337a3b93661534e2
+ Control Group: /user.slice/user-1000.slice/user@1000.service/app.slice/ptyxis-spawn-18a3c78e-8ed3-4907-88e6-d7310d55f7fc.scope
+          Unit: user@1000.service
+     User Unit: ptyxis-spawn-18a3c78e-8ed3-4907-88e6-d7310d55f7fc.scope
+         Slice: user-1000.slice
+     Owner UID: 1000 (pat)
+       Boot ID: 19e3035b2c744d7f8866831a33067092
+    Machine ID: edff5f7bcd124d4383e941d3f229db33
+      Hostname: odin
+       Storage: /var/lib/systemd/coredump/core.tier2_export-33.1000.19e3035b2c744d7f8866831a33067092.99285.1796884479000000.zst (present)
+  Size on Disk: 85.7M
+       Message: Process 99285 (tier2_export-33) of user 1000 dumped core.
+                
+                Module libpciaccess.so.0 from rpm libpciaccess-0.16-17.fc44.x86_64
+                Module libdrm_intel.so.1 from rpm libdrm-2.4.134-1.fc44.x86_64
+                Module libsensors.so.4 from rpm lm_sensors-3.6.0-24.fc44.x86_64
+                Module radeonsi_drv_video.so from rpm mesa-freeworld-26.2.7-1.fc44.x86_64
+                Module libx265_main12.so.215 from rpm x265-4.1-4.fc44.x86_64
+                Module libVkLayer_MESA_device_select.so from rpm mesa-freeworld-26.2.7-1.fc44.x86_64
+                Module libdrm_amdgpu.so.1 from rpm libdrm-2.4.134-1.fc44.x86_64
+                Module libvulkan_radeon.so from rpm mesa-freeworld-26.2.7-1.fc44.x86_64
+                Module libelf.so.1 from rpm elfutils-0.197-1.fc44.x86_64
+                Module libtinfo.so.6 from rpm ncurses-6.6-1.fc44.x86_64
+                Module libedit.so.0 from rpm libedit-3.1-59.20260512cvs.fc44.x86_64
+                Module libvulkan_lvp.so from rpm mesa-freeworld-26.2.7-1.fc44.x86_64
+                Module libvulkan_dzn.so from rpm mesa-freeworld-26.2.7-1.fc44.x86_64
+                Module libexpat.so.1 from rpm expat-2.9.0-1.fc44.x86_64
+                Module libdisplay-info.so.3 from rpm libdisplay-info-0.3.0-1.fc44.x86_64
+                Module libwayland-client.so.0 from rpm wayland-1.26.0-1.fc44.x86_64
+                Module libxshmfence.so.1 from rpm libxshmfence-1.3.2-8.fc44.x86_64
+                Module libxcb-randr.so.0 from rpm libxcb-1.17.0-7.fc44.x86_64
+                Module libxcb-sync.so.1 from rpm libxcb-1.17.0-7.fc44.x86_64
+                Module libxcb-xfixes.so.0 from rpm libxcb-1.17.0-7.fc44.x86_64
+                Module libxcb-present.so.0 from rpm libxcb-1.17.0-7.fc44.x86_64
+                Module libzstd.so.1 from rpm zstd-1.5.7-5.fc44.x86_64
+                Module libvulkan.so.1 from rpm vulkan-loader-1.4.341.0-1.fc44.x86_64
+                Module libcrypt.so.2 from rpm libxcrypt-4.5.2-3.fc44.x86_64
+                Module libcluster-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libdatrie.so.1 from rpm libdatrie-0.2.14-2.fc44.x86_64
+                Module libseccomp.so.2 from rpm libseccomp-2.6.1-2.fc44.x86_64
+                Module libblkid.so.1 from rpm util-linux-2.41.6-1.fc44.x86_64
+                Module libnetif-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libclidns-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libflag-mapping-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libsamba-security-trusts-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libicudata.so.77 from rpm icu-77.1-4.fc44.x86_64
+                Module libngtcp2_crypto_gnutls.so.8 from rpm ngtcp2-1.22.1-1.fc44.x86_64
+                Module libngtcp2.so.16 from rpm ngtcp2-1.22.1-1.fc44.x86_64
+                Module libquic-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libssl.so.3 from rpm openssl-3.5.9-1.fc44.x86_64
+                Module libsasl2.so.3 from rpm cyrus-sasl-2.1.28-35.fc44.x86_64
+                Module libevent-2.1.so.7 from rpm libevent-2.1.13-1.fc44.x86_64
+                Module libmsghdr-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libjansson.so.4 from rpm jansson-2.14-4.fc44.x86_64
+                Module libMESSAGING-SEND-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libsamdb.so.0 from rpm samba-4.24.7-1.fc44.x86_64
+                Module libwbclient.so.0 from rpm samba-4.24.7-1.fc44.x86_64
+                Module libsamba-modules-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libndr-krb5pac.so.0 from rpm samba-4.24.7-1.fc44.x86_64
+                Module libgraphite2.so.3 from rpm graphite2-1.3.14-20.fc44.x86_64
+                Module libbrotlicommon.so.1 from rpm brotli-1.2.1-1.fc44.x86_64
+                Module libthai.so.0 from rpm libthai-0.1.30-2.fc44.x86_64
+                Module libfribidi.so.0 from rpm fribidi-1.0.18-1.fc44.x86_64
+                Module libpangoft2-1.0.so.0 from rpm pango-1.57.1-1.fc44.x86_64
+                Module libglycin-2.so.0 from rpm glycin-2.1.5-1.fc44.x86_64
+                Module libselinux.so.1 from rpm libselinux-3.11-2.fc44.x86_64
+                Module libmount.so.1 from rpm util-linux-2.41.6-1.fc44.x86_64
+                Module libgmodule-2.0.so.0 from rpm glib2-2.88.4-1.fc44.x86_64
+                Module libiov-buf-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libcli-nbt-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libcli-ldap-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libasn1util-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libcli-ldap-common-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libaddns-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libcli-cldap-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libndr-nbt.so.0 from rpm samba-4.24.7-1.fc44.x86_64
+                Module libsamdb-common-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libkrb5samba-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libldb.so.2 from rpm samba-4.24.7-1.fc44.x86_64
+                Module libldbsamba-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libicuuc.so.77 from rpm icu-77.1-4.fc44.x86_64
+                Module libicui18n.so.77 from rpm icu-77.1-4.fc44.x86_64
+                Module libsystemd.so.0 from rpm systemd-259.10-1.fc44.x86_64
+                Module libauthkrb5-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libcap.so.2 from rpm libcap-2.78-1.fc44.x86_64
+                Module libutil-setid-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libtdb-wrap-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libmessages-util-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libmessages-dgm-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libsys-rw-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libCHARSET3-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libinterfaces-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libutil-reg-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libtalloc-report-printf-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libserver-id-db-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libsamba-cluster-support-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libtime-basic-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libtdb.so.1 from rpm libtdb-1.4.15-1.fc44.x86_64
+                Module libserver-role-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libsmbd-shim-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libcommon-auth-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libsocket-blocking-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libdbwrap-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libgensec-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libsamba-sockets-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libutil-tdb-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libndr-samba-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libcliauth-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libnpa-tstream-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libndr-samba4-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libstable-sort-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libudev.so.1 from rpm systemd-259.10-1.fc44.x86_64
+                Module libcbor.so.0.13 from rpm libcbor-0.13.0-2.fc44.x86_64
+                Module libkeyutils.so.1 from rpm keyutils-1.6.3-7.fc44.x86_64
+                Module libkrb5support.so.0 from rpm krb5-1.22.2-4.fc44.x86_64
+                Module libcom_err.so.2 from rpm e2fsprogs-1.47.3-4.fc44.x86_64
+                Module libk5crypto.so.3 from rpm krb5-1.22.2-4.fc44.x86_64
+                Module libkrb5.so.3 from rpm krb5-1.22.2-4.fc44.x86_64
+                Module libharfbuzz.so.0 from rpm harfbuzz-14.1.0-2.fc44.x86_64
+                Module libXau.so.6 from rpm libXau-1.0.12-4.fc44.x86_64
+                Module libnuma.so.1 from rpm numactl-2.0.19-4.fc44.x86_64
+                Module libsharpyuv.so.0 from rpm libwebp-1.6.0-3.fc44.x86_64
+                Module libbrotlienc.so.1 from rpm brotli-1.2.1-1.fc44.x86_64
+                Module libbrotlidec.so.1 from rpm brotli-1.2.1-1.fc44.x86_64
+                Module liblpcnetfreedv.so.0.5 from rpm lpcnetfreedv-0.5-10.fc44.x86_64
+                Module libvmaf.so.3 from rpm vmaf-3.0.0-5.fc44.x86_64
+                Module libpcre2-8.so.0 from rpm pcre2-10.49-1.fc44.x86_64
+                Module libffi.so.8 from rpm libffi-3.5.2-2.fc44.x86_64
+                Module libpixman-1.so.0 from rpm pixman-0.46.2-3.fc44.x86_64
+                Module libxcb-shm.so.0 from rpm libxcb-1.17.0-7.fc44.x86_64
+                Module libxcb-render.so.0 from rpm libxcb-1.17.0-7.fc44.x86_64
+                Module libXrender.so.1 from rpm libXrender-0.9.12-4.fc44.x86_64
+                Module libpango-1.0.so.0 from rpm pango-1.57.1-1.fc44.x86_64
+                Module libpangocairo-1.0.so.0 from rpm pango-1.57.1-1.fc44.x86_64
+                Module libcairo-gobject.so.2 from rpm cairo-1.18.6-1.fc44.x86_64
+                Module libgdk_pixbuf-2.0.so.0 from rpm gdk-pixbuf2-2.44.6^really2.44.4-3.fc44.x86_64
+                Module libgio-2.0.so.0 from rpm glib2-2.88.4-1.fc44.x86_64
+                Module libpng16.so.16 from rpm libpng-1.6.59-1.fc44.x86_64
+                Module libSPIRV-Tools-opt.so from rpm spirv-tools-2026.1-1.fc44.x86_64
+                Module libSPIRV-Tools.so from rpm spirv-tools-2026.1-1.fc44.x86_64
+                Module libpgm-5.3.so.0 from rpm openpgm-5.3.128-6.fc44.x86_64
+                Module libsodium.so.26 from rpm libsodium-1.0.22-1.fc44.x86_64
+                Module libunwind.so.8 from rpm libunwind-1.8.3-4.fc44.x86_64
+                Module libtalloc.so.2 from rpm libtalloc-2.4.4-1.fc44.x86_64
+                Module libtevent.so.0 from rpm libtevent-0.17.1-4.fc44.x86_64
+                Module libsecrets3-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libcli-smb-common-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libgenrand-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libsamba3-util-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libsamba-debug-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libdcerpc-samba-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libdcerpc-binding.so.0 from rpm samba-4.24.7-1.fc44.x86_64
+                Module libgse-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libndr-standard.so.0 from rpm samba-4.24.7-1.fc44.x86_64
+                Module libsamba-credentials.so.1 from rpm samba-4.24.7-1.fc44.x86_64
+                Module libsamba-util.so.0 from rpm samba-4.24.7-1.fc44.x86_64
+                Module liblibsmb-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libndr.so.6 from rpm samba-4.24.7-1.fc44.x86_64
+                Module libsmbconf.so.0 from rpm samba-4.24.7-1.fc44.x86_64
+                Module libtevent-util.so.0 from rpm samba-4.24.7-1.fc44.x86_64
+                Module libsamba-hostconfig.so.0 from rpm samba-4.24.7-1.fc44.x86_64
+                Module liblibcli-lsa3-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libmsrpc3-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libsamba-security-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libsamba-errors.so.1 from rpm samba-4.24.7-1.fc44.x86_64
+                Module libreplace-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libfido2.so.1 from rpm libfido2-1.16.0-5.fc44.x86_64
+                Module libgssapi_krb5.so.2 from rpm krb5-1.22.2-4.fc44.x86_64
+                Module libcrypto.so.3 from rpm openssl-3.5.9-1.fc44.x86_64
+                Module libgmp.so.10 from rpm gmp-6.3.0-5.fc44.x86_64
+                Module libnettle.so.8 from rpm nettle-3.10.1-3.fc44.x86_64
+                Module libhogweed.so.6 from rpm nettle-3.10.1-3.fc44.x86_64
+                Module libtasn1.so.6 from rpm libtasn1-4.21.0-1.fc44.x86_64
+                Module libunistring.so.5 from rpm libunistring-1.1-11.fc44.x86_64
+                Module libidn2.so.0 from rpm libidn2-2.3.8-3.fc44.x86_64
+                Module libp11-kit.so.0 from rpm p11-kit-0.26.5-1.fc44.x86_64
+                Module libudfread.so.3 from rpm libudfread-1.2.0-3.fc44.x86_64
+                Module libfreetype.so.6 from rpm freetype-2.14.3-1.fc44.x86_64
+                Module libfontconfig.so.1 from rpm fontconfig-2.17.0-4.fc44.x86_64
+                Module libvorbisfile.so.3 from rpm libvorbis-1.3.7-14.fc44.x86_64
+                Module libogg.so.0 from rpm libogg-1.3.6-2.fc44.x86_64
+                Module libmpg123.so.0 from rpm mpg123-1.32.10-3.fc44.x86_64
+                Module libgpg-error.so.0 from rpm libgpg-error-1.58-2.fc44.x86_64
+                Module libxcb-dri3.so.0 from rpm libxcb-1.17.0-7.fc44.x86_64
+                Module libxcb.so.1 from rpm libxcb-1.17.0-7.fc44.x86_64
+                Module libX11-xcb.so.1 from rpm libX11-1.8.13-3.fc44.x86_64
+                Module libXfixes.so.3 from rpm libXfixes-6.0.1-7.fc44.x86_64
+                Module libXext.so.6 from rpm libXext-1.3.6-5.fc44.x86_64
+                Module libopenh264.so.8 from rpm openh264-2.6.0-3.fc44.x86_64
+                Module libxvidcore.so.4 from rpm xvidcore-1.3.7-19.fc44.x86_64
+                Module libx265.so.215 from rpm x265-4.1-4.fc44.x86_64
+                Module libx264.so.165 from rpm x264-0.165-5.20250608gitb35605ac.fc44.x86_64
+                Module libwebp.so.7 from rpm libwebp-1.6.0-3.fc44.x86_64
+                Module libvvenc.so.1.13 from rpm vvenc-1.13.1-5.fc44.x86_64
+                Module libvorbisenc.so.2 from rpm libvorbis-1.3.7-14.fc44.x86_64
+                Module libvorbis.so.0 from rpm libvorbis-1.3.7-14.fc44.x86_64
+                Module libtwolame.so.0 from rpm twolame-0.4.0-9.fc44.x86_64
+                Module libtheoradec.so.1 from rpm libtheora-1.1.1-41.fc44.x86_64
+                Module libtheoraenc.so.1 from rpm libtheora-1.1.1-41.fc44.x86_64
+                Module libSvtAv1Enc.so.3 from rpm svt-av1-3.1.2-2.fc44.x86_64
+                Module libspeex.so.1 from rpm speex-1.2.0-21.fc44.x86_64
+                Module librav1e.so.0 from rpm rust-rav1e-0.8.1-3.fc44.x86_64
+                Module libopus.so.0 from rpm opus-1.6-2.fc44.x86_64
+                Module libopenjp2.so.7 from rpm openjpeg-2.5.4-5.fc44.x86_64
+                Module libopencore-amrnb.so.0 from rpm opencore-amr-0.1.6-10.fc44.x86_64
+                Module liboapv.so.11 from rpm openapv-1.1.3.0-1.fc44.x86_64
+                Module liblc3.so.1 from rpm liblc3-1.1.3-7.fc44.x86_64
+                Module libilbc.so.3 from rpm ilbc-3.0.4-19.fc44.x86_64
+                Module libgsm.so.1 from rpm gsm-1.0.24-2.fc44.x86_64
+                Module libfdk-aac.so.2 from rpm fdk-aac-free-2.0.3-2.fc44.x86_64
+                Module libcodec2.so.1.2 from rpm codec2-1.2.0-9.fc44.x86_64
+                Module libaom.so.3 from rpm aom-3.15.3-1.fc44.x86_64
+                Module libsnappy.so.1 from rpm snappy-1.2.2-4.fc44.x86_64
+                Module libzvbi.so.0 from rpm zvbi-0.2.46-1.fc44.x86_64
+                Module libglib-2.0.so.0 from rpm glib2-2.88.4-1.fc44.x86_64
+                Module libgobject-2.0.so.0 from rpm glib2-2.88.4-1.fc44.x86_64
+                Module libcairo.so.2 from rpm cairo-1.18.6-1.fc44.x86_64
+                Module librsvg-2.so.2 from rpm librsvg2-2.62.4-1.fc44.x86_64
+                Module libopencore-amrwb.so.0 from rpm opencore-amr-0.1.6-10.fc44.x86_64
+                Module libdav1d.so.7 from rpm dav1d-1.5.4-1.fc44.x86_64
+                Module libaribb24.so.0 from rpm aribb24-1.0.3^20160216git5e9be27-5.fc44.x86_64
+                Module libaribcaption.so.1 from rpm libaribcaption-1.1.1-4.fc44.x86_64
+                Module liblzma.so.5 from rpm xz-5.8.2-2.fc44.x86_64
+                Module liblcms2.so.2 from rpm lcms2-2.16-7.fc44.x86_64
+                Module libwebpmux.so.3 from rpm libwebp-1.6.0-3.fc44.x86_64
+                Module libvpx.so.9 from rpm libvpx-1.15.0-5.fc44.x86_64
+                Module libshaderc_shared.so.1 from rpm shaderc-2026.1-1.fc44.x86_64
+                Module libzmq.so.5 from rpm zeromq-4.3.5-22.fc43.x86_64
+                Module libsmbclient.so.0 from rpm samba-4.24.7-1.fc44.x86_64
+                Module libssh.so.4 from rpm libssh-0.12.2-1.fc44.x86_64
+                Module libsrt.so.1.5 from rpm srt-1.5.7-1.fc44.x86_64
+                Module libgnutls.so.30 from rpm gnutls-3.8.13-1.fc44.x86_64
+                Module libbluray.so.3 from rpm libbluray-1.4.0-3.fc44.x86_64
+                Module libchromaprint.so.1 from rpm chromaprint-1.6.0-4.fc44.x86_64
+                Module libopenmpt.so.0 from rpm libopenmpt-0.8.10-1.fc44.x86_64
+                Module libgme.so.0 from rpm game-music-emu-0.6.4-3.fc44.x86_64
+                Module libbz2.so.1 from rpm bzip2-1.0.8-23.fc44.x86_64
+                Module libxml2.so.2 from rpm libxml2-2.12.10-6.fc44.x86_64
+                Module libOpenCL.so.1 from rpm OpenCL-ICD-Loader-3.0.6-7.20250722gitad770a1.fc44.x86_64
+                Module libvpl.so.2 from rpm libvpl-2.17.0-1.fc44.x86_64
+                Module libdrm.so.2 from rpm libdrm-2.4.134-1.fc44.x86_64
+                Module libz.so.1 from rpm zlib-ng-2.3.3-3.fc44.x86_64
+                Module libgcrypt.so.20 from rpm libgcrypt-1.12.2-1.fc44.x86_64
+                Module libX11.so.6 from rpm libX11-1.8.13-3.fc44.x86_64
+                Module libvdpau.so.1 from rpm libvdpau-1.5-11.fc44.x86_64
+                Module libva-x11.so.2 from rpm libva-2.23.0-3.fc44.x86_64
+                Module libva.so.2 from rpm libva-2.23.0-3.fc44.x86_64
+                Module libva-drm.so.2 from rpm libva-2.23.0-3.fc44.x86_64
+                Module libavcodec.so.62 from rpm ffmpeg-8.1.3-2.fc44.x86_64
+                Module libswresample.so.6 from rpm ffmpeg-8.1.3-2.fc44.x86_64
+                Module libswscale.so.9 from rpm ffmpeg-8.1.3-2.fc44.x86_64
+                Module libavformat.so.62 from rpm ffmpeg-8.1.3-2.fc44.x86_64
+                Module libavutil.so.60 from rpm ffmpeg-8.1.3-2.fc44.x86_64
+                Stack trace of thread 99294:
+                #0  0x00007ffaaf6f1818 abort (libc.so.6 + 0x1818)
+                #1  0x00007ffa693b72d0 _ZL30amdgpu_ctx_set_sw_reset_statusP17radeon_winsys_ctx17pipe_reset_statusPKcz (radeonsi_drv_video.so + 0xbb72d0)
+                #2  0x00007ffa693bab8f _Z19amdgpu_cs_submit_ibIL10queue_type1EEvPvS1_i (radeonsi_drv_video.so + 0xbbab8f)
+                #3  0x00007ffa68dbe75e util_queue_thread_func (radeonsi_drv_video.so + 0x5be75e)
+                #4  0x00007ffa68e08d0c impl_thrd_routine (radeonsi_drv_video.so + 0x608d0c)
+                #5  0x00007ffaaf762c42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007ffaaf7e65ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 99288:
+                #0  0x00007ffaaf7e43bd syscall (libc.so.6 + 0xf43bd)
+                #1  0x000055d69c33e0f6 _RNvMs_NtNtCsgHYyB3hU8Ec_3std6thread6threadNtB4_6Thread12park_timeout (tier2_export-337a3b93661534e2 + 0xce10f6)
+                #2  0x000055d69bc86c93 wait_until (tier2_export-337a3b93661534e2 + 0x629c93)
+                #3  0x000055d69bc87ce4 {closure#0}<std::sync::mpmc::list::{impl#3}::recv::{closure_env#1}<core::result::Result<spherecut_export::job::Report, spherecut_export::error::ExportError>>, ()> (tier2_export-337a3b93661534e2 + 0x62ace4)
+                #4  0x000055d69bc9385a recv_deadline<core::result::Result<spherecut_export::job::Report, spherecut_export::error::ExportError>> (tier2_export-337a3b93661534e2 + 0x63685a)
+                #5  0x000055d69bca5245 recv_timeout<core::result::Result<spherecut_export::job::Report, spherecut_export::error::ExportError>> (tier2_export-337a3b93661534e2 + 0x648245)
+                #6  0x000055d69b9d644d run (tier2_export-337a3b93661534e2 + 0x37944d)
+                #7  0x000055d69b9e980f {closure#0} (tier2_export-337a3b93661534e2 + 0x38c80f)
+                #8  0x000055d69b9a59c1 export_measured (tier2_export-337a3b93661534e2 + 0x3489c1)
+                #9  0x000055d69b9b0493 insv_child_run (tier2_export-337a3b93661534e2 + 0x353493)
+                #10 0x000055d69b9f24ab _RINvCs1bRX4niITE5_4test28___rust_begin_short_backtraceINtNtCsevLNFiNqfJP_4core6result6ResultuNtNtCs1C1lLj4PWSY_5alloc6string6StringEFEBQ_EB2_ (tier2_export-337a3b93661534e2 + 0x3954ab)
+                #11 0x000055d69b9ffb15 _RNCNvCs1bRX4niITE5_4test8run_test0B3_ (tier2_export-337a3b93661534e2 + 0x3a2b15)
+                #12 0x000055d69b9fa4d4 _RINvNtNtCsgHYyB3hU8Ec_3std3sys9backtrace28___rust_begin_short_backtraceNCNvCs1bRX4niITE5_4test8run_tests_0uEB1b_ (tier2_export-337a3b93661534e2 + 0x39d4d4)
+                #13 0x000055d69ba02c72 _RNSNvYNCINvNtNtCsgHYyB3hU8Ec_3std6thread9lifecycle15spawn_uncheckedNCNvCs1bRX4niITE5_4test8run_tests_0uEs_0INtNtNtCsevLNFiNqfJP_4core3ops8function6FnOnceuE9call_once6vtableB17_ (tier2_export-337a3b93661534e2 + 0x3a5c72)
+                #14 0x000055d69c357179 _RNvNvMs0_NtNtNtCsgHYyB3hU8Ec_3std3sys6thread4unixNtB7_6Thread3new12thread_start (tier2_export-337a3b93661534e2 + 0xcfa179)
+                #15 0x00007ffaaf762c42 start_thread (libc.so.6 + 0x72c42)
+                #16 0x00007ffaaf7e65ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 99290:
+                #0  0x00007ffaaf76b352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007ffaaf75f54c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007ffaaf75f897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007ffaaf7620ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007ffa8b79405d cnd_wait (libvulkan_radeon.so + 0x39405d)
+                #5  0x00007ffa8b75deec util_queue_thread_func (libvulkan_radeon.so + 0x35deec)
+                #6  0x00007ffa8b793fcc impl_thrd_routine (libvulkan_radeon.so + 0x393fcc)
+                #7  0x00007ffaaf762c42 start_thread (libc.so.6 + 0x72c42)
+                #8  0x00007ffaaf7e65ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 99289:
+                #0  0x00007ffaaf76b352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007ffaaf75f54c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007ffaaf75f897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007ffaaf7620ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007ffa8b79405d cnd_wait (libvulkan_radeon.so + 0x39405d)
+                #5  0x00007ffa8b75deec util_queue_thread_func (libvulkan_radeon.so + 0x35deec)
+                #6  0x00007ffa8b793fcc impl_thrd_routine (libvulkan_radeon.so + 0x393fcc)
+                #7  0x00007ffaaf762c42 start_thread (libc.so.6 + 0x72c42)
+                #8  0x00007ffaaf7e65ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 99285:
+                #0  0x00007ffaaf7e43bd syscall (libc.so.6 + 0xf43bd)
+                #1  0x000055d69c33e0f6 _RNvMs_NtNtCsgHYyB3hU8Ec_3std6thread6threadNtB4_6Thread12park_timeout (tier2_export-337a3b93661534e2 + 0xce10f6)
+                #2  0x000055d69ba0088d _RNCNvMs1_NtNtNtCsgHYyB3hU8Ec_3std4sync4mpmc4listINtB7_7ChannelNtNtCs1bRX4niITE5_4test5event13CompletedTestE4recvs_0B12_ (tier2_export-337a3b93661534e2 + 0x3a388d)
+                #3  0x000055d69ba0bd75 _RNvMs1_NtNtNtCsgHYyB3hU8Ec_3std4sync4mpmc4listINtB5_7ChannelNtNtCs1bRX4niITE5_4test5event13CompletedTestE4recvB10_ (tier2_export-337a3b93661534e2 + 0x3aed75)
+                #4  0x000055d69ba18a50 _RNvNtCs1bRX4niITE5_4test7console17run_tests_console (tier2_export-337a3b93661534e2 + 0x3bba50)
+                #5  0x000055d69ba0479d _RNvCs1bRX4niITE5_4test16test_main_static (tier2_export-337a3b93661534e2 + 0x3a779d)
+                #6  0x000055d69b9e6213 call_once<fn(), ()> (tier2_export-337a3b93661534e2 + 0x389213)
+                #7  0x000055d69b9efff9 _RNCINvNtCsgHYyB3hU8Ec_3std2rt10lang_startuE0CshqhK7h6oKWJ_12tier2_export.llvm.15385908902267440837 (tier2_export-337a3b93661534e2 + 0x392ff9)
+                #8  0x000055d69c34ce49 _RNvNtCsgHYyB3hU8Ec_3std2rt19lang_start_internal (tier2_export-337a3b93661534e2 + 0xcefe49)
+                #9  0x000055d69b9c586c main (tier2_export-337a3b93661534e2 + 0x36886c)
+                #10 0x00007ffaaf6f3681 __libc_start_call_main (libc.so.6 + 0x3681)
+                #11 0x00007ffaaf6f3798 __libc_start_main@@GLIBC_2.34 (libc.so.6 + 0x3798)
+                #12 0x000055d69b990ee5 _start (tier2_export-337a3b93661534e2 + 0x333ee5)
+                
+                Stack trace of thread 99292:
+                #0  0x00007ffaaf76b352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007ffaaf75f54c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007ffaaf75f897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007ffaaf7620ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007ffa8b79405d cnd_wait (libvulkan_radeon.so + 0x39405d)
+                #5  0x00007ffa8b75deec util_queue_thread_func (libvulkan_radeon.so + 0x35deec)
+                #6  0x00007ffa8b793fcc impl_thrd_routine (libvulkan_radeon.so + 0x393fcc)
+                #7  0x00007ffaaf762c42 start_thread (libc.so.6 + 0x72c42)
+                #8  0x00007ffaaf7e65ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 99299:
+                #0  0x00007ffaaf7e43bd syscall (libc.so.6 + 0xf43bd)
+                #1  0x000055d69c33e2d6 _RNvMs_NtNtCsgHYyB3hU8Ec_3std6thread6threadNtB4_6Thread4park (tier2_export-337a3b93661534e2 + 0xce12d6)
+                #2  0x000055d69bcaa045 wait_until (tier2_export-337a3b93661534e2 + 0x64d045)
+                #3  0x000055d69bcabe60 {closure#0}<std::sync::mpmc::array::{impl#1}::send::{closure_env#0}<spherecut_export::pipeline::Held>, ()> (tier2_export-337a3b93661534e2 + 0x64ee60)
+                #4  0x000055d69bc931d8 send<spherecut_export::pipeline::Held> (tier2_export-337a3b93661534e2 + 0x6361d8)
+                #5  0x000055d69bc754d7 send<spherecut_export::pipeline::Held> (tier2_export-337a3b93661534e2 + 0x6184d7)
+                #6  0x000055d69bc92ea9 {closure#1} (tier2_export-337a3b93661534e2 + 0x635ea9)
+                #7  0x000055d69bc9d450 {closure#0}<spherecut_export::pipeline::once::{closure_env#1}, (spherecut_export::pipeline::Ended, spherecut_export::pipeline::Seen)> (tier2_export-337a3b93661534e2 + 0x640450)
+                #8  0x000055d69c357179 _RNvNvMs0_NtNtNtCsgHYyB3hU8Ec_3std3sys6thread4unixNtB7_6Thread3new12thread_start (tier2_export-337a3b93661534e2 + 0xcfa179)
+                #9  0x00007ffaaf762c42 start_thread (libc.so.6 + 0x72c42)
+                #10 0x00007ffaaf7e65ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 99293:
+                #0  0x00007ffaaf76b352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007ffaaf75f54c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007ffaaf75f897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007ffaaf7620ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007ffa8b79405d cnd_wait (libvulkan_radeon.so + 0x39405d)
+                #5  0x00007ffa8b75deec util_queue_thread_func (libvulkan_radeon.so + 0x35deec)
+                #6  0x00007ffa8b793fcc impl_thrd_routine (libvulkan_radeon.so + 0x393fcc)
+                #7  0x00007ffaaf762c42 start_thread (libc.so.6 + 0x72c42)
+                #8  0x00007ffaaf7e65ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 99297:
+                #0  0x00007ffaaf76b352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007ffaaf75f54c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007ffaaf75f897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007ffaaf7620ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007ffa68e08dcd cnd_wait (radeonsi_drv_video.so + 0x608dcd)
+                #5  0x00007ffa68dbe68c util_queue_thread_func (radeonsi_drv_video.so + 0x5be68c)
+                #6  0x00007ffa68e08d0c impl_thrd_routine (radeonsi_drv_video.so + 0x608d0c)
+                #7  0x00007ffaaf762c42 start_thread (libc.so.6 + 0x72c42)
+                #8  0x00007ffaaf7e65ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 99300:
+                #0  0x00007ffaaf7e43bd syscall (libc.so.6 + 0xf43bd)
+                #1  0x000055d69c332bdb _RNvMNtNtNtNtCsgHYyB3hU8Ec_3std3sys4sync7condvar5futexNtB2_7Condvar21wait_optional_timeout (tier2_export-337a3b93661534e2 + 0xcd5bdb)
+                #2  0x000055d69bd090d3 wait_timeout<bool> (tier2_export-337a3b93661534e2 + 0x6ac0d3)
+                #3  0x000055d69bd1df8a wait_for_submitted (tier2_export-337a3b93661534e2 + 0x6c0f8a)
+                #4  0x000055d69bc776fa render_yuv<spherecut_render::still::SourceFrames> (tier2_export-337a3b93661534e2 + 0x61a6fa)
+                #5  0x000055d69bc92daf {closure#2} (tier2_export-337a3b93661534e2 + 0x635daf)
+                #6  0x000055d69bc9cfec {closure#0}<spherecut_export::pipeline::once::{closure_env#2}, spherecut_export::pipeline::Ended> (tier2_export-337a3b93661534e2 + 0x63ffec)
+                #7  0x000055d69c357179 _RNvNvMs0_NtNtNtCsgHYyB3hU8Ec_3std3sys6thread4unixNtB7_6Thread3new12thread_start (tier2_export-337a3b93661534e2 + 0xcfa179)
+                #8  0x00007ffaaf762c42 start_thread (libc.so.6 + 0x72c42)
+                #9  0x00007ffaaf7e65ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 99298:
+                #0  0x00007ffaaf76b352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007ffaaf75f54c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007ffaaf75f897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007ffaaf7620ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007ffa68e08dcd cnd_wait (radeonsi_drv_video.so + 0x608dcd)
+                #5  0x00007ffa68dbe68c util_queue_thread_func (radeonsi_drv_video.so + 0x5be68c)
+                #6  0x00007ffa68e08d0c impl_thrd_routine (radeonsi_drv_video.so + 0x608d0c)
+                #7  0x00007ffaaf762c42 start_thread (libc.so.6 + 0x72c42)
+                #8  0x00007ffaaf7e65ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 99296:
+                #0  0x00007ffaaf76b352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007ffaaf75f54c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007ffaaf75f897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007ffaaf7620ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007ffa68e08dcd cnd_wait (radeonsi_drv_video.so + 0x608dcd)
+                #5  0x00007ffa68dbe68c util_queue_thread_func (radeonsi_drv_video.so + 0x5be68c)
+                #6  0x00007ffa68e08d0c impl_thrd_routine (radeonsi_drv_video.so + 0x608d0c)
+                #7  0x00007ffaaf762c42 start_thread (libc.so.6 + 0x72c42)
+                #8  0x00007ffaaf7e65ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 99301:
+                #0  0x00007ffaaf76b352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007ffaaf75f54c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007ffaaf75f897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007ffaaf7620ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007ffa8b79405d cnd_wait (libvulkan_radeon.so + 0x39405d)
+                #5  0x00007ffa8b75deec util_queue_thread_func (libvulkan_radeon.so + 0x35deec)
+                #6  0x00007ffa8b793fcc impl_thrd_routine (libvulkan_radeon.so + 0x393fcc)
+                #7  0x00007ffaaf762c42 start_thread (libc.so.6 + 0x72c42)
+                #8  0x00007ffaaf7e65ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 99295:
+                #0  0x00007ffaaf76b352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007ffaaf75f54c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007ffaaf75f897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007ffaaf7620ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007ffa68e08dcd cnd_wait (radeonsi_drv_video.so + 0x608dcd)
+                #5  0x00007ffa68dbe68c util_queue_thread_func (radeonsi_drv_video.so + 0x5be68c)
+                #6  0x00007ffa68e08d0c impl_thrd_routine (radeonsi_drv_video.so + 0x608d0c)
+                #7  0x00007ffaaf762c42 start_thread (libc.so.6 + 0x72c42)
+                #8  0x00007ffaaf7e65ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 99303:
+                #0  0x00007ffaaf76b352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007ffaaf75f54c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007ffaaf75f897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007ffaaf7620ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007ffa8b79405d cnd_wait (libvulkan_radeon.so + 0x39405d)
+                #5  0x00007ffa8b75deec util_queue_thread_func (libvulkan_radeon.so + 0x35deec)
+                #6  0x00007ffa8b793fcc impl_thrd_routine (libvulkan_radeon.so + 0x393fcc)
+                #7  0x00007ffaaf762c42 start_thread (libc.so.6 + 0x72c42)
+                #8  0x00007ffaaf7e65ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 99302:
+                #0  0x00007ffaaf76b352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007ffaaf75f54c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007ffaaf75f897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007ffaaf7620ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007ffa8b79405d cnd_wait (libvulkan_radeon.so + 0x39405d)
+                #5  0x00007ffa8b75deec util_queue_thread_func (libvulkan_radeon.so + 0x35deec)
+                #6  0x00007ffa8b793fcc impl_thrd_routine (libvulkan_radeon.so + 0x393fcc)
+                #7  0x00007ffaaf762c42 start_thread (libc.so.6 + 0x72c42)
+                #8  0x00007ffaaf7e65ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 99304:
+                #0  0x00007ffaaf76b352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007ffaaf75f54c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007ffaaf75f897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007ffaaf7620ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007ffa68e08dcd cnd_wait (radeonsi_drv_video.so + 0x608dcd)
+                #5  0x00007ffa68dbe68c util_queue_thread_func (radeonsi_drv_video.so + 0x5be68c)
+                #6  0x00007ffa68e08d0c impl_thrd_routine (radeonsi_drv_video.so + 0x608d0c)
+                #7  0x00007ffaaf762c42 start_thread (libc.so.6 + 0x72c42)
+                #8  0x00007ffaaf7e65ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 99291:
+                #0  0x00007ffaaf7e31fb __munmap (libc.so.6 + 0xf31fb)
+                #1  0x00007ffaa2ea0366 amdgpu_bo_cpu_unmap (libdrm_amdgpu.so.1 + 0x2366)
+                #2  0x00007ffa6938cfa5 radeon_enc_get_feedback (radeonsi_drv_video.so + 0xb8cfa5)
+                #3  0x00007ffa688b5116 vlVaGetBufferFeedback (radeonsi_drv_video.so + 0xb5116)
+                #4  0x00007ffa688b53f3 vlVaMapBuffer2 (radeonsi_drv_video.so + 0xb53f3)
+                #5  0x00007ffab12e32e6 vaMapBuffer (libva.so.2 + 0xe2e6)
+                #6  0x00007ffab00a14b7 vaapi_encode_get_coded_buffer_size (libavcodec.so.62 + 0x6a14b7)
+                #7  0x00007ffab00a17e7 vaapi_encode_output (libavcodec.so.62 + 0x6a17e7)
+                #8  0x00007ffaafe365b5 ff_hw_base_encode_receive_packet (libavcodec.so.62 + 0x4365b5)
+                #9  0x00007ffaafc8bbc8 encode_receive_packet_internal (libavcodec.so.62 + 0x28bbc8)
+                #10 0x00007ffaafc8c197 avcodec_send_frame (libavcodec.so.62 + 0x28c197)
+                #11 0x000055d69c1a844e send_frame (tier2_export-337a3b93661534e2 + 0xb4b44e)
+                #12 0x000055d69c13c977 push_frame (tier2_export-337a3b93661534e2 + 0xadf977)
+                #13 0x000055d69c1409b8 push_next (tier2_export-337a3b93661534e2 + 0xae39b8)
+                #14 0x000055d69bc71c0c encode (tier2_export-337a3b93661534e2 + 0x614c0c)
+                #15 0x000055d69bc6d73a run (tier2_export-337a3b93661534e2 + 0x61073a)
+                #16 0x000055d69bc9289d {closure#0} (tier2_export-337a3b93661534e2 + 0x63589d)
+                #17 0x000055d69bc9cd66 {closure#0}<spherecut_export::job::{impl#3}::start::{closure_env#0}, ()> (tier2_export-337a3b93661534e2 + 0x63fd66)
+                #18 0x000055d69c357179 _RNvNvMs0_NtNtNtCsgHYyB3hU8Ec_3std3sys6thread4unixNtB7_6Thread3new12thread_start (tier2_export-337a3b93661534e2 + 0xcfa179)
+                #19 0x00007ffaaf762c42 start_thread (libc.so.6 + 0x72c42)
+                #20 0x00007ffaaf7e65ac __clone3 (libc.so.6 + 0xf65ac)
+                ELF object binary architecture: AMD x86-64
