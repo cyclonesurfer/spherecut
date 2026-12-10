@@ -2682,6 +2682,49 @@ fn by_the_other_driver_rule(got: &Image, want: &Image) -> (OtherDriver, Result<(
     (d, verdict)
 }
 
+/// A miss of the other-driver rule kept to look at: `got` (on
+/// `adapter`) and `want` (lavapipe's) as binary PPMs in a folder of this
+/// binary's under `CARGO_TARGET_TMPDIR`, their paths printed, with the
+/// first pixels more than 4 LSB apart and how many such pixels each
+/// tenth of the rows holds.
+fn keep_apart(name: &str, adapter: &str, got: &Image, want: &Image) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("other-driver");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (side, still) in [("hw", got), ("lavapipe", want)] {
+        let Pixels::Rgb8(rgb) = &still.pixels else {
+            panic!("an 8-bit still")
+        };
+        let mut ppm = format!("P6\n{} {}\n255\n", still.width, still.height).into_bytes();
+        ppm.extend_from_slice(rgb);
+        let to = dir.join(format!("{name}-{side}.ppm"));
+        std::fs::write(&to, ppm).unwrap();
+        say(&format!(
+            "kept {} ({side}{})",
+            to.display(),
+            if side == "hw" {
+                format!(", {adapter}")
+            } else {
+                String::new()
+            }
+        ));
+    }
+    let (g, w) = (rgb_view(got), rgb_view(want));
+    let past = compare::diff_stats(g, w, 4.5 / 255.0).unwrap();
+    let mut bands = [0usize; 10];
+    for y in 0..g.height {
+        for x in 0..g.width {
+            let (p, q) = (g.rgb(x, y), w.rgb(x, y));
+            if (0..3).any(|c| compare::sample_diff(p[c], q[c]) > 4.5 / 255.0) {
+                bands[y * 10 / g.height] += 1;
+            }
+        }
+    }
+    say(&format!(
+        "{name}: {} pixels past 4 LSB of {}x{}, the first {:?}; by tenths of the rows {bands:?}",
+        past.count_over, g.width, g.height, past.over
+    ));
+}
+
 /// The still of `project`'s first frame on `gpu`: `render_blurred` of
 /// the pair of `lenses`' first frames stitched through `rig` with
 /// `gains` read at lens 0's time, through the frame's one view, 8-bit
@@ -2898,6 +2941,7 @@ fn rung4_on_the_hardware_adapter() {
             .map_or(String::new(), |why| format!(": fails the rule ({why})"))
     ));
     if let Err(why) = verdict {
+        keep_apart("rung4-first-pair", &adapter, &got, &want);
         failed.push(format!(
             "the first pair's still on {adapter} against lavapipe's: {why}"
         ));
