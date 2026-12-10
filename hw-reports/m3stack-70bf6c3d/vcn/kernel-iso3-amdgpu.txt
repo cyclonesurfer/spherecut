@@ -1,0 +1,55 @@
+2026-12-10T00:21:06.441544-08:00 odin kernel: amdgpu 0000:0c:00.0: Dumping IP State
+2026-12-10T00:21:06.465944-08:00 odin kernel: amdgpu 0000:0c:00.0: Dumping IP State Completed
+2026-12-10T00:21:06.466275-08:00 odin kernel: amdgpu 0000:0c:00.0: [drm] AMDGPU device coredump file has been created
+2026-12-10T00:21:06.466519-08:00 odin kernel: amdgpu 0000:0c:00.0: [drm] Check your /sys/class/drm/card0/device/devcoredump/data
+2026-12-10T00:21:06.466764-08:00 odin kernel: amdgpu 0000:0c:00.0: ring vcn_unified_0 timeout, signaled seq=505134, emitted seq=505135
+2026-12-10T00:21:06.466992-08:00 odin kernel: amdgpu 0000:0c:00.0:  Process ffmpeg pid 229413 thread ffmpeg:cs0 pid 229417
+2026-12-10T00:21:06.467213-08:00 odin kernel: amdgpu 0000:0c:00.0: Starting vcn_unified_0 ring reset
+2026-12-10T00:21:06.694020-08:00 odin kernel: amdgpu 0000:0c:00.0: Register(0) [regUVD_POWER_STATUS] failed to reach value 0x00000001 != 0x00000000n
+2026-12-10T00:21:06.943535-08:00 odin kernel: amdgpu 0000:0c:00.0: Register(0) [regUVD_RB_RPTR] failed to reach value 0x00000080 != 0x00000040n
+2026-12-10T00:21:07.193531-08:00 odin kernel: amdgpu 0000:0c:00.0: Register(0) [regUVD_POWER_STATUS] failed to reach value 0x00000001 != 0x00000000n
+2026-12-10T00:21:07.194580-08:00 odin kernel: amdgpu 0000:0c:00.0: [mmhub] page fault (src_id:0 ring:40 vmid:14 pasid:3198)
+2026-12-10T00:21:07.194823-08:00 odin kernel: amdgpu 0000:0c:00.0:  Process ffmpeg pid 229413 thread ffmpeg:cs0 pid 229417
+2026-12-10T00:21:07.195048-08:00 odin kernel: amdgpu 0000:0c:00.0:   in page starting at address 0x0000000000fff000 from client 18
+2026-12-10T00:21:07.195270-08:00 odin kernel: amdgpu 0000:0c:00.0: MMVM_L2_PROTECTION_FAULT_STATUS:0x00E42650
+2026-12-10T00:21:07.195490-08:00 odin kernel: amdgpu 0000:0c:00.0:          Faulty UTCL2 client ID: VCNU0 (0x13)
+2026-12-10T00:21:07.195766-08:00 odin kernel: amdgpu 0000:0c:00.0:          MORE_FAULTS: 0x0
+2026-12-10T00:21:07.195994-08:00 odin kernel: amdgpu 0000:0c:00.0:          WALKER_ERROR: 0x0
+2026-12-10T00:21:07.196211-08:00 odin kernel: amdgpu 0000:0c:00.0:          PERMISSION_FAULTS: 0x5
+2026-12-10T00:21:07.196434-08:00 odin kernel: amdgpu 0000:0c:00.0:          MAPPING_ERROR: 0x0
+2026-12-10T00:21:07.196661-08:00 odin kernel: amdgpu 0000:0c:00.0:          RW: 0x1
+2026-12-10T00:21:07.446610-08:00 odin kernel: amdgpu 0000:0c:00.0: Ring vcn_unified_0 reset failed
+2026-12-10T00:21:07.446993-08:00 odin kernel: amdgpu 0000:0c:00.0: GPU reset begin!. Source:  1
+2026-12-10T00:21:07.901535-08:00 odin kernel: amdgpu 0000:0c:00.0: Register(0) [regUVD_POWER_STATUS] failed to reach value 0x00000001 != 0x00000000n
+2026-12-10T00:21:08.151593-08:00 odin kernel: amdgpu 0000:0c:00.0: Register(0) [regUVD_RB_RPTR] failed to reach value 0x00000040 != 0x00000000n
+2026-12-10T00:21:08.401536-08:00 odin kernel: amdgpu 0000:0c:00.0: Register(0) [regUVD_POWER_STATUS] failed to reach value 0x00000001 != 0x00000000n
+2026-12-10T00:21:08.484587-08:00 odin kernel: amdgpu 0000:0c:00.0: MODE1 reset
+2026-12-10T00:21:08.484880-08:00 odin kernel: amdgpu 0000:0c:00.0: GPU mode1 reset
+2026-12-10T00:21:08.485131-08:00 odin kernel: amdgpu 0000:0c:00.0: GPU smu mode1 reset
+2026-12-10T00:21:08.985536-08:00 odin kernel: amdgpu 0000:0c:00.0: GPU reset succeeded, trying to resume
+2026-12-10T00:21:08.985791-08:00 odin kernel: amdgpu 0000:0c:00.0: [drm] PCIE GART of 512M enabled (table at 0x0000008000900000).
+2026-12-10T00:21:08.986020-08:00 odin kernel: amdgpu 0000:0c:00.0: VRAM is lost due to GPU reset!
+2026-12-10T00:21:08.986241-08:00 odin kernel: amdgpu 0000:0c:00.0: PSP is resuming...
+2026-12-10T00:21:09.041533-08:00 odin kernel: amdgpu 0000:0c:00.0: reserve 0x1300000 from 0x81fc000000 for PSP TMR
+2026-12-10T00:21:09.138544-08:00 odin kernel: amdgpu 0000:0c:00.0: RAS: optional ras ta ucode is not available
+2026-12-10T00:21:09.146531-08:00 odin kernel: amdgpu 0000:0c:00.0: RAP: optional rap ta ucode is not available
+2026-12-10T00:21:09.146761-08:00 odin kernel: amdgpu 0000:0c:00.0: SECUREDISPLAY: optional securedisplay ta ucode is not available
+2026-12-10T00:21:09.146986-08:00 odin kernel: amdgpu 0000:0c:00.0: SMU is resuming...
+2026-12-10T00:21:09.191549-08:00 odin kernel: amdgpu 0000:0c:00.0: SMU is resumed successfully!
+2026-12-10T00:21:09.199529-08:00 odin kernel: amdgpu 0000:0c:00.0: [drm] DMUB hardware initialized: version=0x07003600
+2026-12-10T00:21:09.428540-08:00 odin kernel: amdgpu 0000:0c:00.0: ring gfx_0.0.0 uses VM inv eng 0 on hub 0
+2026-12-10T00:21:09.428935-08:00 odin kernel: amdgpu 0000:0c:00.0: ring comp_1.0.0 uses VM inv eng 1 on hub 0
+2026-12-10T00:21:09.429154-08:00 odin kernel: amdgpu 0000:0c:00.0: ring comp_1.1.0 uses VM inv eng 4 on hub 0
+2026-12-10T00:21:09.429373-08:00 odin kernel: amdgpu 0000:0c:00.0: ring comp_1.2.0 uses VM inv eng 6 on hub 0
+2026-12-10T00:21:09.429601-08:00 odin kernel: amdgpu 0000:0c:00.0: ring comp_1.3.0 uses VM inv eng 7 on hub 0
+2026-12-10T00:21:09.429817-08:00 odin kernel: amdgpu 0000:0c:00.0: ring comp_1.0.1 uses VM inv eng 8 on hub 0
+2026-12-10T00:21:09.430041-08:00 odin kernel: amdgpu 0000:0c:00.0: ring comp_1.1.1 uses VM inv eng 9 on hub 0
+2026-12-10T00:21:09.430285-08:00 odin kernel: amdgpu 0000:0c:00.0: ring comp_1.2.1 uses VM inv eng 10 on hub 0
+2026-12-10T00:21:09.430516-08:00 odin kernel: amdgpu 0000:0c:00.0: ring comp_1.3.1 uses VM inv eng 11 on hub 0
+2026-12-10T00:21:09.430752-08:00 odin kernel: amdgpu 0000:0c:00.0: ring sdma0 uses VM inv eng 12 on hub 0
+2026-12-10T00:21:09.430969-08:00 odin kernel: amdgpu 0000:0c:00.0: ring sdma1 uses VM inv eng 13 on hub 0
+2026-12-10T00:21:09.431189-08:00 odin kernel: amdgpu 0000:0c:00.0: ring vcn_unified_0 uses VM inv eng 0 on hub 8
+2026-12-10T00:21:09.431434-08:00 odin kernel: amdgpu 0000:0c:00.0: ring jpeg_dec uses VM inv eng 1 on hub 8
+2026-12-10T00:21:09.431690-08:00 odin kernel: amdgpu 0000:0c:00.0: ring mes_kiq_3.1.0 uses VM inv eng 14 on hub 0
+2026-12-10T00:21:09.431902-08:00 odin kernel: amdgpu 0000:0c:00.0: GPU reset(7) succeeded!
+2026-12-10T00:21:09.445531-08:00 odin kernel: amdgpu 0000:0c:00.0: [drm] device wedged, but no recovery needed
