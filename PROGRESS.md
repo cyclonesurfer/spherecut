@@ -8276,8 +8276,12 @@ fallback with its reason or hardware with none. odin's own run of the
 whole of Tier 1 then went no further: its GPU went down as the screen
 blanked mid-run (amdgpu's display engine timed out, then its resume
 failed until a hard restart), so the rest of the gates ran in the cloud
-by D82's rule. Props passed on odin at the first tip: 26 targets at 100,000 cases, 0 failed,
-2,947 s.
+by D82's rule. There, every test passed, but cargo-deny's advisories
+gate failed on three serde_json advisories (RUSTSEC-2026-0649, -0650 and
+-0659), new since the last check, and serde 1.0.229 was yanked as we
+fixed them; the lock moves serde_json from 1.0.154 to 1.0.157 and serde
+from 1.0.229 to 1.0.230 (D22's rows), and adds no crate. Props passed on
+odin at the first tip: 26 targets at 100,000 cases, 0 failed, 2,947 s.
 
 **Merged** on 2026-12-10, after the push rule's gates at the stack's
 tip: M3.11, M3.13, M3.16, M3.15 and M3.14, with D81 and D83 on top, by
