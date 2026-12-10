@@ -709,12 +709,15 @@ FFmpeg's warnings and errors about each file whatever it is set to.
   default on a device of their own on the window's GPU (M2.10,
   DECISIONS D56); `window` puts them on the viewer's own device, as
   M2.7 ran them.
-- `SPHERECUT_AV1_VAAPI`: `1` lets AV1 be encoded on an AMD GPU's
-  VA-API again. By default Spherecut leaves AMD's AV1 encoder alone
-  (DECISIONS D81), since encoding with it hung the video engine on an
-  RX 7600 with Mesa 26.2.7 and Linux 7.3.4: AV1 exports go to libsvtav1
-  (`--encoder vaapi` is refused, exit 3), and doctor doesn't try it.
-  H.264 and HEVC are unaffected, as are other vendors' GPUs.
+- `SPHERECUT_VAAPI_ENCODE`: `1` lets Spherecut encode on an AMD GPU's
+  VA-API again. By default it leaves AMD's VA-API encoders alone
+  (DECISIONS D81), since on an RX 7600 with Mesa 26.2.7 and Linux 7.3.4
+  they hung the video engine, some of the time with a whole-GPU reset
+  that ended the desktop session: AV1 and HEVC on their own, H.264
+  beside hardware decoding. There exports encode in software (libx264,
+  libx265, libsvtav1; `--encoder vaapi` is refused, exit 3), slower than
+  real time at 4K, and doctor doesn't try the encoders. Hardware
+  decoding is unaffected, as are other vendors' GPUs.
 
 For development and the tests:
 

@@ -76,6 +76,15 @@
 //!   hardware adapter against lavapipe's by D32's other-driver rule. The
 //!   tune dropped must miss each cell's floor and the rule.
 //!
+//! Where VA-API encoding is off (`hw::vaapi_encode_off`, D81: on AMD
+//! GPUs, whose VCN 4 hung encoding on Mesa 26.2.7 and Linux 7.3.4), no
+//! test here encodes on VA-API: doctor's encode checks find nothing
+//! working, so the tests that read them skip or leave their rows not
+//! measured; `bench_export_4k30_vaapi`, `bench_export_4k30_from_insv` and
+//! `stitched_export_matches_preview` skip with its reason
+//! (`require_vaapi_encoding`); and rung 4 leaves out its VA-API exports,
+//! saying why.
+//!
 //! The rung 4 and clip 1 tests note each line they print (each export,
 //! each judgement and each control's miss) with `bench::note`, so that
 //! hw-test's report holds them: it runs Tier 2 without `--nocapture`,
@@ -206,6 +215,16 @@ fn node_of(gpu: &Gpu) -> PathBuf {
         device: info.device,
     };
     hw::render_node(Some(&ids), None).path
+}
+
+/// Skips, saying why, where VA-API encoding is off on `gpu`'s node
+/// (`hw::vaapi_encode_off`, D81: AMD GPUs), for a test that asks for
+/// VA-API's encoders by name.
+#[track_caller]
+fn require_vaapi_encoding(gpu: &Gpu) {
+    if let Some(why) = hw::vaapi_encode_off(&node_of(gpu)) {
+        tier2::skip(why);
+    }
 }
 
 /// Doctor's encode checks on `gpu`'s node: the formats whose VA-API
@@ -779,6 +798,7 @@ fn first_lrv(dir: &Path) -> Option<PathBuf> {
 fn bench_export_4k30_vaapi() {
     let clip = tier2::require_perf_clip(&format!("{PERF_5K7_8BIT}.mp4"));
     let gpu = hardware_gpu();
+    require_vaapi_encoding(&gpu);
     bench::note(format!("export on {}", gpu.caps.info.name));
     let scratch = Scratch::new("tier2-bench-4k30");
     let ten = first(Time::from_secs(10));
@@ -2186,6 +2206,7 @@ const EIGHT_K_ROW: &str = "export 4k30 from insv 8k30 h264_vaapi high";
 #[ignore = "tier2: needs a GPU with VA-API encode, Vulkan Video, the X5 samples and hw-test's perf clips"]
 fn bench_export_4k30_from_insv() {
     let gpu = hardware_gpu();
+    require_vaapi_encoding(&gpu);
     let five_k = tier2::require_perf_clip(&format!("{}.insv", synth::PERF_PAIR_2880_2997));
     let clip8 = tier2::samples_dir()
         .ok_or_else(|| "no samples folder".to_owned())
@@ -2467,6 +2488,7 @@ fn reference_rig(master: &Path, report: &ProbeReport) -> Rig {
 #[ignore = "tier2: needs a GPU with VA-API encode, Vulkan Video and the X5 samples"]
 fn stitched_export_matches_preview() {
     let gpu = hardware_gpu();
+    require_vaapi_encoding(&gpu);
     let clip1 = samples::role("clip1_8k30");
     let adapter = gpu.caps.info.name.clone();
     let report = probe::probe(&clip1).unwrap();
@@ -2838,8 +2860,19 @@ fn rung4_on_the_hardware_adapter() {
         ));
     }
     // (iii) each output through h264_vaapi and hevc_vaapi, at M2's Tier
-    // 2 floors.
-    for (look, output) in [("flat", SQUARE), ("360", SPHERE)] {
+    // 2 floors, where VA-API encoding is on (D81).
+    let encoding_off = hw::vaapi_encode_off(&node_of(&hw));
+    if let Some(why) = &encoding_off {
+        say(&format!(
+            "rung 4 the VA-API exports on {adapter}: not run, {why}"
+        ));
+    }
+    let vaapi_outputs = if encoding_off.is_some() {
+        Vec::new()
+    } else {
+        vec![("flat", SQUARE), ("360", SPHERE)]
+    };
+    for (look, output) in vaapi_outputs {
         for (encoder, codec, floor) in [
             ("h264_vaapi", Codec::H264, H264_VAAPI_FLOOR),
             ("hevc_vaapi", Codec::Hevc, HEVC_VAAPI_FLOOR),

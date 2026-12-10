@@ -11,7 +11,9 @@
 //!   first frame with the opening reported apart, beside a VA-API H.264
 //!   encode of a fixed 3840×2160 frame at 30 fps set up by
 //!   `EncoderSetup::vaapi`, since the export's encoder shares the video
-//!   engine (D56). Each runs once to warm up, then three times: the
+//!   engine (D56); where VA-API encoding is off (`hw::vaapi_encode_off`,
+//!   D81: on AMD GPUs) there is no encode beside, and the gated rows run
+//!   alone. Each runs once to warm up, then three times: the
 //!   slower lens's median is the verdict, and a run under 30 fps fails
 //!   it. A pass counts only when each run's encode took 29.5 frames a
 //!   second or more over the decode's own timed window; a miss counts
@@ -85,7 +87,7 @@ use spherecut_media::backend::{
 use spherecut_media::doctor::{self, CheckResult, DoctorReport};
 use spherecut_media::encode::{Mp4Writer, PixelLayout, StridedPlanes, VideoSettings};
 use spherecut_media::probe::{self, StreamKind};
-use spherecut_media::{HwDevice, MediaError};
+use spherecut_media::{HwDevice, MediaError, hw};
 use spherecut_synth::media::{
     self as synth, PAIR_64_GOP_FAULT, PAIR_64_LENS_SHORT, PAIR_64_MATCHED, PERF_PAIR_2880_2997,
     PERF_PAIR_2880_5994, PERF_PAIR_3840_2997, PERF_PAIR_P_ONLY,
@@ -2196,7 +2198,13 @@ fn bench_export_pair_decode() {
     let plan = Plan {
         clips,
         paths: On::ALL.to_vec(),
-        beside: probe_beside(beside, Some(&node), &scratch.0),
+        // Not even probed where VA-API encoding is off (D81: on AMD's
+        // VCN 4 an encode beside a decode hung the video engine): the
+        // gated rows then run alone, saying why.
+        beside: match hw::vaapi_encode_off(&node) {
+            Some(why) => Err(why),
+            None => probe_beside(beside, Some(&node), &scratch.0),
+        },
         node: Some(node),
         scratch: scratch.0.clone(),
         frames: FRAMES,

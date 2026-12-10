@@ -186,8 +186,8 @@ pub enum CheckResult {
     Works,
     Fails,
     /// The device isn't there to test, or Spherecut leaves the encoder
-    /// alone on this GPU: AV1 on AMD's VA-API (D81), which export's
-    /// `auto` gives to the software encoder.
+    /// alone on this GPU: every encoder on AMD's VA-API (D81), whose
+    /// formats export's `auto` gives to the software encoders.
     NotTested,
 }
 
@@ -644,10 +644,10 @@ pub fn run_with(render_node: &Path, options: Options) -> DoctorReport {
         ("vulkan", vulkan.as_ref(), &vulkan_status),
     ];
     let decode_checks = SAMPLES.iter().flat_map(|s| decode(s, &paths)).collect();
-    let av1_off = hw::av1_vaapi_off(render_node);
+    let encode_off = hw::vaapi_encode_off(render_node);
     let encode_checks: Vec<Check> = ENCODE_TARGETS
         .iter()
-        .map(|t| encode(t, vaapi.as_ref(), &vaapi_status, av1_off.as_deref()))
+        .map(|t| encode(t, vaapi.as_ref(), &vaapi_status, encode_off.as_deref()))
         .collect();
     let export_encoders = export_encoders(&encode_checks, &encoders);
     let gpu = Gpu {
@@ -888,17 +888,17 @@ fn compare(want: &[Vec<u16>; 3], got: &[Vec<u16>; 3]) -> Result<Option<String>, 
 
 /// Encode one frame with `t` on the VA-API device, then decode it in
 /// software: the encoder must produce a real stream of the right size and
-/// bit depth. AV1 isn't encoded where `av1_off` says why (D81).
+/// bit depth. Nothing is encoded where `off` says why (D81).
 fn encode(
     t: &EncodeTarget,
     dev: Option<&HwDevice>,
     status: &DeviceStatus,
-    av1_off: Option<&str>,
+    off: Option<&str>,
 ) -> Check {
     let Some(dev) = dev else {
         return Check::not_tested(t.format, "vaapi", t.encoder, status);
     };
-    if let Some(check) = left_alone(t, av1_off) {
+    if let Some(check) = left_alone(t, off) {
         return check;
     }
     let check = Check::new(t.format, "vaapi", t.encoder, CheckResult::Works);
@@ -941,12 +941,12 @@ fn encode(
     check.outcome(r, log)
 }
 
-/// The check of `t` when it isn't run: AV1 where `av1_off` says why
-/// (`hw::av1_vaapi_off`, D81: on an AMD GPU, whose VCN its one-frame
-/// encode hung), not tested, so that export's `auto` takes the software
-/// encoder for it.
-fn left_alone(t: &EncodeTarget, av1_off: Option<&str>) -> Option<Check> {
-    let why = av1_off.filter(|_| t.encoder == "av1_vaapi")?;
+/// The check of `t` when it isn't run: every target where `off` says why
+/// (`hw::vaapi_encode_off`, D81: on an AMD GPU, whose VCN its encoders
+/// hung, AV1's in this very one-frame check), not tested, so that
+/// export's `auto` takes the software encoder for each.
+fn left_alone(t: &EncodeTarget, off: Option<&str>) -> Option<Check> {
+    let why = off?;
     let mut c = Check::new(t.format, "vaapi", t.encoder, CheckResult::NotTested);
     c.reason = Some(why.to_owned());
     Some(c)
@@ -3134,19 +3134,14 @@ mod tests {
     }
 
     #[test]
-    fn av1_is_left_alone_where_its_vaapi_encoder_is_off_and_export_takes_software() {
-        let why = "av1_vaapi is off here";
+    fn every_format_is_left_alone_where_vaapi_encoding_is_off_and_export_takes_software() {
+        let why = "VA-API encoding is off here";
         for t in ENCODE_TARGETS {
             assert!(left_alone(t, None).is_none(), "{}", t.format);
-            let c = left_alone(t, Some(why));
-            if t.encoder != "av1_vaapi" {
-                assert!(c.is_none(), "{}", t.format);
-                continue;
-            }
-            let c = c.unwrap();
+            let c = left_alone(t, Some(why)).unwrap();
             assert_eq!(
                 (c.format.as_str(), c.path.as_str(), c.codec.as_str()),
-                ("AV1", "vaapi", "av1_vaapi")
+                (t.format, "vaapi", t.encoder)
             );
             assert_eq!(
                 (c.result, c.reason.as_deref()),
@@ -3154,7 +3149,7 @@ mod tests {
             );
             assert_eq!(c.fault, None);
         }
-        // With the others working, export's auto gives AV1 to libsvtav1.
+        // Export's auto then gives every format its software encoder.
         let encoders = ["libx264", "libx265", "libsvtav1"].map(|n| CodecStatus {
             name: n.into(),
             available: true,
@@ -3170,22 +3165,35 @@ mod tests {
                 })
                 .collect()
         };
-        let av1 = |off| {
+        let chosen = |off| -> Vec<Option<String>> {
             export_encoders(&checks(off), &encoders)
                 .into_iter()
-                .find(|e| e.format == "AV1")
-                .and_then(|e| e.encoder)
+                .map(|e| e.encoder)
+                .collect()
         };
-        assert_eq!(av1(Some(why)).as_deref(), Some("libsvtav1"));
-        must_fail(
-            "with av1_vaapi on, AV1 exports in software",
-            av1(None).as_deref() == Some("libsvtav1"),
-        );
+        let software: Vec<Option<String>> = ENCODE_TARGETS
+            .iter()
+            .map(|t| Some(t.software.to_owned()))
+            .collect();
+        assert_eq!(chosen(Some(why)), software);
+        for (t, e) in ENCODE_TARGETS.iter().zip(chosen(None)) {
+            must_fail(
+                &format!("with VA-API encoding on, {} exports in software", t.format),
+                e.as_deref() == Some(t.software),
+            );
+        }
         let mut r = healthy(Distro::Fedora);
         r.encode_checks = checks(Some(why));
         r.export_encoders = export_encoders(&r.encode_checks, &encoders);
         let text = render_text(&r);
-        assert!(text.contains("  AV1           libsvtav1"), "{text}");
-        assert!(text.contains(why), "{text}");
+        for t in ENCODE_TARGETS {
+            let row = format!("  {:<14}{}\n", t.format, t.software);
+            assert!(text.contains(&row), "{row:?} in {text}");
+            let cell = format!("  {:<14} -", t.format);
+            assert!(text.contains(&format!("{cell} [")), "{cell:?} in {text}");
+        }
+        // One note for every row, saying why.
+        assert!(text.contains(&format!("  [1] {why}\n")), "{text}");
+        assert!(!text.contains(&format!("  [2] {why}")), "{text}");
     }
 }

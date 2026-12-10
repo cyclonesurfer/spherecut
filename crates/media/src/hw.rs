@@ -165,14 +165,16 @@ pub fn render_node(gpu: Option<&GpuIds>, given: Option<&Path>) -> RenderNode {
 /// AMD's PCI vendor id.
 pub const AMD_VENDOR: u32 = 0x1002;
 
-/// Set to `1`, lets AV1 be encoded on an AMD GPU's VA-API again (D81).
-pub const AV1_VAAPI_ENV: &str = "SPHERECUT_AV1_VAAPI";
+/// Set to `1`, lets an AMD GPU's VA-API encoders be used again (D81).
+pub const VAAPI_ENCODE_ENV: &str = "SPHERECUT_VAAPI_ENCODE";
 
-/// Why AV1 isn't encoded on an AMD GPU's VA-API (D81), in doctor's check
-/// and export's fallback alike.
-pub const AV1_VAAPI_OFF: &str = "av1_vaapi is off on AMD GPUs, where encoding with it has hung \
-                                 the video engine (VCN 4 on Mesa 26.2.7 and Linux 7.3.4, D81); \
-                                 SPHERECUT_AV1_VAAPI=1 turns it on";
+/// Why nothing is encoded on an AMD GPU's VA-API (D81), in doctor's
+/// checks and export's fallback alike.
+pub const VAAPI_ENCODE_OFF: &str = "VA-API encoding is off on AMD GPUs, where it has hung the \
+                                    video engine (VCN 4 on Mesa 26.2.7 and Linux 7.3.4: \
+                                    av1_vaapi and hevc_vaapi on their own, h264_vaapi beside \
+                                    hardware decoding; D81), so exports encode in software; \
+                                    SPHERECUT_VAAPI_ENCODE=1 turns it on";
 
 impl Sysfs {
     /// The PCI vendor id of the GPU behind render node `node`, from
@@ -190,24 +192,26 @@ impl Sysfs {
         read_id(&self.sys.join("class/drm").join(name).join("device/vendor"))
     }
 
-    /// Why AV1 isn't encoded on VA-API on render node `node`, or `None`
-    /// where it may be (D81): an AMD GPU's is left alone, since its
-    /// one-frame AV1 encode hung odin's VCN 4, unless `allow`, the value
-    /// of [`AV1_VAAPI_ENV`], is `1`. A GPU sysfs doesn't name is left to
-    /// the encoder.
-    pub fn av1_vaapi_off(&self, node: &Path, allow: Option<&str>) -> Option<String> {
+    /// Why nothing is encoded on VA-API on render node `node`, or `None`
+    /// where it may be (D81): an AMD GPU's encoders are left alone, since
+    /// on odin's VCN 4 a one-frame AV1 encode, an HEVC encode on its own
+    /// and an H.264 encode beside VA-API or Vulkan Video decoding each
+    /// hung the video engine, unless `allow`, the value of
+    /// [`VAAPI_ENCODE_ENV`], is `1`. A GPU sysfs doesn't name is left to
+    /// the encoder. Decoding is untouched: it never hung.
+    pub fn vaapi_encode_off(&self, node: &Path, allow: Option<&str>) -> Option<String> {
         if allow.map(str::trim) == Some("1") {
             return None;
         }
-        (self.vendor_of(node) == Some(AMD_VENDOR)).then(|| AV1_VAAPI_OFF.to_owned())
+        (self.vendor_of(node) == Some(AMD_VENDOR)).then(|| VAAPI_ENCODE_OFF.to_owned())
     }
 }
 
-/// [`Sysfs::av1_vaapi_off`] on this machine's sysfs, with
-/// `SPHERECUT_AV1_VAAPI` from the environment.
-pub fn av1_vaapi_off(node: &Path) -> Option<String> {
-    let allow = std::env::var(AV1_VAAPI_ENV).ok();
-    Sysfs::system().av1_vaapi_off(node, allow.as_deref())
+/// [`Sysfs::vaapi_encode_off`] on this machine's sysfs, with
+/// `SPHERECUT_VAAPI_ENCODE` from the environment.
+pub fn vaapi_encode_off(node: &Path) -> Option<String> {
+    let allow = std::env::var(VAAPI_ENCODE_ENV).ok();
+    Sysfs::system().vaapi_encode_off(node, allow.as_deref())
 }
 
 /// The `renderD<n>` entries of `dir`, by number.
@@ -346,7 +350,7 @@ mod tests {
     }
 
     #[test]
-    fn av1_vaapi_is_off_on_amd_gpus_unless_asked_for() {
+    fn vaapi_encoding_is_off_on_amd_gpus_unless_asked_for() {
         let t = Tree::new("av1");
         let fs = t.sysfs();
         let amd = Path::new("/dev/dri/renderD129");
@@ -365,28 +369,31 @@ mod tests {
         std::os::unix::fs::symlink(dev.join("renderD129"), &link).unwrap();
         assert_eq!(fs.vendor_of(&link), Some(AMD_VENDOR));
 
-        let why = fs.av1_vaapi_off(amd, None).unwrap();
-        assert_eq!(why, AV1_VAAPI_OFF);
-        assert!(why.contains("SPHERECUT_AV1_VAAPI=1") && why.contains("D81"));
+        let why = fs.vaapi_encode_off(amd, None).unwrap();
+        assert_eq!(why, VAAPI_ENCODE_OFF);
+        assert!(why.contains("SPHERECUT_VAAPI_ENCODE=1") && why.contains("D81"));
+        for name in ["av1_vaapi", "hevc_vaapi", "h264_vaapi", "software"] {
+            assert!(why.contains(name), "{name}");
+        }
         assert_eq!(
-            fs.av1_vaapi_off(&link, None).as_deref(),
-            Some(AV1_VAAPI_OFF)
+            fs.vaapi_encode_off(&link, None).as_deref(),
+            Some(VAAPI_ENCODE_OFF)
         );
         // Only `1` turns it on.
         for allow in ["", "0", "yes", "true", "on"] {
-            assert!(fs.av1_vaapi_off(amd, Some(allow)).is_some(), "{allow:?}");
+            assert!(fs.vaapi_encode_off(amd, Some(allow)).is_some(), "{allow:?}");
         }
         for allow in ["1", " 1\n"] {
-            assert_eq!(fs.av1_vaapi_off(amd, Some(allow)), None, "{allow:?}");
+            assert_eq!(fs.vaapi_encode_off(amd, Some(allow)), None, "{allow:?}");
         }
         // Another vendor's GPU, and one sysfs doesn't name, are left on.
         assert_eq!(
-            fs.av1_vaapi_off(Path::new("/dev/dri/renderD131"), None),
+            fs.vaapi_encode_off(Path::new("/dev/dri/renderD131"), None),
             None
         );
         must_fail(
             "Intel's node taken for AMD's",
-            fs.av1_vaapi_off(intel, None).is_some(),
+            fs.vaapi_encode_off(intel, None).is_some(),
         );
     }
 
