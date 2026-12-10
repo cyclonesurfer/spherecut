@@ -1,0 +1,7 @@
+f473a768372d458f2cc988c5fb630fb9  /tmp/m3stack-h7/det-ag-1.mp4
+fc405c1645ef1fe6f243f63a5f8ffdf4  /tmp/m3stack-h7/det-sw-1.mp4
+bec040339efe1876dbcc722d26e16295  /tmp/m3stack-h7/det-sw-2.mp4
+47730f6938d6f2f4ac6a69cd5a7b8849  /tmp/m3stack-h7/det-sw-3.mp4
+0dbb521cc7cabf2134dc81ff5ea4a52d  /tmp/m3stack-h7/det-vk-1.mp4
+006e92f06b04eaa4f90c3c94e2973bda  /tmp/m3stack-h7/det-vk-2.mp4
+0cb8c797f4dd8def4ff4592340eace92  /tmp/m3stack-h7/det-vk-3.mp4

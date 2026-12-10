@@ -1,0 +1,23 @@
+	Command being timed: "sh -c /home/pat/spherecut/target/release/spherecut render /tmp/m3stack-h7/clip8-360.spherecut -o /tmp/m3stack-h7/det-vk-3.mp4 --range 0..150f --json > /tmp/m3stack-h7/det-vk-3.json"
+	User time (seconds): 109.68
+	System time (seconds): 2.88
+	Percent of CPU this job got: 881%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:12.77
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 3551424
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 37
+	Minor (reclaiming a frame) page faults: 637976
+	Voluntary context switches: 28600
+	Involuntary context switches: 15375
+	Swaps: 0
+	File system inputs: 0
+	File system outputs: 192
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0
