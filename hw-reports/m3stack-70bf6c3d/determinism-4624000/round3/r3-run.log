@@ -1,0 +1,11 @@
+x-cap-1 exit=0 8.1s
+x-cap-2 exit=0 8.1s
+x-cap-3 exit=0 8.0s
+x-cap1t-1 exit=0 57.2s
+x-cap1t-2 exit=0 57.2s
+x-nocap-1 exit=0 8.0s
+x-nocap-2 exit=0 8.0s
+one-1 exit=0 70.2s
+one-2 exit=0 70.2s
+one-3 exit=0 69.2s
+DONE
