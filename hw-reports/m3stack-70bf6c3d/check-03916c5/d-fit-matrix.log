@@ -1,0 +1,4452 @@
+==> SPHERECUT_FIT_MATRIX_OUT=/home/pat/spherecut/target/fit-matrix/report.json cargo test --release -p spherecut-render --test fit_matrix --color never -- --ignored --nocapture
+   Compiling tracing v0.1.44
+   Compiling spherecut-sphere v0.1.0 (/home/pat/spherecut/crates/sphere)
+   Compiling spherecut-media v0.1.0 (/home/pat/spherecut/crates/media)
+   Compiling spherecut-core v0.1.0 (/home/pat/spherecut/crates/core)
+   Compiling spherecut-camera v0.1.0 (/home/pat/spherecut/crates/camera)
+   Compiling spherecut-render v0.1.0 (/home/pat/spherecut/crates/render)
+   Compiling spherecut-synth v0.1.0 (/home/pat/spherecut/crates/synth)
+   Compiling spherecut-boundary v0.1.0 (/home/pat/spherecut/crates/boundary)
+    Finished `release` profile [optimized + debuginfo] target(s) in 16.55s
+     Running tests/fit_matrix.rs (target/release/deps/fit_matrix-dbc9ae4099a0778f)
+
+running 1 test
+test fit_matrix has been running for over 60 seconds
+{
+  "checks": [
+    {
+      "check": "past the search: the planted reading ranks first on a group that isn't the camera's",
+      "got": null
+    },
+    {
+      "check": "rotation-0.3: Q6 settled on geometry 1 with no lens turned",
+      "got": null
+    },
+    {
+      "check": "scale-1.006: Q4 settled under the calibration the clip was drawn under",
+      "got": null
+    },
+    {
+      "check": "f026-mirrored: nothing planted in the seam of the pair as rendered",
+      "got": null
+    },
+    {
+      "check": "f026-mirrored: nothing planted in the seam of the pair flipped",
+      "got": null
+    },
+    {
+      "check": "f026-mirrored: the unmirrored truth reads the right way round",
+      "got": null
+    },
+    {
+      "check": "sliver",
+      "got": null
+    },
+    {
+      "check": "sliver: the uncut readings leave one",
+      "got": null
+    },
+    {
+      "check": "gross-control",
+      "got": null
+    }
+  ],
+  "controls": [
+    {
+      "got": "Q5 ranks Some(Reading(V6Reading { tangential: Some(Tangential { pair: D6D5, extension: false }), prism: Some(Prism { at: D7, order: ByAxis }) })) first at 0.0001 px along the seam, 0.1250 px the next",
+      "must_fail": "past the search: the planted reading first with what lies past the search free"
+    },
+    {
+      "got": "Q6 is Settled: the simplest of the settled class's 20 members (best 0.13 px, runner-up 0.97 px, σ 0.050 px, 5 of 5 sets)",
+      "must_fail": "rotation-0.3: the row's check on geometry 1 with no lens turned, against its own relative rotation"
+    },
+    {
+      "got": "Q4 is Settled: C (scale 1.00000 with σ 0.00001)",
+      "must_fail": "scale-1.006: the row's check under the calibration the clip was drawn under"
+    },
+    {
+      "got": "Q5 is Settled: V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: Some(Prism { at: D9, order: Interleaved }) } (19.99 px under RadialOnly; best 0.09 px, runner-up 1.33 px, σ 0.050 px, 5 of 5 sets)",
+      "must_fail": "radial-only: the row's check on geometry 1 with its d5 to d12 kept"
+    },
+    {
+      "got": "the rows' turns spread 0.0004050055969728334°",
+      "must_fail": "rolling-shutter: half a frame read from the frames at rest alone"
+    },
+    {
+      "got": "6 frames at rest are in a set",
+      "must_fail": "rolling-shutter: no frame at rest dealt to a set"
+    },
+    {
+      "got": "the slope is 1.5929073110552192 frames",
+      "must_fail": "rolling-shutter: half a frame by regress from the frames at rest alone"
+    },
+    {
+      "got": "a class 0.144° in roll from the planted one meets condition 1, at 2.724 px",
+      "must_fail": "F019: no class far in roll from the planted one meeting condition 1 under a whole degree's allowance"
+    },
+    {
+      "got": "condition 1 fails",
+      "must_fail": "F019: the planted class's condition 1 with no allowance"
+    },
+    {
+      "got": "Tz is Redirect: the reading ranked first puts the wall outside 0.4 to 1.0 m⁻¹, so the translation is to be fitted and AsStored stays until then (CameraCentre ranks first with the sectors' median q -0.67 m⁻¹; best 0.09 px, runner-up 4.88 px, σ 0.050 px, 5 of 5 sets)",
+      "must_fail": "F021: the tz row settling on the negated t"
+    },
+    {
+      "got": "Tz is Redirect: the reading ranked first puts the wall outside 0.4 to 1.0 m⁻¹, so the translation is to be fitted and AsStored stays until then (CameraCentre ranks first with the sectors' median q -0.67 m⁻¹; best 0.09 px, runner-up 4.88 px, σ 0.050 px, 5 of 5 sets)",
+      "must_fail": "F021: the row's check on the negated t"
+    },
+    {
+      "got": "term 0 is 0.2520°, past 0.03° (62 informed bins)",
+      "must_fail": "F026: nothing planted in the seam with one lens flipped alone"
+    },
+    {
+      "got": "the picture is 0.2332 rms from the pattern and 0.0607 from its mirror image",
+      "must_fail": "F026: the mirrored truth reads the right way round"
+    },
+    {
+      "got": "block 0's track sees the middle of its bottom edge Some(102.52486821778176)° off its axis",
+      "must_fail": "sliver: the other 19 readings leave one"
+    }
+  ],
+  "only": null,
+  "profile": "release",
+  "rows": [
+    {
+      "always_settling": "holds",
+      "classes": 122,
+      "decode_s": 0.040254125,
+      "expected": "every rule settles on the planted class, binding, reading and canvas map over the two headings, the scale within 0.1 %",
+      "got": "holds",
+      "informed_bins": 72,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: Some(Prism { at: D9, order: Interleaved }) }"
+      },
+      "ncc": 0.773853053796137,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Reversed is kept (Reversed ranks first; its own rule doesn't hold; best 0.09 px, runner-up 33.32 px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.13447212735784222
+      },
+      "predict_s": 7.060052551,
+      "predicts": 796,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.13447212735784222,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 0.9674829300892176,
+        "settled": true
+      },
+      "rest_s": 1.275270765,
+      "sigma_px": 0.05,
+      "stage_fj_s": 12.694541532,
+      "stage_g_best_binding": "Reversed",
+      "stage_g_s": 0.6061998570000002,
+      "stage_g_shared": false,
+      "strips_s": 6.492851384000001,
+      "survivors": 1152,
+      "truth": "geometry-1/far-a",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.09204906551808692,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.09832704002478909,
+        "settled": false
+      },
+      "unwraps": 90,
+      "wall_s": 14.576012154,
+      "write_s": 1.7432861819999999
+    },
+    {
+      "always_settling": "holds",
+      "classes": 122,
+      "decode_s": 0.034857197,
+      "expected": "every rule settles on the planted class, binding, reading and canvas map over the two headings, the scale within 0.1 %",
+      "got": "holds",
+      "informed_bins": 72,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: Some(Prism { at: D9, order: Interleaved }) }"
+      },
+      "ncc": 0.7804449033376563,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Reversed is kept (Reversed ranks first; its own rule doesn't hold; best 0.09 px, runner-up 33.45 px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.12483517765273996
+      },
+      "predict_s": 6.9325087210000005,
+      "predicts": 774,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.12483517765273996,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 0.93151242493975,
+        "settled": true
+      },
+      "rest_s": 1.280532728,
+      "sigma_px": 0.05,
+      "stage_fj_s": 12.217502435,
+      "stage_g_best_binding": "Reversed",
+      "stage_g_s": 0.2350246789999999,
+      "stage_g_shared": true,
+      "strips_s": 6.123689112,
+      "survivors": 1152,
+      "truth": "geometry-1/far-b",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.0861255351843799,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.10694902229921946,
+        "settled": false
+      },
+      "unwraps": 90,
+      "wall_s": 13.733059842,
+      "write_s": 1.69834872
+    },
+    {
+      "always_settling": "holds",
+      "classes": 12,
+      "decode_s": 0.036392201,
+      "expected": "the gross class, the relative roll, the binding and the reading settle, the fine class open",
+      "got": "holds",
+      "informed_bins": 62,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: Some(Prism { at: D9, order: Interleaved }) }"
+      },
+      "ncc": 0.7736524153466171,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Reversed is kept (Reversed ranks first; its own rule doesn't hold; best 0.08 px, runner-up 24.87 px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.08403446118476222
+      },
+      "predict_s": 13.157911775,
+      "predicts": 1556,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.08403446118476222,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 0.9907653523779298,
+        "settled": true
+      },
+      "rest_s": 1.120983095,
+      "sigma_px": 0.05,
+      "stage_fj_s": 19.828531846,
+      "stage_g_best_binding": "Reversed",
+      "stage_g_s": 0.25377519000000004,
+      "stage_g_shared": true,
+      "strips_s": 6.294859113,
+      "survivors": 1152,
+      "truth": "geometry-1/near",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.08399364338602572,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.19586441592785647,
+        "settled": false
+      },
+      "unwraps": 110,
+      "wall_s": 21.203290131,
+      "write_s": 1.7911771509999999
+    },
+    {
+      "always_settling": "holds",
+      "classes": 122,
+      "decode_s": 0.032393409,
+      "expected": "every rule settles on the planted class, binding, reading and canvas map over the two headings, the scale within 0.1 %",
+      "got": "holds",
+      "informed_bins": 71,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: None }"
+      },
+      "ncc": 0.7358100374438694,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Reversed is kept (Reversed ranks first; its own rule doesn't hold; best 0.08 px, runner-up 30.43 px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.14224874851356983
+      },
+      "predict_s": 6.813641883000001,
+      "predicts": 811,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.14224874851356983,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 1.0389657273872168,
+        "settled": true
+      },
+      "rest_s": 1.130964103,
+      "sigma_px": 0.05,
+      "stage_fj_s": 11.868468557,
+      "stage_g_best_binding": "Direct",
+      "stage_g_s": 0.580694518,
+      "stage_g_shared": false,
+      "strips_s": 5.765982046,
+      "survivors": 1152,
+      "truth": "geometry-2/far-a",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.08372254199170165,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.09776702966057352,
+        "settled": false
+      },
+      "unwraps": 100,
+      "wall_s": 13.580127178,
+      "write_s": 1.69922232
+    },
+    {
+      "always_settling": "holds",
+      "classes": 122,
+      "decode_s": 0.036081246,
+      "expected": "every rule settles on the planted class, binding, reading and canvas map over the two headings, the scale within 0.1 %",
+      "got": "holds",
+      "informed_bins": 70,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: None }"
+      },
+      "ncc": 0.7360743910508797,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Reversed is kept (Reversed ranks first; its own rule doesn't hold; best 0.09 px, runner-up 29.16 px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.13091501452496007
+      },
+      "predict_s": 6.731031364000001,
+      "predicts": 797,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.13091501452496007,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 1.0635749849653275,
+        "settled": true
+      },
+      "rest_s": 1.12663397,
+      "sigma_px": 0.05,
+      "stage_fj_s": 11.745599736,
+      "stage_g_best_binding": "Direct",
+      "stage_g_s": 0.2302832319999999,
+      "stage_g_shared": true,
+      "strips_s": 5.734610262,
+      "survivors": 1152,
+      "truth": "geometry-2/far-b",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.09251068570270893,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.11394805289407214,
+        "settled": false
+      },
+      "unwraps": 100,
+      "wall_s": 13.102516938,
+      "write_s": 1.6789625529999999
+    },
+    {
+      "always_settling": "holds",
+      "classes": 11,
+      "decode_s": 0.034543978,
+      "expected": "the gross class, the relative roll, the binding and the reading settle, the fine class open",
+      "got": "holds",
+      "informed_bins": 66,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: None }"
+      },
+      "ncc": 0.8015557032907872,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Reversed is kept (Reversed ranks first; its own rule doesn't hold; best 0.09 px, runner-up 28.02 px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.08823389441757368
+      },
+      "predict_s": 13.37395992,
+      "predicts": 1616,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.08823389441757368,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 1.0566908719410506,
+        "settled": true
+      },
+      "rest_s": 1.116103028,
+      "sigma_px": 0.05,
+      "stage_fj_s": 21.009067636999998,
+      "stage_g_best_binding": "Reversed",
+      "stage_g_s": 0.2265897240000001,
+      "stage_g_shared": true,
+      "strips_s": 7.064310151000001,
+      "survivors": 1152,
+      "truth": "geometry-2/near",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.08637751906063584,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.17022416481004093,
+        "settled": false
+      },
+      "unwraps": 120,
+      "wall_s": 22.351760389,
+      "write_s": 1.6841094220000001
+    },
+    {
+      "always_settling": "holds",
+      "classes": 122,
+      "decode_s": 0.035778778,
+      "expected": "every rule settles on the planted class, binding, reading and canvas map over the two headings, the scale within 0.1 %",
+      "got": "holds",
+      "informed_bins": 67,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D6D5, extension: false }), prism: Some(Prism { at: D7, order: Interleaved }) }"
+      },
+      "ncc": 0.78705445320622,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Reversed is kept (Reversed ranks first; its own rule doesn't hold; best 0.10 px, runner-up 31.10 px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.10562850186060371
+      },
+      "predict_s": 6.566734216,
+      "predicts": 750,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.10562850186060371,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 2.9878436864621336,
+        "settled": true
+      },
+      "rest_s": 1.20343229,
+      "sigma_px": 0.05,
+      "stage_fj_s": 11.264551998999998,
+      "stage_g_best_binding": "Reversed",
+      "stage_g_s": 0.273202293,
+      "stage_g_shared": true,
+      "strips_s": 5.4569354290000005,
+      "survivors": 1152,
+      "truth": "geometry-3/far-a",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.10225991896782378,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.12735609463453834,
+        "settled": false
+      },
+      "unwraps": 90,
+      "wall_s": 12.741186582,
+      "write_s": 1.890460559
+    },
+    {
+      "always_settling": "holds",
+      "classes": 122,
+      "decode_s": 0.036795408,
+      "expected": "every rule settles on the planted class, binding, reading and canvas map over the two headings, the scale within 0.1 %",
+      "got": "holds",
+      "informed_bins": 70,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D6D5, extension: false }), prism: Some(Prism { at: D7, order: Interleaved }) }"
+      },
+      "ncc": 0.7866402584193923,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Reversed is kept (Reversed ranks first; its own rule doesn't hold; best 0.09 px, runner-up 31.58 px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.08633379294114138
+      },
+      "predict_s": 6.647442656000001,
+      "predicts": 756,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.08633379294114138,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 3.0081612150384274,
+        "settled": true
+      },
+      "rest_s": 1.213534877,
+      "sigma_px": 0.05,
+      "stage_fj_s": 11.495102192000001,
+      "stage_g_best_binding": "Reversed",
+      "stage_g_s": 0.6945100129999999,
+      "stage_g_shared": true,
+      "strips_s": 5.614307142,
+      "survivors": 1152,
+      "truth": "geometry-3/far-b",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.08718365529800075,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.13631644541257845,
+        "settled": false
+      },
+      "unwraps": 90,
+      "wall_s": 13.403147082,
+      "write_s": 1.821458724
+    },
+    {
+      "always_settling": "holds",
+      "classes": 11,
+      "decode_s": 0.035205211,
+      "expected": "the gross class, the relative roll, the binding and the reading settle, the fine class open",
+      "got": "holds",
+      "informed_bins": 56,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D6D5, extension: false }), prism: Some(Prism { at: D7, order: Interleaved }) }"
+      },
+      "ncc": 0.8030259073582806,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Reversed is kept (Reversed ranks first; its own rule doesn't hold; best 0.09 px, runner-up 29.83 px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.08900927453470424
+      },
+      "predict_s": 11.971891963000001,
+      "predicts": 1482,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.08900927453470424,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 1.7569236321620623,
+        "settled": true
+      },
+      "rest_s": 1.289616803,
+      "sigma_px": 0.05,
+      "stage_fj_s": 17.927309511,
+      "stage_g_best_binding": "Reversed",
+      "stage_g_s": 0.28354176500000006,
+      "stage_g_shared": true,
+      "strips_s": 5.58627041,
+      "survivors": 1152,
+      "truth": "geometry-3/near",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.08826695395231302,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 0.3910807919373975,
+        "settled": true
+      },
+      "unwraps": 90,
+      "wall_s": 19.500468079,
+      "write_s": 1.736643925
+    },
+    {
+      "always_settling": "holds",
+      "classes": 124,
+      "decode_s": 0.036472611,
+      "expected": "every rule settles on the planted class, binding, reading and canvas map over the two headings, the scale within 0.1 %",
+      "got": "holds",
+      "informed_bins": 42,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: Some(Prism { at: D9, order: ByAxis }) }"
+      },
+      "ncc": 0.8127335605181971,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Direct is kept (Direct ranks first; its own rule doesn't hold; best 0.08 px, runner-up NaN px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.1027194002410681
+      },
+      "predict_s": 17.170899146,
+      "predicts": 1955,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.1027194002410681,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 1.4113525370000963,
+        "settled": true
+      },
+      "rest_s": 1.224782325,
+      "sigma_px": 0.05,
+      "stage_fj_s": 43.227217346,
+      "stage_g_best_binding": "Direct",
+      "stage_g_s": 0.29154266400000006,
+      "stage_g_shared": true,
+      "strips_s": 29.575602434,
+      "survivors": 1152,
+      "truth": "geometry-4/far-a",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.07967943001942762,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.26503403517872104,
+        "settled": false
+      },
+      "unwraps": 690,
+      "wall_s": 44.743542335,
+      "write_s": 1.736814164
+    },
+    {
+      "always_settling": "holds",
+      "classes": 124,
+      "decode_s": 0.034242382,
+      "expected": "every rule settles on the planted class, binding, reading and canvas map over the two headings, the scale within 0.1 %",
+      "got": "holds",
+      "informed_bins": 44,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: Some(Prism { at: D9, order: ByAxis }) }"
+      },
+      "ncc": 0.8202261594056568,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Direct is kept (Direct ranks first; its own rule doesn't hold; best 0.10 px, runner-up NaN px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.11615315855077732
+      },
+      "predict_s": 17.691334034,
+      "predicts": 2005,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.11615315855077732,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 1.428229821658788,
+        "settled": true
+      },
+      "rest_s": 1.119286678,
+      "sigma_px": 0.05,
+      "stage_fj_s": 41.954256701999995,
+      "stage_g_best_binding": "Direct",
+      "stage_g_s": 0.22763066900000006,
+      "stage_g_shared": true,
+      "strips_s": 27.674552882,
+      "survivors": 1152,
+      "truth": "geometry-4/far-b",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.09536969644283208,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.3035002849701704,
+        "settled": false
+      },
+      "unwraps": 720,
+      "wall_s": 43.301174049,
+      "write_s": 1.731862142
+    },
+    {
+      "always_settling": "holds",
+      "classes": 12,
+      "decode_s": 0.036024159,
+      "expected": "the gross class, the relative roll, the binding and the reading settle, the fine class open",
+      "got": "holds",
+      "informed_bins": 21,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: Some(Prism { at: D9, order: ByAxis }) }"
+      },
+      "ncc": 0.7818433075727158,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Direct is kept (Direct ranks first; its own rule doesn't hold; best 0.09 px, runner-up 10.68 px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.09062985683759231
+      },
+      "predict_s": 62.216640511,
+      "predicts": 5914,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.09062985683759231,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 0.8449007004192673,
+        "settled": true
+      },
+      "rest_s": 1.104041833,
+      "sigma_px": 0.05,
+      "stage_fj_s": 26.30391647,
+      "stage_g_best_binding": "Reversed",
+      "stage_g_s": 0.22826817499999996,
+      "stage_g_shared": true,
+      "strips_s": 12.67102558,
+      "survivors": 1118,
+      "truth": "geometry-4/near",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.08534431197466463,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 3.9321985731351337,
+        "settled": true
+      },
+      "unwraps": 250,
+      "wall_s": 27.636226478,
+      "write_s": 1.76658137
+    },
+    {
+      "always_settling": "holds",
+      "classes": 124,
+      "decode_s": 0.033952122,
+      "expected": "every rule settles on the planted class, binding, reading and canvas map over the two headings, the scale within 0.1 %",
+      "got": "holds",
+      "informed_bins": 56,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: None, prism: Some(Prism { at: D7, order: ByAxis }) }"
+      },
+      "ncc": 0.7668307502440367,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Reversed is kept (Reversed ranks first; its own rule doesn't hold; best 0.09 px, runner-up 30.70 px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.11915037276973808
+      },
+      "predict_s": 6.629108944,
+      "predicts": 794,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.11915037276973808,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 1.3163248114221915,
+        "settled": true
+      },
+      "rest_s": 1.124291737,
+      "sigma_px": 0.05,
+      "stage_fj_s": 11.013352777000001,
+      "stage_g_best_binding": "Direct",
+      "stage_g_s": 0.2285479909999999,
+      "stage_g_shared": true,
+      "strips_s": 5.116609789,
+      "survivors": 1152,
+      "truth": "geometry-5/far-a",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.08950048343565162,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.28437114364057703,
+        "settled": false
+      },
+      "unwraps": 90,
+      "wall_s": 12.366192505,
+      "write_s": 1.674216066
+    },
+    {
+      "always_settling": "holds",
+      "classes": 124,
+      "decode_s": 0.035248771,
+      "expected": "every rule settles on the planted class, binding, reading and canvas map over the two headings, the scale within 0.1 %",
+      "got": "holds",
+      "informed_bins": 51,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: None, prism: Some(Prism { at: D7, order: ByAxis }) }"
+      },
+      "ncc": 0.7623425026689841,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Reversed is kept (Reversed ranks first; its own rule doesn't hold; best 0.10 px, runner-up 30.65 px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.12761186596285445
+      },
+      "predict_s": 6.65427233,
+      "predicts": 793,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.12761186596285445,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 1.3802264532881172,
+        "settled": true
+      },
+      "rest_s": 1.1278971979999999,
+      "sigma_px": 0.05,
+      "stage_fj_s": 11.13123332,
+      "stage_g_best_binding": "Direct",
+      "stage_g_s": 0.227721426,
+      "stage_g_shared": true,
+      "strips_s": 5.217441576000001,
+      "survivors": 1152,
+      "truth": "geometry-5/far-b",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.09753086494498778,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.30250410743297657,
+        "settled": false
+      },
+      "unwraps": 90,
+      "wall_s": 12.486851944,
+      "write_s": 1.7223738640000001
+    },
+    {
+      "always_settling": "holds",
+      "classes": 11,
+      "decode_s": 0.033863135,
+      "expected": "the gross class, the relative roll, the binding and the reading settle, the fine class open",
+      "got": "holds",
+      "informed_bins": 38,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: None, prism: Some(Prism { at: D7, order: ByAxis }) }"
+      },
+      "ncc": 0.7397121100393712,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Reversed is kept (Reversed ranks first; its own rule doesn't hold; best 0.10 px, runner-up 25.20 px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.09613688794849215
+      },
+      "predict_s": 11.829503784,
+      "predicts": 1477,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.09613688794849215,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 0.556638687316583,
+        "settled": true
+      },
+      "rest_s": 1.112077816,
+      "sigma_px": 0.05,
+      "stage_fj_s": 17.348125582,
+      "stage_g_best_binding": "Reversed",
+      "stage_g_s": 0.22970710999999988,
+      "stage_g_shared": true,
+      "strips_s": 5.091489643,
+      "survivors": 1152,
+      "truth": "geometry-5/near",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.09647054240729339,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 4.775983127073997,
+        "settled": true
+      },
+      "unwraps": 90,
+      "wall_s": 18.689910508,
+      "write_s": 1.742484836
+    },
+    {
+      "always_settling": "holds",
+      "classes": 124,
+      "decode_s": 0.032564883,
+      "expected": "every rule settles on the planted class, binding, reading and canvas map over the two headings, the scale within 0.1 %",
+      "got": "holds",
+      "informed_bins": 60,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: None, prism: Some(Prism { at: D9, order: ByAxis }) }"
+      },
+      "ncc": 0.8107608548183012,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Direct is kept (Direct ranks first; its own rule doesn't hold; best 0.10 px, runner-up NaN px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.10260084727014407
+      },
+      "predict_s": 19.281980104000002,
+      "predicts": 2249,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.10260084727014407,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 0.9420629291650535,
+        "settled": true
+      },
+      "rest_s": 1.122343583,
+      "sigma_px": 0.05,
+      "stage_fj_s": 64.00353727,
+      "stage_g_best_binding": "Direct",
+      "stage_g_s": 0.23150345900000002,
+      "stage_g_shared": true,
+      "strips_s": 45.314100359,
+      "survivors": 1152,
+      "truth": "geometry-6/far-a",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.09737548883660307,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.17238809220759635,
+        "settled": false
+      },
+      "unwraps": 1330,
+      "wall_s": 65.357384312,
+      "write_s": 1.67683414
+    },
+    {
+      "always_settling": "holds",
+      "classes": 124,
+      "decode_s": 0.034368386,
+      "expected": "every rule settles on the planted class, binding, reading and canvas map over the two headings, the scale within 0.1 %",
+      "got": "holds",
+      "informed_bins": 61,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: None, prism: Some(Prism { at: D9, order: ByAxis }) }"
+      },
+      "ncc": 0.8074926379506877,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Direct is kept (Direct ranks first; its own rule doesn't hold; best 0.09 px, runner-up NaN px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.09671531954914209
+      },
+      "predict_s": 19.140160808,
+      "predicts": 2300,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.09671531954914209,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 0.9599760459255048,
+        "settled": true
+      },
+      "rest_s": 1.120171979,
+      "sigma_px": 0.05,
+      "stage_fj_s": 64.022813362,
+      "stage_g_best_binding": "Direct",
+      "stage_g_s": 0.22842910699999996,
+      "stage_g_shared": true,
+      "strips_s": 45.469646988,
+      "survivors": 1152,
+      "truth": "geometry-6/far-b",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.09298334023218797,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.15502519549020438,
+        "settled": false
+      },
+      "unwraps": 1330,
+      "wall_s": 65.371414448,
+      "write_s": 1.7568532079999999
+    },
+    {
+      "always_settling": "holds",
+      "classes": 12,
+      "decode_s": 0.032186312,
+      "expected": "the gross class, the relative roll, the binding and the reading settle, the fine class open",
+      "got": "holds",
+      "informed_bins": 59,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: None, prism: Some(Prism { at: D9, order: ByAxis }) }"
+      },
+      "ncc": 0.7893680754772069,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Direct is kept (Direct ranks first; its own rule doesn't hold; best 0.08 px, runner-up NaN px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.07535187371373266
+      },
+      "predict_s": 64.557442272,
+      "predicts": 6221,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.07535187371373266,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 0.4963602843203573,
+        "settled": true
+      },
+      "rest_s": 1.1198750610000001,
+      "sigma_px": 0.05,
+      "stage_fj_s": 59.965469367,
+      "stage_g_best_binding": "Direct",
+      "stage_g_s": 0.22671768799999992,
+      "stage_g_shared": true,
+      "strips_s": 40.781325273,
+      "survivors": 1152,
+      "truth": "geometry-6/near",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.07590551304819487,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 6.101145361461702,
+        "settled": true
+      },
+      "unwraps": 770,
+      "wall_s": 61.312062116,
+      "write_s": 1.8114606260000001
+    },
+    {
+      "always_settling": "holds",
+      "classes": 122,
+      "decode_s": 0.032915006,
+      "expected": "no candidate predicts the rotation: Extrinsics::Fitted within 0.05° of the truth's, the entry Fitted",
+      "got": "holds",
+      "informed_bins": 72,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: Some(Prism { at: D9, order: Interleaved }) }"
+      },
+      "ncc": 0.7779515851646293,
+      "never_settling": "holds",
+      "pass": true,
+      "planted_class": null,
+      "predict_s": 10.729479995,
+      "predicts": 1146,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 9.080336287585663,
+        "conditions": [
+          false,
+          false,
+          true
+        ],
+        "runner_up_px": 9.098693114975859,
+        "settled": false
+      },
+      "rest_s": 1.137848448,
+      "sigma_px": 0.05,
+      "stage_fj_s": 15.684037601000002,
+      "stage_g_best_binding": "Reversed",
+      "stage_g_s": 0.23102442999999995,
+      "stage_g_shared": true,
+      "strips_s": 8.020160657,
+      "survivors": 1152,
+      "truth": "rotation-0.3",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.10068346796978316,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.1293235634863813,
+        "settled": false
+      },
+      "unwraps": 140,
+      "wall_s": 17.052910479,
+      "write_s": 1.662324224
+    },
+    {
+      "always_settling": "holds",
+      "classes": 122,
+      "decode_s": 0.033541122,
+      "expected": "Q4 redirects to a fitted canvas map of scale 1.006, and the entry is Fitted",
+      "got": "holds",
+      "informed_bins": 65,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: Some(Prism { at: D9, order: Interleaved }) }"
+      },
+      "ncc": 0.7456766681940676,
+      "never_settling": "holds",
+      "pass": true,
+      "planted_class": null,
+      "predict_s": 7.1958707,
+      "predicts": 797,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.12390393009952011,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 0.9110831770672634,
+        "settled": true
+      },
+      "rest_s": 1.122680945,
+      "sigma_px": 0.05,
+      "stage_fj_s": 12.195033613,
+      "stage_g_best_binding": "Reversed",
+      "stage_g_s": 0.603863423,
+      "stage_g_shared": false,
+      "strips_s": 5.714895373,
+      "survivors": 1152,
+      "truth": "scale-1.006",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.09735418460088535,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.11056233817946245,
+        "settled": false
+      },
+      "unwraps": 100,
+      "wall_s": 13.921577981,
+      "write_s": 1.2580300979999999
+    },
+    {
+      "always_settling": "holds",
+      "classes": 118,
+      "decode_s": 0.03373695,
+      "expected": "Q5 redirects to radial only: d5 to d12 not measurable at the seam",
+      "got": "holds",
+      "informed_bins": 72,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: None, prism: None }"
+      },
+      "ncc": 0.8255552973978024,
+      "never_settling": "holds",
+      "pass": true,
+      "planted_class": null,
+      "predict_s": 1.598502467,
+      "predicts": 285,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.14189596779994165,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 1.0007392350986957,
+        "settled": true
+      },
+      "rest_s": 1.132974819,
+      "sigma_px": 0.05,
+      "stage_fj_s": 2.8870303780000004,
+      "stage_g_best_binding": "Reversed",
+      "stage_g_s": 0.22776731900000002,
+      "stage_g_shared": true,
+      "strips_s": 2.271439985,
+      "survivors": 1072,
+      "truth": "radial-only",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.08950267962527572,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.10346098655218455,
+        "settled": false
+      },
+      "unwraps": 40,
+      "wall_s": 4.247772516,
+      "write_s": 1.7338092600000001
+    },
+    {
+      "always_settling": "Q2b is Settled: Direct (best 0.09 px, runner-up 0.09 px, σ 0.050 px, 3 of 5 sets)",
+      "classes": 84,
+      "decode_s": 0.035108246,
+      "expected": "Q2b redirects: indistinguishable at the seam, Reversed kept",
+      "got": "holds",
+      "informed_bins": 66,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: Some(Prism { at: D9, order: Interleaved }) }"
+      },
+      "ncc": 0.8306763493789162,
+      "never_settling": "holds",
+      "pass": true,
+      "planted_class": null,
+      "predict_s": 5.083837274,
+      "predicts": 628,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.12815169105756252,
+        "conditions": [
+          true,
+          false,
+          false
+        ],
+        "runner_up_px": 0.13612571356130665,
+        "settled": false
+      },
+      "rest_s": 1.130786838,
+      "sigma_px": 0.05,
+      "stage_fj_s": 9.426395973,
+      "stage_g_best_binding": "Reversed",
+      "stage_g_s": 0.58244899,
+      "stage_g_shared": false,
+      "strips_s": 5.1616522840000005,
+      "survivors": 1152,
+      "truth": "binding-common",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.08502781405047266,
+        "conditions": [
+          true,
+          false,
+          false
+        ],
+        "runner_up_px": 0.08502781405047266,
+        "settled": false
+      },
+      "unwraps": 90,
+      "wall_s": 11.139631801,
+      "write_s": 1.732905302
+    },
+    {
+      "always_settling": "holds",
+      "classes": 122,
+      "decode_s": 0.032882123,
+      "expected": "no class settles, or the residual floor redirects",
+      "got": "holds",
+      "informed_bins": 33,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: None, prism: None }"
+      },
+      "ncc": 0.8081604435090723,
+      "never_settling": "holds",
+      "pass": true,
+      "planted_class": null,
+      "predict_s": 3.054064556,
+      "predicts": 477,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 1.5845669379456537,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 1.7343043715655977,
+        "settled": false
+      },
+      "rest_s": 1.115207751,
+      "sigma_px": 0.05,
+      "stage_fj_s": 5.96260258,
+      "stage_g_best_binding": "Direct",
+      "stage_g_s": 0.589706259,
+      "stage_g_shared": false,
+      "strips_s": 3.9796297230000004,
+      "survivors": 1152,
+      "truth": "kb-as-mei",
+      "tz": {
+        "best": "Tz(CameraCentre)",
+        "best_px": 0.48410678103348315,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.48449228213772344,
+        "settled": false
+      },
+      "unwraps": 70,
+      "wall_s": 7.66751659,
+      "write_s": 1.5336413370000002
+    },
+    {
+      "always_settling": "holds",
+      "classes": 122,
+      "decode_s": 0.034218585,
+      "expected": "on the frames at rest, every rule settles on the planted geometry; the moving frames are in no set and give half a frame within 0.1",
+      "got": "holds",
+      "informed_bins": 71,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: Some(Prism { at: D9, order: Interleaved }) }"
+      },
+      "ncc": 0.7771950241717597,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Reversed is kept (Reversed ranks first; its own rule doesn't hold; best 0.08 px, runner-up 32.75 px, σ 0.057 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.12738656063003984
+      },
+      "predict_s": 7.012349075,
+      "predicts": 799,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.12738656063003984,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 0.9426661397308791,
+        "settled": true
+      },
+      "rest_s": 1.133872516,
+      "sigma_px": 0.05735667673546887,
+      "stage_fj_s": 9.600992270999999,
+      "stage_g_best_binding": "Reversed",
+      "stage_g_s": 0.22806722299999982,
+      "stage_g_shared": true,
+      "strips_s": 3.553836419,
+      "survivors": 1152,
+      "truth": "rolling-shutter",
+      "tz": {
+        "best": "Tz(CameraCentre)",
+        "best_px": 0.08212803017271245,
+        "conditions": [
+          true,
+          false,
+          false
+        ],
+        "runner_up_px": 0.0823361486410462,
+        "settled": false
+      },
+      "unwraps": 62,
+      "wall_s": 10.96293201,
+      "write_s": 3.408866642
+    },
+    {
+      "always_settling": "holds",
+      "classes": 11,
+      "decode_s": 0.033193719,
+      "expected": "the gross class, the relative roll, the binding and the reading settle under the clip's allowance, the fine class open, and no class over 0.1° in roll from the planted one meets condition 1",
+      "got": "holds",
+      "informed_bins": 72,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: Some(Prism { at: D9, order: Interleaved }) }"
+      },
+      "ncc": 0.7555848411776428,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Reversed is kept (Reversed ranks first; its own rule doesn't hold; best 0.23 px, runner-up 34.25 px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": null,
+      "predict_s": 11.948883290000001,
+      "predicts": 1319,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.2308091929613143,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 1.265507993297228,
+        "settled": true
+      },
+      "rest_s": 1.135786774,
+      "sigma_px": 0.05,
+      "stage_fj_s": 17.234673315,
+      "stage_g_best_binding": "Reversed",
+      "stage_g_s": 0.24208462499999994,
+      "stage_g_shared": true,
+      "strips_s": 5.1755147500000005,
+      "survivors": 1152,
+      "truth": "f019-wall-clutter",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.23155096902645256,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.25275749506284517,
+        "settled": false
+      },
+      "unwraps": 90,
+      "wall_s": 18.612544714,
+      "write_s": 1.709401122
+    },
+    {
+      "always_settling": "holds",
+      "classes": 12,
+      "decode_s": 0.032233314,
+      "expected": "Tz ranks the camera-centre reading first, and the row settles on it",
+      "got": "holds",
+      "informed_bins": 20,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "CameraCentre",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: Some(Prism { at: D9, order: ByAxis }) }"
+      },
+      "ncc": 0.7762597993719758,
+      "never_settling": "Tz is Redirect: AsStored, not decisive (its own rule doesn't hold; CameraCentre ranks first with the sectors' median q 0.67 m⁻¹; best 0.08 px, runner-up 4.96 px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": null,
+      "predict_s": 24.330262161,
+      "predicts": 2965,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.08697677033705772,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 0.8447543174012059,
+        "settled": true
+      },
+      "rest_s": 1.074444126,
+      "sigma_px": 0.05,
+      "stage_fj_s": 46.989445878,
+      "stage_g_best_binding": "Reversed",
+      "stage_g_s": 0.22723950700000017,
+      "stage_g_shared": true,
+      "strips_s": 22.005635201,
+      "survivors": 1152,
+      "truth": "f021-camera-centre",
+      "tz": {
+        "best": "Tz(CameraCentre)",
+        "best_px": 0.08235578272871841,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 4.95614590560663,
+        "settled": true
+      },
+      "unwraps": 560,
+      "wall_s": 48.291129511,
+      "write_s": 1.6821571739999999
+    },
+    {
+      "always_settling": "holds",
+      "classes": 12,
+      "decode_s": 0.032233314,
+      "expected": "with every rig's t negated, the tz row doesn't settle",
+      "got": "holds",
+      "informed_bins": 20,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "CameraCentre",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: Some(Prism { at: D9, order: ByAxis }) }"
+      },
+      "ncc": 0.7762597993719758,
+      "never_settling": "holds",
+      "pass": true,
+      "planted_class": null,
+      "predict_s": 60.557509711,
+      "predicts": 5965,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.08906969968494388,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 0.9111553691365124,
+        "settled": true
+      },
+      "rest_s": 1.072917628,
+      "sigma_px": 0.05,
+      "stage_fj_s": 33.796365398,
+      "stage_g_best_binding": "Reversed",
+      "stage_g_s": 0.5811044230000002,
+      "stage_g_shared": false,
+      "strips_s": 14.806372431000002,
+      "survivors": 1152,
+      "truth": "f021-camera-centre/negated-t",
+      "tz": {
+        "best": "Tz(CameraCentre)",
+        "best_px": 0.09023297238867473,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 4.883049521005601,
+        "settled": true
+      },
+      "unwraps": 370,
+      "wall_s": 35.450387449,
+      "write_s": 1.6821571739999999
+    },
+    {
+      "always_settling": "holds",
+      "classes": 1,
+      "decode_s": 0.0,
+      "expected": "the gross rule passes on the mirrored truth as on the unmirrored, each rule comes out the same and the entries hold one geometry, the best NCC and the median residual the same within their bounds",
+      "got": "holds",
+      "informed_bins": 72,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: None, prism: None }"
+      },
+      "ncc": 0.7770231648598918,
+      "never_settling": "holds",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.08263181839982162
+      },
+      "predict_s": 0.8152757730000001,
+      "predicts": 77,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.08263181839982162,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": null,
+        "settled": true
+      },
+      "rest_s": 1.08833989,
+      "sigma_px": 0.05,
+      "stage_fj_s": 1.119975711,
+      "stage_g_best_binding": "Direct",
+      "stage_g_s": 0.023027173999999873,
+      "stage_g_shared": true,
+      "strips_s": 1.65132373,
+      "survivors": 1,
+      "truth": "f026-mirrored",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.09257281213293947,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.09257281213294058,
+        "settled": false
+      },
+      "unwraps": 30,
+      "wall_s": 2.231342775,
+      "write_s": 0.065738989
+    }
+  ],
+  "stage_g_plans": {
+    "built": 10,
+    "reused": 43
+  },
+  "tables": {
+    "f019-wall-clutter": {
+      "allowance_deg": 0.12292219534020357,
+      "best_px": 0.2308091929613143,
+      "class_residuals_px": [
+        0.2308091929613143,
+        1.265507993297228,
+        2.7235283338879857,
+        4.555855455636763,
+        6.5649195671369345,
+        7.966473882882289,
+        29.43683366763697,
+        30.409897554173426
+      ],
+      "condition_1_at_allowance_0": false,
+      "conditions": [
+        true,
+        true,
+        true
+      ],
+      "others_at_allowance_1_px_deg": [
+        [
+          1.265507993297228,
+          0.06113716230505067
+        ],
+        [
+          2.7235283338879857,
+          0.1443332105333784
+        ],
+        [
+          4.555855455636763,
+          0.2443215536060877
+        ],
+        [
+          6.5649195671369345,
+          0.3611015350553799
+        ],
+        [
+          7.966473882882289,
+          0.4053103375246938
+        ]
+      ],
+      "others_meeting_condition_1_px_deg": [
+        [
+          1.265507993297228,
+          0.06113716230505067
+        ]
+      ],
+      "sigma_px": 0.05
+    },
+    "f021-camera-centre": {
+      "median_q": 0.6666950351378784,
+      "negated_median_q": -0.6668175907238961,
+      "negated_row": "Err(\"Tz is Redirect: the reading ranked first puts the wall outside 0.4 to 1.0 m⁻¹, so the translation is to be fitted and AsStored stays until then (CameraCentre ranks first with the sectors' median q -0.67 m⁻¹; best 0.09 px, runner-up 4.88 px, σ 0.050 px, 5 of 5 sets)\")",
+      "negated_tz": "Question { id: Tz, best: Some(Tz(CameraCentre)), runner_up: Some(Tz(AsStored)), best_px: 0.09023297238867473, runner_up_px: 4.883049521005601, sigma_px: 0.05, wins: 5, sets: 5, conditions: [true, true, true], allowance_deg: 0.0, settled: true }",
+      "row": "Ok(CameraCentre)",
+      "seed": 4,
+      "tz": "Question { id: Tz, best: Some(Tz(CameraCentre)), runner_up: Some(Tz(AsStored)), best_px: 0.08235578272871841, runner_up_px: 4.95614590560663, sigma_px: 0.05, wins: 5, sets: 5, conditions: [true, true, true], allowance_deg: 0.0, settled: true }"
+    },
+    "f026-mirrored": {
+      "mirrored": {
+        "median_residual_px": 0.0926749380773377,
+        "ncc": 0.7770231648598918,
+        "sigma_px": 0.05,
+        "status": "Settled"
+      },
+      "reflected_in": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "rms_from_grid_and_its_mirror_image": {
+        "mirrored": [
+          0.23320352547799694,
+          0.06069789070268409
+        ],
+        "unmirrored": [
+          0.060704879653523544,
+          0.23319408315210455
+        ]
+      },
+      "rms_from_seamlines_and_its_mirror_image": {
+        "mirrored": [
+          0.2619733442866419,
+          0.05564294798819307
+        ],
+        "unmirrored": [
+          0.05565153724631011,
+          0.26197187303377373
+        ]
+      },
+      "seam_as_rendered": {
+        "informed_bins": 72,
+        "median_ncc": 0.9875251962820653,
+        "terms_deg": [
+          0.0027870362981978927,
+          0.000021835768351261254,
+          -0.000029522977029978257,
+          0.000029463872231468407,
+          0.00009027341196968831,
+          0.0001594966951592509,
+          0.00011122013029840558,
+          0.0003213917975517575
+        ]
+      },
+      "seam_both_flipped": {
+        "informed_bins": 72,
+        "median_ncc": 0.9877435696172245,
+        "terms_deg": [
+          0.002788166697399547,
+          -0.00004440756346055137,
+          -0.00003618706529081733,
+          0.000040285469357182336,
+          -0.00008863551717050661,
+          -0.0002400262933513846,
+          -9.469206690173735e-6,
+          -0.0003143463080087848
+        ]
+      },
+      "seam_one_flipped": "term 0 is 0.2520°, past 0.03° (62 informed bins)",
+      "unmirrored": {
+        "median_residual_px": 0.09202481619385826,
+        "ncc": 0.7770231648598882,
+        "sigma_px": 0.05,
+        "status": "Settled"
+      }
+    },
+    "gross-control": {
+      "grid": {
+        "another_scenes_lens_1": 0.5398386788287741,
+        "own_lens_1": 0.7170002519107395
+      },
+      "seamlines": {
+        "another_scenes_lens_1": -0.6908140014991557,
+        "own_lens_1": 0.7482840867289937
+      }
+    },
+    "kb-as-mei": {
+      "floor": "held (0.47 px, at most 1.5)",
+      "q6": "no candidate predicts the fitted rotation within 0.050° about X, 0.050° about Y and 0.050° about Z, so the extrinsics are the fit's own (best 1.58 px, runner-up 1.73 px, σ 0.050 px, 5 of 5 sets)",
+      "status": "Fitted",
+      "stitchable": true,
+      "usable": "the take is usable"
+    },
+    "past-the-search": [
+      {
+        "class_px": 11.812360677837082,
+        "past_free": false,
+        "q5_best": "Reading(V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: Some(Prism { at: D9, order: Interleaved }) })",
+        "q5_best_along_px": 0.12377209709964121,
+        "q5_runner_up_along_px": 0.40526094499465315,
+        "wall_s": 4.849723495
+      },
+      {
+        "class_px": 11.350368607011921,
+        "past_free": true,
+        "q5_best": "Reading(V6Reading { tangential: Some(Tangential { pair: D6D5, extension: false }), prism: Some(Prism { at: D7, order: ByAxis }) })",
+        "q5_best_along_px": 0.00012680729082249187,
+        "q5_runner_up_along_px": 0.12502106065352037,
+        "wall_s": 2.886389298
+      }
+    ],
+    "rolling-shutter": {
+      "at_rest": [
+        0,
+        5,
+        6,
+        7,
+        8,
+        9
+      ],
+      "moving_frames_in_a_set": 0,
+      "plain_slope_frames": 0.5286331558722233,
+      "regress_frames": [
+        0.5286331558722233,
+        0.058328616022376496
+      ],
+      "regress_rest_frames": [
+        1.5929073110552192,
+        0.513524581089786
+      ],
+      "regression_rows": [
+        {
+          "a1": 0.0008564464314196975,
+          "at_rest": true,
+          "b1": 0.609056471968289,
+          "c0": 0.04522034312126552,
+          "turn_deg": 0.00015575412298089936
+        },
+        {
+          "a1": 0.0009130432957717852,
+          "at_rest": false,
+          "b1": 0.6093919064550447,
+          "c0": 0.04521876315072429,
+          "turn_deg": 0.0435939318428037
+        },
+        {
+          "a1": 0.1613713651044393,
+          "at_rest": false,
+          "b1": 0.608878985494207,
+          "c0": 0.046752887082479,
+          "turn_deg": 0.327281562545075
+        },
+        {
+          "a1": 0.2384446513201177,
+          "at_rest": false,
+          "b1": 0.6077935387109087,
+          "c0": 0.04740787737459219,
+          "turn_deg": 0.5734291261701295
+        },
+        {
+          "a1": 0.3295981026052693,
+          "at_rest": false,
+          "b1": 0.6096038847122593,
+          "c0": 0.04691774091882311,
+          "turn_deg": 0.4597981017173853
+        },
+        {
+          "a1": -0.0015385517903221651,
+          "at_rest": true,
+          "b1": 0.6099094009401258,
+          "c0": 0.045228428688288365,
+          "turn_deg": 0.0013760057174415983
+        },
+        {
+          "a1": -0.0001983664345873883,
+          "at_rest": true,
+          "b1": 0.6092823500773047,
+          "c0": 0.0459115113936817,
+          "turn_deg": 0.00032885048129003484
+        },
+        {
+          "a1": 0.000304991327242245,
+          "at_rest": true,
+          "b1": 0.6096421790722872,
+          "c0": 0.045944564449516535,
+          "turn_deg": 0.0004913146946802944
+        },
+        {
+          "a1": -0.0005353029229961809,
+          "at_rest": true,
+          "b1": 0.6099295533481515,
+          "c0": 0.04599512996695358,
+          "turn_deg": 0.0002519368794849911
+        },
+        {
+          "a1": -0.00014096579582391808,
+          "at_rest": true,
+          "b1": 0.6099231537026159,
+          "c0": 0.04611212449415125,
+          "turn_deg": 0.00041377416266043606
+        }
+      ],
+      "turn_deg": [
+        0.00015575412298089936,
+        0.0435939318428037,
+        0.327281562545075,
+        0.5734291261701295,
+        0.4597981017173853,
+        0.0013760057174415983,
+        0.00032885048129003484,
+        0.0004913146946802944,
+        0.0002519368794849911,
+        0.00041377416266043606
+      ]
+    },
+    "rotation-0.3": {
+      "candidates_of_the_binding": 1152,
+      "nearest_prediction_deg": 0.29999999999999866
+    },
+    "sliver": {
+      "circle_deg": 106.0,
+      "readings": [
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            100.55153849511716,
+            102.52486821778176
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9811676332905083,
+          "median_residual_px": 0.08694342762477225,
+          "reading": "TruthV6 { tangential: None, prism: None }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            101.3516373296631,
+            103.61402318471552
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9804361355518332,
+          "median_residual_px": 0.10566427464134895,
+          "reading": "TruthV6 { tangential: None, prism: Some(Prism { at: D7, order: ByAxis }) }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            100.33799587311817,
+            102.18373454361455
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9805949310223903,
+          "median_residual_px": 0.1025510074282451,
+          "reading": "TruthV6 { tangential: None, prism: Some(Prism { at: D7, order: Interleaved }) }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            102.19301081314684,
+            105.87444431803296
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9802647557495513,
+          "median_residual_px": 0.08870715196579124,
+          "reading": "TruthV6 { tangential: None, prism: Some(Prism { at: D9, order: ByAxis }) }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            100.36826624501482,
+            102.47435595780176
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9805434042795581,
+          "median_residual_px": 0.08891893048511276,
+          "reading": "TruthV6 { tangential: None, prism: Some(Prism { at: D9, order: Interleaved }) }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            100.51578268778971,
+            102.28483810623253
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9803464611056714,
+          "median_residual_px": 0.0903015302633326,
+          "reading": "TruthV6 { tangential: Some(Tangential { pair: D5D6, extension: false }), prism: None }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            101.3114088182192,
+            103.34986838288089
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9808173484953198,
+          "median_residual_px": 0.08639689218005306,
+          "reading": "TruthV6 { tangential: Some(Tangential { pair: D5D6, extension: false }), prism: Some(Prism { at: D7, order: ByAxis }) }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            100.30080278344694,
+            101.94449730639559
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9814504277992397,
+          "median_residual_px": 0.0831997019293558,
+          "reading": "TruthV6 { tangential: Some(Tangential { pair: D5D6, extension: false }), prism: Some(Prism { at: D7, order: Interleaved }) }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            102.15527601409816,
+            105.57719799045643
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9801375950644406,
+          "median_residual_px": 0.09819806506853476,
+          "reading": "TruthV6 { tangential: Some(Tangential { pair: D5D6, extension: false }), prism: Some(Prism { at: D9, order: ByAxis }) }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            100.33562413365347,
+            102.24217844721814
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9804294229791692,
+          "median_residual_px": 0.09480913967050338,
+          "reading": "TruthV6 { tangential: Some(Tangential { pair: D5D6, extension: false }), prism: Some(Prism { at: D9, order: Interleaved }) }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            99.53823924842851,
+            100.99886902640074
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9805842983305515,
+          "median_residual_px": 0.10468116823683332,
+          "reading": "TruthV6 { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: None }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            101.05903058315134,
+            103.93788804072601
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9798998918663557,
+          "median_residual_px": 0.09187582599015556,
+          "reading": "TruthV6 { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: Some(Prism { at: D9, order: ByAxis }) }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            99.37029446852146,
+            100.95643728352424
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9804556182838919,
+          "median_residual_px": 0.08650344182783781,
+          "reading": "TruthV6 { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: Some(Prism { at: D9, order: Interleaved }) }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            100.81861218808,
+            103.05183963546078
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.980667681875714,
+          "median_residual_px": 0.08919289734766214,
+          "reading": "TruthV6 { tangential: Some(Tangential { pair: D6D5, extension: false }), prism: None }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            101.63271109378279,
+            104.18482820193607
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9811121916658421,
+          "median_residual_px": 0.0984588293294586,
+          "reading": "TruthV6 { tangential: Some(Tangential { pair: D6D5, extension: false }), prism: Some(Prism { at: D7, order: ByAxis }) }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            100.60185947195667,
+            102.70102164895516
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9802657800437915,
+          "median_residual_px": 0.10174934127937436,
+          "reading": "TruthV6 { tangential: Some(Tangential { pair: D6D5, extension: false }), prism: Some(Prism { at: D7, order: Interleaved }) }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            102.48840778850622,
+            106.54337132579774
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9802748130020948,
+          "median_residual_px": 0.09540227034147628,
+          "reading": "TruthV6 { tangential: Some(Tangential { pair: D6D5, extension: false }), prism: Some(Prism { at: D9, order: ByAxis }) }",
+          "uncut": true,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            100.63148360073248,
+            102.99598726009489
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9807872030428835,
+          "median_residual_px": 0.09359293891193046,
+          "reading": "TruthV6 { tangential: Some(Tangential { pair: D6D5, extension: false }), prism: Some(Prism { at: D9, order: Interleaved }) }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            100.63719557239587,
+            102.73892310756784
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.98001358159536,
+          "median_residual_px": 0.08655859464540461,
+          "reading": "TruthV6 { tangential: Some(Tangential { pair: D6D5, extension: true }), prism: None }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            102.2765527324885,
+            106.11560286701153
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.980879173786877,
+          "median_residual_px": 0.10131229703832687,
+          "reading": "TruthV6 { tangential: Some(Tangential { pair: D6D5, extension: true }), prism: Some(Prism { at: D9, order: ByAxis }) }",
+          "uncut": true,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            100.44256912533268,
+            102.66499875997552
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9800734295486779,
+          "median_residual_px": 0.1020316448505816,
+          "reading": "TruthV6 { tangential: Some(Tangential { pair: D6D5, extension: true }), prism: Some(Prism { at: D9, order: Interleaved }) }",
+          "uncut": false,
+          "valid_bins": 72
+        }
+      ],
+      "strips_reach_deg": 101.0
+    }
+  },
+  "version": 1,
+  "wall_s": 827.541227485
+}
+test fit_matrix ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 827.56s
+
+==> the matrix's report
+{
+  "checks": [
+    {
+      "check": "past the search: the planted reading ranks first on a group that isn't the camera's",
+      "got": null
+    },
+    {
+      "check": "rotation-0.3: Q6 settled on geometry 1 with no lens turned",
+      "got": null
+    },
+    {
+      "check": "scale-1.006: Q4 settled under the calibration the clip was drawn under",
+      "got": null
+    },
+    {
+      "check": "f026-mirrored: nothing planted in the seam of the pair as rendered",
+      "got": null
+    },
+    {
+      "check": "f026-mirrored: nothing planted in the seam of the pair flipped",
+      "got": null
+    },
+    {
+      "check": "f026-mirrored: the unmirrored truth reads the right way round",
+      "got": null
+    },
+    {
+      "check": "sliver",
+      "got": null
+    },
+    {
+      "check": "sliver: the uncut readings leave one",
+      "got": null
+    },
+    {
+      "check": "gross-control",
+      "got": null
+    }
+  ],
+  "controls": [
+    {
+      "got": "Q5 ranks Some(Reading(V6Reading { tangential: Some(Tangential { pair: D6D5, extension: false }), prism: Some(Prism { at: D7, order: ByAxis }) })) first at 0.0001 px along the seam, 0.1250 px the next",
+      "must_fail": "past the search: the planted reading first with what lies past the search free"
+    },
+    {
+      "got": "Q6 is Settled: the simplest of the settled class's 20 members (best 0.13 px, runner-up 0.97 px, σ 0.050 px, 5 of 5 sets)",
+      "must_fail": "rotation-0.3: the row's check on geometry 1 with no lens turned, against its own relative rotation"
+    },
+    {
+      "got": "Q4 is Settled: C (scale 1.00000 with σ 0.00001)",
+      "must_fail": "scale-1.006: the row's check under the calibration the clip was drawn under"
+    },
+    {
+      "got": "Q5 is Settled: V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: Some(Prism { at: D9, order: Interleaved }) } (19.99 px under RadialOnly; best 0.09 px, runner-up 1.33 px, σ 0.050 px, 5 of 5 sets)",
+      "must_fail": "radial-only: the row's check on geometry 1 with its d5 to d12 kept"
+    },
+    {
+      "got": "the rows' turns spread 0.0004050055969728334°",
+      "must_fail": "rolling-shutter: half a frame read from the frames at rest alone"
+    },
+    {
+      "got": "6 frames at rest are in a set",
+      "must_fail": "rolling-shutter: no frame at rest dealt to a set"
+    },
+    {
+      "got": "the slope is 1.5929073110552192 frames",
+      "must_fail": "rolling-shutter: half a frame by regress from the frames at rest alone"
+    },
+    {
+      "got": "a class 0.144° in roll from the planted one meets condition 1, at 2.724 px",
+      "must_fail": "F019: no class far in roll from the planted one meeting condition 1 under a whole degree's allowance"
+    },
+    {
+      "got": "condition 1 fails",
+      "must_fail": "F019: the planted class's condition 1 with no allowance"
+    },
+    {
+      "got": "Tz is Redirect: the reading ranked first puts the wall outside 0.4 to 1.0 m⁻¹, so the translation is to be fitted and AsStored stays until then (CameraCentre ranks first with the sectors' median q -0.67 m⁻¹; best 0.09 px, runner-up 4.88 px, σ 0.050 px, 5 of 5 sets)",
+      "must_fail": "F021: the tz row settling on the negated t"
+    },
+    {
+      "got": "Tz is Redirect: the reading ranked first puts the wall outside 0.4 to 1.0 m⁻¹, so the translation is to be fitted and AsStored stays until then (CameraCentre ranks first with the sectors' median q -0.67 m⁻¹; best 0.09 px, runner-up 4.88 px, σ 0.050 px, 5 of 5 sets)",
+      "must_fail": "F021: the row's check on the negated t"
+    },
+    {
+      "got": "term 0 is 0.2520°, past 0.03° (62 informed bins)",
+      "must_fail": "F026: nothing planted in the seam with one lens flipped alone"
+    },
+    {
+      "got": "the picture is 0.2332 rms from the pattern and 0.0607 from its mirror image",
+      "must_fail": "F026: the mirrored truth reads the right way round"
+    },
+    {
+      "got": "block 0's track sees the middle of its bottom edge Some(102.52486821778176)° off its axis",
+      "must_fail": "sliver: the other 19 readings leave one"
+    }
+  ],
+  "only": null,
+  "profile": "release",
+  "rows": [
+    {
+      "always_settling": "holds",
+      "classes": 122,
+      "decode_s": 0.040254125,
+      "expected": "every rule settles on the planted class, binding, reading and canvas map over the two headings, the scale within 0.1 %",
+      "got": "holds",
+      "informed_bins": 72,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: Some(Prism { at: D9, order: Interleaved }) }"
+      },
+      "ncc": 0.773853053796137,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Reversed is kept (Reversed ranks first; its own rule doesn't hold; best 0.09 px, runner-up 33.32 px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.13447212735784222
+      },
+      "predict_s": 7.060052551,
+      "predicts": 796,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.13447212735784222,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 0.9674829300892176,
+        "settled": true
+      },
+      "rest_s": 1.275270765,
+      "sigma_px": 0.05,
+      "stage_fj_s": 12.694541532,
+      "stage_g_best_binding": "Reversed",
+      "stage_g_s": 0.6061998570000002,
+      "stage_g_shared": false,
+      "strips_s": 6.492851384000001,
+      "survivors": 1152,
+      "truth": "geometry-1/far-a",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.09204906551808692,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.09832704002478909,
+        "settled": false
+      },
+      "unwraps": 90,
+      "wall_s": 14.576012154,
+      "write_s": 1.7432861819999999
+    },
+    {
+      "always_settling": "holds",
+      "classes": 122,
+      "decode_s": 0.034857197,
+      "expected": "every rule settles on the planted class, binding, reading and canvas map over the two headings, the scale within 0.1 %",
+      "got": "holds",
+      "informed_bins": 72,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: Some(Prism { at: D9, order: Interleaved }) }"
+      },
+      "ncc": 0.7804449033376563,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Reversed is kept (Reversed ranks first; its own rule doesn't hold; best 0.09 px, runner-up 33.45 px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.12483517765273996
+      },
+      "predict_s": 6.9325087210000005,
+      "predicts": 774,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.12483517765273996,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 0.93151242493975,
+        "settled": true
+      },
+      "rest_s": 1.280532728,
+      "sigma_px": 0.05,
+      "stage_fj_s": 12.217502435,
+      "stage_g_best_binding": "Reversed",
+      "stage_g_s": 0.2350246789999999,
+      "stage_g_shared": true,
+      "strips_s": 6.123689112,
+      "survivors": 1152,
+      "truth": "geometry-1/far-b",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.0861255351843799,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.10694902229921946,
+        "settled": false
+      },
+      "unwraps": 90,
+      "wall_s": 13.733059842,
+      "write_s": 1.69834872
+    },
+    {
+      "always_settling": "holds",
+      "classes": 12,
+      "decode_s": 0.036392201,
+      "expected": "the gross class, the relative roll, the binding and the reading settle, the fine class open",
+      "got": "holds",
+      "informed_bins": 62,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: Some(Prism { at: D9, order: Interleaved }) }"
+      },
+      "ncc": 0.7736524153466171,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Reversed is kept (Reversed ranks first; its own rule doesn't hold; best 0.08 px, runner-up 24.87 px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.08403446118476222
+      },
+      "predict_s": 13.157911775,
+      "predicts": 1556,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.08403446118476222,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 0.9907653523779298,
+        "settled": true
+      },
+      "rest_s": 1.120983095,
+      "sigma_px": 0.05,
+      "stage_fj_s": 19.828531846,
+      "stage_g_best_binding": "Reversed",
+      "stage_g_s": 0.25377519000000004,
+      "stage_g_shared": true,
+      "strips_s": 6.294859113,
+      "survivors": 1152,
+      "truth": "geometry-1/near",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.08399364338602572,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.19586441592785647,
+        "settled": false
+      },
+      "unwraps": 110,
+      "wall_s": 21.203290131,
+      "write_s": 1.7911771509999999
+    },
+    {
+      "always_settling": "holds",
+      "classes": 122,
+      "decode_s": 0.032393409,
+      "expected": "every rule settles on the planted class, binding, reading and canvas map over the two headings, the scale within 0.1 %",
+      "got": "holds",
+      "informed_bins": 71,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: None }"
+      },
+      "ncc": 0.7358100374438694,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Reversed is kept (Reversed ranks first; its own rule doesn't hold; best 0.08 px, runner-up 30.43 px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.14224874851356983
+      },
+      "predict_s": 6.813641883000001,
+      "predicts": 811,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.14224874851356983,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 1.0389657273872168,
+        "settled": true
+      },
+      "rest_s": 1.130964103,
+      "sigma_px": 0.05,
+      "stage_fj_s": 11.868468557,
+      "stage_g_best_binding": "Direct",
+      "stage_g_s": 0.580694518,
+      "stage_g_shared": false,
+      "strips_s": 5.765982046,
+      "survivors": 1152,
+      "truth": "geometry-2/far-a",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.08372254199170165,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.09776702966057352,
+        "settled": false
+      },
+      "unwraps": 100,
+      "wall_s": 13.580127178,
+      "write_s": 1.69922232
+    },
+    {
+      "always_settling": "holds",
+      "classes": 122,
+      "decode_s": 0.036081246,
+      "expected": "every rule settles on the planted class, binding, reading and canvas map over the two headings, the scale within 0.1 %",
+      "got": "holds",
+      "informed_bins": 70,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: None }"
+      },
+      "ncc": 0.7360743910508797,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Reversed is kept (Reversed ranks first; its own rule doesn't hold; best 0.09 px, runner-up 29.16 px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.13091501452496007
+      },
+      "predict_s": 6.731031364000001,
+      "predicts": 797,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.13091501452496007,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 1.0635749849653275,
+        "settled": true
+      },
+      "rest_s": 1.12663397,
+      "sigma_px": 0.05,
+      "stage_fj_s": 11.745599736,
+      "stage_g_best_binding": "Direct",
+      "stage_g_s": 0.2302832319999999,
+      "stage_g_shared": true,
+      "strips_s": 5.734610262,
+      "survivors": 1152,
+      "truth": "geometry-2/far-b",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.09251068570270893,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.11394805289407214,
+        "settled": false
+      },
+      "unwraps": 100,
+      "wall_s": 13.102516938,
+      "write_s": 1.6789625529999999
+    },
+    {
+      "always_settling": "holds",
+      "classes": 11,
+      "decode_s": 0.034543978,
+      "expected": "the gross class, the relative roll, the binding and the reading settle, the fine class open",
+      "got": "holds",
+      "informed_bins": 66,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: None }"
+      },
+      "ncc": 0.8015557032907872,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Reversed is kept (Reversed ranks first; its own rule doesn't hold; best 0.09 px, runner-up 28.02 px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.08823389441757368
+      },
+      "predict_s": 13.37395992,
+      "predicts": 1616,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.08823389441757368,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 1.0566908719410506,
+        "settled": true
+      },
+      "rest_s": 1.116103028,
+      "sigma_px": 0.05,
+      "stage_fj_s": 21.009067636999998,
+      "stage_g_best_binding": "Reversed",
+      "stage_g_s": 0.2265897240000001,
+      "stage_g_shared": true,
+      "strips_s": 7.064310151000001,
+      "survivors": 1152,
+      "truth": "geometry-2/near",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.08637751906063584,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.17022416481004093,
+        "settled": false
+      },
+      "unwraps": 120,
+      "wall_s": 22.351760389,
+      "write_s": 1.6841094220000001
+    },
+    {
+      "always_settling": "holds",
+      "classes": 122,
+      "decode_s": 0.035778778,
+      "expected": "every rule settles on the planted class, binding, reading and canvas map over the two headings, the scale within 0.1 %",
+      "got": "holds",
+      "informed_bins": 67,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D6D5, extension: false }), prism: Some(Prism { at: D7, order: Interleaved }) }"
+      },
+      "ncc": 0.78705445320622,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Reversed is kept (Reversed ranks first; its own rule doesn't hold; best 0.10 px, runner-up 31.10 px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.10562850186060371
+      },
+      "predict_s": 6.566734216,
+      "predicts": 750,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.10562850186060371,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 2.9878436864621336,
+        "settled": true
+      },
+      "rest_s": 1.20343229,
+      "sigma_px": 0.05,
+      "stage_fj_s": 11.264551998999998,
+      "stage_g_best_binding": "Reversed",
+      "stage_g_s": 0.273202293,
+      "stage_g_shared": true,
+      "strips_s": 5.4569354290000005,
+      "survivors": 1152,
+      "truth": "geometry-3/far-a",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.10225991896782378,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.12735609463453834,
+        "settled": false
+      },
+      "unwraps": 90,
+      "wall_s": 12.741186582,
+      "write_s": 1.890460559
+    },
+    {
+      "always_settling": "holds",
+      "classes": 122,
+      "decode_s": 0.036795408,
+      "expected": "every rule settles on the planted class, binding, reading and canvas map over the two headings, the scale within 0.1 %",
+      "got": "holds",
+      "informed_bins": 70,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D6D5, extension: false }), prism: Some(Prism { at: D7, order: Interleaved }) }"
+      },
+      "ncc": 0.7866402584193923,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Reversed is kept (Reversed ranks first; its own rule doesn't hold; best 0.09 px, runner-up 31.58 px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.08633379294114138
+      },
+      "predict_s": 6.647442656000001,
+      "predicts": 756,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.08633379294114138,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 3.0081612150384274,
+        "settled": true
+      },
+      "rest_s": 1.213534877,
+      "sigma_px": 0.05,
+      "stage_fj_s": 11.495102192000001,
+      "stage_g_best_binding": "Reversed",
+      "stage_g_s": 0.6945100129999999,
+      "stage_g_shared": true,
+      "strips_s": 5.614307142,
+      "survivors": 1152,
+      "truth": "geometry-3/far-b",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.08718365529800075,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.13631644541257845,
+        "settled": false
+      },
+      "unwraps": 90,
+      "wall_s": 13.403147082,
+      "write_s": 1.821458724
+    },
+    {
+      "always_settling": "holds",
+      "classes": 11,
+      "decode_s": 0.035205211,
+      "expected": "the gross class, the relative roll, the binding and the reading settle, the fine class open",
+      "got": "holds",
+      "informed_bins": 56,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D6D5, extension: false }), prism: Some(Prism { at: D7, order: Interleaved }) }"
+      },
+      "ncc": 0.8030259073582806,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Reversed is kept (Reversed ranks first; its own rule doesn't hold; best 0.09 px, runner-up 29.83 px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.08900927453470424
+      },
+      "predict_s": 11.971891963000001,
+      "predicts": 1482,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.08900927453470424,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 1.7569236321620623,
+        "settled": true
+      },
+      "rest_s": 1.289616803,
+      "sigma_px": 0.05,
+      "stage_fj_s": 17.927309511,
+      "stage_g_best_binding": "Reversed",
+      "stage_g_s": 0.28354176500000006,
+      "stage_g_shared": true,
+      "strips_s": 5.58627041,
+      "survivors": 1152,
+      "truth": "geometry-3/near",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.08826695395231302,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 0.3910807919373975,
+        "settled": true
+      },
+      "unwraps": 90,
+      "wall_s": 19.500468079,
+      "write_s": 1.736643925
+    },
+    {
+      "always_settling": "holds",
+      "classes": 124,
+      "decode_s": 0.036472611,
+      "expected": "every rule settles on the planted class, binding, reading and canvas map over the two headings, the scale within 0.1 %",
+      "got": "holds",
+      "informed_bins": 42,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: Some(Prism { at: D9, order: ByAxis }) }"
+      },
+      "ncc": 0.8127335605181971,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Direct is kept (Direct ranks first; its own rule doesn't hold; best 0.08 px, runner-up NaN px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.1027194002410681
+      },
+      "predict_s": 17.170899146,
+      "predicts": 1955,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.1027194002410681,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 1.4113525370000963,
+        "settled": true
+      },
+      "rest_s": 1.224782325,
+      "sigma_px": 0.05,
+      "stage_fj_s": 43.227217346,
+      "stage_g_best_binding": "Direct",
+      "stage_g_s": 0.29154266400000006,
+      "stage_g_shared": true,
+      "strips_s": 29.575602434,
+      "survivors": 1152,
+      "truth": "geometry-4/far-a",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.07967943001942762,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.26503403517872104,
+        "settled": false
+      },
+      "unwraps": 690,
+      "wall_s": 44.743542335,
+      "write_s": 1.736814164
+    },
+    {
+      "always_settling": "holds",
+      "classes": 124,
+      "decode_s": 0.034242382,
+      "expected": "every rule settles on the planted class, binding, reading and canvas map over the two headings, the scale within 0.1 %",
+      "got": "holds",
+      "informed_bins": 44,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: Some(Prism { at: D9, order: ByAxis }) }"
+      },
+      "ncc": 0.8202261594056568,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Direct is kept (Direct ranks first; its own rule doesn't hold; best 0.10 px, runner-up NaN px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.11615315855077732
+      },
+      "predict_s": 17.691334034,
+      "predicts": 2005,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.11615315855077732,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 1.428229821658788,
+        "settled": true
+      },
+      "rest_s": 1.119286678,
+      "sigma_px": 0.05,
+      "stage_fj_s": 41.954256701999995,
+      "stage_g_best_binding": "Direct",
+      "stage_g_s": 0.22763066900000006,
+      "stage_g_shared": true,
+      "strips_s": 27.674552882,
+      "survivors": 1152,
+      "truth": "geometry-4/far-b",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.09536969644283208,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.3035002849701704,
+        "settled": false
+      },
+      "unwraps": 720,
+      "wall_s": 43.301174049,
+      "write_s": 1.731862142
+    },
+    {
+      "always_settling": "holds",
+      "classes": 12,
+      "decode_s": 0.036024159,
+      "expected": "the gross class, the relative roll, the binding and the reading settle, the fine class open",
+      "got": "holds",
+      "informed_bins": 21,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: Some(Prism { at: D9, order: ByAxis }) }"
+      },
+      "ncc": 0.7818433075727158,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Direct is kept (Direct ranks first; its own rule doesn't hold; best 0.09 px, runner-up 10.68 px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.09062985683759231
+      },
+      "predict_s": 62.216640511,
+      "predicts": 5914,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.09062985683759231,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 0.8449007004192673,
+        "settled": true
+      },
+      "rest_s": 1.104041833,
+      "sigma_px": 0.05,
+      "stage_fj_s": 26.30391647,
+      "stage_g_best_binding": "Reversed",
+      "stage_g_s": 0.22826817499999996,
+      "stage_g_shared": true,
+      "strips_s": 12.67102558,
+      "survivors": 1118,
+      "truth": "geometry-4/near",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.08534431197466463,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 3.9321985731351337,
+        "settled": true
+      },
+      "unwraps": 250,
+      "wall_s": 27.636226478,
+      "write_s": 1.76658137
+    },
+    {
+      "always_settling": "holds",
+      "classes": 124,
+      "decode_s": 0.033952122,
+      "expected": "every rule settles on the planted class, binding, reading and canvas map over the two headings, the scale within 0.1 %",
+      "got": "holds",
+      "informed_bins": 56,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: None, prism: Some(Prism { at: D7, order: ByAxis }) }"
+      },
+      "ncc": 0.7668307502440367,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Reversed is kept (Reversed ranks first; its own rule doesn't hold; best 0.09 px, runner-up 30.70 px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.11915037276973808
+      },
+      "predict_s": 6.629108944,
+      "predicts": 794,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.11915037276973808,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 1.3163248114221915,
+        "settled": true
+      },
+      "rest_s": 1.124291737,
+      "sigma_px": 0.05,
+      "stage_fj_s": 11.013352777000001,
+      "stage_g_best_binding": "Direct",
+      "stage_g_s": 0.2285479909999999,
+      "stage_g_shared": true,
+      "strips_s": 5.116609789,
+      "survivors": 1152,
+      "truth": "geometry-5/far-a",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.08950048343565162,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.28437114364057703,
+        "settled": false
+      },
+      "unwraps": 90,
+      "wall_s": 12.366192505,
+      "write_s": 1.674216066
+    },
+    {
+      "always_settling": "holds",
+      "classes": 124,
+      "decode_s": 0.035248771,
+      "expected": "every rule settles on the planted class, binding, reading and canvas map over the two headings, the scale within 0.1 %",
+      "got": "holds",
+      "informed_bins": 51,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: None, prism: Some(Prism { at: D7, order: ByAxis }) }"
+      },
+      "ncc": 0.7623425026689841,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Reversed is kept (Reversed ranks first; its own rule doesn't hold; best 0.10 px, runner-up 30.65 px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.12761186596285445
+      },
+      "predict_s": 6.65427233,
+      "predicts": 793,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.12761186596285445,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 1.3802264532881172,
+        "settled": true
+      },
+      "rest_s": 1.1278971979999999,
+      "sigma_px": 0.05,
+      "stage_fj_s": 11.13123332,
+      "stage_g_best_binding": "Direct",
+      "stage_g_s": 0.227721426,
+      "stage_g_shared": true,
+      "strips_s": 5.217441576000001,
+      "survivors": 1152,
+      "truth": "geometry-5/far-b",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.09753086494498778,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.30250410743297657,
+        "settled": false
+      },
+      "unwraps": 90,
+      "wall_s": 12.486851944,
+      "write_s": 1.7223738640000001
+    },
+    {
+      "always_settling": "holds",
+      "classes": 11,
+      "decode_s": 0.033863135,
+      "expected": "the gross class, the relative roll, the binding and the reading settle, the fine class open",
+      "got": "holds",
+      "informed_bins": 38,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: None, prism: Some(Prism { at: D7, order: ByAxis }) }"
+      },
+      "ncc": 0.7397121100393712,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Reversed is kept (Reversed ranks first; its own rule doesn't hold; best 0.10 px, runner-up 25.20 px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.09613688794849215
+      },
+      "predict_s": 11.829503784,
+      "predicts": 1477,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.09613688794849215,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 0.556638687316583,
+        "settled": true
+      },
+      "rest_s": 1.112077816,
+      "sigma_px": 0.05,
+      "stage_fj_s": 17.348125582,
+      "stage_g_best_binding": "Reversed",
+      "stage_g_s": 0.22970710999999988,
+      "stage_g_shared": true,
+      "strips_s": 5.091489643,
+      "survivors": 1152,
+      "truth": "geometry-5/near",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.09647054240729339,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 4.775983127073997,
+        "settled": true
+      },
+      "unwraps": 90,
+      "wall_s": 18.689910508,
+      "write_s": 1.742484836
+    },
+    {
+      "always_settling": "holds",
+      "classes": 124,
+      "decode_s": 0.032564883,
+      "expected": "every rule settles on the planted class, binding, reading and canvas map over the two headings, the scale within 0.1 %",
+      "got": "holds",
+      "informed_bins": 60,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: None, prism: Some(Prism { at: D9, order: ByAxis }) }"
+      },
+      "ncc": 0.8107608548183012,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Direct is kept (Direct ranks first; its own rule doesn't hold; best 0.10 px, runner-up NaN px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.10260084727014407
+      },
+      "predict_s": 19.281980104000002,
+      "predicts": 2249,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.10260084727014407,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 0.9420629291650535,
+        "settled": true
+      },
+      "rest_s": 1.122343583,
+      "sigma_px": 0.05,
+      "stage_fj_s": 64.00353727,
+      "stage_g_best_binding": "Direct",
+      "stage_g_s": 0.23150345900000002,
+      "stage_g_shared": true,
+      "strips_s": 45.314100359,
+      "survivors": 1152,
+      "truth": "geometry-6/far-a",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.09737548883660307,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.17238809220759635,
+        "settled": false
+      },
+      "unwraps": 1330,
+      "wall_s": 65.357384312,
+      "write_s": 1.67683414
+    },
+    {
+      "always_settling": "holds",
+      "classes": 124,
+      "decode_s": 0.034368386,
+      "expected": "every rule settles on the planted class, binding, reading and canvas map over the two headings, the scale within 0.1 %",
+      "got": "holds",
+      "informed_bins": 61,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: None, prism: Some(Prism { at: D9, order: ByAxis }) }"
+      },
+      "ncc": 0.8074926379506877,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Direct is kept (Direct ranks first; its own rule doesn't hold; best 0.09 px, runner-up NaN px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.09671531954914209
+      },
+      "predict_s": 19.140160808,
+      "predicts": 2300,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.09671531954914209,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 0.9599760459255048,
+        "settled": true
+      },
+      "rest_s": 1.120171979,
+      "sigma_px": 0.05,
+      "stage_fj_s": 64.022813362,
+      "stage_g_best_binding": "Direct",
+      "stage_g_s": 0.22842910699999996,
+      "stage_g_shared": true,
+      "strips_s": 45.469646988,
+      "survivors": 1152,
+      "truth": "geometry-6/far-b",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.09298334023218797,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.15502519549020438,
+        "settled": false
+      },
+      "unwraps": 1330,
+      "wall_s": 65.371414448,
+      "write_s": 1.7568532079999999
+    },
+    {
+      "always_settling": "holds",
+      "classes": 12,
+      "decode_s": 0.032186312,
+      "expected": "the gross class, the relative roll, the binding and the reading settle, the fine class open",
+      "got": "holds",
+      "informed_bins": 59,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: None, prism: Some(Prism { at: D9, order: ByAxis }) }"
+      },
+      "ncc": 0.7893680754772069,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Direct is kept (Direct ranks first; its own rule doesn't hold; best 0.08 px, runner-up NaN px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.07535187371373266
+      },
+      "predict_s": 64.557442272,
+      "predicts": 6221,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.07535187371373266,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 0.4963602843203573,
+        "settled": true
+      },
+      "rest_s": 1.1198750610000001,
+      "sigma_px": 0.05,
+      "stage_fj_s": 59.965469367,
+      "stage_g_best_binding": "Direct",
+      "stage_g_s": 0.22671768799999992,
+      "stage_g_shared": true,
+      "strips_s": 40.781325273,
+      "survivors": 1152,
+      "truth": "geometry-6/near",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.07590551304819487,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 6.101145361461702,
+        "settled": true
+      },
+      "unwraps": 770,
+      "wall_s": 61.312062116,
+      "write_s": 1.8114606260000001
+    },
+    {
+      "always_settling": "holds",
+      "classes": 122,
+      "decode_s": 0.032915006,
+      "expected": "no candidate predicts the rotation: Extrinsics::Fitted within 0.05° of the truth's, the entry Fitted",
+      "got": "holds",
+      "informed_bins": 72,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: Some(Prism { at: D9, order: Interleaved }) }"
+      },
+      "ncc": 0.7779515851646293,
+      "never_settling": "holds",
+      "pass": true,
+      "planted_class": null,
+      "predict_s": 10.729479995,
+      "predicts": 1146,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 9.080336287585663,
+        "conditions": [
+          false,
+          false,
+          true
+        ],
+        "runner_up_px": 9.098693114975859,
+        "settled": false
+      },
+      "rest_s": 1.137848448,
+      "sigma_px": 0.05,
+      "stage_fj_s": 15.684037601000002,
+      "stage_g_best_binding": "Reversed",
+      "stage_g_s": 0.23102442999999995,
+      "stage_g_shared": true,
+      "strips_s": 8.020160657,
+      "survivors": 1152,
+      "truth": "rotation-0.3",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.10068346796978316,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.1293235634863813,
+        "settled": false
+      },
+      "unwraps": 140,
+      "wall_s": 17.052910479,
+      "write_s": 1.662324224
+    },
+    {
+      "always_settling": "holds",
+      "classes": 122,
+      "decode_s": 0.033541122,
+      "expected": "Q4 redirects to a fitted canvas map of scale 1.006, and the entry is Fitted",
+      "got": "holds",
+      "informed_bins": 65,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: Some(Prism { at: D9, order: Interleaved }) }"
+      },
+      "ncc": 0.7456766681940676,
+      "never_settling": "holds",
+      "pass": true,
+      "planted_class": null,
+      "predict_s": 7.1958707,
+      "predicts": 797,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.12390393009952011,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 0.9110831770672634,
+        "settled": true
+      },
+      "rest_s": 1.122680945,
+      "sigma_px": 0.05,
+      "stage_fj_s": 12.195033613,
+      "stage_g_best_binding": "Reversed",
+      "stage_g_s": 0.603863423,
+      "stage_g_shared": false,
+      "strips_s": 5.714895373,
+      "survivors": 1152,
+      "truth": "scale-1.006",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.09735418460088535,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.11056233817946245,
+        "settled": false
+      },
+      "unwraps": 100,
+      "wall_s": 13.921577981,
+      "write_s": 1.2580300979999999
+    },
+    {
+      "always_settling": "holds",
+      "classes": 118,
+      "decode_s": 0.03373695,
+      "expected": "Q5 redirects to radial only: d5 to d12 not measurable at the seam",
+      "got": "holds",
+      "informed_bins": 72,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: None, prism: None }"
+      },
+      "ncc": 0.8255552973978024,
+      "never_settling": "holds",
+      "pass": true,
+      "planted_class": null,
+      "predict_s": 1.598502467,
+      "predicts": 285,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.14189596779994165,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 1.0007392350986957,
+        "settled": true
+      },
+      "rest_s": 1.132974819,
+      "sigma_px": 0.05,
+      "stage_fj_s": 2.8870303780000004,
+      "stage_g_best_binding": "Reversed",
+      "stage_g_s": 0.22776731900000002,
+      "stage_g_shared": true,
+      "strips_s": 2.271439985,
+      "survivors": 1072,
+      "truth": "radial-only",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.08950267962527572,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.10346098655218455,
+        "settled": false
+      },
+      "unwraps": 40,
+      "wall_s": 4.247772516,
+      "write_s": 1.7338092600000001
+    },
+    {
+      "always_settling": "Q2b is Settled: Direct (best 0.09 px, runner-up 0.09 px, σ 0.050 px, 3 of 5 sets)",
+      "classes": 84,
+      "decode_s": 0.035108246,
+      "expected": "Q2b redirects: indistinguishable at the seam, Reversed kept",
+      "got": "holds",
+      "informed_bins": 66,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: Some(Prism { at: D9, order: Interleaved }) }"
+      },
+      "ncc": 0.8306763493789162,
+      "never_settling": "holds",
+      "pass": true,
+      "planted_class": null,
+      "predict_s": 5.083837274,
+      "predicts": 628,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.12815169105756252,
+        "conditions": [
+          true,
+          false,
+          false
+        ],
+        "runner_up_px": 0.13612571356130665,
+        "settled": false
+      },
+      "rest_s": 1.130786838,
+      "sigma_px": 0.05,
+      "stage_fj_s": 9.426395973,
+      "stage_g_best_binding": "Reversed",
+      "stage_g_s": 0.58244899,
+      "stage_g_shared": false,
+      "strips_s": 5.1616522840000005,
+      "survivors": 1152,
+      "truth": "binding-common",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.08502781405047266,
+        "conditions": [
+          true,
+          false,
+          false
+        ],
+        "runner_up_px": 0.08502781405047266,
+        "settled": false
+      },
+      "unwraps": 90,
+      "wall_s": 11.139631801,
+      "write_s": 1.732905302
+    },
+    {
+      "always_settling": "holds",
+      "classes": 122,
+      "decode_s": 0.032882123,
+      "expected": "no class settles, or the residual floor redirects",
+      "got": "holds",
+      "informed_bins": 33,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: None, prism: None }"
+      },
+      "ncc": 0.8081604435090723,
+      "never_settling": "holds",
+      "pass": true,
+      "planted_class": null,
+      "predict_s": 3.054064556,
+      "predicts": 477,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 1.5845669379456537,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 1.7343043715655977,
+        "settled": false
+      },
+      "rest_s": 1.115207751,
+      "sigma_px": 0.05,
+      "stage_fj_s": 5.96260258,
+      "stage_g_best_binding": "Direct",
+      "stage_g_s": 0.589706259,
+      "stage_g_shared": false,
+      "strips_s": 3.9796297230000004,
+      "survivors": 1152,
+      "truth": "kb-as-mei",
+      "tz": {
+        "best": "Tz(CameraCentre)",
+        "best_px": 0.48410678103348315,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.48449228213772344,
+        "settled": false
+      },
+      "unwraps": 70,
+      "wall_s": 7.66751659,
+      "write_s": 1.5336413370000002
+    },
+    {
+      "always_settling": "holds",
+      "classes": 122,
+      "decode_s": 0.034218585,
+      "expected": "on the frames at rest, every rule settles on the planted geometry; the moving frames are in no set and give half a frame within 0.1",
+      "got": "holds",
+      "informed_bins": 71,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: Some(Prism { at: D9, order: Interleaved }) }"
+      },
+      "ncc": 0.7771950241717597,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Reversed is kept (Reversed ranks first; its own rule doesn't hold; best 0.08 px, runner-up 32.75 px, σ 0.057 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.12738656063003984
+      },
+      "predict_s": 7.012349075,
+      "predicts": 799,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.12738656063003984,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 0.9426661397308791,
+        "settled": true
+      },
+      "rest_s": 1.133872516,
+      "sigma_px": 0.05735667673546887,
+      "stage_fj_s": 9.600992270999999,
+      "stage_g_best_binding": "Reversed",
+      "stage_g_s": 0.22806722299999982,
+      "stage_g_shared": true,
+      "strips_s": 3.553836419,
+      "survivors": 1152,
+      "truth": "rolling-shutter",
+      "tz": {
+        "best": "Tz(CameraCentre)",
+        "best_px": 0.08212803017271245,
+        "conditions": [
+          true,
+          false,
+          false
+        ],
+        "runner_up_px": 0.0823361486410462,
+        "settled": false
+      },
+      "unwraps": 62,
+      "wall_s": 10.96293201,
+      "write_s": 3.408866642
+    },
+    {
+      "always_settling": "holds",
+      "classes": 11,
+      "decode_s": 0.033193719,
+      "expected": "the gross class, the relative roll, the binding and the reading settle under the clip's allowance, the fine class open, and no class over 0.1° in roll from the planted one meets condition 1",
+      "got": "holds",
+      "informed_bins": 72,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: Some(Prism { at: D9, order: Interleaved }) }"
+      },
+      "ncc": 0.7555848411776428,
+      "never_settling": "Q2b is Open: best of 2, not decisive, and the fit's own Reversed is kept (Reversed ranks first; its own rule doesn't hold; best 0.23 px, runner-up 34.25 px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": null,
+      "predict_s": 11.948883290000001,
+      "predicts": 1319,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.2308091929613143,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 1.265507993297228,
+        "settled": true
+      },
+      "rest_s": 1.135786774,
+      "sigma_px": 0.05,
+      "stage_fj_s": 17.234673315,
+      "stage_g_best_binding": "Reversed",
+      "stage_g_s": 0.24208462499999994,
+      "stage_g_shared": true,
+      "strips_s": 5.1755147500000005,
+      "survivors": 1152,
+      "truth": "f019-wall-clutter",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.23155096902645256,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.25275749506284517,
+        "settled": false
+      },
+      "unwraps": 90,
+      "wall_s": 18.612544714,
+      "write_s": 1.709401122
+    },
+    {
+      "always_settling": "holds",
+      "classes": 12,
+      "decode_s": 0.032233314,
+      "expected": "Tz ranks the camera-centre reading first, and the row settles on it",
+      "got": "holds",
+      "informed_bins": 20,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "CameraCentre",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: Some(Prism { at: D9, order: ByAxis }) }"
+      },
+      "ncc": 0.7762597993719758,
+      "never_settling": "Tz is Redirect: AsStored, not decisive (its own rule doesn't hold; CameraCentre ranks first with the sectors' median q 0.67 m⁻¹; best 0.08 px, runner-up 4.96 px, σ 0.050 px, 5 of 5 sets)",
+      "pass": true,
+      "planted_class": null,
+      "predict_s": 24.330262161,
+      "predicts": 2965,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.08697677033705772,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 0.8447543174012059,
+        "settled": true
+      },
+      "rest_s": 1.074444126,
+      "sigma_px": 0.05,
+      "stage_fj_s": 46.989445878,
+      "stage_g_best_binding": "Reversed",
+      "stage_g_s": 0.22723950700000017,
+      "stage_g_shared": true,
+      "strips_s": 22.005635201,
+      "survivors": 1152,
+      "truth": "f021-camera-centre",
+      "tz": {
+        "best": "Tz(CameraCentre)",
+        "best_px": 0.08235578272871841,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 4.95614590560663,
+        "settled": true
+      },
+      "unwraps": 560,
+      "wall_s": 48.291129511,
+      "write_s": 1.6821571739999999
+    },
+    {
+      "always_settling": "holds",
+      "classes": 12,
+      "decode_s": 0.032233314,
+      "expected": "with every rig's t negated, the tz row doesn't settle",
+      "got": "holds",
+      "informed_bins": 20,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "CameraCentre",
+        "v6": "V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: Some(Prism { at: D9, order: ByAxis }) }"
+      },
+      "ncc": 0.7762597993719758,
+      "never_settling": "holds",
+      "pass": true,
+      "planted_class": null,
+      "predict_s": 60.557509711,
+      "predicts": 5965,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.08906969968494388,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 0.9111553691365124,
+        "settled": true
+      },
+      "rest_s": 1.072917628,
+      "sigma_px": 0.05,
+      "stage_fj_s": 33.796365398,
+      "stage_g_best_binding": "Reversed",
+      "stage_g_s": 0.5811044230000002,
+      "stage_g_shared": false,
+      "strips_s": 14.806372431000002,
+      "survivors": 1152,
+      "truth": "f021-camera-centre/negated-t",
+      "tz": {
+        "best": "Tz(CameraCentre)",
+        "best_px": 0.09023297238867473,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": 4.883049521005601,
+        "settled": true
+      },
+      "unwraps": 370,
+      "wall_s": 35.450387449,
+      "write_s": 1.6821571739999999
+    },
+    {
+      "always_settling": "holds",
+      "classes": 1,
+      "decode_s": 0.0,
+      "expected": "the gross rule passes on the mirrored truth as on the unmirrored, each rule comes out the same and the entries hold one geometry, the best NCC and the median residual the same within their bounds",
+      "got": "holds",
+      "informed_bins": 72,
+      "judged_under": {
+        "generation": "V6",
+        "tz": "AsStored",
+        "v6": "V6Reading { tangential: None, prism: None }"
+      },
+      "ncc": 0.7770231648598918,
+      "never_settling": "holds",
+      "pass": true,
+      "planted_class": {
+        "rank": 0,
+        "residual_px": 0.08263181839982162
+      },
+      "predict_s": 0.8152757730000001,
+      "predicts": 77,
+      "q6": {
+        "best": "Class(0)",
+        "best_px": 0.08263181839982162,
+        "conditions": [
+          true,
+          true,
+          true
+        ],
+        "runner_up_px": null,
+        "settled": true
+      },
+      "rest_s": 1.08833989,
+      "sigma_px": 0.05,
+      "stage_fj_s": 1.119975711,
+      "stage_g_best_binding": "Direct",
+      "stage_g_s": 0.023027173999999873,
+      "stage_g_shared": true,
+      "strips_s": 1.65132373,
+      "survivors": 1,
+      "truth": "f026-mirrored",
+      "tz": {
+        "best": "Tz(AsStored)",
+        "best_px": 0.09257281213293947,
+        "conditions": [
+          true,
+          false,
+          true
+        ],
+        "runner_up_px": 0.09257281213294058,
+        "settled": false
+      },
+      "unwraps": 30,
+      "wall_s": 2.231342775,
+      "write_s": 0.065738989
+    }
+  ],
+  "stage_g_plans": {
+    "built": 10,
+    "reused": 43
+  },
+  "tables": {
+    "f019-wall-clutter": {
+      "allowance_deg": 0.12292219534020357,
+      "best_px": 0.2308091929613143,
+      "class_residuals_px": [
+        0.2308091929613143,
+        1.265507993297228,
+        2.7235283338879857,
+        4.555855455636763,
+        6.5649195671369345,
+        7.966473882882289,
+        29.43683366763697,
+        30.409897554173426
+      ],
+      "condition_1_at_allowance_0": false,
+      "conditions": [
+        true,
+        true,
+        true
+      ],
+      "others_at_allowance_1_px_deg": [
+        [
+          1.265507993297228,
+          0.06113716230505067
+        ],
+        [
+          2.7235283338879857,
+          0.1443332105333784
+        ],
+        [
+          4.555855455636763,
+          0.2443215536060877
+        ],
+        [
+          6.5649195671369345,
+          0.3611015350553799
+        ],
+        [
+          7.966473882882289,
+          0.4053103375246938
+        ]
+      ],
+      "others_meeting_condition_1_px_deg": [
+        [
+          1.265507993297228,
+          0.06113716230505067
+        ]
+      ],
+      "sigma_px": 0.05
+    },
+    "f021-camera-centre": {
+      "median_q": 0.6666950351378784,
+      "negated_median_q": -0.6668175907238961,
+      "negated_row": "Err(\"Tz is Redirect: the reading ranked first puts the wall outside 0.4 to 1.0 m⁻¹, so the translation is to be fitted and AsStored stays until then (CameraCentre ranks first with the sectors' median q -0.67 m⁻¹; best 0.09 px, runner-up 4.88 px, σ 0.050 px, 5 of 5 sets)\")",
+      "negated_tz": "Question { id: Tz, best: Some(Tz(CameraCentre)), runner_up: Some(Tz(AsStored)), best_px: 0.09023297238867473, runner_up_px: 4.883049521005601, sigma_px: 0.05, wins: 5, sets: 5, conditions: [true, true, true], allowance_deg: 0.0, settled: true }",
+      "row": "Ok(CameraCentre)",
+      "seed": 4,
+      "tz": "Question { id: Tz, best: Some(Tz(CameraCentre)), runner_up: Some(Tz(AsStored)), best_px: 0.08235578272871841, runner_up_px: 4.95614590560663, sigma_px: 0.05, wins: 5, sets: 5, conditions: [true, true, true], allowance_deg: 0.0, settled: true }"
+    },
+    "f026-mirrored": {
+      "mirrored": {
+        "median_residual_px": 0.0926749380773377,
+        "ncc": 0.7770231648598918,
+        "sigma_px": 0.05,
+        "status": "Settled"
+      },
+      "reflected_in": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "rms_from_grid_and_its_mirror_image": {
+        "mirrored": [
+          0.23320352547799694,
+          0.06069789070268409
+        ],
+        "unmirrored": [
+          0.060704879653523544,
+          0.23319408315210455
+        ]
+      },
+      "rms_from_seamlines_and_its_mirror_image": {
+        "mirrored": [
+          0.2619733442866419,
+          0.05564294798819307
+        ],
+        "unmirrored": [
+          0.05565153724631011,
+          0.26197187303377373
+        ]
+      },
+      "seam_as_rendered": {
+        "informed_bins": 72,
+        "median_ncc": 0.9875251962820653,
+        "terms_deg": [
+          0.0027870362981978927,
+          0.000021835768351261254,
+          -0.000029522977029978257,
+          0.000029463872231468407,
+          0.00009027341196968831,
+          0.0001594966951592509,
+          0.00011122013029840558,
+          0.0003213917975517575
+        ]
+      },
+      "seam_both_flipped": {
+        "informed_bins": 72,
+        "median_ncc": 0.9877435696172245,
+        "terms_deg": [
+          0.002788166697399547,
+          -0.00004440756346055137,
+          -0.00003618706529081733,
+          0.000040285469357182336,
+          -0.00008863551717050661,
+          -0.0002400262933513846,
+          -9.469206690173735e-6,
+          -0.0003143463080087848
+        ]
+      },
+      "seam_one_flipped": "term 0 is 0.2520°, past 0.03° (62 informed bins)",
+      "unmirrored": {
+        "median_residual_px": 0.09202481619385826,
+        "ncc": 0.7770231648598882,
+        "sigma_px": 0.05,
+        "status": "Settled"
+      }
+    },
+    "gross-control": {
+      "grid": {
+        "another_scenes_lens_1": 0.5398386788287741,
+        "own_lens_1": 0.7170002519107395
+      },
+      "seamlines": {
+        "another_scenes_lens_1": -0.6908140014991557,
+        "own_lens_1": 0.7482840867289937
+      }
+    },
+    "kb-as-mei": {
+      "floor": "held (0.47 px, at most 1.5)",
+      "q6": "no candidate predicts the fitted rotation within 0.050° about X, 0.050° about Y and 0.050° about Z, so the extrinsics are the fit's own (best 1.58 px, runner-up 1.73 px, σ 0.050 px, 5 of 5 sets)",
+      "status": "Fitted",
+      "stitchable": true,
+      "usable": "the take is usable"
+    },
+    "past-the-search": [
+      {
+        "class_px": 11.812360677837082,
+        "past_free": false,
+        "q5_best": "Reading(V6Reading { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: Some(Prism { at: D9, order: Interleaved }) })",
+        "q5_best_along_px": 0.12377209709964121,
+        "q5_runner_up_along_px": 0.40526094499465315,
+        "wall_s": 4.849723495
+      },
+      {
+        "class_px": 11.350368607011921,
+        "past_free": true,
+        "q5_best": "Reading(V6Reading { tangential: Some(Tangential { pair: D6D5, extension: false }), prism: Some(Prism { at: D7, order: ByAxis }) })",
+        "q5_best_along_px": 0.00012680729082249187,
+        "q5_runner_up_along_px": 0.12502106065352037,
+        "wall_s": 2.886389298
+      }
+    ],
+    "rolling-shutter": {
+      "at_rest": [
+        0,
+        5,
+        6,
+        7,
+        8,
+        9
+      ],
+      "moving_frames_in_a_set": 0,
+      "plain_slope_frames": 0.5286331558722233,
+      "regress_frames": [
+        0.5286331558722233,
+        0.058328616022376496
+      ],
+      "regress_rest_frames": [
+        1.5929073110552192,
+        0.513524581089786
+      ],
+      "regression_rows": [
+        {
+          "a1": 0.0008564464314196975,
+          "at_rest": true,
+          "b1": 0.609056471968289,
+          "c0": 0.04522034312126552,
+          "turn_deg": 0.00015575412298089936
+        },
+        {
+          "a1": 0.0009130432957717852,
+          "at_rest": false,
+          "b1": 0.6093919064550447,
+          "c0": 0.04521876315072429,
+          "turn_deg": 0.0435939318428037
+        },
+        {
+          "a1": 0.1613713651044393,
+          "at_rest": false,
+          "b1": 0.608878985494207,
+          "c0": 0.046752887082479,
+          "turn_deg": 0.327281562545075
+        },
+        {
+          "a1": 0.2384446513201177,
+          "at_rest": false,
+          "b1": 0.6077935387109087,
+          "c0": 0.04740787737459219,
+          "turn_deg": 0.5734291261701295
+        },
+        {
+          "a1": 0.3295981026052693,
+          "at_rest": false,
+          "b1": 0.6096038847122593,
+          "c0": 0.04691774091882311,
+          "turn_deg": 0.4597981017173853
+        },
+        {
+          "a1": -0.0015385517903221651,
+          "at_rest": true,
+          "b1": 0.6099094009401258,
+          "c0": 0.045228428688288365,
+          "turn_deg": 0.0013760057174415983
+        },
+        {
+          "a1": -0.0001983664345873883,
+          "at_rest": true,
+          "b1": 0.6092823500773047,
+          "c0": 0.0459115113936817,
+          "turn_deg": 0.00032885048129003484
+        },
+        {
+          "a1": 0.000304991327242245,
+          "at_rest": true,
+          "b1": 0.6096421790722872,
+          "c0": 0.045944564449516535,
+          "turn_deg": 0.0004913146946802944
+        },
+        {
+          "a1": -0.0005353029229961809,
+          "at_rest": true,
+          "b1": 0.6099295533481515,
+          "c0": 0.04599512996695358,
+          "turn_deg": 0.0002519368794849911
+        },
+        {
+          "a1": -0.00014096579582391808,
+          "at_rest": true,
+          "b1": 0.6099231537026159,
+          "c0": 0.04611212449415125,
+          "turn_deg": 0.00041377416266043606
+        }
+      ],
+      "turn_deg": [
+        0.00015575412298089936,
+        0.0435939318428037,
+        0.327281562545075,
+        0.5734291261701295,
+        0.4597981017173853,
+        0.0013760057174415983,
+        0.00032885048129003484,
+        0.0004913146946802944,
+        0.0002519368794849911,
+        0.00041377416266043606
+      ]
+    },
+    "rotation-0.3": {
+      "candidates_of_the_binding": 1152,
+      "nearest_prediction_deg": 0.29999999999999866
+    },
+    "sliver": {
+      "circle_deg": 106.0,
+      "readings": [
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            100.55153849511716,
+            102.52486821778176
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9811676332905083,
+          "median_residual_px": 0.08694342762477225,
+          "reading": "TruthV6 { tangential: None, prism: None }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            101.3516373296631,
+            103.61402318471552
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9804361355518332,
+          "median_residual_px": 0.10566427464134895,
+          "reading": "TruthV6 { tangential: None, prism: Some(Prism { at: D7, order: ByAxis }) }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            100.33799587311817,
+            102.18373454361455
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9805949310223903,
+          "median_residual_px": 0.1025510074282451,
+          "reading": "TruthV6 { tangential: None, prism: Some(Prism { at: D7, order: Interleaved }) }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            102.19301081314684,
+            105.87444431803296
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9802647557495513,
+          "median_residual_px": 0.08870715196579124,
+          "reading": "TruthV6 { tangential: None, prism: Some(Prism { at: D9, order: ByAxis }) }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            100.36826624501482,
+            102.47435595780176
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9805434042795581,
+          "median_residual_px": 0.08891893048511276,
+          "reading": "TruthV6 { tangential: None, prism: Some(Prism { at: D9, order: Interleaved }) }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            100.51578268778971,
+            102.28483810623253
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9803464611056714,
+          "median_residual_px": 0.0903015302633326,
+          "reading": "TruthV6 { tangential: Some(Tangential { pair: D5D6, extension: false }), prism: None }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            101.3114088182192,
+            103.34986838288089
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9808173484953198,
+          "median_residual_px": 0.08639689218005306,
+          "reading": "TruthV6 { tangential: Some(Tangential { pair: D5D6, extension: false }), prism: Some(Prism { at: D7, order: ByAxis }) }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            100.30080278344694,
+            101.94449730639559
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9814504277992397,
+          "median_residual_px": 0.0831997019293558,
+          "reading": "TruthV6 { tangential: Some(Tangential { pair: D5D6, extension: false }), prism: Some(Prism { at: D7, order: Interleaved }) }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            102.15527601409816,
+            105.57719799045643
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9801375950644406,
+          "median_residual_px": 0.09819806506853476,
+          "reading": "TruthV6 { tangential: Some(Tangential { pair: D5D6, extension: false }), prism: Some(Prism { at: D9, order: ByAxis }) }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            100.33562413365347,
+            102.24217844721814
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9804294229791692,
+          "median_residual_px": 0.09480913967050338,
+          "reading": "TruthV6 { tangential: Some(Tangential { pair: D5D6, extension: false }), prism: Some(Prism { at: D9, order: Interleaved }) }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            99.53823924842851,
+            100.99886902640074
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9805842983305515,
+          "median_residual_px": 0.10468116823683332,
+          "reading": "TruthV6 { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: None }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            101.05903058315134,
+            103.93788804072601
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9798998918663557,
+          "median_residual_px": 0.09187582599015556,
+          "reading": "TruthV6 { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: Some(Prism { at: D9, order: ByAxis }) }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            99.37029446852146,
+            100.95643728352424
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9804556182838919,
+          "median_residual_px": 0.08650344182783781,
+          "reading": "TruthV6 { tangential: Some(Tangential { pair: D5D6, extension: true }), prism: Some(Prism { at: D9, order: Interleaved }) }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            100.81861218808,
+            103.05183963546078
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.980667681875714,
+          "median_residual_px": 0.08919289734766214,
+          "reading": "TruthV6 { tangential: Some(Tangential { pair: D6D5, extension: false }), prism: None }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            101.63271109378279,
+            104.18482820193607
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9811121916658421,
+          "median_residual_px": 0.0984588293294586,
+          "reading": "TruthV6 { tangential: Some(Tangential { pair: D6D5, extension: false }), prism: Some(Prism { at: D7, order: ByAxis }) }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            100.60185947195667,
+            102.70102164895516
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9802657800437915,
+          "median_residual_px": 0.10174934127937436,
+          "reading": "TruthV6 { tangential: Some(Tangential { pair: D6D5, extension: false }), prism: Some(Prism { at: D7, order: Interleaved }) }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            102.48840778850622,
+            106.54337132579774
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9802748130020948,
+          "median_residual_px": 0.09540227034147628,
+          "reading": "TruthV6 { tangential: Some(Tangential { pair: D6D5, extension: false }), prism: Some(Prism { at: D9, order: ByAxis }) }",
+          "uncut": true,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            100.63148360073248,
+            102.99598726009489
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9807872030428835,
+          "median_residual_px": 0.09359293891193046,
+          "reading": "TruthV6 { tangential: Some(Tangential { pair: D6D5, extension: false }), prism: Some(Prism { at: D9, order: Interleaved }) }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            100.63719557239587,
+            102.73892310756784
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.98001358159536,
+          "median_residual_px": 0.08655859464540461,
+          "reading": "TruthV6 { tangential: Some(Tangential { pair: D6D5, extension: true }), prism: None }",
+          "uncut": false,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            102.2765527324885,
+            106.11560286701153
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.980879173786877,
+          "median_residual_px": 0.10131229703832687,
+          "reading": "TruthV6 { tangential: Some(Tangential { pair: D6D5, extension: true }), prism: Some(Prism { at: D9, order: ByAxis }) }",
+          "uncut": true,
+          "valid_bins": 72
+        },
+        {
+          "block_0_track": 1,
+          "bottom_edge_deg_by_track": [
+            100.44256912533268,
+            102.66499875997552
+          ],
+          "informed_bins": 72,
+          "median_ncc": 0.9800734295486779,
+          "median_residual_px": 0.1020316448505816,
+          "reading": "TruthV6 { tangential: Some(Tangential { pair: D6D5, extension: true }), prism: Some(Prism { at: D9, order: Interleaved }) }",
+          "uncut": false,
+          "valid_bins": 72
+        }
+      ],
+      "strips_reach_deg": 101.0
+    }
+  },
+  "version": 1,
+  "wall_s": 827.541227485
+}
+==> written to /home/pat/spherecut/target/fit-matrix/report.json
+==> fit-matrix took 845 s
+==> the heavy set: spherecut-render's fit_recovery, spherecut-cli's rig_fit_e2e
+==> cargo test --release -p spherecut-render --test fit_recovery --color never -- --format pretty
+   Compiling spherecut-render v0.1.0 (/home/pat/spherecut/crates/render)
+    Finished `release` profile [optimized + debuginfo] target(s) in 1.43s
+     Running tests/fit_recovery.rs (target/release/deps/fit_recovery-6d6a620a2a87683c)
+
+running 1 test
+test fit_recovers_planted_geometry has been running for over 60 seconds
+test fit_recovers_planted_geometry ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 65.89s
+
+==> spherecut-render's fit_recovery: passed in 67.5 s
+==> cargo test --release -p spherecut-cli --test rig_fit_e2e --color never -- --format pretty
+   Compiling spherecut-synth v0.1.0 (/home/pat/spherecut/crates/synth)
+   Compiling spherecut-boundary v0.1.0 (/home/pat/spherecut/crates/boundary)
+   Compiling spherecut-cli v0.1.0 (/home/pat/spherecut/crates/cli)
+    Finished `release` profile [optimized + debuginfo] target(s) in 3.00s
+     Running tests/rig_fit_e2e.rs (target/release/deps/rig_fit_e2e-e26ea7fde3bacdd7)
+
+running 1 test
+test rig_fit_reports_a_planted_insv ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 22.41s
+
+==> spherecut-cli's rig_fit_e2e: passed in 25.6 s
+==> the heavy set passed in 93 s

@@ -1,0 +1,336 @@
+{
+  "schema": "spherecut.smoke/1",
+  "ok": true,
+  "result": {
+    "version": "0.1.0",
+    "clip": "/home/pat/spherecut/samples/insta360-x5/VID_20261022_165829_00_008.insv",
+    "seconds": 120.0,
+    "played_s": 32.431650296,
+    "ended": true,
+    "asked": {
+      "decoder": null,
+      "decode_floor_ms": null,
+      "control_ui_waits": false,
+      "raw_lenses": false,
+      "yaw": null
+    },
+    "vaapi_drain": "download",
+    "adapter": {
+      "name": "AMD Radeon RX 7600 (RADV NAVI33)",
+      "vendor": 4098,
+      "device": 29824,
+      "device_type": "DiscreteGpu",
+      "driver": "radv",
+      "driver_info": "Mesa 26.2.7",
+      "cpu": false
+    },
+    "surface_format": "Bgra8Unorm",
+    "scale": 1.5,
+    "native_scale": 1.0,
+    "window": [
+      1912,
+      1136
+    ],
+    "viewer": [
+      1412,
+      680
+    ],
+    "refresh_hz": 59.95,
+    "stitched": true,
+    "raw_view": false,
+    "streams": [
+      {
+        "format": "hevc 3840×3840 nv12 full/709",
+        "fps": 29.97002997002997,
+        "decoder": "vulkan",
+        "fell_back_from": null,
+        "decode": "Vulkan",
+        "decode_ms": {
+          "recorded": 966,
+          "p50": 2.738445,
+          "p95": 3.181156,
+          "p99": 4.526063,
+          "max": 5.219827
+        }
+      },
+      {
+        "format": "hevc 3840×3840 nv12 full/709",
+        "fps": 29.97002997002997,
+        "decoder": "vulkan",
+        "fell_back_from": null,
+        "decode": "Vulkan",
+        "decode_ms": {
+          "recorded": 966,
+          "p50": 0.829859,
+          "p95": 3.053096,
+          "p99": 6.350731,
+          "max": 9.358692
+        }
+      }
+    ],
+    "lock": {
+      "status": "locked",
+      "field": null
+    },
+    "ui": {
+      "frames": 1944,
+      "passes": 1944,
+      "expected": 1944.2774352452002,
+      "presented": 0.9998573067607683,
+      "p50": 16.67769,
+      "p95": 16.98506,
+      "p99": 17.059128,
+      "max": 18.719587,
+      "hitches": 0,
+      "work": {
+        "samples": 1944,
+        "missed": 0,
+        "p50": 0.90878797,
+        "p95": 1.248996,
+        "p99": 1.472416,
+        "max": 2.1298308
+      }
+    },
+    "frames": {
+      "shown": 1930,
+      "dropped": 0,
+      "skipped": 0,
+      "decode_dropped": 0,
+      "unpaired": 0,
+      "pair_resyncs": 0,
+      "expected": 1943.9550626973028
+    },
+    "settled": {
+      "from_s": 1.00317426,
+      "to_s": 32.431650296,
+      "ui": {
+        "frames": 1884,
+        "passes": 1884,
+        "expected": 1884.1371383582,
+        "presented": 0.9999272142375372,
+        "p50": 16.677671,
+        "p95": 16.984587,
+        "p99": 17.056494,
+        "max": 17.68839,
+        "work": {
+          "samples": 1884,
+          "missed": 0,
+          "p50": 0.907305,
+          "p95": 1.243948,
+          "p99": 1.468599,
+          "max": 2.1298308
+        }
+      },
+      "frames": {
+        "shown": 1880,
+        "dropped": 0,
+        "skipped": 0,
+        "decode_dropped": 0,
+        "unpaired": 0,
+        "pair_resyncs": 0,
+        "expected": 1883.8247374225773
+      }
+    },
+    "late": [],
+    "stages": {
+      "convert": {
+        "samples": 0,
+        "missed": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "decode": {
+        "samples": 1928,
+        "missed": 0,
+        "p50": 2.651892,
+        "p95": 3.03398,
+        "p99": 12.069114,
+        "max": 24.029564
+      },
+      "download": {
+        "samples": 1928,
+        "missed": 0,
+        "p50": 0.001432,
+        "p95": 0.003206,
+        "p99": 0.003867,
+        "max": 0.035958
+      },
+      "drain": {
+        "samples": 0,
+        "missed": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "pair_wait": {
+        "samples": 1942,
+        "missed": 0,
+        "p50": 0.0,
+        "p95": 0.0,
+        "p99": 0.0,
+        "max": 0.0
+      },
+      "render_cpu": {
+        "samples": 967,
+        "missed": 0,
+        "p50": 0.022693,
+        "p95": 0.037460998,
+        "p99": 0.156023,
+        "max": 0.23104401
+      },
+      "render_gpu": {
+        "samples": 966,
+        "missed": 0,
+        "p50": 0.36988,
+        "p95": 0.61948,
+        "p99": 0.66524,
+        "max": 0.6696
+      },
+      "shown_interval": {
+        "samples": 964,
+        "missed": 0,
+        "p50": 33.360752,
+        "p95": 33.61967,
+        "p99": 49.820103,
+        "max": 50.03015
+      },
+      "ui_frame": {
+        "samples": 2028,
+        "missed": 0,
+        "p50": 16.70315,
+        "p95": 17.063467,
+        "p99": 100.22073,
+        "max": 101.71509
+      },
+      "upload_cpu": {
+        "samples": 1931,
+        "missed": 0,
+        "p50": 2.4124432,
+        "p95": 3.211363,
+        "p99": 3.330407,
+        "max": 6.6460958
+      },
+      "upload_gpu": {
+        "samples": 1527,
+        "missed": 0,
+        "p50": 1.39064,
+        "p95": 1.64196,
+        "p99": 1.73592,
+        "max": 2.15656
+      }
+    },
+    "drain": {
+      "waited_per_download": {
+        "p50": null,
+        "max": null
+      },
+      "errors": 0,
+      "overflow": 0,
+      "unavailable": 0
+    },
+    "av": {
+      "median_ms": 0.0,
+      "p95_abs_ms": 0.0,
+      "samples": 1942
+    },
+    "audio": {
+      "host": "PulseAudio",
+      "device": "EDIFIER R1700BTs",
+      "rate": 48000,
+      "latency_ms": 181.992,
+      "underruns": 0,
+      "on_system_clock": false
+    },
+    "cache": {
+      "budget": 8589934592,
+      "bytes": 0,
+      "frames": 32
+    },
+    "slots": {
+      "active": 6,
+      "dead": 0
+    },
+    "memory": {
+      "rss": 996483072,
+      "gpu_allocated": 210690240,
+      "gpu_reserved": 536870912
+    },
+    "blocked_on_ui_thread": 0,
+    "submit_gate": {
+      "waits": 1640,
+      "longest_ms": 2.282368
+    },
+    "screenshot": "/tmp/m3stack-h7/window-360-screen.png",
+    "screenshot_size": [
+      960,
+      570
+    ],
+    "export": {
+      "output": "/tmp/m3stack-h7/window-360.mp4",
+      "preset": "360-3840",
+      "motion_blur": false,
+      "device": "own",
+      "ok": true,
+      "error": null,
+      "frames": 60,
+      "size": [
+        3840,
+        1920
+      ],
+      "encoder": "libx265",
+      "fallback": "hevc_vaapi: VA-API encoding is off on AMD GPUs, where it has hung the video engine (VCN 4 on Mesa 26.2.7 and Linux 7.3.4: av1_vaapi and hevc_vaapi on their own, h264_vaapi beside hardware decoding; D81), so exports encode in software; SPHERECUT_VAAPI_ENCODE=1 turns it on",
+      "elapsed_s": 8.233629735,
+      "stages_s": {
+        "decode": 1.041064549,
+        "encode": 7.771222774,
+        "finish": 0.055799459,
+        "readback": 0.466410843,
+        "render": 1.513756963
+      },
+      "blur_capped": 0,
+      "held": 0,
+      "longest_hold_ms": 0.0,
+      "yielded": 0,
+      "longest_yield_ms": 0.0,
+      "aside": 1,
+      "aside_ms": 31427.678,
+      "after_playing_s": 8.339919688000002,
+      "while_running": {
+        "from_s": 1.00317426,
+        "to_s": 32.431650296,
+        "ui": {
+          "frames": 1884,
+          "passes": 1884,
+          "expected": 1884.1371383582,
+          "presented": 0.9999272142375372,
+          "p50": 16.677671,
+          "p95": 16.984587,
+          "p99": 17.056494,
+          "max": 17.68839,
+          "work": {
+            "samples": 1884,
+            "missed": 0,
+            "p50": 0.907305,
+            "p95": 1.243948,
+            "p99": 1.468599,
+            "max": 2.1298308
+          }
+        },
+        "frames": {
+          "shown": 1880,
+          "dropped": 0,
+          "skipped": 0,
+          "decode_dropped": 0,
+          "unpaired": 0,
+          "pair_resyncs": 0,
+          "expected": 1883.8247374225773
+        }
+      }
+    },
+    "seam_drag": null
+  },
+  "warnings": []
+}
