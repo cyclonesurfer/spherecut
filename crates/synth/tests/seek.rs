@@ -1827,8 +1827,10 @@ fn sync_samples(path: &Path) -> Vec<i64> {
     let pk = samples(path);
     // After the version, flags and entry count, 1-based sample numbers.
     stss.payload[8..]
-        .chunks_exact(4)
-        .map(|n| pk[u32::from_be_bytes(n.try_into().unwrap()) as usize - 1].0)
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&n| pk[u32::from_be_bytes(n) as usize - 1].0)
         .collect()
 }
 

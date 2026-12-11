@@ -1475,7 +1475,9 @@ mod tests {
         // how many that makes.
         let repeated = |p: &[f64], times: &[f64]| -> (usize, Vec<f64>) {
             let row: Vec<f64> = p
-                .chunks_exact(3)
+                .as_chunks::<3>()
+                .0
+                .iter()
                 .zip(times)
                 .flat_map(|(px, &t)| std::iter::repeat_n(px, t as usize).flatten().copied())
                 .collect();

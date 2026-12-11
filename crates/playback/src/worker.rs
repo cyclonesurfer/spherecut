@@ -249,7 +249,13 @@ impl OpenJob {
         };
         for (stream, ((asked, rx), choice)) in self.streams.into_iter().zip(choices).enumerate() {
             tracing::info!(stream, "decoding {}", choice.why);
-            let (mode, output) = on_device(choice.mode, dmabuf, vulkan.as_ref());
+            let (mode, output) = member_on_device(
+                choice.mode,
+                dmabuf,
+                vulkan.as_ref(),
+                self.lock.as_ref(),
+                stream,
+            );
             let worker = Worker {
                 shared: shared.clone(),
                 backend: self.backend.clone(),
@@ -362,11 +368,16 @@ impl OpenJob {
 
 /// A stream's decoder and what it hands frames out as, with zero copy
 /// on: VA-API's exported as DMA-BUFs when `dmabuf`, Vulkan Video's left
-/// on the renderer's device when FFmpeg's context on it is `vulkan`.
+/// on the renderer's device when FFmpeg's context on it is `vulkan`. A
+/// VA-API member that shows `columns` of its picture (a packed LRV's
+/// half) is downloaded even with `dmabuf`, since an imported DMA-BUF
+/// can't be cut by the copies; a Vulkan one stays on the device, its
+/// columns cut on the way out of the copier's buffer.
 fn on_device(
     mode: DecodeMode,
     dmabuf: bool,
     vulkan: Option<&Arc<HwDevice>>,
+    columns: Option<(u32, u32)>,
 ) -> (DecodeMode, HwOutput) {
     match (mode, vulkan) {
         (
@@ -390,9 +401,28 @@ fn on_device(
                 ..
             },
             _,
-        ) if dmabuf => (mode, HwOutput::DrmPrime),
+        ) if dmabuf && columns.is_none() => (mode, HwOutput::DrmPrime),
         (mode, _) => (mode, HwOutput::Download),
     }
+}
+
+/// [`on_device`] for the member at `place` (the spawn loop's index) of
+/// an open locked by `lock`, with that member's columns.
+fn member_on_device(
+    mode: DecodeMode,
+    dmabuf: bool,
+    vulkan: Option<&Arc<HwDevice>>,
+    lock: Option<&LockSpec>,
+    place: usize,
+) -> (DecodeMode, HwOutput) {
+    on_device(mode, dmabuf, vulkan, spec_columns(lock, place))
+}
+
+/// The columns `lock` gives the member at `place`: the spec's for places
+/// 0 and 1, the members of a pair opened locked; `None` without a lock,
+/// for a spec without columns and for a place that is no member.
+fn spec_columns(lock: Option<&LockSpec>, place: usize) -> Option<(u32, u32)> {
+    lock?.columns?.get(place).copied()
 }
 
 /// Why a step of a request didn't get its frame.
@@ -504,6 +534,7 @@ impl Worker {
             output: self.output,
             vaapi_drain: self.vaapi_drain,
             interrupt: self.shared.stop.shutdown_flag(),
+            place: Some(self.stream),
             ..VideoRequest::default()
         };
         match self.backend.open_video(&self.path, &req) {
@@ -1269,5 +1300,138 @@ impl Worker {
         if self.shared.is_current(self.epoch) {
             self.shared.event(e);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use spherecut_media::backend::Fallback;
+    use spherecut_testkit::control::must_fail;
+
+    use super::*;
+
+    /// What `member_on_device` gives, as the table reads it.
+    type OnDevice = fn(
+        DecodeMode,
+        bool,
+        Option<&Arc<HwDevice>>,
+        Option<&LockSpec>,
+        usize,
+    ) -> (DecodeMode, HwOutput);
+
+    /// A mode's kind, and whether it names a device.
+    fn kind(mode: &DecodeMode) -> (Option<HwKind>, bool) {
+        match mode {
+            DecodeMode::Software => (None, false),
+            DecodeMode::Hardware { kind, device, .. } => (Some(*kind), device.is_some()),
+        }
+    }
+
+    /// Every decoder over dmabuf on and off, a spec with columns, one
+    /// without and no lock, at places 0, 1 and 2 (no member): a VA-API
+    /// member with columns is downloaded even with dmabuf on, one without
+    /// (or no member) exported as DMA-BUFs; Vulkan on the renderer's
+    /// device stays there with columns; the rest as without a lock.
+    #[test]
+    fn a_vaapi_member_with_columns_is_downloaded() {
+        let device = Arc::new(
+            HwDevice::open("vulkan", Some("llvmpipe")).unwrap_or_else(|e| {
+                panic!(
+                    "{e}; Tier 1 needs FFmpeg's Vulkan device on Mesa's lavapipe \
+                     (mesa-vulkan-drivers on Fedora and Ubuntu, vulkan-swrast on Arch)"
+                )
+            }),
+        );
+        let hardware = |kind| DecodeMode::Hardware {
+            kind,
+            device: None,
+            fallback: Fallback::Software,
+        };
+        // Each decoder, with the renderer's device as FFmpeg's context or
+        // without it.
+        let decoders = [
+            ("VA-API", hardware(HwKind::VaApi), None),
+            (
+                "Vulkan with a device",
+                hardware(HwKind::Vulkan),
+                Some(&device),
+            ),
+            ("Vulkan without one", hardware(HwKind::Vulkan), None),
+            ("software", DecodeMode::Software, None),
+        ];
+        let cropped = LockSpec {
+            columns: Some([(64, 64), (0, 64)]),
+            ..LockSpec::default()
+        };
+        let whole = LockSpec::default();
+        let specs = [
+            ("a spec with columns", Some(&cropped)),
+            ("a spec without", Some(&whole)),
+            ("no lock", None),
+        ];
+        // The check: every row's decoder and output.
+        let table = |member_on_device: OnDevice| -> Result<usize, String> {
+            let mut rows = 0;
+            for (name, mode, vulkan) in &decoders {
+                for dmabuf in [true, false] {
+                    for (spec_name, spec) in specs {
+                        for place in 0..3 {
+                            let (got, output) =
+                                member_on_device(mode.clone(), dmabuf, *vulkan, spec, place);
+                            let has_columns =
+                                spec.is_some_and(|s| s.columns.is_some()) && place < 2;
+                            let want = match (kind(mode).0, vulkan) {
+                                (Some(HwKind::VaApi), _) if dmabuf && !has_columns => {
+                                    ((Some(HwKind::VaApi), false), HwOutput::DrmPrime)
+                                }
+                                (Some(HwKind::VaApi), _) => {
+                                    ((Some(HwKind::VaApi), false), HwOutput::Download)
+                                }
+                                (Some(HwKind::Vulkan), Some(_)) => {
+                                    ((Some(HwKind::Vulkan), true), HwOutput::Vulkan)
+                                }
+                                (k, _) => ((k, false), HwOutput::Download),
+                            };
+                            let same_device = match (&got, vulkan) {
+                                (
+                                    DecodeMode::Hardware {
+                                        device: Some(d), ..
+                                    },
+                                    Some(v),
+                                ) => Arc::ptr_eq(d, v),
+                                _ => true,
+                            };
+                            if (kind(&got), output) != want || !same_device {
+                                return Err(format!(
+                                    "{name}, dmabuf {dmabuf}, {spec_name}, place {place}: \
+                                     {:?} as {output:?}, not {want:?}",
+                                    kind(&got)
+                                ));
+                            }
+                            rows += 1;
+                        }
+                    }
+                }
+            }
+            Ok(rows)
+        };
+        assert_eq!(table(member_on_device), Ok(4 * 2 * 3 * 3));
+        // Control: a call site that passes on_device no columns, as one
+        // at the spawn loop that passed none would.
+        fn uncropped(
+            mode: DecodeMode,
+            dmabuf: bool,
+            vulkan: Option<&Arc<HwDevice>>,
+            _lock: Option<&LockSpec>,
+            _place: usize,
+        ) -> (DecodeMode, HwOutput) {
+            on_device(mode, dmabuf, vulkan, None)
+        }
+        let why = must_fail("on_device passed no columns", table(uncropped));
+        assert_eq!(
+            why,
+            "VA-API, dmabuf true, a spec with columns, place 0: (Some(VaApi), false) as DrmPrime, \
+             not ((Some(VaApi), false), Download)"
+        );
     }
 }

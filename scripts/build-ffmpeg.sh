@@ -28,6 +28,10 @@
 #     libva-dev libdrm-dev libx264-dev libx265-dev libdav1d-dev \
 #     libsvtav1enc-dev libopus-dev libvorbis-dev libshaderc-dev
 # None of these changes what the system FFmpeg's bindings are built from.
+# For Tier 1 against the build (`compat --test`), install libvpx-dev too:
+# media's seek tests encode VP8 with libvpx, and the build takes it
+# wherever pkg-config finds vpx. CI's compat job runs no --test, and
+# doesn't install it.
 #
 # FFmpeg 8.1's Vulkan needs headers of 1.3.277 or later (Ubuntu 24.04 has
 # 1.3.275): where pkg-config has none, Khronos Vulkan-Headers v1.4.354 go
@@ -104,6 +108,12 @@ set -- --prefix="$prefix" --enable-shared --disable-static --disable-programs \
     --disable-doc --enable-gpl --enable-vaapi --enable-libx264 --enable-libx265 \
     --enable-libdav1d --enable-vulkan --enable-libdrm \
     --enable-libopus --enable-libvorbis --enable-libsvtav1
+if pkg-config --exists vpx; then
+    set -- "$@" --enable-libvpx
+else
+    echo "pkg-config finds no vpx: building without libvpx, so compat --test" \
+        "against this build stops at media's VP8 seek tests" >&2
+fi
 # FFmpeg 9 has no --enable-libshaderc (see the top), and its configure
 # refuses an option it doesn't know.
 if (cd "$src" && ./configure --help | grep -q -e --enable-libshaderc); then

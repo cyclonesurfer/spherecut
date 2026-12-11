@@ -740,17 +740,21 @@ impl DualFisheye {
     }
 }
 
-/// The largest |L| of an Auto sample: 2 ln(f64::MAX), past which one of
-/// [`Gains::at`]'s exp(±L/2) is no longer a finite number above 0 (M3
-/// plan amendment 9's Open). A ratio between two samples within it is
-/// within it, so a track that passes gives every time finite gains.
-/// Written out, as `f64::ln` can't be called in a const; the test holds
-/// it to 2.0 * f64::MAX.ln().
-const AUTO_LOG_RATIO_MAX: f64 = 1419.565425786768;
+/// The largest |L| of an Auto sample: ln 16, 2.772588722239781, the
+/// reach of Fixed's 0.25 to 4, since a block's gain from [`Gains::at`],
+/// exp(±L/2), keeps within 0.25 to 4 (g0 / g1 at most 16) exactly while
+/// |L| does within it (M3 plan 16; amendment 13's Q6). A ratio between
+/// two samples within it is within it, so a track that passes gives
+/// every time gains Fixed could hold. Render's `gain::LOG_RATIO_MAX`,
+/// which the estimator clamps its stored track to, is the same value;
+/// core depends on no render, so each crate's test holds its own to
+/// `4.0 * LN_2`.
+const AUTO_LOG_RATIO_MAX: f64 = 4.0 * std::f64::consts::LN_2;
 
 /// Fixed gains within 0.25 to 4; an Auto track with a rate above 0, a
-/// sample at least ([`Gains::at`] gives ones without one) and ratios
-/// within ±[`AUTO_LOG_RATIO_MAX`].
+/// sample at least ([`Gains::at`] gives ones without one) and finite
+/// ratios within ±[`AUTO_LOG_RATIO_MAX`], ln 16, so that each block's
+/// gain keeps within Fixed's 0.25 to 4 at every time.
 fn check_gains(m: &Media, gains: &Gains) -> Result<(), Problem> {
     let id = m.id;
     match gains {
@@ -803,8 +807,8 @@ fn check_gains(m: &Media, gains: &Gains) -> Result<(), Problem> {
                         Code::OutOfRange,
                         format!(
                             "media {id}'s source.gains.log_ratio[{k}][{c}] of {} is past \
-                             ±{AUTO_LOG_RATIO_MAX}, beyond which a block's gain, exp(±L/2), \
-                             isn't a finite number above 0",
+                             ±{AUTO_LOG_RATIO_MAX} (ln 16), where a block's gain, exp(±L/2), \
+                             leaves Fixed's 0.25 to 4",
                             sample[c]
                         ),
                     );

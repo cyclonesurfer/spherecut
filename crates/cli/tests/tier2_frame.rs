@@ -1203,7 +1203,7 @@ fn both_sides_lit(stitched: &Image, weights: &Image) -> Result<[f64; 2], String>
         return Err("--seam weights wasn't an 8-bit PNG".into());
     };
     let mut sums = [(0.0, 0usize); 2];
-    for (i, px) in w.chunks_exact(3).enumerate() {
+    for (i, px) in w.as_chunks::<3>().0.iter().enumerate() {
         let side = match px[0].cmp(&px[2]) {
             std::cmp::Ordering::Greater => 0,
             std::cmp::Ordering::Less => 1,

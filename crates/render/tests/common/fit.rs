@@ -791,7 +791,7 @@ pub fn handedness(pair: &LensPair, rig: &Rig, pattern: Pattern, across: DVec3) -
         let squares = want
             .pixels
             .iter()
-            .zip(got.data.chunks_exact(3))
+            .zip(got.data.as_chunks::<3>().0)
             .zip(&weights);
         let sum: f64 = squares
             .map(|((want, got), w)| {

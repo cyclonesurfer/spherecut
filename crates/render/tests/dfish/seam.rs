@@ -20,14 +20,20 @@
 //! ([`lens_1_at`]), not a render of its own.
 
 use std::sync::OnceLock;
+use std::time::Instant;
 
 use glam::DVec3;
 use serde_json::{Value, json};
+use spherecut_core::project::{Analysed, AnalysisInput, Fingerprint, Gains, Sampling};
+use spherecut_core::time::Time;
 use spherecut_core::video::{
     ChromaSiting, ColorInfo, Matrix, PixelLayout, PlaneData, Range, VideoPlanes,
 };
+use spherecut_render::StillRenderer;
 use spherecut_render::reference::{ImageF64, RigDebug, srgb_oetf};
-use spherecut_render::seam::{BinShift, Strips, bin_shifts, signature, strips_of};
+use spherecut_render::seam::StripSpec;
+use spherecut_render::seam::gain;
+use spherecut_render::seam::strips_of;
 use spherecut_render::{DebugMode, Image, LensFrame, PlaneSource, StillOptions};
 use spherecut_sphere::rig::{Rig, Tune};
 use spherecut_synth::lens::{
@@ -36,13 +42,13 @@ use spherecut_synth::lens::{
 };
 use spherecut_synth::rung::{self, FRONT_TRACK, SS, VIEW_SIDE, far, pair_through};
 use spherecut_synth::{Pattern, RgbImage};
+use spherecut_testkit::control::must_fail;
 
 use super::common::attribution::{
     Lands, MISREGISTRATION_PX, NCC, Plant, SPEC, Seam, TERM_DEG, apart_deg, attribute_to, gained,
-    largest_term, line, reading, rendered_reading, scales,
+    largest_term, line, reading, rendered_reading,
 };
 use super::common::budget::{A0, A1, B1, C0, C1, D1, NAMES, terms, worse};
-use super::common::predict::predict_bins;
 use super::common::rig::sphere_rig;
 use super::common::rung1::{
     NEAR_M, Pair, STRIPE, Scene, Shot, UNIT, VIEW_KEYS, VIEWS, both, equirect, ideal_view, lines,
@@ -51,8 +57,8 @@ use super::common::rung1::{
 use super::common::{Frame, Kind, color, frame};
 use super::{
     CPU_FLOOR_DB, CPU_MARGIN_DB, CPU_MAX_CHANNEL, IDEAL_MARGIN_DB, Mode, PairSource, Row, Run,
-    Stitched, UPDATE, bless, diff_dir_beside, eotf, gpu, max_diff, num, oetf, pair_geometry,
-    psnr_in, psnr_of, run_these, sides, unit, view_about,
+    Stitched, UPDATE, bless, diff_dir_beside, eotf, gpu, max_diff, oetf, pair_geometry, psnr_in,
+    psnr_of, run_these, sides, unit, view_about,
 };
 
 /// Where these rows' images and manifest live.
@@ -139,10 +145,14 @@ fn render(
 }
 
 /// `v` strictly below `bound`, as [`Run::over`] holds a value strictly
-/// above one: 10.5's "step < 1 LSB" and "under 1 LSB".
+/// above one: 10.5's "step < 1 LSB" and "under 1 LSB". The bound goes
+/// into the manifest as the code holds it, unrounded, since four places
+/// would write ln 1.01 (0.009950330853168092) as 0.01, a bound looser
+/// than the one held; every other bound here (1 LSB, 0.03°) is written
+/// the same at four places.
 fn under(run: &mut Run<'_>, key: &str, v: f64, bound: f64) -> bool {
     run.measure(key, v);
-    run.threshold(&format!("{key}_under"), num(bound));
+    run.threshold(&format!("{key}_under"), json!(bound));
     let ok = v < bound;
     if !ok {
         run.fail(format!("{key} is {v:.4}, not under {bound}"));
@@ -243,7 +253,7 @@ fn strips_about() -> Value {
 /// The seams of `pairs`, each `(truth, frames, rig)`: `frames` (by
 /// track), `truth`'s pictures, unwrapped by `rig`, as 8.3 reads them. The
 /// GPU draws each pair's strips in turn, and each is then read on a
-/// thread of its own by [`seam_of`]. `None`, with the failure recorded,
+/// thread of its own by `Seam::of_strips`. `None`, with the failure recorded,
 /// if the GPU draws no strips for one.
 fn gpu_seams(
     run: &mut Run<'_>,
@@ -270,7 +280,7 @@ fn gpu_seams(
         let read: Vec<_> = pairs
             .iter()
             .zip(&drawn)
-            .map(|((truth, _, rig), strips)| s.spawn(move || seam_of(truth, rig, strips)))
+            .map(|((truth, _, rig), strips)| s.spawn(move || Seam::of_strips(truth, rig, strips)))
             .collect();
         Some(
             read.into_iter()
@@ -278,54 +288,6 @@ fn gpu_seams(
                 .collect(),
         )
     })
-}
-
-/// The seam of the GPU's `strips` of `truth`'s pictures unwrapped by
-/// `rig`, in `attribution::Seam`'s fields by `Seam::of`'s rules: what
-/// `rig` predicts for `truth` with no images (step 1), and what the
-/// strips measure (step 2). `Seam::of` measures the CPU reference's strips
-/// (`strips_of`), and takes no others, so this repeats its rules, and the
-/// registration row holds the two to the same seam, bit for bit, on
-/// `strips_of`'s strips ([`same_seam`]).
-fn seam_of(truth: &RigTruth, rig: &Rig, strips: &Strips) -> Seam {
-    let predicted = predict_bins(truth, 0, rig, &SPEC);
-    let measured = bin_shifts(strips, &SPEC);
-    let (sx, sy) = scales();
-    let rms = |pairs: &mut dyn Iterator<Item = (f64, f64)>| {
-        let (mut sum, mut n) = (0.0, 0.0);
-        for (across, along) in pairs {
-            sum += (across * sy).powi(2) + (along * sx).powi(2);
-            n += 1.0;
-        }
-        (sum / n).sqrt()
-    };
-    let off_px = rms(&mut measured
-        .iter()
-        .zip(&predicted)
-        .filter(|(_, p)| p.valid)
-        .map(|(m, p)| (m.across_deg - p.across_deg, m.along_deg - p.along_deg)));
-    let misregistration_px = rms(&mut measured
-        .iter()
-        .filter(|m| m.valid)
-        .map(|m| (m.across_deg, m.along_deg)));
-    let over_predicted: Vec<BinShift> = measured
-        .iter()
-        .zip(&predicted)
-        .map(|(m, p)| BinShift {
-            valid: m.valid && p.valid,
-            ..*m
-        })
-        .collect();
-    Seam {
-        held: predicted.iter().filter(|p| p.valid).count(),
-        want: signature(&predicted),
-        got: signature(&over_predicted),
-        off_px,
-        own: signature(&measured),
-        misregistration_px,
-        predicted,
-        measured,
-    }
 }
 
 /// Whether two seams hold the same numbers: as `Debug` writes them, each
@@ -612,10 +574,10 @@ fn v6_source() -> PairSource<'static> {
 /// and step 3 reads past, as it reads a field over the bins the estimator
 /// holds; at 768² the instrument's matrix holds every bin of both
 /// readings measured. The seven pairs' strips are drawn in turn and read
-/// side by side ([`gpu_seams`]). The GPU's seams are read by [`seam_of`],
-/// which repeats `Seam::of`'s rules, so the two are held to the same
-/// seam on `strips_of`'s strips of the true rig, and, the check's control,
-/// to another on the GPU's.
+/// side by side ([`gpu_seams`]). The GPU's seams are read by
+/// `Seam::of_strips`, which `Seam::of` reads `strips_of`'s strips by, so
+/// the two are held to the same seam on `strips_of`'s strips of the true
+/// rig, and, the check's control, to another on the GPU's.
 fn dfish_seam_registration(run: &mut Run<'_>) {
     let x5 = x5();
     let pair = lines_source();
@@ -659,7 +621,7 @@ fn dfish_seam_registration(run: &mut Run<'_>) {
     run.measure("gpu_against_strips_of_largest_term_deg", apart);
     match strips_of(&ready(both(lines())), &x5.rig, &SPEC) {
         Ok(strips) => {
-            let copy = seam_of(&x5.truth, &x5.rig, &strips);
+            let copy = Seam::of_strips(&x5.truth, &x5.rig, &strips);
             held(run, "seam_of_is_seam_of", same_seam(&copy, &cpu));
         }
         Err(e) => run.fail(format!("strips_of: {e} ({})", e.code())),
@@ -807,6 +769,18 @@ fn gained_lens_1() -> &'static rung::LensFrame {
 /// mean step across the seam over the pixels both lenses cover and
 /// neither clips, under 1 LSB in every channel. Control: the gains off, a
 /// step of at least 8 LSB.
+///
+/// The estimator's arm (M3.15; D72): the ratio L that
+/// `gain::frame_log_ratio` reads from the CPU's strips of the row's own
+/// two frames (4.1 rule 2), within ln 1.01 of the planted gain in every
+/// channel, stored as a one-sample `Gains::Auto` and split by core
+/// (`Gains::at`: block 0 at e^{+L/2}, block 1 at e^{−L/2}; rung 1's
+/// binding is Direct, so block k is track k), the pair rendered under
+/// that split in modes 4 and 5: the mean step across the seam over the
+/// row's pixels less those where lens 0, now under a gain above 1,
+/// passes 95 % of the display's light, under 1 LSB in every channel.
+/// Control: the split's signs swapped (Appendix B's "the other signs
+/// double the mismatch"), a step of at least 8 LSB over the same pixels.
 fn dfish_exposure_match(run: &mut Run<'_>) {
     let x5 = x5();
     let planted = gained().lenses[1].gain;
@@ -858,12 +832,131 @@ fn dfish_exposure_match(run: &mut Run<'_>) {
         worst(off_step),
         CONTROL_STEP_LSB,
     );
+
+    // The estimator's arm: L from the CPU's strips of the row's own two
+    // frames, never the GPU's (4.1 rule 2), split by core.
+    let strips = match spherecut_render::seam::strips(&x5.rig, frames, &StripSpec::TIER1) {
+        Ok(strips) => strips,
+        Err(e) => {
+            run.fail(format!("the CPU's strips: {e} ({})", e.code()));
+            return;
+        }
+    };
+    let estimated = gain::frame_log_ratio(&strips);
+    let ln_g = planted.map(f64::ln);
+    for (c, channel) in ["r", "g", "b"].iter().enumerate() {
+        if let Some(l) = estimated[c] {
+            run.measure(&format!("estimated_log_ratio_{channel}"), l);
+        }
+    }
+    let [Some(r), Some(g), Some(b)] = estimated else {
+        run.fail(format!(
+            "the estimator measured no ratio in a channel: {estimated:?}"
+        ));
+        return;
+    };
+    let l = [r, g, b];
+    let miss = (0..3).map(|c| (l[c] - ln_g[c]).abs()).fold(0.0, worse);
+    under(run, "estimated_log_ratio_miss", miss, 1.01_f64.ln());
+    let track = Gains::Auto {
+        rate_hz: 1.0,
+        log_ratio: vec![l.map(gain::to_f32)],
+        basis: "the row's far tune".into(),
+        input: AnalysisInput {
+            file: Analysed::Master,
+            fingerprint: Fingerprint {
+                bytes: 0,
+                head: "0".repeat(16),
+            },
+            frames: Sampling::Every { n: 1 },
+        },
+        estimator: gain::ESTIMATOR,
+    };
+    let split = track.at(Time::ZERO);
+    let by_estimator = x5_source(name, frames, &far(), f64::INFINITY, split);
+    let swapped = x5_source(name, frames, &far(), f64::INFINITY, [split[1], split[0]]);
+    let (Some(est_0), Some(est_1), Some(swap_0), Some(swap_1)) = (
+        render(run, &by_estimator, &x5.rig, &shot, DebugMode::Lens0),
+        render(run, &by_estimator, &x5.rig, &shot, DebugMode::Lens1),
+        render(run, &swapped, &x5.rig, &shot, DebugMode::Lens0),
+        render(run, &swapped, &x5.rig, &shot, DebugMode::Lens1),
+    ) else {
+        return;
+    };
+    let [est_0, est_1, swap_0, swap_1] = [&*est_0, &*est_1, &*swap_0, &*swap_1].map(unit);
+    // The row's pixels, less those that lens 0, under a gain above 1 now,
+    // carries past 95 % of the display's light.
+    let kept_by_estimator: Vec<usize> = kept
+        .iter()
+        .copied()
+        .filter(|&n| !clips(&est_0, n))
+        .collect();
+    run.at_least(
+        "estimator_step_pixels",
+        kept_by_estimator.len() as f64,
+        10_000.0,
+    );
+    let step_over = |lens_0: &[f64], lens_1: &[f64]| -> [f64; 3] {
+        let mut sum = [0.0; 3];
+        for &n in &kept_by_estimator {
+            for (c, sum) in sum.iter_mut().enumerate() {
+                *sum += lens_1[3 * n + c] - lens_0[3 * n + c];
+            }
+        }
+        sum.map(|s| s / kept_by_estimator.len() as f64 * 255.0)
+    };
+    let (estimator_step, swapped_step) = (step_over(&est_0, &est_1), step_over(&swap_0, &swap_1));
+    for (c, channel) in ["r", "g", "b"].iter().enumerate() {
+        run.measure(&format!("estimator_step_{channel}_lsb"), estimator_step[c]);
+        run.measure(
+            &format!("control_swapped_split_step_{channel}_lsb"),
+            swapped_step[c],
+        );
+    }
+    under(run, "estimator_step_lsb", worst(estimator_step), STEP_LSB);
+    run.at_least(
+        "control_swapped_split_step_lsb",
+        worst(swapped_step),
+        CONTROL_STEP_LSB,
+    );
     run.end_pair_check(
         "lens 1 at +0.5 EV and +5 % red matched by the frame's gains, each lens alone (modes 4 \
          and 5) on the equirect: the mean step across the seam where both cover, under 1 LSB a \
-         channel; control: the gains off, at least 8 LSB",
-        &[&matched, &off],
+         channel; control: the gains off, at least 8 LSB. The estimator's arm: L read from the \
+         CPU's strips of the pair within ln 1.01 of the planted gain, split by core as \
+         e^{+L/2} and e^{-L/2}, the step under 1 LSB a channel where neither lens clips; \
+         control: the split's signs swapped, at least 8 LSB",
+        &[&matched, &off, &by_estimator, &swapped],
         vec![view_about(&shot.0, shot.1)],
+    );
+}
+
+/// The exposure arm's bound on the estimator's miss, ln 1.01, goes into
+/// the manifest as the bound held ([`under`]): a miss of 0.00997, past
+/// ln 1.01 (0.009950330853168092) and short of 0.01, fails, and the
+/// threshold recorded reads ln 1.01, never the 0.01 that four places make
+/// of it.
+///
+/// Control: the same check on a threshold recorded at four places, as
+/// the manifest keeps a measured value (`super::num`), fails.
+#[test]
+fn the_miss_bound_goes_into_the_manifest_as_held() {
+    let s = super::scratch("under");
+    let mut run = Run::at(gpu(), Mode::Golden { bless: false }, &s.dir, &s.diffs);
+    run.begin("a_row");
+    let bound = 1.01_f64.ln();
+    assert!(!under(&mut run, "miss", 0.00997, bound));
+    assert_eq!(run.failures.len(), 1, "{:?}", run.failures);
+    let as_held = |run: &Run<'_>, key: &str| run.thresholds[key] == json!(bound);
+    assert!(as_held(&run, "miss_under"), "{:?}", run.thresholds);
+    run.threshold("four_places_under", super::num(bound));
+    must_fail(
+        "the bound recorded at four places",
+        as_held(&run, "four_places_under"),
+    );
+    eprintln!(
+        "the miss bound: recorded {}; at four places {}",
+        run.thresholds["miss_under"], run.thresholds["four_places_under"]
     );
 }
 
@@ -1278,4 +1371,98 @@ fn codings(kinds: &[Kind], color: ColorInfo) -> Vec<[Frame; 2]> {
             .map(|c| c.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
             .collect()
     })
+}
+
+/// How far the GPU's strips may move the estimator's ratio from the
+/// CPU's, a channel: the GPU's strips hold f16, 2⁻¹¹ a value, under a
+/// median (`StillRenderer::strips`, which the window's and the agent's
+/// analyses read wherever a device opens; D72).
+const STRIPS_AGREE: f64 = 0.002;
+
+/// Whether `a` and `b`, the estimator's ratios by channel, are both
+/// measured and within [`STRIPS_AGREE`] of each other in every channel,
+/// saying where not.
+fn strips_agree(a: [Option<f64>; 3], b: [Option<f64>; 3]) -> Result<(), String> {
+    let off: Vec<(usize, Option<f64>, Option<f64>)> = (0..3)
+        .filter(|&c| match (a[c], b[c]) {
+            (Some(x), Some(y)) => (x - y).abs() > STRIPS_AGREE,
+            _ => true,
+        })
+        .map(|c| (c, a[c], b[c]))
+        .collect();
+    if off.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "(channel, one, the other) farther apart than {STRIPS_AGREE}: {off:?}"
+        ))
+    }
+}
+
+/// The estimator reads the same ratio from the GPU's strips as from the
+/// CPU's (M3 plan 16, 4.1 rule 2; D72: the analyses take the GPU's
+/// strips wherever a device opens and the CPU's only where none does,
+/// the estimator's tests take the CPU's, and the CPU as production's own
+/// path is D72's Considered): the
+/// exposure match's gained pair ([`gained_lens_1`] beside the far
+/// `SeamLines` pair's lens 0), its strips drawn on lavapipe by a
+/// `StillRenderer` of the test's own at `StripSpec::TIER1` and taken by
+/// `seam::strips` on the CPU, `gain::frame_log_ratio` of each within
+/// [`STRIPS_AGREE`] in every channel, both printed with the test's own
+/// time (the goldens binary has no clock). Control: the GPU's strips of
+/// the pair with no gain read more than 0.3 from the CPU's gained ratio
+/// in every channel.
+#[test]
+fn the_estimators_ratio_agrees_on_gpu_and_cpu_strips() {
+    let began = Instant::now();
+    let gpu = gpu();
+    assert_eq!(gpu.caps.info.device_type, wgpu::DeviceType::Cpu);
+    let rig = &x5().rig;
+    let gained: [&dyn VideoPlanes; 2] = [&lines()[0], gained_lens_1()];
+    let mut renderer = StillRenderer::new(gpu);
+    let mut on_gpu = |frames: [&dyn VideoPlanes; 2]| {
+        let lenses = frames.map(|frame| LensFrame {
+            frame,
+            from: PlaneSource::Bytes,
+        });
+        let strips = renderer
+            .strips(gpu, lenses, rig, &StripSpec::TIER1)
+            .unwrap();
+        gain::frame_log_ratio(&strips)
+    };
+    let by_gpu = on_gpu(gained);
+    let cpu_strips = spherecut_render::seam::strips(rig, gained, &StripSpec::TIER1).unwrap();
+    let by_cpu = gain::frame_log_ratio(&cpu_strips);
+    let ln_g = gained_truth_ln();
+    eprintln!(
+        "the estimator's L on the GPU's strips {by_gpu:?}, on the CPU's {by_cpu:?}, the planted \
+         {ln_g:.5?}"
+    );
+    strips_agree(by_gpu, by_cpu).unwrap();
+
+    // Control: the GPU's strips of the pair with no gain.
+    let ungained = on_gpu(planes(both(lines())));
+    let why = must_fail(
+        "the GPU's strips of the ungained pair",
+        strips_agree(ungained, by_cpu),
+    );
+    eprintln!("control, the ungained pair's L on the GPU's strips {ungained:?}: {why}");
+    for c in 0..3 {
+        let (Some(u), Some(g)) = (ungained[c], by_cpu[c]) else {
+            panic!("channel {c} unmeasured: {ungained:?} against {by_cpu:?}");
+        };
+        assert!(
+            (u - g).abs() > 0.3,
+            "channel {c}: the ungained {u} within 0.3 of the gained {g}"
+        );
+    }
+    eprintln!(
+        "the_estimators_ratio_agrees_on_gpu_and_cpu_strips: {:.3} s",
+        began.elapsed().as_secs_f64()
+    );
+}
+
+/// ln of the exposure match's planted gain, block 1's over block 0's.
+fn gained_truth_ln() -> [f64; 3] {
+    gained().lenses[1].gain.map(f64::ln)
 }

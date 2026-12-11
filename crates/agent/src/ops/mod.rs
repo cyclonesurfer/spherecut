@@ -7,6 +7,7 @@ pub mod clips;
 pub mod compare;
 pub mod doctor;
 pub mod edit;
+pub mod exposure;
 pub mod job;
 pub mod look;
 pub mod probe;

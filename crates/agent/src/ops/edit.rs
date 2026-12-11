@@ -1,13 +1,19 @@
 //! `edit` and `undo` (a2-plan 4.3 and 4.4), and the wire forms of edits
 //! (4.1): A1's times in the fields named `at`, `start` and `end`, frames
-//! at the rate of the time's own axis, and `add_media` by path.
+//! at the rate of the time's own axis, `add_media` by path, and
+//! `apply_profile`, a stitch profile read by path (M3 plan 14 and 17).
 
 use std::collections::{BTreeSet, HashSet};
+use std::ffi::OsStr;
+use std::fs::File;
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use spherecut_camera::profile::{self, OtherCalibration, ProfileError};
 use spherecut_core::FrameRate;
+use spherecut_core::project::Gains;
 use spherecut_core::project::{
     AnyKey, AnyKeys, ClipId, Code, DualFisheye, Edit, EditError, Kept, Key, MarkerId, Media,
     MediaId, Origin, Problem, Project, Source, StabilizeMode, TargetId,
@@ -23,6 +29,8 @@ use super::project::{
 use super::sequence::media_file;
 use crate::contract::Warning;
 use crate::error::{ToolError, codes};
+use crate::jobs::Analysis;
+use crate::jobs::Jobs;
 use crate::limits::{EDITS_PER_CALL, LABEL_CHARS};
 use crate::{still, text};
 
@@ -49,7 +57,10 @@ pub struct UndoRequest {
 /// The most ids a result lists for one edit; past it, the count.
 const IDS_LISTED: usize = 50;
 
-pub fn run(req: Request, cx: &Ctx) -> Result<Value, ToolError> {
+/// `edit`: `jobs` is the server's, where an exposure match runs as a job
+/// (D72), and `None` for a call that ends with its call (`spherecut
+/// call`), which refuses one.
+pub fn run(req: Request, cx: &Ctx, jobs: Option<&Jobs>) -> Result<Value, ToolError> {
     cx.call.check()?;
     if req.edits.is_empty() {
         return Err(ToolError::new(codes::BAD_ARGUMENT, "is empty").at("edits"));
@@ -74,32 +85,112 @@ pub fn run(req: Request, cx: &Ctx) -> Result<Value, ToolError> {
     } = proj::open(&req.file, !req.dry_run, cx)?;
     let mut project = loaded.project;
     stale(project.revision(), req.if_revision)?;
+    // What each wire edit was, before the expansion takes them: which were
+    // apply_profile, whose core edit is a set_stitch or a set_source, for
+    // the default label and a refusal's op, and the media each names, for
+    // a geometry profile's rule of no other edit of its media (`alone`),
+    // which set_caps doesn't name: its caps sit on the media, not in the
+    // source the profile's set_source replaces. One wire edit is one core
+    // edit, so wire edit i is core edit i.
+    let profiled: Vec<bool> = req
+        .edits
+        .iter()
+        .map(|v| v.get("op").and_then(Value::as_str) == Some(APPLY_PROFILE))
+        .collect();
+    let named: Vec<Option<u64>> = req
+        .edits
+        .iter()
+        .map(|v| match v.get("op").and_then(Value::as_str) {
+            Some("set_caps") => None,
+            _ => v.get("media").and_then(Value::as_u64),
+        })
+        .collect();
+    // The wire edits whose set_stitch has gains {"mode": "auto"} alone:
+    // each an exposure match, measured as a job (D72) after the call has
+    // saved; refused here, in a dry run too, where a call can't run one.
+    let autos: Vec<usize> = req
+        .edits
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| {
+            v.get("op").and_then(Value::as_str) == Some("set_stitch")
+                && v.get("gains").is_some_and(bare_auto)
+        })
+        .map(|(i, _)| i)
+        .collect();
+    autos_refused(&req.edits, &autos, &named, jobs.is_some())?;
+    // A core edit's refusal, read as the op the agent sent: an applied
+    // stitch profile's as apply_profile.
+    let refused = |mut e: EditError| {
+        if profiled.get(e.index).copied().unwrap_or(false) {
+            e.op = APPLY_PROFILE;
+        }
+        bad_edit(e)
+    };
     let mut doubts = Doubts::default();
     // Each edit is expanded against the project the call's earlier edits
     // leave, on a scratch copy, so that a merge (`set_stabilize`) merges
     // onto the block an earlier edit of the call set (design 3.6). So
-    // `add_media` and `set_source` expand against the media the call's
-    // earlier edits added or set, too.
+    // `add_media`, `set_source` and `apply_profile` expand against the
+    // media the call's earlier edits added or set, too.
     let mut scratch = project.clone();
     let mut edits = Vec::with_capacity(req.edits.len());
     for (i, v) in req.edits.into_iter().enumerate() {
         let e = edit(i, v, &scratch, folder.path(), cx, &mut doubts)?;
         scratch
             .apply(std::slice::from_ref(&e))
-            .map_err(|err| bad_edit(EditError { index: i, ..err }))?;
+            .map_err(|err| refused(EditError { index: i, ..err }))?;
         edits.push(e);
     }
     drop(scratch);
+    alone(&edits, &profiled, &named)?;
+    // The Auto edit's media file, opened and checked now, in a dry run
+    // too, and held for the job; and, unless a dry run, its place in the
+    // queue, given back if anything below refuses. Its media is one the
+    // project holds as the call found it: one an earlier edit of the call
+    // adds would take the step with no job.
+    let auto = autos
+        .first()
+        .and_then(|&i| Some((i, named.get(i).copied().flatten()?)));
+    let auto = match auto {
+        Some((i, m)) => match project.media_by_id(MediaId(m)) {
+            Some(media) => Some((m, media_file(cx, &format!("edits[{i}]"), media)?)),
+            None => {
+                return Err(ToolError::new(
+                    codes::BAD_ARGUMENT,
+                    format!(
+                        "media {m} isn't in the project as the call found it, and \
+                         {{\"mode\": \"auto\"}} measures a media the project holds already"
+                    ),
+                )
+                .at(format!("edits[{i}].gains"))
+                .next(
+                    "nothing was saved; add the media first, then match its exposure in a call \
+                     of its own",
+                ));
+            }
+        },
+        None => None,
+    };
+    let reservation = match (auto.is_some() && !req.dry_run, jobs) {
+        (true, Some(jobs)) => Some(jobs.reserve()?),
+        _ => None,
+    };
     cx.call.check()?;
     let (mut history, reset) = history_of(loaded.history);
     let before = project.clone();
-    let label = label.unwrap_or_else(|| default_label(&edits));
+    let ops: Vec<&str> = edits
+        .iter()
+        .zip(&profiled)
+        .map(|(e, p)| if *p { APPLY_PROFILE } else { e.op() })
+        .collect();
+    let label = label.unwrap_or_else(|| default_label(&ops));
     let origin = Origin::Agent {
         name: cx.call.client().to_owned(),
     };
     let step = history
         .record(&mut project, label, origin, &edits)
-        .map_err(bad_edit)?;
+        .map_err(refused)?;
     let mut out = json!({
         "revision": project.revision(),
         "label": text::field(&step.label),
@@ -123,6 +214,30 @@ pub fn run(req: Request, cx: &Ctx) -> Result<Value, ToolError> {
             warnings.push(proj::not_flushed(why));
         }
         drop(lock);
+        // The exposure match, measured on the server's worker from the
+        // project as saved, where the media is a camera's pair still, as
+        // core's record and the refusals above leave it.
+        if let (Some(jobs), Some(reservation), Some((m, opened))) = (jobs, reservation, auto) {
+            let media = project.media_by_id(MediaId(m));
+            if let Some((Source::DualFisheye(then), fingerprint)) =
+                media.map(|x| (&x.source, &x.fingerprint))
+            {
+                let id = jobs.submit_analysis(
+                    reservation,
+                    Analysis {
+                        folder,
+                        name,
+                        file: req.file.clone(),
+                        media: MediaId(m),
+                        opened,
+                        fingerprint: fingerprint.clone(),
+                        then: (**then).clone(),
+                        client: cx.call.client().to_owned(),
+                    },
+                );
+                out["job"] = json!(id);
+            }
+        }
         out["undo"] = match saved.history_error {
             Some(e) => {
                 warnings.push(Warning::new(
@@ -254,11 +369,13 @@ fn label(s: &str) -> Option<String> {
     (!clean.is_empty()).then(|| clean.to_owned())
 }
 
-/// The first op's name as words ("Set trim"), or "N edits".
-fn default_label(edits: &[Edit]) -> String {
-    match edits {
+/// The first op's name as words ("Set trim", "Apply profile"), or "N
+/// edits": `ops` are the wire edits' ops, since an `apply_profile`'s core
+/// edit is a `set_stitch` or a `set_source`.
+fn default_label(ops: &[&str]) -> String {
+    match ops {
         [one] => {
-            let words = one.op().replace('_', " ");
+            let words = one.replace('_', " ");
             let mut c = words.chars();
             c.next()
                 .map(|f| f.to_uppercase().chain(c).collect())
@@ -268,7 +385,7 @@ fn default_label(edits: &[Edit]) -> String {
     }
 }
 
-fn bad_edit(e: EditError) -> ToolError {
+pub(crate) fn bad_edit(e: EditError) -> ToolError {
     ToolError::new(
         codes::BAD_EDIT,
         format!(
@@ -291,7 +408,8 @@ struct Doubts {
 }
 
 /// Edit `i` as the agent wrote it, as an `Edit`, against `project` as the
-/// call's earlier edits left it: `add_media` probed by its path and named
+/// call's earlier edits left it: `apply_profile` read from its stitch
+/// profile ([`apply_profile`]); `add_media` probed by its path and named
 /// for the project's folder, named `near`; `set_source`'s camera form made
 /// whole from the media's file, and a whole `dual_fisheye` source checked
 /// against what that file holds; `set_stabilize`'s fields merged onto the
@@ -306,6 +424,9 @@ fn edit(
     doubts: &mut Doubts,
 ) -> Result<Edit, ToolError> {
     let arg = format!("edits[{i}]");
+    if v.get("op").and_then(Value::as_str) == Some(APPLY_PROFILE) {
+        return apply_profile(i, v, project, cx, &mut doubts.said);
+    }
     if v.get("op").and_then(Value::as_str) == Some("add_media") {
         let path = match v.as_object() {
             Some(m) if m.len() == 2 => m.get("path").and_then(Value::as_str),
@@ -355,6 +476,28 @@ fn edit(
             && let Some(w) = no_imu(&arg, m, cx)
         {
             doubts.said.push(w);
+        }
+        return Ok(e);
+    }
+    if v.get("op").and_then(Value::as_str) == Some("set_stitch")
+        && v.get("gains").is_some_and(bare_auto)
+    {
+        // Gains {"mode": "auto"} alone, which the job measures: the rest
+        // wired as it is, and the gains put back as the media has them,
+        // so that the edit is one core edit, which core takes (a
+        // set_stitch needs a tune or gains). Where the media isn't a
+        // camera's pair, Off: core refuses it by the media, and `run` one
+        // the project doesn't hold.
+        let mut v = v;
+        if let Some(o) = v.as_object_mut() {
+            o.remove("gains");
+        }
+        let mut e = wire(&arg, v, project)?;
+        if let Edit::SetStitch { media, gains, .. } = &mut e {
+            *gains = Some(match project.media_by_id(*media).map(|m| &m.source) {
+                Some(Source::DualFisheye(d)) => d.gains.clone(),
+                _ => Gains::Off {},
+            });
         }
         return Ok(e);
     }
@@ -497,6 +640,238 @@ fn camera_form(i: usize, v: Value, project: &Project, cx: &Ctx) -> Result<Edit, 
         media: id,
         source: Source::DualFisheye(Box::new(d)),
     })
+}
+
+/// The op the server expands from a stitch profile (M3 plan 14): it has no
+/// `Edit` of its own.
+const APPLY_PROFILE: &str = "apply_profile";
+
+/// `apply_profile`, `{"op": "apply_profile", "media": N, "path": P}`
+/// (M3 plan 14): a stitch profile the server reads beneath the roots.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProfileForm {
+    #[serde(rename = "op")]
+    _op: String,
+    media: MediaId,
+    path: String,
+}
+
+/// Edit `i`, `apply_profile`, as the one edit the stitch profile at its
+/// `path` stands for (M3 plan 14 and 17): the media checked first, then
+/// the file opened beneath the roots (D45) and read through the
+/// descriptor they opened, never by its path again, then camera's
+/// [`profile::edits`]: a tune-only profile's `set_stitch`, or one
+/// `set_source` for a profile with a geometry, the profile's reference
+/// over the bytes read kept as provenance. One saved for another
+/// calibration of the camera applies with an `other_calibration` warning
+/// naming both hashes, in a dry run too. Nothing of the media's own file
+/// is opened: a stitch profile applies to the project's source, as
+/// `set_stitch` does.
+fn apply_profile(
+    i: usize,
+    v: Value,
+    project: &Project,
+    cx: &Ctx,
+    doubts: &mut Vec<Warning>,
+) -> Result<Edit, ToolError> {
+    let arg = format!("edits[{i}]");
+    let form: ProfileForm = serde_json::from_value(v).map_err(|e| {
+        ToolError::new(
+            codes::BAD_ARGUMENT,
+            format!("doesn't read as apply_profile: {e}"),
+        )
+        .at(&arg)
+        .valid(r#"{"op": "apply_profile", "media": 12, "path": "profiles/indoor.json"}"#)
+    })?;
+    let id = form.media;
+    let Some(m) = project.media().iter().find(|m| m.id == id) else {
+        return Err(bad_edit(apply_profile_error(
+            i,
+            Code::NotFound,
+            format!("there is no media {id}"),
+        )));
+    };
+    let Source::DualFisheye(d) = &m.source else {
+        return Err(bad_edit(apply_profile_error(
+            i,
+            Code::Invalid,
+            format!(
+                "media {id} isn't a camera's two fisheye lenses, so no stitch profile applies to it"
+            ),
+        )));
+    };
+    let path = Path::new(&form.path);
+    let opened = cx.roots.open_file(&format!("{arg}.path"), path)?;
+    if opened.size() > profile::MAX_BYTES {
+        return Err(profile_refusal(i, id, ProfileError::TooLarge));
+    }
+    let file = opened
+        .as_fd()
+        .try_clone_to_owned()
+        .map(File::from)
+        .map_err(|e| {
+            profile_refusal(
+                i,
+                id,
+                ProfileError::Io {
+                    doing: "reading the stitch profile",
+                    kind: e.kind(),
+                },
+            )
+        })?;
+    // The path is JSON's text, so its stem is UTF-8; one with none (a path
+    // ending in `..`) is a folder, which the roots refused above.
+    let stem = path
+        .file_stem()
+        .and_then(OsStr::to_str)
+        .ok_or_else(|| profile_refusal(i, id, ProfileError::BadName("is empty")))?;
+    let loaded = profile::read(file, Some(stem)).map_err(|e| profile_refusal(i, id, e))?;
+    let applying = profile::edits(id, d, &loaded).map_err(|e| profile_refusal(i, id, e))?;
+    let mut edits = applying.edits.into_iter();
+    let (Some(edit), None) = (edits.next(), edits.next()) else {
+        return Err(ToolError::internal(
+            "a stitch profile's edits weren't one edit",
+        ));
+    };
+    if let Some(OtherCalibration { profile, media }) = applying.other_calibration {
+        doubts.push(Warning::new(
+            "other_calibration",
+            format!(
+                "media {id}'s calibration is {media}; the stitch profile was saved for \
+                 {profile}: applied all the same"
+            ),
+        ));
+    }
+    Ok(edit)
+}
+
+/// A stitch profile's refusal of edit `i`, for media `media`, in camera's
+/// words, which quote nothing of the file (F051): another camera's is
+/// `bad_edit`, naming the part that differs and no value (the firmware is
+/// never compared); a read that failed is `io_error`; the rest are
+/// `bad_profile`. Each at `edits[i].path` but the camera's, which is the
+/// edit's.
+fn profile_refusal(i: usize, media: MediaId, e: ProfileError) -> ToolError {
+    let at = format!("edits[{i}].path");
+    match e {
+        ProfileError::OtherCamera { part } => bad_edit(apply_profile_error(
+            i,
+            Code::Invalid,
+            format!("the stitch profile is another camera's: its {part} differs from media {media}'s"),
+        ))
+        .next("nothing was saved; apply a stitch profile saved for this camera"),
+        ProfileError::Io { .. } => ToolError::new(codes::IO_ERROR, e.to_string())
+            .at(at)
+            .next("nothing was saved; the stitch profile couldn't be read, so send the edits again"),
+        _ => ToolError::new(codes::BAD_PROFILE, e.to_string()).at(at).next(
+            "nothing was saved and the stitch profile wasn't applied: give one Spherecut's window \
+             saved, or leave the edit out",
+        ),
+    }
+}
+
+/// An `apply_profile` refusal of edit `i`, as core's own are worded.
+fn apply_profile_error(i: usize, code: Code, message: String) -> EditError {
+    EditError {
+        index: i,
+        op: APPLY_PROFILE,
+        problem: Problem::new(code, message),
+    }
+}
+
+/// Refuses an `apply_profile` whose stitch profile has a geometry when
+/// another edit of the call names its media (M3 plan 17): its one
+/// `set_source` is made from the project as loaded, so it would undo that
+/// edit, or that edit it. `set_caps` names none here (its caps sit on the
+/// media, not in the source), so it comes beside one. `profiled` and
+/// `named` are the wire edits' (`apply_profile` or not, and the media each
+/// names), one for each edit.
+fn alone(edits: &[Edit], profiled: &[bool], named: &[Option<u64>]) -> Result<(), ToolError> {
+    for (i, e) in edits.iter().enumerate() {
+        let Edit::SetSource { media, .. } = e else {
+            continue;
+        };
+        if !profiled.get(i).copied().unwrap_or(false) {
+            continue;
+        }
+        let beside = named
+            .iter()
+            .enumerate()
+            .any(|(j, n)| j != i && *n == Some(media.0));
+        if beside {
+            return Err(ToolError::new(
+                codes::BAD_ARGUMENT,
+                format!(
+                    "apply_profile with a geometry replaces media {media}'s whole source: send it \
+                     without other edits of media {media} but set_caps"
+                ),
+            )
+            .at(format!("edits[{i}]"))
+            .next("nothing was saved; send the other edits of that media in another call"));
+        }
+    }
+    Ok(())
+}
+
+/// Refuses an Auto edit (wire edit `autos[k]`, a set_stitch with gains
+/// `{"mode": "auto"}` alone) that this call can't measure: any where
+/// there are no jobs (`in_server` false: `spherecut call`, which ends
+/// with its call), a second in the call, and one beside another wire edit
+/// of its media's gains (a set_stitch carrying gains, a set_source or a
+/// remove_media), whose gains the job would measure or record over.
+/// `named` is the media each wire edit names.
+fn autos_refused(
+    edits: &[Value],
+    autos: &[usize],
+    named: &[Option<u64>],
+    in_server: bool,
+) -> Result<(), ToolError> {
+    let Some(&first) = autos.first() else {
+        return Ok(());
+    };
+    if !in_server {
+        return Err(ToolError::new(
+            codes::BAD_ARGUMENT,
+            "{\"mode\": \"auto\"} measures the match as a job, and jobs run only in a server: \
+             spherecut call ends with its call",
+        )
+        .at(format!("edits[{first}].gains"))
+        .next("send it through spherecut mcp, or set the gains off or fixed"));
+    }
+    if let Some(&second) = autos.get(1) {
+        return Err(ToolError::new(
+            codes::BAD_ARGUMENT,
+            "a call measures one media's exposure at a time",
+        )
+        .at(format!("edits[{second}].gains"))
+        .next("nothing was saved; send the other in a call of its own"));
+    }
+    let Some(media) = named.get(first).copied().flatten() else {
+        return Ok(());
+    };
+    for (j, v) in edits.iter().enumerate() {
+        if j == first || named.get(j).copied().flatten() != Some(media) {
+            continue;
+        }
+        let gains = match v.get("op").and_then(Value::as_str) {
+            Some("set_stitch") => v.get("gains").is_some(),
+            Some("set_source" | "remove_media") => true,
+            _ => false,
+        };
+        if gains {
+            return Err(ToolError::new(
+                codes::BAD_ARGUMENT,
+                format!(
+                    "{{\"mode\": \"auto\"}} measures media {media}'s gains as the call leaves \
+                     them, and edits[{j}] changes them too"
+                ),
+            )
+            .at(format!("edits[{first}].gains"))
+            .next("nothing was saved; send the Auto edit in a call of its own"));
+        }
+    }
+    Ok(())
 }
 
 /// The two-lens source of media `id`'s file, as `project create` would
@@ -693,6 +1068,16 @@ pub(crate) fn wire(arg: &str, mut v: Value, project: &Project) -> Result<Edit, T
             .at(arg)
             .next("project with part \"edits\" gives every op with an example")
     })
+}
+
+/// Whether `gains` is `{"mode": "auto"}` alone, the form an exposure
+/// match measures (D72): an object whose one key is `mode`, `"auto"`.
+/// Any other, a whole Auto track or a partial one among them, goes
+/// through [`wire`] as it is.
+fn bare_auto(gains: &Value) -> bool {
+    gains
+        .as_object()
+        .is_some_and(|o| o.len() == 1 && o.get("mode").and_then(Value::as_str) == Some("auto"))
 }
 
 /// The rates an edit's times are counted at: its media's, and for
@@ -904,6 +1289,7 @@ fn outside_trim(before: &Project, after: &Project) -> Vec<Warning> {
 mod tests {
     use super::*;
     use crate::reference;
+    use spherecut_testkit::control::must_fail;
 
     fn project() -> Project {
         reference::project(reference::media(Path::new("/m/a.mp4")), None)
@@ -913,8 +1299,9 @@ mod tests {
 
     /// Every example in the reference, in the file's form, but those the
     /// server expands by reading a file: `add_media`, probed by its path,
-    /// and `set_source`'s camera form, which reads the file's calibration
-    /// (M3 plan 11.3).
+    /// `set_source`'s camera form, which reads the file's calibration
+    /// (M3 plan 11.3), and `apply_profile`, which reads a stitch profile
+    /// (M3 plan 14 and 17).
     fn wired() -> Vec<(&'static str, Value)> {
         let p = project();
         reference::OPS
@@ -922,6 +1309,7 @@ mod tests {
             .filter(|o| {
                 let example = reference::example(o);
                 o.op != "add_media"
+                    && !reference::SERVER_OPS.contains(&o.op)
                     && example.pointer("/source/kind").and_then(Value::as_str) != Some("camera")
             })
             .map(|o| {
@@ -932,10 +1320,16 @@ mod tests {
             .collect()
     }
 
+    /// Edit's ops in its order, then the server's own (D57; M3 plan 14's
+    /// `apply_profile`). Control: the reference as Edit's ops alone, as
+    /// this test held it before the server had an op of its own.
     #[test]
     fn the_reference_has_every_op_once_in_order() {
         let ops: Vec<&str> = reference::OPS.iter().map(|o| o.op).collect();
-        assert_eq!(ops, Edit::OPS);
+        let mut want = Edit::OPS.to_vec();
+        want.extend(reference::SERVER_OPS);
+        assert_eq!(ops, want);
+        must_fail("the reference as Edit's ops alone", ops == Edit::OPS);
         for o in reference::OPS {
             assert_eq!(reference::example(o)["op"], o.op, "{}", o.op);
         }
@@ -947,9 +1341,11 @@ mod tests {
 
     /// The camera media the reference adds last is media 12, after
     /// target 10 and its one key 11, and every per-media op's example
-    /// (the stitch ops' and set_stabilize's: each op whose example names
-    /// a media, other than remove_media's) names it; without one, the
-    /// project's one media is 1.
+    /// (the stitch ops', `apply_profile`'s among them, and
+    /// set_stabilize's: each op whose example names a media, other than
+    /// remove_media's) names it; without one, the project's one media is
+    /// 1. Control: the three ops the test named before `set_stabilize`
+    /// and `apply_profile` aren't all of them.
     #[test]
     fn the_stitch_examples_name_the_reference_camera() {
         let camera = reference::media(Path::new("/m/cam.insv"));
@@ -966,9 +1362,17 @@ mod tests {
                 named.push(o.op);
             }
         }
-        assert_eq!(
-            named,
-            ["set_source", "set_stitch", "set_caps", "set_stabilize"]
+        let want = [
+            "set_source",
+            "set_stitch",
+            "set_caps",
+            "set_stabilize",
+            "apply_profile",
+        ];
+        assert_eq!(named, want);
+        must_fail(
+            "the three stitch ops named before set_stabilize and apply_profile",
+            named == want[..3],
         );
     }
 
@@ -1085,8 +1489,8 @@ mod tests {
         );
         let p = project();
         let one = wire("e", json!({"op": "set_trim", "clip": 4, "end": "9"}), &p).unwrap();
-        assert_eq!(default_label(std::slice::from_ref(&one)), "Set trim");
-        assert_eq!(default_label(&[one.clone(), one]), "2 edits");
+        assert_eq!(default_label(&[one.op()]), "Set trim");
+        assert_eq!(default_label(&[one.op(), one.op()]), "2 edits");
         // The stitch ops', of the reference's camera media 12.
         let camera = reference::media(Path::new("/m/cam.insv"));
         let (mut p, mut history) =
@@ -1102,17 +1506,40 @@ mod tests {
             (example("set_caps"), "Set caps"),
             (example("set_stabilize"), "Set stabilize"),
         ] {
-            assert_eq!(default_label(std::slice::from_ref(&e)), words);
+            assert_eq!(default_label(&[e.op()]), words);
         }
+        // apply_profile, by the wire op's name (M3 plan 14).
+        assert_eq!(default_label(&[APPLY_PROFILE]), "Apply profile");
+        // Control: the core edit an apply_profile becomes, a set_stitch,
+        // labels itself by its own op, which is why run keeps the wire's.
+        must_fail(
+            "the core edit apply_profile becomes, labelled by its own op",
+            default_label(&[example("set_stitch").op()]) == "Apply profile",
+        );
         // An agent's step keeps its origin.
         let caps = [example("set_caps")];
         let origin = Origin::Agent {
             name: "claude-code".into(),
         };
         let step = history
-            .record(&mut p, default_label(&caps), origin.clone(), &caps)
+            .record(
+                &mut p,
+                default_label(&[caps[0].op()]),
+                origin.clone(),
+                &caps,
+            )
             .unwrap();
         assert_eq!((step.label.as_str(), &step.origin), ("Set caps", &origin));
+        // The exposure match's step keeps to the label rule, and the Auto
+        // edit's own step is a set_stitch's (D72).
+        let matched = spherecut_export::analysis::STEP_LABEL;
+        assert_eq!(label(matched), Some("Exposure match".into()));
+        assert_eq!(default_label(&["set_stitch"]), "Set stitch");
+        // Control: the Auto edit's step isn't the job's.
+        must_fail(
+            "the Auto edit's step taken for the job's",
+            default_label(&["set_stitch"]) == matched,
+        );
     }
 
     /// A partial `set_stabilize` is merged onto the media's block as the

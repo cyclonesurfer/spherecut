@@ -245,6 +245,21 @@ pub struct VideoDecoder {
     /// Packets sent while frames nothing refers to were being skipped:
     /// the decoder may have dropped any of them without a frame.
     skip_sent: u64,
+    /// [`RearmSkip`](crate::backend::RearmSkip), once
+    /// [`set_rearm`](Self::set_rearm) has set it: its span in ticks, and
+    /// whether a stream that reorders is skipped in too.
+    rearm: Option<(i64, bool)>,
+    /// The stream's `video_delay`, as its parameters gave it at open.
+    video_delay: i32,
+    /// While frames nothing refers to are skipped again after a catch-up's
+    /// end ([`set_rearm`](Self::set_rearm)): packets with a pts before
+    /// this one are.
+    rearm_until: Option<i64>,
+    /// The packet being sent was skipped in so.
+    rearmed: bool,
+    /// The greatest pts of a packet skipped in so, since the last
+    /// [`end_rearm`](Self::end_rearm) or seek.
+    rearm_last: Option<i64>,
     /// What device frames are downloaded into.
     pool: DownloadPool,
     /// The VA-API drain this decoder runs, once
@@ -575,6 +590,11 @@ impl VideoDecoder {
             key_lag: None,
             skip_before: None,
             skip_sent: 0,
+            rearm: None,
+            video_delay: par.video_delay,
+            rearm_until: None,
+            rearmed: false,
+            rearm_last: None,
             pool: DownloadPool::default(),
             drain: None,
             drained: Drained::default(),
@@ -745,12 +765,22 @@ impl VideoDecoder {
             }
             match self.next_packet() {
                 Some(pkt) => {
+                    self.rearmed = false;
                     if let Some(until) = self.skip_before
                         && pkt.pts().is_none_or(|p| p >= until)
                     {
                         self.skip_nonref_before(None);
+                        self.rearm_until = self.rearm_horizon(until);
+                    } else if let Some(horizon) = self.rearm_until {
+                        self.rearmed = pkt.pts().is_some_and(|p| p < horizon);
+                        if self.rearmed {
+                            self.rearm_last = self.rearm_last.max(pkt.pts());
+                        } else {
+                            self.rearm_until = None;
+                        }
+                        ffi::skip_nonref(&mut self.dec, self.rearmed);
                     }
-                    if self.skip_before.is_some() {
+                    if self.skip_before.is_some() || self.rearmed {
                         self.skip_sent += 1;
                     }
                     if std::mem::take(&mut self.reopening)
@@ -885,6 +915,7 @@ impl VideoDecoder {
         self.read_position = None;
         self.last_sent = None;
         self.errors_since_sent = 0;
+        self.end_rearm();
     }
 
     /// Replace the decoder with one opened afresh, as
@@ -913,7 +944,7 @@ impl VideoDecoder {
             .map(|s| s.parameters())
             .ok_or_else(|| err(&self.path, "reopening the decoder", "the stream is gone"))?;
         self.dec = open_codec(&self.path, par, self.hw.as_deref(), self.options)?;
-        ffi::skip_nonref(&mut self.dec, self.skip_before.is_some());
+        ffi::skip_nonref(&mut self.dec, self.skip_before.is_some() || self.rearmed);
         // The new decoder's surfaces are another frames context's.
         if let Some(d) = &mut self.drain {
             d.surfaces.clear();
@@ -1046,7 +1077,56 @@ impl VideoDecoder {
     /// already have skipped B-frames after it. `None`: skip nothing.
     pub(crate) fn skip_nonref_before(&mut self, pts: Option<i64>) {
         self.skip_before = pts;
+        self.rearm_until = None;
         ffi::skip_nonref(&mut self.dec, pts.is_some());
+    }
+
+    /// Skip frames nothing refers to again after a catch-up's end
+    /// ([`RearmSkip`](crate::backend::RearmSkip)): `span` ticks past the
+    /// pts it was before, in a stream that reorders too when
+    /// `even_reordered`. `None`: never (the default).
+    pub(crate) fn set_rearm(&mut self, span: Option<i64>, even_reordered: bool) {
+        self.rearm = span.map(|s| (s, even_reordered));
+    }
+
+    /// Where skipping again stops after a catch-up to `until` ends, when
+    /// it does: not in a stream that reorders, unless told to.
+    fn rearm_horizon(&self, until: i64) -> Option<i64> {
+        let (span, even_reordered) = self.rearm?;
+        (even_reordered || self.reordering() == (0, 0)).then(|| until.saturating_add(span))
+    }
+
+    /// How many frames the decoder holds back to reorder them
+    /// (`has_b_frames`, as it stands now), and how many the stream's
+    /// parameters said at open (`video_delay`).
+    pub(crate) fn reordering(&self) -> (i32, i32) {
+        (ffi::has_b_frames(&self.dec), self.video_delay)
+    }
+
+    /// Catching up has handed out its frame: skip nothing from now on,
+    /// unless skipping again after its end ([`set_rearm`](Self::set_rearm)),
+    /// which goes on to its own end.
+    pub(crate) fn caught_up(&mut self) {
+        if self.rearm_until.is_none() {
+            self.skip_nonref_before(None);
+        }
+    }
+
+    /// The greatest pts of a packet skipped in after a catch-up's end
+    /// ([`set_rearm`](Self::set_rearm)) since the last
+    /// [`end_rearm`](Self::end_rearm) or seek: the frames after the one
+    /// it handed out, up to this pts, may not all have come out.
+    pub(crate) fn rearmed_to(&self) -> Option<i64> {
+        self.rearm_last
+    }
+
+    /// Stop skipping again after a catch-up's end, and forget what it
+    /// skipped ([`rearmed_to`](Self::rearmed_to)).
+    pub(crate) fn end_rearm(&mut self) {
+        self.rearm_last = None;
+        if self.rearm_until.take().is_some() {
+            ffi::skip_nonref(&mut self.dec, self.skip_before.is_some());
+        }
     }
 
     /// How many packets have been sent while skipping frames nothing

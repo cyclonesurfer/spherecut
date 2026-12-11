@@ -21,8 +21,10 @@
 //! as each case lists 2304 values and their twin groups (about 1 ms a
 //! case), and the edge scan a fortieth, as each scans every texel of
 //! eight edges (about 2.5 ms). The budget is wall time on the 4-core
-//! cloud box with nothing else running: the three files take about 66 s
-//! of CPU between them, this one 45 s, so builds beside them stretch it.
+//! cloud box with nothing else running: since M3.13's fix round the
+//! three files take about 95 to 96 s of CPU between them, this one 68 to
+//! 69 s, and 33.4 to 34.3 s of wall time quiet, over the 30 s; builds
+//! beside them stretch it.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -36,6 +38,7 @@ use proptest::prelude::*;
 use spherecut_sphere::fisheye::{
     KbLens, LensModel, Model, PairOrder, Prism, PrismAt, PrismOrder, Tangential, Unified, V6Reading,
 };
+use spherecut_sphere::orient::Ypr;
 use spherecut_sphere::rig::{
     Angle, Axis, Binding, CalibTerms, Calibration, CanvasMap, EulerConv, Extrinsics, Generation,
     Geometry, LensCalib, LensTune, QuarterTurn, Rig, RigError, RigLens, Sign, Status,
@@ -4348,4 +4351,398 @@ fn a_failing_case_is_kept_in_a_regressions_file() {
     found.unwrap();
     let why = must_fail("the config without failure persistence", unkept);
     assert!(why.contains("no regressions file"), "{why}");
+}
+
+/// The geometry a turned-tune case builds under: stored extrinsics of
+/// `conv`, or fitted ones of a relative rotation about `axis` by `angle`
+/// and a translation `t`.
+fn turned_geometry(small: Small, conv: EulerConv, fitted: Option<(DVec3, f64, DVec3)>) -> Geometry {
+    let extrinsics = match fitted {
+        None => Extrinsics::Stored(conv),
+        Some((axis, angle, t)) => Extrinsics::Fitted {
+            relative: DQuat::from_axis_angle(axis, angle),
+            translation_m: t,
+        },
+    };
+    Geometry {
+        extrinsics,
+        ..geometry(small, conv)
+    }
+}
+
+/// How far a tune turned for block `b` by `turn` misses what
+/// [`Rig::turned_tune`] promises: the most block `b`'s lens_from_rig
+/// differs from the old one's · turn⁻¹, sign-free, and the most the other
+/// block's differs from its old one, in radians, with whether q and the
+/// feather are kept.
+fn turned_gaps(
+    cal: &Calibration,
+    geo: &Geometry,
+    front_track: u8,
+    tune: &Tune,
+    turned: &Tune,
+    b: usize,
+    turn: DQuat,
+) -> (f64, f64, bool) {
+    let old = Rig::build(cal, geo, tune, front_track, [768; 2]).unwrap();
+    let new = Rig::build(cal, geo, turned, front_track, [768; 2]).unwrap();
+    let mine = rotation_angle(
+        new.lenses[b].lens_from_rig,
+        old.lenses[b].lens_from_rig * turn.inverse(),
+    );
+    let other = rotation_angle(
+        new.lenses[1 - b].lens_from_rig,
+        old.lenses[1 - b].lens_from_rig,
+    );
+    (mine, other, new.q == old.q && new.feather == old.feather)
+}
+
+/// What a tune `turned` for block `b` must keep of the `tune` it was
+/// turned from: the other lens's tune whole, every number of lens b's but
+/// its angles (its centre shift, radius scale, ξ delta and θ_max), q and
+/// the feather, with lens b's angles finite. The error names each that
+/// moved, in that order.
+fn turned_keeps(tune: &Tune, turned: &Tune, b: usize) -> Result<(), Vec<&'static str>> {
+    let was = tune.lenses[b];
+    // Named field by field, so that a field LensTune gains is a compile
+    // error here until it is kept too.
+    let LensTune {
+        ypr_deg,
+        centre_px,
+        radius_scale,
+        xi_delta,
+        theta_max_deg,
+    } = turned.lenses[b];
+    let moved: Vec<&'static str> = [
+        (turned.lenses[1 - b] != tune.lenses[1 - b], "the other lens"),
+        (centre_px != was.centre_px, "the centre shift"),
+        (radius_scale != was.radius_scale, "the radius scale"),
+        (xi_delta != was.xi_delta, "the ξ delta"),
+        (theta_max_deg != was.theta_max_deg, "θ_max"),
+        (turned.q_per_m != tune.q_per_m, "q"),
+        (turned.feather_deg != tune.feather_deg, "the feather"),
+        (!ypr_deg.iter().all(|v| v.is_finite()), "finite angles"),
+    ]
+    .into_iter()
+    .filter_map(|(moved, name)| moved.then_some(name))
+    .collect();
+    if moved.is_empty() { Ok(()) } else { Err(moved) }
+}
+
+/// [`Rig::turned_tune`] turns block b by the turn in the rig frame: for
+/// tunes within `validate`'s bounds (11.2), each lens's angles within
+/// ±15° and its ξ delta within ±0.15, q from 0 to 3.34 m⁻¹ and the
+/// feather from 0° to 15°, turns of up to 5° about any axis, either
+/// block, stored extrinsics of any convention and fitted ones of any
+/// relative rotation and translation, and every value of the small enums
+/// (both bindings and both front tracks among them), the rig built under
+/// the turned tune gives block b old lens_from_rig · turn⁻¹ within 1e-9
+/// rad, sign-free, and the other block its old one within
+/// [`SAME_TURN`], and [`turned_keeps`] finds the rest of the tune kept:
+/// the other lens, lens b's numbers but its angles (the ξ delta among
+/// them), q and the feather. Two controls. The turn put on the tune's
+/// rotation as it stands, turn · q_tune, without carrying it into block
+/// b's view frame, under stored extrinsics where block 1's view frame is
+/// a half turn (direct binding, front track 0). And the fault M3.13's
+/// review planted (its T9), which the property passed while it drew q
+/// and the feather only at their defaults and every ξ delta at 0: the
+/// turned tune rebuilt from `Tune::default()` with lens b's ξ delta
+/// dropped, on a fixed tune of q 1.2 m⁻¹, a 2° feather and ξ deltas of
+/// 0.1 on lens b and −0.05 on the other, where [`turned_keeps`] must name
+/// the ξ delta, q and the feather.
+#[test]
+fn turned_tune_turns_block_b_by_the_turn() {
+    let _time = timed("turned_tune_turns_block_b_by_the_turn");
+    let fitted = (
+        any::<bool>(),
+        (-1.0f64..=1.0, -PI..PI),
+        -PI..=PI,
+        [-0.05f64..=0.05, -0.05f64..=0.05, -0.05f64..=0.05],
+    )
+        .prop_map(|(fitted, (z, phi), angle, t)| {
+            fitted.then(|| (on_sphere(z, phi), angle, DVec3::from(t)))
+        });
+    let turn = ((-1.0f64..=1.0, -PI..PI), 0.0f64..=5.0)
+        .prop_map(|((z, phi), deg)| DQuat::from_axis_angle(on_sphere(z, phi), deg * DEG));
+    // q, the feather and the ξ deltas within core's bounds::Q_PER_M,
+    // FEATHER_DEG and XI_DELTA (11.2); ξ is 2 on Pat's blocks, so ξ plus
+    // its delta stays well above −1. Drawn here, not in `lens_tune`,
+    // which the other properties share.
+    let rest = (
+        (0.0f64..=3.34, 0.0f64..=15.0),
+        [-0.15f64..=0.15, -0.15f64..=0.15],
+    );
+    let strategy = (
+        (small(), conv(), angles(), fitted),
+        [lens_tune(), lens_tune()],
+        rest,
+        0usize..2,
+        turn,
+    );
+    run_cases(
+        cases(),
+        strategy,
+        |((small, conv, ypr, fitted), mut lenses, ((q_per_m, feather_deg), xi), b, turn)| {
+            let cal = with_angles(&pats(), ypr);
+            let geo = turned_geometry(small, conv, fitted);
+            lenses[0].xi_delta = xi[0];
+            lenses[1].xi_delta = xi[1];
+            let tune = Tune {
+                lenses,
+                feather_deg,
+                q_per_m,
+            };
+            let turned = Rig::turned_tune(&cal, &geo, &tune, small.front_track, b, turn).unwrap();
+            let (mine, other, kept) =
+                turned_gaps(&cal, &geo, small.front_track, &tune, &turned, b, turn);
+            if let Err(moved) = turned_keeps(&tune, &turned, b) {
+                return Err(TestCaseError::fail(format!(
+                    "block {b} turned, and {} moved: {turned:?} from {tune:?}",
+                    moved.join(", ")
+                )));
+            }
+            prop_assert!(mine <= 1e-9, "block {b}: {mine:e} rad off old · turn⁻¹");
+            prop_assert!(other <= SAME_TURN, "block {}: moved {other:e} rad", 1 - b);
+            prop_assert!(kept, "the rig's q or feather changed");
+            Ok(())
+        },
+    );
+    // Control: turn · q_tune, the turn not carried into block 1's view
+    // frame, which is a half turn about +Y here.
+    let small = Small {
+        binding: Binding::Direct,
+        canvas: CanvasMap::A,
+        turn: TurnAxis::Y,
+        tz: TranslationConv::AsStored,
+        upright: QuarterTurn::Zero,
+        generation: Generation::V3,
+        v6: V6Reading::RADIAL_ONLY,
+        front_track: 0,
+    };
+    let geo = geometry(small, EulerConv::PLACEHOLDER);
+    let cal = pats();
+    let mut tune = Tune::default();
+    tune.lenses[1].ypr_deg = [3.0, -2.0, 1.5];
+    let turn = DQuat::from_axis_angle(DVec3::new(1.0, 0.3, 0.2).normalize(), 2.0 * DEG);
+    let [yaw, pitch, roll] = tune.lenses[1].ypr_deg;
+    let q_tune = Ypr::from_degrees(yaw, pitch, roll).to_quat();
+    let unturned = Ypr::from_quat(turn * q_tune);
+    let mut plain = tune;
+    plain.lenses[1].ypr_deg = [unturned.yaw, unturned.pitch, unturned.roll].map(f64::to_degrees);
+    let (mine, _, _) = turned_gaps(&cal, &geo, 0, &tune, &plain, 1, turn);
+    must_fail(
+        "the turn not carried into the view frame",
+        at_most(mine, 1e-9),
+    );
+    // Control: the review's planted fault (T9), the turned tune rebuilt
+    // from the default with lens b's ξ delta dropped, its angles as
+    // `turned_tune` turns them, on a tune whose q, feather and ξ deltas
+    // aren't the default's. The real turn keeps them on the same tune.
+    let mut tune = Tune {
+        q_per_m: 1.2,
+        feather_deg: 2.0,
+        ..tune
+    };
+    tune.lenses[1].xi_delta = 0.1;
+    tune.lenses[0].xi_delta = -0.05;
+    let turned = Rig::turned_tune(&cal, &geo, &tune, 0, 1, turn).unwrap();
+    turned_keeps(&tune, &turned, 1).unwrap();
+    let mut faulty = Tune {
+        lenses: turned.lenses,
+        ..Tune::default()
+    };
+    faulty.lenses[1].xi_delta = 0.0;
+    let moved = must_fail(
+        "the turned tune rebuilt from the default, lens b's ξ delta dropped",
+        turned_keeps(&tune, &faulty, 1),
+    );
+    assert_eq!(moved, ["the ξ delta", "q", "the feather"]);
+}
+
+/// Whether [`Rig::build`]'s centres, ±c₁/2, turn with block `b`'s tune
+/// under `geo`: where c₁ reads that block's lens frame, block 1 under
+/// stored extrinsics read as [`TranslationConv::CameraCentre`], and block
+/// 0 under [`TranslationConv::AsStored`] or fitted extrinsics, which read
+/// the translation in lens 0's frame as it stands. Elsewhere they don't
+/// move.
+fn centres_turn_with(geo: &Geometry, b: usize) -> bool {
+    let reads = match geo.extrinsics {
+        Extrinsics::Fitted { .. } => TranslationConv::AsStored,
+        Extrinsics::Stored(_) => geo.tz,
+    };
+    match reads {
+        TranslationConv::AsStored => b == 0,
+        TranslationConv::CameraCentre => b == 1,
+    }
+}
+
+/// How far a tune turned by [`Rig::turned_tune`] misses an account of the
+/// scene point at the stitch distance, as [`turn_gaps`] measures it.
+#[derive(Debug, Clone, Copy, Default)]
+struct TurnGaps {
+    /// The most a centre lies from where the account puts it, over the
+    /// centre's length.
+    centre: f64,
+    /// The most a lens's ray to the scene point moved by other than the
+    /// parallax the account predicts, in radians.
+    ray: f64,
+    /// The most block b's ray to the scene point moved, in radians.
+    mine: f64,
+    /// The most the other block's ray to it moved, in radians.
+    other: f64,
+}
+
+impl TurnGaps {
+    fn max(self, o: TurnGaps) -> TurnGaps {
+        TurnGaps {
+            centre: self.centre.max(o.centre),
+            ray: self.ray.max(o.ray),
+            mine: self.mine.max(o.mine),
+            other: self.other.max(o.other),
+        }
+    }
+}
+
+/// Block `b` of the rig of `cal` and `geo` at the default tune with q
+/// `q`, turned by `turn` through [`Rig::turned_tune`], against the
+/// account that the centres turn by `turn` where `turn_with` is true
+/// and stay where it is false: for lens k and each of [`rays`], d, the
+/// ray to the scene point 1/q along R_k d (R_b the turn, the other
+/// lens's the identity) moves from its old ray to the point along d by
+/// the angle between R_k (d − q c_k) and R_k d − q c′_k, c′_k the
+/// centre where the account puts it: 0 for lens b where the centres
+/// turn with it, and the parallax q (turn · c_b − c_b) where they
+/// don't.
+fn turn_gaps(
+    cal: &Calibration,
+    geo: &Geometry,
+    front_track: u8,
+    q: f64,
+    b: usize,
+    turn: DQuat,
+    turn_with: bool,
+) -> TurnGaps {
+    let tune = tune_at(q);
+    let turned = Rig::turned_tune(cal, geo, &tune, front_track, b, turn).unwrap();
+    let old = Rig::build(cal, geo, &tune, front_track, [768; 2]).unwrap();
+    let new = Rig::build(cal, geo, &turned, front_track, [768; 2]).unwrap();
+    let mut gaps = TurnGaps::default();
+    for k in 0..2 {
+        let c = old.lenses[k].centre_m;
+        let moved = if turn_with { turn * c } else { c };
+        let gap = (new.lenses[k].centre_m - moved).length() / c.length();
+        gaps.centre = gaps.centre.max(gap);
+        let r = if k == b { turn } else { DQuat::IDENTITY };
+        for d in rays() {
+            let measured = angle_between(old.ray(k, d), new.ray(k, r * d));
+            let predicted = angle_between(r * (d - q * c), r * d - q * moved);
+            gaps.ray = gaps.ray.max((measured - predicted).abs());
+            if k == b {
+                gaps.mine = gaps.mine.max(measured);
+            } else {
+                gaps.other = gaps.other.max(measured);
+            }
+        }
+    }
+    gaps
+}
+
+/// Where [`Rig::turned_tune`]'s turn carries the scene point at the
+/// stitch distance (M3.13's review, T10): lens b's rays from its own
+/// centre turn by the turn, so the point 1/q along d moves exactly to
+/// turn · d where lens b's centre turns with it, which is where both
+/// centres do ([`centres_turn_with`]); there the other lens's point moves
+/// by the parallax of its own centre's turn. Elsewhere neither centre
+/// moves, and lens b's point lands off turn · d by the parallax of q
+/// (turn · c_b − c_b), which this test measures and prints at q 3.34
+/// m⁻¹. Swept over every value of the small enums, each with its stored
+/// extrinsics or fitted ones, a block, a q of 0, 0.5, 1.5 or 3.34 and a
+/// 5° turn about x, y, z or a diagonal drawn from a seeded generator:
+/// every centre where [`centres_turn_with`] puts it within [`SAME_TURN`]
+/// of its length, and every ray's move within [`SAME_DIR`] of
+/// [`turn_gaps`]' prediction; lens B of the X5's placeholder geometry
+/// (as stored) turned 5° about x at q 3.34 holds both too. Its controls,
+/// on that turn, are the two accounts the review found in the slice's
+/// docs (T10). Lens B's centre taken to turn with it must fail both
+/// checks: its centre off by the turn's chord, 0.08 of its length or
+/// more, and its rays by the parallax. Lens B's point held to turn · d,
+/// the ray check with no move predicted for lens B's ray, must miss by
+/// the parallax. Each miss is printed, and each parallax must be 0.2° or
+/// more.
+#[test]
+fn turned_tune_carries_the_point_where_the_centres_turn_with_the_lens() {
+    let _time = timed("turned_tune_carries_the_point_where_the_centres_turn_with_the_lens");
+    let cal = pats();
+    let qs = [0.0, 0.5, 1.5, 3.34];
+    let axes = [DVec3::X, DVec3::Y, DVec3::Z, DVec3::ONE.normalize()];
+    let fitted = Some((DVec3::Y, PI, DVec3::from(PATS_T1)));
+    let mut rng = Rng(0x7e57_7a12);
+    let mut all = TurnGaps::default();
+    // At q 3.34, where the centres stay and where they turn.
+    let mut far = [TurnGaps::default(); 2];
+    for (k, &small) in smalls().iter().enumerate() {
+        let fitted = fitted.filter(|_| rng.below(2) == 1);
+        let geo = turned_geometry(small, conv_for(k), fitted);
+        let b = rng.below(2);
+        let q = qs[rng.below(qs.len())];
+        let turn = DQuat::from_axis_angle(axes[rng.below(axes.len())], 5.0 * DEG);
+        let with = centres_turn_with(&geo, b);
+        let gaps = turn_gaps(&cal, &geo, small.front_track, q, b, turn, with);
+        all = all.max(gaps);
+        if q == 3.34 {
+            far[usize::from(with)] = far[usize::from(with)].max(gaps);
+        }
+    }
+    eprintln!(
+        "centres within {:e} of their length; rays within {:e} rad of the parallax; at q \
+         3.34 m⁻¹ and 5°, lens b's point off turn · d by up to {:.4}° where the centres \
+         stay ({:e} rad where they turn), and the other lens's moved by up to {:.4}° \
+         where they turn",
+        all.centre,
+        all.ray,
+        far[0].mine.to_degrees(),
+        far[1].mine,
+        far[1].other.to_degrees(),
+    );
+    // The sweep's two checks, which the controls run too.
+    let centres_hold = |g: TurnGaps| at_most(g.centre, SAME_TURN);
+    let rays_hold = |g: TurnGaps| at_most(g.ray, SAME_DIR);
+    assert_eq!(centres_hold(all).passes(), Some(true), "{all:?}");
+    assert_eq!(rays_hold(all).passes(), Some(true), "{all:?}");
+    // The X5's placeholder is as stored, so lens B's centre stays.
+    let geo = placeholder(CanvasMap::C, Generation::V3, V6Reading::RADIAL_ONLY);
+    let turn = DQuat::from_axis_angle(DVec3::X, 5.0 * DEG);
+    assert!(!centres_turn_with(&geo, 1));
+    let x5 = turn_gaps(&cal, &geo, 0, 3.34, 1, turn, false);
+    assert_eq!(centres_hold(x5).passes(), Some(true), "{x5:?}");
+    assert_eq!(rays_hold(x5).passes(), Some(true), "{x5:?}");
+    // Control: lens B's centre taken to turn with it, which each check
+    // must catch.
+    let wrong = turn_gaps(&cal, &geo, 0, 3.34, 1, turn, true);
+    let moved = must_fail(
+        "lens B's centre taken to turn with it, as stored: the centres",
+        centres_hold(wrong),
+    );
+    let off = must_fail(
+        "lens B's centre taken to turn with it, as stored: the rays",
+        rays_hold(wrong),
+    );
+    // Control: lens B's point held to turn · d, the ray check with no move
+    // predicted for lens B's ray.
+    let parallax = must_fail(
+        "lens B's point at q 3.34 held to turn · d, as stored",
+        at_most(x5.mine, SAME_DIR),
+    );
+    eprintln!(
+        "as stored, lens B 5° about x at q 3.34 m⁻¹: its point off turn · d by {:.4}°, and \
+         the account of its centre turning with it off by {:.4}° and {moved:.4} of the \
+         centre's length",
+        parallax.to_degrees(),
+        off.to_degrees()
+    );
+    assert!(parallax.to_degrees() >= 0.2, "{parallax:e} rad");
+    assert!(off.to_degrees() >= 0.2, "{off:e} rad");
+    // The chord of a 5° turn is 0.087 of the centre's length where the
+    // centre is square to the turn's axis.
+    assert!(moved >= 0.08, "{moved:e}");
 }

@@ -78,7 +78,7 @@ use crate::cache::WAIT_SLICE;
 use crate::lock::LockStatus;
 use crate::perf::{self, Counter, MemoryStats, Stage};
 use crate::player::{PlayerError, PlayerEvent, preroll_need};
-use crate::shared::{BudgetStatus, Landed, Place, Shared, frames_between, time_of};
+use crate::shared::{BudgetStatus, Landed, LockGroup, Place, Shared, frames_between, time_of};
 use crate::slots::{Claim, SlotFrame, SlotState};
 
 /// How often the budget is rechecked against the memory available.
@@ -142,6 +142,11 @@ struct StreamPass {
     ///
     /// [`LockTest::publish_delay`]: crate::LockTest::publish_delay
     delay: Option<Duration>,
+    /// The columns of its picture it shows, `(first column, width)`, as
+    /// a member of a group whose spec gives them (a packed LRV's half):
+    /// `None` for the whole picture. Unlike `delay`, whatever the group's
+    /// status, so that they hold while it is pending and after a refusal.
+    columns: Option<(u32, u32)>,
 }
 
 /// The upload thread's own state.
@@ -335,6 +340,7 @@ impl UploadThread {
                             && (s.failed_request == Some(target)
                                 || (!s.opened && s.error.is_some())),
                         delay: delay.filter(|(m, _)| m.contains(&i)).map(|(_, d)| d),
+                        columns: member_columns(status.lock.as_ref(), i),
                     };
                     (pass, placement_of(s.info.as_ref()))
                 })
@@ -440,8 +446,7 @@ impl UploadThread {
                     continue;
                 }
                 let placement = placements.get(i).copied().unwrap_or(Placement::FULL);
-                let delay = streams.get(i).and_then(|s| s.delay);
-                return self.upload(st, epoch, i, f, &placement, delay) || did;
+                return self.upload(st, epoch, i, f, &placement, streams.get(i)) || did;
             }
         }
         did
@@ -513,9 +518,16 @@ impl UploadThread {
             .or_else(|| cache.following(i, playhead).map(|(f, _)| f))
     }
 
-    /// Upload frame `f` of stream `i` into a free slot, waiting `delay`
-    /// before it is published (a test's switch): whether it did anything
-    /// (false when no slot is free).
+    /// Upload frame `f` of stream `i` into a free slot, as its `pass`
+    /// says: the columns it shows, if any, and the delay before it is
+    /// published (a test's switch). Whether it did anything (false when no
+    /// slot is free).
+    ///
+    /// A member's columns go up at full placement whatever the stream's
+    /// mapping: they are a packed LRV's half, and no LRV carries spherical
+    /// side data, so [`placement_of`] answers full for one anyway. Columns
+    /// the picture can't give fail the frame's upload, as any frame that
+    /// can't go up does: the open can't know the picture's size.
     fn upload(
         &self,
         st: &mut State,
@@ -523,11 +535,25 @@ impl UploadThread {
         i: usize,
         f: &Arc<VideoFrame>,
         placement: &Placement,
-        delay: Option<Duration>,
+        pass: Option<&StreamPass>,
     ) -> bool {
         let shared = &self.shared;
         let slots = &shared.slots;
-        let shape = match SlotShape::of(f.layout(), placement.shown(f.size())) {
+        let delay = pass.and_then(|p| p.delay);
+        let columns = pass.and_then(|p| p.columns);
+        let cols = match columns.map(|(x0, w)| upload::Columns::new(f.as_ref(), x0, w)) {
+            Some(Err(e)) => {
+                self.upload_failed(st, epoch, i, f, &e);
+                return true;
+            }
+            Some(Ok(c)) => Some(c),
+            None => None,
+        };
+        let (shown, placement) = match &cols {
+            Some(c) => (c.size(), &Placement::FULL),
+            None => (placement.shown(f.size()), placement),
+        };
+        let shape = match SlotShape::of(f.layout(), shown) {
             Ok(s) => s,
             Err(e) => {
                 self.upload_failed(st, epoch, i, f, &e);
@@ -566,10 +592,16 @@ impl UploadThread {
             },
         };
         let uploaded = if f.dmabuf().is_some() || f.vulkan().is_some() {
-            self.upload_on_device(st, f, placement, &gpu_frame)
+            self.upload_on_device(st, i, f, placement, columns, &gpu_frame)
         } else {
-            st.uploader
-                .upload_placed(&self.gpu, f.as_ref(), placement, &gpu_frame)
+            match &cols {
+                Some(c) => st
+                    .uploader
+                    .upload_placed(&self.gpu, c, placement, &gpu_frame),
+                None => st
+                    .uploader
+                    .upload_placed(&self.gpu, f.as_ref(), placement, &gpu_frame),
+            }
         };
         match uploaded {
             Ok(stats) => {
@@ -647,18 +679,23 @@ impl UploadThread {
     /// (DMA-BUFs) or copied out on the GPU (a Vulkan image), or
     /// downloaded when that fails as [`fallback_for`] says: for good when
     /// the GPU refuses it (whose reason the status keeps, the first time),
-    /// or for this frame when the copier had no memory.
+    /// or for this frame when the copier had no memory. Stream `i`'s
+    /// `columns`, if any, are cut out by the copies, at `placement`, which
+    /// is then full.
     fn upload_on_device(
         &self,
         st: &mut State,
+        i: usize,
         f: &Arc<VideoFrame>,
         placement: &Placement,
+        columns: Option<(u32, u32)>,
         slot: &GpuFrame,
     ) -> Result<UploadStats, RenderError> {
         let taken = if f.vulkan().is_some() {
-            self.copy_out(st, f, placement, slot)
+            self.copy_out(st, f, placement, columns, slot)
         } else {
-            self.import(st, f, placement, slot).map_err(|e| (e, false))
+            self.import(st, i, f, placement, columns, slot)
+                .map_err(|e| (e, false))
         };
         let (e, from_copier) = match taken {
             Ok(stats) => return Ok(stats),
@@ -695,23 +732,43 @@ impl UploadThread {
             }
             None => return Err(RenderError::Invalid("a frame without planes".into())),
         };
-        let mut stats = st
-            .uploader
-            .upload_placed(&self.gpu, &down, placement, slot)?;
+        let mut stats = match columns {
+            Some((x0, w)) => st.uploader.upload_placed(
+                &self.gpu,
+                &upload::Columns::new(&down, x0, w)?,
+                placement,
+                slot,
+            )?,
+            None => st
+                .uploader
+                .upload_placed(&self.gpu, &down, placement, slot)?,
+        };
         stats.cpu_ms = start.elapsed().as_secs_f32() * 1e3;
         Ok(stats)
     }
 
     /// `f`'s planes imported and copied into `slot`, and `f` held until
     /// the GPU has read them. `Import` when the device or its driver
-    /// can't take them.
+    /// can't take them. A frame of stream `i` that shows `columns` is
+    /// refused (`Invalid`, which fails its upload): an imported picture
+    /// would show whole as a half, and the copies can't cut it. The
+    /// workers download such a member's frames, so none comes here.
     fn import(
         &self,
         st: &mut State,
+        i: usize,
         f: &Arc<VideoFrame>,
         placement: &Placement,
+        columns: Option<(u32, u32)>,
         slot: &GpuFrame,
     ) -> Result<UploadStats, RenderError> {
+        if let Some((x0, w)) = columns {
+            return Err(RenderError::Invalid(format!(
+                "member {i} shows columns {x0} to {} of its picture, which an imported \
+                 frame can't be cut to",
+                u64::from(x0) + u64::from(w)
+            )));
+        }
         let layers = f.dmabuf().unwrap_or_default();
         let whole = SlotShape::of(f.layout(), f.size())?;
         let planes = dmabuf::plan(&whole, layers).map_err(RenderError::Import)?;
@@ -732,12 +789,15 @@ impl UploadThread {
     /// its decoder; the buffer is held until the GPU has read it. `Import`
     /// when the device isn't shared or the copier can't take the frame.
     /// An error comes with whether the copier gave it (`true`), which
-    /// [`fallback_for`] tells apart from the slot's.
+    /// [`fallback_for`] tells apart from the slot's. With `columns`, the
+    /// whole picture is copied and the slot filled from the columns'
+    /// planes of the buffer.
     fn copy_out(
         &self,
         st: &mut State,
         f: &Arc<VideoFrame>,
         placement: &Placement,
+        columns: Option<(u32, u32)>,
         slot: &GpuFrame,
     ) -> Result<UploadStats, (RenderError, bool)> {
         let start = Instant::now();
@@ -758,17 +818,28 @@ impl UploadThread {
             .map_err(|e| (e, true))?;
         shared.copier.wait(&copied).map_err(|e| (e, true))?;
         shared.copier.order_before(&self.gpu.queue, &copied);
-        let mut stats = st
-            .uploader
-            .upload_from_buffer(
+        let uploaded = match columns {
+            Some((x0, w)) => upload::Columns::new(f.as_ref(), x0, w).and_then(|cols| {
+                let planes = cols.buffer_planes(&copied.planes)?;
+                st.uploader.upload_from_buffer(
+                    &self.gpu,
+                    &cols,
+                    &copied.buffer,
+                    &planes,
+                    placement,
+                    slot,
+                )
+            }),
+            None => st.uploader.upload_from_buffer(
                 &self.gpu,
                 f.as_ref(),
                 &copied.buffer,
                 &copied.planes,
                 placement,
                 slot,
-            )
-            .map_err(|e| (e, false))?;
+            ),
+        };
+        let mut stats = uploaded.map_err(|e| (e, false))?;
         self.gpu.queue.on_submitted_work_done(move || drop(copied));
         stats.cpu_ms = start.elapsed().as_secs_f32() * 1e3;
         self.shared.perf.add(Counter::VulkanCopies, 1);
@@ -840,6 +911,17 @@ enum Fallback {
     Fail,
 }
 
+/// The columns of its picture the member at `place` of `group` shows
+/// (M3 plan 15, D71): the spec's for its index among the members,
+/// whatever the group's status, so that they hold while the group is
+/// pending and after a refusal; `None` for a place that is no member, a
+/// spec without columns and no group.
+fn member_columns(group: Option<&LockGroup>, place: usize) -> Option<(u32, u32)> {
+    let g = group?;
+    let k = g.members.iter().position(|&m| m == place)?;
+    g.spec.columns?.get(k).copied()
+}
+
 /// The fallback for `e`, from the copier (`from_copier`) or not. Out of
 /// memory kills the slot only when the slot ran out (D34); the copier's
 /// buffer is its own.
@@ -902,6 +984,73 @@ mod tests {
                 "the GPU ran out of memory for a copy out of the decoder (copier: true) is Fail"
             ),
             "{why}"
+        );
+    }
+
+    /// Each member of a group pending, locked or refused gets its
+    /// columns, by its index among the members; a place that is no
+    /// member, a spec without columns and no group get none.
+    #[test]
+    fn a_members_columns_hold_whatever_the_groups_status() {
+        use crate::lock::{LockSpec, field};
+        let columns = [(64, 64), (0, 64)];
+        let spec = LockSpec {
+            columns: Some(columns),
+            ..LockSpec::default()
+        };
+        let group = |spec: LockSpec, status: LockStatus| LockGroup {
+            status,
+            ..LockGroup::pending(spec, [None, None])
+        };
+        let statuses = [
+            LockStatus::Pending,
+            LockStatus::Locked,
+            LockStatus::Refused {
+                field: field::START,
+            },
+        ];
+        // The check: every place of every group, and no group.
+        type Rule = fn(Option<&LockGroup>, usize) -> Option<(u32, u32)>;
+        let rule = |member_columns: Rule| -> Result<(), String> {
+            for status in statuses {
+                let g = group(spec, status);
+                let bare = group(LockSpec::default(), status);
+                for place in 0..3 {
+                    let want = g
+                        .members
+                        .iter()
+                        .position(|&m| m == place)
+                        .map(|k| columns[k]);
+                    for (what, g, want) in [("", &g, want), ("without columns ", &bare, None)] {
+                        let got = member_columns(Some(g), place);
+                        if got != want {
+                            return Err(format!(
+                                "place {place} of a {status:?} group {what}gets {got:?}, not {want:?}"
+                            ));
+                        }
+                    }
+                }
+            }
+            match (0..3).find_map(|place| member_columns(None, place).map(|c| (place, c))) {
+                Some((place, c)) => Err(format!("place {place} of no group gets {c:?}")),
+                None => Ok(()),
+            }
+        };
+        rule(member_columns).unwrap();
+        // Control: the columns filtered by the group's status as the
+        // pass filters the publish delay.
+        fn locked_only(group: Option<&LockGroup>, place: usize) -> Option<(u32, u32)> {
+            let g = group.filter(|g| g.status == LockStatus::Locked)?;
+            let k = g.members.iter().position(|&m| m == place)?;
+            g.spec.columns?.get(k).copied()
+        }
+        let why = spherecut_testkit::control::must_fail(
+            "columns of a locked group only",
+            rule(locked_only),
+        );
+        assert_eq!(
+            why,
+            "place 0 of a Pending group gets None, not Some((64, 64))"
         );
     }
 }

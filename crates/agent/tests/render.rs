@@ -689,7 +689,9 @@ impl Luma {
             8 => self.bytes.iter().map(|&v| f64::from(v) / max).collect(),
             _ => self
                 .bytes
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|v| f64::from(u16::from_le_bytes([v[0], v[1]])) / max)
                 .collect(),
         }

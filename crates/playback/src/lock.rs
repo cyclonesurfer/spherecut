@@ -47,16 +47,24 @@ pub struct LockSpec {
     /// container offset needs nothing more; an offset in the pictures at
     /// equal times can't be given here.
     pub offset: Time,
+    /// Each member's columns of the decoded picture, `(first column,
+    /// width)` in pixels, by member (`members[k]` takes `columns[k]`):
+    /// the packed LRV's halves (M3 plan 15, D71). `None`, the default,
+    /// uploads each member's whole picture. Even under 4:2:0 and inside
+    /// the picture, or each frame of that member fails its upload with
+    /// the reason.
+    pub columns: Option<[(u32, u32); 2]>,
     /// The tests' switches, all off but in a control.
     #[doc(hidden)]
     pub test: LockTest,
 }
 
 impl Default for LockSpec {
-    /// No offset, and every rule on.
+    /// No offset, no columns, and every rule on.
     fn default() -> Self {
         LockSpec {
             offset: Time::ZERO,
+            columns: None,
             test: LockTest::default(),
         }
     }

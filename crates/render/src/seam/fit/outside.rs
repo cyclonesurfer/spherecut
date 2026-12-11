@@ -60,7 +60,9 @@ impl Luma {
             height,
             values: image
                 .data
-                .chunks_exact(3)
+                .as_chunks::<3>()
+                .0
+                .iter()
                 .map(|p| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2])
                 .collect(),
         }

@@ -33,6 +33,19 @@
 //! runs under `cargo xtask hw-test --quick` too. The document's `asked`
 //! says which of them the run had.
 //!
+//! `--smoke-seam-drag <deg>` drags lens B at the seam as Alt-drag does
+//! (M3 plan 13.4): once the first second has passed, or as the run
+//! begins to play where its seconds leave less, it presses at the seam's
+//! centre on screen (the viewer's centre, once `--smoke-yaw 90` has
+//! turned the view onto the seam), moves along the seam on each pass so
+//! that lens B's turn grows evenly to the degrees asked over
+//! [`SEAM_DRAG_SECONDS`], and releases, one undo step
+//! ([`fine_tune::SEAM_DRAG_STEP`]), before the document is made. No
+//! pointer drags it, so the driver holds it across passes
+//! (`fine_tune::hold_seam_drag_for_driver`), which the window's let-go
+//! of lost drags passes over. The document's `seam_drag`
+//! ([`SeamDragReport`]) says what was asked and done.
+//!
 //! The numbers are the overlay's ([`PerfStats`]), over the whole run: each
 //! pass gathers the samples every stage recorded since the last
 //! ([`PerfStats::samples_after`]), and counts as missed those a ring's
@@ -72,6 +85,7 @@ use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use glam::{DQuat, DVec2, DVec3};
 use serde::Serialize;
 use spherecut_core::StopToken;
 use spherecut_core::blocking::OnBlock;
@@ -85,11 +99,14 @@ use spherecut_media::mp4::TrackTiming;
 use spherecut_media::probe::{ProbeError, ProbeReport};
 use spherecut_playback::{Counter, DrainWaits, LockStatus, PlayState, Player, Stage, VaapiDrain};
 use spherecut_render::{GateProbe, ProbeReport as GateProbeReport};
+use spherecut_sphere::orient::Ypr;
+use spherecut_sphere::perspective::Lens;
 
 use spherecut_core::project::{AnyKey, AnyValue, Ease, Edit, Key, KeyId, Orient};
 use spherecut_core::time::{Rational, Time};
 
 use crate::app::AppState;
+use crate::fine_tune::{self, SeamDragKind};
 use crate::jobs::{Job, Poll};
 
 /// The document's schema.
@@ -222,7 +239,18 @@ pub struct SmokeArgs {
     /// camera's seam, 90° to either side of the default view, is in the
     /// picture; none without it.
     pub yaw: Option<f64>,
+    /// `--smoke-seam-drag`: lens B turned this many degrees along the
+    /// seam at the seam's centre on screen, as one undo step
+    /// ([`fine_tune::SEAM_DRAG_STEP`]), by a seam drag the run holds over
+    /// [`SEAM_DRAG_SECONDS`] of its play ([`SeamDragReport`]); none
+    /// without it.
+    pub seam_drag: Option<f64>,
 }
+
+/// How long `--smoke-seam-drag`'s drag lasts, from its press to its
+/// release, in seconds of the run's play: less where the run's seconds
+/// leave less.
+pub const SEAM_DRAG_SECONDS: f64 = 2.0;
 
 /// `--smoke-export`: where the export goes, and what the run sets first.
 #[derive(Debug, Clone, PartialEq)]
@@ -573,6 +601,44 @@ enum Turn {
     Done,
 }
 
+/// Where `--smoke-seam-drag`'s drag stands while the run plays.
+#[derive(Debug)]
+enum SeamDragRun {
+    /// To be pressed, or none asked for.
+    Due,
+    /// Pressed, and held by the driver until its release.
+    Held(Box<HeldDrag>),
+    /// Released, or not made: what the document says of it.
+    Done(SeamDragReport),
+}
+
+/// A seam drag the run holds: where and when it was pressed, and what
+/// the project held then.
+#[derive(Debug)]
+struct HeldDrag {
+    /// The degrees asked for.
+    asked: f64,
+    /// The run's seconds of play at the press.
+    pressed_s: f64,
+    /// How long the drag lasts from the press: [`SEAM_DRAG_SECONDS`], or
+    /// what the run's seconds leave if less.
+    span_s: f64,
+    /// The seam's direction at the press in the rig frame: the viewer's
+    /// centre brought onto the seam's plane (z = 0), which each move
+    /// turns about the plane's axis.
+    seam: DVec3,
+    /// The view's orientation and lens at the press, which each move's
+    /// point is taken through, as the drag's own solve takes it
+    /// ([`fine_tune::seam_drag_to`]).
+    view: (DQuat, Lens),
+    /// The history's cursor at the press: the steps the drag adds are
+    /// those after it.
+    cursor: usize,
+    /// Lens B's yaw, pitch and roll in the source's tune at the press, in
+    /// degrees.
+    before: [f64; 3],
+}
+
 /// What the run gathers while it plays.
 #[derive(Debug)]
 struct Run {
@@ -616,6 +682,8 @@ struct Run {
     drain_from: Option<DrainWaits>,
     /// The gate probe, with [`GATE_PROBE_ENV`].
     probe: Option<GateProbe>,
+    /// Where `--smoke-seam-drag`'s drag stands.
+    seam_drag: SeamDragRun,
 }
 
 /// The gate probe of a run that has ended, which the writer stops: its
@@ -863,6 +931,7 @@ impl SmokeDriver {
                         vaapi_drain,
                         drain_from: (vaapi_drain != VaapiDrain::Off).then(|| perf.drain_waits()),
                         probe,
+                        seam_drag: SeamDragRun::Due,
                     };
                     run.gather(perf);
                     if !s.snapshot.want_play {
@@ -897,6 +966,7 @@ impl SmokeDriver {
                     run.settled = Some(run.mark(played, p.perf(), cache_resyncs(s)));
                 }
                 let over = played >= self.args.seconds || s.snapshot.at_end;
+                self.seam_drag_step(s, played, over);
                 if self.export_step(s, now, played, over) || !over {
                     return;
                 }
@@ -1162,6 +1232,86 @@ fn stalled(stall: Duration, last: Option<(Duration, &str)>, logic: u64) -> Strin
 }
 
 impl SmokeDriver {
+    /// `--smoke-seam-drag`'s drag, on each pass while the run plays, before
+    /// its end is tested: pressed at the seam's centre on screen once the
+    /// run has played [`SETTLE`], or on its first pass where its seconds
+    /// leave less than that and [`SEAM_DRAG_SECONDS`]; moved along the
+    /// seam on each pass after, so that lens B's turn grows evenly to the
+    /// degrees asked over [`SEAM_DRAG_SECONDS`] or what is left of the
+    /// run, whichever is less; and released at the whole turn, or as the
+    /// run is `over`, so that a run cut short still records its step. A
+    /// drag the run can't make is a warning, and the run goes on.
+    fn seam_drag_step(&mut self, s: &mut AppState, played: f64, over: bool) {
+        let Some(asked) = self.args.seam_drag else {
+            return;
+        };
+        let Phase::Playing(run) = &mut self.phase else {
+            return;
+        };
+        let not_applied = |why: &str| format!("--smoke-seam-drag {asked}: not applied: {why}");
+        match &run.seam_drag {
+            SeamDragRun::Done(_) => {}
+            SeamDragRun::Due => {
+                if over {
+                    self.warnings
+                        .push(not_applied("the run ended before the drag could begin"));
+                    run.seam_drag = SeamDragRun::Done(SeamDragReport::none(asked));
+                } else if let Some(span_s) = seam_drag_due(self.args.seconds, played) {
+                    run.seam_drag = match press(s, asked, played, span_s) {
+                        Ok(held) => {
+                            tracing::info!(
+                                asked,
+                                played,
+                                span_s = held.span_s,
+                                "the smoke run drags lens B at the seam"
+                            );
+                            SeamDragRun::Held(Box::new(held))
+                        }
+                        Err(why) => {
+                            self.warnings.push(not_applied(&why));
+                            SeamDragRun::Done(SeamDragReport::none(asked))
+                        }
+                    };
+                }
+            }
+            SeamDragRun::Held(held) => {
+                if s.reframe.stitch.seam_drag.is_none() {
+                    let report = held.report(s);
+                    self.warnings
+                        .push(not_applied("the drag was let go before its release"));
+                    run.seam_drag = SeamDragRun::Done(report);
+                    return;
+                }
+                let t = if over || held.span_s <= 0.0 {
+                    1.0
+                } else {
+                    ((played - held.pressed_s) / held.span_s).clamp(0.0, 1.0)
+                };
+                let (q, lens) = held.view;
+                let along = DQuat::from_rotation_z((held.asked * t).to_radians()) * held.seam;
+                if let Some(p) = lens.project_morph(q.inverse() * along) {
+                    fine_tune::seam_drag_to(s, p, 0.0);
+                }
+                if t < 1.0 {
+                    return;
+                }
+                fine_tune::seam_drag_release(s);
+                let report = held.report(s);
+                tracing::info!(
+                    played,
+                    steps = report.steps,
+                    turned_deg = report.turned_deg,
+                    "the smoke run's seam drag is released"
+                );
+                if report.steps == 0 {
+                    self.warnings
+                        .push(not_applied("its release recorded no step"));
+                }
+                run.seam_drag = SeamDragRun::Done(report);
+            }
+        }
+    }
+
     /// The export `--smoke-export` asks for: started once the run has
     /// settled and a project is open, cancelled [`EXPORT_LONGEST`] past
     /// the run's seconds, and marked where it ended. Once the run is
@@ -1613,6 +1763,39 @@ pub struct Report {
     pub stabilize: Option<StabilizeReport>,
     /// `--smoke-export`'s export, and the UI while it ran.
     pub export: Option<ExportReport>,
+    /// `--smoke-seam-drag`'s drag, whatever became of it; `None` without
+    /// the flag.
+    pub seam_drag: Option<SeamDragReport>,
+}
+
+/// `--smoke-seam-drag`'s drag: what was asked, and what the project holds
+/// after it.
+#[derive(Debug, Clone, Serialize)]
+pub struct SeamDragReport {
+    /// The degrees asked for.
+    pub asked_deg: f64,
+    /// The angle between lens B's rotation in the tune before the press
+    /// and in the project's tune after the release, in degrees: read from
+    /// the project, never from the drag's own figures.
+    pub turned_deg: f64,
+    /// How many undo steps the drag added: 1 once released, 0 for a drag
+    /// the run couldn't make, which the document's warnings say why.
+    pub steps: usize,
+    /// The newest of those steps, as the Edit menu names it
+    /// ([`fine_tune::SEAM_DRAG_STEP`]); none with no step.
+    pub label: Option<String>,
+}
+
+impl SeamDragReport {
+    /// A drag asked for and not made.
+    fn none(asked: f64) -> SeamDragReport {
+        SeamDragReport {
+            asked_deg: asked,
+            turned_deg: 0.0,
+            steps: 0,
+            label: None,
+        }
+    }
 }
 
 /// The flags a run with decode behind sets (D40), and a camera's file's
@@ -2369,8 +2552,102 @@ impl SmokeDriver {
                 why_not: s.stab.why_not.clone(),
             }),
             export,
+            seam_drag: self.args.seam_drag.map(|asked| match &run.seam_drag {
+                SeamDragRun::Done(r) => r.clone(),
+                SeamDragRun::Due | SeamDragRun::Held(_) => SeamDragReport::none(asked),
+            }),
         }
     }
+}
+
+/// When `--smoke-seam-drag`'s drag presses, at `played` seconds of a
+/// run of `seconds`, and the span of the drag it presses: once the run
+/// has played [`SETTLE`], so that the drag's passes are among those
+/// `settled`, or at its first played pass where its seconds leave less
+/// than [`SETTLE`] and [`SEAM_DRAG_SECONDS`]; spanning
+/// [`SEAM_DRAG_SECONDS`] or what the run leaves, whichever is less. None
+/// while it isn't due.
+fn seam_drag_due(seconds: f64, played: f64) -> Option<f64> {
+    let settle = SETTLE.as_secs_f64();
+    let short = seconds < settle + SEAM_DRAG_SECONDS;
+    (short || played >= settle).then(|| SEAM_DRAG_SECONDS.min(seconds - played))
+}
+
+/// `--smoke-seam-drag`'s press at the seam's centre on screen: the
+/// viewer's centre brought onto the seam's plane, through the view's
+/// orientation and lens now, which the drag holds for its moves over
+/// `span_s` ([`seam_drag_due`]); the drag held for the driver at once.
+/// Why not, where the run can't make it.
+fn press(s: &mut AppState, asked: f64, played: f64, span_s: f64) -> Result<HeldDrag, String> {
+    if !s.stitched() {
+        return Err("the pair isn't shown stitched".into());
+    }
+    let Some(doc) = &s.reframe.doc else {
+        return Err("no project is open".into());
+    };
+    let Some(source) = doc.camera() else {
+        return Err("the project's media is no camera's pair of lenses".into());
+    };
+    let cursor = doc.history.cursor();
+    let before = source.tune.lenses[1].ypr_deg;
+    let (q, lens) = (s.view.q, s.view.lens);
+    let centre = q * lens.unproject(DVec2::ZERO);
+    let Some(seam) = DVec3::new(centre.x, centre.y, 0.0).try_normalize() else {
+        return Err("the view looks along the seam's axis".into());
+    };
+    let Some(p) = lens.project_morph(q.inverse() * seam) else {
+        return Err("the seam's centre isn't in the view".into());
+    };
+    // The press is on the seam's plane, so within NEAR_SEAM_DEG of it:
+    // the drag refuses it only where lens B doesn't see it, or where a
+    // number of the Stitch pane's is being changed.
+    if !fine_tune::seam_drag_start(s, SeamDragKind::Turn, p, 0.0) {
+        return Err(
+            "the seam drag refused the seam's point at the view's centre: lens B \
+             doesn't see it there, or a number of the Stitch pane's is being changed"
+                .into(),
+        );
+    }
+    // No pointer drags it: without the hold, the next pass's let-go of
+    // lost drags would cancel it.
+    fine_tune::hold_seam_drag_for_driver(s);
+    Ok(HeldDrag {
+        asked,
+        pressed_s: played,
+        span_s,
+        seam,
+        view: (q, lens),
+        cursor,
+        before,
+    })
+}
+
+impl HeldDrag {
+    /// What the project holds of the drag now: the steps added since the
+    /// press, the newest's label, and lens B's turn since.
+    fn report(&self, s: &AppState) -> SeamDragReport {
+        let doc = s.reframe.doc.as_ref();
+        let steps = doc.map_or(0, |d| d.history.cursor().saturating_sub(self.cursor));
+        let after = doc
+            .and_then(crate::doc::Doc::camera)
+            .map_or(self.before, |c| c.tune.lenses[1].ypr_deg);
+        SeamDragReport {
+            asked_deg: self.asked,
+            turned_deg: turned_deg(self.before, after),
+            steps,
+            label: doc
+                .filter(|_| steps > 0)
+                .and_then(crate::doc::Doc::undo_label),
+        }
+    }
+}
+
+/// The angle in degrees between two of a lens's rotations, each its yaw,
+/// pitch and roll in degrees as a tune holds them.
+fn turned_deg(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let q = |[yaw, pitch, roll]: [f64; 3]| Ypr::from_degrees(yaw, pitch, roll).to_quat();
+    let d = q(a).inverse() * q(b);
+    (2.0 * d.xyz().length().atan2(d.w.abs())).to_degrees()
 }
 
 /// The export's part of the document: `last` is how the export window's
@@ -2544,6 +2821,7 @@ mod tests {
             vaapi_drain: VaapiDrain::Off,
             drain_from: None,
             probe: None,
+            seam_drag: SeamDragRun::Due,
         }
     }
 
@@ -2741,6 +3019,7 @@ mod tests {
             control_ui_waits: true,
             raw_lenses: false,
             yaw: None,
+            seam_drag: None,
         };
         assert!(matches!(wait(control.clone()), Ok(true)));
         must_fail(
@@ -3222,5 +3501,60 @@ mod tests {
             serde_json::to_value(Field { stabilize: None }).unwrap(),
             serde_json::json!({})
         );
+    }
+
+    /// `--smoke-seam-drag`'s drag presses as each run's length asks
+    /// ([`seam_drag_due`]): `gui_smoke`'s 20 s run, and any run of at
+    /// least [`SETTLE`] and [`SEAM_DRAG_SECONDS`], once it has played
+    /// [`SETTLE`] and never before, so that the drag's passes are among
+    /// those `settled` that the gates judge, spanning
+    /// [`SEAM_DRAG_SECONDS`]; a shorter run, as the Tier 1 run's 0.6 s
+    /// is, at its first played pass, spanning what it leaves. The window
+    /// runs the first form only on odin (H1); this holds its timing here.
+    ///
+    /// Control: the short run's rule for every run, a press at the first
+    /// played pass whatever the run's seconds, fails the 20 s run's case.
+    #[test]
+    fn a_seam_drag_waits_for_the_settle_where_the_run_leaves_it_room() {
+        use spherecut_testkit::control::must_fail;
+
+        let settle = SETTLE.as_secs_f64();
+        let room = settle + SEAM_DRAG_SECONDS;
+        // Each case: the run's seconds, the seconds played at a pass, and
+        // the span of a press there, or None where none is due.
+        let cases = [
+            (20.0, 0.0, None),
+            (20.0, 0.5, None),
+            (20.0, settle - 0.001, None),
+            (20.0, settle, Some(SEAM_DRAG_SECONDS)),
+            (20.0, settle + 0.02, Some(SEAM_DRAG_SECONDS)),
+            (room, 0.0, None),
+            (room, settle, Some(SEAM_DRAG_SECONDS)),
+            (room - 0.1, 0.0, Some(SEAM_DRAG_SECONDS)),
+            (0.6, 0.0, Some(0.6)),
+            (0.6, 0.016, Some(0.584)),
+        ];
+        let holds = |rule: &dyn Fn(f64, f64) -> Option<f64>| -> Result<(), String> {
+            for (seconds, played, want) in cases {
+                let got = rule(seconds, played);
+                let same = match (got, want) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => (a - b).abs() < 1e-9,
+                    _ => false,
+                };
+                if !same {
+                    return Err(format!(
+                        "a {seconds} s run at {played} s played: {got:?}, not {want:?}"
+                    ));
+                }
+            }
+            Ok(())
+        };
+        holds(&seam_drag_due).unwrap();
+        let why = must_fail(
+            "a press at the first played pass whatever the run's seconds",
+            holds(&|seconds, played| Some(SEAM_DRAG_SECONDS.min(seconds - played))),
+        );
+        eprintln!("the short run's rule for every run: {why}");
     }
 }

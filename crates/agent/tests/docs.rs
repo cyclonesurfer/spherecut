@@ -522,4 +522,48 @@ and edits projects through three more (project, edit, undo; A2,
         names_every_tool(before),
         &["render", "job", "compare"],
     );
+
+    // spherecut call refuses an edit's set_stitch with gains {"mode":
+    // "auto"} alone too, whose exposure match is a job (M3 plan 16): the
+    // crate doc says so, and so does each of SKILL.md's two sentences on
+    // what spherecut call runs, read with their lines joined.
+    let auto = r#"{"mode": "auto"}"#;
+    let refuses_the_auto = |text: &str| -> Result<(), String> {
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if text.contains("spherecut call") && text.contains(auto) {
+            Ok(())
+        } else {
+            Err(format!("says what spherecut call runs, not {auto}: {text}"))
+        }
+    };
+    refuses_the_auto(&doc).unwrap();
+    let skill = read("crates/agent/skill/spherecut/SKILL.md");
+    let runs: Vec<&str> = skill
+        .split("\n\n")
+        .filter(|p| p.contains("`spherecut call` runs all but"))
+        .collect();
+    assert_eq!(runs.len(), 2, "SKILL.md's sentences on spherecut call");
+    for p in runs {
+        refuses_the_auto(p).unwrap();
+    }
+
+    // The crate doc's lines 10 to 12 and SKILL.md's sentence as they were
+    // at f4e9122.
+    must_fail(
+        "the crate doc at f4e9122",
+        refuses_the_auto(
+            " docs/agents.md has them all. [`call`], which `spherecut call` runs,
+ takes every tool but `render` and `job` ([`CALL_REFUSES`]), whose
+ render would end with the call. Each is a",
+        ),
+        &[auto],
+    );
+    must_fail(
+        "SKILL.md at f4e9122",
+        refuses_the_auto(
+            "`spherecut call` runs all but `render` and `job`, since a render ends
+with its server; `spherecut render --json` is the same export.",
+        ),
+        &[auto],
+    );
 }

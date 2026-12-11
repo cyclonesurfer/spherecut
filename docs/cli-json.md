@@ -317,7 +317,7 @@ and `decode_failed` as above:
 | `not_equirect` | 1 | The clip's file, probed, is one the export won't render as the project holds it, in the words the window and agents give too (`spherecut_export::source`): an `equirect` source on a file of two or more video streams of one size, but one probe takes for a GoPro EAC pair (`not_yet`), which would show only the first, said by what the file is: a camera's pair that stitches (a schema 1 project, Treat as equirect), the message saying that the window's Stitch it, or `set_source` to the camera's dual-fisheye source, makes it a stitched pair; a camera's pair with no calibration a stitch reads ("… with no calibration: shown as its lenses; … nothing renders it stitched"); a camera the table refuses, in the table's words; or streams of no camera's pair ("… holds 2 video streams of one size, shown side by side as lenses …"), none of these three offering a stitch; or a `dual_fisheye` source of a camera Spherecut's table of cameras won't stitch, in the table's words; or a camera's pair whose lenses the frame lock refuses, naming the field in which they differ ("…'s lenses don't lock (stss) …"), found once the lenses' decoders open, before anything renders. `path` is the media file. Checked after `media_offline`, and `frame --project` refuses it so too |
 | `cannot_export` | 1 | The project can't be exported as it is: an empty trim, a trim of more frames than an export holds, PCM ambiX copied into a 360 MP4 (YouTube takes it only in a MOV: ask for `--audio aac`), a camera's pair that ends at or before the trim's start (naming the lens that ends it). The export's own refusal of a source it won't render is this code too: an `equirect` source on a file of two or more video streams of one size, a camera the table of cameras won't stitch, a camera's pair whose lenses the frame lock refuses (naming the field in which they differ) or a GoPro EAC pair; `render` refuses each of these first, before a job starts, as `not_equirect` (`not_yet` for the EAC pair, and for an `equirect` source on a file probe takes for one) in the same words, so `cannot_export` carries them only where the export itself reaches them |
 | `no_encoder` | 3 | No encoder the run can use for the codec: `--encoder vaapi` without a render node or without the codec's VA-API encoder in this FFmpeg, or no software encoder for it |
-| `hw_unavailable`, `hw_unsupported`, `hw_failed` | 3 | `--encoder vaapi`: the device can't be opened, its encoder refused the job (or AV1 at a size VA-API would pad: not a multiple of 64 wide and 16 high), or it failed on a frame in its first second. With `auto` they are `fallback`'s code instead, and the export goes on in software, unless VA-API is the only encoder for the codec (as for H.264 with stock Fedora's ffmpeg-free, which has no libx264): then they fail the run with exit 3 as with `vaapi` |
+| `hw_unavailable`, `hw_unsupported`, `hw_failed` | 3 | `--encoder vaapi`: the device can't be opened, its encoder refused the job (or AV1 at a size VA-API would pad: not a multiple of 64 wide and 16 high; or any codec on an AMD GPU, whose VA-API encoders Spherecut leaves alone unless `SPHERECUT_VAAPI_ENCODE=1`, D81), or it failed on a frame in its first second. With `auto` they are `fallback`'s code instead, and the export goes on in software, unless VA-API is the only encoder for the codec (as for H.264 with stock Fedora's ffmpeg-free, which has no libx264): then they fail the run with exit 3 as with `vaapi` |
 | `no_space` | 1 | The output's folder has less free space than two copies of the export at its preset's highest bitrate need (both are on the disk while the file is finished); the message gives both numbers, and `path` is the folder |
 | `decode_failed` | 1 | Opening the clip, or a frame of it, failed (or the decoder concealed damage in it); the message gives the frame's time |
 | `lenses_apart` | 1 | A camera's pair whose two lenses' frames weren't at one time where the export joins them; the message gives the pair's number and both times |
@@ -558,7 +558,7 @@ error; parts of that entry:
 | `vulkan_devices` | array | Every Vulkan device FFmpeg's Vulkan instance lists: `name`, `device_type` (`integrated_gpu`, `discrete_gpu`, `virtual_gpu`, `cpu` (a software rasterizer: no GPU acceleration) or `other`), `vendor_id` and `device_id` (hex strings), `api_version`, `driver` and `driver_info` (or null), `used_by_ffmpeg` (whether doctor's Vulkan checks ran on it: FFmpeg's default Vulkan device, which on a machine with two GPUs need not be the GPU behind `render_node`, D38), `dmabuf_import` (whether it has `VK_EXT_external_memory_dma_buf` and `VK_EXT_image_drm_format_modifier`, which zero copy needs of the GPU that renders, slice 5b), `shared_decode` (whether the renderer's device on it could be shared with FFmpeg's Vulkan Video, slice 5b's path B: Vulkan 1.3, the video decode extensions, a decode queue family and a compute family with two queues besides wgpu's) and `shared_decode_reason` (why not, as the renderer says when it opens the device; null when it could be) |
 | `zero_copy` | boolean | Whether the viewer keeps any decoded frames on the GPU: `zero_copy_mode` isn't `off` |
 | `zero_copy_mode` | string | Which frames the viewer keeps on the GPU, as `SPHERECUT_ZERO_COPY` sets it (slice 5b, D25): `vulkan` by default (Vulkan Video decoding on the renderer's own device where it has `shared_decode`), `all` with `1` (VA-API frames imported as DMA-BUFs too where the rendering GPU has `dmabuf_import`), `off` with `0` (every frame copied through RAM) |
-| `decode_checks`, `encode_checks` | arrays | One decode or encode of one format on one path: `format` (such as `HEVC Main 10`), `path` (`software`, `vaapi` or `vulkan`), `codec` (the FFmpeg decoder or encoder), `result` (`works`, `fails` or `not_tested`), `reason` (or null), `fault` (`ffmpeg`, `driver`, `wrong_output`, or null), `ffmpeg_log` |
+| `decode_checks`, `encode_checks` | arrays | One decode or encode of one format on one path: `format` (such as `HEVC Main 10`), `path` (`software`, `vaapi` or `vulkan`), `codec` (the FFmpeg decoder or encoder), `result` (`works`, `fails` or `not_tested`: no device to test on, or an encode on an AMD GPU's VA-API, whose encoders Spherecut leaves alone unless `SPHERECUT_VAAPI_ENCODE=1`, D81; `reason` says which), `reason` (or null), `fault` (`ffmpeg`, `driver`, `wrong_output`, or null), `ffmpeg_log` |
 | `export_encoders` | array | The encoder `spherecut render --encoder auto` uses for each of `encode_checks`' formats, in their order: `format` and `encoder` (FFmpeg's name: the VA-API encoder where its check works, else the software one, `libx264`, `libx265` or `libsvtav1`; null when this FFmpeg has neither). H.264 wider than 4096 is libx264's whatever this says (M2 plan section 8.3) |
 | `issues` | array | Each problem: `severity` (`error`, `warning` or `info`), `what`, `impact`, `fix` (for people: lines separated by `\n`, each a shell command, the exact `dnf` or `pacman` command where a package fixes it, or a sentence where no command does. A command may be followed by three spaces and a note, as in `sudo dnf swap mesa-vulkan-drivers mesa-vulkan-drivers-freeworld   (RPM Fusion free: ...)` or `sudo usermod -aG render "$USER"   then log out and back in`, so the command is what comes before the first three spaces. Nothing marks a sentence apart from a command: don't run a line unread) |
 
@@ -1022,7 +1022,7 @@ before the last have `ok` true and no warnings.
 | `codec` | string | `h264`, `hevc` or `av1` |
 | `quality` | string | `high`, `medium` or `small` |
 | `encoder` | string | The encoder tried first, as FFmpeg names it (`hevc_vaapi`, `libx265`, ...) |
-| `fallback` | object, or absent | The hardware encoder `auto` passed over without trying, and why: `from` (FFmpeg's name for it), `code` (`hw_unavailable`: no render node, or no such encoder in this FFmpeg; `hw_unsupported`: AV1 at a size VA-API would pad, one not a multiple of 64 wide and 16 high, such as 1920×1080) and `reason` |
+| `fallback` | object, or absent | The hardware encoder `auto` passed over without trying, and why: `from` (FFmpeg's name for it), `code` (`hw_unavailable`: no render node, or no such encoder in this FFmpeg; `hw_unsupported`: AV1 at a size VA-API would pad, one not a multiple of 64 wide and 16 high, such as 1920×1080, or any codec on an AMD GPU, whose VA-API encoders Spherecut leaves alone unless `SPHERECUT_VAAPI_ENCODE=1`, D81) and `reason` |
 | `audio` | string | `copy`, `aac` or `none`, as asked |
 | `motion_blur` | bool | Whether each frame is blurred over its shutter |
 
@@ -1182,6 +1182,30 @@ apply (no project, or a first key that aims at a target) is a warning in
 the document's `warnings`, and the run goes on. `asked` says which of
 them the run had too.
 
+`--smoke-seam-drag <DEG>` (M3.13; a number of degrees, either way)
+drags lens B at the seam as Alt-drag does in the viewer (M3 plan 13.4):
+it presses where the viewer's centre, brought onto the seam, falls on
+screen, once the run has played its first second, or as it begins to
+play where `--smoke-seconds` leave less than that and the drag's 2 s;
+moves along the seam on each UI pass, so that lens B's turn grows
+evenly to `DEG` over 2 s, or over what is left of the run if less; and
+releases at the whole turn, or as the run's seconds are up or the clip
+ends, before the document is made: one undo step, "Drag lens B at the
+seam". In a run of at least 3 s, as `gui_smoke`'s 20 s seam drag run
+is, the drag's passes fall among those `settled` that the gates judge;
+a shorter run's drag starts before them. The seam's point must be in
+the view and seen by lens B, as it is with the view turned onto the
+seam by `--smoke-yaw 90`, which `gui_smoke`'s seam drag run asks. A
+drag the run can't make (the pair not shown stitched, no project, the
+project's media no camera's pair of lenses, the view looking along the
+seam's axis, the seam's point out of the view or not seen by lens B, a
+number of the Stitch pane's being changed, the run ending before the
+press, the drag let go before its release, or a release that records
+no step) is a
+warning in `warnings` in the yaw's words
+(`--smoke-seam-drag <DEG>: not applied: <why>`), and the run goes on.
+The document's `seam_drag` says what was asked and what was done.
+
 One more (M4.9) is for a camera's file with an IMU. `--smoke-stabilize
 <MODE>` (`off`, `lock`, `follow` or `free`, as frame's `--stabilize`)
 sets the media's stabilisation to that mode before the run plays, one
@@ -1233,6 +1257,7 @@ and no `path` in its `error`. Its `result`:
 | `screenshot`, `screenshot_size` | Where the PNG went and its size, or `null` when none was asked for or it couldn't be taken (a warning says why) |
 | `stabilize` | With `--smoke-stabilize` (M4.9; absent without it): `mode` (`off`, `lock`, `follow` or `free`, as the project file names it), `applied` (whether a stabiliser was shown when the run began to play; always true at `off`, which needs none), `frames_checked` (drawn frames whose view was checked) and `frames_off` (those not turned by `S` at the presented frame's time: 0 unless something is wrong), and `why_not` (why the clip isn't stabilised, in `not_stabilized`'s words, or `null`) |
 | `export` | With `--smoke-export`: `output`, `preset` (the one asked for, or `null` for the project's) and `motion_blur`, `ok` (the file whole and checked), `error` (or `null`), `frames`, `size` (`[width, height]`), `encoder`, `fallback` (the hardware encoder not used and why, or `null`), `elapsed_s`, `stages_s` (each stage's busy time in seconds: `decode`, `render`, `readback`, `encode`, `finish`), `blur_capped` (frames whose blur was capped, D49), `held` and `longest_hold_ms` (frames the export held for a UI pass, and the longest hold), and `while_running`: `settled`'s numbers over the time the export ran (`null` if it never started). `null` without the flag |
+| `seam_drag` | With `--smoke-seam-drag`, whatever became of the drag: `asked_deg` (the degrees asked for), `turned_deg` (the angle between lens B's rotation in the tune before the press and in the project's tune after the release, read from the project, in degrees: 0 where nothing was recorded), `steps` (the undo steps the drag added: 1 once released, 0 for a drag the run couldn't make, which `warnings` says why) and `label` (the newest of them as the Edit menu names it, `Drag lens B at the seam`, or `null` with none). `null` without the flag |
 
 ## `spherecut --timeline-proto [--proto-out <JSON>]` (hidden; hw-test's)
 

@@ -395,6 +395,11 @@ pub struct FfmpegVideo {
     not_exported: Option<String>,
     #[cfg(feature = "fault-injection")]
     injection: Option<Injection>,
+    /// Tests only: [`end_rearm`](Self::end_rearm) stops skipping and
+    /// leaves the place as it is, as though the decoder had skipped
+    /// nothing after the frame it caught up to.
+    #[cfg(test)]
+    rearm_unguarded: bool,
 }
 
 impl std::fmt::Debug for FfmpegVideo {
@@ -519,6 +524,16 @@ impl FfmpegVideo {
             _ => None,
         };
         dec.set_vaapi_drain(drain_on(req.vaapi_drain, device));
+        if let Some(r) = req.rearm_skip {
+            let span = r
+                .span
+                .to_pts(dec.time_base(), Rounding::Floor)
+                .map_err(|e| MediaError::Decode {
+                    path: path.to_path_buf(),
+                    reason: format!("skipping after catching up, over {:?}: {e}", r.span),
+                })?;
+            dec.set_rearm(Some(span), r.even_reordered);
+        }
         // A fault is injected where a device decodes, or stands in.
         #[cfg(feature = "fault-injection")]
         let mut injection = match (&decode_path, req.fault) {
@@ -685,6 +700,8 @@ impl FfmpegVideo {
             not_exported: None,
             #[cfg(feature = "fault-injection")]
             injection,
+            #[cfg(test)]
+            rearm_unguarded: false,
         };
         let after_failure = v.dec.reading_failed();
         v.pending = Some(Raw {
@@ -1806,6 +1823,9 @@ impl FfmpegVideo {
     /// Put the decoder back after a stopped seek: just after the last
     /// frame handed out, or at the start. `false` when stopped again.
     fn resume(&mut self, stop: &StopToken) -> Result<bool, MediaError> {
+        if self.catch_up.is_none() {
+            self.end_rearm(None);
+        }
         if self.position == Position::InStep {
             return Ok(true);
         }
@@ -1820,6 +1840,41 @@ impl FfmpegVideo {
         }
         self.set_skipping();
         found
+    }
+
+    /// Stop skipping after a catch-up's end
+    /// ([`RearmSkip`](crate::backend::RearmSkip)), before decoding on to
+    /// the first frame at or after `next` (`None`: the frame after the
+    /// last one returned). Where a frame the decoder may have skipped so
+    /// lies there or after it, decoding goes on from just after the last
+    /// frame returned, found again; else the frame decoded ahead, which
+    /// may not follow the last one returned, starts a run.
+    ///
+    /// `true` in that last case: frames after the last one returned may
+    /// be missing from where the decoder goes on, so a catch-up begun now
+    /// opens as moved ([`CatchUp::moved`]), and a seek or a catch-up back
+    /// to before `next` made before the next frame finds its place again.
+    fn end_rearm(&mut self, next: Option<i64>) -> bool {
+        #[cfg(test)]
+        if self.rearm_unguarded {
+            self.dec.end_rearm();
+            return false;
+        }
+        let mut moved = false;
+        if let Some(last) = self.dec.rearmed_to() {
+            if next.is_none_or(|t| last >= t) {
+                self.position = Position::Lost;
+            } else {
+                moved = true;
+                self.start_run();
+                if let Some(p) = &mut self.pending {
+                    p.seq = self.seq;
+                    self.seq += 1;
+                }
+            }
+        }
+        self.dec.end_rearm();
+        moved
     }
 
     /// Have the decoder skip frames nothing refers to while catching up,
@@ -1978,6 +2033,7 @@ impl FfmpegVideo {
         let t = self.info.origin_pts.saturating_add(ticks.max(0));
         // A seek ends catching up: its decode skips nothing, and it can't
         // decode forward over frames catching up passed over.
+        self.end_rearm(None);
         if let Some(c) = self.catch_up.take() {
             self.dec.skip_nonref_before(None);
             if c.moved(&self.dec) {
@@ -2182,9 +2238,10 @@ impl VideoDecode for FfmpegVideo {
                 c.dropped = true;
                 continue;
             }
-            // Caught up: nothing after this frame is skipped.
+            // Caught up: nothing after this frame is skipped, unless
+            // skipping again after it (`RearmSkip`).
             if self.catch_up.is_some() {
-                self.dec.skip_nonref_before(None);
+                self.dec.caught_up();
             }
             if self.fill_pending(stop)? {
                 // Handed out once the frame after it is known. Until then
@@ -2219,10 +2276,18 @@ impl VideoDecode for FfmpegVideo {
         let t = until
             .and_then(|t| t.to_pts(self.info.time_base, Rounding::Ceil).ok())
             .map(|t| self.info.origin_pts.saturating_add(t));
+        // Frames the skip after the last catch-up passed over count as
+        // dropped: the decoder has gone past the frame after the last one
+        // returned before anything is decoded now.
+        let rearmed = self.end_rearm(t);
         let sent = self.dec.skipping_sent();
         self.catch_up = match (self.catch_up.take(), t) {
             // Further on: frames passed over are passed over still.
-            (Some(c), Some(until)) if until >= c.until => Some(CatchUp { until, ..c }),
+            (Some(c), Some(until)) if until >= c.until => Some(CatchUp {
+                until,
+                dropped: c.dropped || rearmed,
+                ..c
+            }),
             (old, t) => {
                 // Called off, or to before where it got to: decoding goes
                 // on from the frame after the last one returned.
@@ -2232,7 +2297,7 @@ impl VideoDecode for FfmpegVideo {
                 t.map(|until| CatchUp {
                     until,
                     sent,
-                    dropped: false,
+                    dropped: rearmed,
                 })
             }
         };
@@ -2654,7 +2719,10 @@ mod tests {
 
     use spherecut_testkit::control::must_fail;
 
+    use spherecut_core::video::VideoPlanes;
+
     use super::*;
+    use crate::backend::RearmSkip;
     use crate::encode::{ColorTags, Mp4Writer, PixelLayout, VideoSettings, YuvPlanes};
     use crate::ff::ffi::AVPixelFormat as P;
 
@@ -2882,5 +2950,479 @@ mod tests {
                 _ => Off,
             }),
         );
+    }
+
+    // Catching up that skips again after its frame (`RearmSkip`), as the
+    // exposure analysis's Rule B reads at 59.94 (M3 plan 16).
+
+    /// 59.94's 4 Hz stride, render's `seam::gain::every_n`: Rule B's
+    /// targets are frames 0, 15, 30 and so on.
+    const STRIDE: u64 = 15;
+
+    /// Frame `i`'s planes, `side` square: a ramp moved by `i`, so that
+    /// each frame is a picture of its own.
+    fn ramp(i: u32, side: usize) -> [Vec<u8>; 3] {
+        let luma = (0..side * side)
+            .map(|p| (16 + (p % side + p / side + 3 * i as usize) % 200) as u8)
+            .collect();
+        let chroma = vec![(64 + (i % 128)) as u8; side * side / 4];
+        [luma, chroma.clone(), chroma]
+    }
+
+    /// A directory of the system's temp dir for `name`, which the caller
+    /// removes, as [`clip`]'s.
+    fn temp_dir_for(name: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("spherecut-seek-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// `frames` 64x64 frames at 59.94 coded by libvpx as VP8 in two
+    /// temporal layers (`ts_layering_mode=2`, real time, error resilient,
+    /// one keyframe), in Matroska: every odd frame is one nothing refers
+    /// to, and no frame is reordered. It is the nearest FFmpeg 6.1's encoders here come to
+    /// a stream without reordering whose every other frame nothing refers
+    /// to: x265 3.5 puts only B-frames in its upper layer, libx264 refers
+    /// to every P-frame, and FFmpeg 6.1's MP4 muxer takes no VP8.
+    fn vp8_layers(name: &str, frames: u32) -> std::path::PathBuf {
+        let path = temp_dir_for(name).join("layers.mkv");
+        let codec = ff::encoder::find_by_name("libvpx")
+            .expect("no libvpx encoder: the Tier 1 tests need FFmpeg built with --enable-libvpx");
+        // Through our own handle, as `encode::remux_to_matroska` writes.
+        let file = std::fs::File::create(&path).unwrap();
+        let stream = ff::format::context::StreamIo::from_write_seek(file).unwrap();
+        let mut octx = ff::format::output_to_stream(stream, None, Some("matroska")).unwrap();
+        let mut enc = ff::codec::context::Context::new_with_codec(codec)
+            .encoder()
+            .video()
+            .unwrap();
+        let tb = ff::Rational::new(1001, 60000);
+        enc.set_width(64);
+        enc.set_height(64);
+        enc.set_format(ff::format::Pixel::YUV420P);
+        enc.set_time_base(tb);
+        enc.set_frame_rate(Some(ff::Rational::new(60000, 1001)));
+        enc.set_gop(frames + 1);
+        if octx
+            .format()
+            .flags()
+            .contains(ff::format::Flags::GLOBAL_HEADER)
+        {
+            enc.set_flags(ff::codec::Flags::GLOBAL_HEADER);
+        }
+        // Real time and error resilient: libvpx's good-quality mode
+        // refreshes the golden frame from the upper layer now and then
+        // (every 22nd frame here), which then refers to it.
+        let mut opts = ff::Dictionary::new();
+        opts.set(
+            "ts-parameters",
+            "ts_layering_mode=2:ts_target_bitrate=250,500",
+        );
+        opts.set("deadline", "realtime");
+        opts.set("error-resilient", "1");
+        opts.set("keyint_min", &(frames + 1).to_string());
+        let mut enc = enc.open_with(opts).unwrap();
+        octx.add_stream(codec).unwrap().set_parameters(&enc);
+        octx.write_header().unwrap();
+        let out_tb = octx.stream(0).unwrap().time_base();
+        let drain = |enc: &mut ff::encoder::Video, octx: &mut ff::format::context::Output| {
+            let mut pkt = ff::Packet::empty();
+            while enc.receive_packet(&mut pkt).is_ok() {
+                pkt.set_stream(0);
+                pkt.rescale_ts(tb, out_tb);
+                pkt.write_interleaved(octx).unwrap();
+            }
+        };
+        for i in 0..frames {
+            let mut f = ff::frame::Video::new(ff::format::Pixel::YUV420P, 64, 64);
+            for (k, plane) in ramp(i, 64).iter().enumerate() {
+                let side = if k == 0 { 64 } else { 32 };
+                let stride = f.stride(k);
+                for (y, row) in plane.chunks(side).enumerate() {
+                    f.data_mut(k)[y * stride..y * stride + side].copy_from_slice(row);
+                }
+            }
+            f.set_pts(Some(i64::from(i)));
+            enc.send_frame(&f).unwrap();
+            drain(&mut enc, &mut octx);
+        }
+        enc.send_eof().unwrap();
+        drain(&mut enc, &mut octx);
+        octx.write_trailer().unwrap();
+        path
+    }
+
+    /// `frames` 64x64 frames of H.264 at 59.94 in MP4, with a B-frame
+    /// between each two P-frames (`bf=1`, no B-pyramid) that nothing
+    /// refers to: a stream that reorders.
+    fn h264_bframes(name: &str, frames: u32) -> std::path::PathBuf {
+        let settings = VideoSettings {
+            encoder: "libx264".into(),
+            width: 64,
+            height: 64,
+            rate: FrameRate::FPS_59_94,
+            layout: PixelLayout::Yuv420p,
+            options: vec![
+                ("bf".into(), "1".into()),
+                ("g".into(), (frames + 1).to_string()),
+                ("preset".into(), "ultrafast".into()),
+                (
+                    "x264-params".into(),
+                    "b-adapt=0:b-pyramid=none:scenecut=0:log-level=error".into(),
+                ),
+            ],
+            color: ColorTags::BT709_LIMITED,
+            edit_start: 0,
+            time_base: None,
+            crop_left: 0,
+            device: None,
+        };
+        let path = temp_dir_for(name).join("bframes.mp4");
+        let mut w = Mp4Writer::create(&path, &settings, None).unwrap();
+        for i in 0..frames {
+            w.push_video(&YuvPlanes::U8(ramp(i, 64))).unwrap();
+        }
+        w.finish().unwrap()
+    }
+
+    /// A frame's index at 59.94 and a hash of its planes' pictures.
+    fn seen(f: &VideoFrame) -> (u64, u64) {
+        use std::hash::{Hash, Hasher};
+        let i = FrameRate::FPS_59_94
+            .time_to_frame(f.time, Rounding::Nearest)
+            .unwrap();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for k in 0..3 {
+            let p = f.plane(k).unwrap();
+            for y in 0..p.height as usize {
+                p.bytes[y * p.stride..y * p.stride + p.width as usize].hash(&mut h);
+            }
+        }
+        (u64::try_from(i).unwrap(), h.finish())
+    }
+
+    /// Rule B's targets in a stream of `frames` frames.
+    fn targets(frames: u64) -> Vec<u64> {
+        (0..frames).step_by(STRIDE as usize).collect()
+    }
+
+    /// How a reading of `path` decodes: its threads, the skip again after
+    /// catching up, and whether [`FfmpegVideo::end_rearm`] guards nothing.
+    fn opened(path: &Path, threads: u32, rearm: Option<RearmSkip>, unguarded: bool) -> FfmpegVideo {
+        let req = VideoRequest {
+            threads: std::num::NonZeroU32::new(threads),
+            rearm_skip: rearm,
+            ..VideoRequest::default()
+        };
+        let mut v = FfmpegVideo::open(path, &req).unwrap();
+        v.rearm_unguarded = unguarded;
+        v
+    }
+
+    /// `n` frames at 59.94.
+    fn frames_long(n: i64) -> Time {
+        Time::seconds(
+            FrameRate::FPS_59_94
+                .frame_duration()
+                .as_rational()
+                .checked_mul(Rational::from_integer(n))
+                .unwrap(),
+        )
+    }
+
+    /// The time half a frame before frame `m`, at 0 or after: where Rule
+    /// B catches up to for it.
+    fn until(m: u64) -> Time {
+        let rate = FrameRate::FPS_59_94;
+        let half = rate
+            .frame_duration()
+            .as_rational()
+            .checked_div(Rational::from_integer(2))
+            .unwrap();
+        let t = rate.frame_to_time(m as i64).unwrap();
+        t.checked_sub(Time::seconds(half))
+            .unwrap_or(Time::ZERO)
+            .max(Time::ZERO)
+    }
+
+    /// Skipping again for `span` after each catch-up's end.
+    fn rearm(span: Time, even_reordered: bool) -> Option<RearmSkip> {
+        Some(RearmSkip {
+            span,
+            even_reordered,
+        })
+    }
+
+    /// Each target's frame by Rule B, catching up to half a frame before
+    /// it and taking the next frame, as `export::analysis` reads; and the
+    /// frames decoded in all.
+    fn by_rule_b(v: &mut FfmpegVideo, frames: u64) -> (Vec<(u64, u64)>, u64) {
+        let never = StopToken::never();
+        let got = targets(frames)
+            .into_iter()
+            .map(|m| {
+                v.catch_up(Some(until(m)));
+                match v.next_frame(&never).unwrap() {
+                    NextFrame::Frame(f) => seen(&f),
+                    r => panic!("target {m}: {r:?}"),
+                }
+            })
+            .collect();
+        (got, v.stats().frames_decoded)
+    }
+
+    /// Each target's frame by Rule A: every frame from the start.
+    fn by_rule_a(path: &Path, frames: u64) -> Vec<(u64, u64)> {
+        let never = StopToken::never();
+        let mut v = FfmpegVideo::open(path, &VideoRequest::default()).unwrap();
+        let mut all = Vec::new();
+        while let NextFrame::Frame(f) = v.next_frame(&never).unwrap() {
+            all.push(seen(&f));
+        }
+        assert_eq!(all.len() as u64, frames);
+        targets(frames)
+            .into_iter()
+            .map(|m| all[m as usize])
+            .collect()
+    }
+
+    /// Rule B's frames are Rule A's at every target, or which aren't.
+    fn alike(rule_a: &[(u64, u64)], got: &[(u64, u64)]) -> Result<(), String> {
+        let wrong: Vec<_> = rule_a
+            .iter()
+            .zip(got)
+            .filter(|(a, b)| a != b)
+            .map(|(a, b)| (a.0, b.0))
+            .collect();
+        match wrong.is_empty() && rule_a.len() == got.len() {
+            true => Ok(()),
+            false => Err(format!(
+                "targets (by Rule A, by Rule B) not read alike: {wrong:?}"
+            )),
+        }
+    }
+
+    /// Rule B's frames are Rule A's at every target, and its frames
+    /// decoded are under 60 % of the frames up to the last target (M3
+    /// plan 16's bound): the share, or why not.
+    fn rule_b_holds(
+        rule_a: &[(u64, u64)],
+        (got, decoded): &(Vec<(u64, u64)>, u64),
+    ) -> Result<f64, String> {
+        alike(rule_a, got)?;
+        let up_to = rule_a.last().map_or(0, |l| l.0 + 1);
+        let share = *decoded as f64 / up_to as f64;
+        match spherecut_testkit::control::below(share, 0.6).passes() {
+            Some(true) => Ok(share),
+            _ => Err(format!(
+                "{decoded} frames decoded of {up_to} up to the last target, {:.1} %, not under 60 %",
+                100.0 * share
+            )),
+        }
+    }
+
+    /// Rule B's frames are Rule A's at every target, and it decodes
+    /// fewer frames than `today` did: its count, or why not.
+    fn fewer(
+        rule_a: &[(u64, u64)],
+        (got, decoded): &(Vec<(u64, u64)>, u64),
+        today: u64,
+    ) -> Result<u64, String> {
+        alike(rule_a, got)?;
+        match spherecut_testkit::control::below(*decoded, today).passes() {
+            Some(true) => Ok(*decoded),
+            _ => Err(format!(
+                "{decoded} frames decoded, not fewer than today's {today}"
+            )),
+        }
+    }
+
+    /// In a stream without reordering whose every odd frame nothing
+    /// refers to ([`vp8_layers`], 240 frames, 16 targets), Rule B
+    /// skipping again after each target reads every target as Rule A
+    /// does and, with 5 frame threads (what this box's FFmpeg picks),
+    /// decodes under 60 % of the frames up to the last target. Control:
+    /// today's catch-up, which lifts the skip at each target and takes
+    /// the threads' packets and the frame after in whole until the next
+    /// catch-up, decodes more. With 16 threads (FFmpeg's most), whose
+    /// pipeline reaches the next target's packet before a target comes
+    /// out, it reads every target as Rule A does and decodes fewer frames
+    /// than today's catch-up: the skip ends at the next target's time.
+    /// Control: skipping again with no end skips the next target's own
+    /// packet while the target before is still in the threads, so
+    /// decoding finds its place again from the stream's start, and
+    /// decodes more than today.
+    #[test]
+    fn catching_up_skips_again_after_its_frame_in_a_stream_without_reordering() {
+        let frames = 240;
+        let path = vp8_layers("rearm-vp8", frames as u32);
+        let rule_a = by_rule_a(&path, frames);
+        let v = opened(&path, 5, None, false);
+        assert_eq!(v.dec.reordering(), (0, 0), "VP8 reorders nothing");
+        drop(v);
+        let span = frames_long(STRIDE as i64);
+
+        let got = by_rule_b(&mut opened(&path, 5, rearm(span, false), false), frames);
+        let share = rule_b_holds(&rule_a, &got).unwrap();
+        eprintln!(
+            "5 threads, skipping again: {} decoded, {:.1} %",
+            got.1,
+            100.0 * share
+        );
+        let today = by_rule_b(&mut opened(&path, 5, None, false), frames);
+        let e = must_fail("today's catch-up", rule_b_holds(&rule_a, &today));
+        eprintln!("control, today's catch-up with 5 threads: {e}");
+
+        let today = by_rule_b(&mut opened(&path, 16, None, false), frames).1;
+        let got = by_rule_b(&mut opened(&path, 16, rearm(span, false), false), frames);
+        let n = fewer(&rule_a, &got, today).unwrap();
+        eprintln!(
+            "16 threads, skipping again: {n} decoded ({:.1} %), today's catch-up {today}",
+            100.0 * n as f64 / 226.0
+        );
+        let endless = by_rule_b(
+            &mut opened(&path, 16, rearm(Time::from_secs(3600), false), false),
+            frames,
+        );
+        let e = must_fail(
+            "skipping again with no end",
+            fewer(&rule_a, &endless, today),
+        );
+        eprintln!("control, skipping again with no end and 16 threads: {e}");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// In a stream that reorders ([`h264_bframes`], 120 frames: frame
+    /// 15's B-frame comes after frame 16's P-frame), Rule B asked to skip
+    /// again after each target reads every target as Rule A does: the
+    /// decoder holds frames back to reorder them, so it skips nothing
+    /// after the packet that ends the catch-up. Control: skipping again
+    /// regardless (`RearmSkip::even_reordered`) skips the B-frames at
+    /// frames 15, 45, 75 and 105 after the P-frames that end their
+    /// catch-ups, and reads the frame after each.
+    #[test]
+    fn catching_up_in_a_stream_that_reorders_skips_nothing_after_its_frame() {
+        let frames = 120;
+        let path = h264_bframes("rearm-h264", frames as u32);
+        let rule_a = by_rule_a(&path, frames);
+        let v = opened(&path, 5, None, false);
+        let reorders = v.dec.reordering();
+        eprintln!("has_b_frames and video_delay at open: {reorders:?}");
+        assert_ne!(reorders, (0, 0));
+        drop(v);
+        let span = frames_long(STRIDE as i64);
+        let got = by_rule_b(&mut opened(&path, 5, rearm(span, false), false), frames);
+        let wrong = |got: &(Vec<(u64, u64)>, u64)| -> Result<(), Vec<(u64, u64)>> {
+            let w: Vec<_> = rule_a
+                .iter()
+                .zip(&got.0)
+                .filter(|(a, b)| a != b)
+                .map(|(a, b)| (a.0, b.0))
+                .collect();
+            if w.is_empty() { Ok(()) } else { Err(w) }
+        };
+        wrong(&got).unwrap();
+        eprintln!("skipping again asked for: {} decoded", got.1);
+        let forced = by_rule_b(&mut opened(&path, 5, rearm(span, true), false), frames);
+        let lost = must_fail("skipping again regardless", wrong(&forced));
+        eprintln!("control, skipping again regardless: (target, read) {lost:?}");
+        assert!(lost.iter().all(|&(m, read)| m % 2 == 1 && read > m));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// After a frame caught up to with the skip going on after it, the
+    /// frames after it are found again where the decoder may have skipped
+    /// one ([`vp8_layers`], one thread): a next frame without a catch-up
+    /// after frame 30 is frame 31, then 32, though 31's packet was
+    /// skipped; an exact seek to frame 61 after frame 60 is frame 61;
+    /// and frame 92, caught up to after 90 with a skip of two frames that
+    /// skipped 91, starts a run of its own. After a catch-up to frame 60
+    /// that follows frame 30, with nothing decoded since, an exact seek
+    /// half way through frame 31 is frame 31, and a catch-up back to 31
+    /// reads 31 then 32. Control: the same reads with
+    /// [`FfmpegVideo::end_rearm`] guarding nothing read 32 after 30, not
+    /// 61 for 61, 92 as following 90, 30 for the seek to 31, and 32 then
+    /// 33 for the catch-up back to 31.
+    #[test]
+    fn a_frame_after_one_caught_up_to_is_found_again_where_it_may_have_been_skipped() {
+        let frames = 120;
+        let path = vp8_layers("rearm-guard", frames as u32);
+        let never = StopToken::never();
+        let next = |v: &mut FfmpegVideo| match v.next_frame(&never).unwrap() {
+            NextFrame::Frame(f) => f,
+            r => panic!("{r:?}"),
+        };
+        let reads = |unguarded: bool| -> Result<(), String> {
+            let mut v = opened(
+                &path,
+                1,
+                rearm(frames_long(STRIDE as i64), false),
+                unguarded,
+            );
+            v.catch_up(Some(until(30)));
+            let a = [next(&mut v), next(&mut v), next(&mut v)].map(|f| seen(&f).0);
+            v.catch_up(Some(until(60)));
+            let b = seen(&next(&mut v)).0;
+            // Half way through frame 61: Matroska's milliseconds put its
+            // pts after its time at 59.94.
+            let c = match v.seek(until(62), SeekMode::Exact, &never).unwrap() {
+                SeekOutcome::Frame { frame, .. } => seen(&frame).0,
+                SeekOutcome::Stopped => panic!("stopped"),
+            };
+            let mut w = opened(&path, 1, rearm(frames_long(2), false), unguarded);
+            w.catch_up(Some(until(90)));
+            let f90 = next(&mut w);
+            w.catch_up(Some(until(92)));
+            let f92 = next(&mut w);
+            let follows = f92.run == f90.run && f92.seq == f90.seq + 1;
+            let read = (a, b, c, seen(&f90).0, seen(&f92).0, follows);
+            match read {
+                ([30, 31, 32], 60, 61, 90, 92, false) => Ok(()),
+                _ => Err(format!(
+                    "read (30, 31, 32 after 30; 60; 61 sought; 90; 92 not following 90) as {read:?}"
+                )),
+            }
+        };
+        reads(false).unwrap();
+        let e = must_fail("guarding nothing", reads(true));
+        eprintln!("control, guarding nothing: {e}");
+
+        // A catch-up to a later time ends the skip after frame 30, which
+        // skipped 31, with nothing decoded yet: what comes before the next
+        // frame may go back over 31. An exact seek half way through frame
+        // 31 is frame 31, and a catch-up back to frame 31 is frame 31,
+        // then 32.
+        let back = |unguarded: bool| -> Result<(), String> {
+            let span = frames_long(STRIDE as i64);
+            let mut v = opened(&path, 1, rearm(span, false), unguarded);
+            v.catch_up(Some(until(30)));
+            let a = seen(&next(&mut v)).0;
+            v.catch_up(Some(until(60)));
+            let (b, exactness) = match v.seek(until(32), SeekMode::Exact, &never).unwrap() {
+                SeekOutcome::Frame {
+                    frame, exactness, ..
+                } => (seen(&frame).0, exactness),
+                SeekOutcome::Stopped => panic!("stopped"),
+            };
+            let mut w = opened(&path, 1, rearm(span, false), unguarded);
+            w.catch_up(Some(until(30)));
+            let c = seen(&next(&mut w)).0;
+            w.catch_up(Some(until(60)));
+            w.catch_up(Some(until(31)));
+            let d = [next(&mut w), next(&mut w)].map(|f| seen(&f).0);
+            let read = (a, b, exactness, c, d);
+            match read {
+                (30, 31, Exactness::Exact, 30, [31, 32]) => Ok(()),
+                _ => Err(format!(
+                    "read (30; 31 sought after a catch-up to 60; 30; 31, 32 caught up to \
+                     after a catch-up to 60) as {read:?}"
+                )),
+            }
+        };
+        back(false).unwrap();
+        let e = must_fail("guarding nothing, back after a catch-up", back(true));
+        eprintln!("control, guarding nothing, back after a catch-up: {e}");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

@@ -947,61 +947,8 @@ impl Rig {
                 return Err(RigError::Side { track });
             }
         }
-        let track = |b: usize| match geo.binding {
-            Binding::Direct => b,
-            Binding::Reversed => 1 - b,
-        };
-        let y = if usize::from(front_track) == track(1) {
-            DQuat::from_rotation_y(PI)
-        } else {
-            DQuat::IDENTITY
-        };
-        let s = geo.upright.about_neg_z() * y;
-        // E_b · F, each block's view frame T_b · S, and the translation
-        // with how c_1's formula reads it.
-        let (ef, view, t_1, tz) = match geo.extrinsics {
-            Extrinsics::Stored(conv) => {
-                if !all_differ(conv.axes) {
-                    return Err(RigError::NotPermutation("the Euler convention's axes"));
-                }
-                if !all_differ(conv.order) {
-                    return Err(RigError::NotPermutation("the Euler convention's order"));
-                }
-                (
-                    [0, 1].map(|b| conv.rotation(blocks[b].ypr_deg) * F),
-                    [s, geo.turn.half_turn() * s],
-                    DVec3::from(blocks[1].t_m),
-                    geo.tz,
-                )
-            }
-            Extrinsics::Fitted {
-                relative,
-                translation_m,
-            } => {
-                finite(
-                    "the fitted extrinsics",
-                    &[
-                        relative.x,
-                        relative.y,
-                        relative.z,
-                        relative.w,
-                        translation_m.x,
-                        translation_m.y,
-                        translation_m.z,
-                    ],
-                )?;
-                let relative = DVec4::from(relative)
-                    .try_normalize()
-                    .map(DQuat::from_vec4)
-                    .ok_or(RigError::NotRotation("the fitted relative rotation"))?;
-                (
-                    [F, F],
-                    [s, F.inverse() * relative * F * s],
-                    translation_m,
-                    TranslationConv::AsStored,
-                )
-            }
-        };
+        let track = |b: usize| track_of(geo.binding, b);
+        let ViewFrames { ef, view, t_1, tz } = view_frames(geo, &blocks, front_track)?;
         let lens_from_rig: [DQuat; 2] = std::array::from_fn(|b| {
             let [yaw, pitch, roll] = tune.lenses[b].ypr_deg;
             let q_tune = Ypr::from_degrees(yaw, pitch, roll).to_quat();
@@ -1041,6 +988,72 @@ impl Rig {
             feather: tune.feather_deg.to_radians(),
             margin_texels: 2.0,
         })
+    }
+
+    /// The tune under which [`Rig::build`] gives block `b` a
+    /// lens_from_rig of this tune's turned by `turn` in the rig frame
+    /// (lens_from_rig_b · turn⁻¹), so that lens `b`'s rays from its own
+    /// centre turn by `turn`: what it showed along a ray u from its centre
+    /// c_b it then shows along turn · u. The seam drag's turn of lens B
+    /// (M3 plan 13.4).
+    ///
+    /// Where c_b turns with the lens, the scene point 1/q along a rig
+    /// direction d moves exactly to turn · d. That is where c₁ reads lens
+    /// `b`'s frame: block 1 under stored extrinsics read as
+    /// [`TranslationConv::CameraCentre`], and block 0 under
+    /// [`TranslationConv::AsStored`] or fitted extrinsics, which read the
+    /// translation in lens 0's frame as it stands. There both centres,
+    /// ±c₁/2, turn by `turn`, so the other lens's point at q moves by the
+    /// parallax of its own centre's turn. Elsewhere neither centre moves,
+    /// and lens `b`'s point lands off turn · d by the parallax of
+    /// q · (turn · c_b − c_b): up to 0.28° for a 5° turn at q 3.34 m⁻¹ on
+    /// the X5's baseline, vanishing only at q = 0 or with c_b on the
+    /// turn's axis. Lens B is such a case under the X5's row, which reads
+    /// the translation as stored, and under fitted extrinsics, so a
+    /// caller that must keep the point at q where it was turns once more
+    /// through the rig built under this tune, as the seam drag does.
+    ///
+    /// With the frames `build` composes, E_b · F and T_b · S, the new
+    /// rotation is view_b · turn · view_b⁻¹ · q_tune (the sign is the
+    /// property's to prove, not this line's), read back as yaw, pitch and
+    /// roll by [`Ypr::from_quat`]; the other lens's tune, lens `b`'s other
+    /// numbers (its centre shift, radius scale, ξ delta and θ_max), the
+    /// feather and q are kept. An error where the calibration, the
+    /// geometry or the tune give `build` no frames to compose. Not
+    /// clamped: the caller holds it to the tune's bounds
+    /// (`bounds::YPR_DEG`, 15°).
+    ///
+    /// # Panics
+    ///
+    /// If `b` is not 0 or 1.
+    pub fn turned_tune(
+        cal: &Calibration,
+        geo: &Geometry,
+        tune: &Tune,
+        front_track: u8,
+        b: usize,
+        turn: DQuat,
+    ) -> Result<Tune, RigError> {
+        assert!(b < 2, "block {b}: a pair has blocks 0 and 1");
+        if front_track > 1 {
+            return Err(RigError::FrontTrack(front_track));
+        }
+        let blocks = blocks(cal, geo, tune)?;
+        finite("the turn", &[turn.x, turn.y, turn.z, turn.w])?;
+        let turn = DVec4::from(turn)
+            .try_normalize()
+            .map(DQuat::from_vec4)
+            .ok_or(RigError::NotRotation("the turn"))?;
+        let ViewFrames { view, .. } = view_frames(geo, &blocks, front_track)?;
+        let [yaw, pitch, roll] = tune.lenses[b].ypr_deg;
+        let q_tune = Ypr::from_degrees(yaw, pitch, roll).to_quat();
+        // build's lens_from_rig_b is E_b · F · q_tune⁻¹ · view_b, so the
+        // turned one, that · turn⁻¹, is E_b · F · q′⁻¹ · view_b with
+        // q′ = view_b · turn · view_b⁻¹ · q_tune.
+        let turned = Ypr::from_quat(view[b] * turn * view[b].inverse() * q_tune);
+        let mut out = *tune;
+        out.lenses[b].ypr_deg = [turned.yaw, turned.pitch, turned.roll].map(f64::to_degrees);
+        Ok(out)
     }
 
     /// The direction in lens `b`'s frame of the scene point 1/q from the
@@ -1223,6 +1236,93 @@ pub fn theta_frame(cal: &Calibration, geo: &Geometry, tune: &Tune) -> Result<[f6
         let model = slot_model(cal, geo, &blocks[b], &tune.lenses[b], cal.src);
         frame_theta(&model, model.limit_theta(), f64::from(cal.src))
     }))
+}
+
+/// Which track block `b` reads under `binding`.
+fn track_of(binding: Binding, b: usize) -> usize {
+    match binding {
+        Binding::Direct => b,
+        Binding::Reversed => 1 - b,
+    }
+}
+
+/// The frames [`Rig::build`] composes each block's lens_from_rig of,
+/// E_b · F · Q_tune_bᵀ · view_b, but for the tune: E_b · F, each block's
+/// view frame T_b · S, and the translation with how c_1's formula reads
+/// it.
+struct ViewFrames {
+    /// E_b · F, by block: the identity's F under fitted extrinsics.
+    ef: [DQuat; 2],
+    /// T_b · S, by block: S = U · Y, Y the half turn about +Y when
+    /// `front_track` is block 1's track, and T_1 the geometry's half
+    /// turn, or F⁻¹ · relative · F under fitted extrinsics.
+    view: [DQuat; 2],
+    /// The translation t_1.
+    t_1: DVec3,
+    /// How c_1's formula reads it: fitted extrinsics' translation is
+    /// lens 1's centre in lens 0's frame.
+    tz: TranslationConv,
+}
+
+/// [`ViewFrames`] of `geo` for `blocks`, the calibration's blocks of the
+/// generation `geo` reads, with `front_track` already checked: what
+/// [`Rig::build`] and [`Rig::turned_tune`] compose, refusing an Euler
+/// convention outside the space and fitted extrinsics that aren't finite
+/// or whose relative rotation has no length, in that order.
+fn view_frames(
+    geo: &Geometry,
+    blocks: &[LensCalib; 2],
+    front_track: u8,
+) -> Result<ViewFrames, RigError> {
+    let y = if usize::from(front_track) == track_of(geo.binding, 1) {
+        DQuat::from_rotation_y(PI)
+    } else {
+        DQuat::IDENTITY
+    };
+    let s = geo.upright.about_neg_z() * y;
+    Ok(match geo.extrinsics {
+        Extrinsics::Stored(conv) => {
+            if !all_differ(conv.axes) {
+                return Err(RigError::NotPermutation("the Euler convention's axes"));
+            }
+            if !all_differ(conv.order) {
+                return Err(RigError::NotPermutation("the Euler convention's order"));
+            }
+            ViewFrames {
+                ef: [0, 1].map(|b| conv.rotation(blocks[b].ypr_deg) * F),
+                view: [s, geo.turn.half_turn() * s],
+                t_1: DVec3::from(blocks[1].t_m),
+                tz: geo.tz,
+            }
+        }
+        Extrinsics::Fitted {
+            relative,
+            translation_m,
+        } => {
+            finite(
+                "the fitted extrinsics",
+                &[
+                    relative.x,
+                    relative.y,
+                    relative.z,
+                    relative.w,
+                    translation_m.x,
+                    translation_m.y,
+                    translation_m.z,
+                ],
+            )?;
+            let relative = DVec4::from(relative)
+                .try_normalize()
+                .map(DQuat::from_vec4)
+                .ok_or(RigError::NotRotation("the fitted relative rotation"))?;
+            ViewFrames {
+                ef: [F, F],
+                view: [s, F.inverse() * relative * F * s],
+                t_1: translation_m,
+                tz: TranslationConv::AsStored,
+            }
+        }
+    })
 }
 
 /// The blocks of the generation `geo` reads, checked: there, of that

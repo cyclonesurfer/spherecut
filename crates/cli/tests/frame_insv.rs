@@ -485,7 +485,9 @@ fn planted_arg() -> &'static str {
 /// weights), names track `track`'s frame `n`.
 fn code_is(img: &Image, track: usize, n: u32) -> Result<(), String> {
     let luma: Vec<u8> = rgb8(img)
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .map(|p| {
             let y = 0.2126 * f64::from(p[0]) + 0.7152 * f64::from(p[1]) + 0.0722 * f64::from(p[2]);
             y.round() as u8
@@ -515,7 +517,9 @@ fn code_is(img: &Image, track: usize, n: u32) -> Result<(), String> {
 /// seam that no lens covers, where both are 0.
 fn weights_sum_to_one(img: &Image) -> Result<(), String> {
     let off: Vec<(usize, u8, u8)> = rgb8(img)
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .enumerate()
         .filter(|(_, p)| (i32::from(p[0]) + i32::from(p[2]) - 255).abs() > 1)
         .map(|(i, p)| (i, p[0], p[2]))
@@ -536,10 +540,10 @@ fn black_about_the_axes(img: &Image) -> Result<(), String> {
     let size = (img.width, img.height);
     let view = turn(0.0, 0.0, 0.0);
     let (mut lit_near, mut lit) = (0, 0);
-    for (i, p) in rgb8(img).chunks_exact(3).enumerate() {
+    for (i, p) in rgb8(img).as_chunks::<3>().0.iter().enumerate() {
         let (x, y) = (i as u32 % size.0, i as u32 / size.0);
         let d = reference::sphere_dir(&view, size, f64::from(x) + 0.5, f64::from(y) + 0.5);
-        if p != [0, 0, 0] {
+        if *p != [0, 0, 0] {
             lit += 1;
             if d.normalize().z.abs() >= 0.5 {
                 lit_near += 1;

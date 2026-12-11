@@ -2607,7 +2607,9 @@ fn uncovered(still: &Image) -> usize {
     let Pixels::LinearF32(v) = &still.pixels else {
         panic!("a linear still")
     };
-    v.chunks_exact(3)
+    v.as_chunks::<3>()
+        .0
+        .iter()
         .filter(|w| w[0] == 0.0 && w[2] == 0.0)
         .count()
 }
@@ -3945,7 +3947,7 @@ fn moved_up(pic: &Pic, which: std::ops::Range<usize>, lsb: u8) -> Pic {
 /// no pixel past 1 LSB, and on [`ramp`] an SSIM of about 0.9924.
 fn one_lsb_by_turns(pic: &Pic) -> Pic {
     let mut rgb = pic.rgb.clone();
-    for (i, px) in rgb.chunks_exact_mut(3).enumerate() {
+    for (i, px) in rgb.as_chunks_mut::<3>().0.iter_mut().enumerate() {
         for c in px {
             *c = if i % 2 == 0 { *c + 1 } else { *c - 1 };
         }
@@ -4249,6 +4251,31 @@ fn the_viewer_follows_the_auto_gains_frame_by_frame() {
     finish(h);
 }
 
+/// A miss of the other-driver rule kept to look at: `got` (the
+/// hardware adapter's) and `want` (lavapipe's) as PNGs beside the
+/// binary's other stills ([`Pic::keep`]), with the first pixels more
+/// than 4 LSB apart and how many such pixels each tenth of the rows
+/// holds.
+fn keep_apart(name: &str, got: &Pic, want: &Pic) {
+    got.keep(&format!("{name}-hw.png"));
+    want.keep(&format!("{name}-lavapipe.png"));
+    let (g, w) = (got.view(), want.view());
+    let past = compare::diff_stats(g, w, 4.5 / 255.0).unwrap();
+    let mut bands = [0usize; 10];
+    for y in 0..g.height {
+        for x in 0..g.width {
+            let (p, q) = (g.rgb(x, y), w.rgb(x, y));
+            if (0..3).any(|c| compare::sample_diff(p[c], q[c]) > 4.5 / 255.0) {
+                bands[y * 10 / g.height] += 1;
+            }
+        }
+    }
+    eprintln!(
+        "{name}: {} pixels past 4 LSB of {}x{}, the first {:?}; by tenths of the rows {bands:?}",
+        past.count_over, g.width, g.height, past.over
+    );
+}
+
 /// The GPU the test renders on: `SPHERECUT_ADAPTER`'s, else the best
 /// there is (export's tests/tier2_export.rs's hardware_gpu): a skip with
 /// its reason on a CPU adapter or none, a panic when a device that is
@@ -4310,6 +4337,9 @@ fn rung5_on_the_hardware_adapter() {
              against lavapipe's {d}",
             m.past_1, m.largest, m.at
         );
+        if verdict.is_err() && what == "the fixture's tune" {
+            keep_apart("rung5", &r.shown, &on_lavapipe);
+        }
         (r.key.rig_rev, rung5_bar(&m), verdict)
     };
     let (rev, bar, rule) = held(&mut h, "the fixture's tune");

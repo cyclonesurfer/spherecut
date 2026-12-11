@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "job",
-  "description": "A render's state and progress; once done, its file and a check of it. wait returns when it ends or the seconds pass; cancel stops it, leaving no file.",
+  "description": "A render's or exposure match's state; a done render's file and check. wait returns when it ends or the seconds pass; cancel stops it, leaving nothing.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -10,7 +10,7 @@
   "properties": {
     "job": {
       "type": "string",
-      "description": "The id render gave.",
+      "description": "The id render or edit gave.",
       "minLength": 1
     },
     "wait": {

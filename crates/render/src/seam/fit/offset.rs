@@ -112,7 +112,7 @@ pub fn windows(turns: &[(u32, Turn)], frames: u32, most: usize) -> Vec<Range<u32
         return Vec::new();
     }
     let last = turns.iter().map(|(n, _)| n / frames).max();
-    let turning: Vec<Range<u32>> = (0..=last.map_or(0, |w| w))
+    let turning: Vec<Range<u32>> = (0..=last.unwrap_or(0))
         .map(|w| w * frames..(w + 1) * frames)
         .filter(|window| {
             let mut inside = turns.iter().filter(|(n, _)| window.contains(n));

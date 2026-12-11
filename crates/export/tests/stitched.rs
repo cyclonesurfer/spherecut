@@ -11,10 +11,13 @@
 //! frames are all alike. A fifth, the gains read at the output frame's
 //! clip time in place of the held pair's (the M3.11 review's R11), runs
 //! on the Auto project trimmed to start a frame and a half in, with an
-//! Auto track that zigzags from frame to frame. The twin's pictures move
-//! because its rig turns, about 1° a frame, so that both lenses move
-//! while its planted geometry and every project's framing stay the
-//! fixture's (synth's `tests/project.rs` holds both).
+//! Auto track that zigzags from frame to frame. The parity of section
+//! 16, `rung4_auto_twin_matches_its_zero_phase_track`, holds an export of
+//! a zero-phase Auto track to that track's reference, the one rung 5
+//! holds the viewer to, and must miss a causal filter's. The twin's
+//! pictures move because its rig turns, about 1° a frame, so that both
+//! lenses move while its planted geometry and every project's framing
+//! stay the fixture's (synth's `tests/project.rs` holds both).
 //!
 //! The outputs are the smallest presets: flat 1:1 at 1080 (1080 ×
 //! 1080), turned 90° of yaw onto a side seam through the clip's
@@ -46,8 +49,8 @@ use common::{
     gpu, lens_frames, measure, orient, pair_references, run, worst,
 };
 use spherecut_core::project::{
-    AnyKeys, Aspect, AudioChoice, Codec, Ease, Edit, EncoderChoice, ExportSettings, Gains, Key,
-    KeyId, Orientation, Output, Project, Quality,
+    AnalysisInput, AnyKeys, Aspect, AudioChoice, Codec, Ease, Edit, EncoderChoice, ExportSettings,
+    Gains, Key, KeyId, Orientation, Output, Project, Quality, Sampling,
 };
 use spherecut_core::time::{Rational, Time};
 use spherecut_export::{Decoder, ExportFault, ExportJob, FramePlan};
@@ -55,6 +58,7 @@ use spherecut_media::backend::VideoFrame;
 use spherecut_render::YuvLayout;
 use spherecut_render::output::frame_views_at;
 use spherecut_render::reference::sphere_dir;
+use spherecut_render::seam::gain;
 use spherecut_sphere::rig::Rig;
 use spherecut_synth::project::{StitchFixture, moving_spec, stitch_fixture, stitch_fixture_of};
 use spherecut_testkit::control::must_fail;
@@ -326,9 +330,14 @@ impl<'a> Cell<'a> {
     /// The cell exported into `scratch` with `fault` in its job, decoded
     /// in software, its report and file checked: its frames at the size
     /// its output asks, in its codec's software encoder, the checks named for
-    /// its output. Its worst frame's luma PSNR and SSIM against the
-    /// reference, printed with the export's time.
-    fn export(&mut self, scratch: &Scratch, what: &str, fault: ExportFault) -> (f64, f64) {
+    /// its output. Its decoded frames, their planes' layout, the export's
+    /// time and whether its output is 360.
+    fn exported(
+        &self,
+        scratch: &Scratch,
+        what: &str,
+        fault: ExportFault,
+    ) -> (Vec<Arc<VideoFrame>>, YuvLayout, f64, bool) {
         let sequence = self.project.the_sequence();
         let (size, sphere) = (
             sequence.output.size(),
@@ -368,18 +377,33 @@ impl<'a> Cell<'a> {
         } else {
             YuvLayout::I420
         };
-        let (file, project, gains) = (self.file, &self.project, self.gains);
-        let frames = self.frames;
-        let want = self.want.get_or_insert_with(|| {
-            let all: Vec<u64> = (0..frames).collect();
-            pair_references(gpu(), project, &file.lenses, &file.rig, gains, yuv, &all)
-        });
-        let m = measure(
-            got.iter()
-                .map(|g| g.as_ref())
-                .zip(want.iter().map(Vec::as_slice)),
-        );
-        let w = worst(&m);
+        (got, yuv, took, sphere)
+    }
+
+    /// The pair reference of the cell's frames with `gains`, in `yuv`.
+    fn reference(&self, gains: &Gains, yuv: YuvLayout) -> Vec<Vec<f64>> {
+        let all: Vec<u64> = (0..self.frames).collect();
+        pair_references(
+            gpu(),
+            &self.project,
+            &self.file.lenses,
+            &self.file.rig,
+            gains,
+            yuv,
+            &all,
+        )
+    }
+
+    /// The cell exported into `scratch` with `fault` in its job, as
+    /// [`Cell::exported`] checks it. Its worst frame's luma PSNR and SSIM
+    /// against the reference, rendered at the first export from the
+    /// cell's gains and kept, printed with the export's time.
+    fn export(&mut self, scratch: &Scratch, what: &str, fault: ExportFault) -> (f64, f64) {
+        let (got, yuv, took, sphere) = self.exported(scratch, what, fault);
+        if self.want.is_none() {
+            self.want = Some(self.reference(self.gains, yuv));
+        }
+        let w = worst_of(&got, self.want.as_deref().unwrap_or_default());
         eprintln!(
             "{} {what}: exported in {took:.3} s ({}), worst luma PSNR {:.2} dB, SSIM {:.5}; floor \
              {} dB, {}",
@@ -391,6 +415,33 @@ impl<'a> Cell<'a> {
             self.floor.1
         );
         w
+    }
+
+    /// The cell exported once into `scratch` with no fault, as
+    /// [`Cell::exported`] checks it, and its worst frame measured against
+    /// two references: that of the cell's own gains, rendered and kept as
+    /// [`Cell::export`] keeps it, then that of `other`, rendered for this
+    /// export alone. Each printed with the export's time.
+    fn export_against(&mut self, scratch: &Scratch, what: &str, other: &Gains) -> [(f64, f64); 2] {
+        let (got, yuv, took, sphere) = self.exported(scratch, what, ExportFault::default());
+        if self.want.is_none() {
+            self.want = Some(self.reference(self.gains, yuv));
+        }
+        let own = worst_of(&got, self.want.as_deref().unwrap_or_default());
+        let theirs = worst_of(&got, &self.reference(other, yuv));
+        for (against, w) in [("its own gains", own), ("the other gains", theirs)] {
+            eprintln!(
+                "{} {what}: exported in {took:.3} s ({}), against {against}: worst luma PSNR \
+                 {:.2} dB, SSIM {:.5}; floor {} dB, {}",
+                self.name,
+                if sphere { "360" } else { "flat" },
+                w.0,
+                w.1,
+                self.floor.0,
+                self.floor.1
+            );
+        }
+        [own, theirs]
     }
 
     /// The cell's passing export, held to its floor.
@@ -420,6 +471,16 @@ impl<'a> Cell<'a> {
             self.floor.1 - w.1
         );
     }
+}
+
+/// The worst of `got`'s frames' luma PSNR and SSIM against `want`'s
+/// planes, frame by frame.
+fn worst_of(got: &[Arc<VideoFrame>], want: &[Vec<f64>]) -> (f64, f64) {
+    worst(&measure(
+        got.iter()
+            .map(|g| g.as_ref())
+            .zip(want.iter().map(Vec::as_slice)),
+    ))
 }
 
 /// Whether a worst frame keeps `floor`, PSNR and SSIM both; when not,
@@ -703,5 +764,131 @@ fn rung4_auto_twin_holds_its_gains_with_its_frame() {
             gains_at_output: true,
             ..ExportFault::default()
         },
+    );
+}
+
+/// The samples of the parity cell's track: about 9.3 s at the 4 Hz
+/// rate of 29.97 fps (every 7th frame, 4.28 Hz), so that both passes of
+/// the zero-phase filter run far past the step at sample 1, and the
+/// backward pass brings its settled value back to sample 0.
+const ZERO_PHASE_SAMPLES: usize = 40;
+
+/// What a viewer with a causal filter would show of `raw` (M3 plan 16's
+/// control): the forward half of `gain::smooth`'s rule alone, a one-pole
+/// with τ = `gain::TAU_S` at `rate_hz`, from sample 0 (which it keeps),
+/// y[n] = y[n−1] + k (x[n] − y[n−1]) with k = 1 − exp(−1 / (`rate_hz` ·
+/// τ)), each value through `gain::to_f32`.
+fn causal(raw: &[[f64; 3]], rate_hz: f64) -> Vec<[f32; 3]> {
+    let k = 1.0 - (-1.0 / (rate_hz * gain::TAU_S)).exp();
+    let mut y = raw.first().copied().unwrap_or_default();
+    raw.iter()
+        .map(|x| {
+            for (y, x) in y.iter_mut().zip(x) {
+                *y += k * (x - *y);
+            }
+            y.map(gain::to_f32)
+        })
+        .collect()
+}
+
+/// Parity of an Auto export with the preview (M3 plan 16: "an export
+/// with Auto equals the preview (control: a viewer with a causal filter
+/// fails it)"): 11.5's fixture's Auto project, flat in libx264 on the
+/// side seam, with a stored Auto track that `gain::smooth` makes at the
+/// 4 Hz rate of every 7th frame from raw ratios that step at the track's
+/// start, 0 at sample 0 and 0.4 from sample 1 for `ZERO_PHASE_SAMPLES`,
+/// so that the file's 8 frames lie between samples 0 and 1, where the
+/// zero phase has already moved toward 0.4. Exported once, its 8 frames
+/// within `RUNG4_AUTO_FLAT_X264` against the pair reference of that
+/// stored track, the reference rung 5 holds the window's viewer to.
+/// Each frame's log ratio under both filters is printed.
+///
+/// Control: the same export against the reference of the test's own
+/// causal pass over the same ratios (`causal`), which stays near 0 over
+/// those frames and stands for a viewer with a causal filter, must miss.
+#[test]
+fn rung4_auto_twin_matches_its_zero_phase_track() {
+    let _time = timed("rung4_auto_twin_matches_its_zero_phase_track");
+    let scratch = Scratch::new("rung4-auto-zero-phase");
+    let fx = fixture();
+    let Gains::Auto { basis, input, .. } = &fx.f.auto_gains else {
+        panic!("the fixture's Auto gains are {:?}", fx.f.auto_gains);
+    };
+    let rate = fx.f.auto.the_sequence().rate;
+    let n = gain::every_n(rate);
+    assert_eq!(
+        n, 7,
+        "the fixture's rate, {rate:?}, samples every {n}th frame"
+    );
+    let rate_hz = gain::sample_rate_hz(rate, n);
+    let raw: Vec<[f64; 3]> = (0..ZERO_PHASE_SAMPLES)
+        .map(|i| [if i == 0 { 0.0 } else { 0.4 }; 3])
+        .collect();
+    let track = |log_ratio: Vec<[f32; 3]>| Gains::Auto {
+        rate_hz,
+        log_ratio,
+        basis: basis.clone(),
+        input: AnalysisInput {
+            frames: Sampling::Every { n },
+            ..input.clone()
+        },
+        estimator: gain::ESTIMATOR,
+    };
+    let zero_phase = track(
+        gain::smooth(&raw, rate_hz, &[0])
+            .into_iter()
+            .map(|l| l.map(gain::to_f32))
+            .collect(),
+    );
+    let causal_gains = track(causal(&raw, rate_hz));
+    eprintln!(
+        "{ZERO_PHASE_SAMPLES} samples at {rate_hz:.4} Hz ({:.2} s)",
+        ZERO_PHASE_SAMPLES as f64 / rate_hz
+    );
+    let l = |g: &Gains, t: Time| 2.0 * g.at(t)[0][1].ln();
+    for (k, frame) in fx.lenses[0].iter().take(8).enumerate() {
+        eprintln!(
+            "frame {k} at {:.4} s: log ratio {:.4} zero phase, {:.4} causal",
+            frame.time.to_secs_f64(),
+            l(&zero_phase, frame.time),
+            l(&causal_gains, frame.time)
+        );
+    }
+    let mut project = fx.f.auto.clone();
+    let media = project.the_clip().media;
+    project
+        .apply(&[Edit::SetStitch {
+            media,
+            tune: None,
+            gains: Some(zero_phase.clone()),
+            profile: None,
+        }])
+        .unwrap();
+    let mut cell = Cell {
+        name: "fixture-auto-zero-phase-flat-x264",
+        file: fx,
+        project: cell_project(&project, FLAT, Codec::H264),
+        gains: &zero_phase,
+        floor: RUNG4_AUTO_FLAT_X264,
+        frames: 8,
+        want: None,
+    };
+    let [own, theirs] = cell.export_against(&scratch, "passing", &causal_gains);
+    let why = must_fail(
+        "the export keeps its floor against a causal filter's track",
+        within(theirs, cell.floor),
+    );
+    eprintln!(
+        "{} against the causal track: missed ({why}): {:.2} dB and {:.5} under its floor",
+        cell.name,
+        cell.floor.0 - theirs.0,
+        cell.floor.1 - theirs.1
+    );
+    within(own, cell.floor).unwrap();
+    eprintln!(
+        "{} against its own track: {:.2} dB and {:.5} above its floor",
+        cell.name,
+        own.0 - cell.floor.0,
+        own.1 - cell.floor.1
     );
 }

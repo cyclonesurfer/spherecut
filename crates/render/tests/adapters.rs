@@ -129,7 +129,7 @@ fn lavapipe_has_what_the_renderer_needs() {
 fn list_adapters_and_features() {
     tier2::require_hw_run();
     let (gpus, _) = common::hardware_gpus();
-    let instance = wgpu::Instance::new(Gpu::instance_descriptor());
+    let instance = Gpu::instance();
     let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
     let mut lacks = Vec::new();
     let mut seen = Vec::new();

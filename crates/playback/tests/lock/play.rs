@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use spherecut_core::{Clock, FrameRate, ManualClock, Rounding, Time};
 use spherecut_media::backend::SeekMode;
+use spherecut_playback::lock::field;
 use spherecut_playback::{
     CacheBudget, Counter, DecoderPreference, LockSpec, LockStatus, LockTest, PREROLL_FRAMES,
     Player, PlayerConfig, PlayerEvent, Presented, ShownFrame, SlotFrame,
@@ -102,21 +103,26 @@ fn tick(clock: &ManualClock, moved: &mut Instant, period: Duration, to: i64) {
     }
 }
 
-/// Open streams 0 and 1, locked by `spec` or, with `None`, unlocked as
-/// `open_streams` opens them, and present until both show their first
-/// frames: locked, the lock has formed by then. Each present goes
-/// through `check`.
-fn open(player: &Player, spec: Option<LockSpec>, check: &mut Mismatches) {
-    let status = open_as(player, spec, check);
+/// Open `streams` (`[0, 1]`, a lens each, or `[0, 0]`, two members over
+/// one), locked by `spec` or, with `None`, unlocked as `open_streams`
+/// opens them, and present until both show their first frames: locked,
+/// the lock has formed by then. Each present goes through `check`.
+fn open(player: &Player, streams: [usize; 2], spec: Option<LockSpec>, check: &mut Mismatches) {
+    let status = open_as(player, streams, spec, check);
     assert_eq!(status, spec.map(|_| LockStatus::Locked));
 }
 
 /// [`open`], whatever becomes of the lock: its status once both lenses
 /// show their first frames.
-fn open_as(player: &Player, spec: Option<LockSpec>, check: &mut Mismatches) -> Option<LockStatus> {
+fn open_as(
+    player: &Player,
+    streams: [usize; 2],
+    spec: Option<LockSpec>,
+    check: &mut Mismatches,
+) -> Option<LockStatus> {
     match spec {
-        Some(spec) => player.open_locked(LENSES.into(), [0, 1], spec),
-        None => player.open_streams(LENSES.into(), vec![Some(0), Some(1)]),
+        Some(spec) => player.open_locked(LENSES.into(), streams, spec),
+        None => player.open_streams(LENSES.into(), streams.map(Some).to_vec()),
     }
     let began = Instant::now();
     while !check.present(player).is_some_and(|p| pts(&p) == [0, 0]) {
@@ -130,6 +136,32 @@ fn open_as(player: &Player, spec: Option<LockSpec>, check: &mut Mismatches) -> O
 fn held(f: &ShownFrame) -> i64 {
     let texels = read_texture(common::gpu(), f.gpu.plane_texture(0).unwrap(), 0).unwrap();
     i64::try_from(u64::from_le_bytes(texels.data[..8].try_into().unwrap())).unwrap()
+}
+
+/// [`held`], but -1 for a slot whose first 8 bytes are no index (a
+/// packed proxy's other half, read as this one).
+fn held_index(f: &ShownFrame) -> i64 {
+    let texels = read_texture(common::gpu(), f.gpu.plane_texture(0).unwrap(), 0).unwrap();
+    i64::try_from(u64::from_le_bytes(texels.data[..8].try_into().unwrap())).unwrap_or(-1)
+}
+
+/// The index of the frame `f`'s slot holds by its fill, read back from
+/// the GPU: for a slot that holds none of the index bytes (a packed
+/// proxy's right half). Its first luma byte is 16 + (37n mod 220), which
+/// n = (byte − 16) × 113 mod 220 inverts, 37 × 113 being 4181 ≡ 1 mod
+/// 220: unique for n < 220, and the mixed run's clip has 120 frames.
+fn held_fill(f: &ShownFrame) -> i64 {
+    let texels = read_texture(common::gpu(), f.gpu.plane_texture(0).unwrap(), 0).unwrap();
+    (i64::from(texels.data[0]) - 16).rem_euclid(220) * 113 % 220
+}
+
+/// How a place's slot is read back for the index of the frame it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reader {
+    /// By its first 8 bytes ([`held_index`]).
+    Index,
+    /// By its fill ([`held_fill`]).
+    Fill,
 }
 
 /// What the presents a test checked showed: how many showed frames, how
@@ -146,14 +178,41 @@ struct Mismatches {
     first: Option<String>,
     /// The pts shown by the last present that showed both lenses.
     shown: Option<[i64; 2]>,
-    /// What the last present's slots were read back as: each slot, its
-    /// GPU frame's address, the frame its tag names, and the index it
-    /// held. A slot is read back once for each frame it shows, as a slot
-    /// Shown is never written.
-    read: Vec<(usize, usize, SlotFrame, i64)>,
+    /// What the last present's slots were read back as: each slot's
+    /// place (player stream), the slot, its GPU frame's address, the
+    /// frame its tag names, and the index it held. A slot is read back
+    /// once for each frame it shows, as a slot Shown is never written.
+    read: Vec<(usize, usize, usize, SlotFrame, i64)>,
+    /// How each place's slot is read back, by place: by [`held`] for
+    /// every place unless set (a packed proxy's halves, [`Mismatches::packed`]).
+    readers: Option<[Reader; 2]>,
+    /// The width every present's slots must show, if set: plane 0's.
+    width: Option<u32>,
+    /// How many presents showed a slot of another width.
+    by_width: u64,
 }
 
 impl Mismatches {
+    /// A check of a packed proxy's halves: each place's slot read back by
+    /// `readers`, and every slot `width` wide.
+    fn packed(readers: [Reader; 2], width: u32) -> Self {
+        Mismatches {
+            readers: Some(readers),
+            width: Some(width),
+            ..Mismatches::default()
+        }
+    }
+
+    /// The index of the frame `f`'s slot holds, read back as its place's
+    /// reader says.
+    fn read_back(&self, f: &ShownFrame) -> i64 {
+        match self.readers.map(|r| r.get(f.stream).copied()) {
+            None => held(f),
+            Some(Some(Reader::Fill)) => held_fill(f),
+            Some(_) => held_index(f),
+        }
+    }
+
     /// Check present `p`: both lenses' frames at one clip time, and both
     /// slots holding that frame.
     fn check(&mut self, p: &Presented) {
@@ -166,13 +225,21 @@ impl Mismatches {
             .frames
             .iter()
             .map(|f| {
-                let key = (f.slot, Arc::as_ptr(&f.gpu).addr(), f.frame);
-                let before = self.read.iter().find(|r| (r.0, r.1, r.2) == key);
-                (key.0, key.1, key.2, before.map_or_else(|| held(f), |r| r.3))
+                let key = (f.stream, f.slot, Arc::as_ptr(&f.gpu).addr(), f.frame);
+                let before = self.read.iter().find(|r| (r.0, r.1, r.2, r.3) == key);
+                let index = before.map_or_else(|| self.read_back(f), |r| r.4);
+                (key.0, key.1, key.2, key.3, index)
             })
             .collect();
-        let held: Vec<i64> = read.iter().map(|r| r.3).collect();
+        let held: Vec<i64> = read.iter().map(|r| r.4).collect();
         self.read = read;
+        if let Some(w) = self.width
+            && p.frames
+                .iter()
+                .any(|f| f.gpu.plane_texture(0).map(|t| t.width()) != Some(w))
+        {
+            self.by_width += 1;
+        }
         let by_tag = !matches!(tags[..], [a, b] if a == b);
         let by_content = matches!(held[..], [a, b] if a != b) || held != tags;
         self.by_tag += u64::from(by_tag);
@@ -255,13 +322,16 @@ const ACTIONS: usize = 3;
 const FROZEN: Duration = Duration::from_millis(500);
 
 /// One seed's run of the mixed test on a player, its presents checked,
-/// lens 1 behind `hold`.
+/// lens 1 behind `hold`, opening `streams` and expecting its lock's
+/// `status` once both show (`None` unlocked).
 struct Mixed<'a> {
     player: &'a Player,
     clock: &'a ManualClock,
     hold: &'a Hold,
     seed: u64,
     seen: &'a mut Mismatches,
+    streams: [usize; 2],
+    status: Option<LockStatus>,
 }
 
 impl Mixed<'_> {
@@ -458,11 +528,14 @@ impl Mixed<'_> {
 
     /// The seed's run: open with lens 1 held at frame 1, the seek forward
     /// while lens 0 leads, then [`ACTIONS`] random seeks, steps, plays and
-    /// pauses, the plays at a frame every 1, 2 or 4 ms.
+    /// pauses, the plays at a frame every 1, 2 or 4 ms, followed only
+    /// when the open locked.
     fn run(&mut self, lock: Option<LockSpec>) {
         let mut rng = Rng(self.seed);
         self.hold.release(1);
-        open(self.player, lock, self.seen);
+        let status = open_as(self.player, self.streams, lock, self.seen);
+        assert_eq!(status, self.status, "seed {}", self.seed);
+        let follow = status == Some(LockStatus::Locked);
         self.lead(&mut rng);
         for _ in 0..ACTIONS {
             match rng.within(0, 6) {
@@ -474,7 +547,7 @@ impl Mixed<'_> {
                 }
                 3 | 4 => {
                     let period = ms(1 << rng.within(0, 3));
-                    self.play(rng.within(4, 12), period, lock.is_some());
+                    self.play(rng.within(4, 12), period, follow);
                 }
                 _ => {
                     self.player.pause();
@@ -525,6 +598,8 @@ fn a_locked_pair_never_shows_mismatched_frames() {
                 hold: &hold,
                 seed,
                 seen: &mut seen,
+                streams: [0, 1],
+                status: lock.map(|_| LockStatus::Locked),
             }
             .run(lock);
             run += 1;
@@ -544,7 +619,7 @@ fn a_locked_pair_never_shows_mismatched_frames() {
         let backend = PerStream::pair(lens(200), lens(500).hold(&hold));
         let (player, clock) = player(backend, 3, 64 << 20);
         let mut seen = Mismatches::default();
-        open(&player, Some(LockSpec::default()), &mut seen);
+        open(&player, [0, 1], Some(LockSpec::default()), &mut seen);
         if seek {
             player.seek(at(0), SeekMode::Exact);
         }
@@ -554,6 +629,8 @@ fn a_locked_pair_never_shows_mismatched_frames() {
             hold: &hold,
             seed: 0,
             seen: &mut seen,
+            streams: [0, 1],
+            status: Some(LockStatus::Locked),
         }
         .played(8, ms(2), true);
         hold.release(i64::MAX);
@@ -598,6 +675,138 @@ fn a_locked_pair_never_shows_mismatched_frames() {
     let preroll = PREROLL_FRAMES as i64;
     let stood = format!("the pair stood at {:?}", Some([preroll, preroll]));
     assert!(e.contains(&stood), "{e}");
+}
+
+/// The halves of a packed proxy's 128-wide picture, by member: member 1
+/// the left, which holds each frame's index, as the X5's LRV packs lens
+/// 1 there, and member 0 the right, which holds the fill.
+const HALVES: [(u32, u32); 2] = [(64, 64), (0, 64)];
+
+/// A packed proxy, one 128 x 32 lens opened `[0, 0]` locked with each
+/// member a half of it, member 1 about 2.5 times slower than member 0
+/// and both jittered, 64 seeds of random seeks, plays, steps, pauses and
+/// rates as the mixed run: at every present both slots are read back,
+/// member 0's by its fill and member 1's by its index, and hold the same
+/// frame, the one their tags name, every slot is a half's 64 wide, and no
+/// present is counted unpaired. Each member is a slot a half, shown all
+/// or none.
+/// Controls: the lock refused by a one-frame offset, each member then
+/// shown on its own, shows them apart by tag, by content and unpaired,
+/// every slot still 64 wide, so that columns survive a refusal; without
+/// columns, and with the halves swapped, by content.
+#[test]
+fn a_packed_proxy_never_shows_its_halves_apart() {
+    let _alone = alone();
+    let _time = timed("a_packed_proxy_never_shows_its_halves_apart");
+    let us = Duration::from_micros;
+    // What the runs of `seeds` showed, opened locked by `spec` and
+    // expecting `status`, on a player of their own, the presents it
+    // counted unpaired, and the seeds run: all of them, or until
+    // `enough`. Member 0 at 0.2 ms a frame and member 1 at 0.5 ms, both
+    // jittered by up to 0.1 ms more drawn for each frame from the seed, its
+    // place and its open, so that member 1 is 1.7 to 3 times slower; member
+    // 1 behind a hold until each seed's lead.
+    let runs =
+        |spec: LockSpec, status: LockStatus, seeds: Range<u64>, enough: fn(&Mismatches) -> bool| {
+            let hold = Hold::at(i64::MAX);
+            let lens = Lens::default()
+                .size(128, 32)
+                .frames(MIXED_FRAMES as u64)
+                .cost(us(200))
+                .cost_at_place(1, us(500))
+                .jitter(seeds.end, us(100))
+                .hold_at_place(1, &hold);
+            let (player, clock) = player(PerStream::new(vec![lens]), 3, 64 << 20);
+            let mut seen = Mismatches::packed([Reader::Fill, Reader::Index], 64);
+            let mut run = 0;
+            for seed in seeds {
+                Mixed {
+                    player: &player,
+                    clock: &clock,
+                    hold: &hold,
+                    seed,
+                    seen: &mut seen,
+                    streams: [0, 0],
+                    status: Some(status),
+                }
+                .run(Some(spec));
+                run += 1;
+                if enough(&seen) {
+                    break;
+                }
+            }
+            let unpaired = player.perf().count(Counter::UnpairedPresents);
+            common::join(player);
+            (seen, unpaired, run)
+        };
+    // The check: the halves never apart, and every slot a half's width.
+    let together = |seen: &Mismatches, unpaired: u64| -> Result<u64, String> {
+        let presents = seen.unmixed(unpaired)?;
+        match seen.by_width {
+            0 => Ok(presents),
+            n => Err(format!(
+                "{n} of {presents} presents showed a slot not 64 wide"
+            )),
+        }
+    };
+    let packed = LockSpec {
+        columns: Some(HALVES),
+        ..LockSpec::default()
+    };
+    let locked = LockStatus::Locked;
+    // Half the seeds on each of two players at once, and the controls
+    // beside them: refused by a one-frame offset, run until it shows the
+    // members apart by tag and by content; without columns and with the
+    // halves swapped, until it shows them apart by content.
+    let refused = LockSpec {
+        offset: RATE.frame_to_time(1).unwrap(),
+        ..packed
+    };
+    let whole = LockSpec {
+        columns: None,
+        ..packed
+    };
+    let swapped = LockSpec {
+        columns: Some([HALVES[1], HALVES[0]]),
+        ..packed
+    };
+    let both = |s: &Mismatches| s.by_tag > 0 && s.by_content > 0;
+    let content = |s: &Mismatches| s.by_content > 0;
+    let start = LockStatus::Refused {
+        field: field::START,
+    };
+    let ([first, second], [refused, whole, swapped]) = std::thread::scope(|s| {
+        let runs = &runs;
+        let checked = [
+            s.spawn(move || runs(packed, locked, 0..SEEDS / 2, |_| false)),
+            s.spawn(move || runs(packed, locked, SEEDS / 2..SEEDS, |_| false)),
+        ];
+        let controls = [
+            s.spawn(move || runs(refused, start, 0..SEEDS, both)),
+            s.spawn(move || runs(whole, locked, 0..SEEDS, content)),
+            s.spawn(move || runs(swapped, locked, 0..SEEDS, content)),
+        ];
+        (checked.map(joined), controls.map(joined))
+    });
+    for (seen, unpaired, seeds) in [first, second] {
+        let presents = together(&seen, unpaired).unwrap();
+        eprintln!("{seeds} seeds, {presents} presents checked, none apart, every slot 64 wide");
+    }
+
+    // Control 1: the lock refused, each member shown on its own, its
+    // columns kept.
+    let (seen, unpaired, seeds) = refused;
+    let apart = must_fail("the lock refused by an offset", together(&seen, unpaired));
+    eprintln!("refused, over {seeds} seeds: {apart}");
+    assert!(both(&seen) && unpaired > 0, "{apart}");
+    assert_eq!(seen.by_width, 0, "a refused member's slot not 64 wide");
+    // Controls 2 and 3: no columns, and the halves swapped.
+    for (what, (seen, unpaired, seeds)) in [("no columns", whole), ("the halves swapped", swapped)]
+    {
+        let apart = must_fail(what, together(&seen, unpaired));
+        eprintln!("{what}, over {seeds} seeds: {apart}");
+        assert!(content(&seen), "{apart}");
+    }
 }
 
 /// A case of the pacing test: its lenses, its clock, and its cache of
@@ -757,7 +966,7 @@ fn a_locked_pair_paces_to_its_slowest_lens() {
     let run = |case: &Case, test: LockTest| {
         let (player, clock) = player(case.backend.clone(), 6, case.budget * FRAME);
         let mut seen = Mismatches::default();
-        open(&player, Some(spec(test)), &mut seen);
+        open(&player, [0, 1], Some(spec(test)), &mut seen);
         // Every slot made before the clock runs: a slot is made the first
         // time a frame goes in, which on lavapipe takes long enough to
         // hold up the first frames played.
@@ -1197,7 +1406,7 @@ fn a_locked_pair_asks_for_six_slots() {
     // The slots in use once the lenses show, opened locked or not, as
     // the ring and the snapshot say.
     let slots = |lock: Option<LockSpec>| {
-        open(&player, lock, &mut Mismatches::default());
+        open(&player, [0, 1], lock, &mut Mismatches::default());
         (player.slots().active(), snapshot(&player).slots.active)
     };
     assert_eq!(slots(Some(LockSpec::default())), (6, 6));
@@ -1292,7 +1501,7 @@ fn the_slot_floor_unlocks_the_pair() {
         let backend = PerStream::pair(Lens::default().frames(150), Lens::default().frames(150));
         let (player, clock) = player(backend, 6, 64 << 20);
         let mut seen = Mismatches::default();
-        open(&player, Some(spec(test)), &mut seen);
+        open(&player, [0, 1], Some(spec(test)), &mut seen);
         let mut moved = Instant::now();
         if mid_seek {
             // Planted after the seek, the failures could come once its
@@ -1318,7 +1527,7 @@ fn the_slot_floor_unlocks_the_pair() {
         }
         let first: Floor = play_on(&player, &clock, &mut moved, mid_seek, wait);
         let again = again.map(|(test, wait)| {
-            let status = open_as(&player, Some(spec(test)), &mut seen);
+            let status = open_as(&player, [0, 1], Some(spec(test)), &mut seen);
             player.play();
             let mut moved = Instant::now();
             let run: Floor = play_on(&player, &clock, &mut moved, false, wait);
@@ -1408,7 +1617,12 @@ fn a_member_that_fails_mid_play_ends_the_pair() {
             Lens::default().frames(120).read_error_at(60),
         );
         let (player, clock) = player(backend, 6, 64 << 20);
-        open(&player, Some(spec(test)), &mut Mismatches::default());
+        open(
+            &player,
+            [0, 1],
+            Some(spec(test)),
+            &mut Mismatches::default(),
+        );
         player.play();
         let mut moved = Instant::now();
         let ended = wait_for(&player, wait, || {

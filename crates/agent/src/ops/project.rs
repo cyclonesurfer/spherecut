@@ -14,6 +14,7 @@ use spherecut_core::project::{
     Origin, Project, ProjectFolder, ProjectLock, Source, Step, file,
 };
 use spherecut_core::{FrameRate, Time, TimeSpec};
+use spherecut_export::analysis;
 
 use super::Ctx;
 use super::look::{self, TimeArg};
@@ -742,6 +743,8 @@ fn summary(folder: &ProjectFolder, name: &OsString, loaded: &Loaded, cx: &Ctx) -
 /// with (11.4), the tune, the gains' mode and the profile's name. Never
 /// the raw strings or an analysis's samples, and the camera's words and
 /// the project's text only as fields.
+/// The gains carry `"stale": true` beside an Auto track's mode where its
+/// basis isn't its tune's (M3 plan 16), and no `stale` key otherwise.
 fn source(s: &Source) -> Value {
     let d = match s {
         Source::Equirect {} => return json!({"kind": "equirect"}),
@@ -752,6 +755,14 @@ fn source(s: &Source) -> Value {
     let g = &d.geometry;
     let superseded = spherecut_media::project::superseded_by_table(d)
         .map(|s| json!({"status": value(&s.status), "evidence": text::field(&s.evidence)}));
+    let mut gains = json!({"mode": match d.gains {
+        Gains::Off {} => "off",
+        Gains::Fixed { .. } => "fixed",
+        Gains::Auto { .. } => "auto",
+    }});
+    if analysis::track_is_stale(d) {
+        gains["stale"] = json!(true);
+    }
     json!({
         "kind": "dual_fisheye",
         "camera": {
@@ -767,11 +778,7 @@ fn source(s: &Source) -> Value {
             "superseded": superseded,
         },
         "tune": value(&d.tune),
-        "gains": {"mode": match d.gains {
-            Gains::Off {} => "off",
-            Gains::Fixed { .. } => "fixed",
-            Gains::Auto { .. } => "auto",
-        }},
+        "gains": gains,
         "profile": d.profile.as_ref().map(|p| text::field(&p.name)),
     })
 }

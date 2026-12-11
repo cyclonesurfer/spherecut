@@ -5,13 +5,18 @@
 //! and so do planes a copier put in a GPU buffer (path B). An 8-bit
 //! plane's mips are a compute pass a level into a buffer and a copy, so
 //! that nothing renders to it (DECISIONS D77); a deep plane's are a
-//! render pass a level.
+//! render pass a level. A [`Columns`] view of a frame's columns, such as
+//! a packed LRV's half, goes up as a frame of those columns alone would,
+//! by copies only: through [`Uploader::upload_placed`]'s texture writes
+//! or staging belt, and through [`Uploader::upload_from_buffer`] with
+//! [`Columns::buffer_planes`]. [`Uploader::upload_imported`] refuses it,
+//! its textures being the whole picture's.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
-use spherecut_core::video::{PlaneData, VideoPlanes};
+use spherecut_core::video::{ColorInfo, PixelLayout, PlaneData, VideoPlanes};
 
 use crate::color::Placement;
 use crate::error::RenderError;
@@ -440,7 +445,12 @@ impl Uploader {
     /// pass, then the mips, in one submission. `frame` gives the layout,
     /// size and colour; its bytes aren't read. The GPU time covers the
     /// copies too. Never waits on the GPU; `buffer` must stay as it is
-    /// until it is done (`Queue::on_submitted_work_done`).
+    /// until it is done (`Queue::on_submitted_work_done`). Each plane must
+    /// end inside `buffer` by wgpu's own rule for a buffer-to-texture
+    /// copy, offset + bytes per row × (height − 1) + one row of texels, its
+    /// offset a multiple of its bytes per texel, so that a [`Columns`]
+    /// view's right half, whose planes start a half's width into the
+    /// copy's rows, fits the buffer the whole picture was copied into.
     pub fn upload_from_buffer(
         &mut self,
         gpu: &Gpu,
@@ -462,12 +472,11 @@ impl Uploader {
         }
         for (i, (b, p)) in planes.iter().zip(&shape.planes).enumerate() {
             let row = u64::from(p.size.0) * u64::from(p.format.bytes_per_texel());
-            let end = b.offset + u64::from(b.bytes_per_row) * u64::from(p.size.1);
             if b.size != p.size
                 || b.bytes_per_texel != p.format.bytes_per_texel()
                 || u64::from(b.bytes_per_row) < row
                 || b.bytes_per_row % wgpu::COPY_BYTES_PER_ROW_ALIGNMENT != 0
-                || end > buffer.size()
+                || !buffer_plane_fits(b, buffer.size())
             {
                 return Err(RenderError::Invalid(format!(
                     "buffer plane {i} is {}x{} at {} with {}-byte rows in {} bytes, for a \
@@ -890,6 +899,147 @@ pub fn shown_regions(
         .collect())
 }
 
+/// A view of a frame's columns `x0` to `x0 + width`, as a frame of its
+/// own: the packed LRV's half (M3 plan 15, D71). Each plane starts at its
+/// first column (`x0` shifted by the plane's subsampling, times its bytes
+/// per sample position), with the frame's stride; `dmabuf` and `vulkan`
+/// are `None`.
+#[derive(Debug, Clone, Copy)]
+pub struct Columns<'a> {
+    /// The frame viewed.
+    frame: &'a dyn VideoPlanes,
+    /// The first column, in pixels.
+    x0: u32,
+    /// The width, in pixels.
+    width: u32,
+}
+
+impl<'a> Columns<'a> {
+    /// The view of `frame`'s columns `x0` to `x0 + width` (M3 plan 15,
+    /// D71): [`RenderError::Invalid`] ("invalid_input") for a width of 0,
+    /// `x0 + width` past the picture, or `x0` or `width` not a multiple of
+    /// the layout's largest horizontal subsampling (2 under 4:2:0 and
+    /// 4:2:2). It reads only [`VideoPlanes::layout`] and
+    /// [`VideoPlanes::size`], so that a picture still on the device is
+    /// viewed the same way.
+    pub fn new(
+        frame: &'a dyn VideoPlanes,
+        x0: u32,
+        width: u32,
+    ) -> Result<Columns<'a>, RenderError> {
+        let layout = frame.layout();
+        let picture = frame.size().0;
+        let step = layout
+            .planes
+            .iter()
+            .map(|p| 1u32 << p.log2_sub.0.min(31))
+            .max()
+            .unwrap_or(1);
+        let why = if width == 0 {
+            Some("its width is 0".to_owned())
+        } else if x0.checked_add(width).is_none_or(|end| end > picture) {
+            Some("it ends past the picture".to_owned())
+        } else if !x0.is_multiple_of(step) || !width.is_multiple_of(step) {
+            Some(format!(
+                "its first column and width must be multiples of {step}, the layout's \
+                 subsampling across"
+            ))
+        } else {
+            None
+        };
+        match why {
+            Some(why) => Err(RenderError::Invalid(format!(
+                "columns from x0 {x0}, {width} wide, of a {picture}-wide {} picture: {why}",
+                layout.name
+            ))),
+            None => Ok(Columns { frame, x0, width }),
+        }
+    }
+
+    /// The frame viewed.
+    pub fn frame(&self) -> &'a dyn VideoPlanes {
+        self.frame
+    }
+
+    /// The view's first column, in pixels.
+    pub fn x0(&self) -> u32 {
+        self.x0
+    }
+
+    /// The view's width, in pixels.
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// The Copier's planes of the whole picture (`copied.planes`), moved
+    /// to the view's first column and cut to its size: path B's planes
+    /// for [`Uploader::upload_from_buffer`] (M3 plan 15, D71). It reads no
+    /// buffer and touches no device. [`RenderError::Invalid`] unless
+    /// `planes` are as many as the layout's and each is its plane's size
+    /// in the whole picture.
+    pub fn buffer_planes(&self, planes: &[BufferPlane]) -> Result<Vec<BufferPlane>, RenderError> {
+        let layout = self.frame.layout();
+        let (w, h) = self.frame.size();
+        if planes.len() != layout.planes.len() {
+            return Err(RenderError::Invalid(format!(
+                "{} buffer planes for {}'s {} planes",
+                planes.len(),
+                layout.name,
+                layout.planes.len()
+            )));
+        }
+        layout
+            .planes
+            .iter()
+            .zip(planes)
+            .enumerate()
+            .map(|(i, (desc, b))| {
+                let whole = desc.size(w, h);
+                if b.size != whole {
+                    return Err(RenderError::Invalid(format!(
+                        "buffer plane {i} is {}x{}, not the whole picture's {}x{}",
+                        b.size.0, b.size.1, whole.0, whole.1
+                    )));
+                }
+                let col0 = self.x0 >> desc.log2_sub.0.min(31);
+                Ok(BufferPlane {
+                    offset: b.offset + u64::from(col0) * u64::from(b.bytes_per_texel),
+                    size: desc.size(self.width, h),
+                    ..*b
+                })
+            })
+            .collect()
+    }
+}
+
+/// The frame's layout and color, the view's size, and each plane's bytes
+/// from the view's first column at the frame's stride.
+impl VideoPlanes for Columns<'_> {
+    fn layout(&self) -> &PixelLayout {
+        self.frame.layout()
+    }
+
+    fn size(&self) -> (u32, u32) {
+        (self.width, self.frame.size().1)
+    }
+
+    fn plane(&self, index: usize) -> Option<PlaneData<'_>> {
+        let desc = self.frame.layout().planes.get(index)?;
+        let p = self.frame.plane(index)?;
+        let col0 = self.x0 >> desc.log2_sub.0.min(31);
+        Some(PlaneData {
+            bytes: p.bytes.get(desc.row_bytes(col0)..)?,
+            stride: p.stride,
+            width: desc.size(self.width, self.frame.size().1).0,
+            height: p.height,
+        })
+    }
+
+    fn color(&self) -> &ColorInfo {
+        self.frame.color()
+    }
+}
+
 fn shapes(
     gpu: &Gpu,
     frame: &dyn VideoPlanes,
@@ -939,4 +1089,599 @@ fn check_plane(
         )));
     }
     Ok(())
+}
+
+/// Whether buffer plane `b` lies inside a buffer of `size` bytes as wgpu
+/// reads it for a copy into a texture: its offset a multiple of its bytes
+/// per texel, and offset + bytes per row × (height − 1) + one row of
+/// texels within `size`, since the last row needs only its texels. A plane
+/// of no rows, or of no bytes a texel, is refused, and so is an end past
+/// `u64`.
+fn buffer_plane_fits(b: &BufferPlane, size: u64) -> bool {
+    let texel = u64::from(b.bytes_per_texel);
+    if texel == 0 || !b.offset.is_multiple_of(texel) {
+        return false;
+    }
+    let Some(rows_before) = b.size.1.checked_sub(1) else {
+        return false;
+    };
+    u64::from(b.bytes_per_row)
+        .checked_mul(u64::from(rows_before))
+        .and_then(|n| n.checked_add(u64::from(b.size.0).checked_mul(texel)?))
+        .and_then(|n| n.checked_add(b.offset))
+        .is_some_and(|end| end <= size)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use proptest::prelude::*;
+    use proptest::test_runner::TestCaseError;
+    use spherecut_core::video::{
+        Assumed, ChromaSiting, ColorCodes, ColorFamily, Matrix, PlaneDesc, Primaries, Range,
+        SampleBytes, Transfer,
+    };
+    use spherecut_testkit::control::must_fail;
+
+    use super::*;
+    use crate::vkshare;
+
+    /// How many cases a property runs: `PROPTEST_CASES`, or 256.
+    fn cases() -> u32 {
+        std::env::var("PROPTEST_CASES")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(256)
+    }
+
+    /// The config the property below runs under: [`cases`] cases, with
+    /// proptest's own failure persistence, which names this source file.
+    fn config() -> ProptestConfig {
+        ProptestConfig {
+            cases: cases(),
+            ..ProptestConfig::default()
+        }
+    }
+
+    /// A 4:2:0 layout of a luma plane and either one interleaved chroma
+    /// plane (`semi`) or two, of `bytes` a sample.
+    fn four_two_zero(name: &str, semi: bool, bytes: SampleBytes, depth: u8) -> PixelLayout {
+        let plane = |components, log2_sub| PlaneDesc {
+            components,
+            bytes,
+            log2_sub,
+        };
+        let planes = if semi {
+            vec![plane(1, (0, 0)), plane(2, (1, 1))]
+        } else {
+            vec![plane(1, (0, 0)), plane(1, (1, 1)), plane(1, (1, 1))]
+        };
+        PixelLayout {
+            name: name.into(),
+            planes,
+            family: ColorFamily::Yuv,
+            bit_depth: depth,
+            msb_aligned: depth > 8 && semi,
+        }
+    }
+
+    /// I422: a luma plane and two chroma planes of one byte a sample,
+    /// each half its width and its whole height, so that its subsampling
+    /// across (2) and down (1) differ.
+    fn four_two_two() -> PixelLayout {
+        let plane = |log2_sub| PlaneDesc {
+            components: 1,
+            bytes: SampleBytes::One,
+            log2_sub,
+        };
+        PixelLayout {
+            name: "yuv422p".into(),
+            planes: vec![plane((0, 0)), plane((1, 0)), plane((1, 0))],
+            family: ColorFamily::Yuv,
+            bit_depth: 8,
+            msb_aligned: false,
+        }
+    }
+
+    /// The four layouts the property draws: NV12, I420 and P010, and
+    /// I422, the one whose subsampling across and down differ, so that a
+    /// step or a first column taken from the subsampling down fails.
+    fn layouts() -> [PixelLayout; 4] {
+        [
+            four_two_zero("nv12", true, SampleBytes::One, 8),
+            four_two_zero("yuv420p", false, SampleBytes::One, 8),
+            four_two_zero("p010le", true, SampleBytes::Two, 10),
+            four_two_two(),
+        ]
+    }
+
+    /// A frame that owns its planes: each one's bytes, stride and size in
+    /// sample positions, as `VideoPlanes` hands them out.
+    #[derive(Debug, Clone)]
+    struct TestFrame {
+        layout: PixelLayout,
+        size: (u32, u32),
+        planes: Vec<(Vec<u8>, usize, (u32, u32))>,
+        color: ColorInfo,
+    }
+
+    impl VideoPlanes for TestFrame {
+        fn layout(&self) -> &PixelLayout {
+            &self.layout
+        }
+
+        fn size(&self) -> (u32, u32) {
+            self.size
+        }
+
+        fn plane(&self, index: usize) -> Option<PlaneData<'_>> {
+            self.planes
+                .get(index)
+                .map(|(bytes, stride, (width, height))| PlaneData {
+                    bytes,
+                    stride: *stride,
+                    width: *width,
+                    height: *height,
+                })
+        }
+
+        fn color(&self) -> &ColorInfo {
+            &self.color
+        }
+    }
+
+    /// A colour no default would give, so that a view showing another
+    /// frame's colour shows.
+    fn color() -> ColorInfo {
+        ColorInfo {
+            codes: ColorCodes::UNSPECIFIED,
+            range: Range::Full,
+            matrix: Matrix::Bt601,
+            transfer: Transfer::Sdr,
+            primaries: Primaries::Bt709,
+            siting: ChromaSiting::Center,
+            assumed: Assumed::default(),
+        }
+    }
+
+    /// A `layout` frame of `size` with every byte from `seed`, each row
+    /// `pad` bytes longer than it needs be but the last, which ends with
+    /// its samples.
+    fn noise(layout: &PixelLayout, size: (u32, u32), pad: usize, seed: u64) -> TestFrame {
+        let mut state = seed | 1;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 24) as u8
+        };
+        let planes = layout
+            .planes
+            .iter()
+            .map(|desc| {
+                let (w, h) = desc.size(size.0, size.1);
+                let row = desc.row_bytes(w);
+                let stride = row + pad;
+                let bytes = (0..stride * (h as usize - 1) + row)
+                    .map(|_| next())
+                    .collect();
+                (bytes, stride, (w, h))
+            })
+            .collect();
+        TestFrame {
+            layout: layout.clone(),
+            size,
+            planes,
+            color: color(),
+        }
+    }
+
+    /// `frame`'s columns `x0` to `x0 + width`, copied sample by sample:
+    /// a plane's sample position c′ is the frame's at
+    /// `(x0 + (c′ << sx)) >> sx` for the plane's horizontal subsampling
+    /// `sx`, every row, with no padding.
+    fn cut_out(frame: &dyn VideoPlanes, x0: u32, width: u32) -> TestFrame {
+        let layout = frame.layout().clone();
+        let height = frame.size().1;
+        let planes = layout
+            .planes
+            .iter()
+            .enumerate()
+            .map(|(i, desc)| {
+                let src = frame.plane(i).unwrap();
+                let sx = u32::from(desc.log2_sub.0);
+                let (w, h) = desc.size(width, height);
+                let sample = usize::from(desc.components) * desc.bytes.get();
+                let mut bytes = Vec::new();
+                for y in 0..h as usize {
+                    for c in 0..w {
+                        let at = ((x0 + (c << sx)) >> sx) as usize;
+                        let from = y * src.stride + at * sample;
+                        bytes.extend_from_slice(&src.bytes[from..from + sample]);
+                    }
+                }
+                (bytes, w as usize * sample, (w, h))
+            })
+            .collect();
+        TestFrame {
+            layout,
+            size: (width, height),
+            planes,
+            color: *frame.color(),
+        }
+    }
+
+    /// Truth (b): `view` is `cut`, the frame's columns, row for row: its
+    /// size, layout and colour, no device handles, each plane `frame`'s
+    /// stride at the cut-out's width and height, `check_plane` accepting
+    /// it, and every row of each plane the cut-out's. Err names the first
+    /// thing that isn't.
+    fn rows_truth(
+        frame: &TestFrame,
+        view: &dyn VideoPlanes,
+        cut: &TestFrame,
+    ) -> Result<(), String> {
+        if view.size() != cut.size {
+            return Err(format!(
+                "{:?} where the cut-out is {:?}",
+                view.size(),
+                cut.size
+            ));
+        }
+        if view.layout() != &frame.layout || view.color() != &frame.color {
+            return Err("another layout or colour than the frame's".into());
+        }
+        if view.dmabuf().is_some() || view.vulkan().is_some() {
+            return Err("a device handle".into());
+        }
+        let n = frame.layout.planes.len();
+        if view.plane(n).is_some() {
+            return Err(format!("a plane {n}, past the layout's"));
+        }
+        for (i, desc) in frame.layout.planes.iter().enumerate() {
+            let v = view.plane(i).ok_or(format!("no plane {i}"))?;
+            let c = cut.plane(i).unwrap();
+            if (v.width, v.height, v.stride) != (c.width, c.height, frame.planes[i].1) {
+                return Err(format!(
+                    "plane {i} is {}x{} at stride {}, where the cut-out's is {}x{} at the \
+                     frame's {}",
+                    v.width, v.height, v.stride, c.width, c.height, frame.planes[i].1
+                ));
+            }
+            let row = desc.row_bytes(c.width);
+            check_plane(&v, (c.width, c.height), row, i).map_err(|e| e.to_string())?;
+            for y in 0..c.height {
+                if v.row(y, row) != c.row(y, row) {
+                    return Err(format!(
+                        "plane {i} row {y}: {:?} where the cut-out's is {:?}",
+                        v.row(y, row),
+                        c.row(y, row)
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `frame`'s whole planes in a buffer laid out as a Copier lays its
+    /// copy out (`shown_regions` at `Placement::FULL` and
+    /// `vkshare::buffer_layout`), filled as tests/upload.rs's `in_buffer`
+    /// fills a GPU one: path B's buffer, on the CPU.
+    fn copier_buffer(frame: &TestFrame) -> (Vec<u8>, Vec<BufferPlane>) {
+        let regions = shown_regions(frame, &Placement::FULL).unwrap();
+        let (planes, size) = vkshare::buffer_layout(&regions);
+        let mut bytes = vec![0u8; usize::try_from(size).unwrap()];
+        for (at, (data, stride, (w, h))) in planes.iter().zip(&frame.planes) {
+            let row = (*w * at.bytes_per_texel) as usize;
+            for y in 0..*h as usize {
+                let dst = at.offset as usize + y * at.bytes_per_row as usize;
+                bytes[dst..dst + row].copy_from_slice(&data[y * stride..y * stride + row]);
+            }
+        }
+        (bytes, planes)
+    }
+
+    /// Truth (c): `planes`, a `width`-wide view's planes in `bytes` (a
+    /// buffer as [`copier_buffer`] fills one), are path B's of the
+    /// cut-out: as many as the slot's, each at an offset that is a
+    /// multiple of its bytes per texel, rows a multiple of 256 apart, the
+    /// size `SlotShape::of` gives the view, `buffer_plane_fits` accepting
+    /// it, wgpu's end (offset + bytes per row × (height − 1) + one row of
+    /// texels, computed here) within the buffer, and each row at offset +
+    /// y × bytes per row the cut-out's. Err names the first thing that
+    /// isn't.
+    fn buffer_truth(
+        frame: &TestFrame,
+        bytes: &[u8],
+        planes: &[BufferPlane],
+        width: u32,
+        cut: &TestFrame,
+    ) -> Result<(), String> {
+        let shape = SlotShape::of(&frame.layout, (width, frame.size.1)).unwrap();
+        if planes.len() != shape.planes.len() {
+            return Err(format!(
+                "{} planes for {}",
+                planes.len(),
+                shape.planes.len()
+            ));
+        }
+        for (i, (b, p)) in planes.iter().zip(&shape.planes).enumerate() {
+            let texel = u64::from(b.bytes_per_texel);
+            let row = u64::from(b.size.0) * texel;
+            let end = b.offset + u64::from(b.bytes_per_row) * u64::from(b.size.1 - 1) + row;
+            if b.offset % texel != 0
+                || b.bytes_per_row % 256 != 0
+                || b.size != p.size
+                || !buffer_plane_fits(b, bytes.len() as u64)
+                || end > bytes.len() as u64
+            {
+                return Err(format!(
+                    "plane {i}, {b:?}, for a {:?} plane ending at {end} in {} bytes",
+                    p.size,
+                    bytes.len()
+                ));
+            }
+            let c = cut.plane(i).unwrap();
+            for y in 0..b.size.1 {
+                let at = (b.offset + u64::from(y) * u64::from(b.bytes_per_row)) as usize;
+                let got = &bytes[at..at + row as usize];
+                if Some(got) != c.row(y, row as usize) {
+                    return Err(format!(
+                        "plane {i} row {y}: {got:?} where the cut-out's is {:?}",
+                        c.row(y, row as usize)
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// How a case's view is drawn: inside and even, or perturbed.
+    #[derive(Debug, Clone, Copy)]
+    enum Perturb {
+        Inside,
+        OddX0,
+        OddWidth,
+        Zero,
+        Past,
+        Overflow,
+    }
+
+    /// A case of the property: a layout of [`layouts`], a frame's size,
+    /// padding and seed, and the view's first column and width.
+    #[derive(Debug, Clone, Copy)]
+    struct ViewCase {
+        layout: usize,
+        size: (u32, u32),
+        pad: usize,
+        seed: u64,
+        x0: u32,
+        width: u32,
+    }
+
+    /// Cases of the property: W in 1..=200 and H in 1..=24, odd sizes
+    /// among them, rows padded by 0 to 40 bytes, and a view inside the
+    /// picture with an even first column and width, perturbed now and
+    /// then to an odd one, a width of 0, one past the picture's width or
+    /// one whose end overflows.
+    fn view_cases() -> impl Strategy<Value = ViewCase> {
+        let perturb = prop_oneof![
+            12 => Just(Perturb::Inside),
+            1 => Just(Perturb::OddX0),
+            1 => Just(Perturb::OddWidth),
+            1 => Just(Perturb::Zero),
+            1 => Just(Perturb::Past),
+            1 => Just(Perturb::Overflow),
+        ];
+        (
+            0..layouts().len(),
+            (1u32..=200, 1u32..=24),
+            0usize..=40,
+            any::<u64>(),
+            (any::<u32>(), any::<u32>()),
+            perturb,
+        )
+            .prop_map(|(layout, size, pad, seed, (a, b), perturb)| {
+                let pairs = size.0 / 2;
+                let (x0, width) = if pairs == 0 {
+                    (0, 2)
+                } else {
+                    let x0 = 2 * (a % pairs);
+                    (x0, 2 * (1 + b % (pairs - x0 / 2)))
+                };
+                let (x0, width) = match perturb {
+                    Perturb::Inside => (x0, width),
+                    Perturb::OddX0 => (x0 + 1, width),
+                    Perturb::OddWidth => (x0, width - 1),
+                    Perturb::Zero => (x0, 0),
+                    Perturb::Past => (x0, (size.0 - x0 + 1).next_multiple_of(2)),
+                    Perturb::Overflow => (u32::MAX - 1, 4),
+                };
+                ViewCase {
+                    layout,
+                    size,
+                    pad,
+                    seed,
+                    x0,
+                    width,
+                }
+            })
+    }
+
+    proptest! {
+        #![proptest_config(config())]
+
+        /// Truth (a): `Columns::new` is Ok exactly when the width isn't 0,
+        /// the view ends inside the picture and its first column and width
+        /// are even (the largest subsampling across is 2 in all four
+        /// layouts, 4:2:0 and 4:2:2 alike), else invalid_input; and,
+        /// when it is, truth (b), [`rows_truth`], its planes against the
+        /// cut-out, and truth (c), [`buffer_truth`], path B's planes from
+        /// `buffer_planes` against it. Controls:
+        /// `a_view_two_columns_off_is_not_its_cut_out` and
+        /// `buffer_planes_left_unshifted_are_not_the_halfs`, whose views
+        /// must fail truths (b) and (c).
+        #[test]
+        fn columns_are_their_cut_outs_row_for_row(c in view_cases()) {
+            let layout = &layouts()[c.layout];
+            let frame = noise(layout, c.size, c.pad, c.seed);
+            let whole = c.width > 0
+                && u64::from(c.x0) + u64::from(c.width) <= u64::from(c.size.0)
+                && c.x0 % 2 == 0
+                && c.width % 2 == 0;
+            match Columns::new(&frame, c.x0, c.width) {
+                Err(e) => {
+                    prop_assert!(!whole, "{c:?} refused: {e}");
+                    prop_assert_eq!(e.code(), "invalid_input");
+                }
+                Ok(view) => {
+                    prop_assert!(whole, "{c:?} taken");
+                    let cut = cut_out(&frame, c.x0, c.width);
+                    rows_truth(&frame, &view, &cut)
+                        .map_err(|e| TestCaseError::fail(format!("{c:?}: {e}")))?;
+                    let (bytes, planes) = copier_buffer(&frame);
+                    let moved = view
+                        .buffer_planes(&planes)
+                        .map_err(|e| TestCaseError::fail(format!("{c:?}: {e}")))?;
+                    buffer_truth(&frame, &bytes, &moved, c.width, &cut)
+                        .map_err(|e| TestCaseError::fail(format!("{c:?}: {e}")))?;
+                }
+            }
+        }
+    }
+
+    /// A view two columns right of the cut-out it is judged against, on
+    /// one seed's frame, fails the property's row truth (b): the control
+    /// of truth (b), its first differing row printed.
+    #[test]
+    fn a_view_two_columns_off_is_not_its_cut_out() {
+        for layout in layouts() {
+            let frame = noise(&layout, (40, 6), 4, 7);
+            let view = Columns::new(&frame, 12, 16).unwrap();
+            rows_truth(&frame, &view, &cut_out(&frame, 12, 16)).unwrap();
+            let off = Columns::new(&frame, 14, 16).unwrap();
+            let e = must_fail(
+                "a view two columns off",
+                rows_truth(&frame, &off, &cut_out(&frame, 12, 16)),
+            );
+            eprintln!("{}: {e}", layout.name);
+            assert!(e.starts_with("plane 0 row 0:"), "{e}");
+        }
+    }
+
+    /// A right half's planes cut to its size but left at the whole
+    /// picture's offsets fail the property's buffer truth (c): the
+    /// control of truth (c), its first differing row printed. And
+    /// `buffer_planes` refuses planes that aren't the whole picture's.
+    #[test]
+    fn buffer_planes_left_unshifted_are_not_the_halfs() {
+        for layout in layouts() {
+            let frame = noise(&layout, (40, 6), 4, 9);
+            let (bytes, planes) = copier_buffer(&frame);
+            let view = Columns::new(&frame, 20, 20).unwrap();
+            let cut = cut_out(&frame, 20, 20);
+            let moved = view.buffer_planes(&planes).unwrap();
+            buffer_truth(&frame, &bytes, &moved, 20, &cut).unwrap();
+            let unshifted: Vec<_> = planes
+                .iter()
+                .zip(&moved)
+                .map(|(whole, half)| BufferPlane {
+                    offset: whole.offset,
+                    ..*half
+                })
+                .collect();
+            let e = must_fail(
+                "the right half's planes left unshifted",
+                buffer_truth(&frame, &bytes, &unshifted, 20, &cut),
+            );
+            eprintln!("{}: {e}", layout.name);
+            assert!(e.starts_with("plane 0 row 0:"), "{e}");
+
+            // Planes that aren't the whole picture's: too few, or one cut.
+            let refused = |planes: &[BufferPlane]| view.buffer_planes(planes).unwrap_err().code();
+            assert_eq!(refused(&planes[1..]), "invalid_input");
+            let mut cut_plane = planes.clone();
+            cut_plane[1].size.0 -= 1;
+            assert_eq!(refused(&cut_plane), "invalid_input");
+            assert_eq!(refused(&moved), "invalid_input");
+        }
+    }
+
+    /// The LRV's packed picture, 1664 × 832 NV12, as a Copier copies it:
+    /// 2,236,416 bytes, planes at 0 and 1,490,944 with rows of 1792. The
+    /// right half's planes are at 832 and 1,491,776, (832, 832) and
+    /// (416, 416), and `buffer_plane_fits` takes both: the chroma plane
+    /// ends at 2,236,288 by wgpu's rule, 128 bytes inside, where its end
+    /// as bytes per row × height, the check's end before D71, is
+    /// 2,237,248, past the buffer; so taking it shows the check keeps
+    /// wgpu's rule. Controls: a buffer one byte short of wgpu's end, an
+    /// offset that isn't a multiple of the bytes per texel and a plane of
+    /// no rows are refused.
+    #[test]
+    fn the_lrvs_right_half_ends_inside_the_copiers_buffer() {
+        let frame = TestFrame {
+            layout: layouts()[0].clone(),
+            size: (1664, 832),
+            planes: Vec::new(),
+            color: color(),
+        };
+        let regions = shown_regions(&frame, &Placement::FULL).unwrap();
+        let (planes, size) = vkshare::buffer_layout(&regions);
+        assert_eq!(size, 2_236_416);
+        let at = |p: &[BufferPlane]| {
+            p.iter()
+                .map(|b| (b.offset, b.bytes_per_row, b.size))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            at(&planes),
+            [(0, 1792, (1664, 832)), (1_490_944, 1792, (832, 416))]
+        );
+        let right = Columns::new(&frame, 832, 832)
+            .unwrap()
+            .buffer_planes(&planes)
+            .unwrap();
+        assert_eq!(
+            at(&right),
+            [(832, 1792, (832, 832)), (1_491_776, 1792, (416, 416))]
+        );
+        // wgpu's end, from its formula: the last row needs only its texels.
+        let wgpu_end = |b: &BufferPlane| {
+            b.offset
+                + u64::from(b.bytes_per_row) * u64::from(b.size.1 - 1)
+                + u64::from(b.size.0 * b.bytes_per_texel)
+        };
+        assert_eq!(wgpu_end(&right[1]), 2_236_288);
+        // The chroma plane's end as bytes per row × height, the end before
+        // D71, is past the buffer: the accept below is one that end refused.
+        let chroma = right[1];
+        let by_rows = chroma.offset + u64::from(chroma.bytes_per_row) * u64::from(chroma.size.1);
+        assert!(
+            by_rows > size,
+            "the chroma plane ends at {by_rows} by rows, inside the buffer's {size}"
+        );
+        for b in &right {
+            assert!(wgpu_end(b) <= size, "{b:?}");
+            assert!(buffer_plane_fits(b, size), "{b:?} refused in {size} bytes");
+        }
+
+        // Controls: one byte short of wgpu's end, an offset off the texels
+        // and no rows.
+        assert!(buffer_plane_fits(&chroma, wgpu_end(&chroma)));
+        must_fail(
+            "a buffer one byte short",
+            buffer_plane_fits(&chroma, wgpu_end(&chroma) - 1),
+        );
+        let off = BufferPlane {
+            offset: chroma.offset + 1,
+            ..chroma
+        };
+        must_fail("an offset off the texels", buffer_plane_fits(&off, size));
+        let no_rows = BufferPlane {
+            size: (416, 0),
+            ..chroma
+        };
+        must_fail("a plane of no rows", buffer_plane_fits(&no_rows, size));
+    }
 }

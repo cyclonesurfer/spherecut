@@ -1,14 +1,22 @@
 //! The Stitch pane (M3 plan 13.3): the geometry's status, evidence and
 //! buttons, each lens's numbers and the seam's, each change one undo
 //! step, the pane with no pair to stitch, its fit in a 960 by 600 window,
-//! and its edits reaching the picture. One window a test, on lavapipe.
+//! and its edits reaching the picture. And the fine tune (13.4): the
+//! viewer's Alt-drag of lens B at the seam and Shift+Alt drag of the
+//! distance, each one undo step, keeping lens B's point under the cursor
+//! and shrinking a planted roll; Measure seam's reading of the pair on
+//! screen, which holds only for what it was taken of; and Estimate
+//! distance's answer, one undo step, with the pane's new rows in the
+//! 960 by 600 window. One window a test, on lavapipe.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use egui::accesskit::Toggled;
@@ -18,8 +26,15 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{By, NodeT, Queryable};
 use glam::{DQuat, DVec3};
 use spherecut_app::doc::{Doc, with_angle};
+use spherecut_app::exposure::{ANALYSE, EXPOSURE, Hold, MATCH_NOW, STALE, pending};
+use spherecut_app::fine_tune::{
+    CANCEL, DISTANCE_DRAG_STEP, ESTIMATE_DISTANCE, ESTIMATE_FRAMES, ESTIMATE_STEP, MEASURE_SEAM,
+    MEASURING, NEEDS_PAIR, PAUSE_TO_MEASURE, Q_PER_POINT, SEAM_DRAG_STEP, STITCH_CHANGED,
+    SeamDragKind, UNDONE, WAITING, estimate_decoded, estimate_finished, estimate_line,
+};
 use spherecut_app::inspector::{Editing, Field};
 use spherecut_app::notices::NoticeKind;
+use spherecut_app::reframe::{Look, SETTLE};
 use spherecut_app::source::{SWAP_LENSES, table_geometry_edit};
 use spherecut_app::stitch::{
     ADVANCED, BANDS, CANVAS, DISTANCE, DISTANCE_METRES, DISTANCE_STEP, EQUIRECT, EULER_AXES,
@@ -28,17 +43,23 @@ use spherecut_app::stitch::{
     SeamView, StitchField, TURN, TZ, UPRIGHT, UPRIGHT_STEP, USE_MEASURED, USE_TABLES, V6, V6_STEP,
     band_range, convention_lines, convention_word, lens_heading,
 };
-use spherecut_app::viewer::DrawKey;
+use spherecut_app::view::MORPH_SECONDS;
+use spherecut_app::viewer::{self, DrawKey};
 use spherecut_app::{AppState, SpherecutApp};
 use spherecut_boundary::sphere_rig;
 use spherecut_core::blocking::{OnBlock, mark_ui_thread_with, unmark_ui_thread};
-use spherecut_core::project::{AnyValue, DualFisheye, Edit, MediaId, Orient, Source, bounds, file};
+use spherecut_core::project::{
+    AnyValue, DualFisheye, Edit, Gains, MediaId, Orient, Source, bounds, file,
+};
 use spherecut_core::{StopToken, Time};
 use spherecut_media::backend::{FfmpegBackend, MediaBackend, NextFrame, VideoRequest};
 use spherecut_media::camera::status_word;
 use spherecut_media::probe::probe;
 use spherecut_media::project::{superseded_by_table, table_geometry};
+use spherecut_playback::PlayState;
 use spherecut_render::reference::sphere_dir;
+use spherecut_render::seam::fit::distance::{DistanceError, DistanceTest};
+use spherecut_render::seam::{self, Dominant, Reading, RigBuild, bin_shifts, tier_for};
 use spherecut_render::{
     DebugMode, Depth, LensFrame, Pixels, PlaneSource, SourceFrames, StillOptions, StillRenderer,
     ViewParams,
@@ -48,9 +69,9 @@ use spherecut_sphere::rig::{
     Binding, CanvasMap, Extrinsics, Generation, Geometry, QuarterTurn, Rig, Status,
     TranslationConv, Tune, TurnAxis,
 };
-use spherecut_synth::insv::InsvFault;
+use spherecut_synth::insv::{InsvFault, InsvSpec};
 use spherecut_synth::lens::{Planted, TruthBinding};
-use spherecut_synth::project::{StitchFixture, stitch_fixture};
+use spherecut_synth::project::{StitchFixture, stitch_fixture, truth_tune};
 use spherecut_synth::rung;
 use spherecut_testkit::control::must_fail;
 
@@ -905,6 +926,33 @@ fn refused(h: &H, before: usize, width: f64) -> Result<(), String> {
     }
 }
 
+/// The pane's number labelled `label` as it reads, its AccessKit value:
+/// its text and unit.
+fn number_text(h: &H, label: &str) -> Option<String> {
+    pane(h)
+        .query_by_role_and_label(Role::SpinButton, label)
+        .and_then(|n| n.accesskit_node().value())
+}
+
+/// Whether the number labelled `label` reads `want`.
+fn reads(h: &H, label: &str, want: &str) -> Result<(), String> {
+    match number_text(h, label) {
+        Some(t) if t == want => Ok(()),
+        other => Err(format!("{label} reads {other:?}, not {want:?}")),
+    }
+}
+
+/// A `set_stitch` of `tune` on the open media, stored as one step.
+fn store_tune(h: &mut H, tune: Tune) {
+    let edits = [Edit::SetStitch {
+        media: media(h),
+        tune: Some(tune),
+        gains: None,
+        profile: None,
+    }];
+    store(h, &edits);
+}
+
 /// Each lens's number is the Inspector's number() on the pane's own
 /// form, one undo step that changes only its lens (13.5: "a yaw edit
 /// changes only its lens, in one undo step, and bumps rig_rev"), on
@@ -927,6 +975,11 @@ fn refused(h: &H, before: usize, width: f64) -> Result<(), String> {
 /// of there after one pass; the refused tune given to the held check as
 /// the preview taken, and the held check once 9° is taken; a seam width
 /// of 8°, which `validate` takes, given to the refusal's check.
+///
+/// Then lens B's pitch stored a hair under zero, −1.8e-16°, as an Alt
+/// drag up the seam on `rolled()` leaves it, reads "0.00°", not "-0.00°"
+/// (M3.13's fix round: the pane rendered after a seam drag). Control:
+/// −0.01° stored, which reads "-0.01°", given the same check.
 #[test]
 fn a_lens_number_edits_only_its_lens_in_one_undo_step() {
     let _t = timed("a_lens_number_edits_only_its_lens_in_one_undo_step");
@@ -1109,6 +1162,26 @@ fn a_lens_number_edits_only_its_lens_in_one_undo_step() {
     until(&mut h, "a seam width taken", |h| done(h) == before + 1);
     one_step(&h, before, SEAM_WIDTH_STEP).unwrap();
     must_fail("a seam width validate takes", refused(&h, before, taken));
+
+    // A pitch a hair under zero reads zero, unsigned.
+    let pitch = StitchField::Pitch(1).label();
+    let mut hair = camera(&h).tune;
+    hair.lenses[1].ypr_deg[1] = -1.772_894_570_213_159_2e-16;
+    store_tune(&mut h, hair);
+    until(&mut h, "the hair's pitch drawn", |h| {
+        number_text(h, pitch).is_some_and(|t| t.ends_with("0.00°"))
+    });
+    if let Err(e) = reads(&h, pitch, "0.00°") {
+        panic!("a pitch of {:e}°: {e}", hair.lenses[1].ypr_deg[1]);
+    }
+    let mut below = hair;
+    below.lenses[1].ypr_deg[1] = -0.01;
+    store_tune(&mut h, below);
+    until(&mut h, "-0.01° drawn", |h| {
+        number_text(h, pitch).is_some_and(|t| t.ends_with("0.01°"))
+    });
+    let why = must_fail("a pitch of -0.01°", reads(&h, pitch, "0.00°"));
+    eprintln!("-0.01°: {why}");
     finish(h);
 }
 
@@ -1195,6 +1268,21 @@ fn at_the_middle(q: f64, width: f32) -> Result<(), String> {
     }
 }
 
+/// Whether egui's fonts, as the window has them, hold a glyph for each
+/// of `words`' characters in the body's font: those they lack, which
+/// egui draws as a box (and a kittest refuses to lay out).
+fn drawable(h: &H, words: &str) -> Result<(), String> {
+    let id = egui::TextStyle::Body.resolve(&h.ctx.global_style());
+    let lacking: Vec<char> = h
+        .ctx
+        .fonts_mut(|f| words.chars().filter(|c| !f.has_glyph(&id, *c)).collect());
+    if lacking.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("no glyph for {lacking:?} in {words:?}"))
+    }
+}
+
 /// The seam's width, distance and view are the rig's (13.3; F025), on
 /// synth's small file: the seam width shown is twice the feather; at θ_max
 /// 95° on both lenses and q = 3.34 m⁻¹, where `feather_at` is under the
@@ -1208,11 +1296,19 @@ fn at_the_middle(q: f64, width: f32) -> Result<(), String> {
 /// typed become 1/m, and a distance under the bound comes back as 1/3.34
 /// m⁻¹, each one step; each seam view, chosen, sets the pane's view and
 /// leaves the project, its revision and its history as they were, and
-/// letting go of the project resets it. Controls: twice the feather given
-/// to the bands' check; h_0 + h_1 at both ends, the band as the pane
-/// showed it before R3, given to it on the yawed tune; the q a slider
-/// linear in metres from 1/3.34 m to 10 m would give at its middle; the
-/// seam view's check across a real edit.
+/// letting go of the project resets it. A distance the coverage rule
+/// refuses, 0.3 m typed with θ_max 90.5° on both lenses and a 0.5° seam,
+/// shows core's words with the glyphs egui's fonts have, the per-metre
+/// unit written "/m" (M3.13's fix round: the pane rendered; egui's fonts
+/// have no "⁻", which a kittest refuses to lay out); and once the project
+/// is let go, a project file of it left with q = 5, past the bound,
+/// opened, gives "This project can't be opened" in the same glyphs, the
+/// bound on q named (the drag group's review). Controls: twice the
+/// feather given to the bands' check; h_0 + h_1 at both ends, the band as
+/// the pane showed it before R3, given to it on the yawed tune; the q a
+/// slider linear in metres from 1/3.34 m to 10 m would give at its
+/// middle; the seam view's check across a real edit; core's own words,
+/// the coverage rule's and the load's, given the glyph check.
 #[test]
 fn the_seam_width_distance_and_seam_view_are_the_rigs() {
     let _t = timed("the_seam_width_distance_and_seam_view_are_the_rigs");
@@ -1372,6 +1468,51 @@ fn the_seam_width_distance_and_seam_view_are_the_rigs() {
     until(&mut h, "a real edit", |h| done(h) == before + 1);
     must_fail("the view's check across a real edit", unchanged(&h, was));
     assert_eq!(state(&h).reframe.stitch.seam, SeamView::Weights);
+
+    // A distance the coverage rule refuses: its words drawable.
+    let mut narrow = camera(&h).tune;
+    for lens in &mut narrow.lenses {
+        lens.theta_max_deg = 90.5;
+    }
+    narrow.feather_deg = 0.25;
+    store_tune(&mut h, narrow);
+    let near = Tune {
+        q_per_m: 1.0 / 0.3,
+        ..narrow
+    };
+    let edits = [Edit::SetStitch {
+        media: media(&h),
+        tune: Some(near),
+        gains: None,
+        profile: None,
+    }];
+    let core_words = match doc(&h).project.clone().apply(&edits) {
+        Ok(_) => panic!("the coverage rule took {near:?}"),
+        Err(e) => e.problem.message,
+    };
+    assert!(core_words.contains("m⁻¹"), "{core_words}");
+    let before = done(&h);
+    type_into(&mut h, DISTANCE_METRES, "0.3");
+    let covered = "covered by neither lens";
+    until(&mut h, "the coverage refusal shown", |h| {
+        pane(h).query_all_by_role(Role::Label).any(|n| {
+            n.accesskit_node()
+                .value()
+                .is_some_and(|v| v.contains(covered))
+        })
+    });
+    assert_eq!(done(&h), before, "a refused distance kept");
+    let shown = pane(&h)
+        .query_all_by_role(Role::Label)
+        .filter_map(|n| n.accesskit_node().value())
+        .find(|v| v.contains(covered))
+        .unwrap();
+    eprintln!("the refusal shown: {shown}");
+    drawable(&h, &shown).unwrap_or_else(|e| panic!("the refusal's words: {e}"));
+    assert!(shown.contains("/m"), "the per-metre unit in {shown:?}");
+    let why = must_fail("core's own words", drawable(&h, &core_words));
+    eprintln!("core's words: {why}");
+    let project = doc(&h).project.clone();
     let s = &mut h.state_mut().state;
     s.close_project();
     if s.reframe.confirm.is_some() {
@@ -1381,7 +1522,61 @@ fn the_seam_width_distance_and_seam_view_are_the_rigs() {
         state(h).reframe.doc.is_none()
     });
     assert_eq!(state(&h).reframe.stitch.seam, SeamView::Off);
+
+    // A project file whose q breaks the bound: the load's notice drawable.
+    let file = q_out_of_bounds(&project, 5.0);
+    let core_words = std::thread::scope(|s| {
+        s.spawn(|| match file::load(&file) {
+            Ok(_) => panic!("{} loaded with q = 5", file.display()),
+            Err(e) => e.to_string(),
+        })
+        .join()
+        .unwrap()
+    });
+    assert!(core_words.contains("m⁻¹"), "{core_words}");
+    h.state_mut().state.open(file);
+    until(&mut h, "the load's notice", |h| {
+        state(h).notices.get(&NoticeKind::Project).is_some()
+    });
+    let notice = state(&h).notices.get(&NoticeKind::Project).unwrap();
+    let (what, shown) = (notice.what.clone(), notice.impact.clone());
+    eprintln!("the load's notice: {what:?}, {shown:?}");
+    assert_eq!(what, "This project can't be opened");
+    assert!(shown.contains("q_per_m"), "the bound on q in {shown:?}");
+    drawable(&h, &shown).unwrap_or_else(|e| panic!("the load's notice: {e}"));
+    assert!(shown.contains("/m"), "the per-metre unit in {shown:?}");
+    let why = must_fail("core's own words at load", drawable(&h, &core_words));
+    eprintln!("core's words at load: {why}");
     finish(h);
+}
+
+/// `project` saved to a file of its own, then its first media's
+/// `source.tune.q_per_m` written `q` in the file's JSON, past the bound
+/// `validate` keeps, all on a thread off the UI's (a save waits through
+/// `may_block`, as a load does): the file's path. A project file as a
+/// hand's edit or an older build might leave it.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test writes its project file off the UI thread"
+)]
+fn q_out_of_bounds(project: &spherecut_core::project::Project, q: f64) -> PathBuf {
+    let dir = common::tmp().join("q-out-of-bounds");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("q-{q}.spherecut"));
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            file::save(project, &path).unwrap();
+            let mut json: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            *json
+                .pointer_mut("/project/media/0/source/tune/q_per_m")
+                .expect("the first media's q") = q.into();
+            std::fs::write(&path, serde_json::to_vec_pretty(&json).unwrap()).unwrap();
+        })
+        .join()
+        .unwrap();
+    });
+    path
 }
 
 /// Whether the pane holds no number: no SpinButton, slider or switch.
@@ -1496,19 +1691,32 @@ fn inside(rects: &[(String, Rect)], within: Rect) -> Result<(), String> {
 /// side column narrowed to a pane of about 100 points, and, at
 /// egui_tiles' least tile of 32 points, where they are taller than the
 /// pane, lie between its left and right edges ([`across_in_view`]).
+/// The Exposure line (M3.15) is held in each of its states, the quiet
+/// rerun's count an hour long so that none starts: Fixed, with Match
+/// now; a stale Auto track (`common::hand_auto`), with its note and
+/// Analyse; and its analysis running, held at an exposure hold of the
+/// test's, with Cancel. In each, the pane's controls are collected again
+/// and each brought into view, and the ratio's words and the stale note
+/// wrap inside the pane at full width and narrowed, and lie across it
+/// at the least tile. The analysis is cancelled and its hold released
+/// before the window goes.
+///
 /// Controls, each the same check on a layout that must fail: the fitted
 /// words as a row of Advanced's grid, as the pane drew them before R7
 /// (`AppState.controls.fitted_in_grid`), at 232 points and at 32; in the
 /// narrowed column, where a switch is wider than the pane (the M3.10
 /// review's R16), the upright's switch scrolled to, and the lower row's
-/// tabs, whose titles run past the window's edge; and at 32 points the
-/// fitted words judged whole.
+/// tabs, whose titles run past the window's edge; at 32 points the
+/// fitted words judged whole; and in the narrowed column the Exposure
+/// line laid on one row (`Controls::exposure_unwrapped`), its stale note
+/// judged.
 #[test]
 fn the_pane_fits_a_960_by_600_window() {
     let _t = timed("the_pane_fits_a_960_by_600_window");
     let gpu = common::gpu();
     let path = common::insv_small();
     let (_rs, mut h) = window(&gpu, Some(path));
+    h.state_mut().state.controls.exposure_quiet = Some(Duration::from_secs(3600));
     common::until_stitched(&mut h);
     tab(&mut h, "Stitch");
     h.state_mut().state.reframe.stitch.advanced = true;
@@ -1523,10 +1731,13 @@ fn the_pane_fits_a_960_by_600_window() {
         Role::RadioButton,
         Role::DisclosureTriangle,
     ];
-    let controls: Vec<(Role, String)> = pane(&h)
-        .query_all(By::new().predicate(move |n| roles.contains(&n.role())))
-        .filter_map(|n| Some((n.accesskit_node().role(), n.accesskit_node().label()?)))
-        .collect();
+    let collect = |h: &H| -> Vec<(Role, String)> {
+        pane(h)
+            .query_all(By::new().predicate(move |n| roles.contains(&n.role())))
+            .filter_map(|n| Some((n.accesskit_node().role(), n.accesskit_node().label()?)))
+            .collect()
+    };
+    let controls = collect(&h);
     eprintln!("{} controls: {controls:?}", controls.len());
     assert!(controls.len() >= 30, "{controls:?}");
     let window = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 600.0));
@@ -1559,6 +1770,54 @@ fn the_pane_fits_a_960_by_600_window() {
         pane(h).query_by_label(&word).is_none()
     });
 
+    // The Exposure line's states, each with its controls in view: Fixed,
+    // with Match now.
+    let line_has = |h: &H, role: Role, label: &str| {
+        h.get_by_label(EXPOSURE)
+            .query_by_role_and_label(role, label)
+            .is_some()
+    };
+    let in_view_all = |h: &mut H, state: &str| {
+        let controls = collect(h);
+        eprintln!("{state}: {} controls: {controls:?}", controls.len());
+        for (role, label) in &controls {
+            into_view(h, *role, label);
+        }
+    };
+    let fixed = [Edit::SetStitch {
+        media: media(&h),
+        tune: None,
+        gains: Some(Gains::Fixed { rgb: [[1.0; 3]; 2] }),
+        profile: None,
+    }];
+    store(&mut h, &fixed);
+    until(&mut h, "Fixed's Match now", |h| {
+        line_has(h, Role::Button, MATCH_NOW)
+    });
+    in_view_all(&mut h, "Fixed");
+    // A stale Auto track, with its note and Analyse.
+    common::hand_auto(&mut h, true);
+    until(&mut h, "the stale track's Analyse", |h| {
+        line_has(h, Role::Button, ANALYSE)
+    });
+    in_view_all(&mut h, "a stale track");
+    let ratio = "lens B / lens A:";
+    words_in_view(&mut h, ratio).unwrap();
+    words_in_view(&mut h, STALE).unwrap();
+    // Its analysis running, held, with Cancel.
+    let hold = Arc::new(Hold::new());
+    h.state_mut().state.controls.exposure_hold = Some(Arc::clone(&hold));
+    h.get_by_label(EXPOSURE)
+        .get_by_role_and_label(Role::Button, ANALYSE)
+        .click_accesskit();
+    until(&mut h, "the analysis held", |_| hold.waiting() == 1);
+    until(&mut h, "the analysis's Cancel", |h| {
+        line_has(h, Role::Button, CANCEL)
+    });
+    in_view_all(&mut h, "an analysis running");
+    words_in_view(&mut h, ratio).unwrap();
+    words_in_view(&mut h, STALE).unwrap();
+
     // The side column narrowed (R16): the pane narrower than a switch.
     let wide = pane(&h).rect().width();
     narrow_the_side(&mut h, wide - NARROW);
@@ -1571,6 +1830,20 @@ fn the_pane_fits_a_960_by_600_window() {
     );
     words_in_view(&mut h, &word).unwrap();
     words_in_view(&mut h, FITTED_UNREAD).unwrap();
+    words_in_view(&mut h, ratio).unwrap();
+    words_in_view(&mut h, STALE).unwrap();
+    h.state_mut().state.controls.exposure_unwrapped = true;
+    let why = must_fail(
+        "the Exposure line on one row in a narrow column",
+        words_in_view(&mut h, STALE),
+    );
+    eprintln!("narrowed: {why}");
+    h.state_mut().state.controls.exposure_unwrapped = false;
+    until(&mut h, "the Exposure line wrapped again", |h| {
+        let note = h.get_by_label(EXPOSURE).get_by_label(STALE).rect();
+        note.width() <= pane(h).rect().width()
+    });
+    words_in_view(&mut h, STALE).unwrap();
     let why = must_fail(
         "a pane narrower than its switches",
         in_view(&mut h, Role::ComboBox, UPRIGHT),
@@ -1594,6 +1867,8 @@ fn the_pane_fits_a_960_by_600_window() {
     );
     words_across(&mut h, &word).unwrap();
     words_across(&mut h, FITTED_UNREAD).unwrap();
+    words_across(&mut h, ratio).unwrap();
+    words_across(&mut h, STALE).unwrap();
     let why = must_fail("words taller than the pane", words_in_view(&mut h, &word));
     eprintln!("narrowest: {why}");
     h.state_mut().state.controls.fitted_in_grid = true;
@@ -1605,6 +1880,11 @@ fn the_pane_fits_a_960_by_600_window() {
         words_across(&mut h, &word),
     );
     eprintln!("narrowest: {why}");
+    h.get_by_label(EXPOSURE)
+        .get_by_role_and_label(Role::Button, CANCEL)
+        .click_accesskit();
+    hold.release();
+    until(&mut h, "the analysis cancelled", |h| !pending(state(h)));
     finish(h);
 }
 
@@ -2185,5 +2465,1939 @@ fn the_panes_edits_reach_the_picture() {
     });
     common::until_shown(&mut h, &rs);
     same_picture(&picture(&mut h), &first).unwrap();
+    finish(h);
+}
+
+/// A window on `fx`'s fixed project, stitched, with the Stitch tab
+/// forward and the view turned 90° in yaw onto a side seam (13.5's
+/// rung 5 view), the seam then a vertical line through the viewer's
+/// middle, and its picture shown.
+fn on_the_seam(
+    gpu: &spherecut_render::Gpu,
+    fx: &common::TuneFixture,
+    name: &str,
+) -> (egui_wgpu::RenderState, H) {
+    let (rs, mut h) = window(gpu, Some(&fx.project_named(name)));
+    common::until_stitched(&mut h);
+    tab(&mut h, "Stitch");
+    turn(&mut h, 90.0);
+    common::until_shown(&mut h, &rs);
+    (rs, h)
+}
+
+/// The viewer's middle, where the seam runs once the view is turned onto
+/// it, moved `dy` points down.
+fn seam_at(h: &H, dy: f32) -> egui::Pos2 {
+    state(h).viewer_rect.expect("the viewer laid out").center() + egui::vec2(0.0, dy)
+}
+
+/// Whether the history holds one step more than `before`, labelled
+/// [`SEAM_DRAG_STEP`], whose tune is `own` with lens B's angles changed
+/// and nothing else.
+fn turned_lens_b(h: &H, before: usize, own: &Tune) -> Result<(), String> {
+    one_step(h, before, SEAM_DRAG_STEP)?;
+    let now = camera(h).tune;
+    if now.lenses[1].ypr_deg == own.lenses[1].ypr_deg {
+        return Err(format!(
+            "lens B's angles unchanged at {:?}",
+            own.lenses[1].ypr_deg
+        ));
+    }
+    let mut rest = now;
+    rest.lenses[1].ypr_deg = own.lenses[1].ypr_deg;
+    if rest != *own {
+        return Err(format!(
+            "more than lens B's angles changed: {now:?} from {own:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// Whether a seam drag ended unkept: no step since `before`, no tune
+/// previewed, no seam drag up, and the stored tune `own`.
+fn unkept(h: &H, before: usize, own: &Tune) -> Result<(), String> {
+    if done(h) != before {
+        return Err(format!(
+            "{} steps after {before}: {:?}",
+            done(h),
+            doc(h).undo_label()
+        ));
+    }
+    if let Some(t) = doc(h).tune_preview {
+        return Err(format!("a tune preview left: {t:?}"));
+    }
+    if let Some(d) = &state(h).reframe.stitch.seam_drag {
+        return Err(format!("a seam drag still up: {d:?}"));
+    }
+    if camera(h).tune != *own {
+        return Err(format!("the tune {:?}, not {own:?}", camera(h).tune));
+    }
+    Ok(())
+}
+
+/// A seam drag held with Alt from `from` to `to` and not let go:
+/// [`common::alt_drag`]'s events up to its release.
+fn hold_alt_drag(h: &mut H, from: egui::Pos2, to: egui::Pos2) {
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.step();
+    h.drag_at(from);
+    h.step();
+    for k in 1..=8 {
+        h.hover_at(from + (to - from) * (k as f32 / 8.0));
+        h.step();
+    }
+}
+
+/// A held drag's release, and Alt let go, each with a step.
+fn let_go(h: &mut H, at: egui::Pos2) {
+    h.drop_at(at);
+    h.step();
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.step();
+}
+
+/// The Alt-drag along the seam (M3 plan 13.4), on `rolled()`: the view
+/// turned onto a side seam, Alt held through a drag of 20 points down the
+/// seam's line gives one step labelled `SEAM_DRAG_STEP`, lens B's angles
+/// changed and nothing else of the tune. It is the Alt proof too: egui
+/// holds `i.modifiers.alt` through kittest's drag from the
+/// `ModifiersChanged` events alone. Control: the same drag without them,
+/// a look drag, which turns the view and records no seam step (its own
+/// "Reframe" key edit, undone after).
+///
+/// Then two held seam drags end unkept, each let go of before its
+/// release: by Escape, which egui ends a drag on, and by Space, play,
+/// whose `end_look` drops it; and an Alt drag down the seam and back
+/// to its press, released there, keeps nothing either (the review's
+/// T20: its turn solves to the identity only within rounding, which
+/// `Rig::turned_tune` and the Ypr round trip left 6e-15° off and
+/// recorded). After each, no new step, no tune previewed, no seam drag
+/// up and lens B's angles the stored tune's. Control: the same held
+/// drag released with neither key, given the same check (it records a
+/// step).
+#[test]
+fn an_alt_drag_turns_lens_b_in_one_undo_step() {
+    let _t = timed("an_alt_drag_turns_lens_b_in_one_undo_step");
+    let gpu = common::gpu();
+    let (_rs, mut h) = on_the_seam(&gpu, common::rolled(), "turns");
+    let (from, to) = (seam_at(&h, -10.0), seam_at(&h, 10.0));
+
+    // The Alt proof: the drag is the seam's.
+    let (before, own, q) = (done(&h), camera(&h).tune, state(&h).view.q);
+    common::alt_drag(&mut h, SeamDragKind::Turn, from, to, 8);
+    h.step();
+    if let Err(e) = turned_lens_b(&h, before, &own) {
+        panic!("the Alt drag along the seam: {e}");
+    }
+    eprintln!(
+        "the Alt drag: lens B's angles {:?} from {:?}; the view turned {:.4}°",
+        camera(&h).tune.lenses[1].ypr_deg,
+        own.lenses[1].ypr_deg,
+        state(&h).view.q.angle_between(q).to_degrees()
+    );
+
+    // Control: no Alt, a look drag.
+    let (before, own, q) = (done(&h), camera(&h).tune, state(&h).view.q);
+    common::drag_line(&mut h, from, to, 8);
+    for _ in 0..3 {
+        h.step();
+    }
+    let looked = state(&h).view.q.angle_between(q).to_degrees();
+    eprintln!("the drag without Alt turned the view {looked:.3}°");
+    assert!(looked > 1.0, "the look drag turned the view {looked}°");
+    let why = must_fail(
+        "a drag without Alt given the seam drag's check",
+        turned_lens_b(&h, before, &own),
+    );
+    eprintln!("without Alt: {why}");
+    // The look drag's own key edit undone, the seam back under the press.
+    while done(&h) > before {
+        let at = done(&h);
+        h.state_mut().state.undo();
+        until(&mut h, "the look drag undone", |h| done(h) < at);
+    }
+    for _ in 0..3 {
+        h.step();
+    }
+    assert!(
+        state(&h).view.q.angle_between(q).to_degrees() < 1e-6,
+        "the view back on the seam"
+    );
+
+    // Held, then let go of by Escape before the release.
+    let (before, own) = (done(&h), camera(&h).tune);
+    hold_alt_drag(&mut h, from, to);
+    assert!(
+        state(&h).reframe.stitch.seam_drag.is_some(),
+        "a seam drag up"
+    );
+    assert!(doc(&h).tune_preview.is_some(), "the drag previewed");
+    h.key_press(Key::Escape);
+    h.step();
+    let_go(&mut h, to);
+    if let Err(e) = unkept(&h, before, &own) {
+        panic!("a seam drag let go of by Escape: {e}");
+    }
+
+    // Held, then let go of by play.
+    hold_alt_drag(&mut h, from, to);
+    assert!(
+        state(&h).reframe.stitch.seam_drag.is_some(),
+        "a seam drag up"
+    );
+    h.key_press(Key::Space);
+    h.step();
+    let_go(&mut h, to);
+    if let Err(e) = unkept(&h, before, &own) {
+        panic!("a seam drag let go of by play: {e}");
+    }
+    h.key_press(Key::Space);
+    until(&mut h, "paused", |h| {
+        !state(h).snapshot.want_play && state(h).snapshot.state == PlayState::Paused
+    });
+    if let Err(e) = unkept(&h, before, &own) {
+        panic!("a seam drag let go of by play, once paused: {e}");
+    }
+
+    // Down the seam and back to the press, released there.
+    alt_drag_via(&mut h, from, to, from);
+    if let Err(e) = unkept(&h, before, &own) {
+        panic!(
+            "a seam drag back to its press: {e}; lens B's angles {:?}",
+            camera(&h).tune.lenses[1].ypr_deg
+        );
+    }
+
+    // Control: held, then released with neither key.
+    hold_alt_drag(&mut h, from, to);
+    let_go(&mut h, to);
+    let why = must_fail(
+        "a held seam drag released given the unkept check",
+        unkept(&h, before, &own),
+    );
+    eprintln!("released: {why}");
+    finish(h);
+}
+
+/// The rig direction under `pos` as the app makes it: the viewer's frame
+/// point through the shown view's output frame ([`viewer::frame_point`]),
+/// unprojected by its lens and turned by its orientation, the view's q.
+fn dir_at(h: &H, pos: egui::Pos2) -> DVec3 {
+    let s = state(h);
+    let view = s.shown.as_ref().expect("a frame shown").view;
+    let vp = viewer::viewport(s.viewer_rect.expect("the viewer laid out"), &h.ctx);
+    let p = viewer::frame_point(pos, &vp, h.ctx.pixels_per_point(), &view);
+    (view.orientation * view.lens.unproject(p)).normalize()
+}
+
+/// Where in the window the shown view puts the rig direction `d`, in
+/// points: [`dir_at`]'s inverse.
+fn pos_of(h: &H, d: DVec3) -> egui::Pos2 {
+    let s = state(h);
+    let view = s.shown.as_ref().expect("a frame shown").view;
+    let vp = viewer::viewport(s.viewer_rect.expect("the viewer laid out"), &h.ctx);
+    let px = view
+        .pixel_of(viewer::physical(&vp), d)
+        .expect("a direction the view shows");
+    let ppp = f64::from(h.ctx.pixels_per_point());
+    egui::pos2(
+        ((px.x + f64::from(vp.left_px)) / ppp) as f32,
+        ((px.y + f64::from(vp.top_px)) / ppp) as f32,
+    )
+}
+
+/// How far, in the viewer's pixels, lens B's texel under `at` under
+/// `rig` lies from `texel`: the distance in lens B's texels over the
+/// texels a viewer pixel spans there under `rig` (the mean of a pixel's
+/// step across and down).
+fn off_in_pixels(h: &H, rig: &Rig, at: egui::Pos2, texel: glam::DVec2) -> Result<f64, String> {
+    let ppp = h.ctx.pixels_per_point();
+    let under = |p: egui::Pos2| rig.texel(1, dir_at(h, p)).ok_or("lens B doesn't see it");
+    let here = under(at)?;
+    let across = (under(at + egui::vec2(1.0 / ppp, 0.0))? - here).length();
+    let down = (under(at + egui::vec2(0.0, 1.0 / ppp))? - here).length();
+    let px = (here - texel).length() / ((across + down) / 2.0);
+    eprintln!(
+        "lens B's texel {here:?} against {texel:?}: {:.4} texels, {:.4} viewer pixels ({:.4} \
+         texels a pixel)",
+        (here - texel).length(),
+        px,
+        (across + down) / 2.0
+    );
+    if px <= 0.5 {
+        Ok(px)
+    } else {
+        Err(format!("{px:.4} viewer pixels off, past 0.5"))
+    }
+}
+
+/// The seam drag keeps lens B's point under the cursor (M3 plan 13.4;
+/// 22.1's "within 0.5 px"), on `near()`, where q is 0.2 m⁻¹: after an Alt
+/// drag of 20 points down the seam's line, lens B's texel under the
+/// cursor under the end rig is within 0.5 of the viewer's pixels of its
+/// texel under the press under the start rig. It holds the turn's sign
+/// and size, not `fine_tune::turned`'s second pass: `near()` reads its
+/// translation as stored, so lens B's centre stays put as it turns, and
+/// the first pass alone is about 0.01 texels off at q 0.2, well within
+/// the bound (the review's T10; the app's lib test
+/// `the_second_pass_keeps_the_point_where_the_centre_stays` holds the
+/// second pass). Control: the same distance read against the start rig
+/// at the release point, which the cursor moved 20 points from.
+#[test]
+fn an_alt_drag_keeps_its_point_under_the_cursor() {
+    let _t = timed("an_alt_drag_keeps_its_point_under_the_cursor");
+    let gpu = common::gpu();
+    let (_rs, mut h) = on_the_seam(&gpu, common::near(), "keeps");
+    let (from, to) = (seam_at(&h, -10.0), seam_at(&h, 10.0));
+    let (start, _) = doc(&h).rig.expect("a rig");
+    let pressed = start
+        .texel(1, dir_at(&h, from))
+        .expect("lens B sees the press");
+    let (before, own) = (done(&h), camera(&h).tune);
+    common::alt_drag(&mut h, SeamDragKind::Turn, from, to, 8);
+    h.step();
+    turned_lens_b(&h, before, &own).unwrap();
+    let (end, _) = doc(&h).rig.expect("a rig");
+    eprintln!(
+        "lens B's angles {:?} from {:?}",
+        camera(&h).tune.lenses[1].ypr_deg,
+        own.lenses[1].ypr_deg
+    );
+    if let Err(e) = off_in_pixels(&h, &end, to, pressed) {
+        panic!("the point under the cursor: {e}");
+    }
+    let why = must_fail(
+        "the start rig's texel at the release",
+        off_in_pixels(&h, &start, to, pressed),
+    );
+    eprintln!("the start rig: {why}");
+    finish(h);
+}
+
+/// The doc's rig's reading of the shown frames, on the CPU reference (4.1
+/// rule 2): `fx`'s file's two lenses at the shown key's pts, decoded by
+/// the test in software off the window's thread; `strips` at the rig's
+/// tier, `bin_shifts` and `reading::read` under the doc's source, with
+/// its gains at the frame's time.
+fn cpu_reading(h: &H, fx: &common::TuneFixture) -> Reading {
+    let key = state(h).shown.clone().expect("a frame shown");
+    let (rig, _) = doc(h).rig.expect("a rig");
+    let source = camera(h);
+    let mut sides = [0; 2];
+    for lens in rig.lenses {
+        sides[lens.track] = lens.side;
+    }
+    let path = fx.f.files.master.as_path();
+    let (tracks, pts) = (fx.tracks, key.frames.map(|f| f.pts));
+    let gains = source.gains.at(key.frames[0].time);
+    elsewhere(|| {
+        let frames = [0, 1].map(|k| {
+            let request = VideoRequest {
+                stream: Some(tracks[k]),
+                ..VideoRequest::default()
+            };
+            let mut d = FfmpegBackend::new().open_video(path, &request).unwrap();
+            let stop = StopToken::never();
+            loop {
+                match d.next_frame(&stop).unwrap() {
+                    NextFrame::Frame(f) if f.pts == pts[k] => return f,
+                    NextFrame::Frame(_) => {}
+                    _ => panic!("track {k} ended before pts {}", pts[k]),
+                }
+            }
+        });
+        let spec = tier_for(&rig).spec();
+        let strips = seam::strips(&rig, [&*frames[0], &*frames[1]], &spec).unwrap();
+        let cal = source.calibration.calibration();
+        let built = RigBuild {
+            calibration: &cal,
+            geometry: &source.geometry,
+            tune: &source.tune,
+            front_track: source.front_track,
+            sides,
+        };
+        seam::read(&bin_shifts(&strips, &spec), &spec, &built, gains)
+    })
+}
+
+/// Whether `now` reads a smaller |c0| and a smaller misregistration than
+/// `was`.
+fn shrank(now: &Reading, was: &Reading) -> Result<(), String> {
+    let (c0, c0_was) = (now.terms_deg[5].abs(), was.terms_deg[5].abs());
+    let (px, px_was) = (now.misregistration_px, was.misregistration_px);
+    if c0 < c0_was && px < px_was {
+        Ok(())
+    } else {
+        Err(format!(
+            "|c0| {c0:.4}° from {c0_was:.4}°, misregistration {px:.3} px from {px_was:.3} px"
+        ))
+    }
+}
+
+/// An Alt drag along the seam's line from `from` to `to` by way of `via`
+/// (a drag of a few pixels starts only past egui's click distance), each
+/// move a step, Alt let go after.
+fn alt_drag_via(h: &mut H, from: egui::Pos2, via: egui::Pos2, to: egui::Pos2) {
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.step();
+    h.drag_at(from);
+    h.step();
+    for k in 1..=4 {
+        h.hover_at(from + (via - from) * (k as f32 / 4.0));
+        h.step();
+    }
+    for k in 1..=4 {
+        h.hover_at(via + (to - via) * (k as f32 / 4.0));
+        h.step();
+    }
+    let_go(h, to);
+}
+
+/// The seam drag shrinks a planted roll's signature (22.1's done-when),
+/// on `rolled()`, lens B rolled +0.5°: a drag along the seam's line by
+/// the viewer's pixels of −0.5° at the seam (the rig direction under the
+/// viewer's middle turned 0.5° about the seam's normal, the way
+/// `Rig::turned_tune` reads as lens B's roll falling by 0.5°) gives a CPU
+/// reading of the doc's rig with |c0| and the misregistration both
+/// smaller than before. Control: undone, the same drag the other way,
+/// given the same check (both grow).
+#[test]
+fn an_alt_drag_shrinks_the_signature() {
+    let _t = timed("an_alt_drag_shrinks_the_signature");
+    let fx = common::rolled();
+    let gpu = common::gpu();
+    let (_rs, mut h) = on_the_seam(&gpu, fx, "shrinks");
+    let was = cpu_reading(&h, fx);
+    let (start, _) = doc(&h).rig.expect("a rig");
+    eprintln!("before: {}; {:?}", was.line(), was.hint_line());
+    let from = seam_at(&h, 0.0);
+    let d0 = dir_at(&h, from);
+    eprintln!(
+        "the press {:.4}° off the seam's plane",
+        d0.z.asin().to_degrees()
+    );
+    let source = camera(&h);
+    let cal = source.calibration.calibration();
+    // The turn about the seam's normal that lowers lens B's roll.
+    let rolled_by = |deg: f64| {
+        let turn = DQuat::from_axis_angle(DVec3::Z, deg.to_radians());
+        let t = Rig::turned_tune(
+            &cal,
+            &source.geometry,
+            &source.tune,
+            source.front_track,
+            1,
+            turn,
+        )
+        .unwrap();
+        t.lenses[1].ypr_deg[2] - source.tune.lenses[1].ypr_deg[2]
+    };
+    let sign = if rolled_by(0.5) < 0.0 { 1.0 } else { -1.0 };
+    eprintln!(
+        "a turn of {:+.1}° about the normal rolls lens B {:+.4}°",
+        sign * 0.5,
+        rolled_by(sign * 0.5)
+    );
+    let to = |deg: f64| pos_of(&h, DQuat::from_axis_angle(DVec3::Z, deg.to_radians()) * d0);
+    let (down, up) = (to(sign * 0.5), to(-sign * 0.5));
+    eprintln!("the drag from {from:?} to {down:?}");
+    let before = done(&h);
+    alt_drag_via(&mut h, from, from + egui::vec2(0.0, 12.0), down);
+    one_step(&h, before, SEAM_DRAG_STEP).unwrap();
+    let now = cpu_reading(&h, fx);
+    eprintln!(
+        "lens B's angles {:?}; after: {}; {:?}",
+        camera(&h).tune.lenses[1].ypr_deg,
+        now.line(),
+        now.hint_line()
+    );
+    if let Err(e) = shrank(&now, &was) {
+        panic!("the drag of -0.5° at the seam: {e}");
+    }
+
+    // Control: the other way, from the stored tune.
+    h.state_mut().state.undo();
+    until(&mut h, "the drag undone", |h| done(h) == before);
+    until(&mut h, "the start's rig", |h| {
+        doc(h).rig.is_some_and(|(r, _)| r == start)
+    });
+    alt_drag_via(&mut h, from, from + egui::vec2(0.0, -12.0), up);
+    one_step(&h, before, SEAM_DRAG_STEP).unwrap();
+    let other = cpu_reading(&h, fx);
+    eprintln!("the other way: {}; {:?}", other.line(), other.hint_line());
+    let why = must_fail("the drag the other way", shrank(&other, &was));
+    eprintln!("the other way: {why}");
+    finish(h);
+}
+
+/// Whether the history holds one step more than `before`, labelled
+/// [`DISTANCE_DRAG_STEP`], whose tune is `own` with q raised by `dq` m⁻¹
+/// (± 0.005) and nothing else changed.
+fn raised_q(h: &H, before: usize, own: &Tune, dq: f64) -> Result<(), String> {
+    one_step(h, before, DISTANCE_DRAG_STEP)?;
+    let now = camera(h).tune;
+    let got = now.q_per_m - own.q_per_m;
+    if (got - dq).abs() > 0.005 {
+        return Err(format!(
+            "q {:.4} from {:.4}: up {got:.4}, for {dq}",
+            now.q_per_m, own.q_per_m
+        ));
+    }
+    let rest = Tune {
+        q_per_m: own.q_per_m,
+        ..now
+    };
+    if rest != *own {
+        return Err(format!("more than q changed: {now:?} from {own:?}"));
+    }
+    Ok(())
+}
+
+/// The q drag (M3 plan 13.4: Shift+Alt with a vertical drag), on
+/// `near()`, stitched at q 0.2 m⁻¹: Shift+Alt held through a drag 40
+/// points up from the seam gives one step labelled `DISTANCE_DRAG_STEP`,
+/// q up by 40 × `Q_PER_POINT` = 0.2 m⁻¹ (± 0.005), lens B's angles and
+/// the rest of the tune unchanged. Control: Alt alone on the same drag, a
+/// turn, given the same check (q unchanged); undone after. Then the
+/// clamp: drags from the viewer's foot on the seam's line to the window's
+/// top, each one step, until q reaches `bounds::Q_PER_M`'s 3.34, where
+/// the last ends exactly.
+#[test]
+fn a_shift_alt_drag_sets_the_distance_in_one_undo_step() {
+    let _t = timed("a_shift_alt_drag_sets_the_distance_in_one_undo_step");
+    let gpu = common::gpu();
+    let (_rs, mut h) = on_the_seam(&gpu, common::near(), "distance");
+    let (from, to) = (seam_at(&h, 20.0), seam_at(&h, -20.0));
+    let dq = f64::from(from.y - to.y) * Q_PER_POINT;
+    let (before, own) = (done(&h), camera(&h).tune);
+    assert_eq!(own.q_per_m, common::NEAR_Q);
+    common::alt_drag(&mut h, SeamDragKind::Distance, from, to, 8);
+    h.step();
+    if let Err(e) = raised_q(&h, before, &own, dq) {
+        panic!("Shift+Alt 40 points up: {e}");
+    }
+    eprintln!(
+        "Shift+Alt 40 points up: q {} from {}",
+        camera(&h).tune.q_per_m,
+        own.q_per_m
+    );
+
+    // Control: Alt alone, a turn of lens B.
+    let (before, own) = (done(&h), camera(&h).tune);
+    common::alt_drag(&mut h, SeamDragKind::Turn, from, to, 8);
+    h.step();
+    let why = must_fail("Alt alone on the q drag", raised_q(&h, before, &own, dq));
+    eprintln!("Alt alone: {why}");
+    h.state_mut().state.undo();
+    until(&mut h, "the turn undone", |h| {
+        done(h) == before && camera(h).tune == own
+    });
+
+    // The clamp, from the viewer's foot to the window's top.
+    let viewer = state(&h).viewer_rect.expect("the viewer laid out");
+    let (foot, top) = (
+        egui::pos2(from.x, viewer.bottom() - 4.0),
+        egui::pos2(from.x, 4.0),
+    );
+    let hi = bounds::Q_PER_M.1;
+    for n in 1.. {
+        assert!(
+            n <= 4,
+            "q {} after {} drags",
+            camera(&h).tune.q_per_m,
+            n - 1
+        );
+        let (before, own) = (done(&h), camera(&h).tune);
+        common::alt_drag(&mut h, SeamDragKind::Distance, foot, top, 16);
+        h.step();
+        let q = camera(&h).tune.q_per_m;
+        eprintln!(
+            "drag {n}, {} points up: q {q} from {}",
+            foot.y - top.y,
+            own.q_per_m
+        );
+        let want = (own.q_per_m + f64::from(foot.y - top.y) * Q_PER_POINT).min(hi);
+        if let Err(e) = raised_q(&h, before, &own, want - own.q_per_m) {
+            panic!("drag {n}: {e}");
+        }
+        if want >= hi {
+            assert_eq!(q, hi, "the last drag ends at the bound exactly");
+            break;
+        }
+    }
+    finish(h);
+}
+
+/// Whether a drag turned the view more than 1° from `q` and was no seam
+/// drag: the stored tune `own`, and no step labelled [`SEAM_DRAG_STEP`]
+/// since `before` (a look drag released while paused is the keys' own
+/// "Reframe" edit).
+fn looked(h: &H, before: usize, own: &Tune, q: DQuat) -> Result<(), String> {
+    if camera(h).tune != *own {
+        return Err(format!("the tune {:?}, not {own:?}", camera(h).tune));
+    }
+    if done(h) > before && doc(h).undo_label().as_deref() == Some(SEAM_DRAG_STEP) {
+        return Err(format!("a step labelled {SEAM_DRAG_STEP:?}"));
+    }
+    let turned = state(h).view.q.angle_between(q).to_degrees();
+    if turned > 1.0 {
+        Ok(())
+    } else {
+        Err(format!("the view turned {turned:.4}°"))
+    }
+}
+
+/// An Alt press away from the seam is the look drag (M3 plan 13.4's
+/// "near the seam"), on `rolled()`: Alt held through a drag 20 points
+/// down from the rig direction 30° off the seam's plane turns the view
+/// and records no seam step, the tune as stored. Control: undone, the
+/// same drag from the seam's line, a seam drag, given the same check.
+#[test]
+fn an_alt_drag_away_from_the_seam_turns_the_view() {
+    let _t = timed("an_alt_drag_away_from_the_seam_turns_the_view");
+    let gpu = common::gpu();
+    let (_rs, mut h) = on_the_seam(&gpu, common::rolled(), "away");
+    let middle = seam_at(&h, 0.0);
+    let ahead = dir_at(&h, middle);
+    let off = 30f64.to_radians();
+    let away = pos_of(&h, (ahead * off.cos() + DVec3::Z * off.sin()).normalize());
+    let d = dir_at(&h, away);
+    eprintln!(
+        "the press at {away:?}, {:.3}° off the seam's plane",
+        d.z.asin().to_degrees()
+    );
+    let (before, own, q) = (done(&h), camera(&h).tune, state(&h).view.q);
+    common::alt_drag(
+        &mut h,
+        SeamDragKind::Turn,
+        away,
+        away + egui::vec2(0.0, 20.0),
+        8,
+    );
+    for _ in 0..3 {
+        h.step();
+    }
+    if let Err(e) = looked(&h, before, &own, q) {
+        panic!("an Alt drag 30° off the seam: {e}");
+    }
+    eprintln!(
+        "30° off: the view turned {:.3}°, {} steps after {before} ({:?})",
+        state(&h).view.q.angle_between(q).to_degrees(),
+        done(&h),
+        doc(&h).undo_label()
+    );
+    while done(&h) > before {
+        let at = done(&h);
+        h.state_mut().state.undo();
+        until(&mut h, "the look drag undone", |h| done(h) < at);
+    }
+    for _ in 0..3 {
+        h.step();
+    }
+
+    // Control: the same drag from the seam.
+    common::alt_drag(
+        &mut h,
+        SeamDragKind::Turn,
+        middle,
+        middle + egui::vec2(0.0, 20.0),
+        8,
+    );
+    for _ in 0..3 {
+        h.step();
+    }
+    let why = must_fail("the same drag at the seam", looked(&h, before, &own, q));
+    eprintln!("at the seam: {why}");
+    finish(h);
+}
+
+// M3.13's fix round (the review's T3): a seam drag pressed while a change
+// of the view waits for its commit, and the view held while it is up.
+
+/// The labels of the history's steps done since `from`, oldest first.
+fn labels_since(h: &H, from: usize) -> Vec<String> {
+    let history = &doc(h).history;
+    history.steps()[from..history.cursor()]
+        .iter()
+        .map(|s| s.label.clone())
+        .collect()
+}
+
+/// Whether the steps since `before` are the key edits of the change of
+/// the view under way at the press (a zoom's or a projection switch's),
+/// "Reframe", then the seam drag's, [`SEAM_DRAG_STEP`], and nothing after,
+/// the tune `own` with lens B's angles changed and nothing else.
+fn kept_then_turned(h: &H, before: usize, own: &Tune) -> Result<(), String> {
+    let labels = labels_since(h, before);
+    if labels != ["Reframe", SEAM_DRAG_STEP] {
+        return Err(format!(
+            "the steps since are {labels:?}, not [\"Reframe\", {SEAM_DRAG_STEP:?}]; lens B's \
+             angles {:?}",
+            camera(h).tune.lenses[1].ypr_deg
+        ));
+    }
+    let now = camera(h).tune;
+    let mut rest = now;
+    rest.lenses[1].ypr_deg = own.lenses[1].ypr_deg;
+    if now.lenses[1].ypr_deg == own.lenses[1].ypr_deg || rest != *own {
+        return Err(format!("the tune {now:?} from {own:?}"));
+    }
+    Ok(())
+}
+
+/// The history undone back to `before` steps, one at a time, then the
+/// keyed view and the tune `own` waited for.
+fn undo_to_keyed(h: &mut H, before: usize, own: &Tune) {
+    while done(h) > before {
+        let at = done(h);
+        h.state_mut().state.undo();
+        until(h, "a step undone", |h| done(h) < at);
+    }
+    until(h, "the keyed view back", |h| {
+        state(h).reframe.look == Look::Keyed && camera(h).tune == *own
+    });
+}
+
+/// The press of an Alt drag at `from` and its moves towards `to`, held
+/// until twice `reframe::SETTLE` has passed since `since` (the pass that
+/// took a zoom), not let go: Alt, the press and a first move of 12
+/// points (past egui's click distance, so that the drag starts at once),
+/// then moves of the rest of the way, each a step and a pause of 50 ms.
+/// Whether the look was still a change under way in the pass before the
+/// seam drag came up, as the case needs: the press came while the zoom
+/// waited for its commit.
+fn held_past_settle(h: &mut H, from: egui::Pos2, to: egui::Pos2, since: Instant) -> bool {
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.step();
+    h.drag_at(from);
+    h.step();
+    let mut editing = matches!(state(h).reframe.look, Look::Editing { .. });
+    let first = from + egui::vec2(0.0, 12.0);
+    h.hover_at(first);
+    h.step();
+    let mut pressed_editing = None;
+    if state(h).reframe.stitch.seam_drag.is_some() {
+        pressed_editing = Some(editing);
+    }
+    let mut k = 0.0;
+    while since.elapsed() < SETTLE * 2 {
+        editing = matches!(state(h).reframe.look, Look::Editing { .. });
+        k = (k + 0.1f32).min(1.0);
+        h.hover_at(first + (to - first) * k);
+        h.step();
+        if pressed_editing.is_none() && state(h).reframe.stitch.seam_drag.is_some() {
+            pressed_editing = Some(editing);
+        }
+        common::pace(Duration::from_millis(50));
+    }
+    eprintln!(
+        "held {:.0} ms past the zoom; the look a change under way before the press: \
+         {pressed_editing:?}; a seam drag up {}",
+        since.elapsed().as_secs_f64() * 1e3,
+        state(h).reframe.stitch.seam_drag.is_some()
+    );
+    pressed_editing == Some(true)
+}
+
+/// The view's orientation, field of view, projection and morph.
+fn view_of(h: &H) -> (DQuat, f64, f64, bool) {
+    let v = &state(h).view;
+    (v.q, v.lens.hfov, v.lens.morph, v.animating())
+}
+
+/// A wheel's scroll up and a pinch over the viewer at `at`, and the view
+/// keys R, +, −, 2 and =, each followed by a step. The scroll is 6
+/// points, which egui takes whole in its pass where a scroll of 8 or
+/// more is spread over the passes after.
+fn view_inputs(h: &mut H, at: egui::Pos2) {
+    h.hover_at(at);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 6.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::ALT,
+    });
+    h.step();
+    h.event(egui::Event::Zoom(0.5));
+    h.step();
+    for key in [Key::R, Key::Plus, Key::Minus, Key::Num2, Key::Equals] {
+        h.key_press(key);
+        h.step();
+    }
+    h.step();
+}
+
+/// The passes a projection switch takes on the window's 1/60 s clock,
+/// `view::MORPH_SECONDS` of the harness's time (the switch runs on
+/// egui's input time, which a kittest steps by 1/60 s a pass).
+fn switch_passes() -> usize {
+    (MORPH_SECONDS * 60.0).ceil() as usize
+}
+
+/// A projection switch, `2` (to the fisheye, its heading and pitch kept,
+/// so the side seam stays the viewer's middle line), and an Alt drag
+/// pressed on the seam at `from` while it is under way: Alt, the press
+/// and a first move of 12 points, a pass each, the press three passes
+/// into the switch's [`switch_passes`]. Then moves of the rest of the way
+/// to `to`, a pass and 20 ms each, held for twice the switch's passes and
+/// past twice `reframe::SETTLE` since the press, not let go. The view the
+/// pass the seam drag came up left ([`view_of`]), if the switch was under
+/// way in the pass before it; else why not.
+fn pressed_mid_switch(
+    h: &mut H,
+    from: egui::Pos2,
+    to: egui::Pos2,
+) -> Result<(DQuat, f64, f64, bool), String> {
+    h.key_press(Key::Num2);
+    h.step();
+    let mut switching = state(h).view.animating();
+    if !switching {
+        return Err(format!("no switch under way after 2: {:?}", state(h).view));
+    }
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.step();
+    h.drag_at(from);
+    h.step();
+    let first = from + egui::vec2(0.0, 12.0);
+    let mut pressed = None;
+    for k in 0..3 {
+        switching = state(h).view.animating();
+        h.hover_at(first + (to - first) * (k as f32 / 8.0));
+        h.step();
+        if state(h).reframe.stitch.seam_drag.is_some() {
+            pressed = Some((switching, view_of(h)));
+            break;
+        }
+    }
+    let Some((switching, at_press)) = pressed else {
+        return Err("no seam drag up after the press".into());
+    };
+    if !switching {
+        return Err(format!(
+            "the switch ended before the press: the view {at_press:?}"
+        ));
+    }
+    let began = Instant::now();
+    let mut k = 0;
+    while k < 2 * switch_passes() || began.elapsed() < SETTLE * 2 {
+        k += 1;
+        h.hover_at(first + (to - first) * (k as f32 / 8.0).min(1.0));
+        h.step();
+        common::pace(Duration::from_millis(20));
+    }
+    eprintln!(
+        "pressed mid-switch, the view {at_press:?}; held {k} passes, {:.0} ms; a seam drag up {}",
+        began.elapsed().as_secs_f64() * 1e3,
+        state(h).reframe.stitch.seam_drag.is_some()
+    );
+    Ok(at_press)
+}
+
+/// A held seam drag's release and its aftermath: [`let_go`], then
+/// passes 50 ms apart until twice `reframe::SETTLE` has passed, by which
+/// a change of the view held through the drag would have been kept.
+fn let_go_and_settle(h: &mut H, at: egui::Pos2) {
+    let_go(h, at);
+    let released = Instant::now();
+    while released.elapsed() < SETTLE * 2 {
+        h.step();
+        common::pace(Duration::from_millis(50));
+    }
+}
+
+/// Whether the view is still `was` ([`view_of`]).
+fn held_still(h: &H, was: (DQuat, f64, f64, bool)) -> Result<(), String> {
+    let now = view_of(h);
+    if now == was {
+        Ok(())
+    } else {
+        Err(format!("the view {now:?}, from {was:?}"))
+    }
+}
+
+/// Whether the view is `was` ([`view_of`]) to 1e-9 rad in orientation
+/// and field of view and 1e-9 in morph, not switching as it wasn't: as
+/// the press left it, once its commit has sent it through the keys, which
+/// give it back to the last bit (a pass after the press, 1.990244218110861
+/// rad came back as 1.9902442181108613).
+fn held_near(h: &H, was: (DQuat, f64, f64, bool)) -> Result<(), String> {
+    let now = view_of(h);
+    let turned = spherecut_sphere::rotation_angle(now.0, was.0);
+    if turned <= 1e-9
+        && (now.1 - was.1).abs() <= 1e-9
+        && (now.2 - was.2).abs() <= 1e-9
+        && now.3 == was.3
+    {
+        Ok(())
+    } else {
+        Err(format!(
+            "the view {now:?}, from {was:?}: turned {turned:.3e} rad"
+        ))
+    }
+}
+
+/// A seam drag pressed while a zoom waits for its commit (M3 plan 13.4's
+/// one step a drag; the review's T3), on `rolled()`, its output flat:
+/// "+" zooms, and an Alt drag pressed on the seam before
+/// `reframe::SETTLE` has passed and held past it gives two steps, the
+/// zoom's key edits, "Reframe", then [`SEAM_DRAG_STEP`], lens B turned;
+/// and while the drag is held a wheel's scroll, a pinch and the view keys
+/// R, +, −, 2 and = leave the view as it was and the drag up
+/// (`AppState::view_held`). Then a projection switch, "2", with an Alt
+/// drag pressed on the seam three passes into its quarter second (the
+/// drag group's review): the press stops the switch where it is, the
+/// view holds still from the press through twice the switch's passes
+/// (to the last bit the keys give it back by),
+/// and the steps once twice `SETTLE` has passed after the release are
+/// the switch's key edits, "Reframe", then [`SEAM_DRAG_STEP`], none
+/// after. Controls: the same zoom and drag under
+/// `Controls::seam_drag_unsettled`, the press keeping no change under
+/// way and its commit not held, given the two-step check (the zoom
+/// commits mid-drag, the drag is let go unkept); the same switch and
+/// drag under `Controls::seam_drag_switching`, the switch left running
+/// at the press, given the same held check and the two-step check (the view
+/// goes on to the fisheye through the drag, and a second "Reframe"
+/// follows its step); and the same scroll, pinch and keys with no seam
+/// drag up, given the held check.
+#[test]
+fn an_alt_drag_keeps_a_zoom_under_way_and_holds_the_view() {
+    let _t = timed("an_alt_drag_keeps_a_zoom_under_way_and_holds_the_view");
+    let gpu = common::gpu();
+    let (_rs, mut h) = on_the_seam(&gpu, common::rolled(), "zoom-then-drag");
+    let (from, to) = (seam_at(&h, -10.0), seam_at(&h, 10.0));
+
+    // Control first: neither kept at the press nor held.
+    h.state_mut().state.controls.seam_drag_unsettled = true;
+    let (before, own) = (done(&h), camera(&h).tune);
+    h.key_press(Key::Plus);
+    h.step();
+    let zoomed = Instant::now();
+    assert!(
+        matches!(state(&h).reframe.look, Look::Editing { .. }),
+        "the zoom under way: {:?}",
+        state(&h).reframe.look
+    );
+    assert!(
+        held_past_settle(&mut h, from, to, zoomed),
+        "the control's press came after the zoom's commit, not before it"
+    );
+    let_go(&mut h, to);
+    let why = must_fail(
+        "the drag after a zoom with the press keeping nothing",
+        kept_then_turned(&h, before, &own),
+    );
+    eprintln!("unsettled: {why}");
+    while done(&h) > before {
+        let at = done(&h);
+        h.state_mut().state.undo();
+        until(&mut h, "the control undone", |h| done(h) < at);
+    }
+    h.state_mut().state.controls.seam_drag_unsettled = false;
+    until(&mut h, "the keyed view back", |h| {
+        state(h).reframe.look == Look::Keyed && camera(h).tune == own
+    });
+
+    // The zoom kept at the press; the view held through the drag.
+    let (before, own) = (done(&h), camera(&h).tune);
+    h.key_press(Key::Plus);
+    h.step();
+    let zoomed = Instant::now();
+    assert!(
+        matches!(state(&h).reframe.look, Look::Editing { .. }),
+        "the zoom under way: {:?}",
+        state(&h).reframe.look
+    );
+    assert!(
+        held_past_settle(&mut h, from, to, zoomed),
+        "the press came after the zoom's commit, not before it"
+    );
+    let was = view_of(&h);
+    view_inputs(&mut h, to);
+    if let Err(e) = held_still(&h, was) {
+        panic!("the view through the drag: {e}");
+    }
+    assert!(
+        state(&h).reframe.stitch.seam_drag.is_some(),
+        "the seam drag still up after the scroll, the pinch and the keys"
+    );
+    let_go(&mut h, to);
+    if let Err(e) = kept_then_turned(&h, before, &own) {
+        panic!("a zoom, then an Alt drag: {e}");
+    }
+    eprintln!(
+        "the steps since: {:?}; lens B's angles {:?}",
+        labels_since(&h, before),
+        camera(&h).tune.lenses[1].ypr_deg
+    );
+
+    // A projection switch under way at the press: stopped where it is,
+    // kept as "Reframe" before the drag's step, and nothing after.
+    undo_to_keyed(&mut h, before, &own);
+    let (before, own) = (done(&h), camera(&h).tune);
+    let at_press =
+        pressed_mid_switch(&mut h, from, to).unwrap_or_else(|e| panic!("the switch: {e}"));
+    if let Err(e) = held_near(&h, at_press) {
+        panic!("the view through a drag pressed mid-switch: {e}");
+    }
+    let_go_and_settle(&mut h, to);
+    if let Err(e) = kept_then_turned(&h, before, &own) {
+        panic!("a projection switch, then an Alt drag: {e}");
+    }
+    eprintln!(
+        "mid-switch, the steps since: {:?}; lens B's angles {:?}",
+        labels_since(&h, before),
+        camera(&h).tune.lenses[1].ypr_deg
+    );
+
+    // Control: the same, the switch left running at the press.
+    undo_to_keyed(&mut h, before, &own);
+    h.state_mut().state.controls.seam_drag_switching = true;
+    let at_press = pressed_mid_switch(&mut h, from, to)
+        .unwrap_or_else(|e| panic!("the control's switch: {e}"));
+    let why = must_fail(
+        "the view through the drag with the switch left running",
+        held_near(&h, at_press),
+    );
+    eprintln!("the switch left running: {why}");
+    let_go_and_settle(&mut h, to);
+    let why = must_fail(
+        "the steps with the switch left running",
+        kept_then_turned(&h, before, &own),
+    );
+    eprintln!("the switch left running: {why}");
+    h.state_mut().state.controls.seam_drag_switching = false;
+    undo_to_keyed(&mut h, before, &own);
+
+    // Control: the same inputs with no seam drag up.
+    let was = view_of(&h);
+    view_inputs(&mut h, to);
+    let why = must_fail(
+        "the scroll, the pinch and the keys with no seam drag up",
+        held_still(&h, was),
+    );
+    eprintln!("no seam drag: {why}");
+    finish(h);
+}
+
+/// The pane's last reading, as Measure seam answered it: none, or why it
+/// couldn't measure, as an error.
+fn reading(h: &H) -> Result<Reading, String> {
+    match &state(h).reframe.stitch.reading {
+        Some((_, Ok(r))) => Ok(r.clone()),
+        Some((_, Err(words))) => Err(format!("Measure seam couldn't measure: {words}")),
+        None => Err("no reading".into()),
+    }
+}
+
+/// Measure seam pressed through the pane's button and waited on: the
+/// reading, and the time from the press to its line in the pane.
+fn measure(h: &mut H) -> (Reading, Duration) {
+    let began = Instant::now();
+    click(h, Role::Button, MEASURE_SEAM);
+    common::until_fine_tune_answer(h, WAIT);
+    let r = reading(h).unwrap();
+    let line = r.line();
+    until(h, "the reading's line shown", |h| {
+        pane(h).query_by_label(&line).is_some()
+    });
+    let took = began.elapsed();
+    eprintln!(
+        "Measure seam: {line:?}, {:?}, from the press in {:.3} s",
+        r.hint_line(),
+        took.as_secs_f64()
+    );
+    (r, took)
+}
+
+/// Whether the pane shows `r`: its line and its hint line, each a label
+/// of its own words.
+fn shows_reading(h: &H, r: &Reading) -> Result<(), String> {
+    let p = pane(h);
+    for line in std::iter::once(r.line()).chain(r.hint_line()) {
+        if p.query_by_label(&line).is_none() {
+            return Err(format!("the pane doesn't show {line:?}"));
+        }
+    }
+    Ok(())
+}
+
+/// Whether the reading whose line is `line` is gone: none kept, and no
+/// label holds its line.
+fn gone(h: &H, line: &str) -> Result<(), String> {
+    if let Some((key, r)) = &state(h).reframe.stitch.reading {
+        return Err(format!("a reading kept under {key:?}: {r:?}"));
+    }
+    if pane(h).query_by_label(line).is_some() {
+        return Err(format!("the pane still shows {line:?}"));
+    }
+    Ok(())
+}
+
+/// Measure seam names a planted roll (M3 plan 13.4; 22.1), on `rolled()`,
+/// lens B's roll 0.5° from the truth: the reading's c0 within 0.5° ±
+/// 0.05°, its dominant term c0 and its line and hint line shown in the
+/// pane in their own words, each brought inside the pane of the 960 ×
+/// 600 window, the time from the press to the line and each step's
+/// printed (the UI never waits: the strips are drawn and read back on a
+/// worker). Controls: the tune set to the truth by one step, Measure seam
+/// pressed again, given the same roll check; and the roll's hint line,
+/// which the truth's reading doesn't give, given the same in-the-pane
+/// check.
+#[test]
+fn measure_seam_reports_a_planted_roll() {
+    let _t = timed("measure_seam_reports_a_planted_roll");
+    let gpu = common::gpu();
+    let (_rs, mut h) = on_the_seam(&gpu, common::rolled(), "measure");
+    let near_roll = |r: &Reading| {
+        let c0 = r.terms_deg[5];
+        if (c0 - common::ROLLED_DEG).abs() <= 0.05 && r.dominant == Some(Dominant::C0) {
+            Ok(())
+        } else {
+            Err(format!(
+                "c0 {c0:.4}°, not {} ± 0.05°, dominant {:?}",
+                common::ROLLED_DEG,
+                r.dominant
+            ))
+        }
+    };
+    let (r, _) = measure(&mut h);
+    if let Err(e) = near_roll(&r) {
+        panic!("the planted roll: {e}");
+    }
+    shows_reading(&h, &r).unwrap();
+    let hint = r.hint_line().expect("no hint for a roll");
+    for words in [r.line(), hint.clone()] {
+        words_in_view(&mut h, &words).unwrap();
+    }
+
+    // Control: the truth's tune, one step.
+    let truth = truth_tune(&InsvSpec::rung3());
+    let edits = [Edit::SetStitch {
+        media: media(&h),
+        tune: Some(truth),
+        gains: None,
+        profile: None,
+    }];
+    store(&mut h, &edits);
+    let (r, _) = measure(&mut h);
+    let why = must_fail("the truth's tune measured", near_roll(&r));
+    eprintln!("the truth: {why}");
+    let why = must_fail(
+        "the roll's hint over the truth's reading",
+        words_in_view(&mut h, &hint),
+    );
+    eprintln!("the truth's hint: {why}");
+    finish(h);
+}
+
+/// Whether the button `label` is disabled, saying `words` as its
+/// description, which its hover text gives it.
+fn disabled_saying(h: &H, label: &str, words: &str) -> Result<(), String> {
+    let b = h.get_by_role_and_label(Role::Button, label);
+    let node = b.accesskit_node();
+    match (node.is_disabled(), node.description()) {
+        (true, Some(d)) if d == words => Ok(()),
+        (off, d) => Err(format!("{label} disabled {off}, described {d:?}")),
+    }
+}
+
+/// Whether the button `label` is enabled, with no description.
+fn pressable(h: &H, label: &str) -> Result<(), String> {
+    let b = h.get_by_role_and_label(Role::Button, label);
+    let node = b.accesskit_node();
+    match (node.is_disabled(), node.description()) {
+        (false, None) => Ok(()),
+        (off, d) => Err(format!("{label} disabled {off}, described {d:?}")),
+    }
+}
+
+/// The button `label`'s description.
+fn described(h: &H, label: &str) -> Option<String> {
+    h.get_by_role_and_label(Role::Button, label)
+        .accesskit_node()
+        .description()
+}
+
+/// Whether the seam rows' button `label`, described `description`, is
+/// described without naming the other button (M3.13's fix round, the
+/// review's T19: Estimate distance's said "Measure seam needs…").
+fn names_no_other(label: &str, description: Option<&str>) -> Result<(), String> {
+    let other = [MEASURE_SEAM, ESTIMATE_DISTANCE]
+        .into_iter()
+        .find(|b| *b != label && description.is_some_and(|d| d.contains(b)));
+    match other {
+        None => Ok(()),
+        Some(b) => Err(format!("{label}'s description {description:?} names {b}")),
+    }
+}
+
+/// The steps of the window's 1/60 s clock a tooltip is waited for once
+/// the pointer rests, in a window with no tooltip delay ([`hover_says`]):
+/// a quarter second, for the pointer's last 0.1 s of moves to age out
+/// (egui shows a tooltip only to a pointer at rest). A rest on the
+/// disabled button with no tooltip open took 6; the clock is the
+/// harness's, so the count is the same on any machine.
+const TOOLTIP_STEPS: usize = 15;
+
+/// Whether resting the pointer on the pane's control `label` of `role`
+/// shows a tooltip that says `words`, as a person's pointer would: it
+/// comes to the control's middle from 24 points left of it in three
+/// moves a step apart (egui shows no tooltip to a pointer that clicked
+/// more lately than it moved, and reads a move from three samples), and
+/// the window steps until a label of `words` shows, for at most
+/// [`TOOLTIP_STEPS`]. The window's tooltip delay is set to none first:
+/// egui's 0.5 s, which the app keeps, is when a hover text shows, not
+/// what it says, and waiting it out would cost 30 passes a rest. The
+/// steps it took after the pointer stopped.
+fn hover_says(h: &mut H, role: Role, label: &str, words: &str) -> Result<usize, String> {
+    h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
+    let at = h.get_by_role_and_label(role, label).rect().center();
+    for left in [24.0, 12.0, 0.0] {
+        h.hover_at(at - egui::vec2(left, 0.0));
+        h.step();
+    }
+    for k in 1..=TOOLTIP_STEPS {
+        h.step();
+        if h.query_by_label(words).is_some() {
+            return Ok(k);
+        }
+    }
+    Err(format!(
+        "the pointer resting on {label} for {TOOLTIP_STEPS} steps showed no {words:?}"
+    ))
+}
+
+/// Measure seam says why it can't measure (M3 plan 13.4): with View ▸
+/// Raw lenses on, the viewer shows the lenses and no stitched pair, and
+/// the button is disabled with [`NEEDS_PAIR`] as its description and as
+/// the tooltip a pointer resting on it shows; off, it is enabled. So is
+/// Estimate distance, by the same rule, and neither's words name the
+/// other button (M3.13's fix round, the review's T19). Controls: the
+/// stitched window, before Raw lenses, given the disabled checks and
+/// Measure seam's tooltip check, its enabled button having no hover text;
+/// Estimate distance described as it was before the fix round ("Measure
+/// seam needs the pair stitched in the viewer"), given the naming check.
+#[test]
+fn measure_seam_says_why_it_cannot_measure() {
+    let _t = timed("measure_seam_says_why_it_cannot_measure");
+    let gpu = common::gpu();
+    let (_rs, mut h) = on_the_seam(&gpu, common::rolled(), "why");
+    into_view(&mut h, Role::Button, MEASURE_SEAM);
+    for button in [MEASURE_SEAM, ESTIMATE_DISTANCE] {
+        let why = must_fail(
+            &format!("the stitched window's {button}"),
+            disabled_saying(&h, button, NEEDS_PAIR),
+        );
+        eprintln!("stitched: {why}");
+    }
+    let began = Instant::now();
+    let why = must_fail(
+        "the stitched window's tooltip",
+        hover_says(&mut h, Role::Button, MEASURE_SEAM, NEEDS_PAIR),
+    );
+    eprintln!("stitched: {why}, in {:.3} s", began.elapsed().as_secs_f64());
+    // The pointer off the button, so that its tooltip is the next rest's.
+    let away = seam_at(&h, 0.0);
+    h.hover_at(away);
+    h.step();
+    h.state_mut().state.raw_lenses = true;
+    until(&mut h, "Measure seam disabled under Raw lenses", |h| {
+        disabled_saying(h, MEASURE_SEAM, NEEDS_PAIR).is_ok()
+    });
+    disabled_saying(&h, ESTIMATE_DISTANCE, NEEDS_PAIR).unwrap();
+    for button in [MEASURE_SEAM, ESTIMATE_DISTANCE] {
+        names_no_other(button, described(&h, button).as_deref()).unwrap();
+    }
+    let why = must_fail(
+        "Estimate distance described as before the fix round",
+        names_no_other(
+            ESTIMATE_DISTANCE,
+            Some("Measure seam needs the pair stitched in the viewer"),
+        ),
+    );
+    eprintln!("as before: {why}");
+    for button in [MEASURE_SEAM, ESTIMATE_DISTANCE] {
+        into_view(&mut h, Role::Button, button);
+        let began = Instant::now();
+        let steps = hover_says(&mut h, Role::Button, button, NEEDS_PAIR).unwrap();
+        eprintln!(
+            "raw lenses: {button} disabled, described {NEEDS_PAIR:?}, its tooltip shown \
+             {steps} steps after the pointer stopped, in {:.3} s",
+            began.elapsed().as_secs_f64()
+        );
+        // The pointer off the button and its tooltip gone, so that the
+        // next tooltip is the next rest's.
+        h.hover_at(away);
+        until(&mut h, "the tooltip gone", |h| {
+            h.query_by_label(NEEDS_PAIR).is_none()
+        });
+    }
+    h.state_mut().state.raw_lenses = false;
+    until(&mut h, "Measure seam enabled again", |h| {
+        !h.get_by_role_and_label(Role::Button, MEASURE_SEAM)
+            .accesskit_node()
+            .is_disabled()
+    });
+    finish(h);
+}
+
+/// A reading holds only for what it was taken of (M3 plan 13.4): on
+/// `rolled()`, a reading shown, then lens B's yaw set by one step (the
+/// rig's revision moves): the reading gone; measured again, then a step
+/// of the transport (the frames on screen move): gone. Control: a
+/// reading, then the seam view changed by the pane's radio, which moves
+/// neither the rig nor the frames, given the "gone" check.
+#[test]
+fn a_reading_is_dropped_when_its_frame_or_tune_changes() {
+    let _t = timed("a_reading_is_dropped_when_its_frame_or_tune_changes");
+    let gpu = common::gpu();
+    let (_rs, mut h) = on_the_seam(&gpu, common::rolled(), "dropped");
+
+    // A lens number set.
+    let (r, _) = measure(&mut h);
+    shows_reading(&h, &r).unwrap();
+    let mut tune = camera(&h).tune;
+    tune.lenses[1].ypr_deg[0] += 0.2;
+    let edits = [Edit::SetStitch {
+        media: media(&h),
+        tune: Some(tune),
+        gains: None,
+        profile: None,
+    }];
+    store(&mut h, &edits);
+    let line = r.line();
+    until(&mut h, "the reading dropped after a tune change", |h| {
+        gone(h, &line).is_ok()
+    });
+
+    // A step of the transport.
+    let (r, _) = measure(&mut h);
+    let at = state(&h).frame_time();
+    h.state_mut().state.step(1);
+    let line = r.line();
+    until(&mut h, "the reading dropped after a step", |h| {
+        state(h).frame_time() != at && gone(h, &line).is_ok()
+    });
+    eprintln!("stepped from {at:?} to {:?}", state(&h).frame_time());
+
+    // Control: the seam view changed.
+    let (r, _) = measure(&mut h);
+    let line = r.line();
+    click(&mut h, Role::RadioButton, SEAM_VIEWS[1].1);
+    until(&mut h, "the seam view changed", |h| {
+        state(h).reframe.stitch.seam == SEAM_VIEWS[1].0
+    });
+    for _ in 0..3 {
+        h.step();
+    }
+    let why = must_fail("the seam view changed", gone(&h, &line));
+    eprintln!("the seam view: {why}");
+    finish(h);
+}
+
+/// The height, in points, of everything the pane holds, from its first
+/// node's top to its last node's foot, of the nodes that have bounds:
+/// their rects scroll together.
+fn content_height(h: &H) -> f64 {
+    let (mut top, mut foot) = (f64::MAX, f64::MIN);
+    for n in pane(h).query_all(By::new().predicate(|_| true)) {
+        if let Some(r) = n.accesskit_node().bounding_box() {
+            top = top.min(r.y0);
+            foot = foot.max(r.y1);
+        }
+    }
+    foot - top
+}
+
+/// The pane's line that holds Estimate distance's line `said`.
+fn estimate_shown(h: &H, said: &str) -> Result<String, String> {
+    label_holding(h, said)
+}
+
+/// Whether the pane shows Estimate distance's line `said` as it was.
+fn shown_as_it_was(h: &H, said: &str) -> Result<(), String> {
+    let shown = estimate_shown(h, said)?;
+    if shown == said {
+        Ok(())
+    } else {
+        Err(format!("the pane shows {shown:?}, not {said:?}"))
+    }
+}
+
+/// Whether the pane shows Estimate distance's line `said` marked
+/// [`UNDONE`].
+fn shown_undone(h: &H, said: &str) -> Result<(), String> {
+    let shown = estimate_shown(h, said)?;
+    let want = format!("{said} {UNDONE}");
+    if shown == want {
+        Ok(())
+    } else {
+        Err(format!("the pane shows {shown:?}, not {want:?}"))
+    }
+}
+
+/// Estimate distance finds the distance (M3 plan 13.4; 22.1), on
+/// `near()`, a scene at 1.5 m stitched at q 0.2 m⁻¹: one step labelled
+/// `ESTIMATE_STEP`, q within 0.05 m⁻¹ of 1/1.5, and the pane's line
+/// `estimate_line` of it, the estimate's time printed. Control: the same
+/// q check after Ctrl+Z of the step (q back to 0.2). The line is marked
+/// [`UNDONE`] while its step is undone, and as it was once redone
+/// (M3.13's fix round, the review's T21), and still as it was with a step
+/// of the test's own made after it (the review's review: a feather of 1°
+/// more); controls: the undone check before the undo and after the redo,
+/// and the as-it-was check once undone. Then, undone again, the pane in the
+/// 960 × 600 window with every new row at once: Measure seam pressed at
+/// q 0.2, whose reading names the distance's term and so has a hint line
+/// (the reading at the found distance names no term and has none), and
+/// its two buttons, the reading's line and hint line and the estimate's
+/// line, which the undo leaves shown, marked, each brought inside the
+/// pane.
+/// Control: the side column narrowed as the fit test narrows it, to
+/// egui_tiles' least tile, where Measure seam's button no longer fits
+/// inside the pane.
+#[test]
+fn estimate_distance_finds_the_distance_at_1_5_m() {
+    let _t = timed("estimate_distance_finds_the_distance_at_1_5_m");
+    let gpu = common::gpu();
+    let (_rs, mut h) = on_the_seam(&gpu, common::near(), "estimate");
+    let before = done(&h);
+    let began = Instant::now();
+    click(&mut h, Role::Button, ESTIMATE_DISTANCE);
+    common::until_fine_tune_answer(&mut h, WAIT);
+    eprintln!(
+        "Estimate distance: {:?} from the press in {:.3} s",
+        state(&h).reframe.stitch.estimate_said,
+        began.elapsed().as_secs_f64()
+    );
+    one_step(&h, before, ESTIMATE_STEP).unwrap();
+    let want = 1.0 / common::NEAR_R_M;
+    let found = |h: &H| {
+        let q = camera(h).tune.q_per_m;
+        if (q - want).abs() <= 0.05 {
+            Ok(q)
+        } else {
+            Err(format!("q {q:.4}, not {want:.4} ± 0.05"))
+        }
+    };
+    let q = found(&h).unwrap();
+    let said = state(&h).reframe.stitch.estimate_said.clone();
+    assert_eq!(
+        said.as_deref(),
+        Some(estimate_line(q, q, ESTIMATE_FRAMES, false).as_str())
+    );
+    let said = said.unwrap();
+    let why = must_fail(
+        "the estimate's line before the undo",
+        shown_undone(&h, &said),
+    );
+    eprintln!("before the undo: {why}");
+
+    // Control: the step undone.
+    h.state_mut().state.undo();
+    until(&mut h, "the estimate undone", |h| done(h) == before);
+    let why = must_fail("the estimate undone", found(&h));
+    eprintln!("undone: {why}");
+    shown_undone(&h, &said).unwrap();
+    let why = must_fail("the line undone", shown_as_it_was(&h, &said));
+    eprintln!("the line undone: {why}");
+    h.state_mut().state.redo();
+    until(&mut h, "the estimate redone", |h| done(h) == before + 1);
+    shown_as_it_was(&h, &said).unwrap();
+    let why = must_fail("the estimate redone", shown_undone(&h, &said));
+    eprintln!("redone: {why}");
+    // A step of the test's own after it: the line stays as it was.
+    let mut tune = camera(&h).tune;
+    tune.feather_deg += 1.0;
+    let feather = [Edit::SetStitch {
+        media: media(&h),
+        tune: Some(tune),
+        gains: None,
+        profile: None,
+    }];
+    store(&mut h, &feather);
+    shown_as_it_was(&h, &said).unwrap();
+    h.state_mut().state.undo();
+    until(&mut h, "the test's own step undone", |h| {
+        done(h) == before + 1
+    });
+    h.state_mut().state.undo();
+    until(&mut h, "the estimate undone again", |h| done(h) == before);
+
+    // The new rows in the window, all at once: back at q 0.2, where the
+    // reading names the distance's term and gives its hint (at the found
+    // distance it names none, and shows no hint line), under the
+    // estimate's line, which the pane shows until the next press.
+    let (r, _) = measure(&mut h);
+    let Some(hint) = r.hint_line() else {
+        panic!("no hint at q 0.2: {:?}", r.dominant);
+    };
+    into_view(&mut h, Role::Button, MEASURE_SEAM);
+    into_view(&mut h, Role::Button, ESTIMATE_DISTANCE);
+    for words in [r.line(), hint, said] {
+        words_in_view(&mut h, &words).unwrap();
+    }
+    eprintln!(
+        "the pane's content {:.1} points tall in a pane {:.1} tall",
+        content_height(&h),
+        pane(&h).rect().height()
+    );
+
+    // Control: the pane narrower than its buttons.
+    let wide = pane(&h).rect().width();
+    narrow_the_side(&mut h, wide - NARROW);
+    until(&mut h, "the side column narrowed", |h| {
+        pane(h).rect().width() < NARROW + 10.0
+    });
+    narrow_the_side(&mut h, NARROW);
+    until(&mut h, "the side column at its narrowest", |h| {
+        pane(h).rect().width() <= LEAST_TILE
+    });
+    let why = must_fail(
+        "Measure seam in a pane at its narrowest",
+        in_view(&mut h, Role::Button, MEASURE_SEAM),
+    );
+    eprintln!("narrowest: {why}");
+    finish(h);
+}
+
+// M3.13's fix round (the review's T12): an estimate that lands after the
+// person changed the stitch keeps their change, and a let-go with one
+// running ends it.
+
+/// The test's own step of the distance, made while an estimate runs.
+const USERS_DISTANCE: &str = "The test's own distance";
+
+/// The stored tune's q set to `q` m⁻¹ as the test's own step,
+/// [`USERS_DISTANCE`], as a person sets it, with no pass run.
+fn set_users_distance(h: &mut H, q: f64) {
+    let mut tune = camera(h).tune;
+    tune.q_per_m = q;
+    let edits = [Edit::SetStitch {
+        media: media(h),
+        tune: Some(tune),
+        gains: None,
+        profile: None,
+    }];
+    assert!(h.state_mut().state.edit(USERS_DISTANCE, &edits));
+}
+
+/// Whether an estimate that ran across the user's distance `q` m⁻¹ kept
+/// it: since `before`, one step, [`USERS_DISTANCE`], q `q`, and the
+/// pane's line [`STITCH_CHANGED`].
+fn kept_the_users(h: &H, before: usize, q: f64) -> Result<(), String> {
+    one_step(h, before, USERS_DISTANCE)?;
+    let now = camera(h).tune.q_per_m;
+    if now != q {
+        return Err(format!("q {now:.4}, not the user's {q}"));
+    }
+    match &state(h).reframe.stitch.estimate_said {
+        Some(said) if said == STITCH_CHANGED => Ok(()),
+        other => Err(format!("the pane says {other:?}, not {STITCH_CHANGED:?}")),
+    }
+}
+
+/// Estimate distance pressed, and stepped until its worker is up.
+fn press_estimate(h: &mut H) {
+    click(h, Role::Button, ESTIMATE_DISTANCE);
+    until(h, "Estimate distance running", |h| {
+        estimate_decoded(state(h)).is_some()
+    });
+}
+
+/// Estimate distance's worker among `threads`, by its thread's name.
+fn kept_estimate(threads: &[JoinHandle<()>]) -> Result<&JoinHandle<()>, String> {
+    threads
+        .iter()
+        .find(|t| t.thread().name() == Some("estimate-distance"))
+        .ok_or_else(|| {
+            let names: Vec<_> = threads.iter().map(|t| t.thread().name()).collect();
+            format!("no estimate-distance thread among {names:?}")
+        })
+}
+
+/// The gap between the test's own passes of the estimate's pace, well
+/// under `AT_MOST`.
+const PASS: Duration = Duration::from_millis(10);
+
+/// The test's passes on their thread go on until this is dropped, as the
+/// test ends or fails, so that a failure ends the scope that joins them.
+struct Passing<'a>(&'a AtomicBool);
+
+impl Drop for Passing<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// A late estimate keeps the user's distance (M3 plan 13.4: its answer is
+/// taken only while what it was pressed on holds; M3.13's fix round, the
+/// review's T12), on `near_long()`, a scene at 1.5 m stitched at q 0.2,
+/// 10 s long, so that the viewer plays on through the let-go below: (A)
+/// the user's q of 0.5, its own step, stored while the estimate runs,
+/// with passes between it and the answer; (B) the worker done with no
+/// pass run, the user's q of 0.4 stored, then one pass, where the answer
+/// is polled before the rig is built again; each leaves one step since
+/// the press, the user's, q the user's and the pane's line
+/// [`STITCH_CHANGED`]. Control: the user's q of 0.5 stored before the
+/// press, so that the estimate runs on it and lands, given the same
+/// check. Then a let-go with an estimate up (`let_jobs_go`, as the window
+/// lets go at exit, on a close and on a load): pressed while the viewer
+/// plays, so that its worker stands aside before its first frame, and
+/// held there by the test's own passes of the estimate's pace, 10 ms
+/// apart on a thread of their own from before the press, as a playing
+/// viewer's would be; the window's threads taken as
+/// at exit: none running after, its worker among the threads kept for
+/// the join, and ended by its cancel within 2 s while the passes go on
+/// (unkept or uncancelled, it would stand aside as long as they do).
+/// Control: the threads taken again, with no estimate up, given the same
+/// kept check. The let-go is a timing leg: its precondition, the worker
+/// standing aside before its first frame, holds only while none of the
+/// passes is held to `AT_MOST` (100 ms) or past it (the largest gap seen
+/// was 12.7 ms), so a failure of it with another build beside it is run
+/// again alone before it counts, as estimate_pace.rs's is.
+#[test]
+fn a_late_estimate_keeps_the_users_distance_and_a_let_go_ends_it() {
+    let _t = timed("a_late_estimate_keeps_the_users_distance_and_a_let_go_ends_it");
+    let gpu = common::gpu();
+    let (_rs, mut h) = on_the_seam(&gpu, common::near_long(), "late");
+
+    // Control: the user's distance stored before the press.
+    let before = done(&h);
+    set_users_distance(&mut h, 0.5);
+    h.step();
+    press_estimate(&mut h);
+    common::until_fine_tune_answer(&mut h, WAIT);
+    let why = must_fail(
+        "the user's distance stored before the press",
+        kept_the_users(&h, before, 0.5),
+    );
+    eprintln!("stored before the press: {why}");
+
+    // (A) Stored while it runs, passes between it and the answer.
+    let before = done(&h);
+    press_estimate(&mut h);
+    set_users_distance(&mut h, 0.5);
+    h.step();
+    h.step();
+    common::until_fine_tune_answer(&mut h, WAIT);
+    kept_the_users(&h, before, 0.5).unwrap();
+    eprintln!("(A) stored while it ran: kept");
+
+    // (B) The worker done with no pass run, then the edit and one pass.
+    let before = done(&h);
+    press_estimate(&mut h);
+    let began = Instant::now();
+    while estimate_finished(state(&h)) != Some(true) {
+        assert!(
+            began.elapsed() < WAIT,
+            "the estimate's worker still running after {WAIT:?}"
+        );
+        common::pace(Duration::from_millis(5));
+    }
+    eprintln!(
+        "(B) the worker ended {:.3} s after its press's step, no pass run",
+        began.elapsed().as_secs_f64()
+    );
+    set_users_distance(&mut h, 0.4);
+    h.step();
+    kept_the_users(&h, before, 0.4).unwrap();
+    eprintln!("(B) stored in the pass before its poll: kept");
+
+    // A let-go with an estimate up, pressed while the viewer plays.
+    into_view(&mut h, Role::Button, ESTIMATE_DISTANCE);
+    h.state_mut().state.toggle_play();
+    until(&mut h, "the viewer playing", |h| {
+        state(h).snapshot.want_play
+    });
+    let pace = Arc::clone(&state(&h).estimate_pace);
+    let stop = AtomicBool::new(false);
+    let largest = std::thread::scope(|s| {
+        // The test's own passes, from before the press until the end.
+        let passes = s.spawn(|| {
+            let (mut last, mut largest) = (Instant::now(), Duration::ZERO);
+            while !stop.load(Ordering::Relaxed) {
+                pace.pass(false, false, true);
+                largest = largest.max(last.elapsed());
+                last = Instant::now();
+                common::pace(PASS);
+            }
+            largest
+        });
+        let passing = Passing(&stop);
+        h.get_by_role_and_label(Role::Button, ESTIMATE_DISTANCE)
+            .click();
+        h.step();
+        assert!(
+            state(&h).snapshot.want_play,
+            "a broken precondition: the viewer stopped playing"
+        );
+        common::pace(PASS * 5);
+        assert_eq!(
+            (estimate_decoded(state(&h)), estimate_finished(state(&h))),
+            (Some(0), Some(false)),
+            "a broken precondition: the estimate isn't standing aside before its first frame"
+        );
+        let threads = h.state_mut().take_threads();
+        assert_eq!(estimate_decoded(state(&h)), None, "an estimate still up");
+        let kept = kept_estimate(&threads).unwrap();
+        let began = Instant::now();
+        while !kept.is_finished() {
+            assert!(
+                began.elapsed() < Duration::from_secs(2),
+                "the estimate let go of still stands aside after 2 s"
+            );
+            common::pace(PASS);
+        }
+        eprintln!(
+            "let go: its worker kept and ended {:.3} s after, the passes going on",
+            began.elapsed().as_secs_f64()
+        );
+        drop(passing);
+        passes.join().unwrap()
+    });
+    eprintln!(
+        "the test's passes: the largest gap {:.1} ms",
+        largest.as_secs_f64() * 1e3
+    );
+    let again = h.state_mut().take_threads();
+    let why = must_fail("no estimate up", kept_estimate(&again).map(|_| ()));
+    eprintln!("no estimate up: {why}");
+    finish(h);
+}
+
+// M3.13's fix round (the review's T1): Estimate distance pressed again
+// from its own answer, and the reach's refusal in the pane.
+
+/// How far Estimate distance's q may be from the truth's, in m⁻¹: 22.1's
+/// "within 0.05 m⁻¹".
+const ESTIMATE_Q_TOL: f64 = 0.05;
+
+/// What a press of Estimate distance left: the steps since it, the last
+/// step's label, the stored q and the pane's line.
+#[derive(Debug, Clone)]
+struct Pressed {
+    steps: usize,
+    label: Option<String>,
+    q: f64,
+    said: Option<String>,
+}
+
+/// Estimate distance pressed with the fit's switches `fit`
+/// (`Controls::estimate_fit`, put back after), stepped until it
+/// answers: what it left, printed under `what`.
+fn estimate_once(h: &mut H, fit: DistanceTest, what: &str) -> Pressed {
+    h.state_mut().state.controls.estimate_fit = fit;
+    let (before, from) = (done(h), camera(h).tune.q_per_m);
+    let began = Instant::now();
+    click(h, Role::Button, ESTIMATE_DISTANCE);
+    common::until_fine_tune_answer(h, WAIT);
+    h.state_mut().state.controls.estimate_fit = DistanceTest::default();
+    let pressed = Pressed {
+        steps: done(h) - before,
+        label: doc(h).undo_label().map(|l| l.to_string()),
+        q: camera(h).tune.q_per_m,
+        said: state(h).reframe.stitch.estimate_said.clone(),
+    };
+    eprintln!(
+        "{what}, from q {from:.4}, in {:.3} s: {pressed:?}",
+        began.elapsed().as_secs_f64()
+    );
+    pressed
+}
+
+/// Whether the press set q within [`ESTIMATE_Q_TOL`] of `truth` as one
+/// step, [`ESTIMATE_STEP`], the pane's line `estimate_line` of it.
+fn set_the_truth(p: &Pressed, truth: f64) -> Result<(), String> {
+    let line = estimate_line(p.q, p.q, ESTIMATE_FRAMES, false);
+    let right = p.steps == 1
+        && p.label.as_deref() == Some(ESTIMATE_STEP)
+        && (p.q - truth).abs() <= ESTIMATE_Q_TOL
+        && p.said.as_deref() == Some(line.as_str());
+    if right {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} steps, the last {:?}, q {:.4} (the truth {truth:.4} ± {ESTIMATE_Q_TOL}), the pane \
+             says {:?}",
+            p.steps, p.label, p.q, p.said
+        ))
+    }
+}
+
+/// Whether the press, from q `from`, was refused past the fit's reach:
+/// no step, and the pane's line `DistanceError::PastReach`'s words for
+/// `from`.
+fn refused_past_reach(p: &Pressed, from: f64) -> Result<(), String> {
+    let words = DistanceError::PastReach {
+        from,
+        unwrapped_at: Vec::new(),
+    }
+    .to_string();
+    if p.steps == 0 && p.said.as_deref() == Some(words.as_str()) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} steps, q {:.4}, the pane says {:?}, not the reach's refusal from {from:.3}",
+            p.steps, p.q, p.said
+        ))
+    }
+}
+
+/// Whether the press, from q `from`, set q within [`ESTIMATE_Q_TOL`] of
+/// `truth` or was refused past the reach: never another q, and never too
+/// few of the seam's sectors measured.
+fn truth_or_past_reach(p: &Pressed, from: f64, truth: f64) -> Result<(), String> {
+    set_the_truth(p, truth)
+        .or_else(|set| refused_past_reach(p, from).map_err(|refused| format!("{set}; {refused}")))
+}
+
+/// Estimate distance pressed again from its own answer (M3.13's fix
+/// round, the review's T1), on `common::nearer()`, a scene at 0.5 m
+/// (q 2 m⁻¹) stitched at q 1: the first press sets q within 0.05 m⁻¹ of
+/// 2, one step and its line; the second, from there, above the about
+/// 1.72 m⁻¹ where the fit as it was measured none of the seam's sectors,
+/// sets q within 0.05 m⁻¹ of 2 again or is refused past the reach,
+/// never another q and never "only 0 of the seam's 24 sectors". Control:
+/// a third press, with the fit as it was (`Controls::estimate_fit`'s
+/// `one_pass_from_far`), given the same check. Then the reach's refusal
+/// in the pane: q set to 3 by the test's own step, the press is refused,
+/// no step, the pane's line `DistanceError::PastReach`'s words from q 3,
+/// held inside the pane in the 960 × 600 window. Control: the first
+/// press given the refusal check.
+#[test]
+fn estimate_distance_pressed_again_from_its_own_answer() {
+    let _t = timed("estimate_distance_pressed_again_from_its_own_answer");
+    let gpu = common::gpu();
+    let (_rs, mut h) = on_the_seam(&gpu, common::nearer(), "again");
+    let truth = 1.0 / common::NEARER_R_M;
+    let fit = DistanceTest::default();
+
+    let first = estimate_once(&mut h, fit, "the first press");
+    set_the_truth(&first, truth).unwrap();
+    let second = estimate_once(&mut h, fit, "the second press");
+    truth_or_past_reach(&second, first.q, truth).unwrap();
+
+    // Control: the fit as it was, pressed again from where q is now.
+    let from = camera(&h).tune.q_per_m;
+    let as_it_was = DistanceTest {
+        one_pass_from_far: true,
+        ..DistanceTest::default()
+    };
+    let old = estimate_once(&mut h, as_it_was, "the fit as it was");
+    let why = must_fail(
+        "the fit as it was, pressed again from its answer",
+        truth_or_past_reach(&old, from, truth),
+    );
+    eprintln!("the fit as it was: {why}");
+
+    // The reach's refusal in the pane, from q 3.
+    set_users_distance(&mut h, 3.0);
+    h.step();
+    let refused = estimate_once(&mut h, fit, "a press from q 3");
+    refused_past_reach(&refused, 3.0).unwrap();
+    let words = refused.said.as_deref().unwrap();
+    words_in_view(&mut h, words).unwrap();
+    let why = must_fail(
+        "the first press given the refusal check",
+        refused_past_reach(&first, common::NEARER_Q),
+    );
+    eprintln!("the first press: {why}");
+    finish(h);
+}
+
+// M3.13's fix round (the review's T17): Measure seam waits for the
+// viewer to pause.
+
+/// Whether Measure seam neither runs nor shows a reading or its running
+/// line.
+fn measured_nothing(h: &H) -> Result<(), String> {
+    let pane = &state(h).reframe.stitch;
+    if pane.measuring.is_some() {
+        return Err("Measure seam runs".into());
+    }
+    if let Some((_, r)) = &pane.reading {
+        return Err(format!(
+            "a reading is shown: {:?}",
+            r.as_ref().map(Reading::line)
+        ));
+    }
+    if h.query_by_label(MEASURING).is_some() {
+        return Err(format!("the pane says {MEASURING:?}"));
+    }
+    Ok(())
+}
+
+/// Measure seam waits for the viewer to pause (M3.13's fix round, the
+/// review's T17: it reads the two frames on screen, and its reading went
+/// as soon as they moved, with nothing said), on `common::near_long()`,
+/// 10 s long: while the viewer plays, its button is disabled, saying
+/// [`PAUSE_TO_MEASURE`] as its description and as the tooltip a resting
+/// pointer shows, and a click on it measures nothing over 5 steps;
+/// Estimate distance stays pressable, and pressed, waits while the
+/// viewer plays ([`WAITING`]) until cancelled. Controls: paused, before
+/// play, Measure seam given the disabled check; paused again after, a
+/// click on it given the nothing-measured check once it has answered.
+#[test]
+fn measure_seam_waits_for_the_viewer_to_pause() {
+    let _t = timed("measure_seam_waits_for_the_viewer_to_pause");
+    let gpu = common::gpu();
+    let (_rs, mut h) = on_the_seam(&gpu, common::near_long(), "pause");
+    into_view(&mut h, Role::Button, MEASURE_SEAM);
+    pressable(&h, MEASURE_SEAM).unwrap();
+    let why = must_fail(
+        "Measure seam paused",
+        disabled_saying(&h, MEASURE_SEAM, PAUSE_TO_MEASURE),
+    );
+    eprintln!("paused: {why}");
+
+    h.state_mut().state.toggle_play();
+    until(
+        &mut h,
+        "Measure seam disabled while the viewer plays",
+        |h| {
+            state(h).snapshot.want_play
+                && disabled_saying(h, MEASURE_SEAM, PAUSE_TO_MEASURE).is_ok()
+        },
+    );
+    pressable(&h, ESTIMATE_DISTANCE).unwrap();
+    let began = Instant::now();
+    let steps = hover_says(&mut h, Role::Button, MEASURE_SEAM, PAUSE_TO_MEASURE).unwrap();
+    eprintln!(
+        "playing: Measure seam disabled, described {PAUSE_TO_MEASURE:?}, its tooltip shown \
+         {steps} steps after the pointer stopped, in {:.3} s",
+        began.elapsed().as_secs_f64()
+    );
+    h.get_by_role_and_label(Role::Button, MEASURE_SEAM).click();
+    for _ in 0..5 {
+        h.step();
+    }
+    measured_nothing(&h).unwrap();
+    assert!(
+        state(&h).snapshot.want_play,
+        "a broken precondition: the viewer stopped playing"
+    );
+
+    // Estimate distance, pressed while the viewer plays, waits.
+    click(&mut h, Role::Button, ESTIMATE_DISTANCE);
+    until(
+        &mut h,
+        "Estimate distance waiting while the viewer plays",
+        |h| pane(h).query_by_label(WAITING).is_some(),
+    );
+    click(&mut h, Role::Button, CANCEL);
+    until(&mut h, "Estimate distance cancelled", |h| {
+        estimate_decoded(state(h)).is_none()
+    });
+
+    // Paused again, a click measures.
+    h.state_mut().state.toggle_play();
+    until(&mut h, "Measure seam pressable once paused", |h| {
+        !state(h).snapshot.want_play && pressable(h, MEASURE_SEAM).is_ok()
+    });
+    click(&mut h, Role::Button, MEASURE_SEAM);
+    common::until_fine_tune_answer(&mut h, WAIT);
+    let why = must_fail("a click once paused", measured_nothing(&h));
+    eprintln!("paused again: {why}");
     finish(h);
 }

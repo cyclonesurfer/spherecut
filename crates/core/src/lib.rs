@@ -11,6 +11,7 @@ pub mod blocking;
 pub mod brand;
 pub mod cancel;
 pub mod clock;
+pub mod dirs;
 pub mod fs;
 pub mod gate;
 pub mod project;

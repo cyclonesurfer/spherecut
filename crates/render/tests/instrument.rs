@@ -95,7 +95,7 @@ use spherecut_testkit::control::{at_least, at_most, below, must_fail};
 
 use common::attribution::{
     Attributed, Lands, MISREGISTRATION_PX, Misfit, NCC, Plant, SPEC, Seam, TERM_DEG, apart_deg,
-    attribute_to, both_turned, gained, hold_seam, line, pats_v3, scales,
+    attribute_to, both_turned, gained, hold_seam, line, manifest_num, pats_v3, scales,
 };
 use common::budget::{
     A0, A1, ACROSS_PX, ALONG_PX, B1, Budget, C0, C1, CENTRE_ACROSS_DEG, CENTRE_ALONG_DEG, D1,
@@ -261,11 +261,6 @@ fn floor_in_force(row: &str, key: &str, v: f64, floor: &Floor) -> f64 {
     }
 }
 
-/// A number as the manifest keeps it, to four places.
-fn num(v: f64) -> Value {
-    json!((v * 1e4).round() / 1e4)
-}
-
 /// A control's name as the start of a key of the manifest: its letters
 /// and digits in lower case, joined by `_`.
 fn slug(name: &str) -> String {
@@ -297,7 +292,7 @@ impl Row {
 
     fn measure(&mut self, key: &str, v: f64) {
         eprintln!("{}: {key} = {v:.4}", self.name);
-        self.measured.insert(key.into(), num(v));
+        self.measured.insert(key.into(), manifest_num(v));
     }
 
     /// Holds `v` to its floor, and gives the floor back for the row's
@@ -831,7 +826,9 @@ fn the_windows_lie_inside(row: &mut Row, scene: Scene) {
     for b in 0..2 {
         let cover = &masks.alone[b];
         let blacked: Vec<f64> = want
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .zip(cover)
             .flat_map(|(px, w)| px.iter().map(move |v| if *w > 0.0 { *v } else { 0.0 }))
             .collect();

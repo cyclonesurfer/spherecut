@@ -432,6 +432,10 @@ pub struct CodecParFields {
     /// FFmpeg's spherical mapping side data, as its demuxer read it: how
     /// a Matroska or WebM file's projection reaches us.
     pub spherical: Option<FfSpherical>,
+    /// `video_delay`: how many frames a decoder holds back to put them in
+    /// presentation order, as the demuxer or `avformat_find_stream_info`
+    /// found it; 0 for a stream whose frames come in the order shown.
+    pub video_delay: i32,
 }
 
 /// `AVSphericalMapping` and `AVStereo3D`'s leading fields, as numbers.
@@ -475,6 +479,7 @@ pub fn codecpar_fields(p: &ff::codec::Parameters) -> CodecParFields {
             ),
             sample_rate: (*par).sample_rate,
             channels: (*par).ch_layout.nb_channels,
+            video_delay: (*par).video_delay,
             ..Default::default()
         }
     };
@@ -644,7 +649,9 @@ fn side_data(par: *const sys::AVCodecParameters, t: sys::AVPacketSideDataType) -
 /// The first `n` native-endian 32-bit words of `bytes`, if it has them.
 fn words(bytes: &[u8], n: usize) -> Option<Vec<u32>> {
     let words: Vec<u32> = bytes
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .take(n)
         .map(|w| u32::from_ne_bytes([w[0], w[1], w[2], w[3]]))
         .collect();
@@ -2746,7 +2753,9 @@ pub(crate) fn swscale_rgb48(
             .get(y * stride..y * stride + 6 * w)
             .ok_or_else(refused)?;
         out.extend(
-            row.chunks_exact(2)
+            row.as_chunks::<2>()
+                .0
+                .iter()
                 .map(|b| u16::from_le_bytes([b[0], b[1]])),
         );
     }
@@ -2863,6 +2872,15 @@ pub(crate) fn skip_nonref(dec: &mut ff::codec::context::Context, skip: bool) {
     // SAFETY: `dec` owns a live AVCodecContext, whose `skip_frame` may be
     // set between packets. The value is one our headers define.
     unsafe { (*dec.as_mut_ptr()).skip_frame = v };
+}
+
+/// The decoder's `has_b_frames`: how many frames it holds back to put
+/// them in presentation order, which it may raise as it decodes; 0 while
+/// its frames come out in the order they go in.
+pub(crate) fn has_b_frames(dec: &ff::codec::context::Context) -> i32 {
+    // SAFETY: `dec` owns a live AVCodecContext; a plain integer field,
+    // read through the pointer.
+    unsafe { (*dec.as_ptr()).has_b_frames }
 }
 
 /// Copy a hardware frame into system memory (NV12 / P010) in buffers of

@@ -9,12 +9,22 @@
 //! does an export's end, whose job holds its device's drop (F046).
 //!
 //! In its own test binary, so that the other kittests' rendering doesn't
-//! share its steps' time. Two cases are binaries of their own for the
+//! share its steps' time. Six cases are binaries of their own for the
 //! same reason: a camera's file opened, treated as equirect and stitched
 //! again (tests/never_blocks_camera.rs, since M3.11's post round, when
-//! beside this binary's three tests its steps took up to 279 ms), and a
-//! pair the lock refused, with the export window showing the export's
-//! refusal of it (the M3.11 review's R1, tests/never_blocks_refused.rs).
+//! beside this binary's three tests its steps took up to 279 ms); a pair
+//! the lock refused, with the export window showing the export's refusal
+//! of it (the M3.11 review's R1, tests/never_blocks_refused.rs); the
+//! Stitch pane's Measure seam and Estimate distance run to their lines
+//! (M3.13, tests/never_blocks_seam.rs), whose drawing and decoding beside
+//! this binary's tests took the Stitch pane test's undo step past the
+//! bound; the Stitch pane's Profile line over a slow stitch profile
+//! directory (M3.16, tests/never_blocks_profile.rs), which M3 plan
+//! amendment 14 put in a binary of its own for that cause; and the Stitch
+//! pane's Exposure line over a slow exposure analysis (M3.15,
+//! tests/never_blocks_exposure.rs) and an .insv beside its LRV with the
+//! proxy toggled off and on (M3.14, tests/never_blocks_proxy.rs), both
+//! for the same cause.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

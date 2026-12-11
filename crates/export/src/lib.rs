@@ -16,6 +16,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod analysis;
 mod audio;
 pub mod check;
 pub mod encoder;

@@ -83,14 +83,17 @@ only the protocol.
 ## The skill
 
 `spherecut agents install-skill` installs an [Agent Skills](https://agentskills.io)
-`SKILL.md` with four recipes: find where a moving subject is over time,
-validate a 360 export, find why a file stutters, and reframe a clip into
-a flat video (which needs a write root). Claude Code reads
+`SKILL.md` with five recipes: find where a moving subject is over time,
+validate a 360 export, find why a file stutters, reframe a clip into a
+flat video (which needs a write root), and fine-tune a camera's stitch
+(which needs a write root too). Claude Code reads
 `~/.claude/skills`; Codex, Gemini CLI and Copilot CLI read
 `~/.agents/skills`. The skill's text is
 `crates/agent/skill/spherecut/SKILL.md`; a test replays each recipe on
 synthetic media (`crates/agent/tests/recipes.rs`), the fourth through
-a project, a draft render, `compare` and the whole render.
+a project, a draft render, `compare` and the whole render, the fifth
+from a synthetic `.insv` drawn under the X5's row through `project`
+create, `look` with mode `seam`, `set_stitch` and a draft render.
 
 ## Setting up each client
 
@@ -304,29 +307,60 @@ when a call gives `output` and `project` when it gives `create`, as are
   24 of one time), `sphere` (the equirect under a labelled 30° grid),
   `cube` (six faces), `sheet` (a small tile a time over the clip, or
   `count` times between two), `raw` (the picture as coded, each video
-  stream side by side, for footage not yet stitched). `times` up to 24,
+  stream side by side, for footage not yet stitched), `seam` (a
+  camera's pair, or a project of one: lens A, lens B and their
+  difference × 4 at both side seams and both poles, twelve tiles a
+  time, two times at most, with the seam's numbers; each lens tile is
+  black where its lens doesn't see, so outside the band both lenses
+  see the difference is one lens's picture × 4, mostly white, where
+  the Stitch pane's Seam difference view, debug mode 7, is black). `times` up to 24,
   `size` 64 to 4096 (768 by default, 1568 at most inline), `format`
   `jpeg` or `png`, `seek` `exact` or `keyframe`, `output`,
-  `assume_equirect`. A camera's two-lens file (an Insta360 `.insv`
-  whose calibration reads, as probe's `lenses` and `geometry` fields
-  say when both are present) is stitched on the GPU (M3.7): `view`,
+  `assume_equirect`. In mode `seam` each tile also gives its `place`
+  (`right`, `left`, `up` or `down`) and what it `shows` (`lens_a`,
+  `lens_b` or `difference`), and `seams` gives each time's `time` and
+  `seam`: the `tier` it is read at, `misregistration_px` (in the
+  source's pixels, over the bins with information, which the `line`
+  counts when fewer than the valid ones) and `misregistration_strip_px`,
+  `source_px_per_deg`, `terms_deg` and `term_se_deg` (a0, a1, b1, a2,
+  b2, c0, c1, d1, in degrees), `rest_rms_deg`, `valid_bins`,
+  `informed_bins`, `median_ncc`, `log_gain`, `step_ev` and
+  `step_ev_luma`, `dominant` (the name of the largest term that stands
+  clear of twice its standard error, or `rest` where what the terms
+  leave is larger, once it reaches 0.03°; null otherwise),
+  `hint` (its `words`, the tune `field` that undoes it and the
+  `change` to it, or null), and `line` and `hint_line`, the reading in
+  words; a number that isn't finite is null. `view`, `views` and
+  `assume_equirect` are refused in mode `seam`. A camera's two-lens
+  file (an Insta360 `.insv` whose calibration reads, as probe's
+  `lenses` and `geometry` fields say when both are present) is
+  stitched on the GPU (M3.7): `view`,
   `sphere`, `cube` and `sheet` draw the stitch, one view a tile, its
   `decode` lens 0's; `raw` shows each lens's track as coded, and
   `assume_equirect` reads the file as one equirect (its first lens).
-  One with no calibration is shown as its lenses, raw, in every mode,
-  with the `no_calibration` warning: a tile for each lens at each time,
-  so 12 `times` or `count` at most. So is one whose camera the table of
-  cameras refuses to stitch, with the `not_stitchable` warning, which
-  gives the table's reason. `seek` `keyframe` lands lens 0 on
-  its keyframe and decodes lens 1 exactly to that time, so the two
-  always show one time. With `project` in place of `file`, the tiles
-  are the project's render: its frames at the times, which are the
-  render's (0 is its first frame, `"12f"` its frame 12), rendered as
-  the export renders them (`frame --project`), in `mode` `view` or
-  `sheet` (12 over the render by default). Each tile gives `time`, the
-  render's, and `source`, the media's. `view`, `views`, `seek` and
-  `assume_equirect` are refused there: a view of the source is a look
-  at the project's media file.
+  One with no calibration is shown as its lenses, raw, in every mode
+  but `seam`, with the `no_calibration` warning: a tile for each lens
+  at each time, so 12 `times` or `count` at most. So is one whose
+  camera the table of cameras refuses to stitch, with the
+  `not_stitchable` warning, which gives the table's reason. Mode
+  `seam` refuses both at `mode`, as it refuses a file that is no
+  camera's pair: there is no stitch to measure. That refusal says what
+  such a file is, as `view` would, and sends it where it can be seen:
+  a tagged equirect to `view`, `sphere` or `sheet`, anything else (an
+  LRV, a file with no spherical metadata, a GoPro or DJI pair) to
+  `raw`. `seek` `keyframe`
+  lands lens 0 on its keyframe and decodes lens 1 exactly to that
+  time, so the two always show one time. With `project` in place of
+  `file`, the tiles are the project's render: its frames at the
+  times, which are the render's (0 is its first frame, `"12f"` its
+  frame 12), rendered as the export renders them (`frame --project`),
+  in `mode` `view`, `sheet` (12 over the render by default) or
+  `seam`, whose pair is the project's own, its stitch and gains as the
+  project has them, so that a `set_stitch` is seen at the next look (a
+  project of one equirect is refused). Each tile gives `time`, the
+  render's, and `source`, the media's, as does each of seam's `seams`.
+  `view`, `views`, `seek` and `assume_equirect` are refused there: a
+  view of the source is a look at the project's media file.
 - **`analyze`**: a measure over time in `buckets` (50 by default, up to
   200), between `from` and `to`. `kind`: `timing` (packets only: frame
   durations, `vfr`, duplicate timestamps, gaps and frames missing,
@@ -389,8 +423,12 @@ when a call gives `output` and `project` when it gives `create`, as are
   path to go on with.
 - **`edit`**: `edits` (up to 1000) applied in order to the project at
   `file`, all or none, as one undo step labelled `label` (by default the
-  first op's name, "Set trim", or "N edits"); the user's Edit menu shows
-  it as the agent's. Ops and fields are the project file's, ids are
+  first op's name, "Set trim" or "Apply profile", or "N edits"); the
+  user's Edit menu shows it as the agent's. Ops and fields are the
+  project file's but one, the server's own `apply_profile`, which takes
+  `media` and `path`: a stitch profile the server reads beneath the
+  roots and applies as one step, its tune, and its geometry if it has
+  one, with the profile named as provenance (Projects). Ids are
   `project`'s, and times are as above, frames at the clip's media's rate
   (a target's own media for its path, the sequence's for `add_clip`'s
   `at`). `add_media` takes only `path`, probed beneath the roots, as
@@ -399,7 +437,22 @@ when a call gives `output` and `project` when it gives `create`, as are
   the agent may undo it; `if_revision` refuses the edit
   (`stale_revision`) unless the project is still at that revision, and
   `dry_run` checks it all and saves nothing. A refused edit is
-  `bad_edit` at `edits[i]`, its op and rule in the message.
+  `bad_edit` at `edits[i]`, its op and rule in the message; a refused
+  `apply_profile` is that, or `bad_argument` at `edits[i]` for one
+  that doesn't read as `{op, media, path}` or a geometry beside
+  another edit of its media but `set_caps`, or `bad_profile`,
+  `io_error` or a roots code at `edits[i].path` (`outside_roots`,
+  `not_found`, `not_a_file`, `not_a_folder` for a path through a
+  file, or `bad_argument` for an empty or overlong path).
+  A `set_stitch` with `gains` `{"mode": "auto"}` alone keeps the
+  gains as they were (its step, "Set stitch", changes nothing else
+  unless it sets a `tune` too) and gives `job`, the exposure match's
+  id, which `job` follows to one more step, "Exposure match", or to
+  `stale_basis`; `dry_run` checks the edit, not the job queue, and
+  starts nothing; two in one call, one beside another edit of that
+  media's gains, or one of a media the project doesn't hold yet (one
+  an `add_media` of the same call adds among them) are
+  `bad_argument`, and a full queue `busy`, before anything is saved.
 - **`undo`**: takes back the last step, or with `redo` puts back the
   last one undone, if the agent made it: a step of the user's is
   `not_top`, and a project written by something else since its history
@@ -421,6 +474,9 @@ when a call gives `output` and `project` when it gives `create`, as are
   followed, a link included. `spherecut call` refuses `render` and
   `job`: a render ends with its server, so it would end with the call;
   `spherecut render --json` is the same export.
+  It refuses an `edit`'s `set_stitch` with `gains` `{"mode": "auto"}`
+  alone too (`bad_argument` at `edits[i].gains`), whose exposure
+  match is a job.
 - **`job`**: a render's `state` (`queued`, `running`, `finishing`,
   `done`, `failed`, `cancelled`), `frames: {done, total}`, `fps`,
   `seconds_left`, the encoder and any `fallback`; once `done`, its
@@ -442,9 +498,24 @@ when a call gives `output` and `project` when it gives `create`, as are
   The last 16 finished jobs are kept. An id from another server (one
   that has ended, or another that is running) is `job_lost`; one of
   this server's that it no longer keeps, or never gave, is
-  `not_found`. When the server ends, its renders are cancelled;
+  `not_found`. When the server ends, its jobs are cancelled;
   a file a killed server left is removed by the next render in that
   folder.
+  An exposure match's `job` is its `state`, `kind` `"exposure_match"`,
+  its `file` and `media`, `samples: {done, total}` and
+  `frames_decoded`, with no `check`: `ahead` while queued; once
+  `done`, the project's `revision` and the step's `label`, "Exposure
+  match", `warnings` where its step's save had any, and
+  `history_reset: true` where the project's history no longer matched
+  it, so that the step began a fresh one; once `failed`, its `error`
+  (`stale_basis`, `decode_failed`, `lenses_apart`, `not_equirect`,
+  `render_failed`, `bad_edit` where no frame gave enough samples to
+  measure, a code of the project's load or save, `project_locked`,
+  `changed_on_disk`, `not_found` and `io_error` among them, or
+  `internal`, which a job whose code panics gives too, the worker
+  going on to the next); once `cancelled`, `"recorded": "nothing"`.
+  One job runs at a time and 4 wait, renders and exposure matches
+  alike.
 - **`compare`**: how alike `file` is to `against_file` (a video of the
   same size) or to `against_project`'s render (rendered at `file`'s
   size, refused when its shape differs), at `times` (file time, up to
@@ -501,7 +572,9 @@ the project's, as the window's save records it, so the folder moved
 with its clips keeps them. `project` with `part: "edits"` is the edit
 reference: every op, what it does, and an example that applies to the
 ids it names; the ops and their fields are the project file's (D47 and
-`docs/design/m2-plan.md` sections 3 to 5 have the format).
+`docs/design/m2-plan.md` sections 3 to 5 have the format) but the last,
+`apply_profile`, the server's own, which reads a stitch profile and
+records the edit it stands for.
 
 **The files beside a project.** `trip.spherecut` has two hidden files
 beside it that Spherecut makes and nothing else should touch:
@@ -548,6 +621,10 @@ provisional and the table's is settled, or provisional on other
 evidence, which may be older than the project's; else null), the
 `tune`, the `gains`' `mode` (`off`, `fixed` or `auto`) and the
 `profile`'s name or null. The
+`gains` carry `"stale": true` beside an `auto` mode whose track was
+measured at lens angles or a stitch distance the tune no longer has;
+an agent gets an `auto` track by `edit`'s `set_stitch` with `gains`
+`{"mode": "auto"}` alone, and `create` keeps a camera's gains `off`. The
 calibration's raw strings and an `auto` gains' samples stay in the
 file, and the camera's words reach a result only as fields (Untrusted
 text). A camera's two EAC tracks (a GoPro MAX file) are
@@ -568,9 +645,10 @@ table's words, its `next` to look at the project's media file to see
 its lenses); `check` and `look` of
 the file itself give the table's words for why it isn't stitched, and
 never that it has no calibration, nor that `frame` and `look` stitch
-it. Three ops change a source: `set_source`,
-`set_stitch` (the tune, the gains or both) and `set_caps` (the nadir
-and zenith caps). Since M4.7 (schema 4, D110) `set_stabilize` sets a
+it. Four ops change a source: `set_source`,
+`set_stitch` (the tune, the gains or both), `set_caps` (the nadir
+and zenith caps) and `apply_profile` (a stitch profile). Since M4.7
+(schema 4, D110) `set_stabilize` sets a
 media's stabilisation, the `stabilize` block that `project` gives for
 each media: `mode` (`off`, `lock`, `follow` or `free`), `smoothing_s`,
 `heading_offset_deg`, `max_correction_deg` (or null), `reference_s`
@@ -603,7 +681,19 @@ from the project file by a client that can read it, whose `calibration`,
 file holds (`calibration_mismatch`, at the part that differs, names what
 does) and whose `front_track`, `geometry`, `tune`, `gains` and `profile`
 are the client's to change. An agent never makes a calibration: the
-server reads it from the file, or checks the one sent against it. Since
+server reads it from the file, or checks the one sent against it.
+`apply_profile` applies a stitch profile saved in Spherecut's window
+for that camera (its make, model and serial alike; the firmware isn't
+compared, and another camera's is `bad_edit`, naming the part that
+differs): its tune, the gains left as they are, and its geometry too
+when it holds one, as one `set_source` then, which comes with no other
+edit of that media in the call but `set_caps` (its caps sit on the
+media, not in the source). The profile's name and its file's hash are
+kept in the source's `profile` as provenance, so editing or deleting
+the file later changes nothing; a stitch profile saved for another
+calibration of the camera applies with `other_calibration`.
+`set_stitch` with a `tune`,
+and a whole `set_source`, still set the `profile` or clear it. Since
 M3.11 `look`, `compare`, `check` and `render` render a project whose
 clip's media is a camera's two fisheye lenses stitched by its stored
 source, as the window and `spherecut render` do, and refuse what the
@@ -625,6 +715,34 @@ takes for one (`not_yet` until M3.18, in the EAC pair's words: `look`
 at its file with `mode` `raw`). Each is refused before any picture or
 job.
 
+**A stitch profile, by its path.** An agent reaches a stitch profile
+only by a path beneath a read root, or beneath the write root, which is
+read from too (D45), and Spherecut's config folder only when a root
+holds it: a `--read-root` or `--write-root` you name in it or above
+it, or, with no `--read-root`, the working directory (the default read
+root) when the server starts in it or a folder above it, as one
+started in your home folder does. To keep the folder out of reach,
+start `spherecut mcp` in the project's folder, one neither in the
+config folder nor above it, with a write root that doesn't hold the
+config folder either, or name read and write roots that don't hold it.
+The window keeps a camera's stitch profiles in
+`~/.config/spherecut/stitch/<make>-<model>-<serial>/<name>.json`
+(`$XDG_CONFIG_HOME/spherecut/stitch` when that is set), so to let an
+agent apply one, start `spherecut mcp` with
+`--read-root /home/you/.config/spherecut/stitch` (a folder that must
+exist: a root that isn't one stops the server) beside `--allow-write
+--write-root DIR` for the project's folder (`edit` opens its project
+beneath the write root), and give the profile's path absolute: a
+`--read-root` replaces the working directory as the default, and a
+relative path is read under the first read root. `project` with
+`create` applies no default stitch profile: the window marks its
+default in the camera's folder there, which a root holds only when you
+name it or a folder above it, or start the server with no
+`--read-root` in it or a folder above it (your home folder, say), and
+applying one would mean opening that folder whether or not a root
+holds it; the folder's name has the camera's serial, which the summary
+never gives.
+
 **The window's actions that aren't edits**, and what an agent does
 instead:
 
@@ -642,6 +760,15 @@ instead:
 | The Info and Files panes | `probe` |
 | The Doctor pane | `doctor` |
 | The window's edits of a camera's media (M3.10): "Stitch it" (the notice's button), "Treat as equirect" (the Edit menu), and in the Stitch pane Swap lenses, the table's geometry (its button, or the notice's "Use it"), Advanced's switches (the canvas map, the stored angles' Euler axes, order, signs and roll offset, the turn axis, the translation, upright, the generation and the V6 reading; its binding is Swap lenses), a lens's numbers, the seam width and the distance | `edit` with `set_source`: `{"kind": "camera"}` for Stitch it, `{"kind": "equirect"}` for Treat as equirect, and the `dual_fisheye` source sent whole with its `geometry` changed for Swap lenses (the other `binding`), the table's geometry and each of Advanced's switches (that one convention changed; for Swap lenses and Advanced's switches the window also sets the geometry's `status` to `user` and an `evidence` that names the change, "… in the Stitch pane, over the geometry stored before (…)"); `set_stitch` with the whole `tune` for a lens's numbers, the seam width (twice `feather_deg`) and the distance (`q_per_m`, 1 over the metres) |
+| Alt-drag in the viewer near the seam, which turns lens B (M3.13) | `edit` with `set_stitch` and the whole `tune`, lens B's `ypr_deg` (`lenses[1]`) changed |
+| Shift+Alt with a vertical drag near the seam, which changes the distance | `set_stitch` with the whole `tune`, its `q_per_m` changed |
+| The Stitch pane's Measure seam | `look` with `mode: "seam"`: its `seams` give the numbers and the hint |
+| The Stitch pane's Estimate distance | No one tool: `look` with `mode: "seam"`, then `set_stitch` with the whole `tune` and `q_per_m` stepped, looking again while a0 ("scale or distance", whose hint's `field` is `q_per_m`, with no `change`) falls; or the window |
+| In the Stitch pane, the Profile line: Apply… (M3.16) | `edit` with `apply_profile` and the stitch profile's path beneath a read root |
+| The Profile line's Save profile as… and Use for this camera | None: they write the camera's stitch folder, not a project |
+| A camera's file opened as a new project with its camera's default stitch profile | None: `project` with `create` applies no profile; `edit` with `apply_profile` after it |
+| The Stitch pane's Exposure line: Off, Fixed, Match now, Auto (M3.15) | `edit` with `set_stitch` and `gains` (Off, a whole Fixed, or a whole Auto track) |
+| The Exposure line's Analyse, the rerun after a quiet second, and a new camera project's analysis | `edit` with `set_stitch`'s `gains` `{"mode": "auto"}` alone in a server, which starts a `job`; `job` waits for it or cancels it (Cancel); `spherecut call` refuses the form; `project` with `create` keeps the gains `off` |
 | The overlay (F3), Settings (anisotropic filtering among them), the sphere overview, the equirect preview, View ▸ Raw lenses, the Stitch pane's seam view, loop (Ctrl+L), the panes' layout, Help, Quit | None: they change no project and no file |
 
 Each milestone's review checks this list against the window until M5's
@@ -672,7 +799,7 @@ the agent as fields do, as a backstop. The codes:
 | `unsupported_container` | Empty, or not MP4, MOV, Matroska or WebM |
 | `no_video` | No video stream where one is needed |
 | `no_audio` | No audio stream, for `analyze audio` |
-| `not_equirect` | A view of a file that isn't a tagged equirect; `next` says `raw` or `assume_equirect`. Or `look`, `compare`, `check` or `render` of a project whose clip's media the export won't render as the project holds it, before any picture or job: an equirect source on a file of two or more video streams of one size, but one probe takes for a GoPro EAC pair (`not_yet`), said by what the file is (a camera's pair that stitches, the message naming the window's Stitch it and `set_source`; a pair with no calibration a stitch reads, or streams of no camera's pair, `next` saying to look at the file with `mode` `raw`); a camera Spherecut's table of cameras won't stitch (in the table's words), for which `next` says to look at the project's media file to see its lenses; or a camera's pair whose lenses the frame lock refuses, naming the field in which they differ, whose `next` says to look at the file with `mode` `raw` (`look` of the file itself stitches it) |
+| `not_equirect` | A view of a file that isn't a tagged equirect; `next` says `raw` or `assume_equirect`. Or `look`, `compare`, `check` or `render` of a project whose clip's media the export won't render as the project holds it, before any picture or job: an equirect source on a file of two or more video streams of one size, but one probe takes for a GoPro EAC pair (`not_yet`), said by what the file is (a camera's pair that stitches, the message naming the window's Stitch it and `set_source`; a pair with no calibration a stitch reads, or streams of no camera's pair, `next` saying to look at the file with `mode` `raw`); a camera Spherecut's table of cameras won't stitch (in the table's words), for which `next` says to look at the project's media file to see its lenses; or a camera's pair whose lenses the frame lock refuses, naming the field in which they differ, whose `next` says to look at the file with `mode` `raw` (`look` of the file itself stitches it). Or an exposure match's job (an Auto `set_stitch`) whose analysis refuses the media, in its words ("the pair can't be analysed: ..."): a camera's pair it won't measure, and for now also a master it can't probe or whose timing tables it can't read, tracks that name one stream twice, or a source that makes no rig |
 | `damaged` | Cut short or corrupt where the call needed it |
 | `decode_failed` | A frame or stream that won't decode, or no decoder for it here |
 | `render_failed` | The GPU failed to render, or ran out of memory |
@@ -682,8 +809,8 @@ the agent as fields do, as a backstop. The codes:
 | `output_exists` | Something is already at `output`; nothing is replaced |
 | `cursor_stale` | The folder changed between pages; start again without `cursor` |
 | `timed_out` | The call ran past 50 s; `next` says how to ask for less |
-| `busy` | Too many calls waiting already, or 4 renders; call again |
-| `cancelled` | The call was cancelled; the client gets no response for it (a cancelled render's `state`, too) |
+| `busy` | Too many calls waiting already, or 4 jobs, renders or exposure matches; call again |
+| `cancelled` | The call was cancelled; the client gets no response for it (a cancelled job's `state`, a render's or an exposure match's, too) |
 | `internal` | Spherecut's fault, not the agent's |
 | `bad_edit` | An edit the project's rules refuse, at `edits[i]`: its op and the rule (`limit`, `in_use`, `not_found` and so on) are in the message; nothing was saved |
 | `calibration_mismatch` | A `set_source` whose whole `dual_fisheye` source has a calibration, lens tracks, or camera model or firmware other than its media's file holds, at `edits[i].source.calibration`, `.tracks` or `.camera`: what differs is in the message, and `next` names the camera form or the part as the project file holds it; for a file that holds no calibration a stitch reads, at `.calibration`, `next` says to keep it `equirect`; nothing was saved |
@@ -696,18 +823,20 @@ the agent as fields do, as a backstop. The codes:
 | `not_project` | Not a Spherecut project; it was left as it was |
 | `bad_project` | A project that doesn't read: malformed, or breaking a rule |
 | `newer_schema` | A project saved by a newer Spherecut |
-| `io_error` | Reading or writing a project or a render's file failed partway (the disk, a permission); nothing was saved (a save that put the file in place but couldn't flush its folder succeeds, with `not_flushed`) |
+| `io_error` | Reading or writing a project, a stitch profile or a render's file failed partway (the disk; for a project or a render's file, a permission too: a stitch profile the agent may not read is `not_found`, as the roots refuse it); nothing was saved (a save that put the file in place but couldn't flush its folder succeeds, with `not_flushed`) |
 | `media_missing` | A project's media file isn't there, or isn't beneath the roots |
 | `media_changed` | A project's media file isn't the one it was made with: its size or first MiB differ |
 | `not_yet` | `look`, `compare`, `check` or `render` of a project whose clip's media is a GoPro EAC pair (`eac_pair`; or an `equirect` source on a file probe takes for one, `layout` `gopro_eac`, in the same words): stitched rendering of a GoPro EAC pair arrives in M3.18; `next` says to `look` at the file with `mode` `raw`. A camera's two fisheye lenses (`dual_fisheye`) render stitched since M3.11 |
 | `no_space` | The output's disk hasn't room for the render, with both numbers |
-| `job_lost` | A job of another server (one that has ended, or another running); render again |
+| `job_lost` | A job of another server (one that has ended, or another running), a render or an exposure match, which went with it; render again, or send the Auto `set_stitch` again |
 | `cannot_export` | A render the project can't make: its output isn't a preset, or its trim has no frames, or a camera's pair ends at or before the trim's start (naming the lens that ends it). The export's own refusal of a source it won't render is this code too (an equirect source on a file of two or more video streams of one size, a camera the table of cameras won't stitch, a camera's pair whose lenses the frame lock refuses, naming the field in which they differ, or a GoPro EAC pair); `render` refuses each of these first, before any job, as `not_equirect` (`not_yet` for the EAC pair, and for an equirect source on a file probe takes for one) in the same words, so a job's `cannot_export` carries them only where the export itself reaches them |
 | `no_encoder` | No encoder here for the project's codec |
 | `hw_unavailable`, `hw_unsupported`, `hw_failed` | A render's hardware encoder isn't there, turned the job down, or failed, with nothing to fall back to |
 | `encode_failed`, `mux_failed`, `metadata_failed`, `check_failed` | A render's stage failed: the encoder, the muxer, the metadata boxes, the finished file's checks |
-| `lenses_apart` | A render of a camera's pair whose two lenses' frames weren't at one time where the render joins them; the message gives the pair and both times |
+| `lenses_apart` | A render or an exposure match of a camera's pair whose two lenses' frames weren't at one time where it joins them: a render's message gives the pair and both times, an exposure match's the lens and its clip time |
 | `no_imu` | `analyze telemetry` of a file with no IMU Spherecut can read: no Insta360 trailer, no IMU record, a camera whose IMU was never measured, or a record that doesn't read, said in the message (M4.9) |
+| `bad_profile` | A stitch profile `apply_profile` can't apply, at `edits[i].path`: not JSON, another format, a newer profile schema, a key unknown or missing, a name that isn't its file's or that no stitch profile may have, a malformed calibration hash, a geometry neither fitted nor the user's, or over 1 MiB (camera's `MAX_BYTES`); the message says which, in words that quote nothing of the file; it is never applied, and a dry run refuses it too |
+| `stale_basis` | An exposure match (`edit`'s `set_stitch` with `gains` `{"mode": "auto"}`) whose media changed after its edit: its tune's lens angles or stitch distance, its tracks, front track, calibration or geometry, or its gains, or the media is gone or no longer a camera's pair; the message says which; nothing was recorded. A job whose media changed while it waited (a second Auto queued behind a first that recorded its track, say) fails at once, having decoded nothing; one whose media changed while it measured fails once measured. `next` goes by what changed: gains set meanwhile, by another exposure match or an edit, are left as they are, and `project` shows them; for a tune or pair that changed, the Auto edit again measures it anew |
 
 How the codes of media and render (the CLI's `--json`, D27, and
 `docs/cli-json.md`) become these:
@@ -761,6 +890,7 @@ and says what it left out or doubts. The tools' own codes:
 | `history_not_saved` | `edit`, `undo` | The project was saved but its history wasn't: `undo` can't take the step back |
 | `not_flushed` | `project`, `edit`, `undo` | The project was saved, but its folder couldn't be flushed to disk after: the change stands, so don't make it again, though a crash before the disk catches up could lose it |
 | `outside_trim` | `edit` | Keys or markers the edits left outside the clip's trim, which no render shows |
+| `other_calibration` | `edit` | `apply_profile` of a stitch profile saved for another calibration of the same camera (a factory recalibration): applied all the same, the message naming both calibration hashes; in a dry run too |
 | `no_imu` | `edit` | `set_stabilize` to a mode other than `off` on a camera's pair whose file has no IMU Spherecut can use: no Insta360 trailer, no IMU record, or a camera whose IMU was never measured, said in the message. Decided from the trailer's index, never by reading the samples, once a call for each media. The edit stands; frames are shown as at `off` (M4.7) |
 | `sheet_left_out` | `compare` | `sheet` was asked for, but the video's shape leaves its tiles too small to label |
 
@@ -822,7 +952,7 @@ test; a test checks that each is listed here.
 | `ERROR_CHARS` | 500 | an error's JSON |
 | `CHECK_BYTES` | 2 KiB | a `check` result; passed rules' messages, then advice, give way |
 | `SPEED_TIME` | 5 s | doctor's `speed` decodes for at most this |
-| `MAX_TILES` | 24 | tiles in one `look`: times × views, × 6 for cube, × streams for raw (a camera's pair with no calibration, or one the table of cameras refuses to stitch: × its 2 lenses, in every mode) |
+| `MAX_TILES` | 24 | tiles in one `look`: times × views, × 6 for cube, × 12 for seam, × streams for raw (a camera's pair with no calibration, or one the table of cameras refuses to stitch: × its 2 lenses, in every mode but seam, which refuses it) |
 | `IMAGE_DEFAULT_EDGE` | 768 px | `look`'s long edge by default |
 | `IMAGE_MAX_EDGE` | 1568 px | the longest edge inline |
 | `IMAGE_LIMIT_EDGE` | 4096 px | the longest edge at all, to a file |
@@ -845,11 +975,11 @@ test; a test checks that each is listed here.
 | `HISTORY_STEPS` | 50 | the newest steps the `history` part gives |
 | `SUMMARY_MARKERS` | 20 | markers the summary lists |
 | `LOCK_WAIT` | 2 s | how long a call waits for another call's hold of a project; the window's is never waited for |
-| `QUEUED_RENDERS` | 4 | renders waiting behind the one running; one more is `busy` |
+| `QUEUED_RENDERS` | 4 | jobs, renders or exposure matches, waiting behind the one running; one more is `busy` |
 | `FINISHED_JOBS` | 16 | finished jobs `job` reports on |
 | `JOB_WAIT` | 45 s | the longest `job` `wait` |
 | `JOB_WAIT_MARGIN` | 2 s | a wait ends this long before its call's deadline |
-| `CANCEL_WAIT` | 2 s | how long `cancel` waits for the render and its file to go |
+| `CANCEL_WAIT` | 2 s | how long `cancel` waits for a job to stop (a render's file to go) |
 | `COMPARE_TIMES` | 24 | times in one `compare` |
 | `COMPARE_COUNT` | 8 | times `compare` spreads by default |
 | `SHEET_ROWS` | 4 | worst times `compare`'s `sheet` shows |

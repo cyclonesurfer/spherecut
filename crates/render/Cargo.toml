@@ -26,6 +26,8 @@ naga.workspace = true
 proptest.workspace = true
 serde_json.workspace = true
 spherecut-boundary.workspace = true
+# Section 17's test 4 writes a real stitch profile (M3 plan 17).
+spherecut-camera.workspace = true
 spherecut-media.workspace = true
 # tests/stabilize.rs's trajectories and their `S` (M4.8's GPU rung).
 spherecut-motion.workspace = true

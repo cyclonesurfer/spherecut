@@ -63,6 +63,22 @@ impl DecoderSetting {
     }
 }
 
+/// The proxies setting (M3 plan 15): whether an Insta360 master plays its
+/// LRV in its place. [`Proxies::WhenPresent`] is the default, Pat's
+/// answer to the plan's question 3 (2026-12-04). The setting is the
+/// viewer's, kept with the other settings, and never the project's (D68):
+/// a project made with proxies on is the master's.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Proxies {
+    /// The master always plays.
+    Off,
+    /// A master's LRV plays in its place when one is beside it and
+    /// verified as its copy.
+    #[default]
+    WhenPresent,
+}
+
 /// What the app keeps between runs (eframe persistence). A field a
 /// stored copy lacks takes its default, and one out of range is brought
 /// into it ([`Settings::sanitized`]).
@@ -83,6 +99,9 @@ pub struct Settings {
     /// Video this much ahead of the audio, behind it when negative
     /// ([`PlayerConfig::av_offset_ms`]).
     pub av_offset_ms: i32,
+    /// Plays an Insta360 master's LRV in its place when one is beside it
+    /// and verified (M3 plan 15).
+    pub proxies: Proxies,
 }
 
 impl Default for Settings {
@@ -96,6 +115,7 @@ impl Default for Settings {
             decoder: DecoderSetting::Auto,
             gpu_slots: config.gpu_slots,
             av_offset_ms: config.av_offset_ms,
+            proxies: Proxies::WhenPresent,
         }
     }
 }
@@ -146,16 +166,28 @@ pub fn window(s: &mut AppState, ctx: &egui::Context) {
                 .show(ui, |ui| changed |= rows(s, ui));
             ui.separator();
             if ui.button("Restore defaults").clicked() {
-                s.settings = Settings {
-                    last_dir: s.settings.last_dir.clone(),
-                    ..Settings::default()
-                };
+                restore_defaults(s);
                 changed = true;
             }
         });
     s.settings_open = open;
     if changed {
         s.apply_settings();
+    }
+}
+
+/// Restore defaults: every setting back to its default but the last
+/// folder; where that turns proxies on, what the lookup found of the
+/// file's LRV is said, as the Proxies row and the View menu's toggle say
+/// it (`proxy::ask`; the M3.14 fix round's L15).
+pub(crate) fn restore_defaults(s: &mut AppState) {
+    let was = s.settings.proxies;
+    s.settings = Settings {
+        last_dir: s.settings.last_dir.clone(),
+        ..Settings::default()
+    };
+    if was == Proxies::Off && s.settings.proxies == Proxies::WhenPresent {
+        crate::proxy::ask(s);
     }
 }
 
@@ -257,6 +289,25 @@ fn rows(s: &mut AppState, ui: &mut egui::Ui) -> bool {
     ui.label("Overlay");
     changed |= ui.checkbox(&mut set.overlay, "Shown (F3)").changed();
     ui.end_row();
+
+    ui.label("Proxies");
+    let mut proxies = set.proxies == Proxies::WhenPresent;
+    let asked = ui
+        .checkbox(&mut proxies, "Play the LRV when present")
+        .changed();
+    if asked {
+        set.proxies = if proxies {
+            Proxies::WhenPresent
+        } else {
+            Proxies::Off
+        };
+    }
+    changed |= asked;
+    // Turned on, the toggle says what it found of the file's LRV.
+    if asked && proxies {
+        crate::proxy::ask(s);
+    }
+    ui.end_row();
     changed
 }
 
@@ -337,5 +388,155 @@ mod tests {
         assert_eq!((c.gpu_slots, c.av_offset_ms), (6, 25));
         s.apply(&mut c, false);
         assert_eq!(c.cache, CacheBudget::Bytes(300 * MIB));
+    }
+
+    /// The app on lavapipe with no file open, as `proxy`'s lib tests make
+    /// it.
+    fn app() -> crate::app::SpherecutApp {
+        use std::sync::{Arc, OnceLock};
+
+        use spherecut_media::backend::FfmpegBackend;
+        use spherecut_render::{AdapterChoice, Gpu};
+
+        use crate::app::{AppParts, DoctorRun, DoctorState, SpherecutApp};
+
+        static GPU: OnceLock<Gpu> = OnceLock::new();
+        let gpu = GPU.get_or_init(|| Gpu::headless(&AdapterChoice::Cpu).expect("lavapipe"));
+        let mut app = SpherecutApp::new(AppParts {
+            gpu: gpu.clone(),
+            backend: Arc::new(FfmpegBackend::new()),
+            clock: Arc::new(spherecut_core::SystemClock::new()),
+            audio: None,
+            repaint: None,
+            config: PlayerConfig::default(),
+            doctor: DoctorRun::Never,
+            list_dirs: false,
+            settings: Settings::default(),
+            cache_override: None,
+            tree: None,
+            open: Vec::new(),
+        });
+        app.state.doctor = DoctorState::Lost;
+        app
+    }
+
+    /// [`restore_defaults`] (the M3.14 fix round's L15), reaching
+    /// `proxy::ask`: with proxies off, the player on a master and the
+    /// lookup's LRV for it missing, Restore defaults turns them on, keeps
+    /// the last folder and says what the lookup found, the ProxyMissing
+    /// note the row's and the View menu's toggle give; with proxies on
+    /// already it says nothing, as the row turned on again says nothing.
+    ///
+    /// Control: the reset at f5a2a5e, the settings back to the defaults
+    /// alone, says nothing, and the check that the note is up fails on
+    /// it.
+    #[test]
+    fn restore_defaults_says_what_the_lookup_found() {
+        use spherecut_media::doctor::Severity;
+        use spherecut_testkit::control::must_fail;
+
+        use crate::notices::NoticeKind;
+        use crate::proxy::{Found, missing_words};
+
+        let name = "LRV_20250101_120000_01_002.lrv";
+        let master = PathBuf::from("/clips/VID_20250101_120000_00_002.insv");
+        let set = |app: &mut crate::app::SpherecutApp, proxies: Proxies| {
+            let s = &mut app.state;
+            s.settings.proxies = proxies;
+            s.settings.last_dir = Some("/v".into());
+            s.snapshot.path = Some(master.clone());
+            s.proxy_found = Some((
+                master.clone(),
+                Found::Missing {
+                    name: name.to_owned(),
+                },
+            ));
+        };
+        let said = |s: &AppState| match s.notices.get(&NoticeKind::ProxyMissing) {
+            Some(n) if n.severity == Severity::Info && n.impact == missing_words(name) => Ok(()),
+            other => Err(format!("the ProxyMissing notice is {other:?}")),
+        };
+
+        let mut head = app();
+        set(&mut head, Proxies::Off);
+        head.state.settings = Settings {
+            last_dir: head.state.settings.last_dir.clone(),
+            ..Settings::default()
+        };
+        let why = must_fail("the reset at f5a2a5e", said(&head.state));
+        println!("the reset alone: {why}");
+
+        let mut off = app();
+        set(&mut off, Proxies::Off);
+        restore_defaults(&mut off.state);
+        let s = &off.state;
+        assert_eq!(s.settings.proxies, Proxies::WhenPresent);
+        assert_eq!(s.settings.last_dir, Some(PathBuf::from("/v")));
+        said(s).unwrap();
+
+        let mut on = app();
+        set(&mut on, Proxies::WhenPresent);
+        restore_defaults(&mut on.state);
+        let s = &on.state;
+        assert_eq!(s.notices.get(&NoticeKind::ProxyMissing), None);
+    }
+
+    /// The proxies setting (M3 plan 15, question 3), reaching [`Proxies`]'
+    /// serde words and [`Settings`]' `#[serde(default)]`: each value is
+    /// stored as its word and read back; a copy stored before the setting
+    /// loads [`Proxies::WhenPresent`], and so does Restore defaults'
+    /// expression. An unknown word drops the whole copy to its defaults,
+    /// as for every setting (H9): printed, not held.
+    #[test]
+    fn the_proxies_setting_is_stored_and_old_copies_load() {
+        use spherecut_testkit::control::must_fail;
+
+        let stored = |proxies: Proxies| {
+            serde_json::to_string(&Settings {
+                proxies,
+                ..Settings::default()
+            })
+            .unwrap()
+        };
+        let holds = |json: &str, word: &str| {
+            let want = format!(r#""proxies":"{word}""#);
+            if json.contains(&want) {
+                Ok(())
+            } else {
+                Err(format!("{json} doesn't hold {want}"))
+            }
+        };
+        // Control: serde's word without the rename.
+        let why = must_fail(
+            "the word without the rename",
+            holds(&stored(Proxies::WhenPresent), "WhenPresent"),
+        );
+        println!("control: {why}");
+
+        for (proxies, word) in [
+            (Proxies::Off, "off"),
+            (Proxies::WhenPresent, "when_present"),
+        ] {
+            let json = stored(proxies);
+            holds(&json, word).unwrap();
+            let back: Settings = serde_json::from_str(&json).unwrap();
+            assert_eq!(back.proxies, proxies, "{json}");
+        }
+        // As a copy stored before the setting.
+        let old: Settings = serde_json::from_str(r#"{"last_dir":"/v","overlay":true}"#).unwrap();
+        assert_eq!(old.proxies, Proxies::WhenPresent);
+        // Restore defaults' expression.
+        let restored = Settings {
+            last_dir: Some("/v".into()),
+            ..Settings::default()
+        };
+        assert_eq!(restored.proxies, Proxies::WhenPresent);
+
+        let unknown = serde_json::from_str::<Settings>(r#"{"overlay":true,"proxies":"always"}"#);
+        println!(
+            "an unknown word: {:?}; the copy then loads as the defaults, overlay {}",
+            unknown.as_ref().err().map(ToString::to_string),
+            unknown.unwrap_or_default().overlay
+        );
     }
 }

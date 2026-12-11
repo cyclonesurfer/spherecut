@@ -164,6 +164,8 @@ pub struct Readings {
     pub memory: Option<MemoryStats>,
     /// Which view the viewer shows, with a project open (M2 plan 10.2).
     pub look: Option<&'static str>,
+    /// The player plays the LRV in the master's place (M3 plan 15).
+    pub proxy: bool,
 }
 
 /// What the VA-API drain has waited for since the player started
@@ -292,6 +294,7 @@ impl Readings {
             audio: s.player.as_ref().and_then(|pl| pl.audio_stats()),
             memory: snap.memory,
             look: s.reframe.flat_output().map(|_| s.reframe.look.label()),
+            proxy: s.proxy_open(),
         }
     }
 
@@ -301,6 +304,9 @@ impl Readings {
         head.push(self.gpu.clone());
         if let Some(st) = &self.stream {
             head.push(st.clone());
+        }
+        if self.proxy {
+            head.push("proxy".into());
         }
         if let Some(fps) = self.stream_fps {
             head.push(format!("{fps:.2} fps"));
@@ -735,6 +741,7 @@ mod tests {
                 gpu_reserved: Some(1 << 30),
             }),
             look: Some("keyed"),
+            proxy: false,
         }
     }
 
@@ -1021,5 +1028,37 @@ mod tests {
 
         // Control.
         must_fail("one stream's readings", by_track(&one));
+    }
+
+    /// Whether the overlay's head says "proxy" right after the stream.
+    fn says_proxy(r: &Readings) -> Result<(), String> {
+        let head = &r.lines()[0];
+        let want = format!("{} · proxy · ", r.stream.as_deref().unwrap_or_default());
+        if head.contains(&want) {
+            Ok(())
+        } else {
+            Err(format!("{head:?} doesn't hold {want:?}"))
+        }
+    }
+
+    /// Reaches [`Readings::lines`]' head and the `proxy` reading.
+    #[test]
+    fn the_overlay_says_proxy() {
+        use spherecut_testkit::control::must_fail;
+
+        // Control first: the same check with no proxy.
+        let why = must_fail("the overlay with no proxy", says_proxy(&readings()));
+        println!("no proxy: {why}");
+
+        let proxied = Readings {
+            proxy: true,
+            ..readings()
+        };
+        says_proxy(&proxied).unwrap();
+        let lines = readings().lines();
+        assert!(
+            !lines.iter().any(|l| l.contains("proxy")),
+            "no proxy is said with none: {lines:#?}"
+        );
     }
 }

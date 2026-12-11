@@ -15,9 +15,17 @@
 //! field lets go, as one `set_stitch` of the whole tune through
 //! [`AppState::edit`], and a value set in one go, as AccessKit sets one,
 //! on the next pass with no preview between; a geometry's switch is one
-//! `set_source` there at once. The pane reads no
-//! file, the table's geometry being the built-in table's, and renders into
-//! nothing (D77): it draws widgets alone.
+//! `set_source` there at once. The viewer's seam drag (M3 plan 13.4,
+//! [`crate::fine_tune`]) previews through the same clone and records
+//! through the same step. The pane's numbers read no file, the table's
+//! geometry being the built-in table's.
+//!
+//! Under the seam, Measure seam draws the strips of the pair on screen
+//! from the viewer's slots into targets of its own on a worker and reads
+//! them back there, so the pane renders into no slot (D77); Estimate
+//! distance reads the media's file in software on a worker, standing
+//! aside while the viewer plays. Their answers show only while what they
+//! were taken of holds.
 
 use std::ops::RangeInclusive;
 
@@ -29,6 +37,7 @@ use spherecut_core::project::{
 use spherecut_media::camera::status_word;
 use spherecut_media::project::superseded_by_table;
 use spherecut_render::DebugMode;
+use spherecut_render::seam::Reading;
 use spherecut_sphere::fisheye::V6Reading;
 use spherecut_sphere::rig::{
     Binding, CanvasMap, EulerConv, Extrinsics, Generation, Geometry, QuarterTurn, Rig, Sign,
@@ -37,6 +46,9 @@ use spherecut_sphere::rig::{
 
 use crate::app::AppState;
 use crate::doc::Doc;
+use crate::fine_tune::{
+    DISTANCE_DRAG_STEP, EstimateStep, Estimating, MeasureKey, Measuring, SEAM_DRAG_STEP, SeamDrag,
+};
 use crate::inspector::{Action, Field, Form, stitch_speed};
 use crate::notices::{Notice, NoticeKind};
 use crate::source::{self, SWAP_LENSES};
@@ -62,6 +74,28 @@ pub struct StitchPane {
     /// The pane was drawn this pass: [`let_go_unless_drawn`] reads it
     /// once the tiles are drawn, and clears it.
     drawn: bool,
+    /// The seam drag under way (M3 plan 13.4: Alt or Shift+Alt near the
+    /// seam in the viewer).
+    pub seam_drag: Option<SeamDrag>,
+    /// Measure seam's job while it runs.
+    pub measuring: Option<Measuring>,
+    /// Measure seam's last answer, with the key it was taken under: the
+    /// reading, or why it couldn't measure. The pane drops it once the key
+    /// no longer holds.
+    pub reading: Option<(MeasureKey, Result<Reading, String>)>,
+    /// Estimate distance's job while it runs.
+    pub estimating: Option<Estimating>,
+    /// The last estimate's line: the distance it set, or why it set none;
+    /// shown until the next press, marked undone while the step it made
+    /// is (M3.13's fix round, the review's T21).
+    pub estimate_said: Option<String>,
+    /// The step the last estimate made, followed through the history: the
+    /// pane marks [`Self::estimate_said`] undone while it is undone
+    /// ([`EstimateStep`]). `None` for a line of no step.
+    pub estimate_step: Option<EstimateStep>,
+    /// The Exposure line's own state (M3 plan 13.3, 16): its jobs, its
+    /// last answer and the quiet count ([`crate::exposure`]).
+    pub exposure: crate::exposure::ExposurePane,
 }
 
 /// A value `validate` refused, and where.
@@ -69,7 +103,7 @@ pub struct StitchPane {
 struct Refusal {
     /// The undo step it would have been, which names its control.
     at: &'static str,
-    /// The `Problem`'s words.
+    /// The `Problem`'s words, [`drawable`].
     words: String,
 }
 
@@ -250,13 +284,28 @@ impl StitchField {
                 2.0 * bounds::FEATHER_DEG.0..=2.0 * bounds::FEATHER_DEG.1,
                 "°",
             ),
-            Distance => (bounds::Q_PER_M.0..=bounds::Q_PER_M.1, " m⁻¹"),
+            Distance => (bounds::Q_PER_M.0..=bounds::Q_PER_M.1, PER_METRE),
         }
     }
 }
 
 /// The pane's region in the accessibility tree, which holds its controls.
 pub const PANE: &str = "Stitch pane";
+
+/// The distance's unit, q's, as the window writes it, "/m": egui's own
+/// fonts have no glyph for the "⁻" of "m⁻¹", and draw a box for it
+/// (M3.13's fix round, the pane rendered).
+pub const PER_METRE: &str = "/m";
+
+/// Words of core's, a `Problem`'s, as the window draws them: its
+/// per-metre unit, " m⁻¹", written [`PER_METRE`] ("at q = 3.34/m"), and
+/// the rest as written. The words of the bound on q and of the coverage
+/// rule carry it, which the pane's refusal line, an edit's "not done"
+/// notice and a project file's "This project can't be opened" notice
+/// show (a file a hand or an older build left with q past the bound).
+pub fn drawable(words: &str) -> String {
+    words.replace(" m⁻¹", PER_METRE).replace("m⁻¹", PER_METRE)
+}
 
 /// The pane's line with no file open.
 pub const NO_FILE: &str = "No file: open a camera's file to stitch its lenses";
@@ -406,6 +455,12 @@ pub fn stitch_ui(s: &mut AppState, ui: &mut egui::Ui) {
     let mut seam = s.reframe.stitch.seam;
     let mut advanced = s.reframe.stitch.advanced;
     let in_grid = s.controls.fitted_in_grid;
+    let rows = crate::fine_tune::rows(s);
+    let line = crate::profile::line(s);
+    let exposure = crate::exposure::line(s);
+    let mut press = None;
+    let mut exposed = None;
+    let mut ask = None;
     let mut actions = Vec::new();
     ui.scope_builder(egui::UiBuilder::new().accessibility_label(PANE), |ui| {
         // The region's rect on screen, which egui gives a widget's node
@@ -459,6 +514,18 @@ pub fn stitch_ui(s: &mut AppState, ui: &mut egui::Ui) {
                 }
                 ui.separator();
                 seam_section(ui, &mut form, source, rig, refusal, &mut seam);
+                press = crate::fine_tune::rows_ui(ui, &rows);
+                exposed = crate::exposure::line_ui(ui, &exposure, s.controls.exposure_unwrapped);
+                refusal_line(
+                    ui,
+                    refusal,
+                    &[
+                        crate::exposure::EXPOSURE_STEP,
+                        crate::exposure::MATCH_STEP,
+                        crate::exposure::MODE_STEP,
+                    ],
+                );
+                ask = crate::profile::line_ui(ui, &line);
                 // A number that went away mid-change is let go, the
                 // project unchanged.
                 if form.editing.is_some() && !form.drawn {
@@ -471,6 +538,17 @@ pub fn stitch_ui(s: &mut AppState, ui: &mut egui::Ui) {
     s.reframe.stitch.seam = seam;
     s.reframe.stitch.advanced = advanced;
     apply(s, actions);
+    // Measure seam's, Estimate distance's or Cancel's press, now that the
+    // form has let go of the doc.
+    if let Some(p) = press {
+        crate::fine_tune::press(s, p);
+    }
+    // The Exposure line's press, likewise.
+    if let Some(e) = exposed {
+        crate::exposure::press(s, e);
+    }
+    // The Profile line's ask, and its Save stitch profile window.
+    crate::profile::answer(s, ui.ctx(), ask);
 }
 
 /// A change of the pane's under way kept, as one `set_stitch` step of its
@@ -950,7 +1028,9 @@ fn lens_section(
 
 /// The seam (13.3; F025): its width, each lens's band where the weights
 /// make it other than the width asked for, its least and greatest round
-/// the seam (the M3.10 review's R3), the distance and the seam view.
+/// the seam (the M3.10 review's R3), the distance and the seam view;
+/// [`crate::fine_tune::rows_ui`] draws Measure seam's and Estimate
+/// distance's rows under it.
 fn seam_section(
     ui: &mut egui::Ui,
     form: &mut Form<'_>,
@@ -973,7 +1053,16 @@ fn seam_section(
             ui.label(line);
         }
     }
-    refusal_line(ui, refusal, &[SEAM_WIDTH_STEP, DISTANCE_STEP]);
+    refusal_line(
+        ui,
+        refusal,
+        &[
+            SEAM_WIDTH_STEP,
+            DISTANCE_STEP,
+            SEAM_DRAG_STEP,
+            DISTANCE_DRAG_STEP,
+        ],
+    );
     ui.horizontal_wrapped(|ui| {
         ui.label("Seam view");
         for (view, label) in SEAM_VIEWS {
@@ -1095,7 +1184,7 @@ fn apply(s: &mut AppState, actions: Vec<Action>) {
 /// frame, and one more as a change begins): taken, it is the doc's tune
 /// preview and any refusal goes; refused, the last preview taken stays
 /// and the refusal's words are kept under `step`.
-fn preview(s: &mut AppState, tune: Tune, step: &'static str) {
+pub(crate) fn preview(s: &mut AppState, tune: Tune, step: &'static str) {
     let r = &mut s.reframe;
     let pane = &mut r.stitch;
     let Some(doc) = r.doc.as_mut() else {
@@ -1128,7 +1217,7 @@ fn preview(s: &mut AppState, tune: Tune, step: &'static str) {
         Err(e) => {
             pane.refusal = Some(Refusal {
                 at: step,
-                words: e.problem.message,
+                words: drawable(&e.problem.message),
             });
         }
     }
@@ -1139,7 +1228,7 @@ fn preview(s: &mut AppState, tune: Tune, step: &'static str) {
 /// `Problem`'s from the same edits on a clone of the project, are kept
 /// under `label`, and a step taken clears them. The tune preview and the
 /// change's clone are dropped either way.
-fn record(s: &mut AppState, label: &'static str, edits: &[Edit]) {
+pub(crate) fn record(s: &mut AppState, label: &'static str, edits: &[Edit]) {
     let taken = s.edit(label, edits);
     let r = &mut s.reframe;
     r.stitch.drag = None;
@@ -1151,7 +1240,7 @@ fn record(s: &mut AppState, label: &'static str, edits: &[Edit]) {
         let words = doc.project.clone().apply(edits).err();
         r.stitch.refusal = words.map(|e| Refusal {
             at: label,
-            words: e.problem.message,
+            words: drawable(&e.problem.message),
         });
     }
     if let Some(doc) = &mut r.doc {
@@ -1388,9 +1477,54 @@ mod tests {
     use spherecut_testkit::control::must_fail;
 
     use super::{
-        BANDS, NO_BAND, NO_BAND_SOMEWHERE, band_line, band_range, convention_lines,
-        convention_word, ends, metres_of_q, q_of_metres,
+        BANDS, NO_BAND, NO_BAND_SOMEWHERE, PER_METRE, StitchField, band_line, band_range,
+        convention_lines, convention_word, drawable, ends, metres_of_q, q_of_metres,
     };
+
+    /// Whether egui's own fonts, as a window has them, hold a glyph for
+    /// each of `words`' characters in the body's font: those they lack.
+    fn drawable_by_egui(words: &str) -> Result<(), String> {
+        let ctx = egui::Context::default();
+        // One pass loads the fonts; its textures go nowhere.
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .textures_delta
+            .clear();
+        let id = egui::TextStyle::Body.resolve(&ctx.global_style());
+        let lacking: Vec<char> =
+            ctx.fonts_mut(|f| words.chars().filter(|c| !f.has_glyph(&id, *c)).collect());
+        if lacking.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("no glyph for {lacking:?} in {words:?}"))
+        }
+    }
+
+    /// The pane's units and core's words with q's unit are drawn with
+    /// glyphs egui's own fonts have (M3.13's fix round, the pane
+    /// rendered): every field's suffix, [`PER_METRE`] among them, and
+    /// the bound on q's words and the coverage rule's, [`drawable`],
+    /// "m⁻¹" written "/m". Control: core's words as written.
+    #[test]
+    fn the_units_and_refusals_are_drawn_with_egui_s_own_glyphs() {
+        let mut fields = vec![StitchField::SeamWidth, StitchField::Distance];
+        fields.extend(StitchField::of_lens(0));
+        fields.extend(StitchField::of_lens(1));
+        for f in fields {
+            drawable_by_egui(f.range().1).unwrap();
+        }
+        assert_eq!(StitchField::Distance.range().1, PER_METRE);
+        let bound = "media 1's source.tune.q_per_m of 5 m⁻¹ is outside 0 m⁻¹ to 3.34 m⁻¹";
+        let coverage = "media 1's source.tune leaves directions covered by neither lens at q = \
+                        3.3333333333333335 m⁻¹: the lenses' masks hold caps";
+        for words in [bound, coverage] {
+            let shown = drawable(words);
+            drawable_by_egui(&shown).unwrap();
+            assert!(!shown.contains('⁻'), "{shown}");
+            eprintln!("{shown}");
+        }
+        let why = must_fail("core's words as written", drawable_by_egui(coverage));
+        eprintln!("core's words: {why}");
+    }
 
     /// The distance's round trip over every q `validate` takes, through
     /// `to_metres` in place of [`metres_of_q`]: q back within 1e-12 for q

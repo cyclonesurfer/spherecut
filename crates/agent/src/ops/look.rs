@@ -10,7 +10,16 @@
 //! `camera_file`, [`still::pair_reads`]) is opened as frame opens it,
 //! [`Still::open_pair`], and each tile but raw's is its stitch through
 //! one view (M3.7); one with no calibration is shown as its lenses, raw,
-//! with a `no_calibration` warning.
+//! with a `no_calibration` warning. Mode seam (M3 plan 14) takes a
+//! camera's pair alone, a file's or a project's: it tiles both side seams
+//! and both poles with lens A, lens B and their difference × 4 (each
+//! lens tile black where its lens doesn't see, so outside the band both
+//! see the difference is one lens's picture × 4, mostly white, where the
+//! window's Seam difference view, debug mode 7, is black), and returns
+//! the seam's numbers in the JSON (misregistration, terms, NCC,
+//! photometric step, the dominant term and its hint), read on the CPU
+//! reference's strips ([`StillPair::reading`]); what it can't measure it
+//! refuses, never falling back to raw.
 //! `crate::image` lays the tiles out and labels them; the whole is
 //! encoded in memory, then returned inline within the image budget or
 //! written to `output` under the write root.
@@ -27,11 +36,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use spherecut_core::project::Source as MediaSource;
 use spherecut_core::{FrameTime, Rational, Rounding, Time, TimeSpec};
 use spherecut_media::backend::{SeekMode, Timing, VideoStreamInfo};
 use spherecut_media::detect::Layout as CameraLayout;
-use spherecut_media::probe::{StreamInfo, StreamKind};
-use spherecut_render::{AdapterChoice, Depth, Filter, Gpu, Image, OutKind, ViewParams};
+use spherecut_media::probe::{ProbeReport, StreamInfo, StreamKind};
+use spherecut_render::reference::{RigDebug, RigOptions};
+use spherecut_render::{AdapterChoice, Depth, Filter, Gpu, Image, OutKind, Pixels, ViewParams};
 use spherecut_sphere::orient::Ypr;
 use spherecut_sphere::perspective::{Lens, Projection as LensProjection};
 
@@ -40,9 +51,12 @@ use crate::contract::{self, Warning};
 use crate::error::{ToolError, codes};
 use crate::image::{self as picture, Canvas, Layout};
 use crate::limits::{
-    IMAGE_DEFAULT_EDGE, IMAGE_MAX_EDGE, JPEG_QSCALE, JPEG_QSCALE_MAX, MAX_TILES, RAW_STREAMS,
+    DIFF_GAIN, IMAGE_DEFAULT_EDGE, IMAGE_MAX_EDGE, JPEG_QSCALE, JPEG_QSCALE_MAX, MAX_TILES,
+    RAW_STREAMS,
 };
-use crate::still::{self, Decoded, DecodedPair, Draw, Failure, Still, StillPair, number, seconds};
+use crate::still::{
+    self, Decoded, DecodedPair, Draw, Failure, PairUnopened, Still, StillPair, number, seconds,
+};
 use crate::{rpc, schema, text, tools};
 
 /// What each tile shows.
@@ -60,6 +74,9 @@ pub enum Mode {
     Sheet,
     /// The picture as coded, each video stream side by side.
     Raw,
+    /// Both side seams and both poles, lens A, lens B and their
+    /// difference, with the seam's numbers (M3 plan 14).
+    Seam,
 }
 
 impl Mode {
@@ -70,6 +87,7 @@ impl Mode {
             Mode::Cube => "cube",
             Mode::Sheet => "sheet",
             Mode::Raw => "raw",
+            Mode::Seam => "seam",
         }
     }
 }
@@ -258,6 +276,25 @@ const FACES: [(&str, f64, f64); 6] = [
 /// The most times `cube` takes: six tiles each.
 const CUBE_TIMES: usize = MAX_TILES / FACES.len();
 
+/// The places `seam` tiles, by D33's yaw and pitch as [`FACES`] gives
+/// them: both side seams and both poles.
+const SEAM_PLACES: [(&str, f64, f64); 4] = [
+    ("right", 90.0, 0.0),
+    ("left", -90.0, 0.0),
+    ("up", 0.0, 90.0),
+    ("down", 0.0, -90.0),
+];
+
+/// What `seam` shows at each place: lens A, lens B and their difference.
+const SEAM_SHOWS: [&str; 3] = ["lens_a", "lens_b", "difference"];
+
+/// The most times `seam` takes: twelve tiles each.
+const SEAM_TIMES: usize = MAX_TILES / (SEAM_PLACES.len() * SEAM_SHOWS.len());
+
+/// The tiles `seam` draws a time: each place's lens A, lens B and their
+/// difference.
+const SEAM_TILES: usize = SEAM_PLACES.len() * SEAM_SHOWS.len();
+
 /// The times a sheet spreads over the clip when none are given.
 const SHEET_TIMES: u32 = 12;
 
@@ -390,6 +427,12 @@ enum Shows {
     },
     /// The `n`th video stream raw shows, as coded.
     Stream(usize),
+    /// Place `place` of [`SEAM_PLACES`], showing `show` of [`SEAM_SHOWS`]:
+    /// a lens alone, or the two lenses' difference.
+    Seam {
+        place: usize,
+        show: usize,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -556,6 +599,12 @@ fn plan(req: &Request, cx: &Ctx) -> Result<Plan, ToolError> {
             bad(arg, format!("isn't used by mode {}", mode.name())).valid("mode view or sheet")
         );
     }
+    if mode == Mode::Seam && req.assume_equirect {
+        return Err(bad(
+            "assume_equirect",
+            "isn't used by mode seam: seam measures a camera's two lenses as they are stitched",
+        ));
+    }
     if mode == Mode::Sheet && req.views.is_some() {
         return Err(bad("views", "a sheet shows one view at every time")
             .valid("view")
@@ -639,12 +688,21 @@ fn plan(req: &Request, cx: &Ctx) -> Result<Plan, ToolError> {
         Mode::Cube => FACES.len(),
         // raw's streams are known once the file is open.
         Mode::Sphere | Mode::Sheet | Mode::Raw => 1,
+        Mode::Seam => SEAM_TILES,
     };
     let tiles_arg = match (&req.views, &times) {
         (Some(_), _) => "views",
         (None, Times::Spread { arg, .. }) => *arg,
         (None, Times::Given(_)) => "times",
     };
+    if mode == Mode::Seam && n > SEAM_TIMES {
+        return Err(ToolError::new(
+            codes::OUT_OF_RANGE,
+            format!("seam takes {SEAM_TIMES} times at most, twelve tiles each"),
+        )
+        .at(tiles_arg)
+        .valid(format!("1 to {SEAM_TIMES} times")));
+    }
     if n * per_time > MAX_TILES {
         return Err(too_many(n * per_time, tiles_arg));
     }
@@ -687,7 +745,8 @@ fn too_many(n: usize, arg: &str) -> ToolError {
     )
     .at(arg)
     .valid(format!(
-        "{MAX_TILES} tiles at most: times × views, × 6 for cube, × streams for raw"
+        "{MAX_TILES} tiles at most: times × views, × 6 for cube, × 12 for seam, × streams for \
+         raw"
     ))
 }
 
@@ -1174,6 +1233,10 @@ pub fn run(req: Request, cx: &Ctx) -> Result<(Value, Vec<rpc::Image>), ToolError
             .as_ref()
             .is_some_and(|c| c.layout == CameraLayout::Insta360DualFisheye);
     let stitched = pair && still::pair_reads(&report);
+    // Seam measures a stitch, and never falls back to raw.
+    if req.mode == Mode::Seam && !stitched {
+        return Err(seam_unmeasured(&report, pair));
+    }
     let mode = if pair && !stitched {
         warnings.push(match still::pair_refused(&report) {
             Some(why) => Warning::new(
@@ -1297,13 +1360,21 @@ pub fn run(req: Request, cx: &Ctx) -> Result<(Value, Vec<rpc::Image>), ToolError
                 time: t,
                 shows: Shows::Stream(s),
             })),
+            // Place by place, each place's lenses before their
+            // difference: the order `seam_time` draws them in.
+            Mode::Seam => tiles.extend((0..SEAM_PLACES.len()).flat_map(|place| {
+                (0..SEAM_SHOWS.len()).map(move |show| Tile {
+                    time: t,
+                    shows: Shows::Seam { place, show },
+                })
+            })),
         }
     }
     if tiles.len() > MAX_TILES {
         return Err(too_many(tiles.len(), plan.tiles_arg));
     }
     let (aspect, target) = match (mode, plan.cameras.is_empty()) {
-        (Mode::Cube, _) => (1.0, SCREEN),
+        (Mode::Cube | Mode::Seam, _) => (1.0, SCREEN),
         (Mode::Sphere, _) => (2.0, 2.0),
         (Mode::Sheet, true) => (2.0, SCREEN),
         (Mode::Raw, _) => {
@@ -1340,6 +1411,8 @@ pub fn run(req: Request, cx: &Ctx) -> Result<(Value, Vec<rpc::Image>), ToolError
     order_of.sort_by(|&a, &b| order(whens[a].spec, &info).total_cmp(&order(whens[b].spec, &info)));
     // The frames of the last time decoded, for a repeat.
     let mut last: Option<(TimeSpec, Frames)> = None;
+    // Mode seam's numbers, a time each, in the request's order.
+    let mut seams: Vec<Option<Value>> = vec![None; whens.len()];
     for t in order_of {
         let w = &whens[t];
         let at_time = |f: Failure, info: &VideoStreamInfo| {
@@ -1374,13 +1447,37 @@ pub fn run(req: Request, cx: &Ctx) -> Result<(Value, Vec<rpc::Image>), ToolError
                 }
             },
         };
-        for (i, tile) in tiles.iter().enumerate().filter(|(_, tile)| tile.time == t) {
+        if mode == Mode::Seam {
+            let (Opened::Pair(pair), Frames::Pair(d)) = (&mut source, &decoded) else {
+                return Err(ToolError::internal("a seam's frames aren't a pair's"));
+            };
             cx.call.check().map_err(|_| halted(cx, done, total))?;
-            let entry = draw(&mut canvas, &layout, i, tile, &mut source, &decoded)
+            let at = SeamAt {
+                first: seam_first(&tiles, t)?,
+                label: when_label(&d.shown),
+                arg: &w.arg,
+            };
+            let mut tick = || {
+                done += 1;
+                cx.call.progress(done as f64, Some(total as f64), None);
+                cx.call.check().map_err(|_| halted(cx, done, total))
+            };
+            let drawn = seam_time(&mut canvas, &layout, &at, pair, d, &mut tick)
                 .inspect_err(|_| forget_if_lost(&gpu))?;
-            entries[i] = Some(entry);
-            done += 1;
-            cx.call.progress(done as f64, Some(total as f64), None);
+            for (i, mut entry) in (at.first..).zip(drawn.tiles) {
+                pair_times(&mut entry, pair, d)?;
+                entries[i] = Some(entry);
+            }
+            seams[t] = Some(json!({"time": d.shown, "seam": drawn.seam}));
+        } else {
+            for (i, tile) in tiles.iter().enumerate().filter(|(_, tile)| tile.time == t) {
+                cx.call.check().map_err(|_| halted(cx, done, total))?;
+                let entry = draw(&mut canvas, &layout, i, tile, &mut source, &decoded)
+                    .inspect_err(|_| forget_if_lost(&gpu))?;
+                entries[i] = Some(entry);
+                done += 1;
+                cx.call.progress(done as f64, Some(total as f64), None);
+            }
         }
         last = Some((w.spec, decoded));
     }
@@ -1396,6 +1493,9 @@ pub fn run(req: Request, cx: &Ctx) -> Result<(Value, Vec<rpc::Image>), ToolError
         "image": image,
         "warnings": warnings,
     });
+    if mode == Mode::Seam {
+        result["seams"] = json!(seams.into_iter().flatten().collect::<Vec<_>>());
+    }
     // A fallback's reason can carry FFmpeg's words.
     text::untrusted_under(&mut result, "reason");
     Ok((result, images))
@@ -1411,7 +1511,7 @@ fn run_project(
     path: &Path,
     cx: &Ctx,
 ) -> Result<(Value, Vec<rpc::Image>), ToolError> {
-    if !matches!(req.mode, Mode::View | Mode::Sheet) {
+    if !matches!(req.mode, Mode::View | Mode::Sheet | Mode::Seam) {
         return Err(bad(
             "mode",
             format!(
@@ -1419,7 +1519,7 @@ fn run_project(
                 req.mode.name()
             ),
         )
-        .valid("view or sheet")
+        .valid("view, sheet or seam")
         .next("look at the project's media file to see the source"));
     }
     let given = [
@@ -1439,6 +1539,9 @@ fn run_project(
     cx.call.check()?;
     let loaded = sequence::load(cx, "project", path)?;
     let frames = sequence::Frames::new(&loaded.project, None, "project")?;
+    if req.mode == Mode::Seam {
+        return seam_project(req, path, &plan, &loaded, frames, cx);
+    }
     let aspect = frames.aspect();
     let n = plan.times.len() as u32;
     let Some(layout) = picture::layout(n, aspect, plan.edge, SCREEN) else {
@@ -1469,37 +1572,7 @@ fn run_project(
     // A camera's pair's frames end where the pair does, as the export's
     // (the M3.11 review's R6): its times are resolved on those.
     let frames = frames.ended_at(renderer.end(), "project")?;
-    let last = frames.count() - 1;
-    let valid = || {
-        format!(
-            "0 to {} s, or frames 0f to {last}f: the render's time",
-            seconds(frames.duration())
-        )
-    };
-    let frame = |w: &When| {
-        frames.at(w.spec).ok_or_else(|| {
-            ToolError::new(codes::OUT_OF_RANGE, "is past the end of the render")
-                .at(&w.arg)
-                .valid(valid())
-        })
-    };
-    let ns: Vec<u64> = match &plan.times {
-        Times::Given(ws) => ws.iter().map(frame).collect::<Result<_, _>>()?,
-        Times::Spread { count, ends, .. } => {
-            let (a, b) = match ends {
-                Some((a, b)) => (frame(a)?, frame(b)?),
-                None => (0, last),
-            };
-            if b < a {
-                return Err(bad("times", "the last comes before the first")
-                    .valid("the first time, then the last"));
-            }
-            let steps = u64::from(count.saturating_sub(1).max(1));
-            (0..u64::from(*count))
-                .map(|i| a + ((b - a) * i + steps / 2) / steps)
-                .collect()
-        }
-    };
+    let ns = render_frames(&plan.times, &frames)?;
     let mut canvas = Canvas::new(layout.size.0, layout.size.1);
     let mut entries: Vec<Option<Value>> = vec![None; ns.len()];
     let mut order: Vec<usize> = (0..ns.len()).collect();
@@ -1565,6 +1638,193 @@ fn run_project(
         "mode": req.mode.name(),
         "frames": frames.count(),
         "tiles": entries.into_iter().flatten().collect::<Vec<_>>(),
+        "image": image,
+        "warnings": warnings_json(&warnings),
+    });
+    text::untrusted_under(&mut result, "reason");
+    Ok((result, images))
+}
+
+/// The render's frames `times` name, a time each, on `frames`, which end
+/// where a camera's pair does: given times as they are, or `count`
+/// spread evenly from the first to the last, both included.
+fn render_frames(times: &Times, frames: &sequence::Frames) -> Result<Vec<u64>, ToolError> {
+    let last = frames.count() - 1;
+    let valid = || {
+        format!(
+            "0 to {} s, or frames 0f to {last}f: the render's time",
+            seconds(frames.duration())
+        )
+    };
+    let frame = |w: &When| {
+        frames.at(w.spec).ok_or_else(|| {
+            ToolError::new(codes::OUT_OF_RANGE, "is past the end of the render")
+                .at(&w.arg)
+                .valid(valid())
+        })
+    };
+    Ok(match times {
+        Times::Given(ws) => ws.iter().map(frame).collect::<Result<_, _>>()?,
+        Times::Spread { count, ends, .. } => {
+            let (a, b) = match ends {
+                Some((a, b)) => (frame(a)?, frame(b)?),
+                None => (0, last),
+            };
+            if b < a {
+                return Err(bad("times", "the last comes before the first")
+                    .valid("the first time, then the last"));
+            }
+            let steps = u64::from(count.saturating_sub(1).max(1));
+            (0..u64::from(*count))
+                .map(|i| a + ((b - a) * i + steps / 2) / steps)
+                .collect()
+        }
+    })
+}
+
+/// look with `project` in mode seam (M3 plan 14): the project's own
+/// pair, so that its tune and gains are the project's and a `set_stitch`
+/// saved by edit is seen at the next look. The pair is opened as
+/// `sequence::Renderer::open` opens it, its steps repeated here since a
+/// renderer renders the export's views, not lenses: the file probed and
+/// refused where the export refuses it (`sequence::refuse`), then its
+/// lenses opened by [`Still::open_project_pair`] with the source's rig and
+/// gains, a pair whose lenses the frame lock refuses refused at `project`
+/// in the export's words, the media named by id; and the frames ended
+/// where the pair ends (`spherecut_export::plan::pair_end`). A project of
+/// one equirect has no pair to measure, and is refused at `mode`. Each
+/// time is the render's frame, decoded at its media time exactly, and its
+/// twelve tiles and seam are [`seam_time`]'s, as a file's are: each tile
+/// and seam with its `time`, the render's, and its `source`, the media's.
+fn seam_project(
+    req: &Request,
+    path: &Path,
+    plan: &Plan,
+    loaded: &sequence::Loaded,
+    frames: sequence::Frames,
+    cx: &Ctx,
+) -> Result<(Value, Vec<rpc::Image>), ToolError> {
+    let gpu = gpu()?;
+    let stop = still::Stop::new(cx.call.token(), cx.call.interrupt());
+    let mut warnings: Vec<Warning> = Vec::new();
+    let stopped = |f: &Failure| f.code == codes::CANCELLED;
+    let failed = |f: &Failure| {
+        if stopped(f) {
+            halted(cx, 0, 0)
+        } else {
+            file_failed(f).at("project")
+        }
+    };
+    let src = loaded.opened.source();
+    let report = still::probe_report(src, &stop).map_err(|f| failed(&f))?;
+    sequence::refuse("project", &loaded.media, &report)?;
+    let source = match &loaded.media.source {
+        MediaSource::DualFisheye(source) => source,
+        MediaSource::Equirect {} => {
+            return Err(bad(
+                "mode",
+                "the project's media is one equirect picture, not a camera's pair of lenses: \
+                 seam measures where a camera's two lenses meet",
+            )
+            .valid("a project of a camera's two-lens file")
+            .next("look at the project with mode view or sheet"));
+        }
+        // `load` refuses it, and `refuse` again.
+        MediaSource::EacPair(_) => return Err(ToolError::internal("a GoPro pair got past load")),
+    };
+    let mut pair = Still::open_project_pair(
+        src,
+        &report,
+        Some(&gpu),
+        &still::Options::default(),
+        source,
+        &stop,
+        &mut warnings,
+    )
+    .map_err(|u| match u {
+        PairUnopened::Refused(r) => ToolError::new(
+            r.code(),
+            r.message(Path::new(&sequence::media_named(loaded.media.id))),
+        )
+        .at("project")
+        .next("look at the file itself with mode \"raw\""),
+        PairUnopened::Failed(f) => failed(&f),
+    })?;
+    let end = spherecut_export::plan::pair_end([pair.lens(0).info(), pair.lens(1).info()])
+        .map(|(_, end)| end);
+    let frames = frames.ended_at(end, "project")?;
+    let ns = render_frames(&plan.times, &frames)?;
+    let n = (ns.len() * SEAM_TILES) as u32;
+    let Some(layout) = picture::layout(n, 1.0, plan.edge, SCREEN) else {
+        return Err(ToolError::new(
+            codes::OUT_OF_RANGE,
+            format!("{n} tiles don't fit at size {}", plan.edge),
+        )
+        .at("size")
+        .next("a larger size, or fewer times"));
+    };
+
+    let mut canvas = Canvas::new(layout.size.0, layout.size.1);
+    let mut entries: Vec<Option<Value>> = vec![None; n as usize];
+    let mut seams: Vec<Option<Value>> = vec![None; ns.len()];
+    let mut order: Vec<usize> = (0..ns.len()).collect();
+    order.sort_by_key(|&i| ns[i]);
+    let total = n as usize;
+    let mut done = 0;
+    let mut last: Option<(u64, DecodedPair)> = None;
+    for i in order {
+        cx.call.check().map_err(|_| halted(cx, done, total))?;
+        let k = ns[i];
+        let arg = format!("times[{i}]");
+        let d = match last.take() {
+            Some((m, d)) if m == k => d,
+            _ => pair
+                .seek(
+                    TimeSpec::Time(frames.source(k)),
+                    SeekMode::Exact,
+                    &mut warnings,
+                )
+                .map_err(|f| {
+                    if stopped(&f) {
+                        halted(cx, done, total)
+                    } else {
+                        time_failed(&f, &arg, pair.lens(0).info())
+                    }
+                })?,
+        };
+        let shown = FrameTime {
+            time: frames.shown(k),
+            frame: Some(k),
+        };
+        let at = SeamAt {
+            first: i * SEAM_TILES,
+            label: when_label(&shown),
+            arg: &arg,
+        };
+        let mut tick = || {
+            done += 1;
+            cx.call.progress(done as f64, Some(total as f64), None);
+            cx.call.check().map_err(|_| halted(cx, done, total))
+        };
+        let drawn = seam_time(&mut canvas, &layout, &at, &mut pair, &d, &mut tick)
+            .inspect_err(|_| forget_if_lost(&gpu))?;
+        for (j, mut entry) in (at.first..).zip(drawn.tiles) {
+            entry["time"] = json!(shown);
+            entry["source"] = json!(d.shown);
+            entries[j] = Some(entry);
+        }
+        seams[i] = Some(json!({"time": shown, "source": d.shown, "seam": drawn.seam}));
+        last = Some((k, d));
+    }
+    drop(pair);
+
+    let (image, images) = deliver(canvas, req.format, req.output.as_deref(), cx)?;
+    let mut result = json!({
+        "project": text::field(&path.to_string_lossy()),
+        "mode": req.mode.name(),
+        "frames": frames.count(),
+        "tiles": entries.into_iter().flatten().collect::<Vec<_>>(),
+        "seams": seams.into_iter().flatten().collect::<Vec<_>>(),
         "image": image,
         "warnings": warnings_json(&warnings),
     });
@@ -1730,6 +1990,7 @@ fn still_tile(
             entry["stream"] = json!(index);
             format!("stream {index}")
         }
+        Shows::Seam { .. } => return Err(ToolError::internal("a seam tile of a still")),
     };
     entry["decode"] = serde_json::to_value(s.decode_info(d))
         .map_err(|e| ToolError::internal(format!("decode info: {e}")))?;
@@ -1758,8 +2019,6 @@ fn pair_tile(
         pair.render(d, &[view], size, look_as(Draw::View))
             .map_err(|f| render_failed(&f))
     };
-    entry["time"] = json!(d.shown);
-    entry["requested"] = json!(d.requested);
     let line2 = match tile.shows {
         Shows::Camera(cam) => {
             canvas.put(at.0, at.1, &render(cam.params(), size)?);
@@ -1787,11 +2046,258 @@ fn pair_tile(
             "equirect".to_owned()
         }
         Shows::Stream(_) => return Err(ToolError::internal("a pair's tile as coded")),
+        // Drawn a place at a time, with its place's others.
+        Shows::Seam { .. } => return Err(ToolError::internal("a seam tile alone")),
     };
-    let first = pair.lens(0);
-    entry["decode"] = serde_json::to_value(first.frame_decode_info(&d.frames[0]))
-        .map_err(|e| ToolError::internal(format!("decode info: {e}")))?;
+    pair_times(entry, pair, d)?;
     Ok((d.shown, line2))
+}
+
+/// A file's pair's tile's times and decode, as [`pair_tile`] gives them:
+/// `time`, the time both frames show, `requested`, and `decode`, track
+/// 0's, as frame's is.
+fn pair_times(entry: &mut Value, pair: &StillPair<'_>, d: &DecodedPair) -> Result<(), ToolError> {
+    entry["time"] = json!(d.shown);
+    entry["requested"] = json!(d.requested);
+    entry["decode"] = serde_json::to_value(pair.lens(0).frame_decode_info(&d.frames[0]))
+        .map_err(|e| ToolError::internal(format!("decode info: {e}")))?;
+    Ok(())
+}
+
+/// Why mode seam can't measure a file that isn't a stitched camera's
+/// pair, at `mode` (M3 plan 14), never falling back to raw as the other
+/// modes do. A file that is no Insta360 camera's `pair` is judged by its
+/// first video stream as view judges it ([`still::not_equirect_is`]): a
+/// tagged equirect says how many video streams it has and is sent to the
+/// modes that look at one; any other file is named in still's words for
+/// what it is and sent to mode raw, which shows a DJI or GoPro file's
+/// lenses and anything else as coded, since view, sphere and sheet refuse
+/// it too; and a file with no video stream gets look's words for one, at
+/// `file`, as any mode's look does. Each says what is valid
+/// ([`SEAM_VALID`]). A camera's pair that doesn't stitch, for want of a
+/// calibration or because the table refuses its camera, is said in
+/// still's words for it ([`still::INSTA360_NO_CALIBRATION`],
+/// [`still::insta360_refused`] with the table's why) without their
+/// ": shown as its lenses", which a refusal makes untrue.
+fn seam_unmeasured(report: &ProbeReport, pair: bool) -> ToolError {
+    if !pair {
+        let videos = still::video_streams(report);
+        let Some(first) = videos.first() else {
+            return file_failed(&still::failure("no_stream", "has no video stream"))
+                .valid(SEAM_VALID);
+        };
+        let (message, next) = match still::not_equirect_is(report, first) {
+            None => {
+                let n = videos.len();
+                let streams = if n == 1 { "stream" } else { "streams" };
+                (
+                    format!(
+                        "the file isn't a camera's pair of lenses (it has {n} video {streams}): \
+                         seam measures where a camera's two lenses meet"
+                    ),
+                    "mode view, sphere or sheet looks at it",
+                )
+            }
+            Some(is) => (
+                format!(
+                    "the file is {is}; seam measures where an Insta360 camera's two lenses meet"
+                ),
+                match report.camera.as_ref().map(|c| c.layout) {
+                    Some(CameraLayout::GoProEac | CameraLayout::DjiDualFisheye) => {
+                        "mode raw shows its lenses"
+                    }
+                    _ => "mode raw shows the picture as coded",
+                },
+            ),
+        };
+        return bad("mode", message).valid(SEAM_VALID).next(next);
+    }
+    let is = match still::pair_refused(report) {
+        Some(why) => still::insta360_refused(why),
+        None => still::INSTA360_NO_CALIBRATION.to_owned(),
+    };
+    let is = is.strip_suffix(SHOWN_AS_LENSES).unwrap_or(&is);
+    bad(
+        "mode",
+        format!("the file is {is}: seam has no stitch to measure"),
+    )
+    .valid("a camera's two-lens file that stitches, or a project of one")
+    .next("mode raw shows its lenses")
+}
+
+/// The tail of still's words for a camera's pair shown as its lenses.
+const SHOWN_AS_LENSES: &str = ": shown as its lenses";
+
+/// What mode seam's refusal of a file that is no Insta360 camera's pair
+/// says is valid.
+const SEAM_VALID: &str = "an Insta360 camera's two-lens file, or a project of one";
+
+/// The index of time `t`'s first tile in `tiles`, mode seam's, once its
+/// twelve are seen to follow it in [`seam_time`]'s order: place by place,
+/// lens A, lens B and their difference, as the tiles' arm in [`run`]
+/// makes them.
+fn seam_first(tiles: &[Tile], t: usize) -> Result<usize, ToolError> {
+    let first = tiles.iter().position(|tile| tile.time == t);
+    let in_order = |first: usize| {
+        (0..SEAM_TILES).all(|k| {
+            matches!(
+                tiles.get(first + k),
+                Some(Tile { time, shows: Shows::Seam { place, show } })
+                    if *time == t && place * SEAM_SHOWS.len() + show == k
+            )
+        })
+    };
+    first
+        .filter(|&f| in_order(f))
+        .ok_or_else(|| ToolError::internal("a time's seam tiles out of their order"))
+}
+
+/// One time of mode seam, as [`seam_time`] draws it.
+struct SeamAt<'a> {
+    /// The index of the time's first tile: its twelve follow it.
+    first: usize,
+    /// Each tile's caption's first line: the time it shows.
+    label: String,
+    /// The argument that names the time, which a failed reading is
+    /// blamed on.
+    arg: &'a str,
+}
+
+/// What [`seam_time`] drew of one time: its twelve tiles' entries, in
+/// their order, and its seam.
+struct SeamDrawn {
+    tiles: Vec<Value>,
+    seam: Value,
+}
+
+/// Mode seam's twelve tiles of one time and its seam (M3 plan 14),
+/// drawn from `d` through `pair` at `at.first` and the eleven after it
+/// in `layout`, for a file's pair and a project's alike. At each place of
+/// [`SEAM_PLACES`], in order, through its face camera ([`Camera::face`]:
+/// 90° square, rectilinear, the seam across its centre): lens A's tile,
+/// `pair` rendered under `RigDebug::Lens0` (block 0's lens alone where its
+/// mask covers, black elsewhere), lens B's under `Lens1`, and their
+/// difference, each channel of each pixel min(255, [`DIFF_GAIN`] × |A −
+/// B|) on the two tiles' 8-bit codes, compare's sheet's difference on the
+/// same values, from the two renders kept in memory: no third render, and
+/// a place's lenses are always drawn before its difference, by this
+/// loop's own order. The pair's options are the default again after each
+/// lens. Each tile's caption is `at.label` over its place and what it
+/// shows ([`seam_caption`]); its entry holds `index`, `row`, `column`,
+/// `rect`, `place`, `shows` and `view`, the caller adding its times.
+/// `tick` runs after each place's three tiles are drawn, once a tile.
+///
+/// Then the seam: [`StillPair::reading`] of `d` as `seam::Reading`
+/// serializes it, every number that isn't finite null, with its `line`
+/// and `hint_line` beside, in the reading's own words; a reading that
+/// fails is a render's failure at `at.arg`.
+fn seam_time(
+    canvas: &mut Canvas,
+    layout: &Layout,
+    at: &SeamAt<'_>,
+    pair: &mut StillPair<'_>,
+    d: &DecodedPair,
+    tick: &mut dyn FnMut() -> Result<(), ToolError>,
+) -> Result<SeamDrawn, ToolError> {
+    let size = layout.tile;
+    let mut tiles = Vec::with_capacity(SEAM_TILES);
+    for (place, &(name, yaw, pitch)) in SEAM_PLACES.iter().enumerate() {
+        let cam = Camera::face(yaw, pitch);
+        let lens_a = seam_lens(pair, d, &cam, size, RigDebug::Lens0)?;
+        let lens_b = seam_lens(pair, d, &cam, size, RigDebug::Lens1)?;
+        let diff = difference(&lens_a, &lens_b)?;
+        for (show, img) in [lens_a, lens_b, diff].iter().enumerate() {
+            let i = at.first + place * SEAM_SHOWS.len() + show;
+            let (row, column) = layout.cell(i);
+            let (x, y) = layout.origin(i);
+            let top = y + layout.band;
+            canvas.put(x, top, img);
+            picture::caption(
+                canvas,
+                (x, y),
+                size.0,
+                layout.scale,
+                [&at.label, &seam_caption(name, show)],
+            );
+            tiles.push(json!({
+                "index": i,
+                "row": row,
+                "column": column,
+                "rect": [x, top, size.0, size.1],
+                "place": name,
+                "shows": SEAM_SHOWS[show],
+                "view": cam.json(),
+            }));
+        }
+        for _ in 0..SEAM_SHOWS.len() {
+            tick()?;
+        }
+    }
+    let reading = pair.reading(d).map_err(|f| render_failed(&f).at(at.arg))?;
+    let mut seam = serde_json::to_value(&reading)
+        .map_err(|e| ToolError::internal(format!("the seam's reading: {e}")))?;
+    seam["line"] = json!(reading.line());
+    seam["hint_line"] = json!(reading.hint_line());
+    Ok(SeamDrawn { tiles, seam })
+}
+
+/// One lens of `pair` alone through `cam`, at `size`: the stitch under
+/// `debug` (`RigDebug::Lens0` or `Lens1`), the default options again
+/// after it.
+fn seam_lens(
+    pair: &mut StillPair<'_>,
+    d: &DecodedPair,
+    cam: &Camera,
+    size: (u32, u32),
+    debug: RigDebug,
+) -> Result<Image, ToolError> {
+    pair.set_rig_options(RigOptions {
+        debug,
+        ..RigOptions::default()
+    });
+    let img = pair.render(d, &[cam.params()], size, look_as(Draw::View));
+    pair.set_rig_options(RigOptions::default());
+    img.map_err(|f| render_failed(&f))
+}
+
+/// Mode seam's difference of lens A's tile `a` and lens B's `b`: each
+/// channel of each pixel min(255, [`DIFF_GAIN`] × |a − b|) on their 8-bit
+/// codes, which is compare's ((p − q).abs() × DIFF_GAIN).min(1.0) on the
+/// same values as fractions of 255. It is taken over the whole tile, so
+/// outside the band both lenses see, where one lens's tile is black, it
+/// is the other's picture × [`DIFF_GAIN`], mostly white; the window's
+/// Seam difference view (debug mode 7, [`RigDebug::SeamDiff`]) is black
+/// there. Q7 settled this formula; only the band along the seam is read.
+fn difference(a: &Image, b: &Image) -> Result<Image, ToolError> {
+    match (&a.pixels, &b.pixels) {
+        (Pixels::Rgb8(pa), Pixels::Rgb8(pb))
+            if (a.width, a.height) == (b.width, b.height) && pa.len() == pb.len() =>
+        {
+            Ok(Image {
+                width: a.width,
+                height: a.height,
+                pixels: Pixels::Rgb8(
+                    pa.iter()
+                        .zip(pb)
+                        .map(|(&x, &y)| (f64::from(x.abs_diff(y)) * DIFF_GAIN).min(255.0) as u8)
+                        .collect(),
+                ),
+            })
+        }
+        _ => Err(ToolError::internal(
+            "a seam's lens tiles aren't two 8-bit pictures of one size",
+        )),
+    }
+}
+
+/// A seam tile's caption's second line: its place and what it shows,
+/// "right lens A", "right lens B" or "right A-B x4".
+fn seam_caption(place: &str, show: usize) -> String {
+    match show {
+        0 => format!("{place} lens A"),
+        1 => format!("{place} lens B"),
+        _ => format!("{place} A-B x{DIFF_GAIN}"),
+    }
 }
 
 #[cfg(test)]

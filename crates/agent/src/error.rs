@@ -83,8 +83,10 @@ pub mod codes {
     pub const BAD_PROJECT: &str = "bad_project";
     /// Saved by a newer Spherecut.
     pub const NEWER_SCHEMA: &str = "newer_schema";
-    /// Reading or writing a project failed partway: the disk, a
-    /// permission. Nothing was saved.
+    /// Reading or writing a project, a stitch profile or a render's file
+    /// failed partway: the disk, or for a project or a render's file a
+    /// permission (a stitch profile the agent may not read is
+    /// [`NOT_FOUND`], as the roots refuse it). Nothing was saved.
     pub const IO_ERROR: &str = "io_error";
     /// A project's media file isn't there, or isn't beneath the roots.
     pub const MEDIA_MISSING: &str = "media_missing";
@@ -99,7 +101,7 @@ pub mod codes {
     /// The output's disk hasn't room for the render: both numbers are in
     /// the message.
     pub const NO_SPACE: &str = "no_space";
-    /// A job of a server that has ended: its render went with it.
+    /// A job of another server: its render or exposure match went with it.
     pub const JOB_LOST: &str = "job_lost";
     /// The project can't be exported as it is: its output isn't a preset,
     /// or its trim has no frames (D51).
@@ -126,6 +128,13 @@ pub mod codes {
     /// measured, or a record that doesn't read; the message says which
     /// (M4.9).
     pub const NO_IMU: &str = "no_imu";
+    /// A stitch profile `apply_profile` can't apply, at the path its edit
+    /// gave: the message says why; it was never applied.
+    pub const BAD_PROFILE: &str = "bad_profile";
+    /// An exposure match whose media's tune basis, pair or gains changed
+    /// while it ran, or whose media is gone: the message says which, and
+    /// nothing was recorded (M3 plan 16).
+    pub const STALE_BASIS: &str = "stale_basis";
 
     /// Every code, for the docs and their test.
     pub const ALL: &[&str] = &[
@@ -179,6 +188,8 @@ pub mod codes {
         CHECK_FAILED,
         LENSES_APART,
         NO_IMU,
+        BAD_PROFILE,
+        STALE_BASIS,
     ];
 }
 

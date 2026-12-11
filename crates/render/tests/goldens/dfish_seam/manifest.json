@@ -3,23 +3,36 @@
   "checks": {
     "dfish_exposure_match": {
       "adapter": "llvmpipe (LLVM 20.1.2, 256 bits)",
-      "commit": "76da39f2f2",
-      "date": "2026-11-14",
+      "commit": "51540f8488",
+      "date": "2026-12-03",
       "driver": "llvmpipe",
-      "driver_info": "Mesa 25.2.8-0ubuntu0.24.04.4 (LLVM 20.1.2)",
+      "driver_info": "Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2)",
       "llvm": "20.1.2",
       "measured": {
         "control_gains_off_step_b_lsb": 19.6668,
         "control_gains_off_step_g_lsb": 19.0254,
         "control_gains_off_step_lsb": 22.3468,
         "control_gains_off_step_r_lsb": 22.3468,
+        "control_swapped_split_step_b_lsb": 39.295,
+        "control_swapped_split_step_g_lsb": 37.9999,
+        "control_swapped_split_step_lsb": 44.477,
+        "control_swapped_split_step_r_lsb": 44.477,
+        "estimated_log_ratio_b": 0.3547,
+        "estimated_log_ratio_g": 0.3463,
+        "estimated_log_ratio_miss": 0.0082,
+        "estimated_log_ratio_r": 0.3952,
+        "estimator_step_b_lsb": 0.1343,
+        "estimator_step_g_lsb": -0.0664,
+        "estimator_step_lsb": 0.222,
+        "estimator_step_pixels": 30374.0,
+        "estimator_step_r_lsb": 0.222,
         "step_b_lsb": 0.5499,
         "step_g_lsb": -0.091,
         "step_lsb": 0.5499,
         "step_pixels": 30374.0,
         "step_r_lsb": 0.1919
       },
-      "pictures_fnv64": "f784806297718562",
+      "pictures_fnv64": "898a11a7b764f69d",
       "regenerate": "SPHERECUT_UPDATE_GOLDENS=1 cargo test -p spherecut-render --test goldens",
       "source": [
         {
@@ -173,9 +186,169 @@
               ]
             }
           ]
+        },
+        {
+          "calibration_fnv64": "71b8ca38f07272d7",
+          "gains": [
+            [
+              1.2184646201667395,
+              1.1890280627211218,
+              1.1940714623777895
+            ],
+            [
+              0.8207049949986698,
+              0.8410230434019142,
+              0.8374708143586906
+            ]
+          ],
+          "geometry": {
+            "planted": "Planted { binding: Direct, canvas: C, euler: TruthEuler { axes: [Y, X, Z], order: [Yaw, Pitch, Roll], signs: [Plus, Plus, Plus], roll_offset: Minus90 }, turn: Y, upright: Zero, tz: AsStored, v6: TruthV6 { tangential: None, prism: None } }",
+            "r_m": "inf",
+            "tune": {
+              "feather_deg": 5.0,
+              "lenses": [
+                {
+                  "centre_px": [
+                    0.0,
+                    0.0
+                  ],
+                  "radius_scale": 1.0,
+                  "theta_max_deg": 100.0,
+                  "xi_delta": 0.0,
+                  "ypr_deg": [
+                    0.0,
+                    0.0,
+                    0.0
+                  ]
+                },
+                {
+                  "centre_px": [
+                    0.0,
+                    0.0
+                  ],
+                  "radius_scale": 1.0,
+                  "theta_max_deg": 100.0,
+                  "xi_delta": 0.0,
+                  "ypr_deg": [
+                    0.0,
+                    0.0,
+                    0.0
+                  ]
+                }
+              ],
+              "q_per_m": 0.0
+            }
+          },
+          "scene": "x5_seamlines, lens 1 at +0.5 EV and +5 % red",
+          "tracks": [
+            {
+              "layout": "yuv420p",
+              "matrix": "bt709",
+              "range": "full",
+              "siting": "left",
+              "size": [
+                768,
+                768
+              ]
+            },
+            {
+              "layout": "yuv420p",
+              "matrix": "bt709",
+              "range": "full",
+              "siting": "left",
+              "size": [
+                768,
+                768
+              ]
+            }
+          ]
+        },
+        {
+          "calibration_fnv64": "71b8ca38f07272d7",
+          "gains": [
+            [
+              0.8207049949986698,
+              0.8410230434019142,
+              0.8374708143586906
+            ],
+            [
+              1.2184646201667395,
+              1.1890280627211218,
+              1.1940714623777895
+            ]
+          ],
+          "geometry": {
+            "planted": "Planted { binding: Direct, canvas: C, euler: TruthEuler { axes: [Y, X, Z], order: [Yaw, Pitch, Roll], signs: [Plus, Plus, Plus], roll_offset: Minus90 }, turn: Y, upright: Zero, tz: AsStored, v6: TruthV6 { tangential: None, prism: None } }",
+            "r_m": "inf",
+            "tune": {
+              "feather_deg": 5.0,
+              "lenses": [
+                {
+                  "centre_px": [
+                    0.0,
+                    0.0
+                  ],
+                  "radius_scale": 1.0,
+                  "theta_max_deg": 100.0,
+                  "xi_delta": 0.0,
+                  "ypr_deg": [
+                    0.0,
+                    0.0,
+                    0.0
+                  ]
+                },
+                {
+                  "centre_px": [
+                    0.0,
+                    0.0
+                  ],
+                  "radius_scale": 1.0,
+                  "theta_max_deg": 100.0,
+                  "xi_delta": 0.0,
+                  "ypr_deg": [
+                    0.0,
+                    0.0,
+                    0.0
+                  ]
+                }
+              ],
+              "q_per_m": 0.0
+            }
+          },
+          "scene": "x5_seamlines, lens 1 at +0.5 EV and +5 % red",
+          "tracks": [
+            {
+              "layout": "yuv420p",
+              "matrix": "bt709",
+              "range": "full",
+              "siting": "left",
+              "size": [
+                768,
+                768
+              ]
+            },
+            {
+              "layout": "yuv420p",
+              "matrix": "bt709",
+              "range": "full",
+              "siting": "left",
+              "size": [
+                768,
+                768
+              ]
+            }
+          ]
         }
       ],
       "source_fnv64": [
+        [
+          "50189836dd3e6b09",
+          "d741b1f2de0e1a34"
+        ],
+        [
+          "50189836dd3e6b09",
+          "d741b1f2de0e1a34"
+        ],
         [
           "50189836dd3e6b09",
           "d741b1f2de0e1a34"
@@ -187,6 +360,10 @@
       ],
       "thresholds": {
         "control_gains_off_step_lsb_min": 8.0,
+        "control_swapped_split_step_lsb_min": 8.0,
+        "estimated_log_ratio_miss_under": 0.009950330853168092,
+        "estimator_step_lsb_under": 1.0,
+        "estimator_step_pixels_min": 10000.0,
         "step_lsb_under": 1.0,
         "step_pixels_min": 10000.0
       },
@@ -208,14 +385,14 @@
         "yaw_deg": 0.0
       },
       "wgpu": "30.0.1",
-      "what": "lens 1 at +0.5 EV and +5 % red matched by the frame's gains, each lens alone (modes 4 and 5) on the equirect: the mean step across the seam where both cover, under 1 LSB a channel; control: the gains off, at least 8 LSB"
+      "what": "lens 1 at +0.5 EV and +5 % red matched by the frame's gains, each lens alone (modes 4 and 5) on the equirect: the mean step across the seam where both cover, under 1 LSB a channel; control: the gains off, at least 8 LSB. The estimator's arm: L read from the CPU's strips of the pair within ln 1.01 of the planted gain, split by core as e^{+L/2} and e^{-L/2}, the step under 1 LSB a channel where neither lens clips; control: the split's signs swapped, at least 8 LSB"
     },
     "dfish_feather": {
       "adapter": "llvmpipe (LLVM 20.1.2, 256 bits)",
-      "commit": "76da39f2f2",
-      "date": "2026-11-14",
+      "commit": "51540f8488",
+      "date": "2026-12-03",
       "driver": "llvmpipe",
-      "driver_info": "Mesa 25.2.8-0ubuntu0.24.04.4 (LLVM 20.1.2)",
+      "driver_info": "Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2)",
       "llvm": "20.1.2",
       "measured": {
         "control_h0_neg_x_ring_max_channel": 0.7896,
@@ -577,10 +754,10 @@
     },
     "dfish_fullrange_left": {
       "adapter": "llvmpipe (LLVM 20.1.2, 256 bits)",
-      "commit": "76da39f2f2",
-      "date": "2026-11-14",
+      "commit": "51540f8488",
+      "date": "2026-12-03",
       "driver": "llvmpipe",
-      "driver_info": "Mesa 25.2.8-0ubuntu0.24.04.4 (LLVM 20.1.2)",
+      "driver_info": "Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2)",
       "llvm": "20.1.2",
       "measured": {
         "coded_full_bt709_left": 1.0,
@@ -786,10 +963,10 @@
     },
     "dfish_layout_invariance": {
       "adapter": "llvmpipe (LLVM 20.1.2, 256 bits)",
-      "commit": "76da39f2f2",
-      "date": "2026-11-14",
+      "commit": "51540f8488",
+      "date": "2026-12-03",
       "driver": "llvmpipe",
-      "driver_info": "Mesa 25.2.8-0ubuntu0.24.04.4 (LLVM 20.1.2)",
+      "driver_info": "Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2)",
       "llvm": "20.1.2",
       "measured": {
         "nv12_against_p010le_max_channel": 0.0118,
@@ -1076,10 +1253,10 @@
     },
     "dfish_seam_registration": {
       "adapter": "llvmpipe (LLVM 20.1.2, 256 bits)",
-      "commit": "76da39f2f2",
-      "date": "2026-11-14",
+      "commit": "51540f8488",
+      "date": "2026-12-03",
       "driver": "llvmpipe",
-      "driver_info": "Mesa 25.2.8-0ubuntu0.24.04.4 (LLVM 20.1.2)",
+      "driver_info": "Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2)",
       "llvm": "20.1.2",
       "measured": {
         "a0_deg": 0.0016,
@@ -1159,7 +1336,7 @@
         "control_v6_reading_c1_deg": -0.3824,
         "control_v6_reading_d1_deg": -1.8143,
         "control_v6_reading_largest_term_deg": 1.8143,
-        "control_v6_reading_misregistration_px": 5.4916,
+        "control_v6_reading_misregistration_px": 5.6285,
         "d1_deg": 0.0004,
         "gpu_against_strips_of_largest_term_deg": 0.0002,
         "lands_nowhere": 1.0,
@@ -1180,7 +1357,7 @@
         "strips_of_misregistration_px": 0.0226,
         "v6_as_rendered_bins_unmeasured": 5.0,
         "v6_as_rendered_lands_nowhere": 1.0,
-        "v6_as_rendered_misregistration_px": 0.0475
+        "v6_as_rendered_misregistration_px": 0.0476
       },
       "pictures_fnv64": "6a23b1ecb1a4a739",
       "regenerate": "SPHERECUT_UPDATE_GOLDENS=1 cargo test -p spherecut-render --test goldens",
@@ -1399,10 +1576,10 @@
     },
     "dfish_stitch_distance": {
       "adapter": "llvmpipe (LLVM 20.1.2, 256 bits)",
-      "commit": "76da39f2f2",
-      "date": "2026-11-14",
+      "commit": "51540f8488",
+      "date": "2026-12-03",
       "driver": "llvmpipe",
-      "driver_info": "Mesa 25.2.8-0ubuntu0.24.04.4 (LLVM 20.1.2)",
+      "driver_info": "Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2)",
       "llvm": "20.1.2",
       "measured": {
         "a0_deg": 0.0013,
@@ -1545,10 +1722,10 @@
   "images": {
     "dfish_rect_seam_left": {
       "adapter": "llvmpipe (LLVM 20.1.2, 256 bits)",
-      "commit": "76da39f2f2",
-      "date": "2026-11-14",
+      "commit": "51540f8488",
+      "date": "2026-12-03",
       "driver": "llvmpipe",
-      "driver_info": "Mesa 25.2.8-0ubuntu0.24.04.4 (LLVM 20.1.2)",
+      "driver_info": "Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2)",
       "llvm": "20.1.2",
       "measured": {
         "band_over_better_db": 0.4728,
@@ -1559,7 +1736,7 @@
         "control_no_turn_bins_predicted": 0.0,
         "control_no_turn_ideal_band_psnr_db": 18.3538,
         "control_no_turn_median_ncc": 0.9655,
-        "control_no_turn_misregistration_px": 16.1697,
+        "control_no_turn_misregistration_px": 16.1693,
         "control_no_turn_under_ideal_floor_db": 6.0862,
         "control_yawed_band_over_better_db": -4.4929,
         "control_yawed_under_band_rule_db": 3.4929,
@@ -1700,10 +1877,10 @@
     },
     "dfish_rect_seam_right": {
       "adapter": "llvmpipe (LLVM 20.1.2, 256 bits)",
-      "commit": "76da39f2f2",
-      "date": "2026-11-14",
+      "commit": "51540f8488",
+      "date": "2026-12-03",
       "driver": "llvmpipe",
-      "driver_info": "Mesa 25.2.8-0ubuntu0.24.04.4 (LLVM 20.1.2)",
+      "driver_info": "Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2)",
       "llvm": "20.1.2",
       "measured": {
         "band_over_better_db": 0.3754,
@@ -1714,7 +1891,7 @@
         "control_no_turn_bins_predicted": 0.0,
         "control_no_turn_ideal_band_psnr_db": 12.8274,
         "control_no_turn_median_ncc": 0.9655,
-        "control_no_turn_misregistration_px": 16.1697,
+        "control_no_turn_misregistration_px": 16.1693,
         "control_no_turn_under_ideal_floor_db": 11.3826,
         "control_yawed_band_over_better_db": -4.1051,
         "control_yawed_under_band_rule_db": 3.1051,

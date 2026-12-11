@@ -485,7 +485,6 @@ impl StillRenderer {
         let valid = crate::seam::strip_coverage(rig, spec)?;
         let size = spec.size();
         gpu.check_size(size)?;
-        let uniform = pair_uniform(&lenses, rig, [[1.0; 3]; 2])?;
         let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let [a, b] = &mut self.slots;
         let uploader = &mut self.uploader;
@@ -493,6 +492,10 @@ impl StillRenderer {
             upload_into(uploader, gpu, a, lenses[0], &Placement::FULL)?,
             upload_into(uploader, gpu, b, lenses[1], &Placement::FULL)?,
         ];
+        // A slot is kept only where the frame's shape fits it, its size
+        // the frame's, so each slot's geometry is the frame's whole
+        // picture, as `pair_uniform` packs a pair's.
+        let uniform = strip_uniform(rig, slots)?;
         let target = match self.target.take() {
             Some(mut t) => {
                 t.resize(gpu, size)?;
@@ -502,7 +505,7 @@ impl StillRenderer {
         };
         let target = &*self.target.insert(target);
         let mut drawn = Vec::with_capacity(2);
-        for (block, mode) in [DebugMode::Lens0, DebugMode::Lens1].into_iter().enumerate() {
+        for mode in [DebugMode::Lens0, DebugMode::Lens1] {
             let mut enc = gpu
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -518,35 +521,18 @@ impl StillRenderer {
                 mode,
             )?;
             self.pacing.submit(gpu, enc)?;
-            let texels = readback::read_region(gpu, target.texture(), 0, size)?;
-            let rgb = texels
-                .f16_values()
-                .chunks_exact(4)
-                .zip(&valid[block])
-                .map(|(p, valid)| {
-                    if *valid {
-                        [p[0], p[1], p[2]].map(f64::from)
-                    } else {
-                        [0.0; 3]
-                    }
-                })
-                .collect();
-            drawn.push(rgb);
+            drawn.push(readback::read_region(gpu, target.texture(), 0, size)?);
         }
         if let Some(e) = pollster::block_on(scope.pop()) {
             return Err(RenderError::Device(e.to_string()));
         }
-        let mut valid = valid.into_iter();
         let mut drawn = drawn.into_iter();
-        let mut strip = || Strip {
-            width: size.0,
-            height: size.1,
-            rgb: drawn.next().unwrap_or_default(),
-            valid: valid.next().unwrap_or_default(),
+        let mut next = || {
+            drawn
+                .next()
+                .ok_or_else(|| RenderError::Readback("a strip was never read".into()))
         };
-        Ok(Strips {
-            lenses: [strip(), strip()],
-        })
+        Ok(masked_strips(size, [next()?, next()?], valid))
     }
 
     fn render_from(
@@ -729,7 +715,11 @@ impl StillRenderer {
                 self.pacing.submit(gpu, enc)?;
                 let texels = readback::read_region(gpu, target.texture(), 0, size)?;
                 let linear = texels.f16_values();
-                let rgb = linear.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]);
+                let rgb = linear
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .flat_map(|p| [p[0], p[1], p[2]]);
                 let pixels = if opts.depth == Depth::Linear {
                     Pixels::LinearF32(rgb.collect())
                 } else {
@@ -749,6 +739,161 @@ impl StillRenderer {
             return Err(RenderError::Device(e.to_string()));
         }
         Ok(image)
+    }
+}
+
+/// Both calibration blocks' strips drawn from frames already in slots, as
+/// Measure seam draws the viewer's (M3 plan 13.4): a projector and two
+/// targets of its own, so that a worker draws and reads while the window
+/// draws on, and the slots are held no longer than the draw's submission.
+/// Nothing renders into a slot (D77): the strips only sample them.
+#[derive(Debug)]
+pub struct SlotStrips {
+    /// The projector the strips are drawn with, its strip pipelines
+    /// built at [`SlotStrips::new`].
+    projector: Projector,
+    /// Lens A's and lens B's targets, by calibration block, each
+    /// `spec.size()`.
+    targets: [LinearTarget; 2],
+    /// The strips' spec.
+    spec: StripSpec,
+    /// The rig of the last draw, whose coverage [`SlotStrips::read`]
+    /// takes; `None` before any.
+    drawn: Option<Rig>,
+}
+
+impl SlotStrips {
+    /// On a worker: the projector, its strip pipelines
+    /// ([`Projector::prepare_strip`] with [`Filter::Isotropic`]) and the
+    /// two targets at `spec.size()`.
+    pub fn new(gpu: &Gpu, spec: StripSpec) -> Result<SlotStrips, RenderError> {
+        gpu.check()?;
+        let projector = Projector::new(gpu);
+        projector.prepare_strip(Filter::Isotropic);
+        let size = spec.size();
+        Ok(SlotStrips {
+            projector,
+            targets: [LinearTarget::new(gpu, size)?, LinearTarget::new(gpu, size)?],
+            spec,
+            drawn: None,
+        })
+    }
+
+    /// Records lens A's and lens B's strips ([`Projector::record_strip`]
+    /// with [`DebugMode::Lens0`] and [`DebugMode::Lens1`]) of `lenses`, by
+    /// track, under `rig`, its uniform packed here by [`rig::pack`] with
+    /// [`SlotGeom`] of each frame and unit gains `[[1.0; 3]; 2]`, as
+    /// [`StillRenderer::strips`] packs its own; submits them through the
+    /// device's submit gate ([`Gpu::submit_gate`]), and keeps `rig` for
+    /// [`SlotStrips::read`]. The caller packs nothing and computes no
+    /// coverage, and may let go of the frames once this returns.
+    ///
+    /// Both strips go in one submission, one to each target. The draw
+    /// never waits for its own work: its one wait is the submit gate, as
+    /// [`StillRenderer`]'s submissions wait for it.
+    pub fn draw(
+        &mut self,
+        gpu: &Gpu,
+        lenses: [&GpuFrame; 2],
+        rig: &Rig,
+    ) -> Result<(), RenderError> {
+        gpu.check()?;
+        let uniform = strip_uniform(rig, lenses)?;
+        let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let mut enc = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("slot strips"),
+            });
+        for (target, mode) in self
+            .targets
+            .iter()
+            .zip([DebugMode::Lens0, DebugMode::Lens1])
+        {
+            self.projector.record_strip(
+                &mut enc,
+                lenses,
+                &uniform,
+                &self.spec,
+                target,
+                Filter::Isotropic,
+                mode,
+            )?;
+        }
+        gpu.submit_gate().wait();
+        gpu.queue.submit([enc.finish()]);
+        if let Some(e) = pollster::block_on(scope.pop()) {
+            return Err(RenderError::Device(e.to_string()));
+        }
+        self.drawn = Some(*rig);
+        Ok(())
+    }
+
+    /// Waits for the draw ([`Gpu::wait_for_submitted`]: never on the UI
+    /// thread) and reads both targets back as [`Strips`], `valid` from
+    /// [`crate::seam::strip_coverage`] of the rig [`SlotStrips::draw`]
+    /// kept at this spec, rgb 0 where invalid, each value the nearest
+    /// f16, as [`StillRenderer::strips`] gives them. An error before any
+    /// draw.
+    pub fn read(&self, gpu: &Gpu) -> Result<Strips, RenderError> {
+        let Some(rig) = &self.drawn else {
+            return Err(RenderError::Invalid(
+                "no strips to read: nothing has been drawn".into(),
+            ));
+        };
+        gpu.wait_for_submitted()?;
+        let valid = crate::seam::strip_coverage(rig, &self.spec)?;
+        let size = self.spec.size();
+        let [a, b] = &self.targets;
+        let texels = [
+            readback::read_region(gpu, a.texture(), 0, size)?,
+            readback::read_region(gpu, b.texture(), 0, size)?,
+        ];
+        Ok(masked_strips(size, texels, valid))
+    }
+}
+
+/// The strip pass's uniform of `rig` with its lenses' `slots`, by track:
+/// [`rig::pack`] with each slot's geometry ([`SlotGeom::of`], the
+/// slot's shape's size, which [`Projector::record_strip`] holds a uniform
+/// to) and unit gains. [`StillRenderer::strips`] and [`SlotStrips::draw`]
+/// pack theirs by it.
+fn strip_uniform(rig: &Rig, slots: [&GpuFrame; 2]) -> Result<RigUniform, RenderError> {
+    rig::pack(rig, slots.map(SlotGeom::of), [[1.0; 3]; 2])
+}
+
+/// Both blocks' strips of `size` from their targets' `texels` (by
+/// calibration block, `Rgba16Float`), masked by `valid`
+/// ([`crate::seam::strip_coverage`]'s): each valid pixel's rgb the f16
+/// the target holds, as f64, and rgb 0 where it is invalid.
+/// [`StillRenderer::strips`] and [`SlotStrips::read`] read theirs by it.
+fn masked_strips(size: (u32, u32), texels: [Texels; 2], valid: [Vec<bool>; 2]) -> Strips {
+    let strip = |texels: Texels, valid: Vec<bool>| {
+        let rgb = texels
+            .f16_values()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(&valid)
+            .map(|(p, valid)| {
+                if *valid {
+                    [p[0], p[1], p[2]].map(f64::from)
+                } else {
+                    [0.0; 3]
+                }
+            })
+            .collect();
+        Strip {
+            width: size.0,
+            height: size.1,
+            rgb,
+            valid,
+        }
+    };
+    let [ta, tb] = texels;
+    let [va, vb] = valid;
+    Strips {
+        lenses: [strip(ta, va), strip(tb, vb)],
     }
 }
 
@@ -957,7 +1102,9 @@ fn rgb8(texels: &Texels) -> Image {
         pixels: Pixels::Rgb8(
             texels
                 .data
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .flat_map(|p| [p[0], p[1], p[2]])
                 .collect(),
         ),

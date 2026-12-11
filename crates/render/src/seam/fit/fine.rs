@@ -175,6 +175,50 @@ pub(super) enum Scene {
     Ground { down: DVec3 },
     /// A q for each 15° sector, profiled out at every step.
     Sectors,
+    /// A q for each 15° sector as [`Scene::Sectors`] has, about `q0` in
+    /// m⁻¹ in place of 0: the field is the scene at `q0` all round
+    /// ([`SceneDepth::Uniform`]), the depth's slope is taken from `q0` to
+    /// `q0` + [`Q_STEP`], and each sector's q is `q0` and its change,
+    /// held to [`Q_BOUNDS`]' -1 below and free above. Estimate
+    /// distance's ([`super::distance::sector_q`]), whose strips are
+    /// unwrapped at the project's q and then at its own answer, each of
+    /// which may lie far from 0, where the far field a rig at that q
+    /// shows can lie past the search; it holds its answer to
+    /// [`Q_BOUNDS`] itself, and judges the residual a free q leaves, so
+    /// that a scene nearer than the bound isn't judged by the bound's
+    /// pin. Stage F's sectors stay about 0 and within [`Q_BOUNDS`].
+    SectorsAbout(f64),
+}
+
+impl Scene {
+    /// The q a scene of sectors takes its depth's slope at: [`Q_STEP`]
+    /// for [`Scene::Sectors`], `q0` + [`Q_STEP`] for
+    /// [`Scene::SectorsAbout`], and `None` for a scene without sectors.
+    fn slope_at(self) -> Option<f64> {
+        match self {
+            Scene::Sectors => Some(Q_STEP),
+            Scene::SectorsAbout(q0) => Some(q0 + Q_STEP),
+            Scene::Far | Scene::Ground { .. } => None,
+        }
+    }
+
+    /// The q a scene's sectors are profiled about, where it isn't 0: `q0`
+    /// for [`Scene::SectorsAbout`], `None` for any other.
+    fn about(self) -> Option<f64> {
+        match self {
+            Scene::SectorsAbout(q0) => Some(q0),
+            Scene::Far | Scene::Ground { .. } | Scene::Sectors => None,
+        }
+    }
+
+    /// The bounds a sector's q is held to: [`Q_BOUNDS`], and for
+    /// [`Scene::SectorsAbout`] none above.
+    fn q_bounds(self) -> [f64; 2] {
+        match self {
+            Scene::SectorsAbout(_) => [Q_BOUNDS[0], f64::INFINITY],
+            Scene::Far | Scene::Ground { .. } | Scene::Sectors => Q_BOUNDS,
+        }
+    }
 }
 
 /// What a candidate predicts of strips unwrapped under one rig.
@@ -201,10 +245,12 @@ impl Model<'_> {
         })
     }
 
-    /// The field at the model's own scene, the sectors' q apart.
+    /// The field at the model's own scene, the sectors' q apart: about
+    /// their `q0` for [`Scene::SectorsAbout`].
     pub(super) fn field(&self, at: &Point, meter: &Meter) -> Vec<BinShift> {
         let depth = match self.scene {
             Scene::Far | Scene::Sectors => SceneDepth::Far,
+            Scene::SectorsAbout(q0) => SceneDepth::Uniform(q0),
             Scene::Ground { down } => SceneDepth::Ground {
                 h_m: 1.0 / at[INV_H],
                 down,
@@ -680,8 +726,10 @@ impl<'a> Fit<'a> {
                     })
                 })
                 .collect();
-            let near = (model.scene == Scene::Sectors)
-                .then(|| s.spawn(|| model.field_at(at, &SceneDepth::Uniform(Q_STEP), meter)));
+            let near = model
+                .scene
+                .slope_at()
+                .map(|q| s.spawn(move || model.field_at(at, &SceneDepth::Uniform(q), meter)));
             let join = |h: std::thread::ScopedJoinHandle<'_, Vec<BinShift>>| {
                 h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
             };
@@ -809,16 +857,18 @@ impl<'a> Fit<'a> {
         let same_centres = [0, 1].map(|b| truth.lenses[b].centre_m)
             == [0, 1].map(|b| self.model.truth.lenses[b].centre_m);
         let mut known = self.known.clone().filter(|_| same_candidate);
-        let slope = if scene != Scene::Sectors {
-            Vec::new()
-        } else if same_centres && !self.slope.is_empty() && !own_slope {
-            self.slope.clone()
+        let slope = if let Some(slope_at) = scene.slope_at() {
+            if same_centres && !self.slope.is_empty() && !own_slope && scene == self.model.scene {
+                self.slope.clone()
+            } else {
+                let far = model.field(at, meter);
+                let near = model.field_at(at, &SceneDepth::Uniform(slope_at), meter);
+                let slope = slope_of(&near, &far, Q_STEP);
+                known = Some((*at, far));
+                slope
+            }
         } else {
-            let far = model.field(at, meter);
-            let near = model.field_at(at, &SceneDepth::Uniform(Q_STEP), meter);
-            let slope = slope_of(&near, &far, Q_STEP);
-            known = Some((*at, far));
-            slope
+            Vec::new()
         };
         Fit {
             model,
@@ -956,6 +1006,13 @@ impl<'a> Fit<'a> {
                 past,
             };
         }
+        // About q0 a sector's q is q0 and the change its rows ask for,
+        // and its rows are left the change times the slope; about 0 the
+        // change is the q.
+        let about = self.model.scene.about();
+        let from = |change: f64| about.map_or(change, |q0| q0 + change);
+        let change = |q: f64| about.map_or(q, |q0| q - q0);
+        let [lo, hi] = self.model.scene.q_bounds();
         // The q that makes each sector's rows least, under the Huber
         // weights of the residuals it leaves: a few passes settle them.
         for _ in 0..4 {
@@ -967,20 +1024,22 @@ impl<'a> Fit<'a> {
             }
             for s in 0..SECTORS {
                 if den[s] > 0.0 {
-                    let best = num[s] / den[s];
-                    q[s] = best.clamp(Q_BOUNDS[0], Q_BOUNDS[1]);
-                    free[s] = best > Q_BOUNDS[0] && best < Q_BOUNDS[1];
+                    let best = from(num[s] / den[s]);
+                    q[s] = best.clamp(lo, hi);
+                    free[s] = best > lo && best < hi;
                 }
             }
             for l in &mut left {
                 let (s, d) = (sector(l.bin), self.slope[l.bin]);
-                let r = [l.r[0] - q[s] * d[0], l.r[1] - q[s] * d[1]];
+                let dq = change(q[s]);
+                let r = [l.r[0] - dq * d[0], l.r[1] - dq * d[1]];
                 l.huber = self.huber(&l.weight, r);
             }
         }
         for l in &mut left {
             let (s, d) = (sector(l.bin), self.slope[l.bin]);
-            l.r = [l.r[0] - q[s] * d[0], l.r[1] - q[s] * d[1]];
+            let dq = change(q[s]);
+            l.r = [l.r[0] - dq * d[0], l.r[1] - dq * d[1]];
         }
         Residuals {
             left,

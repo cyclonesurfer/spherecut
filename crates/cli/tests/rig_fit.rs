@@ -1151,7 +1151,7 @@ fn x5_row() -> String {
 fn thumbnail_of(ours: &spherecut_render::reference::ImageF64, columns: usize) -> Thumbnail {
     let (width, height) = (ours.width as usize, ours.height as usize);
     let mut y = vec![0u8; width * height];
-    for (i, pixel) in ours.data.chunks_exact(3).enumerate() {
+    for (i, pixel) in ours.data.as_chunks::<3>().0.iter().enumerate() {
         let luma = 0.2126 * pixel[0] + 0.7152 * pixel[1] + 0.0722 * pixel[2];
         let (row, column) = (i / width, (i % width + columns) % width);
         y[row * width + column] = (luma.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0).round() as u8;
@@ -1648,7 +1648,9 @@ fn rig_fit_writes_its_report_and_the_known_row() {
         let codes: Vec<f64> = match sample {
             1 => bytes.iter().map(|b| f64::from(*b)).collect(),
             _ => bytes
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|b| f64::from(u16::from_le_bytes([b[0], b[1]]) >> shift))
                 .collect(),
         };

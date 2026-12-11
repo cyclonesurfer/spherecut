@@ -148,11 +148,15 @@ enum Making {
     /// lens that failed to open ends the wait with no project.
     Opening(PathBuf),
     /// Its file's size and first MiB being read, and a camera's trailer
-    /// ([`crate::source::make`]).
-    Fingerprint(Job<Result<crate::source::Made, String>>),
-    /// Read, waiting for a drag or a projection switch to end: the
-    /// project starts with the view on screen.
-    Ready(Media),
+    /// ([`crate::source::make`]), then a stitched camera's default stitch
+    /// profile ([`crate::profile::default_for`]).
+    Fingerprint(Job<Result<(crate::source::Made, crate::profile::DefaultRead), String>>),
+    /// Read, with what was read of its camera's default stitch profile
+    /// (boxed: a stitch profile is large beside the other answers),
+    /// waiting for a drag or a projection switch to end: the project
+    /// starts with the view on screen, and then the default
+    /// ([`crate::profile::opened`]).
+    Ready(Media, Box<crate::profile::DefaultRead>),
 }
 
 /// "Stitch it"'s job (M3 plan 13.5): `crate::source::camera_of` of the
@@ -219,6 +223,10 @@ pub struct Reframe {
     pub overview: crate::overview::Overview,
     /// The Stitch pane's own state (M3 plan 13.3).
     pub stitch: crate::stitch::StitchPane,
+    /// The Profile line's jobs and what they left (M3 plan 13.3, 17): not
+    /// the pane's, so that the session's current profile outlives a
+    /// project let go.
+    pub profiles: crate::profile::Profiles,
     /// The viewer shows a 360 output as it exports, the whole sphere
     /// turned to its front (amendment 2 item 37).
     pub equirect_preview: bool,
@@ -232,9 +240,23 @@ pub struct Reframe {
 }
 
 impl Reframe {
+    /// The project's generation, bumped by each project dropped: a job's
+    /// answer for an older one is known by it.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// A load, a save or an untitled project's making is under way.
     pub fn pending(&self) -> bool {
         self.making.is_some() || self.loading.is_some() || self.saving.is_some()
+    }
+
+    /// A Profile-line job runs: a listing, a save or a mark of stitch
+    /// profiles (M3 plan 13.5). Apart from [`Reframe::pending`], which
+    /// says the camera's file is still opening or the project's file is
+    /// at work.
+    pub fn profile_pending(&self) -> bool {
+        self.profiles.pending()
     }
 
     pub fn saving(&self) -> bool {
@@ -298,6 +320,13 @@ impl Reframe {
         self.making = Some(Making::Opening(path));
     }
 
+    /// Whether a project's making waits for its first stream to open
+    /// ([`Making::Opening`]): the proxy's switch waits until it doesn't,
+    /// so that the making reads the master's info (M3 plan 15).
+    pub(crate) fn making_opening(&self) -> bool {
+        matches!(self.making, Some(Making::Opening(_)))
+    }
+
     fn keep_jobs(&mut self) {
         if let Some(Making::Fingerprint(job)) = self.making.take() {
             self.threads.keep(job);
@@ -308,6 +337,9 @@ impl Reframe {
         if let Some((_, job)) = self.loading.take() {
             self.threads.keep(job);
         }
+        crate::fine_tune::let_jobs_go(&mut self.stitch, &mut self.threads);
+        self.profiles.let_jobs_go(&mut self.threads);
+        crate::exposure::let_jobs_go(&mut self.stitch, &mut self.threads);
     }
 
     /// The player was opened afresh, which drops its span.
@@ -526,7 +558,13 @@ impl AppState {
             Pending::Open(path) => {
                 self.drop_doc();
                 self.open_media(path.clone(), vec![None]);
-                self.reframe.making = Some(Making::Opening(path));
+                // An Insta360 LRV opened alone makes no project (M3 plan
+                // 15, D80): it shows flat, its halves side by side, and
+                // its Lenses notice says so (`proxy::found_notice`),
+                // offering its master when the master is verified.
+                if !crate::proxy::lrv_by_name(&path) {
+                    self.reframe.making = Some(Making::Opening(path));
+                }
             }
             Pending::Close => {
                 self.drop_doc();
@@ -653,6 +691,10 @@ impl AppState {
         self.poll_making();
         self.poll_loading();
         self.poll_stitching();
+        let media = self.reframe.doc.as_ref().and_then(Doc::media).map(|m| m.id);
+        for notice in self.reframe.profiles.poll(self.reframe.generation, media) {
+            crate::profile::push_profile_notice(&mut self.notices, notice);
+        }
         self.rig_tick();
         // The source's notices, set again when there is another project
         // or its revision has changed (an edit, an undo, a redo).
@@ -664,6 +706,7 @@ impl AppState {
         if key != self.reframe.noticed {
             self.reframe.noticed = key;
             self.source_notices();
+            crate::profile::offer_undo(self);
         }
         self.poll_saving();
         self.sync_span();
@@ -775,10 +818,38 @@ impl AppState {
 
     /// A notice's button clicked (M3 plan 13.5): the edit the Edit menu
     /// or a pane makes, and nothing else.
+    /// "Play the LRV" and "Open the master" make no edit (M3 plan 15):
+    /// the one turns the proxies setting on, the other opens an LRV's
+    /// master as File ▸ Open does.
     pub(crate) fn notice_action(&mut self, action: NoticeAction) {
         match action {
             NoticeAction::StitchIt => self.stitch_it(),
             NoticeAction::UseTableGeometry => self.use_table_geometry(),
+            NoticeAction::UndoProfile => {
+                // A look under way kept as key edits is then the step on
+                // top, and the default's is left as it is, its notice up
+                // and its button taken away as the revision moves on
+                // (`crate::profile::offer_undo`).
+                self.end_look();
+                let generation = self.reframe.generation;
+                let step = self.reframe.profiles.default_step().cloned();
+                if let (Some((asked, label)), Some(doc)) = (step, &mut self.reframe.doc)
+                    && asked == generation
+                    && crate::profile::undo_default(doc, &label)
+                {
+                    self.notices.retain(|k| *k != NoticeKind::Profile);
+                }
+            }
+            NoticeAction::PlayProxy => {
+                self.settings.proxies = crate::settings::Proxies::WhenPresent;
+                self.apply_settings();
+            }
+            NoticeAction::OpenMaster => {
+                if let Some((_, crate::proxy::Found::Lone { master, .. })) = &self.proxy_found {
+                    let master = master.clone();
+                    self.open(master);
+                }
+            }
         }
     }
 
@@ -911,9 +982,13 @@ impl AppState {
     }
 
     /// The sides of the project's camera pair, by track, from the opened
-    /// streams' infos, once both are in.
+    /// streams' infos, once both are in. Under a proxy, each member's
+    /// columns' width (`proxy::sides`), the LRV's side.
     fn pair_sides(&self) -> Option<[u32; 2]> {
         let d = self.reframe.doc.as_ref()?.camera()?;
+        if self.proxy_open() {
+            return crate::proxy::sides(self);
+        }
         let side = |track: u32| {
             self.streams
                 .iter()
@@ -986,40 +1061,51 @@ impl AppState {
                     }
                     return;
                 };
+                // The root and the hold as they are now: the default
+                // is read on the job's thread, never on this one.
+                let root = self.profile_root.clone();
+                let hold = self.controls.profile_hold.clone();
                 let job = Job::spawn("untitled project", move || {
-                    crate::source::make(&path, &info, report.as_deref())
+                    let made = crate::source::make(&path, &info, report.as_deref())?;
+                    let read = crate::profile::default_for(&made, root.as_deref(), hold.as_deref());
+                    Ok((made, read))
                 });
                 self.reframe.making = Some(Making::Fingerprint(job));
             }
             Some(Making::Fingerprint(job)) => match job.poll() {
                 Poll::Pending => self.reframe.making = Some(Making::Fingerprint(job)),
-                Poll::Done(Ok(made)) => self.made(made),
+                Poll::Done(Ok((made, read))) => self.made(made, read),
                 Poll::Done(Err(why)) => self.no_project(why),
                 Poll::Lost => tracing::error!("making the untitled project ended without one"),
             },
-            Some(Making::Ready(media)) => {
+            Some(Making::Ready(media, read)) => {
                 if self.drag.is_some() || self.view.animating() {
-                    self.reframe.making = Some(Making::Ready(media));
+                    self.reframe.making = Some(Making::Ready(media, read));
                     return;
                 }
                 match Doc::untitled(media, self.initial_view()) {
-                    Ok(doc) => self.set_doc(doc),
+                    Ok(doc) => {
+                        self.set_doc(doc);
+                        crate::profile::opened(self, *read);
+                        crate::exposure::opened(self);
+                    }
                     Err(p) => self.no_project(p.to_string()),
                 }
             }
         }
     }
 
-    /// The making job's answer: a stitched camera's media and any other
+    /// The making job's answer: a stitched camera's media, with `read`,
+    /// what was read of its camera's default stitch profile, and any other
     /// file's go on to be the untitled project; a camera's file that isn't
     /// stitched makes none, as no view of lenses does (D54), and says why,
     /// with the Lenses notice beside it.
-    fn made(&mut self, made: crate::source::Made) {
+    fn made(&mut self, made: crate::source::Made, read: crate::profile::DefaultRead) {
         use crate::notices as n;
         use crate::source::CameraSource as C;
         let (why, lenses) = match &made.camera {
             C::Stitched(_) | C::NotACamera => {
-                self.reframe.making = Some(Making::Ready(made.media));
+                self.reframe.making = Some(Making::Ready(made.media, Box::new(read)));
                 return;
             }
             C::NoCalibration => (Notice::no_calibration(None), n::LENSES_NO_CALIBRATION),
@@ -1066,13 +1152,15 @@ impl AppState {
             }
             Poll::Done(Ok(loaded)) => loaded,
             Poll::Done(Err(why)) => {
+                // A file whose q breaks a rule is refused in core's words,
+                // "m⁻¹" and all, which egui's fonts can't draw.
                 self.notices.push(
                     Notice::new(
                         NoticeKind::Project,
                         Severity::Error,
                         "This project can't be opened",
                     )
-                    .impact(why),
+                    .impact(crate::stitch::drawable(&why)),
                 );
                 return;
             }
@@ -1132,6 +1220,7 @@ impl AppState {
             .and_then(|m| doc.project.media().iter().position(|x| x.id == m.id))
             .and_then(|i| status.get(i).cloned());
         self.set_doc(doc);
+        crate::exposure::loaded(self);
         let Some(m) = media else {
             return;
         };
@@ -1269,8 +1358,12 @@ impl AppState {
     }
 
     /// The source time of the frame on screen: what the keyed view and
-    /// the keys' edits are at.
+    /// the keys' edits are at. Under a proxy, on the master's grid
+    /// (`proxy::frame_time`).
     pub fn frame_time(&self) -> Time {
+        if let Some(t) = crate::proxy::frame_time(self) {
+            return t;
+        }
         self.presented
             .as_ref()
             .and_then(|p| p.frames.first())
@@ -1286,8 +1379,12 @@ impl AppState {
             .unwrap_or(self.snapshot.clock)
     }
 
-    /// The end of the frame on screen, where `O` puts out.
+    /// The end of the frame on screen, where `O` puts out. Under a proxy,
+    /// the master frame's end (`proxy::frame_end`).
     pub fn frame_end(&self) -> Time {
+        if let Some(t) = crate::proxy::frame_end(self) {
+            return t;
+        }
         let t = self.frame_time();
         let d = self
             .snapshot
@@ -1326,6 +1423,11 @@ impl AppState {
             .seen
             .is_some_and(|s| !s.changed(&vals).is_empty());
         let busy = self.drag.is_some() || self.view.animating();
+        // A seam drag holds a change of the view under way uncommitted
+        // until it ends (`AppState::view_held`): its step comes after
+        // the drag's, never amid it. It isn't `busy`, which would make a
+        // keyed view a change under way: the drag changes no view.
+        let held = self.view_held() && !self.controls.seam_drag_unsettled;
         self.reframe.seen = Some(vals);
         match self.reframe.look {
             Look::Keyed => {
@@ -1348,7 +1450,7 @@ impl AppState {
                 if moved {
                     self.follow_look(at, &vals);
                 }
-                if busy || (moved && !released) {
+                if busy || held || (moved && !released) {
                     self.reframe.look = Look::Editing { at, moved: now };
                 } else if released || now.duration_since(last) >= SETTLE {
                     self.commit_look();
@@ -1387,6 +1489,17 @@ impl AppState {
         self.reframe.seen = Some(vals);
     }
 
+    /// A change of the view under way kept now, as its settle would keep
+    /// it (`commit_look`); nothing with none under way. A seam
+    /// drag's press takes it ([`crate::fine_tune::seam_drag_start`]), so
+    /// that a zoom waiting on [`SETTLE`] is its own step, before the
+    /// drag's.
+    pub(crate) fn settle_look(&mut self) {
+        if matches!(self.reframe.look, Look::Editing { .. }) {
+            self.commit_look();
+        }
+    }
+
     /// The change under way into key edits, one undo step, when every
     /// lane it changed has a key to take it; else a look-around.
     fn commit_look(&mut self) {
@@ -1414,11 +1527,10 @@ impl AppState {
     }
 
     /// Play, a seek or a step: a change under way is kept as key edits
-    /// if it can be, and the viewer goes back to the keyed view.
+    /// if it can be, and the viewer goes back to the keyed view. A seam
+    /// drag under way is let go, unkept.
     pub fn end_look(&mut self) {
-        if matches!(self.reframe.look, Look::Editing { .. }) {
-            self.commit_look();
-        }
+        self.settle_look();
         // The keys set the view again from the next frame; what the look
         // left is not a change of it.
         self.reframe.look = Look::Keyed;
@@ -1426,10 +1538,11 @@ impl AppState {
         self.reframe.seen = None;
         self.reframe.follow = None;
         // A number or a curve being changed is let go, unkept: the
-        // Inspector's and the Stitch pane's.
+        // Inspector's and the Stitch pane's; and a seam drag.
         self.reframe.inspector.editing = None;
         self.reframe.stitch.editing = None;
         self.reframe.curves.cancel();
+        crate::fine_tune::seam_drag_cancel(self);
         if let Some(doc) = &mut self.reframe.doc {
             doc.end_preview();
         }
@@ -1452,9 +1565,7 @@ impl AppState {
         if self.reframe.flat_output().is_none() {
             return;
         }
-        if matches!(self.reframe.look, Look::Editing { .. }) {
-            self.commit_look();
-        }
+        self.settle_look();
         self.view.cancel_morph();
         self.view.q = q;
         let vals = ViewValues::of(q, &self.view.lens);
@@ -1481,6 +1592,14 @@ impl AppState {
     /// `edits` as one undo step labelled `label`; a refusal is a notice.
     /// Whether it was made.
     pub fn edit(&mut self, label: &str, edits: &[Edit]) -> bool {
+        self.edit_as(label, label, edits)
+    }
+
+    /// [`AppState::edit`], whose refusal's notice reads "<refused>: not
+    /// done" in place of the step's label: a stitch profile's apply
+    /// passes [`crate::profile::APPLY_PROFILE`], so that its warning names
+    /// no profile (M3 plan 17). Whether it was made.
+    pub(crate) fn edit_as(&mut self, label: &str, refused: &str, edits: &[Edit]) -> bool {
         let Some(doc) = &mut self.reframe.doc else {
             return false;
         };
@@ -1491,9 +1610,9 @@ impl AppState {
                     Notice::new(
                         NoticeKind::Edit,
                         Severity::Warning,
-                        format!("{label}: not done"),
+                        format!("{refused}: not done"),
                     )
-                    .impact(e.problem.to_string()),
+                    .impact(crate::stitch::drawable(&e.problem.to_string())),
                 );
                 false
             }

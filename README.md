@@ -10,11 +10,23 @@ with FFmpeg: in software, or on the GPU through Vulkan Video or VA-API.
 It runs offline: no accounts, no telemetry, no network access.
 
 **Status: early.** M3, stitching a camera's raw files, is under way:
-M3.0 to M3.11 are in: an Insta360 X5's file stitches, on the GPU, in
-the viewer and in its exports from the window, `spherecut render` and
-agents, with a Stitch pane to tune it and the geometry M3.6's fit on two
-of Pat's clips left it, which is provisional until two more takes settle
-it (M3.12). M0
+M3.0 to M3.11 and M3.13 to M3.16 are in: an Insta360 X5's file stitches, on the
+GPU, in the viewer and in its exports from the window,
+`spherecut render` and agents, with a Stitch pane to tune it (a seam
+number with its biggest term and a hint, from Measure seam and from
+look's mode `seam` for agents; an Alt-drag that turns lens B on the
+seam; and Estimate distance, which sets the seam's distance or says why
+it can't), a tune saved as a stitch profile for the camera's serial,
+which later clips from that camera open with (M3.16), the two lenses'
+exposure matched by the Stitch pane's Exposure line (Off, Fixed or
+Auto, whose analysis of the clip waits while the viewer plays, and
+which a new camera project starts by itself, since Pat's takes made
+Auto the default, M3.15), and the geometry M3.6's fit on two of Pat's
+clips left it,
+which is provisional until two more takes settle it (M3.12). An X5's
+8K take scrubs and seeks on its LRV, the camera's low-resolution copy
+beside it: the same stitch at 832 a lens, every frame number the
+master's (M3.14, DECISIONS D71). M0
 (foundations) is done. M1 (the viewer) is done, its last hardware rows
 waiting on huginn's run. M2 (reframing and export) has all its code in
 (M2.1 to M2.10); the project format (Pat's call), and huginn's 4K30
@@ -32,14 +44,45 @@ runs and Pat's look at the takes, is next. What works today:
   fisheye or as a tiny planet, stepped frame by frame and scrubbed. It
   checks your codecs and GPU at startup and shows the fixes it finds.
   F3 shows the performance overlay, and File ▸ Settings keeps the cache,
-  decoder, filter, slots and A/V offset. An Insta360 X5's raw file plays
+  decoder, filter, slots, A/V offset and whether to play the LRV ("Play
+  the LRV when present"). An Insta360 X5's raw file plays
   stitched, its two lenses always at the same moment of the clip (M3.8,
   DECISIONS D67), with the geometry M3.6's fit left the camera, which is
   provisional until two more takes settle it (M3.12), so seams may show
-  (M3.10, DECISIONS D70). View ▸ Raw lenses shows its lenses flat, side by
+  (M3.10, DECISIONS D70). With its LRV beside it, verified as its copy,
+  it plays the LRV, stitched the same way, every frame number, mark and
+  step the master's, while View ▸ "Proxies (LRV)" is on, as it is at
+  first (M3.14, DECISIONS D71); an LRV opened alone shows flat, its
+  halves side by side, with "Open the master" when its master is beside
+  it and verified (D80); an export, `spherecut render` and agents read
+  the master.
+  View ▸ Raw lenses shows its lenses flat, side by
   side, and the Stitch tab shows each lens's numbers and the seam's
   width and distance, every change one undo step, and a seam view of
-  where the lenses blend, which edits nothing. A
+  where the lenses blend, which edits nothing. Its Measure seam, once
+  paused, gives a seam number over the bins with information, with its
+  biggest term clear of the noise and a hint ("Mostly roll: drag lens B
+  along the seam"), and Estimate distance sets the distance from about
+  2 s of the clip around the playhead, one undo step, waiting while the
+  viewer plays, or says why it can't: a scene more than about 1 m⁻¹ from
+  the distance set now, or a seam a turn of lens B leaves out of line,
+  or fewer than 8 of the seam's 24 sectors measured (M3.13). Its
+  Exposure line matches the lenses' exposure and white balance: Off,
+  Fixed (Match now sets it from the two frames on screen) or Auto, a
+  track of the whole clip analysed on a job that waits while the viewer
+  plays and recorded as one undo step, "Exposure match", which a new
+  camera project starts by itself and an edit of the lenses' tune runs
+  again after a quiet second; a saved project opened with a stale
+  track keeps it until you press Analyse (M3.15, DECISIONS D72). Its
+  Profile line saves the tune as a stitch profile for the camera (Save
+  profile as…), applies a saved one (Apply…), one undo step, and makes
+  one the camera's default (Use for this camera), which a later clip
+  from that camera opens with, its first step, undone by the notice's
+  Undo while that step is the top one (M3.16, DECISIONS D73). Profiles
+  are files you keep: a folder
+  for each camera, named by its make, model and serial, in
+  `$XDG_CONFIG_HOME/spherecut/stitch`, else
+  `~/.config/spherecut/stitch`. A
   camera file without a calibration, a camera the built-in table doesn't
   stitch, or lenses that won't play as pairs show as lenses, with a
   notice that says why. The Stabilize tab (M4.9) levels and steadies a
@@ -116,7 +159,9 @@ See `PLAN.md` for the milestones and `PROGRESS.md` for where things stand.
 - FFmpeg 6.1 or newer, with its development files, H.264/HEVC decoders,
   an AV1 software decoder (libdav1d), and libx264/libx265, built with
   Vulkan support (the Tier 1 doctor and hardware-refusal tests need
-  FFmpeg's Vulkan device).
+  FFmpeg's Vulkan device). The Tier 1 tests also need libvpx's VP8
+  encoder (`--enable-libvpx`): media's catch-up tests code a stream
+  that reorders no frames with it.
 - Rust 1.95 or newer, with rustfmt and clippy for development.
 - clang, for generating the FFmpeg bindings at build time.
 - The ALSA library's development files (libasound) and pkg-config, which
@@ -306,8 +351,13 @@ spherecut clip.mp4 --adapter cpu           # render on lavapipe (or part of a GP
 ```
 
 Drag the picture to look around; with Ctrl held the drag is free to
-roll. Scroll (or Ctrl+scroll) to zoom about the pointer, or + and − to
-zoom about the centre.
+roll. On a camera's stitched pair, an Alt-drag within 8° of the seam
+turns lens B so that what you grabbed follows the pointer along the
+seam, and a Shift+Alt drag from there, up or down, sets the distance
+nearer or farther, each one undo step, and the view holds still while
+it lasts (+, −, the wheel, R and 1 to 3 do nothing until the release); an
+Alt-drag away from the seam looks around as a plain drag does. Scroll (or Ctrl+scroll) to zoom
+about the pointer, or + and − to zoom about the centre.
 Touchpad pinch doesn't reach applications under winit on Linux yet, so
 two-finger scrolling zooms. 1, 2 and 3 switch to rectilinear, fisheye
 and tiny planet, and R looks forward and level again. Space or K plays
@@ -317,7 +367,8 @@ dragging the bar under the picture scrubs. F3 shows the overlay: the
 decode path, each stage's time on the CPU and the GPU, frames shown
 and dropped, the A/V offset, the cache, the slots, memory and the
 audio output. File ▸ Settings changes the cache's budget, the decoder,
-the filter, the GPU slots and the A/V offset at once, and keeps them;
+the filter, the GPU slots, the A/V offset and whether to play the LRV
+at once, and keeps them;
 `--cache-mb` and `SPHERECUT_FRAME_CACHE_MIB` win over the setting. The
 Files pane opens videos (there is no file dialog, and files can't be
 dropped on the window under Wayland). The Info pane shows the file's
@@ -597,7 +648,8 @@ client's setup line, every tool and its limits. `spherecut call` runs
 one tool with the same roots and limits and prints a
 `spherecut.call/1` document; it runs all but render and job, whose
 exports end with their server and so run only under `spherecut mcp`
-(`spherecut render` is the same export). `spherecut agents
+(`spherecut render` is the same export), and an `edit`'s Auto
+`set_stitch`, whose exposure match is a job too. `spherecut agents
 install-skill` installs the skill, the recipes agents follow, for
 Claude Code, Codex, Gemini CLI and Copilot CLI (`--dry-run` says what it
 would do).
@@ -699,6 +751,15 @@ FFmpeg's warnings and errors about each file whatever it is set to.
   default on a device of their own on the window's GPU (M2.10,
   DECISIONS D56); `window` puts them on the viewer's own device, as
   M2.7 ran them.
+- `SPHERECUT_VAAPI_ENCODE`: `1` lets Spherecut encode on an AMD GPU's
+  VA-API again. By default it leaves AMD's VA-API encoders alone
+  (DECISIONS D81), since on an RX 7600 with Mesa 26.2.7 and Linux 7.3.4
+  they hung the video engine, some of the time with a whole-GPU reset
+  that ended the desktop session: AV1 and HEVC on their own, H.264
+  beside hardware decoding. There exports encode in software (libx264,
+  libx265, libsvtav1; `--encoder vaapi` is refused, exit 3), slower than
+  real time at 4K, and doctor doesn't try the encoders. Hardware
+  decoding is unaffected, as are other vendors' GPUs.
 
 For development and the tests:
 
@@ -772,12 +833,13 @@ rustdoc, the MSRV build and cargo-deny's bans each also run on a scratch
 crate made to fail them, and a check whose control passes fails
 (DECISIONS D8, D32). Its Tier 1 run leaves out, and says so, the
 heavy set, Tier 1 tests too slow for every check (`xtask/src/heavy.rs`,
-Pat's choices of 2026-12-01, DECISIONS D60): render's `fit_recovery`,
-cli's `rig_fit_e2e` and export's `stitched` whole, the rung 4 end to
-end tests of the window, the CLI and agents by their names, and M4.8's
-stabilised end to end tests by their names (export's `stabilize` but
-its SHA-256 vector, the CLI's two `frame --stabilize` tests and
-`frame_project_and_render_agree_under_lock`, agents'
+Pat's choices of 2026-12-01 and 2026-12-04, DECISIONS D60): render's
+`fit_recovery`, cli's `rig_fit_e2e` and export's `stitched` whole, the
+rung 4 end to end tests of the window, the CLI and agents by their
+names, the window's export under the proxy (M3.14's W4) by its name,
+and M4.8's stabilised end to end tests by their names (export's
+`stabilize` but its SHA-256 vector, the CLI's two `frame --stabilize`
+tests and `frame_project_and_render_agree_under_lock`, agents'
 `look_of_a_locked_project_is_stabilised`; m4-plan amendment 3 item 71,
 Pat chose this on 2026-12-02, as for M3.6 and M3.11), and six of
 M4.9's window tests of the Stabilize pane and export's

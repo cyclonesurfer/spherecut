@@ -2,7 +2,8 @@
 //! one per kind, each dismissible, with the commands that fix it and a
 //! button that copies them, and since M3.10 (D70) for some kinds a button
 //! that makes the fix as one edit (`StitchIt`'s "Stitch it",
-//! `GeometrySuperseded`'s "Use it").
+//! `GeometrySuperseded`'s "Use it"), and since M3.16 `Profile`'s "Undo",
+//! which takes a new project's default stitch profile back.
 
 use spherecut_media::doctor::{Issue, Severity};
 
@@ -62,6 +63,14 @@ pub enum NoticeKind {
     StitchIt,
     /// A rig the builder or the packer refused.
     Rig,
+    /// A stitch profile applied, the camera's default a new project
+    /// opened with, or a profile job's error (M3 plan 17): one notice for
+    /// all, put up only through `crate::profile::push_profile_notice`.
+    Profile,
+    /// A master's LRV that doesn't play in its place: not verified as its
+    /// copy, unfit, or failed to open, and, when the proxies were just
+    /// turned on, none or not beside it (M3 plan 15, `crate::proxy`).
+    ProxyMissing,
     /// A clip's motion that can't stabilise it (M4 design 5.1): the
     /// stabiliser's, taken down when its block is Off or stabilised.
     Motion,
@@ -93,10 +102,23 @@ pub(crate) const LENSES_UNSTITCHABLE: &str =
     "the table of cameras doesn't stitch this camera's files";
 /// A rig the builder or the packer refused.
 pub(crate) const LENSES_RIG: &str = "the rig they would be stitched through can't be built";
+/// An Insta360 LRV opened alone (M3 plan 15, D80): shown flat, both
+/// halves of its one picture, and no project made. Public, as the
+/// window's test reads it.
+pub const LENSES_PROXY: &str =
+    "an LRV: a recording's low-resolution copy, its two lenses side by side";
 
 /// The label of the button that takes the built-in table's geometry
 /// (M3 plan 11.4's "Use it?").
 pub const USE_IT: &str = "Use it";
+
+/// The label of the button that plays a verified LRV in its master's
+/// place, on the fallback's notice (M3 plan 9's offer).
+pub const PLAY_LRV: &str = "Play the LRV";
+
+/// The label of the button that opens an LRV's master, on the Lenses
+/// notice of an LRV opened alone (M3 plan 15).
+pub const OPEN_MASTER: &str = "Open the master";
 
 /// What a notice's button asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +127,14 @@ pub enum NoticeAction {
     StitchIt,
     /// The built-in table's geometry taken (M3 plan 11.4).
     UseTableGeometry,
+    /// A new project's default stitch profile undone while its step is on
+    /// top (M3 plan 17).
+    UndoProfile,
+    /// The proxies setting turned on, so that a verified LRV plays in its
+    /// master's place (M3 plan 9's offer, plan 15).
+    PlayProxy,
+    /// An LRV opened alone: its master opened in its place (M3 plan 15).
+    OpenMaster,
 }
 
 /// One banner.
@@ -216,6 +246,19 @@ impl Notice {
         .impact(why)
     }
 
+    /// A camera's LRV opened alone, shown flat as its two lenses side by
+    /// side (M3 plan 15, D80), and `why`: [`Notice::lenses`]' kind and
+    /// severity, headed as an LRV, not as the camera's raw file (the M3.14
+    /// fix round's L16).
+    pub(crate) fn lrv_lenses(why: &str) -> Notice {
+        Notice::new(
+            NoticeKind::Lenses,
+            Severity::Info,
+            "A camera's LRV: its two lenses side by side",
+        )
+        .impact(why)
+    }
+
     /// 13.5's "geometry provisional", once a media, with the geometry's
     /// `evidence` as the source holds it: a note, since the pair stitches
     /// through it all the same.
@@ -286,39 +329,16 @@ impl Notice {
 
     /// A pair's lock refused, by the player's `LockRefused` `field`
     /// (`playback::lock::field`'s names, the slot floor's "slots" and a
-    /// failed member's "open" among them), each in words of its own: its
-    /// streams show unlocked, as raw lenses (M3 plan amendment 6). A
-    /// warning, never an error: the file plays. "slots" gives the advice
-    /// the GPU's memory notice gives ([`Notice::slot_dropped`]), in the
-    /// same words, since the player keeps its dead slots for the session.
-    /// A name the player doesn't give gets general words.
+    /// failed member's "open" among them), each in words of its own
+    /// (`lock_words`): its streams show unlocked, as raw lenses (M3
+    /// plan amendment 6). A warning, never an error: the file plays.
     pub fn lock_refused(field: &str) -> Notice {
-        use spherecut_playback::lock::field as f;
-        let why = match field {
-            f::TIMING => {
-                "a lens's track has no timing tables to compare, as in any file but an MP4 or a \
-                 MOV and in a fragmented MP4, or its tables couldn't be read"
-            }
-            f::TIME_BASE => "the lenses' tracks count time in different units",
-            f::START => "the lenses' first frames aren't at the same time",
-            f::RATE => "the lenses' frame rates differ, or one of them varies",
-            f::SIZE => "the lenses' pictures differ in size",
-            f::STTS => "the lenses' frames are timed differently",
-            f::STSS => "the lenses' keyframes fall on different frames",
-            f::OPEN => "a lens couldn't be opened, or failed before its first frame",
-            f::SLOTS => {
-                "the GPU's memory ran short of the frames a pair needs, and every later pair \
-                 this session opens the same way: close programs using the GPU and restart \
-                 Spherecut"
-            }
-            _ => "the player found the two lenses unlike each other",
-        };
         Notice::new(
             NoticeKind::LockRefused,
             Severity::Warning,
             "The lenses can't be played as pairs",
         )
-        .impact(format!("{why}; shown as its lenses"))
+        .impact(format!("{}; shown as its lenses", lock_words(field)))
     }
 
     /// A locked pair's `lens` has `frames` fewer frames than the other,
@@ -368,6 +388,37 @@ impl Notice {
     }
 }
 
+/// Why a pair's lock refused on `field`, the player's `LockRefused`
+/// name (`playback::lock::field`'s, the slot floor's "slots" and a failed
+/// member's "open" among them), in words of its own for each, without
+/// what the window does about it: what [`Notice::lock_refused`] says, and
+/// what `crate::proxy::failed_notice` says of an LRV whose group refused.
+/// "slots" gives the advice the GPU's memory notice gives
+/// ([`Notice::slot_dropped`]), in the same words, since the player keeps
+/// its dead slots for the session. A name the player doesn't give gets
+/// general words.
+pub(crate) fn lock_words(field: &str) -> &'static str {
+    use spherecut_playback::lock::field as f;
+    match field {
+        f::TIMING => {
+            "a lens's track has no timing tables to compare, as in any file but an MP4 or a MOV \
+             and in a fragmented MP4, or its tables couldn't be read"
+        }
+        f::TIME_BASE => "the lenses' tracks count time in different units",
+        f::START => "the lenses' first frames aren't at the same time",
+        f::RATE => "the lenses' frame rates differ, or one of them varies",
+        f::SIZE => "the lenses' pictures differ in size",
+        f::STTS => "the lenses' frames are timed differently",
+        f::STSS => "the lenses' keyframes fall on different frames",
+        f::OPEN => "a lens couldn't be opened, or failed before its first frame",
+        f::SLOTS => {
+            "the GPU's memory ran short of the frames a pair needs, and every later pair this \
+             session opens the same way: close programs using the GPU and restart Spherecut"
+        }
+        _ => "the player found the two lenses unlike each other",
+    }
+}
+
 /// The stack.
 #[derive(Debug, Clone, Default)]
 pub struct Notices {
@@ -397,6 +448,15 @@ impl Notices {
         }
     }
 
+    /// The button of the notice of `kind`, if one is up, set to ask for
+    /// `action`, or taken away with none; the rest of the notice, its
+    /// dismissal among it, kept as it is.
+    pub fn set_action(&mut self, kind: &NoticeKind, action: Option<NoticeAction>) {
+        if let Some(n) = self.items.iter_mut().find(|n| n.kind == *kind) {
+            n.action = action;
+        }
+    }
+
     /// The banners up, worst first, then oldest.
     pub fn shown(&self) -> Vec<&Notice> {
         let mut v: Vec<&Notice> = self.items.iter().filter(|n| !n.dismissed).collect();
@@ -415,9 +475,11 @@ impl Notices {
     /// Draw the banners up. A copy puts the notice's text on the
     /// clipboard (eframe's `clipboard` feature). A notice with an action
     /// has one more button, beside Dismiss and Copy, labelled
-    /// [`crate::source::STITCH_IT`] or [`USE_IT`]; what the one clicked
-    /// asks for is given back, for the caller to act on once the banners
-    /// are drawn. A notice without one draws as it always has.
+    /// [`crate::source::STITCH_IT`], [`USE_IT`] or [`crate::profile::UNDO`];
+    /// what the one clicked asks for is given back, for the caller to act
+    /// on once the banners are drawn. A notice without one draws as it
+    /// always has. The buttons sit at the banner's right and its words
+    /// wrap in the width left of them, never under one (L17).
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<NoticeAction> {
         let mut dismiss = Vec::new();
         let mut asked = None;
@@ -427,15 +489,21 @@ impl Notices {
                 Severity::Warning => (ui.visuals().warn_fg_color, "Warning"),
                 Severity::Info => (ui.visuals().weak_text_color(), "Note"),
             };
+            // Four points above and below the words, not the group's six:
+            // the row a banner's words can take now that they wrap beside
+            // its buttons is paid for in the banners' margins, so that the
+            // lock's notices still leave the viewer its 200 points at 960
+            // by 600 (tests/stitch.rs).
             egui::Frame::group(ui.style())
+                .inner_margin(egui::Margin::symmetric(6, 4))
                 .stroke(egui::Stroke::new(1.0, fill))
                 .show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.colored_label(fill, label);
-                        ui.label(egui::RichText::new(&n.what).strong());
-                        if !n.impact.is_empty() {
-                            ui.label(&n.impact);
-                        }
+                    // The buttons first, right to left from the banner's
+                    // right edge, then the words wrapped in the width left
+                    // beside them, so that no words run under a button
+                    // (L17: laid out the other way round, the fallback's
+                    // LRV offer ran under all three at 960 points).
+                    ui.horizontal(|ui| {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui
                                 .small_button("Dismiss")
@@ -455,11 +523,23 @@ impl Notices {
                                 let label = match a {
                                     NoticeAction::StitchIt => crate::source::STITCH_IT,
                                     NoticeAction::UseTableGeometry => USE_IT,
+                                    NoticeAction::UndoProfile => crate::profile::UNDO,
+                                    NoticeAction::PlayProxy => PLAY_LRV,
+                                    NoticeAction::OpenMaster => OPEN_MASTER,
                                 };
                                 if ui.small_button(label).clicked() {
                                     asked = Some(a);
                                 }
                             }
+                            let words = egui::Layout::left_to_right(egui::Align::Center)
+                                .with_main_wrap(true);
+                            ui.with_layout(words, |ui| {
+                                ui.colored_label(fill, label);
+                                ui.label(egui::RichText::new(&n.what).strong());
+                                if !n.impact.is_empty() {
+                                    ui.label(&n.impact);
+                                }
+                            });
                         });
                     });
                     if !n.fix.is_empty() {
@@ -730,5 +810,116 @@ mod tests {
             "{}",
             n.impact
         );
+    }
+
+    /// The window tests/proxy.rs draws, 960 x 600 points, which Pat's
+    /// still 5-fallback-offer.png is of.
+    const WINDOW: egui::Vec2 = egui::vec2(960.0, 600.0);
+
+    /// The two banners of Pat's still 5 whose words ran under their
+    /// buttons (L17), as the window raised them, each with its buttons'
+    /// labels: the fallback with its LRV offer, and the CPU adapter's.
+    fn still_5() -> [(Notice, Vec<&'static str>); 2] {
+        let offer = crate::proxy::fallback_notice(
+            0,
+            "VA-API",
+            "the test's device",
+            Some("LRV_20261022_165829_01_008.lrv"),
+        );
+        let cpu = Notice::new(
+            NoticeKind::CpuAdapter,
+            Severity::Warning,
+            "Rendering on a CPU adapter (llvmpipe (LLVM 20.1.2, 256 bits) (CPU, llvmpipe \
+             Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2)))",
+        )
+        .impact("playback will be slow")
+        .fix(
+            "Install your GPU's Vulkan driver: sudo dnf install mesa-vulkan-drivers   \
+             (Fedora; Debian and Ubuntu: sudo apt install mesa-vulkan-drivers)",
+        );
+        [
+            (offer, vec!["Dismiss", "Copy", PLAY_LRV]),
+            (cpu, vec!["Dismiss", "Copy"]),
+        ]
+    }
+
+    /// Whether the words of the one banner `draw` puts up for `n` (its
+    /// what and its impact), in a top panel of a [`WINDOW`] as
+    /// `SpherecutApp::ui` puts the banners, lie inside the window and
+    /// clear of each of `buttons`, which lie inside it too.
+    fn words_clear_of_buttons(
+        n: &Notice,
+        buttons: &[&str],
+        mut draw: impl FnMut(&mut Notices, &mut egui::Ui),
+    ) -> Result<(), String> {
+        use egui_kittest::kittest::Queryable;
+        let mut notices = Notices::default();
+        notices.push(n.clone());
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(WINDOW)
+            .build_ui(|ui| {
+                egui::Panel::top("notices").show(ui, |ui| draw(&mut notices, ui));
+            });
+        h.run();
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW);
+        for (part, words) in [("what", &n.what), ("impact", &n.impact)] {
+            let w = h.get_by_label(words).rect();
+            if !window.contains_rect(w) {
+                return Err(format!("the {part} at {w:?}, out of the window"));
+            }
+            for label in buttons {
+                let b = h.get_by_role_and_label(egui::Role::Button, label).rect();
+                if !window.contains_rect(b) {
+                    return Err(format!("{label} at {b:?}, out of the window"));
+                }
+                if w.intersects(b) {
+                    return Err(format!("the {part} at {w:?} under {label} at {b:?}"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// HEAD's banners before L17, the control: the words first in a
+    /// wrapping row, then the buttons right to left in what the row had
+    /// left, over the words when it had too little.
+    fn head_banners(notices: &mut Notices, ui: &mut egui::Ui) {
+        for n in notices.shown() {
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(ui.visuals().warn_fg_color, "Warning");
+                    ui.label(egui::RichText::new(&n.what).strong());
+                    ui.label(&n.impact);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let _ = ui.small_button("Dismiss");
+                        let _ = ui.small_button("Copy");
+                        if n.action.is_some() {
+                            let _ = ui.small_button(PLAY_LRV);
+                        }
+                    });
+                });
+            });
+        }
+    }
+
+    /// A banner's words never run under its buttons at the window's 960
+    /// points (L17): the fallback's LRV offer and the CPU adapter's
+    /// impact, which Pat's still 5 shows cut off under "Play the LRV",
+    /// Copy and Dismiss, are drawn clear of them. Control: HEAD's layout
+    /// puts each under one.
+    #[test]
+    fn a_banners_words_are_clear_of_its_buttons() {
+        use spherecut_testkit::control::must_fail;
+        for (n, buttons) in still_5() {
+            words_clear_of_buttons(&n, &buttons, |notices, ui| {
+                notices.ui(ui);
+            })
+            .unwrap();
+            let why = must_fail(
+                "HEAD's layout",
+                words_clear_of_buttons(&n, &buttons, head_banners),
+            );
+            eprintln!("{:?} at HEAD: {why}", n.kind);
+        }
     }
 }

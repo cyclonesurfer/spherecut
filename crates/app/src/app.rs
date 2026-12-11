@@ -22,6 +22,7 @@ use spherecut_render::{DebugMode, Filter, Framing, Gpu, SlotGeom, ViewParams};
 use spherecut_sphere::grab::{GrabFit, GrabStart};
 
 use crate::doc::Doc;
+use crate::fine_tune::SeamDragKind;
 use crate::jobs::{Job, Poll};
 use crate::notices::{
     LENSES_EAC_PAIR, LENSES_EQUIRECT, LENSES_NO_CAMERA, LENSES_OTHER_TRACKS, Notice, NoticeKind,
@@ -278,10 +279,34 @@ pub struct AppState {
     pub overview_frame: Option<(ViewerSource, DrawKey)>,
     /// The export window and the export running (section 10.6).
     pub export: crate::export::ExportUi,
+    /// Estimate distance's own pace (M3 plan 13.4, 16), passed each pass
+    /// beside the export's with the viewer's wish to play, so that the
+    /// estimate stands aside while the viewer plays and the export's
+    /// counts and tests stay the export's.
+    pub estimate_pace: Arc<spherecut_export::Pace>,
+    /// The Exposure line's analysis's own pace (M3 plan 13.5, 16), passed
+    /// each pass beside Estimate distance's with the viewer's wish to
+    /// play, so that the analysis stands aside while the viewer plays
+    /// and the export's and the estimate's counts and tests stay theirs.
+    pub exposure_pace: Arc<spherecut_export::Pace>,
     /// View ▸ Raw lenses (M3 plan 13.2): the open pair shown as its
     /// lenses. A view setting for the session, from file to file, never
     /// saved.
     pub raw_lenses: bool,
+    /// Where the window keeps stitch profiles (M3 plan 17), which `run`
+    /// sets through [`crate::run::configure`], as the smoke tests' app
+    /// has it too: none under `--smoke`, and none in other tests unless a
+    /// test sets it. The making job reads it
+    /// as it is when it is spawned, and each profile job as it is when
+    /// it is asked for. Nothing of it goes to or comes from eframe's
+    /// storage.
+    pub profile_root: Option<PathBuf>,
+    /// Whether a new camera project starts its exposure analysis as it
+    /// opens (M3 plan 16's default; `crate::exposure::opened`), which
+    /// `run` sets through [`crate::run::configure`] outside `--smoke`, so
+    /// that a smoke run starts none. Unset by default: no test sets it
+    /// unless it means to.
+    pub exposure_on_open: bool,
     /// The lock's events (LockRefused, LensShort) waiting for a fresh
     /// snapshot to judge them, each with the open the window held when it
     /// came (the snapshot's epoch): one that came with the copy from
@@ -300,6 +325,21 @@ pub struct AppState {
     paired: Option<(PathBuf, [usize; 2])>,
     /// The viewer's stabilisation of the open media (M4 design 5.1).
     pub stab: crate::stabilize::StabState,
+    /// The file and the tracks, in the order opened, of the window's last
+    /// frame-locked open of a camera's two lenses
+    /// ([`AppState::open_camera_pair`]): the pair the proxy plays in the
+    /// place of (M3 plan 15). Cleared by `forget_file`, so it never
+    /// outlives its file.
+    pub(crate) camera_pair: Option<(PathBuf, [usize; 2])>,
+    /// What the Info pane's probe job found of the open file's LRV, with
+    /// the file's path (`crate::proxy::look`): set beside
+    /// [`AppState::probed`], and dropped with it when another file opens
+    /// or the file closes.
+    pub proxy_found: Option<(PathBuf, crate::proxy::Found)>,
+    /// The LRV playing in its master's place, or the one that failed to
+    /// open for it (M3 plan 15, `crate::proxy`): dropped with the master's
+    /// file, so it never outlives it.
+    pub proxy: Option<crate::proxy::Open>,
     /// The tests' switches.
     #[doc(hidden)]
     pub controls: Controls,
@@ -335,6 +375,97 @@ pub struct Controls {
     /// into each job: F046's kittest plants `old_order` and `hold_drop`
     /// through it, and the app never sets it.
     pub export_fault: spherecut_export::ExportFault,
+    /// Measure seam draws and reads its strips back on the UI thread, its
+    /// job done before it is polled, where `core::blocking`'s `may_block`
+    /// panics on the marked thread: the control of
+    /// `the_app_never_waits_while_the_seam_is_measured_or_estimated` (M3
+    /// plan 13.5). The app never sets it.
+    pub measure_on_the_ui_thread: bool,
+    /// Estimate distance's fit runs with these of the fit's own test
+    /// switches: `one_pass_from_far` is the fit as it was before M3.13's
+    /// fix round, the control of stitch_pane.rs's
+    /// `estimate_distance_pressed_again_from_its_own_answer`, under which
+    /// the second press, from above about 1.72 m⁻¹, measures none of the
+    /// seam's sectors. The app never sets it.
+    pub estimate_fit: spherecut_render::seam::fit::distance::DistanceTest,
+    /// A seam drag's press keeps no change of the view under way and
+    /// the change's commit isn't held while the drag is up, as before
+    /// M3.13's fix round (the review's T3): the control of stitch_pane.rs's
+    /// `an_alt_drag_keeps_a_zoom_under_way_and_holds_the_view`, under which
+    /// a zoom just before the press commits mid-drag and the drag is let
+    /// go unkept. The app never sets it.
+    pub seam_drag_unsettled: bool,
+    /// A seam drag's press leaves a projection switch under way running,
+    /// where it stops it otherwise, and keeps the rest of its rule (the
+    /// change under way kept at the press, its commit held): the control
+    /// of the switch case of stitch_pane.rs's
+    /// `an_alt_drag_keeps_a_zoom_under_way_and_holds_the_view` (M3.13's
+    /// fix round, the drag group's review), under which the view goes on
+    /// changing through the drag and a second "Reframe" follows the
+    /// drag's step. The app never sets it.
+    pub seam_drag_switching: bool,
+    /// The tests' slow profile directory (M3 plan 13.5's "a slow profile
+    /// directory (M3.16)"): every job that touches `camera::profile`, the
+    /// making job's read of the camera's default among them, waits at it
+    /// first, on its own thread, while it is shut; a job clones the `Arc`
+    /// when it is spawned. A test releases it before its window is let
+    /// go. The app never sets it.
+    pub profile_hold: Option<Arc<crate::profile::ProfileHold>>,
+    /// The tests' slow exposure analysis (M3 plan 13.5's M3.15 case): the
+    /// Exposure line's analysis and Match now's worker each wait at it
+    /// first, on their own threads, while it is shut; a job clones the
+    /// `Arc` when it is spawned. A test releases it before its window is
+    /// let go. The app never sets it.
+    pub exposure_hold: Option<Arc<crate::exposure::Hold>>,
+    /// The Exposure line's quiet count runs this long in
+    /// `exposure::QUIET`'s place: `Some(Duration::ZERO)` starts an armed
+    /// rerun in the first quiet pass, the control of the stale track's
+    /// tests, and a long one keeps an edit's armed rerun out of a test's
+    /// legs. The app never sets it.
+    pub exposure_quiet: Option<Duration>,
+    /// The quiet rerun is armed by an undo or a redo that leaves the
+    /// track stale, as by an edit's step: the control of the tests that
+    /// hold it armed by an edit alone. The app never sets it.
+    pub rerun_on_undo: bool,
+    /// A saved project opened leaves the quiet rerun's count as
+    /// `Reframe::let_go` left it, as before M3.15's fix round (the
+    /// review's E3), so that the first pass arms the rerun when the
+    /// history comes back with a step on top that left the track stale:
+    /// the control of the tests that open a saved project and see no
+    /// rerun. The app never sets it.
+    pub rerun_on_load: bool,
+    /// The Exposure line is laid out on one row, `ui.horizontal` in
+    /// `horizontal_wrapped`'s place, where its words run past a narrow
+    /// pane's edge: the control of stitch_pane.rs's
+    /// `the_pane_fits_a_960_by_600_window`. The app never sets it.
+    pub exposure_unwrapped: bool,
+    /// Match now draws and reads its strips back on the UI thread, its
+    /// job done before it is polled, where `core::blocking`'s
+    /// `may_block` panics on the marked thread: the last control of
+    /// `the_app_never_waits_on_a_slow_exposure_analysis`. The app never
+    /// sets it.
+    pub match_on_the_ui_thread: bool,
+    /// The Exposure line's analysis is handed no pace, so that it never
+    /// stands aside: control 3b of `analysis_stands_aside_while_playing`.
+    /// The app never sets it.
+    pub exposure_unpaced: bool,
+    /// The proxy's group opens with its members' columns swapped, each
+    /// member showing the other lens's half: control (b) of tests/proxy.rs's
+    /// `rung6_the_viewers_proxy_is_the_master_downscaled`. The app never
+    /// sets it.
+    pub proxy_halves_swapped: bool,
+    /// Under a proxy, step, the clock, the frame's time and end and the
+    /// duration read the LRV's stream and the player's own step, as the
+    /// window read them before M3.14: control (a) of
+    /// `the_proxys_steps_marks_and_media_are_the_masters`. The app never
+    /// sets it.
+    pub proxy_times_by_lrv: bool,
+    /// The switch to the proxy skips its waits for the master's lenses
+    /// to lock and for the making to read their infos, switching as soon
+    /// as the lookup answers, but never on a refused lock: control (b)
+    /// of `the_proxys_steps_marks_and_media_are_the_masters`. The app
+    /// never sets it.
+    pub make_from_the_proxy: bool,
 }
 
 /// The app.
@@ -468,11 +599,18 @@ impl SpherecutApp {
             reframe: Reframe::default(),
             overview_frame: None,
             export: crate::export::ExportUi::default(),
+            estimate_pace: Arc::default(),
+            exposure_pace: Arc::default(),
             raw_lenses: false,
+            profile_root: None,
+            exposure_on_open: false,
             lock_events: Vec::new(),
             probed: None,
             paired: None,
             stab: crate::stabilize::StabState::default(),
+            camera_pair: None,
+            proxy_found: None,
+            proxy: None,
             controls: Controls::default(),
         };
         if let Some(path) = open.into_iter().next() {
@@ -518,6 +656,11 @@ impl SpherecutApp {
         s.export
             .pace
             .pass(s.export_held(), s.viewer_lead(), s.snapshot.want_play);
+        // Estimate distance's own: it stands aside while the viewer plays,
+        // and is never held to a frame a pass.
+        s.estimate_pace.pass(false, false, s.snapshot.want_play);
+        // The Exposure line's analysis's own, likewise.
+        s.exposure_pace.pass(false, false, s.snapshot.want_play);
         s.request_repaint(ctx);
         s.logic_ran = true;
         if let Some(smoke) = &mut self.smoke {
@@ -625,8 +768,11 @@ impl AppState {
     /// A drag whose widget went from under it (its key deleted or undone
     /// mid-drag) gets no release: once egui drags nothing it is let go,
     /// unkept, so it moves nothing later and no longer holds the export
-    /// to the UI's pace.
-    fn let_go_of_lost_drags(&mut self, ctx: &egui::Context) {
+    /// to the UI's pace. A seam drag is let go the same way
+    /// ([`crate::fine_tune::seam_drag_cancel`]), unless the smoke driver
+    /// holds it ([`crate::fine_tune::hold_seam_drag_for_driver`]): no
+    /// pointer drags that one, so it is passed over.
+    pub(crate) fn let_go_of_lost_drags(&mut self, ctx: &egui::Context) {
         if ctx.dragged_id().is_some() {
             return;
         }
@@ -637,6 +783,9 @@ impl AppState {
         r.front_drag = None;
         if lost && let Some(doc) = &mut r.doc {
             doc.end_preview();
+        }
+        if r.stitch.seam_drag.as_ref().is_some_and(|d| !d.driver()) {
+            crate::fine_tune::seam_drag_cancel(self);
         }
         self.drag = None;
         self.drag_from = None;
@@ -671,10 +820,21 @@ impl AppState {
         self.paired = Some((path.clone(), tracks));
         self.info.open(&path);
         self.view.reset();
+        self.open_camera_pair(path, tracks);
+        self.reframe.span_reset();
+    }
+
+    /// A camera's two lenses at `path` opened in the player as a
+    /// frame-locked pair, `tracks` in the order asked, with no offset and
+    /// no columns, and [`AppState::camera_pair`] set to them: the open of
+    /// [`AppState::open_pair`], and the proxy's way back to its master
+    /// (M3 plan 15). `open_lenses` sets the pair itself, its two opens
+    /// inside its borrow of the player.
+    pub(crate) fn open_camera_pair(&mut self, path: PathBuf, tracks: [usize; 2]) {
+        self.camera_pair = Some((path.clone(), tracks));
         if let Some(player) = &self.player {
             player.open_locked(path, tracks, LockSpec::default());
         }
-        self.reframe.span_reset();
     }
 
     /// The last file's notices, streams, report and pair forgotten. The
@@ -710,6 +870,9 @@ impl AppState {
         self.streams.clear();
         self.probed = None;
         self.paired = None;
+        self.camera_pair = None;
+        self.proxy_found = None;
+        self.proxy = None;
         self.reframe.forget_dismissed();
     }
 
@@ -736,6 +899,9 @@ impl AppState {
         self.files.poll();
         self.info.poll();
         self.export_tick();
+        crate::fine_tune::poll_measure(self);
+        crate::fine_tune::poll_estimate(self);
+        crate::exposure::poll(self);
         let Some(player) = &self.player else {
             return;
         };
@@ -747,10 +913,12 @@ impl AppState {
         }
         self.reframe_tick();
         crate::stabilize::stab_tick(self);
-        if let Some((path, lenses, report)) = self.info.take_lenses()
+        if let Some((path, lenses, report, found)) = self.info.take_lenses()
             && self.snapshot.path.as_ref() == Some(&path)
         {
             self.probed = Some((path.clone(), report.clone()));
+            crate::proxy::found_notice(self, &found);
+            self.proxy_found = Some((path.clone(), found));
             // Opened already, by `open_pair`, as these very lenses, in the
             // order its source names them, which may be either.
             let paired = self
@@ -762,6 +930,7 @@ impl AppState {
             }
             self.source_notices();
         }
+        crate::proxy::tick(self);
     }
 
     /// The open file again, with each of its lenses' streams: a camera's
@@ -825,6 +994,11 @@ impl AppState {
                 Some(LENSES_NO_CAMERA)
             }
         };
+        // The pair the two locked opens below ask for, as
+        // `open_camera_pair` sets it: the proxy plays in its place.
+        if let Some(pair) = order.or_else(|| <[usize; 2]>::try_from(&lenses[..]).ok()) {
+            self.camera_pair = Some((path.clone(), pair));
+        }
         let Some(player) = &self.player else {
             return;
         };
@@ -875,6 +1049,16 @@ impl AppState {
             .iter()
             .map(|s| s.asked)
             .eq(camera.tracks.iter().map(|t| Some(*t as usize)));
+        // Under a proxy both members ask for the LRV's one stream, each
+        // showing its track's half: the tracks it was opened for.
+        let in_order = match &self.proxy {
+            Some(p) if self.proxy_open() => p
+                .tracks
+                .iter()
+                .copied()
+                .eq(camera.tracks.iter().map(|t| *t as usize)),
+            _ => in_order,
+        };
         if !in_order {
             return false;
         }
@@ -882,7 +1066,7 @@ impl AppState {
         // and the table stitches its camera.
         let probed = self.probed.as_ref().is_some_and(|(path, report)| {
             *path == media.path
-                && self.snapshot.path.as_ref() == Some(path)
+                && self.player_file() == Some(path.as_path())
                 && report.camera_file.table_refusal.is_none()
         });
         let locked = self
@@ -905,6 +1089,11 @@ impl AppState {
         use spherecut_media::spherical::Projection;
         if self.stitched() {
             return false;
+        }
+        // An Insta360 LRV opened alone, with no project: flat, both
+        // halves of its one picture side by side (M3 plan 15, D80).
+        if self.reframe.doc.is_none() && self.player_file().is_some_and(crate::proxy::lrv_by_name) {
+            return true;
         }
         self.columns() > 1
             || self.streams.iter().flatten().any(|i| {
@@ -931,7 +1120,8 @@ impl AppState {
     /// replaced: `Doc::sync_rig` builds again only when the source, the
     /// tune used or the lenses' sides change. The notices come after the
     /// banners were drawn, so it asks `ctx` for one more pass, which shows
-    /// them.
+    /// them. Under a proxy the pair it passes is the LRV's two halves,
+    /// each member's columns, in the source's order (M3 plan 15).
     fn pass_picture(
         &mut self,
         ctx: &egui::Context,
@@ -1114,14 +1304,15 @@ impl AppState {
                 stream,
                 from,
                 reason,
-            } => self.notices.push(
-                Notice::new(
-                    K::Fallback(stream),
-                    Severity::Warning,
-                    format!("{from} decoding went on in software"),
-                )
-                .impact(format!("{reason}; playback may be slow")),
-            ),
+            } => {
+                let offer = crate::proxy::offer(self);
+                self.notices.push(crate::proxy::fallback_notice(
+                    stream,
+                    &from.to_string(),
+                    &reason.to_string(),
+                    offer.as_deref(),
+                ));
+            }
             PlayerEvent::DecodeFailed { stream, error } => self.notices.push(
                 Notice::new(K::DecodeFailed(stream), Severity::Error, "Decoding stopped")
                     .impact(error.message),
@@ -1204,7 +1395,7 @@ impl AppState {
     }
 
     /// Repaint while anything moves: playback, a seek, a morph, a job.
-    fn request_repaint(&self, ctx: &egui::Context) {
+    pub(crate) fn request_repaint(&self, ctx: &egui::Context) {
         let s = &self.snapshot;
         let busy = matches!(
             s.state,
@@ -1218,12 +1409,19 @@ impl AppState {
             || self.files.pending()
             || self.info.pending()
             || self.reframe.pending()
+            || self.reframe.profile_pending()
             || matches!(self.reframe.look, Look::Editing { .. })
+            || crate::fine_tune::pending(self)
+            || crate::exposure::pending(self)
         {
             ctx.request_repaint_after(Duration::from_millis(50));
         } else if self.export.running() {
             // The progress bar, and the end's notice.
             ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        // The pass that ends the Exposure line's quiet count.
+        if let Some(left) = crate::exposure::quiet_left(self) {
+            ctx.request_repaint_after(left);
         }
     }
 
@@ -1337,6 +1535,20 @@ impl AppState {
                 if self.snapshot.lock.is_some() {
                     ui.checkbox(&mut self.raw_lenses, "Raw lenses");
                 }
+                // The proxies setting, whatever the lock (M3 plan 15): the
+                // switch itself is `proxy::tick`'s.
+                let mut proxies = self.settings.proxies == crate::settings::Proxies::WhenPresent;
+                if ui.checkbox(&mut proxies, "Proxies (LRV)").changed() {
+                    self.settings.proxies = if proxies {
+                        crate::settings::Proxies::WhenPresent
+                    } else {
+                        crate::settings::Proxies::Off
+                    };
+                    self.apply_settings();
+                    if proxies {
+                        crate::proxy::ask(self);
+                    }
+                }
                 let sphere = self.reframe.doc.as_ref().is_some_and(|d| {
                     matches!(
                         d.project.the_sequence().output,
@@ -1441,9 +1653,27 @@ impl AppState {
         }
     }
 
+    /// Whether the view holds still: while a seam drag is up (M3 plan
+    /// 13.4, D70; the review's T3), since each of its moves is solved
+    /// under the view its press saw and turns lens B, never the view. One
+    /// rule for every input that changes the view without a click: the
+    /// view keys R, +, =, −, 1, 2 and 3 do nothing (they are still taken,
+    /// so nothing else reads them), nor do the wheel and a pinch over the
+    /// viewer; play, a seek, a step, an edit and Escape end the drag as
+    /// before. A change of the view under way at the press, a zoom still
+    /// waiting on `reframe::SETTLE` or a projection switch, was kept there
+    /// (`fine_tune::seam_drag_start`), and one under way isn't kept until
+    /// the drag ends (`watch_view`), so the drag's step is never between
+    /// a change's.
+    pub(crate) fn view_held(&self) -> bool {
+        self.reframe.stitch.seam_drag.is_some()
+    }
+
     /// The transport, view and project keys, while no text field has
     /// focus. egui matches a key without Shift or Alt whether they are
-    /// held or not, so the chords go first.
+    /// held or not, so the chords go first. Alt held through a seam drag
+    /// leaves Alt+K, Alt+[ and Alt+] as they are: a key is a key press,
+    /// and a drag presses none.
     fn keys(&mut self, ui: &mut egui::Ui) {
         if ui.ctx().text_edit_focused() {
             return;
@@ -1520,13 +1750,17 @@ impl AppState {
         if pressed(ui, Modifiers::NONE, Key::End) {
             self.seek_last();
         }
-        if pressed(ui, Modifiers::NONE, Key::R) {
+        // The view keys do nothing while the view is held.
+        let held = self.view_held();
+        if pressed(ui, Modifiers::NONE, Key::R) && !held {
             self.view.reset();
         }
-        if pressed(ui, Modifiers::NONE, Key::Plus) || pressed(ui, Modifiers::NONE, Key::Equals) {
+        if (pressed(ui, Modifiers::NONE, Key::Plus) || pressed(ui, Modifiers::NONE, Key::Equals))
+            && !held
+        {
             self.view.zoom(ZOOM_STEP, glam::DVec2::ZERO);
         }
-        if pressed(ui, Modifiers::NONE, Key::Minus) {
+        if pressed(ui, Modifiers::NONE, Key::Minus) && !held {
             self.view.zoom(1.0 / ZOOM_STEP, glam::DVec2::ZERO);
         }
         if pressed(ui, Modifiers::NONE, Key::F3) {
@@ -1537,7 +1771,7 @@ impl AppState {
             (Key::Num2, Preset::Fisheye),
             (Key::Num3, Preset::TinyPlanet),
         ] {
-            if pressed(ui, Modifiers::NONE, key) {
+            if pressed(ui, Modifiers::NONE, key) && !held {
                 self.view.switch_to(preset, t);
             }
         }
@@ -1572,6 +1806,14 @@ impl AppState {
 
     pub fn step(&mut self, frames: i32) {
         self.end_look();
+        // Under a proxy, a step of the master's frames, not the LRV's.
+        if let Some(at) = crate::proxy::step_to(self, frames) {
+            if let Some(p) = &self.player {
+                p.pause();
+            }
+            self.seek(at, SeekMode::Exact);
+            return;
+        }
         if let Some(p) = &self.player {
             p.step(frames);
         }
@@ -1579,13 +1821,14 @@ impl AppState {
 
     pub fn seek(&mut self, at: Time, mode: SeekMode) {
         self.end_look();
+        let at = crate::proxy::to_player(self, at);
         if let Some(p) = &self.player {
             p.seek(at, mode);
         }
     }
 
     fn jump(&mut self, secs: i64) {
-        let at = self.snapshot.clock;
+        let at = self.clock_info().0;
         let to = if secs >= 0 {
             at.checked_add(Time::from_secs(secs))
         } else {
@@ -1593,7 +1836,7 @@ impl AppState {
         };
         let to = to.unwrap_or(Time::ZERO).max(Time::ZERO);
         let to = match self.duration() {
-            Some(d) => to.min(transport::last_frame_time(d, self.stream0())),
+            Some(d) => to.min(transport::last_frame_time(d, self.clock_info().1)),
             None => to,
         };
         self.seek(to, SeekMode::Exact);
@@ -1601,7 +1844,7 @@ impl AppState {
 
     fn seek_last(&mut self) {
         if let Some(d) = self.duration() {
-            let at = transport::last_frame_time(d, self.stream0());
+            let at = transport::last_frame_time(d, self.clock_info().1);
             self.seek(at, SeekMode::Exact);
         }
     }
@@ -1611,8 +1854,10 @@ impl AppState {
     }
 
     /// The clip's duration: the first stream's, else its end once decoded.
+    /// Under a proxy, the master's ([`AppState::clock_info`]).
     pub fn duration(&self) -> Option<Time> {
-        self.stream0()
+        self.clock_info()
+            .1
             .and_then(|i| i.duration)
             .or_else(|| self.snapshot.streams.first().and_then(|s| s.end))
     }
@@ -1811,6 +2056,18 @@ impl AppState {
 
     /// Drag to look around, and zoom with the wheel or a pinch, the
     /// pointer mapped through the output frame when there is one.
+    ///
+    /// An Alt press near the seam of the stitched pair starts a seam drag
+    /// in place of the look drag (M3 plan 13.4,
+    /// [`crate::fine_tune::seam_drag_start`]): Alt alone turns lens B,
+    /// Shift+Alt drags the distance vertically. Which it is is fixed at
+    /// the press: Shift or Alt let go of mid-drag changes nothing, and
+    /// Ctrl's free mode is the look drag's alone. Its moves preview the
+    /// tune, Escape lets it go unkept and its release is one step; it
+    /// turns no view and sets no release of one, and the wheel and a
+    /// pinch zoom nothing while it is up ([`AppState::view_held`]). An Alt
+    /// press away from the seam, or with the window not stitched, is the
+    /// look drag.
     fn look_ui(
         &mut self,
         ui: &egui::Ui,
@@ -1828,25 +2085,49 @@ impl AppState {
         if response.drag_started_by(egui::PointerButton::Primary)
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
-            self.view.cancel_morph();
-            self.drag = Some(self.view.grab(point(origin)));
-            self.drag_from = Some((self.view.q, self.reframe.look));
+            let (alt, shift) = ui.input(|i| (i.modifiers.alt, i.modifiers.shift));
+            let kind = if shift {
+                SeamDragKind::Distance
+            } else {
+                SeamDragKind::Turn
+            };
+            let seam = alt
+                && self.stitched()
+                && crate::fine_tune::seam_drag_start(self, kind, point(origin), origin.y);
+            if !seam {
+                self.view.cancel_morph();
+                self.drag = Some(self.view.grab(point(origin)));
+                self.drag_from = Some((self.view.q, self.reframe.look));
+            }
         }
         if response.dragged_by(egui::PointerButton::Primary)
-            && let (Some(mut start), Some(pos)) = (self.drag, response.interact_pointer_pos())
+            && let Some(pos) = response.interact_pointer_pos()
         {
-            let fit = self.view.drag_to(&mut start, point(pos), free);
-            self.drag = Some(start);
-            self.last_fit = Some(fit);
+            if self.reframe.stitch.seam_drag.is_some() {
+                crate::fine_tune::seam_drag_to(self, point(pos), pos.y);
+            } else if let Some(mut start) = self.drag {
+                let fit = self.view.drag_to(&mut start, point(pos), free);
+                self.drag = Some(start);
+                self.last_fit = Some(fit);
+            }
         }
         if response.drag_stopped() {
-            self.drag = None;
-            match self.drag_from.take() {
-                Some((q, look)) if escaped(ui) => self.cancel_look(q, look),
-                _ => self.reframe.released = true,
+            if self.reframe.stitch.seam_drag.is_some() {
+                if escaped(ui) {
+                    crate::fine_tune::seam_drag_cancel(self);
+                } else {
+                    crate::fine_tune::seam_drag_release(self);
+                }
+            } else {
+                self.drag = None;
+                match self.drag_from.take() {
+                    Some((q, look)) if escaped(ui) => self.cancel_look(q, look),
+                    _ => self.reframe.released = true,
+                }
             }
         }
         if response.hovered()
+            && !self.view_held()
             && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
         {
             let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));

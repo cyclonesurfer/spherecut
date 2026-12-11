@@ -550,7 +550,7 @@ fn channel_hashes(f: &VideoFrame) -> Vec<u64> {
                     }
                 }
                 SampleBytes::Two => {
-                    for (x, s) in r.chunks_exact(2).enumerate() {
+                    for (x, s) in r.as_chunks::<2>().0.iter().enumerate() {
                         fnv(
                             &mut hashes[x % n],
                             u16::from_le_bytes([s[0], s[1]]) >> shift,

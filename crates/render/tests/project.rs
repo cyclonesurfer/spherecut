@@ -12,7 +12,8 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use glam::DQuat;
-use spherecut_core::project::{DualFisheye, INITIAL_VIEW, Project, Source, file};
+use spherecut_camera::profile::{self, Profile};
+use spherecut_core::project::{DualFisheye, History, INITIAL_VIEW, Origin, Project, Source, file};
 use spherecut_media::backend::{FfmpegBackend, MediaBackend, VideoRequest};
 use spherecut_media::probe::probe;
 use spherecut_media::project::{
@@ -205,6 +206,126 @@ fn an_old_project_renders_the_same_bytes() {
     let row = render(&todays.rig(sides).unwrap());
     eprintln!("under this build's row {row:016x}");
     must_fail("this build's row", row == written);
+}
+
+/// Section 17's test 4 (M3 plan 17): a project that applied a stitch
+/// profile keeps its tune and only a reference to the file, so once the
+/// stitch profile's file and folder are deleted, the project loaded from
+/// its file renders the same bytes and still holds the reference.
+/// Control: the same equality check run on the project with the stitch
+/// profile saved again after an edit of its tune, applied, fails.
+#[test]
+fn a_project_whose_profile_was_deleted_renders_the_same() {
+    let _time = timed("a_project_whose_profile_was_deleted_renders_the_same");
+    let dir = TempDir::new("deleted");
+    // The old test's one-frame camera file, written again in its manner.
+    let mut spec = InsvSpec::small();
+    spec.frames = 1;
+    spec.rig = compose(&x5_like(), &x5_like_planted(), 0, [SIDE; 2]);
+    spec.records = Records::x5_like(
+        std::slice::from_ref(&x5_like()),
+        &x5_like_planted(),
+        spec.frames,
+        spec.rate,
+    );
+    let began = Instant::now();
+    let master = write_insv(&spec, &dir).unwrap().master;
+    eprintln!("wrote cam.insv in {:.3} s", began.elapsed().as_secs_f64());
+
+    // Its project as `project create` makes it: camera_source's source.
+    let report = probe(&master).unwrap();
+    let request = VideoRequest {
+        stream: report.camera_file.lenses.as_ref().map(|l| l.tracks[0]),
+        ..VideoRequest::default()
+    };
+    let info = FfmpegBackend::new()
+        .open_video(&master, &request)
+        .unwrap()
+        .info()
+        .clone();
+    let src = spherecut_media::Source::path(&master);
+    let mut media = project_media(src, &master, &info).unwrap();
+    let source = camera_source(src, &report).unwrap().unwrap();
+    media.source = Source::DualFisheye(Box::new(source.clone()));
+    let mut project = Project::untitled(media, INITIAL_VIEW).unwrap();
+    let id = project.media()[0].id;
+
+    // A stitch profile of its source with a tune of its own, which
+    // validate takes for this camera: a feather of 3° where the default
+    // is 5°, and q of 1 m⁻¹ where it is 0.5. Saved under a root of the
+    // test's own, loaded, and applied as one step.
+    assert_eq!((source.tune.feather_deg, source.tune.q_per_m), (5.0, 0.5));
+    let root = profile::root(&dir.join("config"));
+    let mut own = source.clone();
+    own.tune.feather_deg = 3.0;
+    own.tune.q_per_m = 1.0;
+    let first = profile::of_source("Indoor", &own, 1).unwrap();
+    let saved = profile::save(&root, &first).unwrap();
+    let applied = profile::load(&saved.path).unwrap();
+    let edits = profile::edits(id, &source, &applied).unwrap().edits;
+    let mut history = History::new();
+    history
+        .record(&mut project, "Apply profile", Origin::User, &edits)
+        .unwrap();
+    assert_eq!(history.steps().len(), 1);
+    let path = dir.join("p.spherecut");
+    file::save(&project, &path).unwrap();
+
+    // The file's lens frames, stitched into a 160 × 80 equirect through
+    // the stored source of a project, as the old test renders.
+    let sides = [SIDE; 2];
+    let frames = [0, 1].map(|t| LensFrame::new(spec.planes(t, 0).unwrap(), sides[t]));
+    let pair = LensPair::new([&frames[0], &frames[1]]).unwrap();
+    let view = ViewParams::equirect(DQuat::IDENTITY);
+    let render = |project: &Project| {
+        let Source::DualFisheye(stored) = &project.media()[0].source else {
+            panic!("{:?}", project.media()[0].source)
+        };
+        let image = render_rig_of(
+            &pair,
+            &stored.rig(sides).unwrap(),
+            [[1.0; 3]; 2],
+            &view,
+            (160, 80),
+            &RigOptions::default(),
+        );
+        (hash(&image.unwrap()), stored.profile.clone())
+    };
+    let (before, reference) = render(&file::load(&path).unwrap());
+    assert_eq!(reference, Some(applied.reference.clone()));
+
+    // The stitch profile's file and folder deleted.
+    std::fs::remove_file(&saved.path).unwrap();
+    std::fs::remove_dir(saved.path.parent().unwrap()).unwrap();
+    let (after, still) = render(&file::load(&path).unwrap());
+    eprintln!("before the deletion {before:016x}, after it {after:016x}");
+    assert_eq!(after, before);
+    assert_eq!(still, reference);
+
+    // Control: the stitch profile saved again with a feather of 4°,
+    // applied to the project, renders otherwise.
+    let edited = Profile {
+        tune: Tune {
+            feather_deg: 4.0,
+            ..first.tune
+        },
+        ..first.clone()
+    };
+    let again = profile::load(&profile::save(&root, &edited).unwrap().path).unwrap();
+    let mut later = file::load(&path).unwrap();
+    let Source::DualFisheye(now) = &later.media()[0].source else {
+        panic!("{:?}", later.media()[0].source)
+    };
+    let edits = profile::edits(id, now, &again).unwrap().edits;
+    History::new()
+        .record(&mut later, "Apply profile", Origin::User, &edits)
+        .unwrap();
+    let (other, _) = render(&later);
+    eprintln!("under the edited stitch profile {other:016x}");
+    must_fail(
+        "the stitch profile edited and applied again",
+        other == before,
+    );
 }
 
 /// An image's bytes, hashed: every value's, in order.

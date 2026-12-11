@@ -1,6 +1,7 @@
-//! `job` (a2-plan 5.2): a render's state and progress, waited for or
-//! cancelled; once done, its file's report and `check` of it against
-//! the target its output fits.
+//! `job` (a2-plan 5.2): a render's or an exposure match's state and
+//! progress, waited for or cancelled; once a render is done, its file's
+//! report and `check` of it against the target its output fits, and once
+//! an exposure match is done (D72), the step it recorded.
 
 use std::time::Instant;
 
@@ -11,7 +12,7 @@ use spherecut_export::{Fallback, Report};
 use super::Ctx;
 use super::project::time;
 use crate::error::{ToolError, codes};
-use crate::jobs::{Jobs, State, Status};
+use crate::jobs::{AnalysisStatus, Jobs, State, Status};
 use crate::limits::{CANCEL_WAIT, JOB_WAIT, JOB_WAIT_MARGIN};
 use crate::text;
 
@@ -29,7 +30,7 @@ pub fn run(req: Request, cx: &Ctx, jobs: &Jobs) -> Result<Value, ToolError> {
     if req.cancel && req.wait.is_some() {
         return Err(ToolError::new(
             codes::BAD_ARGUMENT,
-            "cancel waits for the render to stop already",
+            "cancel waits for the job to stop already",
         )
         .at("wait")
         .next("leave wait out"));
@@ -63,7 +64,8 @@ pub fn run(req: Request, cx: &Ctx, jobs: &Jobs) -> Result<Value, ToolError> {
     if waited_out {
         v["note"] = json!("another call is waiting on a job, so this one answered at once");
     }
-    if status.state == State::Done {
+    // A render's file is checked; an exposure match has none.
+    if status.state == State::Done && status.analysis.is_none() {
         let check = match status.check {
             Some(c) => c,
             // Only a check that ran is kept: one this call ran out of
@@ -95,9 +97,19 @@ pub fn run(req: Request, cx: &Ctx, jobs: &Jobs) -> Result<Value, ToolError> {
     Ok(v)
 }
 
-/// MCP progress while a call waits: frames done of all.
+/// MCP progress while a call waits: frames done of all, or an exposure
+/// match's samples.
 fn progress(cx: &Ctx, s: &Status) {
-    if let Some(p) = &s.progress {
+    if let Some(a) = &s.analysis {
+        cx.call.progress(
+            a.samples_done as f64,
+            Some(a.samples_total as f64),
+            Some(&format!(
+                "{} of {} samples",
+                a.samples_done, a.samples_total
+            )),
+        );
+    } else if let Some(p) = &s.progress {
         cx.call.progress(
             p.frames_done as f64,
             Some(p.frames_total as f64),
@@ -107,6 +119,9 @@ fn progress(cx: &Ctx, s: &Status) {
 }
 
 fn respond(s: &Status) -> Value {
+    if let Some(a) = &s.analysis {
+        return analysis(s, a);
+    }
     let mut v = json!({
         "job": s.id,
         "state": s.state.name(),
@@ -151,6 +166,44 @@ fn respond(s: &Status) -> Value {
         State::Cancelled => {
             v["removed"] = json!("nothing of it is left at the output");
         }
+    }
+    v
+}
+
+/// An exposure match's job: its kind, project, media, samples and frames
+/// decoded; then what it recorded, why it failed, or that it recorded
+/// nothing. Never a check: it makes no file.
+fn analysis(s: &Status, a: &AnalysisStatus) -> Value {
+    let mut v = json!({
+        "job": s.id,
+        "state": s.state.name(),
+        "kind": "exposure_match",
+        "file": text::field(&a.file.to_string_lossy()),
+        "media": a.media.0,
+        "samples": {"done": a.samples_done, "total": a.samples_total},
+        "frames_decoded": a.frames_decoded,
+    });
+    match s.state {
+        State::Queued => v["ahead"] = json!(s.ahead),
+        State::Running | State::Finishing => {}
+        State::Done => {
+            if let Some(m) = &a.matched {
+                v["revision"] = json!(m.revision);
+                v["label"] = json!(text::field(&m.label));
+                if m.history_reset {
+                    v["history_reset"] = json!(true);
+                }
+                if !m.warnings.is_empty() {
+                    v["warnings"] = json!(m.warnings);
+                }
+            }
+        }
+        State::Failed => {
+            if let Some(e) = &s.error {
+                v["error"] = e.to_json()["error"].clone();
+            }
+        }
+        State::Cancelled => v["recorded"] = json!("nothing"),
     }
     v
 }

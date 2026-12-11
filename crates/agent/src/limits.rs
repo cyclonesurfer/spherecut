@@ -208,8 +208,9 @@ pub const SUMMARY_MARKERS: usize = 20;
 /// (a2-plan 3.2). The GUI's is never waited for.
 pub const LOCK_WAIT: Duration = Duration::from_secs(2);
 
-/// The most renders waiting behind the one running (a2-plan 5.1): past
-/// it, `render` is `busy`.
+/// The most jobs, renders or exposure matches, waiting behind the one
+/// running (a2-plan 5.1; D72): past it, `render` and an Auto `set_stitch`
+/// are `busy`.
 pub const QUEUED_RENDERS: usize = 4;
 
 /// The last finished jobs `job` reports on; an older one is `not_found`.
@@ -223,8 +224,8 @@ pub const JOB_WAIT: Duration = Duration::from_secs(45);
 /// time.
 pub const JOB_WAIT_MARGIN: Duration = Duration::from_secs(2);
 
-/// How long `job`'s `cancel` waits for the render to stop and its file
-/// to go.
+/// How long `job`'s `cancel` waits for a job to stop (a render's file to
+/// go).
 pub const CANCEL_WAIT: Duration = Duration::from_secs(2);
 
 /// The most times `compare` measures (a2-plan 7.1).

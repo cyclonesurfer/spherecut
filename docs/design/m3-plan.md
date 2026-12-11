@@ -10,7 +10,7 @@ This plan starts from the verification draft and takes in what the judges named 
 two, with every error they found fixed. Where the judges disagreed, the choice and its evidence
 are given where the choice is made; Appendix B lists them. Tags: **[F]** checked on the code or
 the bytes, **[G]** a guess or proposal, **[C]** computed for this plan from Pat's V3 and V6
-numbers (section 3.4). Section 0 holds the amendments, items 1 to 13. Items 1 and 2, the fresh
+numbers (section 3.4). Section 0 holds the amendments, items 1 to 17. Items 1 and 2, the fresh
 review and the check of its fixes, are folded into the sections below; items 3 on override the
 sections they name, which keep their old text, marked [amendment N] where a reader would trip,
 except the places each item says it changed in place; an amendment wins where the two differ.
@@ -2253,6 +2253,946 @@ or find the symbol); an amendment's are at its own date.*
       10's sentence on compare and a pair; 4.1's rule 6 (`cargo xtask check --merge`); 19.6's M3.6
       and M3.11 lines; and 22.1's M3.11 row (a pointer). Each but the header's count is marked
       [amendment 13].
+14. **What M3.13 settled (2026-12-02).** These override the sections they name, which are not
+    rewritten. D70's dated notes (of 2026-12-01, and four of 2026-12-02), D56's and D65's (of
+    2026-12-01 by D70, and of 2026-12-02) and PROGRESS's M3.13 note hold the detail; where one of
+    them says otherwise, this item holds. The slice was built on `m3/tune`, stacked on M3.11 at
+    56ee6f1, on the types its units share, in four units ((a) the reading, the turn and the
+    distance, (b) the window, (c) agents, (d) integration; `cargo xtask check --merge` passed at
+    b35243c and again at 2b9c23b), reviewed afresh at 2b9c23b (36 findings, which merged into T1 to
+    T30: 5 major, 13 minor and 12 nits, with 3 more refuted) and fixed in a round of six groups on
+    two lanes (the distance, the jobs and the drag; the sphere, the reading and the agents), merged
+    at 76bd770, and the docs. It merges after M3.11, once its own gates (`cargo xtask check
+    --merge`, compat, props and, since it touches `render::seam`, `fit-matrix --dev`) and odin's H1
+    to H3 have run.
+    - **Estimate distance's reach, and its refusals (13.4; D70).** 13.4 has Estimate distance run
+      "the per-sector q fit" and end in one `set_stitch`. As built at 2b9c23b, `sector_q` made one
+      unwrap at the rig's q and measured each sector against the far field: from a rig q above about
+      1.72 m⁻¹ it measured no sector (T1), and from a scene far from the rig's q it answered a q
+      between the two, with every sector counted (T6: 0.5 m from q 0 gave 1.4632 m⁻¹). Departing
+      from one pass: it linearises about the q it unwraps at (`Scene::SectorsAbout(q0)`,
+      `sector_q`'s alone; stage F's `Scene::Sectors` is unchanged), unwraps again at its own answer
+      up to `MAX_ROUNDS` (4) more times, asking `stopped` before each frame, and takes an answer
+      only within `SETTLE` (0.02 m⁻¹) of the q it unwrapped at and with its bins' median residual
+      within 8.6's 1.5 px floor at 3840²; otherwise it refuses, with `PastReach` (new) or
+      `TooFewSectors`, both naming the reach, `REACH_PER_M` 1.0 m⁻¹ as measured on the near fixtures
+      (1.84 m⁻¹ on a texture without a period). Why: settling alone takes an alias (0.36 m from q
+      0.5 settles at 2.2111 with 26 px left), and a refusal is better than a wrong q. Its test is a
+      grid of 30 cells (scenes at q 0, 0.667, 1.0, 2.0, 2.778 and 3.34 against rig q 0, 0.5, 1.0,
+      2.0 and 3.0): 19 answer within 0.05 m⁻¹ and 11 refuse, none wrong, where one pass, its
+      control, answers 6 wrongly. The brief's 54 cells took 22.9 s, so the 30 are kept, each cut row
+      and column having given what a kept one gives on that run. The bias the review asked about is
+      the near fixtures' 1° checker, whose aliases `bin_shifts`' tie rule takes toward the rig's q,
+      and T1's whole cause the coarse search's ±3° reach; `Q_STEP` and the unwrap's sampling are not
+      causes. The rig is held whole, so the seam must be otherwise lined up within about that floor
+      (on the 1.5 m fixture a roll of lens B of 0.05° answered and 0.06° refused, a yaw or pitch of
+      0.5° answered and 1° refused), and `PastReach`'s words name a turn of lens B beside the reach.
+      Each sector stays within `Q_BOUNDS`' −1 to 3, so it never sets q above 3.0:
+      `Distance::at_bound` says so, and the pane's line reads "the fit's nearest: the scene may be
+      nearer" (T7). The median stays over all finite sectors, negative ones included, a median below
+      0 setting q to 0 with "clamped from". `MIN_SECTORS` stays 8 (the orchestrator). Unit (d)'s "on
+      clip 8 it may well set about 2.8 m⁻¹" was false (T5): 2.790 m⁻¹ was M3.6's research fit, and
+      on clip 8 Estimate distance answers 0.506 m⁻¹ at 1 s from 9 of 24 sectors and refuses at 6, 8,
+      16.116, 24 and 26 s with 7.
+    - **The seam number over informed bins, and the term rule (13.4; amendment 5; D65).** 13.4's
+      example line counts every valid bin. The px rms is over the informed bins alone, as amendment
+      5 gives a bin its three states, and the line says "on N of M bins" when fewer are informed
+      than valid (T2); the render tests' `Seam::of_strips` follows, being the same quantity (five
+      gross-control manifest keys move at the next bless, none blessed now). On clip 8 at 4.97 s the
+      line went from 49.8 px over 34 bins to 36.8 px over the 14 informed. A term is named, in the
+      line and as `dominant`, only when it stands clear of twice its standard error (`CLEAR_SE`, set
+      from clip 8's eight readings: noise-only terms reach 1.85 SE), with "no term stands clear of
+      the noise" or "roll, scale or distance and tilt within the noise" otherwise. Why: sky, flat
+      ground and noise match somewhere by chance, and at 0.97 s clip 8's line named "roll -22.92°,
+      scale or distance -279.13°, tilt 324.88°", every term within its noise. On the window's
+      synthetic seams the lines are unchanged.
+    - **Measure seam waits for a pause (13.4; 16; D70).** 13.4 says Measure seam "decodes nothing,
+      so it never waits", and 16 that it "never waits". Departing: its button is disabled while the
+      viewer plays, "Pause to measure the seam" its hover text and AccessKit description (T17),
+      since it reads the two frames on screen and its reading went as soon as they moved, with
+      nothing said. Estimate distance stays pressable while the viewer plays, and waits. A reading
+      dropped because play started mid-measure is still dropped without words (open). Its strips are
+      a tier's, as amendment 5 gives (`seam::tier_for`: Tier 2 where both lenses reach 8 px a degree
+      across the seam, else Tier 1), never 13.4's 1440×128 target, and the strip pass takes
+      `DebugMode::Lens0` and `Lens1` only to pick the block whose strip it draws, in linear light at
+      unit gain (T28).
+    - **The typed error, and H2 recorded, not gated (13.4; 19.4; D70).** `fine_tune::estimate`
+      returns `Result<Distance, EstimateError>` (`Fit(DistanceError)`, `Cancelled`, `Read(String)`).
+      H2, `estimate_distance_times_clip_8`, records its wall, decode and fit seconds, the frames
+      decoded and q, or the fit's refusal, against 13.4's "5 to 10 s in software at 8K30 on odin
+      [C]", and fails only where the fit never ran (no frame decoded, `NoFrames`, a decode or seek
+      error, Cancel, `Stopped`, `Render`, a q that isn't a number). Why: on clip 8 the fit refuses
+      at the clip's middle, so a test that unwrapped the answer failed on the footage, not the
+      timing (T4). On the cloud box, in the debug build, H2 passed so: 28.53 s, 20.11 s decoding 187
+      frames and 8.42 s fitting.
+    - **The estimate's key, its words and its step (13.4; D70).** Its answer is taken only while the
+      generation, the media, the rig's revision, the source as stored and the tune being changed are
+      as at the press, since the rig's revision moves after the poll in the same pass (T12); a
+      dropped answer says "The stitch changed while it ran: press it again". The line is marked
+      "(undone)" while its step is undone, each pass following the step through the history (T21).
+      Both disabled buttons say "Needs the pair stitched in the viewer" (T19).
+    - **The seam drag and the view (13.4; D70).** 13.4's Alt-drag, with a rule beside it: the press
+      on the seam keeps a change of the view under way at once ("Reframe") and stops a projection
+      switch, and while the drag is up the view holds still (`AppState::view_held`: the view keys R,
+      +, =, −, 1, 2 and 3, the wheel and a pinch do nothing), since each move is solved under the
+      view the press saw (T3); a drag let go where it was pressed records nothing (T20). The window
+      writes q's unit as "/m", since egui's fonts have no "⁻" for core's "m⁻¹" (`stitch::drawable`);
+      core's words are as they were.
+    - **The second Pace, M3.13's reading of 13.4 (13.4; 16; D56).** 13.4 has Estimate distance stand
+      aside on "the pace the UI sets at each pass", the words 16 uses for the exposure analysis. It
+      stands aside on a `Pace` of its own, `AppState::estimate_pace`, which the UI passes each pass
+      beside the export's, with the viewer's wish to play and neither held nor led, so that the
+      export's counts and tests stay the export's. It stands aside before each track's decoder opens
+      and before each frame; its fit, after the decode, doesn't, and Cancel ends it before its next
+      frame, decoded or fitted, or once the fit's solve in hand returns, not "at once" (T22). The
+      cites are stale: 13.4's and 16's `export/src/pace.rs:131` now falls in `Pace::aside`, and
+      `Pace::stand_aside` is at pace.rs:140; `app.rs:402-404` is the player's start at c6eff16 and
+      its opens at 2b9c23b (the opens are at app.rs:423-436 at 825a3de), and the passes are at
+      `crates/app/src/app.rs:547-552` at 825a3de (524-529 at 2b9c23b), the export's, then Estimate
+      distance's. 13.4's kittest, `estimate_distance_stands_aside_while_playing`
+      (`crates/app/tests/estimate_pace.rs`), plays, then presses, then plays 20 steps (M3.13's
+      reading of "presses it, plays 20 steps"), so it holds the stand-aside before track 0's decoder
+      opens; `estimate_stands_aside_once_play_starts_mid_decode` (`crates/app/tests/fine_tune.rs`)
+      starts play while the worker decodes, with no window, and holds the one before each frame
+      (T11). The one before track 1's decoder opens is held by no test.
+    - **19.4 (a row added).** H1: `gui_smoke`'s "X5 seam drag" run on clip 8 (`--smoke-yaw 90
+      --smoke-seam-drag 0.2`), its press once SETTLE has played, judged by `judge_stitched` and
+      `judge_seam_drag`: one undo step, "Drag lens B at the seam", lens B turned within 0.01° of
+      0.2°; 2h, odin. H2: `estimate_distance_times_clip_8` at clip 8's middle, recorded as above;
+      2h, odin, and 2c where the samples are. H3: Pat's eye: whether the desktop takes Alt+drag for
+      its own windows, and whether the reading's words fit clip 8.
+    - **19.6 (the new binaries, and two lines changed in place).** No line gives M3.13 a share
+      (amendment 12 took its kittests share), so every figure is growth of M3's 137.5 s. Each prints
+      its time against a budget of its own; at 825a3de, alone: render's `tests/fine_tune.rs` 12.66
+      to 12.95 s against 5.0 s (16 tests; its grid 11.4 to 11.9 s and its reach test 8.8 to 9.2 s,
+      side by side; 4.08 to 4.16 s with the 9 it had at 2b9c23b); the app's `tests/fine_tune.rs`
+      6.96 s against 7.5 s (6.73 to 7.38 s over the round: the budget is reached, none of its rule's
+      20 % left); `estimate_pace.rs` 11.15 s against 17.5 s (11.15 to 15.3 s since unit (d));
+      `never_blocks_seam.rs` 6.31 s against 7.1 s; `smoke_seam_drag.rs` 2.57 s against 4.1 s;
+      `tier2_fine_tune.rs`'s Tier 1 test 0.28 s. With what M3.13 grew (`stitch_pane.rs`, 19 tests,
+      32.09 s against 13.81 s in the base's check; agents' `look`, 10.79 s against 7.2 to 7.3 s;
+      `smoke.rs`, `recipes.rs`, synth's `project.rs`), its growth is about 64 to 67 s, where unit
+      (d) reckoned about 53 s at 2b9c23b. The kittests line, by M3.10's count, is about 73 to 74 s;
+      by M3.11's, 122.6 to 125.7 s at 2b9c23b. M3.3's "≤ 30 s" (rig.rs, unified.rs and synth's
+      lens_against_sphere.rs at 100,000 cases) takes 33.4 to 34.3 s quiet at 01f354f, and took 34.5
+      s in unit (d)'s props run before the round. Both lines stay on paper with the overrun named,
+      looked at again when M3 is done; no check was cut and no fixture shrunk.
+    - **22.1's M3.13 row.** Its samples cell is clip 8, for H1 and H2; its kittest is as above; its
+      "Cancel ends it at once" reads as the second Pace above.
+    - **The fit matrix on this box.** The whole matrix took 1470 s and 1447 s at unit (a), against
+      1124 s before, and `--only push` 166, 171 and 162 s, against 130 to 145 s, every row, check
+      and control unchanged.
+    - **Handed on.** To M3.15: the exposure analysis's stand-aside test starts play while the worker
+      already decodes, once early and once past track 0, with no window, as T11's test does, since a
+      job pressed while the viewer already plays reaches only its first stand-aside, and is named a
+      timing test, run again alone before a failure counts; a job whose answer is an edit keys it on
+      the stored source and the tune being changed beside the rig's revision (T12); a pane line tied
+      to an undo step follows the step through the history (T21);
+      `analysis_stands_aside_while_playing`, its `never_blocks` part and D72's heading. To M3.16:
+      its `never_blocks` case (the slow profile directory) in a binary of its own, as
+      `never_blocks_seam`, `never_blocks_camera` and `never_blocks_refused` are, since a fourth
+      window test in one binary pushed M3.10's undo step past its bound in 8 of 13 quiet runs; and
+      to M3.14 its `never_blocks` part the same way. To M3.12: the lenses' front and back names. To
+      M3.17: `gui_smoke` stitched with an Auto analysis pending. To M3.21's review: the window's
+      actions against `docs/agents.md`. To odin: H1 to H3 by the command in PROGRESS's M3.13 note,
+      after M3.11's H1 to H8, and Measure seam's and Estimate distance's GPU cost at 8K, Measure
+      seam's taken paused.
+    - **Open.** `MIN_SECTORS` against clip 8 (7 of 24 at five of six times, its sectors from −0.34
+      to 1.91 m⁻¹), or a leave-out of the nadir and tripod, for the slice that takes Estimate
+      distance onto footage (Pat's question). Which tests join the heavy set: render's `fine_tune`
+      (12.7 to 12.9 s; the full 54-cell grid about 23 s in a binary of its own), `estimate_pace`
+      (11.2 to 15.3 s), the app's `fine_tune` (at its 7.5 s) and `stitch_pane` (32 s) (Pat's
+      question). The kittests line and M3.3's 30 s (above). The fit matrix's times on this box
+      (above). H3, Pat's eye. Estimate distance's cost at 8K: 7.4 to 7.9 s an unwrap of clip 8 here,
+      up to five a press, beside about 20 to 25 s of decoding, against 13.4's 5 to 10 s, and whether
+      the rounds should reuse the decoded frames at a lower tier. A rule that answers a small
+      uniform turn of lens B, which would rest on the bins' spread alone; `PastReach`'s words for a
+      press that measures 0 sectors from far off, now `TooFewSectors`' "0 of 24". `CLEAR_SE` on one
+      take, and a coverage test for a0, a1 and b1, which clip 8's line names from two arcs; a figure
+      clear of a tiny SE that rounds to zero; `largest_term` following `dominant`. core's "m⁻¹" in
+      `validate`'s words, which the window maps, and the Distance slider, which shows no value or
+      unit. Whether the seam drag's refinement (`turned`) moves into sphere as a `Rig` method. The
+      agents' doctor tool's `stitchable` field, with 6 bytes of `tools/list` left. A Measure seam
+      reading dropped mid-measure without words.
+    - **Changed in place.** The header's paragraph on section 0 (the items run 1 to 14); 13.4's
+      Alt-drag, Measure seam's strip target, its reading and its wait, Estimate distance's answer,
+      its stale cites, its Cancel and its kittest's steps; 16's stale cites and Measure seam's wait
+      (16's Cancel is the exposure analysis's, M3.15's); 19.4's table (a row); 19.6's M3.3 and
+      kittests lines; and 22.1's M3.13 row (its Cancel and its samples cell). Each but the header's
+      count is marked [amendment 14].
+15. **What M3.16 settled (2026-12-02).** These override the sections they name, which are not
+    rewritten. D73 and its dated notes of 2026-12-02 (on D15, D22, D28, D45, D57, D62 and D70) and
+    PROGRESS's M3.16 note hold the detail; where one of them says otherwise, this item holds. The
+    slice was built on `m3/profiles`, stacked on M3.13 at 685ffa0, on the types its units share
+    (bebf9cb, fixed at 074d069), in four units ((a) the store, (b) the window, (c) agents, (d)
+    integration; `cargo xtask check --merge` passed at 04ec8e9 and again at cb0ec6e), reviewed
+    afresh at cb0ec6e (26 standing findings, P1 to P26: 2 major, 9 minor and 15 nits, with 6 more
+    refuted) and fixed in a round of four groups on two lanes (the CLI and the window; the store and
+    the agents), merged at c928dde, and the docs. It merges after M3.13, as M3.13 after M3.11, once
+    its own gates have run (`cargo xtask check --merge`, compat, and `cargo xtask props --base
+    685ffa0`, every crate's targets since Cargo.lock changed); it owes no odin row, since a profile
+    is file I/O and core edits, apart from the GPU, the decoder and the picture, and what Pat's
+    files differ in, the serial and the calibration hash, the synthetic tests vary. The slice is
+    about 9,400 lines (36 files at c928dde over 685ffa0), against 22.3's "about 3,000".
+    - **Section 17 as built (17; D73).** `core::dirs` has three functions where 17 names two: `home`
+      beside `config_home` and `data_home`, for install-skill's two links under `HOME` and its
+      words, each over a pure `*_from` form that takes the environment as a getter, since edition
+      2024's `set_var` is unsafe and core forbids unsafe; a relative or empty value counts as unset,
+      as the XDG rule has it, and `Places::from_env` is on them with its tests as they were.
+      `core::fs::open_regular(path, max)` opens a regular file of at most `max` bytes without
+      waiting on what the path names (`InvalidInput` for anything else, `FileTooLarge` past `max`),
+      in core because camera has no rustix. A camera's folder is `<make>-<model>-<serial>`, each
+      part escaped one to one (`%` and two hex digits for `%`, `-`, `/`, a control byte and a
+      leading `.`), at most 255 bytes, so the X5's is `Insta360-Insta360 X5-<serial>`, the vendor
+      named twice; a camera with a part missing has no folder (`NoFolder`), and the window says why.
+      The file is `spherecut.stitch-profile` schema 1 (a `u64`, as the project file's): `format`,
+      `schema`, `name`, `camera`, `calibration_hash`, `geometry`, `tune` and `saved`, every key
+      present and none unknown, `geometry` null where there is none, the name the file's stem (else
+      `NameDiffers`) and 1 to 100 bytes with no `/`, control character or leading `.`, the hash 16
+      lowercase hex digits, `saved` whole Unix seconds, the whole at most 1 MiB (`MAX_BYTES`, in
+      camera); a newer schema is `Newer`, never damage, and one below 1 or not whole `NotAProfile`.
+      `save` checks with `parse` that what it would write reads back before anything is made.
+      Folders are made with the default mode, as the plan sets none. The default is a file named
+      `default` holding the name and a newline, written atomically. eframe's storage stays unused.
+      The app depends on camera normally and render on it as a dev-dependency; no third-party crate
+      is new.
+    - **Applying is one edit, never 17's two (17; D73).** 17 has a profile applied as "a
+      `set_stitch` (and a `set_source` if it has a geometry)". As built `camera::profile::edits`
+      gives one `set_stitch` with the tune and no gains for a tune-only profile, and one
+      `set_source` carrying the geometry, the tune and the reference for a profile with a geometry:
+      the two edits' end state in one step. Why: core's `validate` runs after each edit of a call
+      (`crates/core/src/project/edit.rs:398`), so the `set_stitch` checked under the old geometry
+      could refuse a tune the new one allows; unit (a)'s control shows the two-edit form refused at
+      index 0 by the feather bound. The reference is `ProfileRef { name, hash }`, the hash FNV-1a of
+      the bytes as read, and a hand edit of the tune clears it. Another camera's profile is refused
+      by the part that differs (make, model or serial; the firmware is kept and never compared), and
+      one saved for another calibration hash applies with a warning naming both. The window and
+      agents apply through the same `edits`.
+    - **`default_of`'s two cases (17; D73).** 17's "which a new project applies with a notice and an
+      undo" left the default's failures unsaid. `default_of` gives `Ok(None)` when the camera has no
+      folder or no mark: no default, and the new project no notice. A mark that names a stitch
+      profile whose file is gone is `Io` with `NotFound` (where the design first had none; the
+      orchestrator settled it so), a damaged or another camera's profile its own error, a mark with
+      no name or over 101 bytes `BadName`, one that isn't a regular file `NotAFile`, one that can't
+      be read `Io`; the window shows each of these, and a default `edits` or core refuses, as the
+      warning "This camera's stitch profile wasn't applied", with nothing applied and the doc clean.
+      Why: no mark is the usual case and says nothing, while a mark that can't be honoured is a
+      fault the user should see; the docs had left the mark's own errors out (P23).
+    - **"Apply…" for "Apply ▾", and "Save profile as…" (13.3).** 13.3's "Apply ▾" is drawn "Apply…":
+      egui's bundled fonts have no ▾ (epaint keeps its emoji fonts behind `monochrome_emoji_fonts`),
+      and kittest panics on a missing glyph, so every window test panicked at 9782880 and 8a28e9c,
+      which a bisect should skip. 13.3's "Save as…" is "Save profile as…", its window "Save stitch
+      profile" with a "Save profile" button and a "Profile name" field, apart from the File menu's
+      "Save as…" (the design's question 25). A taken name asks "A profile of that name exists.
+      Replace it?". Whether to bundle a font with ▾ is open (Pat's question).
+    - **What Use for this camera marks, through undo (17; D70, D73).** 17 says only that it "marks
+      the serial's default". As built it marks the profile the session last saved or applied for the
+      media, an applied one only while the project still names it (`Current { name, applied }`),
+      else the media's own profile once a listing has found it unchanged; with neither it is
+      disabled, "Save or apply a profile first", and for a loaded project whose profile no listing
+      has found yet, "Open Apply… to find this project's stitch profile among the camera's". A
+      successful mark raises an Info notice, "This camera's default stitch profile is now <name>"; a
+      save raises none and marks nothing. Why: before the round, marking after an undone apply named
+      the undone profile while the line named another (P5); a listing started by itself for a loaded
+      project (P12's other answer) is Pat's question.
+    - **The default notice's Undo while its step is the top one (17; D73).** 17's "with a notice and
+      an undo": the new project's default is its first step, counted clean (`Doc::mark_clean`), so a
+      clip opened and closed untouched asks nothing, and its notice's Undo is offered only while
+      that step is the top one of the history: a later step takes the button away and leaves the
+      notice up, an undo back to the step brings it back, the user's dismissal is kept throughout
+      (`Notices::set_action`), and a press that can't act leaves the notice up; Edit ▸ Undo takes
+      the default back once the later steps are undone. A default saved for another calibration
+      opens under the Warning naming both hashes, with the same Undo, not the Info notice (D73's
+      words said Info, P24). Why: an Undo pressed with a later step on top undid nothing and still
+      took the notice down (P6). Whether the notice should say so, or go, once its Undo goes is
+      Pat's question.
+    - **Where each profile call runs (17, 13.5, 5.1; D62, D73).** 17's "the app runs them only as
+      jobs (13.5)": list, save and mark run on the profile jobs, each guarded by generation and
+      media and kept for the join at exit, with `Reframe::profile_pending` repainting the idle
+      window; a new project's default is read on the job that makes the project
+      (`crates/app/src/reframe.rs:1037-1039` at c928dde, `profile::default_for`), so the project
+      arrives with its default and records it as its first step (the docs had every store call on a
+      profile job, P9); the pure calls (`edits`, `check_name`, `of_source`, `folder_name`) run on
+      the UI thread. 5.1's list of callers (the player's open job, the making job, the profile jobs)
+      holds as written. The window's root is `$XDG_CONFIG_HOME/spherecut/stitch`, else
+      `~/.config/spherecut/stitch`, none under `--smoke`, set by `run::configure`, which the smoke
+      tests' app goes through too (P4). 13.5's slow profile directory is `Controls.profile_hold`, in
+      `never_blocks_profile.rs`, a binary of its own by amendment 14's hand-on.
+    - **The store's order, dot-files and links (17; D73).** 17 gives no order: `list` gives the
+      camera's `<name>.json` files in the names' byte order, by the stem, so "Indoor" comes before
+      "Indoor 2" (sorting by file name let ".json" take part, P3), a damaged one listed with its
+      error and never applied, and leaves out every name that begins with a dot, which no profile
+      may have (an editor's lock link, core's temporary file; P16); `load` refuses such a file by
+      its name. 17 writes through `TempFile::persist_replace` (D16); unlike an output D16 writes, a
+      profile or `default` mark that is a symbolic link is replaced by the save, never written
+      through, its target left as it was and a dangling link's target never made, and a link to what
+      isn't a regular file refuses the save (`Io` with `InvalidInput` for `/dev/null` or a pipe,
+      `IsADirectory` for a folder), leaving the link and no temporary file; a read follows a link,
+      and a camera's folder is inside the root by name only, a linked folder followed. Why: the
+      store is Spherecut's own folder, so a save lands in it; the link test holds each case, and
+      replacing every link alike (P15's other answer) is open.
+    - **The agents' roots, and D45's default read root (17; D45, D73).** 17: "Agents reach profiles
+      only beneath a read root (D45)". The code meets it, and the roots are wider than the words
+      suggest: the write root is read too, and with no `--read-root` the server's working directory
+      is D45's default read root, so a server started in the home folder, or given a root at or
+      above the config folder, reaches the stitch store. No code guard was added; docs/agents.md and
+      D45's note say when the store is reached and how to keep it out (start `spherecut mcp` in a
+      project's folder, neither in the config folder nor above it, with a write root that doesn't
+      hold it either). `project create` applies no default, since it would read the store whether or
+      not a root holds it, by a serial the summary never gives; an agent applies a profile by its
+      path. Whether D45 should refuse the config home beneath a root is open (P2; Pat's question).
+    - **`apply_profile`'s refusals and the geometry rule (14; D73).** 14's edit row has
+      `apply_profile {media, path}` read a profile beneath a read root and record `set_stitch`. As
+      built: the form is read strictly; the media is checked before any file opens; the file opens
+      beneath the roots, its size is checked against `MAX_BYTES` and its bytes are read through the
+      descriptor the roots opened, the reference over those bytes; it records the one edit above, in
+      one undo step, "Apply profile" alone. Refusals: at `edits[i]`, `bad_argument` for a form that
+      doesn't read as `{op, media, path}` or a geometry profile beside another edit of its media but
+      `set_caps`; at `edits[i].path`, `bad_profile` (last in `codes::ALL`, in camera's words, in dry
+      runs too), `io_error`, or a roots code (`outside_roots`, `not_found`, a profile the agent may
+      not read among them, `not_a_file`, `not_a_folder`, `bad_argument` for an empty or overlong
+      path); another camera's profile `bad_edit`, naming the part; `validate`'s refusal
+      "apply_profile refused, ...". Another calibration applies with an `other_calibration` warning
+      naming both hashes. Why the geometry rule: such a profile replaces the media's whole source,
+      so an edit of the source beside it would depend on the order; `set_caps` sits on the media,
+      not in its source, so it may stand beside it in either order (P21). Two tune-only
+      `apply_profile` ops of one media in one call both apply, in order, the second winning; nothing
+      refuses or tests that by name (open). `tools/list` and every tool's bytes are unchanged; the
+      project reference's edits part is 6,504 of 40,000 characters (6,099 at 685ffa0).
+    - **The stale cites.** 17's "`cli/src/skill.rs:18-25`" spans `Places` and the head of
+      `from_env`'s doc at fde9540; the code that worked the data folder out by hand is
+      `Places::from_env`, at 27 to 36 at 685ffa0 with its doc at 25 and 26, and at 27 to 33 at
+      c928dde, on `core::dirs`. 17's "`run.rs:26, 166`": eframe's storage keys, with their doc line,
+      are at `crates/app/src/run.rs:26-28` and `cc.storage` at 167 at c928dde (25 to 27 and 166 at
+      685ffa0). 5.1's and 11.5's "`reframe.rs:576`", the making job, is
+      `crates/app/src/reframe.rs:1037` at c928dde (996 at 685ffa0). Unit (d)'s "validate runs after
+      each edit, edit.rs:398" names `crates/core/src/project/edit.rs:398` (`work.validate()`), not
+      the agent's `ops/edit.rs` (P26).
+    - **19.6.** "Exposure and profiles ≤ 3 s each" gives profiles 3 s, which the types commit shared
+      as unit (a) 1.0 s (camera's `tests/profile.rs` 0.7, render's test 4 0.15, cli's
+      `tests/skill.rs` 0.1, core's four tests 0.05), (b) 1.3 s, (c) 0.5 s and (d) 0.2 s. Measured at
+      c928dde, each binary alone on the 4-core box: camera's `tests/profile.rs` (18 tests) 0.09 to
+      0.13 s; render's test 4 0.12 to 0.14 s; cli's `tests/skill.rs` 0.14 to 0.16 s (over its 0.1 s:
+      it starts the binary six times); core's four 0.08 to 0.10 s, nearly all of it the first
+      panic's backtrace under `RUST_BACKTRACE=1`; the app's lib `profile::` tests (14) 0.30 to 0.38
+      s; the app's `tests/profile.rs` 2.37 to 2.95 s; `never_blocks_profile.rs` 3.25 to 3.52 s
+      against a `BUDGET_S` of its own, 4.6 s, its slowest step 57.3 ms of 250; agents' six
+      `apply_profile` tests 0.32 to 0.40 s serially (on four threads, with the shared `cam.insv`
+      fixture's write taken out, 0.50 to 0.87 s before the round, P11); cli's `tests/profile.rs`
+      1.70 to 1.96 s. The row comes to about 8.4 to 9.8 s, unit (b), whose two windows on the
+      synthetic pair are most of its 5.9 to 6.9 s, and (d)'s four renders through the binaries the
+      cost. It stays at 3 s on paper with the overrun named, looked at again when M3 is done, with
+      the kittests row; no check was cut and no fixture shrunk. Beside it, M3.9's "schema, edits and
+      agents" row, 6 s, was set on serial runs, where agent `tests/project.rs` took 1.57 to 1.75 s;
+      that file alone now takes 9.65 to 11.44 s serially (10.3 s at 685ffa0) and 4.8 to 5.3 s on
+      four threads, so that row has been over since before M3.16.
+    - **22.1's M3.16 row.** It depends on M3.10 alone, but was built on M3.13's tip, so it merges
+      after M3.13. Its "section 17's tests" are at the store's level (camera's and render's tests),
+      through the binaries (cli's `tests/profile.rs`) and in the window (the app's
+      `tests/profile.rs`, a second clip of the camera opening with its default); `skill.rs` on
+      `core::dirs` kept its tests and its words. What Pat sees, "saves the tune for Pat's X5; new
+      clips open with it", was checked on clips 8 and 9 through the agent's command, not yet in a
+      window.
+    - **Handed on.** To M3.17: its hw-test runs the window with the Profile line in it, and Pat's
+      first look at the line on clips 8 and 9 is the note's seven steps. To M3.15: its share of the
+      exposure row should count about 1.3 s for each kittest window and a binary's start for its
+      `never_blocks` case, since M3.16's two windows took about 5.9 to 6.9 s against its 1.3 s. To
+      M3.21's review, beside the window's actions against `docs/agents.md` (amendment 14): the
+      window and an agent on one project (whether the window's lock refuses an agent's edit of a
+      project it has open, and what the Profile line shows after an agent's `apply_profile`), and
+      two app instances on one store (a mark racing a default's read, two windows saving one name;
+      each write is atomic, and three threads saving while lists ran for 2 s showed no partial
+      file). To M4's merge: README's status paragraph, which M4 rewrites from an older base; in the
+      agents' reference, `set_stabilize` before `apply_profile`, one more op in
+      `the_stitch_examples_name_the_reference_camera` and five ops changing a source in
+      `docs/agents.md`.
+    - **Open.** The profiles row and the M3.9 row (above; Pat's question). D45 and the config home
+      (Pat's question). "Apply…" against "Apply ▾" (Pat's question). `save` accepts a tune outside
+      the app's ranges (a feather of 40°), which the window refuses when it is applied ("Apply
+      profile: not done", with core's reason; P8's test holds the words): whether `save` should
+      check the ranges. Two tune-only `apply_profile` ops of one media in one call. P12's listing
+      started by itself, and P6's notice once its Undo goes (Pat's questions). The CPU adapter's
+      warning draws its second line under its Copy and Dismiss buttons, older than the slice. A
+      geometry profile through the window is held by a lib test on the menu's own path, not a window
+      test; the window test's older "broken chosen" step waits a count of five frames; the pipe case
+      of the link refusal is untested. core's project read cap
+      (`crates/core/src/project/file.rs:301`) has no test like P13's. Whether other edits that sit
+      on the media should stand beside a geometry profile as `set_caps` does (core has no other
+      now). A mark that is a folder or a pipe is `NotAFile`, whose words end "so not a stitch
+      profile". `RUST_BACKTRACE=1`, as this box's shell exports it, adds about 75 ms to each binary
+      whose test panics, which rows measured in such a shell carry.
+    - **Changed in place.** The header's paragraph on section 0 (the items run 1 to 15); 13.3's
+      Profile line; 13.5's slow profile directory; 14's agent `edit` row; 17's stale cites, its
+      jobs, its applying, its default's undo and its agents' roots; 19.6's M3.9 and profiles lines;
+      22.1's M3.16 row; and 23's D73 row. Each but the header's count is marked [amendment 15].
+16. **What M3.15 settled (2026-12-03).** These override the sections they name, which are not
+    rewritten. D72 and its dated notes of 2026-12-03 (on D56, D58, D65, D68, D69, D70 and D73) and
+    PROGRESS's M3.15 note hold the detail; where one of them says otherwise, this item holds. The
+    slice was built on `m3/exposure`, stacked on M3.16 at f6718e7 (which had merged main's eb96edb,
+    M4's `free_is_continuous` fix), on the types its units share (297c313, fixed at 9b3c589), in
+    four units ((a) the estimator and the driver, (b) the window, (c) agents, (d) integration;
+    `cargo xtask check --merge` passed at f837216), reviewed afresh at 9b82b0a (31 standing
+    findings, E1 to E31: 1 major, 12 minor and 18 nits, with 7 more refuted, R1 to R7) and fixed in
+    a round of five groups on two lanes (the estimator, the driver and Tier 2c; the window and the
+    agents), merged at 62be3fe, and the docs. It merges after M3.16, as M3.16 after M3.13, once its
+    own gates have run (`cargo xtask check --merge`, compat, and `cargo xtask props --base f6718e7`,
+    render's again since the round changed `render::seam::gain`); it owes no odin row (22.1's HW
+    column reads "none"), and what it leaves for odin is handed on below. Code cites here are at
+    62be3fe, where the builders' were at f837216 (E29). The slice is about 17,000 lines (58 files at
+    62be3fe over f6718e7, 17,006 added and 267 removed), against 22.3's "about 3,000".
+    - **Section 16 as built (16; D72).** The estimator is `render::seam::gain`; the analysis, one
+      driver for the window's job and the agent's, is `export::analysis` (`analyse`, `walk`,
+      `targets`, `still_holds`, `track_is_stale`); record 4's shutter is media's `exposure_record`;
+      the window's part is `app::exposure` and the agent's `agent::ops::exposure`. 16's numbers
+      hold, read so: a sample past 0.95 in any channel of either lens is left out whole and a
+      channel under 0.01 on either lens leaves out that channel's ratio only; the steepest fifth
+      goes by the larger of the two lenses' |∇ ln Y| (E7); under 200 samples `hold` holds the last
+      measured; the split is exp(±L/2) by `Gains::at` alone; τ is 1.2 s (a = 0.8119363461506349 at 4
+      Hz), run forward then backward inside each segment, a constant passed bit for bit. A segment
+      restarts at a shutter step past `STEP_LN` 0.05 in |Δ ln s|, a constant 16 doesn't name, at the
+      first sample whose frame reaches it; clips 9 and 10 restart six times each, where unit (d)'s
+      seven counted sample 0 (E13). The basis compares the tune's lens angles and stitch distance,
+      16's "rotations and q"; `still_holds` leaves the feather, each lens's centre, radius scale, ξ
+      delta and θ_max, the camera and the profile reference uncompared (E8). No stored shape changed
+      and no schema was bumped (D68).
+    - **The strip grid (16; D72).** 16's "about 64 × 512 samples per lens" is `StripSpec::TIER1`,
+      1372 × 61 over the stitch's ±8° band, the fit's own strips, pixel (i, j) of one lens against
+      (i, j) of the other with no shift searched (E16). Why: the estimator and the fit read one
+      grid, and the GPU's strips and the CPU reference's agree on it within 0.002
+      (`the_estimators_ratio_agrees_on_gpu_and_cpu_strips`).
+    - **4 Hz is every n-th frame (16; D68, D72).** 16's "at 4 Hz" is every n-th frame, n = round(fps
+      / 4) from the stream's rational rate (`gain::every_n`), stored as `Sampling::Every { n }` with
+      `rate_hz` exactly fps / n: 3.996 to 4.281 Hz at the X5's rates (29.97, 25, 59.94 and 119.88
+      fps), 3.75 Hz at 30 fps (E27). Why: each target is then a frame, which Rules A and B read as
+      it is, and the track keeps a sampling the schema already has; a `Sampling` variant for 4 Hz
+      would be a schema change (D68).
+    - **The LRV's halves and its clip time (15, 16; D71, D72).** The window's job reads a verified
+      LRV in the master's place (`prefer_lrv`; agents and Tier 2c read the master), split on the CPU
+      into its halves, each half placed by the camera file's lens stream it shows among the source's
+      `tracks` (`lrv_places`, E2): a source with `tracks` [1, 0] measures each half through its own
+      lens's calibration, and the LRV is passed over, with words, where the tracks aren't the file's
+      lens streams. The LRV's clip time is taken as its master's, its samples placed at the master's
+      clip times, and the track stored as `Analysed::Lrv` with the LRV's fingerprint. Why: the
+      viewer, the export and agents read a track at the master's clip time (16's "the same numbers
+      at each frame").
+    - **Rules A and B, and the skip asked for again (16; D69, D72).** 16 has the decoder skip the
+      non-reference TSA_N frames at 59.94 and 119.88 and take "the decoded frame nearest each 4 Hz
+      instant". As built the driver reads each target frame itself: frame by frame at 30 fps or less
+      (Rule A), and above it catching up to each target past what nothing refers to (Rule B:
+      `AVDISCARD_NONREF` until half a frame before the target, lifted at the first packet at or
+      after the time caught up to). The skip is asked for again after each target's catch-up, on
+      each packet before that time plus `rearm_span`, the fewest frames from one target to the next
+      (`crates/export/src/analysis.rs:1203`), so no target's own packet is skipped
+      (`VideoRequest::rearm_skip`, an `Option<RearmSkip>`, `crates/media/src/backend.rs:100` and
+      148, which export and playback leave `None`), and only where the opened decoder's
+      `has_b_frames` and the stream's `video_delay` are both 0: the X5's masters read so far (006
+      and 007) give (0, 0), and their LRVs (2, 2), read under Rule A. Why (E31): a lift point must
+      still decode each B-frame whose pts reaches the target, so a re-arm on each packet is unsafe
+      in a stream that reorders (a non-reference B target sent after a later P would be skipped and
+      lost), and one frame thread is slower than Rule A. Before the fix the skip was asked for again
+      only at the next catch-up, so n packets after each target's went in whole on n frame threads
+      (n − 1 for the threads' delay, and the one the reader decodes ahead of the frame it hands
+      out), 5 on the cloud box's 4 cores. The slice's own bound, frames decoded under 60 % of the
+      frames up to the last target on 006 and 007 (`p_gain_on_pats_takes`, with Rule A forced as its
+      control, `AnalysisFault::rule_a_always`), read 70.7 % and 60.2 % at 9b82b0a; asked for again,
+      55.8 % (202 of 362) and 50.8 % (580 of 1142) at 5 frame threads and 56.9 % and 51.1 % at 9,
+      and at 16, which FFmpeg picks on a box of 15 or more logical CPUs, 64.1 % on 006, over the
+      bound, since its gap of 15 frames is shorter than the threads' reach, and 51.7 % on 007. Rule
+      B's ratios equalled Rule A's sample by sample in the runs measured.
+    - **Standing aside (16, 13.5; D56, D72).** 16's "before it opens its decoders and before each
+      frame" is kept under Rule A and read as before each target under Rule B: the analysis stands
+      aside before the master's probe, before each open and before each decoder call, that is before
+      each frame under Rule A, and under Rule B before each target's catch-up and each frame it then
+      reads, so what finishes after play starts is one frame or one target's catch-up, and the
+      cancel flag (also each decoder's interrupt and the stand-asides' stop) ends a decoding worker
+      within it. Why: a target's catch-up is one decoder call, and the stand-aside sits between
+      decoder calls. The pane's "Waiting while the viewer plays" reads the viewer's state
+      (`want_play`), not the pace's, and the analysis's count shows the stand-aside (E19); a
+      standing-aside flag in export's `Progress` or `Pace` is open.
+    - **The bound, Auto's clamp and Match now's refusal (11.2, 13.3, 16; D68, D72).** 11.2's "an
+      Auto track with a positive rate and finite ratios" now also keeps each ratio within ±ln 16
+      (`LOG_RATIO_MAX`; in f32 `LOG_RATIO_MAX_F32`, `0x4031_7217`, the largest f32 not above ln 16),
+      so each block's gain, exp(±L/2), reaches Fixed's 0.25 to 4 exactly and no further; an Auto
+      with no samples is still refused. This closes Q6: no stored track's gain reaches the shader as
+      infinite. The analysis clamps a track to the bound; Match now's answer past it records nothing
+      and the pane shows `validate`'s words (E17;
+      `a_match_past_ln_16_records_nothing_and_shows_validates_words`, its control at ln 16 − 0.01).
+      Why: Match now stores a Fixed pair, which core holds to Fixed's 0.25 to 4 as it holds any
+      (D68), while an Auto track is many samples, which a clamp at one keeps.
+    - **Clip 9, recorded, not gated, and σ (19.4, 16, 4.1 rule 3; D72).** 19.4's rule sets a floor
+      at p95 + 3σ; σ is read as the window spread, the sample sd of the windows' p95s
+      (`Spread::sigma`, `se.max(sd)`, which is always sd), not the standard error of their mean
+      (E14). On clip 9 at 61f08cc, over 63 disjoint 1 s windows, the step's p95 is 10.135 LSB with
+      the gains off (sd 6.409), 9.281 after the master's track (sd 6.061, se 0.764) and 9.256 after
+      the LRV's; the floor would be 27.46397546170691 LSB with sd, or 11.57 with se, both above the
+      gains-Off p95, so neither fails with the match off and the floor holds nothing there. It
+      prints as "Recorded, not gated" (E5), with the paired drop beside it: a mean 0.853 LSB (sd
+      1.036, se 0.131), 13 of 63 windows rising, by up to 1.449. Clip 10's floor would be
+      52.43251810259086, over its 25.416. Which σ take 17's rule reads is Pat's question.
+    - **The window's LRV, kept by the rule (15, 16; D71, D72).** The LRV's track passes ln 1.005 of
+      its master's on clips 9 (0.0341) and 10 (0.0118), and is within it on 004 to 008. The rule
+      settled in the fix round kept the window's preference for a verified LRV if, on 009 and 010,
+      the step's p95 after the LRV's track is at most 0.25 LSB above the master's track's and under
+      the gains-Off p95; it is one-sided, an LRV track better by any margin kept, which 33f5730's
+      Tier 1 case, 0.75 LSB under, holds. Measured at 61f08cc: on 009 9.281 LSB after the master's
+      track and 9.256 after the LRV's (−0.025; 25 of 63 windows above the master's, by up to 1.031,
+      in 11 to 12 s), on 010 20.543 and 20.475 (−0.068), against 10.135 and 25.416 with the gains
+      off. Both keep it, so the window reads the LRV and stores its track, from which an agent's
+      track of the same take, read from the master, differs by up to 0.0341.
+    - **P-GAIN's default and the keyframes track (16; D72).** P-GAIN gives Auto over the seven takes
+      measured (004 to 010); take 17 has no file. Keyframes alone come within ln 1.005 of the 4 Hz
+      track on no take (0.0122 to 0.2348 apart), so that track is built, measured on each take and
+      offered to no one, as 16 has it.
+    - **The window's key, reruns and new projects (13.3, 13.5, 16, 17; amendments 14 and 15; D70,
+      D72, D73).** Amendment 14's T12 key, "the stored source and the tune being changed beside the
+      rig's revision", is read for the analysis and Match now as the basis, the tracks, front track,
+      calibration, geometry and gains as at the press, compared by `still_holds`, without `rig_rev`,
+      which a gains-only or feather edit moves, and held while a number of the pane's is being
+      changed; a key that no longer holds gives "The stitch changed while it ran: press it again"
+      and no edit. 16's quiet rerun follows a tune edit of the session: opening a saved project arms
+      none, even with a step on top that left the track stale, and Analyse reruns the track there
+      (E3; `exposure::loaded`, from `poll_loading`; `a_saved_project_opened_again_arms_no_rerun`,
+      with two must_fail controls). A new camera project starts its analysis as it opens
+      (`AppState::exposure_on_open`, set by `run::configure` outside `--smoke`), since P-GAIN gives
+      Auto and an Auto with no samples can't be stored; keyed on the source as the profile default's
+      step left it, its "Exposure match" lands as a step of its own, and the project is dirty once
+      it lands. Amendment 15's "counted clean (`Doc::mark_clean`), so a clip opened and closed
+      untouched asks nothing" no longer covers a camera project whose match has landed. Why: the key
+      lets an answer land over keyframe or view edits, so a `mark_clean` after it would lose them
+      (R2, R6); `smoke.rs` holds the dirty project with a control, and whether it should ask is
+      Pat's question.
+    - **Agents (14, 16; D58, D72).** As 16 has it, an agent's `set_stitch` with gains `{"mode":
+      "auto"}` saves "Set stitch" and answers with a job, `exposure_match`, the D58 table's second
+      kind, on render's queue and worker, ending in one "Exposure match" edit; `edit` decodes
+      nothing (`an_auto_set_stitch_answers_with_a_job_and_decodes_nothing`), `dry_run` checks the
+      edit, not the job queue, and starts nothing (E20), and `spherecut call` refuses it. Where it
+      departs: `stale_basis` is a new code; an analysis that measures nothing is `bad_edit`
+      ("set_stitch refused, unmeasured: …"), and an analysis's refusal (`AnalysisError::Refused`)
+      reaches the agent as `not_equirect` for now (`crates/agent/src/ops/exposure.rs:256`, E21),
+      `rearm_span`'s overflow, unreachable in practice, among them. A job stale before it starts
+      fails `stale_basis` at once, having decoded nothing, its `next` by what changed (E6;
+      `a_job_stale_before_it_starts_fails_at_once`); one that goes stale while it runs measures to
+      its end, then fails `stale_basis`. A cancel while another call holds the project's lock ends
+      the job within one `LOCK_TRY`, 100 ms, of `LOCK_WAIT`'s 2 s (`lock_unless_stopped`,
+      `crates/agent/src/ops/exposure.rs:38` and 169): 3.1 to 101.3 ms over 8 runs, where at 9b82b0a
+      it took 2.000 s and ended `project_locked` (E23). `job_lost`'s words are built at run time
+      (`crates/agent/src/jobs.rs:542`) and count against no listed bytes. Why the codes: export's
+      `AnalysisError::Refused` carries words, not a kind, so a typed refusal waits on export (E21).
+      Bytes: `tools/list` 12,287 of 12,288, `job` 646 of 650.
+    - **The strips by caller (16, 4.1 rule 2; D72).** 16 leaves the strips' device unsaid. The
+      window's analysis takes them on a GPU, its own `Gpu::beside` (lavapipe in the window's tests),
+      and the agent's on its one headless device (`SPHERECUT_ADAPTER`'s choice, else the adapter
+      Auto picks), each falling back to the CPU (`StripsOn::Cpu`) only where no device opens; the
+      estimator's own tests, export's `tests/analysis.rs` and `tests/analysis_pace.rs`, and Tier 2c
+      take the CPU reference's strips (4.1 rule 2). Why: on the CPU clip 9's strips took about
+      197.757 and 194.908 s beyond the decode in the round's two runs (174.623 and 280.787 s in the
+      first runs), where the design estimated about 136 s [est] (E26).
+      `the_estimators_ratio_agrees_on_gpu_and_cpu_strips` holds GPU and CPU within 0.002 on
+      lavapipe; it can't run on RADV as written, since the goldens' `gpu()` asserts a CPU device
+      (R4).
+    - **5.1's and 13.5's callers (5.1, 13.5; D62, D72).** The lists of the jobs that call camera's
+      readers gain the window's exposure analysis, which reads record 4 (`exposure_record`) and
+      verifies the LRV (`verify_companion`) after `may_block`; agents call them on the exposure
+      job's worker.
+    - **19.6.** "Exposure and profiles ≤ 3 s each" gives exposure 3 s, which the types commit shared
+      as unit (a) 1.0 s, (b) 1.3 s, (c) 0.5 s and (d) 0.2 s. Measured on the cloud box (4 cores, the
+      dev profile, lavapipe), each binary alone, by the fix round's groups at their tips and by the
+      merge at 62be3fe: export's `tests/analysis.rs` (11 tests) 17.59 to 18.25 s against its printed
+      `BUDGET_S` of 16.1 s; `tests/analysis_pace.rs` 28.89 to 29.97 s against its 32.7 s; the
+      goldens binary 20.87 s, against 16.71 to 17.23 s at the types commit; render's `seam::gain`
+      tests 2.1 to 2.9 s; the app's `tests/exposure.rs` 38.0 to 42.9 s against its 37.3 s;
+      `exposure_pace.rs` 27.10 to 28.59 s against its 32.5 s; `never_blocks_exposure.rs` 4.86 to
+      5.01 s against its 6.0 s; the agent's `tests/exposure.rs` (16 tests) 25.28 s one test at a
+      time and 12.55 to 13.03 s on four threads, against its 15.6 s; export's
+      `tests/tier2_exposure.rs`, its Tier 1 tests, 1.251 s; the parity cell, in the heavy set, 7.55
+      s. The seven new binaries come to about 143 to 151 s (the agent's run serially), and with what
+      the slice grew in older binaries to about 157 to 167 s: (a) about 59 to 62 s, (b) 71 to 78 s,
+      (c) 25 s and (d) 1.3 s. The row stays at 3 s on paper with the overrun named, looked at again
+      when M3 is done with the kittests row; no check was cut and no fixture shrunk, and the two
+      printed budgets now past are left for the plan's owner, since raising one loosens it. Which
+      binaries join the heavy set is Pat's question; the candidates, each alone at cargo's default
+      of four test threads on this box, are export's `tests/analysis.rs` (17.59 to 18.25 s) and
+      `tests/analysis_pace.rs` (28.89 to 29.97 s), the app's `tests/exposure.rs` (real 38.0 to 42.9
+      s) and `exposure_pace.rs` (27.10 to 28.59 s), and the agent's `tests/exposure.rs` (11.36 to
+      13.03 s, and 25.28 s one test at a time). `cargo xtask check --merge` at f837216
+      took 28m44.9s, 2362 passed and 84 ignored, against about 25 min at f4e9122 (2302 and 81);
+      f4e9122 isn't the slice's base, and M4's eb96edb, which came in at f6718e7, brings one ignored
+      test and at least one passing one, so the slice's own are at most 59 tests and 2 ignored
+      (`#[ignore]` attributes 82 at f4e9122, 83 at f6718e7, 85 at 9b82b0a; E28). The fix round's
+      growth (about 4.5 s in export's `tests/analysis.rs`, 5 to 10 s in the app's
+      `tests/exposure.rs`, and the agent's binary from 16.1 to 25.3 s one test at a time) came after
+      that run, and no check has measured it.
+    - **22.1's M3.15 row.** It depends on M3.10 and M3.11, but was built on M3.16's tip, so it
+      merges after M3.16. Its done-when, as held: the estimator's properties at 100,000 cases
+      (render's lib, 760.9 s in unit (d)'s `props --base f6718e7`, before the round's E7 change);
+      the ramp against its truth through the same filter, missed through a causal one
+      (`the_ramp_matches_its_truth_through_the_same_filter_and_misses_through_a_causal_one`);
+      `dfish_exposure_match`, with its swapped-split control; export parity with Auto,
+      `rung4_auto_twin_matches_its_zero_phase_track` in export's `tests/stitched.rs` (the heavy
+      set), 47.31 dB against a floor of 43.5 dB, the causal filter's track 38.70 dB; the stale-basis
+      tests (the app's `a_stale_track_is_used_until_a_quiet_second_reruns_it`, the agent's
+      `a_tune_changed_meanwhile_fails_stale_basis` and
+      `a_job_stale_before_it_starts_fails_at_once`); `analysis_stands_aside_while_playing` in the
+      app's `exposure_pace.rs`, beside export's `analysis_pace.rs`; the agent's
+      `an_auto_analysis_ends_in_one_exposure_match_step`; `exposure_step_after_match` recorded on
+      clip 9 (above; take 17 has no file); P-GAIN's default, Auto, from `p_gain_on_pats_takes` at
+      61f08cc over the seven takes measured, each take's ratio by track (ln of track 1's lens over
+      track 0's) and moves for R, G and B, which M3.15's slice note gives as a table, as 4.3 and
+      the row's What Pat sees ask: 004 −0.0426, −0.0706, −0.0799 and 0.0062, 0.0069, 0.0080; 005
+      −0.0473, −0.0856, −0.1078 and 0.0060, 0.0056, 0.0074; 006 −0.0283, −0.0498, −0.0921 and
+      0.0103, 0.0128, 0.0187; 007 −0.0297, −0.0541, −0.0844 and 0.0030, 0.0023, 0.0035; 008
+      −0.0120, −0.0383, −0.0669 and 0.0058, 0.0058, 0.0083; 009 +0.0186, +0.0164, +0.0100 and
+      0.0246, 0.0303, 0.0347; 010 +0.0206, +0.0053, +0.0071 and 0.1576, 0.2094, 0.1652 (every
+      take past ln 1.01 in a ratio, every take but 007 past ln 1.005 in its moves). Rule B's bound
+      on 006 and 007, the slice's own, holds at 5 and 9 frame threads, not at 16 (above). What Pat
+      sees, "no colour step at the seam, in preview and export", was checked on clip 9 through
+      `spherecut frame --project`'s stills (the gains off, the master's track and the LRV's) and on
+      the synthetic twins in the window, not yet in a window on Pat's footage.
+    - **Handed on.** To M3.17: take 17's gate by 16's rule (`UnderTwo` where p95 + 3σ ≤ 2 LSB, else
+      `Floor(p95 + 3σ)`), with σ as Pat chooses and a control that can fail, since on clips 9 and 10
+      the floor lies above the gains-Off p95; the keyframes-only track, offered to no one until each
+      take, take 17 among them, is within ln 1.005 of its 4 Hz track (none is now); odin's decode of
+      clip 9 for the analysis (about 33 s on Vulkan Video [C], unmeasured), the GPU strips' cost at
+      8K on RADV, and the agreement test made to run there; Rule B's share on a box where FFmpeg
+      picks 16 frame threads; and Pat's first look at the Exposure line on clip 9, the note's six
+      steps. To M3.21's review: the window and an agent on one project, beyond step (3.8)'s
+      agreement within 0.002. To M4's merge: `tools/list` at 12,287 of 12,288 bytes, one byte left,
+      counted against M4's growth. Beyond M3: a skip that knows the stride, which Rule B at 16 frame
+      threads would need.
+    - **Open.** The exposure row (above; Pat's question for the heavy set). σ for take 17's rule
+      (Pat's question). A new camera project dirty once its match lands (Pat's question). Rule B at
+      16 frame threads: whether its bound counts as held at the cloud box's 5, waits for a skip that
+      knows the stride, or waits for odin's decode; `p_gain_on_pats_takes` doesn't print the thread
+      count beside the share. The two printed budgets past (export's `tests/analysis.rs` 16.1 s, the
+      app's `tests/exposure.rs` 37.3 s): derived again or left. The planted LRV test's blue bound,
+      ln 1.015 for the brief's ln 1.01, since the 4:2:0 coding carries the planted red excess into
+      blue by +0.0102 on the 192² halves, waits on sign-off. Waiting's code form, a standing-aside
+      flag in export's `Progress` or `Pace` (E19). A typed refusal kind for the analysis (E21);
+      docs/agents.md's `not_equirect` row doesn't name `rearm_span`'s overflow. An agent's job that
+      goes stale while it runs measures to its end. Clip 9's sample 47 is a segment of one sample
+      (restarts at 47 and 48), its ratio (0.187, 0.213, 0.246) on the master's track against about
+      −0.035 on either side, in the windows where the step is largest; whether it is real or a
+      shutter step caught mid-interval is unmeasured. In the first runs clip 9's analysis took
+      330.929 and 447.121 s, the strips 106 s apart, unexplained. `scripts/build-ffmpeg.sh`
+      configures FFmpeg without `--enable-libvpx`, so `cargo xtask compat --test` against those
+      builds would stop at media's `vp8_layers` tests, whose libvpx lookup is an `expect`
+      (`crates/media/src/seek.rs:2991`); plain compat builds and links. The CPU adapter's warning
+      draws its second line under its Copy and Dismiss buttons at 960 points, and `cargo doc
+      --document-private-items` fails in four places, both older than the slice.
+    - **Changed in place.** The header's paragraph on section 0 (the items run 1 to 16); 5.1's
+      callers of camera's readers; 11.2's Auto track; 13.5's callers; 16's strip grid; 19.4's M3.15
+      row; 19.6's exposure line; and 22.1's M3.15 row. Each but the header's count is marked
+      [amendment 16].
+17. **What M3.14 settled (2026-12-04).** These override the sections they name, which are not
+    rewritten. D71 and D80 and their dated notes of 2026-12-04 (on D25, D31, D40, D67, D69, D72 and
+    D77) and PROGRESS's M3.14 note hold the detail; where one of them says otherwise, this item
+    holds. The slice was built on `m3/lrv`, stacked on M3.15 at eb8f8cb (M3.15's tip), on the types
+    its units share (fb37849), in four units ((a) the crop, the group and the maps, (b) the window,
+    (c) the rows off the window, (d) integration; `cargo xtask check --merge` passed at 48bf48f),
+    reviewed afresh at f5a2a5e (33 standing findings once merged, L1 to L33: 0 major, 13 minor and
+    20 nits, the nits unverified, with 11 more refuted, and three settlements, S1 to S3) and fixed
+    in a round of four groups on two lanes (the rows and the engine, merged at f0567a5; the switch
+    and the notices, merged at 3e4857b), and the docs. It merges after M3.15, as M3.15 after M3.16,
+    once its own gates have run (`cargo xtask check --merge`, compat, and `cargo xtask props --base
+    eb8f8cb`, again since the round changed `media::lrv` and render's upload property) and odin has
+    run its four rows (22.1's HW column reads "odin"; handed on below). Code cites here are at
+    3e4857b. The slice is about 13,500 lines (44 files at 3e4857b over eb8f8cb, 13,497 added and 313
+    removed; 11,239 and 204 at f5a2a5e, before the round), against 22.3's "about 3,000".
+    - **Section 15 as built (15; D71).** 15's design holds and is built where it said: media's
+      `media::lrv` (the frame-count rule `lrv_frames`, ⌈n / r⌉ in whole numbers; the frame map ⌊i /
+      r⌋ and its inverse; the time map `lrv_frame_at` in exact rationals, the offset as the LRV's
+      lateness; `master_frames`; the half rule `columns_of`), render's `upload::Columns`, a checked
+      view of a frame's columns, with `buffer_planes`, playback's `LockSpec.columns` beside media's
+      `VideoRequest.place`, and the app's `proxy` module. The LRV opens as a lock group of two
+      members over its one stream, each member keeping its half through `Columns` in a slot of its
+      own, shown all or none by `pick_pair`; time goes by pts on the master's grid;
+      `Settings.proxies` is `Off` or `WhenPresent`, turned by View ▸ "Proxies (LRV)" and File ▸
+      Settings' "Play the LRV when present", each reopening at the same time with nothing in Edit's
+      history (W2, `the_proxy_toggle_reopens_at_the_same_time_and_edits_nothing`); the overlay's
+      first line says "proxy"; export, the CLI and agents read the master, which the project holds
+      (W4, `an_export_with_proxies_on_decodes_the_master`: the window's export under the proxy
+      equals the master's byte for byte in luma over 30 frames). Question 3's default is
+      `WhenPresent`, Pat's answer of 2026-12-04; the smoke run and the tests' settings take `Off`. 22.3's
+      one clause on the types ("M3.14 adds `LockSpec.columns`") also took `VideoRequest.place`,
+      `media::lrv`, `Columns` and the `proxy` module's shell (fb37849).
+    - **The lookup on the Info pane's probe job (5.1, 11.1, 13.5, 15, Appendixes B and C; D71).**
+      The five passages that have the player's `OpenJob` or open job find and verify the LRV (15 at
+      4704-4706, 5.1 at 3345-3349, 11.1 at 4443-4445, 13.5 at 4658-4661 and Appendix B at 5225) read
+      the Info pane's probe job: `proxy::look` (`crates/app/src/proxy.rs:443`) runs on it
+      (`crates/app/src/panes.rs:269`), between media's probe and its text, finding the LRV's name by
+      `companions`, verifying record 4 by `verify_companion` after `may_block`, and fitting the LRV
+      by the timing tables; its answer is a `Found` (None, Missing, NameOnly, Unfit, Verified, or
+      Lone for an LRV opened by itself). The lists of the jobs that call camera's readers (5.1 at
+      3347-3349, 13.5 at 4659-4660, SCOPE-11 at 5292) gain the probe job, which already called one
+      at eb8f8cb (media's probe reads the trailer), and a toggle's reopen reads nothing. Why: the
+      probe job already runs off the UI thread and already reads the trailer; in the player's open
+      the trailer would be read again at each open and each toggle, and record 4's read would enter
+      playback, which needs nothing of it but `LockSpec.columns`. Held by
+      `look_finds_missing_name_only_unfit_and_verified` (every arm a fixture reaches, each with
+      controls for the verified check and the fit) and `never_blocks_proxy.rs` (an `.insv` beside
+      its LRV, the proxy toggled off and on, the backend gated and the harness thread marked; its
+      controls, camera's `read_trailer` and `proxy::look` called on the marked thread, each panic).
+    - **Only a verified LRV plays (5.4, 15; D71).** 15 has `verify_companion` check record 4 and
+      leaves the other answers unsaid. As built only `Found::Verified` plays, as M3.15's `lrv_of`
+      requires of the LRV it analyses; the others give way to the master with words: an LRV paired
+      by name only, "{name} isn't verified as its copy: {why}; the master plays"; one that can't
+      play in its master's place, "{name} can't play in its place: {why}; the master plays", the
+      reason `fit`'s ("its picture is {w} × {h}, not two halves side by side", "its half, {h}, is
+      odd", "its master has no frames" (L18), "its rate, … fps, isn't the master's … fps over 1, 2
+      or 4", "it holds {frames} frames, where the master's … at r … make …"), the master's frames
+      the fewer of its two lenses' (`media::lrv::master_frames`, L4, as M3.15's `read_master` takes
+      them); a missing one, "No proxy for this file", only when proxies are turned on (the toggle,
+      the Settings row or Restore defaults, L15); and an LRV that verifies and fits but fails to
+      open, "{name} couldn't be opened: {why}; the master plays", the master opened again at the
+      time it was at and no switch made again for the file, the reason in the player's words
+      (`proxy::failure_reason`: the member's error first, then an OpenFailed or DecodeFailed notice,
+      then the lock's words, never a field's name; L2;
+      `an_lrv_that_cant_be_decoded_gives_way_to_the_master`, on an LRV whose mdat is overwritten).
+      Why: an LRV paired by name only could be another take's, and the analysis already refuses one.
+    - **The switch after the lock, never for a refused one (9, 13.2, 13.5, 15; D71).** 15 gives the
+      proxy's open (`open_locked(lrv, [0, 0], LockSpec { columns })`, 4710-4711) without saying
+      when. As built `proxy::tick` switches once the master's pair has opened and its lenses have
+      locked, both lenses' infos are in and the making isn't still waiting for its first lens, which
+      can be before the project exists (on W1's fixture it is); a pending lock waits, and a refused
+      lock never switches (`proxy::barred`), the master staying shown as its lenses with the lock's
+      notice and the export window's refusal (L1;
+      `a_master_whose_lenses_dont_lock_stays_its_lenses`, its control `insv_lrv`'s master, which
+      plays its LRV). The test-only `Controls::make_from_the_proxy` skips the lock's wait and the
+      making's, never a refusal. Why: the LRV's group, whose members share one stream, always locks,
+      and would hide a pair that doesn't (13.2, 13.5).
+    - **One half rule (15; D71; S1).** Each member's columns come from one path,
+      `media::lrv::columns_of(model, firmware, tracks, file, side)`, pure, which `proxy::halves`
+      calls at every switch, the first and a reopen alike, with the probe's camera looked up in
+      camera's table and the tracks in the order the master's pair opened in; `columns_for` is
+      `columns_of` on a project's camera source (the Tier 2 rows), and export's agreement test
+      (`lrv_places_agrees_with_medias_columns`) reaches the table through it. 15's `[(832, 832), (0,
+      832)]` holds for the X5 row's `lrv_half_track` `[1, 0]` over tracks `[0, 1]`. A project of the
+      file under another source (Treat as equirect, an EAC pair, a camera source naming other
+      tracks) plays its LRV cut for the file's own lens order, shown raw, as its lenses were; code
+      reading holds that, no window test. Why (S1): at f5a2a5e the first switch took its columns
+      through `media::lrv::columns` on the probe's camera and a reopen through `columns_for`, and
+      only W1's control (b) caught the half rule swapped; through one path the same fault fails
+      media's row test, export's agreement test and W1 at its step 1.
+    - **D25's paths, path B's two copies (15; D25, D31, D77).** 15's paths hold with no exception,
+      and where it says "the Copier copies the member's whole picture as today" each member's Copier
+      copies its own whole picture, so an LRV frame costs two decodes and two whole-picture copies,
+      each serving one half; `shared_vulkan.rs`'s packed case fills both halves from one copy, the
+      test's shortcut, not the player's (L11). `upload_from_buffer`'s end check is wgpu's rule
+      through `buffer_plane_fits` (`crates/render/src/upload.rs:479`, the function at 1100): the
+      right half's chroma ends 128 B inside its 2,236,416 B buffer. `Columns` refuses width 0, a
+      view past the picture, and an odd first column or width under 4:2:0 and 4:2:2 (15 names
+      4:2:0); it reaches a slot only by copies, and `upload_imported` refuses it (D77 kept). A
+      member with columns under VA-API's opt-in import is downloaded
+      (`a_vaapi_member_with_columns_is_downloaded`); a bad columns spec fails each frame of its
+      member with `UploadFailed`. 15's tests take I422 too (L23): the upload test runs NV12, I420,
+      P010, I422 and Gbrp, and the property a 4:2:2 layout among its four. No Tier 1 playback test
+      reaches `copy_out`'s columns branch, `upload_on_device`'s download for a member with columns,
+      or import's guard (Open).
+    - **The time map on the master's grid, at offset zero (4.3's P-TRK, 15; D71; duty 118).** At
+      master clip time t the window seeks the player exactly to t less the LRV's lateness
+      (`proxy::to_player`), and media's exact seek shows the frame with the greatest pts at or
+      before it; every reading (frame numbers, marks, In and Out, steps, the bar's end) comes back
+      on the master's grid through `AppState::clock_info`, `proxy::master_frame_at` and
+      `proxy::frame_time`, at 59.94 and 119.88 too (W3,
+      `the_proxys_steps_marks_and_media_are_the_masters`, at 59.94, its oracle the master clock).
+      `media::lrv::lrv_frame_at` is the same rule on the LRV's nominal grid (j / rate from 0, as the
+      X5's are), which W3 and `lrv_matches_master` hold the shown frame to; a file with gaps or a
+      late first pts is outside it. The offset is 0 on every pair, by pixels: in
+      `lrv_matches_master`'s sweep offset 0 is best by 0.1724 on 004, 0.1805 on 005, 0.1644 on 006,
+      0.0136 on 007, 0.0029 on 008, 0.3253 on 009 and 0.1727 on 010, which closes P-TRK's LRV clause
+      (3220-3222) and 15's "plus P-TRK's LRV offset if any" (4746). The offset's sign is written in
+      six places (`to_player`, `to_proxy`'s seek, `clock_info`, `master_frame_at`, `frame_time`,
+      `lrv_frame_at`; L10), and the play span (`AppState::sync_span`) and the scrub bar's cache
+      shading (`transport::scrub_row`) are right only at offset zero (L19), so duty 118's change of
+      the offset must map both and move all six.
+    - **The fallback's offer (9, 15; D71).** With proxies off, any decoder's fallback to software,
+      for a master whose LRV the lookup verified, says "{reason}; playback may be slow; its LRV,
+      {name}, plays in real time" (L17) with a "Play the LRV" button, which sets proxies to
+      `WhenPresent`. It is offered only where a press would switch (`proxy::offer`): not under
+      proxies on, nor for a barred lock, nor once a proxy for the file is in force or has failed
+      (L3, `a_failed_lrv_is_offered_no_more`); and since the player tells a lens's fallback at its
+      open, before it settles the lock, `proxy::tick` takes back an offer made while the lock was
+      pending once the lock refuses, saying the notice again with no offer and no button (L1). A
+      banner lays its buttons out right to left and wraps its words left of them, with margins of 6
+      points across and 4 down (`a_banners_words_are_clear_of_its_buttons`; tests/stitch.rs's viewer
+      keeps its 200-point floor at 213 points).
+    - **The seam's tools under a proxy (13.4, 15; D70, D71).** Measure seam is off under a proxy,
+      its reason "Turn proxies off to measure the seam", since it reads the frames the viewer draws,
+      at the LRV's 832 a lens. Estimate distance stays, since it decodes the master's own tracks,
+      and its worker takes the doc's rig at the master pair's sides (`proxy::master_rig`, from the
+      sides read before the switch), not the viewer's at the LRV halves' (192 against 384 on the
+      fixture before unit (b)'s fix); W3 holds it with a control that hands over the viewer's rig.
+      The seam drag stays on the viewer's rig.
+    - **D80, an LRV opened alone (3.1, 11.1, 15, Appendix B; D80; S2).** New scope: the plan's LRV
+      lines (3012-3014, 1031, 4443-4445, 5225, 2897 and 4748-4749) give no rule for an LRV opened by
+      itself. As built it is known by its name alone, shown flat with both halves side by side, and
+      no project is made of it; a Lenses notice headed "A camera's LRV: its two lenses side by side"
+      (L16) says "an LRV: a recording's low-resolution copy, its two lenses side by side", with an
+      "Open the master" button when its master is beside it and verified, which opens the master as
+      File ▸ Open does, off the UI thread; otherwise no button, and the words add "its master isn't
+      beside it, or isn't verified as the file it was made from". W5,
+      `an_lrv_opened_alone_is_flat_and_offers_its_master`, holds it with a control each way. S2 kept
+      the button; the narrower form, flat with the notice and no button, is Pat's to choose, and D80
+      lists the change.
+    - **The slow-member backend (9, 15; amendment 6).** 15's `SyntheticBackend` with the slow lens
+      set per decoder (4758-4760) is `PerStream`, its cost, jitter and hold keyed by
+      `VideoRequest.place`, the player stream a decoder serves
+      (`per_stream_slows_the_place_asked_for`); `cost_at_open` is gone. In
+      `a_packed_proxy_never_shows_its_halves_apart` both members are jittered, member 1 1.7 to 3
+      times slower, where 15 says 2.5 to 3 (its words said so from L25); 0 presents apart, and its
+      lock-off control, the lock refused by a one-frame offset and each member picked on its own,
+      above 0, with the members' columns held whatever the group's status.
+    - **Rung 6's reading (4.2's rung 6, 15; D71).** "Rung 2, downscaled" is read as the still
+      renderer's picture of the master's own lenses at the same view and output size, the renderer's
+      mips doing the downscale, against the window's picture under the proxy
+      (`rung6_the_viewers_proxy_is_the_master_downscaled`, W1): 37.926 dB and 0.97411 in luma in
+      three runs on lavapipe at 693 × 286, its floor 35.0 dB and 0.971, the lenses swapped 11.73 dB
+      and 0.665, and a reopen's halves held against the first switch's (its control (b)).
+    - **`lrv_matches_master` and its gate (4.1 rule 3, 15, 19.4; S3).** Unit (d)'s record at cda25c1
+      on Pat's seven pairs (`docs/research/m3/lrv.md`, 278b2e7), each pair's LRV halves and its
+      master stitched the same way at the LRV's size at 20 moments matched by time, gave medians
+      0.8568 (008) to 0.9110 (007) and σ 0.0030 to 0.0244; the fix round set the gate in a commit of
+      its own (a02aa61), the lowest median less 3 × the largest σ, 0.856764 − 3 × 0.024405 =
+      0.7835504, rounded up to `GATE = Some(0.7836)`, which every pair clears by 0.073164 to
+      0.127379, and clip 9's controls, its halves swapped (0.336481) and its LRV one frame late
+      (0.539269), sit 0.447119 and 0.244331 under. The controls are judged at the gate in force
+      (`controls_gate`), a gated run that measures no control fails, as it now does on an empty
+      samples folder (L5), `would_be_gate` refuses NaN, and the synthetic twin is held at
+      `TWIN_FLOOR` 0.99 (0.998088; its halves swapped 0.519843; L6). The gate would catch a
+      one-frame slip on five pairs (their shifted medians 0.5393 to 0.7458) and on neither 007 nor
+      008 (0.8518 to 0.8974), where the sweep is printed and never asserted. 15's "its 30-frame GOPs
+      [F]" (4767) reads "its GOPs (30 frames, 25 on 005)"; VERIFY-13 (5281), the review's record,
+      and amendment 4's LRV lines (149-154) stand as written. The run took 740.62 s alone in the
+      cloud; the round didn't run it again.
+    - **The rows on hardware (15, 19.4, 19.5; F096; D32, D42).** `bench_playback_x5_stitched`'s clip
+      8 LRV arm gates its drops on `Auto`'s hardware kind (path B on odin, VA-API's copy on huginn),
+      and `on_default_path` fails a Vulkan run that copied its frames, kept none on the GPU or had
+      one refused, in the drop bench and the seek bench both (L8); clip 8's take is named when
+      absent (L7). F096's seek bench is new, `bench_seek_lrv_stitched`, timed from `player.seek` to
+      the first present of both halves through the `Player` on path B, its seek half run by
+      `seeks_on` (L9), a row in 19.5's table pending odin; any hardware run off Vulkan Video fails
+      it, so it fails on huginn's VA-API. `zero_copy_lrv_matches_copy`'s truth is a software decode,
+      strict, its wrong lines labelled on odin's GFX11 R8 signature or off it (the pair check's,
+      amendment 6), on every locked way the pair check plays (`lrv_variants`), where 15 (4772-4775)
+      says byte for byte through path B and the download. `lrv_packed_vs_pair` is in
+      `dfish_view_rows`, its one-slot-with-rects control at 101.5 LSB against 4.
+    - **The sound under a proxy (15; D71).** The LRV's own AAC plays under the proxy and the
+      master's after the switch back; 15 says nothing of it. On clip 8 both are AAC 48 kHz stereo
+      from 0, the LRV's ending 21 ms earlier; 006's LRV has 145 audio frames against its master's
+      146, and 007's 228 against 226. A Known issue.
+    - **The samples' path (2, 4.4).** On the cloud box of 2026-12-04 Pat's X5 files are at
+      `/home/user/spherecut-samples/insta360-x5/`, where section 2's samples line and 4.4's cloud
+      command (2984-2986, 3325-3326) give `/home/claude/…`, the box's path when the plan was
+      written; `tier2_tracks.rs`'s doc names both (7b488ed).
+    - **15's code cites at 3e4857b.** Its cites are fde9540's, as the header says; at 3e4857b
+      `upload_from_buffer`'s end check is `crates/render/src/upload.rs:479`, calling
+      `buffer_plane_fits` at 1100 (15's "upload.rs:355"); in `crates/playback/src/upload.rs` the
+      pass is at 318 (15's 279-295), `upload` 531 (465-557), `upload_on_device` 685 (588-599's
+      fallback) and `copy_out` 795 (633-661); in `crates/playback/src/worker.rs` `OpenJob` is at 112
+      (5.1's 105), `on_device` 376 (276-306) and `member_on_device` 411; `Player::open_locked` is
+      `crates/playback/src/player.rs:878`; `shared_vulkan_matches_copy_path` is
+      `crates/playback/tests/tier2_playback.rs:4409` (15's 1915); and `Settings` is
+      `crates/app/src/settings.rs:87`, its doc at 82-84 and `Proxies` at 66-80 (15's 69-87, design
+      7.5's item 7, which unit (d)'s shorthand left out).
+    - **19.6.** "LRV ≤ 5 s", which the types commit shared as unit (a) 1.5 s, (b) 2.5 s, (c) 0.8 s
+      and (d) 0.2 s. Measured on the cloud box (4 cores, the dev profile, lavapipe), each binary
+      alone, by unit (d) at 48bf48f, by the fix round's groups at their tips and by the merge at
+      3e4857b. Unit (d) totalled the row in one session, each grown binary run whole with the
+      slice's new tests skipped and with only them: about 37.7 s ((a) 2.39 s: the lock suite +1.65,
+      render's `tests/upload.rs` +0.45, `shared_vulkan` +0.19, media +0.07, playback's lib +0.03;
+      (b) 30.93 s: `tests/proxy.rs` 23.98, `never_blocks_proxy` 6.83, the app's lib +0.12; (c) 4.35
+      s: `tier2_playback` +2.92, `tier2_lrv` 1.28, the goldens' row +0.15; (d) 0), and about 39.6 s
+      test by test; its first 43.0 s, which took the base's times from another day's check log, is
+      withdrawn. No one-session total was taken after the fix round; its binaries: the lock suite
+      (38 tests) 8.37 s against 8.01 s before L25's change to its words, and its 10.0 s; render's
+      `tests/upload.rs`, with L23's I422 cases, 9.40 to 9.83 s against 8.96 to 9.85 s at f5a2a5e,
+      the two taken in turn in one session (9.15 s at the merge, 9.55 to 10.29 s in unit (d)'s runs;
+      one run of 20.23 s beside the other lane's window tests); the app's `tests/proxy.rs` (8 tests)
+      24.93 to 25.69 s with nothing else running, 26.24 to 27.33 s in three runs the same hour and
+      25.97 s at the merge, against its printed `BUDGET_S` of 31, its time in each run W4's (25.690
+      s in one), L1's legs about 1.6 s of it; `never_blocks_proxy` 6.397 to 6.551 s and 6.737 s at
+      the merge, against its 7.9 s (8.1 before the round); `tier2_lrv`'s Tier 1 1.16 to 1.37 s
+      against its 1.7 s; `tier2_playback` 11.56 s at d277a6e and 11.99 s at the merge, its LRV
+      halves the seek 2.92 s, the packed proxy 2.63 s and the truth 1.83 s. The row stays at 5 s on
+      paper with the overrun named, looked at again when M3 is done, beside amendments 12 to 16's;
+      M3's sum on paper is unchanged, no check was cut and no fixture shrunk. Whether W4 joins the
+      heavy set is Pat's question. `cargo xtask check --merge` at 48bf48f took 34m56.9s, 2417 passed
+      and 87 ignored, against 29m46s at eb8f8cb (2377 and 84): 311 s more, the three new binaries
+      34.3 s of it (`proxy` 25.84 s, `never_blocks_proxy` 7.25 s, `tier2_lrv` 1.20 s) and about 6.5
+      s their build, the heavy set 426 s against 355 s (41 s of it `rig_fit_e2e`'s line rebuilding
+      nine crates), and most of the rest in binaries the slice didn't touch, read as the box's
+      speed. `cargo xtask props --base eb8f8cb` at 48bf48f: 17 targets at 100,000 cases, 0 failed,
+      1688.4 s. The fix round's growth came after both runs, and neither has measured it.
+    - **22.1's M3.14 row.** It depends on M3.10, but was built on M3.15's tip, so it merges after
+      M3.15. Its done-when, as held: rung 6 through the app's viewer with its control (above);
+      `lrv_packed_vs_pair` with its control; the frame-map and `Columns` properties at 100,000 cases
+      (props at 48bf48f; media's three new properties 12.59 s alone, the `Columns` property about
+      1.2 s of render's lib); `a_columns_upload_is_its_cut_outs_byte_for_byte` and
+      `shared_vulkan.rs`'s packed case byte for byte, each with its control;
+      `a_packed_proxy_never_shows_its_halves_apart` at 0 apart and its lock-off control above 0, the
+      packed and mismatched tests 20 times each with 0 failures (41.7 s and 41.2 s);
+      `never_blocks_proxy.rs` with its two controls (above); W4, an export with proxies on reads the
+      master; `lrv_matches_master` recorded per pair with both controls, then gated at 0.7836 in a
+      reviewed change of its own (above); and on odin, pending, `zero_copy_lrv_matches_copy`, the
+      stitched LRV seek p95 < 150 ms, clip 8's LRV at 0 dropped, and `lrv_packed_vs_pair` on RADV.
+      What Pat sees, "8K clips scrub on the LRV; a proxy toggle", was shown in a kittest window on
+      clip 8 with software decode (the overlay read, by AccessKit, 67.6 decoded fps, 1.13 times what
+      it needs, on the LRV, against 14.9 to 15.8 fps, 0.25 to 0.26 times, on the master; after a
+      toggle the LRV showed in 0.451 to 0.456 s and the master in 3.400 to 3.974 s, timed from the
+      step after the click, and from the click itself the first toggle off took 4.196 s and a toggle
+      on, with the View menu's opening, 0.926 s), not yet in a window on Pat's desktop.
+    - **Handed on.** To odin, with M3.11's run: four rows, `zero_copy_lrv_matches_copy`, clip 8's
+      LRV in `bench_playback_x5_stitched`, `bench_seek_lrv_stitched` and `lrv_packed_vs_pair` on
+      RADV (D32's other-driver rule), the drop and seek benches on path B with their frames counted
+      on the GPU (FramesImported plus VulkanCopies, none refused). To any gated `lrv_matches_master`
+      run (Tier 2c, where the samples are): clip 9's take, its controls', or it fails. To huginn:
+      VA-API's download for a member with columns and import's guard at run time, and the drop bench
+      judged on VA-API's copy (perf.md's row says so; huginn's pending list doesn't yet name it). To
+      the slice that changes the LRV's offset (duty 118): `AppState::sync_span` and
+      `transport::scrub_row` mapped and the sign moved in all six places. To M3.21's review: unit
+      (b)'s window actions (View ▸ "Proxies (LRV)", the Settings row, "Play the LRV", "Open the
+      master") for docs/agents.md's table; none is an edit, and none has an agent counterpart (D71).
+    - **Open.** The LRV row (above; W4 joined the heavy set by Pat's choice of 2026-12-04, and
+      question 3's default is `WhenPresent` by Pat's answer that day; D80's form stands at its
+      working default by Pat's choice of 2026-12-10). The start-wait flake, "a play's clock never started in
+      500ms" at the packed test's seed 56 alone and the mismatched test's seed 5 beside busy loops,
+      traced for about 90 minutes and not found; its next tries, in order: the held-by diagnostics
+      in the lock tests' failure messages, the group base and the playhead logged beside each upload
+      pass's wanted list under load, the last pass's time in the snapshot, and the keyframe seek's
+      playhead between the hold's end and the presenter's give. Steps issued while a step or seek is
+      in flight "never landed" under load (packed seeds 1381, 588 and 1149), since the player sums
+      the deltas from the first step's start and the runner's `Mixed::lands` returns at the first
+      present of the wanted pts: a ruling on how steps compose in flight, then a fix to one side,
+      test first by those seeds. The never_blocks binaries' first-pass failures under low CPU,
+      untraced. A project saved before M3.14 whose media is an LRV opens as an equirect project of
+      its packed halves. 007's LRV runs two master frames past its master (147 × 4 = 588 against
+      586), clamped by the doc's trim and not when the file plays with no doc. An LRV with no audio
+      beside a master with sound would raise "This file has no audio" under the proxy, and `fit`
+      doesn't refuse it; no camera writes one, and refusing it in `fit`, rewording the notice for a
+      proxy or leaving it are the choices. export's `read_master` takes the fewer of the lenses'
+      frames itself, not through `master_frames`; export's agreement test reads synth's X5 model and
+      firmware, not known.rs's row, whose fields are private; synth's `LrvSpec` has no frame count
+      of its own and no lens-0-short fault, so no window row holds L4's Verified side. S1's LRV
+      under another source is held by code reading only. No Tier 1 playback test reaches
+      `copy_out`'s columns branch, `upload_on_device`'s download for a member with columns or
+      import's guard. `bench_playback_x5_stitched`'s twin arm has no path B check, and a gated
+      `lrv_matches_master` run missing some pairs but holding clip 9 passes. The banners' 4-point
+      margins and the offer's shorter words, for Pat to look at; every window test on lavapipe now
+      shows the CPU adapter's banner on two rows, which a future layout floor at 960 × 600 should
+      count. A rule for how many runs, on a box checked quiet, set a printed budget
+      (`tests/proxy.rs` ran 24.7 to 27.3 s in the round's runs alone, about 10 %). The goldens'
+      driver drift: 34 render and 5 cli golden entries were blessed on Mesa 25.2.8-0ubuntu0.24.04.4
+      and the box runs .5, so their same-driver holds don't run here; re-blessing them in a commit
+      of their own or recording the strict holds off until then is the choice.
+      `docs/research/m3/lrv.md:29-31` names `media::lrv::columns`, true, where `columns_of` is the
+      one path. An unknown proxies word in the settings file drops every stored setting, as for
+      every setting (H9).
+    - **Changed in place.** The header's paragraph on section 0 (the items run 1 to 17); 2's samples
+      line and 4.4's cloud command (the path); 4.2's rung 6 (its reading and floor); 4.3's P-TRK LRV
+      clause (offset 0); 5.1's callers of camera's readers; 11.1's "No proxy field"; 13.5's callers;
+      15's finder, its offset clause and its GOPs; 19.4's M3.14 row (the gate); 19.6's LRV line;
+      22.1's M3.14 row; Appendix B's proxy row; and Appendix C's SCOPE-11. Each but the header's
+      count is marked [amendment 17].
 
 ## 1. Summary
 
@@ -2352,7 +3292,7 @@ How the plan is built:
   4cd8a0f, unstable; `hw-reports/huginn-tier2-samples.log`). huginn has no Vulkan Video HEVC, and
   no engine or export run on lens pairs.
 - **Samples**: the 14 X5 files (7 masters, 7 LRVs, 2.5 GB) are on odin and in the cloud at
-  `/home/claude/spherecut-samples/insta360-x5/`, so tests that need only the samples and the CPU
+  `/home/claude/spherecut-samples/insta360-x5/` [amendment 17: on the cloud box of 2026-12-04, `/home/user/spherecut-samples/insta360-x5/`], so tests that need only the samples and the CPU
   run where the agents work.
 
 ## 3. The X5 file: what is known, what is not
@@ -2520,7 +3460,7 @@ rung below and with the analytic ideal (`synth::render_view_ideal`).
 | 3 | lossless synthetic `.insv` → probe → camera → `Still::open_pair` → CPU reference, then GPU | M3.5, M3.7 | rungs 1 and 2 | identical bytes: the decode is lossless, so the planes hash equal |
 | 4 | 11.5's fixture (that file with a tune that isn't the default) → export (libx264, libx265, high; flat on a side seam, and 360) → decode | M3.11 | `render_still` of the test's own `Rig` (11.5) | M2's floors (40 dB luma, SSIM 0.98); the tune dropped must miss |
 | 5 | 11.5's fixture → the app's viewer (kittest, lavapipe) → readback | M3.10 | rung 2, with the test's own `Rig` | ≤ 1 LSB; the viewer's `Rig` built with `Tune::default()` must miss |
-| 6 | a synthetic packed `.lrv` → the app's viewer with proxies on (the slot ring and `pick_pair`; kittest, lavapipe) → readback | M3.14 | rung 2, downscaled | its blessed floor |
+| 6 | a synthetic packed `.lrv` → the app's viewer with proxies on (the slot ring and `pick_pair`; kittest, lavapipe) → readback | M3.14 | rung 2, downscaled [amendment 17: the still renderer's picture of the master's own lenses at the same view and size] | its blessed floor [amendment 17: 35.0 dB and 0.971] |
 | 7 | rungs 2, 4 and 5 on RADV, VA-API and zero copy | M3.7, M3.10, M3.11, M3.17 (odin) | the same rungs on lavapipe and software | D32's other-driver rule; M2's Tier 2 floors |
 | 8 | Pat's footage | M3.6, M3.12 | the seam signature and its floor | section 8.6 |
 
@@ -2589,7 +3529,7 @@ is followed by an exact seek to the later landing, and the seek gate is re-measu
 a design note on nearest-pts pairing. Counts that differ only at the end don't kill: the pair
 ends at the shorter lens (9). *LRV:* passes if
 its clip time 0 is within one master frame of the master's; otherwise the offset goes into the
-proxy's time map (15). *Pixels (M3.6):* `samples_lens_offset_is_zero`: on clips 9 and 10, the
+proxy's time map (15) [amendment 17: offset 0 on every pair, by pixels]. *Pixels (M3.6):* `samples_lens_offset_is_zero`: on clips 9 and 10, the
 seam rms with lens 1 shifted by k ∈ [−2, 2] frames is lowest at k = 0 by 5σ, where the margin is the mean, over disjoint 1 s windows of the same clip in which lens 0 turns by
 more than 0.1° a frame (measured as in 8.4), of each window's seam rms at the shifted k less its rms
 at k = 0, and σ is that mean's standard error: a window's own difference cancels what lies behind
@@ -2693,7 +3633,7 @@ saves 8 of the 10 lens projections, then a cheaper mask.
   `require_hw_run()` first, which skips unless hw-test has set `SPHERECUT_TIER2`
   (`testkit/src/lib.rs:69-80, 108-109`) [F], so they stay for Tier 2h. The cloud command, with
   `SPHERECUT_TIER2` unset, is
-  `SPHERECUT_SAMPLES=/home/claude/spherecut-samples/insta360-x5 cargo test -p <crate> --test <file> -- --ignored <name>`.
+  `SPHERECUT_SAMPLES=/home/claude/spherecut-samples/insta360-x5 cargo test -p <crate> --test <file> -- --ignored <name>` [amendment 17: `SPHERECUT_SAMPLES=/home/user/spherecut-samples/insta360-x5` on the cloud box of 2026-12-04].
 - **Tier 2h**: RADV, VA-API, zero copy, real time and the GUI, on odin by Remote Control and on
   huginn by a prompt Pat pastes. Nothing blocks on huginn: a slice merges on odin's numbers,
   huginn's rows read "pending huginn" until its answer comes, and they go into perf.md, with any
@@ -2715,7 +3655,7 @@ header) [F]. So every camera entry point that reads (`read_trailer`, `read_recor
 `verify_companion`, and `profile`'s list, load and save, 17) calls `core::blocking::may_block`
 first, as media's reads do (`blocking.rs:84`); `companions` reads nothing. The app calls the
 readers only from the player's `OpenJob` (`worker.rs:105`, which the proxy toggle's reopen goes
-through), the making job (`reframe.rs:576`) and the profile jobs (13.5). A camera test runs each
+through), the making job (`reframe.rs:576`) and the profile jobs (13.5) [amendment 16: and the window's exposure analysis; agents call them on the exposure job's worker] [amendment 17: and the Info pane's probe job, the LRV's lookup; the toggle's reopen reads nothing]. A camera test runs each
 reader on a thread marked as the UI thread and expects a panic. media depends on camera (probe and `media::project`); camera never depends on
 media, so there is no cycle. `Cargo.toml` gains a `spherecut-camera` row at opt-level 2, so its
 100k-case properties stay inside their budget.
@@ -3812,7 +4752,7 @@ render with no trailer reader and no cache, the file still diffs (D47), and D57'
 server reads files, the agent never does). The parsed numbers use `sphere::rig` types, so core and
 render need no camera (core already depends on sphere, D48). **No proxy field:** the LRV is a
 per-viewer convenience that export and agents never use (PROMPT.md:77), found and verified by the player's open
-job from its name and two trailers, never on the UI thread (section 15). **One schema for M3.** Schema 2 holds every source kind, the gains
+job [amendment 17: the Info pane's probe job] from its name and two trailers, never on the UI thread (section 15). **One schema for M3.** Schema 2 holds every source kind, the gains
 with their Auto track and the caps, so M3 has one migration; a later change to this shape bumps
 the schema to 3 with its own migration and fixture, so an older build says `NewerSchema` rather
 than "unknown field".
@@ -3835,7 +4775,7 @@ px, the radius scale 0.9 to 1.1, θ_max 85° to 110° and below the model's limi
 tune through `rig::theta_frame`, 6.1, which needs no slot size; so the band never reaches the
 frame, and the pane's seam width
 stops there), q 0 to 3.34 m⁻¹ (D ≥ 0.3 m), fixed gains 0.25 to 4, an Auto track with
-a positive rate and finite ratios; a cap 5° to 35° with an edge of 0° to 5°.
+a positive rate and finite ratios [amendment 16: each ratio within ±ln 16, Fixed's reach]; a cap 5° to 35° with an edge of 0° to 5°.
 
 ### 11.3 Edits
 
@@ -3989,27 +4929,36 @@ equirect with the band shaded (DEBUG 6 at low alpha) and both lens axes marked. 
 - **Seam:** width (°), distance in metres with ∞ (stored as q, the slider linear in q), the seam
   view (off, weights, difference), **Measure seam** and **Estimate distance**.
 - **Exposure:** Off, Fixed (with **Match now**) or Auto, with the measured ratio and **Analyse**
-  when the track is stale (16). **Profile:** Apply ▾, Save as…, Use for this camera (17).
+  when the track is stale (16). **Profile:** Apply ▾, Save as…, Use for this camera (17) [amendment 15: "Apply…" and "Save profile as…"].
 
 ### 13.4 The seam drag, Measure seam and Estimate distance
 
 **Alt-drag** in the viewer near the seam turns lens B with `sphere::grab::solve_free`, so the point
 lens B shows under the cursor stays there; Shift+Alt with a vertical drag changes q; each is a
-`Gesture` ending in one `set_stitch`. **Measure seam** is a `Job`: it draws the two strips at the
-current frame (DEBUG 4 and 5) into a 1440×128 target, reads them back on a worker through
+`Gesture` ending in one `set_stitch` [amendment 14: the view held still while the drag is up, and a
+drag let go where it was pressed records nothing]. **Measure seam** is a `Job`: it draws the two
+strips at the current frame (DEBUG 4 and 5) into a 1440×128 target [amendment 14: at a tier's size,
+`seam::tier_for`, as amendment 5 gives; the strip pass takes `Lens0` and `Lens1` only to pick the
+block it draws, in linear light at unit gain], reads them back on a worker through
 `wait_for_submitted` (D56, so the UI never waits), runs `render::seam`, and shows, for example,
 "0.8 px rms; roll −0.12°, scale +0.03 %, tilt 0.05°; photometric step 0.4 EV", naming the dominant
-term with a hint ("roll: drag lens B along the seam"). **Estimate distance** runs the per-sector q
-fit over the current time ±1 s on the master's frames decoded in software off the UI thread, and
-ends in one `set_stitch` labelled with its name. It decodes 2 to 4 s of each lens, from the keyframe
-before t − 1 s, so 5 to 10 s in software at 8K30 on odin [C]. Like the export (D56, Pat's choice),
-it stands aside while the viewer plays: `Pace::stand_aside` (`export/src/pace.rs:131`, the pace
-the UI sets at each pass, `app.rs:402-404`) runs before it opens its decoders and before each
-frame, so it starts nothing while the viewer plays, the frame in flight finishes, and Cancel still
-ends it at once. The pane says "Waiting while the viewer plays". Its kittest,
-`estimate_distance_stands_aside_while_playing`, presses it, plays 20 steps and finds no frame
-decoded until play stops. Measure seam draws from the slots on screen and
-decodes nothing, so it never waits.
+term with a hint ("roll: drag lens B along the seam") [amendment 14: the px rms over the informed
+bins, "on N of M bins" where fewer are informed than valid, and a term named only when it stands
+clear of twice its standard error]. **Estimate distance** runs the per-sector q fit over the current
+time ±1 s on the master's frames decoded in software off the UI thread, and ends in one `set_stitch`
+labelled with its name [amendment 14: or refuses, past its reach or on too few sectors]. It decodes
+2 to 4 s of each lens, from the keyframe before t − 1 s, so 5 to 10 s in software at 8K30 on
+odin [C]. Like the export (D56, Pat's choice), it stands aside while the viewer plays:
+`Pace::stand_aside` (`export/src/pace.rs:131`, the pace the UI sets at each pass, `app.rs:402-404`)
+[amendment 14: a `Pace` of its own, `AppState::estimate_pace`; `Pace::stand_aside` at `pace.rs:140`,
+the passes at `app.rs:547-552` at 825a3de] runs before it opens its decoders and before each frame,
+so it starts nothing while the viewer plays, the frame in flight finishes, and Cancel still ends it
+at once [amendment 14: before its next frame, decoded or fitted, or once the fit's solve in hand
+returns]. The pane says "Waiting while the viewer plays". Its kittest,
+`estimate_distance_stands_aside_while_playing`, presses it, plays 20 steps [amendment 14: plays,
+then presses, then plays 20 steps] and finds no frame decoded until play stops. Measure seam draws
+from the slots on screen and decodes nothing, so it never waits [amendment 14: its button is
+disabled while the viewer plays, "Pause to measure the seam"].
 
 ### 13.5 Notices, jobs and tests
 
@@ -4018,12 +4967,12 @@ geometry measured (11.4); "Stitch it" for a pre-M3 `.insv` project; a proxy miss
 the exposure analysis, Measure seam and Estimate distance are `Job`s, and the analysis and
 Estimate distance stand aside while the viewer plays (13.4, 16). The clippy.toml ban on blocking
 calls holds in app code; camera's reads call `may_block` and run only on the player's `OpenJob`
-(the proxy toggle's reopen included), the making job and the profile jobs (5.1), so the runtime
+(the proxy toggle's reopen included), the making job and the profile jobs (5.1) [amendment 16: and the window's exposure analysis] [amendment 17: and the Info pane's probe job, the LRV's lookup; the toggle's reopen reads nothing], so the runtime
 guard covers them.
 **Tests** (kittest, lavapipe): opening the synthetic `.insv` stitches, and the viewer's readback
 equals `StillRenderer` within 1 LSB (rung 5); a yaw edit changes only its lens, in one undo step,
 and bumps `rig_rev`; Swap lenses and each seam view; the bug test (13.1); `never_blocks` with the
-pane open, a slow profile directory (M3.16) and a slow exposure job (M3.15), and (M3.14) with an `.insv` beside its LRV
+pane open, a slow profile directory (M3.16) [amendment 15: in `never_blocks_profile.rs`, a binary of its own] and a slow exposure job (M3.15), and (M3.14) with an `.insv` beside its LRV
 opened and the proxy toggled on and off, the backend gated and the harness thread marked, so a
 camera read on the UI thread panics through `may_block` or holds a step past 250 ms (control:
 `read_trailer` called on the marked thread panics); `analysis_stands_aside_while_playing`
@@ -4045,7 +4994,7 @@ without it.
 | frame's hint (`frame.rs:896-904`), check's `no_sphere` (`check.rs:872-881`), `equirect_doubt` (`agent/src/still.rs:181`, through `check_equirect`, 236-316), look's `assume_equirect` (`look.rs:229, 1078`) and its hint (693-696) | a camera file with a calibration is not doubted and points to `project create` and `render`; one without says "no calibration: shown as its lenses" | M3.7, M3.9 |
 | agent `look` | an `.insv` with no project stitches (M3.7); `mode: "seam"` tiles both side seams and both poles with lens A, lens B and their difference × 4, and returns the signature in the JSON (misregistration px, terms, NCC, photometric step, the dominant term) | M3.7, M3.13 |
 | agent `project create` (`ops/project.rs:160-201`) | builds `dual_fisheye`; warns `no_calibration` and falls back to a generic KB equidistant 200° rig with centred circles, labelled so, only when the trailer has none; the summary (486-505) shows the source kind, camera, geometry status, tune and profile | M3.9 |
-| agent `edit` | `set_source` (filled by the server), `set_stitch`, `set_caps`; `apply_profile {media, path}` reads a profile beneath a read root (D45) and records `set_stitch` with the profile as provenance | M3.9, M3.16, M3.20 |
+| agent `edit` | `set_source` (filled by the server), `set_stitch`, `set_caps`; `apply_profile {media, path}` reads a profile beneath a read root (D45) and records `set_stitch` with the profile as provenance [amendment 15: one `set_stitch` for a tune-only profile, one `set_source` for one with a geometry, beside which only `set_caps` of its media may stand; beneath any root, the write root included; `bad_profile`, `other_calibration`, another camera's `bad_edit`] | M3.9, M3.16, M3.20 |
 | `look`, `compare`, `check` with a project, `frame --project`, `render` (CLI and agent) | render the pair; before M3.11 a dual-fisheye project's renders are refused with `not_yet` ("stitched rendering of projects arrives in M3.11"), never stubbed | M3.9, M3.11 |
 | `docs/agents.md`, SKILL.md, instructions | a recipe: probe an `.insv`, create, `look` at the seam, nudge with `set_stitch`, render | M3.13 |
 
@@ -4064,7 +5013,7 @@ it grows one (the 12 KiB is Pat's number, a2-plan) [amendment 7].
 
 `companions` names the `LRV_…_01_NNN.lrv` that belongs beside the master; the player's `OpenJob`
 looks for it, opens both files and has `verify_companion` check record 4, so neither file is read
-on the UI thread, the proxy toggle's reopen included (5.1). The
+on the UI thread, the proxy toggle's reopen included (5.1) [amendment 17: the Info pane's probe job looks for it and verifies it, and the toggle's reopen reads nothing]. The
 proxy is a packed source over one stream whose two halves must show all or none, as a lens pair's
 do. Slots, uploads and `pick` go by stream and time (`slots.rs:93-104`, `playback/src/upload.rs:377-391`,
 `player.rs:1344-1360`), and showing two slots of one frame together is the lock's own present
@@ -4104,9 +5053,9 @@ directly or after the download fallback (588-599). Path A stays opt-in (D25); wi
 with columns asks VA-API for downloaded frames (`on_device`, `worker.rs:276-306`), since
 `upload_imported` copies from the texture's corner. So proxies need no exception to D25. **Time:** at master clip time
 t the proxy shows the LRV frame with the greatest pts ≤ t (never by index: at 59.94 and 119.88 the
-LRV holds a half and a quarter of the frames), plus P-TRK's LRV offset if any. Settings
+LRV holds a half and a quarter of the frames), plus P-TRK's LRV offset if any [amendment 17: offset 0 on every pair]. Settings
 (`settings.rs:69-87`) gain `proxies: Off | WhenPresent`, a per-viewer toggle that reopens the
-player at the same time; the overlay says "proxy"; the default is question 3's. Export and agents
+player at the same time; the overlay says "proxy"; the default is question 3's (`WhenPresent`, Pat's answer of 2026-12-04). Export and agents
 always read the master.
 
 **Tests.** Tier 1: the LRV frame-count rule as a property over rates and lengths;
@@ -4125,7 +5074,7 @@ with proxies on (the slot ring and `pick_pair`), with the halves swapped as the 
 twice the lenses' angle difference and the centres' difference along the seam; NCC does not
 collapse, 8.2); an export with proxies on decodes the master. Tier 2c: `lrv_matches_master` on every
 sample pair (the SSIM against the stitched master downscaled at matched times, over 20 frames a pair spread
-across its 30-frame GOPs [F], keyframes and mid-GOP frames both; controls: the halves swapped, a one-frame offset on
+across its 30-frame GOPs [F] [amendment 17: its GOPs, 30 frames, 25 on 005], keyframes and mid-GOP frames both; controls: the halves swapped, a one-frame offset on
 clip 9). Floors before gates (4.1 rule 3): M3.14 records each pair's median SSIM and its σ, the
 standard deviation of the per-frame SSIM; a reviewed change then gates the row at the lowest median
 less 3 times the largest σ, and each control must fall below that gate. No SSIM threshold is fixed
@@ -4140,7 +5089,7 @@ B and through the download.
 The trailer has no per-lens exposure or white balance [F], so the match comes from the overlap.
 
 - **The estimator** (`render::seam::gain`): per frame, sample the band at the stitch's own
-  parallax-corrected rays on coarse mips (about 64 × 512 samples per lens); take the per-channel
+  parallax-corrected rays on coarse mips (about 64 × 512 samples per lens [amendment 16: `StripSpec::TIER1`, 1372 × 61, the fit's own strips]); take the per-channel
   median of L = log(L1/L0) in linear light, leaving out samples above 0.95 or below 0.01 and the
   20 % with the highest gradient, holding the last value when fewer than 200 remain; split it
   symmetrically, **g0 = exp(+L/2), g1 = exp(−L/2)**, so both meet at √(L0·L1) and the level stays.
@@ -4162,9 +5111,11 @@ The trailer has no per-lens exposure or white balance [F], so the match comes fr
   stays within 0.5 % of the 4 Hz one on every take.
 - **It stands aside while the viewer plays**, as the export does (D56, Pat's choice):
   `Pace::stand_aside` (`export/src/pace.rs:131`, the pace the UI sets at each pass,
-  `app.rs:402-404`) runs before it opens its decoders and before each frame, so it starts nothing
-  while the viewer plays, the frame in flight finishes, and Cancel still ends it at once. The pane
-  says "Waiting while the viewer plays". Measure seam decodes nothing and never waits.
+  `app.rs:402-404`) [amendment 14: `Pace::stand_aside` at `pace.rs:140`, the passes at
+  `app.rs:547-552` at 825a3de] runs before it opens its decoders and before each frame, so it starts
+  nothing while the viewer plays, the frame in flight finishes, and Cancel still ends it at once.
+  The pane says "Waiting while the viewer plays". Measure seam decodes nothing and never waits
+  [amendment 14: it waits for a pause, its button disabled while the viewer plays].
 - **Stored in the project** (`gains.auto`: rate, log ratios, `basis`, input, estimator version), so
   the viewer, the export, `frame` and agents read the same numbers at each frame. A causal filter
   in the viewer and a zero-phase one in the export would break "export matches preview"
@@ -4190,17 +5141,17 @@ the step across the seam before and after, recorded on clip 9 and on take 17, ea
 ## 17. Stitch profiles
 
 `core::dirs` gains `config_home()` and `data_home()` (`$XDG_CONFIG_HOME`, else `~/.config`), and
-`cli/src/skill.rs:18-25`, which works the data dir out by hand, moves onto them. `camera::profile`
+`cli/src/skill.rs:18-25` [amendment 15: `Places::from_env`, 27 to 36 at 685ffa0], which works the data dir out by hand, moves onto them. `camera::profile`
 stores `$XDG_CONFIG_HOME/spherecut/stitch/<vendor>-<model>-<serial>/<name>.json` as `{format:
 "spherecut.stitch-profile", schema: 1, name, camera, calibration_hash, geometry?, tune, saved}`
 through `TempFile::persist_replace` (D16); its list, load and save call `core::blocking::may_block`
-first (5.1), and the app runs them only as jobs (13.5); `geometry` is present only for a fitted or user geometry
-(8.7). Applying a profile is a `set_stitch` (and a `set_source` if it has a geometry) with `profile
+first (5.1), and the app runs them only as jobs (13.5) [amendment 15: list, save and mark on the profile jobs, a new project's default on the job that makes it]; `geometry` is present only for a fitted or user geometry
+(8.7). Applying a profile is a `set_stitch` (and a `set_source` if it has a geometry) [amendment 15: one `set_source` alone, never two edits] with `profile
 {name, hash}` as provenance, so a later edit of the profile never changes an old project. A profile
 for another calibration hash (a factory recalibration) applies with a warning naming both. "Use
 for this camera" marks the serial's default, which a new project applies with a notice and an
-undo. eframe's storage (`run.rs:26, 166`) is not used: the CLI and agents can't read it. Agents
-reach profiles only beneath a read root (D45). **Tests:** save then load is identity; another
+undo [amendment 15: the notice's Undo offered while that step is the top one]. eframe's storage (`run.rs:26, 166` [amendment 15: 26 to 28 and 167 at c928dde]) is not used: the CLI and agents can't read it. Agents
+reach profiles only beneath a read root (D45) [amendment 15: beneath any root that holds them, the write root and D45's default read root, the working directory, included]. **Tests:** save then load is identity; another
 serial's profile isn't offered; editing a profile leaves a project unchanged; a project whose
 profile was deleted renders the same; a corrupt profile is listed with its error, never applied;
 an atomic write under a full-disk fake leaves no file.
@@ -4313,8 +5264,9 @@ estimator (16); the LRV frame map and `Columns` (15).
 | `gui_smoke` stitched; `bench_playback_x5_stitched` | ≥ 99 % presented, UI p99 within refresh; 1080p and 4K on the synthetic 2×2880² `.insv` at 29.97 (7.2): 0 dropped at ≥ 1.2× unthrottled; 8K30 and 5.7K60 recorded | 2h, odin | M3.10 |
 | `stitched_export_matches_preview`; `bench_export_4k30_from_insv` | M2's VA-API floors (47.7 / 50.1 dB) with the frame-late and planted-gain controls; ≥ 30 fps over the whole export from 5.7K30 (600 frames) and 8K30 (all of clip 8); huginn's rows pending until it answers | 2h, odin, huginn | M3.11 |
 | `rig_fit_take14`, `samples_binding_take15`, `seam_quality_take14`, `seam_quality_clip8` | 8.6's rules; seam rows gated at the floor + 3σ, σ as 8.4 defines it (over GOPs, at least 0.05 px), with the spread between clips 8, 10 and 14 beside it | 2c, cloud | M3.12 |
-| `lrv_matches_master`; stitched LRV seek; `zero_copy_lrv_matches_copy` | SSIM recorded with σ, then gated at the floor − 3σ, with controls; p95 < 150 ms | 2c; 2h | M3.14 |
-| `exposure_step_after_match` | recorded on clip 9; < 2 LSB at p95 on take 17 | 2c | M3.15 |
+| `gui_smoke`'s "X5 seam drag" run on clip 8 (H1); `estimate_distance_times_clip_8` (H2); Pat's look at the Alt-drag and the reading (H3) [amendment 14] | H1: one undo step "Drag lens B at the seam", lens B turned within 0.01° of 0.2°, beside the stitched run's gates; H2: wall, decode and fit seconds, frames decoded and q, or the fit's refusal, recorded against 13.4's 5 to 10 s, failing only where the fit never ran; H3: whether the desktop takes Alt+drag for its own windows, and whether the reading's words fit clip 8 | 2h, odin (H2 also 2c, where the samples are); H3 Pat | M3.13 |
+| `lrv_matches_master`; stitched LRV seek; `zero_copy_lrv_matches_copy` | SSIM recorded with σ, then gated at the floor − 3σ, with controls [amendment 17: gated at 0.7836 from 2026-12-04]; p95 < 150 ms | 2c; 2h | M3.14 |
+| `exposure_step_after_match` | recorded on clip 9 [amendment 16: printed "Recorded, not gated", its floor above the gains-Off p95; σ the window spread]; < 2 LSB at p95 on take 17 | 2c | M3.15 |
 | the full hw-test, take 16's 5.7K30 rows | every row passes or is reported with its number and stage; huginn's may read "pending huginn" | 2h, odin, huginn | M3.17 |
 
 ### 19.5 The performance targets (PROMPT.md:129-136)
@@ -4333,11 +5285,11 @@ The stitch shader's cost is P-SHADE's (≤ 0.8 ms at 1080p, ≤ 2.0 ms at 4K on 
 
 Each new suite prints its time against its budget: camera ≤ 1 s, its 100k run apart (M3.2);
 sphere's properties and rung 0 ≤ 30 s in release [amendment 4: in a debug build, sphere and synth at
-opt-level 3] (M3.3); metrics, seam self-tests, the
+opt-level 3] [amendment 14: 33.4 to 34.3 s quiet at 01f354f, 34.5 s in M3.13 unit (d)'s props run; the row kept at 30 s and looked at again when M3 is done] (M3.3); metrics, seam self-tests, the
 attribution matrix and rung 1 ≤ 15 s (M3.4, measured: about 13.6 s on four free cores in the debug build, the instrument binary 10.4 to 10.6 s of an 11 s share with none to spare: amendment 5); rung 3 and `frame --reference` ≤ 3 s [amendment 8: 4.5 s, measured 3.60 to 3.67 s] (M3.5, its own render of rung 1's pair included: amendment 5); the fit's
 recovery ≤ 15 s (M3.6: at about 70 ms for one candidate's strips and signature on one 768² frame, the 15 s holds at most about 200 such evaluations, and stage F as 8.4 writes it takes 220 a class at every step, so M3.6 steps on predicted fields or states its budget, amendment 5; 2 pair renders, 20 encoded frames, stage G on about 40 candidates and stage F on the survivors over 5 frame sets [G]; the 6-geometry and out-of-family runs are `fit-matrix`'s, 8.5) [amendment 11: measured 81.1 s (81.0 to 91.5 s), render's `fit` binary 11.81 to 12.24 s against its own 3 s, and the slice's four new binaries about 121 to 125 s in all, 129.45 s in the check at 8737519; the row kept at 15 s while Pat's card of 2026-11-29 is open] [amendment 13: by Pat's choice of 2026-12-01, `fit_recovery` and `rig_fit_e2e` run before every push to main in `cargo xtask check --merge`, not in every check; the fit's suites left in every check take 14.6 to 15.5 s, about 14.7 to 15.7 s with M3.6's `--geometry file=` test in `frame_insv`, about the row's 15 s, as Pat's card said]; the goldens binary + ≤ 7 s (M3.7, its own renders of rung 1's pairs included: amendment 5) [amendment 10: measured about 10.0 s, about 10.5 s with its harness tests; the row kept at 7 s while Pat's card is open] [amendment 11: Pat chose on 2026-11-28 to keep 7 s and look at it again when M3 is done]; the lock ≤ 10 s (M3.8, measured: its 32 tests 5.3 to 5.9 s alone and 6.7 to 7.4 s beside four busy loops, 5.5 s alone after D77's compute mips, none measured under load since: amendment 6); schema, edits
-and agents ≤ 3 s [amendment 9: 5 s, measured 4.7 to 4.9 s; 5.45 to 5.75 s after its fix round, and 6 s from Pat's choice of 2026-11-13] (M3.9); app kittests ≤ 10 s (M3.10, M3.13) [amendment 12: M3.10's two binaries measured 26.4 to 26.9 s at a35f384, 20.3 to 20.7 s at 7685b6d; the row kept at 10 s and looked at again when M3 is done, as for M3.7's]; export parity and controls ≤ 15 s
-(M3.11) [amendment 13: about 167 s more at 2b841a9; by Pat's choice of 2026-12-01, rung 4's export comparisons (`stitched`, about 96 s, and the three end-to-end tests, about 56 s) run before every push to main in `cargo xtask check --merge`, and the everyday check keeps about 120 s of M3.11's growth; the row kept at 15 s and looked at again when M3 is done]; LRV ≤ 5 s; exposure and profiles ≤ 3 s each; GoPro's synthetic EAC rungs ≤ 10 s (M3.18) and the caps' rows and parity ≤ 3 s (M3.20) [G]. M3 adds at most about 135 s [amendment 9: about 137 s; about 138 s with the M3.9 row at 6 s] to `cargo xtask
+and agents ≤ 3 s [amendment 9: 5 s, measured 4.7 to 4.9 s; 5.45 to 5.75 s after its fix round, and 6 s from Pat's choice of 2026-11-13] [amendment 15: set on serial runs; agent `tests/project.rs` alone takes 9.65 to 11.44 s serially at c928dde, 10.3 s at 685ffa0] (M3.9); app kittests ≤ 10 s (M3.10, M3.13) [amendment 12: M3.10's two binaries measured 26.4 to 26.9 s at a35f384, 20.3 to 20.7 s at 7685b6d; the row kept at 10 s and looked at again when M3 is done, as for M3.7's] [amendment 14: M3.13's new binaries print budgets of their own, and with the binaries it grew it adds about 64 to 67 s at 825a3de, where unit (d) reckoned about 53 s; the line is about 73 to 74 s by M3.10's count and 122.6 to 125.7 s by M3.11's at 2b9c23b; the row kept at 10 s and looked at again when M3 is done]; export parity and controls ≤ 15 s
+(M3.11) [amendment 13: about 167 s more at 2b841a9; by Pat's choice of 2026-12-01, rung 4's export comparisons (`stitched`, about 96 s, and the three end-to-end tests, about 56 s) run before every push to main in `cargo xtask check --merge`, and the everyday check keeps about 120 s of M3.11's growth; the row kept at 15 s and looked at again when M3 is done]; LRV ≤ 5 s [amendment 17: about 37.7 s in one session at 48bf48f, each unit past its share; the row kept at 5 s and looked at again when M3 is done]; exposure and profiles ≤ 3 s each [amendment 15: profiles about 8.4 to 9.8 s at c928dde, two windows and the CLI's renders the cost; the row kept at 3 s and looked at again when M3 is done] [amendment 16: exposure about 157 to 167 s in M3.15's fix round, each unit past its share; the row kept at 3 s and looked at again when M3 is done]; GoPro's synthetic EAC rungs ≤ 10 s (M3.18) and the caps' rows and parity ≤ 3 s (M3.20) [G]. M3 adds at most about 135 s [amendment 9: about 137 s; about 138 s with the M3.9 row at 6 s] to `cargo xtask
 check`; each slice note records the growth.
 
 ## 20. Dependencies and provenance
@@ -4413,10 +5365,10 @@ one reviewer each.
 | **M3.11** Export from the pair (review: F046, F052, F053, F086, F094, F095; the list budget; amendment 7) | section 12: (a) decode, `Held`, the zip and `pairs_ahead` (D56's lead counted in pairs); (b) every project renderer takes the pair, `not_yet` gone; (c) parity, controls and benches; (d) the end-to-end note | M3.7, M3.9, M3.1's K1 verdict; merges after M3.10; its note (d) waits for M3.6 | rung 4 flat (on a side seam) and 360 on 11.5's fixture with its four controls (lens 1 late, both late, the tune dropped, gains off on the Auto twin); an export of an `InsvFault::LensOneFrameShort` file ends at the shorter lens with the viewer's warning ("lens B has N fewer frames"), on the frame the player ends on; the app's `the_export_yields_while_a_locked_pairs_lens_lags` with its per-slot control; on odin `stitched_export_matches_preview` at M2's VA-API floors (47.7 / 50.1 dB) with the frame-late and planted-gain controls, and `bench_export_4k30_from_insv` over the whole export from 5.7K30 (600 frames) and 8K30 (all of clip 8), where a miss goes to Pat as a decision card with stage times; huginn's rows read "pending huginn"; **the note to Pat**, under M3.6's provisional entry: commands, what to look at, the geometry's status, limits | odin; huginn when it answers | 1, 8 | once M3.6 has merged, **clip 8 exported stitched**, flat and 360, from the window, the CLI and agents [amendment 13] |
 | **M3.11b** (only if K1 fails, or K4 or K2's export half when huginn answers) | the export decodes onto its own device through path B or A (4.3), each lens's planes reaching `render_yuv`'s `Pair` as `PlaneSource::Buffer` or `Imported` (10.4) | M3.11 | section 12's done-when with the decode stage under 25 ms a pair at 8K30 on odin; where K4 or K2's export half failed, huginn's path A row at ≥ 30 fps, reading "pending huginn" until its paste returns | odin; huginn in that case | 1, 8 | the 8K30 export at real time |
 | **M3.12** Geometry settled (review: F028; U14; amendment 7) | `rig-fit` on takes 14 and 15 under 8.6's rules (clip 12, once Pat exports it, compared where the fit leaves a question open, as Pat agreed on 2026-11-01); `known` settled or redirected (8.7); `screen_side_track`; seam rows gated; insta360.md updated | M3.6; takes 14 and 15. Nothing waits for it: until they come, PROGRESS lists it as waiting on them, the X5 entry keeps M3.6's provisional numbers and the `seam_quality_*` rows stay recorded | each row of 8.6 settled by its rule or written up as open with its numbers; `seam_quality_take14` and `_clip8` gated at the floor + 3σ, σ as 8.4 defines it; `samples_binding_take15`; D64 final; a short review of its own, since it may come after M3.21 | none | 14, 15 | the badge reads "measured"; lenses named front and back; one notice on older projects |
-| **M3.13** Fine-tune (the list budget, section 14; amendment 7) | 13.4: (a) Alt-drag and the q drag; (b) Measure seam and Estimate distance as jobs; (c) `look mode: "seam"`, the agents' recipe, `docs/agents.md` | M3.10 | the drag is one undo step, keeps its point within 0.5 px and shrinks the signature; Measure seam and `look seam` report a planted 0.5° roll as 0.5° ± 0.05°; Estimate distance finds q within 0.05 m⁻¹ at R = 1.5 m; the recipe replays within budget; `estimate_distance_stands_aside_while_playing`: no frame decoded while the viewer plays, Cancel ends it at once (13.4); odin's `gui_smoke` with a seam drag | odin | none | **a seam number with its dominant term and a hint**; drags the seam |
-| **M3.14** LRV proxies (review: F096; amendment 7) | section 15: (a) `render::upload::Columns`, `Columns::buffer_planes` and `upload_from_buffer`'s end check at wgpu's own rule; (b) the proxy's lock group: `LockSpec.columns` (M3.8 built `LockSpec` without it, and no test yet opens two members over one stream: amendment 6), the upload pass's per-member columns, VA-API's download for a member with columns, and `a_packed_proxy_never_shows_its_halves_apart`; (c) companions in the app, the time map, the `proxies` setting and toggle, rung 6 through the viewer, `lrv_packed_vs_pair`; (d) the Tier 2 rows (`lrv_matches_master` recorded, `zero_copy_lrv_matches_copy`, the seek and drop benches on path B) | M3.10 | rung 6 through the app's viewer with its control; `lrv_packed_vs_pair`; the frame-map and `Columns` properties at 100k; the `Columns` upload test and `shared_vulkan.rs`'s packed case byte for byte, each with its control; `a_packed_proxy_never_shows_its_halves_apart` at 0 unpaired and its lock-off control above 0; `never_blocks` with an `.insv` beside its LRV and the proxy toggled on and off, backend gated and harness thread marked, with its `read_trailer` control (13.5); an export with proxies on reads the master; `lrv_matches_master`'s median SSIM and σ per pair recorded with both controls, then the row gated at the lowest median less 3σ in a reviewed change; on odin, on path B (D42), `zero_copy_lrv_matches_copy` (against a software decode, strict, with the pair check's signature label: amendment 6), the stitched LRV seek p95 < 150 ms and 0 dropped | odin | the 7 LRVs | 8K clips scrub on the LRV; a proxy toggle |
-| **M3.15** Exposure match | section 16 | M3.10, M3.11 | the estimator's properties at 100k, the ramp against the truth through the same filter with its causal-filter control (16); `dfish_exposure_match`; export parity with Auto and its causal-filter control; the stale-basis test; `analysis_stands_aside_while_playing` (13.5); an agent's Auto analysis runs as a D58 job that ends in one "Exposure match" edit, never inside `edit`; `exposure_step_after_match` recorded on clip 9 (gated on take 17 if it comes); P-GAIN's default | none | 9 (17 if it comes) | no colour step at the seam, in preview and export; the slice note gives P-GAIN's numbers on each take and the exposure default they set (Off or Auto) |
-| **M3.16** Profiles | section 17 and agents' `apply_profile` | M3.10 | section 17's tests; `skill.rs` on `core::dirs` with its tests unchanged | none | none | saves the tune for Pat's X5; new clips open with it |
+| **M3.13** Fine-tune (the list budget, section 14; amendment 7) | 13.4: (a) Alt-drag and the q drag; (b) Measure seam and Estimate distance as jobs; (c) `look mode: "seam"`, the agents' recipe, `docs/agents.md` | M3.10 | the drag is one undo step, keeps its point within 0.5 px and shrinks the signature; Measure seam and `look seam` report a planted 0.5° roll as 0.5° ± 0.05°; Estimate distance finds q within 0.05 m⁻¹ at R = 1.5 m; the recipe replays within budget; `estimate_distance_stands_aside_while_playing`: no frame decoded while the viewer plays, Cancel ends it at once (13.4) [amendment 14: before its next frame, decoded or fitted, or once the fit's solve in hand returns]; odin's `gui_smoke` with a seam drag | odin | none [amendment 14: clip 8, for H1 and H2] | **a seam number with its dominant term and a hint**; drags the seam |
+| **M3.14** LRV proxies (review: F096; amendment 7) | section 15: (a) `render::upload::Columns`, `Columns::buffer_planes` and `upload_from_buffer`'s end check at wgpu's own rule; (b) the proxy's lock group: `LockSpec.columns` (M3.8 built `LockSpec` without it, and no test yet opens two members over one stream: amendment 6), the upload pass's per-member columns, VA-API's download for a member with columns, and `a_packed_proxy_never_shows_its_halves_apart`; (c) companions in the app, the time map, the `proxies` setting and toggle, rung 6 through the viewer, `lrv_packed_vs_pair`; (d) the Tier 2 rows (`lrv_matches_master` recorded, `zero_copy_lrv_matches_copy`, the seek and drop benches on path B) | M3.10 | rung 6 through the app's viewer with its control; `lrv_packed_vs_pair`; the frame-map and `Columns` properties at 100k; the `Columns` upload test and `shared_vulkan.rs`'s packed case byte for byte, each with its control; `a_packed_proxy_never_shows_its_halves_apart` at 0 unpaired and its lock-off control above 0; `never_blocks` with an `.insv` beside its LRV and the proxy toggled on and off, backend gated and harness thread marked, with its `read_trailer` control (13.5); an export with proxies on reads the master; `lrv_matches_master`'s median SSIM and σ per pair recorded with both controls, then the row gated at the lowest median less 3σ in a reviewed change; on odin, on path B (D42), `zero_copy_lrv_matches_copy` (against a software decode, strict, with the pair check's signature label: amendment 6), the stitched LRV seek p95 < 150 ms and 0 dropped [amendment 17: held as amendment 17 gives it, `lrv_matches_master` gated at 0.7836, odin's four rows pending] | odin | the 7 LRVs | 8K clips scrub on the LRV; a proxy toggle |
+| **M3.15** Exposure match | section 16 | M3.10, M3.11 [amendment 16: built on M3.16's tip, so it merges after M3.16] | the estimator's properties at 100k, the ramp against the truth through the same filter with its causal-filter control (16); `dfish_exposure_match`; export parity with Auto and its causal-filter control; the stale-basis test; `analysis_stands_aside_while_playing` (13.5); an agent's Auto analysis runs as a D58 job that ends in one "Exposure match" edit, never inside `edit`; `exposure_step_after_match` recorded on clip 9 (gated on take 17 if it comes); P-GAIN's default | none | 9 (17 if it comes) | no colour step at the seam, in preview and export; the slice note gives P-GAIN's numbers on each take and the exposure default they set (Off or Auto) |
+| **M3.16** Profiles | section 17 and agents' `apply_profile` | M3.10 [amendment 15: built on M3.13's tip, so it merges after M3.13] | section 17's tests; `skill.rs` on `core::dirs` with its tests unchanged | none | none | saves the tune for Pat's X5; new clips open with it |
 | **M3.17** X5 hardware pass (review: F056, F065; clip 12 from take 16; amendment 7) | the full hw-test on odin; huginn's prompt; take 16's rows; `gui_smoke` on clip 8 stitched with an Auto analysis pending (13.5), at ≥ 99 % presented and no more frames dropped than the run without it; perf.md; 19.5 filled; Pat's eye-check list; PLAN's X5 ticks | M3.10 to M3.16 except M3.12 | every Tier 2h row on odin passes or is reported with its number and stage; huginn's rows are in perf.md with K2's and K4's rules applied, or read "pending huginn" with the date its prompt went out; neither blocks M3.21. Without take 16 the 5.7K30 row is gated on the synthetic 2×2880² clip alone, and without take 17 the exposure gate stays recorded on clip 9 (question 1) | odin; huginn by prompt | 16 and 17 if they come (optional) | the performance table and an eye-check list |
 | **M3.18** GoPro MAX | 18.1 | M3.7, M3.8, M3.9, M3.10, M3.11 (rung 4 is the export; the app shows `.360` files) | synthetic EAC rungs 1 to 4; `eac_*` rows with controls; with samples, max2sphere's floor and the lock tests; else "done pending samples" | odin (goldens) | GoPro set (optional) | `.360` files stitched, given samples |
 | **M3.19** DJI Osmo 360 | 18.2 | M3.6, M3.7, M3.9 | with samples, `camera::dji` (OpenOSV's field numbers, `known` starting on `native_refine`), a provisional entry and the fit on an open-field take; without, dji.md's M3 state and the stitched-export test (probe's tag, then `set_source {"kind": "equirect"}` through agent `edit`) | none | DJI set (optional) | DJI raw stitched (in the app once M3.10 is in), or its stitched export tagged ("Treat as equirect", M3.10) |
@@ -4495,7 +5447,7 @@ whose diff passes about 3,000 lines gets a fresh review before it merges.
 | **D70** | **The viewer and the Stitch pane**: stitched by default with Raw lenses one toggle away, and shown as lenses, with a notice, when the `Known` entry has `stitchable: false`; "Stitch it" and "Treat as equirect" as one-click `set_source` edits; the stitched overview with its band; geometry read-only with Swap lenses, the conventions behind Advanced; per-lens numbers, seam width and distance; Alt-drag; Measure seam and Estimate distance as jobs, Estimate distance standing aside while the viewer plays (D56); the dropped-project fix. Updates D40, D54, D55 | Tuning by eye alone is guesswork, and the conventions are for take 14 to settle, not Pat. The same number the tests use, with no wait on the UI thread. PROMPT.md:47 asks to tag a file as equirect | M3.0, M3.10, M3.13 |
 | **D71** | **LRV proxies**: paired by name and record 4's bytes; opened as a lock group of two members over the LRV's one stream (`open_locked(lrv, [0, 0], LockSpec { columns })`), each member decoding the stream and keeping its half through `render::upload::Columns`, one slot per half, shown all or none by `pick_pair`; D25's paths as for any file (path B where the device is shared, through `Columns::buffer_planes`; the copy path elsewhere; downloaded under VA-API's opt-in import); time by pts; a per-viewer setting (Off or WhenPresent); not in the project; never for export or agents. Updates D31, D40; builds on D67 | The LRV is its master scaled by exactly 1.000. Separate slots avoid D31's bleed. Slots, uploads and the presenter go by stream and time, so two halves of one frame show together only through the lock; a second 1664×832 decode costs little (at worst 15 to 17× real time on odin) and reuses the lock whole, where a part index would change every (stream, time) match in playback. Path B is D25's default, Pat's choice, and the crop costs it one check. LRV counts differ at 59.94 and 119.88 | M3.14 |
 | **D72** | **Exposure and white balance**: the overlap estimator with a symmetric split; Off, Fixed or Auto; Auto as one zero-phase track per clip stored in the project with its basis, the zero phase a forward-backward one-pole with τ = 1.2 s at 4 Hz; record 4 marks restarts; the default from P-GAIN; the analysis (on the master a full decode on the export's download path, non-reference frames skipped) and Estimate distance stand aside while the viewer plays (`Pace::stand_aside` before opening decoders and before each frame; Cancel still works); the automatic rerun waits for play to stop; an agent's Auto runs as a D58 job, never inside `edit`. Updates D56, D58 | The X5 records no per-lens values. One stored track gives every renderer the same numbers. D56 found that a second decoder on the viewer's engine makes it drop frames, and Pat chose that such work pauses while the viewer plays; this extends Pat's choice to the app's other decoders and does not reopen it. Taking every 6th 8K frame saves no decode, since every frame is a reference frame | M3.13, M3.15 |
-| **D73** | **Stitch profiles**: XDG config keyed by vendor, model and serial; versioned JSON; applied by copy with provenance; a per-camera default; `core::dirs`; agents beneath a read root. Updates D45 | Calibration is per unit [F]. eframe's storage is invisible to the CLI and agents | M3.16 |
+| **D73** | **Stitch profiles**: XDG config keyed by vendor, model and serial; versioned JSON; applied by copy with provenance; a per-camera default; `core::dirs`; agents beneath a read root [amendment 15: beneath any root that holds the store]. Updates D45 | Calibration is per unit [F]. eframe's storage is invisible to the CLI and agents | M3.16 |
 | **D74** | **GoPro MAX EAC**: `fs_eac`; `camera::gopro` reads `PRJT` and `PMOD` from the `udta` GPMF header blob only, with the (W, H) table as fallback; max2sphere out of tree as a reference; the `gpmd` track stays M4's; camera converts gopro.md's left-handed table to D33 by negating z, asserting det[r d f] = +1; `synth::eac` is written from D33 and FFmpeg `v360`'s YouTube EAC layout, never from gopro.md's table | gopro.md derives the layout from `PMOD` (§2.2), and its MAX 3K row doesn't fit the table. A rotation would mirror every face, and a writer built from the same table would not see it | M3.18 |
 | **D75** | **DJI Osmo 360**: raw from dji.md §10's finding with a `Kb` lens on the equidistant base, OpenOSV's field numbers, `known` starting on `native_refine` (slots 1 and 2) and provisional conventions, or the written finding and the stitched-export path, tagged as equirect through `set_source` ("Treat as equirect" in the app); no stitcher constants, DJI's default `far_11` among them | PLAN's criterion; dji.md §11.2 | M3.19 |
 | **D76** | **Nadir and zenith**: a polar equidistant cap in rig space, fill or patch; the cap's orientation as 18.3 defines it (forward at the nadir PNG's top and at the zenith PNG's bottom, +X right, `rotation_deg` > 0 clockwise as seen), tested with a glyph and a mirrored control; `fs_project_caps` for equirect; `set_caps`; a world anchor waits for M4 | nadir-patcher's radial mapping; its orientation flips both ways, so ours follows sphere's `Down` and `Up` faces; a cap that follows the tripod, turned by M4 with the picture | M3.20 |
@@ -4538,7 +5490,8 @@ whose diff passes about 3,000 lines gets a fresh review before it merges.
      single value; ∞ is right only for far scenes;
    - seam width 10° (a feather of ±5°);
    - proxies WhenPresent, since PROMPT.md:77 asks for the `.lrv` "instantly when present"; Off
-     plays the master unless you toggle.
+     plays the master unless you toggle. **Answered:** on 2026-12-04 Pat said "Yes, play it by
+     default" (amendment 17's question).
 4. **GoPro MAX or MAX 2, and DJI Osmo 360**: which do you own? Clips 1, 3, 6, 8, 9 and 12 of the
    short set when you can.
 
@@ -4580,7 +5533,7 @@ Each is listed in PROGRESS as unavailable, not stubbed.
 | An override `SOURCE` or an entry point per source | entry points | wgpu-core 30.0.1 counts every referenced global before overrides exist (10.1) [F] |
 | The fit in `camera` or in `render` | `render::seam` | one instrument, at opt-level 2, beside the reference it samples through |
 | telemetry-parser as an oracle (asked by two drafts) | not used in M3, not even as an oracle; decided, not asked; M4's IMU choice stays open | 5.5's checks cover the walk; git sources are forbidden; its geometry is Studio-derived; OpenOSV's proto gives DJI's field numbers (20) |
-| The proxy in the project | not stored | export and agents never use it, and the player's open job finds it from its name and two trailers |
+| The proxy in the project | not stored | export and agents never use it, and the player's open job [amendment 17: the Info pane's probe job] finds it from its name and two trailers |
 | The exposure track in an XDG cache, or a schema 3 | stored in schema 2 | one migration; the project renders alone everywhere |
 | The conventions as Pat's switches | behind Advanced; Pat gets Swap lenses | they are take 14's to settle |
 | 48 Euler candidates, or a direction field | 1152 values, no direction field | 48 favours known readings; a direction field duplicates every value (6.2) |
@@ -4647,7 +5600,7 @@ fixed sections 1 and 22 to 24; their scripts are kept with the session's notes, 
 | SCOPE-8 | minor | Fixed. M3.0 (c) gains `require_samples_cpu` and is M3.0's first PR, merged on day one. M3.1, M3.2 and M3.3 depend on it. M3.8 depends on M3.0 (`track_timing`) and M3.1 (the MP4 mux, corner codes, perf clips and test files), and M3.10 also needs M3.1's 2×2880² clip. M3.7 "merges after M3.5". M3.18 gains M3.10 and M3.11, M3.20 gains M3.11, and M3.19 keeps its dependencies, with Pat sees noting the app. "Treat as equirect" is now owned by M3.9's `set_source` for agents and M3.10's one-click action, following PROMPT.md:47; 18.2, M3.9, M3.10, M3.19, D70 and D75 changed with it. The 22.2 diagram is redrawn to match. |
 | SCOPE-9 | minor | Q4 asked Pat to approve what D25's revisit rule already settles, and Q3's exposure bullet and Q6 asked nothing of Pat. K2 now applies D25's rule as Pat wrote it and tells Pat in the slice note. Misses go to a decision card with options (section 12, risk 5, 19.5), and P-GAIN and section 16 point to M3.15's note. The slice changes drop Q4, move Q3's exposure bullet to M3.15's note, and make Q6 an FYI. |
 | SCOPE-10 | minor | Partly confirmed and fixed as the skeptic proposed: section 20 limits telemetry-parser's non-use to M3 and names OpenOSV's proto as 18.2's field source; rule 7 adds telemetry-parser's DJI rig.rs, rig_mask_data.rs and the far_11 slot; 18.2 starts known on native_refine; D62, the M3.0 row, Appendix B and a section 24 FYI follow in slice_changes. |
-| SCOPE-11 | minor | In 5.1, every camera reader (`read_trailer`, `read_record`, `verify_companion`, and profile list, load and save) now calls `may_block` and runs only from the OpenJob, the making job or the profile jobs; `companions` works on names only and `verify_companion` takes readers. 11.1, 13.5, 15 and 17 each say the same in a clause. `never_blocks` gains the `.insv` with its LRV, the proxy toggle and a control. The finding's detail that verify_companion takes paths was wrong; it took Trailers plus '…'. |
+| SCOPE-11 | minor | In 5.1, every camera reader (`read_trailer`, `read_record`, `verify_companion`, and profile list, load and save) now calls `may_block` and runs only from the OpenJob, the making job or the profile jobs [amendment 17: or the Info pane's probe job]; `companions` works on names only and `verify_companion` takes readers. 11.1, 13.5, 15 and 17 each say the same in a clause. `never_blocks` gains the `.insv` with its LRV, the proxy toggle and a control. The finding's detail that verify_companion takes paths was wrong; it took Trailers plus '…'. |
 | SCOPE-12 | minor | PLAN.md:595 now says "the network access Pat's rule forbids", fixed in PLAN.md with this plan's commit. |
 | MEDIA-1 | blocker | Section 9 gains the group base (the cache derives Tg, the largest common time at or before the presenter's, and runs its current-frame, window, eviction and back-pressure rules and the upload's wanted lists from it), a group `until` that never passes what the other members hold, the measured fact that 8K catch-up skips no decoding, and a `pair_resync` backstop; 9's Tests gain `a_locked_pair_paces_to_its_slowest_lens` (one slow lens, both slow, a halved budget) with a control that freezes; 4.3 P-LOCK adds 8K25 on path B, the pacing rule and huginn's rows; 19.4 and risk 4 in 21 follow. |
 | MEDIA-2 | major | Section 9's Slots bullet asks for MAX_SLOTS whatever the setting and sets a floor of 2 x members live slots, below which the group unlocks with `LockRefused {field: "slots"}`, the raw view and a GPU-memory notice, with the as-it-arrives branch back; 9's Tests add the slots-killed-to-3 test (mid-play and mid-seek) with a no-floor control that must time out. |

@@ -371,7 +371,9 @@ on clip 9 zero is lowest in every window and the margins at the four k ≠ 0, ov
 windows, lie 1.9 to 2.8 σ above it, clip 10 tells nothing apart, and the
 part of a frame it regresses is zero within its error on both
 (`docs/research/m3/fit-clip9.md`). Whether an LRV began with its
-master is M3.14's `lrv_matches_master`. The X5 can carry **two AAC streams** when an external mic is
+master is M3.14's `lrv_matches_master` (`crates/render/tests/tier2_lrv.rs`): offset 0 on every
+pair, by pixels, the medians at a master frame before and after below offset 0's on all seven
+(`docs/research/m3/lrv.md`, 2026-12-04). The X5 can carry **two AAC streams** when an external mic is
 connected, and nothing in the container says which is which. [reported] `OR insta360-x5.md
 §3.1`
 

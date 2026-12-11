@@ -18,7 +18,8 @@
 
 use std::path::Path;
 
-use glam::DVec3;
+use glam::{DQuat, DVec3};
+use spherecut_core::FrameRate;
 use spherecut_core::project::{
     Analysed, AnalysisInput, DualFisheye, Edit, Gains, History, INITIAL_VIEW, Origin, Project,
     Sampling, Source, gains_basis,
@@ -33,8 +34,11 @@ use spherecut_sphere::rig::{
 };
 
 use crate::Pattern;
-use crate::insv::{InsvFiles, InsvSpec, write_insv};
-use crate::lens::{Motion, Turn};
+use crate::insv::{InsvFiles, InsvSpec, Records, write_insv};
+use crate::lens::{
+    Angle, Axis, Motion, Planted, RigTruth, Sign, TruthBinding, TruthEuler, Turn, X5_LIKE_SIDE,
+    compose, x5_like, x5_like_planted,
+};
 use crate::media::SynthError;
 
 /// The label of the fixture's `set_source`.
@@ -75,8 +79,8 @@ pub struct StitchFixture {
     /// Rung 3's file.
     pub files: InsvFiles,
     /// What [`write_insv`] wrote it from: [`InsvSpec::rung3`] for
-    /// [`stitch_fixture`], or the spec given to [`stitch_fixture_of`],
-    /// such as [`moving_spec`]'s.
+    /// [`stitch_fixture`], or the spec given to [`stitch_fixture_of`] or
+    /// [`stitch_fixture_with`], such as [`moving_spec`]'s.
     pub spec: InsvSpec,
     /// The project with Fixed gains.
     pub fixed: Project,
@@ -86,8 +90,9 @@ pub struct StitchFixture {
     pub auto: Project,
     /// Its two steps, as [`StitchFixture::fixed_history`]'s.
     pub auto_history: History,
-    /// The tune both `set_stitch`es set: q = 1/1.5 m⁻¹, lens B (block 1)
-    /// yawed 0.3° and a 3° feather, the rest the default's.
+    /// The tune both `set_stitch`es set: [`fixture_tune`]'s (q = 1/1.5
+    /// m⁻¹, lens B (block 1) yawed 0.3° and a 3° feather, the rest the
+    /// default's), or the one given to [`stitch_fixture_with`].
     pub tune: Tune,
     /// The fixed project's gains: 0.9 on each of lens B's channels, 1 on
     /// lens A's.
@@ -136,6 +141,59 @@ pub fn stitch_fixture(dir: &Path) -> Result<StitchFixture, SynthError> {
 /// numbers beside it, the Auto ramp over `spec`'s frames and each
 /// track's side `spec`'s. An error as `stitch_fixture`'s.
 pub fn stitch_fixture_of(spec: InsvSpec, dir: &Path) -> Result<StitchFixture, SynthError> {
+    stitch_fixture_with(spec, fixture_tune(), dir)
+}
+
+/// The truth's own tune for `spec`: neither lens turned, q the scene's
+/// (1 / [`RigTruth::scene_radius_m`], or 0 for a far scene), and a 3°
+/// feather. Under it a fixture stitches as synth drew it (M3 plan 13.4's
+/// tests).
+pub fn truth_tune(spec: &InsvSpec) -> Tune {
+    Tune {
+        feather_deg: 3.0,
+        q_per_m: spec.rig.scene_radius_m.map_or(0.0, |r| 1.0 / r),
+        ..Tune::default()
+    }
+}
+
+/// Rung 3's file ([`InsvSpec::rung3`]) with its scene at `radius_m`
+/// ([`RigTruth::scene_radius_m`]) in place of far, under a name no other
+/// spec uses: the 1.5 m scene that Estimate distance's tests measure (M3
+/// plan 13.4). The name carries the radius in millimetres as its number,
+/// `VID_20250101_121500_00_1500.insv` at 1.5 m, so that files of two
+/// radii sit side by side in one folder.
+pub fn near_spec(radius_m: f64) -> InsvSpec {
+    let rung3 = InsvSpec::rung3();
+    InsvSpec {
+        name: format!(
+            "VID_20250101_121500_00_{:04}.insv",
+            (radius_m * 1000.0).round() as u64
+        ),
+        rig: RigTruth {
+            scene_radius_m: Some(radius_m),
+            ..rung3.rig
+        },
+        ..rung3
+    }
+}
+
+/// [`stitch_fixture_of`] under `tune` in place of [`fixture_tune`]'s
+/// (q = 1/1.5 m⁻¹, lens B yawed 0.3° and a 3° feather): the same file,
+/// edits and numbers beside them, the fixture's
+/// [`StitchFixture::tune`] being `tune`. A planted roll of lens B is a
+/// tune given here. An error as `stitch_fixture_of`'s.
+///
+/// `spec` is drawn under [`planted_geometry`]'s conventions (the direct
+/// binding and the placeholder Euler convention), as rung 3's and
+/// [`near_spec`]'s are: the `set_source` labelled [`PLANTED_GEOMETRY`]
+/// writes that geometry whatever `spec` was drawn under. A file of
+/// [`x5_row_spec`], drawn under the X5 row's, is no spec for it: `project
+/// create` takes that file as it is, under the row.
+pub fn stitch_fixture_with(
+    spec: InsvSpec,
+    tune: Tune,
+    dir: &Path,
+) -> Result<StitchFixture, SynthError> {
     let files = write_insv(&spec, dir)?;
     let master = files.master.as_path();
     let read = |why: String| SynthError::Read {
@@ -173,7 +231,6 @@ pub fn stitch_fixture_of(spec: InsvSpec, dir: &Path) -> Result<StitchFixture, Sy
         geometry: planted_geometry(camera.geometry.generation),
         ..camera
     };
-    let tune = fixture_tune();
     let fixed_gains = Gains::Fixed {
         rgb: [[1.0; 3], [0.9; 3]],
     };
@@ -234,6 +291,111 @@ pub fn stitch_fixture_of(spec: InsvSpec, dir: &Path) -> Result<StitchFixture, Sy
         sides: [spec.rig.lenses[0].side, spec.rig.lenses[1].side],
         spec,
     })
+}
+
+/// Rung 3's file drawn under the table's X5 row in place of
+/// [`x5_like_planted`]: [`x5_like`] under a [`Planted`] of the row's
+/// values written out one for one (binding reversed, map C, the row's
+/// Euler convention as a `TruthEuler`, turn about Y, no upright turn, tz
+/// as stored, V6 read radial only), composed at front track 0 and 2 ×
+/// 768², [`Pattern::SeamLines`] on a sphere of 1 / [`Tune::default`]'s
+/// `q_per_m` (2 m: the q `project create` writes and `look` on a file
+/// stitches at, so both stitch the file as drawn; far, as rung 3's scene
+/// is, it would read about −0.92° of a0), 8 frames at 29.97, lossless,
+/// [`Records::x5_like`] of the same calibration, a name no other spec
+/// uses; and the lens that calibration block 1 describes (track 0 under
+/// the reversed binding) turned by `roll_deg` about its own optical axis
+/// in the truth alone. So `project create` on the file, which takes the
+/// row (`media::project::trailer_source`), stitches it as synth drew it
+/// at `roll_deg` 0, and shows a roll of lens B at the seam otherwise
+/// (`look seam`'s test, M3 plan 14). It names no camera type: synth
+/// can't depend on the table, and its test holds the values to the row,
+/// so that a change of the row (M3.12) fails that test and says what to
+/// write here.
+///
+/// The roll turns the lens's `to_rig` by +`roll_deg` about the lens
+/// frame's +Z, its axis, first: what the lens showed at a direction u of
+/// its frame it shows turned so. The name carries the roll as its
+/// number, in hundredths of a degree plus 5000
+/// (`VID_20250101_123000_00_5050.insv` at 0.5°), so that files of two
+/// rolls sit side by side in one folder.
+pub fn x5_row_spec(roll_deg: f64) -> InsvSpec {
+    let cal = x5_like();
+    let planted = Planted {
+        binding: TruthBinding::Reversed,
+        euler: TruthEuler {
+            axes: [Axis::Z, Axis::Y, Axis::X],
+            order: [Angle::Yaw, Angle::Pitch, Angle::Roll],
+            signs: [Sign::Plus, Sign::Plus, Sign::Minus],
+            roll_offset: crate::lens::QuarterTurn::Minus90,
+        },
+        ..x5_like_planted()
+    };
+    let rung3 = InsvSpec::rung3();
+    let mut rig = compose(&cal, &planted, 0, [X5_LIKE_SIDE; 2]);
+    // Block 1 reads track 1 − 1 = 0 under the reversed binding, and
+    // compose leaves the lenses by track.
+    let lens_b = &mut rig.lenses[0];
+    lens_b.to_rig *= DQuat::from_rotation_z(roll_deg.to_radians());
+    rig.scene_radius_m = Some(1.0 / Tune::default().q_per_m);
+    InsvSpec {
+        name: format!(
+            "VID_20250101_123000_00_{:04}.insv",
+            (5000.0 + roll_deg * 100.0).round() as u64
+        ),
+        rig,
+        records: Records::x5_like(
+            std::slice::from_ref(&cal),
+            &planted,
+            rung3.frames,
+            rung3.rate,
+        ),
+        calib: planted,
+        ..rung3
+    }
+}
+
+/// The exposure match's twin (M3 plan 16): [`x5_row_spec`]`(0.0)`'s
+/// camera, binding and pattern composed at `[side; 2]`, as
+/// `x5_like_spec` composes at its side; `frames` frames at `rate`;
+/// [`Records::x5_like`] of the same calibration at that count and rate,
+/// an exposure item a frame; block 1's lens, track 0's under the
+/// reversed binding, given the linear gain `gain` by channel through its
+/// [`crate::lens::LensTruth::gain`], track 1's left at ones; no LRV; and
+/// a name of its own, `VID_20250101_120000_00_015.insv`, which a test
+/// writing two such files into one folder changes through
+/// [`InsvSpec::name`]. The scene is the row spec's, `SeamLines` on a
+/// sphere of 1 / [`Tune::default`]'s `q_per_m`, so that a project made
+/// of the file as `project create` makes one stitches it as drawn.
+///
+/// A test plants the rest before [`write_insv`], changing this value
+/// (`let mut spec = gained_spec(..)` and then the field, or `InsvSpec {
+/// keyint: .., ..gained_spec(..) }`), never writing a spec of its own:
+/// record 4's steps by editing `records.exposure[i].seconds`
+/// ([`Records::exposure`], item i0 + n being frame n's, i0 the X5's
+/// margin before the first frame), an LRV by setting `lrv:
+/// Some(LrvSpec { side, quality })` ([`crate::insv::LrvSpec`], its rate
+/// and length following the master's by the X5's rule), a keyframe
+/// interval by [`InsvSpec::keyint`], and lens 1's late start by `fault:
+/// Some(InsvFault::StartPtsDiffer)`
+/// ([`crate::insv::InsvFault::StartPtsDiffer`]).
+pub fn gained_spec(side: u32, frames: u32, rate: FrameRate, gain: [f64; 3]) -> InsvSpec {
+    let row = x5_row_spec(0.0);
+    let cal = x5_like();
+    let mut rig = compose(&cal, &row.calib, 0, [side; 2]);
+    rig.scene_radius_m = row.rig.scene_radius_m;
+    // Block 1 reads track 1 − 1 = 0 under the row's reversed binding, and
+    // compose leaves the lenses by track, each at unit gain.
+    rig.lenses[0].gain = gain;
+    InsvSpec {
+        name: "VID_20250101_120000_00_015.insv".to_owned(),
+        rig,
+        frames,
+        rate,
+        records: Records::x5_like(std::slice::from_ref(&cal), &row.calib, frames, rate),
+        lrv: None,
+        ..row
+    }
 }
 
 /// Rung 3's spec ([`InsvSpec::rung3`]) whose lens pictures move from

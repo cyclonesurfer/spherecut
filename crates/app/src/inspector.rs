@@ -131,6 +131,7 @@ impl Form<'_> {
             Field::Stitch(f) => stitch_speed(f),
             _ => 0.25,
         };
+        let formatter = ui.style().number_formatter.clone();
         let r = ui
             .add_enabled(
                 enabled,
@@ -138,7 +139,10 @@ impl Form<'_> {
                     .range(range)
                     .speed(speed)
                     .suffix(suffix)
-                    .max_decimals(decimals),
+                    .max_decimals(decimals)
+                    .custom_formatter(move |v, decimals| {
+                        unsigned_zero(formatter.format(v, decimals))
+                    }),
             )
             .labelled_by(l.id);
         ui.end_row();
@@ -224,6 +228,21 @@ pub(crate) fn stitch_speed(f: crate::stitch::StitchField) -> f64 {
         S::Radius(_) => 0.01,
         S::Fov(_) | S::SeamWidth => 0.1,
         S::Distance => 0.01,
+    }
+}
+
+/// `text`, a number as egui's formatter writes it, without the sign of a
+/// negative zero: "-0.00" as "0.00", "-0" as "0". A value that rounds to
+/// zero reads as zero from whichever side the arithmetic left it: lens
+/// B's pitch after an Alt drag up the seam, −1.8e-16°, read "-0.00°" in
+/// the Stitch pane (M3.13's fix round, the pane rendered). Any other text
+/// as it is.
+pub(crate) fn unsigned_zero(text: String) -> String {
+    match text.strip_prefix('-') {
+        Some(rest) if !rest.is_empty() && rest.chars().all(|c| matches!(c, '0' | '.')) => {
+            rest.to_owned()
+        }
+        _ => text,
     }
 }
 
@@ -989,8 +1008,47 @@ mod tests {
     use spherecut_core::project::{
         Aspect, Caps, Fingerprint, Media, MediaId, MediaVideo, Source, Stabilize,
     };
+    use spherecut_testkit::control::must_fail;
 
     use super::*;
+
+    /// Whether `text` writes no negative zero: a "-" before a number that
+    /// reads as zero.
+    fn no_negative_zero(text: &str) -> Result<(), String> {
+        if text.starts_with('-') && text.parse::<f64>() == Ok(0.0) {
+            Err(format!("{text:?} is a negative zero"))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// The numbers' formatter writes a negative zero unsigned (M3.13's fix
+    /// round, the pane rendered): egui's own formatter writes lens B's
+    /// pitch after an Alt drag up the seam, −1.8e-16°, at 2 to 3 decimals
+    /// as "-0.00", which [`unsigned_zero`] writes "0.00"; -0.0 at no
+    /// decimals and at 3 likewise; −0.01, −10, 0 and 1.5 as egui writes
+    /// them. Control: egui's own text given the check.
+    #[test]
+    fn a_negative_zero_is_written_unsigned() {
+        let egui_text = |v: f64, d| egui::Style::default().number_formatter.format(v, d);
+        let hair = -1.772_894_570_213_159_2e-16;
+        assert_eq!(egui_text(hair, 2..=3), "-0.00");
+        for (v, d, want) in [
+            (hair, 2..=3, "0.00"),
+            (-0.0, 0..=0, "0"),
+            (-0.0004, 3..=3, "0.000"),
+            (-0.01, 2..=3, "-0.01"),
+            (-10.0, 2..=2, "-10.00"),
+            (0.0, 2..=3, "0.00"),
+            (1.5, 2..=3, "1.50"),
+        ] {
+            let text = unsigned_zero(egui_text(v, d.clone()));
+            assert_eq!(text, want, "{v} at {d:?}");
+            no_negative_zero(&text).unwrap();
+        }
+        let why = must_fail("egui's own text", no_negative_zero(&egui_text(hair, 2..=3)));
+        eprintln!("egui's text: {why}");
+    }
 
     fn doc() -> Doc {
         let media = Media {

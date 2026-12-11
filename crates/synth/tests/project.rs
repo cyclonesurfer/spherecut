@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
-use glam::DVec3;
+use glam::{DQuat, DVec3};
 use spherecut_boundary::sphere_rig;
 use spherecut_camera::insta360::limits::MAX_METADATA;
 use spherecut_camera::insta360::{
@@ -39,10 +39,11 @@ use spherecut_media::project::{
 };
 use spherecut_sphere::orient::Ypr;
 use spherecut_sphere::rig::{Binding, Generation, Geometry, Rig, Status, Tune};
-use spherecut_synth::insv::{InsvFault, InsvSpec, Records, Value, append_trailer};
+use spherecut_synth::insv::{InsvFault, InsvSpec, Records, Value, append_trailer, write_insv};
+use spherecut_synth::lens::{X5_LIKE_SIDE, x5_like};
 use spherecut_synth::project::{
     PLANTED_EVIDENCE, PLANTED_GEOMETRY, STITCH, StitchFixture, fixture_tune, moving_spec,
-    planted_geometry, stitch_fixture, stitch_fixture_of,
+    near_spec, planted_geometry, stitch_fixture, stitch_fixture_of, truth_tune, x5_row_spec,
 };
 use spherecut_synth::rung;
 use spherecut_testkit::control::{at_least, at_most, must_fail};
@@ -995,6 +996,146 @@ fn same_framing(got: &Project, want: &Project) -> Result<(), String> {
     }
 }
 
+/// `near_spec` is rung 3's spec with its scene at the radius given, under
+/// a name of its own that tells two radii apart, and `truth_tune` its
+/// truth's tune: neither lens turned, q the scene's and a 3° feather; and
+/// rung 3's far scene's q is 0. No file is written. Control: rung 3's
+/// spec through the radius check.
+#[test]
+fn the_near_fixture_holds_its_radius_and_truth_tune() {
+    let _time = timed("the_near_fixture_holds_its_radius_and_truth_tune");
+    let at_radius = |spec: &InsvSpec, radius_m: f64| {
+        same(&spec.rig.scene_radius_m, &Some(radius_m)).map_err(|e| format!("{}: {e}", spec.name))
+    };
+    let near = near_spec(1.5);
+    at_radius(&near, 1.5).unwrap();
+    let tune = truth_tune(&near);
+    assert_eq!(tune.q_per_m, 1.0 / 1.5);
+    assert_eq!(tune.lenses.map(|l| l.ypr_deg), [[0.0; 3]; 2]);
+    assert_eq!(tune.feather_deg, 3.0);
+    assert_eq!(
+        tune,
+        Tune {
+            feather_deg: 3.0,
+            q_per_m: 1.0 / 1.5,
+            ..Tune::default()
+        }
+    );
+    assert_eq!(truth_tune(&InsvSpec::rung3()).q_per_m, 0.0);
+
+    // Rung 3's, field for field, but for the name and the scene's radius;
+    // and each radius's name its own.
+    let rung3 = InsvSpec::rung3();
+    let mut put_back = near.clone();
+    put_back.name.clone_from(&rung3.name);
+    put_back.rig.scene_radius_m = None;
+    assert_eq!(put_back, rung3);
+    let names = [&near.name, &near_spec(3.0).name, &rung3.name];
+    assert_eq!(near.name, "VID_20250101_121500_00_1500.insv");
+    assert!(
+        names[0] != names[1] && names[0] != names[2] && names[1] != names[2],
+        "{names:?}"
+    );
+
+    // Control: rung 3's far scene through the radius check.
+    let e = must_fail("rung 3's spec at 1.5 m", at_radius(&rung3, 1.5));
+    assert!(e.contains("None against Some(1.5)"), "{e}");
+}
+
+/// Whether `got` is the X5 row's geometry, `row`, in every value a rig
+/// reads but the generation (the binding, the canvas map, the extrinsics,
+/// the turn's axis, the translation, the upright turn and the V6
+/// reading); which differ when not.
+fn rows_values(got: &Geometry, row: &Geometry) -> Result<(), String> {
+    let differ: Vec<&str> = [
+        (got.binding != row.binding, "the binding"),
+        (got.canvas != row.canvas, "the canvas map"),
+        (got.extrinsics != row.extrinsics, "the extrinsics"),
+        (got.turn != row.turn, "the turn's axis"),
+        (got.tz != row.tz, "the translation"),
+        (got.upright != row.upright, "the upright turn"),
+        (got.v6 != row.v6, "the V6 reading"),
+    ]
+    .into_iter()
+    .filter_map(|(d, what)| d.then_some(what))
+    .collect();
+    if differ.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{} differ", differ.join(", ")))
+    }
+}
+
+/// The angle in degrees between two rotations, and the axis, in the
+/// first's own frame, that turns the first into the second.
+fn turned_between(from: DQuat, to: DQuat) -> (f64, DVec3) {
+    let (axis, angle) = (from.inverse() * to).to_axis_angle();
+    (angle.to_degrees(), axis)
+}
+
+/// `x5_row_spec`'s truth is drawn under the table's X5 row: the
+/// boundary's geometry of its planted conventions has the row's binding,
+/// canvas map, extrinsics, turn, translation, upright turn and V6
+/// reading; the file it writes, probed and read as `project create` reads
+/// a camera file, carries that geometry at the file's own generation
+/// (field 136's, V3); and at roll 0 the project's rig under
+/// `Tune::default()` is the boundary's rig of the truth. Its scene is at
+/// `Tune::default()`'s 2 m at either roll, and at 0.5° the lens that
+/// block 1 describes, track 0's, is turned 0.5° about its own axis and
+/// track 1's not at all. Controls: rung 3's planted conventions (direct,
+/// the placeholder) through the geometry check, and rung 3's far scene
+/// through the radius check.
+#[test]
+fn the_x5_row_spec_is_the_rows_geometry() {
+    let _time = timed("the_x5_row_spec_is_the_rows_geometry");
+    let row = known::lookup("Insta360 X5", "v1.1.22_build1").geometry;
+    let spec = x5_row_spec(0.0);
+    let generation = x5_like().generation();
+    rows_values(&spherecut_boundary::geometry(&spec.calib, generation), &row).unwrap();
+    let e = must_fail(
+        "rung 3's planted conventions as the X5 row's",
+        rows_values(
+            &spherecut_boundary::geometry(&InsvSpec::rung3().calib, generation),
+            &row,
+        ),
+    );
+    assert_eq!(e, "the binding, the extrinsics differ");
+
+    // The file, as project create reads it.
+    let files = written("the X5 row's file", || {
+        write_insv(&spec, &tmp().join("x5-row")).unwrap()
+    });
+    let path = files.master.as_path();
+    let source = source_of(path);
+    let camera = source.0.clone().unwrap().unwrap();
+    rows_values(&camera.geometry, &row).unwrap();
+    assert_eq!(camera.geometry.generation, Generation::V3);
+    assert_eq!(camera.tune, Tune::default());
+    let project = Project::untitled(created(path, &source), INITIAL_VIEW).unwrap();
+    let sides = [X5_LIKE_SIDE; 2];
+    let truths_rig = sphere_rig(
+        &x5_like(),
+        &spec.calib,
+        &Tune::default(),
+        camera.front_track,
+        sides,
+    )
+    .unwrap();
+    same_rigs(&fisheye(&project).rig(sides).unwrap(), &truths_rig).unwrap();
+
+    // The scene at 2 m, and lens B's roll in the truth alone.
+    let two_metres = |s: &InsvSpec| same(&s.rig.scene_radius_m, &Some(2.0));
+    let rolled = x5_row_spec(0.5);
+    two_metres(&spec).unwrap();
+    two_metres(&rolled).unwrap();
+    let (angle, axis) = turned_between(spec.rig.lenses[0].to_rig, rolled.rig.lenses[0].to_rig);
+    assert!((angle - 0.5).abs() <= 1e-9, "{angle}°");
+    assert!((axis - DVec3::Z).length() <= 1e-9, "{axis}");
+    assert_eq!(rolled.rig.lenses[1], spec.rig.lenses[1]);
+    assert_ne!(rolled.name, spec.name);
+    must_fail("rung 3's far scene at 2 m", two_metres(&InsvSpec::rung3()));
+}
+
 /// The moving twin, `moving_spec`'s file made 11.5's fixture.
 fn twin() -> &'static StitchFixture {
     static TWIN: OnceLock<StitchFixture> = OnceLock::new();
@@ -1070,4 +1211,85 @@ fn moves(steps: &[Vec<f64>; 2]) -> Result<(), String> {
             "(track, frame, dB) at or above 40 dB from the frame before: {still:.2?}"
         ))
     }
+}
+
+/// `gained_spec`'s twin (M3 plan 16) at 2 × 384², 60 frames at 29.97
+/// and a gain of 1.05·√2, √2, √2: track 0's lens, which block 1 reads
+/// under the X5 row's reversed binding, carries the gain and track 1's
+/// ones; record 4 holds an item a frame and the X5's 5 before and 3
+/// after, field 24's frame at item 5; and its master, and the 2 × 768²
+/// one of 60 frames the export's analysis tests write, are each under
+/// 50 MB. Control: the gain read on track 1, block 0's lens, fails.
+#[test]
+fn a_gained_spec_plants_its_gain_on_block_1() {
+    let _time = timed("a_gained_spec_plants_its_gain_on_block_1");
+    use spherecut_core::FrameRate;
+    use spherecut_synth::lens::TruthBinding;
+    use spherecut_synth::project::gained_spec;
+    let g = [
+        1.05 * std::f64::consts::SQRT_2,
+        std::f64::consts::SQRT_2,
+        std::f64::consts::SQRT_2,
+    ];
+    let rate = FrameRate::FPS_29_97;
+    let spec = gained_spec(384, 60, rate, g);
+    let large = std::thread::spawn(move || {
+        let spec = gained_spec(768, 60, rate, g);
+        let files = write_insv(&spec, &tmp().join("gained-768")).unwrap();
+        std::fs::metadata(&files.master).unwrap().len()
+    });
+
+    // The gain, read on `track`: the planted one there and ones on the
+    // other.
+    let planted_on = |track: usize| -> Result<(), String> {
+        let [on, other] = [track, 1 - track].map(|t| spec.rig.lenses[t].gain);
+        if on != g {
+            return Err(format!("track {track}'s gain is {on:?}, not {g:?}"));
+        }
+        if other != [1.0; 3] {
+            return Err(format!("track {}'s gain is {other:?}, not ones", 1 - track));
+        }
+        Ok(())
+    };
+    planted_on(0).unwrap();
+    assert_eq!(
+        spec.calib.binding,
+        TruthBinding::Reversed,
+        "block 1 reads track 0"
+    );
+    assert_eq!(
+        (spec.frames, spec.rate, spec.rig.lenses.map(|l| l.side)),
+        (60, rate, [384; 2])
+    );
+    assert_eq!(spec.lrv, None);
+    assert_eq!(spec.name, "VID_20250101_120000_00_015.insv");
+
+    // Record 4: an item a frame, 5 before field 24's frame and 3 after
+    // the last.
+    let exposure = &spec.records.exposure;
+    assert_eq!(exposure.len(), 5 + 60 + 3);
+    let first_frame_us = spec
+        .records
+        .metadata
+        .iter()
+        .find_map(|f| match (f.number, &f.value) {
+            (24, Value::Varint(us)) => Some(*us),
+            _ => None,
+        })
+        .expect("field 24");
+    assert_eq!(exposure[5].t_us, first_frame_us);
+
+    let files = write_insv(&spec, &tmp().join("gained")).unwrap();
+    let small = std::fs::metadata(&files.master).unwrap().len();
+    let large = large.join().unwrap();
+    eprintln!(
+        "gained_spec(384, 60, 29.97): {small} bytes; gained_spec(768, 60, 29.97): {large} bytes"
+    );
+    for bytes in [small, large] {
+        assert!(bytes < 50_000_000, "{bytes} bytes");
+    }
+
+    // Control: the gain read on track 1, block 0's lens.
+    let off = must_fail("the gain read on track 1", planted_on(1));
+    eprintln!("control, the gain read on track 1: {off}");
 }

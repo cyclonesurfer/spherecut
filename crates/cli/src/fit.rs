@@ -983,7 +983,9 @@ fn mean_luma(picture: &dyn VideoPlanes) -> f64 {
             SampleBytes::One => sum += row.iter().map(|b| u64::from(*b)).sum::<u64>(),
             SampleBytes::Two => {
                 sum += row
-                    .chunks_exact(2)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
                     .map(|b| u64::from(u16::from_le_bytes([b[0], b[1]]) >> shift))
                     .sum::<u64>();
             }

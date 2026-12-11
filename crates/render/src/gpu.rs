@@ -256,7 +256,7 @@ impl Gpu {
     }
 
     fn adapter(choice: &AdapterChoice) -> Result<(wgpu::Instance, wgpu::Adapter), RenderError> {
-        let instance = wgpu::Instance::new(Self::instance_descriptor());
+        let instance = Self::instance();
         let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
         let adapter = Self::select_adapter(&adapters, choice)?;
         Ok((instance, adapter))
@@ -416,13 +416,39 @@ impl Gpu {
         }
     }
 
-    /// The Vulkan backend only, with wgpu's default flags (validation in
-    /// debug builds, when the layers are installed).
+    /// The Vulkan backend only, with wgpu's default flags (debugging and
+    /// validation in debug builds, when the layers are installed) and then
+    /// wgpu's `WGPU_*` variables. [`Gpu::instance`] makes ours from it.
     pub fn instance_descriptor() -> wgpu::InstanceDescriptor {
         wgpu::InstanceDescriptor {
             backends: wgpu::Backends::VULKAN,
+            flags: wgpu::InstanceFlags::from_build_config().with_env(),
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         }
+    }
+
+    /// The instance every device of ours comes from:
+    /// [`Gpu::instance_descriptor`]'s, made by `vkshare::instance`
+    /// without `VK_EXT_debug_utils` unless `WGPU_DEBUG=1` asks for it
+    /// ([`Gpu::names_objects`], D83). With that extension wgpu names every
+    /// object it makes through `vkSetDebugUtilsObjectNameEXT`, whose loader
+    /// trampoline looks the object's device up among every instance's
+    /// devices; on odin (vulkan-loader 1.4.341) that lookup crashed when
+    /// another thread made or dropped a device at the same time, as the
+    /// tests do. The flags stay wgpu's own, so shaders keep their debug
+    /// information: taking [`wgpu::InstanceFlags::DEBUG`] away instead
+    /// also stopped the crash, but odin's lavapipe then took about 550 ms
+    /// more over a first stitched frame.
+    pub fn instance() -> wgpu::Instance {
+        vkshare::instance(Self::instance_descriptor(), Self::names_objects())
+    }
+
+    /// Whether our instances let wgpu name objects: only when `WGPU_DEBUG`
+    /// asks for it, for a capture tool (D83).
+    pub fn names_objects() -> bool {
+        wgpu::InstanceFlags::empty()
+            .with_env()
+            .contains(wgpu::InstanceFlags::DEBUG)
     }
 
     /// The adapter `choice` names among `adapters`.
@@ -545,6 +571,42 @@ fn pick(infos: &[wgpu::AdapterInfo], choice: &AdapterChoice) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// D83: no instance of ours enables `VK_EXT_debug_utils`, so wgpu
+    /// never names an object through the Vulkan loader, whose lookup of
+    /// the object's device raced other threads' devices on odin
+    /// (vulkan-loader 1.4.341); the flags stay wgpu's own, so shaders keep
+    /// their debug information in debug builds. Control: wgpu's own
+    /// instance from the same descriptor enables the extension, so the
+    /// check can fail.
+    #[test]
+    fn our_instances_name_no_objects() {
+        use wgpu::InstanceFlags as F;
+        let debug_utils = ash::ext::debug_utils::NAME;
+        if std::env::var_os("WGPU_DEBUG").is_some() || std::env::var_os("WGPU_VALIDATION").is_some()
+        {
+            eprintln!("skipped: WGPU_DEBUG or WGPU_VALIDATION is set");
+            return;
+        }
+        assert!(!Gpu::names_objects());
+        let flags = Gpu::instance_descriptor().flags;
+        assert_eq!(flags, F::from_build_config(), "the flags are wgpu's own");
+        assert_eq!(
+            flags.contains(F::DEBUG),
+            cfg!(debug_assertions),
+            "{flags:?}"
+        );
+        let extensions = vkshare::instance_extensions;
+        let ours = extensions(&Gpu::instance());
+        assert!(ours.contains(&ash::khr::surface::NAME), "{ours:?}");
+        assert!(!ours.contains(&debug_utils), "{ours:?}");
+        let theirs = extensions(&wgpu::Instance::new(Gpu::instance_descriptor()));
+        assert_eq!(
+            theirs.contains(&debug_utils),
+            cfg!(debug_assertions),
+            "the control: wgpu's own instance names objects in debug builds: {theirs:?}"
+        );
+    }
 
     /// Opening a device blocks on the driver, so the UI thread may not
     /// (M1 plan section 8.6): it panics before asking Vulkan for anything.

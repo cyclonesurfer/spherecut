@@ -164,8 +164,10 @@ fn f16_near(a: f64, b: f64) -> bool {
 fn near_share(got: &[f64], want: &[f64]) -> (f64, f64) {
     let pixels = got.len() / 3;
     let near = got
-        .chunks_exact(3)
-        .zip(want.chunks_exact(3))
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(want.as_chunks::<3>().0)
         .filter(|(a, b)| a.iter().zip(*b).all(|(a, b)| f16_near(*a, *b)))
         .count();
     let worst = got

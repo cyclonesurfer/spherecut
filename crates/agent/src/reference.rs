@@ -1,6 +1,7 @@
-//! The edit reference (a2-plan 4.2): every `Edit` op with what it does
-//! and one example, as `project`'s `edits` part gives them and the tests
-//! apply them.
+//! The edit reference (a2-plan 4.2): every `Edit` op, then the ops the
+//! server expands with no `Edit` of their own ([`SERVER_OPS`]), each with
+//! what it does and one example, as `project`'s `edits` part gives them
+//! and the tests apply them.
 //!
 //! The examples are written as an agent writes them (4.1: A1's times, ids
 //! left out of new things) and name the ids of [`project`], the untitled
@@ -32,7 +33,13 @@ pub const TIMES: &str = "A time (at, start, end) is the clip's file time, as loo
                          sequence's rate for add_clip's at), [num, den], or {\"exact\": \"25/2\"} \
                          as project gives them. A bare number is refused.";
 
-/// Every op, in `Edit`'s order.
+/// The ops the server expands with no `Edit` variant of their own, which
+/// [`OPS`] lists after `Edit`'s: `apply_profile` reads a stitch profile
+/// and records the `Edit` it stands for (M3 plan 14 and 17).
+pub const SERVER_OPS: &[&str] = &["apply_profile"];
+
+/// Every op: `Edit`'s, in its order, then the server's own
+/// ([`SERVER_OPS`]).
 pub const OPS: &[Op] = &[
     Op {
         op: "add_media",
@@ -162,7 +169,10 @@ pub const OPS: &[Op] = &[
         op: "set_stitch",
         does: "A camera video's whole tune (each lens's ypr_deg, centre_px, radius_scale, \
                xi_delta and theta_max_deg, then feather_deg and q_per_m, 1 over the stitch \
-               distance in metres), its whole gains (off, fixed rgb by lens, or auto), or both.",
+               distance in metres), its whole gains (off, fixed rgb by lens, or auto), or both. \
+               Gains {\"mode\": \"auto\"} alone measure the match: the edit keeps the gains as \
+               they were and gives a job, which job follows; it ends in one \"Exposure match\" \
+               step, or fails stale_basis if the media's stitch or gains changed meanwhile.",
         example: r#"{"op": "set_stitch", "media": 12, "tune": {"lenses": [{"ypr_deg": [0, 0, 0], "centre_px": [0, 0], "radius_scale": 1, "xi_delta": 0, "theta_max_deg": 100}, {"ypr_deg": [0.5, 0, 0], "centre_px": [0, 0], "radius_scale": 1, "xi_delta": 0, "theta_max_deg": 100}], "feather_deg": 5, "q_per_m": 0.5}, "gains": {"mode": "fixed", "rgb": [[1, 1, 1], [0.9, 0.9, 0.9]]}}"#,
     },
     Op {
@@ -178,6 +188,14 @@ pub const OPS: &[Op] = &[
                heading_offset_deg; max_correction_deg or null; reference_s, where lock takes \
                its heading; sync_offset_ms. Fields left out keep their values.",
         example: r#"{"op": "set_stabilize", "media": 12, "stabilize": {"mode": "lock", "smoothing_s": 1, "heading_offset_deg": 0, "max_correction_deg": null, "reference_s": 0, "sync_offset_ms": 0}}"#,
+    },
+    Op {
+        op: "apply_profile",
+        does: "A camera video's tune, and its geometry if it has one (then with no other edit \
+               of that media in the call but set_caps), from the stitch profile at path beneath \
+               the roots, as one step that names the profile. The same camera's only (make, \
+               model, serial); another calibration's applies with a warning.",
+        example: r#"{"op": "apply_profile", "media": 12, "path": "profiles/indoor.json"}"#,
     },
 ];
 

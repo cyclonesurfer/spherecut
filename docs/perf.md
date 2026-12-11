@@ -12,8 +12,8 @@ reference, at the end.
 |---|---|
 | The UI stays at display refresh even when decode falls behind | `gui_decode_behind` (D40): with decode held to 20 fps on the default path, and with VA-API's frames copied on the noisy 5.7K 10-bit clip, the UI must present 90% of its frames with a p99 of at most 1.5 refresh periods and no blocking call on the UI thread, and its control, a UI that waits for each decoded frame, must fail those gates (on odin at 0b3ab9b, in three samples, run 0 passed and the control failed as it must, and run 1 failed each time, presenting 74 to 78% of the UI frames at a UI p99 of 92.7 to 122.3 ms: [`odin-0b3ab9b4d0.md`](../hw-reports/odin-0b3ab9b4d0.md):1752-1754, [`odin-0b3ab9b-behind-2.md`](../hw-reports/odin-0b3ab9b-behind-2.md):232-234 and [`odin-0b3ab9b-125.md`](../hw-reports/odin-0b3ab9b-125.md):232-234; with the VA-API drain (D79) at 6675318 run 1 passed, presenting 0.995 at a UI p99 of 18.4 ms against 0.75 and 110.3 ms with it off in the same session, [`stall-followup-2026-11-12/report.md`](../hw-reports/stall-followup-2026-11-12/report.md):31-38, and then 3 of 3, presenting 0.994 to 0.995 at 18.1 to 18.5 ms, [`stall-tier2-2026-11-12/report.md`](../hw-reports/stall-tier2-2026-11-12/report.md):18-20; odin's results below); beside it the GUI smoke run's frame times (`gui_smoke`, from M1), decode keeping up; and since M3.10 `gui_smoke`'s stitched run of the X5's clip 8 (8K30, the view turned 90° onto the seam), which must present 99% of the UI frames expected after its first second with each pass's own work at a p99 under one refresh period and the interval's p99 at most 1.5 periods (D53's reading of "UI p99 within refresh"), stitched at every pass: pending odin |
 | 5.7K30 raw or stitched footage plays in real time with hardware decode on odin and huginn | `bench_playback_realtime_5k7_8bit` and `bench_playback_realtime_5k7_10bit` (the gate, M1 slice 5), `bench_playback_stitched_samples`, `bench_samples_realtime_decode`, `bench_decode_hevc_4k_and_5k7`; the GUI smoke run from M1 slice 8; and since M3.10 `bench_playback_x5_stitched` (M3 plan 19.4), gated on the synthetic 2×2880² `.insv` at 29.97 played locked and stitched into 1920×1080 and 3840×2160 (both lenses on `Auto`'s hardware throughout, 0 dropped after the first second of 60 s in real time, and the GPU finishing 1.2 × 29.97 stitches or more in every full second of the unthrottled pass, one in flight, with no stall), with clip 3's 5.7K60 stitched rows recorded: pending odin |
-| 8K30 plays in real time, at least on proxies | `bench_playback_x5_raw`'s `Vulkan (Auto, zero copy)` rows (the app's path on odin); its copy rows and `bench_playback_realtime_8k_8bit` (copy path only) are recorded; and the decode rows on 8K samples and their LRV proxies (`bench_samples_realtime_decode`); and since M3.10 `gui_smoke`'s stitched run of clip 8 at 8K30 (above) and `bench_playback_x5_stitched`'s recorded 8K30 rows of clip 1 stitched at both sizes: pending odin |
-| A random seek shows a frame in under ~150 ms on proxies | `bench_seek_latency` (M1 slice 2b), on the X5's LRV proxy among others |
+| 8K30 plays in real time, at least on proxies | `bench_playback_x5_raw`'s `Vulkan (Auto, zero copy)` rows (the app's path on odin); its copy rows and `bench_playback_realtime_8k_8bit` (copy path only) are recorded; and the decode rows on 8K samples and their LRV proxies (`bench_samples_realtime_decode`); and since M3.10 `gui_smoke`'s stitched run of clip 8 at 8K30 (above) and `bench_playback_x5_stitched`'s recorded 8K30 rows of clip 1 stitched at both sizes; and since M3.14 `bench_playback_x5_stitched`'s clip 8 LRV case, the X5's 8K30 take played on its LRV as the app's proxy, stitched and gated at 0 dropped on `Auto`'s hardware kind (path B on odin, D42; VA-API's copy on huginn): pending odin |
+| A random seek shows a frame in under ~150 ms on proxies | `bench_seek_latency` (M1 slice 2b), on the X5's LRV proxy among others; and since M3.14 `bench_seek_lrv_stitched`, clips 8's and 9's LRVs seeked as the app's proxy and stitched, gated at a p95 under 150 ms on path B: pending odin |
 | Reframed 4K30 exports at or above real time with hardware encode on odin and huginn | `bench_export_4k30_vaapi` (the gate, M2.5: H.264 at High from the 5.7K clip at 30 fps or more; HEVC, the draft and the LRV's recorded) and `bench_export_vaapi_levels` (recorded); `gui_smoke`'s export while it plays (runs 0 to 2, D56); and since M3.11 `bench_export_4k30_from_insv`, the stitched export from a camera's pair at 5.7K30 and at 8K30 (the whole 5.7K30 twin of the perf pair and all of the X5's clip 8, flat 3840×2160 in H.264 at High through VA-API), gated at 30 fps or more over the whole export on each, huginn's rows pending huginn: pending odin |
 | Frame caches are bounded, sized from available memory, configurable | the cache tests (M1, D34: `crates/playback/tests/cache.rs` and the unit tests in `crates/playback/src/budget.rs`) on any machine; on the hardware every playback benchmark plays under `Auto`'s budget, a quarter of `MemAvailable` within 512 MiB to 8 GiB, which `bench_playback_x5_raw` notes as each pass begins, and since M3.10 `bench_playback_x5_stitched` the same way, at each stitched pass (pending odin) |
 
@@ -112,6 +112,27 @@ Current benchmarks:
   one frame. Hardware rows include the copy of the one frame returned to
   system memory: frames decoded on the way stay on the device. The
   target above is the LRV's exact p95.
+- **`bench_seek_lrv_stitched`** (M3.14, M3 plan 15 and 19.5's LRV seek
+  row, F096, `crates/playback/tests/tier2_playback.rs`): the stitched
+  LRV seek through the `Player`, timed from the seek to the first
+  present holding both halves at the target, on path B. It opens clip
+  8's (`tripod_seam`) and clip 9's (`handheld_flips`) LRVs as the app's
+  proxy plays them (`proxy_file`: the master's camera source, the rig at
+  the LRV's side, and two members of a locked group over the LRV's one
+  stream, each shown its own half), and seeks each exactly 100 times,
+  every seek landing both halves on the frame that holds its target.
+  The time from just before `Player::seek` to the first present that
+  shows both halves there is recorded as `<role> LRV, stitched seek,
+  <decoder>: to the first pair shown` with its `p50` and `p95`, and that
+  pair's stitch into the 1920×1080 view, drawn and settled, as `…: the
+  pair stitched and settled after`. It is gated where the run is on
+  Vulkan Video's path B (D42), with both members decoding there at every
+  landing and its frames kept on the GPU over the seeks (at least one
+  taken there, none refused): the p95 under 150 ms. A hardware run off
+  Vulkan Video, or one on it that copies its frames, fails it; in
+  software each file is recorded and the bench skips. Its Tier 1
+  half, `the_seek_bench_times_to_the_first_pair_shown`, seeks synth's
+  packed LRV on lavapipe through the same timer and rule. Pending odin.
 - **`bench_upload_5k7`** (M1 slice 3b, DECISIONS D31): what putting a
   decoded frame on the GPU costs, on the GPU `SPHERECUT_ADAPTER` names or
   the first one Vulkan lists, for 8- and 10-bit 5760×2880 frames (NV12
@@ -242,6 +263,25 @@ Current benchmarks:
     or one that gives no source or rig, is left out with a note saying
     why. Where `Auto` decodes the twin in software, its rows are recorded
     in software and the bench skips.
+    Since M3.14 (D71) each take's LRV is played as the app's proxy plays
+    it (`proxy_file`, beside `stitched_file`, which can't open an LRV,
+    whose probe has no lenses: the master's camera source, the rig at the
+    LRV's side, and two members of a locked group over the LRV's one
+    stream, each shown its own half), as `<role> LRV, stitched <w>×<h>,
+    <decoder>: …`. Clip 8's (`tripod_seam`, 32.2 s, looped to 60 s in
+    real time) is gated at both sizes as the twin is, on `Auto`'s
+    hardware kind (Vulkan Video's path B on odin, D42, with its frames
+    kept on the GPU: at least one taken there and none refused, so that
+    a Vulkan Video run that copies them fails; VA-API's copy on huginn):
+    both members on it throughout, 0 dropped after the first second, and
+    35.96 stitches or more in every full second unthrottled, with no
+    stall; the other six are recorded at both sizes for 20 s. Where
+    `Auto` decodes clip 8's LRV in software, its rows are recorded in
+    software and the bench skips; where clip 8's take or the samples
+    folder isn't there, the bench skips too, after its failures, so that
+    it never passes with its gated LRV unrun. Its Tier 1 half,
+    `the_bench_harness_plays_a_packed_proxy`, plays synth's packed LRV as
+    the proxy through the same passes on lavapipe. Pending odin.
   - `bench_x5_8k30_zero_copy_vs_copy` (slice 5b, D25): each X5 mode
     on VA-API with the copy, VA-API with zero copy (frames imported as
     DMA-BUFs) and Vulkan Video with the copy, recorded with the
@@ -1818,3 +1858,62 @@ before), and `--only rolling-shutter` 28 s on 2026-11-28 (the row took
 13.7 s in the whole matrix at `0510bea`). A still of clip 8 at 2048 × 1024 took
 5.2 to 7.2 s, on lavapipe or on the CPU reference, and 5.2 to 6.0 s
 when it was redrawn at `0510bea`, byte for byte the same.
+
+M3.15's exposure analysis there, for scale too (the dev profile, the
+CPU alone for its strips, software decode: `DecodeReport.path` was
+`software` in every run; on 2026-12-03, in M3.15's fix round, on
+`tests/tier2_exposure.rs` as `61f08cc` has it, one test at a time with
+nothing else running on the box; the numbers are
+`docs/research/m3/exposure.md`'s): clip 9's analysis, 272 samples of
+every 7th frame and 3798 frames decoded, took 381.862 s in
+`exposure_step_after_match` (its strips about 197.757 s, the rest of
+the walk, its decode, 183.350 s) and 374.239 s in
+`p_gain_on_pats_takes` (194.908 s and 178.557 s), within 2 %; clip 8's,
+138 samples, 188.920 s (97.302 s and 90.865 s); clip 10's, 139 samples,
+204.515 s (106.783 s and 96.960 s), and 186.126 s in the step's test;
+the short takes 004 to 007, 13 to 20 samples, 14.412 to 25.224 s. A
+verified LRV took 2.093 to 34.309 s, and a take's keyframes alone 2.727
+to 48.112 s. The step's measure walked clip 9's 271 midpoints in
+429.178 s. The two Tier 2c tests took 1291.881 s (real 1292.121 s, user
+2304.596 s, sys 142.158 s; peak 1461156 KiB, 1.39 GiB), clip 10 and
+both takes' LRVs among them, and 1074.530 s (real 1075.874 s, user
+1825.535 s, sys 118.731 s; peak 1452164 KiB, 1.38 GiB). M3.15's first
+runs, on the file as `0f11ef6` and `f52c222` had it, read clip 9 in
+330.929 s and 447.121 s (its strips about 174.623 and 280.787 s), and
+took 745.160 s for the step's test, clip 9 alone, and 1231.141 s for
+P-GAIN's. In the first run the
+analysis's catch-up decoded 70.7 % (006, 59.94 fps) and 60.2 % (007,
+119.88 fps) of the frames up to its last target, where every other
+frame is a non-reference one it may skip: the skip, lifted once a
+target's packet went in, was re-armed late, at the next catch-up, so
+n packets after each target's went in whole on n frame threads (n − 1
+until its frame came out, and the one the reader decodes ahead), 5
+here; with the skip re-armed after each target (M3.15's fix round,
+3f9e40f, in a stream that doesn't reorder its frames, up to the next
+target's time), 55.8 % and 50.8 % on this
+box's 5 frame threads (FFmpeg's pick, its cores plus one), and in the
+one run of three with nothing else on the box 006's analysis took
+13.726 s and 007's 16.743 s; on 16 frame threads, which FFmpeg picks
+on a box of 15 or more logical CPUs, 006's share is 64.1 %, over the
+bound, and 007's 51.7 % (the research note's runs and its table by
+frame threads). On odin the plan costs the analysis as the
+full decode it is (MEDIA-11): clip 9's decode is about 33 s on Vulkan
+Video there [C], against 151 s in software, with the window's strips
+on its GPU; unmeasured.
+
+M3.14's `lrv_matches_master` there (render's `tests/tier2_lrv.rs`, Tier
+2c, DECISIONS D71; the numbers are `docs/research/m3/lrv.md`'s): each of
+Pat's seven pairs, its LRV's halves and its master stitched on lavapipe
+at 1664 × 832 and compared at 20 instants, every frame decoded in
+software by an exact seek, took 740.62 s in one run alone at `cda25c1`
+on 2026-12-04 (real 12m20.922s, user 20m51.657s, sys 0m11.418s; peak
+1,705,604 KiB, 1.63 GiB), from 45.8 s a pair (006, 007) to 206.1 s
+(009). That run recorded with `GATE` at `None`; the fix round gated the
+row at `GATE` 0.7836 (the lowest median less 3 times the largest σ,
+0.7835504, rounded up), each pair's median at least it and clip 9's two
+controls judged at the gate in force, `GATE` once set, so that a gated
+run that measures no control fails. The binary's three Tier 1 tests
+finished in 1.13 to 1.37 s over the slice's runs and its fix round's
+(1.16 s at d277a6e; 1.37 s and 1.25 s at 6578979, the first of them
+the run that rebuilt the binary; 1.18 s at the merge; 1.22 to 1.30 s
+in three runs at e4b813b), under its printed 1.7 s.

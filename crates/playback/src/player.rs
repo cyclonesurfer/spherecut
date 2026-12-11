@@ -859,7 +859,10 @@ impl Player {
 
     /// Open video streams `streams` of `path`, by their indices in the
     /// file, as a frame-locked pair (M3 plan section 9), paused at their
-    /// first frames: player streams 0 and 1, the group's members. Each
+    /// first frames: player streams 0 and 1, the group's members. The two
+    /// may name one stream (a packed LRV, its lenses side by side), each
+    /// member then showing its columns of the picture
+    /// ([`LockSpec::columns`]) at full placement. Each
     /// stream's timing is read through the backend whatever the decoder,
     /// and nothing of the pair shows until the lenses agree and the group
     /// forms, or the lock is refused ([`PlayerEvent::LockRefused`]) and

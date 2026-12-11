@@ -6,7 +6,9 @@
 //! plan's 19.6 allows 15 s, and `cargo xtask fit-matrix` runs them too;
 //! so are M3.11's rung 4 export comparisons, export's `stitched` binary
 //! and the window's, the CLI's and agents' rung 4 end to end tests, some
-//! three minutes in all against M3.11's 15 s; and so are M4.8's
+//! three minutes in all against M3.11's 15 s, and M3.14's W4, the
+//! window's export under the proxy, about 26 s against the LRV row's 5 s
+//! (Pat's choice of 2026-12-04); and so are M4.8's
 //! stabilised end to end tests, export's `stabilize` suite but its
 //! SHA-256 vector, the CLI's `frame --stabilize` and `frame --project`
 //! against `render` under Lock, and agents' locked `look`, some 21 s
@@ -69,7 +71,8 @@ pub struct Args {
 pub(crate) enum Why {
     /// M3.6's fit, which `cargo xtask fit-matrix` runs too.
     Fit,
-    /// M3.11's rung 4 export comparisons.
+    /// M3.11's rung 4 export comparisons, and M3.14's W4, which holds an
+    /// export under the proxy to rung 4's flat floor.
     Rung4,
     /// M4.8's stabilised end to end tests, and M4.9's slow window tests
     /// of the Stabilize pane and its Lock ambiX export.
@@ -127,12 +130,14 @@ pub(crate) const fn named(
 /// The heavy set, a line a test binary: render's fit recovery and cli's
 /// `rig-fit` end to end (M3.6), whole; export's rung 4 suite (M3.11),
 /// whole; the rung 4 end to end tests of the window, the CLI and agents
-/// (M3.11), by their names; and M4.8's stabilised end to end tests by
-/// their names: export's `stabilize` (whose name render's Tier 1 binary
-/// shares, so it can't go whole) but its SHA-256 vector, which stays in
-/// Tier 1, the CLI's `frame` and `render` tests and agents' `look`; and
-/// M4.9's slow window tests of the Stabilize pane and export's Lock
-/// ambiX test, by their names.
+/// (M3.11), by their names; M3.14's W4, the window's export under the
+/// proxy held to rung 4's flat floor, by its name (Pat's choice of
+/// 2026-12-04); and M4.8's stabilised end to end tests by their names:
+/// export's `stabilize` (whose name render's Tier 1 binary shares, so it
+/// can't go whole) but its SHA-256 vector, which stays in Tier 1, the
+/// CLI's `frame` and `render` tests and agents' `look`; and M4.9's slow
+/// window tests of the Stabilize pane and export's Lock ambiX test, by
+/// their names.
 #[rustfmt::skip]
 pub(crate) const HEAVY: &[Heavy] = &[
     whole(Why::Fit, "spherecut-render", "fit_recovery"),
@@ -141,6 +146,7 @@ pub(crate) const HEAVY: &[Heavy] = &[
     named(Why::Rung4, "spherecut-app", "stitch", &["rung4_from_the_window_matches_the_library_export"]),
     named(Why::Rung4, "spherecut-cli", "render", &["rung4_from_spherecut_render_matches_the_library_export"]),
     named(Why::Rung4, "spherecut-agent", "render", &["rung4_from_an_agents_render_matches_the_library_export"]),
+    named(Why::Rung4, "spherecut-app", "proxy", &["an_export_with_proxies_on_decodes_the_master"]),
     named(Why::Stabilize, "spherecut-export", "stabilize", STABILIZE_EXPORT),
     named(Why::Stabilize, "spherecut-cli", "frame", &["frame_stabilize_lock_prints_its_object", "frame_stabilize_on_a_file_without_imu_is_no_imu"]),
     named(Why::Stabilize, "spherecut-cli", "render", &["frame_project_and_render_agree_under_lock"]),
@@ -679,13 +685,14 @@ mod tests {
         assert_eq!(found, [PathBuf::from("crates/app/tests/viewer.rs")]);
     }
 
-    /// The lines Pat's choices of 2026-12-01 put in the set: the fit's
-    /// two binaries whole, which `fit-matrix` runs too, export's rung 4
-    /// suite whole, and the window's, the CLI's and agents' rung 4 end to
-    /// end tests by their names; and M4.8's stabilised end to end tests
-    /// by their names (the orchestrator's choice on the M3.6/M3.11
-    /// precedent, Pat chose this on 2026-12-02). [`HEAVY`] holds each of them and
-    /// may hold more: a line added to it needs nothing here.
+    /// The lines Pat's choices of 2026-12-01 and 2026-12-04 put in the
+    /// set: the fit's two binaries whole, which `fit-matrix` runs too,
+    /// export's rung 4 suite whole, the window's, the CLI's and agents'
+    /// rung 4 end to end tests by their names, and M3.14's W4 by its
+    /// name; and M4.8's stabilised end to end tests by their names (the
+    /// orchestrator's choice on the M3.6/M3.11 precedent, Pat chose this
+    /// on 2026-12-02). [`HEAVY`] holds each of them and may hold more: a
+    /// line added to it needs nothing here.
     const CHOSEN: &[Heavy] = &[
         whole(Why::Fit, "spherecut-render", "fit_recovery"),
         whole(Why::Fit, "spherecut-cli", "rig_fit_e2e"),
@@ -707,6 +714,14 @@ mod tests {
             "spherecut-agent",
             "render",
             &["rung4_from_an_agents_render_matches_the_library_export"],
+        ),
+        // Pat's choice of 2026-12-04: M3.14's W4, the window's export
+        // under the proxy held to rung 4's flat floor, before merges only.
+        named(
+            Why::Rung4,
+            "spherecut-app",
+            "proxy",
+            &["an_export_with_proxies_on_decodes_the_master"],
         ),
         named(
             Why::Stabilize,

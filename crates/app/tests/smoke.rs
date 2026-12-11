@@ -14,11 +14,19 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use common::{
+    InsvRun, insv_run, insv_run_within, read_json, smoke_app, smoke_app_with, smoke_docs,
+    undocumented,
+};
+use egui::Role;
 use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use spherecut_app::exposure::{EXPOSURE, EXPOSURE_STEP, Hold, pending};
+use spherecut_app::notices::{NoticeAction, NoticeKind};
 use spherecut_app::smoke::{
     EXPORT_SPAN, SCHEMA, SCREENSHOT_WIDTH, SmokeArgs, SmokeDriver, SmokeExport,
 };
-use spherecut_app::{Settings, SpherecutApp};
+use spherecut_app::{SpherecutApp, profile};
 use spherecut_core::project::{
     AnyValue, Aspect, Edit, INITIAL_VIEW, Orient, Orientation, Project, Source, file,
 };
@@ -29,7 +37,7 @@ use spherecut_media::backend::{FfmpegBackend, MediaBackend, VideoRequest};
 use spherecut_media::encode::{MuxedAs, mux_video_streams_as};
 use spherecut_media::probe::probe;
 use spherecut_media::project::project_media;
-use spherecut_playback::{VaapiDrain, vaapi_drain_from_env};
+use spherecut_playback::VaapiDrain;
 use spherecut_sphere::orient::Ypr;
 use spherecut_synth::media::{self, Codec, Spec};
 use spherecut_testkit::control::must_fail;
@@ -54,38 +62,6 @@ fn clip() -> &'static Path {
     })
 }
 
-fn smoke_app(
-    gpu: &spherecut_render::Gpu,
-    rs: &egui_wgpu::RenderState,
-    args: SmokeArgs,
-) -> SpherecutApp {
-    // The drain as with `SPHERECUT_VAAPI_DRAIN` unset.
-    smoke_app_with(gpu, rs, args, vaapi_drain_from_env(|_| None), None)
-}
-
-/// [`smoke_app`] with the VA-API drain `drain` and the gate probe every
-/// `probe`.
-fn smoke_app_with(
-    gpu: &spherecut_render::Gpu,
-    rs: &egui_wgpu::RenderState,
-    args: SmokeArgs,
-    drain: VaapiDrain,
-    probe: Option<Duration>,
-) -> SpherecutApp {
-    let mut parts = common::parts(gpu, Arc::new(FfmpegBackend::new()));
-    parts.settings = Settings {
-        overlay: true,
-        ..Settings::default()
-    };
-    parts.config.vaapi_drain = drain;
-    parts.open = vec![args.clip.clone()];
-    let mut app = SpherecutApp::new(parts);
-    let mut driver = SmokeDriver::new(args, format!("{:?}", rs.target_format));
-    driver.set_gate_probe(probe);
-    app.smoke = Some(driver);
-    app
-}
-
 /// A document of a run as it is by default, on software decode: the
 /// drain named `download`, its block there with nothing drained, and no
 /// probe.
@@ -98,32 +74,6 @@ fn the_default(r: &serde_json::Value) -> bool {
             })
         && r["stages"]["drain"]["samples"] == 0
         && r.get("probe").is_none()
-}
-
-/// `docs/cli-json.md`'s section on the smoke run.
-#[expect(clippy::disallowed_methods, reason = "a test reads the docs")]
-fn smoke_docs() -> String {
-    let all = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/cli-json.md"),
-    )
-    .unwrap();
-    let from = all.find("## `spherecut --smoke").unwrap();
-    let rest = &all[from..];
-    let len = rest[1..].find("\n## ").map_or(rest.len(), |n| n + 1);
-    rest[..len].to_string()
-}
-
-/// The keys of `v`'s objects, and of the objects in them, that `docs`
-/// doesn't name in backquotes.
-fn undocumented(docs: &str, v: &serde_json::Value) -> Vec<String> {
-    let mut missing = Vec::new();
-    for (k, inner) in v.as_object().into_iter().flatten() {
-        if !docs.contains(&format!("`{k}`")) {
-            missing.push(k.clone());
-        }
-        missing.extend(undocumented(docs, inner));
-    }
-    missing
 }
 
 /// Whether `job`, a `[t_s, ms]` of the probe's `over_8ms`, was submitted
@@ -139,14 +89,6 @@ fn run_to_end(h: &mut Harness<'_, SpherecutApp>) {
     common::step_until(h, Duration::from_secs(60), "the smoke run's end", |a| {
         a.smoke.as_ref().unwrap().done()
     });
-}
-
-#[expect(
-    clippy::disallowed_methods,
-    reason = "a test reads the document between steps"
-)]
-fn read_json(path: &Path) -> serde_json::Value {
-    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
 }
 
 #[test]
@@ -166,6 +108,7 @@ fn the_smoke_run_plays_measures_shoots_and_writes() {
         control_ui_waits: false,
         raw_lenses: false,
         yaw: None,
+        seam_drag: None,
     };
     let app = smoke_app(&gpu, &rs, args.clone());
     // 1600 × 1000 pixels: the screenshot comes out 960 × 600.
@@ -371,6 +314,7 @@ fn the_smoke_run_exports_while_it_plays_then_stops_and_waits_for_the_export() {
         control_ui_waits: false,
         raw_lenses: false,
         yaw: None,
+        seam_drag: None,
     };
     let app = smoke_app(&gpu, &rs, args.clone());
     let mut h = common::harness(app, &rs, [960.0, 600.0], 1.0);
@@ -455,6 +399,7 @@ fn the_smoke_run_names_the_drain_and_reports_the_gate_probe() {
         control_ui_waits: false,
         raw_lenses: false,
         yaw: None,
+        seam_drag: None,
     };
     let app = smoke_app_with(
         &gpu,
@@ -548,6 +493,7 @@ fn a_clip_that_cant_open_ends_the_run_with_its_code() {
         control_ui_waits: false,
         raw_lenses: false,
         yaw: None,
+        seam_drag: None,
     };
     let mut h = common::harness(smoke_app(&gpu, &rs, args.clone()), &rs, [800.0, 600.0], 1.0);
     run_to_end(&mut h);
@@ -614,6 +560,7 @@ fn the_smoke_run_plays_a_cameras_lenses_together() {
             control_ui_waits: false,
             raw_lenses: false,
             yaw,
+            seam_drag: None,
         };
         let rs = common::render_state(&gpu);
         let mut h = common::harness(smoke_app(&gpu, &rs, args.clone()), &rs, [800.0, 600.0], 1.0);
@@ -693,56 +640,6 @@ fn the_smoke_run_plays_a_cameras_lenses_together() {
     eprintln!("no yaw: {why}");
 }
 
-/// What a run on [`common::insv_small`] left: its document, the key the
-/// viewer last painted, and the project's first view before the run's
-/// edit turned it, as that edit's undo has it (none without the edit).
-struct InsvRun {
-    doc: serde_json::Value,
-    key: Option<spherecut_app::viewer::DrawKey>,
-    unturned: Option<Orientation>,
-    /// The project as the run left it.
-    project: Project,
-}
-
-/// The run `args` asks for on [`common::insv_small`], to its end in a
-/// window of 960 × 600 points.
-fn insv_run(gpu: &spherecut_render::Gpu, args: &SmokeArgs) -> InsvRun {
-    insv_run_within(gpu, args, Duration::from_secs(60))
-}
-
-/// [`insv_run`], its end waited on for at most `wait`.
-fn insv_run_within(gpu: &spherecut_render::Gpu, args: &SmokeArgs, wait: Duration) -> InsvRun {
-    let rs = common::render_state(gpu);
-    let mut h = common::harness(smoke_app(gpu, &rs, args.clone()), &rs, [960.0, 600.0], 1.0);
-    common::step_until(&mut h, wait, "the smoke run's end", |a| {
-        a.smoke.as_ref().unwrap().done()
-    });
-    assert_eq!(h.state().smoke.as_ref().unwrap().outcome(), Some(&Ok(())));
-    let doc = h.state().state.reframe.doc.as_ref().unwrap();
-    let turn: Vec<_> = doc
-        .history
-        .steps()
-        .iter()
-        .filter(|s| s.label == "Turn the view")
-        .collect();
-    assert!(turn.len() <= 1, "{turn:?}");
-    let unturned = turn.first().map(|s| match &s.inverse[..] {
-        [
-            Edit::SetKey {
-                value: Some(AnyValue::Orientation(Orient::View(o))),
-                ..
-            },
-        ] => *o,
-        other => panic!("the turn's undo is {other:?}"),
-    });
-    InsvRun {
-        doc: read_json(&args.out),
-        key: common::last_drawn(&rs),
-        unturned,
-        project: doc.project.clone(),
-    }
-}
-
 /// Whether `q`, a view's orientation, is `from` turned `deg` in yaw, its
 /// pitch and roll kept.
 fn turned_by(q: glam::DQuat, from: Orientation, deg: f64) -> bool {
@@ -772,14 +669,80 @@ fn turned_by(q: glam::DQuat, from: Orientation, deg: f64) -> bool {
 /// run stitched at every pass, the M3.10 review's R20), and no raw view
 /// at the end, the lenses locked throughout.
 ///
+/// Each run's app is configured as `run` configures the window's
+/// (`spherecut_app::run::configure`), from an environment whose config
+/// home holds a stitch profile marked the camera's default
+/// (`common::mark_smoke_default`): a smoke run has no stitch profile
+/// root, so each project opens with no step of the default's and no
+/// notice of it (the M3.16 review's P4), and no exposure analysis
+/// (`AppState::exposure_on_open` unset).
+///
+/// Then the third run's app is configured again with no smoke run, as
+/// `run` configures a window: it has the root and the default analysis
+/// set, and the small file opened again opens with its default's step
+/// and starts its analysis, which waits at an exposure hold of the
+/// test's (`Controls::exposure_hold`) while the test reads the project
+/// with the default's step alone: clean, the Profile notice offering its
+/// Undo. Released, the analysis lands as one "Exposure match" step on
+/// top of the default's (M3 plan 16's default; DECISIONS D72's window
+/// bullet): the steps the default's and "Exposure match", the project
+/// dirty, the notice's Undo gone. Undone, the default's step is on top
+/// again and its Undo offered. The "no default" check reads a project
+/// whose top step is "Exposure match" as it stood before that step.
+///
 /// Controls: each document given to the other's checks, the first's to
-/// the third's too; the unturned first view given to the yaw's check;
-/// and a key the docs don't name given to the docs' check.
+/// the third's too; the unturned first view given to the yaw's check; a
+/// key the docs don't name given to the docs' check; the third run's
+/// app, before it is configured again, given to the "set with no smoke
+/// run" check; the held phase's one step and clean project given to the
+/// landed phase's checks of two steps and of a dirty project; and the
+/// third run's app configured again with no smoke run, which has the
+/// root and opens the small file again with its default, given to the
+/// "no default" check.
 #[test]
 fn the_smoke_run_plays_a_camera_file_stitched_and_as_raw_lenses() {
     let gpu = common::gpu();
     let dir = common::tmp().join("smoke-insv");
     std::fs::create_dir_all(&dir).unwrap();
+    // The camera's default, marked where the runs' apps would read it if
+    // a smoke run had a stitch profile root; the 3 s twin is the same
+    // camera.
+    let (root, made) = common::mark_smoke_default();
+    let marked = spherecut_camera::profile::default_of(root, &made.camera).unwrap();
+    assert_eq!(
+        marked.map(|l| l.profile.name),
+        Some(common::SMOKE_DEFAULT.to_owned()),
+        "the camera's default"
+    );
+    let long = common::insv_long();
+    let twin = spherecut_media::project::camera_source(
+        spherecut_media::Source::path(long),
+        &probe(long).unwrap(),
+    )
+    .unwrap()
+    .expect("a camera's source");
+    assert_eq!(twin.camera, made.camera, "the 3 s twin's camera");
+    // A project that opened with no default: no step of an apply, no
+    // "Opened with" notice, and as many edits as the run made, its
+    // project at `revision`.
+    let no_default = |revision: u64,
+                      labels: &[String],
+                      notice: Option<&str>,
+                      edits: u64|
+     -> Result<(), String> {
+        let applied: Vec<&String> = labels
+            .iter()
+            .filter(|l| l.starts_with(profile::APPLY_PROFILE))
+            .collect();
+        let opened_with = notice.is_some_and(|w| w.starts_with(profile::OPENED_WITH));
+        if !applied.is_empty() || opened_with {
+            Err(format!("the steps {applied:?}, the notice {notice:?}"))
+        } else if revision != edits {
+            Err(format!("revision {revision}, not {edits}: {labels:?}"))
+        } else {
+            Ok(())
+        }
+    };
     let args = |name: &str, raw_lenses: bool, yaw: Option<f64>| SmokeArgs {
         clip: common::insv_small().to_path_buf(),
         // Of the clip's 1 s: the run's seconds end it, not the clip.
@@ -792,6 +755,7 @@ fn the_smoke_run_plays_a_camera_file_stitched_and_as_raw_lenses() {
         control_ui_waits: false,
         raw_lenses,
         yaw,
+        seam_drag: None,
     };
     let stitched = |r: &serde_json::Value| r["stitched"] == true && r["raw_view"] == false;
     let raw = |r: &serde_json::Value| r["stitched"] == false && r["raw_view"] == true;
@@ -800,8 +764,17 @@ fn the_smoke_run_plays_a_camera_file_stitched_and_as_raw_lenses() {
     // Stitched, the view turned onto the seam.
     let yawed = args("smoke-stitched-yaw90", false, Some(90.0));
     let InsvRun {
-        doc, key, unturned, ..
+        doc,
+        key,
+        unturned,
+        project,
+        labels,
+        profile_notice,
+        ..
     } = insv_run(&gpu, &yawed);
+    if let Err(e) = no_default(project.revision(), &labels, profile_notice.as_deref(), 1) {
+        panic!("the stitched run: {e}");
+    }
     eprintln!("{}", serde_json::to_string_pretty(&doc).unwrap());
     assert_eq!(doc["ok"], true, "{doc}");
     let r = &doc["result"];
@@ -857,9 +830,15 @@ fn the_smoke_run_plays_a_camera_file_stitched_and_as_raw_lenses() {
     let InsvRun {
         doc: lens_doc,
         unturned,
+        project,
+        labels,
+        profile_notice,
         ..
     } = insv_run(&gpu, &lensed);
     assert!(unturned.is_none(), "no yaw, no edit");
+    if let Err(e) = no_default(project.revision(), &labels, profile_notice.as_deref(), 0) {
+        panic!("the raw lenses' run: {e}");
+    }
     assert_eq!(lens_doc["ok"], true, "{lens_doc}");
     let l = &lens_doc["result"];
     eprintln!(
@@ -932,6 +911,159 @@ fn the_smoke_run_plays_a_camera_file_stitched_and_as_raw_lenses() {
     lost_part_way(&lost_doc["result"]).unwrap();
     let why = must_fail("the run stitched throughout", lost_part_way(r));
     eprintln!("stitched throughout: {why}");
+    // The steps below the cursor, the project's revision, whether it is
+    // dirty and the Profile notice's action.
+    let history = |h: &Harness<'_, SpherecutApp>| {
+        let s = &h.state().state;
+        let doc = s.reframe.doc.as_ref().expect("a project");
+        let labels: Vec<String> = doc.history.steps()[..doc.history.cursor()]
+            .iter()
+            .map(|st| st.label.clone())
+            .collect();
+        let action = s.notices.get(&NoticeKind::Profile).and_then(|n| n.action);
+        (labels, doc.project.revision(), doc.dirty(), action)
+    };
+    // The "no default" check of the project as it stood before an
+    // "Exposure match" step on top, if any: a step is one revision.
+    let ended = |h: &Harness<'_, SpherecutApp>| -> Result<(), String> {
+        let (mut labels, mut revision, _, _) = history(h);
+        if labels.last().is_some_and(|l| l == EXPOSURE_STEP) {
+            labels.pop();
+            revision -= 1;
+        }
+        let notice = h
+            .state()
+            .state
+            .notices
+            .get(&NoticeKind::Profile)
+            .map(|n| n.what.as_str());
+        no_default(revision, &labels, notice, 0)
+    };
+    if let Err(e) = ended(&h) {
+        panic!("the run stitched but for a few passes: {e}");
+    }
+
+    // The default analysis: unset on the run's app, which `smoke_app`
+    // configures with its driver, and set once configured with none.
+    let set = |h: &Harness<'_, SpherecutApp>| -> Result<(), String> {
+        if h.state().state.exposure_on_open {
+            Ok(())
+        } else {
+            Err("exposure_on_open unset".into())
+        }
+    };
+    assert!(
+        !h.state().state.exposure_on_open,
+        "a smoke run's app starts no analysis on open"
+    );
+    let why = must_fail("the smoke run's app read as set with no smoke run", set(&h));
+    eprintln!("  control: the smoke run's app: {why}");
+
+    // The control: the same app configured with no smoke run has the
+    // root and the default analysis, and the small file opened again
+    // opens with its default, then starts its analysis, held at an
+    // exposure hold until the test has read the default's step alone.
+    spherecut_app::run::configure(h.state_mut(), None, common::smoke_vars);
+    assert_eq!(
+        h.state().state.profile_root.as_deref(),
+        Some(root.as_path()),
+        "the root with no smoke run"
+    );
+    set(&h).unwrap();
+    let hold = Arc::new(Hold::new());
+    h.state_mut().state.controls.exposure_hold = Some(Arc::clone(&hold));
+    let small = common::insv_small();
+    let s = &mut h.state_mut().state;
+    s.open(small.to_path_buf());
+    if s.reframe.confirm.is_some() {
+        s.answer_confirm(false);
+    }
+    common::step_until(
+        &mut h,
+        wait,
+        "the small file opened again, its analysis held",
+        |a| {
+            a.state.stitched()
+                && a.state
+                    .reframe
+                    .doc
+                    .as_ref()
+                    .is_some_and(|d| d.media().is_some_and(|m| m.path == small))
+                && hold.waiting() == 1
+        },
+    );
+    let (first_labels, _, first_dirty, first_action) = history(&h);
+    assert!(
+        matches!(first_labels.as_slice(), [d] if d.starts_with(profile::APPLY_PROFILE)),
+        "the default's step alone: {first_labels:?}"
+    );
+    assert!(!first_dirty, "clean after the default's step");
+    assert_eq!(first_action, Some(NoticeAction::UndoProfile));
+
+    // Released: the analysis lands as a step of its own on top.
+    hold.release();
+    common::step_until(&mut h, wait, "the small file's analysis", |a| {
+        !pending(&a.state)
+    });
+    // The line read through its words, the Stitch tab brought forward.
+    h.get_by_role_and_label(Role::Button, "Stitch")
+        .click_accesskit();
+    let began = Instant::now();
+    while h.query_by_label(EXPOSURE).is_none() {
+        assert!(began.elapsed() < wait, "no Exposure line within {wait:?}");
+        h.step();
+        common::pace(Duration::from_millis(5));
+    }
+    let line: Vec<String> = h
+        .get_by_label(EXPOSURE)
+        .query_all_by_role(Role::Label)
+        .filter_map(|n| n.accesskit_node().value())
+        .collect();
+    let (labels, _, dirty, action) = history(&h);
+    eprintln!("  insv_small's analysis: the line {line:?}; the steps {labels:?}");
+    let both = |labels: &[String]| -> Result<(), String> {
+        match labels {
+            [d, e] if d.starts_with(profile::APPLY_PROFILE) && e == EXPOSURE_STEP => Ok(()),
+            other => Err(format!("the steps {other:?}")),
+        }
+    };
+    let is_dirty = |dirty: bool| -> Result<(), String> {
+        if dirty {
+            Ok(())
+        } else {
+            Err("the project clean".into())
+        }
+    };
+    let top = h
+        .state()
+        .state
+        .reframe
+        .doc
+        .as_ref()
+        .and_then(|d| d.undo_label());
+    assert_eq!(top.as_deref(), Some(EXPOSURE_STEP), "{line:?}");
+    both(&labels).unwrap();
+    is_dirty(dirty).unwrap();
+    assert_eq!(action, None, "the notice's Undo gone");
+    let why = must_fail("the first phase's steps", both(&first_labels));
+    eprintln!("  control: {why}");
+    let why = must_fail("the first phase's dirty", is_dirty(first_dirty));
+    eprintln!("  control: {why}");
+    let e = must_fail("the small file opened with no smoke run", ended(&h));
+    eprintln!("  control: {e}");
+
+    // The analysis's step undone: the default's on top again, its Undo
+    // offered.
+    h.state_mut().state.undo();
+    common::step_until(&mut h, wait, "the default's step on top again", |a| {
+        let doc = a.state.reframe.doc.as_ref();
+        let action = a
+            .state
+            .notices
+            .get(&NoticeKind::Profile)
+            .and_then(|n| n.action);
+        doc.is_some_and(|d| d.history.cursor() == 1) && action == Some(NoticeAction::UndoProfile)
+    });
 }
 
 /// The watchdog's exit, as a test sees it: the status, on a channel.
@@ -965,6 +1097,7 @@ fn the_watchdog_ends_a_run_whose_window_has_no_pass() {
         control_ui_waits: false,
         raw_lenses: false,
         yaw: None,
+        seam_drag: None,
     };
     let mut d = SmokeDriver::new(args.clone(), "Bgra8UnormSrgb".into());
     let (hook, exited) = exit_hook();
@@ -1005,6 +1138,7 @@ fn the_watchdog_tells_a_hidden_window_from_a_stuck_one() {
         control_ui_waits: false,
         raw_lenses: false,
         yaw: None,
+        seam_drag: None,
     };
     let mut h = common::harness(smoke_app(&gpu, &rs, args.clone()), &rs, [800.0, 600.0], 1.0);
     // One UI pass, then logic alone.
@@ -1058,6 +1192,7 @@ fn the_watchdog_leaves_a_finished_runs_document() {
         control_ui_waits: false,
         raw_lenses: false,
         yaw: None,
+        seam_drag: None,
     };
     let mut h = common::harness(smoke_app(&gpu, &rs, args.clone()), &rs, [800.0, 600.0], 1.0);
     let (hook, exited) = exit_hook();
@@ -1180,6 +1315,7 @@ fn the_smoke_run_exports_a_camera_file_stitched() {
             control_ui_waits: false,
             raw_lenses: false,
             yaw,
+            seam_drag: None,
         }
     };
     let wait = Duration::from_secs(180);

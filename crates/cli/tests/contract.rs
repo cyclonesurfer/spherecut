@@ -814,6 +814,7 @@ fn the_smoke_flags_need_their_output_and_a_display() {
         &["--smoke-control-ui-waits"],
         &["--smoke-raw-lenses"],
         &["--smoke-yaw", "90"],
+        &["--smoke-seam-drag", "0.2"],
     ] {
         let out = run(args);
         needs_smoke(&out).unwrap_or_else(|e| panic!("{args:?}: {e}: {}", text(&out.stderr)));
@@ -851,6 +852,11 @@ fn the_smoke_flags_need_their_output_and_a_display() {
         // A negative yaw is a number, not a flag.
         &["--smoke-yaw", "-90"],
         &["--smoke-yaw", "-90", "--smoke-raw-lenses"],
+        // The seam drag's degrees (M3.13), either way, and beside the
+        // yaw that turns the view onto the seam.
+        &["--smoke-seam-drag", "0.2"],
+        &["--smoke-seam-drag", "-0.2"],
+        &["--smoke-seam-drag", "0.2", "--smoke-yaw", "90"],
     ] {
         let out = with(extra);
         assert!(parses(&out), "{extra:?}: {}", text(&out.stderr));
@@ -866,6 +872,14 @@ fn the_smoke_flags_need_their_output_and_a_display() {
         ("a decoder named nonesuch", ["--smoke-decoder", "nonesuch"]),
         ("a yaw that isn't a number", ["--smoke-yaw", "left"]),
         ("a yaw that isn't finite", ["--smoke-yaw", "inf"]),
+        (
+            "a seam drag that isn't a number",
+            ["--smoke-seam-drag", "up"],
+        ),
+        (
+            "a seam drag that isn't finite",
+            ["--smoke-seam-drag", "inf"],
+        ),
     ] {
         let out = with(&extra);
         must_fail(name, parses(&out));

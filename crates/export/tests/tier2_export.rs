@@ -76,6 +76,15 @@
 //!   hardware adapter against lavapipe's by D32's other-driver rule. The
 //!   tune dropped must miss each cell's floor and the rule.
 //!
+//! Where VA-API encoding is off (`hw::vaapi_encode_off`, D81: on AMD
+//! GPUs, whose VCN 4 hung encoding on Mesa 26.2.7 and Linux 7.3.4), no
+//! test here encodes on VA-API: doctor's encode checks find nothing
+//! working, so the tests that read them skip or leave their rows not
+//! measured; `bench_export_4k30_vaapi`, `bench_export_4k30_from_insv` and
+//! `stitched_export_matches_preview` skip with its reason
+//! (`require_vaapi_encoding`); and rung 4 leaves out its VA-API exports,
+//! saying why.
+//!
 //! The rung 4 and clip 1 tests note each line they print (each export,
 //! each judgement and each control's miss) with `bench::note`, so that
 //! hw-test's report holds them: it runs Tier 2 without `--nocapture`,
@@ -206,6 +215,16 @@ fn node_of(gpu: &Gpu) -> PathBuf {
         device: info.device,
     };
     hw::render_node(Some(&ids), None).path
+}
+
+/// Skips, saying why, where VA-API encoding is off on `gpu`'s node
+/// (`hw::vaapi_encode_off`, D81: AMD GPUs), for a test that asks for
+/// VA-API's encoders by name.
+#[track_caller]
+fn require_vaapi_encoding(gpu: &Gpu) {
+    if let Some(why) = hw::vaapi_encode_off(&node_of(gpu)) {
+        tier2::skip(why);
+    }
 }
 
 /// Doctor's encode checks on `gpu`'s node: the formats whose VA-API
@@ -779,6 +798,7 @@ fn first_lrv(dir: &Path) -> Option<PathBuf> {
 fn bench_export_4k30_vaapi() {
     let clip = tier2::require_perf_clip(&format!("{PERF_5K7_8BIT}.mp4"));
     let gpu = hardware_gpu();
+    require_vaapi_encoding(&gpu);
     bench::note(format!("export on {}", gpu.caps.info.name));
     let scratch = Scratch::new("tier2-bench-4k30");
     let ten = first(Time::from_secs(10));
@@ -2186,6 +2206,7 @@ const EIGHT_K_ROW: &str = "export 4k30 from insv 8k30 h264_vaapi high";
 #[ignore = "tier2: needs a GPU with VA-API encode, Vulkan Video, the X5 samples and hw-test's perf clips"]
 fn bench_export_4k30_from_insv() {
     let gpu = hardware_gpu();
+    require_vaapi_encoding(&gpu);
     let five_k = tier2::require_perf_clip(&format!("{}.insv", synth::PERF_PAIR_2880_2997));
     let clip8 = tier2::samples_dir()
         .ok_or_else(|| "no samples folder".to_owned())
@@ -2467,6 +2488,7 @@ fn reference_rig(master: &Path, report: &ProbeReport) -> Rig {
 #[ignore = "tier2: needs a GPU with VA-API encode, Vulkan Video and the X5 samples"]
 fn stitched_export_matches_preview() {
     let gpu = hardware_gpu();
+    require_vaapi_encoding(&gpu);
     let clip1 = samples::role("clip1_8k30");
     let adapter = gpu.caps.info.name.clone();
     let report = probe::probe(&clip1).unwrap();
@@ -2660,6 +2682,49 @@ fn by_the_other_driver_rule(got: &Image, want: &Image) -> (OtherDriver, Result<(
     (d, verdict)
 }
 
+/// A miss of the other-driver rule kept to look at: `got` (on
+/// `adapter`) and `want` (lavapipe's) as binary PPMs in a folder of this
+/// binary's under `CARGO_TARGET_TMPDIR`, their paths printed, with the
+/// first pixels more than 4 LSB apart and how many such pixels each
+/// tenth of the rows holds.
+fn keep_apart(name: &str, adapter: &str, got: &Image, want: &Image) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("other-driver");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (side, still) in [("hw", got), ("lavapipe", want)] {
+        let Pixels::Rgb8(rgb) = &still.pixels else {
+            panic!("an 8-bit still")
+        };
+        let mut ppm = format!("P6\n{} {}\n255\n", still.width, still.height).into_bytes();
+        ppm.extend_from_slice(rgb);
+        let to = dir.join(format!("{name}-{side}.ppm"));
+        std::fs::write(&to, ppm).unwrap();
+        say(&format!(
+            "kept {} ({side}{})",
+            to.display(),
+            if side == "hw" {
+                format!(", {adapter}")
+            } else {
+                String::new()
+            }
+        ));
+    }
+    let (g, w) = (rgb_view(got), rgb_view(want));
+    let past = compare::diff_stats(g, w, 4.5 / 255.0).unwrap();
+    let mut bands = [0usize; 10];
+    for y in 0..g.height {
+        for x in 0..g.width {
+            let (p, q) = (g.rgb(x, y), w.rgb(x, y));
+            if (0..3).any(|c| compare::sample_diff(p[c], q[c]) > 4.5 / 255.0) {
+                bands[y * 10 / g.height] += 1;
+            }
+        }
+    }
+    say(&format!(
+        "{name}: {} pixels past 4 LSB of {}x{}, the first {:?}; by tenths of the rows {bands:?}",
+        past.count_over, g.width, g.height, past.over
+    ));
+}
+
 /// The still of `project`'s first frame on `gpu`: `render_blurred` of
 /// the pair of `lenses`' first frames stitched through `rig` with
 /// `gains` read at lens 0's time, through the frame's one view, 8-bit
@@ -2838,8 +2903,19 @@ fn rung4_on_the_hardware_adapter() {
         ));
     }
     // (iii) each output through h264_vaapi and hevc_vaapi, at M2's Tier
-    // 2 floors.
-    for (look, output) in [("flat", SQUARE), ("360", SPHERE)] {
+    // 2 floors, where VA-API encoding is on (D81).
+    let encoding_off = hw::vaapi_encode_off(&node_of(&hw));
+    if let Some(why) = &encoding_off {
+        say(&format!(
+            "rung 4 the VA-API exports on {adapter}: not run, {why}"
+        ));
+    }
+    let vaapi_outputs = if encoding_off.is_some() {
+        Vec::new()
+    } else {
+        vec![("flat", SQUARE), ("360", SPHERE)]
+    };
+    for (look, output) in vaapi_outputs {
         for (encoder, codec, floor) in [
             ("h264_vaapi", Codec::H264, H264_VAAPI_FLOOR),
             ("hevc_vaapi", Codec::Hevc, HEVC_VAAPI_FLOOR),
@@ -2865,6 +2941,7 @@ fn rung4_on_the_hardware_adapter() {
             .map_or(String::new(), |why| format!(": fails the rule ({why})"))
     ));
     if let Err(why) = verdict {
+        keep_apart("rung4-first-pair", &adapter, &got, &want);
         failed.push(format!(
             "the first pair's still on {adapter} against lavapipe's: {why}"
         ));
