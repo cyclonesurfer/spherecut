@@ -105,9 +105,9 @@
 //!   (`reference_rig`), on an export of a small camera file whose rig
 //!   turns, against the whole file judged at once, with controls.
 //! - `the_rule_across_drivers_fails_on_each_of_its_arms`: rung 4's
-//!   still judge (`across_drivers`, D86's rule) on copies of a still that
-//!   fail each of its four arms alone, and on stills of lens B yawed 1°
-//!   and 0.05°.
+//!   still judge (`across_drivers`, D86's rule) on copies of a still of
+//!   the small turning camera file (not rung 4's fixture) that fail each
+//!   of its four arms alone, and on stills of lens B yawed 1° and 0.05°.
 //! - `the_f095_row_runs_where_doctor_finds_vulkan_video_decoding`: F095's
 //!   row's gate (`vulkan_decodes`) on made-up decode checks, with a
 //!   control for each way doctor can find Vulkan Video doesn't decode.

@@ -5225,14 +5225,15 @@ to 3.93 s, `dfish_views` 3.67 to 3.86 s, and rung 2's module 5.57 to
 5.64 s, its five renders now beside four tests of its rule and its
 ledger.
 
-*Updated 2026-12-11 by D86:* the other-driver rule stays this entry's
-for two builds of one driver: the goldens on the host's llvmpipe,
-`rung2_on_radv` (which passes on RADV) and the stored PNGs. Rung 4's and
-rung 5's hardware tests, which hold a hardware adapter's still to
-lavapipe's, take D86's rule across driver families instead
-(`spherecut_render::compare::AcrossDrivers`): on odin's RX 7600 both
-missed this rule by texture filtering in the seam's overlap, 18 and 102
-pixels past 4 LSB.
+*Updated 2026-12-11 by D86:* the other-driver rule stays where it
+holds: the goldens on the host's llvmpipe, the stored PNGs, and
+`rung2_on_radv`, which holds RADV's pictures to lavapipe's by it and
+keeps it. Rung 4's and rung 5's hardware tests, which hold a hardware
+adapter's still to lavapipe's, take D86's rule across driver families
+instead (`spherecut_render::compare::AcrossDrivers`): their fixtures
+put a checkerboard's sharpest edges in the seam's overlap, and there
+odin's RX 7600 missed this rule by texture filtering, 18 and 102 pixels
+past 4 LSB.
 
 ## D33. View conventions
 
@@ -16263,63 +16264,84 @@ What, in two parts.
    48 dB, SSIM at least 0.995 (both D32's), at most 0.1 % of the
    pixels with a channel more than 4 LSB off (whole steps: the
    threshold is 4.5/255, as M3.11 found it must be), and no channel
-   more than 12 LSB off. A miss keeps both pictures (since 4624000).
-   Each hardware test also requires its adapter's still with lens B
-   turned 0.05° (rung 4 in yaw, rung 5 in pitch) to fail the rule, so
-   the rule's reach is shown on the adapter it judges.
+   more than 12 LSB off. A number that isn't one (NaN) misses its arm.
+   A miss keeps both pictures (since 4624000). Each hardware test also
+   requires its adapter's still with lens B turned 0.05° (rung 4 in
+   yaw, rung 5 in pitch) to fail the rule against lavapipe's, so the
+   rule's reach is shown on the adapter it judges; the app's Tier 1
+   rung 5 test does the same on lavapipe.
 
 2. **H7's CLI and agents files, by their pictures.** H7 (the CLI's and
    agents' renders of clip 8's whole clip, flat at yaw 90 and 360, on
    odin) held the two files of one project to be one file byte for
-   byte. Now they are compared with agents' `compare`: the CLI's file
-   `against_file` the agents', `count` 24 and then `times` for those a
-   partial answer leaves, must read at least 40 dB and an SSIM of 0.98
-   at every time (equal bytes pass outright); and each file against its
-   project (`against_project`, the same times) must read above 40 dB
-   at every time, its SSIM recorded. The export's rate cap stays as it
-   is.
+   byte. Now they are compared with agents' `compare` at 24 frames
+   spread over the clip, given as `times` (frame ⌊(2i + 1)·n/48⌋ for
+   i from 0 to 23 of the clip's n frames, `"Nf"`), and again at those
+   a partial answer leaves out: the CLI's file `against_file` the
+   agents' must read at least 40 dB of luma PSNR at every time (equal
+   bytes pass outright), and each file against its project
+   (`against_project`) above 40 dB at every time. SSIM is recorded in
+   both, not held. The export's rate cap stays as it is.
 
-Why. (1) D32's rule (4 pixels past 4 LSB, none past 8) was set for two
-builds of lavapipe, where a pixel moves only where a build rounds
-differently. Two driver families filter texels with different
-precision, and at a checkerboard's sharpest edges in a seam's overlap
-that moves a share of the pixels, not a count: on odin's RX 7600 (RADV,
-Mesa 26.2.7) against lavapipe, rung 4's still put 18 of 1,166,400
-pixels past 4 LSB (0.0015 %, the largest 6, PSNR 61.20 dB; by LSB 0:
-1,117,463, 1: 44,729, 2: 3,159, 3: 808, 4: 223, 5: 17, 6: 1) and rung
-5's view 102 of 284,130 (0.0359 %, the largest 8, PSNR 57.32 dB, SSIM
-0.99987; 5: 77, 6: 22, 7: 2, 8: 1), each 0 past 1 LSB against its own
-adapter, and every off pixel in the overlap where the gradient is above
-its 90th percentile. The share's bound is about 2.8 times rung 5's, and
-the largest 1.5 times its 8. The rule's reach, measured on lavapipe by
-turning lens B of each fixture: on rung 4's still (export's arm test)
-D32's rule fails 0.02° in yaw and pitch and 0.01° in roll, and this
-rule fails 0.05° on every axis (yaw: 1.75 % past 4 LSB, the largest 12,
-PSNR 47.13 dB; pitch 0.34 %, 9; roll 3.79 %, 16) and keeps roll 0.02°
-(0.0709 %, 7); on rung 5's (the app's Tier 1 fixture) this rule fails
-yaw and roll at 0.02° (0.2555 %, 9; 0.636 %, 11) and pitch at 0.05°
-(0.94 %, 12), and keeps pitch 0.02° (PSNR 57.32 dB, 0.0079 %, 6). So two
-families' filtering differs by about what a lens turned 0.01° to 0.02°
-moves, and a turn of 0.05° is still caught. (2) libx264 with the
-export's cap (`maxrate` 1.5 times the preset's bitrate, `bufsize`
-twice that) and frame threads makes rate choices that hang on its
-threads' timing: on odin three 360 exports of clip 8 differed pairwise
-in 60 to 118 of 150 frames, whole GOPs equal, and three pinned to one
-CPU were one file; plain FFmpeg shows the same on one input. Decode and
-render repeat exactly (`spherecut frame --project` three times
-identical; flat files identical while the cap doesn't bind). On the
-cloud box two runs of one input under a tighter cap (30 Mb/s on
-3840 × 1920, 60 frames) differ in 47 frames, at worst 43.68 dB and an
-SSIM of 0.98428 by `compare`; uncapped against capped, 43.97 dB and
-0.98489. Odin's CLI and agents 360 files differed in 385 of 966 frames
-at 49.2 dB on average. A file of the wrong frames, or of another
-project, reads about 30 dB or less (D59). Against the project, clip 8's
-360 at High reads 41.26 dB and an SSIM of 0.96957 at frame 1 on
-lavapipe (D59's note of this date), so SSIM against the project can't
-be held at 0.98 there; PSNR above 40 can.
+Why. (1) D32's rule (4 pixels past 4 LSB, none past 8) holds the
+goldens on another llvmpipe build and rung 2 on RADV, which keeps it.
+Rung 4's and rung 5's fixtures put a checkerboard's sharpest edges in a
+seam's overlap, where two driver families filter texels with different
+precision, and there it moves a share of the pixels, not a count: on
+odin's RX 7600 (RADV, Mesa 26.2.7) against lavapipe, rung 4's still put
+18 of 1,166,400 pixels past 4 LSB (0.0015 %, the largest 6, PSNR
+61.20 dB; by LSB 0: 1,117,463, 1: 44,729, 2: 3,159, 3: 808, 4: 223,
+5: 17, 6: 1) and rung 5's view 102 of 284,130 (0.0359 %, the largest 8,
+PSNR 57.32 dB, SSIM 0.99987; 5: 77, 6: 22, 7: 2, 8: 1), rung 5's view 0
+past 1 LSB against its own adapter, and every off pixel in the overlap
+where the gradient is above its 90th percentile. The share's bound is
+about 2.8 times rung 5's and 65 times rung 4's, and the largest 1.5
+times rung 5's 8. The rule's reach, measured on lavapipe by turning
+lens B of each fixture against its untouched still, in yaw, pitch and
+roll:
+
+| Turn | rung 4's still (`stitch_fixture`, 1,166,400 px) | rung 5's view (226,611 px) |
+|---|---|---|
+| 0.01° | 0.0031 %, 0.0001 %, 0.0579 % (largest 6, 5, 8): keeps | 0.0009 %, 0.0004 %, 0.0119 % (5, 6, 6): keeps |
+| 0.02° | 0.583 %, 0.0512 %, 1.806 % (11, 7, 12): yaw and roll fail | 0.256 %, 0.0079 %, 0.636 % (9, 6, 11): yaw and roll fail |
+| 0.05° | 5.16 %, 3.01 %, 5.80 % (23, 15, 29): fails | 3.69 %, 0.94 %, 3.68 % (17, 12, 25): fails |
+
+(the share past 4 LSB in yaw, pitch and roll; rung 5's pitch 0.02°
+reads 57.32 dB, by chance odin's own number). D32's rule fails a turn
+of 0.01° in yaw (36 pixels) and roll (675) on rung 4's still, 0.01° in
+roll (27) and 0.02° in pitch (18) on rung 5's, and keeps 0.01° in pitch
+on both. The export's arm test, on the small turning camera file's
+still (1,166,400 pixels), fails 0.05° in yaw (1.75 %, the largest 12,
+PSNR 47.13 dB), pitch (0.34 %, 9) and roll (3.79 %, 16) and keeps roll
+0.02° (0.0709 %, 7). So two families' filtering differs by about what
+a lens turned 0.01° to 0.02° moves, and a turn of 0.05° is caught on
+every axis of all three stills: the hardware controls' turns (rung 4
+yawed, 5.16 %; rung 5 pitched, 0.94 %) clear the bound by 50 and 9
+times. (2) libx264 with the export's cap (`maxrate` 1.5 times the
+preset's bitrate, `bufsize` twice that) and frame threads makes rate
+choices that hang on its threads' timing: on odin three 360 exports of
+clip 8 differed pairwise in 60 to 118 of 150 frames, whole GOPs equal,
+and three pinned to one CPU were one file; plain FFmpeg shows the same
+on one input. Decode and render repeat exactly (`spherecut frame
+--project` three times identical; flat files identical while the cap
+doesn't bind). Odin's CLI and agents 360 files at 03916c5 differed in
+385 of 966 frames, at 49.2 dB on average and 41.63 dB of luma PSNR at
+worst (frame 961; 80 frames under 44 dB; FFmpeg's `psnr` filter, PR
+42's `h7-03916c5/cli-vs-agents-360-psnr.log`), the last GOP the worst;
+no SSIM was recorded there. On the cloud box two runs of one input
+under a tighter cap (30 Mb/s on 3840 × 1920, 60 frames) differ in 47
+frames, at worst 43.68 dB and an SSIM of 0.98428 by `compare`;
+uncapped against capped, 43.97 dB and 0.98489. A file of the wrong
+frames, or of another project, reads about 30 dB or less (D59).
+Against the project, clip 8's 360 at High reads 41.26 dB and an SSIM of
+0.96957 at frame 1 on lavapipe (D59's note of this date). So 40 dB
+holds both comparisons with a margin of 1.3 to 1.6 dB at their worst
+and stays 10 dB above the wrong frames, while no SSIM bound has
+measurements behind it on odin. Explicit `times` because a partial
+answer lists only the times it measured, not those `count` planned.
 
 Considered: D32's rule loosened for every GPU comparison (rejected: the
-goldens and `rung2_on_radv` pass it, and loosening a bar that holds
+goldens and `rung2_on_radv` keep it, and loosening a bar that holds
 gives up reach for nothing); a count of pixels per megapixel (rejected:
 the off pixels follow the seam's length and the checker's edges, not
 the picture's area, and a share is what odin measured); blessing a
@@ -16329,15 +16351,19 @@ rung would hold a driver to itself, not to the reference's driver);
 (rejected: nothing in x264 promises it, it took five times as long,
 and Pat's exports run threaded); `-threads 1` or no cap in the export
 (rejected: the cap bounds the file's rate, amendment 2's item 24, and
-one thread is five to seven times slower); holding each file against
-its project at agents' 0.98 (rejected by the numbers above).
+one thread is five to seven times slower); holding SSIM at agents'
+0.98, between the files or against the project (rejected: against the
+project clip 8 reads 0.96957 at frame 1, and between odin's files
+nothing measured it where PSNR fell to 41.63 dB).
 
 Revisit if: a sound hardware run fails either rung by the share or the
 largest (a driver whose filtering differs more: measure its histogram
 against odin's before moving a bound); a 0.05° turn passes on some
-adapter (the reach is gone there); H7's two files read under 40 dB or
-0.98 at a time where neither file's frame is wrong (look at both against
-the project); or the export's encoder settings change.
+adapter (the reach is gone there); H7's two files read under 40 dB at a
+time where neither file's frame is wrong against the project (look at
+both against it), or odin's first H7 run under this rule records an
+SSIM that would make a bound worth holding; or the export's encoder
+settings change.
 
 ## D100. M4's maths in a crate of its own, and the IMU read by our own code
 

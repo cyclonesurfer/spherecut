@@ -8397,7 +8397,8 @@ plan amendment 20 records what it settled.
 - **Rung 4 and rung 5 on hardware: one rule across driver families.**
   odin's RX 7600 missed D32's other-driver rule (4 pixels past 4 LSB,
   none past 8) against lavapipe in both tests, by texture filtering in
-  the seam's overlap: rung 4's first pair 18 of 1,166,400 pixels past
+  the seam's overlap, where both fixtures put a checkerboard's sharpest
+  edges (rung 2 on RADV keeps D32's rule): rung 4's first pair 18 of 1,166,400 pixels past
   4 LSB (0.0015 %, the largest 6), rung 5 102 of 284,130 (0.0359 %, the
   largest 8). `spherecut_render::compare::AcrossDrivers` now holds a
   hardware adapter's still to lavapipe's in both tests: PSNR at least
@@ -8409,28 +8410,40 @@ plan amendment 20 records what it settled.
   rung 5 in pitch), which must fail the rule beside the tune-dropped
   control, and the app's Tier 1 rung 5 test does the same on lavapipe:
   50.93 dB, 2,130 of 226,611 pixels past 4 LSB (0.94 %), the largest 12,
-  failing; it runs in 3.3 to 3.4 s. The export's arm test
+  failing; it runs in 3.3 to 4.9 s. The export's arm test
   (`the_rule_across_drivers_fails_on_each_of_its_arms`, in the heavy
-  set) holds the bounds exactly: 1,166 pixels at +5 with one at +12
-  keep the rule; 1,167 at +5, one at +13, every pixel +4 (36.09 dB) and
+  set), on the small turning camera file's still: 1,166 pixels at +5
+  with one at +12 keep the rule; 1,167 at +5, one at +13, every pixel +4 (36.09 dB) and
   every pixel 1 LSB by turns (SSIM 0.98691) each fail one arm; lens B
   yawed 1° (25.34 dB, 20.17 %) and 0.05° (47.13 dB, 1.75 %, the largest
-  12) fail. The render crate's unit test fails on each arm alone, and
-  five faults planted in the rule (`>=` on the share or on the largest,
-  a threshold of 4.0/255, the share's arm or SSIM's arm taken out) each
-  failed it. Measured on lavapipe by turning lens B, D32's rule fails a
-  turn of 0.01° to 0.02°, and this one fails 0.05° on every axis of
-  rung 4's still and keeps roll 0.02°; two families' filtering differs
-  by about what a turn of 0.01° to 0.02° moves. The hardware tests are
-  Tier 2 and wait for odin's rerun.
+  12) fail. The render crate's unit test holds the bounds to the pixel
+  (20 of 20,000 keep, 21 fail) and fails on each arm alone, a PSNR just
+  under 48 dB (47.88) and NaNs among them, with its 12 LSB pixel at a
+  value where f64 rounds the difference above 12; nine faults planted in
+  the rule (`>=` on the share or on the largest, a threshold of
+  4.0/255, the share's or SSIM's arm taken out, the largest unrounded, a
+  PSNR bound of 40, NaN let through either way) each failed it. Measured
+  on lavapipe by turning lens B on each fixture: a turn of 0.05° fails
+  this rule on every axis of rung 4's still, rung 5's view and the arm
+  test's still, and 0.02° in yaw or roll on rung 4's and rung 5's;
+  0.02° in pitch and every 0.01° keep it, while D32's rule fails 0.01°
+  in roll on both and 0.02° in pitch (D86's table). Two families'
+  filtering differs by about what a turn of 0.01° to 0.02° moves; the
+  hardware controls' turns read 5.16 % (rung 4) and 0.94 % (rung 5)
+  against the 0.1 % bound. The hardware tests are Tier 2 and wait for
+  odin's rerun.
 - **H7 by pictures.** A 360 export isn't the same file twice wherever
   libx264's capped rate control binds (Known issues), so H7 no longer
-  holds the CLI's and agents' files to be one byte for byte. The CLI's
-  file is held against the agents' with agents' `compare`
-  (`against_file`, `count` 24, then `times` for any times a partial
-  answer leaves) at 40 dB and an SSIM of 0.98 at every time, equal
-  bytes passing outright, and each file against its project above
-  40 dB at every time, its SSIM recorded. The cap stays. On the cloud
+  holds the CLI's and agents' files to be one byte for byte. They are
+  compared with agents' `compare` at 24 frames spread over the clip,
+  named in `times` (a partial answer lists only the times it measured,
+  so they are asked for again by name): the CLI's file `against_file`
+  the agents' at 40 dB of luma PSNR at every time, equal bytes passing
+  outright, and each file against its project above 40 dB at every
+  time; SSIM is recorded in both, not held. Odin's two 360 files at
+  03916c5 read 41.63 dB at worst (frame 961, the last GOP; 80 of 966
+  frames under 44 dB; PR #42's FFmpeg log), with no SSIM measured. The
+  cap stays. On the cloud
   box clip 8's first 2 s at 360 3840 × 1920 from the CLI (60.8 s) and
   agents (59.8 s) were one file byte for byte, as lavapipe's slow render
   leaves x264's threads little overlap; against the project at High
@@ -11086,7 +11099,8 @@ each slice's merge sweeps the list.
   49.2 dB on average); and plan amendment 13's "the three flat files
   are one file byte for byte" holds only while the cap doesn't bind. Decode and render
   repeat exactly. Since 2026-12-11 H7 compares the two files by their
-  pictures, the cap kept (D86); odin owes H7's rerun under that rule.
+  pictures at 40 dB, SSIM recorded, the cap kept (D86); odin owes H7's
+  rerun under that rule.
   (as of 2026-12-11)
 - The 360 codec depends on the surface: the window's `set_output` makes
   the codec follow the output's kind (HEVC for 360), agents'

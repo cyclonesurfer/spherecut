@@ -586,17 +586,20 @@ pub fn ssim_plane(a: Plane<'_>, b: Plane<'_>) -> Result<f64, Mismatch> {
 /// more than 4 LSB off, and none more than [`AcrossDrivers::LARGEST_LSB`]
 /// off.
 ///
-/// D32's other-driver rule, for two builds of one driver (lavapipe's),
-/// allows 4 pixels past 4 LSB and 8 LSB at most. Two families filter
-/// texels with different precision, and at a checkerboard's sharpest
-/// edges in a seam's overlap that moves a share of the pixels, not a
-/// count: on odin's RX 7600 (RADV) against lavapipe rung 4's still put
-/// 18 of 1,166,400 pixels past 4 LSB (the largest 6) and rung 5's view
-/// 102 of 284,130 (the largest 8), each 0 past 1 LSB against its own
-/// adapter. A lens turned 0.05° in yaw, pitch or roll fails this rule on
-/// either fixture, and 0.02° in yaw or roll on rung 5's (DECISIONS.md,
-/// D86, for the sweep); D32's rule fails 0.02° everywhere, which is
-/// about what two families' filtering differs by.
+/// D32's other-driver rule allows 4 pixels past 4 LSB and 8 LSB at most;
+/// the goldens on another llvmpipe build and rung 2 on RADV keep it.
+/// Rung 4's and rung 5's fixtures put a checkerboard's sharpest edges in
+/// the seam's overlap, where two families filter texels with different
+/// precision, and there it moves a share of the pixels, not a count: on
+/// odin's RX 7600 (RADV) against lavapipe rung 4's still put 18 of
+/// 1,166,400 pixels past 4 LSB (the largest 6) and rung 5's view 102 of
+/// 284,130 (the largest 8), and rung 5's view was 0 past 1 LSB against
+/// its own adapter. On lavapipe a lens turned 0.05° in yaw, pitch or
+/// roll fails this rule on both fixtures, and so does 0.02° in yaw or
+/// roll; 0.02° in pitch and every 0.01° keep it. D32's rule fails 0.01°
+/// in roll on both and 0.02° in pitch on both (DECISIONS.md, D86, for the
+/// sweep): two families' filtering differs by about what a turn of
+/// 0.01° to 0.02° moves.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AcrossDrivers {
     /// PSNR over RGB, dB (infinite for equal pictures).
@@ -619,7 +622,7 @@ impl AcrossDrivers {
     /// The least SSIM, as D32's rule has it.
     pub const SSIM: f64 = 0.995;
     /// The most pixels past 4 LSB, as a share of the picture's: one in a
-    /// thousand, about 2.8 times rung 5's on odin.
+    /// thousand, about 2.8 times rung 5's on odin and 65 times rung 4's.
     pub const SHARE_PAST_4: f64 = 0.001;
     /// The most any channel may be off, in 8-bit steps: rung 5's largest
     /// on odin was 8, with 22 pixels at 6, 2 at 7 and 1 at 8.
@@ -650,25 +653,31 @@ impl AcrossDrivers {
     }
 
     /// The rule's verdict: each arm missed, in words naming it, joined by
-    /// "; ".
+    /// "; ". A number that isn't one (NaN, as the share of no pixels is)
+    /// misses its arm.
     pub fn verdict(&self) -> Result<(), String> {
+        let under = |x: f64, least: f64| x.is_nan() || x < least;
+        let over = |x: f64, most: f64| x.is_nan() || x > most;
         let fails: Vec<String> = [
-            (self.psnr < Self::PSNR_DB)
+            under(self.psnr, Self::PSNR_DB)
                 .then(|| format!("PSNR {:.2} dB under {}", self.psnr, Self::PSNR_DB)),
-            (self.ssim < Self::SSIM).then(|| format!("SSIM {:.5} under {}", self.ssim, Self::SSIM)),
-            (self.share_past_4() > Self::SHARE_PAST_4).then(|| {
+            under(self.ssim, Self::SSIM)
+                .then(|| format!("SSIM {:.5} under {}", self.ssim, Self::SSIM)),
+            over(self.share_past_4(), Self::SHARE_PAST_4).then(|| {
                 format!(
-                    "{} pixels more than 4 LSB off, {:.4}% of the picture, over {}%",
+                    "{} pixels more than 4 LSB off, {:.5}% of the picture, over {}%",
                     self.past_4,
                     100.0 * self.share_past_4(),
                     100.0 * Self::SHARE_PAST_4
                 )
             }),
-            (self.largest_lsb > Self::LARGEST_LSB).then(|| {
+            over(self.largest_lsb, Self::LARGEST_LSB).then(|| {
+                let at = self
+                    .worst
+                    .map_or(String::new(), |(x, y)| format!(" at ({x}, {y})"));
                 format!(
-                    "{:.0} LSB off at {:?}, over {}",
+                    "{:.0} LSB off{at}, over {}",
                     self.largest_lsb,
-                    self.worst,
                     Self::LARGEST_LSB
                 )
             }),
@@ -688,7 +697,7 @@ impl fmt::Display for AcrossDrivers {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "PSNR {:.2} dB, SSIM {:.5}, {} of {} pixels more than 4 LSB off ({:.4}%), \
+            "PSNR {:.2} dB, SSIM {:.5}, {} of {} pixels more than 4 LSB off ({:.5}%), \
              the largest {:.0} LSB",
             self.psnr,
             self.ssim,
@@ -1743,13 +1752,17 @@ mod tests {
 
     /// D86's rule ([`AcrossDrivers`]) on [`ramp`], 20,000 pixels: the
     /// picture against itself keeps it, and so does a copy at its bounds
-    /// (20 pixels 5 LSB off, 0.1% of them, one of the 20 off by 12).
+    /// (20 pixels 5 LSB off, 0.1% of them, one of the 20 off by 12, at
+    /// value 128, where `(v + 12) / 255 - v / 255` comes out above
+    /// `12 / 255` in f64, so the largest must be rounded to keep it).
     /// Every channel 4 LSB up counts no pixel past 4 LSB, whole steps
     /// counted (its control, 5 LSB up, counts them all), and fails on
     /// PSNR alone (36.09 dB). Each other arm fails alone too, its words
-    /// naming it and no other: 21 pixels 5 LSB off (the share), one pixel
-    /// 13 LSB off (the largest), every pixel 1 LSB off by turns (SSIM
-    /// under 0.995 at a PSNR of 48.13 dB). Pictures of two sizes don't
+    /// naming it and no other: every pixel 1 LSB up and 400 of them 2
+    /// (PSNR 47.88 dB, just under 48), 21 pixels 5 LSB off (the share),
+    /// one pixel 13 LSB off (the largest), every pixel 1 LSB off by turns
+    /// (SSIM under 0.995 at a PSNR of 48.13 dB). Numbers that aren't
+    /// (no pixels, a NaN PSNR or SSIM) fail. Pictures of two sizes don't
     /// compare.
     #[test]
     fn the_rule_across_drivers_fails_on_each_arm_alone() {
@@ -1765,7 +1778,8 @@ mod tests {
         assert_eq!((same.past_4, same.largest_lsb, same.worst), (0, 0.0, None));
         assert!(same.psnr.is_infinite(), "{same}");
 
-        let edge = moved(&moved(&want, 0..19, 5, false), 19..20, 12, false);
+        assert_eq!(want[3 * 64], 128, "the 12 LSB pixel's value");
+        let edge = moved(&moved(&want, 0..19, 5, false), 64..65, 12, false);
         let d = of(&edge);
         d.verdict()
             .unwrap_or_else(|why| panic!("at the rule's bounds: {d}: {why}"));
@@ -1790,6 +1804,14 @@ mod tests {
             &moved(&want, 0..pixels, 4, false),
             "PSNR",
         );
+        let low = moved(&moved(&want, 0..pixels, 1, false), 0..400, 1, false);
+        let d = of(&low);
+        assert!(d.psnr < AcrossDrivers::PSNR_DB && d.psnr > 47.8, "{d}");
+        arm(
+            "every pixel 1 LSB up and 400 of them 2 keep the rule",
+            &low,
+            "PSNR",
+        );
         arm(
             "21 pixels 5 LSB off keep the rule",
             &moved(&want, 0..21, 5, false),
@@ -1808,6 +1830,20 @@ mod tests {
             &turns,
             "SSIM",
         );
+
+        for odd in [
+            AcrossDrivers { pixels: 0, ..same },
+            AcrossDrivers {
+                psnr: f64::NAN,
+                ..same
+            },
+            AcrossDrivers {
+                ssim: f64::NAN,
+                ..same
+            },
+        ] {
+            must_fail(&format!("{odd:?} keeps the rule"), odd.verdict());
+        }
 
         let small = vec![128u8; 3 * 199 * 100];
         assert!(AcrossDrivers::of(View::new(199, 100, 3, &small), view(&want)).is_err());

@@ -3255,21 +3255,25 @@ or find the symbol); an amendment's are at its own date.*
       `rung5_on_the_hardware_adapter` hold the hardware adapter's still to lavapipe's by D86's
       rule across driver families, `spherecut_render::compare::AcrossDrivers`, in place of D32's
       other-driver rule: PSNR at least 48 dB, SSIM at least 0.995, at most 0.1 % of the pixels
-      with a channel past 4 LSB (counted at whole steps) and no channel past 12 LSB. Each still
-      holds within 1 LSB of its own adapter as before. Each test's control on the adapter, lens B
-      turned 0.05° (rung 4 in yaw, rung 5 in pitch), must fail the rule beside the tune-dropped
-      control, and the app's Tier 1 rung 5 test takes the same turned control on lavapipe
-      (50.93 dB, 0.94 % past 4 LSB, the largest 12: it fails). Rung 2 on RADV, the goldens and
-      the stored pictures keep D32's rule. On odin both hardware tests missed D32's rule by
-      texture filtering in the seam's overlap (18 and 102 pixels past 4 LSB) and keep D86's
-      bounds by about 2.8 times on the share; odin owes the rerun under D86.
+      with a channel past 4 LSB (counted at whole steps) and no channel past 12 LSB. Rung 5's
+      view still holds within 1 LSB of its own adapter's still as before. Each test's control on
+      the adapter, lens B turned 0.05° (rung 4 in yaw, rung 5 in pitch), must fail the rule
+      beside the tune-dropped control, and the app's Tier 1 rung 5 test takes the same turned
+      control on lavapipe (50.93 dB, 0.94 % past 4 LSB, the largest 12: it fails). Rung 2 on
+      RADV, the goldens and the stored pictures keep D32's rule. On odin both hardware tests
+      missed D32's rule by texture filtering in the seam's overlap (18 and 102 pixels past
+      4 LSB), where rung 4's and rung 5's checkerboard edges cross it, and keep D86's bounds by
+      at least 2.8 times on the share (rung 5; rung 4 by 65); odin owes the rerun under D86.
     - **H7 by pictures (amendment 13's "What Pat sees"; D59, D86).** H7 no longer holds the CLI's
-      and agents' files of one project to be one file byte for byte. The CLI's file is held
-      against the agents' with agents' `compare` (`against_file`, `count` 24, then `times` for
-      any times a partial answer leaves): at least 40 dB and an SSIM of 0.98 at every time, equal
-      bytes passing outright; and each file against its project (`against_project`, the same
-      times) above 40 dB at every time, its SSIM recorded, not held. The export's rate cap
-      (crf 18, `maxrate` 1.5 times the preset's bitrate, `bufsize` twice that; item 2's 24) stays.
+      and agents' files of one project to be one file byte for byte. They are compared with
+      agents' `compare` at 24 frames spread over the clip, given as `times` (frame
+      ⌊(2i + 1)·n/48⌋ of n, `"Nf"`), and again at any a partial answer leaves out: the CLI's file
+      `against_file` the agents' at least 40 dB at every time, equal bytes passing outright, and
+      each file `against_project` above 40 dB at every time; SSIM recorded in both, not held
+      (odin's two 360 files at 03916c5 read 41.63 dB of luma PSNR at worst, frame 961, with no
+      SSIM measured; against the project clip 8 reads an SSIM of 0.96957 at frame 1). The
+      export's rate cap (crf 18, `maxrate` 1.5 times the preset's bitrate, `bufsize` twice that;
+      item 2's 24) stays.
       Why: libx264 under that cap with frame threads chooses rates by its threads' timing, so a
       360 file wherever the cap binds isn't the same file twice (odin: 60 to 118 of 150 frames
       between runs; the CLI's and agents' 385 of 966 frames at 49.2 dB on average), while decode
@@ -3279,11 +3283,16 @@ or find the symbol); an amendment's are at its own date.*
       40 dB at every time and an SSIM near 0.98, a little under it just after a keyframe on fine
       texture: clip 8's 360 at High read 41.26 dB and 0.96957 at frame 1 on lavapipe. Under about
       30 dB is the wrong frames. docs/agents.md and the skill's step 7 say so.
-    - **Measured.** On lavapipe, the export's arm test holds D86's bounds exactly (1,166 of
-      1,166,400 pixels past 4 LSB and one at 12 keep the rule; one more pixel, a pixel at 13,
-      every pixel 4 LSB up and every pixel 1 LSB by turns each fail one arm) and lens B turned 1°
-      or 0.05° in yaw fails; the app's rung 5 test takes 3.3 to 3.4 s with its new control, so it
-      stays in the everyday run. The hardware tests are Tier 2 and wait for odin.
+    - **Measured.** On lavapipe, the render crate's unit test holds D86's bounds to the pixel
+      (20 of 20,000 past 4 LSB keep the rule and 21 fail, so it tells over from at), and fails on
+      each arm alone; the export's arm test, on the small turning camera file's still, keeps
+      1,166 of 1,166,400 pixels past 4 LSB with one at 12, fails one more pixel, a pixel at 13,
+      every pixel 4 LSB up and every pixel 1 LSB by turns each on one arm, and fails lens B
+      turned 1° or 0.05° in yaw. A lens turned 0.05° fails the rule on every axis of rung 4's
+      still, rung 5's view and the arm test's still, and 0.02° in yaw or roll on rung 4's and
+      rung 5's; 0.02° in pitch and every 0.01° keep it (D86's table). The app's rung 5 test
+      takes 3.3 to 4.9 s with its new control, so it stays in the everyday run. The hardware
+      tests are Tier 2 and wait for odin.
     - **Changed in place.** The header's paragraph on section 0 (the items run 1 to 20).
 
 ## 1. Summary

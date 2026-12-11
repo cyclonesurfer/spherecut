@@ -3973,7 +3973,7 @@ fn the_viewer_matches_the_still_renderer_on_the_stitch_fixture() {
     r.shown.keep("rung5.png");
     // D86's reach: lens B turned 0.05° in pitch, the axis the rule sees
     // least on this fixture, fails it.
-    let (d, verdict) = across_drivers(&turned_still(&gpu, fx, &r, 1, 0.05), &r.shown);
+    let (d, verdict) = across_drivers(&turned_still(&gpu, fx, &r, 1, 0.05), &r.want);
     eprintln!("lens B turned 0.05° in pitch by the rule across drivers: {d}");
     must_fail(
         "lens B turned 0.05° in pitch keeps the rule across drivers",
@@ -4151,7 +4151,8 @@ fn hardware_gpu() -> spherecut_render::Gpu {
 
 /// Rung 7's rung 5 (M3 plan 4.2's ladder: "rungs 2, 4 and 5 on RADV,
 /// VA-API and zero copy", held since D86 by its rule across drivers, not
-/// D32's other-driver rule, which is for two builds of one driver), Tier
+/// D32's other-driver rule, which rung 2 on RADV keeps but which odin's
+/// filtering at this fixture's seam missed), Tier
 /// 2h. Rung
 /// 5's window on the hardware adapter ([`hardware_gpu`]), the decode
 /// still in software, compared by rung 5's own function: the window's
