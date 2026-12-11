@@ -133,13 +133,20 @@ pub fn run(req: Request, cx: &Ctx, jobs: Option<&Jobs>) -> Result<Value, ToolErr
     // onto the block an earlier edit of the call set (design 3.6). So
     // `add_media`, `set_source` and `apply_profile` expand against the
     // media the call's earlier edits added or set, too.
+    // A core refusal on the scratch copy is kept, and the scratch left as
+    // it was, while the rest are expanded; it is given after the checks
+    // below, in the order the record's own refusal came before the
+    // scratch (an expansion's error, `alone`, the Auto edit's media).
     let mut scratch = project.clone();
     let mut edits = Vec::with_capacity(req.edits.len());
+    let mut applied = None;
     for (i, v) in req.edits.into_iter().enumerate() {
         let e = edit(i, v, &scratch, folder.path(), cx, &mut doubts)?;
-        scratch
-            .apply(std::slice::from_ref(&e))
-            .map_err(|err| refused(EditError { index: i, ..err }))?;
+        if applied.is_none()
+            && let Err(err) = scratch.apply(std::slice::from_ref(&e))
+        {
+            applied = Some(refused(EditError { index: i, ..err }));
+        }
         edits.push(e);
     }
     drop(scratch);
@@ -172,6 +179,9 @@ pub fn run(req: Request, cx: &Ctx, jobs: Option<&Jobs>) -> Result<Value, ToolErr
         },
         None => None,
     };
+    if let Some(e) = applied {
+        return Err(e);
+    }
     let reservation = match (auto.is_some() && !req.dry_run, jobs) {
         (true, Some(jobs)) => Some(jobs.reserve()?),
         _ => None,
