@@ -116,9 +116,9 @@ impl crate::app::AppState {
     }
 
     /// The display's orientation `q` in the rig's frame, as
-    /// [`AppState::rig_view`] draws it: turned by the stabiliser at the
-    /// shown frame's time (`S⁻¹ q`), or `q` itself at Off or before a
-    /// frame is shown. The seam drag takes its press and its moves
+    /// [`rig_view`](crate::app::AppState::rig_view) draws it: turned by
+    /// the stabiliser at the shown frame's time (`S⁻¹ q`), or `q` itself
+    /// at Off or before a frame is shown. The seam drag takes its press and its moves
     /// through it (M4 unit 9A), so that under Lock lens B is turned at the
     /// rig direction under the pointer, not the display's.
     pub fn rig_q(&self, q: DQuat) -> DQuat {
