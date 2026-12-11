@@ -337,12 +337,21 @@ fn through_schema_4(project: &Project, dir: &Path) -> Project {
 
 /// The pinned SHA-256 of [`an_off_project_exports_the_same_bytes_as_m3`]'s
 /// export, taken at 8C's base (m4/int dc1b2ed: M3.11 and T2, where
-/// nothing reads `stab`), on lavapipe through this FFmpeg's libx264.
+/// nothing reads `stab`), on lavapipe through the system FFmpeg's
+/// libx264 (FFmpeg 6.1.1, libavcodec [`OFF_PINNED_LIBAVCODEC`]).
 const OFF_SHA256: &str = "6826b7f6d0c467030cf51f0979e39c8ba1549784273a454a06daf09dd9326f8d";
+
+/// The libavcodec [`OFF_SHA256`] was taken through. The encoder's
+/// settings, as each FFmpeg sets libx264's, are in the bytes, so another
+/// FFmpeg's export differs (FFmpeg 8.1.3's, in compat's Tier 1, is
+/// 3c3ae150…); against one, the test holds the two schemas' exports to
+/// each other and the control, and says that it left the pin out.
+const OFF_PINNED_LIBAVCODEC: (u32, u32, u32) = (60, 31, 102);
 
 /// M3.11's export fixture project, loaded from a schema 3 file and saved
 /// as schema 4 at Off: both exports' bytes equal the SHA-256 pinned at
-/// 8C's base; control: `S` forced to a 1e-4 rad yaw differs.
+/// 8C's base, on the libavcodec it was pinned through; control: `S`
+/// forced to a 1e-4 rad yaw differs.
 #[test]
 fn an_off_project_exports_the_same_bytes_as_m3() {
     let _t = timed("an_off_project_exports_the_same_bytes_as_m3");
@@ -363,17 +372,25 @@ fn an_off_project_exports_the_same_bytes_as_m3() {
     let b = bytes(&four, "four.mp4", ExportFault::default());
     eprintln!("schema 3's export {a}, schema 4's {b}");
     assert_eq!(a, b, "the encode isn't byte-deterministic");
-    assert_eq!(a, OFF_SHA256);
+    let libavcodec = spherecut_media::lib_versions()
+        .into_iter()
+        .find(|(name, ..)| *name == "libavcodec")
+        .map(|(_, major, minor, micro)| (major, minor, micro));
+    if libavcodec == Some(OFF_PINNED_LIBAVCODEC) {
+        assert_eq!(a, OFF_SHA256);
+    } else {
+        eprintln!(
+            "libavcodec {libavcodec:?}, not the pin's {OFF_PINNED_LIBAVCODEC:?}: the exports held \
+             to each other and the control, not to the pin"
+        );
+    }
     let forced = ExportFault {
         stab_forced: Some(DQuat::from_rotation_y(1e-4)),
         ..ExportFault::default()
     };
     let c = bytes(&four, "forced.mp4", forced);
     eprintln!("schema 4's export with S forced to a 1e-4 rad yaw: {c}");
-    must_fail(
-        "S forced to a 1e-4 rad yaw keeps the bytes",
-        c == OFF_SHA256,
-    );
+    must_fail("S forced to a 1e-4 rad yaw keeps the bytes", c == a);
 }
 
 /// The SHA-256 above is FIPS 180-4's: "abc"'s and the empty string's.

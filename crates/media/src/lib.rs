@@ -151,7 +151,7 @@ pub enum MediaError {
     NoStream { path: PathBuf, kind: &'static str },
 }
 
-pub use ffi::{CONTAINERS, HwDevice, HwError, HwRefusal, MAX_PIXELS, TooLarge};
+pub use ffi::{CONTAINERS, HwDevice, HwError, HwRefusal, MAX_PIXELS, TooLarge, lib_versions};
 pub use hwprobe::{capture_ffmpeg_log, capture_hw_decode_log};
 
 impl MediaError {
