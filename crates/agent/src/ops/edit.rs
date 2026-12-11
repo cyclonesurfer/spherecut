@@ -12,12 +12,12 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use spherecut_camera::profile::{self, OtherCalibration, ProfileError};
-use spherecut_core::FrameRate;
 use spherecut_core::project::Gains;
 use spherecut_core::project::{
     AnyKey, AnyKeys, ClipId, Code, DualFisheye, Edit, EditError, Kept, Key, MarkerId, Media,
     MediaId, Origin, Problem, Project, Source, StabilizeMode, TargetId,
 };
+use spherecut_core::{FrameRate, Time};
 use spherecut_media::motion::{self, MotionError};
 use spherecut_sphere::rig::{Binding, Status};
 
@@ -1235,30 +1235,61 @@ fn made(edits: &[Edit]) -> Vec<Value> {
         .collect()
 }
 
-/// Warnings for keys and markers the edits left outside their clip's
-/// trim, which no render shows: only those that weren't outside before.
+/// Which of one track's keys, at `times` in order, a render of the
+/// trim from `start` to `end` reads, by index: as the view between keys
+/// is worked out (`spherecut_core::project::anim::eval`), the first key
+/// where the trim begins at or before it, the last where it ends at or
+/// after it, and for each segment between two keys that a time in the
+/// trim falls in, the key before it, its two ends and the key after.
+/// A key held into the trim, or one that shapes the move into it, is
+/// read though it lies outside.
+fn read_in_trim<T: PartialOrd + Copy>(times: &[T], start: T, end: T) -> BTreeSet<usize> {
+    let n = times.len();
+    let mut read = BTreeSet::new();
+    if n == 0 {
+        return read;
+    }
+    if n == 1 || start <= times[0] {
+        read.insert(0);
+    }
+    if end >= times[n - 1] {
+        read.insert(n - 1);
+    }
+    for i in 0..n - 1 {
+        if times[i] <= end && times[i + 1] > start {
+            read.extend(i.saturating_sub(1)..(i + 3).min(n));
+        }
+    }
+    read
+}
+
+/// Warnings for keys the edits left outside their clip's trim that no
+/// render reads (see [`read_in_trim`]), and for markers they left
+/// outside it: only those that weren't so before.
 fn outside_trim(before: &Project, after: &Project) -> Vec<Warning> {
+    fn unread<V>(keys: &[Key<V>], start: Time, end: Time, ids: &mut BTreeSet<u64>) {
+        let mut order: Vec<&Key<V>> = keys.iter().collect();
+        order.sort_by_key(|k| k.at);
+        let times: Vec<Time> = order.iter().map(|k| k.at).collect();
+        let read = read_in_trim(&times, start, end);
+        ids.extend(
+            order
+                .iter()
+                .enumerate()
+                .filter(|(i, k)| (k.at < start || k.at > end) && !read.contains(i))
+                .map(|(_, k)| k.id.0),
+        );
+    }
     fn outside(p: &Project) -> (BTreeSet<u64>, BTreeSet<u64>) {
         let mut keys = BTreeSet::new();
         let mut markers = BTreeSet::new();
         for c in p.clips() {
-            let out = |at| at < c.source.start || at > c.source.end;
+            let (start, end) = (c.source.start, c.source.end);
             let v = &c.view;
-            keys.extend(
-                v.orientation
-                    .keys
-                    .iter()
-                    .filter(|k| out(k.at))
-                    .map(|k| k.id.0),
-            );
-            keys.extend(v.fov.keys.iter().filter(|k| out(k.at)).map(|k| k.id.0));
-            keys.extend(
-                v.projection
-                    .keys
-                    .iter()
-                    .filter(|k| out(k.at))
-                    .map(|k| k.id.0),
-            );
+            unread(&v.orientation.keys, start, end, &mut keys);
+            unread(&v.fov.keys, start, end, &mut keys);
+            unread(&v.projection.keys, start, end, &mut keys);
+            let out = |at| at < start || at > end;
             markers.extend(c.markers.iter().filter(|m| out(m.at)).map(|m| m.id.0));
         }
         (keys, markers)
@@ -1280,7 +1311,7 @@ fn outside_trim(before: &Project, after: &Project) -> Vec<Warning> {
         w.push(Warning::new(
             "outside_trim",
             format!(
-                "keys outside the clip's trim, which no render shows: {}",
+                "keys outside the clip's trim that no render reads: {}",
                 listed(keys)
             ),
         ));
@@ -1659,21 +1690,92 @@ mod tests {
         );
     }
 
+    fn trimmed(before: &Project, trim: Value) -> Project {
+        let mut after = before.clone();
+        let mut op = json!({"op": "set_trim", "clip": 4});
+        op.as_object_mut()
+            .unwrap()
+            .extend(trim.as_object().unwrap().clone());
+        let e = wire("e", op, &after).unwrap();
+        after.apply(&[e]).unwrap();
+        after
+    }
+
+    /// The reference's clip has one fov and one projection key at 0 s,
+    /// orientation keys at 0 s and 5 s (8), and a marker at 3 s.
     #[test]
     fn warnings_name_only_what_the_edits_left_outside_the_trim() {
         let before = project();
-        let mut after = before.clone();
-        let e = wire(
-            "e",
-            json!({"op": "set_trim", "clip": 4, "end": "4"}),
-            &after,
-        )
-        .unwrap();
-        after.apply(&[e]).unwrap();
+        let view = &before.clips().next().unwrap().view;
+        let at_zero = view.orientation.keys[0].id.0;
+        assert_eq!(view.orientation.keys[1].id.0, 8);
+        // Trimmed to 6 s and on: the keys at 0 s are outside it. The
+        // orientation key at 0 s is read by no time in it (the key at 5 s
+        // holds from there), so it is named; the fov and projection keys
+        // at 0 s are their tracks' only keys and hold through the trim,
+        // so they aren't. The marker at 3 s is outside too.
+        let after = trimmed(&before, json!({"start": "6"}));
         let w = outside_trim(&before, &after);
-        // The key at 5 s (8) and nothing else: the marker is at 3 s.
-        assert_eq!(w.len(), 1, "{w:?}");
-        assert!(w[0].message.ends_with(": 8"), "{}", w[0].message);
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert_eq!(
+            w[0].message,
+            format!("keys outside the clip's trim that no render reads: {at_zero}")
+        );
+        assert_eq!(w[1].message, "markers outside the clip's trim: 9");
         assert!(outside_trim(&after, &after).is_empty());
+        // Trimmed to end at 4 s: the key at 5 s is outside it but shapes
+        // the turn from 0 s towards it, which the trim shows, and the
+        // marker at 3 s is inside: nothing to say.
+        let after = trimmed(&before, json!({"end": "4"}));
+        assert_eq!(outside_trim(&before, &after), vec![]);
+        // Control: a rule that names every key outside the trim, as this
+        // warning did before, names the held fov and projection keys at
+        // 0 s and the key at 5 s.
+        let every = |p: &Project| -> usize {
+            let c = p.clips().next().unwrap();
+            let out = |at: Time| at < c.source.start || at > c.source.end;
+            let v = &c.view;
+            v.orientation.keys.iter().filter(|k| out(k.at)).count()
+                + v.fov.keys.iter().filter(|k| out(k.at)).count()
+                + v.projection.keys.iter().filter(|k| out(k.at)).count()
+        };
+        must_fail(
+            "every key outside the trim named, trimmed to 6 s and on",
+            every(&trimmed(&before, json!({"start": "6"}))) == 1,
+        );
+        must_fail(
+            "every key outside the trim named, trimmed to end at 4 s",
+            every(&trimmed(&before, json!({"end": "4"}))) == 0,
+        );
+    }
+
+    /// Keys at 0, 2, 4, 6 and 8 s: a trim from 5 s to 6 s reads the
+    /// segments from 4 s and from 6 s, so the keys from 2 s to 8 s, and
+    /// not the key at 0 s; a trim past the last key reads it alone, one
+    /// before the first key the first alone, and a track of one key that
+    /// key wherever the trim is.
+    #[test]
+    fn a_trim_reads_the_keys_its_segments_reach() {
+        let t = [0, 2, 4, 6, 8];
+        let set = |v: &[usize]| v.iter().copied().collect::<BTreeSet<usize>>();
+        assert_eq!(read_in_trim(&t, 5, 6), set(&[1, 2, 3, 4]));
+        assert_eq!(read_in_trim(&t, 9, 10), set(&[4]));
+        assert_eq!(read_in_trim(&t, -3, -1), set(&[0]));
+        assert_eq!(read_in_trim(&t, 1, 1), set(&[0, 1, 2]));
+        assert_eq!(read_in_trim(&t, -1, 9), set(&[0, 1, 2, 3, 4]));
+        assert_eq!(read_in_trim(&[3], 5, 6), set(&[0]));
+        assert_eq!(read_in_trim::<i32>(&[], 5, 6), set(&[]));
+        // Control: segments' ends alone, without the neighbours their
+        // curves take their slopes from, miss the key at 2 s.
+        let ends_only = |t: &[i32], s: i32, e: i32| -> BTreeSet<usize> {
+            (0..t.len() - 1)
+                .filter(|&i| t[i] <= e && t[i + 1] > s)
+                .flat_map(|i| [i, i + 1])
+                .collect()
+        };
+        must_fail(
+            "ends of the segments alone",
+            ends_only(&t, 5, 6) == read_in_trim(&t, 5, 6),
+        );
     }
 }

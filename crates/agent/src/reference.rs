@@ -70,8 +70,9 @@ pub const OPS: &[Op] = &[
     Op {
         op: "set_output",
         does: "What the sequence renders: flat (aspect 16:9, 9:16, 1:1 or 4:5; short_side \
-               1080, 1440 or 2160) or equirect (width 3840, 5760 or 7680, turned to \
-               orientation).",
+               1080, 1440 or 2160) or equirect (width 3840, 5760 or 7680, and orientation, \
+               the direction at its centre: {\"ypr_deg\": [0, 0, 0]} keeps look's yaw \
+               0 there).",
         example: r#"{"op": "set_output", "sequence": 2, "output": {"kind": "flat", "aspect": "9:16", "short_side": 1440}}"#,
     },
     Op {

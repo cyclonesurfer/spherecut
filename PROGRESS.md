@@ -1,6 +1,6 @@
 # Progress
 
-Updated 2026-12-11, the follow-ups to odin's rows: rung 4 and rung 5 on hardware held to lavapipe by one rule across driver families, and H7's CLI and agents files compared by their pictures, the export's rate cap kept (D86, below, "The follow-ups to odin's rows"). Before that the same day, M4.7 to M4.9 merged to main from `m4/app` (the Stabilize pane, telemetry, ambiX turned; below, "M4.7 and M4.8" and "M4.9"), after main (336c4f4) was merged into it. Before that, the playback liveness slice: the lock tests' start wait fixed (two engine bugs), the steps that "never landed" ruled the tests', and never_blocks' first-pass failures traced to a starved lavapipe (D85, below, "The playback liveness slice"). Before that the same day, the tiering slice: Tier 1 held to one total on the everyday check, its slowest tests run before merges (D84, below, "Tier 1 by cost"). Before that, 2026-12-10, at the restart: Pat's choices of 2026-12-10 (D82), odin's owed rows (PR #42) and AMD's VA-API encoders left alone (D81), and M3.11, M3.13, M3.16, M3.15 and M3.14 merged with what odin couldn't measure owed (below, "The restart"): where each milestone stands and what it waits on is the Status table below, and the update notes this line used to carry are under "History", at the end. Milestone criteria are in `PLAN.md`;
+Updated 2026-12-11, a dry run of 0.1's edit on clip 8, flat and 360 files made with the agents' tools and `spherecut render` and checked against YouTube's pages, and two of the agents' words fixed on the way (below, "The 0.1 dry run"). Before that the same day, the follow-ups to odin's rows: rung 4 and rung 5 on hardware held to lavapipe by one rule across driver families, and H7's CLI and agents files compared by their pictures, the export's rate cap kept (D86, below, "The follow-ups to odin's rows"). Before that the same day, M4.7 to M4.9 merged to main from `m4/app` (the Stabilize pane, telemetry, ambiX turned; below, "M4.7 and M4.8" and "M4.9"), after main (336c4f4) was merged into it. Before that, the playback liveness slice: the lock tests' start wait fixed (two engine bugs), the steps that "never landed" ruled the tests', and never_blocks' first-pass failures traced to a starved lavapipe (D85, below, "The playback liveness slice"). Before that the same day, the tiering slice: Tier 1 held to one total on the everyday check, its slowest tests run before merges (D84, below, "Tier 1 by cost"). Before that, 2026-12-10, at the restart: Pat's choices of 2026-12-10 (D82), odin's owed rows (PR #42) and AMD's VA-API encoders left alone (D81), and M3.11, M3.13, M3.16, M3.15 and M3.14 merged with what odin couldn't measure owed (below, "The restart"): where each milestone stands and what it waits on is the Status table below, and the update notes this line used to carry are under "History", at the end. Milestone criteria are in `PLAN.md`;
 decisions and their reasons in `DECISIONS.md`.
 
 ## Status
@@ -8637,6 +8637,24 @@ plan amendment 20 records what it settled.
   reads 40 dB and 0.98 at every time; they now say above 40 dB, and an
   SSIM near 0.98 that dips a little just after a keyframe on fine
   texture (D59's note of this date).
+
+### The 0.1 dry run (2026-12-11)
+
+Pat's clip 8 went through 0.1's steps (D82) on the cloud box at
+da6e46e, with the agents' tools and `spherecut render`: a flat project
+trimmed to 10 s with a four-point view path, a 360 project at 3840, a
+`check` of each, a render of each and a `check` of each file. Both files
+pass their targets: H.264 High, BT.709, closed GOP every 29 frames, the
+camera's AAC copied, moov first, and on the 360 file `st3d`, `sv3d` and
+the V1 `uuid`. On this GPU-less box the flat file took 170 s and the 360
+file 327 s. Two agent words were fixed: `outside_trim` named a new
+project's held keys after a trim of its start, and now names only keys
+no time in the trim reads; and `set_output`'s entry now says an equirect
+output needs an `orientation`. Still open for 0.1: the provisional
+geometry (M3.12), the stand at the nadir (M3.20), the sphere's default
+width of 3840 where the X5's 8K holds 7680, and the window's path, which
+runs on odin. The run, its numbers and these points:
+`docs/research/v01-dry-run-2026-12.md`.
 
 ## Agent integration (track A): how it got here
 
