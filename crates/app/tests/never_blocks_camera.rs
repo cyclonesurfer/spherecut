@@ -80,11 +80,10 @@ fn a_camera_file_opens_with_no_read_on_the_ui_thread() {
     // reads the trailer again, on its job.
     let mut slowest = Duration::ZERO;
     let mut timed_step = |h: &mut Harness<'_, SpherecutApp>, what: &str| {
-        let start = Instant::now();
-        h.step();
-        let took = start.elapsed();
+        let stepped = common::timed_step(h);
+        let took = stepped.took();
         slowest = slowest.max(took);
-        assert!(took < STEP, "{what}: a step took {took:?}");
+        assert!(took < STEP, "{what}: a step took {stepped}");
     };
     h.get_by_label("Edit").click();
     timed_step(&mut h, "Edit ▸");
@@ -126,11 +125,10 @@ fn until_stitched_within(h: &mut Harness<'_, SpherecutApp>) -> (usize, Duration)
     let mut steps = 0;
     while !h.state().state.stitched() {
         steps += 1;
-        let start = Instant::now();
-        h.step();
-        let took = start.elapsed();
+        let stepped = common::timed_step(h);
+        let took = stepped.took();
         slowest = slowest.max(took);
-        assert!(took < STEP, "step {steps} took {took:?}");
+        assert!(took < STEP, "step {steps} took {stepped}");
         assert!(
             began.elapsed() < Duration::from_secs(20),
             "not stitched within 20 s"

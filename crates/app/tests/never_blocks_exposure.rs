@@ -86,11 +86,10 @@ struct Clock {
 impl Clock {
     fn step(&mut self, h: &mut H, what: &str) {
         self.steps += 1;
-        let start = Instant::now();
-        h.step();
-        let took = start.elapsed();
+        let stepped = common::timed_step(h);
+        let took = stepped.took();
         self.slowest = self.slowest.max(took);
-        assert!(took < STEP, "{what}: step {} took {took:?}", self.steps);
+        assert!(took < STEP, "{what}: step {} took {stepped}", self.steps);
         common::pace(FRAME);
     }
 
