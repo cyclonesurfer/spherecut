@@ -1343,9 +1343,9 @@ mod tests {
     /// target 10 and its one key 11, and every per-media op's example
     /// (the stitch ops', `apply_profile`'s among them, and
     /// set_stabilize's: each op whose example names a media, other than
-    /// remove_media's) names it; without one, the project's one media is
-    /// 1. Control: the three ops the test named before `set_stabilize`
-    /// and `apply_profile` aren't all of them.
+    /// remove_media's) names it; without one, the project's one media
+    /// is 1. Control: the three ops the test named before
+    /// `set_stabilize` and `apply_profile` aren't all of them.
     #[test]
     fn the_stitch_examples_name_the_reference_camera() {
         let camera = reference::media(Path::new("/m/cam.insv"));

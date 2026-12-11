@@ -1317,7 +1317,7 @@ fn a_seam_drag_under_lock_keeps_its_point() {
     }
     let d0 = dir_through(&h, &drawn, from);
     let d0_display = dir_through(&h, &display, from);
-    let before_rig = doc(&h).rig.as_ref().expect("a rig").0.clone();
+    let before_rig = doc(&h).rig.as_ref().expect("a rig").0;
     let texel = before_rig.texel(1, d0).expect("lens B sees the press");
     let texel_display = before_rig
         .texel(1, d0_display)
@@ -1332,7 +1332,7 @@ fn a_seam_drag_under_lock_keeps_its_point() {
     alt_drag_via(&mut h, from, via, to);
     until(&mut h, "the seam drag recorded", |h| done(h) > before);
     one_step(&h, before, SEAM_DRAG_STEP).unwrap();
-    let after_rig = doc(&h).rig.as_ref().expect("a rig").0.clone();
+    let after_rig = doc(&h).rig.as_ref().expect("a rig").0;
     eprintln!(
         "lens B turned {:.4}° by the drag",
         angle(
