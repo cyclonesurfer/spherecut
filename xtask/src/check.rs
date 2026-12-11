@@ -2,16 +2,18 @@
 //! pushed, but the heavy set (`xtask/src/heavy.rs`), which its Tier 1 run
 //! leaves out and says so. `cargo xtask check --merge` runs the heavy set
 //! too, after the doc tests: the run before every push to main (Pat's
-//! choices of 2026-12-01, DECISIONS D60's note of that day).
+//! choices of 2026-12-01, DECISIONS D60's note of that day). The Tier 1
+//! run is held to the everyday total (`xtask/src/cost.rs`, D84) in both.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::process::Command;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 
+use crate::fit_matrix::{cargo_teed_in, last_lines};
 use crate::heavy::{self, HEAVY, Heavy, TestTarget};
-use crate::{have_cargo_subcommand, run_step};
+use crate::{cost, have_cargo_subcommand, hw_test, run_step};
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -37,6 +39,10 @@ pub(crate) enum TestRun {
         name: &'static str,
         args: Vec<String>,
     },
+    /// Tier 1: `cargo` with `args` in the workspace root, which passes
+    /// when cargo exits 0 and its test binaries' times, summed, are
+    /// within the everyday total ([`tier1`]).
+    Tier1 { args: Vec<String> },
     /// The heavy set, each line as its own run ([`heavy::run_all`]).
     Heavy,
 }
@@ -46,7 +52,18 @@ impl TestRun {
     pub(crate) fn name(&self) -> &'static str {
         match self {
             TestRun::Cargo { name, .. } => name,
+            TestRun::Tier1 { .. } => "tests (Tier 1)",
             TestRun::Heavy => "the heavy set",
+        }
+    }
+
+    /// The cargo command line of a run that is one, none for the heavy
+    /// set's.
+    #[cfg(test)]
+    pub(crate) fn args(&self) -> Option<&[String]> {
+        match self {
+            TestRun::Cargo { args, .. } | TestRun::Tier1 { args } => Some(args),
+            TestRun::Heavy => None,
         }
     }
 }
@@ -80,10 +97,7 @@ pub(crate) fn tier1_args(targets: &[TestTarget], set: &[Heavy]) -> Result<Vec<St
 /// tests, and with `merge` the heavy set.
 pub(crate) fn test_runs(merge: bool, tier1: Vec<String>) -> Vec<TestRun> {
     let mut runs = vec![
-        TestRun::Cargo {
-            name: "tests (Tier 1)",
-            args: tier1,
-        },
+        TestRun::Tier1 { args: tier1 },
         TestRun::Cargo {
             name: "doc tests",
             args: ["test", "--workspace", "--doc"].map(String::from).to_vec(),
@@ -164,14 +178,19 @@ pub fn run(a: Args) -> Result<()> {
     // fail a heavy test that fails.
     crate::controls::heavy_controls(a.merge)?;
     let targets = heavy::test_targets(&crate::workspace_root(), &[])?;
-    let tier1 = tier1_args(&targets, HEAVY)?;
+    let tier1_run = tier1_args(&targets, HEAVY)?;
     if !a.merge {
         eprintln!("==> {}", heavy::left_out(HEAVY));
     }
-    for test_run in test_runs(a.merge, tier1) {
+    for test_run in test_runs(a.merge, tier1_run) {
         match &test_run {
             TestRun::Cargo { args, .. } => {
                 run_step(test_run.name(), Command::new("cargo").args(args))?;
+            }
+            TestRun::Tier1 { args } => {
+                eprintln!("==> {}", test_run.name());
+                let said = tier1(&crate::workspace_root(), args, &[], cost::TOTAL_S, true)?;
+                eprintln!("==> {said}");
             }
             TestRun::Heavy => {
                 eprintln!("==> {}", test_run.name());
@@ -197,6 +216,41 @@ pub fn run(a: Args) -> Result<()> {
     )?;
     eprintln!("==> all checks passed");
     Ok(())
+}
+
+/// Tier 1 in the cargo workspace at `dir`: `cargo` with `args` and `env`
+/// added to its environment, what it prints going to stderr as it comes
+/// with `echo`, then its test binaries' times held to `total_s`
+/// ([`cost::judge`]), each binary named after its package where two
+/// packages' share a name (a `--no-run` of the same selection, which
+/// builds nothing more, gives each executable's package). It fails when
+/// cargo does, and when the times are over the total or can't be read,
+/// saying why; it gives the line the check prints when it passes.
+pub(crate) fn tier1(
+    dir: &Path,
+    args: &[String],
+    env: &[(&str, &OsStr)],
+    total_s: f64,
+    echo: bool,
+) -> Result<String> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let ran = cargo_teed_in(dir, &args, env, &[], echo);
+    if !ran.ok {
+        bail!(
+            "tests (Tier 1) failed{}",
+            if echo {
+                String::new()
+            } else {
+                format!(":\n{}", last_lines(&ran.text, 30))
+            }
+        );
+    }
+    let cargo = match args.iter().position(|a| *a == "--") {
+        Some(at) => &args[..at],
+        None => &args[..],
+    };
+    let packages = hw_test::packages_of(dir, cargo, env);
+    cost::judge(&cost::times(&ran.text, &packages, dir), total_s).map_err(|why| anyhow!(why))
 }
 
 /// `cargo doc` of every crate in the workspace, or in the one whose
@@ -401,12 +455,12 @@ mod tests {
     /// selection takes, `--all-targets`, `--tests` or `--test` with the
     /// target's name, but none under `--doc`.
     fn builds(run: &TestRun, target: &str) -> bool {
-        let TestRun::Cargo { args, .. } = run else {
+        let Some(args) = run.args() else {
             return true;
         };
         let cargo = match args.iter().position(|a| a == "--") {
             Some(at) => &args[..at],
-            None => &args[..],
+            None => args,
         };
         !cargo.iter().any(|a| a == "--doc")
             && (cargo.iter().any(|a| a == "--all-targets" || a == "--tests")
@@ -422,7 +476,7 @@ mod tests {
         if !builds(run, target) {
             return false;
         }
-        let TestRun::Cargo { args, .. } = run else {
+        let Some(args) = run.args() else {
             return true;
         };
         let libtest = match args.iter().position(|a| a == "--") {

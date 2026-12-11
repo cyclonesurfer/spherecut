@@ -498,7 +498,7 @@ fn strip_hash(file: &str) -> &str {
 /// reports from different builds line up. Doc tests are `<crate>
 /// (doc-tests)`. `packages` gives each executable's package, by its
 /// absolute path; `dir` is where cargo ran.
-fn binary_names<'a>(
+pub(crate) fn binary_names<'a>(
     bins: impl IntoIterator<Item = &'a Binary>,
     packages: &BTreeMap<PathBuf, String>,
     dir: &Path,
@@ -1057,7 +1057,11 @@ fn cargo_test(quick: bool) -> Vec<&'static str> {
 
 /// The package of each test executable `cargo` (a `cargo test` command
 /// line) builds: the `Running` lines name only the executable.
-fn packages_of(dir: &Path, cargo: &[&str], env: &[(&str, &OsStr)]) -> BTreeMap<PathBuf, String> {
+pub(crate) fn packages_of(
+    dir: &Path,
+    cargo: &[&str],
+    env: &[(&str, &OsStr)],
+) -> BTreeMap<PathBuf, String> {
     let mut args = cargo.to_vec();
     args.extend(["--no-run", "--message-format=json-render-diagnostics"]);
     test_packages(&capture_merged(dir, "cargo", &args, env).text)

@@ -13,6 +13,7 @@ use spherecut_testkit::bless;
 mod check;
 mod compat;
 mod controls;
+mod cost;
 mod fit_matrix;
 mod gen_media;
 mod gui_report;
@@ -35,11 +36,13 @@ enum Cmd {
     /// SPHERECUT_FFMPEG_COMPAT, with the tests linked against each),
     /// rustdoc (-D warnings), the MSRV build (`rust-version`'s toolchain
     /// through rustup; skipped without it, except under CI), Tier 1 tests
-    /// but the heavy set, doc tests, cargo-deny and cargo-audit; --merge
-    /// runs the heavy set after the doc tests, as before every push to
-    /// main. Clippy's network lints, rustdoc, the MSRV build, cargo-deny's
-    /// network bans, the Tier 1 run's leaving the heavy set out and the
-    /// heavy step each also run on scratch crates made to fail them.
+    /// but the heavy set, held to the everyday total of their binaries'
+    /// times (D84), doc tests, cargo-deny and cargo-audit; --merge runs
+    /// the heavy set after the doc tests, as before every push to main.
+    /// Clippy's network lints, rustdoc, the MSRV build, cargo-deny's
+    /// network bans, the Tier 1 run's leaving the heavy set out, the
+    /// everyday total and the heavy step each also run on scratch crates
+    /// made to fail them.
     Check(check::Args),
     /// Clippy and a link of the tests against other FFmpeg builds, each in
     /// its own target directory; --test also runs the Tier 1 tests against
@@ -68,7 +71,8 @@ enum Cmd {
     GenMedia(gen_media::Args),
     /// The heavy set alone, as `check --merge` runs it: Tier 1 tests too
     /// slow for every check (the fit's recovery and end to end, which
-    /// `fit-matrix` runs too, and rung 4's export comparisons).
+    /// `fit-matrix` runs too, rung 4's export comparisons, and since D84
+    /// every Tier 1 test of 10 s or more).
     Heavy(heavy::Args),
     /// Tier 2 run on real hardware; writes `hw-reports/<host>-<commit>.md`.
     HwTest(hw_test::Args),

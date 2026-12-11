@@ -8,7 +8,10 @@
 //! and the window's, the CLI's and agents' rung 4 end to end tests, some
 //! three minutes in all against M3.11's 15 s, and M3.14's W4, the
 //! window's export under the proxy, about 26 s against the LRV row's 5 s
-//! (Pat's choice of 2026-12-04).
+//! (Pat's choice of 2026-12-04). Since D84 (Tier 1 by cost, Pat's choice
+//! of 2026-12-10, D82) every Tier 1 test that takes 10 s or more on four
+//! cores is in it too, a `Why::Cost` line, so that the everyday check
+//! stays under its total (`xtask/src/cost.rs`); no test was deleted.
 //!
 //! A heavy test is an ordinary `#[test]`, so plain `cargo test` runs it
 //! as it runs any other, and a Tier 2 run (`--ignored`, as `cargo xtask
@@ -66,6 +69,10 @@ pub(crate) enum Why {
     /// M3.11's rung 4 export comparisons, and M3.14's W4, which holds an
     /// export under the proxy to rung 4's flat floor.
     Rung4,
+    /// Tier 1 suites too slow for the everyday check's total
+    /// (`xtask/src/cost.rs`, D84): Tier 1 by cost, Pat's choice of
+    /// 2026-12-10 (D82).
+    Cost,
 }
 
 /// Which of a test binary's tests are in the set.
@@ -121,7 +128,15 @@ pub(crate) const fn named(
 /// whole; the rung 4 end to end tests of the window, the CLI and agents
 /// (M3.11), by their names; and M3.14's W4, the window's export under the
 /// proxy held to rung 4's flat floor, by its name (Pat's choice of
-/// 2026-12-04).
+/// 2026-12-04); and D84's cost lines, each Tier 1 test of 10 s or more
+/// on four cores at 8891d3e, by its name, or its binary whole where
+/// nearly all of the binary is that slow and no other package has a test
+/// target of its name. Three such tests stay in the everyday run because
+/// a line can't name them: export's lib test
+/// `pipeline::tests::a_pair_export_ends_where_its_shorter_lens_ends` and
+/// two inside modules of their binaries, render fit's
+/// `engine::a_search_follows_passes_that_end_on_a_class_that_doesnt_fit`
+/// and goldens' `dfish_seam::dfish_seam_rows` (D84).
 #[rustfmt::skip]
 pub(crate) const HEAVY: &[Heavy] = &[
     whole(Why::Fit, "spherecut-render", "fit_recovery"),
@@ -131,6 +146,97 @@ pub(crate) const HEAVY: &[Heavy] = &[
     named(Why::Rung4, "spherecut-cli", "render", &["rung4_from_spherecut_render_matches_the_library_export"]),
     named(Why::Rung4, "spherecut-agent", "render", &["rung4_from_an_agents_render_matches_the_library_export"]),
     named(Why::Rung4, "spherecut-app", "proxy", &["an_export_with_proxies_on_decodes_the_master"]),
+    // D84: Tier 1 by cost (Pat's choice of 2026-12-10, D82). Each test
+    // here took 10 s or more on four cores at 8891d3e; a binary goes
+    // whole where nearly all of it is that slow and its name is its own.
+    named(Why::Cost, "spherecut-agent", "analyze", &["a_call_short_of_time_returns_the_buckets_it_finished"]),
+    named(Why::Cost, "spherecut-agent", "compare", &[
+        "a_render_matches_its_project_frame_for_frame_and_one_frame_off_does_not",
+    ]),
+    named(Why::Cost, "spherecut-agent", "recipes", &[
+        "recipe_reframes_a_clip_into_a_flat_video",
+        "recipe_fine_tunes_a_cameras_stitch",
+        "recipe_finds_a_moving_subject",
+    ]),
+    named(Why::Cost, "spherecut-agent", "render", &["one_call_waits_at_a_time_with_progress"]),
+    whole(Why::Cost, "spherecut-app", "estimate_pace"),
+    named(Why::Cost, "spherecut-app", "exposure", &[
+        "a_new_camera_project_starts_its_analysis_once_asked",
+        "a_stale_track_is_used_until_a_quiet_second_reruns_it",
+    ]),
+    whole(Why::Cost, "spherecut-app", "exposure_pace"),
+    whole(Why::Cost, "spherecut-app", "overlay"),
+    named(Why::Cost, "spherecut-app", "proto", &["the_script_zooms_drags_trims_and_pans_then_the_run_writes"]),
+    named(Why::Cost, "spherecut-app", "smoke", &[
+        "the_smoke_run_exports_while_it_plays_then_stops_and_waits_for_the_export",
+        "the_smoke_run_exports_a_camera_file_stitched",
+        "the_smoke_run_names_the_drain_and_reports_the_gate_probe",
+        "the_smoke_run_plays_a_cameras_lenses_together",
+        "the_smoke_run_plays_a_camera_file_stitched_and_as_raw_lenses",
+    ]),
+    named(Why::Cost, "spherecut-app", "stitch", &[
+        "a_lens_short_pairs_export_ends_on_the_players_last_pair_in_its_words",
+        "the_export_yields_while_a_locked_pairs_lens_lags",
+        "a_stitched_pairs_export_starts_and_is_checked",
+        "each_lock_refusal_says_why_and_shows_the_lenses",
+    ]),
+    named(Why::Cost, "spherecut-app", "stitch_pane", &[
+        "an_alt_drag_keeps_a_zoom_under_way_and_holds_the_view",
+        "a_late_estimate_keeps_the_users_distance_and_a_let_go_ends_it",
+        "the_pane_fits_a_960_by_600_window",
+        "estimate_distance_pressed_again_from_its_own_answer",
+        "a_lens_number_edits_only_its_lens_in_one_undo_step",
+    ]),
+    named(Why::Cost, "spherecut-app", "viewer", &["a_drag_puts_the_marker_under_the_pointer"]),
+    named(Why::Cost, "spherecut-cli", "contract", &["sigint_during_a_seek_cancels_with_exit_4"]),
+    named(Why::Cost, "spherecut-cli", "frame", &[
+        "a_frame_lost_to_a_cut_is_never_shown_in_its_place",
+        "every_failure_leaves_nothing_behind",
+    ]),
+    named(Why::Cost, "spherecut-cli", "render", &[
+        "a_disk_that_fills_during_the_render_fails_it_and_leaves_nothing",
+        "ctrl_c_cancels_the_render_and_leaves_nothing",
+        "frame_project_is_the_exports_frame_before_its_encode",
+        "a_project_that_does_not_load_or_whose_clip_is_offline_says_why",
+        "frame_of_a_pair_project_stitches_with_the_projects_numbers",
+        "a_render_is_a_start_line_progress_lines_and_its_result",
+    ]),
+    whole(Why::Cost, "spherecut-export", "analysis_pace"),
+    named(Why::Cost, "spherecut-export", "audio", &[
+        "aac_copy_keeps_the_sources_packets_and_cuts_them_to_the_sample",
+        "copy_encodes_again_or_refuses_what_it_cant_cut_exactly",
+        "no_audio_asked_for_or_none_there_makes_no_track",
+        "ambix_in_a_360_export_stays_four_channels_in_order",
+        "ambix_copied_into_a_360_export_keeps_its_four_channels_in_order",
+        "pcm_copy_cuts_at_the_exact_samples",
+        "ambix_in_a_flat_export_is_heard_as_stereo",
+    ]),
+    named(Why::Cost, "spherecut-export", "export", &[
+        "libx264_and_libx265_run_under_the_cap_and_within_the_estimate",
+        "auto_without_va_api_exports_in_software_and_says_why",
+        "a_29_97_export_from_mid_gop_shows_the_source_at_each_frames_time",
+        "a_cancelled_export_ends_soon_and_leaves_nothing",
+    ]),
+    whole(Why::Cost, "spherecut-export", "files"),
+    whole(Why::Cost, "spherecut-export", "mp4"),
+    whole(Why::Cost, "spherecut-export", "parity"),
+    named(Why::Cost, "spherecut-export", "tier2_export", &[
+        "the_preview_judge_reads_a_turning_pair_a_stretch_at_a_time",
+        "the_other_driver_rule_fails_on_each_of_its_arms",
+    ]),
+    named(Why::Cost, "spherecut-render", "fine_tune", &[
+        "estimate_distance_gives_the_truth_or_refuses",
+        "estimate_distance_never_answers_past_its_reach",
+    ]),
+    named(Why::Cost, "spherecut-render", "goldens", &["goldens"]),
+    named(Why::Cost, "spherecut-render", "instrument", &["rung1_common_mode_control"]),
+    named(Why::Cost, "spherecut-synth", "audio", &["sync_flash_beep_beeps_on_its_white_frames"]),
+    named(Why::Cost, "spherecut-synth", "seek", &[
+        "h264_recovery_points_that_count_frames_seek_exactly",
+        "h264_keyframes_without_recovery_points_seek_exactly",
+        "a_cut_at_an_i_frame_decodes_from_its_start_as_it_opens",
+        "h264_i_frames_listed_as_sync_samples_seek_exactly",
+    ]),
 ];
 
 /// The lines of [`HEAVY`] for `why`.
@@ -735,15 +841,27 @@ mod tests {
         Ok(())
     }
 
+    /// Whether each of `set`'s [`names`] is there once. The error names
+    /// the first that isn't.
+    fn once(set: &[Heavy]) -> Result<(), String> {
+        let all = names(set);
+        for (i, name) in all.iter().enumerate() {
+            if all[..i].contains(name) {
+                return Err(format!("{name} is in the heavy set twice"));
+            }
+        }
+        Ok(())
+    }
+
     /// The commands of a heavy run: a line's binary, its named tests by
     /// their names exactly, in the profile asked for. The set's names and
     /// the check's arguments that leave its named tests out are what its
     /// lines make, whatever lines it holds, so that a line added to
     /// [`HEAVY`] is the one change it takes; the set holds the lines Pat
-    /// chose, and `fit-matrix` runs the fit's. The controls: skips without
-    /// `--exact`, skips short of a named test, names short of a line, and
-    /// sets without one of the lines chosen or with a fit line moved to
-    /// rung 4's.
+    /// chose, and `fit-matrix` runs the fit's; no test is in it twice. The
+    /// controls: skips without `--exact`, skips short of a named test,
+    /// names short of a line, sets without one of the lines chosen or with
+    /// a fit line moved to rung 4's, and a test in the set twice.
     #[test]
     fn the_heavy_set_runs_each_line_as_its_own_command() {
         let [recovery, e2e, _, window, ..] = CHOSEN else {
@@ -763,21 +881,41 @@ mod tests {
         // `fit-matrix` runs each fit line and no other.
         holds(&of(Why::Fit), &CHOSEN[..2]).unwrap();
         assert!(of(Why::Fit).iter().all(|h| h.why == Why::Fit));
-        assert_eq!(of(Why::Fit).len() + of(Why::Rung4).len(), HEAVY.len());
+        assert_eq!(
+            of(Why::Fit).len() + of(Why::Rung4).len() + of(Why::Cost).len(),
+            HEAVY.len()
+        );
         // A set of whole binaries alone skips nothing by name.
         shape(&CHOSEN[..3], &names(&CHOSEN[..3]), &skip_args(&CHOSEN[..3])).unwrap();
         assert_eq!(skip_args(&CHOSEN[..3]), Vec::<&str>::new());
-        // A line more, a light test of export's `files`, takes nothing
-        // else: the names and skips follow it.
+        // A line more, a test of export's `teardown`, takes nothing else:
+        // the names and skips follow it.
         let mut more = HEAVY.to_vec();
         more.push(named(
             Why::Rung4,
             "spherecut-export",
-            "files",
-            &["two_exports_into_one_folder_both_succeed"],
+            "teardown",
+            &["repeated_exports_leave_nothing_behind"],
         ));
         shape(&more, &names(&more), &skip_args(&more)).unwrap();
         holds(&more, CHOSEN).unwrap();
+        // No test or binary is in the set twice, which would run it twice
+        // before a merge; the control: a cost line that names the
+        // window's rung 4 test again.
+        once(HEAVY).unwrap();
+        let mut twice = HEAVY.to_vec();
+        twice.push(named(
+            Why::Cost,
+            "spherecut-app",
+            "stitch",
+            &["rung4_from_the_window_matches_the_library_export"],
+        ));
+        let why = must_fail("a test in the set twice", once(&twice));
+        assert_eq!(
+            why,
+            "spherecut-app's stitch::rung4_from_the_window_matches_the_library_export is in the \
+             heavy set twice"
+        );
         let said = left_out(HEAVY);
         for name in names(HEAVY) {
             assert!(said.contains(&name), "{said}");
