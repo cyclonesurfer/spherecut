@@ -222,7 +222,7 @@ pub(crate) const HEAVY: &[Heavy] = &[
     whole(Why::Cost, "spherecut-export", "parity"),
     named(Why::Cost, "spherecut-export", "tier2_export", &[
         "the_preview_judge_reads_a_turning_pair_a_stretch_at_a_time",
-        "the_other_driver_rule_fails_on_each_of_its_arms",
+        "the_rule_across_drivers_fails_on_each_of_its_arms",
     ]),
     named(Why::Cost, "spherecut-render", "fine_tune", &[
         "estimate_distance_gives_the_truth_or_refuses",

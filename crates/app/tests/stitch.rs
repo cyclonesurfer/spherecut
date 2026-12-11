@@ -3862,196 +3862,40 @@ fn some_blend(n: usize) -> Result<(), String> {
     }
 }
 
-/// D32's other-driver rule, as amended (DECISIONS.md, D32): PSNR at
-/// least 48 dB, SSIM at least 0.995, at most 4 pixels with a channel
-/// more than 4 LSB off and none more than 8 LSB off.
-#[derive(Debug, Clone, Copy)]
-struct OtherDriver {
-    psnr: f64,
-    ssim: f64,
-    past_4: usize,
-    largest_lsb: f64,
-}
-
-impl std::fmt::Display for OtherDriver {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "PSNR {:.2} dB, SSIM {:.5}, {} pixels more than 4 LSB off, the largest {:.0} LSB",
-            self.psnr, self.ssim, self.past_4, self.largest_lsb
-        )
-    }
-}
-
-/// `got` against `want` by [`OtherDriver`]'s rule, through
-/// spherecut_render::compare's psnr, ssim and diff_stats: its numbers,
-/// with the rule's verdict.
-fn by_the_other_driver_rule(got: &Pic, want: &Pic) -> (OtherDriver, Result<(), String>) {
-    let psnr = compare::psnr(got.view(), want.view()).unwrap();
-    let ssim = compare::ssim(got.view(), want.view()).unwrap();
-    // Half an LSB past 4: a channel exactly 4 LSB off is (v + 4) / 255
-    // − v / 255 in f64, a rounding above 4.0 / 255.0 for some v, which
-    // a threshold of 4.0 / 255.0 counted as past 4 (the export's copy's
-    // fault, mended in M3.11's fix round).
-    let past = compare::diff_stats(got.view(), want.view(), 4.5 / 255.0).unwrap();
-    let d = OtherDriver {
-        psnr,
-        ssim,
-        past_4: past.count_over,
-        largest_lsb: past.max * 255.0,
-    };
-    let fails: Vec<String> = [
-        (psnr < 48.0).then(|| format!("PSNR {psnr:.2} dB under 48")),
-        (ssim < 0.995).then(|| format!("SSIM {ssim:.5} under 0.995")),
-        (d.past_4 > 4).then(|| format!("{} pixels more than 4 LSB off", d.past_4)),
-        (d.largest_lsb > 8.0 + 1e-9)
-            .then(|| format!("{:.0} LSB off at {:?}", d.largest_lsb, past.worst)),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    let verdict = if fails.is_empty() {
-        Ok(())
-    } else {
-        Err(fails.join("; "))
-    };
+/// `got` against `want` by D86's rule for pictures of two driver
+/// families ([`compare::AcrossDrivers`], whose unit test holds each of
+/// its arms): its numbers, with its verdict.
+fn across_drivers(got: &Pic, want: &Pic) -> (compare::AcrossDrivers, Result<(), String>) {
+    let d = compare::AcrossDrivers::of(got.view(), want.view()).unwrap();
+    let verdict = d.verdict();
     (d, verdict)
 }
 
-/// A grey 64 × 48 picture whose pixels run through the 8-bit values
-/// 64 to 191 ([`the_other_driver_rule_counts_whole_steps`]'s), so that
-/// any of them may be moved up by 9 LSB.
-fn ramp() -> Pic {
-    let size = (64, 48);
-    let rgb = (0..size.1)
-        .flat_map(|y| (0..size.0).map(move |x| 64 + ((x + 3 * y) % 128) as u8))
-        .flat_map(|v| [v; 3])
-        .collect();
-    Pic { size, rgb }
-}
-
-/// `pic` with the channels of pixels `which` moved up by `lsb`.
-fn moved_up(pic: &Pic, which: std::ops::Range<usize>, lsb: u8) -> Pic {
-    let mut rgb = pic.rgb.clone();
-    for c in &mut rgb[which.start * 3..which.end * 3] {
-        *c += lsb;
-    }
-    Pic {
-        size: pic.size,
-        rgb,
-    }
-}
-
-/// `pic` with every channel moved 1 LSB by turns, up where the pixel's
-/// index in row order is even and down where it is odd: PSNR 48.13 dB,
-/// no pixel past 1 LSB, and on [`ramp`] an SSIM of about 0.9924.
-fn one_lsb_by_turns(pic: &Pic) -> Pic {
-    let mut rgb = pic.rgb.clone();
-    for (i, px) in rgb.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-        for c in px {
-            *c = if i % 2 == 0 { *c + 1 } else { *c - 1 };
-        }
-    }
-    Pic {
-        size: pic.size,
-        rgb,
-    }
-}
-
-/// [`by_the_other_driver_rule`]'s count: no pixel more than 4 LSB off.
-fn none_past_4(d: &OtherDriver) -> Result<(), String> {
-    if d.past_4 == 0 {
-        Ok(())
-    } else {
-        Err(format!("{} pixels more than 4 LSB off", d.past_4))
-    }
-}
-
-/// Rung 5's judge, [`by_the_other_driver_rule`], counts a channel as
-/// more than 4 LSB off only when it is 5 or more off, as D32's words
-/// say and as render's goldens and the CLI's frame tests count it, in
-/// whole 8-bit steps; M3.11's Tier 2 group found the export's copy of
-/// it counting some channels exactly 4 LSB off, through f64's rounding
-/// of `(v + 4) / 255 − v / 255` past `4.0 / 255.0`. On [`ramp`]: the
-/// picture against itself keeps the rule, and so does a copy at the
-/// rule's bounds (4 pixels past 4 LSB, the largest 8). Every channel 4
-/// LSB up counts no pixel past 4 LSB, and fails the rule on PSNR alone
-/// (36.09 dB); control: every channel 5 LSB up counts them all. Each
-/// other arm fails alone too, its words naming it and no other: five
-/// pixels 5 LSB up (the count), one pixel 9 LSB up (the largest), and
-/// every pixel 1 LSB off by turns up and down (SSIM 0.99240, under 0.995
-/// at a PSNR of 48.13 dB), as the export's copy's test has it. It needs
-/// no window.
-#[test]
-fn the_other_driver_rule_counts_whole_steps() {
-    let _t = timed("the_other_driver_rule_counts_whole_steps");
-    let want = ramp();
-    let pixels = (want.size.0 * want.size.1) as usize;
-    let rule = |got: &Pic| by_the_other_driver_rule(got, &want);
-    let (d, verdict) = rule(&want);
-    verdict.unwrap();
-    eprintln!("the ramp against itself: {d}");
-    let edge = moved_up(&moved_up(&want, 0..3, 5), 3..4, 8);
-    let (d, verdict) = rule(&edge);
-    verdict.unwrap_or_else(|why| panic!("at the rule's bounds: {d}: {why}"));
-    assert_eq!((d.past_4, d.largest_lsb.round()), (4, 8.0), "{d}");
-    eprintln!("at the rule's bounds: {d}");
-
-    // Every channel 4 LSB up: no pixel is past 4 LSB.
-    let (d, verdict) = rule(&moved_up(&want, 0..pixels, 4));
-    eprintln!("every channel 4 LSB up: {d}");
-    let mut failed = Vec::new();
-    if let Err(why) = none_past_4(&d) {
-        failed.push(format!("every channel 4 LSB up: {why}"));
-    }
-    match verdict {
-        Err(why) if why.starts_with("PSNR") && !why.contains(';') => {}
-        other => failed.push(format!(
-            "every channel 4 LSB up fails on PSNR alone: {other:?}"
-        )),
-    }
-    let (five, _) = rule(&moved_up(&want, 0..pixels, 5));
-    eprintln!("every channel 5 LSB up: {five}");
-    must_fail(
-        "every channel 5 LSB up: no pixel past 4",
-        none_past_4(&five),
-    );
-    assert_eq!(five.past_4, pixels, "{five}");
-
-    // Each other arm alone.
-    let arm = |what: &str, got: &Pic, words: &str| {
-        let (d, verdict) = rule(got);
-        let why = must_fail(what, verdict);
-        if !why.contains(words) || why.contains(';') {
-            return Err(format!(
-                "{what} fails on another arm too, or another alone: {d}: {why}"
-            ));
-        }
-        eprintln!("{what}: {d}: fails ({why})");
-        Ok(())
-    };
-    for (what, got, words) in [
-        (
-            "five pixels 5 LSB up keep the rule",
-            moved_up(&want, 0..5, 5),
-            "pixels more than 4 LSB off",
-        ),
-        (
-            "a pixel 9 LSB up keeps the rule",
-            moved_up(&want, 0..1, 9),
-            "LSB off at",
-        ),
-        (
-            "every pixel 1 LSB off by turns keeps the rule",
-            one_lsb_by_turns(&want),
-            "SSIM",
-        ),
-    ] {
-        if let Err(why) = arm(what, &got, words) {
-            failed.push(why);
-        }
-    }
-    assert!(failed.is_empty(), "{}", failed.join("\n"));
+/// [`rung5_still`] of `r`'s frame and view, on `gpu`, with lens B turned
+/// `deg` more about the `axis` of its yaw, pitch and roll (0, 1, 2) than
+/// the fixture's tune has it: D86's reach. On this fixture, against
+/// lavapipe's own picture, 0.05° about any axis fails the rule across
+/// drivers, and 0.02° in pitch keeps it (DECISIONS.md, D86).
+fn turned_still(
+    gpu: &spherecut_render::Gpu,
+    fx: &Fixture,
+    r: &Rung5,
+    axis: usize,
+    deg: f64,
+) -> Pic {
+    let f = &fx.f;
+    let mut tune = f.tune;
+    tune.lenses[1].ypr_deg[axis] += deg;
+    let rig = truth_rig(f, &f.spec.calib, &tune);
+    rung5_still(
+        gpu,
+        fx,
+        &r.key,
+        r.shown.size,
+        &rig,
+        &f.fixed_gains,
+        DebugMode::Off,
+    )
 }
 
 /// Step until a key with a rig newer than `rev` is painted and the
@@ -4075,8 +3919,11 @@ fn until_newer_rig(h: &mut H, rs: &egui_wgpu::RenderState, rev: u64) {
 /// within 1 LSB of the test's own reference ([`rung5_still`]: its own
 /// decode, `f.fixed_gains` by `Gains::at`, the rig of synth's truth
 /// through `sphere_rig` under `f.tune`), and the rect has pixels where
-/// both lenses weigh. The window's picture passes D32's other-driver
-/// rule against the reference too (item 10's Tier 1 control).
+/// both lenses weigh. The window's picture passes D86's rule across
+/// drivers against the reference too ([`across_drivers`]; item 10's
+/// Tier 1 control, held by D32's other-driver rule until D86), and the
+/// still of lens B turned 0.05° in pitch fails it ([`turned_still`]:
+/// the rule's reach).
 ///
 /// The view's control: the view painted before the turn, which looks
 /// into the front lens, has no pixel where both weigh.
@@ -4084,7 +3931,7 @@ fn until_newer_rig(h: &mut H, rs: &egui_wgpu::RenderState, rev: u64) {
 /// Control, the plan's ("its Tune::default() control"): the same window
 /// with `controls.default_tune` set, which has `Doc::sync_rig` build the
 /// rig with `Tune::default()` and drops nothing else, painted under a
-/// newer rig, misses by more than 1 LSB, and fails the other-driver rule;
+/// newer rig, misses by more than 1 LSB, and fails the rule across drivers;
 /// the switch set back, the first picture returns byte for byte.
 #[test]
 fn the_viewer_matches_the_still_renderer_on_the_stitch_fixture() {
@@ -4120,10 +3967,18 @@ fn the_viewer_matches_the_still_renderer_on_the_stitch_fixture() {
         some_blend(before),
     );
     rung5_bar(&m).unwrap();
-    let (d, verdict) = by_the_other_driver_rule(&r.shown, &r.want);
-    eprintln!("the tuned picture by the other-driver rule: {d}");
+    let (d, verdict) = across_drivers(&r.shown, &r.want);
+    eprintln!("the tuned picture by the rule across drivers: {d}");
     verdict.unwrap();
     r.shown.keep("rung5.png");
+    // D86's reach: lens B turned 0.05° in pitch, the axis the rule sees
+    // least on this fixture, fails it.
+    let (d, verdict) = across_drivers(&turned_still(&gpu, fx, &r, 1, 0.05), &r.shown);
+    eprintln!("lens B turned 0.05° in pitch by the rule across drivers: {d}");
+    must_fail(
+        "lens B turned 0.05° in pitch keeps the rule across drivers",
+        verdict,
+    );
 
     // The control: the rig built with Tune::default().
     let rev = r.key.rig_rev;
@@ -4140,10 +3995,10 @@ fn the_viewer_matches_the_still_renderer_on_the_stitch_fixture() {
         "the viewer's rig built with Tune::default()",
         rung5_bar(&cm),
     );
-    let (d, verdict) = by_the_other_driver_rule(&c.shown, &r.want);
-    eprintln!("the Tune::default() picture by the other-driver rule: {d}");
+    let (d, verdict) = across_drivers(&c.shown, &r.want);
+    eprintln!("the Tune::default() picture by the rule across drivers: {d}");
     must_fail(
-        "the Tune::default() picture by the other-driver rule",
+        "the Tune::default() picture by the rule across drivers",
         verdict,
     );
     c.shown.keep("rung5-default-tune.png");
@@ -4251,7 +4106,7 @@ fn the_viewer_follows_the_auto_gains_frame_by_frame() {
     finish(h);
 }
 
-/// A miss of the other-driver rule kept to look at: `got` (the
+/// A miss of the rule across drivers kept to look at: `got` (the
 /// hardware adapter's) and `want` (lavapipe's) as PNGs beside the
 /// binary's other stills ([`Pic::keep`]), with the first pixels more
 /// than 4 LSB apart and how many such pixels each tenth of the rows
@@ -4295,14 +4150,18 @@ fn hardware_gpu() -> spherecut_render::Gpu {
 }
 
 /// Rung 7's rung 5 (M3 plan 4.2's ladder: "rungs 2, 4 and 5 on RADV,
-/// VA-API and zero copy", held by D32's other-driver rule), Tier 2h. Rung
+/// VA-API and zero copy", held since D86 by its rule across drivers, not
+/// D32's other-driver rule, which is for two builds of one driver), Tier
+/// 2h. Rung
 /// 5's window on the hardware adapter ([`hardware_gpu`]), the decode
 /// still in software, compared by rung 5's own function: the window's
 /// picture against the still renderer's on the same adapter within 1
 /// LSB, and against the still renderer's picture of the same frame and
-/// view drawn on lavapipe by D32's other-driver rule
-/// ([`by_the_other_driver_rule`]), both sets of numbers printed. Control:
-/// `controls.default_tune`'s picture fails both. VA-API and zero copy
+/// view drawn on lavapipe by D86's rule ([`across_drivers`]), both sets
+/// of numbers printed. Controls: `controls.default_tune`'s picture fails
+/// both, and this adapter's still of lens B turned 0.05° in pitch fails
+/// the rule across drivers ([`turned_still`]), so the rule's reach holds
+/// beside the two drivers' difference. VA-API and zero copy
 /// are held for the slots by zero_copy_pair_matches_copy and for the app
 /// by gui_smoke's stitched run.
 #[test]
@@ -4331,7 +4190,7 @@ fn rung5_on_the_hardware_adapter() {
             DebugMode::Off,
         );
         let m = r.misses();
-        let (d, verdict) = by_the_other_driver_rule(&r.shown, &on_lavapipe);
+        let (d, verdict) = across_drivers(&r.shown, &on_lavapipe);
         eprintln!(
             "{what}: against this adapter's still {} past 1 LSB, the largest {} LSB at {:?}; \
              against lavapipe's {d}",
@@ -4339,6 +4198,15 @@ fn rung5_on_the_hardware_adapter() {
         );
         if verdict.is_err() && what == "the fixture's tune" {
             keep_apart("rung5", &r.shown, &on_lavapipe);
+        }
+        if what == "the fixture's tune" {
+            let turned = turned_still(&gpu, fx, &r, 1, 0.05);
+            let (t, rule) = across_drivers(&turned, &on_lavapipe);
+            eprintln!("lens B turned 0.05° in pitch on this adapter, against lavapipe's: {t}");
+            must_fail(
+                "lens B turned 0.05° in pitch on this adapter keeps the rule across drivers",
+                rule,
+            );
         }
         (r.key.rig_rev, rung5_bar(&m), verdict)
     };
@@ -4350,7 +4218,7 @@ fn rung5_on_the_hardware_adapter() {
     let (_, bar, rule) = held(&mut h, "Tune::default()");
     must_fail("Tune::default() against this adapter's still", bar);
     must_fail(
-        "Tune::default() against lavapipe's by the other-driver rule",
+        "Tune::default() against lavapipe's by the rule across drivers",
         rule,
     );
     finish(h);

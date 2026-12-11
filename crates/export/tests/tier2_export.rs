@@ -73,8 +73,10 @@
 //!   decoded where doctor's checks pick, and on lavapipe in software, each
 //!   at its blessed floor (tests/common); each output through h264_vaapi
 //!   and hevc_vaapi at M2's floors; and the first pair's still on the
-//!   hardware adapter against lavapipe's by D32's other-driver rule. The
-//!   tune dropped must miss each cell's floor and the rule.
+//!   hardware adapter against lavapipe's by D86's rule across drivers
+//!   (`compare::AcrossDrivers`). The tune dropped must miss each cell's
+//!   floor and the rule, and the hardware adapter's still with lens B
+//!   yawed 0.05° must miss the rule.
 //!
 //! Where VA-API encoding is off (`hw::vaapi_encode_off`, D81: on AMD
 //! GPUs, whose VCN 4 hung encoding on Mesa 26.2.7 and Linux 7.3.4), no
@@ -102,9 +104,10 @@
 //!   stretch at a time through `LensReader`) and their reference rig
 //!   (`reference_rig`), on an export of a small camera file whose rig
 //!   turns, against the whole file judged at once, with controls.
-//! - `the_other_driver_rule_fails_on_each_of_its_arms`: rung 4's still
-//!   judge (`by_the_other_driver_rule`) on copies of a still that fail
-//!   each of its four arms alone.
+//! - `the_rule_across_drivers_fails_on_each_of_its_arms`: rung 4's
+//!   still judge (`across_drivers`, D86's rule) on copies of a still that
+//!   fail each of its four arms alone, and on stills of lens B yawed 1°
+//!   and 0.05°.
 //! - `the_f095_row_runs_where_doctor_finds_vulkan_video_decoding`: F095's
 //!   row's gate (`vulkan_decodes`) on made-up decode checks, with a
 //!   control for each way doctor can find Vulkan Video doesn't decode.
@@ -2617,28 +2620,6 @@ fn stitched_export_matches_preview() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
-/// D32's other-driver rule, as amended (DECISIONS.md, D32), as the app's
-/// rung 5 judges it (crates/app/tests/stitch.rs): PSNR at least 48 dB,
-/// SSIM at least 0.995, at most 4 pixels with a channel more than 4 LSB
-/// off and none more than 8 LSB off.
-#[derive(Debug, Clone, Copy)]
-struct OtherDriver {
-    psnr: f64,
-    ssim: f64,
-    past_4: usize,
-    largest_lsb: f64,
-}
-
-impl std::fmt::Display for OtherDriver {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "PSNR {:.2} dB, SSIM {:.5}, {} pixels more than 4 LSB off, the largest {:.0} LSB",
-            self.psnr, self.ssim, self.past_4, self.largest_lsb
-        )
-    }
-}
-
 /// An 8-bit still's pixels, for spherecut_render::compare.
 fn rgb_view(still: &Image) -> compare::View<'_, u8> {
     let Pixels::Rgb8(rgb) = &still.pixels else {
@@ -2647,48 +2628,22 @@ fn rgb_view(still: &Image) -> compare::View<'_, u8> {
     compare::View::new(still.width as usize, still.height as usize, 3, rgb)
 }
 
-/// `got` against `want` by [`OtherDriver`]'s rule, through
-/// spherecut_render::compare's psnr, ssim and diff_stats: its numbers,
-/// with the rule's verdict.
-fn by_the_other_driver_rule(got: &Image, want: &Image) -> (OtherDriver, Result<(), String>) {
-    let (g, w) = (rgb_view(got), rgb_view(want));
-    let psnr = compare::psnr(g, w).unwrap();
-    let ssim = compare::ssim(g, w).unwrap();
-    // Half an LSB past 4: a channel exactly 4 LSB off is (v + 4) / 255
-    // − v / 255 in f64, a rounding above 4.0 / 255.0 for some v, which
-    // a threshold of 4.0 / 255.0 counted as past 4.
-    let past = compare::diff_stats(g, w, 4.5 / 255.0).unwrap();
-    let d = OtherDriver {
-        psnr,
-        ssim,
-        past_4: past.count_over,
-        largest_lsb: past.max * 255.0,
-    };
-    let fails: Vec<String> = [
-        (psnr < 48.0).then(|| format!("PSNR {psnr:.2} dB under 48")),
-        (ssim < 0.995).then(|| format!("SSIM {ssim:.5} under 0.995")),
-        (d.past_4 > 4).then(|| format!("{} pixels more than 4 LSB off", d.past_4)),
-        (d.largest_lsb > 8.0 + 1e-9)
-            .then(|| format!("{:.0} LSB off at {:?}", d.largest_lsb, past.worst)),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    let verdict = if fails.is_empty() {
-        Ok(())
-    } else {
-        Err(fails.join("; "))
-    };
+/// `got` against `want` by D86's rule across drivers
+/// ([`compare::AcrossDrivers`], as the app's rung 5 judges it,
+/// crates/app/tests/stitch.rs): its numbers, with its verdict.
+fn across_drivers(got: &Image, want: &Image) -> (compare::AcrossDrivers, Result<(), String>) {
+    let d = compare::AcrossDrivers::of(rgb_view(got), rgb_view(want)).unwrap();
+    let verdict = d.verdict();
     (d, verdict)
 }
 
-/// A miss of the other-driver rule kept to look at: `got` (on
+/// A miss of the rule across drivers kept to look at: `got` (on
 /// `adapter`) and `want` (lavapipe's) as binary PPMs in a folder of this
 /// binary's under `CARGO_TARGET_TMPDIR`, their paths printed, with the
 /// first pixels more than 4 LSB apart and how many such pixels each
 /// tenth of the rows holds.
 fn keep_apart(name: &str, adapter: &str, got: &Image, want: &Image) {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("other-driver");
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("across-drivers");
     std::fs::create_dir_all(&dir).unwrap();
     for (side, still) in [("hw", got), ("lavapipe", want)] {
         let Pixels::Rgb8(rgb) = &still.pixels else {
@@ -2927,12 +2882,13 @@ fn rung4_on_the_hardware_adapter() {
         }
     }
     // (ii) the hardware adapter's still of the first pair against
-    // lavapipe's, by D32's other-driver rule; the still of
-    // Tune::default()'s rig must fail it.
+    // lavapipe's, by D86's rule across drivers; the still of
+    // Tune::default()'s rig must fail it, and so must this adapter's still
+    // with lens B yawed 0.05°, the rule's reach on this adapter.
     let flat = on_the_seam(&f.fixed, SQUARE, Codec::H264, EncoderChoice::Software);
     let want = first_still(lavapipe, &flat, &lenses, &rig, &f.fixed_gains);
     let got = first_still(&hw, &flat, &lenses, &rig, &f.fixed_gains);
-    let (d, verdict) = by_the_other_driver_rule(&got, &want);
+    let (d, verdict) = across_drivers(&got, &want);
     say(&format!(
         "rung 4 the first pair's still on {adapter} against lavapipe's: {d}{}",
         verdict
@@ -2953,15 +2909,29 @@ fn rung4_on_the_hardware_adapter() {
         &rig_of(&Tune::default()),
         &f.fixed_gains,
     );
-    let (d, verdict) = by_the_other_driver_rule(&untuned, &want);
+    let (d, verdict) = across_drivers(&untuned, &want);
     let why = must_fail(
-        "the still with the tune dropped keeps the other-driver rule",
+        "the still with the tune dropped keeps the rule across drivers",
         verdict,
     );
     say(&format!(
         "rung 4 the first pair's still with the tune dropped on {adapter} against lavapipe's: \
          {d}: missed ({why})"
     ));
+    let mut turned = f.tune;
+    turned.lenses[1].ypr_deg[0] += 0.05;
+    let yawed = first_still(&hw, &flat, &lenses, &rig_of(&turned), &f.fixed_gains);
+    let (d, verdict) = across_drivers(&yawed, &want);
+    match verdict {
+        Ok(()) => failed.push(format!(
+            "the first pair's still on {adapter} with lens B yawed 0.05° keeps the rule \
+             across drivers against lavapipe's: {d}"
+        )),
+        Err(why) => say(&format!(
+            "rung 4 the first pair's still with lens B yawed 0.05° on {adapter} against \
+             lavapipe's: {d}: missed ({why})"
+        )),
+    }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
@@ -3203,19 +3173,21 @@ fn moved(still: &Image, which: std::ops::Range<usize>, lsb: u8, by_turns: bool) 
 }
 
 /// Tier 1's hold on [`rung4_on_the_hardware_adapter`]'s still judge,
-/// [`by_the_other_driver_rule`]: the still of the first pair of
-/// [`turning_small`]'s camera project ([`first_still`], flat 1:1 at 1080
-/// on the side seam, on lavapipe) against itself keeps the rule, and so
-/// does a copy at its bounds (4 pixels more than 4 LSB off, the largest
-/// 8). Controls, each a copy that fails the rule on one arm alone, its
-/// words naming that arm and no other: five pixels 5 LSB off (more than
-/// 4 pixels past 4 LSB), one pixel 9 LSB off (past 8), every pixel 4 LSB
-/// off (PSNR under 48 dB, no pixel past 4 LSB) and every pixel 1 LSB off
-/// by turns up and down (SSIM under 0.995 at a PSNR of 48.1 dB); and, as
-/// the hardware test's control, the still of a rig whose lens B is yawed
-/// 1°. It prints its time.
+/// [`across_drivers`] (D86's [`compare::AcrossDrivers`]): the still of the
+/// first pair of [`turning_small`]'s camera project ([`first_still`],
+/// flat 1:1 at 1080 on the side seam, on lavapipe, 1,166,400 pixels)
+/// against itself keeps the rule, and so does a copy at its bounds (1,166
+/// pixels more than 4 LSB off, under 0.1% of them, one of them 12 LSB
+/// off). Controls, each a copy that fails the rule on one arm alone, its
+/// words naming that arm and no other: 1,167 pixels 5 LSB off (over
+/// 0.1%), one pixel 13 LSB off (past 12), every pixel 4 LSB off (PSNR
+/// under 48 dB, no pixel past 4 LSB) and every pixel 1 LSB off by turns
+/// up and down (SSIM under 0.995 at a PSNR of 48.1 dB); and, as the
+/// hardware test's controls, the stills of rigs whose lens B is yawed 1°
+/// and 0.05°, the second the rule's reach (D86: 1.75% of the pixels past
+/// 4 LSB on lavapipe). It prints its time.
 #[test]
-fn the_other_driver_rule_fails_on_each_of_its_arms() {
+fn the_rule_across_drivers_fails_on_each_of_its_arms() {
     let began = Instant::now();
     let master = turning_small();
     let report = probe::probe(master).unwrap();
@@ -3225,15 +3197,24 @@ fn the_other_driver_rule_fails_on_each_of_its_arms() {
     let off = Gains::Off {};
     let want = first_still(gpu, &project, &lenses, &stored_rig(&project, &report), &off);
     let pixels = (want.width * want.height) as usize;
-    let rule = |got: &Image| by_the_other_driver_rule(got, &want);
+    assert_eq!(pixels, 1080 * 1080);
+    let rule = |got: &Image| across_drivers(got, &want);
 
     let (d, verdict) = rule(&want);
     verdict.unwrap();
     eprintln!("the still against itself: {d}");
-    let edge = moved(&moved(&want, 0..3, 5, false), 3..4, 8, false);
+    // The most pixels the share keeps: 1,166 of 1,166,400.
+    let most = (compare::AcrossDrivers::SHARE_PAST_4 * pixels as f64).floor() as usize;
+    assert_eq!(most, 1166);
+    let edge = moved(
+        &moved(&want, 0..most - 1, 5, false),
+        most - 1..most,
+        12,
+        false,
+    );
     let (d, verdict) = rule(&edge);
     verdict.unwrap_or_else(|why| panic!("at the rule's bounds: {d}: {why}"));
-    assert_eq!((d.past_4, d.largest_lsb.round()), (4, 8.0), "{d}");
+    assert_eq!((d.past_4, d.largest_lsb), (most, 12.0), "{d}");
     eprintln!("at the rule's bounds: {d}");
 
     // Each arm alone.
@@ -3247,13 +3228,13 @@ fn the_other_driver_rule_fails_on_each_of_its_arms() {
         eprintln!("{what}: {d}: fails ({why})");
     };
     arm(
-        "five pixels 5 LSB off keep the rule",
-        &moved(&want, 0..5, 5, false),
+        "1,167 pixels 5 LSB off keep the rule",
+        &moved(&want, 0..most + 1, 5, false),
         "pixels more than 4 LSB off",
     );
     arm(
-        "a pixel 9 LSB off keeps the rule",
-        &moved(&want, 0..1, 9, false),
+        "a pixel 13 LSB off keeps the rule",
+        &moved(&want, 0..1, 13, false),
         "LSB off at",
     );
     arm(
@@ -3267,13 +3248,19 @@ fn the_other_driver_rule_fails_on_each_of_its_arms() {
         "SSIM",
     );
 
-    // The hardware test's control.
-    let yawed = rig_with(&project, &report, |d| d.tune.lenses[1].ypr_deg[0] += 1.0);
-    let (d, verdict) = rule(&first_still(gpu, &project, &lenses, &yawed, &off));
-    let why = must_fail("the still of lens B yawed 1° keeps the rule", verdict);
-    eprintln!("the still of lens B yawed 1°: {d}: fails ({why})");
+    // The hardware test's controls: the tune moved, by far and by the
+    // least the rule is to catch.
+    for deg in [1.0, 0.05] {
+        let yawed = rig_with(&project, &report, |d| d.tune.lenses[1].ypr_deg[0] += deg);
+        let (d, verdict) = rule(&first_still(gpu, &project, &lenses, &yawed, &off));
+        let why = must_fail(
+            &format!("the still of lens B yawed {deg}° keeps the rule"),
+            verdict,
+        );
+        eprintln!("the still of lens B yawed {deg}°: {d}: fails ({why})");
+    }
     eprintln!(
-        "the_other_driver_rule_fails_on_each_of_its_arms: {:.3} s",
+        "the_rule_across_drivers_fails_on_each_of_its_arms: {:.3} s",
         began.elapsed().as_secs_f64()
     );
 }
