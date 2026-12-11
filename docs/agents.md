@@ -515,11 +515,14 @@ when a call gives `output` and `project` when it gives `create`, as are
   `sheet` adds an image of the four worst times, a row each of the
   file, the other and their difference times four, within the inline
   budget. Out of time, it answers with the times it measured,
-  `partial: true`. A render is above 40 dB and an SSIM of 0.98 against
-  its project at every time, whatever its encoder (PLAN's least; the
-  software encoders at their presets are near 50 dB, VA-API and SVT-AV1
-  a few dB under); well under that, around 30 dB or less, means the
-  wrong frames: the wrong `from`, or not this project's render. A file
+  `partial: true`. A render is above 40 dB against its project at every
+  time, whatever its encoder (PLAN's least; the software encoders at
+  their presets are near 50 dB on synthetic scenes, VA-API and SVT-AV1 a
+  few dB under), and its SSIM near 0.98 or above: on a camera's fine
+  texture the frames just after a keyframe can read a little under
+  (clip 8's 360 at High, 41.3 dB and 0.970 at its second frame, D59's
+  note of 2026-12-11). Well under 40 dB, around 30 dB or less, means
+  the wrong frames: the wrong `from`, or not this project's render. A file
   is compared as it is coded, whatever its metadata says, so a camera's
   pair file (an `.insv`) is its first video stream, lens 0 alone, with
   no warning: two pair files whose first lenses match compare as alike.

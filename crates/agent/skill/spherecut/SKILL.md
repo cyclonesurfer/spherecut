@@ -133,9 +133,10 @@ alone too, whose exposure match is a job.
    …, "to": …}`, file times). It answers at once with a `job`: call
    `job` with `wait: 30` until its `state` is `done`; its `check` is the
    file's verdict. `compare` the draft's `output` with `against_project`
-   and `from` the range's `from`: a render is above 40 dB and an SSIM of
-   0.98 at every time, whatever its encoder. Under about 30 dB means the
-   wrong frames: the wrong `from`, or not this project's render.
+   and `from` the range's `from`: a render is above 40 dB at every time,
+   whatever its encoder, its SSIM near 0.98 (a camera's fine texture can
+   read a little under just after a keyframe). Under about 30 dB means
+   the wrong frames: the wrong `from`, or not this project's render.
 8. `render` the whole project and follow it with `job` the same way.
    Report the file, its `check`, and the moments you keyed.
 
