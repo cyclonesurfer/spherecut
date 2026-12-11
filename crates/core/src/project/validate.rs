@@ -511,21 +511,39 @@ fn within(
     Ok(())
 }
 
-/// A media's source and caps (M3 plan 11.2): an EAC pair's two tracks
-/// differ; a dual-fisheye source's structure, its tune's and gains'
-/// bounds, then its caps, then the rules that build its model.
+/// A media's source, caps and stabilisation (M3 plan 11.2; M4.7): an
+/// EAC pair's two tracks differ; a dual-fisheye source's structure, its
+/// tune's and gains' bounds, then its caps, then its stabilisation
+/// ([`check_stabilize`], for every kind), then the rules that build its
+/// model.
 fn check_source(m: &Media, test: ValidateTest) -> Result<(), Problem> {
     match &m.source {
-        Source::Equirect {} => check_caps(m),
+        Source::Equirect {} => {
+            check_caps(m)?;
+            check_stabilize(m)
+        }
         Source::EacPair(eac) => {
             check_tracks(m, eac.tracks)?;
-            check_caps(m)
+            check_caps(m)?;
+            check_stabilize(m)
         }
         Source::DualFisheye(df) => {
             check_fisheye(m, df, test)?;
             check_caps(m)?;
+            check_stabilize(m)?;
             check_rig(m, df, test)
         }
+    }
+}
+
+/// A media's stabilisation block (M4.7, design 3.4): a mode other than
+/// Off on a camera's dual-fisheye pair only, and the five bounds
+/// ([`Stabilize::problems`](super::Stabilize::problems)).
+fn check_stabilize(m: &Media) -> Result<(), Problem> {
+    let dual_fisheye = matches!(m.source, Source::DualFisheye(_));
+    match m.stabilize.problems(m.id, dual_fisheye, m.video.duration) {
+        Some(p) => Err(p),
+        None => Ok(()),
     }
 }
 

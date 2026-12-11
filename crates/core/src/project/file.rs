@@ -4,7 +4,7 @@
 //! ```json
 //! {
 //!   "format": "spherecut.project",
-//!   "schema": 3,
+//!   "schema": 4,
 //!   "saved_by": "spherecut 0.1.0",
 //!   "project": { "revision": 41, "next_id": 97, "media": [...], ... }
 //! }
@@ -47,8 +47,9 @@ pub const FORMAT: &str = concat!(crate::brand::slug!(), ".project");
 /// M3.6's, whose dual-fisheye geometry reads lens 1's centre from the
 /// stored translation by a convention of two readings (`"tz"`:
 /// `"as_stored"` or `"camera_centre"`) where schema 2 had a sign
-/// (`"as_stored"` or `"negated"`; the project review's F021).
-pub const SCHEMA: u64 = 3;
+/// (`"as_stored"` or `"negated"`; the project review's F021); schema 4
+/// is M4.7's, whose media have a `stabilize` block (D110).
+pub const SCHEMA: u64 = 4;
 /// A project file's extension.
 pub const EXTENSION: &str = APP_SLUG;
 /// The largest project file read: 10,000 keys on each track are a few MB.
@@ -218,8 +219,9 @@ pub fn from_json(text: &str, folder: &Path) -> Result<Project, FileError> {
         // Schema 2's differ from schema 3's in one word alone, which
         // `check_translations` reads (F021): what it passes, schema 3's
         // types read as they stand, once the word it names is rewritten.
-        // A later schema's migrations go here.
-        Some(s @ (1 | 2 | SCHEMA)) => s,
+        // Schema 3 media have no `stabilize`, which reads as Off; no
+        // rewrite. A later schema's migrations go here.
+        Some(s @ (1 | 2 | 3 | SCHEMA)) => s,
         _ => {
             return Err(FileError::NotProject(
                 "its \"schema\" is not a schema number".into(),
@@ -325,42 +327,51 @@ fn media_name(m: &serde_json::Map<String, Value>) -> String {
     }
 }
 
-/// Each media's `source` and `caps` as its schema writes them (M3 plan
-/// 11.2): every media of a file of schema 2 or later has both, and not
-/// null, so a damaged file never reads as equirect or as no caps by
-/// default (the M3.9 review's N1), as a schema 1 media does; and no media
-/// of a schema 1 file has either, so a file marked schema 1 that holds a
-/// later schema's keys isn't read by that schema's rules (N3). Read on
-/// the value, so that the typed read after it keeps its line and column;
+/// Each media's keys that later schemas added, as its schema writes them
+/// (M3 plan 11.2; M4.7): each key has the first schema that writes it,
+/// `source` and `caps` 2 and `stabilize` 4. Every media of a file of that
+/// schema or later has the key, and not null, so a damaged file never
+/// reads as equirect, as no caps or as Off by default (the M3.9 review's
+/// N1), as an older schema's media does; and no media of an older file
+/// has it, so a file marked with an older schema that holds a later
+/// schema's keys isn't read by that schema's rules (N3). Read on the
+/// value, so that the typed read after it keeps its line and column;
 /// what isn't a list of objects is left to that read to refuse.
 fn check_sources(project: &Value, schema: u64) -> Result<(), FileError> {
     let Some(Value::Array(media)) = project.get("media") else {
         return Ok(());
     };
-    let with_sources = schema >= 2;
     for m in media {
         let Value::Object(m) = m else { continue };
         let which = media_name(m);
         let refuse =
             |message: String| Err(FileError::Invalid(Problem::new(Code::Invalid, message)));
-        for (key, none) in [
+        for (key, first, none) in [
             (
                 "source",
+                2,
                 "{\"kind\": \"equirect\"} for a picture that is equirect already",
             ),
-            ("caps", "{\"nadir\": null, \"zenith\": null} for none"),
+            ("caps", 2, "{\"nadir\": null, \"zenith\": null} for none"),
+            (
+                "stabilize",
+                4,
+                "{\"mode\": \"off\", \"smoothing_s\": 1, \"heading_offset_deg\": 0, \
+                 \"max_correction_deg\": null, \"reference_s\": 0, \"sync_offset_ms\": 0} for off",
+            ),
         ] {
             let absent = matches!(m.get(key), None | Some(Value::Null));
-            if with_sources && absent {
+            if schema >= first && absent {
                 return refuse(format!(
                     "{which} has no \"{key}\": a schema {schema} file writes it for every \
                      media, so this one was cut short or edited; give it its {key} ({none})"
                 ));
             }
-            if !with_sources && m.contains_key(key) {
+            if schema < first && m.contains_key(key) {
                 return refuse(format!(
-                    "{which} has a \"{key}\", which a schema 1 file never wrote: the file was \
-                     edited or its \"schema\" mislabelled; mark it schema {SCHEMA} if it is one"
+                    "{which} has a \"{key}\", which a schema {schema} file never wrote: the \
+                     file was edited or its \"schema\" mislabelled; mark it schema {SCHEMA} if \
+                     it is one"
                 ));
             }
         }

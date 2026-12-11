@@ -15,12 +15,15 @@ spherecut-camera.workspace = true
 spherecut-core.workspace = true
 spherecut-export.workspace = true
 spherecut-media.workspace = true
+# `analyze telemetry`'s bias source and fast-turn rate (M4.9).
+spherecut-motion.workspace = true
 spherecut-render.workspace = true
 spherecut-sphere.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+glam.workspace = true
 image.workspace = true
 proptest.workspace = true
 spherecut-boundary.workspace = true

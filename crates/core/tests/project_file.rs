@@ -1,5 +1,5 @@
 //! The project file (M2 plan sections 5 and 11, M3 plan 11.2): save and
-//! load, the checked-in schema 1 and schema 2 files, frozen, schema 3's
+//! load, the checked-in schema 1, 2 and 3 files, frozen, schema 4's
 //! fixture, refusals, relative paths, and media that has moved or changed.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -118,6 +118,27 @@ fn with_camera() -> Project {
     let mut p = rich();
     p.apply(&[Edit::AddMedia {
         media: camera_media(),
+    }])
+    .unwrap();
+    p
+}
+
+/// The schema 4 fixture's project (M4.7): [`with_camera`] with its
+/// camera media at Lock, every field of the block other than its default
+/// so that the fixture shows each, and its equirect media at Off.
+fn with_camera_locked() -> Project {
+    let mut p = with_camera();
+    let media = p.media()[1].id;
+    p.apply(&[Edit::SetStabilize {
+        media,
+        stabilize: Stabilize {
+            mode: StabilizeMode::Lock,
+            smoothing_s: 2.5,
+            heading_offset_deg: -30.0,
+            max_correction_deg: Some(45.0),
+            reference_s: 1.5,
+            sync_offset_ms: -1.6,
+        },
     }])
     .unwrap();
     p
@@ -321,6 +342,7 @@ fn camera_media() -> Media {
             })),
             zenith: None,
         },
+        stabilize: Stabilize::default(),
     }
 }
 
@@ -361,20 +383,22 @@ fn the_checked_in_schema_1_file_loads_unchanged() {
     assert!(on_disk.ends_with("}\n"));
 }
 
-/// The schema 3 fixture, `schema3.spherecut` (M3 plan 11.2, and F021's
-/// translation convention), holds a dual-fisheye source and loads and
-/// saves the same; it alone may be blessed, through F055's
-/// `testkit::bless` (F063). `schema2.spherecut` is frozen as
-/// `schema1.spherecut` is: no switch rewrites it
-/// ([`a_schema_2_file_migrates_to_schema_3`] reads it).
-/// Marked schema 4 the fixture is refused as newer.
+/// The schema 4 fixture, `schema4.spherecut` (M4.7, D110: a media's
+/// `stabilize` block; M3 plan 11.2's source and F021's translation
+/// convention before it), holds a dual-fisheye source at Lock and loads
+/// and saves the same; it alone may be blessed, through F055's
+/// `testkit::bless` (F063). `schema2.spherecut` and `schema3.spherecut`
+/// are frozen as `schema1.spherecut` is: no switch rewrites them
+/// ([`a_schema_2_file_migrates_to_schema_3`] reads both). Marked schema
+/// 5 the fixture is refused as newer.
 ///
-/// Controls: neither the schema 1 file's text nor the schema 2 file's is
-/// what a save writes.
+/// Controls: neither the schema 1 file's text nor the schema 2 or schema
+/// 3 file's is what a save of its own project writes ([`rich`]'s, and
+/// [`with_camera`]'s at Off).
 #[test]
-fn the_checked_in_schema_3_file_loads_and_saves_the_same() {
-    let path = data_dir().join("schema3.spherecut");
-    let text = file::to_json(&with_camera(), &data_dir()).unwrap();
+fn the_checked_in_schema_4_file_loads_and_saves_the_same() {
+    let path = data_dir().join("schema4.spherecut");
+    let text = file::to_json(&with_camera_locked(), &data_dir()).unwrap();
     // `testkit::bless`'s one rule (F055): unset, empty and "0" are off.
     if bless::on(bless::BLESS_PROJECT) {
         std::fs::write(&path, &text).unwrap();
@@ -383,16 +407,19 @@ fn the_checked_in_schema_3_file_loads_and_saves_the_same() {
     assert_eq!(
         without_saved_by(&text),
         without_saved_by(&on_disk),
-        "schema3.spherecut isn't what a save writes: a change within schema 3 rewrites it \
+        "schema4.spherecut isn't what a save writes: a change within schema 4 rewrites it \
          (SPHERECUT_BLESS_PROJECT=1), a new schema gets its own fixture"
     );
     let loaded = file::load(&path).unwrap();
-    assert_eq!(loaded, with_camera());
+    assert_eq!(loaded, with_camera_locked());
     // A save of what it loads writes it again.
     let again = file::to_json(&loaded, &data_dir()).unwrap();
     assert_eq!(without_saved_by(&again), without_saved_by(&on_disk));
     for key in [
-        "\"schema\": 3,",
+        "\"schema\": 4,",
+        "\"stabilize\": {",
+        "\"mode\": \"lock\"",
+        "\"mode\": \"off\"",
         "\"kind\": \"dual_fisheye\"",
         "\"q_per_m\": 0.5",
         "\"window_offset\"",
@@ -412,14 +439,23 @@ fn the_checked_in_schema_3_file_loads_and_saves_the_same() {
         }}),
         "11.1's extrinsics"
     );
-    let four = on_disk.replacen("\"schema\": 3,", "\"schema\": 4,", 1);
+    let five = on_disk.replacen("\"schema\": 4,", "\"schema\": 5,", 1);
     assert!(matches!(
-        file::from_json(&four, &data_dir()),
-        Err(FileError::NewerSchema { found: 4 })
+        file::from_json(&five, &data_dir()),
+        Err(FileError::NewerSchema { found: 5 })
     ));
 
+    // Each frozen file against a save of its own project at Off, so that
+    // its control differs from the save by the schema number and the
+    // Off blocks alone (a frozen file re-blessed to a schema 4 save would
+    // fail it).
     let saved = file::to_json(&rich(), &data_dir()).unwrap();
-    for (frozen, of) in [("schema1.spherecut", &saved), ("schema2.spherecut", &text)] {
+    let camera_off = file::to_json(&with_camera(), &data_dir()).unwrap();
+    for (frozen, of) in [
+        ("schema1.spherecut", &saved),
+        ("schema2.spherecut", &camera_off),
+        ("schema3.spherecut", &camera_off),
+    ] {
         let frozen_text = std::fs::read_to_string(data_dir().join(frozen)).unwrap();
         must_fail(
             &format!("{frozen} taken for what a save writes"),
@@ -432,7 +468,9 @@ fn the_checked_in_schema_3_file_loads_and_saves_the_same() {
 /// translation by a convention of two readings, where schema 2 had a
 /// sign. `schema2.spherecut`, byte for byte as M3.9 left it, loads with
 /// its `"tz": "as_stored"` as the as-stored reading, the one meaning the
-/// two schemas share, and saves as the schema 3 fixture's text. A schema
+/// two schemas share, and saves as the schema 3 fixture does (as schema
+/// 4 since M4.7, its media at Off: what a save of `schema3.spherecut`
+/// writes). A schema
 /// 2 file whose `"tz"` is `"negated"` under stored extrinsics is refused
 /// by its media's id and path: no reading of schema 3 is the stored
 /// vector with its sign flipped, no table row ever wrote it, and reading
@@ -477,13 +515,16 @@ fn a_schema_2_file_migrates_to_schema_3() {
     );
 
     let three = std::fs::read_to_string(data_dir().join("schema3.spherecut")).unwrap();
+    // What a save of the schema 3 fixture writes now.
+    let three_saved =
+        file::to_json(&file::from_json(&three, &data_dir()).unwrap(), &data_dir()).unwrap();
     let saved = file::to_json(&loaded, &data_dir()).unwrap();
-    assert!(saved.starts_with("{\n  \"format\": \"spherecut.project\",\n  \"schema\": 3,\n"));
-    saves_as(&two, &three).unwrap();
+    assert!(saved.starts_with("{\n  \"format\": \"spherecut.project\",\n  \"schema\": 4,\n"));
+    saves_as(&two, &three_saved).unwrap();
     let one = std::fs::read_to_string(data_dir().join("schema1.spherecut")).unwrap();
     must_fail(
         "schema1.spherecut, saved as the schema 3 fixture",
-        saves_as(&one, &three),
+        saves_as(&one, &three_saved),
     );
 
     // The negated t: refused, naming the media.
@@ -492,7 +533,7 @@ fn a_schema_2_file_migrates_to_schema_3() {
     refused_as_negated(&negated).unwrap();
     must_fail(
         "the stored extrinsics' negated t, saved as their as-stored reading",
-        saves_as(&negated, &three),
+        saves_as(&negated, &three_saved),
     );
 
     // Under fitted extrinsics "tz" was never read: "negated" loads as
@@ -588,7 +629,8 @@ fn refused_as_negated(text: &str) -> Result<(), String> {
     }
 }
 
-/// The schema 3 fixture's text and value: the current schema's file.
+/// The schema 3 fixture's text and value: frozen, and the newest schema whose
+/// media have `source` and `caps` but no `stabilize`.
 fn schema3_fixture() -> (String, serde_json::Value) {
     let on_disk = std::fs::read_to_string(data_dir().join("schema3.spherecut")).unwrap();
     let value = serde_json::from_str(&on_disk).unwrap();
@@ -1091,13 +1133,13 @@ fn refusals() {
     let e = read(r#"{"format": "something.else", "schema": 1}"#).unwrap_err();
     assert_eq!(e.code(), "not_project");
     assert!(e.to_string().contains("something.else"), "{e}");
-    let e = read(&s.replace("\"schema\": 3", "\"schema\": 4")).unwrap_err();
+    let e = read(&s.replace("\"schema\": 4", "\"schema\": 5")).unwrap_err();
     assert_eq!(e.code(), "newer_schema");
     assert_eq!(
         e.to_string(),
-        "saved by a newer Spherecut (schema 4); this one reads schemas up to 3"
+        "saved by a newer Spherecut (schema 5); this one reads schemas up to 4"
     );
-    let e = read(&s.replace("\"schema\": 3", "\"schema\": \"3\"")).unwrap_err();
+    let e = read(&s.replace("\"schema\": 4", "\"schema\": \"4\"")).unwrap_err();
     assert_eq!(e.code(), "not_project");
     // A typo in a hand edit is caught, with where it is.
     let e = read(&s.replace("\"short_side\"", "\"shortside\"")).unwrap_err();
@@ -1371,18 +1413,22 @@ fn pointers(v: &serde_json::Value, at: String, out: &mut Vec<String>) {
 
 proptest! {
     /// Files written by agents and by hand: whatever is changed, deleted
-    /// or cut short in any fixture, the schema 1 file or the schema 2 or
-    /// schema 3 one with its dual-fisheye source, loading gives a project
+    /// or cut short in any fixture, the schema 1 file or the schema 2, 3
+    /// or 4 one with its dual-fisheye source, loading gives a project
     /// that passes `validate` or a typed error, never a panic.
     #[test]
     fn mangled_files_load_or_are_refused(
         changes in prop::collection::vec((any::<prop::sample::Index>(), junk(), 0u8..4), 1..4),
         cut in any::<prop::sample::Index>(),
         cut_it in prop::bool::weighted(0.1),
-        fixture in 0usize..3,
+        fixture in 0usize..4,
     ) {
-        let fixture =
-            ["schema1.spherecut", "schema2.spherecut", "schema3.spherecut"][fixture];
+        let fixture = [
+            "schema1.spherecut",
+            "schema2.spherecut",
+            "schema3.spherecut",
+            "schema4.spherecut",
+        ][fixture];
         let text = std::fs::read_to_string(data_dir().join(fixture)).unwrap();
         let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
         for (at, value, how) in changes {
@@ -1437,4 +1483,436 @@ proptest! {
             prop_assert!(file::to_json(&p, &data_dir()).is_ok());
         }
     }
+}
+
+/// The fixture `name`'s text and value.
+fn fixture(name: &str) -> (String, serde_json::Value) {
+    let on_disk = std::fs::read_to_string(data_dir().join(name)).unwrap();
+    let value = serde_json::from_str(&on_disk).unwrap();
+    (on_disk, value)
+}
+
+/// `v` marked schema `schema`.
+fn marked(v: &serde_json::Value, schema: u64) -> serde_json::Value {
+    let mut v = v.clone();
+    v["schema"] = schema.into();
+    v
+}
+
+/// `v` as text, the form `file::from_json` reads.
+fn text_of(v: &serde_json::Value) -> String {
+    serde_json::to_string_pretty(v).unwrap()
+}
+
+/// The default block as a schema 4 file writes it.
+fn off_block() -> serde_json::Value {
+    serde_json::to_value(Stabilize::default()).unwrap()
+}
+
+/// Schema 3's migration (M4.7, design 3.3): `schema3.spherecut`, frozen,
+/// loads with every media at `Stabilize::default()`, Off, as the project
+/// it was saved from ([`with_camera`]), and saves as schema 4 with an Off
+/// block for each media: what a save of that project writes. The schema
+/// 1 and schema 2 files load at Off too (design 0: 1 to 3 migrated to
+/// Off).
+///
+/// Controls: the same text marked with a schema no arm of the load's
+/// match reads (0) is refused as no schema, a proxy for schema 3 with its
+/// arm removed (the `3` taken out of `file.rs`'s `1 | 2 | 3 | SCHEMA`
+/// arm, run once by hand, fails this test at the fixture's load, so the
+/// arm is what reads it); and marked schema 4, whose media must have the
+/// block, it is refused as cut short, so the Off it loads as is the
+/// migration's reading of schema 3, not a default any schema would fall
+/// back to.
+#[test]
+fn a_schema_3_file_migrates_to_schema_4() {
+    let _t = timed("a_schema_3_file_migrates_to_schema_4");
+    let (three, value) = fixture("schema3.spherecut");
+    assert!(three.starts_with("{\n  \"format\": \"spherecut.project\",\n  \"schema\": 3,\n"));
+    assert!(!three.contains("stabilize"), "schema 3 never wrote it");
+    let loaded = file::from_json(&three, &data_dir()).unwrap();
+    assert_eq!(loaded, with_camera());
+    assert_eq!(loaded.media().len(), 2);
+    for m in loaded.media() {
+        assert_eq!(m.stabilize, Stabilize::default(), "media {}", m.id);
+        assert_eq!(m.stabilize.mode, StabilizeMode::Off);
+    }
+    let saved = file::to_json(&loaded, &data_dir()).unwrap();
+    assert!(saved.starts_with("{\n  \"format\": \"spherecut.project\",\n  \"schema\": 4,\n"));
+    assert_eq!(saved.matches("\"stabilize\": {").count(), 2, "{saved}");
+    assert_eq!(saved.matches("\"mode\": \"off\"").count(), 2, "{saved}");
+    let saved_value: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    for i in 0..2 {
+        assert_eq!(saved_value["project"]["media"][i]["stabilize"], off_block());
+    }
+    assert_eq!(
+        without_saved_by(&saved),
+        without_saved_by(&file::to_json(&with_camera(), &data_dir()).unwrap())
+    );
+    // The schema 4 save loads as the same project.
+    assert_eq!(file::from_json(&saved, &data_dir()).unwrap(), loaded);
+
+    // Schema 1 and 2 media are Off too.
+    for older in ["schema1.spherecut", "schema2.spherecut"] {
+        let (text, _) = fixture(older);
+        let p = file::from_json(&text, &data_dir()).unwrap();
+        for m in p.media() {
+            assert_eq!(m.stabilize, Stabilize::default(), "{older}: media {}", m.id);
+        }
+    }
+
+    // Controls.
+    let no_arm = must_fail(
+        "schema3.spherecut marked with a schema no arm reads, loaded",
+        file::from_json(&text_of(&marked(&value, 0)), &data_dir()),
+    );
+    assert!(
+        matches!(&no_arm, FileError::NotProject(w) if w.contains("not a schema number")),
+        "{no_arm}"
+    );
+    let as_four = must_fail(
+        "schema3.spherecut marked schema 4, loaded",
+        file::from_json(&text_of(&marked(&value, 4)), &data_dir()),
+    );
+    assert!(
+        as_four.to_string().contains("has no \"stabilize\""),
+        "{as_four}"
+    );
+}
+
+/// The blocks [`a_schema_4_project_round_trips_its_stabilize`] puts on
+/// the camera media: each mode, with fields at their edges, numbers with
+/// no short decimal form and the smallest subnormal.
+fn awkward_blocks() -> Vec<Stabilize> {
+    let third = 1.0 / 3.0;
+    vec![
+        Stabilize {
+            mode: StabilizeMode::Lock,
+            smoothing_s: 10.0,
+            heading_offset_deg: -180.0,
+            max_correction_deg: Some(180.0),
+            reference_s: 10.0,
+            sync_offset_ms: -3_600_000.0,
+        },
+        Stabilize {
+            mode: StabilizeMode::Follow,
+            smoothing_s: third,
+            heading_offset_deg: 180.0,
+            max_correction_deg: Some(0.0),
+            reference_s: f64::from_bits(1),
+            sync_offset_ms: 3_600_000.0,
+        },
+        Stabilize {
+            mode: StabilizeMode::Free,
+            smoothing_s: 0.0,
+            heading_offset_deg: -third * 1e-7,
+            max_correction_deg: None,
+            reference_s: 9.999_999_999_999_998,
+            sync_offset_ms: 32_750.000_000_000_004,
+        },
+        Stabilize {
+            mode: StabilizeMode::Off,
+            smoothing_s: 0.1 + 0.2,
+            heading_offset_deg: 179.999_999_999_999_97,
+            max_correction_deg: Some(f64::MIN_POSITIVE),
+            reference_s: 0.0,
+            sync_offset_ms: -0.0,
+        },
+    ]
+}
+
+/// `s` with each number rounded through f32: what the round trip's
+/// control damages a block to.
+fn through_f32(s: &Stabilize) -> Stabilize {
+    let r = |x: f64| f64::from(x as f32);
+    Stabilize {
+        mode: s.mode,
+        smoothing_s: r(s.smoothing_s),
+        heading_offset_deg: r(s.heading_offset_deg),
+        max_correction_deg: s.max_correction_deg.map(r),
+        reference_s: r(s.reference_s),
+        sync_offset_ms: r(s.sync_offset_ms),
+    }
+}
+
+/// The block's numbers, bit for bit (`-0.0` apart from `0.0`).
+fn bits(s: &Stabilize) -> [u64; 6] {
+    [
+        s.smoothing_s.to_bits(),
+        s.heading_offset_deg.to_bits(),
+        s.max_correction_deg.map_or(u64::MAX, f64::to_bits),
+        s.reference_s.to_bits(),
+        s.sync_offset_ms.to_bits(),
+        s.mode as u64,
+    ]
+}
+
+/// A schema 4 project whose media hold each mode and non-default fields
+/// saves and loads to the same project, each number bit for bit: the
+/// camera media in each mode, with fields at their edges and numbers
+/// with no short decimal form, and the equirect media at Off with its
+/// other fields off their defaults. Saved through `file::save` and read
+/// through `file::load` too, once.
+///
+/// Control: the saved text with its blocks' numbers rounded through f32,
+/// as a serializer that lost digits would write them, loads to blocks
+/// the comparison refuses (each of the three with a number f32 can't
+/// hold), so it would see a number rounded on its way through the text.
+#[test]
+fn a_schema_4_project_round_trips_its_stabilize() {
+    let _t = timed("a_schema_4_project_round_trips_its_stabilize");
+    let base = with_camera();
+    let [flat, camera] = [base.media()[0].id, base.media()[1].id];
+    let flat_block = Stabilize {
+        mode: StabilizeMode::Off,
+        smoothing_s: 7.25,
+        heading_offset_deg: -90.5,
+        max_correction_deg: Some(12.0),
+        reference_s: 3.0,
+        sync_offset_ms: 1e-300,
+    };
+    let mut damaged_blocks = 0;
+    for block in awkward_blocks() {
+        let mut p = base.clone();
+        p.apply(&[
+            Edit::SetStabilize {
+                media: camera,
+                stabilize: block.clone(),
+            },
+            Edit::SetStabilize {
+                media: flat,
+                stabilize: flat_block.clone(),
+            },
+        ])
+        .unwrap_or_else(|e| panic!("{block:?}: {e}"));
+        let text = file::to_json(&p, &data_dir()).unwrap();
+        assert!(text.contains("\"schema\": 4,"));
+        let back = file::from_json(&text, &data_dir()).unwrap();
+        assert_eq!(back, p, "{block:?}");
+        let got = &back.media_by_id(camera).unwrap().stabilize;
+        assert_eq!(bits(got), bits(&block), "{block:?}");
+        assert_eq!(
+            bits(&back.media_by_id(flat).unwrap().stabilize),
+            bits(&flat_block)
+        );
+        // Saved again, the same text.
+        let again = file::to_json(&back, &data_dir()).unwrap();
+        assert_eq!(without_saved_by(&again), without_saved_by(&text));
+
+        // Control: the same text with each block's numbers rounded
+        // through f32, as a serializer that lost digits would write them,
+        // loads to a block the comparison tells apart. Only the blocks
+        // with a number f32 can't hold are damaged by it (all but the
+        // first, whose numbers are its edges).
+        let mut damaged: serde_json::Value = serde_json::from_str(&text).unwrap();
+        for m in damaged["project"]["media"].as_array_mut().unwrap() {
+            for v in m["stabilize"].as_object_mut().unwrap().values_mut() {
+                if let Some(x) = v.as_f64() {
+                    *v = serde_json::json!(f64::from(x as f32));
+                }
+            }
+        }
+        let rounded = file::from_json(&text_of(&damaged), &data_dir())
+            .unwrap_or_else(|e| panic!("{block:?} rounded: {e}"));
+        let rounded = &rounded.media_by_id(camera).unwrap().stabilize;
+        assert_eq!(bits(rounded), bits(&through_f32(&block)), "{block:?}");
+        if bits(&through_f32(&block)) != bits(&block) {
+            must_fail(
+                "a block rounded through f32 on its way through the text, loaded the same",
+                bits(rounded) == bits(&block),
+            );
+            damaged_blocks += 1;
+        }
+    }
+    assert_eq!(damaged_blocks, 3, "the control damaged all but the first");
+
+    // Once through the disk.
+    let dir = TempDir::new("stabilize-round-trip");
+    let mut p = base.clone();
+    p.apply(&[Edit::SetStabilize {
+        media: camera,
+        stabilize: awkward_blocks()[1].clone(),
+    }])
+    .unwrap();
+    let path = dir.0.join("round.spherecut");
+    file::save(&p, &path).unwrap();
+    let loaded = file::load(&path).unwrap();
+    assert_eq!(
+        bits(&loaded.media_by_id(camera).unwrap().stabilize),
+        bits(&awkward_blocks()[1])
+    );
+    assert_eq!(loaded, p);
+}
+
+/// Whether loading `v` is refused as invalid, naming `path`, `key` and
+/// each of `words`.
+fn refused_saying(
+    v: &serde_json::Value,
+    path: &str,
+    key: &str,
+    words: &[&str],
+) -> Result<(), String> {
+    refused_naming(v, path, key)?;
+    let FileError::Invalid(p) = file::from_json(&text_of(v), &data_dir()).unwrap_err() else {
+        unreachable!("refused_naming saw it invalid")
+    };
+    match words.iter().find(|w| !p.message.contains(**w)) {
+        Some(w) => Err(format!("the refusal doesn't say {w}: {}", p.message)),
+        None => Ok(()),
+    }
+}
+
+/// A media of a file marked schema 3 (or 2, or 1) that holds a
+/// `stabilize` is refused as edited or mislabelled, naming its path and
+/// the key (N3's rule, design 3.3), rather than read by schema 4's rules
+/// from a file that says it is older: whichever media holds it, and
+/// whether the block is Off, Lock or null (the key there is what a
+/// schema 3 file never wrote, whatever it holds).
+///
+/// Controls: the fixture as it is loads (the whole file isn't refused
+/// for the key), and the same file with the blocks, marked schema 4,
+/// loads, its camera at Lock.
+#[test]
+fn a_schema_3_media_with_stabilize_is_refused() {
+    let _t = timed("a_schema_3_media_with_stabilize_is_refused");
+    let (_, three) = fixture("schema3.spherecut");
+    let (_, two) = fixture("schema2.spherecut");
+    let one = as_schema_1(&three);
+    let (_, four) = fixture("schema4.spherecut");
+    let lock = four["project"]["media"][1]["stabilize"].clone();
+    assert_eq!(lock["mode"], "lock");
+    for (schema, of) in [(3, &three), (2, &two), (1, &one)] {
+        for (i, path) in FIXTURE_PATHS {
+            for block in [off_block(), lock.clone(), serde_json::Value::Null] {
+                let mut v = of.clone();
+                v["project"]["media"][i]["stabilize"] = block.clone();
+                let refused = refused_saying(
+                    &v,
+                    path,
+                    "stabilize",
+                    &[
+                        &format!("a schema {schema} file never wrote"),
+                        "mark it schema 4",
+                    ],
+                );
+                assert!(
+                    refused.is_ok(),
+                    "schema {schema}, media {i}, {block}: {refused:?}"
+                );
+            }
+        }
+    }
+
+    // Controls.
+    for (_, path) in FIXTURE_PATHS {
+        must_fail(
+            "schema3.spherecut as it is refused for a stabilize",
+            refused_naming(&three, path, "stabilize"),
+        );
+    }
+    let mut with_blocks = marked(&three, 4);
+    with_blocks["project"]["media"][0]["stabilize"] = off_block();
+    with_blocks["project"]["media"][1]["stabilize"] = lock;
+    for (_, path) in FIXTURE_PATHS {
+        must_fail(
+            "the blocks in a file marked schema 4 refused",
+            refused_naming(&with_blocks, path, "stabilize"),
+        );
+    }
+    let loaded = file::from_json(&text_of(&with_blocks), &data_dir()).unwrap();
+    assert_eq!(loaded.media()[1].stabilize.mode, StabilizeMode::Lock);
+}
+
+/// A media of a schema 4 file without `stabilize`, or with it null, is
+/// refused as cut short, naming its path and the key, so that a damaged
+/// file never reads as Off by default (N1's rule for `source` and
+/// `caps`, design 3.3), and a save after never drops a Lock it lost.
+///
+/// The refusal's block to give it for Off is `Stabilize::default()`, so
+/// pasted in it reads as the default.
+///
+/// Controls: the whole fixture loads; a default with its smoothing
+/// changed isn't the hint's block; and the camera media's block taken
+/// out of a file marked schema 3, where its absence is Off, loads at Off,
+/// so the refusal is what stands between a damaged schema 4 file and a
+/// Lock silently lost.
+#[test]
+fn a_schema_4_media_without_stabilize_is_refused() {
+    let _t = timed("a_schema_4_media_without_stabilize_is_refused");
+    let (on_disk, four) = fixture("schema4.spherecut");
+    for (i, path) in FIXTURE_PATHS {
+        for null in [false, true] {
+            let mut v = four.clone();
+            let m = v["project"]["media"][i].as_object_mut().unwrap();
+            if null {
+                m.insert("stabilize".into(), serde_json::Value::Null);
+            } else {
+                m.remove("stabilize").unwrap();
+            }
+            let refused = refused_saying(
+                &v,
+                path,
+                "stabilize",
+                &[
+                    "has no \"stabilize\"",
+                    "a schema 4 file writes it for every media",
+                    "cut short or edited",
+                    "\"mode\": \"off\"",
+                ],
+            );
+            assert!(refused.is_ok(), "media {i}, null {null}: {refused:?}");
+        }
+    }
+
+    // The hint's block, parsed, is the default.
+    let mut v = four.clone();
+    v["project"]["media"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("stabilize");
+    let FileError::Invalid(p) = file::from_json(&text_of(&v), &data_dir()).unwrap_err() else {
+        panic!("a media without its block not refused as invalid")
+    };
+    let (_, hint) = p
+        .message
+        .split_once("give it its stabilize (")
+        .unwrap_or_else(|| panic!("no hint: {}", p.message));
+    let hint = hint
+        .strip_suffix(" for off)")
+        .unwrap_or_else(|| panic!("the hint doesn't end for off: {}", p.message));
+    let hinted: Stabilize = serde_json::from_str(hint).unwrap_or_else(|e| panic!("{hint}: {e}"));
+    assert_eq!(hinted, Stabilize::default(), "{hint}");
+
+    // Controls.
+    let mut changed = Stabilize::default();
+    changed.smoothing_s += 0.5;
+    must_fail(
+        "a default with its smoothing changed taken for the hint's block",
+        hinted == changed,
+    );
+    for (_, path) in FIXTURE_PATHS {
+        must_fail(
+            "schema4.spherecut refused for its stabilize",
+            refused_naming(&four, path, "stabilize"),
+        );
+    }
+    let fixture_project = file::from_json(&on_disk, &data_dir()).unwrap();
+    assert_eq!(
+        fixture_project.media()[1].stabilize.mode,
+        StabilizeMode::Lock
+    );
+    let mut three = marked(&four, 3);
+    for i in 0..2 {
+        three["project"]["media"][i]
+            .as_object_mut()
+            .unwrap()
+            .remove("stabilize")
+            .unwrap();
+    }
+    let lost = file::from_json(&text_of(&three), &data_dir()).unwrap();
+    must_fail(
+        "the camera's Lock, its block taken out of a file marked schema 3, kept",
+        lost.media()[1].stabilize.mode == StabilizeMode::Lock,
+    );
+    assert_eq!(lost.media()[1].stabilize, Stabilize::default());
 }

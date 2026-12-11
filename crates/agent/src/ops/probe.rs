@@ -331,6 +331,7 @@ fn summary(entry: &mut Map<String, Value>, r: &ProbeReport) {
         }),
     );
     some("exposure_entries", json!(f.exposure_entries));
+    some("imu", json!(f.imu));
     some("records", json!(f.records));
     put("audio", audio(r));
     put("problems", problems(r));

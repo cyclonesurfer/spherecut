@@ -540,6 +540,28 @@ pub struct SmokeDriver {
     began: bool,
     /// What the run couldn't do as asked, for the document's warnings.
     warnings: Vec<String>,
+    /// `--smoke-stabilize`: the mode set before the run plays, where it
+    /// stands, and the drawn frames checked against `S` (M4 design 6.3).
+    stabilize: Option<spherecut_core::project::StabilizeMode>,
+    stab: StabCheck,
+}
+
+/// `--smoke-stabilize`'s state: set, applied, and each drawn frame's `S`
+/// checked to be the presented frame's.
+#[derive(Debug, Default)]
+struct StabCheck {
+    /// The mode's edit was made (or refused, and warned of).
+    made: bool,
+    /// The stabiliser for it was shown, or warned of as not applied.
+    ready: bool,
+    /// It was applied when the run began playing.
+    applied: bool,
+    /// The drawn frames checked, and those whose view wasn't turned by
+    /// the presented frame's `S`.
+    frames: u64,
+    off: u64,
+    /// The last draw checked.
+    last: Option<crate::viewer::DrawKey>,
 }
 
 #[derive(Debug)]
@@ -721,7 +743,15 @@ impl SmokeDriver {
             gate_probe: gate_probe_from_env(|k| std::env::var(k).ok()),
             began: false,
             warnings: Vec::new(),
+            stabilize: None,
+            stab: StabCheck::default(),
         }
+    }
+
+    /// `--smoke-stabilize`: the mode the run sets, as one edit, before it
+    /// plays; none leaves the project's own.
+    pub fn set_stabilize(&mut self, mode: Option<spherecut_core::project::StabilizeMode>) {
+        self.stabilize = mode;
     }
 
     /// Probe the window's queue every `period` while the run plays, or
@@ -836,6 +866,10 @@ impl SmokeDriver {
                             format!("{why} within {} s", FIRST_FRAME.as_secs()),
                         );
                     }
+                } else if let Some(mode) = self.stabilize
+                    && !self.stab.ready
+                {
+                    stab_wait(&mut self.stab, &mut self.warnings, s, mode, late);
                 } else if *turn == Turn::Due {
                     // The picture that will play is painted: the view
                     // turned before anything is timed.
@@ -914,6 +948,9 @@ impl SmokeDriver {
             }
             Phase::Playing(run) => {
                 run.ui_frames += 1;
+                if self.stabilize.is_some() {
+                    self.stab.check(s);
+                }
                 run.stitched &= s.stitched();
                 if let Some((code, message)) = failed(s) {
                     self.fail(code, message);
@@ -1584,7 +1621,15 @@ fn keyed_view_painted(s: &AppState) -> bool {
         return false;
     };
     let keyed = doc.view_at(s.frame_time()).orientation;
-    key.view.orientation.dot(keyed).abs() > 1.0 - 1e-9
+    // Under `--smoke-stabilize` the key's view is turned by `S`: the
+    // view before it is the keyed one.
+    let drawn = s
+        .stab
+        .drawn
+        .as_ref()
+        .filter(|d| d.turned == key.view)
+        .map_or(key.view.orientation, |d| d.base.orientation);
+    drawn.dot(keyed).abs() > 1.0 - 1e-9
 }
 
 /// Why the run can't go on: no stream decodes, or the GPU failed.
@@ -1712,6 +1757,10 @@ pub struct Report {
     /// Where the screenshot went, once written.
     pub screenshot: Option<String>,
     pub screenshot_size: Option<[u32; 2]>,
+    /// `--smoke-stabilize`'s mode and what each drawn frame's `S` was;
+    /// absent without it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stabilize: Option<StabilizeReport>,
     /// `--smoke-export`'s export, and the UI while it ran.
     pub export: Option<ExportReport>,
     /// `--smoke-seam-drag`'s drag, whatever became of it; `None` without
@@ -1779,6 +1828,121 @@ impl Asked {
             control_ui_waits: args.control_ui_waits,
             raw_lenses: args.raw_lenses,
             yaw: args.yaw,
+        }
+    }
+}
+
+/// `--smoke-stabilize`'s report (M4 design 6.3's `gui_smoke` rows).
+#[derive(Debug, Serialize)]
+pub struct StabilizeReport {
+    /// The mode set, as the project file and every other JSON name it:
+    /// `off`, `lock`, `follow` or `free`.
+    pub mode: spherecut_core::project::StabilizeMode,
+    /// A stabiliser was shown when the run began to play.
+    pub applied: bool,
+    /// The drawn frames checked, and those not turned by the presented
+    /// frame's `S`: 0 unless something is wrong.
+    pub frames_checked: u64,
+    pub frames_off: u64,
+    /// Why the clip isn't stabilised, if it isn't.
+    pub why_not: Option<String>,
+}
+
+/// `--smoke-stabilize` while the run waits to play: the mode's edit made
+/// once the picture is painted, then the stabiliser for it waited on (or
+/// its failure warned of) before anything is timed.
+fn stab_wait(
+    st: &mut StabCheck,
+    warnings: &mut Vec<String>,
+    s: &mut AppState,
+    mode: spherecut_core::project::StabilizeMode,
+    late: bool,
+) {
+    let word = crate::stabilize::mode_word(mode);
+    let Some(media) = s.reframe.doc.as_ref().and_then(|d| d.media()).cloned() else {
+        warnings.push(format!("--smoke-stabilize {word}: not applied: no project"));
+        st.ready = true;
+        return;
+    };
+    if !st.made {
+        st.made = true;
+        if media.stabilize.mode != mode {
+            let block = spherecut_core::project::Stabilize {
+                mode,
+                ..media.stabilize.clone()
+            };
+            let edits = [Edit::SetStabilize {
+                media: media.id,
+                stabilize: block,
+            }];
+            if !s.edit(&crate::stabilize::mode_step(mode), &edits) {
+                warnings.push(format!(
+                    "--smoke-stabilize {word}: not applied: the project refused the edit"
+                ));
+                st.ready = true;
+            }
+        }
+        return;
+    }
+    let made = s
+        .stab
+        .made_for
+        .as_ref()
+        .is_some_and(|w| w.media == media.id && w.stabilize == media.stabilize);
+    // At Off with the pane hidden nothing is read (`stab_tick`), so
+    // there is nothing to wait for.
+    let off = mode == spherecut_core::project::StabilizeMode::Off;
+    if (made || off) && s.stab.making.is_none() {
+        st.ready = true;
+        st.applied = s.stab.shown.is_some() || mode == spherecut_core::project::StabilizeMode::Off;
+        if let Some(why) = &s.stab.why_not {
+            warnings.push(format!("--smoke-stabilize {word}: not applied: {why}"));
+        }
+    } else if late {
+        warnings.push(format!(
+            "--smoke-stabilize {word}: no stabiliser within {} s",
+            FIRST_FRAME.as_secs()
+        ));
+        st.ready = true;
+    }
+}
+
+impl StabCheck {
+    /// A UI pass's draw checked once: the key's view is the drawn one, and
+    /// it is the base view turned by `S` at the presented frame's time.
+    fn check(&mut self, s: &AppState) {
+        if let Some(key) = &s.shown {
+            self.check_draw(key, s.stab.drawn.as_ref(), |t| {
+                crate::stabilize::s_at(&s.stab, t)
+            });
+        }
+    }
+
+    /// [`StabCheck::check`] of the drawn `key`, with what the viewer
+    /// recorded of its draw through `S` (none at Off) and `S` at a clip
+    /// time: a key is counted once, and off unless its view is the base
+    /// view turned by `S` at its own frame's time.
+    fn check_draw(
+        &mut self,
+        key: &crate::viewer::DrawKey,
+        drawn: Option<&crate::stabilize::Drawn>,
+        s_at: impl Fn(f64) -> glam::DQuat,
+    ) {
+        if self.last.as_ref() == Some(key) {
+            return;
+        }
+        self.last = Some(key.clone());
+        let Some(d) = drawn else {
+            return;
+        };
+        self.frames += 1;
+        let t = key.frames[0].time;
+        let want = d.base.turned(s_at(t.to_secs_f64()));
+        let same = d.time == t
+            && key.view.orientation.dot(want.orientation).abs() > 1.0 - 1e-12
+            && key.view.orientation == d.turned.orientation;
+        if !same {
+            self.off += 1;
         }
     }
 }
@@ -2380,6 +2544,13 @@ impl SmokeDriver {
             probe: None,
             screenshot: None,
             screenshot_size: None,
+            stabilize: self.stabilize.map(|mode| StabilizeReport {
+                mode,
+                applied: self.stab.applied,
+                frames_checked: self.stab.frames,
+                frames_off: self.stab.off,
+                why_not: s.stab.why_not.clone(),
+            }),
             export,
             seam_drag: self.args.seam_drag.map(|asked| match &run.seam_drag {
                 SeamDragRun::Done(r) => r.clone(),
@@ -2404,7 +2575,8 @@ fn seam_drag_due(seconds: f64, played: f64) -> Option<f64> {
 
 /// `--smoke-seam-drag`'s press at the seam's centre on screen: the
 /// viewer's centre brought onto the seam's plane, through the view's
-/// orientation and lens now, which the drag holds for its moves over
+/// orientation in the rig's frame as drawn and its lens now, which the
+/// drag holds for its moves over
 /// `span_s` ([`seam_drag_due`]); the drag held for the driver at once.
 /// Why not, where the run can't make it.
 fn press(s: &mut AppState, asked: f64, played: f64, span_s: f64) -> Result<HeldDrag, String> {
@@ -2419,7 +2591,9 @@ fn press(s: &mut AppState, asked: f64, played: f64, span_s: f64) -> Result<HeldD
     };
     let cursor = doc.history.cursor();
     let before = source.tune.lenses[1].ypr_deg;
-    let (q, lens) = (s.view.q, s.view.lens);
+    // The rig's frame as the viewer drew it, as the drag takes its press
+    // (`AppState::rig_q`: the view itself at Off).
+    let (q, lens) = (s.rig_q(s.view.q), s.view.lens);
     let centre = q * lens.unproject(DVec2::ZERO);
     let Some(seam) = DVec3::new(centre.x, centre.y, 0.0).try_normalize() else {
         return Err("the view looks along the seam's axis".into());
@@ -3101,7 +3275,7 @@ mod tests {
     /// makes one: its view keyed once, at the start.
     fn doc() -> crate::doc::Doc {
         use spherecut_core::FrameRate;
-        use spherecut_core::project::{Caps, Fingerprint, Media, MediaId, MediaVideo};
+        use spherecut_core::project::{Caps, Fingerprint, Media, MediaId, MediaVideo, Stabilize};
 
         let media = Media {
             id: MediaId::NEW,
@@ -3119,6 +3293,7 @@ mod tests {
             },
             source: spherecut_core::project::Source::default(),
             caps: Caps::default(),
+            stabilize: Stabilize::default(),
         };
         crate::doc::Doc::untitled(media, crate::doc::INITIAL_VIEW).unwrap()
     }
@@ -3240,6 +3415,95 @@ mod tests {
         // A count that went back is another cache's: perf's then.
         let other = run.mark(2.0, &p, Some(0));
         assert_eq!(run.frames_to(Some(&other), None).pair_resyncs, 0);
+    }
+
+    use spherecut_render::project::ViewParams;
+
+    /// The view a `--smoke-stabilize` check's key is drawn by: `base`
+    /// turned by a turn of `deg` about up.
+    fn turned_by(base: ViewParams, deg: f64) -> ViewParams {
+        base.turned(glam::DQuat::from_rotation_y(deg.to_radians()))
+    }
+
+    /// A key of the frame at `t_s` drawn through `view`.
+    fn key_at(t_s: f64, view: ViewParams) -> crate::viewer::DrawKey {
+        let time = Time::seconds(Rational::new((t_s * 1000.0).round() as i64, 1000).unwrap());
+        let frame = spherecut_playback::slots::SlotFrame {
+            stream: 0,
+            epoch: 0,
+            time,
+            pts: 0,
+            run: 0,
+            seq: 0,
+            duration: None,
+        };
+        crate::viewer::DrawKey::one(0, frame, view, spherecut_render::project::Filter::default())
+    }
+
+    /// `--smoke-stabilize`'s check counts each drawn key once, and a key
+    /// as off unless its view is the base turned by `S` at its own
+    /// frame's time; a draw at Off (nothing drawn through `S`) isn't
+    /// counted. Control: a key turned by `S` at another time is off.
+    #[test]
+    fn the_smoke_stabilize_check_counts_a_key_turned_at_another_time_off() {
+        // S turns 30° a second about up.
+        let s_at = |t: f64| glam::DQuat::from_rotation_y((30.0 * t).to_radians());
+        let base = ViewParams::equirect(glam::DQuat::IDENTITY);
+        let drawn = |t: f64, view: ViewParams| crate::stabilize::Drawn {
+            time: key_at(t, view).frames[0].time,
+            base,
+            turned: view,
+        };
+        let mut c = StabCheck::default();
+        let good = key_at(0.5, turned_by(base, 15.0));
+        c.check_draw(&good, Some(&drawn(0.5, good.view)), s_at);
+        c.check_draw(&good, Some(&drawn(0.5, good.view)), s_at);
+        assert_eq!(
+            (c.frames, c.off),
+            (1, 0),
+            "the key turned at its time, once"
+        );
+        let at_off = key_at(0.6, base);
+        c.check_draw(&at_off, None, s_at);
+        assert_eq!((c.frames, c.off), (1, 0), "a draw at Off isn't counted");
+
+        // Control: the frame at 0.7 s turned by S at 0.5 s.
+        let stale = key_at(0.7, turned_by(base, 15.0));
+        c.check_draw(&stale, Some(&drawn(0.7, stale.view)), s_at);
+        assert_eq!((c.frames, c.off), (2, 1), "S at another time is off");
+    }
+
+    /// `--smoke-stabilize`'s report names the mode as the project file
+    /// does (`follow`, not the pane's "Follow heading"), and a run
+    /// without it has no `stabilize` field. Control: the pane's words
+    /// aren't what is written.
+    #[test]
+    fn the_smoke_stabilize_report_names_the_mode_as_the_project_does() {
+        let r = StabilizeReport {
+            mode: spherecut_core::project::StabilizeMode::Follow,
+            applied: true,
+            frames_checked: 3,
+            frames_off: 0,
+            why_not: None,
+        };
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(v["mode"], "follow");
+        let pane = crate::stabilize::mode_word(r.mode);
+        spherecut_testkit::control::must_fail(
+            "the pane's words in the report",
+            if v["mode"] == pane { Ok(()) } else { Err(()) },
+        );
+
+        // Absent without the flag: `Report`'s field skips `None`.
+        #[derive(Serialize)]
+        struct Field {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            stabilize: Option<StabilizeReport>,
+        }
+        assert_eq!(
+            serde_json::to_value(Field { stabilize: None }).unwrap(),
+            serde_json::json!({})
+        );
     }
 
     /// `--smoke-seam-drag`'s drag presses as each run's length asks

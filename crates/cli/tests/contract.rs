@@ -88,6 +88,7 @@ const CODES: &[&str] = &[
     "no_display",
     "no_encoder",
     "no_gpu",
+    "no_imu",
     "no_space",
     "no_stream",
     "no_video_or_audio",
@@ -97,6 +98,7 @@ const CODES: &[&str] = &[
     "not_implemented",
     "not_media",
     "not_project",
+    "not_stabilized",
     "not_yet",
     "open_failed",
     "out_of_gpu_memory",
@@ -1908,7 +1910,8 @@ fn only_frame_handles_sigint() {
 /// `firmware`, `layout` and `evidence`; the agent's summary keeps
 /// `camera` a name and gains `camera_detail`; both gain `lenses` (with
 /// its `binding`), `calibration` (with the snapshot's hash),
-/// `geometry`, `companion`, `exposure_entries` and `records`, as
+/// `geometry`, `companion`, `exposure_entries`, `imu` (M4.9) and
+/// `records`, as
 /// `docs/cli-json.md` gives them. Each pairs a master by name only with
 /// an LRV whose exposure record (4) has lost its last item.
 #[test]
@@ -1948,6 +1951,7 @@ fn probe_pins_the_camera_shapes() {
         "geometry",
         "companion",
         "exposure_entries",
+        "imu",
         "records",
     ];
     let all: Vec<&str> = old.iter().chain(&new).copied().collect();

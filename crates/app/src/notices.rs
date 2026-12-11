@@ -71,6 +71,12 @@ pub enum NoticeKind {
     /// copy, unfit, or failed to open, and, when the proxies were just
     /// turned on, none or not beside it (M3 plan 15, `crate::proxy`).
     ProxyMissing,
+    /// A clip's motion that can't stabilise it (M4 design 5.1): the
+    /// stabiliser's, taken down when its block is Off or stabilised.
+    Motion,
+    /// Sync's refusal (M4 design 5.3), which no stabiliser's job takes
+    /// down.
+    Sync,
 }
 
 /// Why the Lenses notice's lenses aren't stitched: a file whose report

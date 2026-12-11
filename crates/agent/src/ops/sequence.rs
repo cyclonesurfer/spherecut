@@ -13,12 +13,14 @@
 //! shows the clip's media at the trim's start (or at `from`).
 
 use std::path::Path;
+use std::sync::Arc;
 
 use spherecut_core::project::{Media, MediaId, Output, Project, Range, Source, file};
 use spherecut_core::{FrameRate, FrameTime, Rounding, Time, TimeSpec};
 use spherecut_export::FramePlan;
 use spherecut_export::source::{Refusal, refusal};
 use spherecut_media::backend::{SeekMode, VideoStreamInfo};
+use spherecut_media::motion::Stabilizer;
 use spherecut_media::probe::ProbeReport;
 use spherecut_render::output::{FrameViews, frame_views_at};
 use spherecut_render::{Depth, Filter, Gpu, Image};
@@ -26,6 +28,7 @@ use spherecut_render::{Depth, Filter, Gpu, Image};
 use super::Ctx;
 use super::project::folder_error;
 use crate::contract::Warning;
+use crate::contract::codes::warnings::NOT_STABILIZED;
 use crate::error::{ToolError, codes};
 use crate::roots::Opened;
 use crate::still::{self, DecodedPair, Failure, PairUnopened, Still, StillPair};
@@ -354,6 +357,10 @@ pub struct Renderer<'g> {
     /// A pair's end and lens 0's info with it as its duration, which
     /// [`Renderer::info`] gives.
     pair: Option<(Option<Time>, VideoStreamInfo)>,
+    /// The media's stabilisation (M4.8, design 4.3): `S` at each decoded
+    /// frame's time turns its views; `None` at Off or where it can't be
+    /// applied, which `open`'s `not_stabilized` warning says.
+    stab: Option<Arc<Stabilizer>>,
 }
 
 /// What a [`Renderer`] decodes and renders.
@@ -461,10 +468,18 @@ impl<'g> Renderer<'g> {
                 Some((end, info))
             }
         };
+        // The media's block, as the export applies it: what can't be
+        // applied is a warning, and the frames are drawn as at Off.
+        let applied = spherecut_export::stabilize::applied(media);
+        if let Some(w) = applied.warning {
+            tracing::info!("mcp: {w}");
+            warnings.push(Warning::new(NOT_STABILIZED, w));
+        }
         Ok(Renderer {
             opened,
             filter: filter(gpu),
             pair,
+            stab: applied.stab,
         })
     }
 
@@ -497,7 +512,10 @@ impl<'g> Renderer<'g> {
         })
     }
 
-    /// `decoded` through `views`, at their size, in `depth`.
+    /// `decoded` through `views`, at their size, in `depth`: turned by
+    /// the media's stabilisation at the decoded frame's own clip time
+    /// (D109: `S⁻¹ · q`, every sub-view by the one `S`), as the export
+    /// turns it.
     pub fn render(
         &mut self,
         decoded: &Decoded,
@@ -508,6 +526,18 @@ impl<'g> Renderer<'g> {
             draw: still::Draw::View,
             filter: self.filter,
             depth,
+        };
+        let turned;
+        let views = match &self.stab {
+            Some(stab) => {
+                let t = match &decoded.picture {
+                    Picture::One(d) => d.frame.time,
+                    Picture::Pair(d) => d.frames[0].time,
+                };
+                turned = views.clone().turned(stab.at_clip(t.to_secs_f64()));
+                &turned
+            }
+            None => views,
         };
         match (&mut self.opened, &decoded.picture) {
             (Stills::One(still), Picture::One(d)) => {

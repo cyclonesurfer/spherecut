@@ -6,13 +6,14 @@
 //! X5's axes and read back through [`X5_IMU`]. The properties run
 //! 100,000 cases at `PROPTEST_CASES=100000`.
 //!
-//! synth's `x5_like` writes a 1 kHz IMU at rest (1 g on the body's third
-//! axis, which `RIG_FROM_BODY` turns to rig +X: the camera on its right
-//! side, where an upright X5 reads (−1, 0, 0) g in its body; these tests
-//! only check that the bytes come back, but a motion test starting from
-//! it starts from that pose); the moving IMU here is this file's own items, counted from the
-//! truth by the X5's scales (insta360.md §3.4: offset binary, 32768 /
-//! range counts a unit), and handed to synth's writer as its records.
+//! synth's `x5_like` writes a 1 kHz IMU at rest (−1 g on the body's first
+//! axis, as an upright X5 reads it, which `rig_from_body` turns to rig +Y,
+//! up: M4.8's fix of synth's rest, which put it on the body's third axis,
+//! the camera on its right side); the moving IMU of most tests here is
+//! this file's own items, counted from the truth by the X5's scales
+//! (insta360.md §3.4: offset binary, 32768 / range counts a unit), and
+//! handed to synth's writer as its records. synth's own moving IMU
+//! (`Records::follow`, M4.8) is integrated back to its rig's motion.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -29,7 +30,7 @@ use spherecut_camera::insta360::{
 use spherecut_core::{FrameRate, Rational};
 use spherecut_sphere::DQuat;
 use spherecut_synth::insv::{self, Field, ImuItem, RawRecord, Records};
-use spherecut_synth::lens::x5_like_planted;
+use spherecut_synth::lens::{Motion, Turn, x5_like_planted};
 use spherecut_testkit::control::{at_most, must_fail};
 
 fn cases() -> u32 {
@@ -118,7 +119,7 @@ fn x5_like_imu_reads_at_rest() {
         for (s, item) in r.samples.iter().zip(&records.imu) {
             assert_eq!(s.t, item.t_us as i64);
             assert_eq!(s.t_s, item.t_us as f64 / 1e6);
-            assert_eq!(s.accel_g, [0.0, 0.0, 1.0]);
+            assert_eq!(s.accel_g, [-1.0, 0.0, 0.0]);
             assert_eq!(s.gyro_rad_s, [0.0; 3]);
         }
 
@@ -143,7 +144,7 @@ fn x5_like_imu_reads_at_rest() {
         assert!(guessed.ranges.unwrap().assumed);
         must_fail(
             "the X5's gravity at telemetry-parser's 16 g default",
-            guessed.samples[0].accel_g == [0.0, 0.0, 1.0],
+            guessed.samples[0].accel_g == [-1.0, 0.0, 0.0],
         );
         let mut off = read.metadata.clone();
         off.first_frame_us = Some(first + 1);
@@ -434,4 +435,154 @@ fn field_28_gives_delta_cam() {
         "field 28 used with field 29 cleared",
         X5_IMU.delta_cam_s(&clock) == -0.0016,
     );
+}
+
+/// `[x, y, z]` as glam's vector, which this crate names only through
+/// sphere's quaternion (camera takes no glam of its own).
+macro_rules! v3 {
+    ($a:expr) => {{
+        let a: [f64; 3] = $a;
+        DQuat::from_xyzw(a[0], a[1], a[2], 0.0).xyz()
+    }};
+}
+
+/// A turning rig for 10 s at the X5's 29.97: a yaw, a pitch, a roll and
+/// then a turn about a slanted axis, with rests between, at rates up to
+/// 120 °/s.
+fn turning() -> Motion {
+    let turn = |start_s, end_s, axis: [f64; 3], deg_per_s| Turn {
+        start_s,
+        end_s,
+        axis: v3!(axis).normalize(),
+        deg_per_s,
+    };
+    Motion {
+        fps: 30000.0 / 1001.0,
+        turns: vec![
+            turn(0.5, 2.0, [0.0, 1.0, 0.0], 60.0),
+            turn(2.5, 3.7, [1.0, 0.0, 0.0], -45.0),
+            turn(4.0, 6.0, [0.0, 0.0, 1.0], 30.0),
+            turn(6.5, 9.5, [1.0, 2.0, -0.5], 120.0),
+        ],
+    }
+}
+
+/// `records` read back by camera: its samples, and each sample's rig
+/// time on the frames' clock, `t = (τ − E[i0] − δ_cam) · rate / fps` with
+/// `rate` record 4's (frame n's picture is the rig at `n / fps`).
+fn rig_times(records: &Records, fps: f64) -> (ImuRecord, Vec<f64>) {
+    let read = read_back(records);
+    let r = parse_imu(read.imu.as_deref().unwrap(), &read.metadata).unwrap();
+    let exposure = parse_exposure(&read.exposure.unwrap()).unwrap();
+    let clock = frame_times(&exposure, &read.metadata).unwrap();
+    let frame_0 = clock.imu_time_s(0, &X5_IMU).unwrap();
+    let rate = 1.0 / (clock.time_s(1).unwrap() - clock.time_s(0).unwrap());
+    let times = r
+        .samples
+        .iter()
+        .map(|s| (s.t_s - frame_0) * rate / fps)
+        .collect();
+    (r, times)
+}
+
+/// The rig's orientation, world from rig, from `records`' IMU read back
+/// and integrated forward (each sample's rate held to the next sample)
+/// through `mount`, started from `motion` at the first sample, against
+/// `motion`'s own at each sample's rig time ([`rig_times`]): the largest
+/// angle between the two, degrees, over the samples in `0..=10 s`.
+fn integrated_error_deg(records: &Records, motion: &Motion, mount: DQuat) -> f64 {
+    let (r, times) = rig_times(records, motion.fps);
+    let mut world_from_body = motion.at(times[0]) * mount;
+    let mut worst = 0.0f64;
+    for (w, &t) in r.samples.windows(2).zip(&times[1..]) {
+        let dt = w[1].t_s - w[0].t_s;
+        let turned = v3!(w[0].gyro_rad_s) * dt;
+        world_from_body = (world_from_body * DQuat::from_scaled_axis(turned)).normalize();
+        if (0.0..=10.0).contains(&t) {
+            let got = world_from_body * mount.inverse();
+            worst = worst.max(got.angle_between(motion.at(t)).to_degrees());
+        }
+    }
+    worst
+}
+
+/// The largest angle, degrees, between `records`' accelerometer turned
+/// into the world through `mount` and `motion` and the world's up.
+fn gravity_error_deg(records: &Records, motion: &Motion, mount: DQuat) -> f64 {
+    let (r, times) = rig_times(records, motion.fps);
+    r.samples
+        .iter()
+        .zip(&times)
+        .map(|(s, &t)| {
+            let world = motion.at(t) * mount * v3!(s.accel_g);
+            world.angle_between(v3!([0.0, 1.0, 0.0])).to_degrees()
+        })
+        .fold(0.0f64, f64::max)
+}
+
+/// Synth's IMU items (`Records::follow`), integrated back through this
+/// crate's parser and `X5_IMU`'s mount, follow `Motion::at` within 0.05°
+/// over 10 s, its accelerometer reads up where the rig's up is to 0.1°,
+/// and fields 28 and 29 give δ_cam; controls: the mount transposed, for
+/// each (M4.8, design 4.4).
+#[test]
+fn synth_imu_follows_its_rigs_motion() {
+    let started = std::time::Instant::now();
+    let motion = turning();
+    let mut records = x5_like(300, FrameRate::FPS_29_97);
+    records.follow(&motion);
+    let read = read_back(&records);
+    assert_eq!(read.metadata.gyro_timestamp_ms, Some(insv::GYRO_OFFSET_MS));
+    assert_eq!(read.metadata.has_gyro_timestamp, Some(true));
+    let exposure = parse_exposure(&read.exposure.unwrap()).unwrap();
+    let clock = frame_times(&exposure, &read.metadata).unwrap();
+    assert_eq!(X5_IMU.delta_cam_s(&clock), -0.0016);
+
+    let worst = integrated_error_deg(&records, &motion, X5_IMU.rig_from_body);
+    let tilt = gravity_error_deg(&records, &motion, X5_IMU.rig_from_body);
+    println!("synth's turning IMU integrated back: {worst:.4}° at worst over 10 s; up {tilt:.4}°");
+    assert_eq!(at_most(worst, 0.05).passes(), Some(true), "{worst}°");
+    assert_eq!(at_most(tilt, 0.1).passes(), Some(true), "{tilt}°");
+
+    let transposed = X5_IMU.rig_from_body.conjugate();
+    must_fail(
+        "synth's IMU integrated through the mount transposed",
+        at_most(integrated_error_deg(&records, &motion, transposed), 0.05),
+    );
+    must_fail(
+        "synth's gravity through the mount transposed",
+        at_most(gravity_error_deg(&records, &motion, transposed), 0.1),
+    );
+    println!("{:.0} ms", started.elapsed().as_secs_f64() * 1e3);
+}
+
+/// Synth's rest reads (−1, 0, 0) g in the body, display up through
+/// `X5_IMU`'s mount, and a still rig's `follow` writes the same items
+/// (M4.8, design 4.4); control: M4.1's rest, 1 g on the body's third
+/// axis, reads as the rig's right.
+#[test]
+fn synth_rest_reads_up_through_the_x5_mount() {
+    let records = x5_like(10, FrameRate::FPS_29_97);
+    let read = read_back(&records);
+    let r = parse_imu(read.imu.as_deref().unwrap(), &read.metadata).unwrap();
+    let up = |accel_g: [f64; 3]| {
+        (X5_IMU.rig_from_body * v3!(accel_g))
+            .angle_between(v3!([0.0, 1.0, 0.0]))
+            .to_degrees()
+    };
+    for s in &r.samples {
+        assert_eq!(s.accel_g, [-1.0, 0.0, 0.0]);
+        assert_eq!(at_most(up(s.accel_g), 1e-9).passes(), Some(true));
+    }
+    let mut followed = records.clone();
+    followed.follow(&Motion::still());
+    assert_eq!(followed.imu, records.imu);
+
+    let old_rest = [0.0, 0.0, 1.0];
+    must_fail(
+        "M4.1's rest through the X5's mount",
+        at_most(up(old_rest), 1e-9),
+    );
+    let right = X5_IMU.rig_from_body * v3!(old_rest);
+    assert!(right.abs_diff_eq(v3!([1.0, 0.0, 0.0]), 1e-12), "{right}");
 }

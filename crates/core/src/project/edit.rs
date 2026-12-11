@@ -16,7 +16,7 @@ use super::anim::{AimDir, Ease, Key, KeyTrack, Orient, OrientMode, Orientation, 
 use super::validate::{Code, Problem, check_fov};
 use super::{
     Caps, Clip, ClipId, ExportSettings, Gains, KeyId, Marker, MarkerId, Media, MediaId, Output,
-    ProfileRef, Project, SequenceId, Source, TargetId, TrackId,
+    ProfileRef, Project, SequenceId, Source, Stabilize, TargetId, TrackId,
 };
 use crate::time::{FrameRate, Time};
 
@@ -170,6 +170,13 @@ pub enum Edit {
         media: MediaId,
         caps: Caps,
     },
+    /// Replace a media's whole stabilisation (M4.7, D110), on any source
+    /// (`validate` refuses a mode other than Off but on a camera's pair).
+    /// Its inverse is the block that was there.
+    SetStabilize {
+        media: MediaId,
+        stabilize: Stabilize,
+    },
 }
 
 /// A key for one of a view's three tracks.
@@ -284,11 +291,12 @@ impl Edit {
             Edit::SetSource { .. } => "set_source",
             Edit::SetStitch { .. } => "set_stitch",
             Edit::SetCaps { .. } => "set_caps",
+            Edit::SetStabilize { .. } => "set_stabilize",
         }
     }
 
     /// Every `op` name, in the enum's order.
-    pub const OPS: [&'static str; 24] = [
+    pub const OPS: [&'static str; 25] = [
         "add_media",
         "remove_media",
         "add_clip",
@@ -313,6 +321,7 @@ impl Edit {
         "set_source",
         "set_stitch",
         "set_caps",
+        "set_stabilize",
     ];
 }
 
@@ -894,6 +903,15 @@ impl Project {
                 vec![Edit::SetCaps {
                     media: id,
                     caps: old,
+                }]
+            }
+            Edit::SetStabilize { media, stabilize } => {
+                let id = *media;
+                let m = self.media_or_fail(id)?;
+                let old = std::mem::replace(&mut m.stabilize, stabilize.clone());
+                vec![Edit::SetStabilize {
+                    media: id,
+                    stabilize: old,
                 }]
             }
         })

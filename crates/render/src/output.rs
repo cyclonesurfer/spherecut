@@ -4,6 +4,7 @@
 //! the parity reference ([`StillRenderer`](crate::StillRenderer)) both
 //! take their views from here, so they render the same frame.
 
+use glam::DQuat;
 use spherecut_core::project::{Output, Target, ViewAnim};
 
 use crate::blur;
@@ -23,6 +24,22 @@ pub struct FrameViews {
     /// The frame needed more than [`blur::MAX_SAMPLES`] views and has
     /// that many (the export's `blur.capped` counts these).
     pub capped: bool,
+}
+
+impl FrameViews {
+    /// Every view turned by the one stabilisation `s`
+    /// ([`ViewParams::turned`], D109): `s` is the shown source frame's,
+    /// at its exposure, and every motion-blur sub-view of the frame
+    /// shares it. The size and `capped` are unchanged, and so is the
+    /// blur's sample count, which a common turn leaves as it was. Off
+    /// never calls this (no stabiliser), and `s = I` leaves every view
+    /// bit for bit, as [`ViewParams::turned`] does.
+    pub fn turned(self, s: DQuat) -> FrameViews {
+        FrameViews {
+            views: self.views.into_iter().map(|v| v.turned(s)).collect(),
+            ..self
+        }
+    }
 }
 
 /// The view `output` renders of `anim` at `t`, seconds of the clip's
@@ -190,5 +207,67 @@ mod tests {
             d.x.atan2(-d.z)
         };
         assert!(yaw(&f.views[0]) < yaw(&f.views[63]));
+    }
+
+    /// Every sub-view of a blurred frame is `S⁻¹ · q_k` with the one `S`,
+    /// the sample count unturned; control: each sub-view turned at its own
+    /// sub-time (design 6.2).
+    #[test]
+    fn blurred_sub_views_share_the_shown_frames_s() {
+        use spherecut_testkit::control::must_fail;
+
+        let (a, frame_s, t) = (pan(90.0), 1.0 / 30.0, 0.5);
+        let blurred = frame_views(&a, &[], &WIDE, t, frame_s, true);
+        let n = blurred.views.len();
+        assert!(n > 8, "{n} views: the frame must blur");
+        // The shown source frame's `S`, and a camera turning at 200°/s
+        // about its X, whose `S` at each sub-time would differ.
+        let s_at = |t: f64| DQuat::from_rotation_x((200.0 * t).to_radians());
+        let s = s_at(t);
+        let turned = blurred.clone().turned(s);
+        assert_eq!((turned.size, turned.capped), (blurred.size, blurred.capped));
+        assert_eq!(turned.views.len(), n);
+        // One `S` for all: each sub-view's left factor `got_k · q_k⁻¹` is
+        // the same `S⁻¹`, which the order `q_k · S⁻¹` (its conjugate by
+        // each `q_k`) or a per-view `S` would not give.
+        for (k, (got, was)) in turned.views.iter().zip(&blurred.views).enumerate() {
+            let left = got.orientation * was.orientation.inverse();
+            // By components, either sign: `angle_between`'s acos is only
+            // good to about 3e-8 rad near 0.
+            let off = (left - s.inverse())
+                .length()
+                .min((left + s.inverse()).length());
+            assert!(off < 1e-12, "view {k}: left factor {off} from S⁻¹");
+            assert_eq!(
+                (got.lens, got.out, got.framing),
+                (was.lens, was.out, was.framing)
+            );
+        }
+        // The blur's count is the unturned one: a common turn leaves the
+        // shutter's displacement where it was.
+        let open = frame_s * SHUTTER;
+        let ends = |s: DQuat| {
+            let v = |t| view_at(&a, &[], &WIDE, t).turned(s);
+            blur::displacement(&v(t - open / 2.0), &v(t + open / 2.0), WIDE.size())
+        };
+        let (plain, common) = (ends(DQuat::IDENTITY), ends(s));
+        assert!((plain - common).abs() < 1e-6 * plain, "{plain} {common}");
+        assert_eq!(blur::sample_count(common).0 as usize, n);
+        // Control: each sub-view turned by `S` at its own sub-time is not
+        // the frame's views turned by one `S`.
+        let times = blur::sample_times(t, open, n as u32);
+        let own: Vec<ViewParams> = blurred
+            .views
+            .iter()
+            .zip(&times)
+            .map(|(v, &tk)| v.turned(s_at(tk)))
+            .collect();
+        let apart = own
+            .iter()
+            .zip(&turned.views)
+            .map(|(a, b)| a.orientation.angle_between(b.orientation))
+            .fold(0.0, f64::max);
+        must_fail("each sub-view at its own time", apart < 1e-9);
+        assert!(apart > 1e-3, "{apart} rad");
     }
 }

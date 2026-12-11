@@ -18,8 +18,8 @@ use spherecut_camera::insta360::frame_times;
 use spherecut_camera::insta360::known::Known;
 use spherecut_camera::insta360::limits::MAX_METADATA;
 use spherecut_camera::insta360::{
-    Metadata, NameRole, Pairing, Trailer, companions, parse_exposure, parse_metadata, read_record,
-    read_trailer, stitching,
+    ImuForm, ImuModel, Metadata, NameRole, Pairing, Trailer, companions, imu_ends, parse_exposure,
+    parse_metadata, read_record, read_trailer, stitching,
 };
 use spherecut_camera::{CameraError, Part};
 use spherecut_sphere::rig::{Binding, Status};
@@ -34,12 +34,13 @@ use crate::probe::{ProbeReport, Problem, StreamInfo, StreamKind, codes};
 const MAX_EXPOSURE: usize = 64 << 20;
 /// The ids of the records probe reads: the metadata and the exposure.
 const METADATA: u8 = 1;
+const IMU: u8 = 3;
 const EXPOSURE: u8 = 4;
 
 /// What probe found in a camera's own records (M3 plan 5.4); each field
 /// is null for a file without them, which is every file but an Insta360
 /// camera's.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct CameraFile {
     /// A dual-fisheye master's two lens streams.
     pub lenses: Option<Lenses>,
@@ -56,6 +57,11 @@ pub struct CameraFile {
     /// How many items record 4 holds: one a frame the camera exposed,
     /// from a few before the tracks' first (insta360.md §3.4).
     pub exposure_entries: Option<u64>,
+    /// What the IMU's record (3) holds, from the trailer's index and two
+    /// of its items (M4.9, design 5.4), never its whole payload. None
+    /// when the file has no record 3, an empty one, or no metadata to
+    /// tell its form.
+    pub imu: Option<ImuInfo>,
     /// The records the trailer's index lists that lie inside the
     /// trailer; a slot whose record runs into the index or past the file
     /// is left out, with a [`codes::BAD_TRAILER`] warning. None when the
@@ -192,6 +198,26 @@ pub struct Companion {
     pub why: Option<String>,
 }
 
+/// A camera's IMU as probe reports it (M4.9, design 5.4): the samples
+/// from record 3's size in the index, the rate from its first and last
+/// items' stamps, read alone ([`imu_ends`]): an hour's record is about
+/// 72 MB, which probe never reads.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct ImuInfo {
+    /// The items record 3 holds: its size over the form's item size.
+    pub samples: u64,
+    /// The mean rate, Hz: `(samples − 1)` over the span from the first
+    /// stamp to the last. Null with fewer than two samples, stamps that
+    /// don't increase, or the float form (whose ends aren't read).
+    pub rate_hz: Option<f64>,
+    /// Record 3's form, by field 62: `raw` (20-byte items, the X5's) or
+    /// `float` (56-byte items, as older cameras write).
+    pub form: &'static str,
+    /// Whether the camera's IMU was measured against its picture
+    /// (camera's `ImuModel::of`): only then can M4 stabilise the file.
+    pub model_measured: bool,
+}
+
 /// A record the trailer's index lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct RecordInfo {
@@ -307,6 +333,7 @@ pub(crate) fn read(
         }
         None => return out,
     };
+    out.imu = imu(&mut f, &trailer, &metadata, warnings);
     name_camera(guess, &metadata);
     out.calibration = calibration(&metadata, warnings);
     match stitching(&metadata) {
@@ -333,6 +360,67 @@ pub(crate) fn read(
         }
     }
     out
+}
+
+/// Record 3 as [`ImuInfo`] says it, from the index's size and, in the
+/// raw form, its first and last items ([`imu_ends`]): a record that
+/// isn't whole items, or whose ends can't be read, is a
+/// [`codes::BAD_TRAILER`] warning and no block.
+fn imu(
+    f: &mut File,
+    trailer: &Trailer,
+    metadata: &Metadata,
+    warnings: &mut Vec<Problem>,
+) -> Option<ImuInfo> {
+    let rec = trailer.records.iter().find(|r| r.id == IMU)?;
+    let form = ImuForm::of(metadata);
+    let model_measured = ImuModel::of(metadata).is_some();
+    let warn = |warnings: &mut Vec<Problem>, e: CameraError| {
+        warnings.push(bad_trailer(format!(
+            "the Insta360 trailer's IMU record (3): {e}"
+        )));
+    };
+    let (samples, rate_hz, word) = match form {
+        ImuForm::Raw => match imu_ends(f, rec) {
+            Ok(Some(span)) => {
+                let secs = span.last_us.saturating_sub(span.first_us) as f64 / 1e6;
+                let rate =
+                    (span.samples >= 2 && secs > 0.0).then(|| (span.samples - 1) as f64 / secs);
+                (span.samples, rate, "raw")
+            }
+            Ok(None) => return None,
+            Err(e) => {
+                warn(warnings, e);
+                return None;
+            }
+        },
+        ImuForm::Float => {
+            let item = form.item_bytes() as u64;
+            let size = u64::from(rec.size);
+            if size % item != 0 {
+                let part = size % item;
+                warn(
+                    warnings,
+                    CameraError::BadSize {
+                        id: IMU,
+                        size,
+                        offset: size - part,
+                    },
+                );
+                return None;
+            }
+            if size == 0 {
+                return None;
+            }
+            (size / item, None, "float")
+        }
+    };
+    Some(ImuInfo {
+        samples,
+        rate_hz,
+        form: word,
+        model_measured,
+    })
 }
 
 /// The table's entry `known` into `out`: the lenses' binding, its

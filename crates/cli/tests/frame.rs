@@ -56,6 +56,8 @@ use spherecut_render::{Image, Pixels, ViewParams};
 use spherecut_sphere::orient::Ypr;
 use spherecut_sphere::perspective::{Lens, Projection};
 use spherecut_sphere::{LonLat, equirect, pixel};
+use spherecut_synth::insv::{InsvSpec, Records, write_insv};
+use spherecut_synth::lens::{Motion, Turn, x5_like, x5_like_planted};
 use spherecut_synth::media::{self, CLIP_COLOR, Codec, Spec};
 use spherecut_synth::yuv::{self, Chroma, YuvFormat};
 use spherecut_synth::{AXIS_MARKERS, Pattern, RgbImage, decode_frame_code, render_equirect};
@@ -2882,4 +2884,243 @@ fn swscale_cross_check(run: &mut Run) {
         Value::Array(hashes),
         json!(args.join(" ")),
     );
+}
+
+/// synth's small camera file (2 × 384² at 29.97, SeamLines) cut to the
+/// 8 frames the tests read (frames 0 and 6), its records those of 8: a
+/// quarter of `InsvSpec::small()`'s 30 frames to draw (the Tier 1 share,
+/// design 7).
+fn small_of_8(name: &str) -> InsvSpec {
+    let spec = InsvSpec {
+        name: name.into(),
+        ..InsvSpec::small()
+    };
+    InsvSpec {
+        frames: 8,
+        records: Records::x5_like(
+            std::slice::from_ref(&x5_like()),
+            &x5_like_planted(),
+            8,
+            spec.rate,
+        ),
+        ..spec
+    }
+}
+
+/// [`small_of_8`] with its rig turning about the scene's up at 30° a
+/// second, as M3.11's `moving_spec` turns, and its IMU following (8A),
+/// written as `name`.
+fn turning_master(dir: &Path, name: &str) -> PathBuf {
+    let mut spec = small_of_8(name);
+    spec.rig.motion = Motion {
+        fps: spec.rate.as_rational().to_f64(),
+        turns: vec![Turn {
+            start_s: 0.0,
+            end_s: 10.0,
+            axis: glam::DVec3::Y,
+            deg_per_s: 30.0,
+        }],
+    };
+    write_insv(&spec, dir).unwrap().master
+}
+
+/// The rig's turn at clip time `t`, degrees.
+fn rig_turn_deg(t: f64) -> f64 {
+    30.0 * t
+}
+
+/// `stabilize` as frame prints it, in design 4.3's shape: every key, the
+/// block's values as given, `imu_time_s` the shown frame's exposure on
+/// the IMU's clock near `imu_s` (within 2 ms: δ_cam), and `S`'s yaw
+/// within 0.05° of `yaw_deg` either way with no pitch or roll.
+fn stabilize_shape(st: &Value, mode: &str, imu_s: f64, yaw_deg: f64) -> Result<(), String> {
+    let obj = st
+        .as_object()
+        .ok_or_else(|| format!("no stabilize object: {st}"))?;
+    let keys: Vec<&str> = obj.keys().map(String::as_str).collect();
+    let mut want = vec![
+        "clock",
+        "frames_outside",
+        "heading_offset_deg",
+        "imu_time_s",
+        "max_correction_deg",
+        "mode",
+        "model",
+        "reference_s",
+        "s_deg",
+        "smoothing_s",
+        "sync_offset_ms",
+    ];
+    want.sort_unstable();
+    let mut sorted = keys.clone();
+    sorted.sort_unstable();
+    if sorted != want {
+        return Err(format!("keys {keys:?}"));
+    }
+    let fixed = json!({
+        "mode": mode, "smoothing_s": 1.0, "heading_offset_deg": 0.0,
+        "max_correction_deg": null, "reference_s": 0.0, "sync_offset_ms": 0.0,
+        "frames_outside": 0, "model": "X5", "clock": "exposure",
+    });
+    for (k, v) in fixed.as_object().unwrap() {
+        if &st[k] != v {
+            return Err(format!("{k}: {} where {v} was wanted", st[k]));
+        }
+    }
+    let imu = st["imu_time_s"]
+        .as_f64()
+        .ok_or("imu_time_s isn't a number")?;
+    if (imu - imu_s).abs() > 0.002 {
+        return Err(format!("imu_time_s {imu} against {imu_s}"));
+    }
+    let s = &st["s_deg"];
+    let ypr: Vec<f64> = ["yaw", "pitch", "roll"]
+        .iter()
+        .map(|k| s[k].as_f64().unwrap_or(f64::NAN))
+        .collect();
+    if (ypr[0].abs() - yaw_deg).abs() > 0.05 || ypr[1].abs() > 0.05 || ypr[2].abs() > 0.05 {
+        return Err(format!("s_deg {s} against a yaw of {yaw_deg}°"));
+    }
+    Ok(())
+}
+
+/// `frame --stabilize lock` on a synth `.insv` prints its `stabilize`
+/// object in the pinned shape (design 4.3), and its picture of frame 6
+/// is frame 0's at off, the rig's 6° turn taken out, looking ahead
+/// through the front lens, away from the side seams whose 1° checker
+/// moves with the rig; controls: at off the object is left out, and
+/// frame 6 at off isn't frame 0's.
+#[test]
+fn frame_stabilize_lock_prints_its_object() {
+    let dir = TempDir::new("stabilize-lock");
+    let master = turning_master(&dir, "VID_20250101_120000_00_046.insv");
+    let at = |n: &str, mode: &str| {
+        let out = dir.join(format!("{mode}-{n}.png"));
+        let ran = frame(
+            &master,
+            &out,
+            &["--frame", n, "--stabilize", mode, "--size", "512x288"],
+        );
+        let doc = ran.ok().clone();
+        (doc, load(&out))
+    };
+    let (lock6, lock6_png) = at("6", "lock");
+    let t6 = 6.0 * 1001.0 / 30000.0;
+    // synth's first frame is at 1 s on the camera's clock, δ_cam −1.6 ms.
+    let imu6 = 1.0 + t6 - 0.0016;
+    eprintln!(
+        "frame --stabilize lock, frame 6: \"stabilize\": {}",
+        lock6["stabilize"]
+    );
+    stabilize_shape(&lock6["stabilize"], "lock", imu6, rig_turn_deg(t6)).unwrap();
+    let (off6, off6_png) = at("6", "off");
+    assert!(off6.get("stabilize").is_none(), "{off6}");
+    let why = must_fail(
+        "frame at off has the object",
+        stabilize_shape(&off6["stabilize"], "lock", imu6, rig_turn_deg(t6)),
+    );
+    eprintln!("at off: {why}");
+    let (_, off0_png) = at("0", "off");
+    let held = psnr_of(&lock6_png, &off0_png);
+    let moved = psnr_of(&off6_png, &off0_png);
+    eprintln!("frame 6 at lock against frame 0 at off: {held:.2} dB; at off: {moved:.2} dB");
+    assert!(held >= 35.0, "{held:.2} dB");
+    must_fail("frame 6 at off is frame 0's", moved >= 35.0);
+    eprintln!("frame 6 at off: fails, {moved:.2} dB");
+}
+
+/// Whether a run failed `no_imu`, exit 1, saying `why`, with nothing
+/// written.
+fn no_imu(ran: &Ran, why: &str, out: &Path) -> Result<(), String> {
+    let said = ran.doc["error"]["message"].as_str().unwrap_or("");
+    if ran.status != Some(1) || ran.code() != "no_imu" || !said.contains(why) {
+        return Err(format!("{:?} {}: {said}", ran.status, ran.code()));
+    }
+    if out.exists() {
+        return Err(format!("{} was written", out.display()));
+    }
+    Ok(())
+}
+
+/// `frame --stabilize lock` on a file with no IMU fails `no_imu`, exit 1,
+/// with no output: an MP4 (no trailer) and a camera file whose record 3
+/// is left out; control: the MP4 without `--stabilize` renders. The
+/// flags' conflicts are usage errors (exit 2), among them a tuning flag
+/// with `--stabilize off`, which would be ignored; control: off with
+/// `--equirect` or `--stream` renders, as it asks for nothing.
+#[test]
+fn frame_stabilize_on_a_file_without_imu_is_no_imu() {
+    let dir = TempDir::new("stabilize-no-imu");
+    let mp4 = grid_clip(&dir, "grid", (256, 128), 2, Codec::H264);
+    let out = dir.join("out.png");
+    let ran = frame(&mp4, &out, &["--stabilize", "lock"]);
+    eprintln!("an MP4: {}", ran.doc["error"]["message"]);
+    no_imu(
+        &ran,
+        "can't be stabilised: the file isn't a camera's: it has no Insta360 trailer",
+        &out,
+    )
+    .unwrap();
+    let mut spec = small_of_8("VID_20250101_120000_00_047.insv");
+    spec.records.imu.clear();
+    let bare = write_insv(&spec, &dir).unwrap().master;
+    let ran = frame(&bare, &out, &["--stabilize", "follow"]);
+    eprintln!(
+        "a camera file with no record 3: {}",
+        ran.doc["error"]["message"]
+    );
+    no_imu(&ran, "can't be stabilised: no IMU in the file", &out).unwrap();
+    assert_eq!(temp_files(&dir), Vec::<String>::new());
+    let ran = frame(&mp4, &out, &[]);
+    must_fail(
+        "the MP4 without --stabilize",
+        no_imu(&ran, "can't be stabilised", &out),
+    );
+    std::fs::remove_file(&out).unwrap();
+    for args in [
+        &["--stabilize", "lock", "--equirect"][..],
+        &["--stabilize", "lock", "--lens", "0"],
+        &["--stabilize", "lock", "--stream", "0"],
+        &["--smoothing", "2"],
+        &["--stabilize", "lock", "--smoothing", "11"],
+        &["--stabilize", "lock", "--heading-offset", "181"],
+        &["--stabilize", "lock", "--sync-offset", "3600001"],
+        &["--stabilize", "off", "--smoothing", "2"],
+        &["--stabilize", "off", "--heading-offset", "10"],
+        &["--stabilize", "off", "--lock-at", "0"],
+        &["--stabilize", "off", "--sync-offset", "5"],
+    ] {
+        let ran = frame(&mp4, &out, args);
+        assert_eq!(
+            (ran.status, ran.code()),
+            (Some(2), "usage"),
+            "{args:?}: {}",
+            ran.doc
+        );
+        eprintln!("{args:?}: {}", ran.doc["error"]["message"]);
+    }
+    // Control: off asks for nothing, so it takes what a frame without
+    // --stabilize takes.
+    for args in [
+        &["--stabilize", "off", "--equirect"][..],
+        &["--stabilize", "off", "--stream", "0"],
+    ] {
+        let ran = frame(&mp4, &out, args);
+        assert_eq!(ran.status, Some(0), "{args:?}: {}", ran.doc);
+        std::fs::remove_file(&out).unwrap();
+    }
+    let project = dir.join("p.spherecut");
+    let ran = frame_in(
+        &mp4,
+        &out,
+        &[
+            "--stabilize",
+            "lock",
+            "--project",
+            project.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_eq!((ran.status, ran.code()), (Some(2), "usage"), "{}", ran.doc);
+    assert!(!out.exists());
 }

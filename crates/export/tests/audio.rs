@@ -14,20 +14,33 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use common::{Scratch, clip, export, open, project, secs, try_export, with_audio};
+use common::{Scratch, clip, export, open, project, run, secs, try_export, with_audio};
 use spherecut_core::cancel::StopToken;
-use spherecut_core::project::{Aspect, AudioChoice, Codec, Orientation, Output, Range};
+use spherecut_core::project::{
+    Aspect, AudioChoice, Codec, Edit as ProjectEdit, EncoderChoice, ExportSettings, Orientation,
+    Output, Quality, Range, Stabilize, StabilizeMode,
+};
 use spherecut_core::time::{FrameRate, Time};
-use spherecut_export::{AudioReport, ExportError, Warning, warning};
+use spherecut_export::{AudioReport, ExportError, ExportJob, Warning, warning};
 use spherecut_media::audio::FfmpegAudio;
 use spherecut_media::backend::{AudioDecode, AudioOutFormat, AudioRequest, NextAudio};
-use spherecut_media::encode::has_encoder;
+use spherecut_media::encode::{
+    AudioSettings, ColorTags, Mp4Writer, PixelLayout, VideoSettings, has_encoder,
+};
+use spherecut_media::inject::{EntryEdit, TrackKind};
 use spherecut_media::mp4::{self, Edit};
 use spherecut_media::packets::{NextPacket, PacketReader};
 use spherecut_media::probe::{self, StreamKind};
+use spherecut_media::spherical::{StereoMode, write};
+use spherecut_sphere::orient::Ypr;
 use spherecut_synth::Pattern;
-use spherecut_synth::audio::{AMBIX_TONES_HZ, tone_level};
+use spherecut_synth::audio::{AMBIX_TONES_HZ, ambix_direction, tone_level};
+use spherecut_synth::insv::{self, InsvAudio, InsvSpec, Records};
+use spherecut_synth::lens::{compose, x5_like, x5_like_planted};
+use spherecut_synth::media as synth_media;
 use spherecut_synth::media::{Audio, AudioCodec, Spec};
+use spherecut_synth::project::{StitchFixture, moving_spec, stitch_fixture_of};
+use spherecut_testkit::control::must_fail;
 
 const FLAT_1080: Output = Output::Flat {
     aspect: Aspect::Wide,
@@ -525,4 +538,436 @@ fn copy_encodes_again_or_refuses_what_it_cant_cut_exactly() {
         r => panic!("{r:?}"),
     }
     assert!(!out.exists());
+}
+
+// ---- ambiX turned with the picture (M4.9, design 5.5, D111) ----
+
+/// The rig's frame rate in this section's camera files: the X5's.
+const X5_RATE: FrameRate = FrameRate::FPS_29_97;
+
+/// A first-order ambiX frame `(W, Y, Z, X)` of a 1 kHz plane wave of
+/// amplitude 0.25 at sample `i`, from azimuth `az` (degrees, ambiX's:
+/// counter-clockwise from the front) on the horizon.
+fn plane_wave(i: usize, az: f64) -> [f32; 4] {
+    let s = 0.25 * (std::f64::consts::TAU * 1000.0 * i as f64 / 48_000.0).sin();
+    let a = az.to_radians();
+    [s, s * a.sin(), 0.0, s * a.cos()].map(|v| v as f32)
+}
+
+/// A 360 camera file of `frames` frames at [`X5_RATE`]: a small
+/// equirect H.264 picture (Spherical Video V2), a four-channel ambiX AAC
+/// track (`SA3D`) whose source is at rig azimuth `az(t)` at clip time t,
+/// and synth's X5 trailer with `records` (`insv::append_trailer`), so
+/// that `media::motion` reads its IMU. Cheaper than a stitched `.insv`:
+/// the export takes it as an equirect source, turned by `S` alike.
+fn ambix_camera_file(
+    name: &str,
+    frames: u32,
+    az: impl Fn(f64) -> f64,
+    records: &Records,
+) -> std::path::PathBuf {
+    let dir = common::media_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let spec = Spec {
+        name: format!("{name}-picture"),
+        pattern: Pattern::Grid,
+        width: 256,
+        height: 128,
+        rate: X5_RATE,
+        frames,
+        spherical: true,
+        ..Spec::default()
+    };
+    let picture = dir.join(format!("{name}-picture.mp4"));
+    let video = VideoSettings {
+        encoder: "libx264".into(),
+        width: spec.width,
+        height: spec.height,
+        rate: X5_RATE,
+        layout: PixelLayout::Yuv420p,
+        options: vec![("preset".into(), "ultrafast".into())],
+        color: ColorTags::BT709_LIMITED,
+        edit_start: 0,
+        time_base: None,
+        crop_left: 0,
+        device: None,
+    };
+    let audio = AudioSettings {
+        encoder: "aac".into(),
+        sample_rate: 48_000,
+        channels: 4,
+        bit_rate: 384_000,
+        options: vec![
+            ("aac_pns".into(), "0".into()),
+            ("aac_is".into(), "0".into()),
+        ],
+    };
+    let r = X5_RATE.as_rational();
+    let at = |k: u32| (u64::from(k) * 48_000 * r.den() as u64 / r.num() as u64) as usize;
+    let mut w = Mp4Writer::create(&picture, &video, Some(&audio)).unwrap();
+    for k in 0..frames {
+        w.push_video(&synth_media::frame_planes(&spec, None, k).unwrap())
+            .unwrap();
+        let block: Vec<[f32; 4]> = (at(k)..at(k + 1))
+            .map(|i| plane_wave(i, az(i as f64 / 48_000.0)))
+            .collect();
+        let planar: Vec<Vec<f32>> = (0..4)
+            .map(|c| block.iter().map(|f| f[c]).collect())
+            .collect();
+        w.push_audio(&planar).unwrap();
+    }
+    w.finish_with_edits(&[
+        EntryEdit {
+            track: TrackKind::Video,
+            boxes: [
+                write::st3d(StereoMode::Mono),
+                write::sv3d_equirect("spherecut-tests"),
+            ]
+            .concat(),
+        },
+        EntryEdit {
+            track: TrackKind::Audio,
+            boxes: write::sa3d_first_order_ambix(),
+        },
+    ])
+    .unwrap();
+    let out = dir.join(format!("{name}.insv"));
+    insv::append_trailer(&picture, &out, records, None).unwrap();
+    out
+}
+
+/// The field's azimuth in each 0.1 s of `path`'s ambiX, by synth's
+/// intensity-vector estimate, with each window's middle time.
+fn azimuths(path: &Path) -> Vec<(f64, f64)> {
+    let ch = decode(path, true, Time::ZERO);
+    assert_eq!(ch.len(), 4);
+    let n = 4800;
+    (0..ch[0].len() / n)
+        .map(|k| {
+            let w: Vec<Vec<f32>> = ch.iter().map(|c| c[k * n..(k + 1) * n].to_vec()).collect();
+            let (az, el) = ambix_direction(&w).unwrap();
+            assert!(el.abs() < 2.0, "elevation {el}");
+            ((k as f64 + 0.5) * 0.1, az)
+        })
+        .collect()
+}
+
+/// The difference of two azimuths in degrees, in −180 to 180.
+fn apart(a: f64, b: f64) -> f64 {
+    (a - b + 540.0).rem_euclid(360.0) - 180.0
+}
+
+/// Every window's azimuth within `tol` of `want(t)`.
+fn follows(got: &[(f64, f64)], want: impl Fn(f64) -> f64, tol: f64) -> Result<(), String> {
+    if got.is_empty() {
+        return Err("no audio".into());
+    }
+    for &(t, az) in got {
+        let off = apart(az, want(t));
+        if off.abs() > tol {
+            return Err(format!(
+                "at {t:.2} s the field is at {az:.2}°, {off:.2}° off"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A 360 export of `project` at `orientation`, `audio` as asked, at the
+/// draft's size (the field doesn't care).
+fn sphere_job(
+    path: &Path,
+    seconds: (i64, i64),
+    orientation: Orientation,
+    audio: AudioChoice,
+    stabilize: StabilizeMode,
+    out: &Path,
+) -> ExportJob {
+    let output = Output::Equirect {
+        width: 3840,
+        orientation,
+    };
+    let trim = Range {
+        start: Time::ZERO,
+        end: secs(seconds.0, seconds.1),
+    };
+    let mut p = project(path, trim, output, Codec::H264, 0.0);
+    with_audio(&mut p, audio);
+    let media = p.the_clip().media;
+    p.apply(&[ProjectEdit::SetStabilize {
+        media,
+        stabilize: Stabilize {
+            mode: stabilize,
+            ..Stabilize::default()
+        },
+    }])
+    .unwrap();
+    let mut job = ExportJob::new(p, out, common::gpu().clone());
+    job.draft = true;
+    job
+}
+
+/// synth's `moving_spec` (the rig yawing left, counter-clockwise from
+/// above, at 30 °/s from its first frame, its IMU following) with an
+/// ambiX source fixed in the rig at azimuth `az`, its lenses 128² and
+/// `frames` frames: a camera's pair, which M4 stabilises (D110 refuses
+/// an equirect picture).
+fn yawing_pair(name: &str, az: f64, frames: u32) -> StitchFixture {
+    let moving = moving_spec();
+    let mut rig = compose(&x5_like(), &x5_like_planted(), 0, [128; 2]);
+    rig.motion = moving.rig.motion.clone();
+    let spec = InsvSpec {
+        name: name.into(),
+        rig,
+        frames,
+        records: Records::x5_like(
+            std::slice::from_ref(&x5_like()),
+            &x5_like_planted(),
+            frames,
+            moving.rate,
+        ),
+        audio: InsvAudio::Ambix {
+            azimuth_deg: az,
+            elevation_deg: 0.0,
+        },
+        ..moving
+    };
+    let dir = common::media_dir().join(format!("pair-{name}"));
+    std::fs::remove_dir_all(&dir).ok();
+    stitch_fixture_of(spec, &dir).unwrap()
+}
+
+/// The source is fixed in the rig (synth's ambiX track), so Lock, which
+/// holds the scene still in the picture while the rig yaws left at
+/// 30 °/s, must carry it left with the rig: heard at `az + 30 t` (ambiX
+/// azimuths are counter-clockwise), within 2°. That is the design's
+/// "holds its direction" seen from the other side: the field turns by
+/// `S` exactly as the scene does. Control: the unturned field, the
+/// source's own (as a copy or an Off export keeps it), stays at `az`.
+#[test]
+fn ambix_turns_with_the_stabilised_picture() {
+    let scratch = Scratch::new("audio-ambix-lock");
+    let az = 40.0;
+    let fixture = yawing_pair("VID_20250101_120000_00_019.insv", az, 15);
+    let mut p = fixture.fixed.clone();
+    let (sequence, clip, media) = (p.the_sequence().id, p.the_clip().id, p.the_clip().media);
+    p.apply(&[
+        ProjectEdit::SetOutput {
+            sequence,
+            output: Output::Equirect {
+                width: 3840,
+                orientation: Orientation::IDENTITY,
+            },
+        },
+        ProjectEdit::SetExport {
+            sequence,
+            export: ExportSettings {
+                codec: Codec::H264,
+                quality: Quality::High,
+                encoder: EncoderChoice::Software,
+                audio: AudioChoice::Aac,
+                motion_blur: false,
+            },
+        },
+        ProjectEdit::SetTrim {
+            clip,
+            start: Some(Time::ZERO),
+            end: Some(secs(1, 2)),
+        },
+        ProjectEdit::SetStabilize {
+            media,
+            stabilize: Stabilize {
+                mode: StabilizeMode::Lock,
+                ..Stabilize::default()
+            },
+        },
+    ])
+    .unwrap();
+    let out = scratch.0.join("lock.mp4");
+    let mut job = ExportJob::new(p, &out, common::gpu().clone());
+    job.draft = true;
+    let began = std::time::Instant::now();
+    let report = run(job).unwrap();
+    eprintln!(
+        "the Lock export took {:.2} s",
+        began.elapsed().as_secs_f64()
+    );
+    assert!(report.stabilize.is_some(), "{:?}", report.warnings);
+    let a = report.audio.unwrap();
+    assert_eq!((a.channels, a.ambix), (4, true));
+    let got = azimuths(&out);
+    assert!(got.len() >= 4, "{got:?}");
+    follows(&got, |t| az + 30.0 * t, 2.0).unwrap();
+
+    let unturned = azimuths(&fixture.files.master);
+    must_fail(
+        "the unturned field",
+        follows(&unturned[..got.len()], |t| az + 30.0 * t, 2.0),
+    );
+    follows(&unturned[..got.len()], |_| az, 2.0).unwrap();
+}
+
+/// The no-IMU case: O = 90° yaw. A source where the output's centre looks
+/// (`O · front`) is heard in front.
+#[test]
+fn ambix_turns_by_the_outputs_orientation() {
+    let scratch = Scratch::new("audio-ambix-orientation");
+    let o = Orientation::from_ypr(Ypr::from_degrees(90.0, 0.0, 0.0)).unwrap();
+    // The output's centre in the rig, as an ambiX azimuth (D33's −Z is
+    // ambiX's front, −X its left).
+    let centre = o.quat() * glam::DVec3::NEG_Z;
+    let az = (-centre.x).atan2(-centre.z).to_degrees();
+    assert!((apart(az, 0.0).abs() - 90.0).abs() < 1e-6, "{az}");
+    let frames = 15;
+    let mut records = Records::x5_like(&[], &x5_like_planted(), frames, X5_RATE);
+    records.imu.clear();
+    let src = ambix_camera_file("ambix-still-no-imu", frames, |_| az, &records);
+    let out = scratch.0.join("turned.mp4");
+    let job = sphere_job(&src, (1, 2), o, AudioChoice::Aac, StabilizeMode::Off, &out);
+    let report = run(job).unwrap();
+    assert_eq!(report.audio.unwrap().channels, 4);
+    assert!(
+        report
+            .warnings
+            .iter()
+            .all(|w| w.code != warning::codes::AMBIX_NOT_TURNED),
+        "{:?}",
+        report.warnings
+    );
+    let got = azimuths(&out);
+    follows(&got, |_| 0.0, 2.0).unwrap();
+    // Control: unturned, it stays where the rig heard it.
+    must_fail("the unturned field", follows(&got, |_| az, 2.0));
+}
+
+/// The run's audio as `planned` and `needed_bytes` foresee it.
+fn foreseen(job: &ExportJob) -> (Option<u64>, Vec<Warning>, u64) {
+    let prepared = spherecut_export::prepare(job).unwrap();
+    let planned = spherecut_export::planned(job, &prepared).unwrap();
+    let needed = spherecut_export::needed_bytes(job, &prepared).unwrap();
+    (planned.audio_bits, planned.warnings, needed)
+}
+
+#[test]
+fn ambix_copy_is_encoded_again_when_it_turns() {
+    let src = source("audio-ambix-tones", Audio::AmbiXTones);
+    let scratch = Scratch::new("audio-ambix-copy-turned");
+    let o = Orientation::from_ypr(Ypr::from_degrees(90.0, 0.0, 0.0)).unwrap();
+    let out = scratch.0.join("turned.mp4");
+    let job = sphere_job(&src, (1, 4), o, AudioChoice::Copy, StabilizeMode::Off, &out);
+    let (bits, warned, needed) = foreseen(&job);
+    let encoded = Warning::new(
+        warning::codes::AUDIO_ENCODED,
+        "the ambiX audio is encoded again to turn it with the picture",
+    );
+    let report = run(job).unwrap();
+    let a = report.audio.clone().unwrap();
+    assert_eq!((a.encoder, a.channels, a.ambix), ("aac", 4, true));
+    assert_eq!(report.warnings, std::slice::from_ref(&encoded));
+    // planned's warnings and its audio, and needed_bytes', are the run's.
+    assert_eq!(warned, report.warnings);
+    assert_eq!(bits, Some(384_000));
+
+    // Control: the same job unturned copies, so what it foresees (turns
+    // false at `planned`) disagrees with the turned run.
+    let still = sphere_job(
+        &src,
+        (1, 4),
+        Orientation::IDENTITY,
+        AudioChoice::Copy,
+        StabilizeMode::Off,
+        &scratch.0.join("still.mp4"),
+    );
+    let (still_bits, still_warned, still_needed) = foreseen(&still);
+    must_fail(
+        "unturned, planned's warnings",
+        still_warned == report.warnings,
+    );
+    assert_eq!(still_warned, []);
+    // needed_bytes' audio is the encode's: the turned Copy foresees the
+    // bytes the same job asking for AAC does.
+    let aac = sphere_job(
+        &src,
+        (1, 4),
+        o,
+        AudioChoice::Aac,
+        StabilizeMode::Off,
+        &scratch.0.join("aac.mp4"),
+    );
+    let (aac_bits, _, aac_needed) = foreseen(&aac);
+    assert_eq!(aac_bits, bits);
+    assert_eq!(aac_needed, needed);
+    // Control: the unturned copy's bits are the source's, not the
+    // encode's, and so are the bytes it needs.
+    assert_ne!(still_bits, bits);
+    must_fail("unturned, needed_bytes", still_needed == needed);
+}
+
+/// The export window's word on Copy (`copy_refusal`) for a media whose
+/// picture doesn't turn: ambiX copies into a 360 export, both through
+/// the old call and through the one that is told whether it turns (M4.9
+/// T3 fix round; the app moves to `copy_refusal_turning` in 9A).
+#[test]
+fn copy_refusal_with_no_turn_is_the_old_answer() {
+    let src = source("audio-ambix-tones", Audio::AmbiXTones);
+    assert_eq!(spherecut_export::copy_refusal(&src, &SPHERE_4K), None);
+    assert_eq!(
+        spherecut_export::copy_refusal_turning(&src, &SPHERE_4K, false),
+        None
+    );
+    let flat = spherecut_export::copy_refusal_turning(&src, &FLAT_1080, false);
+    assert_eq!(flat, spherecut_export::copy_refusal(&src, &FLAT_1080));
+    assert!(flat.is_some(), "a flat export folds ambiX to stereo");
+}
+
+/// When the picture turns, the window says what the export will do:
+/// ambiX is encoded again, in `AUDIO_ENCODED`'s words (design 5.5: the
+/// window, `planned` and the run agree). Control: `turns` false says None.
+#[test]
+fn copy_refusal_says_ambix_is_encoded_again_when_it_turns() {
+    let src = source("audio-ambix-tones", Audio::AmbiXTones);
+    assert_eq!(
+        spherecut_export::copy_refusal_turning(&src, &SPHERE_4K, true).as_deref(),
+        Some("the ambiX audio is encoded again to turn it with the picture")
+    );
+    must_fail(
+        "the window's word unturned",
+        spherecut_export::copy_refusal_turning(&src, &SPHERE_4K, false).is_some(),
+    );
+    // A flat export's word is the same either way: it hears ambiX as
+    // stereo, and nothing turns it.
+    assert_eq!(
+        spherecut_export::copy_refusal_turning(&src, &FLAT_1080, true),
+        spherecut_export::copy_refusal_turning(&src, &FLAT_1080, false)
+    );
+}
+
+/// The old call counts the output's orientation (M4.9 docs fix round): a
+/// 360 export at yaw 90 turns the picture whether or not the media has a
+/// stabiliser, so `run` and `planned` encode its ambiX again and the
+/// window's Copy must say so; the stabiliser half is
+/// `copy_refusal_turning`'s, which the app asks. Control: the identity
+/// still copies.
+#[test]
+fn copy_refusal_counts_the_outputs_orientation() {
+    let src = source("audio-ambix-tones", Audio::AmbiXTones);
+    let oriented = Output::Equirect {
+        width: 3840,
+        orientation: Orientation::from_ypr(Ypr::from_degrees(90.0, 0.0, 0.0)).unwrap(),
+    };
+    assert_eq!(
+        spherecut_export::copy_refusal(&src, &oriented).as_deref(),
+        Some("the ambiX audio is encoded again to turn it with the picture")
+    );
+    must_fail(
+        "the window's word at the identity",
+        spherecut_export::copy_refusal(&src, &SPHERE_4K).is_some(),
+    );
+}
+
+/// Tier 2c: take 19's ambiX axes against the rig's (m4-plan 9, risk 5).
+#[test]
+#[ignore = "tier2c: M4.9: needs take 19 (ambiX), not yet recorded"]
+fn ambix_axes_on_take_019() {
+    todo!()
 }

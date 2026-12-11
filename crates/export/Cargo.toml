@@ -8,8 +8,16 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# ambiX turned with the picture in a 360 export (M4.9, design 5.5):
+# `ambix::rotate_block`. audio doesn't reach export, so no cycle; but
+# audio links cpal (and so ALSA), which export and the agent now link too.
+spherecut-audio.workspace = true
 spherecut-core.workspace = true
 spherecut-media.workspace = true
+# `visual`'s frame pairs for Sync (M4.8, design 4.7): motion's
+# `VisualPair` and `rotation_between`; motion is pure (glam, serde,
+# sphere, thiserror).
+spherecut-motion.workspace = true
 spherecut-render.workspace = true
 # The rig a camera's pair is rendered through, which core's
 # DualFisheye::rig gives and neither core nor render re-exports (M3 plan

@@ -1111,8 +1111,21 @@ fn every_op_is_named_as_serde_writes_it() {
             media: MediaId(1),
             caps: Caps::default(),
         },
+        Edit::SetStabilize {
+            media: MediaId(1),
+            stabilize: Stabilize::default(),
+        },
     ];
     assert_eq!(samples.len(), Edit::OPS.len());
+    // M4.7's op is the 25th, last (design 3.5).
+    assert_eq!(Edit::OPS.len(), 25);
+    assert_eq!(Edit::OPS.last(), Some(&"set_stabilize"));
+    // Control: the samples without it don't name every op.
+    let named: Vec<&str> = samples[..samples.len() - 1].iter().map(Edit::op).collect();
+    must_fail(
+        "the samples less set_stabilize name every op",
+        Edit::OPS.iter().all(|op| named.contains(op)),
+    );
     for (e, op) in samples.iter().zip(Edit::OPS) {
         let json = serde_json::to_value(e).unwrap();
         assert_eq!(json["op"], op);
@@ -1503,6 +1516,13 @@ fn the_stitch_ops_apply_and_undo_exactly() {
                 caps: Caps::default(),
             },
         ),
+        (
+            "set_stabilize",
+            Edit::SetStabilize {
+                media: m,
+                stabilize: locked(),
+            },
+        ),
     ] {
         let mut q = before.clone();
         q.apply(std::slice::from_ref(&edit)).unwrap();
@@ -1708,4 +1728,316 @@ fn a_stitch_validate_refuses_leaves_project_and_history() {
         record_refuses(&p, &h, &[stitch(3.0)], Code::OutOfRange),
     );
     assert!(recorded.ends_with("recorded"), "{recorded}");
+}
+
+/// Whether `a` and `b` hold the same content but for their media's
+/// stabilize blocks.
+fn same_but_stabilize(a: &Project, b: &Project) -> bool {
+    let blank = |p: &Project| -> Vec<Media> {
+        p.media()
+            .iter()
+            .map(|m| Media {
+                stabilize: Stabilize::default(),
+                ..m.clone()
+            })
+            .collect()
+    };
+    blank(a) == blank(b) && a.sequences() == b.sequences() && a.targets() == b.targets()
+}
+
+/// A Lock block with every field off its default.
+fn locked() -> Stabilize {
+    Stabilize {
+        mode: StabilizeMode::Lock,
+        smoothing_s: 2.5,
+        heading_offset_deg: -30.0,
+        max_correction_deg: Some(45.0),
+        reference_s: 1.5,
+        sync_offset_ms: 32_750.0,
+    }
+}
+
+/// `set_stabilize` replaces a media's whole block and its inverse is the
+/// block that was there (beside `set_caps`'s sample, design 3.5): Lock,
+/// then Follow and Free, then Off, each undone to an equal project and
+/// redone, the step's inverse the block before it; an agent's step keeps
+/// its label and origin. A block outside its bounds is refused
+/// `OutOfRange` and a media that isn't there `NotFound`, each changing
+/// nothing.
+///
+/// Each edit leaves the project the same but for the media's block.
+///
+/// Controls: an inverse made of the new value leaves the edit in place;
+/// the out-of-range block brought inside its bounds applies; a caps
+/// edit isn't taken for the same but for stabilize.
+#[test]
+fn set_stabilize_applies_and_undoes() {
+    let _t = timed("set_stabilize_applies_and_undoes");
+    let mut p = camera_project();
+    let m = p.the_clip().media;
+    assert_eq!(p.media_by_id(m).unwrap().stabilize, Stabilize::default());
+    let source = p.media_by_id(m).unwrap().source.clone();
+
+    let follow = Stabilize {
+        mode: StabilizeMode::Follow,
+        smoothing_s: 3.0,
+        max_correction_deg: None,
+        ..locked()
+    };
+    let free = Stabilize {
+        mode: StabilizeMode::Free,
+        smoothing_s: 0.0,
+        ..follow.clone()
+    };
+    let mut was = Stabilize::default();
+    for block in [locked(), follow, free, Stabilize::default()] {
+        let before = p.clone();
+        let after = round_trip(
+            &mut p,
+            vec![Edit::SetStabilize {
+                media: m,
+                stabilize: block.clone(),
+            }],
+        );
+        let got = after.media_by_id(m).unwrap();
+        assert_eq!(got.stabilize, block);
+        // Nothing but the block changed.
+        assert_eq!(got.source, source);
+        assert!(same_but_stabilize(&after, &before));
+        assert_eq!(p.media_by_id(m).unwrap().stabilize, block, "redone");
+        // The inverse is the block that was there.
+        let mut q = before.clone();
+        let applied = q
+            .apply(&[Edit::SetStabilize {
+                media: m,
+                stabilize: block.clone(),
+            }])
+            .unwrap();
+        assert_eq!(
+            applied.inverse,
+            vec![Edit::SetStabilize {
+                media: m,
+                stabilize: was.clone(),
+            }]
+        );
+        assert!(undoes(&q, &applied.inverse, &before));
+        was = block;
+    }
+
+    // An agent's step, by its name.
+    let mut h = History::new();
+    let before = p.clone();
+    let agent = Origin::Agent {
+        name: "claude".into(),
+    };
+    let edit = Edit::SetStabilize {
+        media: m,
+        stabilize: locked(),
+    };
+    let step = h
+        .record(
+            &mut p,
+            "Set stabilize",
+            agent.clone(),
+            std::slice::from_ref(&edit),
+        )
+        .unwrap()
+        .clone();
+    assert_eq!(
+        (step.label.as_str(), &step.origin),
+        ("Set stabilize", &agent)
+    );
+    let after = p.clone();
+    assert!(undoes(&after, &step.inverse, &before));
+    let undone = h.undo(&mut p).unwrap().unwrap();
+    assert_eq!(undone.label, "Set stabilize");
+    assert!(p.same_content(&before));
+    h.redo(&mut p).unwrap().unwrap();
+    assert!(p.same_content(&after));
+
+    // Refusals change nothing.
+    let mut wide = locked();
+    wide.smoothing_s = 10.5;
+    let e = refused(
+        &mut p,
+        vec![Edit::SetStabilize {
+            media: m,
+            stabilize: wide.clone(),
+        }],
+        0,
+        Code::OutOfRange,
+    );
+    assert_eq!(e.op, "set_stabilize");
+    assert!(e.to_string().contains("stabilize.smoothing_s"), "{e}");
+    refuses(
+        &p,
+        &[Edit::SetStabilize {
+            media: MediaId(999),
+            stabilize: locked(),
+        }],
+        Code::NotFound,
+    )
+    .unwrap();
+
+    // Controls.
+    let mut capped = p.clone();
+    capped
+        .apply(&[Edit::SetCaps {
+            media: m,
+            caps: Caps {
+                nadir: None,
+                zenith: Some(Box::new(Cap {
+                    mode: CapMode::Fill { ring_deg: 2.0 },
+                    cap_deg: 20.0,
+                    edge_deg: 2.5,
+                    rotation_deg: 0.0,
+                })),
+            },
+        }])
+        .unwrap();
+    must_fail(
+        "a project with its caps changed the same but for stabilize",
+        same_but_stabilize(&capped, &p),
+    );
+    let mut q = before.clone();
+    q.apply(std::slice::from_ref(&edit)).unwrap();
+    must_fail(
+        "set_stabilize's inverse made of its new value undoes it",
+        undoes(&q, &[edit], &before),
+    );
+    wide.smoothing_s = 10.0;
+    must_fail(
+        "set_stabilize's block at its bound refused",
+        refuses(
+            &p,
+            &[Edit::SetStabilize {
+                media: m,
+                stabilize: wide,
+            }],
+            Code::OutOfRange,
+        ),
+    );
+}
+
+/// Whether `p` holding `media` is refused by `validate` (here
+/// `Project::untitled`'s) as `Invalid`, naming the media's
+/// `stabilize.mode`.
+fn refused_as_not_a_pair(media: Media) -> Result<(), String> {
+    let view = InitialView {
+        orientation: ypr(0.0, 0.0, 0.0),
+        fov_deg: 90.0,
+        projection: Projection::Rectilinear,
+    };
+    match Project::untitled(media, view) {
+        Ok(_) => Err("it validates".into()),
+        Err(p) if p.code != Code::Invalid => Err(format!("{:?}: {}", p.code, p.message)),
+        Err(p) if !(p.message.contains("stabilize.mode") && p.message.contains("dual-fisheye")) => {
+            Err(format!("the refusal says otherwise: {}", p.message))
+        }
+        Err(_) => Ok(()),
+    }
+}
+
+/// Through `validate` (design 3.4), a mode other than Off on an equirect
+/// media is `Invalid`, the source's rule of `Stabilize::problems`
+/// reached: as a new project's media, as an edit, and on a camera pair's
+/// media made equirect by `set_source` while Lock is set, whose words
+/// say to set Off first. Every mode but Off is refused, as on an EAC
+/// pair.
+///
+/// Controls: Off passes on the same media with its other fields off
+/// their defaults; Lock on the camera's dual-fisheye pair passes.
+#[test]
+fn validate_refuses_lock_on_an_equirect_media() {
+    let _t = timed("validate_refuses_lock_on_an_equirect_media");
+    let eac = Source::EacPair(Box::new(EacPair {
+        camera: x5_shaped().camera,
+        tracks: [0, 1],
+        layout: EacLayout {
+            overlap: 64,
+            pre: 1152,
+            post: 1024,
+            size: [4096, 1344],
+        },
+    }));
+    for source in [Source::Equirect {}, eac] {
+        for mode in [
+            StabilizeMode::Lock,
+            StabilizeMode::Follow,
+            StabilizeMode::Free,
+        ] {
+            let mut m = common::media("/clips/pano.mp4", 10);
+            m.source = source.clone();
+            m.stabilize = Stabilize { mode, ..locked() };
+            refused_as_not_a_pair(m.clone())
+                .unwrap_or_else(|e| panic!("{mode:?} on {source:?}: {e}"));
+            // Control: Off passes on the same media.
+            m.stabilize.mode = StabilizeMode::Off;
+            let how = must_fail(
+                "Off on a picture that isn't a camera's pair refused",
+                refused_as_not_a_pair(m),
+            );
+            assert_eq!(how, "it validates");
+        }
+    }
+
+    // As an edit, on the equirect project.
+    let mut flat = project();
+    let f = flat.the_clip().media;
+    let e = refused(
+        &mut flat,
+        vec![Edit::SetStabilize {
+            media: f,
+            stabilize: locked(),
+        }],
+        0,
+        Code::Invalid,
+    );
+    assert!(e.to_string().contains("stabilize.mode of lock"), "{e}");
+
+    // A camera pair at Lock made equirect: refused, saying to set Off
+    // first; with Off set first in the same list, it applies.
+    let mut p = camera_project();
+    let m = p.the_clip().media;
+    p.apply(&[Edit::SetStabilize {
+        media: m,
+        stabilize: locked(),
+    }])
+    .unwrap();
+    let e = refused(
+        &mut p,
+        vec![Edit::SetSource {
+            media: m,
+            source: Source::Equirect {},
+        }],
+        0,
+        Code::Invalid,
+    );
+    assert!(e.to_string().contains("set the mode to off first"), "{e}");
+    let off_first = vec![
+        Edit::SetStabilize {
+            media: m,
+            stabilize: Stabilize {
+                mode: StabilizeMode::Off,
+                ..locked()
+            },
+        },
+        Edit::SetSource {
+            media: m,
+            source: Source::Equirect {},
+        },
+    ];
+    round_trip(&mut p.clone(), off_first);
+
+    // Control: Lock on the camera's pair passes validate.
+    let mut pair = common::media("/clips/VID_20250101_120000_00_001.insv", 10);
+    pair.video.width = 3840;
+    pair.video.height = 3840;
+    pair.source = Source::DualFisheye(Box::new(x5_shaped()));
+    pair.stabilize = locked();
+    let how = must_fail(
+        "Lock on a camera's dual-fisheye pair refused",
+        refused_as_not_a_pair(pair),
+    );
+    assert_eq!(how, "it validates");
 }

@@ -31,8 +31,12 @@ master's (M3.14, DECISIONS D71). M0
 waiting on huginn's run. M2 (reframing and export) has all its code in
 (M2.1 to M2.10); the project format (Pat's call), and huginn's 4K30
 export row and toolkit check, are open. Track A, the tools for AI
-agents: A1 and A2 are in, waiting on runs with a real agent. What works
-today:
+agents: A1 and A2 are in, waiting on runs with a real agent. M4,
+levelling and steadying a camera's clip by its own IMU, runs beside M3:
+M4.1 to M4.9 are built (a project's media at Lock, Follow or Free turns
+its frames in the viewer, its exports and agents' looks, with the
+Stabilize pane, Sync and `frame --stabilize`), and M4.10, the hardware
+runs and Pat's look at the takes, is next. What works today:
 
 - `spherecut [file]` opens the viewer: a stitched equirect played on the
   GPU with its audio, looked around by dragging (the point you grab stays
@@ -81,7 +85,11 @@ today:
   `~/.config/spherecut/stitch`. A
   camera file without a calibration, a camera the built-in table doesn't
   stitch, or lenses that won't play as pairs show as lenses, with a
-  notice that says why.
+  notice that says why. The Stabilize tab (M4.9) levels and steadies a
+  camera's clip by its own IMU: Lock, Follow heading or Free, each a
+  step to undo, with the smoothing, heading and largest correction, Lock
+  here, Sync from the picture, and a strip of the clip's rotation rate,
+  g-force and how far gravity was trusted.
 - Reframing and export (M2): opening a video makes a project of it. The
   viewer shows the output's frame, and moving the view on a key edits
   it; Alt+K keys the view, I and O set the trim, and the strip under
@@ -98,7 +106,8 @@ today:
   timebases, spherical video and ambisonic metadata, and the camera
   vendor and layout it most likely came from. Of an Insta360 X5's file
   it also reads the trailer: the camera, which streams hold the lenses,
-  their calibration and the clip's companion file (M3.2). It checks
+  their calibration and the clip's companion file (M3.2), and how many
+  IMU samples it holds at what rate (M4.9). It checks
   MP4/MOV files for the kinds of damage listed under Build and run, and
   prints control characters in what it shows of a file, its warnings,
   damage and FFmpeg's lines included, as `\xNN`. `--json` gives the
@@ -116,8 +125,9 @@ today:
   rectilinear, fisheye or stereographic, and a morph between two), or
   the whole sphere as an equirect, into a PNG, headless, on the GPU's
   Vulkan driver or Mesa's lavapipe. It stitches an Insta360 camera's
-  two lenses there too, or on the CPU with `--reference`. The frame is
-  exactly the one asked for, by time or by number.
+  two lenses there too, or on the CPU with `--reference`, and with
+  `--stabilize` levels and steadies them by the camera's own IMU. The
+  frame is exactly the one asked for, by time or by number.
 - `spherecut render <project> -o out.mp4` exports a project's sequence
   as an MP4, encoded on the GPU through VA-API or in software. Every
   export, the window's too, is read back before it is put in place, by
@@ -126,7 +136,8 @@ today:
 - `spherecut mcp` lets an AI agent on this machine (Claude Code, Codex,
   Gemini CLI, Copilot CLI, Cursor, Zed, goose, opencode) go through your
   footage: probe a folder, look at any moment from any direction as
-  labelled images, measure timing, motion and audio over a clip, check a
+  labelled images, measure timing, motion, audio and a camera's own IMU
+  (its turns, drops and knocks) over a clip, check a
   file's 360 metadata against YouTube's or another target, and ask what
   this machine decodes. It reads only under the folders you give it and
   changes no file unless you allow writing in one folder. Then an agent
@@ -397,6 +408,23 @@ folder, and exports in the background with its progress and Cancel;
 each choice is kept with the project. While the picture plays or a drag
 runs, the export slows to keep the window smooth.
 
+The Stabilize tab, after Stitch, turns a camera's clip by the camera's
+own IMU (M4.9, an Insta360 X5's file, whose IMU is the one measured):
+Off, Lock (the horizon level and the heading held at the first frame's,
+or the one Lock here sets), Follow heading (level, the heading following the camera's
+turns, smoothed over Smoothing's seconds) or Free (every turn smoothed).
+Each change is one undo step, a drag of Smoothing, Heading offset or
+Max correction shows as it goes and is one step when let go, and the
+viewer keeps showing the last stabilisation while the next is worked
+out. Sync fits the IMU's clock to the picture around the playhead, as
+one edit, and waits while the clip plays. The strip under the controls
+shows the whole clip's rotation rate, g-force (with the freefall and
+high-g spans) and how far gravity was trusted; click it to go there. A
+file without an IMU Spherecut can use, or a picture that isn't a
+camera's two lenses, has the controls off and says why. A 360 export
+of a clip with ambiX sound turns the sound field with the picture,
+encoding it again rather than copying it.
+
 ### Rendering a frame
 
 ```sh
@@ -412,6 +440,7 @@ spherecut frame clip.mp4 -o out.png --projection equirect --yaw 90 --size 2048x1
 spherecut frame VID_20261022_165829_00_008.insv -o out.png --projection equirect --size 2048x1024 --time 1   # an X5 file, stitched on the GPU
 spherecut frame VID_20261022_165829_00_008.insv -o out.png --reference --seam weights --projection equirect --size 2048x1024   # where each lens counts, on the CPU
 spherecut frame VID_20261022_165829_00_008.insv -o out.png --lens 1 --size 1024x1024   # lens 1 as it was coded
+spherecut frame VID_20261022_170245_00_009.insv -o out.png --time 12 --stabilize lock   # levelled by the camera's IMU, at the first frame's heading
 ```
 
 - **When**: `--time` takes seconds (`12`, `12.5`), `m:s` or `h:m:s`
@@ -494,7 +523,20 @@ spherecut frame VID_20261022_165829_00_008.insv -o out.png --lens 1 --size 1024x
   media that `render` refuses, `frame --project` refuses too, in the
   same words, before anything renders: among them a camera's pair whose
   lenses the frame lock refuses, which the window shows as its lenses
-  (`not_equirect`, naming the field in which they differ).
+  (`not_equirect`, naming the field in which they differ). A media's
+  stabilisation (M4.7's block) turns the frame as it turns the export.
+- **Stabilising** (M4.8): `--stabilize lock|follow|free` turns an
+  X5's pair by the camera's own IMU, at the shown frame's own time:
+  `lock` keeps the world still (level, at the heading the camera had at
+  `--lock-at`, the first frame by default), `follow` levels the horizon
+  and smooths the heading, `free` smooths the whole turn. `--smoothing`
+  (seconds, 1 by default), `--heading-offset` (degrees) and
+  `--sync-offset` (milliseconds) tune it as a project's block does. Only
+  a camera's pair of lenses is stabilised, so it goes with neither
+  `--equirect`, `--stream`, `--lens` nor `--project` (whose media's
+  block is used); a file with no IMU Spherecut can use fails (`no_imu`),
+  and the X5 is the only camera whose IMU is measured. `--json` adds a
+  `stabilize` object with `S` in degrees (docs/cli-json.md).
 - **Ctrl+C** ends the run with exit 4 and no output. It stops a seek or
   a read at once; during probe, the GPU's set-up, the render or the
   PNG's encode it takes effect when that step ends, which at a large
@@ -726,11 +768,12 @@ For development and the tests:
   (Development).
 - `SPHERECUT_UPDATE_GOLDENS=1` blesses the golden images (DECISIONS
   D32). `SPHERECUT_BLESS_PROJECT=1` rewrites the checked-in project
-  file `crates/core/tests/data/schema3.spherecut`, the current
-  schema's fixture, whose test fails when a save no longer writes it.
-  It never rewrites `schema1.spherecut` or `schema2.spherecut`, which
-  load unchanged forever: a new schema gets a migration and a fixture
-  of its own (DECISIONS D47).
+  file `crates/core/tests/data/schema4.spherecut`, the current
+  schema's fixture (M4.7, D110), whose test fails when a save no
+  longer writes it. It never rewrites `schema1.spherecut`,
+  `schema2.spherecut` or `schema3.spherecut`, which load unchanged
+  forever: a new schema gets a migration and a fixture of its own
+  (DECISIONS D47).
 - `SPHERECUT_TIER2`, `SPHERECUT_SAMPLES`, `SPHERECUT_PERF_MEDIA` and
   `SPHERECUT_GUI_OUT`: what `cargo xtask hw-test` hands the Tier 2
   tests (run them, the samples folder, the perf clips' folder, where
@@ -793,8 +836,15 @@ heavy set, Tier 1 tests too slow for every check (`xtask/src/heavy.rs`,
 Pat's choices of 2026-12-01 and 2026-12-04, DECISIONS D60): render's
 `fit_recovery`, cli's `rig_fit_e2e` and export's `stitched` whole, the
 rung 4 end to end tests of the window, the CLI and agents by their
-names, and the window's export under the proxy (M3.14's W4) by its
-name; and since D84 (Tier 1 by cost, Pat's choice of 2026-12-10, D82)
+names, the window's export under the proxy (M3.14's W4) by its name,
+and M4.8's stabilised end to end tests by their names (export's
+`stabilize` but its SHA-256 vector, the CLI's two `frame --stabilize`
+tests and `frame_project_and_render_agree_under_lock`, agents'
+`look_of_a_locked_project_is_stabilised`; m4-plan amendment 3 item 71,
+Pat chose this on 2026-12-02, as for M3.6 and M3.11), and six of
+M4.9's window tests of the Stabilize pane and export's
+`ambix_turns_with_the_stabilised_picture` by their names (amendment 4
+item 80, the same precedent); and since D84 (Tier 1 by cost, Pat's choice of 2026-12-10, D82)
 every Tier 1 test that took 10 s or more on four cores, by its name, or
 its binary whole where nearly all of the binary is that slow (export's
 `parity`, `mp4`, `files` and `analysis_pace`, the app's

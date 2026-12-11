@@ -1622,6 +1622,22 @@ mod text {
                 }
             );
         }
+        if let Some(imu) = &f.imu {
+            let _ = writeln!(
+                s,
+                "  imu        {} samples{}, {} form, {}",
+                imu.samples,
+                imu.rate_hz
+                    .map(|r| format!(" at {r:.1} Hz"))
+                    .unwrap_or_default(),
+                imu.form,
+                if imu.model_measured {
+                    "a measured model"
+                } else {
+                    "a model never measured"
+                }
+            );
+        }
         if let Some(records) = &f.records {
             let list: Vec<String> = records
                 .iter()

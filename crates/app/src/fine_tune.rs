@@ -278,8 +278,10 @@ fn near_seam(rig: &Rig, d: DVec3) -> bool {
 ///
 /// The press's rig direction is the view's: the stitched viewer and its
 /// overview look at the rig's frame through the view's orientation
-/// (`viewer::overview_view` is that frame as a 360 picture), the output
-/// frame mapping only the point. Nothing is previewed until the first
+/// (`viewer::overview_view` is that frame as a 360 picture), turned by
+/// the stabiliser's `S` at the shown frame where the media has one
+/// (`AppState::rig_q`, M4 unit 9A), the output frame mapping only the
+/// point. Nothing is previewed until the first
 /// move. False too with a number of the Stitch pane's being changed, no
 /// camera source or no rig.
 ///
@@ -301,7 +303,9 @@ pub(crate) fn seam_drag_start(s: &mut AppState, kind: SeamDragKind, p: DVec2, y:
     let (Some(_), Some((rig, _))) = (doc.camera(), doc.rig.as_ref()) else {
         return false;
     };
-    let grab = grab::start(s.view.q, &s.view.lens, p);
+    // The rig's frame, as the viewer drew it: under a stabiliser the
+    // display's view turned by `S` at the shown frame (M4 unit 9A).
+    let grab = grab::start(s.rig_q(s.view.q), &s.view.lens, p);
     if !near_seam(rig, grab.world) {
         return false;
     }
@@ -322,7 +326,7 @@ pub(crate) fn seam_drag_start(s: &mut AppState, kind: SeamDragKind, p: DVec2, y:
         kind,
         start_tune: source.tune,
         grab,
-        view: (s.view.q, s.view.lens),
+        view: (s.rig_q(s.view.q), s.view.lens),
         ray: rig.ray(1, grab.world),
         y,
         revision: doc.project.revision(),
@@ -1650,7 +1654,7 @@ mod tests {
     /// decodes it), its history keeping at most `limit` steps.
     fn camera_app(name: &str, limit: usize) -> SpherecutApp {
         use spherecut_core::project::{
-            Caps, Fingerprint, History, Media, MediaId, MediaVideo, Source,
+            Caps, Fingerprint, History, Media, MediaId, MediaVideo, Source, Stabilize,
         };
         use spherecut_core::{FrameRate, Time};
         use spherecut_media::project::camera_source;
@@ -1687,6 +1691,7 @@ mod tests {
             },
             source: Source::DualFisheye(Box::new(camera)),
             caps: Caps::default(),
+            stabilize: Stabilize::default(),
         };
         let mut doc = Doc::untitled(media, crate::doc::INITIAL_VIEW).unwrap();
         doc.history = History::with_limit(limit);

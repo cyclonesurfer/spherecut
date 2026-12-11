@@ -30,8 +30,9 @@ use spherecut_core::cancel::StopToken;
 use spherecut_core::project::ProfileRef;
 use spherecut_core::project::folder::ProjectFolder;
 use spherecut_core::project::{
-    AnyValue, Camera, Caps, DualFisheye, EacLayout, EacPair, Edit, History, Media, Orient,
-    Orientation, Origin, Project, Source, file, gains_basis,
+    AnyValue, Camera, Caps, DualFisheye, EacLayout, EacPair, Edit, Fingerprint, History, Kept,
+    Media, MediaId, Orient, Orientation, Origin, Project, Source, Stabilize, StabilizeMode, file,
+    gains_basis,
 };
 use spherecut_export::source::Refusal;
 use spherecut_media::backend::{FfmpegBackend, MediaBackend, NextFrame, VideoRequest};
@@ -2012,6 +2013,12 @@ fn project_create_x5() {
     assert_eq!(d.calibration.hash, hash);
     assert_eq!(d.calibration.raw.hash(), hash);
     assert_eq!(m.video.stream, d.tracks[0]);
+    // M4.7: made at Off, the summary saying so, with an IMU M4 can use
+    // found from the trailer's index alone.
+    assert_eq!(m.stabilize, Stabilize::default());
+    assert_eq!(r["media"][0]["stabilize"]["mode"], "off", "{r}");
+    let imu = spherecut_media::motion::imu_present(&clip).unwrap();
+    assert!(imu.bytes > 0, "{imu:?}");
     let mut raw = d.calibration.raw.clone();
     let string = [&mut raw.v6, &mut raw.v3, &mut raw.v2, &mut raw.v1]
         .into_iter()
@@ -3172,6 +3179,386 @@ fn a_pair_the_lock_refuses_is_refused_by_its_field_in_every_agent_renderer() {
             assert_eq!(r["job_done"]["state"], "done", "{r}");
         }
     }
+}
+
+// set_stabilize (M4.7, design 3.6).
+
+/// `set_stabilize` of media `id` with the fields `block` gives.
+fn set_stabilize(id: u64, block: Value) -> Value {
+    json!({"op": "set_stabilize", "media": id, "stabilize": block})
+}
+
+/// Media `id`'s block in `p`.
+fn stabilize_of(p: &Project, id: u64) -> Stabilize {
+    p.media_by_id(MediaId(id)).unwrap().stabilize.clone()
+}
+
+/// The last step of the project `name`'s history in `dir`, as saved.
+fn last_step_edits(dir: &TempDir, name: &str) -> Vec<Edit> {
+    let loaded = ProjectFolder::open(&dir.0)
+        .unwrap()
+        .load(OsStr::new(name))
+        .unwrap();
+    let Kept::Kept(h) = loaded.history else {
+        panic!("no history")
+    };
+    h.steps().last().unwrap().edits.clone()
+}
+
+/// The codes of a result's warnings.
+fn warned(r: &Value) -> Vec<String> {
+    r["warnings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|w| w["code"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// A partial `set_stabilize` (`{"mode": "follow"}`) records a whole
+/// `SetStabilize` merged onto the media's block, and one undo restores it
+/// exactly; the summary gives the block whole. Control: the merge
+/// skipped records a partial block, which serde refuses.
+#[test]
+fn set_stabilize_merges_fields_into_a_whole_edit() {
+    let _t = timed("set_stabilize_merges_fields_into_a_whole_edit");
+    let dir = TempDir::new("stabilize-merge");
+    let cam = dir.camera("cam.insv");
+    let tools = dir.tools();
+    let p = dir.camera_fixture("a.spherecut", camera_media(&cam));
+    let part = ok(&tools, "project", json!({"file": p, "part": "edits"}));
+    eprintln!(
+        "project's edits part: {} bytes",
+        serde_json::to_string(&part).unwrap().len()
+    );
+    let set = json!({"mode": "lock", "smoothing_s": 3, "heading_offset_deg": -20,
+                     "max_correction_deg": 15, "reference_s": 0.5, "sync_offset_ms": 12});
+    ok(&tools, "edit", edit(&p, json!([set_stabilize(12, set)])));
+    let before = load(&p);
+    let partial = set_stabilize(12, json!({"mode": "follow"}));
+    let r = ok(&tools, "edit", edit(&p, json!([partial.clone()])));
+    assert_eq!(r["label"], "Set stabilize", "{r}");
+    assert!(!warned(&r).contains(&"no_imu".to_owned()), "{r}");
+    let want = Stabilize {
+        mode: StabilizeMode::Follow,
+        smoothing_s: 3.0,
+        heading_offset_deg: -20.0,
+        max_correction_deg: Some(15.0),
+        reference_s: 0.5,
+        sync_offset_ms: 12.0,
+    };
+    assert_eq!(stabilize_of(&load(&p), 12), want);
+    // Recorded whole, so that its inverse is exact.
+    assert_eq!(
+        last_step_edits(&dir, "a.spherecut"),
+        [Edit::SetStabilize {
+            media: MediaId(12),
+            stabilize: want.clone()
+        }]
+    );
+    // The summary gives each media's block whole.
+    let summary = ok(&tools, "project", json!({"file": p}));
+    let media = summary["media"].as_array().unwrap();
+    assert_eq!(media[1]["id"], 12, "{summary}");
+    assert_eq!(media[1]["stabilize"], serde_json::to_value(&want).unwrap());
+    assert_eq!(
+        media[0]["stabilize"],
+        serde_json::to_value(Stabilize::default()).unwrap()
+    );
+    let u = ok(&tools, "undo", json!({"file": p}));
+    assert_eq!(u["undone"], "Set stabilize", "{u}");
+    let undone = load(&p);
+    assert!(
+        undone.same_content(&before),
+        "undo didn't restore the block"
+    );
+    assert_eq!(stabilize_of(&undone, 12).mode, StabilizeMode::Lock);
+    // A field the block hasn't is refused, and nothing is saved.
+    let bytes = std::fs::read(&p).unwrap();
+    let e = refused(
+        &tools,
+        "edit",
+        edit(&p, json!([set_stabilize(12, json!({"smooth": 2}))])),
+    );
+    assert_eq!(e.code, codes::BAD_ARGUMENT, "{e:?}");
+    assert_eq!(e.argument.as_deref(), Some("edits[0]"), "{e:?}");
+    // A media that isn't there, as set_caps's is.
+    let e = refused(
+        &tools,
+        "edit",
+        edit(&p, json!([set_stabilize(99, json!({"mode": "lock"}))])),
+    );
+    assert_eq!(e.code, codes::BAD_EDIT, "{e:?}");
+    assert!(
+        e.message.starts_with("set_stabilize refused, not_found:"),
+        "{e:?}"
+    );
+    assert_eq!(std::fs::read(&p).unwrap(), bytes);
+    // Control: the partial edit as sent, unmerged, doesn't read.
+    must_fail(
+        "the partial set_stabilize without the merge",
+        serde_json::from_value::<Edit>(partial),
+    );
+}
+
+/// `[{mode: lock}, {smoothing_s: 3}]` in one call records Lock with
+/// smoothing 3, and one undo restores the block before the call; control:
+/// merging against the loaded project records the second as Off.
+#[test]
+fn set_stabilize_merges_onto_the_previous_edit_in_one_call() {
+    let _t = timed("set_stabilize_merges_onto_the_previous_edit_in_one_call");
+    let dir = TempDir::new("stabilize-merge-call");
+    let cam = dir.camera("cam.insv");
+    let tools = dir.tools();
+    let p = dir.camera_fixture("a.spherecut", camera_media(&cam));
+    let before = load(&p);
+    let first = json!({"mode": "lock"});
+    let second = json!({"smoothing_s": 3});
+    let r = ok(
+        &tools,
+        "edit",
+        edit(
+            &p,
+            json!([
+                set_stabilize(12, first.clone()),
+                set_stabilize(12, second.clone())
+            ]),
+        ),
+    );
+    assert_eq!(r["label"], "2 edits", "{r}");
+    let locked_at_3 = |p: &Project| {
+        let got = stabilize_of(p, 12);
+        let want = Stabilize {
+            mode: StabilizeMode::Lock,
+            smoothing_s: 3.0,
+            ..Stabilize::default()
+        };
+        if got == want {
+            Ok(())
+        } else {
+            Err(format!("{got:?}"))
+        }
+    };
+    locked_at_3(&load(&p)).unwrap();
+    ok(&tools, "undo", json!({"file": p}));
+    let undone = load(&p);
+    assert!(undone.same_content(&before), "one undo didn't restore it");
+    assert_eq!(stabilize_of(&undone, 12), Stabilize::default());
+    // Control: each merged onto the block as loaded, the second records
+    // Off with smoothing 3, undoing the first.
+    let merged = |given: &Value| {
+        let mut block = serde_json::to_value(stabilize_of(&before, 12)).unwrap();
+        for (k, v) in given.as_object().unwrap() {
+            block[k] = v.clone();
+        }
+        serde_json::from_value::<Edit>(set_stabilize(12, block)).unwrap()
+    };
+    let mut loaded_merge = before.clone();
+    loaded_merge
+        .apply(&[merged(&first), merged(&second)])
+        .unwrap();
+    let e = must_fail(
+        "the edits merged against the loaded project",
+        locked_at_3(&loaded_merge),
+    );
+    assert!(e.contains("Off"), "{e}");
+}
+
+/// `cam`'s camera media made of the file `path` instead: its path and
+/// fingerprint `path`'s, its two-lens source still `cam`'s, so that
+/// `validate` takes a mode other than Off on it.
+fn camera_media_of(cam: &Path, path: &Path) -> Media {
+    let mut m = camera_media(cam);
+    m.path = path.to_owned();
+    m.fingerprint = Fingerprint {
+        bytes: std::fs::metadata(path).unwrap().len(),
+        head: file::head_hash(path).unwrap(),
+    };
+    m
+}
+
+/// Lock on a camera's pair whose file is an MP4 (no Insta360 trailer),
+/// whose trailer has no IMU record, or whose camera's IMU was never
+/// measured applies and warns `no_imu`, saying which, once for the call
+/// however many of its edits set that media (`[{mode: lock},
+/// {smoothing_s: 3}]` here); Off on it warns nothing. A file that is gone
+/// or changed since the project was made applies with no `no_imu` (the
+/// renderers say those). Control: cam.insv, a synth X5 with its IMU, warns
+/// nothing.
+#[test]
+fn set_stabilize_warns_no_imu_on_a_file_without_one() {
+    let _t = timed("set_stabilize_warns_no_imu_on_a_file_without_one");
+    let dir = TempDir::new("stabilize-no-imu");
+    let cam = dir.camera("cam.insv");
+    let plain = dir.plain_camera("plain.mp4");
+    let spec = InsvSpec::small();
+    let mut no_imu = spec.records.clone();
+    no_imu.imu.clear();
+    let mut unmeasured = spec.records.clone();
+    *unmeasured
+        .metadata
+        .iter_mut()
+        .find(|f| f.number == 2)
+        .unwrap() = Field::string(2, "Synth Unmeasured 1");
+    let trailered = |name: &str, records: &Records| {
+        let bare = dir.plain_camera(&format!(".{name}.mp4"));
+        let to = dir.path(name);
+        append_trailer(&bare, &to, records, None).unwrap();
+        std::fs::remove_file(&bare).unwrap();
+        to
+    };
+    let none = trailered("none.insv", &no_imu);
+    let odd = trailered("odd.insv", &unmeasured);
+    let tools = dir.tools();
+    let lock = || {
+        json!([
+            set_stabilize(12, json!({"mode": "lock"})),
+            set_stabilize(12, json!({"smoothing_s": 3}))
+        ])
+    };
+    for (file, why) in [
+        (&plain, "isn't a camera's"),
+        (&none, "no IMU in its file"),
+        (&odd, "never measured"),
+    ] {
+        let name = format!("{}.spherecut", file.file_name().unwrap().to_string_lossy());
+        let p = dir.camera_fixture(&name, camera_media_of(&cam, file));
+        let r = ok(&tools, "edit", edit(&p, lock()));
+        assert_eq!(stabilize_of(&load(&p), 12).mode, StabilizeMode::Lock);
+        let w: Vec<&Value> = r["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|w| w["code"] == "no_imu")
+            .collect();
+        assert_eq!(w.len(), 1, "{name}: {r}");
+        let message = w[0]["message"].as_str().unwrap();
+        assert!(
+            message.starts_with("media 12 can't be stabilised: "),
+            "{message}"
+        );
+        assert!(message.contains(why), "{name}: {message}");
+        assert!(!message.contains("Synth Unmeasured"), "{message}");
+        // Off says nothing.
+        let r = ok(
+            &tools,
+            "edit",
+            edit(&p, json!([set_stabilize(12, json!({"mode": "off"}))])),
+        );
+        assert!(!warned(&r).contains(&"no_imu".to_owned()), "{name}: {r}");
+    }
+    // A file gone, or changed, since the project was made: the edit
+    // applies and no_imu isn't said.
+    for (name, spoil) in [
+        (
+            "gone.insv",
+            (|f: &Path| std::fs::remove_file(f).unwrap()) as fn(&Path),
+        ),
+        ("changed.insv", |f: &Path| {
+            let mut bytes = std::fs::read(f).unwrap();
+            bytes.push(0);
+            std::fs::write(f, bytes).unwrap();
+        }),
+    ] {
+        let file = dir.path(name);
+        std::fs::copy(&none, &file).unwrap();
+        let p = dir.camera_fixture(&format!("{name}.spherecut"), camera_media_of(&cam, &file));
+        spoil(&file);
+        let r = ok(&tools, "edit", edit(&p, lock()));
+        assert_eq!(stabilize_of(&load(&p), 12).mode, StabilizeMode::Lock);
+        assert!(!warned(&r).contains(&"no_imu".to_owned()), "{name}: {r}");
+    }
+    // Control: the camera's own file has an IMU M4 can use.
+    let p = dir.camera_fixture("cam.spherecut", camera_media(&cam));
+    let r = ok(&tools, "edit", edit(&p, lock()));
+    must_fail(
+        "cam.insv warned no_imu",
+        if warned(&r).contains(&"no_imu".to_owned()) {
+            Ok(())
+        } else {
+            Err("no no_imu")
+        },
+    );
+}
+
+/// The lines of `src` (Rust, comments left out) that could analyse a
+/// clip's motion: any use of `spherecut_media::motion` but
+/// `imu_present` and `MotionError` (so never `cached`, `read`,
+/// `stabilizer`, `stabilizer_for` or `Stabilizer`), and any glob import
+/// of it.
+fn analysing_lines(src: &str) -> Vec<String> {
+    const ALLOWED: [&str; 3] = ["imu_present", "MotionError", "{self, MotionError}"];
+    src.lines()
+        .map(|l| l.split("//").next().unwrap_or_default())
+        .filter(|code| {
+            let uses = code.match_indices("motion::").any(|(at, m)| {
+                let rest = &code[at + m.len()..];
+                !ALLOWED.iter().any(|a| rest.starts_with(a))
+            });
+            uses || code.contains("Stabilizer") || code.contains("stabilizer")
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A synth `.insv` whose record 3 is bytes of its length that don't
+/// parse: Lock applies with no warning, since `edit` reads only the
+/// trailer's index; and ops/edit.rs names nothing of `media::motion`
+/// that analyses ([`analysing_lines`]), so an edit can't analyse.
+/// Controls: `media::motion::cached` on the file refuses it, so an
+/// edit that analysed it would have had something to say other than
+/// silence; and ops/edit.rs with `imu_present` swapped for `cached` is
+/// caught by the scan.
+#[test]
+fn no_imu_is_decided_without_analysing() {
+    let _t = timed("no_imu_is_decided_without_analysing");
+    let dir = TempDir::new("stabilize-unread");
+    let broken = dir.camera("broken.insv");
+    let mut f = File::open(&broken).unwrap();
+    let len = f.metadata().unwrap().len();
+    let trailer = read_trailer(&mut f, len).unwrap().unwrap();
+    drop(f);
+    let imu = trailer.records.iter().find(|r| r.id == 3).unwrap();
+    assert!(imu.size > 0);
+    let mut bytes = std::fs::read(&broken).unwrap();
+    let at = usize::try_from(imu.offset).unwrap();
+    let size = usize::try_from(imu.size).unwrap();
+    bytes[at..at + size].fill(0);
+    std::fs::write(&broken, &bytes).unwrap();
+    let m = camera_media(&broken);
+    let tools = dir.tools();
+    let p = dir.camera_fixture("a.spherecut", m.clone());
+    let began = Instant::now();
+    let r = ok(
+        &tools,
+        "edit",
+        edit(&p, json!([set_stabilize(12, json!({"mode": "lock"}))])),
+    );
+    eprintln!(
+        "set_stabilize lock with its no_imu check: {:.3} s",
+        began.elapsed().as_secs_f64()
+    );
+    assert_eq!(stabilize_of(&load(&p), 12).mode, StabilizeMode::Lock);
+    assert!(!warned(&r).contains(&"no_imu".to_owned()), "{r}");
+    // Control: analysing the file refuses it, so an edit that analysed
+    // would have had something to say.
+    let e = must_fail(
+        "media::motion::cached of the file whose record 3 doesn't parse",
+        spherecut_media::motion::cached(&broken, &m.fingerprint, &m.video).map(|_| ()),
+    );
+    eprintln!("cached refuses it: {e}");
+    // edit's source names only imu_present and MotionError of motion.
+    let src = include_str!("../src/ops/edit.rs");
+    let found = analysing_lines(src);
+    assert!(found.is_empty(), "ops/edit.rs may analyse: {found:#?}");
+    assert!(src.contains("motion::imu_present("));
+    must_fail(
+        "the scan of ops/edit.rs with cached in imu_present's place",
+        match analysing_lines(&src.replace("motion::imu_present(", "motion::cached(")) {
+            v if v.is_empty() => Ok(()),
+            v => Err(v),
+        },
+    );
 }
 
 /// M3 plan 14's `apply_profile` and 17: a stitch profile's tune applied

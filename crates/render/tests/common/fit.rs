@@ -303,6 +303,7 @@ impl Clip {
             keyint: Some(2),
             ss: 2,
             noise: Some(noise),
+            audio: spherecut_synth::insv::InsvAudio::Stereo,
         };
         let files = write_insv(&spec, dir).unwrap();
         let write_s = began.elapsed().as_secs_f64();

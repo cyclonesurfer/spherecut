@@ -3,7 +3,7 @@
 //! at the rate of the time's own axis, `add_media` by path, and
 //! `apply_profile`, a stitch profile read by path (M3 plan 14 and 17).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::os::fd::AsFd;
@@ -15,9 +15,10 @@ use spherecut_camera::profile::{self, OtherCalibration, ProfileError};
 use spherecut_core::FrameRate;
 use spherecut_core::project::Gains;
 use spherecut_core::project::{
-    AnyKey, AnyKeys, ClipId, Code, DualFisheye, Edit, EditError, Kept, Key, MarkerId, MediaId,
-    Origin, Problem, Project, Source, TargetId,
+    AnyKey, AnyKeys, ClipId, Code, DualFisheye, Edit, EditError, Kept, Key, MarkerId, Media,
+    MediaId, Origin, Problem, Project, Source, StabilizeMode, TargetId,
 };
+use spherecut_media::motion::{self, MotionError};
 use spherecut_sphere::rig::{Binding, Status};
 
 use super::Ctx;
@@ -118,13 +119,37 @@ pub fn run(req: Request, cx: &Ctx, jobs: Option<&Jobs>) -> Result<Value, ToolErr
         .map(|(i, _)| i)
         .collect();
     autos_refused(&req.edits, &autos, &named, jobs.is_some())?;
-    let mut doubts = Vec::new();
-    let edits = req
-        .edits
-        .into_iter()
-        .enumerate()
-        .map(|(i, v)| edit(i, v, &project, folder.path(), cx, &mut doubts))
-        .collect::<Result<Vec<_>, _>>()?;
+    // A core edit's refusal, read as the op the agent sent: an applied
+    // stitch profile's as apply_profile.
+    let refused = |mut e: EditError| {
+        if profiled.get(e.index).copied().unwrap_or(false) {
+            e.op = APPLY_PROFILE;
+        }
+        bad_edit(e)
+    };
+    let mut doubts = Doubts::default();
+    // Each edit is expanded against the project the call's earlier edits
+    // leave, on a scratch copy, so that a merge (`set_stabilize`) merges
+    // onto the block an earlier edit of the call set (design 3.6). So
+    // `add_media`, `set_source` and `apply_profile` expand against the
+    // media the call's earlier edits added or set, too.
+    // A core refusal on the scratch copy is kept, and the scratch left as
+    // it was, while the rest are expanded; it is given after the checks
+    // below, in the order the record's own refusal came before the
+    // scratch (an expansion's error, `alone`, the Auto edit's media).
+    let mut scratch = project.clone();
+    let mut edits = Vec::with_capacity(req.edits.len());
+    let mut applied = None;
+    for (i, v) in req.edits.into_iter().enumerate() {
+        let e = edit(i, v, &scratch, folder.path(), cx, &mut doubts)?;
+        if applied.is_none()
+            && let Err(err) = scratch.apply(std::slice::from_ref(&e))
+        {
+            applied = Some(refused(EditError { index: i, ..err }));
+        }
+        edits.push(e);
+    }
+    drop(scratch);
     alone(&edits, &profiled, &named)?;
     // The Auto edit's media file, opened and checked now, in a dry run
     // too, and held for the job; and, unless a dry run, its place in the
@@ -154,6 +179,9 @@ pub fn run(req: Request, cx: &Ctx, jobs: Option<&Jobs>) -> Result<Value, ToolErr
         },
         None => None,
     };
+    if let Some(e) = applied {
+        return Err(e);
+    }
     let reservation = match (auto.is_some() && !req.dry_run, jobs) {
         (true, Some(jobs)) => Some(jobs.reserve()?),
         _ => None,
@@ -172,20 +200,13 @@ pub fn run(req: Request, cx: &Ctx, jobs: Option<&Jobs>) -> Result<Value, ToolErr
     };
     let step = history
         .record(&mut project, label, origin, &edits)
-        .map_err(|mut e| {
-            // validate's refusal of an applied stitch profile, read as the
-            // op the agent sent.
-            if profiled.get(e.index).copied().unwrap_or(false) {
-                e.op = APPLY_PROFILE;
-            }
-            bad_edit(e)
-        })?;
+        .map_err(refused)?;
     let mut out = json!({
         "revision": project.revision(),
         "label": text::field(&step.label),
         "ids": made(&step.edits),
     });
-    let mut warnings = doubts;
+    let mut warnings = doubts.said;
     warnings.extend(outside_trim(&before, &project));
     if reset {
         out["history_reset"] = json!(true);
@@ -386,23 +407,35 @@ pub(crate) fn bad_edit(e: EditError) -> ToolError {
     .next("nothing was saved; fix this edit and send them all again")
 }
 
-/// Edit `i` as the agent wrote it, as an `Edit`: `apply_profile` read
-/// from its stitch profile ([`apply_profile`]); `add_media` probed by its
-/// path and named for the project's folder, named `near`; `set_source`'s
-/// camera form made whole from the media's file, and a whole
-/// `dual_fisheye` source checked against what that file holds; the rest
-/// through [`wire`].
+/// What expanding a call's edits found to warn of.
+#[derive(Default)]
+struct Doubts {
+    /// The warnings, in the edits' order.
+    said: Vec<Warning>,
+    /// The media whose IMU [`no_imu`] has looked for in this call: once
+    /// each, since each look hashes the file's first MiB.
+    imu_looked: HashSet<MediaId>,
+}
+
+/// Edit `i` as the agent wrote it, as an `Edit`, against `project` as the
+/// call's earlier edits left it: `apply_profile` read from its stitch
+/// profile ([`apply_profile`]); `add_media` probed by its path and named
+/// for the project's folder, named `near`; `set_source`'s camera form made
+/// whole from the media's file, and a whole `dual_fisheye` source checked
+/// against what that file holds; `set_stabilize`'s fields merged onto the
+/// media's block ([`stabilize_form`]) and `no_imu` said of it, once a
+/// call for each media; the rest through [`wire`].
 fn edit(
     i: usize,
     v: Value,
     project: &Project,
     near: &Path,
     cx: &Ctx,
-    doubts: &mut Vec<Warning>,
+    doubts: &mut Doubts,
 ) -> Result<Edit, ToolError> {
     let arg = format!("edits[{i}]");
     if v.get("op").and_then(Value::as_str) == Some(APPLY_PROFILE) {
-        return apply_profile(i, v, project, cx, doubts);
+        return apply_profile(i, v, project, cx, &mut doubts.said);
     }
     if v.get("op").and_then(Value::as_str) == Some("add_media") {
         let path = match v.as_object() {
@@ -417,7 +450,13 @@ fn edit(
             .at(arg)
             .valid(r#"{"op": "add_media", "path": "clips/b.mp4"}"#));
         };
-        let media = probe_media(&format!("{arg}.path"), Path::new(path), near, cx, doubts)?;
+        let media = probe_media(
+            &format!("{arg}.path"),
+            Path::new(path),
+            near,
+            cx,
+            &mut doubts.said,
+        )?;
         return Ok(Edit::AddMedia { media });
     }
     if v.get("op").and_then(Value::as_str) == Some("set_source") {
@@ -436,6 +475,19 @@ fn edit(
             }
             _ => {}
         }
+    }
+    if v.get("op").and_then(Value::as_str) == Some("set_stabilize") {
+        let e = stabilize_form(&arg, v, project)?;
+        if let Edit::SetStabilize { media, stabilize } = &e
+            && stabilize.mode != StabilizeMode::Off
+            && let Some(m) = project.media_by_id(*media)
+            && matches!(m.source, Source::DualFisheye(_))
+            && doubts.imu_looked.insert(m.id)
+            && let Some(w) = no_imu(&arg, m, cx)
+        {
+            doubts.said.push(w);
+        }
+        return Ok(e);
     }
     if v.get("op").and_then(Value::as_str) == Some("set_stitch")
         && v.get("gains").is_some_and(bare_auto)
@@ -460,6 +512,69 @@ fn edit(
         return Ok(e);
     }
     wire(&arg, v, project)
+}
+
+/// `set_stabilize` as the agent wrote it, whole: the fields its
+/// `stabilize` gives merged onto media `media`'s block as `project` holds
+/// it (design 3.6), so that `{"mode": "follow"}` records the whole block
+/// and its undo is exact. A field the block doesn't have is left for serde
+/// to refuse; a media that isn't there merges onto the default block, so
+/// that `apply` refuses it as it refuses `set_caps`'s; anything that isn't
+/// the form goes to [`wire`] as sent, whose words refuse it.
+fn stabilize_form(arg: &str, mut v: Value, project: &Project) -> Result<Edit, ToolError> {
+    let id = v.get("media").and_then(Value::as_u64).map(MediaId);
+    if let Some(id) = id
+        && let Some(Value::Object(given)) = v.get_mut("stabilize")
+    {
+        let block = project
+            .media_by_id(id)
+            .map(|m| m.stabilize.clone())
+            .unwrap_or_default();
+        let mut whole = match serde_json::to_value(&block) {
+            Ok(Value::Object(b)) => b,
+            _ => return Err(ToolError::internal("a stabilize block isn't an object")),
+        };
+        whole.extend(std::mem::take(given));
+        *given = whole;
+    }
+    wire(arg, v, project)
+}
+
+/// The `no_imu` warning for media `m`, set to a mode other than Off by
+/// edit `arg`, a camera's pair, when its file has no IMU Spherecut can use: decided by
+/// `imu_present` from the trailer's index and the metadata alone, never by
+/// reading the samples (D72: no analysis inside `edit`). None when it has
+/// one, and when the file can't be opened as the project recorded it or
+/// its trailer can't be read: the renderers say those (`media_missing`,
+/// `media_changed`, `not_stabilized`). The words are Spherecut's: never
+/// the file's (field 2 is the summary's, as a field).
+fn no_imu(arg: &str, m: &Media, cx: &Ctx) -> Option<Warning> {
+    let opened = match media_file(cx, arg, m) {
+        Ok(o) => o,
+        Err(e) => {
+            tracing::info!("mcp: media {}'s IMU isn't looked for: {}", m.id, e.message);
+            return None;
+        }
+    };
+    let why = match motion::imu_present(opened.source().open) {
+        Ok(_) => return None,
+        Err(MotionError::NotACamera) => "its file has no Insta360 trailer, so it isn't a camera's",
+        Err(MotionError::NoImu) => "there's no IMU in its file",
+        Err(MotionError::UnmeasuredModel { .. }) => {
+            "its camera's IMU was never measured (project gives the model)"
+        }
+        Err(e) => {
+            tracing::info!("mcp: media {}'s IMU can't be looked for: {e}", m.id);
+            return None;
+        }
+    };
+    Some(Warning::new(
+        "no_imu",
+        format!(
+            "media {} can't be stabilised: {why}. The edit stands; frames are shown as at off",
+            m.id
+        ),
+    ))
 }
 
 /// `set_source`'s camera form, `{"kind": "camera", "binding": …}`, which
@@ -1235,10 +1350,12 @@ mod tests {
     }
 
     /// The camera media the reference adds last is media 12, after
-    /// target 10 and its one key 11, and the stitch ops' examples name it,
-    /// `apply_profile`'s among them; without one, the project's one media
-    /// is 1. Control: the three ops the test named before `apply_profile`
-    /// reach three examples, not four.
+    /// target 10 and its one key 11, and every per-media op's example
+    /// (the stitch ops', `apply_profile`'s among them, and
+    /// set_stabilize's: each op whose example names a media, other than
+    /// remove_media's) names it; without one, the project's one media
+    /// is 1. Control: the three ops the test named before
+    /// `set_stabilize` and `apply_profile` aren't all of them.
     #[test]
     fn the_stitch_examples_name_the_reference_camera() {
         let camera = reference::media(Path::new("/m/cam.insv"));
@@ -1247,18 +1364,25 @@ mod tests {
         let ids: Vec<u64> = p.media().iter().map(|m| m.id.0).collect();
         assert_eq!(ids, [1, 12]);
         assert_eq!(project().media().len(), 1);
-        let stitch = ["set_source", "set_stitch", "set_caps", "apply_profile"];
-        let checked = |names: &[&str]| {
-            reference::OPS
-                .iter()
-                .filter(|o| names.contains(&o.op))
-                .inspect(|o| assert_eq!(reference::example(o)["media"], 12, "{}", o.op))
-                .count()
-        };
-        assert_eq!(checked(&stitch), 4);
+        let mut named = Vec::new();
+        for o in reference::OPS {
+            let v = reference::example(o);
+            if o.op != "remove_media" && v.get("media").is_some() {
+                assert_eq!(v["media"], 12, "{}", o.op);
+                named.push(o.op);
+            }
+        }
+        let want = [
+            "set_source",
+            "set_stitch",
+            "set_caps",
+            "set_stabilize",
+            "apply_profile",
+        ];
+        assert_eq!(named, want);
         must_fail(
-            "the three ops named before apply_profile",
-            checked(&stitch[..3]) == 4,
+            "the three stitch ops named before set_stabilize and apply_profile",
+            named == want[..3],
         );
     }
 
@@ -1390,6 +1514,7 @@ mod tests {
             (wire("e", source, &p).unwrap(), "Set source"),
             (example("set_stitch"), "Set stitch"),
             (example("set_caps"), "Set caps"),
+            (example("set_stabilize"), "Set stabilize"),
         ] {
             assert_eq!(default_label(&[e.op()]), words);
         }
@@ -1424,6 +1549,96 @@ mod tests {
         must_fail(
             "the Auto edit's step taken for the job's",
             default_label(&["set_stitch"]) == matched,
+        );
+    }
+
+    /// A partial `set_stabilize` is merged onto the media's block as the
+    /// project holds it, whole; a field the block hasn't is refused by
+    /// serde, and a media that isn't there by `apply`, in set_caps's
+    /// words. Control: the partial edit as sent, unmerged, doesn't read.
+    #[test]
+    fn set_stabilize_is_merged_onto_the_media_block() {
+        use spherecut_core::project::Stabilize;
+        let camera = reference::media(Path::new("/m/cam.insv"));
+        let (mut p, _) =
+            reference::project(reference::media(Path::new("/m/a.mp4")), Some(camera)).unwrap();
+        // Off, which the reference's equirect media 12 takes, with every
+        // other field away from its default.
+        let set = Stabilize {
+            mode: StabilizeMode::Off,
+            smoothing_s: 3.0,
+            heading_offset_deg: -20.0,
+            max_correction_deg: Some(15.0),
+            reference_s: 0.5,
+            sync_offset_ms: 12.0,
+        };
+        let whole = Edit::SetStabilize {
+            media: MediaId(12),
+            stabilize: set.clone(),
+        };
+        p.apply(std::slice::from_ref(&whole)).unwrap();
+        let partial = json!({"op": "set_stabilize", "media": 12, "stabilize": {"mode": "follow"}});
+        let e = stabilize_form("edits[0]", partial.clone(), &p).unwrap();
+        let want = Stabilize {
+            mode: StabilizeMode::Follow,
+            ..set
+        };
+        assert_eq!(
+            e,
+            Edit::SetStabilize {
+                media: MediaId(12),
+                stabilize: want
+            }
+        );
+        // Every field may be given, null for max_correction_deg.
+        let e = stabilize_form(
+            "edits[0]",
+            json!({"op": "set_stabilize", "media": 12,
+                   "stabilize": {"max_correction_deg": null, "smoothing_s": 0}}),
+            &p,
+        )
+        .unwrap();
+        let Edit::SetStabilize { stabilize: s, .. } = e else {
+            panic!("{e:?}")
+        };
+        assert_eq!((s.max_correction_deg, s.smoothing_s), (None, 0.0));
+        assert_eq!((s.mode, s.sync_offset_ms), (StabilizeMode::Off, 12.0));
+        // Control: unmerged, the partial block doesn't read as an edit.
+        let e = spherecut_testkit::control::must_fail(
+            "the partial set_stabilize without the merge",
+            wire("edits[0]", partial, &p),
+        );
+        assert_eq!(e.code, codes::BAD_ARGUMENT, "{e:?}");
+        // A field the block hasn't, and a top-level one.
+        for bad in [
+            json!({"op": "set_stabilize", "media": 12, "stabilize": {"smooth": 1}}),
+            json!({"op": "set_stabilize", "media": 12, "stabilize": {"mode": "steady"}}),
+            json!({"op": "set_stabilize", "media": 12, "stabilize": {}, "x": 1}),
+            json!({"op": "set_stabilize", "media": 12, "stabilize": null}),
+            json!({"op": "set_stabilize", "stabilize": {"mode": "lock"}}),
+        ] {
+            let e = stabilize_form("edits[3]", bad.clone(), &p).unwrap_err();
+            assert_eq!(e.code, codes::BAD_ARGUMENT, "{bad}: {e:?}");
+            assert_eq!(e.argument.as_deref(), Some("edits[3]"), "{bad}");
+        }
+        // A media that isn't there: refused by apply, as set_caps's is.
+        let refusal = |v: Value| {
+            let e = stabilize_form("edits[0]", v.clone(), &p)
+                .or_else(|_| wire("edits[0]", v, &p))
+                .unwrap();
+            let e = bad_edit(p.clone().apply(&[e]).unwrap_err());
+            assert_eq!(e.code, codes::BAD_EDIT);
+            e.message
+        };
+        let stab =
+            refusal(json!({"op": "set_stabilize", "media": 99, "stabilize": {"mode": "lock"}}));
+        let caps = refusal(
+            json!({"op": "set_caps", "media": 99, "caps": {"nadir": null, "zenith": null}}),
+        );
+        assert_eq!(
+            stab.strip_prefix("set_stabilize refused, "),
+            caps.strip_prefix("set_caps refused, "),
+            "{stab} | {caps}"
         );
     }
 

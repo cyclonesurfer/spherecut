@@ -26,20 +26,26 @@ use spherecut_agent::{Roots, ToolError};
 use spherecut_boundary::sphere_rig;
 use spherecut_camera::insta360::known;
 use spherecut_core::cancel::StopSource;
-use spherecut_core::project::{Edit, Gains, Origin, file};
+use spherecut_core::project::{
+    self, Edit, Gains, InitialView, Orientation, Origin, Project, Stabilize, StabilizeMode, file,
+};
 use spherecut_core::{FrameTime, TimeSpec};
 use spherecut_export::source::Refusal;
 use spherecut_media::Source;
-use spherecut_media::backend::SeekMode;
+use spherecut_media::backend::{FfmpegBackend, MediaBackend, SeekMode, VideoRequest};
+use spherecut_media::probe::probe;
+use spherecut_media::project::{camera_source, project_media};
 use spherecut_render::compare::sample_diff;
 use spherecut_render::{AdapterChoice, Depth, Filter, OutKind, Pixels, ViewParams};
 use spherecut_sphere::orient::Ypr;
 use spherecut_sphere::perspective::{Lens, Projection as LensProjection};
 use spherecut_sphere::rig::{Rig, Tune};
-use spherecut_synth::insv::{Field, InsvFault, InsvSpec, LrvSpec, Quality, write_insv};
+use spherecut_synth::insv::{Field, InsvFault, InsvSpec, LrvSpec, Quality, Records, write_insv};
 use spherecut_synth::lens::{compose, x5_like, x5_like_planted};
 use spherecut_synth::media::{self, Audio, Codec, Spec};
-use spherecut_synth::project::{StitchFixture, stitch_fixture_with, truth_tune, x5_row_spec};
+use spherecut_synth::project::{
+    StitchFixture, moving_spec, stitch_fixture_with, truth_tune, x5_row_spec,
+};
 use spherecut_synth::{AXIS_MARKERS, RgbImage, decode_frame_code};
 use spherecut_testkit::control::must_fail;
 
@@ -1241,6 +1247,118 @@ fn a_call_out_of_time_stops() {
         .err()
         .unwrap();
     assert_eq!(e.code, codes::TIMED_OUT, "{e:?}");
+}
+
+/// A project of synth's small camera file (2 × 384², 8 frames at 29.97,
+/// SeamLines) with its rig turning about the scene's up at 30° a second,
+/// as M3.11's `moving_spec` turns, and its IMU following (8A): flat 16:9
+/// at 1080 looking ahead, its media at `mode`, saved in `dir` as `name`.
+fn turning_project(dir: &Path, master: &Path, mode: StabilizeMode, name: &str) -> PathBuf {
+    let report = probe(master).unwrap();
+    let request = VideoRequest {
+        stream: report.camera_file.lenses.as_ref().map(|l| l.tracks[0]),
+        ..VideoRequest::default()
+    };
+    let info = FfmpegBackend::new()
+        .open_video(master, &request)
+        .unwrap()
+        .info()
+        .clone();
+    let source = Source::path(master);
+    let mut m = project_media(source, master, &info).unwrap();
+    let d = camera_source(source, &report).unwrap().unwrap();
+    m.source = project::Source::DualFisheye(Box::new(d));
+    m.stabilize = Stabilize {
+        mode,
+        ..Stabilize::default()
+    };
+    let view = InitialView {
+        orientation: Orientation::IDENTITY,
+        fov_deg: 90.0,
+        projection: LensProjection::Rectilinear,
+    };
+    let p = Project::untitled(m, view).unwrap();
+    let path = dir.join(name);
+    file::save(&p, &path).unwrap();
+    path
+}
+
+/// The luma PSNR of `a` against `b`, two tiles' pictures of one size.
+fn luma_psnr(a: &RgbImage, b: &RgbImage) -> f64 {
+    assert_eq!((a.width, a.height), (b.width, b.height));
+    let y = |p: &[f64; 3]| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+    let mse = a
+        .pixels
+        .iter()
+        .zip(&b.pixels)
+        .map(|(p, q)| (y(p) - y(q)).powi(2))
+        .sum::<f64>()
+        / a.pixels.len() as f64;
+    10.0 * (1.0 / mse).log10()
+}
+
+/// `look` of a locked project is stabilised as `frame --project` is:
+/// through the renderer they share (`ops::sequence::Renderer`, which
+/// turns each decoded frame's views by the media's `S` at its own time),
+/// its tile of frame 6, the rig turned 6°, is frame 0's at Off, and it
+/// warns nothing; control: frame 6 at Off isn't. (The CLI's
+/// `frame_project_and_render_agree_under_lock` holds `frame --project`
+/// at Lock to the export's frame, and `look_on_a_project_is_frame_
+/// projects_picture` look to `frame --project` pixel for pixel, as the
+/// agent's tests can't run the CLI.)
+#[test]
+fn look_of_a_locked_project_is_stabilised() {
+    let began = Instant::now();
+    let dir = TempDir::new("stabilized");
+    let small = InsvSpec {
+        name: "VID_20250101_120000_00_049.insv".into(),
+        ..InsvSpec::small()
+    };
+    // The 8 frames it reads (0 and 6), not small's 30: the Tier 1 share.
+    let mut spec = InsvSpec {
+        frames: 8,
+        records: Records::x5_like(
+            std::slice::from_ref(&x5_like()),
+            &x5_like_planted(),
+            8,
+            small.rate,
+        ),
+        ..small
+    };
+    // `moving_spec`'s turn, at the same 29.97.
+    spec.rig.motion = moving_spec().rig.motion;
+    let master = write_insv(&spec, &dir.0).unwrap().master;
+    let lock = turning_project(&dir.0, &master, StabilizeMode::Lock, "lock.spherecut");
+    let off = turning_project(&dir.0, &master, StabilizeMode::Off, "off.spherecut");
+    let tools = dir.roomy();
+    let tile = |p: &Path, n: &str| {
+        let (r, images) = look(
+            &tools,
+            json!({"project": p, "times": [n], "size": 512, "format": "png"}),
+        )
+        .unwrap();
+        let warned: Vec<&str> = r["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|w| w["code"].as_str().unwrap())
+            .collect();
+        assert!(!warned.contains(&"not_stabilized"), "{r}");
+        let img = png(&images);
+        crop(&img, &r["tiles"][0])
+    };
+    let lock6 = tile(&lock, "6f");
+    let off0 = tile(&off, "0f");
+    let off6 = tile(&off, "6f");
+    let held = luma_psnr(&lock6, &off0);
+    let moved = luma_psnr(&off6, &off0);
+    eprintln!(
+        "look of frame 6 at Lock against frame 0 at Off: {held:.2} dB; at Off: {moved:.2} dB; \
+         {:.3} s",
+        began.elapsed().as_secs_f64()
+    );
+    assert!(held >= 35.0, "{held:.2} dB");
+    must_fail("look of frame 6 at Off is frame 0's", moved >= 35.0);
 }
 
 // Mode seam (M3 plan 14): a camera's pair at both side seams and both

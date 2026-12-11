@@ -2,9 +2,10 @@
 //! Sync when the file's timing can't be trusted.
 //!
 //! Two low-resolution equirects of the rig's picture at Off (luma, width
-//! twice the height, 256 × 128 from the renderer) are aligned directly on
-//! the sphere: no features and no OpenCV, only the pixels (D105). The
-//! answer is the rotation vector `φ_vis` with
+//! twice the height: 256 × 128 in m4-plan 8.2, 512 × 256 recommended,
+//! see "Working size" below) are aligned directly on the sphere: no
+//! features and no OpenCV, only the pixels (D105). The answer is the
+//! rotation vector `φ_vis` with
 //!
 //! ```text
 //! d_{n+1} = exp(φ_vis) · d_n
@@ -31,7 +32,14 @@
 //! * **Smoothing** \[design, beyond the plan\]: both frames first by a
 //!   binomial of σ = 1 pixel, which takes the pixel noise out of the
 //!   template's central differences (worst case of 8.3's noisy test
-//!   0.093° without it, 0.087° with; the clean one unchanged, 0.002°).
+//!   0.093° without it, 0.087° with, by least squares over the whole
+//!   sphere; the clean one unchanged, 0.002°; with the band and the
+//!   robust weights the worst cases are 0.100° noisy and 0.0034° clean,
+//!   from 0.087° and 0.0021°). On Pat's frames, with the
+//!   band and the robust weights, take 009 at 512 × 256 is 0.056° from
+//!   the gyro with it and 0.075° without (though 0.084° and 0.071° from
+//!   SIFT, which shares the unsmoothed pixels' error), and take 010 at
+//!   256 × 128 measures 0.92 of SIFT's turns with it, 0.83 without.
 //! * **Two levels**: a 2 × 2 box half first, then the given size, each
 //!   from the level above's rotation, so a 10° turn (7 pixels at 256 ×
 //!   128) starts within 4 pixels at the coarse level.
@@ -45,10 +53,112 @@
 //!   15 % can't leak into the rows above through them.
 //! * **Weights**: each pixel by `cos(latitude)`, its solid angle, so the
 //!   stretched polar rows count no more than the sphere they cover.
+//! * **A band of latitude** \[design, beyond the plan\]: the template
+//!   takes only rows within 45° of the rig's horizon ([`MAX_LATITUDE`];
+//!   the second frame is still sampled wherever `R d` lands). See "The
+//!   rolling shutter" below.
+//! * **Robust weights** \[design, beyond the plan\]: at each level, once
+//!   least squares has converged, the residuals' scale is taken from
+//!   their median absolute value (`σ = 1.4826 · MAD`, at least one 8-bit
+//!   step), and Gauss-Newton runs on from there with each pixel's weight
+//!   also multiplied by Tukey's biweight `(1 − (e/c)²)²` of its residual
+//!   `e` (0 past `c = 4.685 σ`), recomputed at each step (iteratively
+//!   reweighted least squares). A pixel of weight 0 is not counted as
+//!   aligned ([`VisualRotation::pixels`], the minimum). Reweighting makes
+//!   the robust rounds converge only linearly, so they stop at a step
+//!   under 1e-6 rad rather than least squares' 1e-9 (see "Cost"). See
+//!   "Why robust" below.
 //!
-//! The rows next to the poles keep their central differences but carry
-//! their `cos(latitude)`; the top and bottom rows, which have no row
-//! above or below, are left out.
+//! The rows inside the band keep their central differences (from the
+//! rows beside them, inside it or not) and carry their `cos(latitude)`.
+//!
+//! # Why robust
+//!
+//! On Pat's stitched frames least squares alone underestimated the turn:
+//! on 50 pairs of take 009 the median of `|φ_vis| / |φ_SIFT|` was 0.79,
+//! with a median vector error of 0.43° at 512 × 256 against SIFT, and
+//! 0.40° against the gyro itself (−M φ_gyro at δ_cam = −1.5 ms, the X5's
+//! mount). The cause is content fixed in the rig above the 15 % mask:
+//! the mount around the lenses, Pat's hands, face and body (Pat walks
+//! close to the camera), which take up the bottom third of the sphere and
+//! more. They don't move with the scene, so least squares, which weighs
+//! every pixel's squared residual, settles between the scene's turn and
+//! none. It is a property of the cost, not of the solver: started from
+//! the SIFT answer, least squares walks back to the same 0.79; brightness
+//! between frames changes by 0.5 % (gain 0.995 at the median) and the
+//! residual maps at the SIFT turn are bright exactly on the rig-fixed
+//! regions. Masking the bottom 32 % instead of 15 % takes the ratio to
+//! 0.98, but a mask can't follow hands. Tukey's weights drop the pixels
+//! whose residual is many times the typical one, which the rig-fixed ones
+//! are at the scene's turn; with them (and the band below) the ratio is
+//! 1.007 and the vector error against the gyro 0.056° (512 × 256; SIFT's
+//! own is 0.10°).
+//! `rig_fixed_foreground_is_rejected` reproduces the bias on the
+//! procedural scene, and its control shows least squares alone dragged.
+//!
+//! # The rolling shutter
+//!
+//! Each frame's rows are exposed at different times, and the picture's
+//! turn is measured at the time of the rows that carry its weight. On
+//! take 009 (512 × 256, 50 pairs), the δ that best fits the gyro moves
+//! with the latitude of the pixels aligned: −7 ms from above 45° alone,
+//! −4 ms from 10° to 45°, about −1 ms from a band of ±30° or ±45° around
+//! the horizon (the median residual's minimum; the bootstrap's 90 % within
+//! about ±1.5 ms), and −0.7 ms from SIFT's features, which sit mostly
+//! near the horizon. Over the whole sphere, with the rig-fixed lower part
+//! rejected, the weight sits above the horizon and Sync found δ = −4.0
+//! ms (X5 mount) and −2.8 ms (fitted) against 3.4's −1.5 ms; with the
+//! band it finds −1.2 ms and −2.3 ms, at a median residual of 0.056°
+//! and 0.047°. The frame's stamp is thus the horizon rows' time, as 3.4
+//! measured it with SIFT, and the band keeps the visual turn on that
+//! clock. The rows below the horizon say the same from the other side:
+//! aligned alone (−45° to −10°, robust weights on) they fit δ = +6.0 ms,
+//! though at a median residual of 0.39°, as most of what they hold is
+//! rig-fixed. Above 45° alone the residual against the gyro is the
+//! lowest of any band (0.043°) but at −7 ms: the band throws those clean
+//! rows away to keep the clock.
+//!
+//! The band is thus an X5 calibration ([`MAX_LATITUDE`], D105's
+//! addendum), not a property of the method: it assumes the stamp is the
+//! horizon rows' time. It costs some agreement: against the gyro the
+//! median error on take 009 is 0.056° with the band and 0.047° without
+//! (512 × 256); against SIFT, take 010 is 0.180° with it and 0.161°
+//! without, all 75 pairs 0.094° and 0.117°. The better fix is a per-row
+//! time in Sync (a rolling-shutter model, `t = t_frame + k · latitude`),
+//! which would let every latitude count; it is not in M4.
+//!
+//! # Working size
+//!
+//! 512 × 256 is recommended for Sync: against the gyro on take 009 the
+//! median error is 0.056° at 512 × 256 and 0.063° at 256 × 128, and on
+//! take 010 (the camera handled, hands over the lenses) 0.104° and
+//! 0.175°, where 256 × 128 also measures the turns short (median ratio
+//! 0.92 against SIFT, 0.985 at 512 × 256).
+//!
+//! # Cost
+//!
+//! The robust rounds cost time. On the 75 pairs of takes 009 and 010, in
+//! release on one core, a pair's median time is 0.32 s at 512 × 256 and
+//! 0.064 s at 256 × 128, against 0.12 s and 0.023 s for least squares
+//! alone (2.7 and 2.8 times); full-size steps 12 to 93, against 4 to 23.
+//! With the robust rounds held to least squares' 1e-9 rad it was 0.52 s
+//! and 0.125 s, with a sixth of the pairs stopped at the step cap on
+//! steps of 1e-6 to 1e-8 rad; 1e-6 gives the same answers to 0.001°.
+//!
+//! [`VisualRotation::converged`] false now marks a pair whose robust cost
+//! has no clear minimum: 3 of take 010's 25 pairs at 512 × 256 (hands
+//! over the lenses), two of them 0.96° and 0.49° from SIFT, still
+//! creeping by 3e-5 rad a step at the cap. None on take 009.
+//!
+//! # What it doesn't catch
+//!
+//! The estimator aligns whatever it is given. Two unrelated frames, or
+//! noise, still give an answer (18° and 3° in review), with only a high
+//! [`VisualRotation::rms`] and `converged` false to show it; the robust
+//! scale follows the residuals, so the weights reject at most about half
+//! the pixels and the minimum count can't refuse them either. Sync's
+//! trimmed fit and its median-residual refusal are what keep such pairs
+//! out.
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
@@ -60,6 +170,16 @@ use crate::sync::symmetric_eigen;
 /// The fraction of rows masked at the bottom (the stick or tripod,
 /// m4-plan 8.2).
 pub const BOTTOM_MASK: f64 = 0.15;
+
+/// The template's rows lie within this latitude of the rig's horizon
+/// (45°, radians): the rolling shutter's band (module docs, "The rolling
+/// shutter"; D105's addendum).
+///
+/// An X5 calibration, not a property of the method: it assumes that the
+/// frame's stamp is the time of the rows at the rig's horizon, as 3.4
+/// measured on the X5 with SIFT. A camera whose stamp is another row's
+/// time (or a later per-row time model in Sync) would set it otherwise.
+pub const MAX_LATITUDE: f64 = FRAC_PI_2 / 2.0;
 
 /// A pixel at or below this luma (0 to 1) is clipped black: masked.
 pub const SATURATED_LOW: f32 = 5.0 / 255.0;
@@ -75,14 +195,40 @@ pub const MIN_HEIGHT: usize = 16;
 /// under 15°, m4-plan 8.2).
 pub const MAX_TURN: f64 = FRAC_PI_2 / 2.0;
 
-/// Gauss-Newton steps per level, at most.
+/// Gauss-Newton steps per level and phase (least squares, robust), at most.
 const MAX_ITERATIONS: usize = 40;
 
-/// A step under this (radians) has converged.
+/// A least-squares step under this (radians) has converged.
 const STEP_TOL: f64 = 1e-9;
+
+/// A robust step under this (radians, 6e-5°) has converged. Reweighted at
+/// each step, the robust rounds converge only linearly (each step about
+/// 0.9 of the last on Pat's frames), so least squares' 1e-9 left a sixth
+/// of real pairs at [`MAX_ITERATIONS`] with steps of 1e-6 to 1e-8 rad,
+/// far below anything Sync can see, at 4 to 6 times the time; with 1e-6
+/// the answers are the same to 0.001°.
+const ROBUST_STEP_TOL: f64 = 1e-6;
 
 /// The fewest pixels a level must align, as a fraction of its own.
 const MIN_PIXEL_FRACTION: f64 = 0.05;
+
+/// Tukey's biweight's width, in units of the residuals' scale: 95 %
+/// efficient on Gaussian residuals.
+pub const TUKEY_C: f64 = 4.685;
+
+/// The residuals' scale is at least this (one 8-bit step), so that a
+/// perfect match doesn't reject everything but its exact pixels.
+pub const MIN_SCALE: f64 = 1.0 / 255.0;
+
+/// The robust rounds per level: each takes the scale from the last
+/// round's answer and runs Gauss-Newton to convergence with it. The
+/// second, from residuals no longer inflated by least squares' pull,
+/// takes `rig_fixed_foreground_is_rejected`'s scene from 0.30° to
+/// 0.047°; more change nothing on Pat's frames.
+const ROBUST_ROUNDS: usize = 2;
+
+/// The median absolute deviation's factor to a Gaussian's σ.
+const MAD_TO_SIGMA: f64 = 1.482_6;
 
 /// The smallest ratio of the Gauss-Newton matrix's smallest eigenvalue
 /// to its largest: below it, some axis has no texture to turn by.
@@ -93,6 +239,21 @@ thread_local! {
     /// Test only: [`Equirect::sample`] ignores the second frame's masks,
     /// the control of `second_frame_masks_hold` (per test thread).
     static SECOND_FRAME_UNMASKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Test only: least squares alone, without the robust weights (the
+    /// control of `rig_fixed_foreground_is_rejected`).
+    static LEAST_SQUARES_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the robust weights apply: always, outside the control.
+fn robust() -> bool {
+    #[cfg(test)]
+    {
+        !LEAST_SQUARES_ONLY.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        true
+    }
 }
 
 /// Whether the second frame's masks apply: always, outside the control.
@@ -161,14 +322,21 @@ pub enum VisualError {
 pub struct VisualRotation {
     /// `φ_vis`: `d_{n+1} = exp(φ_vis) · d_n`, rig frame, radians.
     pub phi: DVec3,
-    /// The weighted RMS luma residual at the end (0 to 1).
+    /// The weighted RMS luma residual at the end (0 to 1), the robust
+    /// weights included.
     pub rms: f64,
-    /// Pixels aligned at the full-size level.
+    /// Pixels aligned at the full-size level: sampled in both frames and,
+    /// with the robust weights, not rejected by them (weight above 0).
     pub pixels: usize,
-    /// Gauss-Newton steps at the coarse and the full-size level.
+    /// Gauss-Newton steps at the coarse and the full-size level (least
+    /// squares and the robust steps together).
     pub iterations: [usize; 2],
-    /// Whether the full-size level's last step was under 1e-9 rad.
+    /// Whether the full-size level's last step was under its tolerance:
+    /// 1e-6 rad for the robust rounds, 1e-9 rad for least squares alone.
     pub converged: bool,
+    /// The residuals' scale `σ` the full-size level's robust weights used
+    /// (luma, 0 to 1; NaN without them).
+    pub scale: f64,
 }
 
 impl Equirect {
@@ -368,6 +536,7 @@ pub fn rotation_between_from(
         pixels: fine.pixels,
         iterations: [coarse.iterations, fine.iterations],
         converged: fine.converged,
+        scale: fine.scale,
     })
 }
 
@@ -379,6 +548,8 @@ struct Level {
     pixels: usize,
     iterations: usize,
     converged: bool,
+    /// The robust weights' scale (NaN without them).
+    scale: f64,
 }
 
 /// A template pixel: its direction, value, weight and Jacobian.
@@ -399,7 +570,7 @@ fn template(a: &Equirect) -> Vec<Template> {
     let mut out = Vec::with_capacity(w * h);
     for j in 1..h - 1 {
         let v = (j as f64 + 0.5) / h as f64;
-        if v > 1.0 - BOTTOM_MASK {
+        if v > 1.0 - BOTTOM_MASK || (FRAC_PI_2 - PI * v).abs() > MAX_LATITUDE {
             continue;
         }
         for i in 0..w {
@@ -431,38 +602,95 @@ fn template(a: &Equirect) -> Vec<Template> {
     out
 }
 
-/// Gauss-Newton at one level from `start` (`d_b = R d_a`).
+/// One level from `start` (`d_b = R d_a`): least squares, then the robust
+/// weights from its answer (module docs).
 fn align(a: &Equirect, b: &Equirect, start: DQuat) -> Result<Level, VisualError> {
     let pixels = template(a);
     let needed = ((a.width * a.height) as f64 * MIN_PIXEL_FRACTION).ceil() as usize;
-    let mut r = start.normalize();
+    let squares = gauss_newton(a, b, &pixels, needed, start.normalize(), None)?;
+    if !robust() {
+        return Ok(squares);
+    }
+    let mut level = squares;
+    let mut its = squares.iterations;
+    for _ in 0..ROBUST_ROUNDS {
+        let scale = residual_scale(b, &pixels, level.rotation);
+        level = gauss_newton(a, b, &pixels, needed, level.rotation, Some(TUKEY_C * scale))?;
+        its += level.iterations;
+        level.scale = scale;
+    }
+    level.iterations = its;
+    Ok(level)
+}
+
+/// `1.4826 · MAD` of the residuals at `r`, at least [`MIN_SCALE`]: the
+/// residuals' median absolute value (their median is near 0 at a
+/// least-squares answer).
+fn residual_scale(b: &Equirect, pixels: &[Template], r: DQuat) -> f64 {
+    let m = DMat3::from_quat(r);
+    let mut abs: Vec<f64> = pixels
+        .iter()
+        .filter_map(|p| b.sample(m * p.d).map(|v| (v - p.value).abs()))
+        .collect();
+    let mad = if abs.is_empty() {
+        0.0
+    } else {
+        let k = abs.len() / 2;
+        *abs.select_nth_unstable_by(k, f64::total_cmp).1
+    };
+    (MAD_TO_SIGMA * mad).max(MIN_SCALE)
+}
+
+/// Gauss-Newton from `start`; with `tukey = Some(c)`, each pixel's weight
+/// is also multiplied by Tukey's biweight of its residual, of width `c`,
+/// and a pixel it rejects (weight 0) is not counted as aligned.
+fn gauss_newton(
+    a: &Equirect,
+    b: &Equirect,
+    pixels: &[Template],
+    needed: usize,
+    start: DQuat,
+    tukey: Option<f64>,
+) -> Result<Level, VisualError> {
+    let mut r = start;
     let mut last = Level {
         rotation: r,
         rms: f64::NAN,
         pixels: 0,
         iterations: 0,
         converged: false,
+        scale: f64::NAN,
     };
     for iteration in 1..=MAX_ITERATIONS {
         let m = DMat3::from_quat(r);
         let mut hess = [[0.0; 3]; 3];
         let mut grad = DVec3::ZERO;
         let (mut used, mut sse, mut wsum) = (0usize, 0.0, 0.0);
-        for p in &pixels {
+        for p in pixels {
             let Some(bv) = b.sample(m * p.d) else {
                 continue;
             };
             let e = bv - p.value;
+            let w = p.weight
+                * match tukey {
+                    Some(c) if e.abs() < c => (1.0 - (e / c).powi(2)).powi(2),
+                    Some(_) => 0.0,
+                    None => 1.0,
+                };
+            if w <= 0.0 {
+                // Rejected by the robust weights: not aligned.
+                continue;
+            }
             let j = p.jacobian.to_array();
             for (r, row) in hess.iter_mut().enumerate() {
                 for (c, h) in row.iter_mut().enumerate() {
-                    *h += p.weight * j[r] * j[c];
+                    *h += w * j[r] * j[c];
                 }
             }
-            grad += p.jacobian * (p.weight * e);
+            grad += p.jacobian * (w * e);
             used += 1;
-            sse += p.weight * e * e;
-            wsum += p.weight;
+            sse += w * e * e;
+            wsum += w;
         }
         if used < needed {
             return Err(VisualError::TooFewPixels {
@@ -491,13 +719,19 @@ fn align(a: &Equirect, b: &Equirect, start: DQuat) -> Result<Level, VisualError>
                 turn_deg: turn.to_degrees(),
             });
         }
-        let converged = delta.length() < STEP_TOL;
+        let tol = if tukey.is_some() {
+            ROBUST_STEP_TOL
+        } else {
+            STEP_TOL
+        };
+        let converged = delta.length() < tol;
         last = Level {
             rotation: r,
             rms: (sse / wsum).sqrt(),
             pixels: used,
             iterations: iteration,
             converged,
+            scale: f64::NAN,
         };
         if converged {
             break;
@@ -673,6 +907,7 @@ mod tests {
                 )
             };
             let got = rotation_between(&a, &b).unwrap();
+            assert!(got.converged, "{psi}: {:?}", got.iterations);
             let want = if flip_sign { psi } else { truth(psi) };
             worst = worst.max(error_deg(got.phi, want));
         }
@@ -695,8 +930,10 @@ mod tests {
     }
 
     /// m4-plan 8.3: with JPEG-like noise, in 8 bits, within 0.15°
-    /// (measured 0.087° at worst). The plan doesn't say how much noise;
-    /// this takes 1 % sensor noise through a real JPEG at quality 75.
+    /// (measured 0.100° at worst; 0.087° by least squares over the whole
+    /// sphere, before the band of latitude and the robust weights). The
+    /// plan doesn't say how much noise; this takes 1 % sensor noise
+    /// through a real JPEG at quality 75.
     /// Ad-hoc block offsets of σ 0.5 % per 8 × 8 block instead (about 4.5
     /// times JPEG's own DC error at that quality) gave 0.22°: on this
     /// smooth, low-contrast scene each 11° block's offset looks like
@@ -739,8 +976,8 @@ mod tests {
                     img[j * W + i] = 0.1 + 0.3 * ((i / 6) % 2) as f32;
                 }
             }
-            // A clipped sky patch fixed in the rig.
-            for j in 20..30 {
+            // A clipped patch fixed in the rig, inside the template's band.
+            for j in 44..54 {
                 for i in 100..140 {
                     img[j * W + i] = 1.0;
                 }
@@ -754,18 +991,21 @@ mod tests {
         let masked = est(&a, &b);
         assert!(masked < 0.05, "{masked}°");
         // Control: the patch at 0.9, not clipped, is aligned and drags
-        // the turn towards none.
+        // the turn towards none under least squares. (The robust weights
+        // alone hold it to 0.050°: this control is the mask's own
+        // effect.)
         for img in [&mut a, &mut b] {
-            for j in 20..30 {
+            for j in 44..54 {
                 for i in 100..140 {
                     img[j * W + i] = 0.9;
                 }
             }
         }
-        let dragged = must_fail(
-            "a rig-fixed patch left unmasked",
-            at_most(est(&a, &b), 0.05),
-        );
+        eprintln!("robust, patch unmasked: {:.4}°", est(&a, &b));
+        LEAST_SQUARES_ONLY.with(|c| c.set(true));
+        let dragged = est(&a, &b);
+        LEAST_SQUARES_ONLY.with(|c| c.set(false));
+        let dragged = must_fail("a rig-fixed patch left unmasked", at_most(dragged, 0.05));
         assert!(dragged > 0.1, "{dragged}°");
     }
 
@@ -773,7 +1013,9 @@ mod tests {
     /// passing car's headlight) and the stick appear in frame `b` only,
     /// where `R d` lands but the template (frame `a`, clean) doesn't mask
     /// them, so only `sample`'s masks keep them out. The control: the same
-    /// frames with `sample`'s masks off pull the answer past 0.05°.
+    /// frames with `sample`'s masks off pull least squares past 0.05° (the
+    /// robust weights alone reject them too, 0.004° off, so the control
+    /// takes them out to show the masks' own effect).
     #[test]
     fn second_frame_masks_hold() {
         // A pitch, so that the template's lowest rows land in b's stick.
@@ -799,8 +1041,14 @@ mod tests {
         let masked = est();
         eprintln!("b's masks: {masked:.4}°");
         assert!(at_most(masked, 0.05).passes() == Some(true), "{masked}°");
+        LEAST_SQUARES_ONLY.with(|c| c.set(true));
+        let squares = est();
+        eprintln!("b's masks, least squares: {squares:.4}°");
+        assert!(at_most(squares, 0.05).passes() == Some(true), "{squares}°");
         SECOND_FRAME_UNMASKED.with(|c| c.set(true));
         let unmasked = est();
+        LEAST_SQUARES_ONLY.with(|c| c.set(false));
+        eprintln!("b unmasked, robust: {:.4}°", est());
         SECOND_FRAME_UNMASKED.with(|c| c.set(false));
         eprintln!("b unmasked: {unmasked:.4}°");
         must_fail("frame b's masks off", at_most(unmasked, 0.05));
@@ -808,24 +1056,25 @@ mod tests {
 
     /// The weights are each pixel's solid angle (m4-plan 8.2): over the
     /// template, `Σ cos(latitude) Δλ Δφ` is the area of the band it covers
-    /// (rows 1 to the last above the bottom mask), to the midpoint rule's
-    /// 1e-4. The control: one weight per pixel (the stretched polar rows
-    /// counted as much as the equator's) misses it.
+    /// (the rows whose centres lie within [`MAX_LATITUDE`] of the horizon,
+    /// 32 to 95 of 128, the bottom mask below them), to the midpoint
+    /// rule's 1e-4. The control: one weight per pixel (the rows away from
+    /// the horizon counted as much as the equator's) misses it.
     #[test]
     fn weights_are_solid_angle() {
         let a = Equirect::from_f32(W, H, &render(DQuat::IDENTITY)).unwrap();
         let t = template(&a);
         let cell = (TAU / W as f64) * (PI / H as f64);
-        // Rows 1 to the last whose row below is still above the mask (its
-        // central difference needs it), every column (the scene has no
-        // clipped pixel).
-        let last = (0..H)
-            .rev()
-            .find(|&j| (j as f64 + 1.5) / H as f64 <= 1.0 - BOTTOM_MASK)
-            .unwrap();
-        assert_eq!(t.len(), last * W);
+        // The band's rows, every column (the scene has no clipped pixel).
         let lat = |row_edge: f64| FRAC_PI_2 - PI * row_edge / H as f64;
-        let area = TAU * (lat(1.0).sin() - lat(last as f64 + 1.0).sin());
+        let rows: Vec<usize> = (0..H)
+            .filter(|&j| lat(j as f64 + 0.5).abs() <= MAX_LATITUDE)
+            .collect();
+        let (first, last) = (rows[0], rows[rows.len() - 1]);
+        assert_eq!((first, last), (32, 95));
+        assert!((last as f64 + 1.5) / H as f64 <= 1.0 - BOTTOM_MASK);
+        assert_eq!(t.len(), rows.len() * W);
+        let area = TAU * (lat(first as f64).sin() - lat(last as f64 + 1.0).sin());
         let weighted: f64 = t.iter().map(|p| p.weight * cell).sum();
         let rel = |x: f64| (x - area).abs() / area;
         eprintln!(
@@ -838,6 +1087,64 @@ mod tests {
             "one weight per pixel",
             at_most(rel(t.len() as f64 * cell), 1e-4),
         );
+    }
+
+    /// What the real frames showed (module docs, "Why robust"): content
+    /// fixed in the rig above the bottom mask (a mount around the lenses,
+    /// hands, the walker's body) drags least squares towards no turn. Two
+    /// textured patches move with the rig in both frames, from 15° to 60°
+    /// below the horizon on either side and behind (lon ±120° ± 35°),
+    /// 12 % of the template's weight. With the robust weights the turn is
+    /// within 0.1° (measured 0.047°) and its size within 0.97 to 1.03 of
+    /// the truth (0.989), the bounds Pat's frames are held to; the
+    /// control, least squares alone, is pulled to 0.43 of the turn, 1.72°
+    /// off. This scene's own texture is faint (its turn is 0.05° on its
+    /// own), so the patches pull harder here than on take 009, where
+    /// least squares measured 0.79 of the turn.
+    #[test]
+    fn rig_fixed_foreground_is_rejected() {
+        let c0 = spline::exp(DVec3::new(0.1, 0.7, -0.2));
+        let psi = DVec3::new(0.4, -1.0, 0.3).normalize() * 3.0 * DEG;
+        let (mut a, mut b) = (render(c0), render(c0 * spline::exp(psi)));
+        let mut fixed = 0.0;
+        let mut total = 0.0;
+        for j in 0..H {
+            for i in 0..W {
+                let uv = DVec2::new((i as f64 + 0.5) / W as f64, (j as f64 + 0.5) / H as f64);
+                let d = equirect::to_dir(uv);
+                let lat = d.y.asin();
+                let lon = d.x.atan2(-d.z);
+                let side = (lon.abs() - 120.0 * DEG).abs() < 35.0 * DEG;
+                let weight = lat.cos() * f64::from(lat.abs() <= MAX_LATITUDE);
+                total += weight;
+                if side && (-60.0 * DEG..-15.0 * DEG).contains(&lat) {
+                    fixed += weight;
+                    // A pale, perforated mount: holes on a 10° grid.
+                    let v = 0.75 + 0.15 * (6.0 * lon).sin() * (6.0 * lat).sin();
+                    for img in [&mut a, &mut b] {
+                        img[j * W + i] = v as f32;
+                    }
+                }
+            }
+        }
+        let share = fixed / total;
+        let est = || {
+            let a = Equirect::from_f32(W, H, &a).unwrap();
+            let b = Equirect::from_f32(W, H, &b).unwrap();
+            let phi = rotation_between(&a, &b).unwrap().phi;
+            (error_deg(phi, truth(psi)), phi.length() / psi.length())
+        };
+        let (robust, ratio) = est();
+        eprintln!("rig-fixed share {share:.3}: robust {robust:.4}° (ratio {ratio:.4})");
+        assert!((0.1..0.15).contains(&share), "{share}");
+        assert!(at_most(robust, 0.1).passes() == Some(true), "{robust}°");
+        assert!((0.97..=1.03).contains(&ratio), "{ratio}");
+        LEAST_SQUARES_ONLY.with(|c| c.set(true));
+        let (squares, short) = est();
+        LEAST_SQUARES_ONLY.with(|c| c.set(false));
+        eprintln!("least squares alone: {squares:.4}° (ratio {short:.4})");
+        let off = must_fail("least squares alone", at_most(squares, 0.1));
+        assert!(off > 1.0 && short < 0.6, "{off}° {short}");
     }
 
     #[test]
@@ -885,5 +1192,38 @@ mod tests {
         let r = rotation_between(&a, &a).unwrap();
         assert!(r.phi.length() < 1e-9, "{}", r.phi);
         assert!(r.converged);
+    }
+
+    /// A pixel the robust weights reject (weight 0) is not aligned: it
+    /// counts neither in [`VisualRotation::pixels`] nor towards the
+    /// minimum, so a level whose weights reject everything refuses for
+    /// too few pixels rather than as untextured, and a patch that only
+    /// frame `b` has (a passer-by, 40 × 10 pixels of the template) is
+    /// left out of the count.
+    #[test]
+    fn rejected_pixels_are_not_counted() {
+        let psi = DVec3::new(0.3, -1.0, 0.2).normalize() * 3.0 * DEG;
+        let a = Equirect::from_f32(W, H, &render(DQuat::IDENTITY)).unwrap();
+        let mut b = render(spline::exp(psi));
+        let t = template(&a);
+        let needed = ((W * H) as f64 * MIN_PIXEL_FRACTION).ceil() as usize;
+        let clean = Equirect::from_f32(W, H, &b).unwrap();
+        // From no turn, a width of 1e-12 rejects every pixel.
+        let r = gauss_newton(&a, &clean, &t, needed, DQuat::IDENTITY, Some(1e-12));
+        assert!(
+            matches!(r, Err(VisualError::TooFewPixels { used: 0, .. })),
+            "{r:?}"
+        );
+        for j in 44..54 {
+            for i in 100..140 {
+                b[j * W + i] = 0.9;
+            }
+        }
+        let b = Equirect::from_f32(W, H, &b).unwrap();
+        let r = rotation_between(&a, &b).unwrap();
+        let all = rotation_between(&a, &clean).unwrap().pixels;
+        eprintln!("pixels: {} with the patch, {all} without", r.pixels);
+        assert!(error_deg(r.phi, truth(psi)) < 0.05);
+        assert!(r.pixels + 300 <= all, "{} of {all}", r.pixels);
     }
 }

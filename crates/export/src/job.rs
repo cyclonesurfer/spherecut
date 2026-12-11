@@ -15,7 +15,9 @@ use spherecut_core::time::{FrameRate, Time};
 use spherecut_media::backend::VaapiDrain;
 use spherecut_media::encode::has_encoder;
 use spherecut_media::hw::{self, GpuIds, RenderNode};
+use spherecut_media::motion::StabilizeInfo;
 use spherecut_render::Gpu;
+use spherecut_sphere::DQuat;
 
 use crate::check::{Checked, Expected};
 use crate::encoder::{EncoderKind, EncoderSetup};
@@ -173,6 +175,75 @@ pub struct ExportFault {
     /// threads and open files, held for good, on purpose, the control of
     /// `tests/teardown.rs`, which finds what each job leaves behind.
     pub leak: bool,
+    /// `S` read at the output frame's clip time,
+    /// `FramePlan::source_time(n)`, in place of the held frame's: the
+    /// shown-frame rule broken (M4.8, design 4.2's control).
+    pub stab_at_output: bool,
+    /// Under [`late`](Self::late), `S` read at the time of the frame lens
+    /// 0 shows in place of the held pair's: design 4.2's choice broken.
+    pub stab_at_shown: bool,
+    /// The views turned as `q · S⁻¹` in place of `S⁻¹ · q` (D109): the
+    /// composition's order broken.
+    pub stab_after_view: bool,
+    /// This `S` turns every frame, whatever the media's block says, Off
+    /// included: an Off export's bytes must change under it.
+    pub stab_forced: Option<DQuat>,
+    /// Each output frame's `S` and the times it was read at, as the
+    /// render stage turned it; frames rendered with no `S` log nothing.
+    pub stab_log: Option<StabLog>,
+}
+
+/// What the render stage turned one output frame by
+/// ([`ExportFault::stab_log`]).
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StabSeen {
+    /// The output frame.
+    pub n: u64,
+    /// The held frame's clip time: an equirect's frame's, or a pair's
+    /// lens 0's as held, before [`ExportFault::late`].
+    pub held: Time,
+    /// The clip time of the frame lens 0 shows, after `late`; `held`
+    /// for an equirect source.
+    pub shown: Time,
+    /// The clip time `S` was read at.
+    pub at: Time,
+    /// `S`, display from rig.
+    pub s: DQuat,
+}
+
+/// A log the render stage writes each frame's [`StabSeen`] to, shared
+/// with the test that planted it. Two logs are equal when they are the
+/// same log.
+#[doc(hidden)]
+#[derive(Debug, Clone, Default)]
+pub struct StabLog(Arc<Mutex<Vec<StabSeen>>>);
+
+impl StabLog {
+    /// Adds a frame's.
+    pub(crate) fn push(&self, seen: StabSeen) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(seen);
+    }
+
+    /// What was logged, by output frame.
+    pub fn seen(&self) -> Vec<StabSeen> {
+        let mut v = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        v.sort_by_key(|s| s.n);
+        v
+    }
+}
+
+impl PartialEq for StabLog {
+    fn eq(&self, other: &StabLog) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 impl ExportJob {
@@ -253,6 +324,11 @@ pub struct Report {
     /// Frames whose motion blur needed more views than the cap and got
     /// that many (render's `FrameViews::capped`).
     pub blur_capped: u64,
+    /// The media's stabilisation as applied (M4.8, design 4.2): its block
+    /// and what was found applying it; `None` at Off or where it couldn't
+    /// be applied, which a `not_stabilized` warning says. Stabilisation
+    /// changes no stream property, so [`Expected`] doesn't read it.
+    pub stabilize: Option<StabilizeInfo>,
     /// What the export did that the project didn't say: the left eye of
     /// a stereo source, a crop, a pose not applied.
     pub warnings: Vec<Warning>,
@@ -485,7 +561,11 @@ pub fn needed_bytes(job: &ExportJob, prepared: &Prepared) -> Result<u64, ExportE
         .project
         .media_by_id(job.project.the_clip().media)
         .ok_or_else(|| ExportError::Invalid("the clip's media isn't in the project".into()))?;
-    let (audio, _) = crate::audio::choose(&media.path, job.settings.audio, &sequence.output)?;
+    let turns = crate::audio::turns(&sequence.output, || {
+        crate::stabilize::applied(media).stab.is_some()
+    });
+    let (audio, _) =
+        crate::audio::choose(&media.path, job.settings.audio, &sequence.output, turns)?;
     Ok(crate::pipeline::needed(
         job,
         prepared.preset,
@@ -517,8 +597,11 @@ pub fn planned(job: &ExportJob, prepared: &Prepared) -> Result<Planned, ExportEr
         .project
         .media_by_id(job.project.the_clip().media)
         .ok_or_else(|| ExportError::Invalid("the clip's media isn't in the project".into()))?;
+    let turns = crate::audio::turns(&sequence.output, || {
+        crate::stabilize::applied(media).stab.is_some()
+    });
     let (audio, warnings) =
-        crate::audio::choose(&media.path, job.settings.audio, &sequence.output)?;
+        crate::audio::choose(&media.path, job.settings.audio, &sequence.output, turns)?;
     Ok(Planned {
         file: crate::pipeline::expected(job, prepared.preset, &prepared.plan, audio.as_ref()),
         audio_bits: audio.as_ref().map(crate::audio::Plan::bits),

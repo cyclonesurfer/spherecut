@@ -20,6 +20,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+use spherecut_audio::ambix::rotate_block;
 use spherecut_core::cancel::StopToken;
 use spherecut_core::project::{AudioChoice, Orientation, Output, Range};
 use spherecut_core::time::{Rational, Rounding, Time};
@@ -27,7 +28,9 @@ use spherecut_media::audio::FfmpegAudio;
 use spherecut_media::backend::{AudioChunk, AudioDecode, AudioOutFormat, AudioRequest, NextAudio};
 use spherecut_media::copy::{AudioCopy, CopyError, NextCopied};
 use spherecut_media::encode::{AudioSettings, AudioTrack, EncodeError, Mp4Writer};
+use spherecut_media::motion::Stabilizer;
 use spherecut_media::probe::{self, StreamKind};
+use spherecut_sphere::DQuat;
 
 use crate::error::{ExportError, Stage};
 use crate::warning::{Warning, codes};
@@ -49,6 +52,74 @@ pub(crate) struct Plan {
     pub ambix: bool,
     /// The packets copied, rather than the samples encoded again.
     pub copy: Option<CopyPlan>,
+}
+
+/// How a turning feed turns its ambiX field with the picture (M4.9,
+/// design 5.5): `R(clip_s) = O⁻¹ · S(clip_s)`, the output's orientation
+/// `O` and the media's stabilisation `S`, if any. Kept beside the
+/// [`Plan`], not in it: a `DQuat` has no `Eq`, nor a [`Stabilizer`]
+/// `PartialEq`.
+#[derive(Clone)]
+pub(crate) struct Turn {
+    /// The media's stabiliser, or none.
+    pub stab: Option<Arc<Stabilizer>>,
+    /// The output's orientation `O`, the sequence's `Orientation` as a
+    /// quaternion.
+    pub output: DQuat,
+}
+
+impl std::fmt::Debug for Turn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Turn")
+            .field("stab", &self.stab.as_ref().map(|s| s.info()))
+            .field("output", &self.output)
+            .finish()
+    }
+}
+
+impl Turn {
+    /// The turn of an ambiX field kept in `output` (a 360 export) whose
+    /// picture is turned by `stab`: `None` for a flat output, and where
+    /// nothing turns (no stabiliser and the identity orientation), so
+    /// that such a feed is the one it was before M4.9.
+    pub fn of(stab: Option<&Arc<Stabilizer>>, output: &Output) -> Option<Turn> {
+        let Output::Equirect { orientation, .. } = output else {
+            return None;
+        };
+        (stab.is_some() || *orientation != Orientation::IDENTITY).then(|| Turn {
+            stab: stab.cloned(),
+            output: orientation.quat(),
+        })
+    }
+
+    /// `R` at clip time `clip_s`: `O⁻¹ · S(clip_s)`, `S` the identity
+    /// with no stabiliser. A source direction `d` in the rig is drawn at
+    /// `S · d` in the display (D109's `S⁻¹ · q` view), and the equirect
+    /// output's view `O` shows display direction `e` at `O⁻¹ · e`: so the
+    /// field turns by `O⁻¹ · S` to stay on its source in the picture.
+    pub fn at(&self, clip_s: f64) -> DQuat {
+        let s = self
+            .stab
+            .as_ref()
+            .map_or(DQuat::IDENTITY, |st| st.at_clip(clip_s));
+        (self.output.inverse() * s).normalize()
+    }
+}
+
+/// Whether the picture of a 360 export into `output` turns, so that an
+/// ambiX field kept in it must turn too (`choose`'s `turns`, design 5.5):
+/// an equirect output whose orientation isn't the identity, or a media
+/// with a stabiliser (`stabilised`, asked only when the orientation
+/// doesn't already say). Never for a flat output, which hears ambiX as
+/// stereo. The run, `needed_bytes` and `planned` all ask it, so that they
+/// agree on copy or encode.
+pub(crate) fn turns(output: &Output, stabilised: impl FnOnce() -> bool) -> bool {
+    match output {
+        Output::Equirect { orientation, .. } => {
+            *orientation != Orientation::IDENTITY || stabilised()
+        }
+        Output::Flat { .. } => false,
+    }
 }
 
 /// What a copied stream is.
@@ -113,8 +184,23 @@ impl Plan {
 /// when it can: what the export window says beside a greyed Copy (M2
 /// plan section 10.6). It reads the file's header, so never on the UI
 /// thread.
+///
+/// It counts `output`'s orientation (an oriented 360 export turns the
+/// picture, so its ambiX is encoded again) but assumes the media has no
+/// stabiliser; [`copy_refusal_turning`] is the same answer told the whole
+/// of `turns`, so the window agrees with `planned` and the run (M4.9
+/// design 5.5), and the app's export window asks that one.
 pub fn copy_refusal(path: &Path, output: &Output) -> Option<String> {
-    match choose(path, AudioChoice::Copy, output) {
+    copy_refusal_turning(path, output, turns(output, || false))
+}
+
+/// [`copy_refusal`], told whether the picture turns: the media has a
+/// stabiliser, or `output` is equirect with an orientation other than the
+/// identity (`turns` as `choose` takes it; M4.9 design 5.5). ambiX that
+/// turns is encoded again, so its Copy is refused in `AUDIO_ENCODED`'s
+/// words.
+pub fn copy_refusal_turning(path: &Path, output: &Output, turns: bool) -> Option<String> {
+    match choose(path, AudioChoice::Copy, output, turns) {
         Ok((Some(plan), _)) if plan.copy.is_some() => None,
         Ok((_, warnings)) => Some(
             warnings
@@ -128,10 +214,17 @@ pub fn copy_refusal(path: &Path, output: &Output) -> Option<String> {
 
 /// What the export does with `path`'s audio for `choice` into `output`:
 /// the plan, `None` for no audio, and what it did that wasn't asked.
+/// `turns` says the picture turns (the media has a stabiliser, or the
+/// output is equirect with an orientation other than the identity:
+/// [`turns`]), so that an ambiX field kept in a 360 export is turned with
+/// it (M4.9 design 5.5, D111): its copy is refused, as a copy can't be
+/// turned, and it is encoded again with an `AUDIO_ENCODED` warning.
+/// `AMBIX_NOT_TURNED` is no longer raised (its code stays listed, D27).
 pub(crate) fn choose(
     path: &Path,
     choice: AudioChoice,
     output: &Output,
+    turns: bool,
 ) -> Result<(Option<Plan>, Vec<Warning>), ExportError> {
     let mut warnings = Vec::new();
     if choice == AudioChoice::None {
@@ -173,6 +266,10 @@ pub(crate) fn choose(
                     c.codec()
                 )));
             }
+            Ok(_) if ambix && turns => warnings.push(Warning::new(
+                codes::AUDIO_ENCODED,
+                "the ambiX audio is encoded again to turn it with the picture",
+            )),
             Ok(c) => {
                 copy = Some(CopyPlan {
                     codec: c.codec().to_owned(),
@@ -195,15 +292,6 @@ pub(crate) fn choose(
                 ));
             }
         }
-    }
-    if ambix
-        && let Output::Equirect { orientation, .. } = output
-        && *orientation != Orientation::IDENTITY
-    {
-        warnings.push(Warning::new(
-            codes::AMBIX_NOT_TURNED,
-            "the ambiX sound field is not turned with the picture's orientation",
-        ));
     }
     Ok((
         Some(Plan {
@@ -233,17 +321,22 @@ pub(crate) enum Feed {
 
 impl Feed {
     /// `path`'s audio for `plan`, from `trim`'s start on the clip's axis,
-    /// whose 0 is the video's first frame, at `origin` in the file.
+    /// whose 0 is the video's first frame, at `origin` in the file;
+    /// turned by `turn` when it is one (only a decoded feed: `choose`
+    /// refuses copy where the field turns).
     pub fn open(
         path: &Path,
         plan: &Plan,
+        turn: Option<Turn>,
         trim: Range,
         origin: Time,
         interrupt: Arc<AtomicBool>,
         token: &StopToken,
     ) -> Result<Feed, ExportError> {
         match plan.copy {
-            None => Decoded::open(path, plan, trim, origin, interrupt, token).map(Feed::Decode),
+            None => {
+                Decoded::open(path, plan, turn, trim, origin, interrupt, token).map(Feed::Decode)
+            }
             Some(_) => Copying::open(path, plan, trim, origin, interrupt).map(Feed::Copy),
         }
     }
@@ -423,12 +516,20 @@ pub(crate) struct Decoded {
     next: i64,
     /// Where the stream ended, before the trim's end.
     ended_at: Option<u64>,
+    /// The trim's first output sample on the clip's axis: the block
+    /// pushed after `pushed` samples starts at clip time `(first +
+    /// pushed) / RATE`.
+    first: i64,
+    /// How the ambiX field turns with the picture, if it does: only a
+    /// four-channel ambiX feed keeps one.
+    turn: Option<Turn>,
 }
 
 impl Decoded {
     fn open(
         path: &Path,
         plan: &Plan,
+        turn: Option<Turn>,
         trim: Range,
         origin: Time,
         interrupt: Arc<AtomicBool>,
@@ -469,6 +570,8 @@ impl Decoded {
             held: None,
             next: first,
             ended_at: None,
+            first,
+            turn: turn.filter(|_| plan.ambix),
         })
     }
 
@@ -520,13 +623,30 @@ impl Decoded {
         Ok(true)
     }
 
-    /// Push `n` frames of `interleaved`, or of silence.
+    /// Push `n` frames of `interleaved`, or of silence; a turning feed's
+    /// frames turned first by `R` from this block's first sample's clip
+    /// time to the next block's, slerped at every sample
+    /// ([`spherecut_audio::ambix::rotate_block`]).
     fn push(
         &mut self,
         writer: &mut Mp4Writer,
         interleaved: Option<&[f32]>,
         n: usize,
     ) -> Result<(), ExportError> {
+        let turned = match (&self.turn, interleaved) {
+            (Some(turn), Some(d)) if self.channels == 4 => {
+                let at = |k: u64| (self.first as f64 + k as f64) / f64::from(RATE);
+                let (from, to) = (at(self.pushed), at(self.pushed + n as u64));
+                let mut frames: Vec<[f32; 4]> = d
+                    .chunks_exact(4)
+                    .map(|f| [f[0], f[1], f[2], f[3]])
+                    .collect();
+                rotate_block(&mut frames, turn.at(from), turn.at(to));
+                Some(frames.concat())
+            }
+            _ => None,
+        };
+        let interleaved = turned.as_deref().or(interleaved);
         let planar: Vec<Vec<f32>> = (0..self.channels)
             .map(|c| match interleaved {
                 Some(d) => d.iter().skip(c).step_by(self.channels).copied().collect(),

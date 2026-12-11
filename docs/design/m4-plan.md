@@ -378,6 +378,381 @@ or on Pat's takes.
     in camera's Tier 2c file, as 10 lists. `spherecut-motion` is built at opt-level 2 in
     dev, as camera and sphere are.
 
+### Amendment 2 (2026-12-01, the visual rotation on Pat's frames, branch `m4/vis`)
+
+On 50 consecutive-frame pairs of take 009 (frames rendered by `spherecut frame`), the
+visual rotation of 8.2 measured 0.79 of the turn SIFT measured (median, 512 × 256),
+0.43° from it, and Sync refused (median residual 0.49°, δ +9.3 ms at 256 × 128). Every
+number below is from those pairs and take 010's 25, against SIFT and against the gyro
+itself (`−M φ_gyro` at δ_cam = −1.5 ms with D107's mount); the method is in
+`motion::visual`'s docs and `crates/motion/tests/tier2_visual.rs` reruns it.
+
+51. **Robust weights (8.2).** The cause was content fixed in the rig above the 15 % mask:
+    the mount around the lenses, Pat's hands, face and body, which least squares weighs
+    against the scene and settles between the scene's turn and none. Proved by: least
+    squares started from SIFT's answer returns to the same 0.79 (the cost's minimum, not
+    the solver); the residual maps at SIFT's turn are bright only on those regions;
+    brightness between frames changes 0.5 %; masking the bottom 32 % instead of 15 % takes
+    the ratio to 0.98. After least squares converges at each level, Gauss-Newton runs on
+    with Tukey's biweight on each residual (c = 4.685 σ, σ = 1.4826 MAD, at least 1/255),
+    in two rounds of σ; a pixel of weight 0 is not counted as aligned (`pixels`, the 5 %
+    minimum). The robust steps converge only linearly (each about 0.9 of the last), so
+    they stop under 1e-6 rad, not least squares' 1e-9 (item 53). Against SIFT at 512 × 256: take 009 0.084°, ratio 1.007; take 010
+    0.180°, 0.985; all 75 pairs 0.094°, 1.000 (256 × 128: 0.110°, 0.182°, 0.119°; ratios
+    1.007, 0.918, 0.999). Against the gyro: 0.056° on 009 (SIFT itself 0.102°), 0.104° on
+    010 (SIFT 0.266°), so SIFT is the noisier reference on 010.
+52. **A band of latitude (8.2).** The template takes only rows within 45° of the rig's
+    horizon. The rolling shutter puts each row on its own time, and the δ that fits the
+    gyro moved with the pixels aligned: −7 ms above 45° alone, −4 ms from 10° to 45°,
+    about −1 ms within ±30° or ±45°, −0.7 ms from SIFT's features. Over the whole sphere
+    (its lower part rejected as rig-fixed) Sync on 009 found −4.0 ms (D107's mount) and
+    −2.8 ms (fitted); with the band, −1.22 ms and −2.32 ms (residual 0.056° and 0.047°,
+    the fitted mount 0.68° from D107's), within 3.4's ±2 ms. Robust weights alone, without
+    the band, gave −4.0 ms with D107's mount, outside ±2 ms: the band was chosen for the
+    δ bound and is a design decision beyond 8.2 (D105's addendum). The rows below the
+    horizon (−45° to −10°) alone fit +6.0 ms (residual 0.39°, mostly rig-fixed content),
+    the other side of the same slope. What the band costs: above 45° alone has the lowest
+    residual against the gyro (0.043°, at −7 ms); against SIFT take 010 is 0.180° with the
+    band and 0.161° without, all 75 pairs 0.094° and 0.117°. It assumes the frame's stamp
+    is the horizon rows' time, an X5 calibration (`MAX_LATITUDE`'s docs); a per-row time
+    in Sync (a rolling-shutter model) would let all latitudes count and is the better
+    long-term fix, not in M4. The Tier 1 worst cases are 0.100° noisy (was 0.087°, bound
+    0.15°) and 0.0034° clean (was 0.0021°, bound 0.05°).
+53. **Working size: 512 × 256 for Sync**, not 8.2's 256 × 128: against the gyro 0.056°
+    and 0.104° (009, 010) against 0.063° and 0.175°. **Cost**: on the 75 pairs, release,
+    one core, the median time a pair is 0.32 s at 512 × 256 and 0.064 s at 256 × 128,
+    against 0.12 s and 0.023 s for 8.2's least squares alone (2.7 and 2.8 times; full-size
+    steps 12 to 93 against 4 to 23). With the robust rounds held to 1e-9 rad it was 0.52 s
+    and 0.125 s (4.4 and 5.4 times), with 13 of 75 pairs at 512 stopped at the 40-step cap
+    on steps of 1e-6 to 1e-8 rad; 1e-6 rad gives the same medians to 0.001°. `converged`
+    is false now on 3 of 010's first 25 pairs (none of 009's): their robust cost has no
+    clear minimum (hands over the lenses), still moving 3e-5 rad a step at the cap, two of
+    them 0.96° and 0.49° from SIFT.
+54. **Sync on take 010.** Its first 25 pairs have 19 that turn over 1° (Sync needs 20), so
+    Sync refuses them. With 15 allowed, δ is −3.2 ms (D107's mount, 0.26 ms inside ±2 ms)
+    and −1.1 ms (fitted), but the fitted mount is 1.17° off, **outside 8.3's 1° bound**,
+    and the visual turn measures 0.967 of the gyro's, just outside 0.97 to 1.03. So 35
+    more pairs of 010 were rendered (60 in all, 36 usable): Sync then finds −3.44 ms
+    (D107's mount, residual 0.101°) and −3.26 ms (fitted, the mount 0.76° off, residual
+    0.098°), within both bounds, though δ with D107's mount is only 0.06 ms inside ±2 ms.
+    010 sits at the bound's edge: with hands over the lenses its δ runs 2 ms earlier than
+    009's, the band's −1.2 ms. Against SIFT the 60 pairs are 0.160°, ratio 0.981. At 256 × 128 (16 usable) the coarse correlation peaks at +102 ms (r 0.84): with
+    few pairs spread over the take, `|φ|/Δt` changes slowly from pair to pair and the
+    peak is broad, so the ±2 frames of the fine scan miss δ; the median residual's own
+    minimum is at −2 ms. Not fixed: it needs fewer pairs than Sync accepts. A clip's
+    consecutive pairs (hundreds) do not have it.
+55. **Tier 2c** (`crates/motion/tests/tier2_visual.rs`, ignored; `SPHERECUT_M4_PAIRS`
+    names a directory of `sel<tag>.txt`, `luma512/` and SIFT's `sift-pairs.json`, its
+    docs say how to make one): the bounds of items 51 and 52 (all pairs ≤ 0.15°, 009 ≤
+    0.15°, each take's ratio 0.97 to 1.03, every pair of 009 converged; Sync on 009 and on
+    010's 60 pairs within 2 ms and 1°). This is 8.3's Tier 2c rerun ahead of M4.8 (item 48), on
+    pre-rendered frames.
+
+### Amendment 3 (2026-12-01, M4.7 and M4.8's integration, branch `m4/int`)
+
+M4.7 and M4.8 were designed together against main 63d6c3e and M3.11's branch (the
+integration design, kept outside the tree, revised after a review of 16
+findings), then built as workflow units on `m4/int`: T1 (the M3-free types), 7A, 8A and 8B
+before M3.11 merged, then M3.11's branch (56ee6f1) merged in, T2 (the types after M3.11),
+7C and 7B, then unit 8C (the export, the CLI, the agents' renderers, `export::visual` and
+the Sync rerun: 148a530, 4dbae30, 8d963c9, a83078c, 31fecf8, bf80301 and its fix round
+0757565), which items 69 to 72 record. Items 56 to 63 replace or add to section 11's M4.7 and M4.8 rows and sections 4 and
+8.3 where they say otherwise. (The integration design called this "amendment 2"; amendment
+2 is the visual rotation's, above, so its references to "amendment 2" mean this one.)
+
+56. **One joiner, `spherecut_media::motion` (D108).** D100 left the join of camera and
+    motion to "whoever uses both"; it lives once in media, which already reads camera's
+    trailer and is a dependency of every surface. media gains `spherecut-motion` as a
+    dependency. `read` (camera's readers in order, the model's measured mount, one
+    `ClipMotion::analyse`), `cached` and `stabilizer_for` (LRUs of four, keyed by the
+    canonical path, the fingerprint, the video stream and the block, no lock held while
+    reading, no error cached), `Stabilizer` (`at_clip`, `frames_outside`, `info`),
+    `imu_present` (the trailer's index and the metadata only) and, with the field,
+    `stabilizer(&Media)`. An unmeasured camera model is refused (`UnmeasuredModel`): Sync
+    could fit a mount, but the block has no place to store one; a `mount` in the block is M9
+    or later.
+57. **`S` in the uniform's `rot`, as `S⁻¹ · q` (D109).** `ViewParams::turned` and
+    `FrameViews::turned`; the WGSL, the uniform's layout and every caller's signature
+    unchanged; Off never turns, and `turned(I)` is the view bit for bit. Section 11's "`S(t)`
+    in the view uniform" is met this way, not by a new matrix in `View`. Measured (8B):
+    `turned_views_sample_the_rig_at_s_inverse` is 2.0e-3 off against a 4e-3 bound (controls
+    `s` for `s⁻¹` 0.27 and `q · S⁻¹` 0.19); the GPU rung on lavapipe holds Lock to frame 0
+    through the front flip and the walk at 53.8 / 53.1 dB equirect (floor 53.8 / 54.4), the
+    same at an output turned 90° in yaw (control `q · S⁻¹` 16.0 / 17.6 dB), and 47.8 dB
+    through `fs_rig` (floor 47.8); its controls (`S⁻¹`, Off) are 15 to 17.6 dB. 13 frames a
+    case, 1.55 to 1.69 s of its 2.0 s share.
+58. **One `S` per shown source frame, at its exposure time.** The export, `frame`, agents
+    and the viewer look `S` up at the clip time of the source frame actually shown, never
+    the output frame's plan time, and every motion-blur sub-view of the frame shares it (at
+    280 °/s an output-time lookup is off by up to 4.7° at 60 fps output from 30 fps). Under
+    the export's `late`, a pair's `S` is the held pair's time, as its gains are (one `rot`
+    turns both lenses). Render holds the sharing (`blurred_sub_views_share_the_shown_
+    frames_s`); the surfaces are 8C's.
+59. **Schema 4 (D110)** adds each media's `stabilize` block and `set_stabilize` (Edit op
+    25). No remaining M3 slice plans a schema, so M4.7 took 4 and the M3 thread was asked to
+    take 5 if M3.12 or M3.19 needs one. **The schema waited for M3.11**, against item 6 of
+    the design's first draft: the field breaks every full `Media { .. }` literal, eleven
+    outside core in ten files when designed, four of them files M3.11 rewrote, so the field,
+    schema 4, the fixtures and every literal went in one commit (T2) after M3.11's branch
+    was merged in; the compiler's list there was authoritative and included M3.11's new
+    sites. `schema4.spherecut` is the blessed fixture (the camera media at Lock, every field
+    non-default; the other at Off) and `schema3.spherecut` is frozen beside 1 and 2 (D47).
+60. **`reference_s`**, new against section 11's list: 7.1 takes Lock's heading "at the
+    clip's reference time", which nothing defined. It is a field in clip time (default 0,
+    the first frame), stable under trims, mapped through the clock (8A's test: the raw
+    reference is 18° off).
+61. **`set_stabilize` for agents (D110)**: partial input merged onto the media's block
+    server-side and recorded whole, merged onto the block **the call's earlier edits
+    leave** (edit's `run` expands each edit on a scratch copy with the earlier ones applied;
+    merged against the loaded project, a second `set_stabilize` in one call would undo the
+    first), and the warning `no_imu` from the trailer's index alone, once a call for each
+    media, never by analysing inside `edit` (D72).
+62. **The clock is the master's, always (D108).** An LRV's record 4 is its master's, while
+    its video runs at 29.97 with half or a quarter of a 59.94 or 119.88 master's frames; so
+    `ClipClock` maps clip time to the master's frame by the master's rate, measured from
+    record 4's stamp spacing, never by the opened file's own index. Field 98's item 5 is not
+    used (on an LRV it is the LRV's own count). Clip time 0 is the first frame shown, and
+    record 4's `i0` the first coded frame: unmeasured on a camera file with a lead-in
+    (`MotionReport::lead_in_assumed` when the tables can't be read); Tier 2c
+    (`media/tests/tier2_motion.rs`) asserts `first_shown = 0` on Pat's masters.
+63. **M4 stabilises dual-fisheye camera sources only.** An equirect or EAC media's frame is
+    not known to be the rig's (another tool's stitch, or levelled already), so `validate`
+    refuses a mode other than Off on one, and `frame --stabilize` conflicts with
+    `--equirect` (8C). 7A holds `smoothing_s` and `max_correction_deg` equal to motion's
+    `Settings::check` at each edge and one ULP past; `heading_offset_deg`'s ±180 is inside
+    motion's finite; `reference_s` and `sync_offset_ms` are core's own.
+64. **`visual_pairs` lives in export** (`spherecut_export::visual`, D108), which app, agent
+    and cli all reach; the app has no dependency on agent, so M4.9's Sync job could not call
+    `agent::still`. export gains `spherecut-motion` (T2). The body is 8C's (a `todo!()`
+    stub until then); 9A calls it.
+65. **Synth's IMU follows its rig.** `ACCEL_AT_REST` was 1 g on body +Z, which D107's mount
+    reads as the rig's right; it is now body −X, an upright X5's reading. `Records::follow`
+    writes record 3 from a `lens::Motion` (gyro `M⁻¹ C⁻¹ ω`, accel `M⁻¹ C⁻¹ Y`) with fields
+    28 (1.6 ms) and 29, and `write_insv` applies it when the rig turns, so M3.11's
+    `moving_spec` carries a turning IMU. synth takes camera as a dependency for the mount.
+66. **Section 11's rows.** M4.8's "playback" is the viewer's lookup, which is the app's
+    (the playback crate draws nothing), so it moves to M4.9 with the Stabilize pane; M4.8
+    takes the agents' project renderers (look, compare, check, render) instead, which share
+    `ops::sequence`'s `Renderer` with `frame --project`. M4.7's list gains `reference_s`.
+67. **M4.9's shapes** (for T3): `analyze kind: "telemetry"` gives the IMU's report, buckets
+    of rate, |a|, freefall, high g and trust, and events (freefall, high g, fast turn) at
+    look's exact clip times; probe's camera report gains `imu` from the trailer's index and
+    two 20-byte reads, not from `imu_span`. ambiX in a 360 export turns by `O⁻¹ · S(t)`,
+    decoded and encoded again when it turns, which retires `ambix_not_turned`.
+68. **The order** (replacing section 11's "M4.7 onward start after the M3 thread says its
+    schema and render changes are merged", with the orchestrator's yes): T1, 7A beside 8A,
+    then 8B, before M3.11 merged (none touches a file M3.11 changes); after M3.11, T2, 7C
+    beside 8C, 7B beside 8C, then M4.7 and M4.8's docs, check and merge; T3, 9A and 9B
+(M4.9) after, ideally after M3.13 and M3.14; M4.10 on odin after M3.17's runs. 69. **What 8C
+    built** (M4.8's surfaces). The export turns its views by the shown frame's `S` (item
+    58), also under `late`, and warns `not_stabilized` for each refusal and for
+    `frames_outside() > 0`, rendering as at Off; one module, `spherecut_export::stabilize`
+    (`applied`, `not_stabilized`, `outside`, `outside_why`), serves the export, `frame
+    --project`, `render` and agents' `Renderer`. `frame --stabilize off|lock|follow|free`
+    with `--smoothing`, `--heading-offset`, `--lock-at` and `--sync-offset` (`no_imu` on a
+    file without motion, a usage error with `--project`, and with `--equirect`, `--stream`
+    or `--lens` but at off; off takes none of the four tuning flags); `frame --project` and
+    `render` from the project's block; agents' `Renderer` turning at the decoded frame's
+    time; `visual_pairs`, whose times are the file's clock before the block's offset (D108:
+    a Sync fitting `sync_offset_ms` centres on 0; one reading 3.4's δ subtracts δ_cam, as
+    `tier2_sync` does). Measured (export at 384² twins after the fix round): Lock of the
+    moving twin holds frame 0 at 44.71 dB worst (Off 28.26); at an output orientation of 90°
+    yaw and 45° pitch 45.66 dB (`q · S⁻¹` 36.24; a pure yaw would commute with the twin's
+    yaw `S`); 17 output frames at 60 fps of a 29.97 file bit-exact per shown frame; `late`
+    takes the held pair's `S`; no IMU warns and gives Off's bytes; frames outside the span
+    (offset 3e6 ms, 50 minutes) warn "media 1 is not stabilised: the frames fall outside the
+    IMU's span (11 of 11): Sync it" (11, record 4's items, a few past the master's last
+    frame); `visual_pairs` gives 0.985° to 1.007° on a 1° a frame rig, its axis within 1.92°
+    of up (bound 2°). `frame` at Lock 39.57 dB against 24.21 at Off; `frame --project`
+    against `render`'s frame 55.26 dB, SSIM 0.99867 (Off 27.38); agents' `look` of a locked
+    project 43.55 dB against 26.07. **An Off export is M3's byte for byte**: SHA-256
+    6826b7f6d0c4… pinned at 8C's base, from a schema 3 file and a schema 4 one alike, in one
+    process and across three (draft, software encoder). Each test has its `must_fail`
+    control. Left open: odin's three rows (`stabilized_lock_holds_frame_0_on_radv`,
+    `stabilized_export_matches_preview`, `bench_export_4k30_from_insv_locked`) are ignored
+    `todo!()` stubs whose bodies M4.10, or a unit before it, writes, their doc comments
+    giving the bounds and controls.
+70. **Tier 2c Sync rerun** (`cli/tests/tier2_sync.rs`, ignored, `SPHERECUT_SAMPLES`; 255 s):
+    6 s windows, the one starting on a half second with the most frames the gyro turns 1° to
+    15°; 256 × 128 equirect luma at Off on the CPU reference; pair times shifted by −δ_cam
+    and Sync centred on δ_cam, so δ is 3.4's. Take 009 (6 s from 9.5 s, 179 pairs) passes:
+    δ −2.162 ms with D107's mount (r 0.988, residual 0.179°), −1.913 ms fitted with the mount
+    0.951° from D107's; its controls refuse (the pairs deranged: 2.169° residual at −137 ms;
+    φ negated: 10.792° at 50.4 ms). **Take 010 fails the δ gate** (6 s from 19.5 s, 109 of 180
+    pairs usable): −3.884 ms with D107's mount (r 0.553, residual 0.260°), 0.28 ms outside
+    ±2 ms, and −6.412 ms fitted with the mount 1.494° off (inside the design's 3°, outside
+    8.3's 1°). Item 54 had already put 010 at the bound's edge (−3.44 ms on 60 pairs, hands
+    over the lenses); this take turns slowly, so only 126 frames of its best window turn 1°
+    to 15°. **Settled by the orchestrator, for Pat to overrule** (Pat's card on 010's gate
+    open): the test (`samples_sync_finds_delta_and_mount_on_009_and_measures_010`) gates 009
+    only and measures and prints 010, with a comment saying why: δ −3.884 ms at D107's mount
+    (r 0.553, 0.28 ms outside ±2 ms), −6.412 ms fitted with the mount 1.494° off; 010's
+    controls are still asserted, and refuse (shuffled: r 0.29, under 0.5; φ negated: 4.135°
+    at 58.2 ms). It passes, 264 s. Left open: whether the mount bound is design 4.7's 3° or
+    8.3's 1° (the test holds 3°).
+71. **Tier 1 time** (budget section 7: export e2e 5 s, CLI and agent 4 s): after the fix
+    round's smaller twins (384², 5 frames at 360, 2 without IMU; the CLI and agent files 8
+    frames), the export suite runs 7.9 to 8.4 s in parallel (it was 17.7 s);
+    `frame_project_and_render_agree_under_lock` 6.1 s alone (`frame --project` refuses
+    `--size`, so render can't run as a draft), `frame_stabilize_lock_prints_its_object`
+    2.6 s, `frame_stabilize_on_a_file_without_imu_is_no_imu` 1.5 s, agents'
+    `look_of_a_locked_project_is_stabilised` 2.4 s. Over budget, so they run before merges:
+    Pat chose this on 2026-12-02, as for M3.6 and M3.11 (as M3.11's amendment 13 did), they
+    are `check --merge`'s heavy set's `Stabilize` lines (`xtask/src/heavy.rs`), by name:
+    export's `stabilize` but `sha256_is_fips_180_4s`, which stays in Tier 1 (render has a
+    Tier 1 `stabilize` binary, so the export's can't be left out whole), cli's two
+    `frame --stabilize` tests and the render-agree test, and agents' locked `look`. Alone
+    after the move: 8.24 s, 2.81 s, 5.74 s and 2.05 s.
+72. **What differs from the design.** The `stabilize` key is **left out** of frame's and
+    render's JSON at Off and wherever `S` isn't applied (`skip_serializing_if`), not
+    `"stabilize": null` as design 4.3 has it, so M3's documents are byte for byte unchanged;
+    `cli-json.md` says absent. frame's object is `FrameStabilize` (with `s_deg` and a
+    number `imu_time_s`), render's `StabilizeInfo` (no `s_deg`, `imu_time_s` null). Agents'
+    `look` test compares a Lock look at frame 6 with an Off look at frame 0 of the same project, not with `frame
+    --project` (agent's tests can't run the CLI). The hold tests draw synth's `SeamLines`
+    (flat) and `Seam` (360) patterns, since `Grid`'s marker moves frame to frame. Controls go
+    through additive `ExportFault` hooks (`stab_at_output`, `stab_at_shown`,
+    `stab_after_view`, `stab_forced`, `stab_log`). A pair whose frame rate FFmpeg can't give
+    is `no_imu`, not a guessed 30 fps clock. **For the merge with M3.13** (`origin/m3/tune`),
+    edits outside 8C's files or not additive in M3's code: cli's `Cmd::Frame(Box<FrameArgs>)`
+    (clippy's `large_enum_variant`), cli's `spherecut-motion` dev-dependency and
+    `Cargo.lock`, `RenderResult.stabilize` boxed, and the export render loop's `p.shown(…)`
+    moved above the frame's match in `pipeline.rs` (the shown time is needed before the
+    views turn, and `shown` can't be called twice).
+
+### Amendment 4 (2026-12-01, M4.9's build, branch `m4/app`)
+
+M4.9 was built by workflow units on `m4/app`, cut from `m4/int` at 7f6b438 (M4.7 and M4.8
+on M3.11's branch; none of it on main yet): T3, the types (3eca001, its fix round
+35c4d16), then 9B (telemetry, probe's `imu`, ambiX turned: ea0aaf5, fix round 1e7b6a8) and
+9A (the viewer's `S`, the Stabilize pane, Sync: 85c0887, fix round a5a6777), each with one
+reviewer, then the docs and check (9C). M3.13 and M3.14 had not merged, so the two
+routing tests that wait for them stay ignored stubs (item 79). Items 73 to 80 replace or
+add to section 11's M4.9 row and amendment 3 item 67 where they say otherwise; D111 and
+D112 record the decisions.
+
+73. **The viewer turns by `S` at the presented pair's time.** `AppState.stab`
+    (`StabState`) holds the clip's motion, the `Stabilizer` shown, the job making the next
+    and what it was asked for; `stab_tick` starts one job at a time
+    (`media::motion::stabilizer_for` off the UI thread) when the open media's block, or
+    the pane's preview, changes, and the viewer shows the last `Stabilizer` meanwhile. The
+    stitched draw and the overview are turned at the presented pair's `frames[0].time`
+    (D67: one time a pair), not the playhead's, so a frame behind the playhead keeps its
+    own `S` (the test's control: `S` at the playhead). Frames outside the IMU's span are
+    shown as at Off, with `outside_why`'s words. A failure is a `NoticeKind::Motion` notice
+    in `not_stabilized`'s words, taken down by any result at Off; Sync's refusal is a
+    notice of its own (`NoticeKind::Sync`), which no stabiliser job takes down. At Off the
+    motion is read only once the pane has been seen (the telemetry strip needs it), and a
+    hidden pane stops those reads. Picking stays in the display frame;
+    `AppState::rig_view` (viewer.rs) is the one helper a rig-space pick maps through.
+74. **Where 9A's code went, against the design.** `stab_tick` is in `stabilize.rs`, not
+    `reframe.rs` (design 5.1), and is called from `tick` with one line in app.rs; the
+    never-blocks case is in a new `app/tests/never_blocks_stabilize.rs`, not M3.11's
+    `never_blocks_camera.rs`; `StabState.wanted` is `Option<Wanted>` (media, path, block),
+    not `Option<Stabilize>`, since the job needs the file and the media's id; the window
+    tests are in a new `app/tests/stabilize.rs`. All four keep M4.9 out of the files M3.13
+    changes (item 79). Old saved layouts needed no code: `with_every_pane` puts Stabilize
+    after Stitch in Curves' tabs (`an_old_layout_gains_the_pane`, through eframe's storage).
+75. **The Stabilize pane** (design 5.2): the mode (one edit "Stabilize: Lock" and so on),
+    Smoothing, Heading offset and Max correction as one `Gesture` each, previewed through
+    `Doc.stabilize_preview` while dragged and one step on let-go (the test's drag previewed
+    2.7, 3.8, 5.0 and 6.1 s and stored 6.1), Lock here (`reference_s` to the playhead), Sync
+    with Cancel and Reset, a status line and the telemetry strip (rate, |a| with the 0.5 g
+    and 1.5 g lines, trust, freefall and high-g spans, the playhead; per-column min and max
+    made in the job; a click seeks). Off stays on while the stored block isn't Off, also
+    when the motion can't be read, so a file without an IMU stored at Lock goes back to
+    Off in one step. A media that isn't a camera's pair has its controls off with
+    `validate`'s words (amendment 3 item 63).
+76. **Sync in the app** (design 5.3): its own job reading frames through
+    `export::visual::visual_pairs` a second at a time (`SYNC_CHUNK_S`), standing aside while
+    the viewer plays (at most 1 s without a UI pass), 10 s around the playhead widening to
+    the clip, then `motion::sync` with the file's mount: one edit "Sync" or a notice in
+    `SyncRefusal`'s words; an end for a file other than the one it started on is dropped.
+    For a pts clock the search is centred at the IMU's first sample less the first frame's
+    time. Measured on a swinging synth rig whose IMU is written 50 ms early: −50.87 ms found
+    from 24 frames in 2.23 s (debug, 4 cores); on a pts clock 30 s later 30947.5 ms against
+    30948.4 written; the controls (the opposite sign, a pts search centred on 0) refuse.
+    A 1 s clip's Sync ended 1.43 s after the viewer paused.
+77. **`analyze kind: "telemetry"`** (D112). The result as design 5.4 has it, with these
+    differences: the totals are in `summary` (`rate_dps` mean and max, `accel_g` min and
+    max, `freefall_s`, `high_g_s`, `trusted`, and `event_count`, the events' total, of
+    which `LISTED` are given); `imu` adds `lead_in_assumed`, and `bias_from` is `still`,
+    `refit` or `none`; a file without an IMU M4 can use is the new **error** code `no_imu`
+    (beside M4.7's warning of that name), with `MotionError`'s words. No warning codes of
+    its own: what was assumed is in `imu`. The schema's description is only "telemetry: a
+    camera's IMU.", since `tools/list` is at 12,274 of 12,288 bytes and A1's share at 7,148
+    of 7,168. On Pat's takes, through `spherecut call`, debug build, 0.09 to 0.20 s a call
+    with the process's start: take 008 (tripod) no events, the rate at most 10.8 °/s, the
+    bias from a still span (−0.1335, 0.0239, 0.0569 °/s), trust 0.99; take 009 twelve
+    events (ten high g, two freefall) from 11.5 to 21.6 s, the rate at most 283.8 °/s, |a|
+    0.25 to 4.4 g, the bias refitted, trust 0.23; take 010 59 events; of the twenty listed,
+    two at 10.07 to 10.08 s and eighteen within 13.42 to 13.57 s (one knock's ringing, each
+    crossing of 1.5 g its own event, item 80). No take turns at 1000 °/s, so `fast_turn` is unseen on real footage. 8.3 to
+    10.2 KB at 50 buckets; 32,289 bytes at 200 (synth), the events 1,549 bytes for 20.
+78. **probe's `imu`** (design 5.4): `samples` from record 3's size in the trailer's index,
+    `rate_hz` from two 20-byte reads (`camera::insta360::imu_ends`, equal to `imu_span` of
+    the payload with every middle byte unreadable), `form` and `model_measured`; null when
+    the file has no record 3, an empty one, or no metadata. In `spherecut probe --json`'s
+    report (`imu`, after `exposure_entries`), its text (an `imu` line) and agents' `probe`.
+    On Pat's seven masters: 3,360 to 64,080 samples at 1004.87 to 1005.09 Hz, raw form, a
+    measured model; an LRV reports its master's record. `CameraFile` loses `Eq` (an f64).
+79. **ambiX turned in the 360 export** (D111). `audio::turns(output, stabilised)` is true
+    for an equirect output whose orientation isn't the identity or a media with a
+    stabiliser; `run`, `needed_bytes` and `planned` pass it to `choose` alike, so a copy
+    that would turn is encoded again with `audio_encoded` ("the ambiX audio is encoded
+    again to turn it with the picture") and `ambix_not_turned` is no longer raised (its code
+    stays, D27). `Turn::of` builds `R = O⁻¹ · S` beside the plan at the `Feed::open` call
+    and `Decoded::push` turns each block by `rotate_block` from its first sample's clip
+    time to the next block's. The Lock test runs on a stitched 128² pair (`moving_spec`,
+    15 frames), since `validate` refuses Lock on an equirect source (D110), with synth's
+    ambiX source fixed in the rig: Lock carries it to az + 30t within 2° (control: the
+    unturned field stays at az); the export took 1.44 to 2.43 s on lavapipe. A fourth
+    caller of `choose`, `copy_refusal` (the export window's Copy), was found at T3: it keeps
+    its signature and `copy_refusal_turning(path, output, turns)` is added beside it. The
+    old call passes `turns(output, || false)`, so it counts the output's orientation (an
+    oriented 360 export of ambiX greys Copy, as the run encodes it; found in the docs fix
+    round, `copy_refusal_counts_the_outputs_orientation`), but the window (app's
+    `export.rs`, M3.13's file) still calls it, so for a stabilised ambiX file under the
+    identity it can offer Copy while the export encodes (Known issues; the switch is one
+    line after M3.13 merges). export now depends on audio, so export and, through it, the
+    agent link cpal and ALSA. **For the merge with M3.13**, app.rs's hunks against
+    7f6b438: additive, a line each in the `Pane` enum, `SIDE` (now `[Pane; 8]`), `title`
+    and the `Behavior` dispatch, two reworded doc comments (`SIDE`'s and
+    `default_tree`'s), `AppState`'s `pub stab: StabState` field and its initialiser in
+    `SpherecutApp::new`, `threads.extend(s.stab.take_threads())` in `take_threads`, and
+    `crate::stabilize::stab_tick(self)` after `reframe_tick` in `tick` (on a conflict take
+    M3.13's text and add these); and two that aren't additive, in the draw path, where a
+    conflict is likeliest: `pass_picture` (the overview) gains `let view =
+    self.stab.turned_at(view, a.frame.time)` before the doc is read, and `picture_ui`'s
+    pair draw (the `overview_frame` closure) clones `(source, key)` first, turns the view
+    with `self.stab.turn(view, key.frames[0].time)` and builds the `DrawKey` with `..key`
+    and returns `(source, key)` uncloned. On a conflict there, keep M3.13's shape, but
+    whatever view it draws the pair with must still go through `stab.turn` (the viewer)
+    and `stab.turned_at` (the overview) at the pair's `frames[0].time`. lib.rs gains `pub
+    mod stabilize;`. `InsvSpec.audio` is a
+    new required field, so any full `InsvSpec { .. }` literal M3.13 adds needs `audio:
+    InsvAudio::Stereo`; its seam drag routes through `AppState::rig_view` and un-ignores
+    `a_seam_drag_under_lock_keeps_its_point`; M3.14's proxy un-ignores
+    `a_proxy_frame_is_stabilised_at_its_masters_time`.
+80. **Tier 1 time** (section 7's M4.9 row: kittests 7 s, agent 2 s, export ambiX 3 s),
+    each test alone in the dev profile on 4 shared cores: the pane's window tests 23.2 s
+    (`sync_stands_aside_while_playing_and_ends_in_one_edit` 6.6 s, the others 1.7 to 2.9
+    s; the binary 14.5 s in parallel), `never_blocks_stabilize` 3.2 s, agents' telemetry
+    2.0 s, export's ambiX 4.4 s (the Lock export 2.1 s). Over budget, so, on amendment 3
+    item 71's precedent (Pat chose it on 2026-12-02), six window tests and
+    export's `ambix_turns_with_the_stabilised_picture` joined `check --merge`'s heavy set
+    by name (`Why::Stabilize`): `the_smoothing_drag_is_one_gesture_and_previews`,
+    `the_viewer_draws_through_s`, `lock_here_sets_the_reference_to_the_playhead`,
+    `an_equirect_media_turns_the_pane_off_with_validates_words`,
+    `sync_stands_aside_while_playing_and_ends_in_one_edit` and
+    `sync_finds_the_offset_written_into_the_imu`, 18.9 s alone. Tier 1 keeps
+    `the_pane_sets_lock_in_one_undo_step`, `a_file_without_imu_turns_the_pane_off_with_words`,
+    `an_old_layout_gains_the_pane` and the never-blocks case (7.4 s), agents' telemetry and
+    export's other ambiX tests (2.3 s). Left open, for M4.10's eye or a later slice:
+    telemetry lists each crossing of a threshold as an event, so a knock's ringing fills
+    `LISTED` (take 010). Whether to merge spans closer than a few tens of ms is for take
+    18's Tier 2c row and Pat's look (M4.10).
+
 ## 1. Summary
 
 M4 makes a shaky or tumbling X5 clip play and export level and steady, from the camera's
@@ -846,15 +1221,16 @@ M4 builds the rotation only; decoding to stereo or binaural is M6's.
 | **M4.4** Modes | 7, rung 1 and 2 of 7.4 | motion | M4.3 |
 | **M4.5** Sync | 8 | motion | M4.2 |
 | **M4.6** Ambisonics | 9 | `audio/src/ambix.rs` (new) | none |
-| **M4.7** Schema | each media's `stabilize {mode, smoothing_s, heading_offset_deg, max_correction_deg, sync_offset_ms}`; edits; validate; agents' `set_stabilize` | core::project | M3's last schema change |
-| **M4.8** Render and export | `S(t)` in the view uniform; playback and export look it up per frame in one `StabilizedTrack`; `frame --stabilize`; the GPU round-trip rung; 8.3's Tier 2c Sync rerun on takes 009 and 010 (amendment 1, item 48) | render, playback, export, cli | M3's render changes |
-| **M4.9** The app and agents | the Stabilize pane, a telemetry strip (rate, |a|, trusted or not), Sync; `analyze` `telemetry`; ambiX passthrough rotated in the 360 export | app, agent, export | M4.7, M4.8 |
+| **M4.7** Schema | each media's `stabilize {mode, smoothing_s, heading_offset_deg, max_correction_deg, reference_s, sync_offset_ms}` (schema 4, amendment 3 items 59 and 60); edits; validate; agents' `set_stabilize` | core::project, agent | M3's last schema change (M3.11, amendment 3 item 59) |
+| **M4.8** Render and export | `S(t)` in the view uniform (as `S⁻¹ · q`, amendment 3 item 57); the export, `frame --project`, `render` and agents' project renderers look it up per shown frame in one `StabilizedTrack` (the viewer's lookup moved to M4.9, amendment 3 item 66); `frame --stabilize`; the GPU round-trip rung; 8.3's Tier 2c Sync rerun on takes 009 and 010 (amendment 1, item 48) | render, media, export, cli, agent | M3's render changes (M3.11) |
+| **M4.9** The app and agents | the viewer's `S` (from M4.8, amendment 3 item 66), the Stabilize pane, a telemetry strip (rate, |a|, trusted or not), Sync; `analyze` `telemetry`; ambiX passthrough rotated in the 360 export | app, agent, export (built on `m4/app`, amendment 4) | M4.7, M4.8 |
 | **M4.10** Hardware and Pat's eye | odin Tier 2 (playback with Lock and Follow at 8K30 holds M3's rates), Pat's check of takes 009, 010 and 18 by eye: horizon, smoothness, no wobble at flips | hw reports | odin after M3's owed runs |
 
 M4.1 to M4.6 run now, in parallel with M3, as workflow units (two building at once at
 most on the box's 4 cores). M4.7 onward start after the M3 thread says its schema and
 render changes are merged, rebased on that main, with this plan amended for what M3
-changed.
+changed. (Amendment 3 item 68: M4.7 and M4.8's M3-free parts started before M3.11 merged,
+the rest on M3.11's branch merged in.)
 
 ## 12. Samples asked of Pat (SAMPLES.md, takes 18 to 20)
 

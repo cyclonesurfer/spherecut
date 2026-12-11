@@ -3264,3 +3264,20 @@ fn the_rule_across_drivers_fails_on_each_of_its_arms() {
         began.elapsed().as_secs_f64()
     );
 }
+
+/// Odin (M4.10's pass): a Lock export of clip 9 against `StillRenderer`
+/// at the same `S`, at M2's VA-API floors (47.7 / 50.1 dB); control: `S`
+/// of the next frame fails.
+#[test]
+#[ignore = "tier2: M4.8: needs a GPU (RADV) with VA-API encode and the X5 samples"]
+fn stabilized_export_matches_preview() {
+    todo!("M4.10 (odin): write this row's body")
+}
+
+/// Odin (M4.10's pass): `bench_export_4k30_from_insv`'s fixture project at
+/// Lock beside Off: at least 30 fps and within 2 % of Off.
+#[test]
+#[ignore = "tier2: M4.8: benchmark, needs a GPU with VA-API encode, Vulkan Video, the X5 samples and hw-test's perf clips"]
+fn bench_export_4k30_from_insv_locked() {
+    todo!("M4.10 (odin): write this row's body")
+}

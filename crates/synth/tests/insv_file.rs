@@ -15,23 +15,27 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use spherecut_boundary::pats;
 use spherecut_core::video::{ColorCodes, VideoPlanes};
 use spherecut_core::{FrameRate, Rational, StopToken};
+use spherecut_media::audio::FfmpegAudio;
 use spherecut_media::backend::{
-    FfmpegBackend, MediaBackend, NextFrame, VideoFrame, VideoRequest, VideoStreamInfo,
+    AudioDecode, AudioOutFormat, AudioRequest, FfmpegBackend, MediaBackend, NextAudio, NextFrame,
+    VideoFrame, VideoRequest, VideoStreamInfo,
 };
 use spherecut_media::encode::EncodeError;
 use spherecut_media::mp4::{self, TrackTiming};
 use spherecut_media::probe::{self, StreamKind};
 use spherecut_synth::Pattern;
+use spherecut_synth::audio::ambix_direction;
 use spherecut_synth::code::{CornerCode, Luma, Samples, read_corner_code};
 use spherecut_synth::insv::{
-    InsvFault, InsvSpec, LrvSpec, Quality, Records, TrailerLayout, X5_ALIGN, inst_box, print,
-    write_insv,
+    InsvAudio, InsvFault, InsvSpec, LrvSpec, Quality, Records, TrailerLayout, X5_ALIGN, inst_box,
+    print, write_insv,
 };
 use spherecut_synth::lens::{CalibTruth, Generation, compose, x5_like, x5_like_planted};
 use spherecut_synth::media::{SynthError, pairs_64, write_pair};
@@ -115,6 +119,7 @@ fn truth_spec(take: u32, cal: &CalibTruth, side: u32, frames: u32, rate: FrameRa
         keyint: None,
         ss: 1,
         noise: None,
+        audio: InsvAudio::Stereo,
     }
 }
 
@@ -1213,4 +1218,71 @@ fn write_insv_adds_camera_like_noise() {
         grainy == bare,
     );
     assert!(grainy.iter().zip(&bare).all(|(g, b)| g != b));
+}
+
+/// `write_insv` with `InsvAudio::Ambix` writes a 4-channel AAC track with
+/// an `SA3D` box whose decoded field points where the spec says.
+/// Control: the same spec with its stereo default has neither.
+#[test]
+fn write_insv_writes_an_ambix_track() {
+    let _t = timed("write_insv_writes_an_ambix_track");
+    let dir = temp_dir("ambix");
+    // Back left and below, so that a channel swapped or flipped moves it.
+    let (az, el) = (120.0, -20.0);
+    let s = InsvSpec {
+        audio: InsvAudio::Ambix {
+            azimuth_deg: az,
+            elevation_deg: el,
+        },
+        ..spec(119, 128, 8, FrameRate::FPS_29_97)
+    };
+    let files = write_insv(&s, &dir.0).unwrap();
+    x5_container(&files.master).unwrap();
+    let field = |path: &Path| -> Result<(f64, f64), String> {
+        let r = probe::probe(path).unwrap();
+        let a = r
+            .streams
+            .iter()
+            .find(|s| s.kind == StreamKind::Audio)
+            .ok_or("no audio")?;
+        let channels = a.audio.as_ref().map(|a| a.channels);
+        if channels != Some(4) {
+            return Err(format!("{channels:?} channels"));
+        }
+        match &a.spherical.spatial_audio {
+            Some(sa) if sa.is_ambix() && sa.ambisonic_order == 1 => {}
+            other => return Err(format!("no first-order SA3D: {other:?}")),
+        }
+        let req = AudioRequest {
+            stream: None,
+            out: AudioOutFormat {
+                rate: 48_000,
+                channels: 4,
+            },
+            origin: None,
+            interrupt: Arc::new(AtomicBool::new(false)),
+        };
+        let mut dec = FfmpegAudio::open_raw(path, &req).map_err(|e| e.to_string())?;
+        let stop = StopToken::never();
+        let mut ch = vec![Vec::new(); 4];
+        loop {
+            match dec.next_chunk(&stop).map_err(|e| e.to_string())? {
+                NextAudio::Chunk(c) => {
+                    for (i, v) in c.data.iter().enumerate() {
+                        ch[i % 4].push(*v);
+                    }
+                }
+                NextAudio::End => break,
+                NextAudio::Stopped => return Err("stopped".into()),
+            }
+        }
+        ambix_direction(&ch).ok_or_else(|| "no field".into())
+    };
+    let (raz, rel) = field(&files.master).unwrap();
+    assert!(
+        (raz - az).abs() < 2.0 && (rel - el).abs() < 2.0,
+        "{az},{el} came back as {raz:.2},{rel:.2}"
+    );
+    let plain = write_insv(&spec(118, 128, 8, FrameRate::FPS_29_97), &dir.0).unwrap();
+    must_fail("the stereo default's field", field(&plain.master));
 }

@@ -22,6 +22,8 @@ thiserror.workspace = true
 # them); the library itself never depends on camera.
 [dev-dependencies]
 proptest.workspace = true
+# tests/tier2_visual.rs reads the SIFT reference's JSON.
+serde_json.workspace = true
 spherecut-camera.workspace = true
 spherecut-sphere.workspace = true
 spherecut-testkit.workspace = true

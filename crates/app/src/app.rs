@@ -51,14 +51,16 @@ pub enum Pane {
     Sphere,
     /// M3's (M3 plan section 13.3).
     Stitch,
+    /// M4's (M4 design 5.2).
+    Stabilize,
 }
 
 impl Pane {
     /// The side panes, in their tabs' order: [`Pane::UPPER`] of them in
     /// the upper tabs, the rest under them. The upper row is M2's, laid
-    /// out to fit the side of a 960-point window; the lower row's three,
-    /// Curves, Sphere and Stitch, are unmeasured there.
-    pub const SIDE: [Pane; 7] = [
+    /// out to fit the side of a 960-point window; the lower row's four,
+    /// Curves, Sphere, Stitch and Stabilize, are unmeasured there.
+    pub const SIDE: [Pane; 8] = [
         Pane::Info,
         Pane::Inspector,
         Pane::Doctor,
@@ -66,6 +68,7 @@ impl Pane {
         Pane::Curves,
         Pane::Sphere,
         Pane::Stitch,
+        Pane::Stabilize,
     ];
     pub const UPPER: usize = 4;
 
@@ -79,6 +82,7 @@ impl Pane {
             Pane::Curves => "Curves",
             Pane::Sphere => "Sphere",
             Pane::Stitch => "Stitch",
+            Pane::Stabilize => "Stabilize",
         }
     }
 }
@@ -103,9 +107,9 @@ pub(crate) fn same_streams(a: &[usize], b: &[usize]) -> bool {
     sorted(a) == sorted(b)
 }
 
-/// The layout of section 7.2 with M2's and M3's tabs: the viewer, and
-/// beside it the Info, Inspector, Curves, Sphere, Stitch, Doctor and
-/// Files tabs, split 3 : 1.
+/// The layout of section 7.2 with M2's, M3's and M4's tabs: the viewer,
+/// and beside it the Info, Inspector, Curves, Sphere, Stitch, Stabilize,
+/// Doctor and Files tabs, split 3 : 1.
 pub fn default_tree() -> Tree<Pane> {
     let mut tiles = Tiles::default();
     let viewer = tiles.insert_pane(Pane::Viewer);
@@ -319,6 +323,8 @@ pub struct AppState {
     /// reopen of those very lenses is skipped. Set after its
     /// `forget_file`, cleared by the next, so it never outlives its open.
     paired: Option<(PathBuf, [usize; 2])>,
+    /// The viewer's stabilisation of the open media (M4 design 5.1).
+    pub stab: crate::stabilize::StabState,
     /// The file and the tracks, in the order opened, of the window's last
     /// frame-locked open of a camera's two lenses
     /// ([`AppState::open_camera_pair`]): the pair the proxy plays in the
@@ -601,6 +607,7 @@ impl SpherecutApp {
             lock_events: Vec::new(),
             probed: None,
             paired: None,
+            stab: crate::stabilize::StabState::default(),
             camera_pair: None,
             proxy_found: None,
             proxy: None,
@@ -746,6 +753,7 @@ impl SpherecutApp {
         threads.extend(s.info.take_threads());
         threads.extend(s.reframe.take_threads());
         threads.extend(s.export.take_threads());
+        threads.extend(s.stab.take_threads());
         if matches!(s.doctor, DoctorState::Pending(_))
             && let DoctorState::Pending(job) = std::mem::replace(&mut s.doctor, DoctorState::Lost)
         {
@@ -904,6 +912,7 @@ impl AppState {
             self.event(e);
         }
         self.reframe_tick();
+        crate::stabilize::stab_tick(self);
         if let Some((path, lenses, report, found)) = self.info.take_lenses()
             && self.snapshot.path.as_ref() == Some(&path)
         {
@@ -1133,6 +1142,8 @@ impl AppState {
         if a.frame.time != b.frame.time && !self.controls.pair_of_two_times {
             return None;
         }
+        // The overview stabilised too, at the pair's one time (M4 5.1).
+        let view = self.stab.turned_at(view, a.frame.time);
         let doc = self.reframe.doc.as_mut()?;
         let gains = doc.camera()?.gains.at(a.frame.time);
         let (rig, rig_rev) = doc.rig.as_ref()?;
@@ -1930,14 +1941,17 @@ impl AppState {
             self.overview_frame
                 .as_ref()
                 .filter(|(source, _)| matches!(source, ViewerSource::Pair { .. }))
+                .map(|(source, key)| (source.clone(), key.clone()))
                 .map(|(source, key)| {
+                    // Turned by `S` at the presented pair's time (M4 5.1).
+                    let view = self.stab.turn(view, key.frames[0].time);
                     let key = DrawKey {
                         view,
                         filter,
                         debug,
-                        ..key.clone()
+                        ..key
                     };
-                    (source.clone(), key)
+                    (source, key)
                 })
         } else {
             frames.first().map(|s| {
@@ -2239,6 +2253,7 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
             Pane::Curves => crate::curves::curves_ui(self.state, ui),
             Pane::Sphere => crate::overview::overview_ui(self.state, ui),
             Pane::Stitch => crate::stitch::stitch_ui(self.state, ui),
+            Pane::Stabilize => crate::stabilize::stabilize_ui(self.state, ui),
             Pane::Files => {
                 if let Some(path) = self.state.files.ui(ui) {
                     self.state.settings.last_dir = self.state.files.dir().map(PathBuf::from);

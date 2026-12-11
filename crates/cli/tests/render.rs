@@ -41,7 +41,8 @@ use spherecut_core::project::file::{self, head_hash};
 use spherecut_core::project::{
     AnyKeys, AnyValue, Aspect, AudioChoice, Camera, Caps, Codec, EacLayout, EacPair, Ease, Edit,
     EncoderChoice, ExportSettings, Fingerprint, InitialView, Key, KeyId, Media, MediaId,
-    MediaVideo, Orient, Orientation, Origin, Output, Project, Quality, Source,
+    MediaVideo, Orient, Orientation, Origin, Output, Project, Quality, Source, Stabilize,
+    StabilizeMode,
 };
 use spherecut_core::time::{Rational, Time};
 use spherecut_core::video::VideoPlanes;
@@ -63,7 +64,8 @@ use spherecut_sphere::orient::Ypr;
 use spherecut_sphere::perspective::Projection;
 use spherecut_sphere::rig::{Status, Tune};
 use spherecut_synth::Pattern;
-use spherecut_synth::insv::Field;
+use spherecut_synth::insv::{Field, InsvSpec, Records, write_insv};
+use spherecut_synth::lens::{Motion, Turn, x5_like, x5_like_planted};
 use spherecut_synth::media::{self as synth, Spec};
 use spherecut_synth::project::{fixture_tune, stitch_fixture};
 use spherecut_synth::rung;
@@ -151,6 +153,7 @@ fn media(clip: &Path) -> Media {
         },
         source: Source::default(),
         caps: Caps::default(),
+        stabilize: Stabilize::default(),
     }
 }
 
@@ -516,6 +519,20 @@ fn the_document_lists_every_field_of_every_line() {
             }),
             bytes: 0,
             blur_capped: 0,
+            // Some, so the table's `stabilize` row is checked both ways;
+            // at Off the key is left out (`skip_serializing_if`).
+            stabilize: Some(Box::new(spherecut_media::motion::StabilizeInfo {
+                mode: StabilizeMode::Lock,
+                smoothing_s: 1.0,
+                heading_offset_deg: 0.0,
+                max_correction_deg: None,
+                reference_s: 0.0,
+                sync_offset_ms: 0.0,
+                imu_time_s: None,
+                frames_outside: 0,
+                model: "X5",
+                clock: spherecut_media::motion::ClockKind::Exposure,
+            })),
             checks: vec![RenderCheck {
                 name: "probe",
                 found: "mp4".into(),
@@ -2470,4 +2487,128 @@ fn rung4_from_spherecut_render_matches_the_library_export() {
          CLI's and agents' rung 4 tests together",
         began.elapsed().as_secs_f64()
     );
+}
+
+/// synth's small camera file (2 × 384² at 29.97, SeamLines) cut to the
+/// 8 frames the tests read (frames 0 and 6), its records those of 8: a
+/// quarter of `InsvSpec::small()`'s 30 frames to draw (the Tier 1 share,
+/// design 7).
+fn small_of_8(name: &str) -> InsvSpec {
+    let spec = InsvSpec {
+        name: name.into(),
+        ..InsvSpec::small()
+    };
+    InsvSpec {
+        frames: 8,
+        records: Records::x5_like(
+            std::slice::from_ref(&x5_like()),
+            &x5_like_planted(),
+            8,
+            spec.rate,
+        ),
+        ..spec
+    }
+}
+
+/// [`small_of_8`] with its rig turning about the scene's up at 30° a
+/// second, as M3.11's `moving_spec` turns, and its IMU following (8A).
+fn turning_master(dir: &Path, name: &str) -> PathBuf {
+    let mut spec = small_of_8(name);
+    spec.rig.motion = Motion {
+        fps: spec.rate.as_rational().to_f64(),
+        turns: vec![Turn {
+            start_s: 0.0,
+            end_s: 10.0,
+            axis: glam::DVec3::Y,
+            deg_per_s: 30.0,
+        }],
+    };
+    write_insv(&spec, dir).unwrap().master
+}
+
+/// The camera project at `p` with its media at `mode` and High quality,
+/// saved as `to`.
+fn stabilized(p: &Path, mode: StabilizeMode, to: &Path) {
+    let mut project = file::load(p).unwrap();
+    let media = project.the_clip().media;
+    let sequence = project.the_sequence();
+    let export = ExportSettings {
+        quality: Quality::High,
+        ..sequence.export
+    };
+    let id = sequence.id;
+    project
+        .apply(&[
+            Edit::SetStabilize {
+                media,
+                stabilize: Stabilize {
+                    mode,
+                    ..Stabilize::default()
+                },
+            },
+            Edit::SetExport {
+                sequence: id,
+                export,
+            },
+        ])
+        .unwrap();
+    file::save(&project, to).unwrap();
+}
+
+/// A locked project: `frame --project`'s PNG equals the export's frame
+/// (frame 6 of `render`'s first 8, the rig turned 6°), and both say what
+/// they applied; control: `frame --project` of the same project at Off
+/// doesn't.
+#[test]
+fn frame_project_and_render_agree_under_lock() {
+    let began = Instant::now();
+    let dir = TempDir::new("lock");
+    let master = turning_master(&dir, "VID_20250101_120000_00_048.insv");
+    let cam = camera_project(&dir, &master, "cam.spherecut");
+    let (lock, off) = (dir.join("lock.spherecut"), dir.join("off.spherecut"));
+    stabilized(&cam, StabilizeMode::Lock, &lock);
+    stabilized(&cam, StabilizeMode::Off, &off);
+    let out = dir.join("lock.mp4");
+    let ran = run(&lock, &out, &["--json", "--range", "..8f"]);
+    let result = ran.ok();
+    eprintln!("render's \"stabilize\": {}", result["stabilize"]);
+    assert_eq!(
+        result["stabilize"],
+        json!({
+            "mode": "lock", "smoothing_s": 1.0, "heading_offset_deg": 0.0,
+            "max_correction_deg": null, "reference_s": 0.0, "sync_offset_ms": 0.0,
+            "imu_time_s": null, "frames_outside": 0, "model": "X5", "clock": "exposure",
+        })
+    );
+    let exported = video_luma(&out);
+    assert_eq!(exported.len(), 8);
+    let f6 = dir.join("f6.png");
+    let r = still_of(&lock, &f6, &["--frame", "6"]);
+    eprintln!("frame --project's \"stabilize\": {}", r["stabilize"]);
+    assert_eq!(r["stabilize"]["mode"], "lock", "{r}");
+    let yaw = r["stabilize"]["s_deg"]["yaw"].as_f64().unwrap();
+    assert!(
+        (yaw.abs() - 30.0 * 6.0 * 1001.0 / 30000.0).abs() < 0.05,
+        "{}",
+        r["stabilize"]
+    );
+    let (psnr, ssim) = measure(&png_luma(&f6), &exported[6]);
+    let off6 = dir.join("off6.png");
+    let r = still_of(&off, &off6, &["--frame", "6"]);
+    assert!(r.get("stabilize").is_none(), "{r}");
+    let (control, _) = measure(&png_luma(&off6), &exported[6]);
+    eprintln!(
+        "frame 6 under Lock: {psnr:.2} dB, SSIM {ssim:.5}; at Off against it: {control:.2} dB; \
+         {:.3} s",
+        began.elapsed().as_secs_f64()
+    );
+    assert!(
+        psnr >= 48.5 && ssim >= 0.994,
+        "{psnr:.2} dB, SSIM {ssim:.5}"
+    );
+    must_fail(
+        "frame --project at Off is the locked export's frame",
+        psnr - control < 12.0,
+    );
+    eprintln!("at Off: fails, {control:.2} dB");
 }

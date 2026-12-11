@@ -407,6 +407,168 @@ pub enum CapMode {
     },
 }
 
+/// A media's stabilisation (M4, m4-plan 7.1 and 7.3; D104): the mode and
+/// its settings as the user gave them, in the schema's degrees and
+/// seconds. `spherecut_media::motion::settings_of` maps it to motion's
+/// own settings, since core can't depend on motion.
+///
+/// Schema 4 writes it for every media (`Media::stabilize`); a schema 1
+/// to 3 media has none, which reads as [`Stabilize::default`], Off.
+/// `max_correction_deg` reads through `Option::deserialize`, so a file
+/// that leaves it out is refused rather than read as none, as every
+/// optional field here is.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stabilize {
+    /// The mode: `"off"`, `"lock"`, `"follow"` or `"free"`.
+    pub mode: StabilizeMode,
+    /// The smoothing time σ in seconds, 0 to 10 (motion's
+    /// `MAX_SMOOTHING_S`); 1 by default. Follow and Free use it.
+    pub smoothing_s: f64,
+    /// Turns the display about its own up after the mode, in degrees,
+    /// −180 to 180, positive to the right; 0 by default.
+    pub heading_offset_deg: f64,
+    /// The largest correction Follow and Free may make, in degrees, 0 to
+    /// 180, or null for none (the default).
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub max_correction_deg: Option<f64>,
+    /// Lock's heading is the camera's at this clip time, in seconds, 0 to
+    /// the media's duration; 0, the first frame shown, by default. In
+    /// clip time, so a trim leaves it where it was.
+    pub reference_s: f64,
+    /// Added to the file's frame clock to place a frame on the IMU's, in
+    /// milliseconds, at most an hour either way; 0 by default. A frame's
+    /// IMU time is its file time plus this, the file time being
+    /// `E[i0 + n] + δ_cam` when the file has exposure stamps and its pts
+    /// otherwise: Sync writes it.
+    pub sync_offset_ms: f64,
+}
+
+impl Default for Stabilize {
+    /// Off, with smoothing 1 s, no heading offset, no correction limit,
+    /// Lock's reference at 0 and no sync offset.
+    fn default() -> Stabilize {
+        Stabilize {
+            mode: StabilizeMode::Off,
+            smoothing_s: 1.0,
+            heading_offset_deg: 0.0,
+            max_correction_deg: None,
+            reference_s: 0.0,
+            sync_offset_ms: 0.0,
+        }
+    }
+}
+
+/// The stabilisation mode (m4-plan 7.1, D104), named as motion's `Mode`
+/// is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StabilizeMode {
+    /// No stabilisation: `S = I`, M3's picture.
+    #[default]
+    Off,
+    /// Level, a fixed heading (the camera's at `reference_s`): the world
+    /// stands still.
+    Lock,
+    /// Level, the camera's heading smoothed.
+    Follow,
+    /// The whole orientation smoothed, not levelled.
+    Free,
+}
+
+impl Stabilize {
+    /// `smoothing_s`'s bounds, seconds: motion's 0 to `MAX_SMOOTHING_S`.
+    const SMOOTHING_S: (f64, f64) = (0.0, 10.0);
+    /// `heading_offset_deg`'s bounds: one turn, stricter than motion's
+    /// finite.
+    const HEADING_OFFSET_DEG: (f64, f64) = (-180.0, 180.0);
+    /// `max_correction_deg`'s bounds when not null: motion's 0 to π.
+    const MAX_CORRECTION_DEG: (f64, f64) = (0.0, 180.0);
+    /// `sync_offset_ms`'s bounds: an hour either way.
+    const SYNC_OFFSET_MS: (f64, f64) = (-3_600_000.0, 3_600_000.0);
+
+    /// The first of the block's problems for media `id`, or `None` (M4.7,
+    /// design 3.4). First the source's rule: a mode other than Off is
+    /// refused ([`Code::Invalid`](super::Code::Invalid)) unless the media
+    /// is a camera's dual-fisheye pair (`dual_fisheye`), since an
+    /// equirect or EAC picture's frame isn't known to be the rig's. Then
+    /// the bounds, each [`Code::OutOfRange`](super::Code::OutOfRange) and
+    /// naming `media {id}'s stabilize.{field}`: `smoothing_s` 0 to 10,
+    /// `heading_offset_deg` −180 to 180, `max_correction_deg` null or 0
+    /// to 180, `reference_s` 0 to `duration` (the media's video's), and
+    /// `sync_offset_ms` at most 3,600,000 either way, each finite. Pure:
+    /// whether the file has an IMU is not its question.
+    pub fn problems(
+        &self,
+        id: super::MediaId,
+        dual_fisheye: bool,
+        duration: Time,
+    ) -> Option<super::Problem> {
+        use super::{Code, Problem};
+
+        if !dual_fisheye && self.mode != StabilizeMode::Off {
+            let mode = match self.mode {
+                StabilizeMode::Off => "off",
+                StabilizeMode::Lock => "lock",
+                StabilizeMode::Follow => "follow",
+                StabilizeMode::Free => "free",
+            };
+            return Some(Problem::new(
+                Code::Invalid,
+                format!(
+                    "media {id}'s stabilize.mode of {mode}: M4 stabilises a camera's \
+                     dual-fisheye pair only; an equirect or EAC picture's frame isn't known to \
+                     be the rig's (it may be another tool's stitch, or levelled already); set \
+                     the mode to off first"
+                ),
+            ));
+        }
+        let fields = [
+            (
+                "smoothing_s",
+                Some(self.smoothing_s),
+                Self::SMOOTHING_S,
+                " s",
+            ),
+            (
+                "heading_offset_deg",
+                Some(self.heading_offset_deg),
+                Self::HEADING_OFFSET_DEG,
+                "°",
+            ),
+            (
+                "max_correction_deg",
+                self.max_correction_deg,
+                Self::MAX_CORRECTION_DEG,
+                "°",
+            ),
+            (
+                "reference_s",
+                Some(self.reference_s),
+                (0.0, duration.to_secs_f64()),
+                " s",
+            ),
+            (
+                "sync_offset_ms",
+                Some(self.sync_offset_ms),
+                Self::SYNC_OFFSET_MS,
+                " ms",
+            ),
+        ];
+        // NaN and the infinities lie in no range.
+        fields.into_iter().find_map(|(field, v, (lo, hi), unit)| {
+            let v = v.filter(|v| !(lo..=hi).contains(v))?;
+            Some(Problem::new(
+                Code::OutOfRange,
+                format!(
+                    "media {id}'s stabilize.{field} of {v}{unit} is outside {lo}{unit} to \
+                     {hi}{unit}"
+                ),
+            ))
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]

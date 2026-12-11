@@ -42,7 +42,8 @@ pub use folder::{
 pub use history::{Gesture, History, Origin, Step};
 pub use source::{
     Analysed, AnalysisInput, CalibSnapshot, Camera, Cap, CapMode, Caps, DualFisheye, EacLayout,
-    EacPair, Gains, ProfileRef, RawStrings, Sampling, Source, gains_basis,
+    EacPair, Gains, ProfileRef, RawStrings, Sampling, Source, Stabilize, StabilizeMode,
+    gains_basis,
 };
 pub use validate::{Code, Problem, bounds};
 
@@ -154,6 +155,12 @@ pub struct Media {
     /// is.
     #[serde(default)]
     pub caps: Caps,
+    /// The stabilisation (M4.7, D110). A schema 1 to 3 media has none,
+    /// which reads as Off ([`Stabilize::default`]); schema 4 and later
+    /// always write it, and a media of theirs without it is refused, as
+    /// one without `source` or `caps` is.
+    #[serde(default)]
+    pub stabilize: Stabilize,
 }
 
 /// What identifies a media file's contents cheaply (M2 plan section 5.3):

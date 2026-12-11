@@ -295,7 +295,9 @@ when a call gives `output` and `project` when it gives `create`, as are
   its own, else null), `companion`
   (the master's LRV or the LRV's master beneath the roots, `verified`
   when their exposure records agree byte for byte, else `why`),
-  `exposure_entries` and `records`.
+  `exposure_entries`, `imu` (M4.9: the IMU record's `samples`,
+  `rate_hz`, `form` and `model_measured`, from the trailer's index and
+  two items, never the record's payload) and `records`.
   `detail: "full"` adds the whole report and FFmpeg's log, for 8 files
   at most. A file that fails is an entry with `ok: false` and its error.
 - **`look`**: frames as one image of labelled tiles, plus JSON with each
@@ -364,7 +366,21 @@ when a call gives `output` and `project` when it gives `create`, as are
   durations, `vfr`, duplicate timestamps, gaps and frames missing,
   repeated pictures, keyframes, Mb/s), `motion` (decodes: change from
   frame to frame, 0 to 255, and likely cuts), `audio` (peak and RMS
-  dBFS, clipped samples, silences). The summary's moments (gaps,
+  dBFS, clipped samples, silences), `telemetry` (M4.9, D112: an
+  Insta360 camera file's IMU, read and fused once: each bucket's
+  `samples`, `rate_dps` (the rotation rate with the gyro's bias removed, `mean`
+  and `max`), `accel_g` (|a|'s `min` and `max`), `freefall_s` and
+  `high_g_s` (seconds under 0.5 g and over 1.5 g, fusion's spans) and
+  `trusted` (how far gravity was trusted, 0 to 1); the same over the
+  span in `summary`, with `event_count`; and, beside `summary` in the
+  result, `imu` (`model`, `rate_hz`,
+  `samples`, `gaps`, `long_gaps`, `ranges_assumed`, `lead_in_assumed`,
+  `bias_dps`, `bias_from`: `still`, `refit` or `none`, and `clock`:
+  `exposure` or `pts`); and `events`, at most 20: `freefall` `from` and
+  `to`, `high_g` `at` its peak with `g`, `fast_turn` `at` with `dps`
+  (a gyro axis at 1000 °/s or more). Each time is a clip time `look`
+  takes back. A file with no IMU it can use is the error `no_imu`; the
+  answer is always `complete`). The summary's moments (gaps,
   duplicates, repeated pictures, cuts, the most motion, silences) are
   times as `look` takes them back, `{exact, seconds}`, the first 20 of
   each list with its `count`; a bucket's `from` is plain seconds. Out of
@@ -634,21 +650,41 @@ the file itself give the table's words for why it isn't stitched, and
 never that it has no calibration, nor that `frame` and `look` stitch
 it. Four ops change a source: `set_source`,
 `set_stitch` (the tune, the gains or both), `set_caps` (the nadir
-and zenith caps) and `apply_profile` (a stitch profile). `set_source`
-takes `{"kind": "equirect"}`; the
-camera form `{"kind": "camera", "binding": "direct"}`, which the
-server makes whole from the media's file beneath the roots, as
-`create` would, with the geometry's binding the one given and its
-status `user` (`binding` may be left out), and which is `bad_edit`,
-with `validate`'s words and a `next` to keep the media equirect, on a
-file whose source at the default tune `validate` refuses; or a whole
-`dual_fisheye` source, copied unchanged from the project file by a
-client that can read it, whose `calibration`, `tracks` and `camera`
-`model` and `firmware` must be what its media's file holds
-(`calibration_mismatch`, at the part that differs, names what does)
-and whose `front_track`, `geometry`, `tune`, `gains` and `profile` are
-the client's to change. An agent never makes a calibration: the server
-reads it from the file, or checks the one sent against it.
+and zenith caps) and `apply_profile` (a stitch profile). Since M4.7
+(schema 4, D110) `set_stabilize` sets a
+media's stabilisation, the `stabilize` block that `project` gives for
+each media: `mode` (`off`, `lock`, `follow` or `free`), `smoothing_s`,
+`heading_offset_deg`, `max_correction_deg` (or null), `reference_s`
+(where `lock` takes its heading) and `sync_offset_ms`. It may be sent
+partial: the fields given are merged onto the media's block as the
+call's earlier edits leave it, and the whole block is recorded, so
+`[{"op": "set_stabilize", "media": 12, "stabilize": {"mode": "lock"}},
+{"op": "set_stabilize", "media": 12, "stabilize": {"smoothing_s": 3}}]`
+sets both, and one `undo` takes the call back exactly. A mode other
+than `off` is `bad_edit` on a media that isn't a camera's pair (an
+equirect's frame isn't known to be the camera's), and on a pair whose
+file has no IMU Spherecut can use it applies with the warning `no_imu`.
+Since M4.8 every render of the project applies the block (`look`,
+`compare` and `check` of a project, and `render`'s export), as `spherecut
+frame --project` and `spherecut render` do: each frame is turned by `S`
+at the clip time of the source frame it shows; where it can't be applied
+(among them no IMU, a camera never measured, frames outside the IMU's
+span, an IMU that can't be read or couldn't be analysed) the frames are
+drawn as at `off` with the warning `not_stabilized`, "media {id} is not
+stabilised: {why}". `look` of a file takes no stabilisation in M4.
+`set_source` takes `{"kind": "equirect"}`; the camera form `{"kind":
+"camera", "binding": "direct"}`, which the server makes whole from the
+media's file beneath the roots, as `create` would, with the geometry's
+binding the one given and its status `user` (`binding` may be left out),
+and which is `bad_edit`, with `validate`'s words and a `next` to keep
+the media equirect, on a file whose source at the default tune
+`validate` refuses; or a whole `dual_fisheye` source, copied unchanged
+from the project file by a client that can read it, whose `calibration`,
+`tracks` and `camera` `model` and `firmware` must be what its media's
+file holds (`calibration_mismatch`, at the part that differs, names what
+does) and whose `front_track`, `geometry`, `tune`, `gains` and `profile`
+are the client's to change. An agent never makes a calibration: the
+server reads it from the file, or checks the one sent against it.
 `apply_profile` applies a stitch profile saved in Spherecut's window
 for that camera (its make, model and serial alike; the firmware isn't
 compared, and another camera's is `bad_edit`, naming the part that
@@ -801,6 +837,7 @@ the agent as fields do, as a backstop. The codes:
 | `hw_unavailable`, `hw_unsupported`, `hw_failed` | A render's hardware encoder isn't there, turned the job down, or failed, with nothing to fall back to |
 | `encode_failed`, `mux_failed`, `metadata_failed`, `check_failed` | A render's stage failed: the encoder, the muxer, the metadata boxes, the finished file's checks |
 | `lenses_apart` | A render or an exposure match of a camera's pair whose two lenses' frames weren't at one time where it joins them: a render's message gives the pair and both times, an exposure match's the lens and its clip time |
+| `no_imu` | `analyze telemetry` of a file with no IMU Spherecut can read: no Insta360 trailer, no IMU record, a camera whose IMU was never measured, or a record that doesn't read, said in the message (M4.9) |
 | `bad_profile` | A stitch profile `apply_profile` can't apply, at `edits[i].path`: not JSON, another format, a newer profile schema, a key unknown or missing, a name that isn't its file's or that no stitch profile may have, a malformed calibration hash, a geometry neither fitted nor the user's, or over 1 MiB (camera's `MAX_BYTES`); the message says which, in words that quote nothing of the file; it is never applied, and a dry run refuses it too |
 | `stale_basis` | An exposure match (`edit`'s `set_stitch` with `gains` `{"mode": "auto"}`) whose media changed after its edit: its tune's lens angles or stitch distance, its tracks, front track, calibration or geometry, or its gains, or the media is gone or no longer a camera's pair; the message says which; nothing was recorded. A job whose media changed while it waited (a second Auto queued behind a first that recorded its track, say) fails at once, having decoded nothing; one whose media changed while it measured fails once measured. `next` goes by what changed: gains set meanwhile, by another exposure match or an edit, are left as they are, and `project` shows them; for a tune or pair that changed, the Auto edit again measures it anew |
 
@@ -857,6 +894,7 @@ and says what it left out or doubts. The tools' own codes:
 | `not_flushed` | `project`, `edit`, `undo` | The project was saved, but its folder couldn't be flushed to disk after: the change stands, so don't make it again, though a crash before the disk catches up could lose it |
 | `outside_trim` | `edit` | Keys or markers the edits left outside the clip's trim, which no render shows |
 | `other_calibration` | `edit` | `apply_profile` of a stitch profile saved for another calibration of the same camera (a factory recalibration): applied all the same, the message naming both calibration hashes; in a dry run too |
+| `no_imu` | `edit` | `set_stabilize` to a mode other than `off` on a camera's pair whose file has no IMU Spherecut can use: no Insta360 trailer, no IMU record, or a camera whose IMU was never measured, said in the message. Decided from the trailer's index, never by reading the samples, once a call for each media. The edit stands; frames are shown as at `off` (M4.7) |
 | `sheet_left_out` | `compare` | `sheet` was asked for, but the video's shape leaves its tiles too small to label |
 
 The others are the CLI's, with the meanings `docs/cli-json.md` gives
@@ -866,8 +904,12 @@ frame, `truncated`, `damaged` or `io_error`) in `look`, `compare` and a
 project's frames; a file's report warnings and damage in `probe`'s
 `problems` and `doctor`'s `file`; and an export's in `render`'s answer
 (`free_space_unknown`) and a finished `job`'s `report` (`h264_level_6`,
-`no_audio`, `audio_encoded`, `ambix_not_turned`, `audio_ends_early`,
-`lens_short`).
+`no_audio`, `audio_encoded` (since M4.9 also for a 360 project's
+ambiX copy that turns with the picture, D111), `ambix_not_turned`
+(never given since M4.9), `audio_ends_early`,
+`lens_short`, `not_stabilized`); `not_stabilized` (M4.8) also in `look`,
+`compare` and `check` of a project whose media asks for stabilisation
+that can't be applied.
 A hardware decode or encode that fell back to software isn't a
 warning: it is the result's `fallback`.
 
@@ -979,3 +1021,6 @@ name and meaning (D27). A change that breaks that is a new version.
 |---|---|---|
 | 1 | 2026-10-30 | A1: `probe`, `look`, `analyze`, `check`, `doctor` |
 | 1 | 2026-10-31 | A2, fields and tools added: `project`, `edit`, `undo`, `render`, `job`, `compare`; `project` in `look` and `check` |
+| 1 | 2026-12-01 | M4.7, fields and ops added: `set_stabilize` (schema 4, D110), `stabilize` in `project`'s media, the warning `no_imu` |
+| 1 | 2026-12-01 | M4.8: a project's renders (`look`, `compare`, `check`, `render`) turned by its media's `stabilize` block (D109); the warning `not_stabilized` |
+| 1 | 2026-12-01 | M4.9, fields and values added: `analyze` `kind: "telemetry"` and the error `no_imu` (D112); `imu` in `probe`'s camera summary; a 360 render's ambiX turned with the picture, so its copy is encoded again (`audio_encoded`) and `ambix_not_turned` is no longer given (D111) |

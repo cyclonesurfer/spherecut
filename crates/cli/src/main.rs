@@ -130,6 +130,10 @@ struct GuiCli {
         allow_negative_numbers = true
     )]
     smoke_yaw: Option<f64>,
+    /// The smoke run's media set to this stabilisation mode before it
+    /// plays, each drawn frame's `S` checked (M4 design 6.3).
+    #[arg(long, hide = true, value_name = "MODE", requires = "smoke")]
+    smoke_stabilize: Option<frame::StabilizeArg>,
     /// The smoke run's seam drag: lens B turned this many degrees along
     /// the seam at the seam's centre on screen, as one undo step, over 2 s
     /// of the run, as Alt-drag at the seam turns it (M3 plan 13.4).
@@ -221,7 +225,7 @@ enum Cmd {
     },
     /// Render one frame of a stitched equirect through a virtual camera
     /// into a PNG.
-    Frame(frame::FrameArgs),
+    Frame(Box<frame::FrameArgs>),
     /// Export a project's sequence to an MP4, with its stored export
     /// settings; each flag overrides one for this run only. The file
     /// appears only once it is whole and has passed its checks.
@@ -513,7 +517,7 @@ fn run(cli: Cli, args: &[OsString], json: bool) -> Result<Exit> {
     };
     match cmd {
         Cmd::Frame(frame) => match frame.check() {
-            Ok(()) => frame::run(frame),
+            Ok(()) => frame::run(*frame),
             Err(message) => Ok(usage(&subcommand_error("frame", message), args, json)),
         },
         Cmd::Render(render) => render::run(render),
@@ -613,6 +617,7 @@ fn gui(args: GuiCli) -> Exit {
             yaw: args.smoke_yaw,
             seam_drag: args.smoke_seam_drag,
         }),
+        smoke_stabilize: args.smoke_stabilize.map(Into::into),
         proto: args
             .timeline_proto
             .then_some(spherecut_app::proto::ProtoArgs {

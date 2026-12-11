@@ -17,7 +17,7 @@ use spherecut_agent::tools::Spherecut;
 use spherecut_agent::{Roots, ToolError, text};
 use spherecut_boundary::pats;
 use spherecut_core::FrameRate;
-use spherecut_synth::insv::{Records, append_trailer};
+use spherecut_synth::insv::{Field, Records, append_trailer};
 use spherecut_synth::lens::{Generation, x5_like_planted};
 use spherecut_synth::media::{self, Audio, Codec, PairSpec, Spec};
 use spherecut_testkit::control::must_fail;
@@ -584,4 +584,56 @@ fn probe_summary_carries_binding_and_geometry() {
         "the pinned lenses and geometry, of the tracks without the trailer",
         pinned(p),
     );
+}
+
+/// probe's camera report has an `imu` block (`samples`, `rate_hz`,
+/// `form`, `model_measured`) from the trailer index's size and two item
+/// reads, never record 3's payload.
+///
+/// Controls: the same file with record 3 emptied has no block, and one
+/// whose field 2 names a camera nothing was measured of says so.
+#[test]
+fn probe_reports_the_imu_from_its_ends() {
+    let t = TempDir::new("imu");
+    let tracks = clip(&t.0, "tracks.mp4", Spec::default());
+    let records = Records::x5_like(&[], &x5_like_planted(), 6, Spec::default().rate);
+    let n = records.imu.len();
+    let (first, last) = (records.imu[0].t_us, records.imu[n - 1].t_us);
+    let rate = (n - 1) as f64 / ((last - first) as f64 / 1e6);
+    let write = |name: &str, records: &Records| {
+        append_trailer(&tracks, &t.path(name), records, None).unwrap();
+        name.to_owned()
+    };
+    let with = write("with.insv", &records);
+    let mut emptied = records.clone();
+    emptied.imu.clear();
+    let without = write("without.insv", &emptied);
+    let mut other = records.clone();
+    for f in &mut other.metadata {
+        if f.number == 2 {
+            *f = Field::string(2, "Insta360 Z9");
+        }
+    }
+    let unmeasured = write("unmeasured.insv", &other);
+
+    let r = probe(&t.tools(), json!({"files": [with, without, unmeasured]})).unwrap();
+    let imu = |k: usize| r["files"][k].get("imu").cloned();
+    let expected = json!({
+        "samples": n,
+        "rate_hz": rate,
+        "form": "raw",
+        "model_measured": true,
+    });
+    let reports = |v: &Option<Value>| v.as_ref() == Some(&expected);
+    assert!(reports(&imu(0)), "{:?} for {expected}", imu(0));
+    assert!(n > 100, "{n}");
+    assert!((rate - 1000.0).abs() < 1.0, "{rate}");
+    must_fail(
+        "the IMU of a file whose record 3 is empty",
+        reports(&imu(1)),
+    );
+    assert_eq!(imu(1), None, "{}", r["files"][1]);
+    let mut never = expected.clone();
+    never["model_measured"] = json!(false);
+    assert_eq!(imu(2), Some(never), "{}", r["files"][2]);
 }

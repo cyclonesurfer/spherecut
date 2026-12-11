@@ -14,7 +14,7 @@ use spherecut_core::project::file::head_hash;
 use spherecut_core::project::{
     AnyKeys, AudioChoice, Caps, Codec, Ease, Edit, EncoderChoice, ExportSettings, Fingerprint,
     Gains, InitialView, Key, KeyId, Media, MediaId, MediaVideo, Orient, Orientation, Output,
-    Project, Quality, Range, Source,
+    Project, Quality, Range, Source, Stabilize,
 };
 use spherecut_core::time::{Rational, Time};
 use spherecut_core::video::VideoPlanes;
@@ -128,6 +128,7 @@ pub fn project(path: &Path, trim: Range, output: Output, codec: Codec, yaw0: f64
         },
         source: Source::default(),
         caps: Caps::default(),
+        stabilize: Stabilize::default(),
     };
     let view = InitialView {
         orientation: Orientation::from_ypr(Ypr::from_degrees(yaw0, -15.0, 0.0)).unwrap(),

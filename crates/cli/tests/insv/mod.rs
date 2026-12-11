@@ -22,7 +22,7 @@ use spherecut_boundary::pats;
 use spherecut_core::FrameRate;
 use spherecut_synth::Pattern;
 use spherecut_synth::insv::{
-    self, InsvFault, InsvSpec, LrvSpec, Quality, Records, TrailerLayout, write_insv,
+    self, InsvAudio, InsvFault, InsvSpec, LrvSpec, Quality, Records, TrailerLayout, write_insv,
 };
 use spherecut_synth::lens::{
     Angle, Axis, CalibTruth, Generation, Planted, QuarterTurn, Sign, TruthBinding, TruthCanvas,
@@ -76,6 +76,7 @@ fn spec(name: &str, frames: u32, records: &Records, fault: Option<InsvFault>) ->
         keyint: None,
         ss: 1,
         noise: None,
+        audio: InsvAudio::Stereo,
     }
 }
 

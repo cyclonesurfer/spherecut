@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use spherecut_sphere::orient::Ypr;
 use spherecut_sphere::perspective::Projection;
 
-use super::{Caps, Fingerprint, InitialView, Media, MediaId, MediaVideo, Orientation, Source};
+use super::{
+    Caps, Fingerprint, InitialView, Media, MediaId, MediaVideo, Orientation, Source, Stabilize,
+};
 use crate::time::{FrameRate, Time};
 
 /// A 3840×1920 30 fps media entry of `seconds` at `path`.
@@ -26,6 +28,7 @@ pub fn media(path: &str, seconds: i64) -> Media {
         },
         source: Source::default(),
         caps: Caps::default(),
+        stabilize: Stabilize::default(),
     }
 }
 

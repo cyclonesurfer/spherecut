@@ -32,14 +32,16 @@ use spherecut_media::doctor::{self, Check, CheckResult};
 use spherecut_media::encode::{EncodeError, Mp4Writer, MuxOptions, StridedPlanes, VideoSettings};
 use spherecut_media::hw::RenderNode;
 use spherecut_media::inject::{EntryEdit, Finish, InjectError, TrackKind};
+use spherecut_media::motion::Stabilizer;
 use spherecut_media::probe::{ProbeReport, StreamKind};
 use spherecut_media::spherical::{StereoMode, write};
 use spherecut_media::{HwDevice, capture_ffmpeg_log};
-use spherecut_render::output::frame_views_at;
+use spherecut_render::output::{FrameViews, frame_views_at};
 use spherecut_render::{
     Filter, Gpu, LensFrame, Placement, PlaneSource, SourceFrames, Stereo, StillOptions,
-    StillRenderer, UploadPath, YuvImage, YuvLayout,
+    StillRenderer, UploadPath, ViewParams, YuvImage, YuvLayout,
 };
+use spherecut_sphere::DQuat;
 use spherecut_sphere::rig::{Rig, Tune};
 
 use crate::audio::{self, Feed};
@@ -47,8 +49,8 @@ use crate::check::{self, Expected, ExpectedAudio};
 use crate::encoder::{EncoderKind, EncoderSetup};
 use crate::error::{ExportError, Stage};
 use crate::job::{
-    AudioReport, DecodeReport, Decoder, Encoders, ExportJob, Fallback, Report, Shared, StageTimes,
-    panic_text,
+    AudioReport, DecodeReport, Decoder, Encoders, ExportJob, Fallback, Report, Shared, StabLog,
+    StabSeen, StageTimes, panic_text,
 };
 use crate::pace::Pace;
 use crate::plan::{self, FramePlan};
@@ -122,6 +124,79 @@ struct Look {
     pace: Option<Arc<Pace>>,
     /// A camera's pair's rig and gains; `None` for an equirect source.
     pair: Option<PairLook>,
+    /// The media's stabilisation (M4.8, design 4.2): `S` at each held
+    /// frame's clip time turns its views; `None` at Off or where it can't
+    /// be applied.
+    stab: Option<Arc<Stabilizer>>,
+    /// [`ExportFault`](crate::ExportFault)'s stabilisation faults.
+    stab_fault: StabFault,
+}
+
+/// The job's stabilisation faults, as the render stage reads them.
+#[derive(Clone, Default)]
+struct StabFault {
+    at_output: bool,
+    at_shown: bool,
+    after_view: bool,
+    forced: Option<DQuat>,
+    log: Option<StabLog>,
+}
+
+impl StabFault {
+    fn of(f: &crate::ExportFault) -> StabFault {
+        StabFault {
+            at_output: f.stab_at_output,
+            at_shown: f.stab_at_shown,
+            after_view: f.stab_after_view,
+            forced: f.stab_forced,
+            log: f.stab_log.clone(),
+        }
+    }
+}
+
+impl Look {
+    /// The views of output frame `n`, turned by `S` at the held frame's
+    /// clip time `held` (D109: `S⁻¹ · q`, every sub-view by the one `S`),
+    /// or as they are at Off. `shown` is the time of the frame lens 0
+    /// shows, which only a fault reads `S` at.
+    fn turned(&self, views: FrameViews, n: u64, held: Time, shown: Time, out: Time) -> FrameViews {
+        let f = &self.stab_fault;
+        let at = if f.at_output {
+            out
+        } else if f.at_shown {
+            shown
+        } else {
+            held
+        };
+        let s = match (&self.stab, f.forced) {
+            (_, Some(s)) => s,
+            (Some(stab), None) => stab.at_clip(at.to_secs_f64()),
+            (None, None) => return views,
+        };
+        if let Some(log) = &f.log {
+            log.push(StabSeen {
+                n,
+                held,
+                shown,
+                at,
+                s,
+            });
+        }
+        if f.after_view {
+            return FrameViews {
+                views: views
+                    .views
+                    .into_iter()
+                    .map(|v| ViewParams {
+                        orientation: (v.orientation * s.inverse()).normalize(),
+                        ..v
+                    })
+                    .collect(),
+                ..views
+            };
+        }
+        views.turned(s)
+    }
 }
 
 /// What the render stage needs of a camera's pair (M3 plan section 12):
@@ -228,6 +303,12 @@ pub(crate) fn run(
     if let Some(r) = source::refusal(media, &report) {
         return Err(ExportError::Invalid(r.message(&media.path)));
     }
+    // The media's stabilisation, before any decoder opens: what can't be
+    // applied is a warning, never a failed export (design 4.2).
+    let applied = crate::stabilize::applied(media);
+    if stop.is_shut_down() {
+        return Err(ExportError::Cancelled);
+    }
     let pair = match &media.source {
         MediaSource::DualFisheye(d) => Some(d.as_ref()),
         _ => None,
@@ -292,6 +373,9 @@ pub(crate) fn run(
     if let Some(l) = &lenses {
         warnings.extend(l.short.clone());
     }
+    if let Some(w) = &applied.warning {
+        warnings.push(Warning::new(codes::NOT_STABILIZED, w.clone()));
+    }
     let ten_bit = info.layout.bit_depth > 8 && !job.eight_bit;
     let s = &job.settings;
     let size = if job.draft {
@@ -323,6 +407,8 @@ pub(crate) fn run(
         },
         yuv: YuvLayout::I420,
         pace: job.pace.clone(),
+        stab: applied.stab.clone(),
+        stab_fault: StabFault::of(&job.fault),
         pair: lenses.as_ref().map(|l| PairLook {
             rig: l.rig,
             gains: l.gains.clone(),
@@ -331,7 +417,9 @@ pub(crate) fn run(
             late: job.fault.late,
         }),
     };
-    let (audio_plan, audio_warnings) = audio::choose(&media.path, s.audio, &sequence.output)?;
+    let turns = audio::turns(&sequence.output, || applied.stab.is_some());
+    let (audio_plan, audio_warnings) =
+        audio::choose(&media.path, s.audio, &sequence.output, turns)?;
     warnings.extend(audio_warnings);
     let needed = needed(job, preset, &plan, encoders.kinds[0], audio_plan.as_ref());
     warnings.extend(room(&folder, needed, free_space(&folder))?);
@@ -526,6 +614,7 @@ pub(crate) fn run(
         }),
         bytes,
         blur_capped,
+        stabilize: applied.stab.as_ref().map(|s| s.info()),
         warnings,
         checks,
         stages,
@@ -1049,7 +1138,8 @@ fn once(o: Once<'_>) -> Result<Attempt, Tried> {
     let mut feed = match audio {
         None => None,
         Some((a, origin)) => {
-            let opened = Feed::open(source, a, trim, origin, stop.shutdown_flag(), &token);
+            let turn = audio::Turn::of(look.stab.as_ref(), &look.output);
+            let opened = Feed::open(source, a, turn, trim, origin, stop.shutdown_flag(), &token);
             match opened {
                 Err(_) if stop.is_shut_down() => return Err(Tried::Late(ExportError::Cancelled)),
                 f => Some(f.map_err(Tried::Late)?),
@@ -1723,7 +1813,8 @@ fn render(
             renderer.share(p.held());
         }
         let since = Instant::now();
-        let t = plan.source_time(held.n).map_or(f64::NAN, Time::to_secs_f64);
+        let out = plan.source_time(held.n);
+        let t = out.map_or(f64::NAN, Time::to_secs_f64);
         let views = frame_views_at(
             &look.anim,
             &look.targets,
@@ -1733,6 +1824,21 @@ fn render(
             frame_s,
             look.blur,
         );
+        // The pair's frames each lens shows, `ExportFault::late`'s among
+        // them, before the views turn.
+        let shown = match (&held.frames, &look.pair) {
+            (Frames::Pair(pair), Some(p)) => Some(p.shown(held.n, pair, &mut memory)),
+            _ => None,
+        };
+        // `S` at the held frame's clip time, the pair's as its gains read
+        // it (design 4.2): never the output frame's, and under a late lens
+        // still the held pair's, since one `rot` turns both lenses.
+        let held_at = match &held.frames {
+            Frames::One(f) => f.time,
+            Frames::Pair(p) => p[0].time,
+        };
+        let shown_at = shown.as_ref().map_or(held_at, |s| s[0].time);
+        let views = look.turned(views, held.n, held_at, shown_at, out.unwrap_or(held_at));
         let rendered = match (&held.frames, &look.pair) {
             (Frames::One(frame), _) => renderer.render_yuv(
                 &gpu,
@@ -1743,7 +1849,11 @@ fn render(
                 look.yuv,
             ),
             (Frames::Pair(pair), Some(p)) => {
-                let shown = p.shown(held.n, pair, &mut memory);
+                let Some(shown) = &shown else {
+                    return Ended::Failed(ExportError::Internal(
+                        "a pair's frames with none shown".into(),
+                    ));
+                };
                 // The held pair's clip time, as the viewer reads them at
                 // the shown frame's, never the output frame's.
                 let at = if p.gains_at_output {
@@ -2306,7 +2416,7 @@ mod tests {
     use spherecut_core::project::file::head_hash;
     use spherecut_core::project::{
         Aspect, AudioChoice, Caps, Edit, EncoderChoice, ExportSettings, Fingerprint, InitialView,
-        Media, MediaId, MediaVideo, Orientation, Project, Quality, Range, Source,
+        Media, MediaId, MediaVideo, Orientation, Project, Quality, Range, Source, Stabilize,
     };
     use spherecut_core::time::{FrameRate, Rational};
     use spherecut_media::hw::NodeChoice;
@@ -2554,6 +2664,7 @@ mod tests {
             },
             source: Source::default(),
             caps: Caps::default(),
+            stabilize: Stabilize::default(),
         };
         let view = InitialView {
             orientation: Orientation::from_ypr(Ypr::from_degrees(0.0, 0.0, 0.0)).unwrap(),
