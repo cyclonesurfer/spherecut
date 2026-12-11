@@ -11,29 +11,36 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use egui::Modifiers;
 use egui::Role;
 use egui::accesskit::Toggled;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_tiles::{Container, Tile, Tiles, Tree};
-use glam::{DQuat, DVec3};
+use glam::{DQuat, DVec2, DVec3};
 use spherecut_app::app::with_every_pane;
-use spherecut_app::doc::Doc;
+use spherecut_app::doc::{Doc, with_angle};
+use spherecut_app::fine_tune::SEAM_DRAG_STEP;
 use spherecut_app::jobs::Job;
 use spherecut_app::notices::NoticeKind;
 use spherecut_app::stabilize::{
     CANCEL_SYNC, LOCK_HERE, PANE, SMOOTHING, SMOOTHING_STEP, SYNC, SYNC_NOT_DONE, SYNC_STEP,
     SyncEnd, Syncing, s_at, sync_measure, sync_params,
 };
+use spherecut_app::viewer;
 use spherecut_app::viewer::{DrawKey, ViewerResources};
 use spherecut_app::{AppState, Pane, SpherecutApp};
 use spherecut_core::blocking::{OnBlock, mark_ui_thread_with, unmark_ui_thread};
-use spherecut_core::project::{Edit, Media, MediaId, Stabilize, StabilizeMode};
-use spherecut_core::{Rational, StopToken, Time};
+use spherecut_core::project::{AnyValue, Edit, Media, MediaId, Orient, Stabilize, StabilizeMode};
+use spherecut_core::{FrameRate, Rational, StopToken, Time};
 use spherecut_media::backend::{FfmpegBackend, SeekMode};
 use spherecut_motion::{SyncParams, VisualPair};
+use spherecut_render::project::ViewParams;
+use spherecut_sphere::rig::Rig;
 use spherecut_synth::Pattern;
-use spherecut_synth::insv::{InsvSpec, Records, append_trailer, write_insv};
+use spherecut_synth::insv::{
+    InsvFiles, InsvSpec, LrvSpec, Quality, Records, append_trailer, write_insv,
+};
 use spherecut_synth::lens::{Motion, Turn, compose, x5_like, x5_like_planted};
 use spherecut_synth::project::{StitchFixture, stitch_fixture_of};
 use spherecut_testkit::control::must_fail;
@@ -1130,19 +1137,332 @@ fn sync_finds_the_offset_written_into_the_imu() {
     eprintln!("searched around 0: {why}");
 }
 
-/// M3.13's seam drag under Lock keeps its point within 0.5 px, routed
-/// through `viewer::rig_view`.
-#[test]
-#[ignore = "M4 unit 9A: needs M3.13 merged (its seam drag)"]
-fn a_seam_drag_under_lock_keeps_its_point() {
-    todo!()
+/// The first orientation key's view turned `deg` in yaw, one undo step
+/// through `AppState::edit`, as the Inspector's view fields edit it (M3's
+/// `tests/fine_tune.rs` turns the view onto the seam so).
+fn turn_view(h: &mut H, deg: f64) {
+    let (key, o) = {
+        let first = doc(h).clip().view.orientation.keys.first().expect("a key");
+        let Orient::View(o) = first.value else {
+            panic!("the first key is an aim");
+        };
+        (first.id, o)
+    };
+    let turned = with_angle(o, 0, o.ypr().yaw.to_degrees() + deg).unwrap();
+    let edit = Edit::SetKey {
+        key,
+        at: None,
+        value: Some(AnyValue::Orientation(Orient::View(turned))),
+        ease: None,
+        spin: None,
+    };
+    let before = done(h);
+    assert!(h.state_mut().state.edit("The test's turn", &[edit]));
+    until(h, "the view turned", |h| done(h) == before + 1);
 }
 
-/// An LRV proxy's frame is stabilised at its master's clip time.
+/// The direction under `pos` through `view`, as the app makes it: the
+/// viewer's frame point through the view's output frame, unprojected by
+/// its lens and turned by its orientation.
+fn dir_through(h: &H, view: &ViewParams, pos: egui::Pos2) -> DVec3 {
+    let s = state(h);
+    let vp = viewer::viewport(s.viewer_rect.expect("the viewer laid out"), &h.ctx);
+    let p = viewer::frame_point(pos, &vp, h.ctx.pixels_per_point(), view);
+    (view.orientation * view.lens.unproject(p)).normalize()
+}
+
+/// Where in the window `view` puts the direction `d`, in points:
+/// [`dir_through`]'s inverse.
+fn pos_through(h: &H, view: &ViewParams, d: DVec3) -> egui::Pos2 {
+    let s = state(h);
+    let vp = viewer::viewport(s.viewer_rect.expect("the viewer laid out"), &h.ctx);
+    let px = view
+        .pixel_of(viewer::physical(&vp), d)
+        .expect("a direction the view shows");
+    let ppp = f64::from(h.ctx.pixels_per_point());
+    egui::pos2(
+        ((px.x + f64::from(vp.left_px)) / ppp) as f32,
+        ((px.y + f64::from(vp.top_px)) / ppp) as f32,
+    )
+}
+
+/// An Alt drag from `from` to `to` by way of `via`, as M3's
+/// `tests/fine_tune.rs` sends one: Alt as egui's `ModifiersChanged`, a
+/// step after each event, the pointer out to `via` and back to `to`.
+fn alt_drag_via(h: &mut H, from: egui::Pos2, via: egui::Pos2, to: egui::Pos2) {
+    h.event(egui::Event::ModifiersChanged(Modifiers::ALT));
+    h.step();
+    h.drag_at(from);
+    h.step();
+    for k in 1..=4 {
+        h.hover_at(from + (via - from) * (k as f32 / 4.0));
+        h.step();
+    }
+    for k in 1..=4 {
+        h.hover_at(via + (to - via) * (k as f32 / 4.0));
+        h.step();
+    }
+    h.drop_at(to);
+    h.step();
+    h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    h.step();
+}
+
+/// How far, in the window's points, from `at` lens B of `rig` shows
+/// `texel` through `view`: the point P where `rig.texel(1, dir(P))` is
+/// `texel`, found by Newton's steps from `at` on the window's points.
+fn lens_b_off(h: &H, view: &ViewParams, rig: &Rig, texel: DVec2, at: egui::Pos2) -> f64 {
+    let f = |p: DVec2| {
+        let d = dir_through(h, view, egui::pos2(p.x as f32, p.y as f32));
+        rig.texel(1, d).expect("lens B sees the point") - texel
+    };
+    let mut p = DVec2::new(f64::from(at.x), f64::from(at.y));
+    let e = 0.25;
+    for _ in 0..6 {
+        let r = f(p);
+        let jx = (f(p + DVec2::X * e) - f(p - DVec2::X * e)) / (2.0 * e);
+        let jy = (f(p + DVec2::Y * e) - f(p - DVec2::Y * e)) / (2.0 * e);
+        let det = jx.x * jy.y - jy.x * jx.y;
+        if det.abs() < 1e-12 {
+            break;
+        }
+        // The step δ solving J δ = −r, J's columns jx and jy.
+        let dx = (-r.x * jy.y + r.y * jy.x) / det;
+        let dy = (-r.y * jx.x + r.x * jx.y) / det;
+        p += DVec2::new(dx, dy);
+    }
+    (p - DVec2::new(f64::from(at.x), f64::from(at.y))).length()
+}
+
+/// Whether lens B shows its press's point within 0.5 px of where the
+/// pointer let go: how far off it is.
+fn kept_within_half_a_pixel(off_pt: f64, ppp: f64) -> Result<f64, String> {
+    let px = off_pt * ppp;
+    if px <= 0.5 {
+        Ok(px)
+    } else {
+        Err(format!("lens B's point {px:.3} px from the pointer"))
+    }
+}
+
+/// How far above the viewer's middle, in points, the seam drag's press
+/// is: at the middle's row the display's frame and the rig's give one
+/// turn to first order, as `S` turns about the up the view looks across.
+const ABOVE: f32 = 150.0;
+
+/// M3.13's seam drag under Lock keeps its point within 0.5 px (M4 unit
+/// 9A), its press and moves taken in the rig's frame as the viewer drew
+/// it (`AppState::rig_q`, as `AppState::rig_view`): on [`turning`] at
+/// Lock, paused at frame 6, the rig turned about 6° from its reference,
+/// the view turned onto the seam, an Alt-drag from the seam's point
+/// [`ABOVE`] points above the viewer's middle down along the seam and
+/// back is one step,
+/// "Drag lens B at the seam", and through the drawn view lens B then
+/// shows the press's point (its texel under the tune before) within
+/// 0.5 px of where the pointer let go (M3's drag, through the display's
+/// view, missed by 1.28 px here). Controls: the drawn view is the
+/// display's turned by `S` (over 3°), and the same check made of the
+/// press's point taken through the display's own view misses by far more
+/// than 0.5 px.
 #[test]
-#[ignore = "M4 unit 9A: needs M3.14 merged (proxies)"]
+fn a_seam_drag_under_lock_keeps_its_point() {
+    let gpu = common::gpu();
+    let (rs, mut h) = window(&gpu, turning());
+    common::until_stitched(&mut h);
+    store(
+        &mut h,
+        "Stabilize: Lock",
+        Stabilize {
+            mode: StabilizeMode::Lock,
+            ..Stabilize::default()
+        },
+    );
+    until_made(&mut h);
+    assert!(
+        state(&h).stab.shown.is_some(),
+        "{:?}",
+        state(&h).stab.why_not
+    );
+    turn_view(&mut h, 90.0);
+    let at = frame(6);
+    h.state_mut().state.seek(at, SeekMode::Exact);
+    common::step_until(&mut h, WAIT, "frame 6 drawn", |_| {
+        common::last_drawn(&rs).is_some_and(|k| k.frames[0].time == at)
+    });
+    common::until_shown(&mut h, &rs);
+    until(&mut h, "frame 6 drawn through S", |h| {
+        state(h).stab.drawn.as_ref().is_some_and(|d| d.time == at)
+    });
+    let s = state(&h);
+    let drawn = s.rig_view().expect("a frame shown");
+    let display = ViewParams {
+        orientation: s.view.q,
+        ..drawn
+    };
+    let s_deg = angle(drawn.orientation, display.orientation);
+    eprintln!("the drawn view {s_deg:.3}° from the display's at frame 6");
+    assert!(s_deg > 3.0, "S at frame 6 is {s_deg:.3}°");
+    let ppp = f64::from(h.ctx.pixels_per_point());
+
+    // The press on the seam (the rig frame's z = 0) beside the point
+    // ABOVE points above the middle: off the middle's row, where the
+    // display's frame and the rig's turn a drag about axes `S` apart.
+    let rect = s.viewer_rect.expect("the viewer laid out");
+    let c = dir_through(&h, &drawn, rect.center() - egui::vec2(0.0, ABOVE));
+    let on_seam = DVec3::new(c.x, c.y, 0.0).normalize();
+    let from = pos_through(&h, &drawn, on_seam);
+    let (via, to) = (from + egui::vec2(0.0, 60.0), from + egui::vec2(0.0, 30.0));
+    for p in [from, via, to] {
+        assert!(rect.contains(p), "{p:?} outside the viewer {rect:?}");
+    }
+    let d0 = dir_through(&h, &drawn, from);
+    let d0_display = dir_through(&h, &display, from);
+    let before_rig = doc(&h).rig.as_ref().expect("a rig").0.clone();
+    let texel = before_rig.texel(1, d0).expect("lens B sees the press");
+    let texel_display = before_rig
+        .texel(1, d0_display)
+        .expect("lens B sees the display's press");
+    eprintln!(
+        "the press {:.4}° off the seam's plane; through the display's view {:.4}°",
+        d0.z.asin().to_degrees(),
+        d0_display.z.asin().to_degrees()
+    );
+
+    let before = done(&h);
+    alt_drag_via(&mut h, from, via, to);
+    until(&mut h, "the seam drag recorded", |h| done(h) > before);
+    one_step(&h, before, SEAM_DRAG_STEP).unwrap();
+    let after_rig = doc(&h).rig.as_ref().expect("a rig").0.clone();
+    eprintln!(
+        "lens B turned {:.4}° by the drag",
+        angle(
+            before_rig.lenses[1].lens_from_rig,
+            after_rig.lenses[1].lens_from_rig
+        )
+    );
+    assert!(
+        state(&h).stab.drawn.as_ref().is_some_and(|d| d.time == at),
+        "still at frame 6"
+    );
+    let off = lens_b_off(&h, &drawn, &after_rig, texel, to);
+    let px = kept_within_half_a_pixel(off, ppp).unwrap();
+    eprintln!("lens B's press point {px:.4} px from the release");
+
+    // Control: the press's point as the display's view puts it.
+    let off = lens_b_off(&h, &drawn, &after_rig, texel_display, to);
+    let why = must_fail(
+        "the press's point through the display's view",
+        kept_within_half_a_pixel(off, ppp),
+    );
+    eprintln!("through the display's view: {why}");
+    finish(h);
+}
+
+/// [`turning`]'s rig and IMU at 59.94 (13 frames) beside its LRV at
+/// 29.97, two master frames each (r 2), as common's `insv_lrv_5994` is:
+/// written once a binary.
+fn turning_lrv() -> &'static InsvFiles {
+    static FILES: OnceLock<InsvFiles> = OnceLock::new();
+    FILES.get_or_init(|| {
+        let small = InsvSpec::small();
+        let (frames, rate) = (13, FrameRate::FPS_59_94);
+        let mut spec = InsvSpec {
+            name: "VID_20250101_120000_00_093.insv".into(),
+            rate,
+            frames,
+            records: Records::x5_like(std::slice::from_ref(&x5_like()), &small.calib, frames, rate),
+            lrv: Some(LrvSpec {
+                side: 192,
+                quality: Quality::Lossless,
+            }),
+            ..small
+        };
+        spec.rig.motion = Motion {
+            fps: rate.as_rational().to_f64(),
+            turns: vec![Turn {
+                start_s: 0.0,
+                end_s: 10.0,
+                axis: DVec3::Y,
+                deg_per_s: 30.0,
+            }],
+        };
+        write_insv(&spec, &common::tmp().join("turning-lrv")).unwrap()
+    })
+}
+
+/// An LRV proxy's frame is stabilised at its master's clip time (M4 unit
+/// 9A; D108: the IMU's clock is the master's): [`turning_lrv`] opened,
+/// its LRV playing in the master's place, at Lock, paused at master
+/// frame 5, where the LRV at r 2 shows its frame 2, master frame 4's
+/// time; the drawn view is the base turned by `S` at that time, the LRV
+/// frame's time plus the LRV's offset, within 1e-6°. Controls: `S` at
+/// master frame 5, the frame the transport shows, and at master frame 2,
+/// the LRV's frame number read on the master's grid, each miss (by about
+/// 0.5° and 1°).
+#[test]
 fn a_proxy_frame_is_stabilised_at_its_masters_time() {
-    todo!()
+    let files = turning_lrv();
+    let gpu = common::gpu();
+    let (rs, mut h) = window(&gpu, &files.master);
+    common::until_proxied(&mut h);
+    store(
+        &mut h,
+        "Stabilize: Lock",
+        Stabilize {
+            mode: StabilizeMode::Lock,
+            ..Stabilize::default()
+        },
+    );
+    until_made(&mut h);
+    assert!(
+        state(&h).stab.shown.is_some(),
+        "{:?}",
+        state(&h).stab.why_not
+    );
+    let rate = FrameRate::FPS_59_94;
+    let at = rate.frame_to_time(5).unwrap();
+    let lrv_frame = rate.frame_to_time(4).unwrap();
+    h.state_mut().state.seek(at, SeekMode::Exact);
+    common::step_until(&mut h, WAIT, "the LRV's frame 2 drawn", |_| {
+        common::last_drawn(&rs).is_some_and(|k| k.frames[0].time == lrv_frame)
+    });
+    until(&mut h, "the LRV's frame 2 drawn through S", |h| {
+        state(h)
+            .stab
+            .drawn
+            .as_ref()
+            .is_some_and(|d| d.time == lrv_frame)
+    });
+    let s = state(&h);
+    assert!(s.proxy_open(), "the LRV plays in the master's place");
+    assert_eq!(s.frame_time(), at, "the transport at master frame 5");
+    let key = s.shown.clone().expect("a frame shown");
+    assert_eq!(key.frames[0].time, lrv_frame);
+    let drawn = s.stab.drawn.clone().unwrap();
+    assert!(
+        angle(drawn.base.orientation, s.view.q) < 1e-9,
+        "the base is the view"
+    );
+    let offset = s.proxy.as_ref().unwrap().lrv.offset;
+    let master_time = lrv_frame.checked_add(offset).unwrap();
+    let check = |t: Time| -> Result<(), String> {
+        let want = (s_at(&s.stab, t.to_secs_f64()).inverse() * drawn.base.orientation).normalize();
+        let off = angle(key.view.orientation, want);
+        if off < 1e-6 {
+            Ok(())
+        } else {
+            Err(format!("the drawn view is {off:.4}° from S⁻¹ q at {t:?}"))
+        }
+    };
+    check(master_time).unwrap();
+    let why = must_fail("S at the transport's master frame 5", check(at));
+    eprintln!("at master frame 5: {why}");
+    let why = must_fail(
+        "S at master frame 2, the LRV's frame number",
+        check(rate.frame_to_time(2).unwrap()),
+    );
+    eprintln!("at master frame 2: {why}");
+    finish(h);
 }
 
 /// `gui_smoke` stitched on clip 9 at 8K30 with Lock: ≥ 99 % presented, UI

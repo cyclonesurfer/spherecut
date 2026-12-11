@@ -2575,7 +2575,8 @@ fn seam_drag_due(seconds: f64, played: f64) -> Option<f64> {
 
 /// `--smoke-seam-drag`'s press at the seam's centre on screen: the
 /// viewer's centre brought onto the seam's plane, through the view's
-/// orientation and lens now, which the drag holds for its moves over
+/// orientation in the rig's frame as drawn and its lens now, which the
+/// drag holds for its moves over
 /// `span_s` ([`seam_drag_due`]); the drag held for the driver at once.
 /// Why not, where the run can't make it.
 fn press(s: &mut AppState, asked: f64, played: f64, span_s: f64) -> Result<HeldDrag, String> {
@@ -2590,7 +2591,9 @@ fn press(s: &mut AppState, asked: f64, played: f64, span_s: f64) -> Result<HeldD
     };
     let cursor = doc.history.cursor();
     let before = source.tune.lenses[1].ypr_deg;
-    let (q, lens) = (s.view.q, s.view.lens);
+    // The rig's frame as the viewer drew it, as the drag takes its press
+    // (`AppState::rig_q`: the view itself at Off).
+    let (q, lens) = (s.rig_q(s.view.q), s.view.lens);
     let centre = q * lens.unproject(DVec2::ZERO);
     let Some(seam) = DVec3::new(centre.x, centre.y, 0.0).try_normalize() else {
         return Err("the view looks along the seam's axis".into());

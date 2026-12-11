@@ -32,7 +32,7 @@ Here Tier 1 runs fully: `cargo xtask check` runs all of it but the
 heavy set, which `cargo xtask check --merge` runs after it (D60).
 `SPHERECUT_TIER2=1 cargo test --workspace --no-fail-fast -- --ignored`
 runs the @@T2@@ Tier 2 tests, `fit_matrix`, media's motion measurement
-(`motion.rs`, seconds long)@@STUBS1@@, all of which `cargo xtask hw-test
+(`motion.rs`, seconds long), all of which `cargo xtask hw-test
 --list` lists (@@LIST@@ on `m4/app` after main's merge, 2026-12-11).
 There were 58 at
 0b3ab9b; M3.5 added
@@ -57,7 +57,7 @@ made 75; M4 added camera's `samples_imu_parses` and motion's
 on main; and the rest of M4.1 to M4.9 (Tier 2c rows on Pat's takes,
 the takes 18 and 19 rows that wait for them, and odin's rows for M4.10,
 13 Tier 2 tests more, 18 of M4's in all, besides media's motion
-measurement@@STUBS2@@, which aren't Tier 2 but are ignored as they are) made
+measurement, which isn't Tier 2 but are ignored as they are) made
 @@LIST@@ listed on `m4/app` after main's merge, @@T2@@ of them Tier 2.
 `goldens_on_host_llvmpipe`
 passes, since lavapipe is this machine's llvmpipe, and so does
@@ -10270,9 +10270,13 @@ each slice's merge sweeps the list.
   take 18 and Pat's look. No real take turns at 1000 °/s, so
   `fast_turn` is unseen on footage. A camera's ambiX axes are taken as
   the rig's until take 19, and a flat export hears ambiX as rig-fixed
-  stereo until M6. M3.13's seam drag and M3.14's proxies aren't routed
-  through the stabiliser yet: their two tests are ignored stubs until
-  those slices merge. export, and through it the agent, now link cpal
+  stereo until M6. Since main's merge (2026-12-11) M3.13's seam drag
+  takes its press in the rig's frame as the viewer drew it
+  (`AppState::rig_q`), and the two tests that waited for M3.13 and M3.14
+  (`a_seam_drag_under_lock_keeps_its_point`,
+  `a_proxy_frame_is_stabilised_at_its_masters_time`) are Tier 1; the
+  smoke run's `--smoke-seam-drag` aims its press the same way. export, and through it the
+  agent, now link cpal
   and ALSA (through audio). (as of 2026-12-01)
 - The GUI under winit 0.30.13 (D36): no touchpad pinch on Wayland or
   X11 (two-finger scroll and Ctrl+scroll zoom), no file drop on Wayland

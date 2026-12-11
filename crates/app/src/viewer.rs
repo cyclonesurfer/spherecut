@@ -114,6 +114,25 @@ impl crate::app::AppState {
     pub fn rig_view(&self) -> Option<ViewParams> {
         self.shown.as_ref().map(|k| k.view)
     }
+
+    /// The display's orientation `q` in the rig's frame, as
+    /// [`AppState::rig_view`] draws it: turned by the stabiliser at the
+    /// shown frame's time (`S⁻¹ q`), or `q` itself at Off or before a
+    /// frame is shown. The seam drag takes its press and its moves
+    /// through it (M4 unit 9A), so that under Lock lens B is turned at the
+    /// rig direction under the pointer, not the display's.
+    pub fn rig_q(&self, q: DQuat) -> DQuat {
+        match &self.shown {
+            Some(k) => {
+                let view = ViewParams {
+                    orientation: q,
+                    ..k.view
+                };
+                self.stab.turned_at(view, k.frames[0].time).orientation
+            }
+            None => q,
+        }
+    }
 }
 
 /// What a raw view's column drew: the slot and the frame in it, with a
