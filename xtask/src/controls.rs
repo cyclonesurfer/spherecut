@@ -5,7 +5,9 @@
 //! that must pass. So too the heavy set's two gates (D60's note of
 //! 2026-12-01): the Tier 1 run, which must leave a planted failing heavy
 //! test and a planted failing heavy binary out and fail both once the set
-//! is left off, and with `--merge` the heavy step, which must fail them.
+//! is left off, and with `--merge` the heavy step, which must fail them;
+//! and the everyday total on that run (D84), which must fail a planted
+//! binary slower than the total it is given.
 //! The scratch crates go under the target directory's `xtask-controls/`.
 
 use std::ffi::{OsStr, OsString};
@@ -416,6 +418,16 @@ const CALM: &str = "//! The heavy set's controls: a binary that passes.
 fn calm_passes() {}
 ";
 
+/// The scratch test target that takes a known time, at least 0.4 s, for
+/// the everyday total's control.
+const PACED: &str = "//! The everyday total's control: a binary that takes a known time.
+
+#[test]
+fn paced() {
+    std::thread::sleep(std::time::Duration::from_millis(400));
+}
+";
+
 /// The planted heavy set: both of `slow`'s planted tests by name, and
 /// `whole` whole.
 const PLANTED: &[Heavy] = &[
@@ -436,7 +448,7 @@ const PASSING: &[Heavy] = &[
 
 /// Writes the heavy set's scratch workspace, `heavy` in `base`: package
 /// `heavy-control`, whose test targets are `slow` ([`SLOW`]), `whole`
-/// ([`WHOLE`]) and `calm` ([`CALM`]).
+/// ([`WHOLE`]), `calm` ([`CALM`]) and `paced` ([`PACED`]).
 fn heavy_scratch(base: &Path) -> Result<PathBuf> {
     scratch_crate_in(
         base,
@@ -447,6 +459,7 @@ fn heavy_scratch(base: &Path) -> Result<PathBuf> {
             ("tests/slow.rs", SLOW),
             ("tests/whole.rs", WHOLE),
             ("tests/calm.rs", CALM),
+            ("tests/paced.rs", PACED),
         ],
     )
 }
@@ -522,6 +535,45 @@ fn tier1_control(dir: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The function that runs Tier 1 and holds it to a total:
+/// [`crate::check::tier1`], or a control's stand-in for it.
+type Tier1 = fn(&Path, &[String], &[(&str, &OsStr)], f64, bool) -> Result<String>;
+
+/// The everyday total, through `tier1`, on the heavy set's scratch
+/// workspace in `dir`, built into `target`, its Tier 1 run leaving
+/// [`PLANTED`] out: held to a minute it passes, naming `paced` the
+/// slowest, and held to 0.2 s, less than `paced` alone takes, it must
+/// fail, naming `paced` and saying the run is over the total. It reads
+/// libtest's times as this toolchain prints them, so a format that the
+/// reading misses fails it.
+fn cost_control(dir: &Path, target: &Path, tier1: Tier1) -> Result<()> {
+    let env = heavy_env(target);
+    let targets = heavy::test_targets(dir, &env)?;
+    let args = crate::check::tier1_args(&targets, PLANTED)?;
+    let said = tier1(dir, &args, &env, 60.0, false).map_err(|e| {
+        anyhow!(
+            "the everyday total of 60 s fails a scratch workspace whose tests take a second or \
+             so, so its control says nothing: {e}"
+        )
+    })?;
+    if !said.contains("; the slowest: paced ") {
+        bail!(
+            "the everyday total's run on a scratch workspace didn't name `paced` the slowest: {said}"
+        );
+    }
+    let why = must_fail(
+        "the everyday total of 0.2 s on a scratch workspace whose `paced` takes 0.4 s",
+        tier1(dir, &args, &env, 0.2, false),
+    )?
+    .to_string();
+    if !why.contains("; the slowest: paced ") || !why.contains("over the total") {
+        bail!(
+            "the everyday total failed its control, but not naming `paced` over the total: {why}"
+        );
+    }
+    Ok(())
+}
+
 /// The merge's heavy step, `runner`, on the heavy set's scratch
 /// workspace in `dir`, built into `target`: it passes [`PASSING`], and
 /// must fail [`PLANTED`], naming its failing test and its failing
@@ -557,18 +609,21 @@ fn merge_control(dir: &Path, target: &Path, runner: Runner) -> Result<()> {
 /// The heavy set's controls, on a scratch workspace whose planted heavy
 /// set holds a test that fails and a binary that fails: the check's Tier
 /// 1 run passes it, leaving both out, and must fail it once either is
-/// left in; with `merge`, the merge's heavy step ([`heavy::run_set`])
-/// passes a set that passes and must fail the planted one, naming both.
-/// They run in the dev profile, offline, built into
-/// `xtask-controls/target`.
+/// left in; the everyday total on that run ([`crate::check::tier1`])
+/// passes it under a minute and must fail it under 0.2 s, naming its
+/// slowest binary; with `merge`, the merge's heavy step
+/// ([`heavy::run_set`]) passes a set that passes and must fail the
+/// planted one, naming both. They run in the dev profile, offline, built
+/// into `xtask-controls/target`.
 pub fn heavy_controls(merge: bool) -> Result<()> {
     let dir = heavy_scratch(&base())?;
     let target = base().join("target");
     tier1_control(&dir, &target)?;
+    cost_control(&dir, &target, crate::check::tier1)?;
     if merge {
         merge_control(&dir, &target, heavy::run_set)?;
     }
-    eprintln!("==> the heavy set's controls failed as they must");
+    eprintln!("==> the heavy set's and the everyday total's controls failed as they must");
     Ok(())
 }
 
@@ -581,9 +636,12 @@ mod tests {
     /// set that passes and fails the planted one, through `must_fail`,
     /// naming each and its panic; and the check's Tier 1 run on the same
     /// workspace leaves both out, runs the rest, and fails each once it
-    /// is left in. The control: a heavy step that passes whatever it
+    /// is left in; and the everyday total on that Tier 1 run passes it
+    /// under a minute and fails it under 0.2 s, naming the planted
+    /// `paced` binary. The controls: a heavy step that passes whatever it
     /// runs, as one that reads cargo's exit status of a run that ran
-    /// nothing would, which the merge's control must fail.
+    /// nothing would, which the merge's control must fail, and a total
+    /// that passes whatever it is given, which the total's must.
     #[test]
     fn the_merge_catches_a_planted_failing_heavy_test() {
         let base = std::env::temp_dir().join(format!("xtask-heavy-{}", std::process::id()));
@@ -591,6 +649,23 @@ mod tests {
         let target = base.join("target");
         merge_control(&dir, &target, heavy::run_set).unwrap();
         tier1_control(&dir, &target).unwrap();
+        cost_control(&dir, &target, crate::check::tier1).unwrap();
+        // The control's control: a total that passes whatever run it is
+        // given, as one that read no times and summed none would.
+        let e = must_fail(
+            "an everyday total that passes whatever it runs",
+            cost_control(&dir, &target, |_, _, _, _, _| {
+                Ok("; the slowest: paced 0.4 s".into())
+            }),
+        )
+        .unwrap();
+        assert!(
+            e.to_string().contains(
+                "control `the everyday total of 0.2 s on a scratch workspace whose `paced` takes \
+                 0.4 s` did not fail"
+            ),
+            "{e}"
+        );
         let e = must_fail(
             "a heavy step that passes whatever it runs",
             merge_control(&dir, &target, |_, _, _, _, _| Ok(())),

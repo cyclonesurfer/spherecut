@@ -803,7 +803,7 @@ For development and the tests:
 ## Development
 
 ```sh
-cargo xtask check        # rustfmt, clippy and rustdoc -D warnings, the MSRV build, Tier 1 tests but the heavy set, doc tests, cargo-deny, cargo-audit
+cargo xtask check        # rustfmt, clippy and rustdoc -D warnings, the MSRV build, Tier 1 tests but the heavy set within the everyday total, doc tests, cargo-deny, cargo-audit
 cargo xtask check --merge   # the same and the heavy set: the run before every push to main
 cargo xtask check --fix  # same, applying rustfmt
 cargo xtask heavy        # the heavy set alone (--release for a release build)
@@ -844,7 +844,17 @@ tests and `frame_project_and_render_agree_under_lock`, agents'
 Pat chose this on 2026-12-02, as for M3.6 and M3.11), and six of
 M4.9's window tests of the Stabilize pane and export's
 `ambix_turns_with_the_stabilised_picture` by their names (amendment 4
-item 80, the same precedent). `cargo
+item 80, the same precedent); and since D84 (Tier 1 by cost, Pat's choice of 2026-12-10, D82)
+every Tier 1 test that took 10 s or more on four cores, by its name, or
+its binary whole where nearly all of the binary is that slow (export's
+`parity`, `mp4`, `files` and `analysis_pace`, the app's
+`estimate_pace`, `exposure_pace` and `overlay`). The Tier 1 run is
+held to the everyday total: the times libtest prints for its test
+binaries (`finished in`), summed, must come to at most 700 s
+(`xtask/src/cost.rs`), and the check prints the sum and the five
+slowest binaries either way. A run over the total fails, naming them;
+the fix is a slow suite moved to the heavy set, never a test deleted.
+`cargo
 xtask check --merge` runs everything the check runs and then the heavy
 set, and is the check to run before every push to main; `cargo xtask
 fit-matrix` runs the fit's two binaries of it after the matrix, and
@@ -852,7 +862,9 @@ fit-matrix` runs the fit's two binaries of it after the matrix, and
 plain `cargo test` runs it, and no Tier 2 run lists it. The Tier 1
 run's leaving the set out and the heavy step each also run on a
 scratch workspace with a failing heavy test and a failing heavy
-binary, which the one must leave out and the other fail. The check
+binary, which the one must leave out and the other fail, and the
+total on one whose test sleeps 0.4 s, which a total of a minute must
+pass and one of 0.2 s fail. The check
 needs `cargo install --locked cargo-deny cargo-audit` once (or
 `--no-supply-chain` to skip those two), strace, and ALSA's development
 files: it stops first if `strace -V` fails or pkg-config
