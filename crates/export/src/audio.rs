@@ -637,10 +637,7 @@ impl Decoded {
             (Some(turn), Some(d)) if self.channels == 4 => {
                 let at = |k: u64| (self.first as f64 + k as f64) / f64::from(RATE);
                 let (from, to) = (at(self.pushed), at(self.pushed + n as u64));
-                let mut frames: Vec<[f32; 4]> = d
-                    .chunks_exact(4)
-                    .map(|f| [f[0], f[1], f[2], f[3]])
-                    .collect();
+                let mut frames: Vec<[f32; 4]> = d.as_chunks::<4>().0.to_vec();
                 rotate_block(&mut frames, turn.at(from), turn.at(to));
                 Some(frames.concat())
             }

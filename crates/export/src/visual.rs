@@ -126,7 +126,9 @@ pub fn visual_pairs(
         // measured (motion's tier2_visual).
         let luma: Vec<f32> = image
             .data
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|c| (0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]) as f32)
             .collect();
         let cur = Equirect::from_f32(size.0 as usize, size.1 as usize, &luma)?;
