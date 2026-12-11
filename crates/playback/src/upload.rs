@@ -79,7 +79,7 @@ use crate::lock::LockStatus;
 use crate::perf::{self, Counter, MemoryStats, Stage};
 use crate::player::{PlayerError, PlayerEvent, preroll_need};
 use crate::shared::{BudgetStatus, Landed, LockGroup, Place, Shared, frames_between, time_of};
-use crate::slots::{Claim, SlotFrame, SlotState};
+use crate::slots::{Claim, SlotFrame, SlotState, SlotView};
 
 /// How often the budget is rechecked against the memory available.
 pub const BUDGET_RECHECK: Duration = Duration::from_secs(5);
@@ -111,6 +111,42 @@ pub(crate) fn quota(active: usize, streams: usize, waiting: bool) -> usize {
     (active / streams.max(1))
         .max(2)
         .max(1 + preroll_need(active, streams))
+}
+
+/// The slots, by index, of the Ready `views` of this `epoch` to free: a
+/// frame its stream's `wanted` frames, when they say, leave out, or a
+/// frame another slot holds already, Shown, or Ready and read before it.
+///
+/// A frame gets into two slots when the presenter shows its slot while a
+/// pass reads the slots: [`SlotRing::view`] leaves out a slot whose state
+/// changed during the read, so the pass doesn't see the frame and
+/// uploads it again. Kept as wanted, the second slot held one the
+/// frames after it needed, and with every slot taken the frame a
+/// landing's preroll waited for never came.
+///
+/// [`SlotRing::view`]: crate::slots::SlotRing::view
+fn to_free(views: &[SlotView], epoch: u64, wanted: &[Option<Vec<Time>>]) -> Vec<usize> {
+    let same = |a: &SlotView, b: &SlotView| {
+        a.frame.epoch == b.frame.epoch
+            && a.frame.stream == b.frame.stream
+            && a.frame.time == b.frame.time
+    };
+    views
+        .iter()
+        .enumerate()
+        .filter(|&(k, v)| {
+            let unwanted = wanted
+                .get(v.frame.stream)
+                .and_then(Option::as_ref)
+                .is_some_and(|w| !w.contains(&v.frame.time));
+            let twice = views
+                .iter()
+                .enumerate()
+                .any(|(j, o)| j != k && same(v, o) && (o.state == SlotState::Shown || j < k));
+            v.state == SlotState::Ready && v.frame.epoch == epoch && (unwanted || twice)
+        })
+        .map(|(_, v)| v.index)
+        .collect()
 }
 
 /// What the UI tells the upload thread.
@@ -421,15 +457,14 @@ impl UploadThread {
             .enumerate()
             .map(|(i, s)| self.wanted(i, target, s, playing, playhead, quota))
             .collect();
+        let times: Vec<Option<Vec<Time>>> = wanted
+            .iter()
+            .map(|w| w.as_ref().map(|w| w.iter().map(|f| f.time).collect()))
+            .collect();
         let views = slots.views();
-        for v in &views {
-            if v.state == SlotState::Ready
-                && v.frame.epoch == epoch
-                && let Some(Some(w)) = wanted.get(v.frame.stream)
-                && !w.iter().any(|f| f.time == v.frame.time)
-            {
-                did |= slots.discard(v);
-            }
+        let free = to_free(&views, epoch, &times);
+        for v in views.iter().filter(|v| free.contains(&v.index)) {
+            did |= slots.discard(v);
         }
         let views = slots.views();
         let have = |i: usize, t: Time| {
@@ -936,6 +971,119 @@ fn fallback_for(e: &RenderError, from_copier: bool) -> Fallback {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Ready slot holding a frame another slot holds already is freed:
+    /// beside the Shown one (the slot was being shown while a pass read
+    /// the slots, so the pass didn't see it and uploaded the frame again),
+    /// or after a Ready one. Kept as wanted, it held the last free slot,
+    /// and the frame after it that a landing's preroll waited for never
+    /// came (a stress run's seed 738: shown 95 for both streams, Ready
+    /// 96, 96, 97 and a second 95, nothing free, the second stream's 97
+    /// in the cache). Frames of another open, or of a stream that wants
+    /// none yet, don't count as the same.
+    #[test]
+    fn a_frame_in_two_slots_frees_the_second() {
+        use spherecut_core::Rational;
+        let t = |k: i64| Time(Rational::from_integer(k));
+        let view = |index: usize, state: SlotState, stream: usize, epoch: u64, k: i64| SlotView {
+            index,
+            state,
+            word: index as u64,
+            frame: SlotFrame {
+                stream,
+                epoch,
+                time: t(k),
+                pts: k,
+                run: 1,
+                seq: k as u64,
+                duration: Some(Time(Rational::ONE)),
+            },
+        };
+        use SlotState::{Ready, Shown};
+        type Rule = fn(&[SlotView], u64, &[Option<Vec<Time>>]) -> Vec<usize>;
+        type Wanted = Vec<Option<Vec<Time>>>;
+        let rule = |to_free: Rule| -> Result<(), String> {
+            let both = |ks: &[i64]| Some(ks.iter().map(|&k| t(k)).collect::<Vec<_>>());
+            let cases: [(&str, Vec<SlotView>, Wanted, Vec<usize>); 5] = [
+                (
+                    "seed 738's slots",
+                    vec![
+                        view(0, Shown, 0, 1, 95),
+                        view(1, Shown, 1, 1, 95),
+                        view(2, Ready, 0, 1, 96),
+                        view(3, Ready, 1, 1, 96),
+                        view(4, Ready, 1, 1, 95),
+                        view(5, Ready, 0, 1, 97),
+                    ],
+                    vec![both(&[95, 96, 97]), both(&[95, 96, 97])],
+                    vec![4],
+                ),
+                (
+                    "two Ready slots of one frame",
+                    vec![
+                        view(0, Shown, 0, 1, 10),
+                        view(1, Ready, 0, 1, 11),
+                        view(2, Ready, 0, 1, 12),
+                        view(3, Ready, 0, 1, 11),
+                    ],
+                    vec![both(&[10, 11, 12])],
+                    vec![3],
+                ),
+                (
+                    "a frame its stream doesn't want",
+                    vec![view(0, Shown, 0, 1, 10), view(1, Ready, 0, 1, 9)],
+                    vec![both(&[10, 11, 12])],
+                    vec![1],
+                ),
+                (
+                    "the same time in another open or another stream",
+                    vec![
+                        view(0, Shown, 0, 1, 10),
+                        view(1, Ready, 0, 2, 10),
+                        view(2, Ready, 1, 1, 10),
+                    ],
+                    vec![both(&[10, 11]), both(&[10, 11])],
+                    vec![],
+                ),
+                (
+                    "a stream that wants none yet",
+                    vec![
+                        view(0, Ready, 0, 1, 20),
+                        view(1, Ready, 0, 1, 21),
+                        view(2, Ready, 0, 1, 20),
+                    ],
+                    vec![None],
+                    vec![2],
+                ),
+            ];
+            for (name, views, wanted, want) in cases {
+                let got = to_free(&views, 1, &wanted);
+                if got != want {
+                    return Err(format!("{name}: frees {got:?}, not {want:?}"));
+                }
+            }
+            Ok(())
+        };
+        rule(to_free).unwrap();
+        // Its control: the rule before, which freed only what a stream
+        // didn't want.
+        fn old(views: &[SlotView], epoch: u64, wanted: &[Option<Vec<Time>>]) -> Vec<usize> {
+            views
+                .iter()
+                .filter(|v| {
+                    v.state == SlotState::Ready
+                        && v.frame.epoch == epoch
+                        && wanted
+                            .get(v.frame.stream)
+                            .and_then(Option::as_ref)
+                            .is_some_and(|w| !w.contains(&v.frame.time))
+                })
+                .map(|v| v.index)
+                .collect()
+        }
+        let why = spherecut_testkit::control::must_fail("a frame's second slot kept", rule(old));
+        assert_eq!(why, "seed 738's slots: frees [], not [4]");
+    }
 
     #[test]
     fn only_the_slots_own_lack_of_memory_kills_it() {

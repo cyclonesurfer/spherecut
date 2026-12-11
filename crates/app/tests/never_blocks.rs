@@ -1,8 +1,10 @@
 //! The UI thread never waits, with the whole app (M1 plan section 8.6):
 //! its backend holds every open and decode until released, and the
 //! harness thread is marked, so any wait on it through `may_block` would
-//! panic. Each of 60 steps returns within 250 ms, a bound set by
-//! lavapipe's rendering that a hang or a wait on the decoder would pass;
+//! panic. Each of 60 steps returns within 250 ms, less the longest any
+//! of the process's threads waited to run meanwhile (DECISIONS D85), a
+//! bound set by lavapipe's rendering that a hang or a wait on the decoder
+//! would pass;
 //! the viewer says it is decoding meanwhile; released, the first frame
 //! shows within 30 steps. A camera's pair with the Stitch pane open,
 //! gated and then locked, and its edits, keep the same bound; and so
@@ -49,8 +51,92 @@ use spherecut_playback::PlayState;
 use spherecut_synth::fake::GatedBackend;
 use spherecut_testkit::control::must_fail;
 
-/// The most a step may take.
+/// The most a step may take, less the longest any thread waited to run
+/// meanwhile (`common::Stepped`).
 const STEP: Duration = Duration::from_millis(250);
+
+/// A step is judged by its wall time less the longest any of the
+/// process's threads waited to run meanwhile (DECISIONS D85), so that a
+/// box whose CPUs other work takes doesn't fail it, and a step that
+/// sleeps, waits on a lock or works on its own thread still does. The
+/// rows: a step of this binary's Stitch tab measured beside 12 busy loops
+/// on the 4-CPU cloud box, 317.5 ms of wall time, lavapipe's rasterizer
+/// threads waiting 120 to 149 ms each to run and the harness thread 100.6
+/// ms; a 300 ms sleep on the harness thread; a thread born during the
+/// step; one gone before its end; and a kernel with no statistics. Its
+/// control, the wall time alone, fails the measured step.
+#[test]
+fn a_step_is_judged_less_the_longest_wait_to_run() {
+    use std::collections::HashMap;
+    let ms = |m: f64| Duration::from_secs_f64(m / 1e3);
+    let waits = |rows: &[(u64, f64)]| -> HashMap<u64, Duration> {
+        rows.iter().map(|&(t, m)| (t, ms(m))).collect()
+    };
+    type Judge = fn(Duration, &HashMap<u64, Duration>, &HashMap<u64, Duration>) -> Duration;
+    let rule = |judge: Judge| -> Result<(), String> {
+        let cases = [
+            (
+                "the Stitch tab beside 12 busy loops",
+                ms(317.5),
+                waits(&[(1, 900.0), (2, 40.0), (3, 41.0), (4, 42.0)]),
+                waits(&[(1, 1000.6), (2, 188.9), (3, 185.5), (4, 173.0)]),
+                ms(168.6),
+            ),
+            (
+                "a 300 ms sleep",
+                ms(300.0),
+                waits(&[(1, 5.0)]),
+                waits(&[(1, 5.0)]),
+                ms(300.0),
+            ),
+            (
+                "a thread born meanwhile",
+                ms(260.0),
+                waits(&[]),
+                waits(&[(7, 50.0)]),
+                ms(210.0),
+            ),
+            (
+                "a thread gone meanwhile",
+                ms(260.0),
+                waits(&[(7, 50.0)]),
+                waits(&[]),
+                ms(260.0),
+            ),
+            (
+                "no statistics",
+                ms(200.0),
+                waits(&[]),
+                waits(&[]),
+                ms(200.0),
+            ),
+        ];
+        for (name, wall, before, after, want) in cases {
+            let got = judge(wall, &before, &after);
+            if got.abs_diff(want) > Duration::from_micros(1) {
+                return Err(format!("{name}: judged {got:?}, not {want:?}"));
+            }
+            if (got < STEP) != (want < STEP) {
+                return Err(format!("{name}: {got:?} against {STEP:?}"));
+            }
+        }
+        Ok(())
+    };
+    rule(|wall, before, after| {
+        common::Stepped {
+            wall,
+            waited: common::longest_wait(before, after),
+        }
+        .took()
+    })
+    .unwrap();
+    // Its control: the wall time alone.
+    let why = must_fail("the wall time alone", rule(|wall, _, _| wall));
+    assert!(
+        why.starts_with("the Stitch tab beside 12 busy loops: judged 317.5ms"),
+        "{why}"
+    );
+}
 
 /// A 60 Hz display's frame, between steps.
 const FRAME: Duration = Duration::from_micros(16_667);
@@ -72,11 +158,10 @@ fn the_app_never_waits_on_a_backend_that_never_answers() {
     let mut h = common::harness(SpherecutApp::new(parts), &rs, [960.0, 600.0], 1.0);
     let mut slowest = Duration::ZERO;
     for i in 0..60 {
-        let start = Instant::now();
-        h.step();
-        let took = start.elapsed();
+        let stepped = common::timed_step(&mut h);
+        let took = stepped.took();
         slowest = slowest.max(took);
-        assert!(took < STEP, "step {i} took {took:?}");
+        assert!(took < STEP, "step {i} took {stepped}");
         let s = &h.state().state;
         assert!(
             s.shown.is_none(),
@@ -101,10 +186,9 @@ fn the_app_never_waits_on_a_backend_that_never_answers() {
             steps <= 30,
             "no frame showed within 30 steps of the release"
         );
-        let start = Instant::now();
-        h.step();
-        let took = start.elapsed();
-        assert!(took < STEP, "step {steps} after the release took {took:?}");
+        let stepped = common::timed_step(&mut h);
+        let took = stepped.took();
+        assert!(took < STEP, "step {steps} after the release took {stepped}");
         common::pace(FRAME);
     }
     eprintln!("released: the first frame showed at step {steps}");
@@ -125,11 +209,10 @@ struct Clock {
 impl Clock {
     fn step(&mut self, h: &mut Harness<'_, SpherecutApp>, what: &str) {
         self.steps += 1;
-        let start = Instant::now();
-        h.step();
-        let took = start.elapsed();
+        let stepped = common::timed_step(h);
+        let took = stepped.took();
         self.slowest = self.slowest.max(took);
-        assert!(took < STEP, "{what}: step {} took {took:?}", self.steps);
+        assert!(took < STEP, "{what}: step {} took {stepped}", self.steps);
         common::pace(FRAME);
     }
 }

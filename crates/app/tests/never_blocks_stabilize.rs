@@ -55,11 +55,11 @@ fn the_app_never_waits_on_a_clips_motion() {
     h.state_mut().state.open(small.to_path_buf());
     let mut slowest = Duration::ZERO;
     let mut timed = |h: &mut Harness<'_, SpherecutApp>, what: &str| {
-        let start = Instant::now();
-        h.step();
-        let took = start.elapsed();
+        // Judged as wall time less the longest wait to run (D85).
+        let stepped = common::timed_step(h);
+        let took = stepped.took();
         slowest = slowest.max(took);
-        assert!(took < STEP, "{what}: a step took {took:?}");
+        assert!(took < STEP, "{what}: a step took {took:?} ({stepped:?})");
         common::pace(FRAME);
     };
     let began = Instant::now();

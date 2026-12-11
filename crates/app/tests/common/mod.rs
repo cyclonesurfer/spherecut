@@ -3,7 +3,7 @@
 
 #![allow(dead_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -1511,5 +1511,86 @@ pub fn insv_run_within(gpu: &spherecut_render::Gpu, args: &SmokeArgs, wait: Dura
                 _ => 0.0,
             },
         ),
+    }
+}
+
+/// How long each thread of this process has waited to run, by thread id:
+/// the run-queue wait of `/proc/self/task/<id>/schedstat`, which counts
+/// the time the kernel kept it runnable but off a CPU, and not a wait on
+/// a lock, a fence or a sleep. Empty where the kernel keeps no such
+/// statistics.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the kernel answers /proc from memory, and timed_step reads it outside the step it times"
+)]
+pub fn run_waits() -> HashMap<u64, Duration> {
+    let mut out = HashMap::new();
+    let Ok(dir) = std::fs::read_dir("/proc/self/task") else {
+        return out;
+    };
+    for e in dir.flatten() {
+        let Some(tid) = e.file_name().to_str().and_then(|t| t.parse().ok()) else {
+            continue;
+        };
+        let stat = std::fs::read_to_string(e.path().join("schedstat")).unwrap_or_default();
+        if let Some(ns) = stat.split_whitespace().nth(1).and_then(|n| n.parse().ok()) {
+            out.insert(tid, Duration::from_nanos(ns));
+        }
+    }
+    out
+}
+
+/// The longest any thread waited to run between `before` and `after`
+/// ([`run_waits`]): a thread born between them counts all of its wait,
+/// and one gone by `after` counts none.
+pub fn longest_wait(before: &HashMap<u64, Duration>, after: &HashMap<u64, Duration>) -> Duration {
+    after
+        .iter()
+        .map(|(tid, w)| w.saturating_sub(before.get(tid).copied().unwrap_or_default()))
+        .max()
+        .unwrap_or_default()
+}
+
+/// A step's wall time, and the longest any of the process's threads
+/// waited to run meanwhile.
+#[derive(Debug, Clone, Copy)]
+pub struct Stepped {
+    pub wall: Duration,
+    pub waited: Duration,
+}
+
+impl Stepped {
+    /// The step's time as the never_blocks tests judge it against their
+    /// bound (DECISIONS D85): its wall time less the longest wait to run
+    /// of any thread meanwhile. On a box whose CPUs other work takes,
+    /// lavapipe's rasterizer threads wait to run most of a slow step
+    /// while the harness thread waits on them; where nothing else runs,
+    /// the waits are near nothing and this is the wall time.
+    pub fn took(&self) -> Duration {
+        self.wall.saturating_sub(self.waited)
+    }
+}
+
+impl std::fmt::Display for Stepped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{:?} ({:?} less {:?} a thread waited to run)",
+            self.took(),
+            self.wall,
+            self.waited
+        )
+    }
+}
+
+/// One step of `h`, timed as [`Stepped`] says.
+pub fn timed_step(h: &mut Harness<'_, SpherecutApp>) -> Stepped {
+    let before = run_waits();
+    let start = Instant::now();
+    h.step();
+    let wall = start.elapsed();
+    Stepped {
+        wall,
+        waited: longest_wait(&before, &run_waits()),
     }
 }

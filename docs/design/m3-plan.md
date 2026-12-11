@@ -10,7 +10,7 @@ This plan starts from the verification draft and takes in what the judges named 
 two, with every error they found fixed. Where the judges disagreed, the choice and its evidence
 are given where the choice is made; Appendix B lists them. Tags: **[F]** checked on the code or
 the bytes, **[G]** a guess or proposal, **[C]** computed for this plan from Pat's V3 and V6
-numbers (section 3.4). Section 0 holds the amendments, items 1 to 18. Items 1 and 2, the fresh
+numbers (section 3.4). Section 0 holds the amendments, items 1 to 19. Items 1 and 2, the fresh
 review and the check of its fixes, are folded into the sections below; items 3 on override the
 sections they name, which keep their old text, marked [amendment N] where a reader would trip,
 except the places each item says it changed in place; an amendment wins where the two differ.
@@ -3220,6 +3220,32 @@ or find the symbol); an amendment's are at its own date.*
       the cloud box (166 binaries; `parity` alone 107 to 172 s); with D84's lines out, 543 s and
       556 s in two runs at the slice's tip.
     - **Changed in place.** The header's paragraph on section 0 (the items run 1 to 18).
+19. **What the playback liveness slice settled (2026-12-11; D85).** These override amendment 17's
+    Open and the places below, which are not rewritten. D85 holds the detail; where it says
+    otherwise, this item holds.
+    - **Steps and seeks in flight (9, the lock tests' mixed run).** A step or seek asked for while
+      another is on its way goes on from where that one lands (`Player::step`'s doc, unchanged).
+      The packed seeds 1381, 588 and 1149 that "never landed" were the runner's: `Mixed::lands`
+      took a frame up before the request landed for its landing. A request lands now only once
+      the player has stopped seeking, and the player's test of a step made during a keyframe seek
+      pins the rule.
+    - **The start-wait flake (9, the preroll).** Two engine bugs, each with a test that failed
+      first: a seek that decoded kept the `resume` an earlier request the cache answered had set,
+      so the worker went on from an old run's end (`worker.rs`); and a frame the uploader missed in
+      a view and uploaded again kept its second Ready slot, which a full ring's preroll needed
+      (`upload.rs`'s `to_free` frees it). The mixed run gains a play pressed while a seek is on its
+      way (one action in seven), the case both needed; 1,600 seeds on 4 players failed 2 of 4 runs
+      before and 0 of 6 after.
+    - **never_blocks' first-pass failures (13.5, the app's tests).** Not the app: under 12 busy
+      loops on 4 CPUs lavapipe's rasterizer threads waited 94 to 196 ms to run in a step. Each timed
+      window step is now its wall time less the longest any thread waited to run meanwhile, under
+      the same 250 ms (D34's rule for playback's `never_blocks`, over every thread); all eight
+      binaries pass beside 12 busy loops, and a planted 300 ms stall still fails.
+    - **Still open from amendment 17's Open.** Everything but the three entries above. The lock
+      suite's three older flakes stay as PROGRESS records them (the pacing test, the shrinking
+      budget's resync, the pacing rule's frozen run): 4 failures in this slice's 120 suite runs,
+      none of them a start wait.
+    - **Changed in place.** The header's paragraph on section 0 (the items run 1 to 19).
 
 ## 1. Summary
 

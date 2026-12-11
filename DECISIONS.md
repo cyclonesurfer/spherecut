@@ -9,7 +9,7 @@ came before some of them. M3's plan reserves D60 to D76 for M3's slices
 (`docs/design/m3-plan.md`, section 23), so a number there with no
 heading belongs to a slice not yet built (D74 to D76); D69 came from
 M3.11, D71 and D80 from M3.14, D72 from M3.15, D73 from M3.16, D77 from M3.8, D78 from the review-fix slice, D79 from the
-VA-API stall slice, D81 to D83 from the restart of 2026-12-10, and D84 from the tiering slice. M4's plan takes D100 upward (`docs/design/m4-plan.md`,
+VA-API stall slice, D81 to D83 from the restart of 2026-12-10, D84 from the tiering slice, and D85 from the playback liveness slice. M4's plan takes D100 upward (`docs/design/m4-plan.md`,
 section 13), while M3 keeps D80 to D99. Superseded
 entries stay and say so.
 
@@ -96,6 +96,7 @@ Index:
 - D82. Pat's choices of 2026-12-10: a personal 0.1, CI on push, Tier 1 by cost, merges with odin's rows owed, the working defaults kept
 - D83. wgpu names no objects: the Vulkan loader's lookup raced on odin
 - D84. Tier 1 by cost: the everyday check holds Tier 1 to a total, and its slowest tests run before merges
+- D85. Playback's liveness: a request in flight is followed from where it lands, a decoded seek forgets the cache's resume, a frame's second slot is freed, and never_blocks judges a step less the wait to run
 - D100. M4's maths in a crate of its own, and the IMU read by our own code
 - D101. Frames: body, rig, world and display, and the stabilisation rotation
 - D102. Gravity fusion: forward and backward, tilt only, trusted adaptively
@@ -6082,6 +6083,10 @@ Where this differs from the plan:
   - The guard makes a wait on a lock, a channel or a join on the marked
     thread a panic anyway, so the times are there to catch work that
     grows, not waits.
+  - *2026-12-11 (D85):* the app's `never_blocks` binaries judge each
+    window step the same way against their 250 ms, less the longest wait
+    to run of any of the process's threads, since a window step waits on
+    lavapipe's rasterizer threads, not only its own.
 
 Why: as the plan's D32 says. PLAN requires that the UI never block and
 that the cache be bounded and configurable. An egui-free crate is what
@@ -16133,6 +16138,119 @@ happened (if GitHub's runner sums Tier 1 well past this box, measure
 there and set the total from both); a new machine for the check, or
 CI's runner changing size (measure again); or the heavy set growing
 past what a merge can wait for, which would want a third tier.
+
+## D85. Playback's liveness: a request in flight is followed from where it lands, a decoded seek forgets the cache's resume, a frame's second slot is freed, and never_blocks judges a step less the wait to run
+
+*2026-12-11, the playback liveness slice, the second week of the order
+proposed with Pat's choices of 2026-12-10 (D82). Settles three entries
+of M3 plan amendment 17's Open; beside D34 (the engine and
+`never_blocks`' bound) and D67 (frame-locked pairs). M3 plan amendment
+19.*
+
+What, in four parts.
+
+1. **Steps and seeks in flight (the "never landed" ruling).** A step or
+   seek asked for while another is on its way goes on from where that
+   one lands, as `Player::step`'s doc has said since D34: a step's
+   frames add to the one in flight, and a seek's frame is found as the
+   seek finds it. The player was right; the lock tests' runner wasn't.
+   `Mixed::lands` returned at the first present that showed the wanted
+   frames, which under load could be a frame up before the request
+   landed (a keyframe seek's keyframe already on screen), so the next
+   action's wanted frames, worked out from it, were never shown (packed
+   seeds 1381, 588 and 1149). A request now lands only once the player
+   has stopped seeking. The player's test
+   `a_step_during_a_keyframe_seek_goes_on_from_where_the_seek_lands`
+   pins the rule: a step of 3 made while a keyframe seek to 115 is held
+   off shows 118, not 115 from the 112 on screen.
+2. **A decoded seek forgets the cache's resume** (`worker.rs`). A seek
+   or step the cache answers leaves `resume` set, so that decoding goes
+   on from the end of the run it found. A seek that then moved the
+   decoder kept it, and the worker's next go-ahead put the decoder back
+   at the old run's end, away from the frames after the landing, which
+   a play pressed during the seek waits for (its preroll): "a play's
+   clock never started in 500ms". A seek that decodes now clears it.
+   Test: `a_seek_decoded_after_a_step_the_cache_answered_goes_on_from_its_own_landing`
+   ("frame 61 in the cache never came" before the fix).
+3. **A frame's second slot is freed** (`upload.rs`, `to_free`). The
+   slot ring's `view` drops a slot whose state word moves while it is
+   read (the presenter's Ready to Shown), so the uploader can miss a
+   frame it holds and upload it again. The second Ready copy of a
+   frame a stream still wants was never freed, and on a full ring it
+   held the slot the preroll needed: the same "clock never started",
+   with every slot full. The upload pass now frees a Ready slot of the
+   epoch whose frame another slot holds Shown, or Ready at an earlier
+   place, beside the frames no stream wants. Test:
+   `a_frame_in_two_slots_frees_the_second`, from seed 738's slots; its
+   control is the old rule ("frees [], not [4]").
+4. **`never_blocks` judges a step less the longest wait to run** (the
+   app's tests, `common::timed_step`). Each timed step of the app's
+   seven `never_blocks` binaries is its wall time less the longest any
+   of the process's threads waited to run meanwhile, the run-queue
+   wait of `/proc/self/task/<tid>/schedstat` (a thread begun meanwhile
+   counts all its wait, one gone counts none), and must be under
+   `STEP`, 250 ms, as before. A failure prints the wall time and the
+   wait taken off. This is D34's rule for playback's `never_blocks`
+   (its iterations less their own thread's wait), taken to every
+   thread, since a window step waits on lavapipe's rasterizer threads
+   through a fence, which no run-queue wait of its own shows.
+
+The lock tests' mixed run gains a play pressed while a seek is on its
+way, the case both bugs needed.
+
+Measured on the 4-core cloud box:
+- **Start wait.** A stress run of the mixed run with that arm on 4
+  players over 1,600 seeds failed 2 of 4 runs before the fixes (packed
+  seed 1187, mismatched seed 738) and none of 6 after (packed and
+  mismatched, about 32 s each). The lock suite (38 tests) failed in 1 of
+  60 runs alone and 3 of 60 beside two busy loops, every failure one of
+  the three flakes PROGRESS already lists (the pacing rule's frozen run
+  once; the shrinking budget's resync twice; the pacing test once), and
+  none a start wait or a step that never landed.
+- **never_blocks.** Beside 4 busy loops all eight binaries passed twice.
+  Beside 12, three failed at 274 to 312 ms a step: `never_blocks` (the
+  Stitch tab, a play across a clip's end, the step after the release),
+  `never_blocks_camera` (Edit) and `never_blocks_refused` (the export
+  window). In the slow steps traced, lavapipe's rasterizer threads (two
+  sets of four, `llvmpipe-N`) each used 20 to 50 ms of CPU and waited 94
+  to 196 ms to run. In the slowest, the Stitch tab's first step, 317.5
+  ms of wall time, the harness thread used 25.9 ms and waited 100.6 ms,
+  the longest wait was a rasterizer's 148.9 ms, and the process's
+  threads used 400.6 ms and waited 1,869 ms between them. Judged by D85
+  that step is 168.6 ms. After:
+  all eight binaries passed twice each beside 12 busy loops, and a
+  300 ms sleep planted in the timed step still failed ("the Stitch tab:
+  step 1 took 433ms (523ms less 90ms a thread waited to run)").
+
+Why: amendment 17 asked for the start wait and the steps in flight to
+be read as questions about the engine, not timing noise, and two of
+the three were engine bugs a person would meet (a play pressed during
+a seek that never starts). The never_blocks failures weren't: the box
+was starving the software GPU, which runs on the CPU, and a bound that
+reads wall time alone fails a fast app on a busy machine. Taking off
+the longest single wait, not the sum, keeps the bound strict: it never
+takes off more than one thread spent off a CPU, on a quiet box it takes
+off nothing, and a stall of the app's own still fails.
+
+Considered: a ruling that steps in flight compose from the frame shown
+(rejected: the player's documented rule, the one a person pressing a
+key twice expects, and the runner was the side that guessed); freeing
+duplicates in `SlotRing::view` by reading again until the word holds
+(rejected: the view is lock-free by design (D34) and the uploader's
+pass is where the slots are freed); for never_blocks, the harness
+thread's own wait (rejected: the step's time is a fence wait on
+lavapipe's threads, so it took 100.6 of the 317.5 ms off and left steps
+over the bound), the sum of every thread's wait (rejected: 1,869 ms in
+one step would excuse any stall), a larger `STEP` (rejected: it loosens
+the bound on every machine for a slow one), and moving the binaries to
+the heavy set (rejected: they guard the rule most changes to the app
+can break, and the failures came from load, which merges see too).
+
+Revisit if: a lock test fails with a start wait or a step that never
+landed again (the failure prints each slot and the cache's runs); a
+never_blocks step fails with a small wait taken off (look at the step:
+the app waited); or the remaining three lock flakes, which this slice
+left as they were, fail more often than PROGRESS records.
 
 ## D100. M4's maths in a crate of its own, and the IMU read by our own code
 
