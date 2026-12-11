@@ -945,8 +945,9 @@ fn copy_refusal_says_ambix_is_encoded_again_when_it_turns() {
 /// The old call counts the output's orientation (M4.9 docs fix round): a
 /// 360 export at yaw 90 turns the picture whether or not the media has a
 /// stabiliser, so `run` and `planned` encode its ambiX again and the
-/// window's Copy must say so. Only the stabiliser half waits for the app's
-/// move to `copy_refusal_turning`. Control: the identity still copies.
+/// window's Copy must say so; the stabiliser half is
+/// `copy_refusal_turning`'s, which the app asks. Control: the identity
+/// still copies.
 #[test]
 fn copy_refusal_counts_the_outputs_orientation() {
     let src = source("audio-ambix-tones", Audio::AmbiXTones);

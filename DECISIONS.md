@@ -16430,9 +16430,10 @@ inside `Plan` (it would cost `Plan` its `Eq` and every test that
 compares plans). `copy_refusal`, the export window's Copy offer,
 counts the output's orientation (`turns(output, || false)`), so an
 oriented 360 export of ambiX greys Copy as M2 and M3's window did not
-need to. Known gap: it doesn't know the media's stabiliser, so for a
-stabilised clip under the identity it still offers Copy, until the
-window moves to `copy_refusal_turning` after M3.13's merge.
+need to. It doesn't know the media's stabiliser, so the window asks
+`copy_refusal_turning` since main's merge into `m4/app` (2026-12-11),
+told whether the media's block gives a stabiliser as the run decides
+it, and asks again when the output's orientation or the block changes.
 
 ## D112. `analyze telemetry`: the IMU in buckets and events at look's times, from one read
 

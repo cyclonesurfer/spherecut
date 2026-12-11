@@ -10260,12 +10260,10 @@ each slice's merge sweeps the list.
   M4.9 and no loudness until M6. MCP 2026-07-28 isn't served; Claude Code falls back to
   2025-11-25 (D44). (as of 2026-12-01)
 - M4.9 (`m4/app`, plan amendment 4): the export window's audio offer
-  still asks `copy_refusal`, which counts the output's orientation (an
-  oriented 360 export of ambiX greys Copy) but doesn't know the media's
-  stabiliser, so for a stabilised clip with ambiX sound under the
-  identity it can offer Copy while the export encodes the sound again
-  (`audio_encoded`); the window's call moves to `copy_refusal_turning`
-  once M3.13, which owns that file, has merged. `analyze telemetry`
+  asks `copy_refusal_turning` since main's merge (2026-12-11), told the
+  media's stabiliser as the run finds it, so a stabilised clip's ambiX
+  is no longer offered as Copy while the export encodes it again.
+  `analyze telemetry`
   lists each crossing of 0.5 g or 1.5 g as an event, so a knock's
   ringing fills the list (take 010: 59 events, eighteen of the twenty
   listed within 0.15 s); whether to merge close spans is for

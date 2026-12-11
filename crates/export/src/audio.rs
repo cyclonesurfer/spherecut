@@ -189,9 +189,7 @@ impl Plan {
 /// picture, so its ambiX is encoded again) but assumes the media has no
 /// stabiliser; [`copy_refusal_turning`] is the same answer told the whole
 /// of `turns`, so the window agrees with `planned` and the run (M4.9
-/// design 5.5). The app's export window keeps this call until it moves
-/// over (M3.13 owns that window), so until then only a stabilised clip's
-/// Copy is offered when the export will encode.
+/// design 5.5), and the app's export window asks that one.
 pub fn copy_refusal(path: &Path, output: &Output) -> Option<String> {
     copy_refusal_turning(path, output, turns(output, || false))
 }

@@ -36,7 +36,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use spherecut_core::project::{AudioChoice, Codec, Edit, EncoderChoice, Output, Project, Quality};
+use spherecut_core::project::{
+    AudioChoice, Codec, Edit, EncoderChoice, Orientation, Output, Project, Quality, Stabilize,
+};
 use spherecut_core::time::Time;
 use spherecut_export::source::{Refusal, lock_field, refusal};
 use spherecut_export::{Export, ExportError, ExportJob, Pace, Progress, Report};
@@ -106,7 +108,9 @@ pub struct ExportUi {
     pub name: String,
     pub span: Span,
     /// Whether the clip's audio can be copied into the output, and why
-    /// not: for the media file and the output kind it was asked for.
+    /// not: for the media file, the output kind and what turns the
+    /// picture (a 360 output's orientation and the media's
+    /// stabilisation) it was asked for.
     audio: Option<AudioCheck>,
     /// An export refused for a file at its output: the "Replace it?"
     /// window, and the project it would export.
@@ -128,6 +132,10 @@ pub struct ExportUi {
 struct AudioCheck {
     media: PathBuf,
     sphere: bool,
+    /// What may turn a 360 output's picture, and so its ambiX: the
+    /// output's orientation and the media's stabilisation (M4.9 design
+    /// 5.5); `None` for a flat output, which turns no ambiX.
+    turn: Option<(Orientation, Stabilize)>,
     state: Check,
 }
 
@@ -741,10 +749,14 @@ fn check_audio(s: &mut AppState) {
     };
     let output = doc.project.the_sequence().output;
     let sphere = matches!(output, Output::Equirect { .. });
+    let turn = match output {
+        Output::Equirect { orientation, .. } => Some((orientation, media.stabilize.clone())),
+        Output::Flat { .. } => None,
+    };
     if s.export
         .audio
         .as_ref()
-        .is_some_and(|a| a.media == media.path && a.sphere == sphere)
+        .is_some_and(|a| a.media == media.path && a.sphere == sphere && a.turn == turn)
     {
         return;
     }
@@ -756,11 +768,26 @@ fn check_audio(s: &mut AppState) {
         s.export.threads.keep(job);
     }
     let path = media.path.clone();
+    let stabilised = media.clone();
     s.export.audio = Some(AudioCheck {
         media: path.clone(),
         sphere,
+        turn,
         state: Check::Running(Job::spawn("export-audio", move || {
-            spherecut_export::copy_refusal(&path, &output)
+            // Whether the export turns the picture, as `planned` and the
+            // run decide it: a 360 output's orientation, or a stabiliser
+            // the media's block gives (which may read its IMU: on the
+            // job, never the UI thread).
+            let turns = match output {
+                Output::Equirect { orientation, .. } => {
+                    orientation != Orientation::IDENTITY
+                        || spherecut_export::stabilize::applied(&stabilised)
+                            .stab
+                            .is_some()
+                }
+                Output::Flat { .. } => false,
+            };
+            spherecut_export::copy_refusal_turning(&path, &output, turns)
         })),
     });
 }
