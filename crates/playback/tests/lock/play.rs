@@ -21,7 +21,7 @@ use spherecut_media::backend::SeekMode;
 use spherecut_playback::lock::field;
 use spherecut_playback::{
     CacheBudget, Counter, DecoderPreference, LockSpec, LockStatus, LockTest, PREROLL_FRAMES,
-    Player, PlayerConfig, PlayerEvent, Presented, ShownFrame, SlotFrame,
+    PlayState, Player, PlayerConfig, PlayerEvent, Presented, ShownFrame, SlotFrame,
 };
 use spherecut_render::readback::read_texture;
 use spherecut_testkit::control::must_fail;
@@ -280,6 +280,41 @@ impl Mismatches {
     }
 }
 
+/// What `player`'s slots and cache hold, for a check's failure: each
+/// live slot's state and frame (stream, index, run and place in it), and
+/// each stream's frames held, by index, each run's frames as a range.
+fn held_by(player: &Player) -> String {
+    let slots: Vec<String> = player
+        .slots()
+        .views()
+        .iter()
+        .map(|v| {
+            let f = v.frame;
+            format!(
+                "{:?} s{} #{} r{}:{}",
+                v.state,
+                f.stream,
+                frame_of(f.time),
+                f.run,
+                f.seq
+            )
+        })
+        .collect();
+    let mut runs: Vec<(usize, u64, i64, i64)> = Vec::new();
+    for (s, f) in player.cache().held() {
+        let k = frame_of(f.time);
+        match runs.last_mut() {
+            Some(r) if r.0 == s && r.1 == f.run && r.3 + 1 == k => r.3 = k,
+            _ => runs.push((s, f.run, k, k)),
+        }
+    }
+    let cache: Vec<String> = runs
+        .iter()
+        .map(|(s, run, a, b)| format!("s{s} r{run} #{a}..={b}"))
+        .collect();
+    format!("slots [{}], cache [{}]", slots.join(", "), cache.join(", "))
+}
+
 /// What the scoped thread `run` returned, or its panic, passed on.
 fn joined<T>(run: ScopedJoinHandle<'_, T>) -> T {
     run.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
@@ -335,22 +370,30 @@ struct Mixed<'a> {
 }
 
 impl Mixed<'_> {
-    /// Present until both lenses show frames that `want` takes (by pts),
-    /// failing after `WAIT` with `what` and the player's state.
+    /// Present until the request on its way has landed and both lenses
+    /// show frames that `want` takes (by pts), failing after `WAIT` with
+    /// `what` and the player's state. Frames `want` takes shown before
+    /// the request lands aren't its landing: a keyframe seek's keyframe
+    /// already on screen, or a step's end it can't pass. An action made
+    /// then would go on from where the request lands, not from them
+    /// (`Player::step`), which the next action's want can't know.
     fn lands(&mut self, what: &str, want: impl Fn([i64; 2]) -> bool) {
         let began = Instant::now();
         loop {
             let p = self.seen.present(self.player);
-            if p.and_then(|p| <[i64; 2]>::try_from(pts(&p)).ok())
-                .is_some_and(&want)
+            let on_its_way = self.player.snapshot().state == PlayState::Seeking;
+            if !on_its_way
+                && p.and_then(|p| <[i64; 2]>::try_from(pts(&p)).ok())
+                    .is_some_and(&want)
             {
                 return;
             }
             assert!(
                 began.elapsed() < WAIT,
-                "seed {}: {what} never landed: showing {:?}, {:?}",
+                "seed {}: {what} never landed: showing {:?}; {}: {:?}",
                 self.seed,
                 self.seen.shown,
+                held_by(self.player),
                 snapshot(self.player)
             );
             std::thread::sleep(ms(1));
@@ -415,8 +458,9 @@ impl Mixed<'_> {
             }
             if follow && started.is_none() && began.elapsed() >= FROZEN {
                 return Err(format!(
-                    "a play's clock never started in {FROZEN:?}, showing {:?}: {:?}",
+                    "a play's clock never started in {FROZEN:?}, showing {:?}; {}: {:?}",
                     self.seen.shown,
+                    held_by(self.player),
                     snapshot(self.player)
                 ));
             }
@@ -527,9 +571,9 @@ impl Mixed<'_> {
     }
 
     /// The seed's run: open with lens 1 held at frame 1, the seek forward
-    /// while lens 0 leads, then [`ACTIONS`] random seeks, steps, plays and
-    /// pauses, the plays at a frame every 1, 2 or 4 ms, followed only
-    /// when the open locked.
+    /// while lens 0 leads, then [`ACTIONS`] random seeks, steps, plays,
+    /// plays pressed while a seek is on its way and pauses, the plays at a
+    /// frame every 1, 2 or 4 ms, followed only when the open locked.
     fn run(&mut self, lock: Option<LockSpec>) {
         let mut rng = Rng(self.seed);
         self.hold.release(1);
@@ -538,7 +582,7 @@ impl Mixed<'_> {
         let follow = status == Some(LockStatus::Locked);
         self.lead(&mut rng);
         for _ in 0..ACTIONS {
-            match rng.within(0, 6) {
+            match rng.within(0, 7) {
                 0 => self.seek(rng.within(0, MIXED_FRAMES), SeekMode::Exact),
                 1 => self.seek(rng.within(0, MIXED_FRAMES), SeekMode::Keyframe),
                 2 => {
@@ -546,6 +590,21 @@ impl Mixed<'_> {
                     self.step(if rng.within(0, 2) == 0 { n } else { -n });
                 }
                 3 | 4 => {
+                    let period = ms(1 << rng.within(0, 3));
+                    self.play(rng.within(4, 12), period, follow);
+                }
+                6 => {
+                    // Play pressed while a seek is on its way: the play
+                    // waits for its landing's frames (a preroll), from
+                    // which both stale resumes and a frame uploaded twice
+                    // kept it waiting past FROZEN (amendment 19).
+                    let k = rng.within(0, MIXED_FRAMES);
+                    let mode = if rng.within(0, 2) == 0 {
+                        SeekMode::Exact
+                    } else {
+                        SeekMode::Keyframe
+                    };
+                    self.player.seek(at(k), mode);
                     let period = ms(1 << rng.within(0, 3));
                     self.play(rng.within(4, 12), period, follow);
                 }
@@ -560,12 +619,13 @@ impl Mixed<'_> {
 }
 
 /// Lens 1 2.5 to 3 times slower than lens 0, jittered, 64 seeds of
-/// random seeks, plays, steps, pauses and rates: at every present both
-/// slots are read back and hold the same frame, the one their tags name,
-/// after every seek and step both lenses land within `WAIT`, and every
-/// play's pair follows its clock ([`Mixed::played`]). Its control, the
-/// same run through `open_streams`, counts mismatches by tag and by
-/// content; the plays' controls hold lens 1 back as a play begins.
+/// random seeks, plays (some pressed while a seek is on its way), steps,
+/// pauses and rates: at every present both slots are read back and hold
+/// the same frame, the one their tags name, after every seek and step
+/// both lenses land within `WAIT`, and every play's pair follows its
+/// clock ([`Mixed::played`]). Its control, the same run through
+/// `open_streams`, counts mismatches by tag and by content; the plays'
+/// controls hold lens 1 back as a play begins.
 #[test]
 fn a_locked_pair_never_shows_mismatched_frames() {
     let _alone = alone();

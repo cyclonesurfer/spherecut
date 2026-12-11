@@ -2629,6 +2629,177 @@ mod tests {
     }
 
     #[test]
+    fn a_step_during_a_keyframe_seek_goes_on_from_where_the_seek_lands() {
+        use spherecut_core::blocking::{OnBlock, mark_ui_thread_with, unmark_ui_thread};
+        use spherecut_core::{FrameRate, ManualClock};
+        use spherecut_synth::fake::{SyntheticBackend, SyntheticClip};
+
+        // Keyframe 112 on screen and 115 in the cache, with the frame
+        // after it: a keyframe seek to 115 lands on 115, from the cache,
+        // and a step of 3 made before it lands goes on from there, to 118,
+        // not from 112 on screen, which a keyframe seek to 115 would
+        // decode from. With the cache's lock taken, as a busy thread takes
+        // it, the seek can't land before the step, and 112 stays up
+        // meanwhile: the lock tests' mixed run took it for the seek's
+        // landing and wanted 115 ("never landed").
+        let rate = FrameRate::FPS_30;
+        let at = |k: i64| rate.frame_to_time(k).expect("a frame time");
+        let gpu = spherecut_render::Gpu::headless(&spherecut_render::AdapterChoice::Cpu)
+            .expect("lavapipe");
+        let backend = SyntheticBackend::new(SyntheticClip {
+            frames: 240,
+            frame_cost: Duration::from_millis(1),
+            ..SyntheticClip::default()
+        });
+        let clock = Arc::new(ManualClock::new(rate.frame_duration()));
+        let parts = PlayerParts::new(Arc::new(backend), gpu, clock);
+        let config = PlayerConfig {
+            decoder: DecoderPreference::Software,
+            ..PlayerConfig::default()
+        };
+        let player = Player::new(parts, config).expect("a player");
+        player.open("clip.synthetic".into());
+        let wait = |what: &str, done: &dyn Fn() -> bool| {
+            let start = Instant::now();
+            while !done() {
+                assert!(
+                    start.elapsed() < Duration::from_secs(20),
+                    "{what} never came: {:?}",
+                    player.snapshot()
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let shows = |k: i64| {
+            wait(&format!("frame {k}"), &|| {
+                let shown = player
+                    .present(Instant::now())
+                    .map(|p| p.frames[0].frame.pts);
+                shown == Some(k) && player.snapshot().state == PlayState::Paused
+            });
+        };
+        shows(0);
+        player.seek(at(112), SeekMode::Exact);
+        shows(112);
+        // The cache can tell 115 is the frame shown at its time once it
+        // holds 116 linked after it; till then the seek lands on 112.
+        wait("frame 115 in the cache", &|| {
+            player
+                .cache()
+                .frame_at(0, at(115))
+                .is_some_and(|f| f.time == at(115))
+        });
+        let (shown, state) = {
+            let _held = player.cache().hold_lock();
+            mark_ui_thread_with(OnBlock::Panic);
+            player.seek(at(115), SeekMode::Keyframe);
+            let shown = player
+                .present(Instant::now())
+                .map(|p| p.frames[0].frame.pts);
+            let state = player.snapshot().state;
+            player.step(3);
+            unmark_ui_thread();
+            (shown, state)
+        };
+        assert_eq!((shown, state), (Some(112), PlayState::Seeking));
+        shows(118);
+        join(player);
+    }
+
+    #[test]
+    fn a_seek_decoded_after_a_step_the_cache_answered_goes_on_from_its_own_landing() {
+        use spherecut_core::{FrameRate, ManualClock};
+        use spherecut_synth::fake::{SyntheticBackend, SyntheticClip};
+
+        // A step the cache answers leaves decoding to go on from the end
+        // of the run it found. A seek that came while the step landed,
+        // decoded before the worker went on, goes on from its own landing:
+        // the lock tests' plays asked for during a seek found a lens's
+        // worker gone on from an old run's end instead, and the frames
+        // after the landing never decoded ("a play's clock never
+        // started"). The step lands on 103 of the run from 100 to 129,
+        // the clip's last frame, and the seek to 60 after it finds nothing
+        // held (the open's frames end at 31): gone on from 129, the worker
+        // would find the end and stop, and 61 never come.
+        let rate = FrameRate::FPS_30;
+        let at = |k: i64| rate.frame_to_time(k).expect("a frame time");
+        let gpu = spherecut_render::Gpu::headless(&spherecut_render::AdapterChoice::Cpu)
+            .expect("lavapipe");
+        let backend = SyntheticBackend::new(SyntheticClip {
+            frames: 130,
+            frame_cost: Duration::from_millis(1),
+            ..SyntheticClip::default()
+        });
+        let clock = Arc::new(ManualClock::new(rate.frame_duration()));
+        let parts = PlayerParts::new(Arc::new(backend), gpu, clock);
+        let config = PlayerConfig {
+            decoder: DecoderPreference::Software,
+            ..PlayerConfig::default()
+        };
+        let player = Player::new(parts, config).expect("a player");
+        player.open("clip.synthetic".into());
+        let wait = |what: &str, done: &dyn Fn() -> bool| {
+            let start = Instant::now();
+            while !done() {
+                assert!(
+                    start.elapsed() < Duration::from_secs(20),
+                    "{what} never came: {:?}",
+                    player.snapshot()
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let shows = |k: i64| {
+            wait(&format!("frame {k}"), &|| {
+                let shown = player
+                    .present(Instant::now())
+                    .map(|p| p.frames[0].frame.pts);
+                shown == Some(k) && player.snapshot().state == PlayState::Paused
+            });
+        };
+        let stream = || player.snapshot().streams.first().cloned();
+        shows(0);
+        player.seek(at(100), SeekMode::Exact);
+        shows(100);
+        // Decoded on to the clip's end, and idle there.
+        wait("frames 100 to 129 in the cache", &|| {
+            player.cache().get(0, at(129)).is_some()
+                && stream().is_some_and(|s| s.newest == Some(at(129)))
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        let started = stream().map_or(0, |s| s.seeks.started);
+        // The step's worker held at the cache's lock once it has started,
+        // then at the status's, which its landing takes last, until the
+        // seek is asked for.
+        let status = player.shared.status();
+        player.step(3);
+        let cache = player.cache().hold_lock();
+        drop(status);
+        wait("the step's start", &|| {
+            stream().is_some_and(|s| s.seeks.started > started)
+        });
+        let status = player.shared.status();
+        drop(cache);
+        wait("the step's playhead at 103", &|| {
+            player.cache().stats().playhead == at(103)
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        player.seek(at(60), SeekMode::Exact);
+        drop(status);
+        shows(60);
+        wait("frame 61 in the cache", &|| {
+            player.cache().get(0, at(61)).is_some()
+        });
+        let seeks = stream().map(|s| s.seeks);
+        assert_eq!(
+            seeks.map(|s| (s.started, s.decoded, s.from_cache)),
+            Some((started + 2, 3, 0)),
+            "the step started, and the seek to 60 decoded: {seeks:?}"
+        );
+        join(player);
+    }
+
+    #[test]
     fn zero_copy_is_vulkan_unless_a_1_or_a_0_says_otherwise() {
         let env = |v: Option<&'static str>| {
             move |k: &str| {

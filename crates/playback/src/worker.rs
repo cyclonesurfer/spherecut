@@ -709,6 +709,9 @@ impl Worker {
             self.resume = Some(f.time);
             return Ok(());
         }
+        // The decoder moves: decoding goes on from where it lands, not
+        // from the end of a run an earlier request found in the cache.
+        self.resume = None;
         self.end_catch_up(dec);
         let outcome = dec.seek(at, mode, token);
         self.take_events(dec);
