@@ -43,7 +43,7 @@ use spherecut_core::fs::is_temp_name;
 use spherecut_core::project::{
     CalibSnapshot, Camera, Caps, DualFisheye, Edit, EditError, Fingerprint, Gains, History,
     INITIAL_VIEW, Media, MediaId, MediaVideo, Origin, ProfileRef, Project, RawStrings, Source,
-    file,
+    Stabilize, file,
 };
 use spherecut_core::{FrameRate, Time};
 use spherecut_sphere::DQuat;
@@ -199,6 +199,7 @@ fn suite_media() -> Media {
         },
         source: Source::DualFisheye(Box::new(suite_source())),
         caps: Caps::default(),
+        stabilize: Stabilize::default(),
     }
 }
 

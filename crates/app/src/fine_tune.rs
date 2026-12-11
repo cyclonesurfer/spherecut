@@ -1650,7 +1650,7 @@ mod tests {
     /// decodes it), its history keeping at most `limit` steps.
     fn camera_app(name: &str, limit: usize) -> SpherecutApp {
         use spherecut_core::project::{
-            Caps, Fingerprint, History, Media, MediaId, MediaVideo, Source,
+            Caps, Fingerprint, History, Media, MediaId, MediaVideo, Source, Stabilize,
         };
         use spherecut_core::{FrameRate, Time};
         use spherecut_media::project::camera_source;
@@ -1687,6 +1687,7 @@ mod tests {
             },
             source: Source::DualFisheye(Box::new(camera)),
             caps: Caps::default(),
+            stabilize: Stabilize::default(),
         };
         let mut doc = Doc::untitled(media, crate::doc::INITIAL_VIEW).unwrap();
         doc.history = History::with_limit(limit);
