@@ -9,7 +9,7 @@ came before some of them. M3's plan reserves D60 to D76 for M3's slices
 (`docs/design/m3-plan.md`, section 23), so a number there with no
 heading belongs to a slice not yet built (D74 to D76); D69 came from
 M3.11, D71 and D80 from M3.14, D72 from M3.15, D73 from M3.16, D77 from M3.8, D78 from the review-fix slice, D79 from the
-VA-API stall slice, and D81 to D83 from the restart of 2026-12-10. M4's plan takes D100 upward (`docs/design/m4-plan.md`,
+VA-API stall slice, D81 to D83 from the restart of 2026-12-10, and D84 from the tiering slice. M4's plan takes D100 upward (`docs/design/m4-plan.md`,
 section 13), while M3 keeps D80 to D99. Superseded
 entries stay and say so.
 
@@ -95,6 +95,7 @@ Index:
 - D81. AMD's VA-API encoders left alone: exports encode in software there
 - D82. Pat's choices of 2026-12-10: a personal 0.1, CI on push, Tier 1 by cost, merges with odin's rows owed, the working defaults kept
 - D83. wgpu names no objects: the Vulkan loader's lookup raced on odin
+- D84. Tier 1 by cost: the everyday check holds Tier 1 to a total, and its slowest tests run before merges
 - D100. M4's maths in a crate of its own, and the IMU read by our own code
 - D101. Frames: body, rig, world and display, and the stabilisation rotation
 - D102. Gravity fusion: forward and backward, tilt only, trusted adaptively
@@ -16029,6 +16030,80 @@ Revisit if: a later vulkan-loader takes the lookup's race out (run the
 wgpu-hal's `Instance::from_raw` and `Adapter::open` again for the one
 extension the callback takes out); or someone needs object names in a
 capture often enough to want them by default.
+
+## D84. Tier 1 by cost: the everyday check holds Tier 1 to a total, and its slowest tests run before merges
+
+*2026-12-11, the tiering slice, by Pat's choice of 2026-12-10 (D82:
+"Tier 1 is tiered by cost"). Beside D60 (the heavy set) and D78 (CI).
+Supersedes plan 19.6's per-suite rows (M3 plan amendment 18).*
+
+What: `cargo xtask check` holds its Tier 1 run to one number, the
+everyday total, `xtask/src/cost.rs`'s `TOTAL_S`, 700 s: the times
+libtest prints for each test binary (`finished in`), summed over the
+run, must be at most that. The check prints the sum against the total
+and the five slowest binaries whether it passes or not, and a run over
+the total fails with the same line and what to do: move a slow suite to
+the heavy set, a `Why::Cost` line in `xtask/src/heavy.rs`, and say so
+here. No test is deleted to make room. `cargo xtask check --merge` and
+CI's run (D78) hold the same total, since both run the everyday Tier 1
+first; the heavy set itself has none.
+
+The heavy set takes every Tier 1 test that took 10 s or more in a run
+of the whole of Tier 1 at 8891d3e on the 4-core cloud box, with
+libtest's per-test times (`--report-time`): 70 of the 73 such tests,
+on 28 lines, 55 by name and 15 in seven binaries taken whole (with one
+faster test beside them). A line names its tests where the binary also
+holds faster ones, and
+takes the binary whole where nearly all of it is that slow and no other
+package has a test target of its name (export's `parity`, `mp4`,
+`files` and `analysis_pace`; the app's `estimate_pace`, `exposure_pace`
+and `overlay`). Three tests of 10 s or more stay in the everyday run,
+since a line can name only a test at the top of its binary: export's
+lib test `pipeline::tests::a_pair_export_ends_where_its_shorter_lens_ends`
+(10.7 s), and render's `engine::a_search_follows_passes_that_end_on_a_class_that_doesnt_fit`
+(11.8 s) and goldens' `dfish_seam::dfish_seam_rows` (13.3 s), in
+modules of their binaries. The heavy set's three lines that named the
+window's, the CLI's and agents' rung 4 tests keep their reason
+(`Why::Rung4`), and a Cost line names other tests of those binaries.
+
+Measured (dev profile, `CARGO_PROFILE_DEV_DEBUG=line-tables-only`, 4
+cores, nothing else running): Tier 1 without the old heavy set summed
+1,086 s in the check at 8891d3e, 1,284 s in the check at 396dc9d and
+1,320 s in the per-test run at 8891d3e (166 binaries), the slowest
+binary, `parity`, 107 to 172 s of it. With D84's lines out it sums
+543 s and 556 s in two runs at the slice's tip. The total is about
+a quarter over the higher of those, rounded, since the same tests
+varied by a fifth from run to run on this box; GitHub's
+`ubuntu-24.04` runner has the same 4 vCPU and 16 GB. The heavy set,
+run alone at the tip, took 1,144 s with the builds its lines make
+(934 s by libtest's times): 431 s on the seven lines before D84 and
+713 s on its 28.
+
+Why: Tier 1 had grown to over 1,000 s summed against the 137.5 s plan
+19.6 gave M3, a row a suite, each row past its share, the overruns
+named in PROGRESS one by one and left for Pat at M3's end. Pat chose a
+total instead (D82). One number, checked on every run, fails the run
+that crosses it and names what to move; per-suite rows were checked by
+hand, in slice notes. Summing libtest's own times keeps the build out
+of the number (a clean build takes some 400 s, a warm one seconds) and
+leaves the doc tests to their own step.
+
+Considered: a cap per binary (rejected: a binary of many quick tests
+is as costly as one slow one, and the sum is what a person waits for);
+the check's wall time (rejected: it holds the build, which a change to
+spherecut-core moves by minutes); moving whole binaries only (rejected:
+`render`, `smoke`, `stitch`, `export` and others hold both the slowest
+tests and dozens of quick ones that guard everyday changes); a cut-off
+at 8 s or 15 s instead of 10 s (by the per-test times, 8 s moved 92
+tests for some 60 s less, and 15 s left the sum near 700 s); deleting
+or shrinking fixtures (rejected by D82).
+
+Revisit if: a run over the total, which fails the check (move the
+slowest suite, and add it here); CI's first runs, which have never
+happened (if GitHub's runner sums Tier 1 well past this box, measure
+there and set the total from both); a new machine for the check, or
+CI's runner changing size (measure again); or the heavy set growing
+past what a merge can wait for, which would want a third tier.
 
 ## D100. M4's maths in a crate of its own, and the IMU read by our own code
 

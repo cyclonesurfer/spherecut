@@ -10,7 +10,7 @@ This plan starts from the verification draft and takes in what the judges named 
 two, with every error they found fixed. Where the judges disagreed, the choice and its evidence
 are given where the choice is made; Appendix B lists them. Tags: **[F]** checked on the code or
 the bytes, **[G]** a guess or proposal, **[C]** computed for this plan from Pat's V3 and V6
-numbers (section 3.4). Section 0 holds the amendments, items 1 to 17. Items 1 and 2, the fresh
+numbers (section 3.4). Section 0 holds the amendments, items 1 to 18. Items 1 and 2, the fresh
 review and the check of its fixes, are folded into the sections below; items 3 on override the
 sections they name, which keep their old text, marked [amendment N] where a reader would trip,
 except the places each item says it changed in place; an amendment wins where the two differ.
@@ -3193,6 +3193,33 @@ or find the symbol); an amendment's are at its own date.*
       15's finder, its offset clause and its GOPs; 19.4's M3.14 row (the gate); 19.6's LRV line;
       22.1's M3.14 row; Appendix B's proxy row; and Appendix C's SCOPE-11. Each but the header's
       count is marked [amendment 17].
+18. **What the tiering slice settled (2026-12-11; D84).** These override 19.6 and the places
+    below, which are not rewritten. D82 (Pat's choice of 2026-12-10, "Tier 1 is tiered by cost")
+    and D84 hold the detail; where either says otherwise, this item holds.
+    - **One total instead of 19.6's rows (19.6, 4.1 rule 5; D84).** `cargo xtask check` holds its
+      Tier 1 run to the everyday total, `TOTAL_S` in `xtask/src/cost.rs`, 700 s: libtest's
+      `finished in` times of every test binary, summed, at most that, the sum and the five slowest
+      binaries printed each run. 19.6's per-suite rows, its "M3 adds at most about 135 s" and every
+      amendment's note on a row (4, 5, 8, 9, 10, 11, 12, 13, 14, 15, 16 and 17) stand as history,
+      no longer as limits; a suite's own printed `BUDGET_S` still holds that suite where it prints
+      one. Rule 5's "each new suite has a wall-time budget (section 19.6)" reads: each new suite
+      prints its time, and the slice keeps Tier 1 within the total. Pat's choice of 2026-11-28 to
+      look at M3.7's row again when M3 is done is answered by D82.
+    - **The heavy set takes the slow tests (19.6; D60, D84).** Every Tier 1 test that took 10 s or
+      more on the 4-core cloud box at 8891d3e is a `Why::Cost` line of the heavy set (`xtask/src/
+      heavy.rs`), run before every push to main by `cargo xtask check --merge`: 70 of the 73 such
+      tests, by name or in seven binaries taken whole. Three stay in the everyday run, where a line
+      can't name them (a lib test and two inside modules; D84 names them). No test was deleted and
+      no fixture shrunk.
+    - **What a slice does now (4.1 rule 5, the slice notes).** A slice whose tests push the sum
+      over the total moves its slowest suite to the heavy set in the same slice and adds it to
+      D84's notes; a slice note gives the everyday sum at its tip beside the total. The
+      props run's 100,000 cases (19.6's sphere row) have no limit: `cargo xtask props` is the
+      merge's, not the everyday check's.
+    - **Measured.** Tier 1 without the old heavy set summed 1,086 to 1,320 s in three runs on
+      the cloud box (166 binaries; `parity` alone 107 to 172 s); with D84's lines out, 543 s and
+      556 s in two runs at the slice's tip.
+    - **Changed in place.** The header's paragraph on section 0 (the items run 1 to 18).
 
 ## 1. Summary
 

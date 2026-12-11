@@ -1852,6 +1852,17 @@ before), and `--only rolling-shutter` 28 s on 2026-11-28 (the row took
 5.2 to 7.2 s, on lavapipe or on the CPU reference, and 5.2 to 6.0 s
 when it was redrawn at `0510bea`, byte for byte the same.
 
+Tier 1 as a whole there (DECISIONS D84), the dev profile with
+`CARGO_PROFILE_DEV_DEBUG=line-tables-only`, nothing else running, summed
+over its test binaries from libtest's `finished in`: without the heavy
+set of the time, 1,086 s in `cargo xtask check` at `8891d3e`, 1,284 s at
+`396dc9d`, and 1,320 s at `8891d3e` in a run with libtest's per-test
+times (166 binaries, every test passed; 404 s to build them from a clean
+target first), `parity` 107 to 172 s of it, the same tests a fifth
+apart from run to run. 73 tests took 10 s or more in that run; D84 moved
+70 of them to the heavy set, and the everyday run then summed 543 s
+and 556 s (159 binaries), against the everyday total of 700 s.
+
 M3.15's exposure analysis there, for scale too (the dev profile, the
 CPU alone for its strips, software decode: `DecodeReport.path` was
 `software` in every run; on 2026-12-03, in M3.15's fix round, on
