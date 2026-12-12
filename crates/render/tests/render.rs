@@ -1271,14 +1271,21 @@ fn a_wait_for_the_gpu_holds_wgpus_lock_a_moment_at_a_time() {
                 start.elapsed()
             });
             rx.recv().unwrap();
+            // A destroy every half millisecond until the wait is over. One
+            // pass over the textures could end before the waiter, slowed
+            // by a busy machine, had taken the lock at all (wgpu's wait of
+            // 125 ms then held a destroy 6 µs, beside a proptest run). The
+            // sleep keeps a destroy from being timed across a stretch the
+            // scheduler kept this thread off the CPU.
             let mut worst = Duration::ZERO;
-            for t in &textures {
+            for t in textures.iter().cycle() {
                 if waiter.is_finished() {
                     break;
                 }
                 let start = Instant::now();
                 t.destroy();
                 worst = worst.max(start.elapsed());
+                std::thread::sleep(Duration::from_micros(500));
             }
             (worst, waiter.join().unwrap())
         })

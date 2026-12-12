@@ -9777,6 +9777,14 @@ What:
   to split a 192 × 96 frame give the same bytes as one pass, every
   layout and depth, with blur. The hardware measure is `gui_smoke`'s
   export runs on Tier 2.
+  *Note (2026-12-12):* the lock test's destroys now repeat every 0.5 ms
+  until the wait ends. One pass of 512 could end before a waiter slowed
+  by a busy box had taken the lock, and the control then failed (wgpu's
+  wait held a destroy about 1 µs in 3 of 20 runs beside 8 busy loops on
+  the 4-CPU cloud box). After: 0 of 40 beside 8 and 0 of 30 beside 12;
+  `wait_for_submitted` held a destroy up to 0.09 ms quiet, 8.9 ms beside
+  8 and 13.2 ms beside 12 (a poll taken off the CPU holding the lock),
+  under the 25 ms bound.
 - **odin's rerun at 5316176** (PR #20, `hw-reports/odin-5316176-pace.md`
   and `-pace-125.md`): the export tests pass, and the 8K export's
   window presented 95 % (85 % before) with its readback 3.9 s (6.0 s);
