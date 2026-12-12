@@ -10513,6 +10513,20 @@ each slice's merge sweeps the list.
   `the_pane_fits_a_960_by_600_window`, whose controls and fitted words
   each lie inside the pane once scrolled to, a column narrowed by the
   divider its control). (as of 2026-11-30)
+- `gui_smoke`'s X5 stitched run on clip 8 failed in odin's M4.10 run at
+  2a6d476 (`hw-reports/m410-2a6d4766/`): 98.5 % of the UI frames
+  presented, under 99 %, and a UI p99 of 33.1 ms, with 17 late passes
+  after the first second, the longest 34.0 ms. It passed on 2026-12-10
+  (`hw-reports/m3stack-70bf6c3d/odin-03916c5-tier2_gui.md`) in a
+  1912 × 1136 window with a 1412 × 801 viewer; this time the window was
+  5110 × 2080 at 1.25 with a 3814 × 1819 viewer, the stitch's GPU time
+  2.2 ms at p50 against 0.4, and the upload's CPU time at p95 9.4 to
+  10.9 ms in all three X5 runs against 3.2. The raw view (100 %) and the
+  seam drag (99 %) passed in the same window. M4's stitched lock run at
+  8K30 missed in the same session too (98.66 %), its Off leg's work p99
+  11.3 ms against 2.05 ms in the Follow run's Off leg. So the window and
+  the desktop look like the cause, not a change in the code; not yet
+  run again at the old size. (as of 2026-12-12)
 - Since M3.7 agents' `look` stitches an X5 original whose calibration
   reads, under the geometry M3.6's fit on clips 8 and 10 left the X5's
   row, provisional until takes 14 and 15 (M3.12), so seams may show,
