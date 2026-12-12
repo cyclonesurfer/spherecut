@@ -24,17 +24,18 @@ use spherecut_core::video::{ChromaSiting, Matrix, Range, VideoPlanes};
 use spherecut_motion::synth::{self, ImuConfig, Trajectory};
 use spherecut_motion::{ClipMotion, Mode, Mount, Settings};
 use spherecut_render::{
-    Depth, Image, LensFrame as StillLens, PlaneSource, SourceFrames, StillOptions, StillRenderer,
-    ViewParams,
+    Depth, Gpu, Image, LensFrame as StillLens, PlaneSource, SourceFrames, StillOptions,
+    StillRenderer, ViewParams,
 };
 use spherecut_sphere::equirect;
 use spherecut_sphere::rig::Rig;
 use spherecut_synth::RgbImage;
 use spherecut_synth::lens::{Coding, compose, lens_planes, seen, x5_like, x5_like_planted};
 use spherecut_synth::rung::{FRONT_TRACK, LensFrame, far};
+use spherecut_testkit::bench;
 use spherecut_testkit::control::{at_least, must_fail};
 
-use common::{Frame, Kind, color, gpu};
+use common::{Frame, Kind, color, gpu, hardware_gpu};
 
 /// The binary's share of the slice's Tier 1 time, in seconds (units.md
 /// 8B: 2.0 s).
@@ -241,8 +242,12 @@ fn worst(frames: &[Image], reference: &Image) -> f64 {
 }
 
 /// Draws a source's frames: the rig at each `C` through several views,
-/// the source made once a `C` and uploaded once a view.
-struct Drawer {
+/// the source made once a `C` and uploaded once a view, on `gpu`.
+struct Drawer<'g> {
+    gpu: &'g Gpu,
+    /// Each case's line also noted for hw-test's report (`bench::note`),
+    /// which keeps nothing a passing Tier 2 test prints.
+    note: bool,
     renderer: StillRenderer,
     source: Source,
     /// Seconds spent making the sources on the CPU, and drawing.
@@ -250,7 +255,15 @@ struct Drawer {
     drawn_s: f64,
 }
 
-impl Drawer {
+impl Drawer<'_> {
+    /// `line` printed, and noted where [`Drawer::note`] says.
+    fn say(&self, line: &str) {
+        println!("{line}");
+        if self.note {
+            bench::note(line);
+        }
+    }
+
     fn draw(&mut self, c: DQuat, views: &[ViewParams]) -> Vec<Image> {
         let opts = StillOptions {
             depth: Depth::Eight,
@@ -270,7 +283,7 @@ impl Drawer {
                 match (&source, &self.source) {
                     (Made::Equirect(frame), _) => self
                         .renderer
-                        .render_blurred(gpu(), frame as &dyn VideoPlanes, views, (W, H), &opts)
+                        .render_blurred(self.gpu, frame as &dyn VideoPlanes, views, (W, H), &opts)
                         .unwrap(),
                     (Made::Rig(lenses), Source::Rig(pair)) => {
                         let frames = SourceFrames::Pair {
@@ -282,7 +295,7 @@ impl Drawer {
                             gains: [[1.0; 3]; 2],
                         };
                         self.renderer
-                            .render_blurred(gpu(), frames, views, (W, H), &opts)
+                            .render_blurred(self.gpu, frames, views, (W, H), &opts)
                             .unwrap()
                     }
                     (Made::Rig(_), Source::Equirect) => unreachable!("a pair is made of a rig"),
@@ -334,7 +347,12 @@ struct Measured {
 /// orientation, Lock again through `equirect(o).turned(S)` against frame
 /// 0 at `o`, and its control, the order `o · S⁻¹`, against the same
 /// frame 0.
-fn lock_holds(drawer: &mut Drawer, shots: &Shots, o: Option<DQuat>, label: &str) -> Vec<Measured> {
+fn lock_holds(
+    drawer: &mut Drawer<'_>,
+    shots: &Shots,
+    o: Option<DQuat>,
+    label: &str,
+) -> Vec<Measured> {
     let at = ViewParams::equirect;
     let world = drawer
         .draw(DQuat::IDENTITY, &[at(DQuat::IDENTITY)])
@@ -378,10 +396,10 @@ fn lock_holds(drawer: &mut Drawer, shots: &Shots, o: Option<DQuat>, label: &str)
         &format!("{label}: Off"),
         at_least(worst(&drawn[3], &drawn[3][0]), BOUND_DB),
     );
-    println!(
+    drawer.say(&format!(
         "{label}: floor {floor:.1} dB, Lock {lock:.1} dB; controls S⁻¹ {inverse:.1} dB, \
          Off {off:.1} dB"
-    );
+    ));
     let mut measured = vec![Measured { floor, lock }];
     if o.is_some() {
         let shown = &drawn[4];
@@ -397,13 +415,77 @@ fn lock_holds(drawer: &mut Drawer, shots: &Shots, o: Option<DQuat>, label: &str)
             &format!("{label} at O: q · S⁻¹"),
             at_least(worst(&drawn[5], &shown[0]), BOUND_DB),
         );
-        println!("{label} at O = 90° yaw: Lock {lock:.1} dB; control q · S⁻¹ {swapped:.1} dB");
+        drawer.say(&format!(
+            "{label} at O = 90° yaw: Lock {lock:.1} dB; control q · S⁻¹ {swapped:.1} dB"
+        ));
         measured.push(Measured {
             floor: f64::INFINITY,
             lock,
         });
     }
     measured
+}
+
+/// What one adapter's run of the three cases measured, for its line.
+struct Run {
+    frames: usize,
+    floor: f64,
+    lock: f64,
+    analysed_s: f64,
+    made_s: f64,
+    drawn_s: f64,
+}
+
+/// The three cases on `gpu`, each held to [`BOUND_DB`] with its controls
+/// ([`lock_holds`]), each case's line printed with `adapter` before it:
+/// the front flip and the walk through the equirect, the equirect at O =
+/// 90° yaw, and both through `fs_rig`.
+fn three_cases(gpu: &Gpu, adapter: &str, note: bool) -> Run {
+    let began = Instant::now();
+    let trajectories = [
+        Trajectory::front_flip(DURATION_S),
+        Trajectory::walk(DURATION_S),
+    ];
+    let (all, pair) = std::thread::scope(|s| {
+        let pair = s.spawn(Pair::new);
+        let all: Vec<Shots> = trajectories.iter().map(shots).collect();
+        (all, pair.join().unwrap())
+    });
+    let analysed_s = began.elapsed().as_secs_f64();
+
+    let mut drawer = Drawer {
+        gpu,
+        note,
+        renderer: StillRenderer::new(gpu),
+        source: Source::Equirect,
+        made_s: 0.0,
+        drawn_s: 0.0,
+    };
+    let yaw = DQuat::from_rotation_y(-FRAC_PI_2);
+    let mut measured = Vec::new();
+    for shots in &all {
+        let label = format!("{adapter}: {}, equirect", shots.name);
+        measured.extend(lock_holds(&mut drawer, shots, Some(yaw), &label));
+    }
+    drawer.source = Source::Rig(Box::new(pair));
+    for shots in &all {
+        let label = format!("{adapter}: {}, fs_rig", shots.name);
+        measured.extend(lock_holds(&mut drawer, shots, None, &label));
+    }
+    Run {
+        frames: all[0].c.len(),
+        floor: measured
+            .iter()
+            .map(|m| m.floor)
+            .fold(f64::INFINITY, f64::min),
+        lock: measured
+            .iter()
+            .map(|m| m.lock)
+            .fold(f64::INFINITY, f64::min),
+        analysed_s,
+        made_s: drawer.made_s,
+        drawn_s: drawer.drawn_s,
+    }
 }
 
 /// m4-plan 7.4's rung 2 on the GPU (design 4.5): motion's synth
@@ -416,58 +498,53 @@ fn lock_holds(drawer: &mut Drawer, shots: &Shots, o: Option<DQuat>, label: &str)
 #[test]
 fn stabilized_lock_holds_frame_0_on_the_gpu() {
     let began = Instant::now();
-    let trajectories = [
-        Trajectory::front_flip(DURATION_S),
-        Trajectory::walk(DURATION_S),
-    ];
-    let (all, pair) = std::thread::scope(|s| {
-        let pair = s.spawn(Pair::new);
-        let all: Vec<Shots> = trajectories.iter().map(shots).collect();
-        (all, pair.join().unwrap())
-    });
-    let analysed = began.elapsed();
-
-    let mut drawer = Drawer {
-        renderer: StillRenderer::new(gpu()),
-        source: Source::Equirect,
-        made_s: 0.0,
-        drawn_s: 0.0,
-    };
-    let yaw = DQuat::from_rotation_y(-FRAC_PI_2);
-    let mut measured = Vec::new();
-    for shots in &all {
-        let label = format!("{}, equirect", shots.name);
-        measured.extend(lock_holds(&mut drawer, shots, Some(yaw), &label));
-    }
-    drawer.source = Source::Rig(Box::new(pair));
-    for shots in &all {
-        let label = format!("{}, fs_rig", shots.name);
-        measured.extend(lock_holds(&mut drawer, shots, None, &label));
-    }
-    let floor = measured
-        .iter()
-        .map(|m| m.floor)
-        .fold(f64::INFINITY, f64::min);
-    let lock = measured
-        .iter()
-        .map(|m| m.lock)
-        .fold(f64::INFINITY, f64::min);
+    let run = three_cases(gpu(), "lavapipe", false);
     let took = began.elapsed().as_secs_f64();
     println!(
-        "stabilized_lock_holds_frame_0_on_the_gpu: {} frames a case, worst floor {floor:.1} dB, \
-         worst Lock {lock:.1} dB; analyse and the pair's rays {:.2} s, sources {:.2} s, \
+        "stabilized_lock_holds_frame_0_on_the_gpu: {} frames a case, worst floor {:.1} dB, \
+         worst Lock {:.1} dB; analyse and the pair's rays {:.2} s, sources {:.2} s, \
          draws {:.2} s; {took:.2} s of the binary's {BUDGET_S} s",
-        all[0].c.len(),
-        analysed.as_secs_f64(),
-        drawer.made_s,
-        drawer.drawn_s,
+        run.frames, run.floor, run.lock, run.analysed_s, run.made_s, run.drawn_s,
     );
 }
 
 /// Odin (M4.10's pass): `stabilized_lock_holds_frame_0_on_the_gpu`'s three
 /// cases on RADV, at the same bound and with the same controls.
+///
+/// The GPU is `common::hardware_gpu`'s: `SPHERECUT_ADAPTER`'s, else the
+/// first GPU Vulkan lists; a skip with none (or a CPU named), a failure
+/// where one won't open a device. Each case prints its floor, Lock and
+/// controls (`S⁻¹` and Off, and at O `q · S⁻¹`, each through `must_fail`)
+/// with the adapter's name before it, then the worst of each and the
+/// times, each line also noted for hw-test's report (`bench::note`).
+/// The body is the lavapipe test's ([`three_cases`]); there, on llvmpipe
+/// (LLVM 20.1, 2026-12-12), the flip and the walk gave Lock 53.5 and
+/// 53.1 dB through the equirect against floors of 53.5 and 54.5, the
+/// same at O, 47.8 dB through the rig (floor 47.8), and controls at 14.7
+/// to 19.9 dB.
 #[test]
 #[ignore = "tier2: M4.8: needs a GPU (RADV)"]
 fn stabilized_lock_holds_frame_0_on_radv() {
-    todo!("M4.10 (odin): write this row's body")
+    let gpu = hardware_gpu();
+    let info = &gpu.caps.info;
+    let adapter = format!(
+        "{} ({:?}, {} {})",
+        info.name, info.backend, info.driver, info.driver_info
+    );
+    let began = Instant::now();
+    let run = three_cases(&gpu, &info.name, true);
+    let line = format!(
+        "stabilized_lock_holds_frame_0_on_radv on {adapter}: {} frames a case, worst floor \
+         {:.1} dB, worst Lock {:.1} dB against the bound {BOUND_DB} dB; analyse and the pair's \
+         rays {:.2} s, sources {:.2} s, draws {:.2} s; {:.2} s in all",
+        run.frames,
+        run.floor,
+        run.lock,
+        run.analysed_s,
+        run.made_s,
+        run.drawn_s,
+        began.elapsed().as_secs_f64(),
+    );
+    println!("{line}");
+    bench::note(line);
 }

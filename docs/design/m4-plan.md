@@ -571,7 +571,10 @@ the Sync rerun: 148a530, 4dbae30, 8d963c9, a83078c, 31fecf8, bf80301 and its fix
     control. Left open: odin's three rows (`stabilized_lock_holds_frame_0_on_radv`,
     `stabilized_export_matches_preview`, `bench_export_4k30_from_insv_locked`) are ignored
     `todo!()` stubs whose bodies M4.10, or a unit before it, writes, their doc comments
-    giving the bounds and controls.
+    giving the bounds and controls. [Their bodies now exist, with app's two
+    (`stabilize::gui_smoke_stitched_lock_8k30` and `_follow_8k30`), written before M4.10's
+    odin run so that it measures them; each prints its figures and has its `must_fail`
+    controls.]
 70. **Tier 2c Sync rerun** (`cli/tests/tier2_sync.rs`, ignored, `SPHERECUT_SAMPLES`; 255 s):
     6 s windows, the one starting on a half second with the most frames the gyro turns 1° to
     15°; 256 × 128 equirect luma at Off on the CPU reference; pair times shifted by −δ_cam
@@ -1224,7 +1227,7 @@ M4 builds the rotation only; decoding to stereo or binaural is M6's.
 | **M4.7** Schema | each media's `stabilize {mode, smoothing_s, heading_offset_deg, max_correction_deg, reference_s, sync_offset_ms}` (schema 4, amendment 3 items 59 and 60); edits; validate; agents' `set_stabilize` | core::project, agent | M3's last schema change (M3.11, amendment 3 item 59) |
 | **M4.8** Render and export | `S(t)` in the view uniform (as `S⁻¹ · q`, amendment 3 item 57); the export, `frame --project`, `render` and agents' project renderers look it up per shown frame in one `StabilizedTrack` (the viewer's lookup moved to M4.9, amendment 3 item 66); `frame --stabilize`; the GPU round-trip rung; 8.3's Tier 2c Sync rerun on takes 009 and 010 (amendment 1, item 48) | render, media, export, cli, agent | M3's render changes (M3.11) |
 | **M4.9** The app and agents | the viewer's `S` (from M4.8, amendment 3 item 66), the Stabilize pane, a telemetry strip (rate, |a|, trusted or not), Sync; `analyze` `telemetry`; ambiX passthrough rotated in the 360 export | app, agent, export (built on `m4/app`, amendment 4) | M4.7, M4.8 |
-| **M4.10** Hardware and Pat's eye | odin Tier 2 (playback with Lock and Follow at 8K30 holds M3's rates), Pat's check of takes 009, 010 and 18 by eye: horizon, smoothness, no wobble at flips | hw reports | odin after M3's owed runs |
+| **M4.10** Hardware and Pat's eye | odin Tier 2 (playback with Lock and Follow at 8K30 holds M3's rates), Pat's check of takes 009, 010 and 18 by eye: horizon, smoothness, no wobble at flips [the five Tier 2 rows it measures, render's, export's two and app's two `gui_smoke` rows, now have bodies] | hw reports | odin after M3's owed runs |
 
 M4.1 to M4.6 run now, in parallel with M3, as workflow units (two building at once at
 most on the box's 4 cores). M4.7 onward start after the M3 thread says its schema and

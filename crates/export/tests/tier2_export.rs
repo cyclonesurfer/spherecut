@@ -77,6 +77,16 @@
 //!   (`compare::AcrossDrivers`). The tune dropped must miss each cell's
 //!   floor and the rule, and the hardware adapter's still with lens B
 //!   yawed 0.05° must miss the rule.
+//! - `stabilized_export_matches_preview` (M4.10): 4 s of clip 9's
+//!   fastest turns (`handheld_flips`, frames 270 to 389) at Lock, flat on
+//!   a side seam and 360 through h264_vaapi and hevc_vaapi, against the
+//!   pair reference turned by `S` at lens 0's shown frame, at M2's VA-API
+//!   floors; each span's Off export beside it, judged unturned and gating
+//!   nothing; control: references turned by the next frame's `S`.
+//! - `bench_export_4k30_from_insv_locked` (M4.10):
+//!   `bench_export_4k30_from_insv`'s two projects at Off and at Lock, the
+//!   Lock rows turned in every run, at 30 fps or more and within 2 % of
+//!   Off; controls: the Off row as turned, a rate 3 % under Off's.
 //!
 //! Where VA-API encoding is off (`hw::vaapi_encode_off`, D81: on AMD
 //! GPUs, whose VCN 4 hung encoding on Mesa 26.2.7 and Linux 7.3.4), no
@@ -131,9 +141,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use common::{
-    RUNG4_360_X264, RUNG4_360_X265, RUNG4_FLAT_X264, RUNG4_FLAT_X265, Scratch, frames, grid,
-    lens_frames, luma, measure, media_path, open, orient, pair_references, project, references_on,
-    run, secs, with_encoder, worst,
+    RUNG4_360_X264, RUNG4_360_X265, RUNG4_FLAT_X264, RUNG4_FLAT_X265, Scratch, frames, grid, held,
+    lens_frames, luma, measure, media_path, open, orient, pair_references, project, reference_luma,
+    references_on, run, secs, with_encoder, worst,
 };
 use serde_json::{Value, json};
 use spherecut_agent::Roots;
@@ -142,14 +152,17 @@ use spherecut_agent::tools::Spherecut;
 use spherecut_core::cancel::StopToken;
 use spherecut_core::project::{
     AnyKeys, Aspect, AudioChoice, Codec, Ease, Edit, EncoderChoice, ExportSettings, Gains,
-    INITIAL_VIEW, Key, KeyId, Orientation, Output, Project, Quality, Range,
+    INITIAL_VIEW, Key, KeyId, Orientation, Output, Project, Quality, Range, Stabilize,
+    StabilizeMode,
 };
-use spherecut_core::time::Time;
+use spherecut_core::time::{FrameRate, Time};
 use spherecut_export::encoder::quality_level::{
     BALANCED, HIGH_QUALITY, PRE_ENCODE, QUALITY, VALID, VBAQ,
 };
+use spherecut_export::warning::codes;
 use spherecut_export::{
-    Checked, DecodeReport, Decoder, ExportFault, ExportJob, Fallback, FramePlan, Report, StageTimes,
+    Checked, DecodeReport, Decoder, ExportFault, ExportJob, Fallback, FramePlan, Report, StabLog,
+    StageTimes,
 };
 use spherecut_media::backend::{
     DecodeMode, FfmpegBackend, MediaBackend, NextFrame, SeekMode, SeekOutcome, VideoFrame,
@@ -157,6 +170,7 @@ use spherecut_media::backend::{
 };
 use spherecut_media::doctor::{self, Check, CheckResult, Options};
 use spherecut_media::hw::{self, GpuIds};
+use spherecut_media::motion;
 use spherecut_media::mp4;
 use spherecut_media::probe::{self, ProbeReport};
 use spherecut_media::project::{camera_source, project_media, table_geometry, trailer_source};
@@ -168,6 +182,7 @@ use spherecut_render::{
     AdapterChoice, Filter, Gpu, Image, LensFrame, Pixels, Placement, PlaneSource, RenderError,
     SourceFrames, StillOptions, StillRenderer, YuvLayout,
 };
+use spherecut_sphere::DQuat;
 use spherecut_sphere::orient::Ypr;
 use spherecut_sphere::rig::{Rig, Tune};
 use spherecut_synth::insv::{InsvSpec, Records, write_insv};
@@ -1243,6 +1258,9 @@ struct InsvRow {
     /// Of the 8K30 row, K3's bound for the path it decoded on
     /// ([`k3_bound_mib`]); none for the 5.7K30 row.
     k3_bound_mib: Option<f64>,
+    /// Whether each measured run's export turned its views by the
+    /// media's `S` ([`Measured::turned`]).
+    turned: Vec<bool>,
 }
 
 impl InsvRow {
@@ -1390,6 +1408,7 @@ fn measure_insv(
     let mut stages_s: Vec<[f64; 5]> = Vec::new();
     let mut rss_mib: Result<Vec<f64>, String> = Ok(Vec::new());
     let mut ran_in = Vec::new();
+    let mut turned = Vec::new();
     let mut memory = Vec::new();
     let mut last = None;
     for run_n in 0..=runs {
@@ -1407,6 +1426,7 @@ fn measure_insv(
             fps.push(m.frames as f64 / m.elapsed_s);
             stages_s.push(m.stages_s);
             ran_in.push(m.ran_in);
+            turned.push(m.turned);
             match (&mut rss_mib, m.rss_kib) {
                 (Ok(mib), Some(kib)) => mib.push(kib as f64 / 1024.0),
                 (Ok(_), None) => {
@@ -1437,6 +1457,7 @@ fn measure_insv(
         memory,
         decode: m.decode,
         k3_bound_mib: None,
+        turned,
     }
     .labelled(eight_k);
     row.record();
@@ -1457,6 +1478,9 @@ struct Measured {
     /// [`CLEAR_REFS`] resets the peak.
     rss_kib: Option<u64>,
     ran_in: RanIn,
+    /// The export turned its views by the media's `S`: its report says
+    /// what it applied, and it gave no `not_stabilized` warning.
+    turned: bool,
 }
 
 impl Measured {
@@ -1478,6 +1502,7 @@ impl Measured {
             "rss_kib": self.rss_kib,
             "pid": self.ran_in.pid,
             "exports_before": self.ran_in.exports_before,
+            "turned": self.turned,
         })
     }
 
@@ -1517,6 +1542,7 @@ impl Measured {
                 pid: u32::try_from(u("pid")?).ok()?,
                 exports_before: usize::try_from(u("exports_before")?).ok()?,
             },
+            turned: v.get("turned")?.as_bool()?,
         })
     }
 }
@@ -1548,6 +1574,7 @@ fn export_measured(job: ExportJob) -> Result<Measured, String> {
         encoder: r.encoder,
         elapsed_s: r.elapsed.as_secs_f64(),
         stages_s: parts(&r.stages).map(|(_, d)| d.as_secs_f64()),
+        turned: r.stabilize.is_some() && r.warnings.iter().all(|w| w.code != codes::NOT_STABILIZED),
         decode: r.decode,
         rss_kib,
         ran_in,
@@ -2409,11 +2436,36 @@ const STRETCH: usize = 8;
 fn judge_pair(
     gpu: &Gpu,
     project: &Project,
+    lenses: LensReader,
+    out: &Path,
+    rig: &Rig,
+    gains: &Gains,
+    yuv: YuvLayout,
+) -> Vec<(f64, f64)> {
+    judge_pair_turned(gpu, project, lenses, out, rig, gains, yuv, None)
+}
+
+/// `S`, display from rig, of the source frame lens 0 shows at a clip
+/// time: what [`judge_pair_turned`] turns each reference frame's views
+/// by.
+type TurnAt<'a> = &'a dyn Fn(Time) -> DQuat;
+
+/// [`judge_pair`], each reference frame's views turned by `turn` at the
+/// time of the frame lens 0 shows (`S⁻¹ · q`, D109, as the export turns
+/// them at the held pair's time, design 4.2), or as they are with none.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "judge_pair's seven, and the turn"
+)]
+fn judge_pair_turned(
+    gpu: &Gpu,
+    project: &Project,
     mut lenses: LensReader,
     out: &Path,
     rig: &Rig,
     gains: &Gains,
     yuv: YuvLayout,
+    turn: Option<TurnAt<'_>>,
 ) -> Vec<(f64, f64)> {
     let plan = FramePlan::new(project.the_clip().source, project.the_sequence().rate).unwrap();
     let size = project.the_sequence().output.size();
@@ -2449,7 +2501,10 @@ fn judge_pair(
         let which: Vec<u64> = (n..n + got.len() as u64).collect();
         let until = plan.source_time(*which.last().unwrap()).unwrap();
         let shown = lenses.upto(until);
-        let want = pair_references(gpu, project, &shown, rig, gains, yuv, &which);
+        let want = match turn {
+            None => pair_references(gpu, project, &shown, rig, gains, yuv, &which),
+            Some(turn) => turned_references(gpu, project, &shown, rig, gains, yuv, &which, turn),
+        };
         m.extend(measure(
             got.iter()
                 .map(|g| g.as_ref())
@@ -2458,6 +2513,69 @@ fn judge_pair(
         n += got.len() as u64;
     }
     m
+}
+
+/// `common::pair_references` with each frame's views turned by `turn`
+/// at the time of the frame lens 0 shows, as the export turns a
+/// stabilised pair's (`FrameViews::turned`, D109).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pair_references' seven, and the turn"
+)]
+fn turned_references(
+    gpu: &Gpu,
+    project: &Project,
+    lenses: &[Vec<Arc<VideoFrame>>; 2],
+    rig: &Rig,
+    gains: &Gains,
+    yuv: YuvLayout,
+    which: &[u64],
+    turn: TurnAt<'_>,
+) -> Vec<Vec<f64>> {
+    let sequence = project.the_sequence();
+    let clip = project.the_clip();
+    let size = sequence.output.size();
+    let plan = FramePlan::new(clip.source, sequence.rate).unwrap();
+    let opts = StillOptions {
+        filter: if gpu.caps.anisotropy {
+            Filter::Anisotropic
+        } else {
+            Filter::Isotropic
+        },
+        placement: Placement::FULL,
+        ..StillOptions::default()
+    };
+    let frame_s = plan.rate().frame_duration().to_secs_f64();
+    let mut renderer = StillRenderer::new(gpu);
+    which
+        .iter()
+        .map(|&n| {
+            let t = plan.source_time(n).unwrap();
+            let shown = [held(&lenses[0], t), held(&lenses[1], t)];
+            let views = frame_views_at(
+                &clip.view,
+                project.targets(),
+                &sequence.output,
+                size,
+                t.to_secs_f64(),
+                frame_s,
+                false,
+            )
+            .turned(turn(shown[0].time));
+            let pair = SourceFrames::Pair {
+                lenses: shown.map(|frame| LensFrame {
+                    frame,
+                    from: PlaneSource::Bytes,
+                }),
+                rig,
+                gains: gains.at(shown[0].time),
+            };
+            let image = renderer
+                .render_yuv(gpu, pair, &views.views, views.size, &opts, yuv)
+                .unwrap();
+            reference_luma(&image)
+        })
+        .collect()
 }
 
 /// The median of `values`, by the nearest rank.
@@ -3265,19 +3383,496 @@ fn the_rule_across_drivers_fails_on_each_of_its_arms() {
     );
 }
 
+/// The span of clip 9 (`handheld_flips`) the stabilised export runs
+/// over: its first frame, at the clip's 29.97 fps, and how many. Frames
+/// 270 to 389 (9.0 to 13.0 s) hold the take's fastest turns, Lock's `S`
+/// moving 7 to 8.3° between frames at the peak of each second (a scratch
+/// read of `Stabilizer::at_clip` on the take, 2026-12-12), so that `S` of
+/// the next frame, the control, is far from each frame's own.
+const STAB_SPAN: (i64, u64) = (270, 120);
+
+/// `project` trimmed to `count` frames of its source from frame `from`,
+/// at its sequence's rate, and its media at Lock (the block's other
+/// fields the default's: Lock's reference at the file's first frame).
+fn locked_span(project: &Project, (from, count): (i64, u64)) -> Project {
+    let mut p = project.clone();
+    let rate = p.the_sequence().rate;
+    let (clip, media) = (p.the_clip().id, p.the_clip().media);
+    let end = from + i64::try_from(count).unwrap();
+    p.apply(&[
+        Edit::SetTrim {
+            clip,
+            start: Some(rate.frame_to_time(from).unwrap()),
+            end: Some(rate.frame_to_time(end).unwrap()),
+        },
+        Edit::SetStabilize {
+            media,
+            stabilize: Stabilize {
+                mode: StabilizeMode::Lock,
+                ..Stabilize::default()
+            },
+        },
+    ])
+    .unwrap();
+    p
+}
+
+/// [`LensReader::open`] of `master`, read past every frame before
+/// `start` a stretch at a time, so that a judge of a trim that starts
+/// there holds a stretch of 8K frames at once, not the clip's start.
+fn lens_reader_from(master: &Path, start: Time, rate: FrameRate) -> LensReader {
+    let mut lenses = LensReader::open(master);
+    let mut n = 0i64;
+    loop {
+        let t = rate.frame_to_time(n).unwrap();
+        if t >= start {
+            return lenses;
+        }
+        drop(lenses.upto(t));
+        n += STRETCH as i64;
+    }
+}
+
+/// One export of [`stabilized_vs_preview`]: through which encoder, to
+/// which output, and the floor its worst frame keeps.
+struct StabCell {
+    codec: Codec,
+    encoder: &'static str,
+    choice: EncoderChoice,
+    output: Output,
+    look: &'static str,
+    floor: (f64, f64),
+}
+
+/// Each of `cells` exported from [`STAB_SPAN`]-like `span` of `clip9` at
+/// Lock ([`locked_span`] of `camera_project`) on `gpu`, decoded as
+/// `decoder` picks from `checks`: the export must say it applied Lock
+/// with every frame on the IMU's clock and no `not_stabilized` warning,
+/// and turn each frame once; then each frame against the pair reference
+/// ([`judge_pair_turned`], the file's own rig from [`reference_rig`],
+/// gains off) with its views turned by `S` at lens 0's shown frame, `S`
+/// from `motion::stabilizer` of the project's media, each export's worst
+/// and median said, and its worst held to its floor. The first cell's
+/// export is judged again against references turned by `S` of the next
+/// frame (`S(t + 1/rate)`), which must miss its floor (D32). Each cell's
+/// span is exported again at Off and judged unturned, its worst said
+/// beside Lock's and gating nothing: on real footage the encoder alone
+/// may sit under M2's floors, which came from the synthetic grid (on
+/// lavapipe through libx264, clip 9's frames 270 to 293 gave 42.15 dB
+/// at Lock and 42.08 at Off, flat on the seam). The misses of floors
+/// come back; a control that keeps its floor panics.
+fn stabilized_vs_preview(
+    gpu: &Gpu,
+    clip9: &Path,
+    cells: &[StabCell],
+    decoder: Decoder,
+    checks: Option<Arc<[Check]>>,
+    span: (i64, u64),
+) -> Vec<String> {
+    let adapter = gpu.caps.info.name.clone();
+    let report = probe::probe(clip9).unwrap();
+    let rig = reference_rig(clip9, &report);
+    let off = Gains::Off {};
+    let scratch = Scratch::new("tier2-stabilized-preview");
+    let mut failed = Vec::new();
+    for (k, cell) in cells.iter().enumerate() {
+        let what = format!("{} {}", cell.look, cell.encoder);
+        let base = camera_project(clip9, cell.output, cell.codec, cell.choice, None);
+        let project = locked_span(&base, span);
+        let rate = project.the_sequence().rate;
+        let start = project.the_clip().source.start;
+        let media = project
+            .media_by_id(project.the_clip().media)
+            .unwrap()
+            .clone();
+        let stab = motion::stabilizer(&media)
+            .unwrap_or_else(|e| panic!("clip 9's motion: {e}"))
+            .expect("Lock has a stabiliser");
+        assert_eq!(
+            stab.frames_outside(),
+            0,
+            "clip 9's frames off the IMU's span"
+        );
+        let out = scratch.0.join("clip9.mp4");
+        let log = StabLog::default();
+        let job = ExportJob {
+            decoder,
+            decode_checks: checks.clone(),
+            overwrite: true,
+            fault: ExportFault {
+                stab_log: Some(log.clone()),
+                ..ExportFault::default()
+            },
+            ..ExportJob::new(project.clone(), &out, gpu.clone())
+        };
+        let began = Instant::now();
+        let r = run(job).unwrap_or_else(|e| panic!("clip 9 at Lock, {what}: {e}"));
+        let took = began.elapsed().as_secs_f64();
+        note_color(&format!("clip 9 at Lock, {what} on {adapter}"), &r);
+        let info = r.stabilize.as_ref().unwrap_or_else(|| {
+            panic!(
+                "clip 9 at Lock, {what}: the export applied no stabilisation: {:?}",
+                r.warnings
+            )
+        });
+        assert_eq!(
+            (info.mode, info.frames_outside),
+            (StabilizeMode::Lock, 0),
+            "clip 9 at Lock, {what}: {info:?}"
+        );
+        assert!(
+            r.warnings.iter().all(|w| w.code != codes::NOT_STABILIZED),
+            "clip 9 at Lock, {what}: {:?}",
+            r.warnings
+        );
+        let seen = log.seen();
+        assert_eq!(
+            seen.len() as u64,
+            r.frames,
+            "clip 9 at Lock, {what}: each frame turned once"
+        );
+        let turned_deg = seen
+            .iter()
+            .map(|x| 2.0 * x.s.w.abs().clamp(0.0, 1.0).acos().to_degrees())
+            .fold(0.0f64, f64::max);
+        let yuv = if r.ten_bit {
+            YuvLayout::I010
+        } else {
+            YuvLayout::I420
+        };
+        let judge = |turn: TurnAt<'_>| {
+            let m = judge_pair_turned(
+                gpu,
+                &project,
+                lens_reader_from(clip9, start, rate),
+                &out,
+                &rig,
+                &off,
+                yuv,
+                Some(turn),
+            );
+            assert_eq!(
+                m.len() as u64,
+                r.frames,
+                "clip 9 at Lock, {what}: frames judged"
+            );
+            let median_of =
+                |pick: fn(&(f64, f64)) -> f64| median(&m.iter().map(pick).collect::<Vec<_>>());
+            (worst(&m), (median_of(|x| x.0), median_of(|x| x.1)))
+        };
+        let at = |t: Time| stab.at_clip(t.to_secs_f64());
+        let (w, mid) = judge(&at);
+        say(&format!(
+            "clip 9 at Lock, {what} on {adapter}: {} frames from {:.3} s at {}x{} through {} in \
+             {took:.1} s, decoded on {}{}, S up to {turned_deg:.1}° from I; against StillRenderer \
+             at the same S: worst luma PSNR {:.2} dB and SSIM {:.5}, median {:.2} dB and {:.5}",
+            r.frames,
+            start.to_secs_f64(),
+            r.size.0,
+            r.size.1,
+            r.encoder,
+            r.decode.path,
+            r.decode
+                .fallback
+                .as_ref()
+                .map_or(String::new(), |f| format!(" (fell back: {})", f.reason)),
+            w.0,
+            w.1,
+            mid.0,
+            mid.1,
+        ));
+        match within(w, cell.floor) {
+            Ok(()) => say(&format!(
+                "clip 9 at Lock, {what} on {adapter}: {:.2} dB and {:.5} above its floor {:?}",
+                w.0 - cell.floor.0,
+                w.1 - cell.floor.1,
+                cell.floor
+            )),
+            Err(why) => {
+                let line = format!(
+                    "clip 9 at Lock, {what} on {adapter}: {why}, under {:?}",
+                    cell.floor
+                );
+                say(&line);
+                failed.push(line);
+            }
+        }
+        // The same span at Off, judged unturned: what the footage and the
+        // encoder alone give, beside Lock's, gating nothing.
+        let mut unturned = project.clone();
+        unturned
+            .apply(&[Edit::SetStabilize {
+                media: media.id,
+                stabilize: Stabilize::default(),
+            }])
+            .unwrap();
+        let off_out = scratch.0.join("clip9-off.mp4");
+        let r_off = run(ExportJob {
+            decoder,
+            decode_checks: checks.clone(),
+            overwrite: true,
+            ..ExportJob::new(unturned.clone(), &off_out, gpu.clone())
+        })
+        .unwrap_or_else(|e| panic!("clip 9 at Off, {what}: {e}"));
+        assert_eq!(r_off.stabilize, None, "clip 9 at Off, {what}: turned");
+        let m_off = judge_pair(
+            gpu,
+            &unturned,
+            lens_reader_from(clip9, start, rate),
+            &off_out,
+            &rig,
+            &off,
+            yuv,
+        );
+        std::fs::remove_file(&off_out).ok();
+        let w_off = worst(&m_off);
+        say(&format!(
+            "clip 9 at Off, {what} on {adapter} (the reference, not gated): worst luma PSNR \
+             {:.2} dB and SSIM {:.5}, median {:.2} dB; Lock's worst {:+.2} dB from it",
+            w_off.0,
+            w_off.1,
+            median(&m_off.iter().map(|x| x.0).collect::<Vec<_>>()),
+            w.0 - w_off.0,
+        ));
+        if k == 0 {
+            let frame_s = rate.frame_duration().to_secs_f64();
+            let next = |t: Time| stab.at_clip(t.to_secs_f64() + frame_s);
+            let (c, mid) = judge(&next);
+            let why = must_fail(
+                &format!("clip 9 at Lock, {what}, against S of the next frame, keeps its floor"),
+                within(c, cell.floor),
+            );
+            say(&format!(
+                "clip 9 at Lock, {what} on {adapter}, control S of the next frame: missed \
+                 ({why}): worst {:.2} dB and {:.5}, median {:.2} dB and {:.5}, against its floor \
+                 {:?}",
+                c.0, c.1, mid.0, mid.1, cell.floor
+            ));
+        }
+        std::fs::remove_file(&out).ok();
+    }
+    failed
+}
+
 /// Odin (M4.10's pass): a Lock export of clip 9 against `StillRenderer`
 /// at the same `S`, at M2's VA-API floors (47.7 / 50.1 dB); control: `S`
 /// of the next frame fails.
+///
+/// Clip 9's [`STAB_SPAN`] (4 s of its fastest turns) made a project
+/// through the camera path, at Lock, exported flat 3840×2160 on a side
+/// seam and 360 at 3840×1920 through h264_vaapi and hevc_vaapi, decoded
+/// where doctor's checks pick, each against the pair reference turned by
+/// `S` at lens 0's shown frame ([`stabilized_vs_preview`]): H.264 at
+/// [`H264_VAAPI_FLOOR`], HEVC at [`HEVC_VAAPI_FLOOR`]. The flat H.264
+/// export against references turned by the next frame's `S` must miss
+/// its floor. Each cell's span is also exported at Off and judged
+/// unturned, its worst printed beside Lock's and gating nothing, so that
+/// a miss reads as the stabilisation's or as the footage's and the
+/// encoder's. Each line is noted for hw-test's report (`say`). It skips
+/// where VA-API encoding is off (`require_vaapi_encoding`) or take 9
+/// isn't among the samples.
 #[test]
 #[ignore = "tier2: M4.8: needs a GPU (RADV) with VA-API encode and the X5 samples"]
 fn stabilized_export_matches_preview() {
-    todo!("M4.10 (odin): write this row's body")
+    let gpu = hardware_gpu();
+    require_vaapi_encoding(&gpu);
+    let clip9 = samples::role("handheld_flips");
+    let checks: Arc<[Check]> = doctor::decode_checks(&node_of(&gpu)).into();
+    let cell = |codec, encoder, output, look, floor| StabCell {
+        codec,
+        encoder,
+        choice: EncoderChoice::Vaapi,
+        output,
+        look,
+        floor,
+    };
+    let flat = "flat 3840x2160 on a side seam";
+    let sphere = "360 3840x1920";
+    let cells = [
+        cell(Codec::H264, "h264_vaapi", UHD, flat, H264_VAAPI_FLOOR),
+        cell(Codec::H264, "h264_vaapi", SPHERE, sphere, H264_VAAPI_FLOOR),
+        cell(Codec::Hevc, "hevc_vaapi", UHD, flat, HEVC_VAAPI_FLOOR),
+        cell(Codec::Hevc, "hevc_vaapi", SPHERE, sphere, HEVC_VAAPI_FLOOR),
+    ];
+    let failed =
+        stabilized_vs_preview(&gpu, &clip9, &cells, Decoder::Auto, Some(checks), STAB_SPAN);
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// The stabilised bench's rows, after [`FIVE_K_ROW`] and [`EIGHT_K_ROW`]:
+/// the same exports at Off and at Lock, named apart from the unturned
+/// bench's rows, whose names that test records.
+const FIVE_K_OFF_ROW: &str = "export 4k30 from insv 5k7 h264_vaapi high, stabilize off";
+const FIVE_K_LOCK_ROW: &str = "export 4k30 from insv 5k7 h264_vaapi high, stabilize lock";
+const EIGHT_K_OFF_ROW: &str = "export 4k30 from insv 8k30 h264_vaapi high, stabilize off";
+const EIGHT_K_LOCK_ROW: &str = "export 4k30 from insv 8k30 h264_vaapi high, stabilize lock";
+
+/// The most a Lock export's rate may fall short of Off's (M4 design 6.2:
+/// within 2 %).
+const LOCK_SLOWER_MAX: f64 = 0.02;
+
+/// Whether a Lock row at `lock` fps keeps the bench's gates beside its
+/// Off row at `off`: 30 fps or more, and within [`LOCK_SLOWER_MAX`] of
+/// Off.
+fn lock_beside_off(lock: f64, off: f64) -> Result<(), String> {
+    let mut why = Vec::new();
+    if lock < 30.0 {
+        why.push(format!("{lock:.2} fps, under real time (30 fps)"));
+    }
+    if lock < (1.0 - LOCK_SLOWER_MAX) * off {
+        why.push(format!(
+            "{lock:.2} fps, {:.2} % under Off's {off:.2}, more than {:.0} %",
+            100.0 * (1.0 - lock / off),
+            100.0 * LOCK_SLOWER_MAX
+        ));
+    }
+    if why.is_empty() {
+        Ok(())
+    } else {
+        Err(why.join("; "))
+    }
+}
+
+/// Whether every measured run of `row` turned its views by `S`.
+fn every_run_turned(row: &InsvRow) -> Result<(), String> {
+    if !row.turned.is_empty() && row.turned.iter().all(|t| *t) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{}: runs turned by S {:?}, not every one",
+            row.name, row.turned
+        ))
+    }
 }
 
 /// Odin (M4.10's pass): `bench_export_4k30_from_insv`'s fixture project at
 /// Lock beside Off: at least 30 fps and within 2 % of Off.
+///
+/// `bench_export_4k30_from_insv`'s two projects (the 5.7K30 twin of the
+/// perf pair, whose trailer has synth's X5-like IMU, and all of clip 8),
+/// each at Off and then at Lock, measured as that test measures them
+/// ([`measure_insv`]: a warm-up and `SPHERECUT_BENCH_RUNS` runs, each in
+/// a child process of its own, H.264 at High through VA-API, decoded
+/// where doctor's checks pick). Each Lock row must turn its views by `S`
+/// in every run (its export's report), decode where the chooser picks,
+/// and keep [`lock_beside_off`] against its Off row: the median run's
+/// fps at 30 or more and within 2 % of Off's. Both rates and the ratio
+/// are recorded (`... lock/off`). Controls (D32): the Off row passes as
+/// turned, and a Lock rate 3 % under Off's keeps the gate; each must
+/// fail. A missing clip 8 leaves its rows not measured and the test
+/// skipped once the 5.7K30 rows are judged.
 #[test]
 #[ignore = "tier2: M4.8: benchmark, needs a GPU with VA-API encode, Vulkan Video, the X5 samples and hw-test's perf clips"]
 fn bench_export_4k30_from_insv_locked() {
-    todo!("M4.10 (odin): write this row's body")
+    let gpu = hardware_gpu();
+    require_vaapi_encoding(&gpu);
+    let five_k = tier2::require_perf_clip(&format!("{}.insv", synth::PERF_PAIR_2880_2997));
+    let clip8 = tier2::samples_dir()
+        .ok_or_else(|| "no samples folder".to_owned())
+        .and_then(|d| samples::master_in(&d, samples::entry("tripod_seam")));
+    bench::note(format!(
+        "export from insv at Lock beside Off on {}",
+        gpu.caps.info.name
+    ));
+    let checks: Arc<[Check]> = doctor::decode_checks(&node_of(&gpu)).into();
+    let mut failed = Vec::new();
+    for (names, master, eight_k) in [
+        ((FIVE_K_OFF_ROW, FIVE_K_LOCK_ROW), Ok(five_k), false),
+        ((EIGHT_K_OFF_ROW, EIGHT_K_LOCK_ROW), clip8.clone(), true),
+    ] {
+        let master = match master {
+            Ok(m) => m,
+            Err(why) => {
+                bench::not_measured(names.0, &why);
+                bench::not_measured(names.1, &why);
+                continue;
+            }
+        };
+        let off = camera_project(&master, UHD, Codec::H264, EncoderChoice::Vaapi, None);
+        let mut lock = off.clone();
+        let media = lock.the_clip().media;
+        lock.apply(&[Edit::SetStabilize {
+            media,
+            stabilize: Stabilize {
+                mode: StabilizeMode::Lock,
+                ..Stabilize::default()
+            },
+        }])
+        .unwrap();
+        let stab = motion::stabilizer(lock.media_by_id(media).unwrap());
+        match &stab {
+            Ok(Some(s)) if s.frames_outside() == 0 => {}
+            Ok(Some(s)) => failed.push(format!(
+                "{}: {} frames off the IMU's span",
+                names.1,
+                s.frames_outside()
+            )),
+            Ok(None) => failed.push(format!("{}: Lock gave no stabiliser", names.1)),
+            Err(e) => failed.push(format!("{}: {}: no motion: {e}", names.1, master.display())),
+        }
+        let mut rows = Vec::new();
+        for (name, project) in [(names.0, &off), (names.1, &lock)] {
+            match measure_insv(
+                &gpu,
+                project,
+                Decoder::Auto,
+                EncoderChoice::Vaapi,
+                Some(checks.clone()),
+                name,
+                bench::runs(),
+                eight_k,
+            ) {
+                Ok(row) => rows.push(row),
+                Err(why) => failed.push(why),
+            }
+        }
+        let [off_row, lock_row] = &rows[..] else {
+            continue;
+        };
+        let want = chosen_path(&checks, lens_format(&master));
+        for row in [off_row, lock_row] {
+            if let Err(why) = decoded_on(&row.decode, want) {
+                failed.push(format!(
+                    "{}: {why}, where doctor's checks pick {want}",
+                    row.name
+                ));
+            }
+        }
+        let (fps_off, fps_lock) = (off_row.median_fps(), lock_row.median_fps());
+        let ratio = fps_lock / fps_off;
+        bench::record(&format!("{}: lock/off", names.1), ratio, "ratio");
+        say(&format!(
+            "{}: Off {fps_off:.2} fps (runs {:.2?}), Lock {fps_lock:.2} fps (runs {:.2?}), Lock/Off \
+             {ratio:.4}; turned by S: Off {:?}, Lock {:?}",
+            master.display(),
+            off_row.fps,
+            lock_row.fps,
+            off_row.turned,
+            lock_row.turned,
+        ));
+        if let Err(why) = every_run_turned(lock_row) {
+            failed.push(why);
+        }
+        if let Err(why) = lock_beside_off(fps_lock, fps_off) {
+            failed.push(format!("{}: {why}", names.1));
+        }
+        let why = must_fail(
+            &format!("{} passes as turned by S", names.0),
+            every_run_turned(off_row),
+        );
+        say(&format!("control, {}: {why}", names.0));
+        let slower = (1.0 - 1.5 * LOCK_SLOWER_MAX) * fps_off;
+        let why = must_fail(
+            &format!("{}: a Lock rate 3 % under Off's keeps the gate", names.1),
+            lock_beside_off(slower, fps_off),
+        );
+        say(&format!("control, {} at {slower:.2} fps: {why}", names.1));
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+    if let Err(why) = clip8 {
+        tier2::skip(format!(
+            "{EIGHT_K_OFF_ROW} and {EIGHT_K_LOCK_ROW} not measured ({why}); the 5.7K30 rows \
+             recorded and judged"
+        ));
+    }
 }
