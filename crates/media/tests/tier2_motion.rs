@@ -172,6 +172,37 @@ fn samples_every_take_is_on_the_imu_clock() {
             l.clock.frame_count(),
         );
         assert_eq!(first_shown, 0, "take {}", role.take);
+        // Record 4 runs past the master's last frame (6 items on take 4,
+        // whose last lies past the IMU's last sample): only the shown
+        // frames are stabilised and counted.
+        let shown = spherecut_media::mp4::track_timing(&master, 0)
+            .unwrap()
+            .count;
+        assert_eq!(
+            m.clock.shown_count() as u64,
+            shown as u64,
+            "take {}",
+            role.take
+        );
+        assert!(
+            m.clock.frame_count() >= m.clock.shown_count(),
+            "take {}",
+            role.take
+        );
+        let past = m
+            .clip
+            .stabilize(&m.clock.frame_times(0.0), 0.0, &settings_of(&lock()));
+        println!(
+            "  record 4 past the last shown frame: {} items, {} outside the IMU's span",
+            m.clock.frame_count() - m.clock.shown_count(),
+            past.frames_outside()
+        );
+        if role.take == 4 {
+            must_fail(
+                "take 4 stabilised over record 4's items past its last frame",
+                at_most(past.frames_outside(), 0),
+            );
+        }
         let (sm, sl) = (
             Stabilizer::new(m.clone(), &lock()),
             Stabilizer::new(l.clone(), &lock()),

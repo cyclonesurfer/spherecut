@@ -68,7 +68,7 @@ pub fn outside_why(s: &Stabilizer) -> Option<String> {
     (n > 0).then(|| {
         format!(
             "the frames fall outside the IMU's span ({n} of {}): Sync it",
-            s.motion().clock.frame_count()
+            s.motion().clock.shown_count()
         )
     })
 }

@@ -809,13 +809,14 @@ fn an_export_outside_the_imus_span_warns_not_stabilized() {
     };
     let (r, seen, id) = run(3.0e6);
     let words = outside_span(&r, &seen, id).unwrap();
-    // The count is the clock's frames, record 4's items: the twin's 8
-    // and the few past its last that the camera stamps (media's
-    // `FrameClock::frame_count`).
+    // The count is the shown frames, the twin's 8: record 4's 3 items
+    // past its last frame are left out (media's
+    // `ClipClock::shown_count`; a 4K120 take's last one lay past the IMU,
+    // M4.10 on odin).
     assert_eq!(
         words,
         format!(
-            "media {id} is not stabilised: the frames fall outside the IMU's span (11 of 11): Sync it"
+            "media {id} is not stabilised: the frames fall outside the IMU's span (8 of 8): Sync it"
         )
     );
     eprintln!("Lock 50 minutes off the IMU's clock: {words}");
