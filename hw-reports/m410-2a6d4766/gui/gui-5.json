@@ -1,0 +1,462 @@
+{
+  "schema": "spherecut.smoke/1",
+  "ok": true,
+  "result": {
+    "version": "0.1.0",
+    "clip": "/home/pat/spherecut/samples/insta360-x5/VID_20261022_165829_00_008.insv",
+    "seconds": 20.0,
+    "played_s": 20.003850108,
+    "ended": false,
+    "asked": {
+      "decoder": null,
+      "decode_floor_ms": null,
+      "control_ui_waits": false,
+      "raw_lenses": false,
+      "yaw": 90.0
+    },
+    "vaapi_drain": "download",
+    "adapter": {
+      "name": "AMD Radeon RX 7600 (RADV NAVI33)",
+      "vendor": 4098,
+      "device": 29824,
+      "device_type": "DiscreteGpu",
+      "driver": "radv",
+      "driver_info": "Mesa 26.2.7",
+      "cpu": false
+    },
+    "surface_format": "Bgra8Unorm",
+    "scale": 1.25,
+    "native_scale": 1.25,
+    "window": [
+      5110,
+      2080
+    ],
+    "viewer": [
+      3814,
+      1819
+    ],
+    "refresh_hz": 60.0,
+    "stitched": true,
+    "raw_view": false,
+    "streams": [
+      {
+        "format": "hevc 3840×3840 nv12 full/709",
+        "fps": 29.97002997002997,
+        "decoder": "vulkan",
+        "fell_back_from": null,
+        "decode": "Vulkan",
+        "decode_ms": {
+          "recorded": 610,
+          "p50": 0.83076,
+          "p95": 2.903842,
+          "p99": 4.848223,
+          "max": 5.066342
+        }
+      },
+      {
+        "format": "hevc 3840×3840 nv12 full/709",
+        "fps": 29.97002997002997,
+        "decoder": "vulkan",
+        "fell_back_from": null,
+        "decode": "Vulkan",
+        "decode_ms": {
+          "recorded": 610,
+          "p50": 0.81521,
+          "p95": 3.054425,
+          "p99": 10.190543,
+          "max": 10.541232
+        }
+      }
+    ],
+    "lock": {
+      "status": "locked",
+      "field": null
+    },
+    "ui": {
+      "frames": 1183,
+      "passes": 1183,
+      "expected": 1200.2310064800001,
+      "presented": 0.9856435916194711,
+      "p50": 16.659779,
+      "p95": 17.100225,
+      "p99": 33.103054,
+      "max": 33.557514,
+      "hitches": 17,
+      "work": {
+        "samples": 1183,
+        "missed": 0,
+        "p50": 1.248493,
+        "p95": 6.356905,
+        "p99": 11.157409,
+        "max": 13.595175
+      }
+    },
+    "frames": {
+      "shown": 1188,
+      "dropped": 0,
+      "skipped": 0,
+      "decode_dropped": 0,
+      "unpaired": 0,
+      "pair_resyncs": 0,
+      "expected": 1199.0319745054946
+    },
+    "settled": {
+      "from_s": 1.016227149,
+      "to_s": 20.003850108,
+      "ui": {
+        "frames": 1122,
+        "passes": 1122,
+        "expected": 1139.25737754,
+        "presented": 0.9848520818208226,
+        "p50": 16.66024,
+        "p95": 17.10085,
+        "p99": 33.103054,
+        "max": 33.557514,
+        "work": {
+          "samples": 1122,
+          "missed": 0,
+          "p50": 1.2475339,
+          "p95": 6.593219,
+          "p99": 11.157409,
+          "max": 13.595175
+        }
+      },
+      "frames": {
+        "shown": 1138,
+        "dropped": 0,
+        "skipped": 0,
+        "decode_dropped": 0,
+        "unpaired": 0,
+        "pair_resyncs": 0,
+        "expected": 1138.1192582817184
+      }
+    },
+    "late": [
+      {
+        "at_s": 7.25748509,
+        "interval_ms": 33.95804,
+        "work_ms": 1.32088,
+        "slowest": {
+          "decode": 0.807937,
+          "download": 0.004098,
+          "render_gpu": 2.41172,
+          "upload_cpu": 14.177218,
+          "upload_gpu": 1.16692
+        }
+      },
+      {
+        "at_s": 7.390240122,
+        "interval_ms": 33.515034,
+        "work_ms": 10.913851,
+        "slowest": {
+          "decode": 0.83059,
+          "download": 0.003587,
+          "render_gpu": 2.23868,
+          "upload_cpu": 10.613437,
+          "upload_gpu": 1.20464
+        }
+      },
+      {
+        "at_s": 8.240102516,
+        "interval_ms": 33.270435,
+        "work_ms": 0.96370876,
+        "slowest": {}
+      },
+      {
+        "at_s": 9.691099469,
+        "interval_ms": 26.157162,
+        "work_ms": 1.594775,
+        "slowest": {
+          "decode": 0.794432,
+          "download": 0.002685,
+          "render_gpu": 2.19784,
+          "upload_cpu": 3.5291462,
+          "upload_gpu": 1.35432
+        }
+      },
+      {
+        "at_s": 11.207014408,
+        "interval_ms": 32.934105,
+        "work_ms": 1.2108229,
+        "slowest": {}
+      },
+      {
+        "at_s": 11.357177233,
+        "interval_ms": 33.567112,
+        "work_ms": 1.294228,
+        "slowest": {
+          "decode": 0.625164,
+          "download": 0.002214,
+          "render_gpu": 2.23548,
+          "upload_cpu": 3.67002,
+          "upload_gpu": 1.17392
+        }
+      },
+      {
+        "at_s": 13.024047526,
+        "interval_ms": 33.385612,
+        "work_ms": 1.3956902,
+        "slowest": {
+          "decode": 0.890632,
+          "download": 0.004168,
+          "render_gpu": 2.24248,
+          "upload_cpu": 7.251946,
+          "upload_gpu": 1.21072
+        }
+      },
+      {
+        "at_s": 14.124183326,
+        "interval_ms": 33.86351,
+        "work_ms": 1.0843751,
+        "slowest": {
+          "decode": 4.642497,
+          "download": 0.002625,
+          "render_gpu": 2.23492,
+          "upload_cpu": 8.106721,
+          "upload_gpu": 1.1832
+        }
+      },
+      {
+        "at_s": 14.724084149,
+        "interval_ms": 33.210876,
+        "work_ms": 1.318987,
+        "slowest": {
+          "decode": 0.808218,
+          "download": 0.002465,
+          "render_gpu": 2.35444,
+          "upload_cpu": 3.829741,
+          "upload_gpu": 1.1704
+        }
+      },
+      {
+        "at_s": 16.057973809,
+        "interval_ms": 33.478607,
+        "work_ms": 1.2144009,
+        "slowest": {
+          "decode": 0.667333,
+          "download": 0.002515,
+          "render_gpu": 2.41804,
+          "upload_cpu": 4.265409,
+          "upload_gpu": 1.1792
+        }
+      },
+      {
+        "at_s": 16.207442041,
+        "interval_ms": 33.109406,
+        "work_ms": 1.16698,
+        "slowest": {}
+      },
+      {
+        "at_s": 16.790697521,
+        "interval_ms": 32.583687,
+        "work_ms": 2.531123,
+        "slowest": {
+          "decode": 0.797938,
+          "download": 0.002285,
+          "render_gpu": 2.24216,
+          "upload_cpu": 9.264976,
+          "upload_gpu": 1.21004
+        }
+      },
+      {
+        "at_s": 17.35736076,
+        "interval_ms": 33.413395,
+        "work_ms": 4.6503296,
+        "slowest": {
+          "decode": 0.649109,
+          "download": 0.002224,
+          "render_gpu": 2.24704,
+          "upload_cpu": 4.386706,
+          "upload_gpu": 1.21784
+        }
+      },
+      {
+        "at_s": 17.557492774,
+        "interval_ms": 33.700966,
+        "work_ms": 1.6502988,
+        "slowest": {
+          "decode": 0.753655,
+          "download": 0.002023,
+          "render_gpu": 2.2366,
+          "upload_cpu": 6.198648,
+          "upload_gpu": 1.8106
+        }
+      },
+      {
+        "at_s": 18.524279216,
+        "interval_ms": 33.17077,
+        "work_ms": 2.212755,
+        "slowest": {
+          "decode": 0.871096,
+          "download": 0.003256,
+          "render_gpu": 2.22352,
+          "upload_cpu": 2.979594,
+          "upload_gpu": 1.23184
+        }
+      },
+      {
+        "at_s": 18.991037209,
+        "interval_ms": 33.513744,
+        "work_ms": 1.2146719,
+        "slowest": {
+          "decode": 0.859613,
+          "download": 0.003326,
+          "render_gpu": 2.24092,
+          "upload_cpu": 10.147432,
+          "upload_gpu": 1.33808
+        }
+      },
+      {
+        "at_s": 19.687869153,
+        "interval_ms": 25.987892,
+        "work_ms": 11.1373825,
+        "slowest": {
+          "decode": 0.861588,
+          "download": 0.002895,
+          "render_gpu": 2.23224,
+          "upload_cpu": 10.792394,
+          "upload_gpu": 1.19436
+        }
+      }
+    ],
+    "stages": {
+      "convert": {
+        "samples": 0,
+        "missed": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "decode": {
+        "samples": 1212,
+        "missed": 0,
+        "p50": 0.821503,
+        "p95": 3.31254,
+        "p99": 12.17026,
+        "max": 13.444673
+      },
+      "download": {
+        "samples": 1212,
+        "missed": 0,
+        "p50": 0.002013,
+        "p95": 0.003747,
+        "p99": 0.004639,
+        "max": 0.157746
+      },
+      "drain": {
+        "samples": 0,
+        "missed": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "pair_wait": {
+        "samples": 1183,
+        "missed": 0,
+        "p50": 0.0,
+        "p95": 0.0,
+        "p99": 0.0,
+        "max": 0.0
+      },
+      "render_cpu": {
+        "samples": 594,
+        "missed": 0,
+        "p50": 0.020278,
+        "p95": 0.172304,
+        "p99": 0.62318003,
+        "max": 6.222473
+      },
+      "render_gpu": {
+        "samples": 594,
+        "missed": 0,
+        "p50": 2.24272,
+        "p95": 2.42032,
+        "p99": 2.42232,
+        "max": 2.42776
+      },
+      "shown_interval": {
+        "samples": 593,
+        "missed": 0,
+        "p50": 33.33584,
+        "p95": 33.694744,
+        "p99": 40.951458,
+        "max": 49.946537
+      },
+      "ui_frame": {
+        "samples": 1183,
+        "missed": 0,
+        "p50": 16.659779,
+        "p95": 17.100225,
+        "p99": 33.103054,
+        "max": 33.557514
+      },
+      "upload_cpu": {
+        "samples": 1186,
+        "missed": 0,
+        "p50": 3.4464011,
+        "p95": 10.858397,
+        "p99": 13.592641,
+        "max": 19.564003
+      },
+      "upload_gpu": {
+        "samples": 1120,
+        "missed": 0,
+        "p50": 1.20004,
+        "p95": 1.4308,
+        "p99": 1.58388,
+        "max": 1.8106
+      }
+    },
+    "drain": {
+      "waited_per_download": {
+        "p50": null,
+        "max": null
+      },
+      "errors": 0,
+      "overflow": 0,
+      "unavailable": 0
+    },
+    "av": {
+      "median_ms": 0.0,
+      "p95_abs_ms": 0.0,
+      "samples": 1183
+    },
+    "audio": {
+      "host": "PulseAudio",
+      "device": "EDIFIER R1700BTs",
+      "rate": 48000,
+      "latency_ms": 181.96200000000002,
+      "underruns": 0,
+      "on_system_clock": false
+    },
+    "cache": {
+      "budget": 8589934592,
+      "bytes": 0,
+      "frames": 32
+    },
+    "slots": {
+      "active": 6,
+      "dead": 0
+    },
+    "memory": {
+      "rss": 350326784,
+      "gpu_allocated": 260782032,
+      "gpu_reserved": 536870912
+    },
+    "blocked_on_ui_thread": 0,
+    "submit_gate": {
+      "waits": 554,
+      "longest_ms": 2.7539198
+    },
+    "screenshot": "/home/pat/spherecut/target/hw-gui/gui-5.png",
+    "screenshot_size": [
+      960,
+      391
+    ],
+    "export": null,
+    "seam_drag": null
+  },
+  "warnings": []
+}

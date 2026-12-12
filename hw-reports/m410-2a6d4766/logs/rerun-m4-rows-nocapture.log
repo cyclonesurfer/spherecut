@@ -1,0 +1,164 @@
+===== spherecut-render stabilize stabilized_lock_holds_frame_0_on_radv  01:34:26 locked: LockedHint=no
+
+running 1 test
+test stabilized_lock_holds_frame_0_on_radv ... 
+thread 'stabilized_lock_holds_frame_0_on_radv' (565635) panicked at crates/render/tests/common/mod.rs:78:5:
+TIER2-SKIP: not running under `cargo xtask hw-test` (SPHERECUT_TIER2 unset)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    stabilized_lock_holds_frame_0_on_radv
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p spherecut-render --test stabilize`
+===== exit 101 wall 30.438331707 s
+===== spherecut-cli tier2_sync samples_sync_finds_delta_and_mount_on_009_and_measures_010  01:34:56 locked: LockedHint=no
+
+running 1 test
+test samples_sync_finds_delta_and_mount_on_009_and_measures_010 ... take 009 (VID_20261022_170245_00_009.insv, X5): δ_cam -1.600 ms; 6 s from 9.5 s, 178 frames turning 1° to 15° by the gyro
+take 009: 180 visual pairs in 117.8 s
+take 009, D107's mount: δ -2.162 ms (coarse -1.6 ms, r 0.988), median residual 0.179°, 179 pairs, mount 0.000° from D107's
+take 009, the mount fitted: δ -1.913 ms (coarse -1.6 ms, r 0.988), median residual 0.160°, 179 pairs, mount 0.951° from D107's (fitted)
+take 009, the frames shuffled: refused: the median residual is 2.169° at -137.0 ms; at most 0.3° is accepted
+take 009, φ_vis negated: refused: the median residual is 10.792° at 50.4 ms; at most 0.3° is accepted
+take 009: 119.8 s
+take 010 (VID_20261022_170412_00_010.insv, X5): δ_cam -1.600 ms; 6 s from 19.5 s, 126 frames turning 1° to 15° by the gyro
+take 010: 180 visual pairs in 97.5 s
+take 010, D107's mount: δ -3.884 ms (coarse -3.6 ms, r 0.553), median residual 0.260°, 109 pairs, mount 0.000° from D107's
+take 010, the mount fitted: δ -6.412 ms (coarse -3.6 ms, r 0.553), median residual 0.250°, 109 pairs, mount 1.494° from D107's (fitted)
+take 010, D107's mount: outside the gates, δ -3.88 ms against δ_cam -1.60 ms (not asserted)
+take 010, the mount fitted: outside the gates, δ -6.41 ms against δ_cam -1.60 ms (not asserted)
+take 010, the frames shuffled: refused: the picture's rotation speed doesn't follow the gyro's within ±1 s (best correlation 0.29, at least 0.5 is needed)
+take 010, φ_vis negated: refused: the median residual is 4.135° at 58.2 ms; at most 0.3° is accepted
+take 010: 99.2 s
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 219.01s
+
+===== exit 0 wall 222.106080487 s
+===== spherecut-motion tier2_samples bias_on_the_tripod  01:38:38 locked: LockedHint=no
+
+running 1 test
+test bias_on_the_tripod ... take 008's bias [-0.1335, 0.0239, 0.0569] °/s, 0.0005 °/s from the plan's
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.01s
+
+===== exit 0 wall 9.696117278 s
+===== spherecut-motion tier2_samples free_turns_slower_than_the_camera_through_flips  01:38:48 locked: LockedHint=no
+
+running 1 test
+test free_turns_slower_than_the_camera_through_flips ... take 009, 1907 frames: the camera turns at most 9.38° a frame, changing by 4.45°
+  Free at 1 s: 5.05°, changing by 0.31°, in 0.032 s
+  Free at 3 s: 5.27°, changing by 0.45°, in 0.041 s
+  Free at 10 s: 4.64°, changing by 0.69°, in 0.056 s
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.23s
+
+===== exit 0 wall .332124685 s
+===== spherecut-motion tier2_samples heading_meets_the_facing_after_flips  01:38:48 locked: LockedHint=no
+
+running 1 test
+test heading_meets_the_facing_after_flips ... take 009's heading gap at full weight: p95 13.27°
+  control, the linear pull: p95 40.26°
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.11s
+
+===== exit 0 wall .221983172 s
+===== spherecut-motion tier2_samples horizon_against_the_accelerometer  01:38:49 locked: LockedHint=no
+
+running 1 test
+test horizon_against_the_accelerometer ... tripod_seam Lock: 967 of 969 frames quiet, horizon p50 0.02°, p95 0.04°
+tripod_seam Follow: 967 of 969 frames quiet, horizon p50 0.02°, p95 0.04°
+  control, the gyro alone: 2.69°
+slow_turns Lock: 402 of 971 frames quiet, horizon p50 0.65°, p95 4.41°
+slow_turns Follow: 402 of 971 frames quiet, horizon p50 0.65°, p95 4.41°
+handheld_flips Lock: 29 of 1907 frames quiet, horizon p50 5.88°, p95 11.96°
+handheld_flips Follow: 29 of 1907 frames quiet, horizon p50 5.88°, p95 11.96°
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.17s
+
+===== exit 0 wall .273685349 s
+===== spherecut-media tier2_motion samples_clip_motion_cost  01:38:49 locked: LockedHint=no
+
+running 1 test
+test samples_clip_motion_cost ... ClipMotion::analyse on take 009: 0.10 s for 1.06 min of IMU (64080 samples), 0.09 s a minute (release build)
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.10s
+
+===== exit 0 wall .691511877 s
+===== spherecut-media tier2_motion samples_media_motion_levels_take_008  01:38:49 locked: LockedHint=no
+
+running 1 test
+test samples_media_motion_levels_take_008 ... take 008 under Lock: gravity 0.0511° from display up at p95 over 968 quiet frames of 969
+take 009 with δ_cam 20 ms off: 23.057° at p95
+0.1 s
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.13s
+
+===== exit 0 wall .248292186 s
+===== spherecut-media motion clip_motion_cost_on_ten_synthetic_minutes  01:38:50 locked: LockedHint=no
+
+running 1 test
+test clip_motion_cost_on_ten_synthetic_minutes ... ClipMotion::analyse: 0.33 s for 10 min (591726 samples, 591726 kept), 0.03 s a minute (release build)
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.85s
+
+===== exit 0 wall 1.906020785 s
+===== spherecut-camera tier2_imu samples_imu_parses  01:38:52 locked: LockedHint=no
+
+running 1 test
+test samples_imu_parses ...   take 004: 4064 samples, 32596984 to 36639392 µs, i0 5; the LRV's the master's
+  take 005: 4944 samples, 55233386 to 60151403 µs, i0 5; the LRV's the master's
+  take 006: 3360 samples, 87166841 to 90508926 µs, i0 6; the LRV's the master's
+  take 007: 5040 samples, 114770669 to 119784344 µs, i0 10; the LRV's the master's
+  take 008: 32624 samples, 251296226 to 283756970 µs, i0 5; the LRV's the master's
+  take 008: 31870 of 32624 samples at rest, median |a| 1.0019 g
+  take 008's rest gravity in the rig: (-0.1096, 0.9697, 0.2182), 0.03° from the table's, 2.67° from m4-plan 3.4's; 14.1° off vertical
+  take 008's sixteenths: at most 0.042° from the table's
+  take 009: 64080 samples, 506596994 to 570362780 µs, i0 5; the LRV's the master's
+  take 009's world gravity spread: median 8.29°, 95th percentile 22.34°
+  control Negated: median 47.94°, 95th percentile 140.90°
+  control Left: median 53.63°, 95th percentile 109.73°
+  take 010: 32688 samples, 593641862 to 626170552 µs, i0 5; the LRV's the master's
+samples_imu_parses: 14 files in 0.045 s
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+===== exit 0 wall .629183253 s
+===== spherecut-motion  stabilize::tests::free_continuity_margins  01:38:52 locked: LockedHint=no
+
+running 1 test
+test stabilize::tests::free_continuity_margins ... wobble 0.3: step at most 1.0000000000000004 of the camera's, kink at most 0.2974579750999026 of the bound, Off passes 3 of 8994
+wobble 0: step at most 1.00071490272337 of the camera's, kink at most 0.46271896397319495 of the bound, Off passes 8999 of 8999
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 151 filtered out; finished in 38.45s
+
+===== exit 0 wall 43.173738789 s
+RERUN-DONE
+
+running 1 test
+test stabilized_lock_holds_frame_0_on_radv ... AMD Radeon RX 7600 (RADV NAVI33): front flip, equirect: floor 54.7 dB, Lock 54.8 dB; controls S⁻¹ 19.9 dB, Off 14.7 dB
+AMD Radeon RX 7600 (RADV NAVI33): front flip, equirect at O = 90° yaw: Lock 54.8 dB; control q · S⁻¹ 18.7 dB
+AMD Radeon RX 7600 (RADV NAVI33): walk, equirect: floor 56.0 dB, Lock 54.9 dB; controls S⁻¹ 15.9 dB, Off 18.0 dB
+AMD Radeon RX 7600 (RADV NAVI33): walk, equirect at O = 90° yaw: Lock 54.9 dB; control q · S⁻¹ 17.9 dB
+AMD Radeon RX 7600 (RADV NAVI33): front flip, fs_rig: floor 52.3 dB, Lock 52.3 dB; controls S⁻¹ 19.9 dB, Off 14.8 dB
+AMD Radeon RX 7600 (RADV NAVI33): walk, fs_rig: floor 52.3 dB, Lock 52.3 dB; controls S⁻¹ 16.0 dB, Off 18.0 dB
+stabilized_lock_holds_frame_0_on_radv on AMD Radeon RX 7600 (RADV NAVI33) (Vulkan, radv Mesa 26.2.7): 13 frames a case, worst floor 52.3 dB, worst Lock 52.3 dB against the bound 40 dB; analyse and the pair's rays 0.02 s, sources 0.21 s, draws 0.26 s; 0.57 s in all
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.67s
+
+exit 0 wall .865726262 s
