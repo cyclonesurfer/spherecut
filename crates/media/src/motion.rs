@@ -99,6 +99,11 @@ pub struct ClipClock {
     imu_s: Vec<f64>,
     /// The times are the opened stream's pts, not exposure stamps.
     from_pts: bool,
+    /// How many of `imu_s`'s frames the opened stream shows (record 4
+    /// runs a few items past the master's last frame, and those can lie
+    /// past the IMU's last sample): the frames a stabilisation is made
+    /// over and counted against.
+    shown: usize,
 }
 
 impl ClipClock {
@@ -132,6 +137,7 @@ impl ClipClock {
             .collect();
         (!imu_s.is_empty()).then_some(ClipClock {
             master_rate,
+            shown: imu_s.len(),
             imu_s,
             from_pts: false,
         })
@@ -150,6 +156,7 @@ impl ClipClock {
             master_rate: fps,
             imu_s: (0..frames).map(|n| n as f64 / fps).collect(),
             from_pts: true,
+            shown: frames,
         }
     }
 
@@ -170,10 +177,43 @@ impl ClipClock {
         self.from_pts
     }
 
-    /// Every master frame's IMU time with `offset_s` added: the frame
-    /// times a stabilisation is made over.
+    /// Every master frame's IMU time with `offset_s` added, record 4's
+    /// items past the stream's end among them.
     pub fn frame_times(&self, offset_s: f64) -> Vec<f64> {
         self.imu_s.iter().map(|t| t + offset_s).collect()
+    }
+
+    /// The master frames the opened stream shows, its first frames: the
+    /// count a stabilisation's frames outside are out of.
+    pub fn shown_count(&self) -> usize {
+        self.shown
+    }
+
+    /// The shown frames' IMU times with `offset_s` added: the frame times
+    /// a stabilisation is made over. Record 4's items past the stream's
+    /// last frame are left out: on a 4K120 X5 take the last of them lies
+    /// past the IMU's last sample, and counting it called a good clock
+    /// wrong (M4.10 on odin, take 4).
+    pub fn shown_times(&self, offset_s: f64) -> Vec<f64> {
+        self.imu_s[..self.shown]
+            .iter()
+            .map(|t| t + offset_s)
+            .collect()
+    }
+
+    /// `self` with its shown frames cut to the opened stream's length at
+    /// the master's rate (`duration · master_rate`, rounded; one at
+    /// least, never more than it holds). An LRV is timed by its own
+    /// duration, which is the master's.
+    #[must_use]
+    pub fn shown_by(mut self, video: &MediaVideo) -> ClipClock {
+        let d = video.duration.as_rational();
+        let seconds = d.num() as f64 / d.den() as f64;
+        let frames = (seconds * self.master_rate).round();
+        if frames.is_finite() && frames >= 1.0 {
+            self.shown = (frames as usize).min(self.imu_s.len());
+        }
+        self
     }
 
     /// Clip seconds to IMU seconds, `offset_s` added: exact at a master
@@ -334,6 +374,7 @@ pub fn read(path: &Path, video: &MediaVideo) -> Result<MediaMotion, MotionError>
         }
         _ => None,
     }
+    .map(|c| c.shown_by(video))
     .unwrap_or_else(|| ClipClock::pts(video));
     let lead_in_assumed = lead_in_assumed && !clock.from_pts();
     let ranges_assumed = imu.ranges.is_some_and(|r| r.assumed);
@@ -551,7 +592,7 @@ impl Stabilizer {
     pub fn new(motion: Arc<MediaMotion>, st: &Stabilize) -> Stabilizer {
         may_block("stabilising a clip");
         let offset_s = st.sync_offset_ms / 1000.0;
-        let frames = motion.clock.frame_times(offset_s);
+        let frames = motion.clock.shown_times(offset_s);
         let reference = motion.clock.imu_time(st.reference_s, offset_s);
         let track = motion.clip.stabilize(&frames, reference, &settings_of(st));
         Stabilizer {

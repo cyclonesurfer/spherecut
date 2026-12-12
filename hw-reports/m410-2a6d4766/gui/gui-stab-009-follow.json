@@ -1,0 +1,282 @@
+{
+  "schema": "spherecut.smoke/1",
+  "ok": true,
+  "result": {
+    "version": "0.1.0",
+    "clip": "/home/pat/spherecut/samples/insta360-x5/VID_20261022_170245_00_009.insv",
+    "seconds": 20.0,
+    "played_s": 20.007421421,
+    "ended": false,
+    "asked": {
+      "decoder": null,
+      "decode_floor_ms": null,
+      "control_ui_waits": false,
+      "raw_lenses": false,
+      "yaw": 90.0
+    },
+    "vaapi_drain": "download",
+    "adapter": {
+      "name": "AMD Radeon RX 7600 (RADV NAVI33)",
+      "vendor": 4098,
+      "device": 29824,
+      "device_type": "DiscreteGpu",
+      "driver": "radv",
+      "driver_info": "Mesa 26.2.7",
+      "cpu": false
+    },
+    "surface_format": "Bgra8Unorm",
+    "scale": 1.875,
+    "native_scale": 1.25,
+    "window": [
+      5110,
+      2080
+    ],
+    "viewer": [
+      3806,
+      1688
+    ],
+    "refresh_hz": 60.0,
+    "stitched": true,
+    "raw_view": false,
+    "streams": [
+      {
+        "format": "hevc 3840×3840 nv12 full/709",
+        "fps": 29.97002997002997,
+        "decoder": "vulkan",
+        "fell_back_from": null,
+        "decode": "Vulkan",
+        "decode_ms": {
+          "recorded": 610,
+          "p50": 0.834808,
+          "p95": 3.035449,
+          "p99": 3.301108,
+          "max": 3.625226
+        }
+      },
+      {
+        "format": "hevc 3840×3840 nv12 full/709",
+        "fps": 29.97002997002997,
+        "decoder": "vulkan",
+        "fell_back_from": null,
+        "decode": "Vulkan",
+        "decode_ms": {
+          "recorded": 610,
+          "p50": 0.828335,
+          "p95": 2.852726,
+          "p99": 3.223743,
+          "max": 3.326064
+        }
+      }
+    ],
+    "lock": {
+      "status": "locked",
+      "field": null
+    },
+    "ui": {
+      "frames": 1200,
+      "passes": 1200,
+      "expected": 1200.44528526,
+      "presented": 0.9996290665926489,
+      "p50": 16.64489,
+      "p95": 17.029121,
+      "p99": 17.199032,
+      "max": 20.406834,
+      "hitches": 0,
+      "work": {
+        "samples": 1200,
+        "missed": 0,
+        "p50": 1.164327,
+        "p95": 1.6562899,
+        "p99": 1.866976,
+        "max": 3.0432417
+      }
+    },
+    "frames": {
+      "shown": 1188,
+      "dropped": 0,
+      "skipped": 0,
+      "decode_dropped": 0,
+      "unpaired": 0,
+      "pair_resyncs": 0,
+      "expected": 1199.2460392207793
+    },
+    "settled": {
+      "from_s": 1.016281848,
+      "to_s": 20.007421421,
+      "ui": {
+        "frames": 1139,
+        "passes": 1139,
+        "expected": 1139.4683743800001,
+        "presented": 0.9995889535940347,
+        "p50": 16.643759,
+        "p95": 17.033009,
+        "p99": 17.201847,
+        "max": 20.406834,
+        "work": {
+          "samples": 1139,
+          "missed": 0,
+          "p50": 1.168335,
+          "p95": 1.6480739,
+          "p99": 1.8420191,
+          "max": 2.504613
+        }
+      },
+      "frames": {
+        "shown": 1140,
+        "dropped": 0,
+        "skipped": 0,
+        "decode_dropped": 0,
+        "unpaired": 0,
+        "pair_resyncs": 0,
+        "expected": 1138.3300443356645
+      }
+    },
+    "late": [],
+    "stages": {
+      "convert": {
+        "samples": 0,
+        "missed": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "decode": {
+        "samples": 1187,
+        "missed": 0,
+        "p50": 0.835429,
+        "p95": 3.068541,
+        "p99": 5.520384,
+        "max": 14.295028
+      },
+      "download": {
+        "samples": 1187,
+        "missed": 0,
+        "p50": 0.002275,
+        "p95": 0.004198,
+        "p99": 0.006923,
+        "max": 0.028974
+      },
+      "drain": {
+        "samples": 0,
+        "missed": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "pair_wait": {
+        "samples": 1200,
+        "missed": 0,
+        "p50": 0.0,
+        "p95": 0.0,
+        "p99": 0.0,
+        "max": 0.0
+      },
+      "render_cpu": {
+        "samples": 594,
+        "missed": 0,
+        "p50": 0.022142,
+        "p95": 0.059982,
+        "p99": 0.20782,
+        "max": 0.218721
+      },
+      "render_gpu": {
+        "samples": 593,
+        "missed": 0,
+        "p50": 2.07984,
+        "p95": 2.25624,
+        "p99": 2.26072,
+        "max": 2.27492
+      },
+      "shown_interval": {
+        "samples": 593,
+        "missed": 0,
+        "p50": 33.350964,
+        "p95": 33.710712,
+        "p99": 49.99507,
+        "max": 50.597984
+      },
+      "ui_frame": {
+        "samples": 1200,
+        "missed": 0,
+        "p50": 16.64489,
+        "p95": 17.029121,
+        "p99": 17.199032,
+        "max": 20.406834
+      },
+      "upload_cpu": {
+        "samples": 1186,
+        "missed": 0,
+        "p50": 2.3297338,
+        "p95": 3.606321,
+        "p99": 3.788292,
+        "max": 8.893557
+      },
+      "upload_gpu": {
+        "samples": 1095,
+        "missed": 0,
+        "p50": 1.21292,
+        "p95": 1.38372,
+        "p99": 1.44488,
+        "max": 1.70984
+      }
+    },
+    "drain": {
+      "waited_per_download": {
+        "p50": null,
+        "max": null
+      },
+      "errors": 0,
+      "overflow": 0,
+      "unavailable": 0
+    },
+    "av": {
+      "median_ms": 0.0,
+      "p95_abs_ms": 0.0,
+      "samples": 1200
+    },
+    "audio": {
+      "host": "PulseAudio",
+      "device": "EDIFIER R1700BTs",
+      "rate": 48000,
+      "latency_ms": 181.872,
+      "underruns": 0,
+      "on_system_clock": false
+    },
+    "cache": {
+      "budget": 8589934592,
+      "bytes": 0,
+      "frames": 32
+    },
+    "slots": {
+      "active": 6,
+      "dead": 0
+    },
+    "memory": {
+      "rss": 351358976,
+      "gpu_allocated": 257209280,
+      "gpu_reserved": 536870912
+    },
+    "blocked_on_ui_thread": 0,
+    "submit_gate": {
+      "waits": 669,
+      "longest_ms": 2.229496
+    },
+    "screenshot": "/home/pat/spherecut/target/hw-gui/gui-stab-009-follow.png",
+    "screenshot_size": [
+      960,
+      391
+    ],
+    "stabilize": {
+      "mode": "follow",
+      "applied": true,
+      "frames_checked": 595,
+      "frames_off": 0,
+      "why_not": null
+    },
+    "export": null,
+    "seam_drag": null
+  },
+  "warnings": []
+}

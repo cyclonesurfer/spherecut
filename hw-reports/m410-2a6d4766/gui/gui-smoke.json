@@ -1,0 +1,95 @@
+{
+  "env": [
+    "WAYLAND_DISPLAY=wayland-0"
+  ],
+  "locked": false,
+  "not_run": [
+    {
+      "label": "stitched samples",
+      "why": "none under /home/pat/spherecut/samples (clip 12 is still wanted)"
+    }
+  ],
+  "runs": [
+    {
+      "clip": "/home/pat/spherecut/target/hw-media/hevc8-5k7-30fps-noisy-20s.mp4",
+      "document": "/home/pat/spherecut/target/hw-gui/gui-0.json",
+      "failed": [],
+      "flags": [],
+      "label": "noisy 5.7K 8-bit",
+      "n": 0,
+      "screenshot": "/home/pat/spherecut/target/hw-gui/gui-0.png"
+    },
+    {
+      "clip": "/home/pat/spherecut/target/hw-media/hevc10-5k7-30fps-noisy-20s.mp4",
+      "document": "/home/pat/spherecut/target/hw-gui/gui-1.json",
+      "failed": [],
+      "flags": [],
+      "label": "noisy 5.7K 10-bit",
+      "n": 1,
+      "screenshot": "/home/pat/spherecut/target/hw-gui/gui-1.png"
+    },
+    {
+      "clip": "/home/pat/spherecut/target/hw-gui/media/gui-seam.mp4",
+      "document": "/home/pat/spherecut/target/hw-gui/gui-2.json",
+      "failed": [],
+      "flags": [],
+      "label": "seam 3840×1920 HEVC",
+      "n": 2,
+      "screenshot": "/home/pat/spherecut/target/hw-gui/gui-2.png"
+    },
+    {
+      "clip": "/home/pat/spherecut/target/hw-gui/media/sync-flash-beep-2997.mp4",
+      "document": "/home/pat/spherecut/target/hw-gui/gui-3.json",
+      "failed": [],
+      "flags": [],
+      "label": "sync flash and beep",
+      "n": 3,
+      "screenshot": "/home/pat/spherecut/target/hw-gui/gui-3.png"
+    },
+    {
+      "clip": "/home/pat/spherecut/samples/insta360-x5/VID_20261022_170245_00_009.insv",
+      "document": "/home/pat/spherecut/target/hw-gui/gui-4.json",
+      "failed": [],
+      "flags": [
+        "--smoke-raw-lenses"
+      ],
+      "label": "X5 raw view insta360-x5/VID_20261022_170245_00_009.insv",
+      "n": 4,
+      "screenshot": "/home/pat/spherecut/target/hw-gui/gui-4.png"
+    },
+    {
+      "clip": "/home/pat/spherecut/samples/insta360-x5/VID_20261022_165829_00_008.insv",
+      "document": "/home/pat/spherecut/target/hw-gui/gui-5.json",
+      "failed": [
+        "UI p99 33.1 ms, over 1.5 × the 60 Hz period (25.0 ms)",
+        "98.5% of the UI frames expected were presented, under 99%"
+      ],
+      "flags": [
+        "--smoke-yaw",
+        "90"
+      ],
+      "label": "X5 stitched insta360-x5/VID_20261022_165829_00_008.insv",
+      "n": 5,
+      "screenshot": "/home/pat/spherecut/target/hw-gui/gui-5.png"
+    },
+    {
+      "clip": "/home/pat/spherecut/samples/insta360-x5/VID_20261022_165829_00_008.insv",
+      "document": "/home/pat/spherecut/target/hw-gui/gui-6.json",
+      "failed": [],
+      "flags": [
+        "--smoke-yaw",
+        "90",
+        "--smoke-seam-drag",
+        "0.2"
+      ],
+      "label": "X5 seam drag insta360-x5/VID_20261022_165829_00_008.insv",
+      "n": 6,
+      "screenshot": "/home/pat/spherecut/target/hw-gui/gui-6.png"
+    }
+  ],
+  "session": "WAYLAND_DISPLAY set",
+  "vaapi_hevc": [
+    "HEVC Main",
+    "HEVC Main 10"
+  ]
+}

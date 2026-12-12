@@ -1,0 +1,87 @@
+{
+  "schema": "spherecut.timeline-proto/1",
+  "ok": true,
+  "result": {
+    "version": "0.1.0",
+    "seconds": 20.0,
+    "played_s": 20.002867844,
+    "adapter": {
+      "name": "AMD Radeon RX 7600 (RADV NAVI33)",
+      "vendor": 4098,
+      "device": 29824,
+      "device_type": "DiscreteGpu",
+      "driver": "radv",
+      "driver_info": "Mesa 26.2.7",
+      "cpu": false
+    },
+    "surface_format": "Bgra8Unorm",
+    "scale": 1.25,
+    "native_scale": 1.25,
+    "zoom": 1.0,
+    "window": [
+      5110,
+      2080
+    ],
+    "refresh_hz": 60.0,
+    "tracks": 6,
+    "clips": 500,
+    "textures": 500,
+    "ui": {
+      "from_s": 1.010161621,
+      "frames": 1138,
+      "passes": 1138,
+      "expected": 1139.5623733799998,
+      "presented": 0.9986289707202549,
+      "late": 1,
+      "interval_ms": {
+        "samples": 1138,
+        "missed": 0,
+        "p50": 16.657705,
+        "p95": 17.094595,
+        "p99": 17.382915,
+        "max": 26.673481
+      },
+      "work_ms": {
+        "samples": 1138,
+        "missed": 0,
+        "p50": 0.821141,
+        "p95": 1.850032,
+        "p99": 3.1431508,
+        "max": 4.1400948
+      },
+      "build_ms": {
+        "samples": 1138,
+        "missed": 0,
+        "p50": 0.223009,
+        "p95": 0.395072,
+        "p99": 0.507813,
+        "max": 0.775526
+      }
+    },
+    "drawn": {
+      "clips": 500,
+      "thumbnails": 558,
+      "names": 202,
+      "snap_lines": 4
+    },
+    "actions": {
+      "moves": 2,
+      "trims": 2,
+      "scrubs": 0,
+      "zoom_passes": 473,
+      "pan_passes": 180,
+      "snaps": 94
+    },
+    "span_s": [
+      2.0084318713034386,
+      963.2612656345229
+    ],
+    "blocked_on_ui_thread": 0,
+    "screenshot": "/home/pat/spherecut/target/hw-gui/gui-proto-0.png",
+    "screenshot_size": [
+      960,
+      391
+    ]
+  },
+  "warnings": []
+}

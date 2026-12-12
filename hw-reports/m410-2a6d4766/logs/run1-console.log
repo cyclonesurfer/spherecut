@@ -1,0 +1,16 @@
+Fri Dec 11 10:12:24 PM PST 2026
+==> recording environment
+==> checking prerequisites
+==> building (release)
+==> making perf clip pair-hevc8-3840-2997-noisy-20s.insv from pair-hevc8-3840-2997-noisy-20s.mp4 (once: it is kept in /home/pat/spherecut/target/hw-media)
+==> making perf clip pair-hevc8-2880-5994-noisy-10s.insv from pair-hevc8-2880-5994-noisy-10s.mp4 (once: it is kept in /home/pat/spherecut/target/hw-media)
+==> making perf clip pair-hevc8-2880-2997-noisy-20s.insv from pair-hevc8-2880-2997-noisy-20s.mp4 (once: it is kept in /home/pat/spherecut/target/hw-media)
+==> listing Tier 2 tests
+==> running Tier 2 tests
+==> report written to hw-reports/m410-2a6d4766/odin-2a6d4766.md
+==> Tier 2: 84 passed, 5 failed, 12 skipped, 0 did not run (101 tests)
+Error: 5 Tier 2 test(s) failed; see hw-reports/m410-2a6d4766/odin-2a6d4766.md
+Command exited with non-zero status 1
+wall 11955.98 s
+exit 1
+Sat Dec 12 01:31:40 AM PST 2026

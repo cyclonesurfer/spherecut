@@ -1,0 +1,355 @@
+{
+  "schema": "spherecut.smoke/1",
+  "ok": true,
+  "result": {
+    "version": "0.1.0",
+    "clip": "/home/pat/spherecut/samples/insta360-x5/VID_20261022_170245_00_009.insv",
+    "seconds": 20.0,
+    "played_s": 20.007876013,
+    "ended": false,
+    "asked": {
+      "decoder": null,
+      "decode_floor_ms": null,
+      "control_ui_waits": false,
+      "raw_lenses": false,
+      "yaw": 90.0
+    },
+    "vaapi_drain": "download",
+    "adapter": {
+      "name": "AMD Radeon RX 7600 (RADV NAVI33)",
+      "vendor": 4098,
+      "device": 29824,
+      "device_type": "DiscreteGpu",
+      "driver": "radv",
+      "driver_info": "Mesa 26.2.7",
+      "cpu": false
+    },
+    "surface_format": "Bgra8Unorm",
+    "scale": 1.25,
+    "native_scale": 1.25,
+    "window": [
+      5110,
+      2080
+    ],
+    "viewer": [
+      3814,
+      1819
+    ],
+    "refresh_hz": 60.0,
+    "stitched": true,
+    "raw_view": false,
+    "streams": [
+      {
+        "format": "hevc 3840×3840 nv12 full/709",
+        "fps": 29.97002997002997,
+        "decoder": "vulkan",
+        "fell_back_from": null,
+        "decode": "Vulkan",
+        "decode_ms": {
+          "recorded": 611,
+          "p50": 0.831072,
+          "p95": 2.940114,
+          "p99": 10.832224,
+          "max": 16.685501
+        }
+      },
+      {
+        "format": "hevc 3840×3840 nv12 full/709",
+        "fps": 29.97002997002997,
+        "decoder": "vulkan",
+        "fell_back_from": null,
+        "decode": "Vulkan",
+        "decode_ms": {
+          "recorded": 611,
+          "p50": 0.829589,
+          "p95": 1.294051,
+          "p99": 5.897071,
+          "max": 9.678165
+        }
+      }
+    ],
+    "lock": {
+      "status": "locked",
+      "field": null
+    },
+    "ui": {
+      "frames": 1192,
+      "passes": 1192,
+      "expected": 1200.47256078,
+      "presented": 0.992942312005453,
+      "p50": 16.659342,
+      "p95": 17.12103,
+      "p99": 20.870743,
+      "max": 34.366993,
+      "hitches": 8,
+      "work": {
+        "samples": 1192,
+        "missed": 0,
+        "p50": 1.2656189,
+        "p95": 2.265647,
+        "p99": 10.847842,
+        "max": 11.844094
+      }
+    },
+    "frames": {
+      "shown": 1188,
+      "dropped": 0,
+      "skipped": 0,
+      "decode_dropped": 0,
+      "unpaired": 0,
+      "pair_resyncs": 0,
+      "expected": 1199.2732874925075
+    },
+    "settled": {
+      "from_s": 1.001995229,
+      "to_s": 20.007876013,
+      "ui": {
+        "frames": 1132,
+        "passes": 1132,
+        "expected": 1140.3528470400001,
+        "presented": 0.9926752083254919,
+        "p50": 16.65812,
+        "p95": 17.108957,
+        "p99": 20.870743,
+        "max": 34.366993,
+        "work": {
+          "samples": 1132,
+          "missed": 0,
+          "p50": 1.2710879,
+          "p95": 2.3059618,
+          "p99": 10.847842,
+          "max": 11.844094
+        }
+      },
+      "frames": {
+        "shown": 1140,
+        "dropped": 0,
+        "skipped": 0,
+        "decode_dropped": 0,
+        "unpaired": 0,
+        "pair_resyncs": 0,
+        "expected": 1139.2136334065935
+      }
+    },
+    "late": [
+      {
+        "at_s": 7.506097916,
+        "interval_ms": 26.246296,
+        "work_ms": 1.41045,
+        "slowest": {
+          "decode": 0.777832,
+          "download": 0.00532,
+          "render_gpu": 2.43476,
+          "upload_cpu": 2.5629559,
+          "upload_gpu": 1.6456
+        }
+      },
+      {
+        "at_s": 8.940938102,
+        "interval_ms": 33.074757,
+        "work_ms": 1.503525,
+        "slowest": {}
+      },
+      {
+        "at_s": 13.859433014,
+        "interval_ms": 33.153133,
+        "work_ms": 10.630925,
+        "slowest": {
+          "decode": 1.051395,
+          "download": 0.004739,
+          "render_gpu": 2.43528,
+          "upload_cpu": 13.173823,
+          "upload_gpu": 1.27056
+        }
+      },
+      {
+        "at_s": 14.175717506,
+        "interval_ms": 33.45393,
+        "work_ms": 1.1276889,
+        "slowest": {}
+      },
+      {
+        "at_s": 17.506833225,
+        "interval_ms": 27.331465,
+        "work_ms": 1.2213049,
+        "slowest": {}
+      },
+      {
+        "at_s": 18.724361105,
+        "interval_ms": 34.448547,
+        "work_ms": 1.5388131,
+        "slowest": {
+          "decode": 1.133109,
+          "download": 0.003457,
+          "render_gpu": 2.26508,
+          "upload_cpu": 11.773141,
+          "upload_gpu": 1.39788
+        }
+      },
+      {
+        "at_s": 18.991703436,
+        "interval_ms": 33.49627,
+        "work_ms": 9.737436,
+        "slowest": {
+          "decode": 9.403579,
+          "download": 0.003877,
+          "render_gpu": 2.43884,
+          "upload_cpu": 12.693321,
+          "upload_gpu": 1.26356
+        }
+      },
+      {
+        "at_s": 19.274727071,
+        "interval_ms": 33.3385,
+        "work_ms": 1.1855879,
+        "slowest": {}
+      }
+    ],
+    "stages": {
+      "convert": {
+        "samples": 0,
+        "missed": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "decode": {
+        "samples": 1189,
+        "missed": 0,
+        "p50": 0.833186,
+        "p95": 2.955303,
+        "p99": 9.403579,
+        "max": 16.685501
+      },
+      "download": {
+        "samples": 1189,
+        "missed": 0,
+        "p50": 0.002354,
+        "p95": 0.004138,
+        "p99": 0.00522,
+        "max": 0.172685
+      },
+      "drain": {
+        "samples": 0,
+        "missed": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "pair_wait": {
+        "samples": 1192,
+        "missed": 0,
+        "p50": 0.0,
+        "p95": 0.0,
+        "p99": 0.0,
+        "max": 0.0
+      },
+      "render_cpu": {
+        "samples": 595,
+        "missed": 0,
+        "p50": 0.020588001,
+        "p95": 0.068739,
+        "p99": 0.53492504,
+        "max": 9.540266
+      },
+      "render_gpu": {
+        "samples": 595,
+        "missed": 0,
+        "p50": 2.26228,
+        "p95": 2.44136,
+        "p99": 2.44504,
+        "max": 2.4472
+      },
+      "shown_interval": {
+        "samples": 593,
+        "missed": 0,
+        "p50": 33.35268,
+        "p95": 33.777008,
+        "p99": 42.764874,
+        "max": 61.961334
+      },
+      "ui_frame": {
+        "samples": 1192,
+        "missed": 0,
+        "p50": 16.659342,
+        "p95": 17.12103,
+        "p99": 20.870743,
+        "max": 34.366993
+      },
+      "upload_cpu": {
+        "samples": 1188,
+        "missed": 0,
+        "p50": 2.807335,
+        "p95": 10.905672,
+        "p99": 13.263812,
+        "max": 21.466206
+      },
+      "upload_gpu": {
+        "samples": 1149,
+        "missed": 0,
+        "p50": 1.21668,
+        "p95": 1.45452,
+        "p99": 1.62884,
+        "max": 1.88428
+      }
+    },
+    "drain": {
+      "waited_per_download": {
+        "p50": null,
+        "max": null
+      },
+      "errors": 0,
+      "overflow": 0,
+      "unavailable": 0
+    },
+    "av": {
+      "median_ms": 0.0,
+      "p95_abs_ms": 0.0,
+      "samples": 1192
+    },
+    "audio": {
+      "host": "PulseAudio",
+      "device": "EDIFIER R1700BTs",
+      "rate": 48000,
+      "latency_ms": 181.707,
+      "underruns": 0,
+      "on_system_clock": false
+    },
+    "cache": {
+      "budget": 8589934592,
+      "bytes": 0,
+      "frames": 32
+    },
+    "slots": {
+      "active": 6,
+      "dead": 0
+    },
+    "memory": {
+      "rss": 350846976,
+      "gpu_allocated": 259805056,
+      "gpu_reserved": 536870912
+    },
+    "blocked_on_ui_thread": 0,
+    "submit_gate": {
+      "waits": 621,
+      "longest_ms": 10.280256
+    },
+    "screenshot": "hw-reports/m410-2a6d4766/smoke-009-follow.png",
+    "screenshot_size": [
+      960,
+      391
+    ],
+    "stabilize": {
+      "mode": "follow",
+      "applied": true,
+      "frames_checked": 595,
+      "frames_off": 0,
+      "why_not": null
+    },
+    "export": null,
+    "seam_drag": null
+  },
+  "warnings": []
+}
