@@ -8700,7 +8700,15 @@ now waits for lens 0 to hand out the frame lens 1 caught up to before
 the budget falls, and holds the base at or past that frame. It passed
 601 runs beside two busy loops, and the whole suite 65 runs beside
 them. `a_locked_pair_paces_to_its_slowest_lens` didn't fail in those
-runs and stays in Known issues.
+runs and stays in Known issues. Run alone, it passed 150 of 150 runs
+beside four busy loops and failed 75 of 95 beside eight, in three ways
+that are all the starved box's (too few pairs in the slow cases, the
+presents' controls passing as their wait grew with the starving, and
+twice trailing as its one failure on record did, beside an FFmpeg
+build); none showed a pair apart, a resync or a freeze past its bound.
+It now prints how long the process's other threads waited for a CPU in
+each run, before its checks, so a failure carries how loaded the box
+was.
 
 **The window's 360 codec stays HEVC** (`ExportSettings::default_for`).
 At 7680 wide H.264 needs level 6.1, which the export warns many
@@ -11025,7 +11033,19 @@ each slice's merge sweeps the list.
   17/15s, frames: 16 }`, play.rs:877). It then passed 8 of 8 runs alone
   and the lock suite 10 of 10. M3.5 didn't touch playback, so it is
   taken as a timing flake under load; another failure would need a look
-  at the test's margins. (as of 2026-11-12)
+  at the test's margins. (as of 2026-11-12) On 2026-12-12 it ran alone
+  beside busy loops on the 4-CPU cloud box: 150 of 150 passed beside
+  four loops (one to a CPU), and 20 of 95 beside eight. The 75 failures
+  were too few pairs in the slow cases (40); the two controls that must
+  fail passing (33), since a present waits longer for its pair the
+  longer the box starves the engine's threads (`starved`); and trailing
+  as on 2026-11-12 (2). None showed the engine wrong: no pair apart, no
+  resync, no freeze past its bound. Loaded twice over, the box starves
+  the pair's upload. The check runs it on a quiet box. It now prints,
+  before its checks, how long the process's other threads waited for a
+  CPU in each run, so a failure says how starved the box was: 1 to 8 ms
+  in 270 to 720 ms of play quiet, 23 to 209 ms beside four loops, 55 to
+  330 beside eight. (as of 2026-12-12)
 - Another of the lock suite's tests,
   `a_locked_pair_never_shows_mismatched_frames` (playback
   `tests/lock/play.rs`), failed once in M3.9's fix round, in `cargo
@@ -11669,7 +11689,9 @@ each slice's merge sweeps the list.
   test and the pacing rule's count were found wrong and fixed in the
   tests (PROGRESS, "The lock suite's flakes and the everyday total"),
   and 65 suite runs beside two busy loops passed;
-  `a_locked_pair_paces_to_its_slowest_lens` stays. The start-wait flake and the steps
+  `a_locked_pair_paces_to_its_slowest_lens` stays, now measured: it
+  holds on a box loaded once over and fails on one loaded twice over
+  (its entry above). The start-wait flake and the steps
   that "never landed", which shared those runs before, are fixed or
   ruled (D85; the slice's section). never_blocks' first-pass failures
   were the box starving lavapipe of CPU; the app's binaries now judge a

@@ -1051,6 +1051,10 @@ fn a_locked_pair_paces_to_its_slowest_lens() {
         // here on (`Played::decoding`).
         let decoder = Queued::named("decode-v1");
         let mut decoding = Vec::new();
+        // How long the process's other threads waited for a CPU while it
+        // played, against how long it played: printed before any check,
+        // so a failure says how starved the box was.
+        let (all, began_play) = (Queued::read(), Instant::now());
         let mut samples = pacing::play(&player, &clock, case.pace, [0, 1], WAIT, |p, s| {
             decoding.push(decoder.since());
             let queued = Queued::read();
@@ -1095,6 +1099,12 @@ fn a_locked_pair_paces_to_its_slowest_lens() {
                 decoding.push(decoder.since());
             }
         }
+        eprintln!(
+            "{}: the other threads waited {} ms for a CPU between them in {} ms of play",
+            case.name,
+            all.since().as_millis(),
+            began_play.elapsed().as_millis()
+        );
         let resyncs = player.cache().stats().resyncs;
         let unpaired = player.perf().count(Counter::UnpairedPresents);
         let decoded = snapshot(&player).streams[1].decoded - warm.unwrap_or(0);
