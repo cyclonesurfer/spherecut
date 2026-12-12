@@ -16421,6 +16421,27 @@ both against it), or odin's first H7 run under this rule records an
 SSIM that would make a bound worth holding; or the export's encoder
 settings change.
 
+*Note (2026-12-12): odin's reruns under this rule passed.* Both
+hardware rungs passed in odin's M4.10 run at 2a6d476 (PR #43,
+`hw-reports/m410-2a6d4766/odin-2a6d4766.md`), each 0.05° control
+failing as it must; `hw-test` keeps no output of a passing test, so the
+share and the largest there aren't recorded. H7 ran at 1c5bbda on clip
+8's 966 frames (PR #42, `hw-reports/m3stack-70bf6c3d/d86-1c5bbda7/`,
+scripts in `hw-reports/d86-odin/`). The flat files at yaw 90 were one
+file byte for byte. The 360 files differed in 279 of 966 frames by
+FFmpeg's `psnr` filter, 42.55 dB at worst (frame 901), against 385
+frames and 41.63 dB at 03916c5; at the 24 named frames they were equal
+at 15, 43.82 dB at worst (frame 181), SSIM 0.98087 at worst (frame 221).
+Against their projects the flat files read 43.54 dB and 0.98004 at
+worst and the 360 files 40.17 dB and 0.96222, all at frame 60, two
+frames after a keyframe. The SSIMs settle the "Revisit if" above: 0.98
+between the files would have passed by 0.0009, and against the project
+0.96222 sits under any bound agents' words would name, so SSIM stays
+recorded. The 360 files' 40.17 dB against the project is 0.17 dB above
+the bound, thinner than the 1.3 dB the cloud box's frame after a
+keyframe gave (41.26 dB); a run that reads under 40 dB there is to be
+looked at frame by frame against the project before the bound moves.
+
 ## D100. M4's maths in a crate of its own, and the IMU read by our own code
 
 *2026-12-01, M4.0 (`docs/design/m4-plan.md` sections 1, 10 and 13). Numbering:
