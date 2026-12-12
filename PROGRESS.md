@@ -1,6 +1,6 @@
 # Progress
 
-Updated 2026-12-11, a dry run of 0.1's edit on clip 8, flat and 360 files made with the agents' tools and `spherecut render` and checked against YouTube's pages, two of the agents' words fixed on the way, and Pat's steps for the real run written (`docs/first-edit.md`; below, "The 0.1 dry run"). Before that the same day, the follow-ups to odin's rows: rung 4 and rung 5 on hardware held to lavapipe by one rule across driver families, and H7's CLI and agents files compared by their pictures, the export's rate cap kept (D86, below, "The follow-ups to odin's rows"). Before that the same day, M4.7 to M4.9 merged to main from `m4/app` (the Stabilize pane, telemetry, ambiX turned; below, "M4.7 and M4.8" and "M4.9"), after main (336c4f4) was merged into it. Before that, the playback liveness slice: the lock tests' start wait fixed (two engine bugs), the steps that "never landed" ruled the tests', and never_blocks' first-pass failures traced to a starved lavapipe (D85, below, "The playback liveness slice"). Before that the same day, the tiering slice: Tier 1 held to one total on the everyday check, its slowest tests run before merges (D84, below, "Tier 1 by cost"). Before that, 2026-12-10, at the restart: Pat's choices of 2026-12-10 (D82), odin's owed rows (PR #42) and AMD's VA-API encoders left alone (D81), and M3.11, M3.13, M3.16, M3.15 and M3.14 merged with what odin couldn't measure owed (below, "The restart"): where each milestone stands and what it waits on is the Status table below, and the update notes this line used to carry are under "History", at the end. Milestone criteria are in `PLAN.md`;
+Updated 2026-12-12, two of the lock suite's three older flakes found to be the tests' and fixed there, nine slow tests moved to the before-merge set for a slower box, and the window's 360 codec left at HEVC until Pat's upload (below, "The lock suite's flakes and the everyday total"). Before that, 2026-12-11, a dry run of 0.1's edit on clip 8, flat and 360 files made with the agents' tools and `spherecut render` and checked against YouTube's pages, two of the agents' words fixed on the way, and Pat's steps for the real run written (`docs/first-edit.md`; below, "The 0.1 dry run"). Before that the same day, the follow-ups to odin's rows: rung 4 and rung 5 on hardware held to lavapipe by one rule across driver families, and H7's CLI and agents files compared by their pictures, the export's rate cap kept (D86, below, "The follow-ups to odin's rows"). Before that the same day, M4.7 to M4.9 merged to main from `m4/app` (the Stabilize pane, telemetry, ambiX turned; below, "M4.7 and M4.8" and "M4.9"), after main (336c4f4) was merged into it. Before that, the playback liveness slice: the lock tests' start wait fixed (two engine bugs), the steps that "never landed" ruled the tests', and never_blocks' first-pass failures traced to a starved lavapipe (D85, below, "The playback liveness slice"). Before that the same day, the tiering slice: Tier 1 held to one total on the everyday check, its slowest tests run before merges (D84, below, "Tier 1 by cost"). Before that, 2026-12-10, at the restart: Pat's choices of 2026-12-10 (D82), odin's owed rows (PR #42) and AMD's VA-API encoders left alone (D81), and M3.11, M3.13, M3.16, M3.15 and M3.14 merged with what odin couldn't measure owed (below, "The restart"): where each milestone stands and what it waits on is the Status table below, and the update notes this line used to carry are under "History", at the end. Milestone criteria are in `PLAN.md`;
 decisions and their reasons in `DECISIONS.md`.
 
 ## Status
@@ -8658,6 +8658,56 @@ runs on odin. The run, its numbers and these points:
 at 7680 passed `youtube_360` in H.264 and in HEVC; Pat's steps for the
 real run, in the window, at 7680 in H.264, are `docs/first-edit.md`.
 
+### The lock suite's flakes and the everyday total (2026-12-12)
+
+The restart's third week, while M3.12 waits for takes 14 and 15 (D82's
+order). Nothing in the engine changed.
+
+**The everyday total.** Tier 1 summed 697 s against its 700 in the
+check at e060e3d, on a cloud box slower than the one D84 was measured
+on; run test by test in a quiet hour there it summed 603 s. The nine
+tests that took 10 s or more in that run run before merges now, as
+`Why::Cost` lines (`xtask/src/heavy.rs`), about 103 s of that run; no
+test was deleted (D84's note of 2026-12-12).
+
+**Two of the lock suite's three older flakes were the tests'.**
+`pick::the_pacing_rule_fails_a_frozen_run`'s steady run failed 2 times
+in 1,337 runs beside two busy loops, as too few pairs (7 of 10 frames
+handed out, 8 of 11). Its samples showed a pair at every frame of the
+clock from 30 to 39. The pacing rule took as its slowest lens the one a
+frame behind at the sample before the judged frames, and that lens
+handed three frames out twice (frames its window let go and it decoded
+again), which the rule counted as frames handed out without a pair. The
+rule (`tests/common/pacing.rs`) now counts a lens's frames handed out
+no further than its newest frame moved, so a frame handed out again
+counts once. The test holds a steady run whose lenses hand every frame
+out twice and the failing run's own samples, both of which must keep to
+the rule (the old count failed the first, `FewPairs { pairs: 10,
+handed_out: 20 }`), and a control whose pairs stay up two frames each,
+which must fail as too few pairs.
+
+`base::a_shrinking_budget_mid_play_resyncs_the_pair` failed 1 in 451
+runs beside two busy loops: "the base moved only to 9 (lens 1 caught up
+to 20)". Since V7, in M3.8's review round, a locked pair whose lenses
+both trail the clock by more than two frames skips together to the
+clock's frame, here 20; in 40 quiet runs of 40 the base formed again at
+20 or later. The test's words still had lens 1 catch up to lens 0's
+newest frame. Under load the budget fell before lens 0 had reached 20,
+and D67's backstop held the base at lens 0's newest frame then, 9: a
+resync to the trailing lens, after which both catch up again. The test
+now waits for lens 0 to hand out the frame lens 1 caught up to before
+the budget falls, and holds the base at or past that frame. It passed
+601 runs beside two busy loops, and the whole suite 65 runs beside
+them. `a_locked_pair_paces_to_its_slowest_lens` didn't fail in those
+runs and stays in Known issues.
+
+**The window's 360 codec stays HEVC** (`ExportSettings::default_for`).
+At 7680 wide H.264 needs level 6.1, which the export warns many
+players' hardware decoders can't play, and clip 8's HEVC second was half
+the H.264 one's size; `docs/first-edit.md` has Pat set H.264 for
+YouTube. It is looked at again once Pat's upload shows how YouTube takes
+an 8K H.264 file.
+
 ## Agent integration (track A): how it got here
 
 Moved byte for byte from the Status table's track A row (F072).
@@ -11192,7 +11242,10 @@ each slice's merge sweeps the list.
   and at bf47c02 (0.89 to 0.94 s). It is taken as a flake like
   `a_locked_pair_paces_to_its_slowest_lens`'s (above), and the look at
   the suite's margins that entry asks for takes it too. (as of
-  2026-11-30)
+  2026-11-30) Closed on 2026-12-12: the test shrank the budget before
+  lens 0 had caught up to the clock with lens 1, so the backstop formed
+  the base at lens 0's old frame; it now waits for both (PROGRESS, "The
+  lock suite's flakes and the everyday total").
 - A fourth, `pick::the_pacing_rule_fails_a_frozen_run` (playback
   `tests/lock/pick.rs`, M3.8), failed once in 60 runs of the lock suite
   at M3.10's b689988 on the 4-core cloud box, with nothing else running:
@@ -11224,7 +11277,10 @@ each slice's merge sweeps the list.
   (the fix round's oracle for R13's test, a wrapper of the open's own
   rule); the suite has run with the landing change only alone and in
   the slice's two checks, never under load. The look at the suite's
-  margins takes these too. (as of 2026-12-01)
+  margins takes these too. (as of 2026-12-01) The pick test's part
+  closed on 2026-12-12: the pacing rule counted a frame a lens handed
+  out twice as a frame without a pair, and now counts it once (PROGRESS,
+  "The lock suite's flakes and the everyday total").
 - playback's `never_blocks` (`tests/never_blocks.rs`) is flaky on the
   cloud box of 2026-11-28 (4 cores), at main as on M3.6's branch. M3.6's
   `cargo xtask check` at 2daa4dc stopped on
@@ -11329,7 +11385,10 @@ each slice's merge sweeps the list.
   agents are H.264, the window's HEVC, 43.17 dB apart. It stays so by
   the orchestrator's settlement of 2026-12-01 (agents keep the project's
   codec by D51's rule, the window follows the kind), and M3.21's review
-  looks at it again (plan amendment 13). (as of 2026-12-01)
+  looks at it again (plan amendment 13). (as of 2026-12-01) On
+  2026-12-12 the window's HEVC was kept for 0.1: H.264 at 7680 wide
+  needs level 6.1, which the export warns about, and Pat's steps set
+  H.264 by hand (`docs/first-edit.md`); Pat's upload decides it.
 - `validate` held an Auto gains ratio only within about ±1419.565
   (2·ln(f64::MAX), Q6) while the rig's pack casts the gains to f32, so
   between about 177.45 and that bound a gain reached the shader as
@@ -11584,12 +11643,21 @@ each slice's merge sweeps the list.
   no camera writes one, and whether `fit` refuses it, the notice says it
   for a proxy or it stays is open (plan amendment 17). (as of
   2026-12-04)
+- The app's `behind` binary (`tests/behind.rs`) exited on SIGSEGV once,
+  after its one test had passed, in the test-by-test timing run of
+  2026-12-12 at e060e3d. Six plain runs and thirty with core dumps on
+  didn't repeat it, and no core was written. It is noted, not chased;
+  the binary runs before merges now (D84's note). (as of 2026-12-12)
 - The lock suite's three older flakes (the entries above:
   `a_locked_pair_paces_to_its_slowest_lens`,
   `base::a_shrinking_budget_mid_play_resyncs_the_pair` and
-  `pick::the_pacing_rule_fails_a_frozen_run`) stay: in the liveness
+  `pick::the_pacing_rule_fails_a_frozen_run`): in the liveness
   slice's 120 suite runs at its tip they failed 4 times, 1 of 60 alone
-  and 3 of 60 beside two busy loops. The start-wait flake and the steps
+  and 3 of 60 beside two busy loops. On 2026-12-12 the shrinking-budget
+  test and the pacing rule's count were found wrong and fixed in the
+  tests (PROGRESS, "The lock suite's flakes and the everyday total"),
+  and 65 suite runs beside two busy loops passed;
+  `a_locked_pair_paces_to_its_slowest_lens` stays. The start-wait flake and the steps
   that "never landed", which shared those runs before, are fixed or
   ruled (D85; the slice's section). never_blocks' first-pass failures
   were the box starving lavapipe of CPU; the app's binaries now judge a
@@ -11671,9 +11739,11 @@ each slice's merge sweeps the list.
    2026-12-10, next come: the M4 thread's merge of M4.7 to M4.9 onto
    this main; CI's first runs, once Pat turns its push trigger on
    (item 5); then M3.12, the X5's row from takes 14 and 15, and Pat's
-   first real edit with the app, which is 0.1's test (D82). The lock
-   suite's three older flakes (Known issues) want a look at their
-   margins when a slice next touches playback. The follow-ups from odin's rows are in (D86, plan
+   first real edit with the app, which is 0.1's test (D82). Of the lock
+   suite's three older flakes two were the tests' and are fixed
+   (2026-12-12); `a_locked_pair_paces_to_its_slowest_lens` (Known
+   issues) wants a look at its margins when a slice next touches
+   playback. The follow-ups from odin's rows are in (D86, plan
    amendment 20); odin owes rung 4 and rung 5 on hardware under D86's
    rule and H7 by pictures when long runs go there again, and D81's
    revisit waits for a driver update. M3.18 and M3.19 wait for

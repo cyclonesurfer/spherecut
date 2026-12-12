@@ -16163,6 +16163,25 @@ there and set the total from both); a new machine for the check, or
 CI's runner changing size (measure again); or the heavy set growing
 past what a merge can wait for, which would want a third tier.
 
+*Noted 2026-12-12 (the restart's third week).* The cloud box became a
+slower 4-core one (a 2.1 GHz Xeon) after the slice, every binary some
+20 to 40 % slower, and Tier 1 summed 660 to 709 s in the checks of
+2026-12-11, 697 s at e060e3d, against 543 and 556 s at the slice's
+tip; two of those checks failed on the total alone. Run test by test in
+a quiet hour at e060e3d (168 binaries, `--report-time`) it summed
+603 s, so the same tests moved by about 15 % between runs here. The
+nine tests that took 10 s or more in that run became `Why::Cost` lines
+by this decision's rule: the app's `behind` whole (14.3 s), three of
+`smoke`'s watchdog and smoke-run tests (11.7 to 13.8 s), `stitch_pane`'s
+`measure_seam_waits_for_the_viewer_to_pause` (10.2 s), the CLI
+`frame`'s `what_frame_renders_differently_it_warns_about` (10.2 s),
+`tier2_playback`'s `the_bench_harness_plays_a_locked_pair` (10.4 s),
+and render `instrument`'s `rung1_x5_like_rig_meets_the_thresholds` and
+`rung1_kb_rig_meets_the_thresholds` (10.1 and 10.0 s), about 103 s of
+that run. Two more stay, in modules of their binaries: render's
+`engine::a_search_...` (11.4 s) and export's lib pipeline test
+(10.4 s). No test was deleted, and the total and the 10 s line stand.
+
 ## D85. Playback's liveness: a request in flight is followed from where it lands, a decoded seek forgets the cache's resume, a frame's second slot is freed, and never_blocks judges a step less the wait to run
 
 *2026-12-11, the playback liveness slice, the second week of the order

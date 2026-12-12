@@ -147,7 +147,9 @@ pub(crate) const fn named(
 /// window tests of the Stabilize pane and export's Lock ambiX test, by
 /// their names;
 /// and D84's cost lines, each Tier 1 test of 10 s or more
-/// on four cores at 8891d3e, by its name, or its binary whole where
+/// on four cores at 8891d3e, and those that took 10 s or more in a
+/// quiet hour of the slower four-core box at e060e3d (2026-12-12, D84's
+/// note), by its name, or its binary whole where
 /// nearly all of the binary is that slow and no other package has a test
 /// target of its name. Three such tests stay in the everyday run because
 /// a line can't name them: export's lib test
@@ -165,8 +167,9 @@ pub(crate) const HEAVY: &[Heavy] = &[
     named(Why::Rung4, "spherecut-agent", "render", &["rung4_from_an_agents_render_matches_the_library_export"]),
     named(Why::Rung4, "spherecut-app", "proxy", &["an_export_with_proxies_on_decodes_the_master"]),
     // D84: Tier 1 by cost (Pat's choice of 2026-12-10, D82). Each test
-    // here took 10 s or more on four cores at 8891d3e; a binary goes
-    // whole where nearly all of it is that slow and its name is its own.
+    // here took 10 s or more on four cores at 8891d3e, or on the slower
+    // box at e060e3d (2026-12-12); a binary goes whole where nearly all
+    // of it is that slow and its name is its own.
     named(Why::Cost, "spherecut-agent", "analyze", &["a_call_short_of_time_returns_the_buckets_it_finished"]),
     named(Why::Cost, "spherecut-agent", "compare", &[
         "a_render_matches_its_project_frame_for_frame_and_one_frame_off_does_not",
@@ -177,6 +180,7 @@ pub(crate) const HEAVY: &[Heavy] = &[
         "recipe_finds_a_moving_subject",
     ]),
     named(Why::Cost, "spherecut-agent", "render", &["one_call_waits_at_a_time_with_progress"]),
+    whole(Why::Cost, "spherecut-app", "behind"),
     whole(Why::Cost, "spherecut-app", "estimate_pace"),
     named(Why::Cost, "spherecut-app", "exposure", &[
         "a_new_camera_project_starts_its_analysis_once_asked",
@@ -191,6 +195,9 @@ pub(crate) const HEAVY: &[Heavy] = &[
         "the_smoke_run_names_the_drain_and_reports_the_gate_probe",
         "the_smoke_run_plays_a_cameras_lenses_together",
         "the_smoke_run_plays_a_camera_file_stitched_and_as_raw_lenses",
+        "the_watchdog_leaves_a_finished_runs_document",
+        "the_watchdog_tells_a_hidden_window_from_a_stuck_one",
+        "the_smoke_run_plays_measures_shoots_and_writes",
     ]),
     named(Why::Cost, "spherecut-app", "stitch", &[
         "a_lens_short_pairs_export_ends_on_the_players_last_pair_in_its_words",
@@ -204,12 +211,14 @@ pub(crate) const HEAVY: &[Heavy] = &[
         "the_pane_fits_a_960_by_600_window",
         "estimate_distance_pressed_again_from_its_own_answer",
         "a_lens_number_edits_only_its_lens_in_one_undo_step",
+        "measure_seam_waits_for_the_viewer_to_pause",
     ]),
     named(Why::Cost, "spherecut-app", "viewer", &["a_drag_puts_the_marker_under_the_pointer"]),
     named(Why::Cost, "spherecut-cli", "contract", &["sigint_during_a_seek_cancels_with_exit_4"]),
     named(Why::Cost, "spherecut-cli", "frame", &[
         "a_frame_lost_to_a_cut_is_never_shown_in_its_place",
         "every_failure_leaves_nothing_behind",
+        "what_frame_renders_differently_it_warns_about",
     ]),
     named(Why::Cost, "spherecut-cli", "render", &[
         "a_disk_that_fills_during_the_render_fails_it_and_leaves_nothing",
@@ -247,7 +256,12 @@ pub(crate) const HEAVY: &[Heavy] = &[
         "estimate_distance_never_answers_past_its_reach",
     ]),
     named(Why::Cost, "spherecut-render", "goldens", &["goldens"]),
-    named(Why::Cost, "spherecut-render", "instrument", &["rung1_common_mode_control"]),
+    named(Why::Cost, "spherecut-playback", "tier2_playback", &["the_bench_harness_plays_a_locked_pair"]),
+    named(Why::Cost, "spherecut-render", "instrument", &[
+        "rung1_common_mode_control",
+        "rung1_x5_like_rig_meets_the_thresholds",
+        "rung1_kb_rig_meets_the_thresholds",
+    ]),
     named(Why::Cost, "spherecut-synth", "audio", &["sync_flash_beep_beeps_on_its_white_frames"]),
     named(Why::Cost, "spherecut-synth", "seek", &[
         "h264_recovery_points_that_count_frames_seek_exactly",
