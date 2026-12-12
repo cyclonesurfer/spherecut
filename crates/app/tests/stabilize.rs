@@ -1465,18 +1465,440 @@ fn a_proxy_frame_is_stabilised_at_its_masters_time() {
     finish(h);
 }
 
+/// How long each stabilised smoke run plays, and how far it turns the
+/// view (`--smoke-yaw`), as `gui_smoke`'s X5 stitched run does
+/// (`cli/tests/tier2_gui.rs`): onto the seam, which no default view
+/// shows.
+const SMOKE_SECONDS: f64 = 20.0;
+const SMOKE_YAW_DEG: f64 = 90.0;
+
+/// Past this, a smoke run that hasn't ended is killed: the window's
+/// first frame waits up to 60 s, and the writer a little.
+const SMOKE_HANG: Duration = Duration::from_secs(120);
+
+/// The stitched run's UI gates (M3 plan 13.5's Tier 2h sentence, as
+/// `gui_smoke` holds them): at least 99 % of the UI frames expected
+/// presented after the first second, and each pass's own work then at a
+/// p99 under one refresh period.
+const MIN_SMOKE_PRESENTED: f64 = 0.99;
+
+/// The `spherecut` binary beside this test's: hw-test builds the
+/// workspace in its profile before it runs Tier 2, which puts it in the
+/// profile's folder, one above this binary's `deps`. Plain `cargo test
+/// -p spherecut-app` doesn't build it (nor rebuild a stale one): build
+/// it first with `cargo build -p spherecut-cli` in the same profile.
+fn spherecut_binary() -> PathBuf {
+    let me = std::env::current_exe().unwrap();
+    let bin = me
+        .parent()
+        .and_then(Path::parent)
+        .map(|d| d.join("spherecut"))
+        .unwrap_or_else(|| panic!("no profile folder above {}", me.display()));
+    assert!(
+        bin.is_file(),
+        "the spherecut binary isn't built at {}: run under `cargo xtask hw-test`, which builds \
+         the workspace first, or `cargo build -p spherecut-cli` in this profile",
+        bin.display()
+    );
+    bin
+}
+
+/// One smoke run of `clip` at `mode` in `session`, turned
+/// [`SMOKE_YAW_DEG`] onto the seam, for [`SMOKE_SECONDS`]: its document
+/// and screenshot written to `out` as `name`.json and `name`.png, the
+/// process killed past [`SMOKE_HANG`]. Its exit code, what it wrote to
+/// stderr, and its document (`Null` when there is none).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test's own thread waits on the smoke run's process and reads its document; no \
+              UI thread here"
+)]
+fn smoke_run(
+    session: &spherecut_testkit::tier2::GraphicalSession,
+    clip: &Path,
+    mode: &str,
+    out: &Path,
+    name: &str,
+) -> (Option<i32>, String, serde_json::Value) {
+    use std::process::{Command, Stdio};
+    let (json, png) = (
+        out.join(format!("{name}.json")),
+        out.join(format!("{name}.png")),
+    );
+    std::fs::remove_file(&json).ok();
+    let mut cmd = Command::new(spherecut_binary());
+    cmd.arg("--smoke")
+        .arg(clip)
+        .args(["--smoke-seconds", &SMOKE_SECONDS.to_string()])
+        .args(["--smoke-yaw", &SMOKE_YAW_DEG.to_string()])
+        .args(["--smoke-stabilize", mode])
+        .arg("--smoke-out")
+        .arg(&json)
+        .arg("--smoke-screenshot")
+        .arg(&png)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    for (k, v) in &session.env {
+        cmd.env(k, v);
+    }
+    let mut child = cmd.spawn().unwrap();
+    let began = Instant::now();
+    let code = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status.code();
+        }
+        if began.elapsed() > SMOKE_HANG {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let mut err = String::new();
+    if let Some(mut e) = child.stderr.take() {
+        use std::io::Read;
+        let _ = e.read_to_string(&mut err);
+    }
+    if code.is_none() {
+        err.push_str(&format!("killed after {} s", SMOKE_HANG.as_secs()));
+    }
+    let doc = std::fs::read_to_string(&json)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(serde_json::Value::Null);
+    (code, err, doc)
+}
+
+/// Every figure of a stabilised smoke run's document the M4.10 brief
+/// asks for, on one line: `result.stabilize`, `stitched`, the lock, the
+/// UI after the first second against the refresh period, the frames,
+/// the blocking calls and the warnings.
+fn smoke_figures(doc: &serde_json::Value) -> String {
+    if doc["ok"] != true {
+        return format!(
+            "not ok: {} ({})",
+            doc["error"]["message"].as_str().unwrap_or("no message"),
+            doc["error"]["code"].as_str().unwrap_or("no code")
+        );
+    }
+    let r = &doc["result"];
+    let st = &r["stabilize"];
+    let ui = &r["settled"]["ui"];
+    let fr = &r["settled"]["frames"];
+    let hz = r["refresh_hz"].as_f64();
+    format!(
+        "on {}; stabilize {{mode {}, applied {}, frames_checked {}, frames_off {}, why_not {}}}; \
+         stitched {}; lock {}; settled UI presented {} of {} expected ({:.2} %), interval p99 \
+         {} ms, work p99 {} ms, refresh {} ({}); settled frames shown {}, dropped {}, unpaired \
+         {}, pair_resyncs {}; whole run unpaired {}, pair_resyncs {}; blocked_on_ui_thread {}; \
+         warnings {}",
+        r["adapter"]["name"],
+        st["mode"],
+        st["applied"],
+        st["frames_checked"],
+        st["frames_off"],
+        st["why_not"],
+        r["stitched"],
+        r["lock"]["status"],
+        ui["frames"],
+        ui["expected"],
+        100.0 * ui["presented"].as_f64().unwrap_or(f64::NAN),
+        ui["p99"],
+        ui["work"]["p99"],
+        r["refresh_hz"],
+        hz.map_or("no period".to_owned(), |hz| format!(
+            "{:.2} ms a period",
+            1000.0 / hz
+        )),
+        fr["shown"],
+        fr["dropped"],
+        fr["unpaired"],
+        fr["pair_resyncs"],
+        r["frames"]["unpaired"],
+        r["frames"]["pair_resyncs"],
+        r["blocked_on_ui_thread"],
+        doc["warnings"],
+    )
+}
+
+/// Why a stabilised stitched smoke run's document fails at `mode` (M4
+/// design 6.3's `gui_smoke` rows, the M4.10 brief's gates): the run
+/// failed; the pair wasn't shown stitched, or its lenses didn't lock;
+/// the mode set isn't `mode`, or wasn't applied; no drawn frame was
+/// checked against `S`, or one wasn't turned by the presented frame's;
+/// a present showed the lenses at different frames over the whole run;
+/// fewer than [`MIN_SMOKE_PRESENTED`] of the UI frames expected after
+/// the first second were presented; each pass's own work then has a p99
+/// of a refresh period or more, or there is no work or refresh rate to
+/// judge. Empty when it passes.
+fn judge_stab_smoke(doc: &serde_json::Value, mode: &str) -> Vec<String> {
+    if doc["ok"] != true {
+        return vec![format!(
+            "the run failed: {} ({})",
+            doc["error"]["message"]
+                .as_str()
+                .unwrap_or("no message or document"),
+            doc["error"]["code"].as_str().unwrap_or("no code")
+        )];
+    }
+    let r = &doc["result"];
+    let mut why = Vec::new();
+    if r["stitched"] != true {
+        why.push(format!(
+            "not shown stitched at every pass (`stitched` {})",
+            r["stitched"]
+        ));
+    }
+    if r["lock"]["status"] != "locked" {
+        why.push(format!(
+            "the lenses didn't lock (`lock.status` {})",
+            r["lock"]["status"]
+        ));
+    }
+    let st = &r["stabilize"];
+    if !st.is_object() {
+        why.push("the document has no `stabilize`: a build from before --smoke-stabilize".into());
+        return why;
+    }
+    if st["mode"] != mode {
+        why.push(format!("the mode set is {}, not {mode:?}", st["mode"]));
+    }
+    if st["applied"] != true {
+        why.push(format!("not applied (why_not {})", st["why_not"]));
+    }
+    match st["frames_checked"].as_u64() {
+        Some(n) if n > 0 => {}
+        n => why.push(format!(
+            "no drawn frame checked against S (frames_checked {n:?})"
+        )),
+    }
+    match st["frames_off"].as_u64() {
+        Some(0) => {}
+        n => why.push(format!(
+            "drawn frames not turned by the presented frame's S (frames_off {n:?})"
+        )),
+    }
+    match r["frames"]["unpaired"].as_u64() {
+        Some(0) => {}
+        n => why.push(format!("presents showed the lenses apart (unpaired {n:?})")),
+    }
+    let ui = &r["settled"]["ui"];
+    let presented = ui["presented"].as_f64().unwrap_or(0.0);
+    if presented < MIN_SMOKE_PRESENTED {
+        why.push(format!(
+            "{:.2} % of the UI frames expected were presented after the first second, under \
+             {:.0} % ({} passes, {} with the UI)",
+            100.0 * presented,
+            100.0 * MIN_SMOKE_PRESENTED,
+            ui["passes"],
+            ui["frames"]
+        ));
+    }
+    match (r["refresh_hz"].as_f64(), ui["work"]["p99"].as_f64()) {
+        (Some(hz), Some(w)) if w < 1000.0 / hz => {}
+        (Some(hz), Some(w)) => why.push(format!(
+            "each pass's own work has a p99 of {w:.2} ms, not under the {hz:.0} Hz period \
+             ({:.2} ms)",
+            1000.0 / hz
+        )),
+        (None, _) => why.push("no refresh rate to judge the UI's work by".into()),
+        (_, None) => why.push("no UI work after the first second (`settled.ui.work`)".into()),
+    }
+    why
+}
+
+/// `doc` with the value at `path` (keys from the document's root) set
+/// to `value`: a planted fault for a control.
+fn planted(doc: &serde_json::Value, path: &[&str], value: serde_json::Value) -> serde_json::Value {
+    let mut d = doc.clone();
+    let mut at = &mut d;
+    for k in path {
+        at = &mut at[*k];
+    }
+    *at = value;
+    d
+}
+
+/// `line` printed, and noted for hw-test's report, which keeps nothing a
+/// passing Tier 2 test prints.
+fn say(line: &str) {
+    println!("{line}");
+    spherecut_testkit::bench::note(line);
+}
+
+/// The stitched smoke run of clip 9 (`handheld_flips`, 8K30: flips and a
+/// walk) at `mode` ("lock" or "follow"), after its run at Off, the
+/// reference, each 20 s with the view turned 90° onto the seam, in the
+/// graphical session hw-test finds, its documents and screenshots in
+/// `SPHERECUT_GUI_OUT` as `gui-stab-009-<mode>.*` and
+/// `gui-stab-009-<mode>-off.*`. The run at `mode` is held to
+/// [`judge_stab_smoke`]'s gates; the Off run's figures are printed
+/// beside it, gating nothing. Controls (D32): the Off run's document
+/// judged at `mode`, and copies of the run's document each with one
+/// fault planted (a frame off `S`, not applied, no frame checked, a
+/// present unpaired, 98.9 % presented, the work's p99 at the period),
+/// each must fail on that gate.
+fn gui_smoke_stabilized(mode: &str) {
+    let session = spherecut_testkit::tier2::require_graphical_session();
+    let clip9 = spherecut_testkit::samples::role("handheld_flips");
+    let out = std::env::var_os("SPHERECUT_GUI_OUT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("gui-stab-{}", std::process::id()))
+        });
+    std::fs::create_dir_all(&out).unwrap();
+    if spherecut_testkit::tier2::session_locked() == Some(true) {
+        panic!(
+            "the screen is locked: unlock it, keep it on, and run this test again (logind's \
+             LockedHint)"
+        );
+    }
+    say(&format!(
+        "gui_smoke stitched {mode} on {} in {} ({}), with {}",
+        clip9.display(),
+        session.found.describe(),
+        session
+            .env
+            .iter()
+            .map(|(k, v)| format!("{k}={}", v.to_string_lossy()))
+            .collect::<Vec<_>>()
+            .join(" "),
+        spherecut_binary().display(),
+    ));
+    let mut docs = Vec::new();
+    for (m, name) in [
+        ("off", format!("gui-stab-009-{mode}-off")),
+        (mode, format!("gui-stab-009-{mode}")),
+    ] {
+        let began = Instant::now();
+        let (code, err, doc) = smoke_run(&session, &clip9, m, &out, &name);
+        let locked = spherecut_testkit::tier2::session_locked();
+        say(&format!(
+            "gui_smoke stitched clip 9 at {m} ({name}.json, {name}.png): exit {code:?} in {:.1} \
+             s, screen locked at its end {locked:?}; {}",
+            began.elapsed().as_secs_f64(),
+            smoke_figures(&doc)
+        ));
+        if doc.is_null() {
+            panic!(
+                "the run at {m} wrote no document (exit {code:?}); its stderr:\n{}",
+                err.lines()
+                    .rev()
+                    .take(40)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            );
+        }
+        docs.push(doc);
+    }
+    let (off, run) = (&docs[0], &docs[1]);
+    let why = judge_stab_smoke(run, mode);
+    say(&format!(
+        "gui_smoke stitched clip 9 at {mode}: {}",
+        if why.is_empty() {
+            "passes every gate".to_owned()
+        } else {
+            format!("fails: {}", why.join("; "))
+        }
+    ));
+    let off_why = judge_stab_smoke(off, mode);
+    let words = must_fail(
+        &format!("the Off run passes as {mode}"),
+        if off_why.is_empty() {
+            Ok(())
+        } else {
+            Err(off_why.join("; "))
+        },
+    );
+    say(&format!(
+        "control, the Off run judged at {mode}: fails ({words})"
+    ));
+    let work_at_period = run["result"]["refresh_hz"]
+        .as_f64()
+        .map_or(1000.0, |hz| 1000.0 / hz);
+    for (what, path, value, gate) in [
+        (
+            "a drawn frame off S",
+            &["result", "stabilize", "frames_off"][..],
+            serde_json::json!(1),
+            "frames_off",
+        ),
+        (
+            "not applied",
+            &["result", "stabilize", "applied"][..],
+            serde_json::json!(false),
+            "not applied",
+        ),
+        (
+            "no frame checked",
+            &["result", "stabilize", "frames_checked"][..],
+            serde_json::json!(0),
+            "frames_checked",
+        ),
+        (
+            "a present unpaired",
+            &["result", "frames", "unpaired"][..],
+            serde_json::json!(1),
+            "unpaired",
+        ),
+        (
+            "98.9 % presented",
+            &["result", "settled", "ui", "presented"][..],
+            serde_json::json!(0.989),
+            "presented",
+        ),
+        (
+            "the work's p99 at the period",
+            &["result", "settled", "ui", "work", "p99"][..],
+            serde_json::json!(work_at_period),
+            "work",
+        ),
+    ] {
+        let bad = planted(run, path, value);
+        let found = judge_stab_smoke(&bad, mode);
+        let words = must_fail(
+            &format!("the {mode} run with {what} passes"),
+            if found.iter().any(|w| w.contains(gate)) {
+                Err(found.join("; "))
+            } else {
+                Ok(())
+            },
+        );
+        say(&format!(
+            "control, the {mode} run with {what}: fails ({words})"
+        ));
+    }
+    assert!(
+        why.is_empty(),
+        "gui_smoke stitched clip 9 at {mode}: {}",
+        why.join("\n")
+    );
+}
+
 /// `gui_smoke` stitched on clip 9 at 8K30 with Lock: ≥ 99 % presented, UI
 /// p99 within refresh, 0 unpaired, every drawn frame's `S` the presented
 /// frame's (`--smoke-stabilize lock`).
+///
+/// [`gui_smoke_stabilized`] at "lock": the run at Off first, the
+/// reference, then at Lock, 20 s each with the view turned 90° onto the
+/// seam, through the `spherecut` binary hw-test builds; the Lock run
+/// held to `applied`, `frames_checked` above 0 and `frames_off` 0,
+/// stitched and locked with 0 unpaired over the run, ≥ 99 % of the UI
+/// frames presented and the UI's work p99 under one refresh period after
+/// the first second, with its controls. It skips without a graphical
+/// session or take 9, and fails at once on a locked screen.
 #[test]
 #[ignore = "tier2: M4.10: needs a GPU (RADV), Vulkan Video and the X5 samples (odin)"]
 fn gui_smoke_stitched_lock_8k30() {
-    todo!("M4.10 (odin): write this row's body")
+    gui_smoke_stabilized("lock");
 }
 
 /// As [`gui_smoke_stitched_lock_8k30`] with Follow.
 #[test]
 #[ignore = "tier2: M4.10: needs a GPU (RADV), Vulkan Video and the X5 samples (odin)"]
 fn gui_smoke_stitched_follow_8k30() {
-    todo!("M4.10 (odin): write this row's body")
+    gui_smoke_stabilized("follow");
 }
