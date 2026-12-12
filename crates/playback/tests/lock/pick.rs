@@ -997,8 +997,10 @@ fn sample(k: i64, shown: Option<i64>, handed_out: u64, newest: i64, end: bool) -
 }
 
 /// The pacing rule names the part a run fails, on runs made by hand: one
-/// that keeps to it, and its controls, each failing one part and keeping
-/// to the others.
+/// that keeps to it, one whose lenses hand each frame out twice and a
+/// steady run that read as too few pairs that way under load, which keep
+/// to it too, and its controls, each failing one part and keeping to the
+/// others.
 #[test]
 fn the_pacing_rule_names_the_part_a_run_fails() {
     let _time = timed("the_pacing_rule_names_the_part_a_run_fails");
@@ -1046,18 +1048,66 @@ fn the_pacing_rule_names_the_part_a_run_fails() {
         ),
         "{e:?}"
     );
-    // Each lens two frames on a present: too few pairs for its frames.
-    let few = run(&Some, &|k| 2 * k as u64 + 1, true);
-    let e = must_fail(
-        "frames handed out twice as fast",
-        pacing::pacing(&few, RATE),
-    );
+    // A pair up for two presents each, the lenses a frame on a present:
+    // half the frames handed out shown as pairs, too few.
+    let few = run(&|k| Some(k - k % 2), &|k| k as u64 + 1, true);
+    let e = must_fail("a pair up two frames each", pacing::pacing(&few, RATE));
     assert_eq!(
         e,
         Unpaced::FewPairs {
-            pairs: 10,
-            handed_out: 20
+            pairs: 5,
+            handed_out: 10
         }
+    );
+    // Each lens handing every frame out twice, as one whose window lets
+    // frames go and decodes them anew: a frame counts once, its pair at
+    // every frame keeps to the rule.
+    let twice = run(&Some, &|k| 2 * k as u64 + 1, true);
+    assert_eq!(pacing::pacing(&twice, RATE), Ok(want));
+    // The steady run of `the_pacing_rule_fails_a_frozen_run` that failed
+    // 2 of 1,337 runs beside two busy loops (2026-12-12), its presents
+    // from frame 26: a pair at every frame, and lens 0, a frame behind
+    // lens 1 at the present before the warm-up's end, handing frames 32
+    // to 34 out twice. Counted as handed out, 8 pairs of 11 frames.
+    let observed: Vec<Sample> = [
+        (26, [29, 29], [28, 28]),
+        (27, [31, 31], [30, 30]),
+        (28, [32, 32], [31, 31]),
+        (29, [32, 33], [31, 32]),
+        (30, [32, 33], [31, 32]),
+        (31, [32, 33], [31, 32]),
+        (32, [39, 36], [35, 35]),
+        (33, [40, 37], [36, 36]),
+        (34, [41, 38], [37, 37]),
+        (35, [42, 39], [38, 38]),
+        (36, [43, 40], [39, 39]),
+        (37, [43, 40], [39, 39]),
+        (38, [43, 40], [39, 39]),
+        (39, [43, 40], [39, 39]),
+    ]
+    .into_iter()
+    .map(|(k, handed_out, newest)| Sample {
+        clock: at(k),
+        shown: Some(at(k)),
+        handed_out,
+        newest: newest.map(|n| Some(at(n))),
+        end: false,
+    })
+    .chain([Sample {
+        clock: at(39),
+        shown: Some(at(39)),
+        handed_out: [43, 40],
+        newest: [Some(at(39)); 2],
+        end: true,
+    }])
+    .collect();
+    assert_eq!(
+        pacing::pacing(&observed, RATE),
+        Ok(Paced {
+            pairs: 8,
+            handed_out: 8,
+            trailed: 0
+        })
     );
     // Play never at the end.
     let endless = run(&Some, &|k| k as u64 + 1, false);

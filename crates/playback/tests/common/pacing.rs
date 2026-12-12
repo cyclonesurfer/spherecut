@@ -6,7 +6,9 @@
 //! - the pairs presented are at least [`SHARE`] of the frames the
 //!   slowest lens hands out, counted alike: pairs of frames it handed out
 //!   after the warm-up began, since a lens that leads the clock handed
-//!   its window out before;
+//!   its window out before, and a frame it hands out again (one its
+//!   window let go and it decoded anew) once, so no more frames than its
+//!   newest moved on;
 //! - the time presented trails that lens's newest frame by at most
 //!   [`TRAIL`] frames, once the frame has had one present to go up: its
 //!   newest as the present before saw it, and never past the clock's
@@ -103,7 +105,7 @@ impl Sample {
 pub struct Paced {
     /// The pairs presented after the warm-up of frames the slowest lens
     /// handed out meanwhile (past its newest at the present before the
-    /// warm-up), and those frames.
+    /// warm-up), and those frames, each once.
     pub pairs: u64,
     pub handed_out: u64,
     /// The most frames the time presented trailed the slowest lens's
@@ -233,7 +235,7 @@ pub fn freezes(samples: &[Sample], rate: FrameRate) -> Vec<Freeze> {
 /// [`pacing`] counts them, whatever else the run did: 0 for a run that
 /// never passed the warm-up.
 pub fn handed_out(samples: &[Sample], rate: FrameRate) -> u64 {
-    warm(samples, rate).map_or(0, |start| handed_out_from(samples, start).0)
+    warm(samples, rate).map_or(0, |start| handed_out_from(samples, start, rate).0)
 }
 
 /// The first sample past the warm-up.
@@ -249,8 +251,12 @@ fn warm(samples: &[Sample], rate: FrameRate) -> Option<usize> {
 /// pairs' to come, or where the two are level the one that hands out
 /// fewer: a lens that leads, held back by its window, may hand out
 /// catch-up landings that the lens behind passes over on its way to a
-/// later one.
-fn handed_out_from(samples: &[Sample], start: usize) -> (u64, Option<Time>) {
+/// later one. Its count is at most the frames its newest moved on from
+/// that sample to the last: a frame handed out again, one its window let
+/// go and it decoded anew, makes no second pair (2026-12-12: a lens a
+/// frame behind at that sample that then handed three frames out twice
+/// read as 8 pairs of 11 frames, with a pair at every frame).
+fn handed_out_from(samples: &[Sample], start: usize, rate: FrameRate) -> (u64, Option<Time>) {
     let base = &samples[start.saturating_sub(1)];
     let last = samples.last().unwrap_or(base);
     let each = [0, 1].map(|m| last.handed_out[m].saturating_sub(base.handed_out[m]));
@@ -258,7 +264,15 @@ fn handed_out_from(samples: &[Sample], start: usize) -> (u64, Option<Time>) {
         [a, b] if a != b => usize::from(b < a),
         _ => usize::from(each[1] < each[0]),
     };
-    (each[slowest], base.newest[slowest])
+    let frame = |t: Time| rate.time_to_frame(t, Rounding::Floor).ok();
+    let moved = match (base.newest[slowest], last.newest[slowest]) {
+        (Some(from), Some(to)) if to >= from => frame(to)
+            .zip(frame(from))
+            .and_then(|(to, from)| u64::try_from(to - from).ok()),
+        _ => None,
+    };
+    let handed = moved.map_or(each[slowest], |m| each[slowest].min(m));
+    (handed, base.newest[slowest])
 }
 
 /// The pacing rule, with or without its last part.
@@ -309,7 +323,7 @@ fn counted(samples: &[Sample], rate: FrameRate) -> Result<Paced, Unpaced> {
     // The pairs of frames the slowest lens handed out after the warm-up
     // began, as its count is: a pair of a frame it handed out before
     // counts against nothing.
-    let (handed_out, past) = handed_out_from(samples, start);
+    let (handed_out, past) = handed_out_from(samples, start, rate);
     let pairs = (start..samples.len())
         .filter(|&at| {
             let s = &samples[at];

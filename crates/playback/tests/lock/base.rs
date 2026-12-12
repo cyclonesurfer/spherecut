@@ -480,11 +480,11 @@ fn a_locked_pair_ends_at_its_shorter_lens() {
     assert_eq!((ended, said), (29, vec![]));
 }
 
-/// A budget that shrinks mid-play evicts the frame the trailing lens was
-/// catching up to: with both workers waiting for room and no common time
-/// past the base, the group seeks both lenses to the trailing lens's
-/// newest frame and counts a `pair_resync`, and the pair goes on. Its
-/// control, the backstop off, stops.
+/// A budget that shrinks mid-play while both lenses wait for room with
+/// the frame they caught up to: with no common time past the base, the
+/// group seeks both lenses to the trailing lens's newest frame and counts
+/// a `pair_resync`, and the pair goes on from there. Its control, the
+/// backstop off, stops.
 #[test]
 fn a_shrinking_budget_mid_play_resyncs_the_pair() {
     let _time = timed("a_shrinking_budget_mid_play_resyncs_the_pair");
@@ -494,11 +494,18 @@ fn a_shrinking_budget_mid_play_resyncs_the_pair() {
     // pair on frame 0, lens 0 holds 1 to 8 and waits with 9, and lens 1
     // holds its frame 1 for a permit. Played with the clock at frame 20,
     // lens 1's frame 1 goes in, which moves the base to 1 and lets lens
-    // 0's 9 in; lens 1, far behind the clock, catches up to the newest
-    // frame lens 0 holds, and holds it. The budget falls to a quarter, 8
-    // frames, a window of 2: lens 0's frame there is evicted, and lens 1
-    // is let go. The frame lens 1 caught up to, and the group base once
-    // it moved past 1 with a resync counted.
+    // 0's 9 in; both lenses trail the clock by more than two frames, so
+    // the group's catch-up time rises to the clock's (V7) and both skip
+    // to frame 20: lens 1 holds it for a permit, and lens 0 hands it out
+    // and waits for room. The budget falls to a quarter, 8 frames, a
+    // window of 2: lens 0's frame there, if it went in, is evicted, and
+    // lens 1 is let go. The frame lens 1 caught up to, and the group base
+    // once it moved past 1 with a resync counted.
+    //
+    // The budget falls only once lens 0 has handed that frame out too
+    // (2026-12-12): shrunk while lens 0 still skipped, the backstop held
+    // the base at lens 0's newest frame then, 9, and the test read that
+    // (1 run in 451 beside two busy loops).
     let config = |frames: u64| PlayerConfig {
         ahead: ms(280),
         ..config(frames * FRAME)
@@ -526,6 +533,13 @@ fn a_shrinking_budget_mid_play_resyncs_the_pair() {
         backend.permit(1, 1);
         let caught =
             until(WAIT, || backend.holding(1).filter(|&f| f > 1)).expect("lens 1 never caught up");
+        let skipped = until(WAIT, || {
+            (snapshot(&player).streams[0].newest == Some(at(caught))).then_some(())
+        });
+        assert!(
+            skipped.is_some(),
+            "lens 0 never caught up to frame {caught}"
+        );
         player.set_config(config(8));
         let evicted = until(WAIT, || {
             let _ = player.present(Instant::now());
@@ -556,7 +570,10 @@ fn a_shrinking_budget_mid_play_resyncs_the_pair() {
         "lens 1 skipped nothing: it holds frame {caught}"
     );
     let base = base.unwrap();
-    assert!(base >= 10, "the base moved only to {base}");
+    assert!(
+        base >= caught,
+        "the base moved only to {base}, short of frame {caught} both lenses caught up to"
+    );
     assert!(
         counted.is_some(),
         "the perf counters never showed the resync"
