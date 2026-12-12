@@ -1,0 +1,130 @@
+{
+ "command": [
+  "/home/pat/spherecut/target/release/spherecut",
+  "mcp",
+  "--read-root",
+  "/home/pat/spherecut/samples/insta360-x5",
+  "--allow-write",
+  "--write-root",
+  "/tmp/m3stack-h7"
+ ],
+ "protocol": "2025-11-25",
+ "render_args": {
+  "project": "/tmp/m3stack-h7/clip8-360.spherecut",
+  "output": "/tmp/m3stack-h7/det-ag-1.mp4",
+  "range": {
+   "from": "0",
+   "to": "5.005"
+  }
+ },
+ "render": {
+  "ahead": 0,
+  "draft": false,
+  "duration": {
+   "exact": "1001/200",
+   "seconds": 5.005
+  },
+  "encoder": "libx264",
+  "estimate_bytes": 65068684,
+  "frames": 150,
+  "job": "je3a3bf14-1",
+  "output": "/tmp/m3stack-h7/det-ag-1.mp4",
+  "size": [
+   3840,
+   1920
+  ],
+  "warnings": []
+ },
+ "job": {
+  "check": {
+   "advice": [],
+   "pass": true,
+   "rules": [
+    {
+     "id": "readable",
+     "message": "nothing is cut short or damaged",
+     "ok": true
+    },
+    {
+     "id": "projection_fits_picture",
+     "message": "mono equirect, 2:1 per eye as its metadata says",
+     "ok": true
+    },
+    {
+     "id": "v1_v2_agree",
+     "message": "V1 and V2 say the same",
+     "ok": true
+    },
+    {
+     "id": "spherical_metadata",
+     "message": "Spherical Video V2",
+     "ok": true
+    },
+    {
+     "id": "equirect",
+     "message": "equirect",
+     "ok": true
+    },
+    {
+     "id": "container",
+     "message": "MP4",
+     "ok": true
+    },
+    {
+     "id": "video_codec",
+     "message": "h264",
+     "ok": true
+    },
+    {
+     "id": "progressive",
+     "message": "progressive",
+     "ok": true
+    }
+   ],
+   "target": "youtube_360",
+   "warnings": []
+  },
+  "frames": {
+   "done": 150,
+   "total": 150
+  },
+  "job": "je3a3bf14-1",
+  "output": "/tmp/m3stack-h7/det-ag-1.mp4",
+  "report": {
+   "audio": {
+    "ambix": false,
+    "channels": 2,
+    "codec": "aac",
+    "rate": 48000
+   },
+   "bytes": 41186394,
+   "codec": "h264",
+   "decode": "vulkan",
+   "draft": false,
+   "duration": {
+    "exact": "1001/200",
+    "seconds": 5.005
+   },
+   "encoder": "libx264",
+   "fallback": {
+    "code": "hw_unsupported",
+    "from": "h264_vaapi",
+    "reason": "VA-API encoding is off on AMD GPUs, where it has hung the video engine (VCN 4 on Mesa 26.2.7 and Linux 7.3.4: av1_vaapi and hevc_vaapi on their own, h264_vaapi beside hardware decoding; D81), so exports encode in software; SPHERECUT_VAAPI_ENCODE=1 turns it on"
+   },
+   "file": "/tmp/m3stack-h7/det-ag-1.mp4",
+   "frames": 150,
+   "rate": "30000/1001",
+   "seconds": 9.6,
+   "size": [
+    3840,
+    1920
+   ],
+   "ten_bit": false
+  },
+  "state": "done",
+  "warnings": []
+ },
+ "cancelled_after_s": null,
+ "wall_s": 13.031,
+ "server_exit": 0
+}

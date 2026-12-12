@@ -1,0 +1,12 @@
+2026-12-09T20:17:25.627955-08:00 odin kernel: amdgpu 0000:0c:00.0: Dumping IP State
+2026-12-09T20:17:25.630864-08:00 odin kernel: amdgpu 0000:0c:00.0: Dumping IP State Completed
+2026-12-09T20:17:25.631164-08:00 odin kernel: amdgpu 0000:0c:00.0: [drm] AMDGPU device coredump file has been created
+2026-12-09T20:17:25.631436-08:00 odin kernel: amdgpu 0000:0c:00.0: [drm] Check your /sys/class/drm/card0/device/devcoredump/data
+2026-12-09T20:17:25.631692-08:00 odin kernel: amdgpu 0000:0c:00.0: ring vcn_unified_0 timeout, signaled seq=49, emitted seq=50
+2026-12-09T20:17:25.631969-08:00 odin kernel: amdgpu 0000:0c:00.0:  Process spherecut pid 11224 thread spherecut:cs0 pid 11227
+2026-12-09T20:17:25.632233-08:00 odin kernel: amdgpu 0000:0c:00.0: Starting vcn_unified_0 ring reset
+2026-12-09T20:17:25.876868-08:00 odin kernel: amdgpu 0000:0c:00.0: Register(0) [regUVD_POWER_STATUS] failed to reach value 0x00000001 != 0x00000000n
+2026-12-09T20:17:26.122870-08:00 odin kernel: amdgpu 0000:0c:00.0: Register(0) [regUVD_RB_RPTR] failed to reach value 0x000002c0 != 0x00000280n
+2026-12-09T20:17:26.368875-08:00 odin kernel: amdgpu 0000:0c:00.0: Register(0) [regUVD_POWER_STATUS] failed to reach value 0x00000001 != 0x00000000n
+2026-12-09T20:17:26.370873-08:00 odin kernel: amdgpu 0000:0c:00.0: Ring vcn_unified_0 reset succeeded
+2026-12-09T20:17:26.371169-08:00 odin kernel: amdgpu 0000:0c:00.0: [drm] device wedged, but no recovery needed

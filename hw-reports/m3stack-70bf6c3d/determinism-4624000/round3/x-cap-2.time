@@ -1,0 +1,23 @@
+	Command being timed: "ffmpeg -nostdin -v error -y -i /tmp/m3stack-h7/nodcc-1.mp4 -an -c:v libx264 -preset medium -crf 18 -g 29 -x264-params open-gop=0 -pix_fmt yuv420p -maxrate 67500000 -bufsize 135000000 /tmp/m3stack-h7/x-cap-2.mp4"
+	User time (seconds): 97.07
+	System time (seconds): 1.12
+	Percent of CPU this job got: 1255%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 0:07.82
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 3445932
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 0
+	Minor (reclaiming a frame) page faults: 147034
+	Voluntary context switches: 23604
+	Involuntary context switches: 13247
+	Swaps: 0
+	File system inputs: 0
+	File system outputs: 0
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0

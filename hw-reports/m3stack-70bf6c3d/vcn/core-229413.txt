@@ -1,0 +1,1727 @@
+           PID: 229413 (ffmpeg)
+           UID: 1000 (pat)
+           GID: 1000 (pat)
+        Signal: 6 (ABRT)
+     Timestamp: Thu 2026-12-10 00:21:07 PST (6h ago)
+  Command Line: ffmpeg -hide_banner -nostats -v info -benchmark -init_hw_device vaapi=va:/dev/dri/renderD128 -filter_hw_device va -i target/hw-media/pair-hevc8-2880-2997-noisy-20s.insv -filter_complex $'[0:v:0][0:v:1]hstack=inputs=2,scale=3840:1920,format=nv12,hwupload[v]' -map $'[v]' -c:v hevc_vaapi -rc_mode VBR -b:v 60M -maxrate 90M -t 20 -y target/m3stack-logs/iso3-out/a265-1.mp4 -progress target/m3stack-logs/iso3-out/prog.txt
+    Executable: /usr/bin/ffmpeg
+ Control Group: /user.slice/user-1000.slice/user@1000.service/app.slice/ptyxis-spawn-18a3c78e-8ed3-4907-88e6-d7310d55f7fc.scope
+          Unit: user@1000.service
+     User Unit: ptyxis-spawn-18a3c78e-8ed3-4907-88e6-d7310d55f7fc.scope
+         Slice: user-1000.slice
+     Owner UID: 1000 (pat)
+       Boot ID: 19e3035b2c744d7f8866831a33067092
+    Machine ID: edff5f7bcd124d4383e941d3f229db33
+      Hostname: odin
+       Storage: /var/lib/systemd/coredump/core.ffmpeg.1000.19e3035b2c744d7f8866831a33067092.229413.1796890867000000.zst (present)
+  Size on Disk: 265.5M
+       Package: ffmpeg/8.1.3-2.fc44
+      build-id: abdc0ecdb09340d20f664997cc152d47dadbe7b3
+       Message: Process 229413 (ffmpeg) of user 1000 dumped core.
+                
+                Module libtinfo.so.6 from rpm ncurses-6.6-1.fc44.x86_64
+                Module libpciaccess.so.0 from rpm libpciaccess-0.16-17.fc44.x86_64
+                Module libedit.so.0 from rpm libedit-3.1-59.20260512cvs.fc44.x86_64
+                Module libdrm_intel.so.1 from rpm libdrm-2.4.134-1.fc44.x86_64
+                Module libdrm_amdgpu.so.1 from rpm libdrm-2.4.134-1.fc44.x86_64
+                Module libelf.so.1 from rpm elfutils-0.197-1.fc44.x86_64
+                Module libxshmfence.so.1 from rpm libxshmfence-1.3.2-8.fc44.x86_64
+                Module libxcb-present.so.0 from rpm libxcb-1.17.0-7.fc44.x86_64
+                Module libxcb-sync.so.1 from rpm libxcb-1.17.0-7.fc44.x86_64
+                Module libxcb-randr.so.0 from rpm libxcb-1.17.0-7.fc44.x86_64
+                Module libsensors.so.4 from rpm lm_sensors-3.6.0-24.fc44.x86_64
+                Module libexpat.so.1 from rpm expat-2.9.0-1.fc44.x86_64
+                Module radeonsi_drv_video.so from rpm mesa-freeworld-26.2.7-1.fc44.x86_64
+                Module libx265_main12.so.215 from rpm x265-4.1-4.fc44.x86_64
+                Module libspa-journal.so from rpm pipewire-1.6.11-1.fc44.x86_64
+                Module libspa-support.so from rpm pipewire-1.6.11-1.fc44.x86_64
+                Module libcluster-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libcrypt.so.2 from rpm libxcrypt-4.5.2-3.fc44.x86_64
+                Module libdatrie.so.1 from rpm libdatrie-0.2.14-2.fc44.x86_64
+                Module libseccomp.so.2 from rpm libseccomp-2.6.1-2.fc44.x86_64
+                Module libblkid.so.1 from rpm util-linux-2.41.6-1.fc44.x86_64
+                Module libnetif-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libclidns-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libflag-mapping-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libsamba-security-trusts-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libicudata.so.77 from rpm icu-77.1-4.fc44.x86_64
+                Module libngtcp2_crypto_gnutls.so.8 from rpm ngtcp2-1.22.1-1.fc44.x86_64
+                Module libquic-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libmsghdr-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libjansson.so.4 from rpm jansson-2.14-4.fc44.x86_64
+                Module libMESSAGING-SEND-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libsamdb.so.0 from rpm samba-4.24.7-1.fc44.x86_64
+                Module libwbclient.so.0 from rpm samba-4.24.7-1.fc44.x86_64
+                Module libsamba-modules-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libndr-krb5pac.so.0 from rpm samba-4.24.7-1.fc44.x86_64
+                Module libjbig.so.2.1 from rpm jbigkit-2.1-33.fc44.x86_64
+                Module libLerc.so.4 from rpm liblerc-4.3.0-1.fc44.x86_64
+                Module libzstd.so.1 from rpm zstd-1.5.7-5.fc44.x86_64
+                Module libsasl2.so.3 from rpm cyrus-sasl-2.1.28-35.fc44.x86_64
+                Module libevent-2.1.so.7 from rpm libevent-2.1.13-1.fc44.x86_64
+                Module libFLAC.so.14 from rpm flac-1.5.0-8.fc44.x86_64
+                Module libthai.so.0 from rpm libthai-0.1.30-2.fc44.x86_64
+                Module libpangoft2-1.0.so.0 from rpm pango-1.57.1-1.fc44.x86_64
+                Module libglycin-2.so.0 from rpm glycin-2.1.5-1.fc44.x86_64
+                Module libselinux.so.1 from rpm libselinux-3.11-2.fc44.x86_64
+                Module libmount.so.1 from rpm util-linux-2.41.6-1.fc44.x86_64
+                Module libgmodule-2.0.so.0 from rpm glib2-2.88.4-1.fc44.x86_64
+                Module libiov-buf-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libcli-nbt-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libcli-ldap-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libasn1util-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libcli-ldap-common-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libaddns-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libcli-cldap-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libndr-nbt.so.0 from rpm samba-4.24.7-1.fc44.x86_64
+                Module libsamdb-common-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libkrb5samba-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libldb.so.2 from rpm samba-4.24.7-1.fc44.x86_64
+                Module libldbsamba-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libicuuc.so.77 from rpm icu-77.1-4.fc44.x86_64
+                Module libicui18n.so.77 from rpm icu-77.1-4.fc44.x86_64
+                Module libauthkrb5-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libcap.so.2 from rpm libcap-2.78-1.fc44.x86_64
+                Module libutil-setid-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libtdb-wrap-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libmessages-util-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libmessages-dgm-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libsys-rw-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libCHARSET3-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libinterfaces-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libutil-reg-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libtalloc-report-printf-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libserver-id-db-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libsamba-cluster-support-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libtime-basic-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libtdb.so.1 from rpm libtdb-1.4.15-1.fc44.x86_64
+                Module libserver-role-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libsmbd-shim-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libcommon-auth-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libsocket-blocking-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libdbwrap-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libgensec-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libsamba-sockets-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libutil-tdb-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libndr-samba-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libcliauth-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libnpa-tstream-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libndr-samba4-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libstable-sort-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libudev.so.1 from rpm systemd-259.10-1.fc44.x86_64
+                Module libcbor.so.0.13 from rpm libcbor-0.13.0-2.fc44.x86_64
+                Module libkeyutils.so.1 from rpm keyutils-1.6.3-7.fc44.x86_64
+                Module libkrb5support.so.0 from rpm krb5-1.22.2-4.fc44.x86_64
+                Module libcom_err.so.2 from rpm e2fsprogs-1.47.3-4.fc44.x86_64
+                Module libk5crypto.so.3 from rpm krb5-1.22.2-4.fc44.x86_64
+                Module libkrb5.so.3 from rpm krb5-1.22.2-4.fc44.x86_64
+                Module libtiff.so.6 from rpm libtiff-4.7.2-3.fc44.x86_64
+                Module libgif.so.7 from rpm giflib-6.1.3-2.fc44.x86_64
+                Module libbrotlicommon.so.1 from rpm brotli-1.2.1-1.fc44.x86_64
+                Module libssl.so.3 from rpm openssl-3.5.9-1.fc44.x86_64
+                Module libpsl.so.5 from rpm libpsl-0.21.5-7.fc44.x86_64
+                Module libnghttp2.so.14 from rpm nghttp2-1.68.0-5.fc44.x86_64
+                Module libngtcp2.so.16 from rpm ngtcp2-1.22.1-1.fc44.x86_64
+                Module libngtcp2_crypto_ossl.so.0 from rpm ngtcp2-1.22.1-1.fc44.x86_64
+                Module libnghttp3.so.9 from rpm nghttp3-1.19.0-1.fc44.x86_64
+                Module libjpeg.so.62 from rpm libjpeg-turbo-3.1.3-1.fc44.x86_64
+                Module libsystemd.so.0 from rpm systemd-259.10-1.fc44.x86_64
+                Module libsndfile.so.1 from rpm libsndfile-1.2.2-11.fc44.x86_64
+                Module libxcb-dri3.so.0 from rpm libxcb-1.17.0-7.fc44.x86_64
+                Module libX11-xcb.so.1 from rpm libX11-1.8.13-3.fc44.x86_64
+                Module libXfixes.so.3 from rpm libXfixes-6.0.1-7.fc44.x86_64
+                Module libnuma.so.1 from rpm numactl-2.0.19-4.fc44.x86_64
+                Module libsharpyuv.so.0 from rpm libwebp-1.6.0-3.fc44.x86_64
+                Module libbrotlienc.so.1 from rpm brotli-1.2.1-1.fc44.x86_64
+                Module liblpcnetfreedv.so.0.5 from rpm lpcnetfreedv-0.5-10.fc44.x86_64
+                Module libpcre2-8.so.0 from rpm pcre2-10.49-1.fc44.x86_64
+                Module libffi.so.8 from rpm libffi-3.5.2-2.fc44.x86_64
+                Module libpixman-1.so.0 from rpm pixman-0.46.2-3.fc44.x86_64
+                Module libxcb-render.so.0 from rpm libxcb-1.17.0-7.fc44.x86_64
+                Module libXrender.so.1 from rpm libXrender-0.9.12-4.fc44.x86_64
+                Module libXext.so.6 from rpm libXext-1.3.6-5.fc44.x86_64
+                Module libpango-1.0.so.0 from rpm pango-1.57.1-1.fc44.x86_64
+                Module libpangocairo-1.0.so.0 from rpm pango-1.57.1-1.fc44.x86_64
+                Module libcairo-gobject.so.2 from rpm cairo-1.18.6-1.fc44.x86_64
+                Module libgdk_pixbuf-2.0.so.0 from rpm gdk-pixbuf2-2.44.6^really2.44.4-3.fc44.x86_64
+                Module libgio-2.0.so.0 from rpm glib2-2.88.4-1.fc44.x86_64
+                Module libtalloc.so.2 from rpm libtalloc-2.4.4-1.fc44.x86_64
+                Module libtevent.so.0 from rpm libtevent-0.17.1-4.fc44.x86_64
+                Module libsecrets3-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libcli-smb-common-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libgenrand-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libsamba3-util-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libsamba-debug-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libdcerpc-samba-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libdcerpc-binding.so.0 from rpm samba-4.24.7-1.fc44.x86_64
+                Module libgse-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libndr-standard.so.0 from rpm samba-4.24.7-1.fc44.x86_64
+                Module libsamba-credentials.so.1 from rpm samba-4.24.7-1.fc44.x86_64
+                Module libsamba-util.so.0 from rpm samba-4.24.7-1.fc44.x86_64
+                Module liblibsmb-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libndr.so.6 from rpm samba-4.24.7-1.fc44.x86_64
+                Module libsmbconf.so.0 from rpm samba-4.24.7-1.fc44.x86_64
+                Module libtevent-util.so.0 from rpm samba-4.24.7-1.fc44.x86_64
+                Module libsamba-hostconfig.so.0 from rpm samba-4.24.7-1.fc44.x86_64
+                Module liblibcli-lsa3-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libmsrpc3-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libsamba-security-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libsamba-errors.so.1 from rpm samba-4.24.7-1.fc44.x86_64
+                Module libreplace-private-samba.so from rpm samba-4.24.7-1.fc44.x86_64
+                Module libfido2.so.1 from rpm libfido2-1.16.0-5.fc44.x86_64
+                Module libcrypto.so.3 from rpm openssl-3.5.9-1.fc44.x86_64
+                Module libgmp.so.10 from rpm gmp-6.3.0-5.fc44.x86_64
+                Module libnettle.so.8 from rpm nettle-3.10.1-3.fc44.x86_64
+                Module libhogweed.so.6 from rpm nettle-3.10.1-3.fc44.x86_64
+                Module libtasn1.so.6 from rpm libtasn1-4.21.0-1.fc44.x86_64
+                Module libunistring.so.5 from rpm libunistring-1.1-11.fc44.x86_64
+                Module libidn2.so.0 from rpm libidn2-2.3.8-3.fc44.x86_64
+                Module libp11-kit.so.0 from rpm p11-kit-0.26.5-1.fc44.x86_64
+                Module libgpg-error.so.0 from rpm libgpg-error-1.58-2.fc44.x86_64
+                Module libudfread.so.3 from rpm libudfread-1.2.0-3.fc44.x86_64
+                Module libvorbisfile.so.3 from rpm libvorbis-1.3.7-14.fc44.x86_64
+                Module libogg.so.0 from rpm libogg-1.3.6-2.fc44.x86_64
+                Module libmpg123.so.0 from rpm mpg123-1.32.10-3.fc44.x86_64
+                Module libbrotlidec.so.1 from rpm brotli-1.2.1-1.fc44.x86_64
+                Module libpng16.so.16 from rpm libpng-1.6.59-1.fc44.x86_64
+                Module libSPIRV-Tools-opt.so from rpm spirv-tools-2026.1-1.fc44.x86_64
+                Module libSPIRV-Tools.so from rpm spirv-tools-2026.1-1.fc44.x86_64
+                Module libgssapi_krb5.so.2 from rpm krb5-1.22.2-4.fc44.x86_64
+                Module libpgm-5.3.so.0 from rpm openpgm-5.3.128-6.fc44.x86_64
+                Module libsodium.so.26 from rpm libsodium-1.0.22-1.fc44.x86_64
+                Module libunibreak.so.6 from rpm libunibreak-6.1-5.fc44.x86_64
+                Module libleptonica.so.6 from rpm leptonica-1.87.0-4.fc44.x86_64
+                Module libcurl.so.4 from rpm curl-8.18.0-14.fc44.x86_64
+                Module libdovi.so.3 from rpm rust-dolby_vision-3.3.2-3.fc44.x86_64
+                Module libvulkan.so.1 from rpm vulkan-loader-1.4.341.0-1.fc44.x86_64
+                Module libunwind.so.8 from rpm libunwind-1.8.3-4.fc44.x86_64
+                Module libgraphite2.so.3 from rpm graphite2-1.3.14-20.fc44.x86_64
+                Module libsamplerate.so.0 from rpm libsamplerate-0.2.2-12.fc44.x86_64
+                Module libfftw3.so.3 from rpm fftw-3.3.10-17.fc44.x86_64
+                Module libzix-0.so.0 from rpm zix-0.8.0-2.fc44.x86_64
+                Module libsratom-0.so.0 from rpm sratom-0.6.22-1.fc44.x86_64
+                Module libsord-0.so.0 from rpm sord-0.16.22-1.fc44.x86_64
+                Module libserd-0.so.0 from rpm serd-0.32.8-1.fc44.x86_64
+                Module libv4lconvert.so.0 from rpm v4l-utils-1.32.0-3.fc44.x86_64
+                Module libdbus-1.so.3 from rpm dbus-1.16.4-2.fc44.x86_64
+                Module libpulsecommon-17.0.so from rpm pulseaudio-17.0-9.fc44.x86_64
+                Module libcdio.so.19 from rpm libcdio-2.3.0-1.fc44.x86_64
+                Module libXau.so.6 from rpm libXau-1.0.12-4.fc44.x86_64
+                Module libfmt.so.11 from rpm fmt-11.2.0-4.fc44.x86_64
+                Module libpipewire-0.3.so.0 from rpm pipewire-1.6.11-1.fc44.x86_64
+                Module libX11.so.6 from rpm libX11-1.8.13-3.fc44.x86_64
+                Module libvdpau.so.1 from rpm libvdpau-1.5-11.fc44.x86_64
+                Module libva-x11.so.2 from rpm libva-2.23.0-3.fc44.x86_64
+                Module libva-drm.so.2 from rpm libva-2.23.0-3.fc44.x86_64
+                Module libopenh264.so.8 from rpm openh264-2.6.0-3.fc44.x86_64
+                Module libxvidcore.so.4 from rpm xvidcore-1.3.7-19.fc44.x86_64
+                Module libx265.so.215 from rpm x265-4.1-4.fc44.x86_64
+                Module libx264.so.165 from rpm x264-0.165-5.20250608gitb35605ac.fc44.x86_64
+                Module libwebp.so.7 from rpm libwebp-1.6.0-3.fc44.x86_64
+                Module libvvenc.so.1.13 from rpm vvenc-1.13.1-5.fc44.x86_64
+                Module libvorbisenc.so.2 from rpm libvorbis-1.3.7-14.fc44.x86_64
+                Module libvorbis.so.0 from rpm libvorbis-1.3.7-14.fc44.x86_64
+                Module libtwolame.so.0 from rpm twolame-0.4.0-9.fc44.x86_64
+                Module libtheoradec.so.1 from rpm libtheora-1.1.1-41.fc44.x86_64
+                Module libtheoraenc.so.1 from rpm libtheora-1.1.1-41.fc44.x86_64
+                Module libSvtAv1Enc.so.3 from rpm svt-av1-3.1.2-2.fc44.x86_64
+                Module libspeex.so.1 from rpm speex-1.2.0-21.fc44.x86_64
+                Module librav1e.so.0 from rpm rust-rav1e-0.8.1-3.fc44.x86_64
+                Module libopus.so.0 from rpm opus-1.6-2.fc44.x86_64
+                Module libopenjp2.so.7 from rpm openjpeg-2.5.4-5.fc44.x86_64
+                Module libopencore-amrnb.so.0 from rpm opencore-amr-0.1.6-10.fc44.x86_64
+                Module liboapv.so.11 from rpm openapv-1.1.3.0-1.fc44.x86_64
+                Module liblc3.so.1 from rpm liblc3-1.1.3-7.fc44.x86_64
+                Module libilbc.so.3 from rpm ilbc-3.0.4-19.fc44.x86_64
+                Module libgsm.so.1 from rpm gsm-1.0.24-2.fc44.x86_64
+                Module libfdk-aac.so.2 from rpm fdk-aac-free-2.0.3-2.fc44.x86_64
+                Module libcodec2.so.1.2 from rpm codec2-1.2.0-9.fc44.x86_64
+                Module libaom.so.3 from rpm aom-3.15.3-1.fc44.x86_64
+                Module libsnappy.so.1 from rpm snappy-1.2.2-4.fc44.x86_64
+                Module libzvbi.so.0 from rpm zvbi-0.2.46-1.fc44.x86_64
+                Module libglib-2.0.so.0 from rpm glib2-2.88.4-1.fc44.x86_64
+                Module libgobject-2.0.so.0 from rpm glib2-2.88.4-1.fc44.x86_64
+                Module libcairo.so.2 from rpm cairo-1.18.6-1.fc44.x86_64
+                Module librsvg-2.so.2 from rpm librsvg2-2.62.4-1.fc44.x86_64
+                Module libopencore-amrwb.so.0 from rpm opencore-amr-0.1.6-10.fc44.x86_64
+                Module libdav1d.so.7 from rpm dav1d-1.5.4-1.fc44.x86_64
+                Module libaribb24.so.0 from rpm aribb24-1.0.3^20160216git5e9be27-5.fc44.x86_64
+                Module libaribcaption.so.1 from rpm libaribcaption-1.1.1-4.fc44.x86_64
+                Module liblzma.so.5 from rpm xz-5.8.2-2.fc44.x86_64
+                Module libwebpmux.so.3 from rpm libwebp-1.6.0-3.fc44.x86_64
+                Module libvpx.so.9 from rpm libvpx-1.15.0-5.fc44.x86_64
+                Module libsmbclient.so.0 from rpm samba-4.24.7-1.fc44.x86_64
+                Module libssh.so.4 from rpm libssh-0.12.2-1.fc44.x86_64
+                Module libsrt.so.1.5 from rpm srt-1.5.7-1.fc44.x86_64
+                Module libgnutls.so.30 from rpm gnutls-3.8.13-1.fc44.x86_64
+                Module libgcrypt.so.20 from rpm libgcrypt-1.12.2-1.fc44.x86_64
+                Module libbluray.so.3 from rpm libbluray-1.4.0-3.fc44.x86_64
+                Module libchromaprint.so.1 from rpm chromaprint-1.6.0-4.fc44.x86_64
+                Module libopenmpt.so.0 from rpm libopenmpt-0.8.10-1.fc44.x86_64
+                Module libgme.so.0 from rpm game-music-emu-0.6.4-3.fc44.x86_64
+                Module libbz2.so.1 from rpm bzip2-1.0.8-23.fc44.x86_64
+                Module libxml2.so.2 from rpm libxml2-2.12.10-6.fc44.x86_64
+                Module libvpl.so.2 from rpm libvpl-2.17.0-1.fc44.x86_64
+                Module libfreetype.so.6 from rpm freetype-2.14.3-1.fc44.x86_64
+                Module libfontconfig.so.1 from rpm fontconfig-2.17.0-4.fc44.x86_64
+                Module libqrencode.so.4 from rpm qrencode-4.1.1-12.fc44.x86_64
+                Module libOpenCL.so.1 from rpm OpenCL-ICD-Loader-3.0.6-7.20250722gitad770a1.fc44.x86_64
+                Module libshaderc_shared.so.1 from rpm shaderc-2026.1-1.fc44.x86_64
+                Module libzimg.so.2 from rpm zimg-3.0.6-3.fc44.x86_64
+                Module libzmq.so.5 from rpm zeromq-4.3.5-22.fc43.x86_64
+                Module libvidstab.so.1.2 from rpm vid.stab-1.1.1-8.fc44.x86_64
+                Module libva.so.2 from rpm libva-2.23.0-3.fc44.x86_64
+                Module libass.so.9 from rpm libass-0.17.4-2.fc44.x86_64
+                Module libtesseract.so.5.5 from rpm tesseract-5.5.4-1.fc44.x86_64
+                Module libvmaf.so.3 from rpm vmaf-3.0.0-5.fc44.x86_64
+                Module libplacebo.so.360 from rpm libplacebo-7.360.1-3.fc44.x86_64
+                Module liblcms2.so.2 from rpm lcms2-2.16-7.fc44.x86_64
+                Module libfribidi.so.0 from rpm fribidi-1.0.18-1.fc44.x86_64
+                Module libharfbuzz.so.0 from rpm harfbuzz-14.1.0-2.fc44.x86_64
+                Module libmysofa.so.1 from rpm libmysofa-1.3.3-4.fc44.x86_64
+                Module librubberband.so.3 from rpm rubberband-4.0.0-5.fc44.x86_64
+                Module liblilv-0.so.0 from rpm lilv-0.26.4-1.fc44.x86_64
+                Module libbs2b.so.0 from rpm libbs2b-3.1.0-37.fc44.x86_64
+                Module libv4l2.so.0 from rpm v4l-utils-1.32.0-3.fc44.x86_64
+                Module libpulse.so.0 from rpm pulseaudio-17.0-9.fc44.x86_64
+                Module libasound.so.2 from rpm alsa-lib-1.2.16.1-1.fc44.x86_64
+                Module libcdio_cdda.so.2 from rpm libcdio-paranoia-10.2+2.0.2-6.fc44.x86_64
+                Module libcdio_paranoia.so.2 from rpm libcdio-paranoia-10.2+2.0.2-6.fc44.x86_64
+                Module libxcb-xfixes.so.0 from rpm libxcb-1.17.0-7.fc44.x86_64
+                Module libxcb-shape.so.0 from rpm libxcb-1.17.0-7.fc44.x86_64
+                Module libxcb-shm.so.0 from rpm libxcb-1.17.0-7.fc44.x86_64
+                Module libxcb.so.1 from rpm libxcb-1.17.0-7.fc44.x86_64
+                Module libopenal.so.1 from rpm openal-soft-1.24.2-6.fc44.x86_64
+                Module libdrm.so.2 from rpm libdrm-2.4.134-1.fc44.x86_64
+                Module libjack.so.0 from rpm pipewire-1.6.11-1.fc44.x86_64
+                Module libz.so.1 from rpm zlib-ng-2.3.3-3.fc44.x86_64
+                Module libavutil.so.60 from rpm ffmpeg-8.1.3-2.fc44.x86_64
+                Module libswscale.so.9 from rpm ffmpeg-8.1.3-2.fc44.x86_64
+                Module libswresample.so.6 from rpm ffmpeg-8.1.3-2.fc44.x86_64
+                Module libavcodec.so.62 from rpm ffmpeg-8.1.3-2.fc44.x86_64
+                Module libavformat.so.62 from rpm ffmpeg-8.1.3-2.fc44.x86_64
+                Module libavfilter.so.11 from rpm ffmpeg-8.1.3-2.fc44.x86_64
+                Module libavdevice.so.62 from rpm ffmpeg-8.1.3-2.fc44.x86_64
+                Module ffmpeg from rpm ffmpeg-8.1.3-2.fc44.x86_64
+                Stack trace of thread 229417:
+                #0  0x00007fe89d60a818 abort (libc.so.6 + 0x1818)
+                #1  0x00007fe88d3b72d0 _ZL30amdgpu_ctx_set_sw_reset_statusP17radeon_winsys_ctx17pipe_reset_statusPKcz (radeonsi_drv_video.so + 0xbb72d0)
+                #2  0x00007fe88d3bab8f _Z19amdgpu_cs_submit_ibIL10queue_type1EEvPvS1_i (radeonsi_drv_video.so + 0xbbab8f)
+                #3  0x00007fe88cdbe75e util_queue_thread_func (radeonsi_drv_video.so + 0x5be75e)
+                #4  0x00007fe88ce08d0c impl_thrd_routine (radeonsi_drv_video.so + 0x608d0c)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229422:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89dfa101d frame_worker_thread.lto_priv.0 (libavcodec.so.62 + 0x5a101d)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229418:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe88ce08dcd cnd_wait (radeonsi_drv_video.so + 0x608dcd)
+                #5  0x00007fe88cdbe68c util_queue_thread_func (radeonsi_drv_video.so + 0x5be68c)
+                #6  0x00007fe88ce08d0c impl_thrd_routine (radeonsi_drv_video.so + 0x608d0c)
+                #7  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #8  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229413:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b302 pthread_cond_timedwait@@GLIBC_2.3.2 (libc.so.6 + 0x72302)
+                #4  0x00005626a74191d7 main (ffmpeg + 0x71d7)
+                #5  0x00007fe89d60c681 __libc_start_call_main (libc.so.6 + 0x3681)
+                #6  0x00007fe89d60c798 __libc_start_main@@GLIBC_2.34 (libc.so.6 + 0x3798)
+                #7  0x00005626a7419745 _start (ffmpeg + 0x7745)
+                
+                Stack trace of thread 229455:
+                #0  0x00007fe89d7533f1 __memcpy_avx_unaligned_erms (libc.so.6 + 0x14a3f1)
+                #1  0x00007fe89d84178e image_copy_plane (libavutil.so.60 + 0x3f78e)
+                #2  0x00007fe89f664953 process_slice (libavfilter.so.11 + 0x264953)
+                #3  0x00007fe89f4f836f worker_func.lto_priv.0 (libavfilter.so.11 + 0xf836f)
+                #4  0x00007fe89d863a57 run_jobs (libavutil.so.60 + 0x61a57)
+                #5  0x00007fe89d8664c0 avpriv_slicethread_execute (libavutil.so.60 + 0x644c0)
+                #6  0x00007fe89f4f9459 thread_execute.lto_priv.0 (libavfilter.so.11 + 0xf9459)
+                #7  0x00007fe89f668dd4 process_frame.lto_priv.9 (libavfilter.so.11 + 0x268dd4)
+                #8  0x00007fe89f4f5c13 ff_framesync_activate (libavfilter.so.11 + 0xf5c13)
+                #9  0x00007fe89f4d03a0 ff_filter_graph_run_once.isra.0 (libavfilter.so.11 + 0xd03a0)
+                #10 0x00007fe89f4d275c av_buffersrc_add_frame_flags (libavfilter.so.11 + 0xd275c)
+                #11 0x00005626a743552c filter_thread.lto_priv.0 (ffmpeg + 0x2352c)
+                #12 0x00005626a7444903 task_wrapper (ffmpeg + 0x32903)
+                #13 0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #14 0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229425:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89dfa101d frame_worker_thread.lto_priv.0 (libavcodec.so.62 + 0x5a101d)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229426:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89dfa101d frame_worker_thread.lto_priv.0 (libavcodec.so.62 + 0x5a101d)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229444:
+                #0  0x00007fe89d753d00 __memset_avx2_unaligned_erms (libc.so.6 + 0x14ad00)
+                #1  0x00007fe89d858b09 av_refstruct_pool_get (libavutil.so.60 + 0x56b09)
+                #2  0x00007fe89de18bde alloc_frame.lto_priv.0 (libavcodec.so.62 + 0x418bde)
+                #3  0x00007fe89ddf240f hevc_receive_frame.lto_priv.0 (libavcodec.so.62 + 0x3f240f)
+                #4  0x00007fe89dc3d9b5 ff_decode_receive_frame_internal (libavcodec.so.62 + 0x23d9b5)
+                #5  0x00007fe89dfa0e58 frame_worker_thread.lto_priv.0 (libavcodec.so.62 + 0x5a0e58)
+                #6  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #7  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229448:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89dfa101d frame_worker_thread.lto_priv.0 (libavcodec.so.62 + 0x5a101d)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229456:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00005626a74426ab tq_send (ffmpeg + 0x306ab)
+                #5  0x00005626a74439c6 sch_dec_send (ffmpeg + 0x319c6)
+                #6  0x00005626a741b719 decoder_thread (ffmpeg + 0x9719)
+                #7  0x00005626a7444903 task_wrapper (ffmpeg + 0x32903)
+                #8  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #9  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229447:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89dfa101d frame_worker_thread.lto_priv.0 (libavcodec.so.62 + 0x5a101d)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229440:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89dfa101d frame_worker_thread.lto_priv.0 (libavcodec.so.62 + 0x5a101d)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229478:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89d863add thread_worker (libavutil.so.60 + 0x61add)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229459:
+                #0  0x00007fe89d753433 __memcpy_avx_unaligned_erms (libc.so.6 + 0x14a433)
+                #1  0x00007fe89d84178e image_copy_plane (libavutil.so.60 + 0x3f78e)
+                #2  0x00007fe89f664953 process_slice (libavfilter.so.11 + 0x264953)
+                #3  0x00007fe89f4f836f worker_func.lto_priv.0 (libavfilter.so.11 + 0xf836f)
+                #4  0x00007fe89d863a57 run_jobs (libavutil.so.60 + 0x61a57)
+                #5  0x00007fe89d863af4 thread_worker (libavutil.so.60 + 0x61af4)
+                #6  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #7  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229427:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89dfa101d frame_worker_thread.lto_priv.0 (libavcodec.so.62 + 0x5a101d)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229458:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00005626a74426ab tq_send (ffmpeg + 0x306ab)
+                #5  0x00005626a74430fe demux_send_for_stream (ffmpeg + 0x310fe)
+                #6  0x00005626a741d300 do_send (ffmpeg + 0xb300)
+                #7  0x00005626a741de7d input_thread (ffmpeg + 0xbe7d)
+                #8  0x00005626a7444903 task_wrapper (ffmpeg + 0x32903)
+                #9  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #10 0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229428:
+                #0  0x00007fe89d753d00 __memset_avx2_unaligned_erms (libc.so.6 + 0x14ad00)
+                #1  0x00007fe89d858b09 av_refstruct_pool_get (libavutil.so.60 + 0x56b09)
+                #2  0x00007fe89de18bde alloc_frame.lto_priv.0 (libavcodec.so.62 + 0x418bde)
+                #3  0x00007fe89ddf240f hevc_receive_frame.lto_priv.0 (libavcodec.so.62 + 0x3f240f)
+                #4  0x00007fe89dc3d9b5 ff_decode_receive_frame_internal (libavcodec.so.62 + 0x23d9b5)
+                #5  0x00007fe89dfa0e58 frame_worker_thread.lto_priv.0 (libavcodec.so.62 + 0x5a0e58)
+                #6  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #7  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229424:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89dfa101d frame_worker_thread.lto_priv.0 (libavcodec.so.62 + 0x5a101d)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229436:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89dfa101d frame_worker_thread.lto_priv.0 (libavcodec.so.62 + 0x5a101d)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229420:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe88ce08dcd cnd_wait (radeonsi_drv_video.so + 0x608dcd)
+                #5  0x00007fe88cdbe68c util_queue_thread_func (radeonsi_drv_video.so + 0x5be68c)
+                #6  0x00007fe88ce08d0c impl_thrd_routine (radeonsi_drv_video.so + 0x608d0c)
+                #7  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #8  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229480:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89d863add thread_worker (libavutil.so.60 + 0x61add)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229457:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00005626a74426ab tq_send (ffmpeg + 0x306ab)
+                #5  0x00005626a74439c6 sch_dec_send (ffmpeg + 0x319c6)
+                #6  0x00005626a741b719 decoder_thread (ffmpeg + 0x9719)
+                #7  0x00005626a7444903 task_wrapper (ffmpeg + 0x32903)
+                #8  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #9  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229423:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89dfa101d frame_worker_thread.lto_priv.0 (libavcodec.so.62 + 0x5a101d)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229488:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89d863add thread_worker (libavutil.so.60 + 0x61add)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229450:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89dfa101d frame_worker_thread.lto_priv.0 (libavcodec.so.62 + 0x5a101d)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229431:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89dfa101d frame_worker_thread.lto_priv.0 (libavcodec.so.62 + 0x5a101d)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229429:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89dfa101d frame_worker_thread.lto_priv.0 (libavcodec.so.62 + 0x5a101d)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229445:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89dfa101d frame_worker_thread.lto_priv.0 (libavcodec.so.62 + 0x5a101d)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229421:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe88ce08dcd cnd_wait (radeonsi_drv_video.so + 0x608dcd)
+                #5  0x00007fe88cdbe68c util_queue_thread_func (radeonsi_drv_video.so + 0x5be68c)
+                #6  0x00007fe88ce08d0c impl_thrd_routine (radeonsi_drv_video.so + 0x608d0c)
+                #7  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #8  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229453:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89dfa101d frame_worker_thread.lto_priv.0 (libavcodec.so.62 + 0x5a101d)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229434:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89dfa101d frame_worker_thread.lto_priv.0 (libavcodec.so.62 + 0x5a101d)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229484:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89d863add thread_worker (libavutil.so.60 + 0x61add)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229490:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00005626a7444168 tq_receive (ffmpeg + 0x32168)
+                #5  0x00005626a742cc18 muxer_thread (ffmpeg + 0x1ac18)
+                #6  0x00005626a7444903 task_wrapper (ffmpeg + 0x32903)
+                #7  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #8  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229435:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89dfa101d frame_worker_thread.lto_priv.0 (libavcodec.so.62 + 0x5a101d)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229485:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89d863add thread_worker (libavutil.so.60 + 0x61add)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229432:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89dfa101d frame_worker_thread.lto_priv.0 (libavcodec.so.62 + 0x5a101d)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229433:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89dfa101d frame_worker_thread.lto_priv.0 (libavcodec.so.62 + 0x5a101d)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229454:
+                #0  0x00007fe89d6fb2fd ioctl (libc.so.6 + 0xf22fd)
+                #1  0x00007fe89d5f6580 drmIoctl (libdrm.so.2 + 0x3580)
+                #2  0x00007fe89d5faa74 drmSyncobjWait (libdrm.so.2 + 0x7a74)
+                #3  0x00007fe88d3b7bea amdgpu_fence_wait.part.0 (radeonsi_drv_video.so + 0xbb7bea)
+                #4  0x00007fe88d38b628 radeon_enc_fence_wait (radeonsi_drv_video.so + 0xb8b628)
+                #5  0x00007fe88c8b5048 vlVaSyncBuffer (radeonsi_drv_video.so + 0xb5048)
+                #6  0x00007fe89cd6b7cf vaSyncBuffer (libva.so.2 + 0xf7cf)
+                #7  0x00007fe89e09fe52 vaapi_encode_wait (libavcodec.so.62 + 0x69fe52)
+                #8  0x00007fe89e0a16b8 vaapi_encode_output (libavcodec.so.62 + 0x6a16b8)
+                #9  0x00007fe89de365b5 ff_hw_base_encode_receive_packet (libavcodec.so.62 + 0x4365b5)
+                #10 0x00007fe89dc8bbc8 encode_receive_packet_internal (libavcodec.so.62 + 0x28bbc8)
+                #11 0x00007fe89dc8c197 avcodec_send_frame (libavcodec.so.62 + 0x28c197)
+                #12 0x00005626a7421838 encode_frame (ffmpeg + 0xf838)
+                #13 0x00005626a7422351 encoder_thread (ffmpeg + 0x10351)
+                #14 0x00005626a7444903 task_wrapper (ffmpeg + 0x32903)
+                #15 0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #16 0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229437:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89dfa101d frame_worker_thread.lto_priv.0 (libavcodec.so.62 + 0x5a101d)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229451:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89dfa101d frame_worker_thread.lto_priv.0 (libavcodec.so.62 + 0x5a101d)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229446:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89dfa101d frame_worker_thread.lto_priv.0 (libavcodec.so.62 + 0x5a101d)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229438:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89dfa101d frame_worker_thread.lto_priv.0 (libavcodec.so.62 + 0x5a101d)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229474:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89d863add thread_worker (libavutil.so.60 + 0x61add)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229475:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89d863add thread_worker (libavutil.so.60 + 0x61add)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229487:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89d863add thread_worker (libavutil.so.60 + 0x61add)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229439:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89dfa101d frame_worker_thread.lto_priv.0 (libavcodec.so.62 + 0x5a101d)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229441:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89dfa101d frame_worker_thread.lto_priv.0 (libavcodec.so.62 + 0x5a101d)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229442:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89dfa101d frame_worker_thread.lto_priv.0 (libavcodec.so.62 + 0x5a101d)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229482:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89d863add thread_worker (libavutil.so.60 + 0x61add)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229476:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89d863add thread_worker (libavutil.so.60 + 0x61add)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229481:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89d863add thread_worker (libavutil.so.60 + 0x61add)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229449:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89dfa101d frame_worker_thread.lto_priv.0 (libavcodec.so.62 + 0x5a101d)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229443:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89dfa101d frame_worker_thread.lto_priv.0 (libavcodec.so.62 + 0x5a101d)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229477:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89d863add thread_worker (libavutil.so.60 + 0x61add)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229452:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89dfa101d frame_worker_thread.lto_priv.0 (libavcodec.so.62 + 0x5a101d)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229419:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe88ce08dcd cnd_wait (radeonsi_drv_video.so + 0x608dcd)
+                #5  0x00007fe88cdbe68c util_queue_thread_func (radeonsi_drv_video.so + 0x5be68c)
+                #6  0x00007fe88ce08d0c impl_thrd_routine (radeonsi_drv_video.so + 0x608d0c)
+                #7  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #8  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229479:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89d863add thread_worker (libavutil.so.60 + 0x61add)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229489:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe88ce08dcd cnd_wait (radeonsi_drv_video.so + 0x608dcd)
+                #5  0x00007fe88cdbe68c util_queue_thread_func (radeonsi_drv_video.so + 0x5be68c)
+                #6  0x00007fe88ce08d0c impl_thrd_routine (radeonsi_drv_video.so + 0x608d0c)
+                #7  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #8  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229430:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89dfa101d frame_worker_thread.lto_priv.0 (libavcodec.so.62 + 0x5a101d)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229460:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89d863add thread_worker (libavutil.so.60 + 0x61add)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229461:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89d863add thread_worker (libavutil.so.60 + 0x61add)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229462:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89d863add thread_worker (libavutil.so.60 + 0x61add)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229463:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89d863add thread_worker (libavutil.so.60 + 0x61add)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                
+                Stack trace of thread 229464:
+                #0  0x00007fe89d684352 __syscall_cancel_arch (libc.so.6 + 0x7b352)
+                #1  0x00007fe89d67854c __internal_syscall_cancel (libc.so.6 + 0x6f54c)
+                #2  0x00007fe89d678897 __GI___futex_abstimed_wait_cancelable64 (libc.so.6 + 0x6f897)
+                #3  0x00007fe89d67b0ec pthread_cond_wait@@GLIBC_2.3.2 (libc.so.6 + 0x720ec)
+                #4  0x00007fe89d863add thread_worker (libavutil.so.60 + 0x61add)
+                #5  0x00007fe89d67bc42 start_thread (libc.so.6 + 0x72c42)
+                #6  0x00007fe89d6ff5ac __clone3 (libc.so.6 + 0xf65ac)
+                ELF object binary architecture: AMD x86-64
+
+
+This GDB supports auto-downloading debuginfo from the following URLs:
+  <ima:enforcing>
+  <https://debuginfod.fedoraproject.org/>
+  <ima:ignore>
+Enable debuginfod for this session? (y or [n]) [answered N; input not from terminal]
+Debuginfod has been disabled.
+To make this setting permanent, add 'set debuginfod enabled off' to .gdbinit.
+[New LWP 229417 (id 1)]
+[New LWP 229422 (id 2)]
+[New LWP 229418 (id 3)]
+[New LWP 229413 (id 4)]
+[New LWP 229455 (id 5)]
+[New LWP 229425 (id 6)]
+[New LWP 229426 (id 7)]
+[New LWP 229444 (id 8)]
+[New LWP 229448 (id 9)]
+[New LWP 229456 (id 10)]
+[New LWP 229447 (id 11)]
+[New LWP 229440 (id 12)]
+[New LWP 229478 (id 13)]
+[New LWP 229459 (id 14)]
+[New LWP 229427 (id 15)]
+[New LWP 229458 (id 16)]
+[New LWP 229428 (id 17)]
+[New LWP 229424 (id 18)]
+[New LWP 229436 (id 19)]
+[New LWP 229420 (id 20)]
+[New LWP 229480 (id 21)]
+[New LWP 229457 (id 22)]
+[New LWP 229423 (id 23)]
+[New LWP 229488 (id 24)]
+[New LWP 229450 (id 25)]
+[New LWP 229431 (id 26)]
+[New LWP 229429 (id 27)]
+[New LWP 229445 (id 28)]
+[New LWP 229421 (id 29)]
+[New LWP 229453 (id 30)]
+[New LWP 229434 (id 31)]
+[New LWP 229484 (id 32)]
+[New LWP 229490 (id 33)]
+[New LWP 229435 (id 34)]
+[New LWP 229485 (id 35)]
+[New LWP 229432 (id 36)]
+[New LWP 229433 (id 37)]
+[New LWP 229454 (id 38)]
+[New LWP 229437 (id 39)]
+[New LWP 229451 (id 40)]
+[New LWP 229446 (id 41)]
+[New LWP 229438 (id 42)]
+[New LWP 229474 (id 43)]
+[New LWP 229475 (id 44)]
+[New LWP 229487 (id 45)]
+[New LWP 229439 (id 46)]
+[New LWP 229441 (id 47)]
+[New LWP 229442 (id 48)]
+[New LWP 229482 (id 49)]
+[New LWP 229476 (id 50)]
+[New LWP 229481 (id 51)]
+[New LWP 229449 (id 52)]
+[New LWP 229443 (id 53)]
+[New LWP 229477 (id 54)]
+[New LWP 229452 (id 55)]
+[New LWP 229419 (id 56)]
+[New LWP 229479 (id 57)]
+[New LWP 229489 (id 58)]
+[New LWP 229430 (id 59)]
+[New LWP 229460 (id 60)]
+[New LWP 229461 (id 61)]
+[New LWP 229462 (id 62)]
+[New LWP 229463 (id 63)]
+[New LWP 229464 (id 64)]
+[New LWP 229465 (id 65)]
+[New LWP 229466 (id 66)]
+[New LWP 229467 (id 67)]
+[New LWP 229468 (id 68)]
+[New LWP 229469 (id 69)]
+[New LWP 229470 (id 70)]
+[New LWP 229471 (id 71)]
+[New LWP 229472 (id 72)]
+[New LWP 229483 (id 73)]
+[New LWP 229473 (id 74)]
+[New LWP 229486 (id 75)]
+[Thread debugging using libthread_db enabled]
+Using host libthread_db library "/lib64/libthread_db.so.1".
+Core was generated by `/usr/bin/ffmpeg -hide_banner -nostats -v info -benchmark -init_hw_device vaapi=va:/dev/dri/renderD128 -filter_hw_device va -i target/hw-media/pair-hevc8-2880-2997-noisy-20s.insv -filter_complex \[0:v:0\]\[0:v:1\]hstack=inputs=2,scale=3840:1920,format=nv12,hwupload\[v\] -map \[v\] -c:v hevc_vaapi -rc_mode VBR -b:v 60M -maxrate 90M -t 20 -y target/m3stack-logs/iso3-out/a265-1.mp4 -progress target/m3stack-logs/iso3-out/prog.txt'.
+Program terminated with signal SIGABRT, Aborted.
+#0  0x00007fe89d60a818 in abort () from /lib64/libc.so.6
+[Current thread is 1 (Thread 0x7fe883bff6c0 (LWP 229417))]
+
+Thread 75 (Thread 0x7fe82ad8f6c0 (LWP 229486)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89d863add in thread_worker () at /lib64/libavutil.so.60
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 74 (Thread 0x7fe832ffd6c0 (LWP 229473)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89d863add in thread_worker () at /lib64/libavutil.so.60
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 73 (Thread 0x7fe82c5926c0 (LWP 229483)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89d863add in thread_worker () at /lib64/libavutil.so.60
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 72 (Thread 0x7fe8337fe6c0 (LWP 229472)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89d863add in thread_worker () at /lib64/libavutil.so.60
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 71 (Thread 0x7fe833fff6c0 (LWP 229471)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89d863add in thread_worker () at /lib64/libavutil.so.60
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 70 (Thread 0x7fe838ff96c0 (LWP 229470)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89d863add in thread_worker () at /lib64/libavutil.so.60
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 69 (Thread 0x7fe8397fa6c0 (LWP 229469)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89d863add in thread_worker () at /lib64/libavutil.so.60
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 68 (Thread 0x7fe839ffb6c0 (LWP 229468)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89d863add in thread_worker () at /lib64/libavutil.so.60
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 67 (Thread 0x7fe83a7fc6c0 (LWP 229467)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89d863add in thread_worker () at /lib64/libavutil.so.60
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 66 (Thread 0x7fe83affd6c0 (LWP 229466)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89d863add in thread_worker () at /lib64/libavutil.so.60
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 65 (Thread 0x7fe83b7fe6c0 (LWP 229465)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89d863add in thread_worker () at /lib64/libavutil.so.60
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 64 (Thread 0x7fe83bfff6c0 (LWP 229464)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89d863add in thread_worker () at /lib64/libavutil.so.60
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 63 (Thread 0x7fe8408fa6c0 (LWP 229463)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89d863add in thread_worker () at /lib64/libavutil.so.60
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 62 (Thread 0x7fe8410fb6c0 (LWP 229462)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89d863add in thread_worker () at /lib64/libavutil.so.60
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 61 (Thread 0x7fe8418fc6c0 (LWP 229461)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89d863add in thread_worker () at /lib64/libavutil.so.60
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 60 (Thread 0x7fe8420fd6c0 (LWP 229460)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89d863add in thread_worker () at /lib64/libavutil.so.60
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 59 (Thread 0x7fe8687f86c0 (LWP 229430)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89dfa101d in frame_worker_thread.lto_priv () at /lib64/libavcodec.so.62
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 58 (Thread 0x7fe828b006c0 (LWP 229489)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe88ce08dcd in cnd_wait () at /usr/lib64/dri-freeworld/radeonsi_drv_video.so
+#5  0x00007fe88cdbe68c in util_queue_thread_func () at /usr/lib64/dri-freeworld/radeonsi_drv_video.so
+#6  0x00007fe88ce08d0c in impl_thrd_routine () at /usr/lib64/dri-freeworld/radeonsi_drv_video.so
+#7  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#8  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 57 (Thread 0x7fe82e5966c0 (LWP 229479)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89d863add in thread_worker () at /lib64/libavutil.so.60
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 56 (Thread 0x7fe8829fa6c0 (LWP 229419)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe88ce08dcd in cnd_wait () at /usr/lib64/dri-freeworld/radeonsi_drv_video.so
+#5  0x00007fe88cdbe68c in util_queue_thread_func () at /usr/lib64/dri-freeworld/radeonsi_drv_video.so
+#6  0x00007fe88ce08d0c in impl_thrd_routine () at /usr/lib64/dri-freeworld/radeonsi_drv_video.so
+#7  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#8  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 55 (Thread 0x7fe85d7e26c0 (LWP 229452)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89dfa101d in frame_worker_thread.lto_priv () at /lib64/libavcodec.so.62
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 54 (Thread 0x7fe82f5986c0 (LWP 229477)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89d863add in thread_worker () at /lib64/libavutil.so.60
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 53 (Thread 0x7fe861feb6c0 (LWP 229443)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89dfa101d in frame_worker_thread.lto_priv () at /lib64/libavcodec.so.62
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 52 (Thread 0x7fe85efe56c0 (LWP 229449)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89dfa101d in frame_worker_thread.lto_priv () at /lib64/libavcodec.so.62
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 51 (Thread 0x7fe82d5946c0 (LWP 229481)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89d863add in thread_worker () at /lib64/libavutil.so.60
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 50 (Thread 0x7fe82fd996c0 (LWP 229476)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89d863add in thread_worker () at /lib64/libavutil.so.60
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 49 (Thread 0x7fe82cd936c0 (LWP 229482)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89d863add in thread_worker () at /lib64/libavutil.so.60
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 48 (Thread 0x7fe8627ec6c0 (LWP 229442)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89dfa101d in frame_worker_thread.lto_priv () at /lib64/libavcodec.so.62
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 47 (Thread 0x7fe862fed6c0 (LWP 229441)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89dfa101d in frame_worker_thread.lto_priv () at /lib64/libavcodec.so.62
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 46 (Thread 0x7fe863fef6c0 (LWP 229439)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89dfa101d in frame_worker_thread.lto_priv () at /lib64/libavcodec.so.62
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 45 (Thread 0x7fe82a58e6c0 (LWP 229487)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89d863add in thread_worker () at /lib64/libavutil.so.60
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 44 (Thread 0x7fe83059a6c0 (LWP 229475)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89d863add in thread_worker () at /lib64/libavutil.so.60
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 43 (Thread 0x7fe830d9b6c0 (LWP 229474)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89d863add in thread_worker () at /lib64/libavutil.so.60
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 42 (Thread 0x7fe8647f06c0 (LWP 229438)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89dfa101d in frame_worker_thread.lto_priv () at /lib64/libavcodec.so.62
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 41 (Thread 0x7fe8607e86c0 (LWP 229446)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89dfa101d in frame_worker_thread.lto_priv () at /lib64/libavcodec.so.62
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 40 (Thread 0x7fe85dfe36c0 (LWP 229451)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89dfa101d in frame_worker_thread.lto_priv () at /lib64/libavcodec.so.62
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 39 (Thread 0x7fe864ff16c0 (LWP 229437)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89dfa101d in frame_worker_thread.lto_priv () at /lib64/libavcodec.so.62
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 38 (Thread 0x7fe85c7e06c0 (LWP 229454)):
+#0  0x00007fe89d6fb2fd in ioctl () at /lib64/libc.so.6
+#1  0x00007fe89d5f6580 in drmIoctl () at /lib64/libdrm.so.2
+#2  0x00007fe89d5faa74 in drmSyncobjWait () at /lib64/libdrm.so.2
+#3  0x00007fe88d3b7bea in amdgpu_fence_wait.part () at /usr/lib64/dri-freeworld/radeonsi_drv_video.so
+#4  0x00007fe88d38b628 in radeon_enc_fence_wait () at /usr/lib64/dri-freeworld/radeonsi_drv_video.so
+#5  0x00007fe88c8b5048 in vlVaSyncBuffer () at /usr/lib64/dri-freeworld/radeonsi_drv_video.so
+#6  0x00007fe89cd6b7cf in vaSyncBuffer () at /lib64/libva.so.2
+#7  0x00007fe89e09fe52 in vaapi_encode_wait () at /lib64/libavcodec.so.62
+#8  0x00007fe89e0a16b8 in vaapi_encode_output () at /lib64/libavcodec.so.62
+#9  0x00007fe89de365b5 in ff_hw_base_encode_receive_packet () at /lib64/libavcodec.so.62
+#10 0x00007fe89dc8bbc8 in encode_receive_packet_internal () at /lib64/libavcodec.so.62
+#11 0x00007fe89dc8c197 in avcodec_send_frame () at /lib64/libavcodec.so.62
+#12 0x00005626a7421838 in encode_frame ()
+#13 0x00005626a7422351 in encoder_thread ()
+
+Thread 37 (Thread 0x7fe866ff56c0 (LWP 229433)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89dfa101d in frame_worker_thread.lto_priv () at /lib64/libavcodec.so.62
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 36 (Thread 0x7fe8677f66c0 (LWP 229432)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89dfa101d in frame_worker_thread.lto_priv () at /lib64/libavcodec.so.62
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 35 (Thread 0x7fe82b5906c0 (LWP 229485)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89d863add in thread_worker () at /lib64/libavutil.so.60
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 34 (Thread 0x7fe865ff36c0 (LWP 229435)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89dfa101d in frame_worker_thread.lto_priv () at /lib64/libavcodec.so.62
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 33 (Thread 0x7fe82958c6c0 (LWP 229490)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00005626a7444168 in tq_receive ()
+#5  0x00005626a742cc18 in muxer_thread ()
+#6  0x00005626a7444903 in task_wrapper ()
+#7  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#8  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 32 (Thread 0x7fe82bd916c0 (LWP 229484)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89d863add in thread_worker () at /lib64/libavutil.so.60
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 31 (Thread 0x7fe8667f46c0 (LWP 229434)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89dfa101d in frame_worker_thread.lto_priv () at /lib64/libavcodec.so.62
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 30 (Thread 0x7fe85cfe16c0 (LWP 229453)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89dfa101d in frame_worker_thread.lto_priv () at /lib64/libavcodec.so.62
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 29 (Thread 0x7fe8815f86c0 (LWP 229421)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe88ce08dcd in cnd_wait () at /usr/lib64/dri-freeworld/radeonsi_drv_video.so
+#5  0x00007fe88cdbe68c in util_queue_thread_func () at /usr/lib64/dri-freeworld/radeonsi_drv_video.so
+#6  0x00007fe88ce08d0c in impl_thrd_routine () at /usr/lib64/dri-freeworld/radeonsi_drv_video.so
+#7  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#8  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 28 (Thread 0x7fe860fe96c0 (LWP 229445)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89dfa101d in frame_worker_thread.lto_priv () at /lib64/libavcodec.so.62
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 27 (Thread 0x7fe868ff96c0 (LWP 229429)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89dfa101d in frame_worker_thread.lto_priv () at /lib64/libavcodec.so.62
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 26 (Thread 0x7fe867ff76c0 (LWP 229431)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89dfa101d in frame_worker_thread.lto_priv () at /lib64/libavcodec.so.62
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 25 (Thread 0x7fe85e7e46c0 (LWP 229450)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89dfa101d in frame_worker_thread.lto_priv () at /lib64/libavcodec.so.62
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 24 (Thread 0x7fe829d8d6c0 (LWP 229488)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89d863add in thread_worker () at /lib64/libavutil.so.60
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 23 (Thread 0x7fe86bfff6c0 (LWP 229423)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89dfa101d in frame_worker_thread.lto_priv () at /lib64/libavcodec.so.62
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 22 (Thread 0x7fe85afdd6c0 (LWP 229457)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00005626a74426ab in tq_send ()
+#5  0x00005626a74439c6 in sch_dec_send ()
+#6  0x00005626a741b719 in decoder_thread ()
+#7  0x00005626a7444903 in task_wrapper ()
+#8  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#9  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 21 (Thread 0x7fe82dd956c0 (LWP 229480)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89d863add in thread_worker () at /lib64/libavutil.so.60
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 20 (Thread 0x7fe8821f96c0 (LWP 229420)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe88ce08dcd in cnd_wait () at /usr/lib64/dri-freeworld/radeonsi_drv_video.so
+#5  0x00007fe88cdbe68c in util_queue_thread_func () at /usr/lib64/dri-freeworld/radeonsi_drv_video.so
+#6  0x00007fe88ce08d0c in impl_thrd_routine () at /usr/lib64/dri-freeworld/radeonsi_drv_video.so
+#7  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#8  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 19 (Thread 0x7fe8657f26c0 (LWP 229436)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89dfa101d in frame_worker_thread.lto_priv () at /lib64/libavcodec.so.62
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 18 (Thread 0x7fe86b7fe6c0 (LWP 229424)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89dfa101d in frame_worker_thread.lto_priv () at /lib64/libavcodec.so.62
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 17 (Thread 0x7fe8697fa6c0 (LWP 229428)):
+#0  0x00007fe89d753d00 in __memset_avx2_unaligned_erms () at /lib64/libc.so.6
+#1  0x00007fe89d858b09 in av_refstruct_pool_get () at /lib64/libavutil.so.60
+#2  0x00007fe89de18bde in alloc_frame.lto_priv () at /lib64/libavcodec.so.62
+#3  0x00007fe89ddf240f in hevc_receive_frame.lto_priv () at /lib64/libavcodec.so.62
+#4  0x00007fe89dc3d9b5 in ff_decode_receive_frame_internal () at /lib64/libavcodec.so.62
+#5  0x00007fe89dfa0e58 in frame_worker_thread.lto_priv () at /lib64/libavcodec.so.62
+#6  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#7  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 16 (Thread 0x7fe85a7dc6c0 (LWP 229458)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00005626a74426ab in tq_send ()
+#5  0x00005626a74430fe in demux_send_for_stream ()
+#6  0x00005626a741d300 in do_send ()
+#7  0x00005626a741de7d in input_thread ()
+#8  0x00005626a7444903 in task_wrapper ()
+#9  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#10 0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 15 (Thread 0x7fe869ffb6c0 (LWP 229427)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89dfa101d in frame_worker_thread.lto_priv () at /lib64/libavcodec.so.62
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 14 (Thread 0x7fe8428fe6c0 (LWP 229459)):
+#0  0x00007fe89d753433 in __memmove_avx_unaligned_erms () at /lib64/libc.so.6
+#1  0x00007fe89d84178e in image_copy_plane () at /lib64/libavutil.so.60
+#2  0x00007fe89f664953 in process_slice () at /lib64/libavfilter.so.11
+#3  0x00007fe89f4f836f in worker_func.lto_priv () at /lib64/libavfilter.so.11
+#4  0x00007fe89d863a57 in run_jobs () at /lib64/libavutil.so.60
+#5  0x00007fe89d863af4 in thread_worker () at /lib64/libavutil.so.60
+#6  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#7  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 13 (Thread 0x7fe82ed976c0 (LWP 229478)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89d863add in thread_worker () at /lib64/libavutil.so.60
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 12 (Thread 0x7fe8637ee6c0 (LWP 229440)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89dfa101d in frame_worker_thread.lto_priv () at /lib64/libavcodec.so.62
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 11 (Thread 0x7fe85ffe76c0 (LWP 229447)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89dfa101d in frame_worker_thread.lto_priv () at /lib64/libavcodec.so.62
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 10 (Thread 0x7fe85b7de6c0 (LWP 229456)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00005626a74426ab in tq_send ()
+#5  0x00005626a74439c6 in sch_dec_send ()
+#6  0x00005626a741b719 in decoder_thread ()
+#7  0x00005626a7444903 in task_wrapper ()
+#8  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#9  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 9 (Thread 0x7fe85f7e66c0 (LWP 229448)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89dfa101d in frame_worker_thread.lto_priv () at /lib64/libavcodec.so.62
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 8 (Thread 0x7fe8617ea6c0 (LWP 229444)):
+#0  0x00007fe89d753d00 in __memset_avx2_unaligned_erms () at /lib64/libc.so.6
+#1  0x00007fe89d858b09 in av_refstruct_pool_get () at /lib64/libavutil.so.60
+#2  0x00007fe89de18bde in alloc_frame.lto_priv () at /lib64/libavcodec.so.62
+#3  0x00007fe89ddf240f in hevc_receive_frame.lto_priv () at /lib64/libavcodec.so.62
+#4  0x00007fe89dc3d9b5 in ff_decode_receive_frame_internal () at /lib64/libavcodec.so.62
+#5  0x00007fe89dfa0e58 in frame_worker_thread.lto_priv () at /lib64/libavcodec.so.62
+#6  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#7  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 7 (Thread 0x7fe86a7fc6c0 (LWP 229426)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89dfa101d in frame_worker_thread.lto_priv () at /lib64/libavcodec.so.62
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 6 (Thread 0x7fe86affd6c0 (LWP 229425)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89dfa101d in frame_worker_thread.lto_priv () at /lib64/libavcodec.so.62
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 5 (Thread 0x7fe85bfdf6c0 (LWP 229455)):
+#0  0x00007fe89d7533f1 in __memmove_avx_unaligned_erms () at /lib64/libc.so.6
+#1  0x00007fe89d84178e in image_copy_plane () at /lib64/libavutil.so.60
+#2  0x00007fe89f664953 in process_slice () at /lib64/libavfilter.so.11
+#3  0x00007fe89f4f836f in worker_func.lto_priv () at /lib64/libavfilter.so.11
+#4  0x00007fe89d863a57 in run_jobs () at /lib64/libavutil.so.60
+#5  0x00007fe89d8664c0 in avpriv_slicethread_execute () at /lib64/libavutil.so.60
+#6  0x00007fe89f4f9459 in thread_execute.lto_priv () at /lib64/libavfilter.so.11
+#7  0x00007fe89f668dd4 in process_frame.lto_priv () at /lib64/libavfilter.so.11
+#8  0x00007fe89f4f5c13 in ff_framesync_activate () at /lib64/libavfilter.so.11
+#9  0x00007fe89f4d03a0 in ff_filter_graph_run_once.isra () at /lib64/libavfilter.so.11
+#10 0x00007fe89f4d275c in av_buffersrc_add_frame_flags () at /lib64/libavfilter.so.11
+#11 0x00005626a743552c in filter_thread.lto_priv ()
+#12 0x00005626a7444903 in task_wrapper ()
+#13 0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+
+Thread 4 (Thread 0x7fe8924f87c0 (LWP 229413)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b302 in pthread_cond_timedwait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00005626a74191d7 in main ()
+
+Thread 3 (Thread 0x7fe8831fb6c0 (LWP 229418)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe88ce08dcd in cnd_wait () at /usr/lib64/dri-freeworld/radeonsi_drv_video.so
+#5  0x00007fe88cdbe68c in util_queue_thread_func () at /usr/lib64/dri-freeworld/radeonsi_drv_video.so
+#6  0x00007fe88ce08d0c in impl_thrd_routine () at /usr/lib64/dri-freeworld/radeonsi_drv_video.so
+#7  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#8  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 2 (Thread 0x7fe88080e6c0 (LWP 229422)):
+#0  0x00007fe89d684352 in __syscall_cancel_arch () at /lib64/libc.so.6
+#1  0x00007fe89d67854c in __internal_syscall_cancel () at /lib64/libc.so.6
+#2  0x00007fe89d678897 in __futex_abstimed_wait_cancelable64 () at /lib64/libc.so.6
+#3  0x00007fe89d67b0ec in pthread_cond_wait@@GLIBC_2.3.2 () at /lib64/libc.so.6
+#4  0x00007fe89dfa101d in frame_worker_thread.lto_priv () at /lib64/libavcodec.so.62
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6
+
+Thread 1 (Thread 0x7fe883bff6c0 (LWP 229417)):
+#0  0x00007fe89d60a818 in abort () at /lib64/libc.so.6
+#1  0x00007fe88d3b72d0 in amdgpu_ctx_set_sw_reset_status(radeon_winsys_ctx*, pipe_reset_status, char const*, ...) () at /usr/lib64/dri-freeworld/radeonsi_drv_video.so
+#2  0x00007fe88d3bab8f in void amdgpu_cs_submit_ib<(queue_type)1>(void*, void*, int) () at /usr/lib64/dri-freeworld/radeonsi_drv_video.so
+#3  0x00007fe88cdbe75e in util_queue_thread_func () at /usr/lib64/dri-freeworld/radeonsi_drv_video.so
+#4  0x00007fe88ce08d0c in impl_thrd_routine () at /usr/lib64/dri-freeworld/radeonsi_drv_video.so
+#5  0x00007fe89d67bc42 in start_thread () at /lib64/libc.so.6
+#6  0x00007fe89d6ff5ac in __clone3 () at /lib64/libc.so.6

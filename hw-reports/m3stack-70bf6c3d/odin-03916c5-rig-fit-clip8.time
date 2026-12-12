@@ -1,0 +1,23 @@
+	Command being timed: "target/release/rig-fit samples/insta360-x5/VID_20261022_165829_00_008.insv --frames 0:300:30 --kind wall --wall 1.5 --clutter 3:5 --json /tmp/m3stack-clip8.json"
+	User time (seconds): 189.10
+	System time (seconds): 3.48
+	Percent of CPU this job got: 219%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 1:27.80
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 4136624
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 0
+	Minor (reclaiming a frame) page faults: 1457820
+	Voluntary context switches: 39687
+	Involuntary context switches: 6677
+	Swaps: 0
+	File system inputs: 1032
+	File system outputs: 1368
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0

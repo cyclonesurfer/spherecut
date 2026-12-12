@@ -1,0 +1,112 @@
+{
+ "command": [
+  "/home/pat/spherecut/target/release/spherecut",
+  "mcp",
+  "--read-root",
+  "/home/pat/spherecut/samples/insta360-x5",
+  "--allow-write",
+  "--write-root",
+  "/tmp/d86-h7"
+ ],
+ "protocol": "2025-11-25",
+ "render_args": {
+  "project": "/tmp/d86-h7/clip8-flat.spherecut",
+  "output": "/tmp/d86-h7/agents-flat-yaw90.mp4"
+ },
+ "render": {
+  "ahead": 0,
+  "draft": false,
+  "duration": {
+   "exact": "161161/5000",
+   "seconds": 32.2322
+  },
+  "encoder": "libx264",
+  "estimate_bytes": 318163201,
+  "frames": 966,
+  "job": "j5c187204-1",
+  "output": "/tmp/d86-h7/agents-flat-yaw90.mp4",
+  "size": [
+   3840,
+   2160
+  ],
+  "warnings": []
+ },
+ "job": {
+  "check": {
+   "advice": [],
+   "pass": true,
+   "rules": [
+    {
+     "id": "readable",
+     "message": "nothing is cut short or damaged",
+     "ok": true
+    },
+    {
+     "id": "not_spherical",
+     "message": "no spherical metadata",
+     "ok": true
+    },
+    {
+     "id": "aspect",
+     "message": "shown at 16:9",
+     "ok": true
+    },
+    {
+     "id": "square_pixels",
+     "message": "square pixels",
+     "ok": true
+    }
+   ],
+   "target": "flat_16_9",
+   "warnings": []
+  },
+  "frames": {
+   "done": 966,
+   "total": 966
+  },
+  "job": "j5c187204-1",
+  "output": "/tmp/d86-h7/agents-flat-yaw90.mp4",
+  "report": {
+   "audio": {
+    "ambix": false,
+    "channels": 2,
+    "codec": "aac",
+    "rate": 48000
+   },
+   "bytes": 227259041,
+   "codec": "h264",
+   "decode": "vulkan",
+   "draft": false,
+   "duration": {
+    "exact": "161161/5000",
+    "seconds": 32.2322
+   },
+   "encoder": "libx264",
+   "fallback": {
+    "code": "hw_unsupported",
+    "from": "h264_vaapi",
+    "reason": "VA-API encoding is off on AMD GPUs, where it has hung the video engine (VCN 4 on Mesa 26.2.7 and Linux 7.3.4: av1_vaapi and hevc_vaapi on their own, h264_vaapi beside hardware decoding; D81), so exports encode in software; SPHERECUT_VAAPI_ENCODE=1 turns it on"
+   },
+   "file": "/tmp/d86-h7/agents-flat-yaw90.mp4",
+   "frames": 966,
+   "rate": "30000/1001",
+   "seconds": 64.8,
+   "size": [
+    3840,
+    2160
+   ],
+   "ten_bit": false,
+   "warnings": [
+    {
+     "code": "audio_ends_early",
+     "message": "the clip's audio ends 32.192 s into the export, and so does the copy"
+    }
+   ]
+  },
+  "state": "done",
+  "warnings": []
+ },
+ "cancelled_after_s": null,
+ "wall_s": 68.296,
+ "server_exit": 0
+}

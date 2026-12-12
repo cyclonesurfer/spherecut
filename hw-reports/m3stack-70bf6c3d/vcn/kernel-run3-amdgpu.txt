@@ -1,0 +1,31 @@
+2026-12-09T20:42:01-08:00 odin kernel: amdgpu 0000:0c:00.0: Dumping IP State
+2026-12-09T20:42:01-08:00 odin kernel: amdgpu 0000:0c:00.0: Dumping IP State Completed
+2026-12-09T20:42:01-08:00 odin kernel: amdgpu 0000:0c:00.0: [drm] AMDGPU device coredump file has been created
+2026-12-09T20:42:01-08:00 odin kernel: amdgpu 0000:0c:00.0: [drm] Check your /sys/class/drm/card0/device/devcoredump/data
+2026-12-09T20:42:01-08:00 odin kernel: amdgpu 0000:0c:00.0: ring vcn_unified_0 timeout, signaled seq=46200, emitted seq=46201
+2026-12-09T20:42:01-08:00 odin kernel: amdgpu 0000:0c:00.0:  Process spherecut pid 28095 thread spherecut:cs0 pid 28096
+2026-12-09T20:42:01-08:00 odin kernel: amdgpu 0000:0c:00.0: Starting vcn_unified_0 ring reset
+2026-12-09T20:42:01-08:00 odin kernel: amdgpu 0000:0c:00.0: Register(0) [regUVD_POWER_STATUS] failed to reach value 0x00000001 != 0x00000000n
+2026-12-09T20:42:02-08:00 odin kernel: amdgpu 0000:0c:00.0: Register(0) [regUVD_RB_RPTR] failed to reach value 0x000002c0 != 0x00000280n
+2026-12-09T20:42:02-08:00 odin kernel: amdgpu 0000:0c:00.0: Register(0) [regUVD_POWER_STATUS] failed to reach value 0x00000001 != 0x00000000n
+2026-12-09T20:42:02-08:00 odin kernel: amdgpu 0000:0c:00.0: Ring vcn_unified_0 reset failed
+2026-12-09T20:42:02-08:00 odin kernel: amdgpu 0000:0c:00.0: GPU reset begin!. Source:  1
+2026-12-09T20:42:03-08:00 odin kernel: amdgpu 0000:0c:00.0: Register(0) [regUVD_POWER_STATUS] failed to reach value 0x00000001 != 0x00000000n
+2026-12-09T20:42:03-08:00 odin kernel: amdgpu 0000:0c:00.0: Register(0) [regUVD_RB_RPTR] failed to reach value 0x00000040 != 0x00000000n
+2026-12-09T20:42:03-08:00 odin kernel: amdgpu 0000:0c:00.0: Register(0) [regUVD_POWER_STATUS] failed to reach value 0x00000001 != 0x00000000n
+2026-12-09T20:42:03-08:00 odin kernel: amdgpu 0000:0c:00.0: MODE1 reset
+2026-12-09T20:42:03-08:00 odin kernel: amdgpu 0000:0c:00.0: GPU mode1 reset
+2026-12-09T20:42:03-08:00 odin kernel: amdgpu 0000:0c:00.0: GPU smu mode1 reset
+2026-12-09T20:42:04-08:00 odin kernel: amdgpu 0000:0c:00.0: GPU reset succeeded, trying to resume
+2026-12-09T20:42:04-08:00 odin kernel: amdgpu 0000:0c:00.0: [drm] PCIE GART of 512M enabled (table at 0x0000008000900000).
+2026-12-09T20:42:04-08:00 odin kernel: amdgpu 0000:0c:00.0: VRAM is lost due to GPU reset!
+2026-12-09T20:42:04-08:00 odin kernel: amdgpu 0000:0c:00.0: PSP is resuming...
+2026-12-09T20:42:04-08:00 odin kernel: amdgpu 0000:0c:00.0: reserve 0x1300000 from 0x81fc000000 for PSP TMR
+2026-12-09T20:42:04-08:00 odin kernel: amdgpu 0000:0c:00.0: RAS: optional ras ta ucode is not available
+2026-12-09T20:42:04-08:00 odin kernel: amdgpu 0000:0c:00.0: RAP: optional rap ta ucode is not available
+2026-12-09T20:42:04-08:00 odin kernel: amdgpu 0000:0c:00.0: SECUREDISPLAY: optional securedisplay ta ucode is not available
+2026-12-09T20:42:04-08:00 odin kernel: amdgpu 0000:0c:00.0: SMU is resuming...
+2026-12-09T20:42:04-08:00 odin kernel: amdgpu 0000:0c:00.0: SMU is resumed successfully!
+2026-12-09T20:42:04-08:00 odin kernel: amdgpu 0000:0c:00.0: [drm] DMUB hardware initialized: version=0x07003600
+2026-12-09T20:42:04-08:00 odin kernel: amdgpu 0000:0c:00.0: GPU reset(1) succeeded!
+2026-12-09T20:42:04-08:00 odin kernel: amdgpu 0000:0c:00.0: [drm] device wedged, but no recovery needed

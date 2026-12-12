@@ -1,0 +1,23 @@
+	Command being timed: "python3 -I /tmp/m3stack-h7/agent_render.py --spherecut /home/pat/spherecut/target/release/spherecut --read-root /home/pat/spherecut/samples/insta360-x5 --write-root /tmp/m3stack-h7 --project /tmp/m3stack-h7/clip8-flat.spherecut --output /tmp/m3stack-h7/agents-flat-yaw90.mp4 --json /tmp/m3stack-h7/agents-flat-yaw90.json"
+	User time (seconds): 844.10
+	System time (seconds): 11.14
+	Percent of CPU this job got: 1295%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 1:06.03
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 4129792
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 36
+	Minor (reclaiming a frame) page faults: 1197033
+	Voluntary context switches: 194437
+	Involuntary context switches: 132814
+	Swaps: 0
+	File system inputs: 0
+	File system outputs: 272
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0

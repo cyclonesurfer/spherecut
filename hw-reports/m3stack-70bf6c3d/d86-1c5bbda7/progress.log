@@ -1,0 +1,6 @@
+2026-12-12T19:24:45Z === run.sh at 1c5bbda7 Merge PR #43: odin's M4.10 hardware results at 2a6d476 pgid 729629 LockedHint=no
+2026-12-12T19:25:17Z build exit=0 wall=32s
+2026-12-12T19:25:17Z C8=/home/pat/spherecut/samples/insta360-x5/VID_20261022_165829_00_008.insv
+2026-12-12T19:25:17Z START H7 LockedHint=no
+2026-12-12T19:37:03Z END H7 exit=0 wall=706s LockedHint=no
+2026-12-12T19:37:03Z === run.sh done

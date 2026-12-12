@@ -1,0 +1,27 @@
+2026-12-12T19:25:21Z START cli-flat-yaw90
+2026-12-12T19:26:31.461782Z  WARN spherecut::render: the clip's audio ends 32.192 s into the export, and so does the copy
+2026-12-12T19:26:31Z END cli-flat-yaw90 exit=0 wall=69.71s
+2026-12-12T19:26:31Z START agents-flat-yaw90
+{"state": "done", "wall_s": 68.296, "json": "/tmp/d86-h7/agents-flat-yaw90.json"}
+2026-12-12T19:27:39Z END agents-flat-yaw90 exit=0 wall=68.46s
+2026-12-12T19:27:39Z START cli-360
+2026-12-12T19:28:40.448233Z  WARN spherecut::render: the clip's audio ends 32.192 s into the export, and so does the copy
+2026-12-12T19:28:40Z END cli-360 exit=0 wall=60.54s
+2026-12-12T19:28:40Z START agents-360
+{"state": "done", "wall_s": 60.833, "json": "/tmp/d86-h7/agents-360.json"}
+2026-12-12T19:29:41Z END agents-360 exit=0 wall=60.99s
+2026-12-12T19:29:42Z START compare cli-vs-agents-flat-yaw90
+2026-12-12T19:30:50Z END compare cli-vs-agents-flat-yaw90 pass=True missing=0 identical=24 worst_psnr=inf@None worst_ssim=1.0 calls=2
+2026-12-12T19:30:50Z START compare cli-vs-project-flat-yaw90
+2026-12-12T19:32:05Z END compare cli-vs-project-flat-yaw90 pass=True missing=0 identical=0 worst_psnr=43.54@60 worst_ssim=0.98004 calls=2
+2026-12-12T19:32:05Z START compare agents-vs-project-flat-yaw90
+2026-12-12T19:33:21Z END compare agents-vs-project-flat-yaw90 pass=True missing=0 identical=0 worst_psnr=43.54@60 worst_ssim=0.98004 calls=2
+2026-12-12T19:33:30Z ffmpeg psnr flat-yaw90: {'frames': 966, 'differ': 0, 'worst_psnr_y': None, 'at_n': None}
+2026-12-12T19:33:30Z START compare cli-vs-agents-360
+2026-12-12T19:34:32Z END compare cli-vs-agents-360 pass=True missing=0 identical=15 worst_psnr=43.82@181 worst_ssim=0.98087 calls=2
+2026-12-12T19:34:32Z START compare cli-vs-project-360
+2026-12-12T19:35:43Z END compare cli-vs-project-360 pass=True missing=0 identical=0 worst_psnr=40.17@60 worst_ssim=0.96222 calls=2
+2026-12-12T19:35:43Z START compare agents-vs-project-360
+2026-12-12T19:36:54Z END compare agents-vs-project-360 pass=True missing=0 identical=0 worst_psnr=40.17@60 worst_ssim=0.96222 calls=2
+2026-12-12T19:37:03Z ffmpeg psnr 360: {'frames': 966, 'differ': 279, 'worst_psnr_y': 42.55, 'at_n': 901}
+2026-12-12T19:37:03Z summary /tmp/d86-h7/summary.json exit=0
