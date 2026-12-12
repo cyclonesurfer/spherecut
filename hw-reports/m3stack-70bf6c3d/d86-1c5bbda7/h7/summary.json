@@ -1,0 +1,194 @@
+{
+ "spherecut": "/home/pat/spherecut/target/release/spherecut",
+ "clip": "/home/pat/spherecut/samples/insta360-x5/VID_20261022_165829_00_008.insv",
+ "out": "/tmp/d86-h7",
+ "to": null,
+ "rule": "D86: CLI against agents >= 40 dB luma at each of 24 frames (inf passes); each file against its project > 40 dB; SSIM recorded",
+ "projects": {
+  "flat": "/tmp/d86-h7/clip8-flat.spherecut",
+  "360": "/tmp/d86-h7/clip8-360.spherecut"
+ },
+ "cli-flat-yaw90": {
+  "exit": 0,
+  "wall_s": 69.71
+ },
+ "agents-flat-yaw90": {
+  "exit": 0,
+  "wall_s": 68.46
+ },
+ "cli-360": {
+  "exit": 0,
+  "wall_s": 60.54
+ },
+ "agents-360": {
+  "exit": 0,
+  "wall_s": 60.99
+ },
+ "md5": {
+  "cli-flat-yaw90.mp4": "c062781f0054fabb9232e6e7006e37ad",
+  "agents-flat-yaw90.mp4": "c062781f0054fabb9232e6e7006e37ad",
+  "cli-360.mp4": "327230667b0ad42b689f5556234d5276",
+  "agents-360.mp4": "f9b0514ee7367ef9d3782bc44ea0631a"
+ },
+ "frames-flat-yaw90": {
+  "cli": 966,
+  "agents": 966
+ },
+ "ffmpeg-psnr-flat-yaw90": {
+  "frames": 966,
+  "differ": 0,
+  "worst_psnr_y": null,
+  "at_n": null
+ },
+ "frames-360": {
+  "cli": 966,
+  "agents": 966
+ },
+ "ffmpeg-psnr-360": {
+  "frames": 966,
+  "differ": 279,
+  "worst_psnr_y": 42.55,
+  "at_n": 901
+ },
+ "verdicts": {
+  "cli-vs-agents-flat-yaw90": {
+   "pass": true,
+   "missing": [],
+   "identical_frames": 24,
+   "worst_psnr": null,
+   "worst_ssim": {
+    "frame": 20,
+    "psnr": "inf",
+    "ssim": 1.0,
+    "against_frame": 20,
+    "pass": true
+   },
+   "calls": 2,
+   "call_walls_s": [
+    44.79,
+    22.45
+   ]
+  },
+  "cli-vs-project-flat-yaw90": {
+   "pass": true,
+   "missing": [],
+   "identical_frames": 0,
+   "worst_psnr": {
+    "frame": 60,
+    "psnr": 43.54,
+    "ssim": 0.98004,
+    "against_frame": 60,
+    "pass": true
+   },
+   "worst_ssim": {
+    "frame": 60,
+    "psnr": 43.54,
+    "ssim": 0.98004,
+    "against_frame": 60,
+    "pass": true
+   },
+   "calls": 2,
+   "call_walls_s": [
+    43.26,
+    32.37
+   ]
+  },
+  "agents-vs-project-flat-yaw90": {
+   "pass": true,
+   "missing": [],
+   "identical_frames": 0,
+   "worst_psnr": {
+    "frame": 60,
+    "psnr": 43.54,
+    "ssim": 0.98004,
+    "against_frame": 60,
+    "pass": true
+   },
+   "worst_ssim": {
+    "frame": 60,
+    "psnr": 43.54,
+    "ssim": 0.98004,
+    "against_frame": 60,
+    "pass": true
+   },
+   "calls": 2,
+   "call_walls_s": [
+    41.52,
+    33.97
+   ]
+  },
+  "cli-vs-agents-360": {
+   "pass": true,
+   "missing": [],
+   "identical_frames": 15,
+   "worst_psnr": {
+    "frame": 181,
+    "psnr": 43.82,
+    "ssim": 0.98129,
+    "against_frame": 181,
+    "pass": true
+   },
+   "worst_ssim": {
+    "frame": 221,
+    "psnr": 44.01,
+    "ssim": 0.98087,
+    "against_frame": 221,
+    "pass": true
+   },
+   "calls": 2,
+   "call_walls_s": [
+    43.59,
+    18.9
+   ]
+  },
+  "cli-vs-project-360": {
+   "pass": true,
+   "missing": [],
+   "identical_frames": 0,
+   "worst_psnr": {
+    "frame": 60,
+    "psnr": 40.17,
+    "ssim": 0.96222,
+    "against_frame": 60,
+    "pass": true
+   },
+   "worst_ssim": {
+    "frame": 60,
+    "psnr": 40.17,
+    "ssim": 0.96222,
+    "against_frame": 60,
+    "pass": true
+   },
+   "calls": 2,
+   "call_walls_s": [
+    43.77,
+    27.43
+   ]
+  },
+  "agents-vs-project-360": {
+   "pass": true,
+   "missing": [],
+   "identical_frames": 0,
+   "worst_psnr": {
+    "frame": 60,
+    "psnr": 40.17,
+    "ssim": 0.96222,
+    "against_frame": 60,
+    "pass": true
+   },
+   "worst_ssim": {
+    "frame": 60,
+    "psnr": 40.17,
+    "ssim": 0.96222,
+    "against_frame": 60,
+    "pass": true
+   },
+   "calls": 2,
+   "call_walls_s": [
+    44.27,
+    26.82
+   ]
+  }
+ },
+ "exit": 0
+}

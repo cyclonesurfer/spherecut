@@ -1,0 +1,221 @@
+{
+ "file": "/tmp/d86-h7/cli-360.mp4",
+ "against": {
+  "against_file": "/tmp/d86-h7/agents-360.mp4"
+ },
+ "rule": "luma PSNR >= 40.0 dB at each of 24 frames (inf passes)",
+ "frames_n": 966,
+ "missing": [],
+ "pass": true,
+ "worst_psnr": {
+  "frame": 181,
+  "psnr": 43.82,
+  "ssim": 0.98129,
+  "against_frame": 181,
+  "pass": true
+ },
+ "identical_frames": 15,
+ "worst_ssim": {
+  "frame": 221,
+  "psnr": 44.01,
+  "ssim": 0.98087,
+  "against_frame": 221,
+  "pass": true
+ },
+ "times": [
+  {
+   "frame": 20,
+   "psnr": "inf",
+   "ssim": 1.0,
+   "against_frame": 20,
+   "pass": true
+  },
+  {
+   "frame": 60,
+   "psnr": "inf",
+   "ssim": 1.0,
+   "against_frame": 60,
+   "pass": true
+  },
+  {
+   "frame": 100,
+   "psnr": "inf",
+   "ssim": 1.0,
+   "against_frame": 100,
+   "pass": true
+  },
+  {
+   "frame": 140,
+   "psnr": 43.84,
+   "ssim": 0.98088,
+   "against_frame": 140,
+   "pass": true
+  },
+  {
+   "frame": 181,
+   "psnr": 43.82,
+   "ssim": 0.98129,
+   "against_frame": 181,
+   "pass": true
+  },
+  {
+   "frame": 221,
+   "psnr": 44.01,
+   "ssim": 0.98087,
+   "against_frame": 221,
+   "pass": true
+  },
+  {
+   "frame": 261,
+   "psnr": "inf",
+   "ssim": 1.0,
+   "against_frame": 261,
+   "pass": true
+  },
+  {
+   "frame": 301,
+   "psnr": 49.52,
+   "ssim": 0.99332,
+   "against_frame": 301,
+   "pass": true
+  },
+  {
+   "frame": 342,
+   "psnr": "inf",
+   "ssim": 1.0,
+   "against_frame": 342,
+   "pass": true
+  },
+  {
+   "frame": 382,
+   "psnr": 44.91,
+   "ssim": 0.98409,
+   "against_frame": 382,
+   "pass": true
+  },
+  {
+   "frame": 422,
+   "psnr": "inf",
+   "ssim": 1.0,
+   "against_frame": 422,
+   "pass": true
+  },
+  {
+   "frame": 462,
+   "psnr": "inf",
+   "ssim": 1.0,
+   "against_frame": 462,
+   "pass": true
+  },
+  {
+   "frame": 503,
+   "psnr": "inf",
+   "ssim": 1.0,
+   "against_frame": 503,
+   "pass": true
+  },
+  {
+   "frame": 543,
+   "psnr": 47.8,
+   "ssim": 0.9899,
+   "against_frame": 543,
+   "pass": true
+  },
+  {
+   "frame": 583,
+   "psnr": "inf",
+   "ssim": 1.0,
+   "against_frame": 583,
+   "pass": true
+  },
+  {
+   "frame": 623,
+   "psnr": "inf",
+   "ssim": 1.0,
+   "against_frame": 623,
+   "pass": true
+  },
+  {
+   "frame": 664,
+   "psnr": 46.96,
+   "ssim": 0.98879,
+   "against_frame": 664,
+   "pass": true
+  },
+  {
+   "frame": 704,
+   "psnr": "inf",
+   "ssim": 1.0,
+   "against_frame": 704,
+   "pass": true
+  },
+  {
+   "frame": 744,
+   "psnr": "inf",
+   "ssim": 1.0,
+   "against_frame": 744,
+   "pass": true
+  },
+  {
+   "frame": 784,
+   "psnr": "inf",
+   "ssim": 1.0,
+   "against_frame": 784,
+   "pass": true
+  },
+  {
+   "frame": 825,
+   "psnr": "inf",
+   "ssim": 1.0,
+   "against_frame": 825,
+   "pass": true
+  },
+  {
+   "frame": 865,
+   "psnr": "inf",
+   "ssim": 1.0,
+   "against_frame": 865,
+   "pass": true
+  },
+  {
+   "frame": 905,
+   "psnr": 45.38,
+   "ssim": 0.9894,
+   "against_frame": 905,
+   "pass": true
+  },
+  {
+   "frame": 945,
+   "psnr": 45.19,
+   "ssim": 0.98264,
+   "against_frame": 945,
+   "pass": true
+  }
+ ],
+ "calls": [
+  {
+   "asked": 24,
+   "exit": 0,
+   "wall_s": 43.59,
+   "measured": 17,
+   "partial": true,
+   "warnings": [],
+   "size": [
+    3840,
+    1920
+   ]
+  },
+  {
+   "asked": 7,
+   "exit": 0,
+   "wall_s": 18.9,
+   "measured": 7,
+   "partial": false,
+   "warnings": [],
+   "size": [
+    3840,
+    1920
+   ]
+  }
+ ]
+}

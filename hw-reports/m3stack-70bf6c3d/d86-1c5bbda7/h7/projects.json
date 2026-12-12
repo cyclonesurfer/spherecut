@@ -1,0 +1,943 @@
+[
+ {
+  "step": "flat create",
+  "tool": "project",
+  "args": {
+   "file": "/tmp/d86-h7/clip8-flat.spherecut",
+   "create": {
+    "media": "/home/pat/spherecut/samples/insta360-x5/VID_20261022_165829_00_008.insv"
+   }
+  },
+  "exit": 0,
+  "wall_s": 1.71,
+  "answer": {
+   "schema": "spherecut.call/1",
+   "ok": true,
+   "result": {
+    "clips": [
+     {
+      "at": {
+       "exact": "0",
+       "seconds": 0.0
+      },
+      "first_markers": [],
+      "id": 4,
+      "markers": 0,
+      "media": 1,
+      "trim": {
+       "end": {
+        "exact": "161161/5000",
+        "seconds": 32.2322
+       },
+       "start": {
+        "exact": "0",
+        "seconds": 0.0
+       }
+      },
+      "view": {
+       "fov": {
+        "first": {
+         "exact": "0",
+         "seconds": 0.0
+        },
+        "keys": 1,
+        "last": {
+         "exact": "0",
+         "seconds": 0.0
+        }
+       },
+       "mode": "level",
+       "orientation": {
+        "first": {
+         "exact": "0",
+         "seconds": 0.0
+        },
+        "keys": 1,
+        "last": {
+         "exact": "0",
+         "seconds": 0.0
+        }
+       },
+       "projection": {
+        "first": {
+         "exact": "0",
+         "seconds": 0.0
+        },
+        "keys": 1,
+        "last": {
+         "exact": "0",
+         "seconds": 0.0
+        }
+       }
+      }
+     }
+    ],
+    "created": true,
+    "export": {
+     "audio": "copy",
+     "codec": "h264",
+     "encoder": "auto",
+     "motion_blur": false,
+     "quality": "high"
+    },
+    "file": "/tmp/d86-h7/clip8-flat.spherecut",
+    "history": {
+     "redo": null,
+     "steps": 0,
+     "undo": null
+    },
+    "locked": {
+     "by": "mcp",
+     "pid": 730383
+    },
+    "media": [
+     {
+      "bytes": 538628411,
+      "id": 1,
+      "path": "/home/pat/spherecut/samples/insta360-x5/VID_20261022_165829_00_008.insv",
+      "source": {
+       "calibration": {
+        "hash": "840fcc4eb186a389"
+       },
+       "camera": {
+        "firmware": "v1.1.22_build1",
+        "make": "Insta360",
+        "model": "Insta360 X5"
+       },
+       "gains": {
+        "mode": "off"
+       },
+       "geometry": {
+        "binding": "reversed",
+        "evidence": "On stand-in clips, a wall and a turn: the lenses stitch; the lens order is indistinguishable at the seam; the V6 reading, the lens angles, V3 or V6, the translation and up and down are open. Provisional until takes 14 and 15. docs/research/m3/fit-clip8.md",
+        "status": "provisional",
+        "superseded": null
+       },
+       "kind": "dual_fisheye",
+       "profile": null,
+       "tune": {
+        "feather_deg": 5.0,
+        "lenses": [
+         {
+          "centre_px": [
+           0.0,
+           0.0
+          ],
+          "radius_scale": 1.0,
+          "theta_max_deg": 100.0,
+          "xi_delta": 0.0,
+          "ypr_deg": [
+           0.0,
+           0.0,
+           0.0
+          ]
+         },
+         {
+          "centre_px": [
+           0.0,
+           0.0
+          ],
+          "radius_scale": 1.0,
+          "theta_max_deg": 100.0,
+          "xi_delta": 0.0,
+          "ypr_deg": [
+           0.0,
+           0.0,
+           0.0
+          ]
+         }
+        ],
+        "q_per_m": 0.5
+       }
+      },
+      "stabilize": {
+       "heading_offset_deg": 0.0,
+       "max_correction_deg": null,
+       "mode": "off",
+       "reference_s": 0.0,
+       "smoothing_s": 1.0,
+       "sync_offset_ms": 0.0
+      },
+      "status": "present",
+      "video": {
+       "duration": {
+        "exact": "161161/5000",
+        "seconds": 32.2322
+       },
+       "rate": "30000/1001",
+       "size": [
+        3840,
+        3840
+       ]
+      }
+     }
+    ],
+    "name": "VID_20261022_165829_00_008",
+    "output": {
+     "aspect": "16:9",
+     "kind": "flat",
+     "short_side": 1080
+    },
+    "rate": "30000/1001",
+    "revision": 0,
+    "sequence": 2,
+    "targets": [],
+    "warnings": []
+   },
+   "warnings": []
+  },
+  "stderr": ""
+ },
+ {
+  "step": "flat view",
+  "tool": "project",
+  "args": {
+   "file": "/tmp/d86-h7/clip8-flat.spherecut",
+   "part": "view"
+  },
+  "exit": 0,
+  "wall_s": 0.08,
+  "answer": {
+   "schema": "spherecut.call/1",
+   "ok": true,
+   "result": {
+    "clip": 4,
+    "fov": [
+     {
+      "at": {
+       "exact": "0",
+       "seconds": 0.0
+      },
+      "ease": {
+       "into": "smooth",
+       "out": "smooth"
+      },
+      "id": 6,
+      "value": 100.0
+     }
+    ],
+    "mode": "level",
+    "more": false,
+    "orientation": [
+     {
+      "at": {
+       "exact": "0",
+       "seconds": 0.0
+      },
+      "ease": {
+       "into": "smooth",
+       "out": "smooth"
+      },
+      "id": 5,
+      "value": {
+       "view": {
+        "quat": [
+         0.0,
+         0.0,
+         0.0,
+         1.0
+        ],
+        "ypr_deg": [
+         0.0,
+         0.0,
+         0.0
+        ]
+       }
+      }
+     }
+    ],
+    "projection": [
+     {
+      "at": {
+       "exact": "0",
+       "seconds": 0.0
+      },
+      "ease": {
+       "into": "stop",
+       "out": "stop"
+      },
+      "id": 7,
+      "value": "rectilinear"
+     }
+    ],
+    "warnings": []
+   },
+   "warnings": []
+  },
+  "stderr": ""
+ },
+ {
+  "step": "flat edit",
+  "tool": "edit",
+  "args": {
+   "file": "/tmp/d86-h7/clip8-flat.spherecut",
+   "edits": [
+    {
+     "op": "set_key",
+     "key": 5,
+     "value": {
+      "orientation": {
+       "view": {
+        "ypr_deg": [
+         90,
+         0,
+         0
+        ]
+       }
+      }
+     }
+    },
+    {
+     "op": "set_output",
+     "sequence": 2,
+     "output": {
+      "kind": "flat",
+      "aspect": "16:9",
+      "short_side": 2160
+     }
+    }
+   ]
+  },
+  "exit": 0,
+  "wall_s": 0.08,
+  "answer": {
+   "schema": "spherecut.call/1",
+   "ok": true,
+   "result": {
+    "ids": [],
+    "label": "2 edits",
+    "revision": 1,
+    "undo": {
+     "agent_may": true,
+     "by": {
+      "agent": "spherecut call"
+     },
+     "label": "2 edits"
+    },
+    "warnings": []
+   },
+   "warnings": []
+  },
+  "stderr": ""
+ },
+ {
+  "step": "flat summary",
+  "tool": "project",
+  "args": {
+   "file": "/tmp/d86-h7/clip8-flat.spherecut"
+  },
+  "exit": 0,
+  "wall_s": 0.08,
+  "answer": {
+   "schema": "spherecut.call/1",
+   "ok": true,
+   "result": {
+    "clips": [
+     {
+      "at": {
+       "exact": "0",
+       "seconds": 0.0
+      },
+      "first_markers": [],
+      "id": 4,
+      "markers": 0,
+      "media": 1,
+      "trim": {
+       "end": {
+        "exact": "161161/5000",
+        "seconds": 32.2322
+       },
+       "start": {
+        "exact": "0",
+        "seconds": 0.0
+       }
+      },
+      "view": {
+       "fov": {
+        "first": {
+         "exact": "0",
+         "seconds": 0.0
+        },
+        "keys": 1,
+        "last": {
+         "exact": "0",
+         "seconds": 0.0
+        }
+       },
+       "mode": "level",
+       "orientation": {
+        "first": {
+         "exact": "0",
+         "seconds": 0.0
+        },
+        "keys": 1,
+        "last": {
+         "exact": "0",
+         "seconds": 0.0
+        }
+       },
+       "projection": {
+        "first": {
+         "exact": "0",
+         "seconds": 0.0
+        },
+        "keys": 1,
+        "last": {
+         "exact": "0",
+         "seconds": 0.0
+        }
+       }
+      }
+     }
+    ],
+    "export": {
+     "audio": "copy",
+     "codec": "h264",
+     "encoder": "auto",
+     "motion_blur": false,
+     "quality": "high"
+    },
+    "file": "/tmp/d86-h7/clip8-flat.spherecut",
+    "history": {
+     "redo": null,
+     "steps": 1,
+     "undo": {
+      "agent_may": true,
+      "by": {
+       "agent": "spherecut call"
+      },
+      "label": "2 edits"
+     }
+    },
+    "media": [
+     {
+      "bytes": 538628411,
+      "id": 1,
+      "path": "/home/pat/spherecut/samples/insta360-x5/VID_20261022_165829_00_008.insv",
+      "source": {
+       "calibration": {
+        "hash": "840fcc4eb186a389"
+       },
+       "camera": {
+        "firmware": "v1.1.22_build1",
+        "make": "Insta360",
+        "model": "Insta360 X5"
+       },
+       "gains": {
+        "mode": "off"
+       },
+       "geometry": {
+        "binding": "reversed",
+        "evidence": "On stand-in clips, a wall and a turn: the lenses stitch; the lens order is indistinguishable at the seam; the V6 reading, the lens angles, V3 or V6, the translation and up and down are open. Provisional until takes 14 and 15. docs/research/m3/fit-clip8.md",
+        "status": "provisional",
+        "superseded": null
+       },
+       "kind": "dual_fisheye",
+       "profile": null,
+       "tune": {
+        "feather_deg": 5.0,
+        "lenses": [
+         {
+          "centre_px": [
+           0.0,
+           0.0
+          ],
+          "radius_scale": 1.0,
+          "theta_max_deg": 100.0,
+          "xi_delta": 0.0,
+          "ypr_deg": [
+           0.0,
+           0.0,
+           0.0
+          ]
+         },
+         {
+          "centre_px": [
+           0.0,
+           0.0
+          ],
+          "radius_scale": 1.0,
+          "theta_max_deg": 100.0,
+          "xi_delta": 0.0,
+          "ypr_deg": [
+           0.0,
+           0.0,
+           0.0
+          ]
+         }
+        ],
+        "q_per_m": 0.5
+       }
+      },
+      "stabilize": {
+       "heading_offset_deg": 0.0,
+       "max_correction_deg": null,
+       "mode": "off",
+       "reference_s": 0.0,
+       "smoothing_s": 1.0,
+       "sync_offset_ms": 0.0
+      },
+      "status": "present",
+      "video": {
+       "duration": {
+        "exact": "161161/5000",
+        "seconds": 32.2322
+       },
+       "rate": "30000/1001",
+       "size": [
+        3840,
+        3840
+       ]
+      }
+     }
+    ],
+    "name": "VID_20261022_165829_00_008",
+    "output": {
+     "aspect": "16:9",
+     "kind": "flat",
+     "short_side": 2160
+    },
+    "rate": "30000/1001",
+    "revision": 1,
+    "sequence": 2,
+    "targets": [],
+    "warnings": []
+   },
+   "warnings": []
+  },
+  "stderr": ""
+ },
+ {
+  "step": "360 create",
+  "tool": "project",
+  "args": {
+   "file": "/tmp/d86-h7/clip8-360.spherecut",
+   "create": {
+    "media": "/home/pat/spherecut/samples/insta360-x5/VID_20261022_165829_00_008.insv"
+   }
+  },
+  "exit": 0,
+  "wall_s": 1.69,
+  "answer": {
+   "schema": "spherecut.call/1",
+   "ok": true,
+   "result": {
+    "clips": [
+     {
+      "at": {
+       "exact": "0",
+       "seconds": 0.0
+      },
+      "first_markers": [],
+      "id": 4,
+      "markers": 0,
+      "media": 1,
+      "trim": {
+       "end": {
+        "exact": "161161/5000",
+        "seconds": 32.2322
+       },
+       "start": {
+        "exact": "0",
+        "seconds": 0.0
+       }
+      },
+      "view": {
+       "fov": {
+        "first": {
+         "exact": "0",
+         "seconds": 0.0
+        },
+        "keys": 1,
+        "last": {
+         "exact": "0",
+         "seconds": 0.0
+        }
+       },
+       "mode": "level",
+       "orientation": {
+        "first": {
+         "exact": "0",
+         "seconds": 0.0
+        },
+        "keys": 1,
+        "last": {
+         "exact": "0",
+         "seconds": 0.0
+        }
+       },
+       "projection": {
+        "first": {
+         "exact": "0",
+         "seconds": 0.0
+        },
+        "keys": 1,
+        "last": {
+         "exact": "0",
+         "seconds": 0.0
+        }
+       }
+      }
+     }
+    ],
+    "created": true,
+    "export": {
+     "audio": "copy",
+     "codec": "h264",
+     "encoder": "auto",
+     "motion_blur": false,
+     "quality": "high"
+    },
+    "file": "/tmp/d86-h7/clip8-360.spherecut",
+    "history": {
+     "redo": null,
+     "steps": 0,
+     "undo": null
+    },
+    "locked": {
+     "by": "mcp",
+     "pid": 730413
+    },
+    "media": [
+     {
+      "bytes": 538628411,
+      "id": 1,
+      "path": "/home/pat/spherecut/samples/insta360-x5/VID_20261022_165829_00_008.insv",
+      "source": {
+       "calibration": {
+        "hash": "840fcc4eb186a389"
+       },
+       "camera": {
+        "firmware": "v1.1.22_build1",
+        "make": "Insta360",
+        "model": "Insta360 X5"
+       },
+       "gains": {
+        "mode": "off"
+       },
+       "geometry": {
+        "binding": "reversed",
+        "evidence": "On stand-in clips, a wall and a turn: the lenses stitch; the lens order is indistinguishable at the seam; the V6 reading, the lens angles, V3 or V6, the translation and up and down are open. Provisional until takes 14 and 15. docs/research/m3/fit-clip8.md",
+        "status": "provisional",
+        "superseded": null
+       },
+       "kind": "dual_fisheye",
+       "profile": null,
+       "tune": {
+        "feather_deg": 5.0,
+        "lenses": [
+         {
+          "centre_px": [
+           0.0,
+           0.0
+          ],
+          "radius_scale": 1.0,
+          "theta_max_deg": 100.0,
+          "xi_delta": 0.0,
+          "ypr_deg": [
+           0.0,
+           0.0,
+           0.0
+          ]
+         },
+         {
+          "centre_px": [
+           0.0,
+           0.0
+          ],
+          "radius_scale": 1.0,
+          "theta_max_deg": 100.0,
+          "xi_delta": 0.0,
+          "ypr_deg": [
+           0.0,
+           0.0,
+           0.0
+          ]
+         }
+        ],
+        "q_per_m": 0.5
+       }
+      },
+      "stabilize": {
+       "heading_offset_deg": 0.0,
+       "max_correction_deg": null,
+       "mode": "off",
+       "reference_s": 0.0,
+       "smoothing_s": 1.0,
+       "sync_offset_ms": 0.0
+      },
+      "status": "present",
+      "video": {
+       "duration": {
+        "exact": "161161/5000",
+        "seconds": 32.2322
+       },
+       "rate": "30000/1001",
+       "size": [
+        3840,
+        3840
+       ]
+      }
+     }
+    ],
+    "name": "VID_20261022_165829_00_008",
+    "output": {
+     "aspect": "16:9",
+     "kind": "flat",
+     "short_side": 1080
+    },
+    "rate": "30000/1001",
+    "revision": 0,
+    "sequence": 2,
+    "targets": [],
+    "warnings": []
+   },
+   "warnings": []
+  },
+  "stderr": ""
+ },
+ {
+  "step": "360 edit",
+  "tool": "edit",
+  "args": {
+   "file": "/tmp/d86-h7/clip8-360.spherecut",
+   "edits": [
+    {
+     "op": "set_output",
+     "sequence": 2,
+     "output": {
+      "kind": "equirect",
+      "width": 3840,
+      "orientation": {
+       "ypr_deg": [
+        0,
+        0,
+        0
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "exit": 0,
+  "wall_s": 0.08,
+  "answer": {
+   "schema": "spherecut.call/1",
+   "ok": true,
+   "result": {
+    "ids": [],
+    "label": "Set output",
+    "revision": 1,
+    "undo": {
+     "agent_may": true,
+     "by": {
+      "agent": "spherecut call"
+     },
+     "label": "Set output"
+    },
+    "warnings": []
+   },
+   "warnings": []
+  },
+  "stderr": ""
+ },
+ {
+  "step": "360 summary",
+  "tool": "project",
+  "args": {
+   "file": "/tmp/d86-h7/clip8-360.spherecut"
+  },
+  "exit": 0,
+  "wall_s": 0.08,
+  "answer": {
+   "schema": "spherecut.call/1",
+   "ok": true,
+   "result": {
+    "clips": [
+     {
+      "at": {
+       "exact": "0",
+       "seconds": 0.0
+      },
+      "first_markers": [],
+      "id": 4,
+      "markers": 0,
+      "media": 1,
+      "trim": {
+       "end": {
+        "exact": "161161/5000",
+        "seconds": 32.2322
+       },
+       "start": {
+        "exact": "0",
+        "seconds": 0.0
+       }
+      },
+      "view": {
+       "fov": {
+        "first": {
+         "exact": "0",
+         "seconds": 0.0
+        },
+        "keys": 1,
+        "last": {
+         "exact": "0",
+         "seconds": 0.0
+        }
+       },
+       "mode": "level",
+       "orientation": {
+        "first": {
+         "exact": "0",
+         "seconds": 0.0
+        },
+        "keys": 1,
+        "last": {
+         "exact": "0",
+         "seconds": 0.0
+        }
+       },
+       "projection": {
+        "first": {
+         "exact": "0",
+         "seconds": 0.0
+        },
+        "keys": 1,
+        "last": {
+         "exact": "0",
+         "seconds": 0.0
+        }
+       }
+      }
+     }
+    ],
+    "export": {
+     "audio": "copy",
+     "codec": "h264",
+     "encoder": "auto",
+     "motion_blur": false,
+     "quality": "high"
+    },
+    "file": "/tmp/d86-h7/clip8-360.spherecut",
+    "history": {
+     "redo": null,
+     "steps": 1,
+     "undo": {
+      "agent_may": true,
+      "by": {
+       "agent": "spherecut call"
+      },
+      "label": "Set output"
+     }
+    },
+    "media": [
+     {
+      "bytes": 538628411,
+      "id": 1,
+      "path": "/home/pat/spherecut/samples/insta360-x5/VID_20261022_165829_00_008.insv",
+      "source": {
+       "calibration": {
+        "hash": "840fcc4eb186a389"
+       },
+       "camera": {
+        "firmware": "v1.1.22_build1",
+        "make": "Insta360",
+        "model": "Insta360 X5"
+       },
+       "gains": {
+        "mode": "off"
+       },
+       "geometry": {
+        "binding": "reversed",
+        "evidence": "On stand-in clips, a wall and a turn: the lenses stitch; the lens order is indistinguishable at the seam; the V6 reading, the lens angles, V3 or V6, the translation and up and down are open. Provisional until takes 14 and 15. docs/research/m3/fit-clip8.md",
+        "status": "provisional",
+        "superseded": null
+       },
+       "kind": "dual_fisheye",
+       "profile": null,
+       "tune": {
+        "feather_deg": 5.0,
+        "lenses": [
+         {
+          "centre_px": [
+           0.0,
+           0.0
+          ],
+          "radius_scale": 1.0,
+          "theta_max_deg": 100.0,
+          "xi_delta": 0.0,
+          "ypr_deg": [
+           0.0,
+           0.0,
+           0.0
+          ]
+         },
+         {
+          "centre_px": [
+           0.0,
+           0.0
+          ],
+          "radius_scale": 1.0,
+          "theta_max_deg": 100.0,
+          "xi_delta": 0.0,
+          "ypr_deg": [
+           0.0,
+           0.0,
+           0.0
+          ]
+         }
+        ],
+        "q_per_m": 0.5
+       }
+      },
+      "stabilize": {
+       "heading_offset_deg": 0.0,
+       "max_correction_deg": null,
+       "mode": "off",
+       "reference_s": 0.0,
+       "smoothing_s": 1.0,
+       "sync_offset_ms": 0.0
+      },
+      "status": "present",
+      "video": {
+       "duration": {
+        "exact": "161161/5000",
+        "seconds": 32.2322
+       },
+       "rate": "30000/1001",
+       "size": [
+        3840,
+        3840
+       ]
+      }
+     }
+    ],
+    "name": "VID_20261022_165829_00_008",
+    "output": {
+     "kind": "equirect",
+     "orientation": {
+      "quat": [
+       0.0,
+       0.0,
+       0.0,
+       1.0
+      ],
+      "ypr_deg": [
+       0.0,
+       0.0,
+       0.0
+      ]
+     },
+     "width": 3840
+    },
+    "rate": "30000/1001",
+    "revision": 1,
+    "sequence": 2,
+    "targets": [],
+    "warnings": []
+   },
+   "warnings": []
+  },
+  "stderr": ""
+ }
+]
