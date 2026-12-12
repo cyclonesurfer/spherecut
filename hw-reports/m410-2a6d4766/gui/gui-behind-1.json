@@ -1,0 +1,280 @@
+{
+  "schema": "spherecut.smoke/1",
+  "ok": true,
+  "result": {
+    "version": "0.1.0",
+    "clip": "/home/pat/spherecut/target/hw-media/hevc10-5k7-30fps-noisy-20s.mp4",
+    "seconds": 20.0,
+    "played_s": 20.003531709,
+    "ended": true,
+    "asked": {
+      "decoder": "vaapi",
+      "decode_floor_ms": null,
+      "control_ui_waits": false,
+      "raw_lenses": false,
+      "yaw": null
+    },
+    "vaapi_drain": "download",
+    "adapter": {
+      "name": "AMD Radeon RX 7600 (RADV NAVI33)",
+      "vendor": 4098,
+      "device": 29824,
+      "device_type": "DiscreteGpu",
+      "driver": "radv",
+      "driver_info": "Mesa 26.2.7",
+      "cpu": false
+    },
+    "surface_format": "Bgra8Unorm",
+    "scale": 1.875,
+    "native_scale": 1.25,
+    "window": [
+      5110,
+      2080
+    ],
+    "viewer": [
+      3806,
+      1688
+    ],
+    "refresh_hz": 60.0,
+    "stitched": false,
+    "raw_view": false,
+    "streams": [
+      {
+        "format": "hevc 5760×2880 p010le limited/709",
+        "fps": 30.0,
+        "decoder": "vaapi",
+        "fell_back_from": null,
+        "decode": "VA-API",
+        "decode_ms": {
+          "recorded": 99,
+          "p50": 17.089106,
+          "p95": 42.92373,
+          "p99": 83.10515,
+          "max": 83.10515
+        }
+      }
+    ],
+    "lock": null,
+    "ui": {
+      "frames": 1196,
+      "passes": 1196,
+      "expected": 1200.21190254,
+      "presented": 0.9964907009078261,
+      "p50": 16.654099,
+      "p95": 17.317583,
+      "p99": 18.129128,
+      "max": 31.682957,
+      "hitches": 4,
+      "work": {
+        "samples": 1196,
+        "missed": 0,
+        "p50": 0.9808909,
+        "p95": 1.3788089,
+        "p99": 2.267738,
+        "max": 2.9683142
+      }
+    },
+    "frames": {
+      "shown": 98,
+      "dropped": 489,
+      "skipped": 0,
+      "decode_dropped": 489,
+      "unpaired": 0,
+      "pair_resyncs": 0,
+      "expected": 600.10595127
+    },
+    "settled": {
+      "from_s": 1.015664512,
+      "to_s": 20.003531709,
+      "ui": {
+        "frames": 1135,
+        "passes": 1135,
+        "expected": 1139.27203182,
+        "presented": 0.9962502091680638,
+        "p50": 16.6545,
+        "p95": 17.300213,
+        "p99": 18.129128,
+        "max": 31.682957,
+        "work": {
+          "samples": 1135,
+          "missed": 0,
+          "p50": 0.9775748,
+          "p95": 1.3683,
+          "p99": 2.208186,
+          "max": 2.9683142
+        }
+      },
+      "frames": {
+        "shown": 88,
+        "dropped": 476,
+        "skipped": 0,
+        "decode_dropped": 476,
+        "unpaired": 0,
+        "pair_resyncs": 0,
+        "expected": 569.63601591
+      }
+    },
+    "late": [
+      {
+        "at_s": 8.853703711,
+        "interval_ms": 31.705448,
+        "work_ms": 1.271567,
+        "slowest": {}
+      },
+      {
+        "at_s": 16.035323041,
+        "interval_ms": 31.543493,
+        "work_ms": 1.005278,
+        "slowest": {
+          "render_gpu": 0.8584
+        }
+      },
+      {
+        "at_s": 16.544044822,
+        "interval_ms": 25.404737,
+        "work_ms": 1.3104501,
+        "slowest": {}
+      },
+      {
+        "at_s": 16.984193094,
+        "interval_ms": 31.36594,
+        "work_ms": 1.5222579,
+        "slowest": {
+          "render_gpu": 0.85868
+        }
+      }
+    ],
+    "stages": {
+      "convert": {
+        "samples": 0,
+        "missed": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "decode": {
+        "samples": 98,
+        "missed": 0,
+        "p50": 17.089106,
+        "p95": 42.92373,
+        "p99": 83.10515,
+        "max": 83.10515
+      },
+      "download": {
+        "samples": 98,
+        "missed": 0,
+        "p50": 70.06473,
+        "p95": 98.012924,
+        "p99": 116.80885,
+        "max": 116.80885
+      },
+      "drain": {
+        "samples": 98,
+        "missed": 0,
+        "p50": 96.34519,
+        "p95": 158.73608,
+        "p99": 187.7549,
+        "max": 187.7549
+      },
+      "pair_wait": {
+        "samples": 0,
+        "missed": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "render_cpu": {
+        "samples": 98,
+        "missed": 0,
+        "p50": 0.018864999,
+        "p95": 0.030838,
+        "p99": 0.044653,
+        "max": 0.044653
+      },
+      "render_gpu": {
+        "samples": 98,
+        "missed": 0,
+        "p50": 0.85856,
+        "p95": 1.09248,
+        "p99": 3.57444,
+        "max": 3.57444
+      },
+      "shown_interval": {
+        "samples": 97,
+        "missed": 0,
+        "p50": 216.72702,
+        "p95": 316.63324,
+        "p99": 350.5379,
+        "max": 350.5379
+      },
+      "ui_frame": {
+        "samples": 1196,
+        "missed": 0,
+        "p50": 16.654099,
+        "p95": 17.317583,
+        "p99": 18.129128,
+        "max": 31.682957
+      },
+      "upload_cpu": {
+        "samples": 98,
+        "missed": 0,
+        "p50": 5.958637,
+        "p95": 8.848654,
+        "p99": 9.654607,
+        "max": 9.654607
+      },
+      "upload_gpu": {
+        "samples": 98,
+        "missed": 0,
+        "p50": 1.36008,
+        "p95": 2.0024,
+        "p99": 2.121,
+        "max": 2.121
+      }
+    },
+    "drain": {
+      "waited_per_download": {
+        "p50": 2,
+        "max": 3
+      },
+      "errors": 0,
+      "overflow": 0,
+      "unavailable": 0
+    },
+    "av": {
+      "median_ms": 319.36975,
+      "p95_abs_ms": 519.2401,
+      "samples": 1194
+    },
+    "audio": null,
+    "cache": {
+      "budget": 8589934592,
+      "bytes": 4926879936,
+      "frames": 99
+    },
+    "slots": {
+      "active": 4,
+      "dead": 0
+    },
+    "memory": {
+      "rss": 5238448128,
+      "gpu_allocated": 326048384,
+      "gpu_reserved": 603979776
+    },
+    "blocked_on_ui_thread": 0,
+    "submit_gate": {
+      "waits": 12,
+      "longest_ms": 2.1044521
+    },
+    "screenshot": "/home/pat/spherecut/target/hw-gui/gui-behind-1.png",
+    "screenshot_size": [
+      960,
+      391
+    ],
+    "export": null,
+    "seam_drag": null
+  },
+  "warnings": []
+}

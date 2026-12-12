@@ -1,0 +1,331 @@
+{
+  "schema": "spherecut.smoke/1",
+  "ok": true,
+  "result": {
+    "version": "0.1.0",
+    "clip": "/home/pat/spherecut/samples/insta360-x5/VID_20261022_170245_00_009.insv",
+    "seconds": 20.0,
+    "played_s": 20.00836979,
+    "ended": false,
+    "asked": {
+      "decoder": null,
+      "decode_floor_ms": null,
+      "control_ui_waits": false,
+      "raw_lenses": false,
+      "yaw": 90.0
+    },
+    "vaapi_drain": "download",
+    "adapter": {
+      "name": "AMD Radeon RX 7600 (RADV NAVI33)",
+      "vendor": 4098,
+      "device": 29824,
+      "device_type": "DiscreteGpu",
+      "driver": "radv",
+      "driver_info": "Mesa 26.2.7",
+      "cpu": false
+    },
+    "surface_format": "Bgra8Unorm",
+    "scale": 1.25,
+    "native_scale": 1.25,
+    "window": [
+      5110,
+      2080
+    ],
+    "viewer": [
+      3814,
+      1819
+    ],
+    "refresh_hz": 60.0,
+    "stitched": true,
+    "raw_view": false,
+    "streams": [
+      {
+        "format": "hevc 3840×3840 nv12 full/709",
+        "fps": 29.97002997002997,
+        "decoder": "vulkan",
+        "fell_back_from": null,
+        "decode": "Vulkan",
+        "decode_ms": {
+          "recorded": 611,
+          "p50": 0.774235,
+          "p95": 1.212468,
+          "p99": 3.577232,
+          "max": 12.882716
+        }
+      },
+      {
+        "format": "hevc 3840×3840 nv12 full/709",
+        "fps": 29.97002997002997,
+        "decoder": "vulkan",
+        "fell_back_from": null,
+        "decode": "Vulkan",
+        "decode_ms": {
+          "recorded": 611,
+          "p50": 0.777741,
+          "p95": 1.147316,
+          "p99": 6.208696,
+          "max": 12.846619
+        }
+      }
+    ],
+    "lock": {
+      "status": "locked",
+      "field": null
+    },
+    "ui": {
+      "frames": 1195,
+      "passes": 1195,
+      "expected": 1200.5021874,
+      "presented": 0.9954167618703667,
+      "p50": 16.65821,
+      "p95": 17.125538,
+      "p99": 18.64495,
+      "max": 33.326508,
+      "hitches": 5,
+      "work": {
+        "samples": 1195,
+        "missed": 0,
+        "p50": 1.2873682,
+        "p95": 2.245328,
+        "p99": 10.5718355,
+        "max": 12.043309
+      }
+    },
+    "frames": {
+      "shown": 1188,
+      "dropped": 0,
+      "skipped": 0,
+      "decode_dropped": 0,
+      "unpaired": 0,
+      "pair_resyncs": 0,
+      "expected": 1199.3028845154845
+    },
+    "settled": {
+      "from_s": 1.016260993,
+      "to_s": 20.00836979,
+      "ui": {
+        "frames": 1134,
+        "passes": 1134,
+        "expected": 1139.52652782,
+        "presented": 0.9951501543096389,
+        "p50": 16.658262,
+        "p95": 17.13686,
+        "p99": 18.64495,
+        "max": 33.326508,
+        "work": {
+          "samples": 1134,
+          "missed": 0,
+          "p50": 1.2888709,
+          "p95": 2.318335,
+          "p99": 10.5718355,
+          "max": 12.043309
+        }
+      },
+      "frames": {
+        "shown": 1138,
+        "dropped": 0,
+        "skipped": 0,
+        "decode_dropped": 0,
+        "unpaired": 0,
+        "pair_resyncs": 0,
+        "expected": 1138.3881396803197
+      }
+    },
+    "late": [
+      {
+        "at_s": 7.838045408,
+        "interval_ms": 25.376722,
+        "work_ms": 1.3851931,
+        "slowest": {
+          "decode": 0.775367,
+          "download": 0.002695,
+          "render_gpu": 2.43672,
+          "upload_cpu": 3.156781,
+          "upload_gpu": 1.2414
+        }
+      },
+      {
+        "at_s": 12.442679482,
+        "interval_ms": 33.64675,
+        "work_ms": 1.497664,
+        "slowest": {}
+      },
+      {
+        "at_s": 13.35753691,
+        "interval_ms": 32.908787,
+        "work_ms": 1.4568968,
+        "slowest": {
+          "decode": 0.674096,
+          "download": 0.002434,
+          "render_gpu": 2.37724,
+          "upload_cpu": 19.566887,
+          "upload_gpu": 1.17848
+        }
+      },
+      {
+        "at_s": 18.957758643,
+        "interval_ms": 32.80516,
+        "work_ms": 12.043309,
+        "slowest": {
+          "decode": 1.212468,
+          "download": 0.004328,
+          "render_gpu": 2.26248,
+          "upload_cpu": 14.341467,
+          "upload_gpu": 1.40916
+        }
+      },
+      {
+        "at_s": 19.140389022,
+        "interval_ms": 33.00294,
+        "work_ms": 1.4774171,
+        "slowest": {}
+      }
+    ],
+    "stages": {
+      "convert": {
+        "samples": 0,
+        "missed": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "decode": {
+        "samples": 1192,
+        "missed": 0,
+        "p50": 0.811044,
+        "p95": 1.205525,
+        "p99": 4.382785,
+        "max": 12.882716
+      },
+      "download": {
+        "samples": 1192,
+        "missed": 0,
+        "p50": 0.002184,
+        "p95": 0.003978,
+        "p99": 0.005029,
+        "max": 0.018384
+      },
+      "drain": {
+        "samples": 0,
+        "missed": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "pair_wait": {
+        "samples": 1195,
+        "missed": 0,
+        "p50": 0.0,
+        "p95": 0.0,
+        "p99": 0.0,
+        "max": 0.0
+      },
+      "render_cpu": {
+        "samples": 595,
+        "missed": 0,
+        "p50": 0.02153,
+        "p95": 0.068339005,
+        "p99": 0.248658,
+        "max": 9.715506
+      },
+      "render_gpu": {
+        "samples": 594,
+        "missed": 0,
+        "p50": 2.264,
+        "p95": 2.44144,
+        "p99": 2.44536,
+        "max": 2.494
+      },
+      "shown_interval": {
+        "samples": 593,
+        "missed": 0,
+        "p50": 33.350254,
+        "p95": 33.79555,
+        "p99": 35.581127,
+        "max": 50.055233
+      },
+      "ui_frame": {
+        "samples": 1195,
+        "missed": 0,
+        "p50": 16.65821,
+        "p95": 17.125538,
+        "p99": 18.64495,
+        "max": 33.326508
+      },
+      "upload_cpu": {
+        "samples": 1188,
+        "missed": 0,
+        "p50": 2.899538,
+        "p95": 10.980842,
+        "p99": 13.452637,
+        "max": 19.566887
+      },
+      "upload_gpu": {
+        "samples": 1126,
+        "missed": 0,
+        "p50": 1.23568,
+        "p95": 1.44712,
+        "p99": 1.63872,
+        "max": 1.9132
+      }
+    },
+    "drain": {
+      "waited_per_download": {
+        "p50": null,
+        "max": null
+      },
+      "errors": 0,
+      "overflow": 0,
+      "unavailable": 0
+    },
+    "av": {
+      "median_ms": 0.0,
+      "p95_abs_ms": 0.0,
+      "samples": 1195
+    },
+    "audio": {
+      "host": "PulseAudio",
+      "device": "EDIFIER R1700BTs",
+      "rate": 48000,
+      "latency_ms": 181.863,
+      "underruns": 0,
+      "on_system_clock": false
+    },
+    "cache": {
+      "budget": 8589934592,
+      "bytes": 0,
+      "frames": 32
+    },
+    "slots": {
+      "active": 6,
+      "dead": 0
+    },
+    "memory": {
+      "rss": 353271808,
+      "gpu_allocated": 260674208,
+      "gpu_reserved": 536870912
+    },
+    "blocked_on_ui_thread": 0,
+    "submit_gate": {
+      "waits": 598,
+      "longest_ms": 11.7713175
+    },
+    "screenshot": "hw-reports/m410-2a6d4766/smoke-009-lock.png",
+    "screenshot_size": [
+      960,
+      391
+    ],
+    "stabilize": {
+      "mode": "lock",
+      "applied": true,
+      "frames_checked": 595,
+      "frames_off": 0,
+      "why_not": null
+    },
+    "export": null,
+    "seam_drag": null
+  },
+  "warnings": []
+}

@@ -1,0 +1,60 @@
+   Compiling wayland-backend v0.3.17
+   Compiling wgpu-types v30.0.1
+   Compiling naga v30.0.1
+   Compiling gpu-allocator v0.28.0
+   Compiling spherecut-media v0.1.0 (/home/pat/spherecut/crates/media)
+   Compiling tracing-subscriber v0.3.23
+   Compiling wayland-client v0.31.15
+   Compiling wayland-csd-frame v0.3.0
+   Compiling wayland-protocols v0.32.13
+   Compiling wayland-cursor v0.31.14
+   Compiling calloop-wayland-source v0.3.0
+   Compiling calloop-wayland-source v0.4.1
+   Compiling wayland-protocols-wlr v0.3.12
+   Compiling wayland-protocols-experimental v20250721.0.1
+   Compiling wayland-protocols-plasma v0.3.12
+   Compiling wayland-protocols-misc v0.3.12
+   Compiling wgpu-naga-bridge v30.0.1
+   Compiling wgpu-hal v30.0.1
+   Compiling smithay-client-toolkit v0.19.2
+   Compiling wl-clipboard-rs v0.9.5
+   Compiling smithay-client-toolkit v0.20.0
+   Compiling winit v0.30.13
+   Compiling wgpu-core-deps-windows-linux-android v30.0.1
+   Compiling smithay-clipboard v0.7.3
+   Compiling wgpu-core v30.0.1
+   Compiling arboard v3.7.0
+   Compiling egui-winit v0.37.0
+   Compiling wgpu v30.0.1
+   Compiling spherecut-render v0.1.0 (/home/pat/spherecut/crates/render)
+   Compiling egui-wgpu v0.37.0
+   Compiling eframe v0.37.0
+   Compiling spherecut-export v0.1.0 (/home/pat/spherecut/crates/export)
+   Compiling spherecut-playback v0.1.0 (/home/pat/spherecut/crates/playback)
+   Compiling spherecut-agent v0.1.0 (/home/pat/spherecut/crates/agent)
+   Compiling spherecut-app v0.1.0 (/home/pat/spherecut/crates/app)
+   Compiling spherecut-cli v0.1.0 (/home/pat/spherecut/crates/cli)
+    Finished `release` profile [optimized + debuginfo] target(s) in 44.94s
+build exit 0
+== smoke off 01:33:05 locked: LockedHint=no
+2026-12-12T09:33:05.992073Z  WARN arboard::platform::linux: Tried to initialize the wayland data control protocol clipboard, but failed. Falling back to the X11 clipboard protocol. The error was: Unknown error while interacting with the clipboard: A required Wayland protocol (ext-data-control, or wlr-data-control version 1) is not supported by the compositor
+2026-12-12T09:33:26.926924Z ERROR pulseaudio::client::reactor: Reactor error: Client disconnected
+wall 21.16 s
+exit 0
+== smoke lock 01:33:26 locked: LockedHint=no
+2026-12-12T09:33:27.178079Z  WARN arboard::platform::linux: Tried to initialize the wayland data control protocol clipboard, but failed. Falling back to the X11 clipboard protocol. The error was: Unknown error while interacting with the clipboard: A required Wayland protocol (ext-data-control, or wlr-data-control version 1) is not supported by the compositor
+2026-12-12T09:33:48.261420Z ERROR pulseaudio::client::reactor: Reactor error: Client disconnected
+wall 21.32 s
+exit 0
+== smoke follow 01:33:48 locked: LockedHint=no
+2026-12-12T09:33:48.497291Z  WARN arboard::platform::linux: Tried to initialize the wayland data control protocol clipboard, but failed. Falling back to the X11 clipboard protocol. The error was: Unknown error while interacting with the clipboard: A required Wayland protocol (ext-data-control, or wlr-data-control version 1) is not supported by the compositor
+2026-12-12T09:34:09.609710Z ERROR pulseaudio::client::reactor: Reactor error: Client disconnected
+wall 21.35 s
+exit 0
+== telemetry 008 01:34:09
+exit 0
+== telemetry 009 01:34:09
+exit 0
+== probe 01:34:10
+exit 0
+DONE
