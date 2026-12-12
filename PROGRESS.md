@@ -1,6 +1,6 @@
 # Progress
 
-Updated 2026-12-12, two of the lock suite's three older flakes found to be the tests' and fixed there, nine slow tests moved to the before-merge set for a slower box, and the window's 360 codec left at HEVC until Pat's upload (below, "The lock suite's flakes and the everyday total"). Before that, 2026-12-11, a dry run of 0.1's edit on clip 8, flat and 360 files made with the agents' tools and `spherecut render` and checked against YouTube's pages, two of the agents' words fixed on the way, and Pat's steps for the real run written (`docs/first-edit.md`; below, "The 0.1 dry run"). Before that the same day, the follow-ups to odin's rows: rung 4 and rung 5 on hardware held to lavapipe by one rule across driver families, and H7's CLI and agents files compared by their pictures, the export's rate cap kept (D86, below, "The follow-ups to odin's rows"). Before that the same day, M4.7 to M4.9 merged to main from `m4/app` (the Stabilize pane, telemetry, ambiX turned; below, "M4.7 and M4.8" and "M4.9"), after main (336c4f4) was merged into it. Before that, the playback liveness slice: the lock tests' start wait fixed (two engine bugs), the steps that "never landed" ruled the tests', and never_blocks' first-pass failures traced to a starved lavapipe (D85, below, "The playback liveness slice"). Before that the same day, the tiering slice: Tier 1 held to one total on the everyday check, its slowest tests run before merges (D84, below, "Tier 1 by cost"). Before that, 2026-12-10, at the restart: Pat's choices of 2026-12-10 (D82), odin's owed rows (PR #42) and AMD's VA-API encoders left alone (D81), and M3.11, M3.13, M3.16, M3.15 and M3.14 merged with what odin couldn't measure owed (below, "The restart"): where each milestone stands and what it waits on is the Status table below, and the update notes this line used to carry are under "History", at the end. Milestone criteria are in `PLAN.md`;
+Updated 2026-12-12, two of the lock suite's three older flakes found to be the tests' and fixed there, nine slow tests moved to the before-merge set for a slower box, the window's 360 codec left at HEVC until Pat's upload, and the window's own 8K export run on the box and passing YouTube's 360 check (below, "The lock suite's flakes and the everyday total"). Before that, 2026-12-11, a dry run of 0.1's edit on clip 8, flat and 360 files made with the agents' tools and `spherecut render` and checked against YouTube's pages, two of the agents' words fixed on the way, and Pat's steps for the real run written (`docs/first-edit.md`; below, "The 0.1 dry run"). Before that the same day, the follow-ups to odin's rows: rung 4 and rung 5 on hardware held to lavapipe by one rule across driver families, and H7's CLI and agents files compared by their pictures, the export's rate cap kept (D86, below, "The follow-ups to odin's rows"). Before that the same day, M4.7 to M4.9 merged to main from `m4/app` (the Stabilize pane, telemetry, ambiX turned; below, "M4.7 and M4.8" and "M4.9"), after main (336c4f4) was merged into it. Before that, the playback liveness slice: the lock tests' start wait fixed (two engine bugs), the steps that "never landed" ruled the tests', and never_blocks' first-pass failures traced to a starved lavapipe (D85, below, "The playback liveness slice"). Before that the same day, the tiering slice: Tier 1 held to one total on the everyday check, its slowest tests run before merges (D84, below, "Tier 1 by cost"). Before that, 2026-12-10, at the restart: Pat's choices of 2026-12-10 (D82), odin's owed rows (PR #42) and AMD's VA-API encoders left alone (D81), and M3.11, M3.13, M3.16, M3.15 and M3.14 merged with what odin couldn't measure owed (below, "The restart"): where each milestone stands and what it waits on is the Status table below, and the update notes this line used to carry are under "History", at the end. Milestone criteria are in `PLAN.md`;
 decisions and their reasons in `DECISIONS.md`.
 
 ## Status
@@ -8652,8 +8652,9 @@ project's held keys after a trim of its start, and now names only keys
 no time in the trim reads; and `set_output`'s entry now says an equirect
 output needs an `orientation`. Still open for 0.1: the provisional
 geometry (M3.12), the stand at the nadir (M3.20), the sphere's default
-width of 3840 where the X5's 8K holds 7680, and the window's path, which
-runs on odin. The run, its numbers and these points:
+width of 3840 where the X5's 8K holds 7680, and the window's path, whose
+export ran on the box the next day (below, "The lock suite's flakes and
+the everyday total") and whose clicks are Pat's on odin. The run, its numbers and these points:
 `docs/research/v01-dry-run-2026-12.md`. A second of the clip rendered
 at 7680 passed `youtube_360` in H.264 and in HEVC; Pat's steps for the
 real run, in the window, at 7680 in H.264, are `docs/first-edit.md`.
@@ -8707,6 +8708,17 @@ players' hardware decoders can't play, and clip 8's HEVC second was half
 the H.264 one's size; `docs/first-edit.md` has Pat set H.264 for
 YouTube. It is looked at again once Pat's upload shows how YouTube takes
 an 8K H.264 file.
+
+**The window's own export ran here.** Under a virtual display, at
+879c960, the app's smoke harness played clip 8 stitched to its end and
+exported its two seconds at 360 7680 through the window's export, in
+the window's HEVC (libx265, no VA-API here): 60 frames in 192 s, and
+`check` with `youtube_360` passed. Two things in Pat's steps
+(`docs/first-edit.md`) were corrected: `check`'s verdict is
+`"pass": true` in its `result`, not the call's top-level `"ok": true`,
+which a failing file prints too; and the notice at the end of an 8K
+H.264 export warns about level 6, which the steps now say to expect
+(`docs/research/v01-dry-run-2026-12.md`, "The window's path").
 
 ## Agent integration (track A): how it got here
 

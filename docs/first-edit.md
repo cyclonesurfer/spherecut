@@ -43,11 +43,18 @@ the run is for.*
    odin that is software, D81), Audio Copy and Range the trim. Give it
    a name (the folder is shown under it) and Start. It goes fastest
    with the viewer paused. At 7680 an H.264 file runs to about 1.8 GB a
-   minute at most (its rate cap, 240 Mb/s).
+   minute at most (its rate cap, 240 Mb/s). The notice at the end may
+   say that H.264 at this size needs level 6 and that HEVC plays more
+   widely: that is about playing the file itself on other devices, so
+   keep the H.264 file for the upload (if YouTube refuses it, export
+   again in HEVC and say so).
 
 On 2026-12-11 the cloud box rendered a second of clip 8 at 7680 in
 both codecs: each passed the check below, H.264 at level 6.1 and HEVC
-at about two thirds of the size, with `check` advising H.264.
+at about two thirds of the size, with `check` advising H.264. On
+2026-12-12 the window's own export ran there too, under a virtual
+display: two seconds of clip 8, stitched, at 360 7680 in the window's
+HEVC, passed the same check.
 
 ## Check the file
 
@@ -57,7 +64,9 @@ In the file's folder:
 spherecut call check '{"file": "NAME.mp4", "target": "youtube_360"}'
 ```
 
-It should print `"ok": true` with all eight rules passed.
+Look for `"pass": true` in its `result`, with each of the eight rules
+`"ok": true`. The `"ok": true` at the top only says the check ran: a
+file that fails it prints that too.
 
 ## Upload
 
