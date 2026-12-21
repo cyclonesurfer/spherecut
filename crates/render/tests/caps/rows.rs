@@ -16,6 +16,7 @@ use glam::DVec3;
 use serde_json::{Value, json};
 use spherecut_core::project::file::{fnv1a64, head_hash};
 use spherecut_core::project::{Cap, CapMode, Caps, Fingerprint};
+use spherecut_render::AdapterChoice;
 use spherecut_render::caps::{CapsSpec, MediaCaps};
 use spherecut_render::project::SourceRef;
 use spherecut_render::readback::{f16_to_f32, read_texture};
@@ -29,16 +30,16 @@ use spherecut_synth::{
     Pattern, RgbImage, capped_color, capped_uv, color, glyph_layout, glyph_rgba, render_equirect,
     render_view_with,
 };
-use spherecut_testkit::bless;
 use spherecut_testkit::control::{above, must_fail};
+use spherecut_testkit::{bench, bless, tier2};
 
 use super::common::rung1::{self, Pair, UNIT, both, ready, whole_view, x5};
-use super::common::{Frame, Kind, frame, gpu};
+use super::common::{Frame, Kind, frame, gpu, hardware_gpu, hardware_gpus};
 use super::{
-    CPU_FLOOR_DB, CPU_MARGIN_DB, CPU_MAX_CHANNEL, FLOOR_DROP_DB, IDEAL_MARGIN_DB, LOWER, Mode,
-    OTHER_MAX_LSB, OTHER_PAST_LSB, OTHER_PIXELS_PAST, PairSource, Row, Run, Source, UPDATE,
-    diff_dir_beside, ideal_dir_in, limited709, max_diff, pair_geometry, psnr_of, rgb_unit,
-    run_these, unit, view_about,
+    CPU_FLOOR_DB, CPU_MARGIN_DB, CPU_MAX_CHANNEL, Driver, FLOOR_DROP_DB, IDEAL_MARGIN_DB, LOWER,
+    Mode, OTHER_MAX_LSB, OTHER_PAST_LSB, OTHER_PIXELS_PAST, OTHER_STEPS, PairSource, Row, Run,
+    Source, UPDATE, diff_dir_beside, drift_in, ideal_dir_in, judge, limited709, max_diff,
+    pair_geometry, psnr_of, rgb_unit, run_these, unit, view_about,
 };
 
 /// Where the rows' manifest lives: no PNG, every picture held by
@@ -97,10 +98,101 @@ fn caps_rows() {
     run.finish();
 }
 
+/// The rows' pictures on every hardware GPU (or the one
+/// `SPHERECUT_ADAPTER` names) against the host's lavapipe by D32's
+/// other-driver rule (`drift_in` and `judge`): PSNR at least 48 dB, SSIM
+/// at least 0.995, at most 4 pixels past 4 LSB and none past 8 (M3 plan
+/// 19.2's "on RADV"). Control, on lavapipe first: the mirrored patch
+/// against the upright fails that rule by the margin that fails it on
+/// every driver the rule admits ([`mirror_fails_on_every_driver`]).
 #[test]
-#[ignore = "M3.20 unit (a)"]
+#[ignore = "tier2: needs a GPU (RADV or ANV)"]
 fn caps_on_radv() {
-    todo!()
+    tier2::require_hw_run();
+    let began = Instant::now();
+    let gpus = if AdapterChoice::from_env().is_some() {
+        vec![hardware_gpu()]
+    } else {
+        let (gpus, seen) = hardware_gpus();
+        if gpus.is_empty() {
+            tier2::skip(format!("no GPU: Vulkan lists only {}", seen.join(", ")));
+        }
+        gpus
+    };
+    let lavapipe = gpu();
+    if let Err(e) = mirror_fails_on_every_driver(lavapipe) {
+        panic!("the mirrored patch, the control each GPU must fail, could pass on lavapipe: {e}");
+    }
+    let pictures = radv_pictures();
+    let mut renderer = StillRenderer::new(lavapipe);
+    let theirs: Vec<Image> = pictures
+        .iter()
+        .map(|(_, entry, caps, k)| still(&mut renderer, lavapipe, *entry, caps, *k).unwrap())
+        .collect();
+    let mut failures = Vec::new();
+    for g in &gpus {
+        let name = Driver::of(g).describe();
+        let mut renderer = StillRenderer::new(g);
+        let mut worst = (f64::INFINITY, 0.0f64);
+        for ((what, entry, caps, k), want) in pictures.iter().zip(&theirs) {
+            let got = match still(&mut renderer, g, *entry, caps, *k) {
+                Ok(got) => got,
+                Err(e) => {
+                    failures.push(format!("{what} on {name}: {e}"));
+                    continue;
+                }
+            };
+            match drift_in(&got, want, OTHER_STEPS) {
+                Ok(d) => {
+                    worst = (worst.0.min(d.psnr), worst.1.max(d.max_lsb));
+                    if let Err(e) = judge(&d, false) {
+                        failures.push(format!("{what} on {name} against lavapipe: {e}"));
+                    }
+                }
+                Err(e) => failures.push(format!("{what} on {name}: {e}")),
+            }
+        }
+        bench::note(format!(
+            "caps_on_radv on {name}: {} pictures against lavapipe, worst PSNR {:.2} dB, most \
+             {:.0} LSB off",
+            pictures.len(),
+            worst.0,
+            worst.1
+        ));
+    }
+    bench::note(format!(
+        "caps_on_radv ran in {:.1} s",
+        began.elapsed().as_secs_f64()
+    ));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The rows' main pictures, as `caps_on_radv` draws them on each GPU: each
+/// fill at its pole and the glyph at both poles, upright and turned 90°,
+/// on both entry points, by what, entry point, caps and whole view.
+fn radv_pictures() -> Vec<(String, Entry, Caps, usize)> {
+    let mut out = Vec::new();
+    for entry in Entry::BOTH {
+        for (pole, p) in POLE_NAME.into_iter().enumerate() {
+            let k = POLE_VIEW[pole];
+            let e = entry.name();
+            out.push((
+                format!("{p}_fill {e}"),
+                entry,
+                fill_at(pole, RING_DEG, EDGE_DEG),
+                k,
+            ));
+            for rotation in IDEAL_TURNS {
+                out.push((
+                    format!("nadir_patch {e} {p} at {rotation:.0}°"),
+                    entry,
+                    patch_both(Glyph::Upright, EDGE_DEG, rotation),
+                    k,
+                ));
+            }
+        }
+    }
+    out
 }
 
 #[test]

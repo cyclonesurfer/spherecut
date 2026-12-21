@@ -19,7 +19,10 @@ mod common;
 
 use common::rig::sphere_rig;
 use common::{Frame, Kind, Rng, gpu, lavapipe_unorm8, radv_unorm8, unrounded_mip_mean};
+use spherecut_core::project::file::head_hash;
+use spherecut_core::project::{Cap, CapMode, Caps, Fingerprint};
 use spherecut_core::video::{ChromaSiting, Matrix, Range, SampleBytes};
+use spherecut_render::caps::{CapsSpec, MediaCaps, patch_png};
 use spherecut_render::plane::full_chain;
 use spherecut_render::readback::{f16_to_f32, read_texture, round_f16};
 use spherecut_render::upload::EightBitMips;
@@ -32,7 +35,7 @@ use spherecut_render::{
 use spherecut_sphere::perspective::{Lens, Projection};
 use spherecut_synth::lens::{x5_like, x5_like_planted};
 use spherecut_synth::rung::{FRONT_TRACK, far, whole_view};
-use spherecut_synth::{Pattern, render_equirect};
+use spherecut_synth::{Pattern, glyph_rgba, render_equirect};
 use spherecut_testkit::bench;
 use spherecut_testkit::control::must_fail;
 
@@ -1731,7 +1734,10 @@ const PROJECT_BASELINE_MS: [f64; 2] = [0.22, 0.77];
 /// with the equirect frame (`fs_project`) beside it, each a run's mean
 /// of `plan.passes` passes, recorded as the median and range of
 /// `plan.runs` runs after one to warm up (D20); `plan.frames` is
-/// unused. With `verdict`, P-SHADE's: the stitch within 0.8 ms at the
+/// unused. Beside them, the stitch looking down (`whole_view(3)`) with a
+/// 35° nadir fill and with a 35° nadir patch of synth's glyph (M3.20's
+/// caps, [`caps_cases`]), recorded at each output and never part of the
+/// verdict. With `verdict`, P-SHADE's: the stitch within 0.8 ms at the
 /// first output and 2.0 ms at the second passes, and a miss names the
 /// plan's redirect, which isn't built.
 fn stitch_bench(gpu: &Gpu, plan: &BenchPlan, verdict: bool) {
@@ -1766,11 +1772,14 @@ fn stitch_bench(gpu: &Gpu, plan: &BenchPlan, verdict: bool) {
     };
     let seam = whole_view(0);
     let view = ViewParams::new(seam.turn, seam.lens.unwrap());
+    let down = whole_view(3);
+    let down = ViewParams::new(down.turn, down.lens.unwrap());
+    let cases = caps_cases(gpu);
     let projector = Projector::new(gpu);
     let mut stitched = Vec::new();
     for &size in &plan.outputs {
         let target = LinearTarget::new(gpu, size).unwrap();
-        let time = |source: SourceRef<'_>| -> Vec<Option<f64>> {
+        let time_at = |source: SourceRef<'_>, view: &ViewParams| -> Vec<Option<f64>> {
             (0..=plan.runs)
                 .map(|_| {
                     gpu_pass_ms(gpu, plan.passes, |enc, t| {
@@ -1778,7 +1787,7 @@ fn stitch_bench(gpu: &Gpu, plan: &BenchPlan, verdict: bool) {
                             .record(
                                 enc,
                                 source,
-                                &view,
+                                view,
                                 &target,
                                 Filter::Isotropic,
                                 DebugMode::Off,
@@ -1790,7 +1799,25 @@ fn stitch_bench(gpu: &Gpu, plan: &BenchPlan, verdict: bool) {
                 .skip(1)
                 .collect()
         };
+        let time = |source: SourceRef<'_>| time_at(source, &view);
         let (with_pair, with_flat) = (time(pair), time(SourceRef::Equirect(&flat)));
+        for (what, caps) in &cases {
+            let capped = SourceRef::Rig {
+                lenses: slots.each_ref(),
+                rig: &uniform,
+                caps: Some(caps),
+            };
+            record_or_not(
+                &format!(
+                    "stitch {} 8-bit NV12 pair with {what}, rectilinear 90° looking down to {}: GPU",
+                    tag(plan.pair),
+                    tag(size)
+                ),
+                &time_at(capped, &down),
+                "ms",
+                no_timer,
+            );
+        }
         let on = format!("rectilinear 90° on the +X seam to {}: GPU", tag(size));
         record_or_not(
             &format!("stitch {} 8-bit NV12 pair, {on}", tag(plan.pair)),
@@ -1876,10 +1903,120 @@ fn stitch_bench_smoke() {
     );
 }
 
+/// The stitch bench's caps cases (M3.20): a 35° nadir fill, and a 35°
+/// nadir patch of synth's glyph made as the caps' rows make it (a PNG
+/// written at run time to the target's scratch and loaded), each with a
+/// 2° edge, as a media's caps on `gpu`.
+fn caps_cases(gpu: &Gpu) -> [(&'static str, MediaCaps); 2] {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("stitch-bench-caps");
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = patch_png(256, 256, &glyph_rgba(256)).unwrap();
+    let path = dir.join(format!("glyph-{}.png", std::process::id()));
+    std::fs::write(&path, &png).unwrap();
+    let fingerprint = Fingerprint {
+        bytes: png.len() as u64,
+        head: head_hash(&path).unwrap(),
+    };
+    let nadir = |mode| Caps {
+        nadir: Some(Box::new(Cap {
+            mode,
+            cap_deg: 35.0,
+            edge_deg: 2.0,
+            rotation_deg: 0.0,
+        })),
+        zenith: None,
+    };
+    let fill = nadir(CapMode::Fill { ring_deg: 2.0 });
+    let patch = nadir(CapMode::Patch {
+        path: path.clone(),
+        fingerprint,
+    });
+    let made = |caps: &Caps| {
+        let spec = CapsSpec::load(caps, |_, p| p.to_path_buf()).unwrap();
+        MediaCaps::new(gpu, &spec).unwrap()
+    };
+    let cases = [
+        ("a 35° nadir fill", made(&fill)),
+        ("a 35° nadir patch", made(&patch)),
+    ];
+    let _ = std::fs::remove_file(&path);
+    cases
+}
+
+/// The stitch bench's caps cases drawn at 256² on lavapipe, looking down
+/// on a small noise pair under the X5-like rig: each one's pixels inside
+/// the cap (within 30° of the nadir, the view's middle 148²) differ from
+/// the stitch with no caps.
+///
+/// Control: the same comparison of the stitch with no caps against
+/// itself finds no difference.
 #[test]
-#[ignore = "M3.20 unit (a)"]
 fn the_stitch_bench_draws_its_caps_cases() {
-    todo!()
+    let gpu = gpu();
+    let lenses = [7, 8].map(|seed| pooled(noise(Kind::Nv12, (320, 320), 0, seed)));
+    let mut uploader = Uploader::new(gpu);
+    let slots = lenses.each_ref().map(|f| {
+        let slot = GpuFrame::new(gpu, &SlotShape::of(&f.layout, f.size).unwrap()).unwrap();
+        uploader.upload(gpu, f, &slot).unwrap();
+        slot
+    });
+    let x5 = sphere_rig(
+        &x5_like(),
+        &x5_like_planted(),
+        &far(),
+        FRONT_TRACK,
+        [320; 2],
+    )
+    .unwrap();
+    let uniform = rig::pack(&x5, slots.each_ref().map(SlotGeom::of), [[1.0; 3]; 2]).unwrap();
+    let down = whole_view(3);
+    let view = ViewParams::new(down.turn, down.lens.unwrap());
+    let projector = Projector::new(gpu);
+    let draw = |caps: Option<&MediaCaps>| {
+        let target = LinearTarget::new(gpu, (256, 256)).unwrap();
+        let source = SourceRef::Rig {
+            lenses: slots.each_ref(),
+            rig: &uniform,
+            caps,
+        };
+        let mut enc = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        projector
+            .record(
+                &mut enc,
+                source,
+                &view,
+                &target,
+                Filter::Isotropic,
+                DebugMode::Off,
+                None,
+            )
+            .unwrap();
+        gpu.queue.submit([enc.finish()]);
+        read_texture(gpu, target.texture(), 0).unwrap().data
+    };
+    // 30° off the nadir is tan 30° / tan 45° of the half side, 74 px.
+    let differing = |a: &[u8], b: &[u8]| {
+        let texel = a.len() / (256 * 256);
+        (54..202usize)
+            .flat_map(|y| (54..202usize).map(move |x| (y * 256 + x) * texel))
+            .filter(|&i| a[i..i + texel] != b[i..i + texel])
+            .count()
+    };
+    let off = draw(None);
+    for (what, caps) in &caps_cases(gpu) {
+        let n = differing(&draw(Some(caps)), &off);
+        assert!(
+            n > 0,
+            "{what}: no pixel inside the cap differs from no caps"
+        );
+        eprintln!("{what}: {n} of {} pixels inside the cap differ", 148 * 148);
+    }
+    must_fail(
+        "no caps against no caps differs",
+        differing(&draw(None), &off) > 0,
+    );
 }
 
 /// P-SHADE (M3 plan 4.3): the projection pass's GPU time stitched

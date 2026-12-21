@@ -47,6 +47,8 @@ fn every_pipeline_builds() {
         for filter in Filter::ALL {
             for debug in DebugMode::ALL {
                 p.prepare(filter, debug);
+                // An equirect frame with its media's caps (M3.20).
+                p.prepare_caps(filter, debug);
             }
             // A lens pair's stitch in each of its modes, and its strips
             // (M3 plan 10.1).
@@ -331,10 +333,68 @@ fn fs_project_holds_no_rig_global() {
     );
 }
 
+/// Refuses `used` unless it is an equirect frame's with its caps: the
+/// view (group 0, binding 0), the source (1, 0), the sampler and the caps
+/// (2, 0 to 2), and neither the rig (0, 1) nor lens B's slot (group 3).
+fn caps_bindings_alone(used: &[(u32, u32)]) -> Result<(), String> {
+    let missing: Vec<_> = [(0, 0), (1, 0), (2, 0), (2, 1), (2, 2)]
+        .into_iter()
+        .filter(|b| !used.contains(b))
+        .collect();
+    let pair: Vec<_> = used
+        .iter()
+        .filter(|&&(g, b)| (g, b) == (0, 1) || g == 3)
+        .collect();
+    match (missing.as_slice(), pair.as_slice()) {
+        ([], []) => Ok(()),
+        _ => Err(format!(
+            "lacks {missing:?} and uses a lens pair's bindings {pair:?}"
+        )),
+    }
+}
+
+/// `fs_project_caps` uses the view, the source, the sampler and the
+/// caps, and none of a lens pair's own bindings (M3 plan 10.1, 18.3): its
+/// pipelines' layout is `fs_project`'s with the caps' group 2.
+///
+/// Control: `fs_rig`'s entry point uses the rig and lens B's slot.
 #[test]
-#[ignore = "M3.20 unit (a)"]
 fn fs_project_caps_holds_no_pair_global() {
-    todo!()
+    let used = globals_of("fs_project_caps");
+    caps_bindings_alone(&used).unwrap_or_else(|e| panic!("fs_project_caps: {e}: {used:?}"));
+    let e = must_fail(
+        "fs_rig's globals",
+        caps_bindings_alone(&globals_of("fs_rig")),
+    );
+    assert_eq!(
+        e,
+        "lacks [] and uses a lens pair's bindings [(0, 1), (3, 0), (3, 1), (3, 2), (3, 3)]"
+    );
+}
+
+/// The first capped draw's pipelines built on lavapipe, each by a fresh
+/// projector, three times: `fs_project_caps` at both filters and `fs_rig`
+/// (whose step the caps joined) at both, printed for the window's facts
+/// (the window unit's first capped draw). Nothing is held: the
+/// figures are the driver's.
+#[test]
+fn the_first_capped_pipelines_build_in() {
+    let gpu = gpu();
+    for run in 1..=3 {
+        for filter in Filter::ALL {
+            let p = Projector::new(gpu);
+            let t = std::time::Instant::now();
+            validated("fs_project_caps", || p.prepare_caps(filter, DebugMode::Off));
+            let caps = t.elapsed();
+            let t = std::time::Instant::now();
+            validated("fs_rig", || p.prepare_rig(filter, DebugMode::Off));
+            eprintln!(
+                "capped pipelines, run {run}, {filter:?}: fs_project_caps {:.1} ms, fs_rig {:.1} ms",
+                caps.as_secs_f64() * 1e3,
+                t.elapsed().as_secs_f64() * 1e3
+            );
+        }
+    }
 }
 
 /// Writes `w`×`h` texels of `format` with a pattern, and reads them back.
