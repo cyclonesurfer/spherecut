@@ -734,6 +734,29 @@ impl LinearTarget {
     }
 }
 
+/// The projection's samplers, by whether U wraps and whether they are
+/// anisotropic: linear in every filter, V clamped, U repeated or
+/// clamped. [`Projector::new`] and [`crate::caps::MediaCaps::new`] make
+/// theirs from it, so that a media's caps groups sample as the
+/// projector's own.
+pub(crate) fn sampler_descriptor(wrap: bool, aniso: bool) -> wgpu::SamplerDescriptor<'static> {
+    wgpu::SamplerDescriptor {
+        label: Some("projection"),
+        address_mode_u: if wrap {
+            wgpu::AddressMode::Repeat
+        } else {
+            wgpu::AddressMode::ClampToEdge
+        },
+        address_mode_v: wgpu::AddressMode::ClampToEdge,
+        address_mode_w: wgpu::AddressMode::ClampToEdge,
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        mipmap_filter: wgpu::MipmapFilterMode::Linear,
+        anisotropy_clamp: if aniso { 16 } else { 1 },
+        ..Default::default()
+    }
+}
+
 /// The projection's pipelines, one per [`Filter`], [`DebugMode`], pass
 /// and [`SourceKind`], built when first used, and its samplers. One
 /// serves every slot and target of a device.
@@ -802,21 +825,7 @@ impl Projector {
             ..Default::default()
         });
         let sampler = |wrap: bool, aniso: bool| {
-            let s = device.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some("projection"),
-                address_mode_u: if wrap {
-                    wgpu::AddressMode::Repeat
-                } else {
-                    wgpu::AddressMode::ClampToEdge
-                },
-                address_mode_v: wgpu::AddressMode::ClampToEdge,
-                address_mode_w: wgpu::AddressMode::ClampToEdge,
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                mipmap_filter: wgpu::MipmapFilterMode::Linear,
-                anisotropy_clamp: if aniso { 16 } else { 1 },
-                ..Default::default()
-            });
+            let s = device.create_sampler(&sampler_descriptor(wrap, aniso));
             let plain = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("projection sampler"),
                 layout: &sampler_layout,
@@ -867,6 +876,13 @@ impl Projector {
     /// first draw.
     pub fn prepare(&self, filter: Filter, debug: DebugMode) {
         self.pipeline(filter, debug, Pass::Project, SourceKind::Equirect);
+    }
+
+    /// Builds a capped equirect frame's pipeline, `fs_project_caps`'s,
+    /// for `filter` and `debug`, one of [`DebugMode::ALL`], now: the first
+    /// capped draw of a media otherwise builds it.
+    pub fn prepare_caps(&self, filter: Filter, debug: DebugMode) {
+        self.pipeline(filter, debug, Pass::Project, SourceKind::EquirectCaps);
     }
 
     /// Builds the flat pass's pipeline for `filter` now.
@@ -1156,9 +1172,10 @@ impl Projector {
                 let Some([a, b]) = source.blocks() else {
                     return;
                 };
+                // A lens's picture has no seam to wrap across.
                 let caps_group = match caps {
                     None => &self.caps_off[0][aniso],
-                    Some(_) => todo!("M3.20 unit (a)"),
+                    Some(caps) => &caps.groups[0][aniso],
                 };
                 let groups = [&target.rig_group, &a.bind_group, caps_group];
                 self.draw_groups(
@@ -1171,7 +1188,15 @@ impl Projector {
                     rows,
                 );
             }
-            SourceRef::EquirectCaps { .. } => todo!("M3.20 unit (a)"),
+            SourceRef::EquirectCaps { slot, caps } => {
+                let wraps = slot.wraps.load(Ordering::Acquire);
+                let groups = [
+                    &target.view_group,
+                    &slot.bind_group,
+                    &caps.groups[usize::from(wraps)][aniso],
+                ];
+                self.draw_groups(enc, target, pipeline, groups, None, timers, rows);
+            }
         }
     }
 

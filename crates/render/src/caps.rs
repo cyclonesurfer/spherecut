@@ -600,6 +600,22 @@ impl CapsSpec {
     pub fn key(&self) -> u64 {
         self.key
     }
+
+    /// The caps it was made of.
+    pub(crate) fn made_of(&self) -> &Caps {
+        &self.made_of
+    }
+
+    /// Differs whenever the layers do, the numbers aside: a renderer whose
+    /// media's caps hold the same layers and [fit](MediaCaps::fits) new
+    /// caps writes their uniform alone.
+    pub(crate) fn layers_key(&self) -> u64 {
+        let mut bytes = Vec::with_capacity(8 * self.layers.len());
+        for layer in &self.layers {
+            bytes.extend_from_slice(&layer.fnv.to_le_bytes());
+        }
+        fnv1a64(&bytes)
+    }
 }
 
 /// A media's caps on the GPU (M3 plan 10.2, D66): the caps uniform's
@@ -623,6 +639,11 @@ pub struct MediaCaps {
     made_of: Caps,
     /// Its spec's key.
     key: u64,
+    /// Each pole's patch's place in the cap texture, by pole, for
+    /// [`MediaCaps::update`]'s uniform.
+    shapes: [Option<PatchShape>; 2],
+    /// Its spec's [`CapsSpec::layers_key`].
+    layers_key: u64,
 }
 
 impl std::fmt::Debug for MediaCaps {
@@ -634,6 +655,8 @@ impl std::fmt::Debug for MediaCaps {
             .field("groups", &self.groups)
             .field("made_of", &self.made_of)
             .field("key", &self.key)
+            .field("shapes", &self.shapes)
+            .field("layers_key", &self.layers_key)
             .finish()
     }
 }
@@ -642,23 +665,184 @@ impl MediaCaps {
     /// Makes a media's caps on `gpu` from `spec`. It stages its texture and
     /// buffer writes on the queue and submits nothing, so a window job
     /// never meets D41's submit gate.
-    #[expect(unused_variables, reason = "M3.20 unit (a) writes the body")]
     pub fn new(gpu: &Gpu, spec: &CapsSpec) -> Result<MediaCaps, RenderError> {
-        todo!("M3.20 unit (a)")
+        gpu.check()?;
+        let device = &gpu.device;
+        let scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let layout = crate::layouts::sampler_caps(device);
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("caps"),
+            size: size_of::<CapsUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        gpu.queue
+            .write_buffer(&buffer, 0, bytemuck::bytes_of(&spec.uniform));
+        // With no patch, one transparent texel, as the projector's caps-off
+        // groups bind.
+        let clear = [Patch::with_chain(1, vec![0; 4])];
+        let layers: Vec<&Patch> = if spec.layers.is_empty() {
+            clear.iter().collect()
+        } else {
+            spec.layers.iter().map(|p| &**p).collect()
+        };
+        let side = layers[0].side;
+        let levels = layers[0].levels.len() as u32;
+        if let Some(odd) = layers
+            .iter()
+            .find(|p| p.side != side || p.levels.len() as u32 != levels)
+        {
+            return Err(RenderError::Invalid(format!(
+                "a {}-texel patch of {} levels beside a {side}-texel one of {levels}",
+                odd.side,
+                odd.levels.len()
+            )));
+        }
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("caps"),
+            size: wgpu::Extent3d {
+                width: side,
+                height: side,
+                depth_or_array_layers: layers.len() as u32,
+            },
+            mip_level_count: levels,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        for (z, patch) in layers.iter().enumerate() {
+            for (l, texels) in patch.levels.iter().enumerate() {
+                let s = (side >> l).max(1);
+                gpu.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &texture,
+                        mip_level: l as u32,
+                        origin: wgpu::Origin3d {
+                            x: 0,
+                            y: 0,
+                            z: z as u32,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    bytemuck::cast_slice(texels),
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(s * 8),
+                        rows_per_image: Some(s),
+                    },
+                    wgpu::Extent3d {
+                        width: s,
+                        height: s,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+        }
+        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("caps"),
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        let group = |wrap: bool, aniso: bool| {
+            let sampler = device.create_sampler(&crate::project::sampler_descriptor(wrap, aniso));
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("projection sampler, caps"),
+                layout: &layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::Sampler(&sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                ],
+            })
+        };
+        let groups = [
+            [group(false, false), group(false, true)],
+            [group(true, false), group(true, true)],
+        ];
+        if pollster::block_on(scope.pop()).is_some() {
+            return Err(RenderError::OutOfMemory("a media's caps"));
+        }
+        let shapes = std::array::from_fn(|i| {
+            let pole = spec.uniform.pole[i];
+            (pole.mode[0] == 2).then_some(PatchShape {
+                layer: pole.shape[0] as u32,
+                levels: pole.shape[1] as u32,
+                side: pole.shape[2] as u32,
+            })
+        });
+        Ok(MediaCaps {
+            buffer,
+            texture,
+            view,
+            groups,
+            made_of: spec.made_of.clone(),
+            key: spec.key,
+            shapes,
+            layers_key: spec.layers_key(),
+        })
     }
 
     /// Whether `caps` has the same kinds, paths and fingerprints as the
     /// caps these were made of, the numbers alone differing.
-    #[expect(unused_variables, reason = "M3.20 unit (a) writes the body")]
     pub fn fits(&self, caps: &Caps) -> bool {
-        todo!("M3.20 unit (a)")
+        Pole::ALL.into_iter().all(|pole| {
+            match (
+                pole.of(&self.made_of).map(|c| &c.mode),
+                pole.of(caps).map(|c| &c.mode),
+            ) {
+                (None, None) => true,
+                (Some(CapMode::Fill { .. }), Some(CapMode::Fill { .. })) => true,
+                (
+                    Some(CapMode::Patch {
+                        path: a,
+                        fingerprint: fa,
+                    }),
+                    Some(CapMode::Patch {
+                        path: b,
+                        fingerprint: fb,
+                    }),
+                ) => a == b && fa == fb,
+                _ => false,
+            }
+        })
     }
 
     /// Writes a numbers-only change into the buffer, reading no file;
     /// `Invalid` for caps that don't [`fit`](MediaCaps::fits).
-    #[expect(unused_variables, reason = "M3.20 unit (a) writes the body")]
     pub fn update(&self, gpu: &Gpu, caps: &Caps) -> Result<(), RenderError> {
-        todo!("M3.20 unit (a)")
+        if !self.fits(caps) {
+            return Err(RenderError::Invalid(
+                "the caps changed more than their numbers: their media's caps have to be made again"
+                    .into(),
+            ));
+        }
+        let uniform = pack(caps, self.shapes)?;
+        gpu.queue
+            .write_buffer(&self.buffer, 0, bytemuck::bytes_of(&uniform));
+        Ok(())
+    }
+
+    /// Its spec's [`CapsSpec::layers_key`].
+    pub(crate) fn layers_key(&self) -> u64 {
+        self.layers_key
+    }
+
+    /// Takes `spec`'s caps and key after [`update`](MediaCaps::update)
+    /// wrote its uniform.
+    pub(crate) fn rekey(&mut self, spec: &CapsSpec) {
+        self.made_of = spec.made_of.clone();
+        self.key = spec.key;
     }
 
     /// Its spec's key.

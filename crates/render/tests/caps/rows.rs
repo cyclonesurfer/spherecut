@@ -8,11 +8,25 @@
 //! `dfish/rung2.rs` is.
 //!
 
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
 use glam::DVec3;
-use spherecut_core::project::{Cap, CapMode, Caps};
+use spherecut_core::project::file::head_hash;
+use spherecut_core::project::{Cap, CapMode, Caps, Fingerprint};
+use spherecut_render::caps::{CapsSpec, MediaCaps};
+use spherecut_render::project::SourceRef;
+use spherecut_render::readback::{f16_to_f32, read_texture};
 use spherecut_render::reference::CapsRef;
-use spherecut_synth::capped_uv;
+use spherecut_render::{
+    DebugMode, Filter, GpuFrame, LinearTarget, Projector, SlotShape, StillOptions, StillRenderer,
+    Uploader, ViewParams,
+};
+use spherecut_synth::{Pattern, RgbImage, capped_uv, glyph_rgba, render_equirect};
 use spherecut_testkit::control::must_fail;
+
+use crate::common::rung1::whole_view;
+use crate::common::{Frame, Kind, frame, gpu};
 
 #[test]
 #[ignore = "M3.20 unit (a)"]
@@ -27,21 +41,259 @@ fn caps_on_radv() {
 }
 
 #[test]
-#[ignore = "M3.20 unit (a)"]
 fn set_caps_none_draws_as_a_fresh_renderer() {
-    todo!()
+    let gpu = gpu();
+    let (path, fingerprint) = glyph_file();
+    let patch = CapMode::Patch {
+        path: path.clone(),
+        fingerprint: fingerprint.clone(),
+    };
+    let caps = nadir(patch, 20.0, 2.0, 0.0);
+    let spec = CapsSpec::load(&caps, |_, p| p.to_path_buf()).unwrap();
+    let (down, size) = whole_view(3);
+    let (up, _) = whole_view(2);
+    let opts = StillOptions::default();
+    let f = tripod_frame();
+    let mut used = StillRenderer::new(gpu);
+    used.set_caps(gpu, Some(&spec)).unwrap();
+    used.set_caps(gpu, Some(&spec)).unwrap();
+    assert_eq!(used.caps_remade(), 1, "one key, one MediaCaps");
+    // A numbers-only change writes the uniform alone.
+    let turned = CapsSpec::load(&nadir_turned(&caps, 90.0), |_, p| p.to_path_buf()).unwrap();
+    used.set_caps(gpu, Some(&turned)).unwrap();
+    assert_eq!(used.caps_remade(), 1, "a turn makes no MediaCaps");
+    used.set_caps(gpu, Some(&spec)).unwrap();
+    let _a = used.render(gpu, f, &up, size, &opts).unwrap();
+    let held = used.render(gpu, f, &down, size, &opts).unwrap();
+    used.set_caps(gpu, None).unwrap();
+    let b = used.render(gpu, f, &down, size, &opts).unwrap();
+    let fresh = StillRenderer::new(gpu)
+        .render(gpu, f, &down, size, &opts)
+        .unwrap();
+    assert!(
+        b == fresh,
+        "after set_caps(None), a renderer draws as a fresh one"
+    );
+    // Control: without the set_caps(None), the cap is drawn.
+    must_fail("the caps kept", held == fresh);
 }
 
 #[test]
-#[ignore = "M3.20 unit (a)"]
 fn fs_project_caps_with_both_poles_off_draws_fs_projects_bytes() {
-    todo!()
+    let gpu = gpu();
+    let projector = Projector::new(gpu);
+    let slot = tripod_slot();
+    let off = CapsSpec::new(&Caps::default(), [None, None]).unwrap();
+    assert!(off.is_off());
+    let off = MediaCaps::new(gpu, &off).unwrap();
+    let fill = CapsSpec::new(
+        &nadir(CapMode::Fill { ring_deg: 2.0 }, 20.0, 2.0, 0.0),
+        [None, None],
+    );
+    let fill = MediaCaps::new(gpu, &fill.unwrap()).unwrap();
+    let (down, size) = whole_view(3);
+    for filter in [Filter::Isotropic, Filter::Anisotropic] {
+        let plain = draw(&projector, &slot, None, &down, size, filter);
+        let capped = draw(&projector, &slot, Some(&off), &down, size, filter);
+        assert!(
+            plain == capped,
+            "{filter:?}: fs_project_caps with both poles off isn't fs_project's picture"
+        );
+        // Control: a nadir fill differs inside the cap.
+        let filled = draw(&projector, &slot, Some(&fill), &down, size, filter);
+        must_fail(
+            "a nadir fill draws fs_project's picture",
+            centre(&filled, size) == centre(&plain, size),
+        );
+    }
 }
 
 #[test]
-#[ignore = "M3.20 unit (a)"]
 fn a_media_caps_made_on_another_thread_draws_its_cap() {
-    todo!()
+    let gpu = gpu();
+    let (path, fingerprint) = glyph_file();
+    let caps = Caps {
+        zenith: Some(Box::new(Cap {
+            mode: CapMode::Patch {
+                path: path.clone(),
+                fingerprint: fingerprint.clone(),
+            },
+            cap_deg: 20.0,
+            edge_deg: 2.0,
+            rotation_deg: 0.0,
+        })),
+        ..nadir(CapMode::Fill { ring_deg: 2.0 }, 20.0, 2.0, 0.0)
+    };
+    // As the window's job: loaded and made off the thread that draws.
+    let there = std::thread::spawn({
+        let caps = caps.clone();
+        move || {
+            let spec = CapsSpec::load(&caps, |_, p| p.to_path_buf()).unwrap();
+            MediaCaps::new(gpu, &spec).unwrap()
+        }
+    })
+    .join()
+    .unwrap();
+    let here =
+        MediaCaps::new(gpu, &CapsSpec::load(&caps, |_, p| p.to_path_buf()).unwrap()).unwrap();
+    assert_eq!(there.key(), here.key());
+    let projector = Projector::new(gpu);
+    let slot = tripod_slot();
+    for k in [3, 2] {
+        let (view, size) = whole_view(k);
+        let filter = Filter::Isotropic;
+        let off = draw(&projector, &slot, None, &view, size, filter);
+        let drawn = draw(&projector, &slot, Some(&there), &view, size, filter);
+        let own = draw(&projector, &slot, Some(&here), &view, size, filter);
+        assert!(
+            drawn == own,
+            "view {k}: the other thread's caps draw otherwise"
+        );
+        assert!(
+            centre(&drawn, size) != centre(&off, size),
+            "view {k}: the cap's pixels are caps off's"
+        );
+        if k == 3 {
+            // The fill hides the nadir's disc; control: the same draw
+            // with none shows it.
+            assert!(!disc_shows(&drawn, size), "the nadir fill leaves the disc");
+            must_fail("the disc hidden with no caps", !disc_shows(&off, size));
+        }
+    }
+}
+
+/// Caps with `mode` at the nadir alone, `cap_deg` wide with an edge of
+/// `edge_deg`, turned `rotation_deg`.
+fn nadir(mode: CapMode, cap_deg: f64, edge_deg: f64, rotation_deg: f64) -> Caps {
+    Caps {
+        nadir: Some(Box::new(Cap {
+            mode,
+            cap_deg,
+            edge_deg,
+            rotation_deg,
+        })),
+        zenith: None,
+    }
+}
+
+/// `caps` with the nadir turned `rotation_deg`.
+fn nadir_turned(caps: &Caps, rotation_deg: f64) -> Caps {
+    let mut caps = caps.clone();
+    if let Some(cap) = caps.nadir.as_mut() {
+        cap.rotation_deg = rotation_deg;
+    }
+    caps
+}
+
+/// synth's tripod scene, 1024 × 512, made once per binary.
+fn tripod() -> &'static RgbImage {
+    static T: OnceLock<RgbImage> = OnceLock::new();
+    T.get_or_init(|| render_equirect(Pattern::Tripod, 1024, 512, 0, 2))
+}
+
+/// The tripod scene as 8-bit limited-range NV12, BT.709.
+fn tripod_frame() -> &'static Frame {
+    static F: OnceLock<Frame> = OnceLock::new();
+    F.get_or_init(|| frame(tripod(), Kind::Nv12, crate::limited709(), 0))
+}
+
+/// [`tripod_frame`] uploaded into a slot of its own, with its mips.
+fn tripod_slot() -> GpuFrame {
+    let gpu = gpu();
+    let f = tripod_frame();
+    let shape = SlotShape::of(&f.layout, f.size).unwrap();
+    let slot = GpuFrame::new(gpu, &shape).unwrap();
+    Uploader::new(gpu).upload(gpu, f, &slot).unwrap();
+    slot
+}
+
+/// synth's glyph as a PNG in the target's scratch, written once per
+/// binary, with its fingerprint: never stored in the tree.
+fn glyph_file() -> &'static (PathBuf, Fingerprint) {
+    static G: OnceLock<(PathBuf, Fingerprint)> = OnceLock::new();
+    G.get_or_init(|| {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("caps-glyph");
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = spherecut_render::caps::patch_png(256, 256, &glyph_rgba(256)).unwrap();
+        let path = dir.join("glyph.png");
+        let part = dir.join(format!("glyph.png.{}", std::process::id()));
+        std::fs::write(&part, &png).unwrap();
+        std::fs::rename(&part, &path).unwrap();
+        let fingerprint = Fingerprint {
+            bytes: png.len() as u64,
+            head: head_hash(&path).unwrap(),
+        };
+        (path, fingerprint)
+    })
+}
+
+/// `slot` through `view` by the projector, with `caps` through
+/// `fs_project_caps` or none through `fs_project`: the linear target's
+/// f16 bytes.
+fn draw(
+    projector: &Projector,
+    slot: &GpuFrame,
+    caps: Option<&MediaCaps>,
+    view: &ViewParams,
+    size: (u32, u32),
+    filter: Filter,
+) -> Vec<u8> {
+    let gpu = gpu();
+    let target = LinearTarget::new(gpu, size).unwrap();
+    let source = match caps {
+        Some(caps) => SourceRef::EquirectCaps { slot, caps },
+        None => SourceRef::Equirect(slot),
+    };
+    let mut enc = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    projector
+        .record(
+            &mut enc,
+            source,
+            view,
+            &target,
+            filter,
+            DebugMode::Off,
+            None,
+        )
+        .unwrap();
+    gpu.queue.submit([enc.finish()]);
+    read_texture(gpu, target.texture(), 0).unwrap().data
+}
+
+/// The half side of the box at a view's middle that [`centre`] reads: 12
+/// px of a 90° view at 256², within α 7.6° of the pole, inside the
+/// tripod's 10° disc and a 20° cap.
+const CENTRE_HALF: u32 = 12;
+
+/// The linear RGB of the box at the middle of a drawn target's f16 bytes.
+fn centre(bytes: &[u8], (w, h): (u32, u32)) -> Vec<[f32; 3]> {
+    let texel = bytes.len() / (w * h) as usize;
+    let (cx, cy) = (w / 2, h / 2);
+    let mut out = Vec::new();
+    for y in cy - CENTRE_HALF..cy + CENTRE_HALF {
+        for x in cx - CENTRE_HALF..cx + CENTRE_HALF {
+            let i = (y * w + x) as usize * texel;
+            let c =
+                |k: usize| f16_to_f32(u16::from_le_bytes([bytes[i + 2 * k], bytes[i + 2 * k + 1]]));
+            out.push([c(0), c(1), c(2)]);
+        }
+    }
+    out
+}
+
+/// Whether the tripod's dark disc shows at the view's middle: its mean
+/// linear luma under 0.03, where the disc's is about 0.004 and the
+/// ground's about 0.11.
+fn disc_shows(bytes: &[u8], size: (u32, u32)) -> bool {
+    let c = centre(bytes, size);
+    let mean = c
+        .iter()
+        .map(|p| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2])
+        .sum::<f32>()
+        / c.len() as f32;
+    mean < 0.03
 }
 
 /// Caps of `mode` at both poles, `cap_deg` wide with an edge of
@@ -86,7 +338,13 @@ fn hand_built() -> [[DVec3; 5]; 2] {
 }
 
 /// The uv 18.3 gives [`hand_built`]'s directions, at rotation 0.
-const HAND_UV: [[f64; 2]; 5] = [[0.75, 0.5], [0.5, 0.75], [0.25, 0.5], [0.5, 0.25], [0.5, 0.5]];
+const HAND_UV: [[f64; 2]; 5] = [
+    [0.75, 0.5],
+    [0.5, 0.75],
+    [0.25, 0.5],
+    [0.5, 0.25],
+    [0.5, 0.5],
+];
 
 /// Whether `got` is `want` to 1e-12.
 fn near(got: [f64; 2], want: [f64; 2]) -> bool {

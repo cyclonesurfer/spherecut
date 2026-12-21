@@ -8,7 +8,7 @@ use spherecut_core::video::VideoPlanes;
 use spherecut_sphere::rig::Rig;
 
 use crate::blur::Blur;
-use crate::caps::CapsSpec;
+use crate::caps::{CapsSpec, MediaCaps};
 use crate::color::Placement;
 use crate::encode::Encoder;
 use crate::error::RenderError;
@@ -195,6 +195,11 @@ pub struct StillRenderer {
     pacing: Pacing,
     /// The last [`render_yuv`](Self::render_yuv)'s read back.
     readback: Duration,
+    /// The caps [`set_caps`](Self::set_caps) last set, on the GPU; `None`
+    /// draws none.
+    caps: Option<MediaCaps>,
+    /// How many times `set_caps` has made a [`MediaCaps`].
+    caps_made: u64,
 }
 
 /// The largest band of a view drawn in a submission of its own while
@@ -297,6 +302,8 @@ impl StillRenderer {
             staging: None,
             pacing: Pacing::default(),
             readback: Duration::ZERO,
+            caps: None,
+            caps_made: 0,
         }
     }
 
@@ -326,9 +333,34 @@ impl StillRenderer {
     /// on `gpu` here and kept until the next call, remade only when the
     /// spec's key changes. A flat render ([`StillOptions::flat`]) draws no
     /// caps, being the picture as coded.
-    #[expect(unused_variables, reason = "M3.20 unit (a) writes the body")]
     pub fn set_caps(&mut self, gpu: &Gpu, caps: Option<&CapsSpec>) -> Result<(), RenderError> {
-        todo!("M3.20 unit (a)")
+        let Some(spec) = caps.filter(|spec| !spec.is_off()) else {
+            self.caps = None;
+            return Ok(());
+        };
+        if let Some(held) = &mut self.caps {
+            if held.key() == spec.key() {
+                return Ok(());
+            }
+            // The same layers with other numbers: the uniform alone.
+            if held.layers_key() == spec.layers_key() && held.fits(spec.made_of()) {
+                held.update(gpu, spec.made_of())?;
+                held.rekey(spec);
+                return Ok(());
+            }
+        }
+        self.caps = None;
+        self.caps = Some(MediaCaps::new(gpu, spec)?);
+        self.caps_made += 1;
+        Ok(())
+    }
+
+    /// How many times [`set_caps`](Self::set_caps) has made a
+    /// [`MediaCaps`], for the tests that a numbers-only change writes
+    /// the uniform alone.
+    #[doc(hidden)]
+    pub fn caps_remade(&self) -> u64 {
+        self.caps_made
     }
 
     /// How long the last [`render_yuv`](Self::render_yuv) took to copy
@@ -600,7 +632,11 @@ impl StillRenderer {
         let uploader = &mut self.uploader;
         let source = match (frames, &uniform) {
             (SourceFrames::One(lens), _) => {
-                SourceRef::Equirect(upload_into(uploader, gpu, first, lens, &opts.placement)?)
+                let slot = upload_into(uploader, gpu, first, lens, &opts.placement)?;
+                match &self.caps {
+                    Some(caps) if !opts.flat => SourceRef::EquirectCaps { slot, caps },
+                    _ => SourceRef::Equirect(slot),
+                }
             }
             (SourceFrames::Pair { lenses, .. }, Some(rig)) => {
                 // Both lenses before the draw, each whole into its track's
@@ -610,7 +646,7 @@ impl StillRenderer {
                 SourceRef::Rig {
                     lenses: [a, b],
                     rig,
-                    caps: None,
+                    caps: self.caps.as_ref(),
                 }
             }
             (SourceFrames::Pair { .. }, None) => unreachable!("a pair's rig is packed"),
