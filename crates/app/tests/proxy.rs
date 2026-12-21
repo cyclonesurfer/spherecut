@@ -39,8 +39,8 @@ use spherecut_app::viewer::{DrawKey, ViewerResources};
 use spherecut_app::{AppState, SpherecutApp};
 use spherecut_core::blocking::{OnBlock, mark_ui_thread_with, unmark_ui_thread};
 use spherecut_core::project::{
-    Aspect, AudioChoice, Codec, DualFisheye, Edit, EncoderChoice, ExportSettings, Output, Project,
-    Quality,
+    AnyValue, Aspect, AudioChoice, Cap, CapMode, Caps, Codec, DualFisheye, Edit, EncoderChoice,
+    ExportSettings, Orient, Output, Project, Quality,
 };
 use spherecut_core::video::VideoPlanes;
 use spherecut_core::{FrameRate, StopToken, Time};
@@ -54,6 +54,7 @@ use spherecut_media::doctor::Severity;
 use spherecut_media::lrv::{LrvFrames, lrv_frame_at};
 use spherecut_media::probe::{ProbeReport, StreamKind, probe};
 use spherecut_playback::{DecoderPreference, LockStatus, PlayState, PlayerEvent};
+use spherecut_render::caps::CapsSpec;
 use spherecut_render::compare::{Plane, psnr_plane, ssim_plane};
 use spherecut_render::upload::Columns;
 use spherecut_render::{
@@ -233,7 +234,13 @@ fn an_export_with_proxies_on_decodes_the_master() {
 /// floor, so the floor is set here from three runs). Step 3: each
 /// member's columns, as the app opened them (`proxy::Open::columns`),
 /// read their own lens's corner code at frame 7: the columns the app
-/// asked for, since the viewer has no read-back of its slots.
+/// asked for, since the viewer has no read-back of its slots. Step 4
+/// (M3.20, D76): one edit turns the first orientation key straight down
+/// and records a nadir fill on the master's media; with the proxy still
+/// open, the readback is the step 1 reference rendered at the new view
+/// with the same caps set, within 1 LSB, so the proxy draws the master's
+/// caps; then undone, the picture at frame 7 is step 1's again. Its
+/// control: the same readback against the uncapped reference must fail.
 ///
 /// Controls: (a) the reference with its halves swapped, and the master's
 /// with its lenses swapped, must miss step 1 and step 2; (b)
@@ -280,6 +287,7 @@ fn rung6_the_viewers_proxy_is_the_master_downscaled() {
         &key.view,
         size,
         opts,
+        None,
     );
     within_1_lsb(&image, &vp, &want).unwrap();
 
@@ -294,6 +302,7 @@ fn rung6_the_viewers_proxy_is_the_master_downscaled() {
         &key.view,
         size,
         opts,
+        None,
     );
     let rung6 = at_floor(&image, &vp, &full, RUNG6_FLOOR).unwrap();
     eprintln!(
@@ -316,6 +325,7 @@ fn rung6_the_viewers_proxy_is_the_master_downscaled() {
         &key.view,
         size,
         opts,
+        None,
     );
     let why = must_fail(
         "the LRV's reference with its halves swapped",
@@ -330,12 +340,89 @@ fn rung6_the_viewers_proxy_is_the_master_downscaled() {
         &key.view,
         size,
         opts,
+        None,
     );
     let why = must_fail(
         "the master's reference with its lenses swapped",
         at_floor(&image, &vp, &full_swapped, RUNG6_FLOOR),
     );
     eprintln!("the lenses swapped: {why}");
+
+    // Step 4 (M3.20): the proxy draws the master's caps. One edit turns
+    // the first orientation key straight down and records a nadir fill
+    // on the master's media; with the proxy still open, the cap is the
+    // still renderer's over the LRV's halves at 192 with the same caps.
+    let fill = Caps {
+        nadir: Some(Box::new(Cap {
+            mode: CapMode::Fill { ring_deg: 2.0 },
+            cap_deg: 20.0,
+            edge_deg: 2.0,
+            rotation_deg: 0.0,
+        })),
+        zenith: None,
+    };
+    let edits = {
+        let doc = h.state().state.reframe.doc.as_ref().unwrap();
+        let first = doc.clip().view.orientation.keys.first().expect("a key");
+        let Orient::View(o) = first.value else {
+            panic!("the first key is an aim");
+        };
+        let down = spherecut_app::doc::with_angle(o, 1, -90.0).unwrap();
+        [
+            Edit::SetKey {
+                key: first.id,
+                at: None,
+                value: Some(AnyValue::Orientation(Orient::View(down))),
+                ease: None,
+                spin: None,
+            },
+            Edit::SetCaps {
+                media: doc.media().unwrap().id,
+                caps: fill.clone(),
+            },
+        ]
+    };
+    assert!(h.state_mut().state.edit("Caps", &edits));
+    common::step_until(&mut h, WAIT, "the master's caps drawn", |a| {
+        !spherecut_app::caps::pending(&a.state)
+            && common::last_drawn(&rs).is_some_and(|k| k.caps_rev > 0)
+    });
+    let (capped_key, image, vp) = shown_at(&mut h, &rs, at);
+    assert!(h.state().state.proxy.is_some(), "the proxy still open");
+    assert!(capped_key.caps_rev > 0);
+    let spec = CapsSpec::new(&fill, [None, None]).unwrap();
+    let size = (vp.width_px as u32, vp.height_px as u32);
+    let capped = stitched(
+        &gpu,
+        [&track0, &track1],
+        &rig192,
+        gains,
+        &capped_key.view,
+        size,
+        opts,
+        Some(&spec),
+    );
+    within_1_lsb(&image, &vp, &capped).unwrap();
+    let uncapped = stitched(
+        &gpu,
+        [&track0, &track1],
+        &rig192,
+        gains,
+        &capped_key.view,
+        size,
+        opts,
+        None,
+    );
+    let why = must_fail(
+        "the proxy's capped picture against the uncapped reference",
+        within_1_lsb(&image, &vp, &uncapped),
+    );
+    eprintln!("step 4 uncapped: {why}");
+    // Undone, the picture is step 1's again, for control (b).
+    h.state_mut().state.undo();
+    let (undone_key, image, vp) = shown_at(&mut h, &rs, at);
+    assert_eq!(undone_key.caps_rev, 0);
+    within_1_lsb(&image, &vp, &want).unwrap();
 
     // Control (b): the app's columns swapped, the proxy opened again.
     h.state_mut().state.controls.proxy_halves_swapped = true;
@@ -1428,8 +1515,9 @@ fn lenses_at(path: &Path, source: &DualFisheye, at: Time) -> [Arc<VideoFrame>; 2
 }
 
 /// The still renderer's picture of the pair `lenses`, by track, stitched
-/// by `rig` under `gains`, through `view` at `size`, off the window's
-/// thread.
+/// by `rig` under `gains`, through `view` at `size`, with `caps` set
+/// first (M3.20; `None` draws none), off the window's thread.
+#[allow(clippy::too_many_arguments)]
 fn stitched(
     gpu: &spherecut_render::Gpu,
     lenses: [&dyn VideoPlanes; 2],
@@ -1438,6 +1526,7 @@ fn stitched(
     view: &ViewParams,
     size: (u32, u32),
     opts: StillOptions,
+    caps: Option<&CapsSpec>,
 ) -> Image {
     elsewhere(|| {
         let frames = SourceFrames::Pair {
@@ -1448,8 +1537,9 @@ fn stitched(
             rig,
             gains,
         };
-        StillRenderer::new(gpu)
-            .render_blurred(gpu, frames, std::slice::from_ref(view), size, &opts)
+        let mut r = StillRenderer::new(gpu);
+        r.set_caps(gpu, caps).unwrap();
+        r.render_blurred(gpu, frames, std::slice::from_ref(view), size, &opts)
             .unwrap()
     })
 }
