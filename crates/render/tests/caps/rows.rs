@@ -350,6 +350,45 @@ fn the_caps_draw_in_the_plain_picture_alone() {
     }
 }
 
+/// The fill's soft edge lies inside α_cap, smoothstepped over e (M3 plan
+/// 18.3): with the ring at the pole (`ring_deg` −20, the disc's dark),
+/// where the edge shows against the ground as a fill matched to the
+/// ground hides it, each pole's 20° fill with its 2° edge on both entry
+/// points is the CPU reference's within D32's CPU rule at its fixed
+/// numbers (no channel past 0.1, at least 36 dB).
+///
+/// Control: the same pictures against the CPU reference's edge 0 (a hard
+/// edge at α_cap, as an edge outside α_cap draws there) fail it.
+#[test]
+fn the_fills_edge_lies_inside_the_cap() {
+    let gpu = gpu();
+    let mut renderer = StillRenderer::new(gpu);
+    for (pole, &k) in POLE_VIEW.iter().enumerate() {
+        let soft = fill_at(pole, -20.0, EDGE_DEG);
+        let hard = fill_at(pole, -20.0, 0.0);
+        for entry in Entry::BOTH {
+            let got = unit(&still(&mut renderer, gpu, entry, &soft, k).unwrap());
+            let size = whole_view(k).1;
+            let held = |want: &ImageF64| {
+                let (p, m) = (psnr_of(size, &got, &want.data), max_diff(&got, &want.data));
+                if p >= CPU_FLOOR_DB && m <= CPU_MAX_CHANNEL {
+                    Ok(())
+                } else {
+                    Err(format!("{p:.2} dB, {m:.4} at most"))
+                }
+            };
+            let what = format!("{} {}", POLE_NAME[pole], entry.name());
+            if let Err(e) = held(&cpu(entry, &soft, k)) {
+                panic!("{what}: the soft edge against the reference's: {e}");
+            }
+            must_fail(
+                &format!("{what} against a hard edge"),
+                held(&cpu(entry, &hard, k)),
+            );
+        }
+    }
+}
+
 /// Caps with `mode` at the nadir alone, `cap_deg` wide with an edge of
 /// `edge_deg`, turned `rotation_deg`.
 fn nadir(mode: CapMode, cap_deg: f64, edge_deg: f64, rotation_deg: f64) -> Caps {
