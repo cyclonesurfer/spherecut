@@ -553,11 +553,12 @@ pub(crate) fn media<'p>(
 /// Step 3's look at the clip's media's cap patch PNGs (M3.20), by the
 /// CLI's media rule, after [`media`]: each patched pole's file looked at
 /// as `file::media_status` looks at a media's (its size, then its first
-/// MiB). A missing one fails `media_offline`; a changed one is the
-/// `media_changed` warning, said as [`media`] says it, and `project`, the
-/// run's own copy, takes the file's present fingerprint through
-/// `set_caps`, so that the export and the frame draw the PNG as it now
-/// is. Then the caps are loaded on the run's thread: a PNG that won't
+/// MiB), opened without waiting on it. A missing one, or one that is no
+/// file to read (a folder, a FIFO), fails `media_offline`, saying which;
+/// a changed one is the `media_changed` warning, said as [`media`] says
+/// it, and `project`, the run's own copy, takes the file's present
+/// fingerprint through `set_caps`, so that the export and the frame
+/// draw the PNG as it now is. Then the caps are loaded on the run's thread: a PNG that won't
 /// load (not a whole PNG, past a patch's limits, or changed while it was
 /// read) fails `invalid_input`, the code of a picture the renderer can't
 /// use, and one gone since the look `media_offline`. `None` for a media
@@ -577,18 +578,28 @@ pub(crate) fn patches(
     if m.caps.nadir.is_none() && m.caps.zenith.is_none() {
         return Ok(None);
     }
-    let offline = |pole: Pole, path: &Path| {
+    let offline_as = |pole: Pole, path: &Path, why: &str| {
         about(
             failure(
                 codes::MEDIA_OFFLINE,
                 format!(
-                    "the project's media {id}'s {} patch {} isn't there",
+                    "the project's media {id}'s {} patch {} {why}",
                     pole.name(),
                     path.display()
                 ),
             ),
             path,
         )
+    };
+    let offline = |pole: Pole, path: &Path| offline_as(pole, path, "isn't there");
+    // An open or a read that fails: gone, or there but not a file to read
+    // (a folder, a pipe), said as it is.
+    let unopened = |pole: Pole, path: &Path, e: std::io::Error| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            offline(pole, path)
+        } else {
+            offline_as(pole, path, &format!("can't be read: {e}"))
+        }
     };
     let mut caps = m.caps.clone();
     let mut changed = false;
@@ -604,7 +615,9 @@ pub(crate) fn patches(
         else {
             continue;
         };
-        let Some(why) = patch_status(path, fingerprint).map_err(|()| offline(pole, path))? else {
+        let Some((why, present)) =
+            patch_status(path, fingerprint).map_err(|e| unopened(pole, path, e))?
+        else {
             continue;
         };
         let message = format!(
@@ -613,12 +626,7 @@ pub(crate) fn patches(
         );
         tracing::warn!("{message}");
         warnings.push(Warning::new(codes::warnings::MEDIA_CHANGED, message));
-        *fingerprint = Fingerprint {
-            bytes: std::fs::metadata(&*path)
-                .map_err(|_| offline(pole, path))?
-                .len(),
-            head: file::head_hash(path).map_err(|_| offline(pole, path))?,
-        };
+        *fingerprint = present;
         changed = true;
     }
     if changed {
@@ -654,22 +662,33 @@ pub(crate) fn patches(
 }
 
 /// Whether the patch at `path` is the file `fingerprint` was taken of, as
-/// `file::media_status` judges a media: `Err` where it isn't there,
-/// `Some` of why it changed, `None` where it is the same.
-fn patch_status(path: &Path, fingerprint: &Fingerprint) -> Result<Option<String>, ()> {
-    let meta = std::fs::metadata(path).map_err(|_| ())?;
-    if meta.len() != fingerprint.bytes {
-        return Ok(Some(format!(
+/// `file::media_status` judges a media: `Err` where it can't be opened or
+/// read, `Some` of why it changed and the file's present fingerprint,
+/// `None` where it is the same. It is opened through `fs::open_regular`,
+/// as the renderer's load and the agent's `patch_file` open it, so that a
+/// FIFO is refused at once rather than waited on and a folder is said to
+/// be no file (the D76 review's fourth finding), and the size and the
+/// first MiB are both of the file it opened.
+fn patch_status(
+    path: &Path,
+    fingerprint: &Fingerprint,
+) -> std::io::Result<Option<(String, Fingerprint)>> {
+    let opened = spherecut_core::fs::open_regular(path, u64::MAX)?;
+    let present = Fingerprint {
+        bytes: opened.metadata()?.len(),
+        head: file::head_hash_of(&opened)?,
+    };
+    let why = if present.bytes != fingerprint.bytes {
+        format!(
             "its size is {} bytes, not {}",
-            meta.len(),
-            fingerprint.bytes
-        )));
-    }
-    Ok(match file::head_hash(path) {
-        Err(e) => Some(format!("it can't be read: {e}")),
-        Ok(h) if h != fingerprint.head => Some("its first MiB is different".into()),
-        Ok(_) => None,
-    })
+            present.bytes, fingerprint.bytes
+        )
+    } else if present.head != fingerprint.head {
+        "its first MiB is different".into()
+    } else {
+        return Ok(None);
+    };
+    Ok(Some((why, present)))
 }
 
 /// The export's refusal of the media `m`, whose file `report` probed

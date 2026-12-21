@@ -585,8 +585,17 @@ fn check_times(v: &Value, pointer: &str) -> Result<(), FileError> {
 /// [`Fingerprint::head`]: super::Fingerprint::head
 pub fn head_hash(path: &Path) -> io::Result<String> {
     may_block("reading a media file's start");
+    head_hash_of(&File::open(path)?)
+}
+
+/// [`head_hash`] of a file already open, read from where it stands (its
+/// start, for a file just opened): for a caller that opened it as it
+/// must, without waiting on what it names
+/// ([`crate::fs::open_regular`]), and hashes the file it judged.
+pub fn head_hash_of(file: &File) -> io::Result<String> {
+    may_block("reading a media file's start");
     let mut buf = Vec::new();
-    File::open(path)?.take(HEAD_BYTES).read_to_end(&mut buf)?;
+    file.take(HEAD_BYTES).read_to_end(&mut buf)?;
     Ok(format!("{:016x}", fnv1a64(&buf)))
 }
 

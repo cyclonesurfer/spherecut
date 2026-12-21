@@ -42,6 +42,7 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use glam::DVec2;
 use serde_json::{Map, Value, json};
@@ -3271,8 +3272,13 @@ impl CappedCli {
 /// `spherecut frame --project P -o OUT --json` on lavapipe, decoding in
 /// software, at the sequence's frame 1.
 fn frame_project(project: &Path, out: &Path) -> Ran {
-    let out = spherecut()
-        .arg("frame")
+    frame_ran(&frame_command(project, out).output().unwrap())
+}
+
+/// The command [`frame_project`] runs.
+fn frame_command(project: &Path, out: &Path) -> Command {
+    let mut cmd = spherecut();
+    cmd.arg("frame")
         .arg("--project")
         .arg(project)
         .arg("-o")
@@ -3285,9 +3291,12 @@ fn frame_project(project: &Path, out: &Path) -> Ran {
             "cpu",
             "--decoder",
             "software",
-        ])
-        .output()
-        .unwrap();
+        ]);
+    cmd
+}
+
+/// [`frame_project`]'s outcome of its command's output.
+fn frame_ran(out: &std::process::Output) -> Ran {
     Ran {
         status: out.status.code(),
         doc: document(&out.stdout),
@@ -3298,14 +3307,24 @@ fn frame_project(project: &Path, out: &Path) -> Ran {
 /// `spherecut render P -o OUT --json` on lavapipe, decoding in software:
 /// its last line as the document.
 fn render_project(project: &Path, out: &Path) -> Ran {
-    let out = spherecut()
-        .arg("render")
-        .arg(project)
-        .arg("-o")
-        .arg(out)
-        .args(["--json", "--adapter", "cpu", "--decoder", "software"])
-        .output()
-        .unwrap();
+    render_ran(&render_command(project, out).output().unwrap())
+}
+
+/// The command [`render_project`] runs.
+fn render_command(project: &Path, out: &Path) -> Command {
+    let mut cmd = spherecut();
+    cmd.arg("render").arg(project).arg("-o").arg(out).args([
+        "--json",
+        "--adapter",
+        "cpu",
+        "--decoder",
+        "software",
+    ]);
+    cmd
+}
+
+/// [`render_project`]'s outcome of its command's output.
+fn render_ran(out: &std::process::Output) -> Ran {
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     let last = text.lines().last().unwrap_or("null");
     Ran {
@@ -3558,6 +3577,100 @@ fn a_patch_that_wont_decode_refuses_frame_and_render_as_invalid_input() {
             c.logo.display()
         )
     );
+    assert!(!still.exists() && !out.exists());
+    assert!(temp_files(&c.dir).is_empty(), "{:?}", temp_files(&c.dir));
+}
+
+/// `cmd`'s output, or `Err` where it hasn't exited within `limit`, when
+/// it is killed: so that a run that would wait forever fails its test
+/// rather than hanging it.
+fn output_within(mut cmd: Command, limit: Duration) -> Result<std::process::Output, String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Drained beside the wait, so that a full pipe never holds it.
+    let drain = |mut r: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            r.read_to_end(&mut buf).ok();
+            buf
+        })
+    };
+    let out = drain(Box::new(child.stdout.take().unwrap()));
+    let err = drain(Box::new(child.stderr.take().unwrap()));
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if start.elapsed() > limit {
+            child.kill().ok();
+            child.wait().ok();
+            return Err(format!("still running after {limit:?}"));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: out.join().unwrap(),
+        stderr: err.join().unwrap(),
+    })
+}
+
+/// The D76 review's fourth finding: a FIFO with no writer, or a folder,
+/// at a cap's patch path refuses `frame --project` and `render` at once,
+/// opened without waiting (`fs::open_regular`), as `media_offline` about
+/// the patch, saying it isn't a regular file rather than that it isn't
+/// there; each run is given a minute, so a run that waits on the FIFO
+/// fails rather than hangs.
+///
+/// Controls: the patch a PNG, both succeed; and the minute's limit
+/// catches a run that waits (`sleep`).
+#[test]
+fn a_patch_that_isnt_a_file_refuses_frame_and_render_at_once() {
+    let c = CappedCli::new("capped-not-a-file");
+    let (still, out) = (c.dir.join("f.png"), c.dir.join("out.mp4"));
+    let limit = Duration::from_secs(60);
+    let not_a_file = |project: &Path| -> Result<(), String> {
+        let f = frame_ran(&output_within(frame_command(project, &still), limit)?);
+        let r = render_ran(&output_within(render_command(project, &out), limit)?);
+        for ran in [&f, &r] {
+            let m = failed_as(ran, "media_offline", &c.logo, "\u{0}")?;
+            let want = format!(
+                "the project's media 1's nadir patch {} can't be read: not a regular file \
+                 (a folder, a pipe or a device, say)",
+                c.logo.display()
+            );
+            if m != want {
+                return Err(m);
+            }
+        }
+        Ok(())
+    };
+    // Controls: a PNG there; and the limit stops a run that waits.
+    must_fail("the PNG refused", not_a_file(&c.project));
+    let mut sleep = Command::new("sleep");
+    sleep.arg("30");
+    must_fail(
+        "a run that waits, within a second",
+        output_within(sleep, Duration::from_secs(1)),
+    );
+    std::fs::remove_file(&still).unwrap();
+    std::fs::remove_file(&out).unwrap();
+    // A FIFO with no writer.
+    std::fs::remove_file(&c.logo).unwrap();
+    let made = Command::new("mkfifo").arg(&c.logo).status().unwrap();
+    assert!(made.success());
+    not_a_file(&c.project).unwrap();
+    // A folder.
+    std::fs::remove_file(&c.logo).unwrap();
+    std::fs::create_dir(&c.logo).unwrap();
+    not_a_file(&c.project).unwrap();
     assert!(!still.exists() && !out.exists());
     assert!(temp_files(&c.dir).is_empty(), "{:?}", temp_files(&c.dir));
 }
