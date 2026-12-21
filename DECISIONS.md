@@ -7,8 +7,8 @@ questions last. M1's plan reserved D27 to D37 (`docs/design/m1-plan.md`,
 section 0), so each of those lands in its place with its slice, and D38
 came before some of them. M3's plan reserves D60 to D76 for M3's slices
 (`docs/design/m3-plan.md`, section 23), so a number there with no
-heading belongs to a slice not yet built (D74 to D76); D69 came from
-M3.11, D71 and D80 from M3.14, D72 from M3.15, D73 from M3.16, D77 from M3.8, D78 from the review-fix slice, D79 from the
+heading belongs to a slice not yet built (D74 and D75); D69 came from
+M3.11, D71 and D80 from M3.14, D72 from M3.15, D73 from M3.16, D76 from M3.20, D77 from M3.8, D78 from the review-fix slice, D79 from the
 VA-API stall slice, D81 to D83 from the restart of 2026-12-10, D84 from the tiering slice, D85 from the playback liveness slice, and D86 from the follow-ups to odin's rows. M4's plan takes D100 upward (`docs/design/m4-plan.md`,
 section 13), while M3 keeps D80 to D99. Superseded
 entries stay and say so.
@@ -88,6 +88,7 @@ Index:
 - D71. LRV proxies: a camera's LRV played as two halves of its one stream, on the master's frames, never for export or agents
 - D72. Exposure and white balance: the overlap's ratio split between the lenses, one zero-phase track per clip analysed as a job, a new camera project analysed as it opens
 - D73. Stitch profiles: a camera's tune kept by its serial in the XDG config, applied by copy with provenance, a default for its new clips
+- D76. Nadir and zenith caps: drawn in rig space after the source, a fill from the ring or a PNG patch, loaded off the UI thread by one loader
 - D77. A slot's 8-bit planes can't be rendered to: RADV's DCC and odin's wrong luma blocks
 - D78. An independent check on GitHub's runner
 - D79. The VA-API copy path's stall: a shared VM's page-table gate, and draining VCN before each download
@@ -2593,6 +2594,16 @@ spherical metadata and may not be an equirect (or what else it is), and
 `a_matroska_file_is_equirect_when_its_projection_says_so` renders a
 tagged remux with no flag and refuses an untagged one.
 
+*Updated 2026-12-21 by D76 (M3.20):* a cap's patch PNG takes the CLI's
+media rule in `frame --project` and `render`: a patch that isn't there
+fails `media_offline` with `path` the patch's, one that isn't the file
+its cap was set with is the `media_changed` warning and is drawn as it
+now is, and one that won't load fails `invalid_input`, each before any
+frame and quoting nothing of the file; the export's own refusals stay
+`cannot_export`. docs/cli-json.md's rows of those four codes gain the
+patch's clause, and no code is added, renamed or given another meaning
+(`tests/contract.rs`' `CODES` unchanged).
+
 ## D28. Crate layout, rust-version 1.95 and where unsafe may appear
 
 *2026-10-24, M1 slice 3b. The M1 plan's D26 (section 2); updates D1,
@@ -4377,6 +4388,15 @@ of its own, so this entry's bleed can't cross the halves:
 picture's halves as the unpacked pair bit for bit, and its control, one
 slot with rects, bleeds 101.50 LSB across them.
 
+*Updated 2026-12-21 by D76 (M3.20):* group 2 is now also a media's
+own caps groups: the cap binding is a `texture_2d_array` (a layer a
+pole, `Rgba16Float`, premultiplied linear), the caps uniform 128 bytes,
+and `render::caps::MediaCaps` makes the four `layouts::sampler_caps`
+groups a media's caps need, off the UI thread where its PNG loads,
+passed through `SourceRef::Rig { caps }` and `SourceRef::EquirectCaps`.
+The Projector's four caps-off defaults, a 1 × 1 texture viewed as one
+layer, stand for every other source; no fifth group.
+
 ## D32. Golden images
 
 *2026-10-24, M1 slice 3b. The M1 plan's D30 (section 6), adjusted to
@@ -5239,6 +5259,16 @@ instead (`spherecut_render::compare::AcrossDrivers`): their fixtures
 put a checkerboard's sharpest edges in the seam's overlap, and there
 odin's RX 7600 missed this rule by texture filtering, 18 and 102 pixels
 past 4 LSB.
+
+*Updated 2026-12-21 by D76 (M3.20):* the caps' rows are a row list of
+the goldens binary in a directory of their own (`tests/goldens/caps/`,
+a manifest and no PNG, every picture held by `pictures_fnv64`), blessed
+by their module's full path so no other directory is rewritten, and
+reach odin only through `DFISH`, which `every_row_list_runs_on_odin`
+checks. `caps::caps_on_radv` is the second place a GPU's picture is held
+to lavapipe's by this entry's other-driver rule (after
+`rung2_on_radv`), its control, the patch mirrored, checked failing on
+lavapipe first. The 24 rows and the dfish lists are unchanged.
 
 ## D33. View conventions
 
@@ -8145,6 +8175,12 @@ whether or not a root holds it, and the summary never gives the serial
 its folder is keyed by. Whether the roots should refuse the config
 folder even beneath a root is left open (M3.16's slice note).
 
+*Updated 2026-12-21 by D76 (M3.20):* an agent's `set_caps` opens a
+cap's patch PNG through `Roots::open_file` beneath the read roots and
+reads its fingerprint and pixels through the descriptor it opened, as
+D73's note says of a stitch profile; an agent's render reads the patch
+by its opened file's `/proc` path, the `Opened` held by the job.
+
 ## D46. A1's analyze and check: what each measures
 
 *2026-10-30, A1.5 (analyze) and A1.6 (check). From
@@ -8530,6 +8566,13 @@ rewrites; `schema2.spherecut` is frozen as `schema1.spherecut` is, and
 project it was saved from and saves as the schema 3 fixture. A media
 without `source` or `caps` is refused in a schema 2 file and a schema
 3 file alike.
+
+*Updated 2026-12-21 by D76 (M3.20):* a cap's patch path is written and
+read as media paths are: made relative to the project's folder on save,
+resolved against it on load, and refused by `validate` unless absolute
+and lexical; a path that isn't UTF-8 is refused on save as
+`FileError::PatchPathNotUtf8` (`malformed`). No field is added and the
+schema stays 4.
 
 ## D48. The project model and `Edit`
 
@@ -12663,6 +12706,16 @@ raise; a camera pairs unlike models, which would need a model a lens; a
 driver's atan2 misses by more than one Newton step takes back; or
 M3.20's caps want more than group 2 holds.
 
+*Updated 2026-12-21 by D76 (M3.20):* the bullet that left `fs_eac` and
+`fs_project_caps` to M3.18 and M3.20 is half answered: `fs_project_caps`
+is built in `shaders/caps.wgsl` as an entry point of `PROJECT_WGSL`, with
+`SourceKind::EquirectCaps` and the layout `[view, source,
+sampler_caps]`, its step in debug mode 0 only and its geometry in
+functions `fs_eac` can share. The bullet that left a media's own four
+caps groups to M3.20 is answered by `render::caps::MediaCaps`. The
+Revisit's "M3.20's caps want more than group 2 holds" is answered no:
+binding 1 a 128-byte uniform, binding 2 a 2-layer array texture.
+
 ## D67. Frame-locked pairs: a camera's two lenses show only as pairs of one clip time
 
 *2026-11-11, M3 slice M3.8. The M3 plan, `docs/design/m3-plan.md`
@@ -13494,6 +13547,12 @@ Auto with no samples.
 Match now's Fixed pair is held to Fixed's 0.25 to 4 as any is: an
 answer past ln 16 in a channel records nothing and shows validate's
 words, where the analysis clamps an Auto track to ±ln 16 (D72).
+
+*Updated 2026-12-21 by D76 (M3.20):* a cap's patch path takes the media
+path's rule on save, load and `validate` (D47's note of this date), an
+agent's `set_caps` has the server fill the patch's fingerprint from the
+file it opened, and no stored shape changes: `CapMode::Patch { path,
+fingerprint }` holds what the rule needs.
 
 ## D69. Export from the pair
 
@@ -15138,6 +15197,142 @@ match" lands, which amendment 15's "counted clean" line no longer
 covers: a clip opened and closed after its match has landed is not
 untouched. Whether the match is to count clean too is Pat's (PROGRESS.md,
 Waiting on Pat).
+
+## D76. Nadir and zenith caps: drawn in rig space after the source, a fill from the ring or a PNG patch, loaded off the UI thread by one loader
+
+*2026-12-21, M3.20. From `docs/design/m3-plan.md` 18.3, its D76
+(section 23) and 22.1's M3.20 row. Updates D27, D31, D32, D45, D47,
+D66 and D68, whose notes of this date say what changed in each. No
+schema change (the schema stays 4), no Cargo change, no tool byte.*
+
+What, as `crates/render`, `crates/synth`, `crates/app`, `crates/core`,
+`crates/agent`, `crates/cli` and `crates/export` have it:
+
+- **Where the cap is drawn.** A media's `caps` (M3.9's, never drawn
+  before) are drawn by a cap step in `fs_rig` after the source, in rig
+  space, before the view, so a patch follows the tripod and M4's
+  stabilisation will turn it with the picture; an equirect's by a twin
+  entry point, `fs_project_caps` (`shaders/caps.wgsl`, appended to
+  `PROJECT_WGSL`), with `SourceKind::EquirectCaps` and the layout
+  `[view, source, sampler_caps]`, so `fs_project`'s layout and the 24
+  goldens never change. The geometry is in functions every entry point
+  shares, so M3.18's `fs_eac` can call them. The step runs in the
+  projection's debug mode 0 only: Raw lenses and the Stitch pane's
+  views show no cap. `fs_rig_strip` draws none.
+- **The mapping and its orientation.** 18.3's polar equidistant patch,
+  uv = ½ + ½(α/α_cap)(cos(φ − r), sin(φ − r)), the radial mapping
+  nadir-patcher's (Apache-2.0, for the mapping only) and the
+  orientation ours, from sphere's `Face::Down` and `Face::Up`: forward
+  (−Z) at the nadir PNG's top and at the zenith PNG's bottom, +X at the
+  right of both, `rotation_deg` > 0 turning the patch clockwise as
+  seen, so the PNG shows upright and unmirrored looking straight down
+  and straight up. Held by `nadir_patch` at both poles against synth's
+  own rendering (`the_capped_ideal_shows_f_upright_at_both_poles`, 35
+  of 35 cells), with its mirrored, flipped and turned-10° controls,
+  and a turned case at `rotation_deg` 90 whose −90 control holds the
+  sign.
+- **A fill and its edge.** A fill samples the stitched picture (or the
+  equirect) at (φ, α_cap + `ring_deg`) over a fixed footprint,
+  `FILL_FOOTPRINT_DEG` 2°, in place of 18.3's "a coarse LOD". Both
+  kinds blend premultiplied in linear light behind a smoothstep edge
+  that lies inside α_cap, 1 inside α_cap − e and 0 from α_cap out, so a
+  patch is never read past its inscribed disc. `pack` clamps
+  α_cap + ring to [0°, 180°]; a pole with no cap is "cap 0" in the
+  uniform, which draws nothing.
+- **The GPU's copy.** A 128-byte `CapsUniform` (two `PoleUniform`s of
+  four vectors) and a `texture_2d_array` of `Rgba16Float`
+  premultiplied linear texels, layer 0 the nadir and 1 the zenith,
+  whose mips are built on the CPU as box means rounded to f16, so the
+  GPU reads the reference's data; drawn at most 2048 a side
+  (`MAX_DRAWN_SIDE`), two patches of different sides drawn at the
+  larger. Both sit in group 2 beside the sampler, in the four
+  `layouts::sampler_caps` groups `render::caps::MediaCaps` owns, made
+  where the PNG loads (on a job, in the window) and passed through
+  `SourceRef::Rig { caps }` and `SourceRef::EquirectCaps`; the
+  Projector keeps its four caps-off defaults for every other source.
+  The caps' WGSL vars stay in `rig.wgsl`, before group 3's, so naga's
+  global arena keeps its order and `fs_project_holds_no_rig_global`'s
+  string holds unchanged; `caps.wgsl` declares none.
+- **One loader.** `render::caps::load_patch` opens the PNG, refuses it
+  past 16 MiB (`MAX_PATCH_BYTES`) before reading and past 4096 a side
+  (`MAX_PATCH_SIDE`) from its header before allocating, checks it
+  against the fingerprint the cap was set with (size and first MiB, as
+  a media's), decodes any PNG colour type to RGBA8 straight, then
+  premultiplies in linear light and builds the chain; a PNG that isn't
+  square is centred in a transparent square. Its refusals quote none of
+  the file's bytes. The window's job, the export's thread, the CLI's
+  run thread and an agent's call thread all call it.
+  `StillRenderer::set_caps` draws a `CapsSpec` on every still (frame,
+  look, compare, blur, export); `set_caps(None)` restores a fresh
+  renderer's bytes. The CPU reference has the same step
+  (`reference::CapsRef`), so stills without a GPU draw caps.
+- **The patch's path.** Saved relative to the project's folder and read
+  back against it, and refused by `validate` unless absolute and
+  lexical, as a media's path is (amendment 9's hand-on); a path that
+  isn't UTF-8 is `FileError::PatchPathNotUtf8`. An agent's `set_caps`
+  opens the patch beneath the read roots and the server fills its
+  fingerprint from the file it opened; a fingerprint the client gives
+  is checked against it. A PNG no render can show is the new agent
+  code `bad_patch` when it is set.
+- **Refusals, each surface by its own media rule.** The window draws
+  that pole uncapped and raises the `CapPatch` notice, naming the pole;
+  the export (the window's and the CLI's) refuses before any frame on
+  its own thread; agents' `look`, `compare`, `check` and `render`
+  refuse a patch that is gone (`media_missing`), changed
+  (`media_changed`) or undrawable (`bad_patch`) before any frame; the
+  CLI's `frame --project` and `render` fail a missing patch
+  `media_offline`, warn `media_changed` of a changed one and draw it as
+  it now is, and fail one that won't load `invalid_input` (D27's note).
+- **Tests.** The rows `nadir_fill`, `nadir_patch` and `zenith_fill` on
+  synth's tripod scene (a dark disc at the nadir, and one planted at +Y
+  for the zenith), on both entry points, a row list of the goldens
+  binary in `tests/goldens/caps/` with no stored PNG, each picture held
+  by `pictures_fnv64`, blessed here on lavapipe, and run on a GPU by
+  `goldens_on_gpu_match_reference` through `DFISH` and by NEW
+  `caps_on_radv` under D32's other-driver rule (its mirrored control
+  checked on lavapipe first). Parity with a patch is an export: a 360
+  cell with both caps (`a_capped_export_matches_the_reference`, in
+  `parity`, which D84 put in the heavy set whole) and a capped pair
+  cell in rung 4's `stitched` suite (heavy since D60's note of
+  2026-12-01). The window's tests (`tests/caps.rs`, the caps' job in
+  `tests/never_blocks_caps.rs`, the proxy's step in `tests/proxy.rs`)
+  and the end to end test in `tests/agents.rs` (the agent's patch on
+  synth's X5-like pair, shown upright in the window, undone, and moved
+  away to the notice).
+- **No window control.** The window draws caps but has no Caps
+  control (13.3 has no Caps row): a cap is set by an agent's `set_caps`
+  with the project closed, or in the project file. Whether the window
+  gets one goes to M3.21's review.
+- **The anchor.** A cap is anchored to the rig; a world anchor waits
+  for M4.
+
+Why: a tripod is in every shot Pat takes from one, and a cap drawn in
+rig space before the view hides it in every surface at once, the same
+picture in the viewer, the stills, the agents' looks and the export.
+One loader, one uniform and one texture form keep the GPU, the CPU
+reference and synth's ideal comparable at every step, which is what
+the rows hold. Premultiplying before any average keeps a logo's clear
+ground from darkening its edge; the f16 array texture keeps the
+reference's numbers on the GPU and a layer a pole in one binding, so
+group 2 needs no fifth group.
+
+Considered: an RGBA8 sRGB texture (18.3's words for the file, not the
+texture; rejected, since mips of sRGB bytes aren't the reference's
+means); a cap pass after the view (rejected: it wouldn't follow the
+rig, and M4's stabilisation would turn the picture under it); caps in
+the debug views (rejected: they show the lenses and the seam);
+stored golden PNGs (none needed: the reference and synth's ideal are
+the goldens); a window control (out of the plan's scope); a decode
+cache across undo (a 2048² layer with its mips is about 45 MB, and a
+numbers-only undo reads no file).
+
+Revisit if: odin's RADV rows (`caps_on_radv`, the caps rows in
+`goldens_on_gpu_match_reference`, P-SHADE's caps-on cases in
+`bench_stitch_pass`) miss, which are owed; Pat asks for a Caps control
+in the window; M3.18's `fs_eac` needs the step in a form the shared
+functions don't give; a patch's change past its first MiB that keeps
+its size matters, which the media's fingerprint doesn't see; or M4's
+world anchor lands.
 
 ## D77. A slot's 8-bit planes can't be rendered to: RADV's DCC and odin's wrong luma blocks
 
