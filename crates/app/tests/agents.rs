@@ -840,10 +840,141 @@ fn an_agent_made_insv_projects_export_is_stitched() {
     finish(h);
 }
 
+/// The window's viewer, `h`'s, against the still renderer's picture of
+/// the frame it shows at its key's view, with `caps` set, within 1 LSB.
+fn viewer_is_still(
+    h: &mut H,
+    rs: &egui_wgpu::RenderState,
+    gpu: &spherecut_render::Gpu,
+    caps: Option<&spherecut_core::project::Caps>,
+) -> Result<(), String> {
+    use spherecut_render::caps::CapsSpec;
+    use spherecut_render::{Pixels, StillOptions, StillRenderer};
+    let image = h.render().unwrap();
+    let key = common::last_drawn(rs).expect("a painted key");
+    let rect = h.state().state.viewer_rect.expect("the viewer laid out");
+    let vp = egui::epaint::ViewportInPixels::from_points(
+        &rect,
+        h.ctx.pixels_per_point(),
+        [image.width(), image.height()],
+    );
+    let (w, ht) = (vp.width_px as u32, vp.height_px as u32);
+    let cache = h.state().state.player.as_ref().unwrap().cache().clone();
+    let time = key.frames[0].time;
+    let still = elsewhere(|| {
+        let frame = cache.get(0, time).expect("the frame shown is cached");
+        let mut r = StillRenderer::new(gpu);
+        let spec = caps.map(|c| CapsSpec::new(c, [None, None]).unwrap());
+        r.set_caps(gpu, spec.as_ref()).unwrap();
+        let opts = StillOptions {
+            filter: key.filter,
+            ..StillOptions::default()
+        };
+        r.render(gpu, &*frame, &key.view, (w, ht), &opts).unwrap()
+    });
+    let Pixels::Rgb8(want) = &still.pixels else {
+        panic!("an 8-bit still")
+    };
+    let mut off = 0usize;
+    for y in 0..ht {
+        for x in 0..w {
+            let p = image
+                .get_pixel(vp.left_px as u32 + x, vp.top_px as u32 + y)
+                .0;
+            let j = ((y * w + x) * 3) as usize;
+            if (0..3).any(|c| p[c].abs_diff(want[j + c]) > 1) {
+                off += 1;
+            }
+        }
+    }
+    if off == 0 {
+        Ok(())
+    } else {
+        Err(format!("{off} of {w}x{ht} pixels more than 1 LSB off"))
+    }
+}
+
+/// W5 (M3 plan 18.3, 22.1's "Pat sees"): Pat's own path with no window
+/// control. The window opens the agent's project, turns its view
+/// straight down (an edit), saves and closes; an agent's `edit` sets a
+/// nadir fill with `set_caps` on the closed project; the window opens it
+/// again: the viewer looking down is the still renderer's picture with
+/// the fill, and the window's Undo of the agent's step redraws it
+/// without, as the uncapped still.
+///
+/// Controls: the viewer before the agent's edit is the uncapped still,
+/// and not the capped one; with the agent's fill it isn't the uncapped
+/// still.
 #[test]
-#[ignore = "M3.20 unit (b)"]
 fn an_agents_nadir_fill_shows_in_the_window_and_undo_takes_it_away() {
-    todo!()
+    use spherecut_core::project::{AnyValue, Cap, CapMode, Caps, Edit, Orient};
+    let f = Folder::new("agents-caps");
+    let caps = Caps {
+        nadir: Some(Box::new(Cap {
+            mode: CapMode::Fill { ring_deg: 2.0 },
+            cap_deg: 20.0,
+            edge_deg: 2.0,
+            rotation_deg: 0.0,
+        })),
+        zenith: None,
+    };
+    let gpu = common::gpu();
+    let (rs, mut h) = open(&gpu, &f.project);
+    let (key, o) = {
+        let first = doc(&h).clip().view.orientation.keys.first().expect("a key");
+        let Orient::View(o) = first.value else {
+            panic!("the first key is an aim");
+        };
+        (first.id, o)
+    };
+    let down = spherecut_app::doc::with_angle(o, 1, -90.0).unwrap();
+    assert!(h.state_mut().state.edit(
+        "The test's look",
+        &[Edit::SetKey {
+            key,
+            at: None,
+            value: Some(AnyValue::Orientation(Orient::View(down))),
+            ease: None,
+            spin: None,
+        }]
+    ));
+    common::until_shown(&mut h, &rs);
+    viewer_is_still(&mut h, &rs, &gpu, None).unwrap();
+    must_fail(
+        "the viewer before the agent's fill, against the capped still",
+        viewer_is_still(&mut h, &rs, &gpu, Some(&caps)),
+    );
+    save(&mut h);
+    close(&mut h);
+    finish(h);
+
+    let media = serde_json::to_value(f.on_disk().media()[0].id).unwrap();
+    f.agent(
+        "edit",
+        json!({"file": f.project,
+               "edits": [{"op": "set_caps", "media": media, "caps": caps}]}),
+    )
+    .unwrap();
+    let (rs, mut h) = open(&gpu, &f.project);
+    assert_eq!(
+        doc(&h).undo_label().as_deref(),
+        Some("Set caps (spherecut call)")
+    );
+    until(&mut h, "the agent's fill drawn", |a| {
+        !spherecut_app::caps::pending(&a.state)
+            && common::last_drawn(&rs).is_some_and(|k| k.caps_rev > 0)
+    });
+    common::until_shown(&mut h, &rs);
+    viewer_is_still(&mut h, &rs, &gpu, Some(&caps)).unwrap();
+    must_fail(
+        "the agent's fill against the uncapped still",
+        viewer_is_still(&mut h, &rs, &gpu, None),
+    );
+    h.state_mut().state.undo();
+    common::until_shown(&mut h, &rs);
+    assert_eq!(common::last_drawn(&rs).map(|k| k.caps_rev), Some(0));
+    viewer_is_still(&mut h, &rs, &gpu, None).unwrap();
+    finish(h);
 }
 
 #[test]
