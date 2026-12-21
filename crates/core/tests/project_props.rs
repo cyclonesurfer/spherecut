@@ -932,7 +932,8 @@ fn source() -> impl Strategy<Value = Source> {
 }
 
 /// A cap inside 11.2's bounds (5° to 35°, an edge of 0° to 5°): a fill,
-/// or a patch whose file sits beside the clips.
+/// or a patch whose file sits beside the clips or in a folder of logos
+/// outside them, so that the saved text of its path climbs (M3.20).
 fn cap() -> impl Strategy<Value = Box<Cap>> {
     (
         any::<bool>(),
@@ -948,7 +949,11 @@ fn cap() -> impl Strategy<Value = Box<Cap>> {
                     CapMode::Fill { ring_deg }
                 } else {
                     CapMode::Patch {
-                        path: format!("/clips/caps/patch_{}.png", n % 4).into(),
+                        path: match n % 6 {
+                            k @ 0..4 => format!("/clips/caps/patch_{k}.png"),
+                            k => format!("/logos/{k}/logo.png"),
+                        }
+                        .into(),
                         fingerprint: fingerprint(n),
                     }
                 },

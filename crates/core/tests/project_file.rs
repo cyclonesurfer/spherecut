@@ -1917,21 +1917,195 @@ fn a_schema_4_media_without_stabilize_is_refused() {
     assert_eq!(lost.media()[1].stabilize, Stabilize::default());
 }
 
-#[test]
-#[ignore = "M3.20 unit (c)"]
-fn a_patch_path_is_saved_relative_and_read_back() {
-    todo!()
+/// `p` with media 0's nadir a patch at `path`, of a 99-byte file, and its
+/// zenith a fill.
+fn with_patch(p: &Project, path: &Path) -> Project {
+    let mut q = p.clone();
+    let caps = Caps {
+        nadir: Some(Box::new(Cap {
+            mode: CapMode::Patch {
+                path: path.to_owned(),
+                fingerprint: Fingerprint {
+                    bytes: 99,
+                    head: "fedcba9876543210".into(),
+                },
+            },
+            cap_deg: 20.0,
+            edge_deg: 2.0,
+            rotation_deg: 30.0,
+        })),
+        zenith: Some(Box::new(Cap {
+            mode: CapMode::Fill { ring_deg: 2.0 },
+            cap_deg: 10.0,
+            edge_deg: 1.0,
+            rotation_deg: 0.0,
+        })),
+    };
+    let media = q.media()[0].id;
+    q.apply(&[Edit::SetCaps { media, caps }]).unwrap();
+    q
 }
 
+/// The nadir patch's path a project holds.
+fn patch_path(p: &Project) -> PathBuf {
+    match &p.media()[0].caps.nadir.as_deref().unwrap().mode {
+        CapMode::Patch { path, .. } => path.clone(),
+        other => panic!("not a patch: {other:?}"),
+    }
+}
+
+/// The nadir patch's path as a project file's text stores it.
+fn stored_patch(text: &str) -> String {
+    let v: serde_json::Value = serde_json::from_str(text).unwrap();
+    v["project"]["media"][0]["caps"]["nadir"]["mode"]["path"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// A cap patch's path takes the media path's rule (amendment 9's hand-on,
+/// M3.20): saved relative to the file's folder, read back against it, an
+/// absolute path in the file read as it is, so a project moved with its
+/// logo keeps it.
+///
+/// Control: the text a verbatim writer gives (the absolute path left in
+/// place) fails the assertion, and read from the moved folder doesn't
+/// find the moved logo.
+#[test]
+fn a_patch_path_is_saved_relative_and_read_back() {
+    let p = with_patch(
+        &project_at("/v/clips/a.mp4"),
+        Path::new("/v/logos/logo.png"),
+    );
+    let text = file::to_json(&p, Path::new("/v/projects/2026")).unwrap();
+    let relative_text = |text: &str| -> Result<(), String> {
+        let got = stored_patch(text);
+        if got == "../../logos/logo.png" {
+            Ok(())
+        } else {
+            Err(format!("stored {got}"))
+        }
+    };
+    relative_text(&text).unwrap();
+    let back = file::from_json(&text, Path::new("/v/projects/2026")).unwrap();
+    assert_eq!(patch_path(&back), Path::new("/v/logos/logo.png"));
+    assert_eq!(back, p);
+    // Saved from another folder, the path is rewritten for it.
+    let home = file::to_json(&back, Path::new("/home/pat")).unwrap();
+    assert_eq!(stored_patch(&home), "../../v/logos/logo.png");
+    // An absolute path in a file is read as it is.
+    let abs = home.replace("../../v/logos/logo.png", "/srv/logo.png");
+    let back = file::from_json(&abs, Path::new("/home/pat")).unwrap();
+    assert_eq!(patch_path(&back), Path::new("/srv/logo.png"));
+    // The text moved with its logo resolves the logo where it went.
+    let moved = |text: &str| -> Result<(), String> {
+        let got = patch_path(&file::from_json(text, Path::new("/w/projects/2026")).unwrap());
+        if got == Path::new("/w/logos/logo.png") {
+            Ok(())
+        } else {
+            Err(format!("read as {}", got.display()))
+        }
+    };
+    moved(&text).unwrap();
+
+    // Control: the text a writer that leaves the path verbatim gives.
+    let verbatim = text.replace("\"../../logos/logo.png\"", "\"/v/logos/logo.png\"");
+    assert_ne!(verbatim, text);
+    must_fail("the patch path saved verbatim", relative_text(&verbatim));
+    must_fail(
+        "the verbatim text read from the moved folder",
+        moved(&verbatim),
+    );
+}
+
+/// A patch named through a linked ancestor is stored from the folder it
+/// is really in, as a media is (R8): `file::save` names it near the real
+/// folder, so it doesn't climb to the root and back.
+///
+/// Control: `to_json`'s lexical naming of the same project climbs.
 #[cfg(unix)]
 #[test]
-#[ignore = "M3.20 unit (c)"]
 fn a_patch_named_through_a_linked_ancestor_is_stored_from_the_real_folder() {
-    todo!()
+    use std::os::unix::fs::symlink;
+    let dir = TempDir::new("patch-linked-ancestor");
+    let base = std::fs::canonicalize(&dir.0).unwrap();
+    std::fs::create_dir_all(base.join("real/trip")).unwrap();
+    symlink("real", base.join("alias")).unwrap();
+    std::fs::write(base.join("real/trip/clip.mp4"), b"a clip").unwrap();
+    std::fs::write(base.join("real/trip/logo.png"), b"a logo").unwrap();
+    let p = with_patch(
+        &project_at(base.join("alias/trip/clip.mp4").to_str().unwrap()),
+        &base.join("alias/trip/logo.png"),
+    );
+    let given = base.join("alias/trip/p.spherecut");
+    let real = base.join("real/trip/p.spherecut");
+    let near = |text: &str| -> Result<(), String> {
+        let got = stored_patch(text);
+        if got == "logo.png" {
+            Ok(())
+        } else {
+            Err(format!("stored {got}"))
+        }
+    };
+    file::save(&p, &given).unwrap();
+    near(&std::fs::read_to_string(&real).unwrap()).unwrap();
+    let back = file::load(&given).unwrap();
+    assert_eq!(patch_path(&back), base.join("real/trip/logo.png"));
+    // Control: the lexical naming, from the real folder, climbs.
+    let lexical = file::to_json(&p, real.parent().unwrap()).unwrap();
+    must_fail(
+        "the lexical patch path stored from the real folder",
+        near(&lexical),
+    );
+    assert!(stored_patch(&lexical).starts_with(".."), "{lexical}");
 }
 
+/// A patch path that isn't UTF-8 is refused before anything is written,
+/// in words that name the media and the pole and quote no path.
+///
+/// Control: the same project with a UTF-8 path saves.
 #[test]
-#[ignore = "M3.20 unit (c)"]
 fn a_patch_path_that_isnt_utf8_is_refused_before_anything_is_written() {
-    todo!()
+    let dir = TempDir::new("patch-not-utf8");
+    let at = dir.0.join("p.spherecut");
+    let saves = |path: &Path| -> Result<(), String> {
+        let p = with_patch(&project_at("/v/clips/a.mp4"), path);
+        match file::save(&p, &at) {
+            Ok(()) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let bad = Path::new(std::ffi::OsStr::from_bytes(b"/v/\xfflogo.png"));
+        let p = with_patch(&project_at("/v/clips/a.mp4"), bad);
+        let e = file::save(&p, &at).unwrap_err();
+        assert!(
+            matches!(
+                e,
+                FileError::PatchPathNotUtf8 {
+                    id: 1,
+                    pole: "nadir"
+                }
+            ),
+            "{e:?}"
+        );
+        assert_eq!(e.code(), "malformed");
+        assert_eq!(
+            e.to_string(),
+            "media 1's nadir patch path isn't UTF-8, which a project file can't hold"
+        );
+        assert!(!at.exists(), "nothing written");
+        assert!(
+            std::fs::read_dir(&dir.0).unwrap().next().is_none(),
+            "no temporary file"
+        );
+        let e = file::to_json(&p, Path::new("/v")).unwrap_err();
+        assert!(matches!(e, FileError::PatchPathNotUtf8 { .. }), "{e:?}");
+        must_fail("a patch path that isn't UTF-8 saved", saves(bad));
+    }
+    // Control: the UTF-8 path saves.
+    saves(Path::new("/v/logo.png")).unwrap();
+    assert!(at.exists());
 }
