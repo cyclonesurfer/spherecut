@@ -449,6 +449,11 @@ pub struct Controls {
     /// clones the `Arc` when it is spawned. A test releases it before its
     /// window is let go. The app never sets it.
     pub caps_hold: Option<Arc<crate::caps::CapsHold>>,
+    /// A media's cap patch that failed is looked at again this often in
+    /// `caps::RETRY`'s place, so that a test sees a PNG put back taken
+    /// up within its legs, and an hour's is the control under which it
+    /// isn't. The app never sets it.
+    pub caps_retry: Option<Duration>,
     /// The Exposure line's quiet count runs this long in
     /// `exposure::QUIET`'s place: `Some(Duration::ZERO)` starts an armed
     /// rerun in the first quiet pass, the control of the stale track's
@@ -1463,6 +1468,10 @@ impl AppState {
         }
         // The pass that ends the Exposure line's quiet count.
         if let Some(left) = crate::exposure::quiet_left(self) {
+            ctx.request_repaint_after(left);
+        }
+        // The pass that looks again at a cap patch that failed.
+        if let Some(left) = crate::caps::retry_left(self) {
             ctx.request_repaint_after(left);
         }
     }

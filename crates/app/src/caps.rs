@@ -21,11 +21,16 @@
 //! its mips is about 45 MB). Until a job answers, the window draws the
 //! caps it drew last if they are the same media's, and none otherwise: it
 //! never draws a half-made cap.
+//!
+//! A patch that failed is looked at again every [`RETRY`] while the caps
+//! stay as they are, on a job as any read is, so that the notice's fix,
+//! the PNG put back, takes it down with no edit (the D76 review's second
+//! finding). A look that finds the same failures changes nothing drawn.
 
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use spherecut_core::project::{Cap, CapMode, Caps, MediaId, Source};
 use spherecut_media::doctor::Severity;
@@ -40,6 +45,10 @@ use crate::notices::{Notice, NoticeKind};
 /// What the notice's impact says when the job itself ended with no
 /// answer.
 pub const LOAD_STOPPED: &str = "the cap's load stopped";
+
+/// How often a media's cap patch that failed is looked at again, on a job,
+/// while its caps stay as they are.
+pub const RETRY: Duration = Duration::from_secs(3);
 
 /// How often a held job looks at [`CapsHold`] again.
 const HOLD_LOOK: Duration = Duration::from_millis(2);
@@ -122,6 +131,10 @@ pub struct Drawn {
     pub gpu: Option<Arc<MediaCaps>>,
     pub rev: u64,
     pub failed: [Option<String>; 2],
+    /// When a patch that failed is looked at again: `None` when none
+    /// failed, or when the job itself made nothing (whose notice's fix is
+    /// to set the caps again).
+    pub retry_at: Option<Instant>,
 }
 
 /// A caps job and what it was asked for: the project's `Reframe`
@@ -232,15 +245,23 @@ pub(crate) fn tick(s: &mut AppState) {
     }
     let loads = &s.reframe.cap_loads;
     let same_media = loads.drawn.as_ref().is_some_and(|d| d.media == media);
-    if same_media && loads.drawn.as_ref().is_some_and(|d| d.of == caps) {
-        drop_asked(s);
-        return;
-    }
-    if loads
+    let asked_now = loads
         .asked
         .as_ref()
-        .is_some_and(|a| a.generation == generation && a.media == media && a.of == caps)
-    {
+        .is_some_and(|a| a.generation == generation && a.media == media && a.of == caps);
+    if same_media && loads.drawn.as_ref().is_some_and(|d| d.of == caps) {
+        // Drawn as they are: a look again at a failed patch under way is
+        // kept, and one is asked when it is due.
+        if asked_now {
+            return;
+        }
+        drop_asked(s);
+        if retry_left(s) == Some(Duration::ZERO) {
+            ask(s, generation, media, caps);
+        }
+        return;
+    }
+    if asked_now {
         return;
     }
     // Numbers alone: the uniform written again, no file read.
@@ -291,6 +312,17 @@ fn poll(s: &mut AppState, generation: u64, now: Option<&(MediaId, Caps)>) {
         // Stale: dropped, and the look below asks for the caps now.
         return;
     }
+    let retry_at = Instant::now() + s.controls.caps_retry.unwrap_or(RETRY);
+    if let (Ok(Loaded { failed, .. }), Some(d)) = (&loaded, s.reframe.cap_loads.drawn.as_mut())
+        && d.media == asked.media
+        && d.of == asked.of
+        && d.failed == *failed
+    {
+        // A look again that found what was drawn: nothing drawn anew,
+        // the notice as it is, and the next look again set.
+        d.retry_at = retry_at_if(failed, retry_at);
+        return;
+    }
     let rev = s.reframe.cap_loads.rev();
     match loaded {
         Ok(Loaded { gpu, failed }) => {
@@ -303,6 +335,7 @@ fn poll(s: &mut AppState, generation: u64, now: Option<&(MediaId, Caps)>) {
                 of: asked.of,
                 gpu,
                 rev,
+                retry_at: retry_at_if(&failed, retry_at),
                 failed,
             });
         }
@@ -315,9 +348,28 @@ fn poll(s: &mut AppState, generation: u64, now: Option<&(MediaId, Caps)>) {
                 gpu: None,
                 rev,
                 failed,
+                retry_at: None,
             });
         }
     }
+}
+
+/// `at` where a pole failed, else `None`.
+fn retry_at_if(failed: &[Option<String>; 2], at: Instant) -> Option<Instant> {
+    failed.iter().any(Option::is_some).then_some(at)
+}
+
+/// How long until the drawn caps' failed patch is looked at again, zero
+/// when it is due; `None` when none is to be, or while a job runs (whose
+/// passes [`pending`] asks for). The window asks for a pass then, so that
+/// the look again comes with no input.
+pub(crate) fn retry_left(s: &AppState) -> Option<Duration> {
+    let loads = &s.reframe.cap_loads;
+    if loads.asked() {
+        return None;
+    }
+    let at = loads.drawn.as_ref()?.retry_at?;
+    Some(at.saturating_duration_since(Instant::now()))
 }
 
 /// Nothing of caps drawn, the job under way let go, and the notice down.
@@ -883,5 +935,87 @@ mod tests {
             .unwrap();
         tick(s);
         must_fail("the notice after a good answer", up(s));
+    }
+
+    /// The D76 review's second finding: the notice's fix is true. A
+    /// nadir patch that isn't there puts the notice up; the PNG put back
+    /// with no edit, the window looks again on its own (every
+    /// [`RETRY`], here 10 ms through `Controls::caps_retry`) and takes
+    /// the notice down, the cap drawn. While it is still gone, a look
+    /// again keeps the notice and draws nothing new. The test's thread is
+    /// marked as the UI thread through the looks again, so that a read
+    /// on it panics: they read on their jobs.
+    ///
+    /// Controls: with the looks again put off for an hour, the PNG put
+    /// back leaves the notice up; and with the caps' work on the UI
+    /// thread (`Controls::caps_on_the_ui_thread`), a look again panics
+    /// on the marked thread.
+    #[test]
+    fn a_patch_put_back_takes_the_notice_down_with_no_edit() {
+        use spherecut_core::blocking::{OnBlock, mark_ui_thread_with, unmark_ui_thread};
+        let run = |retry: Duration, on_the_ui_thread: bool| -> Result<(), String> {
+            let (path, fingerprint) = patch_file(&format!("back-{}.png", retry.as_millis()));
+            let png = patch_png(64, 64, &glyph_rgba(64)).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            let caps = Caps {
+                nadir: cap(
+                    CapMode::Patch {
+                        path: path.clone(),
+                        fingerprint,
+                    },
+                    0.0,
+                ),
+                zenith: None,
+            };
+            let mut app = app_with(&caps);
+            let s = &mut app.state;
+            s.controls.caps_retry = Some(retry);
+            settle(s);
+            let up = |s: &AppState| s.notices.get(&NoticeKind::CapPatch).is_some();
+            assert!(up(s), "the notice of a patch that isn't there");
+            s.controls.caps_on_the_ui_thread = on_the_ui_thread;
+            mark_ui_thread_with(OnBlock::Panic);
+            // Still gone: looked at again, the notice stays and the
+            // drawn revision holds.
+            let rev = s.reframe.cap_loads.drawn.as_ref().unwrap().rev;
+            let reads = s.reframe.cap_loads.reads.load(Ordering::SeqCst);
+            let began = Instant::now();
+            while began.elapsed() < Duration::from_millis(100) {
+                tick(s);
+                std::thread::yield_now();
+            }
+            settle(s);
+            if retry < Duration::from_secs(1) {
+                assert!(s.reframe.cap_loads.reads.load(Ordering::SeqCst) > reads);
+            }
+            assert!(up(s), "the notice while the PNG is gone");
+            assert_eq!(s.reframe.cap_loads.drawn.as_ref().unwrap().rev, rev);
+            // Put back, with no edit.
+            std::fs::write(&path, &png).unwrap();
+            let began = Instant::now();
+            while up(s) && began.elapsed() < Duration::from_secs(2) {
+                tick(s);
+                std::thread::yield_now();
+            }
+            unmark_ui_thread();
+            std::fs::remove_file(&path).ok();
+            if up(s) {
+                return Err("the notice is up after the PNG was put back".into());
+            }
+            let d = s.reframe.cap_loads.drawn.as_ref().unwrap();
+            assert_eq!(d.failed, [None, None]);
+            assert!(d.gpu.is_some() && d.rev > rev, "the cap drawn");
+            Ok(())
+        };
+        run(Duration::from_millis(10), false).unwrap();
+        must_fail(
+            "looks again put off for an hour",
+            run(Duration::from_secs(3600), false),
+        );
+        let on_the_ui_thread = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run(Duration::from_millis(10), true)
+        }));
+        unmark_ui_thread();
+        must_fail("a look again on the UI thread", on_the_ui_thread.map(drop));
     }
 }
