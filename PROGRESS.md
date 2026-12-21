@@ -8845,6 +8845,14 @@ it; the fill's ring crosses the helmet and draws its white in streaks.
 `rung2_on_radv` with the step compiled in, and `bench_stitch_pass`'s
 P-SHADE with its two caps-on cases (docs/perf.md, "M3.20 on odin").
 
+**Review fixes** (2026-12-21): an independent review's five minor
+findings fixed, each with a test and a control (D76's dated note): the
+fill's ring direction held on synth's new sectors scene, the window
+looking again at a failed patch every 3 s, the history's patch paths
+relative to the folder, the CLI's patch opened without waiting, and
+the cap sampled with U clamped; every pre-existing golden holds its
+hash.
+
 ## Agent integration (track A): how it got here
 
 Moved byte for byte from the Status table's track A row (F072).
@@ -10547,6 +10555,14 @@ each slice's merge sweeps the list.
   gets one is a question for M3.21's review. On clip 8 the camera's
   helmet reaches past the largest cap, 35°, so a cap hides only its
   middle. (as of 2026-12-21)
+- The undo history beside a project writes an `add_media` step's media
+  path absolute, as history schema 1 always has, while the project
+  file writes it relative: after the folder is moved, redo of that
+  step adds the media at the old path. Its cap patch paths, and every
+  `set_caps` step's, are written relative since M3.20's review fixes;
+  the media path's would need history schema 2, since a schema 1
+  reader would take a relative one against its working folder. (as of
+  2026-12-21)
 
 - Nothing is encoded on AMD GPUs' VA-API (D81): on Linux 7.3.4 and Mesa
   26.2.7 odin's VCN 4 hung in doctor's one-frame AV1 encode, in an export

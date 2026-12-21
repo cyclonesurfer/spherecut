@@ -15334,6 +15334,36 @@ functions don't give; a patch's change past its first MiB that keeps
 its size matters, which the media's fingerprint doesn't see; or M4's
 world anchor lands.
 
+*Updated 2026-12-21 (M3.20's review fixes):* an independent review
+found no major bug and five minor ones, each fixed with a test and a
+control. (1) No check held the fill's ring direction, the tripod's
+ring being nearly uniform: synth's `Pattern::Sectors` (the tripod's
+discs, its ground and sky in six coloured sectors; the tripod itself
+unchanged, so every golden keeps its hash) and a test beside the rows
+hold each sector's fill just inside the edge to synth's ring at the
+same φ, on both entry points and both CPU references; the ring at
+φ + 180° and mirrored fail. It is a plain test, not a row, so the
+rows' manifest and blessed numbers are as they were. (2) The window
+looks again at a failed patch every `caps::RETRY` (3 s), on a job,
+while the caps stay as they are, so the notice's fix (the PNG put
+back) takes it down with no edit; a look that finds the same failures
+changes nothing drawn. (3) The undo history writes each `set_caps`
+step's patch paths (and an added media's caps') relative to the
+project's folder and reads them against it, as the project file
+does; an absolute one, as earlier builds wrote, reads as it is, so
+the history schema stays 1. An `add_media` step's media path stays
+absolute, as schema 1 has always written it (Known issues). (4) The
+CLI opens a patch through `fs::open_regular` and hashes that
+descriptor (`file::head_hash_of`): a FIFO no longer hangs `frame` or
+`render`, and a folder says it isn't a regular file. (5) Group 2
+(`layouts::sampler_caps`) takes a fourth binding, `cap_samp`, the
+projection's sampler with U clamped, which the cap is sampled with, so
+an anisotropic tap on a wrapping slot can't read the patch's other
+side; fs_project's layout is as it was, and M3.18's `fs_eac` binds the
+same group. On lavapipe the shader's uv clamp already held the taps
+in, so that test passes before the fix too; with the clamp cut to a
+quarter it fails before the fix and passes after.
+
 ## D77. A slot's 8-bit planes can't be rendered to: RADV's DCC and odin's wrong luma blocks
 
 *2026-11-11, M3 slice M3.8's fix round. Updates D25 and D31. What it
