@@ -179,7 +179,8 @@ pub const OPS: &[Op] = &[
     Op {
         op: "set_caps",
         does: "A video's nadir and zenith caps: filled from the ring around the pole, or a \
-               patch image.",
+               patch image, a PNG beneath the roots ({\"kind\": \"patch\", \"path\": P}) whose \
+               fingerprint the server takes from the file (one given must match it).",
         example: r#"{"op": "set_caps", "media": 12, "caps": {"nadir": {"mode": {"kind": "fill", "ring_deg": 2}, "cap_deg": 20, "edge_deg": 2, "rotation_deg": 0}, "zenith": null}}"#,
     },
     Op {

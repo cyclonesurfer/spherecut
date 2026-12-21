@@ -123,7 +123,8 @@ pub mod codes {
     /// flags' changes (exit 1).
     pub const INVALID_PROJECT: &str = "invalid_project";
     /// render: the clip's media file isn't where the project says, so the
-    /// clip is offline (exit 1).
+    /// clip is offline (exit 1). render and frame --project: so too a
+    /// cap's patch PNG that isn't there, `path` the patch's (M3.20).
     pub const MEDIA_OFFLINE: &str = "media_offline";
     /// render and frame --project: the clip's media is a GoPro EAC pair,
     /// which a project renders stitched from M3.18; until then nothing is
@@ -173,7 +174,10 @@ pub mod codes {
         /// the render is isotropic.
         pub const ANISOTROPY_UNAVAILABLE: &str = "anisotropy_unavailable";
         /// render: the clip's media file is there but isn't the one added
-        /// (its size or first MiB differs); it is exported anyway.
+        /// (its size or first MiB differs); it is exported anyway. render
+        /// and frame --project: so too a cap's patch PNG that isn't the
+        /// file its cap was set with, its words naming the patch's path;
+        /// it is drawn as it now is (M3.20).
         pub const MEDIA_CHANGED: &str = "media_changed";
         /// A camera's pair whose model has no entry in the built-in
         /// table: it is stitched by the X5's, provisional, and the

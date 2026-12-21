@@ -15,13 +15,16 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use spherecut_core::project::{Media, MediaId, Output, Project, Range, Source, file};
+use spherecut_core::project::{
+    Cap, CapMode, Fingerprint, Media, MediaId, Output, Project, Range, Source, file,
+};
 use spherecut_core::{FrameRate, FrameTime, Rounding, Time, TimeSpec};
 use spherecut_export::FramePlan;
 use spherecut_export::source::{Refusal, refusal};
 use spherecut_media::backend::{SeekMode, VideoStreamInfo};
 use spherecut_media::motion::Stabilizer;
 use spherecut_media::probe::ProbeReport;
+use spherecut_render::caps::{CapsSpec, PatchError, Pole};
 use spherecut_render::output::{FrameViews, frame_views_at};
 use spherecut_render::{Depth, Filter, Gpu, Image};
 
@@ -41,6 +44,13 @@ pub struct Loaded {
     pub media: Media,
     /// That file, opened beneath the roots.
     pub opened: Opened,
+    /// The media's cap patch PNGs by pole, nadir first, each opened
+    /// beneath the roots ([`patch_file`]); `None` for a pole that isn't a
+    /// patch (M3.20).
+    pub patches: [Option<Opened>; 2],
+    /// The media's caps loaded from those files, as every still draws
+    /// them; `None` when the media has none.
+    pub caps: Option<Arc<CapsSpec>>,
 }
 
 /// The project at `path`, the argument `arg`, beneath any root, and its
@@ -61,11 +71,143 @@ pub fn load(cx: &Ctx, arg: &str, path: &Path) -> Result<Loaded, ToolError> {
         .clone();
     not_yet(arg, &media)?;
     let opened = media_file(cx, arg, &media)?;
+    let (patches, caps) = patches(cx, arg, &media)?;
     Ok(Loaded {
         project,
         media,
         opened,
+        patches,
+        caps,
     })
+}
+
+/// Media `m`'s caps as every agent surface draws them (M3.20): each patch
+/// pole's PNG opened by [`patch_file`], then the caps loaded through
+/// those files' descriptors (`CapsSpec::load` at their `/proc` paths), so
+/// that `look`, `compare`, `check` and `render` refuse alike, before any
+/// frame: a PNG gone is `media_missing`, one that changed (or changed
+/// while it was read) `media_changed`, and one no render can show
+/// `bad_patch`, each naming the media by id and the pole, never the path
+/// (F051). `None` caps for a media with none.
+#[allow(clippy::type_complexity)]
+pub(crate) fn patches(
+    cx: &Ctx,
+    arg: &str,
+    m: &Media,
+) -> Result<([Option<Opened>; 2], Option<Arc<CapsSpec>>), ToolError> {
+    let mut opened: [Option<Opened>; 2] = [None, None];
+    for (slot, pole) in opened.iter_mut().zip(Pole::ALL) {
+        if let Some(Cap {
+            mode: CapMode::Patch { path, fingerprint },
+            ..
+        }) = pole.of(&m.caps)
+        {
+            *slot = Some(patch_file(cx, arg, m.id, pole, path, fingerprint)?);
+        }
+    }
+    if m.caps.nadir.is_none() && m.caps.zenith.is_none() {
+        return Ok((opened, None));
+    }
+    let proc_of = |pole: Pole, given: &Path| match &opened[pole as usize] {
+        Some(o) => o.proc_path().to_path_buf(),
+        None => given.to_path_buf(),
+    };
+    let spec = CapsSpec::load(&m.caps, proc_of).map_err(|(pole, e)| {
+        let named = patch_named(m.id, pole);
+        match e {
+            PatchError::Unreadable(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                patch_missing(arg, &named, "isn't there")
+            }
+            PatchError::Unreadable(e) => patch_missing(arg, &named, &format!("can't be read: {e}")),
+            PatchError::NotTheFileSet { why } => patch_changed(arg, &named, &why),
+            e => super::edit::bad_patch(&named, &e).at(arg),
+        }
+    })?;
+    Ok((opened, Some(Arc::new(spec))))
+}
+
+/// How an error names a media's cap patch: "the project's media 1's
+/// nadir patch" (F051).
+pub(crate) fn patch_named(id: MediaId, pole: Pole) -> String {
+    format!("{}'s {} patch", media_named(id), pole.name())
+}
+
+/// `media_missing` for the patch `named`.
+fn patch_missing(arg: &str, named: &str, why: &str) -> ToolError {
+    ToolError::new(codes::MEDIA_MISSING, format!("{named} {why}"))
+        .at(arg)
+        .next(
+            "put the PNG back at the path project gives for it, or set the cap again with \
+             set_caps",
+        )
+}
+
+/// `media_changed` for the patch `named`.
+fn patch_changed(arg: &str, named: &str, why: &str) -> ToolError {
+    ToolError::new(
+        codes::MEDIA_CHANGED,
+        format!("{named} isn't the file it was set with: {why}"),
+    )
+    .at(arg)
+    .next("set the cap again with set_caps, which takes the PNG as it is now")
+}
+
+/// Media `id`'s cap patch at `pole`, the PNG at `path`, opened beneath the
+/// roots and checked against `fingerprint` as [`media_file`] checks a
+/// media (D45): `media_missing` where it isn't beneath the roots or isn't
+/// there, `media_changed` where its size or first MiB differ. Its errors
+/// name it by the media's id and the pole, never by its path (F051).
+pub(crate) fn patch_file(
+    cx: &Ctx,
+    arg: &str,
+    id: MediaId,
+    pole: Pole,
+    path: &Path,
+    fingerprint: &Fingerprint,
+) -> Result<Opened, ToolError> {
+    let named = patch_named(id, pole);
+    let opened = match cx.roots.open_file(arg, path) {
+        Ok(f) => f,
+        Err(e) if e.code == codes::OUTSIDE_ROOTS => {
+            return Err(patch_missing(
+                arg,
+                &named,
+                "isn't beneath the roots the server reads",
+            ));
+        }
+        Err(e) if e.code == codes::NOT_FOUND => {
+            return Err(patch_missing(arg, &named, "isn't there"));
+        }
+        Err(e) => {
+            return Err(patch_missing(
+                arg,
+                &named,
+                &format!("can't be read: {}", e.message),
+            ));
+        }
+    };
+    if opened.size() != fingerprint.bytes {
+        return Err(patch_changed(
+            arg,
+            &named,
+            &format!(
+                "its size is {} bytes, not {}",
+                opened.size(),
+                fingerprint.bytes
+            ),
+        ));
+    }
+    match file::head_hash(opened.source().open) {
+        Err(e) => Err(patch_changed(
+            arg,
+            &named,
+            &format!("it can't be read: {e}"),
+        )),
+        Ok(h) if h != fingerprint.head => {
+            Err(patch_changed(arg, &named, "its first MiB is different"))
+        }
+        Ok(_) => Ok(opened),
+    }
 }
 
 /// `not_yet` for a project whose clip's media `m` is a GoPro EAC pair
@@ -456,6 +598,12 @@ impl<'g> Renderer<'g> {
                 return Err(Unopened::Refused(refused(arg, media.id, &Refusal::EacPair)));
             }
         };
+        // The media's caps, which `load` read, drawn in every still.
+        let mut opened = opened;
+        match &mut opened {
+            Stills::One(s) => s.set_caps(&media.caps, loaded.caps.clone()),
+            Stills::Pair(p) => p.set_caps(&media.caps, loaded.caps.clone()),
+        }
         let pair = match &opened {
             Stills::One(_) => None,
             Stills::Pair(p) => {

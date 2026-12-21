@@ -19,8 +19,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use spherecut_core::Time;
 use spherecut_core::fs::free_space;
-use spherecut_core::project::{Aspect, Edit, Output};
+use spherecut_core::project::{Aspect, CapMode, Edit, Output};
 use spherecut_export::{ExportError, ExportJob};
+use spherecut_render::caps::Pole;
 
 use super::Ctx;
 use super::check::Target;
@@ -61,6 +62,8 @@ pub fn run(req: Request, cx: &Ctx, jobs: &Jobs) -> Result<Value, ToolError> {
         project,
         media,
         opened,
+        patches,
+        caps: _,
     } = loaded;
     let clip = project.the_clip().clone();
     cx.call.check()?;
@@ -84,6 +87,30 @@ pub fn run(req: Request, cx: &Ctx, jobs: &Jobs) -> Result<Value, ToolError> {
                 end: Some(to),
             }])
             .map_err(|e| ToolError::internal(format!("narrowing the trim: {e}")))?;
+    }
+    // The export's thread reads each cap patch through the descriptor
+    // `load` opened, by its `/proc` path, as it reads the media (M3.20):
+    // the render's own copy of the caps holds those paths.
+    let patched = patches.iter().any(Option::is_some);
+    if patched {
+        let mut caps = media.caps.clone();
+        for (pole, opened) in Pole::ALL.into_iter().zip(&patches) {
+            let cap = match pole {
+                Pole::Nadir => caps.nadir.as_deref_mut(),
+                Pole::Zenith => caps.zenith.as_deref_mut(),
+            };
+            if let (Some(opened), Some(cap)) = (opened, cap)
+                && let CapMode::Patch { path, .. } = &mut cap.mode
+            {
+                *path = opened.proc_path().to_path_buf();
+            }
+        }
+        project
+            .apply(&[Edit::SetCaps {
+                media: media.id,
+                caps,
+            }])
+            .map_err(|e| ToolError::internal(format!("reading the caps' patches: {e}")))?;
     }
     let target = target_of(&project.the_sequence().output);
     let proc = opened.proc_path().to_path_buf();
@@ -120,17 +147,27 @@ pub fn run(req: Request, cx: &Ctx, jobs: &Jobs) -> Result<Value, ToolError> {
     // The export's words name the media by the path it read, which the
     // job's turn into "the project's media 1", never the path the project
     // recorded (F051).
-    let paths = vec![
+    let mut paths = vec![
         (out.exact(), output.clone()),
         (out.dir().to_path_buf(), folder_named),
         (proc, PathBuf::from(sequence::media_named(media.id))),
     ];
+    for (pole, opened) in Pole::ALL.into_iter().zip(&patches) {
+        if let Some(o) = opened {
+            paths.push((
+                o.proc_path().to_path_buf(),
+                PathBuf::from(sequence::patch_named(media.id, pole)),
+            ));
+        }
+    }
+    let mut held = vec![opened];
+    held.extend(patches.into_iter().flatten());
     let (id, ahead) = jobs.submit(
         output.clone(),
         Render {
             export: job,
             folder: out,
-            media: vec![opened],
+            media: held,
             paths,
             frames,
             encoder,

@@ -648,9 +648,24 @@ table's words, its `next` to look at the project's media file to see
 its lenses); `check` and `look` of
 the file itself give the table's words for why it isn't stitched, and
 never that it has no calibration, nor that `frame` and `look` stitch
-it. Four ops change a source: `set_source`,
-`set_stitch` (the tune, the gains or both), `set_caps` (the nadir
-and zenith caps) and `apply_profile` (a stitch profile). Since M4.7
+it. Three ops change a source: `set_source`,
+`set_stitch` (the tune, the gains or both) and `apply_profile` (a
+stitch profile); `set_caps` sets the nadir and zenith caps, which sit
+on the media, not in its source. A cap is a fill from the ring about
+its pole, or a patch: a PNG beneath the read roots, `{"kind": "patch",
+"path": P}`, which the server opens there (`outside_roots`,
+`not_found`, `not_a_file` without blocking), names near the project's
+folder as it names an added media, and loads as every render does, so
+one no render can show is `bad_patch` when it is set; its
+`fingerprint` the server takes from the file it opened, and one the
+client gives must match it (`media_changed` at
+`edits[i].caps.{pole}.mode.fingerprint` where it differs). The project
+file stores the patch's path relative to its folder, as a media's.
+Since M3.20 `look`, `compare`, `check` and `render` draw a project's
+caps, and refuse before any frame a patch that is gone
+(`media_missing`), changed (`media_changed`) or no render can show
+(`bad_patch`), naming the media and the pole; `undo` of a `set_caps`
+reads no file. Since M4.7
 (schema 4, D110) `set_stabilize` sets a
 media's stabilisation, the `stabilize` block that `project` gives for
 each media: `mode` (`off`, `lock`, `follow` or `free`), `smoothing_s`,
@@ -827,18 +842,19 @@ the agent as fields do, as a backstop. The codes:
 | `bad_project` | A project that doesn't read: malformed, or breaking a rule |
 | `newer_schema` | A project saved by a newer Spherecut |
 | `io_error` | Reading or writing a project, a stitch profile or a render's file failed partway (the disk; for a project or a render's file, a permission too: a stitch profile the agent may not read is `not_found`, as the roots refuse it); nothing was saved (a save that put the file in place but couldn't flush its folder succeeds, with `not_flushed`) |
-| `media_missing` | A project's media file isn't there, or isn't beneath the roots |
-| `media_changed` | A project's media file isn't the one it was made with: its size or first MiB differ |
+| `media_missing` | A project's media file, or a media's cap patch PNG (named by the media's id and the pole), isn't there, or isn't beneath the roots |
+| `media_changed` | A project's media file, or a media's cap patch PNG, isn't the one it was made (or the cap set) with: its size or first MiB differ; `set_caps` refuses so a patch whose given `fingerprint` isn't the file's |
 | `not_yet` | `look`, `compare`, `check` or `render` of a project whose clip's media is a GoPro EAC pair (`eac_pair`; or an `equirect` source on a file probe takes for one, `layout` `gopro_eac`, in the same words): stitched rendering of a GoPro EAC pair arrives in M3.18; `next` says to `look` at the file with `mode` `raw`. A camera's two fisheye lenses (`dual_fisheye`) render stitched since M3.11 |
 | `no_space` | The output's disk hasn't room for the render, with both numbers |
 | `job_lost` | A job of another server (one that has ended, or another running), a render or an exposure match, which went with it; render again, or send the Auto `set_stitch` again |
-| `cannot_export` | A render the project can't make: its output isn't a preset, or its trim has no frames, or a camera's pair ends at or before the trim's start (naming the lens that ends it). The export's own refusal of a source it won't render is this code too (an equirect source on a file of two or more video streams of one size, a camera the table of cameras won't stitch, a camera's pair whose lenses the frame lock refuses, naming the field in which they differ, or a GoPro EAC pair); `render` refuses each of these first, before any job, as `not_equirect` (`not_yet` for the EAC pair, and for an equirect source on a file probe takes for one) in the same words, so a job's `cannot_export` carries them only where the export itself reaches them |
+| `cannot_export` | A render the project can't make: its output isn't a preset, or its trim has no frames, or a camera's pair ends at or before the trim's start (naming the lens that ends it). The export's own refusal of a source it won't render is this code too (an equirect source on a file of two or more video streams of one size, a camera the table of cameras won't stitch, a camera's pair whose lenses the frame lock refuses, naming the field in which they differ, or a GoPro EAC pair); `render` refuses each of these first, before any job, as `not_equirect` (`not_yet` for the EAC pair, and for an equirect source on a file probe takes for one) in the same words, so a job's `cannot_export` carries them only where the export itself reaches them. A cap patch PNG the export's own thread can't draw (M3.20) is this code too, naming the project's media and the pole; `render` refuses one first, before any job, as `media_missing`, `media_changed` or `bad_patch` |
 | `no_encoder` | No encoder here for the project's codec |
 | `hw_unavailable`, `hw_unsupported`, `hw_failed` | A render's hardware encoder isn't there, turned the job down, or failed, with nothing to fall back to |
 | `encode_failed`, `mux_failed`, `metadata_failed`, `check_failed` | A render's stage failed: the encoder, the muxer, the metadata boxes, the finished file's checks |
 | `lenses_apart` | A render or an exposure match of a camera's pair whose two lenses' frames weren't at one time where it joins them: a render's message gives the pair and both times, an exposure match's the lens and its clip time |
 | `no_imu` | `analyze telemetry` of a file with no IMU Spherecut can read: no Insta360 trailer, no IMU record, a camera whose IMU was never measured, or a record that doesn't read, said in the message (M4.9) |
 | `bad_profile` | A stitch profile `apply_profile` can't apply, at `edits[i].path`: not JSON, another format, a newer profile schema, a key unknown or missing, a name that isn't its file's or that no stitch profile may have, a malformed calibration hash, a geometry neither fitted nor the user's, or over 1 MiB (camera's `MAX_BYTES`); the message says which, in words that quote nothing of the file; it is never applied, and a dry run refuses it too |
+| `bad_patch` | A cap patch PNG no render can show: not a whole PNG, over 16 MiB, past 4096 pixels a side, or changed while it was read; the message says which, in words that quote nothing of the file. `set_caps` refuses it at `edits[i].caps.{pole}.mode.path` (a dry run too), and `look`, `compare`, `check` and `render` before any frame, naming the media and the pole |
 | `stale_basis` | An exposure match (`edit`'s `set_stitch` with `gains` `{"mode": "auto"}`) whose media changed after its edit: its tune's lens angles or stitch distance, its tracks, front track, calibration or geometry, or its gains, or the media is gone or no longer a camera's pair; the message says which; nothing was recorded. A job whose media changed while it waited (a second Auto queued behind a first that recorded its track, say) fails at once, having decoded nothing; one whose media changed while it measured fails once measured. `next` goes by what changed: gains set meanwhile, by another exposure match or an edit, are left as they are, and `project` shows them; for a tune or pair that changed, the Auto edit again measures it anew |
 
 How the codes of media and render (the CLI's `--json`, D27, and

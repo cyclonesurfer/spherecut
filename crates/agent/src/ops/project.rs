@@ -512,6 +512,10 @@ pub(crate) fn folder_error(arg: &str, e: FolderError) -> ToolError {
                 FileError::PathNotUtf8 { id, .. } => {
                     (codes::BAD_PROJECT, format!("media {id}'s path isn't UTF-8"))
                 }
+                FileError::PatchPathNotUtf8 { id, pole } => (
+                    codes::BAD_PROJECT,
+                    format!("media {id}'s {pole} patch path isn't UTF-8"),
+                ),
             };
             let e = new(code, message);
             match code {

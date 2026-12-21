@@ -1377,8 +1377,53 @@ fn an_auto_ratio_past_fixeds_reach_is_refused() {
 }
 
 #[test]
-#[ignore = "M3.20 unit (c)"]
 fn a_patch_path_must_be_absolute_and_lexical() {
     let _time = timed("a_patch_path_must_be_absolute_and_lexical");
-    todo!()
+    // The fixture's camera with `pole`'s cap a patch at `path`.
+    let patched = |pole: &str, path: &str| {
+        let mut media = camera();
+        let mut cap = media.caps.nadir.clone().unwrap();
+        cap.mode = CapMode::Patch {
+            path: path.into(),
+            fingerprint: Fingerprint {
+                bytes: 99,
+                head: "fedcba9876543210".into(),
+            },
+        };
+        match pole {
+            "nadir" => media.caps.nadir = Some(cap),
+            _ => media.caps.zenith = Some(cap),
+        }
+        media
+    };
+    // Refused, `Invalid`, in the media path rule's words with the field
+    // named.
+    let refused_as = |media: Media, words: &str| -> Result<(), String> {
+        match validate(media) {
+            Ok(()) => Err("it validates".into()),
+            Err(p) if p.code == Code::Invalid && p.message.contains(words) => Ok(()),
+            Err(p) => Err(format!("refused otherwise: {p:?}")),
+        }
+    };
+    for pole in ["nadir", "zenith"] {
+        refused_as(
+            patched(pole, "logos/logo.png"),
+            &format!("media 1's caps.{pole}.mode.path logos/logo.png is not absolute"),
+        )
+        .unwrap();
+        refused_as(
+            patched(pole, "/v/work/../logos/./logo.png"),
+            &format!(
+                "media 1's caps.{pole}.mode.path /v/work/../logos/./logo.png has \".\" or \"..\" \
+                 in it (give it as /v/logos/logo.png)"
+            ),
+        )
+        .unwrap();
+        // Control: the same path made absolute and lexical passes.
+        validate(patched(pole, "/v/logos/logo.png")).unwrap();
+        must_fail(
+            "an absolute, lexical patch path refused",
+            refused_as(patched(pole, "/v/logos/logo.png"), "mode.path"),
+        );
+    }
 }

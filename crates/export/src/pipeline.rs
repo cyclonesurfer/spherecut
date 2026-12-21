@@ -20,7 +20,8 @@ use spherecut_core::brand::APP_NAME;
 use spherecut_core::cancel::{StopSource, StopToken};
 use spherecut_core::fs::{SWEEP_AGE, follow_links, free_space, sweep_temp_files};
 use spherecut_core::project::{
-    Codec, DualFisheye, Gains, Output, Range, Source as MediaSource, Target, ViewAnim,
+    CapMode, Codec, DualFisheye, Gains, Media, Output, Range, Source as MediaSource, Target,
+    ViewAnim,
 };
 use spherecut_core::time::Time;
 use spherecut_media::backend::{
@@ -36,6 +37,7 @@ use spherecut_media::motion::Stabilizer;
 use spherecut_media::probe::{ProbeReport, StreamKind};
 use spherecut_media::spherical::{StereoMode, write};
 use spherecut_media::{HwDevice, capture_ffmpeg_log};
+use spherecut_render::caps::CapsSpec;
 use spherecut_render::output::{FrameViews, frame_views_at};
 use spherecut_render::{
     Filter, Gpu, LensFrame, Placement, PlaneSource, SourceFrames, Stereo, StillOptions,
@@ -130,6 +132,10 @@ struct Look {
     stab: Option<Arc<Stabilizer>>,
     /// [`ExportFault`](crate::ExportFault)'s stabilisation faults.
     stab_fault: StabFault,
+    /// The media's nadir and zenith caps (M3.20, D76), their PNGs read on
+    /// the export's own thread before any decoder opens; `None` for a
+    /// media with none.
+    caps: Option<Arc<CapsSpec>>,
 }
 
 /// The job's stabilisation faults, as the render stage reads them.
@@ -303,6 +309,11 @@ pub(crate) fn run(
     if let Some(r) = source::refusal(media, &report) {
         return Err(ExportError::Invalid(r.message(&media.path)));
     }
+    // The media's caps, their PNGs read here on the export's own thread
+    // whoever started it (never in `prepare` nor before `Export::start`'s
+    // spawn), before any decoder opens: a patch that can't be drawn
+    // refuses the export as the media's refusals do.
+    let caps = caps_of(media)?;
     // The media's stabilisation, before any decoder opens: what can't be
     // applied is a warning, never a failed export (design 4.2).
     let applied = crate::stabilize::applied(media);
@@ -331,6 +342,8 @@ pub(crate) fn run(
         .map(|&stream| video_request(job, stream, decode.clone(), stop))
         .collect();
     let open = |place: usize| {
+        #[cfg(test)]
+        fault::opened();
         backend
             .open_video(&media.path, &requests[place])
             .map_err(|e| {
@@ -409,6 +422,7 @@ pub(crate) fn run(
         pace: job.pace.clone(),
         stab: applied.stab.clone(),
         stab_fault: StabFault::of(&job.fault),
+        caps,
         pair: lenses.as_ref().map(|l| PairLook {
             rig: l.rig,
             gains: l.gains.clone(),
@@ -1769,6 +1783,30 @@ fn past_the_end(lead: String, last: Time, end: Option<Time>, pair: bool) -> Stri
     }
 }
 
+/// Media `media`'s caps, each patch PNG read at the path the project
+/// holds (an agent's render gives its opened file's `/proc` path), or
+/// `None` for a media with none. A patch that can't be drawn is
+/// `Invalid`, naming the media by id, the pole and the path, in the
+/// loader's words.
+fn caps_of(media: &Media) -> Result<Option<Arc<CapsSpec>>, ExportError> {
+    if media.caps.nadir.is_none() && media.caps.zenith.is_none() {
+        return Ok(None);
+    }
+    CapsSpec::load(&media.caps, |_, path| path.to_owned())
+        .map(|spec| Some(Arc::new(spec)))
+        .map_err(|(pole, e)| {
+            let path = match pole.of(&media.caps).map(|c| &c.mode) {
+                Some(CapMode::Patch { path, .. }) => path.display().to_string(),
+                _ => String::new(),
+            };
+            ExportError::Invalid(format!(
+                "media {}'s {} patch {path} can't be drawn: {e}",
+                media.id,
+                pole.name()
+            ))
+        })
+}
+
 /// The first damage among a decoder's events, said.
 fn damage(events: Vec<DecoderEvent>) -> Option<String> {
     events.into_iter().find_map(|e| match e {
@@ -1796,6 +1834,15 @@ fn render(
         Some(_) => StillRenderer::with_upload_path(&gpu, UploadPath::StagingBelt),
         None => StillRenderer::new(&gpu),
     };
+    // The media's caps, drawn by both arms below: an equirect's and a
+    // camera's pair's.
+    if let Err(e) = renderer.set_caps(&gpu, look.caps.as_deref()) {
+        return Ended::Failed(ExportError::failed(
+            Stage::Render,
+            None,
+            format!("the caps: {e}"),
+        ));
+    }
     let frame_s = plan.rate().frame_duration().to_secs_f64();
     let mut pass = 0;
     // A camera's pair's last pairs, for `ExportFault::late` alone.
@@ -2130,6 +2177,23 @@ mod fault {
 
     pub(super) fn at(n: Option<u64>) {
         AT.with(|a| a.set(n));
+    }
+
+    #[cfg(test)]
+    thread_local! {
+        static OPENED: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// A decoder opening on this thread, counted (the unit tests').
+    #[cfg(test)]
+    pub(super) fn opened() {
+        OPENED.with(|o| o.set(o.get() + 1));
+    }
+
+    /// The decoders opened on this thread, counted.
+    #[cfg(test)]
+    pub(super) fn opened_count() -> u64 {
+        OPENED.with(Cell::get)
     }
 
     pub(super) fn full_at(n: Option<u64>) {
@@ -4182,9 +4246,81 @@ mod tests {
         );
     }
 
+    /// A media's cap patch that no render can show fails the export on its
+    /// own thread, `Invalid` (`cannot_export`), naming the media by id,
+    /// the pole and the path in the loader's words, before any decoder
+    /// opens (M3.20): a file of a PNG's name that isn't one, its size and
+    /// first MiB in the fingerprint, so only the decode fails.
+    ///
+    /// Control: a good patch: the decoders open and the export draws.
     #[test]
-    #[ignore = "M3.20 unit (c)"]
     fn a_bad_patch_fails_the_export_before_any_decoder_opens() {
-        todo!()
+        use spherecut_core::project::{Cap, CapMode};
+        use spherecut_testkit::control::must_fail;
+        let dir = TempDir::new("bad-patch");
+        let patched = |name: &str, bytes: &[u8]| -> ExportJob {
+            let png = dir.0.join(name);
+            std::fs::write(&png, bytes).unwrap();
+            let mut job = job(&dir.0, 3);
+            job.output = dir.0.join(format!("{name}.mp4"));
+            let media = job.project.the_clip().media;
+            let caps = Caps {
+                nadir: Some(Box::new(Cap {
+                    mode: CapMode::Patch {
+                        path: png.clone(),
+                        fingerprint: Fingerprint {
+                            bytes: bytes.len() as u64,
+                            head: head_hash(&png).unwrap(),
+                        },
+                    },
+                    cap_deg: 30.0,
+                    edge_deg: 2.0,
+                    rotation_deg: 0.0,
+                })),
+                zenith: None,
+            };
+            job.project.apply(&[Edit::SetCaps { media, caps }]).unwrap();
+            job
+        };
+        // The export on this thread; whether it opened a decoder.
+        let exported = |job: &ExportJob| {
+            let before = fault::opened_count();
+            let r = export_through(job, vec![EncoderKind::Software], None).0;
+            (r, fault::opened_count() > before)
+        };
+        let none_opened = |opened: bool| {
+            if opened {
+                Err("a decoder opened")
+            } else {
+                Ok(())
+            }
+        };
+
+        let bad = patched("logo.png", b"not a PNG, though it is named as one");
+        let (r, opened) = exported(&bad);
+        let Err(ExportError::Invalid(words)) = &r else {
+            panic!("{r:?}");
+        };
+        assert_eq!(r.as_ref().unwrap_err().code(), "cannot_export");
+        let png = dir.0.join("logo.png");
+        assert_eq!(
+            words,
+            &format!(
+                "media 1's nadir patch {} can't be drawn: it isn't a whole PNG",
+                png.display()
+            )
+        );
+        none_opened(opened).unwrap();
+        assert!(!bad.output.exists());
+
+        // Control: a good patch.
+        let rgba = spherecut_synth::glyph_rgba(64);
+        let good = patched(
+            "glyph.png",
+            &spherecut_render::caps::patch_png(64, 64, &rgba).unwrap(),
+        );
+        let (r, opened) = exported(&good);
+        assert_eq!(r.unwrap().frames, 3);
+        must_fail("no decoder opened for a good patch", none_opened(opened));
     }
 }

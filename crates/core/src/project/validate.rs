@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 use std::f64::consts::PI;
 use std::fmt;
+use std::path::Path;
 
 use glam::DVec3;
 use spherecut_sphere::perspective::{LensShape, MIN_HFOV_DEG, Projection};
@@ -14,7 +15,7 @@ use thiserror::Error;
 use super::anim::{Key, KeyTrack, Orient};
 use super::limits::*;
 use super::source::{Cap, CapMode, DualFisheye, Gains, Source, ValidateTest};
-use super::{Clip, Media, Output, Project, Range, TrackKind};
+use super::{Clip, Media, MediaId, Output, Project, Range, TrackKind};
 use crate::time::Time;
 
 /// Why an edit or a file was refused, as a stable code (A2's `edit` tool
@@ -819,8 +820,8 @@ fn check_gains(m: &Media, gains: &Gains) -> Result<(), Problem> {
     Ok(())
 }
 
-/// Each cap 5° to 35° with an edge of 0° to 5°, and its other numbers
-/// finite.
+/// Each cap 5° to 35° with an edge of 0° to 5°, its other numbers
+/// finite, and a patch's path absolute and lexical.
 fn check_caps(m: &Media) -> Result<(), Problem> {
     let id = m.id;
     let caps: [(&str, Option<&Cap>); 2] = [
@@ -843,9 +844,12 @@ fn check_caps(m: &Media) -> Result<(), Problem> {
             bounds::EDGE_DEG,
             "°",
         )?;
-        let ring = match cap.mode {
-            CapMode::Fill { ring_deg } => Some(ring_deg),
-            CapMode::Patch { .. } => None,
+        let ring = match &cap.mode {
+            CapMode::Fill { ring_deg } => Some(*ring_deg),
+            CapMode::Patch { path, .. } => {
+                check_patch_path(id, pole, path)?;
+                None
+            }
         };
         let numbers = [
             ("mode.ring_deg", ring),
@@ -859,6 +863,33 @@ fn check_caps(m: &Media) -> Result<(), Problem> {
                 );
             }
         }
+    }
+    Ok(())
+}
+
+/// A cap patch's path by the media path's rule (amendment 9's hand-on,
+/// M3.20): absolute and lexical, since a file stores it relative to its
+/// folder and reads it back lexically. Its form alone: no file is read.
+fn check_patch_path(id: MediaId, pole: &str, path: &Path) -> Result<(), Problem> {
+    if !path.is_absolute() {
+        return fail(
+            Code::Invalid,
+            format!(
+                "media {id}'s caps.{pole}.mode.path {} is not absolute",
+                path.display()
+            ),
+        );
+    }
+    let lexical = super::file::lexical(path);
+    if lexical != path {
+        return fail(
+            Code::Invalid,
+            format!(
+                "media {id}'s caps.{pole}.mode.path {} has \".\" or \"..\" in it (give it as {})",
+                path.display(),
+                lexical.display()
+            ),
+        );
     }
     Ok(())
 }

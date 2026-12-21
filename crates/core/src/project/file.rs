@@ -32,8 +32,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
-use super::Project;
 use super::validate::{Code, Problem};
+use super::{CapMode, Caps, Project};
 use crate::blocking::may_block;
 use crate::brand::{APP_SLUG, VERSION};
 use crate::fs::TempFile;
@@ -84,6 +84,10 @@ pub enum FileError {
     Invalid(Problem),
     #[error("media {id}'s path {} isn't UTF-8, which a project file can't hold", .path.display())]
     PathNotUtf8 { id: u64, path: PathBuf },
+    /// A cap patch's path that isn't UTF-8 (M3.20): named by the media and
+    /// the pole, never by the path.
+    #[error("media {id}'s {pole} patch path isn't UTF-8, which a project file can't hold")]
+    PatchPathNotUtf8 { id: u64, pole: &'static str },
 }
 
 impl FileError {
@@ -95,9 +99,10 @@ impl FileError {
             FileError::TooLarge { .. } => "too_large",
             FileError::NotJson(_) | FileError::NotProject(_) => "not_project",
             FileError::NewerSchema { .. } => "newer_schema",
-            FileError::Malformed(_) | FileError::Time { .. } | FileError::PathNotUtf8 { .. } => {
-                "malformed"
-            }
+            FileError::Malformed(_)
+            | FileError::Time { .. }
+            | FileError::PathNotUtf8 { .. }
+            | FileError::PatchPathNotUtf8 { .. } => "malformed",
             FileError::Invalid(_) => "invalid",
         }
     }
@@ -178,6 +183,14 @@ fn write_json(
             });
         }
         m.path = relative(&name(&m.path), &folder);
+        // A cap patch's path by the media's rule (amendment 9's hand-on,
+        // M3.20).
+        for (pole, path) in patch_paths(&mut m.caps) {
+            if path.to_str().is_none() {
+                return Err(FileError::PatchPathNotUtf8 { id: m.id.0, pole });
+            }
+            *path = relative(&name(path), &folder);
+        }
     }
     let envelope = EnvelopeOut {
         format: FORMAT,
@@ -254,9 +267,23 @@ pub fn from_json(text: &str, folder: &Path) -> Result<Project, FileError> {
     let folder = lexical(folder);
     for m in &mut project.media {
         m.path = lexical(&folder.join(&m.path));
+        for (_, path) in patch_paths(&mut m.caps) {
+            *path = lexical(&folder.join(&*path));
+        }
     }
     project.validate().map_err(FileError::Invalid)?;
     Ok(project)
+}
+
+/// Each cap patch's path in `caps`, by its pole's name: the paths a file
+/// writes relative to its folder and reads against it, as a media's.
+fn patch_paths(caps: &mut Caps) -> impl Iterator<Item = (&'static str, &mut PathBuf)> {
+    [("nadir", &mut caps.nadir), ("zenith", &mut caps.zenith)]
+        .into_iter()
+        .filter_map(|(pole, cap)| match cap.as_deref_mut()?.mode {
+            CapMode::Patch { ref mut path, .. } => Some((pole, path)),
+            CapMode::Fill { .. } => None,
+        })
 }
 
 /// Save `project` to `path`: written beside it and renamed over it

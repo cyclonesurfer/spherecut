@@ -2042,14 +2042,130 @@ fn validate_refuses_lock_on_an_equirect_media() {
     assert_eq!(how, "it validates");
 }
 
-#[test]
-#[ignore = "M3.20 unit (c)"]
-fn set_caps_with_a_climbing_patch_path_is_refused_and_changes_nothing() {
-    todo!()
+/// Caps whose nadir is a patch at `path` of a file of `bytes` bytes whose
+/// first MiB hashes to `head`.
+fn patch_caps(path: &str, bytes: u64, head: &str) -> Caps {
+    Caps {
+        nadir: Some(Box::new(Cap {
+            mode: CapMode::Patch {
+                path: path.into(),
+                fingerprint: Fingerprint {
+                    bytes,
+                    head: head.into(),
+                },
+            },
+            cap_deg: 20.0,
+            edge_deg: 2.0,
+            rotation_deg: -15.0,
+        })),
+        zenith: None,
+    }
 }
 
+/// `set_caps` with a patch path that climbs, or is relative, is refused
+/// `invalid` as validate refuses it, naming the field, and leaves the
+/// project as it was.
+///
+/// Control: the lexical form of the same path applies.
 #[test]
-#[ignore = "M3.20 unit (c)"]
+fn set_caps_with_a_climbing_patch_path_is_refused_and_changes_nothing() {
+    let p = camera_project();
+    let media = p.the_clip().media;
+    let set = |path: &str| {
+        vec![Edit::SetCaps {
+            media,
+            caps: patch_caps(path, 99, "fedcba9876543210"),
+        }]
+    };
+    refuses(&p, &set("/v/logos/../../etc/logo.png"), Code::Invalid).unwrap();
+    refuses(&p, &set("logo.png"), Code::Invalid).unwrap();
+    let mut q = p.clone();
+    let e = q.apply(&set("/v/logos/../../etc/logo.png")).unwrap_err();
+    let words = e.problem.to_string();
+    assert!(words.contains("caps.nadir.mode.path"), "{words}");
+    assert!(words.contains("(give it as /etc/logo.png)"), "{words}");
+    // Control: the lexical form applies.
+    must_fail(
+        "the lexical patch path refused",
+        refuses(&p, &set("/etc/logo.png"), Code::Invalid),
+    );
+    let mut q = p.clone();
+    q.apply(&set("/etc/logo.png")).unwrap();
+    assert_ne!(q, p);
+}
+
+/// A patch's `set_caps` undoes to the old path and fingerprint exactly:
+/// a nadir patch replaced by a fill and back, and replaced by another
+/// patch, each undone and redone through the history.
+///
+/// Control: an inverse made of the new value fails to undo, as the stitch
+/// ops' loop holds it.
+#[test]
 fn a_patch_set_caps_undoes_to_the_old_path_and_fingerprint() {
-    todo!()
+    let mut p = camera_project();
+    let media = p.the_clip().media;
+    let logo = patch_caps("/v/logos/logo.png", 99, "fedcba9876543210");
+    let other = patch_caps("/w/other.png", 1234, "0123456789abcdef");
+    let fill = Caps {
+        nadir: Some(Box::new(Cap {
+            mode: CapMode::Fill { ring_deg: 2.0 },
+            cap_deg: 20.0,
+            edge_deg: 2.0,
+            rotation_deg: 0.0,
+        })),
+        zenith: None,
+    };
+    let caps_of = |p: &Project| p.media_by_id(media).unwrap().caps.clone();
+    let mut h = History::new();
+    h.record(
+        &mut p,
+        "logo",
+        Origin::User,
+        &[Edit::SetCaps {
+            media,
+            caps: logo.clone(),
+        }],
+    )
+    .unwrap();
+    assert_eq!(caps_of(&p), logo);
+    for next in [fill, other] {
+        let before = p.clone();
+        let after = round_trip(
+            &mut p,
+            vec![Edit::SetCaps {
+                media,
+                caps: next.clone(),
+            }],
+        );
+        assert_eq!(caps_of(&after), next);
+        // Undone, the old path and fingerprint exactly.
+        let mut h = History::new();
+        let mut q = before.clone();
+        h.record(
+            &mut q,
+            "next",
+            Origin::User,
+            &[Edit::SetCaps {
+                media,
+                caps: next.clone(),
+            }],
+        )
+        .unwrap();
+        h.undo(&mut q).unwrap().unwrap();
+        assert_eq!(caps_of(&q), logo, "undo gives the old patch");
+        match &caps_of(&q).nadir.unwrap().mode {
+            CapMode::Patch { path, fingerprint } => {
+                assert_eq!(path, std::path::Path::new("/v/logos/logo.png"));
+                assert_eq!(fingerprint.bytes, 99);
+                assert_eq!(fingerprint.head, "fedcba9876543210");
+            }
+            other => panic!("{other:?}"),
+        }
+        // Control: the inverse made of the new value.
+        must_fail(
+            "set_caps' inverse made of its new patch value undoes it",
+            undoes(&after, &[Edit::SetCaps { media, caps: next }], &before),
+        );
+        p = before;
+    }
 }
