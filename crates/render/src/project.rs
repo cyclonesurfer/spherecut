@@ -826,6 +826,8 @@ impl Projector {
         });
         let sampler = |wrap: bool, aniso: bool| {
             let s = device.create_sampler(&sampler_descriptor(wrap, aniso));
+            // The cap's own, U clamped (layouts::sampler_caps' binding 3).
+            let clamped = device.create_sampler(&sampler_descriptor(false, aniso));
             let plain = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("projection sampler"),
                 layout: &sampler_layout,
@@ -849,6 +851,10 @@ impl Projector {
                     wgpu::BindGroupEntry {
                         binding: 2,
                         resource: wgpu::BindingResource::TextureView(&cap_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::Sampler(&clamped),
                     },
                 ],
             });

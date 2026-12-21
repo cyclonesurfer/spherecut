@@ -263,6 +263,115 @@ fn fs_project_caps_with_both_poles_off_draws_fs_projects_bytes() {
     }
 }
 
+/// The D76 review's fifth finding: `fs_project_caps` samples the cap's
+/// patch with a sampler that clamps U on every slot, so that, on a
+/// wrapping slot with anisotropic filtering, a tap past the patch's left
+/// edge never reads its right one. Two patches alike but for their
+/// rightmost 16 columns (red in one, blue in the other) are drawn at the
+/// nadir of the tripod's wrapping slot, anisotropic, into equirect
+/// targets 4096 wide and 60 to 100 rows high, whose footprints near the
+/// cap's edge are long along α (up to 16 to 1) and λ steps through its
+/// fractions: every pixel well inside the cap whose uv lies in the
+/// patch's left quarter is the same in both, to the byte.
+///
+/// Control: the pixels whose uv lies in the coloured columns differ.
+#[test]
+fn a_caps_patch_is_never_sampled_across_its_u_edge() {
+    let gpu = gpu();
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("caps-edges");
+    std::fs::create_dir_all(&dir).unwrap();
+    let side = 256usize;
+    let cap_deg = 20.0;
+    let caps_of = |name: &str, right: [u8; 4]| {
+        let mut rgba = vec![0; side * side * 4];
+        for (i, px) in rgba.chunks_mut(4).enumerate() {
+            let x = i % side;
+            px.copy_from_slice(if x >= side - 16 {
+                &right
+            } else {
+                &[128, 128, 128, 255]
+            });
+        }
+        let png = spherecut_render::caps::patch_png(side as u32, side as u32, &rgba).unwrap();
+        let path = dir.join(format!("{name}.{}.png", std::process::id()));
+        std::fs::write(&path, &png).unwrap();
+        let fingerprint = Fingerprint {
+            bytes: png.len() as u64,
+            head: head_hash(&path).unwrap(),
+        };
+        let caps = nadir(CapMode::Patch { path, fingerprint }, cap_deg, 0.0, 0.0);
+        MediaCaps::new(gpu, &CapsSpec::load(&caps, |_, p| p.to_path_buf()).unwrap()).unwrap()
+    };
+    let (red, blue) = (
+        caps_of("red", [255, 0, 0, 255]),
+        caps_of("blue", [0, 0, 255, 255]),
+    );
+    let projector = Projector::new(gpu);
+    let slot = tripod_slot();
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    for h in (60..=100).step_by(4) {
+        let size = (4096, h);
+        let view = ViewParams {
+            out: spherecut_render::OutKind::Equirect,
+            framing: None,
+            ..whole_view(3).0
+        };
+        let a = project(
+            &projector,
+            &slot,
+            Some(&red),
+            &view,
+            size,
+            Filter::Anisotropic,
+        );
+        let b = project(
+            &projector,
+            &slot,
+            Some(&blue),
+            &view,
+            size,
+            Filter::Anisotropic,
+        );
+        let texel = a.len() / (size.0 * size.1) as usize;
+        for y in 0..size.1 {
+            for x in 0..size.0 {
+                let d = reference::sphere_dir(&view, size, f64::from(x) + 0.5, f64::from(y) + 0.5);
+                let (alpha, phi) = polar(0, d);
+                if alpha > cap_deg - 0.5 {
+                    continue;
+                }
+                let u = 0.5 + 0.5 * (alpha / cap_deg) * phi.to_radians().cos();
+                let i = (y * size.0 + x) as usize * texel;
+                let same = a[i..i + texel] == b[i..i + texel];
+                if u < 0.25 {
+                    left.push((h, x, y, same));
+                } else if u > 1.0 - 8.0 / side as f64 {
+                    right.push(same);
+                }
+            }
+        }
+    }
+    eprintln!(
+        "{} pixels in the patch's left quarter, {} in its coloured columns",
+        left.len(),
+        right.len()
+    );
+    assert!(left.len() > 1000 && !right.is_empty());
+    let crossed: Vec<_> = left.iter().filter(|p| !p.3).collect();
+    assert!(
+        crossed.is_empty(),
+        "{} of {} pixels in the patch's left quarter read its right edge: {:?}",
+        crossed.len(),
+        left.len(),
+        &crossed[..crossed.len().min(8)]
+    );
+    // Control: where the patches differ, the pictures do.
+    must_fail(
+        "the coloured columns drawn alike",
+        right.iter().all(|&same| same),
+    );
+}
+
 #[test]
 fn a_media_caps_made_on_another_thread_draws_its_cap() {
     let gpu = gpu();

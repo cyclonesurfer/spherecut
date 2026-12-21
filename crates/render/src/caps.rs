@@ -747,6 +747,9 @@ impl MediaCaps {
         });
         let group = |wrap: bool, aniso: bool| {
             let sampler = device.create_sampler(&crate::project::sampler_descriptor(wrap, aniso));
+            // The cap's own, U clamped whatever the source's does
+            // (`layouts::sampler_caps`' binding 3).
+            let clamped = device.create_sampler(&crate::project::sampler_descriptor(false, aniso));
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("projection sampler, caps"),
                 layout: &layout,
@@ -762,6 +765,10 @@ impl MediaCaps {
                     wgpu::BindGroupEntry {
                         binding: 2,
                         resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::Sampler(&clamped),
                     },
                 ],
             })

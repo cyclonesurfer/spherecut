@@ -139,8 +139,10 @@ pub(crate) fn sampler(device: &wgpu::Device) -> wgpu::BindGroupLayout {
 }
 
 /// A lens pair's group 2, and a capped equirect frame's: the sampler, the
-/// caps uniform at binding 1 and the cap texture at binding 2, a
-/// `texture_2d_array` with a layer a patch (M3 plan 10.2, 18.3).
+/// caps uniform at binding 1, the cap texture at binding 2, a
+/// `texture_2d_array` with a layer a patch (M3 plan 10.2, 18.3), and at
+/// binding 3 the cap's own sampler, which clamps U whether or not the
+/// source's wraps (the D76 review's fifth finding).
 pub(crate) fn sampler_caps(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("sampler and caps"),
@@ -148,6 +150,7 @@ pub(crate) fn sampler_caps(device: &wgpu::Device) -> wgpu::BindGroupLayout {
             filtering_sampler(0),
             uniform(1, size_of::<crate::project::CapsUniform>() as u64),
             texture_array(2, FILTERABLE),
+            filtering_sampler(3),
         ],
     })
 }

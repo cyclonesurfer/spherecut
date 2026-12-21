@@ -74,6 +74,9 @@ struct Caps {
 @group(0) @binding(1) var<uniform> rig: Rig;
 @group(2) @binding(1) var<uniform> caps: Caps;
 @group(2) @binding(2) var cap: texture_2d_array<f32>;
+// The cap's own sampler: the source's but with U clamped, so that no
+// anisotropic tap past a patch's edge wraps to its other side.
+@group(2) @binding(3) var cap_samp: sampler;
 // Lens B, calibration block 1, in the source layout; lens A is group 1's.
 @group(3) @binding(0) var<uniform> src_b: Source;
 @group(3) @binding(1) var plane0_b: texture_2d<f32>;

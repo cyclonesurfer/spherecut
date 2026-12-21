@@ -90,8 +90,9 @@ fn cap_uv_of(hit: CapHit, d: vec3<f32>) -> vec2<f32> {
 // texture_2d alone, so this samples the array itself) in the layer the
 // uniform names, the uv clamped on each axis to [h, 1 − h] with h half a
 // texel of the coarser of the two trilinear levels, so that no tap
-// reaches past the patch's edge, nor wraps where fs_project_caps' sampler
-// repeats U.
+// reaches past the patch's edge; through cap_samp, which clamps U where
+// fs_project_caps' source sampler repeats it, so that an anisotropic tap
+// past the clamp never wraps to the patch's other side.
 fn cap_patch(hit: CapHit, rays: Rays) -> vec4<f32> {
     let p = caps.pole[hit.pole];
     let layer = i32(p.shape.x + 0.5);
@@ -107,9 +108,9 @@ fn cap_patch(hit: CapHit, rays: Rays) -> vec4<f32> {
     let h = 0.5 / f32(max(u32(side + 0.5) >> u32(coarser), 1u));
     let at = clamp(uv, vec2<f32>(h), vec2<f32>(1.0 - h));
     if FILTER == 1u {
-        return textureSampleGrad(cap, samp, at, layer, g[0], g[1]);
+        return textureSampleGrad(cap, cap_samp, at, layer, g[0], g[1]);
     }
-    return textureSampleLevel(cap, samp, at, layer, lambda);
+    return textureSampleLevel(cap, cap_samp, at, layer, lambda);
 }
 
 // The ring's five rays a fill at `hit` samples: the direction at

@@ -514,7 +514,8 @@ fn uv_at(cap: &Cap, alpha: f64, phi: [f64; 2]) -> [f64; 2] {
 /// the LOD, clamped to the chain, each level bilinear between its texels'
 /// centres; the uv clamped on each axis to [h, 1 − h], h half a texel of
 /// the coarser of the two levels, so that no tap reaches past the patch's
-/// edge (in `fs_project_caps`, whose sampler repeats U, nor wraps).
+/// edge; the cap's own sampler clamps U besides, where `fs_project_caps`'
+/// source sampler repeats it.
 #[derive(Debug, Clone)]
 pub struct CapPyramid {
     side: u32,
