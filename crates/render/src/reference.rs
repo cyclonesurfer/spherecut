@@ -1170,7 +1170,7 @@ impl Level {
 /// where the destination texel is `ss` long and a source texel `ds`: so
 /// the lengths sum to `ss`, and at an odd size the first and last are
 /// parts. As `shaders/mips.wgsl` works them out.
-fn overlaps(j: u32, ss: u32, ds: u32) -> impl Iterator<Item = (u32, u32)> {
+pub(crate) fn overlaps(j: u32, ss: u32, ds: u32) -> impl Iterator<Item = (u32, u32)> {
     let (lo, hi) = (j * ss, j * ss + ss);
     (lo / ds..=(hi - 1) / ds).map(move |x| (x, hi.min((x + 1) * ds) - lo.max(x * ds)))
 }
