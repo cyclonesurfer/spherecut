@@ -583,6 +583,19 @@ impl CapsSpec {
         self.uniform.pole.iter().all(|p| p.mode[0] == 0)
     }
 
+    /// Each pole's patch, by pole, nadir first, as the cap texture holds
+    /// it (resampled where two patches' sides differ).
+    pub(crate) fn patches(&self) -> [Option<Arc<Patch>>; 2] {
+        std::array::from_fn(|i| {
+            let pole = self.uniform.pole[i];
+            if pole.mode[0] == 2 {
+                self.layers.get(pole.shape[0] as usize).cloned()
+            } else {
+                None
+            }
+        })
+    }
+
     /// Differs whenever the uniform or the layers do.
     pub fn key(&self) -> u64 {
         self.key

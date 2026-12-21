@@ -17,12 +17,12 @@ use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 use glam::{DVec2, DVec3};
-use spherecut_core::project::Caps;
+use spherecut_core::project::{Cap, CapMode, Caps};
 use spherecut_core::video::{Transfer, VideoPlanes};
 use spherecut_sphere::rig::Rig;
 use spherecut_sphere::{equirect, pixel};
 
-use crate::caps::{CapsSpec, Patch};
+use crate::caps::{CapsSpec, FILL_FOOTPRINT_DEG, Patch, Pole};
 use crate::color::{self, Placement};
 use crate::error::RenderError;
 use crate::plane::{LayoutKind, PlaneFormat, SlotShape};
@@ -180,11 +180,7 @@ pub fn render(
     size: (u32, u32),
     opts: &Options,
 ) -> Result<ImageF64, RenderError> {
-    let source = Source::new(frame, &opts.placement)?;
-    let linear = frame.color().transfer == Transfer::Linear;
-    Ok(per_pixel(size, |px| {
-        source.shade(&source.footprint(view, size, px), opts.level0, linear)
-    }))
+    render_caps(frame, view, size, opts, None)
 }
 
 /// `frame` through each of `views`, averaged in linear light as
@@ -306,25 +302,29 @@ pub fn render_rig_of(
     size: (u32, u32),
     opts: &RigOptions,
 ) -> Result<ImageF64, RenderError> {
-    check_gains(&gains)?;
-    check_tracks(rig)?;
-    let pixels = per_pixel_rows(size, |px| pair.shade(rig, &gains, view, size, px, opts));
-    Ok(ImageF64 {
-        width: size.0,
-        height: size.1,
-        data: pixels.into_iter().flatten().collect(),
-    })
+    render_rig_caps_of(pair, rig, gains, view, size, opts, None)
 }
 
 /// The caps as the CPU reference draws them (M3 plan 18.3, D76): the
 /// numbers from core's f64 caps, never [`crate::caps::pack`]'s f32
 /// uniform, so that a fault in `pack` shows against the GPU; the texels
 /// from the spec's patches, so that both read the same data.
+///
+/// Its mapping is written from 18.3's words in vector form, apart from
+/// synth's `capped_uv` and from the shader: about the pole's axis a (−Y
+/// at the nadir, +Y at the zenith), α = atan2(ρ, d · a) with ρ = |(d.x,
+/// d.z)|, and (cos φ, sin φ) = (d.x, −σ d.z) / ρ with σ −1 at the nadir
+/// and +1 at the zenith, so φ is atan2(z, x) at the nadir and atan2(−z,
+/// x) at the zenith; then uv = ½ + ½ (α / α_cap) (cos(φ − r), sin(φ −
+/// r)), with cos(φ − r) and sin(φ − r) expanded by the turn's cos r and
+/// sin r.
 pub struct CapsRef {
     /// The caps, as core holds them.
     caps: Caps,
     /// Each pole's patch, by pole, nadir first.
     patches: [Option<Arc<Patch>>; 2],
+    /// Each pole's patch's levels in f64, as [`CapPyramid`] samples them.
+    pyramids: [Option<CapPyramid>; 2],
 }
 
 impl std::fmt::Debug for CapsRef {
@@ -333,22 +333,255 @@ impl std::fmt::Debug for CapsRef {
         f.debug_struct("CapsRef")
             .field("caps", &self.caps)
             .field("patches", &self.patches)
-            .finish()
+            .finish_non_exhaustive()
     }
+}
+
+/// Where a direction falls in a pole's cap, and how much of the cap it
+/// takes.
+#[derive(Debug, Clone, Copy)]
+struct CapHit {
+    pole: Pole,
+    /// cos φ and sin φ, (1, 0) at the pole itself.
+    phi: [f64; 2],
+    /// 1 − smoothstep(α_cap − e, α_cap, α), a step of ½ at α_cap when e
+    /// is 0.
+    w: f64,
 }
 
 impl CapsRef {
     /// The CPU reference's caps: `caps`' numbers and `spec`'s patches.
-    #[expect(unused_variables, reason = "M3.20 unit (a) writes the body")]
     pub fn new(caps: &Caps, spec: &CapsSpec) -> CapsRef {
-        todo!("M3.20 unit (a)")
+        let patches = spec.patches();
+        CapsRef {
+            caps: caps.clone(),
+            pyramids: patches.clone().map(|p| p.map(|p| CapPyramid::of(&p))),
+            patches,
+        }
+    }
+
+    /// The cap pole `pole` has, if any.
+    fn cap(&self, pole: Pole) -> Option<&Cap> {
+        pole.of(&self.caps)
+    }
+
+    /// The pole of `d`'s half and its polar angles, if that pole has a cap
+    /// and `d` is within it (α ≤ α_cap).
+    fn polar(&self, d: DVec3) -> Option<(Pole, &Cap, f64, [f64; 2])> {
+        let d = d.normalize();
+        let (pole, sigma) = if d.y < 0.0 {
+            (Pole::Nadir, -1.0)
+        } else {
+            (Pole::Zenith, 1.0)
+        };
+        let cap = self.cap(pole)?;
+        let rho = d.x.hypot(d.z);
+        let alpha = rho.atan2(sigma * d.y);
+        if alpha > cap.cap_deg.to_radians() {
+            return None;
+        }
+        let phi = if rho > 0.0 {
+            [d.x / rho, -sigma * d.z / rho]
+        } else {
+            [1.0, 0.0]
+        };
+        Some((pole, cap, alpha, phi))
+    }
+
+    /// Where `d` falls in a cap: its pole and its patch uv, by 18.3's
+    /// mapping (the type's doc), u to the PNG's right and v down its rows;
+    /// `None` for a pole with no cap and past its cap. A fill's cap has
+    /// the same uv.
+    pub fn uv(&self, d: DVec3) -> Option<(Pole, [f64; 2])> {
+        let (pole, cap, alpha, phi) = self.polar(d)?;
+        Some((pole, uv_at(cap, alpha, phi)))
+    }
+
+    /// The cap `d` falls in, with its weight, if any is more than 0.
+    fn hit(&self, d: DVec3) -> Option<CapHit> {
+        let (pole, cap, alpha, phi) = self.polar(d)?;
+        let a = cap.cap_deg.to_radians();
+        let e = cap.edge_deg.to_radians();
+        let w = if e > 0.0 {
+            // u²(3 − 2u) with u = (α_cap − α) / e, as `feathered` writes it.
+            let u = ((a - alpha) / e).clamp(0.0, 1.0);
+            u * u * (3.0 - 2.0 * u)
+        } else if alpha < a {
+            1.0
+        } else if alpha == a {
+            0.5
+        } else {
+            0.0
+        };
+        (w > 0.0).then_some(CapHit { pole, phi, w })
+    }
+
+    /// The five rays of the ring a fill at `hit` samples: the direction
+    /// at (φ, α_r), α_r = α_cap + `ring_deg` clamped to [0°, 180°], and
+    /// one each way along φ's and α's unit tangents there, each
+    /// [`FILL_FOOTPRINT_DEG`] / 2 off it.
+    fn ring_rays(&self, hit: &CapHit, ring_deg: f64) -> Rays {
+        let cap = self.cap(hit.pole).map_or(0.0, |c| c.cap_deg);
+        let a_r = (cap + ring_deg).to_radians().clamp(0.0, PI);
+        let (axis, e2) = match hit.pole {
+            Pole::Nadir => (DVec3::NEG_Y, DVec3::Z),
+            Pole::Zenith => (DVec3::Y, DVec3::NEG_Z),
+        };
+        let radial = DVec3::X * hit.phi[0] + e2 * hit.phi[1];
+        let (sa, ca) = a_r.sin_cos();
+        let d = axis * ca + radial * sa;
+        let t_alpha = radial * ca - axis * sa;
+        let t_phi = e2 * hit.phi[0] - DVec3::X * hit.phi[1];
+        let (s, c) = (FILL_FOOTPRINT_DEG.to_radians() / 2.0).sin_cos();
+        Rays {
+            d,
+            sides: [
+                d * c + t_phi * s,
+                d * c - t_phi * s,
+                d * c + t_alpha * s,
+                d * c - t_alpha * s,
+            ],
+        }
+    }
+
+    /// The patch's premultiplied linear RGBA where `rays` look: trilinear
+    /// at the LOD of its uv's footprint over the five rays, as the shader
+    /// samples it.
+    fn patch_at(&self, pole: Pole, rays: &Rays) -> [f64; 4] {
+        let (Some(pyramid), Some(cap)) = (&self.pyramids[pole as usize], self.cap(pole)) else {
+            return [0.0; 4];
+        };
+        let uv = |d: DVec3| {
+            let d = d.normalize();
+            let sigma = if pole == Pole::Nadir { -1.0 } else { 1.0 };
+            let rho = d.x.hypot(d.z);
+            let alpha = rho.atan2(sigma * d.y);
+            let phi = if rho > 0.0 {
+                [d.x / rho, -sigma * d.z / rho]
+            } else {
+                [1.0, 0.0]
+            };
+            DVec2::from(uv_at(cap, alpha, phi))
+        };
+        let c = uv(rays.d);
+        let side = DVec2::splat(f64::from(pyramid.side));
+        let g = [
+            uv(rays.sides[0]) - uv(rays.sides[1]),
+            uv(rays.sides[2]) - uv(rays.sides[3]),
+        ];
+        pyramid.sample(c, lod(g, side))
+    }
+
+    /// `pic`, a pixel's linear light, with the cap `hit` blended over it in
+    /// linear light: a patch premultiplied, pic · (1 − w · a) + w · rgb,
+    /// and a fill pic · (1 − w) + w · ring, the ring's light from `ring`.
+    fn blend(
+        &self,
+        pic: [f64; 3],
+        hit: &CapHit,
+        rays: &Rays,
+        ring: impl Fn(&Rays) -> [f64; 3],
+    ) -> [f64; 3] {
+        let Some(cap) = self.cap(hit.pole) else {
+            return pic;
+        };
+        let w = hit.w;
+        match &cap.mode {
+            CapMode::Patch { .. } => {
+                let t = self.patch_at(hit.pole, rays);
+                [0, 1, 2].map(|k| pic[k] * (1.0 - w * t[3]) + w * t[k])
+            }
+            CapMode::Fill { ring_deg } => {
+                let light = ring(&self.ring_rays(hit, *ring_deg));
+                [0, 1, 2].map(|k| pic[k] * (1.0 - w) + w * light[k])
+            }
+        }
+    }
+}
+
+/// 18.3's uv for a direction at `alpha` from the cap's pole with
+/// (cos φ, sin φ) `phi`.
+fn uv_at(cap: &Cap, alpha: f64, phi: [f64; 2]) -> [f64; 2] {
+    let (sin_r, cos_r) = cap.rotation_deg.to_radians().sin_cos();
+    let s = alpha / cap.cap_deg.to_radians();
+    let cos_d = phi[0] * cos_r + phi[1] * sin_r;
+    let sin_d = phi[1] * cos_r - phi[0] * sin_r;
+    [0.5 + 0.5 * s * cos_d, 0.5 + 0.5 * s * sin_d]
+}
+
+/// A patch's mip chain in f64, four components a texel, sampled as the
+/// shader samples the cap texture: trilinear between the levels about
+/// the LOD, clamped to the chain, each level bilinear between its texels'
+/// centres; the uv clamped on each axis to [h, 1 − h], h half a texel of
+/// the coarser of the two levels, so that no tap reaches past the patch's
+/// edge (in `fs_project_caps`, whose sampler repeats U, nor wraps).
+#[derive(Debug, Clone)]
+pub struct CapPyramid {
+    side: u32,
+    /// Each level's side and texels.
+    levels: Vec<(u32, Vec<[f64; 4]>)>,
+}
+
+impl CapPyramid {
+    /// `patch`'s chain, its f16 texels as f64.
+    pub fn of(patch: &Patch) -> CapPyramid {
+        let mut side = patch.side();
+        let mut levels = Vec::with_capacity(patch.levels().len());
+        for level in patch.levels() {
+            let texels = level
+                .chunks_exact(4)
+                .map(|t| [0, 1, 2, 3].map(|c| f64::from(crate::readback::f16_to_f32(t[c]))))
+                .collect();
+            levels.push((side, texels));
+            side = (side / 2).max(1);
+        }
+        CapPyramid {
+            side: patch.side(),
+            levels,
+        }
+    }
+
+    /// Premultiplied RGBA at `uv`, at `lod` clamped to the chain.
+    pub fn sample(&self, uv: DVec2, lod: f64) -> [f64; 4] {
+        let last = self.levels.len() - 1;
+        let lod = lod.clamp(0.0, last as f64);
+        let l0 = (lod.floor() as usize).min(last);
+        let l1 = (l0 + 1).min(last);
+        let t = lod - l0 as f64;
+        let h = 0.5 / f64::from(self.levels[l1].0);
+        let uv = uv.clamp(DVec2::splat(h), DVec2::splat(1.0 - h));
+        let a = self.bilinear(l0, uv);
+        if t == 0.0 || l1 == l0 {
+            return a;
+        }
+        let b = self.bilinear(l1, uv);
+        [0, 1, 2, 3].map(|c| a[c] + (b[c] - a[c]) * t)
+    }
+
+    fn bilinear(&self, l: usize, uv: DVec2) -> [f64; 4] {
+        let (side, texels) = &self.levels[l];
+        let n = i64::from(*side);
+        let x = uv.x * f64::from(*side) - 0.5;
+        let y = uv.y * f64::from(*side) - 0.5;
+        let (x0, y0) = (x.floor(), y.floor());
+        let (a, b) = (x - x0, y - y0);
+        let at = |i: i64, j: i64| texels[(j.clamp(0, n - 1) * n + i.clamp(0, n - 1)) as usize];
+        let (x0, y0) = (x0 as i64, y0 as i64);
+        [0, 1, 2, 3].map(|c| {
+            let top = at(x0, y0)[c] * (1.0 - a) + at(x0 + 1, y0)[c] * a;
+            let bottom = at(x0, y0 + 1)[c] * (1.0 - a) + at(x0 + 1, y0 + 1)[c] * a;
+            top * (1.0 - b) + bottom * b
+        })
     }
 }
 
 /// [`render`] with the caps drawn after the source in rig space and before
 /// the view, as `fs_project_caps` draws them; `None` is [`render`]'s
-/// picture bit for bit.
-#[expect(unused_variables, reason = "M3.20 unit (a) writes the body")]
+/// picture bit for bit. The caps are drawn in the plain picture alone: a
+/// level-0 render (`opts.level0`, the shader's debug mode 2) draws none.
+/// A fill's ring is the frame's light at the ring's five rays
+/// ([`Source::sampled_at`]), black where the frame's cover leaves the
+/// ring out.
 pub fn render_caps(
     frame: &dyn VideoPlanes,
     view: &ViewParams,
@@ -356,13 +589,49 @@ pub fn render_caps(
     opts: &Options,
     caps: Option<&CapsRef>,
 ) -> Result<ImageF64, RenderError> {
-    todo!("M3.20 unit (a)")
+    let source = Source::new(frame, &opts.placement)?;
+    let linear = frame.color().transfer == Transfer::Linear;
+    let Some(caps) = caps.filter(|_| !opts.level0) else {
+        return Ok(per_pixel(size, |px| {
+            source.shade(&source.footprint(view, size, px), opts.level0, linear)
+        }));
+    };
+    Ok(per_pixel(size, |(i, j)| {
+        let s = source.footprint(view, size, (i, j));
+        let c = pixel::centre(i, j);
+        let rays = Rays::at(|x, y| view.dir(size, x, y), c);
+        let Some(hit) = caps.hit(rays.d) else {
+            return source.shade(&s, false, linear);
+        };
+        if !in_view(view, size, c) {
+            return [0.0; 3];
+        }
+        // fs_project's cover alone: past π is black whatever the cap.
+        let inside = source.cover_holds(sphere_uv(rays.d));
+        let pic = if inside {
+            source.light(&s, false, linear)
+        } else {
+            [0.0; 3]
+        };
+        let ring = |r: &Rays| {
+            let s = source.sampled_at(r);
+            if s.inside {
+                source.light(&s, false, linear)
+            } else {
+                [0.0; 3]
+            }
+        };
+        caps.blend(pic, &hit, &rays, ring)
+            .map(|v| srgb_oetf(round_f16(v * s.dim).clamp(0.0, 1.0)))
+    }))
 }
 
 /// [`render_rig_of`] with the caps drawn in its blend before the picture,
 /// as `fs_rig` draws them; `None` is [`render_rig_of`]'s picture bit for
-/// bit. It refuses what [`render_rig_of`] refuses.
-#[expect(unused_variables, reason = "M3.20 unit (a) writes the body")]
+/// bit. It refuses what [`render_rig_of`] refuses. The caps are drawn in
+/// the stitched picture alone (`RigDebug::Off`, not level 0): a fill's
+/// ring is the stitch's own light at the ring's five rays, the lenses
+/// weighed and blended there as at a pixel.
 pub fn render_rig_caps_of(
     pair: &LensPair,
     rig: &Rig,
@@ -372,7 +641,16 @@ pub fn render_rig_caps_of(
     opts: &RigOptions,
     caps: Option<&CapsRef>,
 ) -> Result<ImageF64, RenderError> {
-    todo!("M3.20 unit (a)")
+    check_gains(&gains)?;
+    check_tracks(rig)?;
+    let pixels = per_pixel_rows(size, |px| {
+        pair.shade(rig, &gains, view, size, px, opts, caps)
+    });
+    Ok(ImageF64 {
+        width: size.0,
+        height: size.1,
+        data: pixels.into_iter().flatten().collect(),
+    })
 }
 
 /// Refuses a gain that isn't a finite number of 0 or more.
@@ -743,8 +1021,42 @@ impl LensPair {
         source.light(&source.lens_sampled(f), level0, self.linear[track])
     }
 
-    /// What [`render_rig_of`] writes at pixel `(i, j)` under `rig`, one
-    /// that [`check_tracks`] passed.
+    /// The stitch's linear light where `rays` look, before the target
+    /// rounds it: each block's footprint, mask and weight at its own LOD,
+    /// the lenses' light with their gains blended by the weights,
+    /// (w0 rgb0 + w1 rgb1) / (w0 + w1); `None` where no lens covers.
+    fn blended(
+        &self,
+        rig: &Rig,
+        gains: &[[f64; 3]; 2],
+        rays: &Rays,
+        level0: bool,
+    ) -> Option<[f64; 3]> {
+        let feet = [0, 1].map(|b| Footprint::of(rig, b, rays));
+        let lods = feet.map(|f| f.map_or(f64::INFINITY, |f| f.lod()));
+        let lit = |b: usize| {
+            let light = feet[b].map_or([0.0; 3], |f| self.light(rig, b, &f, level0));
+            [0, 1, 2].map(|k| light[k] * gains[b][k])
+        };
+        let w = rig.weights(rays.d, lods);
+        let sum = w[0] + w[1];
+        if sum <= 0.0 {
+            return None;
+        }
+        let mut blend = [0.0; 3];
+        for (b, weight) in w.into_iter().enumerate() {
+            if weight > 0.0 {
+                for (acc, v) in blend.iter_mut().zip(lit(b)) {
+                    *acc += weight * v;
+                }
+            }
+        }
+        Some(blend.map(|v| v / sum))
+    }
+
+    /// What [`render_rig_caps_of`] writes at pixel `(i, j)` under `rig`,
+    /// one that [`check_tracks`] passed.
+    #[allow(clippy::too_many_arguments)]
     fn shade(
         &self,
         rig: &Rig,
@@ -753,6 +1065,7 @@ impl LensPair {
         size: (u32, u32),
         (i, j): (u32, u32),
         opts: &RigOptions,
+        caps: Option<&CapsRef>,
     ) -> [f64; 3] {
         let c = pixel::centre(i, j);
         if !in_view(view, size, c) {
@@ -775,6 +1088,16 @@ impl LensPair {
         let alone = |b: usize| {
             if covers(b) { picture(lit(b)) } else { [0.0; 3] }
         };
+        // The caps, in the stitched picture alone.
+        let capped = match (opts.debug, opts.level0) {
+            (RigDebug::Off, false) => caps.and_then(|c| Some((c, c.hit(rays.d)?))),
+            _ => None,
+        };
+        if let Some((caps, hit)) = capped {
+            let lin = self.blended(rig, gains, &rays, false).unwrap_or([0.0; 3]);
+            let ring = |r: &Rays| self.blended(rig, gains, r, false).unwrap_or([0.0; 3]);
+            return picture(caps.blend(lin, &hit, &rays, ring));
+        }
         match opts.debug {
             RigDebug::Off => {
                 let w = rig.weights(rays.d, lods);
@@ -906,6 +1229,37 @@ impl Source {
             inside: theta <= PI + 1e-4 && suv.x >= u0 && suv.y >= v0 && suv.x <= u1 && suv.y <= v1,
             dim: view.dim_at(c.x, c.y),
         }
+    }
+
+    /// Where an equirect frame samples for the five rays `rays`, as
+    /// `fs_project` samples for a pixel's: the centre's sphere uv, its
+    /// footprint from the rays' central differences
+    /// ([`equirect::uv_gradient`]), the LOD of each plane, and inside
+    /// where the frame's cover holds the centre (no view, so no dim and
+    /// no θ test). The caps' ring on an equirect frame.
+    fn sampled_at(&self, rays: &Rays) -> Sampled {
+        let d = rays.d;
+        let g = [
+            equirect::uv_gradient(d, rays.sides[0] - rays.sides[1]) * self.uv_scale,
+            equirect::uv_gradient(d, rays.sides[2] - rays.sides[3]) * self.uv_scale,
+        ];
+        let suv = sphere_uv(d);
+        let uv = suv * self.uv_scale + self.uv_offset;
+        let gc = g.map(|v| v * self.chroma_scale);
+        Sampled {
+            uv,
+            cuv: uv * self.chroma_scale + self.chroma_offset,
+            lod: [lod(g, self.size0), lod(gc, self.size1)],
+            levels: self.levels,
+            inside: self.cover_holds(suv),
+            dim: 1.0,
+        }
+    }
+
+    /// Whether the frame's cover holds sphere uv `suv`.
+    fn cover_holds(&self, suv: DVec2) -> bool {
+        let [u0, v0, u1, v1] = self.cover;
+        suv.x >= u0 && suv.y >= v0 && suv.x <= u1 && suv.y <= v1
     }
 
     /// Where pixel `(i, j)` of the flat pass samples: the picture's uv
