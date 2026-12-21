@@ -23,6 +23,7 @@ use spherecut_media::backend::{
     DecodeMode, FfmpegBackend, MediaBackend, NextFrame, SeekMode, SeekOutcome, VideoDecode,
     VideoFrame, VideoRequest,
 };
+use spherecut_render::caps::CapsSpec;
 use spherecut_render::compare::{Plane, psnr_plane, ssim_plane};
 use spherecut_render::output::frame_views_at;
 use spherecut_render::{
@@ -354,6 +355,55 @@ pub fn references_at(
         .collect()
 }
 
+/// [`references_at`] with `caps` drawn (M3.20): the `StillRenderer` given
+/// the caps the test loaded itself (`CapsSpec::load`), never the
+/// export's, so an export that drops or mis-hands its caps misses.
+pub fn references_capped_at(
+    gpu: &Gpu,
+    project: &Project,
+    source: &[Arc<VideoFrame>],
+    yuv: YuvLayout,
+    which: &[u64],
+    size: (u32, u32),
+    caps: Option<&CapsSpec>,
+) -> Vec<Vec<f64>> {
+    let sequence = project.the_sequence();
+    let clip = project.the_clip();
+    let plan = FramePlan::new(clip.source, sequence.rate).unwrap();
+    let opts = StillOptions {
+        filter: if gpu.caps.anisotropy {
+            Filter::Anisotropic
+        } else {
+            Filter::Isotropic
+        },
+        placement: Placement::FULL,
+        ..StillOptions::default()
+    };
+    let frame_s = plan.rate().frame_duration().to_secs_f64();
+    let mut renderer = StillRenderer::new(gpu);
+    renderer.set_caps(gpu, caps).unwrap();
+    which
+        .iter()
+        .map(|&n| {
+            let t = plan.source_time(n).unwrap();
+            let src = held(source, t);
+            let views = frame_views_at(
+                &clip.view,
+                project.targets(),
+                &sequence.output,
+                size,
+                t.to_secs_f64(),
+                frame_s,
+                false,
+            );
+            let image = renderer
+                .render_yuv(gpu, src, &views.views, views.size, &opts, yuv)
+                .unwrap();
+            reference_luma(&image)
+        })
+        .collect()
+}
+
 /// Every frame of each lens of a camera's pair, by track, decoded in
 /// software from its master: FFmpeg's backend opening the stream the
 /// probe gives each track (`Lenses::tracks`), as [`frames`] reads one
@@ -441,6 +491,120 @@ pub fn pair_references(
             reference_luma(&image)
         })
         .collect()
+}
+
+/// [`pair_references`] with `caps` drawn (M3.20), the `StillRenderer`
+/// given the caps the test loaded itself before the pair's first frame.
+#[allow(clippy::too_many_arguments)]
+pub fn pair_references_capped(
+    gpu: &Gpu,
+    project: &Project,
+    lenses: &[Vec<Arc<VideoFrame>>; 2],
+    rig: &Rig,
+    gains: &Gains,
+    yuv: YuvLayout,
+    which: &[u64],
+    caps: Option<&CapsSpec>,
+) -> Vec<Vec<f64>> {
+    let sequence = project.the_sequence();
+    let clip = project.the_clip();
+    let size = sequence.output.size();
+    let plan = FramePlan::new(clip.source, sequence.rate).unwrap();
+    let opts = StillOptions {
+        filter: if gpu.caps.anisotropy {
+            Filter::Anisotropic
+        } else {
+            Filter::Isotropic
+        },
+        placement: Placement::FULL,
+        ..StillOptions::default()
+    };
+    let frame_s = plan.rate().frame_duration().to_secs_f64();
+    let mut renderer = StillRenderer::new(gpu);
+    renderer.set_caps(gpu, caps).unwrap();
+    which
+        .iter()
+        .map(|&n| {
+            let t = plan.source_time(n).unwrap();
+            let shown = [held(&lenses[0], t), held(&lenses[1], t)];
+            let views = frame_views_at(
+                &clip.view,
+                project.targets(),
+                &sequence.output,
+                size,
+                t.to_secs_f64(),
+                frame_s,
+                false,
+            );
+            let pair = SourceFrames::Pair {
+                lenses: shown.map(|frame| LensFrame {
+                    frame,
+                    from: PlaneSource::Bytes,
+                }),
+                rig,
+                gains: gains.at(shown[0].time),
+            };
+            let image = renderer
+                .render_yuv(gpu, pair, &views.views, views.size, &opts, yuv)
+                .unwrap();
+            reference_luma(&image)
+        })
+        .collect()
+}
+
+/// A glyph patch PNG `side` pixels a side, as synth draws the glyph, and
+/// the caps of a nadir patch of it at `png` (written there, its
+/// fingerprint the file's) turned `rotation_deg`, and a zenith fill, each
+/// `cap_deg` (M3.20).
+pub fn glyph_caps(png: &Path, side: u32, cap_deg: f64, rotation_deg: f64) -> Caps {
+    use spherecut_core::project::{Cap, CapMode};
+    let bytes =
+        spherecut_render::caps::patch_png(side, side, &spherecut_synth::glyph_rgba(side)).unwrap();
+    std::fs::write(png, &bytes).unwrap();
+    Caps {
+        nadir: Some(Box::new(Cap {
+            mode: CapMode::Patch {
+                path: png.to_path_buf(),
+                fingerprint: Fingerprint {
+                    bytes: bytes.len() as u64,
+                    head: head_hash(png).unwrap(),
+                },
+            },
+            cap_deg,
+            edge_deg: 2.0,
+            rotation_deg,
+        })),
+        zenith: Some(Box::new(Cap {
+            mode: CapMode::Fill { ring_deg: 2.0 },
+            cap_deg,
+            edge_deg: 2.0,
+            rotation_deg: 0.0,
+        })),
+    }
+}
+
+/// `caps` loaded by the test itself, from the paths they hold.
+pub fn caps_spec(caps: &Caps) -> CapsSpec {
+    CapsSpec::load(caps, |_, p| p.to_owned()).unwrap()
+}
+
+/// Luma PSNR and SSIM of frame `got` against `want` over rows
+/// `rows` alone.
+pub fn measure_rows(got: &VideoFrame, want: &[f64], rows: std::ops::Range<usize>) -> (f64, f64) {
+    let (w, _, luma) = self::luma(got);
+    let (a, b) = (
+        &luma[rows.start * w..rows.end * w],
+        &want[rows.start * w..rows.end * w],
+    );
+    let plane = |data| Plane {
+        width: w,
+        height: rows.len(),
+        data,
+    };
+    (
+        psnr_plane(plane(a), plane(b)).unwrap(),
+        ssim_plane(plane(a), plane(b)).unwrap(),
+    )
 }
 
 // Rung 4's floors (D52's blessing, as parity's): each cell's worst

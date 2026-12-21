@@ -45,12 +45,13 @@ use std::time::Instant;
 
 use common::{
     RUNG4_360_X264, RUNG4_360_X265, RUNG4_AUTO_FLAT_X264, RUNG4_AUTO_HELD_FLAT_X264,
-    RUNG4_FLAT_X264, RUNG4_FLAT_X265, RUNG4_TWIN_360_X265, RUNG4_TWIN_FLAT_X264, Scratch, frames,
-    gpu, lens_frames, measure, orient, pair_references, run, worst,
+    RUNG4_FLAT_X264, RUNG4_FLAT_X265, RUNG4_TWIN_360_X265, RUNG4_TWIN_FLAT_X264, Scratch,
+    caps_spec, frames, glyph_caps, gpu, lens_frames, measure, orient, pair_references,
+    pair_references_capped, run, worst,
 };
 use spherecut_core::project::{
-    AnalysisInput, AnyKeys, Aspect, AudioChoice, Codec, Ease, Edit, EncoderChoice, ExportSettings,
-    Gains, Key, KeyId, Orientation, Output, Project, Quality, Sampling,
+    AnalysisInput, AnyKeys, Aspect, AudioChoice, Caps, Codec, Ease, Edit, EncoderChoice,
+    ExportSettings, Gains, Key, KeyId, Orientation, Output, Project, Quality, Sampling,
 };
 use spherecut_core::time::{Rational, Time};
 use spherecut_export::{Decoder, ExportFault, ExportJob, FramePlan};
@@ -74,7 +75,11 @@ use spherecut_testkit::control::must_fail;
 /// 1920 on lavapipe are most of it. That overrun is why the suite is in
 /// the heavy set (the module doc). It is printed against, never met by
 /// cutting a check, a control or a fixture: each control is an export
-/// of its own.
+/// of its own. M3.20's capped pair cell joined it at 58.6 to 63.9 s
+/// printed alone in three runs (one export of 5.4 to 6.0 s and three
+/// sets of eight pair references at 3840 × 1920, its two controls'
+/// references among them); being in the heavy set, it takes nothing
+/// from 19.6's caps row, and all of it is overrun here.
 const BUDGET_S: f64 = 5.5;
 
 /// When the suite's first test began.
@@ -893,9 +898,79 @@ fn rung4_auto_twin_matches_its_zero_phase_track() {
     );
 }
 
+/// The capped pair cell's floor (D52): its worst frame over three runs,
+/// less 3 dB and 0.003. Measured at M3.20 on lavapipe, the same each
+/// run: 49.37 dB, 0.99700.
+const RUNG4_CAPPED_360_X264: (f64, f64) = (46.37, 0.994);
+
+/// Parity with a patch for a camera's pair (M3.20): 11.5's fixture's
+/// Fixed project at 3840 × 1920 through libx264, as
+/// `rung4_360_matches_the_reference_rig`'s x264 cell, every one of its 8
+/// frames, its nadir a glyph patch PNG (written at run time) turned 30°
+/// and its zenith a fill, both 25°; held to the pair reference rendered
+/// with the caps the test loaded itself (`pair_references_capped`), so a
+/// pair export's caps, through the render stage's `Frames::Pair` arm,
+/// are held by an export.
+///
+/// Controls, each a reference render that must miss the floor: the pair
+/// reference with its caps off, and with the patch turned 10°.
 #[test]
-#[ignore = "M3.20 unit (c)"]
 fn rung4_a_capped_pair_matches_the_reference_rig() {
     let _time = timed("rung4_a_capped_pair_matches_the_reference_rig");
-    todo!()
+    let scratch = Scratch::new("rung4-capped");
+    let fx = fixture();
+    let mut cell = Cell::new(
+        "fixture-360-x264-capped",
+        fx,
+        false,
+        SPHERE,
+        Codec::H264,
+        RUNG4_CAPPED_360_X264,
+    );
+    let caps = glyph_caps(&scratch.0.join("glyph.png"), 128, 25.0, 30.0);
+    let media = cell.project.the_clip().media;
+    cell.project
+        .apply(&[Edit::SetCaps {
+            media,
+            caps: caps.clone(),
+        }])
+        .unwrap();
+    let (got, yuv, took, sphere) = cell.exported(&scratch, "capped", ExportFault::default());
+    assert!(sphere);
+    let all: Vec<u64> = (0..cell.frames).collect();
+    let reference = |caps: Option<&Caps>| {
+        let spec = caps.map(caps_spec);
+        pair_references_capped(
+            gpu(),
+            &cell.project,
+            &fx.lenses,
+            &fx.rig,
+            cell.gains,
+            yuv,
+            &all,
+            spec.as_ref(),
+        )
+    };
+    let w = worst_of(&got, &reference(Some(&caps)));
+    eprintln!(
+        "{}: exported in {took:.3} s, worst luma PSNR {:.2} dB, SSIM {:.5}; floor {} dB, {}; \
+         margin {:.2} dB, {:.5}",
+        cell.name,
+        w.0,
+        w.1,
+        cell.floor.0,
+        cell.floor.1,
+        w.0 - cell.floor.0,
+        w.1 - cell.floor.1
+    );
+    within(w, cell.floor).unwrap();
+    let turned = glyph_caps(&scratch.0.join("turned.png"), 128, 25.0, 40.0);
+    for (what, caps) in [("caps off", None), ("the patch turned 10°", Some(&turned))] {
+        let off = worst_of(&got, &reference(caps));
+        let why = must_fail(
+            &format!("{} against the reference with {what}", cell.name),
+            within(off, cell.floor),
+        );
+        eprintln!("{} against {what}: missed ({why})", cell.name);
+    }
 }
