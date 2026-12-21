@@ -329,10 +329,11 @@ impl StillRenderer {
     /// Sets the caps the renders after it draw (M3 plan 18.3, D76): `None`
     /// draws none, as a fresh renderer does; `Some` draws a lens pair's caps
     /// through `fs_rig`'s cap step and an equirect frame's through
-    /// `fs_project_caps`, from a [`MediaCaps`](crate::caps::MediaCaps) made
-    /// on `gpu` here and kept until the next call, remade only when the
-    /// spec's key changes. A flat render ([`StillOptions::flat`]) draws no
-    /// caps, being the picture as coded.
+    /// `fs_project_caps`, from a [`MediaCaps`] made on `gpu` here and kept
+    /// until the next call: the same key keeps it as it is, a change of
+    /// numbers alone (the same patches) writes its uniform, and any other
+    /// change makes a new one. A flat render ([`StillOptions::flat`])
+    /// draws no caps, being the picture as coded.
     pub fn set_caps(&mut self, gpu: &Gpu, caps: Option<&CapsSpec>) -> Result<(), RenderError> {
         let Some(spec) = caps.filter(|spec| !spec.is_off()) else {
             self.caps = None;

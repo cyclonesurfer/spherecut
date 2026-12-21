@@ -580,7 +580,7 @@ impl CapPyramid {
 /// picture bit for bit. The caps are drawn in the plain picture alone: a
 /// level-0 render (`opts.level0`, the shader's debug mode 2) draws none.
 /// A fill's ring is the frame's light at the ring's five rays
-/// ([`Source::sampled_at`]), black where the frame's cover leaves the
+/// (`Source::sampled_at`), black where the frame's cover leaves the
 /// ring out.
 pub fn render_caps(
     frame: &dyn VideoPlanes,
