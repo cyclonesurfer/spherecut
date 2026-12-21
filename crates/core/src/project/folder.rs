@@ -708,6 +708,8 @@ impl ProjectFolder {
             });
         }
         let mut history = history.clone();
+        // Its patch paths relative to the folder, as the project's are.
+        file::history_paths_out(&mut history, &self.path, self.real);
         // Room for the envelope around the history.
         let dropped = history.keep_bytes(MAX_HISTORY_BYTES - 256);
         let out = HistoryOut {
@@ -764,7 +766,9 @@ impl ProjectFolder {
                 revision: h.project_revision,
             };
         }
-        Kept::Kept(h.history)
+        let mut history = h.history;
+        file::history_paths_in(&mut history, &self.path);
+        Kept::Kept(history)
     }
 }
 
@@ -1340,5 +1344,95 @@ mod tests {
         saved.unwrap();
         assert_eq!(folder.load(name).unwrap().history, Kept::Kept(h));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The D76 review's third finding: a `set_caps` step's patch path is
+    /// written to the history relative to the folder and read against it,
+    /// as the project file's are, so that after the folder is moved undo
+    /// and redo of the step name the PNG in the folder where it now is.
+    /// Control: the history written verbatim, its paths absolute as the
+    /// step holds them, redoes the PNG at the folder's old path.
+    #[test]
+    fn a_moved_folders_history_names_its_patches_where_they_now_are() {
+        use crate::project::Fingerprint;
+        use crate::project::source::{Cap, CapMode, Caps};
+        use spherecut_testkit::control::must_fail;
+        let root = temp_dir();
+        let (a, b) = (root.join("a"), root.join("b"));
+        std::fs::create_dir(&a).unwrap();
+        let name = OsStr::new("p.spherecut");
+        let caps_in = |dir: &Path| Caps {
+            nadir: Some(Box::new(Cap {
+                mode: CapMode::Patch {
+                    path: dir.join("logo.png"),
+                    fingerprint: Fingerprint {
+                        bytes: 3,
+                        head: "0123456789abcdef".into(),
+                    },
+                },
+                cap_deg: 20.0,
+                edge_deg: 2.0,
+                rotation_deg: 0.0,
+            })),
+            zenith: None,
+        };
+        let (mut p, mut h) = (project(), History::new());
+        let id = p.media()[0].id;
+        h.record(
+            &mut p,
+            "Set caps",
+            Origin::User,
+            &[Edit::SetCaps {
+                media: id,
+                caps: caps_in(&a),
+            }],
+        )
+        .unwrap();
+        ProjectFolder::open(&a)
+            .unwrap()
+            .create(name, &p, &h)
+            .unwrap();
+        std::fs::rename(&a, &b).unwrap();
+        // Undo, then redo, in the folder moved.
+        let moved = || -> Result<(), String> {
+            let loaded = ProjectFolder::open(&b).unwrap().load(name).unwrap();
+            let caps = |p: &Project| p.media()[0].caps.clone();
+            if caps(&loaded.project) != caps_in(&b) {
+                return Err(format!("loaded: {:?}", caps(&loaded.project)));
+            }
+            let Kept::Kept(mut h) = loaded.history else {
+                return Err(format!("{:?}", loaded.history));
+            };
+            let mut p = loaded.project;
+            h.undo(&mut p).unwrap().unwrap();
+            if caps(&p) != Caps::default() {
+                return Err(format!("undone: {:?}", caps(&p)));
+            }
+            h.redo(&mut p).unwrap().unwrap();
+            if caps(&p) != caps_in(&b) {
+                return Err(format!("redone: {:?}", caps(&p)));
+            }
+            Ok(())
+        };
+        moved().unwrap();
+        // Control: the history as the step holds it, written over the
+        // one the save wrote, for the same project bytes.
+        let identity = ProjectFolder::open(&b)
+            .unwrap()
+            .identity(name)
+            .unwrap()
+            .unwrap();
+        let verbatim = serde_json::to_string(&HistoryOut {
+            format: HISTORY_FORMAT,
+            schema: HISTORY_SCHEMA,
+            project_revision: p.revision(),
+            project_hash: format!("{:016x}", identity.hash),
+            history: &h,
+        })
+        .unwrap();
+        std::fs::write(b.join(".p.spherecut.history"), verbatim).unwrap();
+        let e = must_fail("a history written verbatim", moved());
+        assert!(e.contains(&a.display().to_string()), "{e}");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

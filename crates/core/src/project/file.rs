@@ -32,8 +32,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
+use super::history::History;
 use super::validate::{Code, Problem};
-use super::{CapMode, Caps, Project};
+use super::{CapMode, Caps, Edit, Project};
 use crate::blocking::may_block;
 use crate::brand::{APP_SLUG, VERSION};
 use crate::fs::TempFile;
@@ -155,15 +156,65 @@ pub(crate) fn to_json_from_real_folder(
     folder: &Path,
 ) -> Result<String, FileError> {
     let real_folder = lexical(folder);
-    write_json(project, folder, |p| {
-        let near = crate::fs::name_near(&lexical(p), &real_folder);
-        // A link's target that isn't UTF-8 is left unread.
-        if near.to_str().is_some() {
-            near
-        } else {
-            lexical(p)
+    write_json(project, folder, |p| near_real(p, &real_folder))
+}
+
+/// `p` named as near `real_folder` (lexical, and physically resolved) as
+/// its folders' real paths let it be ([`crate::fs::name_near`], R8), or
+/// as it is where that name isn't UTF-8.
+fn near_real(p: &Path, real_folder: &Path) -> PathBuf {
+    let near = crate::fs::name_near(&lexical(p), real_folder);
+    // A link's target that isn't UTF-8 is left unread.
+    if near.to_str().is_some() {
+        near
+    } else {
+        lexical(p)
+    }
+}
+
+/// Each cap patch path `history`'s steps carry, in a `set_caps` edit or
+/// a media an `add_media` edit adds, given to `f`: the paths a history
+/// file writes relative to its project's folder and reads against it, as
+/// the project file does (the D76 review's third finding), so that a
+/// moved folder's undo and redo name each PNG where it now is. A media's
+/// own path stays as the step holds it, absolute, as history schema 1
+/// has always written it.
+fn each_history_patch_path(history: &mut History, mut f: impl FnMut(&mut PathBuf)) {
+    for step in history.steps_mut() {
+        for edit in step.edits.iter_mut().chain(step.inverse.iter_mut()) {
+            let caps = match edit {
+                Edit::SetCaps { caps, .. } => caps,
+                Edit::AddMedia { media } => &mut media.caps,
+                _ => continue,
+            };
+            for (_, path) in patch_paths(caps) {
+                f(path);
+            }
         }
-    })
+    }
+}
+
+/// `history`'s patch paths made relative to `folder`, the folder its
+/// project is written in, each named first as [`to_json`] names it, or
+/// as [`to_json_from_real_folder`] does where `real`.
+pub(crate) fn history_paths_out(history: &mut History, folder: &Path, real: bool) {
+    let folder = lexical(folder);
+    each_history_patch_path(history, |path| {
+        let named = if real {
+            near_real(path, &folder)
+        } else {
+            lexical(path)
+        };
+        *path = relative(&named, &folder);
+    });
+}
+
+/// `history`'s patch paths, as a history file holds them, taken against
+/// `folder`, as [`from_json`] takes a project's; an absolute one, as
+/// earlier builds wrote, stays as it is.
+pub(crate) fn history_paths_in(history: &mut History, folder: &Path) {
+    let folder = lexical(folder);
+    each_history_patch_path(history, |path| *path = lexical(&folder.join(&*path)));
 }
 
 /// `project`'s text with each media path, as `name` names it, relative

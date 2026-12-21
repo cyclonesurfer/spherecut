@@ -171,6 +171,12 @@ impl History {
         self.cursor
     }
 
+    /// The steps to change in place, for a history file's paths
+    /// (`file::history_paths_out` and `history_paths_in`).
+    pub(crate) fn steps_mut(&mut self) -> impl Iterator<Item = &mut Step> {
+        self.steps.iter_mut()
+    }
+
     /// Drop the oldest steps until the history, written as JSON, takes at
     /// most `bytes`: how many went. An undone step goes with every step
     /// before it, so redo never skips one.
