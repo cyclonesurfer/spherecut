@@ -628,6 +628,37 @@ may be the later one), `render` warns (`provisional_geometry`), giving
 the table's evidence: the project keeps its own geometry, and renders
 the same, until it is changed.
 
+### Nadir and zenith caps
+
+A cap hides what is straight below the camera (a tripod, a stick, a
+helmet) or straight above it, in a disc of 5° to 35° about the pole
+with a soft edge of 0° to 5° (M3.20, DECISIONS D76). It is a **fill**,
+painted from a thin ring of the picture just outside the disc, or a
+**patch**, a PNG drawn over the disc: square, transparent where the
+picture should show, at most 16 MiB and 4096 pixels a side, with
+forward at its top for the nadir and at its bottom for the zenith and
+right at its right, so it reads upright looking straight down or up;
+`rotation_deg` turns it clockwise as seen. The window has no Caps
+control yet: with the project closed in the window, an agent's `edit`
+with `set_caps`, or `spherecut call` as here, sets one, or the project
+file's media `caps` can be edited by hand:
+
+```sh
+spherecut call edit '{"file": "trip.spherecut", "edits": [{"op": "set_caps", "media": 1,
+  "caps": {"nadir": {"mode": {"kind": "patch", "path": "logos/logo.png"},
+           "cap_deg": 30, "edge_deg": 2, "rotation_deg": 0}, "zenith": null}}]}' \
+  --read-root . --allow-write --write-root .
+```
+
+The project stores the PNG's path relative to its folder, with its
+size and a fingerprint. The viewer, the Sphere pane's overview, the LRV
+proxy, `frame --project`, `render`, the export window and agents' looks
+and renders draw the caps; Raw lenses and the Stitch pane's seam views
+don't. If the PNG is gone or has changed, the window draws that pole
+uncapped under a notice naming it; `frame --project` and `render` warn
+of a changed PNG and draw it as it is now, and stop before any frame
+(`media_offline`) when it is gone.
+
 ### Agents
 
 ```sh

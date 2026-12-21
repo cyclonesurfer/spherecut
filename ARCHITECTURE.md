@@ -978,9 +978,24 @@ VideoPlanes ──Uploader──▶ GpuFrame (slot) ──Projector──▶ Lin
   `Signature::term_se_deg` tells the two apart. The estimator's floors
   were set on synthetic strips and have met no footage.
 
+The caps *(M3.20, D76)*: `render::caps` loads a media's nadir and zenith
+patch PNGs (`load_patch`: at most 16 MiB and 4096 a side, checked
+against the cap's fingerprint, premultiplied linear f16 with its mips
+built on the CPU), packs each pole's numbers into the 128-byte
+`CapsUniform` (`pack`), and makes a media's GPU copy, `MediaCaps`: the
+uniform, a `texture_2d_array` cap texture with a layer a pole, and the
+four `layouts::sampler_caps` group 2 bind groups, made off the UI
+thread where the PNG loads and passed through `SourceRef::Rig { caps }`
+or `SourceRef::EquirectCaps`. The cap step runs in `fs_rig` after the
+source, in rig space, and in `fs_project_caps` (`shaders/caps.wgsl`,
+appended to `PROJECT_WGSL`, `SourceKind::EquirectCaps`) for an
+equirect, in debug mode 0 only; `fs_project` is unchanged.
+`StillRenderer::set_caps` draws them on every still, and the CPU
+reference has the same step (`reference::CapsRef`).
+
 What is still planned *(M3 on)*: `fs_eac` for the GoPro EAC pair
 (M3.18); the poles' caps (`fs_project_caps` and each media's caps
-groups, M3.20);
+groups) were built in M3.20 (D76, above);
 the stabilization rotation applied by the viewer (M4.9; the export,
 `frame` and agents' renderers turn by `S⁻¹ · q` in the uniform's `rot`
 since M4.8, D109);
@@ -1403,6 +1418,18 @@ without waiting.
   queue and times it to wgpu's work-done callback, and `probe` lists its
   jobs slower than 8 ms while the run played, to set beside the late UI
   passes.
+* **The caps** *(M3.20, D76)*: `app::caps` follows the shown media's
+  caps through every edit, undo and redo. A change of a pole's kind,
+  path or fingerprint reads its PNG again on a job (`CapLoads`, never
+  the UI thread; the tests' hold `Controls.caps_hold`), which also makes
+  the media's `MediaCaps`; a change of numbers alone updates the
+  uniform in place with no file read. `DrawKey.caps_rev` makes a change
+  draw anew. The viewer, the overview (a capped equirect re-projected
+  at identity) and the LRV proxy (the master's caps over the LRV's
+  halves) draw them; a patch that can't be drawn leaves its pole
+  uncapped under the `CapPatch` notice. The window has no Caps control:
+  an agent's `set_caps` or the project file sets them. The window's
+  export reads its patches on the export's own thread.
 * **The timeline prototype** (`spherecut --timeline-proto`, hidden,
   M2.2b, D53) is the toolkit check's (D26): `proto::TimelineProto`, on
   the device the viewer would take, draws 500 seeded clips on 6 tracks

@@ -787,6 +787,7 @@ instead:
 | A camera's file opened as a new project with its camera's default stitch profile | None: `project` with `create` applies no profile; `edit` with `apply_profile` after it |
 | The Stitch pane's Exposure line: Off, Fixed, Match now, Auto (M3.15) | `edit` with `set_stitch` and `gains` (Off, a whole Fixed, or a whole Auto track) |
 | The Exposure line's Analyse, the rerun after a quiet second, and a new camera project's analysis | `edit` with `set_stitch`'s `gains` `{"mode": "auto"}` alone in a server, which starts a `job`; `job` waits for it or cancels it (Cancel); `spherecut call` refuses the form; `project` with `create` keeps the gains `off` |
+| None for the nadir and zenith caps: the window has no Caps control (M3.20, D76); it draws the caps and its CapPatch notice names a pole whose PNG can't be drawn | `edit` with `set_caps`, with the project closed in the window |
 | The overlay (F3), Settings (anisotropic filtering among them), the sphere overview, the equirect preview, View ▸ Raw lenses, the Stitch pane's seam view, loop (Ctrl+L), the panes' layout, Help, Quit | None: they change no project and no file |
 
 Each milestone's review checks this list against the window until M5's

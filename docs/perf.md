@@ -498,6 +498,12 @@ Current benchmarks:
   fails the test. `stitch_bench_smoke` runs it small on lavapipe in
   Tier 1, with no verdict. odin ran it first at 1a7a64e (PR #40), and
   P-SHADE passed (below, "M3.7 on odin").
+  Since M3.20 (DECISIONS D76) the stitch it times has the cap step
+  compiled into `fs_rig`, caps off, and two caps-on cases are recorded
+  beside it, never gated: a 35° nadir fill and a 35° nadir patch of
+  synth's glyph (`caps_cases`), at each output; `stitch_bench_smoke`
+  draws them small on lavapipe. Both, and P-SHADE with the step
+  compiled in, are pending odin.
 - **The perf clips** (DECISIONS D37): hw-test makes them once, with
   libx265 at an average bitrate, into `<cargo target dir>/hw-media/`:
   `hevc8-5k7-30fps-noisy-20s.mp4` and `hevc10-5k7-30fps-noisy-20s.mp4`
@@ -1787,6 +1793,15 @@ the same numbers.
 | P-SHADE | `bench_stitch_pass` | the stitched pass within 0.8 ms at 1080p and 2.0 ms at 4K on RADV (M3 plan 4.3); a miss names the redirect | passed: 0.49 ms at 1080p in both runs, 1.90 and 1.88 ms at 4K (each the median of three; 0.48 to 0.50 ms and 1.84 to 1.94 ms across them), against amendment 6's `fs_project` baseline of 0.22 and 0.77 ms (the same runs' projection on the stitch's views 0.20 to 0.21 and 0.76 to 0.77 ms), so 0.10 to 0.12 ms to spare at 4K |
 | `frame <insv>` stitched still, wall time | the `view N: frame … s` lines of `zero_copy_pair_frame_matches_the_copy` and `shared_vulkan_pair_frame_matches_the_copy` (synth's `InsvSpec::small()`, 2 × 384², each run a process of its own, under zero copy and in software) | recorded, no gate | path B's two views 0.29 and 0.28 s against software's 0.25 and 0.26 s, VA-API's 0.26 and 0.25 s against 0.25 and 0.24 s (a run alone, 36 s); both tests passed, each view 0 LSB from software, the reversed binding 92 LSB off, no slot mismatch |
 | The stitch's goldens on RADV | `goldens_on_gpu_match_reference`'s `dfish_seam` and `dfish_views` rows, and `rung2_on_radv` | the rows against their CPU and ideal references and controls, within the floors lavapipe's runs set (D32's CPU rule; never lavapipe's stored PNGs, which `goldens_on_host_llvmpipe` holds by the other-driver rule); `rung2_on_radv` against lavapipe's pictures by the other-driver rule, the seam difference with its LSB thresholds scaled to the linear light it is held in (D66), and against rung 1 by the reference rule | two checks failed: the poles' implicit-LOD control, 0 pixels past 2/255 where it must be over 0, and `rung2_on_radv`'s seam difference on the count, 6 and 7 pixels past 4 LSB (at most 6 and 5) under the rule before unit (e) scaled it; every other RADV row met its checks, and `goldens_on_host_llvmpipe` passed. Unit (e) changed both checks in the tests (D66), and odin's rerun at aef3e69 (PR #41) passed all three rows twice, as PROGRESS's M3.7 note gives |
+
+M3.20 on odin (the nadir and zenith caps, DECISIONS D76): pending.
+The rows owed, each run by `cargo xtask hw-test --no-tier1` with
+`--only` for each: `caps_on_radv` (the caps' pictures on RADV against
+lavapipe's by D32's other-driver rule, the mirrored patch its control),
+the caps' rows in `goldens_on_gpu_match_reference` and
+`goldens_on_host_llvmpipe`, `rung2_on_radv` with the cap step compiled
+in, and `bench_stitch_pass`'s P-SHADE (within 0.8 ms at 1080p and 2.0
+ms at 4K) with its two caps-on cases recorded.
 
 ### Framework 13 Pro (Intel Xe3, Arch)
 
