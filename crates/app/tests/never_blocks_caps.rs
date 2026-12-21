@@ -50,7 +50,7 @@ const WAIT: Duration = Duration::from_secs(20);
 
 /// The binary's budget, in seconds: the largest of three runs of the
 /// binary alone (real 5.70, 5.61 and 5.83 s; user 9.9 to 10.4 s, on
-/// lavapipe, 4 cores, at M3.20 unit d's tip, with the export phase),
+/// lavapipe, 4 cores, at the end of M3.20, with the export phase),
 /// plus 20 %, rounded up, as tests/never_blocks_profile.rs's is set. It
 /// opens two windows, the control's and the test's, and exports twice
 /// from the test's. It is printed against, never enforced. (Before the
@@ -303,7 +303,7 @@ fn mean_diff(
 /// the cap lands. Every step within [`STEP`], none panicking through
 /// `may_block`.
 ///
-/// Then the window's export (M3.20 unit d): once the cap has landed, the
+/// Then the window's export (M3.20, D76): once the cap has landed, the
 /// sequence set to a 3840 × 1920 equirect, the capped project's first 3
 /// frames exported through `export_span` on the still-marked thread,
 /// every step within [`STEP`] and none panicking through `may_block`
