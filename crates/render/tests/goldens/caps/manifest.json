@@ -1,0 +1,738 @@
+{
+  "about": "The caps' goldens (M3 plan 18.3 and 10.5, DECISIONS D32 and D76): synth's tripod scene drawn on lavapipe with a nadir or zenith fill and synth's glyph as a patch at both poles, through a lens pair's fs_rig and an equirect's fs_project_caps, held to the CPU reference and synth's capped ideal, with each check's thresholds and what it measured when blessed; no stored picture.",
+  "checks": {
+    "nadir_fill": {
+      "adapter": "llvmpipe (LLVM 20.1.2, 256 bits)",
+      "commit": "03d7124ff8",
+      "date": "2026-12-21",
+      "driver": "llvmpipe",
+      "driver_info": "Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2)",
+      "llvm": "20.1.2",
+      "measured": {
+        "control_cap0_equirect_interior_luma_variance_lsb2": 992.3724,
+        "control_cap0_rig_interior_luma_variance_lsb2": 1265.8429,
+        "control_ring_minus_20_equirect_edge_step_lsb": 83.8894,
+        "control_ring_minus_20_rig_edge_step_lsb": 82.7393,
+        "equirect_cpu_max_channel": 0.0053,
+        "equirect_cpu_psnr_db": 57.3175,
+        "equirect_edge_step_lsb": 0.5906,
+        "equirect_interior_luma_variance_lsb2": 2.4396,
+        "ideal_ring_luma_variance_lsb2": 1.825,
+        "rig_cpu_max_channel": 0.0043,
+        "rig_cpu_psnr_db": 61.234,
+        "rig_edge_step_lsb": 0.7685,
+        "rig_interior_luma_variance_lsb2": 2.1687
+      },
+      "pictures_fnv64": "377c87288804ca67",
+      "regenerate": "SPHERECUT_UPDATE_GOLDENS=1 cargo test -p spherecut-render --test goldens",
+      "source": [
+        {
+          "calibration_fnv64": "71b8ca38f07272d7",
+          "caps": {
+            "nadir": {
+              "cap_deg": 20.0,
+              "edge_deg": 2.0,
+              "kind": "fill",
+              "ring_deg": 2.0,
+              "rotation_deg": 0.0
+            },
+            "zenith": null
+          },
+          "gains": [
+            [
+              1.0,
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0,
+              1.0
+            ]
+          ],
+          "geometry": {
+            "planted": "Planted { binding: Direct, canvas: C, euler: TruthEuler { axes: [Y, X, Z], order: [Yaw, Pitch, Roll], signs: [Plus, Plus, Plus], roll_offset: Minus90 }, turn: Y, upright: Zero, tz: AsStored, v6: TruthV6 { tangential: None, prism: None } }",
+            "r_m": "inf",
+            "tune": {
+              "feather_deg": 5.0,
+              "lenses": [
+                {
+                  "centre_px": [
+                    0.0,
+                    0.0
+                  ],
+                  "radius_scale": 1.0,
+                  "theta_max_deg": 100.0,
+                  "xi_delta": 0.0,
+                  "ypr_deg": [
+                    0.0,
+                    0.0,
+                    0.0
+                  ]
+                },
+                {
+                  "centre_px": [
+                    0.0,
+                    0.0
+                  ],
+                  "radius_scale": 1.0,
+                  "theta_max_deg": 100.0,
+                  "xi_delta": 0.0,
+                  "ypr_deg": [
+                    0.0,
+                    0.0,
+                    0.0
+                  ]
+                }
+              ],
+              "q_per_m": 0.0
+            }
+          },
+          "scene": "tripod",
+          "tracks": [
+            {
+              "layout": "yuv420p",
+              "matrix": "bt709",
+              "range": "full",
+              "siting": "left",
+              "size": [
+                768,
+                768
+              ]
+            },
+            {
+              "layout": "yuv420p",
+              "matrix": "bt709",
+              "range": "full",
+              "siting": "left",
+              "size": [
+                768,
+                768
+              ]
+            }
+          ]
+        },
+        {
+          "caps": {
+            "nadir": {
+              "cap_deg": 20.0,
+              "edge_deg": 2.0,
+              "kind": "fill",
+              "ring_deg": 2.0,
+              "rotation_deg": 0.0
+            },
+            "zenith": null
+          },
+          "layout": "nv12",
+          "matrix": "bt709",
+          "pattern": "tripod",
+          "range": "limited",
+          "siting": "left",
+          "size": [
+            1024,
+            512
+          ]
+        }
+      ],
+      "source_fnv64": [
+        [
+          "17dbb04cd6783c08",
+          "aaf0af1496aad4ae"
+        ],
+        "31010a122c7e9acf"
+      ],
+      "thresholds": {
+        "control_cap0_equirect_interior_luma_variance_lsb2_over": 282.4993,
+        "control_cap0_rig_interior_luma_variance_lsb2_over": 282.4993,
+        "control_ring_minus_20_equirect_edge_step_lsb_over": 20.0,
+        "control_ring_minus_20_rig_edge_step_lsb_over": 20.0,
+        "equirect_cpu_max_channel_max": 0.1,
+        "equirect_cpu_psnr_db_min": 54.31,
+        "equirect_edge_step_lsb_max": 2.0,
+        "equirect_interior_luma_variance_lsb2_max": 2.825,
+        "rig_cpu_max_channel_max": 0.1,
+        "rig_cpu_psnr_db_min": 58.23,
+        "rig_edge_step_lsb_max": 2.0,
+        "rig_interior_luma_variance_lsb2_max": 2.825
+      },
+      "view": {
+        "filter": "isotropic",
+        "hfov_deg": 90.0,
+        "pitch_deg": -90.0,
+        "projection": "rectilinear",
+        "quaternion_xyzw": [
+          -0.7071067811865475,
+          0.0,
+          0.0,
+          0.7071067811865476
+        ],
+        "roll_deg": 0.0,
+        "size": [
+          256,
+          256
+        ],
+        "yaw_deg": 0.0
+      },
+      "wgpu": "30.0.1",
+      "what": "a nadir fill on synth's tripod scene through the X5-like pair's fs_rig and the equirect's fs_project_caps, against its ideal ring's spread, a smooth edge and the CPU reference"
+    },
+    "nadir_patch": {
+      "adapter": "llvmpipe (LLVM 20.1.2, 256 bits)",
+      "commit": "03d7124ff8",
+      "date": "2026-12-21",
+      "driver": "llvmpipe",
+      "driver_info": "Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2)",
+      "llvm": "20.1.2",
+      "measured": {
+        "control_flipped_equirect_nadir_rotation_0_ideal_cells": 21.0,
+        "control_flipped_equirect_nadir_rotation_0_ideal_psnr_db": 11.3695,
+        "control_flipped_equirect_nadir_rotation_0_ideal_under_floor_db": 14.6005,
+        "control_flipped_equirect_zenith_rotation_0_ideal_cells": 21.0,
+        "control_flipped_equirect_zenith_rotation_0_ideal_psnr_db": 11.9256,
+        "control_flipped_equirect_zenith_rotation_0_ideal_under_floor_db": 11.9044,
+        "control_flipped_rig_nadir_rotation_0_ideal_cells": 21.0,
+        "control_flipped_rig_nadir_rotation_0_ideal_psnr_db": 11.3935,
+        "control_flipped_rig_nadir_rotation_0_ideal_under_floor_db": 16.6065,
+        "control_flipped_rig_zenith_rotation_0_ideal_cells": 21.0,
+        "control_flipped_rig_zenith_rotation_0_ideal_psnr_db": 11.985,
+        "control_flipped_rig_zenith_rotation_0_ideal_under_floor_db": 16.245,
+        "control_mirrored_equirect_nadir_rotation_0_ideal_cells": 23.0,
+        "control_mirrored_equirect_nadir_rotation_0_ideal_psnr_db": 11.644,
+        "control_mirrored_equirect_nadir_rotation_0_ideal_under_floor_db": 14.326,
+        "control_mirrored_equirect_zenith_rotation_0_ideal_cells": 23.0,
+        "control_mirrored_equirect_zenith_rotation_0_ideal_psnr_db": 11.9915,
+        "control_mirrored_equirect_zenith_rotation_0_ideal_under_floor_db": 11.8385,
+        "control_mirrored_rig_nadir_rotation_0_ideal_cells": 23.0,
+        "control_mirrored_rig_nadir_rotation_0_ideal_psnr_db": 11.5639,
+        "control_mirrored_rig_nadir_rotation_0_ideal_under_floor_db": 16.4361,
+        "control_mirrored_rig_zenith_rotation_0_ideal_cells": 23.0,
+        "control_mirrored_rig_zenith_rotation_0_ideal_psnr_db": 11.9025,
+        "control_mirrored_rig_zenith_rotation_0_ideal_under_floor_db": 16.3275,
+        "control_rotation_minus_90_equirect_nadir_rotation_90_ideal_cells": 11.0,
+        "control_rotation_minus_90_equirect_nadir_rotation_90_ideal_psnr_db": 8.7325,
+        "control_rotation_minus_90_equirect_nadir_rotation_90_ideal_under_floor_db": 17.2475,
+        "control_rotation_minus_90_equirect_zenith_rotation_90_ideal_cells": 11.0,
+        "control_rotation_minus_90_equirect_zenith_rotation_90_ideal_psnr_db": 9.168,
+        "control_rotation_minus_90_equirect_zenith_rotation_90_ideal_under_floor_db": 14.672,
+        "control_rotation_minus_90_rig_nadir_rotation_90_ideal_cells": 11.0,
+        "control_rotation_minus_90_rig_nadir_rotation_90_ideal_psnr_db": 8.6733,
+        "control_rotation_minus_90_rig_nadir_rotation_90_ideal_under_floor_db": 19.2967,
+        "control_rotation_minus_90_rig_zenith_rotation_90_ideal_cells": 11.0,
+        "control_rotation_minus_90_rig_zenith_rotation_90_ideal_psnr_db": 9.0634,
+        "control_rotation_minus_90_rig_zenith_rotation_90_ideal_under_floor_db": 19.0866,
+        "control_turned_10_equirect_nadir_rotation_0_ideal_cells": 33.0,
+        "control_turned_10_equirect_nadir_rotation_0_ideal_psnr_db": 16.4431,
+        "control_turned_10_equirect_nadir_rotation_0_ideal_under_floor_db": 9.5269,
+        "control_turned_10_equirect_zenith_rotation_0_ideal_cells": 34.0,
+        "control_turned_10_equirect_zenith_rotation_0_ideal_psnr_db": 17.205,
+        "control_turned_10_equirect_zenith_rotation_0_ideal_under_floor_db": 6.625,
+        "control_turned_10_rig_nadir_rotation_0_ideal_cells": 33.0,
+        "control_turned_10_rig_nadir_rotation_0_ideal_psnr_db": 16.5688,
+        "control_turned_10_rig_nadir_rotation_0_ideal_under_floor_db": 11.4312,
+        "control_turned_10_rig_zenith_rotation_0_ideal_cells": 34.0,
+        "control_turned_10_rig_zenith_rotation_0_ideal_psnr_db": 17.6506,
+        "control_turned_10_rig_zenith_rotation_0_ideal_under_floor_db": 10.5794,
+        "equirect_nadir_edge_0_rotation_0_cpu_max_channel": 0.0092,
+        "equirect_nadir_edge_0_rotation_0_cpu_psnr_db": 57.3248,
+        "equirect_nadir_edge_0_rotation_90_cpu_max_channel": 0.0092,
+        "equirect_nadir_edge_0_rotation_90_cpu_psnr_db": 57.3229,
+        "equirect_nadir_edge_2_rotation_0_cpu_max_channel": 0.0092,
+        "equirect_nadir_edge_2_rotation_0_cpu_psnr_db": 57.3248,
+        "equirect_nadir_edge_2_rotation_90_cpu_max_channel": 0.0092,
+        "equirect_nadir_edge_2_rotation_90_cpu_psnr_db": 57.3229,
+        "equirect_nadir_rotation_0_ideal_cells": 35.0,
+        "equirect_nadir_rotation_0_ideal_cells_cpu_reference": 35.0,
+        "equirect_nadir_rotation_0_ideal_psnr_db": 26.9754,
+        "equirect_nadir_rotation_0_ideal_psnr_db_cpu_reference": 26.9745,
+        "equirect_nadir_rotation_90_ideal_cells": 35.0,
+        "equirect_nadir_rotation_90_ideal_cells_cpu_reference": 35.0,
+        "equirect_nadir_rotation_90_ideal_psnr_db": 26.9879,
+        "equirect_nadir_rotation_90_ideal_psnr_db_cpu_reference": 26.9887,
+        "equirect_zenith_edge_0_rotation_0_cpu_max_channel": 0.0106,
+        "equirect_zenith_edge_0_rotation_0_cpu_psnr_db": 57.4251,
+        "equirect_zenith_edge_0_rotation_90_cpu_max_channel": 0.0106,
+        "equirect_zenith_edge_0_rotation_90_cpu_psnr_db": 57.4225,
+        "equirect_zenith_edge_2_rotation_0_cpu_max_channel": 0.0106,
+        "equirect_zenith_edge_2_rotation_0_cpu_psnr_db": 57.4251,
+        "equirect_zenith_edge_2_rotation_90_cpu_max_channel": 0.0106,
+        "equirect_zenith_edge_2_rotation_90_cpu_psnr_db": 57.4225,
+        "equirect_zenith_rotation_0_ideal_cells": 35.0,
+        "equirect_zenith_rotation_0_ideal_cells_cpu_reference": 35.0,
+        "equirect_zenith_rotation_0_ideal_psnr_db": 24.8336,
+        "equirect_zenith_rotation_0_ideal_psnr_db_cpu_reference": 24.8306,
+        "equirect_zenith_rotation_90_ideal_cells": 35.0,
+        "equirect_zenith_rotation_90_ideal_cells_cpu_reference": 35.0,
+        "equirect_zenith_rotation_90_ideal_psnr_db": 24.8491,
+        "equirect_zenith_rotation_90_ideal_psnr_db_cpu_reference": 24.8448,
+        "rig_nadir_edge_0_rotation_0_cpu_max_channel": 0.0093,
+        "rig_nadir_edge_0_rotation_0_cpu_psnr_db": 61.3244,
+        "rig_nadir_edge_0_rotation_90_cpu_max_channel": 0.0093,
+        "rig_nadir_edge_0_rotation_90_cpu_psnr_db": 61.3186,
+        "rig_nadir_edge_2_rotation_0_cpu_max_channel": 0.0093,
+        "rig_nadir_edge_2_rotation_0_cpu_psnr_db": 61.3244,
+        "rig_nadir_edge_2_rotation_90_cpu_max_channel": 0.0093,
+        "rig_nadir_edge_2_rotation_90_cpu_psnr_db": 61.3186,
+        "rig_nadir_rotation_0_ideal_cells": 35.0,
+        "rig_nadir_rotation_0_ideal_cells_cpu_reference": 35.0,
+        "rig_nadir_rotation_0_ideal_psnr_db": 29.0028,
+        "rig_nadir_rotation_0_ideal_psnr_db_cpu_reference": 29.004,
+        "rig_nadir_rotation_90_ideal_cells": 35.0,
+        "rig_nadir_rotation_90_ideal_cells_cpu_reference": 35.0,
+        "rig_nadir_rotation_90_ideal_psnr_db": 28.9748,
+        "rig_nadir_rotation_90_ideal_psnr_db_cpu_reference": 28.9781,
+        "rig_zenith_edge_0_rotation_0_cpu_max_channel": 0.0099,
+        "rig_zenith_edge_0_rotation_0_cpu_psnr_db": 60.233,
+        "rig_zenith_edge_0_rotation_90_cpu_max_channel": 0.0116,
+        "rig_zenith_edge_0_rotation_90_cpu_psnr_db": 60.2126,
+        "rig_zenith_edge_2_rotation_0_cpu_max_channel": 0.0099,
+        "rig_zenith_edge_2_rotation_0_cpu_psnr_db": 60.233,
+        "rig_zenith_edge_2_rotation_90_cpu_max_channel": 0.0116,
+        "rig_zenith_edge_2_rotation_90_cpu_psnr_db": 60.2126,
+        "rig_zenith_rotation_0_ideal_cells": 35.0,
+        "rig_zenith_rotation_0_ideal_cells_cpu_reference": 35.0,
+        "rig_zenith_rotation_0_ideal_psnr_db": 29.226,
+        "rig_zenith_rotation_0_ideal_psnr_db_cpu_reference": 29.2337,
+        "rig_zenith_rotation_90_ideal_cells": 35.0,
+        "rig_zenith_rotation_90_ideal_cells_cpu_reference": 35.0,
+        "rig_zenith_rotation_90_ideal_psnr_db": 29.1469,
+        "rig_zenith_rotation_90_ideal_psnr_db_cpu_reference": 29.1554
+      },
+      "pictures_fnv64": "96d72b1444703b49",
+      "regenerate": "SPHERECUT_UPDATE_GOLDENS=1 cargo test -p spherecut-render --test goldens",
+      "source": [
+        {
+          "calibration_fnv64": "71b8ca38f07272d7",
+          "caps": {
+            "nadir": {
+              "cap_deg": 20.0,
+              "edge_deg": 2.0,
+              "kind": "patch",
+              "png_fnv64": "757ccbd6baa37d5f",
+              "rotation_deg": 0.0
+            },
+            "pngs_fnv64": {
+              "flipped": "0ab57b2cfae2c1e2",
+              "glyph": "757ccbd6baa37d5f",
+              "mirrored": "44c5bd43428c3ead"
+            },
+            "zenith": {
+              "cap_deg": 20.0,
+              "edge_deg": 2.0,
+              "kind": "patch",
+              "png_fnv64": "757ccbd6baa37d5f",
+              "rotation_deg": 0.0
+            }
+          },
+          "gains": [
+            [
+              1.0,
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0,
+              1.0
+            ]
+          ],
+          "geometry": {
+            "planted": "Planted { binding: Direct, canvas: C, euler: TruthEuler { axes: [Y, X, Z], order: [Yaw, Pitch, Roll], signs: [Plus, Plus, Plus], roll_offset: Minus90 }, turn: Y, upright: Zero, tz: AsStored, v6: TruthV6 { tangential: None, prism: None } }",
+            "r_m": "inf",
+            "tune": {
+              "feather_deg": 5.0,
+              "lenses": [
+                {
+                  "centre_px": [
+                    0.0,
+                    0.0
+                  ],
+                  "radius_scale": 1.0,
+                  "theta_max_deg": 100.0,
+                  "xi_delta": 0.0,
+                  "ypr_deg": [
+                    0.0,
+                    0.0,
+                    0.0
+                  ]
+                },
+                {
+                  "centre_px": [
+                    0.0,
+                    0.0
+                  ],
+                  "radius_scale": 1.0,
+                  "theta_max_deg": 100.0,
+                  "xi_delta": 0.0,
+                  "ypr_deg": [
+                    0.0,
+                    0.0,
+                    0.0
+                  ]
+                }
+              ],
+              "q_per_m": 0.0
+            }
+          },
+          "scene": "tripod",
+          "tracks": [
+            {
+              "layout": "yuv420p",
+              "matrix": "bt709",
+              "range": "full",
+              "siting": "left",
+              "size": [
+                768,
+                768
+              ]
+            },
+            {
+              "layout": "yuv420p",
+              "matrix": "bt709",
+              "range": "full",
+              "siting": "left",
+              "size": [
+                768,
+                768
+              ]
+            }
+          ]
+        },
+        {
+          "caps": {
+            "nadir": {
+              "cap_deg": 20.0,
+              "edge_deg": 2.0,
+              "kind": "patch",
+              "png_fnv64": "757ccbd6baa37d5f",
+              "rotation_deg": 0.0
+            },
+            "pngs_fnv64": {
+              "flipped": "0ab57b2cfae2c1e2",
+              "glyph": "757ccbd6baa37d5f",
+              "mirrored": "44c5bd43428c3ead"
+            },
+            "zenith": {
+              "cap_deg": 20.0,
+              "edge_deg": 2.0,
+              "kind": "patch",
+              "png_fnv64": "757ccbd6baa37d5f",
+              "rotation_deg": 0.0
+            }
+          },
+          "layout": "nv12",
+          "matrix": "bt709",
+          "pattern": "tripod",
+          "range": "limited",
+          "siting": "left",
+          "size": [
+            1024,
+            512
+          ]
+        }
+      ],
+      "source_fnv64": [
+        [
+          "17dbb04cd6783c08",
+          "aaf0af1496aad4ae"
+        ],
+        "31010a122c7e9acf"
+      ],
+      "thresholds": {
+        "control_flipped_equirect_nadir_rotation_0_ideal_cells_max": 33.0,
+        "control_flipped_equirect_nadir_rotation_0_ideal_under_floor_db_over": 3.0,
+        "control_flipped_equirect_zenith_rotation_0_ideal_cells_max": 33.0,
+        "control_flipped_equirect_zenith_rotation_0_ideal_under_floor_db_over": 3.0,
+        "control_flipped_rig_nadir_rotation_0_ideal_cells_max": 33.0,
+        "control_flipped_rig_nadir_rotation_0_ideal_under_floor_db_over": 3.0,
+        "control_flipped_rig_zenith_rotation_0_ideal_cells_max": 33.0,
+        "control_flipped_rig_zenith_rotation_0_ideal_under_floor_db_over": 3.0,
+        "control_mirrored_equirect_nadir_rotation_0_ideal_cells_max": 33.0,
+        "control_mirrored_equirect_nadir_rotation_0_ideal_under_floor_db_over": 3.0,
+        "control_mirrored_equirect_zenith_rotation_0_ideal_cells_max": 33.0,
+        "control_mirrored_equirect_zenith_rotation_0_ideal_under_floor_db_over": 3.0,
+        "control_mirrored_rig_nadir_rotation_0_ideal_cells_max": 33.0,
+        "control_mirrored_rig_nadir_rotation_0_ideal_under_floor_db_over": 3.0,
+        "control_mirrored_rig_zenith_rotation_0_ideal_cells_max": 33.0,
+        "control_mirrored_rig_zenith_rotation_0_ideal_under_floor_db_over": 3.0,
+        "control_rotation_minus_90_equirect_nadir_rotation_90_ideal_cells_max": 33.0,
+        "control_rotation_minus_90_equirect_nadir_rotation_90_ideal_under_floor_db_over": 3.0,
+        "control_rotation_minus_90_equirect_zenith_rotation_90_ideal_cells_max": 33.0,
+        "control_rotation_minus_90_equirect_zenith_rotation_90_ideal_under_floor_db_over": 3.0,
+        "control_rotation_minus_90_rig_nadir_rotation_90_ideal_cells_max": 33.0,
+        "control_rotation_minus_90_rig_nadir_rotation_90_ideal_under_floor_db_over": 3.0,
+        "control_rotation_minus_90_rig_zenith_rotation_90_ideal_cells_max": 33.0,
+        "control_rotation_minus_90_rig_zenith_rotation_90_ideal_under_floor_db_over": 3.0,
+        "control_turned_10_equirect_nadir_rotation_0_ideal_under_floor_db_over": 3.0,
+        "control_turned_10_equirect_zenith_rotation_0_ideal_under_floor_db_over": 3.0,
+        "control_turned_10_rig_nadir_rotation_0_ideal_under_floor_db_over": 3.0,
+        "control_turned_10_rig_zenith_rotation_0_ideal_under_floor_db_over": 3.0,
+        "equirect_nadir_edge_0_rotation_0_cpu_max_channel_max": 0.1,
+        "equirect_nadir_edge_0_rotation_0_cpu_psnr_db_min": 54.32,
+        "equirect_nadir_edge_0_rotation_90_cpu_max_channel_max": 0.1,
+        "equirect_nadir_edge_0_rotation_90_cpu_psnr_db_min": 54.32,
+        "equirect_nadir_edge_2_rotation_0_cpu_max_channel_max": 0.1,
+        "equirect_nadir_edge_2_rotation_0_cpu_psnr_db_min": 54.32,
+        "equirect_nadir_edge_2_rotation_90_cpu_max_channel_max": 0.1,
+        "equirect_nadir_edge_2_rotation_90_cpu_psnr_db_min": 54.32,
+        "equirect_nadir_rotation_0_ideal_cells_min": 35.0,
+        "equirect_nadir_rotation_0_ideal_psnr_db_min": 25.97,
+        "equirect_nadir_rotation_90_ideal_cells_min": 35.0,
+        "equirect_nadir_rotation_90_ideal_psnr_db_min": 25.98,
+        "equirect_zenith_edge_0_rotation_0_cpu_max_channel_max": 0.1,
+        "equirect_zenith_edge_0_rotation_0_cpu_psnr_db_min": 54.42,
+        "equirect_zenith_edge_0_rotation_90_cpu_max_channel_max": 0.1,
+        "equirect_zenith_edge_0_rotation_90_cpu_psnr_db_min": 54.42,
+        "equirect_zenith_edge_2_rotation_0_cpu_max_channel_max": 0.1,
+        "equirect_zenith_edge_2_rotation_0_cpu_psnr_db_min": 54.42,
+        "equirect_zenith_edge_2_rotation_90_cpu_max_channel_max": 0.1,
+        "equirect_zenith_edge_2_rotation_90_cpu_psnr_db_min": 54.42,
+        "equirect_zenith_rotation_0_ideal_cells_min": 35.0,
+        "equirect_zenith_rotation_0_ideal_psnr_db_min": 23.83,
+        "equirect_zenith_rotation_90_ideal_cells_min": 35.0,
+        "equirect_zenith_rotation_90_ideal_psnr_db_min": 23.84,
+        "rig_nadir_edge_0_rotation_0_cpu_max_channel_max": 0.1,
+        "rig_nadir_edge_0_rotation_0_cpu_psnr_db_min": 58.32,
+        "rig_nadir_edge_0_rotation_90_cpu_max_channel_max": 0.1,
+        "rig_nadir_edge_0_rotation_90_cpu_psnr_db_min": 58.31,
+        "rig_nadir_edge_2_rotation_0_cpu_max_channel_max": 0.1,
+        "rig_nadir_edge_2_rotation_0_cpu_psnr_db_min": 58.32,
+        "rig_nadir_edge_2_rotation_90_cpu_max_channel_max": 0.1,
+        "rig_nadir_edge_2_rotation_90_cpu_psnr_db_min": 58.31,
+        "rig_nadir_rotation_0_ideal_cells_min": 35.0,
+        "rig_nadir_rotation_0_ideal_psnr_db_min": 28.0,
+        "rig_nadir_rotation_90_ideal_cells_min": 35.0,
+        "rig_nadir_rotation_90_ideal_psnr_db_min": 27.97,
+        "rig_zenith_edge_0_rotation_0_cpu_max_channel_max": 0.1,
+        "rig_zenith_edge_0_rotation_0_cpu_psnr_db_min": 57.23,
+        "rig_zenith_edge_0_rotation_90_cpu_max_channel_max": 0.1,
+        "rig_zenith_edge_0_rotation_90_cpu_psnr_db_min": 57.21,
+        "rig_zenith_edge_2_rotation_0_cpu_max_channel_max": 0.1,
+        "rig_zenith_edge_2_rotation_0_cpu_psnr_db_min": 57.23,
+        "rig_zenith_edge_2_rotation_90_cpu_max_channel_max": 0.1,
+        "rig_zenith_edge_2_rotation_90_cpu_psnr_db_min": 57.21,
+        "rig_zenith_rotation_0_ideal_cells_min": 35.0,
+        "rig_zenith_rotation_0_ideal_psnr_db_min": 28.23,
+        "rig_zenith_rotation_90_ideal_cells_min": 35.0,
+        "rig_zenith_rotation_90_ideal_psnr_db_min": 28.15
+      },
+      "view": [
+        {
+          "filter": "isotropic",
+          "hfov_deg": 90.0,
+          "pitch_deg": -90.0,
+          "projection": "rectilinear",
+          "quaternion_xyzw": [
+            -0.7071067811865475,
+            0.0,
+            0.0,
+            0.7071067811865476
+          ],
+          "roll_deg": 0.0,
+          "size": [
+            256,
+            256
+          ],
+          "yaw_deg": 0.0
+        },
+        {
+          "filter": "isotropic",
+          "hfov_deg": 90.0,
+          "pitch_deg": 90.0,
+          "projection": "rectilinear",
+          "quaternion_xyzw": [
+            0.7071067811865475,
+            0.0,
+            0.0,
+            0.7071067811865476
+          ],
+          "roll_deg": 0.0,
+          "size": [
+            256,
+            256
+          ],
+          "yaw_deg": 0.0
+        }
+      ],
+      "wgpu": "30.0.1",
+      "what": "synth's glyph as a patch at both poles of synth's tripod scene, through the X5-like pair's fs_rig and the equirect's fs_project_caps, against the CPU reference and synth's capped ideal, upright and turned 90°"
+    },
+    "zenith_fill": {
+      "adapter": "llvmpipe (LLVM 20.1.2, 256 bits)",
+      "commit": "03d7124ff8",
+      "date": "2026-12-21",
+      "driver": "llvmpipe",
+      "driver_info": "Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2)",
+      "llvm": "20.1.2",
+      "measured": {
+        "control_cap0_equirect_interior_luma_variance_lsb2": 2309.5534,
+        "control_cap0_rig_interior_luma_variance_lsb2": 3002.824,
+        "control_ring_minus_20_equirect_edge_step_lsb": 126.2634,
+        "control_ring_minus_20_rig_edge_step_lsb": 126.4412,
+        "equirect_cpu_max_channel": 0.0055,
+        "equirect_cpu_psnr_db": 57.5568,
+        "equirect_edge_step_lsb": 0.6336,
+        "equirect_interior_luma_variance_lsb2": 1.0453,
+        "ideal_ring_luma_variance_lsb2": 1.825,
+        "rig_cpu_max_channel": 0.0049,
+        "rig_cpu_psnr_db": 60.2125,
+        "rig_edge_step_lsb": 0.6968,
+        "rig_interior_luma_variance_lsb2": 1.8158
+      },
+      "pictures_fnv64": "e8034b2e6f0a4768",
+      "regenerate": "SPHERECUT_UPDATE_GOLDENS=1 cargo test -p spherecut-render --test goldens",
+      "source": [
+        {
+          "calibration_fnv64": "71b8ca38f07272d7",
+          "caps": {
+            "nadir": null,
+            "zenith": {
+              "cap_deg": 20.0,
+              "edge_deg": 2.0,
+              "kind": "fill",
+              "ring_deg": 2.0,
+              "rotation_deg": 0.0
+            }
+          },
+          "gains": [
+            [
+              1.0,
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0,
+              1.0
+            ]
+          ],
+          "geometry": {
+            "planted": "Planted { binding: Direct, canvas: C, euler: TruthEuler { axes: [Y, X, Z], order: [Yaw, Pitch, Roll], signs: [Plus, Plus, Plus], roll_offset: Minus90 }, turn: Y, upright: Zero, tz: AsStored, v6: TruthV6 { tangential: None, prism: None } }",
+            "r_m": "inf",
+            "tune": {
+              "feather_deg": 5.0,
+              "lenses": [
+                {
+                  "centre_px": [
+                    0.0,
+                    0.0
+                  ],
+                  "radius_scale": 1.0,
+                  "theta_max_deg": 100.0,
+                  "xi_delta": 0.0,
+                  "ypr_deg": [
+                    0.0,
+                    0.0,
+                    0.0
+                  ]
+                },
+                {
+                  "centre_px": [
+                    0.0,
+                    0.0
+                  ],
+                  "radius_scale": 1.0,
+                  "theta_max_deg": 100.0,
+                  "xi_delta": 0.0,
+                  "ypr_deg": [
+                    0.0,
+                    0.0,
+                    0.0
+                  ]
+                }
+              ],
+              "q_per_m": 0.0
+            }
+          },
+          "scene": "tripod",
+          "tracks": [
+            {
+              "layout": "yuv420p",
+              "matrix": "bt709",
+              "range": "full",
+              "siting": "left",
+              "size": [
+                768,
+                768
+              ]
+            },
+            {
+              "layout": "yuv420p",
+              "matrix": "bt709",
+              "range": "full",
+              "siting": "left",
+              "size": [
+                768,
+                768
+              ]
+            }
+          ]
+        },
+        {
+          "caps": {
+            "nadir": null,
+            "zenith": {
+              "cap_deg": 20.0,
+              "edge_deg": 2.0,
+              "kind": "fill",
+              "ring_deg": 2.0,
+              "rotation_deg": 0.0
+            }
+          },
+          "layout": "nv12",
+          "matrix": "bt709",
+          "pattern": "tripod",
+          "range": "limited",
+          "siting": "left",
+          "size": [
+            1024,
+            512
+          ]
+        }
+      ],
+      "source_fnv64": [
+        [
+          "17dbb04cd6783c08",
+          "aaf0af1496aad4ae"
+        ],
+        "31010a122c7e9acf"
+      ],
+      "thresholds": {
+        "control_cap0_equirect_interior_luma_variance_lsb2_over": 282.4993,
+        "control_cap0_rig_interior_luma_variance_lsb2_over": 282.4993,
+        "control_ring_minus_20_equirect_edge_step_lsb_over": 20.0,
+        "control_ring_minus_20_rig_edge_step_lsb_over": 20.0,
+        "equirect_cpu_max_channel_max": 0.1,
+        "equirect_cpu_psnr_db_min": 54.55,
+        "equirect_edge_step_lsb_max": 2.0,
+        "equirect_interior_luma_variance_lsb2_max": 2.825,
+        "rig_cpu_max_channel_max": 0.1,
+        "rig_cpu_psnr_db_min": 57.21,
+        "rig_edge_step_lsb_max": 2.0,
+        "rig_interior_luma_variance_lsb2_max": 2.825
+      },
+      "view": {
+        "filter": "isotropic",
+        "hfov_deg": 90.0,
+        "pitch_deg": 90.0,
+        "projection": "rectilinear",
+        "quaternion_xyzw": [
+          0.7071067811865475,
+          0.0,
+          0.0,
+          0.7071067811865476
+        ],
+        "roll_deg": 0.0,
+        "size": [
+          256,
+          256
+        ],
+        "yaw_deg": 0.0
+      },
+      "wgpu": "30.0.1",
+      "what": "a zenith fill on synth's tripod scene through the X5-like pair's fs_rig and the equirect's fs_project_caps, against its ideal ring's spread, a smooth edge and the CPU reference"
+    }
+  },
+  "images": {},
+  "regenerate": "SPHERECUT_UPDATE_GOLDENS=1 cargo test -p spherecut-render --test goldens",
+  "schema": "spherecut.goldens/1"
+}
