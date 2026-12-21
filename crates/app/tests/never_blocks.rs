@@ -27,6 +27,9 @@
 //! tests/never_blocks_exposure.rs) and an .insv beside its LRV with the
 //! proxy toggled off and on (M3.14, tests/never_blocks_proxy.rs), both
 //! for the same cause.
+//! A seventh, the caps' patch PNG read on a job of its own while the
+//! window draws (M3.20, tests/never_blocks_caps.rs), is apart for the
+//! same cause.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
