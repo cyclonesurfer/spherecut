@@ -37,7 +37,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use spherecut_camera::insta360::limits::MAX_METADATA;
 use spherecut_camera::insta360::{Stitching, parse_metadata, read_record, read_trailer, stitching};
 use spherecut_core::cancel::{StopSource, StopToken};
-use spherecut_core::project::{DualFisheye, Gains};
+use spherecut_core::project::{Caps, DualFisheye, Gains};
 use spherecut_core::video::VideoPlanes;
 use spherecut_core::{FrameTime, Rounding, Time, TimeSpec};
 use spherecut_export::source::{Refusal, pair_refusal};
@@ -52,8 +52,9 @@ use spherecut_media::probe::{self, ProbeReport, StreamInfo, StreamKind};
 use spherecut_media::seek::{FrameAddress, frame_address};
 use spherecut_media::spherical::{Projection as SvProjection, StereoMode};
 use spherecut_media::{HwDevice, MediaError, Source};
+use spherecut_render::caps::CapsSpec;
 use spherecut_render::dmabuf::{self, Imported, Importer};
-use spherecut_render::reference::RigOptions;
+use spherecut_render::reference::{CapsRef, RigOptions};
 use spherecut_render::vkshare::Copied;
 use spherecut_render::{
     AdapterChoice, DebugMode, Depth, Filter, Gpu, Image, LensFrame, Pixels, Placement, PlaneSource,
@@ -513,6 +514,39 @@ pub struct Still<'g> {
     skipped: Option<FallbackInfo>,
     opts: Options,
     stop: Stop,
+    /// The media's caps ([`Still::set_caps`]), drawn through a view.
+    caps: Option<StillCaps>,
+}
+
+/// A media's caps as a still draws them (M3.20): the spec its renderer
+/// takes, and for the CPU reference the caps' own numbers, made ready at
+/// the first render with no GPU.
+struct StillCaps {
+    caps: Caps,
+    spec: Arc<CapsSpec>,
+    cpu: Option<CapsRef>,
+}
+
+impl StillCaps {
+    /// `caps`, loaded as `spec`, or `None` when `spec` is.
+    fn of(caps: &Caps, spec: Option<Arc<CapsSpec>>) -> Option<StillCaps> {
+        spec.filter(|s| !s.is_off()).map(|spec| StillCaps {
+            caps: caps.clone(),
+            spec,
+            cpu: None,
+        })
+    }
+
+    /// The CPU reference's caps, made at the first call.
+    fn cpu(&mut self) -> &CapsRef {
+        self.cpu
+            .get_or_insert_with(|| CapsRef::new(&self.caps, &self.spec))
+    }
+}
+
+/// The spec `caps` holds, for [`StillRenderer::set_caps`].
+fn spec_of(caps: Option<&StillCaps>) -> Option<&CapsSpec> {
+    caps.map(|c| c.spec.as_ref())
 }
 
 impl std::fmt::Debug for Still<'_> {
@@ -607,6 +641,7 @@ impl<'g> Still<'g> {
             skipped,
             opts: opts.clone(),
             stop: stop.clone(),
+            caps: None,
         };
         still.placement = still.place(warnings);
         Ok(still)
@@ -1072,6 +1107,15 @@ impl<'g> Still<'g> {
         }
     }
 
+    /// The media's caps `caps`, as `spec` loaded them (M3.20), drawn by
+    /// every later [`render`](Self::render) through a view: on the GPU by
+    /// the renderer's `set_caps` before each render, on the CPU through
+    /// the reference's `render_caps`. A flat draw (the picture as coded)
+    /// has none. `None`, or a spec with both poles off, draws none.
+    pub fn set_caps(&mut self, caps: &Caps, spec: Option<Arc<CapsSpec>>) {
+        self.caps = StillCaps::of(caps, spec);
+    }
+
     /// Step 8: `decoded` through `views` (or flat, as `look.draw` says,
     /// when `views` goes unused), `size` pixels large, on the GPU (one
     /// [`StillRenderer`] a still, so that its pipelines are made once) or
@@ -1113,10 +1157,15 @@ impl<'g> Still<'g> {
                     "the CPU reference draws through one view, with no motion blur",
                 ));
             };
-            let f64s = reference::render(frame, view, size, &cpu).map_err(render_error)?;
+            let caps = self.caps.as_mut().map(|c| c.cpu());
+            let f64s =
+                reference::render_caps(frame, view, size, &cpu, caps).map_err(render_error)?;
             return Ok(quantize(&f64s, look.depth));
         };
         let renderer = self.renderer.get_or_insert_with(|| StillRenderer::new(gpu));
+        renderer
+            .set_caps(gpu, spec_of(self.caps.as_ref()))
+            .map_err(render_error)?;
         let image = if self.opts.shared() {
             let copied = copy_out(gpu, &decoded.frame, &placement)?;
             renderer.render_copied(
@@ -1376,6 +1425,8 @@ pub struct StillPair<'g> {
     /// With no GPU, the last pair of frames made ready to sample, which
     /// another view of the same frames samples again.
     ready: Option<([Arc<VideoFrame>; 2], reference::LensPair)>,
+    /// The media's caps ([`StillPair::set_caps`]).
+    caps: Option<StillCaps>,
 }
 
 impl std::fmt::Debug for StillPair<'_> {
@@ -1628,6 +1679,7 @@ impl<'g> Still<'g> {
             gains: None,
             renderer: None,
             ready: None,
+            caps: None,
         })
     }
 
@@ -1729,6 +1781,7 @@ impl<'g> Still<'g> {
             gains: Some(source.gains.clone()),
             renderer: None,
             ready: None,
+            caps: None,
         })
     }
 }
@@ -2049,9 +2102,20 @@ impl<'g> StillPair<'g> {
             return Err(failure(codes::INTERNAL, "no pair made ready"));
         };
         let gains = gains_at(self.gains.as_ref(), decoded);
-        let f64s = reference::render_rig_of(pair, &self.rig, gains, view, size, &self.options)
-            .map_err(render_error)?;
+        let caps = self.caps.as_mut().map(|c| c.cpu());
+        let f64s =
+            reference::render_rig_caps_of(pair, &self.rig, gains, view, size, &self.options, caps)
+                .map_err(render_error)?;
         Ok(quantize(&f64s, look.depth))
+    }
+
+    /// The media's caps `caps`, as `spec` loaded them (M3.20), drawn by
+    /// every later [`render`](Self::render): in the rig's stitch on the
+    /// GPU, by the renderer's `set_caps` before each render, and on the
+    /// CPU through the reference's `render_rig_caps_of`. `None`, or a spec
+    /// with both poles off, draws none.
+    pub fn set_caps(&mut self, caps: &Caps, spec: Option<Arc<CapsSpec>>) {
+        self.caps = StillCaps::of(caps, spec);
     }
 
     /// [`StillPair::render`] on `gpu`.
@@ -2078,6 +2142,9 @@ impl<'g> StillPair<'g> {
         let lens_opts = &self.lenses[0].opts;
         let gains = gains_at(self.gains.as_ref(), decoded);
         let renderer = self.renderer.get_or_insert_with(|| StillRenderer::new(gpu));
+        renderer
+            .set_caps(gpu, spec_of(self.caps.as_ref()))
+            .map_err(render_error)?;
         let mut render = |from: [PlaneSource<'_>; 2]| {
             let lenses = [0, 1].map(|t| LensFrame {
                 frame: frames[t].as_ref(),

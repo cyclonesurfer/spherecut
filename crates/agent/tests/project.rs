@@ -4127,51 +4127,342 @@ fn apply_profile_names_the_media_by_id_and_no_file_text() {
     free_of_markers(&r.to_string()).unwrap();
 }
 
+// Cap patches through set_caps (M3.20, amendment 9's hand-on).
+
+/// A glyph patch PNG `side` pixels a side, as synth draws the glyph.
+fn glyph_png(side: u32) -> Vec<u8> {
+    spherecut_render::caps::patch_png(side, side, &spherecut_synth::glyph_rgba(side)).unwrap()
+}
+
+/// `set_caps` of media `media` with a nadir patch at `path`, and with
+/// `fingerprint` when one is given; no zenith.
+fn patch_op(media: u64, path: &Value, fingerprint: Option<Value>) -> Value {
+    let mut mode = json!({"kind": "patch", "path": path});
+    if let Some(f) = fingerprint {
+        mode["fingerprint"] = f;
+    }
+    json!({"op": "set_caps", "media": media, "caps": {
+        "nadir": {"mode": mode, "cap_deg": 20, "edge_deg": 2, "rotation_deg": 0},
+        "zenith": null,
+    }})
+}
+
+/// The fingerprint of `bytes` as core takes it: its size and the FNV-1a
+/// 64 of its first MiB.
+fn fingerprint_of(bytes: &[u8]) -> Fingerprint {
+    let head = &bytes[..bytes.len().min(file::HEAD_BYTES as usize)];
+    Fingerprint {
+        bytes: bytes.len() as u64,
+        head: format!("{:016x}", file::fnv1a64(head)),
+    }
+}
+
+/// The nadir patch's path and fingerprint of the project at `p`'s first
+/// media, if it has one.
+fn nadir_patch(p: &Path) -> Option<(PathBuf, Fingerprint)> {
+    match &load(p).media()[0].caps.nadir.as_deref()?.mode {
+        spherecut_core::project::CapMode::Patch { path, fingerprint } => {
+            Some((path.clone(), fingerprint.clone()))
+        }
+        _ => None,
+    }
+}
+
+/// The reference project's fixture beneath a new folder, with the tools
+/// on it and its first media's id.
+fn patch_fixture(name: &str) -> (TempDir, Spherecut, PathBuf, u64) {
+    let dir = TempDir::new(name);
+    let tools = dir.tools();
+    let p = dir.fixture("a.spherecut");
+    let id = load(&p).media()[0].id.0;
+    (dir, tools, p, id)
+}
+
+/// An agent's `set_caps` names a patch PNG beneath the roots: the server
+/// opens it there, names it near the project's folder, and fills its
+/// fingerprint from the file it opened, so the saved file holds the path
+/// relative to the project's folder and the file's fingerprint; `undo`
+/// gives the old caps back.
+///
+/// Control: the same JSON as the wire reads it, without the server's
+/// fill, isn't an edit (no fingerprint), so the fill is the pre-pass's.
 #[test]
-#[ignore = "M3.20 unit (c)"]
 fn set_caps_reads_a_patch_beneath_the_roots_and_fills_its_fingerprint() {
     let _t = timed("set_caps_reads_a_patch_beneath_the_roots_and_fills_its_fingerprint");
-    todo!()
+    let (dir, tools, p, id) = patch_fixture("caps-fill");
+    let png = glyph_png(64);
+    put(&dir, "logos/logo.png", &png);
+    let before = load(&p).media()[0].caps.clone();
+    let op = patch_op(id, &json!("logos/logo.png"), None);
+    let r = ok(&tools, "edit", edit(&p, json!([op.clone()])));
+    assert_eq!(r["label"], "Set caps", "{r}");
+    let (path, fingerprint) = nadir_patch(&p).unwrap();
+    assert_eq!(path, dir.path("logos/logo.png"));
+    assert_eq!(fingerprint, fingerprint_of(&png));
+    let saved: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+    let mode = &saved["project"]["media"][0]["caps"]["nadir"]["mode"];
+    assert_eq!(mode["path"], "logos/logo.png", "{mode}");
+    assert_eq!(
+        mode["fingerprint"],
+        serde_json::to_value(&fingerprint).unwrap()
+    );
+    ok(&tools, "undo", json!({"file": p}));
+    assert_eq!(load(&p).media()[0].caps, before);
+
+    // Control: the wire's own reading of the same JSON.
+    let wired = serde_json::from_value::<Edit>(op);
+    let e = must_fail("set_caps' JSON without the server's fingerprint", wired);
+    assert!(e.to_string().contains("fingerprint"), "{e}");
 }
 
+/// A patch outside every root, and a link beneath the root that leads
+/// out, are refused `outside_roots` at the patch's path, and nothing is
+/// saved.
+///
+/// Control: the same file copied beneath the root applies.
 #[test]
-#[ignore = "M3.20 unit (c)"]
 fn a_patch_outside_the_roots_is_refused() {
     let _t = timed("a_patch_outside_the_roots_is_refused");
-    todo!()
+    let (dir, tools, p, id) = patch_fixture("caps-outside");
+    let far = TempDir::new("caps-outside-far");
+    let png = glyph_png(32);
+    let outside = put(&far, "logo.png", &png);
+    std::os::unix::fs::symlink(&outside, dir.path("link.png")).unwrap();
+    let kept = saved(&p);
+    let at = "edits[0].caps.nadir.mode.path";
+    for path in [json!(outside), json!("link.png")] {
+        let args = edit(&p, json!([patch_op(id, &path, None)]));
+        refused_as(&tools, args, codes::OUTSIDE_ROOTS, at)
+            .unwrap_or_else(|r| panic!("{path}: {r:?}"));
+        assert_eq!(saved(&p), kept, "nothing saved");
+    }
+    // Control: the file copied beneath the root.
+    put(&dir, "logo.png", &png);
+    let args = edit(&p, json!([patch_op(id, &json!("logo.png"), None)]));
+    must_fail(
+        "a patch beneath the root refused",
+        refused_as(&tools, args, codes::OUTSIDE_ROOTS, at),
+    )
+    .expect("the patch beneath the root applies");
+    assert_eq!(nadir_patch(&p).unwrap().0, dir.path("logo.png"));
 }
 
+/// A FIFO at the patch's path is refused `not_a_file` without blocking:
+/// the call answers within 5 s though nothing writes to it.
+///
+/// Control: a regular file at the same name applies.
 #[test]
-#[ignore = "M3.20 unit (c)"]
 fn set_caps_refuses_a_fifo_patch_without_blocking() {
     let _t = timed("set_caps_refuses_a_fifo_patch_without_blocking");
-    todo!()
+    let (dir, tools, p, id) = patch_fixture("caps-fifo");
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        dir.path("logo.png"),
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::from_raw_mode(0o600),
+        0,
+    )
+    .unwrap();
+    let tools = Arc::new(tools);
+    let set = |tools: &Arc<Spherecut>| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tools = Arc::clone(tools);
+        let args = edit(&p, json!([patch_op(id, &json!("logo.png"), None)]));
+        std::thread::spawn(move || {
+            tx.send(call(&tools, "edit", args)).ok();
+        });
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("set_caps of a FIFO blocked")
+    };
+    let not_a_file = |r: Result<Value, ToolError>| match r {
+        Err(e)
+            if e.code == codes::NOT_A_FILE
+                && e.argument.as_deref() == Some("edits[0].caps.nadir.mode.path") =>
+        {
+            Ok(())
+        }
+        other => Err(format!("{other:?}")),
+    };
+    not_a_file(set(&tools)).unwrap();
+    assert_eq!(nadir_patch(&p), None);
+    // Control: a regular file there.
+    std::fs::remove_file(dir.path("logo.png")).unwrap();
+    put(&dir, "logo.png", &glyph_png(32));
+    must_fail("a regular file refused as not one", not_a_file(set(&tools)));
+    assert!(nadir_patch(&p).is_some());
 }
 
+/// A patch no render can show (not a PNG, a PNG cut short, one whose
+/// header is past `MAX_PATCH_SIDE`) is refused `bad_patch` at the
+/// patch's path when it is set, in words that quote nothing of the file,
+/// and nothing is saved.
+///
+/// Control: the whole PNG applies.
 #[test]
-#[ignore = "M3.20 unit (c)"]
 fn a_patch_no_render_can_show_is_refused_quoting_none_of_it() {
     let _t = timed("a_patch_no_render_can_show_is_refused_quoting_none_of_it");
-    todo!()
+    let (dir, tools, p, id) = patch_fixture("caps-bad");
+    let png = glyph_png(64);
+    let side = spherecut_render::caps::MAX_PATCH_SIDE + 1;
+    let wide = spherecut_render::caps::patch_png(side, 1, &vec![200; side as usize * 4]).unwrap();
+    let at = "edits[0].caps.nadir.mode.path";
+    let kept = saved(&p);
+    let bad = |name: &str, bytes: &[u8]| {
+        put(&dir, name, bytes);
+        let args = edit(&p, json!([patch_op(id, &json!(name), None)]));
+        refused_as(&tools, args, codes::BAD_PATCH, at)
+    };
+    for (name, bytes, why) in [
+        (
+            "words.png",
+            b"SECRETWORDS that are no picture at all".to_vec(),
+            "it isn't a whole PNG",
+        ),
+        (
+            "cut.png",
+            png[..png.len() / 2].to_vec(),
+            "it isn't a whole PNG",
+        ),
+        ("wide.png", wide, "more than a cap patch's 4096 a side"),
+    ] {
+        let e = bad(name, &bytes).unwrap_or_else(|r| panic!("{name}: {r:?}"));
+        let words = words_of(&e);
+        assert!(
+            e.message.starts_with("the nadir patch can't be drawn: "),
+            "{words}"
+        );
+        assert!(e.message.contains(why), "{name}: {words}");
+        assert!(!words.contains("SECRET"), "{words}");
+        assert!(!words.contains(name), "no path: {words}");
+        assert_eq!(saved(&p), kept, "{name}: nothing saved");
+    }
+    // Control: the whole PNG.
+    must_fail("the whole PNG refused", bad("whole.png", &png)).expect("the whole PNG applies");
+    assert!(nadir_patch(&p).is_some());
 }
 
+/// A fingerprint the agent gives is checked against the file the server
+/// opened: one that differs is refused `media_changed` at the
+/// fingerprint's field, and nothing is saved.
+///
+/// Control: the file's own fingerprint applies.
 #[test]
-#[ignore = "M3.20 unit (c)"]
 fn a_given_fingerprint_that_differs_is_refused() {
     let _t = timed("a_given_fingerprint_that_differs_is_refused");
-    todo!()
+    let (dir, tools, p, id) = patch_fixture("caps-given");
+    let png = glyph_png(64);
+    put(&dir, "logo.png", &png);
+    let right = fingerprint_of(&png);
+    let at = "edits[0].caps.nadir.mode.fingerprint";
+    let kept = saved(&p);
+    let given = |f: &Fingerprint| {
+        let op = patch_op(
+            id,
+            &json!("logo.png"),
+            Some(serde_json::to_value(f).unwrap()),
+        );
+        refused_as(&tools, edit(&p, json!([op])), codes::MEDIA_CHANGED, at)
+    };
+    let other_head = Fingerprint {
+        head: "0000000000000000".into(),
+        ..right.clone()
+    };
+    let e = given(&other_head).unwrap();
+    assert!(e.message.ends_with("its first MiB is different"), "{e:?}");
+    let other_size = Fingerprint {
+        bytes: right.bytes + 1,
+        ..right.clone()
+    };
+    let e = given(&other_size).unwrap();
+    assert!(e.message.contains("its size is"), "{e:?}");
+    assert_eq!(saved(&p), kept);
+    // Control: the right one.
+    must_fail("the file's own fingerprint refused", given(&right))
+        .expect("the file's own fingerprint applies");
+    assert_eq!(nadir_patch(&p).unwrap().1, right);
 }
 
+/// A dry run refuses a bad patch as the edit does: the same code, field
+/// and words.
+///
+/// Control: a dry run of the good patch passes.
 #[test]
-#[ignore = "M3.20 unit (c)"]
 fn a_dry_run_refuses_a_bad_patch_as_the_edit_does() {
     let _t = timed("a_dry_run_refuses_a_bad_patch_as_the_edit_does");
-    todo!()
+    let (dir, tools, p, id) = patch_fixture("caps-dry");
+    put(&dir, "bad.png", b"no picture");
+    put(&dir, "good.png", &glyph_png(32));
+    let run = |name: &str, dry: bool| {
+        call(
+            &tools,
+            "edit",
+            json!({"file": p, "dry_run": dry,
+                   "edits": [patch_op(id, &json!(name), None)]}),
+        )
+    };
+    let refusal = |r: Result<Value, ToolError>| match r {
+        Err(e) => Ok((e.code, e.argument, e.message, e.next)),
+        Ok(v) => Err(v),
+    };
+    let dry = refusal(run("bad.png", true)).unwrap();
+    assert_eq!(dry.0, codes::BAD_PATCH);
+    assert_eq!(dry, refusal(run("bad.png", false)).unwrap());
+    // Control: the good patch's dry run.
+    let kept = saved(&p);
+    let r = must_fail(
+        "the good patch's dry run refused",
+        refusal(run("good.png", true)),
+    );
+    assert_eq!(r["dry_run"], true, "{r}");
+    assert_eq!(saved(&p), kept);
 }
 
+/// `undo` of a patch's `set_caps` reads no file: the inverse is core's, so
+/// it applies with the patch deleted, and so does the redo.
+///
+/// Control: a `look` of the project redone refuses the missing patch,
+/// `media_missing` naming the media and the pole, so its absence is seen
+/// where it matters.
 #[test]
-#[ignore = "M3.20 unit (c)"]
 fn undoing_a_patch_reads_no_file() {
     let _t = timed("undoing_a_patch_reads_no_file");
-    todo!()
+    let dir = TempDir::new("caps-undo");
+    let clip = dir.clip("clips", "a");
+    let tools = dir.tools();
+    let p = dir.path("cut.spherecut");
+    ok(
+        &tools,
+        "project",
+        json!({"file": p, "create": {"media": clip}}),
+    );
+    let id = load(&p).media()[0].id.0;
+    let png = put(&dir, "logo.png", &glyph_png(32));
+    ok(
+        &tools,
+        "edit",
+        edit(&p, json!([patch_op(id, &json!("logo.png"), None)])),
+    );
+    let look = || {
+        call(
+            &tools,
+            "look",
+            json!({"project": p, "times": ["0f"], "size": 256}),
+        )
+    };
+    look().unwrap();
+    std::fs::remove_file(&png).unwrap();
+    ok(&tools, "undo", json!({"file": p}));
+    assert_eq!(nadir_patch(&p), None);
+    look().unwrap();
+    ok(&tools, "undo", json!({"file": p, "redo": true}));
+    assert!(nadir_patch(&p).is_some());
+    // Control: the redone project's look.
+    let e = must_fail("the look of a project whose patch is gone", look());
+    assert_eq!(e.code, codes::MEDIA_MISSING, "{e:?}");
+    assert_eq!(e.argument.as_deref(), Some("project"));
+    assert_eq!(
+        e.message,
+        format!("the project's media {id}'s nadir patch isn't there")
+    );
+    assert!(e.next.is_some());
 }
