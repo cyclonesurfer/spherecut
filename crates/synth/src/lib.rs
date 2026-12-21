@@ -16,6 +16,7 @@
 #![forbid(unsafe_code)]
 
 use glam::DVec3;
+use spherecut_core::project::{Cap, CapMode, Caps};
 use spherecut_sphere::{LonLat, equirect};
 
 pub mod audio;
@@ -52,16 +53,17 @@ pub enum Pattern {
     /// A static scene for the caps (M3 plan 18.3): a smooth ground below
     /// the horizon with a dark tripod disc about −Y, and a smooth sky above
     /// with a dark disc about +Y, each [`TRIPOD_DISC_DEG`] across from its
-    /// pole. It isn't in [`Pattern::ALL`] until M3.20 unit (a) colours it.
+    /// pole. Static: it is the same at every frame.
     Tripod,
 }
 
 impl Pattern {
-    pub const ALL: [Pattern; 4] = [
+    pub const ALL: [Pattern; 5] = [
         Pattern::Grid,
         Pattern::HighFrequency,
         Pattern::Seam,
         Pattern::SeamLines,
+        Pattern::Tripod,
     ];
 
     pub fn name(self) -> &'static str {
@@ -79,6 +81,19 @@ impl Pattern {
 /// +Y, in degrees: what a cap at least this wide hides (M3 plan 18.3's
 /// tripod disc).
 pub const TRIPOD_DISC_DEG: f64 = 10.0;
+
+/// How [`Pattern::Tripod`]'s ground and sky brighten away from their poles:
+/// this much on every channel a degree of α, the angle from the pole of
+/// their own half (0.26 LSB a degree), so that a cap's soft edge meets
+/// the ground with no step.
+pub const TRIPOD_RISE_PER_DEG: f64 = 0.001;
+
+/// How much [`Pattern::Tripod`]'s ground and sky lean towards +X: `d.x`
+/// times this on every channel. Over a ring at α about either pole the
+/// luma is then `L(α) + TRIPOD_TILT · sin α · cos φ`, whose variance over
+/// φ is `(TRIPOD_TILT · sin α)² / 2`: at the caps' 22° ring
+/// (0.02 · 0.375)² / 2 = 2.8e-5, 1.8 LSB², the fill's ideal spread.
+pub const TRIPOD_TILT: f64 = 0.02;
 
 /// Display-referred RGB in `[0, 1]`.
 pub type Rgb = [f64; 3];
@@ -163,9 +178,72 @@ pub fn axis_label_inked(i: usize, (col, row): (usize, usize)) -> bool {
 /// differently under either mirror and under a quarter turn, where 'D' is
 /// the same mirrored top to bottom. synth writes no PNG: render's
 /// `caps::patch_png` encodes it, so that synth takes no `image`.
-#[expect(unused_variables, reason = "M3.20 unit (a) writes the body")]
+///
+/// Each of the glyph's 5 × 7 cells is [`glyph_layout`]'s `cell` texels a
+/// side, whole and hard-edged (21 at a side of 256), and the glyph is
+/// centred, so that it lies well inside the disc a patch is drawn on: its
+/// corners reach 0.70 of the disc's radius, inside a 20° cap's 2° edge.
+/// An inked texel is [`GLYPH_INK`], opaque; every other is (0, 0, 0, 0).
 pub fn glyph_rgba(side: u32) -> Vec<u8> {
-    todo!("M3.20 unit (a)")
+    let g = glyph_layout(side);
+    let mut rgba = vec![0u8; side as usize * side as usize * 4];
+    for y in 0..side {
+        for x in 0..side {
+            if g.cell_at(x, y)
+                .is_some_and(|cell| axis_label_inked(0, cell))
+            {
+                let i = 4 * (y as usize * side as usize + x as usize);
+                rgba[i..i + 4].copy_from_slice(&GLYPH_INK);
+            }
+        }
+    }
+    rgba
+}
+
+/// The colour of [`glyph_rgba`]'s ink, straight-alpha RGBA8 sRGB: a light,
+/// opaque white.
+pub const GLYPH_INK: [u8; 4] = [250, 248, 240, 255];
+
+/// Where [`glyph_rgba`] puts its 5 × 7 cells in a `side × side` patch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GlyphLayout {
+    /// A cell's side in texels: `side / 12`, rounded down.
+    pub cell: u32,
+    /// The glyph's left edge and top edge, in texels: centred.
+    pub left: u32,
+    pub top: u32,
+}
+
+impl GlyphLayout {
+    /// The cell `(column, row)` texel `(x, y)` lies in, if any.
+    pub fn cell_at(&self, x: u32, y: u32) -> Option<(usize, usize)> {
+        let c = self.cell.max(1);
+        let (dx, dy) = (x.checked_sub(self.left)?, y.checked_sub(self.top)?);
+        let (col, row) = ((dx / c) as usize, (dy / c) as usize);
+        (col < 5 && row < 7).then_some((col, row))
+    }
+
+    /// The centre of cell `(column, row)` as a patch uv: u to the right
+    /// and v down, each 0 to 1 across the patch.
+    pub fn centre_uv(&self, side: u32, (col, row): (usize, usize)) -> [f64; 2] {
+        let c = f64::from(self.cell);
+        let s = f64::from(side);
+        [
+            (f64::from(self.left) + (col as f64 + 0.5) * c) / s,
+            (f64::from(self.top) + (row as f64 + 0.5) * c) / s,
+        ]
+    }
+}
+
+/// [`glyph_rgba`]'s cells at `side`: each `side / 12` texels, the glyph
+/// centred (at 256: cells of 21, the glyph from (75, 54) to (180, 201)).
+pub fn glyph_layout(side: u32) -> GlyphLayout {
+    let cell = side / 12;
+    GlyphLayout {
+        cell,
+        left: side.saturating_sub(5 * cell) / 2,
+        top: side.saturating_sub(7 * cell) / 2,
+    }
 }
 
 /// Frame counter: bit `i` is a square centred at latitude −20°,
@@ -328,8 +406,30 @@ pub fn color(pattern: Pattern, d: DVec3, frame: u32) -> Rgb {
                 [level; 3]
             }
         }
-        Pattern::Tripod => todo!("M3.20 unit (a)"),
+        Pattern::Tripod => tripod_color(d, [true, true]),
     }
+}
+
+/// [`Pattern::Tripod`] at the unit direction `d`, with its dark discs
+/// about −Y and +Y where `discs` says (the nadir's first): below the
+/// horizon a ground, above it a sky, each its colour plus
+/// [`TRIPOD_RISE_PER_DEG`] a degree of α from its own pole and
+/// [`TRIPOD_TILT`] times `d.x`, on every channel.
+fn tripod_color(d: DVec3, discs: [bool; 2]) -> Rgb {
+    let below = d.y < 0.0;
+    // α from the pole of d's own half, by atan2, which keeps its digits
+    // there.
+    let alpha = deg(d.x.hypot(d.z).atan2(d.y.abs()));
+    let (base, dark, disc) = if below {
+        ([0.40, 0.34, 0.26], [0.05, 0.045, 0.04], discs[0])
+    } else {
+        ([0.42, 0.52, 0.66], [0.04, 0.04, 0.06], discs[1])
+    };
+    if disc && alpha < TRIPOD_DISC_DEG {
+        return dark;
+    }
+    let shade = TRIPOD_RISE_PER_DEG * alpha + TRIPOD_TILT * d.x;
+    base.map(|v| v + shade)
 }
 
 /// An RGB image, row-major, `[r, g, b]` per pixel in `[0, 1]`.
@@ -410,15 +510,29 @@ pub fn render_view_ideal(
     size: (u32, u32),
     n: u32,
 ) -> RgbImage {
+    render_view_with(|d| color(pattern, d, 0), view_fn, size, n)
+}
+
+/// [`render_view_ideal`] of any scene: each pixel the mean of `n × n`
+/// samples of `color` at the directions `view_fn` gives, black where it
+/// gives none, in rows dealt to threads. [`render_view_ideal`] is this
+/// with `color(pattern, d, 0)`, and the caps' ideal this with
+/// [`capped_color`].
+pub fn render_view_with(
+    color: impl Fn(DVec3) -> Rgb + Sync,
+    view_fn: impl Fn(f64, f64) -> Option<DVec3> + Sync,
+    size: (u32, u32),
+    n: u32,
+) -> RgbImage {
     let threads = std::thread::available_parallelism()
         .map_or(1, |n| n.get())
         .min(16);
-    ideal_on_threads(pattern, view_fn, size, n, threads)
+    ideal_on_threads(color, view_fn, size, n, threads)
 }
 
-/// [`render_view_ideal`] on `threads` threads.
+/// [`render_view_with`] on `threads` threads.
 fn ideal_on_threads(
-    pattern: Pattern,
+    color: impl Fn(DVec3) -> Rgb + Sync,
     view_fn: impl Fn(f64, f64) -> Option<DVec3> + Sync,
     size: (u32, u32),
     n: u32,
@@ -434,6 +548,7 @@ fn ideal_on_threads(
         dealt[j % threads].push((j, row));
     }
     let view_fn = &view_fn;
+    let color = &color;
     std::thread::scope(|s| {
         for rows in dealt {
             s.spawn(move || {
@@ -445,7 +560,7 @@ fn ideal_on_threads(
                                 let x = i as f64 + (f64::from(a) + 0.5) / f64::from(n);
                                 let y = j as f64 + (f64::from(b) + 0.5) / f64::from(n);
                                 if let Some(d) = view_fn(x, y) {
-                                    let c = color(pattern, d, 0);
+                                    let c = color(d);
                                     for (acc, c) in acc.iter_mut().zip(c) {
                                         *acc += c;
                                     }
@@ -462,6 +577,201 @@ fn ideal_on_threads(
         width,
         height,
         pixels,
+    }
+}
+
+// The caps' ideal (M3 plan 18.3), written from 18.3's words alone and
+// never from render's code: the shader and the CPU reference are held to
+// it.
+
+/// Where `d` falls in a cap of `caps`, by 18.3's words: the pole of d's
+/// half (0 the nadir about −Y, 1 the zenith about +Y), and its patch uv,
+/// u to the PNG's right and v down its rows. With α the angle from that
+/// pole and φ = atan2(z, x) at the nadir and atan2(−z, x) at the zenith,
+/// uv = ½ + ½ (α / α_cap) (cos(φ − r), sin(φ − r)), r the cap's
+/// `rotation_deg` in radians: forward (−Z) at the nadir PNG's top and the
+/// zenith PNG's bottom, +X at the right of both (sphere's `Down` and `Up`
+/// faces), `rotation_deg` > 0 turning the patch clockwise as seen. `None`
+/// for a pole with no cap and past its cap (α > α_cap). The cap's kind
+/// doesn't matter: a fill has the same uv.
+pub fn capped_uv(caps: &Caps, d: DVec3) -> Option<(usize, [f64; 2])> {
+    let (pole, cap) = cap_of(caps, d)?;
+    let (alpha, phi) = polar(pole, d);
+    let a_cap = cap.cap_deg.to_radians();
+    if alpha > a_cap {
+        return None;
+    }
+    let r = cap.rotation_deg.to_radians();
+    let s = alpha / a_cap;
+    Some((
+        pole,
+        [
+            0.5 + 0.5 * s * (phi - r).cos(),
+            0.5 + 0.5 * s * (phi - r).sin(),
+        ],
+    ))
+}
+
+/// The pole of `d`'s half, 0 below the horizon and 1 above, and its cap
+/// in `caps`, if it has one.
+fn cap_of(caps: &Caps, d: DVec3) -> Option<(usize, &Cap)> {
+    let pole = usize::from(d.y >= 0.0);
+    let cap = if pole == 0 { &caps.nadir } else { &caps.zenith };
+    Some((pole, cap.as_deref()?))
+}
+
+/// α, the angle of `d` from pole `pole`, and 18.3's φ: atan2(z, x) at
+/// the nadir, atan2(−z, x) at the zenith.
+fn polar(pole: usize, d: DVec3) -> (f64, f64) {
+    let rho = d.x.hypot(d.z);
+    if pole == 0 {
+        (rho.atan2(-d.y), d.z.atan2(d.x))
+    } else {
+        (rho.atan2(d.y), (-d.z).atan2(d.x))
+    }
+}
+
+/// The direction at α and 18.3's φ from pole `pole`: [`polar`]'s inverse.
+fn from_polar(pole: usize, alpha: f64, phi: f64) -> DVec3 {
+    let (sa, ca) = alpha.sin_cos();
+    let (sp, cp) = phi.sin_cos();
+    if pole == 0 {
+        DVec3::new(sa * cp, -ca, sa * sp)
+    } else {
+        DVec3::new(sa * cp, ca, -sa * sp)
+    }
+}
+
+/// A patch for [`capped_color`]: its side and its pixels, straight-alpha
+/// RGBA8 sRGB, `side × side`, row-major from the top-left, as
+/// [`glyph_rgba`] makes them.
+pub type PatchPixels<'a> = (u32, &'a [u8]);
+
+/// `pattern` at `d` with 18.3's caps over it, display-referred as
+/// [`color`] is: the scene's colour taken to linear light by the sRGB
+/// EOTF, then the cap of d's pole blended over it with the weight
+/// w = 1 − smoothstep(α_cap − e, α_cap, α), e the cap's soft edge (a step
+/// of ½ at α_cap when e is 0), so that the edge lies inside α_cap. A patch
+/// (its pixels from `patches`, by pole, nadir first) is sampled at
+/// [`capped_uv`] bilinearly between its own texels' centres, clamped at
+/// its edges, each texel taken to linear light and premultiplied by its
+/// alpha, and blended as pic · (1 − w · a) + w · rgb; a fill blends
+/// pic · (1 − w) + w · ring, ring the scene at (φ, α_cap + `ring_deg`),
+/// that angle clamped to [0°, 180°]. Then the sRGB OETF. A pole whose
+/// cap is a patch with no pixels given draws no cap.
+pub fn capped_color(
+    pattern: Pattern,
+    d: DVec3,
+    frame: u32,
+    caps: &Caps,
+    patches: [Option<PatchPixels<'_>>; 2],
+) -> Rgb {
+    capped_color_by(pattern, d, frame, caps, patches, capped_uv)
+}
+
+/// [`capped_color`] with the patch's uv from `uv_of`: its own tests' way
+/// to hold a mapping written wrong to the same checks.
+fn capped_color_by(
+    pattern: Pattern,
+    d: DVec3,
+    frame: u32,
+    caps: &Caps,
+    patches: [Option<PatchPixels<'_>>; 2],
+    uv_of: impl Fn(&Caps, DVec3) -> Option<(usize, [f64; 2])>,
+) -> Rgb {
+    let d = d.normalize();
+    let pic = color(pattern, d, frame);
+    let Some((pole, cap)) = cap_of(caps, d) else {
+        return pic;
+    };
+    let (alpha, phi) = polar(pole, d);
+    let a_cap = cap.cap_deg.to_radians();
+    let e = cap.edge_deg.to_radians();
+    let w = if e > 0.0 {
+        1.0 - smoothstep(a_cap - e, a_cap, alpha)
+    } else if alpha < a_cap {
+        1.0
+    } else if alpha == a_cap {
+        0.5
+    } else {
+        0.0
+    };
+    if w <= 0.0 {
+        return pic;
+    }
+    let lin = pic.map(srgb_to_linear);
+    let out = match &cap.mode {
+        CapMode::Fill { ring_deg } => {
+            let a_r = (a_cap + ring_deg.to_radians()).clamp(0.0, std::f64::consts::PI);
+            let ring = color(pattern, from_polar(pole, a_r, phi), frame).map(srgb_to_linear);
+            [0, 1, 2].map(|k| lin[k] * (1.0 - w) + w * ring[k])
+        }
+        CapMode::Patch { .. } => {
+            let (Some((side, pixels)), Some((_, uv))) = (patches[pole], uv_of(caps, d)) else {
+                return pic;
+            };
+            let t = patch_bilinear(side, pixels, uv);
+            [0, 1, 2].map(|k| lin[k] * (1.0 - w * t[3]) + w * t[k])
+        }
+    };
+    out.map(|v| linear_to_srgb(v.clamp(0.0, 1.0)))
+}
+
+/// Hermite's smoothstep from `a` to `b`.
+fn smoothstep(a: f64, b: f64, x: f64) -> f64 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// A patch's premultiplied linear RGBA at `uv`, bilinear between its
+/// texels' centres at ((i + ½) / side, (j + ½) / side), clamped at its
+/// edges.
+fn patch_bilinear(side: u32, pixels: &[u8], uv: [f64; 2]) -> [f64; 4] {
+    let n = i64::from(side);
+    let texel = |i: i64, j: i64| {
+        let (i, j) = (i.clamp(0, n - 1) as usize, j.clamp(0, n - 1) as usize);
+        let k = 4 * (j * side as usize + i);
+        let a = f64::from(pixels[k + 3]) / 255.0;
+        [
+            srgb_to_linear(f64::from(pixels[k]) / 255.0) * a,
+            srgb_to_linear(f64::from(pixels[k + 1]) / 255.0) * a,
+            srgb_to_linear(f64::from(pixels[k + 2]) / 255.0) * a,
+            a,
+        ]
+    };
+    let x = uv[0] * f64::from(side) - 0.5;
+    let y = uv[1] * f64::from(side) - 0.5;
+    let (x0, y0) = (x.floor(), y.floor());
+    let (fx, fy) = (x - x0, y - y0);
+    let (x0, y0) = (x0 as i64, y0 as i64);
+    let (a, b, c, e) = (
+        texel(x0, y0),
+        texel(x0 + 1, y0),
+        texel(x0, y0 + 1),
+        texel(x0 + 1, y0 + 1),
+    );
+    [0, 1, 2, 3].map(|k| {
+        let top = a[k] * (1.0 - fx) + b[k] * fx;
+        let bottom = c[k] * (1.0 - fx) + e[k] * fx;
+        top * (1.0 - fy) + bottom * fy
+    })
+}
+
+/// The sRGB EOTF: a display value to linear light.
+fn srgb_to_linear(v: f64) -> f64 {
+    if v <= 0.040_45 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// The sRGB OETF: linear light to a display value.
+fn linear_to_srgb(l: f64) -> f64 {
+    if l <= 0.003_130_8 {
+        l * 12.92
+    } else {
+        1.055 * l.powf(1.0 / 2.4) - 0.055
     }
 }
 
@@ -629,7 +939,7 @@ mod tests {
         let b = render_view_ideal(Pattern::Grid, view, (24, 37), 3);
         assert_eq!(a.pixels, b.pixels);
         for threads in [1, 3, 16, 40] {
-            let c = ideal_on_threads(Pattern::Grid, view, (24, 37), 3, threads);
+            let c = ideal_on_threads(|d| color(Pattern::Grid, d, 0), view, (24, 37), 3, threads);
             assert_eq!(a.pixels, c.pixels, "{threads} threads");
         }
         let top = render_view_ideal(Pattern::Grid, view, (24, 2), 3);
@@ -775,21 +1085,338 @@ mod tests {
         );
     }
 
+    /// BT.709's luma of a display value.
+    fn luma(c: Rgb) -> f64 {
+        0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+    }
+
+    /// The direction at α degrees from pole `pole` (0 −Y, 1 +Y) and
+    /// azimuth `az` degrees about it.
+    fn at_pole(pole: usize, alpha: f64, az: f64) -> DVec3 {
+        let (sa, ca) = alpha.to_radians().sin_cos();
+        let (sz, cz) = az.to_radians().sin_cos();
+        let y = if pole == 0 { -ca } else { ca };
+        DVec3::new(sa * cz, y, sa * sz)
+    }
+
+    /// The largest luma variance over the 1°-wide rings about either pole
+    /// from 12° to 45° of `scene`, each sampled at 10 α by 360 azimuths.
+    fn worst_ring_variance(scene: impl Fn(DVec3) -> Rgb) -> f64 {
+        let mut worst: f64 = 0.0;
+        for pole in 0..2 {
+            for a in 12..45 {
+                let mut l = Vec::with_capacity(3600);
+                for k in 0..10 {
+                    for az in 0..360 {
+                        let alpha = f64::from(a) + (f64::from(k) + 0.5) / 10.0;
+                        l.push(luma(scene(at_pole(pole, alpha, f64::from(az)))));
+                    }
+                }
+                let n = l.len() as f64;
+                let mean = l.iter().sum::<f64>() / n;
+                let var = l.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n;
+                worst = worst.max(var);
+            }
+        }
+        worst
+    }
+
+    /// The bound on that variance, from the scene's formula: over a ring
+    /// at α the luma is L(α) + TILT · sin α · cos φ, whose variance is
+    /// (TILT · sin α)² / 2, at most at the outer ring's 46°; and α's own
+    /// spread across 1° adds RISE² / 12 a degree². Both times 1.01 for
+    /// the sampling.
+    fn ring_variance_bound() -> f64 {
+        let tilt = (TRIPOD_TILT * 46f64.to_radians().sin()).powi(2) / 2.0;
+        let rise = TRIPOD_RISE_PER_DEG.powi(2) / 12.0;
+        (tilt + rise) * 1.01
+    }
+
+    /// The darkest luma a tripod disc may have: 0.06, where the ground
+    /// and the sky are 0.34 and more.
+    const DISC_LUMA_MAX: f64 = 0.06;
+
+    /// Whether every direction within the disc's radius of pole `pole`,
+    /// on a 0.5° grid of α and azimuth, is darker than [`DISC_LUMA_MAX`].
+    fn disc_is_dark(scene: impl Fn(DVec3) -> Rgb, pole: usize) -> bool {
+        (0..20).all(|a| {
+            (0..720).all(|z| {
+                let d = at_pole(pole, f64::from(a) * 0.5, f64::from(z) * 0.5);
+                luma(scene(d)) < DISC_LUMA_MAX
+            })
+        })
+    }
+
     #[test]
-    #[ignore = "M3.20 unit (a)"]
     fn the_tripod_scene_has_its_discs_on_a_smooth_ground() {
-        todo!()
+        let tripod = |d: DVec3| color(Pattern::Tripod, d, 0);
+        // Static, as moves() says.
+        let d = at_pole(0, 30.0, 40.0);
+        assert_eq!(color(Pattern::Tripod, d, 0), color(Pattern::Tripod, d, 17));
+        // The discs: dark within TRIPOD_DISC_DEG of each pole, and their
+        // edges where TRIPOD_DISC_DEG says.
+        for pole in 0..2 {
+            assert!(disc_is_dark(tripod, pole), "pole {pole}'s disc");
+            assert!(luma(tripod(at_pole(pole, TRIPOD_DISC_DEG - 0.01, 10.0))) < DISC_LUMA_MAX);
+            assert!(luma(tripod(at_pole(pole, TRIPOD_DISC_DEG + 0.01, 10.0))) > 0.3);
+        }
+        // Between 12° and 45° of either pole, the ground's or the sky's
+        // luma: its colour's, plus RISE · α, plus TILT · d.x.
+        for (pole, base) in [(0, [0.40, 0.34, 0.26]), (1, [0.42, 0.52, 0.66])] {
+            for a in 24..=90 {
+                let alpha = f64::from(a) * 0.5;
+                for z in 0..72 {
+                    let d = at_pole(pole, alpha, f64::from(z) * 5.0);
+                    let want = luma(base) + TRIPOD_RISE_PER_DEG * alpha + TRIPOD_TILT * d.x;
+                    let got = luma(tripod(d));
+                    assert!(
+                        (got - want).abs() < 1e-9,
+                        "pole {pole} at {alpha}°: {got} {want}"
+                    );
+                }
+            }
+        }
+        // Smooth: every ring's luma variance under the formula's bound.
+        let bound = ring_variance_bound();
+        let worst = worst_ring_variance(tripod);
+        eprintln!(
+            "tripod: worst ring variance {worst:.3e} ({:.2} LSB²) against {bound:.3e} ({:.2} LSB²)",
+            worst * 65025.0,
+            bound * 65025.0
+        );
+        assert!(worst <= bound, "{worst} > {bound}");
+        // Controls: Grid's axis discs, graticule and colours sit in those
+        // rings, and a scene with its +Y disc left out has no dark disc
+        // there.
+        let grid = worst_ring_variance(|d| color(Pattern::Grid, d, 0));
+        must_fail("Grid's rings as smooth as the ground", grid <= bound);
+        eprintln!("tripod: Grid's worst ring variance {grid:.3e}");
+        must_fail(
+            "the tripod scene with its +Y disc left out",
+            disc_is_dark(|d| tripod_color(d.normalize(), [true, false]), 1),
+        );
+    }
+
+    /// The caps of the patch rows: a patch at each pole, 20° wide with no
+    /// edge, turned by `rotation_deg`.
+    fn glyph_caps(rotation_deg: f64) -> Caps {
+        let cap = || {
+            Some(Box::new(Cap {
+                mode: CapMode::Patch {
+                    path: "/glyph.png".into(),
+                    fingerprint: spherecut_core::project::Fingerprint {
+                        bytes: 0,
+                        head: String::new(),
+                    },
+                },
+                cap_deg: 20.0,
+                edge_deg: 0.0,
+                rotation_deg,
+            }))
+        };
+        Caps {
+            nadir: cap(),
+            zenith: cap(),
+        }
+    }
+
+    /// `rgba` (`side × side`) mirrored left to right, or top to bottom.
+    fn flipped(rgba: &[u8], side: u32, left_right: bool) -> Vec<u8> {
+        let s = side as usize;
+        let mut out = vec![0; rgba.len()];
+        for y in 0..s {
+            for x in 0..s {
+                let (sx, sy) = if left_right {
+                    (s - 1 - x, y)
+                } else {
+                    (x, s - 1 - y)
+                };
+                out[4 * (y * s + x)..4 * (y * s + x) + 4]
+                    .copy_from_slice(&rgba[4 * (sy * s + sx)..4 * (sy * s + sx) + 4]);
+            }
+        }
+        out
+    }
+
+    /// How many of F's 35 cells a view of a patched pole shows as 18.3
+    /// says it must: upright and unmirrored, the PNG's top at the view's
+    /// top, turned clockwise as seen by `rotation_deg`. Each cell's centre
+    /// is put where the view shows it, from the view's own geometry alone
+    /// (a 90° rectilinear view centred on the pole: a point α from the
+    /// pole lies 128 · tan α px from its middle), and the picture there is
+    /// read as ink (luma over 0.7) or not, against F's glyph.
+    fn upright_cells(img: &RgbImage, rotation_deg: f64) -> usize {
+        let side = 256;
+        let g = glyph_layout(side);
+        let (sr, cr) = rotation_deg.to_radians().sin_cos();
+        let mut right = 0;
+        for row in 0..7 {
+            for col in 0..5 {
+                let [u, v] = g.centre_uv(side, (col, row));
+                let (ox, oy) = (u - 0.5, v - 0.5);
+                // Clockwise as seen, y down.
+                let (sx, sy) = (ox * cr - oy * sr, ox * sr + oy * cr);
+                let r = sx.hypot(sy);
+                let alpha = 2.0 * 20f64.to_radians() * r;
+                let px = 128.0 * alpha.tan() / r;
+                let (x, y) = ((128.0 + sx * px) as u32, (128.0 + sy * px) as u32);
+                let ink = luma(img.get(x, y)) > 0.7;
+                if ink == axis_label_inked(0, (col, row)) {
+                    right += 1;
+                }
+            }
+        }
+        right
+    }
+
+    /// The caps' ideal through rung's view `k` (2 up, 3 down), with
+    /// `patch` at both poles turned by `rotation_deg` and the uv by
+    /// `uv_of`, at 2 samples a side: the cells' centres are 7 px apart.
+    fn capped_view(k: usize, patch: &[u8], rotation_deg: f64, uv_of: UvOf) -> RgbImage {
+        let shot = crate::rung::whole_view(k);
+        let lens = shot.lens.unwrap();
+        let caps = glyph_caps(rotation_deg);
+        let p = Some((256, patch));
+        render_view_with(
+            |d| capped_color_by(Pattern::Tripod, d, 0, &caps, [p, p], uv_of),
+            |x, y| {
+                Some(shot.turn * lens.unproject(spherecut_sphere::pixel::to_lens(shot.size, x, y)))
+            },
+            shot.size,
+            2,
+        )
+    }
+
+    /// A patch's uv by pole, as [`capped_uv`] gives it.
+    type UvOf = fn(&Caps, DVec3) -> Option<(usize, [f64; 2])>;
+
+    /// 18.3's uv with the zenith's φ taken as the nadir's, atan2(z, x).
+    fn uv_zenith_as_nadir(caps: &Caps, d: DVec3) -> Option<(usize, [f64; 2])> {
+        let (pole, _) = capped_uv(caps, d)?;
+        let flipped = DVec3::new(d.x, -d.y.abs(), d.z);
+        let (_, uv) = capped_uv(caps, flipped)?;
+        Some((pole, uv))
+    }
+
+    /// 18.3's uv with the turn's sign flipped: φ + r.
+    fn uv_turned_back(caps: &Caps, d: DVec3) -> Option<(usize, [f64; 2])> {
+        let (pole, [u, v]) = capped_uv(caps, d)?;
+        let cap = if pole == 0 { &caps.nadir } else { &caps.zenith };
+        let r = 2.0 * cap.as_deref()?.rotation_deg.to_radians();
+        // (cos(φ − r), sin(φ − r)) turned by 2r is (cos(φ + r), sin(φ + r)).
+        let (x, y) = (u - 0.5, v - 0.5);
+        let (s, c) = r.sin_cos();
+        Some((pole, [0.5 + x * c - y * s, 0.5 + x * s + y * c]))
     }
 
     #[test]
-    #[ignore = "M3.20 unit (a)"]
     fn the_capped_ideal_shows_f_upright_at_both_poles() {
-        todo!()
+        let glyph = glyph_rgba(256);
+        // Looking down (rung's view 3) −Z is at the view's top and +X at
+        // its right; looking up (2) +Z is at the top: so the bar, at the
+        // view's top, points forward at the nadir and backward at the
+        // zenith, as 18.3 puts forward at the nadir PNG's top and the
+        // zenith PNG's bottom.
+        for (k, z) in [(3, -1.0), (2, 1.0)] {
+            let shot = crate::rung::whole_view(k);
+            let lens = shot.lens.unwrap();
+            let at = |x: f64, y: f64| {
+                shot.turn * lens.unproject(spherecut_sphere::pixel::to_lens(shot.size, x, y))
+            };
+            assert!(at(128.0, 0.0).z * z > 0.6, "view {k}'s top");
+            assert!(at(256.0, 128.0).x > 0.6, "view {k}'s right");
+        }
+        for k in [3, 2] {
+            for rotation in [0.0, 90.0] {
+                let img = capped_view(k, &glyph, rotation, capped_uv);
+                let right = upright_cells(&img, rotation);
+                eprintln!("capped ideal, view {k} at {rotation}°: {right} of 35 cells");
+                assert_eq!(right, 35, "view {k} at {rotation}°");
+            }
+            // Controls: the glyph mirrored either way, and at 90° the turn
+            // the wrong way round.
+            for lr in [true, false] {
+                let img = capped_view(k, &flipped(&glyph, 256, lr), 0.0, capped_uv);
+                let right = upright_cells(&img, 0.0);
+                eprintln!("control, view {k}, flipped (left-right {lr}): {right} of 35 cells");
+                must_fail("a flipped glyph read upright", right == 35);
+            }
+            let img = capped_view(k, &glyph, 90.0, uv_turned_back);
+            must_fail("the turn's sign flipped", upright_cells(&img, 90.0) == 35);
+        }
+        // Control: the zenith mapped with the nadir's φ shows F mirrored.
+        let img = capped_view(2, &glyph, 0.0, uv_zenith_as_nadir);
+        must_fail(
+            "the zenith's φ as the nadir's",
+            upright_cells(&img, 0.0) == 35,
+        );
+        // The references' hand-built directions, at α_cap / 2 = 10°.
+        let (s, c) = 10f64.to_radians().sin_cos();
+        let caps = glyph_caps(0.0);
+        let want = [
+            (0.75, 0.5),
+            (0.5, 0.75),
+            (0.25, 0.5),
+            (0.5, 0.25),
+            (0.5, 0.5),
+        ];
+        let nadir = [
+            DVec3::new(s, -c, 0.0),
+            DVec3::new(0.0, -c, s),
+            DVec3::new(-s, -c, 0.0),
+            DVec3::new(0.0, -c, -s),
+            DVec3::NEG_Y,
+        ];
+        let zenith = [
+            DVec3::new(s, c, 0.0),
+            DVec3::new(0.0, c, -s),
+            DVec3::new(-s, c, 0.0),
+            DVec3::new(0.0, c, s),
+            DVec3::Y,
+        ];
+        for (pole, dirs) in [(0, nadir), (1, zenith)] {
+            for (d, (u, v)) in dirs.into_iter().zip(want) {
+                let (p, uv) = capped_uv(&caps, d).unwrap();
+                assert_eq!(p, pole);
+                assert!(
+                    (uv[0] - u).abs() < 1e-12 && (uv[1] - v).abs() < 1e-12,
+                    "{d}: {uv:?}"
+                );
+            }
+            let (_, uv) = capped_uv(&glyph_caps(90.0), dirs[0]).unwrap();
+            assert!(
+                (uv[0] - 0.5).abs() < 1e-12 && (uv[1] - 0.25).abs() < 1e-12,
+                "{uv:?}"
+            );
+        }
     }
 
     #[test]
-    #[ignore = "M3.20 unit (a)"]
     fn glyph_rgba_is_f_on_a_clear_ground() {
-        todo!()
+        let side = 256;
+        let g = glyph_layout(side);
+        assert!(g.cell >= 16, "{g:?}");
+        assert!(g.left >= g.cell && g.top >= g.cell, "{g:?}");
+        let rgba = glyph_rgba(side);
+        assert_eq!(rgba.len(), 256 * 256 * 4);
+        // Each texel is ink, opaque, exactly where F's cells are, and
+        // clear elsewhere.
+        let matches = |rgba: &[u8], letter: usize| {
+            (0..side).all(|y| {
+                (0..side).all(|x| {
+                    let i = 4 * (y * side + x) as usize;
+                    let ink = g.cell_at(x, y).is_some_and(|c| axis_label_inked(letter, c));
+                    rgba[i + 3] == if ink { 255 } else { 0 }
+                })
+            })
+        };
+        let clear = |rgba: &[u8]| rgba.chunks(4).all(|t| t == GLYPH_INK || t == [0, 0, 0, 0]);
+        assert!(matches(&rgba, 0));
+        assert!(clear(&rgba));
+        // Controls: the texels read as R, and one ground texel's alpha 1.
+        must_fail("F read as R", matches(&rgba, 1));
+        let mut touched = rgba.clone();
+        touched[3] = 1;
+        must_fail("a ground texel at alpha 1", clear(&touched));
     }
 }
