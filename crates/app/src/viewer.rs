@@ -25,6 +25,7 @@ use egui::epaint::ViewportInPixels;
 use egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor};
 use glam::{DQuat, DVec2};
 use spherecut_playback::{Counter, PerfStats, SlotFrame, Stage};
+use spherecut_render::caps::MediaCaps;
 use spherecut_render::readback::Texels;
 use spherecut_render::rig::RigUniform;
 use spherecut_render::{
@@ -54,6 +55,10 @@ pub struct DrawKey {
     pub filter: Filter,
     pub debug: DebugMode,
     pub rig_rev: u64,
+    /// The revision of the media's caps drawn ([`crate::caps`]): 0 with
+    /// none, and a new one for each change of them, so that an undone
+    /// `set_caps` or a patch's job landing redraws a paused frame.
+    pub caps_rev: u64,
 }
 
 impl DrawKey {
@@ -68,6 +73,7 @@ impl DrawKey {
             filter,
             debug: DebugMode::Off,
             rig_rev: 0,
+            caps_rev: 0,
         }
     }
 }
@@ -81,6 +87,15 @@ pub enum ViewerSource {
     Pair {
         lenses: [Arc<GpuFrame>; 2],
         rig: Box<RigUniform>,
+        /// The media's caps, drawn in the rig's frame before the view
+        /// (M3 plan 18.3); `None` draws none.
+        caps: Option<Arc<MediaCaps>>,
+    },
+    /// One equirect frame with its media's caps, as
+    /// [`SourceRef::EquirectCaps`] takes them (M3 plan 18.3).
+    OneCaps {
+        frame: Arc<GpuFrame>,
+        caps: Arc<MediaCaps>,
     },
 }
 
@@ -89,11 +104,12 @@ impl ViewerSource {
     fn source_ref(&self) -> SourceRef<'_> {
         match self {
             ViewerSource::One(frame) => SourceRef::Equirect(frame),
-            ViewerSource::Pair { lenses, rig } => SourceRef::Rig {
+            ViewerSource::Pair { lenses, rig, caps } => SourceRef::Rig {
                 lenses: [&lenses[0], &lenses[1]],
                 rig,
-                caps: None,
+                caps: caps.as_deref(),
             },
+            ViewerSource::OneCaps { frame, caps } => SourceRef::EquirectCaps { slot: frame, caps },
         }
     }
 }
@@ -527,7 +543,7 @@ impl CallbackTrait for ViewerCallback {
         // mode: what the projector's check refuses draws nothing, and the
         // app packs each pair's rig for the very slots it hands over.
         let debug = match source {
-            ViewerSource::One(_) => DebugMode::Off,
+            ViewerSource::One(_) | ViewerSource::OneCaps { .. } => DebugMode::Off,
             ViewerSource::Pair { .. } => key.debug,
         };
         r.projector.record_unchecked(
@@ -747,15 +763,20 @@ impl CallbackTrait for OverviewCallback {
                 r.projector
                     .record_flat_unchecked(enc, frame, &t.target, key.filter, None);
             }
-            ViewerSource::Pair { .. } => r.projector.record_unchecked(
-                enc,
-                source.source_ref(),
-                &overview_view(),
-                &t.target,
-                key.filter,
-                DebugMode::Off,
-                None,
-            ),
+            // A capped equirect is re-projected at the overview's view,
+            // as a pair is, so that the thumbnail hides the tripod too;
+            // its `fs_project_caps` pipeline is built at its first draw.
+            ViewerSource::Pair { .. } | ViewerSource::OneCaps { .. } => {
+                r.projector.record_unchecked(
+                    enc,
+                    source.source_ref(),
+                    &overview_view(),
+                    &t.target,
+                    key.filter,
+                    DebugMode::Off,
+                    None,
+                )
+            }
         }
         t.last = Some(key.clone());
         r.overview_painted.store(false, Ordering::Relaxed);

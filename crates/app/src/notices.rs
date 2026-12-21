@@ -71,6 +71,10 @@ pub enum NoticeKind {
     /// copy, unfit, or failed to open, and, when the proxies were just
     /// turned on, none or not beside it (M3 plan 15, `crate::proxy`).
     ProxyMissing,
+    /// A media's cap patch that can't be drawn: missing, changed, too
+    /// large or not a PNG (M3 plan 18.3, `crate::caps`); that pole drawn
+    /// as the camera saw it.
+    CapPatch,
     /// A clip's motion that can't stabilise it (M4 design 5.1): the
     /// stabiliser's, taken down when its block is Off or stabilised.
     Motion,

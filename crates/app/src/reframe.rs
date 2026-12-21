@@ -227,6 +227,10 @@ pub struct Reframe {
     /// the pane's, so that the session's current profile outlives a
     /// project let go.
     pub profiles: crate::profile::Profiles,
+    /// The shown media's caps and their PNGs' job (M3 plan 18.3, D76):
+    /// here, not in the doc, so that the job outlives a project let go
+    /// for the join at exit.
+    pub cap_loads: crate::caps::CapLoads,
     /// The viewer shows a 360 output as it exports, the whole sphere
     /// turned to its front (amendment 2 item 37).
     pub equirect_preview: bool,
@@ -292,6 +296,12 @@ impl Reframe {
         self.threads.take()
     }
 
+    /// A job given up before it ended, its thread kept for the join at
+    /// exit.
+    pub(crate) fn keep_thread<T>(&mut self, job: Job<T>) {
+        self.threads.keep(job);
+    }
+
     /// The project let go of, unsaved changes and all, and any being
     /// made or loaded. A save under way goes on, for an older project.
     pub(crate) fn let_go(&mut self) {
@@ -339,6 +349,7 @@ impl Reframe {
         }
         crate::fine_tune::let_jobs_go(&mut self.stitch, &mut self.threads);
         self.profiles.let_jobs_go(&mut self.threads);
+        self.cap_loads.let_go(&mut self.threads);
         crate::exposure::let_jobs_go(&mut self.stitch, &mut self.threads);
     }
 
@@ -587,6 +598,7 @@ impl AppState {
                     | NoticeKind::History
                     | NoticeKind::MediaOffline
                     | NoticeKind::MediaChanged
+                    | NoticeKind::CapPatch
             )
         });
     }
@@ -696,6 +708,7 @@ impl AppState {
             crate::profile::push_profile_notice(&mut self.notices, notice);
         }
         self.rig_tick();
+        crate::caps::tick(self);
         // The source's notices, set again when there is another project
         // or its revision has changed (an edit, an undo, a redo).
         let key = self

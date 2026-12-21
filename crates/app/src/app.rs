@@ -107,6 +107,27 @@ pub(crate) fn same_streams(a: &[usize], b: &[usize]) -> bool {
     sorted(a) == sorted(b)
 }
 
+/// One equirect frame for the viewer or the overview: with its media's
+/// caps, `caps` and their revision as `crate::caps::of_media` gave them,
+/// drawn by `fs_project_caps` and keyed by that revision; or with none,
+/// `fs_project`'s frame as before M3.20.
+fn one_capped(
+    f: &spherecut_playback::ShownFrame,
+    (caps, caps_rev): (Option<Arc<spherecut_render::caps::MediaCaps>>, u64),
+    key: DrawKey,
+) -> (ViewerSource, DrawKey) {
+    match caps {
+        Some(caps) => (
+            ViewerSource::OneCaps {
+                frame: f.gpu.clone(),
+                caps,
+            },
+            DrawKey { caps_rev, ..key },
+        ),
+        None => (ViewerSource::One(f.gpu.clone()), key),
+    }
+}
+
 /// The layout of section 7.2 with M2's, M3's and M4's tabs: the viewer,
 /// and beside it the Info, Inspector, Curves, Sphere, Stitch, Stabilize,
 /// Doctor and Files tabs, split 3 : 1.
@@ -381,6 +402,12 @@ pub struct Controls {
     /// `the_app_never_waits_while_the_seam_is_measured_or_estimated` (M3
     /// plan 13.5). The app never sets it.
     pub measure_on_the_ui_thread: bool,
+    /// A caps job's work, its patch PNGs' read and the media's caps'
+    /// making, runs on the UI thread, done before it is polled, where
+    /// `core::blocking`'s `may_block` panics on the marked thread: the
+    /// control of `the_app_never_waits_on_a_slow_cap_patch` (M3 plan 13.5,
+    /// 18.3). The app never sets it.
+    pub caps_on_the_ui_thread: bool,
     /// Estimate distance's fit runs with these of the fit's own test
     /// switches: `one_pass_from_far` is the fit as it was before M3.13's
     /// fix round, the control of stitch_pane.rs's
@@ -417,6 +444,11 @@ pub struct Controls {
     /// `Arc` when it is spawned. A test releases it before its window is
     /// let go. The app never sets it.
     pub exposure_hold: Option<Arc<crate::exposure::Hold>>,
+    /// The tests' slow cap patch (M3 plan 13.5, 18.3): every caps job
+    /// waits at it first, on its own thread, while it is shut; a job
+    /// clones the `Arc` when it is spawned. A test releases it before its
+    /// window is let go. The app never sets it.
+    pub caps_hold: Option<Arc<crate::caps::CapsHold>>,
     /// The Exposure line's quiet count runs this long in
     /// `exposure::QUIET`'s place: `Some(Duration::ZERO)` starts an armed
     /// rerun in the first quiet pass, the control of the stale track's
@@ -864,6 +896,7 @@ impl AppState {
                     | NoticeKind::Project
                     | NoticeKind::History
                     | NoticeKind::MediaOffline
+                    | NoticeKind::CapPatch
                     | NoticeKind::Export
             )
         });
@@ -1132,11 +1165,17 @@ impl AppState {
         let frames = &self.presented.as_ref()?.frames;
         if !stitched {
             let f = frames.first()?;
-            return Some((
-                ViewerSource::One(f.gpu.clone()),
+            // An equirect media's caps, read from the doc without `?`: a
+            // file is shown before its untitled project is made.
+            let media = crate::caps::equirect_media(self);
+            return Some(one_capped(
+                f,
+                crate::caps::of_media(self, media),
                 DrawKey::one(f.slot, f.frame, view, filter),
             ));
         }
+        let media = self.reframe.doc.as_ref().and_then(Doc::media).map(|m| m.id);
+        let (caps, caps_rev) = crate::caps::of_media(self, media);
         let lens = |k: usize| frames.iter().find(|f| f.stream == k);
         let (a, b) = (lens(0)?, lens(1)?);
         if a.frame.time != b.frame.time && !self.controls.pair_of_two_times {
@@ -1153,6 +1192,7 @@ impl AppState {
                 ViewerSource::Pair {
                     lenses: [a.gpu.clone(), b.gpu.clone()],
                     rig: Box::new(uniform),
+                    caps,
                 },
                 DrawKey {
                     slots: [a.slot, b.slot],
@@ -1161,6 +1201,7 @@ impl AppState {
                     filter,
                     debug: DebugMode::Off,
                     rig_rev: *rig_rev,
+                    caps_rev,
                 },
             )),
             Err(e) => {
@@ -1413,6 +1454,7 @@ impl AppState {
             || matches!(self.reframe.look, Look::Editing { .. })
             || crate::fine_tune::pending(self)
             || crate::exposure::pending(self)
+            || crate::caps::pending(self)
         {
             ctx.request_repaint_after(Duration::from_millis(50));
         } else if self.export.running() {
@@ -1954,12 +1996,12 @@ impl AppState {
                     (source, key)
                 })
         } else {
-            frames.first().map(|s| {
-                (
-                    ViewerSource::One(s.gpu.clone()),
-                    DrawKey::one(s.slot, s.frame, view, filter),
-                )
-            })
+            // The equirect's caps as the pass drew them for the overview,
+            // so that the two never disagree.
+            let caps = crate::caps::of_media(self, crate::caps::equirect_media(self));
+            frames
+                .first()
+                .map(|s| one_capped(s, caps, DrawKey::one(s.slot, s.frame, view, filter)))
         };
         self.shown = shown.as_ref().map(|(_, k)| k.clone());
         let raw = if raw {
