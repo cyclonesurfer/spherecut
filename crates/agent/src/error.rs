@@ -88,10 +88,12 @@ pub mod codes {
     /// permission (a stitch profile the agent may not read is
     /// [`NOT_FOUND`], as the roots refuse it). Nothing was saved.
     pub const IO_ERROR: &str = "io_error";
-    /// A project's media file isn't there, or isn't beneath the roots.
+    /// A project's media file, or a media's cap patch PNG, isn't there,
+    /// or isn't beneath the roots.
     pub const MEDIA_MISSING: &str = "media_missing";
-    /// A project's media file isn't the one the project was made with:
-    /// its size or its first MiB differ.
+    /// A project's media file, or a media's cap patch PNG, isn't the one
+    /// the project was made (or the cap set) with: its size or its first
+    /// MiB differ.
     pub const MEDIA_CHANGED: &str = "media_changed";
     /// A project whose clip's media is a GoPro EAC pair: stitched
     /// rendering of an EAC pair arrives in M3.18, and until then look,
@@ -131,6 +133,12 @@ pub mod codes {
     /// A stitch profile `apply_profile` can't apply, at the path its edit
     /// gave: the message says why; it was never applied.
     pub const BAD_PROFILE: &str = "bad_profile";
+    /// A cap patch PNG no render can show (M3.20): not a whole PNG, past
+    /// a patch's limits, or changed while it was read; the message says
+    /// which, quoting nothing of the file. `set_caps` refuses it when it
+    /// is set, and `look`, `compare`, `check` and `render` before any
+    /// frame.
+    pub const BAD_PATCH: &str = "bad_patch";
     /// An exposure match whose media's tune basis, pair or gains changed
     /// while it ran, or whose media is gone: the message says which, and
     /// nothing was recorded (M3 plan 16).
@@ -189,6 +197,7 @@ pub mod codes {
         LENSES_APART,
         NO_IMU,
         BAD_PROFILE,
+        BAD_PATCH,
         STALE_BASIS,
     ];
 }

@@ -14,11 +14,12 @@ use serde_json::{Map, Value, json};
 use spherecut_camera::profile::{self, OtherCalibration, ProfileError};
 use spherecut_core::project::Gains;
 use spherecut_core::project::{
-    AnyKey, AnyKeys, ClipId, Code, DualFisheye, Edit, EditError, Kept, Key, MarkerId, Media,
-    MediaId, Origin, Problem, Project, Source, StabilizeMode, TargetId,
+    AnyKey, AnyKeys, ClipId, Code, DualFisheye, Edit, EditError, Fingerprint, Kept, Key, MarkerId,
+    Media, MediaId, Origin, Problem, Project, Source, StabilizeMode, TargetId, file,
 };
 use spherecut_core::{FrameRate, Time};
 use spherecut_media::motion::{self, MotionError};
+use spherecut_render::caps::{MAX_PATCH_BYTES, MAX_PATCH_SIDE, PatchError, Pole, load_patch};
 use spherecut_sphere::rig::{Binding, Status};
 
 use super::Ctx;
@@ -476,6 +477,13 @@ fn edit(
             _ => {}
         }
     }
+    if v.get("op").and_then(Value::as_str) == Some("set_caps") {
+        let mut v = v;
+        for pole in Pole::ALL {
+            patch_form(i, &mut v, pole, near, cx)?;
+        }
+        return wire(&arg, v, project);
+    }
     if v.get("op").and_then(Value::as_str) == Some("set_stabilize") {
         let e = stabilize_form(&arg, v, project)?;
         if let Edit::SetStabilize { media, stabilize } = &e
@@ -512,6 +520,94 @@ fn edit(
         return Ok(e);
     }
     wire(&arg, v, project)
+}
+
+/// Edit `i`'s `set_caps` at `pole`, when that cap is a patch (M3.20,
+/// amendment 9's hand-on): the PNG opened beneath the roots (D45) at
+/// `edits[i].caps.{pole}.mode.path`, refused as the roots refuse it
+/// (`outside_roots`, `not_found`, `not_a_file` without blocking); its
+/// path named near the project's folder `near`, as an added media's is;
+/// its fingerprint taken from the file opened, its size and the FNV-1a of
+/// its first MiB read through its descriptor, never by its path again; a
+/// fingerprint the agent gave checked against it, `media_changed` at
+/// `…mode.fingerprint` where it differs; and the PNG loaded as every
+/// render loads it, so that one no render can show is refused now,
+/// `bad_patch`, in words that quote nothing of the file. The path and the
+/// fingerprint are then written into the edit for [`wire`]. A pole that
+/// isn't a patch, or a patch without a path, goes to `wire` as sent,
+/// whose words refuse what doesn't read.
+fn patch_form(i: usize, v: &mut Value, pole: Pole, near: &Path, cx: &Ctx) -> Result<(), ToolError> {
+    let name = pole.name();
+    let Some(Value::Object(mode)) = v.pointer_mut(&format!("/caps/{name}/mode")) else {
+        return Ok(());
+    };
+    if mode.get("kind").and_then(Value::as_str) != Some("patch") {
+        return Ok(());
+    }
+    let Some(path) = mode.get("path").and_then(Value::as_str).map(PathBuf::from) else {
+        return Ok(());
+    };
+    let arg = format!("edits[{i}].caps.{name}.mode.path");
+    let opened = cx.roots.open_file(&arg, &path)?;
+    let named = cx.roots.named_near(&arg, &path, near)?;
+    let head = file::head_hash(opened.source().open).map_err(|e| {
+        ToolError::new(
+            codes::IO_ERROR,
+            format!("the {name} patch can't be read: {e}"),
+        )
+        .at(&arg)
+        .next("nothing was saved; send the edits again")
+    })?;
+    let fingerprint = Fingerprint {
+        bytes: opened.size(),
+        head,
+    };
+    if let Some(given) = mode.get("fingerprint") {
+        let at = format!("edits[{i}].caps.{name}.mode.fingerprint");
+        let given: Fingerprint = serde_json::from_value(given.clone()).map_err(|e| {
+            ToolError::new(
+                codes::BAD_ARGUMENT,
+                format!("doesn't read as a fingerprint: {e}"),
+            )
+            .at(&at)
+            .next("leave the fingerprint out: the server takes it from the file")
+        })?;
+        if given != fingerprint {
+            let why = if given.bytes == fingerprint.bytes {
+                "its first MiB is different".to_owned()
+            } else {
+                format!(
+                    "its size is {} bytes, not {}",
+                    fingerprint.bytes, given.bytes
+                )
+            };
+            return Err(ToolError::new(
+                codes::MEDIA_CHANGED,
+                format!("set_caps refused: the {name} patch isn't the file its fingerprint was taken of: {why}"),
+            )
+            .at(at)
+            .next("nothing was saved; leave the fingerprint out: the server takes it from the file"));
+        }
+    }
+    load_patch(opened.proc_path(), &fingerprint)
+        .map_err(|e| bad_patch(&format!("the {name} patch"), &e).at(&arg))?;
+    let named = serde_json::to_value(&named)
+        .map_err(|_| ToolError::internal("a patch's path named near isn't UTF-8"))?;
+    let fingerprint = serde_json::to_value(&fingerprint)
+        .map_err(|e| ToolError::internal(format!("a fingerprint as JSON: {e}")))?;
+    mode.insert("path".into(), named);
+    mode.insert("fingerprint".into(), fingerprint);
+    Ok(())
+}
+
+/// `bad_patch` for the PNG `what` names ("the nadir patch", "the
+/// project's media 1's zenith patch"), which `e` says no render can show,
+/// in the loader's words, which quote nothing of the file.
+pub(crate) fn bad_patch(what: &str, e: &PatchError) -> ToolError {
+    ToolError::new(codes::BAD_PATCH, format!("{what} can't be drawn: {e}")).next(format!(
+        "give a whole PNG of at most {MAX_PATCH_SIDE} a side and {} MiB, or set the cap to a fill",
+        MAX_PATCH_BYTES >> 20
+    ))
 }
 
 /// `set_stabilize` as the agent wrote it, whole: the fields its
