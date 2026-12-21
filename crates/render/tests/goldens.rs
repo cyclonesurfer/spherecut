@@ -1208,6 +1208,24 @@ impl<'g> Run<'g> {
         }
     }
 
+    /// [`Self::render`], with the picture folded into the row's
+    /// [`Self::pictures`] as [`Self::render_pair`] folds a pair's: the
+    /// caps rows' equirect pictures, held by `pictures_fnv64` beside their
+    /// pairs' (M3.20).
+    fn render_held(
+        &mut self,
+        f: &Frame,
+        v: &ViewParams,
+        size: (u32, u32),
+        opts: StillOptions,
+    ) -> Option<Image> {
+        let image = self.render(f, v, size, opts)?;
+        let (hash, n) = self.pictures.get_or_insert((Fnv64::new(), 0));
+        picture_fnv64(hash, &image);
+        *n += 1;
+        Some(image)
+    }
+
     /// Renders `pair` stitched by `rig` with `gains`, as
     /// [`StillRenderer::render_blurred`] renders a pair of its frames'
     /// bytes, or records why it couldn't. `gains` must be the pair's own,
@@ -1408,6 +1426,40 @@ impl<'g> Run<'g> {
             m.insert("source".into(), one_or_list(about));
             m.insert("source_fnv64".into(), one_or_list(hashes));
         }
+        if !views.is_empty() {
+            m.insert("view".into(), one_or_list(views));
+        }
+        self.end(m, false);
+    }
+
+    /// [`Self::end_pair_check`] for the caps rows (M3.20), which draw a
+    /// lens pair and an equirect frame of one scene: the source is
+    /// `[the pair's, the equirect's]`, each with `caps` (each pole's
+    /// numbers and the patch PNGs' FNV-64) under a `"caps"` key, and the
+    /// source's FNV-64 both sources' hashes, so that a changed patch reads
+    /// as a changed source and the pictures go unheld.
+    fn end_caps_check(
+        &mut self,
+        what: &str,
+        pair: &PairSource<'_>,
+        equirect: &Source,
+        caps: &Value,
+        views: Vec<Value>,
+    ) {
+        let mut m = self.stamp();
+        m.insert("what".into(), json!(what));
+        let with_caps = |mut about: Value| {
+            about["caps"] = caps.clone();
+            about
+        };
+        m.insert(
+            "source".into(),
+            json!([with_caps(pair.about()), with_caps(equirect.about.clone())]),
+        );
+        m.insert(
+            "source_fnv64".into(),
+            json!([pair.hashes(), format!("{:016x}", equirect.hash())]),
+        );
         if !views.is_empty() {
             m.insert("view".into(), one_or_list(views));
         }
@@ -4654,7 +4706,8 @@ fn goldens_on_host_llvmpipe() {
     run.finish();
 }
 
-/// The lens pair's two row lists ([`dfish_seam`] and [`dfish_views`]),
+/// The row lists with directories of their own: the lens pair's two
+/// ([`dfish_seam`] and [`dfish_views`]) and the caps' ([`caps`], M3.20),
 /// each with its directory, its manifest's words and the name of its
 /// diffs' directory, as their Tier 1 tests run them on lavapipe.
 type DfishList = (
@@ -4663,7 +4716,7 @@ type DfishList = (
     &'static [(&'static str, Row)],
     &'static str,
 );
-const DFISH: [DfishList; 2] = [
+const DFISH: [DfishList; 3] = [
     (
         dfish_seam::DIR,
         dfish_seam::ABOUT,
@@ -4676,9 +4729,11 @@ const DFISH: [DfishList; 2] = [
         dfish_views::ROWS,
         "dfish-views",
     ),
+    (caps::DIR, caps::ABOUT, caps::ROWS, "caps"),
 ];
 
-/// Both of the lens pair's row lists ([`DFISH`]) on `gpu` in `mode`, a
+/// Every row list of [`DFISH`] (the lens pair's two and the caps') on
+/// `gpu` in `mode`, a
 /// Tier 2 mode, each against its own directory's manifest: their notes
 /// written to the bench log, and their failures given back, each naming
 /// its row and driver as [`Run::fail`] names it. On a GPU
@@ -4702,9 +4757,43 @@ fn run_dfish(gpu: &Gpu, mode: Mode) -> Vec<String> {
 }
 
 #[test]
-#[ignore = "M3.20 unit (a)"]
 fn every_row_list_runs_on_odin() {
-    todo!()
+    let all: Vec<&str> = DFISH.iter().map(|(dir, ..)| *dir).collect();
+    if let Err(e) = lists_walked(&all) {
+        panic!("{e}");
+    }
+    // Control: the list without the caps' entry leaves goldens/caps/
+    // blessed and never walked on odin.
+    let without: Vec<&str> = all.iter().copied().filter(|d| *d != caps::DIR).collect();
+    must_fail("DFISH without the caps", lists_walked(&without).is_ok());
+}
+
+/// Whether every subdirectory of [`GOLDENS`] holding a manifest is one of
+/// `dirs`, and each of `dirs` holds one: a row list blessed and not in
+/// [`DFISH`] never runs on odin.
+fn lists_walked(dirs: &[&str]) -> Result<(), String> {
+    let canonical = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let listed: Vec<PathBuf> = dirs.iter().map(|d| canonical(Path::new(d))).collect();
+    let mut problems = Vec::new();
+    for entry in std::fs::read_dir(GOLDENS).map_err(|e| format!("{GOLDENS}: {e}"))? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.join(MANIFEST).is_file() && !listed.contains(&canonical(&path)) {
+            problems.push(format!(
+                "{} holds a manifest and isn't in DFISH",
+                path.display()
+            ));
+        }
+    }
+    for dir in dirs {
+        if !Path::new(dir).join(MANIFEST).is_file() {
+            problems.push(format!("{dir} is in DFISH and holds no manifest"));
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("; "))
+    }
 }
 
 /// Every CPU check's PSNR on the RX 7600 (RADV NAVI33, Mesa 26.2.5) at
