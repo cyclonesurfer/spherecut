@@ -529,8 +529,10 @@ impl CapPyramid {
         let mut levels = Vec::with_capacity(patch.levels().len());
         for level in patch.levels() {
             let texels = level
-                .chunks_exact(4)
-                .map(|t| [0, 1, 2, 3].map(|c| f64::from(crate::readback::f16_to_f32(t[c]))))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|t| t.map(|v| f64::from(crate::readback::f16_to_f32(v))))
                 .collect();
             levels.push((side, texels));
             side = (side / 2).max(1);
