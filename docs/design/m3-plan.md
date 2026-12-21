@@ -10,7 +10,7 @@ This plan starts from the verification draft and takes in what the judges named 
 two, with every error they found fixed. Where the judges disagreed, the choice and its evidence
 are given where the choice is made; Appendix B lists them. Tags: **[F]** checked on the code or
 the bytes, **[G]** a guess or proposal, **[C]** computed for this plan from Pat's V3 and V6
-numbers (section 3.4). Section 0 holds the amendments, items 1 to 20. Items 1 and 2, the fresh
+numbers (section 3.4). Section 0 holds the amendments, items 1 to 21. Items 1 and 2, the fresh
 review and the check of its fixes, are folded into the sections below; items 3 on override the
 sections they name, which keep their old text, marked [amendment N] where a reader would trip,
 except the places each item says it changed in place; an amendment wins where the two differ.
@@ -3294,6 +3294,59 @@ or find the symbol); an amendment's are at its own date.*
       takes 3.3 to 4.9 s with its new control, so it stays in the everyday run. The hardware
       tests are Tier 2 and wait for odin.
     - **Changed in place.** The header's paragraph on section 0 (the items run 1 to 20).
+21. **What M3.20 settled (2026-12-21; D76).** These override 18.3, 10.2, 10.4, 10.5, 13.5,
+    19.2, 19.4, 22.1's M3.20 row and the places below, which are not rewritten. D76 holds the
+    detail; where it says otherwise, this item holds. The slice was cut as amendment 9's
+    hand-on and the design's departures (its 7.3) say.
+    - **The texture (18.3, 10.2).** One `texture_2d_array`, layer 0 the nadir and 1 the
+      zenith, `Rgba16Float`, premultiplied linear, its mips built on the CPU as box means
+      rounded to f16, drawn at most 2048 a side, two patches of different sides drawn at the
+      larger. 18.3's "RGBA8 sRGB" is the file's, not the texture's. Group 2 holds a 128-byte
+      `CapsUniform` and the array; no fifth group (D66's Revisit answered no).
+    - **The edge and the fill (18.3).** The edge lies inside α_cap: 1 inside α_cap − e, 0 from
+      α_cap out, so a patch is never read past its inscribed disc. "A coarse LOD" is a fixed
+      footprint, `FILL_FOOTPRINT_DEG` 2°, of the stitched picture (or the equirect) at the
+      ring; `pack` clamps α_cap + ring to [0°, 180°]; a pole with no cap is "cap 0".
+    - **Where the caps show (18.3, 10.4).** In the projection's debug mode 0 only (not Raw
+      lenses or the Stitch pane's views); `fs_rig_strip` draws none. `StillRenderer::set_caps`
+      draws them on every still, the CPU reference likewise. An equirect's caps by
+      `fs_project_caps` with `SourceKind::EquirectCaps`; `fs_eac`'s are M3.18's, on the same
+      functions.
+    - **A missing or changed patch, by surface (18.3).** The window draws the pole uncapped
+      under `CapPatch`; the export refuses before any frame on its own thread; agents refuse
+      (`media_missing`, `media_changed`, the new code `bad_patch`); the CLI by its media rule:
+      `media_offline` for a missing patch, the `media_changed` warning for a changed one,
+      drawn as it is, `invalid_input` for one that won't load. No CLI code is added. An
+      equirect's overview with caps is re-projected at identity; an uncapped one stays flat.
+    - **The goldens (10.5, 19.2).** The rows `nadir_fill`, `nadir_patch` (with a turned case
+      at `rotation_deg` 90 holding the sign) and `zenith_fill` are a row list of their own in
+      `tests/goldens/caps/`, no stored PNG (10.5's PNG budget unchanged), every picture held
+      by `pictures_fnv64`, reaching odin through `DFISH` (`every_row_list_runs_on_odin`).
+      19.2's "on RADV under D32's other-driver rule" is NEW `caps::caps_on_radv`.
+    - **Parity (22.1).** "Parity with a patch is an export" is held by two cells: a 360 cell in
+      export's `parity` (heavy whole since D84) and a pair cell in rung 4's `stitched` (heavy
+      since amendment 13).
+    - **19.4's table gains M3.20's row.** Test: `caps::caps_on_radv`; P-SHADE's two caps-on
+      cases. Gate: D32's other-driver rule (PSNR ≥ 48 dB, SSIM ≥ 0.995, at most 4 pixels past
+      4 LSB, none past 8) with the mirrored control failing it; P-SHADE ≤ 0.8 and 2.0 ms with
+      the step compiled in, the caps-on cases recorded. Tier and where: 2h, odin. Slice: M3.20.
+      Pending odin.
+    - **13.5's never_blocks sentence** gains "and the caps' PNG job, and a capped export from
+      the window" (`tests/never_blocks_caps.rs`, a binary of its own, its export phase at
+      1080 × 1080 looking down rather than a 3840 equirect: at 3840 the window's steps came
+      within 11 ms of the 250 ms bound while either export ran).
+    - **Amendment 9's hand-on settled.** A cap patch's path is made relative on save, resolved
+      on load and refused by `validate` unless absolute and lexical, as a media's; an agent's
+      `set_caps` reads it beneath the roots and the server fills its fingerprint.
+    - **Handed on.** A window control for caps (no slice; 13.3 has no Caps row) and the lazy
+      rig pipelines go to M3.21's review. M3.17's depends-on list doesn't name M3.20; the caps'
+      rows ride in M3.17's pass if it runs after this merge.
+    - **Measured** (lavapipe, 4 cores). The caps' rows 2.9 s alone (the module 3.34 to 3.52 s)
+      against their 2 s share, and the capped 360 cell 17.8 s against its 1 s, in the heavy
+      set; nothing cut. The end to end test 4.0 to 4.4 s alone; N1 5.61 to 5.83 s. On Pat's
+      clip 8 a 35° fill and a 35° logo patch were drawn through `spherecut call` and `frame
+      --project`; the camera's helmet reaches past 35°, so a cap hides its middle.
+    - **Changed in place.** The header's paragraph on section 0 (the items run 1 to 21).
 
 ## 1. Summary
 
