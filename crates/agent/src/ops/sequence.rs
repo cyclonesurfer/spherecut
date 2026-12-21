@@ -45,7 +45,7 @@ pub struct Loaded {
     /// That file, opened beneath the roots.
     pub opened: Opened,
     /// The media's cap patch PNGs by pole, nadir first, each opened
-    /// beneath the roots ([`patch_file`]); `None` for a pole that isn't a
+    /// beneath the roots (`patch_file`); `None` for a pole that isn't a
     /// patch (M3.20).
     pub patches: [Option<Opened>; 2],
     /// The media's caps loaded from those files, as every still draws
