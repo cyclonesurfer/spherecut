@@ -317,6 +317,39 @@ fn a_media_caps_made_on_another_thread_draws_its_cap() {
     }
 }
 
+/// The caps are drawn in the plain picture alone (M3 plan 18.3, 10.3):
+/// with a nadir fill held, every debug mode's picture looking down, the
+/// pair's in each of `DebugMode::RIG` and the equirect's in each of
+/// `DebugMode::ALL`, is the uncapped renderer's to the byte.
+///
+/// Control: the plain picture (`DebugMode::Off`) differs.
+#[test]
+fn the_caps_draw_in_the_plain_picture_alone() {
+    let gpu = gpu();
+    let caps = fill_at(0, RING_DEG, EDGE_DEG);
+    let mut capped = StillRenderer::new(gpu);
+    capped.set_caps(gpu, Some(&spec_of(&caps))).unwrap();
+    let mut plain = StillRenderer::new(gpu);
+    for (entry, modes) in [
+        (Entry::Rig, &DebugMode::RIG[..]),
+        (Entry::Equirect, &DebugMode::ALL[..]),
+    ] {
+        for &debug in modes {
+            let opts = StillOptions {
+                debug,
+                ..StillOptions::default()
+            };
+            let a = render_entry(&mut capped, gpu, entry, 3, &opts).unwrap();
+            let b = render_entry(&mut plain, gpu, entry, 3, &opts).unwrap();
+            if debug == DebugMode::Off {
+                must_fail("the plain picture uncapped", a == b);
+            } else {
+                assert!(a == b, "{} in {debug:?} draws the caps", entry.name());
+            }
+        }
+    }
+}
+
 /// Caps with `mode` at the nadir alone, `cap_deg` wide with an edge of
 /// `edge_deg`, turned `rotation_deg`.
 fn nadir(mode: CapMode, cap_deg: f64, edge_deg: f64, rotation_deg: f64) -> Caps {
@@ -815,9 +848,22 @@ fn still(
     k: usize,
 ) -> Result<Image, RenderError> {
     renderer.set_caps(gpu, Some(&spec_of(caps)))?;
+    let got = render_entry(renderer, gpu, entry, k, &StillOptions::default());
+    renderer.set_caps(gpu, None)?;
+    got
+}
+
+/// `entry` through whole view `k` by `renderer` with `opts`, with
+/// whatever caps the renderer holds.
+fn render_entry(
+    renderer: &mut StillRenderer,
+    gpu: &Gpu,
+    entry: Entry,
+    k: usize,
+    opts: &StillOptions,
+) -> Result<Image, RenderError> {
     let (view, size) = whole_view(k);
-    let opts = StillOptions::default();
-    let got = match entry {
+    match entry {
         Entry::Rig => {
             let lenses = tripod_pair().map(|frame| spherecut_render::LensFrame {
                 frame,
@@ -828,12 +874,10 @@ fn still(
                 rig: &x5().rig,
                 gains: UNIT,
             };
-            renderer.render_blurred(gpu, source, std::slice::from_ref(&view), size, &opts)
+            renderer.render_blurred(gpu, source, std::slice::from_ref(&view), size, opts)
         }
-        Entry::Equirect => renderer.render(gpu, tripod_frame(), &view, size, &opts),
-    };
-    renderer.set_caps(gpu, None)?;
-    got
+        Entry::Equirect => renderer.render(gpu, tripod_frame(), &view, size, opts),
+    }
 }
 
 /// `caps` on `entry` through whole view `k` by the run's renderer, the
