@@ -977,8 +977,384 @@ fn an_agents_nadir_fill_shows_in_the_window_and_undo_takes_it_away() {
     finish(h);
 }
 
+/// What the end-to-end test knows of a camera's file, read off the
+/// window's thread before its window opens: its source and its lenses'
+/// sides, by track (tests/caps.rs's, which copied tests/stitch.rs's).
+fn read_pair(
+    path: &Path,
+) -> (
+    spherecut_core::project::DualFisheye,
+    spherecut_sphere::rig::Rig,
+) {
+    use spherecut_media::backend::{MediaBackend, VideoRequest};
+    elsewhere(|| {
+        let report = probe(path).unwrap();
+        let source =
+            spherecut_media::project::camera_source(spherecut_media::Source::path(path), &report)
+                .unwrap()
+                .expect("a source");
+        let side = |t: usize| {
+            let request = VideoRequest {
+                stream: Some(t),
+                ..VideoRequest::default()
+            };
+            FfmpegBackend::new()
+                .open_video(path, &request)
+                .unwrap()
+                .info()
+                .size
+                .0
+        };
+        let tracks = report.camera_file.lenses.as_ref().unwrap().tracks;
+        let rig = source.rig(tracks.map(side)).unwrap();
+        (source, rig)
+    })
+}
+
+/// The window's viewer, at `h`'s last painted key, against the still
+/// renderer's picture of the same pair (the lenses decoded by the test's
+/// own decoder at the key's frames, stitched by `rig` under the key's
+/// gains and filter) with `caps`, within 1 LSB in every channel of every
+/// pixel; and the still itself. tests/caps.rs's W4 in one function.
+fn viewer_is_the_pairs_still(
+    h: &mut H,
+    rs: &egui_wgpu::RenderState,
+    gpu: &spherecut_render::Gpu,
+    pair: &Path,
+    (source, rig): &(
+        spherecut_core::project::DualFisheye,
+        spherecut_sphere::rig::Rig,
+    ),
+    caps: Option<&spherecut_render::caps::CapsSpec>,
+) -> (Result<(), String>, spherecut_render::Image) {
+    use spherecut_core::StopToken;
+    use spherecut_media::backend::{MediaBackend, NextFrame, VideoRequest};
+    use spherecut_render::{LensFrame, Pixels, PlaneSource, SourceFrames, StillOptions};
+    let image = h.render().unwrap();
+    let key = common::last_drawn(rs).expect("a painted key");
+    assert_eq!(key.frames[0].time, key.frames[1].time, "one clip time");
+    let rect = h.state().state.viewer_rect.expect("the viewer laid out");
+    let vp = egui::epaint::ViewportInPixels::from_points(
+        &rect,
+        h.ctx.pixels_per_point(),
+        [image.width(), image.height()],
+    );
+    let (w, ht) = (vp.width_px as u32, vp.height_px as u32);
+    let pts = key.frames.map(|f| f.pts);
+    let gains = source.gains.at(key.frames[0].time);
+    let opts = StillOptions {
+        filter: key.filter,
+        ..StillOptions::default()
+    };
+    let still = elsewhere(|| {
+        let frames = [0, 1].map(|k| {
+            let request = VideoRequest {
+                stream: Some(source.tracks[k] as usize),
+                ..VideoRequest::default()
+            };
+            let mut d = FfmpegBackend::new().open_video(pair, &request).unwrap();
+            let stop = StopToken::never();
+            loop {
+                match d.next_frame(&stop).unwrap() {
+                    NextFrame::Frame(f) if f.pts == pts[k] => return f,
+                    NextFrame::Frame(_) => {}
+                    _ => panic!("track {k} ended before pts {}", pts[k]),
+                }
+            }
+        });
+        let lenses = SourceFrames::Pair {
+            lenses: [0, 1].map(|k| LensFrame {
+                frame: &*frames[k],
+                from: PlaneSource::Bytes,
+            }),
+            rig,
+            gains,
+        };
+        let mut r = spherecut_render::StillRenderer::new(gpu);
+        r.set_caps(gpu, caps).unwrap();
+        r.render_blurred(gpu, lenses, std::slice::from_ref(&key.view), (w, ht), &opts)
+            .unwrap()
+    });
+    let Pixels::Rgb8(want) = &still.pixels else {
+        panic!("an 8-bit still")
+    };
+    let mut off = 0usize;
+    let mut first = None;
+    for y in 0..ht {
+        for x in 0..w {
+            let p = image
+                .get_pixel(vp.left_px as u32 + x, vp.top_px as u32 + y)
+                .0;
+            let j = ((y * w + x) * 3) as usize;
+            if (0..3).any(|c| p[c].abs_diff(want[j + c]) > 1) {
+                off += 1;
+                first.get_or_insert((x, y, [p[0], p[1], p[2]]));
+            }
+        }
+    }
+    let verdict = match first {
+        None => Ok(()),
+        Some(f) => Err(format!(
+            "{off} of {w}x{ht} pixels more than 1 LSB off, the first {f:?}"
+        )),
+    };
+    (verdict, still)
+}
+
+/// Where two stills of one size differ by more than 16 LSB in a channel:
+/// with a patch's clear ground, the patch's ink.
+fn ink(capped: &spherecut_render::Image, plain: &spherecut_render::Image) -> Vec<bool> {
+    use spherecut_render::Pixels;
+    let (Pixels::Rgb8(a), Pixels::Rgb8(b)) = (&capped.pixels, &plain.pixels) else {
+        panic!("8-bit stills")
+    };
+    a.chunks(3)
+        .zip(b.chunks(3))
+        .map(|(p, q)| (0..3).any(|c| p[c].abs_diff(q[c]) > 16))
+        .collect()
+}
+
+/// Whether the ink `mask` (`w` wide) reads as synth's F upright and
+/// unmirrored (`glyph_rgba`: a stem down the left, a bar across the top,
+/// a shorter one at the middle, nothing else): over the ink's bounding
+/// box, its top seventh is inked across at least four fifths of the box's
+/// width, and its bottom seventh only in the box's left third.
+fn reads_f_upright(mask: &[bool], w: usize) -> Result<(), String> {
+    let at = |i: usize| (i % w, i / w);
+    let inked: Vec<(usize, usize)> = (0..mask.len()).filter(|&i| mask[i]).map(at).collect();
+    if inked.len() < 50 {
+        return Err(format!("{} inked pixels", inked.len()));
+    }
+    let x0 = inked.iter().map(|p| p.0).min().unwrap();
+    let x1 = inked.iter().map(|p| p.0).max().unwrap();
+    let y0 = inked.iter().map(|p| p.1).min().unwrap();
+    let y1 = inked.iter().map(|p| p.1).max().unwrap();
+    let (bw, bh) = (x1 - x0 + 1, y1 - y0 + 1);
+    let band = (bh / 7).max(1);
+    let span = |ys: std::ops::Range<usize>| {
+        let xs: Vec<usize> = inked
+            .iter()
+            .filter(|p| ys.contains(&p.1))
+            .map(|p| p.0)
+            .collect();
+        (xs.iter().min().copied(), xs.iter().max().copied())
+    };
+    let (top_l, top_r) = span(y0..y0 + band);
+    let (_, bottom_r) = span(y1 + 1 - band..y1 + 1);
+    let top_wide = top_r
+        .zip(top_l)
+        .is_some_and(|(r, l)| 5 * (r - l + 1) >= 4 * bw);
+    let bottom_left = bottom_r.is_some_and(|r| 3 * (r - x0 + 1) <= bw);
+    if top_wide && bottom_left {
+        eprintln!(
+            "F upright: box {bw}x{bh} at ({x0}, {y0}), top band {top_l:?}..{top_r:?}, bottom \
+             band's right {bottom_r:?}"
+        );
+        Ok(())
+    } else {
+        Err(format!(
+            "box {bw}x{bh} at ({x0}, {y0}): top band {top_l:?}..{top_r:?}, bottom band's right {bottom_r:?}"
+        ))
+    }
+}
+
+/// `mask` (`w` wide) flipped top to bottom, or left to right.
+fn flipped(mask: &[bool], w: usize, left_right: bool) -> Vec<bool> {
+    let h = mask.len() / w;
+    (0..mask.len())
+        .map(|i| {
+            let (x, y) = (i % w, i / w);
+            if left_right {
+                mask[y * w + (w - 1 - x)]
+            } else {
+                mask[(h - 1 - y) * w + x]
+            }
+        })
+        .collect()
+}
+
+/// The view's first orientation key turned to `pitch_deg`, its yaw and
+/// roll kept, as one edit of the window's; then until it is shown.
+fn look_at(h: &mut H, rs: &egui_wgpu::RenderState, pitch_deg: f64) {
+    use spherecut_core::project::{AnyValue, Edit, Orient};
+    let (key, o) = {
+        let first = doc(h).clip().view.orientation.keys.first().expect("a key");
+        let Orient::View(o) = first.value else {
+            panic!("the first key is an aim");
+        };
+        (first.id, o)
+    };
+    let turned = spherecut_app::doc::with_angle(o, 1, pitch_deg).unwrap();
+    assert!(h.state_mut().state.edit(
+        "The test's look",
+        &[Edit::SetKey {
+            key,
+            at: None,
+            value: Some(AnyValue::Orientation(Orient::View(turned))),
+            ease: None,
+            spin: None,
+        }]
+    ));
+    common::until_shown(h, rs);
+}
+
+/// M3.20's end to end test (M3 plan 22.1's "Pat sees the tripod hidden
+/// by a fill or a logo", on Pat's own path with no window control):
+/// synth's X5-like `.insv` and a glyph PNG beneath the agent's root, the
+/// agent's project of it. The window opens the project stitched, turns
+/// its view straight down, saves and closes. The agent's `set_caps` on
+/// the closed project gives the nadir the PNG as a patch with no
+/// fingerprint, by its path beneath the root, and the zenith a fill: the
+/// server fills the fingerprint from the file it opened, and the save
+/// writes the patch's path relative to the project's folder. The window
+/// opens the project again (core's load resolves the path), its caps job
+/// reads the PNG with render's loader, and the viewer looking down is the
+/// still renderer's capped pair within 1 LSB, the PNG's F upright and
+/// unmirrored, its bar toward forward at the view's top; looking up, the
+/// zenith's fill is the capped still's. The window's Undo of its look and
+/// of the agent's step takes both caps away. With the PNG moved away
+/// after the save, the project opens with the CapPatch notice of the
+/// nadir and the nadir uncapped.
+///
+/// Controls: the viewer before the agent's edit, and after the Undo, is
+/// the uncapped still and not the capped one; the capped viewer at each
+/// pole isn't the uncapped still; the F's check fails on the ink flipped
+/// top to bottom and left to right.
 #[test]
-#[ignore = "M3.20 unit (d)"]
 fn an_agents_patch_on_a_camera_pair_shows_in_the_window_end_to_end() {
-    todo!()
+    use spherecut_core::project::CapMode;
+    use spherecut_render::caps::{CapsSpec, patch_png};
+    let began = Instant::now();
+    let f = Folder::of("agents-caps-e2e", |dir| {
+        let small = common::insv_small();
+        let to = dir.join(small.file_name().unwrap());
+        std::fs::copy(small, &to).unwrap();
+        to
+    });
+    let logo = f.dir.join("logos").join("glyph.png");
+    let png = patch_png(64, 64, &spherecut_synth::glyph_rgba(64)).unwrap();
+    elsewhere(|| {
+        std::fs::create_dir_all(logo.parent().unwrap()).unwrap();
+        std::fs::write(&logo, &png).unwrap();
+    });
+    let pair = read_pair(&f.clip);
+    let gpu = common::gpu();
+
+    // The window turns the view down; uncapped.
+    let (rs, mut h) = open(&gpu, &f.project);
+    common::until_stitched(&mut h);
+    look_at(&mut h, &rs, -90.0);
+    let (before, _) = viewer_is_the_pairs_still(&mut h, &rs, &gpu, &f.clip, &pair, None);
+    before.unwrap();
+    save(&mut h);
+    close(&mut h);
+    finish(h);
+
+    // The agent's caps on the closed project: the patch by its path
+    // beneath the root, with no fingerprint.
+    let media = serde_json::to_value(f.on_disk().media()[0].id).unwrap();
+    f.agent(
+        "edit",
+        json!({"file": f.project, "edits": [
+            {"op": "set_caps", "media": media, "caps": {
+                "nadir": {"mode": {"kind": "patch", "path": logo},
+                          "cap_deg": 20, "edge_deg": 2, "rotation_deg": 0},
+                "zenith": {"mode": {"kind": "fill", "ring_deg": 2},
+                           "cap_deg": 20, "edge_deg": 2, "rotation_deg": 0}}},
+        ]}),
+    )
+    .unwrap();
+    let text = String::from_utf8(bytes(&f.project)).unwrap();
+    assert!(
+        text.contains("\"logos/glyph.png\""),
+        "the patch saved relative: {text}"
+    );
+    assert!(
+        !text.contains(&logo.display().to_string()),
+        "an absolute patch path saved"
+    );
+    let caps = f.on_disk().media()[0].caps.clone();
+    let Some(CapMode::Patch { path, fingerprint }) = caps.nadir.as_ref().map(|c| &c.mode) else {
+        panic!("no nadir patch: {caps:?}")
+    };
+    assert_eq!(path, &logo, "the saved path read back");
+    assert_eq!(
+        fingerprint.bytes,
+        png.len() as u64,
+        "the server's fingerprint"
+    );
+    let spec = elsewhere(|| CapsSpec::load(&caps, |_, p| p.to_path_buf()).unwrap());
+
+    // The window again: the agent's caps drawn.
+    let (rs, mut h) = open(&gpu, &f.project);
+    assert_eq!(
+        doc(&h).undo_label().as_deref(),
+        Some("Set caps (spherecut call)")
+    );
+    common::until_stitched(&mut h);
+    until(&mut h, "the agent's caps drawn", |a| {
+        !spherecut_app::caps::pending(&a.state)
+            && common::last_drawn(&rs).is_some_and(|k| k.caps_rev > 0)
+    });
+    common::until_shown(&mut h, &rs);
+    assert_eq!(notice(&h, NoticeKind::CapPatch), None);
+    let (down, capped) = viewer_is_the_pairs_still(&mut h, &rs, &gpu, &f.clip, &pair, Some(&spec));
+    down.unwrap();
+    let (plain_down, plain) = viewer_is_the_pairs_still(&mut h, &rs, &gpu, &f.clip, &pair, None);
+    must_fail("the patched nadir against the uncapped still", plain_down);
+    let w = capped.width as usize;
+    let mask = ink(&capped, &plain);
+    reads_f_upright(&mask, w).unwrap();
+    for lr in [false, true] {
+        must_fail(
+            &format!("the ink flipped (left to right {lr}) read as F upright"),
+            reads_f_upright(&flipped(&mask, w, lr), w),
+        );
+    }
+    look_at(&mut h, &rs, 90.0);
+    let (up, _) = viewer_is_the_pairs_still(&mut h, &rs, &gpu, &f.clip, &pair, Some(&spec));
+    up.unwrap();
+    let (plain_up, _) = viewer_is_the_pairs_still(&mut h, &rs, &gpu, &f.clip, &pair, None);
+    must_fail("the zenith's fill against the uncapped still", plain_up);
+
+    // Undo: the look, then the agent's step.
+    h.state_mut().state.undo();
+    common::until_shown(&mut h, &rs);
+    h.state_mut().state.undo();
+    common::until_shown(&mut h, &rs);
+    assert_eq!(common::last_drawn(&rs).map(|k| k.caps_rev), Some(0));
+    let (undone, _) = viewer_is_the_pairs_still(&mut h, &rs, &gpu, &f.clip, &pair, None);
+    undone.unwrap();
+    let (undone_capped, _) =
+        viewer_is_the_pairs_still(&mut h, &rs, &gpu, &f.clip, &pair, Some(&spec));
+    must_fail("the undone caps against the capped still", undone_capped);
+    h.state_mut().state.close_project();
+    h.state_mut().state.answer_confirm(false);
+    until(&mut h, "the close", |a| {
+        a.state.reframe.doc.is_none() && !a.state.reframe.saving()
+    });
+    finish(h);
+
+    // The PNG moved away after the save: the notice, the nadir uncapped.
+    let moved = f.dir.join("logos").join("moved.png");
+    elsewhere(|| std::fs::rename(&logo, &moved).unwrap());
+    let (rs, mut h) = open(&gpu, &f.project);
+    common::until_stitched(&mut h);
+    until(&mut h, "the caps job's answer", |a| {
+        !spherecut_app::caps::pending(&a.state)
+            && a.state.notices.get(&NoticeKind::CapPatch).is_some()
+    });
+    common::until_shown(&mut h, &rs);
+    let words = notice(&h, NoticeKind::CapPatch).expect("the CapPatch notice");
+    assert!(
+        words.contains("nadir") && !words.contains("zenith"),
+        "{words}"
+    );
+    let (gone, _) = viewer_is_the_pairs_still(&mut h, &rs, &gpu, &f.clip, &pair, None);
+    gone.unwrap();
+    finish(h);
+    eprintln!(
+        "an_agents_patch_on_a_camera_pair_shows_in_the_window_end_to_end: {:.3} s",
+        began.elapsed().as_secs_f64()
+    );
 }
