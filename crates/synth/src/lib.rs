@@ -55,15 +55,23 @@ pub enum Pattern {
     /// with a dark disc about +Y, each [`TRIPOD_DISC_DEG`] across from its
     /// pole. Static: it is the same at every frame.
     Tripod,
+    /// [`Pattern::Tripod`] with its ground and sky each in six coloured
+    /// sectors of azimuth about their own pole ([`SECTOR_COLORS`], each
+    /// [`SECTOR_DEG`] wide), its dark discs kept: a ring that varies with
+    /// azimuth, so that a cap's fill that draws the ring at another
+    /// azimuth (turned by 180° or mirrored) shows it (the D76 review's
+    /// first finding). Static.
+    Sectors,
 }
 
 impl Pattern {
-    pub const ALL: [Pattern; 5] = [
+    pub const ALL: [Pattern; 6] = [
         Pattern::Grid,
         Pattern::HighFrequency,
         Pattern::Seam,
         Pattern::SeamLines,
         Pattern::Tripod,
+        Pattern::Sectors,
     ];
 
     pub fn name(self) -> &'static str {
@@ -73,6 +81,7 @@ impl Pattern {
             Pattern::Seam => "seam",
             Pattern::SeamLines => "seamlines",
             Pattern::Tripod => "tripod",
+            Pattern::Sectors => "sectors",
         }
     }
 }
@@ -407,7 +416,37 @@ pub fn color(pattern: Pattern, d: DVec3, frame: u32) -> Rgb {
             }
         }
         Pattern::Tripod => tripod_color(d, [true, true]),
+        Pattern::Sectors => sectors_color(d),
     }
+}
+
+/// [`Pattern::Sectors`]' colours, by sector of azimuth φ from 0°, φ as
+/// the caps take it about each pole (`atan2(z, x)` below the horizon,
+/// `atan2(−z, x)` above): no two alike, nor any sector like the one
+/// opposite it or its mirror's (φ → −φ), by at least 0.25 on a channel.
+pub const SECTOR_COLORS: [Rgb; 6] = [
+    [0.60, 0.30, 0.25],
+    [0.55, 0.55, 0.20],
+    [0.25, 0.55, 0.30],
+    [0.25, 0.50, 0.60],
+    [0.30, 0.30, 0.65],
+    [0.60, 0.30, 0.55],
+];
+
+/// How wide each of [`Pattern::Sectors`]' sectors is, in degrees.
+pub const SECTOR_DEG: f64 = 60.0;
+
+/// [`Pattern::Sectors`] at the unit direction `d`: [`Pattern::Tripod`]'s
+/// dark disc within [`TRIPOD_DISC_DEG`] of either pole, and elsewhere its
+/// sector's colour.
+fn sectors_color(d: DVec3) -> Rgb {
+    let alpha = deg(d.x.hypot(d.z).atan2(d.y.abs()));
+    if alpha < TRIPOD_DISC_DEG {
+        return tripod_color(d, [true, true]);
+    }
+    let z = if d.y < 0.0 { d.z } else { -d.z };
+    let phi = deg(z.atan2(d.x)).rem_euclid(360.0);
+    SECTOR_COLORS[((phi / SECTOR_DEG) as usize).min(SECTOR_COLORS.len() - 1)]
 }
 
 /// [`Pattern::Tripod`] at the unit direction `d`, with its dark discs

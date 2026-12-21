@@ -27,8 +27,8 @@ use spherecut_render::{
 };
 use spherecut_synth::rung::{self, LensFrame, far};
 use spherecut_synth::{
-    Pattern, RgbImage, capped_color, capped_uv, color, glyph_layout, glyph_rgba, render_equirect,
-    render_view_with,
+    Pattern, RgbImage, SECTOR_COLORS, SECTOR_DEG, capped_color, capped_uv, color, glyph_layout,
+    glyph_rgba, render_equirect, render_view_with,
 };
 use spherecut_testkit::control::{above, must_fail};
 use spherecut_testkit::{bench, bless, tier2};
@@ -370,6 +370,149 @@ fn a_caps_patch_is_never_sampled_across_its_u_edge() {
         "the coloured columns drawn alike",
         right.iter().all(|&same| same),
     );
+}
+
+/// The D76 review's first finding: a fill draws the ring at its own
+/// azimuth. On synth's sectors scene (the tripod's discs, its ground and
+/// sky each in six coloured sectors), with a fill at each pole as the
+/// rows draw it, through both entry points on lavapipe and in the CPU
+/// reference: in the middle 30° of each sector, the mean display colour
+/// of the pixels just inside the cap's edge (α from α_cap − edge − 1.5°
+/// to α_cap − edge − 0.5°, where the fill alone shows) is synth's colour
+/// of the ring at the sector's middle azimuth, within
+/// [`SECTOR_MARGIN`] on every channel.
+///
+/// Controls: the same means held to the ring at φ + 180°, and to the
+/// ring mirrored (at −φ), fail.
+#[test]
+fn a_fill_draws_the_ring_at_its_own_azimuth() {
+    let gpu = gpu();
+    static PAIR: OnceLock<[LensFrame; 2]> = OnceLock::new();
+    static FRAME: OnceLock<Frame> = OnceLock::new();
+    let pair = both(PAIR.get_or_init(|| rung::pair(Pattern::Sectors)));
+    let equirect = FRAME.get_or_init(|| {
+        let img = render_equirect(Pattern::Sectors, 1024, 512, 0, 2);
+        frame(&img, Kind::Nv12, limited709(), 0)
+    });
+    let mut renderer = StillRenderer::new(gpu);
+    let opts = StillOptions::default();
+    // Each picture's display RGB, by pole, then entry point, GPU and CPU.
+    let mut pictures: Vec<(String, usize, Vec<f64>)> = Vec::new();
+    for pole in 0..2 {
+        let caps = fill_at(pole, RING_DEG, EDGE_DEG);
+        let spec = spec_of(&caps);
+        let (view, size) = whole_view(POLE_VIEW[pole]);
+        renderer.set_caps(gpu, Some(&spec)).unwrap();
+        let lenses = pair.map(|frame| spherecut_render::LensFrame {
+            frame,
+            from: PlaneSource::Bytes,
+        });
+        let source = SourceFrames::Pair {
+            lenses,
+            rig: &x5().rig,
+            gains: UNIT,
+        };
+        let rig = renderer
+            .render_blurred(gpu, source, std::slice::from_ref(&view), size, &opts)
+            .unwrap();
+        let flat = renderer.render(gpu, equirect, &view, size, &opts).unwrap();
+        renderer.set_caps(gpu, None).unwrap();
+        let caps_ref = CapsRef::new(&caps, &spec);
+        let rig_cpu = reference::render_rig_caps_of(
+            &ready(pair),
+            &x5().rig,
+            UNIT,
+            &view,
+            size,
+            &RigOptions::default(),
+            Some(&caps_ref),
+        )
+        .unwrap();
+        let flat_cpu = reference::render_caps(
+            equirect,
+            &view,
+            size,
+            &reference::Options {
+                level0: false,
+                placement: Placement::FULL,
+            },
+            Some(&caps_ref),
+        )
+        .unwrap();
+        let name = POLE_NAME[pole];
+        pictures.push((format!("{name} fs_rig"), pole, unit(&rig)));
+        pictures.push((format!("{name} fs_project_caps"), pole, unit(&flat)));
+        pictures.push((format!("{name} rig reference"), pole, rig_cpu.data));
+        pictures.push((format!("{name} equirect reference"), pole, flat_cpu.data));
+    }
+    // Whether every picture's fill, sector by sector, is the ring at the
+    // azimuth `at` maps the sector's middle to.
+    let holds = |at: &dyn Fn(f64) -> f64| -> Result<(), String> {
+        let (mut wrong, mut worst) = (Vec::new(), 0.0f64);
+        for (name, pole, rgb) in &pictures {
+            for (sector, mean) in fill_by_sector(*pole, rgb).into_iter().enumerate() {
+                let middle = SECTOR_DEG * (sector as f64 + 0.5);
+                let ring = color(
+                    Pattern::Sectors,
+                    at_pole(*pole, CAP_DEG + RING_DEG, at(middle)),
+                    0,
+                );
+                let off = (0..3)
+                    .map(|c| (mean[c] - ring[c]).abs())
+                    .fold(0.0, f64::max);
+                worst = worst.max(off);
+                if off > SECTOR_MARGIN {
+                    wrong.push(format!("{name} sector {sector}: {off:.3}"));
+                }
+            }
+        }
+        eprintln!("the fills' means against the ring: at most {worst:.3} off");
+        if wrong.is_empty() {
+            Ok(())
+        } else {
+            Err(wrong.join("; "))
+        }
+    };
+    holds(&|phi| phi).unwrap();
+    must_fail("the ring at φ + 180°", holds(&|phi| phi + 180.0));
+    must_fail("the ring mirrored", holds(&|phi| -phi));
+}
+
+/// How far a fill's mean colour in a sector's middle may be from synth's
+/// ring there, on any display channel: the sectors differ from their
+/// opposite and their mirror by at least 0.25.
+const SECTOR_MARGIN: f64 = 0.05;
+
+/// The mean display RGB of `rgb`, pole `pole`'s view, in each of synth's
+/// sectors' middle 30° of azimuth, over the pixels from α_cap − edge −
+/// 1.5° to α_cap − edge − 0.5°, where the fill alone shows.
+fn fill_by_sector(pole: usize, rgb: &[f64]) -> Vec<[f64; 3]> {
+    let n = SECTOR_COLORS.len();
+    let mut sum = vec![[0.0f64; 4]; n];
+    let (from, to) = (CAP_DEG - EDGE_DEG - 1.5, CAP_DEG - EDGE_DEG - 0.5);
+    for (&d, px) in dirs(POLE_VIEW[pole]).iter().zip(rgb.chunks(3)) {
+        let (alpha, phi) = polar(pole, d);
+        if alpha < from || alpha > to {
+            continue;
+        }
+        let phi = phi.rem_euclid(360.0);
+        let sector = ((phi / SECTOR_DEG) as usize).min(n - 1);
+        let middle = SECTOR_DEG * (sector as f64 + 0.5);
+        if (phi - middle).abs() > 15.0 {
+            continue;
+        }
+        let cell = &mut sum[sector];
+        for c in 0..3 {
+            cell[c] += px[c];
+        }
+        cell[3] += 1.0;
+    }
+    sum.iter()
+        .map(|s| {
+            assert!(s[3] >= 20.0, "{} pixels in a sector's middle", s[3]);
+            [s[0] / s[3], s[1] / s[3], s[2] / s[3]]
+        })
+        .collect()
 }
 
 #[test]
