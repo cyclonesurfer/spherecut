@@ -41,9 +41,13 @@ const FRAME: Duration = Duration::from_micros(16_667);
 /// The longest a condition is waited on.
 const WAIT: Duration = Duration::from_secs(20);
 
-/// The binary's budget, in seconds. It is printed against, never
+/// The binary's budget, in seconds: the largest of three runs of the
+/// binary alone (real 4.22, 4.21 and 4.82 s; user 6.0 to 6.2 s, on
+/// lavapipe, 4 cores, another unit's tests running beside it), plus 20 %,
+/// rounded up, as tests/never_blocks_profile.rs's is set. It opens two
+/// windows, the control's and the test's. It is printed against, never
 /// enforced.
-const BUDGET_S: f64 = 4.6;
+const BUDGET_S: f64 = 5.8;
 
 /// The test's clock, which prints as it ends how long it took, against
 /// [`BUDGET_S`]: the binary's one test, its time is the binary's.

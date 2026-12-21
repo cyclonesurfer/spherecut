@@ -43,9 +43,14 @@ use spherecut_sphere::rig::Rig;
 use spherecut_synth::glyph_rgba;
 use spherecut_testkit::control::must_fail;
 
-/// The binary's budget, in seconds: [`BUDGET_S`]'s doc at the tip says
-/// how it was set. It is printed against, never enforced.
-const BUDGET_S: f64 = 12.0;
+/// The binary's budget, in seconds: the largest of three runs of the
+/// binary alone, its four windows side by side (real 6.97, 5.92 and
+/// 5.19 s; user 11.8 to 12.6 s, on lavapipe, 4 cores, another unit's
+/// tests running beside it at times), plus 20 %, rounded up.
+/// M3.20's design put the window's share at about 4.5 to 5.5 s with two
+/// windows; this binary opens four, one a test. It is printed against,
+/// never enforced.
+const BUDGET_S: f64 = 8.4;
 
 /// When the binary's first test began.
 static BEGAN: OnceLock<Instant> = OnceLock::new();
