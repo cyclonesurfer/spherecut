@@ -36,6 +36,7 @@
 //! second.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -51,14 +52,16 @@ use spherecut_core::TimeSpec;
 use spherecut_core::cancel::StopSource;
 use spherecut_core::project::file::{self, FileError, MediaStatus};
 use spherecut_core::project::{
-    AudioChoice, Codec, Edit, EncoderChoice, Media, Orientation, Output, Project, Quality, Source,
+    AudioChoice, Cap, CapMode, Codec, Edit, EncoderChoice, Fingerprint, Media, Orientation, Output,
+    Project, Quality, Source,
 };
 use spherecut_core::time::Time;
 use spherecut_export::source::{Refusal, refusal};
 use spherecut_export::{Decoder, Export, ExportError, ExportJob, Preset, Progress, Report};
 use spherecut_media::probe::{ProbeReport, probe};
 use spherecut_media::project::{Superseded, superseded_by_table};
-use spherecut_render::{AdapterChoice, Gpu};
+use spherecut_render::caps::{CapsSpec, PatchError, Pole};
+use spherecut_render::{AdapterChoice, Gpu, RenderError};
 use spherecut_sphere::rig::Status;
 
 use crate::{DOCUMENT_STARTED, PANICKED, emit, frame, interrupt, print_json, to_stderr};
@@ -269,6 +272,10 @@ fn render(args: &RenderArgs, warnings: &mut Vec<Warning>) -> Result<RenderResult
         }
         Err(e) => tracing::debug!("{} didn't probe: {e}", m.path.display()),
     }
+
+    // The caps' patches, by the media rule; the export reads them again
+    // on its own thread.
+    patches(&mut project, "exporting", warnings)?;
 
     // Step 4.
     let range = changes(&mut project, args)?;
@@ -541,6 +548,128 @@ pub(crate) fn media<'p>(
             Ok(m)
         }
     }
+}
+
+/// Step 3's look at the clip's media's cap patch PNGs (M3.20), by the
+/// CLI's media rule, after [`media`]: each patched pole's file looked at
+/// as `file::media_status` looks at a media's (its size, then its first
+/// MiB). A missing one fails `media_offline`; a changed one is the
+/// `media_changed` warning, said as [`media`] says it, and `project`, the
+/// run's own copy, takes the file's present fingerprint through
+/// `set_caps`, so that the export and the frame draw the PNG as it now
+/// is. Then the caps are loaded on the run's thread: a PNG that won't
+/// load (not a whole PNG, past a patch's limits, or changed while it was
+/// read) fails `invalid_input`, the code of a picture the renderer can't
+/// use, and one gone since the look `media_offline`. `None` for a media
+/// with no caps. No error quotes a byte of the file.
+pub(crate) fn patches(
+    project: &mut Project,
+    doing: &str,
+    warnings: &mut Vec<Warning>,
+) -> Result<Option<Arc<CapsSpec>>, Failure> {
+    let id = project.the_clip().media;
+    let Some(m) = project.media_by_id(id) else {
+        return Err(failure(
+            codes::INVALID_PROJECT,
+            format!("the clip's media {} isn't in the project", id.0),
+        ));
+    };
+    if m.caps.nadir.is_none() && m.caps.zenith.is_none() {
+        return Ok(None);
+    }
+    let offline = |pole: Pole, path: &Path| {
+        about(
+            failure(
+                codes::MEDIA_OFFLINE,
+                format!(
+                    "the project's media {id}'s {} patch {} isn't there",
+                    pole.name(),
+                    path.display()
+                ),
+            ),
+            path,
+        )
+    };
+    let mut caps = m.caps.clone();
+    let mut changed = false;
+    for pole in Pole::ALL {
+        let cap = match pole {
+            Pole::Nadir => caps.nadir.as_deref_mut(),
+            Pole::Zenith => caps.zenith.as_deref_mut(),
+        };
+        let Some(Cap {
+            mode: CapMode::Patch { path, fingerprint },
+            ..
+        }) = cap
+        else {
+            continue;
+        };
+        let Some(why) = patch_status(path, fingerprint).map_err(|()| offline(pole, path))? else {
+            continue;
+        };
+        let message = format!(
+            "{} isn't the file the project's cap was set with ({why}); {doing} it anyway",
+            path.display()
+        );
+        tracing::warn!("{message}");
+        warnings.push(Warning::new(codes::warnings::MEDIA_CHANGED, message));
+        *fingerprint = Fingerprint {
+            bytes: std::fs::metadata(&*path)
+                .map_err(|_| offline(pole, path))?
+                .len(),
+            head: file::head_hash(path).map_err(|_| offline(pole, path))?,
+        };
+        changed = true;
+    }
+    if changed {
+        project
+            .apply(&[Edit::SetCaps {
+                media: id,
+                caps: caps.clone(),
+            }])
+            .map_err(|e| failure(codes::INTERNAL, format!("the caps' fingerprints: {e}")))?;
+    }
+    let spec = CapsSpec::load(&caps, |_, path| path.to_owned()).map_err(|(pole, e)| {
+        let path = match pole.of(&caps).map(|c| &c.mode) {
+            Some(CapMode::Patch { path, .. }) => path.clone(),
+            _ => PathBuf::new(),
+        };
+        match e {
+            PatchError::Unreadable(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                offline(pole, &path)
+            }
+            e => {
+                // A picture the renderer can't use: render's own code.
+                let mut f = still::render_error(RenderError::Invalid(String::new()));
+                f.message = format!(
+                    "the project's media {id}'s {} patch {} can't be drawn: {e}",
+                    pole.name(),
+                    path.display()
+                );
+                about(f, &path)
+            }
+        }
+    })?;
+    Ok(Some(Arc::new(spec)))
+}
+
+/// Whether the patch at `path` is the file `fingerprint` was taken of, as
+/// `file::media_status` judges a media: `Err` where it isn't there,
+/// `Some` of why it changed, `None` where it is the same.
+fn patch_status(path: &Path, fingerprint: &Fingerprint) -> Result<Option<String>, ()> {
+    let meta = std::fs::metadata(path).map_err(|_| ())?;
+    if meta.len() != fingerprint.bytes {
+        return Ok(Some(format!(
+            "its size is {} bytes, not {}",
+            meta.len(),
+            fingerprint.bytes
+        )));
+    }
+    Ok(match file::head_hash(path) {
+        Err(e) => Some(format!("it can't be read: {e}")),
+        Ok(h) if h != fingerprint.head => Some("its first MiB is different".into()),
+        Ok(_) => None,
+    })
 }
 
 /// The export's refusal of the media `m`, whose file `report` probed

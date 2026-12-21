@@ -80,6 +80,7 @@ use spherecut_media::camera::status_word;
 use spherecut_media::detect::Layout;
 use spherecut_media::motion::{self, MotionError, Stabilizer};
 use spherecut_media::probe::{ProbeReport, codes as probe_codes};
+use spherecut_render::caps::CapsSpec;
 use spherecut_render::output::{frame_views, view_at};
 use spherecut_render::project::OutKind;
 use spherecut_render::reference::{RigDebug, RigOptions};
@@ -984,6 +985,7 @@ impl FrameArgs {
             media: None,
             asked: None,
             stab: None,
+            caps: None,
         })
     }
 
@@ -1034,6 +1036,10 @@ struct Shot {
     /// applied; `--stabilize`'s is read once the pair opens
     /// ([`Job::file_stab`]).
     stab: Option<Arc<Stabilizer>>,
+    /// With `--project`, the clip's media's caps, their PNGs read on the
+    /// run's thread by the media rule ([`render::patches`]); `None` for a
+    /// media with none, and for a file (M3.20).
+    caps: Option<Arc<CapsSpec>>,
 }
 
 /// Step 4 with `--project`: the project at `path` and its media, loaded
@@ -1046,8 +1052,14 @@ fn project_shot(
     path: &Path,
     warnings: &mut Vec<Warning>,
 ) -> Result<Shot, Failure> {
-    let project = file::load(path).map_err(|e| render::project_error(path, &e))?;
-    let media = render::media(&project, "rendering", warnings)?;
+    let mut project = file::load(path).map_err(|e| render::project_error(path, &e))?;
+    let id = render::media(&project, "rendering", warnings)?.id;
+    // The caps' patches on the run's thread, by the media rule: the run's
+    // copy takes a changed PNG's present fingerprint.
+    let caps = render::patches(&mut project, "rendering", warnings)?;
+    let media = project
+        .media_by_id(id)
+        .ok_or_else(|| failure(codes::INTERNAL, "the clip's media went"))?;
     // The media's block, as the export applies it: what can't be applied
     // is a warning, and the frame is drawn as at Off.
     let applied = spherecut_export::stabilize::applied(media);
@@ -1107,6 +1119,7 @@ fn project_shot(
         media: Some(media.clone()),
         asked: Some((clip.source, sequence.rate, args.when())),
         stab: applied.stab,
+        caps,
     })
 }
 
@@ -1559,6 +1572,9 @@ impl Job {
 
         // Step 6.
         let mut still = Still::open(src, &probed, gpu.as_ref(), &opts, &stop, &mut self.warnings)?;
+        if let Some(m) = &shot.media {
+            still.set_caps(&m.caps, shot.caps.clone());
+        }
         stop.go_on()?;
 
         // Step 7.
@@ -1771,6 +1787,9 @@ impl Job {
             PairUnopened::Refused(r) => render::refused(src.name, &r),
             PairUnopened::Failed(f) => f,
         })?;
+        if let Some(m) = &shot.media {
+            pair.set_caps(&m.caps, shot.caps.clone());
+        }
         // The sequence's frames end where the pair does, as the export's.
         if let Some(asked) = shot.asked {
             let end = spherecut_export::plan::pair_end([pair.lens(0).info(), pair.lens(1).info()]);

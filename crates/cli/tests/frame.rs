@@ -3125,26 +3125,439 @@ fn frame_stabilize_on_a_file_without_imu_is_no_imu() {
     assert!(!out.exists());
 }
 
+// ---------------------------------------------------------------------
+// A capped project (M3.20): frame --project and render by the CLI's
+// media rule.
+
+/// A glyph patch PNG `side` pixels a side, as synth draws the glyph.
+fn glyph_png(side: u32) -> Vec<u8> {
+    spherecut_render::caps::patch_png(side, side, &spherecut_synth::glyph_rgba(side)).unwrap()
+}
+
+/// The fingerprint of the file at `path` as core takes it.
+fn fingerprint_at(path: &Path) -> spherecut_core::project::Fingerprint {
+    spherecut_core::project::Fingerprint {
+        bytes: std::fs::metadata(path).unwrap().len(),
+        head: spherecut_core::project::file::head_hash(path).unwrap(),
+    }
+}
+
+/// Caps of a nadir patch at `png`, set with `png`'s present fingerprint,
+/// turned 20°, and a zenith fill; or no caps.
+fn caps_of(png: Option<&Path>) -> spherecut_core::project::Caps {
+    use spherecut_core::project::{Cap, CapMode, Caps};
+    let Some(png) = png else {
+        return Caps::default();
+    };
+    Caps {
+        nadir: Some(Box::new(Cap {
+            mode: CapMode::Patch {
+                path: png.to_path_buf(),
+                fingerprint: fingerprint_at(png),
+            },
+            cap_deg: 30.0,
+            edge_deg: 2.0,
+            rotation_deg: 20.0,
+        })),
+        zenith: Some(Box::new(Cap {
+            mode: CapMode::Fill { ring_deg: 2.0 },
+            cap_deg: 15.0,
+            edge_deg: 1.0,
+            rotation_deg: 0.0,
+        })),
+    }
+}
+
+/// A project of the equirect `clip` saved at `dir/name`: the camera
+/// straight down at the nadir through 90°, a 1080² flat frame, H.264 in
+/// software at the high preset, no audio, with `caps`.
+fn capped_project(
+    dir: &Path,
+    name: &str,
+    clip: &Path,
+    caps: spherecut_core::project::Caps,
+) -> PathBuf {
+    use spherecut_core::project::*;
+    let dec = FfmpegBackend::new()
+        .open_video(clip, &VideoRequest::default())
+        .unwrap();
+    let info = dec.info();
+    let media = Media {
+        id: MediaId::NEW,
+        path: clip.to_path_buf(),
+        fingerprint: fingerprint_at(clip),
+        video: MediaVideo {
+            stream: info.index as u32,
+            width: info.size.0,
+            height: info.size.1,
+            rate: info.frame_rate().unwrap(),
+            duration: info.duration.unwrap(),
+        },
+        source: Source::default(),
+        caps: Caps::default(),
+        stabilize: Stabilize::default(),
+    };
+    let view = InitialView {
+        orientation: Orientation::from_ypr(Ypr::from_degrees(0.0, -90.0, 0.0)).unwrap(),
+        fov_deg: 90.0,
+        projection: Projection::Rectilinear,
+    };
+    let mut p = Project::untitled(media, view).unwrap();
+    let (sequence, id) = (p.the_sequence().id, p.media()[0].id);
+    p.apply(&[
+        Edit::SetOutput {
+            sequence,
+            output: Output::Flat {
+                aspect: Aspect::Square,
+                short_side: 1080,
+            },
+        },
+        Edit::SetExport {
+            sequence,
+            export: ExportSettings {
+                codec: spherecut_core::project::Codec::H264,
+                quality: Quality::High,
+                encoder: EncoderChoice::Software,
+                audio: AudioChoice::None,
+                motion_blur: false,
+            },
+        },
+        Edit::SetCaps { media: id, caps },
+    ])
+    .unwrap();
+    let path = dir.join(name);
+    file::save(&p, &path).unwrap();
+    path
+}
+
+/// A capped project's folder: a 1024 × 512 equirect grid of 3 frames,
+/// its nadir patch a 64² glyph PNG at `logo.png`, and the project
+/// `p.spherecut`.
+struct CappedCli {
+    dir: TempDir,
+    clip: PathBuf,
+    logo: PathBuf,
+    project: PathBuf,
+}
+
+impl CappedCli {
+    fn new(name: &str) -> CappedCli {
+        let dir = TempDir::new(name);
+        let clip = media::write(
+            &Spec {
+                name: "grid".into(),
+                pattern: Pattern::Grid,
+                width: 1024,
+                height: 512,
+                frames: 3,
+                spherical: true,
+                ..Spec::default()
+            },
+            &dir,
+        )
+        .unwrap();
+        let logo = dir.join("logo.png");
+        std::fs::write(&logo, glyph_png(64)).unwrap();
+        let project = capped_project(&dir, "p.spherecut", &clip, caps_of(Some(&logo)));
+        CappedCli {
+            dir,
+            clip,
+            logo,
+            project,
+        }
+    }
+}
+
+/// `spherecut frame --project P -o OUT --json` on lavapipe, decoding in
+/// software, at the sequence's frame 1.
+fn frame_project(project: &Path, out: &Path) -> Ran {
+    let out = spherecut()
+        .arg("frame")
+        .arg("--project")
+        .arg(project)
+        .arg("-o")
+        .arg(out)
+        .args([
+            "--frame",
+            "1",
+            "--json",
+            "--adapter",
+            "cpu",
+            "--decoder",
+            "software",
+        ])
+        .output()
+        .unwrap();
+    Ran {
+        status: out.status.code(),
+        doc: document(&out.stdout),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    }
+}
+
+/// `spherecut render P -o OUT --json` on lavapipe, decoding in software:
+/// its last line as the document.
+fn render_project(project: &Path, out: &Path) -> Ran {
+    let out = spherecut()
+        .arg("render")
+        .arg(project)
+        .arg("-o")
+        .arg(out)
+        .args(["--json", "--adapter", "cpu", "--decoder", "software"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let last = text.lines().last().unwrap_or("null");
+    Ran {
+        status: out.status.code(),
+        doc: serde_json::from_str(last).unwrap_or_else(|e| panic!("{e}: {text:?}")),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    }
+}
+
+/// Whether `ran` failed with exit 1 and `code`, about `path`, quoting
+/// none of `quote`.
+fn failed_as(ran: &Ran, code: &str, path: &Path, quote: &str) -> Result<String, String> {
+    let e = &ran.doc["error"];
+    let message = e["message"].as_str().unwrap_or("").to_owned();
+    if ran.status == Some(1)
+        && ran.code() == code
+        && e["path"] == path.to_str().unwrap()
+        && !message.contains(quote)
+    {
+        Ok(message)
+    } else {
+        Err(format!("{:?} {} / {}", ran.status, ran.doc, ran.stderr))
+    }
+}
+
+/// The 8-bit luma of the PNG at `path` as the export's YUV pass makes it
+/// (BT.709, limited range), in unit scale.
+fn png_luma(path: &Path) -> Vec<f64> {
+    let image = load(path);
+    let Pixels::Rgb8(rgb) = &image.pixels else {
+        panic!("an 8-bit PNG");
+    };
+    rgb.chunks(3)
+        .map(|c| {
+            let [r, g, b] = [c[0], c[1], c[2]].map(|v| f64::from(v) / 255.0);
+            (16.0 + 219.0 * (0.2126 * r + 0.7152 * g + 0.0722 * b)) / 255.0
+        })
+        .collect()
+}
+
+/// The luma of frame `n` of the 8-bit `video`, in unit scale.
+fn video_luma(video: &Path, n: usize) -> Vec<f64> {
+    let mut dec = FfmpegBackend::new()
+        .open_video(video, &VideoRequest::default())
+        .unwrap();
+    let mut at = 0;
+    loop {
+        match dec.next_frame(&StopToken::never()).unwrap() {
+            NextFrame::Frame(f) if at == n => {
+                let p = f.plane(0).unwrap();
+                let (w, h) = (p.width as usize, p.height as usize);
+                return (0..h)
+                    .flat_map(|y| p.bytes[y * p.stride..][..w].iter())
+                    .map(|&v| f64::from(v) / 255.0)
+                    .collect();
+            }
+            NextFrame::Frame(_) => at += 1,
+            other => panic!("no frame {n}: {other:?}"),
+        }
+    }
+}
+
+/// PSNR of two unit-scale planes, in dB.
+fn psnr_db(a: &[f64], b: &[f64]) -> f64 {
+    assert_eq!(a.len(), b.len());
+    let mse = a.iter().zip(b).map(|(p, q)| (p - q).powi(2)).sum::<f64>() / a.len() as f64;
+    -10.0 * mse.log10()
+}
+
+/// `frame --project` of a capped project is the frame `render` exports,
+/// within the codec's floor (the promise of `project_shot`'s doc):
+/// frame 1's luma against the export's frame 1, at least 45 dB.
+///
+/// Control: the same project with its caps off misses the export's
+/// frame by more than 10 dB, its cap's pixels being the source's.
 #[test]
-#[ignore = "M3.20 unit (c)"]
 fn frame_of_a_capped_project_is_the_exports_frame() {
-    todo!()
+    let c = CappedCli::new("capped-frame");
+    let out = c.dir.join("out.mp4");
+    let r = render_project(&c.project, &out);
+    assert_eq!(r.status, Some(0), "{} / {}", r.doc, r.stderr);
+    let exported = video_luma(&out, 1);
+    let still = c.dir.join("f1.png");
+    frame_project(&c.project, &still).ok();
+    let db = psnr_db(&png_luma(&still), &exported);
+    let bare = capped_project(&c.dir, "bare.spherecut", &c.clip, caps_of(None));
+    let bare_still = c.dir.join("bare.png");
+    frame_project(&bare, &bare_still).ok();
+    let off = psnr_db(&png_luma(&bare_still), &exported);
+    eprintln!("the capped frame and the export's: {db:.2} dB; caps off: {off:.2} dB");
+    let holds = |db: f64| if db >= 45.0 { Ok(db) } else { Err(db) };
+    holds(db).unwrap();
+    must_fail("the frame with its caps off", holds(off));
+    assert!(off < db - 10.0, "{off:.2} dB against {db:.2}");
 }
 
+/// A cap's patch PNG gone refuses `frame --project` and `render` alike
+/// before any frame: `media_offline`, exit 1, the patch's words, `path`
+/// the patch's, and no output written.
+///
+/// Control: the patch present, both succeed.
 #[test]
-#[ignore = "M3.20 unit (c)"]
 fn a_missing_patch_refuses_frame_and_render_before_any_frame() {
-    todo!()
+    let c = CappedCli::new("capped-missing");
+    let (still, out) = (c.dir.join("f.png"), c.dir.join("out.mp4"));
+    let offline = |ran: &Ran| {
+        failed_as(ran, "media_offline", &c.logo, "\u{0}").map(|m| {
+            assert_eq!(
+                m,
+                format!(
+                    "the project's media 1's nadir patch {} isn't there",
+                    c.logo.display()
+                )
+            );
+        })
+    };
+    // Control: present.
+    must_fail(
+        "frame with its patch present",
+        offline(&frame_project(&c.project, &still)),
+    );
+    must_fail(
+        "render with its patch present",
+        offline(&render_project(&c.project, &out)),
+    );
+    std::fs::remove_file(&still).unwrap();
+    std::fs::remove_file(&out).unwrap();
+    std::fs::remove_file(&c.logo).unwrap();
+    offline(&frame_project(&c.project, &still)).unwrap();
+    offline(&render_project(&c.project, &out)).unwrap();
+    assert!(!still.exists() && !out.exists());
+    assert!(temp_files(&c.dir).is_empty(), "{:?}", temp_files(&c.dir));
 }
 
+/// A patch PNG replaced after the save: `frame --project` and `render`
+/// each succeed with one `media_changed` warning naming the patch, and
+/// draw the PNG as it now is: frame's picture is pixel for pixel the frame of a
+/// project set with the new PNG (its present fingerprint).
+///
+/// Controls: the frame of a project set with the old PNG differs from
+/// it; and the run's copy left at the stored fingerprint can't load the
+/// PNG (`NotTheFileSet`), so a run that didn't take the present one would
+/// have failed.
 #[test]
-#[ignore = "M3.20 unit (c)"]
 fn a_changed_patch_warns_and_renders_the_png_as_it_now_is() {
-    todo!()
+    let c = CappedCli::new("capped-changed");
+    let old = c.dir.join("old.png");
+    std::fs::copy(&c.logo, &old).unwrap();
+    let stored = spherecut_core::project::file::load(&c.project)
+        .unwrap()
+        .media()[0]
+        .caps
+        .clone();
+    // The new PNG: the glyph turned half a turn, of another size.
+    let mut turned = spherecut_synth::glyph_rgba(48);
+    turned.reverse();
+    let px: Vec<u8> = turned
+        .chunks(4)
+        .flat_map(|p| [p[3], p[2], p[1], p[0]])
+        .collect();
+    std::fs::write(
+        &c.logo,
+        spherecut_render::caps::patch_png(48, 48, &px).unwrap(),
+    )
+    .unwrap();
+    let warned = |ran: &Ran| {
+        assert_eq!(ran.status, Some(0), "{} / {}", ran.doc, ran.stderr);
+        let w = ran.doc["warnings"].as_array().unwrap();
+        let changed: Vec<&Value> = w.iter().filter(|w| w["code"] == "media_changed").collect();
+        assert_eq!(changed.len(), 1, "{}", ran.doc);
+        let m = changed[0]["message"].as_str().unwrap();
+        assert!(
+            m.starts_with(&format!(
+                "{} isn't the file the project's cap was set with (its size is",
+                c.logo.display()
+            )),
+            "{m}"
+        );
+    };
+    let still = c.dir.join("f.png");
+    let ran = frame_project(&c.project, &still);
+    warned(&ran);
+    warned(&render_project(&c.project, &c.dir.join("out.mp4")));
+    // The project as stored is unchanged by the run.
+    assert_eq!(
+        spherecut_core::project::file::load(&c.project)
+            .unwrap()
+            .media()[0]
+            .caps,
+        stored
+    );
+    let set_new = capped_project(&c.dir, "new.spherecut", &c.clip, caps_of(Some(&c.logo)));
+    let new_still = c.dir.join("new.png");
+    frame_project(&set_new, &new_still).ok();
+    let same = |a: &Path, b: &Path| {
+        if load(a).pixels == load(b).pixels {
+            Ok(())
+        } else {
+            Err("the frames differ")
+        }
+    };
+    same(&still, &new_still).unwrap();
+    // Controls.
+    let set_old = capped_project(&c.dir, "old.spherecut", &c.clip, caps_of(Some(&old)));
+    let old_still = c.dir.join("old-f.png");
+    frame_project(&set_old, &old_still).ok();
+    must_fail("the old PNG's frame", same(&still, &old_still));
+    let e = must_fail(
+        "the stored fingerprint loads the PNG as it now is",
+        spherecut_render::caps::CapsSpec::load(&stored, |_, p| p.to_owned()).map(drop),
+    );
+    assert!(
+        matches!(
+            e.1,
+            spherecut_render::caps::PatchError::NotTheFileSet { .. }
+        ),
+        "{e:?}"
+    );
 }
 
+/// A file of a PNG's name that isn't one, its size and first MiB in the
+/// fingerprint so only the decode fails: `frame --project` and `render`
+/// both fail `invalid_input` (a picture the renderer can't use, in
+/// `tests/contract.rs`' codes as they stand), exit 1, about the patch,
+/// quoting no byte of the file, and write nothing.
+///
+/// Control: the valid PNG: both succeed.
 #[test]
-#[ignore = "M3.20 unit (c)"]
 fn a_patch_that_wont_decode_refuses_frame_and_render_as_invalid_input() {
-    todo!()
+    let c = CappedCli::new("capped-undecodable");
+    let (still, out) = (c.dir.join("f.png"), c.dir.join("out.mp4"));
+    let invalid = |project: &Path| {
+        let f = frame_project(project, &still);
+        let r = render_project(project, &out);
+        let m = failed_as(&f, "invalid_input", &c.logo, "SECRET")?;
+        failed_as(&r, "invalid_input", &c.logo, "SECRET")?;
+        Ok::<String, String>(m)
+    };
+    // Control: the valid PNG.
+    must_fail("the valid PNG refused", invalid(&c.project));
+    std::fs::remove_file(&still).unwrap();
+    std::fs::remove_file(&out).unwrap();
+    std::fs::write(&c.logo, b"SECRETWORDS: no PNG at all, though named as one").unwrap();
+    let broken = capped_project(&c.dir, "broken.spherecut", &c.clip, caps_of(Some(&c.logo)));
+    let m = invalid(&broken).unwrap();
+    assert_eq!(
+        m,
+        format!(
+            "the project's media 1's nadir patch {} can't be drawn: it isn't a whole PNG",
+            c.logo.display()
+        )
+    );
+    assert!(!still.exists() && !out.exists());
+    assert!(temp_files(&c.dir).is_empty(), "{:?}", temp_files(&c.dir));
 }
