@@ -4126,3 +4126,52 @@ fn apply_profile_names_the_media_by_id_and_no_file_text() {
     assert_eq!(w.len(), 1, "{r}");
     free_of_markers(&r.to_string()).unwrap();
 }
+
+#[test]
+#[ignore = "M3.20 unit (c)"]
+fn set_caps_reads_a_patch_beneath_the_roots_and_fills_its_fingerprint() {
+    let _t = timed("set_caps_reads_a_patch_beneath_the_roots_and_fills_its_fingerprint");
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.20 unit (c)"]
+fn a_patch_outside_the_roots_is_refused() {
+    let _t = timed("a_patch_outside_the_roots_is_refused");
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.20 unit (c)"]
+fn set_caps_refuses_a_fifo_patch_without_blocking() {
+    let _t = timed("set_caps_refuses_a_fifo_patch_without_blocking");
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.20 unit (c)"]
+fn a_patch_no_render_can_show_is_refused_quoting_none_of_it() {
+    let _t = timed("a_patch_no_render_can_show_is_refused_quoting_none_of_it");
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.20 unit (c)"]
+fn a_given_fingerprint_that_differs_is_refused() {
+    let _t = timed("a_given_fingerprint_that_differs_is_refused");
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.20 unit (c)"]
+fn a_dry_run_refuses_a_bad_patch_as_the_edit_does() {
+    let _t = timed("a_dry_run_refuses_a_bad_patch_as_the_edit_does");
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.20 unit (c)"]
+fn undoing_a_patch_reads_no_file() {
+    let _t = timed("undoing_a_patch_reads_no_file");
+    todo!()
+}

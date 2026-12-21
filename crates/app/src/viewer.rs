@@ -92,6 +92,7 @@ impl ViewerSource {
             ViewerSource::Pair { lenses, rig } => SourceRef::Rig {
                 lenses: [&lenses[0], &lenses[1]],
                 rig,
+                caps: None,
             },
         }
     }

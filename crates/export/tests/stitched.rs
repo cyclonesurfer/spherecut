@@ -892,3 +892,10 @@ fn rung4_auto_twin_matches_its_zero_phase_track() {
         own.1 - cell.floor.1
     );
 }
+
+#[test]
+#[ignore = "M3.20 unit (c)"]
+fn rung4_a_capped_pair_matches_the_reference_rig() {
+    let _time = timed("rung4_a_capped_pair_matches_the_reference_rig");
+    todo!()
+}

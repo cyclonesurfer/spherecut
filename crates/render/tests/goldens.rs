@@ -79,6 +79,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "caps/rows.rs"]
+mod caps;
 mod common;
 #[path = "dfish/seam.rs"]
 mod dfish_seam;
@@ -4697,6 +4699,12 @@ fn run_dfish(gpu: &Gpu, mode: Mode) -> Vec<String> {
         failed.extend(run.failures);
     }
     failed
+}
+
+#[test]
+#[ignore = "M3.20 unit (a)"]
+fn every_row_list_runs_on_odin() {
+    todo!()
 }
 
 /// Every CPU check's PSNR on the RX 7600 (RADV NAVI33, Mesa 26.2.5) at

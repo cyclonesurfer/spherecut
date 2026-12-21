@@ -1602,7 +1602,11 @@ fn record_refuses_a_rig_packed_for_other_slots() {
         let mut enc = gpu()
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        let source = SourceRef::Rig { lenses, rig };
+        let source = SourceRef::Rig {
+            lenses,
+            rig,
+            caps: None,
+        };
         [
             projector.record(
                 &mut enc,

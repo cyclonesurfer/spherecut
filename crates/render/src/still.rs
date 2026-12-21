@@ -8,6 +8,7 @@ use spherecut_core::video::VideoPlanes;
 use spherecut_sphere::rig::Rig;
 
 use crate::blur::Blur;
+use crate::caps::CapsSpec;
 use crate::color::Placement;
 use crate::encode::Encoder;
 use crate::error::RenderError;
@@ -318,6 +319,18 @@ impl StillRenderer {
         self.pacing.copy_bytes = (copy_bytes & !3).max(wgpu::COPY_BUFFER_ALIGNMENT);
     }
 
+    /// Sets the caps the renders after it draw (M3 plan 18.3, D76): `None`
+    /// draws none, as a fresh renderer does; `Some` draws a lens pair's caps
+    /// through `fs_rig`'s cap step and an equirect frame's through
+    /// `fs_project_caps`, from a [`MediaCaps`](crate::caps::MediaCaps) made
+    /// on `gpu` here and kept until the next call, remade only when the
+    /// spec's key changes. A flat render ([`StillOptions::flat`]) draws no
+    /// caps, being the picture as coded.
+    #[expect(unused_variables, reason = "M3.20 unit (a) writes the body")]
+    pub fn set_caps(&mut self, gpu: &Gpu, caps: Option<&CapsSpec>) -> Result<(), RenderError> {
+        todo!("M3.20 unit (a)")
+    }
+
     /// How long the last [`render_yuv`](Self::render_yuv) took to copy
     /// its planes back once the GPU had drawn them: the rest of the call
     /// is the upload and the draw.
@@ -597,6 +610,7 @@ impl StillRenderer {
                 SourceRef::Rig {
                     lenses: [a, b],
                     rig,
+                    caps: None,
                 }
             }
             (SourceFrames::Pair { .. }, None) => unreachable!("a pair's rig is packed"),

@@ -7,11 +7,15 @@
 pub const COMMON_WGSL: &str = include_str!("shaders/common.wgsl");
 /// The projection pass, `shaders/common.wgsl` then `shaders/project.wgsl`,
 /// then a lens pair's stitch and strips, `shaders/rig.wgsl`, which use
-/// `project.wgsl`'s functions.
+/// `project.wgsl`'s functions, then the caps' entry point,
+/// `shaders/caps.wgsl`, which declares no module-scope var of its own (the
+/// caps' bindings are rig.wgsl's, so that naga's global arena keeps its
+/// order).
 pub const PROJECT_WGSL: &str = concat!(
     include_str!("shaders/common.wgsl"),
     include_str!("shaders/project.wgsl"),
-    include_str!("shaders/rig.wgsl")
+    include_str!("shaders/rig.wgsl"),
+    include_str!("shaders/caps.wgsl")
 );
 /// The mip pass: a render pass a level, for deep planes.
 pub const MIPS_WGSL: &str = concat!(
@@ -76,6 +80,20 @@ fn texture(binding: u32, sample_type: wgpu::TextureSampleType) -> wgpu::BindGrou
     }
 }
 
+/// As [`texture`], viewed as a `texture_2d_array` (`D2Array`).
+fn texture_array(binding: u32, sample_type: wgpu::TextureSampleType) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type,
+            view_dimension: wgpu::TextureViewDimension::D2Array,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
 const FILTERABLE: wgpu::TextureSampleType = wgpu::TextureSampleType::Float { filterable: true };
 const UNFILTERED: wgpu::TextureSampleType = wgpu::TextureSampleType::Float { filterable: false };
 
@@ -120,15 +138,16 @@ pub(crate) fn sampler(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     })
 }
 
-/// A lens pair's group 2: the sampler, the caps uniform at binding 1 and
-/// the cap texture at binding 2 (M3 plan 10.2).
+/// A lens pair's group 2, and a capped equirect frame's: the sampler, the
+/// caps uniform at binding 1 and the cap texture at binding 2, a
+/// `texture_2d_array` with a layer a patch (M3 plan 10.2, 18.3).
 pub(crate) fn sampler_caps(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("sampler and caps"),
         entries: &[
             filtering_sampler(0),
             uniform(1, size_of::<crate::project::CapsUniform>() as u64),
-            texture(2, FILTERABLE),
+            texture_array(2, FILTERABLE),
         ],
     })
 }

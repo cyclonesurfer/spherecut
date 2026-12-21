@@ -946,7 +946,11 @@ impl Stitched {
         let span = self.timers.as_mut().and_then(|t| t.begin(&mut enc));
         self.projector.record(
             &mut enc,
-            SourceRef::Rig { lenses, rig: &rig },
+            SourceRef::Rig {
+                lenses,
+                rig: &rig,
+                caps: None,
+            },
             &self.view,
             &self.target,
             Filter::Anisotropic,

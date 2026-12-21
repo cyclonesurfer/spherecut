@@ -3124,3 +3124,27 @@ fn frame_stabilize_on_a_file_without_imu_is_no_imu() {
     assert_eq!((ran.status, ran.code()), (Some(2), "usage"), "{}", ran.doc);
     assert!(!out.exists());
 }
+
+#[test]
+#[ignore = "M3.20 unit (c)"]
+fn frame_of_a_capped_project_is_the_exports_frame() {
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.20 unit (c)"]
+fn a_missing_patch_refuses_frame_and_render_before_any_frame() {
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.20 unit (c)"]
+fn a_changed_patch_warns_and_renders_the_png_as_it_now_is() {
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.20 unit (c)"]
+fn a_patch_that_wont_decode_refuses_frame_and_render_as_invalid_input() {
+    todo!()
+}

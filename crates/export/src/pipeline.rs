@@ -4181,4 +4181,10 @@ mod tests {
             off(&|_| pair_decode(Decoder::Auto, Ok(format), &works, &node)),
         );
     }
+
+    #[test]
+    #[ignore = "M3.20 unit (c)"]
+    fn a_bad_patch_fails_the_export_before_any_decoder_opens() {
+        todo!()
+    }
 }

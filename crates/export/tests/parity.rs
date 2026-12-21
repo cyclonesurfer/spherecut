@@ -212,3 +212,9 @@ fn a_flat_export_through_libsvtav1_matches_the_reference_in_10_bits() {
     let r = av1("flat-svtav1-10", &src, YuvLayout::I010, AV1_TEN_BIT_FLOORS);
     assert!(r.ten_bit);
 }
+
+#[test]
+#[ignore = "M3.20 unit (c)"]
+fn a_capped_export_matches_the_reference() {
+    todo!()
+}

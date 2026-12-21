@@ -49,6 +49,11 @@ pub enum Pattern {
     /// 1° checker within ±15° of that seam, and a luminance ramp for the
     /// exposure checks.
     SeamLines,
+    /// A static scene for the caps (M3 plan 18.3): a smooth ground below
+    /// the horizon with a dark tripod disc about −Y, and a smooth sky above
+    /// with a dark disc about +Y, each [`TRIPOD_DISC_DEG`] across from its
+    /// pole. It isn't in [`Pattern::ALL`] until M3.20 unit (a) colours it.
+    Tripod,
 }
 
 impl Pattern {
@@ -65,9 +70,15 @@ impl Pattern {
             Pattern::HighFrequency => "hifreq",
             Pattern::Seam => "seam",
             Pattern::SeamLines => "seamlines",
+            Pattern::Tripod => "tripod",
         }
     }
 }
+
+/// The angular radius of [`Pattern::Tripod`]'s dark discs about −Y and
+/// +Y, in degrees: what a cap at least this wide hides (M3 plan 18.3's
+/// tripod disc).
+pub const TRIPOD_DISC_DEG: f64 = 10.0;
 
 /// Display-referred RGB in `[0, 1]`.
 pub type Rgb = [f64; 3];
@@ -143,6 +154,18 @@ pub fn axis_label_inked(i: usize, (col, row): (usize, usize)) -> bool {
         .and_then(|r| r.get(i))
         .and_then(|g| g.as_bytes().get(col))
         == Some(&b'#')
+}
+
+/// 18.3's asymmetric glyph as a patch's pixels: the 'F' of
+/// [`AXIS_LABELS`], marker 0's glyph ([`axis_label_inked`] with `i` 0),
+/// upright and inked opaque on a clear ground, as straight-alpha RGBA8
+/// sRGB, `side × side` pixels, row-major from the top-left. 'F' reads
+/// differently under either mirror and under a quarter turn, where 'D' is
+/// the same mirrored top to bottom. synth writes no PNG: render's
+/// `caps::patch_png` encodes it, so that synth takes no `image`.
+#[expect(unused_variables, reason = "M3.20 unit (a) writes the body")]
+pub fn glyph_rgba(side: u32) -> Vec<u8> {
+    todo!("M3.20 unit (a)")
 }
 
 /// Frame counter: bit `i` is a square centred at latitude −20°,
@@ -305,6 +328,7 @@ pub fn color(pattern: Pattern, d: DVec3, frame: u32) -> Rgb {
                 [level; 3]
             }
         }
+        Pattern::Tripod => todo!("M3.20 unit (a)"),
     }
 }
 
@@ -749,5 +773,23 @@ mod tests {
             "the Seam pattern's checker",
             checker_at(Pattern::Seam, 80.5, 0.5),
         );
+    }
+
+    #[test]
+    #[ignore = "M3.20 unit (a)"]
+    fn the_tripod_scene_has_its_discs_on_a_smooth_ground() {
+        todo!()
+    }
+
+    #[test]
+    #[ignore = "M3.20 unit (a)"]
+    fn the_capped_ideal_shows_f_upright_at_both_poles() {
+        todo!()
+    }
+
+    #[test]
+    #[ignore = "M3.20 unit (a)"]
+    fn glyph_rgba_is_f_on_a_clear_ground() {
+        todo!()
     }
 }

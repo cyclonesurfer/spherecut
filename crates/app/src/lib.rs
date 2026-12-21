@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 pub mod app;
+pub mod caps;
 pub mod curves;
 pub mod doc;
 pub mod export;

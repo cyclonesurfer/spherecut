@@ -14,12 +14,15 @@
 //! 10.3), written before the shader's, which is held to it in turn.
 
 use std::f64::consts::{PI, TAU};
+use std::sync::Arc;
 
 use glam::{DVec2, DVec3};
+use spherecut_core::project::Caps;
 use spherecut_core::video::{Transfer, VideoPlanes};
 use spherecut_sphere::rig::Rig;
 use spherecut_sphere::{equirect, pixel};
 
+use crate::caps::{CapsSpec, Patch};
 use crate::color::{self, Placement};
 use crate::error::RenderError;
 use crate::plane::{LayoutKind, PlaneFormat, SlotShape};
@@ -311,6 +314,65 @@ pub fn render_rig_of(
         height: size.1,
         data: pixels.into_iter().flatten().collect(),
     })
+}
+
+/// The caps as the CPU reference draws them (M3 plan 18.3, D76): the
+/// numbers from core's f64 caps, never [`crate::caps::pack`]'s f32
+/// uniform, so that a fault in `pack` shows against the GPU; the texels
+/// from the spec's patches, so that both read the same data.
+pub struct CapsRef {
+    /// The caps, as core holds them.
+    caps: Caps,
+    /// Each pole's patch, by pole, nadir first.
+    patches: [Option<Arc<Patch>>; 2],
+}
+
+impl std::fmt::Debug for CapsRef {
+    /// The numbers and each patch's side and levels, never a texel.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CapsRef")
+            .field("caps", &self.caps)
+            .field("patches", &self.patches)
+            .finish()
+    }
+}
+
+impl CapsRef {
+    /// The CPU reference's caps: `caps`' numbers and `spec`'s patches.
+    #[expect(unused_variables, reason = "M3.20 unit (a) writes the body")]
+    pub fn new(caps: &Caps, spec: &CapsSpec) -> CapsRef {
+        todo!("M3.20 unit (a)")
+    }
+}
+
+/// [`render`] with the caps drawn after the source in rig space and before
+/// the view, as `fs_project_caps` draws them; `None` is [`render`]'s
+/// picture bit for bit.
+#[expect(unused_variables, reason = "M3.20 unit (a) writes the body")]
+pub fn render_caps(
+    frame: &dyn VideoPlanes,
+    view: &ViewParams,
+    size: (u32, u32),
+    opts: &Options,
+    caps: Option<&CapsRef>,
+) -> Result<ImageF64, RenderError> {
+    todo!("M3.20 unit (a)")
+}
+
+/// [`render_rig_of`] with the caps drawn in its blend before the picture,
+/// as `fs_rig` draws them; `None` is [`render_rig_of`]'s picture bit for
+/// bit. It refuses what [`render_rig_of`] refuses.
+#[expect(unused_variables, reason = "M3.20 unit (a) writes the body")]
+pub fn render_rig_caps_of(
+    pair: &LensPair,
+    rig: &Rig,
+    gains: [[f64; 3]; 2],
+    view: &ViewParams,
+    size: (u32, u32),
+    opts: &RigOptions,
+    caps: Option<&CapsRef>,
+) -> Result<ImageF64, RenderError> {
+    todo!("M3.20 unit (a)")
 }
 
 /// Refuses a gain that isn't a finite number of 0 or more.

@@ -1538,7 +1538,7 @@ fn srgb_oetf(l: f64) -> f64 {
 fn moves(pattern: Pattern) -> bool {
     match pattern {
         Pattern::Grid => true,
-        Pattern::HighFrequency | Pattern::Seam | Pattern::SeamLines => false,
+        Pattern::HighFrequency | Pattern::Seam | Pattern::SeamLines | Pattern::Tripod => false,
     }
 }
 

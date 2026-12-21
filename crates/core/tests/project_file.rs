@@ -1916,3 +1916,22 @@ fn a_schema_4_media_without_stabilize_is_refused() {
     );
     assert_eq!(lost.media()[1].stabilize, Stabilize::default());
 }
+
+#[test]
+#[ignore = "M3.20 unit (c)"]
+fn a_patch_path_is_saved_relative_and_read_back() {
+    todo!()
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "M3.20 unit (c)"]
+fn a_patch_named_through_a_linked_ancestor_is_stored_from_the_real_folder() {
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.20 unit (c)"]
+fn a_patch_path_that_isnt_utf8_is_refused_before_anything_is_written() {
+    todo!()
+}

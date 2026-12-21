@@ -53,14 +53,27 @@ struct Rig {
     _pad: vec2<u32>,
 };
 
-// Each pole's cap (M3.20, 18.3); all zeros, caps off, until then.
+// Each pole's cap (M3 plan 18.3, D76), as project.rs's `PoleUniform` and
+// `CapsUniform`: pole 0 the nadir (−Y), pole 1 the zenith (+Y). cap is
+// α_cap, the soft edge's width e, cos α_cap and α_r = α_cap + the ring, in
+// radians (α_r a fill's alone); turn is cos r and sin r of the rotation r,
+// clockwise as seen, and a fill's footprint in radians; shape is a patch's
+// layer in the cap texture, its mip levels and its side in texels; mode.x
+// is 0 off, 1 fill, 2 patch. All zeros is caps off.
+struct Pole {
+    cap: vec4<f32>,
+    turn: vec4<f32>,
+    shape: vec4<f32>,
+    mode: vec4<u32>,
+};
+
 struct Caps {
-    caps: vec4<f32>,
+    pole: array<Pole, 2>,
 };
 
 @group(0) @binding(1) var<uniform> rig: Rig;
 @group(2) @binding(1) var<uniform> caps: Caps;
-@group(2) @binding(2) var cap: texture_2d<f32>;
+@group(2) @binding(2) var cap: texture_2d_array<f32>;
 // Lens B, calibration block 1, in the source layout; lens A is group 1's.
 @group(3) @binding(0) var<uniform> src_b: Source;
 @group(3) @binding(1) var plane0_b: texture_2d<f32>;
@@ -400,7 +413,7 @@ fn fs_rig(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     }
     // The poles' caps are off until M3.20; pack never makes a model 2, so
     // their reads stay in the pipeline's interface, unshown.
-    let caps_read = caps.caps.x + textureSampleLevel(cap, samp, vec2<f32>(0.5), 0.0).a;
+    let caps_read = caps.pole[0].cap.x + textureSampleLevel(cap, samp, vec2<f32>(0.5), 0, 0.0).a;
     out = select(out, vec3<f32>(caps_read), rig.model == 2u);
     // A fisheye past θ = π would show the sphere twice.
     return vec4<f32>(select(vec3<f32>(0.0), out, r.theta <= PI + 1e-4), 1.0);

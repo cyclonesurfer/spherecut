@@ -13,6 +13,7 @@ use glam::{DMat3, DQuat, DVec2, DVec3};
 use spherecut_sphere::equirect;
 use spherecut_sphere::perspective::{Lens, Projection};
 
+use crate::caps::MediaCaps;
 use crate::error::RenderError;
 use crate::frame::GpuFrame;
 use crate::gpu::Gpu;
@@ -297,11 +298,12 @@ impl DebugMode {
     }
 
     /// Whether the projection draws this mode for a source of `kind`:
-    /// every mode for a lens pair, modes 0 to 3 for an equirect frame.
+    /// every mode for a lens pair, modes 0 to 3 for an equirect frame,
+    /// capped or not.
     fn draws(self, kind: SourceKind) -> bool {
         match kind {
             SourceKind::Rig => true,
-            SourceKind::Equirect => DebugMode::ALL.contains(&self),
+            SourceKind::Equirect | SourceKind::EquirectCaps => DebugMode::ALL.contains(&self),
         }
     }
 }
@@ -318,6 +320,18 @@ enum Pass {
     Strip,
 }
 
+/// Which bind group layouts a fragment stage takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Groups {
+    /// `[view, source, sampler]`: an equirect frame's.
+    Equirect,
+    /// `[view, source, sampler_caps]`: an equirect frame's with its
+    /// media's caps.
+    EquirectCaps,
+    /// `[view_rig, source, sampler_caps, source]`: a lens pair's.
+    Pair,
+}
+
 /// What a projection draws from: the pipeline it takes and the bind
 /// groups it binds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -326,6 +340,9 @@ pub enum SourceKind {
     Equirect,
     /// A lens pair's two slots and its rig ([`SourceRef::Rig`]).
     Rig,
+    /// One equirect frame's slot with its media's caps
+    /// ([`SourceRef::EquirectCaps`]).
+    EquirectCaps,
 }
 
 /// What [`Projector::record`] draws: one equirect frame's slot, or a lens
@@ -340,6 +357,19 @@ pub enum SourceRef<'a> {
         /// calibration block reads, packed for these slots' own sizes
         /// ([`crate::rig::SlotGeom::of`]).
         rig: &'a RigUniform,
+        /// The media's caps, drawn by `fs_rig`'s cap step in rig space;
+        /// `None` draws none and binds the projector's caps-off group, as
+        /// every pair did before M3.20 (M3 plan 18.3, 10.2).
+        caps: Option<&'a MediaCaps>,
+    },
+    /// One equirect frame's slot with its media's caps, drawn by
+    /// `fs_project_caps`, the twin entry point that keeps `fs_project`'s
+    /// layout and goldens as they are (M3 plan 10.1, 18.3).
+    EquirectCaps {
+        /// The frame's slot, as [`SourceRef::Equirect`]'s.
+        slot: &'a GpuFrame,
+        /// The media's caps.
+        caps: &'a MediaCaps,
     },
 }
 
@@ -363,6 +393,7 @@ impl SourceRef<'_> {
         match self {
             SourceRef::Equirect(_) => SourceKind::Equirect,
             SourceRef::Rig { .. } => SourceKind::Rig,
+            SourceRef::EquirectCaps { .. } => SourceKind::EquirectCaps,
         }
     }
 
@@ -370,8 +401,8 @@ impl SourceRef<'_> {
     /// `None` unless they name tracks 0 and 1, one each.
     fn blocks(&self) -> Option<[&GpuFrame; 2]> {
         match self {
-            SourceRef::Equirect(_) => None,
-            SourceRef::Rig { lenses, rig } => match rig.tracks {
+            SourceRef::Equirect(_) | SourceRef::EquirectCaps { .. } => None,
+            SourceRef::Rig { lenses, rig, .. } => match rig.tracks {
                 [0, 1] => Some([lenses[0], lenses[1]]),
                 [1, 0] => Some([lenses[1], lenses[0]]),
                 _ => None,
@@ -414,14 +445,34 @@ impl SourceRef<'_> {
     }
 }
 
-/// The caps uniform `fs_rig` reads at group 2, binding 1
-/// (`shaders/rig.wgsl`'s `Caps`). Its fields are M3.20's, each pole's
-/// mode, cap, edge and rotation (M3 plan 18.3); until then it is one
-/// vector, and the projection's own is all zeros: caps off.
+/// One pole's cap in the caps uniform (M3 plan 18.3, D76), as
+/// `shaders/rig.wgsl`'s `Pole`; all zeros is the pole off.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct PoleUniform {
+    /// α_cap, the soft edge's width e, cos α_cap, and α_r = α_cap + the
+    /// ring, in radians; α_r a fill's alone.
+    pub cap: [f32; 4],
+    /// cos r and sin r of the rotation r, clockwise as seen, and a fill's
+    /// footprint in radians ([`crate::caps::FILL_FOOTPRINT_DEG`]); w 0.
+    pub turn: [f32; 4],
+    /// A patch's layer in the cap texture, its mip levels and its side in
+    /// texels; w 0.
+    pub shape: [f32; 4],
+    /// x: 0 off, 1 fill, 2 patch; y to w 0.
+    pub mode: [u32; 4],
+}
+
+/// The caps uniform `fs_rig` and `fs_project_caps` read at group 2,
+/// binding 1 (`shaders/rig.wgsl`'s `Caps`): each pole's [`PoleUniform`],
+/// the nadir's (−Y) first and the zenith's (+Y) second, as
+/// [`crate::caps::pack`] writes them (M3 plan 18.3, D76). All zeros, the
+/// default, is caps off, which the projector's own buffer holds.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct CapsUniform {
-    pub caps: [f32; 4],
+    /// By pole, nadir first.
+    pub pole: [PoleUniform; 2],
 }
 
 /// The projection shader's `View` uniform (`shaders/project.wgsl`; a naga
@@ -744,7 +795,12 @@ impl Projector {
             },
             cap.size(),
         );
-        let cap_view = cap.create_view(&wgpu::TextureViewDescriptor::default());
+        // The cap binding is a `texture_2d_array` (M3.20), and this is its
+        // one transparent layer.
+        let cap_view = cap.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
         let sampler = |wrap: bool, aniso: bool| {
             let s = device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("projection"),
@@ -852,11 +908,14 @@ impl Projector {
         if let Some(made) = map().get(&key) {
             return made.clone();
         }
-        let (label, entry, pair) = match (pass, kind) {
-            (Pass::Project, SourceKind::Equirect) => ("project", "fs_project", false),
-            (Pass::Project, SourceKind::Rig) => ("rig", "fs_rig", true),
-            (Pass::Flat, _) => ("flat", "fs_flat", false),
-            (Pass::Strip, _) => ("strip", "fs_rig_strip", true),
+        let (label, entry, takes) = match (pass, kind) {
+            (Pass::Project, SourceKind::Equirect) => ("project", "fs_project", Groups::Equirect),
+            (Pass::Project, SourceKind::Rig) => ("rig", "fs_rig", Groups::Pair),
+            (Pass::Project, SourceKind::EquirectCaps) => {
+                ("project_caps", "fs_project_caps", Groups::EquirectCaps)
+            }
+            (Pass::Flat, _) => ("flat", "fs_flat", Groups::Equirect),
+            (Pass::Strip, _) => ("strip", "fs_rig_strip", Groups::Pair),
         };
         // A lens pair's: the view with the rig, lens A's slot, the sampler
         // with the caps, and lens B's slot.
@@ -867,7 +926,16 @@ impl Projector {
             &self.source_layout,
         ];
         let equirect = [&self.view_layout, &self.source_layout, &self.sampler_layout];
-        let groups: &[&wgpu::BindGroupLayout] = if pair { &rig } else { &equirect };
+        let equirect_caps = [
+            &self.view_layout,
+            &self.source_layout,
+            &self.sampler_caps_layout,
+        ];
+        let groups: &[&wgpu::BindGroupLayout] = match takes {
+            Groups::Equirect => &equirect,
+            Groups::EquirectCaps => &equirect_caps,
+            Groups::Pair => &rig,
+        };
         let made = layouts::fullscreen_pipeline(
             &self.gpu.device,
             label,
@@ -998,7 +1066,11 @@ impl Projector {
                 target.extent
             )));
         }
-        let source = SourceRef::Rig { lenses, rig };
+        let source = SourceRef::Rig {
+            lenses,
+            rig,
+            caps: None,
+        };
         source.check(block)?;
         self.write_uniforms(source, &ViewUniform::strip(spec), target);
         let pipeline = self.pipeline(filter, block, Pass::Strip, SourceKind::Rig);
@@ -1080,11 +1152,15 @@ impl Projector {
                 let groups = [&target.view_group, &slot.bind_group, sampler];
                 self.draw_groups(enc, target, pipeline, groups, None, timers, rows);
             }
-            SourceRef::Rig { .. } => {
+            SourceRef::Rig { caps, .. } => {
                 let Some([a, b]) = source.blocks() else {
                     return;
                 };
-                let groups = [&target.rig_group, &a.bind_group, &self.caps_off[0][aniso]];
+                let caps_group = match caps {
+                    None => &self.caps_off[0][aniso],
+                    Some(_) => todo!("M3.20 unit (a)"),
+                };
+                let groups = [&target.rig_group, &a.bind_group, caps_group];
                 self.draw_groups(
                     enc,
                     target,
@@ -1095,6 +1171,7 @@ impl Projector {
                     rows,
                 );
             }
+            SourceRef::EquirectCaps { .. } => todo!("M3.20 unit (a)"),
         }
     }
 

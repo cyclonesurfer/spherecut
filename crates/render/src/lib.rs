@@ -19,6 +19,7 @@
 #![deny(unsafe_code)]
 
 pub mod blur;
+pub mod caps;
 pub mod color;
 pub mod compare;
 #[allow(unsafe_code)]
@@ -53,8 +54,8 @@ pub use output::FrameViews;
 pub use plane::{LayoutKind, PlaneFormat, PlaneShape, SlotShape};
 pub use probe::{GateProbe, ProbeReport, ProbeSample};
 pub use project::{
-    CapsUniform, DebugMode, Filter, Framing, LinearTarget, OutKind, Projector, SourceKind,
-    SourceRef, ViewParams, ViewUniform,
+    CapsUniform, DebugMode, Filter, Framing, LinearTarget, OutKind, PoleUniform, Projector,
+    SourceKind, SourceRef, ViewParams, ViewUniform,
 };
 pub use rig::{LensUniform, RigUniform, SlotGeom};
 pub use still::{

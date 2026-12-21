@@ -2041,3 +2041,15 @@ fn validate_refuses_lock_on_an_equirect_media() {
     );
     assert_eq!(how, "it validates");
 }
+
+#[test]
+#[ignore = "M3.20 unit (c)"]
+fn set_caps_with_a_climbing_patch_path_is_refused_and_changes_nothing() {
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.20 unit (c)"]
+fn a_patch_set_caps_undoes_to_the_old_path_and_fingerprint() {
+    todo!()
+}

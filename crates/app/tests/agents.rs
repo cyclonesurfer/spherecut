@@ -839,3 +839,15 @@ fn an_agent_made_insv_projects_export_is_stitched() {
     );
     finish(h);
 }
+
+#[test]
+#[ignore = "M3.20 unit (b)"]
+fn an_agents_nadir_fill_shows_in_the_window_and_undo_takes_it_away() {
+    todo!()
+}
+
+#[test]
+#[ignore = "M3.20 unit (d)"]
+fn an_agents_patch_on_a_camera_pair_shows_in_the_window_end_to_end() {
+    todo!()
+}

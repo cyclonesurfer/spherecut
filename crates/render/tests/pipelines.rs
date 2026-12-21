@@ -20,8 +20,8 @@ use spherecut_render::upload::EightBitMips;
 use spherecut_render::yuv::YuvUniform;
 use spherecut_render::{
     Blur, CapsUniform, DebugMode, Encoder, Filter, GpuFrame, IngestUniform, LensUniform,
-    LinearTarget, PlaceUniform, Projector, RenderError, RigUniform, SlotShape, SourceUniform,
-    StillOptions, UploadPath, Uploader, ViewParams, ViewUniform, render_still,
+    LinearTarget, PlaceUniform, PoleUniform, Projector, RenderError, RigUniform, SlotShape,
+    SourceUniform, StillOptions, UploadPath, Uploader, ViewParams, ViewUniform, render_still,
 };
 use spherecut_sphere::perspective::{Lens, Projection};
 use spherecut_testkit::control::must_fail;
@@ -208,8 +208,14 @@ fn uniforms_match_their_wgsl_structs() {
     same_layout(
         PROJECT_WGSL,
         "Caps",
-        fields!(CapsUniform: caps),
+        fields!(CapsUniform: pole),
         size_of::<CapsUniform>(),
+    );
+    same_layout(
+        PROJECT_WGSL,
+        "Pole",
+        fields!(PoleUniform: cap, turn, shape, mode),
+        size_of::<PoleUniform>(),
     );
     // Control: the same fields with two swapped, so that the shader would
     // read its count where Rust put the size's second half.
@@ -248,6 +254,21 @@ fn uniforms_match_their_wgsl_structs() {
         ),
     );
     assert_eq!(e, "Rig's size: 416 in WGSL, 400 in Rust");
+    // And the caps as one vector, as they were before M3.20.
+    #[repr(C)]
+    struct OneVector {
+        caps: [f32; 4],
+    }
+    let e = must_fail(
+        "the caps as one vector",
+        layout_matches(
+            PROJECT_WGSL,
+            "Caps",
+            fields!(OneVector: caps),
+            size_of::<OneVector>(),
+        ),
+    );
+    assert_eq!(e, "Caps's size: 128 in WGSL, 16 in Rust");
 }
 
 /// The `(group, binding)` of each global that `entry`, an entry point of
@@ -308,6 +329,12 @@ fn fs_project_holds_no_rig_global() {
         e,
         "uses a lens pair's bindings [(0, 1), (2, 1), (2, 2), (3, 0), (3, 1), (3, 2), (3, 3)]"
     );
+}
+
+#[test]
+#[ignore = "M3.20 unit (a)"]
+fn fs_project_caps_holds_no_pair_global() {
+    todo!()
 }
 
 /// Writes `w`×`h` texels of `format` with a pattern, and reads them back.

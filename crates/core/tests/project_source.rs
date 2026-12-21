@@ -1375,3 +1375,10 @@ fn an_auto_ratio_past_fixeds_reach_is_refused() {
         eprintln!("the old bound at {r}: {got:?}");
     }
 }
+
+#[test]
+#[ignore = "M3.20 unit (c)"]
+fn a_patch_path_must_be_absolute_and_lexical() {
+    let _time = timed("a_patch_path_must_be_absolute_and_lexical");
+    todo!()
+}

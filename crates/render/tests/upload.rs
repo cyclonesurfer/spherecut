@@ -1762,6 +1762,7 @@ fn stitch_bench(gpu: &Gpu, plan: &BenchPlan, verdict: bool) {
     let pair = SourceRef::Rig {
         lenses: slots.each_ref(),
         rig: &uniform,
+        caps: None,
     };
     let seam = whole_view(0);
     let view = ViewParams::new(seam.turn, seam.lens.unwrap());
@@ -1873,6 +1874,12 @@ fn stitch_bench_smoke() {
         },
         false,
     );
+}
+
+#[test]
+#[ignore = "M3.20 unit (a)"]
+fn the_stitch_bench_draws_its_caps_cases() {
+    todo!()
 }
 
 /// P-SHADE (M3 plan 4.3): the projection pass's GPU time stitched
