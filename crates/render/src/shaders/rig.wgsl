@@ -334,6 +334,33 @@ fn lens_lods(s: Source, l: Lens, f: Foot) -> vec3<f32> {
     )).xyz;
 }
 
+// The stitch's linear light at five rays, as fs_rig blends a pixel's
+// (reference.rs's LensPair::blended): each block's footprint, mask and
+// weight at its own LOD, the covering lenses' light with their gains
+// blended in linear light, black where neither covers. The ring's light
+// for a fill's cap.
+fn stitch_light(rays: Rays) -> vec3<f32> {
+    let l0 = rig.lens[0];
+    let l1 = rig.lens[1];
+    let f0 = foot_of(l0, rays);
+    let f1 = foot_of(l1, rays);
+    let lambda = vec2<f32>(lod(f0.across, vec2<f32>(1.0)), lod(f1.across, vec2<f32>(1.0)));
+    let cov = vec2<bool>(covers(l0, f0, lambda.x), covers(l1, f1, lambda.y));
+    let w = weigh(f0, f1, cov, lambda);
+    let sum = w.x + w.y;
+    if sum <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    var blend = vec3<f32>(0.0);
+    if w.x > 0.0 {
+        blend += w.x * (lens_light(src, plane0, plane1, plane2, l0, f0) * l0.gain.xyz);
+    }
+    if w.y > 0.0 {
+        blend += w.y * (lens_light(src_b, plane0_b, plane1_b, plane2_b, l1, f1) * l1.gain.xyz);
+    }
+    return blend / sum;
+}
+
 // The stitch through the view (reference::render_rig as built): each
 // block's footprint, mask and weight at its own LOD, the lenses' light
 // with their gains blended in linear light, then the view's dim and f16,
@@ -342,8 +369,9 @@ fn lens_lods(s: Source, l: Lens, f: Foot) -> vec3<f32> {
 // takes level 0's taps, the mask and the weights at the footprint's LOD;
 // 3 is rig_lod_map's map; 4 and 5 are blocks 0 and 1 alone, ending as the
 // stitch does; 6 is (w0, 0, w1) and 7 |g0 lin0 − g1 lin1| × 8 where both
-// cover, unclamped, each the nearest f16 with no dim. A fisheye view past
-// θ = π is black in every mode.
+// cover, unclamped, each the nearest f16 with no dim. Mode 0 draws the
+// media's caps over the stitch (caps.wgsl). A fisheye view past θ = π is
+// black in every mode.
 @fragment
 fn fs_rig(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let px = frag.xy;
@@ -393,6 +421,9 @@ fn fs_rig(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let dim = dim_at(px);
     let sum = w.x + w.y;
     var out = vec3<f32>(0.0);
+    // The stitched light before the dim and f16, which the caps blend
+    // over: black where neither lens covers.
+    var lin = vec3<f32>(0.0);
     if DEBUG_MODE == 3u {
         if sum > 0.0 {
             out = select(lens_lods(src, l0, f0), lens_lods(src_b, l1, f1), w.y > w.x);
@@ -409,12 +440,25 @@ fn fs_rig(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         // The blend before f16, a lens of weight 0 adding nothing.
         let blend = select(vec3<f32>(0.0), w.x * lit0, w.x > 0.0)
             + select(vec3<f32>(0.0), w.y * lit1, w.y > 0.0);
-        out = round_f16(vec4<f32>(blend / sum * dim, 1.0)).xyz;
+        lin = blend / sum;
+        out = round_f16(vec4<f32>(lin * dim, 1.0)).xyz;
     }
-    // The poles' caps are off until M3.20; pack never makes a model 2, so
-    // their reads stay in the pipeline's interface, unshown.
-    let caps_read = caps.pole[0].cap.x + textureSampleLevel(cap, samp, vec2<f32>(0.5), 0, 0.0).a;
-    out = select(out, vec3<f32>(caps_read), rig.model == 2u);
+    // The cap step (M3 plan 18.3, caps.wgsl), in the stitched picture
+    // alone: after the source, in rig space (ray_at gives rot · dir), the
+    // cap blended over the stitch's light, then the dim and f16. A fill's
+    // ring is the stitch's own light at the ring's rays.
+    if DEBUG_MODE == 0u {
+        let hit = cap_hit(r.d);
+        if hit.w > 0.0 {
+            var over = vec4<f32>(0.0);
+            if hit.mode == 2u {
+                over = cap_patch(hit, rays);
+            } else {
+                over = vec4<f32>(stitch_light(ring_rays(hit)), 1.0);
+            }
+            out = round_f16(vec4<f32>(cap_blend(lin, hit, over) * dim, 1.0)).xyz;
+        }
+    }
     // A fisheye past θ = π would show the sphere twice.
     return vec4<f32>(select(vec3<f32>(0.0), out, r.theta <= PI + 1e-4), 1.0);
 }

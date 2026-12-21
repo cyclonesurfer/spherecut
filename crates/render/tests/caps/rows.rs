@@ -9,7 +9,7 @@
 //!
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
 use glam::DVec3;
@@ -640,10 +640,20 @@ fn patch_both(glyph: Glyph, edge_deg: f64, rotation_deg: f64) -> Caps {
     }
 }
 
-/// The spec of `caps`, its patches read from their files.
-fn spec_of(caps: &Caps) -> CapsSpec {
-    CapsSpec::load(caps, |_, p| p.to_path_buf())
-        .unwrap_or_else(|(pole, e)| panic!("the {} patch: {e}", pole.name()))
+/// The spec of `caps`, its patches read from their files, made once per
+/// binary for each caps (loading a patch and building its chain takes a
+/// few milliseconds, and the rows ask for each caps' spec several times).
+fn spec_of(caps: &Caps) -> Arc<CapsSpec> {
+    static SPECS: Mutex<Vec<(Caps, Arc<CapsSpec>)>> = Mutex::new(Vec::new());
+    let mut specs = SPECS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, spec)) = specs.iter().find(|(c, _)| c == caps) {
+        return spec.clone();
+    }
+    let spec = CapsSpec::load(caps, |_, p| p.to_path_buf())
+        .unwrap_or_else(|(pole, e)| panic!("the {} patch: {e}", pole.name()));
+    let spec = Arc::new(spec);
+    specs.push((caps.clone(), spec.clone()));
+    spec
 }
 
 /// What a row's manifest entry records of its caps beside its source's:
@@ -971,45 +981,53 @@ const CAP0_TIMES: f64 = 100.0;
 /// the pole draws the disc's dark against the ground, tens of steps.
 const EDGE_CONTROL_LSB: f64 = 20.0;
 
-/// A fill row at `pole`: (a) the luma variance inside α_cap − edge at
-/// most the ideal ring's plus (1 LSB)²; (b) no step over 2 LSB across the
-/// edge; (c) the CPU rule; on both entry points. Controls, on both: cap 0
-/// (the pole off, the disc showing) fails (a) by over a hundredfold, and
-/// `ring_deg` −20 with edge 0 (the ring at the pole, the disc's dark)
-/// fails (b) by over 20 LSB.
+/// A fill row at `pole`: (a) the luma variance inside α_cap − edge, in
+/// 8-bit steps squared, at most the ideal ring's plus 1; (b) no step over
+/// 2 LSB across the edge; (c) the CPU rule; on both entry points.
+/// Controls, on both: cap 0 (the pole off, the disc showing) fails (a) by
+/// over a hundredfold, and `ring_deg` −20 with edge 0 (the ring at the
+/// pole, the disc's dark) fails (b) by over 20 LSB. The CPU reference's
+/// pictures are made on a thread beside the GPU's draws.
 fn fill_row(run: &mut Run<'_>, pole: usize) {
     let k = POLE_VIEW[pole];
     let caps = fill_at(pole, RING_DEG, EDGE_DEG);
-    let bound = ring_variance(pole) + LSB * LSB;
-    run.measure("ideal_ring_luma_variance", bound - LSB * LSB);
+    let ideal = ring_variance(pole) / (LSB * LSB);
+    run.measure("ideal_ring_luma_variance_lsb2", ideal);
+    let bound = ideal + 1.0;
     let inside = within(pole, CAP_DEG - EDGE_DEG);
-    for entry in Entry::BOTH {
-        let e = entry.name();
-        let Some(got) = draw(run, entry, &caps, k) else {
+    let variance_lsb2 = |rgb: &[f64]| luma_variance(&inside, rgb) / (LSB * LSB);
+    let dark = fill_at(pole, -20.0, 0.0);
+    let (drawn, cpus) = std::thread::scope(|s| {
+        let cpus = s.spawn(|| Entry::BOTH.map(|entry| cpu(entry, &caps, k)));
+        let mut drawn = Vec::new();
+        for entry in Entry::BOTH {
+            for c in [&caps, &Caps::default(), &dark] {
+                drawn.push(draw(run, entry, c, k));
+            }
+        }
+        (drawn, cpus.join().unwrap())
+    });
+    for ((entry, drawn), cpu) in Entry::BOTH.into_iter().zip(drawn.chunks(3)).zip(&cpus) {
+        let [Some(got), Some(off), Some(dark)] = drawn else {
             return;
         };
-        let g = unit(&got);
+        let e = entry.name();
+        let g = unit(got);
         run.at_most(
-            &format!("{e}_interior_luma_variance"),
-            luma_variance(&inside, &g),
+            &format!("{e}_interior_luma_variance_lsb2"),
+            variance_lsb2(&g),
             bound,
         );
         run.at_most(&format!("{e}_edge_step_lsb"), edge_step_lsb(pole, &g), 2.0);
-        cpu_rule(run, &format!("{e}_cpu"), &got, &cpu(entry, &caps, k));
-        let Some(off) = draw(run, entry, &Caps::default(), k) else {
-            return;
-        };
+        cpu_rule(run, &format!("{e}_cpu"), got, cpu);
         run.over(
-            &format!("control_cap0_{e}_interior_luma_variance"),
-            luma_variance(&inside, &unit(&off)),
+            &format!("control_cap0_{e}_interior_luma_variance_lsb2"),
+            variance_lsb2(&unit(off)),
             CAP0_TIMES * bound,
         );
-        let Some(dark) = draw(run, entry, &fill_at(pole, -20.0, 0.0), k) else {
-            return;
-        };
         run.over(
             &format!("control_ring_minus_20_{e}_edge_step_lsb"),
-            edge_step_lsb(pole, &unit(&dark)),
+            edge_step_lsb(pole, &unit(dark)),
             EDGE_CONTROL_LSB,
         );
     }
@@ -1131,107 +1149,146 @@ fn cells_matching(pole: usize, rotation_deg: f64, rgb: &[f64], want: &ImageF64) 
 const CONTROL_UNDER_DB: f64 = 3.0;
 const CONTROL_CELLS_MAX: f64 = 33.0;
 
-/// A picture (1) keeps for (2) and (3): by turn, entry point and pole,
-/// the render's unit pixels and the CPU reference's picture.
-type Kept = ((usize, Entry, usize), Vec<f64>, ImageF64);
+/// The patch row's controls: for (2), at rotation 0, the glyph turned
+/// 10°, mirrored left to right and flipped top to bottom; for (3), at 90,
+/// rotation −90. Each by its name, its glyph, its rotation, and whether
+/// its cell count is held: a 10° turn moves at most two cells' centres
+/// off their ink (34 of 35 at the zenith), so the turned control is held
+/// by its PSNR alone and its cells are measured.
+const PATCH_CONTROLS: [&[(&str, Glyph, f64, bool)]; 2] = [
+    &[
+        ("turned_10", Glyph::Upright, 10.0, false),
+        ("mirrored", Glyph::Mirrored, 0.0, true),
+        ("flipped", Glyph::Flipped, 0.0, true),
+    ],
+    &[("rotation_minus_90", Glyph::Upright, -90.0, true)],
+];
 
 /// The patch row: synth's glyph at both poles. (1) Against the CPU
 /// reference by the CPU rule at both poles on both entry points, edge 0
 /// and 2°, rotation 0 and 90. (2) At rotation 0 against synth's capped
 /// ideal over the cap's pixels, its PSNR at a floor 1 dB under the CPU
 /// reference's own against the ideal, and 35 of 35 cells matching. (3)
-/// The same at rotation 90 against the ideal at 90. Controls, at both
-/// poles on both entry points: for (2) the patch turned 10°, mirrored
-/// left to right and flipped top to bottom; for (3) rotation −90; each 3
-/// dB or more under the floor and at most 33 cells.
+/// The same at rotation 90 against the ideal at 90. Controls
+/// ([`PATCH_CONTROLS`]), at both poles on both entry points: each 3 dB or
+/// more under the floor and, but for the 10° turn, at most 33 cells. The
+/// GPU draws everything first, the CPU reference's pictures made on a
+/// thread beside it.
 fn nadir_patch(run: &mut Run<'_>) {
-    // (1), keeping edge 2°'s pictures and references for (2) and (3).
-    let mut kept: Vec<Kept> = Vec::new();
+    // (edge, turn, entry, pole) for (1), and (turn, entry, pole, control)
+    // for the controls, in the order they are drawn.
+    let mut mapping = Vec::new();
     for edge in [0.0, EDGE_DEG] {
-        for (turn, rotation) in IDEAL_TURNS.into_iter().enumerate() {
-            let caps = patch_both(Glyph::Upright, edge, rotation);
+        for turn in 0..2 {
             for entry in Entry::BOTH {
                 for pole in 0..2 {
-                    let k = POLE_VIEW[pole];
-                    let Some(got) = draw(run, entry, &caps, k) else {
-                        return;
-                    };
-                    let reference = cpu(entry, &caps, k);
-                    let key = format!(
-                        "{}_{}_edge_{edge:.0}_rotation_{rotation:.0}_cpu",
-                        entry.name(),
-                        POLE_NAME[pole]
-                    );
-                    cpu_rule(run, &key, &got, &reference);
-                    if edge == EDGE_DEG {
-                        kept.push(((turn, entry, pole), unit(&got), reference));
-                    }
+                    mapping.push((edge, turn, entry, pole));
                 }
             }
         }
     }
-    // (2) and (3), with their controls.
-    let controls: [&[(&str, Glyph, f64)]; 2] = [
-        &[
-            ("turned_10", Glyph::Upright, 10.0),
-            ("mirrored", Glyph::Mirrored, 0.0),
-            ("flipped", Glyph::Flipped, 0.0),
-        ],
-        &[("rotation_minus_90", Glyph::Upright, -90.0)],
-    ];
-    for ((turn, entry, pole), got, reference) in &kept {
-        let (turn, entry, pole) = (*turn, *entry, *pole);
-        let want = ideal(pole, turn);
-        let cap = within(pole, CAP_DEG);
-        let rotation = IDEAL_TURNS[turn];
-        let key = format!(
-            "{}_{}_rotation_{rotation:.0}_ideal",
-            entry.name(),
-            POLE_NAME[pole]
-        );
-        let psnr = masked_psnr(got, want, &cap);
-        let reference_psnr = masked_psnr(&reference.data, want, &cap);
-        calibrated_from(
-            run,
-            &format!("{key}_psnr_db"),
-            psnr,
-            reference_psnr,
-            IDEAL_MARGIN_DB,
-        );
-        let floor = run
-            .thresholds
-            .get(&format!("{key}_psnr_db_min"))
-            .and_then(Value::as_f64);
-        run.measure(
-            &format!("{key}_cells_cpu_reference"),
-            cells_matching(pole, rotation, &reference.data, want),
-        );
-        run.at_least(
-            &format!("{key}_cells"),
-            cells_matching(pole, rotation, got, want),
-            35.0,
-        );
-        for &(name, glyph, wrong) in controls[turn] {
-            let caps = patch_both(glyph, EDGE_DEG, wrong);
-            let Some(bad) = draw(run, entry, &caps, POLE_VIEW[pole]) else {
-                return;
-            };
-            let bad = unit(&bad);
-            let control = format!("control_{name}_{key}");
-            let p = masked_psnr(&bad, want, &cap);
-            run.measure(&format!("{control}_psnr_db"), p);
-            if let Some(floor) = floor {
-                run.over(
-                    &format!("{control}_under_floor_db"),
-                    floor - p,
-                    CONTROL_UNDER_DB,
-                );
+    let caps_of = |edge: f64, turn: usize| patch_both(Glyph::Upright, edge, IDEAL_TURNS[turn]);
+    let (drawn, controls, cpus) = std::thread::scope(|s| {
+        let cpus = s.spawn(|| {
+            mapping
+                .iter()
+                .map(|&(edge, turn, entry, pole)| cpu(entry, &caps_of(edge, turn), POLE_VIEW[pole]))
+                .collect::<Vec<_>>()
+        });
+        let drawn: Vec<Option<Image>> = mapping
+            .iter()
+            .map(|&(edge, turn, entry, pole)| {
+                draw(run, entry, &caps_of(edge, turn), POLE_VIEW[pole])
+            })
+            .collect();
+        let mut controls = Vec::new();
+        for of_turn in PATCH_CONTROLS {
+            for entry in Entry::BOTH {
+                for k in POLE_VIEW {
+                    for &(_, glyph, rotation, _) in of_turn {
+                        let caps = patch_both(glyph, EDGE_DEG, rotation);
+                        controls.push(draw(run, entry, &caps, k));
+                    }
+                }
             }
-            run.at_most(
-                &format!("{control}_cells"),
-                cells_matching(pole, rotation, &bad, want),
-                CONTROL_CELLS_MAX,
-            );
+        }
+        (drawn, controls, cpus.join().unwrap())
+    });
+    // (1).
+    for ((&(edge, turn, entry, pole), got), reference) in mapping.iter().zip(&drawn).zip(&cpus) {
+        let Some(got) = got else {
+            return;
+        };
+        let key = format!(
+            "{}_{}_edge_{edge:.0}_rotation_{:.0}_cpu",
+            entry.name(),
+            POLE_NAME[pole],
+            IDEAL_TURNS[turn]
+        );
+        cpu_rule(run, &key, got, reference);
+    }
+    // (2) and (3), with their controls.
+    let mut controls = controls.into_iter();
+    for turn in 0..2 {
+        for entry in Entry::BOTH {
+            for (pole, pole_name) in POLE_NAME.into_iter().enumerate() {
+                let i = mapping
+                    .iter()
+                    .position(|m| *m == (EDGE_DEG, turn, entry, pole))
+                    .unwrap();
+                let (Some(got), reference) = (&drawn[i], &cpus[i]) else {
+                    return;
+                };
+                let got = unit(got);
+                let want = ideal(pole, turn);
+                let cap = within(pole, CAP_DEG);
+                let rotation = IDEAL_TURNS[turn];
+                let key = format!("{}_{pole_name}_rotation_{rotation:.0}_ideal", entry.name());
+                let psnr = masked_psnr(&got, want, &cap);
+                let reference_psnr = masked_psnr(&reference.data, want, &cap);
+                calibrated_from(
+                    run,
+                    &format!("{key}_psnr_db"),
+                    psnr,
+                    reference_psnr,
+                    IDEAL_MARGIN_DB,
+                );
+                let floor = run
+                    .thresholds
+                    .get(&format!("{key}_psnr_db_min"))
+                    .and_then(Value::as_f64);
+                run.measure(
+                    &format!("{key}_cells_cpu_reference"),
+                    cells_matching(pole, rotation, &reference.data, want),
+                );
+                run.at_least(
+                    &format!("{key}_cells"),
+                    cells_matching(pole, rotation, &got, want),
+                    35.0,
+                );
+                for &(name, _, _, cells_held) in PATCH_CONTROLS[turn] {
+                    let Some(Some(bad)) = controls.next() else {
+                        return;
+                    };
+                    let bad = unit(&bad);
+                    let control = format!("control_{name}_{key}");
+                    let p = masked_psnr(&bad, want, &cap);
+                    run.measure(&format!("{control}_psnr_db"), p);
+                    if let Some(floor) = floor {
+                        run.over(
+                            &format!("{control}_under_floor_db"),
+                            floor - p,
+                            CONTROL_UNDER_DB,
+                        );
+                    }
+                    let cells = cells_matching(pole, rotation, &bad, want);
+                    if cells_held {
+                        run.at_most(&format!("{control}_cells"), cells, CONTROL_CELLS_MAX);
+                    } else {
+                        run.measure(&format!("{control}_cells"), cells);
+                    }
+                }
+            }
         }
     }
     run.end_caps_check(
