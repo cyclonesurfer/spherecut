@@ -117,6 +117,7 @@ Index:
 - D112. `analyze telemetry`: the IMU in buckets and events at look's times, from one read
 - D120. The sequence model: tracks, disjoint clips on the frame grid, keys in source time, links
 - D121. The editing operations as pure functions to lists of edits, with two new primitives
+- D122. The export's SequencePlan and decoder pool; audio across cuts re-encodes
 
 ## D1. Rust stable, edition 2024, MSRV 1.95
 
@@ -17314,6 +17315,40 @@ CLI need them too, and pure functions are property-testable).
 
 Revisit if: a history of many `SetClip` steps grows the undo file past
 its 16 MiB cap on long timelines (then a compact `Shift` primitive).
+
+## D122. The export's SequencePlan and decoder pool; audio across cuts re-encodes
+
+*2027-01-01, M5.0 (m5-plan section 4). Built in M5.2 (m5-plan amendment 2).*
+
+The export of a sequence plans its frames once: `SequencePlan` gives
+output frame n the topmost unmuted video track's clip under n/rate, or
+a gap, held as segments of one shot each. Each media the plan shows is
+set up once (probe, refusal, source, pair lock, stabiliser, caps), and
+the encoder and writer live across every cut. Each segment decodes from
+its clip's media: the first media's setup decoders serve its first
+segment, a cut to the same media within 2 s after its decoder's place
+decodes through, and any other cut opens that media's decoders and
+seeks exactly, on the decode thread; the plan's pool with a decoder
+opened a cut ahead waits for a measured stall. One renderer serves the
+sequence, taking each media's caps when the media changes; a gap is
+black. A project of one clip at 0 exports as before, its audio copied
+byte for byte under `copy`; any other sequence's audio is the sum of
+its heard clips at 48 kHz, encoded as AAC, each clip's first and last
+sample rounded once from its exact export time so that no cut drifts,
+first-order ambiX only when every heard clip is ambiX in a 360 output
+and stereo otherwise (`stereo_mix`), and `copy` of it mixed
+(`audio_mixed`). `render --range` and agents' `range` and `from` are
+the sequence's time, or the clip's media time for one clip at 0.
+
+Instead of: copying packets across cuts (different files' codecs and
+priming can't splice cleanly, and AAC frames don't fall on video
+frames); a renderer a clip (its pipelines and caps textures cost more
+than a caps change); rounding each clip's length in samples (the error
+would add up over a film's cuts).
+
+Revisit if: odin shows cuts stalling the encode (a decoder opened one
+cut ahead), or the 2 s decode-through measures worse than a seek on
+long-GOP files.
 
 ## Open
 

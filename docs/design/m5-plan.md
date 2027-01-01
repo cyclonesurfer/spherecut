@@ -40,6 +40,44 @@ and what it replaces, as m3-plan.md's section 0 does.
   export, `render` and `frame --project`, agents' project tools and the window call it,
   until M5.2 to M5.5 make each read the sequence.
 
+### Amendment 2 (2027-01-01, M5.2's build)
+
+- **4, the plan.** `SequencePlan` holds segments (runs of frames of one shot) of
+  `Shot::Gap` or `Shot::Clip { clip, media, at, start }`; `Transition` comes with
+  M5.10. `FramePlan` stays for one clip's still paths; a one-clip project at 0 plans
+  the same frames either way (a test). A clip of a camera's pair ends where the pair
+  ends, what lies under it showing after; one whose pair ends at or before the first
+  frame it shows is refused, naming the clip. The mix doesn't clamp a pair clip's
+  sound.
+- **4, decoders.** No pool and no decoder opened a cut ahead on a thread of its own:
+  the first media's setup decoders serve its first segment, a cut to the same media
+  within 2 s after its decoder's place decodes through (the plan's guess, not yet
+  measured on odin), and any other cut opens the media's decoders and seeks exactly on
+  the decode thread. So a cut can stall the decode stage for an open and a seek, which
+  the queues between stages partly absorb (the cost is in PROGRESS's M5.2 note); a
+  decoder opened ahead is the next step if odin's cuts show a stall in the encode.
+- **4, render.** The renderer is one for the sequence: at a change of media it takes
+  that media's caps and clears its memory of late pairs, and is never rebuilt. A gap
+  is black (`YuvImage::black`), not rendered.
+- **4, audio.** The clips heard are those on unmuted tracks, video and audio, but a
+  video clip linked to an audio clip; a video clip under another still sounds. Copy is
+  kept only for one clip at 0; any other sequence with `copy` mixes with the warning
+  `audio_mixed`, and a 360 mix of ambiX and other clips is stereo with `stereo_mix`.
+  Each clip's first and last sample are rounded once from its exact time in the
+  export. Speed and crossfades come with M5.11 and M5.10.
+- **4, surfaces.** No `--sequence` flag while a project holds one sequence (M5.12).
+  `render`'s `--range` is sequence time through `ExportJob::range`, not a changed
+  trim. `media_offline` names the clip but doesn't point at relinking, which is M5.8's.
+  `frame --project` of a gap writes a black PNG with `frame`, `view`, `decode`,
+  `color` and `source` null and `filter` and `renderer` `none` (a contract change,
+  documented); a frame of a pair clip past the pair's end is `out_of_range` there,
+  where the export shows what lies under it.
+- **8, agents.** `render`, `look`, `compare` and `check` read a sequence in M5.2 rather
+  than M5.3, since they share `sequence::load`; no parameter was added: `range` and
+  `from` are the clip's media time for one clip at 0, as before, and the sequence's
+  time otherwise, and render.json and compare.json say so in fewer bytes (tools/list
+  12,271 of 12,288). `look`'s `seam` mode stays one clip.
+
 ## 1. Summary
 
 M2 built the project model with room for many sequences, tracks and clips but holds it

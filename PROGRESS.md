@@ -253,6 +253,98 @@ Built on `claude/project-thread-rap0ri` (plan amendment 1; D120, D121).
   installed: media's two JPEG tests and agents' JPEG looks fail here on
   main too. Not M5's; left for a box without it.
 
+### M5.2: export, `render` and `frame --project` of a sequence
+
+Built on `m5/export` from M5.1 (plan amendment 2; D122).
+
+- **The plan.** `export::plan::SequencePlan` maps output frame n to its
+  `Shot`: the topmost unmuted video track's clip under n/rate (with its
+  media, where it starts and its source start) or a `Gap`, held as
+  segments, runs of frames of one shot, over the whole sequence or a
+  range of it. A clip of a camera's pair ends where the pair ends, and
+  what lies under it shows after. A one-clip project at 0 plans frame
+  for frame as `FramePlan` did. A property test compares it with a
+  naive walk of the tracks frame by frame, over random timelines and
+  ranges.
+- **Per-media setup.** Probe, refusal, source, pair lock, stabiliser
+  and caps are set up once for each media the plan shows, the first
+  use's clip named where a refusal or warning needs one; the encoder
+  fallback loop goes round the whole sequence, as it went round one
+  clip. 10-bit output only where every media is deeper than 8 bits.
+- **Decoding.** Each segment decodes from its clip's media: the first
+  media's setup decoders serve its first segment; a cut to the same
+  media that lands within 2 s after where its decoder stands decodes
+  through to it; any other cut opens that media's decoders and seeks
+  exactly to the clip's first frame, on the decode thread. Errors name
+  the clip ("clip 7: …") in a sequence and stay as they were for one
+  clip. The encoder and the writer live across every segment.
+- **Render.** One `Look` per clip: its view at its own time, its media's
+  source, stitch, stabiliser and caps. A gap is the pass's codes for
+  black (`YuvImage::black`) and costs no render. The renderer isn't
+  rebuilt at a cut: it takes the next media's caps when the media
+  changes, and clears its memory of late pairs then. A cut costs a
+  decoder's open and exact seek, unless it decodes through: measured
+  once (a scratch test, not kept) as 60 frames at 1080p from two
+  1920×960 H.264 files, one clip against 20 clips of 3 frames
+  alternating files, software decode on lavapipe in the dev profile on
+  this box's 4 cores, 21 to 72 ms more a cut over four runs (10.6 to
+  11.7 s against 11.9 to 12.6 s); the renderer's own share of that is
+  the caps change, which these files have none of.
+- **Audio.** One clip at 0 with `copy` keeps today's copy byte for byte.
+  Anything else is a mix (`audio::choose_mix`, `Feed::Mix`): every heard
+  clip (each on an unmuted track, video or audio, but a video clip
+  linked to an audio clip) decoded, resampled to 48 kHz, summed and
+  encoded as AAC, each clip's first and last sample rounded once from
+  its exact time in the export, never from the clip before, so that no
+  cut drifts. First-order ambiX only in a 360 export whose heard clips
+  are all ambiX, else stereo with `stereo_mix`; `copy` of such a
+  sequence is the mix with `audio_mixed`. Both codes are in
+  docs/cli-json.md and docs/agents.md.
+- **The check.** `check::Expected` comes from the sequence's plan (its
+  frames, duration and rate) and the mix's codec, rate and channels.
+- **`render`** checks every used media (clips on unmuted tracks), an
+  offline one named by its clip, and takes `--range` as sequence time
+  through `ExportJob::range` rather than a changed trim; a one-clip
+  project at 0 is the same either way. **`frame --project`** shows the
+  sequence's frame at a time: the clip's, through its view at its own
+  time, or a gap's black PNG, whose `frame`, `view`, `decode`, `color`
+  and `source` are null and `filter` and `renderer` `none`.
+- **Agents.** `sequence::load` loads every used media; `render`'s
+  `range` and `compare`'s `from` are clip media time for one clip at 0
+  and sequence time otherwise; `look` and `compare` of a project show
+  each frame from its clip's media and a gap black; `check` of a
+  project plans every media; `look`'s `seam` mode stays one clip
+  (`not_yet`). render.json and compare.json say so, tools/list at
+  12,271 of 12,288 bytes.
+- **Tests.** Export's `tests/sequence.rs` (Tier 1, some 5 s): three
+  clips of two files and a gap export frame for frame as each clip's
+  one-clip project's parity reference at the draft's floors, the gap
+  black, with controls (the second clip a frame late, the other file's
+  reference); the mix turns at each of 20 cuts at 29.97 fps within an
+  AAC frame (the offsets 0 or ±32 samples) and doesn't drift, the
+  control drifting to 256 samples. Plan's unit tests: the property test
+  (segments against the naive walk, the count exact), one clip at 0
+  equals `FramePlan`, a clip whose picture ends early, a range held to
+  the sequence; pipeline's pair-end refusal for one clip and a
+  sequence. The
+  CLI's `a_sequences_render_is_frame_projects_stills_and_the_librarys_file`
+  (heavy, 22 s): `render`'s every frame is `frame --project`'s still at
+  48.5 dB and 0.994 or better (49.1 to 52.8 dB here), the gap black in
+  both, and the file is the library's export luma byte for byte; the
+  second clip a frame late misses (23.5 dB). Agents'
+  `an_agents_render_of_a_sequence_is_the_librarys_export` (Tier 1, 7.5
+  s): the library's export byte for byte, the range the sequence's, a
+  late control missing.
+- **Known difference.** A sequence frame of a pair clip past where the
+  pair ends: the export shows what lies under the clip, `frame
+  --project` refuses it `out_of_range`, naming the clip.
+- **Left over.** M5.1 left agents' `every_op_of_the_reference_applies_and_undoes_to_what_was_there`
+  expecting `add_clip` to be refused; it now follows M5.1's ops
+  (`add_clip` applies, `remove_clip` of the only clip and `remove_track`
+  of its track are refused, `set_link`'s example changes nothing here).
+  The media's two JPEG tests and agents' JPEG looks still fail on this
+  box (M5.1's note).
+
 ## M4: stabilization (beside M3)
 
 The plan is `docs/design/m4-plan.md` (2026-12-01), with decisions D100
