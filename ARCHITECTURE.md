@@ -1404,7 +1404,8 @@ without waiting.
   it played (`stitched`) and each stream's own decode times
   (`streams[].decode_ms`); `gui_smoke` plays clip 8 stitched with
   `--smoke-yaw 90`, so that the seam is in view, and the X5 raw view
-  with `--smoke-raw-lenses`. The VA-API copy path's stall shows in the
+  with `--smoke-raw-lenses`, and clip 8 once more with its exposure
+  analysis pending (`--smoke-exposure`, M3.17). The VA-API copy path's stall shows in the
   document too: `vaapi_drain` names the drain the player ran with
   (`SPHERECUT_VAAPI_DRAIN`, `download` by default, "The VA-API drain"
   below), and unless it is off `drain` says what the drains waited for:

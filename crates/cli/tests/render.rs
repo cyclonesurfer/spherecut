@@ -654,7 +654,9 @@ fn a_range_without_frames_is_out_of_range_and_one_without_dots_is_usage() {
 #[test]
 fn va_api_alone_without_a_device_exits_3() {
     if Path::new(DEFAULT_RENDER_NODE).exists() {
-        eprintln!("skipped: {DEFAULT_RENDER_NODE} is there, and Tier 2 exports through it");
+        spherecut_testkit::not_run_here(format!(
+            "all of it: {DEFAULT_RENDER_NODE} is there, and Tier 2 exports through it"
+        ));
         return;
     }
     let dir = TempDir::new("vaapi");

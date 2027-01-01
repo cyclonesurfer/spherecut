@@ -56,6 +56,9 @@ pub struct GuiArgs {
     /// `--smoke-stabilize`: the smoke run's media set to this mode before
     /// it plays (M4 design 6.3).
     pub smoke_stabilize: Option<spherecut_core::project::StabilizeMode>,
+    /// `--smoke-exposure`: the smoke run plays with the camera's exposure
+    /// analysis pending.
+    pub smoke_exposure: bool,
 }
 
 /// Why the GUI can't run.
@@ -239,6 +242,7 @@ pub fn run(mut args: GuiArgs) -> Result<(), GuiError> {
             let smoke = args.smoke.map(|a| {
                 let mut d = SmokeDriver::new(a, format!("{:?}", rs.target_format));
                 d.set_stabilize(args.smoke_stabilize);
+                d.set_exposure(args.smoke_exposure);
                 // The run's limits come in its UI passes, and a window the
                 // compositor doesn't draw has none.
                 d.watch(STALL, Box::new(|code| std::process::exit(code)));

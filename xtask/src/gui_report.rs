@@ -529,7 +529,8 @@ fn shown_cell(r: &Value, frames: &Value) -> Option<String> {
 /// with what odin's run reads the stitch pass's cost from, each lens's
 /// own decode beside the render; "-" for a key the document lacks. A run
 /// with `--smoke-seam-drag` (M3.13) adds what the drag did, "; seam drag:
-/// 1 step, 0.200° of 0.2°", and a document without `seam_drag` nothing.
+/// 1 step, 0.200° of 0.2°", and a document without `seam_drag` nothing;
+/// one with `--smoke-exposure` (M3.17) whether the analysis was pending.
 fn stitched_line(res: &Value) -> String {
     let stitched = match res["stitched"].as_bool() {
         Some(true) => "yes",
@@ -558,8 +559,24 @@ fn stitched_line(res: &Value) -> String {
     } else {
         String::new()
     };
+    let a = &res["analysis"];
+    let analysis = if a.is_object() {
+        let at = |key: &str| match a[key].as_bool() {
+            Some(true) => "yes",
+            Some(false) => "no",
+            None => "-",
+        };
+        format!(
+            "; analysis pending at the start: {}, at the end: {}, {} frames decoded",
+            at("pending_at_start"),
+            at("pending_at_end"),
+            a["decoded"].as_u64().map_or("-".into(), |n| n.to_string())
+        )
+    } else {
+        String::new()
+    };
     format!(
-        "Stitched: {stitched}; each stream's own decode p50 {} ms; render_gpu p50 {} ms{drag}.",
+        "Stitched: {stitched}; each stream's own decode p50 {} ms; render_gpu p50 {} ms{drag}{analysis}.",
         if lenses.is_empty() {
             "-".to_string()
         } else {
@@ -966,6 +983,12 @@ mod tests {
             "asked_deg": 0.2, "turned_deg": 0.20023, "steps": 1, "label": "Drag lens B at the seam",
         });
         std::fs::write(dir.join("gui-4.json"), dragged.to_string()).unwrap();
+        // And with its exposure analysis pending (M3.17).
+        let mut pending = pair(true, 1.9);
+        pending["result"]["analysis"] = serde_json::json!({
+            "pending_at_start": true, "pending_at_end": false, "decoded": 1,
+        });
+        std::fs::write(dir.join("gui-5.json"), pending.to_string()).unwrap();
         let summary = serde_json::json!({
             "session": "Wayland socket discovered",
             "env": ["WAYLAND_DISPLAY=wayland-0"],
@@ -986,6 +1009,9 @@ mod tests {
                 {"n": 4, "label": "X5 seam drag VID_8.insv", "clip": "/s/VID_8.insv",
                  "flags": ["--smoke-yaw", "90", "--smoke-seam-drag", "0.2"],
                  "document": dir.join("gui-4.json"), "screenshot": null, "failed": []},
+                {"n": 5, "label": "X5 analysis pending VID_8.insv", "clip": "/s/VID_8.insv",
+                 "flags": ["--smoke-yaw", "90", "--smoke-exposure"],
+                 "document": dir.join("gui-5.json"), "screenshot": null, "failed": []},
             ],
             "not_run": [
                 {"label": "X5 raw view", "why": "no samples directory"},
@@ -1121,6 +1147,13 @@ mod tests {
         let mut null = pair(true, 1.9);
         null["result"]["seam_drag"] = Value::Null;
         must_fail("a run whose seam_drag is null", clause(&null));
+        // The run with its analysis pending (M3.17), likewise.
+        assert!(md.contains(
+            "Run with `--smoke-yaw 90 --smoke-exposure`. Stitched: yes; each stream's own \
+             decode p50 9.2 / 9.5 ms; render_gpu p50 1.9 ms; analysis pending at the start: \
+             yes, at the end: no, 1 frames decoded."
+        ));
+        assert_eq!(md.matches("analysis pending at").count(), 1, "{md}");
         // Locked from the start: nothing ran, and the report says why.
         std::fs::write(
             dir.join(SUMMARY),

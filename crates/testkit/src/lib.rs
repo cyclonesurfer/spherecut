@@ -44,6 +44,11 @@
 //! [`memory::peak_rss_growth_kib`] is how far the process's peak resident
 //! set rises while a closure runs.
 //!
+//! # What a machine leaves out
+//!
+//! [`not_run_here`] is how a Tier 1 test that returns early on this
+//! machine says so, for hw-test's report.
+//!
 //! # Hashing
 //!
 //! [`fnv64`] is the hash the golden manifest identifies a source's planes
@@ -54,8 +59,11 @@
 pub mod bless;
 pub mod control;
 pub mod memory;
+mod not_run;
 pub mod pats;
 pub mod samples;
+
+pub use not_run::{NOT_RUN_ENV, not_run_here};
 
 /// FNV-1a, 64 bits, fed in pieces: the planes of a frame row by row, say,
 /// so that row padding doesn't change the hash.

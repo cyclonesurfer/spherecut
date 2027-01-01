@@ -24,6 +24,7 @@ use spherecut_media::hw::DEFAULT_RENDER_NODE;
 use spherecut_render::YuvLayout;
 use spherecut_synth::Pattern;
 use spherecut_synth::media::{self as synth, Audio, Spec};
+use spherecut_testkit::not_run_here;
 
 const FLAT_1080: Output = Output::Flat {
     aspect: Aspect::Wide,
@@ -70,6 +71,10 @@ fn start_refuses_a_file_at_the_output_and_va_api_without_a_device() {
             matches!(&e, ExportError::NoEncoder(why) if why.contains("no render node")),
             "{e:?}"
         );
+    } else {
+        not_run_here(format!(
+            "VA-API refused with no device: {DEFAULT_RENDER_NODE} is there"
+        ));
     }
 
     assert!(!free.exists());
@@ -78,7 +83,9 @@ fn start_refuses_a_file_at_the_output_and_va_api_without_a_device() {
 #[test]
 fn auto_without_va_api_exports_in_software_and_says_why() {
     if has_render_node() {
-        eprintln!("skipped: {DEFAULT_RENDER_NODE} is there, and Tier 2 tests VA-API");
+        not_run_here(format!(
+            "all of it: {DEFAULT_RENDER_NODE} is there, and Tier 2 tests VA-API"
+        ));
         return;
     }
     let src = grid("export-grid-h264-8", synth::Codec::H264, 8);

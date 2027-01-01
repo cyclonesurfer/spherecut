@@ -7,7 +7,8 @@
 //! turned 90° onto the seam (`--smoke-yaw 90`: with the lens at the
 //! centre of the default view, no default view shows the seam), then
 //! once more with lens B dragged 0.2° along the seam at its centre on
-//! screen over 2 s of the run (`--smoke-seam-drag 0.2`, M3.13), in the
+//! screen over 2 s of the run (`--smoke-seam-drag 0.2`, M3.13), and again
+//! with its exposure analysis pending (`--smoke-exposure`, M3.17), in the
 //! graphical session `require_graphical_session` finds. It skips without
 //! one, so here, with no desktop, it reports TIER2-SKIP and never a pass.
 //!
@@ -49,7 +50,11 @@
 //!   `seam_drag` (a build from before the flag), the drag added other
 //!   than one undo step, its step isn't "Drag lens B at the seam", or
 //!   lens B turned, as the project holds it after the release, further
-//!   than 0.01° from the 0.2° asked.
+//!   than 0.01° from the 0.2° asked;
+//! - on the X5 run with the exposure analysis pending (M3.17), which the
+//!   X5 stitched run's gates hold too: the analysis wasn't running from
+//!   the run's start to its end, it decoded more than a frame a lens, or
+//!   the run dropped more pairs than the X5 stitched run.
 //!
 //! The first run also exports the clip's first 2 s while it plays
 //! (`--smoke-export`, M2 plan section 11); the second exports them as an
@@ -229,6 +234,10 @@ struct Clip {
     /// centre on screen, as one undo step, over 2 s of the run
     /// (`--smoke-seam-drag`), which [`judge_seam_drag`] judges.
     seam_drag: Option<f64>,
+    /// The exposure analysis pending while it plays
+    /// (`--smoke-exposure`), which [`judge_analysis`] judges beside the
+    /// stitched run without it.
+    exposure: bool,
 }
 
 impl Clip {
@@ -243,6 +252,7 @@ impl Clip {
             raw_lenses: false,
             yaw: None,
             seam_drag: None,
+            exposure: false,
         }
     }
 
@@ -257,6 +267,9 @@ impl Clip {
         }
         if let Some(deg) = self.seam_drag {
             f.extend(["--smoke-seam-drag".to_string(), deg.to_string()]);
+        }
+        if self.exposure {
+            f.push("--smoke-exposure".to_string());
         }
         f
     }
@@ -564,6 +577,7 @@ fn sample_clips(dir: &Path) -> (Vec<Clip>, Option<Clip>) {
         raw_lenses: true,
         yaw: None,
         seam_drag: None,
+        exposure: false,
     });
     (stitched, raw)
 }
@@ -615,6 +629,54 @@ fn judge_seam_drag(doc: &Value, asked_deg: f64) -> Vec<String> {
             "lens B turned {t:.3}°, not within {SEAM_DRAG_TOL_DEG}° of the {asked_deg}° asked"
         )),
         None => why.push("the seam drag has no `turned_deg`".into()),
+    }
+    why
+}
+
+/// The frames (pairs for a locked pair) a run dropped after its first
+/// second.
+fn settled_dropped(doc: &Value) -> Option<u64> {
+    doc["result"]["settled"]["frames"]["dropped"].as_u64()
+}
+
+/// The most frames an analysis standing aside may have decoded by the
+/// run's end: those in flight, one a lens, as it saw the viewer play.
+const MAX_ANALYSIS_DECODED: u64 = 2;
+
+/// Why the run in `doc` with the exposure analysis pending fails (M3 plan
+/// 13.5), beside the gates of the X5 stitched run, which hold it too: the
+/// document has no `analysis` (a build from before the flag), the
+/// analysis wasn't running from the run's start to its end, it decoded
+/// more than [`MAX_ANALYSIS_DECODED`] frames, or the run dropped more
+/// frames than `plain`, the same run without it. Empty when it passes.
+fn judge_analysis(doc: &Value, plain: Option<u64>) -> Vec<String> {
+    let a = &doc["result"]["analysis"];
+    if !a.is_object() {
+        return vec![
+            "the document has no `analysis`: a build from before --smoke-exposure can't pass it"
+                .into(),
+        ];
+    }
+    let mut why = Vec::new();
+    for (key, when) in [("pending_at_start", "start"), ("pending_at_end", "end")] {
+        if a[key] != true {
+            why.push(format!(
+                "the analysis wasn't pending at the run's {when}: the run shows nothing of it"
+            ));
+        }
+    }
+    if let Some(n) = a["decoded"].as_u64().filter(|n| *n > MAX_ANALYSIS_DECODED) {
+        why.push(format!(
+            "the analysis decoded {n} frames while the run played, over {MAX_ANALYSIS_DECODED}"
+        ));
+    }
+    match (settled_dropped(doc), plain) {
+        (Some(with), Some(without)) if with <= without => {}
+        (Some(with), Some(without)) => why.push(format!(
+            "{with} dropped with the analysis pending, more than the {without} without it"
+        )),
+        (None, _) => why.push("no dropped count after the first second".into()),
+        (_, None) => why.push("no dropped count of the run without the analysis".into()),
     }
     why
 }
@@ -775,12 +837,13 @@ fn gui_smoke() {
                 )),
             }
             // Clip 8 stitched, the view turned onto the seam, then again
-            // with lens B dragged along it (M3.13): after the clips there
-            // are, so that runs 0 to 2 keep their exports.
+            // with lens B dragged along it (M3.13), then with its exposure
+            // analysis pending (M3.17): after the clips there are, so that
+            // runs 0 to 2 keep their exports.
             match samples::master_in(&dir, samples::entry("tripod_seam")) {
                 Ok(p) => {
                     let name = p.strip_prefix(&dir).unwrap_or(&p).display().to_string();
-                    let x5 = |label: String, seam_drag: Option<f64>| Clip {
+                    let x5 = |label: String, seam_drag: Option<f64>, exposure: bool| Clip {
                         label,
                         path: p.clone(),
                         sync: false,
@@ -789,13 +852,17 @@ fn gui_smoke() {
                         raw_lenses: false,
                         yaw: Some(STITCHED_YAW_DEG),
                         seam_drag,
+                        exposure,
                     };
-                    clips.push(x5(format!("X5 stitched {name}"), None));
-                    clips.push(x5(format!("X5 seam drag {name}"), Some(SEAM_DRAG_DEG)));
+                    clips.push(x5(format!("X5 stitched {name}"), None, false));
+                    let drag = Some(SEAM_DRAG_DEG);
+                    clips.push(x5(format!("X5 seam drag {name}"), drag, false));
+                    clips.push(x5(format!("X5 analysis pending {name}"), None, true));
                 }
                 Err(why) => {
                     not_run.push(("X5 stitched".into(), why.clone()));
-                    not_run.push(("X5 seam drag".into(), why));
+                    not_run.push(("X5 seam drag".into(), why.clone()));
+                    not_run.push(("X5 analysis pending".into(), why));
                 }
             }
         }
@@ -804,6 +871,9 @@ fn gui_smoke() {
 
     let mut runs = Vec::new();
     let mut failed = Vec::new();
+    // The frames the plain X5 stitched run dropped, for the one with the
+    // analysis pending.
+    let mut plain_dropped = None;
     for (n, clip) in clips.iter().enumerate() {
         let json = out.join(format!("gui-{n}.json"));
         let png = out.join(format!("gui-{n}.png"));
@@ -865,6 +935,12 @@ fn gui_smoke() {
                     && d["ok"] == true
                 {
                     why.extend(judge_seam_drag(d, asked));
+                }
+                if clip.exposure && d["ok"] == true {
+                    why.extend(judge_analysis(d, plain_dropped));
+                }
+                if clip.stitched && clip.seam_drag.is_none() && !clip.exposure {
+                    plain_dropped = settled_dropped(d);
                 }
                 why
             }
@@ -2293,4 +2369,70 @@ fn the_seam_drag_judge_refuses_a_run_with_no_step() {
         "the_seam_drag_judge_refuses_a_run_with_no_step: {:.3} s",
         began.elapsed().as_secs_f64()
     );
+}
+
+/// [`judge_analysis`]'s Tier 1 check: a made-up good document passes, at
+/// each bound; an analysis that ended, one never begun, one that went on
+/// decoding, more frames dropped than without it, no run to compare with
+/// and a document from before the flag each fail in the gate's words.
+#[test]
+fn the_analysis_judge_refuses_a_run_it_did_not_stand_aside_for() {
+    let doc = |start: bool, end: bool, decoded: Value, dropped: u64| {
+        json!({"ok": true, "result": {
+            "analysis": {
+                "pending_at_start": start, "pending_at_end": end, "decoded": decoded,
+            },
+            "settled": {"frames": {"dropped": dropped}},
+        }})
+    };
+    let gate = |d: &Value, plain: Option<u64>| {
+        let why = judge_analysis(d, plain);
+        if why.is_empty() { Ok(()) } else { Err(why) }
+    };
+    gate(&doc(true, true, json!(0), 0), Some(0)).unwrap();
+    gate(&doc(true, true, json!(2), 1), Some(1)).unwrap();
+    for (name, d, plain, has) in [
+        (
+            "an analysis that ended",
+            doc(true, false, Value::Null, 0),
+            Some(0),
+            "wasn't pending at the run's end",
+        ),
+        (
+            "an analysis never begun",
+            doc(false, true, json!(0), 0),
+            Some(0),
+            "wasn't pending at the run's start",
+        ),
+        (
+            "an analysis that went on",
+            doc(true, true, json!(3), 0),
+            Some(0),
+            "decoded 3 frames while the run played",
+        ),
+        (
+            "a frame more dropped",
+            doc(true, true, json!(0), 2),
+            Some(1),
+            "2 dropped with the analysis pending, more than the 1 without it",
+        ),
+        (
+            "no run without it",
+            doc(true, true, json!(0), 0),
+            None,
+            "no dropped count of the run without the analysis",
+        ),
+        (
+            "a build from before the flag",
+            json!({"ok": true, "result": {}}),
+            Some(0),
+            "the document has no `analysis`",
+        ),
+    ] {
+        let why = must_fail(name, gate(&d, plain));
+        assert!(
+            why.len() == 1 && why[0].contains(has),
+            "{name}: {has:?} not alone in {why:?}"
+        );
+    }
 }

@@ -10,7 +10,7 @@ This plan starts from the verification draft and takes in what the judges named 
 two, with every error they found fixed. Where the judges disagreed, the choice and its evidence
 are given where the choice is made; Appendix B lists them. Tags: **[F]** checked on the code or
 the bytes, **[G]** a guess or proposal, **[C]** computed for this plan from Pat's V3 and V6
-numbers (section 3.4). Section 0 holds the amendments, items 1 to 22. Items 1 and 2, the fresh
+numbers (section 3.4). Section 0 holds the amendments, items 1 to 23. Items 1 and 2, the fresh
 review and the check of its fixes, are folded into the sections below; items 3 on override the
 sections they name, which keep their old text, marked [amendment N] where a reader would trip,
 except the places each item says it changed in place; an amendment wins where the two differ.
@@ -3357,6 +3357,18 @@ or find the symbol); an amendment's are at its own date.*
       apart, the layout its tag or 2:1 shape says, where it gave `Unknown`. The test's file is
       made here; take 12 of the DJI set still settles dji.md's Q6.
     - **Left.** The raw `.OSV` pair, all of it, for samples.
+23. **What M3.17 settled before its hardware runs (2027-01-01).** These override 13.5's last
+    Tier 2h sentence and 22.1's M3.17 row, which are not rewritten.
+    - **The pending analysis.** No stale track is made: `--smoke-exposure` asks for the analysis
+      (Auto) in the pass the run begins to play in, as the Stitch pane's button would. Beside the
+      stitched run's gates and its dropped count, the analysis must have been pending from the
+      run's start to its end, with at most one frame a lens decoded by then; a run that analysed
+      nothing would otherwise pass.
+    - **The teardown row.** `tier2_teardown` reads threads, devices and files around exports that
+      decode on VA-API and Vulkan Video, encoded in libx264: on AMD no VA-API encoder opens (D81),
+      so its teardown stays a known issue until a machine may run one.
+    - **F056, F065.** A Tier 1 test that returns early says so through `testkit::not_run_here`,
+      and hw-test lists it; it is not made to fail.
 
 ## 1. Summary
 

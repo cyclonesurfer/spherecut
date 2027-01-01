@@ -544,6 +544,9 @@ pub struct SmokeDriver {
     /// stands, and the drawn frames checked against `S` (M4 design 6.3).
     stabilize: Option<spherecut_core::project::StabilizeMode>,
     stab: StabCheck,
+    /// `--smoke-exposure`: the exposure analysis asked for as the run
+    /// begins to play, which it stands aside for (M3 plan 13.5).
+    exposure: bool,
 }
 
 /// `--smoke-stabilize`'s state: set, applied, and each drawn frame's `S`
@@ -684,6 +687,8 @@ struct Run {
     probe: Option<GateProbe>,
     /// Where `--smoke-seam-drag`'s drag stands.
     seam_drag: SeamDragRun,
+    /// `--smoke-exposure`'s analysis was pending once asked for.
+    analysis_began: bool,
 }
 
 /// The gate probe of a run that has ended, which the writer stops: its
@@ -745,7 +750,15 @@ impl SmokeDriver {
             warnings: Vec::new(),
             stabilize: None,
             stab: StabCheck::default(),
+            exposure: false,
         }
+    }
+
+    /// `--smoke-exposure`: whether the run asks for the camera's exposure
+    /// analysis (Auto) in the pass it begins to play in, so that the
+    /// analysis is pending for as long as it plays.
+    pub fn set_exposure(&mut self, on: bool) {
+        self.exposure = on;
     }
 
     /// `--smoke-stabilize`: the mode the run sets, as one edit, before it
@@ -932,10 +945,20 @@ impl SmokeDriver {
                         drain_from: (vaapi_drain != VaapiDrain::Off).then(|| perf.drain_waits()),
                         probe,
                         seam_drag: SeamDragRun::Due,
+                        analysis_began: false,
                     };
                     run.gather(perf);
                     if !s.snapshot.want_play {
                         p.play();
+                    }
+                    if self.exposure {
+                        crate::exposure::analyse(s);
+                        run.analysis_began = crate::exposure::pending(s);
+                        if !run.analysis_began {
+                            self.warnings.push(
+                                "--smoke-exposure: not applied: no camera's pair to analyse".into(),
+                            );
+                        }
                     }
                     tracing::info!(
                         clip = %self.args.clip.display(),
@@ -1766,6 +1789,23 @@ pub struct Report {
     /// `--smoke-seam-drag`'s drag, whatever became of it; `None` without
     /// the flag.
     pub seam_drag: Option<SeamDragReport>,
+    /// `--smoke-exposure`'s analysis beside the run; absent without the
+    /// flag.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub analysis: Option<AnalysisReport>,
+}
+
+/// `--smoke-exposure`'s analysis, which stands aside while the run plays
+/// (M3 plan 13.5).
+#[derive(Debug, Clone, Serialize)]
+pub struct AnalysisReport {
+    /// It was running once asked for, as the run began to play.
+    pub pending_at_start: bool,
+    /// It was still running at the run's end.
+    pub pending_at_end: bool,
+    /// The frames it had decoded by then: what it took before it saw the
+    /// viewer play. `None` once it has ended.
+    pub decoded: Option<u64>,
 }
 
 /// `--smoke-seam-drag`'s drag: what was asked, and what the project holds
@@ -2556,6 +2596,11 @@ impl SmokeDriver {
                 SeamDragRun::Done(r) => r.clone(),
                 SeamDragRun::Due | SeamDragRun::Held(_) => SeamDragReport::none(asked),
             }),
+            analysis: self.exposure.then(|| AnalysisReport {
+                pending_at_start: run.analysis_began,
+                pending_at_end: crate::exposure::pending(s),
+                decoded: crate::exposure::analysis_decoded(s),
+            }),
         }
     }
 }
@@ -2825,6 +2870,7 @@ mod tests {
             drain_from: None,
             probe: None,
             seam_drag: SeamDragRun::Due,
+            analysis_began: false,
         }
     }
 

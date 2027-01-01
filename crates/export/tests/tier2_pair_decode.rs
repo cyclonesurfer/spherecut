@@ -2840,7 +2840,9 @@ fn a_run_in_a_child_process_measures_its_own_memory() {
     assert!(ran.peak_held <= 2 * HELD_A_LENS, "{ran:?}");
     match ran.rss_kib {
         Some(kib) => assert!(kib > 0, "{ran:?}"),
-        None => eprintln!("the peak can't be reset here: {CLEAR_REFS} isn't writable"),
+        None => spherecut_testkit::not_run_here(format!(
+            "the child's memory growth: {CLEAR_REFS} isn't writable"
+        )),
     }
     // A file that isn't there fails the run; a device that isn't there
     // makes the path unavailable.

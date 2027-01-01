@@ -243,7 +243,7 @@ mod tests {
         let Some(kib) = grew else {
             // A kernel without clear_refs, or a /proc that hides it:
             // nothing here can be measured, as the closure's run says.
-            eprintln!("the peak can't be reset here: {CLEAR_REFS} isn't writable");
+            crate::not_run_here(format!("the peak's rise: {CLEAR_REFS} isn't writable"));
             return;
         };
         let held = at_least(kib, 60 << 10);

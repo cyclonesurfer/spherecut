@@ -34,7 +34,8 @@ heavy set, which `cargo xtask check --merge` runs after it (D60).
 runs the 98 Tier 2 tests, `fit_matrix`, media's motion measurement
 (`motion.rs`, seconds long) and motion's `free_continuity_margins`, all
 of which `cargo xtask hw-test
---list` lists (101 on `m4/app` after main's merge, 2026-12-11).
+--list` lists (101 on `m4/app` after main's merge, 2026-12-11; one more,
+`tier2_teardown`'s, since M3.17).
 There were 58 at
 0b3ab9b; M3.5 added
 `samples_calibrations_build_rigs` and `samples_frame_clip8_renders` and
@@ -8882,6 +8883,27 @@ amendment 22). Raw DJI waits for an `.OSV`.
   other projections went unsaid; a renamed DJI proxy was taken for an
   export; and the test now compares the export's picture.
 
+### M3.17's rows, written before the hardware pass (2027-01-01)
+
+What the pass still lacked, built on `m3/hw`; the full run on odin comes
+next, huginn's stays by prompt, and take 16's rows wait for the take.
+
+- **An analysis pending while clip 8 plays** (plan 13.5). `gui_smoke`
+  plays clip 8 once more with `--smoke-exposure`: the exposure analysis
+  asked for as the run begins to play. It must be pending to the run's
+  end with at most a frame a lens decoded, under the stitched run's gates
+  and with no more pairs dropped than that run. In Tier 1,
+  `smoke_exposure` plays synth's small camera file so, with the same run
+  let analyse beside the play as its control.
+- **Exports that decode on the GPU, one after another.**
+  `tier2_teardown`: the twin of `teardown` for VA-API and Vulkan Video
+  decoders; three rounds leave no more threads, devices or files, and a
+  job held past its end does.
+- **What a Tier 1 test leaves out** (F056, F065). `testkit::not_run_here`
+  says so from each test that returned early or skipped a part unseen (a
+  render node there, no `clear_refs`, wgpu's debug variables), and
+  hw-test lists it under "Returned early here".
+
 ## Agent integration (track A): how it got here
 
 Moved byte for byte from the Status table's track A row (F072).
@@ -11641,8 +11663,9 @@ each slice's merge sweeps the list.
   libx264-encoded exports, so a leak of the VA-API device a VA-API
   encode opens, or of the Vulkan Video or VA-API download decoders K1
   picks under `Decoder::Auto`, is untested in Tier 1 and on odin alike.
-  Their teardown goes to M3.17's hardware pass as a Tier 2h row (the
-  orchestrator, 2026-12-01). It reads no memory, and gets no
+  `tier2_teardown.rs`'s `repeated_hardware_exports_leave_nothing_behind`
+  (M3.17, 2027-01-01) is the Tier 2h row for the decoders, pending odin;
+  a VA-API encoder's stays unread, those of AMD being off (D81). It reads no memory, and gets no
   resident-memory reading now: a leak that holds memory without a
   thread, device or file passes. (as of 2026-12-01)
 - Free's correction rotation reaches a half turn where a key leaves near

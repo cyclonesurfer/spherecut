@@ -683,3 +683,46 @@ pub fn best(m: &[(f64, f64)]) -> (f64, f64) {
     m.iter()
         .fold((0.0f64, 0.0f64), |(p, s), &(q, t)| (p.max(q), s.max(t)))
 }
+
+/// What the process holds at one moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Held {
+    /// Its threads, `/proc/self/task`'s entries.
+    pub threads: usize,
+    /// The devices wgpu-core holds for their users on `gpu`'s instance:
+    /// each from its creation until its last handle drops.
+    pub devices: usize,
+    /// Its open file descriptors, `/proc/self/fd`'s entries.
+    pub files: usize,
+}
+
+pub fn process_holds(gpu: &Gpu) -> Held {
+    let count = |dir| std::fs::read_dir(dir).unwrap().count();
+    let report = gpu
+        .instance
+        .generate_report()
+        .expect("wgpu-core's report of the instance");
+    Held {
+        threads: count("/proc/self/task"),
+        devices: report.hub.devices.num_kept_from_user,
+        files: count("/proc/self/fd"),
+    }
+}
+
+/// Whether `after` holds no more than `before`, or what it holds more of.
+pub fn nothing_left(before: Held, after: Held) -> Result<(), String> {
+    let more: Vec<String> = [
+        ("threads", before.threads, after.threads),
+        ("devices", before.devices, after.devices),
+        ("open files", before.files, after.files),
+    ]
+    .into_iter()
+    .filter(|(_, b, a)| a > b)
+    .map(|(what, b, a)| format!("{} more {what} ({b} then {a})", a - b))
+    .collect();
+    if more.is_empty() {
+        Ok(())
+    } else {
+        Err(more.join(", "))
+    }
+}

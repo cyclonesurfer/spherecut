@@ -36,7 +36,7 @@
 //! test fails or does not run, or a test binary dies; skips alone are not
 //! a failure. The report is written either way.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::io::Read as _;
@@ -47,6 +47,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 
 use spherecut_synth::media::{self, TrackCoding, X265Version, hevc_nal_name};
+use spherecut_testkit::NOT_RUN_ENV;
 use spherecut_testkit::memory::{self as memory, MemoryRecord};
 
 use crate::machine::{self, Access, MIN_RUST};
@@ -1533,6 +1534,7 @@ pub fn run(a: Args) -> Result<()> {
     let profile = if a.quick { "debug" } else { "release" };
     let bench_out = target.join("hw-bench.tsv");
     let gui_out = target.join("hw-gui");
+    let not_run_out = target.join("hw-not-run.txt");
     let report_path = a
         .out
         .clone()
@@ -1681,7 +1683,13 @@ pub fn run(a: Args) -> Result<()> {
             let exe = target.join(profile).join("spherecut");
             doctor = Some(capture(&exe.to_string_lossy(), &["doctor"]));
             if !a.no_tier1 {
-                tier1 = Some(run_tier1::<&str>(&root, &[]));
+                // A stale file would mix in another run's lines.
+                if let Err(e) = std::fs::remove_file(&not_run_out)
+                    && e.kind() != std::io::ErrorKind::NotFound
+                {
+                    eprintln!("warning: could not clear {}: {e}", not_run_out.display());
+                }
+                tier1 = Some(run_tier1(&root, &[(NOT_RUN_ENV, &not_run_out)]));
             }
         }
     }
@@ -2077,6 +2085,9 @@ pub fn run(a: Args) -> Result<()> {
                 );
             }
             let _ = writeln!(r);
+            r.push_str(&returned_early(
+                &std::fs::read_to_string(&not_run_out).unwrap_or_default(),
+            ));
         }
     }
 
@@ -2211,6 +2222,23 @@ fn bench_text_of(tier2: &Option<Tier2>, bench_out: &Path) -> String {
 /// Whether the samples directory is there. Its path need not be UTF-8:
 /// it reaches the tests byte for byte, and they open samples from the
 /// path's bytes.
+/// "### Returned early here": what Tier 1's tests said they left out on
+/// this machine (`testkit::not_run_here`), each line once, since a pass
+/// alone doesn't show it.
+fn returned_early(text: &str) -> String {
+    let lines: BTreeSet<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let mut r = String::from("### Returned early here\n\n");
+    if lines.is_empty() {
+        r.push_str("No Tier 1 test said it left anything out.\n\n");
+        return r;
+    }
+    for l in lines {
+        let _ = writeln!(r, "- {l}");
+    }
+    r.push('\n');
+    r
+}
+
 fn samples_status(samples: &Path) -> &'static str {
     if samples.is_dir() {
         "present"
@@ -3639,6 +3667,16 @@ error: 1 target failed:
             "| x265 | headers not found, and the info SEI of a frame hw-test coded not read: no \
              libx265 |"
         );
+    }
+
+    #[test]
+    fn what_tier1_left_out_is_listed_once_each() {
+        let text = "`b` (b.rs): a node is there\n`a` (a.rs): no peak\n\n`a` (a.rs): no peak\n";
+        assert_eq!(
+            returned_early(text),
+            "### Returned early here\n\n- `a` (a.rs): no peak\n- `b` (b.rs): a node is there\n\n"
+        );
+        assert!(returned_early("").contains("No Tier 1 test said"));
     }
 
     #[test]

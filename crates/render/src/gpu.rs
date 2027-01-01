@@ -585,7 +585,7 @@ mod tests {
         let debug_utils = ash::ext::debug_utils::NAME;
         if std::env::var_os("WGPU_DEBUG").is_some() || std::env::var_os("WGPU_VALIDATION").is_some()
         {
-            eprintln!("skipped: WGPU_DEBUG or WGPU_VALIDATION is set");
+            spherecut_testkit::not_run_here("all of it: WGPU_DEBUG or WGPU_VALIDATION is set");
             return;
         }
         assert!(!Gpu::names_objects());

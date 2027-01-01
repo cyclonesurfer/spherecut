@@ -815,6 +815,7 @@ fn the_smoke_flags_need_their_output_and_a_display() {
         &["--smoke-raw-lenses"],
         &["--smoke-yaw", "90"],
         &["--smoke-seam-drag", "0.2"],
+        &["--smoke-exposure"],
     ] {
         let out = run(args);
         needs_smoke(&out).unwrap_or_else(|e| panic!("{args:?}: {e}: {}", text(&out.stderr)));
@@ -857,6 +858,7 @@ fn the_smoke_flags_need_their_output_and_a_display() {
         &["--smoke-seam-drag", "0.2"],
         &["--smoke-seam-drag", "-0.2"],
         &["--smoke-seam-drag", "0.2", "--smoke-yaw", "90"],
+        &["--smoke-exposure", "--smoke-yaw", "90"],
     ] {
         let out = with(extra);
         assert!(parses(&out), "{extra:?}: {}", text(&out.stderr));

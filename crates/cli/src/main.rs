@@ -134,6 +134,10 @@ struct GuiCli {
     /// plays, each drawn frame's `S` checked (M4 design 6.3).
     #[arg(long, hide = true, value_name = "MODE", requires = "smoke")]
     smoke_stabilize: Option<frame::StabilizeArg>,
+    /// The smoke run with a camera's exposure analysis asked for as it
+    /// begins to play, pending while it does (M3 plan 13.5).
+    #[arg(long, hide = true, requires = "smoke")]
+    smoke_exposure: bool,
     /// The smoke run's seam drag: lens B turned this many degrees along
     /// the seam at the seam's centre on screen, as one undo step, over 2 s
     /// of the run, as Alt-drag at the seam turns it (M3 plan 13.4).
@@ -618,6 +622,7 @@ fn gui(args: GuiCli) -> Exit {
             seam_drag: args.smoke_seam_drag,
         }),
         smoke_stabilize: args.smoke_stabilize.map(Into::into),
+        smoke_exposure: args.smoke_exposure,
         proto: args
             .timeline_proto
             .then_some(spherecut_app::proto::ProtoArgs {

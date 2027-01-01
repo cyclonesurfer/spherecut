@@ -20,11 +20,10 @@ mod common;
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use common::{Scratch, gpu, grid, project, run, secs};
+use common::{Scratch, gpu, grid, nothing_left, process_holds, project, run, secs};
 use spherecut_core::project::{Aspect, Codec, Edit, Output, Project, Range};
 use spherecut_core::time::Time;
 use spherecut_export::{Decoder, ExportFault, ExportJob};
-use spherecut_render::Gpu;
 use spherecut_synth::insv::InsvSpec;
 use spherecut_synth::media as synth;
 use spherecut_synth::project::stitch_fixture_of;
@@ -67,49 +66,6 @@ impl Drop for Timed {
     }
 }
 
-/// What the process holds at one moment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Held {
-    /// Its threads, `/proc/self/task`'s entries.
-    threads: usize,
-    /// The devices wgpu-core holds for their users on `gpu`'s instance:
-    /// each from its creation until its last handle drops.
-    devices: usize,
-    /// Its open file descriptors, `/proc/self/fd`'s entries.
-    files: usize,
-}
-
-fn held(gpu: &Gpu) -> Held {
-    let count = |dir| std::fs::read_dir(dir).unwrap().count();
-    let report = gpu
-        .instance
-        .generate_report()
-        .expect("wgpu-core's report of the instance");
-    Held {
-        threads: count("/proc/self/task"),
-        devices: report.hub.devices.num_kept_from_user,
-        files: count("/proc/self/fd"),
-    }
-}
-
-/// Whether `after` holds no more than `before`, or what it holds more of.
-fn nothing_left(before: Held, after: Held) -> Result<(), String> {
-    let more: Vec<String> = [
-        ("threads", before.threads, after.threads),
-        ("devices", before.devices, after.devices),
-        ("open files", before.files, after.files),
-    ]
-    .into_iter()
-    .filter(|(_, b, a)| a > b)
-    .map(|(what, b, a)| format!("{} more {what} ({b} then {a})", a - b))
-    .collect();
-    if more.is_empty() {
-        Ok(())
-    } else {
-        Err(more.join(", "))
-    }
-}
-
 /// `project` exported into `scratch` as `name` with `fault`, at the
 /// draft's size, decoded in software, on a device of its own beside
 /// `gpu()`, as the window's exports are made (D56), its job and handle
@@ -139,9 +95,8 @@ fn export(project: &Project, scratch: &Scratch, name: &str, fault: ExportFault) 
 /// opens are not read here: the VA-API device the pipeline opens for a
 /// VA-API encoder, and the Vulkan Video or VA-API download decoders K1's
 /// rule picks under `Decoder::Auto` (M3 plan amendment 4). A leak of one
-/// of those passes this test; reading them takes a Tier 2h twin on
-/// hardware, which no slice has built (the M3.11 fix round's open
-/// question, 2026-12-01).
+/// of those passes this test; its Tier 2h twin, `tier2_teardown.rs`'s
+/// `repeated_hardware_exports_leave_nothing_behind` (M3.17), reads them.
 ///
 /// Control: the same exports with the job and its decoders held past
 /// their end (`ExportFault::leak`: its device and the thread lavapipe
@@ -188,7 +143,7 @@ fn repeated_exports_leave_nothing_behind() {
             ExportFault::default(),
         );
     }
-    let before = held(gpu());
+    let before = process_holds(gpu());
     eprintln!(
         "after the first of each, {:.3} s: {before:?}",
         began.elapsed().as_secs_f64()
@@ -201,7 +156,7 @@ fn repeated_exports_leave_nothing_behind() {
                 &format!("{name}-{round}.mp4"),
                 ExportFault::default(),
             );
-            let after = held(gpu());
+            let after = process_holds(gpu());
             eprintln!("after {name} {round}: {after:?}");
             nothing_left(before, after).unwrap();
         }
@@ -212,11 +167,11 @@ fn repeated_exports_leave_nothing_behind() {
         ..ExportFault::default()
     };
     for (name, p) in exports {
-        let was = held(gpu());
+        let was = process_holds(gpu());
         export(p, &scratch, &format!("{name}-leak.mp4"), leaking.clone());
         let left = must_fail(
             &format!("{name}'s job held past its end"),
-            nothing_left(was, held(gpu())),
+            nothing_left(was, process_holds(gpu())),
         );
         eprintln!("{name}'s job held past its end: {left}");
         for what in ["threads", "devices", "open files"] {

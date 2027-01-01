@@ -1206,6 +1206,14 @@ warning in `warnings` in the yaw's words
 (`--smoke-seam-drag <DEG>: not applied: <why>`), and the run goes on.
 The document's `seam_drag` says what was asked and what was done.
 
+`--smoke-exposure` (M3.17) asks for the camera's exposure analysis, the
+Stitch pane's Auto, in the pass the run begins to play in. The analysis
+stands aside while the viewer plays (M3 plan 13.5), so it is pending for
+as long as the run plays, and the document's `analysis` says whether it
+was. A file with no camera's pair is a warning in `warnings`
+(`--smoke-exposure: not applied: no camera's pair to analyse`), and the
+run goes on.
+
 One more (M4.9) is for a camera's file with an IMU. `--smoke-stabilize
 <MODE>` (`off`, `lock`, `follow` or `free`, as frame's `--stabilize`)
 sets the media's stabilisation to that mode before the run plays, one
@@ -1258,6 +1266,7 @@ and no `path` in its `error`. Its `result`:
 | `stabilize` | With `--smoke-stabilize` (M4.9; absent without it): `mode` (`off`, `lock`, `follow` or `free`, as the project file names it), `applied` (whether a stabiliser was shown when the run began to play; always true at `off`, which needs none), `frames_checked` (drawn frames whose view was checked) and `frames_off` (those not turned by `S` at the presented frame's time: 0 unless something is wrong), and `why_not` (why the clip isn't stabilised, in `not_stabilized`'s words, or `null`) |
 | `export` | With `--smoke-export`: `output`, `preset` (the one asked for, or `null` for the project's) and `motion_blur`, `ok` (the file whole and checked), `error` (or `null`), `frames`, `size` (`[width, height]`), `encoder`, `fallback` (the hardware encoder not used and why, or `null`), `elapsed_s`, `stages_s` (each stage's busy time in seconds: `decode`, `render`, `readback`, `encode`, `finish`), `blur_capped` (frames whose blur was capped, D49), `held` and `longest_hold_ms` (frames the export held for a UI pass, and the longest hold), and `while_running`: `settled`'s numbers over the time the export ran (`null` if it never started). `null` without the flag |
 | `seam_drag` | With `--smoke-seam-drag`, whatever became of the drag: `asked_deg` (the degrees asked for), `turned_deg` (the angle between lens B's rotation in the tune before the press and in the project's tune after the release, read from the project, in degrees: 0 where nothing was recorded), `steps` (the undo steps the drag added: 1 once released, 0 for a drag the run couldn't make, which `warnings` says why) and `label` (the newest of them as the Edit menu names it, `Drag lens B at the seam`, or `null` with none). `null` without the flag |
+| `analysis` | With `--smoke-exposure` (M3.17; absent without it): `pending_at_start` (the analysis was running as the run began to play), `pending_at_end` (it still was at the run's end) and `decoded` (the frames it had decoded by then, those it took before it saw the viewer play; `null` once it has ended) |
 
 ## `spherecut --timeline-proto [--proto-out <JSON>]` (hidden; hw-test's)
 

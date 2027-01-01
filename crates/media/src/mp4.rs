@@ -2726,6 +2726,10 @@ pub(crate) mod tests {
                     kib < 64 * 1024,
                     "{n} levels raised peak memory by {kib} KiB"
                 );
+            } else {
+                spherecut_testkit::not_run_here(format!(
+                    "{n} levels' memory bound: {CLEAR_REFS} isn't writable"
+                ));
             }
         }
     }

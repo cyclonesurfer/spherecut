@@ -84,6 +84,8 @@ fn doctor_names_the_decode_path_look_takes() {
         let fallback = &f["decode"]["fallback"];
         assert_eq!(fallback["from"], "vaapi", "{f}");
         assert_eq!(fallback["code"], "hw_unavailable");
+    } else {
+        spherecut_testkit::not_run_here("doctor's words for no render node: there is one");
     }
     // look decodes it the same way.
     let looked = call(
