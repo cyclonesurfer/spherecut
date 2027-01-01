@@ -10,7 +10,9 @@ came before some of them. M3's plan reserves D60 to D76 for M3's slices
 heading belongs to a slice not yet built (D74); D69 came from
 M3.11, D71 and D80 from M3.14, D72 from M3.15, D73 from M3.16, D75 from M3.19, D76 from M3.20, D77 from M3.8, D78 from the review-fix slice, D79 from the
 VA-API stall slice, D81 to D83 from the restart of 2026-12-10, D84 from the tiering slice, D85 from the playback liveness slice, and D86 from the follow-ups to odin's rows. M4's plan takes D100 upward (`docs/design/m4-plan.md`,
-section 13), while M3 keeps D80 to D99. Superseded
+section 13), while M3 keeps D80 to D99. M5's plan takes D120 to D149
+(`docs/design/m5-plan.md`, section 11), each landing with its slice; M4
+keeps D100 to D119. Superseded
 entries stay and say so.
 
 Index:
@@ -113,6 +115,8 @@ Index:
 - D110. Schema 4: each media's `stabilize` block and `set_stabilize`
 - D111. ambiX in a 360 export turned by `O⁻¹ · S`, so a turning copy is encoded again
 - D112. `analyze telemetry`: the IMU in buckets and events at look's times, from one read
+- D120. The sequence model: tracks, disjoint clips on the frame grid, keys in source time, links
+- D121. The editing operations as pure functions to lists of edits, with two new primitives
 
 ## D1. Rust stable, edition 2024, MSRV 1.95
 
@@ -17246,6 +17250,58 @@ which is some 72 MB an hour.
 Instead of: a `telemetry` tool (list bytes); raw samples in the result
 (a minute at 1 kHz is 60,000 rows); times on the IMU's clock (an agent
 couldn't look at them); and probe reading record 3 through `imu_span`.
+
+## D120. The sequence model: tracks, disjoint clips on the frame grid, keys in source time, links
+
+*2027-01-01, M5.0 (m5-plan sections 3.1 to 3.3). Built in M5.1.*
+
+A sequence holds video and audio tracks; a frame shows the topmost
+video clip under the playhead, and audio sums every clip and audio track
+under it. Clips on a track never overlap, a gap is the fill and silence,
+and every clip edge lands on the sequence's frame grid; a source at
+another rate shows the frame whose span covers the sequence frame's
+start, as the export's `FramePlan` already does. A clip's keys, markers
+and view stay in its source time, as M2 stores them, so moving or
+slipping a clip carries its reframing with its picture. A video clip and
+the audio clip cut beside it from the same media share a `link`, and
+edits move them together unless asked not to (J and L cuts). Schema 5
+adds the new keys; a schema 1 to 4 project is already a valid schema 5
+sequence (one video track, one clip at 0) and migrates with nothing
+rewritten. Limits: 64 sequences, 16 tracks of a kind, 10,000 clips a
+sequence.
+
+Instead of: keys in sequence time (every M2 project would change
+meaning, and a slip would leave the reframing behind); overlapping clips
+on one track with a stacking order (what tracks are for; transitions sit
+on a cut, D127); edges off the frame grid (every surface would have to
+agree how to round them).
+
+Revisit if: Pat wants a clip's reframing to stay put in sequence time
+when the clip is slipped (m5-plan question 1).
+
+## D121. The editing operations as pure functions to lists of edits, with two new primitives
+
+*2027-01-01, M5.0 (m5-plan section 3.4). Built in M5.1.*
+
+Insert, overwrite, razor, lift, ripple delete, trim, roll, slip, slide
+and move are functions in `core::project::timeline` from a project and
+their arguments to a `Vec<Edit>`, which `Project::apply` applies all or
+none as one undo step. The only new primitives are `SetClip` (a clip's
+`at`, source range and track, the inverse its old values) and `SetLink`;
+a split is a `SetClip` and an `AddClip` whose keys, markers and view are
+the original's copied with fresh ids. Locked tracks are never touched;
+an edge pushed past its media is clamped and the clamp reported;
+snapping is the window's choice of delta, never the model's. Agents get
+each operation as an `edit` op beside the primitives, so the window and
+agents make the same lists.
+
+Instead of: one `Edit` variant per operation (each would need its own
+inverse, and ripple's inverse touches every clip after it, which the
+primitives already undo exactly); operations in the app (agents and the
+CLI need them too, and pure functions are property-testable).
+
+Revisit if: a history of many `SetClip` steps grows the undo file past
+its 16 MiB cap on long timelines (then a compact `Shift` primitive).
 
 ## Open
 

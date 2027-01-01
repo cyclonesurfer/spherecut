@@ -289,18 +289,45 @@ slices after M3's changes to them are in.
 
 ## M5 Timeline
 
-- [ ] Multi-track video/audio/title tracks; insert/overwrite, ripple, roll,
-      slip, slide, razor, snapping, markers, J/L cuts, nested sequences.
-- [ ] Projects with migrations, relinking, autosave and crash recovery;
-      undo for every edit.
-- [ ] Media bin with thumbnails, metadata, camera detection, search; probe
-      panel.
-- [ ] Proxies: .lrv instantly, otherwise background short-GOP hardware
-      proxies; per-viewer toggle; export always from originals.
+The plan is `docs/design/m5-plan.md` (2027-01-01): fifteen slices, the cut
+first (model, export, agents, playback), then the window, then transitions,
+speed, nesting and proxies; decisions D120 to D149. Title tracks move to M7
+with the titles they would hold (m5-plan section 13).
+
+- [ ] Schema 5: video and audio tracks, clips anywhere on a frame grid and
+      disjoint on a track, links, sequence markers; schema 1 to 4 files open
+      unchanged (a fixture of each schema, Tier 1).
+- [ ] Insert/overwrite, ripple, roll, slip, slide, razor, lift and ripple
+      delete, move, as `Edit` lists (one undo step each); property tests at
+      100,000 cases: validity, exact undo, the picture unchanged by razor,
+      duration unchanged by roll, slip and slide.
+- [ ] Export, `spherecut render` and `frame --project` of a cut sequence
+      from several files (gaps, mixed rates and sizes), audio across cuts,
+      matching the viewer frame by frame (Tier 1).
+- [ ] Playback across cuts with no frame shown twice or skipped past what
+      the clock moved (Tier 1 synthetic; Tier 2 on odin with clips 8 to 10,
+      master and LRV); audio across cuts from one sequence clock.
+- [ ] A multi-track timeline pane with zoom, pan, snapping, markers, the
+      tools above and J/L cuts, at D53's numbers with 500 real clips on
+      odin (Tier 2 `gui_timeline`).
+- [ ] Media bin with thumbnails, metadata, camera detection and search;
+      source view with insert and overwrite; drag and drop; recent files;
+      the probe panel fed by the bin.
+- [ ] Autosave and crash recovery; relinking (`SetMediaPath`); undo for
+      every edit, agents' included.
+- [ ] Proxies: .lrv instantly (M3.14), otherwise background short-GOP
+      proxies (software encode while D81 stands); per-viewer toggle; export
+      always from originals.
 - [ ] Speed: constant and ramped (time-remap curves), frame blending, audio
-      stretch with pitch preserved or mute.
-- [ ] Transitions: crossfade, dip to color, spin, whip pan, tiny-planet zoom.
-- [ ] JKL shuttle and remappable standard NLE shortcuts.
+      stretched with pitch preserved or muted, per clip.
+- [ ] Transitions: crossfade, dip to color, spin, whip pan, tiny-planet
+      zoom, in the viewer and the export by the same code.
+- [ ] Nested sequences (360).
+- [ ] JKL shuttle (reverse and fast play, audio scrub) and a remappable
+      shortcut map that every window action is in, checked by a test that
+      replaces docs/agents.md's hand list.
+- [ ] Agents: every new edit in the `project` reference; `render` of any
+      sequence; `tools/list` within its budget.
 
 ## M6 Audio
 

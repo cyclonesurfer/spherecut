@@ -1,0 +1,444 @@
+# Spherecut M5 (Timeline): the implementation plan
+
+*Written 2027-01-01 in the thread "Build M5 timeline editing", after Pat's "start on m5"
+(2027-01-01 18:01Z), at main 60abc69. PLAN.md's M5 section and PROMPT.md's Timeline
+paragraph are the brief; this file is how they get built. Decisions take D120 upward
+(M3 keeps D80 to D99, next D87; M4 keeps D100 to D119, next D113). Facts carry the tags
+of the earlier plans: [code] read in this repository at 60abc69, [design] chosen here,
+[guess] not yet checked.*
+
+*Pat's message of 2027-01-01 supersedes the 2026-12-10 agreement that no feature slice
+starts before 0.1. 0.1 itself (Pat's first real edit and private upload) is still open
+and M5 doesn't wait on it; M5 is built so that the 0.1 edit Pat makes can use it.*
+
+## 0. Amendments (read first)
+
+Later changes to this plan are listed here, newest last, each with the date, the slice
+and what it replaces, as m3-plan.md's section 0 does. None yet.
+
+## 1. Summary
+
+M2 built the project model with room for many sequences, tracks and clips but holds it
+to one sequence, one video track and one clip at 0 [code: `validate.rs:168`, `:275`,
+`:278`, `:369`]. M5 lifts those limits and builds everything that has to understand a
+sequence of clips: the edits (insert, overwrite, ripple, roll, slip, slide, razor), the
+export and `render` of a cut sequence, playback across cuts, a multi-track timeline in
+the window, a media bin, JKL shuttle and a remappable shortcut map, autosave and crash
+recovery, relinking, audio tracks with J and L cuts, transitions, speed changes and
+nested sequences.
+
+The order puts the cut first: by M5.4 an agent, `spherecut render` and the export can
+make a film of several clips from several files; by M5.6 Pat can cut one in the window.
+Transitions, speed and nesting come after, each a slice that stands alone.
+
+Three things M5 leans on and must not break: the single-clip reframer (PROMPT.md: "a
+fast single-clip reframer mode built on the same data model") stays the way a lone file
+opens; export matches preview, held by the same render code and tests; and every edit
+is an `Edit`, undoable, and reachable by agents (D23).
+
+## 2. What M5 builds on [code]
+
+- **Model.** `Project { media, sequences, targets }`, `Sequence { rate, output, export,
+  tracks }`, `Track { kind: Video, clips sorted by (at, id) }`, `Clip { media, source:
+  Range, at, markers, view: ViewAnim }`. `AddClip` and `RemoveClip` are built in
+  `apply_one` (edit.rs:538-568) and refused afterwards by `validate`. One id counter,
+  ids never reused; `apply` is all or none and raises the revision by one per list.
+  Schema 4 (file.rs:46); migrations work on the JSON value before the typed parse
+  (`check_sources`' table).
+- **Export.** `job::prepare` builds `FramePlan::new(clip.source, sequence.rate)`, one
+  trim mapped to output frames; `pipeline::run` probes one media, opens its decoders
+  once, seeks once and decodes straight through; one `Look`; one audio feed (Copy or
+  AAC) over one trim.
+- **Playback.** `Player` (player.rs:693) opens one file (`open_with` tears everything
+  down and clears the cache and slots), runs one decode worker per stream of that file,
+  an upload thread into 3 to 6 GPU slots, and audio as the master clock. `PlaySpan`
+  keeps play inside the trim. No rate other than 1x, no reverse play, no handoff
+  between files. A proxy switch is a full reopen done by the app.
+- **Window.** The strip (timeline.rs, 549 lines) draws markers, the scrub bar and three
+  key lanes over the whole clip, with no zoom. The D53 prototype (proto.rs, 1,744 lines,
+  `--timeline-proto`) drew 500 clips on 6 tracks with zoom, pan, ruler, snapping and
+  ripple at 99.8 to 100 % presented on odin, and its painting, view mapping and perf
+  harness are reusable; its model (f64 seconds) is not. Shortcuts are hard-coded in
+  `AppState::keys` (app.rs:1726) and written again as strings in menus and tooltips.
+  Files open only from the Files pane; no drag and drop, no recent files. Settings
+  persist through eframe (`spherecut-settings`).
+- **Agents.** `edit` already takes `add_clip` with `at` in sequence frames. `tools/list`
+  is at 12,283 of 12,288 bytes: a new tool parameter needs wording taken out elsewhere;
+  new edit kinds cost characters in the `project` reference (6,504 of 40,000), not list
+  bytes.
+- **Save.** `ProjectFolder` writes the project and its history through temp files and
+  renames, under an `flock` with a holder record; an `Identity` refuses a save over a
+  changed file. No autosave, no recovery file, no edit that changes a media's path.
+
+## 3. The timeline model (`core::project`, schema 5)
+
+### 3.1 What a sequence is [design, D120]
+
+- A sequence has video tracks and audio tracks, in order; the first video track is the
+  bottom of the stack. A frame of the sequence shows the topmost video clip under the
+  playhead (M5 has no compositing of opaque clips beyond transitions; titles and
+  overlays are M7). Audio tracks and the audio of every video clip under the playhead
+  are summed (gain and pan are M6).
+- Clips on one track never overlap: `[at, at + length)` intervals are disjoint. A gap
+  is black (or the 360 fill, as M3.20's caps fill) and silence.
+- A clip's length in the sequence is its source range divided by its speed (3.5), in
+  the sequence's frames: `at` and every edge lands on a frame of `sequence.rate`
+  [design]. Sources at other rates show the source frame whose span covers the
+  sequence frame's start (as the export's `FramePlan` does today for the one clip).
+- The sequence's duration is the last clip's end on any track.
+- A clip's keys, markers and view stay in the clip's source time, as M2 has them, so
+  moving a clip carries its reframing with it and slipping moves the picture under the
+  keys (the keys follow the source). [design; the alternative, keys in sequence time,
+  would break every M2 project's meaning.]
+- `Clip` gains `link: Option<LinkId>`: a video clip and the audio clip cut from the same
+  media at the same time share a link, and edits move linked clips together unless the
+  edit says otherwise (J and L cuts trim one side alone, 3.4).
+
+### 3.2 Schema 5 [design]
+
+New keys, each written by schema 5 and refused in older files by `check_sources`:
+`Track.kind` gains `audio`; `Track.name`, `Track.muted`, `Track.locked`; `Clip.link`,
+`Clip.speed` (3.5), `Clip.audio` (`enabled`, for a video clip whose sound is lifted to
+an audio track); `Sequence.markers` (sequence-time markers, beside the clip's);
+`Sequence.transitions` (3.6); `Clip.nested` (3.7, a clip whose source is another
+sequence, `media` then absent). A schema 1 to 4 file migrates with nothing rewritten:
+one video track, one clip at 0 is a valid schema 5 sequence. The window and agents
+write schema 5 from the first save after opening.
+
+### 3.3 Validation [design]
+
+`validate` drops the four M2 limits and gains: clips on a track disjoint and sorted;
+every edge on the sequence's frame grid; a clip's source range inside its media (or
+nested sequence) and at least one sequence frame long; links pair exactly one video
+and one audio clip from the same media; a transition sits on one cut between two
+adjacent clips on one track with enough handle on both sides (3.6); no sequence nests
+itself, directly or through another (a cycle check over `Clip.nested`); at most
+`limits::SEQUENCES` = 64, `TRACKS` = 16 a kind, `CLIPS` = 10,000 a sequence [design:
+bounds that keep validate linear and the file human-sized].
+
+### 3.4 The editing operations (`core::project::timeline`) [design, D121]
+
+Each NLE operation is a pure function from `(&Project, arguments)` to `Vec<Edit>`, the
+list `apply` makes one undo step of. No new primitive is needed for most: `AddClip`,
+`RemoveClip`, and two new primitives, `SetClip { clip, at, source, track }` (move or
+trim one clip, the inverse its old values) and `SetLink`. The operations:
+
+| Operation | What it does | Edits |
+|---|---|---|
+| overwrite(media or clip range, track, at) | lays the range over whatever is there: clips under it are trimmed, split or removed | SetClip, RemoveClip, AddClip (split = SetClip + AddClip with copied keys) |
+| insert(range, track, at) | splits at `at`, pushes everything after `at` on every unlocked track right by the length | the same, plus SetClip per pushed clip |
+| razor(at, tracks) | splits every clip under `at` on the given tracks; linked partners split too | SetClip + AddClip |
+| lift / ripple delete(clips) | removes clips; ripple closes the gap on every unlocked track, refusing if another track's clip would collide | RemoveClip, SetClip |
+| trim(edge, delta) | moves one edge; ripple trim shifts what follows | SetClip |
+| roll(cut, delta) | moves a cut: one clip's out and the next one's in together | 2 × SetClip |
+| slip(clip, delta) | moves the source range under a fixed clip | SetClip |
+| slide(clip, delta) | moves a clip between its neighbours, trimming them | 3 × SetClip |
+| move(clips, track, delta) | moves a selection; overwrite at the landing place | as overwrite |
+
+Rules shared by all: locked tracks are never touched; an edge that would run past its
+media's end or start is clamped and the result says by how much (the window shows the
+clamp, agents get it in the answer); linked partners follow unless the call says
+`unlinked` (J and L cuts are a trim of one partner alone); snapping is the window's
+(it chooses `delta`), never the model's. A split copies the clip's keys, markers and
+view into the new clip with fresh ids, so both halves look as the whole did.
+
+**Property tests** (100,000 cases before merge, as the push rule asks): every operation
+keeps `validate`; apply then undo restores the project exactly (`same_content`);
+ripple insert of length L then ripple delete of the same clip restores every other
+clip; roll, slip and slide never change the sequence's duration or another clip;
+razor then join (a test helper) restores the clip; the frame a sequence shows at time
+t after razor equals what it showed before (the picture doesn't change under a cut).
+
+### 3.5 Speed [design, D126]
+
+`Clip.speed`: `Constant(Rational)` (0.1x to 16x, negative refused in M5) or
+`Remap(KeyTrack<Rational>)`, a time-remap curve from clip-local sequence time to source
+time, monotonic (validated), keyed with M2's keys and easing. The clip's length is its
+remap's inverse at the source range's end. Frame blending: a sequence frame between two
+source frames mixes them by the fraction (render's blend pass, 5.5); `Nearest` is the
+other choice. Audio per clip: `Stretch` (pitch preserved, 3.5.1) or `Mute`; above 4x
+or under 0.25x it mutes whatever the choice.
+
+3.5.1 Pitch-preserved stretch is WSOLA written in `spherecut-audio` (no new
+dependency; a phase vocoder is the fallback if WSOLA's artefacts on speech at 0.5x
+fail the listening row), with a Tier 1 test on synth tones: frequency within 1 % and
+duration within one block at 0.5x, 0.75x, 1.5x and 2x.
+
+### 3.6 Transitions [design, D127]
+
+`Sequence.transitions: Vec<Transition { id, track, cut: (ClipId, ClipId), length,
+align: Centre | Start | End, kind }>`; `kind` one of `Crossfade`, `Dip { colour }`,
+`Spin { axis, turns }`, `WhipPan { direction }`, `TinyPlanetZoom`. The 360-specific
+ones act on the sphere, not the frame: spin turns the outgoing sphere about the axis
+while crossfading, whip pan turns both spheres by a large angle with motion blur (M2's
+sub-frame shutter) and cuts at the middle, tiny-planet zoom morphs the outgoing view to
+stereographic at 360° FOV and the incoming one out of it (M2's projection morph).
+Transitions work in flat and 360 output (for 360 output the view-dependent ones act on
+the output sphere's orientation). Audio crossfades under any transition, equal power.
+
+### 3.7 Nested sequences [design, D128]
+
+A clip whose `nested` names another sequence shows that sequence's frames through its
+own view (a nested 360 sequence is a sphere; a nested flat sequence is refused as a
+source in M5, since reframing a flat picture isn't defined yet [design, revisit in
+M7]). A new sequence is made from a selection ("Nest"), replacing the selection by one
+clip. Export, playback and agents all resolve a nested clip by recursion with the
+cycle check of 3.3.
+
+## 4. Export, `render` and `frame` of a sequence (`spherecut-export`) [design, D122]
+
+- **The plan.** `SequencePlan` replaces `FramePlan` for the export: output frame n maps
+  to a `Shot` list, topmost video first: `Gap`, `Clip { clip, media, source_time }` or
+  `Transition { out: Shot, in: Shot, t }`. Built once from the project; a Tier 1
+  property test compares it with a naive evaluator frame by frame.
+- **Decoders.** A pool keyed by (media, streams): each decoder seeks exactly at a shot's
+  first frame and decodes on while the shots stay on it; a cut to another range of the
+  same media seeks (a cut forward within 2 s decodes through instead [guess: measure]).
+  The next clip's decoder opens and seeks one cut ahead on its own thread, so a cut
+  costs no stall in the encode. Each media keeps its own probe, refusal, caps, stabiliser
+  and pair setup (today set once in `pipeline::run`); a refusal names the clip.
+- **Render.** One `Look` per clip (its view in its source time); gaps render the fill;
+  transitions render both shots and blend (5.5). A sequence whose clips have different
+  sizes or bit depths renders each through its own source binding; the output is the
+  sequence's.
+- **Audio.** A sequence with one clip and Copy keeps today's copy. Anything else decodes
+  every clip's audio (and audio tracks'), resamples to 48 kHz, applies speed (3.5.1),
+  sums, crossfades at transitions, and encodes AAC; first-order ambiX stays four
+  channels with SA3D when every source is ambiX, else the sum is stereo and the export
+  says why. [Copy across files can't splice different codecs' packets cleanly.]
+- **Check.** `check::Expected` from the sequence's duration; the file is checked as
+  today before it appears.
+- `spherecut render` and `frame --project` take any sequence (`--sequence <id or name>`,
+  default the first); `--range` becomes a sequence range. `MEDIA_OFFLINE` names the
+  clip and points at relinking (3.9).
+
+## 5. Playback of a sequence (`spherecut-playback`) [design, D123]
+
+### 5.1 A/B players
+
+The engine stays a player of one file; a new `SequencePlayer` in `playback` drives two
+`Player`s, A and B. One shows the current clip; the other has the next clip's file open
+and paused, seeked exactly to its first frame. At the cut, the presenter switches to
+the other player's slot in the same UI frame and the clock carries on from the
+sequence time; the finished player then opens the clip after. Within one media
+(a razor cut, a slip), the same player seeks instead, exact, started early by the
+cache's ahead window [guess: whether a seek inside the ahead window is free needs
+measuring on odin].
+
+Why two players rather than a multi-file engine: the engine's open, epoch and cache
+logic is the best-tested part of the code (D85's liveness fixes), and a per-file
+player keeps every one of those tests meaning what it did. The cost is GPU slots: two
+locked X5 pairs hold 12 slots [guess: memory at 8K is about 2 × 6 × 50 MB; measure on
+odin and huginn before fixing `SURFACE_CAP`]. A proxy (LRV) halves it, and the viewer
+plays proxies by default (Pat's choice, M3.14 Q3).
+
+**Gate (Tier 1, synthetic):** a sequence of 20 clips cut from 3 files at 1 to 3 s,
+played through on lavapipe: no frame shown twice or skipped at any cut beyond the
+frames the clock moved past while the cut's frame uploaded, measured as today's
+pacing tests do. **Tier 2 on odin:** the same on clips 8 to 10 stitched, 8K and LRV.
+
+### 5.2 Audio across cuts
+
+The audio master clock moves to the sequence: a `SequenceAudio` decoder in the audio
+thread reads ahead across cuts (it knows the plan), mixes every clip and audio track
+under the playhead into the ring, and the two video players follow its clock. Each
+`Player` opens with audio off. This is the one real change to the audio glue.
+
+### 5.3 Transitions in the viewer
+
+During a transition both players show (each in its own slots) and the viewer's
+projection pass draws both shots and blends them (5.5), the same code as export.
+
+### 5.4 JKL and audio scrub [design, D124]
+
+`Clock` gains a rate: `set_rate(Rational)` with play at 1, 2, 4, 8x forward and
+−1, −2, −4, −8x reverse, and ½x as Shift+J/L. Forward above 1x drops frames the
+decoder can't keep up with (the existing `catch_up`); audio plays above 1x only at 2x
+with pitch preserved through 3.5.1's stretch, otherwise mutes. Reverse play decodes
+GOP by GOP backwards into the cache (the worker's back-step path, extended to a run),
+audio muted. Audio scrub: while scrubbing, 40 ms grains at the scrub position, faded,
+play through the audio ring each time the position moves (muted in reverse past a
+speed). K+J and K+L step a frame; K held with J or L plays at ¼x.
+
+### 5.5 The blend in the projection pass
+
+Render's projection pass gains an optional second source binding and a `Blend { kind,
+t, ... }` uniform: crossfade, dip, and the spin and whip pan rotations apply to one
+source's view; frame blending (3.5) uses the same pass with both sources the same media
+at adjacent frames. The CPU reference renderer gains the same, and the goldens and the
+export-matches-preview tests cover a crossfade and a frame blend.
+
+## 6. The window (`spherecut-app`)
+
+### 6.1 The timeline pane [design, D125]
+
+A new `Pane::Timeline` below the viewer (the default layout gains a bottom row; saved
+layouts get it through `with_every_pane`), built from the D53 prototype's view, ruler,
+clip painting and snapping over core's `Time` and the project's sequences. It shows
+tracks (video above audio, names, mute, lock), clips with the media's name and
+thumbnails at their ends, audio clips with waveforms (computed by a job per media,
+cached in the config folder), links, transitions, sequence and clip markers, the
+playhead, and In and Out. Zoom about the pointer (Ctrl+wheel, `+` `-`), pan (wheel,
+Shift+wheel), zoom to fit (`\`). The M2 strip stays in the viewer's bar as the key
+lanes of the selected clip, still the reframer's tool.
+
+Tools: select (V), razor (B), ripple trim (R; "reset view" moves to Shift+R, 6.3),
+roll (N), slip (Y), slide (U); drag with the select tool moves clips and trims edges,
+Alt inverts linking. Snapping (S toggles) to cuts, markers, the playhead and In and
+Out, within 8 points. Delete lifts, Shift+Delete ripple-deletes. Every gesture is one
+`Gesture` step in the history, previewed while dragged as the strip does.
+
+A lone file opened from the Files pane still opens as M2's untitled single-clip
+project, in the reframer layout; adding a second clip shows the timeline pane.
+
+### 6.2 The media bin
+
+`Pane::Bin` replaces nothing (Files stays the way to browse folders): the project's
+media, as a grid or a list, each with a thumbnail, name, duration, size, rate, camera
+and model (M3's detection), proxy status, and offline state; search by name and
+camera. Add media from the Files pane (a button and a drag to the bin) and from drag
+and drop onto the window (`dropped_files`). A double click opens the media in the
+source view (the viewer in source mode, its own In and Out), from which `,` inserts
+and `.` overwrites at the timeline's playhead, on the targeted tracks, or drag to the
+timeline. The probe panel is the Info pane, fed by the bin's selection.
+
+### 6.3 The shortcut map [design, D124]
+
+An `Action` enum lists every window action (docs/agents.md's table and the timeline's
+new ones); `Keymap` maps chords to actions, defaults a standard NLE set (JKL, I O, `,`
+`.`, V B N Y U, Ctrl+K for razor at the playhead, Up and Down for the previous and next
+cut, M for marker), stored in `Settings` with a Shortcuts page to remap, conflicts
+refused. `keys()`, the menus' `shortcut_text` and the tooltips all read it. A test walks
+every `Action` and checks it is reachable and described, which closes docs/agents.md's
+"until M5's shortcut map" note (the list is then generated from the enum).
+
+### 6.4 Recent files
+
+File ▸ Open Recent, the last 10 projects and media, in `Settings`.
+
+## 7. Projects: autosave, recovery, relinking, migrations [design, D129]
+
+- **Autosave.** Every 60 s while dirty and on losing focus, the window writes the
+  project and history to `.name.spherecut.autosave` beside the file (an untitled
+  project: the config folder's `autosave/`), through the same temp file and rename,
+  under the lock it already holds. It never touches the project file: Save does.
+- **Recovery.** On open, an autosave newer than the project file (by its recorded
+  revision and the file's identity) offers "Recover unsaved changes from <time>" or
+  "Discard"; at start the window lists untitled autosaves left by a crash. A clean
+  exit or Save deletes the autosave.
+- **Relinking.** A new edit `SetMediaPath { media, path, fingerprint }` (undoable; the
+  file is probed and must match the media's `MediaVideo`; a fingerprint that differs is
+  allowed with a warning, as a re-export of the same clip may). The bin's offline items
+  offer Relink…, and a relink searches the chosen folder for the other offline media by
+  name and size. Agents get `set_media_path` in the `project` reference.
+- **Migrations.** Schema 5 as in 3.2; the test suite keeps one file of every schema
+  (1 to 5) and checks each opens to the same project as its fixture.
+
+## 8. Agents (track A)
+
+New `edit` ops in the `project` reference (characters, not list bytes): `insert`,
+`overwrite`, `razor`, `lift`, `ripple_delete`, `trim`, `roll`, `slip`, `slide`,
+`move_clips`, `link`, `add_track`, `set_track`, `add_transition`, `set_transition`,
+`remove_transition`, `set_speed`, `nest`, `set_media_path`, `add_sequence`. Each takes
+ids and times in sequence frames, as `add_clip` does, and answers with the clamps.
+`render`, `look` and `compare` gain an optional sequence where needed; the 5 free bytes
+of `tools/list` won't hold a new parameter, so the words it takes come from trimming
+existing descriptions [design; if that fails, raise `MAX_LIST_BYTES` to 13 KiB with a
+decision, since agents' context has grown since A1]. `project` part `sequence` lists
+tracks and clips with their sequence times.
+
+## 9. Proxies
+
+M3.14 plays an X5 take's LRV. M5 adds background proxies for any other file too big to
+play (over 4K or long-GOP at over 60 fps, [guess: thresholds measured on odin]):
+short-GOP (1 s) H.264 at 1920 × 960 for equirect, encoded in **software** (D81: every
+AMD VA-API encoder on odin's stack is unsafe; VA-API proxies return only when D81's
+conditions lift), in the config folder's `proxies/` keyed by the fingerprint, built by
+the jobs pane at low priority and paused while playing (as the export is, D56). The
+toggle is View ▸ Proxies (M3.14's, now covering both). Export always reads originals
+(M3.14's rule, already tested).
+
+## 10. Slices
+
+| Slice | What | Needs |
+|---|---|---|
+| M5.0 | this plan, PLAN.md's M5 criteria refined, D120 to D129 recorded, the M5 entries in PROGRESS | nothing |
+| M5.1 | schema 5, validation, `timeline` operations and their property tests, `SetClip`, `SetLink`, tracks (video and audio) in the model | M5.0 |
+| M5.2 | export and `render` / `frame --project` of a sequence: `SequencePlan`, the decoder pool, per-media setup, audio across cuts (AAC), the check | M5.1 |
+| M5.3 | agents: the new `edit` ops, `project` part `sequence`, `render` of a sequence; tools/list kept in budget | M5.1, M5.2 |
+| M5.4 | playback: `SequencePlayer` (A/B), `SequenceAudio`, pacing gates across cuts | M5.1 |
+| M5.5 | the timeline pane: tracks, clips, ruler, zoom and pan, selection, the tools, snapping, thumbnails, waveforms job | M5.1, M5.4 |
+| M5.6 | the bin, the source view, insert and overwrite from it, drag and drop, recent files | M5.5 |
+| M5.7 | the shortcut map and Shortcuts page; JKL shuttle (rate in the clock, reverse play), audio scrub | M5.4 |
+| M5.8 | autosave and recovery, relinking, the schema fixtures | M5.1 |
+| M5.9 | audio tracks and links in the window, J and L cuts, sequence markers | M5.5 |
+| M5.10 | transitions: model, the blend pass (GPU and CPU reference), export, viewer, the five kinds, agents | M5.2, M5.4 |
+| M5.11 | speed: constant and remapped, frame blending, WSOLA stretch, the remap curve in the curve editor | M5.10 (blend pass) |
+| M5.12 | nested sequences | M5.2, M5.4 |
+| M5.13 | background proxies for non-camera files | M5.4 |
+| M5.14 | fresh review of M5, fix round; odin's rows (pacing across cuts, the timeline at scale, JKL, proxies); PLAN boxes ticked | all |
+
+M5.1 to M5.4 give Pat a cut film by agent or CLI; M5.5 to M5.9 give the window; M5.10
+to M5.13 are the rest of PLAN's list. After M5.6, Pat's 0.1 edit can be a cut of
+several takes.
+
+Each slice: build on its own branch `m5/<name>` from main, a fresh review, fix round
+(nits skipped, as proposed 2026-12-10), the push rule's gates (check --merge, props at
+100,000 for new or touched property tests, compat on 8.1.3 and 9.0.2), odin rows by
+Remote Control when the slice touches the GPU, decode or the window, one odin job at
+a time, agreed with the M3 thread (which may pick up M3.12 when takes 14 and 15
+arrive). Tier 1's 700 s total holds: a new test of 10 s or more is a heavy-set line.
+
+## 11. Decisions to record (DECISIONS.md, at M5.0)
+
+- **D120** The sequence model: tracks, disjoint clips on a frame grid, keys in source
+  time, links; limits.
+- **D121** NLE operations as pure functions to `Edit` lists, two new primitives.
+- **D122** The export's `SequencePlan` and decoder pool; audio across cuts re-encodes.
+- **D123** Playback of a sequence by two players (A/B) and a sequence audio clock.
+- **D124** The shortcut map; JKL rates, reverse play, audio scrub.
+- **D125** The timeline pane from the D53 prototype's drawing; the M2 strip kept as the
+  selected clip's key lanes.
+- **D126** Speed: constant and remap curves, frame blending, WSOLA in our own code.
+- **D127** Transitions on the cut, with the 360 kinds acting on the sphere.
+- **D128** Nested sequences, 360 only in M5.
+- **D129** Autosave beside the file, recovery on open, `SetMediaPath`.
+
+## 12. Risks, most serious first
+
+1. **GPU memory for A/B at 8K.** Two locked X5 pairs may not fit in the slots' budget
+   on huginn's shared memory or odin's 8 GB. Mitigation: measure in M5.4 before fixing
+   the design; fall back to proxies (default anyway) or to one player with an early
+   open of the next file, accepting a short hold at a cut between masters.
+2. **Cuts in exported audio.** Resampling and summing many files must keep sync to a
+   sample across a long sequence; the plan's times are rational, the audio's positions
+   integer samples, so each clip's first sample is rounded once from its exact start
+   and never accumulated [design]; a Tier 1 test sums 50 clips and checks the clicks
+   at each cut against a reference.
+3. **The timeline's cost at scale.** D53 drew fake clips; real ones have thumbnails and
+   waveforms. D53's revisit condition applies: a Tier 2 `gui_timeline` row on odin at
+   500 clips must stay at D53's numbers.
+4. **tools/list's bytes.** Handled in M5.3 by wording or a recorded raise.
+5. **Reverse play on long-GOP HEVC at 8K.** May not reach real time; JKL reverse then
+   plays at what it reaches and says so; proxies make it easy.
+6. **Scope.** PLAN's M5 is the largest milestone yet. The order above keeps each slice
+   usable on its own, so stopping after any slice leaves the app working.
+
+## 13. Not in M5
+
+Gain, fades, keyframed volume, pan, loudness, ambiX decode steered by the view (M6);
+titles' content and effects (M7; M5's title tracks are not built, since a title track
+without titles has nothing to show: they come with M7's titles, amendment to PLAN at
+M5.0); multicam sync by waveform and optical-flow interpolation (M9); compositing of
+more than the topmost clip apart from transitions.
+
+## 14. Questions for Pat
+
+None block the start; each has a working default used until Pat says otherwise.
+
+1. Keys stay in the clip's source time (moving or slipping a clip carries its
+   reframing with its picture). Default: yes.
+2. A sequence's default rate is its first clip's; clips at other rates show the nearest
+   earlier frame, no blending. Default: yes.
+3. Default shortcuts follow the common NLE set (JKL, I/O, `,` insert, `.` overwrite,
+   B razor, V select), which moves "reset view" off R to Shift+R. Default: yes.
