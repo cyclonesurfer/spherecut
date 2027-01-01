@@ -414,10 +414,19 @@ when a call gives `output` and `project` when it gives `create`, as are
 - **`project`**: a project (`.spherecut`, D47): with `file` alone, its
   summary (the `file` path the other calls name it by, `revision`, the
   sequence's `rate`, `output` and `export`, each media file with its
-  `status` and `source` (Projects), the clip's trim and its view
-  tracks' key counts, the first markers, the targets, and the history's
-  `undo` and `redo`, each with `agent_may` and why not). `part` gives
-  one part: `sequence`, `view` (a clip's keys, at most 200 a track from
+  `status` and `source` (Projects), the first 20 clips, track by track,
+  each with its `track`, trim, `at` and its view tracks' key counts
+  (`clips_left_out` counts the rest), the first markers, the targets,
+  and the history's `undo` and `redo`, each with `agent_may` and why
+  not). `part` gives one part: `sequence` (M5.3: each track with its
+  `id`, `kind`, the `label` the timeline shows, "V1" or its name,
+  `name`, `muted` and `locked`, and its clips with their `id`, `media`,
+  `at` and `end` in the sequence, `source` `start` and `end` in the
+  file, and `link`; `from` and `to`, in the sequence's time and frames,
+  keep the clips that start between them, at most 100 a page, in time
+  order across the tracks, and `more` and `next_from` say where to go
+  on; `clip_count` and `end` are the whole sequence's), `view` (a
+  clip's keys, the first clip's by default, at most 200 a track from
   `from`; `more` and `next_from` say where to go on), `markers`,
   `targets`, `history` (the last 50 steps, who made each), or `edits`
   (every op with what it does and an example that applies to the ids it
@@ -430,15 +439,17 @@ when a call gives `output` and `project` when it gives `create`, as are
   `file`, all or none, as one undo step labelled `label` (by default the
   first op's name, "Set trim" or "Apply profile", or "N edits"); the
   user's Edit menu shows it as the agent's. Ops and fields are the
-  project file's but one, the server's own `apply_profile`, which takes
+  project file's but the server's own: `apply_profile`, which takes
   `media` and `path`: a stitch profile the server reads beneath the
   roots and applies as one step, its tune, and its geometry if it has
-  one, with the profile named as provenance (Projects). Ids are
+  one, with the profile named as provenance (Projects); and the
+  timeline's operations (below). Ids are
   `project`'s, and times are as above, frames at the clip's media's rate
   (a target's own media for its path, the sequence's for `add_clip`'s
   `at`). `add_media` takes only `path`, probed beneath the roots, as
   `set_source`'s camera form reads its media's file (Projects). The
-  result gives the new `revision`, the ids each edit made, and whether
+  result gives the new `revision`, the ids each edit made (`ids`, one
+  entry an edit that added something, by its index), and whether
   the agent may undo it; `if_revision` refuses the edit
   (`stale_revision`) unless the project is still at that revision, and
   `dry_run` checks it all and saves nothing. A refused edit is
@@ -458,6 +469,29 @@ when a call gives `output` and `project` when it gives `create`, as are
   media's gains, or one of a media the project doesn't hold yet (one
   an `add_media` of the same call adds among them) are
   `bad_argument`, and a full queue `busy`, before anything is saved.
+  **The timeline's operations** (M5.3): `insert`, `overwrite`,
+  `razor`, `lift`, `ripple_delete`, `trim`, `roll`, `slip`, `slide` and
+  `move_clips`, each planned against what the call's earlier edits
+  leave into the `set_clip`, `add_clip`, `remove_clip` and `set_link`
+  edits the window makes for it (D121), in the call's one step. Their
+  `at` is the sequence's time, frames at its rate; `source` the
+  media's; `by` a signed time in the sequence (`"-10f"` is ten frames
+  earlier, `"+0.5"` or `[-1, 2]` too), refused `bad_argument` at
+  `edits[i].by` in words that say so. A locked track is never changed,
+  and a linked clip follows unless `linked` is false. Where a move or
+  trim stops short, at a file's end or start, a neighbour, the
+  sequence's start or a clip's one frame, the result's `clamped` lists
+  `{edit, by}`, `by` the part left out with the ask's sign. An
+  `insert`'s or `overwrite`'s `ids` are its new clip, then its linked
+  sound (with `audio`), then the second halves of the clips it cut; a
+  `razor`'s are the second halves, each with the whole clip's keys and
+  markers. `ids` and `clamped` take at most 15,000 characters each;
+  `ids_left_out` and `clamped_left_out` count the entries left out. An
+  operation that would change nothing (all of it clamped, a `razor`
+  over a gap or on a cut, a `by` of 0) is refused `bad_edit` at
+  `edits[i]`, as core's own refusals of one are (a `ripple_delete`
+  with another track's clip in the gap is `exists`; a clip that isn't
+  there `not_found`), nothing saved.
 - **`undo`**: takes back the last step, or with `redo` puts back the
   last one undone, if the agent made it: a step of the user's is
   `not_top`, and a project written by something else since its history
@@ -586,9 +620,11 @@ the project's, as the window's save records it, so the folder moved
 with its clips keeps them. `project` with `part: "edits"` is the edit
 reference: every op, what it does, and an example that applies to the
 ids it names; the ops and their fields are the project file's (D47 and
-`docs/design/m2-plan.md` sections 3 to 5 have the format) but the last,
-`apply_profile`, the server's own, which reads a stitch profile and
-records the edit it stands for.
+`docs/design/m2-plan.md` sections 3 to 5 have the format) but the
+server's own: `apply_profile`, which reads a stitch profile and
+records the edit it stands for, and the timeline's operations, `insert`
+to `move_clips` (M5.3), which record the edits the window makes for
+each (`docs/design/m5-plan.md` section 3.4).
 
 **The files beside a project.** `trip.spherecut` has two hidden files
 beside it that Spherecut makes and nothing else should touch:
@@ -928,7 +964,7 @@ and says what it left out or doubts. The tools' own codes:
 | `no_calibration` | `project`, `edit` | `create` or `add_media` with a camera's two-lens file that holds no calibration a stitch reads, or one camera can't read or whose source at the default tune `validate` refuses (its words after, in parentheses, the whole message within `FIELD_BYTES`): the media stays an equirect, shown as its lenses |
 | `history_not_saved` | `edit`, `undo` | The project was saved but its history wasn't: `undo` can't take the step back |
 | `not_flushed` | `project`, `edit`, `undo` | The project was saved, but its folder couldn't be flushed to disk after: the change stands, so don't make it again, though a crash before the disk catches up could lose it |
-| `outside_trim` | `edit` | Keys the edits left outside the clip's trim that no render reads (not a key held into the trim, nor one that shapes the move into it), or markers they left outside it |
+| `outside_trim` | `edit` | Keys the edits left outside the clip's trim that no render reads (not a key held into the trim, nor one that shapes the move into it), or markers they left outside it; never of a clip one of the timeline's operations added, moved, trimmed or cut, whose keys and markers stay in the file's time by design (D120, D121) |
 | `other_calibration` | `edit` | `apply_profile` of a stitch profile saved for another calibration of the same camera (a factory recalibration): applied all the same, the message naming both calibration hashes; in a dry run too |
 | `no_imu` | `edit` | `set_stabilize` to a mode other than `off` on a camera's pair whose file has no IMU Spherecut can use: no Insta360 trailer, no IMU record, or a camera whose IMU was never measured, said in the message. Decided from the trailer's index, never by reading the samples, once a call for each media. The edit stands; frames are shown as at `off` (M4.7) |
 | `sheet_left_out` | `compare` | `sheet` was asked for, but the video's shape leaves its tiles too small to label |

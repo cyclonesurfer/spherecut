@@ -122,6 +122,11 @@ alone too, whose exposure match is a job.
    times, as `look` gave them. `dry_run: true` checks without saving.
    `undo` takes back the last step if an agent made it; a step of the
    user's is theirs to undo.
+   To cut several clips, `add_media` each file, then lay, cut and move
+   them with the timeline's operations (`insert`, `razor`,
+   `ripple_delete`, `trim` and the rest in part `edits`; `at` and `by`
+   in the sequence's time), and read the tracks back with `project`'s
+   `part: "sequence"`.
 5. `look` with `project` and `mode: "sheet"`: the frames a render makes,
    at the render's times (0 is the trim's start; each tile's `source` is
    the file's time). Where the subject drifts off centre, add points at
